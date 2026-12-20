@@ -19,11 +19,12 @@ RFC References:
 """
 
 from dataclasses import dataclass, field
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 
 from ical.calendar import Calendar
 from ical.calendar_stream import IcsCalendarStream
 from ical.exceptions import CalendarError
+from ical.journal import Journal
 from ical.timeline import generic_timeline
 
 _MIN_DT = datetime(1, 1, 1, tzinfo=UTC)
@@ -97,7 +98,7 @@ class CompFilter:
     """Optional time range constraint for this component (RFC 4791 §9.9).
 
     When set, the component must have a time boundary (DTSTART/DTEND or DTSTART/DURATION)
-    that overlaps this range. Only meaningful for time-based components (VEVENT, VTODO, VFREEBUSY).
+    that overlaps this range. Only meaningful for time-based components (VEVENT, VTODO, VJOURNAL, VFREEBUSY).
     """
 
     comp_filters: list["CompFilter"] = field(default_factory=list)
@@ -117,6 +118,23 @@ def _parse_filter_dt(value: str | None) -> datetime | None:
         return dt.replace(tzinfo=UTC) if dt.tzinfo is None else dt.astimezone(UTC)
     d = date.fromisoformat(s)
     return datetime(d.year, d.month, d.day, tzinfo=UTC)
+
+
+def _journal_overlaps(journal: Journal, start_dt: datetime, end_dt: datetime) -> bool:
+    """Evaluate RFC 4791 §9.9 time-range overlap for a single VJOURNAL instance."""
+    dtstart = journal.dtstart
+    if dtstart is None:
+        return False
+    if isinstance(dtstart, datetime):
+        dt_utc = (
+            dtstart.replace(tzinfo=UTC)
+            if dtstart.tzinfo is None
+            else dtstart.astimezone(UTC)
+        )
+        return start_dt <= dt_utc < end_dt
+    d_start = datetime(dtstart.year, dtstart.month, dtstart.day, tzinfo=UTC)
+    d_end = d_start + timedelta(days=1)
+    return start_dt < d_end and end_dt > d_start
 
 
 def _matches_sub_filter(calendar: Calendar, sub_filter: CompFilter) -> bool:
@@ -142,6 +160,20 @@ def _matches_sub_filter(calendar: Calendar, sub_filter: CompFilter) -> bool:
             return True
         return bool(dated_todos) and any(
             generic_timeline(dated_todos, UTC).overlapping(start_dt, end_dt)
+        )
+    if comp_name == "VJOURNAL":
+        if not calendar.journal:
+            return False
+        if sub_filter.time_range is None:
+            return True
+        start_dt = _parse_filter_dt(sub_filter.time_range.start) or _MIN_DT
+        end_dt = _parse_filter_dt(sub_filter.time_range.end) or _MAX_DT
+        dated_journals = [j for j in calendar.journal if j.dtstart is not None]
+        if not dated_journals:
+            return False
+        return any(
+            _journal_overlaps(j, start_dt, end_dt)
+            for j in generic_timeline(dated_journals, UTC).overlapping(start_dt, end_dt)
         )
     return False
 
