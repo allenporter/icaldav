@@ -383,3 +383,24 @@ async def test_evaluate_principal_search() -> None:
     result_default = await engine.evaluate_principal_search(p_store, query_default)
     assert len(result_default.responses) == 1
     assert result_default.responses[0].href == "/principals/testuser/"
+
+
+@pytest.mark.asyncio
+async def test_engine_supported_calendar_component_set_includes_vjournal() -> None:
+    """Calendar collections advertise VEVENT, VTODO, and VJOURNAL."""
+    engine = CoreWebDavEngine()
+    store = MemoryStore()
+    p_store = InMemoryPrincipalStore()
+    await store.create_collection("/work")
+
+    comp_tag = PropertyTag(CALDAV, "supported-calendar-component-set")
+    result = await engine.evaluate_propfind(
+        store,
+        p_store,
+        PropfindQuery(href="/work/", depth=0, requested_props=[comp_tag], user_id=None),
+    )
+    assert result.responses[0].propstats[0].properties[comp_tag] == [
+        "VEVENT",
+        "VTODO",
+        "VJOURNAL",
+    ]

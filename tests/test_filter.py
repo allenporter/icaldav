@@ -1,5 +1,7 @@
 """Unit tests for iCalendar content filtering."""
 
+import pytest
+
 from icaldav.filter import CompFilter, TimeRange, matches_comp_filter
 
 VEVENT_ICS = (
@@ -23,6 +25,41 @@ VTODO_ICS = (
     "UID:todo-1@example.com\r\n"
     "SUMMARY:Buy groceries\r\n"
     "END:VTODO\r\n"
+    "END:VCALENDAR"
+)
+
+VJOURNAL_ICS = (
+    "BEGIN:VCALENDAR\r\n"
+    "VERSION:2.0\r\n"
+    "PRODID:-//Test//Test//EN\r\n"
+    "BEGIN:VJOURNAL\r\n"
+    "UID:journal-1@example.com\r\n"
+    "DTSTART:20260715T100000Z\r\n"
+    "SUMMARY:Daily notes\r\n"
+    "END:VJOURNAL\r\n"
+    "END:VCALENDAR"
+)
+
+VJOURNAL_DATE_ICS = (
+    "BEGIN:VCALENDAR\r\n"
+    "VERSION:2.0\r\n"
+    "PRODID:-//Test//Test//EN\r\n"
+    "BEGIN:VJOURNAL\r\n"
+    "UID:journal-date@example.com\r\n"
+    "DTSTART;VALUE=DATE:20260715\r\n"
+    "SUMMARY:All-day journal\r\n"
+    "END:VJOURNAL\r\n"
+    "END:VCALENDAR"
+)
+
+VJOURNAL_UNDATED_ICS = (
+    "BEGIN:VCALENDAR\r\n"
+    "VERSION:2.0\r\n"
+    "PRODID:-//Test//Test//EN\r\n"
+    "BEGIN:VJOURNAL\r\n"
+    "UID:journal-2@example.com\r\n"
+    "SUMMARY:Undated notes\r\n"
+    "END:VJOURNAL\r\n"
     "END:VCALENDAR"
 )
 
@@ -185,3 +222,152 @@ def test_all_day_and_recurring_events() -> None:
     )
     assert matches_comp_filter(all_day_ics, july_15_filter) is True
     assert matches_comp_filter(rrule_ics, july_3_filter) is True
+
+
+def test_matches_comp_filter_vjournal() -> None:
+    """VJOURNAL matches component filters and RFC 4791 §9.9 time-range rules."""
+    journal_filter = CompFilter(
+        name="VCALENDAR", comp_filters=[CompFilter(name="VJOURNAL")]
+    )
+    assert matches_comp_filter(VJOURNAL_ICS, journal_filter) is True
+    assert matches_comp_filter(VJOURNAL_DATE_ICS, journal_filter) is True
+    assert matches_comp_filter(VJOURNAL_UNDATED_ICS, journal_filter) is True
+    assert matches_comp_filter(VEVENT_ICS, journal_filter) is False
+
+    july_filter = CompFilter(
+        name="VCALENDAR",
+        comp_filters=[
+            CompFilter(
+                name="VJOURNAL",
+                time_range=TimeRange(
+                    start="20260701T000000Z",
+                    end="20260801T000000Z",
+                ),
+            )
+        ],
+    )
+    aug_filter = CompFilter(
+        name="VCALENDAR",
+        comp_filters=[
+            CompFilter(
+                name="VJOURNAL",
+                time_range=TimeRange(
+                    start="20260801T000000Z",
+                    end="20260901T000000Z",
+                ),
+            )
+        ],
+    )
+    assert matches_comp_filter(VJOURNAL_ICS, july_filter) is True
+    assert matches_comp_filter(VJOURNAL_ICS, aug_filter) is False
+    assert matches_comp_filter(VJOURNAL_DATE_ICS, july_filter) is True
+    assert matches_comp_filter(VJOURNAL_DATE_ICS, aug_filter) is False
+    # Per RFC 4791 §9.9, VJOURNAL without DTSTART does not match a time-range filter
+    assert matches_comp_filter(VJOURNAL_UNDATED_ICS, july_filter) is False
+
+
+@pytest.mark.parametrize(
+    ("ics", "start", "end", "expected"),
+    [
+        # DATE-TIME DTSTART=20260715T100000Z: (start <= DTSTART) AND (end > DTSTART)
+        (VJOURNAL_ICS, "20260715T100000Z", "20260715T100001Z", True),
+        (VJOURNAL_ICS, "20260715T090000Z", "20260715T100000Z", False),
+        (VJOURNAL_ICS, "20260715T100001Z", "20260715T120000Z", False),
+        (VJOURNAL_ICS, "20260715T103000Z", "20260715T120000Z", False),
+        (VJOURNAL_ICS, "20260715T100000Z", "20260715T100000Z", False),
+        # DATE DTSTART=20260715: (start < DTSTART+P1D) AND (end > DTSTART)
+        (VJOURNAL_DATE_ICS, "20260714T000000Z", "20260715T000000Z", False),
+        (VJOURNAL_DATE_ICS, "20260715T235959Z", "20260716T120000Z", True),
+        (VJOURNAL_DATE_ICS, "20260716T000000Z", "20260717T000000Z", False),
+    ],
+    ids=[
+        "datetime-start-eq-dtstart",
+        "datetime-end-eq-dtstart",
+        "datetime-start-1s-after",
+        "datetime-start-30m-after",
+        "datetime-empty-interval-at-dtstart",
+        "date-end-eq-dtstart",
+        "date-start-1s-before-end",
+        "date-start-eq-dtstart-plus-1d",
+    ],
+)
+def test_vjournal_time_range_exact_boundaries(
+    ics: str, start: str, end: str, expected: bool
+) -> None:
+    """VJOURNAL time-range filtering obeys RFC 4791 §9.9 exact boundary rules."""
+    f = CompFilter(
+        name="VCALENDAR",
+        comp_filters=[
+            CompFilter(name="VJOURNAL", time_range=TimeRange(start=start, end=end))
+        ],
+    )
+    assert matches_comp_filter(ics, f) is expected
+
+
+def test_vjournal_recurring_and_tzid() -> None:
+    """Recurring and TZID VJOURNAL components expand and obey 0-second duration."""
+    rrule_journal = (
+        "BEGIN:VCALENDAR\r\n"
+        "VERSION:2.0\r\n"
+        "PRODID:-//Test//Test//EN\r\n"
+        "BEGIN:VJOURNAL\r\n"
+        "UID:rrule-journal@example.com\r\n"
+        "DTSTART:20260701T100000Z\r\n"
+        "RRULE:FREQ=DAILY;COUNT=5\r\n"
+        "SUMMARY:Daily log\r\n"
+        "END:VJOURNAL\r\n"
+        "END:VCALENDAR"
+    )
+    hit = CompFilter(
+        name="VCALENDAR",
+        comp_filters=[
+            CompFilter(
+                name="VJOURNAL",
+                time_range=TimeRange(start="20260703T100000Z", end="20260703T100001Z"),
+            )
+        ],
+    )
+    miss_after = CompFilter(
+        name="VCALENDAR",
+        comp_filters=[
+            CompFilter(
+                name="VJOURNAL",
+                time_range=TimeRange(start="20260703T103000Z", end="20260703T120000Z"),
+            )
+        ],
+    )
+    assert matches_comp_filter(rrule_journal, hit) is True
+    assert matches_comp_filter(rrule_journal, miss_after) is False
+
+    # 2026-07-15 10:00 America/New_York == 2026-07-15 14:00 UTC (EDT, UTC-4)
+    tz_journal = (
+        "BEGIN:VCALENDAR\r\n"
+        "VERSION:2.0\r\n"
+        "PRODID:-//Test//Test//EN\r\n"
+        "BEGIN:VJOURNAL\r\n"
+        "UID:tz-journal@example.com\r\n"
+        "DTSTART;TZID=America/New_York:20260715T100000\r\n"
+        "SUMMARY:NYC log\r\n"
+        "END:VJOURNAL\r\n"
+        "END:VCALENDAR"
+    )
+    tz_hit = CompFilter(
+        name="VCALENDAR",
+        comp_filters=[
+            CompFilter(
+                name="VJOURNAL",
+                time_range=TimeRange(start="20260715T140000Z", end="20260715T140001Z"),
+            )
+        ],
+    )
+    tz_miss = CompFilter(
+        name="VCALENDAR",
+        comp_filters=[
+            CompFilter(
+                name="VJOURNAL",
+                time_range=TimeRange(start="20260715T100000Z", end="20260715T110000Z"),
+            )
+        ],
+    )
+    assert matches_comp_filter(tz_journal, tz_hit) is True
+    assert matches_comp_filter(tz_journal, tz_miss) is False

@@ -37,6 +37,7 @@ from icaldav.xml.namespaces import (
     CALSERVER,
     DAV,
     DEFAULT_MAX_RESOURCE_SIZE,
+    DEFAULT_SUPPORTED_COMPONENTS,
     CalDavProp,
     CalServerProp,
     DavProp,
@@ -109,7 +110,7 @@ def _resolve_calendar_user_address_set(ctx: ResourceTarget) -> str | None:
 
 def _resolve_supported_calendar_component_set(ctx: ResourceTarget) -> list[str] | None:
     if ctx.kind == ResourceKind.CALENDAR:
-        return ["VEVENT", "VTODO"]
+        return list(DEFAULT_SUPPORTED_COMPONENTS)
     return None
 
 
