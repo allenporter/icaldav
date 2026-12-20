@@ -36,6 +36,7 @@ from icaldav.xml.namespaces import (
     CALDAV,
     CALSERVER,
     DAV,
+    DEFAULT_MAX_RESOURCE_SIZE,
     CalDavProp,
     CalServerProp,
     DavProp,
@@ -114,7 +115,7 @@ def _resolve_supported_calendar_component_set(ctx: ResourceTarget) -> list[str] 
 
 def _resolve_max_resource_size(ctx: ResourceTarget) -> str | None:
     if ctx.kind == ResourceKind.CALENDAR:
-        return "10485760"
+        return str(DEFAULT_MAX_RESOURCE_SIZE)
     return None
 
 
