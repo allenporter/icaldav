@@ -34,7 +34,7 @@ sections:
         summary: "Must parse <DAV:limit><DAV:nresults> element in sync-collection REPORT requests."
         status: "implemented"
         maturity: "production_grade"
-        details: "SyncCollectionRequest and parse_sync_collection parse integer nresults limit; verified by compliance suite."
+        details: "SyncCollectionQuery and parse_sync_collection parse integer nresults limit; verified by compliance suite."
 
       - id: "REQ-6578-3.7-2"
         summary: "Must support multi-page token pagination and return intermediate sync tokens when results are truncated."
