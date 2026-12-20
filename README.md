@@ -4,7 +4,7 @@
 [![PyPI version](https://img.shields.io/pypi/v/icaldav.svg)](https://pypi.org/project/icaldav/)
 [![Documentation](https://img.shields.io/badge/docs-allenporter.github.io%2Ficaldav-blue)](https://allenporter.github.io/icaldav/)
 
-A modern, local-first CalDAV client engine and embeddable ASGI server for Python, powered by [`ical`](https://github.com/allenporter/ical).
+A modern, local-first CalDAV client engine and embeddable `aiohttp` server for Python, powered by [`ical`](https://github.com/allenporter/ical).
 
 `icaldav` transforms CalDAV from a notoriously brittle network protocol into a fast, reliable local synchronization pipeline. By pairing `ical`'s type-safe data processing and recurrence engine with an `asyncio`-native sync engine and embeddable server router, `icaldav` completes the Python calendar ecosystem.
 
@@ -24,7 +24,7 @@ Rather than relying on distant servers to perform complex date filtering or recu
 | **Data Engine** | ✅ `ical` (Pydantic v2) | ❌ `icalendar` / `vobject` | ❌ None (raw XML/strings) |
 | **Recurrence Handling** | ✅ Local & exact (`Timeline`) | ⚠️ Relies on client (`icalendar`) | ❌ None |
 | **Incremental Sync** | ✅ RFC 6578 + ETag Fallback | ⚠️ Experimental | ❌ Manual |
-| **Embeddable Server** | ✅ ASGI Router included | ❌ Client only | ❌ Client only |
+| **Embeddable Server** | ✅ `aiohttp` Router included | ❌ Client only | ❌ Client only |
 | **Type Safety** | ✅ Strict `py.typed` | ⚠️ In progress | ❌ None |
 
 ---
@@ -34,7 +34,7 @@ Rather than relying on distant servers to perform complex date filtering or recu
 - **⚡ Async Client (`CalDavClient`):** Built with `asyncio` and `aiohttp` for high-performance HTTP communication and type-safe `ical` Pydantic models.
 - **🔄 Resilient Sync Engine (`CalDavSyncManager`):** Supports **RFC 6578 (WebDAV Collection Synchronization)** for single-request delta fetches, with automatic **ETag fallback** for non-RFC 6578 servers (e.g. Radicale, iCloud).
 - **🧩 Local-First Recurrence & Queries:** Performs time-range slicing and recurrence expansions locally via `ical`'s `Timeline`, avoiding server-side `calendar-query` bugs.
-- **🚀 Embeddable ASGI Server Router (`CalDavRouter`):** Mount a minimalist CalDAV server endpoint into FastAPI, Starlette, or `aiohttp` applications to expose calendars to native iOS, macOS, or Thunderbird clients.
+- **🚀 Embeddable Server Router (`CalDavRouter`):** Mount a standards-compliant CalDAV server into `aiohttp` applications to expose calendars to native iOS, macOS, DAVx⁵, or Thunderbird clients.
 
 ---
 
@@ -60,31 +60,38 @@ Requires Python 3.13+.
 
 ```python
 import asyncio
-from icaldav import CalDavClient, CalDavSyncManager
+from icaldav.client.auth import AuthProfile
+from icaldav.client.client import CalDavClient
+from icaldav.client.sync import CalDavSyncManager
 from icaldav.store.sqlite import SQLiteStore
 
 
-async def main():
-    async with CalDavClient(
-        url="https://caldav.example.com",
+async def main() -> None:
+    profile = AuthProfile(
+        server_url="https://caldav.example.com",
         username="user",
         password="password",
-    ) as client:
-        # Discover calendar collections
-        calendars = await client.get_calendars()
-        calendar = calendars[0]
+    )
+    store = SQLiteStore("calendar_cache.db")
+    try:
+        async with CalDavClient(auth_profile=profile) as client:
+            sync_manager = CalDavSyncManager(
+                client=client,
+                collection_url="https://caldav.example.com/calendars/user/work/",
+                store=store,
+            )
+            result = await sync_manager.sync()
+            print(
+                f"Synced via {result.path_used.value}: "
+                f"+{result.added} ~{result.updated} -{result.deleted}"
+            )
 
-        # Sync events down to a local store
-        store = SQLiteStore("calendar_cache.db")
-        sync_manager = CalDavSyncManager(
-            client=client, collection=calendar, store=store
-        )
-        await sync_manager.run()
-
-        # Query locally using `ical`'s timeline
-        local_calendar = await store.get_calendar()
-        for event in local_calendar.timeline.today():
-            print(f"{event.start}: {event.summary}")
+            # Query locally using `ical`'s timeline
+            local_calendar = await sync_manager.get_calendar()
+            for event in local_calendar.timeline.today():
+                print(f"{event.start}: {event.summary}")
+    finally:
+        await store.close()
 
 
 asyncio.run(main())
@@ -93,17 +100,15 @@ asyncio.run(main())
 ### Embedding a CalDAV Server Endpoint
 
 ```python
-from fastapi import FastAPI
-from icaldav.server import CalDavRouter
-from icaldav.provider import LocalCalendarProvider
+from aiohttp import web
+from icaldav.server.router import create_app
+from icaldav.store.sqlite import SQLiteStore
 
-app = FastAPI()
+store = SQLiteStore("calendar.db")
+app = create_app(store)
 
 # Expose local calendars to native mobile & desktop clients
-app.include_router(
-    CalDavRouter(provider=LocalCalendarProvider()),
-    prefix="/caldav",
-)
+web.run_app(app, host="127.0.0.1", port=8080)
 ```
 
 ---
