@@ -21,13 +21,19 @@ Dual-Path Synchronization Strategy:
 
 Example:
     ```python
-    from icaldav.client import CalDavClient
+    from icaldav.client.auth import AuthProfile
+    from icaldav.client.client import CalDavClient
     from icaldav.client.sync import CalDavSyncManager
     from icaldav.store.memory import MemoryStore
 
     store = MemoryStore()
-    async with CalDavClient("https://caldav.example.com", auth=...) as client:
-        sync_mgr = CalDavSyncManager(client, "/calendars/user/work/", store)
+    profile = AuthProfile(
+        server_url="https://caldav.example.com", username="user", password="secret"
+    )
+    async with CalDavClient(auth_profile=profile) as client:
+        sync_mgr = CalDavSyncManager(
+            client, "https://caldav.example.com/calendars/user/work/", store
+        )
         result = await sync_mgr.sync()
         calendar = await sync_mgr.get_calendar()
         for event in calendar.events:
@@ -112,7 +118,7 @@ class CalDavSyncManager:
 
         Args:
             client: Active CalDavClient instance bound to the user's authenticated session.
-            collection_url: Target remote calendar collection URI path (e.g. "/work/").
+            collection_url: Target remote calendar collection URL (or relative path when using a base_url session).
             store: Account-scoped LocalStore instance (MemoryStore or SQLiteStore).
         """
         self.client = client

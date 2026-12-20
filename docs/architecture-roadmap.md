@@ -19,32 +19,32 @@ Progress tracking and task breakdown for decoupling WebDAV handlers from XML ser
 - [x] **AST Architecture Linter (`script/check-architecture`)**: Built automated linter integrated into `./script/lint`.
 - [x] **Legacy Violation Tracking**: Configured soft-allowlist tracking 2 legacy handler imports (`propfind.py`, `report.py`) while blocking new violations.
 
-### Phase 2: Core Intermediate Representation (IR) Engine (`icaldav/engine/`)
-- [ ] **Create Core Engine Models (`icaldav/engine/models.py`)**:
+### Phase 2: Core Intermediate Representation (IR) Engine (`icaldav/engine/`) (Completed)
+- [x] **Create Core Engine Models (`icaldav/engine/models.py`)**:
   - Define `PropfindQuery`, `SyncCollectionQuery`, `CalendarQuery`, `CalendarMultigetQuery`, and `PrincipalSearchQuery` request dataclasses.
   - Define `WebDavMultiStatus`, `WebDavResourceStatus`, and `PropstatBlock` response dataclasses.
-- [ ] **Create Core WebDAV Engine (`icaldav/engine/core.py`)**:
+- [x] **Create Core WebDAV Engine (`icaldav/engine/core.py`)**:
   - Implement `evaluate_propfind()`, `evaluate_calendar_query()`, `evaluate_calendar_multiget()`, `evaluate_sync_collection()`, and `evaluate_principal_search()`.
   - Ensure methods operate purely on dataclasses and `LocalStore`/`PrincipalStore` interfaces.
-- [ ] **Pure Engine Unit Tests (`tests/engine/`)**:
+- [x] **Pure Engine Unit Tests (`tests/engine/`)**:
   - Add domain tests for `CoreWebDavEngine` testing store interactions without HTTP or XML string matching.
 
-### Phase 3: Protocol Decoders & Encoders Refactoring (`icaldav/xml/`)
-- [ ] **Decouple XML Root Tag Inspection**:
+### Phase 3: Protocol Decoders & Encoders Refactoring (`icaldav/xml/`) (Completed)
+- [x] **Decouple XML Root Tag Inspection**:
   - Create `parse_report_root_tag(xml_bytes)` in `icaldav/xml/report/request.py`.
   - Create `parse_propfind_root_tag(xml_bytes)` in `icaldav/xml/propfind/request.py`.
-- [ ] **Encapsulate XML Response Formatting**:
+- [x] **Encapsulate XML Response Formatting**:
   - Move XML multi-status element generation entirely into `icaldav/xml/propfind/response.py` and `icaldav/xml/report/response.py`.
 
-### Phase 4: Handler Refactoring & Violation Elimination
-- [ ] **Refactor `PropfindHandler` (`icaldav/server/handlers/propfind.py`)**:
+### Phase 4: Handler Refactoring & Violation Elimination (Completed)
+- [x] **Refactor `PropfindHandler` (`icaldav/server/handlers/propfind.py`)**:
   - Remove direct `xml.etree` imports (`import xml.etree.ElementTree as ET`).
-  - Route incoming requests through `parse_propfind_request()` -> `engine.evaluate_propfind()` -> `build_propfind_xml()`.
-- [ ] **Refactor `ReportHandler` (`icaldav/server/handlers/report.py`)**:
+  - Route incoming requests through `parse_propfind_request()` -> `engine.evaluate_propfind()` -> `build_propfind_response_xml()`.
+- [x] **Refactor `ReportHandler` (`icaldav/server/handlers/report.py`)**:
   - Remove direct `xml.etree` imports (`import xml.etree.ElementTree as ET`).
-  - Route incoming requests through `parse_report_request()` -> `engine.evaluate_report()` -> `build_report_xml()`.
-- [ ] **Eliminate Allowlist in `script/check-architecture`**:
-  - Remove `KNOWN_LEGACY_XML_HANDLERS` allowlist in `script/check-architecture`, enforcing 0 architecture violations across the entire codebase.
+  - Route incoming requests through `parse_report_root_tag()` + per-report parsers -> `engine.evaluate_*()` -> `build_report_response()` / `build_propfind_response_xml()`.
+- [x] **Clear Legacy Allowlist in `script/check-architecture`**:
+  - Emptied `KNOWN_LEGACY_XML_HANDLERS` in `script/check-architecture`, enforcing 0 architecture violations across the entire codebase.
 
 ### Phase 5: Alternative Serializer Readiness (jCal / RFC 7265)
 - [ ] **Validate Serializer Swap**:
@@ -57,7 +57,7 @@ Progress tracking and task breakdown for decoupling WebDAV handlers from XML ser
 | Phase | Description | Status |
 |---|---|---|
 | **Phase 1** | Foundation & Boundary Isolation | **100% Complete** |
-| **Phase 2** | Core IR Engine (`icaldav/engine/`) | **0% (Next Up)** |
-| **Phase 3** | Decoders & Encoders Refactoring (`icaldav/xml/`) | **0%** |
-| **Phase 4** | Handler Refactoring & 0 Violations | **0%** |
-| **Phase 5** | Alternative Serializer Readiness (jCal) | **0%** |
+| **Phase 2** | Core IR Engine (`icaldav/engine/`) | **100% Complete** |
+| **Phase 3** | Decoders & Encoders Refactoring (`icaldav/xml/`) | **100% Complete** |
+| **Phase 4** | Handler Refactoring & 0 Violations | **100% Complete** |
+| **Phase 5** | Alternative Serializer Readiness (jCal) | **0% (Optional)** |
