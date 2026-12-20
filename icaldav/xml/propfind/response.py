@@ -17,6 +17,7 @@ from icaldav.xml.namespaces import (
     CALDAV,
     CALSERVER,
     DAV,
+    DEFAULT_MAX_RESOURCE_SIZE,
     DEFAULT_SUPPORTED_COMPONENTS,
     CalDavProp,
     CalServerProp,
@@ -172,7 +173,7 @@ def create_property_element(
         if tag == CalDavProp.MAX_RESOURCE_SIZE:
             if target.kind == ResourceKind.CALENDAR:
                 mrs = ET.Element(qname(CALDAV, CalDavProp.MAX_RESOURCE_SIZE))
-                mrs.text = "10485760"
+                mrs.text = str(DEFAULT_MAX_RESOURCE_SIZE)
                 return mrs
             return None
 

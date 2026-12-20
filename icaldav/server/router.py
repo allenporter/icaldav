@@ -14,6 +14,7 @@ from icaldav.server.handlers.report import ReportHandler
 from icaldav.server.handlers.resource import ResourceHandler
 from icaldav.store.principal import PrincipalStore
 from icaldav.store.types import LocalStore
+from icaldav.xml.namespaces import DEFAULT_MAX_RESOURCE_SIZE
 
 
 class CalDavRouter:
@@ -48,7 +49,7 @@ class CalDavRouter:
         Returns:
             Configured aiohttp.web.Application ready to serve requests or be tested.
         """
-        app = web.Application(client_max_size=2 * 1024 * 1024)  # 2MB limit
+        app = web.Application(client_max_size=DEFAULT_MAX_RESOURCE_SIZE)
 
         # Discovery & Autodiscovery (RFC 6764 §5, RFC 5397 §3)
         app.router.add_route("GET", "/.well-known/caldav", handle_well_known)

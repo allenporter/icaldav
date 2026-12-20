@@ -94,6 +94,7 @@ class CalServerProp(StrEnum):
 
 
 DEFAULT_SUPPORTED_COMPONENTS = ("VEVENT", "VTODO", "VJOURNAL")
+DEFAULT_MAX_RESOURCE_SIZE = 10 * 1024 * 1024  # 10 MiB (RFC 4791 §5.2.5)
 
 
 def qname(ns: str, tag: str) -> str:
