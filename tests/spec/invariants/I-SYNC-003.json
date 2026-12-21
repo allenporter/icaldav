@@ -1,0 +1,102 @@
+{
+  "id": "I-SYNC-003",
+  "title": "Incremental Delta Accuracy, Wire Shape, and Multi-Change Collapse",
+  "scope": "TRANSITION",
+  "authority": "MUST",
+  "citations": [
+    {
+      "rfc": 6578,
+      "section": "3.2",
+      "quote": "For members that have changed (i.e., are new or have had their mapped resource modified), the DAV:response MUST contain at least one DAV:propstat element and MUST NOT contain any DAV:status element."
+    },
+    {
+      "rfc": 6578,
+      "section": "3.2",
+      "quote": "For members that have been removed, the DAV:response MUST contain one DAV:status with a value set to '404 Not Found' and MUST NOT contain any DAV:propstat element."
+    },
+    {
+      "rfc": 6578,
+      "section": "3.5.1",
+      "quote": "In the case where a mapping between a member URL and the target collection was removed, then a new mapping with the same URI was created, the member URL MUST be reported as changed and MUST NOT be reported as removed."
+    },
+    {
+      "rfc": 6578,
+      "section": "3.5.2",
+      "quote": "If a member was added (and its mapped resource possibly modified), then removed between two synchronization report requests, it MUST be reported as removed."
+    }
+  ],
+  "statement": "An un-truncated incremental DAV:sync-collection report MUST report created, modified, and delete-then-recreated members with >=1 DAV:propstat and zero direct DAV:status, MUST report deleted and create-then-deleted members with one direct 404 DAV:status and zero DAV:propstat, and MUST report each member URL at most once.",
+  "rationale": "Clients distinguish additions/updates from deletions strictly by the presence of DAV:propstat vs direct 404 DAV:status on each DAV:response.",
+  "check": "sync_incremental_delta_wire_shape_and_collapse",
+  "positive_examples": [
+    {
+      "name": "valid-changed-and-removed-wire-shape",
+      "before": {
+        "expected_changed": ["/work/new.ics", "/work/recreated.ics"],
+        "expected_removed": ["/work/del.ics", "/work/ephemeral.ics"]
+      },
+      "response": {
+        "status": 207,
+        "entries": [
+          {"href": "/work/new.ics", "propstat_count": 1, "direct_statuses": []},
+          {"href": "/work/recreated.ics", "propstat_count": 1, "direct_statuses": []},
+          {"href": "/work/del.ics", "propstat_count": 0, "direct_statuses": ["HTTP/1.1 404 Not Found"]},
+          {"href": "/work/ephemeral.ics", "propstat_count": 0, "direct_statuses": ["HTTP/1.1 404 Not Found"]}
+        ]
+      }
+    }
+  ],
+  "negative_examples": [
+    {
+      "name": "removed-member-wrapped-in-propstat",
+      "before": {
+        "expected_changed": [],
+        "expected_removed": ["/work/del.ics"]
+      },
+      "response": {
+        "status": 207,
+        "entries": [
+          {"href": "/work/del.ics", "propstat_count": 1, "direct_statuses": []}
+        ]
+      }
+    },
+    {
+      "name": "changed-member-has-direct-status",
+      "before": {
+        "expected_changed": ["/work/new.ics"],
+        "expected_removed": []
+      },
+      "response": {
+        "status": 207,
+        "entries": [
+          {"href": "/work/new.ics", "propstat_count": 1, "direct_statuses": ["HTTP/1.1 200 OK"]}
+        ]
+      }
+    },
+    {
+      "name": "duplicate-changed-and-removed-href",
+      "before": {
+        "expected_changed": ["/work/recreated.ics"],
+        "expected_removed": []
+      },
+      "response": {
+        "status": 207,
+        "entries": [
+          {"href": "/work/recreated.ics", "propstat_count": 1, "direct_statuses": []},
+          {"href": "/work/recreated.ics", "propstat_count": 0, "direct_statuses": ["HTTP/1.1 404 Not Found"]}
+        ]
+      }
+    },
+    {
+      "name": "missing-removed-ephemeral-tombstone",
+      "before": {
+        "expected_changed": [],
+        "expected_removed": ["/work/ephemeral.ics"]
+      },
+      "response": {
+        "status": 207,
+        "entries": []
+      }
+    }
+  ]
+}
