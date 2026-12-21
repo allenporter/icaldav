@@ -21,6 +21,7 @@ from icaldav.xml.namespaces import (
     DEFAULT_SUPPORTED_COMPONENTS,
     XML_INFOSET_PREFIX,
     CalDavProp,
+    CalDavReport,
     CalServerProp,
     DavProp,
     qname,
@@ -71,9 +72,9 @@ def _build_supported_report_set_property(kind: ResourceKind) -> ET.Element | Non
         return None
     srs = ET.Element(qname(DAV, DavProp.SUPPORTED_REPORT_SET))
     for r_ns, r_tag in (
-        (CALDAV, "calendar-query"),
-        (CALDAV, "calendar-multiget"),
-        (CALDAV, "free-busy-query"),
+        (CALDAV, CalDavReport.CALENDAR_QUERY),
+        (CALDAV, CalDavReport.CALENDAR_MULTIGET),
+        (CALDAV, CalDavReport.FREE_BUSY_QUERY),
     ):
         sr = ET.SubElement(srs, qname(DAV, "supported-report"))
         rep = ET.SubElement(sr, qname(DAV, "report"))

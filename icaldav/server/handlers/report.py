@@ -25,7 +25,7 @@ from icaldav.store.types import (
     ResourcePath,
 )
 from icaldav.xml.error import build_dav_error_xml
-from icaldav.xml.namespaces import CALDAV, DAV
+from icaldav.xml.namespaces import CALDAV, DAV, CalDavReport, DavReport
 from icaldav.xml.propfind.response import build_propfind_response_xml
 from icaldav.xml.report.request import (
     parse_calendar_multiget,
@@ -78,7 +78,7 @@ class ReportHandler:
         if not root_tag:
             return web.Response(status=400, text="Invalid XML")
 
-        if root_tag == "free-busy-query":
+        if root_tag == CalDavReport.FREE_BUSY_QUERY:
             return await self._handle_free_busy_query(
                 request, collection_id, resource_id, body_bytes
             )
@@ -98,13 +98,13 @@ class ReportHandler:
         body_bytes: bytes,
     ) -> web.Response:
         """Dispatch a collection-scoped REPORT request by root element local name."""
-        if root_tag == "calendar-query":
+        if root_tag == CalDavReport.CALENDAR_QUERY:
             return await self._handle_calendar_query(request, collection_id, body_bytes)
-        if root_tag == "calendar-multiget":
+        if root_tag == CalDavReport.CALENDAR_MULTIGET:
             return await self._handle_calendar_multiget(collection_id, body_bytes)
-        if root_tag == "principal-property-search":
+        if root_tag == DavReport.PRINCIPAL_PROPERTY_SEARCH:
             return await self._handle_principal_property_search(request, body_bytes)
-        if root_tag == "sync-collection":
+        if root_tag == DavReport.SYNC_COLLECTION:
             return await self._handle_sync_collection(
                 request, collection_id, body_bytes
             )

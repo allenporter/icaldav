@@ -102,6 +102,82 @@ class CalServerProp(StrEnum):
     """Collection change tag URI for fast client sync diffing."""
 
 
+class DavReport(StrEnum):
+    """Standard WebDAV REPORT root element local tag names (RFC 3253, RFC 3744, RFC 6578)."""
+
+    EXPAND_PROPERTY = "expand-property"
+    """Expands href-valued properties in a single request. RFC 3253 §3.8."""
+
+    PRINCIPAL_PROPERTY_SEARCH = "principal-property-search"
+    """Searches principal resources by property criteria. RFC 3744 §9.4."""
+
+    SYNC_COLLECTION = "sync-collection"
+    """Incremental collection synchronization report. RFC 6578 §3.2."""
+
+
+class DavTag(StrEnum):
+    """Standard WebDAV structural/request XML element local tag names (RFC 4918, RFC 3744, RFC 6578)."""
+
+    PROP = "prop"
+    """Container for property names or values. RFC 4918 §14.18."""
+
+    HREF = "href"
+    """URI reference element. RFC 4918 §14.7."""
+
+    PROPERTY_SEARCH = "property-search"
+    """Search criterion container inside principal-property-search. RFC 3744 §9.4."""
+
+    MATCH = "match"
+    """Substring match value inside property-search. RFC 3744 §9.4."""
+
+    SYNC_LEVEL = "sync-level"
+    """Synchronization depth scope ('1' or 'infinite') inside sync-collection. RFC 6578 §6.3."""
+
+    LIMIT = "limit"
+    """Result-count limit container inside sync-collection. RFC 5323 §5.17, RFC 6578 §3.7."""
+
+    NRESULTS = "nresults"
+    """Maximum number of results inside DAV:limit. RFC 5323 §5.17."""
+
+
+class CalDavReport(StrEnum):
+    """Standard CalDAV REPORT root element local tag names (RFC 4791)."""
+
+    CALENDAR_QUERY = "calendar-query"
+    """Filters calendar object resources by component/property/time-range criteria. RFC 4791 §7.8."""
+
+    CALENDAR_MULTIGET = "calendar-multiget"
+    """Batch-retrieves specific calendar object resources by href. RFC 4791 §7.9."""
+
+    FREE_BUSY_QUERY = "free-busy-query"
+    """Generates a VFREEBUSY component over a bounded time range. RFC 4791 §7.10."""
+
+
+class CalDavFilterTag(StrEnum):
+    """Standard CalDAV query filter XML element local tag names (RFC 4791 §9.7–§9.9)."""
+
+    FILTER = "filter"
+    """Top-level filter container inside calendar-query. RFC 4791 §9.7."""
+
+    COMP_FILTER = "comp-filter"
+    """Component filter matching iCalendar components (VCALENDAR, VEVENT, etc.). RFC 4791 §9.7.1."""
+
+    PROP_FILTER = "prop-filter"
+    """Property filter matching iCalendar properties (SUMMARY, UID, etc.). RFC 4791 §9.7.2."""
+
+    PARAM_FILTER = "param-filter"
+    """Parameter filter matching iCalendar property parameters (CN, PARTSTAT, etc.). RFC 4791 §9.7.3."""
+
+    IS_NOT_DEFINED = "is-not-defined"
+    """Matches when the enclosing component, property, or parameter is absent. RFC 4791 §9.7.4."""
+
+    TEXT_MATCH = "text-match"
+    """Substring collation match against a property or parameter value. RFC 4791 §9.7.5."""
+
+    TIME_RANGE = "time-range"
+    """UTC half-open [start, end) temporal overlap constraint. RFC 4791 §9.9."""
+
+
 DEFAULT_SUPPORTED_COMPONENTS = ("VEVENT", "VTODO", "VJOURNAL")
 DEFAULT_MAX_RESOURCE_SIZE = 10 * 1024 * 1024  # 10 MiB (RFC 4791 §5.2.5)
 
