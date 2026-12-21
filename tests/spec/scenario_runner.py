@@ -723,9 +723,7 @@ def _generate_one_step(
     slots: tuple[str, ...],
     include_known_defects: bool,
 ) -> Step:
-    op_pool = ["put", "put", "proppatch", "copy", "move", "multiget", "sync"]
-    if include_known_defects:
-        op_pool.append("delete")
+    op_pool = ["put", "put", "delete", "proppatch", "copy", "move", "multiget", "sync"]
     op = rng.choice(op_pool)
     col = rng.choice(cols)
     other = cols[1] if col == cols[0] else cols[0]
