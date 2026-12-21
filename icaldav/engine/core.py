@@ -350,13 +350,9 @@ class CoreWebDavEngine:
 
         all_resources = await store.get_resources(collection)
         include_etag = (
-            any(p.name == "getetag" and p.namespace == DAV for p in query.props)
-            if query.props
-            else True
+            PropertyTag(DAV, DavProp.GETETAG) in query.props if query.props else True
         )
-        include_data = any(
-            p.name == "calendar-data" and p.namespace == CALDAV for p in query.props
-        )
+        include_data = PropertyTag(CALDAV, CalDavProp.CALENDAR_DATA) in query.props
 
         matched = []
         for resource in all_resources:
@@ -388,13 +384,9 @@ class CoreWebDavEngine:
             ReportMultiStatus containing resolved resources.
         """
         include_etag = (
-            any(p.name == "getetag" and p.namespace == DAV for p in query.props)
-            if query.props
-            else True
+            PropertyTag(DAV, DavProp.GETETAG) in query.props if query.props else True
         )
-        include_data = any(
-            p.name == "calendar-data" and p.namespace == CALDAV for p in query.props
-        )
+        include_data = PropertyTag(CALDAV, CalDavProp.CALENDAR_DATA) in query.props
 
         found = []
         missing = []
