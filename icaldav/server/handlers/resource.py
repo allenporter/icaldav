@@ -252,19 +252,18 @@ class ResourceHandler:
                     content_type="application/xml",
                     charset="utf-8",
                 )
-        for other in await self.store.get_resources(path.collection_path):
-            if other.path == path:
-                continue
-            other_uid = other.uid or extract_calendar_uid(other.ics_data)
-            if other_uid == uid:
-                return web.Response(
-                    status=403,
-                    body=build_dav_error_xml(
-                        CALDAV, "no-uid-conflict", href=other.path.canonical
-                    ),
-                    content_type="application/xml",
-                    charset="utf-8",
-                )
+        conflict_path = await self.store.find_resource_by_uid(
+            path.collection_path, uid, exclude_path=path
+        )
+        if conflict_path is not None:
+            return web.Response(
+                status=403,
+                body=build_dav_error_xml(
+                    CALDAV, "no-uid-conflict", href=conflict_path.canonical
+                ),
+                content_type="application/xml",
+                charset="utf-8",
+            )
         return None
 
     @path_args

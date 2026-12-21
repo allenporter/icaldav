@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from ical.calendar_stream import IcsCalendarStream
+from ical.calendar import Calendar
 from ical.exceptions import CalendarError
 from ical.parsing.component import ParsedComponent, parse_content
 
@@ -36,7 +36,7 @@ def _extract_raw_uids(vcal: ParsedComponent) -> tuple[set[str], list[str | None]
 
 
 def validate_calendar_object(ics_data: str) -> CalendarValidationResult:
-    """Validate raw iCalendar text against RFC 4791 §4.1 & §5.3.2.1.
+    """Validate raw iCalendar text against RFC 4791 §4.1 & §5.3.2.1 in a single parse pass.
 
     Checks:
     - Syntactically valid iCalendar (`CALDAV:valid-calendar-data`).
@@ -48,11 +48,15 @@ def validate_calendar_object(ics_data: str) -> CalendarValidationResult:
     """
     try:
         parsed = parse_content(ics_data)
-        cal = IcsCalendarStream.calendar_from_ics(ics_data)
     except (CalendarError, ValueError):
         return CalendarValidationResult(error_condition="valid-calendar-data")
 
     if len(parsed) != 1 or parsed[0].name.lower() != "vcalendar":
+        return CalendarValidationResult(error_condition="valid-calendar-data")
+
+    try:
+        cal = Calendar.model_validate(parsed[0].as_dict())
+    except (CalendarError, ValueError):
         return CalendarValidationResult(error_condition="valid-calendar-data")
 
     if cal.method is not None:
@@ -75,5 +79,14 @@ def validate_calendar_object(ics_data: str) -> CalendarValidationResult:
 
 
 def extract_calendar_uid(ics_data: str) -> str | None:
-    """Best-effort UID extraction for stored calendar object resources."""
-    return validate_calendar_object(ics_data).uid
+    """Lightweight UID extraction without full Pydantic Calendar model construction."""
+    try:
+        parsed = parse_content(ics_data)
+    except (CalendarError, ValueError):
+        return None
+    if len(parsed) != 1 or parsed[0].name.lower() != "vcalendar":
+        return None
+    _, uids = _extract_raw_uids(parsed[0])
+    if not uids or any(u is None for u in uids) or len(set(uids)) != 1:
+        return None
+    return uids[0]

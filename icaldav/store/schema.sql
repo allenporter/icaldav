@@ -42,6 +42,7 @@ CREATE TABLE IF NOT EXISTS principals (
 );
 
 CREATE INDEX IF NOT EXISTS idx_resources_collection ON resources(collection_path);
+CREATE INDEX IF NOT EXISTS idx_resources_collection_uid ON resources(collection_path, uid);
 CREATE INDEX IF NOT EXISTS idx_tombstones_collection ON tombstones(collection_path);
 CREATE INDEX IF NOT EXISTS idx_principals_email ON principals(email);
 

@@ -271,6 +271,38 @@ class SQLiteStore(LocalStore):
         coll = CollectionPath.parse(collection)
         return await self._execute_sync(self._sync_get_resources, coll.canonical)
 
+    def _sync_find_resource_by_uid(
+        self, coll_str: str, uid: str, exclude_str: str | None
+    ) -> ResourcePath | None:
+        conn = self._get_connection()
+        if exclude_str is not None:
+            row = conn.execute(
+                "SELECT path FROM resources "
+                "WHERE collection_path = ? AND uid = ? AND path != ? LIMIT 1",
+                (coll_str, uid, exclude_str),
+            ).fetchone()
+        else:
+            row = conn.execute(
+                "SELECT path FROM resources "
+                "WHERE collection_path = ? AND uid = ? LIMIT 1",
+                (coll_str, uid),
+            ).fetchone()
+        return ResourcePath.parse(row["path"]) if row else None
+
+    async def find_resource_by_uid(
+        self,
+        collection: CollectionPath | str,
+        uid: str,
+        *,
+        exclude_path: ResourcePath | None = None,
+    ) -> ResourcePath | None:
+        """Return a resource path in `collection` matching `uid` via indexed lookup."""
+        coll = CollectionPath.parse(collection)
+        exclude_str = exclude_path.canonical if exclude_path is not None else None
+        return await self._execute_sync(
+            self._sync_find_resource_by_uid, coll.canonical, uid, exclude_str
+        )
+
     def _sync_collection_exists(self, coll_str: str) -> bool:
         conn = self._get_connection()
         row = conn.execute(

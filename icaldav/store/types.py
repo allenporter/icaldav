@@ -239,6 +239,20 @@ class LocalStore(Protocol):
         """
         ...
 
+    async def find_resource_by_uid(
+        self,
+        collection: CollectionPath,
+        uid: str,
+        *,
+        exclude_path: ResourcePath | None = None,
+    ) -> ResourcePath | None:
+        """Return the path of a resource in `collection` matching `uid`, if any.
+
+        Used by CalDAV PUT/COPY/MOVE (RFC 4791 §5.3.2.1) for O(1)/O(log N)
+        CALDAV:no-uid-conflict checks without loading full ICS payloads.
+        """
+        ...
+
     async def collection_exists(self, collection: CollectionPath) -> bool:
         """Check whether a CollectionPath exists in the store.
 
