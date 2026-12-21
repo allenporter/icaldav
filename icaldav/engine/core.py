@@ -10,6 +10,8 @@ RFC References:
     - RFC 3744: WebDAV Access Control Protocol
 """
 
+from datetime import UTC, tzinfo
+
 from icaldav.engine.models import (
     CalendarMultigetQuery,
     CalendarQuery,
@@ -23,6 +25,7 @@ from icaldav.engine.models import (
     WebDavMultiStatus,
     WebDavResourceStatus,
 )
+from icaldav.engine.validation import parse_calendar_timezone
 from icaldav.filter import matches_comp_filter, validate_comp_filter
 from icaldav.store.principal import PrincipalStore
 from icaldav.store.types import (
@@ -42,6 +45,7 @@ from icaldav.xml.namespaces import (
     CalServerProp,
     DavProp,
 )
+from icaldav.xml.proppatch.request import extract_plain_text_property_value
 
 # --- Individual Property Resolvers to Enforce McCabe C901 (Complexity <= 8) ---
 
@@ -149,6 +153,14 @@ RESOLVER_REGISTRY = {
 }
 
 
+_ALLPROP_EXCLUDED_PROPS = frozenset(
+    {
+        PropertyTag(CALDAV, CalDavProp.CALENDAR_DESCRIPTION),
+        PropertyTag(CALDAV, CalDavProp.CALENDAR_TIMEZONE),
+    }
+)
+
+
 def _resolve_all_props(
     ctx: ResourceTarget,
 ) -> dict[PropertyTag, str | list[str] | list[PropertyTag]]:
@@ -159,7 +171,7 @@ def _resolve_all_props(
             ok_props[PropertyTag(ns, name)] = val
     if ctx.custom_properties:
         for tag, custom_val in ctx.custom_properties.items():
-            if tag not in ok_props:
+            if tag not in ok_props and tag not in _ALLPROP_EXCLUDED_PROPS:
                 ok_props[tag] = custom_val
     return ok_props
 
@@ -349,6 +361,17 @@ class CoreWebDavEngine:
             return ReportMultiStatus(responses=[])
 
         all_resources = await store.get_resources(collection)
+        coll_props = await store.get_properties(collection)
+        default_tz: tzinfo = UTC
+        raw_tz = coll_props.get(PropertyTag(CALDAV, CalDavProp.CALENDAR_TIMEZONE))
+        if raw_tz:
+            try:
+                default_tz = parse_calendar_timezone(
+                    extract_plain_text_property_value(raw_tz)
+                )
+            except ValueError:
+                default_tz = UTC
+
         include_etag = (
             PropertyTag(DAV, DavProp.GETETAG) in query.props if query.props else True
         )
@@ -356,7 +379,9 @@ class CoreWebDavEngine:
 
         matched = []
         for resource in all_resources:
-            if matches_comp_filter(resource.ics_data, query.comp_filter):
+            if matches_comp_filter(
+                resource.ics_data, query.comp_filter, default_tz=default_tz
+            ):
                 matched.append(
                     ReportResource(
                         href=resource.href,

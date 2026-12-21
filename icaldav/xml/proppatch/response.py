@@ -20,18 +20,20 @@ def build_proppatch_response_xml(
     href: str,
     ok_props: Sequence[PropertyTag],
     failed_props: dict[PropertyTag, int] | None = None,
+    error_conditions: dict[PropertyTag, tuple[str, str]] | None = None,
 ) -> bytes:
     """Build a <DAV:multistatus> 207 response XML for a PROPPATCH request.
 
     RFC 4918 §9.2.1 requires atomicity:
     If any property fails, all other properties MUST report 424 (Failed Dependency).
-    Status 403 entries emit `<DAV:error><DAV:cannot-modify-protected-property/></DAV:error>`
-    as `failed_props` currently reports protected-property rejections.
+    Status 403 entries emit `<DAV:error>` using `error_conditions[tag]` if supplied,
+    or `<DAV:cannot-modify-protected-property/>` by default.
 
     Args:
         href: Target resource URI path.
         ok_props: Sequence of PropertyTag items that succeeded (or would have succeeded).
         failed_props: Optional mapping of PropertyTag to failed HTTP status codes (e.g. 403).
+        error_conditions: Optional mapping of PropertyTag to `(namespace, local_tag)` for `<DAV:error>`.
 
     Returns:
         UTF-8 encoded XML byte string.
@@ -50,8 +52,11 @@ def build_proppatch_response_xml(
                 propstat, qname(DAV, "status")
             ).text = f"HTTP/1.1 {status_code} {status_phrase}"
             if status_code == 403:
+                err_ns, err_tag = (error_conditions or {}).get(
+                    tag, (DAV, "cannot-modify-protected-property")
+                )
                 err_elem = ET.SubElement(propstat, qname(DAV, "error"))
-                ET.SubElement(err_elem, qname(DAV, "cannot-modify-protected-property"))
+                ET.SubElement(err_elem, qname(err_ns, err_tag))
 
         if ok_props:
             propstat = ET.SubElement(response, qname(DAV, "propstat"))

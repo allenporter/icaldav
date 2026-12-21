@@ -73,6 +73,12 @@ class DavProp(StrEnum):
 class CalDavProp(StrEnum):
     """Standard CalDAV property local tag names (RFC 4791)."""
 
+    CALENDAR_DESCRIPTION = "calendar-description"
+    """Human-readable description of a calendar collection. RFC 4791 §5.2.1."""
+
+    CALENDAR_TIMEZONE = "calendar-timezone"
+    """iCalendar VTIMEZONE component specifying default timezone for a calendar collection. RFC 4791 §5.2.2."""
+
     CALENDAR_HOME_SET = "calendar-home-set"
     """Base directory URL where a user's calendar collections reside. RFC 4791 §6.2.1."""
 

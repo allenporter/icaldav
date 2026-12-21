@@ -17,18 +17,18 @@ sections:
     requirements:
       - id: "REQ-4791-5.2.1-1"
         summary: "Must support human-readable description string property on calendar collections."
-        status: "not_implemented"
-        maturity: "not_implemented"
-        details: "Property definition in place; dynamic set/get via PROPPATCH is pending PROPPATCH implementation."
+        status: "implemented"
+        maturity: "production_grade"
+        details: "Supported via MKCALENDAR, PROPPATCH, and explicit PROPFIND (excluded from allprop) with full xml:lang persistence."
 
   - id: "5.2.2"
     title: "CALDAV:calendar-timezone Property"
     requirements:
       - id: "REQ-4791-5.2.2-1"
         summary: "Must support VTIMEZONE component definition on calendar collections."
-        status: "not_implemented"
-        maturity: "not_implemented"
-        details: "Calendar collections use UTC/system default timezone; custom per-collection VTIMEZONE storage not implemented."
+        status: "implemented"
+        maturity: "production_grade"
+        details: "Validated single-VTIMEZONE VCALENDAR storage via MKCALENDAR/PROPPATCH, returned on explicit PROPFIND, and used as default timezone for floating/DATE calendar-query time-range resolution."
 
   - id: "5.2.3"
     title: "CALDAV:supported-calendar-component-set Property"

@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import tzinfo
 
 from ical.calendar import Calendar
 from ical.exceptions import CalendarError
 from ical.parsing.component import ParsedComponent, parse_content
+from ical.timezone import IcsTimezoneInfo
 
 
 @dataclass(frozen=True)
@@ -90,3 +92,52 @@ def extract_calendar_uid(ics_data: str) -> str | None:
     if not uids or any(u is None for u in uids) or len(set(uids)) != 1:
         return None
     return uids[0]
+
+
+def parse_calendar_timezone(ics_data: str) -> tzinfo:
+    """Validate and parse an RFC 4791 §5.2.2 CALDAV:calendar-timezone VCALENDAR payload.
+
+    Must be a single VCALENDAR object containing exactly one VTIMEZONE component
+    and no other calendar components.
+
+    Returns:
+        An `IcsTimezoneInfo` usable for floating/DATE time-range resolution.
+
+    Raises:
+        ValueError: If `ics_data` is not a valid single-VTIMEZONE iCalendar object.
+    """
+    if not ics_data or not ics_data.strip():
+        raise ValueError("Empty CALDAV:calendar-timezone payload")
+    try:
+        parsed = parse_content(ics_data)
+    except (CalendarError, ValueError) as err:
+        raise ValueError(
+            f"Invalid iCalendar syntax in calendar-timezone: {err}"
+        ) from err
+
+    if len(parsed) != 1 or parsed[0].name.lower() != "vcalendar":
+        raise ValueError("CALDAV:calendar-timezone must be a single VCALENDAR object")
+
+    comp_names = [c.name.lower() for c in parsed[0].components]
+    if comp_names != ["vtimezone"]:
+        raise ValueError(
+            "CALDAV:calendar-timezone must contain exactly one VTIMEZONE component"
+        )
+
+    try:
+        cal = Calendar.model_validate(parsed[0].as_dict())
+    except (CalendarError, ValueError) as err:
+        raise ValueError(f"Invalid VTIMEZONE in calendar-timezone: {err}") from err
+
+    if len(cal.timezones) != 1:
+        raise ValueError("CALDAV:calendar-timezone must define exactly one VTIMEZONE")
+    return IcsTimezoneInfo(cal.timezones[0])
+
+
+def validate_calendar_timezone(ics_data: str) -> str | None:
+    """Return None if `ics_data` is a valid RFC 4791 §5.2.2 calendar-timezone, else an error message."""
+    try:
+        parse_calendar_timezone(ics_data)
+    except ValueError as err:
+        return str(err)
+    return None
