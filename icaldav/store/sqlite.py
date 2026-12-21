@@ -575,8 +575,76 @@ class SQLiteStore(LocalStore):
         )
 
     def _sync_move_resource(self, src_str: str, dst_str: str, overwrite: bool) -> bool:
-        overwritten = self._sync_copy_resource(src_str, dst_str, overwrite)
+        conn = self._get_connection()
+        dst_path = ResourcePath.parse(dst_str)
+        dst_coll_str = dst_path.collection_path.canonical
+
+        s_row = conn.execute(
+            "SELECT etag, ics_data, uid FROM resources WHERE path = ?",
+            (src_str,),
+        ).fetchone()
+        if s_row is None:
+            raise FileNotFoundError(f"Source resource not found: {src_str}")
+
+        dst_coll_row = conn.execute(
+            "SELECT sync_token_counter FROM collections WHERE path = ?",
+            (dst_coll_str,),
+        ).fetchone()
+        if dst_coll_row is None:
+            raise FileNotFoundError(
+                f"Destination collection does not exist: {dst_coll_str}"
+            )
+
+        overwritten = (
+            conn.execute(
+                "SELECT 1 FROM resources WHERE path = ?", (dst_str,)
+            ).fetchone()
+            is not None
+        )
+        if overwritten and not overwrite:
+            raise FileExistsError(f"Destination resource already exists: {dst_str}")
+
+        src_props = conn.execute(
+            "SELECT namespace, name, value FROM properties WHERE path = ?",
+            (src_str,),
+        ).fetchall()
+
+        # Delete source first (and destination if overwriting) so UNIQUE(collection_path, uid)
+        # is never violated mid-move during same-collection renames.
         self._sync_delete_resource(src_str)
+        if overwritten:
+            conn.execute("DELETE FROM resources WHERE path = ?", (dst_str,))
+            conn.execute("DELETE FROM properties WHERE path = ?", (dst_str,))
+
+        row = conn.execute(
+            "SELECT sync_token_counter FROM collections WHERE path = ?",
+            (dst_coll_str,),
+        ).fetchone()
+        # Always allocate a distinct monotonic token_id for destination so
+        # paginated delta sync (limit=1) never drops the source tombstone.
+        dst_token_id = row["sync_token_counter"] + 1
+        conn.execute(
+            "UPDATE collections SET sync_token_counter = ? WHERE path = ?",
+            (dst_token_id, dst_coll_str),
+        )
+
+        conn.execute(
+            "INSERT INTO resources (path, collection_path, etag, ics_data, uid, token_id) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            (
+                dst_str,
+                dst_coll_str,
+                s_row["etag"],
+                s_row["ics_data"],
+                s_row["uid"],
+                dst_token_id,
+            ),
+        )
+        for prop in src_props:
+            conn.execute(
+                "INSERT INTO properties (path, namespace, name, value) VALUES (?, ?, ?, ?)",
+                (dst_str, prop["namespace"], prop["name"], prop["value"]),
+            )
         return overwritten
 
     async def move_resource(

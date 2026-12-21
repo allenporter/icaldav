@@ -561,10 +561,6 @@ async def test_i_copymove_002_move_overwrite_clears_stale_dest_dead_props(
         )
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="I-COPYMOVE-003 burndown: handle_copy/handle_move do not enforce RFC 4791 §5.3.2.1 CALDAV:no-uid-conflict",
-)
 @pytest.mark.parametrize("backend", BACKENDS)
 @pytest.mark.parametrize(
     ("case", "method", "dest_path"),
