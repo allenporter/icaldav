@@ -18,6 +18,7 @@ Includes a deterministic delta-debugging trace shrinker (`shrink_trace`).
 from __future__ import annotations
 
 import random
+import xml.etree.ElementTree as ET
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from typing import Literal
@@ -86,6 +87,8 @@ class MultigetStep:
 class SyncStep:
     col: str
     token_idx: int | None  # None == initial sync; int == index in recorded history
+    limit: int | None = None
+    foreign_token_col: str | None = None
 
 
 Step = (
@@ -119,7 +122,7 @@ def make_ics(uid: str, rev: int) -> bytes:
         f"SUMMARY:Rev-{rev}\r\n"
         "END:VEVENT\r\n"
         "END:VCALENDAR\r\n"
-    ).encode("utf-8")
+    ).encode()
 
 
 def _parse_status_code(status_line: str | None) -> int:
@@ -136,7 +139,7 @@ async def _wire_get_dead_props(bridge: CalDavWireBridge, path: str) -> dict[str,
         f'<D:propfind xmlns:D="DAV:" xmlns:X="{NS_X}">'
         f"<D:prop>{props_xml}</D:prop>"
         f"</D:propfind>"
-    ).encode("utf-8")
+    ).encode()
     resp = await bridge.request(
         "PROPFIND", path, headers={"Depth": "0", **XML_HEADERS}, body=body
     )
@@ -175,37 +178,126 @@ async def _wire_sync_token(bridge: CalDavWireBridge, col: str) -> str:
     raise DifferentialFailure(f"Missing DAV:sync-token on {col!r}")
 
 
-async def _wire_sync_delta(
-    bridge: CalDavWireBridge, col: str, token: str | None
-) -> tuple[int, set[str], set[str]]:
-    tok_xml = f"<D:sync-token>{token}</D:sync-token>" if token else "<D:sync-token/>"
-    body = (
-        '<?xml version="1.0" encoding="utf-8"?>'
-        '<D:sync-collection xmlns:D="DAV:">'
-        f"{tok_xml}<D:sync-level>1</D:sync-level>"
-        "<D:prop><D:getetag/></D:prop>"
-        "</D:sync-collection>"
-    ).encode("utf-8")
-    resp = await bridge.request(
-        "REPORT", col, headers={"Depth": "0", **XML_HEADERS}, body=body
-    )
-    if resp.status != 207:
-        return resp.status, set(), set()
-    ms = parse_multistatus_verbatim(resp.body)
+def _extract_dav_error_tag(body: bytes) -> str | None:
+    """Return the first child tag inside `<DAV:error>`, or None if absent/invalid."""
+    if not body or not body.strip():
+        return None
+    try:
+        root = ET.fromstring(body)
+    except ET.ParseError:
+        return None
+    if root.tag != "{DAV:}error":
+        return None
+    children = list(root)
+    return children[0].tag if children else None
+
+
+def _merge_sync_entries(
+    changed: set[str],
+    removed: set[str],
+    page_changed: set[str],
+    page_removed: set[str],
+    col: str,
+) -> None:
+    """Merge one quiescent sync page, failing loudly on duplicate or conflicting hrefs."""
+    seen = changed | removed
+    for h in page_changed:
+        if h in seen or h in page_removed:
+            raise DifferentialFailure(
+                f"Duplicate/conflicting sync href {h!r} across pages on {col!r}"
+            )
+        changed.add(h)
+    for h in page_removed:
+        if h in seen:
+            raise DifferentialFailure(
+                f"Duplicate/conflicting sync href {h!r} across pages on {col!r}"
+            )
+        removed.add(h)
+
+
+def _record_sync_href(href: str, target: set[str], other: set[str], col: str) -> None:
+    if href in target or href in other:
+        raise DifferentialFailure(f"Duplicate sync href {href!r} on page for {col!r}")
+    target.add(href)
+
+
+def _parse_wire_sync_entries(
+    body: bytes, col: str, limit: int | None
+) -> tuple[set[str], set[str], str | None, bool]:
+    ms = parse_multistatus_verbatim(body)
     changed: set[str] = set()
     removed: set[str] = set()
+    has_507 = False
     for entry in ms.entries:
         assert entry.href is not None
         statuses = [_parse_status_code(s) for s in entry.statuses] + [
             _parse_status_code(ps.status) for ps in entry.propstats
         ]
-        if statuses == [404]:
-            removed.add(entry.href)
+        if entry.href == col and statuses == [507]:
+            has_507 = True
+        elif statuses == [404]:
+            _record_sync_href(entry.href, removed, changed, col)
         elif 200 in statuses and 404 not in statuses:
-            changed.add(entry.href)
+            _record_sync_href(entry.href, changed, removed, col)
         else:
             raise DifferentialFailure(f"Unexpected sync statuses: {statuses!r}")
-    return 207, changed, removed
+    if limit is not None and len(changed) + len(removed) > limit:
+        raise DifferentialFailure(
+            f"Sync page on {col!r} returned {len(changed) + len(removed)} items, exceeding limit={limit}"
+        )
+    if not ms.sync_token:
+        raise DifferentialFailure(
+            f"207 sync-collection on {col!r} missing DAV:sync-token"
+        )
+    return changed, removed, ms.sync_token, has_507
+
+
+async def _wire_sync_delta(
+    bridge: CalDavWireBridge,
+    col: str,
+    token: str | None,
+    limit: int | None = None,
+) -> tuple[int, dict[str, object]]:
+    changed: set[str] = set()
+    removed: set[str] = set()
+    cur_tok = token
+    limit_xml = (
+        f"<D:limit><D:nresults>{limit}</D:nresults></D:limit>"
+        if limit is not None
+        else ""
+    )
+    for _ in range(25):
+        tok_xml = (
+            f"<D:sync-token>{cur_tok}</D:sync-token>" if cur_tok else "<D:sync-token/>"
+        )
+        body = (
+            '<?xml version="1.0" encoding="utf-8"?>'
+            '<D:sync-collection xmlns:D="DAV:">'
+            f"{tok_xml}<D:sync-level>1</D:sync-level>{limit_xml}"
+            "<D:prop><D:getetag/></D:prop>"
+            "</D:sync-collection>"
+        ).encode()
+        resp = await bridge.request(
+            "REPORT", col, headers={"Depth": "0", **XML_HEADERS}, body=body
+        )
+        if resp.status != 207:
+            return resp.status, {
+                "changed": set(),
+                "removed": set(),
+                "error_tag": _extract_dav_error_tag(resp.body),
+            }
+        p_chg, p_rem, next_tok, has_507 = _parse_wire_sync_entries(
+            resp.body, col, limit
+        )
+        _merge_sync_entries(changed, removed, p_chg, p_rem, col)
+        if not has_507:
+            return 207, {"changed": changed, "removed": removed, "error_tag": None}
+        if next_tok == cur_tok:
+            raise DifferentialFailure(
+                f"Paginated sync on {col!r} stalled with 507 (token={next_tok!r})"
+            )
+        cur_tok = next_tok
+    raise DifferentialFailure(f"Paginated sync on {col!r} exceeded 25 pages")
 
 
 async def _wire_snapshot(
@@ -283,7 +375,7 @@ def _build_proppatch_xml(
         f'<D:propertyupdate xmlns:D="DAV:" xmlns:X="{NS_X}">'
         f"{''.join(parts)}"
         f"</D:propertyupdate>"
-    ).encode("utf-8")
+    ).encode()
 
 
 async def _exec_wire_proppatch(
@@ -323,7 +415,7 @@ async def _exec_wire_multiget(
         '<C:calendar-multiget xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">'
         f"<D:prop><D:getetag/></D:prop>{href_xml}"
         "</C:calendar-multiget>"
-    ).encode("utf-8")
+    ).encode()
     r = await bridge.request(
         "REPORT", step.col, headers={"Depth": "1", **XML_HEADERS}, body=body
     )
@@ -398,15 +490,54 @@ async def _exec_wire_step(
     if isinstance(step, MultigetStep):
         return await _exec_wire_multiget(bridge, step)
 
+    tok_col = step.foreign_token_col or step.col
     tok = (
         None
         if step.token_idx is None
-        else token_history[step.col][
-            min(step.token_idx, len(token_history[step.col]) - 1)
+        else token_history[tok_col][
+            min(step.token_idx, len(token_history[tok_col]) - 1)
         ]
     )
-    status, changed, removed = await _wire_sync_delta(bridge, step.col, tok)
-    return status, {"changed": changed, "removed": removed}
+    return await _wire_sync_delta(bridge, step.col, tok, step.limit)
+
+
+def _oracle_sync_delta(
+    oracle: ReferenceCalDavOracle,
+    step: SyncStep,
+    token_history: dict[str, list[str]],
+) -> tuple[int, dict[str, object]]:
+    """Run a (possibly paginated) sync-collection on the oracle with strict limit/uniqueness checks."""
+    tok_col = step.foreign_token_col or step.col
+    cur_tok = (
+        None
+        if step.token_idx is None
+        else token_history[tok_col][
+            min(step.token_idx, len(token_history[tok_col]) - 1)
+        ]
+    )
+    changed: set[str] = set()
+    removed: set[str] = set()
+    for _ in range(25):
+        res = oracle.sync_collection(step.col, cur_tok, limit=step.limit)
+        if res.status != 207:
+            return res.status, {
+                "changed": set(),
+                "removed": set(),
+                "error_tag": res.error_tag,
+            }
+        if step.limit is not None and len(res.entries) > step.limit:
+            raise DifferentialFailure(
+                f"Oracle sync page on {step.col!r} exceeded limit={step.limit}"
+            )
+        p_chg = {e.href for e in res.entries if e.status == 200}
+        p_rem = {e.href for e in res.entries if e.status == 404}
+        _merge_sync_entries(changed, removed, p_chg, p_rem, step.col)
+        if not res.truncated:
+            return 207, {"changed": changed, "removed": removed, "error_tag": None}
+        cur_tok = res.sync_token
+    raise DifferentialFailure(
+        f"Oracle paginated sync on {step.col!r} exceeded 25 pages"
+    )
 
 
 def _exec_oracle_step(
@@ -466,19 +597,7 @@ def _exec_oracle_step(
         assert entries is not None
         return 207, {"by_href": {e.href: e.status for e in entries}}
 
-    # SyncStep
-    tok = (
-        None
-        if step.token_idx is None
-        else token_history[step.col][
-            min(step.token_idx, len(token_history[step.col]) - 1)
-        ]
-    )
-    res = oracle.sync_collection(step.col, tok)
-    return res.status, {
-        "changed": {e.href for e in res.entries if e.status == 200},
-        "removed": {e.href for e in res.entries if e.status == 404},
-    }
+    return _oracle_sync_delta(oracle, step, token_history)
 
 
 def _check_outcomes_match(
@@ -491,7 +610,7 @@ def _check_outcomes_match(
             raise DifferentialFailure(
                 f"Step {idx} ({step}): {name} status {b_st} != oracle {o_st}"
             )
-        for key in ("prop_statuses", "by_href", "changed", "removed"):
+        for key in ("prop_statuses", "by_href", "changed", "removed", "error_tag"):
             if key in o_meta and b_meta.get(key) != o_meta[key]:
                 raise DifferentialFailure(
                     f"Step {idx} ({step}): {name} {key}={b_meta.get(key)!r} != oracle {o_meta[key]!r}"
@@ -697,21 +816,27 @@ def _random_proppatch_step(
     col: str,
     slot: str,
     step_num: int,
-    include_known_defects: bool,
 ) -> ProppatchStep:
     target_slot = rng.choice([None, slot])
-    if rng.random() < 0.25:
+    prop_name = rng.choice(DEAD_PROP_NAMES)
+    roll = rng.random()
+    if roll < 0.25:
         instrs: tuple[tuple[Literal["set", "remove"], str, str], ...] = (
-            ("set", f"{{{NS_X}}}tag", f"v{step_num}"),
+            ("set", f"{{{NS_X}}}{prop_name}", f"v{step_num}"),
             ("set", "{DAV:}getetag", "bad"),
         )
-    elif include_known_defects and rng.random() < 0.5:
+    elif roll < 0.5:
         instrs = (
-            ("remove", f"{{{NS_X}}}tag", ""),
-            ("set", f"{{{NS_X}}}tag", f"v{step_num}"),
+            ("remove", f"{{{NS_X}}}{prop_name}", ""),
+            ("set", f"{{{NS_X}}}{prop_name}", f"v{step_num}"),
+        )
+    elif roll < 0.7:
+        instrs = (
+            ("set", f"{{{NS_X}}}{prop_name}", f"tmp{step_num}"),
+            ("remove", f"{{{NS_X}}}{prop_name}", ""),
         )
     else:
-        instrs = (("set", f"{{{NS_X}}}tag", f"v{step_num}"),)
+        instrs = (("set", f"{{{NS_X}}}{prop_name}", f"v{step_num}"),)
     return ProppatchStep(col, target_slot, instrs)
 
 
@@ -721,40 +846,48 @@ def _generate_one_step(
     num_existing_steps: int,
     cols: tuple[str, ...],
     slots: tuple[str, ...],
-    include_known_defects: bool,
 ) -> Step:
     op_pool = ["put", "put", "delete", "proppatch", "copy", "move", "multiget", "sync"]
     op = rng.choice(op_pool)
     col = rng.choice(cols)
     other = cols[1] if col == cols[0] else cols[0]
     slot = rng.choice(slots)
-    uid = f"uid-{slot}" if not include_known_defects else f"uid-{rng.choice(slots)}"
+    dst_col = rng.choice(cols)
+    dst_slot = rng.choice(slots)
+    uid = f"uid-{rng.choice(slots)}"
 
     if op == "put":
         im: Literal["none", "current", "stale", "star"] = rng.choice(
-            ["none", "none", "current", "stale"]
+            ["none", "none", "current", "stale", "star"]
         )
         inm: Literal["none", "star"] = rng.choice(["none", "none", "star"])
         return PutStep(col, slot, i, uid, if_match=im, if_none_match=inm)
     if op == "delete":
-        im_del: Literal["none", "current", "stale", "star"] = (
-            rng.choice(["none", "current", "stale"])
-            if include_known_defects
-            else "none"
+        im_del: Literal["none", "current", "stale", "star"] = rng.choice(
+            ["none", "current", "stale", "star"]
         )
         return DeleteStep(col, slot, if_match=im_del)
     if op == "proppatch":
-        return _random_proppatch_step(rng, col, slot, i, include_known_defects)
+        return _random_proppatch_step(rng, col, slot, i)
     if op == "copy":
-        dst_col = col if include_known_defects else other
-        return CopyStep(col, slot, dst_col, slot, overwrite=rng.choice([True, False]))
+        return CopyStep(
+            col, slot, dst_col, dst_slot, overwrite=rng.choice([True, False])
+        )
     if op == "move":
-        ow = rng.choice([True, False]) if include_known_defects else False
-        return MoveStep(col, slot, other, slot, overwrite=ow)
+        return MoveStep(
+            col, slot, dst_col, dst_slot, overwrite=rng.choice([True, False])
+        )
     if op == "multiget":
-        return MultigetStep(col, (f"{col}{slot}", f"{col}missing.ics"))
+        return MultigetStep(
+            col, (f"{col}{slot}", f"{col}missing.ics", f"{other}{dst_slot}")
+        )
+    if rng.random() < 0.15:
+        return SyncStep(
+            col, rng.randint(0, num_existing_steps), foreign_token_col=other
+        )
     t_idx = None if rng.random() < 0.3 else rng.randint(0, num_existing_steps)
-    return SyncStep(col, t_idx)
+    limit = rng.choice([None, None, 1, 2])
+    return SyncStep(col, t_idx, limit=limit)
 
 
 def generate_random_trace(
@@ -763,15 +896,12 @@ def generate_random_trace(
     *,
     cols: tuple[str, ...] = ("/a/", "/b/"),
     slots: tuple[str, ...] = ("1.ics", "2.ics", "3.ics"),
-    include_known_defects: bool = False,
 ) -> list[Step]:
-    """Generate a deterministic randomized trace of CalDAV/WebDAV operations."""
+    """Generate a deterministic randomized trace exercising all CalDAV/WebDAV operations."""
     rng = random.Random(seed)
     steps: list[Step] = []
     for i in range(1, length + 1):
-        steps.append(
-            _generate_one_step(rng, i, len(steps), cols, slots, include_known_defects)
-        )
+        steps.append(_generate_one_step(rng, i, len(steps), cols, slots))
     return steps
 
 

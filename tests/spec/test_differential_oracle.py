@@ -3,7 +3,7 @@
 Runs:
 1. Passing 3-way lockstep adversarial sequences (round-trip rename, failed-op
    world-state invariance, multiget, multi-step sync collapse).
-2. Passing 20-step deterministic randomized 3-way lockstep traces across
+2. Passing 30-step deterministic randomized 3-way lockstep traces across
    `Oracle == MemoryStore == SQLiteStore` at every step.
 3. A shrinker canary proving `shrink_trace` automatically minimizes a noisy
    failing trace to a 1-minimal reproducer.
@@ -80,10 +80,25 @@ async def test_differential_ephemeral_create_delete_from_empty_collection_token(
     await run_differential_trace(steps)
 
 
-@pytest.mark.parametrize("seed", [2, 11, 19, 31, 99])
+@pytest.mark.parametrize("seed", [2, 7, 11, 19, 23, 31, 42, 57, 73, 99])
 async def test_differential_3way_randomized_traces(seed: int) -> None:
-    """20-step randomized 3-way lockstep traces: Oracle == MemoryStore == SQLiteStore at every step."""
-    steps = generate_random_trace(seed=seed, length=20, include_known_defects=False)
+    """30-step full-axis randomized 3-way lockstep traces: Oracle == MemoryStore == SQLiteStore."""
+    steps = generate_random_trace(seed=seed, length=30)
+    await run_differential_trace(steps)
+
+
+async def test_differential_paginated_sync_and_foreign_token_across_copymove() -> None:
+    """3-way lockstep: limit=1 paginated sync converges identically across PUT, COPY, MOVE, DELETE."""
+    steps: list[Step] = [
+        PutStep("/a/", "1.ics", 1, "uid-1"),
+        PutStep("/a/", "2.ics", 1, "uid-2"),
+        MoveStep("/a/", "1.ics", "/a/", "3.ics", overwrite=False),
+        CopyStep("/a/", "2.ics", "/b/", "2.ics", overwrite=False),
+        DeleteStep("/a/", "2.ics"),
+        SyncStep("/a/", 0, limit=1),
+        SyncStep("/a/", None, limit=1),
+        SyncStep("/a/", 1, foreign_token_col="/b/"),
+    ]
     await run_differential_trace(steps)
 
 
