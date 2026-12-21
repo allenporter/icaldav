@@ -316,11 +316,7 @@ class CoreWebDavEngine:
             ReportResource(href=res.href, etag=res.etag, ics_data=res.ics_data)
             for res in changes.changed
         ]
-        coll_href = (
-            "/"
-            if collection.canonical == "/"
-            else f"{collection.canonical.rstrip('/')}/"
-        )
+        coll_href = f"{collection.canonical.rstrip('/')}/"
         return ReportMultiStatus(
             responses=matched,
             deleted_hrefs=changes.deleted_hrefs,
