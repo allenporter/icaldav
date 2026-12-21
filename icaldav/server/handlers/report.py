@@ -10,7 +10,11 @@ from aiohttp import web
 
 from icaldav.engine.core import CoreWebDavEngine
 from icaldav.engine.models import PrincipalSearchQuery
-from icaldav.filter import UnsupportedCollationError, UnsupportedFilterError
+from icaldav.filter import (
+    InvalidFilterError,
+    UnsupportedCollationError,
+    UnsupportedFilterError,
+)
 from icaldav.server.handlers.decorators import path_args
 from icaldav.store.principal import InMemoryPrincipalStore, PrincipalStore
 from icaldav.store.types import CollectionPath, InvalidSyncTokenError, LocalStore
@@ -158,6 +162,13 @@ class ReportHandler:
             return web.Response(
                 status=403,
                 body=build_dav_error_xml(CALDAV, "supported-collation"),
+                content_type="application/xml",
+                charset="utf-8",
+            )
+        except InvalidFilterError:
+            return web.Response(
+                status=403,
+                body=build_dav_error_xml(CALDAV, "valid-filter"),
                 content_type="application/xml",
                 charset="utf-8",
             )

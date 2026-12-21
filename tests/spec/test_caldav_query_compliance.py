@@ -775,10 +775,6 @@ async def test_i_query_004_vtodo_undated_matches_time_range(
         )
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="I-QUERY-004 burndown: VTODO time-range filter ignores DUE/COMPLETED/CREATED per RFC 4791 §9.9",
-)
 @pytest.mark.parametrize("backend", BACKENDS)
 @pytest.mark.parametrize(
     ("prop_line", "uid"),
@@ -838,10 +834,6 @@ async def test_i_query_004_vtodo_due_completed_created_time_range(
         )
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="I-QUERY-004 burndown: invalid CALDAV:time-range (empty, end <= start, or non-UTC) is not rejected",
-)
 @pytest.mark.parametrize("backend", BACKENDS)
 @pytest.mark.parametrize(
     "time_range_xml",

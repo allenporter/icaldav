@@ -21,6 +21,7 @@ RFC References:
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from enum import StrEnum
+import re
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from ical.calendar import Calendar
@@ -29,9 +30,11 @@ from ical.journal import Journal
 from ical.parsing.component import ParsedComponent, parse_content
 from ical.parsing.property import ParsedProperty
 from ical.timeline import generic_timeline
+from ical.todo import Todo
 
 _MIN_DT = datetime(1, 1, 1, tzinfo=UTC)
 _MAX_DT = datetime(9999, 12, 31, 23, 59, 59, tzinfo=UTC)
+_UTC_DATETIME_RE = re.compile(r"[0-9]{8}T[0-9]{6}Z")
 _ASCII_LOWER = str.maketrans(
     "ABCDEFGHIJKLMNOPQRSTUVWXYZ",
     "abcdefghijklmnopqrstuvwxyz",
@@ -57,6 +60,10 @@ class UnsupportedCollationError(ValueError):
     """Raised when a CALDAV:text-match specifies an unsupported collation (RFC 4791 §7.5)."""
 
 
+class InvalidFilterError(ValueError):
+    """Raised when a CALDAV:filter element violates RFC 4791 validity rules (CALDAV:valid-filter)."""
+
+
 @dataclass
 class TimeRange:
     """Represents a CALDAV:time-range filter element (RFC 4791 §9.9).
@@ -71,7 +78,7 @@ class TimeRange:
     Open-ended ranges:
         - If start is None, the interval is (-∞, end)
         - If end is None, the interval is [start, +∞)
-        - If both are None, all components match
+        - At least one of start or end MUST be specified (RFC 4791 §9.9)
     """
 
     start: str | None = None
@@ -217,6 +224,82 @@ def _journal_overlaps(journal: Journal, start_dt: datetime, end_dt: datetime) ->
     return start_dt < d_end and end_dt > d_start
 
 
+def _to_utc_datetime(val: date | datetime) -> datetime:
+    """Convert an iCalendar date or datetime to a timezone-aware UTC datetime."""
+    if isinstance(val, datetime):
+        return val.replace(tzinfo=UTC) if val.tzinfo is None else val.astimezone(UTC)
+    return datetime(val.year, val.month, val.day, tzinfo=UTC)
+
+
+def _todo_overlaps_undated_start(
+    todo: Todo, start_dt: datetime, end_dt: datetime
+) -> bool:
+    """Evaluate RFC 4791 §9.9 VTODO rows 4–8 (when DTSTART is absent)."""
+    if todo.due is not None:
+        due_utc = _to_utc_datetime(todo.due)
+        return start_dt < due_utc and end_dt >= due_utc
+    if todo.completed is not None and todo.created is not None:
+        comp_utc = _to_utc_datetime(todo.completed)
+        cre_utc = _to_utc_datetime(todo.created)
+        return (start_dt <= cre_utc or start_dt <= comp_utc) and (
+            end_dt >= cre_utc or end_dt >= comp_utc
+        )
+    if todo.completed is not None:
+        comp_utc = _to_utc_datetime(todo.completed)
+        return start_dt <= comp_utc <= end_dt
+    if todo.created is not None:
+        return end_dt > _to_utc_datetime(todo.created)
+    return True
+
+
+def _todo_overlaps(todo: Todo, start_dt: datetime, end_dt: datetime) -> bool:
+    """Evaluate RFC 4791 §9.9 VTODO time-range overlap table (all 8 rows)."""
+    if todo.dtstart is None:
+        return _todo_overlaps_undated_start(todo, start_dt, end_dt)
+    dtstart_utc = _to_utc_datetime(todo.dtstart)
+    if todo.due is not None:
+        due_utc = _to_utc_datetime(todo.due)
+        return (start_dt < due_utc or start_dt <= dtstart_utc) and (
+            end_dt > dtstart_utc or end_dt >= due_utc
+        )
+    if todo.duration is not None:
+        end_utc = dtstart_utc + todo.duration
+        return start_dt <= end_utc and (end_dt > dtstart_utc or end_dt >= end_utc)
+    return start_dt <= dtstart_utc < end_dt
+
+
+def _parse_strict_utc_attr(value: str, attr_name: str) -> datetime:
+    """Parse and validate a CALDAV:time-range UTC DATE-TIME attribute (RFC 4791 §9.9)."""
+    if not _UTC_DATETIME_RE.fullmatch(value):
+        raise InvalidFilterError(
+            f"CALDAV:time-range {attr_name!r} must be UTC DATE-TIME (YYYYMMDDTHHMMSSZ), got {value!r}"
+        )
+    try:
+        return datetime.strptime(value, "%Y%m%dT%H%M%SZ").replace(tzinfo=UTC)
+    except ValueError as err:
+        raise InvalidFilterError(
+            f"Invalid CALDAV:time-range {attr_name!r} timestamp: {value!r}"
+        ) from err
+
+
+def _validate_time_range(tr: TimeRange | None) -> None:
+    """Validate RFC 4791 §9.9 constraints on a CALDAV:time-range element."""
+    if tr is None:
+        return
+    if tr.start is None and tr.end is None:
+        raise InvalidFilterError(
+            "CALDAV:time-range must specify at least one of 'start' or 'end'"
+        )
+    start_dt = (
+        _parse_strict_utc_attr(tr.start, "start") if tr.start is not None else None
+    )
+    end_dt = _parse_strict_utc_attr(tr.end, "end") if tr.end is not None else None
+    if start_dt is not None and end_dt is not None and end_dt <= start_dt:
+        raise InvalidFilterError(
+            f"CALDAV:time-range 'end' ({tr.end!r}) must be greater than 'start' ({tr.start!r})"
+        )
+
+
 def _validate_text_match(tm: TextMatch | None) -> None:
     """Validate that an optional TextMatch uses a supported RFC 4791 §7.5 collation."""
     if tm is not None and tm.collation not in _SUPPORTED_COLLATIONS:
@@ -231,6 +314,7 @@ def _validate_prop_filter(pf: PropFilter) -> None:
         raise UnsupportedFilterError(
             f"Unsupported non-standard property filter: {pf.name!r}"
         )
+    _validate_time_range(pf.time_range)
     _validate_text_match(pf.text_match)
     for param_f in pf.param_filters:
         if param_f.name.upper().startswith("X-"):
@@ -241,18 +325,20 @@ def _validate_prop_filter(pf: PropFilter) -> None:
 
 
 def validate_comp_filter(comp_filter: CompFilter) -> None:
-    """Validate that a CompFilter tree contains no unsupported targets or collations.
+    """Validate that a CompFilter tree contains no unsupported targets, collations, or invalid time-ranges.
 
     Raises:
         UnsupportedFilterError: If any component, property, or parameter filter
             references a non-standard `X-*` name (RFC 4791 §7.7).
         UnsupportedCollationError: If any `text-match` specifies an unsupported
             collation (RFC 4791 §7.5).
+        InvalidFilterError: If any `time-range` violates RFC 4791 §9.9.
     """
     if comp_filter.name.upper().startswith("X-"):
         raise UnsupportedFilterError(
             f"Unsupported non-standard component filter: {comp_filter.name!r}"
         )
+    _validate_time_range(comp_filter.time_range)
     for pf in comp_filter.prop_filters:
         _validate_prop_filter(pf)
     for sub in comp_filter.comp_filters:
@@ -345,6 +431,66 @@ def _has_comp_time_range(comp_filter: CompFilter) -> bool:
     )
 
 
+def _todo_is_recurring(todo: Todo) -> bool:
+    """Return True if `todo` defines a recurrence set via RRULE or RDATE."""
+    return todo.dtstart is not None and (todo.rrule is not None or bool(todo.rdate))
+
+
+def _expand_recurring_todo_overlaps(
+    group: list[Todo],
+    start_dt: datetime,
+    end_dt: datetime,
+) -> bool:
+    """Expand a recurring VTODO master (plus any RECURRENCE-ID overrides) and check overlap."""
+    w_start = start_dt - timedelta(seconds=1) if start_dt > _MIN_DT else _MIN_DT
+    w_end = end_dt + timedelta(seconds=1) if end_dt < _MAX_DT else _MAX_DT
+    master_is_row3 = any(
+        t.recurrence_id is None and t.due is None and t.duration is None for t in group
+    )
+    override_is_row3 = {
+        t.recurrence_id: (t.due is None and t.duration is None)
+        for t in group
+        if t.recurrence_id is not None
+    }
+    prepared = [
+        t.model_copy(update={"duration": timedelta(0)})
+        if t.due is None and t.duration is None
+        else t
+        for t in group
+    ]
+    for inst in generic_timeline(prepared, UTC).overlapping(w_start, w_end):
+        is_row3 = override_is_row3.get(inst.recurrence_id, master_is_row3)
+        if is_row3:
+            if (
+                inst.dtstart is not None
+                and start_dt <= _to_utc_datetime(inst.dtstart) < end_dt
+            ):
+                return True
+        elif _todo_overlaps(inst, start_dt, end_dt):
+            return True
+    return False
+
+
+def _matches_vtodo_time_range(
+    todos: list[Todo], start_dt: datetime, end_dt: datetime
+) -> bool:
+    """Evaluate RFC 4791 §9.9 VTODO time-range overlap across all VTODO components."""
+    recurring_uids = {t.uid for t in todos if _todo_is_recurring(t) and t.uid}
+    grouped: dict[str, list[Todo]] = {}
+    for todo in todos:
+        if todo.uid and todo.uid in recurring_uids:
+            grouped.setdefault(todo.uid, []).append(todo)
+        elif _todo_is_recurring(todo):
+            if _expand_recurring_todo_overlaps([todo], start_dt, end_dt):
+                return True
+        elif _todo_overlaps(todo, start_dt, end_dt):
+            return True
+    return any(
+        _expand_recurring_todo_overlaps(group, start_dt, end_dt)
+        for group in grouped.values()
+    )
+
+
 def _matches_comp_time_range(calendar: Calendar, sub_filter: CompFilter) -> bool:
     """Evaluate a component-level CALDAV:time-range using parsed ical.Calendar timelines."""
     assert sub_filter.time_range is not None
@@ -356,13 +502,8 @@ def _matches_comp_time_range(calendar: Calendar, sub_filter: CompFilter) -> bool
             calendar.timeline_tz(UTC).overlapping(start_dt, end_dt)
         )
     if comp_name == "VTODO":
-        if not calendar.todos:
-            return False
-        if any(t.dtstart is None for t in calendar.todos):
-            return True
-        dated = [t for t in calendar.todos if t.dtstart is not None]
-        return bool(dated) and any(
-            generic_timeline(dated, UTC).overlapping(start_dt, end_dt)
+        return bool(calendar.todos) and _matches_vtodo_time_range(
+            calendar.todos, start_dt, end_dt
         )
     if comp_name == "VJOURNAL":
         dated_j = [j for j in calendar.journal if j.dtstart is not None]
