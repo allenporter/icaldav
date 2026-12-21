@@ -531,10 +531,6 @@ async def test_i_precond_004_delete_missing_with_if_match(
         )
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="I-PRECOND-004 burndown: _normalize_etag strips W/ so If-Match accepts weak ETags",
-)
 @pytest.mark.parametrize("backend", BACKENDS)
 @pytest.mark.parametrize("method", ["PUT", "DELETE"])
 async def test_i_precond_004_weak_etag_in_if_match_rejected(
@@ -588,10 +584,6 @@ async def test_i_precond_004_weak_etag_in_if_match_rejected(
         )
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="I-PRECOND-005 burndown: PUT does not enforce CALDAV:no-uid-conflict (duplicate UID in collection)",
-)
 @pytest.mark.parametrize("backend", BACKENDS)
 async def test_i_precond_005_uid_conflict_rejected(backend: StoreBackend) -> None:
     """I-PRECOND-005: duplicate UID in same collection MUST fail 403/409 with <C:no-uid-conflict/>."""
@@ -627,10 +619,6 @@ async def test_i_precond_005_uid_conflict_rejected(backend: StoreBackend) -> Non
         )
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="I-PRECOND-005 burndown: PUT does not reject overwriting an existing resource with a different UID",
-)
 @pytest.mark.parametrize("backend", BACKENDS)
 async def test_i_precond_005_uid_change_on_overwrite_rejected(
     backend: StoreBackend,
@@ -668,10 +656,6 @@ async def test_i_precond_005_uid_change_on_overwrite_rejected(
         )
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="I-PRECOND-005 burndown: PUT does not validate RFC 4791 §4.1 / §5.3.2.1 calendar object validity",
-)
 @pytest.mark.parametrize("backend", BACKENDS)
 @pytest.mark.parametrize(
     ("path", "payload", "expected_error_tag"),

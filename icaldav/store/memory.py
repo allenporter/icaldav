@@ -38,6 +38,26 @@ class MemoryStore(LocalStore):
         self._custom_tokens: dict[CollectionPath, str] = {}
         # path string -> {PropertyTag -> str}
         self._properties: dict[str, dict[PropertyTag, str]] = {}
+        # CollectionPath -> {uid -> set[ResourcePath]} for O(1) UID conflict lookup
+        self._uid_index: dict[CollectionPath, dict[str, set[ResourcePath]]] = {}
+
+    def _index_uid_remove(
+        self, coll: CollectionPath, res_path: ResourcePath, uid: str | None
+    ) -> None:
+        if not uid:
+            return
+        coll_idx = self._uid_index.get(coll)
+        if coll_idx and uid in coll_idx:
+            coll_idx[uid].discard(res_path)
+            if not coll_idx[uid]:
+                del coll_idx[uid]
+
+    def _index_uid_add(
+        self, coll: CollectionPath, res_path: ResourcePath, uid: str | None
+    ) -> None:
+        if not uid:
+            return
+        self._uid_index.setdefault(coll, {}).setdefault(uid, set()).add(res_path)
 
     def _next_counter(self, coll: CollectionPath) -> int:
         curr = self._token_counters.get(coll, 0) + 1
@@ -83,9 +103,13 @@ class MemoryStore(LocalStore):
             self._resources[coll_path] = {}
             self._resource_tokens[coll_path] = {}
 
+        prev = self._resources[coll_path].get(resource.path)
+        if prev is not None:
+            self._index_uid_remove(coll_path, resource.path, prev.uid)
         counter = self._next_counter(coll_path)
         self._resources[coll_path][resource.path] = resource
         self._resource_tokens[coll_path][resource.path] = counter
+        self._index_uid_add(coll_path, resource.path, resource.uid)
 
     async def delete_resource(self, path: ResourcePath | str) -> bool:
         """Delete a calendar object resource from local memory by its ResourcePath."""
@@ -93,7 +117,8 @@ class MemoryStore(LocalStore):
         coll_path = res_path.collection_path
         collection = self._resources.get(coll_path)
         if collection and res_path in collection:
-            del collection[res_path]
+            removed = collection.pop(res_path)
+            self._index_uid_remove(coll_path, res_path, removed.uid)
             self._properties.pop(res_path.canonical, None)
             if (
                 coll_path in self._resource_tokens
@@ -114,6 +139,20 @@ class MemoryStore(LocalStore):
         """Retrieve all calendar resources in a CollectionPath."""
         coll = CollectionPath.parse(collection)
         return list(self._resources.get(coll, {}).values())
+
+    async def find_resource_by_uid(
+        self,
+        collection: CollectionPath | str,
+        uid: str,
+        *,
+        exclude_path: ResourcePath | None = None,
+    ) -> ResourcePath | None:
+        """Return a resource path in `collection` matching `uid` in O(1) time."""
+        coll = CollectionPath.parse(collection)
+        for path in self._uid_index.get(coll, {}).get(uid, ()):
+            if path != exclude_path:
+                return path
+        return None
 
     async def collection_exists(self, collection: CollectionPath | str) -> bool:
         """Check whether a CollectionPath exists in the store."""

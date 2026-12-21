@@ -463,3 +463,39 @@ async def test_store_sync_token_zero_reports_ephemeral_create_delete(
         initial = await store.get_changes_since(coll, sync_token=empty_tok)
         assert initial.changed == []
         assert initial.deleted_hrefs == []
+
+
+async def test_store_find_resource_by_uid(store: LocalStore) -> None:
+    """find_resource_by_uid performs collection-scoped UID lookup and tracks updates/deletes."""
+    coll_a = CollectionPath.parse("/a/")
+    coll_b = CollectionPath.parse("/b/")
+    await store.create_collection(coll_a)
+    await store.create_collection(coll_b)
+
+    p1 = ResourcePath.parse("/a/1.ics")
+    p2 = ResourcePath.parse("/b/1.ics")
+    await store.save_resource(
+        CalendarResource(path=p1, etag="e1", ics_data=SAMPLE_ICS_1, uid="uid-shared")
+    )
+    await store.save_resource(
+        CalendarResource(path=p2, etag="e2", ics_data=SAMPLE_ICS_1, uid="uid-shared")
+    )
+
+    assert await store.find_resource_by_uid(coll_a, "uid-shared") == p1
+    assert (
+        await store.find_resource_by_uid(coll_a, "uid-shared", exclude_path=p1) is None
+    )
+    assert await store.find_resource_by_uid(coll_b, "uid-shared") == p2
+    assert await store.find_resource_by_uid(coll_a, "missing-uid") is None
+
+    # Updating UID updates the index
+    await store.save_resource(
+        CalendarResource(path=p1, etag="e3", ics_data=SAMPLE_ICS_2, uid="uid-renamed")
+    )
+    assert await store.find_resource_by_uid(coll_a, "uid-shared") is None
+    assert await store.find_resource_by_uid(coll_a, "uid-renamed") == p1
+
+    # Deleting removes from the index without affecting coll_b
+    assert await store.delete_resource(p1) is True
+    assert await store.find_resource_by_uid(coll_a, "uid-renamed") is None
+    assert await store.find_resource_by_uid(coll_b, "uid-shared") == p2

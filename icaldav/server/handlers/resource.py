@@ -14,6 +14,7 @@ import hashlib
 from aiohttp import web
 from yarl import URL
 
+from icaldav.engine.validation import extract_calendar_uid, validate_calendar_object
 from icaldav.server.handlers.decorators import path_args
 from icaldav.store.types import (
     CalendarResource,
@@ -21,6 +22,7 @@ from icaldav.store.types import (
     PropertyTag,
     ResourcePath,
 )
+from icaldav.xml.error import build_dav_error_xml
 from icaldav.xml.namespaces import (
     CALDAV,
     CALSERVER,
@@ -56,6 +58,16 @@ def _normalize_etag(etag: str) -> str:
     return cleaned.strip('"')
 
 
+def _parse_strong_etag(tag: str) -> str | None:
+    """Return the unquoted opaque-tag iff `tag` is a syntactically valid strong ETag."""
+    cleaned = tag.strip()
+    if len(cleaned) >= 2 and cleaned[0] == '"' and cleaned[-1] == '"':
+        inner = cleaned[1:-1]
+        if '"' not in inner:
+            return inner
+    return None
+
+
 def _check_if_match(
     if_match: str, existing: CalendarResource | None
 ) -> web.Response | None:
@@ -72,9 +84,13 @@ def _check_if_match(
             status=412, text="Precondition Failed: Resource does not exist"
         )
 
-    existing_clean = _normalize_etag(existing.etag)
-    matched_tags = {_normalize_etag(t) for t in tags}
-    if existing_clean not in matched_tags:
+    # RFC 9110 §13.1.1 & §8.8.3.2: If-Match MUST use strong comparison;
+    # weak ETags (W/...) and unquoted/malformed tags never match.
+    if existing.etag.strip().startswith("W/"):
+        return web.Response(status=412, text="Precondition Failed: Weak ETag")
+    existing_clean = existing.etag.strip().strip('"')
+    strong_tags = {s for t in tags if (s := _parse_strong_etag(t)) is not None}
+    if existing_clean not in strong_tags:
         return web.Response(status=412, text="Precondition Failed: ETag mismatch")
     return None
 
@@ -219,6 +235,37 @@ class ResourceHandler:
             headers=headers,
         )
 
+    async def _check_caldav_uid_conflict(
+        self,
+        path: ResourcePath,
+        uid: str,
+        existing: CalendarResource | None,
+    ) -> web.Response | None:
+        if existing is not None:
+            existing_uid = existing.uid or extract_calendar_uid(existing.ics_data)
+            if existing_uid is not None and existing_uid != uid:
+                return web.Response(
+                    status=403,
+                    body=build_dav_error_xml(
+                        CALDAV, "no-uid-conflict", href=path.canonical
+                    ),
+                    content_type="application/xml",
+                    charset="utf-8",
+                )
+        conflict_path = await self.store.find_resource_by_uid(
+            path.collection_path, uid, exclude_path=path
+        )
+        if conflict_path is not None:
+            return web.Response(
+                status=403,
+                body=build_dav_error_xml(
+                    CALDAV, "no-uid-conflict", href=conflict_path.canonical
+                ),
+                content_type="application/xml",
+                charset="utf-8",
+            )
+        return None
+
     @path_args
     async def handle_put(
         self, request: web.Request, collection_id: str, resource_id: str
@@ -231,7 +278,31 @@ class ResourceHandler:
             return precond_error
 
         body_bytes = await request.read()
-        ics_content = body_bytes.decode("utf-8")
+        try:
+            ics_content = body_bytes.decode("utf-8")
+        except UnicodeDecodeError:
+            return web.Response(
+                status=403,
+                body=build_dav_error_xml(CALDAV, "valid-calendar-data"),
+                content_type="application/xml",
+                charset="utf-8",
+            )
+
+        validation = validate_calendar_object(ics_content)
+        if validation.error_condition is not None or validation.uid is None:
+            return web.Response(
+                status=403,
+                body=build_dav_error_xml(
+                    CALDAV, validation.error_condition or "valid-calendar-data"
+                ),
+                content_type="application/xml",
+                charset="utf-8",
+            )
+
+        if uid_error := await self._check_caldav_uid_conflict(
+            path, validation.uid, existing
+        ):
+            return uid_error
 
         etag = hashlib.sha256(body_bytes).hexdigest()[:16]
         status = 204 if existing else 201
@@ -240,6 +311,7 @@ class ResourceHandler:
             path=path,
             etag=etag,
             ics_data=ics_content,
+            uid=validation.uid,
         )
         await self.store.save_resource(resource)
 
