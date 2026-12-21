@@ -6,11 +6,10 @@ Runs:
 2. Passing 20-step deterministic randomized 3-way lockstep traces across
    `Oracle == MemoryStore == SQLiteStore` at every step.
 3. A shrinker canary proving `shrink_trace` automatically minimizes a noisy
-   failing trace to a minimal reproducer.
-4. Strict `xfail(strict=True)` burndown for a real `icaldav` bug discovered
-   automatically by this differential oracle:
-   - `data:,0` (empty-collection sync-token) is treated as initial sync,
-     dropping RFC 6578 §3.5.2 tombstones for ephemeral create+delete cycles.
+   failing trace to a 1-minimal reproducer.
+4. Regression tests for the two real `icaldav` bugs discovered by this
+   differential oracle (ghost dead properties on `DELETE` -> `PUT` and
+   RFC 6578 §3.5.2 `data:,0` ephemeral create+delete tombstones).
 """
 
 from __future__ import annotations
@@ -56,7 +55,7 @@ async def test_differential_roundtrip_rename_and_failed_op_invariance() -> None:
         ),
         MultigetStep("/a/", ("/a/1.ics", "/a/2.ics", "/b/1.ics")),
     ]
-    await run_differential_trace(steps, skip_empty_zero_token=True)
+    await run_differential_trace(steps)
 
 
 async def test_differential_delete_recreate_wipes_dead_props() -> None:
@@ -70,10 +69,6 @@ async def test_differential_delete_recreate_wipes_dead_props() -> None:
     await run_differential_trace(steps)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="Differential discovery (RFC 6578 §3.5.2): empty-collection token data:,0 is treated as initial sync and drops ephemeral create+delete tombstones",
-)
 async def test_differential_ephemeral_create_delete_from_empty_collection_token() -> (
     None
 ):
@@ -89,7 +84,7 @@ async def test_differential_ephemeral_create_delete_from_empty_collection_token(
 async def test_differential_3way_randomized_traces(seed: int) -> None:
     """20-step randomized 3-way lockstep traces: Oracle == MemoryStore == SQLiteStore at every step."""
     steps = generate_random_trace(seed=seed, length=20, include_known_defects=False)
-    await run_differential_trace(steps, skip_empty_zero_token=True)
+    await run_differential_trace(steps)
 
 
 async def test_shrink_trace_reduces_failing_trace_to_1_minimal_reproducer() -> None:
