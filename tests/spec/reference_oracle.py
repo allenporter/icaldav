@@ -1,0 +1,570 @@
+"""Clean-room pure-Python CalDAV/WebDAV reference state machine (`ReferenceCalDavOracle`).
+
+Event-sourced semantic model: every collection's live resource state, dead properties,
+and RFC 6578 `sync-collection` deltas are derived by folding a single append-only
+revision log (`SyncLogEntry`), parameterized by `PolicyConfig`. Issued sync tokens
+(revision and paginated continuation tokens) are stored in opaque per-collection maps
+— zero string parsing, impossible to forge, guaranteed valid RFC 3986 URNs.
+
+Zero imports from `icaldav`, zero HTTP/XML/SQL.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Literal
+
+from .invariant_registry import is_strong_etag
+from .oracle_policy import (
+    CopyDeadPropertiesMode,
+    DeleteMissingIfMatchMode,
+    IdenticalPutEtagMode,
+    MemberProppatchEtagMode,
+    MultigetOutOfScopeMode,
+    PolicyConfig,
+    PutEtagMode,
+)
+
+_PROTECTED_PROPS: frozenset[str] = frozenset(
+    {
+        "{DAV:}getetag",
+        "{DAV:}sync-token",
+        "{DAV:}resourcetype",
+        "{DAV:}getlastmodified",
+        "{DAV:}getcontentlength",
+        "{DAV:}getcontenttype",
+        "{DAV:}creationdate",
+        "{DAV:}supported-report-set",
+        "{urn:ietf:params:xml:ns:caldav}supported-calendar-component-set",
+    }
+)
+
+
+@dataclass(frozen=True)
+class OracleResource:
+    """Immutable snapshot of a calendar object resource."""
+
+    href: str
+    body: bytes
+    uid: str
+    etag: str
+    dead_props: tuple[tuple[str, str], ...] = ()
+
+    def dead_props_dict(self) -> dict[str, str]:
+        return dict(self.dead_props)
+
+
+@dataclass(frozen=True)
+class SyncLogEntry:
+    """Single immutable event in a collection's append-only log."""
+
+    rev: int
+    href: str
+    resource: OracleResource | None  # None == removed tombstone
+    sync_visible: bool = True
+
+
+@dataclass(frozen=True)
+class SyncDeltaEntry:
+    """One `<DAV:response>` item in a `sync-collection` result."""
+
+    href: str
+    status: int  # 200 (changed) or 404 (removed)
+    etag: str | None = None
+
+
+@dataclass
+class OracleCollection:
+    """Event-sourced collection state: single append-only log + opaque issued tokens."""
+
+    col_id: int
+    href: str
+    dead_props: dict[str, str] = field(default_factory=dict)
+    rev: int = 0
+    log: list[SyncLogEntry] = field(default_factory=list)
+    rev_tokens: dict[str, int] = field(default_factory=dict)
+    page_tokens: dict[str, tuple[tuple[SyncDeltaEntry, ...], int]] = field(
+        default_factory=dict
+    )
+    page_seq: int = 0
+
+    def __post_init__(self) -> None:
+        self.rev_tokens[f"urn:oracle:sync:c{self.col_id}:r0"] = 0
+
+    def current_token(self) -> str:
+        tok = f"urn:oracle:sync:c{self.col_id}:r{self.rev}"
+        self.rev_tokens[tok] = self.rev
+        return tok
+
+    def issue_page_token(
+        self, remaining: tuple[SyncDeltaEntry, ...], hi_rev: int
+    ) -> str:
+        self.page_seq += 1
+        tok = f"urn:oracle:sync:c{self.col_id}:p{self.page_seq}"
+        self.page_tokens[tok] = (remaining, hi_rev)
+        return tok
+
+    def live_resources(self, max_rev: int | None = None) -> dict[str, OracleResource]:
+        """Derive live resources by folding the append-only log from first principles."""
+        state: dict[str, OracleResource] = {}
+        for entry in self.log:
+            if max_rev is not None and entry.rev > max_rev:
+                break
+            if entry.resource is None:
+                state.pop(entry.href, None)
+            else:
+                state[entry.href] = entry.resource
+        return state
+
+
+@dataclass(frozen=True)
+class OracleResponse:
+    """Normalized protocol response from `ReferenceCalDavOracle`."""
+
+    status: int
+    etag: str | None = None
+    body: bytes | None = None
+    error_tag: str | None = None
+    prop_statuses: dict[str, int] | None = None
+
+
+@dataclass(frozen=True)
+class OracleSyncResult:
+    """Result of `sync_collection`."""
+
+    status: int
+    sync_token: str | None = None
+    entries: tuple[SyncDeltaEntry, ...] = ()
+    truncated: bool = False
+    error_tag: str | None = None
+
+
+@dataclass(frozen=True)
+class MultigetEntry:
+    """One `<DAV:response>` item in a `calendar-multiget` result."""
+
+    href: str
+    status: int
+    body: bytes | None = None
+    etag: str | None = None
+
+
+def _weak_etag_matches(header_val: str, current_etag: str) -> bool:
+    """RFC 9110 §8.8.3.2 weak comparison used by If-None-Match."""
+    candidate = header_val[2:] if header_val.startswith("W/") else header_val
+    return candidate == current_etag
+
+
+class ReferenceCalDavOracle:
+    """Event-sourced, pure-Python CalDAV/WebDAV state machine."""
+
+    def __init__(self, policy: PolicyConfig | None = None) -> None:
+        self.policy = policy or PolicyConfig()
+        self._collections: dict[str, OracleCollection] = {}
+        self._col_seq: int = 0
+        self._etag_seq: int = 0
+
+    def _next_etag(self) -> str:
+        self._etag_seq += 1
+        return f'"oracle-e{self._etag_seq}"'
+
+    @staticmethod
+    def _norm_col(col: str) -> str:
+        stripped = "/" + col.strip("/") + "/"
+        return "/" if stripped == "//" else stripped
+
+    def current_sync_token(self, col: str) -> str:
+        norm = self._norm_col(col)
+        c = self._collections.get(norm)
+        if c is None:
+            raise KeyError(f"Unknown collection: {norm!r}")
+        return c.current_token()
+
+    def mkcalendar(self, col: str) -> OracleResponse:
+        norm = self._norm_col(col)
+        if norm in self._collections:
+            return OracleResponse(status=405)
+        self._col_seq += 1
+        self._collections[norm] = OracleCollection(col_id=self._col_seq, href=norm)
+        return OracleResponse(status=201)
+
+    def get(self, col: str, href: str) -> OracleResponse:
+        c = self._collections.get(self._norm_col(col))
+        if c is None:
+            return OracleResponse(status=404)
+        res = c.live_resources().get(href)
+        if res is None:
+            return OracleResponse(status=404)
+        return OracleResponse(status=200, body=res.body, etag=res.etag)
+
+    def _check_put_preconditions(
+        self,
+        existing: OracleResource | None,
+        if_match: str | None,
+        if_none_match: str | None,
+    ) -> OracleResponse | None:
+        if if_none_match is not None and existing is not None:
+            if if_none_match == "*" or _weak_etag_matches(if_none_match, existing.etag):
+                return OracleResponse(status=412)
+        if if_match is not None:
+            if existing is None:
+                return OracleResponse(status=412)
+            if if_match != "*" and (
+                not is_strong_etag(if_match) or if_match != existing.etag
+            ):
+                return OracleResponse(status=412)
+        return None
+
+    def _check_uid_conflict(
+        self,
+        live: dict[str, OracleResource],
+        dst_href: str,
+        uid: str,
+        *,
+        ignore_href: str | None = None,
+    ) -> OracleResponse | None:
+        existing = live.get(dst_href)
+        if existing is not None and existing.uid != uid:
+            return OracleResponse(
+                status=403, error_tag="{urn:ietf:params:xml:ns:caldav}no-uid-conflict"
+            )
+        for href, res in live.items():
+            if href not in (dst_href, ignore_href) and res.uid == uid:
+                return OracleResponse(
+                    status=403,
+                    error_tag="{urn:ietf:params:xml:ns:caldav}no-uid-conflict",
+                )
+        return None
+
+    def put(
+        self,
+        col: str,
+        href: str,
+        body: bytes,
+        *,
+        uid: str,
+        if_match: str | None = None,
+        if_none_match: str | None = None,
+    ) -> OracleResponse:
+        norm = self._norm_col(col)
+        if not href.startswith(norm):
+            raise ValueError(f"href {href!r} is not inside collection {norm!r}")
+        c = self._collections.get(norm)
+        if c is None:
+            return OracleResponse(status=404)
+        live = c.live_resources()
+        existing = live.get(href)
+        if pre := self._check_put_preconditions(existing, if_match, if_none_match):
+            return pre
+        if uid_err := self._check_uid_conflict(live, href, uid):
+            return uid_err
+
+        identical = existing is not None and existing.body == body
+        if (
+            identical
+            and existing is not None
+            and self.policy.identical_put_etag_mode == IdenticalPutEtagMode.STABLE
+        ):
+            etag = existing.etag
+        else:
+            etag = self._next_etag()
+
+        res = OracleResource(
+            href=href,
+            body=body,
+            uid=uid,
+            etag=etag,
+            dead_props=existing.dead_props if existing is not None else (),
+        )
+        c.rev += 1
+        c.log.append(SyncLogEntry(rev=c.rev, href=href, resource=res))
+        c.current_token()
+        returned_etag = (
+            etag if self.policy.put_etag_mode == PutEtagMode.RETURN_STRONG else None
+        )
+        return OracleResponse(
+            status=204 if existing is not None else 201, etag=returned_etag
+        )
+
+    def delete(
+        self, col: str, href: str, *, if_match: str | None = None
+    ) -> OracleResponse:
+        c = self._collections.get(self._norm_col(col))
+        existing = c.live_resources().get(href) if c is not None else None
+        if c is None or existing is None:
+            if (
+                if_match is not None
+                and self.policy.delete_missing_if_match_mode
+                == DeleteMissingIfMatchMode.RETURN_412
+            ):
+                return OracleResponse(status=412)
+            return OracleResponse(status=404)
+        if if_match is not None and if_match != "*":
+            if not is_strong_etag(if_match) or if_match != existing.etag:
+                return OracleResponse(status=412)
+        c.rev += 1
+        c.log.append(SyncLogEntry(rev=c.rev, href=href, resource=None))
+        c.current_token()
+        return OracleResponse(status=204)
+
+    def _apply_prop_instructions(
+        self,
+        props: dict[str, str],
+        instructions: list[tuple[Literal["set", "remove"], str, str]],
+    ) -> dict[str, str]:
+        updated = dict(props)
+        for op, prop, val in instructions:
+            if op == "set":
+                updated[prop] = val
+            else:
+                updated.pop(prop, None)
+        return updated
+
+    def proppatch(
+        self,
+        col: str,
+        href: str | None,
+        instructions: list[tuple[Literal["set", "remove"], str, str]],
+    ) -> OracleResponse:
+        c = self._collections.get(self._norm_col(col))
+        if c is None:
+            return OracleResponse(status=404)
+        res = c.live_resources().get(href) if href is not None else None
+        if href is not None and res is None:
+            return OracleResponse(status=404)
+
+        if any(prop in _PROTECTED_PROPS for _, prop, _ in instructions):
+            statuses = {
+                prop: (403 if prop in _PROTECTED_PROPS else 424)
+                for _, prop, _ in instructions
+            }
+            return OracleResponse(status=207, prop_statuses=statuses)
+
+        if res is None:
+            c.dead_props = self._apply_prop_instructions(c.dead_props, instructions)
+        elif instructions:
+            new_props = tuple(
+                sorted(
+                    self._apply_prop_instructions(
+                        res.dead_props_dict(), instructions
+                    ).items()
+                )
+            )
+            rotate = (
+                self.policy.member_proppatch_etag_mode
+                == MemberProppatchEtagMode.MAY_CHANGE
+            )
+            new_etag = self._next_etag() if rotate else res.etag
+            updated_res = OracleResource(
+                href=res.href,
+                body=res.body,
+                uid=res.uid,
+                etag=new_etag,
+                dead_props=new_props,
+            )
+            if rotate:
+                c.rev += 1
+                c.log.append(
+                    SyncLogEntry(
+                        rev=c.rev,
+                        href=res.href,
+                        resource=updated_res,
+                        sync_visible=True,
+                    )
+                )
+                c.current_token()
+            else:
+                c.log.append(
+                    SyncLogEntry(
+                        rev=c.rev,
+                        href=res.href,
+                        resource=updated_res,
+                        sync_visible=False,
+                    )
+                )
+        return OracleResponse(
+            status=207, prop_statuses={prop: 200 for _, prop, _ in instructions}
+        )
+
+    def dead_props(self, col: str, href: str | None = None) -> dict[str, str]:
+        c = self._collections.get(self._norm_col(col))
+        if c is None:
+            return {}
+        if href is None:
+            return dict(c.dead_props)
+        res = c.live_resources().get(href)
+        return res.dead_props_dict() if res is not None else {}
+
+    def _validate_copymove(
+        self,
+        method: Literal["COPY", "MOVE"],
+        src_col: str,
+        src_href: str,
+        dst_col: str,
+        dst_href: str,
+        overwrite: bool,
+    ) -> (
+        tuple[OracleCollection, OracleResource, OracleCollection, bool] | OracleResponse
+    ):
+        norm_src = self._norm_col(src_col)
+        norm_dst = self._norm_col(dst_col)
+        if not src_href.startswith(norm_src) or not dst_href.startswith(norm_dst):
+            raise ValueError(
+                f"hrefs ({src_href!r}, {dst_href!r}) must match collections ({norm_src!r}, {norm_dst!r})"
+            )
+        sc = self._collections.get(norm_src)
+        src_res = sc.live_resources().get(src_href) if sc is not None else None
+        if sc is None or src_res is None:
+            return OracleResponse(status=404)
+        if src_href == dst_href:
+            return OracleResponse(status=403)
+        dc = self._collections.get(norm_dst)
+        if dc is None:
+            return OracleResponse(status=409)
+        dst_live = dc.live_resources()
+        existed = dst_href in dst_live
+        if not overwrite and existed:
+            return OracleResponse(status=412)
+        ignore = src_href if (method == "MOVE" and sc is dc) else None
+        if uid_err := self._check_uid_conflict(
+            dst_live, dst_href, src_res.uid, ignore_href=ignore
+        ):
+            return uid_err
+        return sc, src_res, dc, existed
+
+    def copy(
+        self,
+        src_col: str,
+        src_href: str,
+        dst_col: str,
+        dst_href: str,
+        *,
+        overwrite: bool = True,
+    ) -> OracleResponse:
+        checked = self._validate_copymove(
+            "COPY", src_col, src_href, dst_col, dst_href, overwrite
+        )
+        if isinstance(checked, OracleResponse):
+            return checked
+        _, src_res, dc, existed = checked
+        dst_props = (
+            src_res.dead_props
+            if self.policy.copy_dead_properties_mode == CopyDeadPropertiesMode.DUPLICATE
+            else ()
+        )
+        dst_res = OracleResource(
+            href=dst_href,
+            body=src_res.body,
+            uid=src_res.uid,
+            etag=self._next_etag(),
+            dead_props=dst_props,
+        )
+        dc.rev += 1
+        dc.log.append(SyncLogEntry(rev=dc.rev, href=dst_href, resource=dst_res))
+        dc.current_token()
+        return OracleResponse(status=204 if existed else 201)
+
+    def move(
+        self,
+        src_col: str,
+        src_href: str,
+        dst_col: str,
+        dst_href: str,
+        *,
+        overwrite: bool = True,
+    ) -> OracleResponse:
+        checked = self._validate_copymove(
+            "MOVE", src_col, src_href, dst_col, dst_href, overwrite
+        )
+        if isinstance(checked, OracleResponse):
+            return checked
+        sc, src_res, dc, existed = checked
+        dst_res = OracleResource(
+            href=dst_href,
+            body=src_res.body,
+            uid=src_res.uid,
+            etag=self._next_etag(),
+            dead_props=src_res.dead_props,
+        )
+        sc.rev += 1
+        sc.log.append(SyncLogEntry(rev=sc.rev, href=src_href, resource=None))
+        sc.current_token()
+        if dc is not sc:
+            dc.rev += 1
+        dc.log.append(SyncLogEntry(rev=dc.rev, href=dst_href, resource=dst_res))
+        dc.current_token()
+        return OracleResponse(status=204 if existed else 201)
+
+    def multiget(self, col: str, hrefs: list[str]) -> list[MultigetEntry] | None:
+        c = self._collections.get(self._norm_col(col))
+        if c is None:
+            return None
+        live = c.live_resources()
+        out_status = (
+            404
+            if self.policy.multiget_out_of_scope_mode
+            == MultigetOutOfScopeMode.RETURN_404
+            else 403
+        )
+        results: list[MultigetEntry] = []
+        for href in dict.fromkeys(hrefs):
+            if not href.startswith(c.href):
+                results.append(MultigetEntry(href=href, status=out_status))
+            elif (res := live.get(href)) is not None:
+                results.append(
+                    MultigetEntry(href=href, status=200, body=res.body, etag=res.etag)
+                )
+            else:
+                results.append(MultigetEntry(href=href, status=404))
+        return results
+
+    def _delta_entries_since(
+        self, c: OracleCollection, since_rev: int
+    ) -> tuple[SyncDeltaEntry, ...]:
+        """Fold append-only log for `entry.rev > since_rev` (sync-visible entries only)."""
+        latest: dict[str, OracleResource | None] = {}
+        for entry in c.log:
+            if entry.rev > since_rev and entry.sync_visible:
+                latest[entry.href] = entry.resource
+        return tuple(
+            SyncDeltaEntry(href=h, status=200, etag=res.etag)
+            if (res := latest[h]) is not None
+            else SyncDeltaEntry(href=h, status=404)
+            for h in sorted(latest)
+        )
+
+    def sync_collection(
+        self, col: str, token: str | None = None, *, limit: int | None = None
+    ) -> OracleSyncResult:
+        if limit is not None and limit <= 0:
+            return OracleSyncResult(status=400)
+        c = self._collections.get(self._norm_col(col))
+        if c is None:
+            return OracleSyncResult(status=404)
+
+        if token is None or token == "":
+            hi_rev = c.rev
+            entries = tuple(
+                SyncDeltaEntry(href=h, status=200, etag=res.etag)
+                for h, res in sorted(c.live_resources(hi_rev).items())
+            )
+        elif token in c.page_tokens:
+            entries, hi_rev = c.page_tokens[token]
+        elif token in c.rev_tokens:
+            hi_rev = c.rev
+            entries = self._delta_entries_since(c, c.rev_tokens[token])
+        else:
+            return OracleSyncResult(status=403, error_tag="{DAV:}valid-sync-token")
+
+        if limit is not None and len(entries) > limit:
+            page = entries[:limit]
+            next_tok = c.issue_page_token(entries[limit:], hi_rev)
+            return OracleSyncResult(
+                status=207, sync_token=next_tok, entries=page, truncated=True
+            )
+        return OracleSyncResult(
+            status=207,
+            sync_token=f"urn:oracle:sync:c{c.col_id}:r{hi_rev}",
+            entries=entries,
+            truncated=False,
+        )
