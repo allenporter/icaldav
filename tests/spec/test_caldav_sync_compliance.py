@@ -312,10 +312,6 @@ async def test_i_sync_003_incremental_delta_wire_shape_and_collapse(
         )
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="I-SYNC-004 burndown: unrecognized/future sync-tokens silently return 207 instead of 403/409 + <DAV:valid-sync-token/>",
-)
 @pytest.mark.parametrize("backend", BACKENDS)
 @pytest.mark.parametrize(
     "bad_token",
@@ -345,10 +341,6 @@ async def test_i_sync_004_invalid_sync_token_rejected(
         )
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="I-SYNC-004 burndown: foreign-collection sync-token is not scoped per collection",
-)
 @pytest.mark.parametrize("backend", BACKENDS)
 async def test_i_sync_004_foreign_collection_sync_token_rejected(
     backend: StoreBackend,
@@ -419,10 +411,6 @@ async def test_i_sync_004_absent_depth_defaults_to_zero(
         )
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="I-SYNC-004 burndown: sync-collection does not enforce DAV:sync-level or Depth: 0 marshalling (400 Bad Request)",
-)
 @pytest.mark.parametrize("backend", BACKENDS)
 @pytest.mark.parametrize(
     ("sync_level", "depth"),

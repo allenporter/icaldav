@@ -6,7 +6,12 @@ from pathlib import Path
 import pytest
 
 from icaldav.store.sqlite import SQLiteStore
-from icaldav.store.types import CalendarResource, CollectionPath, ResourcePath
+from icaldav.store.types import (
+    CalendarResource,
+    CollectionPath,
+    ResourcePath,
+    SyncToken,
+)
 
 SAMPLE_ICS_1 = """BEGIN:VCALENDAR
 VERSION:2.0
@@ -188,6 +193,6 @@ async def test_sqlite_store_transaction_rollback_on_failure() -> None:
     with pytest.raises(sqlite3.IntegrityError, match="simulated save failure"):
         await store.save_resource(valid_res)
 
-    assert await store.get_sync_token(coll) == "data:,0"
+    assert await store.get_sync_token(coll) == SyncToken.for_collection(coll, 0).uri
     assert await store.get_resource(res_path) is None
     await store.close()

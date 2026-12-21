@@ -7,6 +7,7 @@ RFC References:
 
 from __future__ import annotations
 
+import hashlib
 import re
 from dataclasses import dataclass
 from enum import StrEnum
@@ -16,6 +17,19 @@ from typing import Protocol
 from yarl import URL
 
 from icaldav.store.principal import PrincipalInfo
+
+
+class InvalidSyncTokenError(ValueError):
+    """Raised when a client supplies an invalid, foreign, or unissued RFC 6578 sync token."""
+
+
+_SCOPED_SYNC_TOKEN_RE = re.compile(r"^data:,([0-9a-f]{16}):(0|[1-9][0-9]*)\Z")
+
+
+def _collection_scope_id(collection: CollectionPath | str) -> str:
+    """Return a deterministic 16-hex-char URI-safe scope identifier for a collection."""
+    coll = CollectionPath.parse(collection)
+    return hashlib.sha256(coll.canonical.encode("utf-8")).hexdigest()[:16]
 
 
 @dataclass(frozen=True)
@@ -401,6 +415,26 @@ class SyncToken:
     def from_sequence(cls, seq: int) -> SyncToken:
         """Create a sync token from an integer sequence counter."""
         return cls(sequence=max(0, seq))
+
+    @classmethod
+    def for_collection(cls, collection: CollectionPath | str, seq: int) -> SyncToken:
+        """Create a collection-scoped RFC 6578 sync token URI (`data:,<scope>:<seq>`)."""
+        bounded = max(0, seq)
+        scope = _collection_scope_id(collection)
+        return cls(sequence=bounded, raw_uri=f"data:,{scope}:{bounded}")
+
+    @classmethod
+    def parse_for_collection(
+        cls, raw: str, collection: CollectionPath | str
+    ) -> int | None:
+        """Strictly validate a server-issued sync token for `collection`, returning its sequence or None."""
+        match = _SCOPED_SYNC_TOKEN_RE.match(raw.strip())
+        if match is None:
+            return None
+        scope, seq_str = match.group(1), match.group(2)
+        if scope != _collection_scope_id(collection):
+            return None
+        return int(seq_str)
 
     @classmethod
     def parse(cls, raw: str | SyncToken | None) -> SyncToken:

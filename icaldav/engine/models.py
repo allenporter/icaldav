@@ -36,6 +36,7 @@ class SyncCollectionQuery:
     """
 
     sync_token: str
+    sync_level: str | None = None
     limit: int | None = None
 
 

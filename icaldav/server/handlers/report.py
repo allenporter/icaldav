@@ -12,7 +12,9 @@ from icaldav.engine.core import CoreWebDavEngine
 from icaldav.engine.models import PrincipalSearchQuery
 from icaldav.server.handlers.decorators import path_args
 from icaldav.store.principal import InMemoryPrincipalStore, PrincipalStore
-from icaldav.store.types import CollectionPath, LocalStore
+from icaldav.store.types import CollectionPath, InvalidSyncTokenError, LocalStore
+from icaldav.xml.error import build_dav_error_xml
+from icaldav.xml.namespaces import DAV
 from icaldav.xml.propfind.response import build_propfind_response_xml
 from icaldav.xml.report.request import (
     parse_calendar_multiget,
@@ -56,17 +58,44 @@ class ReportHandler:
         elif root_tag == "principal-property-search":
             return await self._handle_principal_property_search(request, body_bytes)
         elif root_tag == "sync-collection":
-            return await self._handle_sync_collection(collection_id, body_bytes)
+            return await self._handle_sync_collection(
+                request, collection_id, body_bytes
+            )
         else:
             return web.Response(status=400, text=f"Unsupported REPORT type: {root_tag}")
 
     async def _handle_sync_collection(
-        self, collection_id: str, body_bytes: bytes
+        self, request: web.Request, collection_id: str, body_bytes: bytes
     ) -> web.Response:
         """Evaluate a sync-collection REPORT (RFC 6578)."""
-        query = parse_sync_collection(body_bytes)
+        depths = request.headers.getall("Depth", [])
+        if len(depths) > 1 or (len(depths) == 1 and depths[0].strip() != "0"):
+            return web.Response(
+                status=400, text="sync-collection REPORT requires Depth: 0"
+            )
+
+        try:
+            query = parse_sync_collection(body_bytes)
+        except ValueError as err:
+            return web.Response(status=400, text=str(err))
+
+        if query.sync_level not in ("1", "infinite"):
+            return web.Response(
+                status=400,
+                text="sync-collection REPORT requires DAV:sync-level of '1' or 'infinite'",
+            )
+
         coll = CollectionPath.parse(f"/{collection_id}" if collection_id else "/")
-        result = await self.engine.evaluate_sync_collection(self.store, coll, query)
+        try:
+            result = await self.engine.evaluate_sync_collection(self.store, coll, query)
+        except InvalidSyncTokenError:
+            return web.Response(
+                status=403,
+                body=build_dav_error_xml(DAV, "valid-sync-token"),
+                content_type="application/xml",
+                charset="utf-8",
+            )
+
         xml_bytes = build_report_response(result)
         return web.Response(
             status=207,

@@ -105,13 +105,121 @@ async def test_report_principal_property_search() -> None:
 async def test_report_sync_collection() -> None:
     """Test sync-collection REPORT dispatching using CalDavClient."""
     store = MemoryStore()
+    await store.create_collection("/work")
     app = create_app(store)
     async with (
         TestClient(TestServer(app)) as test_client,
         CalDavClient(session=test_client.session) as caldav_client,
     ):
-        resources, _ = await caldav_client.sync_collection(
-            url=str(test_client.make_url("/work/")),
-            sync_token="http://icaldav.org/ns/sync-tokens/1",
-        )
+        url = str(test_client.make_url("/work/"))
+        resources, token = await caldav_client.sync_collection(url=url, sync_token="")
         assert isinstance(resources, list)
+        assert token is not None
+
+        delta, _ = await caldav_client.sync_collection(url=url, sync_token=token)
+        assert delta == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("depth", "body"),
+    [
+        (
+            "1",
+            '<D:sync-collection xmlns:D="DAV:"><D:sync-token/><D:sync-level>1</D:sync-level><D:prop><D:getetag/></D:prop></D:sync-collection>',
+        ),
+        (
+            "0",
+            '<D:sync-collection xmlns:D="DAV:"><D:sync-token/><D:prop><D:getetag/></D:prop></D:sync-collection>',
+        ),
+        (
+            "0",
+            '<D:sync-collection xmlns:D="DAV:"><D:sync-token/><D:sync-level>0</D:sync-level><D:prop><D:getetag/></D:prop></D:sync-collection>',
+        ),
+        (
+            "0",
+            '<D:sync-collection xmlns:D="DAV:"><D:sync-token/><D:sync-level>1</D:sync-level><D:limit><D:nresults>0</D:nresults></D:limit><D:prop><D:getetag/></D:prop></D:sync-collection>',
+        ),
+        (
+            "0",
+            '<D:sync-collection xmlns:D="DAV:"><D:sync-token/><D:sync-level>1</D:sync-level><D:limit><D:nresults>abc</D:nresults></D:limit><D:prop><D:getetag/></D:prop></D:sync-collection>',
+        ),
+        (
+            "0",
+            '<D:sync-collection xmlns:D="DAV:"><D:sync-level>1</D:sync-level><D:prop><D:getetag/></D:prop></D:sync-collection>',
+        ),
+        (
+            "0",
+            '<D:sync-collection xmlns:D="DAV:"><D:sync-token/><D:sync-level>1</D:sync-level></D:sync-collection>',
+        ),
+        (
+            "0",
+            '<D:sync-collection xmlns:D="DAV:"><D:sync-token/><D:sync-token/><D:sync-level>1</D:sync-level><D:prop><D:getetag/></D:prop></D:sync-collection>',
+        ),
+        (
+            "0",
+            '<D:sync-collection xmlns:D="DAV:"><D:sync-token/><D:sync-level>1</D:sync-level><D:limit/><D:prop><D:getetag/></D:prop></D:sync-collection>',
+        ),
+        (
+            "0",
+            '<D:sync-collection xmlns:D="DAV:"><D:sync-token/><D:sync-level>1</D:sync-level><D:limit><D:nresults>-1</D:nresults></D:limit><D:prop><D:getetag/></D:prop></D:sync-collection>',
+        ),
+        (
+            "0",
+            '<D:sync-collection xmlns:D="DAV:" xmlns:X="urn:ext"><D:sync-token/><X:sync-level>1</X:sync-level><D:prop><D:getetag/></D:prop></D:sync-collection>',
+        ),
+    ],
+    ids=[
+        "depth-1",
+        "missing-sync-level",
+        "invalid-sync-level-0",
+        "limit-zero",
+        "limit-non-int",
+        "missing-sync-token",
+        "missing-prop",
+        "duplicate-sync-token",
+        "empty-limit",
+        "negative-limit",
+        "non-dav-sync-level",
+    ],
+)
+async def test_report_sync_collection_invalid_marshalling_returns_400(
+    depth: str, body: str
+) -> None:
+    """RFC 6578 §3.2/§3.3/§3.7: malformed Depth, sync-level, or limit returns 400."""
+    store = MemoryStore()
+    await store.create_collection("/work")
+    app = create_app(store)
+    async with TestClient(TestServer(app)) as test_client:
+        resp = await test_client.request(
+            "REPORT",
+            "/work/",
+            data=body.encode("utf-8"),
+            headers={"Depth": depth, "Content-Type": "application/xml"},
+        )
+        assert resp.status == 400
+
+
+@pytest.mark.asyncio
+async def test_report_sync_collection_duplicate_depth_header_returns_400() -> None:
+    """RFC 6578 §3.2: duplicate Depth headers (e.g. Depth: 0 and Depth: 1) return 400."""
+    store = MemoryStore()
+    await store.create_collection("/work")
+    app = create_app(store)
+    body = (
+        '<D:sync-collection xmlns:D="DAV:">'
+        "<D:sync-token/><D:sync-level>1</D:sync-level><D:prop><D:getetag/></D:prop>"
+        "</D:sync-collection>"
+    )
+    async with TestClient(TestServer(app)) as test_client:
+        resp = await test_client.request(
+            "REPORT",
+            "/work/",
+            data=body.encode("utf-8"),
+            headers=[
+                ("Depth", "0"),
+                ("Depth", "1"),
+                ("Content-Type", "application/xml"),
+            ],
+        )
+        assert resp.status == 400
