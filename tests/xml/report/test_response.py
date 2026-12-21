@@ -1,9 +1,14 @@
 """Unit tests for CalDAV REPORT Multi-Status XML response generation and parsing."""
 
+import xml.etree.ElementTree as ET
+
+from icaldav.engine.models import ReportMultiStatus
 from icaldav.store.types import ReportResource
+from icaldav.xml.namespaces import DAV
 from icaldav.xml.report.response import (
     build_report_response,
     parse_report_response,
+    parse_sync_collection_response,
 )
 
 
@@ -82,3 +87,68 @@ def test_parse_report_response_multi_propstat() -> None:
     assert parsed[0].etag == "etag-abc"
     assert parsed[0].ics_data is not None
     assert "UID:abc" in parsed[0].ics_data
+
+
+def test_build_report_response_direct_404_for_deleted_hrefs() -> None:
+    """RFC 6578 §3.5.2 & RFC 4791 §7.9: deleted/missing hrefs emit direct 404 status without propstat."""
+    ir = ReportMultiStatus(
+        responses=[ReportResource(href="/work/a.ics", etag="e1", ics_data=None)],
+        deleted_hrefs=["/work/del.ics"],
+        sync_token="data:,2",
+    )
+    xml_bytes = build_report_response(ir)
+    root = ET.fromstring(xml_bytes)
+    by_href = {
+        r.findtext(f"{{{DAV}}}href"): r for r in root.findall(f"{{{DAV}}}response")
+    }
+    assert set(by_href) == {"/work/a.ics", "/work/del.ics"}
+
+    tomb = by_href["/work/del.ics"]
+    assert tomb.findall(f"{{{DAV}}}propstat") == []
+    assert tomb.findtext(f"{{{DAV}}}status") == "HTTP/1.1 404 Not Found"
+
+    parsed_res, parsed_tok = parse_sync_collection_response(xml_bytes)
+    assert [r.href for r in parsed_res] == ["/work/a.ics"]
+    assert parsed_tok == "data:,2"
+
+
+def test_build_report_response_507_when_truncated() -> None:
+    """RFC 6578 §3.7: truncated sync emits 507 collection response with number-of-matches-within-limits."""
+    ir = ReportMultiStatus(
+        responses=[ReportResource(href="/work/a.ics", etag="e1", ics_data=None)],
+        sync_token="data:,2",
+        has_more=True,
+        collection_href="/work/",
+    )
+    xml_bytes = build_report_response(ir)
+    root = ET.fromstring(xml_bytes)
+    by_href = {
+        r.findtext(f"{{{DAV}}}href"): r for r in root.findall(f"{{{DAV}}}response")
+    }
+    assert set(by_href) == {"/work/a.ics", "/work/"}
+
+    trunc = by_href["/work/"]
+    assert trunc.findall(f"{{{DAV}}}propstat") == []
+    assert trunc.findtext(f"{{{DAV}}}status") == "HTTP/1.1 507 Insufficient Storage"
+    assert (
+        trunc.find(f"{{{DAV}}}error/{{{DAV}}}number-of-matches-within-limits")
+        is not None
+    )
+
+    parsed_res, parsed_tok = parse_sync_collection_response(xml_bytes)
+    assert [r.href for r in parsed_res] == ["/work/a.ics"]
+    assert parsed_tok == "data:,2"
+
+
+def test_build_report_response_omits_507_when_not_truncated() -> None:
+    """Non-truncated sync-collection response omits the 507 collection entry."""
+    ir = ReportMultiStatus(
+        responses=[ReportResource(href="/work/a.ics", etag="e1", ics_data=None)],
+        sync_token="data:,3",
+        has_more=False,
+        collection_href="/work/",
+    )
+    root = ET.fromstring(build_report_response(ir))
+    assert [
+        r.findtext(f"{{{DAV}}}href") for r in root.findall(f"{{{DAV}}}response")
+    ] == ["/work/a.ics"]

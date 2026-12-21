@@ -284,10 +284,6 @@ async def test_i_query_002_multiget_scoping_never_leaks_other_collections(
         }
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="I-QUERY-002 burndown: build_report_response wraps 404 multiget errors in <DAV:propstat> instead of direct <DAV:status>",
-)
 @pytest.mark.parametrize("backend", BACKENDS)
 async def test_i_query_002_multiget_error_entries_use_direct_status(
     backend: StoreBackend,

@@ -316,11 +316,13 @@ class CoreWebDavEngine:
             ReportResource(href=res.href, etag=res.etag, ics_data=res.ics_data)
             for res in changes.changed
         ]
+        coll_href = f"{collection.canonical.rstrip('/')}/"
         return ReportMultiStatus(
             responses=matched,
             deleted_hrefs=changes.deleted_hrefs,
             sync_token=changes.sync_token,
             has_more=changes.has_more,
+            collection_href=coll_href,
         )
 
     async def evaluate_calendar_query(
