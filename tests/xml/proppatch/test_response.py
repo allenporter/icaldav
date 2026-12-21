@@ -1,7 +1,9 @@
 """Unit tests for PROPPATCH XML response building and parsing."""
 
+import xml.etree.ElementTree as ET
+
 from icaldav.store.types import PropertyTag
-from icaldav.xml.namespaces import DAV
+from icaldav.xml.namespaces import DAV, qname
 from icaldav.xml.proppatch.response import (
     build_proppatch_response_xml,
     parse_proppatch_response,
@@ -37,3 +39,9 @@ def test_build_and_parse_failed_proppatch_response() -> None:
     parsed = parse_proppatch_response(xml_bytes)
     assert parsed[tag_protected] == 403
     assert parsed[tag_ok] == 424
+
+    root = ET.fromstring(xml_bytes)
+    err_elems = root.findall(
+        f".//{qname(DAV, 'error')}/{qname(DAV, 'cannot-modify-protected-property')}"
+    )
+    assert len(err_elems) == 1

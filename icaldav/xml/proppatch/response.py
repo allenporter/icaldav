@@ -25,6 +25,8 @@ def build_proppatch_response_xml(
 
     RFC 4918 §9.2.1 requires atomicity:
     If any property fails, all other properties MUST report 424 (Failed Dependency).
+    Status 403 entries emit `<DAV:error><DAV:cannot-modify-protected-property/></DAV:error>`
+    as `failed_props` currently reports protected-property rejections.
 
     Args:
         href: Target resource URI path.
@@ -47,6 +49,9 @@ def build_proppatch_response_xml(
             ET.SubElement(
                 propstat, qname(DAV, "status")
             ).text = f"HTTP/1.1 {status_code} {status_phrase}"
+            if status_code == 403:
+                err_elem = ET.SubElement(propstat, qname(DAV, "error"))
+                ET.SubElement(err_elem, qname(DAV, "cannot-modify-protected-property"))
 
         if ok_props:
             propstat = ET.SubElement(response, qname(DAV, "propstat"))
