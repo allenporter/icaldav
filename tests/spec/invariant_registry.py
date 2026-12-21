@@ -14,11 +14,13 @@ from .oracle_policy import (
     IdenticalPutEtagMode,
     PolicyConfig,
     PutEtagMode,
+    SyncLevelMissingMode,
 )
 
 InvariantPredicate = Callable[[InvariantExample, PolicyConfig], list[str]]
 
 _DAV_ERROR_TAG = "{DAV:}error"
+_DAV_VALID_SYNC_TOKEN_TAG = "{DAV:}valid-sync-token"
 # RFC 3986 §4.3 absolute-URI (required for RFC 4918 §10.4.2 Coded-URL `<absolute-URI>`):
 # scheme ":" 1*( pct-encoded / unreserved / gen-delims-without-# / sub-delims )
 _ABSOLUTE_URI_RE = re.compile(
@@ -514,6 +516,57 @@ def _check_sync_incremental_delta_wire_shape_and_collapse(
     return violations
 
 
+def _expected_marshalling_status(
+    sync_level: object, depth: object, policy: PolicyConfig
+) -> int:
+    """Compute expected HTTP status (207 vs 400) for sync-level & Depth marshalling."""
+    if sync_level is not None:
+        if sync_level in ("1", "infinite") and depth in (None, "0"):
+            return 207
+        return 400
+    if (
+        policy.sync_level_missing_mode == SyncLevelMissingMode.APPENDIX_A_FALLBACK
+        and depth in ("1", "infinity")
+    ):
+        return 207
+    return 400
+
+
+def _check_sync_token_validity_and_marshalling(
+    ex: InvariantExample, policy: PolicyConfig
+) -> list[str]:
+    """I-SYNC-004: invalid sync-token rejection (403/409 + DAV:valid-sync-token) & marshalling."""
+    op = ex.operation or {}
+    resp = ex.response or {}
+    kind = op.get("kind")
+
+    if kind == "invalid_token":
+        violations: list[str] = []
+        status = resp.get("status")
+        if status not in policy.caldav_precondition_statuses:
+            violations.append(
+                f"Expected status in {sorted(policy.caldav_precondition_statuses)}, got {status!r}"
+            )
+        violations.extend(
+            _check_dav_error_body(resp.get("body"), _DAV_VALID_SYNC_TOKEN_TAG)
+        )
+        return violations
+
+    if kind == "marshalling":
+        expected = _expected_marshalling_status(
+            op.get("sync_level"), op.get("depth"), policy
+        )
+        status = resp.get("status")
+        if status != expected:
+            return [
+                f"Expected HTTP {expected} for sync_level={op.get('sync_level')!r}, "
+                f"depth={op.get('depth')!r}, got {status!r}"
+            ]
+        return []
+
+    return [f"Unknown I-SYNC-004 operation kind: {kind!r}"]
+
+
 INVARIANT_REGISTRY: dict[str, InvariantPredicate] = {
     "precond_strong_etag_and_getetag_consistency": _check_precond_strong_etag_and_getetag_consistency,
     "precond_etag_not_reused_for_different_body": _check_precond_etag_not_reused_for_different_body,
@@ -523,6 +576,7 @@ INVARIANT_REGISTRY: dict[str, InvariantPredicate] = {
     "sync_token_uri_and_property_consistency": _check_sync_token_uri_and_property_consistency,
     "sync_initial_complete_unique_no_tombstones": _check_sync_initial_complete_unique_no_tombstones,
     "sync_incremental_delta_wire_shape_and_collapse": _check_sync_incremental_delta_wire_shape_and_collapse,
+    "sync_token_validity_and_marshalling": _check_sync_token_validity_and_marshalling,
 }
 
 

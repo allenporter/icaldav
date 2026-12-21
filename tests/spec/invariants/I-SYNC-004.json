@@ -1,0 +1,104 @@
+{
+  "id": "I-SYNC-004",
+  "title": "Invalid Sync-Token Rejection and Sync-Level / Depth Marshalling",
+  "scope": "COLLECTION",
+  "authority": "MUST",
+  "citations": [
+    {
+      "rfc": 6578,
+      "section": "3.2",
+      "quote": "(DAV:valid-sync-token): The DAV:sync-token element value MUST be a valid token previously returned by the server for the collection targeted by the request-URI."
+    },
+    {
+      "rfc": 6578,
+      "section": "3.2",
+      "quote": "This report is only defined when the Depth header has value \"0\"; other values result in a 400 (Bad Request) error response."
+    },
+    {
+      "rfc": 6578,
+      "section": "3.3",
+      "quote": "To specify which level to use, clients MUST include a DAV:sync-level XML element in the request."
+    }
+  ],
+  "statement": "A DAV:sync-collection request with an unrecognized, foreign-collection, or unissued DAV:sync-token MUST fail with 403/409 and <DAV:error><DAV:valid-sync-token/></DAV:error>. Requests with invalid Depth or missing/invalid DAV:sync-level MUST return 400 Bad Request (with optional Appendix A Depth fallback for missing DAV:sync-level when Depth is 1 or infinity under SyncLevelMissingMode.APPENDIX_A_FALLBACK).",
+  "rationale": "Rejecting invalid tokens explicitly lets clients fall back to a full initial sync instead of silently losing updates; strict Depth/sync-level marshalling prevents ambiguous scope.",
+  "check": "sync_token_validity_and_marshalling",
+  "positive_examples": [
+    {
+      "name": "invalid-token-rejected-403-with-dav-error",
+      "operation": {
+        "kind": "invalid_token"
+      },
+      "response": {
+        "status": 403,
+        "body": "<D:error xmlns:D=\"DAV:\"><D:valid-sync-token/></D:error>"
+      }
+    },
+    {
+      "name": "missing-sync-level-rejected-400-under-strict",
+      "operation": {
+        "kind": "marshalling",
+        "sync_level": null,
+        "depth": "1"
+      },
+      "response": {
+        "status": 400
+      }
+    },
+    {
+      "name": "present-sync-level-with-depth-1-rejected-400",
+      "operation": {
+        "kind": "marshalling",
+        "sync_level": "1",
+        "depth": "1"
+      },
+      "response": {
+        "status": 400
+      }
+    }
+  ],
+  "negative_examples": [
+    {
+      "name": "invalid-token-accepted-207",
+      "operation": {
+        "kind": "invalid_token"
+      },
+      "response": {
+        "status": 207,
+        "body": "<D:multistatus xmlns:D=\"DAV:\"/>"
+      }
+    },
+    {
+      "name": "invalid-token-403-missing-dav-error",
+      "operation": {
+        "kind": "invalid_token"
+      },
+      "response": {
+        "status": 403,
+        "body": "Forbidden"
+      }
+    },
+    {
+      "name": "missing-sync-level-accepted-207-under-strict",
+      "operation": {
+        "kind": "marshalling",
+        "sync_level": null,
+        "depth": "1"
+      },
+      "response": {
+        "status": 207
+      }
+    },
+    {
+      "name": "present-sync-level-with-depth-1-accepted-207",
+      "operation": {
+        "kind": "marshalling",
+        "sync_level": "1",
+        "depth": "1"
+      },
+      "response": {
+        "status": 207
+      }
+    }
+  ]
+}
