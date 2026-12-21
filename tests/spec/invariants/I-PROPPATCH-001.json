@@ -1,0 +1,218 @@
+{
+  "id": "I-PROPPATCH-001",
+  "title": "PROPPATCH Atomicity, Document-Order Execution, and Idempotent Removal",
+  "scope": "RESOURCE",
+  "authority": "MUST",
+  "citations": [
+    {
+      "rfc": 4918,
+      "section": "9.2",
+      "quote": "Servers MUST process PROPPATCH instructions in document order (an exception to the normal rule that ordering is irrelevant)."
+    },
+    {
+      "rfc": 4918,
+      "section": "9.2",
+      "quote": "Instructions MUST either all be executed or none executed. Thus, if any error occurs during processing, all executed instructions MUST be undone and a proper error result returned."
+    },
+    {
+      "rfc": 4918,
+      "section": "9.2",
+      "quote": "If a server attempts to make any of the property changes in a PROPPATCH request (i.e., the request is not rejected for high-level errors before processing the body), the response MUST be a Multi- Status response as described in Section 9.2.1."
+    },
+    {
+      "rfc": 4918,
+      "section": "9.2.1",
+      "quote": "424 (Failed Dependency) - The property change could not be made because of another property change that failed."
+    },
+    {
+      "rfc": 4918,
+      "section": "14.23",
+      "quote": "Specifying the removal of a property that does not exist is not an error."
+    }
+  ],
+  "statement": "PROPPATCH MUST return 207 Multi-Status when attempting property updates, MUST execute set/remove instructions in document order, MUST execute all instructions atomically (rolling back all changes and returning 403 on protected live properties plus 424 Failed Dependency on sibling properties if any instruction fails), and MUST succeed (200 OK) when removing a dead property that does not exist.",
+  "rationale": "Partial PROPPATCH writes or out-of-order set/remove execution silently corrupt WebDAV resource metadata.",
+  "check": "proppatch_atomicity_and_ordering",
+  "positive_examples": [
+    {
+      "name": "atomic-rollback-on-protected-property",
+      "before": {
+        "dead_props": {"{urn:x}a": "old"}
+      },
+      "operation": {
+        "kind": "atomic_failure",
+        "failed_props": ["{DAV:}getetag"],
+        "sibling_props": ["{urn:x}a"]
+      },
+      "response": {
+        "status": 207,
+        "prop_statuses": {
+          "{DAV:}getetag": 403,
+          "{urn:x}a": 424
+        }
+      },
+      "after": {
+        "dead_props": {"{urn:x}a": "old"}
+      }
+    },
+    {
+      "name": "document-order-remove-then-set",
+      "before": {
+        "dead_props": {"{urn:x}a": "v1"}
+      },
+      "operation": {
+        "kind": "success_state",
+        "expected_props": ["{urn:x}a"],
+        "expected_dead_props": {"{urn:x}a": "v2"}
+      },
+      "response": {
+        "status": 207,
+        "prop_statuses": {"{urn:x}a": 200}
+      },
+      "after": {
+        "dead_props": {"{urn:x}a": "v2"}
+      }
+    },
+    {
+      "name": "remove-nonexistent-dead-property-succeeds",
+      "before": {
+        "dead_props": {}
+      },
+      "operation": {
+        "kind": "success_state",
+        "expected_props": ["{urn:x}missing"],
+        "expected_dead_props": {}
+      },
+      "response": {
+        "status": 207,
+        "prop_statuses": {"{urn:x}missing": 200}
+      },
+      "after": {
+        "dead_props": {}
+      }
+    }
+  ],
+  "negative_examples": [
+    {
+      "name": "partial-write-not-rolled-back",
+      "before": {
+        "dead_props": {"{urn:x}a": "old"}
+      },
+      "operation": {
+        "kind": "atomic_failure",
+        "failed_props": ["{DAV:}getetag"],
+        "sibling_props": ["{urn:x}a"]
+      },
+      "response": {
+        "status": 207,
+        "prop_statuses": {
+          "{DAV:}getetag": 403,
+          "{urn:x}a": 424
+        }
+      },
+      "after": {
+        "dead_props": {"{urn:x}a": "new"}
+      }
+    },
+    {
+      "name": "sibling-prop-reported-200-instead-of-424",
+      "before": {
+        "dead_props": {}
+      },
+      "operation": {
+        "kind": "atomic_failure",
+        "failed_props": ["{DAV:}getetag"],
+        "sibling_props": ["{urn:x}a"]
+      },
+      "response": {
+        "status": 207,
+        "prop_statuses": {
+          "{DAV:}getetag": 403,
+          "{urn:x}a": 200
+        }
+      },
+      "after": {
+        "dead_props": {}
+      }
+    },
+    {
+      "name": "remove-then-set-executed-out-of-order",
+      "before": {
+        "dead_props": {"{urn:x}a": "v1"}
+      },
+      "operation": {
+        "kind": "success_state",
+        "expected_props": ["{urn:x}a"],
+        "expected_dead_props": {"{urn:x}a": "v2"}
+      },
+      "response": {
+        "status": 207,
+        "prop_statuses": {"{urn:x}a": 200}
+      },
+      "after": {
+        "dead_props": {}
+      }
+    },
+    {
+      "name": "remove-nonexistent-returns-404",
+      "before": {
+        "dead_props": {}
+      },
+      "operation": {
+        "kind": "success_state",
+        "expected_props": ["{urn:x}missing"],
+        "expected_dead_props": {}
+      },
+      "response": {
+        "status": 207,
+        "prop_statuses": {"{urn:x}missing": 404}
+      },
+      "after": {
+        "dead_props": {}
+      }
+    },
+    {
+      "name": "atomic-failure-extra-prop-got-200",
+      "before": {
+        "dead_props": {}
+      },
+      "operation": {
+        "kind": "atomic_failure",
+        "failed_props": ["{DAV:}getetag"],
+        "sibling_props": ["{urn:x}a"]
+      },
+      "response": {
+        "status": 207,
+        "prop_statuses": {
+          "{DAV:}getetag": 403,
+          "{urn:x}a": 424,
+          "{urn:x}extra": 200
+        }
+      },
+      "after": {
+        "dead_props": {}
+      }
+    },
+    {
+      "name": "success-state-extra-prop-got-403",
+      "before": {
+        "dead_props": {}
+      },
+      "operation": {
+        "kind": "success_state",
+        "expected_props": ["{urn:x}a"],
+        "expected_dead_props": {"{urn:x}a": "v1"}
+      },
+      "response": {
+        "status": 207,
+        "prop_statuses": {
+          "{urn:x}a": 200,
+          "{urn:x}extra": 403
+        }
+      },
+      "after": {
+        "dead_props": {"{urn:x}a": "v1"}
+      }
+    }
+  ]
+}

@@ -1,0 +1,105 @@
+{
+  "id": "I-PROPPATCH-002",
+  "title": "PROPPATCH Dead Property Infoset Persistence, Member ETag Policy, and Sync-Collection Coupling",
+  "scope": "RESOURCE",
+  "authority": "MUST",
+  "citations": [
+    {
+      "rfc": 4918,
+      "section": "4.3",
+      "quote": "Servers MUST preserve the following XML Information Items (using the terminology from [REC-XML-INFOSET]) in storage and transmission of dead properties:"
+    },
+    {
+      "rfc": 4918,
+      "section": "14.26",
+      "quote": "Language tagging information appearing in the scope of the 'prop' element (in the \"xml:lang\" attribute, if present) MUST be persistently stored along with the property, and MUST be subsequently retrievable using PROPFIND."
+    },
+    {
+      "rfc": 4918,
+      "section": "8.6",
+      "quote": "a WebDAV server SHOULD NOT change the ETag (or the Last-Modified time) for a resource that has an unchanged body and location."
+    },
+    {
+      "rfc": 6578,
+      "section": "3.5.1",
+      "quote": "A member URL MUST be reported as changed if its mapped resource's entity tag value (defined in Section 3.11 of [RFC2616]) has changed since the request sync-token was generated."
+    }
+  ],
+  "statement": "Dead properties stored via PROPPATCH MUST preserve their XML Infoset (element children, attributes, xml:lang, and empty vs absent distinction) on PROPFIND; dead-property-only PROPPATCH on a member MUST obey MemberProppatchEtagMode (PRESERVE default vs MAY_CHANGE) and if its ETag changes MUST be reported as changed in sync-collection; collection-level PROPPATCH MUST NOT produce spurious member changes or tombstones in sync-collection.",
+  "rationale": "Corrupting structured XML or xml:lang breaks WebDAV clients storing structured metadata, and inconsistent ETag/sync-token coupling causes stale caches or spurious sync loops.",
+  "check": "proppatch_persistence_and_etag_sync",
+  "positive_examples": [
+    {
+      "name": "infoset-roundtrip-matches",
+      "operation": {
+        "kind": "infoset_roundtrip",
+        "expected_xml": "<X:author xmlns:X=\"urn:x\" xml:lang=\"en\"><X:name>Alice</X:name></X:author>"
+      },
+      "response": {
+        "status": 200,
+        "actual_xml": "<X:author xmlns:X=\"urn:x\" xml:lang=\"en\"><X:name>Alice</X:name></X:author>"
+      }
+    },
+    {
+      "name": "member-proppatch-preserves-etag",
+      "before": {
+        "etag": "\"abc123\""
+      },
+      "operation": {
+        "kind": "member_etag_sync",
+        "member_href": "/work/a.ics"
+      },
+      "after": {
+        "etag": "\"abc123\"",
+        "sync_reported_hrefs": []
+      }
+    },
+    {
+      "name": "collection-proppatch-empty-member-sync-delta",
+      "operation": {
+        "kind": "collection_sync_delta"
+      },
+      "after": {
+        "sync_status": 207,
+        "sync_reported_hrefs": []
+      }
+    }
+  ],
+  "negative_examples": [
+    {
+      "name": "infoset-child-elements-escaped-or-xml-lang-dropped",
+      "operation": {
+        "kind": "infoset_roundtrip",
+        "expected_xml": "<X:author xmlns:X=\"urn:x\" xml:lang=\"en\"><X:name>Alice</X:name></X:author>"
+      },
+      "response": {
+        "status": 200,
+        "actual_xml": "<X:author xmlns:X=\"urn:x\">&lt;X:name&gt;Alice&lt;/X:name&gt;</X:author>"
+      }
+    },
+    {
+      "name": "member-proppatch-rotates-etag-under-preserve-policy",
+      "before": {
+        "etag": "\"abc123\""
+      },
+      "operation": {
+        "kind": "member_etag_sync",
+        "member_href": "/work/a.ics"
+      },
+      "after": {
+        "etag": "\"def456\"",
+        "sync_reported_hrefs": ["/work/a.ics"]
+      }
+    },
+    {
+      "name": "collection-proppatch-emits-spurious-member-delta",
+      "operation": {
+        "kind": "collection_sync_delta"
+      },
+      "after": {
+        "sync_status": 207,
+        "sync_reported_hrefs": ["/work/a.ics"]
+      }
+    }
+  ]
+}

@@ -82,6 +82,20 @@ class NonStandardFilterSupportMode(StrEnum):
     EVALUATE = "EVALUATE"
 
 
+class MemberProppatchEtagMode(StrEnum):
+    """RFC 4918 §8.6: whether dead-property-only PROPPATCH on a member changes its ETag.
+
+    RFC 4918 §8.6 states a server SHOULD NOT change the ETag for a resource with
+    an unchanged body and location.
+    - `PRESERVE`: member ETag MUST remain unchanged after dead-property-only PROPPATCH.
+    - `MAY_CHANGE`: member ETag may stay unchanged or rotate to a valid strong ETag
+      (if it changes, RFC 6578 §3.5.1 unconditionally requires sync-collection to report it).
+    """
+
+    PRESERVE = "PRESERVE"
+    MAY_CHANGE = "MAY_CHANGE"
+
+
 _MODE_ENUM_BY_FIELD: dict[str, type[StrEnum]] = {
     "identical_put_etag_mode": IdenticalPutEtagMode,
     "put_etag_mode": PutEtagMode,
@@ -90,6 +104,7 @@ _MODE_ENUM_BY_FIELD: dict[str, type[StrEnum]] = {
     "sync_level_missing_mode": SyncLevelMissingMode,
     "multiget_out_of_scope_mode": MultigetOutOfScopeMode,
     "non_standard_filter_support_mode": NonStandardFilterSupportMode,
+    "member_proppatch_etag_mode": MemberProppatchEtagMode,
 }
 
 
@@ -111,6 +126,9 @@ class PolicyConfig:
     )
     non_standard_filter_support_mode: NonStandardFilterSupportMode = (
         NonStandardFilterSupportMode.REJECT_UNSUPPORTED
+    )
+    member_proppatch_etag_mode: MemberProppatchEtagMode = (
+        MemberProppatchEtagMode.PRESERVE
     )
     caldav_precondition_statuses: frozenset[int] = frozenset({403, 409})
 

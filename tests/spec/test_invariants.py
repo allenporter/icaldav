@@ -27,6 +27,7 @@ from .oracle_policy import (
     FailedMutationSyncTokenMode,
     ICALDAV_SERVER_POLICY,
     IdenticalPutEtagMode,
+    MemberProppatchEtagMode,
     MultigetOutOfScopeMode,
     NonStandardFilterSupportMode,
     PutEtagMode,
@@ -522,4 +523,43 @@ def test_policy_non_standard_filter_support_mode() -> None:
     # Standard filter_match MUST still require evaluation even under REJECT_UNSUPPORTED
     assert evaluate_invariant(
         "query_calendar_depth_and_filters", ex_std_reject, policy=pol_reject
+    )
+
+
+def test_policy_member_proppatch_etag_mode() -> None:
+    """MemberProppatchEtagMode toggles PRESERVE vs MAY_CHANGE; ETag change still requires sync reporting."""
+    ex_rotated_reported = InvariantExample(
+        name="member-proppatch-etag-rotated-and-synced",
+        before={"etag": '"e1"'},
+        operation={"kind": "member_etag_sync", "member_href": "/work/a.ics"},
+        after={"etag": '"e2"', "sync_reported_hrefs": ["/work/a.ics"]},
+    )
+    ex_rotated_unreported = InvariantExample(
+        name="member-proppatch-etag-rotated-not-synced",
+        before={"etag": '"e1"'},
+        operation={"kind": "member_etag_sync", "member_href": "/work/a.ics"},
+        after={"etag": '"e2"', "sync_reported_hrefs": []},
+    )
+    pol_preserve = policy_from_modes(
+        {"member_proppatch_etag_mode": MemberProppatchEtagMode.PRESERVE.value}
+    )
+    pol_may_change = policy_from_modes(
+        {"member_proppatch_etag_mode": MemberProppatchEtagMode.MAY_CHANGE.value}
+    )
+    assert evaluate_invariant(
+        "proppatch_persistence_and_etag_sync", ex_rotated_reported, policy=pol_preserve
+    )
+    assert (
+        evaluate_invariant(
+            "proppatch_persistence_and_etag_sync",
+            ex_rotated_reported,
+            policy=pol_may_change,
+        )
+        == []
+    )
+    # Unconditional RFC 6578 §3.5.1: ETag rotation without sync-collection report MUST fail even under MAY_CHANGE
+    assert evaluate_invariant(
+        "proppatch_persistence_and_etag_sync",
+        ex_rotated_unreported,
+        policy=pol_may_change,
     )
