@@ -14,6 +14,7 @@ from urllib.parse import SplitResult, unquote, urlsplit
 
 from aiohttp import web
 
+from icaldav.engine.core import validate_max_resource_size
 from icaldav.engine.validation import extract_calendar_uid, validate_calendar_object
 from icaldav.server.handlers.decorators import path_args
 from icaldav.store.types import (
@@ -27,6 +28,7 @@ from icaldav.xml.namespaces import (
     CALDAV,
     CALSERVER,
     DAV,
+    DEFAULT_MAX_RESOURCE_SIZE,
     CalDavProp,
     CalServerProp,
     DavProp,
@@ -285,11 +287,60 @@ def _validate_proppatch_properties(
     return ok_props, failed_props
 
 
+_READ_CHUNK_SIZE = 65536
+
+
+def _max_resource_size_error() -> web.Response:
+    """Return RFC 4791 §5.3.2.1 403 Forbidden with <D:error><C:max-resource-size/></D:error>."""
+    return web.Response(
+        status=403,
+        body=build_dav_error_xml(CALDAV, CalDavProp.MAX_RESOURCE_SIZE),
+        content_type="application/xml",
+        charset="utf-8",
+    )
+
+
+async def _read_bounded_body(
+    request: web.Request,
+    max_resource_size: int | None,
+) -> tuple[bytes | None, web.Response | None]:
+    """Read a PUT request body enforcing `max_resource_size` without aiohttp 413 truncation."""
+    if max_resource_size is None:
+        chunks: list[bytes] = []
+        while chunk := await request.content.read(_READ_CHUNK_SIZE):
+            chunks.append(chunk)
+        return b"".join(chunks), None
+    if (
+        request.content_length is not None
+        and request.content_length > max_resource_size
+    ):
+        return None, _max_resource_size_error()
+
+    chunks = []
+    total = 0
+    while True:
+        remaining = max_resource_size + 1 - total
+        chunk = await request.content.read(min(_READ_CHUNK_SIZE, remaining))
+        if not chunk:
+            break
+        total += len(chunk)
+        if total > max_resource_size:
+            return None, _max_resource_size_error()
+        chunks.append(chunk)
+    return b"".join(chunks), None
+
+
 class ResourceHandler:
     """Handler for calendar resource CRUD and manipulation operations (GET, PUT, DELETE, COPY, MOVE, PROPPATCH)."""
 
-    def __init__(self, store: LocalStore) -> None:
+    def __init__(
+        self,
+        store: LocalStore,
+        *,
+        max_resource_size: int | None = DEFAULT_MAX_RESOURCE_SIZE,
+    ) -> None:
         self.store = store
+        self.max_resource_size = validate_max_resource_size(max_resource_size)
 
     @path_args
     async def handle_get(
@@ -354,7 +405,11 @@ class ResourceHandler:
         if precond_error := _check_preconditions(request, existing):
             return precond_error
 
-        body_bytes = await request.read()
+        body_bytes, size_error = await _read_bounded_body(
+            request, self.max_resource_size
+        )
+        if size_error is not None or body_bytes is None:
+            return size_error or _max_resource_size_error()
         try:
             ics_content = body_bytes.decode("utf-8")
         except UnicodeDecodeError:
@@ -454,6 +509,25 @@ class ResourceHandler:
             )
         return None
 
+    async def _check_copymove_caldav_preconditions(
+        self,
+        src_path: ResourcePath,
+        src_res: CalendarResource,
+        dest_path: ResourcePath,
+        dst_res: CalendarResource | None,
+        *,
+        is_move: bool,
+    ) -> web.Response | None:
+        """Enforce RFC 4791 §5.3.2.1 max-resource-size and no-uid-conflict on COPY/MOVE."""
+        if (
+            self.max_resource_size is not None
+            and len(src_res.ics_data.encode("utf-8")) > self.max_resource_size
+        ):
+            return _max_resource_size_error()
+        return await self._check_copymove_uid_conflict(
+            src_path, src_res, dest_path, dst_res, is_move=is_move
+        )
+
     @path_args
     async def handle_copy(
         self, request: web.Request, collection_id: str, resource_id: str
@@ -486,10 +560,10 @@ class ResourceHandler:
                 status=412,
                 text="Precondition Failed: Destination resource exists and Overwrite is F",
             )
-        if uid_err := await self._check_copymove_uid_conflict(
+        if caldav_err := await self._check_copymove_caldav_preconditions(
             src_path, src_res, dest_path, dst_res, is_move=False
         ):
-            return uid_err
+            return caldav_err
 
         overwritten = await self.store.copy_resource(
             src_path, dest_path, overwrite=overwrite
@@ -528,10 +602,10 @@ class ResourceHandler:
                 status=412,
                 text="Precondition Failed: Destination resource exists and Overwrite is F",
             )
-        if uid_err := await self._check_copymove_uid_conflict(
+        if caldav_err := await self._check_copymove_caldav_preconditions(
             src_path, src_res, dest_path, dst_res, is_move=True
         ):
-            return uid_err
+            return caldav_err
 
         overwritten = await self.store.move_resource(
             src_path, dest_path, overwrite=overwrite

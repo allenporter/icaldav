@@ -12,6 +12,7 @@ from icaldav.engine.models import PropfindQuery
 from icaldav.server.handlers.decorators import path_args
 from icaldav.store.principal import InMemoryPrincipalStore, PrincipalStore
 from icaldav.store.types import LocalStore
+from icaldav.xml.namespaces import DEFAULT_MAX_RESOURCE_SIZE
 from icaldav.xml.propfind.request import parse_propfind_request
 from icaldav.xml.propfind.response import build_propfind_response_xml
 
@@ -23,10 +24,12 @@ class PropfindHandler:
         self,
         store: LocalStore,
         principal_store: PrincipalStore | None = None,
+        *,
+        max_resource_size: int | None = DEFAULT_MAX_RESOURCE_SIZE,
     ) -> None:
         self.store = store
         self.principal_store = principal_store or InMemoryPrincipalStore()
-        self.engine = CoreWebDavEngine()
+        self.engine = CoreWebDavEngine(max_resource_size=max_resource_size)
 
     async def handle_root(self, request: web.Request) -> web.Response:
         """Handle PROPFIND request for root '/' autodiscovery and principal endpoints."""

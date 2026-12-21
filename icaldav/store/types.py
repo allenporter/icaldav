@@ -534,6 +534,8 @@ class ResourceTarget:
     sync_token: str | None = None
     principal: PrincipalInfo | None = None
     custom_properties: dict[PropertyTag, str] | None = None
+    max_resource_size: int | None = None
+    """Optional maximum calendar object resource size in octets (RFC 4791 §5.2.5)."""
 
 
 @dataclass

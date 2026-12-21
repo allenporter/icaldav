@@ -7,6 +7,7 @@ RFC References:
 
 from aiohttp import web
 
+from icaldav.engine.core import validate_max_resource_size
 from icaldav.server.handlers.collection import CollectionHandler
 from icaldav.server.handlers.discovery import handle_options, handle_well_known
 from icaldav.server.handlers.propfind import PropfindHandler
@@ -29,18 +30,42 @@ class CalDavRouter:
         self,
         store: LocalStore,
         principal_store: PrincipalStore | None = None,
+        *,
+        max_resource_size: int | None = DEFAULT_MAX_RESOURCE_SIZE,
+        client_max_size: int = DEFAULT_MAX_RESOURCE_SIZE,
     ) -> None:
-        """Initialize router with storage and principal resolution implementations.
+        """Initialize router with storage, principal resolution, and size limits.
 
         Args:
             store: An implementation of the LocalStore protocol.
             principal_store: Optional implementation of the PrincipalStore protocol.
+            max_resource_size: Optional maximum calendar object resource size in octets
+                advertised via CALDAV:max-resource-size and enforced on PUT/COPY/MOVE
+                (RFC 4791 §5.2.5, §5.3.2.1). Set to None to disable the limit.
+            client_max_size: Maximum HTTP request body size in octets for aiohttp
+                non-streaming endpoints (PROPFIND/REPORT/PROPPATCH).
         """
         self.store = store
         self.principal_store = principal_store
-        self.propfind_handler = PropfindHandler(store, principal_store=principal_store)
+        self.max_resource_size = validate_max_resource_size(max_resource_size)
+        if (
+            isinstance(client_max_size, bool)
+            or not isinstance(client_max_size, int)
+            or client_max_size < 0
+        ):
+            raise ValueError(
+                f"client_max_size must be a non-negative integer, got {client_max_size!r}"
+            )
+        self.client_max_size = client_max_size
+        self.propfind_handler = PropfindHandler(
+            store,
+            principal_store=principal_store,
+            max_resource_size=max_resource_size,
+        )
         self.report_handler = ReportHandler(store, principal_store=principal_store)
-        self.resource_handler = ResourceHandler(store)
+        self.resource_handler = ResourceHandler(
+            store, max_resource_size=max_resource_size
+        )
         self.collection_handler = CollectionHandler(store)
 
     def create_app(self) -> web.Application:
@@ -49,7 +74,7 @@ class CalDavRouter:
         Returns:
             Configured aiohttp.web.Application ready to serve requests or be tested.
         """
-        app = web.Application(client_max_size=DEFAULT_MAX_RESOURCE_SIZE)
+        app = web.Application(client_max_size=self.client_max_size)
 
         # Discovery & Autodiscovery (RFC 6764 §5, RFC 5397 §3)
         app.router.add_route("GET", "/.well-known/caldav", handle_well_known)
@@ -120,6 +145,14 @@ class CalDavRouter:
 def create_app(
     store: LocalStore,
     principal_store: PrincipalStore | None = None,
+    *,
+    max_resource_size: int | None = DEFAULT_MAX_RESOURCE_SIZE,
+    client_max_size: int = DEFAULT_MAX_RESOURCE_SIZE,
 ) -> web.Application:
     """Helper function to instantiate a CalDavRouter app for a given LocalStore."""
-    return CalDavRouter(store, principal_store=principal_store).create_app()
+    return CalDavRouter(
+        store,
+        principal_store=principal_store,
+        max_resource_size=max_resource_size,
+        client_max_size=client_max_size,
+    ).create_app()
