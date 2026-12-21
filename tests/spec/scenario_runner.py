@@ -611,16 +611,9 @@ async def _check_historical_sync_convergence(
     cols: tuple[str, ...],
     snaps: dict[str, WorldSnapshot],
     tok_hist: dict[str, dict[str, list[str]]],
-    *,
-    skip_empty_zero_token: bool = False,
 ) -> None:
     for col in cols:
         for t_idx in range(len(tok_hist["oracle"][col])):
-            if skip_empty_zero_token and "data:,0" in (
-                tok_hist["memory"][col][t_idx],
-                tok_hist["sqlite"][col][t_idx],
-            ):
-                continue
             sync_step = SyncStep(col=col, token_idx=t_idx)
             o_st, o_meta = _exec_oracle_step(
                 oracle, sync_step, snaps["oracle"], tok_hist["oracle"]
@@ -636,31 +629,12 @@ async def _check_historical_sync_convergence(
                     )
 
 
-def _should_skip_zero_token_sync(
-    step: Step,
-    tok_hist: dict[str, dict[str, list[str]]],
-    skip_empty_zero_token: bool,
-) -> bool:
-    if (
-        not skip_empty_zero_token
-        or not isinstance(step, SyncStep)
-        or step.token_idx is None
-    ):
-        return False
-    clamped = min(step.token_idx, len(tok_hist["memory"][step.col]) - 1)
-    return "data:,0" in (
-        tok_hist["memory"][step.col][clamped],
-        tok_hist["sqlite"][step.col][clamped],
-    )
-
-
 async def run_differential_trace(
     steps: Sequence[Step],
     *,
     cols: tuple[str, ...] = ("/a/", "/b/"),
     slots: tuple[str, ...] = ("1.ics", "2.ics", "3.ics"),
     policy: PolicyConfig = ICALDAV_SERVER_POLICY,
-    skip_empty_zero_token: bool = False,
 ) -> None:
     """Execute `steps` in 3-way lockstep across Oracle, MemoryStore, and SQLiteStore."""
     oracle = ReferenceCalDavOracle(policy=policy)
@@ -689,11 +663,6 @@ async def run_differential_trace(
         }
 
         for idx, step in enumerate(steps):
-            if _should_skip_zero_token_sync(step, tok_hist, skip_empty_zero_token):
-                for name in ("oracle", "memory", "sqlite"):
-                    for col in cols:
-                        tok_hist[name][col].append(snaps[name].sync_tokens[col])
-                continue
             before = dict(snaps)
             outcomes = {
                 "oracle": _exec_oracle_step(
@@ -719,13 +688,7 @@ async def run_differential_trace(
                     tok_hist[name][col].append(snaps[name].sync_tokens[col])
 
         await _check_historical_sync_convergence(
-            oracle,
-            mem,
-            sql,
-            cols,
-            snaps,
-            tok_hist,
-            skip_empty_zero_token=skip_empty_zero_token,
+            oracle, mem, sql, cols, snaps, tok_hist
         )
 
 

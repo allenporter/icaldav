@@ -431,11 +431,11 @@ class SQLiteStore(LocalStore):
         curr_counter = coll_row["sync_token_counter"] if coll_row else 0
         curr_token_str = SyncToken.from_sequence(curr_counter).uri
 
-        st = SyncToken.parse(token_str)
-        if st.sequence == 0:
+        if token_str is None or not token_str.strip():
             return self._sync_initial_sync_changes(
                 conn, coll_str, curr_token_str, limit
             )
+        st = SyncToken.parse(token_str)
         return self._sync_delta_sync_changes(
             conn, coll_str, st.sequence, curr_token_str, limit
         )

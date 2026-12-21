@@ -427,3 +427,39 @@ async def test_store_delete_and_copy_overwrite_wipe_dead_properties(
     )
     assert await store.copy_resource(p1, p2, overwrite=True) is True
     assert await store.get_properties(p2) == {}
+
+
+async def test_store_sync_token_zero_reports_ephemeral_create_delete(
+    store: LocalStore,
+) -> None:
+    """RFC 6578 §3.5.2: explicit empty-collection token (data:,0) is incremental, not initial sync."""
+    coll = CollectionPath.parse("/work/")
+    await store.create_collection(coll)
+
+    init_empty = await store.get_changes_since(coll, sync_token=None)
+    assert init_empty.sync_token == "data:,0"
+
+    noop = await store.get_changes_since(coll, sync_token="data:,0")
+    assert noop.changed == []
+    assert noop.deleted_hrefs == []
+    assert noop.sync_token == "data:,0"
+
+    res_path = ResourcePath.parse("/work/ephemeral.ics")
+    await store.save_resource(
+        CalendarResource(
+            path=res_path, etag="e1", ics_data=SAMPLE_ICS_1, uid="ephemeral-1"
+        )
+    )
+    assert await store.delete_resource(res_path) is True
+
+    # Syncing with explicit data:,0 MUST report the ephemeral deletion as removed
+    delta = await store.get_changes_since(coll, sync_token=init_empty.sync_token)
+    assert delta.changed == []
+    assert delta.deleted_hrefs == ["/work/ephemeral.ics"]
+    assert delta.sync_token == "data:,2"
+
+    # Meanwhile an initial sync (sync_token=None, "", or whitespace) MUST NOT emit tombstones
+    for empty_tok in (None, "", "   "):
+        initial = await store.get_changes_since(coll, sync_token=empty_tok)
+        assert initial.changed == []
+        assert initial.deleted_hrefs == []

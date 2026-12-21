@@ -228,9 +228,9 @@ class MemoryStore(LocalStore):
             coll, SyncToken.from_sequence(curr_counter).uri
         )
 
-        st = SyncToken.parse(sync_token)
-        if st.sequence == 0:
+        if sync_token is None or not sync_token.strip():
             return self._initial_sync_changes(coll, curr_token_str, limit)
+        st = SyncToken.parse(sync_token)
         return self._delta_sync_changes(coll, st.sequence, curr_token_str, limit)
 
     async def copy_resource(
