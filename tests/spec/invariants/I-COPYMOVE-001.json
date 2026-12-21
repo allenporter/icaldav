@@ -1,0 +1,118 @@
+{
+  "id": "I-COPYMOVE-001",
+  "title": "COPY and MOVE Destination Header Validation and Overwrite Semantics",
+  "scope": "RESOURCE",
+  "authority": "MUST",
+  "citations": [
+    {
+      "rfc": 4918,
+      "section": "10.6",
+      "line_start": 4297,
+      "line_end": 4299,
+      "quote": "If the overwrite header is not included in a COPY or MOVE request, then the resource MUST treat the request as if it has an overwrite header of value \"T\"."
+    },
+    {
+      "rfc": 4918,
+      "section": "10.6",
+      "line_start": 4304,
+      "line_end": 4306,
+      "quote": "If a COPY or MOVE is not performed due to the value of the Overwrite header, the method MUST fail with a 412 (Precondition Failed) status code."
+    },
+    {
+      "rfc": 4918,
+      "section": "9.8.5",
+      "line_start": 3013,
+      "line_end": 3015,
+      "quote": "409 (Conflict) - A resource cannot be created at the destination until one or more intermediate collections have been created. The server MUST NOT create those intermediate collections automatically."
+    },
+    {
+      "rfc": 4918,
+      "section": "9.8.5",
+      "line_start": 3009,
+      "line_end": 3011,
+      "quote": "403 (Forbidden) - The operation is forbidden. A special case for COPY could be that the source and destination resources are the same resource."
+    }
+  ],
+  "statement": "COPY and MOVE MUST enforce Destination header validation (400 for missing/malformed/dot-segment Destination, 502 for remote host/port/scheme, 403 for identical source and destination, 409 for missing parent collection without auto-creating it, 404 for missing source), MUST treat omitted Overwrite as 'T', MUST fail with 412 Precondition Failed preserving state when Overwrite is 'F' and the destination exists, and MUST return 201 Created for a new destination or 204 No Content when overwriting an existing destination.",
+  "rationale": "Exact Destination and Overwrite semantics prevent accidental data loss, cross-origin SSRF/misrouting, and client state desynchronization.",
+  "check": "copymove_destination_and_overwrite",
+  "positive_examples": [
+    {
+      "name": "overwrite-false-on-existing-returns-412-and-preserves-state",
+      "before": {
+        "dest_body": "OLD"
+      },
+      "operation": {
+        "expected_status": 412,
+        "preserve_dest": true
+      },
+      "response": {
+        "status": 412
+      },
+      "after": {
+        "dest_body": "OLD"
+      }
+    },
+    {
+      "name": "copy-to-unmapped-returns-201",
+      "operation": {
+        "expected_status": 201
+      },
+      "response": {
+        "status": 201
+      }
+    },
+    {
+      "name": "overwrite-true-on-existing-returns-204",
+      "operation": {
+        "expected_status": 204
+      },
+      "response": {
+        "status": 204
+      }
+    }
+  ],
+  "negative_examples": [
+    {
+      "name": "overwrite-false-overwrites-existing-with-204",
+      "before": {
+        "dest_body": "OLD"
+      },
+      "operation": {
+        "expected_status": 412,
+        "preserve_dest": true
+      },
+      "response": {
+        "status": 204
+      },
+      "after": {
+        "dest_body": "NEW"
+      }
+    },
+    {
+      "name": "overwrite-false-returns-412-but-corrupts-dest",
+      "before": {
+        "dest_body": "OLD"
+      },
+      "operation": {
+        "expected_status": 412,
+        "preserve_dest": true
+      },
+      "response": {
+        "status": 412
+      },
+      "after": {
+        "dest_body": "NEW"
+      }
+    },
+    {
+      "name": "missing-parent-returns-201-instead-of-409",
+      "operation": {
+        "expected_status": 409
+      },
+      "response": {
+        "status": 201
+      }
+    }
+  ]
+}

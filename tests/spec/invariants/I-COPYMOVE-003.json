@@ -1,0 +1,101 @@
+{
+  "id": "I-COPYMOVE-003",
+  "title": "CalDAV no-uid-conflict Precondition on COPY and MOVE",
+  "scope": "COLLECTION",
+  "authority": "MUST",
+  "citations": [
+    {
+      "rfc": 4791,
+      "section": "5.3.2.1",
+      "line_start": 1447,
+      "line_end": 1451,
+      "quote": "These preconditions apply when a PUT operation of a calendar object resource into a calendar collection occurs, or when a COPY or MOVE operation of a calendar object resource into a calendar collection occurs, or when a COPY or MOVE operation occurs on a calendar collection."
+    },
+    {
+      "rfc": 4791,
+      "section": "5.3.2.1",
+      "line_start": 1487,
+      "line_end": 1491,
+      "quote": "(CALDAV:no-uid-conflict): The resource submitted in the PUT request, or targeted by a COPY or MOVE request, MUST NOT specify an iCalendar UID property value already in use in the targeted calendar collection or overwrite an existing calendar object resource with one that has a different UID property value."
+    }
+  ],
+  "statement": "A COPY or MOVE of a calendar object resource into a calendar collection that would introduce a duplicate iCalendar UID (including same-collection COPY to a new URL, cross-collection COPY/MOVE into a collection already holding that UID at another URL, or overwriting an existing resource with a different UID) MUST fail with 403/409 + <DAV:error><CALDAV:no-uid-conflict/></DAV:error> and leave both source and destination collections unchanged.",
+  "rationale": "Allowing COPY or MOVE to create duplicate UIDs or swap UIDs on overwrite violates CalDAV's fundamental one-UID-per-collection invariant.",
+  "check": "copymove_caldav_uid_precondition",
+  "positive_examples": [
+    {
+      "name": "no-uid-conflict-rejected-403-and-state-preserved",
+      "before": {
+        "src_members": {"/a/1.ics": "ICS-1"},
+        "dest_members": {"/b/other.ics": "ICS-1"}
+      },
+      "operation": {
+        "method": "COPY"
+      },
+      "response": {
+        "status": 403,
+        "body": "<D:error xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\"><C:no-uid-conflict><D:href>/b/other.ics</D:href></C:no-uid-conflict></D:error>"
+      },
+      "after": {
+        "src_members": {"/a/1.ics": "ICS-1"},
+        "dest_members": {"/b/other.ics": "ICS-1"}
+      }
+    }
+  ],
+  "negative_examples": [
+    {
+      "name": "duplicate-uid-copy-accepted-201",
+      "before": {
+        "src_members": {"/a/1.ics": "ICS-1"},
+        "dest_members": {"/a/1.ics": "ICS-1"}
+      },
+      "operation": {
+        "method": "COPY"
+      },
+      "response": {
+        "status": 201,
+        "body": ""
+      },
+      "after": {
+        "src_members": {"/a/1.ics": "ICS-1", "/a/2.ics": "ICS-1"},
+        "dest_members": {"/a/1.ics": "ICS-1", "/a/2.ics": "ICS-1"}
+      }
+    },
+    {
+      "name": "rejected-403-missing-no-uid-conflict-error",
+      "before": {
+        "src_members": {"/a/1.ics": "ICS-1"},
+        "dest_members": {"/b/other.ics": "ICS-1"}
+      },
+      "operation": {
+        "method": "MOVE"
+      },
+      "response": {
+        "status": 403,
+        "body": ""
+      },
+      "after": {
+        "src_members": {"/a/1.ics": "ICS-1"},
+        "dest_members": {"/b/other.ics": "ICS-1"}
+      }
+    },
+    {
+      "name": "rejected-403-with-valid-error-but-mutates-dest-state",
+      "before": {
+        "src_members": {"/a/1.ics": "ICS-1"},
+        "dest_members": {"/b/other.ics": "ICS-1"}
+      },
+      "operation": {
+        "method": "COPY"
+      },
+      "response": {
+        "status": 403,
+        "body": "<D:error xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\"><C:no-uid-conflict><D:href>/b/other.ics</D:href></C:no-uid-conflict></D:error>"
+      },
+      "after": {
+        "src_members": {"/a/1.ics": "ICS-1"},
+        "dest_members": {"/b/other.ics": "ICS-1", "/b/leaked.ics": "ICS-1"}
+      }
+    }
+  ]
+}
