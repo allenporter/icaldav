@@ -4,11 +4,13 @@
 - Each PR or iteration should solve one logical problem and stand on its own.
 - Avoid bundling unrelated prerequisites or drive-by refactors into the same change.
 - For RFC invariants and spec compliance work, iterate **one narrow RFC section / requirement group at a time** rather than one-shotting multiple specs.
+- Run a hostile adversarial review (subagent auditing the diff against RFCs, edge cases, and tests) and fix blocking findings before opening or sending a PR.
+- If PRs are stacked, retarget child PRs to `main` (`gh pr edit <n> --base main`) before merging and deleting the parent branch.
 
 ## 2. Ground Protocol Decisions in Verbatim RFC Text
 - Mirrored RFC texts live in `docs/rfcs/rfc*.txt` and groundtruth requirement tracking lives in `docs/rfcs/status/*.yaml`.
 - Always check the exact normative `MUST`/`SHOULD`/`MAY` wording in the mirrored RFC before encoding protocol behavior or invariants.
-- When an RFC is ambiguous or leaves behavior unspecified, flag it explicitly and record the chosen policy rather than silently baking in an implicit assumption.
+- When an RFC permits multiple compliant behaviors (`SHOULD`/`MAY`) or is silent/ambiguous on a behavior choice, model it explicitly as a `StrEnum` policy mode in `tests/spec/oracle_policy.py` (using permissive names like `MAY_*` where the alternative is not required) rather than silently baking in an implicit assumption.
 
 ## 3. Respect Layer Isolation
 - Server handlers (`icaldav/server/handlers/`) MUST NOT import `xml.etree` directly; route XML parsing/serialization through `icaldav/xml/` and domain evaluation through `icaldav/engine/`.
