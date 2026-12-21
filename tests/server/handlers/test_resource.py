@@ -259,7 +259,7 @@ async def test_resource_proppatch() -> None:
         ("http://127.0.0.1:abc/archive/e.ics", 400),
         ("http://[::1/a/b.ics", 400),
         ("http://:8080/archive/e.ics", 400),
-        ("/archive/caf\u00e9.ics", 400),
+        ("/archive/nonascii-\u00e9.ics", 400),
         ("https://127.0.0.1/archive/e.ics", 502),
         ("/", 400),
     ],
