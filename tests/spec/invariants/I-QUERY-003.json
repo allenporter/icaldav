@@ -7,26 +7,36 @@
     {
       "rfc": 4791,
       "section": "7.8",
+      "line_start": 1995,
+      "line_end": 1996,
       "quote": "The request MAY include a Depth header. If no Depth header is included, Depth:0 is assumed."
     },
     {
       "rfc": 4791,
       "section": "7.8",
+      "line_start": 2000,
+      "line_end": 2002,
       "quote": "In the case where there are no response elements, the returned DAV:multistatus XML element is empty."
     },
     {
       "rfc": 4791,
       "section": "7.8",
+      "line_start": 2004,
+      "line_end": 2006,
       "quote": "The response body for a successful CALDAV:calendar-query REPORT request MUST contain a DAV:response element for each iCalendar object that matched the search filter."
     },
     {
       "rfc": 4791,
       "section": "9.7.1",
+      "line_start": 4776,
+      "line_end": 4779,
       "quote": "The CALDAV:comp-filter XML element contains a CALDAV:is-not- defined XML element and the calendar object or calendar component type specified by the \"name\" attribute does not exist in the current scope;"
     },
     {
       "rfc": 4791,
       "section": "7.7",
+      "line_start": 1953,
+      "line_end": 1957,
       "quote": "Servers MUST fail with the CALDAV:supported-filter precondition if a calendaring REPORT request uses a CALDAV:comp-filter, CALDAV:prop- filter, or CALDAV:param-filter XML element that makes reference to a non-standard component, property, or parameter name on which the server does not support queries."
     }
   ],

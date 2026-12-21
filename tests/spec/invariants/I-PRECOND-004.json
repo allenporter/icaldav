@@ -7,11 +7,15 @@
     {
       "rfc": 4791,
       "section": "5.3.2",
+      "line_start": 1378,
+      "line_end": 1380,
       "quote": "The \"If-None-Match: *\" request header ensures that the client will not inadvertently overwrite an existing resource if the last path segment turned out to already be used."
     },
     {
       "rfc": 4918,
       "section": "8.6",
+      "line_start": 1864,
+      "line_end": 1866,
       "quote": "Note also that weak ETags have certain restrictions in HTTP, e.g., these cannot be used in If-Match headers."
     }
   ],

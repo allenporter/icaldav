@@ -26,7 +26,7 @@ Follow this procedure when adding a new RFC invariant group or policy mode in `t
 
 ## 3. Author Invariants, Predicates, and Live Compliance Tests
 - Add JSON specs in `tests/spec/invariants/I-<GROUP>-NNN.json` with positive and negative examples covering every predicate branch.
-- **RFC citation gotcha:** Mirrored RFC texts have line-wrap hyphens (e.g., `Multi- Status`, `CALDAV:is-not- defined`). Copy quotes verbatim from `docs/rfcs/rfc*.txt` so `verify_citation()` passes.
+- **RFC citation gotcha:** Every citation requires 1-based `line_start` / `line_end` and the exact enclosing `section` in `docs/rfcs/rfc*.txt`. Mirrored RFC texts also have line-wrap hyphens (e.g., `Multi- Status`, `CALDAV:is-not- defined`); copy quotes verbatim from that exact line span so `verify_citation()` passes.
 - **Bridge gotchas:**
   - `VerbatimPropstat.errors` contains serialized `<error>` XML strings — parse with `ET.fromstring` to inspect child precondition tags.
   - XML 1.0 §2.11 normalizes `\r\n` to `\n` inside element text (e.g., `CALDAV:calendar-data`).

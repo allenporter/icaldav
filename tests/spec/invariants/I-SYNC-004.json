@@ -7,16 +7,22 @@
     {
       "rfc": 6578,
       "section": "3.2",
+      "line_start": 404,
+      "line_end": 406,
       "quote": "(DAV:valid-sync-token): The DAV:sync-token element value MUST be a valid token previously returned by the server for the collection targeted by the request-URI."
     },
     {
       "rfc": 6578,
       "section": "3.2",
+      "line_start": 357,
+      "line_end": 358,
       "quote": "This report is only defined when the Depth header has value \"0\"; other values result in a 400 (Bad Request) error response."
     },
     {
       "rfc": 6578,
       "section": "3.3",
+      "line_start": 441,
+      "line_end": 443,
       "quote": "To specify which level to use, clients MUST include a DAV:sync-level XML element in the request."
     }
   ],

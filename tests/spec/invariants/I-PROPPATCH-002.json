@@ -7,21 +7,29 @@
     {
       "rfc": 4918,
       "section": "4.3",
+      "line_start": 588,
+      "line_end": 590,
       "quote": "Servers MUST preserve the following XML Information Items (using the terminology from [REC-XML-INFOSET]) in storage and transmission of dead properties:"
     },
     {
       "rfc": 4918,
       "section": "14.26",
+      "line_start": 4925,
+      "line_end": 4936,
       "quote": "Language tagging information appearing in the scope of the 'prop' element (in the \"xml:lang\" attribute, if present) MUST be persistently stored along with the property, and MUST be subsequently retrievable using PROPFIND."
     },
     {
       "rfc": 4918,
       "section": "8.6",
+      "line_start": 1876,
+      "line_end": 1878,
       "quote": "a WebDAV server SHOULD NOT change the ETag (or the Last-Modified time) for a resource that has an unchanged body and location."
     },
     {
       "rfc": 6578,
       "section": "3.5.1",
+      "line_start": 537,
+      "line_end": 539,
       "quote": "A member URL MUST be reported as changed if its mapped resource's entity tag value (defined in Section 3.11 of [RFC2616]) has changed since the request sync-token was generated."
     }
   ],

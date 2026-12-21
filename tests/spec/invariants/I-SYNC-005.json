@@ -7,16 +7,22 @@
     {
       "rfc": 6578,
       "section": "3.6",
+      "line_start": 592,
+      "line_end": 595,
       "quote": "If the result set is truncated, the response MUST use status code 207 (Multi-Status), return a DAV:multistatus response body, and indicate a status of 507 (Insufficient Storage) for the request-URI."
     },
     {
       "rfc": 6578,
       "section": "3.6",
+      "line_start": 601,
+      "line_end": 604,
       "quote": "When truncation occurs, the DAV:sync-token value returned in the response MUST represent the correct state for the partial set of changes returned. That allows the client to use the returned DAV:sync-token to fetch the next set of changes."
     },
     {
       "rfc": 6578,
       "section": "3.7",
+      "line_start": 642,
+      "line_end": 647,
       "quote": "If a server is unable to truncate the result at or below the requested number, then it MUST fail the request with a DAV:number-of-matches-within-limits postcondition error. When the results can be correctly limited by the server, the server MUST follow the rules above for indicating a result set truncation to the client."
     }
   ],
