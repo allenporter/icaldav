@@ -234,8 +234,9 @@ class SQLiteStore(LocalStore):
                 (coll_str, new_counter),
             )
 
-        # Delete resource and insert tombstone
+        # Delete resource, its dead properties, and insert tombstone
         conn.execute("DELETE FROM resources WHERE path = ?", (res_str,))
+        conn.execute("DELETE FROM properties WHERE path = ?", (res_str,))
         conn.execute(
             "INSERT INTO tombstones (path, collection_path, token_id) VALUES (?, ?, ?)",
             (res_str, coll_str, new_counter),
@@ -544,8 +545,6 @@ class SQLiteStore(LocalStore):
     def _sync_move_resource(self, src_str: str, dst_str: str, overwrite: bool) -> bool:
         overwritten = self._sync_copy_resource(src_str, dst_str, overwrite)
         self._sync_delete_resource(src_str)
-        conn = self._get_connection()
-        conn.execute("DELETE FROM properties WHERE path = ?", (src_str,))
         return overwritten
 
     async def move_resource(

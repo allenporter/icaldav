@@ -494,19 +494,7 @@ async def test_i_copymove_002_same_collection_move_rename(
         )
 
 
-@pytest.mark.parametrize(
-    "backend",
-    [
-        pytest.param(
-            "memory",
-            marks=pytest.mark.xfail(
-                strict=True,
-                reason="I-COPYMOVE-002 burndown: MemoryStore.move_resource leaks stale destination dead properties on Overwrite:T",
-            ),
-        ),
-        "sqlite",
-    ],
-)
+@pytest.mark.parametrize("backend", BACKENDS)
 async def test_i_copymove_002_move_overwrite_clears_stale_dest_dead_props(
     backend: StoreBackend,
 ) -> None:

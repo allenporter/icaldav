@@ -7,11 +7,8 @@ Runs:
    `Oracle == MemoryStore == SQLiteStore` at every step.
 3. A shrinker canary proving `shrink_trace` automatically minimizes a noisy
    failing trace to a minimal reproducer.
-4. Strict `xfail(strict=True)` burndowns for two NEW real `icaldav` bugs
-   discovered automatically on the very first run of this differential oracle:
-   - Both `MemoryStore.delete_resource` and `SQLiteStore._sync_delete_resource`
-     leave ghost dead properties that resurrect on a subsequent `PUT` at the
-     same URL.
+4. Strict `xfail(strict=True)` burndown for a real `icaldav` bug discovered
+   automatically by this differential oracle:
    - `data:,0` (empty-collection sync-token) is treated as initial sync,
      dropping RFC 6578 §3.5.2 tombstones for ephemeral create+delete cycles.
 """
@@ -62,10 +59,6 @@ async def test_differential_roundtrip_rename_and_failed_op_invariance() -> None:
     await run_differential_trace(steps, skip_empty_zero_token=True)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="Differential discovery: MemoryStore and SQLiteStore delete_resource leak dead properties that resurrect as ghost props on subsequent PUT",
-)
 async def test_differential_delete_recreate_wipes_dead_props() -> None:
     """3-way lockstep: DELETE then PUT at same URL MUST wipe dead properties (no ghost props)."""
     steps: list[Step] = [
