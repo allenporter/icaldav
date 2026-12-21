@@ -335,6 +335,48 @@ class ResourceHandler:
 
         return web.Response(status=204)
 
+    async def _check_copymove_uid_conflict(
+        self,
+        src_path: ResourcePath,
+        src_res: CalendarResource,
+        dest_path: ResourcePath,
+        dst_res: CalendarResource | None,
+        *,
+        is_move: bool,
+    ) -> web.Response | None:
+        src_uid = src_res.uid or extract_calendar_uid(src_res.ics_data)
+        if src_uid is None:
+            return None
+        if dst_res is not None:
+            dst_uid = dst_res.uid or extract_calendar_uid(dst_res.ics_data)
+            if dst_uid is not None and dst_uid != src_uid:
+                return web.Response(
+                    status=403,
+                    body=build_dav_error_xml(
+                        CALDAV, "no-uid-conflict", href=dest_path.canonical
+                    ),
+                    content_type="application/xml",
+                    charset="utf-8",
+                )
+        exclude = (
+            src_path
+            if (is_move and src_path.collection_path == dest_path.collection_path)
+            else dest_path
+        )
+        conflict_path = await self.store.find_resource_by_uid(
+            dest_path.collection_path, src_uid, exclude_path=exclude
+        )
+        if conflict_path is not None:
+            return web.Response(
+                status=403,
+                body=build_dav_error_xml(
+                    CALDAV, "no-uid-conflict", href=conflict_path.canonical
+                ),
+                content_type="application/xml",
+                charset="utf-8",
+            )
+        return None
+
     @path_args
     async def handle_copy(
         self, request: web.Request, collection_id: str, resource_id: str
@@ -365,6 +407,10 @@ class ResourceHandler:
                 status=412,
                 text="Precondition Failed: Destination resource exists and Overwrite is F",
             )
+        if uid_err := await self._check_copymove_uid_conflict(
+            src_path, src_res, dest_path, dst_res, is_move=False
+        ):
+            return uid_err
 
         overwritten = await self.store.copy_resource(
             src_path, dest_path, overwrite=overwrite
@@ -401,6 +447,10 @@ class ResourceHandler:
                 status=412,
                 text="Precondition Failed: Destination resource exists and Overwrite is F",
             )
+        if uid_err := await self._check_copymove_uid_conflict(
+            src_path, src_res, dest_path, dst_res, is_move=True
+        ):
+            return uid_err
 
         overwritten = await self.store.move_resource(
             src_path, dest_path, overwrite=overwrite

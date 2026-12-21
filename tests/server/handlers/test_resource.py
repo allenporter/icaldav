@@ -178,6 +178,9 @@ async def test_resource_copy_and_move() -> None:
         )
         assert resp_ow_t.status == 204
 
+        # Remove /archive/event.ics first so MOVE to /archive/moved.ics has no UID conflict
+        assert (await client.delete("/archive/event.ics")).status == 204
+
         # MOVE resource from /work to /archive/moved.ics (201 Created)
         resp_move = await client.request(
             "MOVE",

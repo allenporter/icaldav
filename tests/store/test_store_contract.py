@@ -400,9 +400,12 @@ async def test_store_delete_and_copy_overwrite_wipe_dead_properties(
 ) -> None:
     """delete_resource and copy_resource(overwrite=True) MUST wipe stale dead properties."""
     coll = CollectionPath.parse("/work/")
+    other = CollectionPath.parse("/other/")
     await store.create_collection(coll)
+    await store.create_collection(other)
     p1 = ResourcePath.parse("/work/e1.ics")
     p2 = ResourcePath.parse("/work/e2.ics")
+    p_other = ResourcePath.parse("/other/e1.ics")
     tag = PropertyTag(namespace="urn:example:spec", name="tag")
 
     await store.save_resource(
@@ -411,9 +414,15 @@ async def test_store_delete_and_copy_overwrite_wipe_dead_properties(
     await store.save_resource(
         CalendarResource(path=p2, etag="e2", ics_data=SAMPLE_ICS_2, uid="event-2")
     )
+    await store.save_resource(
+        CalendarResource(
+            path=p_other, etag="e-old", ics_data=SAMPLE_ICS_1, uid="event-1"
+        )
+    )
     await store.set_properties(coll, {tag: "coll-keep"}, [])
     await store.set_properties(p1, {tag: "stale-1"}, [])
     await store.set_properties(p2, {tag: "stale-2"}, [])
+    await store.set_properties(p_other, {tag: "stale-other"}, [])
 
     # Deleting p1 wipes p1's dead properties without touching collection or sibling p2
     assert await store.delete_resource(p1) is True
@@ -421,12 +430,12 @@ async def test_store_delete_and_copy_overwrite_wipe_dead_properties(
     assert await store.get_properties(coll) == {tag: "coll-keep"}
     assert await store.get_properties(p2) == {tag: "stale-2"}
 
-    # Recreating p1 has no dead properties; copying p1 -> p2 (overwrite=True) clears p2's stale dead props
+    # Recreating p1 has no dead properties; copying p1 -> p_other (overwrite=True) clears stale dead props
     await store.save_resource(
         CalendarResource(path=p1, etag="e1-new", ics_data=SAMPLE_ICS_1, uid="event-1")
     )
-    assert await store.copy_resource(p1, p2, overwrite=True) is True
-    assert await store.get_properties(p2) == {}
+    assert await store.copy_resource(p1, p_other, overwrite=True) is True
+    assert await store.get_properties(p_other) == {}
 
 
 async def test_store_sync_token_zero_reports_ephemeral_create_delete(
@@ -499,3 +508,32 @@ async def test_store_find_resource_by_uid(store: LocalStore) -> None:
     assert await store.delete_resource(p1) is True
     assert await store.find_resource_by_uid(coll_a, "uid-renamed") is None
     assert await store.find_resource_by_uid(coll_b, "uid-shared") == p2
+
+
+async def test_store_same_collection_move_paginated_sync_lossless(
+    store: LocalStore,
+) -> None:
+    """Same-collection MOVE rename must remain lossless under limit=1 paginated sync."""
+    coll = CollectionPath.parse("/work/")
+    await store.create_collection(coll)
+    src = ResourcePath.parse("/work/old.ics")
+    dst = ResourcePath.parse("/work/new.ics")
+    await store.save_resource(
+        CalendarResource(path=src, etag="e1", ics_data=SAMPLE_ICS_1, uid="event-1")
+    )
+    tok = (await store.get_changes_since(coll, sync_token=None)).sync_token
+
+    assert await store.move_resource(src, dst, overwrite=False) is False
+
+    seen_changed: list[str] = []
+    seen_deleted: list[str] = []
+    cur = tok
+    for _ in range(5):
+        page = await store.get_changes_since(coll, sync_token=cur, limit=1)
+        seen_changed.extend(r.href for r in page.changed)
+        seen_deleted.extend(page.deleted_hrefs)
+        cur = page.sync_token
+        if not page.has_more:
+            break
+    assert seen_changed == ["/work/new.ics"]
+    assert seen_deleted == ["/work/old.ics"]
