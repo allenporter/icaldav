@@ -311,3 +311,151 @@ async def test_i_sync_003_incremental_delta_wire_shape_and_collapse(
             )
             == []
         )
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="I-SYNC-004 burndown: unrecognized/future sync-tokens silently return 207 instead of 403/409 + <DAV:valid-sync-token/>",
+)
+@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize(
+    "bad_token",
+    ["https://example.com/bogus-token", "data:,999999"],
+    ids=["unrecognized-uri", "future-unissued-token"],
+)
+async def test_i_sync_004_invalid_sync_token_rejected(
+    backend: StoreBackend, bad_token: str
+) -> None:
+    """I-SYNC-004: invalid/unissued sync-token MUST fail 403/409 with <DAV:valid-sync-token/>."""
+    async with CalDavWireBridge(backend=backend) as bridge:
+        assert (await bridge.request("MKCALENDAR", "/work/")).status == 201
+        rep = await bridge.request(
+            "REPORT",
+            "/work/",
+            headers={"Depth": "0", "Content-Type": "application/xml"},
+            body=_build_sync_body(bad_token),
+        )
+        assert (
+            evaluate_raw(
+                "sync_token_validity_and_marshalling",
+                policy=ICALDAV_SERVER_POLICY,
+                operation={"kind": "invalid_token"},
+                response={"status": rep.status, "body": rep.body},
+            )
+            == []
+        )
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="I-SYNC-004 burndown: foreign-collection sync-token is not scoped per collection",
+)
+@pytest.mark.parametrize("backend", BACKENDS)
+async def test_i_sync_004_foreign_collection_sync_token_rejected(
+    backend: StoreBackend,
+) -> None:
+    """I-SYNC-004: valid sync-token from /other/ sent to /work/ MUST fail with DAV:valid-sync-token."""
+    async with CalDavWireBridge(backend=backend) as bridge:
+        assert (await bridge.request("MKCALENDAR", "/work/")).status == 201
+        assert (await bridge.request("MKCALENDAR", "/other/")).status == 201
+        assert (
+            await bridge.request(
+                "PUT", "/work/a.ics", headers=ICS_HEADERS, body=_make_ics("u-a", "A")
+            )
+        ).status == 201
+        assert (
+            await bridge.request(
+                "PUT", "/other/x.ics", headers=ICS_HEADERS, body=_make_ics("u-x", "X")
+            )
+        ).status == 201
+
+        other_rep = await bridge.request(
+            "REPORT",
+            "/other/",
+            headers={"Depth": "0", "Content-Type": "application/xml"},
+            body=_build_sync_body(),
+        )
+        assert other_rep.status == 207
+        other_token = parse_multistatus_verbatim(other_rep.body).sync_token
+        assert other_token is not None
+
+        rep = await bridge.request(
+            "REPORT",
+            "/work/",
+            headers={"Depth": "0", "Content-Type": "application/xml"},
+            body=_build_sync_body(other_token),
+        )
+        assert (
+            evaluate_raw(
+                "sync_token_validity_and_marshalling",
+                policy=ICALDAV_SERVER_POLICY,
+                operation={"kind": "invalid_token"},
+                response={"status": rep.status, "body": rep.body},
+            )
+            == []
+        )
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+async def test_i_sync_004_absent_depth_defaults_to_zero(
+    backend: StoreBackend,
+) -> None:
+    """I-SYNC-004: omitted Depth header defaults to Depth: 0 and succeeds (207) with sync-level=1."""
+    async with CalDavWireBridge(backend=backend) as bridge:
+        assert (await bridge.request("MKCALENDAR", "/work/")).status == 201
+        rep = await bridge.request(
+            "REPORT",
+            "/work/",
+            headers={"Content-Type": "application/xml"},
+            body=_build_sync_body(sync_level="1"),
+        )
+        assert (
+            evaluate_raw(
+                "sync_token_validity_and_marshalling",
+                policy=ICALDAV_SERVER_POLICY,
+                operation={"kind": "marshalling", "sync_level": "1", "depth": None},
+                response={"status": rep.status},
+            )
+            == []
+        )
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="I-SYNC-004 burndown: sync-collection does not enforce DAV:sync-level or Depth: 0 marshalling (400 Bad Request)",
+)
+@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize(
+    ("sync_level", "depth"),
+    [(None, "1"), ("1", "1"), ("infinity", "0")],
+    ids=[
+        "missing-sync-level",
+        "depth-1-with-sync-level",
+        "invalid-sync-level-infinity",
+    ],
+)
+async def test_i_sync_004_invalid_marshalling_rejected_400(
+    backend: StoreBackend, sync_level: str | None, depth: str
+) -> None:
+    """I-SYNC-004: invalid Depth or missing/invalid DAV:sync-level returns 400 under STRICT_REQUIRED."""
+    async with CalDavWireBridge(backend=backend) as bridge:
+        assert (await bridge.request("MKCALENDAR", "/work/")).status == 201
+        rep = await bridge.request(
+            "REPORT",
+            "/work/",
+            headers={"Depth": depth, "Content-Type": "application/xml"},
+            body=_build_sync_body(sync_level=sync_level),
+        )
+        assert (
+            evaluate_raw(
+                "sync_token_validity_and_marshalling",
+                policy=ICALDAV_SERVER_POLICY,
+                operation={
+                    "kind": "marshalling",
+                    "sync_level": sync_level,
+                    "depth": depth,
+                },
+                response={"status": rep.status},
+            )
+            == []
+        )

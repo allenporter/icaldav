@@ -28,6 +28,7 @@ from .oracle_policy import (
     ICALDAV_SERVER_POLICY,
     IdenticalPutEtagMode,
     PutEtagMode,
+    SyncLevelMissingMode,
     policy_from_modes,
 )
 
@@ -327,3 +328,67 @@ def test_policy_from_modes_rejects_unknown_mode_or_option() -> None:
 def test_sync_token_uri_validator(value: object, expected: bool) -> None:
     """RFC 6578 §3.2 / RFC 3986 §4.3 absolute-URI validator rejects malformed tokens."""
     assert is_valid_uri(value) is expected
+
+
+@pytest.mark.parametrize(
+    ("sync_level", "depth", "strict_status", "appendix_a_status"),
+    [
+        ("1", "0", 207, 207),
+        ("1", None, 207, 207),
+        ("infinite", "0", 207, 207),
+        ("1", "1", 400, 400),
+        ("1", "infinity", 400, 400),
+        ("infinity", "0", 400, 400),
+        (None, "1", 400, 207),
+        (None, "infinity", 400, 207),
+        (None, "0", 400, 400),
+        (None, None, 400, 400),
+    ],
+    ids=[
+        "level1-depth0",
+        "level1-depth-absent",
+        "level-infinite-depth0",
+        "level1-depth1-always-400",
+        "level1-depth-infinity-always-400",
+        "invalid-level-infinity",
+        "omitted-depth1",
+        "omitted-depth-infinity",
+        "omitted-depth0-always-400",
+        "omitted-depth-absent-always-400",
+    ],
+)
+def test_policy_sync_level_missing_mode(
+    sync_level: str | None,
+    depth: str | None,
+    strict_status: int,
+    appendix_a_status: int,
+) -> None:
+    """SyncLevelMissingMode enforces the exact RFC 6578 §3.2/§3.3 & Appendix A matrix."""
+    strict = policy_from_modes(
+        {"sync_level_missing_mode": SyncLevelMissingMode.STRICT_REQUIRED.value}
+    )
+    app_a = policy_from_modes(
+        {"sync_level_missing_mode": SyncLevelMissingMode.APPENDIX_A_FALLBACK.value}
+    )
+    op = {"kind": "marshalling", "sync_level": sync_level, "depth": depth}
+
+    assert (
+        evaluate_invariant(
+            "sync_token_validity_and_marshalling",
+            InvariantExample(
+                name="strict", operation=op, response={"status": strict_status}
+            ),
+            policy=strict,
+        )
+        == []
+    )
+    assert (
+        evaluate_invariant(
+            "sync_token_validity_and_marshalling",
+            InvariantExample(
+                name="appendix-a", operation=op, response={"status": appendix_a_status}
+            ),
+            policy=app_a,
+        )
+        == []
+    )

@@ -45,11 +45,25 @@ class FailedMutationSyncTokenMode(StrEnum):
     MAY_ADVANCE = "MAY_ADVANCE"
 
 
+class SyncLevelMissingMode(StrEnum):
+    """RFC 6578 §3.2/§3.3 vs Appendix A: handling sync-collection without <DAV:sync-level>.
+
+    - `STRICT_REQUIRED`: missing `<DAV:sync-level>` always returns 400 Bad Request.
+    - `APPENDIX_A_FALLBACK`: derives missing `<DAV:sync-level>` from `Depth: 1` (-> "1")
+      or `Depth: infinity` (-> "infinite"); still returns 400 when `Depth` is "0"/absent
+      or when `<DAV:sync-level>` IS present with `Depth != 0`.
+    """
+
+    STRICT_REQUIRED = "STRICT_REQUIRED"
+    APPENDIX_A_FALLBACK = "APPENDIX_A_FALLBACK"
+
+
 _MODE_ENUM_BY_FIELD: dict[str, type[StrEnum]] = {
     "identical_put_etag_mode": IdenticalPutEtagMode,
     "put_etag_mode": PutEtagMode,
     "delete_missing_if_match_mode": DeleteMissingIfMatchMode,
     "failed_mutation_sync_token_mode": FailedMutationSyncTokenMode,
+    "sync_level_missing_mode": SyncLevelMissingMode,
 }
 
 
@@ -65,6 +79,7 @@ class PolicyConfig:
     failed_mutation_sync_token_mode: FailedMutationSyncTokenMode = (
         FailedMutationSyncTokenMode.UNCHANGED
     )
+    sync_level_missing_mode: SyncLevelMissingMode = SyncLevelMissingMode.STRICT_REQUIRED
     caldav_precondition_statuses: frozenset[int] = frozenset({403, 409})
 
 
