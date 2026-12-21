@@ -13,6 +13,7 @@ from .oracle_policy import (
     FailedMutationSyncTokenMode,
     IdenticalPutEtagMode,
     MultigetOutOfScopeMode,
+    NonStandardFilterSupportMode,
     PolicyConfig,
     PutEtagMode,
     SyncLevelMissingMode,
@@ -910,6 +911,97 @@ def _check_query_multiget_scoping_and_error_format(
     return violations
 
 
+_CALDAV_SUPPORTED_FILTER_TAG = "{urn:ietf:params:xml:ns:caldav}supported-filter"
+_CALDAV_VALID_FILTER_TAG = "{urn:ietf:params:xml:ns:caldav}valid-filter"
+
+
+def _check_207_href_set(
+    resp: dict[str, Any], expected_hrefs: list[str], label: str
+) -> list[str]:
+    violations: list[str] = []
+    if resp.get("status") != 207:
+        violations.append(
+            f"{label}: expected HTTP 207 Multi-Status, got {resp.get('status')!r}"
+        )
+    matched = resp.get("matched_hrefs")
+    if not isinstance(matched, list) or not all(isinstance(h, str) for h in matched):
+        return violations + [f"{label}: response.matched_hrefs must be list[str]"]
+    if len(matched) != len(set(matched)):
+        violations.append(f"{label}: duplicate hrefs returned: {matched!r}")
+    if set(matched) != set(expected_hrefs):
+        violations.append(
+            f"{label}: matched {sorted(set(matched))!r} != expected {sorted(set(expected_hrefs))!r}"
+        )
+    return violations
+
+
+def _check_query_calendar_depth_and_filters(
+    ex: InvariantExample, policy: PolicyConfig
+) -> list[str]:
+    """I-QUERY-003: calendar-query Depth:0 collection scoping, comp-filter, and prop-filter."""
+    op = ex.operation or {}
+    resp = ex.response or {}
+    kind = op.get("kind")
+
+    if kind == "depth_zero_collection":
+        return _check_207_href_set(resp, [], "Depth:0 collection calendar-query")
+
+    if kind == "filter_match":
+        expected = op.get("expected_hrefs")
+        if not isinstance(expected, list):
+            return ["operation.expected_hrefs must be a list"]
+        return _check_207_href_set(resp, expected, "filter calendar-query")
+
+    if kind == "non_standard_filter":
+        if (
+            policy.non_standard_filter_support_mode
+            == NonStandardFilterSupportMode.REJECT_UNSUPPORTED
+        ):
+            violations: list[str] = []
+            if resp.get("status") not in policy.caldav_precondition_statuses:
+                violations.append(
+                    f"Expected status in {sorted(policy.caldav_precondition_statuses)}, got {resp.get('status')!r}"
+                )
+            violations.extend(
+                _check_dav_error_body(resp.get("body"), _CALDAV_SUPPORTED_FILTER_TAG)
+            )
+            return violations
+        expected = op.get("expected_hrefs")
+        if not isinstance(expected, list):
+            return ["operation.expected_hrefs must be a list"]
+        return _check_207_href_set(resp, expected, "non-standard filter calendar-query")
+
+    return [f"Unknown I-QUERY-003 operation kind: {kind!r}"]
+
+
+def _check_query_calendar_time_range_semantics(
+    ex: InvariantExample, policy: PolicyConfig
+) -> list[str]:
+    """I-QUERY-004: UTC time-range overlap semantics and invalid range rejection."""
+    op = ex.operation or {}
+    resp = ex.response or {}
+    kind = op.get("kind")
+
+    if kind == "valid_range":
+        expected = op.get("expected_hrefs")
+        if not isinstance(expected, list):
+            return ["operation.expected_hrefs must be a list"]
+        return _check_207_href_set(resp, expected, "time-range calendar-query")
+
+    if kind == "invalid_range":
+        allowed = policy.caldav_precondition_statuses | {400}
+        status = resp.get("status")
+        if status not in allowed:
+            return [
+                f"Invalid CALDAV:time-range must be rejected with status in {sorted(allowed)}, got {status!r}"
+            ]
+        if status in policy.caldav_precondition_statuses:
+            return _check_dav_error_body(resp.get("body"), _CALDAV_VALID_FILTER_TAG)
+        return []
+
+    return [f"Unknown I-QUERY-004 operation kind: {kind!r}"]
+
+
 INVARIANT_REGISTRY: dict[str, InvariantPredicate] = {
     "precond_strong_etag_and_getetag_consistency": _check_precond_strong_etag_and_getetag_consistency,
     "precond_etag_not_reused_for_different_body": _check_precond_etag_not_reused_for_different_body,
@@ -923,6 +1015,8 @@ INVARIANT_REGISTRY: dict[str, InvariantPredicate] = {
     "sync_limit_truncation_and_convergence": _check_sync_limit_truncation_and_convergence,
     "query_multiget_depth_and_prop_projection": _check_query_multiget_depth_and_prop_projection,
     "query_multiget_scoping_and_error_format": _check_query_multiget_scoping_and_error_format,
+    "query_calendar_depth_and_filters": _check_query_calendar_depth_and_filters,
+    "query_calendar_time_range_semantics": _check_query_calendar_time_range_semantics,
 }
 
 

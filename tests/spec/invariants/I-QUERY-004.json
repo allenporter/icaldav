@@ -1,0 +1,112 @@
+{
+  "id": "I-QUERY-004",
+  "title": "calendar-query UTC time-range Overlap Semantics and Invalid Range Rejection",
+  "scope": "COLLECTION",
+  "authority": "MUST",
+  "citations": [
+    {
+      "rfc": 4791,
+      "section": "9.9",
+      "quote": "The \"start\" attribute specifies the inclusive start of the time range, and the \"end\" attribute specifies the non-inclusive end of the time range."
+    },
+    {
+      "rfc": 4791,
+      "section": "9.9",
+      "quote": "Both attributes MUST be specified as \"date with UTC time\" value."
+    },
+    {
+      "rfc": 4791,
+      "section": "9.9",
+      "quote": "Time ranges open at one end can be specified by including only one attribute; however, at least one attribute MUST always be present in the CALDAV:time-range element."
+    },
+    {
+      "rfc": 4791,
+      "section": "9.9",
+      "quote": "If both \"start\" and \"end\" are present, the value of the \"end\" attribute MUST be greater than the value of the \"start\" attribute."
+    },
+    {
+      "rfc": 4791,
+      "section": "7.8",
+      "quote": "(CALDAV:valid-filter): The CALDAV:filter XML element (see Section 9.7) specified in the REPORT request MUST be valid."
+    }
+  ],
+  "statement": "A CALDAV:calendar-query REPORT with a valid UTC CALDAV:time-range MUST return the exact set of matching VEVENT, VTODO, and VJOURNAL resources per the RFC 4791 §9.9 overlap tables (including open-ended ranges and VTODO DUE/COMPLETED/CREATED rules), and MUST reject invalid time-range elements (missing both start and end, end <= start, or non-UTC values) with 400 Bad Request or 403/409 with <DAV:error><CALDAV:valid-filter/></DAV:error>.",
+  "rationale": "Exact time-range overlap semantics and rejection of malformed ranges prevent silent data loss or bogus matches in calendar views.",
+  "check": "query_calendar_time_range_semantics",
+  "positive_examples": [
+    {
+      "name": "exact-time-range-match-set",
+      "operation": {
+        "kind": "valid_range",
+        "expected_hrefs": ["/work/in-range.ics"]
+      },
+      "response": {
+        "status": 207,
+        "matched_hrefs": ["/work/in-range.ics"]
+      }
+    },
+    {
+      "name": "invalid-time-range-rejected-400",
+      "operation": {
+        "kind": "invalid_range"
+      },
+      "response": {
+        "status": 400
+      }
+    },
+    {
+      "name": "invalid-time-range-rejected-403-valid-filter",
+      "operation": {
+        "kind": "invalid_range"
+      },
+      "response": {
+        "status": 403,
+        "body": "<D:error xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\"><C:valid-filter/></D:error>"
+      }
+    }
+  ],
+  "negative_examples": [
+    {
+      "name": "time-range-includes-out-of-range-resource",
+      "operation": {
+        "kind": "valid_range",
+        "expected_hrefs": ["/work/in-range.ics"]
+      },
+      "response": {
+        "status": 207,
+        "matched_hrefs": ["/work/in-range.ics", "/work/out-of-range.ics"]
+      }
+    },
+    {
+      "name": "time-range-misses-matching-resource",
+      "operation": {
+        "kind": "valid_range",
+        "expected_hrefs": ["/work/in-range.ics"]
+      },
+      "response": {
+        "status": 207,
+        "matched_hrefs": []
+      }
+    },
+    {
+      "name": "invalid-time-range-accepted-207",
+      "operation": {
+        "kind": "invalid_range"
+      },
+      "response": {
+        "status": 207,
+        "matched_hrefs": []
+      }
+    },
+    {
+      "name": "invalid-time-range-403-missing-valid-filter-error",
+      "operation": {
+        "kind": "invalid_range"
+      },
+      "response": {
+        "status": 403,
+        "body": ""
+      }
+    }
+  ]
+}

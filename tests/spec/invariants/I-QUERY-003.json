@@ -1,0 +1,136 @@
+{
+  "id": "I-QUERY-003",
+  "title": "calendar-query Depth Scoping, comp-filter is-not-defined, and prop-filter Handling",
+  "scope": "COLLECTION",
+  "authority": "MUST",
+  "citations": [
+    {
+      "rfc": 4791,
+      "section": "7.8",
+      "quote": "The request MAY include a Depth header. If no Depth header is included, Depth:0 is assumed."
+    },
+    {
+      "rfc": 4791,
+      "section": "7.8",
+      "quote": "In the case where there are no response elements, the returned DAV:multistatus XML element is empty."
+    },
+    {
+      "rfc": 4791,
+      "section": "7.8",
+      "quote": "The response body for a successful CALDAV:calendar-query REPORT request MUST contain a DAV:response element for each iCalendar object that matched the search filter."
+    },
+    {
+      "rfc": 4791,
+      "section": "9.7.1",
+      "quote": "The CALDAV:comp-filter XML element contains a CALDAV:is-not- defined XML element and the calendar object or calendar component type specified by the \"name\" attribute does not exist in the current scope;"
+    },
+    {
+      "rfc": 4791,
+      "section": "7.7",
+      "quote": "Servers MUST fail with the CALDAV:supported-filter precondition if a calendaring REPORT request uses a CALDAV:comp-filter, CALDAV:prop- filter, or CALDAV:param-filter XML element that makes reference to a non-standard component, property, or parameter name on which the server does not support queries."
+    }
+  ],
+  "statement": "A CALDAV:calendar-query REPORT on a calendar collection MUST assume Depth:0 when Depth is omitted (returning an empty DAV:multistatus), MUST strictly evaluate nested CALDAV:comp-filter (including CALDAV:is-not-defined) and standard CALDAV:prop-filter under Depth:1, and for non-standard (X-*) filter targets MUST either evaluate strictly (EVALUATE policy) or reject with 403/409 + <DAV:error><CALDAV:supported-filter/></DAV:error> (REJECT_UNSUPPORTED policy) — never silently ignoring them.",
+  "rationale": "Silent filter ignoring or wrong Depth scoping causes clients to receive wrong or unfiltered calendar datasets.",
+  "check": "query_calendar_depth_and_filters",
+  "positive_examples": [
+    {
+      "name": "depth-0-collection-returns-empty-multistatus",
+      "operation": {
+        "kind": "depth_zero_collection"
+      },
+      "response": {
+        "status": 207,
+        "matched_hrefs": []
+      }
+    },
+    {
+      "name": "comp-filter-is-not-defined-matches-exact-set",
+      "operation": {
+        "kind": "filter_match",
+        "expected_hrefs": ["/work/ev.ics"]
+      },
+      "response": {
+        "status": 207,
+        "matched_hrefs": ["/work/ev.ics"]
+      }
+    },
+    {
+      "name": "non-standard-filter-rejected-under-default-policy",
+      "operation": {
+        "kind": "non_standard_filter",
+        "expected_hrefs": ["/work/ev1.ics"]
+      },
+      "response": {
+        "status": 403,
+        "body": "<D:error xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\"><C:supported-filter/></D:error>"
+      }
+    }
+  ],
+  "negative_examples": [
+    {
+      "name": "depth-0-collection-leaks-collection-members",
+      "operation": {
+        "kind": "depth_zero_collection"
+      },
+      "response": {
+        "status": 207,
+        "matched_hrefs": ["/work/ev.ics"]
+      }
+    },
+    {
+      "name": "depth-0-collection-non-207-status",
+      "operation": {
+        "kind": "depth_zero_collection"
+      },
+      "response": {
+        "status": 200,
+        "matched_hrefs": []
+      }
+    },
+    {
+      "name": "is-not-defined-inverted-result",
+      "operation": {
+        "kind": "filter_match",
+        "expected_hrefs": ["/work/ev.ics"]
+      },
+      "response": {
+        "status": 207,
+        "matched_hrefs": ["/work/todo.ics"]
+      }
+    },
+    {
+      "name": "non-standard-filter-silently-ignored-under-reject-policy",
+      "operation": {
+        "kind": "non_standard_filter",
+        "expected_hrefs": ["/work/ev1.ics"]
+      },
+      "response": {
+        "status": 207,
+        "matched_hrefs": ["/work/ev1.ics", "/work/ev2.ics"]
+      }
+    },
+    {
+      "name": "non-standard-filter-403-missing-supported-filter-error",
+      "operation": {
+        "kind": "non_standard_filter",
+        "expected_hrefs": ["/work/ev1.ics"]
+      },
+      "response": {
+        "status": 403,
+        "body": ""
+      }
+    },
+    {
+      "name": "duplicate-matched-href",
+      "operation": {
+        "kind": "filter_match",
+        "expected_hrefs": ["/work/ev.ics"]
+      },
+      "response": {
+        "status": 207,
+        "matched_hrefs": ["/work/ev.ics", "/work/ev.ics"]
+      }
+    }
+  ]
+}
