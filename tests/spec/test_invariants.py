@@ -28,6 +28,7 @@ from .oracle_policy import (
     ICALDAV_SERVER_POLICY,
     IdenticalPutEtagMode,
     MultigetOutOfScopeMode,
+    NonStandardFilterSupportMode,
     PutEtagMode,
     SyncLevelMissingMode,
     policy_from_modes,
@@ -466,4 +467,59 @@ def test_policy_multiget_out_of_scope_mode() -> None:
     # In-scope missing href MUST remain 404 even under RETURN_403
     assert evaluate_invariant(
         "query_multiget_scoping_and_error_format", ex_missing_403, policy=pol_403
+    )
+
+
+def test_policy_non_standard_filter_support_mode() -> None:
+    """NonStandardFilterSupportMode toggles EVALUATE vs REJECT_UNSUPPORTED only for X-* filters."""
+    ex_eval = InvariantExample(
+        name="non-standard-filter-207-evaluated",
+        operation={"kind": "non_standard_filter", "expected_hrefs": ["/work/ev1.ics"]},
+        response={"status": 207, "matched_hrefs": ["/work/ev1.ics"]},
+    )
+    ex_reject = InvariantExample(
+        name="non-standard-filter-403-supported-filter",
+        operation={"kind": "non_standard_filter", "expected_hrefs": ["/work/ev1.ics"]},
+        response={
+            "status": 403,
+            "body": '<D:error xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav"><C:supported-filter/></D:error>',
+        },
+    )
+    ex_std_reject = InvariantExample(
+        name="standard-filter-403-forbidden",
+        operation={"kind": "filter_match", "expected_hrefs": ["/work/ev1.ics"]},
+        response={
+            "status": 403,
+            "body": '<D:error xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav"><C:supported-filter/></D:error>',
+        },
+    )
+    pol_eval = policy_from_modes(
+        {
+            "non_standard_filter_support_mode": NonStandardFilterSupportMode.EVALUATE.value
+        }
+    )
+    pol_reject = policy_from_modes(
+        {
+            "non_standard_filter_support_mode": NonStandardFilterSupportMode.REJECT_UNSUPPORTED.value
+        }
+    )
+    assert (
+        evaluate_invariant("query_calendar_depth_and_filters", ex_eval, policy=pol_eval)
+        == []
+    )
+    assert evaluate_invariant(
+        "query_calendar_depth_and_filters", ex_eval, policy=pol_reject
+    )
+    assert (
+        evaluate_invariant(
+            "query_calendar_depth_and_filters", ex_reject, policy=pol_reject
+        )
+        == []
+    )
+    assert evaluate_invariant(
+        "query_calendar_depth_and_filters", ex_reject, policy=pol_eval
+    )
+    # Standard filter_match MUST still require evaluation even under REJECT_UNSUPPORTED
+    assert evaluate_invariant(
+        "query_calendar_depth_and_filters", ex_std_reject, policy=pol_reject
     )

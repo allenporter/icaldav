@@ -69,6 +69,19 @@ class MultigetOutOfScopeMode(StrEnum):
     RETURN_403 = "RETURN_403"
 
 
+class NonStandardFilterSupportMode(StrEnum):
+    """RFC 4791 §7.7: handling non-standard (X-*) names in CALDAV:filter.
+
+    Standard iCalendar components, properties, and parameters MUST be evaluated
+    (RFC 4791 §7.8). For non-standard names, servers MAY either:
+    - `REJECT_UNSUPPORTED`: fail with 403/409 + `<D:error><C:supported-filter/>`.
+    - `EVALUATE`: evaluate the non-standard filter target strictly.
+    """
+
+    REJECT_UNSUPPORTED = "REJECT_UNSUPPORTED"
+    EVALUATE = "EVALUATE"
+
+
 _MODE_ENUM_BY_FIELD: dict[str, type[StrEnum]] = {
     "identical_put_etag_mode": IdenticalPutEtagMode,
     "put_etag_mode": PutEtagMode,
@@ -76,6 +89,7 @@ _MODE_ENUM_BY_FIELD: dict[str, type[StrEnum]] = {
     "failed_mutation_sync_token_mode": FailedMutationSyncTokenMode,
     "sync_level_missing_mode": SyncLevelMissingMode,
     "multiget_out_of_scope_mode": MultigetOutOfScopeMode,
+    "non_standard_filter_support_mode": NonStandardFilterSupportMode,
 }
 
 
@@ -94,6 +108,9 @@ class PolicyConfig:
     sync_level_missing_mode: SyncLevelMissingMode = SyncLevelMissingMode.STRICT_REQUIRED
     multiget_out_of_scope_mode: MultigetOutOfScopeMode = (
         MultigetOutOfScopeMode.RETURN_404
+    )
+    non_standard_filter_support_mode: NonStandardFilterSupportMode = (
+        NonStandardFilterSupportMode.REJECT_UNSUPPORTED
     )
     caldav_precondition_statuses: frozenset[int] = frozenset({403, 409})
 
