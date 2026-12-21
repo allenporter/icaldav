@@ -44,8 +44,10 @@ from icaldav.xml.namespaces import (
     DEFAULT_MAX_RESOURCE_SIZE,
     DEFAULT_SUPPORTED_COMPONENTS,
     CalDavProp,
+    CalDavReport,
     CalServerProp,
     DavProp,
+    DavReport,
 )
 from icaldav.xml.proppatch.request import extract_plain_text_property_value
 
@@ -85,18 +87,18 @@ def _resolve_current_user_privilege_set(ctx: ResourceTarget) -> list[str]:
 def _resolve_supported_report_set(ctx: ResourceTarget) -> list[PropertyTag] | None:
     if ctx.kind == ResourceKind.CALENDAR:
         return [
-            PropertyTag(DAV, "expand-property"),
-            PropertyTag(DAV, "principal-property-search"),
-            PropertyTag(DAV, "sync-collection"),
-            PropertyTag(CALDAV, "calendar-query"),
-            PropertyTag(CALDAV, "calendar-multiget"),
-            PropertyTag(CALDAV, "free-busy-query"),
+            PropertyTag(DAV, DavReport.EXPAND_PROPERTY),
+            PropertyTag(DAV, DavReport.PRINCIPAL_PROPERTY_SEARCH),
+            PropertyTag(DAV, DavReport.SYNC_COLLECTION),
+            PropertyTag(CALDAV, CalDavReport.CALENDAR_QUERY),
+            PropertyTag(CALDAV, CalDavReport.CALENDAR_MULTIGET),
+            PropertyTag(CALDAV, CalDavReport.FREE_BUSY_QUERY),
         ]
     if ctx.kind in (ResourceKind.ROOT, ResourceKind.PRINCIPAL):
         return [
-            PropertyTag(DAV, "expand-property"),
-            PropertyTag(DAV, "principal-property-search"),
-            PropertyTag(DAV, "sync-collection"),
+            PropertyTag(DAV, DavReport.EXPAND_PROPERTY),
+            PropertyTag(DAV, DavReport.PRINCIPAL_PROPERTY_SEARCH),
+            PropertyTag(DAV, DavReport.SYNC_COLLECTION),
         ]
     return None
 

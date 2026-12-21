@@ -25,10 +25,17 @@ from icaldav.filter import (
     TextMatch,
     TimeRange,
 )
-from icaldav.xml.namespaces import CALDAV, DAV, qname, strip_ns
+from icaldav.xml.namespaces import (
+    CALDAV,
+    DAV,
+    CalDavReport,
+    DavReport,
+    qname,
+    strip_ns,
+)
 
 _CALDAV_TIME_RANGE = qname(CALDAV, "time-range")
-_CALDAV_FREE_BUSY_QUERY = qname(CALDAV, "free-busy-query")
+_CALDAV_FREE_BUSY_QUERY = qname(CALDAV, CalDavReport.FREE_BUSY_QUERY)
 _CALDAV_IS_NOT_DEFINED = qname(CALDAV, "is-not-defined")
 _CALDAV_TEXT_MATCH = qname(CALDAV, "text-match")
 _CALDAV_PARAM_FILTER = qname(CALDAV, "param-filter")
@@ -280,7 +287,7 @@ def build_calendar_query_xml(
     if props is None:
         props = ["getetag", "calendar-data"]
 
-    root = ET.Element(qname(CALDAV, "calendar-query"))
+    root = ET.Element(qname(CALDAV, CalDavReport.CALENDAR_QUERY))
 
     prop_elem = ET.SubElement(root, qname(DAV, "prop"))
     for prop_name in props:
@@ -318,7 +325,7 @@ def build_calendar_multiget_xml(
     if props is None:
         props = ["getetag", "calendar-data"]
 
-    root = ET.Element(qname(CALDAV, "calendar-multiget"))
+    root = ET.Element(qname(CALDAV, CalDavReport.CALENDAR_MULTIGET))
 
     prop_elem = ET.SubElement(root, qname(DAV, "prop"))
     for prop_name in props:
@@ -337,7 +344,7 @@ def build_principal_property_search_xml(
     prop_tag: str = "displayname",
 ) -> bytes:
     """Build a <DAV:principal-property-search> REPORT request XML body (RFC 3744 §9.4)."""
-    root = ET.Element(qname(DAV, "principal-property-search"))
+    root = ET.Element(qname(DAV, DavReport.PRINCIPAL_PROPERTY_SEARCH))
     ps_elem = ET.SubElement(root, qname(DAV, "property-search"))
     prop_elem = ET.SubElement(ps_elem, qname(DAV, "prop"))
     ET.SubElement(prop_elem, qname(DAV, prop_tag))
@@ -352,7 +359,7 @@ def build_sync_collection_xml(
     sync_level: str = "1",
 ) -> bytes:
     """Build a <DAV:sync-collection> REPORT request XML body (RFC 6578 §3)."""
-    root = ET.Element(qname(DAV, "sync-collection"))
+    root = ET.Element(qname(DAV, DavReport.SYNC_COLLECTION))
     st_elem = ET.SubElement(root, qname(DAV, "sync-token"))
     st_elem.text = sync_token
 
