@@ -111,3 +111,29 @@ def test_sync_token_parsing_and_formatting() -> None:
     t_none = SyncToken.parse(None)
     assert t_none.sequence == 0
     assert t_none.is_initial is True
+
+
+def test_sync_token_collection_scoping() -> None:
+    """SyncToken.for_collection and parse_for_collection enforce per-collection scoping and strict syntax."""
+    tok_work = SyncToken.for_collection("/work/", 7)
+    tok_other = SyncToken.for_collection("/other/", 7)
+    assert tok_work.uri != tok_other.uri
+    assert SyncToken.parse_for_collection(tok_work.uri, "/work") == 7
+    assert SyncToken.parse_for_collection(tok_work.uri, "/work/") == 7
+    assert SyncToken.parse_for_collection(tok_work.uri, "/other/") is None
+
+    tok_root = SyncToken.for_collection("/", 0)
+    assert SyncToken.parse_for_collection(tok_root.uri, "/") == 0
+    assert SyncToken.parse_for_collection(tok_root.uri, "/work/") is None
+
+    # Reject unscoped, leading-zero, negative, non-ASCII digits, and arbitrary URIs
+    scope = tok_work.uri.split(",", 1)[1].split(":", 1)[0]
+    for bad in (
+        "data:,7",
+        "https://example.com/sync/7",
+        f"data:,{scope}:01",
+        f"data:,{scope}:-1",
+        f"data:,{scope}:7extra",
+        f"data:,{scope}:1\u0662",
+    ):
+        assert SyncToken.parse_for_collection(bad, "/work/") is None

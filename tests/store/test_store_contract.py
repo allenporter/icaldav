@@ -9,9 +9,11 @@ from icaldav.store.sqlite import SQLiteStore
 from icaldav.store.types import (
     CalendarResource,
     CollectionPath,
+    InvalidSyncTokenError,
     LocalStore,
     PropertyTag,
     ResourcePath,
+    SyncToken,
 )
 
 SAMPLE_ICS_1 = """BEGIN:VCALENDAR
@@ -441,17 +443,18 @@ async def test_store_delete_and_copy_overwrite_wipe_dead_properties(
 async def test_store_sync_token_zero_reports_ephemeral_create_delete(
     store: LocalStore,
 ) -> None:
-    """RFC 6578 §3.5.2: explicit empty-collection token (data:,0) is incremental, not initial sync."""
+    """RFC 6578 §3.5.2: explicit empty-collection token is incremental, not initial sync."""
     coll = CollectionPath.parse("/work/")
     await store.create_collection(coll)
 
+    tok0 = SyncToken.for_collection(coll, 0).uri
     init_empty = await store.get_changes_since(coll, sync_token=None)
-    assert init_empty.sync_token == "data:,0"
+    assert init_empty.sync_token == tok0
 
-    noop = await store.get_changes_since(coll, sync_token="data:,0")
+    noop = await store.get_changes_since(coll, sync_token=tok0)
     assert noop.changed == []
     assert noop.deleted_hrefs == []
-    assert noop.sync_token == "data:,0"
+    assert noop.sync_token == tok0
 
     res_path = ResourcePath.parse("/work/ephemeral.ics")
     await store.save_resource(
@@ -461,17 +464,67 @@ async def test_store_sync_token_zero_reports_ephemeral_create_delete(
     )
     assert await store.delete_resource(res_path) is True
 
-    # Syncing with explicit data:,0 MUST report the ephemeral deletion as removed
+    # Syncing with explicit initial collection token MUST report the ephemeral deletion as removed
     delta = await store.get_changes_since(coll, sync_token=init_empty.sync_token)
     assert delta.changed == []
     assert delta.deleted_hrefs == ["/work/ephemeral.ics"]
-    assert delta.sync_token == "data:,2"
+    assert delta.sync_token == SyncToken.for_collection(coll, 2).uri
 
     # Meanwhile an initial sync (sync_token=None, "", or whitespace) MUST NOT emit tombstones
     for empty_tok in (None, "", "   "):
         initial = await store.get_changes_since(coll, sync_token=empty_tok)
         assert initial.changed == []
         assert initial.deleted_hrefs == []
+
+
+async def test_store_invalid_and_foreign_sync_tokens_raise(
+    store: LocalStore,
+) -> None:
+    """RFC 6578 §3.2: unrecognized, unissued future, and foreign-collection tokens raise InvalidSyncTokenError."""
+    coll_work = CollectionPath.parse("/work/")
+    coll_other = CollectionPath.parse("/other/")
+    await store.create_collection(coll_work)
+    await store.create_collection(coll_other)
+    await store.save_resource(
+        CalendarResource(
+            path=ResourcePath.parse("/other/x.ics"),
+            etag="e-x",
+            ics_data=SAMPLE_ICS_1,
+            uid="uid-x",
+        )
+    )
+    other_tok = (await store.get_changes_since(coll_other, sync_token=None)).sync_token
+
+    for bad_token in (
+        "https://example.com/bogus",
+        "data:,0",
+        "data:,999999",
+        SyncToken.for_collection(coll_work, 999).uri,
+        other_tok,
+    ):
+        with pytest.raises(InvalidSyncTokenError):
+            await store.get_changes_since(coll_work, sync_token=bad_token)
+
+    # Non-existent collection rejects even a matching seq=0 token
+    missing_coll = CollectionPath.parse("/nonexistent/")
+    with pytest.raises(InvalidSyncTokenError):
+        await store.get_changes_since(
+            missing_coll, sync_token=SyncToken.for_collection(missing_coll, 0).uri
+        )
+
+    # Custom token set via set_sync_token round-trips cleanly, and empty string does not emit ""
+    await store.set_sync_token(coll_work, "https://remote.example/sync/5")
+    custom_init = await store.get_changes_since(coll_work, sync_token=None)
+    assert custom_init.sync_token == "https://remote.example/sync/5"
+    custom_delta = await store.get_changes_since(
+        coll_work, sync_token="https://remote.example/sync/5"
+    )
+    assert custom_delta.changed == []
+    assert custom_delta.deleted_hrefs == []
+
+    await store.set_sync_token(coll_work, "")
+    cleared_init = await store.get_changes_since(coll_work, sync_token=None)
+    assert cleared_init.sync_token.startswith("data:,")
 
 
 async def test_store_find_resource_by_uid(store: LocalStore) -> None:

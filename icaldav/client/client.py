@@ -486,7 +486,7 @@ class CalDavClient:
         body = build_sync_collection_xml(sync_token=sync_token or "", limit=limit)
         headers = {
             "Content-Type": "application/xml; charset=utf-8",
-            "Depth": "1",
+            "Depth": "0",
         }
 
         async with session.request("REPORT", url, data=body, headers=headers) as resp:

@@ -17,6 +17,7 @@ from typing import Any
 from icaldav.store.types import (
     CalendarResource,
     CollectionPath,
+    InvalidSyncTokenError,
     LocalStore,
     PropertyTag,
     ResourcePath,
@@ -93,11 +94,13 @@ class SQLiteStore(LocalStore):
     def _sync_get_sync_token(self, coll_str: str) -> str | None:
         conn = self._get_connection()
         row = conn.execute(
-            "SELECT sync_token_counter FROM collections WHERE path = ?",
+            "SELECT sync_token_counter, custom_sync_token FROM collections WHERE path = ?",
             (coll_str,),
         ).fetchone()
         if row is not None:
-            return SyncToken.from_sequence(row["sync_token_counter"]).uri
+            if row["custom_sync_token"] is not None:
+                return str(row["custom_sync_token"])
+            return SyncToken.for_collection(coll_str, row["sync_token_counter"]).uri
         return None
 
     async def get_sync_token(self, collection: CollectionPath | str) -> str | None:
@@ -110,11 +113,13 @@ class SQLiteStore(LocalStore):
         st = SyncToken.parse(token)
         conn.execute(
             """
-            INSERT INTO collections (path, sync_token_counter)
-            VALUES (?, ?)
-            ON CONFLICT(path) DO UPDATE SET sync_token_counter = ?
+            INSERT INTO collections (path, sync_token_counter, custom_sync_token)
+            VALUES (?, ?, ?)
+            ON CONFLICT(path) DO UPDATE SET
+                sync_token_counter = excluded.sync_token_counter,
+                custom_sync_token = excluded.custom_sync_token
             """,
-            (coll_str, st.sequence, st.sequence),
+            (coll_str, st.sequence, token),
         )
 
     async def set_sync_token(
@@ -176,7 +181,7 @@ class SQLiteStore(LocalStore):
         else:
             new_counter = row["sync_token_counter"] + 1
             conn.execute(
-                "UPDATE collections SET sync_token_counter = ? WHERE path = ?",
+                "UPDATE collections SET sync_token_counter = ?, custom_sync_token = NULL WHERE path = ?",
                 (new_counter, coll_str),
             )
 
@@ -225,7 +230,7 @@ class SQLiteStore(LocalStore):
         new_counter = (row["sync_token_counter"] + 1) if row else 1
         if row:
             conn.execute(
-                "UPDATE collections SET sync_token_counter = ? WHERE path = ?",
+                "UPDATE collections SET sync_token_counter = ?, custom_sync_token = NULL WHERE path = ?",
                 (new_counter, coll_str),
             )
         else:
@@ -356,7 +361,7 @@ class SQLiteStore(LocalStore):
                 for r in selected_rows
             ]
             last_token_id = selected_rows[-1]["token_id"]
-            page_token = SyncToken.from_sequence(last_token_id).uri
+            page_token = SyncToken.for_collection(coll_str, last_token_id).uri
             return SyncChanges(
                 sync_token=page_token,
                 changed=resources,
@@ -429,7 +434,7 @@ class SQLiteStore(LocalStore):
             selected = all_changes[:limit]
             has_more = True
             last_token_id = selected[-1][2]
-            page_token = SyncToken.from_sequence(last_token_id).uri
+            page_token = SyncToken.for_collection(coll_str, last_token_id).uri
         else:
             selected = all_changes
             has_more = False
@@ -457,20 +462,39 @@ class SQLiteStore(LocalStore):
     ) -> SyncChanges:
         conn = self._get_connection()
         coll_row = conn.execute(
-            "SELECT sync_token_counter FROM collections WHERE path = ?",
+            "SELECT sync_token_counter, custom_sync_token FROM collections WHERE path = ?",
             (coll_str,),
         ).fetchone()
         curr_counter = coll_row["sync_token_counter"] if coll_row else 0
-        curr_token_str = SyncToken.from_sequence(curr_counter).uri
+        custom_tok = (
+            str(coll_row["custom_sync_token"])
+            if coll_row is not None and coll_row["custom_sync_token"]
+            else None
+        )
+        curr_token_str = (
+            custom_tok
+            if custom_tok is not None
+            else SyncToken.for_collection(coll_str, curr_counter).uri
+        )
 
         if token_str is None or not token_str.strip():
             return self._sync_initial_sync_changes(
                 conn, coll_str, curr_token_str, limit
             )
-        st = SyncToken.parse(token_str)
-        return self._sync_delta_sync_changes(
-            conn, coll_str, st.sequence, curr_token_str, limit
-        )
+        if coll_row is None:
+            raise InvalidSyncTokenError(
+                f"Invalid sync token {token_str!r} for non-existent collection {coll_str!r}"
+            )
+        token_clean = token_str.strip()
+        if custom_tok is not None and token_clean == custom_tok:
+            seq: int | None = curr_counter
+        else:
+            seq = SyncToken.parse_for_collection(token_clean, coll_str)
+        if seq is None or seq > curr_counter:
+            raise InvalidSyncTokenError(
+                f"Invalid sync token {token_str!r} for collection {coll_str!r}"
+            )
+        return self._sync_delta_sync_changes(conn, coll_str, seq, curr_token_str, limit)
 
     async def get_changes_since(
         self,
@@ -521,7 +545,7 @@ class SQLiteStore(LocalStore):
 
         new_counter = coll_row["sync_token_counter"] + 1
         conn.execute(
-            "UPDATE collections SET sync_token_counter = ? WHERE path = ?",
+            "UPDATE collections SET sync_token_counter = ?, custom_sync_token = NULL WHERE path = ?",
             (new_counter, dst_coll_str),
         )
 
@@ -624,7 +648,7 @@ class SQLiteStore(LocalStore):
         # paginated delta sync (limit=1) never drops the source tombstone.
         dst_token_id = row["sync_token_counter"] + 1
         conn.execute(
-            "UPDATE collections SET sync_token_counter = ? WHERE path = ?",
+            "UPDATE collections SET sync_token_counter = ?, custom_sync_token = NULL WHERE path = ?",
             (dst_token_id, dst_coll_str),
         )
 

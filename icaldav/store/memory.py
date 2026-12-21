@@ -8,6 +8,7 @@ from __future__ import annotations
 from icaldav.store.types import (
     CalendarResource,
     CollectionPath,
+    InvalidSyncTokenError,
     LocalStore,
     PropertyTag,
     ResourcePath,
@@ -72,7 +73,7 @@ class MemoryStore(LocalStore):
             return self._custom_tokens[coll]
         counter = self._token_counters.get(coll)
         if counter is not None:
-            return SyncToken.from_sequence(counter).uri
+            return SyncToken.for_collection(coll, counter).uri
         return None
 
     async def set_sync_token(
@@ -186,7 +187,7 @@ class MemoryStore(LocalStore):
         if limit is not None and limit > 0 and len(sorted_res) > limit:
             selected_res = sorted_res[:limit]
             last_token_id = tokens.get(selected_res[-1].path, 0)
-            page_token = SyncToken.from_sequence(last_token_id).uri
+            page_token = SyncToken.for_collection(coll, last_token_id).uri
             return SyncChanges(
                 sync_token=page_token,
                 changed=selected_res,
@@ -234,7 +235,7 @@ class MemoryStore(LocalStore):
             selected = all_changes[:limit]
             has_more = True
             last_token_id = selected[-1][2]
-            page_token = SyncToken.from_sequence(last_token_id).uri
+            page_token = SyncToken.for_collection(coll, last_token_id).uri
         else:
             selected = all_changes
             has_more = False
@@ -262,15 +263,35 @@ class MemoryStore(LocalStore):
     ) -> SyncChanges:
         """Retrieve modified and deleted resources in a CollectionPath since a sync token."""
         coll = CollectionPath.parse(collection)
+        exists = (
+            coll in self._resources
+            or coll in self._token_counters
+            or coll in self._custom_tokens
+        )
         curr_counter = self._token_counters.get(coll, 0)
-        curr_token_str = self._custom_tokens.get(
-            coll, SyncToken.from_sequence(curr_counter).uri
+        custom_tok = self._custom_tokens.get(coll)
+        curr_token_str = (
+            custom_tok
+            if custom_tok
+            else SyncToken.for_collection(coll, curr_counter).uri
         )
 
         if sync_token is None or not sync_token.strip():
             return self._initial_sync_changes(coll, curr_token_str, limit)
-        st = SyncToken.parse(sync_token)
-        return self._delta_sync_changes(coll, st.sequence, curr_token_str, limit)
+        if not exists:
+            raise InvalidSyncTokenError(
+                f"Invalid sync token {sync_token!r} for non-existent collection {coll.canonical!r}"
+            )
+        token_clean = sync_token.strip()
+        if custom_tok and token_clean == custom_tok:
+            seq: int | None = curr_counter
+        else:
+            seq = SyncToken.parse_for_collection(token_clean, coll)
+        if seq is None or seq > curr_counter:
+            raise InvalidSyncTokenError(
+                f"Invalid sync token {sync_token!r} for collection {coll.canonical!r}"
+            )
+        return self._delta_sync_changes(coll, seq, curr_token_str, limit)
 
     async def copy_resource(
         self,

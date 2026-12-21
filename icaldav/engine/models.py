@@ -36,7 +36,13 @@ class SyncCollectionQuery:
     """
 
     sync_token: str
+    """Prior collection sync-token URI from `<DAV:sync-token>`, or `""` for initial sync (RFC 6578 §3.2)."""
+
+    sync_level: str | None = None
+    """Synchronization scope from `<DAV:sync-level>`: `"1"` or `"infinite"`, or `None` when omitted (RFC 6578 §3.3)."""
+
     limit: int | None = None
+    """Optional positive maximum number of member responses per page from `<DAV:limit><DAV:nresults>` (RFC 6578 §3.7)."""
 
 
 @dataclass(frozen=True)

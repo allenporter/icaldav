@@ -196,11 +196,15 @@ def build_principal_property_search_xml(
 def build_sync_collection_xml(
     sync_token: str = "",
     limit: int | None = None,
+    sync_level: str = "1",
 ) -> bytes:
     """Build a <DAV:sync-collection> REPORT request XML body (RFC 6578 §3)."""
     root = ET.Element(qname(DAV, "sync-collection"))
     st_elem = ET.SubElement(root, qname(DAV, "sync-token"))
     st_elem.text = sync_token
+
+    sl_elem = ET.SubElement(root, qname(DAV, "sync-level"))
+    sl_elem.text = sync_level
 
     if limit is not None:
         limit_elem = ET.SubElement(root, qname(DAV, "limit"))
@@ -247,25 +251,54 @@ def parse_principal_property_search(xml_bytes: bytes) -> PrincipalSearchQuery:
     return PrincipalSearchQuery(criteria=criteria, props=props)
 
 
+_DAV_SYNC_TOKEN = qname(DAV, "sync-token")
+_DAV_SYNC_LEVEL = qname(DAV, "sync-level")
+_DAV_PROP = qname(DAV, "prop")
+_DAV_LIMIT = qname(DAV, "limit")
+_DAV_NRESULTS = qname(DAV, "nresults")
+
+
+def _parse_sync_limit(limit_elem: ET.Element) -> int:
+    """Parse <DAV:limit><DAV:nresults> into a positive ASCII integer (RFC 5323 §5.17)."""
+    nresults_elems = [child for child in limit_elem if child.tag == _DAV_NRESULTS]
+    if len(nresults_elems) != 1:
+        raise ValueError("DAV:limit must contain exactly one DAV:nresults element")
+    raw = (nresults_elems[0].text or "").strip()
+    if not raw or not raw.isascii() or not raw.isdigit():
+        raise ValueError(f"Invalid DAV:nresults value: {raw!r}")
+    value = int(raw)
+    if value <= 0:
+        raise ValueError(f"DAV:nresults must be positive, got {value}")
+    return value
+
+
+def _require_single_child(root: ET.Element, tag: str, label: str) -> ET.Element:
+    """Return the unique direct child of `root` matching `tag`, or raise ValueError."""
+    matches = [child for child in root if child.tag == tag]
+    if len(matches) != 1:
+        raise ValueError(
+            f"DAV:sync-collection must contain exactly one {label} element"
+        )
+    return matches[0]
+
+
 def parse_sync_collection(xml_bytes: bytes) -> SyncCollectionQuery:
     """Parse a <DAV:sync-collection> REPORT request XML body into a SyncCollectionQuery IR object."""
     if not xml_bytes or not xml_bytes.strip():
-        return SyncCollectionQuery(sync_token="")
+        raise ValueError("Empty DAV:sync-collection request body")
 
     root = ET.fromstring(xml_bytes)
-    sync_token = ""
-    limit: int | None = None
+    token_elem = _require_single_child(root, _DAV_SYNC_TOKEN, "DAV:sync-token")
+    level_elem = _require_single_child(root, _DAV_SYNC_LEVEL, "DAV:sync-level")
+    _require_single_child(root, _DAV_PROP, "DAV:prop")
 
-    for child in root:
-        tag = strip_ns(child.tag)
-        if tag == "sync-token" and child.text:
-            sync_token = child.text.strip()
-        elif tag == "limit":
-            for nres in child:
-                if strip_ns(nres.tag) == "nresults" and nres.text:
-                    try:
-                        limit = int(nres.text.strip())
-                    except ValueError:
-                        pass
+    limit_elems = [child for child in root if child.tag == _DAV_LIMIT]
+    if len(limit_elems) > 1:
+        raise ValueError("DAV:sync-collection must contain at most one DAV:limit")
+    limit = _parse_sync_limit(limit_elems[0]) if limit_elems else None
 
-    return SyncCollectionQuery(sync_token=sync_token, limit=limit)
+    return SyncCollectionQuery(
+        sync_token=(token_elem.text or "").strip(),
+        sync_level=(level_elem.text or "").strip(),
+        limit=limit,
+    )
