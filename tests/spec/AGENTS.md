@@ -7,3 +7,4 @@
 - **Keep invariants clean-room:** Invariant statements and rationales must describe protocol behavior in RFC terms, never internal implementation symbols (`SQLiteStore`, `CoreWebDavEngine`, `CalDavRouter`, etc.).
 - **Iterate one narrow RFC group at a time:** Ground each invariant group in verbatim RFC text, surface any RFC ambiguities in `oracle_policy.py` for an explicit policy decision, and ship positive + negative canary examples for every predicate.
 - **Self-test new harnesses before trusting baselines:** Any new bridge or codec must ship with independent self-tests and negative canary tests proving deliberate wire defects are preserved verbatim and trip invariants.
+- **Audit `xfail(strict=True)` with `--runxfail`:** Never trap passing controls or security/non-leak assertions inside `xfail` tests, and verify with `pytest --runxfail` that every `xfail` fails for the exact documented server defect rather than a test bug.
