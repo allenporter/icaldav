@@ -4,6 +4,7 @@ import pytest
 
 from icaldav.filter import (
     CompFilter,
+    InvalidFilterError,
     ParamFilter,
     PropFilter,
     TextMatch,
@@ -694,6 +695,282 @@ def test_recurring_vevent_recurrence_id_override_with_prop_filter_and_time_range
         ],
     )
     assert matches_comp_filter(override_ics, july4_master) is True
+
+
+@pytest.mark.parametrize(
+    ("start", "end"),
+    [
+        (None, None),
+        ("20260715T120000Z", "20260715T120000Z"),
+        ("20260715T120000Z", "20260715T100000Z"),
+        ("20260715T100000", "20260715T120000Z"),
+        ("20260715", "20260716T000000Z"),
+        ("2026-07-15T10:00:00Z", "20260716T000000Z"),
+        ("20260230T000000Z", "20260301T000000Z"),
+        (" 20260715T100000Z", "20260716T000000Z"),
+        ("", "20260716T000000Z"),
+    ],
+    ids=[
+        "missing-both",
+        "end-eq-start",
+        "end-lt-start",
+        "floating",
+        "date-only",
+        "iso-dashes",
+        "invalid-calendar-date",
+        "leading-whitespace",
+        "empty-string-start",
+    ],
+)
+def test_validate_comp_filter_rejects_invalid_time_range(
+    start: str | None, end: str | None
+) -> None:
+    """RFC 4791 §9.9: invalid time-range raises InvalidFilterError on both comp-filter and prop-filter."""
+    with pytest.raises(InvalidFilterError):
+        validate_comp_filter(
+            CompFilter(
+                name="VCALENDAR",
+                comp_filters=[
+                    CompFilter(
+                        name="VEVENT", time_range=TimeRange(start=start, end=end)
+                    )
+                ],
+            )
+        )
+    with pytest.raises(InvalidFilterError):
+        validate_comp_filter(
+            CompFilter(
+                name="VCALENDAR",
+                comp_filters=[
+                    CompFilter(
+                        name="VEVENT",
+                        prop_filters=[
+                            PropFilter(
+                                name="DTSTART",
+                                time_range=TimeRange(start=start, end=end),
+                            )
+                        ],
+                    )
+                ],
+            )
+        )
+
+
+@pytest.mark.parametrize(
+    ("props", "start", "end", "expected"),
+    [
+        # Row 1: DTSTART + DURATION
+        (
+            "DTSTART:20260715T100000Z\r\nDURATION:PT1H",
+            "20260715T110000Z",
+            "20260715T120000Z",
+            True,
+        ),
+        (
+            "DTSTART:20260715T100000Z\r\nDURATION:PT1H",
+            "20260715T110001Z",
+            "20260715T120000Z",
+            False,
+        ),
+        # Row 2: DTSTART + DUE
+        (
+            "DTSTART:20260715T100000Z\r\nDUE:20260715T120000Z",
+            "20260715T110000Z",
+            "20260715T113000Z",
+            True,
+        ),
+        (
+            "DTSTART:20260715T100000Z\r\nDUE:20260715T120000Z",
+            "20260715T120000Z",
+            "20260715T130000Z",
+            False,
+        ),
+        # Row 3: DTSTART only
+        ("DTSTART:20260715T100000Z", "20260715T100000Z", "20260715T100001Z", True),
+        ("DTSTART:20260715T100000Z", "20260715T090000Z", "20260715T100000Z", False),
+        # Row 4: DUE only -> (start < DUE) AND (end >= DUE)
+        ("DUE:20260715T120000Z", "20260715T110000Z", "20260715T120000Z", True),
+        ("DUE:20260715T120000Z", "20260715T120000Z", "20260715T130000Z", False),
+        ("DUE;VALUE=DATE:20260715", "20260714T000000Z", "20260715T000000Z", True),
+        ("DUE;VALUE=DATE:20260715", "20260715T000000Z", "20260716T000000Z", False),
+        # Row 5: COMPLETED + CREATED
+        (
+            "CREATED:20260710T000000Z\r\nCOMPLETED:20260720T000000Z",
+            "20260715T000000Z",
+            "20260716T000000Z",
+            True,
+        ),
+        (
+            "CREATED:20260710T000000Z\r\nCOMPLETED:20260720T000000Z",
+            "20260721T000000Z",
+            "20260722T000000Z",
+            False,
+        ),
+        # Row 6: COMPLETED only -> (start <= COMPLETED) AND (end >= COMPLETED)
+        ("COMPLETED:20260715T120000Z", "20260715T120000Z", "20260715T130000Z", True),
+        ("COMPLETED:20260715T120000Z", "20260715T120001Z", "20260715T130000Z", False),
+        # Row 7: CREATED only -> (end > CREATED)
+        ("CREATED:20260715T120000Z", "20260701T000000Z", "20260715T120001Z", True),
+        ("CREATED:20260715T120000Z", "20260701T000000Z", "20260715T120000Z", False),
+        # Row 8: Undated -> TRUE
+        ("", "20260701T000000Z", "20260801T000000Z", True),
+    ],
+    ids=[
+        "row1-dtstart-duration-edge-hit",
+        "row1-dtstart-duration-miss",
+        "row2-dtstart-due-hit",
+        "row2-dtstart-due-miss",
+        "row3-dtstart-only-hit",
+        "row3-dtstart-only-miss",
+        "row4-due-only-end-eq-hit",
+        "row4-due-only-start-eq-miss",
+        "row4-date-due-hit",
+        "row4-date-due-miss",
+        "row5-completed-created-span-hit",
+        "row5-completed-created-after-miss",
+        "row6-completed-only-eq-hit",
+        "row6-completed-only-after-miss",
+        "row7-created-only-end-gt-hit",
+        "row7-created-only-end-eq-miss",
+        "row8-undated-always-true",
+    ],
+)
+def test_vtodo_time_range_rfc4791_table(
+    props: str, start: str, end: str, expected: bool
+) -> None:
+    """RFC 4791 §9.9: all 8 rows of the VTODO time-range overlap table."""
+    prop_block = f"{props}\r\n" if props else ""
+    ics = (
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n"
+        f"BEGIN:VTODO\r\nUID:todo-row\r\n{prop_block}SUMMARY:T\r\n"
+        "END:VTODO\r\nEND:VCALENDAR"
+    )
+    f = CompFilter(
+        name="VCALENDAR",
+        comp_filters=[
+            CompFilter(name="VTODO", time_range=TimeRange(start=start, end=end))
+        ],
+    )
+    assert matches_comp_filter(ics, f) is expected
+
+
+def test_vtodo_recurring_row3_and_open_ended_ranges() -> None:
+    """RFC 4791 §9.9: Row 3 DTSTART-only RRULE VTODO and open-ended start/end ranges."""
+    row3_rrule = (
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n"
+        "BEGIN:VTODO\r\nUID:todo-r3\r\n"
+        "DTSTART:20260701T100000Z\r\nRRULE:FREQ=DAILY;COUNT=3\r\n"
+        "SUMMARY:Daily\r\nEND:VTODO\r\nEND:VCALENDAR"
+    )
+    hit = CompFilter(
+        name="VCALENDAR",
+        comp_filters=[
+            CompFilter(
+                name="VTODO",
+                time_range=TimeRange(start="20260703T100000Z", end="20260703T100001Z"),
+            )
+        ],
+    )
+    miss = CompFilter(
+        name="VCALENDAR",
+        comp_filters=[
+            CompFilter(
+                name="VTODO",
+                time_range=TimeRange(start="20260703T090000Z", end="20260703T100000Z"),
+            )
+        ],
+    )
+    open_start = CompFilter(
+        name="VCALENDAR",
+        comp_filters=[
+            CompFilter(name="VTODO", time_range=TimeRange(end="20260702T000000Z"))
+        ],
+    )
+    open_end = CompFilter(
+        name="VCALENDAR",
+        comp_filters=[
+            CompFilter(name="VTODO", time_range=TimeRange(start="20260702T000000Z"))
+        ],
+    )
+    validate_comp_filter(open_start)
+    validate_comp_filter(open_end)
+    assert matches_comp_filter(row3_rrule, hit) is True
+    assert matches_comp_filter(row3_rrule, miss) is False
+    assert matches_comp_filter(row3_rrule, open_start) is True
+    assert matches_comp_filter(row3_rrule, open_end) is True
+
+
+def test_vtodo_rdate_and_recurrence_id_override() -> None:
+    """RFC 4791 §9.9: RDATE recurring VTODO and RECURRENCE-ID override moving an occurrence."""
+    rdate_todo = (
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n"
+        "BEGIN:VTODO\r\nUID:todo-rdate\r\n"
+        "DTSTART:20260701T100000Z\r\nDURATION:PT1H\r\n"
+        "RDATE:20260710T100000Z\r\n"
+        "SUMMARY:RDate\r\nEND:VTODO\r\nEND:VCALENDAR"
+    )
+    assert (
+        matches_comp_filter(
+            rdate_todo,
+            CompFilter(
+                name="VCALENDAR",
+                comp_filters=[
+                    CompFilter(
+                        name="VTODO",
+                        time_range=TimeRange(
+                            start="20260710T103000Z", end="20260710T110000Z"
+                        ),
+                    )
+                ],
+            ),
+        )
+        is True
+    )
+
+    override_todo = (
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n"
+        "BEGIN:VTODO\r\nUID:todo-ov\r\n"
+        "DTSTART:20260701T100000Z\r\nDURATION:PT1H\r\n"
+        "RRULE:FREQ=DAILY;COUNT=3\r\nSUMMARY:Rec\r\nEND:VTODO\r\n"
+        "BEGIN:VTODO\r\nUID:todo-ov\r\n"
+        "RECURRENCE-ID:20260702T100000Z\r\n"
+        "DTSTART:20260710T100000Z\r\nDURATION:PT1H\r\n"
+        "SUMMARY:Moved\r\nEND:VTODO\r\nEND:VCALENDAR"
+    )
+    assert (
+        matches_comp_filter(
+            override_todo,
+            CompFilter(
+                name="VCALENDAR",
+                comp_filters=[
+                    CompFilter(
+                        name="VTODO",
+                        time_range=TimeRange(
+                            start="20260702T100000Z", end="20260702T110000Z"
+                        ),
+                    )
+                ],
+            ),
+        )
+        is False
+    )
+    assert (
+        matches_comp_filter(
+            override_todo,
+            CompFilter(
+                name="VCALENDAR",
+                comp_filters=[
+                    CompFilter(
+                        name="VTODO",
+                        time_range=TimeRange(
+                            start="20260710T100000Z", end="20260710T110000Z"
+                        ),
+                    )
+                ],
+            ),
+        )
+        is True
+    )
 
 
 def test_multi_component_time_range_and_prop_filter_no_split_brain() -> None:
