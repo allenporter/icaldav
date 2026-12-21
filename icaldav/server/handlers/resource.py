@@ -10,9 +10,9 @@ RFC Reference:
 """
 
 import hashlib
+from urllib.parse import SplitResult, unquote, urlsplit
 
 from aiohttp import web
-from yarl import URL
 
 from icaldav.engine.validation import extract_calendar_uid, validate_calendar_object
 from icaldav.server.handlers.decorators import path_args
@@ -132,39 +132,121 @@ def _check_preconditions(
     return None
 
 
+def _validate_absolute_destination(
+    request: web.Request, parsed: SplitResult
+) -> web.Response | None:
+    """Validate that an absolute Destination URI targets the same scheme, host, and port (RFC 4918 §10.3)."""
+    if not parsed.netloc or not parsed.hostname:
+        return web.Response(status=400, text="Bad Request: Invalid Destination URI")
+    try:
+        dest_port = parsed.port
+    except ValueError:
+        return web.Response(status=400, text="Bad Request: Invalid Destination port")
+
+    dest_scheme = parsed.scheme.lower()
+    if dest_port is None:
+        dest_port = (
+            443 if dest_scheme == "https" else 80 if dest_scheme == "http" else None
+        )
+    dest_host = (parsed.hostname or "").lower()
+
+    req_scheme = request.url.scheme.lower()
+    req_host = (request.url.host or "").lower()
+    req_port = request.url.port
+
+    if (dest_scheme, dest_host, dest_port) != (req_scheme, req_host, req_port):
+        return web.Response(
+            status=502, text="Bad Gateway: Destination on external server"
+        )
+    return None
+
+
+def _parse_destination_url(
+    request: web.Request,
+) -> tuple[SplitResult | None, web.Response | None]:
+    """Extract and syntax-check a single non-empty Destination header as a URL tuple."""
+    dest_headers = request.headers.getall("Destination", [])
+    if len(dest_headers) != 1 or not (raw_dest := dest_headers[0].strip()):
+        return None, web.Response(
+            status=400, text="Bad Request: Missing or duplicate Destination header"
+        )
+    if "#" in raw_dest or any(ord(c) < 0x21 or ord(c) >= 0x7F for c in raw_dest):
+        return None, web.Response(
+            status=400, text="Bad Request: Invalid Destination URI"
+        )
+    try:
+        return urlsplit(raw_dest), None
+    except ValueError:
+        return None, web.Response(
+            status=400, text="Bad Request: Invalid Destination URI"
+        )
+
+
+def _parse_destination_path(
+    request: web.Request,
+) -> tuple[ResourcePath | None, web.Response | None]:
+    """Parse and validate the RFC 4918 §8.3/§10.3 Destination header into a ResourcePath."""
+    parsed, parse_err = _parse_destination_url(request)
+    if parse_err is not None or parsed is None:
+        return None, parse_err
+
+    if parsed.scheme:
+        if err := _validate_absolute_destination(request, parsed):
+            return None, err
+    elif parsed.netloc or not parsed.path.startswith("/"):
+        return None, web.Response(
+            status=400,
+            text="Bad Request: Destination must be absolute-URI or path-absolute",
+        )
+
+    if any(
+        (dec := unquote(seg)) in (".", "..") or "/" in dec
+        for seg in parsed.path.split("/")
+    ):
+        return None, web.Response(
+            status=400, text="Bad Request: Destination must not contain dot-segments"
+        )
+
+    try:
+        dest_path = ResourcePath.parse(parsed.path)
+    except ValueError:
+        return None, web.Response(
+            status=400, text="Bad Request: Invalid Destination path"
+        )
+    if dest_path.canonical == "/":
+        return None, web.Response(
+            status=400, text="Bad Request: Destination cannot be root collection"
+        )
+    return dest_path, None
+
+
+def _parse_overwrite_header(
+    request: web.Request,
+) -> tuple[bool, web.Response | None]:
+    """Parse RFC 4918 §10.6 Overwrite header (default 'T')."""
+    overwrite_headers = request.headers.getall("Overwrite", [])
+    if len(overwrite_headers) > 1:
+        return True, web.Response(
+            status=400, text="Bad Request: Duplicate Overwrite header"
+        )
+    overwrite_hdr = overwrite_headers[0].strip().upper() if overwrite_headers else "T"
+    if overwrite_hdr == "T":
+        return True, None
+    if overwrite_hdr == "F":
+        return False, None
+    return True, web.Response(
+        status=400, text="Bad Request: Invalid Overwrite header value"
+    )
+
+
 def _parse_destination_and_overwrite(
     request: web.Request, src_path: ResourcePath
 ) -> tuple[ResourcePath | None, bool, web.Response | None]:
     """Parse and validate Destination and Overwrite HTTP headers for COPY and MOVE."""
-    dest_header = request.headers.get("Destination")
-    if not dest_header:
-        return (
-            None,
-            True,
-            web.Response(status=400, text="Bad Request: Missing Destination header"),
-        )
+    dest_path, dest_err = _parse_destination_path(request)
+    if dest_err is not None or dest_path is None:
+        return None, True, dest_err
 
-    try:
-        dest_url = URL(dest_header)
-    except Exception:  # noqa: BLE001
-        return (
-            None,
-            True,
-            web.Response(status=400, text="Bad Request: Invalid Destination URI"),
-        )
-
-    if dest_url.is_absolute():
-        req_host = request.host.split(":")[0] if request.host else ""
-        if dest_url.host and dest_url.host != req_host:
-            return (
-                None,
-                True,
-                web.Response(
-                    status=502, text="Bad Gateway: Destination on external server"
-                ),
-            )
-
-    dest_path = ResourcePath.parse(dest_url.path)
     if src_path.canonical == dest_path.canonical:
         return (
             None,
@@ -174,20 +256,9 @@ def _parse_destination_and_overwrite(
             ),
         )
 
-    overwrite_hdr = request.headers.get("Overwrite", "T").upper()
-    if overwrite_hdr == "T":
-        overwrite = True
-    elif overwrite_hdr == "F":
-        overwrite = False
-    else:
-        return (
-            None,
-            True,
-            web.Response(
-                status=400, text="Bad Request: Invalid Overwrite header value"
-            ),
-        )
-
+    overwrite, ow_err = _parse_overwrite_header(request)
+    if ow_err is not None:
+        return None, True, ow_err
     return dest_path, overwrite, None
 
 
