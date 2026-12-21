@@ -71,6 +71,19 @@ class CalendarMultigetQuery:
 
 
 @dataclass(frozen=True)
+class FreeBusyQuery:
+    """Parsed, transport-agnostic representation of a free-busy-query REPORT request.
+
+    RFC Reference:
+        - RFC 4791 Section 7.10: CALDAV:free-busy-query REPORT.
+        - RFC 4791 Section 9.11: CALDAV:free-busy-query XML Element.
+    """
+
+    time_range: TimeRange
+    """Required bounded `<CALDAV:time-range start="..." end="..."/>` window (RFC 4791 §7.10, §9.9)."""
+
+
+@dataclass(frozen=True)
 class SearchCriteria:
     """Search criterion mapping a property tag name to a match term."""
 

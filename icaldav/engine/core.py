@@ -12,9 +12,11 @@ RFC References:
 
 from datetime import UTC, tzinfo
 
+from icaldav.engine.freebusy import build_free_busy_calendar
 from icaldav.engine.models import (
     CalendarMultigetQuery,
     CalendarQuery,
+    FreeBusyQuery,
     PrincipalSearchQuery,
     PropertyTag,
     PropfindQuery,
@@ -81,7 +83,16 @@ def _resolve_current_user_privilege_set(ctx: ResourceTarget) -> list[str]:
 
 
 def _resolve_supported_report_set(ctx: ResourceTarget) -> list[PropertyTag] | None:
-    if ctx.kind in (ResourceKind.ROOT, ResourceKind.CALENDAR, ResourceKind.PRINCIPAL):
+    if ctx.kind == ResourceKind.CALENDAR:
+        return [
+            PropertyTag(DAV, "expand-property"),
+            PropertyTag(DAV, "principal-property-search"),
+            PropertyTag(DAV, "sync-collection"),
+            PropertyTag(CALDAV, "calendar-query"),
+            PropertyTag(CALDAV, "calendar-multiget"),
+            PropertyTag(CALDAV, "free-busy-query"),
+        ]
+    if ctx.kind in (ResourceKind.ROOT, ResourceKind.PRINCIPAL):
         return [
             PropertyTag(DAV, "expand-property"),
             PropertyTag(DAV, "principal-property-search"),
@@ -337,6 +348,21 @@ class CoreWebDavEngine:
             collection_href=coll_href,
         )
 
+    async def _resolve_collection_default_tz(
+        self, store: LocalStore, collection: CollectionPath
+    ) -> tzinfo:
+        """Resolve a collection's CALDAV:calendar-timezone property, defaulting to UTC."""
+        coll_props = await store.get_properties(collection)
+        raw_tz = coll_props.get(PropertyTag(CALDAV, CalDavProp.CALENDAR_TIMEZONE))
+        if raw_tz:
+            try:
+                return parse_calendar_timezone(
+                    extract_plain_text_property_value(raw_tz)
+                )
+            except ValueError:
+                return UTC
+        return UTC
+
     async def evaluate_calendar_query(
         self,
         store: LocalStore,
@@ -361,16 +387,7 @@ class CoreWebDavEngine:
             return ReportMultiStatus(responses=[])
 
         all_resources = await store.get_resources(collection)
-        coll_props = await store.get_properties(collection)
-        default_tz: tzinfo = UTC
-        raw_tz = coll_props.get(PropertyTag(CALDAV, CalDavProp.CALENDAR_TIMEZONE))
-        if raw_tz:
-            try:
-                default_tz = parse_calendar_timezone(
-                    extract_plain_text_property_value(raw_tz)
-                )
-            except ValueError:
-                default_tz = UTC
+        default_tz = await self._resolve_collection_default_tz(store, collection)
 
         include_etag = (
             PropertyTag(DAV, DavProp.GETETAG) in query.props if query.props else True
@@ -391,6 +408,36 @@ class CoreWebDavEngine:
                 )
 
         return ReportMultiStatus(responses=matched, include_etag=include_etag)
+
+    async def evaluate_free_busy_query(
+        self,
+        store: LocalStore,
+        collection: CollectionPath,
+        query: FreeBusyQuery,
+        *,
+        depth: str,
+    ) -> str:
+        """Evaluate a CALDAV:free-busy-query REPORT against a collection (RFC 4791 §7.10).
+
+        Args:
+            store: LocalStore database instance.
+            collection: Target CollectionPath (regular or calendar collection).
+            query: FreeBusyQuery IR representation of the request.
+            depth: HTTP Depth header value ("0", "1", or "infinity").
+
+        Returns:
+            Serialized iCalendar VCALENDAR string containing a single VFREEBUSY component.
+        """
+        if depth == "0":
+            return build_free_busy_calendar((), query.time_range)
+
+        resources = await store.get_resources(collection)
+        default_tz = await self._resolve_collection_default_tz(store, collection)
+        return build_free_busy_calendar(
+            (res.ics_data for res in resources),
+            query.time_range,
+            default_tz=default_tz,
+        )
 
     async def evaluate_calendar_multiget(
         self,

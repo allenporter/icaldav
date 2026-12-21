@@ -285,7 +285,7 @@ def _todo_overlaps(
     return start_dt <= dtstart_utc < end_dt
 
 
-def _parse_strict_utc_attr(value: str, attr_name: str) -> datetime:
+def parse_strict_utc_timestamp(value: str, attr_name: str = "value") -> datetime:
     """Parse and validate a CALDAV:time-range UTC DATE-TIME attribute (RFC 4791 §9.9)."""
     if not _UTC_DATETIME_RE.fullmatch(value):
         raise InvalidFilterError(
@@ -308,9 +308,9 @@ def _validate_time_range(tr: TimeRange | None) -> None:
             "CALDAV:time-range must specify at least one of 'start' or 'end'"
         )
     start_dt = (
-        _parse_strict_utc_attr(tr.start, "start") if tr.start is not None else None
+        parse_strict_utc_timestamp(tr.start, "start") if tr.start is not None else None
     )
-    end_dt = _parse_strict_utc_attr(tr.end, "end") if tr.end is not None else None
+    end_dt = parse_strict_utc_timestamp(tr.end, "end") if tr.end is not None else None
     if start_dt is not None and end_dt is not None and end_dt <= start_dt:
         raise InvalidFilterError(
             f"CALDAV:time-range 'end' ({tr.end!r}) must be greater than 'start' ({tr.start!r})"

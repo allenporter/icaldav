@@ -3,6 +3,7 @@
 RFC Reference:
     - RFC 4791 Section 7.8: CALDAV:calendar-query REPORT.
     - RFC 4791 Section 7.9: CALDAV:calendar-multiget REPORT.
+    - RFC 4791 Section 7.10: CALDAV:free-busy-query REPORT.
 """
 
 import xml.etree.ElementTree as ET
@@ -10,6 +11,7 @@ import xml.etree.ElementTree as ET
 from icaldav.engine.models import (
     CalendarMultigetQuery,
     CalendarQuery,
+    FreeBusyQuery,
     PrincipalSearchQuery,
     PropertyTag,
     SearchCriteria,
@@ -26,6 +28,7 @@ from icaldav.filter import (
 from icaldav.xml.namespaces import CALDAV, DAV, qname, strip_ns
 
 _CALDAV_TIME_RANGE = qname(CALDAV, "time-range")
+_CALDAV_FREE_BUSY_QUERY = qname(CALDAV, "free-busy-query")
 _CALDAV_IS_NOT_DEFINED = qname(CALDAV, "is-not-defined")
 _CALDAV_TEXT_MATCH = qname(CALDAV, "text-match")
 _CALDAV_PARAM_FILTER = qname(CALDAV, "param-filter")
@@ -225,6 +228,46 @@ def parse_calendar_multiget(xml_bytes: bytes) -> CalendarMultigetQuery:
             hrefs.append(child.text.strip())
 
     return CalendarMultigetQuery(props=props, hrefs=hrefs)
+
+
+def parse_free_busy_query(xml_bytes: bytes) -> FreeBusyQuery:
+    """Parse a <C:free-busy-query> REPORT request XML body into a FreeBusyQuery IR object.
+
+    RFC Reference:
+        - RFC 4791 Section 7.10: CALDAV:free-busy-query REPORT.
+        - RFC 4791 Section 9.11: CALDAV:free-busy-query XML Element.
+    """
+    try:
+        root = ET.fromstring(xml_bytes)
+    except ET.ParseError as err:
+        raise ValueError(f"Invalid XML in free-busy-query REPORT: {err}") from err
+
+    if root.tag != _CALDAV_FREE_BUSY_QUERY:
+        raise ValueError(
+            f"Expected CALDAV:free-busy-query root element, got {root.tag!r}"
+        )
+
+    children = list(root)
+    if len(children) != 1 or children[0].tag != _CALDAV_TIME_RANGE:
+        raise ValueError(
+            "CALDAV:free-busy-query MUST contain exactly one CALDAV:time-range element"
+        )
+
+    tr_elem = children[0]
+    return FreeBusyQuery(
+        time_range=TimeRange(start=tr_elem.get("start"), end=tr_elem.get("end"))
+    )
+
+
+def build_free_busy_query_xml(time_start: str, time_end: str) -> bytes:
+    """Build a <C:free-busy-query> REPORT request XML body (RFC 4791 §7.10)."""
+    root = ET.Element(_CALDAV_FREE_BUSY_QUERY)
+    ET.SubElement(
+        root,
+        _CALDAV_TIME_RANGE,
+        attrib={"start": time_start, "end": time_end},
+    )
+    return ET.tostring(root, encoding="utf-8", xml_declaration=True)
 
 
 def build_calendar_query_xml(
