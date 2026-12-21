@@ -2,7 +2,17 @@
 
 import pytest
 
-from icaldav.filter import CompFilter, TimeRange, matches_comp_filter
+from icaldav.filter import (
+    CompFilter,
+    ParamFilter,
+    PropFilter,
+    TextMatch,
+    TimeRange,
+    UnsupportedCollationError,
+    UnsupportedFilterError,
+    matches_comp_filter,
+    validate_comp_filter,
+)
 
 VEVENT_ICS = (
     "BEGIN:VCALENDAR\r\n"
@@ -371,3 +381,363 @@ def test_vjournal_recurring_and_tzid() -> None:
     )
     assert matches_comp_filter(tz_journal, tz_hit) is True
     assert matches_comp_filter(tz_journal, tz_miss) is False
+
+
+def test_validate_comp_filter_rejects_non_standard_targets_and_collations() -> None:
+    """RFC 4791 §7.5 & §7.7: X-* targets raise UnsupportedFilterError; unknown collations raise UnsupportedCollationError."""
+    # Valid standard targets + supported collations pass
+    for collation in ("i;ascii-casemap", "i;octet", "default"):
+        validate_comp_filter(
+            CompFilter(
+                name="VCALENDAR",
+                comp_filters=[
+                    CompFilter(
+                        name="VEVENT",
+                        prop_filters=[
+                            PropFilter(
+                                name="ATTENDEE",
+                                text_match=TextMatch(text="alice", collation=collation),
+                                param_filters=[
+                                    ParamFilter(
+                                        name="PARTSTAT",
+                                        text_match=TextMatch(
+                                            text="ACCEPTED", collation=collation
+                                        ),
+                                    )
+                                ],
+                            )
+                        ],
+                    )
+                ],
+            )
+        )
+
+    with pytest.raises(UnsupportedFilterError):
+        validate_comp_filter(
+            CompFilter(name="VCALENDAR", comp_filters=[CompFilter(name="X-CUSTOM")])
+        )
+    with pytest.raises(UnsupportedFilterError):
+        validate_comp_filter(
+            CompFilter(
+                name="VCALENDAR",
+                comp_filters=[
+                    CompFilter(name="VEVENT", prop_filters=[PropFilter(name="X-GUID")])
+                ],
+            )
+        )
+    with pytest.raises(UnsupportedFilterError):
+        validate_comp_filter(
+            CompFilter(
+                name="VCALENDAR",
+                comp_filters=[
+                    CompFilter(
+                        name="VEVENT",
+                        prop_filters=[
+                            PropFilter(
+                                name="ATTENDEE",
+                                param_filters=[ParamFilter(name="X-ROLE")],
+                            )
+                        ],
+                    )
+                ],
+            )
+        )
+    with pytest.raises(UnsupportedCollationError):
+        validate_comp_filter(
+            CompFilter(
+                name="VCALENDAR",
+                comp_filters=[
+                    CompFilter(
+                        name="VEVENT",
+                        prop_filters=[
+                            PropFilter(
+                                name="SUMMARY",
+                                text_match=TextMatch(
+                                    text="hi", collation="i;unicode-casemap"
+                                ),
+                            )
+                        ],
+                    )
+                ],
+            )
+        )
+
+
+_RICH_EVENT_ICS = (
+    "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n"
+    "BEGIN:VEVENT\r\nUID:u-1\r\n"
+    "DTSTART:20260715T100000Z\r\nDTEND:20260715T110000Z\r\n"
+    "SUMMARY:Team Meeting\r\n"
+    "ATTENDEE;PARTSTAT=ACCEPTED;CN=Alice:mailto:alice@example.com\r\n"
+    "ATTENDEE;PARTSTAT=DECLINED;CN=Bob:mailto:bob@example.com\r\n"
+    "BEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER:-PT15M\r\nDESCRIPTION:Rem\r\nEND:VALARM\r\n"
+    "END:VEVENT\r\nEND:VCALENDAR"
+)
+
+
+@pytest.mark.parametrize(
+    ("prop_filter", "expected"),
+    [
+        (PropFilter(name="SUMMARY"), True),
+        (PropFilter(name="LOCATION"), False),
+        (PropFilter(name="LOCATION", is_not_defined=True), True),
+        (PropFilter(name="SUMMARY", is_not_defined=True), False),
+    ],
+    ids=[
+        "defined-present",
+        "defined-absent",
+        "is-not-defined-absent",
+        "is-not-defined-present",
+    ],
+)
+def test_prop_filter_existence_and_is_not_defined(
+    prop_filter: PropFilter, expected: bool
+) -> None:
+    """RFC 4791 §9.7.2 & §9.7.4: prop-filter presence and is-not-defined."""
+    f = CompFilter(
+        name="VCALENDAR",
+        comp_filters=[CompFilter(name="VEVENT", prop_filters=[prop_filter])],
+    )
+    assert matches_comp_filter(_RICH_EVENT_ICS, f) is expected
+
+
+@pytest.mark.parametrize(
+    ("text_match", "expected"),
+    [
+        (TextMatch(text="team", collation="i;ascii-casemap"), True),
+        (TextMatch(text="team", collation="i;octet"), False),
+        (TextMatch(text="Team", collation="i;octet"), True),
+        (TextMatch(text="Cancelled", negate_condition=True), True),
+        (TextMatch(text="team", negate_condition=True), False),
+    ],
+    ids=[
+        "ascii-casemap-hit",
+        "octet-miss",
+        "octet-hit",
+        "negate-hit",
+        "negate-miss",
+    ],
+)
+def test_prop_filter_text_match_collations_and_negation(
+    text_match: TextMatch, expected: bool
+) -> None:
+    """RFC 4791 §9.7.5: text-match collations and negate-condition."""
+    f = CompFilter(
+        name="VCALENDAR",
+        comp_filters=[
+            CompFilter(
+                name="VEVENT",
+                prop_filters=[PropFilter(name="SUMMARY", text_match=text_match)],
+            )
+        ],
+    )
+    assert matches_comp_filter(_RICH_EVENT_ICS, f) is expected
+
+
+def test_param_filter_and_nested_comp_filter() -> None:
+    """RFC 4791 §9.7.1 & §9.7.3: param-filter binds to matching property and nested VALARM matches."""
+    hit = CompFilter(
+        name="VCALENDAR",
+        comp_filters=[
+            CompFilter(
+                name="VEVENT",
+                prop_filters=[
+                    PropFilter(
+                        name="ATTENDEE",
+                        text_match=TextMatch(text="bob@example.com"),
+                        param_filters=[
+                            ParamFilter(
+                                name="PARTSTAT",
+                                text_match=TextMatch(text="DECLINED"),
+                            ),
+                            ParamFilter(name="ROLE", is_not_defined=True),
+                        ],
+                    )
+                ],
+                comp_filters=[CompFilter(name="VALARM")],
+            )
+        ],
+    )
+    cross_prop_miss = CompFilter(
+        name="VCALENDAR",
+        comp_filters=[
+            CompFilter(
+                name="VEVENT",
+                prop_filters=[
+                    PropFilter(
+                        name="ATTENDEE",
+                        text_match=TextMatch(text="bob@example.com"),
+                        param_filters=[
+                            ParamFilter(
+                                name="PARTSTAT",
+                                text_match=TextMatch(text="ACCEPTED"),
+                            )
+                        ],
+                    )
+                ],
+            )
+        ],
+    )
+    assert matches_comp_filter(_RICH_EVENT_ICS, hit) is True
+    assert matches_comp_filter(_RICH_EVENT_ICS, cross_prop_miss) is False
+
+
+def test_prop_filter_time_range_respects_tzid() -> None:
+    """RFC 4791 §9.7.2 & §9.9: prop-filter time-range converts TZID-qualified DATE-TIME to UTC."""
+    tz_ics = (
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n"
+        "BEGIN:VEVENT\r\nUID:tz-prop@example.com\r\n"
+        "DTSTART;TZID=America/New_York:20260715T100000\r\n"
+        "DTEND;TZID=America/New_York:20260715T110000\r\n"
+        "SUMMARY:NYC\r\nEND:VEVENT\r\nEND:VCALENDAR"
+    )
+    # 10:00 America/New_York in July (EDT, UTC-4) == 14:00 UTC
+    utc_hit = CompFilter(
+        name="VCALENDAR",
+        comp_filters=[
+            CompFilter(
+                name="VEVENT",
+                prop_filters=[
+                    PropFilter(
+                        name="DTSTART",
+                        time_range=TimeRange(
+                            start="20260715T140000Z", end="20260715T143000Z"
+                        ),
+                    )
+                ],
+            )
+        ],
+    )
+    naive_miss = CompFilter(
+        name="VCALENDAR",
+        comp_filters=[
+            CompFilter(
+                name="VEVENT",
+                prop_filters=[
+                    PropFilter(
+                        name="DTSTART",
+                        time_range=TimeRange(
+                            start="20260715T100000Z", end="20260715T103000Z"
+                        ),
+                    )
+                ],
+            )
+        ],
+    )
+    assert matches_comp_filter(tz_ics, utc_hit) is True
+    assert matches_comp_filter(tz_ics, naive_miss) is False
+
+
+def test_recurring_vevent_recurrence_id_override_with_prop_filter_and_time_range() -> (
+    None
+):
+    """RFC 4791 §9.7.1: moved RECURRENCE-ID override does not falsely match master in old slot."""
+    override_ics = (
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n"
+        "BEGIN:VEVENT\r\nUID:rec-1\r\n"
+        "DTSTART:20260701T100000Z\r\nDTEND:20260701T110000Z\r\n"
+        "RRULE:FREQ=DAILY;COUNT=5\r\n"
+        "SUMMARY:Daily Standup\r\nEND:VEVENT\r\n"
+        "BEGIN:VEVENT\r\nUID:rec-1\r\n"
+        "RECURRENCE-ID:20260703T100000Z\r\n"
+        "DTSTART:20260703T150000Z\r\nDTEND:20260703T160000Z\r\n"
+        "SUMMARY:Moved Standup\r\nEND:VEVENT\r\n"
+        "END:VCALENDAR"
+    )
+    # July 3 10:00Z was moved to 15:00Z -> master MUST NOT match in [10:00Z, 11:00Z)
+    old_slot_master = CompFilter(
+        name="VCALENDAR",
+        comp_filters=[
+            CompFilter(
+                name="VEVENT",
+                time_range=TimeRange(start="20260703T100000Z", end="20260703T110000Z"),
+                prop_filters=[
+                    PropFilter(
+                        name="SUMMARY", text_match=TextMatch(text="Daily Standup")
+                    )
+                ],
+            )
+        ],
+    )
+    assert matches_comp_filter(override_ics, old_slot_master) is False
+
+    # Override DOES match in its new slot [15:00Z, 16:00Z) with SUMMARY="Moved Standup"
+    new_slot_override = CompFilter(
+        name="VCALENDAR",
+        comp_filters=[
+            CompFilter(
+                name="VEVENT",
+                time_range=TimeRange(start="20260703T150000Z", end="20260703T160000Z"),
+                prop_filters=[
+                    PropFilter(
+                        name="SUMMARY", text_match=TextMatch(text="Moved Standup")
+                    )
+                ],
+            )
+        ],
+    )
+    assert matches_comp_filter(override_ics, new_slot_override) is True
+
+    # Unmodified July 4 10:00Z master instance still matches
+    july4_master = CompFilter(
+        name="VCALENDAR",
+        comp_filters=[
+            CompFilter(
+                name="VEVENT",
+                time_range=TimeRange(start="20260704T100000Z", end="20260704T110000Z"),
+                prop_filters=[
+                    PropFilter(
+                        name="SUMMARY", text_match=TextMatch(text="Daily Standup")
+                    )
+                ],
+            )
+        ],
+    )
+    assert matches_comp_filter(override_ics, july4_master) is True
+
+
+def test_multi_component_time_range_and_prop_filter_no_split_brain() -> None:
+    """RFC 4791 §9.7.1: time-range and prop-filter MUST match the same component instance."""
+    two_events_ics = (
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n"
+        "BEGIN:VEVENT\r\nUID:ev-july\r\n"
+        "DTSTART:20260715T100000Z\r\nDTEND:20260715T110000Z\r\n"
+        "SUMMARY:July Event\r\nEND:VEVENT\r\n"
+        "BEGIN:VEVENT\r\nUID:ev-aug\r\n"
+        "DTSTART:20260815T100000Z\r\nDTEND:20260815T110000Z\r\n"
+        "SUMMARY:Target Summary\r\nEND:VEVENT\r\n"
+        "END:VCALENDAR"
+    )
+    # Event A matches July time-range, Event B matches SUMMARY=Target Summary -> MUST NOT match
+    split_filter = CompFilter(
+        name="VCALENDAR",
+        comp_filters=[
+            CompFilter(
+                name="VEVENT",
+                time_range=TimeRange(start="20260701T000000Z", end="20260801T000000Z"),
+                prop_filters=[
+                    PropFilter(
+                        name="SUMMARY", text_match=TextMatch(text="Target Summary")
+                    )
+                ],
+            )
+        ],
+    )
+    assert matches_comp_filter(two_events_ics, split_filter) is False
+
+    # Same event (Event B) matches August time-range AND SUMMARY=Target Summary -> MUST match
+    same_comp_filter = CompFilter(
+        name="VCALENDAR",
+        comp_filters=[
+            CompFilter(
+                name="VEVENT",
+                time_range=TimeRange(start="20260801T000000Z", end="20260901T000000Z"),
+                prop_filters=[
+                    PropFilter(
+                        name="SUMMARY", text_match=TextMatch(text="Target Summary")
+                    )
+                ],
+            )
+        ],
+    )
+    assert matches_comp_filter(two_events_ics, same_comp_filter) is True

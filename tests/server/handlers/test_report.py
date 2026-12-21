@@ -1,5 +1,7 @@
 """Unit tests for server REPORT handlers."""
 
+import xml.etree.ElementTree as ET
+
 import pytest
 from aiohttp.test_utils import TestClient, TestServer
 
@@ -7,6 +9,7 @@ from icaldav.client.client import CalDavClient
 from icaldav.server.router import create_app
 from icaldav.store.memory import MemoryStore
 from icaldav.store.principal import InMemoryPrincipalStore, PrincipalInfo
+from icaldav.xml.namespaces import CALDAV, DAV, qname
 from icaldav.xml.report.request import build_calendar_multiget_xml
 
 
@@ -223,3 +226,65 @@ async def test_report_sync_collection_duplicate_depth_header_returns_400() -> No
             ],
         )
         assert resp.status == 400
+
+
+@pytest.mark.asyncio
+async def test_report_calendar_query_invalid_depth_returns_400() -> None:
+    """RFC 4791 §7.8: invalid or duplicate Depth headers on calendar-query return 400."""
+    store = MemoryStore()
+    await store.create_collection("/work")
+    app = create_app(store)
+    valid_body = (
+        '<C:calendar-query xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">'
+        '<D:prop><D:getetag/></D:prop><C:filter><C:comp-filter name="VCALENDAR"/></C:filter>'
+        "</C:calendar-query>"
+    ).encode("utf-8")
+
+    async with TestClient(TestServer(app)) as test_client:
+        resp_bad_depth = await test_client.request(
+            "REPORT",
+            "/work/",
+            data=valid_body,
+            headers={"Depth": "2", "Content-Type": "application/xml"},
+        )
+        assert resp_bad_depth.status == 400
+
+        resp_dup_depth = await test_client.request(
+            "REPORT",
+            "/work/",
+            data=valid_body,
+            headers=[
+                ("Depth", "0"),
+                ("Depth", "1"),
+                ("Content-Type", "application/xml"),
+            ],
+        )
+        assert resp_dup_depth.status == 400
+
+
+@pytest.mark.asyncio
+async def test_report_calendar_query_unsupported_collation_returns_403() -> None:
+    """RFC 4791 §7.5: unsupported text-match collation returns 403 <C:supported-collation/>."""
+    store = MemoryStore()
+    await store.create_collection("/work")
+    app = create_app(store)
+    bad_collation_body = (
+        '<C:calendar-query xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">'
+        "<D:prop><D:getetag/></D:prop>"
+        '<C:filter><C:comp-filter name="VCALENDAR"><C:comp-filter name="VEVENT">'
+        '<C:prop-filter name="SUMMARY"><C:text-match collation="i;bogus">x</C:text-match></C:prop-filter>'
+        "</C:comp-filter></C:comp-filter></C:filter>"
+        "</C:calendar-query>"
+    ).encode("utf-8")
+
+    async with TestClient(TestServer(app)) as test_client:
+        resp = await test_client.request(
+            "REPORT",
+            "/work/",
+            data=bad_collation_body,
+            headers={"Depth": "1", "Content-Type": "application/xml"},
+        )
+        assert resp.status == 403
+        root = ET.fromstring(await resp.read())
+        assert root.tag == qname(DAV, "error")
+        assert root.find(qname(CALDAV, "supported-collation")) is not None

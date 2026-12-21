@@ -23,7 +23,7 @@ from icaldav.engine.models import (
     WebDavMultiStatus,
     WebDavResourceStatus,
 )
-from icaldav.filter import matches_comp_filter
+from icaldav.filter import matches_comp_filter, validate_comp_filter
 from icaldav.store.principal import PrincipalStore
 from icaldav.store.types import (
     CollectionPath,
@@ -330,6 +330,8 @@ class CoreWebDavEngine:
         store: LocalStore,
         collection: CollectionPath,
         query: CalendarQuery,
+        *,
+        depth: str,
     ) -> ReportMultiStatus:
         """Evaluate a calendar-query component filter tree against collection resources.
 
@@ -337,14 +339,20 @@ class CoreWebDavEngine:
             store: LocalStore database instance.
             collection: CollectionPath target identifier.
             query: CalendarQuery IR representation of the request.
+            depth: HTTP Depth header value ("0", "1", or "infinity").
 
         Returns:
             ReportMultiStatus containing matching resources.
         """
+        validate_comp_filter(query.comp_filter)
+        if depth == "0":
+            return ReportMultiStatus(responses=[])
+
         all_resources = await store.get_resources(collection)
-        include_data = any(
-            p.name == "calendar-data" and p.namespace == CALDAV for p in query.props
+        include_etag = (
+            PropertyTag(DAV, DavProp.GETETAG) in query.props if query.props else True
         )
+        include_data = PropertyTag(CALDAV, CalDavProp.CALENDAR_DATA) in query.props
 
         matched = []
         for resource in all_resources:
@@ -357,7 +365,7 @@ class CoreWebDavEngine:
                     )
                 )
 
-        return ReportMultiStatus(responses=matched)
+        return ReportMultiStatus(responses=matched, include_etag=include_etag)
 
     async def evaluate_calendar_multiget(
         self,
@@ -375,9 +383,10 @@ class CoreWebDavEngine:
         Returns:
             ReportMultiStatus containing resolved resources.
         """
-        include_data = any(
-            p.name == "calendar-data" and p.namespace == CALDAV for p in query.props
+        include_etag = (
+            PropertyTag(DAV, DavProp.GETETAG) in query.props if query.props else True
         )
+        include_data = PropertyTag(CALDAV, CalDavProp.CALENDAR_DATA) in query.props
 
         found = []
         missing = []
@@ -402,7 +411,9 @@ class CoreWebDavEngine:
             else:
                 missing.append(href)
 
-        return ReportMultiStatus(responses=found, missing_hrefs=missing)
+        return ReportMultiStatus(
+            responses=found, missing_hrefs=missing, include_etag=include_etag
+        )
 
     async def evaluate_principal_search(
         self,

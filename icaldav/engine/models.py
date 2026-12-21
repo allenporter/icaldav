@@ -136,3 +136,4 @@ class ReportMultiStatus:
     sync_token: str | None = None
     has_more: bool = False
     collection_href: str | None = None
+    include_etag: bool = True

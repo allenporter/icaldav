@@ -20,15 +20,41 @@ RFC References:
 
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
+from enum import StrEnum
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from ical.calendar import Calendar
-from ical.calendar_stream import IcsCalendarStream
 from ical.exceptions import CalendarError
 from ical.journal import Journal
+from ical.parsing.component import ParsedComponent, parse_content
+from ical.parsing.property import ParsedProperty
 from ical.timeline import generic_timeline
 
 _MIN_DT = datetime(1, 1, 1, tzinfo=UTC)
 _MAX_DT = datetime(9999, 12, 31, 23, 59, 59, tzinfo=UTC)
+_ASCII_LOWER = str.maketrans(
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZ",
+    "abcdefghijklmnopqrstuvwxyz",
+)
+
+
+class Collation(StrEnum):
+    """Supported CALDAV:text-match collations (RFC 4791 §7.5)."""
+
+    ASCII_CASEMAP = "i;ascii-casemap"
+    OCTET = "i;octet"
+    DEFAULT = "default"
+
+
+_SUPPORTED_COLLATIONS = frozenset(Collation)
+
+
+class UnsupportedFilterError(ValueError):
+    """Raised when a CalDAV filter targets a non-standard (X-*) component, property, or parameter."""
+
+
+class UnsupportedCollationError(ValueError):
+    """Raised when a CALDAV:text-match specifies an unsupported collation (RFC 4791 §7.5)."""
 
 
 @dataclass
@@ -66,6 +92,54 @@ class TimeRange:
 
 
 @dataclass
+class TextMatch:
+    """Represents a CALDAV:text-match filter element (RFC 4791 §9.7.5)."""
+
+    text: str
+    """Substring to match against property or parameter values."""
+
+    collation: str = Collation.ASCII_CASEMAP
+    """Collation identifier (`i;ascii-casemap` default, `i;octet`, or `default`)."""
+
+    negate_condition: bool = False
+    """If True (`negate-condition="yes"`), matches when the substring does not match."""
+
+
+@dataclass
+class ParamFilter:
+    """Represents a CALDAV:param-filter element (RFC 4791 §9.7.3)."""
+
+    name: str
+    """iCalendar property parameter name (e.g. 'PARTSTAT', 'CN')."""
+
+    is_not_defined: bool = False
+    """If True, matches when the parameter is absent on the enclosing property."""
+
+    text_match: TextMatch | None = None
+    """Optional substring match against the parameter value."""
+
+
+@dataclass
+class PropFilter:
+    """Represents a CALDAV:prop-filter element (RFC 4791 §9.7.2)."""
+
+    name: str
+    """iCalendar property name (e.g. 'UID', 'SUMMARY', 'ATTENDEE')."""
+
+    is_not_defined: bool = False
+    """If True, matches when the property is absent on the enclosing component."""
+
+    time_range: TimeRange | None = None
+    """Optional time-range constraint for date/date-time properties."""
+
+    text_match: TextMatch | None = None
+    """Optional substring match against the property value."""
+
+    param_filters: list[ParamFilter] = field(default_factory=list)
+    """Nested parameter filters that must all match on the matched property."""
+
+
+@dataclass
 class CompFilter:
     """Represents a CALDAV:comp-filter element for matching iCalendar components (RFC 4791 §9.7).
 
@@ -94,12 +168,18 @@ class CompFilter:
     The top-level comp-filter MUST have name='VCALENDAR' per RFC 4791 §7.8.
     """
 
+    is_not_defined: bool = False
+    """If True, matches when the component does not exist in the current scope (RFC 4791 §9.7.4)."""
+
     time_range: TimeRange | None = None
     """Optional time range constraint for this component (RFC 4791 §9.9).
 
     When set, the component must have a time boundary (DTSTART/DTEND or DTSTART/DURATION)
     that overlaps this range. Only meaningful for time-based components (VEVENT, VTODO, VJOURNAL, VFREEBUSY).
     """
+
+    prop_filters: list[PropFilter] = field(default_factory=list)
+    """Property filters that must all match on the matched component (RFC 4791 §9.7.2)."""
 
     comp_filters: list["CompFilter"] = field(default_factory=list)
     """Nested component filters that must match sub-components (RFC 4791 §9.7).
@@ -137,44 +217,262 @@ def _journal_overlaps(journal: Journal, start_dt: datetime, end_dt: datetime) ->
     return start_dt < d_end and end_dt > d_start
 
 
-def _matches_sub_filter(calendar: Calendar, sub_filter: CompFilter) -> bool:
-    """Evaluate a single child CompFilter against a parsed ical.Calendar."""
+def _validate_text_match(tm: TextMatch | None) -> None:
+    """Validate that an optional TextMatch uses a supported RFC 4791 §7.5 collation."""
+    if tm is not None and tm.collation not in _SUPPORTED_COLLATIONS:
+        raise UnsupportedCollationError(
+            f"Unsupported CALDAV:text-match collation: {tm.collation!r}"
+        )
+
+
+def _validate_prop_filter(pf: PropFilter) -> None:
+    """Validate that a PropFilter and its nested ParamFilters use supported targets and collations."""
+    if pf.name.upper().startswith("X-"):
+        raise UnsupportedFilterError(
+            f"Unsupported non-standard property filter: {pf.name!r}"
+        )
+    _validate_text_match(pf.text_match)
+    for param_f in pf.param_filters:
+        if param_f.name.upper().startswith("X-"):
+            raise UnsupportedFilterError(
+                f"Unsupported non-standard parameter filter: {param_f.name!r}"
+            )
+        _validate_text_match(param_f.text_match)
+
+
+def validate_comp_filter(comp_filter: CompFilter) -> None:
+    """Validate that a CompFilter tree contains no unsupported targets or collations.
+
+    Raises:
+        UnsupportedFilterError: If any component, property, or parameter filter
+            references a non-standard `X-*` name (RFC 4791 §7.7).
+        UnsupportedCollationError: If any `text-match` specifies an unsupported
+            collation (RFC 4791 §7.5).
+    """
+    if comp_filter.name.upper().startswith("X-"):
+        raise UnsupportedFilterError(
+            f"Unsupported non-standard component filter: {comp_filter.name!r}"
+        )
+    for pf in comp_filter.prop_filters:
+        _validate_prop_filter(pf)
+    for sub in comp_filter.comp_filters:
+        validate_comp_filter(sub)
+
+
+def _text_matches(value: str, tm: TextMatch) -> bool:
+    """Evaluate a CALDAV:text-match against a property or parameter string value."""
+    if tm.collation == Collation.OCTET:
+        matched = tm.text in value
+    else:
+        matched = tm.text.translate(_ASCII_LOWER) in value.translate(_ASCII_LOWER)
+    return (not matched) if tm.negate_condition else matched
+
+
+def _matches_param_filter(prop: ParsedProperty, pf: ParamFilter) -> bool:
+    """Evaluate a CALDAV:param-filter against a single parsed iCalendar property."""
+    target = pf.name.upper()
+    matching = [p for p in (prop.params or []) if p.name.upper() == target]
+    if pf.is_not_defined:
+        return not matching
+    if not matching:
+        return False
+    if pf.text_match is None:
+        return True
+    return any(
+        _text_matches(str(val), pf.text_match) for p in matching for val in p.values
+    )
+
+
+def _parse_prop_dt(prop: ParsedProperty) -> datetime | None:
+    """Parse a date/date-time property value into a UTC datetime, honoring TZID if present."""
+    raw = prop.value.strip()
+    if not raw:
+        return None
+    tz: ZoneInfo | None = None
+    for param in prop.params or []:
+        if param.name.upper() == "TZID" and param.values:
+            try:
+                tz = ZoneInfo(str(param.values[0]))
+            except (ZoneInfoNotFoundError, ValueError):
+                tz = None
+            break
+    if "T" in raw.upper():
+        dt = datetime.fromisoformat(raw)
+        if dt.tzinfo is None:
+            return dt.replace(tzinfo=tz or UTC).astimezone(UTC)
+        return dt.astimezone(UTC)
+    d = date.fromisoformat(raw)
+    return datetime(d.year, d.month, d.day, tzinfo=tz or UTC).astimezone(UTC)
+
+
+def _prop_time_range_matches(prop: ParsedProperty, tr: TimeRange) -> bool:
+    """Evaluate a CALDAV:time-range against a date/date-time property."""
+    try:
+        prop_dt = _parse_prop_dt(prop)
+    except ValueError:
+        return False
+    if prop_dt is None:
+        return False
+    start_dt = _parse_filter_dt(tr.start) or _MIN_DT
+    end_dt = _parse_filter_dt(tr.end) or _MAX_DT
+    if "T" in prop.value.upper():
+        return start_dt <= prop_dt < end_dt
+    return start_dt < (prop_dt + timedelta(days=1)) and end_dt > prop_dt
+
+
+def _matches_prop_filter(comp: ParsedComponent, pf: PropFilter) -> bool:
+    """Evaluate a CALDAV:prop-filter against a parsed iCalendar component."""
+    target = pf.name.upper()
+    matching = [p for p in comp.properties if p.name.upper() == target]
+    if pf.is_not_defined:
+        return not matching
+    for prop in matching:
+        if pf.text_match is not None and not _text_matches(prop.value, pf.text_match):
+            continue
+        if pf.time_range is not None and not _prop_time_range_matches(
+            prop, pf.time_range
+        ):
+            continue
+        if all(_matches_param_filter(prop, param_f) for param_f in pf.param_filters):
+            return True
+    return False
+
+
+def _has_comp_time_range(comp_filter: CompFilter) -> bool:
+    """Return True if any CompFilter in the tree specifies a time_range."""
+    return comp_filter.time_range is not None or any(
+        _has_comp_time_range(sub) for sub in comp_filter.comp_filters
+    )
+
+
+def _matches_comp_time_range(calendar: Calendar, sub_filter: CompFilter) -> bool:
+    """Evaluate a component-level CALDAV:time-range using parsed ical.Calendar timelines."""
+    assert sub_filter.time_range is not None
+    start_dt = _parse_filter_dt(sub_filter.time_range.start) or _MIN_DT
+    end_dt = _parse_filter_dt(sub_filter.time_range.end) or _MAX_DT
     comp_name = sub_filter.name.upper()
     if comp_name == "VEVENT":
-        if not calendar.events:
-            return False
-        if sub_filter.time_range is None:
-            return True
-        start_dt = _parse_filter_dt(sub_filter.time_range.start) or _MIN_DT
-        end_dt = _parse_filter_dt(sub_filter.time_range.end) or _MAX_DT
-        return any(calendar.timeline_tz(UTC).overlapping(start_dt, end_dt))
+        return bool(calendar.events) and any(
+            calendar.timeline_tz(UTC).overlapping(start_dt, end_dt)
+        )
     if comp_name == "VTODO":
         if not calendar.todos:
             return False
-        if sub_filter.time_range is None:
-            return True
-        start_dt = _parse_filter_dt(sub_filter.time_range.start) or _MIN_DT
-        end_dt = _parse_filter_dt(sub_filter.time_range.end) or _MAX_DT
-        dated_todos = [t for t in calendar.todos if t.dtstart is not None]
         if any(t.dtstart is None for t in calendar.todos):
             return True
-        return bool(dated_todos) and any(
-            generic_timeline(dated_todos, UTC).overlapping(start_dt, end_dt)
+        dated = [t for t in calendar.todos if t.dtstart is not None]
+        return bool(dated) and any(
+            generic_timeline(dated, UTC).overlapping(start_dt, end_dt)
         )
     if comp_name == "VJOURNAL":
-        if not calendar.journal:
-            return False
-        if sub_filter.time_range is None:
-            return True
-        start_dt = _parse_filter_dt(sub_filter.time_range.start) or _MIN_DT
-        end_dt = _parse_filter_dt(sub_filter.time_range.end) or _MAX_DT
-        dated_journals = [j for j in calendar.journal if j.dtstart is not None]
-        if not dated_journals:
-            return False
-        return any(
+        dated_j = [j for j in calendar.journal if j.dtstart is not None]
+        return bool(dated_j) and any(
             _journal_overlaps(j, start_dt, end_dt)
-            for j in generic_timeline(dated_journals, UTC).overlapping(start_dt, end_dt)
+            for j in generic_timeline(dated_j, UTC).overlapping(start_dt, end_dt)
         )
+    return False
+
+
+def _prop_value(comp: ParsedComponent, name: str) -> str | None:
+    """Return the first property value matching `name` (case-insensitive), or None."""
+    target = name.upper()
+    for p in comp.properties:
+        if p.name.upper() == target:
+            return p.value
+    return None
+
+
+def _override_exdates_for_master(
+    parent: ParsedComponent, candidate: ParsedComponent
+) -> list[ParsedProperty]:
+    """Return synthetic EXDATE properties for sibling RECURRENCE-ID overrides of `candidate`."""
+    if _prop_value(candidate, "RECURRENCE-ID") is not None:
+        return []
+    uid = _prop_value(candidate, "UID")
+    if not uid:
+        return []
+    exdates: list[ParsedProperty] = []
+    for sib in parent.components:
+        if sib is candidate or sib.name.upper() != candidate.name.upper():
+            continue
+        if _prop_value(sib, "UID") != uid:
+            continue
+        for p in sib.properties:
+            if p.name.upper() == "RECURRENCE-ID":
+                exdates.append(
+                    ParsedProperty(name="exdate", value=p.value, params=p.params)
+                )
+    return exdates
+
+
+def _matches_single_comp_time_range(
+    parent: ParsedComponent,
+    candidate: ParsedComponent,
+    comp_filter: CompFilter,
+) -> bool:
+    """Evaluate `comp_filter.time_range` scoped strictly to `candidate` (no cross-component split-brain)."""
+    if parent.name.upper() != "VCALENDAR" or comp_filter.name.upper() not in (
+        "VEVENT",
+        "VTODO",
+        "VJOURNAL",
+    ):
+        return False
+    vtimezones = [c for c in parent.components if c.name.upper() == "VTIMEZONE"]
+    exdates = _override_exdates_for_master(parent, candidate)
+    scoped_candidate = (
+        ParsedComponent(
+            name=candidate.name,
+            properties=[*candidate.properties, *exdates],
+            components=candidate.components,
+        )
+        if exdates
+        else candidate
+    )
+    scoped = ParsedComponent(
+        name=parent.name,
+        properties=parent.properties,
+        components=[*vtimezones, scoped_candidate],
+    )
+    scoped_cal = Calendar.model_validate(scoped.as_dict())
+    return _matches_comp_time_range(scoped_cal, comp_filter)
+
+
+def _matches_comp_node(
+    parent: ParsedComponent,
+    comp_filter: CompFilter,
+    calendar: Calendar | None,
+) -> bool:
+    """Evaluate a child CompFilter against the direct sub-components of `parent`."""
+    target = comp_filter.name.upper()
+    matching = [c for c in parent.components if c.name.upper() == target]
+    if comp_filter.is_not_defined:
+        return not matching
+    if not matching:
+        return False
+
+    has_child_criteria = bool(comp_filter.prop_filters or comp_filter.comp_filters)
+    if comp_filter.time_range is not None and not has_child_criteria:
+        return calendar is not None and _matches_comp_time_range(calendar, comp_filter)
+
+    for candidate in matching:
+        if not all(
+            _matches_prop_filter(candidate, pf) for pf in comp_filter.prop_filters
+        ):
+            continue
+        if not all(
+            _matches_comp_node(candidate, sub, calendar)
+            for sub in comp_filter.comp_filters
+        ):
+            continue
+        if comp_filter.time_range is not None:
+            matched_tr = (
+                calendar is not None and _matches_comp_time_range(calendar, comp_filter)
+                if len(matching) == 1
+                else _matches_single_comp_time_range(parent, candidate, comp_filter)
+            )
+            if not matched_tr:
+                continue
+        return True
     return False
 
 
@@ -188,14 +486,24 @@ def matches_comp_filter(ics_data: str, comp_filter: CompFilter) -> bool:
     Returns:
         True if the data matches the filter tree, False otherwise.
     """
-    if comp_filter.name.upper() != "VCALENDAR":
+    if comp_filter.name.upper() != "VCALENDAR" or comp_filter.is_not_defined:
         return False
 
     try:
-        calendar = IcsCalendarStream.calendar_from_ics(ics_data)
+        parsed = parse_content(ics_data)
+        if not parsed or parsed[0].name.upper() != "VCALENDAR":
+            return False
+        root_comp = parsed[0]
+        calendar = (
+            Calendar.model_validate(root_comp.as_dict())
+            if _has_comp_time_range(comp_filter)
+            else None
+        )
         return all(
-            _matches_sub_filter(calendar, sub_filter)
-            for sub_filter in comp_filter.comp_filters
+            _matches_prop_filter(root_comp, pf) for pf in comp_filter.prop_filters
+        ) and all(
+            _matches_comp_node(root_comp, sub, calendar)
+            for sub in comp_filter.comp_filters
         )
     except (CalendarError, ValueError):
         return False

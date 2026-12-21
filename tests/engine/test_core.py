@@ -305,7 +305,7 @@ async def test_evaluate_calendar_query() -> None:
         props=[PropertyTag(CALDAV, "calendar-data")],
     )
     result_match = await engine.evaluate_calendar_query(
-        store, CollectionPath("/work"), query_match
+        store, CollectionPath("/work"), query_match, depth="1"
     )
     assert len(result_match.responses) == 1
     assert result_match.responses[0].ics_data == SAMPLE_VEVENT
@@ -320,7 +320,7 @@ async def test_evaluate_calendar_query() -> None:
         props=[PropertyTag(CALDAV, "calendar-data")],
     )
     result_miss = await engine.evaluate_calendar_query(
-        store, CollectionPath("/work"), query_miss
+        store, CollectionPath("/work"), query_miss, depth="1"
     )
     assert len(result_miss.responses) == 0
 
