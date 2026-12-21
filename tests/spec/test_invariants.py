@@ -23,6 +23,7 @@ from .invariant_registry import (
 )
 from .invariant_schema import InvariantExample, SpecInvariant, load_all_invariants
 from .oracle_policy import (
+    CopyDeadPropertiesMode,
     DeleteMissingIfMatchMode,
     FailedMutationSyncTokenMode,
     ICALDAV_SERVER_POLICY,
@@ -562,4 +563,104 @@ def test_policy_member_proppatch_etag_mode() -> None:
         "proppatch_persistence_and_etag_sync",
         ex_rotated_unreported,
         policy=pol_may_change,
+    )
+
+
+def test_policy_copy_dead_properties_mode() -> None:
+    """CopyDeadPropertiesMode toggles DUPLICATE vs MAY_OMIT for COPY only; MOVE always requires exact props."""
+    ex_copy_omitted = InvariantExample(
+        name="copy-unmapped-omitted-dead-props",
+        before={"src_body": "ICS", "src_dead_props": {"{urn:x}a": "1"}},
+        operation={
+            "method": "COPY",
+            "overwrote": False,
+            "src_href": "/a/1.ics",
+            "dest_href": "/b/1.ics",
+        },
+        after={
+            "src_exists": True,
+            "src_body": "ICS",
+            "dest_exists": True,
+            "dest_body": "ICS",
+            "dest_etag": '"e1"',
+            "dest_dead_props": {},
+            "src_sync_changed": [],
+            "src_sync_removed": [],
+            "dest_sync_changed": ["/b/1.ics"],
+            "dest_sync_removed": [],
+        },
+    )
+    ex_copy_overwrite_in_place = InvariantExample(
+        name="copy-overwrite-in-place-keeps-existing-dest-prop",
+        before={
+            "src_body": "ICS-NEW",
+            "src_dead_props": {"{urn:x}src": "1"},
+            "dest_body": "ICS-OLD",
+            "dest_etag": '"e-old"',
+        },
+        operation={
+            "method": "COPY",
+            "overwrote": True,
+            "src_href": "/a/1.ics",
+            "dest_href": "/b/1.ics",
+        },
+        after={
+            "src_exists": True,
+            "src_body": "ICS-NEW",
+            "dest_exists": True,
+            "dest_body": "ICS-NEW",
+            "dest_etag": '"e-new"',
+            "dest_dead_props": {"{urn:x}src": "1", "{urn:x}preexisting": "kept"},
+            "src_sync_changed": [],
+            "src_sync_removed": [],
+            "dest_sync_changed": ["/b/1.ics"],
+            "dest_sync_removed": [],
+        },
+    )
+    ex_move_omitted = InvariantExample(
+        name="move-omitted-dead-props",
+        before={"src_body": "ICS", "src_dead_props": {"{urn:x}a": "1"}},
+        operation={
+            "method": "MOVE",
+            "overwrote": False,
+            "src_href": "/a/1.ics",
+            "dest_href": "/b/1.ics",
+        },
+        after={
+            "src_exists": False,
+            "dest_exists": True,
+            "dest_body": "ICS",
+            "dest_etag": '"e1"',
+            "dest_dead_props": {},
+            "src_sync_changed": [],
+            "src_sync_removed": ["/a/1.ics"],
+            "dest_sync_changed": ["/b/1.ics"],
+            "dest_sync_removed": [],
+        },
+    )
+    pol_dup = policy_from_modes(
+        {"copy_dead_properties_mode": CopyDeadPropertiesMode.DUPLICATE.value}
+    )
+    pol_omit = policy_from_modes(
+        {"copy_dead_properties_mode": CopyDeadPropertiesMode.MAY_OMIT.value}
+    )
+    assert evaluate_invariant(
+        "copymove_state_props_and_sync", ex_copy_omitted, policy=pol_dup
+    )
+    assert (
+        evaluate_invariant(
+            "copymove_state_props_and_sync", ex_copy_omitted, policy=pol_omit
+        )
+        == []
+    )
+    # RFC 4918 §9.8.4: in-place COPY Overwrite:T may preserve pre-existing destination props
+    assert (
+        evaluate_invariant(
+            "copymove_state_props_and_sync", ex_copy_overwrite_in_place, policy=pol_dup
+        )
+        == []
+    )
+    # RFC 4918 §9.9.1: MOVE MUST move dead properties even under CopyDeadPropertiesMode.MAY_OMIT
+    assert evaluate_invariant(
+        "copymove_state_props_and_sync", ex_move_omitted, policy=pol_omit
     )

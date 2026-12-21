@@ -1,0 +1,204 @@
+{
+  "id": "I-COPYMOVE-002",
+  "title": "COPY and MOVE State, Dead Properties, ETag, and RFC 6578 Sync-Collection Deltas",
+  "scope": "COLLECTION",
+  "authority": "MUST",
+  "citations": [
+    {
+      "rfc": 4918,
+      "section": "9.8.2",
+      "line_start": 2865,
+      "line_end": 2866,
+      "quote": "After a successful COPY invocation, all dead properties on the source resource SHOULD be duplicated on the destination resource."
+    },
+    {
+      "rfc": 4918,
+      "section": "9.9.1",
+      "line_start": 3178,
+      "line_end": 3178,
+      "quote": "Dead properties MUST be moved along with the resource."
+    },
+    {
+      "rfc": 4918,
+      "section": "9.9.3",
+      "line_start": 3237,
+      "line_end": 3239,
+      "quote": "If a resource exists at the destination and the Overwrite header is \"T\", then prior to performing the move, the server MUST perform a DELETE with \"Depth: infinity\" on the destination resource."
+    },
+    {
+      "rfc": 6578,
+      "section": "3.5.1",
+      "line_start": 524,
+      "line_end": 529,
+      "quote": "A member URL MUST be reported as changed if it has been newly mapped as a member of the target collection since the request sync-token was generated (e.g., when a new resource has been created as a child of the collection). For example, this includes member URLs that have been newly mapped as the result of a COPY, MOVE, BIND [RFC5842], or REBIND [RFC5842] request."
+    },
+    {
+      "rfc": 6578,
+      "section": "3.5.2",
+      "line_start": 556,
+      "line_end": 558,
+      "quote": "A member MUST be reported as removed if its mapping under the target collection has been removed since the request sync-token was generated, and it has not been remapped since it was removed."
+    }
+  ],
+  "statement": "COPY MUST preserve the source intact, copy its representation to the destination, obey CopyDeadPropertiesMode (respecting RFC 4918 §9.8.4 on Overwrite:T), assign a valid strong ETag (distinct from an overwritten destination's previous ETag when content differs), and report the destination as changed in destination sync-collection. MOVE MUST remove the source (404), unconditionally transfer source dead properties while wiping stale overwritten destination dead properties, and report a 404 tombstone in the source collection and a changed entry in the destination collection.",
+  "rationale": "Stale overwritten dead properties, missing MOVE tombstones, or reused ETags break WebDAV metadata integrity and incremental CalDAV sync.",
+  "check": "copymove_state_props_and_sync",
+  "positive_examples": [
+    {
+      "name": "copy-unmapped-preserves-source-duplicates-props-and-syncs-dest",
+      "before": {
+        "src_body": "ICS-1",
+        "src_dead_props": {"{urn:x}tag": "work"}
+      },
+      "operation": {
+        "method": "COPY",
+        "overwrote": false,
+        "src_href": "/a/1.ics",
+        "dest_href": "/b/1.ics"
+      },
+      "after": {
+        "src_exists": true,
+        "src_body": "ICS-1",
+        "dest_exists": true,
+        "dest_body": "ICS-1",
+        "dest_etag": "\"etag-new\"",
+        "dest_dead_props": {"{urn:x}tag": "work"},
+        "src_sync_changed": [],
+        "src_sync_removed": [],
+        "dest_sync_changed": ["/b/1.ics"],
+        "dest_sync_removed": []
+      }
+    },
+    {
+      "name": "move-overwrite-wipes-stale-dest-props-and-emits-tombstone",
+      "before": {
+        "src_body": "ICS-NEW",
+        "src_dead_props": {},
+        "dest_etag": "\"etag-old\"",
+        "dest_body": "ICS-OLD"
+      },
+      "operation": {
+        "method": "MOVE",
+        "overwrote": true,
+        "src_href": "/a/1.ics",
+        "dest_href": "/b/1.ics"
+      },
+      "after": {
+        "src_exists": false,
+        "dest_exists": true,
+        "dest_body": "ICS-NEW",
+        "dest_etag": "\"etag-new\"",
+        "dest_dead_props": {},
+        "src_sync_changed": [],
+        "src_sync_removed": ["/a/1.ics"],
+        "dest_sync_changed": ["/b/1.ics"],
+        "dest_sync_removed": []
+      }
+    }
+  ],
+  "negative_examples": [
+    {
+      "name": "move-overwrite-leaks-stale-dest-dead-props",
+      "before": {
+        "src_body": "ICS-NEW",
+        "src_dead_props": {},
+        "dest_etag": "\"etag-old\"",
+        "dest_body": "ICS-OLD"
+      },
+      "operation": {
+        "method": "MOVE",
+        "overwrote": true,
+        "src_href": "/a/1.ics",
+        "dest_href": "/b/1.ics"
+      },
+      "after": {
+        "src_exists": false,
+        "dest_exists": true,
+        "dest_body": "ICS-NEW",
+        "dest_etag": "\"etag-new\"",
+        "dest_dead_props": {"{urn:x}stale": "leaked"},
+        "src_sync_changed": [],
+        "src_sync_removed": ["/a/1.ics"],
+        "dest_sync_changed": ["/b/1.ics"],
+        "dest_sync_removed": []
+      }
+    },
+    {
+      "name": "move-missing-source-tombstone",
+      "before": {
+        "src_body": "ICS-1",
+        "src_dead_props": {}
+      },
+      "operation": {
+        "method": "MOVE",
+        "overwrote": false,
+        "src_href": "/a/1.ics",
+        "dest_href": "/b/1.ics"
+      },
+      "after": {
+        "src_exists": false,
+        "dest_exists": true,
+        "dest_body": "ICS-1",
+        "dest_etag": "\"etag-new\"",
+        "dest_dead_props": {},
+        "src_sync_changed": [],
+        "src_sync_removed": [],
+        "dest_sync_changed": ["/b/1.ics"],
+        "dest_sync_removed": []
+      }
+    },
+    {
+      "name": "overwrite-reuses-old-dest-etag-for-different-body",
+      "before": {
+        "src_body": "ICS-NEW",
+        "src_dead_props": {},
+        "dest_etag": "\"etag-old\"",
+        "dest_body": "ICS-OLD"
+      },
+      "operation": {
+        "method": "COPY",
+        "overwrote": true,
+        "src_href": "/a/1.ics",
+        "dest_href": "/b/1.ics"
+      },
+      "after": {
+        "src_exists": true,
+        "src_body": "ICS-NEW",
+        "dest_exists": true,
+        "dest_body": "ICS-NEW",
+        "dest_etag": "\"etag-old\"",
+        "dest_dead_props": {},
+        "src_sync_changed": [],
+        "src_sync_removed": [],
+        "dest_sync_changed": ["/b/1.ics"],
+        "dest_sync_removed": []
+      }
+    },
+    {
+      "name": "move-overwrite-reports-dest-as-removed-in-sync",
+      "before": {
+        "src_body": "ICS-NEW",
+        "src_dead_props": {},
+        "dest_etag": "\"etag-old\"",
+        "dest_body": "ICS-OLD"
+      },
+      "operation": {
+        "method": "MOVE",
+        "overwrote": true,
+        "src_href": "/a/1.ics",
+        "dest_href": "/b/1.ics"
+      },
+      "after": {
+        "src_exists": false,
+        "dest_exists": true,
+        "dest_body": "ICS-NEW",
+        "dest_etag": "\"etag-new\"",
+        "dest_dead_props": {},
+        "src_sync_changed": [],
+        "src_sync_removed": ["/a/1.ics"],
+        "dest_sync_changed": ["/b/1.ics"],
+        "dest_sync_removed": ["/b/1.ics"]
+      }
+    }
+  ]
+}

@@ -96,6 +96,23 @@ class MemberProppatchEtagMode(StrEnum):
     MAY_CHANGE = "MAY_CHANGE"
 
 
+class CopyDeadPropertiesMode(StrEnum):
+    """RFC 4918 §9.8.2 & §9.8.4: dead property duplication on COPY (not MOVE).
+
+    RFC 4918 §9.8.2 states dead properties SHOULD be duplicated on COPY (whereas
+    MOVE §9.9.1 unconditionally requires dead properties to be moved and §9.9.3
+    requires deleting an overwritten destination first).
+    - `DUPLICATE`: on unmapped COPY (201), `dest_dead_props == src_dead_props`;
+      on Overwrite:T COPY (204), every source dead property must be present on
+      destination (pre-existing destination dead props may survive per §9.8.4).
+    - `MAY_OMIT`: source dead properties may be omitted on COPY (on unmapped 201,
+      `dest_dead_props` must be a subset of `src_dead_props`).
+    """
+
+    DUPLICATE = "DUPLICATE"
+    MAY_OMIT = "MAY_OMIT"
+
+
 _MODE_ENUM_BY_FIELD: dict[str, type[StrEnum]] = {
     "identical_put_etag_mode": IdenticalPutEtagMode,
     "put_etag_mode": PutEtagMode,
@@ -105,6 +122,7 @@ _MODE_ENUM_BY_FIELD: dict[str, type[StrEnum]] = {
     "multiget_out_of_scope_mode": MultigetOutOfScopeMode,
     "non_standard_filter_support_mode": NonStandardFilterSupportMode,
     "member_proppatch_etag_mode": MemberProppatchEtagMode,
+    "copy_dead_properties_mode": CopyDeadPropertiesMode,
 }
 
 
@@ -130,6 +148,7 @@ class PolicyConfig:
     member_proppatch_etag_mode: MemberProppatchEtagMode = (
         MemberProppatchEtagMode.PRESERVE
     )
+    copy_dead_properties_mode: CopyDeadPropertiesMode = CopyDeadPropertiesMode.DUPLICATE
     caldav_precondition_statuses: frozenset[int] = frozenset({403, 409})
 
 
