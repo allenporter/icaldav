@@ -1,0 +1,73 @@
+{
+  "id": "I-SYNC-002",
+  "title": "Initial Sync Completeness, Member Uniqueness, and No Removed Tombstones",
+  "scope": "COLLECTION",
+  "authority": "MUST",
+  "citations": [
+    {
+      "rfc": 6578,
+      "section": "3.4",
+      "quote": "When the DAV:sync-collection request contains an empty DAV:sync-token element, the server MUST return all member URLs of the collection (taking account of the DAV:sync-level XML element value as per Section 3.3, and optional truncation of the result set as per Section 3.6) and it MUST NOT return any removed member URLs."
+    },
+    {
+      "rfc": 6578,
+      "section": "3.2",
+      "quote": "A given member URL MUST appear only once in the response."
+    }
+  ],
+  "statement": "An un-truncated initial DAV:sync-collection report (empty DAV:sync-token) MUST return every live member URL exactly once as a changed response and MUST NOT return any removed (404) member URLs.",
+  "rationale": "Initial synchronization establishes a clean baseline snapshot; returning historical tombstones or duplicate hrefs corrupts client caches.",
+  "check": "sync_initial_complete_unique_no_tombstones",
+  "positive_examples": [
+    {
+      "name": "all-live-members-no-tombstones",
+      "before": {
+        "live_hrefs": ["/work/a.ics", "/work/b.ics"],
+        "deleted_hrefs": ["/work/old.ics"]
+      },
+      "response": {
+        "status": 207,
+        "changed_hrefs": ["/work/a.ics", "/work/b.ics"],
+        "removed_hrefs": []
+      }
+    }
+  ],
+  "negative_examples": [
+    {
+      "name": "leaked-tombstone-on-initial-sync",
+      "before": {
+        "live_hrefs": ["/work/a.ics"],
+        "deleted_hrefs": ["/work/old.ics"]
+      },
+      "response": {
+        "status": 207,
+        "changed_hrefs": ["/work/a.ics"],
+        "removed_hrefs": ["/work/old.ics"]
+      }
+    },
+    {
+      "name": "missing-live-member",
+      "before": {
+        "live_hrefs": ["/work/a.ics", "/work/b.ics"],
+        "deleted_hrefs": []
+      },
+      "response": {
+        "status": 207,
+        "changed_hrefs": ["/work/a.ics"],
+        "removed_hrefs": []
+      }
+    },
+    {
+      "name": "duplicate-member-href",
+      "before": {
+        "live_hrefs": ["/work/a.ics"],
+        "deleted_hrefs": []
+      },
+      "response": {
+        "status": 207,
+        "changed_hrefs": ["/work/a.ics", "/work/a.ics"],
+        "removed_hrefs": []
+      }
+    }
+  ]
+}

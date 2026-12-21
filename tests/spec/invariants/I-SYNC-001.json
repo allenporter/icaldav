@@ -1,0 +1,78 @@
+{
+  "id": "I-SYNC-001",
+  "title": "Sync-Token Presence, Valid URI Syntax, and DAV:sync-token Property Consistency",
+  "scope": "COLLECTION",
+  "authority": "MUST",
+  "citations": [
+    {
+      "rfc": 6578,
+      "section": "3.2",
+      "quote": "However, the token MUST be a valid URI to allow its use in an If precondition request header (see Section 5)."
+    },
+    {
+      "rfc": 6578,
+      "section": "3.2",
+      "quote": "The response body for a successful request MUST be a DAV:multistatus XML element, which MUST contain one DAV:sync-token element"
+    },
+    {
+      "rfc": 6578,
+      "section": "4",
+      "quote": "The DAV:sync-token property MUST be defined on all resources that support the DAV:sync-collection report. It contains the value of the synchronization token as it would be returned by a DAV:sync-collection report on that resource at the same point in time."
+    }
+  ],
+  "statement": "Every successful DAV:sync-collection report MUST return 207 Multi-Status containing exactly one DAV:sync-token element whose text is a valid URI, and that token MUST equal the collection's DAV:sync-token property when no mutations intervene.",
+  "rationale": "Clients rely on valid URI sync tokens and consistency between PROPFIND DAV:sync-token and sync-collection REPORT for change detection and conditional writes.",
+  "check": "sync_token_uri_and_property_consistency",
+  "positive_examples": [
+    {
+      "name": "valid-uri-matching-propfind",
+      "response": {
+        "status": 207,
+        "report_sync_tokens": ["data:,1"],
+        "propfind_sync_token": "data:,1"
+      }
+    }
+  ],
+  "negative_examples": [
+    {
+      "name": "missing-report-sync-token",
+      "response": {
+        "status": 207,
+        "report_sync_tokens": [],
+        "propfind_sync_token": "data:,1"
+      }
+    },
+    {
+      "name": "duplicate-report-sync-tokens",
+      "response": {
+        "status": 207,
+        "report_sync_tokens": ["data:,1", "data:,2"],
+        "propfind_sync_token": "data:,1"
+      }
+    },
+    {
+      "name": "non-uri-sync-token",
+      "response": {
+        "status": 207,
+        "report_sync_tokens": ["not-a-uri-token"],
+        "propfind_sync_token": "not-a-uri-token"
+      }
+    },
+    {
+      "name": "report-propfind-token-mismatch",
+      "response": {
+        "status": 207,
+        "report_sync_tokens": ["data:,2"],
+        "propfind_sync_token": "data:,1"
+      }
+    },
+    {
+      "name": "non-207-status",
+      "response": {
+        "status": 200,
+        "report_sync_tokens": ["data:,1"],
+        "propfind_sync_token": "data:,1"
+      }
+    }
+  ]
+}
