@@ -27,6 +27,7 @@ from .oracle_policy import (
     FailedMutationSyncTokenMode,
     ICALDAV_SERVER_POLICY,
     IdenticalPutEtagMode,
+    MultigetOutOfScopeMode,
     PutEtagMode,
     SyncLevelMissingMode,
     policy_from_modes,
@@ -391,4 +392,78 @@ def test_policy_sync_level_missing_mode(
             policy=app_a,
         )
         == []
+    )
+
+
+def test_policy_multiget_out_of_scope_mode() -> None:
+    """MultigetOutOfScopeMode toggles RETURN_404 vs RETURN_403 only for out-of-scope hrefs."""
+    ex_out_403 = InvariantExample(
+        name="out-of-scope-403",
+        operation={"missing_hrefs": [], "out_of_scope_hrefs": ["/cal-b/other.ics"]},
+        response={
+            "status": 207,
+            "entries": [
+                {
+                    "href": "/cal-b/other.ics",
+                    "propstat_count": 0,
+                    "direct_statuses": ["HTTP/1.1 403 Forbidden"],
+                }
+            ],
+        },
+    )
+    ex_out_404 = InvariantExample(
+        name="out-of-scope-404",
+        operation={"missing_hrefs": [], "out_of_scope_hrefs": ["/cal-b/other.ics"]},
+        response={
+            "status": 207,
+            "entries": [
+                {
+                    "href": "/cal-b/other.ics",
+                    "propstat_count": 0,
+                    "direct_statuses": ["HTTP/1.1 404 Not Found"],
+                }
+            ],
+        },
+    )
+    ex_missing_403 = InvariantExample(
+        name="in-scope-missing-must-remain-404",
+        operation={"missing_hrefs": ["/cal-a/missing.ics"], "out_of_scope_hrefs": []},
+        response={
+            "status": 207,
+            "entries": [
+                {
+                    "href": "/cal-a/missing.ics",
+                    "propstat_count": 0,
+                    "direct_statuses": ["HTTP/1.1 403 Forbidden"],
+                }
+            ],
+        },
+    )
+    pol_404 = policy_from_modes(
+        {"multiget_out_of_scope_mode": MultigetOutOfScopeMode.RETURN_404.value}
+    )
+    pol_403 = policy_from_modes(
+        {"multiget_out_of_scope_mode": MultigetOutOfScopeMode.RETURN_403.value}
+    )
+    assert evaluate_invariant(
+        "query_multiget_scoping_and_error_format", ex_out_403, policy=pol_404
+    )
+    assert (
+        evaluate_invariant(
+            "query_multiget_scoping_and_error_format", ex_out_403, policy=pol_403
+        )
+        == []
+    )
+    assert evaluate_invariant(
+        "query_multiget_scoping_and_error_format", ex_out_404, policy=pol_403
+    )
+    assert (
+        evaluate_invariant(
+            "query_multiget_scoping_and_error_format", ex_out_404, policy=pol_404
+        )
+        == []
+    )
+    # In-scope missing href MUST remain 404 even under RETURN_403
+    assert evaluate_invariant(
+        "query_multiget_scoping_and_error_format", ex_missing_403, policy=pol_403
     )

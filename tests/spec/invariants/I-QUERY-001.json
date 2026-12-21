@@ -1,0 +1,166 @@
+{
+  "id": "I-QUERY-001",
+  "title": "calendar-multiget Depth Independence and Exact Requested Property Projection",
+  "scope": "COLLECTION",
+  "authority": "MUST",
+  "citations": [
+    {
+      "rfc": 4791,
+      "section": "7.9",
+      "quote": "As a result, the \"Depth\" header MUST be ignored by the server and SHOULD NOT be sent by the client."
+    },
+    {
+      "rfc": 4791,
+      "section": "7.9",
+      "quote": "The response body for a successful request MUST be a DAV: multistatus XML element."
+    },
+    {
+      "rfc": 4791,
+      "section": "7.9",
+      "quote": "The response body for a successful CALDAV:calendar-multiget REPORT request MUST contain a DAV:response element for each calendar object resource referenced by the provided set of DAV:href elements."
+    }
+  ],
+  "statement": "A CALDAV:calendar-multiget REPORT MUST ignore the Depth header (returning identical 207 Multi-Status results for Depth 0, 1, infinity, or omitted), MUST return a DAV:response for every requested in-scope calendar object resource with valid strong getetag and non-empty calendar-data values, and MUST project only the requested DAV:prop tags without unsolicited properties or extraneous non-200 propstats.",
+  "rationale": "Clients batch-fetch specific changed resources by href and rely on exact property projection, faithful data values, and Depth-independence across servers.",
+  "check": "query_multiget_depth_and_prop_projection",
+  "positive_examples": [
+    {
+      "name": "exact-requested-props-and-values",
+      "operation": {
+        "requested_hrefs": ["/work/a.ics"],
+        "requested_props": [
+          "{DAV:}getetag",
+          "{urn:ietf:params:xml:ns:caldav}calendar-data"
+        ]
+      },
+      "response": {
+        "status": 207,
+        "entries": [
+          {
+            "href": "/work/a.ics",
+            "ok_props": {
+              "{DAV:}getetag": "\"e1\"",
+              "{urn:ietf:params:xml:ns:caldav}calendar-data": "BEGIN:VCALENDAR\r\nEND:VCALENDAR"
+            },
+            "non_200_propstat_count": 0,
+            "direct_statuses": []
+          }
+        ]
+      }
+    }
+  ],
+  "negative_examples": [
+    {
+      "name": "unsolicited-getetag-returned",
+      "operation": {
+        "requested_hrefs": ["/work/a.ics"],
+        "requested_props": ["{urn:ietf:params:xml:ns:caldav}calendar-data"]
+      },
+      "response": {
+        "status": 207,
+        "entries": [
+          {
+            "href": "/work/a.ics",
+            "ok_props": {
+              "{DAV:}getetag": "\"e1\"",
+              "{urn:ietf:params:xml:ns:caldav}calendar-data": "BEGIN:VCALENDAR\r\nEND:VCALENDAR"
+            },
+            "non_200_propstat_count": 0,
+            "direct_statuses": []
+          }
+        ]
+      }
+    },
+    {
+      "name": "empty-calendar-data",
+      "operation": {
+        "requested_hrefs": ["/work/a.ics"],
+        "requested_props": ["{urn:ietf:params:xml:ns:caldav}calendar-data"]
+      },
+      "response": {
+        "status": 207,
+        "entries": [
+          {
+            "href": "/work/a.ics",
+            "ok_props": {
+              "{urn:ietf:params:xml:ns:caldav}calendar-data": ""
+            },
+            "non_200_propstat_count": 0,
+            "direct_statuses": []
+          }
+        ]
+      }
+    },
+    {
+      "name": "weak-getetag-in-multiget",
+      "operation": {
+        "requested_hrefs": ["/work/a.ics"],
+        "requested_props": ["{DAV:}getetag"]
+      },
+      "response": {
+        "status": 207,
+        "entries": [
+          {
+            "href": "/work/a.ics",
+            "ok_props": {
+              "{DAV:}getetag": "W/\"e1\""
+            },
+            "non_200_propstat_count": 0,
+            "direct_statuses": []
+          }
+        ]
+      }
+    },
+    {
+      "name": "extra-non-200-propstat-on-ok-entry",
+      "operation": {
+        "requested_hrefs": ["/work/a.ics"],
+        "requested_props": ["{DAV:}getetag"]
+      },
+      "response": {
+        "status": 207,
+        "entries": [
+          {
+            "href": "/work/a.ics",
+            "ok_props": {
+              "{DAV:}getetag": "\"e1\""
+            },
+            "non_200_propstat_count": 1,
+            "direct_statuses": []
+          }
+        ]
+      }
+    },
+    {
+      "name": "missing-requested-href",
+      "operation": {
+        "requested_hrefs": ["/work/a.ics", "/work/b.ics"],
+        "requested_props": ["{DAV:}getetag"]
+      },
+      "response": {
+        "status": 207,
+        "entries": [
+          {
+            "href": "/work/a.ics",
+            "ok_props": {
+              "{DAV:}getetag": "\"e1\""
+            },
+            "non_200_propstat_count": 0,
+            "direct_statuses": []
+          }
+        ]
+      }
+    },
+    {
+      "name": "non-207-status",
+      "operation": {
+        "requested_hrefs": ["/work/a.ics"],
+        "requested_props": ["{DAV:}getetag"]
+      },
+      "response": {
+        "status": 200,
+        "entries": []
+      }
+    }
+  ]
+}

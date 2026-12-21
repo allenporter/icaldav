@@ -58,12 +58,24 @@ class SyncLevelMissingMode(StrEnum):
     APPENDIX_A_FALLBACK = "APPENDIX_A_FALLBACK"
 
 
+class MultigetOutOfScopeMode(StrEnum):
+    """RFC 4791 §7.9: per-href status in 207 Multi-Status for out-of-scope multiget hrefs.
+
+    - `RETURN_404`: return `404 Not Found` (avoids cross-collection existence disclosure).
+    - `RETURN_403`: return `403 Forbidden`.
+    """
+
+    RETURN_404 = "RETURN_404"
+    RETURN_403 = "RETURN_403"
+
+
 _MODE_ENUM_BY_FIELD: dict[str, type[StrEnum]] = {
     "identical_put_etag_mode": IdenticalPutEtagMode,
     "put_etag_mode": PutEtagMode,
     "delete_missing_if_match_mode": DeleteMissingIfMatchMode,
     "failed_mutation_sync_token_mode": FailedMutationSyncTokenMode,
     "sync_level_missing_mode": SyncLevelMissingMode,
+    "multiget_out_of_scope_mode": MultigetOutOfScopeMode,
 }
 
 
@@ -80,6 +92,9 @@ class PolicyConfig:
         FailedMutationSyncTokenMode.UNCHANGED
     )
     sync_level_missing_mode: SyncLevelMissingMode = SyncLevelMissingMode.STRICT_REQUIRED
+    multiget_out_of_scope_mode: MultigetOutOfScopeMode = (
+        MultigetOutOfScopeMode.RETURN_404
+    )
     caldav_precondition_statuses: frozenset[int] = frozenset({403, 409})
 
 

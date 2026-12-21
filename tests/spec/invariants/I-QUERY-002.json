@@ -1,0 +1,98 @@
+{
+  "id": "I-QUERY-002",
+  "title": "calendar-multiget Collection Scoping and Direct Error DAV:status Format",
+  "scope": "COLLECTION",
+  "authority": "MUST",
+  "citations": [
+    {
+      "rfc": 4791,
+      "section": "7.9",
+      "quote": "If the Request-URI is a collection resource, then the DAV:href elements MUST refer to calendar object resources within that collection, and they MAY refer to calendar object resources at any depth within the collection."
+    },
+    {
+      "rfc": 4791,
+      "section": "7.9",
+      "quote": "In the case of an error accessing any of the provided DAV:href resources, the server MUST return the appropriate error status code in the DAV:status element of the corresponding DAV:response element."
+    }
+  ],
+  "statement": "A CALDAV:calendar-multiget REPORT targeting a collection MUST NOT return data for resources outside that collection, and MUST report missing or out-of-scope DAV:href entries using a direct error DAV:status child on DAV:response (404 for missing; 404 or 403 per MultigetOutOfScopeMode for out-of-scope) with zero DAV:propstat elements.",
+  "rationale": "Enforcing target-collection scoping prevents cross-collection data leaks, and direct DAV:status elements match the RFC 4918/4791 Multi-Status DTD.",
+  "check": "query_multiget_scoping_and_error_format",
+  "positive_examples": [
+    {
+      "name": "mixed-valid-missing-and-out-of-scope",
+      "operation": {
+        "valid_hrefs": ["/cal-a/valid.ics"],
+        "missing_hrefs": ["/cal-a/missing.ics"],
+        "out_of_scope_hrefs": ["/cal-b/other.ics"]
+      },
+      "response": {
+        "status": 207,
+        "entries": [
+          {
+            "href": "/cal-a/valid.ics",
+            "propstat_count": 1,
+            "direct_statuses": []
+          },
+          {
+            "href": "/cal-a/missing.ics",
+            "propstat_count": 0,
+            "direct_statuses": ["HTTP/1.1 404 Not Found"]
+          },
+          {
+            "href": "/cal-b/other.ics",
+            "propstat_count": 0,
+            "direct_statuses": ["HTTP/1.1 404 Not Found"]
+          }
+        ]
+      }
+    }
+  ],
+  "negative_examples": [
+    {
+      "name": "error-wrapped-in-propstat",
+      "operation": {
+        "missing_hrefs": ["/cal-a/missing.ics"],
+        "out_of_scope_hrefs": []
+      },
+      "response": {
+        "status": 207,
+        "entries": [
+          {
+            "href": "/cal-a/missing.ics",
+            "propstat_count": 1,
+            "direct_statuses": []
+          }
+        ]
+      }
+    },
+    {
+      "name": "out-of-scope-resource-leaked-with-propstat",
+      "operation": {
+        "missing_hrefs": [],
+        "out_of_scope_hrefs": ["/cal-b/other.ics"]
+      },
+      "response": {
+        "status": 207,
+        "entries": [
+          {
+            "href": "/cal-b/other.ics",
+            "propstat_count": 1,
+            "direct_statuses": []
+          }
+        ]
+      }
+    },
+    {
+      "name": "missing-href-omitted-from-response",
+      "operation": {
+        "missing_hrefs": ["/cal-a/missing.ics"],
+        "out_of_scope_hrefs": []
+      },
+      "response": {
+        "status": 207,
+        "entries": []
+      }
+    }
+  ]
+}
