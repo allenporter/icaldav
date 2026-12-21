@@ -393,3 +393,37 @@ async def test_store_tombstone_deduplication_and_recreation(store: LocalStore) -
     changes = await store.get_changes_since(coll, sync_token=token_1)
     assert changes.changed == []
     assert changes.deleted_hrefs == ["/work/event1.ics"]
+
+
+async def test_store_delete_and_copy_overwrite_wipe_dead_properties(
+    store: LocalStore,
+) -> None:
+    """delete_resource and copy_resource(overwrite=True) MUST wipe stale dead properties."""
+    coll = CollectionPath.parse("/work/")
+    await store.create_collection(coll)
+    p1 = ResourcePath.parse("/work/e1.ics")
+    p2 = ResourcePath.parse("/work/e2.ics")
+    tag = PropertyTag(namespace="urn:example:spec", name="tag")
+
+    await store.save_resource(
+        CalendarResource(path=p1, etag="e1", ics_data=SAMPLE_ICS_1, uid="event-1")
+    )
+    await store.save_resource(
+        CalendarResource(path=p2, etag="e2", ics_data=SAMPLE_ICS_2, uid="event-2")
+    )
+    await store.set_properties(coll, {tag: "coll-keep"}, [])
+    await store.set_properties(p1, {tag: "stale-1"}, [])
+    await store.set_properties(p2, {tag: "stale-2"}, [])
+
+    # Deleting p1 wipes p1's dead properties without touching collection or sibling p2
+    assert await store.delete_resource(p1) is True
+    assert await store.get_properties(p1) == {}
+    assert await store.get_properties(coll) == {tag: "coll-keep"}
+    assert await store.get_properties(p2) == {tag: "stale-2"}
+
+    # Recreating p1 has no dead properties; copying p1 -> p2 (overwrite=True) clears p2's stale dead props
+    await store.save_resource(
+        CalendarResource(path=p1, etag="e1-new", ics_data=SAMPLE_ICS_1, uid="event-1")
+    )
+    assert await store.copy_resource(p1, p2, overwrite=True) is True
+    assert await store.get_properties(p2) == {}

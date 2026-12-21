@@ -94,6 +94,7 @@ class MemoryStore(LocalStore):
         collection = self._resources.get(coll_path)
         if collection and res_path in collection:
             del collection[res_path]
+            self._properties.pop(res_path.canonical, None)
             if (
                 coll_path in self._resource_tokens
                 and res_path in self._resource_tokens[coll_path]
@@ -269,11 +270,13 @@ class MemoryStore(LocalStore):
         )
         await self.save_resource(new_res)
 
-        # Copy custom dead properties if any
+        # Copy custom dead properties if any; clear stale destination properties on overwrite
         if src_path.canonical in self._properties:
             self._properties[dst_path.canonical] = dict(
                 self._properties[src_path.canonical]
             )
+        else:
+            self._properties.pop(dst_path.canonical, None)
 
         return overwritten
 
@@ -289,10 +292,6 @@ class MemoryStore(LocalStore):
 
         overwritten = await self.copy_resource(src_path, dst_path, overwrite=overwrite)
         await self.delete_resource(src_path)
-
-        if src_path.canonical in self._properties:
-            props = self._properties.pop(src_path.canonical, {})
-            self._properties[dst_path.canonical] = props
 
         return overwritten
 
