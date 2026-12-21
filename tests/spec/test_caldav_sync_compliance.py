@@ -208,10 +208,6 @@ async def test_i_sync_002_initial_sync_complete_unique_no_tombstones(
         )
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="I-SYNC-003 burndown: build_report_response wraps 404 tombstones in <DAV:propstat> instead of direct <DAV:status>",
-)
 @pytest.mark.parametrize("backend", BACKENDS)
 async def test_i_sync_003_incremental_delta_wire_shape_and_collapse(
     backend: StoreBackend,
@@ -516,10 +512,6 @@ async def test_i_sync_005_exact_limit_boundary_not_truncated(
         )
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="I-SYNC-005 burndown: build_report_response omits 507 collection DAV:response on truncated pagination",
-)
 @pytest.mark.parametrize("backend", BACKENDS)
 async def test_i_sync_005_limit_truncation_507_and_convergence(
     backend: StoreBackend,

@@ -32,10 +32,14 @@ def build_report_response(
         res_list = resources.responses
         missing_list = list(resources.missing_hrefs) + list(resources.deleted_hrefs)
         sync_token = resources.sync_token
+        has_more = resources.has_more
+        collection_href = resources.collection_href
     else:
         res_list = resources
         missing_list = missing_hrefs or []
         sync_token = None
+        has_more = False
+        collection_href = None
 
     root = ET.Element(qname(DAV, "multistatus"))
 
@@ -63,9 +67,17 @@ def build_report_response(
         href_elem = ET.SubElement(resp, qname(DAV, "href"))
         href_elem.text = href
 
-        propstat = ET.SubElement(resp, qname(DAV, "propstat"))
-        status = ET.SubElement(propstat, qname(DAV, "status"))
+        status = ET.SubElement(resp, qname(DAV, "status"))
         status.text = "HTTP/1.1 404 Not Found"
+
+    if has_more and collection_href:
+        trunc_resp = ET.SubElement(root, qname(DAV, "response"))
+        trunc_href = ET.SubElement(trunc_resp, qname(DAV, "href"))
+        trunc_href.text = collection_href
+        trunc_status = ET.SubElement(trunc_resp, qname(DAV, "status"))
+        trunc_status.text = "HTTP/1.1 507 Insufficient Storage"
+        trunc_err = ET.SubElement(trunc_resp, qname(DAV, "error"))
+        ET.SubElement(trunc_err, qname(DAV, "number-of-matches-within-limits"))
 
     if sync_token is not None:
         st_elem = ET.SubElement(root, qname(DAV, "sync-token"))
