@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import xml.etree.ElementTree as ET
 from collections.abc import Callable
 from typing import Any
@@ -18,6 +19,11 @@ from .oracle_policy import (
 InvariantPredicate = Callable[[InvariantExample, PolicyConfig], list[str]]
 
 _DAV_ERROR_TAG = "{DAV:}error"
+# RFC 3986 §4.3 absolute-URI (required for RFC 4918 §10.4.2 Coded-URL `<absolute-URI>`):
+# scheme ":" 1*( pct-encoded / unreserved / gen-delims-without-# / sub-delims )
+_ABSOLUTE_URI_RE = re.compile(
+    r"^[A-Za-z][A-Za-z0-9+.\-]*:(?:%[0-9A-Fa-f]{2}|[A-Za-z0-9\-._~:/?\[\]@!$&'()*+,;=])+\Z"
+)
 
 
 def _is_valid_etagc(ch: str) -> bool:
@@ -311,12 +317,212 @@ def _check_precond_caldav_domain_rejection_preserves_collection(
     return violations
 
 
+def is_valid_uri(value: object) -> bool:
+    """Return True iff `value` is a valid RFC 3986 §4.3 absolute-URI (safe for Coded-URL)."""
+    return isinstance(value, str) and bool(_ABSOLUTE_URI_RE.fullmatch(value))
+
+
+def _is_http_status_code(status: object, code: str) -> bool:
+    if not isinstance(status, str):
+        return False
+    parts = status.split()
+    return len(parts) >= 2 and parts[0].startswith("HTTP/") and parts[1] == code
+
+
+def _is_valid_http_status(status: object) -> bool:
+    if not isinstance(status, str):
+        return False
+    parts = status.split()
+    return (
+        len(parts) >= 2
+        and parts[0].startswith("HTTP/")
+        and len(parts[1]) == 3
+        and parts[1].isdigit()
+    )
+
+
+def _check_sync_token_uri_and_property_consistency(
+    ex: InvariantExample, _policy: PolicyConfig
+) -> list[str]:
+    """I-SYNC-001: 207 with single valid URI DAV:sync-token matching PROPFIND."""
+    violations: list[str] = []
+    resp = ex.response or {}
+    if resp.get("status") != 207:
+        violations.append(f"Expected HTTP 207 Multi-Status, got {resp.get('status')!r}")
+
+    tokens = resp.get("report_sync_tokens")
+    if not isinstance(tokens, list) or len(tokens) != 1:
+        violations.append(
+            f"Expected exactly one <DAV:sync-token> in report response, got {tokens!r}"
+        )
+        return violations
+
+    report_tok = tokens[0]
+    pf_tok = resp.get("propfind_sync_token")
+    if not is_valid_uri(report_tok):
+        violations.append(f"Report DAV:sync-token is not a valid URI: {report_tok!r}")
+    if not is_valid_uri(pf_tok):
+        violations.append(f"PROPFIND DAV:sync-token is not a valid URI: {pf_tok!r}")
+    if report_tok != pf_tok:
+        violations.append(
+            f"Report DAV:sync-token {report_tok!r} != PROPFIND {pf_tok!r}"
+        )
+    return violations
+
+
+def _check_sync_initial_complete_unique_no_tombstones(
+    ex: InvariantExample, _policy: PolicyConfig
+) -> list[str]:
+    """I-SYNC-002: initial sync returns every live member once and zero removed tombstones."""
+    violations: list[str] = []
+    before = ex.before or {}
+    resp = ex.response or {}
+    if resp.get("status") != 207:
+        violations.append(f"Expected HTTP 207 Multi-Status, got {resp.get('status')!r}")
+
+    live = before.get("live_hrefs")
+    changed = resp.get("changed_hrefs")
+    removed = resp.get("removed_hrefs")
+    if (
+        not isinstance(live, list)
+        or not isinstance(changed, list)
+        or not isinstance(removed, list)
+    ):
+        return [
+            "before.live_hrefs, response.changed_hrefs, and response.removed_hrefs must be lists"
+        ]
+
+    if removed:
+        violations.append(
+            f"Initial sync MUST NOT return removed tombstones: {removed!r}"
+        )
+    if len(changed) != len(set(changed)):
+        violations.append(f"Initial sync returned duplicate member hrefs: {changed!r}")
+    if set(changed) != set(live):
+        violations.append(
+            f"Initial sync members {sorted(set(changed))!r} != live members {sorted(set(live))!r}"
+        )
+    return violations
+
+
+def _validate_propstat_statuses(href: str, propstat_statuses: object) -> str | None:
+    if propstat_statuses is None:
+        return None
+    if not isinstance(propstat_statuses, list) or not all(
+        _is_valid_http_status(s) for s in propstat_statuses
+    ):
+        return f"Invalid propstat_statuses for {href!r}: {propstat_statuses!r}"
+    return None
+
+
+def _classify_sync_entry(
+    entry: object,
+) -> tuple[str | None, str | None, str | None]:
+    """Classify one sync-collection `<DAV:response>` as ('changed'|'removed', href, error)."""
+    if not isinstance(entry, dict):
+        return (
+            None,
+            None,
+            f"Sync response entry must be a dict, got {type(entry).__name__}",
+        )
+    href = entry.get("href")
+    propstat_count = entry.get("propstat_count", 0)
+    direct_statuses = entry.get("direct_statuses", [])
+    if not isinstance(href, str) or not href:
+        return None, None, f"Missing/invalid href in sync response entry: {entry!r}"
+    if isinstance(propstat_count, bool) or not isinstance(propstat_count, int):
+        return None, href, f"propstat_count must be int, got {propstat_count!r}"
+    if not isinstance(direct_statuses, list):
+        return None, href, f"direct_statuses must be list, got {direct_statuses!r}"
+    if err := _validate_propstat_statuses(href, entry.get("propstat_statuses")):
+        return None, href, err
+
+    if propstat_count >= 1 and not direct_statuses:
+        return "changed", href, None
+    if (
+        propstat_count == 0
+        and len(direct_statuses) == 1
+        and _is_http_status_code(direct_statuses[0], "404")
+    ):
+        return "removed", href, None
+    return (
+        None,
+        href,
+        f"Invalid RFC 6578 §3.2 wire shape for {href!r}: "
+        f"propstat_count={propstat_count}, direct_statuses={direct_statuses!r}",
+    )
+
+
+def _partition_sync_entries(
+    entries: list[Any],
+) -> tuple[set[str], set[str], list[str]]:
+    """Classify and deduplicate sync-collection response entries."""
+    violations: list[str] = []
+    seen: set[str] = set()
+    got_changed: set[str] = set()
+    got_removed: set[str] = set()
+    for entry in entries:
+        kind, href, err = _classify_sync_entry(entry)
+        if err is not None:
+            violations.append(err)
+            continue
+        assert href is not None
+        if href in seen:
+            violations.append(
+                f"Duplicate member URL {href!r} in sync-collection response"
+            )
+        seen.add(href)
+        if kind == "changed":
+            got_changed.add(href)
+        elif kind == "removed":
+            got_removed.add(href)
+    return got_changed, got_removed, violations
+
+
+def _check_sync_incremental_delta_wire_shape_and_collapse(
+    ex: InvariantExample, _policy: PolicyConfig
+) -> list[str]:
+    """I-SYNC-003: incremental delta wire shape and multi-change collapse."""
+    before = ex.before or {}
+    resp = ex.response or {}
+    expected_changed = before.get("expected_changed")
+    expected_removed = before.get("expected_removed")
+    entries = resp.get("entries")
+    if (
+        not isinstance(expected_changed, list)
+        or not isinstance(expected_removed, list)
+        or not isinstance(entries, list)
+    ):
+        return [
+            "before.expected_changed, before.expected_removed, and response.entries must be lists"
+        ]
+
+    violations: list[str] = []
+    if resp.get("status") != 207:
+        violations.append(f"Expected HTTP 207 Multi-Status, got {resp.get('status')!r}")
+
+    got_changed, got_removed, entry_errors = _partition_sync_entries(entries)
+    violations.extend(entry_errors)
+    if got_changed != set(expected_changed):
+        violations.append(
+            f"Changed members {sorted(got_changed)!r} != expected {sorted(set(expected_changed))!r}"
+        )
+    if got_removed != set(expected_removed):
+        violations.append(
+            f"Removed members {sorted(got_removed)!r} != expected {sorted(set(expected_removed))!r}"
+        )
+    return violations
+
+
 INVARIANT_REGISTRY: dict[str, InvariantPredicate] = {
     "precond_strong_etag_and_getetag_consistency": _check_precond_strong_etag_and_getetag_consistency,
     "precond_etag_not_reused_for_different_body": _check_precond_etag_not_reused_for_different_body,
     "precond_put_etag_octet_equality": _check_precond_put_etag_octet_equality,
     "precond_failed_condition_returns_412_and_preserves_state": _check_precond_failed_condition_returns_412_and_preserves_state,
     "precond_caldav_domain_rejection_preserves_collection": _check_precond_caldav_domain_rejection_preserves_collection,
+    "sync_token_uri_and_property_consistency": _check_sync_token_uri_and_property_consistency,
+    "sync_initial_complete_unique_no_tombstones": _check_sync_initial_complete_unique_no_tombstones,
+    "sync_incremental_delta_wire_shape_and_collapse": _check_sync_incremental_delta_wire_shape_and_collapse,
 }
 
 

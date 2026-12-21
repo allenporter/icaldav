@@ -18,6 +18,7 @@ from .invariant_registry import (
     INVARIANT_REGISTRY,
     evaluate_invariant,
     is_strong_etag,
+    is_valid_uri,
     is_weak_etag,
 )
 from .invariant_schema import InvariantExample, SpecInvariant, load_all_invariants
@@ -299,3 +300,30 @@ def test_policy_from_modes_rejects_unknown_mode_or_option() -> None:
         policy_from_modes({"nonexistent_mode": "X"})
     with pytest.raises(ValueError, match="Invalid option"):
         policy_from_modes({"put_etag_mode": "BOGUS"})
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("data:,1", True),
+        ("http://example.com/sync/42", True),
+        ("urn:uuid:12345", True),
+        ("http://example.com/sync/%20token", True),
+        ("not-a-uri", False),
+        ("data:", False),
+        ("123:bad-scheme", False),
+        ("data:,has space", False),
+        ("data:,\x00", False),
+        ("http://example.com/\x7f", False),
+        ("http://example.com/>(<bad>", False),
+        ('http://example.com/"quote"', False),
+        ("data:,🔥", False),
+        ("http://example.com/%ZZ", False),
+        ("http://example.com/sync#frag", False),
+        ("", False),
+        (None, False),
+    ],
+)
+def test_sync_token_uri_validator(value: object, expected: bool) -> None:
+    """RFC 6578 §3.2 / RFC 3986 §4.3 absolute-URI validator rejects malformed tokens."""
+    assert is_valid_uri(value) is expected
