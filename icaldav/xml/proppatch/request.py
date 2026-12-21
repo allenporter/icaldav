@@ -5,14 +5,21 @@ RFC Reference:
     - RFC 4918 Section 14.20: DAV:propertyupdate Element.
 """
 
+import copy
 import logging
 import xml.etree.ElementTree as ET
 from collections.abc import Sequence
 
 from icaldav.store.types import PropertyTag
-from icaldav.xml.namespaces import DAV, qname, strip_ns
+from icaldav.xml.namespaces import DAV, XML_INFOSET_PREFIX, XML_NS, qname
 
 _LOGGER = logging.getLogger(__name__)
+
+_DAV_PROPERTYUPDATE = qname(DAV, "propertyupdate")
+_DAV_SET = qname(DAV, "set")
+_DAV_REMOVE = qname(DAV, "remove")
+_DAV_PROP = qname(DAV, "prop")
+_XML_LANG = qname(XML_NS, "lang")
 
 
 def build_proppatch_xml(
@@ -28,18 +35,18 @@ def build_proppatch_xml(
     Returns:
         UTF-8 encoded XML byte string.
     """
-    root = ET.Element(qname(DAV, "propertyupdate"))
+    root = ET.Element(_DAV_PROPERTYUPDATE)
 
     if set_props:
-        set_elem = ET.SubElement(root, qname(DAV, "set"))
-        prop_elem = ET.SubElement(set_elem, qname(DAV, "prop"))
+        set_elem = ET.SubElement(root, _DAV_SET)
+        prop_elem = ET.SubElement(set_elem, _DAV_PROP)
         for tag, val in set_props.items():
             p_child = ET.SubElement(prop_elem, qname(tag.namespace, tag.name))
             p_child.text = val
 
     if remove_props:
-        remove_elem = ET.SubElement(root, qname(DAV, "remove"))
-        prop_elem = ET.SubElement(remove_elem, qname(DAV, "prop"))
+        remove_elem = ET.SubElement(root, _DAV_REMOVE)
+        prop_elem = ET.SubElement(remove_elem, _DAV_PROP)
         for tag in remove_props:
             ET.SubElement(prop_elem, qname(tag.namespace, tag.name))
 
@@ -54,45 +61,84 @@ def _parse_tag(tag_str: str) -> PropertyTag:
     return PropertyTag(namespace=ns, name=name)
 
 
-def _extract_property_value(elem: ET.Element) -> str:
-    if len(elem) > 0:
-        return "".join(ET.tostring(child, encoding="unicode") for child in elem)
-    return elem.text or ""
+def _effective_xml_lang(elem: ET.Element, inherited_lang: str | None) -> str | None:
+    """Resolve `xml:lang` on `elem`, respecting explicit `xml:lang=""` reset (XML 1.0 §2.12)."""
+    if _XML_LANG in elem.attrib:
+        return elem.attrib[_XML_LANG] or None
+    return inherited_lang
+
+
+def _extract_property_value(elem: ET.Element, inherited_lang: str | None) -> str:
+    """Extract a dead-property value, preserving full XML Infoset and `xml:lang` when needed."""
+    effective_lang = _effective_xml_lang(elem, inherited_lang)
+    needs_infoset = len(elem) > 0 or bool(elem.attrib) or effective_lang is not None
+    if not needs_infoset:
+        return elem.text or ""
+
+    elem_copy = copy.deepcopy(elem)
+    elem_copy.tail = None
+    if _XML_LANG not in elem_copy.attrib and effective_lang is not None:
+        elem_copy.set(_XML_LANG, effective_lang)
+    return f"{XML_INFOSET_PREFIX}{ET.tostring(elem_copy, encoding='unicode')}"
+
+
+def _apply_prop_element(
+    action_tag: str,
+    prop_elem: ET.Element,
+    inherited_lang: str | None,
+    set_props: dict[PropertyTag, str],
+    remove_props: list[PropertyTag],
+) -> None:
+    """Fold a single `<DAV:set>` or `<DAV:remove>` property instruction in document order."""
+    tag = _parse_tag(prop_elem.tag)
+    if action_tag == _DAV_SET:
+        set_props[tag] = _extract_property_value(prop_elem, inherited_lang)
+        if tag in remove_props:
+            remove_props.remove(tag)
+    elif action_tag == _DAV_REMOVE:
+        if len(prop_elem) > 0 or bool(prop_elem.text):
+            raise ValueError(
+                f"RFC 4918 §14.23: property {tag} inside DAV:remove must be empty"
+            )
+        set_props.pop(tag, None)
+        if tag not in remove_props:
+            remove_props.append(tag)
 
 
 def _process_action_element(
     action: ET.Element,
+    inherited_lang: str | None,
     set_props: dict[PropertyTag, str],
     remove_props: list[PropertyTag],
 ) -> None:
-    action_name = strip_ns(action.tag)
-    if action_name not in ("set", "remove"):
+    if action.tag not in (_DAV_SET, _DAV_REMOVE):
         return
+    action_lang = _effective_xml_lang(action, inherited_lang)
 
     for prop_wrapper in action:
-        if strip_ns(prop_wrapper.tag) != "prop":
+        if prop_wrapper.tag != _DAV_PROP:
             continue
+        wrapper_lang = _effective_xml_lang(prop_wrapper, action_lang)
         for prop_elem in prop_wrapper:
-            tag = _parse_tag(prop_elem.tag)
-            if action_name == "set":
-                set_props[tag] = _extract_property_value(prop_elem)
-            elif action_name == "remove":
-                remove_props.append(tag)
+            _apply_prop_element(
+                action.tag, prop_elem, wrapper_lang, set_props, remove_props
+            )
 
 
 def parse_proppatch_request(
     xml_bytes: bytes,
 ) -> tuple[dict[PropertyTag, str], list[PropertyTag]]:
-    """Parse a <DAV:propertyupdate> XML request body.
+    """Parse a <DAV:propertyupdate> XML request body in document order (RFC 4918 §9.2).
 
     Args:
         xml_bytes: Raw XML byte string from HTTP request.
 
     Returns:
-        Tuple of (set_properties dict, remove_properties list).
+        Tuple of disjoint (set_properties dict, remove_properties list) representing
+        the net document-order effect of all instructions.
 
     Raises:
-        ValueError: If XML is invalid or root is not <propertyupdate>.
+        ValueError: If XML is invalid or root is not <DAV:propertyupdate>.
     """
     if not xml_bytes or not xml_bytes.strip():
         return {}, []
@@ -102,12 +148,13 @@ def parse_proppatch_request(
     except ET.ParseError as err:
         raise ValueError(f"Invalid XML payload: {err}") from err
 
-    if strip_ns(root.tag) != "propertyupdate":
+    if root.tag != _DAV_PROPERTYUPDATE:
         raise ValueError(f"Expected root tag 'propertyupdate', got '{root.tag}'")
 
+    root_lang = _effective_xml_lang(root, None)
     set_props: dict[PropertyTag, str] = {}
     remove_props: list[PropertyTag] = []
     for action in root:
-        _process_action_element(action, set_props, remove_props)
+        _process_action_element(action, root_lang, set_props, remove_props)
 
     return set_props, remove_props

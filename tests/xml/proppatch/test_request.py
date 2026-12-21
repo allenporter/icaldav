@@ -1,9 +1,12 @@
 """Unit tests for PROPPATCH XML request parsing and building."""
 
+import xml.etree.ElementTree as ET
+
 import pytest
 
 from icaldav.store.types import PropertyTag
-from icaldav.xml.namespaces import DAV
+from icaldav.xml.namespaces import DAV, XML_INFOSET_PREFIX, XML_NS, qname
+from icaldav.xml.propfind.response import _build_resolved_property_element
 from icaldav.xml.proppatch.request import build_proppatch_xml, parse_proppatch_request
 
 
@@ -36,3 +39,73 @@ def test_parse_invalid_proppatch_request() -> None:
     empty_set, empty_rem = parse_proppatch_request(b"")
     assert empty_set == {}
     assert empty_rem == []
+
+
+def test_parse_proppatch_document_order_folding() -> None:
+    """RFC 4918 §9.2: set/remove instructions on the same property fold in document order."""
+    tag_a = PropertyTag("urn:x", "a")
+    tag_b = PropertyTag("urn:x", "b")
+    xml_bytes = (
+        b'<?xml version="1.0" encoding="utf-8"?>'
+        b'<D:propertyupdate xmlns:D="DAV:" xmlns:X="urn:x">'
+        b"<D:remove><D:prop><X:a/></D:prop></D:remove>"
+        b"<D:set><D:prop><X:a>v2</X:a><X:b>temp</X:b></D:prop></D:set>"
+        b"<D:remove><D:prop><X:b/></D:prop></D:remove>"
+        b"</D:propertyupdate>"
+    )
+    set_props, remove_props = parse_proppatch_request(xml_bytes)
+    assert set_props == {tag_a: "v2"}
+    assert remove_props == [tag_b]
+
+
+def test_parse_proppatch_infoset_xml_lang_and_literal_angle_brackets() -> None:
+    """RFC 4918 §4.3 & §14.26: preserve inherited xml:lang, respect xml:lang='' reset, and keep literal '<...>' text escaped."""
+    tag_inherited = PropertyTag("urn:x", "inherited")
+    tag_reset = PropertyTag("urn:x", "reset")
+    tag_literal = PropertyTag("urn:x", "literal")
+    xml_bytes = (
+        b'<?xml version="1.0" encoding="utf-8"?>'
+        b'<D:propertyupdate xmlns:D="DAV:" xmlns:X="urn:x" xml:lang="fr">'
+        b"  <D:set><D:prop>"
+        b"    <X:inherited>Bonjour</X:inherited>\n"
+        b"  </D:prop></D:set>"
+        b'  <D:set xml:lang=""><D:prop>'
+        b"    <X:reset>Plain</X:reset>\n"
+        b"    <X:literal>&lt;b&gt;not-xml&lt;/b&gt;</X:literal>\n"
+        b"  </D:prop></D:set>"
+        b"</D:propertyupdate>"
+    )
+    set_props, _ = parse_proppatch_request(xml_bytes)
+
+    # Inherited xml:lang="fr" is stored as XML Infoset without trailing whitespace tail
+    assert set_props[tag_inherited].startswith(XML_INFOSET_PREFIX)
+    elem = ET.fromstring(set_props[tag_inherited][len(XML_INFOSET_PREFIX) :])
+    assert elem.get(qname(XML_NS, "lang")) == "fr"
+    assert elem.text == "Bonjour"
+    assert elem.tail is None
+
+    # Ancestor xml:lang="" resets inherited language -> plain text stored verbatim
+    assert set_props[tag_reset] == "Plain"
+    assert set_props[tag_literal] == "<b>not-xml</b>"
+
+    # Literal angle brackets round-trip as escaped text, NOT child XML elements
+    rendered = _build_resolved_property_element(tag_literal, set_props[tag_literal])
+    assert rendered is not None
+    assert list(rendered) == []
+    assert rendered.text == "<b>not-xml</b>"
+
+
+def test_parse_proppatch_remove_rejects_non_empty_property() -> None:
+    """RFC 4918 §14.23: properties inside DAV:remove MUST be empty."""
+    with pytest.raises(ValueError, match="must be empty"):
+        parse_proppatch_request(
+            b'<D:propertyupdate xmlns:D="DAV:" xmlns:X="urn:x">'
+            b"<D:remove><D:prop><X:a>value</X:a></D:prop></D:remove>"
+            b"</D:propertyupdate>"
+        )
+    with pytest.raises(ValueError, match="must be empty"):
+        parse_proppatch_request(
+            b'<D:propertyupdate xmlns:D="DAV:" xmlns:X="urn:x">'
+            b"<D:remove><D:prop><X:a><X:child/></X:a></D:prop></D:remove>"
+            b"</D:propertyupdate>"
+        )

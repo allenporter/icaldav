@@ -27,6 +27,9 @@ from enum import StrEnum
 DAV = "DAV:"
 CALDAV = "urn:ietf:params:xml:ns:caldav"
 CALSERVER = "http://calendarserver.org/ns/"
+XML_NS = "http://www.w3.org/XML/1998/namespace"
+XML_INFOSET_PREFIX = "\x00xml:"
+"""Internal sentinel prefix for stored XML Infoset dead-property payloads (U+0000 is illegal in XML 1.0 text)."""
 
 ET.register_namespace("d", DAV)
 ET.register_namespace("c", CALDAV)

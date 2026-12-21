@@ -305,10 +305,6 @@ async def test_i_proppatch_001_atomic_rollback_on_protected_property(
         )
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="RFC 4918 §9.2.1 SHOULD burndown: 403 propstat omits <D:error><D:cannot-modify-protected-property/></D:error>",
-)
 @pytest.mark.parametrize("backend", BACKENDS)
 async def test_i_proppatch_001_protected_property_error_precondition_element(
     backend: StoreBackend,
@@ -393,10 +389,6 @@ async def test_i_proppatch_001_document_order_set_then_set_and_set_then_remove(
         )
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="I-PROPPATCH-001 burndown: store applies all set_props before remove_props instead of document order",
-)
 @pytest.mark.parametrize("backend", BACKENDS)
 async def test_i_proppatch_001_document_order_remove_then_set(
     backend: StoreBackend,
@@ -454,10 +446,6 @@ async def test_i_proppatch_001_document_order_remove_then_set(
         )
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="I-PROPPATCH-002 burndown: dead-property serializer XML-escapes child elements and drops xml:lang",
-)
 @pytest.mark.parametrize("backend", BACKENDS)
 async def test_i_proppatch_002_dead_property_xml_infoset_and_xml_lang(
     backend: StoreBackend,

@@ -19,6 +19,7 @@ from icaldav.xml.namespaces import (
     DAV,
     DEFAULT_MAX_RESOURCE_SIZE,
     DEFAULT_SUPPORTED_COMPONENTS,
+    XML_INFOSET_PREFIX,
     CalDavProp,
     CalServerProp,
     DavProp,
@@ -410,6 +411,14 @@ def _build_caldav_property(name: str, val: Any) -> ET.Element | None:
 
 def _build_resolved_property_element(tag: PropertyTag, val: Any) -> ET.Element | None:
     """Helper to construct an XML element for a given PropertyTag and its resolved value."""
+    if isinstance(val, str) and val.startswith(XML_INFOSET_PREFIX):
+        raw_xml = val[len(XML_INFOSET_PREFIX) :]
+        try:
+            return ET.fromstring(raw_xml)
+        except ET.ParseError:
+            _LOGGER.warning("Malformed XML Infoset payload for %s", tag)
+            val = raw_xml
+
     ns = tag.namespace
     name = tag.name
 
