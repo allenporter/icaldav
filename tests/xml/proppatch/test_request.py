@@ -7,7 +7,12 @@ import pytest
 from icaldav.store.types import PropertyTag
 from icaldav.xml.namespaces import DAV, XML_INFOSET_PREFIX, XML_NS, qname
 from icaldav.xml.propfind.response import _build_resolved_property_element
-from icaldav.xml.proppatch.request import build_proppatch_xml, parse_proppatch_request
+from icaldav.xml.proppatch.request import (
+    build_proppatch_xml,
+    extract_plain_text_property_value,
+    parse_mkcalendar_request,
+    parse_proppatch_request,
+)
 
 
 def test_build_and_parse_proppatch_set_and_remove() -> None:
@@ -108,4 +113,32 @@ def test_parse_proppatch_remove_rejects_non_empty_property() -> None:
             b'<D:propertyupdate xmlns:D="DAV:" xmlns:X="urn:x">'
             b"<D:remove><D:prop><X:a><X:child/></X:a></D:prop></D:remove>"
             b"</D:propertyupdate>"
+        )
+
+
+def test_parse_mkcalendar_request_and_extract_plain_text() -> None:
+    """RFC 4791 §5.3.1: parse MKCALENDAR XML body and unwrap PCDATA-only Infoset values."""
+    assert parse_mkcalendar_request(b"") == {}
+    with pytest.raises(ValueError, match="Invalid XML"):
+        parse_mkcalendar_request(b"<bad")
+    with pytest.raises(ValueError, match="Expected root tag"):
+        parse_mkcalendar_request(b'<D:propertyupdate xmlns:D="DAV:"/>')
+    with pytest.raises(ValueError, match="does not permit DAV:remove"):
+        parse_mkcalendar_request(
+            b'<C:mkcalendar xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">'
+            b"<D:remove><D:prop><D:displayname/></D:prop></D:remove>"
+            b"</C:mkcalendar>"
+        )
+
+    mk_props = parse_mkcalendar_request(
+        b'<C:mkcalendar xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav" xml:lang="en">'
+        b"<D:set><D:prop><C:calendar-description>Work</C:calendar-description></D:prop></D:set>"
+        b"</C:mkcalendar>"
+    )
+    desc_tag = PropertyTag("urn:ietf:params:xml:ns:caldav", "calendar-description")
+    assert extract_plain_text_property_value(mk_props[desc_tag]) == "Work"
+    assert extract_plain_text_property_value("plain") == "plain"
+    with pytest.raises(ValueError, match="child XML elements"):
+        extract_plain_text_property_value(
+            f"{XML_INFOSET_PREFIX}<X:a xmlns:X='urn:x'><X:b/></X:a>"
         )

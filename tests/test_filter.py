@@ -1,5 +1,7 @@
 """Unit tests for iCalendar content filtering."""
 
+from zoneinfo import ZoneInfo
+
 import pytest
 
 from icaldav.filter import (
@@ -971,6 +973,58 @@ def test_vtodo_rdate_and_recurrence_id_override() -> None:
         )
         is True
     )
+
+
+def test_prop_filter_date_time_range_dst_boundaries_with_default_tz() -> None:
+    """RFC 4791 §5.2.2 & §9.9: DATE prop-filter time-range uses local calendar day across DST transitions."""
+    ny_tz = ZoneInfo("America/New_York")
+    # 2026-03-08 is US spring-forward (23-hour day: 05:00Z to 2026-03-09T04:00Z)
+    spring_ics = (
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n"
+        "BEGIN:VEVENT\r\nUID:dst-spring\r\n"
+        "DTSTART;VALUE=DATE:20260308\r\nSUMMARY:Spring\r\nEND:VEVENT\r\nEND:VCALENDAR"
+    )
+    after_23h = CompFilter(
+        name="VCALENDAR",
+        comp_filters=[
+            CompFilter(
+                name="VEVENT",
+                prop_filters=[
+                    PropFilter(
+                        name="DTSTART",
+                        time_range=TimeRange(
+                            start="20260309T040000Z", end="20260309T050000Z"
+                        ),
+                    )
+                ],
+            )
+        ],
+    )
+    assert matches_comp_filter(spring_ics, after_23h, default_tz=ny_tz) is False
+
+    # 2026-11-01 is US fall-back (25-hour day: 04:00Z to 2026-11-02T05:00Z)
+    fall_ics = (
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n"
+        "BEGIN:VEVENT\r\nUID:dst-fall\r\n"
+        "DTSTART;VALUE=DATE:20261101\r\nSUMMARY:Fall\r\nEND:VEVENT\r\nEND:VCALENDAR"
+    )
+    hour_25 = CompFilter(
+        name="VCALENDAR",
+        comp_filters=[
+            CompFilter(
+                name="VEVENT",
+                prop_filters=[
+                    PropFilter(
+                        name="DTSTART",
+                        time_range=TimeRange(
+                            start="20261102T043000Z", end="20261102T050000Z"
+                        ),
+                    )
+                ],
+            )
+        ],
+    )
+    assert matches_comp_filter(fall_ics, hour_25, default_tz=ny_tz) is True
 
 
 def test_multi_component_time_range_and_prop_filter_no_split_brain() -> None:

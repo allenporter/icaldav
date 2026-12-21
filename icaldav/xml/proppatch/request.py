@@ -11,10 +11,11 @@ import xml.etree.ElementTree as ET
 from collections.abc import Sequence
 
 from icaldav.store.types import PropertyTag
-from icaldav.xml.namespaces import DAV, XML_INFOSET_PREFIX, XML_NS, qname
+from icaldav.xml.namespaces import CALDAV, DAV, XML_INFOSET_PREFIX, XML_NS, qname
 
 _LOGGER = logging.getLogger(__name__)
 
+_CALDAV_MKCALENDAR = qname(CALDAV, "mkcalendar")
 _DAV_PROPERTYUPDATE = qname(DAV, "propertyupdate")
 _DAV_SET = qname(DAV, "set")
 _DAV_REMOVE = qname(DAV, "remove")
@@ -158,3 +159,49 @@ def parse_proppatch_request(
         _process_action_element(action, root_lang, set_props, remove_props)
 
     return set_props, remove_props
+
+
+def parse_mkcalendar_request(xml_bytes: bytes) -> dict[PropertyTag, str]:
+    """Parse an optional RFC 4791 §5.3.1 <CALDAV:mkcalendar> XML request body.
+
+    Returns:
+        Mapping of PropertyTag to property value from `<DAV:set><DAV:prop>` elements.
+
+    Raises:
+        ValueError: If XML is invalid, root is not `<CALDAV:mkcalendar>`, or `<DAV:remove>` is present.
+    """
+    if not xml_bytes or not xml_bytes.strip():
+        return {}
+
+    try:
+        root = ET.fromstring(xml_bytes)
+    except ET.ParseError as err:
+        raise ValueError(f"Invalid XML payload: {err}") from err
+
+    if root.tag != _CALDAV_MKCALENDAR:
+        raise ValueError(f"Expected root tag 'mkcalendar', got '{root.tag}'")
+
+    root_lang = _effective_xml_lang(root, None)
+    set_props: dict[PropertyTag, str] = {}
+    remove_props: list[PropertyTag] = []
+    for action in root:
+        if action.tag == _DAV_REMOVE:
+            raise ValueError("CALDAV:mkcalendar does not permit DAV:remove")
+        _process_action_element(action, root_lang, set_props, remove_props)
+    return set_props
+
+
+def extract_plain_text_property_value(stored_value: str) -> str:
+    """Extract plain PCDATA text from a stored dead-property value (unwrapping XML Infoset if needed).
+
+    Raises:
+        ValueError: If the stored XML Infoset element contains child XML elements.
+    """
+    if not stored_value.startswith(XML_INFOSET_PREFIX):
+        return stored_value
+    elem = ET.fromstring(stored_value[len(XML_INFOSET_PREFIX) :])
+    if len(elem) > 0:
+        raise ValueError(
+            "Expected PCDATA-only property value, found child XML elements"
+        )
+    return elem.text or ""

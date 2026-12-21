@@ -253,16 +253,31 @@ def _parse_destination_and_overwrite(
     return dest_path, overwrite, None
 
 
+COLLECTION_ONLY_CALDAV_PROPERTIES: frozenset[tuple[str, str]] = frozenset(
+    {
+        (CALDAV, CalDavProp.CALENDAR_DESCRIPTION),
+        (CALDAV, CalDavProp.CALENDAR_TIMEZONE),
+    }
+)
+
+
 def _validate_proppatch_properties(
     set_props: dict[PropertyTag, str],
     remove_props: list[PropertyTag],
+    *,
+    extra_protected: frozenset[tuple[str, str]] | None = None,
 ) -> tuple[list[PropertyTag], dict[PropertyTag, int]]:
     """Validate requested properties against protected live properties."""
+    protected = (
+        PROTECTED_PROPERTIES | extra_protected
+        if extra_protected
+        else PROTECTED_PROPERTIES
+    )
     failed_props: dict[PropertyTag, int] = {}
     ok_props: list[PropertyTag] = []
 
     for tag in list(set_props.keys()) + remove_props:
-        if (tag.namespace, tag.name) in PROTECTED_PROPERTIES:
+        if (tag.namespace, tag.name) in protected:
             failed_props[tag] = 403
         else:
             ok_props.append(tag)
@@ -544,7 +559,11 @@ class ResourceHandler:
         if not set_props and not remove_props:
             return web.Response(status=400, text="Bad Request: Empty propertyupdate")
 
-        ok_props, failed_props = _validate_proppatch_properties(set_props, remove_props)
+        ok_props, failed_props = _validate_proppatch_properties(
+            set_props,
+            remove_props,
+            extra_protected=COLLECTION_ONLY_CALDAV_PROPERTIES,
+        )
         if failed_props:
             resp_xml = build_proppatch_response_xml(
                 path.canonical, ok_props, failed_props

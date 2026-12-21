@@ -18,10 +18,11 @@ RFC References:
   - RFC 5545: Internet Calendaring (iCalendar) format.
 """
 
-from dataclasses import dataclass, field
-from datetime import UTC, date, datetime, timedelta
-from enum import StrEnum
 import re
+import string
+from dataclasses import dataclass, field
+from datetime import UTC, date, datetime, timedelta, tzinfo
+from enum import StrEnum
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from ical.calendar import Calendar
@@ -36,8 +37,8 @@ _MIN_DT = datetime(1, 1, 1, tzinfo=UTC)
 _MAX_DT = datetime(9999, 12, 31, 23, 59, 59, tzinfo=UTC)
 _UTC_DATETIME_RE = re.compile(r"[0-9]{8}T[0-9]{6}Z")
 _ASCII_LOWER = str.maketrans(
-    "ABCDEFGHIJKLMNOPQRSTUVWXYZ",
-    "abcdefghijklmnopqrstuvwxyz",
+    string.ascii_uppercase,
+    string.ascii_lowercase,
 )
 
 
@@ -207,58 +208,74 @@ def _parse_filter_dt(value: str | None) -> datetime | None:
     return datetime(d.year, d.month, d.day, tzinfo=UTC)
 
 
-def _journal_overlaps(journal: Journal, start_dt: datetime, end_dt: datetime) -> bool:
+def _journal_overlaps(
+    journal: Journal,
+    start_dt: datetime,
+    end_dt: datetime,
+    default_tz: tzinfo = UTC,
+) -> bool:
     """Evaluate RFC 4791 §9.9 time-range overlap for a single VJOURNAL instance."""
     dtstart = journal.dtstart
     if dtstart is None:
         return False
     if isinstance(dtstart, datetime):
-        dt_utc = (
-            dtstart.replace(tzinfo=UTC)
-            if dtstart.tzinfo is None
-            else dtstart.astimezone(UTC)
-        )
+        dt_utc = _to_utc_datetime(dtstart, default_tz)
         return start_dt <= dt_utc < end_dt
-    d_start = datetime(dtstart.year, dtstart.month, dtstart.day, tzinfo=UTC)
-    d_end = d_start + timedelta(days=1)
+    d_start = datetime(
+        dtstart.year, dtstart.month, dtstart.day, tzinfo=default_tz
+    ).astimezone(UTC)
+    d_end = (
+        datetime(dtstart.year, dtstart.month, dtstart.day, tzinfo=default_tz)
+        + timedelta(days=1)
+    ).astimezone(UTC)
     return start_dt < d_end and end_dt > d_start
 
 
-def _to_utc_datetime(val: date | datetime) -> datetime:
+def _to_utc_datetime(val: date | datetime, default_tz: tzinfo = UTC) -> datetime:
     """Convert an iCalendar date or datetime to a timezone-aware UTC datetime."""
     if isinstance(val, datetime):
-        return val.replace(tzinfo=UTC) if val.tzinfo is None else val.astimezone(UTC)
-    return datetime(val.year, val.month, val.day, tzinfo=UTC)
+        if val.tzinfo is None:
+            return val.replace(tzinfo=default_tz).astimezone(UTC)
+        return val.astimezone(UTC)
+    return datetime(val.year, val.month, val.day, tzinfo=default_tz).astimezone(UTC)
 
 
 def _todo_overlaps_undated_start(
-    todo: Todo, start_dt: datetime, end_dt: datetime
+    todo: Todo,
+    start_dt: datetime,
+    end_dt: datetime,
+    default_tz: tzinfo = UTC,
 ) -> bool:
     """Evaluate RFC 4791 §9.9 VTODO rows 4–8 (when DTSTART is absent)."""
     if todo.due is not None:
-        due_utc = _to_utc_datetime(todo.due)
+        due_utc = _to_utc_datetime(todo.due, default_tz)
         return start_dt < due_utc and end_dt >= due_utc
     if todo.completed is not None and todo.created is not None:
-        comp_utc = _to_utc_datetime(todo.completed)
-        cre_utc = _to_utc_datetime(todo.created)
+        comp_utc = _to_utc_datetime(todo.completed, default_tz)
+        cre_utc = _to_utc_datetime(todo.created, default_tz)
         return (start_dt <= cre_utc or start_dt <= comp_utc) and (
             end_dt >= cre_utc or end_dt >= comp_utc
         )
     if todo.completed is not None:
-        comp_utc = _to_utc_datetime(todo.completed)
+        comp_utc = _to_utc_datetime(todo.completed, default_tz)
         return start_dt <= comp_utc <= end_dt
     if todo.created is not None:
-        return end_dt > _to_utc_datetime(todo.created)
+        return end_dt > _to_utc_datetime(todo.created, default_tz)
     return True
 
 
-def _todo_overlaps(todo: Todo, start_dt: datetime, end_dt: datetime) -> bool:
+def _todo_overlaps(
+    todo: Todo,
+    start_dt: datetime,
+    end_dt: datetime,
+    default_tz: tzinfo = UTC,
+) -> bool:
     """Evaluate RFC 4791 §9.9 VTODO time-range overlap table (all 8 rows)."""
     if todo.dtstart is None:
-        return _todo_overlaps_undated_start(todo, start_dt, end_dt)
-    dtstart_utc = _to_utc_datetime(todo.dtstart)
+        return _todo_overlaps_undated_start(todo, start_dt, end_dt, default_tz)
+    dtstart_utc = _to_utc_datetime(todo.dtstart, default_tz)
     if todo.due is not None:
-        due_utc = _to_utc_datetime(todo.due)
+        due_utc = _to_utc_datetime(todo.due, default_tz)
         return (start_dt < due_utc or start_dt <= dtstart_utc) and (
             end_dt > dtstart_utc or end_dt >= due_utc
         )
@@ -369,44 +386,48 @@ def _matches_param_filter(prop: ParsedProperty, pf: ParamFilter) -> bool:
     )
 
 
-def _parse_prop_dt(prop: ParsedProperty) -> datetime | None:
-    """Parse a date/date-time property value into a UTC datetime, honoring TZID if present."""
-    raw = prop.value.strip()
-    if not raw:
-        return None
-    tz: ZoneInfo | None = None
+def _prop_effective_tz(prop: ParsedProperty, default_tz: tzinfo) -> tzinfo:
+    """Resolve the timezone for a property from its TZID parameter or `default_tz`."""
     for param in prop.params or []:
         if param.name.upper() == "TZID" and param.values:
             try:
-                tz = ZoneInfo(str(param.values[0]))
+                return ZoneInfo(str(param.values[0]))
             except (ZoneInfoNotFoundError, ValueError):
-                tz = None
-            break
-    if "T" in raw.upper():
-        dt = datetime.fromisoformat(raw)
-        if dt.tzinfo is None:
-            return dt.replace(tzinfo=tz or UTC).astimezone(UTC)
-        return dt.astimezone(UTC)
-    d = date.fromisoformat(raw)
-    return datetime(d.year, d.month, d.day, tzinfo=tz or UTC).astimezone(UTC)
+                return default_tz
+    return default_tz
 
 
-def _prop_time_range_matches(prop: ParsedProperty, tr: TimeRange) -> bool:
+def _prop_time_range_matches(
+    prop: ParsedProperty, tr: TimeRange, default_tz: tzinfo = UTC
+) -> bool:
     """Evaluate a CALDAV:time-range against a date/date-time property."""
-    try:
-        prop_dt = _parse_prop_dt(prop)
-    except ValueError:
+    raw = prop.value.strip()
+    if not raw:
         return False
-    if prop_dt is None:
-        return False
+    tz = _prop_effective_tz(prop, default_tz)
     start_dt = _parse_filter_dt(tr.start) or _MIN_DT
     end_dt = _parse_filter_dt(tr.end) or _MAX_DT
-    if "T" in prop.value.upper():
-        return start_dt <= prop_dt < end_dt
-    return start_dt < (prop_dt + timedelta(days=1)) and end_dt > prop_dt
+    try:
+        if "T" in raw.upper():
+            dt = datetime.fromisoformat(raw)
+            prop_utc = (
+                dt.replace(tzinfo=tz).astimezone(UTC)
+                if dt.tzinfo is None
+                else dt.astimezone(UTC)
+            )
+            return start_dt <= prop_utc < end_dt
+        d = date.fromisoformat(raw)
+        local_start = datetime(d.year, d.month, d.day, tzinfo=tz)
+        d_start = local_start.astimezone(UTC)
+        d_end = (local_start + timedelta(days=1)).astimezone(UTC)
+        return start_dt < d_end and end_dt > d_start
+    except ValueError:
+        return False
 
 
-def _matches_prop_filter(comp: ParsedComponent, pf: PropFilter) -> bool:
+def _matches_prop_filter(
+    comp: ParsedComponent, pf: PropFilter, default_tz: tzinfo = UTC
+) -> bool:
     """Evaluate a CALDAV:prop-filter against a parsed iCalendar component."""
     target = pf.name.upper()
     matching = [p for p in comp.properties if p.name.upper() == target]
@@ -416,7 +437,7 @@ def _matches_prop_filter(comp: ParsedComponent, pf: PropFilter) -> bool:
         if pf.text_match is not None and not _text_matches(prop.value, pf.text_match):
             continue
         if pf.time_range is not None and not _prop_time_range_matches(
-            prop, pf.time_range
+            prop, pf.time_range, default_tz
         ):
             continue
         if all(_matches_param_filter(prop, param_f) for param_f in pf.param_filters):
@@ -440,6 +461,7 @@ def _expand_recurring_todo_overlaps(
     group: list[Todo],
     start_dt: datetime,
     end_dt: datetime,
+    default_tz: tzinfo = UTC,
 ) -> bool:
     """Expand a recurring VTODO master (plus any RECURRENCE-ID overrides) and check overlap."""
     w_start = start_dt - timedelta(seconds=1) if start_dt > _MIN_DT else _MIN_DT
@@ -458,21 +480,24 @@ def _expand_recurring_todo_overlaps(
         else t
         for t in group
     ]
-    for inst in generic_timeline(prepared, UTC).overlapping(w_start, w_end):
+    for inst in generic_timeline(prepared, default_tz).overlapping(w_start, w_end):
         is_row3 = override_is_row3.get(inst.recurrence_id, master_is_row3)
         if is_row3:
             if (
                 inst.dtstart is not None
-                and start_dt <= _to_utc_datetime(inst.dtstart) < end_dt
+                and start_dt <= _to_utc_datetime(inst.dtstart, default_tz) < end_dt
             ):
                 return True
-        elif _todo_overlaps(inst, start_dt, end_dt):
+        elif _todo_overlaps(inst, start_dt, end_dt, default_tz):
             return True
     return False
 
 
 def _matches_vtodo_time_range(
-    todos: list[Todo], start_dt: datetime, end_dt: datetime
+    todos: list[Todo],
+    start_dt: datetime,
+    end_dt: datetime,
+    default_tz: tzinfo = UTC,
 ) -> bool:
     """Evaluate RFC 4791 §9.9 VTODO time-range overlap across all VTODO components."""
     recurring_uids = {t.uid for t in todos if _todo_is_recurring(t) and t.uid}
@@ -481,17 +506,21 @@ def _matches_vtodo_time_range(
         if todo.uid and todo.uid in recurring_uids:
             grouped.setdefault(todo.uid, []).append(todo)
         elif _todo_is_recurring(todo):
-            if _expand_recurring_todo_overlaps([todo], start_dt, end_dt):
+            if _expand_recurring_todo_overlaps([todo], start_dt, end_dt, default_tz):
                 return True
-        elif _todo_overlaps(todo, start_dt, end_dt):
+        elif _todo_overlaps(todo, start_dt, end_dt, default_tz):
             return True
     return any(
-        _expand_recurring_todo_overlaps(group, start_dt, end_dt)
+        _expand_recurring_todo_overlaps(group, start_dt, end_dt, default_tz)
         for group in grouped.values()
     )
 
 
-def _matches_comp_time_range(calendar: Calendar, sub_filter: CompFilter) -> bool:
+def _matches_comp_time_range(
+    calendar: Calendar,
+    sub_filter: CompFilter,
+    default_tz: tzinfo = UTC,
+) -> bool:
     """Evaluate a component-level CALDAV:time-range using parsed ical.Calendar timelines."""
     assert sub_filter.time_range is not None
     start_dt = _parse_filter_dt(sub_filter.time_range.start) or _MIN_DT
@@ -499,17 +528,17 @@ def _matches_comp_time_range(calendar: Calendar, sub_filter: CompFilter) -> bool
     comp_name = sub_filter.name.upper()
     if comp_name == "VEVENT":
         return bool(calendar.events) and any(
-            calendar.timeline_tz(UTC).overlapping(start_dt, end_dt)
+            calendar.timeline_tz(default_tz).overlapping(start_dt, end_dt)
         )
     if comp_name == "VTODO":
         return bool(calendar.todos) and _matches_vtodo_time_range(
-            calendar.todos, start_dt, end_dt
+            calendar.todos, start_dt, end_dt, default_tz
         )
     if comp_name == "VJOURNAL":
         dated_j = [j for j in calendar.journal if j.dtstart is not None]
         return bool(dated_j) and any(
-            _journal_overlaps(j, start_dt, end_dt)
-            for j in generic_timeline(dated_j, UTC).overlapping(start_dt, end_dt)
+            _journal_overlaps(j, start_dt, end_dt, default_tz)
+            for j in generic_timeline(dated_j, default_tz).overlapping(start_dt, end_dt)
         )
     return False
 
@@ -550,6 +579,7 @@ def _matches_single_comp_time_range(
     parent: ParsedComponent,
     candidate: ParsedComponent,
     comp_filter: CompFilter,
+    default_tz: tzinfo = UTC,
 ) -> bool:
     """Evaluate `comp_filter.time_range` scoped strictly to `candidate` (no cross-component split-brain)."""
     if parent.name.upper() != "VCALENDAR" or comp_filter.name.upper() not in (
@@ -575,13 +605,14 @@ def _matches_single_comp_time_range(
         components=[*vtimezones, scoped_candidate],
     )
     scoped_cal = Calendar.model_validate(scoped.as_dict())
-    return _matches_comp_time_range(scoped_cal, comp_filter)
+    return _matches_comp_time_range(scoped_cal, comp_filter, default_tz)
 
 
 def _matches_comp_node(
     parent: ParsedComponent,
     comp_filter: CompFilter,
     calendar: Calendar | None,
+    default_tz: tzinfo = UTC,
 ) -> bool:
     """Evaluate a child CompFilter against the direct sub-components of `parent`."""
     target = comp_filter.name.upper()
@@ -593,23 +624,29 @@ def _matches_comp_node(
 
     has_child_criteria = bool(comp_filter.prop_filters or comp_filter.comp_filters)
     if comp_filter.time_range is not None and not has_child_criteria:
-        return calendar is not None and _matches_comp_time_range(calendar, comp_filter)
+        return calendar is not None and _matches_comp_time_range(
+            calendar, comp_filter, default_tz
+        )
 
     for candidate in matching:
         if not all(
-            _matches_prop_filter(candidate, pf) for pf in comp_filter.prop_filters
+            _matches_prop_filter(candidate, pf, default_tz)
+            for pf in comp_filter.prop_filters
         ):
             continue
         if not all(
-            _matches_comp_node(candidate, sub, calendar)
+            _matches_comp_node(candidate, sub, calendar, default_tz)
             for sub in comp_filter.comp_filters
         ):
             continue
         if comp_filter.time_range is not None:
             matched_tr = (
-                calendar is not None and _matches_comp_time_range(calendar, comp_filter)
+                calendar is not None
+                and _matches_comp_time_range(calendar, comp_filter, default_tz)
                 if len(matching) == 1
-                else _matches_single_comp_time_range(parent, candidate, comp_filter)
+                else _matches_single_comp_time_range(
+                    parent, candidate, comp_filter, default_tz
+                )
             )
             if not matched_tr:
                 continue
@@ -617,12 +654,19 @@ def _matches_comp_node(
     return False
 
 
-def matches_comp_filter(ics_data: str, comp_filter: CompFilter) -> bool:
+def matches_comp_filter(
+    ics_data: str,
+    comp_filter: CompFilter,
+    *,
+    default_tz: tzinfo = UTC,
+) -> bool:
     """Evaluate whether raw iCalendar data matches a comp-filter tree.
 
     Args:
         ics_data: Raw iCalendar string content.
         comp_filter: The top-level CompFilter to evaluate (usually VCALENDAR).
+        default_tz: Timezone used to resolve floating DATE-TIME and DATE values
+            (e.g. from `CALDAV:calendar-timezone`, RFC 4791 §5.2.2). Defaults to UTC.
 
     Returns:
         True if the data matches the filter tree, False otherwise.
@@ -641,9 +685,10 @@ def matches_comp_filter(ics_data: str, comp_filter: CompFilter) -> bool:
             else None
         )
         return all(
-            _matches_prop_filter(root_comp, pf) for pf in comp_filter.prop_filters
+            _matches_prop_filter(root_comp, pf, default_tz)
+            for pf in comp_filter.prop_filters
         ) and all(
-            _matches_comp_node(root_comp, sub, calendar)
+            _matches_comp_node(root_comp, sub, calendar, default_tz)
             for sub in comp_filter.comp_filters
         )
     except (CalendarError, ValueError):
