@@ -240,21 +240,12 @@ def _parse_overwrite_header(
 
 
 def _parse_destination_and_overwrite(
-    request: web.Request, src_path: ResourcePath
+    request: web.Request,
 ) -> tuple[ResourcePath | None, bool, web.Response | None]:
     """Parse and validate Destination and Overwrite HTTP headers for COPY and MOVE."""
     dest_path, dest_err = _parse_destination_path(request)
     if dest_err is not None or dest_path is None:
         return None, True, dest_err
-
-    if src_path.canonical == dest_path.canonical:
-        return (
-            None,
-            True,
-            web.Response(
-                status=403, text="Forbidden: Source and destination are identical"
-            ),
-        )
 
     overwrite, ow_err = _parse_overwrite_header(request)
     if ow_err is not None:
@@ -454,15 +445,17 @@ class ResourceHandler:
     ) -> web.Response:
         """Handle COPY request (RFC 4918 §9.8) to duplicate a resource."""
         src_path = ResourcePath.parse(f"/{collection_id}/{resource_id}")
-        dest_path, overwrite, err_resp = _parse_destination_and_overwrite(
-            request, src_path
-        )
+        dest_path, overwrite, err_resp = _parse_destination_and_overwrite(request)
         if err_resp is not None or dest_path is None:
             return err_resp or web.Response(status=400)
 
         src_res = await self.store.get_resource(src_path)
         if src_res is None:
             return web.Response(status=404, text="Source Resource Not Found")
+        if src_path.canonical == dest_path.canonical:
+            return web.Response(
+                status=403, text="Forbidden: Source and destination are identical"
+            )
         if precond_error := _check_preconditions(request, src_res):
             return precond_error
 
@@ -494,15 +487,17 @@ class ResourceHandler:
     ) -> web.Response:
         """Handle MOVE request (RFC 4918 §9.9) to relocate a resource."""
         src_path = ResourcePath.parse(f"/{collection_id}/{resource_id}")
-        dest_path, overwrite, err_resp = _parse_destination_and_overwrite(
-            request, src_path
-        )
+        dest_path, overwrite, err_resp = _parse_destination_and_overwrite(request)
         if err_resp is not None or dest_path is None:
             return err_resp or web.Response(status=400)
 
         src_res = await self.store.get_resource(src_path)
         if src_res is None:
             return web.Response(status=404, text="Source Resource Not Found")
+        if src_path.canonical == dest_path.canonical:
+            return web.Response(
+                status=403, text="Forbidden: Source and destination are identical"
+            )
         if precond_error := _check_preconditions(request, src_res):
             return precond_error
 
