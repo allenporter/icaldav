@@ -1,0 +1,167 @@
+{
+  "id": "I-PRECOND-005",
+  "title": "CalDAV PUT Domain Preconditions Reject with 403/409, DAV:error Element, and Preserve Collection State",
+  "scope": "TRANSITION",
+  "authority": "MUST",
+  "citations": [
+    {
+      "rfc": 4791,
+      "section": "1.3",
+      "quote": "When a particular precondition is not satisfied or a particular postcondition cannot be achieved, the appropriate XML element MUST be returned as the child of a top-level DAV:error element in the response body, unless otherwise negotiated by the request."
+    },
+    {
+      "rfc": 4791,
+      "section": "5.3.2.1",
+      "quote": "(CALDAV:no-uid-conflict): The resource submitted in the PUT request, or targeted by a COPY or MOVE request, MUST NOT specify an iCalendar UID property value already in use in the targeted calendar collection or overwrite an existing calendar object resource with one that has a different UID property value."
+    },
+    {
+      "rfc": 4791,
+      "section": "4.1",
+      "quote": "The UID property value of the calendar components contained in a calendar object resource MUST be unique in the scope of the calendar collection in which they are stored."
+    },
+    {
+      "rfc": 4791,
+      "section": "4.1",
+      "quote": "Calendar object resources contained in calendar collections MUST NOT specify the iCalendar METHOD property."
+    }
+  ],
+  "statement": "A PUT request that violates CalDAV calendar object resource validity or UID uniqueness preconditions MUST be rejected with 403 or 409, include the appropriate precondition XML element under a top-level DAV:error element, and leave all resources (ETags and bodies) and DAV:sync-token in the target collection unchanged.",
+  "rationale": "Preserving UID uniqueness and calendar object validity prevents collection corruption and gives clients machine-readable precondition diagnostics.",
+  "check": "precond_caldav_domain_rejection_preserves_collection",
+  "positive_examples": [
+    {
+      "name": "uid-conflict-rejected-409-with-dav-error",
+      "before": {
+        "resources": {
+          "/work/a.ics": ["\"e1\"", "ICS-A"]
+        },
+        "sync_token": "tok-1"
+      },
+      "operation": {
+        "expected_error_tag": "{urn:ietf:params:xml:ns:caldav}no-uid-conflict"
+      },
+      "response": {
+        "status": 409,
+        "body": "<?xml version=\"1.0\" encoding=\"utf-8\"?><D:error xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\"><C:no-uid-conflict/></D:error>"
+      },
+      "after": {
+        "resources": {
+          "/work/a.ics": ["\"e1\"", "ICS-A"]
+        },
+        "sync_token": "tok-1"
+      }
+    },
+    {
+      "name": "valid-calendar-object-rejected-403-with-dav-error",
+      "before": {
+        "resources": {
+          "/work/a.ics": ["\"e1\"", "ICS-A"]
+        },
+        "sync_token": "tok-1"
+      },
+      "operation": {
+        "expected_error_tag": "{urn:ietf:params:xml:ns:caldav}valid-calendar-object-resource"
+      },
+      "response": {
+        "status": 403,
+        "body": "<D:error xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\"><C:valid-calendar-object-resource/></D:error>"
+      },
+      "after": {
+        "resources": {
+          "/work/a.ics": ["\"e1\"", "ICS-A"]
+        },
+        "sync_token": "tok-1"
+      }
+    }
+  ],
+  "negative_examples": [
+    {
+      "name": "wrong-status-400-isolated",
+      "before": {
+        "resources": {
+          "/work/a.ics": ["\"e1\"", "ICS-A"]
+        },
+        "sync_token": "tok-1"
+      },
+      "operation": {
+        "expected_error_tag": "{urn:ietf:params:xml:ns:caldav}valid-calendar-data"
+      },
+      "response": {
+        "status": 400,
+        "body": "<D:error xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\"><C:valid-calendar-data/></D:error>"
+      },
+      "after": {
+        "resources": {
+          "/work/a.ics": ["\"e1\"", "ICS-A"]
+        },
+        "sync_token": "tok-1"
+      }
+    },
+    {
+      "name": "missing-dav-error-xml",
+      "before": {
+        "resources": {
+          "/work/a.ics": ["\"e1\"", "ICS-A"]
+        },
+        "sync_token": "tok-1"
+      },
+      "operation": {
+        "expected_error_tag": "{urn:ietf:params:xml:ns:caldav}no-uid-conflict"
+      },
+      "response": {
+        "status": 409,
+        "body": "Conflict"
+      },
+      "after": {
+        "resources": {
+          "/work/a.ics": ["\"e1\"", "ICS-A"]
+        },
+        "sync_token": "tok-1"
+      }
+    },
+    {
+      "name": "rejected-403-but-mutated-collection",
+      "before": {
+        "resources": {
+          "/work/a.ics": ["\"e1\"", "ICS-A"]
+        },
+        "sync_token": "tok-1"
+      },
+      "operation": {
+        "expected_error_tag": "{urn:ietf:params:xml:ns:caldav}no-uid-conflict"
+      },
+      "response": {
+        "status": 403,
+        "body": "<D:error xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\"><C:no-uid-conflict/></D:error>"
+      },
+      "after": {
+        "resources": {
+          "/work/a.ics": ["\"e1\"", "ICS-MUTATED"]
+        },
+        "sync_token": "tok-1"
+      }
+    },
+    {
+      "name": "rejected-409-but-advanced-sync-token",
+      "before": {
+        "resources": {
+          "/work/a.ics": ["\"e1\"", "ICS-A"]
+        },
+        "sync_token": "tok-1"
+      },
+      "operation": {
+        "expected_error_tag": "{urn:ietf:params:xml:ns:caldav}no-uid-conflict"
+      },
+      "response": {
+        "status": 409,
+        "body": "<D:error xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\"><C:no-uid-conflict/></D:error>"
+      },
+      "after": {
+        "resources": {
+          "/work/a.ics": ["\"e1\"", "ICS-A"]
+        },
+        "sync_token": "tok-2"
+      }
+    }
+  ]
+}
