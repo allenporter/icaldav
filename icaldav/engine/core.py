@@ -331,7 +331,7 @@ class CoreWebDavEngine:
         collection: CollectionPath,
         query: CalendarQuery,
         *,
-        depth: str = "1",
+        depth: str,
     ) -> ReportMultiStatus:
         """Evaluate a calendar-query component filter tree against collection resources.
 
