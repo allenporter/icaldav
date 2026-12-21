@@ -1,4 +1,4 @@
-"""Live wire compliance suite for `I-SYNC-001` .. `I-SYNC-003` (RFC 6578 core sync).
+"""Live wire compliance suite for `I-SYNC-001` .. `I-SYNC-005` (RFC 6578).
 
 Runs clean-room RFC 6578 invariants against `CalDavRouter` over real HTTP via
 the zero-fixup `CalDavWireBridge` on both `memory` and `sqlite` backends.
@@ -245,6 +245,7 @@ async def test_i_sync_003_incremental_delta_wire_shape_and_collapse(
         assert tok1 is not None
 
         # Mutations after tok1:
+        # 1. new.ics created
         assert (
             await bridge.request(
                 "PUT",
@@ -253,6 +254,7 @@ async def test_i_sync_003_incremental_delta_wire_shape_and_collapse(
                 body=_make_ics("u-new", "New"),
             )
         ).status == 201
+        # 2. mod.ics modified in place
         assert (
             await bridge.request(
                 "PUT",
@@ -261,8 +263,9 @@ async def test_i_sync_003_incremental_delta_wire_shape_and_collapse(
                 body=_make_ics("u-mod", "Modified"),
             )
         ).status == 204
+        # 3. del.ics deleted
         assert (await bridge.request("DELETE", "/work/del.ics")).status == 204
-        # Delete then recreate -> MUST report as changed only (§3.5.1)
+        # 4. re.ics deleted then recreated -> MUST report as changed only (§3.5.1)
         assert (await bridge.request("DELETE", "/work/re.ics")).status == 204
         assert (
             await bridge.request(
@@ -272,7 +275,7 @@ async def test_i_sync_003_incremental_delta_wire_shape_and_collapse(
                 body=_make_ics("u-re", "Recreated"),
             )
         ).status == 201
-        # Create then delete -> MUST report as removed (§3.5.2)
+        # 5. eph.ics created then deleted -> MUST report as removed (§3.5.2)
         assert (
             await bridge.request(
                 "PUT",
@@ -456,6 +459,142 @@ async def test_i_sync_004_invalid_marshalling_rejected_400(
                     "depth": depth,
                 },
                 response={"status": rep.status},
+            )
+            == []
+        )
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+async def test_i_sync_005_exact_limit_boundary_not_truncated(
+    backend: StoreBackend,
+) -> None:
+    """I-SYNC-005: when len(changes) == limit, response is NOT truncated (no 507)."""
+    async with CalDavWireBridge(backend=backend) as bridge:
+        assert (await bridge.request("MKCALENDAR", "/work/")).status == 201
+        expected = ["/work/a.ics", "/work/b.ics"]
+        for idx, href in enumerate(expected):
+            assert (
+                await bridge.request(
+                    "PUT",
+                    href,
+                    headers=ICS_HEADERS,
+                    body=_make_ics(f"u-{idx}", f"E{idx}"),
+                )
+            ).status == 201
+
+        rep = await bridge.request(
+            "REPORT",
+            "/work/",
+            headers={"Depth": "0", "Content-Type": "application/xml"},
+            body=_build_sync_body(limit=2),
+        )
+        assert rep.status == 207
+        ms = parse_multistatus_verbatim(rep.body)
+        collection_entries = [e for e in ms.entries if e.href == "/work/"]
+        assert (
+            collection_entries == []
+        ), f"Un-truncated exact-limit response must not contain collection entry: {collection_entries!r}"
+        members = [e.href for e in ms.entries]
+        assert (
+            evaluate_raw(
+                "sync_limit_truncation_and_convergence",
+                policy=ICALDAV_SERVER_POLICY,
+                before={"collection_href": "/work/", "expected_hrefs": expected},
+                operation={"limit": 2},
+                response={
+                    "pages": [
+                        {
+                            "status": rep.status,
+                            "member_hrefs": members,
+                            "has_collection_507": False,
+                            "sync_token": ms.sync_token,
+                        }
+                    ]
+                },
+            )
+            == []
+        )
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="I-SYNC-005 burndown: build_report_response omits 507 collection DAV:response on truncated pagination",
+)
+@pytest.mark.parametrize("backend", BACKENDS)
+async def test_i_sync_005_limit_truncation_507_and_convergence(
+    backend: StoreBackend,
+) -> None:
+    """I-SYNC-005: <DAV:limit><DAV:nresults> pagination signals 507 on truncated pages and converges."""
+    async with CalDavWireBridge(backend=backend) as bridge:
+        assert (await bridge.request("MKCALENDAR", "/work/")).status == 201
+        expected = ["/work/a.ics", "/work/b.ics", "/work/c.ics"]
+        for idx, href in enumerate(expected):
+            assert (
+                await bridge.request(
+                    "PUT",
+                    href,
+                    headers=ICS_HEADERS,
+                    body=_make_ics(f"u-{idx}", f"E{idx}"),
+                )
+            ).status == 201
+
+        pages: list[dict[str, object]] = []
+        token = ""
+        for _ in range(5):
+            rep = await bridge.request(
+                "REPORT",
+                "/work/",
+                headers={"Depth": "0", "Content-Type": "application/xml"},
+                body=_build_sync_body(token, limit=2),
+            )
+            if rep.status != 207 and not pages:
+                assert (
+                    evaluate_raw(
+                        "sync_limit_truncation_and_convergence",
+                        policy=ICALDAV_SERVER_POLICY,
+                        before={
+                            "collection_href": "/work/",
+                            "expected_hrefs": expected,
+                        },
+                        operation={"limit": 2},
+                        response={
+                            "top_level_error": {"status": rep.status, "body": rep.body}
+                        },
+                    )
+                    == []
+                )
+                return
+
+            assert rep.status == 207
+            ms = parse_multistatus_verbatim(rep.body)
+            collection_entries = [e for e in ms.entries if e.href == "/work/"]
+            has_507 = False
+            for ce in collection_entries:
+                assert (
+                    not ce.propstats
+                ), f"Collection 507 entry must not contain propstats: {ce!r}"
+                assert len(ce.statuses) == 1 and _is_status_code(ce.statuses[0], "507")
+                has_507 = True
+            members = [e.href for e in ms.entries if e.href != "/work/"]
+            pages.append(
+                {
+                    "status": rep.status,
+                    "member_hrefs": members,
+                    "has_collection_507": has_507,
+                    "sync_token": ms.sync_token,
+                }
+            )
+            if not has_507 or ms.sync_token is None or ms.sync_token == token:
+                break
+            token = ms.sync_token
+
+        assert (
+            evaluate_raw(
+                "sync_limit_truncation_and_convergence",
+                policy=ICALDAV_SERVER_POLICY,
+                before={"collection_href": "/work/", "expected_hrefs": expected},
+                operation={"limit": 2},
+                response={"pages": pages},
             )
             == []
         )

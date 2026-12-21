@@ -21,6 +21,7 @@ InvariantPredicate = Callable[[InvariantExample, PolicyConfig], list[str]]
 
 _DAV_ERROR_TAG = "{DAV:}error"
 _DAV_VALID_SYNC_TOKEN_TAG = "{DAV:}valid-sync-token"
+_DAV_MATCHES_WITHIN_LIMITS_TAG = "{DAV:}number-of-matches-within-limits"
 # RFC 3986 §4.3 absolute-URI (required for RFC 4918 §10.4.2 Coded-URL `<absolute-URI>`):
 # scheme ":" 1*( pct-encoded / unreserved / gen-delims-without-# / sub-delims )
 _ABSOLUTE_URI_RE = re.compile(
@@ -567,6 +568,127 @@ def _check_sync_token_validity_and_marshalling(
     return [f"Unknown I-SYNC-004 operation kind: {kind!r}"]
 
 
+def _check_page_507_flag(idx: int, has_507: object, is_last: bool) -> str | None:
+    if not isinstance(has_507, bool):
+        return f"Page {idx}: has_collection_507 must be bool, got {has_507!r}"
+    if not is_last and not has_507:
+        return (
+            f"Page {idx}: truncated non-final page missing 507 collection DAV:response"
+        )
+    if is_last and has_507:
+        return f"Page {idx}: final page unexpectedly signaled 507 truncation"
+    return None
+
+
+def _validate_single_sync_page(
+    idx: int, page: object, is_last: bool, limit: int
+) -> tuple[list[str], str | None, list[str]]:
+    """Validate one page dict of a paginated sync-collection response."""
+    if not isinstance(page, dict):
+        return [], None, [f"Page {idx}: must be a dict, got {type(page).__name__}"]
+    violations: list[str] = []
+    if page.get("status") != 207:
+        violations.append(f"Page {idx}: expected 207, got {page.get('status')!r}")
+
+    members = page.get("member_hrefs")
+    if not isinstance(members, list):
+        violations.append(f"Page {idx}: member_hrefs must be list, got {members!r}")
+        members = []
+    elif len(members) > limit:
+        violations.append(
+            f"Page {idx}: returned {len(members)} members, exceeding limit {limit}"
+        )
+
+    token = page.get("sync_token")
+    if not is_valid_uri(token):
+        violations.append(f"Page {idx}: invalid sync_token {token!r}")
+        token = None
+
+    if err := _check_page_507_flag(idx, page.get("has_collection_507"), is_last):
+        violations.append(err)
+    return members, token, violations
+
+
+def _check_sync_limit_pages(
+    pages: list[Any],
+    limit: int,
+    expected_hrefs: list[str],
+) -> list[str]:
+    """Verify paginated 207 sync-collection pages obey RFC 6578 §3.6/§3.7."""
+    if not pages:
+        return ["Expected at least one page in paginated sync response"]
+
+    violations: list[str] = []
+    collected: list[str] = []
+    seen_tokens: set[str] = set()
+    for idx, page in enumerate(pages):
+        members, token, page_errors = _validate_single_sync_page(
+            idx, page, idx == len(pages) - 1, limit
+        )
+        violations.extend(page_errors)
+        if token is not None:
+            if token in seen_tokens:
+                violations.append(
+                    f"Page {idx}: duplicate sync_token {token!r} causes infinite pagination loop"
+                )
+            seen_tokens.add(token)
+        collected.extend(members)
+
+    if len(collected) != len(set(collected)):
+        violations.append(f"Paginated sync returned duplicate hrefs: {collected!r}")
+    if set(collected) != set(expected_hrefs):
+        violations.append(
+            f"Paginated union {sorted(set(collected))!r} != expected {sorted(set(expected_hrefs))!r}"
+        )
+    return violations
+
+
+def _check_sync_limit_truncation_and_convergence(
+    ex: InvariantExample, policy: PolicyConfig
+) -> list[str]:
+    """I-SYNC-005: result limiting via 507 postcondition rejection or 207+507 pagination."""
+    before = ex.before or {}
+    op = ex.operation or {}
+    resp = ex.response or {}
+
+    expected_hrefs = before.get("expected_hrefs")
+    limit = op.get("limit")
+    if (
+        not isinstance(expected_hrefs, list)
+        or isinstance(limit, bool)
+        or not isinstance(limit, int)
+        or limit < 0
+    ):
+        return [
+            "before.expected_hrefs (list) and operation.limit (non-negative int) are required"
+        ]
+
+    if "top_level_error" in resp:
+        err = resp["top_level_error"]
+        if not isinstance(err, dict):
+            return [f"top_level_error must be dict, got {type(err).__name__}"]
+        violations: list[str] = []
+        if len(set(expected_hrefs)) <= limit:
+            violations.append(
+                f"Top-level limit rejection is illegal when total changes "
+                f"({len(set(expected_hrefs))}) <= limit ({limit})"
+            )
+        allowed_statuses = policy.caldav_precondition_statuses | {507}
+        if err.get("status") not in allowed_statuses:
+            violations.append(
+                f"Expected top-level error status in {sorted(allowed_statuses)}, got {err.get('status')!r}"
+            )
+        violations.extend(
+            _check_dav_error_body(err.get("body"), _DAV_MATCHES_WITHIN_LIMITS_TAG)
+        )
+        return violations
+
+    pages = resp.get("pages")
+    if not isinstance(pages, list):
+        return ["response must contain either 'pages' or 'top_level_error'"]
+    return _check_sync_limit_pages(pages, limit, expected_hrefs)
+
+
 INVARIANT_REGISTRY: dict[str, InvariantPredicate] = {
     "precond_strong_etag_and_getetag_consistency": _check_precond_strong_etag_and_getetag_consistency,
     "precond_etag_not_reused_for_different_body": _check_precond_etag_not_reused_for_different_body,
@@ -577,6 +699,7 @@ INVARIANT_REGISTRY: dict[str, InvariantPredicate] = {
     "sync_initial_complete_unique_no_tombstones": _check_sync_initial_complete_unique_no_tombstones,
     "sync_incremental_delta_wire_shape_and_collapse": _check_sync_incremental_delta_wire_shape_and_collapse,
     "sync_token_validity_and_marshalling": _check_sync_token_validity_and_marshalling,
+    "sync_limit_truncation_and_convergence": _check_sync_limit_truncation_and_convergence,
 }
 
 
