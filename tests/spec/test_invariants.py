@@ -1,0 +1,301 @@
+"""Meta-tests verifying all spec invariants are well-formed and non-vacuous.
+
+Every `tests/spec/invariants/I-*.json` file MUST:
+1. Pass Pydantic schema validation and byte-for-byte RFC citation checks.
+2. Reference a registered predicate in `INVARIANT_REGISTRY` (and every
+   registered predicate must be referenced by at least one invariant).
+3. Pass every `positive_example` (0 violations) and fail every `negative_example`
+   (>= 1 violation) so no predicate can silently become vacuous.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+import pytest
+
+from .invariant_registry import (
+    INVARIANT_REGISTRY,
+    evaluate_invariant,
+    is_strong_etag,
+    is_weak_etag,
+)
+from .invariant_schema import InvariantExample, SpecInvariant, load_all_invariants
+from .oracle_policy import (
+    DeleteMissingIfMatchMode,
+    FailedMutationSyncTokenMode,
+    ICALDAV_SERVER_POLICY,
+    IdenticalPutEtagMode,
+    PutEtagMode,
+    policy_from_modes,
+)
+
+ALL_INVARIANTS = load_all_invariants()
+
+
+def test_invariants_loaded_and_bidirectionally_registered() -> None:
+    """Every loaded invariant is registered and every registered check is used."""
+    assert ALL_INVARIANTS, "Expected at least one invariant in tests/spec/invariants/"
+    used_checks = {inv.check for inv in ALL_INVARIANTS}
+    for inv in ALL_INVARIANTS:
+        assert (
+            inv.check in INVARIANT_REGISTRY
+        ), f"{inv.id} references unregistered check {inv.check!r}"
+    unused = set(INVARIANT_REGISTRY) - used_checks
+    assert unused == set(), f"Unreferenced predicates in INVARIANT_REGISTRY: {unused}"
+
+
+def _positive_params() -> list[Any]:
+    return [
+        pytest.param(inv, ex, id=f"{inv.id}::pos::{ex.name}")
+        for inv in ALL_INVARIANTS
+        for ex in inv.positive_examples
+    ]
+
+
+def _negative_params() -> list[Any]:
+    return [
+        pytest.param(inv, ex, id=f"{inv.id}::neg::{ex.name}")
+        for inv in ALL_INVARIANTS
+        for ex in inv.negative_examples
+    ]
+
+
+@pytest.mark.parametrize(("inv", "example"), _positive_params())
+def test_invariant_positive_examples_pass(
+    inv: SpecInvariant, example: InvariantExample
+) -> None:
+    """Every positive example MUST satisfy its invariant with zero violations."""
+    violations = evaluate_invariant(inv.check, example, policy=ICALDAV_SERVER_POLICY)
+    assert (
+        violations == []
+    ), f"{inv.id} positive example {example.name!r} failed: {violations}"
+
+
+@pytest.mark.parametrize(("inv", "example"), _negative_params())
+def test_invariant_negative_examples_fail(
+    inv: SpecInvariant, example: InvariantExample
+) -> None:
+    """Every negative example MUST violate its invariant (canary against vacuity)."""
+    violations = evaluate_invariant(inv.check, example, policy=ICALDAV_SERVER_POLICY)
+    assert violations, f"{inv.id} negative example {example.name!r} unexpectedly passed (vacuous predicate)"
+
+
+@pytest.mark.parametrize(
+    ("value", "strong", "weak"),
+    [
+        ('"abc123"', True, False),
+        ('""', True, False),
+        ('W/"abc123"', False, True),
+        ('W/""', False, True),
+        ('W/"', False, False),
+        ('w/"abc"', False, False),
+        ("abc123", False, False),
+        ('"a b"', False, False),
+        ('"a\r\nb"', False, False),
+        ('"a\x00b"', False, False),
+        ('"a\x7fb"', False, False),
+        ('"🔥"', False, False),
+        ('W/"a"b"', False, False),
+        (None, False, False),
+    ],
+)
+def test_etag_syntax_validators(value: object, strong: bool, weak: bool) -> None:
+    """RFC 9110 §8.8.3 strong and weak ETag syntax checks reject malformed tags."""
+    assert is_strong_etag(value) is strong
+    assert is_weak_etag(value) is weak
+
+
+@pytest.mark.parametrize("put_etag", [None, 'W/"e1"'], ids=["omitted", "weak"])
+def test_policy_put_etag_mode(put_etag: str | None) -> None:
+    """PutEtagMode toggles RETURN_STRONG vs OMIT_ALLOWED on octet-equal PUT."""
+    ex = InvariantExample(
+        name="weak-or-missing-etag",
+        operation={"request_body": "ICS"},
+        response={"status": 201, "put_etag": put_etag},
+        after={"body": "ICS", "etag": '"e1"'},
+    )
+    strict = policy_from_modes({"put_etag_mode": PutEtagMode.RETURN_STRONG.value})
+    permissive = policy_from_modes({"put_etag_mode": PutEtagMode.OMIT_ALLOWED.value})
+    assert evaluate_invariant("precond_put_etag_octet_equality", ex, policy=strict)
+    assert (
+        evaluate_invariant("precond_put_etag_octet_equality", ex, policy=permissive)
+        == []
+    )
+
+
+def test_precond_003_rejects_invalid_after_etag_and_mixed_body_types() -> None:
+    """I-PRECOND-003 requires strong GET ETag and matching body types."""
+    permissive = policy_from_modes({"put_etag_mode": PutEtagMode.OMIT_ALLOWED.value})
+    bad_after = InvariantExample(
+        name="weak-after-etag",
+        operation={"request_body": "ICS"},
+        response={"status": 201, "put_etag": None},
+        after={"body": "ICS", "etag": 'W/"weak"'},
+    )
+    assert evaluate_invariant(
+        "precond_put_etag_octet_equality", bad_after, policy=permissive
+    )
+
+    mixed_types = InvariantExample(
+        name="bytes-vs-str",
+        operation={"request_body": b"ICS"},
+        response={"status": 201, "put_etag": '"e1"'},
+        after={"body": "ICS", "etag": '"e1"'},
+    )
+    assert evaluate_invariant(
+        "precond_put_etag_octet_equality", mixed_types, policy=ICALDAV_SERVER_POLICY
+    )
+
+
+def test_policy_identical_put_etag_mode() -> None:
+    """IdenticalPutEtagMode toggles STABLE vs MAY_ROTATE on in-place identical-body PUT."""
+    ex = InvariantExample(
+        name="rotated-etag-identical-body",
+        before={"body": "ICS", "etag": '"e1"'},
+        operation={"in_place": True},
+        after={"body": "ICS", "etag": '"e2"'},
+    )
+    stable = policy_from_modes(
+        {"identical_put_etag_mode": IdenticalPutEtagMode.STABLE.value}
+    )
+    may_rotate = policy_from_modes(
+        {"identical_put_etag_mode": IdenticalPutEtagMode.MAY_ROTATE.value}
+    )
+    assert evaluate_invariant(
+        "precond_etag_not_reused_for_different_body", ex, policy=stable
+    )
+    assert (
+        evaluate_invariant(
+            "precond_etag_not_reused_for_different_body", ex, policy=may_rotate
+        )
+        == []
+    )
+
+
+def test_policy_delete_missing_if_match_mode() -> None:
+    """DeleteMissingIfMatchMode toggles RETURN_412 vs RETURN_404 only for If-Match."""
+    ex = InvariantExample(
+        name="delete-missing-404",
+        before={"exists": False, "body": None, "etag": None},
+        operation={"method": "DELETE", "header": "If-Match"},
+        response={"status": 404},
+        after={"exists": False, "body": None, "etag": None},
+    )
+    pol_412 = policy_from_modes(
+        {"delete_missing_if_match_mode": DeleteMissingIfMatchMode.RETURN_412.value}
+    )
+    pol_404 = policy_from_modes(
+        {"delete_missing_if_match_mode": DeleteMissingIfMatchMode.RETURN_404.value}
+    )
+    assert evaluate_invariant(
+        "precond_failed_condition_returns_412_and_preserves_state", ex, policy=pol_412
+    )
+    assert (
+        evaluate_invariant(
+            "precond_failed_condition_returns_412_and_preserves_state",
+            ex,
+            policy=pol_404,
+        )
+        == []
+    )
+
+    # Non-If-Match header on missing DELETE MUST still require 412 even under RETURN_404
+    ex_other_header = InvariantExample(
+        name="delete-missing-other-header",
+        before={"exists": False, "body": None, "etag": None},
+        operation={"method": "DELETE", "header": "If"},
+        response={"status": 404},
+        after={"exists": False, "body": None, "etag": None},
+    )
+    assert evaluate_invariant(
+        "precond_failed_condition_returns_412_and_preserves_state",
+        ex_other_header,
+        policy=pol_404,
+    )
+
+
+@pytest.mark.parametrize(
+    ("check_name", "example"),
+    [
+        (
+            "precond_failed_condition_returns_412_and_preserves_state",
+            InvariantExample(
+                name="i004-advanced-token",
+                before={
+                    "exists": True,
+                    "body": "ICS",
+                    "etag": '"e1"',
+                    "sync_token": "t1",
+                },
+                operation={"method": "PUT", "header": "If-Match"},
+                response={"status": 412},
+                after={
+                    "exists": True,
+                    "body": "ICS",
+                    "etag": '"e1"',
+                    "sync_token": "t2",
+                },
+            ),
+        ),
+        (
+            "precond_caldav_domain_rejection_preserves_collection",
+            InvariantExample(
+                name="i005-advanced-token",
+                before={
+                    "resources": {"/work/a.ics": ['"e1"', "ICS"]},
+                    "sync_token": "t1",
+                },
+                operation={
+                    "expected_error_tag": "{urn:ietf:params:xml:ns:caldav}no-uid-conflict"
+                },
+                response={
+                    "status": 409,
+                    "body": '<D:error xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav"><C:no-uid-conflict/></D:error>',
+                },
+                after={
+                    "resources": {"/work/a.ics": ['"e1"', "ICS"]},
+                    "sync_token": "t2",
+                },
+            ),
+        ),
+    ],
+    ids=["I-PRECOND-004", "I-PRECOND-005"],
+)
+def test_policy_failed_mutation_sync_token_mode(
+    check_name: str, example: InvariantExample
+) -> None:
+    """FailedMutationSyncTokenMode toggles UNCHANGED vs MAY_ADVANCE on 004 and 005."""
+    strict = policy_from_modes(
+        {"failed_mutation_sync_token_mode": FailedMutationSyncTokenMode.UNCHANGED.value}
+    )
+    permissive = policy_from_modes(
+        {
+            "failed_mutation_sync_token_mode": FailedMutationSyncTokenMode.MAY_ADVANCE.value
+        }
+    )
+    assert evaluate_invariant(check_name, example, policy=strict)
+    assert evaluate_invariant(check_name, example, policy=permissive) == []
+
+
+def test_sync_token_asymmetry_rejected_under_unchanged_policy() -> None:
+    """Missing sync_token on one side fails loudly under UNCHANGED policy."""
+    ex = InvariantExample(
+        name="asymmetric-sync-token",
+        before={"exists": True, "body": "ICS", "etag": '"e1"'},
+        response={"status": 412},
+        after={"exists": True, "body": "ICS", "etag": '"e1"', "sync_token": "t2"},
+    )
+    assert evaluate_invariant(
+        "precond_failed_condition_returns_412_and_preserves_state",
+        ex,
+        policy=ICALDAV_SERVER_POLICY,
+    )
+
+
+def test_policy_from_modes_rejects_unknown_mode_or_option() -> None:
+    """Unknown policy mode names or option values raise ValueError loudly."""
+    with pytest.raises(ValueError, match="Unknown policy mode"):
+        policy_from_modes({"nonexistent_mode": "X"})
+    with pytest.raises(ValueError, match="Invalid option"):
+        policy_from_modes({"put_etag_mode": "BOGUS"})

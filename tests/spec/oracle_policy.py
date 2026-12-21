@@ -1,0 +1,91 @@
+"""Clean-room Policy Mode enumerations and configuration for CalDAV/WebDAV specs.
+
+Models genuine RFC-allowed server variations as explicit `StrEnum` modes
+(mirroring `allenporter/ical/tests/spec/oracle_policy.py`), allowing the
+reference oracle to verify multiple compliant server behaviors while
+`ICALDAV_SERVER_POLICY` pins `icaldav`'s explicit server policy.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from enum import StrEnum
+from typing import Any
+
+
+class IdenticalPutEtagMode(StrEnum):
+    """RFC 4918 §8.6 (SHOULD NOT): whether an in-place identical-byte PUT keeps ETag stable."""
+
+    STABLE = "STABLE"
+    MAY_ROTATE = "MAY_ROTATE"
+
+
+class PutEtagMode(StrEnum):
+    """RFC 4791 §5.3.4 (SHOULD): whether octet-equal PUT must return a strong ETag.
+
+    Under `OMIT_ALLOWED`, both an omitted ETag (`None`) and a weak ETag (`W/"..."`)
+    are permitted on an octet-equal PUT.
+    """
+
+    RETURN_STRONG = "RETURN_STRONG"
+    OMIT_ALLOWED = "OMIT_ALLOWED"
+
+
+class DeleteMissingIfMatchMode(StrEnum):
+    """DELETE on an unmapped URL with If-Match: strict RFC 9110 (412) vs 404."""
+
+    RETURN_412 = "RETURN_412"
+    RETURN_404 = "RETURN_404"
+
+
+class FailedMutationSyncTokenMode(StrEnum):
+    """RFC 6578: whether rejected writes (412/403/409) must leave DAV:sync-token unchanged."""
+
+    UNCHANGED = "UNCHANGED"
+    MAY_ADVANCE = "MAY_ADVANCE"
+
+
+_MODE_ENUM_BY_FIELD: dict[str, type[StrEnum]] = {
+    "identical_put_etag_mode": IdenticalPutEtagMode,
+    "put_etag_mode": PutEtagMode,
+    "delete_missing_if_match_mode": DeleteMissingIfMatchMode,
+    "failed_mutation_sync_token_mode": FailedMutationSyncTokenMode,
+}
+
+
+@dataclass(frozen=True)
+class PolicyConfig:
+    """Explicit policy configuration for CalDAV/WebDAV spec verification."""
+
+    identical_put_etag_mode: IdenticalPutEtagMode = IdenticalPutEtagMode.STABLE
+    put_etag_mode: PutEtagMode = PutEtagMode.RETURN_STRONG
+    delete_missing_if_match_mode: DeleteMissingIfMatchMode = (
+        DeleteMissingIfMatchMode.RETURN_412
+    )
+    failed_mutation_sync_token_mode: FailedMutationSyncTokenMode = (
+        FailedMutationSyncTokenMode.UNCHANGED
+    )
+    caldav_precondition_statuses: frozenset[int] = frozenset({403, 409})
+
+
+ICALDAV_SERVER_POLICY = PolicyConfig()
+
+
+def policy_from_modes(modes: dict[str, str] | None = None) -> PolicyConfig:
+    """Build a `PolicyConfig` from a mode mapping, validating field and option names."""
+    if not modes:
+        return PolicyConfig()
+    kwargs: dict[str, Any] = {}
+    for mode_id, opt_id in modes.items():
+        enum_cls = _MODE_ENUM_BY_FIELD.get(mode_id)
+        if enum_cls is None:
+            raise ValueError(f"Unknown policy mode {mode_id!r}")
+        try:
+            kwargs[mode_id] = enum_cls(opt_id)
+        except ValueError as err:
+            valid = [e.value for e in enum_cls]
+            raise ValueError(
+                f"Invalid option {opt_id!r} for policy mode {mode_id!r}; "
+                f"expected one of {valid}"
+            ) from err
+    return PolicyConfig(**kwargs)

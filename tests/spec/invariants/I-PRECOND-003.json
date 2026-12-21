@@ -1,0 +1,123 @@
+{
+  "id": "I-PRECOND-003",
+  "title": "PUT Response Strong ETag Octet-Equality Contract",
+  "scope": "TRANSITION",
+  "authority": "MUST",
+  "citations": [
+    {
+      "rfc": 4791,
+      "section": "5.3.4",
+      "quote": "Servers SHOULD return a strong entity tag (ETag header) in a PUT response when the stored calendar object resource is equivalent by octet equality to the calendar object resource submitted in the body of the PUT request."
+    },
+    {
+      "rfc": 4791,
+      "section": "5.3.4",
+      "quote": "In the case where the data stored by a server as a result of a PUT request is not equivalent by octet equality to the submitted calendar object resource, the behavior of the ETag response header is not specified here, with the exception that a strong entity tag MUST NOT be returned in the response."
+    }
+  ],
+  "statement": "For a successful PUT response (200/201/204), if the response includes a strong ETag header, the stored bytes returned by GET MUST be octet-equal to the submitted PUT body and carry that exact ETag; if the server modified the stored bytes, the PUT response MUST NOT return a strong ETag.",
+  "rationale": "Clients use the PUT response ETag to avoid an immediate re-GET only when the server stored the exact bytes submitted.",
+  "check": "precond_put_etag_octet_equality",
+  "positive_examples": [
+    {
+      "name": "verbatim-store-with-strong-etag",
+      "operation": {
+        "request_body": "BEGIN:VCALENDAR\r\nEND:VCALENDAR"
+      },
+      "response": {
+        "status": 201,
+        "put_etag": "\"e1\""
+      },
+      "after": {
+        "body": "BEGIN:VCALENDAR\r\nEND:VCALENDAR",
+        "etag": "\"e1\""
+      }
+    },
+    {
+      "name": "modified-store-without-etag",
+      "operation": {
+        "request_body": "BEGIN:VCALENDAR\nEND:VCALENDAR"
+      },
+      "response": {
+        "status": 201,
+        "put_etag": null
+      },
+      "after": {
+        "body": "BEGIN:VCALENDAR\r\nEND:VCALENDAR",
+        "etag": "\"e1\""
+      }
+    },
+    {
+      "name": "modified-store-with-weak-etag",
+      "operation": {
+        "request_body": "BEGIN:VCALENDAR\nEND:VCALENDAR"
+      },
+      "response": {
+        "status": 201,
+        "put_etag": "W/\"e1\""
+      },
+      "after": {
+        "body": "BEGIN:VCALENDAR\r\nEND:VCALENDAR",
+        "etag": "\"e1\""
+      }
+    }
+  ],
+  "negative_examples": [
+    {
+      "name": "modified-store-returning-strong-etag",
+      "operation": {
+        "request_body": "BEGIN:VCALENDAR\nEND:VCALENDAR"
+      },
+      "response": {
+        "status": 201,
+        "put_etag": "\"e1\""
+      },
+      "after": {
+        "body": "BEGIN:VCALENDAR\r\nEND:VCALENDAR",
+        "etag": "\"e1\""
+      }
+    },
+    {
+      "name": "put-etag-mismatch-with-get",
+      "operation": {
+        "request_body": "BEGIN:VCALENDAR\r\nEND:VCALENDAR"
+      },
+      "response": {
+        "status": 201,
+        "put_etag": "\"e1\""
+      },
+      "after": {
+        "body": "BEGIN:VCALENDAR\r\nEND:VCALENDAR",
+        "etag": "\"e2\""
+      }
+    },
+    {
+      "name": "malformed-unquoted-put-etag",
+      "operation": {
+        "request_body": "BEGIN:VCALENDAR\r\nEND:VCALENDAR"
+      },
+      "response": {
+        "status": 201,
+        "put_etag": "unquoted"
+      },
+      "after": {
+        "body": "BEGIN:VCALENDAR\r\nEND:VCALENDAR",
+        "etag": "\"e1\""
+      }
+    },
+    {
+      "name": "non-2xx-status-rejected",
+      "operation": {
+        "request_body": "BEGIN:VCALENDAR\r\nEND:VCALENDAR"
+      },
+      "response": {
+        "status": 412,
+        "put_etag": "\"e1\""
+      },
+      "after": {
+        "body": "BEGIN:VCALENDAR\r\nEND:VCALENDAR",
+        "etag": "\"e1\""
+      }
+    }
+  ]
+}

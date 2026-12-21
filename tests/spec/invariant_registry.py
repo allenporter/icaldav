@@ -1,0 +1,353 @@
+"""Executable clean-room invariant predicate registry for `tests/spec/`."""
+
+from __future__ import annotations
+
+import xml.etree.ElementTree as ET
+from collections.abc import Callable
+from typing import Any
+
+from .invariant_schema import InvariantExample
+from .oracle_policy import (
+    DeleteMissingIfMatchMode,
+    FailedMutationSyncTokenMode,
+    IdenticalPutEtagMode,
+    PolicyConfig,
+    PutEtagMode,
+)
+
+InvariantPredicate = Callable[[InvariantExample, PolicyConfig], list[str]]
+
+_DAV_ERROR_TAG = "{DAV:}error"
+
+
+def _is_valid_etagc(ch: str) -> bool:
+    """RFC 9110 §8.8.3: etagc = %x21 / %x23-7E / %x80-FF."""
+    code = ord(ch)
+    return code == 0x21 or 0x23 <= code <= 0x7E or 0x80 <= code <= 0xFF
+
+
+def is_strong_etag(value: object) -> bool:
+    """Return True iff `value` is a syntactically valid strong quoted ETag (RFC 9110 §8.8.3)."""
+    if not isinstance(value, str):
+        return False
+    if len(value) < 2 or not (value.startswith('"') and value.endswith('"')):
+        return False
+    return all(_is_valid_etagc(ch) for ch in value[1:-1])
+
+
+def is_weak_etag(value: object) -> bool:
+    """Return True iff `value` is a syntactically valid weak ETag `W/"..."` (RFC 9110 §8.8.3)."""
+    return (
+        isinstance(value, str) and value.startswith("W/") and is_strong_etag(value[2:])
+    )
+
+
+def _check_body_pair(
+    first: object, second: object, first_name: str, second_name: str
+) -> list[str]:
+    """Validate two representation bodies are both `bytes` or both `str`."""
+    if not isinstance(first, (bytes, str)):
+        return [f"{first_name} must be bytes or str, got {type(first).__name__}"]
+    if not isinstance(second, (bytes, str)):
+        return [f"{second_name} must be bytes or str, got {type(second).__name__}"]
+    if type(first) is not type(second):
+        return [
+            f"Type mismatch between {first_name} ({type(first).__name__}) "
+            f"and {second_name} ({type(second).__name__})"
+        ]
+    return []
+
+
+def _check_sync_token_unchanged(
+    before: dict[str, Any],
+    after: dict[str, Any],
+    policy: PolicyConfig,
+    label: str,
+) -> list[str]:
+    """Verify sync_token is present and non-empty on both sides and unchanged under UNCHANGED."""
+    if policy.failed_mutation_sync_token_mode != FailedMutationSyncTokenMode.UNCHANGED:
+        return []
+    if "sync_token" not in before and "sync_token" not in after:
+        return []
+    b_tok = before.get("sync_token")
+    a_tok = after.get("sync_token")
+    if (
+        not isinstance(b_tok, str)
+        or not b_tok
+        or not isinstance(a_tok, str)
+        or not a_tok
+    ):
+        return [
+            f"{label}: sync_token must be non-empty str on both before and after "
+            f"({b_tok!r} -> {a_tok!r})"
+        ]
+    if b_tok != a_tok:
+        return [f"{label} advanced sync_token: {b_tok!r} -> {a_tok!r}"]
+    return []
+
+
+def _check_dav_error_body(body: object, expected_error_tag: str) -> list[str]:
+    """Verify response body is a top-level `<DAV:error>` containing `expected_error_tag`."""
+    if not isinstance(body, (bytes, str)) or not body:
+        return [
+            f"Expected <DAV:error> XML body containing {expected_error_tag!r}, "
+            f"got {body!r}"
+        ]
+    try:
+        root = ET.fromstring(body)
+    except ET.ParseError as err:
+        return [f"Response body is not valid XML for <DAV:error>: {err}"]
+    if root.tag != _DAV_ERROR_TAG:
+        return [f"Expected top-level {_DAV_ERROR_TAG!r}, got {root.tag!r}"]
+    child_tags = [child.tag for child in root]
+    if expected_error_tag not in child_tags:
+        return [
+            f"Expected precondition element {expected_error_tag!r} inside <DAV:error>, "
+            f"found {child_tags!r}"
+        ]
+    return []
+
+
+def _check_precond_strong_etag_and_getetag_consistency(
+    ex: InvariantExample, _policy: PolicyConfig
+) -> list[str]:
+    """I-PRECOND-001: strong ETag on GET and identical DAV:getetag on PROPFIND (calendar object resources)."""
+    violations: list[str] = []
+    resp = ex.response or {}
+    get_etag = resp.get("get_etag")
+    propfind_getetag = resp.get("propfind_getetag")
+
+    if not is_strong_etag(get_etag):
+        violations.append(
+            f"GET ETag must be a strong quoted entity tag, got {get_etag!r}"
+        )
+    if not is_strong_etag(propfind_getetag):
+        violations.append(
+            f"DAV:getetag must be a strong quoted entity tag, got {propfind_getetag!r}"
+        )
+    if get_etag != propfind_getetag:
+        violations.append(
+            f"GET ETag {get_etag!r} does not match DAV:getetag {propfind_getetag!r}"
+        )
+    return violations
+
+
+def _check_precond_etag_not_reused_for_different_body(
+    ex: InvariantExample, policy: PolicyConfig
+) -> list[str]:
+    """I-PRECOND-002: ETag MUST NOT be reused for different GET representations."""
+    before = ex.before or {}
+    after = ex.after or {}
+    op = ex.operation or {}
+    if "body" not in before or "body" not in after:
+        return ["Both before.body and after.body are required"]
+
+    violations = _check_body_pair(
+        before["body"], after["body"], "before.body", "after.body"
+    )
+    before_etag = before.get("etag")
+    after_etag = after.get("etag")
+    if not is_strong_etag(before_etag):
+        violations.append(f"before.etag must be a strong ETag, got {before_etag!r}")
+    if not is_strong_etag(after_etag):
+        violations.append(f"after.etag must be a strong ETag, got {after_etag!r}")
+    if violations:
+        return violations
+
+    if before["body"] != after["body"]:
+        if before_etag == after_etag:
+            violations.append(
+                f"ETag {after_etag!r} was reused for a different representation"
+            )
+    elif (
+        op.get("in_place", True)
+        and policy.identical_put_etag_mode == IdenticalPutEtagMode.STABLE
+        and before_etag != after_etag
+    ):
+        violations.append(
+            f"Policy IdenticalPutEtagMode.STABLE forbids rotating ETag on "
+            f"in-place identical-body PUT: {before_etag!r} -> {after_etag!r}"
+        )
+    return violations
+
+
+def _check_put_etag_value(
+    put_etag: object,
+    get_etag: object,
+    octet_equal: bool,
+    policy: PolicyConfig,
+) -> list[str]:
+    """Validate the PUT response ETag against octet-equality and policy."""
+    if is_strong_etag(put_etag):
+        violations: list[str] = []
+        if not octet_equal:
+            violations.append(
+                f"PUT returned strong ETag {put_etag!r} despite stored bytes "
+                "differing from submitted body"
+            )
+        if put_etag != get_etag:
+            violations.append(
+                f"PUT ETag {put_etag!r} does not match subsequent GET ETag {get_etag!r}"
+            )
+        return violations
+
+    if put_etag is not None and not is_weak_etag(put_etag):
+        return [f"PUT returned malformed ETag {put_etag!r}"]
+
+    if octet_equal and policy.put_etag_mode == PutEtagMode.RETURN_STRONG:
+        return [
+            f"Policy PutEtagMode.RETURN_STRONG requires a strong ETag on "
+            f"octet-equal PUT, got {put_etag!r}"
+        ]
+    return []
+
+
+def _check_precond_put_etag_octet_equality(
+    ex: InvariantExample, policy: PolicyConfig
+) -> list[str]:
+    """I-PRECOND-003: successful PUT strong ETag implies octet-equal stored bytes & GET ETag."""
+    op = ex.operation or {}
+    resp = ex.response or {}
+    after = ex.after or {}
+
+    if "request_body" not in op or "body" not in after or "etag" not in after:
+        return ["operation.request_body, after.body, and after.etag are required"]
+
+    violations: list[str] = []
+    status = resp.get("status")
+    if status not in (200, 201, 204):
+        violations.append(
+            f"Expected successful PUT status (200/201/204), got {status!r}"
+        )
+
+    violations.extend(
+        _check_body_pair(
+            op["request_body"], after["body"], "operation.request_body", "after.body"
+        )
+    )
+    get_etag = after["etag"]
+    if not is_strong_etag(get_etag):
+        violations.append(f"after.etag must be a strong ETag, got {get_etag!r}")
+    if violations:
+        return violations
+
+    return _check_put_etag_value(
+        resp.get("put_etag"),
+        get_etag,
+        op["request_body"] == after["body"],
+        policy,
+    )
+
+
+def _check_precond_failed_condition_returns_412_and_preserves_state(
+    ex: InvariantExample, policy: PolicyConfig
+) -> list[str]:
+    """I-PRECOND-004: failed HTTP conditional precondition returns 412 (or 404 per policy) and preserves state."""
+    violations: list[str] = []
+    before = ex.before or {}
+    op = ex.operation or {}
+    resp = ex.response or {}
+    after = ex.after or {}
+
+    expected_status = 412
+    if (
+        op.get("method") == "DELETE"
+        and op.get("header") == "If-Match"
+        and before.get("exists") is False
+        and policy.delete_missing_if_match_mode == DeleteMissingIfMatchMode.RETURN_404
+    ):
+        expected_status = 404
+
+    status = resp.get("status")
+    if status != expected_status:
+        violations.append(f"Expected HTTP {expected_status}, got {status!r}")
+
+    for field in ("exists", "body", "etag"):
+        if field not in before or field not in after:
+            violations.append(f"Both before.{field} and after.{field} are required")
+        elif before[field] != after[field]:
+            violations.append(
+                f"Failed precondition mutated {field!r}: "
+                f"{before[field]!r} -> {after[field]!r}"
+            )
+
+    violations.extend(
+        _check_sync_token_unchanged(before, after, policy, "Failed precondition")
+    )
+    return violations
+
+
+def _check_precond_caldav_domain_rejection_preserves_collection(
+    ex: InvariantExample, policy: PolicyConfig
+) -> list[str]:
+    """I-PRECOND-005: CalDAV domain precondition failure returns 403/409 + DAV:error and preserves collection."""
+    violations: list[str] = []
+    before = ex.before or {}
+    op = ex.operation or {}
+    resp = ex.response or {}
+    after = ex.after or {}
+
+    status = resp.get("status")
+    if status not in policy.caldav_precondition_statuses:
+        violations.append(
+            f"Expected status in {sorted(policy.caldav_precondition_statuses)}, got {status!r}"
+        )
+
+    expected_error_tag = op.get("expected_error_tag")
+    if expected_error_tag is not None:
+        violations.extend(_check_dav_error_body(resp.get("body"), expected_error_tag))
+
+    if "resources" not in before or "resources" not in after:
+        violations.append("Both before.resources and after.resources are required")
+    elif before["resources"] != after["resources"]:
+        violations.append(
+            f"Rejected PUT mutated collection resources: "
+            f"{before['resources']!r} -> {after['resources']!r}"
+        )
+
+    violations.extend(
+        _check_sync_token_unchanged(before, after, policy, "Rejected PUT")
+    )
+    return violations
+
+
+INVARIANT_REGISTRY: dict[str, InvariantPredicate] = {
+    "precond_strong_etag_and_getetag_consistency": _check_precond_strong_etag_and_getetag_consistency,
+    "precond_etag_not_reused_for_different_body": _check_precond_etag_not_reused_for_different_body,
+    "precond_put_etag_octet_equality": _check_precond_put_etag_octet_equality,
+    "precond_failed_condition_returns_412_and_preserves_state": _check_precond_failed_condition_returns_412_and_preserves_state,
+    "precond_caldav_domain_rejection_preserves_collection": _check_precond_caldav_domain_rejection_preserves_collection,
+}
+
+
+def evaluate_invariant(
+    check_name: str,
+    example: InvariantExample,
+    *,
+    policy: PolicyConfig,
+) -> list[str]:
+    """Run a registered invariant predicate and return any violation messages."""
+    predicate = INVARIANT_REGISTRY.get(check_name)
+    if predicate is None:
+        raise KeyError(f"Unknown invariant check: {check_name!r}")
+    return predicate(example, policy)
+
+
+def evaluate_raw(
+    check_name: str,
+    *,
+    policy: PolicyConfig,
+    before: dict[str, Any] | None = None,
+    operation: dict[str, Any] | None = None,
+    response: dict[str, Any] | None = None,
+    after: dict[str, Any] | None = None,
+) -> list[str]:
+    """Convenience helper to evaluate a registered invariant on live observations."""
+    ex = InvariantExample(
+        name=check_name,
+        before=before,
+        operation=operation,
+        response=response,
+        after=after,
+    )
+    return evaluate_invariant(check_name, ex, policy=policy)

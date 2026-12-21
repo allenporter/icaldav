@@ -1,0 +1,108 @@
+{
+  "id": "I-PRECOND-002",
+  "title": "ETag Non-Reuse Across Different Representations",
+  "scope": "TRANSITION",
+  "authority": "MUST",
+  "citations": [
+    {
+      "rfc": 4918,
+      "section": "8.8",
+      "quote": "For any given URL, an \"ETag\" value MUST NOT be reused for different representations returned by GET."
+    },
+    {
+      "rfc": 4918,
+      "section": "8.8",
+      "quote": "Note that these considerations also apply to specific use cases, such as using PUT to create a new resource at a URL that has been mapped before, but has been deleted since then."
+    },
+    {
+      "rfc": 4918,
+      "section": "8.6",
+      "quote": "a WebDAV server SHOULD NOT change the ETag (or the Last-Modified time) for a resource that has an unchanged body and location."
+    }
+  ],
+  "statement": "For any given URL, an ETag value MUST NOT be reused when the representation returned by GET changes, including across a DELETE followed by a PUT at the same URL. For an in-place PUT with an unchanged body, stability is governed by IdenticalPutEtagMode.",
+  "rationale": "Reusing an ETag for distinct representations causes silent lost updates and stale client caches.",
+  "check": "precond_etag_not_reused_for_different_body",
+  "positive_examples": [
+    {
+      "name": "distinct-etag-on-modified-body",
+      "before": {
+        "body": "BEGIN:VCALENDAR\r\nSUMMARY:A\r\nEND:VCALENDAR",
+        "etag": "\"e1\""
+      },
+      "operation": {
+        "in_place": true
+      },
+      "after": {
+        "body": "BEGIN:VCALENDAR\r\nSUMMARY:B\r\nEND:VCALENDAR",
+        "etag": "\"e2\""
+      }
+    },
+    {
+      "name": "same-etag-on-identical-in-place-body",
+      "before": {
+        "body": "BEGIN:VCALENDAR\r\nSUMMARY:A\r\nEND:VCALENDAR",
+        "etag": "\"e1\""
+      },
+      "operation": {
+        "in_place": true
+      },
+      "after": {
+        "body": "BEGIN:VCALENDAR\r\nSUMMARY:A\r\nEND:VCALENDAR",
+        "etag": "\"e1\""
+      }
+    },
+    {
+      "name": "rotated-etag-allowed-across-delete-and-recreate",
+      "before": {
+        "body": "BEGIN:VCALENDAR\r\nSUMMARY:A\r\nEND:VCALENDAR",
+        "etag": "\"e1\""
+      },
+      "operation": {
+        "in_place": false
+      },
+      "after": {
+        "body": "BEGIN:VCALENDAR\r\nSUMMARY:A\r\nEND:VCALENDAR",
+        "etag": "\"e2\""
+      }
+    }
+  ],
+  "negative_examples": [
+    {
+      "name": "reused-etag-on-different-body",
+      "before": {
+        "body": "BEGIN:VCALENDAR\r\nSUMMARY:A\r\nEND:VCALENDAR",
+        "etag": "\"e1\""
+      },
+      "operation": {
+        "in_place": true
+      },
+      "after": {
+        "body": "BEGIN:VCALENDAR\r\nSUMMARY:B\r\nEND:VCALENDAR",
+        "etag": "\"e1\""
+      }
+    },
+    {
+      "name": "null-body-rejected",
+      "before": {
+        "body": null,
+        "etag": "\"e1\""
+      },
+      "after": {
+        "body": null,
+        "etag": "\"e1\""
+      }
+    },
+    {
+      "name": "missing-after-etag-rejected",
+      "before": {
+        "body": "BEGIN:VCALENDAR\r\nSUMMARY:A\r\nEND:VCALENDAR",
+        "etag": "\"e1\""
+      },
+      "after": {
+        "body": "BEGIN:VCALENDAR\r\nSUMMARY:B\r\nEND:VCALENDAR",
+        "etag": null
+      }
+    }
+  ]
+}

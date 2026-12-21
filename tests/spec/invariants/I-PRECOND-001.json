@@ -1,0 +1,88 @@
+{
+  "id": "I-PRECOND-001",
+  "title": "Strong ETag on Calendar Object Resources and DAV:getetag Consistency",
+  "scope": "RESOURCE",
+  "authority": "MUST",
+  "citations": [
+    {
+      "rfc": 4791,
+      "section": "5.3.4",
+      "quote": "The DAV:getetag property MUST be defined and set to a strong entity tag on all calendar object resources."
+    },
+    {
+      "rfc": 4791,
+      "section": "5.3.4",
+      "quote": "A response to a GET request targeted at a calendar object resource MUST contain an ETag response header field indicating the current value of the strong entity tag of the calendar object resource."
+    },
+    {
+      "rfc": 4918,
+      "section": "15.6",
+      "quote": "Contains the ETag header value (from Section 14.19 of [RFC2616]) as it would be returned by a GET without accept headers."
+    },
+    {
+      "rfc": 4918,
+      "section": "15.6",
+      "quote": "The getetag property MUST be defined on any DAV- compliant resource that returns the Etag header."
+    }
+  ],
+  "statement": "Every calendar object resource MUST return a strong quoted ETag header on GET (without accept headers) and expose the identical strong entity tag in its DAV:getetag property on PROPFIND.",
+  "rationale": "Clients rely on strong ETags and matching DAV:getetag values for conditional updates (If-Match) and ETag-diff synchronization.",
+  "check": "precond_strong_etag_and_getetag_consistency",
+  "positive_examples": [
+    {
+      "name": "matching-strong-etag",
+      "response": {
+        "get_etag": "\"abc123\"",
+        "propfind_getetag": "\"abc123\""
+      }
+    }
+  ],
+  "negative_examples": [
+    {
+      "name": "missing-get-etag",
+      "response": {
+        "get_etag": null,
+        "propfind_getetag": "\"abc123\""
+      }
+    },
+    {
+      "name": "missing-propfind-getetag",
+      "response": {
+        "get_etag": "\"abc123\"",
+        "propfind_getetag": null
+      }
+    },
+    {
+      "name": "missing-response",
+      "response": {}
+    },
+    {
+      "name": "weak-etag",
+      "response": {
+        "get_etag": "W/\"abc123\"",
+        "propfind_getetag": "W/\"abc123\""
+      }
+    },
+    {
+      "name": "unquoted-etag",
+      "response": {
+        "get_etag": "abc123",
+        "propfind_getetag": "abc123"
+      }
+    },
+    {
+      "name": "whitespace-padded-getetag",
+      "response": {
+        "get_etag": "\"abc123\"",
+        "propfind_getetag": " \"abc123\" "
+      }
+    },
+    {
+      "name": "get-propfind-mismatch",
+      "response": {
+        "get_etag": "\"abc123\"",
+        "propfind_getetag": "\"def456\""
+      }
+    }
+  ]
+}

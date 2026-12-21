@@ -1,0 +1,95 @@
+{
+  "id": "I-PRECOND-004",
+  "title": "Failed HTTP Conditional Precondition Returns 412 and Preserves State",
+  "scope": "TRANSITION",
+  "authority": "MUST",
+  "citations": [
+    {
+      "rfc": 4791,
+      "section": "5.3.2",
+      "quote": "The \"If-None-Match: *\" request header ensures that the client will not inadvertently overwrite an existing resource if the last path segment turned out to already be used."
+    },
+    {
+      "rfc": 4918,
+      "section": "8.6",
+      "quote": "Note also that weak ETags have certain restrictions in HTTP, e.g., these cannot be used in If-Match headers."
+    }
+  ],
+  "statement": "When an HTTP conditional precondition header (If-Match or If-None-Match) evaluates to false on PUT or DELETE, the server MUST reject the request with 412 Precondition Failed (or 404 on DELETE of a missing URL with If-Match under RETURN_404 policy) and leave resource existence, body, ETag, and (per policy) DAV:sync-token unchanged.",
+  "rationale": "Optimistic concurrency control depends on atomic rejection of stale writes without partial side effects.",
+  "check": "precond_failed_condition_returns_412_and_preserves_state",
+  "positive_examples": [
+    {
+      "name": "stale-if-match-rejected-412-unchanged",
+      "before": {
+        "exists": true,
+        "body": "ICS-1",
+        "etag": "\"e1\"",
+        "sync_token": "tok-1"
+      },
+      "operation": {
+        "method": "PUT",
+        "header": "If-Match"
+      },
+      "response": {
+        "status": 412
+      },
+      "after": {
+        "exists": true,
+        "body": "ICS-1",
+        "etag": "\"e1\"",
+        "sync_token": "tok-1"
+      }
+    }
+  ],
+  "negative_examples": [
+    {
+      "name": "stale-if-match-accepted-204",
+      "before": {
+        "exists": true,
+        "body": "ICS-1",
+        "etag": "\"e1\"",
+        "sync_token": "tok-1"
+      },
+      "operation": {
+        "method": "PUT",
+        "header": "If-Match"
+      },
+      "response": {
+        "status": 204
+      },
+      "after": {
+        "exists": true,
+        "body": "ICS-2",
+        "etag": "\"e2\"",
+        "sync_token": "tok-2"
+      }
+    },
+    {
+      "name": "rejected-412-but-mutated-body",
+      "before": {
+        "exists": true,
+        "body": "ICS-1",
+        "etag": "\"e1\"",
+        "sync_token": "tok-1"
+      },
+      "operation": {
+        "method": "PUT",
+        "header": "If-Match"
+      },
+      "response": {
+        "status": 412
+      },
+      "after": {
+        "exists": true,
+        "body": "ICS-2",
+        "etag": "\"e1\"",
+        "sync_token": "tok-1"
+      }
+    }
+  ],
+  "audit_notes": [
+    "HTTP/1.1 conditional header evaluation (RFC 9110 §13.1.1-13.1.2) is referenced transitively; RFC 9110 is not mirrored under docs/rfcs/.",
+    "WebDAV If header (RFC 4918 §10.4) is intentionally excluded from this invariant and tracked separately."
+  ]
+}
