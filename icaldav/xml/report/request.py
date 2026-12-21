@@ -15,7 +15,14 @@ from icaldav.engine.models import (
     SearchCriteria,
     SyncCollectionQuery,
 )
-from icaldav.filter import CompFilter, ParamFilter, PropFilter, TextMatch, TimeRange
+from icaldav.filter import (
+    Collation,
+    CompFilter,
+    ParamFilter,
+    PropFilter,
+    TextMatch,
+    TimeRange,
+)
 from icaldav.xml.namespaces import CALDAV, DAV, qname, strip_ns
 
 _CALDAV_TIME_RANGE = qname(CALDAV, "time-range")
@@ -36,7 +43,7 @@ def _optional_single_child(elem: ET.Element, tag: str, label: str) -> ET.Element
 
 def _parse_text_match(elem: ET.Element) -> TextMatch:
     """Parse a <C:text-match> element into a TextMatch dataclass (RFC 4791 §9.7.5)."""
-    collation = elem.get("collation", "i;ascii-casemap")
+    collation = elem.get("collation", Collation.ASCII_CASEMAP)
     negate_raw = elem.get("negate-condition", "no")
     if negate_raw not in ("yes", "no"):
         raise ValueError(
@@ -189,10 +196,11 @@ def parse_calendar_query(xml_bytes: bytes) -> CalendarQuery:
         if tag == "prop":
             props = _parse_props(child)
         elif tag == "filter":
-            for filter_child in child:
-                if strip_ns(filter_child.tag) == "comp-filter":
-                    comp_filter = _parse_comp_filter(filter_child)
-                    break
+            comp_filter_elem = _optional_single_child(
+                child, _CALDAV_COMP_FILTER, "CALDAV:comp-filter"
+            )
+            if comp_filter_elem is not None:
+                comp_filter = _parse_comp_filter(comp_filter_elem)
 
     if comp_filter is None:
         raise ValueError(

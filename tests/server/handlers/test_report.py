@@ -1,5 +1,7 @@
 """Unit tests for server REPORT handlers."""
 
+import xml.etree.ElementTree as ET
+
 import pytest
 from aiohttp.test_utils import TestClient, TestServer
 
@@ -7,6 +9,7 @@ from icaldav.client.client import CalDavClient
 from icaldav.server.router import create_app
 from icaldav.store.memory import MemoryStore
 from icaldav.store.principal import InMemoryPrincipalStore, PrincipalInfo
+from icaldav.xml.namespaces import CALDAV, DAV, qname
 from icaldav.xml.report.request import build_calendar_multiget_xml
 
 
@@ -282,4 +285,6 @@ async def test_report_calendar_query_unsupported_collation_returns_403() -> None
             headers={"Depth": "1", "Content-Type": "application/xml"},
         )
         assert resp.status == 403
-        assert "supported-collation" in await resp.text()
+        root = ET.fromstring(await resp.read())
+        assert root.tag == qname(DAV, "error")
+        assert root.find(qname(CALDAV, "supported-collation")) is not None

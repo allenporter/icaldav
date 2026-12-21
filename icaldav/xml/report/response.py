@@ -10,7 +10,7 @@ import xml.etree.ElementTree as ET
 
 from icaldav.engine.models import ReportMultiStatus
 from icaldav.store.types import ReportResource
-from icaldav.xml.namespaces import CALDAV, DAV, qname, strip_ns
+from icaldav.xml.namespaces import CALDAV, DAV, CalDavProp, DavProp, qname, strip_ns
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -54,12 +54,12 @@ def build_report_response(
         prop = ET.SubElement(propstat, qname(DAV, "prop"))
 
         if include_etag:
-            etag_elem = ET.SubElement(prop, qname(DAV, "getetag"))
+            etag_elem = ET.SubElement(prop, qname(DAV, DavProp.GETETAG))
             clean_etag = resource.etag.strip('"')
             etag_elem.text = f'"{clean_etag}"'
 
         if resource.ics_data is not None:
-            cal_data = ET.SubElement(prop, qname(CALDAV, "calendar-data"))
+            cal_data = ET.SubElement(prop, qname(CALDAV, CalDavProp.CALENDAR_DATA))
             cal_data.text = resource.ics_data
 
         status = ET.SubElement(propstat, qname(DAV, "status"))

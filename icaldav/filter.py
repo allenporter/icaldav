@@ -20,6 +20,8 @@ RFC References:
 
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
+from enum import StrEnum
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from ical.calendar import Calendar
 from ical.exceptions import CalendarError
@@ -36,7 +38,15 @@ _ASCII_LOWER = str.maketrans(
 )
 
 
-_SUPPORTED_COLLATIONS = frozenset({"i;ascii-casemap", "i;octet", "default"})
+class Collation(StrEnum):
+    """Supported CALDAV:text-match collations (RFC 4791 §7.5)."""
+
+    ASCII_CASEMAP = "i;ascii-casemap"
+    OCTET = "i;octet"
+    DEFAULT = "default"
+
+
+_SUPPORTED_COLLATIONS = frozenset(Collation)
 
 
 class UnsupportedFilterError(ValueError):
@@ -45,54 +55,6 @@ class UnsupportedFilterError(ValueError):
 
 class UnsupportedCollationError(ValueError):
     """Raised when a CALDAV:text-match specifies an unsupported collation (RFC 4791 §7.5)."""
-
-
-@dataclass
-class TextMatch:
-    """Represents a CALDAV:text-match filter element (RFC 4791 §9.7.5)."""
-
-    text: str
-    """Substring to match against property or parameter values."""
-
-    collation: str = "i;ascii-casemap"
-    """Collation identifier (`i;ascii-casemap` default or `i;octet`)."""
-
-    negate_condition: bool = False
-    """If True (`negate-condition="yes"`), matches when the substring does not match."""
-
-
-@dataclass
-class ParamFilter:
-    """Represents a CALDAV:param-filter element (RFC 4791 §9.7.3)."""
-
-    name: str
-    """iCalendar property parameter name (e.g. 'PARTSTAT', 'CN')."""
-
-    is_not_defined: bool = False
-    """If True, matches when the parameter is absent on the enclosing property."""
-
-    text_match: TextMatch | None = None
-    """Optional substring match against the parameter value."""
-
-
-@dataclass
-class PropFilter:
-    """Represents a CALDAV:prop-filter element (RFC 4791 §9.7.2)."""
-
-    name: str
-    """iCalendar property name (e.g. 'UID', 'SUMMARY', 'ATTENDEE')."""
-
-    is_not_defined: bool = False
-    """If True, matches when the property is absent on the enclosing component."""
-
-    time_range: "TimeRange | None" = None
-    """Optional time-range constraint for date/date-time properties."""
-
-    text_match: TextMatch | None = None
-    """Optional substring match against the property value."""
-
-    param_filters: list[ParamFilter] = field(default_factory=list)
-    """Nested parameter filters that must all match on the matched property."""
 
 
 @dataclass
@@ -127,6 +89,54 @@ class TimeRange:
     will match. Corresponds to the 'end' attribute of <C:time-range>.
     RFC 4791 §9.9.
     """
+
+
+@dataclass
+class TextMatch:
+    """Represents a CALDAV:text-match filter element (RFC 4791 §9.7.5)."""
+
+    text: str
+    """Substring to match against property or parameter values."""
+
+    collation: str = Collation.ASCII_CASEMAP
+    """Collation identifier (`i;ascii-casemap` default, `i;octet`, or `default`)."""
+
+    negate_condition: bool = False
+    """If True (`negate-condition="yes"`), matches when the substring does not match."""
+
+
+@dataclass
+class ParamFilter:
+    """Represents a CALDAV:param-filter element (RFC 4791 §9.7.3)."""
+
+    name: str
+    """iCalendar property parameter name (e.g. 'PARTSTAT', 'CN')."""
+
+    is_not_defined: bool = False
+    """If True, matches when the parameter is absent on the enclosing property."""
+
+    text_match: TextMatch | None = None
+    """Optional substring match against the parameter value."""
+
+
+@dataclass
+class PropFilter:
+    """Represents a CALDAV:prop-filter element (RFC 4791 §9.7.2)."""
+
+    name: str
+    """iCalendar property name (e.g. 'UID', 'SUMMARY', 'ATTENDEE')."""
+
+    is_not_defined: bool = False
+    """If True, matches when the property is absent on the enclosing component."""
+
+    time_range: TimeRange | None = None
+    """Optional time-range constraint for date/date-time properties."""
+
+    text_match: TextMatch | None = None
+    """Optional substring match against the property value."""
+
+    param_filters: list[ParamFilter] = field(default_factory=list)
+    """Nested parameter filters that must all match on the matched property."""
 
 
 @dataclass
@@ -208,6 +218,7 @@ def _journal_overlaps(journal: Journal, start_dt: datetime, end_dt: datetime) ->
 
 
 def _validate_text_match(tm: TextMatch | None) -> None:
+    """Validate that an optional TextMatch uses a supported RFC 4791 §7.5 collation."""
     if tm is not None and tm.collation not in _SUPPORTED_COLLATIONS:
         raise UnsupportedCollationError(
             f"Unsupported CALDAV:text-match collation: {tm.collation!r}"
@@ -215,6 +226,7 @@ def _validate_text_match(tm: TextMatch | None) -> None:
 
 
 def _validate_prop_filter(pf: PropFilter) -> None:
+    """Validate that a PropFilter and its nested ParamFilters use supported targets and collations."""
     if pf.name.upper().startswith("X-"):
         raise UnsupportedFilterError(
             f"Unsupported non-standard property filter: {pf.name!r}"
@@ -249,7 +261,7 @@ def validate_comp_filter(comp_filter: CompFilter) -> None:
 
 def _text_matches(value: str, tm: TextMatch) -> bool:
     """Evaluate a CALDAV:text-match against a property or parameter string value."""
-    if tm.collation == "i;octet":
+    if tm.collation == Collation.OCTET:
         matched = tm.text in value
     else:
         matched = tm.text.translate(_ASCII_LOWER) in value.translate(_ASCII_LOWER)
@@ -271,17 +283,39 @@ def _matches_param_filter(prop: ParsedProperty, pf: ParamFilter) -> bool:
     )
 
 
-def _prop_time_range_matches(value: str, tr: TimeRange) -> bool:
-    """Evaluate a CALDAV:time-range against a date/date-time property value."""
+def _parse_prop_dt(prop: ParsedProperty) -> datetime | None:
+    """Parse a date/date-time property value into a UTC datetime, honoring TZID if present."""
+    raw = prop.value.strip()
+    if not raw:
+        return None
+    tz: ZoneInfo | None = None
+    for param in prop.params or []:
+        if param.name.upper() == "TZID" and param.values:
+            try:
+                tz = ZoneInfo(str(param.values[0]))
+            except (ZoneInfoNotFoundError, ValueError):
+                tz = None
+            break
+    if "T" in raw.upper():
+        dt = datetime.fromisoformat(raw)
+        if dt.tzinfo is None:
+            return dt.replace(tzinfo=tz or UTC).astimezone(UTC)
+        return dt.astimezone(UTC)
+    d = date.fromisoformat(raw)
+    return datetime(d.year, d.month, d.day, tzinfo=tz or UTC).astimezone(UTC)
+
+
+def _prop_time_range_matches(prop: ParsedProperty, tr: TimeRange) -> bool:
+    """Evaluate a CALDAV:time-range against a date/date-time property."""
     try:
-        prop_dt = _parse_filter_dt(value)
+        prop_dt = _parse_prop_dt(prop)
     except ValueError:
         return False
     if prop_dt is None:
         return False
     start_dt = _parse_filter_dt(tr.start) or _MIN_DT
     end_dt = _parse_filter_dt(tr.end) or _MAX_DT
-    if "T" in value.upper():
+    if "T" in prop.value.upper():
         return start_dt <= prop_dt < end_dt
     return start_dt < (prop_dt + timedelta(days=1)) and end_dt > prop_dt
 
@@ -296,7 +330,7 @@ def _matches_prop_filter(comp: ParsedComponent, pf: PropFilter) -> bool:
         if pf.text_match is not None and not _text_matches(prop.value, pf.text_match):
             continue
         if pf.time_range is not None and not _prop_time_range_matches(
-            prop.value, pf.time_range
+            prop, pf.time_range
         ):
             continue
         if all(_matches_param_filter(prop, param_f) for param_f in pf.param_filters):
@@ -339,17 +373,65 @@ def _matches_comp_time_range(calendar: Calendar, sub_filter: CompFilter) -> bool
     return False
 
 
+def _prop_value(comp: ParsedComponent, name: str) -> str | None:
+    """Return the first property value matching `name` (case-insensitive), or None."""
+    target = name.upper()
+    for p in comp.properties:
+        if p.name.upper() == target:
+            return p.value
+    return None
+
+
+def _override_exdates_for_master(
+    parent: ParsedComponent, candidate: ParsedComponent
+) -> list[ParsedProperty]:
+    """Return synthetic EXDATE properties for sibling RECURRENCE-ID overrides of `candidate`."""
+    if _prop_value(candidate, "RECURRENCE-ID") is not None:
+        return []
+    uid = _prop_value(candidate, "UID")
+    if not uid:
+        return []
+    exdates: list[ParsedProperty] = []
+    for sib in parent.components:
+        if sib is candidate or sib.name.upper() != candidate.name.upper():
+            continue
+        if _prop_value(sib, "UID") != uid:
+            continue
+        for p in sib.properties:
+            if p.name.upper() == "RECURRENCE-ID":
+                exdates.append(
+                    ParsedProperty(name="exdate", value=p.value, params=p.params)
+                )
+    return exdates
+
+
 def _matches_single_comp_time_range(
     parent: ParsedComponent,
     candidate: ParsedComponent,
     comp_filter: CompFilter,
 ) -> bool:
     """Evaluate `comp_filter.time_range` scoped strictly to `candidate` (no cross-component split-brain)."""
+    if parent.name.upper() != "VCALENDAR" or comp_filter.name.upper() not in (
+        "VEVENT",
+        "VTODO",
+        "VJOURNAL",
+    ):
+        return False
     vtimezones = [c for c in parent.components if c.name.upper() == "VTIMEZONE"]
+    exdates = _override_exdates_for_master(parent, candidate)
+    scoped_candidate = (
+        ParsedComponent(
+            name=candidate.name,
+            properties=[*candidate.properties, *exdates],
+            components=candidate.components,
+        )
+        if exdates
+        else candidate
+    )
     scoped = ParsedComponent(
         name=parent.name,
         properties=parent.properties,
-        components=[*vtimezones, candidate],
+        components=[*vtimezones, scoped_candidate],
     )
     scoped_cal = Calendar.model_validate(scoped.as_dict())
     return _matches_comp_time_range(scoped_cal, comp_filter)
@@ -382,10 +464,14 @@ def _matches_comp_node(
             for sub in comp_filter.comp_filters
         ):
             continue
-        if comp_filter.time_range is not None and not _matches_single_comp_time_range(
-            parent, candidate, comp_filter
-        ):
-            continue
+        if comp_filter.time_range is not None:
+            matched_tr = (
+                calendar is not None and _matches_comp_time_range(calendar, comp_filter)
+                if len(matching) == 1
+                else _matches_single_comp_time_range(parent, candidate, comp_filter)
+            )
+            if not matched_tr:
+                continue
         return True
     return False
 
