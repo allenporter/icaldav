@@ -7,26 +7,36 @@
     {
       "rfc": 4918,
       "section": "9.2",
+      "line_start": 2437,
+      "line_end": 2438,
       "quote": "Servers MUST process PROPPATCH instructions in document order (an exception to the normal rule that ordering is irrelevant)."
     },
     {
       "rfc": 4918,
       "section": "9.2",
+      "line_start": 2439,
+      "line_end": 2441,
       "quote": "Instructions MUST either all be executed or none executed. Thus, if any error occurs during processing, all executed instructions MUST be undone and a proper error result returned."
     },
     {
       "rfc": 4918,
       "section": "9.2",
+      "line_start": 2445,
+      "line_end": 2448,
       "quote": "If a server attempts to make any of the property changes in a PROPPATCH request (i.e., the request is not rejected for high-level errors before processing the body), the response MUST be a Multi- Status response as described in Section 9.2.1."
     },
     {
       "rfc": 4918,
       "section": "9.2.1",
+      "line_start": 2486,
+      "line_end": 2487,
       "quote": "424 (Failed Dependency) - The property change could not be made because of another property change that failed."
     },
     {
       "rfc": 4918,
       "section": "14.23",
+      "line_start": 4863,
+      "line_end": 4864,
       "quote": "Specifying the removal of a property that does not exist is not an error."
     }
   ],

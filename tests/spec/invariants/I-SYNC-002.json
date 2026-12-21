@@ -7,11 +7,15 @@
     {
       "rfc": 6578,
       "section": "3.4",
+      "line_start": 497,
+      "line_end": 501,
       "quote": "When the DAV:sync-collection request contains an empty DAV:sync-token element, the server MUST return all member URLs of the collection (taking account of the DAV:sync-level XML element value as per Section 3.3, and optional truncation of the result set as per Section 3.6) and it MUST NOT return any removed member URLs."
     },
     {
       "rfc": 6578,
       "section": "3.2",
+      "line_start": 367,
+      "line_end": 368,
       "quote": "A given member URL MUST appear only once in the response."
     }
   ],

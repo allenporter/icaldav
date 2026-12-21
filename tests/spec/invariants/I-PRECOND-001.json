@@ -7,21 +7,29 @@
     {
       "rfc": 4791,
       "section": "5.3.4",
+      "line_start": 1564,
+      "line_end": 1565,
       "quote": "The DAV:getetag property MUST be defined and set to a strong entity tag on all calendar object resources."
     },
     {
       "rfc": 4791,
       "section": "5.3.4",
+      "line_start": 1575,
+      "line_end": 1577,
       "quote": "A response to a GET request targeted at a calendar object resource MUST contain an ETag response header field indicating the current value of the strong entity tag of the calendar object resource."
     },
     {
       "rfc": 4918,
       "section": "15.6",
+      "line_start": 5172,
+      "line_end": 5174,
       "quote": "Contains the ETag header value (from Section 14.19 of [RFC2616]) as it would be returned by a GET without accept headers."
     },
     {
       "rfc": 4918,
       "section": "15.6",
+      "line_start": 5186,
+      "line_end": 5187,
       "quote": "The getetag property MUST be defined on any DAV- compliant resource that returns the Etag header."
     }
   ],

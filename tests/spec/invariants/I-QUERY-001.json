@@ -7,16 +7,22 @@
     {
       "rfc": 4791,
       "section": "7.9",
+      "line_start": 3498,
+      "line_end": 3500,
       "quote": "As a result, the \"Depth\" header MUST be ignored by the server and SHOULD NOT be sent by the client."
     },
     {
       "rfc": 4791,
       "section": "7.9",
+      "line_start": 3504,
+      "line_end": 3505,
       "quote": "The response body for a successful request MUST be a DAV: multistatus XML element."
     },
     {
       "rfc": 4791,
       "section": "7.9",
+      "line_start": 3507,
+      "line_end": 3510,
       "quote": "The response body for a successful CALDAV:calendar-multiget REPORT request MUST contain a DAV:response element for each calendar object resource referenced by the provided set of DAV:href elements."
     }
   ],

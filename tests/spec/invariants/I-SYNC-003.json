@@ -7,21 +7,29 @@
     {
       "rfc": 6578,
       "section": "3.2",
+      "line_start": 376,
+      "line_end": 379,
       "quote": "For members that have changed (i.e., are new or have had their mapped resource modified), the DAV:response MUST contain at least one DAV:propstat element and MUST NOT contain any DAV:status element."
     },
     {
       "rfc": 6578,
       "section": "3.2",
+      "line_start": 381,
+      "line_end": 383,
       "quote": "For members that have been removed, the DAV:response MUST contain one DAV:status with a value set to '404 Not Found' and MUST NOT contain any DAV:propstat element."
     },
     {
       "rfc": 6578,
       "section": "3.5.1",
+      "line_start": 532,
+      "line_end": 535,
       "quote": "In the case where a mapping between a member URL and the target collection was removed, then a new mapping with the same URI was created, the member URL MUST be reported as changed and MUST NOT be reported as removed."
     },
     {
       "rfc": 6578,
       "section": "3.5.2",
+      "line_start": 572,
+      "line_end": 574,
       "quote": "If a member was added (and its mapped resource possibly modified), then removed between two synchronization report requests, it MUST be reported as removed."
     }
   ],

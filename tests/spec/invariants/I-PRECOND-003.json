@@ -7,11 +7,15 @@
     {
       "rfc": 4791,
       "section": "5.3.4",
+      "line_start": 1579,
+      "line_end": 1582,
       "quote": "Servers SHOULD return a strong entity tag (ETag header) in a PUT response when the stored calendar object resource is equivalent by octet equality to the calendar object resource submitted in the body of the PUT request."
     },
     {
       "rfc": 4791,
       "section": "5.3.4",
+      "line_start": 1590,
+      "line_end": 1594,
       "quote": "In the case where the data stored by a server as a result of a PUT request is not equivalent by octet equality to the submitted calendar object resource, the behavior of the ETag response header is not specified here, with the exception that a strong entity tag MUST NOT be returned in the response."
     }
   ],

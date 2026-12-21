@@ -7,26 +7,36 @@
     {
       "rfc": 4791,
       "section": "9.9",
+      "line_start": 5014,
+      "line_end": 5016,
       "quote": "The \"start\" attribute specifies the inclusive start of the time range, and the \"end\" attribute specifies the non-inclusive end of the time range."
     },
     {
       "rfc": 4791,
       "section": "9.9",
+      "line_start": 5016,
+      "line_end": 5017,
       "quote": "Both attributes MUST be specified as \"date with UTC time\" value."
     },
     {
       "rfc": 4791,
       "section": "9.9",
+      "line_start": 5017,
+      "line_end": 5019,
       "quote": "Time ranges open at one end can be specified by including only one attribute; however, at least one attribute MUST always be present in the CALDAV:time-range element."
     },
     {
       "rfc": 4791,
       "section": "9.9",
+      "line_start": 5022,
+      "line_end": 5024,
       "quote": "If both \"start\" and \"end\" are present, the value of the \"end\" attribute MUST be greater than the value of the \"start\" attribute."
     },
     {
       "rfc": 4791,
       "section": "7.8",
+      "line_start": 2026,
+      "line_end": 2027,
       "quote": "(CALDAV:valid-filter): The CALDAV:filter XML element (see Section 9.7) specified in the REPORT request MUST be valid."
     }
   ],

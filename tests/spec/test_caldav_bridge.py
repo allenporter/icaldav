@@ -50,21 +50,25 @@ SAMPLE_VEVENT = (
 
 
 def test_verify_citation_accepts_verbatim_rfc_quote() -> None:
-    """Real verbatim quote from mirrored RFC 4791 passes verification."""
+    """Real line-pinned verbatim quote from mirrored RFC 4791 passes verification."""
     citation = RfcCitation(
         rfc=4791,
         section="4.1",
+        line_start=469,
+        line_end=470,
         quote="Calendar object resources contained in calendar collections MUST NOT specify the iCalendar METHOD property.",
     )
     verify_citation(citation)
 
 
 def test_verify_citation_accepts_quote_spanning_rfc_page_break() -> None:
-    """Real verbatim quote crossing an RFC page header/footer passes verification."""
-    # Spans page 7 -> page 8 break in docs/rfcs/rfc4791.txt
+    """Real line-pinned verbatim quote crossing an RFC page header/footer passes verification."""
+    # Spans page 7 -> page 8 break in docs/rfcs/rfc4791.txt (§3.1)
     cross_page = RfcCitation(
         rfc=4791,
-        section="3",
+        section="3.1",
+        line_start=390,
+        line_end=399,
         quote=(
             "supports the functionality defined in this specification at any "
             "point within the root of the repository."
@@ -78,16 +82,110 @@ def test_verify_citation_canary_rejects_mutated_quote() -> None:
     bad_citation = RfcCitation(
         rfc=4791,
         section="4.1",
+        line_start=469,
+        line_end=470,
         quote="Calendar object resources contained in calendar collections SHOULD NOT specify the iCalendar METHOD property.",
     )
     with pytest.raises(ValueError, match="Citation quote not found verbatim"):
         verify_citation(bad_citation)
 
 
+def test_verify_citation_canary_rejects_wrong_line_range() -> None:
+    """Negative canary: a real quote pinned to the wrong line range MUST fail loudly."""
+    wrong_lines = RfcCitation(
+        rfc=4791,
+        section="4.1",
+        line_start=471,
+        line_end=475,
+        quote="Calendar object resources contained in calendar collections MUST NOT specify the iCalendar METHOD property.",
+    )
+    with pytest.raises(ValueError, match="Citation quote not found verbatim"):
+        verify_citation(wrong_lines)
+
+
+def test_verify_citation_canary_rejects_wrong_section() -> None:
+    """Negative canary: claiming the wrong enclosing RFC section or smuggling across sections MUST fail."""
+    wrong_section = RfcCitation(
+        rfc=4791,
+        section="3",
+        line_start=390,
+        line_end=399,
+        quote=(
+            "supports the functionality defined in this specification at any "
+            "point within the root of the repository."
+        ),
+    )
+    with pytest.raises(ValueError, match="Citation section mismatch"):
+        verify_citation(wrong_section)
+
+    cross_section_smuggle = RfcCitation(
+        rfc=4791,
+        section="9.9",
+        line_start=5242,
+        line_end=5255,
+        quote="CALDAV:calendar-multiget",
+    )
+    with pytest.raises(ValueError, match="Citation section mismatch"):
+        verify_citation(cross_section_smuggle)
+
+
+def test_verify_citation_canary_rejects_loose_line_span() -> None:
+    """Negative canary: padding line_start or line_end beyond the minimal matching span MUST fail."""
+    padded_start = RfcCitation(
+        rfc=4791,
+        section="4.1",
+        line_start=468,
+        line_end=470,
+        quote="Calendar object resources contained in calendar collections MUST NOT specify the iCalendar METHOD property.",
+    )
+    with pytest.raises(ValueError, match="line_start .* is loose"):
+        verify_citation(padded_start)
+
+    padded_end = RfcCitation(
+        rfc=4791,
+        section="4.1",
+        line_start=469,
+        line_end=471,
+        quote="Calendar object resources contained in calendar collections MUST NOT specify the iCalendar METHOD property.",
+    )
+    with pytest.raises(ValueError, match="line_end .* is loose"):
+        verify_citation(padded_end)
+
+
+def test_verify_citation_accepts_appendix_section() -> None:
+    """Appendix section headers (including bare RFC 4918 A.1. subsections) are verified cleanly."""
+    appendix_cit = RfcCitation(
+        rfc=4918,
+        section="Appendix A.1",
+        line_start=6507,
+        line_end=6508,
+        quote="XML supports two mechanisms for indicating that an XML element does not have any content.",
+    )
+    verify_citation(appendix_cit)
+
+
+def test_verify_citation_canary_rejects_invalid_line_bounds() -> None:
+    """Negative canary: out-of-range or inverted line bounds MUST fail loudly."""
+    with pytest.raises(ValueError, match="line_start must be >= 1"):
+        RfcCitation(rfc=4791, section="4.1", line_start=0, line_end=1, quote="x")
+    with pytest.raises(ValueError, match="line_end .* must be >= line_start"):
+        RfcCitation(rfc=4791, section="4.1", line_start=10, line_end=5, quote="x")
+    with pytest.raises(ValueError, match="exceeds RFC 4791 length"):
+        verify_citation(
+            RfcCitation(
+                rfc=4791, section="4.1", line_start=469, line_end=999999, quote="x"
+            )
+        )
+
+
 def test_verify_citation_canary_rejects_missing_rfc() -> None:
     """Negative canary: referencing an unmirrored RFC number fails loudly."""
     with pytest.raises(FileNotFoundError, match="rfc999999.txt"):
-        verify_citation(RfcCitation(rfc=999999, section="1", quote="anything"))
+        verify_citation(
+            RfcCitation(
+                rfc=999999, section="1", line_start=1, line_end=1, quote="anything"
+            )
+        )
 
 
 @pytest.mark.parametrize(

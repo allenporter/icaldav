@@ -7,11 +7,15 @@
     {
       "rfc": 4791,
       "section": "7.9",
+      "line_start": 3495,
+      "line_end": 3498,
       "quote": "If the Request-URI is a collection resource, then the DAV:href elements MUST refer to calendar object resources within that collection, and they MAY refer to calendar object resources at any depth within the collection."
     },
     {
       "rfc": 4791,
       "section": "7.9",
+      "line_start": 3513,
+      "line_end": 3516,
       "quote": "In the case of an error accessing any of the provided DAV:href resources, the server MUST return the appropriate error status code in the DAV:status element of the corresponding DAV:response element."
     }
   ],

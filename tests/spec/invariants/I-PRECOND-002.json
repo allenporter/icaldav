@@ -7,16 +7,22 @@
     {
       "rfc": 4918,
       "section": "8.8",
+      "line_start": 1915,
+      "line_end": 1916,
       "quote": "For any given URL, an \"ETag\" value MUST NOT be reused for different representations returned by GET."
     },
     {
       "rfc": 4918,
       "section": "8.8",
+      "line_start": 1929,
+      "line_end": 1931,
       "quote": "Note that these considerations also apply to specific use cases, such as using PUT to create a new resource at a URL that has been mapped before, but has been deleted since then."
     },
     {
       "rfc": 4918,
       "section": "8.6",
+      "line_start": 1876,
+      "line_end": 1878,
       "quote": "a WebDAV server SHOULD NOT change the ETag (or the Last-Modified time) for a resource that has an unchanged body and location."
     }
   ],
