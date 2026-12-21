@@ -33,6 +33,15 @@ class SyncCollectionQuery:
 
     RFC Reference:
         - RFC 6578 Section 3: sync-collection REPORT.
+
+    Attributes:
+        sync_token: Prior collection sync-token URI from `<DAV:sync-token>`, or empty
+            string `""` to request an initial synchronization (RFC 6578 §3.2).
+        sync_level: Synchronization scope from `<DAV:sync-level>` (RFC 6578 §3.3):
+            `"1"` for immediate internal members, `"infinite"` for all descendant
+            members, or `None` when omitted by programmatic callers.
+        limit: Optional positive maximum number of member responses to return per
+            page from `<DAV:limit><DAV:nresults>` (RFC 6578 §3.7).
     """
 
     sync_token: str
