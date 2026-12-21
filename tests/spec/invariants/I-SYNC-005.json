@@ -1,0 +1,222 @@
+{
+  "id": "I-SYNC-005",
+  "title": "Result Limiting, Truncation 507 Signal, and Pagination Convergence",
+  "scope": "COLLECTION",
+  "authority": "MUST",
+  "citations": [
+    {
+      "rfc": 6578,
+      "section": "3.6",
+      "quote": "If the result set is truncated, the response MUST use status code 207 (Multi-Status), return a DAV:multistatus response body, and indicate a status of 507 (Insufficient Storage) for the request-URI."
+    },
+    {
+      "rfc": 6578,
+      "section": "3.6",
+      "quote": "When truncation occurs, the DAV:sync-token value returned in the response MUST represent the correct state for the partial set of changes returned. That allows the client to use the returned DAV:sync-token to fetch the next set of changes."
+    },
+    {
+      "rfc": 6578,
+      "section": "3.7",
+      "quote": "If a server is unable to truncate the result at or below the requested number, then it MUST fail the request with a DAV:number-of-matches-within-limits postcondition error. When the results can be correctly limited by the server, the server MUST follow the rules above for indicating a result set truncation to the client."
+    }
+  ],
+  "statement": "When a DAV:sync-collection request specifies DAV:limit/DAV:nresults k and total reportable changes exceed k, the server MUST either fail with a top-level DAV:number-of-matches-within-limits postcondition error (e.g. 507) or return 207 Multi-Status pages each with <= k members, a 507 Insufficient Storage DAV:response for the collection request-URI on truncated pages, and an intermediate DAV:sync-token that terminates and converges to the exact un-truncated set.",
+  "rationale": "Without the 507 truncation indicator and consistent intermediate sync tokens, clients cannot tell whether more pages remain or safely resume without missing changes.",
+  "check": "sync_limit_truncation_and_convergence",
+  "positive_examples": [
+    {
+      "name": "two-page-truncation-with-507-converges",
+      "before": {
+        "collection_href": "/work/",
+        "expected_hrefs": ["/work/a.ics", "/work/b.ics", "/work/c.ics"]
+      },
+      "operation": {
+        "limit": 2
+      },
+      "response": {
+        "pages": [
+          {
+            "status": 207,
+            "member_hrefs": ["/work/a.ics", "/work/b.ics"],
+            "has_collection_507": true,
+            "sync_token": "data:,2"
+          },
+          {
+            "status": 207,
+            "member_hrefs": ["/work/c.ics"],
+            "has_collection_507": false,
+            "sync_token": "data:,3"
+          }
+        ]
+      }
+    },
+    {
+      "name": "top-level-507-rejection-with-postcondition-error",
+      "before": {
+        "collection_href": "/work/",
+        "expected_hrefs": ["/work/a.ics", "/work/b.ics"]
+      },
+      "operation": {
+        "limit": 1
+      },
+      "response": {
+        "top_level_error": {
+          "status": 507,
+          "body": "<D:error xmlns:D=\"DAV:\"><D:number-of-matches-within-limits/></D:error>"
+        }
+      }
+    }
+  ],
+  "negative_examples": [
+    {
+      "name": "truncated-page-missing-507-collection-response",
+      "before": {
+        "collection_href": "/work/",
+        "expected_hrefs": ["/work/a.ics", "/work/b.ics", "/work/c.ics"]
+      },
+      "operation": {
+        "limit": 2
+      },
+      "response": {
+        "pages": [
+          {
+            "status": 207,
+            "member_hrefs": ["/work/a.ics", "/work/b.ics"],
+            "has_collection_507": false,
+            "sync_token": "data:,2"
+          },
+          {
+            "status": 207,
+            "member_hrefs": ["/work/c.ics"],
+            "has_collection_507": false,
+            "sync_token": "data:,3"
+          }
+        ]
+      }
+    },
+    {
+      "name": "page-exceeds-requested-limit",
+      "before": {
+        "collection_href": "/work/",
+        "expected_hrefs": ["/work/a.ics", "/work/b.ics", "/work/c.ics"]
+      },
+      "operation": {
+        "limit": 2
+      },
+      "response": {
+        "pages": [
+          {
+            "status": 207,
+            "member_hrefs": ["/work/a.ics", "/work/b.ics", "/work/c.ics"],
+            "has_collection_507": false,
+            "sync_token": "data:,3"
+          }
+        ]
+      }
+    },
+    {
+      "name": "final-page-still-signals-507",
+      "before": {
+        "collection_href": "/work/",
+        "expected_hrefs": ["/work/a.ics", "/work/b.ics"]
+      },
+      "operation": {
+        "limit": 2
+      },
+      "response": {
+        "pages": [
+          {
+            "status": 207,
+            "member_hrefs": ["/work/a.ics", "/work/b.ics"],
+            "has_collection_507": true,
+            "sync_token": "data:,2"
+          }
+        ]
+      }
+    },
+    {
+      "name": "pages-miss-expected-member",
+      "before": {
+        "collection_href": "/work/",
+        "expected_hrefs": ["/work/a.ics", "/work/b.ics", "/work/c.ics"]
+      },
+      "operation": {
+        "limit": 2
+      },
+      "response": {
+        "pages": [
+          {
+            "status": 207,
+            "member_hrefs": ["/work/a.ics", "/work/b.ics"],
+            "has_collection_507": true,
+            "sync_token": "data:,2"
+          },
+          {
+            "status": 207,
+            "member_hrefs": [],
+            "has_collection_507": false,
+            "sync_token": "data:,3"
+          }
+        ]
+      }
+    },
+    {
+      "name": "top-level-rejection-missing-postcondition-xml",
+      "before": {
+        "collection_href": "/work/",
+        "expected_hrefs": ["/work/a.ics", "/work/b.ics"]
+      },
+      "operation": {
+        "limit": 1
+      },
+      "response": {
+        "top_level_error": {
+          "status": 507,
+          "body": "Insufficient Storage"
+        }
+      }
+    },
+    {
+      "name": "top-level-rejection-when-within-limit",
+      "before": {
+        "collection_href": "/work/",
+        "expected_hrefs": ["/work/a.ics", "/work/b.ics"]
+      },
+      "operation": {
+        "limit": 5
+      },
+      "response": {
+        "top_level_error": {
+          "status": 507,
+          "body": "<D:error xmlns:D=\"DAV:\"><D:number-of-matches-within-limits/></D:error>"
+        }
+      }
+    },
+    {
+      "name": "duplicate-page-sync-token-infinite-loop",
+      "before": {
+        "collection_href": "/work/",
+        "expected_hrefs": ["/work/a.ics", "/work/b.ics", "/work/c.ics"]
+      },
+      "operation": {
+        "limit": 2
+      },
+      "response": {
+        "pages": [
+          {
+            "status": 207,
+            "member_hrefs": ["/work/a.ics", "/work/b.ics"],
+            "has_collection_507": true,
+            "sync_token": "data:,2"
+          },
+          {
+            "status": 207,
+            "member_hrefs": ["/work/c.ics"],
+            "has_collection_507": false,
+            "sync_token": "data:,2"
+          }
+        ]
+      }
+    }
+  ]
+}
