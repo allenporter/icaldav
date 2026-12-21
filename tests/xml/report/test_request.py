@@ -82,3 +82,75 @@ def test_parse_principal_property_search() -> None:
     assert req.criteria[0].match == "bernard"
 
     assert parse_principal_property_search(b"").criteria == []
+
+
+def test_parse_calendar_query_prop_and_param_filters() -> None:
+    """Parse nested comp-filter, is-not-defined, prop-filter, param-filter, and text-match."""
+    xml_bytes = b"""<?xml version="1.0" encoding="utf-8"?>
+    <c:calendar-query xmlns:c="urn:ietf:params:xml:ns:caldav" xmlns:d="DAV:">
+        <d:prop><c:calendar-data/></d:prop>
+        <c:filter>
+            <c:comp-filter name="VCALENDAR">
+                <c:comp-filter name="VTODO"><c:is-not-defined/></c:comp-filter>
+                <c:comp-filter name="VEVENT">
+                    <c:prop-filter name="ATTENDEE">
+                        <c:text-match collation="i;octet" negate-condition="yes">bob</c:text-match>
+                        <c:param-filter name="PARTSTAT">
+                            <c:text-match>ACCEPTED</c:text-match>
+                        </c:param-filter>
+                    </c:prop-filter>
+                </c:comp-filter>
+            </c:comp-filter>
+        </c:filter>
+    </c:calendar-query>
+    """
+    req = parse_calendar_query(xml_bytes)
+    assert len(req.comp_filter.comp_filters) == 2
+    vtodo_f, vevent_f = req.comp_filter.comp_filters
+    assert vtodo_f.name == "VTODO" and vtodo_f.is_not_defined is True
+    assert len(vevent_f.prop_filters) == 1
+    pf = vevent_f.prop_filters[0]
+    assert pf.name == "ATTENDEE"
+    assert pf.text_match is not None
+    assert pf.text_match.text == "bob"
+    assert pf.text_match.collation == "i;octet"
+    assert pf.text_match.negate_condition is True
+    assert len(pf.param_filters) == 1
+    assert pf.param_filters[0].name == "PARTSTAT"
+    assert pf.param_filters[0].text_match is not None
+    assert pf.param_filters[0].text_match.text == "ACCEPTED"
+
+
+@pytest.mark.parametrize(
+    "filter_inner",
+    [
+        '<c:comp-filter name="VCALENDAR"><c:comp-filter/></c:comp-filter>',
+        '<c:comp-filter name="VCALENDAR"><c:comp-filter name="VEVENT"><c:is-not-defined/><c:comp-filter name="VALARM"/></c:comp-filter></c:comp-filter>',
+        '<c:comp-filter name="VCALENDAR"><c:comp-filter name="VEVENT"><c:time-range start="20260701T000000Z"/><c:time-range end="20260801T000000Z"/></c:comp-filter></c:comp-filter>',
+        '<c:comp-filter name="VCALENDAR"><c:comp-filter name="VEVENT"><c:prop-filter name="UID"><c:is-not-defined/><c:text-match>a</c:text-match></c:prop-filter></c:comp-filter></c:comp-filter>',
+        '<c:comp-filter name="VCALENDAR"><c:comp-filter name="VEVENT"><c:prop-filter name="DTSTART"><c:time-range start="20260701T000000Z"/><c:text-match>2026</c:text-match></c:prop-filter></c:comp-filter></c:comp-filter>',
+        '<c:comp-filter name="VCALENDAR"><c:comp-filter name="VEVENT"><c:prop-filter name="UID"><c:text-match>a</c:text-match><c:text-match>b</c:text-match></c:prop-filter></c:comp-filter></c:comp-filter>',
+        '<c:comp-filter name="VCALENDAR"><c:comp-filter name="VEVENT"><c:prop-filter name="UID"><c:text-match negate-condition="maybe">a</c:text-match></c:prop-filter></c:comp-filter></c:comp-filter>',
+        '<c:comp-filter name="VCALENDAR"><c:comp-filter name="VEVENT"><c:prop-filter name="ATTENDEE"><c:param-filter name="CN"><c:is-not-defined/><c:is-not-defined/></c:param-filter></c:prop-filter></c:comp-filter></c:comp-filter>',
+    ],
+    ids=[
+        "missing-comp-name",
+        "comp-is-not-defined-with-child",
+        "comp-duplicate-time-range",
+        "prop-is-not-defined-with-text-match",
+        "prop-time-range-with-text-match",
+        "prop-duplicate-text-match",
+        "invalid-negate-condition",
+        "param-duplicate-is-not-defined",
+    ],
+)
+def test_parse_calendar_query_rejects_malformed_filters(filter_inner: str) -> None:
+    """RFC 4791 §9.7: malformed or duplicate filter child elements raise ValueError."""
+    xml_bytes = (
+        '<?xml version="1.0" encoding="utf-8"?>'
+        '<c:calendar-query xmlns:c="urn:ietf:params:xml:ns:caldav" xmlns:d="DAV:">'
+        f"<d:prop><d:getetag/></d:prop><c:filter>{filter_inner}</c:filter>"
+        "</c:calendar-query>"
+    ).encode("utf-8")
+    with pytest.raises(ValueError):
+        parse_calendar_query(xml_bytes)

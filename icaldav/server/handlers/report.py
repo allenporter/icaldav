@@ -10,11 +10,12 @@ from aiohttp import web
 
 from icaldav.engine.core import CoreWebDavEngine
 from icaldav.engine.models import PrincipalSearchQuery
+from icaldav.filter import UnsupportedCollationError, UnsupportedFilterError
 from icaldav.server.handlers.decorators import path_args
 from icaldav.store.principal import InMemoryPrincipalStore, PrincipalStore
 from icaldav.store.types import CollectionPath, InvalidSyncTokenError, LocalStore
 from icaldav.xml.error import build_dav_error_xml
-from icaldav.xml.namespaces import DAV
+from icaldav.xml.namespaces import CALDAV, DAV
 from icaldav.xml.propfind.response import build_propfind_response_xml
 from icaldav.xml.report.request import (
     parse_calendar_multiget,
@@ -52,7 +53,7 @@ class ReportHandler:
             return web.Response(status=400, text="Invalid XML")
 
         if root_tag == "calendar-query":
-            return await self._handle_calendar_query(collection_id, body_bytes)
+            return await self._handle_calendar_query(request, collection_id, body_bytes)
         elif root_tag == "calendar-multiget":
             return await self._handle_calendar_multiget(collection_id, body_bytes)
         elif root_tag == "principal-property-search":
@@ -126,12 +127,41 @@ class ReportHandler:
         )
 
     async def _handle_calendar_query(
-        self, collection_id: str, body_bytes: bytes
+        self, request: web.Request, collection_id: str, body_bytes: bytes
     ) -> web.Response:
         """Evaluate a calendar-query REPORT against stored resources."""
-        query = parse_calendar_query(body_bytes)
+        depths = request.headers.getall("Depth", [])
+        if len(depths) > 1:
+            return web.Response(status=400, text="Duplicate Depth headers")
+        depth = depths[0].strip().lower() if depths else "0"
+        if depth not in ("0", "1", "infinity"):
+            return web.Response(status=400, text=f"Invalid Depth header: {depth!r}")
+
+        try:
+            query = parse_calendar_query(body_bytes)
+        except ValueError as err:
+            return web.Response(status=400, text=str(err))
+
         coll = CollectionPath.parse(f"/{collection_id}" if collection_id else "/")
-        result = await self.engine.evaluate_calendar_query(self.store, coll, query)
+        try:
+            result = await self.engine.evaluate_calendar_query(
+                self.store, coll, query, depth=depth
+            )
+        except UnsupportedFilterError:
+            return web.Response(
+                status=403,
+                body=build_dav_error_xml(CALDAV, "supported-filter"),
+                content_type="application/xml",
+                charset="utf-8",
+            )
+        except UnsupportedCollationError:
+            return web.Response(
+                status=403,
+                body=build_dav_error_xml(CALDAV, "supported-collation"),
+                content_type="application/xml",
+                charset="utf-8",
+            )
+
         xml_bytes = build_report_response(result)
         return web.Response(
             status=207,

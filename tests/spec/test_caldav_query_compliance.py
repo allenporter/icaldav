@@ -176,10 +176,6 @@ async def test_i_query_001_multiget_getetag_only_projection(
         )
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="I-QUERY-001 burndown: build_report_response always emits <D:getetag> even when only <C:calendar-data/> was requested",
-)
 @pytest.mark.parametrize("backend", BACKENDS)
 async def test_i_query_001_multiget_exact_prop_projection_no_unsolicited_getetag(
     backend: StoreBackend,
@@ -425,10 +421,6 @@ async def test_i_query_003_comp_filter_depth_1_matches_component_type(
         )
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="I-QUERY-003 burndown: calendar-query ignores Depth:0 / absent Depth header and evaluates members",
-)
 @pytest.mark.parametrize("backend", BACKENDS)
 @pytest.mark.parametrize("depth", [None, "0"], ids=["omitted", "0"])
 async def test_i_query_003_depth_zero_returns_empty_multistatus(
@@ -470,10 +462,6 @@ async def test_i_query_003_depth_zero_returns_empty_multistatus(
         )
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="I-QUERY-003 burndown: _parse_comp_filter ignores <C:is-not-defined/>",
-)
 @pytest.mark.parametrize("backend", BACKENDS)
 async def test_i_query_003_comp_filter_is_not_defined(
     backend: StoreBackend,
@@ -522,10 +510,6 @@ async def test_i_query_003_comp_filter_is_not_defined(
         )
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="I-QUERY-003 burndown: calendar-query silently ignores <C:prop-filter>",
-)
 @pytest.mark.parametrize("backend", BACKENDS)
 async def test_i_query_003_prop_filter_text_match(backend: StoreBackend) -> None:
     """I-QUERY-003: <C:prop-filter name='UID'><C:text-match> MUST filter (not silently ignore)."""
@@ -579,10 +563,6 @@ async def test_i_query_003_prop_filter_text_match(backend: StoreBackend) -> None
         )
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="I-QUERY-003 burndown: non-standard <C:prop-filter name='X-ABC-GUID'> is silently ignored instead of rejected with CALDAV:supported-filter",
-)
 @pytest.mark.parametrize("backend", BACKENDS)
 async def test_i_query_003_non_standard_prop_filter(backend: StoreBackend) -> None:
     """I-QUERY-003: non-standard X-* prop-filter MUST be rejected with CALDAV:supported-filter (or evaluated per policy)."""

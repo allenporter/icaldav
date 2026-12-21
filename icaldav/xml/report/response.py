@@ -34,12 +34,14 @@ def build_report_response(
         sync_token = resources.sync_token
         has_more = resources.has_more
         collection_href = resources.collection_href
+        include_etag = resources.include_etag
     else:
         res_list = resources
         missing_list = missing_hrefs or []
         sync_token = None
         has_more = False
         collection_href = None
+        include_etag = True
 
     root = ET.Element(qname(DAV, "multistatus"))
 
@@ -51,9 +53,10 @@ def build_report_response(
         propstat = ET.SubElement(resp, qname(DAV, "propstat"))
         prop = ET.SubElement(propstat, qname(DAV, "prop"))
 
-        etag_elem = ET.SubElement(prop, qname(DAV, "getetag"))
-        clean_etag = resource.etag.strip('"')
-        etag_elem.text = f'"{clean_etag}"'
+        if include_etag:
+            etag_elem = ET.SubElement(prop, qname(DAV, "getetag"))
+            clean_etag = resource.etag.strip('"')
+            etag_elem.text = f'"{clean_etag}"'
 
         if resource.ics_data is not None:
             cal_data = ET.SubElement(prop, qname(CALDAV, "calendar-data"))

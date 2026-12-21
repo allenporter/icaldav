@@ -15,29 +15,131 @@ from icaldav.engine.models import (
     SearchCriteria,
     SyncCollectionQuery,
 )
-from icaldav.filter import CompFilter, TimeRange
+from icaldav.filter import CompFilter, ParamFilter, PropFilter, TextMatch, TimeRange
 from icaldav.xml.namespaces import CALDAV, DAV, qname, strip_ns
+
+_CALDAV_TIME_RANGE = qname(CALDAV, "time-range")
+_CALDAV_IS_NOT_DEFINED = qname(CALDAV, "is-not-defined")
+_CALDAV_TEXT_MATCH = qname(CALDAV, "text-match")
+_CALDAV_PARAM_FILTER = qname(CALDAV, "param-filter")
+_CALDAV_PROP_FILTER = qname(CALDAV, "prop-filter")
+_CALDAV_COMP_FILTER = qname(CALDAV, "comp-filter")
+
+
+def _optional_single_child(elem: ET.Element, tag: str, label: str) -> ET.Element | None:
+    """Return the unique matching child element if present, or raise ValueError on duplicates."""
+    matches = [child for child in elem if child.tag == tag]
+    if len(matches) > 1:
+        raise ValueError(f"Duplicate {label} element")
+    return matches[0] if matches else None
+
+
+def _parse_text_match(elem: ET.Element) -> TextMatch:
+    """Parse a <C:text-match> element into a TextMatch dataclass (RFC 4791 §9.7.5)."""
+    collation = elem.get("collation", "i;ascii-casemap")
+    negate_raw = elem.get("negate-condition", "no")
+    if negate_raw not in ("yes", "no"):
+        raise ValueError(
+            f"CALDAV:text-match negate-condition must be 'yes' or 'no', got {negate_raw!r}"
+        )
+    return TextMatch(
+        text=elem.text or "",
+        collation=collation,
+        negate_condition=(negate_raw == "yes"),
+    )
+
+
+def _parse_param_filter(elem: ET.Element) -> ParamFilter:
+    """Parse a <C:param-filter> element into a ParamFilter dataclass (RFC 4791 §9.7.3)."""
+    name = (elem.get("name") or "").strip()
+    if not name:
+        raise ValueError("CALDAV:param-filter missing required 'name' attribute")
+
+    is_not_defined = (
+        _optional_single_child(elem, _CALDAV_IS_NOT_DEFINED, "CALDAV:is-not-defined")
+        is not None
+    )
+    tm_elem = _optional_single_child(elem, _CALDAV_TEXT_MATCH, "CALDAV:text-match")
+    text_match = _parse_text_match(tm_elem) if tm_elem is not None else None
+
+    if is_not_defined and text_match is not None:
+        raise ValueError(
+            "CALDAV:param-filter cannot combine is-not-defined with text-match"
+        )
+    return ParamFilter(name=name, is_not_defined=is_not_defined, text_match=text_match)
+
+
+def _parse_prop_filter(elem: ET.Element) -> PropFilter:
+    """Parse a <C:prop-filter> element into a PropFilter dataclass (RFC 4791 §9.7.2)."""
+    name = (elem.get("name") or "").strip()
+    if not name:
+        raise ValueError("CALDAV:prop-filter missing required 'name' attribute")
+
+    is_not_defined = (
+        _optional_single_child(elem, _CALDAV_IS_NOT_DEFINED, "CALDAV:is-not-defined")
+        is not None
+    )
+    tr_elem = _optional_single_child(elem, _CALDAV_TIME_RANGE, "CALDAV:time-range")
+    tm_elem = _optional_single_child(elem, _CALDAV_TEXT_MATCH, "CALDAV:text-match")
+    time_range = (
+        TimeRange(start=tr_elem.get("start"), end=tr_elem.get("end"))
+        if tr_elem is not None
+        else None
+    )
+    text_match = _parse_text_match(tm_elem) if tm_elem is not None else None
+    param_filters = [
+        _parse_param_filter(child)
+        for child in elem
+        if child.tag == _CALDAV_PARAM_FILTER
+    ]
+
+    if is_not_defined and (time_range or text_match or param_filters):
+        raise ValueError(
+            "CALDAV:prop-filter cannot combine is-not-defined with other child filters"
+        )
+    if time_range is not None and text_match is not None:
+        raise ValueError("CALDAV:prop-filter cannot combine time-range with text-match")
+    return PropFilter(
+        name=name,
+        is_not_defined=is_not_defined,
+        time_range=time_range,
+        text_match=text_match,
+        param_filters=param_filters,
+    )
 
 
 def _parse_comp_filter(elem: ET.Element) -> CompFilter:
     """Recursively parse a <C:comp-filter> element into a CompFilter dataclass."""
-    name = elem.get("name", "")
-    time_range: TimeRange | None = None
-    comp_filters: list[CompFilter] = []
+    name = (elem.get("name") or "").strip()
+    if not name:
+        raise ValueError("CALDAV:comp-filter missing required 'name' attribute")
 
-    for child in elem:
-        tag = strip_ns(child.tag)
-        if tag == "time-range":
-            time_range = TimeRange(
-                start=child.get("start"),
-                end=child.get("end"),
-            )
-        elif tag == "comp-filter":
-            comp_filters.append(_parse_comp_filter(child))
+    is_not_defined = (
+        _optional_single_child(elem, _CALDAV_IS_NOT_DEFINED, "CALDAV:is-not-defined")
+        is not None
+    )
+    tr_elem = _optional_single_child(elem, _CALDAV_TIME_RANGE, "CALDAV:time-range")
+    time_range = (
+        TimeRange(start=tr_elem.get("start"), end=tr_elem.get("end"))
+        if tr_elem is not None
+        else None
+    )
+    prop_filters = [
+        _parse_prop_filter(child) for child in elem if child.tag == _CALDAV_PROP_FILTER
+    ]
+    comp_filters = [
+        _parse_comp_filter(child) for child in elem if child.tag == _CALDAV_COMP_FILTER
+    ]
 
+    if is_not_defined and (time_range or prop_filters or comp_filters):
+        raise ValueError(
+            "CALDAV:comp-filter cannot combine is-not-defined with other child filters"
+        )
     return CompFilter(
         name=name,
+        is_not_defined=is_not_defined,
         time_range=time_range,
+        prop_filters=prop_filters,
         comp_filters=comp_filters,
     )
 
