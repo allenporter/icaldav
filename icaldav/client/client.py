@@ -27,6 +27,7 @@ from icaldav.xml.proppatch.response import parse_proppatch_response
 from icaldav.xml.report.request import (
     build_calendar_multiget_xml,
     build_calendar_query_xml,
+    build_free_busy_query_xml,
     build_principal_property_search_xml,
     build_sync_collection_xml,
 )
@@ -431,6 +432,45 @@ class CalDavClient:
             self._check_response(resp)
             content = await resp.read()
             return parse_report_response(content)
+
+    async def free_busy_query(
+        self,
+        url: str,
+        time_start: str,
+        time_end: str,
+        *,
+        depth: str = "1",
+    ) -> str:
+        """Perform a CalDAV free-busy-query REPORT to retrieve VFREEBUSY data over a time range.
+
+        RFC Reference:
+            - RFC 4791 Section 7.10: CALDAV:free-busy-query REPORT.
+            - RFC 3253 Section 3.6: REPORT Method.
+
+        Args:
+            url: Target collection URI path.
+            time_start: UTC start boundary in iCalendar format (e.g. '20260104T140000Z').
+            time_end: UTC end boundary in iCalendar format (e.g. '20260105T220000Z').
+            depth: HTTP Depth header value (default '1').
+
+        Returns:
+            Raw iCalendar VCALENDAR string containing the server's VFREEBUSY component.
+
+        Raises:
+            CalDavAuthError: If authentication is required or rejected (HTTP 401/403).
+            aiohttp.ClientResponseError: If the server returns a non-2xx status code.
+        """
+        session = await self._get_session()
+        self._warn_insecure_auth(url)
+        body = build_free_busy_query_xml(time_start=time_start, time_end=time_end)
+        headers = {
+            "Content-Type": "application/xml; charset=utf-8",
+            "Depth": depth,
+        }
+
+        async with session.request("REPORT", url, data=body, headers=headers) as resp:
+            self._check_response(resp)
+            return await resp.text()
 
     async def principal_property_search(
         self,

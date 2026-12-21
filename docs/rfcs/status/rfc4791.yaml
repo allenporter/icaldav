@@ -134,6 +134,6 @@ sections:
     requirements:
       - id: "REQ-4791-7.10-1"
         summary: "Must parse <CALDAV:free-busy-query> REPORT and calculate VFREEBUSY components."
-        status: "not_implemented"
-        maturity: "not_implemented"
-        details: "Free-busy query REPORT is not yet implemented."
+        status: "implemented"
+        maturity: "production_grade"
+        details: "parse_free_busy_query and evaluate_free_busy_query compute coalesced VFREEBUSY rollups from VEVENT/VFREEBUSY resources using collection calendar-timezone; verified by unit and compliance tests."

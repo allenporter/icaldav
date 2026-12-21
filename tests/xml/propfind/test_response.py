@@ -212,6 +212,7 @@ def test_create_property_element_supported_report_set() -> None:
                 reports.append(strip_ns(r_child.tag))
     assert "calendar-query" in reports
     assert "calendar-multiget" in reports
+    assert "free-busy-query" in reports
 
     # Non-calendar returns None
     res_target = ResourceTarget(href="/work/event.ics", kind=ResourceKind.RESOURCE)

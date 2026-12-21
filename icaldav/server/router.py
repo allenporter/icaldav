@@ -78,6 +78,11 @@ class CalDavRouter:
 
         # Resources
         app.router.add_route(
+            "REPORT",
+            "/{collection_id}/{resource_id}",
+            self.report_handler.handle_report,
+        )
+        app.router.add_route(
             "PROPFIND",
             "/{collection_id}/{resource_id}",
             self.propfind_handler.handle_resource,

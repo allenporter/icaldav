@@ -70,7 +70,11 @@ def _build_supported_report_set_property(kind: ResourceKind) -> ET.Element | Non
     if kind != ResourceKind.CALENDAR:
         return None
     srs = ET.Element(qname(DAV, DavProp.SUPPORTED_REPORT_SET))
-    for r_ns, r_tag in ((CALDAV, "calendar-query"), (CALDAV, "calendar-multiget")):
+    for r_ns, r_tag in (
+        (CALDAV, "calendar-query"),
+        (CALDAV, "calendar-multiget"),
+        (CALDAV, "free-busy-query"),
+    ):
         sr = ET.SubElement(srs, qname(DAV, "supported-report"))
         rep = ET.SubElement(sr, qname(DAV, "report"))
         ET.SubElement(rep, qname(r_ns, r_tag))
