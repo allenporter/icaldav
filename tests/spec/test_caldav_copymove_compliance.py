@@ -219,10 +219,6 @@ async def test_i_copymove_001_destination_error_codes(
         )
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="I-COPYMOVE-001 burndown: malformed/dot-segment Destination returns 409 instead of 400, and cross-port absolute Destination is not rejected with 502",
-)
 @pytest.mark.parametrize("backend", BACKENDS)
 @pytest.mark.parametrize(
     ("dest_header", "expected_status"),

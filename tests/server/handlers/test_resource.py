@@ -243,3 +243,118 @@ async def test_resource_proppatch() -> None:
         resp_text = await resp_prot.text()
         assert "403 Forbidden" in resp_text
         assert "424 Failed Dependency" in resp_text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("dest", "expected"),
+    [
+        ("/work/../archive/e.ics", 400),
+        ("/work/%2e%2e/archive/e.ics", 400),
+        ("/archive/%2e%2e%2fwork%2fe.ics", 400),
+        ("/archive/a%2Fb.ics", 400),
+        ("/work/./e.ics", 400),
+        ("//other-host/archive/e.ics", 400),
+        ("/archive/e.ics#frag", 400),
+        ("http://127.0.0.1:abc/archive/e.ics", 400),
+        ("http://[::1/a/b.ics", 400),
+        ("http://:8080/archive/e.ics", 400),
+        ("/archive/nonascii-\u00e9.ics", 400),
+        ("https://127.0.0.1/archive/e.ics", 502),
+        ("/", 400),
+    ],
+    ids=[
+        "dot-dot-segment",
+        "percent-encoded-dot-dot",
+        "percent-encoded-dot-dot-slash",
+        "percent-encoded-slash",
+        "dot-segment",
+        "protocol-relative",
+        "fragment",
+        "invalid-port",
+        "malformed-ipv6",
+        "empty-hostname-with-port",
+        "non-ascii-dest",
+        "cross-scheme-502",
+        "root-destination",
+    ],
+)
+async def test_resource_copy_destination_validation_edge_cases(
+    dest: str, expected: int
+) -> None:
+    """RFC 4918 §8.3 & §10.3: strict Destination Simple-ref and origin validation."""
+    store = MemoryStore()
+    app = create_app(store)
+    ics_payload = (
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n"
+        "BEGIN:VEVENT\r\nUID:dest-test\r\nEND:VEVENT\r\nEND:VCALENDAR"
+    )
+    async with TestServer(app) as server, TestClient(server) as client:
+        await store.create_collection("/work")
+        await store.create_collection("/archive")
+        assert (await client.put("/work/e.ics", data=ics_payload)).status == 201
+
+        resp = await client.request(
+            "COPY", "/work/e.ics", headers={"Destination": dest}
+        )
+        assert resp.status == expected
+
+
+@pytest.mark.asyncio
+async def test_resource_copy_same_origin_absolute_destination_succeeds() -> None:
+    """RFC 4918 §10.3: same-origin absolute Destination URI succeeds with 201."""
+    store = MemoryStore()
+    app = create_app(store)
+    ics_payload = (
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n"
+        "BEGIN:VEVENT\r\nUID:abs-ok\r\nEND:VEVENT\r\nEND:VCALENDAR"
+    )
+    async with TestServer(app) as server, TestClient(server) as client:
+        await store.create_collection("/work")
+        await store.create_collection("/archive")
+        assert (await client.put("/work/e.ics", data=ics_payload)).status == 201
+
+        same_origin_dest = str(server.make_url("/archive/e.ics"))
+        resp = await client.request(
+            "COPY", "/work/e.ics", headers={"Destination": same_origin_dest}
+        )
+        assert resp.status == 201
+
+        # Empty path on same-origin absolute URI -> 400
+        empty_path_dest = f"http://{server.host}:{server.port}"
+        resp_empty = await client.request(
+            "COPY", "/work/e.ics", headers={"Destination": empty_path_dest}
+        )
+        assert resp_empty.status == 400
+
+        # Duplicate Destination header -> 400
+        resp_dup_dest = await client.request(
+            "COPY",
+            "/work/e.ics",
+            headers=[
+                ("Destination", "/archive/e1.ics"),
+                ("Destination", "/archive/e2.ics"),
+            ],
+        )
+        assert resp_dup_dest.status == 400
+
+        # Duplicate Overwrite header -> 400
+        resp_dup_ow = await client.request(
+            "COPY",
+            "/work/e.ics",
+            headers=[
+                ("Destination", "/archive/e3.ics"),
+                ("Overwrite", "T"),
+                ("Overwrite", "F"),
+            ],
+        )
+        assert resp_dup_ow.status == 400
+
+        # Percent-encoded '?' in filename is preserved (not truncated as query string)
+        assert (await client.delete("/archive/e.ics")).status == 204
+        resp_pct = await client.request(
+            "COPY", "/work/e.ics", headers={"Destination": "/archive/e%3F1.ics"}
+        )
+        assert resp_pct.status == 201
+        assert await store.get_resource("/archive/e") is None
+        assert await store.get_resource("/archive/e%3F1.ics") is not None
