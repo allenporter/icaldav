@@ -333,15 +333,15 @@ async def test_unknown_user_with_all_ace_and_absolute_principal_url_in_acl() -> 
         assert pf.status == 207
 
         # Same-origin absolute principal URL for bob in <D:deny> must actually deny bob!
-        bob_abs = str(client.make_url("/principals/bob/")).encode("utf-8")
+        bob_abs = str(client.make_url("/principals/bob/"))
         abs_deny_bob = (
-            b'<D:acl xmlns:D="DAV:">'
-            b"<D:ace><D:principal><D:href>" + bob_abs + b"</D:href></D:principal>"
-            b"<D:deny><D:privilege><D:read/></D:privilege></D:deny></D:ace>"
-            b"<D:ace><D:principal><D:all/></D:principal>"
-            b"<D:grant><D:privilege><D:read/></D:privilege></D:grant></D:ace>"
-            b"</D:acl>"
-        )
+            '<D:acl xmlns:D="DAV:">'
+            f"<D:ace><D:principal><D:href>{bob_abs}</D:href></D:principal>"
+            "<D:deny><D:privilege><D:read/></D:privilege></D:deny></D:ace>"
+            "<D:ace><D:principal><D:all/></D:principal>"
+            "<D:grant><D:privilege><D:read/></D:privilege></D:grant></D:ace>"
+            "</D:acl>"
+        ).encode()
         assert (
             await client.request(
                 "ACL", "/cal/a.ics", headers=_hdrs("alice", xml=True), data=abs_deny_bob
