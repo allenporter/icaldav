@@ -25,6 +25,8 @@ from .invariant_schema import InvariantExample, SpecInvariant, load_all_invarian
 from .oracle_policy import (
     ICALDAV_SERVER_POLICY,
     AclAllpropMode,
+    AclDenySupportMode,
+    AclInvertSupportMode,
     CopyDeadPropertiesMode,
     DeleteMissingIfMatchMode,
     FailedMutationSyncTokenMode,
@@ -691,6 +693,164 @@ def test_policy_acl_allprop_mode() -> None:
     assert (
         evaluate_invariant(
             "acl_live_properties_and_discovery", ex_leaked, policy=pol_include
+        )
+        == []
+    )
+
+
+def test_policy_acl_deny_and_invert_modes() -> None:
+    """AclDenySupportMode and AclInvertSupportMode toggle grant-only/deny-before-grant/no-invert."""
+    grant_then_deny = [
+        {
+            "principal": "/principals/user/",
+            "invert": False,
+            "action": "grant",
+            "privileges": ["{DAV:}all"],
+        },
+        {
+            "principal": "unauthenticated",
+            "invert": False,
+            "action": "deny",
+            "privileges": ["{DAV:}read"],
+        },
+    ]
+    deny_then_grant = list(reversed(grant_then_deny))
+    invert_aces = [
+        {
+            "principal": "/principals/user/",
+            "invert": True,
+            "action": "deny",
+            "privileges": ["{DAV:}write"],
+        }
+    ]
+    ex_grant_only_reject = InvariantExample(
+        name="grant-only-reject",
+        before={"acl_aces": []},
+        operation={"kind": "deny_ace", "requested_aces": grant_then_deny},
+        response={
+            "status": 403,
+            "body": '<D:error xmlns:D="DAV:"><D:grant-only/></D:error>',
+        },
+        after={"acl_aces": []},
+    )
+    ex_dbg_reject = InvariantExample(
+        name="deny-before-grant-reject",
+        before={"acl_aces": []},
+        operation={"kind": "deny_ace", "requested_aces": grant_then_deny},
+        response={
+            "status": 403,
+            "body": '<D:error xmlns:D="DAV:"><D:deny-before-grant/></D:error>',
+        },
+        after={"acl_aces": []},
+    )
+    ex_dbg_accept = InvariantExample(
+        name="deny-before-grant-accept",
+        before={"acl_aces": []},
+        operation={"kind": "deny_ace", "requested_aces": deny_then_grant},
+        response={"status": 200},
+        after={"acl_aces": deny_then_grant},
+    )
+    ex_no_invert_reject = InvariantExample(
+        name="no-invert-reject",
+        before={"acl_aces": []},
+        operation={"kind": "invert_ace", "requested_aces": invert_aces},
+        response={
+            "status": 403,
+            "body": '<D:error xmlns:D="DAV:"><D:no-invert/></D:error>',
+        },
+        after={"acl_aces": []},
+    )
+    pol_grant_only = policy_from_modes(
+        {"acl_deny_support_mode": AclDenySupportMode.GRANT_ONLY.value}
+    )
+    pol_dbg = policy_from_modes(
+        {"acl_deny_support_mode": AclDenySupportMode.DENY_BEFORE_GRANT.value}
+    )
+    pol_no_invert = policy_from_modes(
+        {"acl_invert_support_mode": AclInvertSupportMode.NO_INVERT.value}
+    )
+    assert (
+        evaluate_invariant(
+            "acl_method_semantics_and_preconditions",
+            ex_grant_only_reject,
+            policy=pol_grant_only,
+        )
+        == []
+    )
+    assert evaluate_invariant(
+        "acl_method_semantics_and_preconditions",
+        ex_grant_only_reject,
+        policy=ICALDAV_SERVER_POLICY,
+    )
+    assert (
+        evaluate_invariant(
+            "acl_method_semantics_and_preconditions", ex_dbg_reject, policy=pol_dbg
+        )
+        == []
+    )
+    assert evaluate_invariant(
+        "acl_method_semantics_and_preconditions",
+        ex_dbg_reject,
+        policy=ICALDAV_SERVER_POLICY,
+    )
+    assert (
+        evaluate_invariant(
+            "acl_method_semantics_and_preconditions", ex_dbg_accept, policy=pol_dbg
+        )
+        == []
+    )
+    assert (
+        evaluate_invariant(
+            "acl_method_semantics_and_preconditions",
+            ex_no_invert_reject,
+            policy=pol_no_invert,
+        )
+        == []
+    )
+    assert evaluate_invariant(
+        "acl_method_semantics_and_preconditions",
+        ex_no_invert_reject,
+        policy=ICALDAV_SERVER_POLICY,
+    )
+    # Grant-only list passes under GRANT_ONLY and DENY_BEFORE_GRANT
+    grant_only_aces = [grant_then_deny[0]]
+    ex_grant_only_ok = InvariantExample(
+        name="grant-only-list-ok",
+        before={"acl_aces": []},
+        operation={"kind": "replace_aces", "requested_aces": grant_only_aces},
+        response={"status": 200},
+        after={"acl_aces": grant_only_aces},
+    )
+    assert (
+        evaluate_invariant(
+            "acl_method_semantics_and_preconditions",
+            ex_grant_only_ok,
+            policy=pol_grant_only,
+        )
+        == []
+    )
+    assert (
+        evaluate_invariant(
+            "acl_method_semantics_and_preconditions", ex_grant_only_ok, policy=pol_dbg
+        )
+        == []
+    )
+    # Inverted deny ACE under GRANT_ONLY + SUPPORT_INVERT must reject with grant-only
+    ex_invert_deny_rejected = InvariantExample(
+        name="invert-deny-rejected-under-grant-only",
+        before={"acl_aces": []},
+        operation={"kind": "invert_ace", "requested_aces": invert_aces},
+        response={
+            "status": 403,
+            "body": '<D:error xmlns:D="DAV:"><D:grant-only/></D:error>',
+        },
+        after={"acl_aces": []},
+    )
+    assert (
+        evaluate_invariant(
+            "acl_method_semantics_and_preconditions",
+            ex_invert_deny_rejected,
+            policy=pol_grant_only,
         )
         == []
     )

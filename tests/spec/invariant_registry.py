@@ -10,6 +10,8 @@ from typing import Any
 from .invariant_schema import InvariantExample
 from .oracle_policy import (
     AclAllpropMode,
+    AclDenySupportMode,
+    AclInvertSupportMode,
     CopyDeadPropertiesMode,
     DeleteMissingIfMatchMode,
     FailedMutationSyncTokenMode,
@@ -1743,6 +1745,145 @@ def _check_acl_live_properties_and_discovery(
     return [f"Unknown I-ACL-002 operation kind: {kind!r}"]
 
 
+def _check_acl_replace_success(
+    before: dict[str, Any],
+    op: dict[str, Any],
+    resp: dict[str, Any],
+    after: dict[str, Any],
+) -> list[str]:
+    """Verify successful ACL invocation returned 200/204, persisted requested ACEs, and kept immutable ACEs."""
+    violations: list[str] = []
+    if resp.get("status") not in (200, 204):
+        violations.append(
+            f"Expected 200 OK or 204 No Content for ACL, got {resp.get('status')!r}"
+        )
+    requested = op.get("requested_aces")
+    if not isinstance(requested, list) or after.get("acl_aces") != requested:
+        violations.append(
+            f"RFC 3744 §8.1: ACL must exactly match requested ACEs: expected {requested!r}, got {after.get('acl_aces')!r}"
+        )
+    if after.get("immutable_aces") != before.get("immutable_aces"):
+        violations.append(
+            "RFC 3744 §8.1/§5.5.3: ACL must preserve protected and inherited ACEs unchanged"
+        )
+    return violations
+
+
+def _check_acl_syntax_error(
+    before: dict[str, Any], resp: dict[str, Any], after: dict[str, Any]
+) -> list[str]:
+    """Verify malformed ACL syntax returns 400 Bad Request and preserves existing ACEs."""
+    violations: list[str] = []
+    if resp.get("status") != 400:
+        violations.append(
+            f"RFC 3744 §8.1.5: expected 400 Bad Request, got {resp.get('status')!r}"
+        )
+    if after.get("acl_aces") != before.get("acl_aces") or after.get(
+        "immutable_aces"
+    ) != before.get("immutable_aces"):
+        violations.append("Rejected malformed ACL must preserve existing ACEs")
+    return violations
+
+
+def _check_acl_precondition_rejection(
+    expected_errors: tuple[str, ...],
+    before: dict[str, Any],
+    resp: dict[str, Any],
+    after: dict[str, Any],
+    policy: PolicyConfig,
+) -> list[str]:
+    """Verify violated RFC 3744 §8.1.1 precondition returns 403/409 + DAV:error and preserves ACL."""
+    violations: list[str] = []
+    if resp.get("status") not in policy.caldav_precondition_statuses:
+        violations.append(
+            f"RFC 3744 §8.1.1: expected 403 or 409, got {resp.get('status')!r}"
+        )
+    body = resp.get("body")
+    if not any(_check_dav_error_body(body, tag) == [] for tag in expected_errors):
+        violations.append(
+            f"RFC 3744 §8.1.1: expected <DAV:error> containing one of {list(expected_errors)}, got {body!r}"
+        )
+    if after.get("acl_aces") != before.get("acl_aces") or after.get(
+        "immutable_aces"
+    ) != before.get("immutable_aces"):
+        violations.append("RFC 3744 §8.1: rejected ACL must preserve existing ACEs")
+    return violations
+
+
+def _has_deny_ace(aces: object) -> bool:
+    """Return True if any ACE in `aces` has action == 'deny'."""
+    return isinstance(aces, list) and any(
+        isinstance(ace, dict) and ace.get("action") == "deny" for ace in aces
+    )
+
+
+def _has_invert_ace(aces: object) -> bool:
+    """Return True if any ACE in `aces` has invert == True."""
+    return isinstance(aces, list) and any(
+        isinstance(ace, dict) and bool(ace.get("invert")) for ace in aces
+    )
+
+
+def _has_grant_before_deny(aces: object) -> bool:
+    """Return True if any grant ACE precedes a deny ACE in `aces`."""
+    if not isinstance(aces, list):
+        return False
+    seen_grant = False
+    for ace in aces:
+        action = ace.get("action") if isinstance(ace, dict) else None
+        if action == "grant":
+            seen_grant = True
+        elif action == "deny" and seen_grant:
+            return True
+    return False
+
+
+def _violated_acl_policy_errors(aces: object, policy: PolicyConfig) -> tuple[str, ...]:
+    """Return any RFC 3744 §8.1.1 policy precondition error tags violated by `aces`."""
+    errors: list[str] = []
+    if policy.acl_deny_support_mode == AclDenySupportMode.GRANT_ONLY and _has_deny_ace(
+        aces
+    ):
+        errors.append("{DAV:}grant-only")
+    elif (
+        policy.acl_deny_support_mode == AclDenySupportMode.DENY_BEFORE_GRANT
+        and _has_grant_before_deny(aces)
+    ):
+        errors.append("{DAV:}deny-before-grant")
+    if (
+        policy.acl_invert_support_mode == AclInvertSupportMode.NO_INVERT
+        and _has_invert_ace(aces)
+    ):
+        errors.append("{DAV:}no-invert")
+    return tuple(errors)
+
+
+def _check_acl_method_semantics_and_preconditions(
+    ex: InvariantExample, policy: PolicyConfig
+) -> list[str]:
+    """I-ACL-003: RFC 3744 §8.1 ACL replacement, atomicity, syntax, and preconditions."""
+    before = ex.before or {}
+    op = ex.operation or {}
+    resp = ex.response or {}
+    after = ex.after or {}
+    kind = op.get("kind")
+
+    if kind in ("replace_aces", "deny_ace", "invert_ace"):
+        policy_errors = _violated_acl_policy_errors(op.get("requested_aces"), policy)
+        if policy_errors:
+            return _check_acl_precondition_rejection(
+                policy_errors, before, resp, after, policy
+            )
+        return _check_acl_replace_success(before, op, resp, after)
+    if kind == "syntax_error":
+        return _check_acl_syntax_error(before, resp, after)
+    if kind == "precondition_failure":
+        return _check_acl_precondition_rejection(
+            (str(op.get("expected_error") or ""),), before, resp, after, policy
+        )
+    return [f"Unknown I-ACL-003 operation kind: {kind!r}"]
+
+
 INVARIANT_REGISTRY: dict[str, InvariantPredicate] = {
     "precond_strong_etag_and_getetag_consistency": _check_precond_strong_etag_and_getetag_consistency,
     "precond_etag_not_reused_for_different_body": _check_precond_etag_not_reused_for_different_body,
@@ -1765,6 +1906,7 @@ INVARIANT_REGISTRY: dict[str, InvariantPredicate] = {
     "copymove_caldav_uid_precondition": _check_copymove_caldav_uid_precondition,
     "acl_privilege_tree_and_current_user_set": _check_acl_privilege_tree_and_current_user_set,
     "acl_live_properties_and_discovery": _check_acl_live_properties_and_discovery,
+    "acl_method_semantics_and_preconditions": _check_acl_method_semantics_and_preconditions,
 }
 
 

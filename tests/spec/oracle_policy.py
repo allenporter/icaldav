@@ -126,6 +126,30 @@ class AclAllpropMode(StrEnum):
     MAY_INCLUDE = "MAY_INCLUDE"
 
 
+class AclDenySupportMode(StrEnum):
+    """RFC 3744 §5.6.1/§5.6.3/§8.1.1: server support for `<DAV:deny>` ACEs and ordering.
+
+    - `FULL_GRANT_DENY`: unrestricted mixed `<DAV:grant>` and `<DAV:deny>` ACEs.
+    - `DENY_BEFORE_GRANT`: all non-inherited deny ACEs must precede grant ACEs (`DAV:deny-before-grant`).
+    - `GRANT_ONLY`: deny ACEs are rejected with `403/409` + `<DAV:error><DAV:grant-only/></DAV:error>`.
+    """
+
+    FULL_GRANT_DENY = "FULL_GRANT_DENY"
+    DENY_BEFORE_GRANT = "DENY_BEFORE_GRANT"
+    GRANT_ONLY = "GRANT_ONLY"
+
+
+class AclInvertSupportMode(StrEnum):
+    """RFC 3744 §5.6.2/§8.1.1: server support for `<DAV:invert>` ACE principal matching.
+
+    - `SUPPORT_INVERT`: `<DAV:invert>` ACEs are accepted and persisted.
+    - `NO_INVERT`: `<DAV:invert>` ACEs are rejected with `403/409` + `<DAV:error><DAV:no-invert/></DAV:error>`.
+    """
+
+    SUPPORT_INVERT = "SUPPORT_INVERT"
+    NO_INVERT = "NO_INVERT"
+
+
 _MODE_ENUM_BY_FIELD: dict[str, type[StrEnum]] = {
     "identical_put_etag_mode": IdenticalPutEtagMode,
     "put_etag_mode": PutEtagMode,
@@ -137,6 +161,8 @@ _MODE_ENUM_BY_FIELD: dict[str, type[StrEnum]] = {
     "member_proppatch_etag_mode": MemberProppatchEtagMode,
     "copy_dead_properties_mode": CopyDeadPropertiesMode,
     "acl_allprop_mode": AclAllpropMode,
+    "acl_deny_support_mode": AclDenySupportMode,
+    "acl_invert_support_mode": AclInvertSupportMode,
 }
 
 
@@ -164,6 +190,8 @@ class PolicyConfig:
     )
     copy_dead_properties_mode: CopyDeadPropertiesMode = CopyDeadPropertiesMode.DUPLICATE
     acl_allprop_mode: AclAllpropMode = AclAllpropMode.EXCLUDE
+    acl_deny_support_mode: AclDenySupportMode = AclDenySupportMode.FULL_GRANT_DENY
+    acl_invert_support_mode: AclInvertSupportMode = AclInvertSupportMode.SUPPORT_INVERT
     caldav_precondition_statuses: frozenset[int] = frozenset({403, 409})
 
 
