@@ -5,10 +5,7 @@ from unittest.mock import patch
 from aiohttp import web
 from aiohttp.test_utils import TestServer
 
-from icaldav.client.negotiator import (
-    KNOWN_OAUTH_ISSUERS,
-    AuthNegotiator,
-)
+from icaldav.client.auth.negotiator import KNOWN_OAUTH_ISSUERS, probe_auth
 
 
 async def test_probe_no_auth_required() -> None:
@@ -22,8 +19,7 @@ async def test_probe_no_auth_required() -> None:
 
     async with TestServer(app) as server:
         url = str(server.make_url("/dav/"))
-        negotiator = AuthNegotiator()
-        methods = await negotiator.probe(url)
+        methods = await probe_auth(url)
 
     assert len(methods) == 1
     assert methods[0].scheme == "none"
@@ -43,8 +39,7 @@ async def test_probe_basic_auth() -> None:
 
     async with TestServer(app) as server:
         url = str(server.make_url("/dav/"))
-        negotiator = AuthNegotiator()
-        methods = await negotiator.probe(url)
+        methods = await probe_auth(url)
 
     assert len(methods) == 1
     assert methods[0].scheme == "basic"
@@ -85,8 +80,7 @@ async def test_probe_bearer_known_provider() -> None:
             # Patch KNOWN_OAUTH_ISSUERS to map the test CalDAV hostname to the
             # test discovery server URL.
             with patch.dict(KNOWN_OAUTH_ISSUERS, {caldav_host: discovery_url}):
-                negotiator = AuthNegotiator()
-                methods = await negotiator.probe(caldav_url)
+                methods = await probe_auth(caldav_url)
 
     assert len(methods) == 1
     assert methods[0].scheme == "oauth"
@@ -115,8 +109,7 @@ async def test_probe_bearer_unknown_provider() -> None:
 
     async with TestServer(app) as server:
         url = str(server.make_url("/dav/"))
-        negotiator = AuthNegotiator()
-        methods = await negotiator.probe(url)
+        methods = await probe_auth(url)
 
     assert len(methods) == 1
     assert methods[0].scheme == "bearer"
@@ -140,8 +133,7 @@ async def test_probe_multiple_challenges() -> None:
 
     async with TestServer(app) as server:
         url = str(server.make_url("/dav/"))
-        negotiator = AuthNegotiator()
-        methods = await negotiator.probe(url)
+        methods = await probe_auth(url)
 
     assert len(methods) == 2
     schemes = [m.scheme for m in methods]
@@ -162,8 +154,7 @@ async def test_probe_no_www_authenticate() -> None:
 
     async with TestServer(app) as server:
         url = str(server.make_url("/dav/"))
-        negotiator = AuthNegotiator()
-        methods = await negotiator.probe(url)
+        methods = await probe_auth(url)
 
     assert len(methods) == 1
     assert methods[0].scheme == "unknown"
@@ -226,8 +217,7 @@ async def test_probe_bearer_missing_header_known_provider() -> None:
             caldav_host = caldav_server.host
 
             with patch.dict(KNOWN_OAUTH_ISSUERS, {caldav_host: discovery_url}):
-                negotiator = AuthNegotiator()
-                methods = await negotiator.probe(caldav_url)
+                methods = await probe_auth(caldav_url)
 
     assert len(methods) == 1
     assert methods[0].scheme == "oauth"
