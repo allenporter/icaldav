@@ -6,7 +6,7 @@ RFC Reference:
     - RFC 3744 Section 8.1.5: Malformed ACE syntax (400 Bad Request).
 """
 
-from urllib.parse import urlsplit
+from urllib.parse import SplitResult, urlsplit
 
 from aiohttp import web
 
@@ -25,18 +25,47 @@ from icaldav.xml.acl.request import parse_acl_request
 from icaldav.xml.error import build_dav_error_xml
 from icaldav.xml.namespaces import DAV
 
+_DEFAULT_PORTS: dict[str, int] = {"http": 80, "https": 443}
+
+
+def _same_origin(request: web.Request, parsed: SplitResult) -> bool:
+    """Return True iff `parsed` absolute URL has the same scheme, host, and port as `request`."""
+    try:
+        parsed_port = parsed.port
+    except ValueError:
+        return False
+    scheme = parsed.scheme.lower()
+    req_scheme = request.url.scheme.lower()
+    if scheme != req_scheme:
+        return False
+    req_host = (request.url.host or "").lower()
+    if (parsed.hostname or "").lower() != req_host:
+        return False
+    return (parsed_port or _DEFAULT_PORTS.get(scheme)) == (
+        request.url.port or _DEFAULT_PORTS.get(req_scheme)
+    )
+
 
 def _resolve_principal_lookup_path(request: web.Request, href: str) -> str | None:
     """Resolve a path-absolute or same-origin absolute principal URL to its path."""
-    parsed = urlsplit(href)
+    try:
+        parsed = urlsplit(href)
+    except ValueError:
+        return None
+    if (
+        parsed.query
+        or parsed.fragment
+        or parsed.username is not None
+        or parsed.password is not None
+    ):
+        return None
     if parsed.scheme:
-        if (
-            parsed.scheme.lower() != request.scheme.lower()
-            or parsed.netloc.lower() != request.host.lower()
-        ):
+        if not _same_origin(request, parsed):
             return None
-        return parsed.path
-    return parsed.path if parsed.path.startswith("/") else None
+        return parsed.path if parsed.path.startswith("/") else None
+    if parsed.netloc or not parsed.path.startswith("/"):
+        return None
+    return parsed.path
 
 
 def _extract_immutable_aces(existing_raw: str | None) -> list[AccessControlEntry]:
@@ -116,7 +145,7 @@ class AclHandler:
 
         known = await self._collect_known_principals(request, submitted)
         try:
-            validate_acl_aces(submitted, known_principal_paths=known)
+            validate_acl_aces(submitted, known_principal_hrefs=known)
         except AclPreconditionError as err:
             return web.Response(
                 status=403,

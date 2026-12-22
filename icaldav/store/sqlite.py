@@ -644,10 +644,10 @@ class SQLiteStore(LocalStore):
         # Delete source first (and destination if overwriting) so UNIQUE(collection_path, uid)
         # is never violated mid-move during same-collection renames.
         self._sync_delete_resource(src_str)
+        conn.execute("DELETE FROM acls WHERE path = ?", (dst_str,))
         if overwritten:
             conn.execute("DELETE FROM resources WHERE path = ?", (dst_str,))
             conn.execute("DELETE FROM properties WHERE path = ?", (dst_str,))
-            conn.execute("DELETE FROM acls WHERE path = ?", (dst_str,))
 
         row = conn.execute(
             "SELECT sync_token_counter FROM collections WHERE path = ?",

@@ -60,6 +60,25 @@ async def test_acl_delete_copy_and_move_semantics(store: LocalStore) -> None:
     assert await store.get_acl(moved) is None
 
 
+async def test_acl_move_without_source_acl_clears_destination_acl(
+    store: LocalStore,
+) -> None:
+    """MOVE overwriting a resource with a custom ACL clears it when source has no custom ACL."""
+    await store.create_collection(CollectionPath.parse("/cal"))
+    src = ResourcePath.parse("/cal/src.ics")
+    dst = ResourcePath.parse("/cal/dst.ics")
+    await store.save_resource(
+        CalendarResource(path=src, etag="e1", ics_data="ICS1", uid="u1")
+    )
+    await store.save_resource(
+        CalendarResource(path=dst, etag="e2", ics_data="ICS2", uid="u2")
+    )
+    await store.set_acl(dst, '[{"stale":1}]')
+
+    await store.move_resource(src, dst, overwrite=True)
+    assert await store.get_acl(dst) is None
+
+
 async def test_principal_stores_get_principal_by_path_trailing_slash() -> None:
     """Both InMemoryPrincipalStore and SQLitePrincipalStore match principal paths with or without trailing slash."""
     alice = PrincipalInfo(

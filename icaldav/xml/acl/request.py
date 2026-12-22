@@ -45,6 +45,12 @@ def _split_clark_tag(clark_tag: str) -> PropertyTag:
     raise ValueError(f"Expected namespace-qualified XML tag, got {clark_tag!r}")
 
 
+def _assert_element_only(elem: ET.Element, label: str) -> None:
+    """Ensure `elem` contains only child elements and whitespace text."""
+    if (elem.text or "").strip() or any((c.tail or "").strip() for c in elem):
+        raise ValueError(f"{label} must not contain character data")
+
+
 def _assert_empty_element(elem: ET.Element, label: str) -> None:
     """Ensure `elem` has no child elements and no non-whitespace text."""
     if len(elem) != 0 or (elem.text or "").strip():
@@ -53,6 +59,7 @@ def _assert_empty_element(elem: ET.Element, label: str) -> None:
 
 def _parse_principal_property(prop_elem: ET.Element) -> PropertyTag:
     """Parse `<DAV:property><ns:prop/></DAV:property>` into a PropertyTag."""
+    _assert_element_only(prop_elem, "DAV:property")
     prop_children = list(prop_elem)
     if len(prop_children) != 1:
         raise ValueError("DAV:property must contain exactly one property element")
@@ -64,6 +71,7 @@ def _parse_principal(
     principal_elem: ET.Element,
 ) -> tuple[PrincipalMatchKind, str | None, PropertyTag | None]:
     """Parse `<DAV:principal>` per RFC 3744 §5.5.1 DTD."""
+    _assert_element_only(principal_elem, "DAV:principal")
     children = list(principal_elem)
     if len(children) != 1:
         raise ValueError("DAV:principal must contain exactly one child element")
@@ -82,6 +90,7 @@ def _parse_principal(
 
 def _parse_privileges(action_elem: ET.Element) -> tuple[PropertyTag, ...]:
     """Parse `<DAV:grant>` or `<DAV:deny>` into a non-empty tuple of PropertyTags."""
+    _assert_element_only(action_elem, action_elem.tag)
     children = list(action_elem)
     if not children:
         raise ValueError(f"{action_elem.tag} must contain at least one DAV:privilege")
@@ -91,6 +100,7 @@ def _parse_privileges(action_elem: ET.Element) -> tuple[PropertyTag, ...]:
             raise ValueError(
                 "Each child of DAV:grant/DAV:deny must be <DAV:privilege> with one element"
             )
+        _assert_element_only(child, "DAV:privilege")
         _assert_empty_element(child[0], child[0].tag)
         privs.append(_split_clark_tag(child[0].tag))
     return tuple(privs)
@@ -103,6 +113,7 @@ def _extract_ace_principal(ace_elem: ET.Element) -> tuple[ET.Element, bool]:
     if (invert_elem is None) == (principal_elem is None):
         raise ValueError("DAV:ace must contain exactly one DAV:principal or DAV:invert")
     if invert_elem is not None:
+        _assert_element_only(invert_elem, "DAV:invert")
         inv_children = list(invert_elem)
         if len(inv_children) != 1 or inv_children[0].tag != _DAV_PRINCIPAL:
             raise ValueError("DAV:invert must contain exactly one DAV:principal")
@@ -129,6 +140,7 @@ def _parse_ace(ace_elem: ET.Element) -> AccessControlEntry:
     """Parse a single `<DAV:ace>` element into an AccessControlEntry."""
     if ace_elem.tag != _DAV_ACE:
         raise ValueError(f"Expected DAV:ace inside DAV:acl, got {ace_elem.tag!r}")
+    _assert_element_only(ace_elem, "DAV:ace")
     tags = [c.tag for c in ace_elem]
     if not set(tags).issubset(_ALLOWED_CLIENT_ACE_CHILDREN) or len(tags) != len(
         set(tags)
@@ -162,4 +174,5 @@ def parse_acl_request(xml_bytes: bytes) -> list[AccessControlEntry]:
         raise ValueError(f"Invalid XML in ACL request: {err}") from err
     if root.tag != _DAV_ACL:
         raise ValueError(f"ACL request root must be DAV:acl, got {root.tag!r}")
+    _assert_element_only(root, "DAV:acl")
     return [_parse_ace(child) for child in root]

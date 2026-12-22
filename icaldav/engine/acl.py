@@ -230,7 +230,7 @@ def default_owner_acl(owner_href: str | None) -> list[AccessControlEntry]:
 def validate_acl_aces(
     aces: Sequence[AccessControlEntry],
     *,
-    known_principal_paths: Collection[str],
+    known_principal_hrefs: Collection[str],
     supported_privileges: tuple[SupportedPrivilege, ...] = DEFAULT_SUPPORTED_PRIVILEGES,
 ) -> None:
     """Validate submitted ACEs against RFC 3744 §8.1.1 preconditions.
@@ -242,7 +242,7 @@ def validate_acl_aces(
     for ace in aces:
         if (
             ace.principal_kind == PrincipalMatchKind.HREF
-            and ace.principal_href not in known_principal_paths
+            and ace.principal_href not in known_principal_hrefs
         ):
             raise AclPreconditionError(
                 AclPrecondition.RECOGNIZED_PRINCIPAL,

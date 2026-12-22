@@ -13,6 +13,28 @@ def test_parse_acl_request_empty_acl() -> None:
     assert parse_acl_request(b'<D:acl xmlns:D="DAV:"/>') == []
 
 
+def test_parse_acl_request_allows_pretty_printed_whitespace() -> None:
+    """Pretty-printed whitespace inside element-only containers parses cleanly."""
+    xml = (
+        b'<D:acl xmlns:D="DAV:">\n'
+        b"  <D:ace>\n"
+        b"    <D:principal>\n"
+        b"      <D:all/>\n"
+        b"    </D:principal>\n"
+        b"    <D:grant>\n"
+        b"      <D:privilege>\n"
+        b"        <D:read/>\n"
+        b"      </D:privilege>\n"
+        b"    </D:grant>\n"
+        b"  </D:ace>\n"
+        b"</D:acl>\n"
+    )
+    aces = parse_acl_request(xml)
+    assert len(aces) == 1
+    assert aces[0].principal_kind == PrincipalMatchKind.ALL
+    assert aces[0].grant == (PropertyTag(DAV, DavPrivilege.READ),)
+
+
 def test_parse_acl_request_all_principal_kinds_and_invert() -> None:
     """Parses href, all, authenticated, unauthenticated, self, property, and invert."""
     xml = (
@@ -53,6 +75,14 @@ def test_parse_acl_request_all_principal_kinds_and_invert() -> None:
         b'<D:acl xmlns:D="DAV:"><D:ace><D:principal><D:href/></D:principal><D:grant><D:privilege><D:read/></D:privilege></D:grant></D:ace></D:acl>',
         b'<D:acl xmlns:D="DAV:"><D:ace><D:principal><D:all/></D:principal><D:grant/></D:ace></D:acl>',
         b'<D:acl xmlns:D="DAV:"><D:ace><D:invert><D:href>/p/</D:href></D:invert><D:grant><D:privilege><D:read/></D:privilege></D:grant></D:ace></D:acl>',
+        b'<D:acl xmlns:D="DAV:">not-an-ace</D:acl>',
+        b'<D:acl xmlns:D="DAV:"><D:ace>junk<D:principal><D:all/></D:principal><D:grant><D:privilege><D:read/></D:privilege></D:grant></D:ace></D:acl>',
+        b'<D:acl xmlns:D="DAV:"><D:ace><D:principal><D:all/></D:principal>tail<D:grant><D:privilege><D:read/></D:privilege></D:grant></D:ace></D:acl>',
+        b'<D:acl xmlns:D="DAV:"><D:ace><D:invert>junk<D:principal><D:all/></D:principal></D:invert><D:grant><D:privilege><D:read/></D:privilege></D:grant></D:ace></D:acl>',
+        b'<D:acl xmlns:D="DAV:"><D:ace><D:principal>junk<D:all/></D:principal><D:grant><D:privilege><D:read/></D:privilege></D:grant></D:ace></D:acl>',
+        b'<D:acl xmlns:D="DAV:"><D:ace><D:principal><D:property>junk<D:owner/></D:property></D:principal><D:grant><D:privilege><D:read/></D:privilege></D:grant></D:ace></D:acl>',
+        b'<D:acl xmlns:D="DAV:"><D:ace><D:principal><D:all/></D:principal><D:grant>junk<D:privilege><D:read/></D:privilege></D:grant></D:ace></D:acl>',
+        b'<D:acl xmlns:D="DAV:"><D:ace><D:principal><D:all/></D:principal><D:grant><D:privilege>junk<D:read/></D:privilege></D:grant></D:ace></D:acl>',
     ],
 )
 def test_parse_acl_request_rejects_malformed_xml(bad_xml: bytes) -> None:

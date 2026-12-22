@@ -141,7 +141,7 @@ def test_validate_acl_aces_preconditions() -> None:
                     grant=(PropertyTag(DAV, DavPrivilege.READ),),
                 )
             ],
-            known_principal_paths={"/principals/user/"},
+            known_principal_hrefs={"/principals/user/"},
         )
     assert exc_p.value.condition == AclPrecondition.RECOGNIZED_PRINCIPAL
 
@@ -153,7 +153,7 @@ def test_validate_acl_aces_preconditions() -> None:
                     grant=(PropertyTag("urn:x", "bogus"),),
                 )
             ],
-            known_principal_paths=set(),
+            known_principal_hrefs=set(),
         )
     assert exc_u.value.condition == AclPrecondition.NOT_SUPPORTED_PRIVILEGE
 
@@ -172,7 +172,7 @@ def test_validate_acl_aces_preconditions() -> None:
                     grant=(PropertyTag(DAV, DavPrivilege.ALL),),
                 )
             ],
-            known_principal_paths=set(),
+            known_principal_hrefs=set(),
             supported_privileges=abstract_tree,
         )
     assert exc_a.value.condition == AclPrecondition.NO_ABSTRACT
