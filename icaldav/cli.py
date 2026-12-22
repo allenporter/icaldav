@@ -1,8 +1,8 @@
 """Command-Line Interface (CLI) for icaldav.
 
 Provides interactive developer and AI agent tooling for running the live CalDavRouter
-HTTP web server, executing CalDavClient WebDAV/CalDAV operations, managing authentication
-credentials, and inspecting LocalStore persistence.
+HTTP web server, executing CalDavClient WebDAV/CalDAV operations, and managing
+authentication credentials.
 
 CLI Command Reference & Usage Examples:
 
@@ -35,10 +35,6 @@ CLI Command Reference & Usage Examples:
    - DELETE (Delete Calendar Resource):
      $ icaldav client delete URL [-u USER] [-p PASS] [--token TOKEN]
 
-4. Storage Commands (`store`):
-   Inspects local store collections and persistence status.
-   $ icaldav store inspect
-
 RFC References:
   - RFC 4918 Section 9.1: PROPFIND Method.
   - RFC 4918 Section 9.7: DELETE Method.
@@ -53,8 +49,9 @@ import asyncio
 import os
 import sys
 import webbrowser
-from collections.abc import Sequence
+from collections.abc import Awaitable, Callable, Coroutine, Sequence
 from pathlib import Path
+from typing import Any
 
 from aiohttp import web
 
@@ -67,15 +64,22 @@ from icaldav.server.router import create_app
 from icaldav.store.memory import MemoryStore
 
 
+def _add_auth_flags(parser: argparse.ArgumentParser) -> None:
+    """Add shared HTTP Basic and Bearer credential flags to a subparser."""
+    parser.add_argument("-u", "--username", help="HTTP Basic Auth username")
+    parser.add_argument("-p", "--password", help="HTTP Basic Auth password")
+    parser.add_argument("--token", help="OAuth 2.0 Bearer token")
+
+
 def build_parser() -> argparse.ArgumentParser:
     """Build the top-level ArgumentParser for the icaldav CLI.
 
     Returns:
-        Configured ArgumentParser with subcommands for auth, serve, client, and store.
+        Configured ArgumentParser with subcommands for auth, serve, and client.
     """
     parser = argparse.ArgumentParser(
         prog="icaldav",
-        description="icaldav CLI — CalDAV server, client transport, auth, and storage tools.",
+        description="icaldav CLI — CalDAV server, client transport, and auth tools.",
     )
     subparsers = parser.add_subparsers(dest="command", help="Available subcommands")
 
@@ -91,9 +95,7 @@ def build_parser() -> argparse.ArgumentParser:
     login_parser.add_argument(
         "--url", default="default", help="Server base URL or host"
     )
-    login_parser.add_argument("-u", "--username", help="HTTP Basic Auth username")
-    login_parser.add_argument("-p", "--password", help="HTTP Basic Auth password")
-    login_parser.add_argument("--token", help="OAuth 2.0 Bearer token")
+    _add_auth_flags(login_parser)
 
     auth_subparsers.add_parser("status", help="Display saved authentication profiles")
     auth_subparsers.add_parser("logout", help="Clear all stored credentials")
@@ -141,12 +143,6 @@ def build_parser() -> argparse.ArgumentParser:
         dest="client_action", help="Client action"
     )
 
-    # Helper function to add credential flags to client subparsers
-    def add_auth_flags(p: argparse.ArgumentParser) -> None:
-        p.add_argument("-u", "--username", help="HTTP Basic Auth username")
-        p.add_argument("-p", "--password", help="HTTP Basic Auth password")
-        p.add_argument("--token", help="OAuth 2.0 Bearer token")
-
     # client propfind
     pf_parser = client_subparsers.add_parser(
         "propfind", help="Execute WebDAV PROPFIND query"
@@ -155,14 +151,14 @@ def build_parser() -> argparse.ArgumentParser:
     pf_parser.add_argument(
         "--depth", type=int, choices=[0, 1], default=1, help="Depth header (0 or 1)"
     )
-    add_auth_flags(pf_parser)
+    _add_auth_flags(pf_parser)
 
     # client get
     get_parser = client_subparsers.add_parser(
         "get", help="Fetch raw .ics calendar resource"
     )
     get_parser.add_argument("url", help="Target calendar resource URL")
-    add_auth_flags(get_parser)
+    _add_auth_flags(get_parser)
 
     # client put
     put_parser = client_subparsers.add_parser(
@@ -170,14 +166,14 @@ def build_parser() -> argparse.ArgumentParser:
     )
     put_parser.add_argument("url", help="Target calendar resource URL")
     put_parser.add_argument("file", type=Path, help="Path to local .ics file to upload")
-    add_auth_flags(put_parser)
+    _add_auth_flags(put_parser)
 
     # client delete
     del_parser = client_subparsers.add_parser(
         "delete", help="Delete a calendar resource"
     )
     del_parser.add_argument("url", help="Target calendar resource URL")
-    add_auth_flags(del_parser)
+    _add_auth_flags(del_parser)
 
     # client query (calendar-query REPORT)
     query_parser = client_subparsers.add_parser(
@@ -191,7 +187,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     query_parser.add_argument("--start", help="UTC start time (e.g. 20260701T000000Z)")
     query_parser.add_argument("--end", help="UTC end time (e.g. 20260801T000000Z)")
-    add_auth_flags(query_parser)
+    _add_auth_flags(query_parser)
 
     # client multiget (calendar-multiget REPORT)
     multiget_parser = client_subparsers.add_parser(
@@ -201,20 +197,153 @@ def build_parser() -> argparse.ArgumentParser:
     multiget_parser.add_argument(
         "hrefs", nargs="+", help="Resource href paths to fetch"
     )
-    add_auth_flags(multiget_parser)
-
-    # 4. store
-    store_parser = subparsers.add_parser(
-        "store", help="Inspect local storage persistence"
-    )
-    store_subparsers = store_parser.add_subparsers(
-        dest="store_action", help="Store action"
-    )
-    store_subparsers.add_parser(
-        "inspect", help="Display stored collections and resources"
-    )
+    _add_auth_flags(multiget_parser)
 
     return parser
+
+
+async def _auth_login(args: argparse.Namespace) -> int:
+    """Save Basic or Bearer credentials to the local auth store."""
+    if not (args.token or (args.username and args.password)):
+        print(
+            "Error: Specify either --username and --password OR --token.",
+            file=sys.stderr,
+        )
+        return 1
+    profile = AuthProfile(
+        server_url=args.url,
+        username=args.username,
+        password=args.password,
+        token=args.token,
+    )
+    saved = await AuthStore().save_profile(profile)
+    print(
+        f"Saved credentials profile for '{saved.server_url}' ({saved.auth_type} auth)."
+    )
+    return 0
+
+
+async def _auth_status(_args: argparse.Namespace) -> int:
+    """Display saved authentication profiles."""
+    profiles = await AuthStore().load_profiles()
+    if not profiles:
+        print("No saved authentication profiles found.")
+        return 0
+    print("Saved Authentication Profiles (~/.config/icaldav/auth.json):")
+    for host, profile in profiles.items():
+        ident = profile.username or "Bearer Token"
+        print(f"  - [{host}] {profile.server_url} ({profile.auth_type}: {ident})")
+    return 0
+
+
+async def _auth_logout(_args: argparse.Namespace) -> int:
+    """Clear all stored credentials."""
+    if await AuthStore().clear_credentials():
+        print("Successfully cleared all stored credentials.")
+    else:
+        print("No stored credentials found to clear.")
+    return 0
+
+
+async def _auth_probe(args: argparse.Namespace) -> int:
+    """Probe a CalDAV server URL and print discovered authentication methods."""
+    negotiator = AuthNegotiator()
+    print(f"Probing {args.url} ...")
+    try:
+        methods = await negotiator.probe(args.url)
+    except Exception as err:
+        print(f"Error probing {args.url}: {err}", file=sys.stderr)
+        return 1
+    print(f"Discovered {len(methods)} authentication method(s):")
+    for method in methods:
+        print(f"  - {method.scheme} (realm: {method.realm or 'N/A'})")
+        if method.oauth_config:
+            print(f"    Auth URI:  {method.oauth_config.auth_uri}")
+            print(f"    Token URI: {method.oauth_config.token_uri}")
+    return 0
+
+
+async def _discover_oauth_config(args: argparse.Namespace) -> OAuthConfig | None:
+    """Probe the target server and construct an OAuthConfig from discovered endpoints."""
+    negotiator = AuthNegotiator()
+    print(f"Probing {args.url} for OAuth endpoints...")
+    try:
+        methods = await negotiator.probe(args.url)
+    except Exception as err:
+        print(f"Error probing {args.url}: {err}", file=sys.stderr)
+        return None
+
+    oauth_method = next(
+        (m for m in methods if m.scheme == "oauth" and m.oauth_config), None
+    )
+    if not oauth_method or not oauth_method.oauth_config:
+        discovered = ", ".join(m.scheme for m in methods)
+        print("Error: No OAuth endpoint discovered for this server.", file=sys.stderr)
+        print(f"Discovered methods: {discovered}", file=sys.stderr)
+        return None
+
+    return OAuthConfig(
+        client_id=args.client_id,
+        client_secret=args.client_secret,
+        auth_uri=oauth_method.oauth_config.auth_uri,
+        token_uri=oauth_method.oauth_config.token_uri,
+        redirect_uri=f"http://localhost:{args.port}",
+        scopes=oauth_method.oauth_config.scopes
+        or ["https://www.googleapis.com/auth/calendar"],
+    )
+
+
+async def _auth_oauth(args: argparse.Namespace) -> int:
+    """Run the OAuth 2.0 browser PKCE flow and persist the resulting token."""
+    config = await _discover_oauth_config(args)
+    if config is None:
+        return 1
+
+    auth_url, code_verifier = OAuthSession.authorize_url(config)
+    print("\nOpening browser for authorization...")
+    print(f"If the browser doesn't open, visit:\n  {auth_url}\n")
+    webbrowser.open(auth_url)
+
+    print(f"Waiting for OAuth callback on http://localhost:{args.port} ...")
+    try:
+        code = await OAuthSession.fetch_code_from_callback(port=args.port)
+    except TimeoutError:
+        print("Error: OAuth callback timed out after 5 minutes.", file=sys.stderr)
+        return 1
+    except Exception as err:
+        print(f"Error receiving authorization code: {err}", file=sys.stderr)
+        return 1
+
+    print("Exchanging authorization code for tokens...")
+    try:
+        token = await OAuthSession.exchange_code(config, code, code_verifier)
+    except Exception as err:
+        print(f"Error exchanging code: {err}", file=sys.stderr)
+        return 1
+
+    profile = AuthProfile(
+        server_url=args.url,
+        token=token.access_token,
+        client_id=args.client_id,
+        client_secret=args.client_secret,
+        refresh_token=token.refresh_token,
+        token_uri=config.token_uri,
+        token_expires_at=token.expires_at,
+    )
+    await AuthStore().save_profile(profile)
+    print(f"\nSuccessfully authenticated! OAuth credentials saved for '{args.url}'.")
+    if token.refresh_token:
+        print("Refresh token stored \u2014 access token will auto-refresh.")
+    return 0
+
+
+_AUTH_HANDLERS: dict[str, Callable[[argparse.Namespace], Awaitable[int]]] = {
+    "login": _auth_login,
+    "status": _auth_status,
+    "logout": _auth_logout,
+    "probe": _auth_probe,
+    "oauth": _auth_oauth,
+}
 
 
 async def run_auth_async(args: argparse.Namespace) -> int:
@@ -226,149 +355,11 @@ async def run_auth_async(args: argparse.Namespace) -> int:
     Returns:
         Exit code integer.
     """
-    action = args.auth_action
-    auth_store = AuthStore()
-
-    if action == "login":
-        if not (args.token or (args.username and args.password)):
-            print(
-                "Error: Specify either --username and --password OR --token.",
-                file=sys.stderr,
-            )
-            return 1
-        profile = AuthProfile(
-            server_url=args.url,
-            username=args.username,
-            password=args.password,
-            token=args.token,
-        )
-        saved = await auth_store.save_profile(profile)
-        print(
-            f"Saved credentials profile for '{saved.server_url}' ({saved.auth_type} auth)."
-        )
-    elif action == "status":
-        profiles = await auth_store.load_profiles()
-        if not profiles:
-            print("No saved authentication profiles found.")
-        else:
-            print("Saved Authentication Profiles (~/.config/icaldav/auth.json):")
-            for host, p in profiles.items():
-                ident = p.username if p.username else "Bearer Token"
-                print(f"  - [{host}] {p.server_url} ({p.auth_type}: {ident})")
-    elif action == "logout":
-        if await auth_store.clear_credentials():
-            print("Successfully cleared all stored credentials.")
-        else:
-            print("No stored credentials found to clear.")
-    elif action == "probe":
-        negotiator = AuthNegotiator()
-        print(f"Probing {args.url} ...")
-        try:
-            methods = await negotiator.probe(args.url)
-            print(f"Discovered {len(methods)} authentication method(s):")
-            for method in methods:
-                if method.oauth_config:
-                    print(f"  - {method.scheme} (realm: {method.realm or 'N/A'})")
-                    print(f"    Auth URI:  {method.oauth_config.auth_uri}")
-                    print(f"    Token URI: {method.oauth_config.token_uri}")
-                else:
-                    print(f"  - {method.scheme} (realm: {method.realm or 'N/A'})")
-        except Exception as err:  # noqa: BLE001
-            print(f"Error probing {args.url}: {err}", file=sys.stderr)
-            return 1
-    elif action == "oauth":
-        # 1. Probe to discover OAuth config
-        negotiator = AuthNegotiator()
-        print(f"Probing {args.url} for OAuth endpoints...")
-        try:
-            methods = await negotiator.probe(args.url)
-        except Exception as err:  # noqa: BLE001
-            print(f"Error probing {args.url}: {err}", file=sys.stderr)
-            return 1
-
-        # Find an OAuth method
-        oauth_method = next(
-            (m for m in methods if m.scheme == "oauth" and m.oauth_config), None
-        )
-        if not oauth_method or not oauth_method.oauth_config:
-            print(
-                "Error: No OAuth endpoint discovered for this server.", file=sys.stderr
-            )
-            print(
-                "Discovered methods: " + ", ".join(m.scheme for m in methods),
-                file=sys.stderr,
-            )
-            return 1
-
-        # 2. Configure OAuth with discovered endpoints + user's credentials
-        config = OAuthConfig(
-            client_id=args.client_id,
-            client_secret=args.client_secret,
-            auth_uri=oauth_method.oauth_config.auth_uri,
-            token_uri=oauth_method.oauth_config.token_uri,
-            redirect_uri=f"http://localhost:{args.port}",
-            scopes=oauth_method.oauth_config.scopes
-            or ["https://www.googleapis.com/auth/calendar"],
-        )
-
-        # 3. Build auth URL with PKCE and open browser
-        auth_url, code_verifier = OAuthSession.authorize_url(config)
-        print("\nOpening browser for authorization...")
-        print(f"If the browser doesn't open, visit:\n  {auth_url}\n")
-        webbrowser.open(auth_url)
-
-        # 4. Receive authorization code via temporary callback listener
-        print(f"Waiting for OAuth callback on http://localhost:{args.port} ...")
-        try:
-            code = await OAuthSession.fetch_code_from_callback(port=args.port)
-        except TimeoutError:
-            print("Error: OAuth callback timed out after 5 minutes.", file=sys.stderr)
-            return 1
-        except Exception as err:  # noqa: BLE001
-            print(f"Error receiving authorization code: {err}", file=sys.stderr)
-            return 1
-
-        # 5. Exchange code for tokens
-        print("Exchanging authorization code for tokens...")
-        try:
-            token = await OAuthSession.exchange_code(config, code, code_verifier)
-        except Exception as err:  # noqa: BLE001
-            print(f"Error exchanging code: {err}", file=sys.stderr)
-            return 1
-
-        # 6. Save to auth store
-        profile = AuthProfile(
-            server_url=args.url,
-            token=token.access_token,
-            client_id=args.client_id,
-            client_secret=args.client_secret,
-            refresh_token=token.refresh_token,
-            token_uri=config.token_uri,
-            token_expires_at=token.expires_at,
-        )
-        auth_store = AuthStore()
-        await auth_store.save_profile(profile)
-        print(
-            f"\nSuccessfully authenticated! OAuth credentials saved for '{args.url}'."
-        )
-        if token.refresh_token:
-            print("Refresh token stored \u2014 access token will auto-refresh.")
-    else:
+    handler = _AUTH_HANDLERS.get(args.auth_action)
+    if handler is None:
         print("Error: Missing auth action. Use --help for usage.", file=sys.stderr)
         return 1
-    return 0
-
-
-def run_auth(args: argparse.Namespace) -> int:
-    """Execute auth CLI subcommands synchronously via asyncio.run().
-
-    Args:
-        args: Parsed command-line arguments.
-
-    Returns:
-        Exit code integer.
-    """
-    return asyncio.run(run_auth_async(args))
+    return await handler(args)
 
 
 def run_serve(args: argparse.Namespace) -> int:
@@ -389,6 +380,114 @@ def run_serve(args: argparse.Namespace) -> int:
     return 0
 
 
+async def _resolve_auth_profile(args: argparse.Namespace) -> AuthProfile | None:
+    """Resolve client credentials with precedence: CLI flags > env vars > AuthStore."""
+    cli_user = getattr(args, "username", None)
+    cli_pass = getattr(args, "password", None)
+    cli_token = getattr(args, "token", None)
+    if cli_token or (cli_user and cli_pass):
+        return AuthProfile(
+            server_url=args.url,
+            username=cli_user,
+            password=cli_pass,
+            token=cli_token,
+        )
+
+    env_user = os.environ.get("ICALDAV_USERNAME")
+    env_pass = os.environ.get("ICALDAV_PASSWORD")
+    env_token = os.environ.get("ICALDAV_TOKEN")
+    if env_token or (env_user and env_pass):
+        return AuthProfile(
+            server_url=args.url,
+            username=env_user,
+            password=env_pass,
+            token=env_token,
+        )
+
+    return await AuthStore().get_profile(args.url)
+
+
+async def _client_propfind(client: CalDavClient, args: argparse.Namespace) -> int:
+    """Execute a WebDAV PROPFIND request and print discovered resources."""
+    items = await client.propfind(args.url, depth=args.depth)
+    print(f"PROPFIND Response for {args.url} (Depth: {args.depth}):")
+    for item in items:
+        res_type = (
+            "Collection" if item.is_collection else f"Resource (etag: {item.etag})"
+        )
+        print(f"  - {item.href} [{res_type}]")
+    return 0
+
+
+async def _client_get(client: CalDavClient, args: argparse.Namespace) -> int:
+    """Fetch a calendar resource and print its ETag and body."""
+    ics_text, etag = await client.get_resource(args.url)
+    print(f'ETag: "{etag}"\nContent:\n{ics_text}')
+    return 0
+
+
+async def _client_put(client: CalDavClient, args: argparse.Namespace) -> int:
+    """Upload a local .ics file to the target calendar resource URL."""
+    if not args.file.exists():
+        print(f"Error: File '{args.file}' does not exist.", file=sys.stderr)
+        return 1
+    ics_content = args.file.read_text(encoding="utf-8")
+    etag = await client.put_resource(args.url, ics_content)
+    print(f"Successfully uploaded '{args.file}' to {args.url} (ETag: \"{etag}\")")
+    return 0
+
+
+async def _client_delete(client: CalDavClient, args: argparse.Namespace) -> int:
+    """Delete a calendar resource."""
+    await client.delete_resource(args.url)
+    print(f"Successfully deleted {args.url}")
+    return 0
+
+
+async def _client_query(client: CalDavClient, args: argparse.Namespace) -> int:
+    """Execute a CalDAV calendar-query REPORT and print matching resources."""
+    resources = await client.calendar_query(
+        args.url,
+        component=args.component,
+        time_start=args.start,
+        time_end=args.end,
+    )
+    print(f"calendar-query REPORT for {args.url} (component={args.component}):")
+    if not resources:
+        print("  (no matching resources)")
+    for res in resources:
+        print(f"  - {res.href} [etag: {res.etag}]")
+        if res.ics_data:
+            for line in res.ics_data.splitlines():
+                if line.startswith("SUMMARY:"):
+                    print(f"    {line}")
+                    break
+    return 0
+
+
+async def _client_multiget(client: CalDavClient, args: argparse.Namespace) -> int:
+    """Execute a CalDAV calendar-multiget REPORT and print fetched resources."""
+    resources = await client.calendar_multiget(args.url, hrefs=args.hrefs)
+    print(f"calendar-multiget REPORT for {args.url}:")
+    for res in resources:
+        print(f"  - {res.href} [etag: {res.etag}]")
+        if res.ics_data:
+            print(f"    Content:\n{res.ics_data}")
+    return 0
+
+
+_CLIENT_HANDLERS: dict[
+    str, Callable[[CalDavClient, argparse.Namespace], Awaitable[int]]
+] = {
+    "propfind": _client_propfind,
+    "get": _client_get,
+    "put": _client_put,
+    "delete": _client_delete,
+    "query": _client_query,
+    "multiget": _client_multiget,
+}
+
+
 async def run_client_async(args: argparse.Namespace) -> int:
     """Async handler executing client subcommands with credential resolution.
 
@@ -398,84 +497,15 @@ async def run_client_async(args: argparse.Namespace) -> int:
     Returns:
         Exit code integer.
     """
-    action = args.client_action
-    if not action:
+    handler = _CLIENT_HANDLERS.get(args.client_action)
+    if handler is None:
         print("Error: Missing client action. Use --help for usage.", file=sys.stderr)
         return 1
 
-    # Resolve credentials: CLI flags > env vars > AuthStore fallback
-    username = getattr(args, "username", None) or os.environ.get("ICALDAV_USERNAME")
-    password = getattr(args, "password", None) or os.environ.get("ICALDAV_PASSWORD")
-    token = getattr(args, "token", None) or os.environ.get("ICALDAV_TOKEN")
-
-    auth_profile: AuthProfile | None = None
-    if token or (username and password):
-        auth_profile = AuthProfile(
-            server_url=args.url,
-            username=username,
-            password=password,
-            token=token,
-        )
-    else:
-        auth_store = AuthStore()
-        auth_profile = await auth_store.get_profile(args.url)
-
+    auth_profile = await _resolve_auth_profile(args)
     try:
         async with CalDavClient(auth_profile=auth_profile) as client:
-            if action == "propfind":
-                items = await client.propfind(args.url, depth=args.depth)
-                print(f"PROPFIND Response for {args.url} (Depth: {args.depth}):")
-                for item in items:
-                    res_type = (
-                        "Collection"
-                        if item.is_collection
-                        else f"Resource (etag: {item.etag})"
-                    )
-                    print(f"  - {item.href} [{res_type}]")
-            elif action == "get":
-                ics_text, etag = await client.get_resource(args.url)
-                print(f'ETag: "{etag}"\nContent:\n{ics_text}')
-            elif action == "put":
-                if not args.file.exists():
-                    print(f"Error: File '{args.file}' does not exist.", file=sys.stderr)
-                    return 1
-                ics_content = args.file.read_text(encoding="utf-8")
-                etag = await client.put_resource(args.url, ics_content)
-                print(
-                    f"Successfully uploaded '{args.file}' to {args.url} (ETag: \"{etag}\")"
-                )
-            elif action == "delete":
-                await client.delete_resource(args.url)
-                print(f"Successfully deleted {args.url}")
-            elif action == "query":
-                resources = await client.calendar_query(
-                    args.url,
-                    component=args.component,
-                    time_start=args.start,
-                    time_end=args.end,
-                )
-                print(
-                    f"calendar-query REPORT for {args.url} "
-                    f"(component={args.component}):"
-                )
-                if not resources:
-                    print("  (no matching resources)")
-                for res in resources:
-                    print(f"  - {res.href} [etag: {res.etag}]")
-                    if res.ics_data:
-                        # Print first SUMMARY line if available
-                        for line in res.ics_data.splitlines():
-                            if line.startswith("SUMMARY:"):
-                                print(f"    {line}")
-                                break
-            elif action == "multiget":
-                resources = await client.calendar_multiget(args.url, hrefs=args.hrefs)
-                print(f"calendar-multiget REPORT for {args.url}:")
-                for res in resources:
-                    print(f"  - {res.href} [etag: {res.etag}]")
-                    if res.ics_data:
-                        print(f"    Content:\n{res.ics_data}")
-        return 0
+            return await handler(client, args)
     except CalDavAuthError as err:
         print(f"Authentication Error (HTTP {err.status}): {err}", file=sys.stderr)
         if err.challenges:
@@ -489,34 +519,20 @@ async def run_client_async(args: argparse.Namespace) -> int:
         return 1
 
 
-def run_client(args: argparse.Namespace) -> int:
-    """Execute client CLI actions synchronously via asyncio.run().
-
-    Args:
-        args: Parsed command-line arguments.
-
-    Returns:
-        Exit code integer.
-    """
-    return asyncio.run(run_client_async(args))
+_ASYNC_COMMANDS: dict[str, Callable[[argparse.Namespace], Coroutine[Any, Any, int]]] = {
+    "auth": run_auth_async,
+    "client": run_client_async,
+}
 
 
-def run_store(args: argparse.Namespace) -> int:
-    """Execute store CLI actions.
-
-    Args:
-        args: Parsed command-line arguments.
-
-    Returns:
-        Exit code integer.
-    """
-    action = args.store_action
-    if action == "inspect":
-        print("Store Inspection: MemoryStore (transient in-memory storage active)")
-    else:
-        print("Error: Missing store action. Use --help for usage.", file=sys.stderr)
-        return 1
-    return 0
+def _parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace | None:
+    """Parse CLI arguments, printing help and returning None when no command is given."""
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    if not args.command:
+        parser.print_help()
+        return None
+    return args
 
 
 async def main_async(argv: Sequence[str] | None = None) -> int:
@@ -528,23 +544,13 @@ async def main_async(argv: Sequence[str] | None = None) -> int:
     Returns:
         Exit code integer.
     """
-    parser = build_parser()
-    args = parser.parse_args(argv)
-
-    if not args.command:
-        parser.print_help()
+    args = _parse_args(argv)
+    if args is None:
         return 0
-
-    if args.command == "auth":
-        return await run_auth_async(args)
-    elif args.command == "serve":
+    if args.command == "serve":
         return run_serve(args)
-    elif args.command == "client":
-        return await run_client_async(args)
-    elif args.command == "store":
-        return run_store(args)
-
-    return 0
+    handler = _ASYNC_COMMANDS.get(args.command)
+    return await handler(args) if handler else 0
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -556,23 +562,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     Returns:
         Exit code integer.
     """
-    parser = build_parser()
-    args = parser.parse_args(argv)
-
-    if not args.command:
-        parser.print_help()
+    args = _parse_args(argv)
+    if args is None:
         return 0
-
-    if args.command == "auth":
-        return run_auth(args)
-    elif args.command == "serve":
+    if args.command == "serve":
         return run_serve(args)
-    elif args.command == "client":
-        return run_client(args)
-    elif args.command == "store":
-        return run_store(args)
-
-    return 0
+    handler = _ASYNC_COMMANDS.get(args.command)
+    return asyncio.run(handler(args)) if handler else 0
 
 
 if __name__ == "__main__":
