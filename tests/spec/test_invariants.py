@@ -28,10 +28,12 @@ from .oracle_policy import (
     AclDeniedExistenceMode,
     AclDenySupportMode,
     AclInvertSupportMode,
+    CollectionLockConflictMode,
     CopyDeadPropertiesMode,
     DeleteMissingIfMatchMode,
     FailedMutationSyncTokenMode,
     IdenticalPutEtagMode,
+    IfHeaderEtagComparisonMode,
     LockDiscoveryOwnerMode,
     LockDiscoveryTokenMode,
     LockErrorConditionMode,
@@ -1298,3 +1300,155 @@ def test_lock_lifecycle_policy_modes() -> None:
         )
         == []
     )
+
+
+def test_lock_enforcement_and_collection_policy_modes() -> None:
+    """I-LOCK-003..004 honor IfHeaderEtagComparisonMode and CollectionLockConflictMode."""
+    # Weak ETag matching in If header: fails under STRONG, passes under WEAK
+    ex_weak_etag = InvariantExample(
+        name="if-header-weak-etag-match",
+        before={
+            "resources": {"/cal/ev.ics": {"exists": True, "etag": '"e1"', "tokens": []}}
+        },
+        operation={
+            "kind": "if_header_eval",
+            "request_uri": "/cal/ev.ics",
+            "if_header": '([W/"e1"])',
+        },
+        response={"status": 200},
+    )
+    pol_weak = policy_from_modes(
+        {"if_header_etag_comparison_mode": IfHeaderEtagComparisonMode.WEAK.value}
+    )
+    assert (
+        evaluate_invariant(
+            "lock_enforcement_and_if_header", ex_weak_etag, policy=pol_weak
+        )
+        == []
+    )
+    assert evaluate_invariant(
+        "lock_enforcement_and_if_header", ex_weak_etag, policy=ICALDAV_SERVER_POLICY
+    )
+
+    # Top-level Tagged-list disjunction: second tagged list succeeds -> overall true (§10.4.3)
+    ex_tagged_or = InvariantExample(
+        name="if-header-tagged-list-disjunction",
+        before={
+            "resources": {
+                "/cal/a.ics": {"exists": True, "etag": '"e1"', "tokens": []},
+                "/cal/b.ics": {"exists": True, "etag": '"e2"', "tokens": []},
+            }
+        },
+        operation={
+            "kind": "if_header_eval",
+            "request_uri": "/cal/a.ics",
+            "if_header": '</cal/a.ics> (["wrong"]) </cal/b.ics> (["e2"])',
+        },
+        response={"status": 204},
+    )
+    assert (
+        evaluate_invariant(
+            "lock_enforcement_and_if_header", ex_tagged_or, policy=ICALDAV_SERVER_POLICY
+        )
+        == []
+    )
+
+    # CollectionLockConflictMode: MULTISTATUS_207_MAY_OMIT_424 and DIRECT_423
+    ex_207_no_424 = InvariantExample(
+        name="conflict-207-without-424",
+        operation={
+            "kind": "collection_lock_conflict",
+            "request_uri": "/cal/",
+            "conflicting_descendant": "/cal/ev.ics",
+        },
+        response={"status": 207, "multistatus_entries": {"/cal/ev.ics": 423}},
+        after={"collection_locked": False},
+    )
+    pol_omit_424 = policy_from_modes(
+        {
+            "collection_lock_conflict_mode": CollectionLockConflictMode.MULTISTATUS_207_MAY_OMIT_424.value
+        }
+    )
+    assert (
+        evaluate_invariant(
+            "lock_collection_depth_and_copymove_lifecycle",
+            ex_207_no_424,
+            policy=pol_omit_424,
+        )
+        == []
+    )
+    assert evaluate_invariant(
+        "lock_collection_depth_and_copymove_lifecycle",
+        ex_207_no_424,
+        policy=ICALDAV_SERVER_POLICY,
+    )
+
+    ex_direct_423 = InvariantExample(
+        name="conflict-direct-423",
+        operation={
+            "kind": "collection_lock_conflict",
+            "request_uri": "/cal/",
+            "conflicting_descendant": "/cal/ev.ics",
+        },
+        response={
+            "status": 423,
+            "body_xml": '<D:error xmlns:D="DAV:"><D:no-conflicting-lock><D:href>/cal/ev.ics</D:href></D:no-conflicting-lock></D:error>',
+        },
+        after={"collection_locked": False},
+    )
+    pol_direct = policy_from_modes(
+        {"collection_lock_conflict_mode": CollectionLockConflictMode.DIRECT_423.value}
+    )
+    assert (
+        evaluate_invariant(
+            "lock_collection_depth_and_copymove_lifecycle",
+            ex_direct_423,
+            policy=pol_direct,
+        )
+        == []
+    )
+    assert evaluate_invariant(
+        "lock_collection_depth_and_copymove_lifecycle",
+        ex_direct_423,
+        policy=ICALDAV_SERVER_POLICY,
+    )
+
+    # RFC 4918 §2/§10.4.2: case-insensitive "NOT", invalid Coded-URL, and invalid Resource-Tag
+    ex_case_not = InvariantExample(
+        name="if-header-case-insensitive-not",
+        before={
+            "resources": {"/cal/ev.ics": {"exists": True, "etag": '"e1"', "tokens": []}}
+        },
+        operation={
+            "kind": "if_header_eval",
+            "request_uri": "/cal/ev.ics",
+            "if_header": '(NOT ["wrong"])',
+        },
+        response={"status": 200},
+    )
+    assert (
+        evaluate_invariant(
+            "lock_enforcement_and_if_header", ex_case_not, policy=ICALDAV_SERVER_POLICY
+        )
+        == []
+    )
+
+    for bad_if in ("(<not-a-uri>)", '</cal/../ev.ics> (["e1"])'):
+        ex_bad_if = InvariantExample(
+            name=f"if-header-invalid-{bad_if}",
+            before={"resources": {}},
+            operation={
+                "kind": "if_header_eval",
+                "request_uri": "/cal/ev.ics",
+                "if_header": bad_if,
+            },
+            response={"status": 400},
+        )
+        assert (
+            evaluate_invariant(
+                "lock_enforcement_and_if_header",
+                ex_bad_if,
+                policy=ICALDAV_SERVER_POLICY,
+            )
+            == []
+        )

@@ -6,6 +6,7 @@ from .acl import ACL_PREDICATES
 from .common import InvariantPredicate, is_strong_etag, is_valid_uri, is_weak_etag
 from .copymove import COPYMOVE_PREDICATES
 from .lock import LOCK_PREDICATES
+from .lock_enforcement import LOCK_ENFORCEMENT_PREDICATES
 from .precond import PRECOND_PREDICATES
 from .proppatch import PROPPATCH_PREDICATES
 from .query import QUERY_PREDICATES
@@ -15,6 +16,7 @@ __all__ = [
     "ACL_PREDICATES",
     "COPYMOVE_PREDICATES",
     "InvariantPredicate",
+    "LOCK_ENFORCEMENT_PREDICATES",
     "LOCK_PREDICATES",
     "PRECOND_PREDICATES",
     "PROPPATCH_PREDICATES",
