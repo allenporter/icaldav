@@ -47,20 +47,13 @@ async def _resolve_principal_hrefs(
     return owner_href, caller_href
 
 
-async def resolve_effective_privileges(
+async def _evaluate_href_privileges(
     store: LocalStore,
-    principal_store: PrincipalStore,
     resource_path: str,
-    user_id: str | None,
-    *,
-    principal_hrefs: tuple[str, str | None] | None = None,
+    owner_href: str,
+    caller_href: str | None,
 ) -> set[PropertyTag]:
-    """Evaluate effective non-abstract privileges for `user_id` on `resource_path`."""
-    owner_href, caller_href = (
-        principal_hrefs
-        if principal_hrefs is not None
-        else await _resolve_principal_hrefs(principal_store, user_id)
-    )
+    """Evaluate effective non-abstract privileges on `resource_path` for pre-resolved principals."""
     raw_acl = await store.get_acl(resource_path)
     aces = (
         deserialize_acl(raw_acl)
@@ -77,6 +70,19 @@ async def resolve_effective_privileges(
     )
 
 
+async def resolve_effective_privileges(
+    store: LocalStore,
+    principal_store: PrincipalStore,
+    resource_path: str,
+    user_id: str | None,
+) -> set[PropertyTag]:
+    """Evaluate effective non-abstract privileges for `user_id` on `resource_path`."""
+    owner_href, caller_href = await _resolve_principal_hrefs(principal_store, user_id)
+    return await _evaluate_href_privileges(
+        store, resource_path, owner_href, caller_href
+    )
+
+
 async def check_privileges(
     request: web.Request,
     ctx: ServerContext,
@@ -86,17 +92,15 @@ async def check_privileges(
     user_id = current_user(request)
     if user_id is None:
         return None
-    principal_hrefs = await _resolve_principal_hrefs(ctx.principal_store, user_id)
+    owner_href, caller_href = await _resolve_principal_hrefs(
+        ctx.principal_store, user_id
+    )
     cache: dict[str, set[PropertyTag]] = {}
     for href, required_priv in checks:
         granted = cache.get(href)
         if granted is None:
-            granted = await resolve_effective_privileges(
-                ctx.store,
-                ctx.principal_store,
-                href,
-                user_id,
-                principal_hrefs=principal_hrefs,
+            granted = await _evaluate_href_privileges(
+                ctx.store, href, owner_href, caller_href
             )
             cache[href] = granted
         if required_priv not in granted:
@@ -137,15 +141,13 @@ async def filter_hrefs_by_privileges(
     user_id = current_user(request)
     if user_id is None:
         return None
-    principal_hrefs = await _resolve_principal_hrefs(ctx.principal_store, user_id)
+    owner_href, caller_href = await _resolve_principal_hrefs(
+        ctx.principal_store, user_id
+    )
     allowed: set[str] = set()
     for href in set(hrefs):
-        granted = await resolve_effective_privileges(
-            ctx.store,
-            ctx.principal_store,
-            href,
-            user_id,
-            principal_hrefs=principal_hrefs,
+        granted = await _evaluate_href_privileges(
+            ctx.store, href, owner_href, caller_href
         )
         ok = (
             all(priv in granted for priv in privileges)
