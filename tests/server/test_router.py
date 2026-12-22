@@ -99,3 +99,57 @@ async def test_router_default_max_resource_size_alignment() -> None:
 
         put_resp = await client.put("/work/large.ics", data=large_ics)
         assert put_resp.status == 201
+
+
+@pytest.mark.asyncio
+async def test_router_shares_single_principal_store_and_engine() -> None:
+    """All handlers share one ServerContext, PrincipalStore, and CoreWebDavEngine."""
+    store = MemoryStore()
+    router = CalDavRouter(store, max_resource_size=4096)
+
+    handlers = (
+        router.propfind_handler,
+        router.report_handler,
+        router.resource_handler,
+        router.collection_handler,
+        router.acl_handler,
+    )
+    for handler in handlers:
+        assert handler.ctx is router.ctx
+        assert handler.ctx.principal_store is router.principal_store
+
+    assert router.report_handler.ctx.engine is router.propfind_handler.ctx.engine
+    assert router.report_handler.ctx.engine.max_resource_size == 4096
+
+
+@pytest.mark.asyncio
+async def test_router_head_on_resource_and_well_known() -> None:
+    """HEAD returns 200 with ETag and empty body for resources, 404 when missing, 301 for .well-known."""
+    store = MemoryStore()
+    app = CalDavRouter(store).create_app()
+    ics = (
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n"
+        "BEGIN:VEVENT\r\nUID:head-test@example.com\r\n"
+        "DTSTART:20260715T100000Z\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+    )
+
+    async with TestClient(TestServer(app)) as client:
+        missing_resp = await client.head("/work/missing.ics")
+        assert missing_resp.status == 404
+        assert await missing_resp.read() == b""
+
+        put_resp = await client.put("/work/head.ics", data=ics.encode("utf-8"))
+        assert put_resp.status == 201
+        expected_etag = put_resp.headers["ETag"]
+
+        head_resp = await client.head("/work/head.ics")
+        assert head_resp.status == 200
+        assert head_resp.headers["ETag"] == expected_etag
+        assert "text/calendar" in head_resp.headers["Content-Type"]
+        assert int(head_resp.headers["Content-Length"]) == len(ics.encode("utf-8"))
+        assert await head_resp.read() == b""
+
+        wk_resp = await client.head("/.well-known/caldav", allow_redirects=False)
+        assert wk_resp.status == 301
+        assert wk_resp.headers["Location"] == "/"
+        assert await wk_resp.read() == b""

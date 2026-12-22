@@ -79,3 +79,15 @@ async def test_propfind_404_propstat_grouping() -> None:
         assert "HTTP/1.1 200 OK" in xml_text
         assert "HTTP/1.1 404 Not Found" in xml_text
         assert "unsupported_custom_property" in xml_text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("target", ["/", "/work/", "/work/event.ics"])
+@pytest.mark.parametrize("bad_depth", ["garbage", "2"])
+async def test_propfind_invalid_depth_returns_400(target: str, bad_depth: str) -> None:
+    """PROPFIND rejects invalid Depth headers with 400 Bad Request instead of swallowing them."""
+    store = MemoryStore()
+    app = create_app(store)
+    async with TestClient(TestServer(app)) as client:
+        resp = await client.request("PROPFIND", target, headers={"Depth": bad_depth})
+        assert resp.status == 400
