@@ -1,0 +1,246 @@
+{
+  "id": "I-ACL-003",
+  "title": "ACL Method Exact ACE Replacement, Atomicity, Syntax Validation, and Preconditions",
+  "scope": "RESOURCE",
+  "authority": "MUST",
+  "citations": [
+    {
+      "rfc": 3744,
+      "section": "8.1",
+      "line_start": 2198,
+      "line_end": 2205,
+      "quote": "An ACL method invocation modifies all non- inherited and non-protected ACEs in a resource's access control list to exactly match the ACEs contained within in the DAV:acl XML element (specified in Section 5.5) of the request body. An ACL request body MUST contain only one DAV:acl XML element. Unless the non-inherited and non-protected ACEs of the DAV:acl property of the resource can be updated to be exactly the value specified in the ACL request, the ACL request MUST fail."
+    },
+    {
+      "rfc": 3744,
+      "section": "8.1.1",
+      "line_start": 2229,
+      "line_end": 2233,
+      "quote": "An implementation MUST enforce the following constraints on an ACL request. If the constraint is violated, a 403 (Forbidden) or 409 (Conflict) response MUST be returned and the indicated XML element MUST be returned as a child of a top level DAV:error element in an XML response body."
+    },
+    {
+      "rfc": 3744,
+      "section": "8.1.1",
+      "line_start": 2278,
+      "line_end": 2279,
+      "quote": "(DAV:deny-before-grant): All non-inherited deny ACEs MUST precede all non-inherited grant ACEs."
+    },
+    {
+      "rfc": 3744,
+      "section": "8.1.1",
+      "line_start": 2281,
+      "line_end": 2284,
+      "quote": "(DAV:grant-only): The ACEs submitted in the ACL request MUST NOT include a deny ACE. This precondition applies only when the ACL restrictions of the resource include the DAV:grant-only constraint (defined in Section 5.6.1)."
+    },
+    {
+      "rfc": 3744,
+      "section": "8.1.1",
+      "line_start": 2286,
+      "line_end": 2289,
+      "quote": "(DAV:no-invert): The ACL request MUST NOT include a DAV:invert element. This precondition applies only when the ACL semantics of the resource includes the DAV:no-invert constraint (defined in Section 5.6.2)."
+    },
+    {
+      "rfc": 3744,
+      "section": "8.1.1",
+      "line_start": 2303,
+      "line_end": 2304,
+      "quote": "(DAV:not-supported-privilege): The ACEs submitted in the ACL request MUST be supported by the resource."
+    },
+    {
+      "rfc": 3744,
+      "section": "8.1.1",
+      "line_start": 2311,
+      "line_end": 2312,
+      "quote": "(DAV:recognized-principal): Every principal URL in the ACL request MUST identify a principal resource."
+    },
+    {
+      "rfc": 3744,
+      "section": "8.1.5",
+      "line_start": 2512,
+      "line_end": 2515,
+      "quote": "However, it is illegal to have multiple principal elements, as well as both a grant and deny element in the same ACE, so the request fails due to poor syntax."
+    }
+  ],
+  "statement": "The ACL method MUST atomically replace all non-inherited, non-protected ACEs on a resource with the exact ordered ACEs in the single <DAV:acl> request body (returning 200 OK or 204 No Content). Malformed XML or ACE syntax MUST return 400 Bad Request, and any violated Section 8.1.1 precondition MUST return 403 or 409 with the matching <DAV:error> child element while leaving existing ACEs completely unchanged.",
+  "rationale": "Partial ACL updates or unvalidated ACE writes can lock out owners or silently grant unintended access.",
+  "check": "acl_method_semantics_and_preconditions",
+  "positive_examples": [
+    {
+      "name": "replace-aces-exact-order",
+      "before": {
+        "acl_aces": [{"principal": "/principals/user/", "invert": false, "action": "grant", "privileges": ["{DAV:}all"]}]
+      },
+      "operation": {
+        "kind": "replace_aces",
+        "requested_aces": [
+          {"principal": "/principals/user/", "invert": false, "action": "grant", "privileges": ["{DAV:}all"]},
+          {"principal": "authenticated", "invert": false, "action": "grant", "privileges": ["{urn:ietf:params:xml:ns:caldav}read-free-busy"]}
+        ]
+      },
+      "response": {"status": 200},
+      "after": {
+        "acl_aces": [
+          {"principal": "/principals/user/", "invert": false, "action": "grant", "privileges": ["{DAV:}all"]},
+          {"principal": "authenticated", "invert": false, "action": "grant", "privileges": ["{urn:ietf:params:xml:ns:caldav}read-free-busy"]}
+        ]
+      }
+    },
+    {
+      "name": "malformed-ace-returns-400-and-preserves-acl",
+      "before": {
+        "acl_aces": [{"principal": "/principals/user/", "invert": false, "action": "grant", "privileges": ["{DAV:}all"]}]
+      },
+      "operation": {"kind": "syntax_error"},
+      "response": {"status": 400},
+      "after": {
+        "acl_aces": [{"principal": "/principals/user/", "invert": false, "action": "grant", "privileges": ["{DAV:}all"]}]
+      }
+    },
+    {
+      "name": "unsupported-privilege-returns-403-dav-error-and-preserves-acl",
+      "before": {
+        "acl_aces": [{"principal": "/principals/user/", "invert": false, "action": "grant", "privileges": ["{DAV:}all"]}]
+      },
+      "operation": {
+        "kind": "precondition_failure",
+        "expected_error": "{DAV:}not-supported-privilege"
+      },
+      "response": {
+        "status": 403,
+        "body": "<D:error xmlns:D=\"DAV:\"><D:not-supported-privilege/></D:error>"
+      },
+      "after": {
+        "acl_aces": [{"principal": "/principals/user/", "invert": false, "action": "grant", "privileges": ["{DAV:}all"]}]
+      }
+    },
+    {
+      "name": "deny-ace-accepted-under-full-grant-deny",
+      "before": {"acl_aces": []},
+      "operation": {
+        "kind": "deny_ace",
+        "requested_aces": [
+          {"principal": "/principals/user/", "invert": false, "action": "grant", "privileges": ["{DAV:}all"]},
+          {"principal": "unauthenticated", "invert": false, "action": "deny", "privileges": ["{DAV:}read"]}
+        ]
+      },
+      "response": {"status": 200},
+      "after": {
+        "acl_aces": [
+          {"principal": "/principals/user/", "invert": false, "action": "grant", "privileges": ["{DAV:}all"]},
+          {"principal": "unauthenticated", "invert": false, "action": "deny", "privileges": ["{DAV:}read"]}
+        ]
+      }
+    },
+    {
+      "name": "invert-ace-accepted-under-support-invert",
+      "before": {"acl_aces": []},
+      "operation": {
+        "kind": "invert_ace",
+        "requested_aces": [
+          {"principal": "/principals/user/", "invert": true, "action": "deny", "privileges": ["{DAV:}write"]}
+        ]
+      },
+      "response": {"status": 200},
+      "after": {
+        "acl_aces": [
+          {"principal": "/principals/user/", "invert": true, "action": "deny", "privileges": ["{DAV:}write"]}
+        ]
+      }
+    }
+  ],
+  "negative_examples": [
+    {
+      "name": "replace-aces-reorders-aces",
+      "before": {"acl_aces": []},
+      "operation": {
+        "kind": "replace_aces",
+        "requested_aces": [
+          {"principal": "/principals/user/", "invert": false, "action": "grant", "privileges": ["{DAV:}all"]},
+          {"principal": "authenticated", "invert": false, "action": "grant", "privileges": ["{DAV:}read"]}
+        ]
+      },
+      "response": {"status": 200},
+      "after": {
+        "acl_aces": [
+          {"principal": "authenticated", "invert": false, "action": "grant", "privileges": ["{DAV:}read"]},
+          {"principal": "/principals/user/", "invert": false, "action": "grant", "privileges": ["{DAV:}all"]}
+        ]
+      }
+    },
+    {
+      "name": "syntax-error-returns-500",
+      "before": {"acl_aces": []},
+      "operation": {"kind": "syntax_error"},
+      "response": {"status": 500},
+      "after": {"acl_aces": []}
+    },
+    {
+      "name": "syntax-error-400-mutates-existing-acl",
+      "before": {
+        "acl_aces": [{"principal": "/principals/user/", "invert": false, "action": "grant", "privileges": ["{DAV:}all"]}]
+      },
+      "operation": {"kind": "syntax_error"},
+      "response": {"status": 400},
+      "after": {"acl_aces": []}
+    },
+    {
+      "name": "precondition-failure-missing-dav-error-xml",
+      "before": {
+        "acl_aces": [{"principal": "/principals/user/", "invert": false, "action": "grant", "privileges": ["{DAV:}all"]}]
+      },
+      "operation": {
+        "kind": "precondition_failure",
+        "expected_error": "{DAV:}recognized-principal"
+      },
+      "response": {"status": 403, "body": "Forbidden"},
+      "after": {
+        "acl_aces": [{"principal": "/principals/user/", "invert": false, "action": "grant", "privileges": ["{DAV:}all"]}]
+      }
+    },
+    {
+      "name": "precondition-failure-mutates-existing-acl",
+      "before": {
+        "acl_aces": [{"principal": "/principals/user/", "invert": false, "action": "grant", "privileges": ["{DAV:}all"]}]
+      },
+      "operation": {
+        "kind": "precondition_failure",
+        "expected_error": "{DAV:}not-supported-privilege"
+      },
+      "response": {
+        "status": 403,
+        "body": "<D:error xmlns:D=\"DAV:\"><D:not-supported-privilege/></D:error>"
+      },
+      "after": {"acl_aces": []}
+    },
+    {
+      "name": "deny-ace-rejected-under-full-grant-deny",
+      "before": {"acl_aces": []},
+      "operation": {
+        "kind": "deny_ace",
+        "requested_aces": [
+          {"principal": "unauthenticated", "invert": false, "action": "deny", "privileges": ["{DAV:}read"]}
+        ]
+      },
+      "response": {
+        "status": 403,
+        "body": "<D:error xmlns:D=\"DAV:\"><D:grant-only/></D:error>"
+      },
+      "after": {"acl_aces": []}
+    },
+    {
+      "name": "invert-ace-rejected-under-support-invert",
+      "before": {"acl_aces": []},
+      "operation": {
+        "kind": "invert_ace",
+        "requested_aces": [
+          {"principal": "/principals/user/", "invert": true, "action": "deny", "privileges": ["{DAV:}write"]}
+        ]
+      },
+      "response": {
+        "status": 403,
+        "body": "<D:error xmlns:D=\"DAV:\"><D:no-invert/></D:error>"
+      },
+      "after": {"acl_aces": []}
+    }
+  ]
+}
