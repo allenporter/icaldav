@@ -7,10 +7,15 @@ import pytest
 from aiohttp.test_utils import TestClient, TestServer
 
 from icaldav.cli import build_parser, main, main_async
-from icaldav.client.auth import AuthMethod, AuthProfile, AuthScheme, AuthStore
+from icaldav.client.auth import (
+    AuthMethod,
+    AuthProfile,
+    AuthScheme,
+    AuthStore,
+    OAuthConfig,
+    OAuthToken,
+)
 from icaldav.client.exceptions import CalDavAuthError
-from icaldav.client.negotiator import AuthNegotiator
-from icaldav.client.oauth import OAuthConfig, OAuthSession, OAuthToken
 from icaldav.server.router import create_app
 from icaldav.store.memory import MemoryStore
 
@@ -213,14 +218,14 @@ async def test_cli_auth_probe(capsys: pytest.CaptureFixture[str]) -> None:
         AuthMethod(scheme=AuthScheme.BASIC, realm="CalDAV"),
         AuthMethod(scheme=AuthScheme.OAUTH, realm="Google", oauth_config=oauth_cfg),
     ]
-    with patch.object(AuthNegotiator, "probe", new=AsyncMock(return_value=methods)):
+    with patch("icaldav.cli.probe_auth", new=AsyncMock(return_value=methods)):
         assert await main_async(["auth", "probe", "https://caldav.example.com"]) == 0
     out = capsys.readouterr().out
     assert "Discovered 2 authentication method(s)" in out
     assert "Auth URI:  https://accounts.example.com/auth" in out
 
-    with patch.object(
-        AuthNegotiator, "probe", new=AsyncMock(side_effect=RuntimeError("boom"))
+    with patch(
+        "icaldav.cli.probe_auth", new=AsyncMock(side_effect=RuntimeError("boom"))
     ):
         assert await main_async(["auth", "probe", "https://caldav.example.com"]) == 1
     assert "Error probing" in capsys.readouterr().err
@@ -251,9 +256,8 @@ async def test_cli_auth_oauth_flow(
                 self, "config_path", config_path
             ),
         ),
-        patch.object(
-            AuthNegotiator,
-            "probe",
+        patch(
+            "icaldav.cli.probe_auth",
             new=AsyncMock(
                 return_value=[
                     AuthMethod(scheme=AuthScheme.OAUTH, oauth_config=oauth_cfg)
@@ -261,12 +265,11 @@ async def test_cli_auth_oauth_flow(
             ),
         ),
         patch("icaldav.cli.webbrowser.open"),
-        patch.object(
-            OAuthSession,
-            "fetch_code_from_callback",
+        patch(
+            "icaldav.cli.fetch_code_from_callback",
             new=AsyncMock(return_value="auth-code"),
         ),
-        patch.object(OAuthSession, "exchange_code", new=AsyncMock(return_value=token)),
+        patch("icaldav.cli.exchange_code", new=AsyncMock(return_value=token)),
     ):
         code = await main_async(
             [
@@ -285,9 +288,8 @@ async def test_cli_auth_oauth_flow(
     assert "Refresh token stored" in out
 
     # No OAuth endpoint discovered
-    with patch.object(
-        AuthNegotiator,
-        "probe",
+    with patch(
+        "icaldav.cli.probe_auth",
         new=AsyncMock(return_value=[AuthMethod(scheme=AuthScheme.BASIC)]),
     ):
         code = await main_async(
@@ -415,9 +417,8 @@ async def test_cli_auth_oauth_errors(capsys: pytest.CaptureFixture[str]) -> None
         "--client-secret",
         "csecret",
     ]
-    probe_patch = patch.object(
-        AuthNegotiator,
-        "probe",
+    probe_patch = patch(
+        "icaldav.cli.probe_auth",
         new=AsyncMock(
             return_value=[AuthMethod(scheme=AuthScheme.OAUTH, oauth_config=oauth_cfg)]
         ),
@@ -426,9 +427,8 @@ async def test_cli_auth_oauth_errors(capsys: pytest.CaptureFixture[str]) -> None
     with (
         probe_patch,
         patch("icaldav.cli.webbrowser.open"),
-        patch.object(
-            OAuthSession,
-            "fetch_code_from_callback",
+        patch(
+            "icaldav.cli.fetch_code_from_callback",
             new=AsyncMock(side_effect=TimeoutError),
         ),
     ):
@@ -438,14 +438,12 @@ async def test_cli_auth_oauth_errors(capsys: pytest.CaptureFixture[str]) -> None
     with (
         probe_patch,
         patch("icaldav.cli.webbrowser.open"),
-        patch.object(
-            OAuthSession,
-            "fetch_code_from_callback",
+        patch(
+            "icaldav.cli.fetch_code_from_callback",
             new=AsyncMock(return_value="auth-code"),
         ),
-        patch.object(
-            OAuthSession,
-            "exchange_code",
+        patch(
+            "icaldav.cli.exchange_code",
             new=AsyncMock(side_effect=RuntimeError("bad code")),
         ),
     ):

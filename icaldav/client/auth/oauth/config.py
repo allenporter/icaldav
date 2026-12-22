@@ -5,11 +5,10 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 import aiohttp
-from mashumaro.mixins.json import DataClassJSONMixin
 
 
 @dataclass
-class OAuthConfig(DataClassJSONMixin):
+class OAuthConfig:
     """Configuration for an OAuth 2.0 authorization server.
 
     Holds the client credentials and endpoint URIs required to perform the

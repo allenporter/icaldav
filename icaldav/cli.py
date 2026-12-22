@@ -55,11 +55,17 @@ from typing import Any
 
 from aiohttp import web
 
-from icaldav.client.auth import AuthProfile, AuthStore
+from icaldav.client.auth import (
+    AuthProfile,
+    AuthStore,
+    OAuthConfig,
+    authorize_url,
+    exchange_code,
+    fetch_code_from_callback,
+    probe_auth,
+)
 from icaldav.client.client import CalDavClient
 from icaldav.client.exceptions import CalDavAuthError
-from icaldav.client.negotiator import AuthNegotiator
-from icaldav.client.oauth import OAuthConfig, OAuthSession
 from icaldav.server.router import create_app
 from icaldav.store.memory import MemoryStore
 
@@ -216,7 +222,7 @@ async def _auth_login(args: argparse.Namespace) -> int:
         password=args.password,
         token=args.token,
     )
-    saved = await AuthStore().save_profile(profile)
+    saved = AuthStore().save_profile(profile)
     print(
         f"Saved credentials profile for '{saved.server_url}' ({saved.auth_type} auth)."
     )
@@ -225,7 +231,7 @@ async def _auth_login(args: argparse.Namespace) -> int:
 
 async def _auth_status(_args: argparse.Namespace) -> int:
     """Display saved authentication profiles."""
-    profiles = await AuthStore().load_profiles()
+    profiles = AuthStore().load_profiles()
     if not profiles:
         print("No saved authentication profiles found.")
         return 0
@@ -238,7 +244,7 @@ async def _auth_status(_args: argparse.Namespace) -> int:
 
 async def _auth_logout(_args: argparse.Namespace) -> int:
     """Clear all stored credentials."""
-    if await AuthStore().clear_credentials():
+    if AuthStore().clear_credentials():
         print("Successfully cleared all stored credentials.")
     else:
         print("No stored credentials found to clear.")
@@ -247,10 +253,9 @@ async def _auth_logout(_args: argparse.Namespace) -> int:
 
 async def _auth_probe(args: argparse.Namespace) -> int:
     """Probe a CalDAV server URL and print discovered authentication methods."""
-    negotiator = AuthNegotiator()
     print(f"Probing {args.url} ...")
     try:
-        methods = await negotiator.probe(args.url)
+        methods = await probe_auth(args.url)
     except Exception as err:
         print(f"Error probing {args.url}: {err}", file=sys.stderr)
         return 1
@@ -265,10 +270,9 @@ async def _auth_probe(args: argparse.Namespace) -> int:
 
 async def _discover_oauth_config(args: argparse.Namespace) -> OAuthConfig | None:
     """Probe the target server and construct an OAuthConfig from discovered endpoints."""
-    negotiator = AuthNegotiator()
     print(f"Probing {args.url} for OAuth endpoints...")
     try:
-        methods = await negotiator.probe(args.url)
+        methods = await probe_auth(args.url)
     except Exception as err:
         print(f"Error probing {args.url}: {err}", file=sys.stderr)
         return None
@@ -299,14 +303,14 @@ async def _auth_oauth(args: argparse.Namespace) -> int:
     if config is None:
         return 1
 
-    auth_url, code_verifier = OAuthSession.authorize_url(config)
+    auth_url, code_verifier = authorize_url(config)
     print("\nOpening browser for authorization...")
     print(f"If the browser doesn't open, visit:\n  {auth_url}\n")
     webbrowser.open(auth_url)
 
     print(f"Waiting for OAuth callback on http://localhost:{args.port} ...")
     try:
-        code = await OAuthSession.fetch_code_from_callback(port=args.port)
+        code = await fetch_code_from_callback(port=args.port)
     except TimeoutError:
         print("Error: OAuth callback timed out after 5 minutes.", file=sys.stderr)
         return 1
@@ -316,7 +320,7 @@ async def _auth_oauth(args: argparse.Namespace) -> int:
 
     print("Exchanging authorization code for tokens...")
     try:
-        token = await OAuthSession.exchange_code(config, code, code_verifier)
+        token = await exchange_code(config, code, code_verifier)
     except Exception as err:
         print(f"Error exchanging code: {err}", file=sys.stderr)
         return 1
@@ -330,7 +334,7 @@ async def _auth_oauth(args: argparse.Namespace) -> int:
         token_uri=config.token_uri,
         token_expires_at=token.expires_at,
     )
-    await AuthStore().save_profile(profile)
+    AuthStore().save_profile(profile)
     print(f"\nSuccessfully authenticated! OAuth credentials saved for '{args.url}'.")
     if token.refresh_token:
         print("Refresh token stored \u2014 access token will auto-refresh.")
@@ -380,7 +384,7 @@ def run_serve(args: argparse.Namespace) -> int:
     return 0
 
 
-async def _resolve_auth_profile(args: argparse.Namespace) -> AuthProfile | None:
+def _resolve_auth_profile(args: argparse.Namespace) -> AuthProfile | None:
     """Resolve client credentials with precedence: CLI flags > env vars > AuthStore."""
     cli_user = getattr(args, "username", None)
     cli_pass = getattr(args, "password", None)
@@ -404,7 +408,7 @@ async def _resolve_auth_profile(args: argparse.Namespace) -> AuthProfile | None:
             token=env_token,
         )
 
-    return await AuthStore().get_profile(args.url)
+    return AuthStore().get_profile(args.url)
 
 
 async def _client_propfind(client: CalDavClient, args: argparse.Namespace) -> int:
@@ -502,7 +506,7 @@ async def run_client_async(args: argparse.Namespace) -> int:
         print("Error: Missing client action. Use --help for usage.", file=sys.stderr)
         return 1
 
-    auth_profile = await _resolve_auth_profile(args)
+    auth_profile = _resolve_auth_profile(args)
     try:
         async with CalDavClient(auth_profile=auth_profile) as client:
             return await handler(client, args)

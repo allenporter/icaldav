@@ -7,11 +7,13 @@ from aiohttp import web
 from aiohttp.test_utils import TestServer
 
 from icaldav.client.auth import AuthProfile
-from icaldav.client.oauth import (
+from icaldav.client.auth.oauth import (
     OAuthConfig,
-    OAuthSession,
     OAuthToken,
+    authorize_url,
     discover_oauth_config,
+    exchange_code,
+    refresh_token,
 )
 
 
@@ -66,7 +68,7 @@ def test_oauth_token_no_expiry() -> None:
 
 
 def test_authorize_url_pkce() -> None:
-    """Test OAuthSession.authorize_url() generates valid PKCE authorization URL."""
+    """Test authorize_url() generates valid PKCE authorization URL."""
     config = OAuthConfig(
         client_id="my-client-id",
         client_secret="my-client-secret",
@@ -75,7 +77,7 @@ def test_authorize_url_pkce() -> None:
         redirect_uri="http://localhost:8088",
         scopes=["calendar.read", "calendar.write"],
     )
-    url, code_verifier = OAuthSession.authorize_url(config, state="test-state")
+    url, code_verifier = authorize_url(config, state="test-state")
 
     parsed = urllib.parse.urlparse(url)
     params = urllib.parse.parse_qs(parsed.query)
@@ -99,7 +101,7 @@ def test_authorize_url_pkce() -> None:
 
 
 async def test_exchange_code() -> None:
-    """Test OAuthSession.exchange_code() posts correct data and returns valid OAuthToken."""
+    """Test exchange_code() posts correct data and returns valid OAuthToken."""
     received_data: dict[str, str] = {}
 
     async def handle_token(request: web.Request) -> web.Response:
@@ -127,7 +129,7 @@ async def test_exchange_code() -> None:
             redirect_uri="http://localhost:8088",
         )
 
-        token = await OAuthSession.exchange_code(
+        token = await exchange_code(
             config, code="auth-code-123", code_verifier="verifier-456"
         )
 
@@ -147,7 +149,7 @@ async def test_exchange_code() -> None:
 
 
 async def test_refresh_token() -> None:
-    """Test OAuthSession.refresh() preserves original refresh_token when not returned."""
+    """Test refresh_token() preserves original refresh_token when not returned."""
     received_data: dict[str, str] = {}
 
     async def handle_refresh(request: web.Request) -> web.Response:
@@ -174,9 +176,7 @@ async def test_refresh_token() -> None:
             token_uri=token_url,
         )
 
-        token = await OAuthSession.refresh(
-            config, refresh_token="original-refresh-token"
-        )
+        token = await refresh_token(config, refresh_token="original-refresh-token")
 
     assert token.access_token == "refreshed-access-token"
     assert token.refresh_token == "original-refresh-token"  # preserved

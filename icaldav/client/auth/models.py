@@ -8,10 +8,9 @@ from enum import Enum
 from typing import Any
 
 import aiohttp
-from mashumaro.mixins.json import DataClassJSONMixin
 
 from icaldav.client.auth.oauth.config import OAuthConfig
-from icaldav.client.auth.oauth.session import OAuthSession
+from icaldav.client.auth.oauth.session import refresh_token
 
 
 class AuthScheme(str, Enum):
@@ -27,7 +26,7 @@ class AuthScheme(str, Enum):
 
 @dataclass
 class AuthMethod:
-    """Authentication method details returned by AuthNegotiator.probe()."""
+    """Authentication method details returned by probe_auth()."""
 
     scheme: AuthScheme
     realm: str | None = None
@@ -35,7 +34,7 @@ class AuthMethod:
 
 
 @dataclass
-class AuthProfile(DataClassJSONMixin):
+class AuthProfile:
     """Dataclass storing authentication credentials for a CalDAV server host.
 
     Attributes:
@@ -97,7 +96,7 @@ class AuthProfile(DataClassJSONMixin):
             auth_uri="",
             token_uri=self.token_uri or "",
         )
-        fresh_token = await OAuthSession.refresh(config, self.refresh_token or "")
+        fresh_token = await refresh_token(config, self.refresh_token or "")
         self.token = fresh_token.access_token
         self.token_expires_at = fresh_token.expires_at
         return self.token
