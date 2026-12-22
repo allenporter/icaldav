@@ -10,6 +10,7 @@ from typing import Any
 from .invariant_schema import InvariantExample
 from .oracle_policy import (
     AclAllpropMode,
+    AclDeniedExistenceMode,
     AclDenySupportMode,
     AclInvertSupportMode,
     CopyDeadPropertiesMode,
@@ -22,6 +23,7 @@ from .oracle_policy import (
     PolicyConfig,
     PutEtagMode,
     SyncLevelMissingMode,
+    UnauthenticatedDeniedMode,
 )
 
 InvariantPredicate = Callable[[InvariantExample, PolicyConfig], list[str]]
@@ -1884,6 +1886,201 @@ def _check_acl_method_semantics_and_preconditions(
     return [f"Unknown I-ACL-003 operation kind: {kind!r}"]
 
 
+def _parse_need_privileges_resource(
+    res: ET.Element,
+) -> tuple[tuple[str, str] | None, str | None]:
+    """Parse one `<DAV:resource>` (`<!ELEMENT resource (href, privilege)>`)."""
+    children = list(res)
+    if (
+        len(children) != 2
+        or children[0].tag != "{DAV:}href"
+        or children[1].tag != "{DAV:}privilege"
+    ):
+        return (
+            None,
+            "RFC 3744 §7.1.1: <DAV:resource> MUST contain exact children (<DAV:href>, <DAV:privilege>)",
+        )
+    href_el, priv_el = children
+    if not href_el.text or href_el.text != href_el.text.strip() or len(priv_el) != 1:
+        return (
+            None,
+            "RFC 3744 §7.1.1: <DAV:resource> MUST contain trimmed non-empty <DAV:href> and single-child <DAV:privilege>",
+        )
+    return (href_el.text, priv_el[0].tag), None
+
+
+def _parse_need_privileges_resources(
+    body: object,
+) -> tuple[list[tuple[str, str]], list[str]]:
+    """Parse `<DAV:error><DAV:need-privileges><DAV:resource>...` into `(href, priv)` pairs."""
+    if not isinstance(body, (str, bytes)) or not body:
+        return [], ["RFC 3744 §7.1.1: 403 Forbidden MUST include <DAV:error> XML body"]
+    try:
+        root = ET.fromstring(body)
+    except ET.ParseError as err:
+        return [], [f"RFC 3744 §7.1.1: invalid <DAV:error> XML: {err}"]
+    if root.tag != _DAV_ERROR_TAG:
+        return [], [f"RFC 3744 §7.1.1: expected <DAV:error> root, got {root.tag!r}"]
+    need_privs = root.find("{DAV:}need-privileges")
+    if need_privs is None:
+        return [], ["RFC 3744 §7.1.1: missing <DAV:need-privileges> inside <DAV:error>"]
+    resources = need_privs.findall("{DAV:}resource")
+    if not resources:
+        return [], [
+            "RFC 3744 §7.1.1: <DAV:need-privileges> MUST contain at least one <DAV:resource>"
+        ]
+    pairs: list[tuple[str, str]] = []
+    for res in resources:
+        pair, err_msg = _parse_need_privileges_resource(res)
+        if err_msg is not None or pair is None:
+            return [], [err_msg or "Invalid <DAV:resource>"]
+        pairs.append(pair)
+    return pairs, []
+
+
+def _check_need_privileges_body(
+    body: object, required_privilege: str | None, target_href: str | None
+) -> list[str]:
+    """Validate `<DAV:error><DAV:need-privileges>` body and optional required privilege/href."""
+    pairs, errors = _parse_need_privileges_resources(body)
+    if errors:
+        return errors
+    if required_privilege is not None or target_href is not None:
+        matched = any(
+            (required_privilege is None or priv == required_privilege)
+            and (target_href is None or href == target_href)
+            for href, priv in pairs
+        )
+        if not matched:
+            msg = f"RFC 3744 §7.1.1: expected lacking privilege {required_privilege!r} (href={target_href!r}) in need-privileges, got {pairs!r}"
+            return [msg]
+    return []
+
+
+def _check_acl_method_access(
+    op: dict[str, Any], resp: dict[str, Any], policy: PolicyConfig
+) -> list[str]:
+    """Verify RFC 3744 §6/§7.1.1 allowed vs denied HTTP method execution."""
+    status = resp.get("status")
+    if op.get("expected_allowed"):
+        allowed = op.get("allowed_statuses") or [200]
+        if status not in allowed:
+            return [
+                f"RFC 3744 §6: expected allowed status in {allowed!r}, got {status!r}"
+            ]
+        return []
+    authenticated = op.get("authenticated", True)
+    if (
+        not authenticated
+        and policy.unauthenticated_denied_mode
+        == UnauthenticatedDeniedMode.CHALLENGE_401
+    ):
+        if status != 401:
+            return [
+                f"Policy CHALLENGE_401: expected 401 for unauthenticated denial, got {status!r}"
+            ]
+        return []
+    if (
+        policy.acl_denied_existence_mode == AclDeniedExistenceMode.MAY_RETURN_404
+        and status == 404
+    ):
+        return []
+    if status != 403:
+        return [
+            f"RFC 3744 §3/§7.1.1: expected 403 Forbidden when denied, got {status!r}"
+        ]
+    return _check_need_privileges_body(
+        resp.get("body"),
+        op.get("required_privilege"),
+        op.get("target_href"),
+    )
+
+
+def _check_acl_free_busy_access(op: dict[str, Any], resp: dict[str, Any]) -> list[str]:
+    """Verify RFC 4791 §7.10 CALDAV:free-busy-query 403/404/200 access control."""
+    status = resp.get("status")
+    if not op.get("target_is_collection", True):
+        if status != 403:
+            return [
+                f"RFC 4791 §7.10: free-busy-query on calendar object resource MUST return 403, got {status!r}"
+            ]
+        return []
+    if not op.get("expected_allowed"):
+        if status != 404:
+            return [
+                f"RFC 4791 §7.10: free-busy-query without CALDAV:read-free-busy/DAV:read MUST return 404, got {status!r}"
+            ]
+        return []
+    violations: list[str] = []
+    if status != 200:
+        violations.append(
+            f"RFC 4791 §7.10: authorized free-busy-query MUST return 200, got {status!r}"
+        )
+    if resp.get("has_vfreebusy") is not True:
+        violations.append(
+            "RFC 4791 §7.10: authorized free-busy-query MUST return a VFREEBUSY component"
+        )
+    expected_count = op.get("expected_busy_count")
+    if expected_count is not None and resp.get("freebusy_prop_count") != expected_count:
+        violations.append(
+            f"RFC 4791 §7.10: expected {expected_count} FREEBUSY properties, got {resp.get('freebusy_prop_count')!r}"
+        )
+    return violations
+
+
+def _check_acl_copy_move(
+    before: dict[str, Any],
+    op: dict[str, Any],
+    resp: dict[str, Any],
+    after: dict[str, Any],
+) -> list[str]:
+    """Verify RFC 3744 §7.3 MOVE ACL preservation and §7.4 COPY ACL reset."""
+    violations: list[str] = []
+    if resp.get("status") not in (201, 204):
+        violations.append(
+            f"RFC 3744 §7.3/§7.4: expected 201 or 204, got {resp.get('status')!r}"
+        )
+    method = op.get("method")
+    dest_aces = after.get("dest_acl_aces")
+    if not isinstance(dest_aces, list):
+        violations.append("Missing or non-list after.dest_acl_aces")
+        return violations
+    if method == "MOVE":
+        src_aces = before.get("source_acl_aces")
+        if not isinstance(src_aces, list) or dest_aces != src_aces:
+            violations.append(
+                f"RFC 3744 §7.3: MOVE MUST preserve non-inherited, non-protected ACEs: expected {src_aces!r}, got {dest_aces!r}"
+            )
+    elif method == "COPY":
+        default_aces = after.get("default_acl_aces")
+        if not isinstance(default_aces, list) or dest_aces != default_aces:
+            violations.append(
+                f"RFC 3744 §7.4: COPY MUST reset destination ACL to newly-created default: expected {default_aces!r}, got {dest_aces!r}"
+            )
+    else:
+        violations.append(f"Unknown copy_move_acl method: {method!r}")
+    return violations
+
+
+def _check_acl_evaluation_and_enforcement(
+    ex: InvariantExample, policy: PolicyConfig
+) -> list[str]:
+    """I-ACL-004: RFC 3744 §6/§7 & RFC 4791 §6.1/§7.10 ACL evaluation and method enforcement."""
+    before = ex.before or {}
+    op = ex.operation or {}
+    resp = ex.response or {}
+    after = ex.after or {}
+    kind = op.get("kind")
+
+    if kind == "method_access":
+        return _check_acl_method_access(op, resp, policy)
+    if kind == "free_busy_query_access":
+        return _check_acl_free_busy_access(op, resp)
+    if kind == "copy_move_acl":
+        return _check_acl_copy_move(before, op, resp, after)
+    return [f"Unknown I-ACL-004 operation kind: {kind!r}"]
+
+
 INVARIANT_REGISTRY: dict[str, InvariantPredicate] = {
     "precond_strong_etag_and_getetag_consistency": _check_precond_strong_etag_and_getetag_consistency,
     "precond_etag_not_reused_for_different_body": _check_precond_etag_not_reused_for_different_body,
@@ -1907,6 +2104,7 @@ INVARIANT_REGISTRY: dict[str, InvariantPredicate] = {
     "acl_privilege_tree_and_current_user_set": _check_acl_privilege_tree_and_current_user_set,
     "acl_live_properties_and_discovery": _check_acl_live_properties_and_discovery,
     "acl_method_semantics_and_preconditions": _check_acl_method_semantics_and_preconditions,
+    "acl_evaluation_and_enforcement": _check_acl_evaluation_and_enforcement,
 }
 
 

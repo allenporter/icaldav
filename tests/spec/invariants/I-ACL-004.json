@@ -1,0 +1,274 @@
+{
+  "id": "I-ACL-004",
+  "title": "ACL Ordered Evaluation, Method Privilege Enforcement, DAV:need-privileges, and CALDAV:free-busy-query Access Control",
+  "scope": "RESOURCE",
+  "authority": "MUST",
+  "citations": [
+    {
+      "rfc": 3744,
+      "section": "3",
+      "line_start": 456,
+      "line_end": 459,
+      "quote": "Servers MUST report a 403 \"Forbidden\" error if access is denied, except in the case where the privilege restricts the ability to know the resource exists, in which case 404 \"Not Found\" may be returned."
+    },
+    {
+      "rfc": 3744,
+      "section": "6",
+      "line_start": 1970,
+      "line_end": 1978,
+      "quote": "An ACL is evaluated to determine whether or not access will be granted for a WebDAV request. ACEs are maintained in a particular order, and are evaluated until all of the permissions required by the current request have been granted, at which point the ACL evaluation is terminated and access is granted. If, during ACL evaluation, a <deny> ACE (matching the current user) is encountered for a privilege which has not yet been granted, the ACL evaluation is terminated and access is denied. Failure to have all required privileges granted results in access being denied."
+    },
+    {
+      "rfc": 3744,
+      "section": "7.1.1",
+      "line_start": 2065,
+      "line_end": 2070,
+      "quote": "The WebDAV ACL mechanism requires the usage of HTTP method \"preconditions\" as described in section 1.6 of RFC3253 for ALL HTTP methods. All HTTP methods have an additional precondition called DAV:need-privileges. If an HTTP method fails due to insufficient privileges, the response body to the \"403 Forbidden\" error MUST contain the <DAV:error> element, which in turn contains the"
+    },
+    {
+      "rfc": 3744,
+      "section": "7.1.1",
+      "line_start": 2079,
+      "line_end": 2084,
+      "quote": "<DAV:need-privileges> element, which contains one or more <DAV:resource> elements indicating which resource had insufficient privileges, and what the lacking privileges were: <!ELEMENT need-privileges (resource)* > <!ELEMENT resource ( href , privilege ) >"
+    },
+    {
+      "rfc": 3744,
+      "section": "7.3",
+      "line_start": 2155,
+      "line_end": 2160,
+      "quote": "When a resource is moved from one location to another due to a MOVE request, the non-inherited and non-protected ACEs in the DAV:acl property of the resource MUST NOT be modified, or the MOVE request fails. Handling of inherited and protected ACEs is intentionally undefined to give server implementations flexibility in how they implement ACE inheritance and protection."
+    },
+    {
+      "rfc": 3744,
+      "section": "7.4",
+      "line_start": 2164,
+      "line_end": 2166,
+      "quote": "The DAV:acl property on the resource at the destination of a COPY MUST be the same as if the resource was created by an individual resource creation request (e.g., MKCOL, PUT)."
+    },
+    {
+      "rfc": 4791,
+      "section": "6.1.1",
+      "line_start": 1637,
+      "line_end": 1639,
+      "quote": "The CALDAV:read-free-busy privilege MUST be aggregated in the DAV: read privilege. Servers MUST allow the CALDAV:read-free-busy to be granted without the DAV:read privilege being granted."
+    },
+    {
+      "rfc": 4791,
+      "section": "7.10",
+      "line_start": 3723,
+      "line_end": 3726,
+      "quote": "If the current user is not granted the CALDAV:read-free-busy or DAV:read privileges on the Request-URI, the CALDAV:free-busy-query REPORT request MUST fail and return a 404 (Not Found) status value."
+    },
+    {
+      "rfc": 4791,
+      "section": "7.10",
+      "line_start": 3730,
+      "line_end": 3733,
+      "quote": "The CALDAV:free-busy-query REPORT request can only be run against a collection (either a regular collection or a calendar collection). An attempt to run the report on a calendar object resource MUST fail and return a 403 (Forbidden) status value."
+    }
+  ],
+  "statement": "Access control lists MUST be evaluated in order using first-match grant/deny semantics with fail-closed defaults. Denied HTTP methods MUST return 403 Forbidden with a <DAV:error><DAV:need-privileges><DAV:resource><DAV:href>...</DAV:href><DAV:privilege>...</DAV:privilege></DAV:resource></DAV:need-privileges></DAV:error> body (unless policy permits 401 for unauthenticated challenges or 404 for existence-hiding). CALDAV:free-busy-query MUST return 404 when the caller lacks CALDAV:read-free-busy/DAV:read on the collection and 403 on a calendar object resource. MOVE MUST preserve non-inherited, non-protected ACEs and COPY MUST reset destination ACEs to creation defaults.",
+  "rationale": "Enforcing ordered ACE evaluation and standardized precondition error bodies prevents unauthorized reads/writes while allowing clients to diagnose missing privileges and preventing URL discovery via free-busy queries.",
+  "check": "acl_evaluation_and_enforcement",
+  "positive_examples": [
+    {
+      "name": "authorized-get-allowed",
+      "operation": {
+        "kind": "method_access",
+        "expected_allowed": true,
+        "allowed_statuses": [200]
+      },
+      "response": {"status": 200}
+    },
+    {
+      "name": "denied-get-returns-403-need-privileges",
+      "operation": {
+        "kind": "method_access",
+        "expected_allowed": false,
+        "required_privilege": "{DAV:}read",
+        "target_href": "/cal/ev.ics"
+      },
+      "response": {
+        "status": 403,
+        "body": "<D:error xmlns:D=\"DAV:\"><D:need-privileges><D:resource><D:href>/cal/ev.ics</D:href><D:privilege><D:read/></D:privilege></D:resource></D:need-privileges></D:error>"
+      }
+    },
+    {
+      "name": "free-busy-query-denied-returns-404",
+      "operation": {
+        "kind": "free_busy_query_access",
+        "target_is_collection": true,
+        "expected_allowed": false
+      },
+      "response": {"status": 404}
+    },
+    {
+      "name": "free-busy-query-on-resource-returns-403",
+      "operation": {
+        "kind": "free_busy_query_access",
+        "target_is_collection": false,
+        "expected_allowed": false
+      },
+      "response": {"status": 403}
+    },
+    {
+      "name": "free-busy-query-authorized-returns-vfreebusy",
+      "operation": {
+        "kind": "free_busy_query_access",
+        "target_is_collection": true,
+        "expected_allowed": true,
+        "expected_busy_count": 1
+      },
+      "response": {
+        "status": 200,
+        "has_vfreebusy": true,
+        "freebusy_prop_count": 1
+      }
+    },
+    {
+      "name": "move-preserves-mutable-aces",
+      "before": {
+        "source_acl_aces": [
+          {"principal": "/principals/alice/", "invert": false, "action": "grant", "privileges": ["{DAV:}read"]}
+        ]
+      },
+      "operation": {"kind": "copy_move_acl", "method": "MOVE"},
+      "response": {"status": 201},
+      "after": {
+        "dest_acl_aces": [
+          {"principal": "/principals/alice/", "invert": false, "action": "grant", "privileges": ["{DAV:}read"]}
+        ]
+      }
+    },
+    {
+      "name": "copy-resets-destination-acl",
+      "before": {
+        "source_acl_aces": [
+          {"principal": "/principals/bob/", "invert": false, "action": "grant", "privileges": ["{DAV:}read"]}
+        ]
+      },
+      "operation": {"kind": "copy_move_acl", "method": "COPY"},
+      "response": {"status": 201},
+      "after": {
+        "dest_acl_aces": [
+          {"principal": "/principals/alice/", "invert": false, "action": "grant", "privileges": ["{DAV:}all"]}
+        ],
+        "default_acl_aces": [
+          {"principal": "/principals/alice/", "invert": false, "action": "grant", "privileges": ["{DAV:}all"]}
+        ]
+      }
+    }
+  ],
+  "negative_examples": [
+    {
+      "name": "authorized-get-denied-403",
+      "operation": {
+        "kind": "method_access",
+        "expected_allowed": true,
+        "allowed_statuses": [200]
+      },
+      "response": {"status": 403}
+    },
+    {
+      "name": "denied-get-allowed-200-violates-acl",
+      "operation": {
+        "kind": "method_access",
+        "expected_allowed": false,
+        "required_privilege": "{DAV:}read"
+      },
+      "response": {"status": 200}
+    },
+    {
+      "name": "denied-403-missing-need-privileges-body",
+      "operation": {
+        "kind": "method_access",
+        "expected_allowed": false,
+        "required_privilege": "{DAV:}read"
+      },
+      "response": {"status": 403, "body": "Forbidden"}
+    },
+    {
+      "name": "denied-403-wrong-lacking-privilege",
+      "operation": {
+        "kind": "method_access",
+        "expected_allowed": false,
+        "required_privilege": "{DAV:}write-acl",
+        "target_href": "/cal/"
+      },
+      "response": {
+        "status": 403,
+        "body": "<D:error xmlns:D=\"DAV:\"><D:need-privileges><D:resource><D:href>/cal/</D:href><D:privilege><D:read/></D:privilege></D:resource></D:need-privileges></D:error>"
+      }
+    },
+    {
+      "name": "denied-403-wrong-target-href",
+      "operation": {
+        "kind": "method_access",
+        "expected_allowed": false,
+        "required_privilege": "{DAV:}read",
+        "target_href": "/cal/a.ics"
+      },
+      "response": {
+        "status": 403,
+        "body": "<D:error xmlns:D=\"DAV:\"><D:need-privileges><D:resource><D:href>/cal/other.ics</D:href><D:privilege><D:read/></D:privilege></D:resource></D:need-privileges></D:error>"
+      }
+    },
+    {
+      "name": "free-busy-query-authorized-missing-vfreebusy",
+      "operation": {
+        "kind": "free_busy_query_access",
+        "target_is_collection": true,
+        "expected_allowed": true
+      },
+      "response": {"status": 200}
+    },
+    {
+      "name": "free-busy-query-denied-returning-403-instead-of-404",
+      "operation": {
+        "kind": "free_busy_query_access",
+        "target_is_collection": true,
+        "expected_allowed": false
+      },
+      "response": {"status": 403}
+    },
+    {
+      "name": "free-busy-query-on-resource-returning-404-instead-of-403",
+      "operation": {
+        "kind": "free_busy_query_access",
+        "target_is_collection": false,
+        "expected_allowed": false
+      },
+      "response": {"status": 404}
+    },
+    {
+      "name": "move-dropping-custom-aces",
+      "before": {
+        "source_acl_aces": [
+          {"principal": "/principals/bob/", "invert": false, "action": "grant", "privileges": ["{DAV:}read"]}
+        ]
+      },
+      "operation": {"kind": "copy_move_acl", "method": "MOVE"},
+      "response": {"status": 201},
+      "after": {"dest_acl_aces": []}
+    },
+    {
+      "name": "copy-leaking-source-acl",
+      "before": {
+        "source_acl_aces": [
+          {"principal": "/principals/bob/", "invert": false, "action": "grant", "privileges": ["{DAV:}read"]}
+        ]
+      },
+      "operation": {"kind": "copy_move_acl", "method": "COPY"},
+      "response": {"status": 201},
+      "after": {
+        "dest_acl_aces": [
+          {"principal": "/principals/bob/", "invert": false, "action": "grant", "privileges": ["{DAV:}read"]}
+        ],
+        "default_acl_aces": [
+          {"principal": "/principals/alice/", "invert": false, "action": "grant", "privileges": ["{DAV:}all"]}
+        ]
+      }
+    }
+  ]
+}

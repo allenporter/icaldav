@@ -148,11 +148,15 @@ def _parse_acl_aces(
 
 
 async def _fetch_acl_aces(
-    bridge: CalDavWireBridge, path: str
+    bridge: CalDavWireBridge,
+    path: str,
+    *,
+    headers: dict[str, str] | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """PROPFIND `<DAV:acl>` on `path` and return `(mutable_aces, immutable_aces)`."""
+    req_headers = {**XML_HEADERS, "Depth": "0", **(headers or {})}
     resp = await bridge.request(
-        "PROPFIND", path, headers={**XML_HEADERS, "Depth": "0"}, body=_ACL_PROPFIND
+        "PROPFIND", path, headers=req_headers, body=_ACL_PROPFIND
     )
     assert resp.status == 207
     ms = parse_multistatus_verbatim(resp.body)
