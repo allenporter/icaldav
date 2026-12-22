@@ -1,0 +1,231 @@
+"""Shared XML parsing, serialization, status, validation, and Infoset primitives."""
+
+from __future__ import annotations
+
+import http.client
+import logging
+import xml.etree.ElementTree as ET
+from collections.abc import Sequence
+from typing import Literal, overload
+
+from icaldav.store.types import PropertyTag
+from icaldav.xml.namespaces import (
+    DAV_ERROR,
+    DAV_PROP,
+    DAV_PROPSTAT,
+    DAV_STATUS,
+    qname,
+    strip_ns,
+)
+
+_LOGGER = logging.getLogger(__name__)
+_XML_INFOSET_PREFIX = "\x00xml:"
+"""Internal sentinel prefix for stored XML Infoset dead-property payloads (U+0000 is illegal in XML 1.0 text)."""
+
+
+def qname_tag(tag: PropertyTag) -> str:
+    """Construct a Clark-notation tag name from a PropertyTag."""
+    return qname(tag.namespace, tag.name)
+
+
+def parse_clark_tag(tag: str, *, default_ns: str | None = None) -> PropertyTag:
+    """Parse a Clark-notation `{ns}local` tag (or local tag with `default_ns`) into a PropertyTag.
+
+    Raises:
+        ValueError: If the tag is missing a namespace when `default_ns` is None,
+            or has an empty namespace or local name.
+    """
+    if tag.startswith("{") and "}" in tag:
+        ns, local = tag[1:].split("}", 1)
+        if ns and local:
+            return PropertyTag(ns, local)
+        raise ValueError(f"Invalid Clark-notation XML tag: {tag!r}")
+    if default_ns is not None and tag:
+        return PropertyTag(default_ns, tag)
+    raise ValueError(f"Expected namespace-qualified XML tag, got {tag!r}")
+
+
+@overload
+def parse_xml(
+    xml_bytes: bytes,
+    *,
+    expected_root: str | None = None,
+    allow_empty: Literal[False] = False,
+) -> ET.Element: ...
+
+
+@overload
+def parse_xml(
+    xml_bytes: bytes,
+    *,
+    expected_root: str | None = None,
+    allow_empty: Literal[True],
+) -> ET.Element | None: ...
+
+
+def parse_xml(
+    xml_bytes: bytes,
+    *,
+    expected_root: str | None = None,
+    allow_empty: bool = False,
+) -> ET.Element | None:
+    """Parse XML bytes strictly, converting ET.ParseError to ValueError.
+
+    Args:
+        xml_bytes: Raw UTF-8 XML payload bytes.
+        expected_root: Optional required Clark-notation root tag name.
+        allow_empty: When True, empty/whitespace input returns None instead of raising ValueError.
+
+    Raises:
+        ValueError: If input is empty (when `allow_empty` is False), invalid XML, or wrong root tag.
+    """
+    if not xml_bytes or not xml_bytes.strip():
+        if allow_empty:
+            return None
+        raise ValueError("Empty XML payload")
+    try:
+        root = ET.fromstring(xml_bytes)
+    except ET.ParseError as err:
+        raise ValueError(f"Invalid XML payload: {err}") from err
+    if expected_root is not None and root.tag != expected_root:
+        raise ValueError(f"Expected root tag {expected_root!r}, got {root.tag!r}")
+    return root
+
+
+def parse_xml_tolerant(
+    xml_bytes: bytes,
+    *,
+    expected_root: str | None = None,
+) -> ET.Element | None:
+    """Parse XML bytes tolerantly, returning None on empty input, ParseError, or wrong root tag."""
+    if not xml_bytes or not xml_bytes.strip():
+        return None
+    try:
+        root = ET.fromstring(xml_bytes)
+    except ET.ParseError:
+        _LOGGER.debug("Failed to parse XML payload", exc_info=True)
+        return None
+    if expected_root is not None and strip_ns(root.tag) != strip_ns(expected_root):
+        return None
+    return root
+
+
+def parse_root_tag(xml_bytes: bytes) -> str:
+    """Return the namespace-stripped root tag name of an XML payload, or empty string if invalid."""
+    root = parse_xml_tolerant(xml_bytes)
+    return strip_ns(root.tag) if root is not None else ""
+
+
+def serialize_xml(root: ET.Element) -> bytes:
+    """Serialize an ElementTree root element to UTF-8 XML bytes with XML declaration."""
+    return ET.tostring(root, encoding="utf-8", xml_declaration=True)
+
+
+def format_http_status(code: int) -> str:
+    """Format an HTTP/1.1 status-line string using standard reason phrases."""
+    phrase = http.client.responses.get(code, "Error")
+    return f"HTTP/1.1 {code} {phrase}"
+
+
+def parse_http_status(text: str | None, default: int = 200) -> int:
+    """Extract the numeric HTTP status code from an HTTP status-line string."""
+    if not text:
+        return default
+    parts = text.strip().split()
+    if len(parts) >= 2 and parts[1].isascii() and parts[1].isdigit():
+        return int(parts[1])
+    return default
+
+
+def append_propstat(
+    resp: ET.Element,
+    elements: Sequence[ET.Element],
+    status_code: int,
+    *,
+    error_condition: tuple[str, str] | None = None,
+) -> ET.Element:
+    """Append a `<DAV:propstat>` block to a `<DAV:response>` element."""
+    propstat = ET.SubElement(resp, DAV_PROPSTAT)
+    prop = ET.SubElement(propstat, DAV_PROP)
+    for elem in elements:
+        prop.append(elem)
+    ET.SubElement(propstat, DAV_STATUS).text = format_http_status(status_code)
+    if error_condition is not None:
+        err_elem = ET.SubElement(propstat, DAV_ERROR)
+        ET.SubElement(err_elem, qname(*error_condition))
+    return propstat
+
+
+def assert_element_only(elem: ET.Element, label: str) -> None:
+    """Ensure `elem` contains only child elements and whitespace text."""
+    if (elem.text or "").strip() or any((c.tail or "").strip() for c in elem):
+        raise ValueError(f"{label} must not contain character data")
+
+
+def assert_empty_element(elem: ET.Element, label: str) -> None:
+    """Ensure `elem` has no child elements and no non-whitespace text."""
+    if len(elem) != 0 or (elem.text or "").strip():
+        raise ValueError(f"{label} must be an empty element")
+
+
+def optional_single_child(
+    elem: ET.Element,
+    tag: str,
+    label: str,
+) -> ET.Element | None:
+    """Return the unique matching direct child element if present, or raise ValueError on duplicates."""
+    matches = [child for child in elem if child.tag == tag]
+    if len(matches) > 1:
+        raise ValueError(f"Duplicate {label} element")
+    return matches[0] if matches else None
+
+
+def require_single_child(
+    elem: ET.Element,
+    tag: str,
+    label: str,
+    *,
+    parent_label: str | None = None,
+) -> ET.Element:
+    """Return the unique direct child of `elem` matching `tag`, or raise ValueError."""
+    matches = [child for child in elem if child.tag == tag]
+    if len(matches) != 1:
+        prefix = f"{parent_label} must" if parent_label else "Element must"
+        raise ValueError(f"{prefix} contain exactly one {label} element")
+    return matches[0]
+
+
+def is_infoset_value(val: object) -> bool:
+    """Return True if `val` is an encoded XML Infoset dead-property payload."""
+    return isinstance(val, str) and val.startswith(_XML_INFOSET_PREFIX)
+
+
+def encode_infoset(elem: ET.Element) -> str:
+    """Encode an XML element as an Infoset dead-property string."""
+    return f"{_XML_INFOSET_PREFIX}{ET.tostring(elem, encoding='unicode')}"
+
+
+def strip_infoset_prefix(stored_value: str) -> str:
+    """Strip the internal XML Infoset prefix from a stored dead-property string."""
+    return stored_value.removeprefix(_XML_INFOSET_PREFIX)
+
+
+def decode_infoset(stored_value: str) -> ET.Element:
+    """Decode an encoded XML Infoset dead-property string back into an Element."""
+    return ET.fromstring(strip_infoset_prefix(stored_value))
+
+
+def extract_plain_text_property_value(stored_value: str) -> str:
+    """Extract plain PCDATA text from a stored dead-property value (unwrapping XML Infoset if needed).
+
+    Raises:
+        ValueError: If the stored XML Infoset element contains child XML elements.
+    """
+    if not is_infoset_value(stored_value):
+        return stored_value
+    elem = decode_infoset(stored_value)
+    if len(elem) > 0:
+        raise ValueError(
+            "Expected PCDATA-only property value, found child XML elements"
+        )
+    return elem.text or ""

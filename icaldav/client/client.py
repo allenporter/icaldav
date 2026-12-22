@@ -19,19 +19,18 @@ import aiohttp
 from icaldav.client.auth import AuthProfile
 from icaldav.client.exceptions import CalDavAuthError
 from icaldav.store.types import PropertyTag, ReportResource
-from icaldav.xml.propfind.models import PropfindItem
-from icaldav.xml.propfind.request import build_propfind_xml
-from icaldav.xml.propfind.response import parse_multistatus_xml
-from icaldav.xml.proppatch.request import build_proppatch_xml
-from icaldav.xml.proppatch.response import parse_proppatch_response
-from icaldav.xml.report.request import (
+from icaldav.xml.propfind import (
+    PropfindItem,
+    build_propfind_xml,
+    parse_multistatus_xml,
+)
+from icaldav.xml.proppatch import build_proppatch_xml, parse_proppatch_response
+from icaldav.xml.report import (
     build_calendar_multiget_xml,
     build_calendar_query_xml,
     build_free_busy_query_xml,
     build_principal_property_search_xml,
     build_sync_collection_xml,
-)
-from icaldav.xml.report.response import (
     parse_report_response,
     parse_sync_collection_response,
 )

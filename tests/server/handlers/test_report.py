@@ -10,7 +10,7 @@ from icaldav.server.router import create_app
 from icaldav.store.memory import MemoryStore
 from icaldav.store.principal import InMemoryPrincipalStore, PrincipalInfo
 from icaldav.xml.namespaces import CALDAV, DAV, qname
-from icaldav.xml.report.request import build_calendar_multiget_xml
+from icaldav.xml.report import build_calendar_multiget_xml
 
 
 @pytest.mark.asyncio

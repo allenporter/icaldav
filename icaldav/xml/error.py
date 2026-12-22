@@ -6,7 +6,12 @@ import xml.etree.ElementTree as ET
 from collections.abc import Sequence
 
 from icaldav.store.types import PropertyTag
-from icaldav.xml.namespaces import DAV
+from icaldav.xml.codec import qname_tag, serialize_xml
+from icaldav.xml.namespaces import DAV, DAV_ERROR, DAV_HREF, qname
+
+_DAV_NEED_PRIVILEGES = qname(DAV, "need-privileges")
+_DAV_RESOURCE = qname(DAV, "resource")
+_DAV_PRIVILEGE = qname(DAV, "privilege")
 
 
 def build_dav_error_xml(
@@ -22,24 +27,22 @@ def build_dav_error_xml(
         `<c:no-uid-conflict><d:href>/work/e1.ics</d:href></c:no-uid-conflict>`
         `</d:error>`
     """
-    root = ET.Element(f"{{{DAV}}}error")
-    cond = ET.SubElement(root, f"{{{namespace}}}{local_name}")
+    root = ET.Element(DAV_ERROR)
+    cond = ET.SubElement(root, qname(namespace, local_name))
     if href is not None:
-        href_el = ET.SubElement(cond, f"{{{DAV}}}href")
-        href_el.text = href
-    return ET.tostring(root, encoding="utf-8", xml_declaration=True)
+        ET.SubElement(cond, DAV_HREF).text = href
+    return serialize_xml(root)
 
 
 def build_need_privileges_xml(
     requirements: Sequence[tuple[str, PropertyTag]],
 ) -> bytes:
     """Build an RFC 3744 §7.1.1 `<DAV:error><DAV:need-privileges>` response body."""
-    root = ET.Element(f"{{{DAV}}}error")
-    need_privs = ET.SubElement(root, f"{{{DAV}}}need-privileges")
+    root = ET.Element(DAV_ERROR)
+    need_privs = ET.SubElement(root, _DAV_NEED_PRIVILEGES)
     for href, priv in requirements:
-        res_el = ET.SubElement(need_privs, f"{{{DAV}}}resource")
-        href_el = ET.SubElement(res_el, f"{{{DAV}}}href")
-        href_el.text = href
-        priv_el = ET.SubElement(res_el, f"{{{DAV}}}privilege")
-        ET.SubElement(priv_el, f"{{{priv.namespace}}}{priv.name}")
-    return ET.tostring(root, encoding="utf-8", xml_declaration=True)
+        res_el = ET.SubElement(need_privs, _DAV_RESOURCE)
+        ET.SubElement(res_el, DAV_HREF).text = href
+        priv_el = ET.SubElement(res_el, _DAV_PRIVILEGE)
+        ET.SubElement(priv_el, qname_tag(priv))
+    return serialize_xml(root)

@@ -5,11 +5,16 @@ import xml.etree.ElementTree as ET
 import pytest
 
 from icaldav.store.types import PropertyTag
-from icaldav.xml.namespaces import DAV, XML_INFOSET_PREFIX, XML_NS, qname
-from icaldav.xml.propfind.response import _build_resolved_property_element
-from icaldav.xml.proppatch.request import (
-    build_proppatch_xml,
+from icaldav.xml.codec import (
+    decode_infoset,
+    encode_infoset,
     extract_plain_text_property_value,
+    is_infoset_value,
+)
+from icaldav.xml.namespaces import DAV, XML_NS, qname
+from icaldav.xml.propfind import _build_resolved_property_element
+from icaldav.xml.proppatch import (
+    build_proppatch_xml,
     parse_mkcalendar_request,
     parse_proppatch_request,
 )
@@ -83,8 +88,8 @@ def test_parse_proppatch_infoset_xml_lang_and_literal_angle_brackets() -> None:
     set_props, _ = parse_proppatch_request(xml_bytes)
 
     # Inherited xml:lang="fr" is stored as XML Infoset without trailing whitespace tail
-    assert set_props[tag_inherited].startswith(XML_INFOSET_PREFIX)
-    elem = ET.fromstring(set_props[tag_inherited][len(XML_INFOSET_PREFIX) :])
+    assert is_infoset_value(set_props[tag_inherited])
+    elem = decode_infoset(set_props[tag_inherited])
     assert elem.get(qname(XML_NS, "lang")) == "fr"
     assert elem.text == "Bonjour"
     assert elem.tail is None
@@ -138,7 +143,6 @@ def test_parse_mkcalendar_request_and_extract_plain_text() -> None:
     desc_tag = PropertyTag("urn:ietf:params:xml:ns:caldav", "calendar-description")
     assert extract_plain_text_property_value(mk_props[desc_tag]) == "Work"
     assert extract_plain_text_property_value("plain") == "plain"
+    nested_elem = ET.fromstring("<X:a xmlns:X='urn:x'><X:b/></X:a>")
     with pytest.raises(ValueError, match="child XML elements"):
-        extract_plain_text_property_value(
-            f"{XML_INFOSET_PREFIX}<X:a xmlns:X='urn:x'><X:b/></X:a>"
-        )
+        extract_plain_text_property_value(encode_infoset(nested_elem))

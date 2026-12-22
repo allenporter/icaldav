@@ -2,12 +2,9 @@
 
 from syrupy.assertion import SnapshotAssertion
 
-from icaldav.engine.models import PropertyTag
+from icaldav.store.types import PropertyTag
 from icaldav.xml.namespaces import CALDAV, DAV
-from icaldav.xml.propfind.request import (
-    build_propfind_xml,
-    parse_propfind_request,
-)
+from icaldav.xml.propfind import build_propfind_xml, parse_propfind_request
 
 
 def test_build_propfind_xml(snapshot: SnapshotAssertion) -> None:

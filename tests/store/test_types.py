@@ -6,7 +6,7 @@ from icaldav.store.types import (
     ResourcePath,
     SyncToken,
 )
-from icaldav.xml.propfind.models import PropfindItem, Propstat
+from icaldav.xml.propfind import PropfindItem, Propstat
 
 
 def test_calendar_resource_creation() -> None:

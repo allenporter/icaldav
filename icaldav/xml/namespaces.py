@@ -28,8 +28,6 @@ DAV = "DAV:"
 CALDAV = "urn:ietf:params:xml:ns:caldav"
 CALSERVER = "http://calendarserver.org/ns/"
 XML_NS = "http://www.w3.org/XML/1998/namespace"
-XML_INFOSET_PREFIX = "\x00xml:"
-"""Internal sentinel prefix for stored XML Infoset dead-property payloads (U+0000 is illegal in XML 1.0 text)."""
 
 ET.register_namespace("d", DAV)
 ET.register_namespace("c", CALDAV)
@@ -136,11 +134,41 @@ class DavReport(StrEnum):
 class DavTag(StrEnum):
     """Standard WebDAV structural/request XML element local tag names (RFC 4918, RFC 3744, RFC 6578)."""
 
+    MULTISTATUS = "multistatus"
+    """Multi-Status response root container. RFC 4918 §14.16."""
+
+    RESPONSE = "response"
+    """Per-resource response entry inside multistatus. RFC 4918 §14.24."""
+
+    PROPSTAT = "propstat"
+    """Groups properties sharing an HTTP status inside a response. RFC 4918 §14.22."""
+
     PROP = "prop"
     """Container for property names or values. RFC 4918 §14.18."""
 
+    STATUS = "status"
+    """HTTP status-line element. RFC 4918 §14.28."""
+
+    ERROR = "error"
+    """Precondition/postcondition error container. RFC 4918 §14.5."""
+
     HREF = "href"
     """URI reference element. RFC 4918 §14.7."""
+
+    PROPFIND = "propfind"
+    """PROPFIND request root element. RFC 4918 §14.20."""
+
+    ALLPROP = "allprop"
+    """Requests all dead and live properties in PROPFIND. RFC 4918 §14.2."""
+
+    PROPERTYUPDATE = "propertyupdate"
+    """PROPPATCH request root element. RFC 4918 §14.19."""
+
+    SET = "set"
+    """Property set instruction inside propertyupdate/mkcalendar. RFC 4918 §14.26."""
+
+    REMOVE = "remove"
+    """Property remove instruction inside propertyupdate. RFC 4918 §14.23."""
 
     PROPERTY_SEARCH = "property-search"
     """Search criterion container inside principal-property-search. RFC 3744 §9.4."""
@@ -272,3 +300,14 @@ def strip_ns(tag: str) -> str:
     if tag.startswith("{") and "}" in tag:
         return tag.split("}", 1)[1]
     return tag
+
+
+# Shared Clark-notation structural tag constants
+DAV_MULTISTATUS = qname(DAV, DavTag.MULTISTATUS)
+DAV_RESPONSE = qname(DAV, DavTag.RESPONSE)
+DAV_PROPSTAT = qname(DAV, DavTag.PROPSTAT)
+DAV_PROP = qname(DAV, DavTag.PROP)
+DAV_STATUS = qname(DAV, DavTag.STATUS)
+DAV_ERROR = qname(DAV, DavTag.ERROR)
+DAV_HREF = qname(DAV, DavTag.HREF)
+XML_LANG = qname(XML_NS, "lang")
