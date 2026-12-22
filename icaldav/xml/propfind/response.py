@@ -421,8 +421,8 @@ def _build_acl_element(aces: Sequence[AccessControlEntry]) -> ET.Element:
         if ace.protected:
             ET.SubElement(ace_elem, qname(DAV, "protected"))
         if ace.inherited_href:
-            inh = ET.SubElement(ace_elem, qname(DAV, "inherited"))
-            ET.SubElement(inh, qname(DAV, "href")).text = ace.inherited_href
+            inherited_elem = ET.SubElement(ace_elem, qname(DAV, "inherited"))
+            ET.SubElement(inherited_elem, qname(DAV, "href")).text = ace.inherited_href
     return acl
 
 
