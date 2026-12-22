@@ -3,10 +3,10 @@
 import xml.etree.ElementTree as ET
 
 import pytest
-from aiohttp.test_utils import TestClient, TestServer
+from aiohttp.test_utils import TestClient, TestServer, make_mocked_request
 
 from icaldav.client.client import CalDavClient
-from icaldav.server.router import create_app
+from icaldav.server.router import CalDavRouter, create_app
 from icaldav.store.memory import MemoryStore
 from icaldav.store.principal import InMemoryPrincipalStore, PrincipalInfo
 from icaldav.xml.namespaces import CALDAV, DAV, qname
@@ -288,3 +288,24 @@ async def test_report_calendar_query_unsupported_collation_returns_403() -> None
         root = ET.fromstring(await resp.read())
         assert root.tag == qname(DAV, "error")
         assert root.find(qname(CALDAV, "supported-collation")) is not None
+
+
+@pytest.mark.asyncio
+async def test_report_malformed_principal_search_and_multiget_return_400() -> None:
+    """Malformed XML in principal-property-search and calendar-multiget returns 400, not 500."""
+    store = MemoryStore()
+    await store.create_collection("/work")
+    router = CalDavRouter(store)
+    req = make_mocked_request("REPORT", "/work/")
+
+    resp_pps = await router.report_handler._handle_principal_property_search(
+        req, b"<D:principal-property-search xmlns:D='DAV:'><broken"
+    )
+    assert resp_pps.status == 400
+
+    resp_mg = await router.report_handler._handle_calendar_multiget(
+        req,
+        "work",
+        b"<C:calendar-multiget xmlns:C='urn:ietf:params:xml:ns:caldav'><broken",
+    )
+    assert resp_mg.status == 400

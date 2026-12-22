@@ -7,198 +7,110 @@ RFC Reference:
 
 from aiohttp import web
 
-from icaldav.engine.core import CoreWebDavEngine
 from icaldav.engine.models import PropfindQuery
-from icaldav.server.handlers.access import check_privileges
-from icaldav.server.handlers.decorators import path_args
-from icaldav.store.principal import InMemoryPrincipalStore, PrincipalStore
-from icaldav.store.types import CollectionPath, LocalStore, PropertyTag
+from icaldav.server.access import (
+    check_privileges,
+    current_user,
+    filter_hrefs_by_privileges,
+)
+from icaldav.server.context import ServerContext
+from icaldav.server.http import parse_depth_header, resource_path, xml_response
+from icaldav.store.types import CollectionPath, PropertyTag
 from icaldav.xml.namespaces import DAV, DavPrivilege, DavProp
 from icaldav.xml.propfind import build_propfind_response_xml, parse_propfind_request
 
 _ACL_TAG = PropertyTag(DAV, DavProp.ACL)
 _CUPS_TAG = PropertyTag(DAV, DavProp.CURRENT_USER_PRIVILEGE_SET)
+_READ_PRIV = PropertyTag(DAV, DavPrivilege.READ)
 
 
-def _propfind_privilege_checks(
-    href: str, requested_props: list[PropertyTag] | None
-) -> list[tuple[str, PropertyTag]]:
-    """Return RFC 3744 Appendix B privileges required for PROPFIND on `href`."""
+def _required_propfind_privileges(
+    requested_props: list[PropertyTag] | None,
+) -> tuple[PropertyTag, ...]:
+    """Return RFC 3744 Appendix B privileges required for PROPFIND."""
     if requested_props is None:
-        return [(href, PropertyTag(DAV, DavPrivilege.READ))]
-    checks: list[tuple[str, PropertyTag]] = []
+        return (_READ_PRIV,)
+    required: list[PropertyTag] = []
     if any(p not in (_ACL_TAG, _CUPS_TAG) for p in requested_props):
-        checks.append((href, PropertyTag(DAV, DavPrivilege.READ)))
+        required.append(_READ_PRIV)
     if _ACL_TAG in requested_props:
-        checks.append((href, PropertyTag(DAV, DavPrivilege.READ_ACL)))
+        required.append(PropertyTag(DAV, DavPrivilege.READ_ACL))
     if _CUPS_TAG in requested_props:
-        checks.append(
-            (href, PropertyTag(DAV, DavPrivilege.READ_CURRENT_USER_PRIVILEGE_SET))
-        )
-    return checks or [(href, PropertyTag(DAV, DavPrivilege.READ))]
+        required.append(PropertyTag(DAV, DavPrivilege.READ_CURRENT_USER_PRIVILEGE_SET))
+    return tuple(required) if required else (_READ_PRIV,)
 
 
 class PropfindHandler:
     """Handler for WebDAV PROPFIND method queries."""
 
-    def __init__(
-        self,
-        store: LocalStore,
-        principal_store: PrincipalStore | None = None,
-        *,
-        max_resource_size: int | None,
-    ) -> None:
-        self.store = store
-        self.principal_store = principal_store or InMemoryPrincipalStore()
-        self.engine = CoreWebDavEngine(max_resource_size=max_resource_size)
+    def __init__(self, ctx: ServerContext) -> None:
+        self.ctx = ctx
 
-    async def handle_root(self, request: web.Request) -> web.Response:
-        """Handle PROPFIND request for root '/' autodiscovery and principal endpoints."""
-        body_bytes = await request.read()
-        requested_props = parse_propfind_request(body_bytes)
-        depth_val = request.headers.get("Depth", "0")
-        try:
-            depth = int(depth_val)
-        except ValueError:
-            depth = 0
-
-        query = PropfindQuery(
-            href=request.path,
-            depth=depth,
-            requested_props=requested_props,
-            user_id=request.get("user"),
-        )
-        if denied := await check_privileges(
-            request,
-            self.store,
-            self.principal_store,
-            _propfind_privilege_checks(request.path, requested_props),
-        ):
-            return denied
-        try:
-            multistatus = await self.engine.evaluate_propfind(
-                self.store, self.principal_store, query
-            )
-        except FileNotFoundError as err:
-            return web.Response(status=404, text=str(err))
-
-        xml_bytes = build_propfind_response_xml(multistatus)
-        return web.Response(
-            status=207,
-            body=xml_bytes,
-            content_type="application/xml",
-            charset="utf-8",
-        )
-
-    async def _allowed_child_hrefs(
+    async def _execute_propfind(
         self,
         request: web.Request,
-        coll_href: str,
-        depth: int,
-        requested_props: list[PropertyTag] | None,
-    ) -> set[str] | None:
-        """Return child hrefs passing PROPFIND privilege checks when depth > 0 and user is set."""
-        if depth <= 0 or request.get("user") is None:
-            return None
-        resources = await self.store.get_resources(CollectionPath.parse(coll_href))
-        allowed: set[str] = set()
-        for res in resources:
-            checks = _propfind_privilege_checks(res.href, requested_props)
-            if (
-                await check_privileges(
-                    request, self.store, self.principal_store, checks
-                )
-                is None
-            ):
-                allowed.add(res.href)
-        return allowed
-
-    @path_args
-    async def handle_collection(
-        self, request: web.Request, collection_id: str
+        href: str,
+        *,
+        default_depth: str,
+        is_collection: bool = False,
     ) -> web.Response:
-        """Handle PROPFIND request for a calendar collection listing."""
+        """Execute a PROPFIND request against root, collection, or resource."""
         body_bytes = await request.read()
         requested_props = parse_propfind_request(body_bytes)
-        depth_val = request.headers.get("Depth", "1")
         try:
-            depth = int(depth_val)
-        except ValueError:
-            depth = 1
+            depth_str = parse_depth_header(request, default=default_depth)
+        except ValueError as err:
+            return web.Response(status=400, text=str(err))
 
-        coll_href = f"/{collection_id}/"
+        depth = 0 if depth_str == "0" else 1
+        required_privs = _required_propfind_privileges(requested_props)
         if denied := await check_privileges(
-            request,
-            self.store,
-            self.principal_store,
-            _propfind_privilege_checks(coll_href, requested_props),
+            request, self.ctx, [(href, priv) for priv in required_privs]
         ):
             return denied
-        allowed_children = await self._allowed_child_hrefs(
-            request, coll_href, depth, requested_props
-        )
+
+        allowed_children: set[str] | None = None
+        if is_collection and depth > 0 and current_user(request) is not None:
+            resources = await self.ctx.store.get_resources(CollectionPath.parse(href))
+            allowed_children = await filter_hrefs_by_privileges(
+                request,
+                self.ctx,
+                (res.href for res in resources),
+                required_privs,
+                require_all=True,
+            )
+
         query = PropfindQuery(
-            href=coll_href,
+            href=href,
             depth=depth,
             requested_props=requested_props,
-            user_id=request.get("user"),
+            user_id=current_user(request),
         )
         try:
-            multistatus = await self.engine.evaluate_propfind(
-                self.store,
-                self.principal_store,
+            multistatus = await self.ctx.engine.evaluate_propfind(
+                self.ctx.store,
+                self.ctx.principal_store,
                 query,
                 allowed_child_hrefs=allowed_children,
             )
         except FileNotFoundError as err:
             return web.Response(status=404, text=str(err))
 
-        xml_bytes = build_propfind_response_xml(multistatus)
-        return web.Response(
-            status=207,
-            body=xml_bytes,
-            content_type="application/xml",
-            charset="utf-8",
+        return xml_response(build_propfind_response_xml(multistatus))
+
+    async def handle_root(self, request: web.Request) -> web.Response:
+        """Handle PROPFIND request for root '/' autodiscovery and principal endpoints."""
+        return await self._execute_propfind(request, request.path, default_depth="0")
+
+    async def handle_collection(self, request: web.Request) -> web.Response:
+        """Handle PROPFIND request for a calendar collection listing."""
+        coll_href = f"/{request.match_info['collection_id']}/"
+        return await self._execute_propfind(
+            request, coll_href, default_depth="1", is_collection=True
         )
 
-    @path_args
-    async def handle_resource(
-        self, request: web.Request, collection_id: str, resource_id: str
-    ) -> web.Response:
+    async def handle_resource(self, request: web.Request) -> web.Response:
         """Handle PROPFIND request for a single calendar object resource stat."""
-        body_bytes = await request.read()
-        requested_props = parse_propfind_request(body_bytes)
-        depth_val = request.headers.get("Depth", "0")
-        try:
-            depth = int(depth_val)
-        except ValueError:
-            depth = 0
-
-        res_href = f"/{collection_id}/{resource_id}"
-        if denied := await check_privileges(
-            request,
-            self.store,
-            self.principal_store,
-            _propfind_privilege_checks(res_href, requested_props),
-        ):
-            return denied
-        query = PropfindQuery(
-            href=res_href,
-            depth=depth,
-            requested_props=requested_props,
-            user_id=request.get("user"),
-        )
-        try:
-            multistatus = await self.engine.evaluate_propfind(
-                self.store, self.principal_store, query
-            )
-        except FileNotFoundError as err:
-            return web.Response(status=404, text=str(err))
-
-        xml_bytes = build_propfind_response_xml(multistatus)
-        return web.Response(
-            status=207,
-            body=xml_bytes,
-            content_type="application/xml",
-            charset="utf-8",
+        return await self._execute_propfind(
+            request, resource_path(request).canonical, default_depth="0"
         )

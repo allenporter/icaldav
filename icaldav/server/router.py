@@ -7,13 +7,15 @@ RFC References:
 
 from aiohttp import web
 
+from icaldav.engine.core import CoreWebDavEngine
+from icaldav.server.context import ServerContext
 from icaldav.server.handlers.acl import AclHandler
 from icaldav.server.handlers.collection import CollectionHandler
 from icaldav.server.handlers.discovery import handle_options, handle_well_known
 from icaldav.server.handlers.propfind import PropfindHandler
 from icaldav.server.handlers.report import ReportHandler
 from icaldav.server.handlers.resource import ResourceHandler
-from icaldav.store.principal import PrincipalStore
+from icaldav.store.principal import InMemoryPrincipalStore, PrincipalStore
 from icaldav.store.types import LocalStore
 from icaldav.xml.namespaces import DEFAULT_MAX_RESOURCE_SIZE
 
@@ -54,25 +56,23 @@ class CalDavRouter:
             raise ValueError(
                 f"client_max_size must be a non-negative integer, got {client_max_size!r}"
             )
+        resolved_principal_store = principal_store or InMemoryPrincipalStore()
+        engine = CoreWebDavEngine(max_resource_size=max_resource_size)
+        self.ctx = ServerContext(
+            store=store,
+            principal_store=resolved_principal_store,
+            engine=engine,
+            max_resource_size=max_resource_size,
+        )
         self.store = store
-        self.principal_store = principal_store
+        self.principal_store = resolved_principal_store
         self.max_resource_size = max_resource_size
         self.client_max_size = client_max_size
-        self.propfind_handler = PropfindHandler(
-            store,
-            principal_store=principal_store,
-            max_resource_size=max_resource_size,
-        )
-        self.report_handler = ReportHandler(store, principal_store=principal_store)
-        self.resource_handler = ResourceHandler(
-            store,
-            principal_store=principal_store,
-            max_resource_size=max_resource_size,
-        )
-        self.collection_handler = CollectionHandler(
-            store, principal_store=principal_store
-        )
-        self.acl_handler = AclHandler(store, principal_store=principal_store)
+        self.propfind_handler = PropfindHandler(self.ctx)
+        self.report_handler = ReportHandler(self.ctx)
+        self.resource_handler = ResourceHandler(self.ctx)
+        self.collection_handler = CollectionHandler(self.ctx)
+        self.acl_handler = AclHandler(self.ctx)
 
     def create_app(self) -> web.Application:
         """Create and configure an aiohttp.web.Application with WebDAV routes.
@@ -83,21 +83,12 @@ class CalDavRouter:
         app = web.Application(client_max_size=self.client_max_size)
 
         # Discovery & Autodiscovery (RFC 6764 §5, RFC 5397 §3)
-        app.router.add_route("GET", "/.well-known/caldav", handle_well_known)
+        app.router.add_get("/.well-known/caldav", handle_well_known)
         app.router.add_route("OPTIONS", "/{tail:.*}", handle_options)
-        app.router.add_route("PROPFIND", "/", self.propfind_handler.handle_root)
-        app.router.add_route(
-            "PROPFIND", "/principals/{tail:.*}", self.propfind_handler.handle_root
-        )
-        app.router.add_route("REPORT", "/", self.report_handler.handle_report)
-        app.router.add_route(
-            "REPORT", "/principals/{tail:.*}", self.report_handler.handle_report
-        )
-
-        app.router.add_route("ACL", "/", self.acl_handler.handle_acl)
-        app.router.add_route(
-            "ACL", "/principals/{tail:.*}", self.acl_handler.handle_acl
-        )
+        for path in ("/", "/principals/{tail:.*}"):
+            app.router.add_route("PROPFIND", path, self.propfind_handler.handle_root)
+            app.router.add_route("REPORT", path, self.report_handler.handle_report)
+            app.router.add_route("ACL", path, self.acl_handler.handle_acl)
 
         # Collections
         for path in ("/{collection_id}", "/{collection_id}/"):
@@ -114,47 +105,16 @@ class CalDavRouter:
             app.router.add_route("REPORT", path, self.report_handler.handle_report)
 
         # Resources
-        app.router.add_route(
-            "ACL",
-            "/{collection_id}/{resource_id}",
-            self.acl_handler.handle_acl,
-        )
-        app.router.add_route(
-            "REPORT",
-            "/{collection_id}/{resource_id}",
-            self.report_handler.handle_report,
-        )
-        app.router.add_route(
-            "PROPFIND",
-            "/{collection_id}/{resource_id}",
-            self.propfind_handler.handle_resource,
-        )
-        app.router.add_route(
-            "PROPPATCH",
-            "/{collection_id}/{resource_id}",
-            self.resource_handler.handle_proppatch,
-        )
-        app.router.add_route(
-            "GET", "/{collection_id}/{resource_id}", self.resource_handler.handle_get
-        )
-        app.router.add_route(
-            "PUT", "/{collection_id}/{resource_id}", self.resource_handler.handle_put
-        )
-        app.router.add_route(
-            "DELETE",
-            "/{collection_id}/{resource_id}",
-            self.resource_handler.handle_delete,
-        )
-        app.router.add_route(
-            "COPY",
-            "/{collection_id}/{resource_id}",
-            self.resource_handler.handle_copy,
-        )
-        app.router.add_route(
-            "MOVE",
-            "/{collection_id}/{resource_id}",
-            self.resource_handler.handle_move,
-        )
+        res = "/{collection_id}/{resource_id}"
+        app.router.add_get(res, self.resource_handler.handle_get)
+        app.router.add_route("ACL", res, self.acl_handler.handle_acl)
+        app.router.add_route("REPORT", res, self.report_handler.handle_report)
+        app.router.add_route("PROPFIND", res, self.propfind_handler.handle_resource)
+        app.router.add_route("PROPPATCH", res, self.resource_handler.handle_proppatch)
+        app.router.add_route("PUT", res, self.resource_handler.handle_put)
+        app.router.add_route("DELETE", res, self.resource_handler.handle_delete)
+        app.router.add_route("COPY", res, self.resource_handler.handle_copy)
+        app.router.add_route("MOVE", res, self.resource_handler.handle_move)
 
         return app
 
