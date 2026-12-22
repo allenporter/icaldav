@@ -17,7 +17,6 @@ from __future__ import annotations
 import pytest
 
 from .scenario_runner import (
-    NS_X,
     CopyStep,
     DeleteStep,
     MoveStep,
@@ -26,10 +25,10 @@ from .scenario_runner import (
     PutStep,
     Step,
     SyncStep,
-    generate_random_trace,
     run_differential_trace,
-    shrink_trace,
 )
+from .trace_generator import generate_random_trace, shrink_trace
+from .wire_helpers import NS_X
 
 
 async def test_differential_roundtrip_rename_and_failed_op_invariance() -> None:

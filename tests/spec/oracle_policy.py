@@ -8,7 +8,7 @@ reference oracle to verify multiple compliant server behaviors while
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 from enum import StrEnum
 from typing import Any
 
@@ -173,24 +173,6 @@ class UnauthenticatedDeniedMode(StrEnum):
     CHALLENGE_401 = "CHALLENGE_401"
 
 
-_MODE_ENUM_BY_FIELD: dict[str, type[StrEnum]] = {
-    "identical_put_etag_mode": IdenticalPutEtagMode,
-    "put_etag_mode": PutEtagMode,
-    "delete_missing_if_match_mode": DeleteMissingIfMatchMode,
-    "failed_mutation_sync_token_mode": FailedMutationSyncTokenMode,
-    "sync_level_missing_mode": SyncLevelMissingMode,
-    "multiget_out_of_scope_mode": MultigetOutOfScopeMode,
-    "non_standard_filter_support_mode": NonStandardFilterSupportMode,
-    "member_proppatch_etag_mode": MemberProppatchEtagMode,
-    "copy_dead_properties_mode": CopyDeadPropertiesMode,
-    "acl_allprop_mode": AclAllpropMode,
-    "acl_deny_support_mode": AclDenySupportMode,
-    "acl_invert_support_mode": AclInvertSupportMode,
-    "acl_denied_existence_mode": AclDeniedExistenceMode,
-    "unauthenticated_denied_mode": UnauthenticatedDeniedMode,
-}
-
-
 @dataclass(frozen=True)
 class PolicyConfig:
     """Explicit policy configuration for CalDAV/WebDAV spec verification."""
@@ -224,6 +206,13 @@ class PolicyConfig:
         UnauthenticatedDeniedMode.FORBIDDEN_403
     )
     caldav_precondition_statuses: frozenset[int] = frozenset({403, 409})
+
+
+_MODE_ENUM_BY_FIELD: dict[str, type[StrEnum]] = {
+    f.name: type(f.default)
+    for f in fields(PolicyConfig)
+    if isinstance(f.default, StrEnum)
+}
 
 
 ICALDAV_SERVER_POLICY = PolicyConfig()

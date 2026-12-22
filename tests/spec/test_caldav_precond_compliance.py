@@ -2,8 +2,6 @@
 
 Runs clean-room RFC precondition invariants against `CalDavRouter` over real HTTP
 via the zero-fixup `CalDavWireBridge` on both `memory` and `sqlite` backends.
-Confirmed defects in `icaldav` are tracked as explicit `@pytest.mark.xfail(strict=True)`
-burndown entries rather than silently normalized away.
 """
 
 from __future__ import annotations
@@ -12,15 +10,15 @@ import pytest
 
 from .caldav_bridge import (
     CalDavWireBridge,
-    StoreBackend,
     VerbatimMultiStatusEntry,
     VerbatimProperty,
+    parse_http_status_code,
     parse_multistatus_verbatim,
 )
 from .invariant_registry import evaluate_raw
 from .oracle_policy import ICALDAV_SERVER_POLICY
-
-ICS_HEADERS = {"Content-Type": "text/calendar; charset=utf-8"}
+from .wire_helpers import ICS_HEADERS
+from .wire_helpers import get_sync_token as _get_sync_token
 
 ICS_V1 = (
     b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Spec//EN\r\n"
@@ -74,50 +72,21 @@ ICS_MULTI_UID = (
     b"DTSTART:20260715T150000Z\r\nSUMMARY:B\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
 )
 
-BACKENDS: tuple[StoreBackend, ...] = ("memory", "sqlite")
-
-
-def _is_200_status(status: str | None) -> bool:
-    if status is None:
-        return False
-    parts = status.split()
-    return len(parts) >= 2 and parts[1] == "200"
-
 
 def _extract_200_prop(entry: VerbatimMultiStatusEntry, clark_tag: str) -> str | None:
     """Extract a single #PCDATA property across all `200 OK` propstat blocks strictly."""
     matches: list[VerbatimProperty] = []
     for ps in entry.propstats:
-        if _is_200_status(ps.status):
+        if parse_http_status_code(ps.status) == 200:
             matches.extend(ps.props_by_tag(clark_tag))
     assert len(matches) <= 1, f"Duplicate {clark_tag} across 200 propstats: {matches!r}"
     if not matches:
         return None
-    assert (
-        matches[0].child_tags == ()
-    ), f"Expected #PCDATA for {clark_tag}, got child elements {matches[0].child_tags!r}"
+    if matches[0].child_tags != ():
+        raise AssertionError(
+            f"Expected #PCDATA for {clark_tag}, got child elements {matches[0].child_tags!r}"
+        )
     return matches[0].text
-
-
-async def _get_sync_token(bridge: CalDavWireBridge, collection: str) -> str:
-    resp = await bridge.request(
-        "PROPFIND",
-        collection,
-        headers={"Depth": "0"},
-        body=(
-            b'<?xml version="1.0" encoding="utf-8"?>'
-            b'<D:propfind xmlns:D="DAV:"><D:prop><D:sync-token/></D:prop></D:propfind>'
-        ),
-    )
-    assert resp.status == 207
-    ms = parse_multistatus_verbatim(resp.body)
-    assert len(ms.entries) == 1
-    assert ms.entries[0].href == collection
-    token = _extract_200_prop(ms.entries[0], "{DAV:}sync-token")
-    assert (
-        token is not None and token != ""
-    ), f"Expected non-empty 200 OK DAV:sync-token on {collection}, got {token!r}"
-    return token
 
 
 async def _get_propfind_etag(
@@ -165,202 +134,179 @@ async def _snapshot_collection_state(
     return result
 
 
-@pytest.mark.parametrize("backend", BACKENDS)
 async def test_i_precond_001_strong_etag_and_getetag_consistency(
-    backend: StoreBackend,
+    bridge: CalDavWireBridge,
 ) -> None:
     """I-PRECOND-001: GET ETag is strong and matches PROPFIND (explicit & allprop, create & update)."""
-    async with CalDavWireBridge(backend=backend) as bridge:
-        assert (await bridge.request("MKCALENDAR", "/work/")).status == 201
-        for expected_status, body in ((201, ICS_V1), (204, ICS_V2)):
-            put_resp = await bridge.request(
-                "PUT", "/work/e1.ics", headers=ICS_HEADERS, body=body
-            )
-            assert put_resp.status == expected_status
-
-            get_resp = await bridge.request("GET", "/work/e1.ics")
-            assert get_resp.status == 200
-            for allprop in (False, True):
-                pf_etag = await _get_propfind_etag(
-                    bridge, "/work/e1.ics", allprop=allprop
-                )
-                assert (
-                    evaluate_raw(
-                        "precond_strong_etag_and_getetag_consistency",
-                        policy=ICALDAV_SERVER_POLICY,
-                        response={
-                            "get_etag": get_resp.header("ETag"),
-                            "propfind_getetag": pf_etag,
-                        },
-                    )
-                    == []
-                )
-
-        # Also exercise full collection snapshot helper in a non-xfail test
-        assert await _snapshot_collection_state(bridge, "/work/") == {
-            "/work/e1.ics": (get_resp.header("ETag"), ICS_V2)
-        }
-
-
-@pytest.mark.parametrize("backend", BACKENDS)
-async def test_i_precond_002_etag_not_reused_on_update_or_recreate(
-    backend: StoreBackend,
-) -> None:
-    """I-PRECOND-002: distinct representations get distinct ETags (including across DELETE+recreate)."""
-    async with CalDavWireBridge(backend=backend) as bridge:
-        assert (await bridge.request("MKCALENDAR", "/work/")).status == 201
-        assert (
-            await bridge.request(
-                "PUT", "/work/e1.ics", headers=ICS_HEADERS, body=ICS_V1
-            )
-        ).status == 201
-        get_v1 = await bridge.request("GET", "/work/e1.ics")
-        assert get_v1.status == 200
-
-        # Direct in-place update
-        assert (
-            await bridge.request(
-                "PUT", "/work/e1.ics", headers=ICS_HEADERS, body=ICS_V2
-            )
-        ).status == 204
-        get_v2 = await bridge.request("GET", "/work/e1.ics")
-        assert get_v2.status == 200
-        assert (
-            evaluate_raw(
-                "precond_etag_not_reused_for_different_body",
-                policy=ICALDAV_SERVER_POLICY,
-                before={"body": get_v1.body, "etag": get_v1.header("ETag")},
-                operation={"in_place": True},
-                after={"body": get_v2.body, "etag": get_v2.header("ETag")},
-            )
-            == []
+    assert (await bridge.request("MKCALENDAR", "/work/")).status == 201
+    for expected_status, body in ((201, ICS_V1), (204, ICS_V2)):
+        put_resp = await bridge.request(
+            "PUT", "/work/e1.ics", headers=ICS_HEADERS, body=body
         )
+        assert put_resp.status == expected_status
 
-        # Delete + recreate with a distinct third body (catches counter-reset-to-"1" bugs)
-        assert (await bridge.request("DELETE", "/work/e1.ics")).status == 204
-        assert (
-            await bridge.request(
-                "PUT", "/work/e1.ics", headers=ICS_HEADERS, body=ICS_V3
-            )
-        ).status == 201
-        get_v3 = await bridge.request("GET", "/work/e1.ics")
-        assert get_v3.status == 200
-        for prior in (get_v1, get_v2):
+        get_resp = await bridge.request("GET", "/work/e1.ics")
+        assert get_resp.status == 200
+        for allprop in (False, True):
+            pf_etag = await _get_propfind_etag(bridge, "/work/e1.ics", allprop=allprop)
             assert (
                 evaluate_raw(
-                    "precond_etag_not_reused_for_different_body",
+                    "precond_strong_etag_and_getetag_consistency",
                     policy=ICALDAV_SERVER_POLICY,
-                    before={"body": prior.body, "etag": prior.header("ETag")},
-                    operation={"in_place": False},
-                    after={"body": get_v3.body, "etag": get_v3.header("ETag")},
+                    response={
+                        "get_etag": get_resp.header("ETag"),
+                        "propfind_getetag": pf_etag,
+                    },
                 )
                 == []
             )
 
+    # Also exercise full collection snapshot helper
+    assert await _snapshot_collection_state(bridge, "/work/") == {
+        "/work/e1.ics": (get_resp.header("ETag"), ICS_V2)
+    }
 
-@pytest.mark.parametrize("backend", BACKENDS)
-async def test_i_precond_002_identical_put_keeps_etag_stable(
-    backend: StoreBackend,
+
+async def test_i_precond_002_etag_not_reused_on_update_or_recreate(
+    bridge: CalDavWireBridge,
 ) -> None:
-    """Policy IdenticalPutEtagMode.STABLE: in-place identical-byte PUT keeps strong ETag stable."""
-    async with CalDavWireBridge(backend=backend) as bridge:
-        assert (await bridge.request("MKCALENDAR", "/work/")).status == 201
-        assert (
-            await bridge.request(
-                "PUT", "/work/e1.ics", headers=ICS_HEADERS, body=ICS_V1
-            )
-        ).status == 201
-        get1 = await bridge.request("GET", "/work/e1.ics")
-        assert get1.status == 200
+    """I-PRECOND-002: distinct representations get distinct ETags (including across DELETE+recreate)."""
+    assert (await bridge.request("MKCALENDAR", "/work/")).status == 201
+    assert (
+        await bridge.request("PUT", "/work/e1.ics", headers=ICS_HEADERS, body=ICS_V1)
+    ).status == 201
+    get_v1 = await bridge.request("GET", "/work/e1.ics")
+    assert get_v1.status == 200
 
-        assert (
-            await bridge.request(
-                "PUT", "/work/e1.ics", headers=ICS_HEADERS, body=ICS_V1
-            )
-        ).status == 204
-        get2 = await bridge.request("GET", "/work/e1.ics")
-        assert get2.status == 200
+    # Direct in-place update
+    assert (
+        await bridge.request("PUT", "/work/e1.ics", headers=ICS_HEADERS, body=ICS_V2)
+    ).status == 204
+    get_v2 = await bridge.request("GET", "/work/e1.ics")
+    assert get_v2.status == 200
+    assert (
+        evaluate_raw(
+            "precond_etag_not_reused_for_different_body",
+            policy=ICALDAV_SERVER_POLICY,
+            before={"body": get_v1.body, "etag": get_v1.header("ETag")},
+            operation={"in_place": True},
+            after={"body": get_v2.body, "etag": get_v2.header("ETag")},
+        )
+        == []
+    )
 
+    # Delete + recreate with a distinct third body (catches counter-reset-to-"1" bugs)
+    assert (await bridge.request("DELETE", "/work/e1.ics")).status == 204
+    assert (
+        await bridge.request("PUT", "/work/e1.ics", headers=ICS_HEADERS, body=ICS_V3)
+    ).status == 201
+    get_v3 = await bridge.request("GET", "/work/e1.ics")
+    assert get_v3.status == 200
+    for prior in (get_v1, get_v2):
         assert (
             evaluate_raw(
                 "precond_etag_not_reused_for_different_body",
                 policy=ICALDAV_SERVER_POLICY,
-                before={"body": get1.body, "etag": get1.header("ETag")},
-                operation={"in_place": True},
-                after={"body": get2.body, "etag": get2.header("ETag")},
+                before={"body": prior.body, "etag": prior.header("ETag")},
+                operation={"in_place": False},
+                after={"body": get_v3.body, "etag": get_v3.header("ETag")},
             )
             == []
         )
 
 
-@pytest.mark.parametrize("backend", BACKENDS)
-async def test_i_precond_003_put_etag_octet_equality(backend: StoreBackend) -> None:
+async def test_i_precond_002_identical_put_keeps_etag_stable(
+    bridge: CalDavWireBridge,
+) -> None:
+    """Policy IdenticalPutEtagMode.STABLE: in-place identical-byte PUT keeps strong ETag stable."""
+    assert (await bridge.request("MKCALENDAR", "/work/")).status == 201
+    assert (
+        await bridge.request("PUT", "/work/e1.ics", headers=ICS_HEADERS, body=ICS_V1)
+    ).status == 201
+    get1 = await bridge.request("GET", "/work/e1.ics")
+    assert get1.status == 200
+
+    assert (
+        await bridge.request("PUT", "/work/e1.ics", headers=ICS_HEADERS, body=ICS_V1)
+    ).status == 204
+    get2 = await bridge.request("GET", "/work/e1.ics")
+    assert get2.status == 200
+
+    assert (
+        evaluate_raw(
+            "precond_etag_not_reused_for_different_body",
+            policy=ICALDAV_SERVER_POLICY,
+            before={"body": get1.body, "etag": get1.header("ETag")},
+            operation={"in_place": True},
+            after={"body": get2.body, "etag": get2.header("ETag")},
+        )
+        == []
+    )
+
+
+async def test_i_precond_003_put_etag_octet_equality(bridge: CalDavWireBridge) -> None:
     """I-PRECOND-003: PUT strong ETag matches GET ETag and octet-equal stored bytes (create & update)."""
-    async with CalDavWireBridge(backend=backend) as bridge:
-        assert (await bridge.request("MKCALENDAR", "/work/")).status == 201
-        for expected_status, body in ((201, ICS_V1), (204, ICS_V2)):
-            put_resp = await bridge.request(
-                "PUT", "/work/e1.ics", headers=ICS_HEADERS, body=body
-            )
-            assert put_resp.status == expected_status
-            get_resp = await bridge.request("GET", "/work/e1.ics")
-            assert get_resp.status == 200
+    assert (await bridge.request("MKCALENDAR", "/work/")).status == 201
+    for expected_status, body in ((201, ICS_V1), (204, ICS_V2)):
+        put_resp = await bridge.request(
+            "PUT", "/work/e1.ics", headers=ICS_HEADERS, body=body
+        )
+        assert put_resp.status == expected_status
+        get_resp = await bridge.request("GET", "/work/e1.ics")
+        assert get_resp.status == 200
 
-            violations = evaluate_raw(
-                "precond_put_etag_octet_equality",
-                policy=ICALDAV_SERVER_POLICY,
-                operation={"request_body": body},
-                response={
-                    "status": put_resp.status,
-                    "put_etag": put_resp.header("ETag"),
-                },
-                after={"body": get_resp.body, "etag": get_resp.header("ETag")},
-            )
-            assert violations == []
+        violations = evaluate_raw(
+            "precond_put_etag_octet_equality",
+            policy=ICALDAV_SERVER_POLICY,
+            operation={"request_body": body},
+            response={
+                "status": put_resp.status,
+                "put_etag": put_resp.header("ETag"),
+            },
+            after={"body": get_resp.body, "etag": get_resp.header("ETag")},
+        )
+        assert violations == []
 
 
-@pytest.mark.parametrize("backend", BACKENDS)
 @pytest.mark.parametrize("if_match", ["*", '"any-etag"'], ids=["star", "specific-etag"])
 async def test_i_precond_004_put_missing_with_if_match(
-    backend: StoreBackend, if_match: str
+    bridge: CalDavWireBridge, if_match: str
 ) -> None:
     """I-PRECOND-004: PUT with If-Match on unmapped URL returns 412 without creating resource."""
-    async with CalDavWireBridge(backend=backend) as bridge:
-        assert (await bridge.request("MKCALENDAR", "/work/")).status == 201
-        before_tok = await _get_sync_token(bridge, "/work/")
-        resp = await bridge.request(
-            "PUT",
-            "/work/missing.ics",
-            headers={**ICS_HEADERS, "If-Match": if_match},
-            body=ICS_V1,
+    assert (await bridge.request("MKCALENDAR", "/work/")).status == 201
+    before_tok = await _get_sync_token(bridge, "/work/")
+    resp = await bridge.request(
+        "PUT",
+        "/work/missing.ics",
+        headers={**ICS_HEADERS, "If-Match": if_match},
+        body=ICS_V1,
+    )
+    after_get = await bridge.request("GET", "/work/missing.ics")
+    assert after_get.status in (200, 404)
+    after_tok = await _get_sync_token(bridge, "/work/")
+    assert (
+        evaluate_raw(
+            "precond_failed_condition_returns_412_and_preserves_state",
+            policy=ICALDAV_SERVER_POLICY,
+            before={
+                "exists": False,
+                "body": None,
+                "etag": None,
+                "sync_token": before_tok,
+            },
+            operation={"method": "PUT", "header": "If-Match"},
+            response={"status": resp.status},
+            after={
+                "exists": after_get.status == 200,
+                "body": None if after_get.status == 404 else after_get.body,
+                "etag": after_get.header("ETag"),
+                "sync_token": after_tok,
+            },
         )
-        after_get = await bridge.request("GET", "/work/missing.ics")
-        assert after_get.status in (200, 404)
-        after_tok = await _get_sync_token(bridge, "/work/")
-        assert (
-            evaluate_raw(
-                "precond_failed_condition_returns_412_and_preserves_state",
-                policy=ICALDAV_SERVER_POLICY,
-                before={
-                    "exists": False,
-                    "body": None,
-                    "etag": None,
-                    "sync_token": before_tok,
-                },
-                operation={"method": "PUT", "header": "If-Match"},
-                response={"status": resp.status},
-                after={
-                    "exists": after_get.status == 200,
-                    "body": None if after_get.status == 404 else after_get.body,
-                    "etag": after_get.header("ETag"),
-                    "sync_token": after_tok,
-                },
-            )
-            == []
-        )
+        == []
+    )
 
 
-@pytest.mark.parametrize("backend", BACKENDS)
 @pytest.mark.parametrize(
     ("method", "header_name", "header_template"),
     [
@@ -387,276 +333,258 @@ async def test_i_precond_004_put_missing_with_if_match(
     ],
 )
 async def test_i_precond_004_existing_resource_precondition_failures(
-    backend: StoreBackend,
+    bridge: CalDavWireBridge,
     method: str,
     header_name: str,
     header_template: str,
 ) -> None:
     """I-PRECOND-004: failed conditional headers on existing resource return 412 without mutation."""
-    async with CalDavWireBridge(backend=backend) as bridge:
-        assert (await bridge.request("MKCALENDAR", "/work/")).status == 201
-        assert (
-            await bridge.request(
-                "PUT", "/work/e1.ics", headers=ICS_HEADERS, body=ICS_V1
-            )
-        ).status == 201
+    assert (await bridge.request("MKCALENDAR", "/work/")).status == 201
+    assert (
+        await bridge.request("PUT", "/work/e1.ics", headers=ICS_HEADERS, body=ICS_V1)
+    ).status == 201
 
-        before_get = await bridge.request("GET", "/work/e1.ics")
-        assert before_get.status == 200
-        etag = before_get.header("ETag")
-        assert etag is not None
-        before_tok = await _get_sync_token(bridge, "/work/")
+    before_get = await bridge.request("GET", "/work/e1.ics")
+    assert before_get.status == 200
+    etag = before_get.header("ETag")
+    assert etag is not None
+    before_tok = await _get_sync_token(bridge, "/work/")
 
-        header_val = header_template.format(etag=etag)
-        headers = {header_name: header_val}
-        if method == "PUT":
-            headers = {**ICS_HEADERS, **headers}
-        resp = await bridge.request(
-            method,
-            "/work/e1.ics",
-            headers=headers,
-            body=ICS_V2 if method == "PUT" else None,
+    header_val = header_template.format(etag=etag)
+    headers = {header_name: header_val}
+    if method == "PUT":
+        headers = {**ICS_HEADERS, **headers}
+    resp = await bridge.request(
+        method,
+        "/work/e1.ics",
+        headers=headers,
+        body=ICS_V2 if method == "PUT" else None,
+    )
+    after_get = await bridge.request("GET", "/work/e1.ics")
+    assert after_get.status in (200, 404)
+    after_tok = await _get_sync_token(bridge, "/work/")
+
+    assert (
+        evaluate_raw(
+            "precond_failed_condition_returns_412_and_preserves_state",
+            policy=ICALDAV_SERVER_POLICY,
+            before={
+                "exists": True,
+                "body": before_get.body,
+                "etag": etag,
+                "sync_token": before_tok,
+            },
+            operation={"method": method, "header": header_name},
+            response={"status": resp.status},
+            after={
+                "exists": after_get.status == 200,
+                "body": None if after_get.status == 404 else after_get.body,
+                "etag": after_get.header("ETag"),
+                "sync_token": after_tok,
+            },
         )
-        after_get = await bridge.request("GET", "/work/e1.ics")
-        assert after_get.status in (200, 404)
-        after_tok = await _get_sync_token(bridge, "/work/")
-
-        assert (
-            evaluate_raw(
-                "precond_failed_condition_returns_412_and_preserves_state",
-                policy=ICALDAV_SERVER_POLICY,
-                before={
-                    "exists": True,
-                    "body": before_get.body,
-                    "etag": etag,
-                    "sync_token": before_tok,
-                },
-                operation={"method": method, "header": header_name},
-                response={"status": resp.status},
-                after={
-                    "exists": after_get.status == 200,
-                    "body": None if after_get.status == 404 else after_get.body,
-                    "etag": after_get.header("ETag"),
-                    "sync_token": after_tok,
-                },
-            )
-            == []
-        )
+        == []
+    )
 
 
-@pytest.mark.parametrize("backend", BACKENDS)
 async def test_i_precond_004_passing_precondition_complements(
-    backend: StoreBackend,
+    bridge: CalDavWireBridge,
 ) -> None:
     """Complement checks: satisfied If-Match / If-None-Match preconditions MUST succeed."""
-    async with CalDavWireBridge(backend=backend) as bridge:
-        assert (await bridge.request("MKCALENDAR", "/work/")).status == 201
+    assert (await bridge.request("MKCALENDAR", "/work/")).status == 201
 
-        # If-None-Match: * on missing resource succeeds (201)
-        r1 = await bridge.request(
-            "PUT",
-            "/work/e1.ics",
-            headers={**ICS_HEADERS, "If-None-Match": "*"},
-            body=ICS_V1,
-        )
-        assert r1.status == 201
-        etag1 = r1.header("ETag")
-        assert etag1 is not None
+    # If-None-Match: * on missing resource succeeds (201)
+    r1 = await bridge.request(
+        "PUT",
+        "/work/e1.ics",
+        headers={**ICS_HEADERS, "If-None-Match": "*"},
+        body=ICS_V1,
+    )
+    assert r1.status == 201
+    etag1 = r1.header("ETag")
+    assert etag1 is not None
 
-        # Multi-ETag If-Match containing current ETag succeeds (204)
-        r2 = await bridge.request(
-            "PUT",
-            "/work/e1.ics",
-            headers={**ICS_HEADERS, "If-Match": f'"wrong", {etag1}'},
-            body=ICS_V2,
-        )
-        assert r2.status == 204
+    # Multi-ETag If-Match containing current ETag succeeds (204)
+    r2 = await bridge.request(
+        "PUT",
+        "/work/e1.ics",
+        headers={**ICS_HEADERS, "If-Match": f'"wrong", {etag1}'},
+        body=ICS_V2,
+    )
+    assert r2.status == 204
 
-        # If-Match: * on existing resource succeeds (204)
-        r3 = await bridge.request(
-            "PUT",
-            "/work/e1.ics",
-            headers={**ICS_HEADERS, "If-Match": "*"},
-            body=ICS_V3,
-        )
-        assert r3.status == 204
+    # If-Match: * on existing resource succeeds (204)
+    r3 = await bridge.request(
+        "PUT",
+        "/work/e1.ics",
+        headers={**ICS_HEADERS, "If-Match": "*"},
+        body=ICS_V3,
+    )
+    assert r3.status == 204
 
-        # If-None-Match with non-matching ETag succeeds (204)
-        r4 = await bridge.request(
-            "PUT",
-            "/work/e1.ics",
-            headers={**ICS_HEADERS, "If-None-Match": '"different-etag"'},
-            body=ICS_V1,
-        )
-        assert r4.status == 204
+    # If-None-Match with non-matching ETag succeeds (204)
+    r4 = await bridge.request(
+        "PUT",
+        "/work/e1.ics",
+        headers={**ICS_HEADERS, "If-None-Match": '"different-etag"'},
+        body=ICS_V1,
+    )
+    assert r4.status == 204
 
 
-@pytest.mark.parametrize("backend", BACKENDS)
 @pytest.mark.parametrize("if_match", ['"any-etag"', "*"], ids=["specific-etag", "star"])
 async def test_i_precond_004_delete_missing_with_if_match(
-    backend: StoreBackend, if_match: str
+    bridge: CalDavWireBridge, if_match: str
 ) -> None:
     """Policy DeleteMissingIfMatchMode.RETURN_412: DELETE missing URL with If-Match -> 412."""
-    async with CalDavWireBridge(backend=backend) as bridge:
-        assert (await bridge.request("MKCALENDAR", "/work/")).status == 201
-        before_tok = await _get_sync_token(bridge, "/work/")
-        resp = await bridge.request(
-            "DELETE",
-            "/work/missing.ics",
-            headers={"If-Match": if_match},
+    assert (await bridge.request("MKCALENDAR", "/work/")).status == 201
+    before_tok = await _get_sync_token(bridge, "/work/")
+    resp = await bridge.request(
+        "DELETE",
+        "/work/missing.ics",
+        headers={"If-Match": if_match},
+    )
+    after_get = await bridge.request("GET", "/work/missing.ics")
+    assert after_get.status in (200, 404)
+    after_tok = await _get_sync_token(bridge, "/work/")
+    assert (
+        evaluate_raw(
+            "precond_failed_condition_returns_412_and_preserves_state",
+            policy=ICALDAV_SERVER_POLICY,
+            before={
+                "exists": False,
+                "body": None,
+                "etag": None,
+                "sync_token": before_tok,
+            },
+            operation={"method": "DELETE", "header": "If-Match"},
+            response={"status": resp.status},
+            after={
+                "exists": after_get.status == 200,
+                "body": None if after_get.status == 404 else after_get.body,
+                "etag": after_get.header("ETag"),
+                "sync_token": after_tok,
+            },
         )
-        after_get = await bridge.request("GET", "/work/missing.ics")
-        assert after_get.status in (200, 404)
-        after_tok = await _get_sync_token(bridge, "/work/")
-        assert (
-            evaluate_raw(
-                "precond_failed_condition_returns_412_and_preserves_state",
-                policy=ICALDAV_SERVER_POLICY,
-                before={
-                    "exists": False,
-                    "body": None,
-                    "etag": None,
-                    "sync_token": before_tok,
-                },
-                operation={"method": "DELETE", "header": "If-Match"},
-                response={"status": resp.status},
-                after={
-                    "exists": after_get.status == 200,
-                    "body": None if after_get.status == 404 else after_get.body,
-                    "etag": after_get.header("ETag"),
-                    "sync_token": after_tok,
-                },
-            )
-            == []
-        )
+        == []
+    )
 
 
-@pytest.mark.parametrize("backend", BACKENDS)
 @pytest.mark.parametrize("method", ["PUT", "DELETE"])
 async def test_i_precond_004_weak_etag_in_if_match_rejected(
-    backend: StoreBackend, method: str
+    bridge: CalDavWireBridge, method: str
 ) -> None:
     """I-PRECOND-004: weak ETag W/\"...\" in If-Match MUST fail strong comparison with 412."""
-    async with CalDavWireBridge(backend=backend) as bridge:
-        assert (await bridge.request("MKCALENDAR", "/work/")).status == 201
-        put_resp = await bridge.request(
-            "PUT", "/work/e1.ics", headers=ICS_HEADERS, body=ICS_V1
-        )
-        assert put_resp.status == 201
-        etag = put_resp.header("ETag")
-        assert etag is not None
+    assert (await bridge.request("MKCALENDAR", "/work/")).status == 201
+    put_resp = await bridge.request(
+        "PUT", "/work/e1.ics", headers=ICS_HEADERS, body=ICS_V1
+    )
+    assert put_resp.status == 201
+    etag = put_resp.header("ETag")
+    assert etag is not None
 
-        before_get = await bridge.request("GET", "/work/e1.ics")
-        assert before_get.status == 200
-        before_tok = await _get_sync_token(bridge, "/work/")
-        headers = {"If-Match": f"W/{etag}"}
-        if method == "PUT":
-            headers = {**ICS_HEADERS, **headers}
-        weak_resp = await bridge.request(
-            method,
-            "/work/e1.ics",
-            headers=headers,
-            body=ICS_V2 if method == "PUT" else None,
+    before_get = await bridge.request("GET", "/work/e1.ics")
+    assert before_get.status == 200
+    before_tok = await _get_sync_token(bridge, "/work/")
+    headers = {"If-Match": f"W/{etag}"}
+    if method == "PUT":
+        headers = {**ICS_HEADERS, **headers}
+    weak_resp = await bridge.request(
+        method,
+        "/work/e1.ics",
+        headers=headers,
+        body=ICS_V2 if method == "PUT" else None,
+    )
+    after_get = await bridge.request("GET", "/work/e1.ics")
+    assert after_get.status in (200, 404)
+    after_tok = await _get_sync_token(bridge, "/work/")
+    assert (
+        evaluate_raw(
+            "precond_failed_condition_returns_412_and_preserves_state",
+            policy=ICALDAV_SERVER_POLICY,
+            before={
+                "exists": True,
+                "body": before_get.body,
+                "etag": before_get.header("ETag"),
+                "sync_token": before_tok,
+            },
+            operation={"method": method, "header": "If-Match"},
+            response={"status": weak_resp.status},
+            after={
+                "exists": after_get.status == 200,
+                "body": None if after_get.status == 404 else after_get.body,
+                "etag": after_get.header("ETag"),
+                "sync_token": after_tok,
+            },
         )
-        after_get = await bridge.request("GET", "/work/e1.ics")
-        assert after_get.status in (200, 404)
-        after_tok = await _get_sync_token(bridge, "/work/")
-        assert (
-            evaluate_raw(
-                "precond_failed_condition_returns_412_and_preserves_state",
-                policy=ICALDAV_SERVER_POLICY,
-                before={
-                    "exists": True,
-                    "body": before_get.body,
-                    "etag": before_get.header("ETag"),
-                    "sync_token": before_tok,
-                },
-                operation={"method": method, "header": "If-Match"},
-                response={"status": weak_resp.status},
-                after={
-                    "exists": after_get.status == 200,
-                    "body": None if after_get.status == 404 else after_get.body,
-                    "etag": after_get.header("ETag"),
-                    "sync_token": after_tok,
-                },
-            )
-            == []
-        )
+        == []
+    )
 
 
-@pytest.mark.parametrize("backend", BACKENDS)
-async def test_i_precond_005_uid_conflict_rejected(backend: StoreBackend) -> None:
+async def test_i_precond_005_uid_conflict_rejected(bridge: CalDavWireBridge) -> None:
     """I-PRECOND-005: duplicate UID in same collection MUST fail 403/409 with <C:no-uid-conflict/>."""
-    async with CalDavWireBridge(backend=backend) as bridge:
-        assert (await bridge.request("MKCALENDAR", "/work/")).status == 201
-        assert (
-            await bridge.request(
-                "PUT", "/work/e1.ics", headers=ICS_HEADERS, body=ICS_V1
-            )
-        ).status == 201
+    assert (await bridge.request("MKCALENDAR", "/work/")).status == 201
+    assert (
+        await bridge.request("PUT", "/work/e1.ics", headers=ICS_HEADERS, body=ICS_V1)
+    ).status == 201
 
-        before_res = await _snapshot_collection_state(bridge, "/work/")
-        before_tok = await _get_sync_token(bridge, "/work/")
+    before_res = await _snapshot_collection_state(bridge, "/work/")
+    before_tok = await _get_sync_token(bridge, "/work/")
 
-        dup_resp = await bridge.request(
-            "PUT", "/work/e2.ics", headers=ICS_HEADERS, body=ICS_V1
+    dup_resp = await bridge.request(
+        "PUT", "/work/e2.ics", headers=ICS_HEADERS, body=ICS_V1
+    )
+    after_res = await _snapshot_collection_state(bridge, "/work/")
+    after_tok = await _get_sync_token(bridge, "/work/")
+
+    assert (
+        evaluate_raw(
+            "precond_caldav_domain_rejection_preserves_collection",
+            policy=ICALDAV_SERVER_POLICY,
+            before={"resources": before_res, "sync_token": before_tok},
+            operation={
+                "expected_error_tag": "{urn:ietf:params:xml:ns:caldav}no-uid-conflict"
+            },
+            response={"status": dup_resp.status, "body": dup_resp.body},
+            after={"resources": after_res, "sync_token": after_tok},
         )
-        after_res = await _snapshot_collection_state(bridge, "/work/")
-        after_tok = await _get_sync_token(bridge, "/work/")
-
-        assert (
-            evaluate_raw(
-                "precond_caldav_domain_rejection_preserves_collection",
-                policy=ICALDAV_SERVER_POLICY,
-                before={"resources": before_res, "sync_token": before_tok},
-                operation={
-                    "expected_error_tag": "{urn:ietf:params:xml:ns:caldav}no-uid-conflict"
-                },
-                response={"status": dup_resp.status, "body": dup_resp.body},
-                after={"resources": after_res, "sync_token": after_tok},
-            )
-            == []
-        )
+        == []
+    )
 
 
-@pytest.mark.parametrize("backend", BACKENDS)
 async def test_i_precond_005_uid_change_on_overwrite_rejected(
-    backend: StoreBackend,
+    bridge: CalDavWireBridge,
 ) -> None:
     """I-PRECOND-005: overwriting an existing resource with a different UID MUST fail 403/409."""
-    async with CalDavWireBridge(backend=backend) as bridge:
-        assert (await bridge.request("MKCALENDAR", "/work/")).status == 201
-        assert (
-            await bridge.request(
-                "PUT", "/work/e1.ics", headers=ICS_HEADERS, body=ICS_V1
-            )
-        ).status == 201
+    assert (await bridge.request("MKCALENDAR", "/work/")).status == 201
+    assert (
+        await bridge.request("PUT", "/work/e1.ics", headers=ICS_HEADERS, body=ICS_V1)
+    ).status == 201
 
-        before_res = await _snapshot_collection_state(bridge, "/work/")
-        before_tok = await _get_sync_token(bridge, "/work/")
+    before_res = await _snapshot_collection_state(bridge, "/work/")
+    before_tok = await _get_sync_token(bridge, "/work/")
 
-        bad_resp = await bridge.request(
-            "PUT", "/work/e1.ics", headers=ICS_HEADERS, body=ICS_OTHER_UID
+    bad_resp = await bridge.request(
+        "PUT", "/work/e1.ics", headers=ICS_HEADERS, body=ICS_OTHER_UID
+    )
+    after_res = await _snapshot_collection_state(bridge, "/work/")
+    after_tok = await _get_sync_token(bridge, "/work/")
+
+    assert (
+        evaluate_raw(
+            "precond_caldav_domain_rejection_preserves_collection",
+            policy=ICALDAV_SERVER_POLICY,
+            before={"resources": before_res, "sync_token": before_tok},
+            operation={
+                "expected_error_tag": "{urn:ietf:params:xml:ns:caldav}no-uid-conflict"
+            },
+            response={"status": bad_resp.status, "body": bad_resp.body},
+            after={"resources": after_res, "sync_token": after_tok},
         )
-        after_res = await _snapshot_collection_state(bridge, "/work/")
-        after_tok = await _get_sync_token(bridge, "/work/")
-
-        assert (
-            evaluate_raw(
-                "precond_caldav_domain_rejection_preserves_collection",
-                policy=ICALDAV_SERVER_POLICY,
-                before={"resources": before_res, "sync_token": before_tok},
-                operation={
-                    "expected_error_tag": "{urn:ietf:params:xml:ns:caldav}no-uid-conflict"
-                },
-                response={"status": bad_resp.status, "body": bad_resp.body},
-                after={"resources": after_res, "sync_token": after_tok},
-            )
-            == []
-        )
+        == []
+    )
 
 
-@pytest.mark.parametrize("backend", BACKENDS)
 @pytest.mark.parametrize(
     ("path", "payload", "expected_error_tag"),
     [
@@ -684,29 +612,28 @@ async def test_i_precond_005_uid_change_on_overwrite_rejected(
     ids=["method-property", "mixed-components", "multi-uid", "malformed-ical"],
 )
 async def test_i_precond_005_invalid_calendar_object_rejected(
-    backend: StoreBackend,
+    bridge: CalDavWireBridge,
     path: str,
     payload: bytes,
     expected_error_tag: str,
 ) -> None:
     """I-PRECOND-005: invalid calendar object resources MUST fail 403/409 with DAV:error."""
-    async with CalDavWireBridge(backend=backend) as bridge:
-        assert (await bridge.request("MKCALENDAR", "/work/")).status == 201
-        before_res = await _snapshot_collection_state(bridge, "/work/")
-        before_tok = await _get_sync_token(bridge, "/work/")
+    assert (await bridge.request("MKCALENDAR", "/work/")).status == 201
+    before_res = await _snapshot_collection_state(bridge, "/work/")
+    before_tok = await _get_sync_token(bridge, "/work/")
 
-        bad_resp = await bridge.request("PUT", path, headers=ICS_HEADERS, body=payload)
-        after_res = await _snapshot_collection_state(bridge, "/work/")
-        after_tok = await _get_sync_token(bridge, "/work/")
+    bad_resp = await bridge.request("PUT", path, headers=ICS_HEADERS, body=payload)
+    after_res = await _snapshot_collection_state(bridge, "/work/")
+    after_tok = await _get_sync_token(bridge, "/work/")
 
-        assert (
-            evaluate_raw(
-                "precond_caldav_domain_rejection_preserves_collection",
-                policy=ICALDAV_SERVER_POLICY,
-                before={"resources": before_res, "sync_token": before_tok},
-                operation={"expected_error_tag": expected_error_tag},
-                response={"status": bad_resp.status, "body": bad_resp.body},
-                after={"resources": after_res, "sync_token": after_tok},
-            )
-            == []
+    assert (
+        evaluate_raw(
+            "precond_caldav_domain_rejection_preserves_collection",
+            policy=ICALDAV_SERVER_POLICY,
+            before={"resources": before_res, "sync_token": before_tok},
+            operation={"expected_error_tag": expected_error_tag},
+            response={"status": bad_resp.status, "body": bad_resp.body},
+            after={"resources": after_res, "sync_token": after_tok},
         )
+        == []
+    )
