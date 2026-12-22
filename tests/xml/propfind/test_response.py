@@ -183,7 +183,9 @@ def test_create_property_element_owner_and_getctag() -> None:
 
 def test_create_property_element_privileges_and_max_size() -> None:
     """Test DAV:current-user-privilege-set and CALDAV:max-resource-size property generation."""
-    target = ResourceTarget(href="/work/", kind=ResourceKind.CALENDAR)
+    target = ResourceTarget(
+        href="/work/", kind=ResourceKind.CALENDAR, max_resource_size=10485760
+    )
 
     cups_elem = create_property_element(DAV, DavProp.CURRENT_USER_PRIVILEGE_SET, target)
     assert cups_elem is not None
@@ -197,6 +199,13 @@ def test_create_property_element_privileges_and_max_size() -> None:
     mrs_elem = create_property_element(CALDAV, CalDavProp.MAX_RESOURCE_SIZE, target)
     assert mrs_elem is not None
     assert mrs_elem.text == "10485760"
+
+    unlimited = ResourceTarget(
+        href="/work/", kind=ResourceKind.CALENDAR, max_resource_size=None
+    )
+    assert (
+        create_property_element(CALDAV, CalDavProp.MAX_RESOURCE_SIZE, unlimited) is None
+    )
 
 
 def test_create_property_element_supported_report_set() -> None:

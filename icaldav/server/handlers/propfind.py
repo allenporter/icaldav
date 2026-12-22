@@ -23,10 +23,12 @@ class PropfindHandler:
         self,
         store: LocalStore,
         principal_store: PrincipalStore | None = None,
+        *,
+        max_resource_size: int | None,
     ) -> None:
         self.store = store
         self.principal_store = principal_store or InMemoryPrincipalStore()
-        self.engine = CoreWebDavEngine()
+        self.engine = CoreWebDavEngine(max_resource_size=max_resource_size)
 
     async def handle_root(self, request: web.Request) -> web.Response:
         """Handle PROPFIND request for root '/' autodiscovery and principal endpoints."""

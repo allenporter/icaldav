@@ -41,7 +41,6 @@ from icaldav.xml.namespaces import (
     CALDAV,
     CALSERVER,
     DAV,
-    DEFAULT_MAX_RESOURCE_SIZE,
     DEFAULT_SUPPORTED_COMPONENTS,
     CalDavProp,
     CalDavReport,
@@ -132,8 +131,8 @@ def _resolve_supported_calendar_component_set(ctx: ResourceTarget) -> list[str] 
 
 
 def _resolve_max_resource_size(ctx: ResourceTarget) -> str | None:
-    if ctx.kind == ResourceKind.CALENDAR:
-        return str(DEFAULT_MAX_RESOURCE_SIZE)
+    if ctx.kind == ResourceKind.CALENDAR and ctx.max_resource_size is not None:
+        return str(ctx.max_resource_size)
     return None
 
 
@@ -170,6 +169,7 @@ _ALLPROP_EXCLUDED_PROPS = frozenset(
     {
         PropertyTag(CALDAV, CalDavProp.CALENDAR_DESCRIPTION),
         PropertyTag(CALDAV, CalDavProp.CALENDAR_TIMEZONE),
+        PropertyTag(CALDAV, CalDavProp.MAX_RESOURCE_SIZE),
     }
 )
 
@@ -179,9 +179,12 @@ def _resolve_all_props(
 ) -> dict[PropertyTag, str | list[str] | list[PropertyTag]]:
     ok_props: dict[PropertyTag, str | list[str] | list[PropertyTag]] = {}
     for (ns, name), resolver in RESOLVER_REGISTRY.items():
+        tag = PropertyTag(ns, name)
+        if tag in _ALLPROP_EXCLUDED_PROPS:
+            continue
         val = resolver(ctx)
         if val is not None:
-            ok_props[PropertyTag(ns, name)] = val
+            ok_props[tag] = val
     if ctx.custom_properties:
         for tag, custom_val in ctx.custom_properties.items():
             if tag not in ok_props and tag not in _ALLPROP_EXCLUDED_PROPS:
@@ -213,6 +216,9 @@ def _resolve_explicit_props(
 
 class CoreWebDavEngine:
     """Logical execution core evaluating WebDAV and CalDAV query specifications."""
+
+    def __init__(self, *, max_resource_size: int | None = None) -> None:
+        self.max_resource_size = max_resource_size
 
     def _evaluate_target(
         self,
@@ -294,6 +300,9 @@ class CoreWebDavEngine:
             sync_token=sync_token,
             displayname=displayname,
             custom_properties=custom_props,
+            max_resource_size=self.max_resource_size
+            if kind == ResourceKind.CALENDAR
+            else None,
         )
         responses.append(self._evaluate_target(ctx, query.requested_props))
 
