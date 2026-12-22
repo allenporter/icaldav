@@ -37,45 +37,54 @@ class CollectionHandler:
             return denied
 
         coll = collection_path(request)
-        if await self.ctx.store.collection_exists(coll):
-            return web.Response(
-                status=405, text="Collection already exists", headers=_NO_CACHE
-            )
-
-        body_bytes = await request.read()
-        try:
-            set_props = parse_mkcalendar_request(body_bytes)
-        except ValueError as err:
-            return web.Response(status=400, text=str(err), headers=_NO_CACHE)
-
-        if set_props:
-            ok_props, failed_props, error_conditions = (
-                validate_calendar_collection_props(set_props, [])
-            )
-            if failed_props:
-                return xml_response(
-                    build_proppatch_response_xml(
-                        coll.canonical, ok_props, failed_props, error_conditions
-                    ),
-                    headers=_NO_CACHE,
+        async with self.ctx.locks.lock(coll):
+            if await self.ctx.store.collection_exists(coll):
+                return web.Response(
+                    status=405, text="Collection already exists", headers=_NO_CACHE
                 )
 
-        await self.ctx.store.create_collection(coll)
-        if set_props:
-            await self.ctx.store.set_properties(coll, set_props, [])
-        return web.Response(status=201, headers=_NO_CACHE)
+            body_bytes = await request.read()
+            try:
+                set_props = parse_mkcalendar_request(body_bytes)
+            except ValueError as err:
+                return web.Response(status=400, text=str(err), headers=_NO_CACHE)
+
+            if set_props:
+                ok_props, failed_props, error_conditions = (
+                    validate_calendar_collection_props(set_props, [])
+                )
+                if failed_props:
+                    return xml_response(
+                        build_proppatch_response_xml(
+                            coll.canonical, ok_props, failed_props, error_conditions
+                        ),
+                        headers=_NO_CACHE,
+                    )
+
+            await self.ctx.store.create_collection(coll)
+            if set_props:
+                await self.ctx.store.set_properties(coll, set_props, [])
+            return web.Response(status=201, headers=_NO_CACHE)
 
     async def handle_proppatch(self, request: web.Request) -> web.Response:
         """Handle PROPPATCH request (RFC 4918 §9.2) on calendar collections."""
         coll = collection_path(request)
-        if not await self.ctx.store.collection_exists(coll):
-            return web.Response(status=404, text="Collection Not Found")
+        async with self.ctx.locks.lock(coll):
+            if not await self.ctx.store.collection_exists(coll):
+                return web.Response(status=404, text="Collection Not Found")
 
-        if denied := await check_privileges(
-            request,
-            self.ctx,
-            [(collection_href(coll), PropertyTag(DAV, DavPrivilege.WRITE_PROPERTIES))],
-        ):
-            return denied
+            if denied := await check_privileges(
+                request,
+                self.ctx,
+                [
+                    (
+                        collection_href(coll),
+                        PropertyTag(DAV, DavPrivilege.WRITE_PROPERTIES),
+                    )
+                ],
+            ):
+                return denied
 
-        return await apply_proppatch(request, self.ctx.store, coll, is_collection=True)
+            return await apply_proppatch(
+                request, self.ctx.store, coll, is_collection=True
+            )

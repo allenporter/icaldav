@@ -87,70 +87,74 @@ class ResourceHandler:
     async def handle_put(self, request: web.Request) -> web.Response:
         """Handle PUT request to create or replace an iCalendar object resource."""
         path = resource_path(request)
-        existing = await self.ctx.store.get_resource(path)
-        put_check = (
-            (path.canonical, PropertyTag(DAV, DavPrivilege.WRITE_CONTENT))
-            if existing is not None
-            else (
-                collection_href(path.collection_path),
-                PropertyTag(DAV, DavPrivilege.BIND),
+        async with self.ctx.locks.lock(path.collection_path):
+            existing = await self.ctx.store.get_resource(path)
+            put_check = (
+                (path.canonical, PropertyTag(DAV, DavPrivilege.WRITE_CONTENT))
+                if existing is not None
+                else (
+                    collection_href(path.collection_path),
+                    PropertyTag(DAV, DavPrivilege.BIND),
+                )
             )
-        )
-        if denied := await check_privileges(request, self.ctx, [put_check]):
-            return denied
+            if denied := await check_privileges(request, self.ctx, [put_check]):
+                return denied
 
-        if precond_error := evaluate_preconditions(request, existing):
-            return precond_error
+            if precond_error := evaluate_preconditions(request, existing):
+                return precond_error
 
-        body = await read_bounded_body(request, self.ctx.max_resource_size)
-        if isinstance(body, web.Response):
-            return body
+            body = await read_bounded_body(request, self.ctx.max_resource_size)
+            if isinstance(body, web.Response):
+                return body
 
-        try:
-            ics_content = body.decode("utf-8")
-        except UnicodeDecodeError:
-            return dav_error_response(CALDAV, "valid-calendar-data")
+            try:
+                ics_content = body.decode("utf-8")
+            except UnicodeDecodeError:
+                return dav_error_response(CALDAV, "valid-calendar-data")
 
-        validation = validate_calendar_object(ics_content)
-        if validation.error_condition is not None or validation.uid is None:
-            return dav_error_response(
-                CALDAV, validation.error_condition or "valid-calendar-data"
+            validation = validate_calendar_object(ics_content)
+            if validation.error_condition is not None or validation.uid is None:
+                return dav_error_response(
+                    CALDAV, validation.error_condition or "valid-calendar-data"
+                )
+
+            if uid_error := await self._check_uid_conflict(
+                path, validation.uid, existing
+            ):
+                return uid_error
+
+            etag = hashlib.sha256(body).hexdigest()[:16]
+            resource = CalendarResource(
+                path=path, etag=etag, ics_data=ics_content, uid=validation.uid
             )
-
-        if uid_error := await self._check_uid_conflict(path, validation.uid, existing):
-            return uid_error
-
-        etag = hashlib.sha256(body).hexdigest()[:16]
-        resource = CalendarResource(
-            path=path, etag=etag, ics_data=ics_content, uid=validation.uid
-        )
-        await self.ctx.store.save_resource(resource)
-        return web.Response(
-            status=204 if existing else 201, headers={"ETag": f'"{etag}"'}
-        )
+            await self.ctx.store.save_resource(resource)
+            return web.Response(
+                status=204 if existing else 201, headers={"ETag": f'"{etag}"'}
+            )
 
     async def handle_delete(self, request: web.Request) -> web.Response:
         """Handle DELETE request to remove a calendar object resource."""
         path = resource_path(request)
-        existing = await self.ctx.store.get_resource(path)
-        if denied := await check_privileges(
-            request,
-            self.ctx,
-            [
-                (
-                    collection_href(path.collection_path),
-                    PropertyTag(DAV, DavPrivilege.UNBIND),
-                )
-            ],
-        ):
-            return denied
+        async with self.ctx.locks.lock(path.collection_path):
+            existing = await self.ctx.store.get_resource(path)
+            if denied := await check_privileges(
+                request,
+                self.ctx,
+                [
+                    (
+                        collection_href(path.collection_path),
+                        PropertyTag(DAV, DavPrivilege.UNBIND),
+                    )
+                ],
+            ):
+                return denied
 
-        if precond_error := evaluate_preconditions(request, existing):
-            return precond_error
+            if precond_error := evaluate_preconditions(request, existing):
+                return precond_error
 
-        if not await self.ctx.store.delete_resource(path):
-            return web.Response(status=404, text="Resource Not Found")
-        return web.Response(status=204)
+            if not await self.ctx.store.delete_resource(path):
+                return web.Response(status=404, text="Resource Not Found")
+            return web.Response(status=204)
 
     async def _check_copymove_privileges(
         self,
@@ -224,15 +228,12 @@ class ResourceHandler:
         self,
         request: web.Request,
         src_path: ResourcePath,
+        dest_path: ResourcePath,
+        overwrite: bool,
         *,
         is_move: bool,
-    ) -> tuple[ResourcePath, bool] | web.Response:
-        """Validate COPY/MOVE headers, existence, preconditions, ACL privileges, and CalDAV rules."""
-        parsed = parse_destination_and_overwrite(request)
-        if isinstance(parsed, web.Response):
-            return parsed
-        dest_path, overwrite = parsed
-
+    ) -> web.Response | None:
+        """Validate COPY/MOVE existence, preconditions, ACL privileges, and CalDAV rules."""
         src_res = await self.ctx.store.get_resource(src_path)
         if src_res is None:
             return web.Response(status=404, text="Source Resource Not Found")
@@ -252,49 +253,64 @@ class ResourceHandler:
                 status=412,
                 text="Precondition Failed: Destination resource exists and Overwrite is F",
             )
-        if domain_err := await self._check_copymove_domain_rules(
+        return await self._check_copymove_domain_rules(
             request, src_path, src_res, dest_path, dst_res, is_move=is_move
-        ):
-            return domain_err
-        return dest_path, overwrite
+        )
 
     async def handle_copy(self, request: web.Request) -> web.Response:
         """Handle COPY request (RFC 4918 §9.8) to duplicate a resource."""
         src_path = resource_path(request)
-        validated = await self._validate_copymove(request, src_path, is_move=False)
-        if isinstance(validated, web.Response):
-            return validated
-        dest_path, overwrite = validated
-        overwritten = await self.ctx.store.copy_resource(
-            src_path, dest_path, overwrite=overwrite
-        )
-        return web.Response(status=204 if overwritten else 201)
+        parsed = parse_destination_and_overwrite(request)
+        if isinstance(parsed, web.Response):
+            return parsed
+        dest_path, overwrite = parsed
+        async with self.ctx.locks.lock(
+            src_path.collection_path, dest_path.collection_path
+        ):
+            if err := await self._validate_copymove(
+                request, src_path, dest_path, overwrite, is_move=False
+            ):
+                return err
+            overwritten = await self.ctx.store.copy_resource(
+                src_path, dest_path, overwrite=overwrite
+            )
+            return web.Response(status=204 if overwritten else 201)
 
     async def handle_move(self, request: web.Request) -> web.Response:
         """Handle MOVE request (RFC 4918 §9.9) to relocate a resource."""
         src_path = resource_path(request)
-        validated = await self._validate_copymove(request, src_path, is_move=True)
-        if isinstance(validated, web.Response):
-            return validated
-        dest_path, overwrite = validated
-        overwritten = await self.ctx.store.move_resource(
-            src_path, dest_path, overwrite=overwrite
-        )
-        return web.Response(status=204 if overwritten else 201)
+        parsed = parse_destination_and_overwrite(request)
+        if isinstance(parsed, web.Response):
+            return parsed
+        dest_path, overwrite = parsed
+        async with self.ctx.locks.lock(
+            src_path.collection_path, dest_path.collection_path
+        ):
+            if err := await self._validate_copymove(
+                request, src_path, dest_path, overwrite, is_move=True
+            ):
+                return err
+            overwritten = await self.ctx.store.move_resource(
+                src_path, dest_path, overwrite=overwrite
+            )
+            return web.Response(status=204 if overwritten else 201)
 
     async def handle_proppatch(self, request: web.Request) -> web.Response:
         """Handle PROPPATCH request (RFC 4918 §9.2) to update resource properties."""
         path = resource_path(request)
-        existing = await self.ctx.store.get_resource(path)
-        if existing is None:
-            return web.Response(status=404, text="Resource Not Found")
-        if denied := await check_privileges(
-            request,
-            self.ctx,
-            [(path.canonical, PropertyTag(DAV, DavPrivilege.WRITE_PROPERTIES))],
-        ):
-            return denied
-        if precond_error := evaluate_preconditions(request, existing):
-            return precond_error
+        async with self.ctx.locks.lock(path.collection_path):
+            existing = await self.ctx.store.get_resource(path)
+            if existing is None:
+                return web.Response(status=404, text="Resource Not Found")
+            if denied := await check_privileges(
+                request,
+                self.ctx,
+                [(path.canonical, PropertyTag(DAV, DavPrivilege.WRITE_PROPERTIES))],
+            ):
+                return denied
+            if precond_error := evaluate_preconditions(request, existing):
+                return precond_error
 
-        return await apply_proppatch(request, self.ctx.store, path, is_collection=False)
+            return await apply_proppatch(
+                request, self.ctx.store, path, is_collection=False
+            )
