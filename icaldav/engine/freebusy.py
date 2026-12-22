@@ -9,7 +9,7 @@ RFC References:
 
 from collections import defaultdict
 from collections.abc import Iterable
-from datetime import UTC, date, datetime, tzinfo
+from datetime import UTC, datetime, tzinfo
 
 from ical.calendar import Calendar
 from ical.calendar_stream import IcsCalendarStream
@@ -18,40 +18,9 @@ from ical.exceptions import CalendarError
 from ical.freebusy import FreeBusy
 from ical.types.period import FreeBusyType, Period
 
-from icaldav.filter import TimeRange, parse_strict_utc_timestamp
+from icaldav.engine.filter import TimeRange, parse_time_range, to_utc
 
 _FREEBUSY_PRODID = "-//icaldav//CalDAV Server//EN"
-
-
-def parse_free_busy_time_range(time_range: TimeRange) -> tuple[datetime, datetime]:
-    """Validate and parse a bounded UTC time-range for CALDAV:free-busy-query.
-
-    Both `start` and `end` are required to bound recurrence expansion and prevent
-    unbounded-range denial of service (RFC 4791 §9.9, §11).
-
-    Raises:
-        ValueError: If `start` or `end` is missing, malformed, or `end <= start`.
-    """
-    if not time_range.start or not time_range.end:
-        raise ValueError(
-            "CALDAV:free-busy-query time-range requires both 'start' and 'end' UTC attributes"
-        )
-    start_dt = parse_strict_utc_timestamp(time_range.start, "start")
-    end_dt = parse_strict_utc_timestamp(time_range.end, "end")
-    if end_dt <= start_dt:
-        raise ValueError(
-            f"CALDAV:time-range 'end' ({time_range.end!r}) must be greater than 'start' ({time_range.start!r})"
-        )
-    return start_dt, end_dt
-
-
-def _to_utc(val: date | datetime, default_tz: tzinfo) -> datetime:
-    """Convert a date or datetime to an aware UTC datetime using `default_tz` for floating/DATE values."""
-    if isinstance(val, datetime):
-        if val.tzinfo is None:
-            return val.replace(tzinfo=default_tz).astimezone(UTC)
-        return val.astimezone(UTC)
-    return datetime(val.year, val.month, val.day, tzinfo=default_tz).astimezone(UTC)
 
 
 def _event_fbtype(event: Event) -> FreeBusyType | None:
@@ -94,8 +63,8 @@ def _collect_event_periods(
         fbtype = _event_fbtype(event)
         if fbtype is None:
             continue
-        ev_start = _to_utc(event.start, default_tz)
-        ev_end = _to_utc(event.end, default_tz)
+        ev_start = to_utc(event.start, default_tz)
+        ev_end = to_utc(event.end, default_tz)
         clamped = _clamp_interval(ev_start, ev_end, start_dt, end_dt)
         if clamped is not None:
             buckets[fbtype].append(clamped)
@@ -114,9 +83,9 @@ def _collect_vfreebusy_periods(
             fbtype = period.free_busy_type or FreeBusyType.BUSY
             if fbtype == FreeBusyType.FREE:
                 continue
-            p_start = _to_utc(period.start, default_tz)
+            p_start = to_utc(period.start, default_tz)
             if period.end is not None:
-                p_end = _to_utc(period.end, default_tz)
+                p_end = to_utc(period.end, default_tz)
             elif period.duration is not None:
                 p_end = p_start + period.duration
             else:
@@ -165,7 +134,7 @@ def build_free_busy_calendar(
     Returns:
         Serialized RFC 5545 VCALENDAR string containing exactly one VFREEBUSY component.
     """
-    start_dt, end_dt = parse_free_busy_time_range(time_range)
+    start_dt, end_dt = parse_time_range(time_range, require_both=True)
     buckets: dict[FreeBusyType, list[tuple[datetime, datetime]]] = defaultdict(list)
 
     for ics_data in ics_items:
@@ -176,24 +145,22 @@ def build_free_busy_calendar(
         _collect_event_periods(calendar, start_dt, end_dt, default_tz, buckets)
         _collect_vfreebusy_periods(calendar, start_dt, end_dt, default_tz, buckets)
 
-    periods: list[Period] = []
-    for fbtype, raw_intervals in buckets.items():
-        for iv_start, iv_end in _coalesce_intervals(raw_intervals):
-            periods.append(Period(start=iv_start, end=iv_end, free_busy_type=fbtype))
-    periods.sort(
-        key=lambda p: (
-            p.start,
-            p.end or p.start,
-            p.free_busy_type.value if p.free_busy_type else "",
-        )
+    sorted_intervals = sorted(
+        (
+            (iv_start, iv_end, fbtype)
+            for fbtype, raw_intervals in buckets.items()
+            for iv_start, iv_end in _coalesce_intervals(raw_intervals)
+        ),
+        key=lambda item: (item[0], item[1], item[2].value),
     )
+    periods = [
+        Period(start=iv_start, end=iv_end, free_busy_type=fbtype)
+        for iv_start, iv_end, fbtype in sorted_intervals
+    ]
 
-    if now is None:
-        dtstamp = datetime.now(UTC).replace(microsecond=0)
-    elif now.tzinfo is None:
-        dtstamp = now.replace(tzinfo=UTC, microsecond=0)
-    else:
-        dtstamp = now.astimezone(UTC).replace(microsecond=0)
+    dtstamp = (to_utc(now) if now is not None else datetime.now(UTC)).replace(
+        microsecond=0
+    )
     vfreebusy = FreeBusy(
         dtstamp=dtstamp,
         dtstart=start_dt,

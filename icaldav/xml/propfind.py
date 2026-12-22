@@ -12,7 +12,6 @@ import logging
 import xml.etree.ElementTree as ET
 from collections.abc import Sequence
 from dataclasses import dataclass, field
-from functools import cached_property
 from typing import Any
 
 from icaldav.engine.models import WebDavMultiStatus
@@ -105,18 +104,18 @@ class PropfindItem:
                 return ps.properties["getetag"]
         return None
 
-    @cached_property
+    @property
     def normalized_etag(self) -> str | None:
         """Return the DAV:getetag property value stripped of surrounding quotes."""
         raw = self.etag
         return raw.strip('"') if raw is not None else None
 
-    @cached_property
+    @property
     def resource_path(self) -> ResourcePath:
         """Return the strongly-typed ResourcePath object for this item."""
         return ResourcePath.parse(self.href)
 
-    @cached_property
+    @property
     def normalized_href(self) -> str:
         """Return the canonical normalized URI href string for this item."""
         return self.resource_path.canonical

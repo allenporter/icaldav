@@ -9,11 +9,18 @@ RFC Reference:
 
 from aiohttp import web
 
-from icaldav.engine.models import PrincipalSearchQuery
-from icaldav.filter import (
+from icaldav.engine.filter import (
     InvalidFilterError,
     UnsupportedCollationError,
     UnsupportedFilterError,
+)
+from icaldav.engine.models import PrincipalSearchQuery
+from icaldav.engine.properties import evaluate_principal_search
+from icaldav.engine.reports import (
+    evaluate_calendar_multiget,
+    evaluate_calendar_query,
+    evaluate_free_busy_query,
+    evaluate_sync_collection,
 )
 from icaldav.server.access import (
     check_privileges,
@@ -25,6 +32,7 @@ from icaldav.server.access import (
 from icaldav.server.context import ServerContext
 from icaldav.server.http import dav_error_response, parse_depth_header, xml_response
 from icaldav.store.types import (
+    CalendarResource,
     CollectionPath,
     InvalidSyncTokenError,
     PropertyTag,
@@ -115,21 +123,24 @@ class ReportHandler:
             )
         return web.Response(status=400, text=f"Unsupported REPORT type: {root_tag}")
 
-    async def _allowed_collection_hrefs(
+    async def _allowed_collection_resources(
         self,
         request: web.Request,
         coll: CollectionPath,
         privileges: tuple[PropertyTag, ...],
         *,
         depth: str = "1",
-    ) -> set[str] | None:
-        """Return child hrefs in `coll` where the caller holds any of `privileges`."""
+    ) -> list[CalendarResource] | None:
+        """Return child resources in `coll` where the caller holds any of `privileges`."""
         if depth == "0" or current_user(request) is None:
             return None
         resources = await self.ctx.store.get_resources(coll)
-        return await filter_hrefs_by_privileges(
+        allowed = await filter_hrefs_by_privileges(
             request, self.ctx, (res.href for res in resources), privileges
         )
+        if allowed is None:
+            return None
+        return [res for res in resources if res.href in allowed]
 
     async def _handle_free_busy_query(
         self,
@@ -168,12 +179,12 @@ class ReportHandler:
         ):
             return web.Response(status=404, text="Collection not found")
 
-        allowed_hrefs = await self._allowed_collection_hrefs(
+        allowed_resources = await self._allowed_collection_resources(
             request, coll, _FREE_BUSY_PRIVS, depth=depth
         )
         try:
-            ics_body = await self.ctx.engine.evaluate_free_busy_query(
-                self.ctx.store, coll, query, depth=depth, allowed_hrefs=allowed_hrefs
+            ics_body = await evaluate_free_busy_query(
+                self.ctx.store, coll, query, depth=depth, resources=allowed_resources
             )
         except ValueError as err:
             return web.Response(status=400, text=str(err))
@@ -204,11 +215,16 @@ class ReportHandler:
         ):
             return denied
 
-        allowed_hrefs = await self._allowed_collection_hrefs(
+        allowed_resources = await self._allowed_collection_resources(
             request, coll, (_READ_PRIV,)
         )
+        allowed_hrefs = (
+            {res.href for res in allowed_resources}
+            if allowed_resources is not None
+            else None
+        )
         try:
-            result = await self.ctx.engine.evaluate_sync_collection(
+            result = await evaluate_sync_collection(
                 self.ctx.store, coll, query, allowed_hrefs=allowed_hrefs
             )
         except InvalidSyncTokenError:
@@ -235,9 +251,7 @@ class ReportHandler:
             props=parsed.props,
             user_id=current_user(request),
         )
-        multistatus = await self.ctx.engine.evaluate_principal_search(
-            self.ctx.principal_store, query
-        )
+        multistatus = await evaluate_principal_search(self.ctx.principal_store, query)
         return xml_response(build_propfind_response_xml(multistatus))
 
     async def _handle_calendar_query(
@@ -256,12 +270,12 @@ class ReportHandler:
         ):
             return denied
 
-        allowed_hrefs = await self._allowed_collection_hrefs(
+        allowed_resources = await self._allowed_collection_resources(
             request, coll, (_READ_PRIV,), depth=depth
         )
         try:
-            result = await self.ctx.engine.evaluate_calendar_query(
-                self.ctx.store, coll, query, depth=depth, allowed_hrefs=allowed_hrefs
+            result = await evaluate_calendar_query(
+                self.ctx.store, coll, query, depth=depth, resources=allowed_resources
             )
         except (
             UnsupportedFilterError,
@@ -305,7 +319,7 @@ class ReportHandler:
             return denied
 
         allowed_hrefs = await self._allowed_multiget_hrefs(request, query.hrefs)
-        result = await self.ctx.engine.evaluate_calendar_multiget(
+        result = await evaluate_calendar_multiget(
             self.ctx.store, query, coll, allowed_hrefs=allowed_hrefs
         )
         return xml_response(build_report_response(result))

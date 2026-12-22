@@ -2,8 +2,7 @@
 
 import xml.etree.ElementTree as ET
 
-from icaldav.engine.models import ReportMultiStatus
-from icaldav.store.types import ReportResource
+from icaldav.engine.models import ReportMultiStatus, ReportResource
 from icaldav.xml.namespaces import DAV
 from icaldav.xml.report import (
     build_report_response,

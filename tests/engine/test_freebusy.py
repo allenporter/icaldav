@@ -7,11 +7,8 @@ import pytest
 from ical.calendar_stream import IcsCalendarStream
 from ical.types.period import FreeBusyType
 
-from icaldav.engine.freebusy import (
-    build_free_busy_calendar,
-    parse_free_busy_time_range,
-)
-from icaldav.filter import TimeRange
+from icaldav.engine.filter import TimeRange, parse_time_range
+from icaldav.engine.freebusy import build_free_busy_calendar
 
 _WINDOW = TimeRange(start="20260104T140000Z", end="20260105T220000Z")
 _NOW = datetime(2026, 1, 4, 12, 0, 0, tzinfo=UTC)
@@ -54,7 +51,7 @@ def _vevent_ics(
 def test_parse_free_busy_time_range_rejects_invalid(tr: TimeRange, match: str) -> None:
     """Invalid, unbounded, or non-positive time ranges raise ValueError."""
     with pytest.raises(ValueError, match=match):
-        parse_free_busy_time_range(tr)
+        parse_time_range(tr, require_both=True)
 
 
 def test_empty_input_produces_vfreebusy_without_freebusy_props() -> None:

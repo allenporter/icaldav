@@ -13,16 +13,7 @@ from __future__ import annotations
 import xml.etree.ElementTree as ET
 from collections.abc import Sequence
 
-from icaldav.engine.models import (
-    CalendarMultigetQuery,
-    CalendarQuery,
-    FreeBusyQuery,
-    PrincipalSearchQuery,
-    ReportMultiStatus,
-    SearchCriteria,
-    SyncCollectionQuery,
-)
-from icaldav.filter import (
+from icaldav.engine.filter import (
     Collation,
     CompFilter,
     ParamFilter,
@@ -30,7 +21,17 @@ from icaldav.filter import (
     TextMatch,
     TimeRange,
 )
-from icaldav.store.types import PropertyTag, ReportResource
+from icaldav.engine.models import (
+    CalendarMultigetQuery,
+    CalendarQuery,
+    FreeBusyQuery,
+    PrincipalSearchQuery,
+    ReportMultiStatus,
+    ReportResource,
+    SearchCriteria,
+    SyncCollectionQuery,
+)
+from icaldav.store.types import PropertyTag
 from icaldav.xml.codec import (
     append_propstat,
     format_http_status,
