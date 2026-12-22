@@ -28,15 +28,47 @@ _ACL_PROPFIND = (
     b'<D:propfind xmlns:D="DAV:"><D:prop><D:acl/></D:prop></D:propfind>'
 )
 
+_EMPTY_PRINCIPAL_TAGS = frozenset(
+    {
+        "{DAV:}all",
+        "{DAV:}authenticated",
+        "{DAV:}unauthenticated",
+        "{DAV:}self",
+    }
+)
+_ACE_ALLOWED_TAGS = frozenset(
+    {
+        "{DAV:}principal",
+        "{DAV:}invert",
+        "{DAV:}grant",
+        "{DAV:}deny",
+        "{DAV:}protected",
+        "{DAV:}inherited",
+    }
+)
+
 
 def _extract_principal(elem: ET.Element) -> str:
-    """Extract canonical principal identifier from `<DAV:principal>`."""
+    """Strictly extract canonical principal identifier from `<DAV:principal>` (zero-fixup)."""
     children = list(elem)
-    assert len(children) == 1
+    assert len(children) == 1, (
+        f"DAV:principal must have 1 child, got {[c.tag for c in children]}"
+    )
     child = children[0]
     if child.tag == "{DAV:}href":
-        return (child.text or "").strip()
-    return child.tag.removeprefix("{DAV:}")
+        assert len(child) == 0, "DAV:href must not contain child elements"
+        assert child.text and child.text == child.text.strip(), (
+            f"DAV:href must be non-empty without surrounding whitespace: {child.text!r}"
+        )
+        return child.text
+    if child.tag in _EMPTY_PRINCIPAL_TAGS:
+        assert len(child) == 0 and not child.text, f"{child.tag} must be EMPTY"
+        return child.tag.removeprefix("{DAV:}")
+    if child.tag == "{DAV:}property":
+        prop_children = list(child)
+        assert len(prop_children) == 1, "DAV:property must have 1 child element"
+        return f"property:{prop_children[0].tag}"
+    raise AssertionError(f"Invalid DAV:principal child: {child.tag!r}")
 
 
 def _parse_status_code(status_line: str | None) -> int:
@@ -46,57 +78,78 @@ def _parse_status_code(status_line: str | None) -> int:
     return int(parts[1])
 
 
-def _parse_acl_aces(acl_xml: str) -> list[dict[str, Any]]:
-    """Parse a `<DAV:acl>` XML fragment into clean-room ACE dicts (strict zero-fixup)."""
+def _parse_ace_privileges(action_elem: ET.Element) -> list[str]:
+    """Validate and extract privilege tags from `<DAV:grant>` or `<DAV:deny>`."""
+    children = list(action_elem)
+    assert children, "DAV:grant/DAV:deny must contain at least one <DAV:privilege>"
+    privs: list[str] = []
+    for priv in children:
+        assert priv.tag == "{DAV:}privilege" and len(priv) == 1, (
+            f"Malformed privilege child in ACE: {ET.tostring(priv, encoding='unicode')}"
+        )
+        privs.append(priv[0].tag)
+    return privs
+
+
+def _parse_ace(ace: ET.Element) -> tuple[dict[str, Any], bool]:
+    """Strictly validate a `<DAV:ace>` element and return `(ace_dict, is_immutable)`."""
+    assert ace.tag == "{DAV:}ace", f"Unexpected child in DAV:acl: {ace.tag!r}"
+    tags = [c.tag for c in ace]
+    assert all(t in _ACE_ALLOWED_TAGS for t in tags), f"Unexpected ACE children: {tags}"
+    assert len(tags) == len(set(tags)), f"Duplicate child tags in ACE: {tags}"
+
+    invert_elems = [c for c in ace if c.tag == "{DAV:}invert"]
+    principal_elems = [c for c in ace if c.tag == "{DAV:}principal"]
+    assert len(invert_elems) + len(principal_elems) == 1, (
+        "ACE must have exactly one of <DAV:principal> or <DAV:invert>"
+    )
+    if invert_elems:
+        inv_children = list(invert_elems[0])
+        assert len(inv_children) == 1 and inv_children[0].tag == "{DAV:}principal", (
+            "DAV:invert must contain exactly one <DAV:principal>"
+        )
+        principal_elem = inv_children[0]
+    else:
+        principal_elem = principal_elems[0]
+
+    grants = [c for c in ace if c.tag == "{DAV:}grant"]
+    denies = [c for c in ace if c.tag == "{DAV:}deny"]
+    assert len(grants) + len(denies) == 1, (
+        "ACE must have exactly one of <DAV:grant> or <DAV:deny>"
+    )
+    action_elem = grants[0] if grants else denies[0]
+    protected = any(c.tag == "{DAV:}protected" for c in ace)
+    inherited = any(c.tag == "{DAV:}inherited" for c in ace)
+    ace_dict: dict[str, Any] = {
+        "principal": _extract_principal(principal_elem),
+        "invert": bool(invert_elems),
+        "action": "grant" if grants else "deny",
+        "privileges": _parse_ace_privileges(action_elem),
+    }
+    if protected or inherited:
+        ace_dict["protected"] = protected
+        ace_dict["inherited"] = inherited
+    return ace_dict, (protected or inherited)
+
+
+def _parse_acl_aces(
+    acl_xml: str,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Parse `<DAV:acl>` strictly into `(mutable_aces, immutable_aces)`."""
     root = ET.fromstring(acl_xml)
     assert root.tag == "{DAV:}acl"
-    aces: list[dict[str, Any]] = []
+    mutable: list[dict[str, Any]] = []
+    immutable: list[dict[str, Any]] = []
     for ace in root:
-        assert ace.tag == "{DAV:}ace"
-        if (
-            ace.find("{DAV:}protected") is not None
-            or ace.find("{DAV:}inherited") is not None
-        ):
-            continue
-        invert_elem = ace.find("{DAV:}invert")
-        direct_principal = ace.find("{DAV:}principal")
-        assert (invert_elem is None) != (direct_principal is None), (
-            "ACE must have exactly one of <DAV:principal> or <DAV:invert>"
-        )
-        principal_elem = (
-            invert_elem.find("{DAV:}principal")
-            if invert_elem is not None
-            else direct_principal
-        )
-        assert principal_elem is not None
-        grant_elem = ace.find("{DAV:}grant")
-        deny_elem = ace.find("{DAV:}deny")
-        assert (grant_elem is None) != (deny_elem is None), (
-            "ACE must have exactly one of <DAV:grant> or <DAV:deny>"
-        )
-        action_elem = grant_elem if grant_elem is not None else deny_elem
-        assert action_elem is not None
-        children = list(action_elem)
-        assert children, "DAV:grant/DAV:deny must contain at least one <DAV:privilege>"
-        privs: list[str] = []
-        for priv in children:
-            assert priv.tag == "{DAV:}privilege" and len(priv) == 1, (
-                f"Malformed privilege child in ACE: {ET.tostring(priv, encoding='unicode')}"
-            )
-            privs.append(priv[0].tag)
-        aces.append(
-            {
-                "principal": _extract_principal(principal_elem),
-                "invert": invert_elem is not None,
-                "action": "grant" if grant_elem is not None else "deny",
-                "privileges": privs,
-            }
-        )
-    return aces
+        ace_dict, is_immutable = _parse_ace(ace)
+        (immutable if is_immutable else mutable).append(ace_dict)
+    return mutable, immutable
 
 
-async def _fetch_acl_aces(bridge: CalDavWireBridge, path: str) -> list[dict[str, Any]]:
-    """PROPFIND `<DAV:acl>` on `path` and return parsed mutable ACE dicts (requiring 200 OK)."""
+async def _fetch_acl_aces(
+    bridge: CalDavWireBridge, path: str
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """PROPFIND `<DAV:acl>` on `path` and return `(mutable_aces, immutable_aces)`."""
     resp = await bridge.request(
         "PROPFIND", path, headers={**XML_HEADERS, "Depth": "0"}, body=_ACL_PROPFIND
     )
@@ -112,12 +165,67 @@ async def _fetch_acl_aces(bridge: CalDavWireBridge, path: str) -> list[dict[str,
     raise AssertionError(f"DAV:acl missing on {path}")
 
 
+# --- Codec self-tests (zero-fixup canaries per tests/spec/AGENTS.md) ---
+
+
+def test_acl_codec_parses_valid_principals_and_splits_immutable() -> None:
+    """Codec preserves <D:property> child tag and separates protected/inherited ACEs."""
+    xml = (
+        '<D:acl xmlns:D="DAV:">'
+        "<D:ace><D:principal><D:property><D:owner/></D:property></D:principal>"
+        "<D:grant><D:privilege><D:all/></D:privilege></D:grant><D:protected/></D:ace>"
+        "<D:ace><D:principal><D:all/></D:principal>"
+        "<D:grant><D:privilege><D:read/></D:privilege></D:grant></D:ace>"
+        "</D:acl>"
+    )
+    mutable, immutable = _parse_acl_aces(xml)
+    assert mutable == [
+        {
+            "principal": "all",
+            "invert": False,
+            "action": "grant",
+            "privileges": ["{DAV:}read"],
+        }
+    ]
+    assert immutable == [
+        {
+            "principal": "property:{DAV:}owner",
+            "invert": False,
+            "action": "grant",
+            "privileges": ["{DAV:}all"],
+            "protected": True,
+            "inherited": False,
+        }
+    ]
+
+
+@pytest.mark.parametrize(
+    "bad_xml",
+    [
+        '<D:acl xmlns:D="DAV:"><D:ace><D:principal><D:href> /p/ </D:href></D:principal><D:grant><D:privilege><D:read/></D:privilege></D:grant></D:ace></D:acl>',
+        '<D:acl xmlns:D="DAV:"><D:ace><D:principal><D:bogus/></D:principal><D:grant><D:privilege><D:read/></D:privilege></D:grant></D:ace></D:acl>',
+        '<D:acl xmlns:D="DAV:"><D:ace><D:principal><D:all/></D:principal><D:principal><D:self/></D:principal><D:grant><D:privilege><D:read/></D:privilege></D:grant></D:ace></D:acl>',
+        '<D:acl xmlns:D="DAV:"><D:ace><D:invert><D:principal><D:all/></D:principal><D:principal><D:self/></D:principal></D:invert><D:grant><D:privilege><D:read/></D:privilege></D:grant></D:ace></D:acl>',
+        '<D:acl xmlns:D="DAV:"><D:ace><D:principal><D:all/></D:principal><D:grant><D:privilege><D:read/></D:privilege></D:grant><D:deny><D:privilege><D:write/></D:privilege></D:deny></D:ace></D:acl>',
+        '<D:acl xmlns:D="DAV:"><D:ace><D:principal><D:all/></D:principal><D:grant><D:privilege/></D:grant></D:ace></D:acl>',
+    ],
+)
+def test_acl_codec_rejects_malformed_wire_xml(bad_xml: str) -> None:
+    """Zero-fixup canary: malformed ACE XML fails loudly instead of normalizing."""
+    with pytest.raises(AssertionError):
+        _parse_acl_aces(bad_xml)
+
+
+# --- Live compliance tests ---
+
+
 @pytest.mark.parametrize("backend", BACKENDS)
 async def test_control_default_acl_readable_via_propfind(backend: StoreBackend) -> None:
     """Passing control: PROPFIND DAV:acl returns default owner DAV:all ACE."""
     async with CalDavWireBridge(backend=backend) as bridge:
         assert (await bridge.request("MKCALENDAR", "/cal/")).status == 201
-        aces = await _fetch_acl_aces(bridge, "/cal/")
+        aces, immutable = await _fetch_acl_aces(bridge, "/cal/")
+        assert immutable == []
         assert aces == [
             {
                 "principal": "/principals/user/",
@@ -168,18 +276,67 @@ async def test_i_acl_003_replace_aces_exact_order(backend: StoreBackend) -> None
     ]
     async with CalDavWireBridge(backend=backend) as bridge:
         assert (await bridge.request("MKCALENDAR", "/cal/")).status == 201
-        before = await _fetch_acl_aces(bridge, "/cal/")
+        before, before_imm = await _fetch_acl_aces(bridge, "/cal/")
         resp = await bridge.request("ACL", "/cal/", headers=XML_HEADERS, body=acl_body)
-        after = await _fetch_acl_aces(bridge, "/cal/")
+        after, after_imm = await _fetch_acl_aces(bridge, "/cal/")
         violations = evaluate_raw(
             "acl_method_semantics_and_preconditions",
             policy=ICALDAV_SERVER_POLICY,
-            before={"acl_aces": before},
+            before={"acl_aces": before, "immutable_aces": before_imm},
             operation={"kind": "replace_aces", "requested_aces": expected},
             response={"status": resp.status},
-            after={"acl_aces": after},
+            after={"acl_aces": after, "immutable_aces": after_imm},
         )
         assert violations == []
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="RFC 3744 §8.1: ACL HTTP method not yet implemented (returns 405)",
+)
+@pytest.mark.parametrize("backend", BACKENDS)
+async def test_i_acl_003_empty_acl_clears_mutable_aces(backend: StoreBackend) -> None:
+    """I-ACL-003: Empty <DAV:acl/> clears all mutable ACEs on a calendar object resource."""
+    ics = (
+        b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Spec//EN\r\n"
+        b"BEGIN:VEVENT\r\nUID:acl-empty-1\r\nDTSTAMP:20260101T000000Z\r\n"
+        b"DTSTART:20260104T150000Z\r\nDTEND:20260104T160000Z\r\n"
+        b"END:VEVENT\r\nEND:VCALENDAR\r\n"
+    )
+    empty_acl = b'<?xml version="1.0" encoding="utf-8"?><D:acl xmlns:D="DAV:"/>'
+    async with CalDavWireBridge(backend=backend) as bridge:
+        assert (await bridge.request("MKCALENDAR", "/cal/")).status == 201
+        assert (await bridge.request("PUT", "/cal/ev.ics", body=ics)).status == 201
+        before, before_imm = await _fetch_acl_aces(bridge, "/cal/ev.ics")
+        resp = await bridge.request(
+            "ACL", "/cal/ev.ics", headers=XML_HEADERS, body=empty_acl
+        )
+        after, after_imm = await _fetch_acl_aces(bridge, "/cal/ev.ics")
+        violations = evaluate_raw(
+            "acl_method_semantics_and_preconditions",
+            policy=ICALDAV_SERVER_POLICY,
+            before={"acl_aces": before, "immutable_aces": before_imm},
+            operation={"kind": "replace_aces", "requested_aces": []},
+            response={"status": resp.status},
+            after={"acl_aces": after, "immutable_aces": after_imm},
+        )
+        assert violations == []
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="RFC 3744 §8.1: ACL HTTP method not yet implemented (returns 405)",
+)
+@pytest.mark.parametrize("backend", BACKENDS)
+async def test_i_acl_003_missing_resource_returns_404(backend: StoreBackend) -> None:
+    """I-ACL-003: ACL on a non-existent resource returns 404 Not Found."""
+    empty_acl = b'<?xml version="1.0" encoding="utf-8"?><D:acl xmlns:D="DAV:"/>'
+    async with CalDavWireBridge(backend=backend) as bridge:
+        assert (await bridge.request("MKCALENDAR", "/cal/")).status == 201
+        resp = await bridge.request(
+            "ACL", "/cal/missing.ics", headers=XML_HEADERS, body=empty_acl
+        )
+        assert resp.status == 404
 
 
 @pytest.mark.xfail(
@@ -201,16 +358,16 @@ async def test_i_acl_003_malformed_ace_returns_400_and_preserves_acl(
     )
     async with CalDavWireBridge(backend=backend) as bridge:
         assert (await bridge.request("MKCALENDAR", "/cal/")).status == 201
-        before = await _fetch_acl_aces(bridge, "/cal/")
+        before, before_imm = await _fetch_acl_aces(bridge, "/cal/")
         resp = await bridge.request("ACL", "/cal/", headers=XML_HEADERS, body=bad_acl)
-        after = await _fetch_acl_aces(bridge, "/cal/")
+        after, after_imm = await _fetch_acl_aces(bridge, "/cal/")
         violations = evaluate_raw(
             "acl_method_semantics_and_preconditions",
             policy=ICALDAV_SERVER_POLICY,
-            before={"acl_aces": before},
+            before={"acl_aces": before, "immutable_aces": before_imm},
             operation={"kind": "syntax_error"},
             response={"status": resp.status},
-            after={"acl_aces": after},
+            after={"acl_aces": after, "immutable_aces": after_imm},
         )
         assert violations == []
 
@@ -233,21 +390,21 @@ async def test_i_acl_003_unsupported_privilege_returns_precondition_error(
     )
     async with CalDavWireBridge(backend=backend) as bridge:
         assert (await bridge.request("MKCALENDAR", "/cal/")).status == 201
-        before = await _fetch_acl_aces(bridge, "/cal/")
+        before, before_imm = await _fetch_acl_aces(bridge, "/cal/")
         resp = await bridge.request(
             "ACL", "/cal/", headers=XML_HEADERS, body=bad_priv_acl
         )
-        after = await _fetch_acl_aces(bridge, "/cal/")
+        after, after_imm = await _fetch_acl_aces(bridge, "/cal/")
         violations = evaluate_raw(
             "acl_method_semantics_and_preconditions",
             policy=ICALDAV_SERVER_POLICY,
-            before={"acl_aces": before},
+            before={"acl_aces": before, "immutable_aces": before_imm},
             operation={
                 "kind": "precondition_failure",
                 "expected_error": "{DAV:}not-supported-privilege",
             },
             response={"status": resp.status, "body": resp.body},
-            after={"acl_aces": after},
+            after={"acl_aces": after, "immutable_aces": after_imm},
         )
         assert violations == []
 
@@ -270,20 +427,20 @@ async def test_i_acl_003_unrecognized_principal_returns_precondition_error(
     )
     async with CalDavWireBridge(backend=backend) as bridge:
         assert (await bridge.request("MKCALENDAR", "/cal/")).status == 201
-        before = await _fetch_acl_aces(bridge, "/cal/")
+        before, before_imm = await _fetch_acl_aces(bridge, "/cal/")
         resp = await bridge.request(
             "ACL", "/cal/", headers=XML_HEADERS, body=bad_principal_acl
         )
-        after = await _fetch_acl_aces(bridge, "/cal/")
+        after, after_imm = await _fetch_acl_aces(bridge, "/cal/")
         violations = evaluate_raw(
             "acl_method_semantics_and_preconditions",
             policy=ICALDAV_SERVER_POLICY,
-            before={"acl_aces": before},
+            before={"acl_aces": before, "immutable_aces": before_imm},
             operation={
                 "kind": "precondition_failure",
                 "expected_error": "{DAV:}recognized-principal",
             },
             response={"status": resp.status, "body": resp.body},
-            after={"acl_aces": after},
+            after={"acl_aces": after, "immutable_aces": after_imm},
         )
         assert violations == []

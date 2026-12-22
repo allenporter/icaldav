@@ -42,6 +42,13 @@
     {
       "rfc": 3744,
       "section": "8.1.1",
+      "line_start": 2291,
+      "line_end": 2292,
+      "quote": "(DAV:no-abstract): The ACL request MUST NOT attempt to grant or deny an abstract privilege (see Section 5.3)."
+    },
+    {
+      "rfc": 3744,
+      "section": "8.1.1",
       "line_start": 2303,
       "line_end": 2304,
       "quote": "(DAV:not-supported-privilege): The ACEs submitted in the ACL request MUST be supported by the resource."
@@ -83,6 +90,22 @@
           {"principal": "/principals/user/", "invert": false, "action": "grant", "privileges": ["{DAV:}all"]},
           {"principal": "authenticated", "invert": false, "action": "grant", "privileges": ["{urn:ietf:params:xml:ns:caldav}read-free-busy"]}
         ]
+      }
+    },
+    {
+      "name": "empty-acl-clears-mutable-aces-preserving-protected",
+      "before": {
+        "acl_aces": [{"principal": "/principals/user/", "invert": false, "action": "grant", "privileges": ["{DAV:}read"]}],
+        "immutable_aces": [{"principal": "/principals/admin/", "invert": false, "action": "grant", "privileges": ["{DAV:}all"], "protected": true, "inherited": false}]
+      },
+      "operation": {
+        "kind": "replace_aces",
+        "requested_aces": []
+      },
+      "response": {"status": 200},
+      "after": {
+        "acl_aces": [],
+        "immutable_aces": [{"principal": "/principals/admin/", "invert": false, "action": "grant", "privileges": ["{DAV:}all"], "protected": true, "inherited": false}]
       }
     },
     {
@@ -165,6 +188,22 @@
           {"principal": "authenticated", "invert": false, "action": "grant", "privileges": ["{DAV:}read"]},
           {"principal": "/principals/user/", "invert": false, "action": "grant", "privileges": ["{DAV:}all"]}
         ]
+      }
+    },
+    {
+      "name": "replace-aces-drops-protected-ace",
+      "before": {
+        "acl_aces": [],
+        "immutable_aces": [{"principal": "/principals/admin/", "invert": false, "action": "grant", "privileges": ["{DAV:}all"], "protected": true, "inherited": false}]
+      },
+      "operation": {
+        "kind": "replace_aces",
+        "requested_aces": [{"principal": "/principals/user/", "invert": false, "action": "grant", "privileges": ["{DAV:}read"]}]
+      },
+      "response": {"status": 200},
+      "after": {
+        "acl_aces": [{"principal": "/principals/user/", "invert": false, "action": "grant", "privileges": ["{DAV:}read"]}],
+        "immutable_aces": []
       }
     },
     {
