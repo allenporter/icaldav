@@ -78,13 +78,71 @@ def check_store_layer_isolation(repo_root: Path) -> list[str]:
     return violations
 
 
+def check_spec_clean_room_isolation(repo_root: Path) -> list[str]:
+    """Check that clean-room spec modules never import icaldav, aiohttp, or caldav_bridge."""
+    violations: list[str] = []
+    spec_dir = repo_root / "tests" / "spec"
+    if not spec_dir.exists():
+        return violations
+
+    clean_room_files = [
+        spec_dir / name
+        for name in (
+            "schema.py",
+            "oracle_policy.py",
+            "invariant_schema.py",
+            "invariant_registry.py",
+            "reference_oracle.py",
+        )
+        if (spec_dir / name).is_file()
+    ]
+    predicates_dir = spec_dir / "predicates"
+    if predicates_dir.is_dir():
+        clean_room_files.extend(sorted(predicates_dir.glob("*.py")))
+
+    forbidden_roots = {"icaldav", "aiohttp"}
+    forbidden_rel = {"caldav_bridge", "wire_helpers", "scenario_runner", "conftest"}
+
+    for py_file in clean_room_files:
+        rel_path = py_file.relative_to(repo_root)
+        with py_file.open("r", encoding="utf-8") as f:
+            tree = ast.parse(f.read(), filename=str(py_file))
+
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    parts = alias.name.split(".")
+                    if parts[0] in forbidden_roots or any(
+                        p in forbidden_rel for p in parts
+                    ):
+                        violations.append(
+                            f"{rel_path}:{node.lineno}: Clean-room spec module MUST NOT import '{alias.name}'."
+                        )
+            elif isinstance(node, ast.ImportFrom):
+                parts = node.module.split(".") if node.module else []
+                if parts and (
+                    parts[0] in forbidden_roots
+                    or any(p in forbidden_rel for p in parts)
+                ):
+                    violations.append(
+                        f"{rel_path}:{node.lineno}: Clean-room spec module MUST NOT import from '{node.module}'."
+                    )
+                for alias in node.names:
+                    if alias.name in forbidden_rel:
+                        violations.append(
+                            f"{rel_path}:{node.lineno}: Clean-room spec module MUST NOT import '{alias.name}'."
+                        )
+    return violations
+
+
 def main() -> int:
     repo_root = Path(__file__).resolve().parent.parent
 
     store_violations = check_store_layer_isolation(repo_root)
     new_handler_violations, legacy_warnings = check_handler_xml_imports(repo_root)
+    spec_violations = check_spec_clean_room_isolation(repo_root)
 
-    all_fatal = store_violations + new_handler_violations
+    all_fatal = store_violations + new_handler_violations + spec_violations
 
     print("==========================================================================")
     print("           Architecture Layer Isolation Report                            ")
@@ -99,7 +157,7 @@ def main() -> int:
     else:
         print("  [SUCCESS] 0 legacy handler XML imports remain!")
 
-    if store_violations or new_handler_violations:
+    if all_fatal:
         print("\nFATAL ARCHITECTURE VIOLATIONS ENCOUNTERED:")
         for v in all_fatal:
             print(f"  [NEW VIOLATION] {v}")

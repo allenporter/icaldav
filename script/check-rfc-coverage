@@ -47,6 +47,14 @@ def main() -> int:
     valid_statuses = {"implemented", "partially_implemented", "not_implemented"}
     valid_maturities = {"production_grade", "prototype", "not_implemented"}
 
+    invariants_dir = repo_root / "tests" / "spec" / "invariants"
+    known_invariants = (
+        {p.stem for p in invariants_dir.glob("I-*.json")}
+        if invariants_dir.is_dir()
+        else set()
+    )
+    linked_invariants: set[str] = set()
+
     for rfc_entry in rfcs:
         rfc_num = rfc_entry.get("rfc")
         rel_yaml_path = rfc_entry.get("file")
@@ -115,6 +123,26 @@ def main() -> int:
                     )
                     errors += 1
 
+                req_invs = req.get("invariants", [])
+                if not isinstance(req_invs, list) or not all(
+                    isinstance(inv_id, str) for inv_id in req_invs
+                ):
+                    print(
+                        f"Error in {yaml_path.name} {req_id}: 'invariants' must be a list of invariant IDs",
+                        file=sys.stderr,
+                    )
+                    errors += 1
+                else:
+                    for inv_id in req_invs:
+                        if inv_id not in known_invariants:
+                            print(
+                                f"Error in {yaml_path.name} {req_id}: unknown invariant '{inv_id}'",
+                                file=sys.stderr,
+                            )
+                            errors += 1
+                        else:
+                            linked_invariants.add(inv_id)
+
                 rfc_total += 1
                 if maturity == "production_grade":
                     rfc_prod += 1
@@ -148,12 +176,21 @@ def main() -> int:
         "======================================================================================"
     )
 
+    unlinked = sorted(known_invariants - linked_invariants)
+    if unlinked:
+        print(
+            f"Error: Spec invariants not linked to any RFC requirement in docs/rfcs/status/*.yaml: {unlinked}",
+            file=sys.stderr,
+        )
+        errors += 1
+
     if errors > 0:
         print(f"\nValidation failed with {errors} error(s).", file=sys.stderr)
         return 1
 
     print(
-        f"\n[SUCCESS] Groundtruth RFC requirements and maturity verified across {len(rfcs)} RFCs."
+        f"\n[SUCCESS] Groundtruth RFC requirements and maturity verified across {len(rfcs)} RFCs "
+        f"({len(linked_invariants)}/{len(known_invariants)} spec invariants linked)."
     )
     return 0
 

@@ -210,20 +210,50 @@ def parse_sync_entries(
     return changed, removed, ms.sync_token, has_507
 
 
+def extract_dav_error_tag(body: bytes) -> str | None:
+    """Return the first child Clark tag inside `<DAV:error>`, or None if absent/invalid."""
+    if not body or not body.strip():
+        return None
+    try:
+        root = ET.fromstring(body)
+    except ET.ParseError:
+        return None
+    if root.tag != "{DAV:}error":
+        return None
+    children = list(root)
+    return children[0].tag if children else None
+
+
+def build_sync_collection_xml(
+    token: str | None = None,
+    *,
+    sync_level: str = "1",
+    limit: int | None = None,
+    prop_xml: str = "<D:getetag/>",
+) -> bytes:
+    """Build a standard RFC 6578 `<DAV:sync-collection>` XML request body."""
+    tok_xml = f"<D:sync-token>{token}</D:sync-token>" if token else "<D:sync-token/>"
+    limit_xml = (
+        f"<D:limit><D:nresults>{limit}</D:nresults></D:limit>"
+        if limit is not None
+        else ""
+    )
+    return (
+        '<?xml version="1.0" encoding="utf-8"?>'
+        '<D:sync-collection xmlns:D="DAV:">'
+        f"{tok_xml}<D:sync-level>{sync_level}</D:sync-level>{limit_xml}"
+        f"<D:prop>{prop_xml}</D:prop>"
+        "</D:sync-collection>"
+    ).encode("utf-8")
+
+
 async def sync_delta(
     bridge: CalDavWireBridge,
     collection: str,
     token: str,
 ) -> tuple[list[str], list[str]]:
     """Run sync-collection from `token` and return `(changed_hrefs, removed_404_hrefs)`."""
-    body = (
-        '<?xml version="1.0" encoding="utf-8"?>'
-        '<D:sync-collection xmlns:D="DAV:">'
-        f"<D:sync-token>{token}</D:sync-token>"
-        "<D:sync-level>1</D:sync-level>"
-        "<D:prop><D:getetag/></D:prop>"
-        "</D:sync-collection>"
-    ).encode("utf-8")
+    body = build_sync_collection_xml(token)
     resp = await bridge.request(
         "REPORT", collection, headers={"Depth": "0", **XML_HEADERS}, body=body
     )

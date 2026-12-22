@@ -22,7 +22,7 @@ from .oracle_policy import (
     PutEtagMode,
     policy_from_modes,
 )
-from .reference_oracle import ReferenceCalDavOracle
+from .reference_oracle import OracleAce, ReferenceCalDavOracle
 
 
 def _ics(uid: str, rev: int) -> bytes:
@@ -679,3 +679,41 @@ def test_oracle_randomized_sync_convergence_and_etag_uniqueness(
                 oracle, "/a/", token, snap, limit
             )
             assert converged == final_live_a
+
+
+def test_oracle_query_zero_duration_valarm_and_acl_aggregate_deny() -> None:
+    """Oracle handles zero-duration VEVENT boundary, nested VALARM, and deny-leaf vs aggregate ACLs."""
+    oracle = ReferenceCalDavOracle()
+    oracle.mkcalendar("/q/")
+    zero_dur_with_alarm = (
+        b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\n"
+        b"BEGIN:VEVENT\r\nUID:u-zero\r\nSUMMARY:Boundary\r\n"
+        b"DTSTART:20260715T100000Z\r\n"
+        b"BEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER:-PT15M\r\nEND:VALARM\r\n"
+        b"END:VEVENT\r\nEND:VCALENDAR\r\n"
+    )
+    assert oracle.put("/q/", "/q/z.ics", zero_dur_with_alarm, uid="u-zero").status == 201
+    # RFC 4791 §9.9 row 4: start <= DTSTART AND end > DTSTART
+    assert oracle.calendar_query(
+        "/q/", start_utc="20260715T100000Z", end_utc="20260715T110000Z"
+    ) == ["/q/z.ics"]
+    assert (
+        oracle.calendar_query(
+            "/q/", start_utc="20260715T090000Z", end_utc="20260715T100000Z"
+        )
+        == []
+    )
+    assert oracle.calendar_query("/q/", summary_contains="boundary") == ["/q/z.ics"]
+
+    # RFC 3744 §6: denying a child leaf privilege must prevent granting its parent aggregate
+    oracle.set_acl(
+        "/q/z.ics",
+        (
+            OracleAce("/principals/bob/", "deny", ("{DAV:}unbind",)),
+            OracleAce("/principals/bob/", "grant", ("{DAV:}write",)),
+        ),
+    )
+    bob_privs = oracle.effective_privileges("/q/z.ics", "/principals/bob/")
+    assert "{DAV:}write-content" in bob_privs
+    assert "{DAV:}unbind" not in bob_privs
+    assert "{DAV:}write" not in bob_privs

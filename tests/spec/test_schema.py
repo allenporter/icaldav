@@ -13,6 +13,8 @@ from __future__ import annotations
 
 import json
 import pathlib
+import subprocess
+import sys
 
 import pytest
 
@@ -251,3 +253,44 @@ def test_load_all_invariants_canary_filename_mismatch(tmp_path: pathlib.Path) ->
     )
     with pytest.raises(ValueError, match="does not match id"):
         load_all_invariants(tmp_path)
+
+
+def test_clean_room_modules_do_not_import_icaldav_or_aiohttp() -> None:
+    """Importing clean-room spec modules MUST NOT load `icaldav` or `aiohttp`."""
+    code = (
+        "import sys; "
+        "import tests.spec.reference_oracle; "
+        "import tests.spec.invariant_registry; "
+        "import tests.spec.schema; "
+        "leaked = sorted(m for m in sys.modules if m == 'icaldav' or m.startswith('icaldav.') "
+        "or m == 'aiohttp' or m.startswith('aiohttp.')); "
+        "assert not leaked, f'Clean-room leak: {leaked}'"
+    )
+    proc = subprocess.run(
+        [sys.executable, "-c", code],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, f"Clean-room import check failed:\n{proc.stderr}"
+
+
+def test_invariant_example_validates_policy_modes() -> None:
+    """InvariantExample accepts valid policy_modes and rejects unknown modes/options."""
+    ex = InvariantExample(
+        name="valid-policy-override",
+        policy_modes={"identical_put_etag_mode": "MAY_ROTATE"},
+    )
+    assert ex.policy_modes == {"identical_put_etag_mode": "MAY_ROTATE"}
+
+    with pytest.raises(ValueError, match="Unknown policy mode"):
+        InvariantExample(
+            name="bad-mode",
+            policy_modes={"nonexistent_mode": "FOO"},
+        )
+
+    with pytest.raises(ValueError, match="Invalid option"):
+        InvariantExample(
+            name="bad-option",
+            policy_modes={"identical_put_etag_mode": "BOGUS"},
+        )

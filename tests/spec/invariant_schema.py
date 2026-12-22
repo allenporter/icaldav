@@ -16,6 +16,7 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from .oracle_policy import policy_from_modes
 from .schema import (
     SPEC_DIR,
     AuthorityLevel,
@@ -50,6 +51,7 @@ class InvariantExample(BaseModel):
 
     name: str
     description: str = ""
+    policy_modes: dict[str, str] = Field(default_factory=dict)
     before: dict[str, Any] | None = None
     operation: dict[str, Any] | None = None
     response: dict[str, Any] | None = None
@@ -59,6 +61,13 @@ class InvariantExample(BaseModel):
     @classmethod
     def _validate_name(cls, value: str) -> str:
         return _require_non_empty(value, "name")
+
+    @field_validator("policy_modes")
+    @classmethod
+    def _validate_policy_modes(cls, value: dict[str, str]) -> dict[str, str]:
+        if value:
+            policy_from_modes(value)
+        return value
 
 
 class SpecInvariant(BaseModel):

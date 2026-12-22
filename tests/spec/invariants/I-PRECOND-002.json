@@ -71,6 +71,23 @@
         "body": "BEGIN:VCALENDAR\r\nSUMMARY:A\r\nEND:VCALENDAR",
         "etag": "\"e2\""
       }
+    },
+    {
+      "name": "rotated-etag-allowed-under-may-rotate-policy",
+      "policy_modes": {
+        "identical_put_etag_mode": "MAY_ROTATE"
+      },
+      "before": {
+        "body": "BEGIN:VCALENDAR\r\nSUMMARY:A\r\nEND:VCALENDAR",
+        "etag": "\"e1\""
+      },
+      "operation": {
+        "in_place": true
+      },
+      "after": {
+        "body": "BEGIN:VCALENDAR\r\nSUMMARY:A\r\nEND:VCALENDAR",
+        "etag": "\"e2\""
+      }
     }
   ],
   "negative_examples": [
@@ -108,6 +125,23 @@
       "after": {
         "body": "BEGIN:VCALENDAR\r\nSUMMARY:B\r\nEND:VCALENDAR",
         "etag": null
+      }
+    },
+    {
+      "name": "rotated-etag-rejected-under-stable-policy",
+      "policy_modes": {
+        "identical_put_etag_mode": "STABLE"
+      },
+      "before": {
+        "body": "BEGIN:VCALENDAR\r\nSUMMARY:A\r\nEND:VCALENDAR",
+        "etag": "\"e1\""
+      },
+      "operation": {
+        "in_place": true
+      },
+      "after": {
+        "body": "BEGIN:VCALENDAR\r\nSUMMARY:A\r\nEND:VCALENDAR",
+        "etag": "\"e2\""
       }
     }
   ]

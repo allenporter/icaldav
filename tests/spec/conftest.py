@@ -8,6 +8,7 @@ import pytest
 from aiohttp import web
 from aiohttp.typedefs import Handler
 
+from icaldav.server.access import USER_REQUEST_KEY
 from icaldav.server.router import create_app
 from icaldav.store.memory import MemoryStore
 from icaldav.store.principal import InMemoryPrincipalStore, PrincipalInfo
@@ -40,7 +41,7 @@ async def _test_user_middleware(
     """Populate `request['user']` from `X-Test-User` header for multi-principal tests."""
     user = request.headers.get("X-Test-User")
     if user:
-        request["user"] = user
+        request[USER_REQUEST_KEY] = user
     return await handler(request)
 
 

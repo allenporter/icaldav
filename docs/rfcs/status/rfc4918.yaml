@@ -25,6 +25,7 @@ sections:
         summary: "Must process <DAV:propertyupdate> requests to set or remove dead WebDAV properties."
         status: "implemented"
         maturity: "production_grade"
+        invariants: ["I-PROPPATCH-001", "I-PROPPATCH-002"]
         details: "PROPPATCH parses <DAV:propertyupdate> with <DAV:set> and <DAV:remove>, updates dead custom properties or rejects protected live properties with 403; verified by unit and compliance tests."
 
   - id: "9.3"
@@ -79,6 +80,7 @@ sections:
         summary: "Must support copying resources or collections between URI locations."
         status: "implemented"
         maturity: "production_grade"
+        invariants: ["I-COPYMOVE-001", "I-COPYMOVE-002", "I-COPYMOVE-003"]
         details: "COPY method duplicates resources across collections with Destination and Overwrite header handling; verified by unit and compliance tests."
 
   - id: "9.9"
@@ -88,6 +90,7 @@ sections:
         summary: "Must support moving/renaming resources or collections between URI locations."
         status: "implemented"
         maturity: "production_grade"
+        invariants: ["I-COPYMOVE-001", "I-COPYMOVE-002", "I-COPYMOVE-003"]
         details: "MOVE method relocates resources across collections with Destination and Overwrite header handling; verified by unit and compliance tests."
 
   - id: "9.10"
@@ -97,6 +100,7 @@ sections:
         summary: "Must support WebDAV Level 2 resource locking."
         status: "not_implemented"
         maturity: "not_implemented"
+        invariants: ["I-LOCK-001", "I-LOCK-002", "I-LOCK-003", "I-LOCK-004"]
         details: "WebDAV Level 2 locking is explicitly excluded from server scope (honest DAV header advertises DAV: 1)."
 
   - id: "14.11"

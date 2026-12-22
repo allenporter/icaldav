@@ -8,6 +8,7 @@ from typing import Literal
 
 from .scenario_runner import (
     DEAD_PROP_NAMES,
+    CalendarQueryStep,
     CopyStep,
     DeleteStep,
     MoveStep,
@@ -56,7 +57,17 @@ def _generate_one_step(
     cols: tuple[str, ...],
     slots: tuple[str, ...],
 ) -> Step:
-    op_pool = ["put", "put", "delete", "proppatch", "copy", "move", "multiget", "sync"]
+    op_pool = [
+        "put",
+        "put",
+        "delete",
+        "proppatch",
+        "copy",
+        "move",
+        "multiget",
+        "query",
+        "sync",
+    ]
     op = rng.choice(op_pool)
     col = rng.choice(cols)
     other = cols[1] if col == cols[0] else cols[0]
@@ -89,6 +100,21 @@ def _generate_one_step(
     if op == "multiget":
         return MultigetStep(
             col, (f"{col}{slot}", f"{col}missing.ics", f"{other}{dst_slot}")
+        )
+    if op == "query":
+        q_roll = rng.random()
+        if q_roll < 0.35:
+            return CalendarQueryStep(col, summary_contains=f"Rev-{rng.randint(1, max(1, i))}")
+        if q_roll < 0.7:
+            return CalendarQueryStep(
+                col,
+                start_utc="20260715T090000Z",
+                end_utc="20260715T120000Z",
+            )
+        return CalendarQueryStep(
+            col,
+            start_utc="20260715T120000Z",
+            end_utc="20260715T130000Z",
         )
     if rng.random() < 0.15:
         return SyncStep(
