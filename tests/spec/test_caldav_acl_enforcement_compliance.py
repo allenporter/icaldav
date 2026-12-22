@@ -296,10 +296,6 @@ async def test_i_acl_004_free_busy_query_on_resource_returns_403(
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="PR 6 burndown: GET does not yet evaluate per-resource ACL or return 403 <D:need-privileges>",
-)
 @pytest.mark.parametrize("backend", BACKENDS)
 async def test_i_acl_004_get_denied_returns_403_need_privileges(
     backend: StoreBackend,
@@ -363,10 +359,6 @@ async def test_i_acl_004_get_denied_returns_403_need_privileges(
         assert violations == []
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="PR 6 burndown: ordered first-match grant-before-deny vs deny-before-grant is not yet enforced",
-)
 @pytest.mark.parametrize("backend", BACKENDS)
 async def test_i_acl_004_first_match_ace_ordering(backend: StoreBackend) -> None:
     """I-ACL-004: RFC 3744 §6 ordered first-match: grant-then-deny allows; deny-then-grant denies."""
@@ -452,10 +444,6 @@ async def test_i_acl_004_first_match_ace_ordering(backend: StoreBackend) -> None
         )
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="PR 6 burndown: DAV:invert ACE evaluation is not yet enforced",
-)
 @pytest.mark.parametrize("backend", BACKENDS)
 async def test_i_acl_004_invert_ace_denies_non_matching_principals(
     backend: StoreBackend,
@@ -509,10 +497,6 @@ async def test_i_acl_004_invert_ace_denies_non_matching_principals(
         assert violations == []
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="PR 6 burndown: write-content, unbind, and write-acl privileges are not yet enforced on PUT/DELETE/ACL",
-)
 @pytest.mark.parametrize("backend", BACKENDS)
 async def test_i_acl_004_write_delete_and_acl_method_privileges(
     backend: StoreBackend,
@@ -613,10 +597,6 @@ async def test_i_acl_004_write_delete_and_acl_method_privileges(
         )
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="PR 6 burndown: CALDAV:read-free-busy isolation and free-busy-query 404 denial are not yet enforced",
-)
 @pytest.mark.parametrize("backend", BACKENDS)
 async def test_i_acl_004_free_busy_query_privilege_and_404_denial(
     backend: StoreBackend,
@@ -742,10 +722,6 @@ async def test_i_acl_004_free_busy_query_privilege_and_404_denial(
         )
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="PR 6 burndown: DAV:current-user-privilege-set is still static instead of dynamically evaluated from ACL",
-)
 @pytest.mark.parametrize("backend", BACKENDS)
 async def test_i_acl_004_current_user_privilege_set_reflects_evaluated_acl(
     backend: StoreBackend,

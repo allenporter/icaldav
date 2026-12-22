@@ -15,7 +15,9 @@ from urllib.parse import SplitResult, unquote, urlsplit
 from aiohttp import web
 
 from icaldav.engine.validation import extract_calendar_uid, validate_calendar_object
+from icaldav.server.handlers.access import check_privileges, collection_href
 from icaldav.server.handlers.decorators import path_args
+from icaldav.store.principal import InMemoryPrincipalStore, PrincipalStore
 from icaldav.store.types import (
     CalendarResource,
     LocalStore,
@@ -29,6 +31,7 @@ from icaldav.xml.namespaces import (
     DAV,
     CalDavProp,
     CalServerProp,
+    DavPrivilege,
     DavProp,
 )
 from icaldav.xml.proppatch.request import parse_proppatch_request
@@ -342,10 +345,12 @@ class ResourceHandler:
     def __init__(
         self,
         store: LocalStore,
+        principal_store: PrincipalStore | None = None,
         *,
         max_resource_size: int | None,
     ) -> None:
         self.store = store
+        self.principal_store = principal_store or InMemoryPrincipalStore()
         self.max_resource_size = max_resource_size
 
     @path_args
@@ -358,6 +363,14 @@ class ResourceHandler:
         resource = await self.store.get_resource(path)
         if not resource:
             return web.Response(status=404, text="Resource Not Found")
+
+        if denied := await check_privileges(
+            request,
+            self.store,
+            self.principal_store,
+            [(path.canonical, PropertyTag(DAV, DavPrivilege.READ))],
+        ):
+            return denied
 
         clean_etag = resource.etag.strip('"')
         headers = {"ETag": f'"{clean_etag}"'}
@@ -408,6 +421,19 @@ class ResourceHandler:
         path = ResourcePath.parse(f"/{collection_id}/{resource_id}")
 
         existing = await self.store.get_resource(path)
+        put_check = (
+            (path.canonical, PropertyTag(DAV, DavPrivilege.WRITE_CONTENT))
+            if existing is not None
+            else (
+                collection_href(path.collection_path),
+                PropertyTag(DAV, DavPrivilege.BIND),
+            )
+        )
+        if denied := await check_privileges(
+            request, self.store, self.principal_store, [put_check]
+        ):
+            return denied
+
         if precond_error := _check_preconditions(request, existing):
             return precond_error
 
@@ -464,6 +490,19 @@ class ResourceHandler:
         path = ResourcePath.parse(f"/{collection_id}/{resource_id}")
 
         existing = await self.store.get_resource(path)
+        if denied := await check_privileges(
+            request,
+            self.store,
+            self.principal_store,
+            [
+                (
+                    collection_href(path.collection_path),
+                    PropertyTag(DAV, DavPrivilege.UNBIND),
+                )
+            ],
+        ):
+            return denied
+
         if precond_error := _check_preconditions(request, existing):
             return precond_error
 
@@ -515,8 +554,43 @@ class ResourceHandler:
             )
         return None
 
-    async def _check_copymove_caldav_preconditions(
+    async def _check_copymove_privileges(
         self,
+        request: web.Request,
+        src_path: ResourcePath,
+        dest_path: ResourcePath,
+        dst_res: CalendarResource | None,
+        *,
+        is_move: bool,
+    ) -> web.Response | None:
+        """Enforce RFC 3744 Appendix B privileges for COPY and MOVE."""
+        dst_coll = collection_href(dest_path.collection_path)
+        if is_move:
+            checks = [
+                (
+                    collection_href(src_path.collection_path),
+                    PropertyTag(DAV, DavPrivilege.UNBIND),
+                ),
+                (dst_coll, PropertyTag(DAV, DavPrivilege.BIND)),
+            ]
+            if dst_res is not None:
+                checks.append((dst_coll, PropertyTag(DAV, DavPrivilege.UNBIND)))
+        elif dst_res is not None:
+            checks = [
+                (src_path.canonical, PropertyTag(DAV, DavPrivilege.READ)),
+                (dest_path.canonical, PropertyTag(DAV, DavPrivilege.WRITE_CONTENT)),
+                (dest_path.canonical, PropertyTag(DAV, DavPrivilege.WRITE_PROPERTIES)),
+            ]
+        else:
+            checks = [
+                (src_path.canonical, PropertyTag(DAV, DavPrivilege.READ)),
+                (dst_coll, PropertyTag(DAV, DavPrivilege.BIND)),
+            ]
+        return await check_privileges(request, self.store, self.principal_store, checks)
+
+    async def _check_copymove_domain_rules(
+        self,
+        request: web.Request,
         src_path: ResourcePath,
         src_res: CalendarResource,
         dest_path: ResourcePath,
@@ -524,7 +598,13 @@ class ResourceHandler:
         *,
         is_move: bool,
     ) -> web.Response | None:
-        """Enforce RFC 4791 §5.3.2.1 max-resource-size and no-uid-conflict on COPY/MOVE."""
+        """Enforce RFC 3744 Appendix B privileges, HTTP preconditions, and RFC 4791 §5.3.2.1 rules."""
+        if denied := await self._check_copymove_privileges(
+            request, src_path, dest_path, dst_res, is_move=is_move
+        ):
+            return denied
+        if precond_error := _check_preconditions(request, src_res):
+            return precond_error
         if (
             self.max_resource_size is not None
             and len(src_res.ics_data.encode("utf-8")) > self.max_resource_size
@@ -534,42 +614,71 @@ class ResourceHandler:
             src_path, src_res, dest_path, dst_res, is_move=is_move
         )
 
+    async def _validate_copymove(
+        self,
+        request: web.Request,
+        src_path: ResourcePath,
+        *,
+        is_move: bool,
+    ) -> tuple[ResourcePath | None, bool, web.Response | None]:
+        """Validate COPY/MOVE headers, existence, preconditions, ACL privileges, and CalDAV rules."""
+        dest_path, overwrite, err_resp = _parse_destination_and_overwrite(request)
+        if err_resp is not None or dest_path is None:
+            return None, True, err_resp or web.Response(status=400)
+
+        src_res = await self.store.get_resource(src_path)
+        if src_res is None:
+            return (
+                None,
+                True,
+                web.Response(status=404, text="Source Resource Not Found"),
+            )
+        if src_path.canonical == dest_path.canonical:
+            return (
+                None,
+                True,
+                web.Response(
+                    status=403, text="Forbidden: Source and destination are identical"
+                ),
+            )
+
+        if not await self.store.collection_exists(dest_path.collection_path):
+            return (
+                None,
+                True,
+                web.Response(
+                    status=409,
+                    text="Conflict: Destination intermediate collection does not exist",
+                ),
+            )
+
+        dst_res = await self.store.get_resource(dest_path)
+        if dst_res is not None and not overwrite:
+            return (
+                None,
+                True,
+                web.Response(
+                    status=412,
+                    text="Precondition Failed: Destination resource exists and Overwrite is F",
+                ),
+            )
+        if domain_err := await self._check_copymove_domain_rules(
+            request, src_path, src_res, dest_path, dst_res, is_move=is_move
+        ):
+            return None, True, domain_err
+        return dest_path, overwrite, None
+
     @path_args
     async def handle_copy(
         self, request: web.Request, collection_id: str, resource_id: str
     ) -> web.Response:
         """Handle COPY request (RFC 4918 §9.8) to duplicate a resource."""
         src_path = ResourcePath.parse(f"/{collection_id}/{resource_id}")
-        dest_path, overwrite, err_resp = _parse_destination_and_overwrite(request)
+        dest_path, overwrite, err_resp = await self._validate_copymove(
+            request, src_path, is_move=False
+        )
         if err_resp is not None or dest_path is None:
             return err_resp or web.Response(status=400)
-
-        src_res = await self.store.get_resource(src_path)
-        if src_res is None:
-            return web.Response(status=404, text="Source Resource Not Found")
-        if src_path.canonical == dest_path.canonical:
-            return web.Response(
-                status=403, text="Forbidden: Source and destination are identical"
-            )
-        if precond_error := _check_preconditions(request, src_res):
-            return precond_error
-
-        if not await self.store.collection_exists(dest_path.collection_path):
-            return web.Response(
-                status=409,
-                text="Conflict: Destination intermediate collection does not exist",
-            )
-
-        dst_res = await self.store.get_resource(dest_path)
-        if dst_res is not None and not overwrite:
-            return web.Response(
-                status=412,
-                text="Precondition Failed: Destination resource exists and Overwrite is F",
-            )
-        if caldav_err := await self._check_copymove_caldav_preconditions(
-            src_path, src_res, dest_path, dst_res, is_move=False
-        ):
-            return caldav_err
 
         overwritten = await self.store.copy_resource(
             src_path, dest_path, overwrite=overwrite
@@ -582,36 +691,11 @@ class ResourceHandler:
     ) -> web.Response:
         """Handle MOVE request (RFC 4918 §9.9) to relocate a resource."""
         src_path = ResourcePath.parse(f"/{collection_id}/{resource_id}")
-        dest_path, overwrite, err_resp = _parse_destination_and_overwrite(request)
+        dest_path, overwrite, err_resp = await self._validate_copymove(
+            request, src_path, is_move=True
+        )
         if err_resp is not None or dest_path is None:
             return err_resp or web.Response(status=400)
-
-        src_res = await self.store.get_resource(src_path)
-        if src_res is None:
-            return web.Response(status=404, text="Source Resource Not Found")
-        if src_path.canonical == dest_path.canonical:
-            return web.Response(
-                status=403, text="Forbidden: Source and destination are identical"
-            )
-        if precond_error := _check_preconditions(request, src_res):
-            return precond_error
-
-        if not await self.store.collection_exists(dest_path.collection_path):
-            return web.Response(
-                status=409,
-                text="Conflict: Destination intermediate collection does not exist",
-            )
-
-        dst_res = await self.store.get_resource(dest_path)
-        if dst_res is not None and not overwrite:
-            return web.Response(
-                status=412,
-                text="Precondition Failed: Destination resource exists and Overwrite is F",
-            )
-        if caldav_err := await self._check_copymove_caldav_preconditions(
-            src_path, src_res, dest_path, dst_res, is_move=True
-        ):
-            return caldav_err
 
         overwritten = await self.store.move_resource(
             src_path, dest_path, overwrite=overwrite
@@ -627,6 +711,13 @@ class ResourceHandler:
         existing = await self.store.get_resource(path)
         if existing is None:
             return web.Response(status=404, text="Resource Not Found")
+        if denied := await check_privileges(
+            request,
+            self.store,
+            self.principal_store,
+            [(path.canonical, PropertyTag(DAV, DavPrivilege.WRITE_PROPERTIES))],
+        ):
+            return denied
         if precond_error := _check_preconditions(request, existing):
             return precond_error
 

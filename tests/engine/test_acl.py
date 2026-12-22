@@ -11,6 +11,7 @@ from icaldav.engine.acl import (
     SupportedPrivilege,
     default_owner_acl,
     deserialize_acl,
+    evaluate_privileges,
     flatten_non_abstract_privileges,
     serialize_acl,
     validate_acl_aces,
@@ -176,3 +177,65 @@ def test_validate_acl_aces_preconditions() -> None:
             supported_privileges=abstract_tree,
         )
     assert exc_a.value.condition == AclPrecondition.NO_ABSTRACT
+
+
+def test_evaluate_privileges_first_match_and_aggregate_denial() -> None:
+    """evaluate_privileges enforces first-match ordering and prevents aggregate grant over denied sub-privileges."""
+    # Empty ACL fails closed
+    assert evaluate_privileges([], current_principal_href="/principals/alice/") == []
+
+    # Deny write before grant all -> grants read/acl/unlock but NOT write or all
+    aces = [
+        AccessControlEntry(
+            principal_href="/principals/bob/",
+            deny=(PropertyTag(DAV, DavPrivilege.WRITE),),
+        ),
+        AccessControlEntry(
+            principal_href="/principals/bob/",
+            grant=(PropertyTag(DAV, DavPrivilege.ALL),),
+        ),
+    ]
+    privs = set(evaluate_privileges(aces, current_principal_href="/principals/bob/"))
+    assert PropertyTag(DAV, DavPrivilege.READ) in privs
+    assert PropertyTag(CALDAV, CalDavPrivilege.READ_FREE_BUSY) in privs
+    assert PropertyTag(DAV, DavPrivilege.WRITE) not in privs
+    assert PropertyTag(DAV, DavPrivilege.WRITE_CONTENT) not in privs
+    assert PropertyTag(DAV, DavPrivilege.ALL) not in privs
+
+
+def test_evaluate_privileges_all_principal_kinds_and_invert() -> None:
+    """evaluate_privileges supports all, authenticated, unauthenticated, self, property(owner), and invert."""
+    aces = [
+        AccessControlEntry(
+            principal_kind=PrincipalMatchKind.UNAUTHENTICATED,
+            grant=(PropertyTag(CALDAV, CalDavPrivilege.READ_FREE_BUSY),),
+        ),
+        AccessControlEntry(
+            principal_kind=PrincipalMatchKind.SELF,
+            grant=(PropertyTag(DAV, DavPrivilege.WRITE_PROPERTIES),),
+        ),
+        AccessControlEntry(
+            principal_kind=PrincipalMatchKind.PROPERTY,
+            principal_property=PropertyTag(DAV, DavProp.OWNER),
+            grant=(PropertyTag(DAV, DavPrivilege.WRITE_ACL),),
+        ),
+        AccessControlEntry(
+            principal_kind=PrincipalMatchKind.AUTHENTICATED,
+            invert=True,
+            deny=(PropertyTag(DAV, DavPrivilege.READ),),
+        ),
+    ]
+    unauth = set(evaluate_privileges(aces, current_principal_href=None))
+    assert unauth == {PropertyTag(CALDAV, CalDavPrivilege.READ_FREE_BUSY)}
+
+    self_owner = set(
+        evaluate_privileges(
+            aces,
+            current_principal_href="/principals/alice/",
+            owner_href="/principals/alice/",
+            resource_href="/principals/alice/",
+        )
+    )
+    assert PropertyTag(DAV, DavPrivilege.WRITE_PROPERTIES) in self_owner
+    assert PropertyTag(DAV, DavPrivilege.WRITE_ACL) in self_owner
+    assert PropertyTag(CALDAV, CalDavPrivilege.READ_FREE_BUSY) not in self_owner

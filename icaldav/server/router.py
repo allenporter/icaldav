@@ -65,9 +65,13 @@ class CalDavRouter:
         )
         self.report_handler = ReportHandler(store, principal_store=principal_store)
         self.resource_handler = ResourceHandler(
-            store, max_resource_size=max_resource_size
+            store,
+            principal_store=principal_store,
+            max_resource_size=max_resource_size,
         )
-        self.collection_handler = CollectionHandler(store)
+        self.collection_handler = CollectionHandler(
+            store, principal_store=principal_store
+        )
         self.acl_handler = AclHandler(store, principal_store=principal_store)
 
     def create_app(self) -> web.Application:

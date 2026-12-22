@@ -10,15 +10,16 @@ RFC References:
     - RFC 3744: WebDAV Access Control Protocol
 """
 
+from collections.abc import Collection
 from datetime import UTC, tzinfo
 
 from icaldav.engine.acl import (
-    ALL_NON_ABSTRACT_PRIVILEGES,
     DEFAULT_SUPPORTED_PRIVILEGES,
     AccessControlEntry,
     SupportedPrivilege,
     default_owner_acl,
     deserialize_acl,
+    evaluate_privileges,
 )
 from icaldav.engine.freebusy import build_free_busy_calendar
 from icaldav.engine.models import (
@@ -37,7 +38,7 @@ from icaldav.engine.models import (
 )
 from icaldav.engine.validation import parse_calendar_timezone
 from icaldav.filter import matches_comp_filter, validate_comp_filter
-from icaldav.store.principal import PrincipalStore
+from icaldav.store.principal import PrincipalInfo, PrincipalStore
 from icaldav.store.types import (
     CollectionPath,
     LocalStore,
@@ -84,6 +85,8 @@ def _resolve_principal_url(ctx: ResourceTarget) -> str | None:
 
 
 def _resolve_owner(ctx: ResourceTarget) -> str:
+    if ctx.owner_href is not None:
+        return ctx.owner_href
     return ctx.principal.principal_path if ctx.principal else ""
 
 
@@ -99,16 +102,23 @@ def _resolve_supported_privilege_set(
     return list(DEFAULT_SUPPORTED_PRIVILEGES)
 
 
-def _resolve_current_user_privilege_set(ctx: ResourceTarget) -> list[PropertyTag]:
-    _ = ctx
-    return list(ALL_NON_ABSTRACT_PRIVILEGES)
-
-
 def _resolve_acl(ctx: ResourceTarget) -> list[AccessControlEntry]:
     if ctx.acl_json is not None:
         return deserialize_acl(ctx.acl_json)
-    owner_href = ctx.principal.principal_path if ctx.principal else None
+    owner_href = _resolve_owner(ctx) or None
     return default_owner_acl(owner_href)
+
+
+def _resolve_current_user_privilege_set(ctx: ResourceTarget) -> list[PropertyTag]:
+    aces = _resolve_acl(ctx)
+    caller_href = ctx.principal.principal_path if ctx.principal else None
+    owner_href = _resolve_owner(ctx) or None
+    return evaluate_privileges(
+        aces,
+        current_principal_href=caller_href,
+        owner_href=owner_href,
+        resource_href=ctx.href,
+    )
 
 
 def _resolve_acl_restrictions(ctx: ResourceTarget) -> list[str]:
@@ -278,6 +288,16 @@ def _resolve_explicit_props(
     return ok_props, err_props
 
 
+async def _safe_get_principal(
+    principal_store: PrincipalStore, user_id: str | None
+) -> PrincipalInfo | None:
+    """Look up `user_id` in `principal_store`, returning None if unregistered."""
+    try:
+        return await principal_store.get_principal(user_id)
+    except KeyError:
+        return None
+
+
 class CoreWebDavEngine:
     """Logical execution core evaluating WebDAV and CalDAV query specifications."""
 
@@ -309,6 +329,8 @@ class CoreWebDavEngine:
         store: LocalStore,
         principal_store: PrincipalStore,
         query: PropfindQuery,
+        *,
+        allowed_child_hrefs: Collection[str] | None = None,
     ) -> WebDavMultiStatus:
         """Perform a logical WebDAV PROPFIND query against storage layer.
 
@@ -316,6 +338,8 @@ class CoreWebDavEngine:
             store: LocalStore database instance.
             principal_store: PrincipalStore database instance.
             query: PropfindQuery IR representation of the request.
+            allowed_child_hrefs: Optional collection of child hrefs the caller is
+                authorized to read when `depth > 0`.
 
         Returns:
             WebDavMultiStatus containing status information for all resources.
@@ -324,7 +348,9 @@ class CoreWebDavEngine:
 
         # Determine target kind and properties
         href = query.href
-        principal = await principal_store.get_principal(query.user_id)
+        principal = await _safe_get_principal(principal_store, query.user_id)
+        default_principal = await principal_store.get_principal(None)
+        owner_href = default_principal.principal_path
 
         kind = ResourceKind.RESOURCE
         etag: str | None = None
@@ -369,6 +395,7 @@ class CoreWebDavEngine:
             if kind == ResourceKind.CALENDAR
             else None,
             acl_json=acl_json,
+            owner_href=owner_href,
         )
         responses.append(self._evaluate_target(ctx, query.requested_props))
 
@@ -377,6 +404,11 @@ class CoreWebDavEngine:
             coll_path = CollectionPath.parse(href)
             resources = await store.get_resources(coll_path)
             for res in resources:
+                if (
+                    allowed_child_hrefs is not None
+                    and res.href not in allowed_child_hrefs
+                ):
+                    continue
                 child_props = await store.get_properties(res.path)
                 child_acl = await store.get_acl(res.path)
                 child_ctx = ResourceTarget(
@@ -386,6 +418,7 @@ class CoreWebDavEngine:
                     etag=res.etag,
                     custom_properties=child_props,
                     acl_json=child_acl,
+                    owner_href=owner_href,
                 )
                 responses.append(
                     self._evaluate_target(child_ctx, query.requested_props)
@@ -398,6 +431,8 @@ class CoreWebDavEngine:
         store: LocalStore,
         collection: CollectionPath,
         query: SyncCollectionQuery,
+        *,
+        allowed_hrefs: Collection[str] | None = None,
     ) -> ReportMultiStatus:
         """Evaluate collection sync query mapping active resources and tombstones.
 
@@ -405,6 +440,7 @@ class CoreWebDavEngine:
             store: LocalStore database instance.
             collection: CollectionPath target identifier.
             query: SyncCollectionQuery IR representation of the request.
+            allowed_hrefs: Optional collection of resource hrefs the caller may read.
 
         Returns:
             ReportMultiStatus containing updated/deleted resource statuses and sync token.
@@ -417,6 +453,7 @@ class CoreWebDavEngine:
         matched = [
             ReportResource(href=res.href, etag=res.etag, ics_data=res.ics_data)
             for res in changes.changed
+            if allowed_hrefs is None or res.href in allowed_hrefs
         ]
         coll_href = f"{collection.canonical.rstrip('/')}/"
         return ReportMultiStatus(
@@ -449,6 +486,7 @@ class CoreWebDavEngine:
         query: CalendarQuery,
         *,
         depth: str,
+        allowed_hrefs: Collection[str] | None = None,
     ) -> ReportMultiStatus:
         """Evaluate a calendar-query component filter tree against collection resources.
 
@@ -457,6 +495,7 @@ class CoreWebDavEngine:
             collection: CollectionPath target identifier.
             query: CalendarQuery IR representation of the request.
             depth: HTTP Depth header value ("0", "1", or "infinity").
+            allowed_hrefs: Optional collection of resource hrefs the caller may read.
 
         Returns:
             ReportMultiStatus containing matching resources.
@@ -466,6 +505,8 @@ class CoreWebDavEngine:
             return ReportMultiStatus(responses=[])
 
         all_resources = await store.get_resources(collection)
+        if allowed_hrefs is not None:
+            all_resources = [r for r in all_resources if r.href in allowed_hrefs]
         default_tz = await self._resolve_collection_default_tz(store, collection)
 
         include_etag = (
@@ -495,6 +536,7 @@ class CoreWebDavEngine:
         query: FreeBusyQuery,
         *,
         depth: str,
+        allowed_hrefs: Collection[str] | None = None,
     ) -> str:
         """Evaluate a CALDAV:free-busy-query REPORT against a collection (RFC 4791 §7.10).
 
@@ -503,6 +545,8 @@ class CoreWebDavEngine:
             collection: Target CollectionPath (regular or calendar collection).
             query: FreeBusyQuery IR representation of the request.
             depth: HTTP Depth header value ("0", "1", or "infinity").
+            allowed_hrefs: Optional collection of resource hrefs for which the caller holds
+                CALDAV:read-free-busy or DAV:read; when set, other resources are excluded.
 
         Returns:
             Serialized iCalendar VCALENDAR string containing a single VFREEBUSY component.
@@ -511,6 +555,8 @@ class CoreWebDavEngine:
             return build_free_busy_calendar((), query.time_range)
 
         resources = await store.get_resources(collection)
+        if allowed_hrefs is not None:
+            resources = [res for res in resources if res.href in allowed_hrefs]
         default_tz = await self._resolve_collection_default_tz(store, collection)
         return build_free_busy_calendar(
             (res.ics_data for res in resources),
@@ -523,6 +569,8 @@ class CoreWebDavEngine:
         store: LocalStore,
         query: CalendarMultigetQuery,
         collection: CollectionPath | None = None,
+        *,
+        allowed_hrefs: Collection[str] | None = None,
     ) -> ReportMultiStatus:
         """Resolve specific resource paths for calendar-multiget.
 
@@ -530,6 +578,7 @@ class CoreWebDavEngine:
             store: LocalStore database instance.
             query: CalendarMultigetQuery IR representation of the request.
             collection: Optional target CollectionPath to scope requested hrefs.
+            allowed_hrefs: Optional collection of resource hrefs the caller may read.
 
         Returns:
             ReportMultiStatus containing resolved resources.
@@ -548,6 +597,9 @@ class CoreWebDavEngine:
                 missing.append(href)
                 continue
             if collection is not None and res_path.collection_path != collection:
+                missing.append(href)
+                continue
+            if allowed_hrefs is not None and res_path.canonical not in allowed_hrefs:
                 missing.append(href)
                 continue
             resource = await store.get_resource(res_path)
@@ -590,7 +642,7 @@ class CoreWebDavEngine:
                     if p not in principals:
                         principals.append(p)
         else:
-            principal = await principal_store.get_principal(query.user_id)
+            principal = await _safe_get_principal(principal_store, query.user_id)
             if principal:
                 principals.append(principal)
 
