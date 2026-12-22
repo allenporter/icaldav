@@ -11,7 +11,6 @@ import hashlib
 import re
 from dataclasses import dataclass
 from enum import StrEnum
-from functools import cached_property
 from typing import Protocol
 
 from yarl import URL
@@ -70,24 +69,9 @@ class PrincipalStore(Protocol):
         ...
 
 
-_URL_SPECIAL_CHARS = frozenset(":?#%\\")
-
-
 def _canonicalize_path(raw: str) -> str:
     """Normalize a raw path or URL string to a canonical leading-slash path."""
-    s = raw.strip()
-    if not s:
-        return "/"
-    if (
-        not any(ord(ch) < 0x20 or ch in _URL_SPECIAL_CHARS for ch in s)
-        and "//" not in s
-        and "/." not in s
-        and not s.startswith(".")
-    ):
-        if not s.startswith("/"):
-            s = "/" + s
-        return s.rstrip("/") if s != "/" else s
-    p = URL(s).path.strip()
+    p = URL(str(raw)).path.strip()
     if not p.startswith("/"):
         p = "/" + p
     return p.rstrip("/") if p != "/" else p
@@ -165,13 +149,13 @@ class ResourcePath:
             return raw
         return cls(path=_canonicalize_path(str(raw)))
 
-    @cached_property
+    @property
     def collection_path(self) -> CollectionPath:
         """Derive the parent CollectionPath."""
         parent_str = self.path.rsplit("/", 1)[0]
-        return CollectionPath(path=parent_str or "/")
+        return CollectionPath.parse(parent_str)
 
-    @cached_property
+    @property
     def filename(self) -> str:
         """Extract the filename component (e.g. 'event1.ics')."""
         return self.path.rsplit("/", 1)[-1]
@@ -214,14 +198,6 @@ class CalendarResource:
     def href(self) -> str:
         """Return canonical href string for backwards compatibility."""
         return self.path.canonical
-
-
-@dataclass(frozen=True)
-class CollectionResourceMetadata:
-    """Batched dead properties and ACL JSON for all live resources in a collection."""
-
-    properties: dict[str, dict[PropertyTag, str]]
-    acls: dict[str, str]
 
 
 class LocalStore(Protocol):
@@ -473,12 +449,6 @@ class LocalStore(Protocol):
         """Persist serialized ACL JSON for `path` (RFC 3744 §8.1)."""
         ...
 
-    async def get_collection_properties_and_acls(
-        self, collection: CollectionPath
-    ) -> CollectionResourceMetadata:
-        """Fetch dead properties and ACL JSON for all live resources in `collection`."""
-        ...
-
     async def close(self) -> None:
         """Close underlying storage resources."""
         ...
@@ -652,22 +622,22 @@ class ReportResource:
     etag: str
     ics_data: str | None = None
 
-    @cached_property
+    @property
     def normalized_etag(self) -> str:
         """Return the entity tag stripped of surrounding quotes."""
         return self.etag.strip('"')
 
-    @cached_property
+    @property
     def resource_path(self) -> ResourcePath:
         """Return the strongly-typed ResourcePath object for this resource."""
         return ResourcePath.parse(self.href)
 
-    @cached_property
+    @property
     def normalized_href(self) -> str:
         """Return the canonical normalized URI href string for this resource."""
         return self.resource_path.canonical
 
-    @cached_property
+    @property
     def extracted_uid(self) -> str | None:
         """Extract iCalendar UID from raw ics_data using regex."""
         if not self.ics_data:

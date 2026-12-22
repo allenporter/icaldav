@@ -18,7 +18,6 @@ from typing import Any
 from icaldav.store.types import (
     CalendarResource,
     CollectionPath,
-    CollectionResourceMetadata,
     InvalidSyncTokenError,
     PropertyTag,
     ResourcePath,
@@ -110,20 +109,17 @@ def _resolve_sync_sequence(
     return seq
 
 
-class SQLiteStore:
-    """Persistent calendar storage backed by an SQLite database.
-
-    Features:
-        - Full persistence across server/client restarts.
-        - Incremental sync tokens per collection.
-        - Deletion tombstone tracking for delta synchronization (RFC 6578).
-    """
+class _SQLiteBase:
+    """Shared SQLite connection, schema initialization, lock, and transaction plumbing."""
 
     def __init__(self, db_path: str | Path = ":memory:") -> None:
-        """Initialize SQLiteStore with database file path."""
+        """Initialize SQLite store with database file path."""
         self._db_path = str(db_path)
         self._lock = asyncio.Lock()
         self._conn: sqlite3.Connection | None = None
+
+    def _on_connect(self, conn: sqlite3.Connection) -> None:
+        """Hook for subclasses to run post-schema setup on a newly opened connection."""
 
     def _get_connection(self) -> sqlite3.Connection:
         """Get or initialize SQLite connection and schema."""
@@ -140,6 +136,7 @@ class SQLiteStore:
                 conn.execute("PRAGMA journal_mode = WAL;")
                 conn.executescript(_load_schema())
                 conn.autocommit = sqlite3.LEGACY_TRANSACTION_CONTROL
+                self._on_connect(conn)
             except BaseException:
                 conn.close()
                 raise
@@ -169,6 +166,16 @@ class SQLiteStore:
         """Run a synchronous database function under the store lock."""
         async with self._lock:
             return await asyncio.to_thread(self._run_sync, fn, *args)
+
+
+class SQLiteStore(_SQLiteBase):
+    """Persistent calendar storage backed by an SQLite database.
+
+    Features:
+        - Full persistence across server/client restarts.
+        - Incremental sync tokens per collection.
+        - Deletion tombstone tracking for delta synchronization (RFC 6578).
+    """
 
     def _sync_get_sync_token(self, coll_str: str) -> str | None:
         conn = self._get_connection()
@@ -752,43 +759,3 @@ class SQLiteStore:
     ) -> None:
         """Persist serialized ACL JSON for `path`."""
         await self._execute_sync(self._sync_set_acl, _normalize_path(path), acl_json)
-
-    def _sync_get_collection_properties_and_acls(
-        self, coll_str: str
-    ) -> CollectionResourceMetadata:
-        conn = self._get_connection()
-        prop_rows = conn.execute(
-            """
-            SELECT p.path, p.namespace, p.name, p.value
-            FROM properties p
-            JOIN resources r ON r.path = p.path
-            WHERE r.collection_path = ?
-            """,
-            (coll_str,),
-        ).fetchall()
-        props_by_path: dict[str, dict[PropertyTag, str]] = {}
-        for row in prop_rows:
-            props_by_path.setdefault(row["path"], {})[
-                PropertyTag(row["namespace"], row["name"])
-            ] = row["value"]
-
-        acl_rows = conn.execute(
-            """
-            SELECT a.path, a.acl_json
-            FROM acls a
-            JOIN resources r ON r.path = a.path
-            WHERE r.collection_path = ?
-            """,
-            (coll_str,),
-        ).fetchall()
-        acls_by_path = {row["path"]: str(row["acl_json"]) for row in acl_rows}
-        return CollectionResourceMetadata(properties=props_by_path, acls=acls_by_path)
-
-    async def get_collection_properties_and_acls(
-        self, collection: CollectionPath | str
-    ) -> CollectionResourceMetadata:
-        """Fetch dead properties and ACL JSON for all live resources in `collection`."""
-        coll = CollectionPath.parse(collection)
-        return await self._execute_sync(
-            self._sync_get_collection_properties_and_acls, coll.canonical
-        )

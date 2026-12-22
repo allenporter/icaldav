@@ -8,12 +8,10 @@ RFC References:
 
 from __future__ import annotations
 
-import asyncio
 import sqlite3
 from pathlib import Path
-from typing import Any
 
-from icaldav.store.sqlite import _load_schema
+from icaldav.store.sqlite import _SQLiteBase
 from icaldav.store.types import PrincipalInfo
 
 _UPSERT_PRINCIPAL_SQL = """
@@ -50,7 +48,7 @@ def _row_to_principal(row: sqlite3.Row) -> PrincipalInfo:
     )
 
 
-class SQLitePrincipalStore:
+class SQLitePrincipalStore(_SQLiteBase):
     """Persistent multi-user principal directory store backed by SQLite.
 
     Features:
@@ -67,9 +65,7 @@ class SQLitePrincipalStore:
         initial_principals: list[PrincipalInfo] | None = None,
     ) -> None:
         """Initialize SQLitePrincipalStore with database file path."""
-        self._db_path = str(db_path)
-        self._lock = asyncio.Lock()
-        self._conn: sqlite3.Connection | None = None
+        super().__init__(db_path)
         self._initialized = False
         self._initial_principals = initial_principals
         if default_user_id is None and initial_principals:
@@ -106,56 +102,11 @@ class SQLitePrincipalStore:
                 conn.rollback()
             raise
 
-    def _get_connection(self) -> sqlite3.Connection:
-        """Get or initialize SQLite connection and schema."""
-        if self._conn is None:
-            conn = sqlite3.connect(
-                self._db_path,
-                check_same_thread=False,
-                autocommit=True,
-            )
-            try:
-                conn.row_factory = sqlite3.Row
-                conn.execute("PRAGMA foreign_keys = ON;")
-                conn.execute("PRAGMA busy_timeout = 5000;")
-                conn.execute("PRAGMA journal_mode = WAL;")
-                conn.executescript(_load_schema())
-                conn.autocommit = sqlite3.LEGACY_TRANSACTION_CONTROL
-                is_empty = (
-                    conn.execute("SELECT 1 FROM principals LIMIT 1").fetchone() is None
-                )
-                if not self._initialized or is_empty:
-                    self._seed_initial_principals(conn)
-                    self._initialized = True
-            except BaseException:
-                conn.close()
-                raise
-            self._conn = conn
-        return self._conn
-
-    async def close(self) -> None:
-        """Close the underlying SQLite connection."""
-        async with self._lock:
-            if self._conn is not None:
-                self._conn.close()
-                self._conn = None
-
-    def _run_sync(self, fn: Any, *args: Any) -> Any:
-        conn = self._get_connection()
-        try:
-            result = fn(*args)
-            if conn.in_transaction:
-                conn.commit()
-            return result
-        except BaseException:
-            if conn.in_transaction:
-                conn.rollback()
-            raise
-
-    async def _execute_sync(self, fn: Any, *args: Any) -> Any:
-        """Run a synchronous database function under the store lock."""
-        async with self._lock:
-            return await asyncio.to_thread(self._run_sync, fn, *args)
+    def _on_connect(self, conn: sqlite3.Connection) -> None:
+        is_empty = conn.execute("SELECT 1 FROM principals LIMIT 1").fetchone() is None
+        if not self._initialized or is_empty:
+            self._seed_initial_principals(conn)
+            self._initialized = True
 
     @classmethod
     def create_single_user(
@@ -165,8 +116,6 @@ class SQLitePrincipalStore:
         calendar_home_path: str = "/",
         email: str = "mailto:user@localhost",
         display_name: str | None = None,
-        *,
-        db_path: str | Path = ":memory:",
     ) -> SQLitePrincipalStore:
         """Factory method creating a single-user SQLite principal store."""
         p = PrincipalInfo(
@@ -177,7 +126,7 @@ class SQLitePrincipalStore:
             display_name=display_name,
         )
         return cls(
-            db_path=db_path,
+            db_path=":memory:",
             default_user_id=user_id,
             initial_principals=[p],
         )

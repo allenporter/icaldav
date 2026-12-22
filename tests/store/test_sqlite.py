@@ -282,38 +282,3 @@ async def test_sqlite_store_self_move_semantics() -> None:
     )
     assert tomb_count == 0
     await store.close()
-
-
-@pytest.mark.asyncio
-async def test_sqlite_store_batched_collection_properties_and_acls() -> None:
-    """get_collection_properties_and_acls returns properties and ACLs for live resources only."""
-    store = SQLiteStore(":memory:")
-    coll = CollectionPath.parse("/work")
-    other = CollectionPath.parse("/other")
-    await store.create_collection(coll)
-    await store.create_collection(other)
-
-    p1 = ResourcePath.parse("/work/e1.ics")
-    p2 = ResourcePath.parse("/work/e2.ics")
-    p_other = ResourcePath.parse("/other/e3.ics")
-    tag = PropertyTag("urn:example:ns", "label")
-
-    await store.save_resource(
-        CalendarResource(path=p1, etag="e1", ics_data=SAMPLE_ICS_1, uid="123")
-    )
-    await store.save_resource(
-        CalendarResource(path=p2, etag="e2", ics_data=SAMPLE_ICS_2, uid="456")
-    )
-    await store.save_resource(
-        CalendarResource(path=p_other, etag="e3", ics_data=SAMPLE_ICS_1, uid="123")
-    )
-    await store.set_properties(coll, {tag: "collection-prop"})
-    await store.set_properties(p1, {tag: "one"})
-    await store.set_acl(p2, '[{"grant":"read"}]')
-    await store.set_properties(p_other, {tag: "other"})
-    await store.set_acl(p_other, '[{"grant":"write"}]')
-
-    meta = await store.get_collection_properties_and_acls(coll)
-    assert meta.properties == {"/work/e1.ics": {tag: "one"}}
-    assert meta.acls == {"/work/e2.ics": '[{"grant":"read"}]'}
-    await store.close()

@@ -8,8 +8,6 @@ RFC References:
 
 from __future__ import annotations
 
-from pathlib import Path
-
 from icaldav.store.sqlite_principal import SQLitePrincipalStore
 from icaldav.store.types import PrincipalInfo, PrincipalStore
 
@@ -51,11 +49,8 @@ class InMemoryPrincipalStore(SQLitePrincipalStore):
         calendar_home_path: str = "/",
         email: str = "mailto:user@localhost",
         display_name: str | None = None,
-        *,
-        db_path: str | Path = ":memory:",
     ) -> InMemoryPrincipalStore:
         """Factory method creating a single-user in-memory principal store."""
-        _ = db_path
         p = PrincipalInfo(
             user_id=user_id,
             principal_path=principal_path,
