@@ -1,19 +1,61 @@
-"""WebDAV / CalDAV Access Control domain models and privilege tree (RFC 3744, RFC 4791 §6.1).
+"""WebDAV / CalDAV Access Control domain models, privilege tree, and validation (RFC 3744, RFC 4791 §6.1).
 
 RFC References:
     - RFC 3744 Section 3: Privileges and Aggregation of Predefined Privileges (§3.12).
     - RFC 3744 Section 5.3: DAV:supported-privilege-set.
     - RFC 3744 Section 5.4: DAV:current-user-privilege-set.
     - RFC 3744 Section 5.5: DAV:acl.
+    - RFC 3744 Section 8.1: ACL Method & Preconditions (§8.1.1).
     - RFC 4791 Section 6.1.1: CALDAV:read-free-busy Privilege.
 """
 
 from __future__ import annotations
 
+import json
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass
+from enum import StrEnum
 
 from icaldav.store.types import PropertyTag
 from icaldav.xml.namespaces import CALDAV, DAV, CalDavPrivilege, DavPrivilege
+
+
+class PrincipalMatchKind(StrEnum):
+    """Principal matching mode inside an RFC 3744 §5.5.1 `<DAV:principal>` element."""
+
+    HREF = "href"
+    """Matches a specific principal resource identified by `<DAV:href>`."""
+
+    ALL = "all"
+    """Matches any principal (`<DAV:all/>`)."""
+
+    AUTHENTICATED = "authenticated"
+    """Matches any authenticated principal (`<DAV:authenticated/>`)."""
+
+    UNAUTHENTICATED = "unauthenticated"
+    """Matches an unauthenticated request (`<DAV:unauthenticated/>`)."""
+
+    SELF = "self"
+    """Matches when the target resource is the current user's principal (`<DAV:self/>`)."""
+
+    PROPERTY = "property"
+    """Matches the principal URL in a named property on the resource (`<DAV:property>`)."""
+
+
+class AclPrecondition(StrEnum):
+    """RFC 3744 §8.1.1 ACL precondition error condition names."""
+
+    RECOGNIZED_PRINCIPAL = "recognized-principal"
+    NOT_SUPPORTED_PRIVILEGE = "not-supported-privilege"
+    NO_ABSTRACT = "no-abstract"
+
+
+class AclPreconditionError(ValueError):
+    """Raised when an RFC 3744 §8.1.1 ACL precondition is violated."""
+
+    def __init__(self, condition: AclPrecondition, message: str = "") -> None:
+        super().__init__(message or f"RFC 3744 §8.1.1 precondition failed: {condition}")
+        self.condition = condition
 
 
 @dataclass(frozen=True)
@@ -37,8 +79,17 @@ class SupportedPrivilege:
 class AccessControlEntry:
     """Domain representation of a single RFC 3744 §5.5 `<DAV:ace>` entry."""
 
-    principal_href: str
-    """Principal URL href matching a specific principal (`<DAV:href>`)."""
+    principal_href: str | None = None
+    """Principal URL href when `principal_kind == PrincipalMatchKind.HREF`."""
+
+    principal_kind: PrincipalMatchKind = PrincipalMatchKind.HREF
+    """Type of principal matcher (`href`, `all`, `authenticated`, `unauthenticated`, `self`, `property`)."""
+
+    principal_property: PropertyTag | None = None
+    """Property tag when `principal_kind == PrincipalMatchKind.PROPERTY`."""
+
+    invert: bool = False
+    """If True, matches principals NOT matching this ACE's principal (`<DAV:invert>`)."""
 
     grant: tuple[PropertyTag, ...] = ()
     """Privileges granted by this ACE (mutually exclusive with `deny`)."""
@@ -49,9 +100,24 @@ class AccessControlEntry:
     protected: bool = False
     """Whether this ACE is server-protected (`<DAV:protected/>`, RFC 3744 §5.5.3)."""
 
+    inherited_href: str | None = None
+    """Source URL if this ACE is inherited (`<DAV:inherited><DAV:href>...</DAV:href></DAV:inherited>`)."""
+
     def __post_init__(self) -> None:
-        if not self.principal_href:
-            raise ValueError("AccessControlEntry requires a non-empty principal_href")
+        if self.principal_kind == PrincipalMatchKind.HREF:
+            if not self.principal_href or self.principal_property is not None:
+                raise ValueError(
+                    "AccessControlEntry with HREF requires non-empty principal_href and no principal_property"
+                )
+        elif self.principal_kind == PrincipalMatchKind.PROPERTY:
+            if self.principal_property is None or self.principal_href is not None:
+                raise ValueError(
+                    "AccessControlEntry with PROPERTY requires principal_property and no principal_href"
+                )
+        elif self.principal_href is not None or self.principal_property is not None:
+            raise ValueError(
+                f"PrincipalMatchKind.{self.principal_kind.name} must not set principal_href or principal_property"
+            )
         if bool(self.grant) == bool(self.deny):
             raise ValueError(
                 "AccessControlEntry requires exactly one non-empty grant or deny privilege tuple"
@@ -116,6 +182,22 @@ DEFAULT_SUPPORTED_PRIVILEGES: tuple[SupportedPrivilege, ...] = (
 )
 
 
+def _collect_privilege_sets(
+    tree: tuple[SupportedPrivilege, ...],
+) -> tuple[set[PropertyTag], set[PropertyTag]]:
+    """Return `(all_tags, abstract_tags)` from a SupportedPrivilege tree."""
+    all_tags: set[PropertyTag] = set()
+    abstract_tags: set[PropertyTag] = set()
+    for node in tree:
+        all_tags.add(node.tag)
+        if node.abstract:
+            abstract_tags.add(node.tag)
+        sub_all, sub_abs = _collect_privilege_sets(node.children)
+        all_tags.update(sub_all)
+        abstract_tags.update(sub_abs)
+    return all_tags, abstract_tags
+
+
 def flatten_non_abstract_privileges(
     tree: tuple[SupportedPrivilege, ...] = DEFAULT_SUPPORTED_PRIVILEGES,
 ) -> list[PropertyTag]:
@@ -143,3 +225,82 @@ def default_owner_acl(owner_href: str | None) -> list[AccessControlEntry]:
             grant=(PropertyTag(DAV, DavPrivilege.ALL),),
         )
     ]
+
+
+def validate_acl_aces(
+    aces: Sequence[AccessControlEntry],
+    *,
+    known_principal_paths: Collection[str],
+    supported_privileges: tuple[SupportedPrivilege, ...] = DEFAULT_SUPPORTED_PRIVILEGES,
+) -> None:
+    """Validate submitted ACEs against RFC 3744 §8.1.1 preconditions.
+
+    Raises:
+        AclPreconditionError: With the RFC 3744 §8.1.1 error condition name.
+    """
+    all_privs, abstract_privs = _collect_privilege_sets(supported_privileges)
+    for ace in aces:
+        if (
+            ace.principal_kind == PrincipalMatchKind.HREF
+            and ace.principal_href not in known_principal_paths
+        ):
+            raise AclPreconditionError(
+                AclPrecondition.RECOGNIZED_PRINCIPAL,
+                f"Unrecognized principal URL: {ace.principal_href!r}",
+            )
+        for priv in ace.grant or ace.deny:
+            if priv not in all_privs:
+                raise AclPreconditionError(
+                    AclPrecondition.NOT_SUPPORTED_PRIVILEGE,
+                    f"Unsupported privilege: {priv}",
+                )
+            if priv in abstract_privs:
+                raise AclPreconditionError(
+                    AclPrecondition.NO_ABSTRACT,
+                    f"Abstract privilege cannot be set in ACE: {priv}",
+                )
+
+
+def serialize_acl(aces: Sequence[AccessControlEntry]) -> str:
+    """Serialize ACEs into a canonical JSON string for store persistence."""
+    payload = [
+        {
+            "principal_kind": ace.principal_kind.value,
+            "principal_href": ace.principal_href,
+            "principal_property": (
+                [ace.principal_property.namespace, ace.principal_property.name]
+                if ace.principal_property is not None
+                else None
+            ),
+            "invert": ace.invert,
+            "grant": [[p.namespace, p.name] for p in ace.grant],
+            "deny": [[p.namespace, p.name] for p in ace.deny],
+            "protected": ace.protected,
+            "inherited_href": ace.inherited_href,
+        }
+        for ace in aces
+    ]
+    return json.dumps(payload, separators=(",", ":"))
+
+
+def deserialize_acl(raw: str) -> list[AccessControlEntry]:
+    """Deserialize a JSON string from store persistence into AccessControlEntry objects."""
+    items = json.loads(raw)
+    result: list[AccessControlEntry] = []
+    for item in items:
+        prop_raw = item.get("principal_property")
+        result.append(
+            AccessControlEntry(
+                principal_kind=PrincipalMatchKind(item["principal_kind"]),
+                principal_href=item.get("principal_href"),
+                principal_property=(
+                    PropertyTag(prop_raw[0], prop_raw[1]) if prop_raw else None
+                ),
+                invert=bool(item.get("invert", False)),
+                grant=tuple(PropertyTag(p[0], p[1]) for p in item.get("grant", ())),
+                deny=tuple(PropertyTag(p[0], p[1]) for p in item.get("deny", ())),
+                protected=bool(item.get("protected", False)),
+                inherited_href=item.get("inherited_href"),
+            )
+        )
+    return result

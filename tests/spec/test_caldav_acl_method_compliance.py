@@ -1,8 +1,7 @@
 """Live wire compliance suite for `I-ACL-003` (RFC 3744 §8.1 ACL Method & Preconditions).
 
 Runs clean-room RFC 3744 §8.1 invariants against `CalDavRouter` over real HTTP via the
-zero-fixup `CalDavWireBridge` on both `memory` and `sqlite` backends. Unimplemented
-`ACL` method functionality is tracked as `@pytest.mark.xfail(strict=True)` burndowns.
+zero-fixup `CalDavWireBridge` on both `memory` and `sqlite` backends.
 """
 
 from __future__ import annotations
@@ -238,10 +237,6 @@ async def test_control_default_acl_readable_via_propfind(backend: StoreBackend) 
         ]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="RFC 3744 §8.1: ACL HTTP method not yet implemented (returns 405)",
-)
 @pytest.mark.parametrize("backend", BACKENDS)
 async def test_i_acl_003_replace_aces_exact_order(backend: StoreBackend) -> None:
     """I-ACL-003: ACL replaces non-protected ACEs with exact ordered grant/deny/invert list."""
@@ -292,10 +287,6 @@ async def test_i_acl_003_replace_aces_exact_order(backend: StoreBackend) -> None
         assert violations == []
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="RFC 3744 §8.1: ACL HTTP method not yet implemented (returns 405)",
-)
 @pytest.mark.parametrize("backend", BACKENDS)
 async def test_i_acl_003_empty_acl_clears_mutable_aces(backend: StoreBackend) -> None:
     """I-ACL-003: Empty <DAV:acl/> clears all mutable ACEs on a calendar object resource."""
@@ -325,10 +316,6 @@ async def test_i_acl_003_empty_acl_clears_mutable_aces(backend: StoreBackend) ->
         assert violations == []
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="RFC 3744 §8.1: ACL HTTP method not yet implemented (returns 405)",
-)
 @pytest.mark.parametrize("backend", BACKENDS)
 async def test_i_acl_003_missing_resource_returns_404(backend: StoreBackend) -> None:
     """I-ACL-003: ACL on a non-existent resource returns 404 Not Found."""
@@ -341,10 +328,6 @@ async def test_i_acl_003_missing_resource_returns_404(backend: StoreBackend) -> 
         assert resp.status == 404
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="RFC 3744 §8.1.5: ACL HTTP method not yet implemented (returns 405)",
-)
 @pytest.mark.parametrize("backend", BACKENDS)
 async def test_i_acl_003_malformed_ace_returns_400_and_preserves_acl(
     backend: StoreBackend,
@@ -374,10 +357,6 @@ async def test_i_acl_003_malformed_ace_returns_400_and_preserves_acl(
         assert violations == []
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="RFC 3744 §8.1.1: ACL HTTP method not yet implemented (returns 405)",
-)
 @pytest.mark.parametrize("backend", BACKENDS)
 async def test_i_acl_003_unsupported_privilege_returns_precondition_error(
     backend: StoreBackend,
@@ -411,10 +390,6 @@ async def test_i_acl_003_unsupported_privilege_returns_precondition_error(
         assert violations == []
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="RFC 3744 §8.1.1: ACL HTTP method not yet implemented (returns 405)",
-)
 @pytest.mark.parametrize("backend", BACKENDS)
 async def test_i_acl_003_unrecognized_principal_returns_precondition_error(
     backend: StoreBackend,

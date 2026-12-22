@@ -389,6 +389,16 @@ class LocalStore(Protocol):
         """
         ...
 
+    async def get_acl(self, path: CollectionPath | ResourcePath | str) -> str | None:
+        """Retrieve serialized ACL JSON for `path`, or None if using the default ACL (RFC 3744 §8.1)."""
+        ...
+
+    async def set_acl(
+        self, path: CollectionPath | ResourcePath | str, acl_json: str
+    ) -> None:
+        """Persist serialized ACL JSON for `path` (RFC 3744 §8.1)."""
+        ...
+
 
 @dataclass(frozen=True)
 class SyncToken:
@@ -536,6 +546,9 @@ class ResourceTarget:
     custom_properties: dict[PropertyTag, str] | None = None
     max_resource_size: int | None = None
     """Optional maximum calendar object resource size in octets (RFC 4791 §5.2.5)."""
+
+    acl_json: str | None = None
+    """Optional serialized per-resource ACL JSON (RFC 3744 §5.5, §8.1)."""
 
 
 @dataclass

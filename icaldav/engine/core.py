@@ -18,6 +18,7 @@ from icaldav.engine.acl import (
     AccessControlEntry,
     SupportedPrivilege,
     default_owner_acl,
+    deserialize_acl,
 )
 from icaldav.engine.freebusy import build_free_busy_calendar
 from icaldav.engine.models import (
@@ -104,6 +105,8 @@ def _resolve_current_user_privilege_set(ctx: ResourceTarget) -> list[PropertyTag
 
 
 def _resolve_acl(ctx: ResourceTarget) -> list[AccessControlEntry]:
+    if ctx.acl_json is not None:
+        return deserialize_acl(ctx.acl_json)
     owner_href = ctx.principal.principal_path if ctx.principal else None
     return default_owner_acl(owner_href)
 
@@ -353,6 +356,7 @@ class CoreWebDavEngine:
                 custom_props = await store.get_properties(res_path)
 
         # 1. Evaluate target itself
+        acl_json = await store.get_acl(href)
         ctx = ResourceTarget(
             href=href,
             kind=kind,
@@ -364,6 +368,7 @@ class CoreWebDavEngine:
             max_resource_size=self.max_resource_size
             if kind == ResourceKind.CALENDAR
             else None,
+            acl_json=acl_json,
         )
         responses.append(self._evaluate_target(ctx, query.requested_props))
 
@@ -373,12 +378,14 @@ class CoreWebDavEngine:
             resources = await store.get_resources(coll_path)
             for res in resources:
                 child_props = await store.get_properties(res.path)
+                child_acl = await store.get_acl(res.path)
                 child_ctx = ResourceTarget(
                     href=res.href,
                     kind=ResourceKind.RESOURCE,
                     principal=principal,
                     etag=res.etag,
                     custom_properties=child_props,
+                    acl_json=child_acl,
                 )
                 responses.append(
                     self._evaluate_target(child_ctx, query.requested_props)

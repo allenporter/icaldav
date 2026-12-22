@@ -1,0 +1,61 @@
+"""Unit tests for RFC 3744 §8.1 ACL request XML parsing."""
+
+import pytest
+
+from icaldav.engine.acl import PrincipalMatchKind
+from icaldav.store.types import PropertyTag
+from icaldav.xml.acl.request import parse_acl_request
+from icaldav.xml.namespaces import CALDAV, DAV, CalDavPrivilege, DavPrivilege, DavProp
+
+
+def test_parse_acl_request_empty_acl() -> None:
+    """Empty <DAV:acl/> parses to an empty ACE list."""
+    assert parse_acl_request(b'<D:acl xmlns:D="DAV:"/>') == []
+
+
+def test_parse_acl_request_all_principal_kinds_and_invert() -> None:
+    """Parses href, all, authenticated, unauthenticated, self, property, and invert."""
+    xml = (
+        b'<D:acl xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">'
+        b"<D:ace><D:principal><D:href>/principals/alice/</D:href></D:principal>"
+        b"<D:grant><D:privilege><D:all/></D:privilege></D:grant></D:ace>"
+        b"<D:ace><D:principal><D:authenticated/></D:principal>"
+        b"<D:grant><D:privilege><C:read-free-busy/></D:privilege></D:grant></D:ace>"
+        b"<D:ace><D:invert><D:principal><D:property><D:owner/></D:property></D:principal></D:invert>"
+        b"<D:deny><D:privilege><D:write/></D:privilege></D:deny></D:ace>"
+        b"</D:acl>"
+    )
+    aces = parse_acl_request(xml)
+    assert len(aces) == 3
+    assert aces[0].principal_kind == PrincipalMatchKind.HREF
+    assert aces[0].principal_href == "/principals/alice/"
+    assert aces[0].grant == (PropertyTag(DAV, DavPrivilege.ALL),)
+    assert aces[1].principal_kind == PrincipalMatchKind.AUTHENTICATED
+    assert aces[1].grant == (PropertyTag(CALDAV, CalDavPrivilege.READ_FREE_BUSY),)
+    assert aces[2].principal_kind == PrincipalMatchKind.PROPERTY
+    assert aces[2].principal_property == PropertyTag(DAV, DavProp.OWNER)
+    assert aces[2].invert is True
+    assert aces[2].deny == (PropertyTag(DAV, DavPrivilege.WRITE),)
+
+
+@pytest.mark.parametrize(
+    "bad_xml",
+    [
+        b"",
+        b"<not-xml",
+        b'<D:propfind xmlns:D="DAV:"/>',
+        b'<D:acl xmlns:D="DAV:"><D:bogus/></D:acl>',
+        b'<D:acl xmlns:D="DAV:"><D:ace><D:principal><D:all/></D:principal><D:grant><D:privilege><D:read/></D:privilege></D:grant><D:deny><D:privilege><D:write/></D:privilege></D:deny></D:ace></D:acl>',
+        b'<D:acl xmlns:D="DAV:"><D:ace><D:principal><D:all/></D:principal><D:grant><D:privilege><D:read/></D:privilege></D:grant><D:protected/></D:ace></D:acl>',
+        b'<D:acl xmlns:D="DAV:"><D:ace><D:principal><D:all/></D:principal><D:grant><D:privilege><D:read/></D:privilege></D:grant><D:inherited><D:href>/</D:href></D:inherited></D:ace></D:acl>',
+        b'<D:acl xmlns:D="DAV:"><D:ace><D:principal><D:all/></D:principal><D:grant><D:privilege><D:read>junk</D:read></D:privilege></D:grant></D:ace></D:acl>',
+        b'<D:acl xmlns:D="DAV:"><D:ace><D:principal><D:property><D:owner>junk</D:owner></D:property></D:principal><D:grant><D:privilege><D:read/></D:privilege></D:grant></D:ace></D:acl>',
+        b'<D:acl xmlns:D="DAV:"><D:ace><D:principal><D:href/></D:principal><D:grant><D:privilege><D:read/></D:privilege></D:grant></D:ace></D:acl>',
+        b'<D:acl xmlns:D="DAV:"><D:ace><D:principal><D:all/></D:principal><D:grant/></D:ace></D:acl>',
+        b'<D:acl xmlns:D="DAV:"><D:ace><D:invert><D:href>/p/</D:href></D:invert><D:grant><D:privilege><D:read/></D:privilege></D:grant></D:ace></D:acl>',
+    ],
+)
+def test_parse_acl_request_rejects_malformed_xml(bad_xml: bytes) -> None:
+    """Malformed ACL XML or ACE syntax raises ValueError."""
+    with pytest.raises(ValueError):
+        parse_acl_request(bad_xml)
