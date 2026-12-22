@@ -53,9 +53,7 @@ def test_all_policy_config_modes_exercised_by_json_examples() -> None:
         for mode in ex.policy_modes
     }
     uncovered = sorted(all_modes - covered_modes)
-    assert not uncovered, (
-        f"PolicyConfig modes missing JSON canary coverage: {uncovered}"
-    )
+    assert not uncovered, f"Uncovered policy modes: {uncovered}"
 
 
 def _positive_params() -> list[Any]:
