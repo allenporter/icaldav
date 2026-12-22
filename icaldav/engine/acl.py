@@ -15,9 +15,10 @@ import json
 from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
+from urllib.parse import urlsplit
 
 from icaldav.store.types import PropertyTag
-from icaldav.xml.namespaces import CALDAV, DAV, CalDavPrivilege, DavPrivilege
+from icaldav.xml.namespaces import CALDAV, DAV, CalDavPrivilege, DavPrivilege, DavProp
 
 
 class PrincipalMatchKind(StrEnum):
@@ -213,6 +214,137 @@ def flatten_non_abstract_privileges(
 ALL_NON_ABSTRACT_PRIVILEGES: tuple[PropertyTag, ...] = tuple(
     flatten_non_abstract_privileges()
 )
+
+
+def _build_privilege_descendants(
+    tree: tuple[SupportedPrivilege, ...],
+) -> dict[PropertyTag, frozenset[PropertyTag]]:
+    """Map each privilege tag in `tree` to itself plus all nested aggregated privileges."""
+    mapping: dict[PropertyTag, frozenset[PropertyTag]] = {}
+    for node in tree:
+        child_map = _build_privilege_descendants(node.children)
+        mapping.update(child_map)
+        descendants: set[PropertyTag] = {node.tag}
+        for child in node.children:
+            descendants.update(child_map[child.tag])
+        mapping[node.tag] = frozenset(descendants)
+    return mapping
+
+
+_DEFAULT_PRIVILEGE_DESCENDANTS: dict[PropertyTag, frozenset[PropertyTag]] = (
+    _build_privilege_descendants(DEFAULT_SUPPORTED_PRIVILEGES)
+)
+
+_OWNER_PROPERTY_TAG = PropertyTag(DAV, DavProp.OWNER)
+
+
+def _normalize_principal_href(href: str) -> str:
+    """Normalize absolute or path-only principal URLs to a canonical path without trailing slash."""
+    try:
+        path = urlsplit(href).path or href
+    except ValueError:
+        path = href
+    return path.rstrip("/") or "/"
+
+
+def _ace_matches_principal(
+    ace: AccessControlEntry,
+    *,
+    current_principal_href: str | None,
+    owner_href: str | None = None,
+    resource_href: str | None = None,
+) -> bool:
+    """Evaluate RFC 3744 §5.5.1 principal matching (including `<DAV:invert>`)."""
+    kind = ace.principal_kind
+    if kind == PrincipalMatchKind.ALL:
+        matched = True
+    elif kind == PrincipalMatchKind.AUTHENTICATED:
+        matched = current_principal_href is not None
+    elif kind == PrincipalMatchKind.UNAUTHENTICATED:
+        matched = current_principal_href is None
+    elif kind == PrincipalMatchKind.HREF:
+        matched = (
+            current_principal_href is not None
+            and ace.principal_href is not None
+            and _normalize_principal_href(current_principal_href)
+            == _normalize_principal_href(ace.principal_href)
+        )
+    elif kind == PrincipalMatchKind.SELF:
+        matched = (
+            current_principal_href is not None
+            and resource_href is not None
+            and _normalize_principal_href(current_principal_href)
+            == _normalize_principal_href(resource_href)
+        )
+    elif kind == PrincipalMatchKind.PROPERTY:
+        matched = (
+            ace.principal_property == _OWNER_PROPERTY_TAG
+            and current_principal_href is not None
+            and owner_href is not None
+            and _normalize_principal_href(current_principal_href)
+            == _normalize_principal_href(owner_href)
+        )
+    else:
+        matched = False
+    return not matched if ace.invert else matched
+
+
+def _apply_ace_privileges(
+    privs: tuple[PropertyTag, ...],
+    descendants: dict[PropertyTag, frozenset[PropertyTag]],
+    target: set[PropertyTag],
+    blocked: set[PropertyTag],
+) -> None:
+    """Apply expanded privileges from one ACE into `target` unless already settled in `blocked`."""
+    for priv in privs:
+        for expanded in descendants.get(priv, frozenset({priv})):
+            if expanded not in blocked:
+                target.add(expanded)
+
+
+def evaluate_privileges(
+    aces: Sequence[AccessControlEntry],
+    *,
+    current_principal_href: str | None,
+    owner_href: str | None = None,
+    resource_href: str | None = None,
+    supported_privileges: tuple[SupportedPrivilege, ...] = DEFAULT_SUPPORTED_PRIVILEGES,
+) -> list[PropertyTag]:
+    """Evaluate RFC 3744 §6 ordered first-match ACEs and return granted non-abstract privileges.
+
+    Per RFC 3744 §6 and §3.12:
+    - ACEs are evaluated in order; once a privilege is granted or denied by an earlier
+      matching ACE, later ACEs do not override that decision.
+    - Granting or denying an aggregate privilege applies to all aggregated sub-privileges.
+    - An aggregate privilege is only reported as granted if none of its aggregated
+      privileges were denied.
+    - Empty or non-matching ACLs fail closed (return `[]`).
+    """
+    descendants = (
+        _DEFAULT_PRIVILEGE_DESCENDANTS
+        if supported_privileges is DEFAULT_SUPPORTED_PRIVILEGES
+        else _build_privilege_descendants(supported_privileges)
+    )
+    granted: set[PropertyTag] = set()
+    denied: set[PropertyTag] = set()
+    for ace in aces:
+        if not _ace_matches_principal(
+            ace,
+            current_principal_href=current_principal_href,
+            owner_href=owner_href,
+            resource_href=resource_href,
+        ):
+            continue
+        if ace.grant:
+            _apply_ace_privileges(ace.grant, descendants, granted, denied)
+        else:
+            _apply_ace_privileges(ace.deny, descendants, denied, granted)
+
+    return [
+        priv
+        for priv in flatten_non_abstract_privileges(supported_privileges)
+        if priv in granted and not (descendants.get(priv, frozenset()) & denied)
+    ]
 
 
 def default_owner_acl(owner_href: str | None) -> list[AccessControlEntry]:

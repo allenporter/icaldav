@@ -550,6 +550,9 @@ class ResourceTarget:
     acl_json: str | None = None
     """Optional serialized per-resource ACL JSON (RFC 3744 §5.5, §8.1)."""
 
+    owner_href: str | None = None
+    """Optional canonical owner principal URL for ACL evaluation and DAV:owner (RFC 3744 §5.1)."""
+
 
 @dataclass
 class ReportResource:

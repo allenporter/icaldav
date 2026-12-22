@@ -18,12 +18,13 @@ from icaldav.engine.acl import (
     serialize_acl,
     validate_acl_aces,
 )
+from icaldav.server.handlers.access import check_privileges
 from icaldav.server.handlers.decorators import path_args
 from icaldav.store.principal import InMemoryPrincipalStore, PrincipalStore
-from icaldav.store.types import CollectionPath, LocalStore, ResourcePath
+from icaldav.store.types import CollectionPath, LocalStore, PropertyTag, ResourcePath
 from icaldav.xml.acl.request import parse_acl_request
 from icaldav.xml.error import build_dav_error_xml
-from icaldav.xml.namespaces import DAV
+from icaldav.xml.namespaces import DAV, DavPrivilege
 
 _DEFAULT_PORTS: dict[str, int] = {"http": 80, "https": 443}
 
@@ -136,6 +137,14 @@ class AclHandler:
         _ = tail
         if not await self._target_exists(request.path, collection_id, resource_id):
             return web.Response(status=404, text="Target resource not found")
+
+        if denied := await check_privileges(
+            request,
+            self.store,
+            self.principal_store,
+            [(request.path, PropertyTag(DAV, DavPrivilege.WRITE_ACL))],
+        ):
+            return denied
 
         body_bytes = await request.read()
         try:

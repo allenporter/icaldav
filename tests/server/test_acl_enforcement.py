@@ -1,0 +1,355 @@
+"""Integration tests for RFC 3744 §6/§7 ACL enforcement across all WebDAV/CalDAV handlers."""
+
+from __future__ import annotations
+
+import xml.etree.ElementTree as ET
+from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager
+
+from aiohttp import web
+from aiohttp.test_utils import TestClient, TestServer
+from aiohttp.typedefs import Handler
+
+from icaldav.server.router import create_app
+from icaldav.store.memory import MemoryStore
+from icaldav.store.principal import InMemoryPrincipalStore, PrincipalInfo
+from icaldav.xml.namespaces import DAV, qname
+
+_XML_HEADERS = {"Content-Type": "application/xml; charset=utf-8"}
+
+_ALICE = PrincipalInfo(
+    user_id="alice",
+    principal_path="/principals/alice/",
+    calendar_home_path="/",
+    email="mailto:alice@example.com",
+    display_name="Alice",
+)
+_BOB = PrincipalInfo(
+    user_id="bob",
+    principal_path="/principals/bob/",
+    calendar_home_path="/",
+    email="mailto:bob@example.com",
+    display_name="Bob",
+)
+
+_ICS_PUBLIC = (
+    b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n"
+    b"BEGIN:VEVENT\r\nUID:pub-1\r\nDTSTAMP:20260101T000000Z\r\n"
+    b"DTSTART:20260104T100000Z\r\nDTEND:20260104T110000Z\r\n"
+    b"SUMMARY:Public\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+)
+_ICS_SECRET = (
+    b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n"
+    b"BEGIN:VEVENT\r\nUID:sec-1\r\nDTSTAMP:20260101T000000Z\r\n"
+    b"DTSTART:20260104T140000Z\r\nDTEND:20260104T150000Z\r\n"
+    b"SUMMARY:Secret\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+)
+
+_ALICE_AND_BOB_READ = (
+    b'<D:acl xmlns:D="DAV:">'
+    b"<D:ace><D:principal><D:href>/principals/alice/</D:href></D:principal>"
+    b"<D:grant><D:privilege><D:all/></D:privilege></D:grant></D:ace>"
+    b"<D:ace><D:principal><D:href>/principals/bob/</D:href></D:principal>"
+    b"<D:grant><D:privilege><D:read/></D:privilege></D:grant></D:ace>"
+    b"</D:acl>"
+)
+_ALICE_ONLY = (
+    b'<D:acl xmlns:D="DAV:">'
+    b"<D:ace><D:principal><D:href>/principals/alice/</D:href></D:principal>"
+    b"<D:grant><D:privilege><D:all/></D:privilege></D:grant></D:ace>"
+    b"</D:acl>"
+)
+
+
+@web.middleware
+async def _user_middleware(
+    request: web.Request, handler: Handler
+) -> web.StreamResponse:
+    user = request.headers.get("X-Test-User")
+    if user:
+        request["user"] = user
+    return await handler(request)
+
+
+def _hdrs(
+    user: str, *, xml: bool = False, extra: dict[str, str] | None = None
+) -> dict[str, str]:
+    headers: dict[str, str] = {"X-Test-User": user}
+    if xml:
+        headers.update(_XML_HEADERS)
+    if extra:
+        headers.update(extra)
+    return headers
+
+
+@asynccontextmanager
+async def _multi_user_client() -> AsyncGenerator[
+    TestClient[web.Request, web.Application]
+]:
+    store = MemoryStore()
+    ps = InMemoryPrincipalStore(principals=[_ALICE, _BOB])
+    app = create_app(store, principal_store=ps)
+    app.middlewares.append(_user_middleware)
+    async with TestClient(TestServer(app)) as client:
+        yield client
+
+
+def _response_hrefs(body: bytes) -> set[str]:
+    root = ET.fromstring(body)
+    return {
+        (r.findtext(qname(DAV, "href")) or "")
+        for r in root.findall(qname(DAV, "response"))
+    }
+
+
+async def test_propfind_and_reports_filter_unauthorized_child_resources() -> None:
+    """PROPFIND Depth: 1, calendar-query, calendar-multiget, sync-collection, and free-busy-query exclude denied children."""
+    async with _multi_user_client() as client:
+        assert (
+            await client.request("MKCALENDAR", "/cal/", headers=_hdrs("alice"))
+        ).status == 201
+        assert (
+            await client.request(
+                "PUT", "/cal/public.ics", headers=_hdrs("alice"), data=_ICS_PUBLIC
+            )
+        ).status == 201
+        assert (
+            await client.request(
+                "PUT", "/cal/secret.ics", headers=_hdrs("alice"), data=_ICS_SECRET
+            )
+        ).status == 201
+        # Grant bob read on /cal/ and /cal/public.ics, but NOT /cal/secret.ics
+        assert (
+            await client.request(
+                "ACL",
+                "/cal/",
+                headers=_hdrs("alice", xml=True),
+                data=_ALICE_AND_BOB_READ,
+            )
+        ).status == 200
+        assert (
+            await client.request(
+                "ACL",
+                "/cal/public.ics",
+                headers=_hdrs("alice", xml=True),
+                data=_ALICE_AND_BOB_READ,
+            )
+        ).status == 200
+        assert (
+            await client.request(
+                "ACL",
+                "/cal/secret.ics",
+                headers=_hdrs("alice", xml=True),
+                data=_ALICE_ONLY,
+            )
+        ).status == 200
+
+        # 1. PROPFIND Depth: 1 excludes /cal/secret.ics
+        pf = await client.request(
+            "PROPFIND",
+            "/cal/",
+            headers=_hdrs("bob", xml=True, extra={"Depth": "1"}),
+            data=b'<D:propfind xmlns:D="DAV:"><D:prop><D:getetag/></D:prop></D:propfind>',
+        )
+        assert pf.status == 207
+        pf_hrefs = _response_hrefs(await pf.read())
+        assert "/cal/public.ics" in pf_hrefs
+        assert "/cal/secret.ics" not in pf_hrefs
+
+        # 2. calendar-query excludes /cal/secret.ics
+        cq = await client.request(
+            "REPORT",
+            "/cal/",
+            headers=_hdrs("bob", xml=True, extra={"Depth": "1"}),
+            data=(
+                b'<C:calendar-query xmlns:C="urn:ietf:params:xml:ns:caldav" xmlns:D="DAV:">'
+                b"<D:prop><D:getetag/><C:calendar-data/></D:prop>"
+                b'<C:filter><C:comp-filter name="VCALENDAR"/></C:filter>'
+                b"</C:calendar-query>"
+            ),
+        )
+        assert cq.status == 207
+        cq_body = await cq.read()
+        assert b"Public" in cq_body
+        assert b"Secret" not in cq_body
+
+        # 3. calendar-multiget on /cal/ denies /cal/secret.ics data, and REPORT / checks '/' DAV:read
+        mg_body = (
+            b'<C:calendar-multiget xmlns:C="urn:ietf:params:xml:ns:caldav" xmlns:D="DAV:">'
+            b"<D:prop><D:getetag/><C:calendar-data/></D:prop>"
+            b"<D:href>/cal/public.ics</D:href><D:href>/cal/secret.ics</D:href>"
+            b"</C:calendar-multiget>"
+        )
+        mg_cal = await client.request(
+            "REPORT", "/cal/", headers=_hdrs("bob", xml=True), data=mg_body
+        )
+        assert mg_cal.status == 207
+        mg_cal_bytes = await mg_cal.read()
+        assert b"Public" in mg_cal_bytes
+        assert b"Secret" not in mg_cal_bytes
+
+        mg_root = await client.request(
+            "REPORT", "/", headers=_hdrs("bob", xml=True), data=mg_body
+        )
+        assert mg_root.status == 403
+
+        # 4. sync-collection excludes /cal/secret.ics
+        sc = await client.request(
+            "REPORT",
+            "/cal/",
+            headers=_hdrs("bob", xml=True, extra={"Depth": "0"}),
+            data=(
+                b'<D:sync-collection xmlns:D="DAV:">'
+                b"<D:sync-token/><D:sync-level>1</D:sync-level>"
+                b"<D:prop><D:getetag/></D:prop></D:sync-collection>"
+            ),
+        )
+        assert sc.status == 207
+        sc_hrefs = _response_hrefs(await sc.read())
+        assert "/cal/public.ics" in sc_hrefs
+        assert "/cal/secret.ics" not in sc_hrefs
+
+        # 5. free-busy-query includes only /cal/public.ics busy interval, excluding /cal/secret.ics
+        fb = await client.request(
+            "REPORT",
+            "/cal/",
+            headers=_hdrs("bob", xml=True, extra={"Depth": "1"}),
+            data=(
+                b'<C:free-busy-query xmlns:C="urn:ietf:params:xml:ns:caldav">'
+                b'<C:time-range start="20260104T000000Z" end="20260105T000000Z"/>'
+                b"</C:free-busy-query>"
+            ),
+        )
+        assert fb.status == 200
+        fb_text = await fb.text()
+        assert "20260104T100000Z/20260104T110000Z" in fb_text
+        assert "20260104T140000Z" not in fb_text
+
+
+async def test_mkcalendar_proppatch_copy_move_return_403_need_privileges() -> None:
+    """MKCALENDAR, PROPPATCH, COPY, and MOVE enforce RFC 3744 Appendix B privileges with 403 <D:need-privileges>."""
+    async with _multi_user_client() as client:
+        assert (
+            await client.request("MKCALENDAR", "/cal/", headers=_hdrs("alice"))
+        ).status == 201
+        assert (
+            await client.request(
+                "PUT", "/cal/a.ics", headers=_hdrs("alice"), data=_ICS_PUBLIC
+            )
+        ).status == 201
+        assert (
+            await client.request(
+                "ACL",
+                "/cal/",
+                headers=_hdrs("alice", xml=True),
+                data=_ALICE_AND_BOB_READ,
+            )
+        ).status == 200
+        assert (
+            await client.request(
+                "ACL",
+                "/cal/a.ics",
+                headers=_hdrs("alice", xml=True),
+                data=_ALICE_AND_BOB_READ,
+            )
+        ).status == 200
+
+        # MKCALENDAR requires DAV:bind on /
+        mk = await client.request("MKCALENDAR", "/bobcal/", headers=_hdrs("bob"))
+        assert mk.status == 403
+        assert (
+            ET.fromstring(await mk.read()).find(f".//{qname(DAV, 'bind')}") is not None
+        )
+
+        # PROPPATCH requires DAV:write-properties
+        pp = await client.request(
+            "PROPPATCH",
+            "/cal/",
+            headers=_hdrs("bob", xml=True),
+            data=b'<D:propertyupdate xmlns:D="DAV:"><D:set><D:prop><D:displayname>X</D:displayname></D:prop></D:set></D:propertyupdate>',
+        )
+        assert pp.status == 403
+        assert (
+            ET.fromstring(await pp.read()).find(f".//{qname(DAV, 'write-properties')}")
+            is not None
+        )
+
+        # COPY to new target requires DAV:bind on destination collection
+        cp = await client.request(
+            "COPY",
+            "/cal/a.ics",
+            headers=_hdrs("bob", extra={"Destination": "/cal/b.ics"}),
+        )
+        assert cp.status == 403
+        assert (
+            ET.fromstring(await cp.read()).find(f".//{qname(DAV, 'bind')}") is not None
+        )
+
+        # MOVE requires DAV:unbind on source collection
+        mv = await client.request(
+            "MOVE",
+            "/cal/a.ics",
+            headers=_hdrs("bob", extra={"Destination": "/cal/b.ics"}),
+        )
+        assert mv.status == 403
+        assert (
+            ET.fromstring(await mv.read()).find(f".//{qname(DAV, 'unbind')}")
+            is not None
+        )
+
+
+async def test_unknown_user_with_all_ace_and_absolute_principal_url_in_acl() -> None:
+    """Unknown request['user'] succeeds without 500 on <D:all/>, and absolute principal URLs match during evaluation."""
+    async with _multi_user_client() as client:
+        assert (
+            await client.request("MKCALENDAR", "/cal/", headers=_hdrs("alice"))
+        ).status == 201
+        assert (
+            await client.request(
+                "PUT", "/cal/a.ics", headers=_hdrs("alice"), data=_ICS_PUBLIC
+            )
+        ).status == 201
+
+        # Grant <D:all/> DAV:read -> unknown user should get 207 (not 500 KeyError)
+        all_read = (
+            b'<D:acl xmlns:D="DAV:">'
+            b"<D:ace><D:principal><D:href>/principals/alice/</D:href></D:principal>"
+            b"<D:grant><D:privilege><D:all/></D:privilege></D:grant></D:ace>"
+            b"<D:ace><D:principal><D:all/></D:principal>"
+            b"<D:grant><D:privilege><D:read/></D:privilege></D:grant></D:ace>"
+            b"</D:acl>"
+        )
+        assert (
+            await client.request(
+                "ACL", "/cal/", headers=_hdrs("alice", xml=True), data=all_read
+            )
+        ).status == 200
+        pf = await client.request(
+            "PROPFIND",
+            "/cal/",
+            headers=_hdrs("ghost", xml=True, extra={"Depth": "0"}),
+            data=b'<D:propfind xmlns:D="DAV:"><D:prop><D:displayname/></D:prop></D:propfind>',
+        )
+        assert pf.status == 207
+
+        # Same-origin absolute principal URL for bob in <D:deny> must actually deny bob!
+        bob_abs = str(client.make_url("/principals/bob/")).encode("utf-8")
+        abs_deny_bob = (
+            b'<D:acl xmlns:D="DAV:">'
+            b"<D:ace><D:principal><D:href>" + bob_abs + b"</D:href></D:principal>"
+            b"<D:deny><D:privilege><D:read/></D:privilege></D:deny></D:ace>"
+            b"<D:ace><D:principal><D:all/></D:principal>"
+            b"<D:grant><D:privilege><D:read/></D:privilege></D:grant></D:ace>"
+            b"</D:acl>"
+        )
+        assert (
+            await client.request(
+                "ACL", "/cal/a.ics", headers=_hdrs("alice", xml=True), data=abs_deny_bob
+            )
+        ).status == 200
+        assert (
+            await client.request("GET", "/cal/a.ics", headers=_hdrs("bob"))
+        ).status == 403
+        assert (
+            await client.request("GET", "/cal/a.ics", headers=_hdrs("alice"))
+        ).status == 200

@@ -16,16 +16,29 @@ from icaldav.filter import (
     UnsupportedCollationError,
     UnsupportedFilterError,
 )
+from icaldav.server.handlers.access import (
+    check_privileges,
+    collection_href,
+    has_any_privilege,
+)
 from icaldav.server.handlers.decorators import path_args
 from icaldav.store.principal import InMemoryPrincipalStore, PrincipalStore
 from icaldav.store.types import (
     CollectionPath,
     InvalidSyncTokenError,
     LocalStore,
+    PropertyTag,
     ResourcePath,
 )
 from icaldav.xml.error import build_dav_error_xml
-from icaldav.xml.namespaces import CALDAV, DAV, CalDavReport, DavReport
+from icaldav.xml.namespaces import (
+    CALDAV,
+    DAV,
+    CalDavPrivilege,
+    CalDavReport,
+    DavPrivilege,
+    DavReport,
+)
 from icaldav.xml.propfind.response import build_propfind_response_xml
 from icaldav.xml.report.request import (
     parse_calendar_multiget,
@@ -101,7 +114,9 @@ class ReportHandler:
         if root_tag == CalDavReport.CALENDAR_QUERY:
             return await self._handle_calendar_query(request, collection_id, body_bytes)
         if root_tag == CalDavReport.CALENDAR_MULTIGET:
-            return await self._handle_calendar_multiget(collection_id, body_bytes)
+            return await self._handle_calendar_multiget(
+                request, collection_id, body_bytes
+            )
         if root_tag == DavReport.PRINCIPAL_PROPERTY_SEARCH:
             return await self._handle_principal_property_search(request, body_bytes)
         if root_tag == DavReport.SYNC_COLLECTION:
@@ -109,6 +124,26 @@ class ReportHandler:
                 request, collection_id, body_bytes
             )
         return web.Response(status=400, text=f"Unsupported REPORT type: {root_tag}")
+
+    async def _allowed_collection_hrefs(
+        self,
+        request: web.Request,
+        coll: CollectionPath,
+        privileges: tuple[PropertyTag, ...],
+        *,
+        depth: str = "1",
+    ) -> set[str] | None:
+        """Return child hrefs in `coll` where the caller holds any of `privileges`."""
+        if depth == "0" or request.get("user") is None:
+            return None
+        resources = await self.store.get_resources(coll)
+        return {
+            res.href
+            for res in resources
+            if await has_any_privilege(
+                request, self.store, self.principal_store, res.href, privileges
+            )
+        }
 
     async def _handle_free_busy_query(
         self,
@@ -145,9 +180,21 @@ class ReportHandler:
         if not await self.store.collection_exists(coll):
             return web.Response(status=404, text="Collection not found")
 
+        fb_privs = (
+            PropertyTag(CALDAV, CalDavPrivilege.READ_FREE_BUSY),
+            PropertyTag(DAV, DavPrivilege.READ),
+        )
+        if not await has_any_privilege(
+            request, self.store, self.principal_store, collection_href(coll), fb_privs
+        ):
+            return web.Response(status=404, text="Collection not found")
+
+        allowed_hrefs = await self._allowed_collection_hrefs(
+            request, coll, fb_privs, depth=depth
+        )
         try:
             ics_body = await self.engine.evaluate_free_busy_query(
-                self.store, coll, query, depth=depth
+                self.store, coll, query, depth=depth, allowed_hrefs=allowed_hrefs
             )
         except ValueError as err:
             return web.Response(status=400, text=str(err))
@@ -181,8 +228,21 @@ class ReportHandler:
             )
 
         coll = CollectionPath.parse(f"/{collection_id}" if collection_id else "/")
+        read_priv = PropertyTag(DAV, DavPrivilege.READ)
+        if denied := await check_privileges(
+            request,
+            self.store,
+            self.principal_store,
+            [(collection_href(coll), read_priv)],
+        ):
+            return denied
+        allowed_hrefs = await self._allowed_collection_hrefs(
+            request, coll, (read_priv,)
+        )
         try:
-            result = await self.engine.evaluate_sync_collection(self.store, coll, query)
+            result = await self.engine.evaluate_sync_collection(
+                self.store, coll, query, allowed_hrefs=allowed_hrefs
+            )
         except InvalidSyncTokenError:
             return web.Response(
                 status=403,
@@ -203,6 +263,13 @@ class ReportHandler:
         self, request: web.Request, body_bytes: bytes
     ) -> web.Response:
         """Evaluate a principal-property-search REPORT (RFC 3744 §9.4)."""
+        if denied := await check_privileges(
+            request,
+            self.store,
+            self.principal_store,
+            [(request.path, PropertyTag(DAV, DavPrivilege.READ))],
+        ):
+            return denied
         query = parse_principal_property_search(body_bytes)
         query = PrincipalSearchQuery(
             criteria=query.criteria,
@@ -231,9 +298,20 @@ class ReportHandler:
             return web.Response(status=400, text=str(err))
 
         coll = CollectionPath.parse(f"/{collection_id}" if collection_id else "/")
+        read_priv = PropertyTag(DAV, DavPrivilege.READ)
+        if denied := await check_privileges(
+            request,
+            self.store,
+            self.principal_store,
+            [(collection_href(coll), read_priv)],
+        ):
+            return denied
+        allowed_hrefs = await self._allowed_collection_hrefs(
+            request, coll, (read_priv,), depth=depth
+        )
         try:
             result = await self.engine.evaluate_calendar_query(
-                self.store, coll, query, depth=depth
+                self.store, coll, query, depth=depth, allowed_hrefs=allowed_hrefs
             )
         except UnsupportedFilterError:
             return web.Response(
@@ -265,13 +343,43 @@ class ReportHandler:
             charset="utf-8",
         )
 
+    async def _allowed_multiget_hrefs(
+        self, request: web.Request, hrefs: list[str]
+    ) -> set[str] | None:
+        """Return canonical hrefs from `hrefs` on which the caller holds DAV:read."""
+        if request.get("user") is None:
+            return None
+        read_priv = (PropertyTag(DAV, DavPrivilege.READ),)
+        allowed: set[str] = set()
+        for href in hrefs:
+            try:
+                canonical = ResourcePath.parse(href).canonical
+            except ValueError:
+                continue
+            if await has_any_privilege(
+                request, self.store, self.principal_store, canonical, read_priv
+            ):
+                allowed.add(canonical)
+        return allowed
+
     async def _handle_calendar_multiget(
-        self, collection_id: str, body_bytes: bytes
+        self, request: web.Request, collection_id: str, body_bytes: bytes
     ) -> web.Response:
         """Resolve specific resource hrefs for a calendar-multiget REPORT."""
         query = parse_calendar_multiget(body_bytes)
         coll = CollectionPath.parse(f"/{collection_id}") if collection_id else None
-        result = await self.engine.evaluate_calendar_multiget(self.store, query, coll)
+        target_href = collection_href(coll) if coll is not None else "/"
+        if denied := await check_privileges(
+            request,
+            self.store,
+            self.principal_store,
+            [(target_href, PropertyTag(DAV, DavPrivilege.READ))],
+        ):
+            return denied
+        allowed_hrefs = await self._allowed_multiget_hrefs(request, query.hrefs)
+        result = await self.engine.evaluate_calendar_multiget(
+            self.store, query, coll, allowed_hrefs=allowed_hrefs
+        )
         xml_bytes = build_report_response(result)
         return web.Response(
             status=207,

@@ -260,10 +260,6 @@ async def test_i_acl_002_allprop_excludes_acl_properties(backend: StoreBackend) 
         assert violations == []
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="RFC 3744 §7.2: OPTIONS DAV header does not yet advertise 'access-control'",
-)
 @pytest.mark.parametrize("backend", BACKENDS)
 async def test_i_acl_002_options_advertises_access_control(
     backend: StoreBackend,

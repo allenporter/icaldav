@@ -8,10 +8,12 @@ RFC Reference:
 from aiohttp import web
 
 from icaldav.engine.validation import validate_calendar_timezone
+from icaldav.server.handlers.access import check_privileges, collection_href
 from icaldav.server.handlers.decorators import path_args
 from icaldav.server.handlers.resource import _validate_proppatch_properties
+from icaldav.store.principal import InMemoryPrincipalStore, PrincipalStore
 from icaldav.store.types import CollectionPath, LocalStore, PropertyTag
-from icaldav.xml.namespaces import CALDAV, CalDavProp
+from icaldav.xml.namespaces import CALDAV, DAV, CalDavProp, DavPrivilege
 from icaldav.xml.proppatch.request import (
     extract_plain_text_property_value,
     parse_mkcalendar_request,
@@ -69,14 +71,27 @@ def _validate_calendar_collection_props(
 class CollectionHandler:
     """Handler for calendar collection operations (MKCALENDAR, PROPPATCH)."""
 
-    def __init__(self, store: LocalStore) -> None:
+    def __init__(
+        self,
+        store: LocalStore,
+        principal_store: PrincipalStore | None = None,
+    ) -> None:
         self.store = store
+        self.principal_store = principal_store or InMemoryPrincipalStore()
 
     @path_args
     async def handle_mkcalendar(
         self, request: web.Request, collection_id: str
     ) -> web.Response:
         """Handle MKCALENDAR request (RFC 4791 §5.3.1) to create a new calendar collection."""
+        if denied := await check_privileges(
+            request,
+            self.store,
+            self.principal_store,
+            [("/", PropertyTag(DAV, DavPrivilege.BIND))],
+        ):
+            return denied
+
         coll = CollectionPath.parse(f"/{collection_id}")
         if await self.store.collection_exists(coll):
             return web.Response(
@@ -122,6 +137,14 @@ class CollectionHandler:
         coll = CollectionPath.parse(f"/{collection_id}")
         if not await self.store.collection_exists(coll):
             return web.Response(status=404, text="Collection Not Found")
+
+        if denied := await check_privileges(
+            request,
+            self.store,
+            self.principal_store,
+            [(collection_href(coll), PropertyTag(DAV, DavPrivilege.WRITE_PROPERTIES))],
+        ):
+            return denied
 
         body_bytes = await request.read()
         try:
