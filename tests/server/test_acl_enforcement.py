@@ -82,10 +82,11 @@ def _hdrs(
     return headers
 
 
+_TestClient = TestClient[web.Request, web.Application]
+
+
 @asynccontextmanager
-async def _multi_user_client() -> AsyncGenerator[
-    TestClient[web.Request, web.Application]
-]:
+async def _multi_user_client() -> AsyncGenerator[_TestClient]:
     store = MemoryStore()
     ps = InMemoryPrincipalStore(principals=[_ALICE, _BOB])
     app = create_app(store, principal_store=ps)
@@ -226,6 +227,10 @@ async def test_propfind_and_reports_filter_unauthorized_child_resources() -> Non
         assert "20260104T140000Z" not in fb_text
 
 
+def _has_dav_tag(body: bytes, local: str) -> bool:
+    return ET.fromstring(body).find(f".//{qname(DAV, local)}") is not None
+
+
 async def test_mkcalendar_proppatch_copy_move_return_403_need_privileges() -> None:
     """MKCALENDAR, PROPPATCH, COPY, and MOVE enforce RFC 3744 Appendix B privileges with 403 <D:need-privileges>."""
     async with _multi_user_client() as client:
@@ -257,9 +262,7 @@ async def test_mkcalendar_proppatch_copy_move_return_403_need_privileges() -> No
         # MKCALENDAR requires DAV:bind on /
         mk = await client.request("MKCALENDAR", "/bobcal/", headers=_hdrs("bob"))
         assert mk.status == 403
-        assert (
-            ET.fromstring(await mk.read()).find(f".//{qname(DAV, 'bind')}") is not None
-        )
+        assert _has_dav_tag(await mk.read(), "bind")
 
         # PROPPATCH requires DAV:write-properties
         pp = await client.request(
@@ -269,10 +272,7 @@ async def test_mkcalendar_proppatch_copy_move_return_403_need_privileges() -> No
             data=b'<D:propertyupdate xmlns:D="DAV:"><D:set><D:prop><D:displayname>X</D:displayname></D:prop></D:set></D:propertyupdate>',
         )
         assert pp.status == 403
-        assert (
-            ET.fromstring(await pp.read()).find(f".//{qname(DAV, 'write-properties')}")
-            is not None
-        )
+        assert _has_dav_tag(await pp.read(), "write-properties")
 
         # COPY to new target requires DAV:bind on destination collection
         cp = await client.request(
@@ -281,9 +281,7 @@ async def test_mkcalendar_proppatch_copy_move_return_403_need_privileges() -> No
             headers=_hdrs("bob", extra={"Destination": "/cal/b.ics"}),
         )
         assert cp.status == 403
-        assert (
-            ET.fromstring(await cp.read()).find(f".//{qname(DAV, 'bind')}") is not None
-        )
+        assert _has_dav_tag(await cp.read(), "bind")
 
         # MOVE requires DAV:unbind on source collection
         mv = await client.request(
@@ -292,10 +290,7 @@ async def test_mkcalendar_proppatch_copy_move_return_403_need_privileges() -> No
             headers=_hdrs("bob", extra={"Destination": "/cal/b.ics"}),
         )
         assert mv.status == 403
-        assert (
-            ET.fromstring(await mv.read()).find(f".//{qname(DAV, 'unbind')}")
-            is not None
-        )
+        assert _has_dav_tag(await mv.read(), "unbind")
 
 
 async def test_unknown_user_with_all_ace_and_absolute_principal_url_in_acl() -> None:
