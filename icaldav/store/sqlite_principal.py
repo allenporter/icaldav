@@ -275,3 +275,30 @@ class SQLitePrincipalStore(PrincipalStore):
             List of matching PrincipalInfo objects.
         """
         return await self._execute_sync(self._sync_search_principals, match_str)
+
+    def _sync_get_principal_by_path(self, principal_path: str) -> PrincipalInfo | None:
+        conn = self._get_connection()
+        target = principal_path.rstrip("/") or "/"
+        row = conn.execute(
+            """
+            SELECT user_id, principal_path, calendar_home_path, email, display_name
+            FROM principals
+            WHERE COALESCE(NULLIF(rtrim(principal_path, '/'), ''), '/') = ?
+            """,
+            (target,),
+        ).fetchone()
+        if row is None:
+            return None
+        return PrincipalInfo(
+            user_id=row["user_id"],
+            principal_path=row["principal_path"],
+            calendar_home_path=row["calendar_home_path"],
+            email=row["email"],
+            display_name=row["display_name"],
+        )
+
+    async def get_principal_by_path(self, principal_path: str) -> PrincipalInfo | None:
+        """Look up a registered principal by its canonical principal_path URL."""
+        return await self._execute_sync(
+            self._sync_get_principal_by_path, principal_path
+        )

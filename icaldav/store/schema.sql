@@ -56,3 +56,8 @@ CREATE TABLE IF NOT EXISTS properties (
 );
 
 CREATE INDEX IF NOT EXISTS idx_properties_path ON properties(path);
+
+CREATE TABLE IF NOT EXISTS acls (
+    path TEXT PRIMARY KEY,
+    acl_json TEXT NOT NULL
+);

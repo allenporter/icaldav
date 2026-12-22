@@ -71,6 +71,10 @@ class PrincipalStore(Protocol):
         """
         ...
 
+    async def get_principal_by_path(self, principal_path: str) -> PrincipalInfo | None:
+        """Look up a registered principal by its canonical principal_path URL."""
+        ...
+
 
 class InMemoryPrincipalStore:
     """In-memory principal store for standalone/local deployment and multi-user testing."""
@@ -175,6 +179,14 @@ class InMemoryPrincipalStore:
             or match_lower in p.email.lower()
             or (p.display_name is not None and match_lower in p.display_name.lower())
         ]
+
+    async def get_principal_by_path(self, principal_path: str) -> PrincipalInfo | None:
+        """Look up a registered principal by its canonical principal_path URL (trailing-slash tolerant)."""
+        target = principal_path.rstrip("/") or "/"
+        for p in self._principals.values():
+            if (p.principal_path.rstrip("/") or "/") == target:
+                return p
+        return None
 
 
 # Backward compatibility alias

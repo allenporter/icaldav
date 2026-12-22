@@ -239,9 +239,10 @@ class SQLiteStore(LocalStore):
                 (coll_str, new_counter),
             )
 
-        # Delete resource, its dead properties, and insert tombstone
+        # Delete resource, its dead properties, its ACL, and insert tombstone
         conn.execute("DELETE FROM resources WHERE path = ?", (res_str,))
         conn.execute("DELETE FROM properties WHERE path = ?", (res_str,))
+        conn.execute("DELETE FROM acls WHERE path = ?", (res_str,))
         conn.execute(
             "INSERT INTO tombstones (path, collection_path, token_id) VALUES (?, ?, ?)",
             (res_str, coll_str, new_counter),
@@ -580,6 +581,9 @@ class SQLiteStore(LocalStore):
             (dst_str, src_str),
         )
 
+        # RFC 3744 §7.4: COPY destination gets fresh default ACL
+        conn.execute("DELETE FROM acls WHERE path = ?", (dst_str,))
+
         return overwritten
 
     async def copy_resource(
@@ -632,10 +636,15 @@ class SQLiteStore(LocalStore):
             "SELECT namespace, name, value FROM properties WHERE path = ?",
             (src_str,),
         ).fetchall()
+        src_acl_row = conn.execute(
+            "SELECT acl_json FROM acls WHERE path = ?",
+            (src_str,),
+        ).fetchone()
 
         # Delete source first (and destination if overwriting) so UNIQUE(collection_path, uid)
         # is never violated mid-move during same-collection renames.
         self._sync_delete_resource(src_str)
+        conn.execute("DELETE FROM acls WHERE path = ?", (dst_str,))
         if overwritten:
             conn.execute("DELETE FROM resources WHERE path = ?", (dst_str,))
             conn.execute("DELETE FROM properties WHERE path = ?", (dst_str,))
@@ -668,6 +677,12 @@ class SQLiteStore(LocalStore):
             conn.execute(
                 "INSERT INTO properties (path, namespace, name, value) VALUES (?, ?, ?, ?)",
                 (dst_str, prop["namespace"], prop["name"], prop["value"]),
+            )
+        if src_acl_row is not None:
+            conn.execute(
+                "INSERT INTO acls (path, acl_json) VALUES (?, ?) "
+                "ON CONFLICT(path) DO UPDATE SET acl_json = excluded.acl_json",
+                (dst_str, src_acl_row["acl_json"]),
             )
         return overwritten
 
@@ -738,3 +753,31 @@ class SQLiteStore(LocalStore):
             set_props,
             remove_props,
         )
+
+    def _sync_get_acl(self, path_key: str) -> str | None:
+        conn = self._get_connection()
+        row = conn.execute(
+            "SELECT acl_json FROM acls WHERE path = ?",
+            (path_key,),
+        ).fetchone()
+        return str(row["acl_json"]) if row is not None else None
+
+    async def get_acl(self, path: CollectionPath | ResourcePath | str) -> str | None:
+        """Retrieve serialized ACL JSON for `path`, or None if using default ACL."""
+        key = str(path).rstrip("/") or "/"
+        return await self._execute_sync(self._sync_get_acl, key)
+
+    def _sync_set_acl(self, path_key: str, acl_json: str) -> None:
+        conn = self._get_connection()
+        conn.execute(
+            "INSERT INTO acls (path, acl_json) VALUES (?, ?) "
+            "ON CONFLICT(path) DO UPDATE SET acl_json = excluded.acl_json",
+            (path_key, acl_json),
+        )
+
+    async def set_acl(
+        self, path: CollectionPath | ResourcePath | str, acl_json: str
+    ) -> None:
+        """Persist serialized ACL JSON for `path`."""
+        key = str(path).rstrip("/") or "/"
+        await self._execute_sync(self._sync_set_acl, key, acl_json)

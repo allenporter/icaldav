@@ -7,6 +7,7 @@ RFC References:
 
 from aiohttp import web
 
+from icaldav.server.handlers.acl import AclHandler
 from icaldav.server.handlers.collection import CollectionHandler
 from icaldav.server.handlers.discovery import handle_options, handle_well_known
 from icaldav.server.handlers.propfind import PropfindHandler
@@ -67,6 +68,7 @@ class CalDavRouter:
             store, max_resource_size=max_resource_size
         )
         self.collection_handler = CollectionHandler(store)
+        self.acl_handler = AclHandler(store, principal_store=principal_store)
 
     def create_app(self) -> web.Application:
         """Create and configure an aiohttp.web.Application with WebDAV routes.
@@ -88,8 +90,14 @@ class CalDavRouter:
             "REPORT", "/principals/{tail:.*}", self.report_handler.handle_report
         )
 
+        app.router.add_route("ACL", "/", self.acl_handler.handle_acl)
+        app.router.add_route(
+            "ACL", "/principals/{tail:.*}", self.acl_handler.handle_acl
+        )
+
         # Collections
         for path in ("/{collection_id}", "/{collection_id}/"):
+            app.router.add_route("ACL", path, self.acl_handler.handle_acl)
             app.router.add_route(
                 "MKCALENDAR", path, self.collection_handler.handle_mkcalendar
             )
@@ -102,6 +110,11 @@ class CalDavRouter:
             app.router.add_route("REPORT", path, self.report_handler.handle_report)
 
         # Resources
+        app.router.add_route(
+            "ACL",
+            "/{collection_id}/{resource_id}",
+            self.acl_handler.handle_acl,
+        )
         app.router.add_route(
             "REPORT",
             "/{collection_id}/{resource_id}",

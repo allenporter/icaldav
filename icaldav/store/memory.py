@@ -39,6 +39,8 @@ class MemoryStore(LocalStore):
         self._custom_tokens: dict[CollectionPath, str] = {}
         # path string -> {PropertyTag -> str}
         self._properties: dict[str, dict[PropertyTag, str]] = {}
+        # Normalized path str -> serialized ACL JSON
+        self._acls: dict[str, str] = {}
         # CollectionPath -> {uid -> set[ResourcePath]} for O(1) UID conflict lookup
         self._uid_index: dict[CollectionPath, dict[str, set[ResourcePath]]] = {}
 
@@ -121,6 +123,7 @@ class MemoryStore(LocalStore):
             removed = collection.pop(res_path)
             self._index_uid_remove(coll_path, res_path, removed.uid)
             self._properties.pop(res_path.canonical, None)
+            self._acls.pop(res_path.canonical, None)
             if (
                 coll_path in self._resource_tokens
                 and res_path in self._resource_tokens[coll_path]
@@ -338,6 +341,9 @@ class MemoryStore(LocalStore):
         else:
             self._properties.pop(dst_path.canonical, None)
 
+        # RFC 3744 §7.4: COPY destination gets fresh default ACL (no source ACL copied)
+        self._acls.pop(dst_path.canonical, None)
+
         return overwritten
 
     async def move_resource(
@@ -350,8 +356,14 @@ class MemoryStore(LocalStore):
         src_path = ResourcePath.parse(source)
         dst_path = ResourcePath.parse(destination)
 
+        if src_path == dst_path:
+            return True
+        src_acl = self._acls.get(src_path.canonical)
         overwritten = await self.copy_resource(src_path, dst_path, overwrite=overwrite)
         await self.delete_resource(src_path)
+        # RFC 3744 §7.3: MOVE preserves non-inherited, non-protected ACEs
+        if src_acl is not None:
+            self._acls[dst_path.canonical] = src_acl
 
         return overwritten
 
@@ -378,3 +390,15 @@ class MemoryStore(LocalStore):
 
         for k in remove_props or []:
             self._properties[p_str].pop(k, None)
+
+    async def get_acl(self, path: CollectionPath | ResourcePath | str) -> str | None:
+        """Retrieve serialized ACL JSON for `path`, or None if using default ACL."""
+        key = str(path).rstrip("/") or "/"
+        return self._acls.get(key)
+
+    async def set_acl(
+        self, path: CollectionPath | ResourcePath | str, acl_json: str
+    ) -> None:
+        """Persist serialized ACL JSON for `path`."""
+        key = str(path).rstrip("/") or "/"
+        self._acls[key] = acl_json

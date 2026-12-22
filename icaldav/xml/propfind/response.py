@@ -14,6 +14,7 @@ from typing import Any
 from icaldav.engine.acl import (
     ALL_NON_ABSTRACT_PRIVILEGES,
     AccessControlEntry,
+    PrincipalMatchKind,
     SupportedPrivilege,
 )
 from icaldav.engine.models import PropertyTag, WebDavMultiStatus
@@ -388,13 +389,30 @@ def _build_current_user_privilege_set_element(
     return cups
 
 
+def _append_ace_principal(ace_elem: ET.Element, ace: AccessControlEntry) -> None:
+    """Append `<DAV:principal>` (optionally wrapped in `<DAV:invert>`) to `ace_elem`."""
+    container = (
+        ET.SubElement(ace_elem, qname(DAV, "invert")) if ace.invert else ace_elem
+    )
+    principal = ET.SubElement(container, qname(DAV, "principal"))
+    if ace.principal_kind == PrincipalMatchKind.HREF and ace.principal_href:
+        ET.SubElement(principal, qname(DAV, "href")).text = ace.principal_href
+    elif ace.principal_kind == PrincipalMatchKind.PROPERTY and ace.principal_property:
+        prop_elem = ET.SubElement(principal, qname(DAV, "property"))
+        ET.SubElement(
+            prop_elem,
+            qname(ace.principal_property.namespace, ace.principal_property.name),
+        )
+    else:
+        ET.SubElement(principal, qname(DAV, ace.principal_kind.value))
+
+
 def _build_acl_element(aces: Sequence[AccessControlEntry]) -> ET.Element:
     """Serialize `<DAV:acl>` from AccessControlEntry items (RFC 3744 §5.5)."""
     acl = ET.Element(qname(DAV, DavProp.ACL))
     for ace in aces:
         ace_elem = ET.SubElement(acl, qname(DAV, "ace"))
-        principal = ET.SubElement(ace_elem, qname(DAV, "principal"))
-        ET.SubElement(principal, qname(DAV, "href")).text = ace.principal_href
+        _append_ace_principal(ace_elem, ace)
         action_tag = "grant" if ace.grant else "deny"
         action_elem = ET.SubElement(ace_elem, qname(DAV, action_tag))
         for p_tag in ace.grant or ace.deny:
@@ -402,6 +420,9 @@ def _build_acl_element(aces: Sequence[AccessControlEntry]) -> ET.Element:
             ET.SubElement(priv, qname(p_tag.namespace, p_tag.name))
         if ace.protected:
             ET.SubElement(ace_elem, qname(DAV, "protected"))
+        if ace.inherited_href:
+            inherited_elem = ET.SubElement(ace_elem, qname(DAV, "inherited"))
+            ET.SubElement(inherited_elem, qname(DAV, "href")).text = ace.inherited_href
     return acl
 
 
