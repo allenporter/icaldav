@@ -261,6 +261,35 @@ class UnlockNonCreatorMode(StrEnum):
     CREATOR_ONLY = "CREATOR_ONLY"
 
 
+class IfHeaderEtagComparisonMode(StrEnum):
+    """RFC 4918 §10.4.4: entity-tag comparison function used in WebDAV `If` headers.
+
+    RFC 4918 §10.4.4 states servers MUST use either the weak or the strong comparison
+    function.
+    - `STRONG`: Strong comparison (`W/"..."` weak ETags never match).
+    - `WEAK`: Weak comparison (`W/"x"` matches `"x"` and `W/"x"`).
+    """
+
+    STRONG = "STRONG"
+    WEAK = "WEAK"
+
+
+class CollectionLockConflictMode(StrEnum):
+    """RFC 4918 §9.10.3 vs §7.4: response format for Depth:infinity LOCK hitting a locked descendant.
+
+    In all modes, the LOCK MUST fail atomically without creating any partial lock.
+    - `MULTISTATUS_207_WITH_424`: `207 Multi-Status` containing the conflicting descendant
+      (`423`/`403`) and Request-URI (`424 Failed Dependency`, `SHOULD` per §9.10.3).
+    - `MULTISTATUS_207_MAY_OMIT_424`: `207 Multi-Status` containing the conflicting descendant;
+      Request-URI `424` is optional (validated if present).
+    - `DIRECT_423`: Direct `423 Locked` (matching §7.4) with optional `<DAV:no-conflicting-lock>`.
+    """
+
+    MULTISTATUS_207_WITH_424 = "MULTISTATUS_207_WITH_424"
+    MULTISTATUS_207_MAY_OMIT_424 = "MULTISTATUS_207_MAY_OMIT_424"
+    DIRECT_423 = "DIRECT_423"
+
+
 @dataclass(frozen=True)
 class PolicyConfig:
     """Explicit policy configuration for CalDAV/WebDAV spec verification."""
@@ -309,6 +338,12 @@ class PolicyConfig:
     )
     unlock_non_creator_mode: UnlockNonCreatorMode = (
         UnlockNonCreatorMode.CREATOR_OR_UNLOCK_PRIVILEGE
+    )
+    if_header_etag_comparison_mode: IfHeaderEtagComparisonMode = (
+        IfHeaderEtagComparisonMode.STRONG
+    )
+    collection_lock_conflict_mode: CollectionLockConflictMode = (
+        CollectionLockConflictMode.MULTISTATUS_207_WITH_424
     )
     caldav_precondition_statuses: frozenset[int] = frozenset({403, 409})
 
