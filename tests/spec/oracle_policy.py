@@ -173,6 +173,94 @@ class UnauthenticatedDeniedMode(StrEnum):
     CHALLENGE_401 = "CHALLENGE_401"
 
 
+class LockSharedSupportMode(StrEnum):
+    """RFC 4918 §6.3: whether a Class 2 resource supports shared write locks.
+
+    - `SUPPORT_SHARED`: Supports both exclusive and shared write locks (advertised in
+      `DAV:supportedlock` and grants concurrent shared locks with distinct tokens).
+    - `EXCLUSIVE_ONLY`: Supports only exclusive write locks (omits shared write lock
+      from `DAV:supportedlock` and rejects shared lock requests).
+    """
+
+    SUPPORT_SHARED = "SUPPORT_SHARED"
+    EXCLUSIVE_ONLY = "EXCLUSIVE_ONLY"
+
+
+class LockUnmappedUrlMode(StrEnum):
+    """RFC 4918 §7.3/§9.10.4 vs RFC 4791 §4.2(a)/§5.3.2: LOCK on an unmapped URL.
+
+    - `CREATE_EMPTY_201`: Creates a locked empty non-collection resource (`201 Created`)
+      that persists after `UNLOCK` (RFC 4918 recommended model for WebDAV collections).
+    - `LOCK_NULL_RESOURCE`: Legacy RFC 2518 Lock-Null Resource (`MAY` per §7.3) that
+      disappears when unlocked.
+    - `REJECT_UNMAPPED`: Rejects `LOCK` on unmapped URLs (e.g., inside CalDAV calendar
+      collections where RFC 4791 §4.2(a)/§5.3.2 forbids non-iCalendar empty resources).
+    """
+
+    CREATE_EMPTY_201 = "CREATE_EMPTY_201"
+    LOCK_NULL_RESOURCE = "LOCK_NULL_RESOURCE"
+    REJECT_UNMAPPED = "REJECT_UNMAPPED"
+
+
+class LockDiscoveryOwnerMode(StrEnum):
+    """RFC 4918 §15.8 (MAY): whether `PROPFIND DAV:lockdiscovery` exposes `<DAV:owner>`.
+
+    Note: `LOCK` creation responses (§9.10.1, §14.17) unconditionally MUST preserve
+    the client-supplied `<DAV:owner>` element. This mode applies only to `PROPFIND`
+    `DAV:lockdiscovery` (and if `<DAV:owner>` is returned under `MAY_OMIT_OWNER`, it
+    must still be Infoset-equal to the non-empty client value).
+    """
+
+    INCLUDE_OWNER = "INCLUDE_OWNER"
+    MAY_OMIT_OWNER = "MAY_OMIT_OWNER"
+
+
+class LockDiscoveryTokenMode(StrEnum):
+    """RFC 4918 §6.5/§6.8 (MAY): whether `PROPFIND DAV:lockdiscovery` exposes `<DAV:locktoken>`.
+
+    Note: `LOCK` creation responses (§9.10.1) unconditionally MUST return both the
+    `Lock-Token` header and `<DAV:locktoken>` in the body. This mode applies only to
+    `PROPFIND DAV:lockdiscovery`.
+    """
+
+    EXPOSE_LOCKTOKEN = "EXPOSE_LOCKTOKEN"
+    MAY_OMIT_LOCKTOKEN = "MAY_OMIT_LOCKTOKEN"
+
+
+class LockRootMode(StrEnum):
+    """RFC 4918 §14.12 (SHOULD): whether `<DAV:activelock>` includes `<DAV:lockroot>`.
+
+    - `INCLUDE_LOCKROOT`: Requires `<DAV:lockroot><DAV:href>...</DAV:href></DAV:lockroot>`.
+    - `MAY_OMIT_LOCKROOT`: Permits omitting `<DAV:lockroot>` (validates it if present).
+    """
+
+    INCLUDE_LOCKROOT = "INCLUDE_LOCKROOT"
+    MAY_OMIT_LOCKROOT = "MAY_OMIT_LOCKROOT"
+
+
+class LockErrorConditionMode(StrEnum):
+    """RFC 4918 §11.3/§16 (SHOULD): whether lock error responses include `<DAV:error>` XML.
+
+    - `REQUIRE_XML_ERROR`: Expects `<DAV:error>` with the RFC 4918 precondition tag.
+    - `MAY_OMIT_XML_ERROR`: Permits omitting `<DAV:error>`, but validates it if present.
+    """
+
+    REQUIRE_XML_ERROR = "REQUIRE_XML_ERROR"
+    MAY_OMIT_XML_ERROR = "MAY_OMIT_XML_ERROR"
+
+
+class UnlockNonCreatorMode(StrEnum):
+    """RFC 4918 §6.4 / RFC 3744 §3.5: whether a non-creator with `DAV:unlock` may UNLOCK.
+
+    - `CREATOR_OR_UNLOCK_PRIVILEGE`: Permits the lock creator or any principal granted
+      `DAV:unlock` privilege to `UNLOCK` the resource.
+    - `CREATOR_ONLY`: Permits only the lock creator to `UNLOCK`.
+    """
+
+    CREATOR_OR_UNLOCK_PRIVILEGE = "CREATOR_OR_UNLOCK_PRIVILEGE"
+    CREATOR_ONLY = "CREATOR_ONLY"
+
+
 @dataclass(frozen=True)
 class PolicyConfig:
     """Explicit policy configuration for CalDAV/WebDAV spec verification."""
@@ -204,6 +292,23 @@ class PolicyConfig:
     )
     unauthenticated_denied_mode: UnauthenticatedDeniedMode = (
         UnauthenticatedDeniedMode.FORBIDDEN_403
+    )
+    lock_shared_support_mode: LockSharedSupportMode = (
+        LockSharedSupportMode.SUPPORT_SHARED
+    )
+    lock_unmapped_url_mode: LockUnmappedUrlMode = LockUnmappedUrlMode.REJECT_UNMAPPED
+    lock_discovery_owner_mode: LockDiscoveryOwnerMode = (
+        LockDiscoveryOwnerMode.INCLUDE_OWNER
+    )
+    lock_discovery_token_mode: LockDiscoveryTokenMode = (
+        LockDiscoveryTokenMode.EXPOSE_LOCKTOKEN
+    )
+    lock_root_mode: LockRootMode = LockRootMode.INCLUDE_LOCKROOT
+    lock_error_condition_mode: LockErrorConditionMode = (
+        LockErrorConditionMode.REQUIRE_XML_ERROR
+    )
+    unlock_non_creator_mode: UnlockNonCreatorMode = (
+        UnlockNonCreatorMode.CREATOR_OR_UNLOCK_PRIVILEGE
     )
     caldav_precondition_statuses: frozenset[int] = frozenset({403, 409})
 
