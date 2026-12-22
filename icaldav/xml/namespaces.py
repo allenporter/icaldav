@@ -60,8 +60,26 @@ class DavProp(StrEnum):
     OWNER = "owner"
     """Principal URL owning the target resource. RFC 3744 §5.1."""
 
+    GROUP = "group"
+    """Group principal URL associated with the target resource. RFC 3744 §5.2."""
+
+    SUPPORTED_PRIVILEGE_SET = "supported-privilege-set"
+    """Privilege hierarchy supported on the target resource. RFC 3744 §5.3."""
+
     CURRENT_USER_PRIVILEGE_SET = "current-user-privilege-set"
-    """Privileges granted to the authenticated user on this resource. RFC 3744 §5.3."""
+    """Privileges granted to the authenticated user on this resource. RFC 3744 §5.4."""
+
+    ACL = "acl"
+    """Ordered list of Access Control Entries (ACEs) on the target resource. RFC 3744 §5.5."""
+
+    ACL_RESTRICTIONS = "acl-restrictions"
+    """Server ACL syntax restrictions (grant-only, no-invert, etc.). RFC 3744 §5.6."""
+
+    INHERITED_ACL_SET = "inherited-acl-set"
+    """List of URLs from which this resource inherits ACEs. RFC 3744 §5.7."""
+
+    PRINCIPAL_COLLECTION_SET = "principal-collection-set"
+    """List of collections containing principals usable in ACEs. RFC 3744 §5.8."""
 
     SUPPORTED_REPORT_SET = "supported-report-set"
     """Supported report types (e.g. calendar-query, calendar-multiget) on collection. RFC 3253 §3.1.5, RFC 4791 §5.3.1."""
@@ -176,6 +194,50 @@ class CalDavFilterTag(StrEnum):
 
     TIME_RANGE = "time-range"
     """UTC half-open [start, end) temporal overlap constraint. RFC 4791 §9.9."""
+
+
+class DavPrivilege(StrEnum):
+    """Standard WebDAV ACL privilege local tag names (RFC 3744 §3)."""
+
+    ALL = "all"
+    """Aggregate of all privileges supported on the resource. RFC 3744 §3.11."""
+
+    READ = "read"
+    """Controls GET, HEAD, OPTIONS, PROPFIND, and REPORT. RFC 3744 §3.1."""
+
+    WRITE = "write"
+    """Aggregate of write-properties, write-content, bind, and unbind. RFC 3744 §3.2, §3.12."""
+
+    WRITE_PROPERTIES = "write-properties"
+    """Controls PROPPATCH modifications to dead/live properties. RFC 3744 §3.3."""
+
+    WRITE_CONTENT = "write-content"
+    """Controls PUT modifications to existing resource bodies. RFC 3744 §3.4."""
+
+    UNLOCK = "unlock"
+    """Controls UNLOCK by a principal other than the lock owner. RFC 3744 §3.5."""
+
+    READ_ACL = "read-acl"
+    """Controls PROPFIND retrieval of DAV:acl. RFC 3744 §3.6."""
+
+    READ_CURRENT_USER_PRIVILEGE_SET = "read-current-user-privilege-set"
+    """Controls PROPFIND retrieval of DAV:current-user-privilege-set. RFC 3744 §3.7."""
+
+    WRITE_ACL = "write-acl"
+    """Controls ACL method modifications. RFC 3744 §3.8."""
+
+    BIND = "bind"
+    """Controls adding new member bindings to a collection. RFC 3744 §3.9."""
+
+    UNBIND = "unbind"
+    """Controls removing member bindings from a collection. RFC 3744 §3.10."""
+
+
+class CalDavPrivilege(StrEnum):
+    """Standard CalDAV ACL privilege local tag names (RFC 4791 §6.1)."""
+
+    READ_FREE_BUSY = "read-free-busy"
+    """Controls CALDAV:free-busy-query access without implying DAV:read. RFC 4791 §6.1.1."""
 
 
 DEFAULT_SUPPORTED_COMPONENTS = ("VEVENT", "VTODO", "VJOURNAL")
