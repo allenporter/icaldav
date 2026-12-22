@@ -17,7 +17,6 @@ from icaldav.store.principal import PrincipalStore
 from icaldav.store.types import CollectionPath, LocalStore, PropertyTag
 from icaldav.xml.error import build_need_privileges_xml
 
-
 USER_REQUEST_KEY: web.RequestKey[str] = web.RequestKey("user", str)
 
 

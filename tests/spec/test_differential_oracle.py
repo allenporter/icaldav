@@ -47,7 +47,6 @@ from .trace_generator import generate_random_trace, shrink_trace
 from .wire_helpers import (
     ICS_HEADERS,
     NS_X,
-    XML_HEADERS,
     make_ics,
     parse_current_user_privileges,
     user_headers,
@@ -385,7 +384,9 @@ async def test_differential_acl_oracle_matches_live_enforcement(
             "GET", "/shared/e1.ics", headers=user_headers(user)
         )
         expected_get = (
-            200 if oracle.has_privilege("/shared/e1.ics", principal, "{DAV:}read") else 403
+            200
+            if oracle.has_privilege("/shared/e1.ics", principal, "{DAV:}read")
+            else 403
         )
         assert get_resp.status == expected_get
 

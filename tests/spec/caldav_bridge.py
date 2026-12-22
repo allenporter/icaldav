@@ -22,7 +22,7 @@ from icaldav.store.memory import MemoryStore
 from icaldav.store.sqlite import SQLiteStore
 from icaldav.store.types import LocalStore
 
-from .predicates.common import parse_http_status_code
+from .predicates.common import parse_http_status_code as parse_http_status_code
 
 StoreBackend = Literal["memory", "sqlite"]
 RequestHeaders = Mapping[str, str] | Sequence[tuple[str, str]]

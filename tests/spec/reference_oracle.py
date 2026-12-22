@@ -232,9 +232,57 @@ def _parse_simple_ical_components(
     return comps
 
 
+def _time_range_overlaps(
+    props: dict[str, str], start_utc: str | None, end_utc: str | None
+) -> bool:
+    dtstart = props.get("DTSTART")
+    dtend = props.get("DTEND") or dtstart
+    if dtstart is None or dtend is None:
+        return False
+    if dtstart == dtend:
+        # RFC 4791 §9.9 row 4 (zero-duration DATE-TIME VEVENT):
+        # start <= DTSTART AND end > DTSTART
+        return (start_utc is None or dtstart >= start_utc) and (
+            end_utc is None or dtstart < end_utc
+        )
+    return (end_utc is None or dtstart < end_utc) and (
+        start_utc is None or dtend > start_utc
+    )
+
+
+def _component_matches_query(
+    cname: str,
+    props: dict[str, str],
+    target_comp: str,
+    needle: str | None,
+    start_utc: str | None,
+    end_utc: str | None,
+) -> bool:
+    if cname != target_comp:
+        return False
+    if needle is not None and needle not in props.get("SUMMARY", "").lower():
+        return False
+    if start_utc is not None or end_utc is not None:
+        return _time_range_overlaps(props, start_utc, end_utc)
+    return True
+
+
+def _derive_aggregate_privileges(granted: set[str]) -> frozenset[str]:
+    """Derive aggregate privileges iff every contained child privilege is granted."""
+    result = set(granted)
+    changed = True
+    while changed:
+        changed = False
+        for agg, children in _PRIVILEGE_CHILDREN.items():
+            if agg not in result and all(c in result for c in children):
+                result.add(agg)
+                changed = True
+    return frozenset(result)
+
+
 def _weak_etag_matches(header_val: str, current_etag: str) -> bool:
     """RFC 9110 §8.8.3.2 weak comparison used by If-None-Match."""
-    candidate = header_val[2:] if header_val.startswith("W/") else header_val
+    candidate = header_val.removeprefix("W/")
     return candidate == current_etag
 
 
@@ -669,41 +717,22 @@ class ReferenceCalDavOracle:
             return None
         target_comp = comp_name.upper()
         needle = summary_contains.lower() if summary_contains is not None else None
-        matched: list[str] = []
-        for href, res in sorted(c.live_resources().items()):
-            for cname, props in _parse_simple_ical_components(res.body):
-                if cname != target_comp:
-                    continue
-                if needle is not None and needle not in props.get("SUMMARY", "").lower():
-                    continue
-                if start_utc is not None or end_utc is not None:
-                    dtstart = props.get("DTSTART")
-                    dtend = props.get("DTEND") or dtstart
-                    if dtstart is None or dtend is None:
-                        continue
-                    if dtstart == dtend:
-                        # RFC 4791 §9.9 row 4 (zero-duration DATE-TIME VEVENT):
-                        # start <= DTSTART AND end > DTSTART
-                        if start_utc is not None and not (dtstart >= start_utc):
-                            continue
-                        if end_utc is not None and not (dtstart < end_utc):
-                            continue
-                    else:
-                        if end_utc is not None and not (dtstart < end_utc):
-                            continue
-                        if start_utc is not None and not (dtend > start_utc):
-                            continue
-                matched.append(href)
-                break
-        return matched
+        return [
+            href
+            for href, res in sorted(c.live_resources().items())
+            if any(
+                _component_matches_query(
+                    cname, props, target_comp, needle, start_utc, end_utc
+                )
+                for cname, props in _parse_simple_ical_components(res.body)
+            )
+        ]
 
     def set_acl(self, target: str, aces: tuple[OracleAce, ...]) -> None:
         """Replace mutable ACEs on a collection or resource href."""
         self._acls[target] = aces
 
-    def effective_privileges(
-        self, target: str, caller: str | None
-    ) -> frozenset[str]:
+    def effective_privileges(self, target: str, caller: str | None) -> frozenset[str]:
         """Evaluate RFC 3744 §6 first-match-wins effective privileges for `caller` on `target`."""
         aces: tuple[OracleAce, ...] = self._acls.get(
             target,
@@ -722,26 +751,11 @@ class ReferenceCalDavOracle:
                 continue
             # Evaluate non-aggregate (leaf) privileges first-match-wins per RFC 3744 §6
             for priv in _expand_privileges(ace.privileges):
-                if priv in _PRIVILEGE_CHILDREN:
+                if priv in _PRIVILEGE_CHILDREN or priv in granted or priv in denied:
                     continue
-                if priv in granted or priv in denied:
-                    continue
-                if ace.action == "grant":
-                    granted.add(priv)
-                else:
-                    denied.add(priv)
-        # Re-derive aggregate privileges iff every contained child privilege is granted
-        changed = True
-        while changed:
-            changed = False
-            for agg, children in _PRIVILEGE_CHILDREN.items():
-                if agg not in granted and all(c in granted for c in children):
-                    granted.add(agg)
-                    changed = True
-        return frozenset(granted)
+                (granted if ace.action == "grant" else denied).add(priv)
+        return _derive_aggregate_privileges(granted)
 
-    def has_privilege(
-        self, target: str, caller: str | None, privilege: str
-    ) -> bool:
+    def has_privilege(self, target: str, caller: str | None, privilege: str) -> bool:
         """Return True iff `caller` holds `privilege` on `target`."""
         return privilege in self.effective_privileges(target, caller)

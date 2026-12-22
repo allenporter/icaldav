@@ -104,9 +104,7 @@ class AclHandler:
         collection_id = request.match_info.get("collection_id", "")
         resource_id = request.match_info.get("resource_id", "")
         lock_target: CollectionPath | str = (
-            CollectionPath.parse(f"/{collection_id}")
-            if collection_id
-            else request.path
+            CollectionPath.parse(f"/{collection_id}") if collection_id else request.path
         )
         async with self.ctx.locks.lock(lock_target):
             if not await self._target_exists(request.path, collection_id, resource_id):

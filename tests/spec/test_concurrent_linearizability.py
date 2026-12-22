@@ -188,10 +188,7 @@ async def test_concurrent_duplicate_uid_puts_preserve_uid_uniqueness(
     body = make_ics("uid-shared-race", "Shared UID")
 
     responses = await asyncio.gather(
-        *(
-            bridge.request("PUT", href, headers=ICS_HEADERS, body=body)
-            for href in hrefs
-        )
+        *(bridge.request("PUT", href, headers=ICS_HEADERS, body=body) for href in hrefs)
     )
     statuses = [r.status for r in responses]
     assert statuses.count(201) == 1, f"Expected exactly one 201, got {statuses!r}"
@@ -263,7 +260,7 @@ async def test_concurrent_mkcalendar_is_linearizable(
 async def test_concurrent_copy_overwrite_false_is_linearizable(
     bridge: CalDavWireBridge,
 ) -> None:
-    """Concurrent COPYs to the same destination with `Overwrite: F` MUST admit one 201 and N-1 412s."""
+    """Concurrent COPY requests to the same destination with `Overwrite: F` MUST admit one 201 and N-1 412s."""
     assert (await bridge.request("MKCALENDAR", "/src/")).status == 201
     assert (await bridge.request("MKCALENDAR", "/dst/")).status == 201
     sources = []

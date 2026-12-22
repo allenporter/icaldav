@@ -29,7 +29,7 @@ def _ics(uid: str, rev: int) -> bytes:
     return (
         f"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\n"
         f"UID:{uid}\r\nSUMMARY:Rev-{rev}\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
-    ).encode("utf-8")
+    ).encode()
 
 
 def _dav_error_xml(tag: str | None) -> str:
@@ -692,7 +692,9 @@ def test_oracle_query_zero_duration_valarm_and_acl_aggregate_deny() -> None:
         b"BEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER:-PT15M\r\nEND:VALARM\r\n"
         b"END:VEVENT\r\nEND:VCALENDAR\r\n"
     )
-    assert oracle.put("/q/", "/q/z.ics", zero_dur_with_alarm, uid="u-zero").status == 201
+    assert (
+        oracle.put("/q/", "/q/z.ics", zero_dur_with_alarm, uid="u-zero").status == 201
+    )
     # RFC 4791 §9.9 row 4: start <= DTSTART AND end > DTSTART
     assert oracle.calendar_query(
         "/q/", start_utc="20260715T100000Z", end_utc="20260715T110000Z"

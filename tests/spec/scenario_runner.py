@@ -373,7 +373,7 @@ async def _exec_wire_calendar_query(
         f"{''.join(inner_filters)}"
         "</C:comp-filter></C:comp-filter></C:filter>"
         "</C:calendar-query>"
-    ).encode("utf-8")
+    ).encode()
     r = await bridge.request(
         "REPORT", step.col, headers={"Depth": "1", **XML_HEADERS}, body=body
     )

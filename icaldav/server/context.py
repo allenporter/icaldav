@@ -1,10 +1,10 @@
 """Shared immutable server context passed to all CalDAV HTTP handlers."""
 
 import asyncio
-from collections.abc import AsyncIterator
+import weakref
+from collections.abc import AsyncGenerator
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass, field
-import weakref
 
 from icaldav.store.principal import PrincipalStore
 from icaldav.store.types import CollectionPath, LocalStore
@@ -26,7 +26,7 @@ class CollectionLockManager:
         )
 
     @asynccontextmanager
-    async def lock(self, *collections: CollectionPath | str) -> AsyncIterator[None]:
+    async def lock(self, *collections: CollectionPath | str) -> AsyncGenerator[None]:
         """Acquire exclusive locks on all given collections in canonical order."""
         keys = sorted(
             {

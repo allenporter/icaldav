@@ -50,6 +50,39 @@ def _random_proppatch_step(
     return ProppatchStep(col, target_slot, instrs)
 
 
+def _random_query_step(
+    rng: random.Random, col: str, step_num: int
+) -> CalendarQueryStep:
+    q_roll = rng.random()
+    if q_roll < 0.35:
+        return CalendarQueryStep(
+            col, summary_contains=f"Rev-{rng.randint(1, max(1, step_num))}"
+        )
+    if q_roll < 0.7:
+        return CalendarQueryStep(
+            col,
+            start_utc="20260715T090000Z",
+            end_utc="20260715T120000Z",
+        )
+    return CalendarQueryStep(
+        col,
+        start_utc="20260715T120000Z",
+        end_utc="20260715T130000Z",
+    )
+
+
+def _random_sync_step(
+    rng: random.Random, col: str, other: str, num_existing_steps: int
+) -> SyncStep:
+    if rng.random() < 0.15:
+        return SyncStep(
+            col, rng.randint(0, num_existing_steps), foreign_token_col=other
+        )
+    t_idx = None if rng.random() < 0.3 else rng.randint(0, num_existing_steps)
+    limit = rng.choice([None, None, 1, 2])
+    return SyncStep(col, t_idx, limit=limit)
+
+
 def _generate_one_step(
     rng: random.Random,
     i: int,
@@ -102,27 +135,8 @@ def _generate_one_step(
             col, (f"{col}{slot}", f"{col}missing.ics", f"{other}{dst_slot}")
         )
     if op == "query":
-        q_roll = rng.random()
-        if q_roll < 0.35:
-            return CalendarQueryStep(col, summary_contains=f"Rev-{rng.randint(1, max(1, i))}")
-        if q_roll < 0.7:
-            return CalendarQueryStep(
-                col,
-                start_utc="20260715T090000Z",
-                end_utc="20260715T120000Z",
-            )
-        return CalendarQueryStep(
-            col,
-            start_utc="20260715T120000Z",
-            end_utc="20260715T130000Z",
-        )
-    if rng.random() < 0.15:
-        return SyncStep(
-            col, rng.randint(0, num_existing_steps), foreign_token_col=other
-        )
-    t_idx = None if rng.random() < 0.3 else rng.randint(0, num_existing_steps)
-    limit = rng.choice([None, None, 1, 2])
-    return SyncStep(col, t_idx, limit=limit)
+        return _random_query_step(rng, col, i)
+    return _random_sync_step(rng, col, other, num_existing_steps)
 
 
 def generate_random_trace(
