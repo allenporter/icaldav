@@ -7,13 +7,32 @@ import xml.etree.ElementTree as ET
 from collections.abc import Callable
 from typing import Any
 
-from ..caldav_bridge import parse_http_status_code
 from ..invariant_schema import InvariantExample
 from ..oracle_policy import FailedMutationSyncTokenMode, PolicyConfig
 
 InvariantPredicate = Callable[[InvariantExample, PolicyConfig], list[str]]
 
 DAV_ERROR_TAG = "{DAV:}error"
+
+
+def parse_http_status_code(status_line: str | None) -> int | None:
+    """Strictly parse a 3-digit HTTP status code from a WebDAV `<DAV:status>` line.
+
+    Requires an `HTTP/` version prefix followed by a 3-digit ASCII status code
+    (e.g. `HTTP/1.1 200 OK`). Returns `None` for missing or malformed lines.
+    """
+    if not isinstance(status_line, str):
+        return None
+    parts = status_line.split()
+    if (
+        len(parts) >= 2
+        and parts[0].startswith("HTTP/")
+        and len(parts[1]) == 3
+        and parts[1].isascii()
+        and parts[1].isdigit()
+    ):
+        return int(parts[1])
+    return None
 
 # RFC 3986 §4.3 absolute-URI (required for RFC 4918 §10.4.2 Coded-URL `<absolute-URI>`):
 # scheme ":" 1*( pct-encoded / unreserved / gen-delims-without-# / sub-delims )

@@ -10,6 +10,7 @@ sections:
         summary: "Must parse <DAV:sync-collection> REPORT request containing <DAV:sync-token> element."
         status: "implemented"
         maturity: "production_grade"
+        invariants: ["I-SYNC-003", "I-SYNC-005"]
         details: "parse_sync_collection parses sync_token string and optional limit parameters; verified by compliance test suite."
 
   - id: "3.2"
@@ -19,12 +20,14 @@ sections:
         summary: "Must return 207 Multi-Status XML response containing updated resource ETags."
         status: "implemented"
         maturity: "production_grade"
+        invariants: ["I-SYNC-001", "I-SYNC-002"]
         details: "build_report_response constructs Multi-Status XML containing href and getetag for modified items; verified by compliance suite."
 
       - id: "REQ-6578-3.2-2"
         summary: "Must include deleted resource tombstones with 404 HTTP status responses in sync diff payload."
         status: "implemented"
         maturity: "production_grade"
+        invariants: ["I-SYNC-002"]
         details: "Tombstone tracking on deletion implemented in SQLiteStore and MemoryStore; verified by RFC 6578 compliance tests."
 
   - id: "3.7"
@@ -40,6 +43,7 @@ sections:
         summary: "Must support multi-page token pagination and return intermediate sync tokens when results are truncated."
         status: "implemented"
         maturity: "production_grade"
+        invariants: ["I-SYNC-004"]
         details: "Server emits intermediate sync tokens on limit truncation with has_more flag in SyncChanges and ReportMultiStatus; SQLiteStore and MemoryStore support sequential iteration; CalDavClient supports auto-pagination; verified by store contract and compliance test suites."
 
   - id: "6.1"

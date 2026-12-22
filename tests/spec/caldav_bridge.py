@@ -22,6 +22,8 @@ from icaldav.store.memory import MemoryStore
 from icaldav.store.sqlite import SQLiteStore
 from icaldav.store.types import LocalStore
 
+from .predicates.common import parse_http_status_code
+
 StoreBackend = Literal["memory", "sqlite"]
 RequestHeaders = Mapping[str, str] | Sequence[tuple[str, str]]
 
@@ -128,26 +130,6 @@ class VerbatimMultiStatus:
                 f"Multiple <DAV:sync-token> elements: {self.sync_tokens!r}"
             )
         return self.sync_tokens[0]
-
-
-def parse_http_status_code(status_line: str | None) -> int | None:
-    """Strictly parse a 3-digit HTTP status code from a WebDAV `<DAV:status>` line.
-
-    Requires an `HTTP/` version prefix followed by a 3-digit ASCII status code
-    (e.g. `HTTP/1.1 200 OK`). Returns `None` for missing or malformed lines.
-    """
-    if not isinstance(status_line, str):
-        return None
-    parts = status_line.split()
-    if (
-        len(parts) >= 2
-        and parts[0].startswith("HTTP/")
-        and len(parts[1]) == 3
-        and parts[1].isascii()
-        and parts[1].isdigit()
-    ):
-        return int(parts[1])
-    return None
 
 
 def _elem_text(elem: ET.Element) -> str:

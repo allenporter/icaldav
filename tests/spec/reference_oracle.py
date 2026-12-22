@@ -149,6 +149,89 @@ class MultigetEntry:
     etag: str | None = None
 
 
+@dataclass(frozen=True)
+class OracleAce:
+    """Clean-room RFC 3744 Access Control Entry."""
+
+    principal: str  # principal href, "all", "authenticated", or "unauthenticated"
+    action: Literal["grant", "deny"]
+    privileges: tuple[str, ...]
+    invert: bool = False
+
+
+_PRIVILEGE_CHILDREN: dict[str, tuple[str, ...]] = {
+    "{DAV:}all": (
+        "{DAV:}read",
+        "{DAV:}write",
+        "{DAV:}read-acl",
+        "{DAV:}write-acl",
+        "{DAV:}read-current-user-privilege-set",
+        "{DAV:}unlock",
+        "{urn:ietf:params:xml:ns:caldav}read-free-busy",
+    ),
+    "{DAV:}read": ("{urn:ietf:params:xml:ns:caldav}read-free-busy",),
+    "{DAV:}write": (
+        "{DAV:}write-properties",
+        "{DAV:}write-content",
+        "{DAV:}bind",
+        "{DAV:}unbind",
+    ),
+}
+
+
+def _expand_privileges(privs: tuple[str, ...]) -> frozenset[str]:
+    """Expand aggregate RFC 3744/4791 privileges into their full leaf+aggregate closure."""
+    expanded: set[str] = set()
+    stack = list(privs)
+    while stack:
+        p = stack.pop()
+        if p in expanded:
+            continue
+        expanded.add(p)
+        stack.extend(_PRIVILEGE_CHILDREN.get(p, ()))
+    return frozenset(expanded)
+
+
+def _ace_matches_principal(ace: OracleAce, caller: str | None) -> bool:
+    if ace.principal == "all":
+        matched = True
+    elif ace.principal == "authenticated":
+        matched = caller is not None
+    elif ace.principal == "unauthenticated":
+        matched = caller is None
+    else:
+        matched = caller == ace.principal
+    return (not matched) if ace.invert else matched
+
+
+def _parse_simple_ical_components(
+    body: bytes,
+) -> list[tuple[str, dict[str, str]]]:
+    """Naively parse top-level VCALENDAR subcomponents (ignoring nested VALARM, etc.)."""
+    comps: list[tuple[str, dict[str, str]]] = []
+    stack: list[str] = []
+    top_props: dict[str, str] = {}
+    for raw_line in body.decode("utf-8").splitlines():
+        line = raw_line.strip()
+        if line.startswith("BEGIN:"):
+            name = line[6:].upper()
+            stack.append(name)
+            if len(stack) == 2 and stack[0] == "VCALENDAR":
+                top_props = {}
+        elif line.startswith("END:") and stack:
+            name = line[4:].upper()
+            if stack[-1] == name:
+                if len(stack) == 2 and stack[0] == "VCALENDAR":
+                    comps.append((name, top_props))
+                    top_props = {}
+                stack.pop()
+        elif len(stack) == 2 and stack[0] == "VCALENDAR" and ":" in line:
+            key, val = line.split(":", 1)
+            prop_name = key.split(";", 1)[0].upper()
+            top_props[prop_name] = val
+    return comps
+
+
 def _weak_etag_matches(header_val: str, current_etag: str) -> bool:
     """RFC 9110 §8.8.3.2 weak comparison used by If-None-Match."""
     candidate = header_val[2:] if header_val.startswith("W/") else header_val
@@ -163,6 +246,8 @@ class ReferenceCalDavOracle:
         self._collections: dict[str, OracleCollection] = {}
         self._col_seq: int = 0
         self._etag_seq: int = 0
+        self._acls: dict[str, tuple[OracleAce, ...]] = {}
+        self._owner: str = "/principals/alice/"
 
     def _next_etag(self) -> str:
         self._etag_seq += 1
@@ -568,3 +653,95 @@ class ReferenceCalDavOracle:
             entries=entries,
             truncated=False,
         )
+
+    def calendar_query(
+        self,
+        col: str,
+        *,
+        comp_name: str = "VEVENT",
+        summary_contains: str | None = None,
+        start_utc: str | None = None,
+        end_utc: str | None = None,
+    ) -> list[str] | None:
+        """Naive O(N) RFC 4791 §7.8 calendar-query evaluator over live collection resources."""
+        c = self._collections.get(self._norm_col(col))
+        if c is None:
+            return None
+        target_comp = comp_name.upper()
+        needle = summary_contains.lower() if summary_contains is not None else None
+        matched: list[str] = []
+        for href, res in sorted(c.live_resources().items()):
+            for cname, props in _parse_simple_ical_components(res.body):
+                if cname != target_comp:
+                    continue
+                if needle is not None and needle not in props.get("SUMMARY", "").lower():
+                    continue
+                if start_utc is not None or end_utc is not None:
+                    dtstart = props.get("DTSTART")
+                    dtend = props.get("DTEND") or dtstart
+                    if dtstart is None or dtend is None:
+                        continue
+                    if dtstart == dtend:
+                        # RFC 4791 §9.9 row 4 (zero-duration DATE-TIME VEVENT):
+                        # start <= DTSTART AND end > DTSTART
+                        if start_utc is not None and not (dtstart >= start_utc):
+                            continue
+                        if end_utc is not None and not (dtstart < end_utc):
+                            continue
+                    else:
+                        if end_utc is not None and not (dtstart < end_utc):
+                            continue
+                        if start_utc is not None and not (dtend > start_utc):
+                            continue
+                matched.append(href)
+                break
+        return matched
+
+    def set_acl(self, target: str, aces: tuple[OracleAce, ...]) -> None:
+        """Replace mutable ACEs on a collection or resource href."""
+        self._acls[target] = aces
+
+    def effective_privileges(
+        self, target: str, caller: str | None
+    ) -> frozenset[str]:
+        """Evaluate RFC 3744 §6 first-match-wins effective privileges for `caller` on `target`."""
+        aces: tuple[OracleAce, ...] = self._acls.get(
+            target,
+            (
+                OracleAce(
+                    principal=self._owner,
+                    action="grant",
+                    privileges=("{DAV:}all",),
+                ),
+            ),
+        )
+        granted: set[str] = set()
+        denied: set[str] = set()
+        for ace in aces:
+            if not _ace_matches_principal(ace, caller):
+                continue
+            # Evaluate non-aggregate (leaf) privileges first-match-wins per RFC 3744 §6
+            for priv in _expand_privileges(ace.privileges):
+                if priv in _PRIVILEGE_CHILDREN:
+                    continue
+                if priv in granted or priv in denied:
+                    continue
+                if ace.action == "grant":
+                    granted.add(priv)
+                else:
+                    denied.add(priv)
+        # Re-derive aggregate privileges iff every contained child privilege is granted
+        changed = True
+        while changed:
+            changed = False
+            for agg, children in _PRIVILEGE_CHILDREN.items():
+                if agg not in granted and all(c in granted for c in children):
+                    granted.add(agg)
+                    changed = True
+        return frozenset(granted)
+
+    def has_privilege(
+        self, target: str, caller: str | None, privilege: str
+    ) -> bool:
+        """Return True iff `caller` holds `privilege` on `target`."""
+        return privilege in self.effective_privileges(target, caller)

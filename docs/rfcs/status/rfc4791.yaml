@@ -73,6 +73,7 @@ sections:
         summary: "Must validate iCalendar content and evaluate ETag and If-Match preconditions during resource modification."
         status: "implemented"
         maturity: "production_grade"
+        invariants: ["I-PRECOND-001", "I-PRECOND-002", "I-PRECOND-003", "I-PRECOND-004", "I-PRECOND-005"]
         details: "PUT checks iCalendar syntax and verifies If-Match ETags and If-None-Match preconditions; verified by compliance tests."
 
   - id: "6.2.1"
@@ -106,6 +107,7 @@ sections:
         summary: "Must evaluate component name and UTC time-range filter conditions."
         status: "implemented"
         maturity: "production_grade"
+        invariants: ["I-QUERY-002", "I-QUERY-003"]
         details: "matches_comp_filter recursively evaluates VEVENT time-range start and end boundaries; verified by compliance tests."
 
       - id: "REQ-4791-7.8-3"
@@ -127,6 +129,7 @@ sections:
         summary: "Must batch-fetch requested calendar resources by href path."
         status: "implemented"
         maturity: "production_grade"
+        invariants: ["I-QUERY-001"]
         details: "Returns requested resources in a single 207 Multi-Status response; verified by compliance tests."
 
   - id: "7.10"
@@ -136,4 +139,5 @@ sections:
         summary: "Must parse <CALDAV:free-busy-query> REPORT and calculate VFREEBUSY components."
         status: "implemented"
         maturity: "production_grade"
+        invariants: ["I-QUERY-004"]
         details: "parse_free_busy_query and evaluate_free_busy_query compute coalesced VFREEBUSY rollups from VEVENT/VFREEBUSY resources using collection calendar-timezone; verified by unit and compliance tests."

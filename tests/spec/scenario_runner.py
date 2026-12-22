@@ -15,10 +15,10 @@ After EVERY step, verifies:
 
 from __future__ import annotations
 
-import xml.etree.ElementTree as ET
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Literal
+from xml.sax.saxutils import escape as xml_escape
 
 from .caldav_bridge import CalDavWireBridge, parse_multistatus_verbatim
 from .invariant_registry import is_strong_etag
@@ -28,6 +28,8 @@ from .wire_helpers import (
     ICS_HEADERS,
     NS_X,
     XML_HEADERS,
+    build_sync_collection_xml,
+    extract_dav_error_tag,
     extract_prop_statuses,
     get_dead_props,
     get_sync_token,
@@ -88,6 +90,15 @@ class MultigetStep:
 
 
 @dataclass(frozen=True)
+class CalendarQueryStep:
+    col: str
+    comp_name: str = "VEVENT"
+    summary_contains: str | None = None
+    start_utc: str | None = None
+    end_utc: str | None = None
+
+
+@dataclass(frozen=True)
 class SyncStep:
     col: str
     token_idx: int | None  # None == initial sync; int == index in recorded history
@@ -96,7 +107,14 @@ class SyncStep:
 
 
 Step = (
-    PutStep | DeleteStep | ProppatchStep | CopyStep | MoveStep | MultigetStep | SyncStep
+    PutStep
+    | DeleteStep
+    | ProppatchStep
+    | CopyStep
+    | MoveStep
+    | MultigetStep
+    | CalendarQueryStep
+    | SyncStep
 )
 
 
@@ -116,20 +134,6 @@ class DifferentialFailure(AssertionError):
 
 def _make_diff_ics(uid: str, rev: int) -> bytes:
     return make_ics(uid, f"Rev-{rev}", prodid="-//DiffOracle//EN")
-
-
-def _extract_dav_error_tag(body: bytes) -> str | None:
-    """Return the first child tag inside `<DAV:error>`, or None if absent/invalid."""
-    if not body or not body.strip():
-        return None
-    try:
-        root = ET.fromstring(body)
-    except ET.ParseError:
-        return None
-    if root.tag != "{DAV:}error":
-        return None
-    children = list(root)
-    return children[0].tag if children else None
 
 
 def _merge_sync_entries(
@@ -191,22 +195,8 @@ async def _wire_sync_delta(
     changed: set[str] = set()
     removed: set[str] = set()
     cur_tok = token
-    limit_xml = (
-        f"<D:limit><D:nresults>{limit}</D:nresults></D:limit>"
-        if limit is not None
-        else ""
-    )
     for _ in range(25):
-        tok_xml = (
-            f"<D:sync-token>{cur_tok}</D:sync-token>" if cur_tok else "<D:sync-token/>"
-        )
-        body = (
-            '<?xml version="1.0" encoding="utf-8"?>'
-            '<D:sync-collection xmlns:D="DAV:">'
-            f"{tok_xml}<D:sync-level>1</D:sync-level>{limit_xml}"
-            "<D:prop><D:getetag/></D:prop>"
-            "</D:sync-collection>"
-        ).encode()
+        body = build_sync_collection_xml(cur_tok, limit=limit)
         resp = await bridge.request(
             "REPORT", col, headers={"Depth": "0", **XML_HEADERS}, body=body
         )
@@ -214,7 +204,7 @@ async def _wire_sync_delta(
             return resp.status, {
                 "changed": set(),
                 "removed": set(),
-                "error_tag": _extract_dav_error_tag(resp.body),
+                "error_tag": extract_dav_error_tag(resp.body),
             }
         p_chg, p_rem, next_tok, has_507 = _parse_wire_sync_entries(
             resp.body, col, limit
@@ -356,6 +346,54 @@ async def _exec_wire_multiget(
     return r.status, {"by_href": by_href}
 
 
+async def _exec_wire_calendar_query(
+    bridge: CalDavWireBridge, step: CalendarQueryStep
+) -> tuple[int, dict[str, object]]:
+    inner_filters: list[str] = []
+    if step.start_utc is not None or step.end_utc is not None:
+        attrs = "".join(
+            [
+                f' start="{step.start_utc}"' if step.start_utc else "",
+                f' end="{step.end_utc}"' if step.end_utc else "",
+            ]
+        )
+        inner_filters.append(f"<C:time-range{attrs}/>")
+    if step.summary_contains is not None:
+        inner_filters.append(
+            f'<C:prop-filter name="SUMMARY">'
+            f"<C:text-match>{xml_escape(step.summary_contains)}</C:text-match>"
+            f"</C:prop-filter>"
+        )
+    body = (
+        '<?xml version="1.0" encoding="utf-8"?>'
+        '<C:calendar-query xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">'
+        "<D:prop><D:getetag/></D:prop>"
+        '<C:filter><C:comp-filter name="VCALENDAR">'
+        f'<C:comp-filter name="{step.comp_name}">'
+        f"{''.join(inner_filters)}"
+        "</C:comp-filter></C:comp-filter></C:filter>"
+        "</C:calendar-query>"
+    ).encode("utf-8")
+    r = await bridge.request(
+        "REPORT", step.col, headers={"Depth": "1", **XML_HEADERS}, body=body
+    )
+    if r.status != 207:
+        return r.status, {}
+    ms = parse_multistatus_verbatim(r.body)
+    seen: list[str] = []
+    for entry in ms.entries:
+        if entry.href is None:
+            raise DifferentialFailure(
+                f"calendar-query on {step.col!r} returned <DAV:response> without <DAV:href>"
+            )
+        if entry.href in seen:
+            raise DifferentialFailure(
+                f"calendar-query on {step.col!r} returned duplicate href {entry.href!r}"
+            )
+        seen.append(entry.href)
+    return r.status, {"matched_hrefs": sorted(seen)}
+
+
 async def _exec_wire_put(
     bridge: CalDavWireBridge, step: PutStep, snap: WorldSnapshot
 ) -> tuple[int, dict[str, object]]:
@@ -405,6 +443,9 @@ async def _exec_wire_step(
 
     if isinstance(step, MultigetStep):
         return await _exec_wire_multiget(bridge, step)
+
+    if isinstance(step, CalendarQueryStep):
+        return await _exec_wire_calendar_query(bridge, step)
 
     tok_col = step.foreign_token_col or step.col
     tok = (
@@ -513,6 +554,17 @@ def _exec_oracle_step(
         assert entries is not None
         return 207, {"by_href": {e.href: e.status for e in entries}}
 
+    if isinstance(step, CalendarQueryStep):
+        matched = oracle.calendar_query(
+            step.col,
+            comp_name=step.comp_name,
+            summary_contains=step.summary_contains,
+            start_utc=step.start_utc,
+            end_utc=step.end_utc,
+        )
+        assert matched is not None
+        return 207, {"matched_hrefs": matched}
+
     return _oracle_sync_delta(oracle, step, token_history)
 
 
@@ -526,7 +578,14 @@ def _check_outcomes_match(
             raise DifferentialFailure(
                 f"Step {idx} ({step}): {name} status {b_st} != oracle {o_st}"
             )
-        for key in ("prop_statuses", "by_href", "changed", "removed", "error_tag"):
+        for key in (
+            "prop_statuses",
+            "by_href",
+            "matched_hrefs",
+            "changed",
+            "removed",
+            "error_tag",
+        ):
             if key in o_meta and b_meta.get(key) != o_meta[key]:
                 raise DifferentialFailure(
                     f"Step {idx} ({step}): {name} {key}={b_meta.get(key)!r} != oracle {o_meta[key]!r}"
@@ -670,13 +729,22 @@ async def run_differential_trace(
     cols: tuple[str, ...] = ("/a/", "/b/"),
     slots: tuple[str, ...] = ("1.ics", "2.ics", "3.ics"),
     policy: PolicyConfig = ICALDAV_SERVER_POLICY,
+    memory_bridge_factory: Callable[[], CalDavWireBridge] | None = None,
+    sqlite_bridge_factory: Callable[[], CalDavWireBridge] | None = None,
 ) -> None:
     """Execute `steps` in 3-way lockstep across Oracle, MemoryStore, and SQLiteStore."""
     oracle = ReferenceCalDavOracle(policy=policy)
-    async with (
-        CalDavWireBridge(backend="memory") as mem,
-        CalDavWireBridge(backend="sqlite") as sql,
-    ):
+    mem_ctx = (
+        memory_bridge_factory()
+        if memory_bridge_factory is not None
+        else CalDavWireBridge(backend="memory")
+    )
+    sql_ctx = (
+        sqlite_bridge_factory()
+        if sqlite_bridge_factory is not None
+        else CalDavWireBridge(backend="sqlite")
+    )
+    async with mem_ctx as mem, sql_ctx as sql:
         for col in cols:
             assert oracle.mkcalendar(col).status == 201
             assert (await mem.request("MKCALENDAR", col)).status == 201

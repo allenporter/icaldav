@@ -28,6 +28,7 @@ sections:
         summary: "Must advertise DAV:current-user-privilege-set property on resources."
         status: "implemented"
         maturity: "production_grade"
+        invariants: ["I-ACL-001", "I-ACL-004"]
         details: "PROPFIND responses dynamically evaluate per-resource ACLs for the current user and emit single-child <DAV:privilege> elements; verified by I-ACL-001 and I-ACL-004 compliance suites."
 
   - id: "5.5"
@@ -37,6 +38,7 @@ sections:
         summary: "Must support granular per-resource Access Control Entries (ACEs) and privilege inheritance trees."
         status: "implemented"
         maturity: "production_grade"
+        invariants: ["I-ACL-001", "I-ACL-004"]
         details: "Full RFC 3744 §5/§6 ACE storage, ordered first-match grant/deny/invert evaluation, privilege aggregation (including CALDAV:read-free-busy), dynamic DAV:current-user-privilege-set, and method privilege enforcement with 403 <D:need-privileges>; verified by I-ACL-001..004 compliance suites."
 
   - id: "9.3"
@@ -46,6 +48,7 @@ sections:
         summary: "Must support ACL HTTP method for modifying access control lists."
         status: "implemented"
         maturity: "production_grade"
+        invariants: ["I-ACL-002", "I-ACL-003"]
         details: "ACL HTTP method atomically replaces non-inherited/non-protected ACEs with strict §8.1.1 preconditions and §8.1.5 syntax validation; OPTIONS advertises access-control; verified by I-ACL-002 and I-ACL-003 compliance suites."
 
   - id: "9.4"

@@ -18,8 +18,13 @@ from icaldav.store.types import CollectionPath, LocalStore, PropertyTag
 from icaldav.xml.error import build_need_privileges_xml
 
 
+USER_REQUEST_KEY: web.RequestKey[str] = web.RequestKey("user", str)
+
+
 def current_user(request: web.Request) -> str | None:
     """Return the authenticated user id attached to `request`, or None."""
+    if USER_REQUEST_KEY in request:
+        return request[USER_REQUEST_KEY]
     return request.get("user")
 
 

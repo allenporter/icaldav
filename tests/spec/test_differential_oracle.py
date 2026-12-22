@@ -14,11 +14,27 @@ Runs:
 
 from __future__ import annotations
 
+import dataclasses
+import os
+
 import pytest
 
+from icaldav.server.router import create_app
+from icaldav.store.memory import MemoryStore
+from icaldav.store.types import (
+    CalendarResource,
+    CollectionPath,
+    ResourcePath,
+    SyncChanges,
+)
+
+from .caldav_bridge import CalDavWireBridge
+from .reference_oracle import OracleAce, ReferenceCalDavOracle
 from .scenario_runner import (
+    CalendarQueryStep,
     CopyStep,
     DeleteStep,
+    DifferentialFailure,
     MoveStep,
     MultigetStep,
     ProppatchStep,
@@ -28,7 +44,27 @@ from .scenario_runner import (
     run_differential_trace,
 )
 from .trace_generator import generate_random_trace, shrink_trace
-from .wire_helpers import NS_X
+from .wire_helpers import (
+    ICS_HEADERS,
+    NS_X,
+    XML_HEADERS,
+    make_ics,
+    parse_current_user_privileges,
+    user_headers,
+)
+
+_DEFAULT_SEEDS = (2, 7, 11, 19, 23, 31, 42, 57, 73, 99)
+
+
+def _fuzz_seeds() -> list[int]:
+    count = int(os.environ.get("ICALDAV_FUZZ_SEEDS", "0"))
+    if count > 0:
+        return list(range(1, count + 1))
+    return list(_DEFAULT_SEEDS)
+
+
+def _fuzz_steps() -> int:
+    return int(os.environ.get("ICALDAV_FUZZ_STEPS", "30"))
 
 
 async def test_differential_roundtrip_rename_and_failed_op_invariance() -> None:
@@ -53,6 +89,13 @@ async def test_differential_roundtrip_rename_and_failed_op_invariance() -> None:
             ),
         ),
         MultigetStep("/a/", ("/a/1.ics", "/a/2.ics", "/b/1.ics")),
+        CalendarQueryStep("/a/", summary_contains="Rev-1"),
+        CalendarQueryStep(
+            "/a/", start_utc="20260715T090000Z", end_utc="20260715T120000Z"
+        ),
+        CalendarQueryStep(
+            "/a/", start_utc="20260715T120000Z", end_utc="20260715T130000Z"
+        ),
     ]
     await run_differential_trace(steps)
 
@@ -79,11 +122,27 @@ async def test_differential_ephemeral_create_delete_from_empty_collection_token(
     await run_differential_trace(steps)
 
 
-@pytest.mark.parametrize("seed", [2, 7, 11, 19, 23, 31, 42, 57, 73, 99])
+@pytest.mark.parametrize("seed", _fuzz_seeds())
 async def test_differential_3way_randomized_traces(seed: int) -> None:
-    """30-step full-axis randomized 3-way lockstep traces: Oracle == MemoryStore == SQLiteStore."""
-    steps = generate_random_trace(seed=seed, length=30)
-    await run_differential_trace(steps)
+    """Randomized 3-way lockstep traces with automatic delta-debugging shrinking on failure."""
+    length = _fuzz_steps()
+    steps = generate_random_trace(seed=seed, length=length)
+    try:
+        await run_differential_trace(steps)
+    except DifferentialFailure as err:
+
+        async def _reproduces(candidate: list[Step]) -> bool:
+            try:
+                await run_differential_trace(candidate)
+            except DifferentialFailure:
+                return True
+            return False
+
+        minimal = await shrink_trace(steps, _reproduces)
+        raise DifferentialFailure(
+            f"{err}\nShrunk seed={seed} ({len(steps)} -> {len(minimal)} steps):\n"
+            + "\n".join(f"  {i}: {s!r}" for i, s in enumerate(minimal))
+        ) from err
 
 
 async def test_differential_paginated_sync_and_foreign_token_across_copymove() -> None:
@@ -138,3 +197,203 @@ async def test_shrink_trace_reduces_failing_trace_to_1_minimal_reproducer() -> N
     # Verify 1-minimality: removing any single step no longer fails
     for i in range(len(minimal)):
         assert not await _synthetic_fails(minimal[:i] + minimal[i + 1 :])
+
+
+class _FaultyEtagReuseStore(MemoryStore):
+    """Fault-injection canary: reuses the previous ETag when updating a resource."""
+
+    async def save_resource(self, resource: CalendarResource) -> None:
+        existing = await self.get_resource(resource.path)
+        if existing is not None:
+            resource = dataclasses.replace(resource, etag=existing.etag)
+        await super().save_resource(resource)
+
+
+class _FaultyDropMoveDeadPropsStore(MemoryStore):
+    """Fault-injection canary: drops dead properties on MOVE."""
+
+    async def move_resource(
+        self,
+        source: ResourcePath | str,
+        destination: ResourcePath | str,
+        overwrite: bool = True,
+    ) -> bool:
+        overwritten = await super().move_resource(
+            source, destination, overwrite=overwrite
+        )
+        props = await self.get_properties(destination)
+        if props:
+            await self.set_properties(
+                destination, set_props={}, remove_props=list(props.keys())
+            )
+        return overwritten
+
+
+class _FaultyOmitTombstoneStore(MemoryStore):
+    """Fault-injection canary: silently drops 404 tombstones from sync-collection."""
+
+    async def get_changes_since(
+        self,
+        collection: CollectionPath | str,
+        sync_token: str | None = None,
+        limit: int | None = None,
+    ) -> SyncChanges:
+        changes = await super().get_changes_since(
+            collection, sync_token=sync_token, limit=limit
+        )
+        return dataclasses.replace(changes, deleted_hrefs=[])
+
+
+@pytest.mark.parametrize(
+    ("store_cls", "steps", "expected_match"),
+    [
+        (
+            _FaultyEtagReuseStore,
+            [
+                PutStep("/a/", "1.ics", 1, "uid-1"),
+                PutStep("/a/", "1.ics", 2, "uid-1"),
+            ],
+            "PUT ETag",
+        ),
+        (
+            _FaultyDropMoveDeadPropsStore,
+            [
+                PutStep("/a/", "1.ics", 1, "uid-1"),
+                ProppatchStep("/a/", "1.ics", (("set", f"{{{NS_X}}}tag", "keep"),)),
+                MoveStep("/a/", "1.ics", "/a/", "2.ics", overwrite=False),
+            ],
+            "dead_props",
+        ),
+        (
+            _FaultyOmitTombstoneStore,
+            [
+                PutStep("/a/", "1.ics", 1, "uid-1"),
+                DeleteStep("/a/", "1.ics"),
+            ],
+            "sync convergence mismatch",
+        ),
+    ],
+    ids=["etag-reuse", "drop-move-dead-props", "omit-sync-tombstone"],
+)
+async def test_differential_harness_catches_injected_store_faults(
+    store_cls: type[MemoryStore],
+    steps: list[Step],
+    expected_match: str,
+) -> None:
+    """Mutation canary: deliberate protocol bugs in a store MUST trip run_differential_trace."""
+    faulty_store = store_cls()
+    try:
+        app = create_app(faulty_store)
+        with pytest.raises(DifferentialFailure, match=expected_match):
+            await run_differential_trace(
+                steps,
+                memory_bridge_factory=lambda: CalDavWireBridge(app=app),
+            )
+    finally:
+        await faulty_store.close()
+
+
+async def test_differential_acl_oracle_matches_live_enforcement(
+    multi_user_bridge: CalDavWireBridge,
+) -> None:
+    """Differential check: ReferenceCalDavOracle ACL evaluation matches live server privileges and enforcement."""
+    oracle = ReferenceCalDavOracle()
+    assert oracle.mkcalendar("/shared/").status == 201
+    assert (
+        await multi_user_bridge.request(
+            "MKCALENDAR", "/shared/", headers=user_headers("alice")
+        )
+    ).status == 201
+
+    ics = make_ics("uid-acl-1", "ACL Event")
+    assert oracle.put("/shared/", "/shared/e1.ics", ics, uid="uid-acl-1").status == 201
+    assert (
+        await multi_user_bridge.request(
+            "PUT",
+            "/shared/e1.ics",
+            headers={**ICS_HEADERS, **user_headers("alice")},
+            body=ics,
+        )
+    ).status == 201
+
+    # Grant alice all and bob read + read-current-user-privilege-set on /shared/e1.ics
+    oracle.set_acl(
+        "/shared/e1.ics",
+        (
+            OracleAce(
+                principal="/principals/alice/",
+                action="grant",
+                privileges=("{DAV:}all",),
+            ),
+            OracleAce(
+                principal="/principals/bob/",
+                action="grant",
+                privileges=(
+                    "{DAV:}read",
+                    "{DAV:}read-current-user-privilege-set",
+                ),
+            ),
+        ),
+    )
+    acl_body = (
+        b'<?xml version="1.0" encoding="utf-8"?>'
+        b'<D:acl xmlns:D="DAV:">'
+        b"<D:ace>"
+        b"<D:principal><D:href>/principals/alice/</D:href></D:principal>"
+        b"<D:grant><D:privilege><D:all/></D:privilege></D:grant>"
+        b"</D:ace>"
+        b"<D:ace>"
+        b"<D:principal><D:href>/principals/bob/</D:href></D:principal>"
+        b"<D:grant>"
+        b"<D:privilege><D:read/></D:privilege>"
+        b"<D:privilege><D:read-current-user-privilege-set/></D:privilege>"
+        b"</D:grant>"
+        b"</D:ace>"
+        b"</D:acl>"
+    )
+    assert (
+        await multi_user_bridge.request(
+            "ACL",
+            "/shared/e1.ics",
+            headers=user_headers("alice", xml=True),
+            body=acl_body,
+        )
+    ).status == 200
+
+    # Compare oracle effective privileges vs live current-user-privilege-set for alice & bob
+    cups_body = (
+        b'<?xml version="1.0" encoding="utf-8"?>'
+        b'<D:propfind xmlns:D="DAV:"><D:prop><D:current-user-privilege-set/></D:prop></D:propfind>'
+    )
+    for user, principal in (
+        ("alice", "/principals/alice/"),
+        ("bob", "/principals/bob/"),
+    ):
+        resp = await multi_user_bridge.request(
+            "PROPFIND",
+            "/shared/e1.ics",
+            headers={"Depth": "0", **user_headers(user, xml=True)},
+            body=cups_body,
+        )
+        assert resp.status == 207
+        wire_privs = parse_current_user_privileges(resp.body)
+        oracle_privs = oracle.effective_privileges("/shared/e1.ics", principal)
+        assert wire_privs == oracle_privs
+
+        # Verify GET and DELETE enforcement matches oracle.has_privilege
+        get_resp = await multi_user_bridge.request(
+            "GET", "/shared/e1.ics", headers=user_headers(user)
+        )
+        expected_get = (
+            200 if oracle.has_privilege("/shared/e1.ics", principal, "{DAV:}read") else 403
+        )
+        assert get_resp.status == expected_get
+
+    del_bob = await multi_user_bridge.request(
+        "DELETE", "/shared/e1.ics", headers=user_headers("bob")
+    )
+    assert del_bob.status == (
+        204
+        if oracle.has_privilege("/shared/e1.ics", "/principals/bob/", "{DAV:}unbind")
+        else 403
+    )

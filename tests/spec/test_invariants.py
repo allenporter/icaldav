@@ -32,7 +32,6 @@ from .oracle_policy import (
     CopyDeadPropertiesMode,
     DeleteMissingIfMatchMode,
     FailedMutationSyncTokenMode,
-    IdenticalPutEtagMode,
     IfHeaderEtagComparisonMode,
     LockDiscoveryOwnerMode,
     LockDiscoveryTokenMode,
@@ -87,7 +86,12 @@ def test_invariant_positive_examples_pass(
     inv: SpecInvariant, example: InvariantExample
 ) -> None:
     """Every positive example MUST satisfy its invariant with zero violations."""
-    violations = evaluate_invariant(inv.check, example, policy=ICALDAV_SERVER_POLICY)
+    policy = (
+        policy_from_modes(example.policy_modes)
+        if example.policy_modes
+        else ICALDAV_SERVER_POLICY
+    )
+    violations = evaluate_invariant(inv.check, example, policy=policy)
     if violations:
         raise AssertionError(
             f"{inv.id} positive example {example.name!r} failed: {violations}"
@@ -99,7 +103,12 @@ def test_invariant_negative_examples_fail(
     inv: SpecInvariant, example: InvariantExample
 ) -> None:
     """Every negative example MUST violate its invariant (canary against vacuity)."""
-    violations = evaluate_invariant(inv.check, example, policy=ICALDAV_SERVER_POLICY)
+    policy = (
+        policy_from_modes(example.policy_modes)
+        if example.policy_modes
+        else ICALDAV_SERVER_POLICY
+    )
+    violations = evaluate_invariant(inv.check, example, policy=policy)
     if not violations:
         raise AssertionError(
             f"{inv.id} negative example {example.name!r} unexpectedly passed (vacuous predicate)"
@@ -170,31 +179,6 @@ def test_precond_003_rejects_invalid_after_etag_and_mixed_body_types() -> None:
     )
     assert evaluate_invariant(
         "precond_put_etag_octet_equality", mixed_types, policy=ICALDAV_SERVER_POLICY
-    )
-
-
-def test_policy_identical_put_etag_mode() -> None:
-    """IdenticalPutEtagMode toggles STABLE vs MAY_ROTATE on in-place identical-body PUT."""
-    ex = InvariantExample(
-        name="rotated-etag-identical-body",
-        before={"body": "ICS", "etag": '"e1"'},
-        operation={"in_place": True},
-        after={"body": "ICS", "etag": '"e2"'},
-    )
-    stable = policy_from_modes(
-        {"identical_put_etag_mode": IdenticalPutEtagMode.STABLE.value}
-    )
-    may_rotate = policy_from_modes(
-        {"identical_put_etag_mode": IdenticalPutEtagMode.MAY_ROTATE.value}
-    )
-    assert evaluate_invariant(
-        "precond_etag_not_reused_for_different_body", ex, policy=stable
-    )
-    assert (
-        evaluate_invariant(
-            "precond_etag_not_reused_for_different_body", ex, policy=may_rotate
-        )
-        == []
     )
 
 
