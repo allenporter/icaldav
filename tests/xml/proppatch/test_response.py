@@ -4,7 +4,7 @@ import xml.etree.ElementTree as ET
 
 from icaldav.store.types import PropertyTag
 from icaldav.xml.namespaces import DAV, qname
-from icaldav.xml.proppatch.response import (
+from icaldav.xml.proppatch import (
     build_proppatch_response_xml,
     parse_proppatch_response,
 )

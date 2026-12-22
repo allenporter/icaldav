@@ -13,13 +13,13 @@ from icaldav.server.handlers.decorators import path_args
 from icaldav.server.handlers.resource import _validate_proppatch_properties
 from icaldav.store.principal import InMemoryPrincipalStore, PrincipalStore
 from icaldav.store.types import CollectionPath, LocalStore, PropertyTag
+from icaldav.xml.codec import extract_plain_text_property_value
 from icaldav.xml.namespaces import CALDAV, DAV, CalDavProp, DavPrivilege
-from icaldav.xml.proppatch.request import (
-    extract_plain_text_property_value,
+from icaldav.xml.proppatch import (
+    build_proppatch_response_xml,
     parse_mkcalendar_request,
     parse_proppatch_request,
 )
-from icaldav.xml.proppatch.response import build_proppatch_response_xml
 
 _CALENDAR_DESCRIPTION_TAG = PropertyTag(CALDAV, CalDavProp.CALENDAR_DESCRIPTION)
 _CALENDAR_TIMEZONE_TAG = PropertyTag(CALDAV, CalDavProp.CALENDAR_TIMEZONE)

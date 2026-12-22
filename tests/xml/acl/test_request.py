@@ -4,7 +4,7 @@ import pytest
 
 from icaldav.engine.acl import PrincipalMatchKind
 from icaldav.store.types import PropertyTag
-from icaldav.xml.acl.request import parse_acl_request
+from icaldav.xml.acl import parse_acl_request
 from icaldav.xml.namespaces import CALDAV, DAV, CalDavPrivilege, DavPrivilege, DavProp
 
 

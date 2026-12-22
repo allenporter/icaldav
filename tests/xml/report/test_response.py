@@ -5,7 +5,7 @@ import xml.etree.ElementTree as ET
 from icaldav.engine.models import ReportMultiStatus
 from icaldav.store.types import ReportResource
 from icaldav.xml.namespaces import DAV
-from icaldav.xml.report.response import (
+from icaldav.xml.report import (
     build_report_response,
     parse_report_response,
     parse_sync_collection_response,
@@ -23,7 +23,9 @@ def test_build_and_parse_report_response() -> None:
     ]
     missing = ["/work/missing.ics"]
 
-    response_xml = build_report_response(resources=resources, missing_hrefs=missing)
+    response_xml = build_report_response(
+        ReportMultiStatus(responses=resources, missing_hrefs=missing)
+    )
     assert b"multistatus" in response_xml
     assert b"/work/event1.ics" in response_xml
     assert b"404 Not Found" in response_xml
@@ -44,6 +46,19 @@ def test_parse_report_response_edge_cases() -> None:
 
     # Malformed XML
     assert parse_report_response(b"<invalid xml payload") == []
+
+    # XML with non-200 propstat whose reason phrase contains "200"
+    false_200_xml = b"""<?xml version="1.0" encoding="utf-8"?>
+    <d:multistatus xmlns:d="DAV:">
+        <d:response>
+            <d:href>/work/error200.ics</d:href>
+            <d:propstat>
+                <d:status>HTTP/1.1 404 Error 200</d:status>
+            </d:propstat>
+        </d:response>
+    </d:multistatus>
+    """
+    assert parse_report_response(false_200_xml) == []
 
     # XML with non-200 propstat only
     non_200_xml = b"""<?xml version="1.0" encoding="utf-8"?>

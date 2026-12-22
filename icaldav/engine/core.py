@@ -46,6 +46,7 @@ from icaldav.store.types import (
     ResourcePath,
     ResourceTarget,
 )
+from icaldav.xml.codec import extract_plain_text_property_value
 from icaldav.xml.namespaces import (
     CALDAV,
     CALSERVER,
@@ -57,7 +58,6 @@ from icaldav.xml.namespaces import (
     DavProp,
     DavReport,
 )
-from icaldav.xml.proppatch.request import extract_plain_text_property_value
 
 # --- Individual Property Resolvers to Enforce McCabe C901 (Complexity <= 8) ---
 

@@ -34,8 +34,10 @@ from icaldav.xml.namespaces import (
     DavPrivilege,
     DavProp,
 )
-from icaldav.xml.proppatch.request import parse_proppatch_request
-from icaldav.xml.proppatch.response import build_proppatch_response_xml
+from icaldav.xml.proppatch import (
+    build_proppatch_response_xml,
+    parse_proppatch_request,
+)
 
 PROTECTED_PROPERTIES = {
     (DAV, DavProp.RESOURCETYPE),

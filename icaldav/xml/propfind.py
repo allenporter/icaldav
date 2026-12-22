@@ -1,0 +1,321 @@
+"""WebDAV PROPFIND data models, request building/parsing, and response building/parsing.
+
+RFC Reference:
+    - RFC 4918 Section 9.1: PROPFIND Method.
+    - RFC 4918 Section 13: DAV:multistatus Response Schema.
+    - RFC 4918 Section 14: WebDAV XML Element Definitions.
+"""
+
+from __future__ import annotations
+
+import logging
+import xml.etree.ElementTree as ET
+from collections.abc import Sequence
+from dataclasses import dataclass, field
+from functools import cached_property
+from typing import Any
+
+from icaldav.engine.models import WebDavMultiStatus
+from icaldav.store.types import PropertyTag, ResourcePath
+from icaldav.xml.acl import build_dav_acl_property
+from icaldav.xml.codec import (
+    append_propstat,
+    decode_infoset,
+    is_infoset_value,
+    parse_clark_tag,
+    parse_http_status,
+    parse_xml_tolerant,
+    qname_tag,
+    serialize_xml,
+    strip_infoset_prefix,
+)
+from icaldav.xml.namespaces import (
+    CALDAV,
+    CALSERVER,
+    DAV,
+    DAV_HREF,
+    DAV_MULTISTATUS,
+    DAV_PROP,
+    DAV_RESPONSE,
+    CalDavProp,
+    CalServerProp,
+    DavProp,
+    DavTag,
+    qname,
+    strip_ns,
+)
+
+_LOGGER = logging.getLogger(__name__)
+_DAV_PROPFIND = qname(DAV, DavTag.PROPFIND)
+_DAV_ALLPROP = qname(DAV, DavTag.ALLPROP)
+
+
+@dataclass
+class Propstat:
+    """Represents a <DAV:propstat> element inside a WebDAV Multi-Status response item.
+
+    RFC Reference:
+        - RFC 4918 Section 14.22: DAV:propstat Element.
+    """
+
+    status_code: int
+    properties: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass
+class PropfindItem:
+    """Represents a single <DAV:response> element inside a Multi-Status XML response.
+
+    RFC Reference:
+        - RFC 4918 Section 14.24: DAV:response Element.
+    """
+
+    href: str
+    propstats: list[Propstat] = field(default_factory=list)
+
+    @property
+    def is_collection(self) -> bool:
+        """Return True if any 200 propstat identifies this resource as a collection."""
+        return any(
+            ps.status_code == 200 and ps.properties.get("is_collection")
+            for ps in self.propstats
+        )
+
+    @property
+    def is_calendar(self) -> bool:
+        """Return True if any 200 propstat identifies this resource as a CalDAV calendar."""
+        return any(
+            ps.status_code == 200 and ps.properties.get("is_calendar")
+            for ps in self.propstats
+        )
+
+    @property
+    def displayname(self) -> str | None:
+        """Return the DAV:displayname property value if present in a 200 OK status."""
+        for ps in self.propstats:
+            if ps.status_code == 200 and "displayname" in ps.properties:
+                return ps.properties["displayname"]
+        return None
+
+    @property
+    def etag(self) -> str | None:
+        """Return the DAV:getetag property value if present in a 200 OK status."""
+        for ps in self.propstats:
+            if ps.status_code == 200 and "getetag" in ps.properties:
+                return ps.properties["getetag"]
+        return None
+
+    @cached_property
+    def normalized_etag(self) -> str | None:
+        """Return the DAV:getetag property value stripped of surrounding quotes."""
+        raw = self.etag
+        return raw.strip('"') if raw is not None else None
+
+    @cached_property
+    def resource_path(self) -> ResourcePath:
+        """Return the strongly-typed ResourcePath object for this item."""
+        return ResourcePath.parse(self.href)
+
+    @cached_property
+    def normalized_href(self) -> str:
+        """Return the canonical normalized URI href string for this item."""
+        return self.resource_path.canonical
+
+
+def build_propfind_xml(props: Sequence[str] | None = None) -> bytes:
+    """Build a <d:propfind> XML request body bytes (RFC 4918 §9.1, §14.20)."""
+    root = ET.Element(_DAV_PROPFIND)
+    if not props:
+        ET.SubElement(root, _DAV_ALLPROP)
+    else:
+        prop_elem = ET.SubElement(root, DAV_PROP)
+        for prop_name in props:
+            if prop_name.startswith("{"):
+                prop_elem.append(ET.Element(prop_name))
+            else:
+                ET.SubElement(prop_elem, qname(DAV, prop_name))
+    return serialize_xml(root)
+
+
+def parse_propfind_request(xml_bytes: bytes) -> list[PropertyTag] | None:
+    """Parse a <DAV:propfind> XML request body to extract requested property names.
+
+    Returns:
+        A list of PropertyTag objects if explicit properties were requested in <DAV:prop>,
+        or None if <DAV:allprop/>, <DAV:propname/>, or no body was supplied.
+    """
+    root = parse_xml_tolerant(xml_bytes, expected_root=DavTag.PROPFIND)
+    if root is None:
+        return None
+
+    for child in root:
+        if strip_ns(child.tag) == DavTag.PROP:
+            return [parse_clark_tag(prop.tag, default_ns=DAV) for prop in child]
+    return None
+
+
+def _parse_prop_children(prop_elem: ET.Element) -> dict[str, Any]:
+    """Parse property children inside a <DAV:prop> element."""
+    parsed_props: dict[str, Any] = {}
+    for prop in prop_elem:
+        prop_name = strip_ns(prop.tag)
+        if prop_name == DavProp.RESOURCETYPE:
+            for rt_child in prop:
+                rt_tag = strip_ns(rt_child.tag)
+                if rt_tag == "collection":
+                    parsed_props["is_collection"] = True
+                elif rt_tag == "calendar":
+                    parsed_props["is_calendar"] = True
+        else:
+            parsed_props[prop_name] = prop.text.strip() if prop.text else ""
+    return parsed_props
+
+
+def _parse_propstat(propstat_elem: ET.Element) -> Propstat:
+    """Parse a single <DAV:propstat> element into a Propstat dataclass."""
+    status_code = 200
+    parsed_props: dict[str, Any] = {}
+    for ps_child in propstat_elem:
+        ps_tag = strip_ns(ps_child.tag)
+        if ps_tag == DavTag.STATUS:
+            status_code = parse_http_status(ps_child.text, default=200)
+        elif ps_tag == DavTag.PROP:
+            parsed_props.update(_parse_prop_children(ps_child))
+    return Propstat(status_code=status_code, properties=parsed_props)
+
+
+def parse_multistatus_xml(xml_bytes: bytes) -> list[PropfindItem]:
+    """Parse a WebDAV <DAV:multistatus> XML response body into PropfindItem dataclasses."""
+    root = parse_xml_tolerant(xml_bytes)
+    if root is None:
+        return []
+
+    items: list[PropfindItem] = []
+    for resp_elem in root:
+        if strip_ns(resp_elem.tag) != DavTag.RESPONSE:
+            continue
+        href = ""
+        propstats: list[Propstat] = []
+        for child in resp_elem:
+            tag_name = strip_ns(child.tag)
+            if tag_name == DavTag.HREF and child.text:
+                href = child.text.strip()
+            elif tag_name == DavTag.PROPSTAT:
+                propstats.append(_parse_propstat(child))
+        if href:
+            items.append(PropfindItem(href=href, propstats=propstats))
+    return items
+
+
+def _build_resourcetype_element(val: Sequence[str]) -> ET.Element:
+    """Serialize `<DAV:resourcetype>` from resource type tokens."""
+    rt = ET.Element(qname(DAV, DavProp.RESOURCETYPE))
+    if "collection" in val:
+        ET.SubElement(rt, qname(DAV, "collection"))
+    if "principal" in val:
+        ET.SubElement(rt, qname(DAV, "principal"))
+    if "calendar" in val:
+        ET.SubElement(rt, qname(CALDAV, "calendar"))
+    return rt
+
+
+def _build_supported_report_set_element(val: Sequence[PropertyTag]) -> ET.Element:
+    """Serialize `<DAV:supported-report-set>` from report PropertyTags."""
+    srs = ET.Element(qname(DAV, DavProp.SUPPORTED_REPORT_SET))
+    for r_tag in val:
+        sr = ET.SubElement(srs, qname(DAV, "supported-report"))
+        rep = ET.SubElement(sr, qname(DAV, "report"))
+        ET.SubElement(rep, qname_tag(r_tag))
+    return srs
+
+
+def _build_dav_property(name: str, val: Any) -> ET.Element | None:
+    if (acl_elem := build_dav_acl_property(name, val)) is not None:
+        return acl_elem
+
+    if name == DavProp.RESOURCETYPE:
+        return _build_resourcetype_element(val)
+
+    if name == DavProp.GETETAG:
+        etag_elem = ET.Element(qname(DAV, DavProp.GETETAG))
+        etag_elem.text = f'"{val.strip('"')}"'
+        return etag_elem
+
+    if name in (DavProp.CURRENT_USER_PRINCIPAL, DavProp.PRINCIPAL_URL):
+        elem = ET.Element(qname(DAV, name))
+        ET.SubElement(elem, DAV_HREF).text = val
+        return elem
+
+    if name == DavProp.SUPPORTED_REPORT_SET:
+        return _build_supported_report_set_element(val)
+
+    if name in (DavProp.SYNC_TOKEN, DavProp.DISPLAYNAME):
+        elem = ET.Element(qname(DAV, name))
+        elem.text = val
+        return elem
+    return None
+
+
+def _build_caldav_property(name: str, val: Any) -> ET.Element | None:
+    if name in (CalDavProp.CALENDAR_HOME_SET, CalDavProp.CALENDAR_USER_ADDRESS_SET):
+        elem = ET.Element(qname(CALDAV, name))
+        ET.SubElement(elem, DAV_HREF).text = val
+        return elem
+
+    if name == CalDavProp.SUPPORTED_CALENDAR_COMPONENT_SET:
+        sccs = ET.Element(qname(CALDAV, CalDavProp.SUPPORTED_CALENDAR_COMPONENT_SET))
+        for comp in val:
+            ET.SubElement(sccs, qname(CALDAV, "comp"), attrib={"name": comp})
+        return sccs
+
+    if name == CalDavProp.MAX_RESOURCE_SIZE:
+        mrs = ET.Element(qname(CALDAV, CalDavProp.MAX_RESOURCE_SIZE))
+        mrs.text = str(val)
+        return mrs
+    return None
+
+
+def _build_resolved_property_element(tag: PropertyTag, val: Any) -> ET.Element:
+    """Construct an XML element for a given PropertyTag and its resolved value."""
+    if is_infoset_value(val):
+        try:
+            return decode_infoset(val)
+        except ET.ParseError:
+            _LOGGER.warning("Malformed XML Infoset payload for %s", tag)
+            val = strip_infoset_prefix(val)
+
+    if tag.namespace == DAV:
+        if (elem := _build_dav_property(tag.name, val)) is not None:
+            return elem
+    elif tag.namespace == CALDAV:
+        if (elem := _build_caldav_property(tag.name, val)) is not None:
+            return elem
+    elif tag.namespace == CALSERVER and tag.name == CalServerProp.GETCTAG:
+        ctag_elem = ET.Element(qname(CALSERVER, CalServerProp.GETCTAG))
+        ctag_elem.text = val
+        return ctag_elem
+
+    elem = ET.Element(qname_tag(tag))
+    elem.text = str(val)
+    return elem
+
+
+def build_propfind_response_xml(multistatus: WebDavMultiStatus) -> bytes:
+    """Build a WebDAV <DAV:multistatus> XML response body from a WebDavMultiStatus IR object."""
+    root = ET.Element(DAV_MULTISTATUS)
+    for response_ir in multistatus.responses:
+        resp = ET.SubElement(root, DAV_RESPONSE)
+        ET.SubElement(resp, DAV_HREF).text = response_ir.href
+
+        for block in response_ir.propstats:
+            elements = [
+                (
+                    _build_resolved_property_element(tag, val)
+                    if block.status_code == 200
+                    else ET.Element(qname_tag(tag))
+                )
+                for tag, val in block.properties.items()
+            ]
+            append_propstat(resp, elements, block.status_code)
+
+    return serialize_xml(root)

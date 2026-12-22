@@ -14,8 +14,7 @@ from icaldav.server.handlers.decorators import path_args
 from icaldav.store.principal import InMemoryPrincipalStore, PrincipalStore
 from icaldav.store.types import CollectionPath, LocalStore, PropertyTag
 from icaldav.xml.namespaces import DAV, DavPrivilege, DavProp
-from icaldav.xml.propfind.request import parse_propfind_request
-from icaldav.xml.propfind.response import build_propfind_response_xml
+from icaldav.xml.propfind import build_propfind_response_xml, parse_propfind_request
 
 _ACL_TAG = PropertyTag(DAV, DavProp.ACL)
 _CUPS_TAG = PropertyTag(DAV, DavProp.CURRENT_USER_PRIVILEGE_SET)

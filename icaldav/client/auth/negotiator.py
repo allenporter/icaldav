@@ -11,7 +11,7 @@ from multidict import CIMultiDictProxy
 
 from icaldav.client.auth.models import AuthMethod, AuthScheme
 from icaldav.client.auth.oauth.config import discover_oauth_config
-from icaldav.xml.propfind.request import build_propfind_xml
+from icaldav.xml.propfind import build_propfind_xml
 
 _LOGGER = logging.getLogger(__name__)
 

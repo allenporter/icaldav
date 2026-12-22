@@ -6,12 +6,13 @@ from icaldav.engine.models import (
     CalendarMultigetQuery,
     CalendarQuery,
 )
-from icaldav.xml.report.request import (
+from icaldav.xml.report import (
     build_calendar_multiget_xml,
     build_calendar_query_xml,
     parse_calendar_multiget,
     parse_calendar_query,
     parse_principal_property_search,
+    parse_sync_collection,
 )
 
 
@@ -154,3 +155,18 @@ def test_parse_calendar_query_rejects_malformed_filters(filter_inner: str) -> No
     ).encode("utf-8")
     with pytest.raises(ValueError):
         parse_calendar_query(xml_bytes)
+
+
+@pytest.mark.parametrize(
+    "parser",
+    [
+        parse_calendar_query,
+        parse_calendar_multiget,
+        parse_principal_property_search,
+        parse_sync_collection,
+    ],
+)
+def test_report_parsers_convert_parse_error_to_value_error(parser) -> None:
+    """Malformed XML raises ValueError instead of leaking ET.ParseError."""
+    with pytest.raises(ValueError, match="Invalid XML"):
+        parser(b"<unclosed")

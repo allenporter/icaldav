@@ -1,33 +1,34 @@
-"""Unit tests for PROPFIND Multi-Status XML response parsing."""
+"""Unit tests for PROPFIND Multi-Status XML response building and parsing."""
 
 import xml.etree.ElementTree as ET
 
 import pytest
 from syrupy.assertion import SnapshotAssertion
 
-from icaldav.engine.acl import AccessControlEntry, SupportedPrivilege
+from icaldav.engine.acl import (
+    ALL_NON_ABSTRACT_PRIVILEGES,
+    AccessControlEntry,
+    SupportedPrivilege,
+)
 from icaldav.engine.models import (
     PropstatBlock,
     WebDavMultiStatus,
     WebDavResourceStatus,
 )
-from icaldav.store.principal import PrincipalInfo
-from icaldav.store.types import PropertyTag, ResourceKind, ResourceTarget
+from icaldav.store.types import PropertyTag
 from icaldav.xml.namespaces import (
     CALDAV,
     CALSERVER,
     DAV,
     CalDavProp,
+    CalDavReport,
     CalServerProp,
     DavPrivilege,
     DavProp,
+    qname,
     strip_ns,
 )
-from icaldav.xml.propfind.response import (
-    build_propfind_response_xml,
-    create_property_element,
-    parse_multistatus_xml,
-)
+from icaldav.xml.propfind import build_propfind_response_xml, parse_multistatus_xml
 
 # Billion Laughs (exponential entity expansion) attack payload.
 BILLION_LAUGHS_XML = b"""\
@@ -117,137 +118,137 @@ def test_parse_multistatus_xml_edge_cases() -> None:
     assert items[0].propstats[0].status_code == 200
 
 
-def test_create_property_element_supported_components() -> None:
-    """Test create_property_element for supported-calendar-component-set."""
-    cal_target = ResourceTarget(href="/work/", kind=ResourceKind.CALENDAR)
-    sccs = create_property_element(
-        CALDAV,
-        CalDavProp.SUPPORTED_CALENDAR_COMPONENT_SET,
-        cal_target,
+@pytest.mark.parametrize(
+    ("types", "expected_tags"),
+    [
+        (["collection", "principal"], ["collection", "principal"]),
+        (["collection"], ["collection"]),
+        (["collection", "calendar"], ["collection", "calendar"]),
+        ([], []),
+    ],
+)
+def test_build_propfind_response_resourcetype_variants(
+    types: list[str],
+    expected_tags: list[str],
+) -> None:
+    """Test resourcetype serialization for principal, root, calendar, and leaf resources."""
+    ms = WebDavMultiStatus(
+        responses=[
+            WebDavResourceStatus(
+                href="/work/",
+                propstats=[
+                    PropstatBlock(
+                        status_code=200,
+                        properties={PropertyTag(DAV, DavProp.RESOURCETYPE): types},
+                    )
+                ],
+            )
+        ]
     )
+    root = ET.fromstring(build_propfind_response_xml(ms))
+    rt = root.find(f".//{qname(DAV, DavProp.RESOURCETYPE)}")
+    assert rt is not None
+    assert [strip_ns(child.tag) for child in rt] == expected_tags
+
+
+def test_build_propfind_response_calendar_and_principal_properties() -> None:
+    """Test serialization of calendar, principal, and server live properties."""
+    ms = WebDavMultiStatus(
+        responses=[
+            WebDavResourceStatus(
+                href="/work/",
+                propstats=[
+                    PropstatBlock(
+                        status_code=200,
+                        properties={
+                            PropertyTag(DAV, DavProp.DISPLAYNAME): "Work",
+                            PropertyTag(DAV, DavProp.GETETAG): "etag-1",
+                            PropertyTag(DAV, DavProp.OWNER): "/principals/bernard/",
+                            PropertyTag(
+                                DAV, DavProp.CURRENT_USER_PRINCIPAL
+                            ): "/principals/bernard/",
+                            PropertyTag(
+                                DAV, DavProp.CURRENT_USER_PRIVILEGE_SET
+                            ): ALL_NON_ABSTRACT_PRIVILEGES,
+                            PropertyTag(DAV, DavProp.SUPPORTED_REPORT_SET): [
+                                PropertyTag(CALDAV, CalDavReport.CALENDAR_QUERY),
+                                PropertyTag(CALDAV, CalDavReport.CALENDAR_MULTIGET),
+                                PropertyTag(CALDAV, CalDavReport.FREE_BUSY_QUERY),
+                            ],
+                            PropertyTag(
+                                DAV, DavProp.SYNC_TOKEN
+                            ): "http://icaldav.org/ns/sync-tokens/123",
+                            PropertyTag(
+                                CALDAV, CalDavProp.CALENDAR_HOME_SET
+                            ): "/calendars/bernard/",
+                            PropertyTag(
+                                CALDAV, CalDavProp.SUPPORTED_CALENDAR_COMPONENT_SET
+                            ): ["VEVENT", "VTODO", "VJOURNAL"],
+                            PropertyTag(CALDAV, CalDavProp.MAX_RESOURCE_SIZE): 10485760,
+                            PropertyTag(CALSERVER, CalServerProp.GETCTAG): '"ctag-abc"',
+                        },
+                    ),
+                    PropstatBlock(
+                        status_code=403,
+                        properties={PropertyTag(DAV, DavProp.ACL): None},
+                    ),
+                    PropstatBlock(
+                        status_code=404,
+                        properties={PropertyTag("urn:x", "missing"): None},
+                    ),
+                ],
+            )
+        ]
+    )
+    root = ET.fromstring(build_propfind_response_xml(ms))
+
+    assert root.findtext(f".//{qname(DAV, DavProp.DISPLAYNAME)}") == "Work"
+    assert root.findtext(f".//{qname(DAV, DavProp.GETETAG)}") == '"etag-1"'
+    assert (
+        root.findtext(f".//{qname(DAV, DavProp.OWNER)}/{qname(DAV, 'href')}")
+        == "/principals/bernard/"
+    )
+    assert (
+        root.findtext(
+            f".//{qname(CALDAV, CalDavProp.CALENDAR_HOME_SET)}/{qname(DAV, 'href')}"
+        )
+        == "/calendars/bernard/"
+    )
+    assert (
+        root.findtext(f".//{qname(CALSERVER, CalServerProp.GETCTAG)}") == '"ctag-abc"'
+    )
+    assert (
+        root.findtext(f".//{qname(CALDAV, CalDavProp.MAX_RESOURCE_SIZE)}") == "10485760"
+    )
+    assert (
+        root.findtext(f".//{qname(DAV, DavProp.SYNC_TOKEN)}")
+        == "http://icaldav.org/ns/sync-tokens/123"
+    )
+
+    sccs = root.find(f".//{qname(CALDAV, CalDavProp.SUPPORTED_CALENDAR_COMPONENT_SET)}")
     assert sccs is not None
-    comps = [child.attrib.get("name") for child in sccs]
-    assert comps == ["VEVENT", "VTODO", "VJOURNAL"]
+    assert [child.attrib.get("name") for child in sccs] == [
+        "VEVENT",
+        "VTODO",
+        "VJOURNAL",
+    ]
 
-    # Non-collection returns None
-    res_target = ResourceTarget(href="/work/event.ics", kind=ResourceKind.RESOURCE)
-    sccs_file = create_property_element(
-        CALDAV,
-        CalDavProp.SUPPORTED_CALENDAR_COMPONENT_SET,
-        res_target,
-    )
-    assert sccs_file is None
+    cups = root.find(f".//{qname(DAV, DavProp.CURRENT_USER_PRIVILEGE_SET)}")
+    assert cups is not None
+    priv_tags = [strip_ns(p[0].tag) for p in cups.findall(qname(DAV, "privilege"))]
+    assert {"read", "write", "all"}.issubset(priv_tags)
 
+    srs = root.find(f".//{qname(DAV, DavProp.SUPPORTED_REPORT_SET)}")
+    assert srs is not None
+    reports = [strip_ns(r[0].tag) for r in srs.findall(f".//{qname(DAV, 'report')}")]
+    assert reports == ["calendar-query", "calendar-multiget", "free-busy-query"]
 
-def test_create_property_element_resourcetype_variants() -> None:
-    """Test resourcetype generation for principal, root, and calendar collections."""
-    # Principal resource -> <collection/><principal/>
-    p_target = ResourceTarget(href="/principals/user/", kind=ResourceKind.PRINCIPAL)
-    p_rt = create_property_element(DAV, DavProp.RESOURCETYPE, p_target)
-    assert p_rt is not None
-    p_tags = [strip_ns(child.tag) for child in p_rt]
-    assert p_tags == ["collection", "principal"]
-
-    # Root collection -> <collection/>
-    r_target = ResourceTarget(href="/", kind=ResourceKind.ROOT)
-    r_rt = create_property_element(DAV, DavProp.RESOURCETYPE, r_target)
-    assert r_rt is not None
-    r_tags = [strip_ns(child.tag) for child in r_rt]
-    assert r_tags == ["collection"]
-
-    # Calendar collection -> <collection/><calendar/>
-    c_target = ResourceTarget(href="/work/", kind=ResourceKind.CALENDAR)
-    c_rt = create_property_element(DAV, DavProp.RESOURCETYPE, c_target)
-    assert c_rt is not None
-    c_tags = [strip_ns(child.tag) for child in c_rt]
-    assert c_tags == ["collection", "calendar"]
-
-
-def test_create_property_element_owner_and_getctag() -> None:
-    """Test DAV:owner and CALSERVER:getctag property generation."""
-    bernard = PrincipalInfo(
-        user_id="bernard",
-        principal_path="/principals/users/bernard/",
-        calendar_home_path="/calendars/bernard/",
-        email="mailto:bernard@example.com",
-    )
-    target = ResourceTarget(
-        href="/work/",
-        kind=ResourceKind.CALENDAR,
-        ctag='"ctag-abc"',
-        principal=bernard,
-    )
-
-    owner_elem = create_property_element(DAV, DavProp.OWNER, target)
-    assert owner_elem is not None
-    owner_href = owner_elem.find(f"{{{DAV}}}href")
-    assert owner_href is not None
-    assert owner_href.text == "/principals/users/bernard/"
-
-    ctag_elem = create_property_element(CALSERVER, CalServerProp.GETCTAG, target)
-    assert ctag_elem is not None
-    assert ctag_elem.text == '"ctag-abc"'
-
-
-def test_create_property_element_privileges_and_max_size() -> None:
-    """Test DAV:current-user-privilege-set and CALDAV:max-resource-size property generation."""
-    target = ResourceTarget(
-        href="/work/", kind=ResourceKind.CALENDAR, max_resource_size=10485760
-    )
-
-    cups_elem = create_property_element(DAV, DavProp.CURRENT_USER_PRIVILEGE_SET, target)
-    assert cups_elem is not None
-    priv_elems = cups_elem.findall(f"{{{DAV}}}privilege")
-    assert all(len(p) == 1 for p in priv_elems)
-    priv_tags = [strip_ns(p[0].tag) for p in priv_elems]
-    assert "read" in priv_tags
-    assert "write" in priv_tags
-    assert "all" in priv_tags
-
-    mrs_elem = create_property_element(CALDAV, CalDavProp.MAX_RESOURCE_SIZE, target)
-    assert mrs_elem is not None
-    assert mrs_elem.text == "10485760"
-
-    unlimited = ResourceTarget(
-        href="/work/", kind=ResourceKind.CALENDAR, max_resource_size=None
-    )
-    assert (
-        create_property_element(CALDAV, CalDavProp.MAX_RESOURCE_SIZE, unlimited) is None
-    )
-
-
-def test_create_property_element_supported_report_set() -> None:
-    """Test DAV:supported-report-set property generation."""
-    cal_target = ResourceTarget(href="/work/", kind=ResourceKind.CALENDAR)
-    srs_elem = create_property_element(DAV, DavProp.SUPPORTED_REPORT_SET, cal_target)
-    assert srs_elem is not None
-    reports: list[str] = []
-    for sr in srs_elem:
-        rep = sr.find(f"{{{DAV}}}report")
-        if rep is not None:
-            for r_child in rep:
-                reports.append(strip_ns(r_child.tag))
-    assert "calendar-query" in reports
-    assert "calendar-multiget" in reports
-    assert "free-busy-query" in reports
-
-    # Non-calendar returns None
-    res_target = ResourceTarget(href="/work/event.ics", kind=ResourceKind.RESOURCE)
-    assert (
-        create_property_element(DAV, DavProp.SUPPORTED_REPORT_SET, res_target) is None
-    )
-
-
-def test_create_property_element_sync_token() -> None:
-    """Test DAV:sync-token property generation for calendar collections."""
-    cal_target = ResourceTarget(
-        href="/work/",
-        kind=ResourceKind.CALENDAR,
-        sync_token="http://icaldav.org/ns/sync-tokens/123",
-    )
-    st_elem = create_property_element(DAV, DavProp.SYNC_TOKEN, cal_target)
-    assert st_elem is not None
-    assert st_elem.text == "http://icaldav.org/ns/sync-tokens/123"
+    statuses = [el.text for el in root.findall(f".//{qname(DAV, 'status')}")]
+    assert statuses == [
+        "HTTP/1.1 200 OK",
+        "HTTP/1.1 403 Forbidden",
+        "HTTP/1.1 404 Not Found",
+    ]
 
 
 def test_build_dav_acl_xml_serialization_variants() -> None:
@@ -286,16 +287,68 @@ def test_build_dav_acl_xml_serialization_variants() -> None:
         ]
     )
     root = ET.fromstring(build_propfind_response_xml(ms))
-    owner = root.find(f".//{{{DAV}}}owner")
-    assert owner is not None and len(owner) == 0
-    assert root.find(f".//{{{DAV}}}supported-privilege/{{{DAV}}}abstract") is not None
+    owner = root.find(f".//{qname(DAV, 'owner')}")
+    assert owner is not None
+    assert len(owner) == 0
     assert (
-        root.find(f".//{{{DAV}}}ace/{{{DAV}}}deny/{{{DAV}}}privilege/{{{DAV}}}write")
+        root.find(f".//{qname(DAV, 'supported-privilege')}/{qname(DAV, 'abstract')}")
         is not None
     )
-    assert root.find(f".//{{{DAV}}}ace/{{{DAV}}}protected") is not None
-    assert root.find(f".//{{{DAV}}}acl-restrictions/{{{DAV}}}grant-only") is not None
-    assert root.find(f".//{{{DAV}}}inherited-acl-set/{{{DAV}}}href") is not None
+    assert (
+        root.find(
+            f".//{qname(DAV, 'ace')}/{qname(DAV, 'deny')}/{qname(DAV, 'privilege')}/{qname(DAV, 'write')}"
+        )
+        is not None
+    )
+    assert root.find(f".//{qname(DAV, 'ace')}/{qname(DAV, 'protected')}") is not None
+    assert (
+        root.find(f".//{qname(DAV, 'acl-restrictions')}/{qname(DAV, 'grant-only')}")
+        is not None
+    )
+    assert (
+        root.find(f".//{qname(DAV, 'inherited-acl-set')}/{qname(DAV, 'href')}")
+        is not None
+    )
 
-    res_target = ResourceTarget(href="/work/event.ics", kind=ResourceKind.RESOURCE)
-    assert create_property_element(DAV, DavProp.SYNC_TOKEN, res_target) is None
+
+def test_parse_multistatus_empty_displayname_and_404_getetag() -> None:
+    """Empty <d:displayname/> and 404 <d:getetag/> preserve empty string values."""
+    xml_bytes = b"""<?xml version="1.0" encoding="utf-8"?>
+    <d:multistatus xmlns:d="DAV:">
+        <d:response>
+            <d:href>/work/</d:href>
+            <d:propstat>
+                <d:prop><d:displayname/></d:prop>
+                <d:status>HTTP/1.1 200 OK</d:status>
+            </d:propstat>
+            <d:propstat>
+                <d:prop><d:getetag/></d:prop>
+                <d:status>HTTP/1.1 404 Not Found</d:status>
+            </d:propstat>
+        </d:response>
+    </d:multistatus>
+    """
+    items = parse_multistatus_xml(xml_bytes)
+    assert len(items) == 1
+    assert items[0].displayname == ""
+    assert items[0].propstats[1].status_code == 404
+    assert items[0].propstats[1].properties == {"getetag": ""}
+
+
+def test_build_propfind_response_malformed_infoset_strips_nul_prefix() -> None:
+    """Corrupted Infoset payloads fall back to escaped text without illegal NUL bytes."""
+    tag = PropertyTag("urn:x", "corrupt")
+    ms = WebDavMultiStatus(
+        responses=[
+            WebDavResourceStatus(
+                href="/work/",
+                propstats=[
+                    PropstatBlock(status_code=200, properties={tag: "\x00xml:<broken"})
+                ],
+            )
+        ]
+    )
+    xml_bytes = build_propfind_response_xml(ms)
+    assert b"\x00" not in xml_bytes
+    root = ET.fromstring(xml_bytes)
+    assert root.findtext(f".//{qname('urn:x', 'corrupt')}") == "<broken"

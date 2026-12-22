@@ -22,7 +22,7 @@ from icaldav.server.handlers.access import check_privileges
 from icaldav.server.handlers.decorators import path_args
 from icaldav.store.principal import InMemoryPrincipalStore, PrincipalStore
 from icaldav.store.types import CollectionPath, LocalStore, PropertyTag, ResourcePath
-from icaldav.xml.acl.request import parse_acl_request
+from icaldav.xml.acl import parse_acl_request
 from icaldav.xml.error import build_dav_error_xml
 from icaldav.xml.namespaces import DAV, DavPrivilege
 

@@ -15,6 +15,3 @@ max-complexity = 8
 "icaldav/cli.py" = ["C901"]
 "script/check-architecture" = ["C901"]
 "script/check-rfc-coverage" = ["C901"]
-"icaldav/xml/propfind/response.py" = ["C901"]
-"icaldav/xml/report/request.py" = ["C901"]
-"icaldav/xml/report/response.py" = ["C901"]

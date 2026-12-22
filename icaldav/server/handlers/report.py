@@ -30,6 +30,7 @@ from icaldav.store.types import (
     PropertyTag,
     ResourcePath,
 )
+from icaldav.xml.codec import parse_root_tag
 from icaldav.xml.error import build_dav_error_xml
 from icaldav.xml.namespaces import (
     CALDAV,
@@ -39,16 +40,15 @@ from icaldav.xml.namespaces import (
     DavPrivilege,
     DavReport,
 )
-from icaldav.xml.propfind.response import build_propfind_response_xml
-from icaldav.xml.report.request import (
+from icaldav.xml.propfind import build_propfind_response_xml
+from icaldav.xml.report import (
+    build_report_response,
     parse_calendar_multiget,
     parse_calendar_query,
     parse_free_busy_query,
     parse_principal_property_search,
-    parse_report_root_tag,
     parse_sync_collection,
 )
-from icaldav.xml.report.response import build_report_response
 
 
 def _parse_depth_header(request: web.Request) -> str:
@@ -87,7 +87,7 @@ class ReportHandler:
         if not body_bytes:
             return web.Response(status=400, text="REPORT requires XML body")
 
-        root_tag = parse_report_root_tag(body_bytes)
+        root_tag = parse_root_tag(body_bytes)
         if not root_tag:
             return web.Response(status=400, text="Invalid XML")
 

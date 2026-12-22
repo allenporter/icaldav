@@ -13,7 +13,7 @@ from icaldav.server.router import create_app
 from icaldav.store.memory import MemoryStore
 from icaldav.store.types import PropertyTag
 from icaldav.xml.namespaces import CALDAV, DAV, CalDavProp
-from icaldav.xml.report.request import build_free_busy_query_xml
+from icaldav.xml.report import build_free_busy_query_xml
 
 _EST_VTIMEZONE = (
     "BEGIN:VCALENDAR\r\n"
