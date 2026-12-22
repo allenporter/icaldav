@@ -1,10 +1,51 @@
 """Shared immutable server context passed to all CalDAV HTTP handlers."""
 
-from dataclasses import dataclass
+import asyncio
+import weakref
+from collections.abc import AsyncGenerator
+from contextlib import AsyncExitStack, asynccontextmanager
+from dataclasses import dataclass, field
 
 from icaldav.store.principal import PrincipalStore
-from icaldav.store.types import LocalStore
+from icaldav.store.types import CollectionPath, LocalStore
 from icaldav.xml.namespaces import DEFAULT_MAX_RESOURCE_SIZE
+
+
+class CollectionLockManager:
+    """Deadlock-free per-collection asyncio lock manager.
+
+    Acquires collection locks in canonical sorted order so cross-collection
+    operations (such as concurrent COPY/MOVE in opposite directions) cannot
+    deadlock. Uses weak references so idle locks for ephemeral collections are
+    reclaimed automatically.
+    """
+
+    def __init__(self) -> None:
+        self._locks: weakref.WeakValueDictionary[str, asyncio.Lock] = (
+            weakref.WeakValueDictionary()
+        )
+
+    @asynccontextmanager
+    async def lock(self, *collections: CollectionPath | str) -> AsyncGenerator[None]:
+        """Acquire exclusive locks on all given collections in canonical order."""
+        keys = sorted(
+            {
+                c.canonical if isinstance(c, CollectionPath) else (c.rstrip("/") or "/")
+                for c in collections
+            }
+        )
+        # Keep strong references for the duration of acquisition and hold
+        acquired_locks: list[asyncio.Lock] = []
+        for key in keys:
+            lock = self._locks.get(key)
+            if lock is None:
+                lock = asyncio.Lock()
+                self._locks[key] = lock
+            acquired_locks.append(lock)
+        async with AsyncExitStack() as stack:
+            for lock in acquired_locks:
+                await stack.enter_async_context(lock)
+            yield
 
 
 @dataclass(frozen=True)
@@ -14,3 +55,4 @@ class ServerContext:
     store: LocalStore
     principal_store: PrincipalStore
     max_resource_size: int | None = DEFAULT_MAX_RESOURCE_SIZE
+    locks: CollectionLockManager = field(default_factory=CollectionLockManager)

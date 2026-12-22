@@ -66,7 +66,7 @@ def make_ics(uid: str, summary: str, *, prodid: str = "-//Spec//EN") -> bytes:
         f"SUMMARY:{summary}\r\n"
         "END:VEVENT\r\n"
         "END:VCALENDAR\r\n"
-    ).encode("utf-8")
+    ).encode()
 
 
 def user_headers(user: str | None, *, xml: bool = False) -> dict[str, str]:
@@ -143,7 +143,7 @@ async def get_dead_prop_statuses(
         f'<D:propfind xmlns:D="DAV:" xmlns:X="{ns}">'
         f"<D:prop>{props_xml}</D:prop>"
         f"</D:propfind>"
-    ).encode("utf-8")
+    ).encode()
     resp = await bridge.request(
         "PROPFIND", path, headers={"Depth": "0", **XML_HEADERS}, body=body
     )
@@ -244,7 +244,7 @@ def build_sync_collection_xml(
         f"{tok_xml}<D:sync-level>{sync_level}</D:sync-level>{limit_xml}"
         f"<D:prop>{prop_xml}</D:prop>"
         "</D:sync-collection>"
-    ).encode("utf-8")
+    ).encode()
 
 
 async def sync_delta(

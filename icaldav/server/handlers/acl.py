@@ -103,30 +103,36 @@ class AclHandler:
         """Handle RFC 3744 §8.1 ACL request to atomically replace mutable ACEs."""
         collection_id = request.match_info.get("collection_id", "")
         resource_id = request.match_info.get("resource_id", "")
-        if not await self._target_exists(request.path, collection_id, resource_id):
-            return web.Response(status=404, text="Target resource not found")
-
-        if denied := await check_privileges(
-            request,
-            self.ctx,
-            [(request.path, PropertyTag(DAV, DavPrivilege.WRITE_ACL))],
-        ):
-            return denied
-
-        body_bytes = await request.read()
-        try:
-            submitted = parse_acl_request(body_bytes)
-        except ValueError as err:
-            return web.Response(status=400, text=str(err))
-
-        known = await self._collect_known_principals(request, submitted)
-        try:
-            validate_acl_aces(submitted, known_principal_hrefs=known)
-        except AclPreconditionError as err:
-            return dav_error_response(DAV, err.condition)
-
-        immutable = _extract_immutable_aces(await self.ctx.store.get_acl(request.path))
-        await self.ctx.store.set_acl(
-            request.path, serialize_acl([*submitted, *immutable])
+        lock_target: CollectionPath | str = (
+            CollectionPath.parse(f"/{collection_id}") if collection_id else request.path
         )
-        return web.Response(status=200)
+        async with self.ctx.locks.lock(lock_target):
+            if not await self._target_exists(request.path, collection_id, resource_id):
+                return web.Response(status=404, text="Target resource not found")
+
+            if denied := await check_privileges(
+                request,
+                self.ctx,
+                [(request.path, PropertyTag(DAV, DavPrivilege.WRITE_ACL))],
+            ):
+                return denied
+
+            body_bytes = await request.read()
+            try:
+                submitted = parse_acl_request(body_bytes)
+            except ValueError as err:
+                return web.Response(status=400, text=str(err))
+
+            known = await self._collect_known_principals(request, submitted)
+            try:
+                validate_acl_aces(submitted, known_principal_hrefs=known)
+            except AclPreconditionError as err:
+                return dav_error_response(DAV, err.condition)
+
+            immutable = _extract_immutable_aces(
+                await self.ctx.store.get_acl(request.path)
+            )
+            await self.ctx.store.set_acl(
+                request.path, serialize_acl([*submitted, *immutable])
+            )
+            return web.Response(status=200)

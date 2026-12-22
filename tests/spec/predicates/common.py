@@ -34,6 +34,7 @@ def parse_http_status_code(status_line: str | None) -> int | None:
         return int(parts[1])
     return None
 
+
 # RFC 3986 §4.3 absolute-URI (required for RFC 4918 §10.4.2 Coded-URL `<absolute-URI>`):
 # scheme ":" 1*( pct-encoded / unreserved / gen-delims-without-# / sub-delims )
 _ABSOLUTE_URI_RE = re.compile(

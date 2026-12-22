@@ -10,30 +10,18 @@ from __future__ import annotations
 import asyncio
 import itertools
 
-import pytest
-
 from .caldav_bridge import CalDavWireBridge
 from .invariant_registry import is_strong_etag
 from .reference_oracle import ReferenceCalDavOracle
 from .wire_helpers import (
     ICS_HEADERS,
+    extract_dav_error_tag,
     get_sync_token,
     make_ics,
     sync_delta,
 )
 
 
-_PUT_TOCTOU_RACE = pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "Confirmed TOCTOU lost-update race in ResourceHandler.handle_put: "
-        "concurrent If-None-Match:* and If-Match preconditions are checked "
-        "before save_resource without per-resource/collection serialization"
-    ),
-)
-
-
-@_PUT_TOCTOU_RACE
 async def test_concurrent_if_none_match_star_creation_is_linearizable(
     bridge: CalDavWireBridge,
 ) -> None:
@@ -86,7 +74,6 @@ async def test_concurrent_if_none_match_star_creation_is_linearizable(
         )
 
 
-@_PUT_TOCTOU_RACE
 async def test_concurrent_if_match_cas_update_is_linearizable(
     bridge: CalDavWireBridge,
 ) -> None:
@@ -190,3 +177,113 @@ async def test_concurrent_mutations_and_sync_converge_to_live_state(
     changed, removed = await sync_delta(bridge, "/sync-race/", t0)
     assert set(changed) == {"/sync-race/a.ics", "/sync-race/b.ics"}
     assert set(removed) == {"/sync-race/seed.ics"}
+
+
+async def test_concurrent_duplicate_uid_puts_preserve_uid_uniqueness(
+    bridge: CalDavWireBridge,
+) -> None:
+    """Concurrent PUTs with the same UID to distinct hrefs MUST admit exactly one 201 and N-1 403s."""
+    assert (await bridge.request("MKCALENDAR", "/uid-race/")).status == 201
+    hrefs = [f"/uid-race/slot-{i}.ics" for i in range(4)]
+    body = make_ics("uid-shared-race", "Shared UID")
+
+    responses = await asyncio.gather(
+        *(bridge.request("PUT", href, headers=ICS_HEADERS, body=body) for href in hrefs)
+    )
+    statuses = [r.status for r in responses]
+    assert statuses.count(201) == 1, f"Expected exactly one 201, got {statuses!r}"
+    assert statuses.count(403) == 3, f"Expected three 403s, got {statuses!r}"
+    for r in responses:
+        if r.status == 403:
+            assert (
+                extract_dav_error_tag(r.body)
+                == "{urn:ietf:params:xml:ns:caldav}no-uid-conflict"
+            )
+
+    winner_idx = statuses.index(201)
+    live_hrefs = [
+        href for href in hrefs if (await bridge.request("GET", href)).status == 200
+    ]
+    assert live_hrefs == [hrefs[winner_idx]]
+
+
+async def test_concurrent_opposite_cross_collection_moves_do_not_deadlock(
+    bridge: CalDavWireBridge,
+) -> None:
+    """Opposite cross-collection MOVEs (/a/ -> /b/ and /b/ -> /a/) MUST NOT deadlock."""
+    assert (await bridge.request("MKCALENDAR", "/a/")).status == 201
+    assert (await bridge.request("MKCALENDAR", "/b/")).status == 201
+    body_a = make_ics("uid-a", "From A")
+    body_b = make_ics("uid-b", "From B")
+    assert (
+        await bridge.request("PUT", "/a/1.ics", headers=ICS_HEADERS, body=body_a)
+    ).status == 201
+    assert (
+        await bridge.request("PUT", "/b/1.ics", headers=ICS_HEADERS, body=body_b)
+    ).status == 201
+
+    r_ab, r_ba = await asyncio.wait_for(
+        asyncio.gather(
+            bridge.request(
+                "MOVE",
+                "/a/1.ics",
+                headers={"Destination": "/b/from-a.ics", "Overwrite": "F"},
+            ),
+            bridge.request(
+                "MOVE",
+                "/b/1.ics",
+                headers={"Destination": "/a/from-b.ics", "Overwrite": "F"},
+            ),
+        ),
+        timeout=5.0,
+    )
+    assert r_ab.status == 201
+    assert r_ba.status == 201
+    assert (await bridge.request("GET", "/b/from-a.ics")).body == body_a
+    assert (await bridge.request("GET", "/a/from-b.ics")).body == body_b
+    assert (await bridge.request("GET", "/a/1.ics")).status == 404
+    assert (await bridge.request("GET", "/b/1.ics")).status == 404
+
+
+async def test_concurrent_mkcalendar_is_linearizable(
+    bridge: CalDavWireBridge,
+) -> None:
+    """Concurrent MKCALENDAR on the same collection MUST admit exactly one 201 and N-1 405s."""
+    responses = await asyncio.gather(
+        *(bridge.request("MKCALENDAR", "/mk-race/") for _ in range(4))
+    )
+    statuses = [r.status for r in responses]
+    assert statuses.count(201) == 1, f"Expected exactly one 201, got {statuses!r}"
+    assert statuses.count(405) == 3, f"Expected three 405s, got {statuses!r}"
+
+
+async def test_concurrent_copy_overwrite_false_is_linearizable(
+    bridge: CalDavWireBridge,
+) -> None:
+    """Concurrent COPY requests to the same destination with `Overwrite: F` MUST admit one 201 and N-1 412s."""
+    assert (await bridge.request("MKCALENDAR", "/src/")).status == 201
+    assert (await bridge.request("MKCALENDAR", "/dst/")).status == 201
+    sources = []
+    for i in range(4):
+        src = f"/src/s{i}.ics"
+        body = make_ics(f"uid-copy-{i}", f"Copy-{i}")
+        assert (
+            await bridge.request("PUT", src, headers=ICS_HEADERS, body=body)
+        ).status == 201
+        sources.append((src, body))
+
+    responses = await asyncio.gather(
+        *(
+            bridge.request(
+                "COPY",
+                src,
+                headers={"Destination": "/dst/target.ics", "Overwrite": "F"},
+            )
+            for src, _ in sources
+        )
+    )
+    statuses = [r.status for r in responses]
+    assert statuses.count(201) == 1, f"Expected one 201, got {statuses!r}"
+    assert statuses.count(412) == 3, f"Expected three 412s, got {statuses!r}"
+    winner_body = sources[statuses.index(201)][1]
+    assert (await bridge.request("GET", "/dst/target.ics")).body == winner_body
