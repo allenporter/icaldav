@@ -25,6 +25,7 @@ from .invariant_schema import InvariantExample, SpecInvariant, load_all_invarian
 from .oracle_policy import (
     ICALDAV_SERVER_POLICY,
     AclAllpropMode,
+    AclDeniedExistenceMode,
     AclDenySupportMode,
     AclInvertSupportMode,
     CopyDeadPropertiesMode,
@@ -36,6 +37,7 @@ from .oracle_policy import (
     NonStandardFilterSupportMode,
     PutEtagMode,
     SyncLevelMissingMode,
+    UnauthenticatedDeniedMode,
     policy_from_modes,
 )
 
@@ -853,4 +855,46 @@ def test_policy_acl_deny_and_invert_modes() -> None:
             policy=pol_grant_only,
         )
         == []
+    )
+
+
+def test_acl_enforcement_policy_modes() -> None:
+    """I-ACL-004 honors AclDeniedExistenceMode and UnauthenticatedDeniedMode policy toggles."""
+    ex_404 = InvariantExample(
+        name="denied-404-existence",
+        operation={
+            "kind": "method_access",
+            "expected_allowed": False,
+            "required_privilege": "{DAV:}read",
+        },
+        response={"status": 404},
+    )
+    ex_401 = InvariantExample(
+        name="unauthenticated-401-challenge",
+        operation={
+            "kind": "method_access",
+            "expected_allowed": False,
+            "authenticated": False,
+        },
+        response={"status": 401},
+    )
+    pol_404 = policy_from_modes(
+        {"acl_denied_existence_mode": AclDeniedExistenceMode.MAY_RETURN_404.value}
+    )
+    pol_401 = policy_from_modes(
+        {"unauthenticated_denied_mode": UnauthenticatedDeniedMode.CHALLENGE_401.value}
+    )
+    assert (
+        evaluate_invariant("acl_evaluation_and_enforcement", ex_404, policy=pol_404)
+        == []
+    )
+    assert evaluate_invariant(
+        "acl_evaluation_and_enforcement", ex_404, policy=ICALDAV_SERVER_POLICY
+    )
+    assert (
+        evaluate_invariant("acl_evaluation_and_enforcement", ex_401, policy=pol_401)
+        == []
+    )
+    assert evaluate_invariant(
+        "acl_evaluation_and_enforcement", ex_401, policy=ICALDAV_SERVER_POLICY
     )

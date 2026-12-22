@@ -150,6 +150,29 @@ class AclInvertSupportMode(StrEnum):
     NO_INVERT = "NO_INVERT"
 
 
+class AclDeniedExistenceMode(StrEnum):
+    """RFC 3744 §3: status code when denied access may hide resource existence.
+
+    - `RETURN_403`: Always return `403 Forbidden` with `<DAV:error><DAV:need-privileges/>`
+      (except where unconditionally overridden, e.g. RFC 4791 §7.10 `free-busy-query` 404).
+    - `MAY_RETURN_404`: May return `404 Not Found` instead of `403` when hiding existence.
+    """
+
+    RETURN_403 = "RETURN_403"
+    MAY_RETURN_404 = "MAY_RETURN_404"
+
+
+class UnauthenticatedDeniedMode(StrEnum):
+    """RFC 3744 §1/§3: status code when an unauthenticated request is denied by ACL.
+
+    - `FORBIDDEN_403`: Return `403 Forbidden` with `<DAV:error><DAV:need-privileges/>` (or 404 per `AclDeniedExistenceMode`).
+    - `CHALLENGE_401`: Return `401 Unauthorized` to challenge for HTTP authentication credentials.
+    """
+
+    FORBIDDEN_403 = "FORBIDDEN_403"
+    CHALLENGE_401 = "CHALLENGE_401"
+
+
 _MODE_ENUM_BY_FIELD: dict[str, type[StrEnum]] = {
     "identical_put_etag_mode": IdenticalPutEtagMode,
     "put_etag_mode": PutEtagMode,
@@ -163,6 +186,8 @@ _MODE_ENUM_BY_FIELD: dict[str, type[StrEnum]] = {
     "acl_allprop_mode": AclAllpropMode,
     "acl_deny_support_mode": AclDenySupportMode,
     "acl_invert_support_mode": AclInvertSupportMode,
+    "acl_denied_existence_mode": AclDeniedExistenceMode,
+    "unauthenticated_denied_mode": UnauthenticatedDeniedMode,
 }
 
 
@@ -192,6 +217,12 @@ class PolicyConfig:
     acl_allprop_mode: AclAllpropMode = AclAllpropMode.EXCLUDE
     acl_deny_support_mode: AclDenySupportMode = AclDenySupportMode.FULL_GRANT_DENY
     acl_invert_support_mode: AclInvertSupportMode = AclInvertSupportMode.SUPPORT_INVERT
+    acl_denied_existence_mode: AclDeniedExistenceMode = (
+        AclDeniedExistenceMode.RETURN_403
+    )
+    unauthenticated_denied_mode: UnauthenticatedDeniedMode = (
+        UnauthenticatedDeniedMode.FORBIDDEN_403
+    )
     caldav_precondition_statuses: frozenset[int] = frozenset({403, 409})
 
 
