@@ -43,7 +43,8 @@ class CalDavRouter:
                 advertised via CALDAV:max-resource-size and enforced on PUT/COPY/MOVE
                 (RFC 4791 §5.2.5, §5.3.2.1). Set to None to disable the limit.
             client_max_size: Maximum HTTP request body size in octets for aiohttp
-                non-streaming endpoints (PROPFIND/REPORT/PROPPATCH).
+                non-streaming endpoints (PROPFIND/REPORT/PROPPATCH/MKCALENDAR).
+                Pass 0 to disable aiohttp's request body limit.
         """
         self.store = store
         self.principal_store = principal_store
@@ -149,7 +150,10 @@ def create_app(
     max_resource_size: int | None = DEFAULT_MAX_RESOURCE_SIZE,
     client_max_size: int = DEFAULT_MAX_RESOURCE_SIZE,
 ) -> web.Application:
-    """Helper function to instantiate a CalDavRouter app for a given LocalStore."""
+    """Instantiate a CalDavRouter aiohttp.web.Application for `store`.
+
+    See `CalDavRouter.__init__` for `max_resource_size` and `client_max_size` semantics.
+    """
     return CalDavRouter(
         store,
         principal_store=principal_store,

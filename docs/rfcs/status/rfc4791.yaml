@@ -55,7 +55,7 @@ sections:
         summary: "Must advertise CALDAV:max-resource-size property."
         status: "implemented"
         maturity: "production_grade"
-        details: "Returns 10485760 (10MB) maximum payload size in PROPFIND propstat; verified by compliance test suite."
+        details: "Advertises configurable CALDAV:max-resource-size (default 10 MiB, excluded from DAV:allprop) and enforces 403 <C:max-resource-size/> precondition on PUT/COPY/MOVE; verified by compliance tests."
 
   - id: "5.3.1"
     title: "MKCALENDAR Method"

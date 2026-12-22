@@ -32,12 +32,16 @@ def _event_of_exact_octet_size(uid: str, target_bytes: int) -> bytes:
     return payload
 
 
-def _assert_max_resource_size_403(status: int, body: bytes) -> None:
-    """Assert HTTP 403 Forbidden with <D:error><C:max-resource-size/></D:error>."""
-    assert status == 403
-    root = ET.fromstring(body)
+async def _assert_max_resource_size_403(resp) -> None:
+    """Assert HTTP 403 Forbidden with application/xml <D:error><C:max-resource-size/></D:error>."""
+    assert resp.status == 403
+    assert resp.content_type == "application/xml"
+    root = ET.fromstring(await resp.read())
     assert root.tag == qname(DAV, "error")
-    assert root.find(qname(CALDAV, CalDavProp.MAX_RESOURCE_SIZE)) is not None
+    cond = root.find(qname(CALDAV, CalDavProp.MAX_RESOURCE_SIZE))
+    assert cond is not None
+    assert cond.text is None
+    assert len(cond) == 0
 
 
 async def test_put_enforces_exact_octet_boundary_and_returns_403_precondition() -> None:
@@ -54,27 +58,40 @@ async def test_put_enforces_exact_octet_boundary_and_returns_403_precondition() 
 
         too_big = _event_of_exact_octet_size("over@example.com", limit + 1)
         err_resp = await client.put("/work/over.ics", data=too_big)
-        _assert_max_resource_size_403(err_resp.status, await err_resp.read())
+        await _assert_max_resource_size_403(err_resp)
         assert await store.get_resource(ResourcePath.parse("/work/over.ics")) is None
 
 
 async def test_put_exceeding_client_max_size_still_returns_403_not_413() -> None:
-    """PUT body exceeding aiohttp client_max_size still returns 403 <C:max-resource-size/>, not 413."""
+    """PUT body exceeding aiohttp client_max_size succeeds when <= max_resource_size and returns 403 when >."""
     store = MemoryStore()
     await store.create_collection("/work")
     app = create_app(store, max_resource_size=300, client_max_size=250)
 
     async with TestClient(TestServer(app)) as client:
+        mid_ok = _event_of_exact_octet_size("mid@example.com", 280)
+        ok_resp = await client.put("/work/mid.ics", data=mid_ok)
+        assert ok_resp.status == 201
+
         too_big = _event_of_exact_octet_size("big@example.com", 400)
         resp = await client.put("/work/big.ics", data=too_big)
-        _assert_max_resource_size_403(resp.status, await resp.read())
+        await _assert_max_resource_size_403(resp)
 
 
 async def test_copy_and_move_enforce_max_resource_size_precondition() -> None:
-    """RFC 4791 §5.3.2.1: COPY and MOVE of an oversized stored resource fail with 403 <C:max-resource-size/>."""
+    """RFC 4791 §5.3.2.1: COPY/MOVE succeeds at exact boundary and fails 403 <C:max-resource-size/> when oversized."""
     store = MemoryStore()
     await store.create_collection("/src")
     await store.create_collection("/dst")
+    exact = _event_of_exact_octet_size("exact-cm@example.com", 300).decode("utf-8")
+    await store.save_resource(
+        CalendarResource(
+            path=ResourcePath.parse("/src/exact.ics"),
+            etag="etag-exact",
+            ics_data=exact,
+            uid="exact-cm@example.com",
+        )
+    )
     oversized = _event_of_exact_octet_size("stored@example.com", 350).decode("utf-8")
     await store.save_resource(
         CalendarResource(
@@ -87,12 +104,17 @@ async def test_copy_and_move_enforce_max_resource_size_precondition() -> None:
     app = create_app(store, max_resource_size=300)
 
     async with TestClient(TestServer(app)) as client:
+        copy_ok = await client.request(
+            "COPY", "/src/exact.ics", headers={"Destination": "/dst/exact-copy.ics"}
+        )
+        assert copy_ok.status == 201
+
         copy_resp = await client.request(
             "COPY",
             "/src/oversized.ics",
             headers={"Destination": "/dst/copied.ics"},
         )
-        _assert_max_resource_size_403(copy_resp.status, await copy_resp.read())
+        await _assert_max_resource_size_403(copy_resp)
         assert await store.get_resource(ResourcePath.parse("/dst/copied.ics")) is None
 
         move_resp = await client.request(
@@ -100,7 +122,7 @@ async def test_copy_and_move_enforce_max_resource_size_precondition() -> None:
             "/src/oversized.ics",
             headers={"Destination": "/dst/moved.ics"},
         )
-        _assert_max_resource_size_403(move_resp.status, await move_resp.read())
+        await _assert_max_resource_size_403(move_resp)
         assert await store.get_resource(ResourcePath.parse("/dst/moved.ics")) is None
         assert (
             await store.get_resource(ResourcePath.parse("/src/oversized.ics"))
@@ -131,6 +153,8 @@ async def test_propfind_advertises_configured_size_and_excludes_from_allprop() -
         )
         assert exp_resp.status == 207
         exp_root = ET.fromstring(await exp_resp.read())
+        exp_status = exp_root.find(f".//{qname(DAV, 'status')}")
+        assert exp_status is not None and "200" in (exp_status.text or "")
         mrs = exp_root.find(f".//{qname(CALDAV, CalDavProp.MAX_RESOURCE_SIZE)}")
         assert mrs is not None
         assert mrs.text == "4096"
@@ -140,6 +164,9 @@ async def test_propfind_advertises_configured_size_and_excludes_from_allprop() -
         )
         assert all_resp.status == 207
         all_root = ET.fromstring(await all_resp.read())
+        all_status = all_root.find(f".//{qname(DAV, 'status')}")
+        assert all_status is not None and "200" in (all_status.text or "")
+        assert all_root.find(f".//{qname(DAV, 'resourcetype')}") is not None
         assert (
             all_root.find(f".//{qname(CALDAV, CalDavProp.MAX_RESOURCE_SIZE)}") is None
         )
@@ -194,10 +221,14 @@ async def test_chunked_put_enforces_exact_boundary() -> None:
         err_resp = await client.put(
             "/work/chunk-over.ics",
             data=_chunked(
-                _event_of_exact_octet_size("chunk-over@example.com", limit + 1)
+                _event_of_exact_octet_size("chunk-over@example.com", limit + 2048)
             ),
         )
-        _assert_max_resource_size_403(err_resp.status, await err_resp.read())
+        await _assert_max_resource_size_403(err_resp)
+
+        # Follow-up request on the same client verifies keep-alive connection health
+        follow_up = await client.get("/work/chunk-ok.ics")
+        assert follow_up.status == 200
 
 
 async def test_multibyte_utf8_counts_octets_not_characters() -> None:
@@ -220,7 +251,7 @@ async def test_multibyte_utf8_counts_octets_not_characters() -> None:
 
     async with TestClient(TestServer(app)) as client:
         resp = await client.put("/work/utf8.ics", data=ics.encode("utf-8"))
-        _assert_max_resource_size_403(resp.status, await resp.read())
+        await _assert_max_resource_size_403(resp)
 
 
 async def test_oversized_put_overwrite_preserves_existing_resource() -> None:
@@ -238,7 +269,7 @@ async def test_oversized_put_overwrite_preserves_existing_resource() -> None:
 
         oversized = _event_of_exact_octet_size("keep@example.com", limit + 1)
         put2 = await client.put("/work/keep.ics", data=oversized)
-        _assert_max_resource_size_403(put2.status, await put2.read())
+        await _assert_max_resource_size_403(put2)
 
         get_resp = await client.get("/work/keep.ics")
         assert get_resp.status == 200

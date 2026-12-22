@@ -310,8 +310,10 @@ async def _read_bounded_body(
         while chunk := await request.content.read(_READ_CHUNK_SIZE):
             chunks.append(chunk)
         return b"".join(chunks), None
+    content_encoding = request.headers.get("Content-Encoding", "").strip().lower()
     if (
-        request.content_length is not None
+        content_encoding in ("", "identity")
+        and request.content_length is not None
         and request.content_length > max_resource_size
     ):
         return None, _max_resource_size_error()
