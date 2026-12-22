@@ -78,7 +78,5 @@ async def harness(request: pytest.FixtureRequest) -> AsyncGenerator[ComplianceHa
             base_url=base_url,
         )
 
-    if isinstance(principal_store, SQLitePrincipalStore):
-        await principal_store.close()
-    if isinstance(store, SQLiteStore):
-        await store.close()
+    await principal_store.close()
+    await store.close()

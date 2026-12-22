@@ -4,9 +4,6 @@
 --   - RFC 6578: WebDAV sync collection tokens and deleted tombstones.
 --   - RFC 3744: WebDAV Access Control Protocol / Principal Directory.
 
-PRAGMA journal_mode = WAL;
-PRAGMA foreign_keys = ON;
-
 CREATE TABLE IF NOT EXISTS collections (
     path TEXT PRIMARY KEY,
     sync_token_counter INTEGER NOT NULL DEFAULT 0,
@@ -25,11 +22,11 @@ CREATE TABLE IF NOT EXISTS resources (
 );
 
 CREATE TABLE IF NOT EXISTS tombstones (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    path TEXT NOT NULL,
     collection_path TEXT NOT NULL,
+    path TEXT NOT NULL,
     token_id INTEGER NOT NULL,
     deleted_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (collection_path, path),
     FOREIGN KEY(collection_path) REFERENCES collections(path) ON DELETE CASCADE
 );
 
@@ -42,10 +39,11 @@ CREATE TABLE IF NOT EXISTS principals (
     is_default INTEGER NOT NULL DEFAULT 0
 );
 
-CREATE INDEX IF NOT EXISTS idx_resources_collection ON resources(collection_path);
+CREATE INDEX IF NOT EXISTS idx_resources_collection_token ON resources(collection_path, token_id);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_resources_collection_uid ON resources(collection_path, uid);
-CREATE INDEX IF NOT EXISTS idx_tombstones_collection ON tombstones(collection_path);
+CREATE INDEX IF NOT EXISTS idx_tombstones_collection_token ON tombstones(collection_path, token_id);
 CREATE INDEX IF NOT EXISTS idx_principals_email ON principals(email);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_principals_path ON principals(principal_path);
 
 CREATE TABLE IF NOT EXISTS properties (
     path TEXT NOT NULL,
@@ -54,8 +52,6 @@ CREATE TABLE IF NOT EXISTS properties (
     value TEXT NOT NULL,
     PRIMARY KEY (path, namespace, name)
 );
-
-CREATE INDEX IF NOT EXISTS idx_properties_path ON properties(path);
 
 CREATE TABLE IF NOT EXISTS acls (
     path TEXT PRIMARY KEY,

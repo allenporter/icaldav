@@ -68,5 +68,5 @@ async def multi_user_bridge(
         async with CalDavWireBridge(app=app) as wire_bridge:
             yield wire_bridge
     finally:
-        if isinstance(store, SQLiteStore):
-            await store.close()
+        await principal_store.close()
+        await store.close()

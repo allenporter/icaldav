@@ -11,12 +11,70 @@ import hashlib
 import re
 from dataclasses import dataclass
 from enum import StrEnum
-from functools import cached_property
 from typing import Protocol
 
 from yarl import URL
 
-from icaldav.store.principal import PrincipalInfo
+
+@dataclass(frozen=True)
+class PrincipalInfo:
+    """Principal metadata for WebDAV/CalDAV autodiscovery and scheduling.
+
+    In WebDAV Access Control (RFC 3744 §2), a 'Principal' is a distinct network entity (such as a user,
+    group, or service) that can be authenticated and granted access permissions on server resources.
+    In CalDAV (RFC 4791 §6.2), principal resources act as identity hubs that map an authenticated user
+    session to their calendar home collection (`CALDAV:calendar-home-set`) and calendar email addresses
+    (`CALDAV:calendar-user-address-set`).
+    """
+
+    user_id: str
+    """Unique account or user identifier string (plain text, e.g. 'user' or 'bernard')."""
+
+    principal_path: str
+    """Canonical WebDAV URL path to the principal resource (RFC 3744 §4.2, e.g. '/principals/user/')."""
+
+    calendar_home_path: str
+    """Base collection URL path where this user's calendar collections reside (RFC 4791 §6.2.1, e.g. '/')."""
+
+    email: str
+    """Calendar user address URI for scheduling and invitation mapping (RFC 4791 §6.2.2, e.g. 'mailto:user@localhost')."""
+
+    display_name: str | None = None
+    """Human-readable display name for the principal (RFC 3744 §4.1 / RFC 4918 §15.2, e.g. 'Bernard')."""
+
+
+class PrincipalStore(Protocol):
+    """Protocol for resolving PrincipalInfo metadata for authenticated users.
+
+    Layer Separation Note:
+        Authentication (verifying credentials such as passwords, HTTP Basic Auth, or OAuth tokens) is handled
+        upstream by HTTP middleware or authentication handlers. The PrincipalStore layer is responsible for
+        metadata lookup—resolving an authenticated `user_id` string into its corresponding PrincipalInfo.
+    """
+
+    async def get_principal(self, user_id: str | None = None) -> PrincipalInfo:
+        """Resolve PrincipalInfo for a given user_id or return the default principal."""
+        ...
+
+    async def search_principals(self, match_str: str) -> list[PrincipalInfo]:
+        """Search registered principals matching substring in user_id or email."""
+        ...
+
+    async def get_principal_by_path(self, principal_path: str) -> PrincipalInfo | None:
+        """Look up a registered principal by its canonical principal_path URL."""
+        ...
+
+    async def close(self) -> None:
+        """Close underlying storage resources."""
+        ...
+
+
+def _canonicalize_path(raw: str) -> str:
+    """Normalize a raw path or URL string to a canonical leading-slash path."""
+    p = URL(str(raw)).path.strip()
+    if not p.startswith("/"):
+        p = "/" + p
+    return p.rstrip("/") if p != "/" else p
 
 
 class InvalidSyncTokenError(ValueError):
@@ -64,11 +122,7 @@ class CollectionPath:
         """Factory creating a CollectionPath from a string or existing CollectionPath."""
         if isinstance(raw, CollectionPath):
             return raw
-        p = URL(str(raw)).path.strip()
-        if not p.startswith("/"):
-            p = "/" + p
-        clean = p.rstrip("/") if p != "/" else p
-        return cls(path=clean)
+        return cls(path=_canonicalize_path(str(raw)))
 
     @property
     def canonical(self) -> str:
@@ -93,19 +147,15 @@ class ResourcePath:
         """Factory creating a ResourcePath from a string or existing ResourcePath."""
         if isinstance(raw, ResourcePath):
             return raw
-        p = URL(str(raw)).path.strip()
-        if not p.startswith("/"):
-            p = "/" + p
-        clean = p.rstrip("/") if p != "/" else p
-        return cls(path=clean)
+        return cls(path=_canonicalize_path(str(raw)))
 
-    @cached_property
+    @property
     def collection_path(self) -> CollectionPath:
         """Derive the parent CollectionPath."""
         parent_str = self.path.rsplit("/", 1)[0]
         return CollectionPath.parse(parent_str)
 
-    @cached_property
+    @property
     def filename(self) -> str:
         """Extract the filename component (e.g. 'event1.ics')."""
         return self.path.rsplit("/", 1)[-1]
@@ -399,6 +449,10 @@ class LocalStore(Protocol):
         """Persist serialized ACL JSON for `path` (RFC 3744 §8.1)."""
         ...
 
+    async def close(self) -> None:
+        """Close underlying storage resources."""
+        ...
+
 
 @dataclass(frozen=True)
 class SyncToken:
@@ -568,22 +622,22 @@ class ReportResource:
     etag: str
     ics_data: str | None = None
 
-    @cached_property
+    @property
     def normalized_etag(self) -> str:
         """Return the entity tag stripped of surrounding quotes."""
         return self.etag.strip('"')
 
-    @cached_property
+    @property
     def resource_path(self) -> ResourcePath:
         """Return the strongly-typed ResourcePath object for this resource."""
         return ResourcePath.parse(self.href)
 
-    @cached_property
+    @property
     def normalized_href(self) -> str:
         """Return the canonical normalized URI href string for this resource."""
         return self.resource_path.canonical
 
-    @cached_property
+    @property
     def extracted_uid(self) -> str | None:
         """Extract iCalendar UID from raw ics_data using regex."""
         if not self.ics_data:

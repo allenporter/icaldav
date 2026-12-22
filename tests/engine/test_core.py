@@ -362,7 +362,7 @@ async def test_evaluate_principal_search() -> None:
         calendar_home_path="/calendars/testuser/",
         email="mailto:test@example.com",
     )
-    p_store._principals["testuser"] = dummy
+    await p_store.add_principal(dummy)
 
     # 1. Search with criteria matching term
     query_search = PrincipalSearchQuery(

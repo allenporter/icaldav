@@ -16,12 +16,11 @@ from icaldav.store.types import (
 
 @pytest.fixture(params=["memory", "sqlite"])
 async def store(request: pytest.FixtureRequest):
-    if request.param == "memory":
-        yield MemoryStore()
-    else:
-        s = SQLiteStore(":memory:")
-        yield s
-        await s.close()
+    s: LocalStore = (
+        MemoryStore() if request.param == "memory" else SQLiteStore(":memory:")
+    )
+    yield s
+    await s.close()
 
 
 async def test_acl_get_set_and_trailing_slash_normalization(store: LocalStore) -> None:
