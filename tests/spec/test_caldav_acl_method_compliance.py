@@ -51,15 +51,17 @@ _ACE_ALLOWED_TAGS = frozenset(
 def _extract_principal(elem: ET.Element) -> str:
     """Strictly extract canonical principal identifier from `<DAV:principal>` (zero-fixup)."""
     children = list(elem)
-    assert len(children) == 1, (
-        f"DAV:principal must have 1 child, got {[c.tag for c in children]}"
-    )
+    if len(children) != 1:
+        raise AssertionError(
+            f"DAV:principal must have 1 child, got {[c.tag for c in children]}"
+        )
     child = children[0]
     if child.tag == "{DAV:}href":
         assert len(child) == 0, "DAV:href must not contain child elements"
-        assert child.text and child.text == child.text.strip(), (
-            f"DAV:href must be non-empty without surrounding whitespace: {child.text!r}"
-        )
+        if not child.text or child.text != child.text.strip():
+            raise AssertionError(
+                f"DAV:href must be non-empty without whitespace: {child.text!r}"
+            )
         return child.text
     if child.tag in _EMPTY_PRINCIPAL_TAGS:
         assert len(child) == 0 and not child.text, f"{child.tag} must be EMPTY"
@@ -84,9 +86,10 @@ def _parse_ace_privileges(action_elem: ET.Element) -> list[str]:
     assert children, "DAV:grant/DAV:deny must contain at least one <DAV:privilege>"
     privs: list[str] = []
     for priv in children:
-        assert priv.tag == "{DAV:}privilege" and len(priv) == 1, (
-            f"Malformed privilege child in ACE: {ET.tostring(priv, encoding='unicode')}"
-        )
+        if priv.tag != "{DAV:}privilege" or len(priv) != 1:
+            raise AssertionError(
+                f"Malformed privilege child in ACE: {ET.tostring(priv, encoding='unicode')}"
+            )
         privs.append(priv[0].tag)
     return privs
 
@@ -100,23 +103,22 @@ def _parse_ace(ace: ET.Element) -> tuple[dict[str, Any], bool]:
 
     invert_elems = [c for c in ace if c.tag == "{DAV:}invert"]
     principal_elems = [c for c in ace if c.tag == "{DAV:}principal"]
-    assert len(invert_elems) + len(principal_elems) == 1, (
-        "ACE must have exactly one of <DAV:principal> or <DAV:invert>"
-    )
+    if len(invert_elems) + len(principal_elems) != 1:
+        raise AssertionError(
+            "ACE must have exactly one of <DAV:principal> or <DAV:invert>"
+        )
     if invert_elems:
         inv_children = list(invert_elems[0])
-        assert len(inv_children) == 1 and inv_children[0].tag == "{DAV:}principal", (
-            "DAV:invert must contain exactly one <DAV:principal>"
-        )
+        if len(inv_children) != 1 or inv_children[0].tag != "{DAV:}principal":
+            raise AssertionError("DAV:invert must contain exactly one <DAV:principal>")
         principal_elem = inv_children[0]
     else:
         principal_elem = principal_elems[0]
 
     grants = [c for c in ace if c.tag == "{DAV:}grant"]
     denies = [c for c in ace if c.tag == "{DAV:}deny"]
-    assert len(grants) + len(denies) == 1, (
-        "ACE must have exactly one of <DAV:grant> or <DAV:deny>"
-    )
+    if len(grants) + len(denies) != 1:
+        raise AssertionError("ACE must have exactly one of <DAV:grant> or <DAV:deny>")
     action_elem = grants[0] if grants else denies[0]
     protected = any(c.tag == "{DAV:}protected" for c in ace)
     inherited = any(c.tag == "{DAV:}inherited" for c in ace)
