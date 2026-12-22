@@ -9,6 +9,7 @@ from icaldav.store.sqlite import SQLiteStore
 from icaldav.store.types import (
     CalendarResource,
     CollectionPath,
+    PropertyTag,
     ResourcePath,
     SyncToken,
 )
@@ -195,4 +196,124 @@ async def test_sqlite_store_transaction_rollback_on_failure() -> None:
 
     assert await store.get_sync_token(coll) == SyncToken.for_collection(coll, 0).uri
     assert await store.get_resource(res_path) is None
+    await store.close()
+
+
+@pytest.mark.asyncio
+async def test_sqlite_store_reconnect_preserves_foreign_keys(tmp_path: Path) -> None:
+    """Reconnecting SQLiteStore after close() re-enables PRAGMA foreign_keys."""
+    db_file = tmp_path / "fk_reconnect.db"
+    store = SQLiteStore(db_file)
+    await store.create_collection("/work")
+    await store.close()
+
+    assert await store.collection_exists("/work") is True
+    conn = store._get_connection()
+    fk_val = conn.execute("PRAGMA foreign_keys").fetchone()[0]
+    assert fk_val == 1
+    await store.close()
+
+
+@pytest.mark.asyncio
+async def test_sqlite_store_tombstone_upsert_single_row() -> None:
+    """Repeated save/delete cycles upsert a single tombstone row per (collection, path)."""
+    store = SQLiteStore(":memory:")
+    coll = CollectionPath.parse("/work")
+    res_path = ResourcePath.parse("/work/e1.ics")
+    await store.create_collection(coll)
+
+    for i in range(3):
+        await store.save_resource(
+            CalendarResource(
+                path=res_path,
+                etag=f"etag-{i}",
+                ics_data=SAMPLE_ICS_1,
+                uid="123",
+            )
+        )
+        assert await store.delete_resource(res_path) is True
+
+    count = (
+        store._get_connection()
+        .execute(
+            "SELECT COUNT(*) FROM tombstones WHERE path = ?", (res_path.canonical,)
+        )
+        .fetchone()[0]
+    )
+    assert count == 1
+    await store.close()
+
+
+@pytest.mark.asyncio
+async def test_sqlite_store_properties_trailing_slash_normalization() -> None:
+    """get_properties and set_properties normalize trailing slashes consistently."""
+    store = SQLiteStore(":memory:")
+    tag = PropertyTag("urn:example:ns", "color")
+    await store.set_properties(CollectionPath.parse("/work"), {tag: "green"})
+    assert await store.get_properties("/work/") == {tag: "green"}
+    assert await store.get_properties("/work") == {tag: "green"}
+    await store.set_properties("/work/", {tag: "blue"})
+    assert await store.get_properties(CollectionPath.parse("/work")) == {tag: "blue"}
+    await store.close()
+
+
+@pytest.mark.asyncio
+async def test_sqlite_store_self_move_semantics() -> None:
+    """move_resource(p, p) raises FileNotFoundError if missing, and is a no-op if present."""
+    store = SQLiteStore(":memory:")
+    coll = CollectionPath.parse("/work")
+    res_path = ResourcePath.parse("/work/e1.ics")
+    await store.create_collection(coll)
+
+    with pytest.raises(FileNotFoundError):
+        await store.move_resource(res_path, res_path)
+
+    await store.save_resource(
+        CalendarResource(path=res_path, etag="etag-1", ics_data=SAMPLE_ICS_1, uid="123")
+    )
+    tok_before = await store.get_sync_token(coll)
+    with pytest.raises(FileExistsError):
+        await store.move_resource(res_path, res_path, overwrite=False)
+    assert await store.move_resource(res_path, res_path) is True
+    assert await store.get_sync_token(coll) == tok_before
+    assert store._get_connection().in_transaction is False
+    tomb_count = (
+        store._get_connection().execute("SELECT COUNT(*) FROM tombstones").fetchone()[0]
+    )
+    assert tomb_count == 0
+    await store.close()
+
+
+@pytest.mark.asyncio
+async def test_sqlite_store_batched_collection_properties_and_acls() -> None:
+    """get_collection_properties_and_acls returns properties and ACLs for live resources only."""
+    store = SQLiteStore(":memory:")
+    coll = CollectionPath.parse("/work")
+    other = CollectionPath.parse("/other")
+    await store.create_collection(coll)
+    await store.create_collection(other)
+
+    p1 = ResourcePath.parse("/work/e1.ics")
+    p2 = ResourcePath.parse("/work/e2.ics")
+    p_other = ResourcePath.parse("/other/e3.ics")
+    tag = PropertyTag("urn:example:ns", "label")
+
+    await store.save_resource(
+        CalendarResource(path=p1, etag="e1", ics_data=SAMPLE_ICS_1, uid="123")
+    )
+    await store.save_resource(
+        CalendarResource(path=p2, etag="e2", ics_data=SAMPLE_ICS_2, uid="456")
+    )
+    await store.save_resource(
+        CalendarResource(path=p_other, etag="e3", ics_data=SAMPLE_ICS_1, uid="123")
+    )
+    await store.set_properties(coll, {tag: "collection-prop"})
+    await store.set_properties(p1, {tag: "one"})
+    await store.set_acl(p2, '[{"grant":"read"}]')
+    await store.set_properties(p_other, {tag: "other"})
+    await store.set_acl(p_other, '[{"grant":"write"}]')
+
+    meta = await store.get_collection_properties_and_acls(coll)
+    assert meta.properties == {"/work/e1.ics": {tag: "one"}}
+    assert meta.acls == {"/work/e2.ics": '[{"grant":"read"}]'}
     await store.close()

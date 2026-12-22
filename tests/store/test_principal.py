@@ -1,5 +1,6 @@
 """Unit and contract tests for PrincipalInfo models, InMemoryPrincipalStore, and SQLitePrincipalStore."""
 
+import sqlite3
 from pathlib import Path
 from typing import Any
 
@@ -57,7 +58,7 @@ async def test_in_memory_principal_store_add_and_lookup() -> None:
         email="mailto:bernard@example.com",
         display_name="Bernard Marx",
     )
-    store.add_principal(p2)
+    await store.add_principal(p2)
 
     # Default lookup returns default user
     assert (await store.get_principal()).user_id == "user"
@@ -234,6 +235,7 @@ async def principal_store(request: Any) -> Any:
             default_user_id="alice",
         )
         yield store
+        await store.close()
     elif request.param == "sqlite":
         store = SQLitePrincipalStore(
             db_path=":memory:",
@@ -312,3 +314,95 @@ async def test_principal_store_contract_search_principals(
     # No match
     res_none = await principal_store.search_principals("xyz123notfound")
     assert len(res_none) == 0
+
+
+@pytest.mark.asyncio
+async def test_principal_store_search_escapes_like_wildcards() -> None:
+    """search_principals treats %, _, and backslash as literal characters."""
+    p_plain = PrincipalInfo(
+        user_id="alice",
+        principal_path="/principals/alice/",
+        calendar_home_path="/alice/",
+        email="mailto:alice@example.com",
+        display_name="Alice Normal",
+    )
+    p_special = PrincipalInfo(
+        user_id="user_100%\\ops",
+        principal_path="/principals/special/",
+        calendar_home_path="/special/",
+        email="mailto:special@example.com",
+        display_name="Ops 50%_\\team",
+    )
+    store = InMemoryPrincipalStore(principals=[p_plain, p_special])
+    try:
+        assert [p.user_id for p in await store.search_principals("%")] == [
+            "user_100%\\ops"
+        ]
+        assert [p.user_id for p in await store.search_principals("_")] == [
+            "user_100%\\ops"
+        ]
+        assert [p.user_id for p in await store.search_principals("\\")] == [
+            "user_100%\\ops"
+        ]
+        assert await store.search_principals("a_ice") == []
+    finally:
+        await store.close()
+
+
+@pytest.mark.asyncio
+async def test_sqlite_principal_store_atomic_add_default_rollback() -> None:
+    """Failed add_principal(is_default=True) rolls back prior is_default=0 update."""
+    alice = PrincipalInfo(
+        user_id="alice",
+        principal_path="/principals/alice/",
+        calendar_home_path="/alice/",
+        email="mailto:alice@example.com",
+    )
+    store = SQLitePrincipalStore(
+        ":memory:", default_user_id="alice", initial_principals=[alice]
+    )
+    try:
+        assert (await store.get_principal()).user_id == "alice"
+        # Trigger unique constraint violation on principal_path while setting is_default=True
+        dup_path = PrincipalInfo(
+            user_id="bob",
+            principal_path="/principals/alice",
+            calendar_home_path="/bob/",
+            email="mailto:bob@example.com",
+        )
+        with pytest.raises(sqlite3.IntegrityError):
+            await store.add_principal(dup_path, is_default=True)
+
+        # Alice must still be is_default = 1 in SQLite and default in store
+        conn = store._get_connection()
+        row = conn.execute(
+            "SELECT user_id FROM principals WHERE is_default = 1"
+        ).fetchone()
+        assert row is not None
+        assert row["user_id"] == "alice"
+        assert (await store.get_principal()).user_id == "alice"
+    finally:
+        await store.close()
+
+
+@pytest.mark.asyncio
+async def test_sqlite_principal_store_reconnect_preserves_foreign_keys(
+    tmp_path: Path,
+) -> None:
+    """Reconnecting SQLitePrincipalStore after close() re-enables PRAGMA foreign_keys."""
+    db_file = tmp_path / "principals_fk.db"
+    store = SQLitePrincipalStore(db_path=db_file)
+    alice = PrincipalInfo(
+        user_id="alice",
+        principal_path="/principals/alice/",
+        calendar_home_path="/alice/",
+        email="mailto:alice@example.com",
+    )
+    await store.add_principal(alice, is_default=True)
+    await store.close()
+
+    # Reconnect and verify foreign_keys pragma is ON
+    assert (await store.get_principal("alice")).user_id == "alice"
+    fk_val = store._get_connection().execute("PRAGMA foreign_keys").fetchone()[0]
+    assert fk_val == 1
+    await store.close()

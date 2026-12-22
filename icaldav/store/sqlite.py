@@ -9,6 +9,7 @@ RFC References:
 from __future__ import annotations
 
 import asyncio
+import functools
 import importlib.resources
 import sqlite3
 from pathlib import Path
@@ -17,15 +18,17 @@ from typing import Any
 from icaldav.store.types import (
     CalendarResource,
     CollectionPath,
+    CollectionResourceMetadata,
     InvalidSyncTokenError,
-    LocalStore,
     PropertyTag,
     ResourcePath,
     SyncChanges,
     SyncToken,
+    _canonicalize_path,
 )
 
 
+@functools.lru_cache(maxsize=1)
 def _load_schema() -> str:
     """Load the SQLite schema definition from the package schema.sql file."""
     return (
@@ -35,7 +38,79 @@ def _load_schema() -> str:
     )
 
 
-class SQLiteStore(LocalStore):
+def _normalize_path(path: CollectionPath | ResourcePath | str) -> str:
+    """Normalize a collection or resource path to its canonical form."""
+    if isinstance(path, (CollectionPath, ResourcePath)):
+        return path.canonical
+    return _canonicalize_path(path)
+
+
+def _advance_counter(conn: sqlite3.Connection, coll_str: str) -> int:
+    """Atomically increment and return the collection sync_token_counter."""
+    row = conn.execute(
+        """
+        INSERT INTO collections (path, sync_token_counter)
+        VALUES (?, 1)
+        ON CONFLICT(path) DO UPDATE SET
+            sync_token_counter = sync_token_counter + 1,
+            custom_sync_token = NULL
+        RETURNING sync_token_counter
+        """,
+        (coll_str,),
+    ).fetchone()
+    return int(row["sync_token_counter"])
+
+
+def _restore_resource_metadata(
+    conn: sqlite3.Connection,
+    dst_str: str,
+    src_props: list[sqlite3.Row],
+    src_acl_row: sqlite3.Row | None,
+) -> None:
+    """Copy captured dead properties and ACL row onto a moved destination resource."""
+    if src_props:
+        conn.executemany(
+            "INSERT INTO properties (path, namespace, name, value) VALUES (?, ?, ?, ?)",
+            [(dst_str, p["namespace"], p["name"], p["value"]) for p in src_props],
+        )
+    if src_acl_row is not None:
+        conn.execute(
+            "INSERT INTO acls (path, acl_json) VALUES (?, ?) "
+            "ON CONFLICT(path) DO UPDATE SET acl_json = excluded.acl_json",
+            (dst_str, src_acl_row["acl_json"]),
+        )
+
+
+def _row_to_resource(row: sqlite3.Row) -> CalendarResource:
+    """Hydrate a CalendarResource directly from a trusted SQLite row."""
+    return CalendarResource(
+        path=ResourcePath(path=row["path"]),
+        etag=row["etag"],
+        ics_data=row["ics_data"],
+        uid=row["uid"],
+    )
+
+
+def _resolve_sync_sequence(
+    coll_str: str,
+    token_str: str,
+    curr_counter: int,
+    custom_tok: str | None,
+) -> int:
+    """Validate a client sync token and return its integer sequence."""
+    token_clean = token_str.strip()
+    if custom_tok is not None and token_clean == custom_tok:
+        seq: int | None = curr_counter
+    else:
+        seq = SyncToken.parse_for_collection(token_clean, coll_str)
+    if seq is None or seq > curr_counter:
+        raise InvalidSyncTokenError(
+            f"Invalid sync token {token_str!r} for collection {coll_str!r}"
+        )
+    return seq
+
+
+class SQLiteStore:
     """Persistent calendar storage backed by an SQLite database.
 
     Features:
@@ -47,6 +122,7 @@ class SQLiteStore(LocalStore):
     def __init__(self, db_path: str | Path = ":memory:") -> None:
         """Initialize SQLiteStore with database file path."""
         self._db_path = str(db_path)
+        self._is_memory = self._db_path == ":memory:"
         self._lock = asyncio.Lock()
         self._conn: sqlite3.Connection | None = None
         self._initialized = False
@@ -54,21 +130,35 @@ class SQLiteStore(LocalStore):
     def _get_connection(self) -> sqlite3.Connection:
         """Get or initialize SQLite connection and schema."""
         if self._conn is None:
-            self._conn = sqlite3.connect(
+            conn = sqlite3.connect(
                 self._db_path,
                 check_same_thread=False,
                 autocommit=True,
             )
-            self._conn.row_factory = sqlite3.Row
-            if not self._initialized:
-                schema_sql = _load_schema()
-                self._conn.executescript(schema_sql)
-                self._initialized = True
-            self._conn.autocommit = False
+            try:
+                conn.row_factory = sqlite3.Row
+                conn.execute("PRAGMA foreign_keys = ON;")
+                conn.execute("PRAGMA busy_timeout = 5000;")
+                if not self._is_memory:
+                    conn.execute("PRAGMA journal_mode = WAL;")
+                if not self._initialized:
+                    conn.executescript(_load_schema())
+                    self._initialized = True
+                conn.autocommit = sqlite3.LEGACY_TRANSACTION_CONTROL
+            except BaseException:
+                conn.close()
+                raise
+            self._conn = conn
         return self._conn
 
     async def close(self) -> None:
         """Close the underlying SQLite connection."""
+        if self._is_memory:
+            if self._conn is not None:
+                self._conn.close()
+                self._conn = None
+            self._initialized = False
+            return
         async with self._lock:
             if self._conn is not None:
                 self._conn.close()
@@ -81,13 +171,15 @@ class SQLiteStore(LocalStore):
             if conn.in_transaction:
                 conn.commit()
             return result
-        except Exception:
+        except BaseException:
             if conn.in_transaction:
                 conn.rollback()
             raise
 
     async def _execute_sync(self, fn: Any, *args: Any) -> Any:
-        """Run a synchronous database function in a thread with lock protection."""
+        """Run a synchronous database function inline for :memory: or in a thread for disk."""
+        if self._is_memory:
+            return self._run_sync(fn, *args)
         async with self._lock:
             return await asyncio.to_thread(self._run_sync, fn, *args)
 
@@ -148,14 +240,7 @@ class SQLiteStore(LocalStore):
             "SELECT path, etag, ics_data, uid FROM resources WHERE path = ?",
             (res_str,),
         ).fetchone()
-        if row is not None:
-            return CalendarResource(
-                path=ResourcePath.parse(row["path"]),
-                etag=row["etag"],
-                ics_data=row["ics_data"],
-                uid=row["uid"],
-            )
-        return None
+        return _row_to_resource(row) if row is not None else None
 
     async def get_resource(self, path: ResourcePath | str) -> CalendarResource | None:
         """Retrieve a single calendar resource by its ResourcePath."""
@@ -166,25 +251,7 @@ class SQLiteStore(LocalStore):
         conn = self._get_connection()
         coll_str = resource.path.collection_path.canonical
         res_str = resource.path.canonical
-
-        # Ensure collection exists and increment counter
-        row = conn.execute(
-            "SELECT sync_token_counter FROM collections WHERE path = ?",
-            (coll_str,),
-        ).fetchone()
-        if row is None:
-            new_counter = 1
-            conn.execute(
-                "INSERT INTO collections (path, sync_token_counter) VALUES (?, ?)",
-                (coll_str, new_counter),
-            )
-        else:
-            new_counter = row["sync_token_counter"] + 1
-            conn.execute(
-                "UPDATE collections SET sync_token_counter = ?, custom_sync_token = NULL WHERE path = ?",
-                (new_counter, coll_str),
-            )
-
+        new_counter = _advance_counter(conn, coll_str)
         conn.execute(
             """
             INSERT INTO resources (path, collection_path, etag, ics_data, uid, token_id)
@@ -212,8 +279,7 @@ class SQLiteStore(LocalStore):
 
     def _sync_delete_resource(self, res_str: str) -> bool:
         conn = self._get_connection()
-        res_path = ResourcePath.parse(res_str)
-        coll_str = res_path.collection_path.canonical
+        coll_str = ResourcePath(path=res_str).collection_path.canonical
 
         existing = conn.execute(
             "SELECT path FROM resources WHERE path = ?",
@@ -222,30 +288,19 @@ class SQLiteStore(LocalStore):
         if existing is None:
             return False
 
-        # Advance collection sync token
-        row = conn.execute(
-            "SELECT sync_token_counter FROM collections WHERE path = ?",
-            (coll_str,),
-        ).fetchone()
-        new_counter = (row["sync_token_counter"] + 1) if row else 1
-        if row:
-            conn.execute(
-                "UPDATE collections SET sync_token_counter = ?, custom_sync_token = NULL WHERE path = ?",
-                (new_counter, coll_str),
-            )
-        else:
-            conn.execute(
-                "INSERT INTO collections (path, sync_token_counter) VALUES (?, ?)",
-                (coll_str, new_counter),
-            )
-
-        # Delete resource, its dead properties, its ACL, and insert tombstone
+        new_counter = _advance_counter(conn, coll_str)
         conn.execute("DELETE FROM resources WHERE path = ?", (res_str,))
         conn.execute("DELETE FROM properties WHERE path = ?", (res_str,))
         conn.execute("DELETE FROM acls WHERE path = ?", (res_str,))
         conn.execute(
-            "INSERT INTO tombstones (path, collection_path, token_id) VALUES (?, ?, ?)",
-            (res_str, coll_str, new_counter),
+            """
+            INSERT INTO tombstones (collection_path, path, token_id)
+            VALUES (?, ?, ?)
+            ON CONFLICT(collection_path, path) DO UPDATE SET
+                token_id = excluded.token_id,
+                deleted_at = CURRENT_TIMESTAMP
+            """,
+            (coll_str, res_str, new_counter),
         )
         return True
 
@@ -260,15 +315,7 @@ class SQLiteStore(LocalStore):
             "SELECT path, etag, ics_data, uid FROM resources WHERE collection_path = ?",
             (coll_str,),
         ).fetchall()
-        return [
-            CalendarResource(
-                path=ResourcePath.parse(row["path"]),
-                etag=row["etag"],
-                ics_data=row["ics_data"],
-                uid=row["uid"],
-            )
-            for row in rows
-        ]
+        return [_row_to_resource(row) for row in rows]
 
     async def get_resources(
         self, collection: CollectionPath | str
@@ -293,7 +340,7 @@ class SQLiteStore(LocalStore):
                 "WHERE collection_path = ? AND uid = ? LIMIT 1",
                 (coll_str, uid),
             ).fetchone()
-        return ResourcePath.parse(row["path"]) if row else None
+        return ResourcePath(path=row["path"]) if row else None
 
     async def find_resource_by_uid(
         self,
@@ -345,43 +392,31 @@ class SQLiteStore(LocalStore):
         curr_token_str: str,
         limit: int | None,
     ) -> SyncChanges:
-        query = (
+        base_query = (
             "SELECT path, etag, ics_data, uid, token_id FROM resources "
             "WHERE collection_path = ? ORDER BY token_id ASC, path ASC"
         )
-        rows = conn.execute(query, (coll_str,)).fetchall()
-        if limit is not None and limit > 0 and len(rows) > limit:
-            selected_rows = rows[:limit]
-            resources = [
-                CalendarResource(
-                    path=ResourcePath.parse(r["path"]),
-                    etag=r["etag"],
-                    ics_data=r["ics_data"],
-                    uid=r["uid"],
+        if limit is not None and limit > 0:
+            rows = conn.execute(
+                f"{base_query} LIMIT ?", (coll_str, limit + 1)
+            ).fetchall()
+            if len(rows) > limit:
+                selected = rows[:limit]
+                page_token = SyncToken.for_collection(
+                    coll_str, selected[-1]["token_id"]
+                ).uri
+                return SyncChanges(
+                    sync_token=page_token,
+                    changed=[_row_to_resource(r) for r in selected],
+                    deleted_hrefs=[],
+                    has_more=True,
                 )
-                for r in selected_rows
-            ]
-            last_token_id = selected_rows[-1]["token_id"]
-            page_token = SyncToken.for_collection(coll_str, last_token_id).uri
-            return SyncChanges(
-                sync_token=page_token,
-                changed=resources,
-                deleted_hrefs=[],
-                has_more=True,
-            )
+        else:
+            rows = conn.execute(base_query, (coll_str,)).fetchall()
 
-        resources = [
-            CalendarResource(
-                path=ResourcePath.parse(r["path"]),
-                etag=r["etag"],
-                ics_data=r["ics_data"],
-                uid=r["uid"],
-            )
-            for r in rows
-        ]
         return SyncChanges(
             sync_token=curr_token_str,
-            changed=resources,
+            changed=[_row_to_resource(r) for r in rows],
             deleted_hrefs=[],
             has_more=False,
         )
@@ -394,59 +429,46 @@ class SQLiteStore(LocalStore):
         curr_token_str: str,
         limit: int | None,
     ) -> SyncChanges:
-        res_rows = conn.execute(
-            """
-            SELECT path, etag, ics_data, uid, token_id FROM resources
+        base_query = """
+            SELECT 'changed' AS kind, path, etag, ics_data, uid, token_id
+            FROM resources
             WHERE collection_path = ? AND token_id > ?
-            ORDER BY token_id ASC
-            """,
-            (coll_str, token_num),
-        ).fetchall()
-
-        tomb_rows = conn.execute(
-            """
-            SELECT path, MAX(token_id) AS token_id FROM tombstones
-            WHERE collection_path = ? AND token_id > ?
-            GROUP BY path
-            ORDER BY token_id ASC
-            """,
-            (coll_str, token_num),
-        ).fetchall()
-
-        changed_paths = {r["path"] for r in res_rows}
-        all_changes: list[tuple[str, CalendarResource | str, int]] = []
-
-        for r in res_rows:
-            res = CalendarResource(
-                path=ResourcePath.parse(r["path"]),
-                etag=r["etag"],
-                ics_data=r["ics_data"],
-                uid=r["uid"],
-            )
-            all_changes.append(("changed", res, r["token_id"]))
-
-        for t in tomb_rows:
-            if t["path"] not in changed_paths:
-                all_changes.append(("deleted", t["path"], t["token_id"]))
-
-        all_changes.sort(key=lambda x: x[2])
-
-        if limit is not None and limit > 0 and len(all_changes) > limit:
-            selected = all_changes[:limit]
-            has_more = True
-            last_token_id = selected[-1][2]
-            page_token = SyncToken.for_collection(coll_str, last_token_id).uri
+            UNION ALL
+            SELECT 'deleted' AS kind, t.path, NULL AS etag, NULL AS ics_data, NULL AS uid, t.token_id
+            FROM tombstones t
+            WHERE t.collection_path = ? AND t.token_id > ?
+              AND NOT EXISTS (
+                  SELECT 1 FROM resources r WHERE r.path = t.path
+              )
+            ORDER BY token_id ASC, path ASC
+        """
+        params: tuple[Any, ...] = (coll_str, token_num, coll_str, token_num)
+        if limit is not None and limit > 0:
+            rows = conn.execute(
+                f"{base_query} LIMIT ?", (*params, limit + 1)
+            ).fetchall()
+            if len(rows) > limit:
+                selected = rows[:limit]
+                has_more = True
+                page_token = SyncToken.for_collection(
+                    coll_str, selected[-1]["token_id"]
+                ).uri
+            else:
+                selected = rows
+                has_more = False
+                page_token = curr_token_str
         else:
-            selected = all_changes
+            selected = conn.execute(base_query, params).fetchall()
             has_more = False
             page_token = curr_token_str
 
-        changed_res: list[CalendarResource] = [
-            item[1] for item in selected if isinstance(item[1], CalendarResource)
-        ]
-        deleted_hrefs: list[str] = [
-            item[1] for item in selected if isinstance(item[1], str)
-        ]
+        changed_res: list[CalendarResource] = []
+        deleted_hrefs: list[str] = []
+        for row in selected:
+            if row["kind"] == "changed":
+                changed_res.append(_row_to_resource(row))
+            else:
+                deleted_hrefs.append(row["path"])
 
         return SyncChanges(
             sync_token=page_token,
@@ -486,15 +508,7 @@ class SQLiteStore(LocalStore):
             raise InvalidSyncTokenError(
                 f"Invalid sync token {token_str!r} for non-existent collection {coll_str!r}"
             )
-        token_clean = token_str.strip()
-        if custom_tok is not None and token_clean == custom_tok:
-            seq: int | None = curr_counter
-        else:
-            seq = SyncToken.parse_for_collection(token_clean, coll_str)
-        if seq is None or seq > curr_counter:
-            raise InvalidSyncTokenError(
-                f"Invalid sync token {token_str!r} for collection {coll_str!r}"
-            )
+        seq = _resolve_sync_sequence(coll_str, token_str, curr_counter, custom_tok)
         return self._sync_delta_sync_changes(conn, coll_str, seq, curr_token_str, limit)
 
     async def get_changes_since(
@@ -514,8 +528,7 @@ class SQLiteStore(LocalStore):
 
     def _sync_copy_resource(self, src_str: str, dst_str: str, overwrite: bool) -> bool:
         conn = self._get_connection()
-        dst_path = ResourcePath.parse(dst_str)
-        dst_coll_str = dst_path.collection_path.canonical
+        dst_coll_str = ResourcePath(path=dst_str).collection_path.canonical
 
         s_row = conn.execute(
             "SELECT path, etag, ics_data, uid FROM resources WHERE path = ?",
@@ -524,11 +537,7 @@ class SQLiteStore(LocalStore):
         if s_row is None:
             raise FileNotFoundError(f"Source resource not found: {src_str}")
 
-        coll_row = conn.execute(
-            "SELECT sync_token_counter FROM collections WHERE path = ?",
-            (dst_coll_str,),
-        ).fetchone()
-        if coll_row is None:
+        if not self._sync_collection_exists(dst_coll_str):
             raise FileNotFoundError(
                 f"Destination collection does not exist: {dst_coll_str}"
             )
@@ -537,19 +546,11 @@ class SQLiteStore(LocalStore):
             "SELECT path FROM resources WHERE path = ?",
             (dst_str,),
         ).fetchone()
-        if d_row is not None:
-            if not overwrite:
-                raise FileExistsError(f"Destination resource already exists: {dst_str}")
-            overwritten = True
-        else:
-            overwritten = False
+        overwritten = d_row is not None
+        if overwritten and not overwrite:
+            raise FileExistsError(f"Destination resource already exists: {dst_str}")
 
-        new_counter = coll_row["sync_token_counter"] + 1
-        conn.execute(
-            "UPDATE collections SET sync_token_counter = ?, custom_sync_token = NULL WHERE path = ?",
-            (new_counter, dst_coll_str),
-        )
-
+        new_counter = _advance_counter(conn, dst_coll_str)
         conn.execute(
             """
             INSERT INTO resources (path, collection_path, etag, ics_data, uid, token_id)
@@ -571,15 +572,16 @@ class SQLiteStore(LocalStore):
             ),
         )
 
-        # Copy custom properties
-        conn.execute("DELETE FROM properties WHERE path = ?", (dst_str,))
-        conn.execute(
-            """
-            INSERT INTO properties (path, namespace, name, value)
-            SELECT ?, namespace, name, value FROM properties WHERE path = ?
-            """,
-            (dst_str, src_str),
-        )
+        # Copy custom properties; clear stale destination properties on overwrite
+        if src_str != dst_str:
+            conn.execute("DELETE FROM properties WHERE path = ?", (dst_str,))
+            conn.execute(
+                """
+                INSERT INTO properties (path, namespace, name, value)
+                SELECT ?, namespace, name, value FROM properties WHERE path = ?
+                """,
+                (dst_str, src_str),
+            )
 
         # RFC 3744 §7.4: COPY destination gets fresh default ACL
         conn.execute("DELETE FROM acls WHERE path = ?", (dst_str,))
@@ -604,8 +606,7 @@ class SQLiteStore(LocalStore):
 
     def _sync_move_resource(self, src_str: str, dst_str: str, overwrite: bool) -> bool:
         conn = self._get_connection()
-        dst_path = ResourcePath.parse(dst_str)
-        dst_coll_str = dst_path.collection_path.canonical
+        dst_coll_str = ResourcePath(path=dst_str).collection_path.canonical
 
         s_row = conn.execute(
             "SELECT etag, ics_data, uid FROM resources WHERE path = ?",
@@ -614,11 +615,12 @@ class SQLiteStore(LocalStore):
         if s_row is None:
             raise FileNotFoundError(f"Source resource not found: {src_str}")
 
-        dst_coll_row = conn.execute(
-            "SELECT sync_token_counter FROM collections WHERE path = ?",
-            (dst_coll_str,),
-        ).fetchone()
-        if dst_coll_row is None:
+        if src_str == dst_str:
+            if not overwrite:
+                raise FileExistsError(f"Destination resource already exists: {dst_str}")
+            return True
+
+        if not self._sync_collection_exists(dst_coll_str):
             raise FileNotFoundError(
                 f"Destination collection does not exist: {dst_coll_str}"
             )
@@ -649,18 +651,9 @@ class SQLiteStore(LocalStore):
             conn.execute("DELETE FROM resources WHERE path = ?", (dst_str,))
             conn.execute("DELETE FROM properties WHERE path = ?", (dst_str,))
 
-        row = conn.execute(
-            "SELECT sync_token_counter FROM collections WHERE path = ?",
-            (dst_coll_str,),
-        ).fetchone()
         # Always allocate a distinct monotonic token_id for destination so
         # paginated delta sync (limit=1) never drops the source tombstone.
-        dst_token_id = row["sync_token_counter"] + 1
-        conn.execute(
-            "UPDATE collections SET sync_token_counter = ?, custom_sync_token = NULL WHERE path = ?",
-            (dst_token_id, dst_coll_str),
-        )
-
+        dst_token_id = _advance_counter(conn, dst_coll_str)
         conn.execute(
             "INSERT INTO resources (path, collection_path, etag, ics_data, uid, token_id) "
             "VALUES (?, ?, ?, ?, ?, ?)",
@@ -673,17 +666,7 @@ class SQLiteStore(LocalStore):
                 dst_token_id,
             ),
         )
-        for prop in src_props:
-            conn.execute(
-                "INSERT INTO properties (path, namespace, name, value) VALUES (?, ?, ?, ?)",
-                (dst_str, prop["namespace"], prop["name"], prop["value"]),
-            )
-        if src_acl_row is not None:
-            conn.execute(
-                "INSERT INTO acls (path, acl_json) VALUES (?, ?) "
-                "ON CONFLICT(path) DO UPDATE SET acl_json = excluded.acl_json",
-                (dst_str, src_acl_row["acl_json"]),
-            )
+        _restore_resource_metadata(conn, dst_str, src_props, src_acl_row)
         return overwritten
 
     async def move_resource(
@@ -714,8 +697,9 @@ class SQLiteStore(LocalStore):
         self, path: CollectionPath | ResourcePath | str
     ) -> dict[PropertyTag, str]:
         """Retrieve custom dead properties for a collection or resource path."""
-        p_str = str(path)
-        return await self._execute_sync(self._sync_get_properties, p_str)
+        return await self._execute_sync(
+            self._sync_get_properties, _normalize_path(path)
+        )
 
     def _sync_set_properties(
         self,
@@ -724,19 +708,22 @@ class SQLiteStore(LocalStore):
         remove_props: list[PropertyTag] | None,
     ) -> None:
         conn = self._get_connection()
-        for tag, val in set_props.items():
-            conn.execute(
+        if set_props:
+            conn.executemany(
                 """
                 INSERT INTO properties (path, namespace, name, value)
                 VALUES (?, ?, ?, ?)
                 ON CONFLICT(path, namespace, name) DO UPDATE SET value = excluded.value
                 """,
-                (path_str, tag.namespace, tag.name, val),
+                [
+                    (path_str, tag.namespace, tag.name, val)
+                    for tag, val in set_props.items()
+                ],
             )
-        for tag in remove_props or []:
-            conn.execute(
+        if remove_props:
+            conn.executemany(
                 "DELETE FROM properties WHERE path = ? AND namespace = ? AND name = ?",
-                (path_str, tag.namespace, tag.name),
+                [(path_str, tag.namespace, tag.name) for tag in remove_props],
             )
 
     async def set_properties(
@@ -746,10 +733,9 @@ class SQLiteStore(LocalStore):
         remove_props: list[PropertyTag] | None = None,
     ) -> None:
         """Set or remove custom dead properties on a collection or resource path."""
-        p_str = str(path)
         await self._execute_sync(
             self._sync_set_properties,
-            p_str,
+            _normalize_path(path),
             set_props,
             remove_props,
         )
@@ -764,8 +750,7 @@ class SQLiteStore(LocalStore):
 
     async def get_acl(self, path: CollectionPath | ResourcePath | str) -> str | None:
         """Retrieve serialized ACL JSON for `path`, or None if using default ACL."""
-        key = str(path).rstrip("/") or "/"
-        return await self._execute_sync(self._sync_get_acl, key)
+        return await self._execute_sync(self._sync_get_acl, _normalize_path(path))
 
     def _sync_set_acl(self, path_key: str, acl_json: str) -> None:
         conn = self._get_connection()
@@ -779,5 +764,44 @@ class SQLiteStore(LocalStore):
         self, path: CollectionPath | ResourcePath | str, acl_json: str
     ) -> None:
         """Persist serialized ACL JSON for `path`."""
-        key = str(path).rstrip("/") or "/"
-        await self._execute_sync(self._sync_set_acl, key, acl_json)
+        await self._execute_sync(self._sync_set_acl, _normalize_path(path), acl_json)
+
+    def _sync_get_collection_properties_and_acls(
+        self, coll_str: str
+    ) -> CollectionResourceMetadata:
+        conn = self._get_connection()
+        prop_rows = conn.execute(
+            """
+            SELECT p.path, p.namespace, p.name, p.value
+            FROM properties p
+            JOIN resources r ON r.path = p.path
+            WHERE r.collection_path = ?
+            """,
+            (coll_str,),
+        ).fetchall()
+        props_by_path: dict[str, dict[PropertyTag, str]] = {}
+        for row in prop_rows:
+            props_by_path.setdefault(row["path"], {})[
+                PropertyTag(row["namespace"], row["name"])
+            ] = row["value"]
+
+        acl_rows = conn.execute(
+            """
+            SELECT a.path, a.acl_json
+            FROM acls a
+            JOIN resources r ON r.path = a.path
+            WHERE r.collection_path = ?
+            """,
+            (coll_str,),
+        ).fetchall()
+        acls_by_path = {row["path"]: str(row["acl_json"]) for row in acl_rows}
+        return CollectionResourceMetadata(properties=props_by_path, acls=acls_by_path)
+
+    async def get_collection_properties_and_acls(
+        self, collection: CollectionPath | str
+    ) -> CollectionResourceMetadata:
+        """Fetch dead properties and ACL JSON for all live resources in `collection`."""
+        coll = CollectionPath.parse(collection)
+        return await self._execute_sync(
+            self._sync_get_collection_properties_and_acls, coll.canonical
+        )

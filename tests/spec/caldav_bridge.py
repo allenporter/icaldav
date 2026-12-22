@@ -264,7 +264,7 @@ class CalDavWireBridge:
         try:
             await client.__aenter__()
         except BaseException:
-            if isinstance(self._store, SQLiteStore):
+            if self._store is not None:
                 await self._store.close()
             self._store = None
             raise
@@ -275,7 +275,7 @@ class CalDavWireBridge:
         if self._client is not None:
             await self._client.__aexit__(None, None, None)
             self._client = None
-        if isinstance(self._store, SQLiteStore):
+        if self._store is not None:
             await self._store.close()
         self._store = None
 

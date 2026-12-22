@@ -39,15 +39,15 @@ END:VCALENDAR"""
 async def store(request: pytest.FixtureRequest) -> AsyncGenerator[LocalStore]:
     """Yield freshly initialized LocalStore instances for each backend."""
     if request.param == "memory":
-        yield MemoryStore()
+        backend: LocalStore = MemoryStore()
     elif request.param == "sqlite":
-        sqlite_store = SQLiteStore(":memory:")
-        try:
-            yield sqlite_store
-        finally:
-            await sqlite_store.close()
+        backend = SQLiteStore(":memory:")
     else:
         raise ValueError(f"Unknown store backend: {request.param}")
+    try:
+        yield backend
+    finally:
+        await backend.close()
 
 
 @pytest.mark.asyncio
