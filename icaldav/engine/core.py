@@ -12,6 +12,13 @@ RFC References:
 
 from datetime import UTC, tzinfo
 
+from icaldav.engine.acl import (
+    ALL_NON_ABSTRACT_PRIVILEGES,
+    DEFAULT_SUPPORTED_PRIVILEGES,
+    AccessControlEntry,
+    SupportedPrivilege,
+    default_owner_acl,
+)
 from icaldav.engine.freebusy import build_free_busy_calendar
 from icaldav.engine.models import (
     CalendarMultigetQuery,
@@ -75,12 +82,45 @@ def _resolve_principal_url(ctx: ResourceTarget) -> str | None:
     return ctx.principal.principal_path if ctx.principal else None
 
 
-def _resolve_owner(ctx: ResourceTarget) -> str | None:
-    return ctx.principal.principal_path if ctx.principal else None
+def _resolve_owner(ctx: ResourceTarget) -> str:
+    return ctx.principal.principal_path if ctx.principal else ""
 
 
-def _resolve_current_user_privilege_set(ctx: ResourceTarget) -> list[str]:
-    return ["read", "write"]
+def _resolve_group(ctx: ResourceTarget) -> str:
+    _ = ctx
+    return ""
+
+
+def _resolve_supported_privilege_set(
+    ctx: ResourceTarget,
+) -> list[SupportedPrivilege]:
+    _ = ctx
+    return list(DEFAULT_SUPPORTED_PRIVILEGES)
+
+
+def _resolve_current_user_privilege_set(ctx: ResourceTarget) -> list[PropertyTag]:
+    _ = ctx
+    return list(ALL_NON_ABSTRACT_PRIVILEGES)
+
+
+def _resolve_acl(ctx: ResourceTarget) -> list[AccessControlEntry]:
+    owner_href = ctx.principal.principal_path if ctx.principal else None
+    return default_owner_acl(owner_href)
+
+
+def _resolve_acl_restrictions(ctx: ResourceTarget) -> list[str]:
+    _ = ctx
+    return []
+
+
+def _resolve_inherited_acl_set(ctx: ResourceTarget) -> list[str]:
+    _ = ctx
+    return []
+
+
+def _resolve_principal_collection_set(ctx: ResourceTarget) -> list[str]:
+    _ = ctx
+    return ["/principals/"]
 
 
 def _resolve_supported_report_set(ctx: ResourceTarget) -> list[PropertyTag] | None:
@@ -150,7 +190,13 @@ RESOLVER_REGISTRY = {
     (DAV, DavProp.CURRENT_USER_PRINCIPAL): _resolve_current_user_principal,
     (DAV, DavProp.PRINCIPAL_URL): _resolve_principal_url,
     (DAV, DavProp.OWNER): _resolve_owner,
+    (DAV, DavProp.GROUP): _resolve_group,
+    (DAV, DavProp.SUPPORTED_PRIVILEGE_SET): _resolve_supported_privilege_set,
     (DAV, DavProp.CURRENT_USER_PRIVILEGE_SET): _resolve_current_user_privilege_set,
+    (DAV, DavProp.ACL): _resolve_acl,
+    (DAV, DavProp.ACL_RESTRICTIONS): _resolve_acl_restrictions,
+    (DAV, DavProp.INHERITED_ACL_SET): _resolve_inherited_acl_set,
+    (DAV, DavProp.PRINCIPAL_COLLECTION_SET): _resolve_principal_collection_set,
     (DAV, DavProp.SUPPORTED_REPORT_SET): _resolve_supported_report_set,
     (DAV, DavProp.SYNC_TOKEN): _resolve_sync_token,
     (DAV, DavProp.DISPLAYNAME): _resolve_displayname,
@@ -167,6 +213,14 @@ RESOLVER_REGISTRY = {
 
 _ALLPROP_EXCLUDED_PROPS = frozenset(
     {
+        PropertyTag(DAV, DavProp.OWNER),
+        PropertyTag(DAV, DavProp.GROUP),
+        PropertyTag(DAV, DavProp.SUPPORTED_PRIVILEGE_SET),
+        PropertyTag(DAV, DavProp.CURRENT_USER_PRIVILEGE_SET),
+        PropertyTag(DAV, DavProp.ACL),
+        PropertyTag(DAV, DavProp.ACL_RESTRICTIONS),
+        PropertyTag(DAV, DavProp.INHERITED_ACL_SET),
+        PropertyTag(DAV, DavProp.PRINCIPAL_COLLECTION_SET),
         PropertyTag(CALDAV, CalDavProp.CALENDAR_DESCRIPTION),
         PropertyTag(CALDAV, CalDavProp.CALENDAR_TIMEZONE),
         PropertyTag(CALDAV, CalDavProp.MAX_RESOURCE_SIZE),
@@ -174,10 +228,19 @@ _ALLPROP_EXCLUDED_PROPS = frozenset(
 )
 
 
+type PropertyValue = (
+    str
+    | list[str]
+    | list[PropertyTag]
+    | list[SupportedPrivilege]
+    | list[AccessControlEntry]
+)
+
+
 def _resolve_all_props(
     ctx: ResourceTarget,
-) -> dict[PropertyTag, str | list[str] | list[PropertyTag]]:
-    ok_props: dict[PropertyTag, str | list[str] | list[PropertyTag]] = {}
+) -> dict[PropertyTag, PropertyValue]:
+    ok_props: dict[PropertyTag, PropertyValue] = {}
     for (ns, name), resolver in RESOLVER_REGISTRY.items():
         tag = PropertyTag(ns, name)
         if tag in _ALLPROP_EXCLUDED_PROPS:
@@ -195,10 +258,8 @@ def _resolve_all_props(
 def _resolve_explicit_props(
     ctx: ResourceTarget,
     requested_props: list[PropertyTag],
-) -> tuple[
-    dict[PropertyTag, str | list[str] | list[PropertyTag]], dict[PropertyTag, str]
-]:
-    ok_props: dict[PropertyTag, str | list[str] | list[PropertyTag]] = {}
+) -> tuple[dict[PropertyTag, PropertyValue], dict[PropertyTag, str]]:
+    ok_props: dict[PropertyTag, PropertyValue] = {}
     err_props: dict[PropertyTag, str] = {}
     for tag in requested_props:
         resolver = RESOLVER_REGISTRY.get((tag.namespace, tag.name))

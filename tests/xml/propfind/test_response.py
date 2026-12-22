@@ -5,18 +5,26 @@ import xml.etree.ElementTree as ET
 import pytest
 from syrupy.assertion import SnapshotAssertion
 
+from icaldav.engine.acl import AccessControlEntry, SupportedPrivilege
+from icaldav.engine.models import (
+    PropstatBlock,
+    WebDavMultiStatus,
+    WebDavResourceStatus,
+)
 from icaldav.store.principal import PrincipalInfo
-from icaldav.store.types import ResourceKind, ResourceTarget
+from icaldav.store.types import PropertyTag, ResourceKind, ResourceTarget
 from icaldav.xml.namespaces import (
     CALDAV,
     CALSERVER,
     DAV,
     CalDavProp,
     CalServerProp,
+    DavPrivilege,
     DavProp,
     strip_ns,
 )
 from icaldav.xml.propfind.response import (
+    build_propfind_response_xml,
     create_property_element,
     parse_multistatus_xml,
 )
@@ -189,9 +197,9 @@ def test_create_property_element_privileges_and_max_size() -> None:
 
     cups_elem = create_property_element(DAV, DavProp.CURRENT_USER_PRIVILEGE_SET, target)
     assert cups_elem is not None
-    priv_elem = cups_elem.find(f"{{{DAV}}}privilege")
-    assert priv_elem is not None
-    priv_tags = [strip_ns(child.tag) for child in priv_elem]
+    priv_elems = cups_elem.findall(f"{{{DAV}}}privilege")
+    assert all(len(p) == 1 for p in priv_elems)
+    priv_tags = [strip_ns(p[0].tag) for p in priv_elems]
     assert "read" in priv_tags
     assert "write" in priv_tags
     assert "all" in priv_tags
@@ -240,6 +248,54 @@ def test_create_property_element_sync_token() -> None:
     st_elem = create_property_element(DAV, DavProp.SYNC_TOKEN, cal_target)
     assert st_elem is not None
     assert st_elem.text == "http://icaldav.org/ns/sync-tokens/123"
+
+
+def test_build_dav_acl_xml_serialization_variants() -> None:
+    """Test ACL XML builders for abstract privileges, deny/protected ACEs, and empty owner."""
+    sps = [
+        SupportedPrivilege(
+            tag=PropertyTag(DAV, DavPrivilege.ALL),
+            description="All",
+            abstract=True,
+        )
+    ]
+    aces = [
+        AccessControlEntry(
+            principal_href="/principals/bob/",
+            deny=(PropertyTag(DAV, DavPrivilege.WRITE),),
+            protected=True,
+        )
+    ]
+    ms = WebDavMultiStatus(
+        responses=[
+            WebDavResourceStatus(
+                href="/work/",
+                propstats=[
+                    PropstatBlock(
+                        status_code=200,
+                        properties={
+                            PropertyTag(DAV, DavProp.OWNER): "",
+                            PropertyTag(DAV, DavProp.SUPPORTED_PRIVILEGE_SET): sps,
+                            PropertyTag(DAV, DavProp.ACL): aces,
+                            PropertyTag(DAV, DavProp.ACL_RESTRICTIONS): ["grant-only"],
+                            PropertyTag(DAV, DavProp.INHERITED_ACL_SET): ["/"],
+                        },
+                    )
+                ],
+            )
+        ]
+    )
+    root = ET.fromstring(build_propfind_response_xml(ms))
+    owner = root.find(f".//{{{DAV}}}owner")
+    assert owner is not None and len(owner) == 0
+    assert root.find(f".//{{{DAV}}}supported-privilege/{{{DAV}}}abstract") is not None
+    assert (
+        root.find(f".//{{{DAV}}}ace/{{{DAV}}}deny/{{{DAV}}}privilege/{{{DAV}}}write")
+        is not None
+    )
+    assert root.find(f".//{{{DAV}}}ace/{{{DAV}}}protected") is not None
+    assert root.find(f".//{{{DAV}}}acl-restrictions/{{{DAV}}}grant-only") is not None
+    assert root.find(f".//{{{DAV}}}inherited-acl-set/{{{DAV}}}href") is not None
 
     res_target = ResourceTarget(href="/work/event.ics", kind=ResourceKind.RESOURCE)
     assert create_property_element(DAV, DavProp.SYNC_TOKEN, res_target) is None

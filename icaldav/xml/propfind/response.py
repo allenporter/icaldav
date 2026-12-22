@@ -8,8 +8,14 @@ RFC Reference:
 
 import logging
 import xml.etree.ElementTree as ET
+from collections.abc import Callable, Sequence
 from typing import Any
 
+from icaldav.engine.acl import (
+    ALL_NON_ABSTRACT_PRIVILEGES,
+    AccessControlEntry,
+    SupportedPrivilege,
+)
 from icaldav.engine.models import PropertyTag, WebDavMultiStatus
 from icaldav.store.principal import InMemoryPrincipalStore
 from icaldav.store.types import ResourceKind, ResourceTarget
@@ -19,6 +25,7 @@ from icaldav.xml.namespaces import (
     DAV,
     DEFAULT_SUPPORTED_COMPONENTS,
     XML_INFOSET_PREFIX,
+    XML_NS,
     CalDavProp,
     CalDavReport,
     CalServerProp,
@@ -57,12 +64,8 @@ def _build_resourcetype_property(kind: ResourceKind) -> ET.Element:
 
 
 def _build_current_user_privilege_set_property() -> ET.Element:
-    """Helper constructing <DAV:current-user-privilege-set> for full read/write access. RFC 3744 §5.3."""
-    cups = ET.Element(qname(DAV, DavProp.CURRENT_USER_PRIVILEGE_SET))
-    priv = ET.SubElement(cups, qname(DAV, "privilege"))
-    for p_name in ("read", "write", "write-properties", "write-content", "all"):
-        ET.SubElement(priv, qname(DAV, p_name))
-    return cups
+    """Helper constructing <DAV:current-user-privilege-set> for full access. RFC 3744 §5.4."""
+    return _build_current_user_privilege_set_element(ALL_NON_ABSTRACT_PRIVILEGES)
 
 
 def _build_supported_report_set_property(kind: ResourceKind) -> ET.Element | None:
@@ -95,7 +98,7 @@ def create_property_element(
         - RFC 4791 Section 6.2.1: CALDAV:calendar-home-set.
         - RFC 3744 Section 4.2: DAV:principal-URL.
         - RFC 3744 Section 5.1: DAV:owner.
-        - RFC 3744 Section 5.3: DAV:current-user-privilege-set.
+        - RFC 3744 Section 5.4: DAV:current-user-privilege-set.
         - RFC 3253 Section 3.1.5: DAV:supported-report-set.
         - RFC 4791 Section 6.2.2: CALDAV:calendar-user-address-set.
         - RFC 4791 Section 5.2.3: CALDAV:supported-calendar-component-set.
@@ -233,9 +236,7 @@ def append_propfind_response(
         default_props = [
             (DAV, DavProp.RESOURCETYPE),
             (DAV, DavProp.DISPLAYNAME),
-            (DAV, DavProp.OWNER),
             (DAV, DavProp.CURRENT_USER_PRINCIPAL),
-            (DAV, DavProp.CURRENT_USER_PRIVILEGE_SET),
             (CALDAV, CalDavProp.CALENDAR_HOME_SET),
         ]
         if target.kind == ResourceKind.CALENDAR:
@@ -343,7 +344,109 @@ def parse_multistatus_xml(xml_bytes: bytes) -> list[PropfindItem]:
     return items
 
 
+def _append_supported_privilege(parent: ET.Element, node: SupportedPrivilege) -> None:
+    """Recursively serialize a SupportedPrivilege node (RFC 3744 §5.3)."""
+    sp = ET.SubElement(parent, qname(DAV, "supported-privilege"))
+    priv = ET.SubElement(sp, qname(DAV, "privilege"))
+    ET.SubElement(priv, qname(node.tag.namespace, node.tag.name))
+    if node.abstract:
+        ET.SubElement(sp, qname(DAV, "abstract"))
+    desc = ET.SubElement(
+        sp, qname(DAV, "description"), attrib={qname(XML_NS, "lang"): "en"}
+    )
+    desc.text = node.description
+    for child in node.children:
+        _append_supported_privilege(sp, child)
+
+
+def _build_optional_href_element(name: str, href: str) -> ET.Element:
+    """Serialize an optional-href DAV element such as DAV:owner or DAV:group (RFC 3744 §5.1/§5.2)."""
+    elem = ET.Element(qname(DAV, name))
+    if href:
+        ET.SubElement(elem, qname(DAV, "href")).text = href
+    return elem
+
+
+def _build_supported_privilege_set_element(
+    nodes: Sequence[SupportedPrivilege],
+) -> ET.Element:
+    """Serialize `<DAV:supported-privilege-set>` (RFC 3744 §5.3)."""
+    sps = ET.Element(qname(DAV, DavProp.SUPPORTED_PRIVILEGE_SET))
+    for node in nodes:
+        _append_supported_privilege(sps, node)
+    return sps
+
+
+def _build_current_user_privilege_set_element(
+    priv_tags: Sequence[PropertyTag],
+) -> ET.Element:
+    """Serialize `<DAV:current-user-privilege-set>` with separate `<DAV:privilege>` elements (RFC 3744 §5.4)."""
+    cups = ET.Element(qname(DAV, DavProp.CURRENT_USER_PRIVILEGE_SET))
+    for p_tag in priv_tags:
+        priv = ET.SubElement(cups, qname(DAV, "privilege"))
+        ET.SubElement(priv, qname(p_tag.namespace, p_tag.name))
+    return cups
+
+
+def _build_acl_element(aces: Sequence[AccessControlEntry]) -> ET.Element:
+    """Serialize `<DAV:acl>` from AccessControlEntry items (RFC 3744 §5.5)."""
+    acl = ET.Element(qname(DAV, DavProp.ACL))
+    for ace in aces:
+        ace_elem = ET.SubElement(acl, qname(DAV, "ace"))
+        principal = ET.SubElement(ace_elem, qname(DAV, "principal"))
+        ET.SubElement(principal, qname(DAV, "href")).text = ace.principal_href
+        action_tag = "grant" if ace.grant else "deny"
+        action_elem = ET.SubElement(ace_elem, qname(DAV, action_tag))
+        for p_tag in ace.grant or ace.deny:
+            priv = ET.SubElement(action_elem, qname(DAV, "privilege"))
+            ET.SubElement(priv, qname(p_tag.namespace, p_tag.name))
+        if ace.protected:
+            ET.SubElement(ace_elem, qname(DAV, "protected"))
+    return acl
+
+
+def _build_acl_restrictions_element(restrictions: Sequence[str]) -> ET.Element:
+    """Serialize `<DAV:acl-restrictions>` (RFC 3744 §5.6)."""
+    restr = ET.Element(qname(DAV, DavProp.ACL_RESTRICTIONS))
+    for r_name in restrictions:
+        ET.SubElement(restr, qname(DAV, r_name))
+    return restr
+
+
+def _build_href_list_element(name: str, hrefs: Sequence[str]) -> ET.Element:
+    """Serialize a DAV property containing zero or more `<DAV:href>` children."""
+    container = ET.Element(qname(DAV, name))
+    for href in hrefs:
+        ET.SubElement(container, qname(DAV, "href")).text = href
+    return container
+
+
+_DAV_ACL_BUILDERS: dict[str, Callable[[Any], ET.Element]] = {
+    DavProp.OWNER: lambda v: _build_optional_href_element(DavProp.OWNER, v),
+    DavProp.GROUP: lambda v: _build_optional_href_element(DavProp.GROUP, v),
+    DavProp.SUPPORTED_PRIVILEGE_SET: _build_supported_privilege_set_element,
+    DavProp.CURRENT_USER_PRIVILEGE_SET: _build_current_user_privilege_set_element,
+    DavProp.ACL: _build_acl_element,
+    DavProp.ACL_RESTRICTIONS: _build_acl_restrictions_element,
+    DavProp.INHERITED_ACL_SET: lambda v: _build_href_list_element(
+        DavProp.INHERITED_ACL_SET, v
+    ),
+    DavProp.PRINCIPAL_COLLECTION_SET: lambda v: _build_href_list_element(
+        DavProp.PRINCIPAL_COLLECTION_SET, v
+    ),
+}
+
+
+def _build_dav_acl_property(name: str, val: Any) -> ET.Element | None:
+    """Build RFC 3744 Section 5 ACL property XML elements."""
+    builder = _DAV_ACL_BUILDERS.get(name)
+    return builder(val) if builder is not None else None
+
+
 def _build_dav_property(name: str, val: Any) -> ET.Element | None:
+    if (acl_elem := _build_dav_acl_property(name, val)) is not None:
+        return acl_elem
+
     if name == DavProp.RESOURCETYPE:
         rt = ET.Element(qname(DAV, DavProp.RESOURCETYPE))
         if "collection" in val:
@@ -360,21 +463,10 @@ def _build_dav_property(name: str, val: Any) -> ET.Element | None:
         etag_elem.text = f'"{clean_val}"'
         return etag_elem
 
-    if name in (
-        DavProp.CURRENT_USER_PRINCIPAL,
-        DavProp.PRINCIPAL_URL,
-        DavProp.OWNER,
-    ):
+    if name in (DavProp.CURRENT_USER_PRINCIPAL, DavProp.PRINCIPAL_URL):
         elem = ET.Element(qname(DAV, name))
         ET.SubElement(elem, qname(DAV, "href")).text = val
         return elem
-
-    if name == DavProp.CURRENT_USER_PRIVILEGE_SET:
-        cups = ET.Element(qname(DAV, DavProp.CURRENT_USER_PRIVILEGE_SET))
-        priv = ET.SubElement(cups, qname(DAV, "privilege"))
-        for p_name in val:
-            ET.SubElement(priv, qname(DAV, p_name))
-        return cups
 
     if name == DavProp.SUPPORTED_REPORT_SET:
         srs = ET.Element(qname(DAV, DavProp.SUPPORTED_REPORT_SET))
