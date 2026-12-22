@@ -1465,8 +1465,8 @@ def _walk_supported_privilege(
         return
     all_privs.add(priv_tag)
     descendants.setdefault(priv_tag, set())
-    for anc in ancestors:
-        descendants.setdefault(anc, set()).add(priv_tag)
+    for ancestor in ancestors:
+        descendants.setdefault(ancestor, set()).add(priv_tag)
 
     if any(c.tag == "{DAV:}abstract" for c in sp_elem):
         abstract_privs.add(priv_tag)
