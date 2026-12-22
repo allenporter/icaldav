@@ -9,6 +9,7 @@ from .oracle_policy import PolicyConfig
 from .predicates import (
     ACL_PREDICATES,
     COPYMOVE_PREDICATES,
+    LOCK_PREDICATES,
     PRECOND_PREDICATES,
     PROPPATCH_PREDICATES,
     QUERY_PREDICATES,
@@ -36,6 +37,7 @@ INVARIANT_REGISTRY: dict[str, InvariantPredicate] = {
     **PROPPATCH_PREDICATES,
     **COPYMOVE_PREDICATES,
     **ACL_PREDICATES,
+    **LOCK_PREDICATES,
 }
 
 

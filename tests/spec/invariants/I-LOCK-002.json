@@ -1,0 +1,276 @@
+{
+  "id": "I-LOCK-002",
+  "title": "LOCK Creation, Unmapped URLs, Compatibility Matrix, Refresh, and UNLOCK Lifecycle",
+  "scope": "RESOURCE",
+  "authority": "MUST",
+  "citations": [
+    {
+      "rfc": 4918,
+      "section": "6.1",
+      "line_start": 976,
+      "line_end": 979,
+      "quote": "3. An exclusive lock (Section 6.2) conflicts with any other kind of lock on the same resource, whether either lock is direct or indirect. A server MUST NOT create conflicting locks on a resource."
+    },
+    {
+      "rfc": 4918,
+      "section": "6.2",
+      "line_start": 1076,
+      "line_end": 1080,
+      "quote": "A successful request for a new shared lock MUST result in the generation of a unique lock associated with the requesting principal. Thus, if five principals have taken out shared write locks on the same resource, there will be five locks and five lock tokens, one for each principal."
+    },
+    {
+      "rfc": 4918,
+      "section": "6.5",
+      "line_start": 1134,
+      "line_end": 1134,
+      "quote": "Lock token URIs MUST be unique across all resources for all time."
+    },
+    {
+      "rfc": 4918,
+      "section": "9.10.1",
+      "line_start": 3399,
+      "line_end": 3413,
+      "quote": "LOCK method requests to create a new lock MUST have an XML request body. The server MUST preserve the information provided by the client in the 'owner' element in the LOCK request. The LOCK request MAY have a Timeout header. When a new lock is created, the LOCK response: o MUST contain a body with the value of the DAV:lockdiscovery property in a prop XML element. This MUST contain the full information about the lock just granted, while information about other (shared) locks is OPTIONAL. o MUST include the Lock-Token response header with the token associated with the new lock."
+    },
+    {
+      "rfc": 4918,
+      "section": "9.10.2",
+      "line_start": 3425,
+      "line_end": 3439,
+      "quote": "A lock is refreshed by sending a LOCK request to the URL of a resource within the scope of the lock. This request MUST NOT have a body and it MUST specify which lock to refresh by using the 'If' header with a single lock token (only one lock may be refreshed at a time). The request MAY contain a Timeout header, which a server MAY accept to change the duration remaining on the lock to the new value. A server MUST ignore the Depth header on a LOCK refresh. If the resource has other (shared) locks, those locks are unaffected by a lock refresh. Additionally, those locks do not prevent the named lock from being refreshed. The Lock-Token header is not returned in the response for a successful refresh LOCK request, but the LOCK response body MUST contain the new value for the DAV:lockdiscovery property."
+    },
+    {
+      "rfc": 4918,
+      "section": "9.10.3",
+      "line_start": 3443,
+      "line_end": 3446,
+      "quote": "The Depth header may be used with the LOCK method. Values other than 0 or infinity MUST NOT be used with the Depth header on a LOCK method. All resources that support the LOCK method MUST support the Depth header."
+    },
+    {
+      "rfc": 4918,
+      "section": "9.10.4",
+      "line_start": 3481,
+      "line_end": 3488,
+      "quote": "A successful LOCK method MUST result in the creation of an empty resource that is locked (and that is not a collection) when a resource did not previously exist at that URL. Later on, the lock may go away but the empty resource remains. Empty resources MUST then appear in PROPFIND responses including that URL in the response scope. A server MUST respond successfully to a GET request to an empty resource, either by using a 204 No Content response, or by using 200 OK with a Content-Length header indicating zero length"
+    },
+    {
+      "rfc": 4918,
+      "section": "9.11",
+      "line_start": 3771,
+      "line_end": 3772,
+      "quote": "For a successful response to this method, the server MUST delete the lock entirely."
+    },
+    {
+      "rfc": 3744,
+      "section": "3.5",
+      "line_start": 597,
+      "line_end": 602,
+      "quote": "A lock owner can always remove a lock by issuing an UNLOCK with the correct lock token and authentication credentials. That is, even if a principal does not have DAV:unlock privilege, they can still remove locks they own. Principals other than the lock owner can remove a lock only if they have DAV:unlock privilege and they issue an UNLOCK with the correct lock token."
+    }
+  ],
+  "statement": "LOCK creation on an existing resource MUST return 200 OK with a unique Coded-URL Lock-Token header, matching <DAV:locktoken> and Infoset-preserved <DAV:owner> inside <DAV:prop><DAV:lockdiscovery>, defaulting Depth to infinity and rejecting invalid Depth (e.g. 1) with 400, missing parent collections with 409, and conflicting locks with 423. LOCK on an unmapped URL MUST follow LockUnmappedUrlMode. LOCK refresh MUST return 200 OK without a Lock-Token header and with updated <DAV:lockdiscovery>, or 412 for invalid/out-of-scope tokens. UNLOCK MUST return 204 and remove the lock entirely, 400 if Lock-Token is missing/malformed, 409 if out-of-scope/unknown, and 403 for unauthorized non-creators per UnlockNonCreatorMode.",
+  "rationale": "Lock creation, compatibility, refresh, and release form the core WebDAV Level 2 state machine; token reuse, missing headers, or partial unlocks corrupt concurrent client editing.",
+  "check": "lock_lifecycle_and_compatibility",
+  "positive_examples": [
+    {
+      "name": "lock-create-existing-default-depth-infinity",
+      "before": {"parent_exists": true, "existing_scopes": [], "existing_tokens": []},
+      "operation": {
+        "kind": "lock_create",
+        "scope": "exclusive",
+        "owner_xml": "<D:owner xmlns:D=\"DAV:\"><D:href>mailto:alice@example.com</D:href></D:owner>"
+      },
+      "response": {
+        "status": 200,
+        "lock_token_header": "<urn:uuid:11111111-1111-1111-1111-111111111111>",
+        "body_xml": "<D:prop xmlns:D=\"DAV:\"><D:lockdiscovery><D:activelock><D:locktype><D:write/></D:locktype><D:lockscope><D:exclusive/></D:lockscope><D:depth>infinity</D:depth><D:owner><D:href>mailto:alice@example.com</D:href></D:owner><D:timeout>Second-3600</D:timeout><D:locktoken><D:href>urn:uuid:11111111-1111-1111-1111-111111111111</D:href></D:locktoken><D:lockroot><D:href>/cal/ev.ics</D:href></D:lockroot></D:activelock></D:lockdiscovery></D:prop>"
+      }
+    },
+    {
+      "name": "lock-create-shared-second-unique-token",
+      "before": {
+        "parent_exists": true,
+        "existing_scopes": ["shared"],
+        "existing_tokens": ["urn:uuid:11111111-1111-1111-1111-111111111111"]
+      },
+      "operation": {"kind": "lock_create", "scope": "shared", "depth": "0"},
+      "response": {
+        "status": 200,
+        "lock_token_header": "<urn:uuid:22222222-2222-2222-2222-222222222222>",
+        "body_xml": "<D:prop xmlns:D=\"DAV:\"><D:lockdiscovery><D:activelock><D:locktype><D:write/></D:locktype><D:lockscope><D:shared/></D:lockscope><D:depth>0</D:depth><D:timeout>Second-600</D:timeout><D:locktoken><D:href>urn:uuid:22222222-2222-2222-2222-222222222222</D:href></D:locktoken><D:lockroot><D:href>/cal/ev.ics</D:href></D:lockroot></D:activelock></D:lockdiscovery></D:prop>"
+      }
+    },
+    {
+      "name": "lock-create-conflict-423",
+      "before": {
+        "parent_exists": true,
+        "existing_scopes": ["exclusive"],
+        "existing_tokens": ["urn:uuid:11111111-1111-1111-1111-111111111111"]
+      },
+      "operation": {"kind": "lock_create", "scope": "exclusive", "depth": "0"},
+      "response": {
+        "status": 423,
+        "body_xml": "<D:error xmlns:D=\"DAV:\"><D:no-conflicting-lock/></D:error>"
+      }
+    },
+    {
+      "name": "lock-create-invalid-depth-1-returns-400",
+      "before": {"parent_exists": true, "existing_scopes": []},
+      "operation": {"kind": "lock_create", "scope": "exclusive", "depth": "1"},
+      "response": {"status": 400}
+    },
+    {
+      "name": "lock-create-missing-parent-returns-409",
+      "before": {"parent_exists": false, "existing_scopes": []},
+      "operation": {"kind": "lock_create", "scope": "exclusive", "depth": "0"},
+      "response": {"status": 409}
+    },
+    {
+      "name": "lock-unmapped-rejected-in-calendar-collection",
+      "operation": {"kind": "lock_unmapped", "depth": "0"},
+      "response": {"status": 403}
+    },
+    {
+      "name": "lock-refresh-valid-200-no-lock-token-header",
+      "before": {"in_scope_tokens": ["urn:uuid:11111111-1111-1111-1111-111111111111"]},
+      "operation": {
+        "kind": "lock_refresh",
+        "if_token": "urn:uuid:11111111-1111-1111-1111-111111111111"
+      },
+      "response": {
+        "status": 200,
+        "body_xml": "<D:prop xmlns:D=\"DAV:\"><D:lockdiscovery><D:activelock><D:locktype><D:write/></D:locktype><D:lockscope><D:exclusive/></D:lockscope><D:depth>0</D:depth><D:timeout>Second-7200</D:timeout><D:locktoken><D:href>urn:uuid:11111111-1111-1111-1111-111111111111</D:href></D:locktoken><D:lockroot><D:href>/cal/ev.ics</D:href></D:lockroot></D:activelock></D:lockdiscovery></D:prop>"
+      }
+    },
+    {
+      "name": "lock-refresh-out-of-scope-412",
+      "before": {"in_scope_tokens": ["urn:uuid:11111111-1111-1111-1111-111111111111"]},
+      "operation": {
+        "kind": "lock_refresh",
+        "if_token": "urn:uuid:99999999-9999-9999-9999-999999999999"
+      },
+      "response": {
+        "status": 412,
+        "body_xml": "<D:error xmlns:D=\"DAV:\"><D:lock-token-matches-request-uri/></D:error>"
+      }
+    },
+    {
+      "name": "unlock-valid-creator-204",
+      "before": {"in_scope_tokens": ["urn:uuid:11111111-1111-1111-1111-111111111111"]},
+      "operation": {
+        "kind": "unlock",
+        "lock_token_header": "<urn:uuid:11111111-1111-1111-1111-111111111111>",
+        "is_creator": true
+      },
+      "response": {"status": 204},
+      "after": {"active_tokens": []}
+    },
+    {
+      "name": "unlock-missing-header-400",
+      "before": {"in_scope_tokens": ["urn:uuid:11111111-1111-1111-1111-111111111111"]},
+      "operation": {"kind": "unlock"},
+      "response": {"status": 400}
+    },
+    {
+      "name": "unlock-unknown-token-409",
+      "before": {"in_scope_tokens": ["urn:uuid:11111111-1111-1111-1111-111111111111"]},
+      "operation": {
+        "kind": "unlock",
+        "lock_token_header": "<urn:uuid:99999999-9999-9999-9999-999999999999>"
+      },
+      "response": {
+        "status": 409,
+        "body_xml": "<D:error xmlns:D=\"DAV:\"><D:lock-token-matches-request-uri/></D:error>"
+      }
+    },
+    {
+      "name": "unlock-unauthorized-non-creator-403",
+      "before": {"in_scope_tokens": ["urn:uuid:11111111-1111-1111-1111-111111111111"]},
+      "operation": {
+        "kind": "unlock",
+        "lock_token_header": "<urn:uuid:11111111-1111-1111-1111-111111111111>",
+        "is_creator": false,
+        "has_unlock_privilege": false
+      },
+      "response": {"status": 403}
+    }
+  ],
+  "negative_examples": [
+    {
+      "name": "lock-create-missing-lock-token-header",
+      "before": {"parent_exists": true, "existing_scopes": [], "existing_tokens": []},
+      "operation": {"kind": "lock_create", "scope": "exclusive", "depth": "0"},
+      "response": {
+        "status": 200,
+        "body_xml": "<D:prop xmlns:D=\"DAV:\"><D:lockdiscovery><D:activelock><D:locktype><D:write/></D:locktype><D:lockscope><D:exclusive/></D:lockscope><D:depth>0</D:depth><D:locktoken><D:href>urn:uuid:11111111-1111-1111-1111-111111111111</D:href></D:locktoken><D:lockroot><D:href>/cal/ev.ics</D:href></D:lockroot></D:activelock></D:lockdiscovery></D:prop>"
+      }
+    },
+    {
+      "name": "lock-create-reuses-existing-token",
+      "before": {
+        "parent_exists": true,
+        "existing_scopes": ["shared"],
+        "existing_tokens": ["urn:uuid:11111111-1111-1111-1111-111111111111"]
+      },
+      "operation": {"kind": "lock_create", "scope": "shared", "depth": "0"},
+      "response": {
+        "status": 200,
+        "lock_token_header": "<urn:uuid:11111111-1111-1111-1111-111111111111>",
+        "body_xml": "<D:prop xmlns:D=\"DAV:\"><D:lockdiscovery><D:activelock><D:locktype><D:write/></D:locktype><D:lockscope><D:shared/></D:lockscope><D:depth>0</D:depth><D:locktoken><D:href>urn:uuid:11111111-1111-1111-1111-111111111111</D:href></D:locktoken><D:lockroot><D:href>/cal/ev.ics</D:href></D:lockroot></D:activelock></D:lockdiscovery></D:prop>"
+      }
+    },
+    {
+      "name": "lock-create-grants-conflicting-exclusive",
+      "before": {
+        "parent_exists": true,
+        "existing_scopes": ["exclusive"],
+        "existing_tokens": ["urn:uuid:11111111-1111-1111-1111-111111111111"]
+      },
+      "operation": {"kind": "lock_create", "scope": "exclusive", "depth": "0"},
+      "response": {"status": 200}
+    },
+    {
+      "name": "lock-create-absent-depth-returned-as-0",
+      "before": {"parent_exists": true, "existing_scopes": [], "existing_tokens": []},
+      "operation": {"kind": "lock_create", "scope": "exclusive"},
+      "response": {
+        "status": 200,
+        "lock_token_header": "<urn:uuid:11111111-1111-1111-1111-111111111111>",
+        "body_xml": "<D:prop xmlns:D=\"DAV:\"><D:lockdiscovery><D:activelock><D:locktype><D:write/></D:locktype><D:lockscope><D:exclusive/></D:lockscope><D:depth>0</D:depth><D:locktoken><D:href>urn:uuid:11111111-1111-1111-1111-111111111111</D:href></D:locktoken><D:lockroot><D:href>/cal/ev.ics</D:href></D:lockroot></D:activelock></D:lockdiscovery></D:prop>"
+      }
+    },
+    {
+      "name": "lock-refresh-returns-lock-token-header",
+      "before": {"in_scope_tokens": ["urn:uuid:11111111-1111-1111-1111-111111111111"]},
+      "operation": {
+        "kind": "lock_refresh",
+        "if_token": "urn:uuid:11111111-1111-1111-1111-111111111111"
+      },
+      "response": {
+        "status": 200,
+        "lock_token_header": "<urn:uuid:11111111-1111-1111-1111-111111111111>",
+        "body_xml": "<D:prop xmlns:D=\"DAV:\"><D:lockdiscovery><D:activelock><D:locktype><D:write/></D:locktype><D:lockscope><D:exclusive/></D:lockscope><D:depth>0</D:depth><D:locktoken><D:href>urn:uuid:11111111-1111-1111-1111-111111111111</D:href></D:locktoken><D:lockroot><D:href>/cal/ev.ics</D:href></D:lockroot></D:activelock></D:lockdiscovery></D:prop>"
+      }
+    },
+    {
+      "name": "unlock-leaves-lock-active",
+      "before": {"in_scope_tokens": ["urn:uuid:11111111-1111-1111-1111-111111111111"]},
+      "operation": {
+        "kind": "unlock",
+        "lock_token_header": "<urn:uuid:11111111-1111-1111-1111-111111111111>",
+        "is_creator": true
+      },
+      "response": {"status": 204},
+      "after": {"active_tokens": ["urn:uuid:11111111-1111-1111-1111-111111111111"]}
+    },
+    {
+      "name": "unlock-unknown-token-returns-204",
+      "before": {"in_scope_tokens": ["urn:uuid:11111111-1111-1111-1111-111111111111"]},
+      "operation": {
+        "kind": "unlock",
+        "lock_token_header": "<urn:uuid:99999999-9999-9999-9999-999999999999>"
+      },
+      "response": {"status": 204}
+    }
+  ]
+}

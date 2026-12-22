@@ -32,12 +32,19 @@ from .oracle_policy import (
     DeleteMissingIfMatchMode,
     FailedMutationSyncTokenMode,
     IdenticalPutEtagMode,
+    LockDiscoveryOwnerMode,
+    LockDiscoveryTokenMode,
+    LockErrorConditionMode,
+    LockRootMode,
+    LockSharedSupportMode,
+    LockUnmappedUrlMode,
     MemberProppatchEtagMode,
     MultigetOutOfScopeMode,
     NonStandardFilterSupportMode,
     PutEtagMode,
     SyncLevelMissingMode,
     UnauthenticatedDeniedMode,
+    UnlockNonCreatorMode,
     policy_from_modes,
 )
 
@@ -902,4 +909,392 @@ def test_acl_enforcement_policy_modes() -> None:
     )
     assert evaluate_invariant(
         "acl_evaluation_and_enforcement", ex_401, policy=ICALDAV_SERVER_POLICY
+    )
+
+
+def test_lock_discovery_policy_modes() -> None:
+    """I-LOCK-001 honors LockSharedSupportMode, LockDiscoveryOwnerMode, LockDiscoveryTokenMode, LockErrorConditionMode."""
+    ex_excl_only = InvariantExample(
+        name="supportedlock-exclusive-only",
+        operation={"kind": "supportedlock"},
+        response={
+            "status": 200,
+            "supportedlock_xml": (
+                '<D:supportedlock xmlns:D="DAV:">'
+                "<D:lockentry><D:lockscope><D:exclusive/></D:lockscope>"
+                "<D:locktype><D:write/></D:locktype></D:lockentry>"
+                "</D:supportedlock>"
+            ),
+        },
+    )
+    pol_excl = policy_from_modes(
+        {"lock_shared_support_mode": LockSharedSupportMode.EXCLUSIVE_ONLY.value}
+    )
+    assert (
+        evaluate_invariant(
+            "lock_discovery_and_capabilities", ex_excl_only, policy=pol_excl
+        )
+        == []
+    )
+    assert evaluate_invariant(
+        "lock_discovery_and_capabilities", ex_excl_only, policy=ICALDAV_SERVER_POLICY
+    )
+
+    ex_omitted_owner_token = InvariantExample(
+        name="lockdiscovery-omitted-owner-and-token",
+        operation={
+            "kind": "lockdiscovery",
+            "expected_lock_count": 1,
+            "expected_owner_xml": '<D:owner xmlns:D="DAV:">alice</D:owner>',
+        },
+        response={
+            "status": 200,
+            "lockdiscovery_xml": (
+                '<D:lockdiscovery xmlns:D="DAV:"><D:activelock>'
+                "<D:locktype><D:write/></D:locktype>"
+                "<D:lockscope><D:exclusive/></D:lockscope>"
+                "<D:depth>0</D:depth>"
+                "<D:lockroot><D:href>/cal/ev.ics</D:href></D:lockroot>"
+                "</D:activelock></D:lockdiscovery>"
+            ),
+        },
+    )
+    pol_omit = policy_from_modes(
+        {
+            "lock_discovery_owner_mode": LockDiscoveryOwnerMode.MAY_OMIT_OWNER.value,
+            "lock_discovery_token_mode": LockDiscoveryTokenMode.MAY_OMIT_LOCKTOKEN.value,
+        }
+    )
+    assert (
+        evaluate_invariant(
+            "lock_discovery_and_capabilities", ex_omitted_owner_token, policy=pol_omit
+        )
+        == []
+    )
+    assert evaluate_invariant(
+        "lock_discovery_and_capabilities",
+        ex_omitted_owner_token,
+        policy=ICALDAV_SERVER_POLICY,
+    )
+
+    ex_no_err_xml = InvariantExample(
+        name="proppatch-403-no-error-xml",
+        operation={"kind": "proppatch_protected"},
+        response={"status": 207, "propstat_status": 403},
+    )
+    pol_no_err = policy_from_modes(
+        {"lock_error_condition_mode": LockErrorConditionMode.MAY_OMIT_XML_ERROR.value}
+    )
+    assert (
+        evaluate_invariant(
+            "lock_discovery_and_capabilities", ex_no_err_xml, policy=pol_no_err
+        )
+        == []
+    )
+    assert evaluate_invariant(
+        "lock_discovery_and_capabilities", ex_no_err_xml, policy=ICALDAV_SERVER_POLICY
+    )
+
+
+def test_lock_lifecycle_policy_modes() -> None:
+    """I-LOCK-002 honors LockSharedSupportMode, LockUnmappedUrlMode, and UnlockNonCreatorMode."""
+    ex_shared_rejected = InvariantExample(
+        name="shared-rejected-exclusive-only",
+        before={"parent_exists": True, "existing_scopes": [], "existing_tokens": []},
+        operation={"kind": "lock_create", "scope": "shared", "depth": "0"},
+        response={"status": 412},
+    )
+    pol_excl = policy_from_modes(
+        {"lock_shared_support_mode": LockSharedSupportMode.EXCLUSIVE_ONLY.value}
+    )
+    assert (
+        evaluate_invariant(
+            "lock_lifecycle_and_compatibility", ex_shared_rejected, policy=pol_excl
+        )
+        == []
+    )
+    assert evaluate_invariant(
+        "lock_lifecycle_and_compatibility",
+        ex_shared_rejected,
+        policy=ICALDAV_SERVER_POLICY,
+    )
+
+    ex_unmapped_201 = InvariantExample(
+        name="unmapped-creates-empty-201",
+        operation={"kind": "lock_unmapped", "depth": "0"},
+        response={
+            "status": 201,
+            "lock_token_header": "<urn:uuid:33333333-3333-3333-3333-333333333333>",
+            "body_xml": (
+                '<D:prop xmlns:D="DAV:"><D:lockdiscovery><D:activelock>'
+                "<D:locktype><D:write/></D:locktype>"
+                "<D:lockscope><D:exclusive/></D:lockscope>"
+                "<D:depth>0</D:depth>"
+                "<D:locktoken><D:href>urn:uuid:33333333-3333-3333-3333-333333333333</D:href></D:locktoken>"
+                "<D:lockroot><D:href>/col/new.txt</D:href></D:lockroot>"
+                "</D:activelock></D:lockdiscovery></D:prop>"
+            ),
+        },
+        after={"exists_after_unlock": True},
+    )
+    pol_create_201 = policy_from_modes(
+        {"lock_unmapped_url_mode": LockUnmappedUrlMode.CREATE_EMPTY_201.value}
+    )
+    assert (
+        evaluate_invariant(
+            "lock_lifecycle_and_compatibility", ex_unmapped_201, policy=pol_create_201
+        )
+        == []
+    )
+    assert evaluate_invariant(
+        "lock_lifecycle_and_compatibility",
+        ex_unmapped_201,
+        policy=ICALDAV_SERVER_POLICY,
+    )
+
+    ex_lnr = InvariantExample(
+        name="unmapped-lnr",
+        operation={"kind": "lock_unmapped", "depth": "0"},
+        response={
+            "status": 200,
+            "lock_token_header": "<urn:uuid:44444444-4444-4444-4444-444444444444>",
+            "body_xml": (
+                '<D:prop xmlns:D="DAV:"><D:lockdiscovery><D:activelock>'
+                "<D:locktype><D:write/></D:locktype>"
+                "<D:lockscope><D:exclusive/></D:lockscope>"
+                "<D:depth>0</D:depth>"
+                "<D:locktoken><D:href>urn:uuid:44444444-4444-4444-4444-444444444444</D:href></D:locktoken>"
+                "<D:lockroot><D:href>/col/lnr.txt</D:href></D:lockroot>"
+                "</D:activelock></D:lockdiscovery></D:prop>"
+            ),
+        },
+        after={"exists_after_unlock": False},
+    )
+    pol_lnr = policy_from_modes(
+        {"lock_unmapped_url_mode": LockUnmappedUrlMode.LOCK_NULL_RESOURCE.value}
+    )
+    assert (
+        evaluate_invariant("lock_lifecycle_and_compatibility", ex_lnr, policy=pol_lnr)
+        == []
+    )
+    assert evaluate_invariant(
+        "lock_lifecycle_and_compatibility", ex_lnr, policy=ICALDAV_SERVER_POLICY
+    )
+
+    ex_admin_unlock = InvariantExample(
+        name="non-creator-unlock-with-privilege",
+        before={"in_scope_tokens": ["urn:uuid:11111111-1111-1111-1111-111111111111"]},
+        operation={
+            "kind": "unlock",
+            "lock_token_header": "<urn:uuid:11111111-1111-1111-1111-111111111111>",
+            "is_creator": False,
+            "has_unlock_privilege": True,
+        },
+        response={"status": 204},
+        after={"active_tokens": []},
+    )
+    pol_creator_only = policy_from_modes(
+        {"unlock_non_creator_mode": UnlockNonCreatorMode.CREATOR_ONLY.value}
+    )
+    assert (
+        evaluate_invariant(
+            "lock_lifecycle_and_compatibility",
+            ex_admin_unlock,
+            policy=ICALDAV_SERVER_POLICY,
+        )
+        == []
+    )
+    assert evaluate_invariant(
+        "lock_lifecycle_and_compatibility", ex_admin_unlock, policy=pol_creator_only
+    )
+
+    # Pretty-printed XML with indentation tail after <D:owner> must still pass Infoset check
+    ex_pretty_owner = InvariantExample(
+        name="pretty-printed-owner-infoset",
+        operation={
+            "kind": "lockdiscovery",
+            "expected_lock_count": 1,
+            "expected_owner_xml": '<D:owner xmlns:D="DAV:"><D:href>mailto:a@example.com</D:href></D:owner>',
+        },
+        response={
+            "status": 200,
+            "lockdiscovery_xml": (
+                '<D:lockdiscovery xmlns:D="DAV:">\n'
+                "  <D:activelock>\n"
+                "    <D:locktype><D:write/></D:locktype>\n"
+                "    <D:lockscope><D:exclusive/></D:lockscope>\n"
+                "    <D:depth>0</D:depth>\n"
+                "    <D:owner><D:href>mailto:a@example.com</D:href></D:owner>\n"
+                "    <D:locktoken><D:href>urn:uuid:11111111-1111-1111-1111-111111111111</D:href></D:locktoken>\n"
+                "    <D:lockroot><D:href>/cal/ev.ics</D:href></D:lockroot>\n"
+                "  </D:activelock>\n"
+                "</D:lockdiscovery>"
+            ),
+        },
+    )
+    assert (
+        evaluate_invariant(
+            "lock_discovery_and_capabilities",
+            ex_pretty_owner,
+            policy=ICALDAV_SERVER_POLICY,
+        )
+        == []
+    )
+
+    # Shared LOCK response returning a sibling shared lock with a different owner must pass
+    ex_multi_shared = InvariantExample(
+        name="multi-shared-different-owner",
+        before={
+            "parent_exists": True,
+            "existing_scopes": ["shared"],
+            "existing_tokens": ["urn:uuid:11111111-1111-1111-1111-111111111111"],
+        },
+        operation={
+            "kind": "lock_create",
+            "scope": "shared",
+            "depth": "0",
+            "owner_xml": '<D:owner xmlns:D="DAV:">bob</D:owner>',
+        },
+        response={
+            "status": 200,
+            "lock_token_header": "<urn:uuid:22222222-2222-2222-2222-222222222222>",
+            "body_xml": (
+                '<D:prop xmlns:D="DAV:"><D:lockdiscovery>'
+                "<D:activelock><D:locktype><D:write/></D:locktype>"
+                "<D:lockscope><D:shared/></D:lockscope><D:depth>0</D:depth>"
+                "<D:owner>alice</D:owner>"
+                "<D:locktoken><D:href>urn:uuid:11111111-1111-1111-1111-111111111111</D:href></D:locktoken>"
+                "<D:lockroot><D:href>/cal/ev.ics</D:href></D:lockroot></D:activelock>"
+                "<D:activelock><D:locktype><D:write/></D:locktype>"
+                "<D:lockscope><D:shared/></D:lockscope><D:depth>0</D:depth>"
+                "<D:owner>bob</D:owner>"
+                "<D:locktoken><D:href>urn:uuid:22222222-2222-2222-2222-222222222222</D:href></D:locktoken>"
+                "<D:lockroot><D:href>/cal/ev.ics</D:href></D:lockroot></D:activelock>"
+                "</D:lockdiscovery></D:prop>"
+            ),
+        },
+    )
+    assert (
+        evaluate_invariant(
+            "lock_lifecycle_and_compatibility",
+            ex_multi_shared,
+            policy=ICALDAV_SERVER_POLICY,
+        )
+        == []
+    )
+
+    # LOCK refresh that alters Depth (must be ignored per RFC 4918 §9.10.2) must fail
+    ex_refresh_depth_changed = InvariantExample(
+        name="refresh-depth-overwritten",
+        before={"in_scope_tokens": ["urn:uuid:11111111-1111-1111-1111-111111111111"]},
+        operation={
+            "kind": "lock_refresh",
+            "if_token": "urn:uuid:11111111-1111-1111-1111-111111111111",
+            "expected_depth": "infinity",
+        },
+        response={
+            "status": 200,
+            "body_xml": (
+                '<D:prop xmlns:D="DAV:"><D:lockdiscovery><D:activelock>'
+                "<D:locktype><D:write/></D:locktype>"
+                "<D:lockscope><D:exclusive/></D:lockscope><D:depth>0</D:depth>"
+                "<D:locktoken><D:href>urn:uuid:11111111-1111-1111-1111-111111111111</D:href></D:locktoken>"
+                "<D:lockroot><D:href>/cal/ev.ics</D:href></D:lockroot>"
+                "</D:activelock></D:lockdiscovery></D:prop>"
+            ),
+        },
+    )
+    assert evaluate_invariant(
+        "lock_lifecycle_and_compatibility",
+        ex_refresh_depth_changed,
+        policy=ICALDAV_SERVER_POLICY,
+    )
+
+    # RFC 4918 §18.2: OPTIONS without an Allow header is compliant if DAV includes 1 and 2
+    ex_opts_no_allow = InvariantExample(
+        name="options-without-allow-header",
+        operation={"kind": "options"},
+        response={"status": 200, "dav_tokens": ["1", "2"]},
+    )
+    assert (
+        evaluate_invariant(
+            "lock_discovery_and_capabilities",
+            ex_opts_no_allow,
+            policy=ICALDAV_SERVER_POLICY,
+        )
+        == []
+    )
+
+    # RFC 4918 §14.12: MAY_OMIT_LOCKROOT permits omitted <DAV:lockroot>
+    ex_no_lockroot = InvariantExample(
+        name="lockdiscovery-omitted-lockroot",
+        operation={"kind": "lockdiscovery", "expected_lock_count": 1},
+        response={
+            "status": 200,
+            "lockdiscovery_xml": (
+                '<D:lockdiscovery xmlns:D="DAV:"><D:activelock>'
+                "<D:locktype><D:write/></D:locktype>"
+                "<D:lockscope><D:exclusive/></D:lockscope><D:depth>0</D:depth>"
+                "<D:locktoken><D:href>urn:uuid:11111111-1111-1111-1111-111111111111</D:href></D:locktoken>"
+                "</D:activelock></D:lockdiscovery>"
+            ),
+        },
+    )
+    pol_omit_root = policy_from_modes(
+        {"lock_root_mode": LockRootMode.MAY_OMIT_LOCKROOT.value}
+    )
+    assert (
+        evaluate_invariant(
+            "lock_discovery_and_capabilities", ex_no_lockroot, policy=pol_omit_root
+        )
+        == []
+    )
+    assert evaluate_invariant(
+        "lock_discovery_and_capabilities", ex_no_lockroot, policy=ICALDAV_SERVER_POLICY
+    )
+
+    # RFC 4918 §14.17: empty client <DAV:owner/> is exempted from Infoset preservation
+    ex_empty_owner = InvariantExample(
+        name="empty-client-owner-exempt",
+        operation={
+            "kind": "lockdiscovery",
+            "expected_lock_count": 1,
+            "expected_owner_xml": '<D:owner xmlns:D="DAV:"/>',
+        },
+        response={
+            "status": 200,
+            "lockdiscovery_xml": (
+                '<D:lockdiscovery xmlns:D="DAV:"><D:activelock>'
+                "<D:locktype><D:write/></D:locktype>"
+                "<D:lockscope><D:exclusive/></D:lockscope><D:depth>0</D:depth>"
+                "<D:owner>server-default</D:owner>"
+                "<D:locktoken><D:href>urn:uuid:11111111-1111-1111-1111-111111111111</D:href></D:locktoken>"
+                "<D:lockroot><D:href>/cal/ev.ics</D:href></D:lockroot>"
+                "</D:activelock></D:lockdiscovery>"
+            ),
+        },
+    )
+    assert (
+        evaluate_invariant(
+            "lock_discovery_and_capabilities",
+            ex_empty_owner,
+            policy=ICALDAV_SERVER_POLICY,
+        )
+        == []
+    )
+
+    # RFC 4918 §9.10.2: LOCK refresh missing If header expects 400 (not 412)
+    ex_refresh_no_if = InvariantExample(
+        name="refresh-missing-if-400",
+        before={"in_scope_tokens": ["urn:uuid:11111111-1111-1111-1111-111111111111"]},
+        operation={"kind": "lock_refresh"},
+        response={"status": 400},
+    )
+    assert (
+        evaluate_invariant(
+            "lock_lifecycle_and_compatibility",
+            ex_refresh_no_if,
+            policy=ICALDAV_SERVER_POLICY,
+        )
+        == []
     )
