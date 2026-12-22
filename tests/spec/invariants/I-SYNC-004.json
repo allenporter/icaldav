@@ -61,6 +61,286 @@
       "response": {
         "status": 400
       }
+    },
+    {
+      "name": "policy-strict-level1-depth0",
+      "policy_modes": {
+        "sync_level_missing_mode": "STRICT_REQUIRED"
+      },
+      "operation": {
+        "kind": "marshalling",
+        "sync_level": "1",
+        "depth": "0"
+      },
+      "response": {
+        "status": 207
+      }
+    },
+    {
+      "name": "policy-appendix-a-level1-depth0",
+      "policy_modes": {
+        "sync_level_missing_mode": "APPENDIX_A_FALLBACK"
+      },
+      "operation": {
+        "kind": "marshalling",
+        "sync_level": "1",
+        "depth": "0"
+      },
+      "response": {
+        "status": 207
+      }
+    },
+    {
+      "name": "policy-strict-level1-depth-absent",
+      "policy_modes": {
+        "sync_level_missing_mode": "STRICT_REQUIRED"
+      },
+      "operation": {
+        "kind": "marshalling",
+        "sync_level": "1",
+        "depth": null
+      },
+      "response": {
+        "status": 207
+      }
+    },
+    {
+      "name": "policy-appendix-a-level1-depth-absent",
+      "policy_modes": {
+        "sync_level_missing_mode": "APPENDIX_A_FALLBACK"
+      },
+      "operation": {
+        "kind": "marshalling",
+        "sync_level": "1",
+        "depth": null
+      },
+      "response": {
+        "status": 207
+      }
+    },
+    {
+      "name": "policy-strict-level-infinite-depth0",
+      "policy_modes": {
+        "sync_level_missing_mode": "STRICT_REQUIRED"
+      },
+      "operation": {
+        "kind": "marshalling",
+        "sync_level": "infinite",
+        "depth": "0"
+      },
+      "response": {
+        "status": 207
+      }
+    },
+    {
+      "name": "policy-appendix-a-level-infinite-depth0",
+      "policy_modes": {
+        "sync_level_missing_mode": "APPENDIX_A_FALLBACK"
+      },
+      "operation": {
+        "kind": "marshalling",
+        "sync_level": "infinite",
+        "depth": "0"
+      },
+      "response": {
+        "status": 207
+      }
+    },
+    {
+      "name": "policy-strict-level1-depth1-always-400",
+      "policy_modes": {
+        "sync_level_missing_mode": "STRICT_REQUIRED"
+      },
+      "operation": {
+        "kind": "marshalling",
+        "sync_level": "1",
+        "depth": "1"
+      },
+      "response": {
+        "status": 400
+      }
+    },
+    {
+      "name": "policy-appendix-a-level1-depth1-always-400",
+      "policy_modes": {
+        "sync_level_missing_mode": "APPENDIX_A_FALLBACK"
+      },
+      "operation": {
+        "kind": "marshalling",
+        "sync_level": "1",
+        "depth": "1"
+      },
+      "response": {
+        "status": 400
+      }
+    },
+    {
+      "name": "policy-strict-level1-depth-infinity-always-400",
+      "policy_modes": {
+        "sync_level_missing_mode": "STRICT_REQUIRED"
+      },
+      "operation": {
+        "kind": "marshalling",
+        "sync_level": "1",
+        "depth": "infinity"
+      },
+      "response": {
+        "status": 400
+      }
+    },
+    {
+      "name": "policy-appendix-a-level1-depth-infinity-always-400",
+      "policy_modes": {
+        "sync_level_missing_mode": "APPENDIX_A_FALLBACK"
+      },
+      "operation": {
+        "kind": "marshalling",
+        "sync_level": "1",
+        "depth": "infinity"
+      },
+      "response": {
+        "status": 400
+      }
+    },
+    {
+      "name": "policy-strict-invalid-level-infinity",
+      "policy_modes": {
+        "sync_level_missing_mode": "STRICT_REQUIRED"
+      },
+      "operation": {
+        "kind": "marshalling",
+        "sync_level": "infinity",
+        "depth": "0"
+      },
+      "response": {
+        "status": 400
+      }
+    },
+    {
+      "name": "policy-appendix-a-invalid-level-infinity",
+      "policy_modes": {
+        "sync_level_missing_mode": "APPENDIX_A_FALLBACK"
+      },
+      "operation": {
+        "kind": "marshalling",
+        "sync_level": "infinity",
+        "depth": "0"
+      },
+      "response": {
+        "status": 400
+      }
+    },
+    {
+      "name": "policy-strict-omitted-depth1",
+      "policy_modes": {
+        "sync_level_missing_mode": "STRICT_REQUIRED"
+      },
+      "operation": {
+        "kind": "marshalling",
+        "sync_level": null,
+        "depth": "1"
+      },
+      "response": {
+        "status": 400
+      }
+    },
+    {
+      "name": "policy-appendix-a-omitted-depth1",
+      "policy_modes": {
+        "sync_level_missing_mode": "APPENDIX_A_FALLBACK"
+      },
+      "operation": {
+        "kind": "marshalling",
+        "sync_level": null,
+        "depth": "1"
+      },
+      "response": {
+        "status": 207
+      }
+    },
+    {
+      "name": "policy-strict-omitted-depth-infinity",
+      "policy_modes": {
+        "sync_level_missing_mode": "STRICT_REQUIRED"
+      },
+      "operation": {
+        "kind": "marshalling",
+        "sync_level": null,
+        "depth": "infinity"
+      },
+      "response": {
+        "status": 400
+      }
+    },
+    {
+      "name": "policy-appendix-a-omitted-depth-infinity",
+      "policy_modes": {
+        "sync_level_missing_mode": "APPENDIX_A_FALLBACK"
+      },
+      "operation": {
+        "kind": "marshalling",
+        "sync_level": null,
+        "depth": "infinity"
+      },
+      "response": {
+        "status": 207
+      }
+    },
+    {
+      "name": "policy-strict-omitted-depth0-always-400",
+      "policy_modes": {
+        "sync_level_missing_mode": "STRICT_REQUIRED"
+      },
+      "operation": {
+        "kind": "marshalling",
+        "sync_level": null,
+        "depth": "0"
+      },
+      "response": {
+        "status": 400
+      }
+    },
+    {
+      "name": "policy-appendix-a-omitted-depth0-always-400",
+      "policy_modes": {
+        "sync_level_missing_mode": "APPENDIX_A_FALLBACK"
+      },
+      "operation": {
+        "kind": "marshalling",
+        "sync_level": null,
+        "depth": "0"
+      },
+      "response": {
+        "status": 400
+      }
+    },
+    {
+      "name": "policy-strict-omitted-depth-absent-always-400",
+      "policy_modes": {
+        "sync_level_missing_mode": "STRICT_REQUIRED"
+      },
+      "operation": {
+        "kind": "marshalling",
+        "sync_level": null,
+        "depth": null
+      },
+      "response": {
+        "status": 400
+      }
+    },
+    {
+      "name": "policy-appendix-a-omitted-depth-absent-always-400",
+      "policy_modes": {
+        "sync_level_missing_mode": "APPENDIX_A_FALLBACK"
+      },
+      "operation": {
+        "kind": "marshalling",
+        "sync_level": null,
+        "depth": null
+      },
+      "response": {
+        "status": 400
+      }
     }
   ],
   "negative_examples": [

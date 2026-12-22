@@ -77,9 +77,13 @@
       "operation": {
         "kind": "method_access",
         "expected_allowed": true,
-        "allowed_statuses": [200]
+        "allowed_statuses": [
+          200
+        ]
       },
-      "response": {"status": 200}
+      "response": {
+        "status": 200
+      }
     },
     {
       "name": "denied-get-returns-403-need-privileges",
@@ -101,7 +105,9 @@
         "target_is_collection": true,
         "expected_allowed": false
       },
-      "response": {"status": 404}
+      "response": {
+        "status": 404
+      }
     },
     {
       "name": "free-busy-query-on-resource-returns-403",
@@ -110,7 +116,9 @@
         "target_is_collection": false,
         "expected_allowed": false
       },
-      "response": {"status": 403}
+      "response": {
+        "status": 403
+      }
     },
     {
       "name": "free-busy-query-authorized-returns-vfreebusy",
@@ -130,14 +138,33 @@
       "name": "move-preserves-mutable-aces",
       "before": {
         "source_acl_aces": [
-          {"principal": "/principals/alice/", "invert": false, "action": "grant", "privileges": ["{DAV:}read"]}
+          {
+            "principal": "/principals/alice/",
+            "invert": false,
+            "action": "grant",
+            "privileges": [
+              "{DAV:}read"
+            ]
+          }
         ]
       },
-      "operation": {"kind": "copy_move_acl", "method": "MOVE"},
-      "response": {"status": 201},
+      "operation": {
+        "kind": "copy_move_acl",
+        "method": "MOVE"
+      },
+      "response": {
+        "status": 201
+      },
       "after": {
         "dest_acl_aces": [
-          {"principal": "/principals/alice/", "invert": false, "action": "grant", "privileges": ["{DAV:}read"]}
+          {
+            "principal": "/principals/alice/",
+            "invert": false,
+            "action": "grant",
+            "privileges": [
+              "{DAV:}read"
+            ]
+          }
         ]
       }
     },
@@ -145,18 +172,72 @@
       "name": "copy-resets-destination-acl",
       "before": {
         "source_acl_aces": [
-          {"principal": "/principals/bob/", "invert": false, "action": "grant", "privileges": ["{DAV:}read"]}
+          {
+            "principal": "/principals/bob/",
+            "invert": false,
+            "action": "grant",
+            "privileges": [
+              "{DAV:}read"
+            ]
+          }
         ]
       },
-      "operation": {"kind": "copy_move_acl", "method": "COPY"},
-      "response": {"status": 201},
+      "operation": {
+        "kind": "copy_move_acl",
+        "method": "COPY"
+      },
+      "response": {
+        "status": 201
+      },
       "after": {
         "dest_acl_aces": [
-          {"principal": "/principals/alice/", "invert": false, "action": "grant", "privileges": ["{DAV:}all"]}
+          {
+            "principal": "/principals/alice/",
+            "invert": false,
+            "action": "grant",
+            "privileges": [
+              "{DAV:}all"
+            ]
+          }
         ],
         "default_acl_aces": [
-          {"principal": "/principals/alice/", "invert": false, "action": "grant", "privileges": ["{DAV:}all"]}
+          {
+            "principal": "/principals/alice/",
+            "invert": false,
+            "action": "grant",
+            "privileges": [
+              "{DAV:}all"
+            ]
+          }
         ]
+      }
+    },
+    {
+      "name": "denied-404-allowed-under-may-return-404",
+      "policy_modes": {
+        "acl_denied_existence_mode": "MAY_RETURN_404"
+      },
+      "operation": {
+        "kind": "method_access",
+        "expected_allowed": false,
+        "required_privilege": "{DAV:}read"
+      },
+      "response": {
+        "status": 404
+      }
+    },
+    {
+      "name": "unauthenticated-401-allowed-under-challenge-401",
+      "policy_modes": {
+        "unauthenticated_denied_mode": "CHALLENGE_401"
+      },
+      "operation": {
+        "kind": "method_access",
+        "expected_allowed": false,
+        "authenticated": false
+      },
+      "response": {
+        "status": 401
       }
     }
   ],
@@ -166,9 +247,13 @@
       "operation": {
         "kind": "method_access",
         "expected_allowed": true,
-        "allowed_statuses": [200]
+        "allowed_statuses": [
+          200
+        ]
       },
-      "response": {"status": 403}
+      "response": {
+        "status": 403
+      }
     },
     {
       "name": "denied-get-allowed-200-violates-acl",
@@ -177,7 +262,9 @@
         "expected_allowed": false,
         "required_privilege": "{DAV:}read"
       },
-      "response": {"status": 200}
+      "response": {
+        "status": 200
+      }
     },
     {
       "name": "denied-403-missing-need-privileges-body",
@@ -186,7 +273,10 @@
         "expected_allowed": false,
         "required_privilege": "{DAV:}read"
       },
-      "response": {"status": 403, "body": "Forbidden"}
+      "response": {
+        "status": 403,
+        "body": "Forbidden"
+      }
     },
     {
       "name": "denied-403-wrong-lacking-privilege",
@@ -221,7 +311,9 @@
         "target_is_collection": true,
         "expected_allowed": true
       },
-      "response": {"status": 200}
+      "response": {
+        "status": 200
+      }
     },
     {
       "name": "free-busy-query-denied-returning-403-instead-of-404",
@@ -230,7 +322,9 @@
         "target_is_collection": true,
         "expected_allowed": false
       },
-      "response": {"status": 403}
+      "response": {
+        "status": 403
+      }
     },
     {
       "name": "free-busy-query-on-resource-returning-404-instead-of-403",
@@ -239,35 +333,99 @@
         "target_is_collection": false,
         "expected_allowed": false
       },
-      "response": {"status": 404}
+      "response": {
+        "status": 404
+      }
     },
     {
       "name": "move-dropping-custom-aces",
       "before": {
         "source_acl_aces": [
-          {"principal": "/principals/bob/", "invert": false, "action": "grant", "privileges": ["{DAV:}read"]}
+          {
+            "principal": "/principals/bob/",
+            "invert": false,
+            "action": "grant",
+            "privileges": [
+              "{DAV:}read"
+            ]
+          }
         ]
       },
-      "operation": {"kind": "copy_move_acl", "method": "MOVE"},
-      "response": {"status": 201},
-      "after": {"dest_acl_aces": []}
+      "operation": {
+        "kind": "copy_move_acl",
+        "method": "MOVE"
+      },
+      "response": {
+        "status": 201
+      },
+      "after": {
+        "dest_acl_aces": []
+      }
     },
     {
       "name": "copy-leaking-source-acl",
       "before": {
         "source_acl_aces": [
-          {"principal": "/principals/bob/", "invert": false, "action": "grant", "privileges": ["{DAV:}read"]}
+          {
+            "principal": "/principals/bob/",
+            "invert": false,
+            "action": "grant",
+            "privileges": [
+              "{DAV:}read"
+            ]
+          }
         ]
       },
-      "operation": {"kind": "copy_move_acl", "method": "COPY"},
-      "response": {"status": 201},
+      "operation": {
+        "kind": "copy_move_acl",
+        "method": "COPY"
+      },
+      "response": {
+        "status": 201
+      },
       "after": {
         "dest_acl_aces": [
-          {"principal": "/principals/bob/", "invert": false, "action": "grant", "privileges": ["{DAV:}read"]}
+          {
+            "principal": "/principals/bob/",
+            "invert": false,
+            "action": "grant",
+            "privileges": [
+              "{DAV:}read"
+            ]
+          }
         ],
         "default_acl_aces": [
-          {"principal": "/principals/alice/", "invert": false, "action": "grant", "privileges": ["{DAV:}all"]}
+          {
+            "principal": "/principals/alice/",
+            "invert": false,
+            "action": "grant",
+            "privileges": [
+              "{DAV:}all"
+            ]
+          }
         ]
+      }
+    },
+    {
+      "name": "denied-404-rejected-under-default-return-403",
+      "operation": {
+        "kind": "method_access",
+        "expected_allowed": false,
+        "required_privilege": "{DAV:}read"
+      },
+      "response": {
+        "status": 404
+      }
+    },
+    {
+      "name": "unauthenticated-401-rejected-under-default-forbidden-403",
+      "operation": {
+        "kind": "method_access",
+        "expected_allowed": false,
+        "authenticated": false
+      },
+      "response": {
+        "status": 401
       }
     }
   ]

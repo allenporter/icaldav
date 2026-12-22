@@ -26,9 +26,15 @@
     {
       "name": "mixed-valid-missing-and-out-of-scope",
       "operation": {
-        "valid_hrefs": ["/cal-a/valid.ics"],
-        "missing_hrefs": ["/cal-a/missing.ics"],
-        "out_of_scope_hrefs": ["/cal-b/other.ics"]
+        "valid_hrefs": [
+          "/cal-a/valid.ics"
+        ],
+        "missing_hrefs": [
+          "/cal-a/missing.ics"
+        ],
+        "out_of_scope_hrefs": [
+          "/cal-b/other.ics"
+        ]
       },
       "response": {
         "status": 207,
@@ -41,12 +47,64 @@
           {
             "href": "/cal-a/missing.ics",
             "propstat_count": 0,
-            "direct_statuses": ["HTTP/1.1 404 Not Found"]
+            "direct_statuses": [
+              "HTTP/1.1 404 Not Found"
+            ]
           },
           {
             "href": "/cal-b/other.ics",
             "propstat_count": 0,
-            "direct_statuses": ["HTTP/1.1 404 Not Found"]
+            "direct_statuses": [
+              "HTTP/1.1 404 Not Found"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "out-of-scope-403-under-return-403",
+      "policy_modes": {
+        "multiget_out_of_scope_mode": "RETURN_403"
+      },
+      "operation": {
+        "missing_hrefs": [],
+        "out_of_scope_hrefs": [
+          "/cal-b/other.ics"
+        ]
+      },
+      "response": {
+        "status": 207,
+        "entries": [
+          {
+            "href": "/cal-b/other.ics",
+            "propstat_count": 0,
+            "direct_statuses": [
+              "HTTP/1.1 403 Forbidden"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "out-of-scope-404-under-return-404",
+      "policy_modes": {
+        "multiget_out_of_scope_mode": "RETURN_404"
+      },
+      "operation": {
+        "missing_hrefs": [],
+        "out_of_scope_hrefs": [
+          "/cal-b/other.ics"
+        ]
+      },
+      "response": {
+        "status": 207,
+        "entries": [
+          {
+            "href": "/cal-b/other.ics",
+            "propstat_count": 0,
+            "direct_statuses": [
+              "HTTP/1.1 404 Not Found"
+            ]
           }
         ]
       }
@@ -56,7 +114,9 @@
     {
       "name": "error-wrapped-in-propstat",
       "operation": {
-        "missing_hrefs": ["/cal-a/missing.ics"],
+        "missing_hrefs": [
+          "/cal-a/missing.ics"
+        ],
         "out_of_scope_hrefs": []
       },
       "response": {
@@ -74,7 +134,9 @@
       "name": "out-of-scope-resource-leaked-with-propstat",
       "operation": {
         "missing_hrefs": [],
-        "out_of_scope_hrefs": ["/cal-b/other.ics"]
+        "out_of_scope_hrefs": [
+          "/cal-b/other.ics"
+        ]
       },
       "response": {
         "status": 207,
@@ -90,12 +152,86 @@
     {
       "name": "missing-href-omitted-from-response",
       "operation": {
-        "missing_hrefs": ["/cal-a/missing.ics"],
+        "missing_hrefs": [
+          "/cal-a/missing.ics"
+        ],
         "out_of_scope_hrefs": []
       },
       "response": {
         "status": 207,
         "entries": []
+      }
+    },
+    {
+      "name": "out-of-scope-403-rejected-under-return-404",
+      "policy_modes": {
+        "multiget_out_of_scope_mode": "RETURN_404"
+      },
+      "operation": {
+        "missing_hrefs": [],
+        "out_of_scope_hrefs": [
+          "/cal-b/other.ics"
+        ]
+      },
+      "response": {
+        "status": 207,
+        "entries": [
+          {
+            "href": "/cal-b/other.ics",
+            "propstat_count": 0,
+            "direct_statuses": [
+              "HTTP/1.1 403 Forbidden"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "out-of-scope-404-rejected-under-return-403",
+      "policy_modes": {
+        "multiget_out_of_scope_mode": "RETURN_403"
+      },
+      "operation": {
+        "missing_hrefs": [],
+        "out_of_scope_hrefs": [
+          "/cal-b/other.ics"
+        ]
+      },
+      "response": {
+        "status": 207,
+        "entries": [
+          {
+            "href": "/cal-b/other.ics",
+            "propstat_count": 0,
+            "direct_statuses": [
+              "HTTP/1.1 404 Not Found"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "in-scope-missing-403-rejected-even-under-return-403",
+      "policy_modes": {
+        "multiget_out_of_scope_mode": "RETURN_403"
+      },
+      "operation": {
+        "missing_hrefs": [
+          "/cal-a/missing.ics"
+        ],
+        "out_of_scope_hrefs": []
+      },
+      "response": {
+        "status": 207,
+        "entries": [
+          {
+            "href": "/cal-a/missing.ics",
+            "propstat_count": 0,
+            "direct_statuses": [
+              "HTTP/1.1 403 Forbidden"
+            ]
+          }
+        ]
       }
     }
   ]

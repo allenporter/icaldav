@@ -64,6 +64,40 @@
         "body": "BEGIN:VCALENDAR\r\nEND:VCALENDAR",
         "etag": "\"e1\""
       }
+    },
+    {
+      "name": "omitted-put-etag-allowed-under-omit-allowed",
+      "policy_modes": {
+        "put_etag_mode": "OMIT_ALLOWED"
+      },
+      "operation": {
+        "request_body": "ICS"
+      },
+      "response": {
+        "status": 201,
+        "put_etag": null
+      },
+      "after": {
+        "body": "ICS",
+        "etag": "\"e1\""
+      }
+    },
+    {
+      "name": "weak-put-etag-allowed-under-omit-allowed",
+      "policy_modes": {
+        "put_etag_mode": "OMIT_ALLOWED"
+      },
+      "operation": {
+        "request_body": "ICS"
+      },
+      "response": {
+        "status": 201,
+        "put_etag": "W/\"e1\""
+      },
+      "after": {
+        "body": "ICS",
+        "etag": "\"e1\""
+      }
     }
   ],
   "negative_examples": [
@@ -121,6 +155,57 @@
       "after": {
         "body": "BEGIN:VCALENDAR\r\nEND:VCALENDAR",
         "etag": "\"e1\""
+      }
+    },
+    {
+      "name": "omitted-put-etag-rejected-under-return-strong",
+      "policy_modes": {
+        "put_etag_mode": "RETURN_STRONG"
+      },
+      "operation": {
+        "request_body": "ICS"
+      },
+      "response": {
+        "status": 201,
+        "put_etag": null
+      },
+      "after": {
+        "body": "ICS",
+        "etag": "\"e1\""
+      }
+    },
+    {
+      "name": "weak-put-etag-rejected-under-return-strong",
+      "policy_modes": {
+        "put_etag_mode": "RETURN_STRONG"
+      },
+      "operation": {
+        "request_body": "ICS"
+      },
+      "response": {
+        "status": 201,
+        "put_etag": "W/\"e1\""
+      },
+      "after": {
+        "body": "ICS",
+        "etag": "\"e1\""
+      }
+    },
+    {
+      "name": "weak-after-etag-rejected-even-under-omit-allowed",
+      "policy_modes": {
+        "put_etag_mode": "OMIT_ALLOWED"
+      },
+      "operation": {
+        "request_body": "ICS"
+      },
+      "response": {
+        "status": 201,
+        "put_etag": null
+      },
+      "after": {
+        "body": "ICS",
+        "etag": "W/\"weak\""
       }
     }
   ]

@@ -44,6 +44,54 @@
         "etag": "\"e1\"",
         "sync_token": "tok-1"
       }
+    },
+    {
+      "name": "delete-missing-if-match-404-under-return-404",
+      "policy_modes": {
+        "delete_missing_if_match_mode": "RETURN_404"
+      },
+      "before": {
+        "exists": false,
+        "body": null,
+        "etag": null
+      },
+      "operation": {
+        "method": "DELETE",
+        "header": "If-Match"
+      },
+      "response": {
+        "status": 404
+      },
+      "after": {
+        "exists": false,
+        "body": null,
+        "etag": null
+      }
+    },
+    {
+      "name": "failed-412-sync-token-advance-allowed-under-may-advance",
+      "policy_modes": {
+        "failed_mutation_sync_token_mode": "MAY_ADVANCE"
+      },
+      "before": {
+        "exists": true,
+        "body": "ICS",
+        "etag": "\"e1\"",
+        "sync_token": "t1"
+      },
+      "operation": {
+        "method": "PUT",
+        "header": "If-Match"
+      },
+      "response": {
+        "status": 412
+      },
+      "after": {
+        "exists": true,
+        "body": "ICS",
+        "etag": "\"e1\"",
+        "sync_token": "t2"
+      }
     }
   ],
   "negative_examples": [
@@ -90,10 +138,98 @@
         "etag": "\"e1\"",
         "sync_token": "tok-1"
       }
+    },
+    {
+      "name": "delete-missing-if-match-404-rejected-under-return-412",
+      "policy_modes": {
+        "delete_missing_if_match_mode": "RETURN_412"
+      },
+      "before": {
+        "exists": false,
+        "body": null,
+        "etag": null
+      },
+      "operation": {
+        "method": "DELETE",
+        "header": "If-Match"
+      },
+      "response": {
+        "status": 404
+      },
+      "after": {
+        "exists": false,
+        "body": null,
+        "etag": null
+      }
+    },
+    {
+      "name": "delete-missing-non-if-match-404-rejected-even-under-return-404",
+      "policy_modes": {
+        "delete_missing_if_match_mode": "RETURN_404"
+      },
+      "before": {
+        "exists": false,
+        "body": null,
+        "etag": null
+      },
+      "operation": {
+        "method": "DELETE",
+        "header": "If"
+      },
+      "response": {
+        "status": 404
+      },
+      "after": {
+        "exists": false,
+        "body": null,
+        "etag": null
+      }
+    },
+    {
+      "name": "failed-412-sync-token-advance-rejected-under-unchanged",
+      "policy_modes": {
+        "failed_mutation_sync_token_mode": "UNCHANGED"
+      },
+      "before": {
+        "exists": true,
+        "body": "ICS",
+        "etag": "\"e1\"",
+        "sync_token": "t1"
+      },
+      "operation": {
+        "method": "PUT",
+        "header": "If-Match"
+      },
+      "response": {
+        "status": 412
+      },
+      "after": {
+        "exists": true,
+        "body": "ICS",
+        "etag": "\"e1\"",
+        "sync_token": "t2"
+      }
+    },
+    {
+      "name": "asymmetric-sync-token-rejected-under-unchanged",
+      "before": {
+        "exists": true,
+        "body": "ICS",
+        "etag": "\"e1\""
+      },
+      "response": {
+        "status": 412
+      },
+      "after": {
+        "exists": true,
+        "body": "ICS",
+        "etag": "\"e1\"",
+        "sync_token": "t2"
+      }
     }
   ],
   "audit_notes": [
-    "HTTP/1.1 conditional header evaluation (RFC 9110 §13.1.1-13.1.2) is referenced transitively; RFC 9110 is not mirrored under docs/rfcs/.",
-    "WebDAV If header (RFC 4918 §10.4) is intentionally excluded from this invariant and tracked separately."
+    "HTTP/1.1 conditional header evaluation (RFC 9110 \u00a713.1.1-13.1.2) is referenced transitively; RFC 9110 is not mirrored under docs/rfcs/.",
+    "WebDAV If header (RFC 4918 \u00a710.4) is intentionally excluded from this invariant and tracked separately."
   ]
 }

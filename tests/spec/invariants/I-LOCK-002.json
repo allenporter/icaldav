@@ -74,7 +74,11 @@
   "positive_examples": [
     {
       "name": "lock-create-existing-default-depth-infinity",
-      "before": {"parent_exists": true, "existing_scopes": [], "existing_tokens": []},
+      "before": {
+        "parent_exists": true,
+        "existing_scopes": [],
+        "existing_tokens": []
+      },
       "operation": {
         "kind": "lock_create",
         "scope": "exclusive",
@@ -90,10 +94,18 @@
       "name": "lock-create-shared-second-unique-token",
       "before": {
         "parent_exists": true,
-        "existing_scopes": ["shared"],
-        "existing_tokens": ["urn:uuid:11111111-1111-1111-1111-111111111111"]
+        "existing_scopes": [
+          "shared"
+        ],
+        "existing_tokens": [
+          "urn:uuid:11111111-1111-1111-1111-111111111111"
+        ]
       },
-      "operation": {"kind": "lock_create", "scope": "shared", "depth": "0"},
+      "operation": {
+        "kind": "lock_create",
+        "scope": "shared",
+        "depth": "0"
+      },
       "response": {
         "status": 200,
         "lock_token_header": "<urn:uuid:22222222-2222-2222-2222-222222222222>",
@@ -104,10 +116,18 @@
       "name": "lock-create-conflict-423",
       "before": {
         "parent_exists": true,
-        "existing_scopes": ["exclusive"],
-        "existing_tokens": ["urn:uuid:11111111-1111-1111-1111-111111111111"]
+        "existing_scopes": [
+          "exclusive"
+        ],
+        "existing_tokens": [
+          "urn:uuid:11111111-1111-1111-1111-111111111111"
+        ]
       },
-      "operation": {"kind": "lock_create", "scope": "exclusive", "depth": "0"},
+      "operation": {
+        "kind": "lock_create",
+        "scope": "exclusive",
+        "depth": "0"
+      },
       "response": {
         "status": 423,
         "body_xml": "<D:error xmlns:D=\"DAV:\"><D:no-conflicting-lock/></D:error>"
@@ -115,24 +135,51 @@
     },
     {
       "name": "lock-create-invalid-depth-1-returns-400",
-      "before": {"parent_exists": true, "existing_scopes": []},
-      "operation": {"kind": "lock_create", "scope": "exclusive", "depth": "1"},
-      "response": {"status": 400}
+      "before": {
+        "parent_exists": true,
+        "existing_scopes": []
+      },
+      "operation": {
+        "kind": "lock_create",
+        "scope": "exclusive",
+        "depth": "1"
+      },
+      "response": {
+        "status": 400
+      }
     },
     {
       "name": "lock-create-missing-parent-returns-409",
-      "before": {"parent_exists": false, "existing_scopes": []},
-      "operation": {"kind": "lock_create", "scope": "exclusive", "depth": "0"},
-      "response": {"status": 409}
+      "before": {
+        "parent_exists": false,
+        "existing_scopes": []
+      },
+      "operation": {
+        "kind": "lock_create",
+        "scope": "exclusive",
+        "depth": "0"
+      },
+      "response": {
+        "status": 409
+      }
     },
     {
       "name": "lock-unmapped-rejected-in-calendar-collection",
-      "operation": {"kind": "lock_unmapped", "depth": "0"},
-      "response": {"status": 403}
+      "operation": {
+        "kind": "lock_unmapped",
+        "depth": "0"
+      },
+      "response": {
+        "status": 403
+      }
     },
     {
       "name": "lock-refresh-valid-200-no-lock-token-header",
-      "before": {"in_scope_tokens": ["urn:uuid:11111111-1111-1111-1111-111111111111"]},
+      "before": {
+        "in_scope_tokens": [
+          "urn:uuid:11111111-1111-1111-1111-111111111111"
+        ]
+      },
       "operation": {
         "kind": "lock_refresh",
         "if_token": "urn:uuid:11111111-1111-1111-1111-111111111111"
@@ -144,7 +191,11 @@
     },
     {
       "name": "lock-refresh-out-of-scope-412",
-      "before": {"in_scope_tokens": ["urn:uuid:11111111-1111-1111-1111-111111111111"]},
+      "before": {
+        "in_scope_tokens": [
+          "urn:uuid:11111111-1111-1111-1111-111111111111"
+        ]
+      },
       "operation": {
         "kind": "lock_refresh",
         "if_token": "urn:uuid:99999999-9999-9999-9999-999999999999"
@@ -156,24 +207,44 @@
     },
     {
       "name": "unlock-valid-creator-204",
-      "before": {"in_scope_tokens": ["urn:uuid:11111111-1111-1111-1111-111111111111"]},
+      "before": {
+        "in_scope_tokens": [
+          "urn:uuid:11111111-1111-1111-1111-111111111111"
+        ]
+      },
       "operation": {
         "kind": "unlock",
         "lock_token_header": "<urn:uuid:11111111-1111-1111-1111-111111111111>",
         "is_creator": true
       },
-      "response": {"status": 204},
-      "after": {"active_tokens": []}
+      "response": {
+        "status": 204
+      },
+      "after": {
+        "active_tokens": []
+      }
     },
     {
       "name": "unlock-missing-header-400",
-      "before": {"in_scope_tokens": ["urn:uuid:11111111-1111-1111-1111-111111111111"]},
-      "operation": {"kind": "unlock"},
-      "response": {"status": 400}
+      "before": {
+        "in_scope_tokens": [
+          "urn:uuid:11111111-1111-1111-1111-111111111111"
+        ]
+      },
+      "operation": {
+        "kind": "unlock"
+      },
+      "response": {
+        "status": 400
+      }
     },
     {
       "name": "unlock-unknown-token-409",
-      "before": {"in_scope_tokens": ["urn:uuid:11111111-1111-1111-1111-111111111111"]},
+      "before": {
+        "in_scope_tokens": [
+          "urn:uuid:11111111-1111-1111-1111-111111111111"
+        ]
+      },
       "operation": {
         "kind": "unlock",
         "lock_token_header": "<urn:uuid:99999999-9999-9999-9999-999999999999>"
@@ -185,21 +256,147 @@
     },
     {
       "name": "unlock-unauthorized-non-creator-403",
-      "before": {"in_scope_tokens": ["urn:uuid:11111111-1111-1111-1111-111111111111"]},
+      "before": {
+        "in_scope_tokens": [
+          "urn:uuid:11111111-1111-1111-1111-111111111111"
+        ]
+      },
       "operation": {
         "kind": "unlock",
         "lock_token_header": "<urn:uuid:11111111-1111-1111-1111-111111111111>",
         "is_creator": false,
         "has_unlock_privilege": false
       },
-      "response": {"status": 403}
+      "response": {
+        "status": 403
+      }
+    },
+    {
+      "name": "shared-rejected-under-exclusive-only-mode",
+      "policy_modes": {
+        "lock_shared_support_mode": "EXCLUSIVE_ONLY"
+      },
+      "before": {
+        "parent_exists": true,
+        "existing_scopes": [],
+        "existing_tokens": []
+      },
+      "operation": {
+        "kind": "lock_create",
+        "scope": "shared",
+        "depth": "0"
+      },
+      "response": {
+        "status": 412
+      }
+    },
+    {
+      "name": "unmapped-creates-empty-201-under-create-empty-mode",
+      "policy_modes": {
+        "lock_unmapped_url_mode": "CREATE_EMPTY_201"
+      },
+      "operation": {
+        "kind": "lock_unmapped",
+        "depth": "0"
+      },
+      "response": {
+        "status": 201,
+        "lock_token_header": "<urn:uuid:33333333-3333-3333-3333-333333333333>",
+        "body_xml": "<D:prop xmlns:D=\"DAV:\"><D:lockdiscovery><D:activelock><D:locktype><D:write/></D:locktype><D:lockscope><D:exclusive/></D:lockscope><D:depth>0</D:depth><D:locktoken><D:href>urn:uuid:33333333-3333-3333-3333-333333333333</D:href></D:locktoken><D:lockroot><D:href>/col/new.txt</D:href></D:lockroot></D:activelock></D:lockdiscovery></D:prop>"
+      },
+      "after": {
+        "exists_after_unlock": true
+      }
+    },
+    {
+      "name": "unmapped-lnr-under-lock-null-resource-mode",
+      "policy_modes": {
+        "lock_unmapped_url_mode": "LOCK_NULL_RESOURCE"
+      },
+      "operation": {
+        "kind": "lock_unmapped",
+        "depth": "0"
+      },
+      "response": {
+        "status": 200,
+        "lock_token_header": "<urn:uuid:44444444-4444-4444-4444-444444444444>",
+        "body_xml": "<D:prop xmlns:D=\"DAV:\"><D:lockdiscovery><D:activelock><D:locktype><D:write/></D:locktype><D:lockscope><D:exclusive/></D:lockscope><D:depth>0</D:depth><D:locktoken><D:href>urn:uuid:44444444-4444-4444-4444-444444444444</D:href></D:locktoken><D:lockroot><D:href>/col/lnr.txt</D:href></D:lockroot></D:activelock></D:lockdiscovery></D:prop>"
+      },
+      "after": {
+        "exists_after_unlock": false
+      }
+    },
+    {
+      "name": "non-creator-unlock-with-privilege-under-default",
+      "before": {
+        "in_scope_tokens": [
+          "urn:uuid:11111111-1111-1111-1111-111111111111"
+        ]
+      },
+      "operation": {
+        "kind": "unlock",
+        "lock_token_header": "<urn:uuid:11111111-1111-1111-1111-111111111111>",
+        "is_creator": false,
+        "has_unlock_privilege": true
+      },
+      "response": {
+        "status": 204
+      },
+      "after": {
+        "active_tokens": []
+      }
+    },
+    {
+      "name": "multi-shared-different-owner",
+      "before": {
+        "parent_exists": true,
+        "existing_scopes": [
+          "shared"
+        ],
+        "existing_tokens": [
+          "urn:uuid:11111111-1111-1111-1111-111111111111"
+        ]
+      },
+      "operation": {
+        "kind": "lock_create",
+        "scope": "shared",
+        "depth": "0",
+        "owner_xml": "<D:owner xmlns:D=\"DAV:\">bob</D:owner>"
+      },
+      "response": {
+        "status": 200,
+        "lock_token_header": "<urn:uuid:22222222-2222-2222-2222-222222222222>",
+        "body_xml": "<D:prop xmlns:D=\"DAV:\"><D:lockdiscovery><D:activelock><D:locktype><D:write/></D:locktype><D:lockscope><D:shared/></D:lockscope><D:depth>0</D:depth><D:owner>alice</D:owner><D:locktoken><D:href>urn:uuid:11111111-1111-1111-1111-111111111111</D:href></D:locktoken><D:lockroot><D:href>/cal/ev.ics</D:href></D:lockroot></D:activelock><D:activelock><D:locktype><D:write/></D:locktype><D:lockscope><D:shared/></D:lockscope><D:depth>0</D:depth><D:owner>bob</D:owner><D:locktoken><D:href>urn:uuid:22222222-2222-2222-2222-222222222222</D:href></D:locktoken><D:lockroot><D:href>/cal/ev.ics</D:href></D:lockroot></D:activelock></D:lockdiscovery></D:prop>"
+      }
+    },
+    {
+      "name": "refresh-missing-if-400",
+      "before": {
+        "in_scope_tokens": [
+          "urn:uuid:11111111-1111-1111-1111-111111111111"
+        ]
+      },
+      "operation": {
+        "kind": "lock_refresh"
+      },
+      "response": {
+        "status": 400
+      }
     }
   ],
   "negative_examples": [
     {
       "name": "lock-create-missing-lock-token-header",
-      "before": {"parent_exists": true, "existing_scopes": [], "existing_tokens": []},
-      "operation": {"kind": "lock_create", "scope": "exclusive", "depth": "0"},
+      "before": {
+        "parent_exists": true,
+        "existing_scopes": [],
+        "existing_tokens": []
+      },
+      "operation": {
+        "kind": "lock_create",
+        "scope": "exclusive",
+        "depth": "0"
+      },
       "response": {
         "status": 200,
         "body_xml": "<D:prop xmlns:D=\"DAV:\"><D:lockdiscovery><D:activelock><D:locktype><D:write/></D:locktype><D:lockscope><D:exclusive/></D:lockscope><D:depth>0</D:depth><D:locktoken><D:href>urn:uuid:11111111-1111-1111-1111-111111111111</D:href></D:locktoken><D:lockroot><D:href>/cal/ev.ics</D:href></D:lockroot></D:activelock></D:lockdiscovery></D:prop>"
@@ -209,10 +406,18 @@
       "name": "lock-create-reuses-existing-token",
       "before": {
         "parent_exists": true,
-        "existing_scopes": ["shared"],
-        "existing_tokens": ["urn:uuid:11111111-1111-1111-1111-111111111111"]
+        "existing_scopes": [
+          "shared"
+        ],
+        "existing_tokens": [
+          "urn:uuid:11111111-1111-1111-1111-111111111111"
+        ]
       },
-      "operation": {"kind": "lock_create", "scope": "shared", "depth": "0"},
+      "operation": {
+        "kind": "lock_create",
+        "scope": "shared",
+        "depth": "0"
+      },
       "response": {
         "status": 200,
         "lock_token_header": "<urn:uuid:11111111-1111-1111-1111-111111111111>",
@@ -223,16 +428,33 @@
       "name": "lock-create-grants-conflicting-exclusive",
       "before": {
         "parent_exists": true,
-        "existing_scopes": ["exclusive"],
-        "existing_tokens": ["urn:uuid:11111111-1111-1111-1111-111111111111"]
+        "existing_scopes": [
+          "exclusive"
+        ],
+        "existing_tokens": [
+          "urn:uuid:11111111-1111-1111-1111-111111111111"
+        ]
       },
-      "operation": {"kind": "lock_create", "scope": "exclusive", "depth": "0"},
-      "response": {"status": 200}
+      "operation": {
+        "kind": "lock_create",
+        "scope": "exclusive",
+        "depth": "0"
+      },
+      "response": {
+        "status": 200
+      }
     },
     {
       "name": "lock-create-absent-depth-returned-as-0",
-      "before": {"parent_exists": true, "existing_scopes": [], "existing_tokens": []},
-      "operation": {"kind": "lock_create", "scope": "exclusive"},
+      "before": {
+        "parent_exists": true,
+        "existing_scopes": [],
+        "existing_tokens": []
+      },
+      "operation": {
+        "kind": "lock_create",
+        "scope": "exclusive"
+      },
       "response": {
         "status": 200,
         "lock_token_header": "<urn:uuid:11111111-1111-1111-1111-111111111111>",
@@ -241,7 +463,11 @@
     },
     {
       "name": "lock-refresh-returns-lock-token-header",
-      "before": {"in_scope_tokens": ["urn:uuid:11111111-1111-1111-1111-111111111111"]},
+      "before": {
+        "in_scope_tokens": [
+          "urn:uuid:11111111-1111-1111-1111-111111111111"
+        ]
+      },
       "operation": {
         "kind": "lock_refresh",
         "if_token": "urn:uuid:11111111-1111-1111-1111-111111111111"
@@ -254,23 +480,125 @@
     },
     {
       "name": "unlock-leaves-lock-active",
-      "before": {"in_scope_tokens": ["urn:uuid:11111111-1111-1111-1111-111111111111"]},
+      "before": {
+        "in_scope_tokens": [
+          "urn:uuid:11111111-1111-1111-1111-111111111111"
+        ]
+      },
       "operation": {
         "kind": "unlock",
         "lock_token_header": "<urn:uuid:11111111-1111-1111-1111-111111111111>",
         "is_creator": true
       },
-      "response": {"status": 204},
-      "after": {"active_tokens": ["urn:uuid:11111111-1111-1111-1111-111111111111"]}
+      "response": {
+        "status": 204
+      },
+      "after": {
+        "active_tokens": [
+          "urn:uuid:11111111-1111-1111-1111-111111111111"
+        ]
+      }
     },
     {
       "name": "unlock-unknown-token-returns-204",
-      "before": {"in_scope_tokens": ["urn:uuid:11111111-1111-1111-1111-111111111111"]},
+      "before": {
+        "in_scope_tokens": [
+          "urn:uuid:11111111-1111-1111-1111-111111111111"
+        ]
+      },
       "operation": {
         "kind": "unlock",
         "lock_token_header": "<urn:uuid:99999999-9999-9999-9999-999999999999>"
       },
-      "response": {"status": 204}
+      "response": {
+        "status": 204
+      }
+    },
+    {
+      "name": "shared-rejected-fails-under-default-support-shared",
+      "before": {
+        "parent_exists": true,
+        "existing_scopes": [],
+        "existing_tokens": []
+      },
+      "operation": {
+        "kind": "lock_create",
+        "scope": "shared",
+        "depth": "0"
+      },
+      "response": {
+        "status": 412
+      }
+    },
+    {
+      "name": "unmapped-creates-empty-201-rejected-under-default-reject-unmapped",
+      "operation": {
+        "kind": "lock_unmapped",
+        "depth": "0"
+      },
+      "response": {
+        "status": 201,
+        "lock_token_header": "<urn:uuid:33333333-3333-3333-3333-333333333333>",
+        "body_xml": "<D:prop xmlns:D=\"DAV:\"><D:lockdiscovery><D:activelock><D:locktype><D:write/></D:locktype><D:lockscope><D:exclusive/></D:lockscope><D:depth>0</D:depth><D:locktoken><D:href>urn:uuid:33333333-3333-3333-3333-333333333333</D:href></D:locktoken><D:lockroot><D:href>/col/new.txt</D:href></D:lockroot></D:activelock></D:lockdiscovery></D:prop>"
+      },
+      "after": {
+        "exists_after_unlock": true
+      }
+    },
+    {
+      "name": "unmapped-lnr-rejected-under-default-reject-unmapped",
+      "operation": {
+        "kind": "lock_unmapped",
+        "depth": "0"
+      },
+      "response": {
+        "status": 200,
+        "lock_token_header": "<urn:uuid:44444444-4444-4444-4444-444444444444>",
+        "body_xml": "<D:prop xmlns:D=\"DAV:\"><D:lockdiscovery><D:activelock><D:locktype><D:write/></D:locktype><D:lockscope><D:exclusive/></D:lockscope><D:depth>0</D:depth><D:locktoken><D:href>urn:uuid:44444444-4444-4444-4444-444444444444</D:href></D:locktoken><D:lockroot><D:href>/col/lnr.txt</D:href></D:lockroot></D:activelock></D:lockdiscovery></D:prop>"
+      },
+      "after": {
+        "exists_after_unlock": false
+      }
+    },
+    {
+      "name": "non-creator-unlock-rejected-under-creator-only-mode",
+      "policy_modes": {
+        "unlock_non_creator_mode": "CREATOR_ONLY"
+      },
+      "before": {
+        "in_scope_tokens": [
+          "urn:uuid:11111111-1111-1111-1111-111111111111"
+        ]
+      },
+      "operation": {
+        "kind": "unlock",
+        "lock_token_header": "<urn:uuid:11111111-1111-1111-1111-111111111111>",
+        "is_creator": false,
+        "has_unlock_privilege": true
+      },
+      "response": {
+        "status": 204
+      },
+      "after": {
+        "active_tokens": []
+      }
+    },
+    {
+      "name": "refresh-depth-overwritten",
+      "before": {
+        "in_scope_tokens": [
+          "urn:uuid:11111111-1111-1111-1111-111111111111"
+        ]
+      },
+      "operation": {
+        "kind": "lock_refresh",
+        "if_token": "urn:uuid:11111111-1111-1111-1111-111111111111",
+        "expected_depth": "infinity"
+      },
+      "response": {
+        "status": 200,
+        "body_xml": "<D:prop xmlns:D=\"DAV:\"><D:lockdiscovery><D:activelock><D:locktype><D:write/></D:locktype><D:lockscope><D:exclusive/></D:lockscope><D:depth>0</D:depth><D:locktoken><D:href>urn:uuid:11111111-1111-1111-1111-111111111111</D:href></D:locktoken><D:lockroot><D:href>/cal/ev.ics</D:href></D:lockroot></D:activelock></D:lockdiscovery></D:prop>"
+      }
     }
   ]
 }
