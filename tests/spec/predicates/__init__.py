@@ -1,0 +1,24 @@
+"""Modular clean-room invariant predicate packages for `tests/spec/`."""
+
+from __future__ import annotations
+
+from .acl import ACL_PREDICATES
+from .common import InvariantPredicate, is_strong_etag, is_valid_uri, is_weak_etag
+from .copymove import COPYMOVE_PREDICATES
+from .precond import PRECOND_PREDICATES
+from .proppatch import PROPPATCH_PREDICATES
+from .query import QUERY_PREDICATES
+from .sync import SYNC_PREDICATES
+
+__all__ = [
+    "ACL_PREDICATES",
+    "COPYMOVE_PREDICATES",
+    "InvariantPredicate",
+    "PRECOND_PREDICATES",
+    "PROPPATCH_PREDICATES",
+    "QUERY_PREDICATES",
+    "SYNC_PREDICATES",
+    "is_strong_etag",
+    "is_valid_uri",
+    "is_weak_etag",
+]

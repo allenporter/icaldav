@@ -1,0 +1,334 @@
+"""CalDAV query and multiget invariant predicates (`I-QUERY-001` .. `I-QUERY-004`)."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from ..invariant_schema import InvariantExample
+from ..oracle_policy import (
+    MultigetOutOfScopeMode,
+    NonStandardFilterSupportMode,
+    PolicyConfig,
+)
+from .common import (
+    InvariantPredicate,
+    check_dav_error_body,
+    is_http_status_code,
+    is_strong_etag,
+)
+
+_DAV_GETETAG_TAG = "{DAV:}getetag"
+_CALDAV_DATA_TAG = "{urn:ietf:params:xml:ns:caldav}calendar-data"
+_CALDAV_SUPPORTED_FILTER_TAG = "{urn:ietf:params:xml:ns:caldav}supported-filter"
+_CALDAV_VALID_FILTER_TAG = "{urn:ietf:params:xml:ns:caldav}valid-filter"
+
+
+def _validate_multiget_prop_values(
+    href: str, ok_props: dict[str, Any], expected_values: dict[str, str] | None
+) -> list[str]:
+    violations: list[str] = []
+    if _DAV_GETETAG_TAG in ok_props and not is_strong_etag(ok_props[_DAV_GETETAG_TAG]):
+        violations.append(
+            f"Multiget {href!r} DAV:getetag must be a strong ETag, got {ok_props[_DAV_GETETAG_TAG]!r}"
+        )
+    if _CALDAV_DATA_TAG in ok_props:
+        cal_val = ok_props[_CALDAV_DATA_TAG]
+        if not isinstance(cal_val, str) or not cal_val.strip():
+            violations.append(
+                f"Multiget {href!r} CALDAV:calendar-data must be non-empty, got {cal_val!r}"
+            )
+    if expected_values is not None:
+        for tag, exp_val in expected_values.items():
+            if ok_props.get(tag) != exp_val:
+                violations.append(
+                    f"Multiget {href!r} {tag} value {ok_props.get(tag)!r} != expected {exp_val!r}"
+                )
+    return violations
+
+
+def _validate_multiget_ok_entry(
+    entry: object,
+    expected_props: set[str],
+    expected_by_href: dict[str, dict[str, str]],
+) -> tuple[str | None, list[str]]:
+    if not isinstance(entry, dict):
+        return None, [f"Multiget entry must be dict, got {type(entry).__name__}"]
+    href = entry.get("href")
+    if not isinstance(href, str) or not href:
+        return None, [f"Multiget entry missing href: {entry!r}"]
+    violations: list[str] = []
+    direct_statuses = entry.get("direct_statuses", [])
+    if not isinstance(direct_statuses, list) or direct_statuses:
+        violations.append(
+            f"Successful multiget entry {href!r} must not have direct status: {direct_statuses!r}"
+        )
+    non_200 = entry.get("non_200_propstat_count", 0)
+    if isinstance(non_200, bool) or not isinstance(non_200, int) or non_200 != 0:
+        violations.append(
+            f"Successful multiget entry {href!r} must have 0 non-200 propstats, got {non_200!r}"
+        )
+    ok_props = entry.get("ok_props")
+    if not isinstance(ok_props, dict):
+        violations.append(f"Multiget entry {href!r} ok_props must be dict")
+        return href, violations
+    if set(ok_props) != expected_props:
+        violations.append(
+            f"Multiget entry {href!r} returned props {sorted(ok_props)!r} != requested {sorted(expected_props)!r}"
+        )
+    violations.extend(
+        _validate_multiget_prop_values(href, ok_props, expected_by_href.get(href))
+    )
+    return href, violations
+
+
+def _check_query_multiget_depth_and_prop_projection(
+    ex: InvariantExample, _policy: PolicyConfig
+) -> list[str]:
+    """I-QUERY-001: calendar-multiget returns 207 with exact requested hrefs, props, and values."""
+    op = ex.operation or {}
+    resp = ex.response or {}
+    req_hrefs = op.get("requested_hrefs")
+    req_props = op.get("requested_props")
+    entries = resp.get("entries")
+    if (
+        not isinstance(req_hrefs, list)
+        or not isinstance(req_props, list)
+        or not isinstance(entries, list)
+        or not all(isinstance(h, str) for h in req_hrefs)
+        or not all(isinstance(p, str) for p in req_props)
+    ):
+        return [
+            "operation.requested_hrefs (list[str]), operation.requested_props (list[str]), and response.entries (list) are required"
+        ]
+
+    violations: list[str] = []
+    if resp.get("status") != 207:
+        violations.append(f"Expected HTTP 207 Multi-Status, got {resp.get('status')!r}")
+
+    expected_by_href = op.get("expected_values") or {}
+    got_hrefs: list[str] = []
+    expected_props = set(req_props)
+    for entry in entries:
+        href, errs = _validate_multiget_ok_entry(
+            entry, expected_props, expected_by_href
+        )
+        violations.extend(errs)
+        if href is not None:
+            got_hrefs.append(href)
+
+    if len(got_hrefs) != len(set(got_hrefs)):
+        violations.append(f"Duplicate hrefs in multiget response: {got_hrefs!r}")
+    if set(got_hrefs) != set(req_hrefs):
+        violations.append(
+            f"Multiget hrefs {sorted(set(got_hrefs))!r} != requested {sorted(set(req_hrefs))!r}"
+        )
+    return violations
+
+
+def _expected_multiget_error_code(
+    href: str, missing_set: set[str], out_of_scope_set: set[str], policy: PolicyConfig
+) -> str | None:
+    if href in missing_set:
+        return "404"
+    if href in out_of_scope_set:
+        return (
+            "403"
+            if policy.multiget_out_of_scope_mode == MultigetOutOfScopeMode.RETURN_403
+            else "404"
+        )
+    return None
+
+
+def _check_multiget_error_shape(
+    href: str, expected_code: str, propstat_count: int, direct_statuses: list[Any]
+) -> list[str]:
+    if propstat_count != 0:
+        return [
+            f"Error entry {href!r} MUST have zero DAV:propstat, got {propstat_count!r}"
+        ]
+    if len(direct_statuses) != 1 or not is_http_status_code(
+        direct_statuses[0], expected_code
+    ):
+        return [
+            f"Error entry {href!r} expected single direct HTTP {expected_code} DAV:status, "
+            f"got {direct_statuses!r}"
+        ]
+    return []
+
+
+def _validate_multiget_scoping_entry(
+    entry: object,
+    valid_set: set[str],
+    missing_set: set[str],
+    out_of_scope_set: set[str],
+    policy: PolicyConfig,
+) -> tuple[str | None, list[str]]:
+    if not isinstance(entry, dict):
+        return None, [f"Multiget entry must be dict, got {type(entry).__name__}"]
+    href = entry.get("href")
+    if not isinstance(href, str) or not href:
+        return None, [f"Multiget entry missing href: {entry!r}"]
+
+    propstat_count = entry.get("propstat_count", 0)
+    direct_statuses = entry.get("direct_statuses", [])
+    if isinstance(propstat_count, bool) or not isinstance(propstat_count, int):
+        return href, [f"propstat_count must be int, got {propstat_count!r}"]
+    if not isinstance(direct_statuses, list):
+        return href, [f"direct_statuses must be list, got {direct_statuses!r}"]
+
+    if href in valid_set:
+        if propstat_count < 1 or direct_statuses:
+            return href, [
+                f"Valid in-scope entry {href!r} must have >=1 propstat and no direct status"
+            ]
+        return href, []
+
+    expected_code = _expected_multiget_error_code(
+        href, missing_set, out_of_scope_set, policy
+    )
+    if expected_code is None:
+        return href, [f"Unexpected href {href!r} in multiget response"]
+    return href, _check_multiget_error_shape(
+        href, expected_code, propstat_count, direct_statuses
+    )
+
+
+def _check_query_multiget_scoping_and_error_format(
+    ex: InvariantExample, policy: PolicyConfig
+) -> list[str]:
+    """I-QUERY-002: missing/out-of-scope multiget hrefs return direct 404/403 status (no propstat)."""
+    op = ex.operation or {}
+    resp = ex.response or {}
+    valid = op.get("valid_hrefs", [])
+    missing = op.get("missing_hrefs")
+    out_of_scope = op.get("out_of_scope_hrefs")
+    entries = resp.get("entries")
+    if (
+        not isinstance(valid, list)
+        or not isinstance(missing, list)
+        or not isinstance(out_of_scope, list)
+        or not isinstance(entries, list)
+    ):
+        return [
+            "operation.valid_hrefs, missing_hrefs, out_of_scope_hrefs, and response.entries must be lists"
+        ]
+
+    violations: list[str] = []
+    if resp.get("status") != 207:
+        violations.append(f"Expected HTTP 207 Multi-Status, got {resp.get('status')!r}")
+
+    valid_set = set(valid)
+    missing_set = set(missing)
+    out_of_scope_set = set(out_of_scope)
+    expected_all = valid_set | missing_set | out_of_scope_set
+    seen: list[str] = []
+    for entry in entries:
+        href, errs = _validate_multiget_scoping_entry(
+            entry, valid_set, missing_set, out_of_scope_set, policy
+        )
+        violations.extend(errs)
+        if href is not None:
+            seen.append(href)
+
+    if len(seen) != len(set(seen)):
+        violations.append(f"Duplicate hrefs in multiget response: {seen!r}")
+    if set(seen) != expected_all:
+        violations.append(
+            f"Multiget hrefs {sorted(set(seen))!r} != expected {sorted(expected_all)!r}"
+        )
+    return violations
+
+
+def _check_207_href_set(
+    resp: dict[str, Any], expected_hrefs: list[str], label: str
+) -> list[str]:
+    violations: list[str] = []
+    if resp.get("status") != 207:
+        violations.append(
+            f"{label}: expected HTTP 207 Multi-Status, got {resp.get('status')!r}"
+        )
+    matched = resp.get("matched_hrefs")
+    if not isinstance(matched, list) or not all(isinstance(h, str) for h in matched):
+        return violations + [f"{label}: response.matched_hrefs must be list[str]"]
+    if len(matched) != len(set(matched)):
+        violations.append(f"{label}: duplicate hrefs returned: {matched!r}")
+    if set(matched) != set(expected_hrefs):
+        violations.append(
+            f"{label}: matched {sorted(set(matched))!r} != expected {sorted(set(expected_hrefs))!r}"
+        )
+    return violations
+
+
+def _check_query_calendar_depth_and_filters(
+    ex: InvariantExample, policy: PolicyConfig
+) -> list[str]:
+    """I-QUERY-003: calendar-query Depth:0 collection scoping, comp-filter, and prop-filter."""
+    op = ex.operation or {}
+    resp = ex.response or {}
+    kind = op.get("kind")
+
+    if kind == "depth_zero_collection":
+        return _check_207_href_set(resp, [], "Depth:0 collection calendar-query")
+
+    if kind == "filter_match":
+        expected = op.get("expected_hrefs")
+        if not isinstance(expected, list):
+            return ["operation.expected_hrefs must be a list"]
+        return _check_207_href_set(resp, expected, "filter calendar-query")
+
+    if kind == "non_standard_filter":
+        if (
+            policy.non_standard_filter_support_mode
+            == NonStandardFilterSupportMode.REJECT_UNSUPPORTED
+        ):
+            violations: list[str] = []
+            if resp.get("status") not in policy.caldav_precondition_statuses:
+                violations.append(
+                    f"Expected status in {sorted(policy.caldav_precondition_statuses)}, got {resp.get('status')!r}"
+                )
+            violations.extend(
+                check_dav_error_body(resp.get("body"), _CALDAV_SUPPORTED_FILTER_TAG)
+            )
+            return violations
+        expected = op.get("expected_hrefs")
+        if not isinstance(expected, list):
+            return ["operation.expected_hrefs must be a list"]
+        return _check_207_href_set(resp, expected, "non-standard filter calendar-query")
+
+    return [f"Unknown I-QUERY-003 operation kind: {kind!r}"]
+
+
+def _check_query_calendar_time_range_semantics(
+    ex: InvariantExample, policy: PolicyConfig
+) -> list[str]:
+    """I-QUERY-004: UTC time-range overlap semantics and invalid range rejection."""
+    op = ex.operation or {}
+    resp = ex.response or {}
+    kind = op.get("kind")
+
+    if kind == "valid_range":
+        expected = op.get("expected_hrefs")
+        if not isinstance(expected, list):
+            return ["operation.expected_hrefs must be a list"]
+        return _check_207_href_set(resp, expected, "time-range calendar-query")
+
+    if kind == "invalid_range":
+        allowed = policy.caldav_precondition_statuses | {400}
+        status = resp.get("status")
+        if status not in allowed:
+            return [
+                f"Invalid CALDAV:time-range must be rejected with status in {sorted(allowed)}, got {status!r}"
+            ]
+        if status in policy.caldav_precondition_statuses:
+            return check_dav_error_body(resp.get("body"), _CALDAV_VALID_FILTER_TAG)
+        return []
+
+    return [f"Unknown I-QUERY-004 operation kind: {kind!r}"]
+
+
+QUERY_PREDICATES: dict[str, InvariantPredicate] = {
+    "query_multiget_depth_and_prop_projection": _check_query_multiget_depth_and_prop_projection,
+    "query_multiget_scoping_and_error_format": _check_query_multiget_scoping_and_error_format,
+    "query_calendar_depth_and_filters": _check_query_calendar_depth_and_filters,
+    "query_calendar_time_range_semantics": _check_query_calendar_time_range_semantics,
+}

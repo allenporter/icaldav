@@ -130,6 +130,26 @@ class VerbatimMultiStatus:
         return self.sync_tokens[0]
 
 
+def parse_http_status_code(status_line: str | None) -> int | None:
+    """Strictly parse a 3-digit HTTP status code from a WebDAV `<DAV:status>` line.
+
+    Requires an `HTTP/` version prefix followed by a 3-digit ASCII status code
+    (e.g. `HTTP/1.1 200 OK`). Returns `None` for missing or malformed lines.
+    """
+    if not isinstance(status_line, str):
+        return None
+    parts = status_line.split()
+    if (
+        len(parts) >= 2
+        and parts[0].startswith("HTTP/")
+        and len(parts[1]) == 3
+        and parts[1].isascii()
+        and parts[1].isdigit()
+    ):
+        return int(parts[1])
+    return None
+
+
 def _elem_text(elem: ET.Element) -> str:
     """Return element text verbatim (empty element -> '', distinct from absent)."""
     return elem.text if elem.text is not None else ""

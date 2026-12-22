@@ -49,9 +49,10 @@ def test_invariants_loaded_and_bidirectionally_registered() -> None:
     assert ALL_INVARIANTS, "Expected at least one invariant in tests/spec/invariants/"
     used_checks = {inv.check for inv in ALL_INVARIANTS}
     for inv in ALL_INVARIANTS:
-        assert (
-            inv.check in INVARIANT_REGISTRY
-        ), f"{inv.id} references unregistered check {inv.check!r}"
+        if inv.check not in INVARIANT_REGISTRY:
+            raise AssertionError(
+                f"{inv.id} references unregistered check {inv.check!r}"
+            )
     unused = set(INVARIANT_REGISTRY) - used_checks
     assert unused == set(), f"Unreferenced predicates in INVARIANT_REGISTRY: {unused}"
 
@@ -78,9 +79,10 @@ def test_invariant_positive_examples_pass(
 ) -> None:
     """Every positive example MUST satisfy its invariant with zero violations."""
     violations = evaluate_invariant(inv.check, example, policy=ICALDAV_SERVER_POLICY)
-    assert (
-        violations == []
-    ), f"{inv.id} positive example {example.name!r} failed: {violations}"
+    if violations:
+        raise AssertionError(
+            f"{inv.id} positive example {example.name!r} failed: {violations}"
+        )
 
 
 @pytest.mark.parametrize(("inv", "example"), _negative_params())
@@ -89,7 +91,10 @@ def test_invariant_negative_examples_fail(
 ) -> None:
     """Every negative example MUST violate its invariant (canary against vacuity)."""
     violations = evaluate_invariant(inv.check, example, policy=ICALDAV_SERVER_POLICY)
-    assert violations, f"{inv.id} negative example {example.name!r} unexpectedly passed (vacuous predicate)"
+    if not violations:
+        raise AssertionError(
+            f"{inv.id} negative example {example.name!r} unexpectedly passed (vacuous predicate)"
+        )
 
 
 @pytest.mark.parametrize(
