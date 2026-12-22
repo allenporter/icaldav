@@ -68,7 +68,6 @@ class SQLitePrincipalStore:
     ) -> None:
         """Initialize SQLitePrincipalStore with database file path."""
         self._db_path = str(db_path)
-        self._is_memory = self._db_path == ":memory:"
         self._lock = asyncio.Lock()
         self._conn: sqlite3.Connection | None = None
         self._initialized = False
@@ -119,13 +118,13 @@ class SQLitePrincipalStore:
                 conn.row_factory = sqlite3.Row
                 conn.execute("PRAGMA foreign_keys = ON;")
                 conn.execute("PRAGMA busy_timeout = 5000;")
-                if not self._is_memory:
-                    conn.execute("PRAGMA journal_mode = WAL;")
-                needs_init = not self._initialized
-                if needs_init:
-                    conn.executescript(_load_schema())
+                conn.execute("PRAGMA journal_mode = WAL;")
+                conn.executescript(_load_schema())
                 conn.autocommit = sqlite3.LEGACY_TRANSACTION_CONTROL
-                if needs_init:
+                is_empty = (
+                    conn.execute("SELECT 1 FROM principals LIMIT 1").fetchone() is None
+                )
+                if not self._initialized or is_empty:
                     self._seed_initial_principals(conn)
                     self._initialized = True
             except BaseException:
@@ -136,12 +135,6 @@ class SQLitePrincipalStore:
 
     async def close(self) -> None:
         """Close the underlying SQLite connection."""
-        if self._is_memory:
-            if self._conn is not None:
-                self._conn.close()
-                self._conn = None
-            self._initialized = False
-            return
         async with self._lock:
             if self._conn is not None:
                 self._conn.close()
@@ -160,9 +153,7 @@ class SQLitePrincipalStore:
             raise
 
     async def _execute_sync(self, fn: Any, *args: Any) -> Any:
-        """Run a synchronous database function inline for :memory: or in a thread for disk."""
-        if self._is_memory:
-            return self._run_sync(fn, *args)
+        """Run a synchronous database function under the store lock."""
         async with self._lock:
             return await asyncio.to_thread(self._run_sync, fn, *args)
 
