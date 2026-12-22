@@ -23,10 +23,11 @@ from .invariant_registry import (
 )
 from .invariant_schema import InvariantExample, SpecInvariant, load_all_invariants
 from .oracle_policy import (
+    ICALDAV_SERVER_POLICY,
+    AclAllpropMode,
     CopyDeadPropertiesMode,
     DeleteMissingIfMatchMode,
     FailedMutationSyncTokenMode,
-    ICALDAV_SERVER_POLICY,
     IdenticalPutEtagMode,
     MemberProppatchEtagMode,
     MultigetOutOfScopeMode,
@@ -44,9 +45,9 @@ def test_invariants_loaded_and_bidirectionally_registered() -> None:
     assert ALL_INVARIANTS, "Expected at least one invariant in tests/spec/invariants/"
     used_checks = {inv.check for inv in ALL_INVARIANTS}
     for inv in ALL_INVARIANTS:
-        assert (
-            inv.check in INVARIANT_REGISTRY
-        ), f"{inv.id} references unregistered check {inv.check!r}"
+        assert inv.check in INVARIANT_REGISTRY, (
+            f"{inv.id} references unregistered check {inv.check!r}"
+        )
     unused = set(INVARIANT_REGISTRY) - used_checks
     assert unused == set(), f"Unreferenced predicates in INVARIANT_REGISTRY: {unused}"
 
@@ -73,9 +74,9 @@ def test_invariant_positive_examples_pass(
 ) -> None:
     """Every positive example MUST satisfy its invariant with zero violations."""
     violations = evaluate_invariant(inv.check, example, policy=ICALDAV_SERVER_POLICY)
-    assert (
-        violations == []
-    ), f"{inv.id} positive example {example.name!r} failed: {violations}"
+    assert violations == [], (
+        f"{inv.id} positive example {example.name!r} failed: {violations}"
+    )
 
 
 @pytest.mark.parametrize(("inv", "example"), _negative_params())
@@ -84,7 +85,9 @@ def test_invariant_negative_examples_fail(
 ) -> None:
     """Every negative example MUST violate its invariant (canary against vacuity)."""
     violations = evaluate_invariant(inv.check, example, policy=ICALDAV_SERVER_POLICY)
-    assert violations, f"{inv.id} negative example {example.name!r} unexpectedly passed (vacuous predicate)"
+    assert violations, (
+        f"{inv.id} negative example {example.name!r} unexpectedly passed (vacuous predicate)"
+    )
 
 
 @pytest.mark.parametrize(
@@ -663,4 +666,33 @@ def test_policy_copy_dead_properties_mode() -> None:
     # RFC 4918 §9.9.1: MOVE MUST move dead properties even under CopyDeadPropertiesMode.MAY_OMIT
     assert evaluate_invariant(
         "copymove_state_props_and_sync", ex_move_omitted, policy=pol_omit
+    )
+
+
+def test_policy_acl_allprop_mode() -> None:
+    """AclAllpropMode toggles EXCLUDE vs MAY_INCLUDE for Section 5 ACL props in allprop."""
+    ex_leaked = InvariantExample(
+        name="allprop-with-acl-props",
+        operation={"kind": "allprop"},
+        response={
+            "status": 207,
+            "returned_props": [
+                "{DAV:}resourcetype",
+                "{DAV:}owner",
+                "{DAV:}current-user-privilege-set",
+            ],
+        },
+    )
+    pol_exclude = policy_from_modes({"acl_allprop_mode": AclAllpropMode.EXCLUDE.value})
+    pol_include = policy_from_modes(
+        {"acl_allprop_mode": AclAllpropMode.MAY_INCLUDE.value}
+    )
+    assert evaluate_invariant(
+        "acl_live_properties_and_discovery", ex_leaked, policy=pol_exclude
+    )
+    assert (
+        evaluate_invariant(
+            "acl_live_properties_and_discovery", ex_leaked, policy=pol_include
+        )
+        == []
     )

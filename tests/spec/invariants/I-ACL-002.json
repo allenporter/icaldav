@@ -1,0 +1,168 @@
+{
+  "id": "I-ACL-002",
+  "title": "ACL Live Properties, PROPFIND allprop Exclusion, and OPTIONS access-control Advertisement",
+  "scope": "RESOURCE",
+  "authority": "MUST",
+  "citations": [
+    {
+      "rfc": 3744,
+      "section": "5",
+      "line_start": 803,
+      "line_end": 805,
+      "quote": "a PROPFIND allprop request (as defined in Section 12.14.1 of [RFC2518]) SHOULD NOT return the names and values of the properties defined in this section."
+    },
+    {
+      "rfc": 3744,
+      "section": "5",
+      "line_start": 813,
+      "line_end": 815,
+      "quote": "HTTP resources that support the WebDAV Access Control Protocol MUST contain the following properties. Null resources (described in Section 3 of [RFC2518]) MUST NOT contain the following properties."
+    },
+    {
+      "rfc": 3744,
+      "section": "5.5",
+      "line_start": 1262,
+      "line_end": 1266,
+      "quote": "This is a protected property that specifies the list of access control entries (ACEs), which define what principals are to get what privileges for this resource. <!ELEMENT acl (ace*) >"
+    },
+    {
+      "rfc": 3744,
+      "section": "7.2",
+      "line_start": 2119,
+      "line_end": 2124,
+      "quote": "If the server supports access control, it MUST return \"access- control\" as a field in the DAV response header from an OPTIONS request on any resource implemented by that server. A value of \"access-control\" in the DAV header MUST indicate that the server supports all MUST level requirements and REQUIRED features specified in this document."
+    }
+  ],
+  "statement": "Stateful resources supporting WebDAV ACL MUST return 200 OK for explicit PROPFIND requests of Section 5 ACL properties (DAV:owner, DAV:group, DAV:supported-privilege-set, DAV:current-user-privilege-set, DAV:acl, DAV:acl-restrictions, DAV:inherited-acl-set, DAV:principal-collection-set) with valid RFC 3744 XML structure, MUST obey the configured AclAllpropMode for PROPFIND DAV:allprop, and MUST advertise 'access-control' in the OPTIONS DAV header once compliant.",
+  "rationale": "Clients discover ACL capabilities via OPTIONS and Section 5 live properties; missing properties or unexpected allprop leakage break WebDAV ACL discovery.",
+  "check": "acl_live_properties_and_discovery",
+  "positive_examples": [
+    {
+      "name": "explicit-acl-properties-present-and-valid",
+      "operation": {"kind": "explicit_props"},
+      "response": {
+        "status": 207,
+        "prop_statuses": {
+          "{DAV:}owner": 200,
+          "{DAV:}group": 200,
+          "{DAV:}supported-privilege-set": 200,
+          "{DAV:}current-user-privilege-set": 200,
+          "{DAV:}acl": 200,
+          "{DAV:}acl-restrictions": 200,
+          "{DAV:}inherited-acl-set": 200,
+          "{DAV:}principal-collection-set": 200
+        },
+        "prop_xml": {
+          "{DAV:}owner": "<D:owner xmlns:D=\"DAV:\"><D:href>/principals/user/</D:href></D:owner>",
+          "{DAV:}group": "<D:group xmlns:D=\"DAV:\"/>",
+          "{DAV:}acl": "<D:acl xmlns:D=\"DAV:\"><D:ace><D:principal><D:href>/principals/user/</D:href></D:principal><D:grant><D:privilege><D:all/></D:privilege></D:grant></D:ace></D:acl>",
+          "{DAV:}acl-restrictions": "<D:acl-restrictions xmlns:D=\"DAV:\"/>",
+          "{DAV:}inherited-acl-set": "<D:inherited-acl-set xmlns:D=\"DAV:\"/>",
+          "{DAV:}principal-collection-set": "<D:principal-collection-set xmlns:D=\"DAV:\"><D:href>/principals/</D:href></D:principal-collection-set>"
+        }
+      }
+    },
+    {
+      "name": "allprop-excludes-acl-properties",
+      "operation": {"kind": "allprop"},
+      "response": {
+        "status": 207,
+        "returned_props": ["{DAV:}resourcetype", "{DAV:}displayname", "{DAV:}getetag"]
+      }
+    },
+    {
+      "name": "options-advertises-access-control",
+      "operation": {"kind": "options"},
+      "response": {
+        "status": 200,
+        "dav_tokens": ["1", "calendar-access", "access-control"]
+      }
+    }
+  ],
+  "negative_examples": [
+    {
+      "name": "missing-acl-property-404",
+      "operation": {"kind": "explicit_props"},
+      "response": {
+        "status": 207,
+        "prop_statuses": {
+          "{DAV:}owner": 200,
+          "{DAV:}group": 200,
+          "{DAV:}supported-privilege-set": 200,
+          "{DAV:}current-user-privilege-set": 200,
+          "{DAV:}acl": 404,
+          "{DAV:}acl-restrictions": 200,
+          "{DAV:}inherited-acl-set": 200,
+          "{DAV:}principal-collection-set": 200
+        },
+        "prop_xml": {}
+      }
+    },
+    {
+      "name": "invalid-child-inside-acl-restrictions",
+      "operation": {"kind": "explicit_props"},
+      "response": {
+        "status": 207,
+        "prop_statuses": {
+          "{DAV:}owner": 200,
+          "{DAV:}group": 200,
+          "{DAV:}supported-privilege-set": 200,
+          "{DAV:}current-user-privilege-set": 200,
+          "{DAV:}acl": 200,
+          "{DAV:}acl-restrictions": 200,
+          "{DAV:}inherited-acl-set": 200,
+          "{DAV:}principal-collection-set": 200
+        },
+        "prop_xml": {
+          "{DAV:}owner": "<D:owner xmlns:D=\"DAV:\"/>",
+          "{DAV:}group": "<D:group xmlns:D=\"DAV:\"/>",
+          "{DAV:}acl": "<D:acl xmlns:D=\"DAV:\"/>",
+          "{DAV:}acl-restrictions": "<D:acl-restrictions xmlns:D=\"DAV:\"><D:bogus/></D:acl-restrictions>",
+          "{DAV:}inherited-acl-set": "<D:inherited-acl-set xmlns:D=\"DAV:\"/>",
+          "{DAV:}principal-collection-set": "<D:principal-collection-set xmlns:D=\"DAV:\"/>"
+        }
+      }
+    },
+    {
+      "name": "malformed-ace-missing-grant-or-deny",
+      "operation": {"kind": "explicit_props"},
+      "response": {
+        "status": 207,
+        "prop_statuses": {
+          "{DAV:}owner": 200,
+          "{DAV:}group": 200,
+          "{DAV:}supported-privilege-set": 200,
+          "{DAV:}current-user-privilege-set": 200,
+          "{DAV:}acl": 200,
+          "{DAV:}acl-restrictions": 200,
+          "{DAV:}inherited-acl-set": 200,
+          "{DAV:}principal-collection-set": 200
+        },
+        "prop_xml": {
+          "{DAV:}owner": "<D:owner xmlns:D=\"DAV:\"/>",
+          "{DAV:}group": "<D:group xmlns:D=\"DAV:\"/>",
+          "{DAV:}acl": "<D:acl xmlns:D=\"DAV:\"><D:ace><D:principal><D:all/></D:principal></D:ace></D:acl>",
+          "{DAV:}acl-restrictions": "<D:acl-restrictions xmlns:D=\"DAV:\"/>",
+          "{DAV:}inherited-acl-set": "<D:inherited-acl-set xmlns:D=\"DAV:\"/>",
+          "{DAV:}principal-collection-set": "<D:principal-collection-set xmlns:D=\"DAV:\"/>"
+        }
+      }
+    },
+    {
+      "name": "allprop-leaks-owner-and-cups",
+      "operation": {"kind": "allprop"},
+      "response": {
+        "status": 207,
+        "returned_props": ["{DAV:}resourcetype", "{DAV:}owner", "{DAV:}current-user-privilege-set"]
+      }
+    },
+    {
+      "name": "options-missing-access-control",
+      "operation": {"kind": "options"},
+      "response": {
+        "status": 200,
+        "dav_tokens": ["1", "calendar-access"]
+      }
+    }
+  ]
+}

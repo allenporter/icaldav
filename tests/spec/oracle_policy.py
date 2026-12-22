@@ -113,6 +113,19 @@ class CopyDeadPropertiesMode(StrEnum):
     MAY_OMIT = "MAY_OMIT"
 
 
+class AclAllpropMode(StrEnum):
+    """RFC 3744 §5 (SHOULD NOT): whether PROPFIND DAV:allprop omits ACL live properties.
+
+    RFC 3744 §5 states that PROPFIND allprop SHOULD NOT return the names and
+    values of the access control properties defined in Section 5.
+    - `EXCLUDE`: PROPFIND DAV:allprop MUST omit Section 5 ACL properties.
+    - `MAY_INCLUDE`: PROPFIND DAV:allprop may include Section 5 ACL properties.
+    """
+
+    EXCLUDE = "EXCLUDE"
+    MAY_INCLUDE = "MAY_INCLUDE"
+
+
 _MODE_ENUM_BY_FIELD: dict[str, type[StrEnum]] = {
     "identical_put_etag_mode": IdenticalPutEtagMode,
     "put_etag_mode": PutEtagMode,
@@ -123,6 +136,7 @@ _MODE_ENUM_BY_FIELD: dict[str, type[StrEnum]] = {
     "non_standard_filter_support_mode": NonStandardFilterSupportMode,
     "member_proppatch_etag_mode": MemberProppatchEtagMode,
     "copy_dead_properties_mode": CopyDeadPropertiesMode,
+    "acl_allprop_mode": AclAllpropMode,
 }
 
 
@@ -149,6 +163,7 @@ class PolicyConfig:
         MemberProppatchEtagMode.PRESERVE
     )
     copy_dead_properties_mode: CopyDeadPropertiesMode = CopyDeadPropertiesMode.DUPLICATE
+    acl_allprop_mode: AclAllpropMode = AclAllpropMode.EXCLUDE
     caldav_precondition_statuses: frozenset[int] = frozenset({403, 409})
 
 
