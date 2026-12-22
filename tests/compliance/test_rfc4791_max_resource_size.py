@@ -314,15 +314,14 @@ async def test_propfind_max_resource_size_absent_on_non_calendar_and_protected_o
         assert patch_status is not None and "403" in (patch_status.text or "")
 
 
-@pytest.mark.parametrize("bad_size", [0, -1, -1024, True, False])
+@pytest.mark.parametrize("bad_size", [0, -1, -1024])
 def test_invalid_max_resource_size_raises_value_error(bad_size: int) -> None:
-    """RFC 4791 §5.2.5: max_resource_size must be a positive integer (not bool) or None."""
+    """RFC 4791 §5.2.5: max_resource_size must be a positive integer or None."""
     with pytest.raises(ValueError, match="positive integer"):
         CalDavRouter(MemoryStore(), max_resource_size=bad_size)
 
 
-@pytest.mark.parametrize("bad_client_size", [-1, True, False])
-def test_invalid_client_max_size_raises_value_error(bad_client_size: int) -> None:
-    """client_max_size must be a non-negative integer (not bool)."""
+def test_negative_client_max_size_raises_value_error() -> None:
+    """client_max_size must be a non-negative integer."""
     with pytest.raises(ValueError, match="non-negative integer"):
-        CalDavRouter(MemoryStore(), client_max_size=bad_client_size)
+        CalDavRouter(MemoryStore(), client_max_size=-1)

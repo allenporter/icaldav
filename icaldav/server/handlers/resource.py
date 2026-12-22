@@ -14,7 +14,6 @@ from urllib.parse import SplitResult, unquote, urlsplit
 
 from aiohttp import web
 
-from icaldav.engine.core import validate_max_resource_size
 from icaldav.engine.validation import extract_calendar_uid, validate_calendar_object
 from icaldav.server.handlers.decorators import path_args
 from icaldav.store.types import (
@@ -28,7 +27,6 @@ from icaldav.xml.namespaces import (
     CALDAV,
     CALSERVER,
     DAV,
-    DEFAULT_MAX_RESOURCE_SIZE,
     CalDavProp,
     CalServerProp,
     DavProp,
@@ -339,10 +337,10 @@ class ResourceHandler:
         self,
         store: LocalStore,
         *,
-        max_resource_size: int | None = DEFAULT_MAX_RESOURCE_SIZE,
+        max_resource_size: int | None,
     ) -> None:
         self.store = store
-        self.max_resource_size = validate_max_resource_size(max_resource_size)
+        self.max_resource_size = max_resource_size
 
     @path_args
     async def handle_get(

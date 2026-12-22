@@ -41,7 +41,6 @@ from icaldav.xml.namespaces import (
     CALDAV,
     CALSERVER,
     DAV,
-    DEFAULT_MAX_RESOURCE_SIZE,
     DEFAULT_SUPPORTED_COMPONENTS,
     CalDavProp,
     CalDavReport,
@@ -215,26 +214,11 @@ def _resolve_explicit_props(
     return ok_props, err_props
 
 
-def validate_max_resource_size(value: int | None) -> int | None:
-    """Validate an optional positive integer byte limit for CALDAV:max-resource-size (RFC 4791 §5.2.5)."""
-    if value is not None and (
-        isinstance(value, bool) or not isinstance(value, int) or value <= 0
-    ):
-        raise ValueError(
-            f"max_resource_size must be a positive integer or None, got {value!r}"
-        )
-    return value
-
-
 class CoreWebDavEngine:
     """Logical execution core evaluating WebDAV and CalDAV query specifications."""
 
-    def __init__(
-        self,
-        *,
-        max_resource_size: int | None = DEFAULT_MAX_RESOURCE_SIZE,
-    ) -> None:
-        self.max_resource_size = validate_max_resource_size(max_resource_size)
+    def __init__(self, *, max_resource_size: int | None = None) -> None:
+        self.max_resource_size = max_resource_size
 
     def _evaluate_target(
         self,

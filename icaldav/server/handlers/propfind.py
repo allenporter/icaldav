@@ -12,7 +12,6 @@ from icaldav.engine.models import PropfindQuery
 from icaldav.server.handlers.decorators import path_args
 from icaldav.store.principal import InMemoryPrincipalStore, PrincipalStore
 from icaldav.store.types import LocalStore
-from icaldav.xml.namespaces import DEFAULT_MAX_RESOURCE_SIZE
 from icaldav.xml.propfind.request import parse_propfind_request
 from icaldav.xml.propfind.response import build_propfind_response_xml
 
@@ -25,7 +24,7 @@ class PropfindHandler:
         store: LocalStore,
         principal_store: PrincipalStore | None = None,
         *,
-        max_resource_size: int | None = DEFAULT_MAX_RESOURCE_SIZE,
+        max_resource_size: int | None,
     ) -> None:
         self.store = store
         self.principal_store = principal_store or InMemoryPrincipalStore()

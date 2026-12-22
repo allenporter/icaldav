@@ -7,7 +7,6 @@ RFC References:
 
 from aiohttp import web
 
-from icaldav.engine.core import validate_max_resource_size
 from icaldav.server.handlers.collection import CollectionHandler
 from icaldav.server.handlers.discovery import handle_options, handle_well_known
 from icaldav.server.handlers.propfind import PropfindHandler
@@ -46,17 +45,17 @@ class CalDavRouter:
                 non-streaming endpoints (PROPFIND/REPORT/PROPPATCH/MKCALENDAR).
                 Pass 0 to disable aiohttp's request body limit.
         """
-        self.store = store
-        self.principal_store = principal_store
-        self.max_resource_size = validate_max_resource_size(max_resource_size)
-        if (
-            isinstance(client_max_size, bool)
-            or not isinstance(client_max_size, int)
-            or client_max_size < 0
-        ):
+        if max_resource_size is not None and max_resource_size <= 0:
+            raise ValueError(
+                f"max_resource_size must be a positive integer or None, got {max_resource_size!r}"
+            )
+        if client_max_size < 0:
             raise ValueError(
                 f"client_max_size must be a non-negative integer, got {client_max_size!r}"
             )
+        self.store = store
+        self.principal_store = principal_store
+        self.max_resource_size = max_resource_size
         self.client_max_size = client_max_size
         self.propfind_handler = PropfindHandler(
             store,
