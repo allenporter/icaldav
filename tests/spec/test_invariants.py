@@ -23,10 +23,11 @@ from .invariant_registry import (
 )
 from .invariant_schema import InvariantExample, SpecInvariant, load_all_invariants
 from .oracle_policy import (
+    ICALDAV_SERVER_POLICY,
+    AclAllpropMode,
     CopyDeadPropertiesMode,
     DeleteMissingIfMatchMode,
     FailedMutationSyncTokenMode,
-    ICALDAV_SERVER_POLICY,
     IdenticalPutEtagMode,
     MemberProppatchEtagMode,
     MultigetOutOfScopeMode,
@@ -663,4 +664,33 @@ def test_policy_copy_dead_properties_mode() -> None:
     # RFC 4918 §9.9.1: MOVE MUST move dead properties even under CopyDeadPropertiesMode.MAY_OMIT
     assert evaluate_invariant(
         "copymove_state_props_and_sync", ex_move_omitted, policy=pol_omit
+    )
+
+
+def test_policy_acl_allprop_mode() -> None:
+    """AclAllpropMode toggles EXCLUDE vs MAY_INCLUDE for Section 5 ACL props in allprop."""
+    ex_leaked = InvariantExample(
+        name="allprop-with-acl-props",
+        operation={"kind": "allprop"},
+        response={
+            "status": 207,
+            "returned_props": [
+                "{DAV:}resourcetype",
+                "{DAV:}owner",
+                "{DAV:}current-user-privilege-set",
+            ],
+        },
+    )
+    pol_exclude = policy_from_modes({"acl_allprop_mode": AclAllpropMode.EXCLUDE.value})
+    pol_include = policy_from_modes(
+        {"acl_allprop_mode": AclAllpropMode.MAY_INCLUDE.value}
+    )
+    assert evaluate_invariant(
+        "acl_live_properties_and_discovery", ex_leaked, policy=pol_exclude
+    )
+    assert (
+        evaluate_invariant(
+            "acl_live_properties_and_discovery", ex_leaked, policy=pol_include
+        )
+        == []
     )
