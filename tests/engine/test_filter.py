@@ -4,7 +4,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from icaldav.filter import (
+from icaldav.engine.filter import (
     CompFilter,
     InvalidFilterError,
     ParamFilter,
@@ -14,6 +14,7 @@ from icaldav.filter import (
     UnsupportedCollationError,
     UnsupportedFilterError,
     matches_comp_filter,
+    parse_time_range,
     validate_comp_filter,
 )
 
@@ -1072,3 +1073,16 @@ def test_multi_component_time_range_and_prop_filter_no_split_brain() -> None:
         ],
     )
     assert matches_comp_filter(two_events_ics, same_comp_filter) is True
+
+
+@pytest.mark.parametrize(
+    "tr",
+    [
+        TimeRange(start=None, end="00010101T000000Z"),
+        TimeRange(start="99991231T235959Z", end=None),
+    ],
+)
+def test_parse_time_range_allows_open_ended_sentinel_boundaries(tr: TimeRange) -> None:
+    """Open-ended time ranges at min/max UTC boundaries remain valid per RFC 4791 §9.9."""
+    start_dt, end_dt = parse_time_range(tr)
+    assert start_dt <= end_dt

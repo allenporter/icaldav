@@ -19,9 +19,10 @@ from icaldav.client.sync import (
     CalDavSyncManager,
     SyncPath,
 )
+from icaldav.engine.models import ReportResource
 from icaldav.server.router import create_app
 from icaldav.store.memory import MemoryStore
-from icaldav.store.types import ReportResource, ResourcePath
+from icaldav.store.types import ResourcePath
 
 SAMPLE_ICS_1 = """BEGIN:VCALENDAR
 VERSION:2.0

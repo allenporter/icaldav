@@ -7,7 +7,6 @@ RFC References:
 
 from aiohttp import web
 
-from icaldav.engine.core import CoreWebDavEngine
 from icaldav.server.context import ServerContext
 from icaldav.server.handlers.acl import AclHandler
 from icaldav.server.handlers.collection import CollectionHandler
@@ -57,11 +56,9 @@ class CalDavRouter:
                 f"client_max_size must be a non-negative integer, got {client_max_size!r}"
             )
         resolved_principal_store = principal_store or InMemoryPrincipalStore()
-        engine = CoreWebDavEngine(max_resource_size=max_resource_size)
         self.ctx = ServerContext(
             store=store,
             principal_store=resolved_principal_store,
-            engine=engine,
             max_resource_size=max_resource_size,
         )
         self.store = store

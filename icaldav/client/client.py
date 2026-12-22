@@ -18,7 +18,8 @@ import aiohttp
 
 from icaldav.client.auth import AuthProfile
 from icaldav.client.exceptions import CalDavAuthError
-from icaldav.store.types import PropertyTag, ReportResource
+from icaldav.engine.models import ReportResource
+from icaldav.store.types import PropertyTag
 from icaldav.xml.propfind import (
     PropfindItem,
     build_propfind_xml,

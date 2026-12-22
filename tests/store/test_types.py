@@ -87,6 +87,12 @@ def test_propfind_item_properties() -> None:
     assert item_404.is_calendar is False
     assert item_404.etag is None
 
+    # Mutating href or propstats does not return stale cached values
+    item_file.href = "/work/event2.ics/"
+    item_file.propstats[0].properties["getetag"] = '"etag-updated"'
+    assert item_file.normalized_href == "/work/event2.ics"
+    assert item_file.normalized_etag == "etag-updated"
+
 
 def test_sync_token_parsing_and_formatting() -> None:
     """Test SyncToken parsing, sequence extraction, and formatting."""

@@ -102,8 +102,8 @@ async def test_router_default_max_resource_size_alignment() -> None:
 
 
 @pytest.mark.asyncio
-async def test_router_shares_single_principal_store_and_engine() -> None:
-    """All handlers share one ServerContext, PrincipalStore, and CoreWebDavEngine."""
+async def test_router_shares_single_principal_store_and_context() -> None:
+    """All handlers share one ServerContext and PrincipalStore."""
     store = MemoryStore()
     router = CalDavRouter(store, max_resource_size=4096)
 
@@ -118,8 +118,7 @@ async def test_router_shares_single_principal_store_and_engine() -> None:
         assert handler.ctx is router.ctx
         assert handler.ctx.principal_store is router.principal_store
 
-    assert router.report_handler.ctx.engine is router.propfind_handler.ctx.engine
-    assert router.report_handler.ctx.engine.max_resource_size == 4096
+    assert router.ctx.max_resource_size == 4096
 
 
 @pytest.mark.asyncio

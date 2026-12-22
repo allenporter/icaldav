@@ -59,11 +59,11 @@ from ical.exceptions import CalendarError
 
 from icaldav.client.client import CalDavClient
 from icaldav.client.exceptions import CalDavError
+from icaldav.engine.models import ReportResource
 from icaldav.store.types import (
     CalendarResource,
     CollectionPath,
     LocalStore,
-    ReportResource,
     ResourcePath,
 )
 

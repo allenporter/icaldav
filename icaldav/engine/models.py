@@ -6,11 +6,102 @@ RFC References:
     - RFC 6578: Collection Synchronization
 """
 
-from dataclasses import dataclass, field
-from typing import Any
+from __future__ import annotations
 
-from icaldav.filter import CompFilter, TimeRange
-from icaldav.store.types import PropertyTag, ReportResource
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
+from enum import StrEnum
+
+from icaldav.engine.acl import AccessControlEntry, SupportedPrivilege
+from icaldav.engine.filter import CompFilter, TimeRange
+from icaldav.engine.validation import extract_calendar_uid
+from icaldav.store.types import PrincipalInfo, PropertyTag, ResourcePath
+
+type PropertyValue = (
+    str
+    | int
+    | Sequence[str]
+    | Sequence[PropertyTag]
+    | Sequence[SupportedPrivilege]
+    | Sequence[AccessControlEntry]
+)
+
+
+class ResourceKind(StrEnum):
+    """Resource entity classification for WebDAV/CalDAV resources."""
+
+    PRINCIPAL = "principal"
+    ROOT = "root"
+    CALENDAR = "calendar"
+    RESOURCE = "resource"
+
+
+@dataclass(frozen=True)
+class ResourceTarget:
+    """Domain model capturing target resource context for WebDAV property responses.
+
+    Attributes:
+        href: Canonical relative URI path string (e.g. "/", "/principals/user/", "/work/").
+        kind: Explicit ResourceKind classification.
+        displayname: Optional human-readable display name string.
+        etag: Optional entity tag string for cache control.
+        sync_token: Optional synchronization token URI for RFC 6578 WebDAV Sync.
+        principal: Optional PrincipalInfo metadata object for WebDAV autodiscovery properties.
+        custom_properties: Optional mapping of custom property tags to string values.
+    """
+
+    href: str
+    kind: ResourceKind
+    displayname: str | None = None
+    etag: str | None = None
+    sync_token: str | None = None
+    principal: PrincipalInfo | None = None
+    custom_properties: dict[PropertyTag, str] | None = None
+    max_resource_size: int | None = None
+    """Optional maximum calendar object resource size in octets (RFC 4791 §5.2.5)."""
+
+    acl_json: str | None = None
+    """Optional serialized per-resource ACL JSON (RFC 3744 §5.5, §8.1)."""
+
+    owner_href: str | None = None
+    """Optional canonical owner principal URL for ACL evaluation and DAV:owner (RFC 3744 §5.1)."""
+
+
+@dataclass
+class ReportResource:
+    """A single resource entry in a REPORT 207 Multi-Status response.
+
+    Attributes:
+        href: Resource URI path.
+        etag: Entity tag for version tracking.
+        ics_data: Raw iCalendar content, if requested via calendar-data property.
+    """
+
+    href: str
+    etag: str
+    ics_data: str | None = None
+
+    @property
+    def normalized_etag(self) -> str:
+        """Return the entity tag stripped of surrounding quotes."""
+        return self.etag.strip('"')
+
+    @property
+    def resource_path(self) -> ResourcePath:
+        """Return the strongly-typed ResourcePath object for this resource."""
+        return ResourcePath.parse(self.href)
+
+    @property
+    def normalized_href(self) -> str:
+        """Return the canonical normalized URI href string for this resource."""
+        return self.resource_path.canonical
+
+    @property
+    def extracted_uid(self) -> str | None:
+        """Extract iCalendar UID from raw ics_data using the RFC 5545 parser."""
+        if not self.ics_data:
+            return None
+        return extract_calendar_uid(self.ics_data)
 
 
 @dataclass(frozen=True)
@@ -54,7 +145,6 @@ class CalendarQuery:
     """
 
     comp_filter: CompFilter
-    time_range: TimeRange | None = None
     props: list[PropertyTag] = field(default_factory=list)
 
 
@@ -113,7 +203,7 @@ class PropstatBlock:
     """
 
     status_code: int
-    properties: dict[PropertyTag, Any] = field(default_factory=dict)
+    properties: Mapping[PropertyTag, PropertyValue | None] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)

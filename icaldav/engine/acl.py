@@ -250,39 +250,36 @@ def _normalize_principal_href(href: str) -> str:
 def _ace_matches_principal(
     ace: AccessControlEntry,
     *,
-    current_principal_href: str | None,
-    owner_href: str | None = None,
-    resource_href: str | None = None,
+    norm_principal: str | None,
+    norm_owner: str | None = None,
+    norm_resource: str | None = None,
 ) -> bool:
     """Evaluate RFC 3744 §5.5.1 principal matching (including `<DAV:invert>`)."""
     kind = ace.principal_kind
     if kind == PrincipalMatchKind.ALL:
         matched = True
     elif kind == PrincipalMatchKind.AUTHENTICATED:
-        matched = current_principal_href is not None
+        matched = norm_principal is not None
     elif kind == PrincipalMatchKind.UNAUTHENTICATED:
-        matched = current_principal_href is None
+        matched = norm_principal is None
     elif kind == PrincipalMatchKind.HREF:
         matched = (
-            current_principal_href is not None
+            norm_principal is not None
             and ace.principal_href is not None
-            and _normalize_principal_href(current_principal_href)
-            == _normalize_principal_href(ace.principal_href)
+            and norm_principal == _normalize_principal_href(ace.principal_href)
         )
     elif kind == PrincipalMatchKind.SELF:
         matched = (
-            current_principal_href is not None
-            and resource_href is not None
-            and _normalize_principal_href(current_principal_href)
-            == _normalize_principal_href(resource_href)
+            norm_principal is not None
+            and norm_resource is not None
+            and norm_principal == norm_resource
         )
     elif kind == PrincipalMatchKind.PROPERTY:
         matched = (
             ace.principal_property == _OWNER_PROPERTY_TAG
-            and current_principal_href is not None
-            and owner_href is not None
-            and _normalize_principal_href(current_principal_href)
-            == _normalize_principal_href(owner_href)
+            and norm_principal is not None
+            and norm_owner is not None
+            and norm_principal == norm_owner
         )
     else:
         matched = False
@@ -320,19 +317,36 @@ def evaluate_privileges(
       privileges were denied.
     - Empty or non-matching ACLs fail closed (return `[]`).
     """
+    is_default = supported_privileges is DEFAULT_SUPPORTED_PRIVILEGES
     descendants = (
         _DEFAULT_PRIVILEGE_DESCENDANTS
-        if supported_privileges is DEFAULT_SUPPORTED_PRIVILEGES
+        if is_default
         else _build_privilege_descendants(supported_privileges)
+    )
+    non_abstract = (
+        ALL_NON_ABSTRACT_PRIVILEGES
+        if is_default
+        else flatten_non_abstract_privileges(supported_privileges)
+    )
+    norm_principal = (
+        _normalize_principal_href(current_principal_href)
+        if current_principal_href is not None
+        else None
+    )
+    norm_owner = (
+        _normalize_principal_href(owner_href) if owner_href is not None else None
+    )
+    norm_resource = (
+        _normalize_principal_href(resource_href) if resource_href is not None else None
     )
     granted: set[PropertyTag] = set()
     denied: set[PropertyTag] = set()
     for ace in aces:
         if not _ace_matches_principal(
             ace,
-            current_principal_href=current_principal_href,
-            owner_href=owner_href,
-            resource_href=resource_href,
+            norm_principal=norm_principal,
+            norm_owner=norm_owner,
+            norm_resource=norm_resource,
         ):
             continue
         if ace.grant:
@@ -342,7 +356,7 @@ def evaluate_privileges(
 
     return [
         priv
-        for priv in flatten_non_abstract_privileges(supported_privileges)
+        for priv in non_abstract
         if priv in granted and not (descendants.get(priv, frozenset()) & denied)
     ]
 

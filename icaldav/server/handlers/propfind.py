@@ -8,6 +8,7 @@ RFC Reference:
 from aiohttp import web
 
 from icaldav.engine.models import PropfindQuery
+from icaldav.engine.properties import evaluate_propfind
 from icaldav.server.access import (
     check_privileges,
     current_user,
@@ -15,7 +16,7 @@ from icaldav.server.access import (
 )
 from icaldav.server.context import ServerContext
 from icaldav.server.http import parse_depth_header, resource_path, xml_response
-from icaldav.store.types import CollectionPath, PropertyTag
+from icaldav.store.types import CalendarResource, CollectionPath, PropertyTag
 from icaldav.xml.namespaces import DAV, DavPrivilege, DavProp
 from icaldav.xml.propfind import build_propfind_response_xml, parse_propfind_request
 
@@ -69,7 +70,7 @@ class PropfindHandler:
         ):
             return denied
 
-        allowed_children: set[str] | None = None
+        child_resources: list[CalendarResource] | None = None
         if is_collection and depth > 0 and current_user(request) is not None:
             resources = await self.ctx.store.get_resources(CollectionPath.parse(href))
             allowed_children = await filter_hrefs_by_privileges(
@@ -79,6 +80,10 @@ class PropfindHandler:
                 required_privs,
                 require_all=True,
             )
+            if allowed_children is not None:
+                child_resources = [
+                    res for res in resources if res.href in allowed_children
+                ]
 
         query = PropfindQuery(
             href=href,
@@ -87,11 +92,12 @@ class PropfindHandler:
             user_id=current_user(request),
         )
         try:
-            multistatus = await self.ctx.engine.evaluate_propfind(
+            multistatus = await evaluate_propfind(
                 self.ctx.store,
                 self.ctx.principal_store,
                 query,
-                allowed_child_hrefs=allowed_children,
+                max_resource_size=self.ctx.max_resource_size,
+                resources=child_resources,
             )
         except FileNotFoundError as err:
             return web.Response(status=404, text=str(err))
