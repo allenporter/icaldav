@@ -23,7 +23,10 @@ than duplicating their rules here.
    ```
    *(For an open GitHub PR, use `gh pr diff <pr>` and `gh pr view <pr>`.)*
 2. Verify focus and repo hygiene (`AGENTS.md` §1): single cohesive change,
-   no unrelated refactors, and no incidental `uv.lock` diffs.
+   no unrelated refactors, no oversized multi-concern PRs that should be split,
+   no speculative "last 10%" complexity (unrequested warning logs, unused
+   error-reporting surfaces, or gratuitous signature churn), and no incidental
+   `uv.lock` diffs.
 3. Check module boundaries (`AGENTS.md` §3):
    - Server handlers (`icaldav/server/handlers/`) MUST NOT import `xml.etree`
      directly; XML parsing/serialization belongs in `icaldav/xml/` and domain
@@ -52,10 +55,12 @@ diff to check:
    `tests/spec/oracle_policy.py` where RFCs permit multiple compliant behaviors,
    and exact wire behavior (status codes, XML namespaces, ETag/sync-token
    semantics, preconditions).
-2. **Security, concurrency, and resource safety**: untrusted-input bounds
-   (XML depth/DTD, request/href limits, recurrence bounds), fail-closed auth
-   and ACL evaluation, atomic file writes and permissions, race/TOCTOU risks,
-   and leaked sessions/file descriptors.
+2. **Security, concurrency, resource safety & hot-path performance**:
+   untrusted-input bounds (XML depth/DTD, request/href limits, recurrence
+   bounds), fail-closed auth and ACL evaluation, atomic file writes and
+   permissions, race/TOCTOU risks, leaked sessions/file descriptors, and
+   hot-path regressions in `icaldav/xml/` or `icaldav/engine/` (e.g., redundant
+   full-DOM parses or per-line regexes where a single boundary check suffices).
 3. **Contract consistency & simplicity**: no dead state, silent fallbacks,
    unreachable branches, suppressions (`# type: ignore`, `# noqa`), `C901 > 8`,
    widened `Any` signatures / sentinel keys, mutable state in read-only
@@ -65,8 +70,9 @@ diff to check:
 
 1. **Docstrings & comments (`AGENTS.md` §4)**: verify public/method docstrings
    describe the caller-facing contract in plain English without leaking
-   internal mechanics, with non-obvious *why* rationale in brief inline
-   comments.
+   internal mechanics, with non-obvious *why* rationale stated once in a brief
+   inline comment (flag decorative section-banner "AI-slop" comments and
+   repeated version/issue boilerplate across code, docs, and tests).
 2. **PR description**: when reviewing an open PR (skipped for pre-PR local
    diffs), verify the description explains in plain English what was broken or
    missing before, what the change does behaviorally (and states upfront if the
@@ -75,9 +81,11 @@ diff to check:
 3. **Tests (`AGENTS.md` §5)**: verify tests live in the matching
    `test_<module>.py` (and `tests/spec/` for protocol/spec changes), assert
    exact observable wire/domain behavior without silent normalization, avoid
-   `_assert_*` wrappers, and stay proportional to the production diff
-   (extending existing tests rather than duplicating them or adding synthetic
-   stub subclasses for contrived edge cases).
+   `_assert_*` wrappers, `if/else` conditionals inside test bodies, and
+   `monkeypatch.setattr` on private internals, and stay proportional in both
+   diff size and wall-clock runtime to their bug-finding ROI (extending
+   existing tests rather than duplicating them or adding synthetic stub
+   subclasses for contrived edge cases).
 
 ## Step 4: Verify & Triage Findings
 
@@ -90,9 +98,13 @@ diff to check:
    - **Blocking**: bugs, RFC/spec violations, security/concurrency defects,
      regressions, layer violations, architectural or API design flaws (parallel
      object hierarchies, competing public APIs, mutating out-parameters, or
-     mutable output state in read-only contexts), or failing CI/checks.
-   - **High-Signal Non-Blocking**: clear simplifications, plain-English
-     docstring/PR description fixes, or trimming redundant/bloated tests.
+     mutable output state in read-only contexts), hot-path performance
+     regressions, oversized multi-concern PRs that should be split, or failing
+     CI/checks.
+   - **High-Signal Non-Blocking**: clear simplifications, cutting speculative
+     "last 10%" bloat (e.g., noisy warnings + `caplog` plumbing, gratuitous
+     signature churn), plain-English docstring/PR description fixes, removing
+     decorative AI-slop comments, or trimming redundant/slow/bloated tests.
    - **Deferred / Skipped**: contrived edge cases requiring speculative shims
      or synthetic stub tests, or out-of-scope refactors.
 
