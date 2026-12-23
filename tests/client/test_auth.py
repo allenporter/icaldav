@@ -1,7 +1,14 @@
 """Unit tests for AuthStore credential manager."""
 
+import builtins
+import errno
 import json
+import os
+import subprocess
+import sys
+import tempfile
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -329,3 +336,315 @@ def test_auth_store_ignores_unset_or_invalid_xdg_config_home(
         monkeypatch.setenv("XDG_CONFIG_HOME", xdg_value)
 
     assert AuthStore().config_path == DEFAULT_AUTH_PATH
+
+
+def test_auth_store_preserves_default_profile_across_hosts(tmp_path: Path) -> None:
+    """Test saving a secondary host preserves 'default' unless set_default=True."""
+    config_file = tmp_path / "auth.json"
+    auth_store = AuthStore(config_file)
+
+    p1 = AuthProfile(
+        server_url="https://primary.example.com", username="alice", password="pw1"
+    )
+    p2 = AuthProfile(
+        server_url="https://secondary.example.com", username="bob", password="pw2"
+    )
+    p3 = AuthProfile(
+        server_url="https://tertiary.example.com", username="carol", password="pw3"
+    )
+
+    auth_store.save_profile(p1)
+    auth_store.save_profile(p2)
+    raw = json.loads(config_file.read_text(encoding="utf-8"))
+    assert set(raw) == {"primary.example.com", "secondary.example.com", "default"}
+    assert raw["default"]["password"] == "pw1"
+    assert raw["secondary.example.com"]["password"] == "pw2"
+    default_profile = auth_store.get_profile()
+    assert default_profile is not None
+    assert default_profile.username == "alice"
+
+    auth_store.save_profile(p3, set_default=True)
+    raw = json.loads(config_file.read_text(encoding="utf-8"))
+    assert set(raw) == {
+        "primary.example.com",
+        "secondary.example.com",
+        "tertiary.example.com",
+        "default",
+    }
+    assert raw["primary.example.com"]["password"] == "pw1"
+    assert raw["secondary.example.com"]["password"] == "pw2"
+    assert raw["tertiary.example.com"]["password"] == "pw3"
+    assert raw["default"]["password"] == "pw3"
+    default_profile = auth_store.get_profile()
+    assert default_profile is not None
+    assert default_profile.username == "carol"
+
+
+def test_auth_store_refreshes_default_on_same_origin_update(tmp_path: Path) -> None:
+    """Test updating the default origin refreshes 'default' without scheme downgrade."""
+    config_file = tmp_path / "auth.json"
+    auth_store = AuthStore(config_file)
+
+    auth_store.save_profile(
+        AuthProfile(
+            server_url="https://primary.example.com", username="alice", password="old"
+        )
+    )
+    auth_store.save_profile(
+        AuthProfile(
+            server_url="https://primary.example.com/calendars",
+            username="alice",
+            password="new",
+        )
+    )
+    raw = json.loads(config_file.read_text(encoding="utf-8"))
+    assert raw["default"]["password"] == "new"
+    assert raw["primary.example.com"]["password"] == "new"
+
+    # Different scheme must not downgrade the stored default entry.
+    auth_store.save_profile(
+        AuthProfile(
+            server_url="http://primary.example.com", username="alice", password="plain"
+        )
+    )
+    raw = json.loads(config_file.read_text(encoding="utf-8"))
+    assert raw["default"]["server_url"] == "https://primary.example.com/calendars"
+    assert raw["default"]["password"] == "new"
+
+
+def test_auth_store_does_not_overwrite_legacy_default_entry(tmp_path: Path) -> None:
+    """Test saving a host profile does not clobber a pre-existing legacy 'default'."""
+    config_file = tmp_path / "auth.json"
+    config_file.write_text(
+        json.dumps({"default": {"username": "legacy"}}), encoding="utf-8"
+    )
+    auth_store = AuthStore(config_file)
+
+    auth_store.save_profile(
+        AuthProfile(server_url="https://caldav.example.com", username="alice")
+    )
+    raw = json.loads(config_file.read_text(encoding="utf-8"))
+    assert raw["default"]["username"] == "legacy"
+    assert raw["default"]["server_url"] == ""
+    assert raw["caldav.example.com"]["username"] == "alice"
+
+
+@pytest.mark.parametrize("default_url", ["", "default", "https://default"])
+def test_auth_store_default_key_collision(tmp_path: Path, default_url: str) -> None:
+    """Test host_key == 'default' shares the 'default' slot in the current schema."""
+    config_file = tmp_path / "auth.json"
+    auth_store = AuthStore(config_file)
+
+    auth_store.save_profile(
+        AuthProfile(server_url="https://primary.example.com", username="primary")
+    )
+    auth_store.save_profile(AuthProfile(server_url=default_url, username="colliding"))
+    raw = json.loads(config_file.read_text(encoding="utf-8"))
+    assert raw["default"]["username"] == "colliding"
+    assert raw["primary.example.com"]["username"] == "primary"
+
+    auth_store.save_profile(
+        AuthProfile(server_url="https://other.example.com", username="other"),
+        set_default=True,
+    )
+    raw = json.loads(config_file.read_text(encoding="utf-8"))
+    assert raw["default"]["username"] == "other"
+    if default_url == "https://default":
+        assert auth_store.get_profile("https://default/calendars") is None
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX mode semantics")
+def test_auth_store_tightens_existing_file_permissions_atomically(
+    tmp_path: Path,
+) -> None:
+    """Test save_profile replaces a loose 0o644 file with a new 0o600 inode."""
+    config_file = tmp_path / "auth.json"
+    config_file.write_text(
+        json.dumps(
+            {
+                "existing.example.com": {
+                    "server_url": "https://existing.example.com",
+                    "username": "existing",
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    os.chmod(config_file, 0o644)
+    old_stat = config_file.stat()
+    assert old_stat.st_mode & 0o777 == 0o644
+
+    AuthStore(config_file).save_profile(
+        AuthProfile(server_url="https://new.example.com", username="new")
+    )
+
+    new_stat = config_file.stat()
+    assert new_stat.st_mode & 0o777 == 0o600
+    assert new_stat.st_ino != old_stat.st_ino
+    saved = json.loads(config_file.read_text(encoding="utf-8"))
+    assert saved["existing.example.com"]["username"] == "existing"
+    assert saved["new.example.com"]["username"] == "new"
+    assert list(tmp_path.iterdir()) == [config_file]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX umask/mode semantics")
+@pytest.mark.parametrize("umask_value", [0o777, 0o000])
+def test_auth_store_enforces_0o600_under_umask(
+    tmp_path: Path, umask_value: int
+) -> None:
+    """Test save_profile writes exact 0o600 mode regardless of process umask."""
+    config_file = tmp_path / "auth.json"
+    repo_root = str(Path(__file__).resolve().parents[2])
+    env = os.environ.copy()
+    existing_pythonpath = env.get("PYTHONPATH")
+    env["PYTHONPATH"] = (
+        f"{repo_root}{os.pathsep}{existing_pythonpath}"
+        if existing_pythonpath
+        else repo_root
+    )
+    script = (
+        "import os; from pathlib import Path; "
+        "from icaldav.client.auth import AuthProfile, AuthStore; "
+        f"os.umask({umask_value:#o}); "
+        f"AuthStore(Path({str(config_file)!r})).save_profile("
+        "AuthProfile(server_url='https://caldav.example.com', username='alice'))"
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", script],
+        check=False,
+        capture_output=True,
+        text=True,
+        env=env,
+        timeout=15,
+    )
+    assert result.returncode == 0, result.stderr
+    assert config_file.stat().st_mode & 0o777 == 0o600
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX mode/fchmod semantics")
+@pytest.mark.parametrize("failure_point", ["fchmod", "open", "dump", "replace"])
+def test_auth_store_atomic_write_failure_preserves_existing_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure_point: str
+) -> None:
+    """Test failed atomic writes preserve original file, close fd, and clean temp."""
+    config_file = tmp_path / "auth.json"
+    original_bytes = json.dumps(
+        {
+            "keep.example.com": {
+                "server_url": "https://keep.example.com",
+                "username": "keep",
+            }
+        }
+    ).encode("utf-8")
+    config_file.write_bytes(original_bytes)
+    os.chmod(config_file, 0o644)
+    old_stat = config_file.stat()
+
+    captured_fds: list[int] = []
+    real_mkstemp = tempfile.mkstemp
+
+    def tracking_mkstemp(*args: Any, **kwargs: Any) -> tuple[int, str]:
+        fd, name = real_mkstemp(*args, **kwargs)
+        captured_fds.append(fd)
+        return fd, name
+
+    monkeypatch.setattr(tempfile, "mkstemp", tracking_mkstemp)
+
+    def boom(*_args: Any, **_kwargs: Any) -> Any:
+        raise RuntimeError(f"boom at {failure_point}")
+
+    if failure_point == "fchmod":
+        monkeypatch.setattr(os, "fchmod", boom)
+    elif failure_point == "open":
+        real_open = builtins.open
+
+        def failing_open(file: Any, *args: Any, **kwargs: Any) -> Any:
+            if isinstance(file, int):
+                raise RuntimeError("boom at open")
+            return real_open(file, *args, **kwargs)
+
+        monkeypatch.setattr(builtins, "open", failing_open)
+    elif failure_point == "dump":
+        monkeypatch.setattr(json, "dump", boom)
+    else:
+        monkeypatch.setattr(os, "replace", boom)
+
+    with pytest.raises(RuntimeError, match=f"boom at {failure_point}"):
+        AuthStore(config_file).save_profile(
+            AuthProfile(server_url="https://new.example.com", username="new")
+        )
+
+    assert len(captured_fds) == 1
+    with pytest.raises(OSError) as err_info:
+        os.fstat(captured_fds[0])
+    assert err_info.value.errno == errno.EBADF
+
+    assert config_file.read_bytes() == original_bytes
+    new_stat = config_file.stat()
+    assert new_stat.st_mode & 0o777 == 0o644
+    assert new_stat.st_ino == old_stat.st_ino
+    assert list(tmp_path.iterdir()) == [config_file]
+
+
+def test_auth_store_atomic_write_failure_when_missing_leaves_no_artifacts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Test failed first write closes fd and leaves no auth.json or temp files."""
+    config_file = tmp_path / "auth.json"
+    captured_fds: list[int] = []
+    real_mkstemp = tempfile.mkstemp
+
+    def tracking_mkstemp(*args: Any, **kwargs: Any) -> tuple[int, str]:
+        fd, name = real_mkstemp(*args, **kwargs)
+        captured_fds.append(fd)
+        return fd, name
+
+    def boom(*_args: Any, **_kwargs: Any) -> None:
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(tempfile, "mkstemp", tracking_mkstemp)
+    monkeypatch.setattr(json, "dump", boom)
+
+    with pytest.raises(RuntimeError, match="boom"):
+        AuthStore(config_file).save_profile(
+            AuthProfile(server_url="https://new.example.com", username="new")
+        )
+
+    assert len(captured_fds) == 1
+    with pytest.raises(OSError) as err_info:
+        os.fstat(captured_fds[0])
+    assert err_info.value.errno == errno.EBADF
+    assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlink/mode semantics")
+def test_auth_store_replaces_symlink_without_modifying_target(tmp_path: Path) -> None:
+    """Test save_profile replaces a symlink config_path without modifying its target."""
+    target = tmp_path / "target.json"
+    target_bytes = json.dumps(
+        {
+            "kept.example.com": {
+                "server_url": "https://kept.example.com",
+                "username": "kept",
+            }
+        }
+    ).encode("utf-8")
+    target.write_bytes(target_bytes)
+    os.chmod(target, 0o644)
+
+    config_file = tmp_path / "auth.json"
+    config_file.symlink_to(target)
+
+    AuthStore(config_file).save_profile(
+        AuthProfile(server_url="https://new.example.com", username="new")
+    )
+
+    assert config_file.is_symlink() is False
+    assert config_file.stat().st_mode & 0o777 == 0o600
+    assert target.read_bytes() == target_bytes
+    assert target.stat().st_mode & 0o777 == 0o644
+    # Existing target entries loaded via read_text() were preserved in the new file.
+    saved = json.loads(config_file.read_text(encoding="utf-8"))
+    assert "kept.example.com" in saved
+    assert "new.example.com" in saved
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["auth.json", "target.json"]
