@@ -38,6 +38,7 @@ from icaldav.engine.models import (
 from icaldav.store.principal import PrincipalInfo, PrincipalStore
 from icaldav.store.types import (
     CalendarResource,
+    CollectionKind,
     CollectionPath,
     LocalStore,
     PropertyTag,
@@ -138,7 +139,7 @@ def _resolve_displayname(ctx: ResourceTarget) -> str | None:
         return "root"
     if ctx.kind == ResourceKind.PRINCIPAL:
         return ctx.target_principal.display_name if ctx.target_principal else None
-    if ctx.kind == ResourceKind.CALENDAR and ctx.displayname:
+    if ctx.kind in (ResourceKind.CALENDAR, ResourceKind.COLLECTION) and ctx.displayname:
         return ctx.displayname
     return None
 
@@ -387,18 +388,20 @@ async def _load_resource_target(
     segments = [s for s in canonical_href.strip("/").split("/") if s]
     if len(segments) == 1:
         coll_path = CollectionPath.parse(canonical_href)
-        if require_existing_collection and not await store.collection_exists(coll_path):
+        coll_kind = await store.get_collection_kind(coll_path)
+        if require_existing_collection and coll_kind is None:
             return None
+        is_ordinary = coll_kind == CollectionKind.COLLECTION
         custom_props = await store.get_properties(coll_path)
         return ResourceTarget(
             href=display_href,
-            kind=ResourceKind.CALENDAR,
+            kind=ResourceKind.COLLECTION if is_ordinary else ResourceKind.CALENDAR,
             principal=caller,
-            sync_token=await store.get_sync_token(coll_path),
+            sync_token=None if is_ordinary else await store.get_sync_token(coll_path),
             displayname=custom_props.get(PropertyTag(DAV, DavProp.DISPLAYNAME))
             or coll_path.path.strip("/"),
             custom_properties=custom_props,
-            max_resource_size=max_resource_size,
+            max_resource_size=None if is_ordinary else max_resource_size,
             acl_json=acl_json,
             owner_href=owner_href,
             active_locks=active_locks,

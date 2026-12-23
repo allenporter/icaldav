@@ -219,3 +219,30 @@ async def test_rfc4918_delete_collection(harness: ComplianceHarness) -> None:
     assert del_resp.status == 204
     assert (await harness.test_client.get("/del-cal/event1.ics")).status == 404
     assert (await harness.test_client.delete("/del-cal/")).status == 404
+
+
+@pytest.mark.asyncio
+async def test_rfc4918_mkcol_lifecycle(harness: ComplianceHarness) -> None:
+    """RFC 4918 §9.3: MKCOL creates an ordinary collection and enforces 405, 409, and 415."""
+    resp = await harness.test_client.request("MKCOL", "/plain-dir/")
+    assert resp.status == 201
+    assert resp.headers.get("Cache-Control") == "no-store"
+
+    items = await harness.client.propfind(f"{harness.base_url}plain-dir/", depth=0)
+    assert len(items) == 1
+    assert items[0].is_collection is True
+    assert items[0].is_calendar is False
+
+    dup = await harness.test_client.request("MKCOL", "/plain-dir/")
+    assert dup.status == 405
+    assert dup.headers.get("Cache-Control") == "no-store"
+
+    missing_parent = await harness.test_client.request("MKCOL", "/no-such/child/")
+    assert missing_parent.status == 409
+    assert missing_parent.headers.get("Cache-Control") == "no-store"
+
+    with_body = await harness.test_client.request(
+        "MKCOL", "/body-dir/", data=b"unsupported"
+    )
+    assert with_body.status == 415
+    assert with_body.headers.get("Cache-Control") == "no-store"

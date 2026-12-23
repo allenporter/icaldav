@@ -8,6 +8,7 @@ from icaldav.store.memory import MemoryStore
 from icaldav.store.sqlite import SQLiteStore
 from icaldav.store.types import (
     CalendarResource,
+    CollectionKind,
     CollectionPath,
     InvalidSyncTokenError,
     LocalStore,
@@ -52,12 +53,48 @@ async def store(request: pytest.FixtureRequest) -> AsyncGenerator[LocalStore]:
 
 @pytest.mark.asyncio
 async def test_store_collection_lifecycle(store: LocalStore) -> None:
-    """Verify collection existence and creation across store implementations."""
+    """Verify collection existence, kind classification, and creation across stores."""
     coll = CollectionPath.parse("/work")
     assert await store.collection_exists(coll) is False
+    assert await store.get_collection_kind(coll) is None
 
     await store.create_collection(coll)
     assert await store.collection_exists(coll) is True
+    assert await store.get_collection_kind(coll) == CollectionKind.CALENDAR
+
+    plain = CollectionPath.parse("/plain")
+    await store.create_collection(plain, kind=CollectionKind.COLLECTION)
+    assert await store.collection_exists(plain) is True
+    assert await store.get_collection_kind(plain) == CollectionKind.COLLECTION
+
+    # Existing collection kind is preserved on duplicate create_collection calls.
+    await store.create_collection(plain, kind=CollectionKind.CALENDAR)
+    assert await store.get_collection_kind(plain) == CollectionKind.COLLECTION
+
+
+@pytest.mark.asyncio
+async def test_store_rejects_calendar_resources_in_ordinary_collection(
+    store: LocalStore,
+) -> None:
+    """Ordinary WebDAV collections reject save, copy, and move of calendar resources."""
+    cal = CollectionPath.parse("/work")
+    plain = CollectionPath.parse("/plain")
+    await store.create_collection(cal)
+    await store.create_collection(plain, kind=CollectionKind.COLLECTION)
+    src = ResourcePath.parse("/work/ev.ics")
+    dst = ResourcePath.parse("/plain/ev.ics")
+    await store.save_resource(
+        CalendarResource(path=src, etag="e1", ics_data=SAMPLE_ICS_1, uid="uid-1")
+    )
+
+    with pytest.raises(PermissionError):
+        await store.save_resource(
+            CalendarResource(path=dst, etag="e2", ics_data=SAMPLE_ICS_2, uid="uid-2")
+        )
+    with pytest.raises(PermissionError):
+        await store.copy_resource(src, dst)
+    with pytest.raises(PermissionError):
+        await store.move_resource(src, dst)
 
 
 async def test_store_list_and_delete_collection(store: LocalStore) -> None:

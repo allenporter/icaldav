@@ -1,0 +1,271 @@
+{
+  "id": "I-MKCOL-001",
+  "title": "MKCOL Collection Creation, Status Codes, Access Control, and Non-Cacheability",
+  "scope": "COLLECTION",
+  "authority": "MUST",
+  "citations": [
+    {
+      "rfc": 4918,
+      "section": "9.3",
+      "line_start": 2562,
+      "line_end": 2564,
+      "quote": "MKCOL creates a new collection resource at the location specified by the Request-URI.  If the Request-URI is already mapped to a resource, then the MKCOL MUST fail."
+    },
+    {
+      "rfc": 4918,
+      "section": "9.3",
+      "line_start": 2567,
+      "line_end": 2569,
+      "quote": "When the MKCOL operation creates a new collection resource, all ancestors MUST already exist, or the method MUST fail with a 409 (Conflict) status code."
+    },
+    {
+      "rfc": 4918,
+      "section": "9.3",
+      "line_start": 2573,
+      "line_end": 2574,
+      "quote": "When MKCOL is invoked without a request body, the newly created collection SHOULD have no members."
+    },
+    {
+      "rfc": 4918,
+      "section": "9.3",
+      "line_start": 2586,
+      "line_end": 2589,
+      "quote": "If the server receives a MKCOL request entity type it does not support or understand, it MUST respond with a 415 (Unsupported Media Type) status code."
+    },
+    {
+      "rfc": 4918,
+      "section": "9.3",
+      "line_start": 2594,
+      "line_end": 2594,
+      "quote": "Responses to this method MUST NOT be cached."
+    },
+    {
+      "rfc": 4918,
+      "section": "9.3.1",
+      "line_start": 2601,
+      "line_end": 2601,
+      "quote": "201 (Created) - The collection was created."
+    },
+    {
+      "rfc": 4918,
+      "section": "9.3.1",
+      "line_start": 2603,
+      "line_end": 2606,
+      "quote": "403 (Forbidden) - This indicates at least one of two conditions: 1) the server does not allow the creation of collections at the given location in its URL namespace, or 2) the parent collection of the Request-URI exists but cannot accept members."
+    },
+    {
+      "rfc": 4918,
+      "section": "9.3.1",
+      "line_start": 2608,
+      "line_end": 2609,
+      "quote": "405 (Method Not Allowed) - MKCOL can only be executed on an unmapped URL."
+    },
+    {
+      "rfc": 4918,
+      "section": "9.3.1",
+      "line_start": 2611,
+      "line_end": 2613,
+      "quote": "409 (Conflict) - A collection cannot be made at the Request-URI until one or more intermediate collections have been created.  The server MUST NOT create those intermediate collections automatically."
+    },
+    {
+      "rfc": 3744,
+      "section": "3.9",
+      "line_start": 652,
+      "line_end": 653,
+      "quote": "The DAV:bind privilege allows a method to add a new member URL to the specified collection (for example via PUT or MKCOL)."
+    },
+    {
+      "rfc": 3744,
+      "section": "7.1.1",
+      "line_start": 2068,
+      "line_end": 2070,
+      "quote": "If an HTTP method fails due to insufficient privileges, the response body to the \"403 Forbidden\" error MUST contain the <DAV:error> element, which in turn contains the"
+    }
+  ],
+  "statement": "MKCOL on an unmapped URL with existing ancestors and no body MUST create an ordinary DAV:collection returning 201 Created, MUST fail with 405 on an already-mapped URL, MUST fail with 409 without auto-creating ancestors when an intermediate collection is missing, MUST fail with 415 on an unsupported non-empty request body (subject to MkcolBodyMode), MAY reject nested collection creation with 403 (subject to NestedCollectionMode), MUST enforce DAV:bind on the parent collection returning 403 with <DAV:need-privileges>, and responses MUST NOT be cached.",
+  "rationale": "Incorrect MKCOL status codes, missing ancestor checks, missing ACL enforcement, or cacheable responses break WebDAV namespace integrity and access control.",
+  "check": "mkcol_semantics",
+  "positive_examples": [
+    {
+      "name": "create-ordinary-collection-201",
+      "operation": {
+        "kind": "create",
+        "expect_ordinary_collection": true
+      },
+      "response": {
+        "status": 201,
+        "cache_control": "no-store"
+      },
+      "after": {
+        "exists": true,
+        "resourcetype": ["{DAV:}collection"],
+        "members": []
+      }
+    },
+    {
+      "name": "already-mapped-405",
+      "operation": {"kind": "already_mapped"},
+      "response": {
+        "status": 405,
+        "cache_control": "no-store"
+      }
+    },
+    {
+      "name": "missing-ancestor-409",
+      "operation": {"kind": "missing_ancestor"},
+      "response": {
+        "status": 409,
+        "cache_control": "no-store"
+      },
+      "after": {
+        "exists": false,
+        "ancestor_created": false
+      }
+    },
+    {
+      "name": "nested-collection-disallowed-403",
+      "policy_modes": {"nested_collection_mode": "DISALLOWED_403"},
+      "operation": {"kind": "nested_collection"},
+      "response": {
+        "status": 403,
+        "cache_control": "no-store"
+      },
+      "after": {"exists": false}
+    },
+    {
+      "name": "nested-collection-may-allow-201",
+      "policy_modes": {"nested_collection_mode": "MAY_ALLOW_201"},
+      "operation": {"kind": "nested_collection"},
+      "response": {
+        "status": 201,
+        "cache_control": "no-store"
+      },
+      "after": {"exists": true}
+    },
+    {
+      "name": "unsupported-body-415",
+      "policy_modes": {"mkcol_body_mode": "REJECT_ALL_415"},
+      "operation": {"kind": "non_empty_body"},
+      "response": {
+        "status": 415,
+        "cache_control": "no-store"
+      },
+      "after": {"exists": false}
+    },
+    {
+      "name": "body-may-support-201",
+      "policy_modes": {"mkcol_body_mode": "MAY_SUPPORT_BODY"},
+      "operation": {"kind": "non_empty_body"},
+      "response": {
+        "status": 201,
+        "cache_control": "no-store"
+      },
+      "after": {"exists": true}
+    },
+    {
+      "name": "denied-without-bind-403",
+      "operation": {"kind": "denied"},
+      "response": {
+        "status": 403,
+        "cache_control": "no-store",
+        "error_tag": "{DAV:}need-privileges"
+      },
+      "after": {"exists": false}
+    }
+  ],
+  "negative_examples": [
+    {
+      "name": "missing-cache-control-on-201",
+      "operation": {
+        "kind": "create",
+        "expect_ordinary_collection": true
+      },
+      "response": {"status": 201},
+      "after": {
+        "exists": true,
+        "resourcetype": ["{DAV:}collection"],
+        "members": []
+      }
+    },
+    {
+      "name": "ordinary-mkcol-reports-calendar-resourcetype",
+      "operation": {
+        "kind": "create",
+        "expect_ordinary_collection": true
+      },
+      "response": {
+        "status": 201,
+        "cache_control": "no-store"
+      },
+      "after": {
+        "exists": true,
+        "resourcetype": [
+          "{DAV:}collection",
+          "{urn:ietf:params:xml:ns:caldav}calendar"
+        ],
+        "members": []
+      }
+    },
+    {
+      "name": "mapped-url-returns-201",
+      "operation": {"kind": "already_mapped"},
+      "response": {
+        "status": 201,
+        "cache_control": "no-store"
+      }
+    },
+    {
+      "name": "missing-ancestor-auto-created",
+      "operation": {"kind": "missing_ancestor"},
+      "response": {
+        "status": 409,
+        "cache_control": "no-store"
+      },
+      "after": {
+        "exists": false,
+        "ancestor_created": true
+      }
+    },
+    {
+      "name": "missing-ancestor-returns-404",
+      "operation": {"kind": "missing_ancestor"},
+      "response": {
+        "status": 404,
+        "cache_control": "no-store"
+      },
+      "after": {
+        "exists": false,
+        "ancestor_created": false
+      }
+    },
+    {
+      "name": "nested-collection-returns-201-under-disallow-policy",
+      "policy_modes": {"nested_collection_mode": "DISALLOWED_403"},
+      "operation": {"kind": "nested_collection"},
+      "response": {
+        "status": 201,
+        "cache_control": "no-store"
+      },
+      "after": {"exists": true}
+    },
+    {
+      "name": "body-returns-400-instead-of-415",
+      "policy_modes": {"mkcol_body_mode": "REJECT_ALL_415"},
+      "operation": {"kind": "non_empty_body"},
+      "response": {
+        "status": 400,
+        "cache_control": "no-store"
+      },
+      "after": {"exists": false}
+    },
+    {
+      "name": "denied-missing-need-privileges",
+      "operation": {"kind": "denied"},
+      "response": {
+        "status": 403,
+        "cache_control": "no-store"
+      },
+      "after": {"exists": false}
+    }
+  ]
+}

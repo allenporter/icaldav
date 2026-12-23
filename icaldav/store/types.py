@@ -11,6 +11,7 @@ import hashlib
 import re
 from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
+from enum import StrEnum
 from typing import Protocol
 
 from yarl import URL
@@ -162,6 +163,13 @@ class PropertyTag:
 
     def __str__(self) -> str:
         return self.clark_name
+
+
+class CollectionKind(StrEnum):
+    """WebDAV/CalDAV collection classification stored in LocalStore."""
+
+    CALENDAR = "calendar"
+    COLLECTION = "collection"
 
 
 @dataclass(frozen=True)
@@ -361,25 +369,38 @@ class LocalStore(Protocol):
     async def collection_exists(self, collection: CollectionPath) -> bool:
         """Check whether a CollectionPath exists in the store.
 
-        Used by MKCALENDAR (RFC 4791 §5.3.1) to prevent duplicate creation,
-        and by REPORT handlers to validate the target collection.
+        Used by MKCOL (RFC 4918 §9.3) and MKCALENDAR (RFC 4791 §5.3.1) to prevent
+        duplicate creation, and by REPORT handlers to validate the target collection.
 
         Args:
-            collection: CollectionPath object for the calendar collection.
+            collection: CollectionPath object for the collection.
 
         Returns:
             True if the collection exists, False otherwise.
         """
         ...
 
-    async def create_collection(self, collection: CollectionPath) -> None:
-        """Create a new empty calendar collection.
+    async def get_collection_kind(
+        self, collection: CollectionPath
+    ) -> CollectionKind | None:
+        """Return the stored CollectionKind for `collection`, or None if absent."""
+        ...
 
-        Called by MKCALENDAR (RFC 4791 §5.3.1) to provision a new calendar
-        collection with resource types DAV:collection and CALDAV:calendar.
+    async def create_collection(
+        self,
+        collection: CollectionPath,
+        *,
+        kind: CollectionKind = CollectionKind.CALENDAR,
+    ) -> None:
+        """Create a new empty collection of the specified `kind`.
+
+        Defaults to `CollectionKind.CALENDAR` for MKCALENDAR (RFC 4791 §5.3.1).
+        MKCOL (RFC 4918 §9.3) passes `CollectionKind.COLLECTION` for an ordinary
+        WebDAV collection without CALDAV:calendar resourcetype.
 
         Args:
-            collection: CollectionPath object for the new calendar collection.
+            collection: CollectionPath object for the new collection.
+            kind: Whether to create a calendar or ordinary WebDAV collection.
         """
         ...
 

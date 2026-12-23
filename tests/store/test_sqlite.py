@@ -14,6 +14,7 @@ import pytest
 from icaldav.store.sqlite import SQLiteStore
 from icaldav.store.types import (
     CalendarResource,
+    CollectionKind,
     CollectionPath,
     InvalidSyncTokenError,
     PropertyTag,
@@ -781,6 +782,7 @@ async def test_sqlite_store_upgrades_legacy_db_missing_min_sync_token(
             "/work", sync_token=SyncToken.for_collection("/work", 2).uri
         )
     ).deleted_hrefs == []
+    assert await store.get_collection_kind("/work") == CollectionKind.CALENDAR
     assert store._tx_var.get() is None
     await store.close()
 
@@ -1204,3 +1206,30 @@ async def test_sqlite_store_disabled_prune_skips_opening_connection() -> None:
     )
     assert await store.prune_tombstones() == 0
     assert store._mem_conn is None
+
+
+@pytest.mark.asyncio
+async def test_sqlite_store_upgrades_db_with_min_sync_token_missing_kind(
+    tmp_path: Path,
+) -> None:
+    """Opening a DB that has min_sync_token but lacks kind adds kind='calendar'."""
+    db_file = tmp_path / "no_kind.db"
+    raw = sqlite3.connect(db_file)
+    raw.execute(
+        """
+        CREATE TABLE collections (
+            path TEXT PRIMARY KEY,
+            sync_token_counter INTEGER NOT NULL DEFAULT 0,
+            min_sync_token INTEGER NOT NULL DEFAULT 0
+        )
+        """
+    )
+    raw.execute("INSERT INTO collections (path, sync_token_counter) VALUES ('/cal', 0)")
+    raw.commit()
+    raw.close()
+
+    store = SQLiteStore(db_file)
+    assert await store.get_collection_kind("/cal") == CollectionKind.CALENDAR
+    await store.create_collection("/plain", kind=CollectionKind.COLLECTION)
+    assert await store.get_collection_kind("/plain") == CollectionKind.COLLECTION
+    await store.close()

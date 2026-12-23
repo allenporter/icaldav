@@ -54,6 +54,7 @@ from icaldav.server.http import (
 )
 from icaldav.store.types import (
     CalendarResource,
+    CollectionKind,
     CollectionPath,
     InvalidSyncTokenError,
     PropertyTag,
@@ -271,7 +272,8 @@ class ReportHandler:
             return dav_error_response(DAV, "supported-report")
 
         coll = CollectionPath.parse(f"/{collection_id}")
-        if not await self.ctx.store.collection_exists(coll):
+        coll_kind = await self.ctx.store.get_collection_kind(coll)
+        if coll_kind is None:
             return web.Response(status=404, text="Collection not found")
 
         # RFC 4791 §7.10 opacity: return 404 rather than 403 when the caller
@@ -280,6 +282,8 @@ class ReportHandler:
             request, self.ctx, collection_href(coll), _FREE_BUSY_PRIVS
         ):
             return web.Response(status=404, text="Collection not found")
+        if coll_kind == CollectionKind.COLLECTION:
+            return dav_error_response(DAV, "supported-report")
 
         return await self._evaluate_free_busy_response(request, coll, query, depth)
 
@@ -310,6 +314,14 @@ class ReportHandler:
             status=200, text=ics_body, content_type="text/calendar", charset="utf-8"
         )
 
+    async def _reject_ordinary_collection(
+        self, coll: CollectionPath
+    ) -> web.Response | None:
+        """Return 403 <D:supported-report/> when targeting an ordinary WebDAV collection."""
+        if await self.ctx.store.get_collection_kind(coll) == CollectionKind.COLLECTION:
+            return dav_error_response(DAV, "supported-report")
+        return None
+
     async def _handle_sync_collection(
         self, request: web.Request, collection_id: str, body_bytes: bytes
     ) -> web.Response:
@@ -331,6 +343,8 @@ class ReportHandler:
             request, self.ctx, [(collection_href(coll), _READ_PRIV)]
         ):
             return denied
+        if collection_id and (err := await self._reject_ordinary_collection(coll)):
+            return err
 
         allowed_resources = await self._allowed_collection_resources(
             request, coll, (_READ_PRIV,)
@@ -393,6 +407,8 @@ class ReportHandler:
             request, self.ctx, [(collection_href(coll), _READ_PRIV)]
         ):
             return denied
+        if collection_id and (err := await self._reject_ordinary_collection(coll)):
+            return err
 
         try:
             validate_comp_filter(query.comp_filter)
@@ -444,6 +460,8 @@ class ReportHandler:
             request, self.ctx, [(target_href, _READ_PRIV)]
         ):
             return denied
+        if coll is not None and (err := await self._reject_ordinary_collection(coll)):
+            return err
 
         allowed_hrefs = await self._allowed_multiget_hrefs(request, query.hrefs)
         result = await evaluate_calendar_multiget(

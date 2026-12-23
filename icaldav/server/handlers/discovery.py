@@ -12,7 +12,7 @@ from aiohttp import web
 async def handle_options(request: web.Request) -> web.Response:
     """Handle OPTIONS request advertising WebDAV, CalDAV, and ACL capabilities."""
     headers = {
-        "Allow": "OPTIONS, GET, HEAD, PUT, DELETE, PROPFIND, PROPPATCH, COPY, MOVE, REPORT, MKCALENDAR, ACL, LOCK, UNLOCK",
+        "Allow": "OPTIONS, GET, HEAD, PUT, DELETE, PROPFIND, PROPPATCH, COPY, MOVE, REPORT, MKCOL, MKCALENDAR, ACL, LOCK, UNLOCK",
         "DAV": "1, 2, calendar-access, access-control",
     }
     return web.Response(status=200, headers=headers)

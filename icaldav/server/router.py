@@ -141,6 +141,9 @@ class CalDavRouter:
         # Discovery & Autodiscovery (RFC 6764 §5, RFC 5397 §3)
         app.router.add_get("/.well-known/caldav", handle_well_known)
         app.router.add_route("OPTIONS", "/{tail:.*}", handle_options)
+        app.router.add_route(
+            "MKCOL", "/{tail:.*}", self.collection_handler.handle_mkcol
+        )
         for path in ("/", "/principals/{tail:.*}"):
             app.router.add_route("PROPFIND", path, self.propfind_handler.handle_root)
             app.router.add_route("REPORT", path, self.report_handler.handle_report)

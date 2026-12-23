@@ -7,7 +7,8 @@
 CREATE TABLE IF NOT EXISTS collections (
     path TEXT PRIMARY KEY,
     sync_token_counter INTEGER NOT NULL DEFAULT 0,
-    min_sync_token INTEGER NOT NULL DEFAULT 0
+    min_sync_token INTEGER NOT NULL DEFAULT 0,
+    kind TEXT NOT NULL DEFAULT 'calendar' CHECK (kind IN ('calendar', 'collection'))
 );
 
 CREATE TABLE IF NOT EXISTS resources (
