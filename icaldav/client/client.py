@@ -44,6 +44,12 @@ from icaldav.xml.report import (
 _MAX_SYNC_PAGES = 10_000
 """Upper bound on 507-paginated sync-collection requests in auto_paginate mode."""
 
+# Strip ".py" to avoid CPython 3.13 gh-126209, where _warnings.c misses exact __file__ matches.
+_WARNING_SKIP_PREFIXES = (
+    __file__.removesuffix(".py"),
+    contextlib.__file__.removesuffix(".py"),
+)
+
 
 def _add_if_match(headers: dict[str, str], etag: str | None) -> None:
     """Set an If-Match header, preserving ``*`` and valid weak or strong ETags."""
@@ -145,7 +151,7 @@ class CalDavClient:
                 f"Sending credentials over insecure HTTP connection to {url}. "
                 "Use HTTPS to protect credentials in transit.",
                 stacklevel=1,
-                skip_file_prefixes=(__file__, contextlib.__file__),
+                skip_file_prefixes=_WARNING_SKIP_PREFIXES,
             )
 
     def _check_response(
