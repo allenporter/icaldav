@@ -5,6 +5,7 @@ same-origin checks, HTTP ETag precondition evaluation, bounded streaming body
 reads, path extraction, and shared PROPPATCH execution.
 """
 
+from dataclasses import dataclass
 from urllib.parse import SplitResult, unquote, urlsplit
 
 from aiohttp import web
@@ -18,6 +19,7 @@ from icaldav.store.types import (
     CalendarResource,
     CollectionPath,
     LocalStore,
+    PropertyTag,
     ResourcePath,
 )
 from icaldav.xml.error import build_dav_error_xml
@@ -307,15 +309,33 @@ async def read_bounded_body(
     return b"".join(chunks)
 
 
-async def apply_proppatch(
+@dataclass(frozen=True)
+class PreparedProppatch:
+    """Parsed and validated PROPPATCH instructions ready to apply under lock."""
+
+    set_props: dict[PropertyTag, str]
+    remove_props: list[PropertyTag]
+    ok_props: list[PropertyTag]
+
+
+async def read_request_body(request: web.Request) -> bytes | web.Response:
+    """Read a request body, returning a 413 response if `client_max_size` is exceeded."""
+    try:
+        return await request.read()
+    except web.HTTPRequestEntityTooLarge as err:
+        return web.Response(status=err.status, text=err.text)
+
+
+async def prepare_proppatch(
     request: web.Request,
-    store: LocalStore,
     target: CollectionPath | ResourcePath,
     *,
     is_collection: bool,
-) -> web.Response:
-    """Parse, validate, and apply a WebDAV PROPPATCH request body (RFC 4918 §9.2)."""
-    body_bytes = await request.read()
+) -> PreparedProppatch | web.Response:
+    """Read, parse, and validate a PROPPATCH body (RFC 4918 §9.2) without mutating store state."""
+    body_bytes = await read_request_body(request)
+    if isinstance(body_bytes, web.Response):
+        return body_bytes
     try:
         set_props, remove_props = parse_proppatch_request(body_bytes)
     except ValueError as err:
@@ -343,5 +363,18 @@ async def apply_proppatch(
             )
         )
 
-    await store.set_properties(target, set_props, remove_props)
-    return xml_response(build_proppatch_response_xml(target.canonical, ok_props))
+    return PreparedProppatch(
+        set_props=set_props, remove_props=remove_props, ok_props=ok_props
+    )
+
+
+async def apply_proppatch(
+    store: LocalStore,
+    target: CollectionPath | ResourcePath,
+    prepared: PreparedProppatch,
+) -> web.Response:
+    """Commit pre-validated PROPPATCH instructions and return the 207 response."""
+    await store.set_properties(target, prepared.set_props, prepared.remove_props)
+    return xml_response(
+        build_proppatch_response_xml(target.canonical, prepared.ok_props)
+    )

@@ -20,7 +20,7 @@ from icaldav.engine.acl import (
 )
 from icaldav.server.access import check_privileges
 from icaldav.server.context import ServerContext
-from icaldav.server.http import dav_error_response, same_origin
+from icaldav.server.http import dav_error_response, read_request_body, same_origin
 from icaldav.store.types import CollectionPath, PropertyTag, ResourcePath
 from icaldav.xml.acl import parse_acl_request
 from icaldav.xml.namespaces import DAV, DavPrivilege
@@ -99,6 +99,30 @@ class AclHandler:
                 known.add(ace.principal_href)
         return known
 
+    async def _check_acl_state(
+        self, request: web.Request, collection_id: str, resource_id: str
+    ) -> web.Response | None:
+        """Return 404 or 403 if ACL replacement cannot proceed."""
+        if not await self._target_exists(request.path, collection_id, resource_id):
+            return web.Response(status=404, text="Target resource not found")
+        return await check_privileges(
+            request,
+            self.ctx,
+            [(request.path, PropertyTag(DAV, DavPrivilege.WRITE_ACL))],
+        )
+
+    async def _prepare_acl_request(
+        self, request: web.Request
+    ) -> list[AccessControlEntry] | web.Response:
+        """Read and parse an ACL request body outside the collection lock."""
+        body_bytes = await read_request_body(request)
+        if isinstance(body_bytes, web.Response):
+            return body_bytes
+        try:
+            return parse_acl_request(body_bytes)
+        except ValueError as err:
+            return web.Response(status=400, text=str(err))
+
     async def handle_acl(self, request: web.Request) -> web.Response:
         """Handle RFC 3744 §8.1 ACL request to atomically replace mutable ACEs."""
         collection_id = request.match_info.get("collection_id", "")
@@ -106,26 +130,19 @@ class AclHandler:
         lock_target: CollectionPath | str = (
             CollectionPath.parse(f"/{collection_id}") if collection_id else request.path
         )
+        # Pre-check before buffering so 404/403 rejections read zero body bytes.
+        if err := await self._check_acl_state(request, collection_id, resource_id):
+            return err
+        prepared = await self._prepare_acl_request(request)
         async with self.ctx.locks.lock(lock_target):
-            if not await self._target_exists(request.path, collection_id, resource_id):
-                return web.Response(status=404, text="Target resource not found")
+            if err := await self._check_acl_state(request, collection_id, resource_id):
+                return err
+            if isinstance(prepared, web.Response):
+                return prepared
 
-            if denied := await check_privileges(
-                request,
-                self.ctx,
-                [(request.path, PropertyTag(DAV, DavPrivilege.WRITE_ACL))],
-            ):
-                return denied
-
-            body_bytes = await request.read()
+            known = await self._collect_known_principals(request, prepared)
             try:
-                submitted = parse_acl_request(body_bytes)
-            except ValueError as err:
-                return web.Response(status=400, text=str(err))
-
-            known = await self._collect_known_principals(request, submitted)
-            try:
-                validate_acl_aces(submitted, known_principal_hrefs=known)
+                validate_acl_aces(prepared, known_principal_hrefs=known)
             except AclPreconditionError as err:
                 return dav_error_response(DAV, err.condition)
 
@@ -133,6 +150,6 @@ class AclHandler:
                 await self.ctx.store.get_acl(request.path)
             )
             await self.ctx.store.set_acl(
-                request.path, serialize_acl([*submitted, *immutable])
+                request.path, serialize_acl([*prepared, *immutable])
             )
             return web.Response(status=200)

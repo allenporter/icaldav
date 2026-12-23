@@ -1,10 +1,21 @@
 """Unit tests for server GET/PUT/DELETE resource handlers."""
 
-import pytest
-from aiohttp.test_utils import TestClient, TestServer
+import asyncio
+import xml.etree.ElementTree as ET
+from collections.abc import AsyncIterator
 
+import pytest
+from aiohttp.base_protocol import BaseProtocol
+from aiohttp.streams import StreamReader
+from aiohttp.test_utils import TestClient, TestServer, make_mocked_request
+
+from icaldav.engine.acl import serialize_acl
+from icaldav.server.context import ServerContext
+from icaldav.server.handlers.resource import ResourceHandler
 from icaldav.server.router import create_app
 from icaldav.store.memory import MemoryStore
+from icaldav.store.principal import InMemoryPrincipalStore
+from icaldav.xml.namespaces import DAV, qname
 
 
 @pytest.mark.asyncio
@@ -358,3 +369,227 @@ async def test_resource_copy_same_origin_absolute_destination_succeeds() -> None
         assert resp_pct.status == 201
         assert await store.get_resource("/archive/e") is None
         assert await store.get_resource("/archive/e%3F1.ics") is not None
+
+
+async def _stalled_chunks(
+    payload: bytes, started: asyncio.Event, release: asyncio.Event
+) -> AsyncIterator[bytes]:
+    yield payload[:16]
+    started.set()
+    await release.wait()
+    yield payload[16:]
+
+
+@pytest.mark.asyncio
+async def test_put_slow_body_does_not_block_same_collection() -> None:
+    """Slow chunked PUT does not hold the collection lock across body transfer."""
+    store = MemoryStore()
+    await store.create_collection("/work")
+    app = create_app(store, default_user="user")
+    slow_ics = (
+        b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n"
+        b"BEGIN:VEVENT\r\nUID:slow-put\r\nDTSTAMP:20260101T000000Z\r\n"
+        b"DTSTART:20260104T100000Z\r\nDTEND:20260104T110000Z\r\n"
+        b"END:VEVENT\r\nEND:VCALENDAR\r\n"
+    )
+    fast_ics = slow_ics.replace(b"slow-put", b"fast-put")
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async with TestClient(TestServer(app)) as client:
+        slow_task = asyncio.create_task(
+            client.put(
+                "/work/slow.ics", data=_stalled_chunks(slow_ics, started, release)
+            )
+        )
+        await asyncio.wait_for(started.wait(), timeout=2.0)
+        fast_resp = await asyncio.wait_for(
+            client.put("/work/fast.ics", data=fast_ics), timeout=2.0
+        )
+        assert fast_resp.status == 201
+        release.set()
+        slow_resp = await asyncio.wait_for(slow_task, timeout=2.0)
+        assert slow_resp.status == 201
+
+
+@pytest.mark.asyncio
+async def test_put_slow_body_rechecks_if_none_match_and_acl_under_lock() -> None:
+    """Slow PUT rechecks If-None-Match:* and ACL privileges after lock acquisition."""
+    store = MemoryStore()
+    await store.create_collection("/work")
+    app = create_app(store, default_user="user")
+    ics = (
+        b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n"
+        b"BEGIN:VEVENT\r\nUID:race-put\r\nDTSTAMP:20260101T000000Z\r\n"
+        b"DTSTART:20260104T100000Z\r\nDTEND:20260104T110000Z\r\n"
+        b"END:VEVENT\r\nEND:VCALENDAR\r\n"
+    )
+    winner_ics = ics.replace(b"race-put", b"winner-put")
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async with TestClient(TestServer(app)) as client:
+        slow_task = asyncio.create_task(
+            client.put(
+                "/work/race.ics",
+                headers={"If-None-Match": "*"},
+                data=_stalled_chunks(ics, started, release),
+            )
+        )
+        await asyncio.wait_for(started.wait(), timeout=2.0)
+        winner = await asyncio.wait_for(
+            client.put("/work/race.ics", data=winner_ics), timeout=2.0
+        )
+        assert winner.status == 201
+        release.set()
+        loser = await asyncio.wait_for(slow_task, timeout=2.0)
+        assert loser.status == 412
+        assert await (await client.get("/work/race.ics")).read() == winner_ics
+
+    # ACL revocation mid-upload must win over invalid iCalendar body error
+    store2 = MemoryStore()
+    await store2.create_collection("/work")
+    app2 = create_app(store2, default_user="user")
+    started2 = asyncio.Event()
+    release2 = asyncio.Event()
+    async with TestClient(TestServer(app2)) as client:
+        slow_invalid = asyncio.create_task(
+            client.put(
+                "/work/revoked.ics",
+                data=_stalled_chunks(b"not-valid-icalendar-data", started2, release2),
+            )
+        )
+        await asyncio.wait_for(started2.wait(), timeout=2.0)
+        await store2.set_acl("/work/", serialize_acl([]))
+        release2.set()
+        revoked_resp = await asyncio.wait_for(slow_invalid, timeout=2.0)
+        assert revoked_resp.status == 403
+        root = ET.fromstring(await revoked_resp.read())
+        assert root.find(f".//{qname(DAV, 'need-privileges')}") is not None
+
+
+@pytest.mark.asyncio
+async def test_resource_proppatch_slow_body_does_not_block_same_collection() -> None:
+    """Slow chunked resource PROPPATCH does not hold the collection lock."""
+    store = MemoryStore()
+    await store.create_collection("/work")
+    app = create_app(store, default_user="user")
+    ics = (
+        b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n"
+        b"BEGIN:VEVENT\r\nUID:pp-slow\r\nDTSTAMP:20260101T000000Z\r\n"
+        b"DTSTART:20260104T100000Z\r\nDTEND:20260104T110000Z\r\n"
+        b"END:VEVENT\r\nEND:VCALENDAR\r\n"
+    )
+    patch = (
+        b'<D:propertyupdate xmlns:D="DAV:" xmlns:Z="http://example.com/ns">'
+        b"<D:set><D:prop><Z:tag>ok</Z:tag></D:prop></D:set></D:propertyupdate>"
+    )
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async with TestClient(TestServer(app)) as client:
+        assert (await client.put("/work/ev.ics", data=ics)).status == 201
+        slow_task = asyncio.create_task(
+            client.request(
+                "PROPPATCH",
+                "/work/ev.ics",
+                data=_stalled_chunks(patch, started, release),
+            )
+        )
+        await asyncio.wait_for(started.wait(), timeout=2.0)
+        other = await asyncio.wait_for(
+            client.put("/work/other.ics", data=ics.replace(b"pp-slow", b"pp-other")),
+            timeout=2.0,
+        )
+        assert other.status == 201
+        release.set()
+        patch_resp = await asyncio.wait_for(slow_task, timeout=2.0)
+        assert patch_resp.status == 207
+
+
+@pytest.mark.asyncio
+async def test_put_error_precedence_and_zero_read_on_acl_denial() -> None:
+    """PUT rejects 403 before reading body bytes even when max_resource_size is None."""
+    unauth_store = MemoryStore()
+    await unauth_store.create_collection("/work")
+
+    loop = asyncio.get_running_loop()
+    unbounded_stream = StreamReader(BaseProtocol(loop), limit=1024, loop=loop)
+    ctx = ServerContext(
+        store=unauth_store,
+        principal_store=InMemoryPrincipalStore(),
+        max_resource_size=None,
+    )
+    req = make_mocked_request(
+        "PUT",
+        "/work/e.ics",
+        payload=unbounded_stream,
+        match_info={"collection_id": "work", "resource_id": "e.ics"},
+    )
+    direct_resp = await asyncio.wait_for(
+        ResourceHandler(ctx).handle_put(req), timeout=1.0
+    )
+    assert direct_resp.status == 403
+    assert isinstance(direct_resp.body, bytes)
+    assert (
+        ET.fromstring(direct_resp.body).find(f".//{qname(DAV, 'need-privileges')}")
+        is not None
+    )
+
+    sized_app = create_app(unauth_store, max_resource_size=16)
+    async with TestClient(TestServer(sized_app)) as client:
+        resp = await client.put("/work/e.ics", data=b"x" * 128)
+        assert resp.status == 403
+        root = ET.fromstring(await resp.read())
+        assert root.find(f".//{qname(DAV, 'need-privileges')}") is not None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("body", [b"x" * 256, b"invalid"], ids=["oversized", "syntax"])
+async def test_put_stale_if_match_beats_size_and_syntax_errors(body: bytes) -> None:
+    """Stale If-Match returns 412 before max-resource-size or valid-calendar-data errors."""
+    store = MemoryStore()
+    await store.create_collection("/work")
+    app = create_app(
+        store, max_resource_size=128, client_max_size=64, default_user="user"
+    )
+    ics = (
+        b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n"
+        b"BEGIN:VEVENT\r\nUID:prec-1\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+    )
+    async with TestClient(TestServer(app)) as client:
+        assert (await client.put("/work/e.ics", data=ics)).status == 201
+        resp = await client.put(
+            "/work/e.ics", headers={"If-Match": '"stale"'}, data=body
+        )
+        assert resp.status == 412
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("body", [b"<bad", b"x" * 128], ids=["malformed", "oversized"])
+async def test_resource_proppatch_error_precedence(body: bytes) -> None:
+    """Resource PROPPATCH 404/412/403 beat malformed XML and 413 payload errors."""
+    store = MemoryStore()
+    await store.create_collection("/work")
+    app = create_app(store, client_max_size=64, default_user="user")
+    ics = (
+        b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n"
+        b"BEGIN:VEVENT\r\nUID:prec-pp\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+    )
+    async with TestClient(TestServer(app)) as client:
+        assert (
+            await client.request("PROPPATCH", "/work/missing.ics", data=body)
+        ).status == 404
+        assert (await client.put("/work/e.ics", data=ics)).status == 201
+        assert (
+            await client.request(
+                "PROPPATCH", "/work/e.ics", headers={"If-Match": '"stale"'}, data=body
+            )
+        ).status == 412
+
+    unauth_app = create_app(store, client_max_size=64)
+    async with TestClient(TestServer(unauth_app)) as client:
+        resp = await client.request("PROPPATCH", "/work/e.ics", data=body)
+        assert resp.status == 403
+        root = ET.fromstring(await resp.read())
+        assert root.find(f".//{qname(DAV, 'need-privileges')}") is not None
