@@ -55,14 +55,15 @@ _RESOURCETYPE_BY_KIND: dict[ResourceKind, tuple[str, ...]] = {
     ResourceKind.CALENDAR: ("collection", "calendar"),
 }
 
+# DAV:expand-property is omitted until implemented; DAV:sync-collection is advertised
+# only on calendars because root/principal targets do not define DAV:sync-token (RFC 6578 §4).
 _BASE_REPORTS: tuple[PropertyTag, ...] = (
-    PropertyTag(DAV, DavReport.EXPAND_PROPERTY),
     PropertyTag(DAV, DavReport.PRINCIPAL_PROPERTY_SEARCH),
-    PropertyTag(DAV, DavReport.SYNC_COLLECTION),
 )
 
 _CALENDAR_REPORTS: tuple[PropertyTag, ...] = (
     *_BASE_REPORTS,
+    PropertyTag(DAV, DavReport.SYNC_COLLECTION),
     PropertyTag(CALDAV, CalDavReport.CALENDAR_QUERY),
     PropertyTag(CALDAV, CalDavReport.CALENDAR_MULTIGET),
     PropertyTag(CALDAV, CalDavReport.FREE_BUSY_QUERY),
