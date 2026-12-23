@@ -177,6 +177,48 @@ def evaluate_preconditions(
     return None
 
 
+def _parse_header_tags(request: web.Request, name: str) -> list[str] | None:
+    """Combine all values of a comma-separated HTTP header (RFC 9110 §5.3)."""
+    values = request.headers.getall(name, [])
+    if not values:
+        return None
+    return [t.strip() for val in values for t in val.split(",")]
+
+
+async def evaluate_collection_preconditions(
+    request: web.Request,
+    store: LocalStore,
+    coll: CollectionPath,
+    *,
+    exists: bool,
+) -> web.Response | None:
+    """Evaluate HTTP If-Match and If-None-Match preconditions for a collection.
+
+    Collections do not expose a collection-level ETag, so only a sole `If-Match: *`
+    passes for an existing collection while specific or compound tags fail closed
+    with 412. `If-None-Match` rejects `*` on existing collections and any tag
+    matching a member resource ETag (RFC 4918 §9.6.1).
+    """
+    if_match_tags = _parse_header_tags(request, "If-Match")
+    if if_match_tags is not None and (not exists or if_match_tags != ["*"]):
+        return web.Response(
+            status=412,
+            text="Precondition Failed: Collection precondition failed",
+        )
+    if_none_match_tags = _parse_header_tags(request, "If-None-Match")
+    if if_none_match_tags is None or not exists:
+        return None
+    if "*" in if_none_match_tags:
+        return web.Response(
+            status=412, text="Precondition Failed: Collection already exists"
+        )
+    normalized = {_normalize_etag(t) for t in if_none_match_tags}
+    member_etags = (await store.get_etags(coll)).values()
+    if any(_normalize_etag(etag) in normalized for etag in member_etags):
+        return web.Response(status=412, text="Precondition Failed: Member ETag match")
+    return None
+
+
 def _validate_absolute_destination(
     request: web.Request, parsed: SplitResult
 ) -> web.Response | None:

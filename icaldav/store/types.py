@@ -333,6 +333,31 @@ class LocalStore(Protocol):
         """
         ...
 
+    async def list_collections(self) -> list[CollectionPath]:
+        """List all calendar collections in the store ordered by canonical path.
+
+        Returns:
+            List of CollectionPath objects currently stored.
+        """
+        ...
+
+    async def delete_collection(self, collection: CollectionPath) -> bool:
+        """Delete a collection and all of its resources, tombstones, properties, and ACLs.
+
+        RFC Reference:
+            - RFC 4918 Section 9.6.1: DELETE for Collections.
+
+        Args:
+            collection: CollectionPath object for the calendar collection to remove.
+
+        Returns:
+            True if the collection existed and was deleted, False if it did not exist.
+
+        Raises:
+            ValueError: If `collection` targets the root path `'/'`.
+        """
+        ...
+
     async def get_changes_since(
         self,
         collection: CollectionPath,

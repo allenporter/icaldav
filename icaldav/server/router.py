@@ -137,6 +137,7 @@ class CalDavRouter:
             app.router.add_route(
                 "PROPPATCH", path, self.collection_handler.handle_proppatch
             )
+            app.router.add_route("DELETE", path, self.collection_handler.handle_delete)
             app.router.add_route("REPORT", path, self.report_handler.handle_report)
 
         # Resources

@@ -203,3 +203,19 @@ async def test_rfc4918_proppatch_custom_and_protected(
     )
     assert res_fail[prot_tag] == 403
     assert res_fail[custom_tag] == 424
+
+
+async def test_rfc4918_delete_collection(harness: ComplianceHarness) -> None:
+    """RFC 4918 §9.6.1: DELETE removes a collection and its members and rejects Depth != infinity."""
+    await harness.test_client.request("MKCALENDAR", "/del-cal")
+    ev_url = f"{harness.base_url}del-cal/event1.ics"
+    await harness.client.put_resource(ev_url, SAMPLE_RESOURCE)
+
+    bad_depth = await harness.test_client.delete("/del-cal/", headers={"Depth": "0"})
+    assert bad_depth.status == 400
+    assert (await harness.test_client.get("/del-cal/event1.ics")).status == 200
+
+    del_resp = await harness.test_client.delete("/del-cal/")
+    assert del_resp.status == 204
+    assert (await harness.test_client.get("/del-cal/event1.ics")).status == 404
+    assert (await harness.test_client.delete("/del-cal/")).status == 404

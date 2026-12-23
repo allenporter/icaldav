@@ -512,6 +512,46 @@ class SQLiteStore(_SQLiteBase):
         coll = CollectionPath.parse(collection)
         await self._execute_sync(self._sync_create_collection, coll.canonical)
 
+    def _sync_list_collections(self) -> list[CollectionPath]:
+        conn = self._get_connection()
+        rows = conn.execute("SELECT path FROM collections ORDER BY path ASC").fetchall()
+        return [CollectionPath(path=row["path"]) for row in rows]
+
+    async def list_collections(self) -> list[CollectionPath]:
+        """List all calendar collections ordered by canonical path."""
+        return await self._execute_sync(self._sync_list_collections)
+
+    def _sync_delete_collection(self, coll_str: str) -> bool:
+        conn = self._get_connection()
+        conn.execute("BEGIN IMMEDIATE")
+        existing = conn.execute(
+            "SELECT 1 FROM collections WHERE path = ?",
+            (coll_str,),
+        ).fetchone()
+        if existing is None:
+            return False
+        # Clear properties and ACLs before deleting the collection because neither
+        # table has a foreign key and ON DELETE CASCADE removes resource rows.
+        conn.execute(
+            "DELETE FROM properties "
+            "WHERE path = ? OR path IN (SELECT path FROM resources WHERE collection_path = ?)",
+            (coll_str, coll_str),
+        )
+        conn.execute(
+            "DELETE FROM acls "
+            "WHERE path = ? OR path IN (SELECT path FROM resources WHERE collection_path = ?)",
+            (coll_str, coll_str),
+        )
+        cursor = conn.execute("DELETE FROM collections WHERE path = ?", (coll_str,))
+        return cursor.rowcount > 0
+
+    async def delete_collection(self, collection: CollectionPath | str) -> bool:
+        """Delete a collection and all of its resources, tombstones, properties, and ACLs."""
+        coll = CollectionPath.parse(collection)
+        if coll.canonical == "/":
+            raise ValueError("Cannot delete root collection '/'")
+        return await self._execute_sync(self._sync_delete_collection, coll.canonical)
+
     def _sync_initial_sync_changes(
         self,
         conn: sqlite3.Connection,
