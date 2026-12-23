@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import base64
+import os
+import uuid
 from collections.abc import AsyncGenerator
 
 import pytest
@@ -45,12 +48,51 @@ async def _test_user_middleware(
     return await handler(request)
 
 
-@pytest.fixture(params=BACKENDS)
+def _bridge_params() -> list[str]:
+    live_url = os.environ.get("ICALDAV_SPEC_LIVE_URL", "").strip()
+    if os.environ.get("ICALDAV_SPEC_LIVE_ONLY", "").strip().lower() in (
+        "1",
+        "true",
+        "yes",
+    ):
+        if not live_url:
+            pytest.fail(
+                "ICALDAV_SPEC_LIVE_ONLY is set but ICALDAV_SPEC_LIVE_URL is not set"
+            )
+        return ["live"]
+    params: list[str] = list(BACKENDS)
+    if live_url:
+        params.append("live")
+    return params
+
+
+@pytest.fixture(params=_bridge_params())
 async def bridge(request: pytest.FixtureRequest) -> AsyncGenerator[CalDavWireBridge]:
-    """Yield a zero-fixup `CalDavWireBridge` parametrized over memory and sqlite backends."""
-    backend: StoreBackend = request.param
-    async with CalDavWireBridge(backend=backend) as wire_bridge:
-        yield wire_bridge
+    """Yield a zero-fixup `CalDavWireBridge` for in-process backends or a live URL."""
+    param: str = request.param
+    if param == "memory":
+        async with CalDavWireBridge(backend="memory") as wire_bridge:
+            yield wire_bridge
+        return
+    if param == "sqlite":
+        async with CalDavWireBridge(backend="sqlite") as wire_bridge:
+            yield wire_bridge
+        return
+    if param == "live":
+        live_url = os.environ["ICALDAV_SPEC_LIVE_URL"].strip()
+        user = f"spec-{uuid.uuid4().hex[:8]}"
+        password = os.environ.get("ICALDAV_SPEC_LIVE_PASSWORD", "testpass")
+        username = os.environ.get("ICALDAV_SPEC_LIVE_USERNAME") or user
+        token = base64.b64encode(f"{username}:{password}".encode()).decode("ascii")
+        prefix = os.environ.get("ICALDAV_SPEC_LIVE_PREFIX") or f"/{username}"
+        async with CalDavWireBridge(
+            base_url=live_url,
+            path_prefix=prefix,
+            default_headers={"Authorization": f"Basic {token}"},
+        ) as wire_bridge:
+            yield wire_bridge
+        return
+    raise ValueError(f"Unsupported bridge param: {param!r}")
 
 
 @pytest.fixture(params=BACKENDS)

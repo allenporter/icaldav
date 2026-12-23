@@ -14,6 +14,7 @@ import xml.etree.ElementTree as ET
 
 import pytest
 from aiohttp import web
+from aiohttp.test_utils import TestServer
 
 from .caldav_bridge import (
     CalDavWireBridge,
@@ -178,3 +179,103 @@ async def test_bridge_canary_preserves_wire_defects_verbatim() -> None:
         broken_resp = await bridge.request("REPORT", "/work/broken")
         with pytest.raises(ET.ParseError):
             parse_multistatus_verbatim(broken_resp.body)
+
+
+async def test_bridge_external_base_url_prefix_and_zero_fixup() -> None:
+    """External `base_url` mode maps virtual `path_prefix` strictly on paths/hrefs without mutating non-href bytes."""
+    observed_requests: list[tuple[str, str, str | None, bytes]] = []
+
+    async def _echo_handler(request: web.Request) -> web.Response:
+        body = await request.read()
+        observed_requests.append(
+            (request.method, request.path, request.headers.get("Destination"), body)
+        )
+        if request.method == "REPORT":
+            # Response contains path_prefix in <D:href> (should unmap) AND in
+            # <D:sync-token> and <C:calendar-data> (MUST NOT be touched), plus
+            # duplicate ETag headers to verify zero-fixup preservation.
+            xml = (
+                b'<?xml version="1.0" encoding="utf-8"?>'
+                b'<D:multistatus xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">'
+                b"<D:response>"
+                b"<D:href>/tenant/work/a.ics</D:href>"
+                b"<D:propstat><D:prop>"
+                b"<C:calendar-data>SUMMARY:Keep /tenant/work literal</C:calendar-data>"
+                b"</D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat>"
+                b"</D:response>"
+                b"<D:response><D:href>/tenant</D:href></D:response>"
+                b"<D:sync-token>http://example.com/tenant/sync/1</D:sync-token>"
+                b"</D:multistatus>"
+            )
+            resp = web.Response(status=207, body=xml, content_type="application/xml")
+            resp.headers.add("ETag", "unquoted-bad")
+            resp.headers.add("ETag", '"second"')
+            return resp
+        return web.Response(
+            status=200,
+            body=b"SUMMARY:/tenant/literal <href>/keep</href>",
+            content_type="text/calendar",
+        )
+
+    app = web.Application()
+    app.router.add_route("*", "/{tail:.*}", _echo_handler)
+    server = TestServer(app)
+    await server.start_server()
+    try:
+        base_url = str(server.make_url("")).rstrip("/")
+        async with CalDavWireBridge(
+            base_url=base_url,
+            path_prefix="/tenant",
+            default_headers={"X-Custom": "1"},
+        ) as bridge:
+            # 1. Non-XML PUT body containing <href>/ MUST NOT be rewritten
+            ics_body = b"SUMMARY:<href>/work/keep</href>"
+            put_resp = await bridge.request(
+                "PUT",
+                "/work/a.ics",
+                headers={"Content-Type": "text/calendar"},
+                body=ics_body,
+            )
+            assert observed_requests[-1][1] == "/tenant/work/a.ics"
+            assert observed_requests[-1][3] == ics_body
+            # Non-XML response body MUST NOT have /tenant stripped
+            assert put_resp.body == b"SUMMARY:/tenant/literal <href>/keep</href>"
+
+            # 2. Destination rewrite prefixes /b/1.ics but leaves //other-host/b/1.ics alone
+            await bridge.request(
+                "COPY", "/work/a.ics", headers={"Destination": "/b/1.ics"}
+            )
+            assert observed_requests[-1][2] == f"{base_url}/tenant/b/1.ics"
+
+            await bridge.request(
+                "COPY", "/work/a.ics", headers={"Destination": "//other-host/b/1.ics"}
+            )
+            assert observed_requests[-1][2] == "//other-host/b/1.ics"
+
+            # 3. XML REPORT rewrites outbound hrefs once (no double-prefixing) and
+            #    unmaps only inbound <*:href>, preserving sync-token, calendar-data,
+            #    and duplicate wire headers verbatim.
+            report_body = (
+                b'<C:calendar-multiget xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">'
+                b"<D:href>/work/a.ics</D:href>"
+                b"<D:href>/tenant/work/b.ics</D:href>"
+                b"</C:calendar-multiget>"
+            )
+            rep = await bridge.request(
+                "REPORT",
+                "/work/",
+                headers={"Content-Type": "application/xml"},
+                body=report_body,
+            )
+            assert b"<D:href>/tenant/work/a.ics</D:href>" in observed_requests[-1][3]
+            assert b"<D:href>/tenant/work/b.ics</D:href>" in observed_requests[-1][3]
+            assert b"/tenant/tenant/" not in observed_requests[-1][3]
+
+            assert rep.headers_all("ETag") == ("unquoted-bad", '"second"')
+            ms = parse_multistatus_verbatim(rep.body)
+            assert [e.href for e in ms.entries] == ["/work/a.ics", "/"]
+            assert ms.sync_token == "http://example.com/tenant/sync/1"
+            cal_data = ms.entries[0].propstats[0].props[0].text
+            assert cal_data == "SUMMARY:Keep /tenant/work literal"
+    finally:
+        await server.close()
