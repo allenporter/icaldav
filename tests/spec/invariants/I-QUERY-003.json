@@ -40,7 +40,7 @@
       "quote": "Servers MUST fail with the CALDAV:supported-filter precondition if a calendaring REPORT request uses a CALDAV:comp-filter, CALDAV:prop- filter, or CALDAV:param-filter XML element that makes reference to a non-standard component, property, or parameter name on which the server does not support queries."
     }
   ],
-  "statement": "A CALDAV:calendar-query REPORT on a calendar collection MUST assume Depth:0 when Depth is omitted (returning an empty DAV:multistatus), MUST strictly evaluate nested CALDAV:comp-filter (including CALDAV:is-not-defined) and standard CALDAV:prop-filter under Depth:1, and for non-standard (X-*) filter targets MUST either evaluate strictly (EVALUATE policy) or reject with 403/409 + <DAV:error><CALDAV:supported-filter/></DAV:error> (REJECT_UNSUPPORTED policy) — never silently ignoring them.",
+  "statement": "A CALDAV:calendar-query REPORT on a calendar collection MUST assume Depth:0 when Depth is omitted (returning an empty DAV:multistatus), MUST strictly evaluate nested CALDAV:comp-filter (including CALDAV:is-not-defined) and standard CALDAV:prop-filter under Depth:1, and for non-standard (X-*) filter targets MUST either evaluate strictly (EVALUATE policy) or reject with 403/409 + <DAV:error><CALDAV:supported-filter/></DAV:error> (REJECT_UNSUPPORTED policy) \u2014 never silently ignoring them.",
   "rationale": "Silent filter ignoring or wrong Depth scoping causes clients to receive wrong or unfiltered calendar datasets.",
   "check": "query_calendar_depth_and_filters",
   "positive_examples": [
@@ -58,18 +58,58 @@
       "name": "comp-filter-is-not-defined-matches-exact-set",
       "operation": {
         "kind": "filter_match",
-        "expected_hrefs": ["/work/ev.ics"]
+        "expected_hrefs": [
+          "/work/ev.ics"
+        ]
       },
       "response": {
         "status": 207,
-        "matched_hrefs": ["/work/ev.ics"]
+        "matched_hrefs": [
+          "/work/ev.ics"
+        ]
       }
     },
     {
       "name": "non-standard-filter-rejected-under-default-policy",
       "operation": {
         "kind": "non_standard_filter",
-        "expected_hrefs": ["/work/ev1.ics"]
+        "expected_hrefs": [
+          "/work/ev1.ics"
+        ]
+      },
+      "response": {
+        "status": 403,
+        "body": "<D:error xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\"><C:supported-filter/></D:error>"
+      }
+    },
+    {
+      "name": "non-standard-filter-evaluated-under-evaluate-mode",
+      "policy_modes": {
+        "non_standard_filter_support_mode": "EVALUATE"
+      },
+      "operation": {
+        "kind": "non_standard_filter",
+        "expected_hrefs": [
+          "/work/ev1.ics"
+        ]
+      },
+      "response": {
+        "status": 207,
+        "matched_hrefs": [
+          "/work/ev1.ics"
+        ]
+      }
+    },
+    {
+      "name": "non-standard-filter-rejected-under-reject-unsupported",
+      "policy_modes": {
+        "non_standard_filter_support_mode": "REJECT_UNSUPPORTED"
+      },
+      "operation": {
+        "kind": "non_standard_filter",
+        "expected_hrefs": [
+          "/work/ev1.ics"
+        ]
       },
       "response": {
         "status": 403,
@@ -85,7 +125,9 @@
       },
       "response": {
         "status": 207,
-        "matched_hrefs": ["/work/ev.ics"]
+        "matched_hrefs": [
+          "/work/ev.ics"
+        ]
       }
     },
     {
@@ -102,29 +144,40 @@
       "name": "is-not-defined-inverted-result",
       "operation": {
         "kind": "filter_match",
-        "expected_hrefs": ["/work/ev.ics"]
+        "expected_hrefs": [
+          "/work/ev.ics"
+        ]
       },
       "response": {
         "status": 207,
-        "matched_hrefs": ["/work/todo.ics"]
+        "matched_hrefs": [
+          "/work/todo.ics"
+        ]
       }
     },
     {
       "name": "non-standard-filter-silently-ignored-under-reject-policy",
       "operation": {
         "kind": "non_standard_filter",
-        "expected_hrefs": ["/work/ev1.ics"]
+        "expected_hrefs": [
+          "/work/ev1.ics"
+        ]
       },
       "response": {
         "status": 207,
-        "matched_hrefs": ["/work/ev1.ics", "/work/ev2.ics"]
+        "matched_hrefs": [
+          "/work/ev1.ics",
+          "/work/ev2.ics"
+        ]
       }
     },
     {
       "name": "non-standard-filter-403-missing-supported-filter-error",
       "operation": {
         "kind": "non_standard_filter",
-        "expected_hrefs": ["/work/ev1.ics"]
+        "expected_hrefs": [
+          "/work/ev1.ics"
+        ]
       },
       "response": {
         "status": 403,
@@ -135,11 +188,66 @@
       "name": "duplicate-matched-href",
       "operation": {
         "kind": "filter_match",
-        "expected_hrefs": ["/work/ev.ics"]
+        "expected_hrefs": [
+          "/work/ev.ics"
+        ]
       },
       "response": {
         "status": 207,
-        "matched_hrefs": ["/work/ev.ics", "/work/ev.ics"]
+        "matched_hrefs": [
+          "/work/ev.ics",
+          "/work/ev.ics"
+        ]
+      }
+    },
+    {
+      "name": "non-standard-filter-evaluated-rejected-under-reject-unsupported",
+      "policy_modes": {
+        "non_standard_filter_support_mode": "REJECT_UNSUPPORTED"
+      },
+      "operation": {
+        "kind": "non_standard_filter",
+        "expected_hrefs": [
+          "/work/ev1.ics"
+        ]
+      },
+      "response": {
+        "status": 207,
+        "matched_hrefs": [
+          "/work/ev1.ics"
+        ]
+      }
+    },
+    {
+      "name": "non-standard-filter-403-rejected-under-evaluate-mode",
+      "policy_modes": {
+        "non_standard_filter_support_mode": "EVALUATE"
+      },
+      "operation": {
+        "kind": "non_standard_filter",
+        "expected_hrefs": [
+          "/work/ev1.ics"
+        ]
+      },
+      "response": {
+        "status": 403,
+        "body": "<D:error xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\"><C:supported-filter/></D:error>"
+      }
+    },
+    {
+      "name": "standard-filter-403-rejected-even-under-reject-unsupported",
+      "policy_modes": {
+        "non_standard_filter_support_mode": "REJECT_UNSUPPORTED"
+      },
+      "operation": {
+        "kind": "filter_match",
+        "expected_hrefs": [
+          "/work/ev1.ics"
+        ]
+      },
+      "response": {
+        "status": 403,
+        "body": "<D:error xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\"><C:supported-filter/></D:error>"
       }
     }
   ]

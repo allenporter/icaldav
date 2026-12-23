@@ -71,6 +71,25 @@
         "sync_status": 207,
         "sync_reported_hrefs": []
       }
+    },
+    {
+      "name": "member-proppatch-etag-rotated-and-synced-under-may-change",
+      "policy_modes": {
+        "member_proppatch_etag_mode": "MAY_CHANGE"
+      },
+      "before": {
+        "etag": "\"e1\""
+      },
+      "operation": {
+        "kind": "member_etag_sync",
+        "member_href": "/work/a.ics"
+      },
+      "after": {
+        "etag": "\"e2\"",
+        "sync_reported_hrefs": [
+          "/work/a.ics"
+        ]
+      }
     }
   ],
   "negative_examples": [
@@ -96,7 +115,9 @@
       },
       "after": {
         "etag": "\"def456\"",
-        "sync_reported_hrefs": ["/work/a.ics"]
+        "sync_reported_hrefs": [
+          "/work/a.ics"
+        ]
       }
     },
     {
@@ -106,7 +127,45 @@
       },
       "after": {
         "sync_status": 207,
-        "sync_reported_hrefs": ["/work/a.ics"]
+        "sync_reported_hrefs": [
+          "/work/a.ics"
+        ]
+      }
+    },
+    {
+      "name": "member-proppatch-etag-rotated-rejected-under-preserve",
+      "policy_modes": {
+        "member_proppatch_etag_mode": "PRESERVE"
+      },
+      "before": {
+        "etag": "\"e1\""
+      },
+      "operation": {
+        "kind": "member_etag_sync",
+        "member_href": "/work/a.ics"
+      },
+      "after": {
+        "etag": "\"e2\"",
+        "sync_reported_hrefs": [
+          "/work/a.ics"
+        ]
+      }
+    },
+    {
+      "name": "member-proppatch-etag-rotated-without-sync-rejected-even-under-may-change",
+      "policy_modes": {
+        "member_proppatch_etag_mode": "MAY_CHANGE"
+      },
+      "before": {
+        "etag": "\"e1\""
+      },
+      "operation": {
+        "kind": "member_etag_sync",
+        "member_href": "/work/a.ics"
+      },
+      "after": {
+        "etag": "\"e2\"",
+        "sync_reported_hrefs": []
       }
     }
   ]

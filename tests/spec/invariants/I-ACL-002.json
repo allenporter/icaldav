@@ -39,7 +39,9 @@
   "positive_examples": [
     {
       "name": "explicit-acl-properties-present-and-valid",
-      "operation": {"kind": "explicit_props"},
+      "operation": {
+        "kind": "explicit_props"
+      },
       "response": {
         "status": 207,
         "prop_statuses": {
@@ -64,25 +66,56 @@
     },
     {
       "name": "allprop-excludes-acl-properties",
-      "operation": {"kind": "allprop"},
+      "operation": {
+        "kind": "allprop"
+      },
       "response": {
         "status": 207,
-        "returned_props": ["{DAV:}resourcetype", "{DAV:}displayname", "{DAV:}getetag"]
+        "returned_props": [
+          "{DAV:}resourcetype",
+          "{DAV:}displayname",
+          "{DAV:}getetag"
+        ]
       }
     },
     {
       "name": "options-advertises-access-control",
-      "operation": {"kind": "options"},
+      "operation": {
+        "kind": "options"
+      },
       "response": {
         "status": 200,
-        "dav_tokens": ["1", "calendar-access", "access-control"]
+        "dav_tokens": [
+          "1",
+          "calendar-access",
+          "access-control"
+        ]
+      }
+    },
+    {
+      "name": "allprop-with-acl-props-allowed-under-may-include",
+      "policy_modes": {
+        "acl_allprop_mode": "MAY_INCLUDE"
+      },
+      "operation": {
+        "kind": "allprop"
+      },
+      "response": {
+        "status": 207,
+        "returned_props": [
+          "{DAV:}resourcetype",
+          "{DAV:}owner",
+          "{DAV:}current-user-privilege-set"
+        ]
       }
     }
   ],
   "negative_examples": [
     {
       "name": "missing-acl-property-404",
-      "operation": {"kind": "explicit_props"},
+      "operation": {
+        "kind": "explicit_props"
+      },
       "response": {
         "status": 207,
         "prop_statuses": {
@@ -100,7 +133,9 @@
     },
     {
       "name": "invalid-child-inside-acl-restrictions",
-      "operation": {"kind": "explicit_props"},
+      "operation": {
+        "kind": "explicit_props"
+      },
       "response": {
         "status": 207,
         "prop_statuses": {
@@ -125,7 +160,9 @@
     },
     {
       "name": "malformed-ace-missing-grant-or-deny",
-      "operation": {"kind": "explicit_props"},
+      "operation": {
+        "kind": "explicit_props"
+      },
       "response": {
         "status": 207,
         "prop_statuses": {
@@ -150,18 +187,46 @@
     },
     {
       "name": "allprop-leaks-owner-and-cups",
-      "operation": {"kind": "allprop"},
+      "operation": {
+        "kind": "allprop"
+      },
       "response": {
         "status": 207,
-        "returned_props": ["{DAV:}resourcetype", "{DAV:}owner", "{DAV:}current-user-privilege-set"]
+        "returned_props": [
+          "{DAV:}resourcetype",
+          "{DAV:}owner",
+          "{DAV:}current-user-privilege-set"
+        ]
       }
     },
     {
       "name": "options-missing-access-control",
-      "operation": {"kind": "options"},
+      "operation": {
+        "kind": "options"
+      },
       "response": {
         "status": 200,
-        "dav_tokens": ["1", "calendar-access"]
+        "dav_tokens": [
+          "1",
+          "calendar-access"
+        ]
+      }
+    },
+    {
+      "name": "allprop-with-acl-props-rejected-under-exclude",
+      "policy_modes": {
+        "acl_allprop_mode": "EXCLUDE"
+      },
+      "operation": {
+        "kind": "allprop"
+      },
+      "response": {
+        "status": 207,
+        "returned_props": [
+          "{DAV:}resourcetype",
+          "{DAV:}owner",
+          "{DAV:}current-user-privilege-set"
+        ]
       }
     }
   ]

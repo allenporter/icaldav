@@ -46,17 +46,25 @@
   "positive_examples": [
     {
       "name": "depth-0-allows-existing-member-modify-without-col-token",
-      "before": {"collection_uri": "/cal/", "collection_lock_depth": "0"},
+      "before": {
+        "collection_uri": "/cal/",
+        "collection_lock_depth": "0"
+      },
       "operation": {
         "kind": "collection_depth_lock",
         "action": "modify_member",
         "collection_token_submitted": false
       },
-      "response": {"status": 204}
+      "response": {
+        "status": 204
+      }
     },
     {
       "name": "depth-0-blocks-new-member-add-without-col-token",
-      "before": {"collection_uri": "/cal/", "collection_lock_depth": "0"},
+      "before": {
+        "collection_uri": "/cal/",
+        "collection_lock_depth": "0"
+      },
       "operation": {
         "kind": "collection_depth_lock",
         "action": "add_member",
@@ -69,7 +77,10 @@
     },
     {
       "name": "depth-infinity-blocks-member-modify-without-col-token",
-      "before": {"collection_uri": "/cal/", "collection_lock_depth": "infinity"},
+      "before": {
+        "collection_uri": "/cal/",
+        "collection_lock_depth": "infinity"
+      },
       "operation": {
         "kind": "collection_depth_lock",
         "action": "modify_member",
@@ -82,14 +93,21 @@
     },
     {
       "name": "depth-infinity-new-member-becomes-indirectly-locked",
-      "before": {"collection_uri": "/cal/", "collection_lock_depth": "infinity"},
+      "before": {
+        "collection_uri": "/cal/",
+        "collection_lock_depth": "infinity"
+      },
       "operation": {
         "kind": "collection_depth_lock",
         "action": "add_member",
         "collection_token_submitted": true
       },
-      "response": {"status": 201},
-      "after": {"new_member_indirectly_locked": true}
+      "response": {
+        "status": 201
+      },
+      "after": {
+        "new_member_indirectly_locked": true
+      }
     },
     {
       "name": "collection-lock-conflict-207-with-424",
@@ -100,21 +118,40 @@
       },
       "response": {
         "status": 207,
-        "multistatus_entries": {"/cal/ev.ics": 423, "/cal/": 424}
+        "multistatus_entries": {
+          "/cal/ev.ics": 423,
+          "/cal/": 424
+        }
       },
-      "after": {"collection_locked": false}
+      "after": {
+        "collection_locked": false
+      }
     },
     {
       "name": "delete-lock-root-deletes-lock",
-      "operation": {"kind": "delete_copy_move_lifecycle", "method": "DELETE"},
-      "response": {"status": 204},
-      "after": {"lock_still_active": false}
+      "operation": {
+        "kind": "delete_copy_move_lifecycle",
+        "method": "DELETE"
+      },
+      "response": {
+        "status": 204
+      },
+      "after": {
+        "lock_still_active": false
+      }
     },
     {
       "name": "copy-does-not-duplicate-lock",
-      "operation": {"kind": "delete_copy_move_lifecycle", "method": "COPY"},
-      "response": {"status": 201},
-      "after": {"dest_has_source_lock": false}
+      "operation": {
+        "kind": "delete_copy_move_lifecycle",
+        "method": "COPY"
+      },
+      "response": {
+        "status": 201
+      },
+      "after": {
+        "dest_has_source_lock": false
+      }
     },
     {
       "name": "move-drops-source-lock-and-joins-dest-depth-infinity",
@@ -123,35 +160,85 @@
         "method": "MOVE",
         "dest_in_depth_infinity_lock": true
       },
-      "response": {"status": 201},
+      "response": {
+        "status": 201
+      },
       "after": {
         "source_lock_still_active": false,
         "dest_has_source_lock": false,
         "dest_indirectly_locked_by_source_col": false,
         "dest_indirectly_locked_by_dest_col": true
       }
+    },
+    {
+      "name": "conflict-207-without-424-under-may-omit-424-mode",
+      "policy_modes": {
+        "collection_lock_conflict_mode": "MULTISTATUS_207_MAY_OMIT_424"
+      },
+      "operation": {
+        "kind": "collection_lock_conflict",
+        "request_uri": "/cal/",
+        "conflicting_descendant": "/cal/ev.ics"
+      },
+      "response": {
+        "status": 207,
+        "multistatus_entries": {
+          "/cal/ev.ics": 423
+        }
+      },
+      "after": {
+        "collection_locked": false
+      }
+    },
+    {
+      "name": "conflict-direct-423-under-direct-423-mode",
+      "policy_modes": {
+        "collection_lock_conflict_mode": "DIRECT_423"
+      },
+      "operation": {
+        "kind": "collection_lock_conflict",
+        "request_uri": "/cal/",
+        "conflicting_descendant": "/cal/ev.ics"
+      },
+      "response": {
+        "status": 423,
+        "body_xml": "<D:error xmlns:D=\"DAV:\"><D:no-conflicting-lock><D:href>/cal/ev.ics</D:href></D:no-conflicting-lock></D:error>"
+      },
+      "after": {
+        "collection_locked": false
+      }
     }
   ],
   "negative_examples": [
     {
       "name": "depth-0-allows-add-member-without-col-token",
-      "before": {"collection_uri": "/cal/", "collection_lock_depth": "0"},
+      "before": {
+        "collection_uri": "/cal/",
+        "collection_lock_depth": "0"
+      },
       "operation": {
         "kind": "collection_depth_lock",
         "action": "add_member",
         "collection_token_submitted": false
       },
-      "response": {"status": 201}
+      "response": {
+        "status": 201
+      }
     },
     {
       "name": "depth-infinity-allows-member-modify-without-col-token",
-      "before": {"collection_uri": "/cal/", "collection_lock_depth": "infinity"},
+      "before": {
+        "collection_uri": "/cal/",
+        "collection_lock_depth": "infinity"
+      },
       "operation": {
         "kind": "collection_depth_lock",
         "action": "modify_member",
         "collection_token_submitted": false
       },
-      "response": {"status": 204}
+      "response": {
+        "status": 204
+      }
     },
     {
       "name": "collection-lock-conflict-creates-partial-lock",
@@ -162,29 +249,85 @@
       },
       "response": {
         "status": 207,
-        "multistatus_entries": {"/cal/ev.ics": 423, "/cal/": 424}
+        "multistatus_entries": {
+          "/cal/ev.ics": 423,
+          "/cal/": 424
+        }
       },
-      "after": {"collection_locked": true}
+      "after": {
+        "collection_locked": true
+      }
     },
     {
       "name": "delete-lock-root-leaves-lock-active",
-      "operation": {"kind": "delete_copy_move_lifecycle", "method": "DELETE"},
-      "response": {"status": 204},
-      "after": {"lock_still_active": true}
+      "operation": {
+        "kind": "delete_copy_move_lifecycle",
+        "method": "DELETE"
+      },
+      "response": {
+        "status": 204
+      },
+      "after": {
+        "lock_still_active": true
+      }
     },
     {
       "name": "copy-duplicates-source-lock",
-      "operation": {"kind": "delete_copy_move_lifecycle", "method": "COPY"},
-      "response": {"status": 201},
-      "after": {"dest_has_source_lock": true}
+      "operation": {
+        "kind": "delete_copy_move_lifecycle",
+        "method": "COPY"
+      },
+      "response": {
+        "status": 201
+      },
+      "after": {
+        "dest_has_source_lock": true
+      }
     },
     {
       "name": "move-carries-source-lock-to-dest",
-      "operation": {"kind": "delete_copy_move_lifecycle", "method": "MOVE"},
-      "response": {"status": 201},
+      "operation": {
+        "kind": "delete_copy_move_lifecycle",
+        "method": "MOVE"
+      },
+      "response": {
+        "status": 201
+      },
       "after": {
         "source_lock_still_active": false,
         "dest_has_source_lock": true
+      }
+    },
+    {
+      "name": "conflict-207-without-424-rejected-under-default-with-424-mode",
+      "operation": {
+        "kind": "collection_lock_conflict",
+        "request_uri": "/cal/",
+        "conflicting_descendant": "/cal/ev.ics"
+      },
+      "response": {
+        "status": 207,
+        "multistatus_entries": {
+          "/cal/ev.ics": 423
+        }
+      },
+      "after": {
+        "collection_locked": false
+      }
+    },
+    {
+      "name": "conflict-direct-423-rejected-under-default-with-424-mode",
+      "operation": {
+        "kind": "collection_lock_conflict",
+        "request_uri": "/cal/",
+        "conflicting_descendant": "/cal/ev.ics"
+      },
+      "response": {
+        "status": 423,
+        "body_xml": "<D:error xmlns:D=\"DAV:\"><D:no-conflicting-lock><D:href>/cal/ev.ics</D:href></D:no-conflicting-lock></D:error>"
+      },
+      "after": {
+        "collection_locked": false
       }
     }
   ]

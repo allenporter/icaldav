@@ -41,7 +41,10 @@
       "name": "uid-conflict-rejected-409-with-dav-error",
       "before": {
         "resources": {
-          "/work/a.ics": ["\"e1\"", "ICS-A"]
+          "/work/a.ics": [
+            "\"e1\"",
+            "ICS-A"
+          ]
         },
         "sync_token": "tok-1"
       },
@@ -54,7 +57,10 @@
       },
       "after": {
         "resources": {
-          "/work/a.ics": ["\"e1\"", "ICS-A"]
+          "/work/a.ics": [
+            "\"e1\"",
+            "ICS-A"
+          ]
         },
         "sync_token": "tok-1"
       }
@@ -63,7 +69,10 @@
       "name": "valid-calendar-object-rejected-403-with-dav-error",
       "before": {
         "resources": {
-          "/work/a.ics": ["\"e1\"", "ICS-A"]
+          "/work/a.ics": [
+            "\"e1\"",
+            "ICS-A"
+          ]
         },
         "sync_token": "tok-1"
       },
@@ -76,9 +85,43 @@
       },
       "after": {
         "resources": {
-          "/work/a.ics": ["\"e1\"", "ICS-A"]
+          "/work/a.ics": [
+            "\"e1\"",
+            "ICS-A"
+          ]
         },
         "sync_token": "tok-1"
+      }
+    },
+    {
+      "name": "domain-rejection-sync-token-advance-allowed-under-may-advance",
+      "policy_modes": {
+        "failed_mutation_sync_token_mode": "MAY_ADVANCE"
+      },
+      "before": {
+        "resources": {
+          "/work/a.ics": [
+            "\"e1\"",
+            "ICS"
+          ]
+        },
+        "sync_token": "t1"
+      },
+      "operation": {
+        "expected_error_tag": "{urn:ietf:params:xml:ns:caldav}no-uid-conflict"
+      },
+      "response": {
+        "status": 409,
+        "body": "<D:error xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\"><C:no-uid-conflict/></D:error>"
+      },
+      "after": {
+        "resources": {
+          "/work/a.ics": [
+            "\"e1\"",
+            "ICS"
+          ]
+        },
+        "sync_token": "t2"
       }
     }
   ],
@@ -87,7 +130,10 @@
       "name": "wrong-status-400-isolated",
       "before": {
         "resources": {
-          "/work/a.ics": ["\"e1\"", "ICS-A"]
+          "/work/a.ics": [
+            "\"e1\"",
+            "ICS-A"
+          ]
         },
         "sync_token": "tok-1"
       },
@@ -100,7 +146,10 @@
       },
       "after": {
         "resources": {
-          "/work/a.ics": ["\"e1\"", "ICS-A"]
+          "/work/a.ics": [
+            "\"e1\"",
+            "ICS-A"
+          ]
         },
         "sync_token": "tok-1"
       }
@@ -109,7 +158,10 @@
       "name": "missing-dav-error-xml",
       "before": {
         "resources": {
-          "/work/a.ics": ["\"e1\"", "ICS-A"]
+          "/work/a.ics": [
+            "\"e1\"",
+            "ICS-A"
+          ]
         },
         "sync_token": "tok-1"
       },
@@ -122,7 +174,10 @@
       },
       "after": {
         "resources": {
-          "/work/a.ics": ["\"e1\"", "ICS-A"]
+          "/work/a.ics": [
+            "\"e1\"",
+            "ICS-A"
+          ]
         },
         "sync_token": "tok-1"
       }
@@ -131,7 +186,10 @@
       "name": "rejected-403-but-mutated-collection",
       "before": {
         "resources": {
-          "/work/a.ics": ["\"e1\"", "ICS-A"]
+          "/work/a.ics": [
+            "\"e1\"",
+            "ICS-A"
+          ]
         },
         "sync_token": "tok-1"
       },
@@ -144,7 +202,10 @@
       },
       "after": {
         "resources": {
-          "/work/a.ics": ["\"e1\"", "ICS-MUTATED"]
+          "/work/a.ics": [
+            "\"e1\"",
+            "ICS-MUTATED"
+          ]
         },
         "sync_token": "tok-1"
       }
@@ -153,7 +214,10 @@
       "name": "rejected-409-but-advanced-sync-token",
       "before": {
         "resources": {
-          "/work/a.ics": ["\"e1\"", "ICS-A"]
+          "/work/a.ics": [
+            "\"e1\"",
+            "ICS-A"
+          ]
         },
         "sync_token": "tok-1"
       },
@@ -166,9 +230,43 @@
       },
       "after": {
         "resources": {
-          "/work/a.ics": ["\"e1\"", "ICS-A"]
+          "/work/a.ics": [
+            "\"e1\"",
+            "ICS-A"
+          ]
         },
         "sync_token": "tok-2"
+      }
+    },
+    {
+      "name": "domain-rejection-sync-token-advance-rejected-under-unchanged",
+      "policy_modes": {
+        "failed_mutation_sync_token_mode": "UNCHANGED"
+      },
+      "before": {
+        "resources": {
+          "/work/a.ics": [
+            "\"e1\"",
+            "ICS"
+          ]
+        },
+        "sync_token": "t1"
+      },
+      "operation": {
+        "expected_error_tag": "{urn:ietf:params:xml:ns:caldav}no-uid-conflict"
+      },
+      "response": {
+        "status": 409,
+        "body": "<D:error xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\"><C:no-uid-conflict/></D:error>"
+      },
+      "after": {
+        "resources": {
+          "/work/a.ics": [
+            "\"e1\"",
+            "ICS"
+          ]
+        },
+        "sync_token": "t2"
       }
     }
   ]
