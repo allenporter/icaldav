@@ -84,26 +84,40 @@ class ResourceHandler:
             )
         return None
 
+    async def _check_put_access(
+        self,
+        request: web.Request,
+        path: ResourcePath,
+        existing: CalendarResource | None,
+    ) -> web.Response | None:
+        """Enforce PUT ACL privileges and HTTP preconditions against `existing`."""
+        put_check = (
+            (path.canonical, PropertyTag(DAV, DavPrivilege.WRITE_CONTENT))
+            if existing is not None
+            else (
+                collection_href(path.collection_path),
+                PropertyTag(DAV, DavPrivilege.BIND),
+            )
+        )
+        if denied := await check_privileges(request, self.ctx, [put_check]):
+            return denied
+        return evaluate_preconditions(request, existing)
+
     async def handle_put(self, request: web.Request) -> web.Response:
         """Handle PUT request to create or replace an iCalendar object resource."""
         path = resource_path(request)
+        # Pre-check before buffering so 403/412 rejections read zero body bytes.
+        if err := await self._check_put_access(
+            request, path, await self.ctx.store.get_resource(path)
+        ):
+            return err
+
+        body = await read_bounded_body(request, self.ctx.max_resource_size)
+
         async with self.ctx.locks.lock(path.collection_path):
             existing = await self.ctx.store.get_resource(path)
-            put_check = (
-                (path.canonical, PropertyTag(DAV, DavPrivilege.WRITE_CONTENT))
-                if existing is not None
-                else (
-                    collection_href(path.collection_path),
-                    PropertyTag(DAV, DavPrivilege.BIND),
-                )
-            )
-            if denied := await check_privileges(request, self.ctx, [put_check]):
-                return denied
-
-            if precond_error := evaluate_preconditions(request, existing):
-                return precond_error
-
-            body = await read_bounded_body(request, self.ctx.max_resource_size)
+            if err := await self._check_put_access(request, path, existing):
+                return err
             if isinstance(body, web.Response):
                 return body
 
@@ -295,22 +309,30 @@ class ResourceHandler:
             )
             return web.Response(status=204 if overwritten else 201)
 
+    async def _check_proppatch_state(
+        self, request: web.Request, path: ResourcePath
+    ) -> web.Response | None:
+        """Return 404, 403, or 412 if resource PROPPATCH cannot proceed."""
+        existing = await self.ctx.store.get_resource(path)
+        if existing is None:
+            return web.Response(status=404, text="Resource Not Found")
+        if denied := await check_privileges(
+            request,
+            self.ctx,
+            [(path.canonical, PropertyTag(DAV, DavPrivilege.WRITE_PROPERTIES))],
+        ):
+            return denied
+        return evaluate_preconditions(request, existing)
+
     async def handle_proppatch(self, request: web.Request) -> web.Response:
         """Handle PROPPATCH request (RFC 4918 §9.2) to update resource properties."""
         path = resource_path(request)
+        if err := await self._check_proppatch_state(request, path):
+            return err
+        body_bytes = await request.read()
         async with self.ctx.locks.lock(path.collection_path):
-            existing = await self.ctx.store.get_resource(path)
-            if existing is None:
-                return web.Response(status=404, text="Resource Not Found")
-            if denied := await check_privileges(
-                request,
-                self.ctx,
-                [(path.canonical, PropertyTag(DAV, DavPrivilege.WRITE_PROPERTIES))],
-            ):
-                return denied
-            if precond_error := evaluate_preconditions(request, existing):
-                return precond_error
-
+            if err := await self._check_proppatch_state(request, path):
+                return err
             return await apply_proppatch(
-                request, self.ctx.store, path, is_collection=False
+                body_bytes, self.ctx.store, path, is_collection=False
             )

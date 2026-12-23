@@ -1,5 +1,6 @@
 """Unit and integration tests for AclHandler edge cases (RFC 3744 §8.1)."""
 
+import asyncio
 import xml.etree.ElementTree as ET
 
 import pytest
@@ -16,6 +17,8 @@ from icaldav.server.router import create_app
 from icaldav.store.memory import MemoryStore
 from icaldav.store.types import PropertyTag
 from icaldav.xml.namespaces import DAV, DavPrivilege, qname
+
+from .conftest import ClientFactory, ServerTestClient, StalledBodyFactory
 
 _XML_HEADERS = {"Content-Type": "application/xml; charset=utf-8"}
 
@@ -181,3 +184,75 @@ async def test_propfind_depth_1_returns_child_custom_acl() -> None:
         acl_elem = child_resp.find(f".//{qname(DAV, 'acl')}")
         assert acl_elem is not None
         assert acl_elem.find(f".//{qname(DAV, 'unauthenticated')}") is not None
+
+
+async def test_acl_slow_body_does_not_block_same_collection(
+    client: ServerTestClient,
+    stalled_body: StalledBodyFactory,
+) -> None:
+    """Slow chunked ACL request does not hold the collection lock across body read."""
+    acl_body = (
+        b'<D:acl xmlns:D="DAV:">'
+        b"<D:ace><D:principal><D:href>/principals/user/</D:href></D:principal>"
+        b"<D:grant><D:privilege><D:all/></D:privilege></D:grant></D:ace>"
+        b"</D:acl>"
+    )
+    ics = (
+        b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n"
+        b"BEGIN:VEVENT\r\nUID:acl-slow\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+    )
+    chunks, started, release = stalled_body(acl_body)
+
+    assert (await client.request("MKCALENDAR", "/cal/")).status == 201
+    slow_task = asyncio.create_task(
+        client.request("ACL", "/cal/", headers=_XML_HEADERS, data=chunks)
+    )
+    await asyncio.wait_for(started.wait(), timeout=2.0)
+    put_resp = await asyncio.wait_for(client.put("/cal/ev.ics", data=ics), timeout=2.0)
+    assert put_resp.status == 201
+    release.set()
+    acl_resp = await asyncio.wait_for(slow_task, timeout=2.0)
+    assert acl_resp.status == 200
+
+
+async def test_acl_error_precedence_and_mid_upload_revocation(
+    store: MemoryStore,
+    make_client: ClientFactory,
+    stalled_body: StalledBodyFactory,
+) -> None:
+    """404/403 beat malformed XML and 413, including when WRITE_ACL is revoked mid-upload."""
+    client = await make_client(client_max_size=64)
+    assert (
+        await client.request("ACL", "/missing/", headers=_XML_HEADERS, data=b"<bad")
+    ).status == 404
+    assert (
+        await client.request("ACL", "/missing/", headers=_XML_HEADERS, data=b"x" * 128)
+    ).status == 404
+
+    assert (await client.request("MKCALENDAR", "/cal/")).status == 201
+    chunks, started, release = stalled_body(b"<D:acl xmlns:D='DAV:'><broken")
+    slow_task = asyncio.create_task(
+        client.request("ACL", "/cal/", headers=_XML_HEADERS, data=chunks)
+    )
+    await asyncio.wait_for(started.wait(), timeout=2.0)
+    await store.set_acl("/cal/", serialize_acl([]))
+    release.set()
+    revoked = await asyncio.wait_for(slow_task, timeout=2.0)
+    assert revoked.status == 403
+    root = ET.fromstring(await revoked.read())
+    assert root.find(f".//{qname(DAV, 'need-privileges')}") is not None
+
+
+@pytest.mark.parametrize("body", [b"<bad", b"x" * 128], ids=["malformed", "oversized"])
+async def test_acl_unauth_beats_body_errors(
+    store: MemoryStore,
+    make_client: ClientFactory,
+    body: bytes,
+) -> None:
+    """Unauthenticated ACL returns 403 need-privileges over malformed XML and 413."""
+    await store.create_collection("/cal")
+    unauth_client = await make_client(default_user=None, client_max_size=64)
+    resp = await unauth_client.request("ACL", "/cal/", headers=_XML_HEADERS, data=body)
+    assert resp.status == 403
+    root = ET.fromstring(await resp.read())
+    assert root.find(f".//{qname(DAV, 'need-privileges')}") is not None

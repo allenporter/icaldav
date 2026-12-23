@@ -308,14 +308,13 @@ async def read_bounded_body(
 
 
 async def apply_proppatch(
-    request: web.Request,
+    body_bytes: bytes,
     store: LocalStore,
     target: CollectionPath | ResourcePath,
     *,
     is_collection: bool,
 ) -> web.Response:
     """Parse, validate, and apply a WebDAV PROPPATCH request body (RFC 4918 §9.2)."""
-    body_bytes = await request.read()
     try:
         set_props, remove_props = parse_proppatch_request(body_bytes)
     except ValueError as err:

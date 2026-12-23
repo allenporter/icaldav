@@ -11,7 +11,7 @@ from icaldav.engine.proppatch import validate_calendar_collection_props
 from icaldav.server.access import check_privileges, collection_href
 from icaldav.server.context import ServerContext
 from icaldav.server.http import apply_proppatch, collection_path, xml_response
-from icaldav.store.types import PropertyTag
+from icaldav.store.types import CollectionPath, PropertyTag
 from icaldav.xml.namespaces import DAV, DavPrivilege
 from icaldav.xml.proppatch import (
     build_proppatch_response_xml,
@@ -27,23 +27,31 @@ class CollectionHandler:
     def __init__(self, ctx: ServerContext) -> None:
         self.ctx = ctx
 
-    async def handle_mkcalendar(self, request: web.Request) -> web.Response:
-        """Handle MKCALENDAR request (RFC 4791 §5.3.1) to create a new calendar collection."""
+    async def _check_mkcalendar_state(
+        self, request: web.Request, coll: CollectionPath
+    ) -> web.Response | None:
+        """Return 403 or 405 if MKCALENDAR cannot proceed."""
         if denied := await check_privileges(
             request,
             self.ctx,
             [("/", PropertyTag(DAV, DavPrivilege.BIND))],
         ):
             return denied
+        if await self.ctx.store.collection_exists(coll):
+            return web.Response(
+                status=405, text="Collection already exists", headers=_NO_CACHE
+            )
+        return None
 
+    async def handle_mkcalendar(self, request: web.Request) -> web.Response:
+        """Handle MKCALENDAR request (RFC 4791 §5.3.1) to create a new calendar collection."""
         coll = collection_path(request)
+        if err := await self._check_mkcalendar_state(request, coll):
+            return err
+        body_bytes = await request.read()
         async with self.ctx.locks.lock(coll):
-            if await self.ctx.store.collection_exists(coll):
-                return web.Response(
-                    status=405, text="Collection already exists", headers=_NO_CACHE
-                )
-
-            body_bytes = await request.read()
+            if err := await self._check_mkcalendar_state(request, coll):
+                return err
             try:
                 set_props = parse_mkcalendar_request(body_bytes)
             except ValueError as err:
@@ -66,25 +74,32 @@ class CollectionHandler:
                 await self.ctx.store.set_properties(coll, set_props, [])
             return web.Response(status=201, headers=_NO_CACHE)
 
+    async def _check_proppatch_state(
+        self, request: web.Request, coll: CollectionPath
+    ) -> web.Response | None:
+        """Return 404 or 403 if collection PROPPATCH cannot proceed."""
+        if not await self.ctx.store.collection_exists(coll):
+            return web.Response(status=404, text="Collection Not Found")
+        return await check_privileges(
+            request,
+            self.ctx,
+            [
+                (
+                    collection_href(coll),
+                    PropertyTag(DAV, DavPrivilege.WRITE_PROPERTIES),
+                )
+            ],
+        )
+
     async def handle_proppatch(self, request: web.Request) -> web.Response:
         """Handle PROPPATCH request (RFC 4918 §9.2) on calendar collections."""
         coll = collection_path(request)
+        if err := await self._check_proppatch_state(request, coll):
+            return err
+        body_bytes = await request.read()
         async with self.ctx.locks.lock(coll):
-            if not await self.ctx.store.collection_exists(coll):
-                return web.Response(status=404, text="Collection Not Found")
-
-            if denied := await check_privileges(
-                request,
-                self.ctx,
-                [
-                    (
-                        collection_href(coll),
-                        PropertyTag(DAV, DavPrivilege.WRITE_PROPERTIES),
-                    )
-                ],
-            ):
-                return denied
-
+            if err := await self._check_proppatch_state(request, coll):
+                return err
             return await apply_proppatch(
-                request, self.ctx.store, coll, is_collection=True
+                body_bytes, self.ctx.store, coll, is_collection=True
             )
