@@ -1,5 +1,6 @@
 """Unit tests for the icaldav CLI module."""
 
+import urllib.parse
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -511,7 +512,7 @@ def test_cli_parser_auth_probe() -> None:
 
 
 def test_cli_parser_auth_oauth() -> None:
-    """Test auth oauth subcommand argument parsing."""
+    """Test auth oauth subcommand argument parsing including repeated --scope."""
     parser = build_parser()
     args = parser.parse_args(
         [
@@ -524,6 +525,10 @@ def test_cli_parser_auth_oauth() -> None:
             "test-secret",
             "--port",
             "9999",
+            "--scope",
+            "openid",
+            "--scope",
+            "calendar",
         ]
     )
     assert args.command == "auth"
@@ -532,10 +537,11 @@ def test_cli_parser_auth_oauth() -> None:
     assert args.client_id == "test-id"
     assert args.client_secret == "test-secret"
     assert args.port == 9999
+    assert args.scopes == ["openid", "calendar"]
 
 
 def test_cli_parser_auth_oauth_defaults() -> None:
-    """Test auth oauth subcommand uses default port."""
+    """Test auth oauth subcommand uses default port and unset scopes."""
     parser = build_parser()
     args = parser.parse_args(
         [
@@ -549,3 +555,172 @@ def test_cli_parser_auth_oauth_defaults() -> None:
         ]
     )
     assert args.port == 8088
+    assert args.scopes is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    (
+        "auth_uri",
+        "token_uri",
+        "discovered_scopes",
+        "extra_args",
+        "expected_scopes",
+        "expected_scope_param",
+    ),
+    [
+        (
+            "https://accounts.example.com/auth",
+            "https://accounts.example.com/token",
+            [],
+            [],
+            [],
+            None,
+        ),
+        (
+            "https://accounts.example.com/auth",
+            "https://accounts.example.com/token",
+            ["caldav.read"],
+            [],
+            ["caldav.read"],
+            ["caldav.read"],
+        ),
+        (
+            "https://accounts.example.com/auth",
+            "https://accounts.example.com/token",
+            ["caldav.read"],
+            ["--scope", "openid"],
+            ["openid"],
+            ["openid"],
+        ),
+        (
+            "https://accounts.google.com/o/oauth2/v2/auth",
+            "https://oauth2.googleapis.com/token",
+            [],
+            [],
+            ["https://www.googleapis.com/auth/calendar"],
+            ["https://www.googleapis.com/auth/calendar"],
+        ),
+        (
+            "https://accounts.google.com/o/oauth2/v2/auth",
+            "https://oauth2.googleapis.com/token",
+            [],
+            ["--scope", "openid", "--scope", "email"],
+            ["openid", "email"],
+            ["openid email"],
+        ),
+        (
+            "http://localhost:8080/auth",
+            "http://localhost:8080/token",
+            [],
+            [],
+            [],
+            None,
+        ),
+    ],
+)
+async def test_cli_auth_oauth_state_and_scopes(
+    tmp_path: Path,
+    auth_uri: str,
+    token_uri: str,
+    discovered_scopes: list[str],
+    extra_args: list[str],
+    expected_scopes: list[str],
+    expected_scope_param: list[str] | None,
+) -> None:
+    """Test CLI passes matching state to callback and scopes only Google by default."""
+    config_file = tmp_path / "auth.json"
+    oauth_cfg = OAuthConfig(
+        client_id="",
+        client_secret="",
+        auth_uri=auth_uri,
+        token_uri=token_uri,
+        scopes=discovered_scopes,
+    )
+    token = OAuthToken(
+        access_token="access-123", refresh_token="refresh-456", expires_at=9999999999.0
+    )
+    mock_open = MagicMock()
+    mock_callback = AsyncMock(return_value="auth-code")
+    mock_exchange = AsyncMock(return_value=token)
+
+    with (
+        patch.object(
+            AuthStore,
+            "__init__",
+            lambda self, config_path=config_file: setattr(
+                self, "config_path", config_path
+            ),
+        ),
+        patch(
+            "icaldav.cli.probe_auth",
+            new=AsyncMock(
+                return_value=[
+                    AuthMethod(scheme=AuthScheme.OAUTH, oauth_config=oauth_cfg)
+                ]
+            ),
+        ),
+        patch("icaldav.cli.webbrowser.open", mock_open),
+        patch("icaldav.cli.fetch_code_from_callback", mock_callback),
+        patch("icaldav.cli.exchange_code", mock_exchange),
+    ):
+        code = await main_async(
+            [
+                "auth",
+                "oauth",
+                "https://caldav.example.com",
+                "--client-id",
+                "cid",
+                "--client-secret",
+                "csecret",
+                *extra_args,
+            ]
+        )
+
+    assert code == 0
+    opened_url = mock_open.call_args.args[0]
+    params = urllib.parse.parse_qs(urllib.parse.urlsplit(opened_url).query)
+    assert len(params["state"]) == 1
+    assert mock_callback.await_args is not None
+    assert mock_callback.await_args.kwargs == {
+        "port": 8088,
+        "expected_state": params["state"][0],
+    }
+    assert mock_exchange.await_args is not None
+    assert mock_exchange.await_args.args[0].scopes == expected_scopes
+    assert params.get("scope") == expected_scope_param
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("bad_scope", ["", "   ", "openid profile", "openid\n"])
+async def test_cli_auth_oauth_rejects_invalid_scope(
+    capsys: pytest.CaptureFixture[str], bad_scope: str
+) -> None:
+    """Test invalid --scope tokens exit with code 1 and an error message."""
+    oauth_cfg = OAuthConfig(
+        client_id="",
+        client_secret="",
+        auth_uri="https://accounts.example.com/auth",
+        token_uri="https://accounts.example.com/token",
+    )
+    with patch(
+        "icaldav.cli.probe_auth",
+        new=AsyncMock(
+            return_value=[AuthMethod(scheme=AuthScheme.OAUTH, oauth_config=oauth_cfg)]
+        ),
+    ):
+        code = await main_async(
+            [
+                "auth",
+                "oauth",
+                "https://caldav.example.com",
+                "--client-id",
+                "cid",
+                "--client-secret",
+                "csecret",
+                "--scope",
+                bad_scope,
+            ]
+        )
+    assert code == 1
+    assert "Invalid OAuth scope" in capsys.readouterr().err

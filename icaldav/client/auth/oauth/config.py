@@ -2,9 +2,70 @@
 
 from __future__ import annotations
 
+import urllib.parse
 from dataclasses import dataclass, field
 
 import aiohttp
+
+_LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
+
+
+def _parse_endpoint_url(
+    url: str, name: str, *, allow_query: bool
+) -> urllib.parse.SplitResult:
+    """Validate OAuth endpoint syntax and reject unsafe URL components."""
+    if not isinstance(url, str) or not url:
+        raise ValueError(f"{name} must be a non-empty URL string")
+    if "\\" in url or any(
+        ch.isspace() or ord(ch) < 0x20 or ord(ch) == 0x7F for ch in url
+    ):
+        raise ValueError(f"{name} contains disallowed characters")
+
+    parsed = urllib.parse.urlsplit(url)
+    if parsed.fragment or "#" in url:
+        raise ValueError(f"{name} must not include a URL fragment")
+    if not allow_query and (parsed.query or "?" in url):
+        raise ValueError(f"{name} must not include a query string")
+    if (
+        parsed.username is not None
+        or parsed.password is not None
+        or "@" in parsed.netloc
+    ):
+        raise ValueError(f"{name} must not include userinfo")
+    try:
+        _ = parsed.port
+    except ValueError as err:
+        raise ValueError(f"{name} has an invalid port: {err}") from err
+    return parsed
+
+
+def validate_oauth_endpoint(
+    url: str,
+    name: str,
+    *,
+    allow_query: bool = True,
+    require_https: bool = False,
+) -> str:
+    """Validate an OAuth/OIDC endpoint URL requires HTTPS (or loopback HTTP).
+
+    Rejects non-HTTPS schemes except ``http://`` targeting exact loopback hosts
+    (``localhost``, ``127.0.0.1``, ``::1``) when ``require_https`` is False.
+
+    Raises:
+        ValueError: If the URL is malformed or violates transport policy.
+    """
+    parsed = _parse_endpoint_url(url, name, allow_query=allow_query)
+    scheme = parsed.scheme.lower()
+    hostname = parsed.hostname
+    if not hostname:
+        raise ValueError(f"{name} must include a hostname")
+    if scheme == "https":
+        return url
+    if not require_https and scheme == "http" and hostname in _LOOPBACK_HOSTS:
+        return url
+    if require_https:
+        raise ValueError(f"{name} must use https://")
+    raise ValueError(f"{name} must use https:// (or http:// on a loopback host)")
 
 
 @dataclass
@@ -34,6 +95,11 @@ class OAuthConfig:
     token_uri: str
     redirect_uri: str = "http://localhost:8088"
     scopes: list[str] = field(default_factory=list)
+
+    def __post_init__(self) -> None:
+        """Validate authorization and token endpoint transport security."""
+        validate_oauth_endpoint(self.auth_uri, "auth_uri")
+        validate_oauth_endpoint(self.token_uri, "token_uri")
 
     @classmethod
     def google(cls, client_id: str, client_secret: str) -> OAuthConfig:
@@ -79,18 +145,37 @@ async def discover_oauth_config(
     Returns:
         OAuthConfig populated with discovered endpoints.
     """
+    validate_oauth_endpoint(issuer_url, "issuer_url", allow_query=False)
+    require_https = urllib.parse.urlsplit(issuer_url).scheme.lower() == "https"
     discovery_url = f"{issuer_url.rstrip('/')}/.well-known/openid-configuration"
     async with (
         aiohttp.ClientSession() as session,
-        session.get(discovery_url) as resp,
+        session.get(discovery_url, allow_redirects=False) as resp,
     ):
+        if 300 <= resp.status < 400:
+            raise ValueError(
+                f"OIDC discovery endpoint returned disallowed redirect ({resp.status})"
+            )
         resp.raise_for_status()
         doc = await resp.json()
+
+    if not isinstance(doc, dict):
+        raise ValueError("OIDC discovery document must be a JSON object")
+    auth_uri = doc.get("authorization_endpoint")
+    token_uri = doc.get("token_endpoint")
+    if not isinstance(auth_uri, str) or not isinstance(token_uri, str):
+        raise ValueError(
+            "OIDC discovery document must define string authorization_endpoint and token_endpoint"
+        )
+    validate_oauth_endpoint(
+        auth_uri, "authorization_endpoint", require_https=require_https
+    )
+    validate_oauth_endpoint(token_uri, "token_endpoint", require_https=require_https)
 
     return OAuthConfig(
         client_id=client_id,
         client_secret=client_secret,
-        auth_uri=doc["authorization_endpoint"],
-        token_uri=doc["token_endpoint"],
-        scopes=scopes or [],
+        auth_uri=auth_uri,
+        token_uri=token_uri,
+        scopes=list(scopes) if scopes is not None else [],
     )

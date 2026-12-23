@@ -10,7 +10,7 @@ from typing import Any
 import aiohttp
 
 from icaldav.client.auth.oauth.config import OAuthConfig
-from icaldav.client.auth.oauth.session import refresh_token
+from icaldav.client.auth.oauth.session import _refresh_access_token
 
 
 class AuthScheme(StrEnum):
@@ -90,13 +90,12 @@ class AuthProfile:
         if self.token and not self.is_token_expired:
             return self.token
 
-        config = OAuthConfig(
+        fresh_token = await _refresh_access_token(
+            self.token_uri or "",
+            self.refresh_token or "",
             client_id=self.client_id or "",
             client_secret=self.client_secret or "",
-            auth_uri="",
-            token_uri=self.token_uri or "",
         )
-        fresh_token = await refresh_token(config, self.refresh_token or "")
         self.token = fresh_token.access_token
         self.token_expires_at = fresh_token.expires_at
         return self.token
