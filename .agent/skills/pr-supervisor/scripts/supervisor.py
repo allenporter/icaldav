@@ -58,10 +58,7 @@ def _issue_from_tags(tags: list[str]) -> str | None:
     return None
 
 
-def cmd_status(_args: argparse.Namespace) -> None:
-    convs = _rpc(
-        "ListConversations", {"tags": ["pr-loop"], "includeArchived": False}
-    ).get("conversations", [])
+def _load_prs_by_issue() -> dict[str, dict[str, Any]]:
     prs = json.loads(
         subprocess.check_output(
             [
@@ -84,6 +81,15 @@ def cmd_status(_args: argparse.Namespace) -> None:
             part = branch.split("issue-", 1)[1].split("-", 1)[0]
             if part.isdigit() and part not in pr_by_issue:
                 pr_by_issue[part] = pr
+    return pr_by_issue
+
+
+def cmd_status(_args: argparse.Namespace) -> None:
+    query: dict[str, Any] = {"tags": ["pr-loop"], "includeArchived": False}
+    if project_id := os.environ.get("ANTIGRAVITY_PROJECT_ID"):
+        query["projectId"] = project_id
+    convs = _rpc("ListConversations", query).get("conversations", [])
+    pr_by_issue = _load_prs_by_issue()
 
     print(f"Active pr-loop workers: {len(convs)}")
     for conv in convs:

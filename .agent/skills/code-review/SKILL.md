@@ -37,9 +37,15 @@ than duplicating their rules here.
    - **Extend existing data models over parallel structures**: question new
      parallel types or pipelines when extending existing domain, XML, or store
      objects would solve the problem directly.
-   - **Public API cohesion**: verify a new capability uses one idiomatic,
-     consistent pattern across sibling entry points rather than mixing
-     competing styles or mutating out-parameters.
+   - **Public API cohesion & clean signatures**: verify a new capability uses
+     one idiomatic, consistent pattern across sibling entry points rather than
+     mixing competing styles, mutating out-parameters, returning weird
+     multi-type unions (e.g., `Result | web.Response` instead of raising an
+     error), using unnecessary callback inversion when direct data flow is
+     simpler, or adding unnecessary default arguments.
+   - **Question flawed abstractions**: if a change papers over a shared-role
+     hack or broken existing API with sentinels or complex shims, flag the
+     underlying design flaw rather than accepting the workaround.
    - **Clean data flow & type precision**: flag side-effecting output channels
      smuggled through read-only contexts, magic sentinel keys, or widened
      `Any` types used to pass metadata across layers.
@@ -63,8 +69,11 @@ diff to check:
    full-DOM parses or per-line regexes where a single boundary check suffices).
 3. **Contract consistency & simplicity**: no dead state, silent fallbacks,
    unreachable branches, suppressions (`# type: ignore`, `# noqa`), `C901 > 8`,
-   widened `Any` signatures / sentinel keys, mutable state in read-only
-   contexts, or competing public APIs.
+   over-engineered locking/state machines (prefer a single `asyncio.Lock`),
+   speculative `isinstance(..., bool)` runtime type guards, hand-rolled
+   helpers where `aiohttp`/`ical`/stdlib already provides one, widened `Any`
+   signatures / sentinel keys, mutable state in read-only contexts, or
+   competing public APIs.
 
 ## Step 3: Audit Docstrings, PR Description & Test Proportionality
 
@@ -80,12 +89,13 @@ diff to check:
    than dumping file-by-file symbol lists.
 3. **Tests (`AGENTS.md` §5)**: verify tests live in the matching
    `test_<module>.py` (and `tests/spec/` for protocol/spec changes), assert
-   exact observable wire/domain behavior without silent normalization, avoid
-   `_assert_*` wrappers, `if/else` conditionals inside test bodies, and
-   `monkeypatch.setattr` on private internals, and stay proportional in both
-   diff size and wall-clock runtime to their bug-finding ROI (extending
-   existing tests rather than duplicating them or adding synthetic stub
-   subclasses for contrived edge cases).
+   exact observable wire/domain behavior without silent normalization, reuse
+   shared fixtures instead of duplicating setup, avoid `_assert_*` wrappers,
+   `if/else` conditionals inside test bodies, and `monkeypatch.setattr` on
+   private internals, and stay proportional in both diff size and wall-clock
+   runtime to their bug-finding ROI (extending existing tests rather than
+   duplicating them or adding synthetic stub subclasses for contrived edge
+   cases).
 
 ## Step 4: Verify & Triage Findings
 
