@@ -65,6 +65,9 @@ from icaldav.xml.namespaces import (
 MAX_COMP_FILTER_DEPTH = 8
 """Maximum allowed nesting depth for recursive `<C:comp-filter>` elements."""
 
+DEFAULT_MAX_MULTIGET_HREFS = 1000
+"""Default maximum number of direct href elements (any namespace) allowed in a calendar-multiget REPORT."""
+
 _CALDAV_FILTER = qname(CALDAV, CalDavFilterTag.FILTER)
 _CALDAV_TIME_RANGE = qname(CALDAV, CalDavFilterTag.TIME_RANGE)
 _CALDAV_FREE_BUSY_QUERY = qname(CALDAV, CalDavReport.FREE_BUSY_QUERY)
@@ -244,9 +247,27 @@ def parse_calendar_query(xml_bytes: bytes) -> CalendarQuery:
     return CalendarQuery(props=props, comp_filter=comp_filter)
 
 
-def parse_calendar_multiget(xml_bytes: bytes) -> CalendarMultigetQuery:
-    """Parse a <C:calendar-multiget> REPORT request XML body into a CalendarMultigetQuery IR object."""
-    root = parse_xml(xml_bytes)
+def parse_calendar_multiget(
+    xml_bytes: bytes,
+    *,
+    max_hrefs: int | None = DEFAULT_MAX_MULTIGET_HREFS,
+) -> CalendarMultigetQuery:
+    """Parse a <C:calendar-multiget> REPORT request XML body into a CalendarMultigetQuery IR object.
+
+    Raises:
+        ValueError: If `max_hrefs` is not a positive integer or None, if the XML is
+            malformed/unsafe, or if direct `href` child elements exceed `max_hrefs`.
+    """
+    if max_hrefs is not None and (
+        not isinstance(max_hrefs, int) or isinstance(max_hrefs, bool) or max_hrefs <= 0
+    ):
+        raise ValueError(
+            f"max_hrefs must be a positive integer or None, got {max_hrefs!r}"
+        )
+    direct_child_limits = (
+        {DavTag.HREF.value: max_hrefs} if max_hrefs is not None else None
+    )
+    root = parse_xml(xml_bytes, direct_child_limits=direct_child_limits)
 
     props: list[PropertyTag] = []
     hrefs: list[str] = []

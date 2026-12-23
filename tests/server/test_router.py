@@ -1,6 +1,7 @@
 """Unit tests for CalDavRouter application creation and top-level router dispatch."""
 
 import xml.etree.ElementTree as ET
+from typing import Any
 
 import pytest
 from aiohttp.test_utils import TestClient, TestServer
@@ -15,6 +16,7 @@ from icaldav.xml.namespaces import (
     CalDavProp,
     qname,
 )
+from icaldav.xml.report import DEFAULT_MAX_MULTIGET_HREFS
 
 
 @pytest.mark.asyncio
@@ -105,7 +107,7 @@ async def test_router_default_max_resource_size_alignment() -> None:
 async def test_router_shares_single_principal_store_and_context() -> None:
     """All handlers share one ServerContext and PrincipalStore."""
     store = MemoryStore()
-    router = CalDavRouter(store, max_resource_size=4096)
+    router = CalDavRouter(store, max_resource_size=4096, max_multiget_hrefs=25)
 
     handlers = (
         router.propfind_handler,
@@ -119,6 +121,18 @@ async def test_router_shares_single_principal_store_and_context() -> None:
         assert handler.ctx.principal_store is router.principal_store
 
     assert router.ctx.max_resource_size == 4096
+    assert router.max_multiget_hrefs == 25
+    assert router.ctx.max_multiget_hrefs == 25
+    assert CalDavRouter(store).ctx.max_multiget_hrefs == DEFAULT_MAX_MULTIGET_HREFS
+
+
+@pytest.mark.parametrize(
+    "bad_limit", [0, -1, True, False, 1.5, float("nan"), float("inf")]
+)
+def test_router_rejects_invalid_max_multiget_hrefs(bad_limit: Any) -> None:
+    """CalDavRouter rejects non-positive, boolean, and non-int max_multiget_hrefs values."""
+    with pytest.raises(ValueError, match="positive integer"):
+        CalDavRouter(MemoryStore(), max_multiget_hrefs=bad_limit)
 
 
 @pytest.mark.asyncio

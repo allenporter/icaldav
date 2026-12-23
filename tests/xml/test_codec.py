@@ -1,6 +1,7 @@
 """Unit tests for shared XML codec primitives."""
 
 import xml.etree.ElementTree as ET
+from typing import Any
 
 import pytest
 
@@ -22,6 +23,7 @@ from icaldav.xml.codec import (
     parse_root_tag,
     parse_xml,
     parse_xml_tolerant,
+    peek_root_tag,
     qname_tag,
     require_single_child,
     serialize_xml,
@@ -228,3 +230,44 @@ def test_expat_to_clark_rejects_brace_in_namespace() -> None:
         _expat_to_clark("urn:a}b}c")
     with pytest.raises(ValueError, match="Invalid XML"):
         parse_xml(b'<x:a xmlns:x="urn:a}b"/>')
+
+
+def test_peek_root_tag_streaming_and_safety() -> None:
+    """peek_root_tag returns local root tag without full DOM parse while rejecting DTD/bad ns."""
+    assert peek_root_tag(b"") == ""
+    assert peek_root_tag(b"   \n") == ""
+    assert peek_root_tag("   ".encode("utf-16")) == ""
+    assert peek_root_tag(b"<plain/>") == "plain"
+    assert peek_root_tag(b"\xef\xbb\xbf<plain/>") == "plain"
+    assert peek_root_tag("<plain/>".encode("utf-16")) == "plain"
+    assert (
+        peek_root_tag(b'<c:calendar-multiget xmlns:c="urn:ietf:params:xml:ns:caldav">')
+        == "calendar-multiget"
+    )
+    assert peek_root_tag(b"<r><broken") == "r"
+    too_deep = (b"<a>" * (MAX_XML_DEPTH + 1)) + (b"</a>" * (MAX_XML_DEPTH + 1))
+    assert peek_root_tag(too_deep) == "a"
+    assert peek_root_tag(b"</not-xml>") == ""
+    assert peek_root_tag(b"<!DOCTYPE r><r/>") == ""
+    assert peek_root_tag(b"\xef\xbb\xbf<!DOCTYPE r><r/>") == ""
+    assert peek_root_tag("<!DOCTYPE r><r/>".encode("utf-16")) == ""
+    assert peek_root_tag(b'<r attr="&undeclared;"/>') == ""
+    assert peek_root_tag(b'<x:r xmlns:x="urn:a}b"/>') == ""
+
+
+def test_parse_xml_direct_child_limits_aborts_early_and_scopes_to_depth_2() -> None:
+    """direct_child_limits caps depth-2 siblings by local tag and aborts before trailing errors."""
+    ok_xml = (
+        b'<r xmlns:d="DAV:" xmlns:x="urn:ext"><d:a/><x:a/><d:b><d:a/><d:a/></d:b></r>'
+    )
+    root = parse_xml(ok_xml, direct_child_limits={"a": 2})
+    assert root.tag == "r"
+
+    over_xml = b'<r xmlns:d="DAV:"><d:a/><d:a/><d:a/><broken'
+    with pytest.raises(ValueError, match="a element count exceeds limit of 2"):
+        parse_xml(over_xml, direct_child_limits={"a": 2})
+
+    bad_limits: list[Any] = [0, -1, True, False, 1.5, float("nan")]
+    for bad_limit in bad_limits:
+        with pytest.raises(ValueError, match="positive integer"):
+            parse_xml(ok_xml, direct_child_limits={"a": bad_limit})

@@ -22,6 +22,7 @@ from icaldav.server.handlers.resource import ResourceHandler
 from icaldav.store.principal import InMemoryPrincipalStore, PrincipalStore
 from icaldav.store.types import LocalStore
 from icaldav.xml.namespaces import DEFAULT_MAX_RESOURCE_SIZE
+from icaldav.xml.report import DEFAULT_MAX_MULTIGET_HREFS
 
 
 class CalDavRouter:
@@ -38,6 +39,7 @@ class CalDavRouter:
         principal_store: PrincipalStore | None = None,
         *,
         max_resource_size: int | None = DEFAULT_MAX_RESOURCE_SIZE,
+        max_multiget_hrefs: int | None = DEFAULT_MAX_MULTIGET_HREFS,
         client_max_size: int = DEFAULT_MAX_RESOURCE_SIZE,
         auth: HttpAuthConfig | None = None,
         default_user: str | None = None,
@@ -50,6 +52,9 @@ class CalDavRouter:
             max_resource_size: Optional maximum calendar object resource size in octets
                 advertised via CALDAV:max-resource-size and enforced on PUT/COPY/MOVE
                 (RFC 4791 §5.2.5, §5.3.2.1). Set to None to disable the limit.
+            max_multiget_hrefs: Optional maximum number of direct href elements (any
+                namespace) accepted in a single calendar-multiget REPORT request. Set to
+                None to disable the limit.
             client_max_size: Maximum HTTP request body size in octets for aiohttp
                 non-streaming endpoints (PROPFIND/REPORT/PROPPATCH/MKCALENDAR).
                 Pass 0 to disable aiohttp's request body limit.
@@ -60,6 +65,14 @@ class CalDavRouter:
         if max_resource_size is not None and max_resource_size <= 0:
             raise ValueError(
                 f"max_resource_size must be a positive integer or None, got {max_resource_size!r}"
+            )
+        if max_multiget_hrefs is not None and (
+            not isinstance(max_multiget_hrefs, int)
+            or isinstance(max_multiget_hrefs, bool)
+            or max_multiget_hrefs <= 0
+        ):
+            raise ValueError(
+                f"max_multiget_hrefs must be a positive integer or None, got {max_multiget_hrefs!r}"
             )
         if client_max_size < 0:
             raise ValueError(
@@ -74,10 +87,12 @@ class CalDavRouter:
             store=store,
             principal_store=resolved_principal_store,
             max_resource_size=max_resource_size,
+            max_multiget_hrefs=max_multiget_hrefs,
         )
         self.store = store
         self.principal_store = resolved_principal_store
         self.max_resource_size = max_resource_size
+        self.max_multiget_hrefs = max_multiget_hrefs
         self.client_max_size = client_max_size
         self.auth = auth
         self.default_user = default_user
@@ -144,19 +159,21 @@ def create_app(
     principal_store: PrincipalStore | None = None,
     *,
     max_resource_size: int | None = DEFAULT_MAX_RESOURCE_SIZE,
+    max_multiget_hrefs: int | None = DEFAULT_MAX_MULTIGET_HREFS,
     client_max_size: int = DEFAULT_MAX_RESOURCE_SIZE,
     auth: HttpAuthConfig | None = None,
     default_user: str | None = None,
 ) -> web.Application:
     """Instantiate a CalDavRouter aiohttp.web.Application for `store`.
 
-    See `CalDavRouter.__init__` for `max_resource_size`, `client_max_size`,
-    `auth`, and `default_user` semantics.
+    See `CalDavRouter.__init__` for `max_resource_size`, `max_multiget_hrefs`,
+    `client_max_size`, `auth`, and `default_user` semantics.
     """
     return CalDavRouter(
         store,
         principal_store=principal_store,
         max_resource_size=max_resource_size,
+        max_multiget_hrefs=max_multiget_hrefs,
         client_max_size=client_max_size,
         auth=auth,
         default_user=default_user,
