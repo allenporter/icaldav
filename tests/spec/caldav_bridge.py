@@ -272,7 +272,7 @@ class CalDavWireBridge:
             if self._backend is None:
                 raise RuntimeError("Missing store backend")
             self._store = _create_store(self._backend)
-            app = create_app(self._store)
+            app = create_app(self._store, default_user="user")
         client = TestClient(TestServer(app))
         try:
             await client.__aenter__()

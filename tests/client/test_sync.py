@@ -79,7 +79,7 @@ async def harness() -> AsyncGenerator[LoopbackHarness]:
     server_store = MemoryStore()
     await server_store.create_collection("/work")
 
-    app = create_app(server_store)
+    app = create_app(server_store, default_user="user")
     server = TestServer(app)
 
     async with (

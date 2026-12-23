@@ -73,6 +73,11 @@ def _resolve_principal_path(ctx: ResourceTarget) -> str | None:
     return ctx.principal.principal_path if ctx.principal else None
 
 
+def _resolve_current_user_principal(ctx: ResourceTarget) -> str:
+    """Return authenticated principal href or empty string for `<DAV:unauthenticated/>` (RFC 5397 §3)."""
+    return ctx.principal.principal_path if ctx.principal else ""
+
+
 def _resolve_owner(ctx: ResourceTarget) -> str:
     if ctx.owner_href is not None:
         return ctx.owner_href
@@ -117,7 +122,7 @@ RESOLVER_REGISTRY: dict[PropertyTag, _PropertyResolver] = {
         _RESOURCETYPE_BY_KIND.get(ctx.kind, ())
     ),
     PropertyTag(DAV, DavProp.GETETAG): lambda ctx: ctx.etag,
-    PropertyTag(DAV, DavProp.CURRENT_USER_PRINCIPAL): _resolve_principal_path,
+    PropertyTag(DAV, DavProp.CURRENT_USER_PRINCIPAL): _resolve_current_user_principal,
     PropertyTag(DAV, DavProp.PRINCIPAL_URL): _resolve_principal_path,
     PropertyTag(DAV, DavProp.OWNER): _resolve_owner,
     PropertyTag(DAV, DavProp.GROUP): lambda _ctx: "",
@@ -239,7 +244,9 @@ def _evaluate_target(
 async def _safe_get_principal(
     principal_store: PrincipalStore, user_id: str | None
 ) -> PrincipalInfo | None:
-    """Look up `user_id` in `principal_store`, returning None if unregistered."""
+    """Look up `user_id` in `principal_store`, returning None if unauthenticated or unregistered."""
+    if user_id is None:
+        return None
     try:
         return await principal_store.get_principal(user_id)
     except KeyError:

@@ -15,7 +15,7 @@ from icaldav.store.memory import MemoryStore
 async def test_client_context_manager() -> None:
     """Test CalDavClient lifecycle and operations using async context manager."""
     store = MemoryStore()
-    app = create_app(store)
+    app = create_app(store, default_user="user")
 
     async with (
         TestServer(app) as server,

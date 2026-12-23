@@ -49,7 +49,7 @@ async def test_put_enforces_exact_octet_boundary_and_returns_403_precondition() 
     store = MemoryStore()
     await store.create_collection("/work")
     limit = 300
-    app = create_app(store, max_resource_size=limit)
+    app = create_app(store, max_resource_size=limit, default_user="user")
 
     async with TestClient(TestServer(app)) as client:
         exact_payload = _event_of_exact_octet_size("exact@example.com", limit)
@@ -66,7 +66,9 @@ async def test_put_exceeding_client_max_size_still_returns_403_not_413() -> None
     """PUT body exceeding aiohttp client_max_size succeeds when <= max_resource_size and returns 403 when >."""
     store = MemoryStore()
     await store.create_collection("/work")
-    app = create_app(store, max_resource_size=300, client_max_size=250)
+    app = create_app(
+        store, max_resource_size=300, client_max_size=250, default_user="user"
+    )
 
     async with TestClient(TestServer(app)) as client:
         mid_ok = _event_of_exact_octet_size("mid@example.com", 280)
@@ -101,7 +103,7 @@ async def test_copy_and_move_enforce_max_resource_size_precondition() -> None:
             uid="stored@example.com",
         )
     )
-    app = create_app(store, max_resource_size=300)
+    app = create_app(store, max_resource_size=300, default_user="user")
 
     async with TestClient(TestServer(app)) as client:
         copy_ok = await client.request(
@@ -134,7 +136,7 @@ async def test_propfind_advertises_configured_size_and_excludes_from_allprop() -
     """RFC 4791 §5.2.5: Explicit PROPFIND returns configured limit; DAV:allprop excludes it."""
     store = MemoryStore()
     await store.create_collection("/work")
-    app = create_app(store, max_resource_size=4096)
+    app = create_app(store, max_resource_size=4096, default_user="user")
 
     explicit_body = (
         b'<?xml version="1.0" encoding="utf-8"?>'
@@ -176,7 +178,9 @@ async def test_max_resource_size_none_omits_property_and_allows_put() -> None:
     """When max_resource_size=None, CALDAV:max-resource-size returns 404 and PUT bypasses client_max_size."""
     store = MemoryStore()
     await store.create_collection("/work")
-    app = create_app(store, max_resource_size=None, client_max_size=250)
+    app = create_app(
+        store, max_resource_size=None, client_max_size=250, default_user="user"
+    )
 
     explicit_body = (
         b'<?xml version="1.0" encoding="utf-8"?>'
@@ -205,7 +209,7 @@ async def test_chunked_put_enforces_exact_boundary() -> None:
     store = MemoryStore()
     await store.create_collection("/work")
     limit = 300
-    app = create_app(store, max_resource_size=limit)
+    app = create_app(store, max_resource_size=limit, default_user="user")
 
     async def _chunked(data: bytes):
         for i in range(0, len(data), 32):
@@ -247,7 +251,7 @@ async def test_multibyte_utf8_counts_octets_not_characters() -> None:
     byte_len = len(ics.encode("utf-8"))
     char_len = len(ics)
     assert char_len < byte_len
-    app = create_app(store, max_resource_size=byte_len - 1)
+    app = create_app(store, max_resource_size=byte_len - 1, default_user="user")
 
     async with TestClient(TestServer(app)) as client:
         resp = await client.put("/work/utf8.ics", data=ics.encode("utf-8"))
@@ -259,7 +263,7 @@ async def test_oversized_put_overwrite_preserves_existing_resource() -> None:
     store = MemoryStore()
     await store.create_collection("/work")
     limit = 300
-    app = create_app(store, max_resource_size=limit)
+    app = create_app(store, max_resource_size=limit, default_user="user")
 
     async with TestClient(TestServer(app)) as client:
         original = _event_of_exact_octet_size("keep@example.com", 250)
@@ -283,7 +287,7 @@ async def test_propfind_max_resource_size_absent_on_non_calendar_and_protected_o
     """RFC 4791 §5.2.5: max-resource-size is 404 on non-calendars and protected against PROPPATCH."""
     store = MemoryStore()
     await store.create_collection("/work")
-    app = create_app(store, max_resource_size=4096)
+    app = create_app(store, max_resource_size=4096, default_user="user")
 
     propfind_body = (
         b'<?xml version="1.0" encoding="utf-8"?>'

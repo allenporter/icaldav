@@ -348,3 +348,123 @@ async def test_unknown_user_with_all_ace_and_absolute_principal_url_in_acl() -> 
         assert (
             await client.request("GET", "/cal/a.ics", headers=_hdrs("alice"))
         ).status == 200
+
+
+async def test_unauthenticated_requests_fail_closed_and_evaluate_unauthenticated_aces() -> (
+    None
+):
+    """Unauthenticated requests fail closed by default and evaluate <D:unauthenticated/> ACEs."""
+    async with _multi_user_client() as client:
+        assert (
+            await client.request("MKCALENDAR", "/cal/", headers=_hdrs("alice"))
+        ).status == 201
+        assert (
+            await client.request(
+                "PUT", "/cal/public.ics", headers=_hdrs("alice"), data=_ICS_PUBLIC
+            )
+        ).status == 201
+        assert (
+            await client.request(
+                "PUT", "/cal/secret.ics", headers=_hdrs("alice"), data=_ICS_SECRET
+            )
+        ).status == 201
+
+        # Without X-Test-User (unauthenticated), default owner-only ACL fails closed
+        assert (await client.request("GET", "/cal/public.ics")).status == 403
+        assert (
+            await client.request("PUT", "/cal/new.ics", data=_ICS_PUBLIC)
+        ).status == 403
+        assert (await client.request("DELETE", "/cal/public.ics")).status == 403
+        assert (await client.request("MKCALENDAR", "/anon/")).status == 403
+        assert (await client.request("PROPFIND", "/cal/")).status == 403
+        fb_denied = await client.request(
+            "REPORT",
+            "/cal/",
+            headers=_XML_HEADERS,
+            data=(
+                b'<C:free-busy-query xmlns:C="urn:ietf:params:xml:ns:caldav">'
+                b'<C:time-range start="20260104T000000Z" end="20260105T000000Z"/>'
+                b"</C:free-busy-query>"
+            ),
+        )
+        assert fb_denied.status == 404
+
+        # Grant <D:unauthenticated/> read + read-current-user-privilege-set on /cal/ and /cal/public.ics
+        unauth_read = (
+            b'<D:acl xmlns:D="DAV:">'
+            b"<D:ace><D:principal><D:href>/principals/alice/</D:href></D:principal>"
+            b"<D:grant><D:privilege><D:all/></D:privilege></D:grant></D:ace>"
+            b"<D:ace><D:principal><D:unauthenticated/></D:principal>"
+            b"<D:grant><D:privilege><D:read/></D:privilege>"
+            b"<D:privilege><D:read-current-user-privilege-set/></D:privilege></D:grant></D:ace>"
+            b"</D:acl>"
+        )
+        for target in ("/", "/cal/", "/cal/public.ics"):
+            assert (
+                await client.request(
+                    "ACL", target, headers=_hdrs("alice", xml=True), data=unauth_read
+                )
+            ).status == 200
+
+        # Unauthenticated GET succeeds on public.ics, still 403 on secret.ics
+        assert (await client.request("GET", "/cal/public.ics")).status == 200
+        assert (await client.request("GET", "/cal/secret.ics")).status == 403
+        # Write still fails closed
+        assert (
+            await client.request("PUT", "/cal/public.ics", data=_ICS_PUBLIC)
+        ).status == 403
+
+        # Unauthenticated PROPFIND Depth: 1 filters out secret.ics, reports <D:unauthenticated/>
+        # for current-user-principal, 404 for principal-URL, and only unauthenticated privileges
+        pf = await client.request(
+            "PROPFIND",
+            "/cal/",
+            headers={**_XML_HEADERS, "Depth": "1"},
+            data=(
+                b'<D:propfind xmlns:D="DAV:"><D:prop>'
+                b"<D:current-user-principal/><D:principal-URL/><D:current-user-privilege-set/>"
+                b"</D:prop></D:propfind>"
+            ),
+        )
+        assert pf.status == 207
+        pf_body = await pf.read()
+        pf_hrefs = _response_hrefs(pf_body)
+        assert "/cal/public.ics" in pf_hrefs
+        assert "/cal/secret.ics" not in pf_hrefs
+
+        root = ET.fromstring(pf_body)
+        cal_resp = next(
+            r
+            for r in root.findall(qname(DAV, "response"))
+            if r.findtext(qname(DAV, "href")) == "/cal/"
+        )
+        cup = cal_resp.find(f".//{qname(DAV, 'current-user-principal')}")
+        assert cup is not None
+        assert cup.find(qname(DAV, "unauthenticated")) is not None
+        assert cup.find(qname(DAV, "href")) is None
+
+        cups = cal_resp.find(f".//{qname(DAV, 'current-user-privilege-set')}")
+        assert cups is not None
+        assert cups.find(f".//{qname(DAV, 'read')}") is not None
+        assert cups.find(f".//{qname(DAV, 'write')}") is None
+
+        # principal-URL must be in a 404 propstat, never <D:unauthenticated/> or owner href
+        err_propstats = [
+            ps
+            for ps in cal_resp.findall(qname(DAV, "propstat"))
+            if "404" in (ps.findtext(qname(DAV, "status")) or "")
+        ]
+        assert any(
+            ps.find(f".//{qname(DAV, 'principal-URL')}") is not None
+            for ps in err_propstats
+        )
+
+        # Unauthenticated principal-property-search with empty criteria must NOT leak owner principal
+        pps = await client.request(
+            "REPORT",
+            "/",
+            headers=_XML_HEADERS,
+            data=b'<D:principal-property-search xmlns:D="DAV:"><D:prop><D:displayname/></D:prop></D:principal-property-search>',
+        )
+        assert pps.status == 207
+        assert _response_hrefs(await pps.read()) == set()

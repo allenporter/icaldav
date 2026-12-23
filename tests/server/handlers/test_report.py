@@ -6,6 +6,7 @@ import pytest
 from aiohttp.test_utils import TestClient, TestServer, make_mocked_request
 
 from icaldav.client.client import CalDavClient
+from icaldav.server.access import USER_REQUEST_KEY
 from icaldav.server.router import CalDavRouter, create_app
 from icaldav.store.memory import MemoryStore
 from icaldav.store.principal import InMemoryPrincipalStore, PrincipalInfo
@@ -17,7 +18,7 @@ from icaldav.xml.report import build_calendar_multiget_xml
 async def test_report_error_paths() -> None:
     """Test router error responses for invalid REPORT requests."""
     store = MemoryStore()
-    app = create_app(store)
+    app = create_app(store, default_user="user")
     async with TestClient(TestServer(app)) as client:
         # Empty body REPORT returns 400
         resp = await client.request("REPORT", "/work", data="")
@@ -38,7 +39,7 @@ async def test_report_error_paths() -> None:
 async def test_report_calendar_multiget_collection_scoping() -> None:
     """Test calendar-multiget scopes hrefs to the target collection."""
     store = MemoryStore()
-    app = create_app(store)
+    app = create_app(store, default_user="user")
     ics_work = (
         "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:work-1\r\nEND:VEVENT\r\nEND:VCALENDAR"
     )
@@ -82,7 +83,7 @@ async def test_report_principal_property_search() -> None:
     )
     p_store = InMemoryPrincipalStore(principals=[p_alice, p_bob])
     store = MemoryStore()
-    app = create_app(store, principal_store=p_store)
+    app = create_app(store, principal_store=p_store, default_user="alice")
 
     async with (
         TestClient(TestServer(app)) as test_client,
@@ -109,7 +110,7 @@ async def test_report_sync_collection() -> None:
     """Test sync-collection REPORT dispatching using CalDavClient."""
     store = MemoryStore()
     await store.create_collection("/work")
-    app = create_app(store)
+    app = create_app(store, default_user="user")
     async with (
         TestClient(TestServer(app)) as test_client,
         CalDavClient(session=test_client.session) as caldav_client,
@@ -192,7 +193,7 @@ async def test_report_sync_collection_invalid_marshalling_returns_400(
     """RFC 6578 §3.2/§3.3/§3.7: malformed Depth, sync-level, or limit returns 400."""
     store = MemoryStore()
     await store.create_collection("/work")
-    app = create_app(store)
+    app = create_app(store, default_user="user")
     async with TestClient(TestServer(app)) as test_client:
         resp = await test_client.request(
             "REPORT",
@@ -208,7 +209,7 @@ async def test_report_sync_collection_duplicate_depth_header_returns_400() -> No
     """RFC 6578 §3.2: duplicate Depth headers (e.g. Depth: 0 and Depth: 1) return 400."""
     store = MemoryStore()
     await store.create_collection("/work")
-    app = create_app(store)
+    app = create_app(store, default_user="user")
     body = (
         '<D:sync-collection xmlns:D="DAV:">'
         "<D:sync-token/><D:sync-level>1</D:sync-level><D:prop><D:getetag/></D:prop>"
@@ -233,7 +234,7 @@ async def test_report_calendar_query_invalid_depth_returns_400() -> None:
     """RFC 4791 §7.8: invalid or duplicate Depth headers on calendar-query return 400."""
     store = MemoryStore()
     await store.create_collection("/work")
-    app = create_app(store)
+    app = create_app(store, default_user="user")
     valid_body = (
         b'<C:calendar-query xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">'
         b'<D:prop><D:getetag/></D:prop><C:filter><C:comp-filter name="VCALENDAR"/></C:filter>'
@@ -267,7 +268,7 @@ async def test_report_calendar_query_unsupported_collation_returns_403() -> None
     """RFC 4791 §7.5: unsupported text-match collation returns 403 <C:supported-collation/>."""
     store = MemoryStore()
     await store.create_collection("/work")
-    app = create_app(store)
+    app = create_app(store, default_user="user")
     bad_collation_body = (
         b'<C:calendar-query xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">'
         b"<D:prop><D:getetag/></D:prop>"
@@ -297,6 +298,7 @@ async def test_report_malformed_principal_search_and_multiget_return_400() -> No
     await store.create_collection("/work")
     router = CalDavRouter(store)
     req = make_mocked_request("REPORT", "/work/")
+    req[USER_REQUEST_KEY] = "user"
 
     resp_pps = await router.report_handler._handle_principal_property_search(
         req, b"<D:principal-property-search xmlns:D='DAV:'><broken"

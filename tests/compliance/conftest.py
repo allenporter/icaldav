@@ -62,7 +62,7 @@ async def harness(request: pytest.FixtureRequest) -> AsyncGenerator[ComplianceHa
     else:
         raise ValueError(f"Unknown backend: {request.param}")
 
-    app = create_app(store=store, principal_store=principal_store)
+    app = create_app(store=store, principal_store=principal_store, default_user="alice")
     server = TestServer(app)
     async with (
         TestClient(server) as test_http_client,

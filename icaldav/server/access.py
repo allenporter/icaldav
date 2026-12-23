@@ -38,10 +38,14 @@ async def _resolve_principal_hrefs(
     principal_store: PrincipalStore,
     user_id: str | None,
 ) -> tuple[str, str | None]:
-    """Resolve `(owner_href, caller_href)` once per request or listing."""
+    """Resolve `(owner_href, caller_href)` once per request or listing.
+
+    Unauthenticated requests (`user_id is None`) resolve `caller_href` to `None`
+    so RFC 3744 §5.5.1 `DAV:unauthenticated` matching applies and ACLs fail closed.
+    """
     owner_href = (await principal_store.get_principal(None)).principal_path
     if user_id is None:
-        return owner_href, owner_href
+        return owner_href, None
     try:
         caller_href: str | None = (
             await principal_store.get_principal(user_id)
@@ -88,8 +92,6 @@ async def check_privileges(
 ) -> web.Response | None:
     """Enforce required `(href, privilege)` pairs, returning 403 `<D:need-privileges>` on denial."""
     user_id = current_user(request)
-    if user_id is None:
-        return None
     principal_hrefs = await _resolve_principal_hrefs(ctx.principal_store, user_id)
     cache: dict[str, set[PropertyTag]] = {}
     for href, required_priv in checks:
@@ -118,8 +120,6 @@ async def has_any_privilege(
 ) -> bool:
     """Return True iff the caller holds at least one of `privileges` on `href`."""
     user_id = current_user(request)
-    if user_id is None:
-        return True
     granted = await resolve_effective_privileges(
         ctx.store, ctx.principal_store, href, user_id
     )
@@ -133,14 +133,9 @@ async def filter_hrefs_by_privileges(
     privileges: Sequence[PropertyTag],
     *,
     require_all: bool = False,
-) -> set[str] | None:
-    """Return subset of `hrefs` passing privilege checks, resolving principals once.
-
-    Returns `None` when the request is unauthenticated (no filtering required).
-    """
+) -> set[str]:
+    """Return subset of `hrefs` passing privilege checks, resolving principals once."""
     user_id = current_user(request)
-    if user_id is None:
-        return None
     principal_hrefs = await _resolve_principal_hrefs(ctx.principal_store, user_id)
     allowed: set[str] = set()
     for href in set(hrefs):

@@ -37,7 +37,7 @@ async def fb_client():
     """Spin up an aiohttp test server with an InMemoryStore and /work/ collection."""
     store = MemoryStore()
     await store.create_collection("/work")
-    app = create_app(store)
+    app = create_app(store, default_user="user")
     async with TestClient(TestServer(app)) as client:
         yield client, store
 

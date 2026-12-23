@@ -7,6 +7,11 @@ RFC References:
 
 from aiohttp import web
 
+from icaldav.server.auth import (
+    HttpAuthConfig,
+    create_auth_middleware,
+    create_default_user_middleware,
+)
 from icaldav.server.context import ServerContext
 from icaldav.server.handlers.acl import AclHandler
 from icaldav.server.handlers.collection import CollectionHandler
@@ -34,8 +39,10 @@ class CalDavRouter:
         *,
         max_resource_size: int | None = DEFAULT_MAX_RESOURCE_SIZE,
         client_max_size: int = DEFAULT_MAX_RESOURCE_SIZE,
+        auth: HttpAuthConfig | None = None,
+        default_user: str | None = None,
     ) -> None:
-        """Initialize router with storage, principal resolution, and size limits.
+        """Initialize router with storage, principal resolution, auth, and size limits.
 
         Args:
             store: An implementation of the LocalStore protocol.
@@ -46,6 +53,9 @@ class CalDavRouter:
             client_max_size: Maximum HTTP request body size in octets for aiohttp
                 non-streaming endpoints (PROPFIND/REPORT/PROPPATCH/MKCALENDAR).
                 Pass 0 to disable aiohttp's request body limit.
+            auth: Optional HTTP Basic/Bearer authentication configuration.
+            default_user: Optional user ID assigned to unauthenticated requests for
+                single-user local/dev servers. Mutually exclusive with `auth`.
         """
         if max_resource_size is not None and max_resource_size <= 0:
             raise ValueError(
@@ -55,6 +65,10 @@ class CalDavRouter:
             raise ValueError(
                 f"client_max_size must be a non-negative integer, got {client_max_size!r}"
             )
+        if auth is not None and default_user is not None:
+            raise ValueError("Cannot combine auth with default_user")
+        if default_user is not None and not default_user.strip():
+            raise ValueError("default_user must be a non-empty user ID")
         resolved_principal_store = principal_store or InMemoryPrincipalStore()
         self.ctx = ServerContext(
             store=store,
@@ -65,6 +79,8 @@ class CalDavRouter:
         self.principal_store = resolved_principal_store
         self.max_resource_size = max_resource_size
         self.client_max_size = client_max_size
+        self.auth = auth
+        self.default_user = default_user
         self.propfind_handler = PropfindHandler(self.ctx)
         self.report_handler = ReportHandler(self.ctx)
         self.resource_handler = ResourceHandler(self.ctx)
@@ -77,7 +93,14 @@ class CalDavRouter:
         Returns:
             Configured aiohttp.web.Application ready to serve requests or be tested.
         """
-        app = web.Application(client_max_size=self.client_max_size)
+        middlewares = []
+        if self.auth is not None:
+            middlewares.append(create_auth_middleware(self.auth))
+        elif self.default_user is not None:
+            middlewares.append(create_default_user_middleware(self.default_user))
+        app = web.Application(
+            client_max_size=self.client_max_size, middlewares=middlewares
+        )
 
         # Discovery & Autodiscovery (RFC 6764 §5, RFC 5397 §3)
         app.router.add_get("/.well-known/caldav", handle_well_known)
@@ -122,14 +145,19 @@ def create_app(
     *,
     max_resource_size: int | None = DEFAULT_MAX_RESOURCE_SIZE,
     client_max_size: int = DEFAULT_MAX_RESOURCE_SIZE,
+    auth: HttpAuthConfig | None = None,
+    default_user: str | None = None,
 ) -> web.Application:
     """Instantiate a CalDavRouter aiohttp.web.Application for `store`.
 
-    See `CalDavRouter.__init__` for `max_resource_size` and `client_max_size` semantics.
+    See `CalDavRouter.__init__` for `max_resource_size`, `client_max_size`,
+    `auth`, and `default_user` semantics.
     """
     return CalDavRouter(
         store,
         principal_store=principal_store,
         max_resource_size=max_resource_size,
         client_max_size=client_max_size,
+        auth=auth,
+        default_user=default_user,
     ).create_app()

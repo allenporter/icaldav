@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import pytest
 
+from icaldav.engine.acl import deserialize_acl
+
 from .caldav_bridge import CalDavWireBridge
 from .invariant_registry import evaluate_raw
 from .oracle_policy import ICALDAV_SERVER_POLICY
@@ -151,14 +153,33 @@ async def test_i_acl_003_empty_acl_clears_mutable_aces(
     resp = await bridge.request(
         "ACL", "/cal/ev.ics", headers=XML_HEADERS, body=empty_acl
     )
-    after, after_imm = await _fetch_acl_aces(bridge, "/cal/ev.ics")
+    assert resp.status == 200
+    # After clearing all mutable ACEs (with no protected ACEs), ACL evaluation fails
+    # closed so PROPFIND <D:acl/> is denied with 403 <D:need-privileges>.
+    pf_after = await bridge.request(
+        "PROPFIND",
+        "/cal/ev.ics",
+        headers={**XML_HEADERS, "Depth": "0"},
+        body=b'<D:propfind xmlns:D="DAV:"><D:prop><D:acl/></D:prop></D:propfind>',
+    )
+    assert pf_after.status == 403
+    assert b"need-privileges" in pf_after.body
+    assert bridge._store is not None
+    raw_after = await bridge._store.get_acl("/cal/ev.ics")
+    stored_aces = deserialize_acl(raw_after) if raw_after is not None else []
+    observed_mutable = [
+        ace for ace in stored_aces if not ace.protected and ace.inherited_href is None
+    ]
+    observed_immutable = [
+        ace for ace in stored_aces if ace.protected or ace.inherited_href is not None
+    ]
     violations = evaluate_raw(
         "acl_method_semantics_and_preconditions",
         policy=ICALDAV_SERVER_POLICY,
         before={"acl_aces": before, "immutable_aces": before_imm},
         operation={"kind": "replace_aces", "requested_aces": []},
         response={"status": resp.status},
-        after={"acl_aces": after, "immutable_aces": after_imm},
+        after={"acl_aces": observed_mutable, "immutable_aces": observed_immutable},
     )
     assert violations == []
 

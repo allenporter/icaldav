@@ -21,7 +21,7 @@ from icaldav.xml.namespaces import (
 async def test_router_create_app() -> None:
     """Test CalDavRouter instantiation and create_app factory."""
     store = MemoryStore()
-    router = CalDavRouter(store)
+    router = CalDavRouter(store, default_user="user")
     app = router.create_app()
     assert app is not None
 
@@ -51,7 +51,7 @@ async def test_router_with_custom_principal_store() -> None:
         calendar_home_path="/custom_home/",
         email="mailto:custom@example.com",
     )
-    router = CalDavRouter(store, principal_store=p_store)
+    router = CalDavRouter(store, principal_store=p_store, default_user="custom")
     app = router.create_app()
 
     async with TestClient(TestServer(app)) as client:
@@ -66,7 +66,7 @@ async def test_router_with_custom_principal_store() -> None:
 async def test_router_default_max_resource_size_alignment() -> None:
     """Router accepts payloads above the old 2 MiB cap up to DEFAULT_MAX_RESOURCE_SIZE."""
     store = MemoryStore()
-    app = CalDavRouter(store).create_app()
+    app = CalDavRouter(store, default_user="user").create_app()
 
     explicit_propfind = (
         b'<?xml version="1.0" encoding="utf-8"?>'
@@ -125,7 +125,7 @@ async def test_router_shares_single_principal_store_and_context() -> None:
 async def test_router_head_on_resource_and_well_known() -> None:
     """HEAD returns 200 with ETag and empty body for resources, 404 when missing, 301 for .well-known."""
     store = MemoryStore()
-    app = CalDavRouter(store).create_app()
+    app = CalDavRouter(store, default_user="user").create_app()
     ics = (
         "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n"
         "BEGIN:VEVENT\r\nUID:head-test@example.com\r\n"

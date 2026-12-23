@@ -58,7 +58,7 @@ async def test_acl_handler_rejects_invalid_principal_hrefs_with_403(
     bad_href: str,
 ) -> None:
     """Malformed, scheme-relative, or query/fragment principal hrefs fail with 403 recognized-principal."""
-    app = create_app(store=MemoryStore())
+    app = create_app(store=MemoryStore(), default_user="user")
     async with TestClient(TestServer(app)) as client:
         assert (await client.request("MKCALENDAR", "/cal/")).status == 201
         body = (
@@ -77,7 +77,7 @@ async def test_acl_handler_rejects_invalid_principal_hrefs_with_403(
 
 async def test_acl_handler_accepts_same_origin_absolute_principal_url() -> None:
     """ACL accepts a same-origin absolute principal URL and rejects non-whitespace text with 400."""
-    app = create_app(store=MemoryStore())
+    app = create_app(store=MemoryStore(), default_user="user")
     async with TestClient(TestServer(app)) as client:
         assert (await client.request("MKCALENDAR", "/cal/")).status == 201
         abs_url = str(client.make_url("/principals/user/"))
@@ -87,7 +87,7 @@ async def test_acl_handler_accepts_same_origin_absolute_principal_url() -> None:
             b"    <D:principal><D:href>"
             + abs_url.encode("utf-8")
             + b"</D:href></D:principal>\n"
-            b"    <D:grant><D:privilege><D:read/></D:privilege></D:grant>\n"
+            b"    <D:grant><D:privilege><D:all/></D:privilege></D:grant>\n"
             b"  </D:ace>\n"
             b"</D:acl>\n"
         )
@@ -120,7 +120,7 @@ async def test_acl_handler_preserves_protected_and_inherited_aces() -> None:
         principal_kind=PrincipalMatchKind.ALL,
         deny=(PropertyTag(DAV, DavPrivilege.WRITE),),
     )
-    app = create_app(store=store)
+    app = create_app(store=store, default_user="user")
     async with TestClient(TestServer(app)) as client:
         assert (await client.request("MKCALENDAR", "/cal/")).status == 201
         await store.set_acl(
@@ -140,7 +140,7 @@ async def test_acl_handler_preserves_protected_and_inherited_aces() -> None:
 
 async def test_propfind_depth_1_returns_child_custom_acl() -> None:
     """PROPFIND Depth: 1 returns a child calendar resource's custom DAV:acl."""
-    app = create_app(store=MemoryStore())
+    app = create_app(store=MemoryStore(), default_user="user")
     ics = (
         b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n"
         b"BEGIN:VEVENT\r\nUID:depth1-acl\r\nDTSTAMP:20260101T000000Z\r\n"
@@ -149,6 +149,8 @@ async def test_propfind_depth_1_returns_child_custom_acl() -> None:
     )
     child_acl = (
         b'<D:acl xmlns:D="DAV:">'
+        b"<D:ace><D:principal><D:href>/principals/user/</D:href></D:principal>"
+        b"<D:grant><D:privilege><D:all/></D:privilege></D:grant></D:ace>"
         b"<D:ace><D:principal><D:unauthenticated/></D:principal>"
         b"<D:grant><D:privilege><D:read/></D:privilege></D:grant></D:ace>"
         b"</D:acl>"

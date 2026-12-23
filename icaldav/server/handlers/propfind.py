@@ -71,7 +71,7 @@ class PropfindHandler:
             return denied
 
         child_resources: list[CalendarResource] | None = None
-        if is_collection and depth > 0 and current_user(request) is not None:
+        if is_collection and depth > 0:
             resources = await self.ctx.store.get_resources(CollectionPath.parse(href))
             allowed_children = await filter_hrefs_by_privileges(
                 request,
@@ -80,10 +80,7 @@ class PropfindHandler:
                 required_privs,
                 require_all=True,
             )
-            if allowed_children is not None:
-                child_resources = [
-                    res for res in resources if res.href in allowed_children
-                ]
+            child_resources = [res for res in resources if res.href in allowed_children]
 
         query = PropfindQuery(
             href=href,
