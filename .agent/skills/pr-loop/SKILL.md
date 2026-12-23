@@ -1,19 +1,19 @@
 ---
 name: pr-loop
 description: >-
-  Closed-loop engineering workflow for taking items from docs/WORLD_CLASS_CHECKLIST.md
-  through Deep Review & Plan, Hostile Plan Review, Implementation, Verification Gate,
-  Hostile Diff Review, and PR creation.
+  Closed-loop engineering workflow for taking a GitHub issue (or focused task)
+  through Deep Review & Plan, Hostile Plan Review, Implementation, Verification
+  Gate, Hostile Diff Review, and PR creation.
 ---
 
-# World-Class PR Engineering Loop
+# PR Engineering Loop
 
-Follow this closed-loop procedure for each item in `docs/WORLD_CLASS_CHECKLIST.md`.
+Follow this closed-loop procedure for each GitHub issue or focused task.
 Never skip a gate. Every defect caught at a gate should tighten the suite (test, invariant, or lint rule) so the defect class cannot recur.
 
 ## Stage 0: Pick & Isolate
 1. Sync `main` (`git checkout main && git pull --ff-only origin main`).
-2. Pick **one** pending item from `docs/WORLD_CLASS_CHECKLIST.md` and create a focused feature branch (`git checkout -b <type>/<slug>`).
+2. Pick **one** open issue (e.g., `gh issue list --label roadmap --state open`) and create a focused feature branch (`git checkout -b <type>/<slug>`).
 3. Keep the PR strictly scoped to that single cohesive problem (no drive-by refactors).
 
 ## Stage 1: Deep Review & Mini-Plan
@@ -49,7 +49,6 @@ Ensure `uv.lock` is not dirtied (`git diff --name-only`).
    - CI compatibility (Ruff formatting, `yamllint`, `codespell`, `ty`).
 2. Fix **every BLOCKING finding** (and clean low-risk non-blocking findings), then re-run Stage 3.
 
-## Stage 5: Ship & Update Checklist
-1. Update the item's status in `docs/WORLD_CLASS_CHECKLIST.md` (or mark it done upon merge).
-2. Commit cleanly, push the branch, and open a PR against `main` via `gh pr create --base main`.
-3. Once merged, sync `main`, delete the merged branch, and advance to the next checklist item.
+## Stage 5: Ship & Close Issue
+1. Commit cleanly, push the branch, and open a PR against `main` via `gh pr create --base main` referencing `Closes #<issue>`.
+2. Once merged, sync `main`, delete the merged branch, and advance to the next open issue.
