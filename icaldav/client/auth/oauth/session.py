@@ -92,12 +92,23 @@ async def _request_token(
     token_uri: str,
     payload: dict[str, str],
     default_refresh_token: str | None = None,
+    *,
+    session: aiohttp.ClientSession | None = None,
 ) -> OAuthToken:
     """POST to an OAuth token endpoint without following redirects and parse OAuthToken."""
     validate_oauth_endpoint(token_uri, "token_uri")
+    # Reuse only the caller's connector (TLS/proxy/pool) in an isolated session
+    # so default Authorization headers, BasicAuth, and cookies never leak to token_uri.
+    if session is not None and session.connector is not None:
+        token_session = aiohttp.ClientSession(
+            connector=session.connector, connector_owner=False
+        )
+    else:
+        token_session = aiohttp.ClientSession()
+
     async with (
-        aiohttp.ClientSession() as session,
-        session.post(token_uri, data=payload, allow_redirects=False) as resp,
+        token_session,
+        token_session.post(token_uri, data=payload, allow_redirects=False) as resp,
     ):
         if 300 <= resp.status < 400:
             raise ValueError(
@@ -155,6 +166,7 @@ async def _refresh_access_token(
     *,
     client_id: str = "",
     client_secret: str = "",
+    session: aiohttp.ClientSession | None = None,
 ) -> OAuthToken:
     """Refresh an expired access token directly against a token endpoint URI."""
     payload = {
@@ -167,15 +179,24 @@ async def _refresh_access_token(
         token_uri,
         payload,
         default_refresh_token=refresh_token,
+        session=session,
     )
 
 
-async def refresh_token(config: OAuthConfig, refresh_token: str) -> OAuthToken:
+async def refresh_token(
+    config: OAuthConfig,
+    refresh_token: str,
+    *,
+    session: aiohttp.ClientSession | None = None,
+) -> OAuthToken:
     """Refresh an expired access token using an OAuthConfig.
 
     Args:
         config: OAuth configuration.
         refresh_token: Stored refresh token string.
+        session: Optional aiohttp.ClientSession whose connector is reused in an
+            isolated session (headers, auth, and cookies are not shared, and
+            neither the session nor its connector is closed).
 
     Returns:
         OAuthToken with fresh access token.
@@ -185,6 +206,7 @@ async def refresh_token(config: OAuthConfig, refresh_token: str) -> OAuthToken:
         refresh_token,
         client_id=config.client_id,
         client_secret=config.client_secret,
+        session=session,
     )
 
 

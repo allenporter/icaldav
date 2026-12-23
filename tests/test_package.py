@@ -3,7 +3,7 @@
 from datetime import UTC, datetime, timedelta
 
 import icaldav
-from icaldav.client.auth import AuthProfile
+from icaldav.client.auth import BasicAuth
 from icaldav.client.client import CalDavClient
 from icaldav.client.sync import CalDavSyncManager
 from icaldav.server.router import create_app
@@ -18,11 +18,6 @@ def test_import() -> None:
 
 async def test_readme_quickstart_smoke() -> None:
     """Verify the canonical imports and runtime APIs shown in README.md."""
-    profile = AuthProfile(
-        server_url="https://caldav.example.com",
-        username="user",
-        password="password",
-    )
     now = datetime.now(tz=UTC)
     start_str = now.strftime("%Y%m%dT%H%M%SZ")
     end_str = (now + timedelta(hours=1)).strftime("%Y%m%dT%H%M%SZ")
@@ -35,7 +30,7 @@ async def test_readme_quickstart_smoke() -> None:
 
     store = SQLiteStore(":memory:")
     try:
-        async with CalDavClient(auth_profile=profile) as client:
+        async with CalDavClient(auth=BasicAuth("user", "password")) as client:
             sync_manager = CalDavSyncManager(
                 client=client,
                 collection_url="https://caldav.example.com/calendars/user/work/",

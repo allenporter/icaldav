@@ -1,18 +1,24 @@
 """Unit tests for the icaldav CLI module."""
 
+import json
+import time
 import urllib.parse
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
 from icaldav.cli import build_parser, main, main_async
 from icaldav.client.auth import (
     AuthMethod,
     AuthProfile,
+    AuthProvider,
     AuthScheme,
     AuthStore,
+    BasicAuth,
+    BearerAuth,
     OAuthConfig,
     OAuthToken,
 )
@@ -462,10 +468,10 @@ async def test_cli_client_credential_precedence(
     monkeypatch.delenv("ICALDAV_USERNAME", raising=False)
     monkeypatch.delenv("ICALDAV_PASSWORD", raising=False)
 
-    captured_profiles: list[AuthProfile | None] = []
+    captured_auths: list[AuthProvider | None] = []
 
-    def fake_client(auth_profile: AuthProfile | None = None) -> MagicMock:
-        captured_profiles.append(auth_profile)
+    def fake_client(auth: AuthProvider | None = None) -> MagicMock:
+        captured_auths.append(auth)
         client = MagicMock()
         client.__aenter__ = AsyncMock(return_value=client)
         client.__aexit__ = AsyncMock(return_value=None)
@@ -491,15 +497,84 @@ async def test_cli_client_credential_precedence(
         code = await main_async(["client", "delete", "http://localhost/work/a.ics"])
         assert code == 0
 
-    assert len(captured_profiles) == 2
-    cli_profile, env_profile = captured_profiles
-    assert cli_profile is not None
-    assert env_profile is not None
-    assert cli_profile.auth_type == "basic"
-    assert cli_profile.username == "cli"
-    assert cli_profile.token is None
-    assert env_profile.auth_type == "bearer"
-    assert env_profile.token == "env-token"
+    assert len(captured_auths) == 2
+    cli_auth, env_auth = captured_auths
+    assert isinstance(cli_auth, BasicAuth)
+    assert await cli_auth.get_auth_header() == "Basic Y2xpOnB3"
+    assert isinstance(env_auth, BearerAuth)
+    assert await env_auth.get_auth_header() == "Bearer env-token"
+
+
+@pytest.mark.asyncio
+async def test_cli_client_persists_rotated_oauth_refresh_token(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Test CLI client refreshes an expired AuthStore OAuth profile and persists rotation."""
+    config_file = tmp_path / "icaldav" / "auth.json"
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    monkeypatch.delenv("ICALDAV_TOKEN", raising=False)
+    monkeypatch.delenv("ICALDAV_USERNAME", raising=False)
+    monkeypatch.delenv("ICALDAV_PASSWORD", raising=False)
+
+    seen_refresh_tokens: list[str] = []
+    seen_auth_headers: list[str | None] = []
+
+    async def handle_refresh(request: web.Request) -> web.Response:
+        data = await request.post()
+        seen_refresh_tokens.append(str(data["refresh_token"]))
+        return web.json_response(
+            {
+                "access_token": "cli-fresh-access",
+                "refresh_token": "cli-rotated-rt",
+                "expires_in": 3600,
+            }
+        )
+
+    async def handle_propfind(request: web.Request) -> web.Response:
+        seen_auth_headers.append(request.headers.get("Authorization"))
+        body = (
+            '<?xml version="1.0" encoding="utf-8"?>'
+            '<D:multistatus xmlns:D="DAV:">'
+            "<D:response><D:href>/work/</D:href>"
+            "<D:propstat><D:prop><D:resourcetype><D:collection/></D:resourcetype></D:prop>"
+            "<D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>"
+            "</D:multistatus>"
+        )
+        return web.Response(
+            status=207, text=body, content_type="application/xml", charset="utf-8"
+        )
+
+    app = web.Application()
+    app.router.add_post("/token", handle_refresh)
+    app.router.add_route("PROPFIND", "/work", handle_propfind)
+
+    async with TestServer(app) as server:
+        server_url = str(server.make_url(""))
+        work_url = str(server.make_url("/work"))
+        AuthStore().save_profile(
+            AuthProfile(
+                server_url=server_url,
+                token="cli-expired-access",
+                client_id="cid",
+                client_secret="csecret",
+                refresh_token="cli-initial-rt",
+                token_uri=str(server.make_url("/token")),
+                token_expires_at=0.0,
+            )
+        )
+        code = await main_async(["client", "propfind", work_url])
+
+    assert code == 0
+    assert seen_refresh_tokens == ["cli-initial-rt"]
+    assert seen_auth_headers == ["Bearer cli-fresh-access"]
+    reloaded = AuthStore(config_file).get_profile(work_url)
+    assert reloaded is not None
+    assert reloaded.token == "cli-fresh-access"
+    assert reloaded.refresh_token == "cli-rotated-rt"
+    assert reloaded.token_expires_at is not None
+    assert reloaded.token_expires_at > time.time()
+    raw = json.loads(config_file.read_text(encoding="utf-8"))
+    assert raw["default"]["refresh_token"] == "cli-rotated-rt"
 
 
 def test_cli_parser_auth_probe() -> None:

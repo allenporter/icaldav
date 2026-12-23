@@ -59,8 +59,12 @@ from aiohttp import web
 
 from icaldav.client.auth import (
     AuthProfile,
+    AuthProvider,
     AuthStore,
+    BasicAuth,
+    BearerAuth,
     OAuthConfig,
+    auth_from_profile,
     authorize_url,
     exchange_code,
     fetch_code_from_callback,
@@ -449,31 +453,27 @@ def run_serve(args: argparse.Namespace) -> int:
     return 0
 
 
-def _resolve_auth_profile(args: argparse.Namespace) -> AuthProfile | None:
+def _resolve_client_auth(args: argparse.Namespace) -> AuthProvider | None:
     """Resolve client credentials with precedence: CLI flags > env vars > AuthStore."""
     cli_user = getattr(args, "username", None)
     cli_pass = getattr(args, "password", None)
     cli_token = getattr(args, "token", None)
-    if cli_token or (cli_user and cli_pass):
-        return AuthProfile(
-            server_url=args.url,
-            username=cli_user,
-            password=cli_pass,
-            token=cli_token,
-        )
+    if cli_token:
+        return BearerAuth(cli_token)
+    if cli_user and cli_pass:
+        return BasicAuth(cli_user, cli_pass)
 
     env_user = os.environ.get("ICALDAV_USERNAME")
     env_pass = os.environ.get("ICALDAV_PASSWORD")
     env_token = os.environ.get("ICALDAV_TOKEN")
-    if env_token or (env_user and env_pass):
-        return AuthProfile(
-            server_url=args.url,
-            username=env_user,
-            password=env_pass,
-            token=env_token,
-        )
+    if env_token:
+        return BearerAuth(env_token)
+    if env_user and env_pass:
+        return BasicAuth(env_user, env_pass)
 
-    return AuthStore().get_profile(args.url)
+    store = AuthStore()
+    profile = store.get_profile(args.url)
+    return auth_from_profile(profile, store=store) if profile is not None else None
 
 
 async def _client_propfind(client: CalDavClient, args: argparse.Namespace) -> int:
@@ -571,9 +571,9 @@ async def run_client_async(args: argparse.Namespace) -> int:
         print("Error: Missing client action. Use --help for usage.", file=sys.stderr)
         return 1
 
-    auth_profile = _resolve_auth_profile(args)
+    auth = _resolve_client_auth(args)
     try:
-        async with CalDavClient(auth_profile=auth_profile) as client:
+        async with CalDavClient(auth=auth) as client:
             return await handler(client, args)
     except CalDavAuthError as err:
         print(f"Authentication Error (HTTP {err.status}): {err}", file=sys.stderr)

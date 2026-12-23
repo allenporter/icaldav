@@ -9,7 +9,7 @@ from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 from aiohttp.typedefs import Handler
 
-from icaldav.client.auth.models import AuthProfile
+from icaldav.client.auth import BasicAuth, BearerAuth
 from icaldav.client.client import CalDavClient
 from icaldav.client.exceptions import CalDavAuthError
 from icaldav.server.access import USER_REQUEST_KEY
@@ -349,12 +349,10 @@ async def test_caldav_client_interop_with_basic_and_bearer_auth() -> None:
             assert exc_info.value.status == 401
             assert len(exc_info.value.challenges) == 2
 
-        basic_profile = AuthProfile(server_url=url, username="alice", password="secret")
-        async with CalDavClient(auth_profile=basic_profile) as basic_client:
+        async with CalDavClient(auth=BasicAuth("alice", "secret")) as basic_client:
             items = await basic_client.propfind(url, depth=0)
             assert len(items) == 1
 
-        bearer_profile = AuthProfile(server_url=url, token="tok-xyz")
-        async with CalDavClient(auth_profile=bearer_profile) as bearer_client:
+        async with CalDavClient(auth=BearerAuth("tok-xyz")) as bearer_client:
             items = await bearer_client.propfind(url, depth=0)
             assert len(items) == 1

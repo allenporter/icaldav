@@ -21,16 +21,13 @@ Dual-Path Synchronization Strategy:
 
 Example:
     ```python
-    from icaldav.client.auth import AuthProfile
+    from icaldav.client.auth import BasicAuth
     from icaldav.client.client import CalDavClient
     from icaldav.client.sync import CalDavSyncManager
     from icaldav.store.memory import MemoryStore
 
     store = MemoryStore()
-    profile = AuthProfile(
-        server_url="https://caldav.example.com", username="user", password="secret"
-    )
-    async with CalDavClient(auth_profile=profile) as client:
+    async with CalDavClient(auth=BasicAuth("user", "secret")) as client:
         sync_mgr = CalDavSyncManager(
             client, "https://caldav.example.com/calendars/user/work/", store
         )

@@ -60,21 +60,16 @@ Requires Python 3.13+.
 
 ```python
 import asyncio
-from icaldav.client.auth import AuthProfile
+from icaldav.client.auth import BasicAuth
 from icaldav.client.client import CalDavClient
 from icaldav.client.sync import CalDavSyncManager
 from icaldav.store.sqlite import SQLiteStore
 
 
 async def main() -> None:
-    profile = AuthProfile(
-        server_url="https://caldav.example.com",
-        username="user",
-        password="password",
-    )
     store = SQLiteStore("calendar_cache.db")
     try:
-        async with CalDavClient(auth_profile=profile) as client:
+        async with CalDavClient(auth=BasicAuth("user", "password")) as client:
             sync_manager = CalDavSyncManager(
                 client=client,
                 collection_url="https://caldav.example.com/calendars/user/work/",
