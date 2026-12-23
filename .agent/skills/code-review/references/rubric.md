@@ -1,0 +1,49 @@
+# Code Review Rubric & Report Template
+
+Score each dimension from 0 to 2 (10 points total). **Ship bar: 9–10 with no
+`0`s.**
+
+## Five-Point Grading Rubric
+
+| Dimension | 0 (Needs Rework) | 1 (Acceptable, Gaps Remain) | 2 (Ship-Ready) |
+| :--- | :--- | :--- | :--- |
+| **1. Correctness, RFC & Security Safety** | Bug, RFC/spec violation, fail-open auth/ACL, race condition, or unsafe untrusted-input path | Works for main path; minor edge case or error-contract gap | Sound across RFC requirements, error/precondition codes, concurrency, and untrusted input |
+| **2. Architectural Fit & Layering** | Breaks layer boundaries (`server/` -> `xml.etree`, `store/` -> `aiohttp`/`xml.etree`), introduces parallel hierarchies, exposes competing APIs, or smuggles mutable state through read-only contexts | Mostly right layer, with a misplaced helper, magic sentinel key, or type-widening hack (`Any`) | Respects all layer boundaries, extends existing models cleanly with tight types, and exposes one cohesive public API |
+| **3. Simplicity & Diff Tightness** | Speculative helpers, dead branches, suppressions (`# type: ignore`/`# noqa`), `C901 > 8`, or unrelated churn | Tight overall with minor simplifiable code | Minimal, idiomatic diff with zero suppressions and clean control flow |
+| **4. Docstrings & PR Context** | Leaks internal mechanics, stale claims, missing *why*, or diff-only symbol-dump PR description | Mostly clear; minor docstring weeds or thin PR rationale | Plain-English contracts in docstrings, inline *why* comments, and plain-English PR description explaining context and rationale |
+| **5. Test Quality & Proportionality** | Missing tests, silent wire normalization, brittle mocks, or bloated duplicate/synthetic stub tests | Good coverage but slightly verbose or overlapping | Focused, proportional tests in matching modules asserting exact observable behavior |
+
+## Report Template
+
+```markdown
+# Code Review Report
+
+**Scope**: <PR or branch/files reviewed>
+**Overall Score**: <X>/10 — <SHIP | REVISE>
+
+## High-Level Summary
+<1–3 plain-English sentences explaining what the change does, why it is needed, and the key behavioral impact.>
+
+## Rubric Breakdown
+
+| Dimension | Score | Notes |
+| :--- | :---: | :--- |
+| 1. Correctness, RFC & Security Safety | /2 | |
+| 2. Architectural Fit & Layering | /2 | |
+| 3. Simplicity & Diff Tightness | /2 | |
+| 4. Docstrings & PR Context | /2 | |
+| 5. Test Quality & Proportionality | /2 | |
+
+## Verification
+- Lint / types / architecture / RFC coverage: <PASS/FAIL>
+- Tests / CI checks: <PASS/FAIL + summary>
+
+## Blocking Findings
+1. ...
+
+## High-Signal Non-Blocking Findings
+1. ...
+
+## Deferred / Skipped
+1. ...
+```

@@ -1,0 +1,102 @@
+---
+name: code-review
+description: >-
+  Reviews code PRs and local diffs in icaldav against layer boundaries,
+  CalDAV/WebDAV RFC edge cases, security/concurrency safety, AGENTS.md hygiene,
+  docstring contracts, and test proportionality using a 5-point rubric. Use
+  when reviewing an open PR, auditing a local branch diff, or running pr-loop
+  Stage 4.
+---
+
+# Code Review Skill
+
+Follow this workflow to review an open PR, a local branch diff, or a `pr-loop`
+Stage 4 diff in `icaldav`. Refer to `AGENTS.md` and `docs/rfcs/rfc*.txt` rather
+than duplicating their rules here.
+
+## Step 1: Map Scope & Check Layering
+
+1. Inspect the diff and file list:
+   ```bash
+   git diff --stat origin/main...HEAD
+   git diff origin/main...HEAD
+   ```
+   *(For an open GitHub PR, use `gh pr diff <pr>` and `gh pr view <pr>`.)*
+2. Verify focus and repo hygiene (`AGENTS.md` §1): single cohesive change,
+   no unrelated refactors, and no incidental `uv.lock` diffs.
+3. Check module boundaries (`AGENTS.md` §3):
+   - Server handlers (`icaldav/server/handlers/`) MUST NOT import `xml.etree`
+     directly; XML parsing/serialization belongs in `icaldav/xml/` and domain
+     evaluation belongs in `icaldav/engine/`.
+   - Storage implementations (`icaldav/store/`) MUST NOT import `aiohttp` or
+     `xml.etree`.
+   - Keep `icaldav/__init__.py` minimal (prefer canonical submodule imports).
+   - **Extend existing data models over parallel structures**: question new
+     parallel types or pipelines when extending existing domain, XML, or store
+     objects would solve the problem directly.
+   - **Public API cohesion**: verify a new capability uses one idiomatic,
+     consistent pattern across sibling entry points rather than mixing
+     competing styles or mutating out-parameters.
+   - **Clean data flow & type precision**: flag side-effecting output channels
+     smuggled through read-only contexts, magic sentinel keys, or widened
+     `Any` types used to pass metadata across layers.
+
+## Step 2: Run Fresh-Context Adversarial Audit
+
+Invoke a fresh read-only `research` subagent (no authoring bias) against the
+diff to check:
+
+1. **CalDAV/WebDAV RFC & spec correctness**: verify verbatim normative
+   `MUST`/`SHOULD`/`MAY` wording in `docs/rfcs/rfc*.txt` (RFC 4791, 4918,
+   3744, 6578, 5397, 6638), `StrEnum` policy modeling in
+   `tests/spec/oracle_policy.py` where RFCs permit multiple compliant behaviors,
+   and exact wire behavior (status codes, XML namespaces, ETag/sync-token
+   semantics, preconditions).
+2. **Security, concurrency, and resource safety**: untrusted-input bounds
+   (XML depth/DTD, request/href limits, recurrence bounds), fail-closed auth
+   and ACL evaluation, atomic file writes and permissions, race/TOCTOU risks,
+   and leaked sessions/file descriptors.
+3. **Contract consistency & simplicity**: no dead state, silent fallbacks,
+   unreachable branches, suppressions (`# type: ignore`, `# noqa`), `C901 > 8`,
+   widened `Any` signatures / sentinel keys, mutable state in read-only
+   contexts, or competing public APIs.
+
+## Step 3: Audit Docstrings, PR Description & Test Proportionality
+
+1. **Docstrings & comments (`AGENTS.md` §4)**: verify public/method docstrings
+   describe the caller-facing contract in plain English without leaking
+   internal mechanics, with non-obvious *why* rationale in brief inline
+   comments.
+2. **PR description**: when reviewing an open PR (skipped for pre-PR local
+   diffs), verify the description explains in plain English what was broken or
+   missing before, what the change does behaviorally (and states upfront if the
+   PR is test-only), why tradeoffs were chosen, and what tests cover — rather
+   than dumping file-by-file symbol lists.
+3. **Tests (`AGENTS.md` §5)**: verify tests live in the matching
+   `test_<module>.py` (and `tests/spec/` for protocol/spec changes), assert
+   exact observable wire/domain behavior without silent normalization, avoid
+   `_assert_*` wrappers, and stay proportional to the production diff
+   (extending existing tests rather than duplicating them or adding synthetic
+   stub subclasses for contrived edge cases).
+
+## Step 4: Verify & Triage Findings
+
+1. Validate lint, types, architecture, RFC coverage, and tests:
+   - Local branch: run `./script/lint`, `./script/check-architecture`,
+     `./script/check-rfc-coverage`, and `./script/test` (or `pr-loop` Stage 3
+     commands); confirm zero errors and clean `uv.lock`.
+   - Open PR: run `gh pr checks <pr>` and confirm all CI checks pass.
+2. Classify each finding before making or requesting edits:
+   - **Blocking**: bugs, RFC/spec violations, security/concurrency defects,
+     regressions, layer violations, architectural or API design flaws (parallel
+     object hierarchies, competing public APIs, mutating out-parameters, or
+     mutable output state in read-only contexts), or failing CI/checks.
+   - **High-Signal Non-Blocking**: clear simplifications, plain-English
+     docstring/PR description fixes, or trimming redundant/bloated tests.
+   - **Deferred / Skipped**: contrived edge cases requiring speculative shims
+     or synthetic stub tests, or out-of-scope refactors.
+
+## Step 5: Grade and Emit the Report
+
+Score the diff using the 5-point rubric and emit the structured report from
+[rubric.md](./references/rubric.md). **Ship bar: 9–10 with no `0`s.**

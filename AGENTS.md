@@ -3,8 +3,9 @@
 ## 1. Keep Changes Focused on One Cohesive Problem
 - Each PR or iteration should solve one logical problem and stand on its own.
 - Avoid bundling unrelated prerequisites or drive-by refactors into the same change.
+- Before starting or rebasing, check recent commits on `origin/main` and overlapping open PRs so you do not duplicate in-flight work or re-introduce superseded changes.
 - For RFC invariants and spec compliance work, iterate **one narrow RFC section / requirement group at a time** rather than one-shotting multiple specs.
-- Run a hostile adversarial review (subagent auditing the diff against RFCs, edge cases, and tests) and fix blocking findings before opening or sending a PR.
+- Run the `code-review` skill (fresh-context adversarial review against RFCs, layer boundaries, edge cases, and tests) and fix blocking findings before opening or sending a PR.
 - If PRs are stacked, retarget child PRs to `main` (`gh pr edit <n> --base main`) before merging and deleting the parent branch.
 
 ## 2. Ground Protocol Decisions in Verbatim RFC Text
@@ -20,10 +21,16 @@
 
 ## 4. Prefer Minimal, Idiomatic Changes
 - Keep diffs tight and avoid reformatting unrelated docstrings or comments.
+- Write docstrings in plain English describing the caller-facing contract rather than internal mechanics; put non-obvious *why* rationale in brief inline comments.
+- Reuse existing public contracts and helpers rather than adding parallel hooks, defensive `getattr(...)` fallbacks, or unreachable branches.
 - Fix underlying types or designs rather than adding `# type: ignore` or `# noqa` suppressions.
 - Run `./script/test` and `./script/lint` (or `ruff`, `ty`, `check-architecture`, `check-rfc-coverage`) before finishing.
 
 ## 5. Write Focused, Self-Contained Tests
 - Match tests to the module under test (e.g., `foo.py` -> `test_foo.py`).
 - Keep each test focused on a single behavior; use `@pytest.mark.parametrize` for input matrices.
+- Keep test diffs proportional to the change: extend existing tests rather than duplicating them, avoid `_assert_*` helper wrappers, and avoid synthetic stub subclasses for contrived edge cases unless guarding a real failure mode.
 - Never silently normalize away broken wire output in test helpers; assert exact protocol behavior so regressions fail loudly.
+
+## 6. Communicate Tradeoffs in Plain English
+- When presenting design options, tradeoffs, or PR descriptions, explain what changed and its practical implications in plain English rather than dense symbol lists.
