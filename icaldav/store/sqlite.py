@@ -14,6 +14,7 @@ import functools
 import importlib.resources
 import sqlite3
 import weakref
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -24,9 +25,13 @@ from icaldav.store.types import (
     PropertyTag,
     ResourcePath,
     SyncChanges,
+    SyncLimitError,
     SyncToken,
     _canonicalize_path,
 )
+
+DEFAULT_TOMBSTONE_MAX_AGE = timedelta(days=90)
+DEFAULT_TOMBSTONE_MAX_PER_COLLECTION = 10_000
 
 
 @functools.lru_cache(maxsize=1)
@@ -91,14 +96,31 @@ def _row_to_resource(row: sqlite3.Row) -> CalendarResource:
     )
 
 
+def _validate_tombstone_retention(
+    max_age: timedelta | None,
+    max_per_collection: int | None,
+) -> None:
+    """Validate optional tombstone retention limits."""
+    if max_age is not None and max_age <= timedelta(0):
+        raise ValueError(
+            f"tombstone_max_age must be a positive timedelta or None, got {max_age!r}"
+        )
+    if max_per_collection is not None and max_per_collection <= 0:
+        raise ValueError(
+            "tombstone_max_per_collection must be a positive integer or None, "
+            f"got {max_per_collection!r}"
+        )
+
+
 def _resolve_sync_sequence(
     coll_str: str,
     token_str: str,
     curr_counter: int,
+    min_sync_token: int = 0,
 ) -> int:
     """Validate a client sync token and return its integer sequence."""
     seq = SyncToken.parse_for_collection(token_str.strip(), coll_str)
-    if seq is None or seq > curr_counter:
+    if seq is None or seq < min_sync_token or seq > curr_counter:
         raise InvalidSyncTokenError(
             f"Invalid sync token {token_str!r} for collection {coll_str!r}"
         )
@@ -185,8 +207,126 @@ class SQLiteStore(_SQLiteBase):
     Features:
         - Full persistence across server restarts.
         - Monotonic per-collection sync tokens.
-        - Deletion tombstone tracking for delta synchronization (RFC 6578).
+        - Deletion tombstone tracking and configurable pruning (RFC 6578).
     """
+
+    def __init__(
+        self,
+        db_path: str | Path = ":memory:",
+        *,
+        tombstone_max_age: timedelta | None = DEFAULT_TOMBSTONE_MAX_AGE,
+        tombstone_max_per_collection: int | None = DEFAULT_TOMBSTONE_MAX_PER_COLLECTION,
+    ) -> None:
+        """Initialize SQLiteStore with optional tombstone retention limits.
+
+        Args:
+            db_path: Path to the SQLite database file, or ``":memory:"``.
+            tombstone_max_age: Maximum age of retained deletion tombstones, or
+                None to disable age-based pruning.
+            tombstone_max_per_collection: Maximum number of deletion tombstones
+                retained per collection, or None to disable count-based pruning.
+        """
+        _validate_tombstone_retention(tombstone_max_age, tombstone_max_per_collection)
+        super().__init__(db_path)
+        self._tombstone_max_age = tombstone_max_age
+        self._tombstone_max_per_collection = tombstone_max_per_collection
+
+    def _on_connect(self, conn: sqlite3.Connection) -> None:
+        cols = {row["name"] for row in conn.execute("PRAGMA table_info(collections)")}
+        if "min_sync_token" in cols:
+            return
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            cols = {
+                row["name"] for row in conn.execute("PRAGMA table_info(collections)")
+            }
+            if "min_sync_token" not in cols:
+                conn.execute(
+                    "ALTER TABLE collections "
+                    "ADD COLUMN min_sync_token INTEGER NOT NULL DEFAULT 0"
+                )
+            conn.commit()
+        except BaseException:
+            if conn.in_transaction:
+                conn.rollback()
+            raise
+
+    def _prune_collection_tombstones(
+        self, conn: sqlite3.Connection, coll_str: str
+    ) -> int:
+        cutoffs: list[int] = []
+        if self._tombstone_max_age is not None:
+            cutoff_ts = (datetime.now(UTC) - self._tombstone_max_age).strftime(
+                "%Y-%m-%d %H:%M:%S"
+            )
+            row = conn.execute(
+                "SELECT MAX(token_id) FROM tombstones "
+                "WHERE collection_path = ? AND deleted_at < ?",
+                (coll_str, cutoff_ts),
+            ).fetchone()
+            if row is not None and row[0] is not None:
+                cutoffs.append(int(row[0]))
+        if self._tombstone_max_per_collection is not None:
+            row = conn.execute(
+                "SELECT token_id FROM tombstones "
+                "WHERE collection_path = ? "
+                "ORDER BY token_id DESC LIMIT 1 OFFSET ?",
+                (coll_str, self._tombstone_max_per_collection),
+            ).fetchone()
+            if row is not None:
+                cutoffs.append(int(row["token_id"]))
+        if not cutoffs:
+            return 0
+        # Remove every tombstone <= prune_up_to and advance min_sync_token atomically
+        # so clients with older tokens get InvalidSyncTokenError instead of missing deletions.
+        prune_up_to = max(cutoffs)
+        cursor = conn.execute(
+            "DELETE FROM tombstones WHERE collection_path = ? AND token_id <= ?",
+            (coll_str, prune_up_to),
+        )
+        conn.execute(
+            "UPDATE collections SET min_sync_token = MAX(min_sync_token, ?) "
+            "WHERE path = ?",
+            (prune_up_to, coll_str),
+        )
+        return int(cursor.rowcount)
+
+    def _sync_prune_tombstones(self, coll_str: str | None) -> int:
+        if (
+            self._tombstone_max_age is None
+            and self._tombstone_max_per_collection is None
+        ):
+            return 0
+        conn = self._get_connection()
+        conn.execute("BEGIN IMMEDIATE")
+        paths = (
+            [coll_str]
+            if coll_str is not None
+            else [row["path"] for row in conn.execute("SELECT path FROM collections")]
+        )
+        return sum(self._prune_collection_tombstones(conn, path) for path in paths)
+
+    async def prune_tombstones(
+        self, collection: CollectionPath | str | None = None
+    ) -> int:
+        """Prune expired or excess deletion tombstones using configured limits.
+
+        Advances each affected collection's minimum valid sync token so clients
+        presenting a token older than pruned history receive InvalidSyncTokenError
+        (RFC 6578 §3.2) instead of silently missing deletions.
+
+        Args:
+            collection: Target collection to prune, or None to prune all collections.
+
+        Returns:
+            Total number of tombstone rows deleted.
+        """
+        coll_str = (
+            CollectionPath.parse(collection).canonical
+            if collection is not None
+            else None
+        )
+        return await self._execute_sync(self._sync_prune_tombstones, coll_str)
 
     def _sync_get_sync_token(self, coll_str: str) -> str | None:
         conn = self._get_connection()
@@ -254,6 +394,10 @@ class SQLiteStore(_SQLiteBase):
                 new_counter,
             ),
         )
+        conn.execute(
+            "DELETE FROM tombstones WHERE collection_path = ? AND path = ?",
+            (coll_str, res_str),
+        )
 
     async def save_resource(self, resource: CalendarResource) -> None:
         """Save or overwrite a calendar object resource in SQLite storage."""
@@ -284,6 +428,7 @@ class SQLiteStore(_SQLiteBase):
             """,
             (coll_str, res_str, new_counter),
         )
+        self._prune_collection_tombstones(conn, coll_str)
         return True
 
     async def delete_resource(self, path: ResourcePath | str) -> bool:
@@ -373,6 +518,7 @@ class SQLiteStore(_SQLiteBase):
         coll_str: str,
         curr_token_str: str,
         limit: int | None,
+        min_sync_token: int,
     ) -> SyncChanges:
         base_query = (
             "SELECT path, etag, ics_data, uid, token_id FROM resources "
@@ -384,8 +530,16 @@ class SQLiteStore(_SQLiteBase):
             ).fetchall()
             if len(rows) > limit:
                 selected = rows[:limit]
+                next_tid = rows[limit]["token_id"]
+                if next_tid <= min_sync_token:
+                    # RFC 6578 §3.7: cannot emit a valid page token below min_sync_token
+                    # without skipping rows <= min_sync_token.
+                    raise SyncLimitError(
+                        f"Cannot truncate initial sync for {coll_str!r} to {limit} "
+                        "results below pruned sync history"
+                    )
                 page_token = SyncToken.for_collection(
-                    coll_str, selected[-1]["token_id"]
+                    coll_str, max(selected[-1]["token_id"], min_sync_token)
                 ).uri
                 return SyncChanges(
                     sync_token=page_token,
@@ -467,21 +621,22 @@ class SQLiteStore(_SQLiteBase):
     ) -> SyncChanges:
         conn = self._get_connection()
         coll_row = conn.execute(
-            "SELECT sync_token_counter FROM collections WHERE path = ?",
+            "SELECT sync_token_counter, min_sync_token FROM collections WHERE path = ?",
             (coll_str,),
         ).fetchone()
         curr_counter = coll_row["sync_token_counter"] if coll_row else 0
+        min_sync_token = int(coll_row["min_sync_token"]) if coll_row else 0
         curr_token_str = SyncToken.for_collection(coll_str, curr_counter).uri
 
         if token_str is None or not token_str.strip():
             return self._sync_initial_sync_changes(
-                conn, coll_str, curr_token_str, limit
+                conn, coll_str, curr_token_str, limit, min_sync_token
             )
         if coll_row is None:
             raise InvalidSyncTokenError(
                 f"Invalid sync token {token_str!r} for non-existent collection {coll_str!r}"
             )
-        seq = _resolve_sync_sequence(coll_str, token_str, curr_counter)
+        seq = _resolve_sync_sequence(coll_str, token_str, curr_counter, min_sync_token)
         return self._sync_delta_sync_changes(conn, coll_str, seq, curr_token_str, limit)
 
     async def get_changes_since(
@@ -543,6 +698,10 @@ class SQLiteStore(_SQLiteBase):
                 s_row["uid"],
                 new_counter,
             ),
+        )
+        conn.execute(
+            "DELETE FROM tombstones WHERE collection_path = ? AND path = ?",
+            (dst_coll_str, dst_str),
         )
 
         # Copy custom properties; clear stale destination properties on overwrite
@@ -616,6 +775,12 @@ class SQLiteStore(_SQLiteBase):
             (src_str,),
         ).fetchone()
 
+        # Clear any shadowed destination tombstone before deleting source so
+        # same-collection moves at max_per_collection avoid advancing min_sync_token.
+        conn.execute(
+            "DELETE FROM tombstones WHERE collection_path = ? AND path = ?",
+            (dst_coll_str, dst_str),
+        )
         # Delete source first (and destination if overwriting) so UNIQUE(collection_path, uid)
         # is never violated mid-move during same-collection renames.
         self._sync_delete_resource(src_str)

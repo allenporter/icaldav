@@ -6,7 +6,8 @@
 
 CREATE TABLE IF NOT EXISTS collections (
     path TEXT PRIMARY KEY,
-    sync_token_counter INTEGER NOT NULL DEFAULT 0
+    sync_token_counter INTEGER NOT NULL DEFAULT 0,
+    min_sync_token INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS resources (
@@ -41,6 +42,7 @@ CREATE TABLE IF NOT EXISTS principals (
 CREATE INDEX IF NOT EXISTS idx_resources_collection_token ON resources(collection_path, token_id);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_resources_collection_uid ON resources(collection_path, uid);
 CREATE INDEX IF NOT EXISTS idx_tombstones_collection_token ON tombstones(collection_path, token_id);
+CREATE INDEX IF NOT EXISTS idx_tombstones_collection_deleted_at ON tombstones(collection_path, deleted_at, token_id);
 CREATE INDEX IF NOT EXISTS idx_principals_email ON principals(email);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_principals_path ON principals(principal_path);
 
