@@ -22,19 +22,21 @@ Never skip a gate. Every defect caught at a gate should tighten the suite (test,
    - Exact files to modify/create
    - Layer boundaries & invariants (`icaldav/server/` no `xml.etree`; `icaldav/store/` no `aiohttp`/`xml.etree`)
    - Edge cases, concurrency/security implications, and exact tests to add.
-3. **Scope & 90%-solution check (pause if needed):**
+3. **Scope, abstraction & 90%-solution check (pause if needed):**
    - If a multi-part issue spans several independent areas (risking a large multi-concern PR), propose splitting it into smaller sequential PRs.
+   - **Question flawed abstractions early**: if the fix would force sentinel fields, shared-role hacks, or awkward callback shims around an existing API flaw, propose a clean redesign (breaking changes are welcome pre-1.0) rather than layering workarounds.
    - Prefer the minimal 90% solution that satisfies real callers today: challenge speculative "nice-to-have" bullets in an issue (such as extra warning logs + `caplog` plumbing, or rich error-reporting APIs with no consumer yet) rather than implementing them by default.
    - If unresolved API, scope, or behavioral tradeoffs remain, explain the options and their practical implications in plain English (`AGENTS.md` §6) and confirm with the user before writing code.
 4. For non-trivial design or protocol changes, run a quick read-only `research` subagent to hostile-review the plan before writing code.
 
 ## Stage 2: Implement & Test
 1. Make minimal, idiomatic edits with zero `# type: ignore` or `# noqa` suppressions and `C901 <= 8`:
-   - Reuse existing public contracts and helpers rather than adding parallel hooks, defensive `getattr(...)` fallbacks, or gratuitous signature churn.
+   - Reuse existing public contracts, `aiohttp`/`ical`/stdlib primitives, and simple concurrency (e.g., one `asyncio.Lock`) rather than hand-rolling helpers, parallel hooks, defensive `getattr(...)` fallbacks, or gratuitous signature churn.
+   - Return a single cohesive type (raise typed/HTTP exceptions on error paths instead of `Result | web.Response` unions), trust static types instead of speculative `isinstance(..., bool)` guards, and omit unnecessary default arguments.
    - **Hot-path performance**: in `icaldav/xml/` and `icaldav/engine/`, avoid redundant DOM parses or per-line regexes where a single boundary check suffices.
    - **Concise, non-repetitive comments**: state non-obvious *why* rationale once in a brief inline comment at the behavior site (do not repeat issue/version numbers across docstrings, comments, and tests, and avoid decorative AI-style section-banner comments).
 2. Add focused unit tests matching the module under test (`foo.py` -> `test_foo.py`) and/or clean-room spec tests in `tests/spec/`:
-   - Avoid `_assert_*` wrappers, `if/else` conditionals inside test bodies (split into separate focused tests instead), and `monkeypatch.setattr` on private helpers.
+   - Reuse shared fixtures cleanly, and avoid `_assert_*` wrappers, `if/else` conditionals inside test bodies (split into separate focused tests instead), and `monkeypatch.setattr` on private helpers.
    - Keep test runtime proportional to bug-finding ROI (check wall-clock impact when adding sweep, matrix, or fuzz tests).
 
 ## Stage 3: Automated Verification Gate

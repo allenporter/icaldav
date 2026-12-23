@@ -10,7 +10,7 @@
 
 ## 2. Ground Protocol Decisions in Verbatim RFC Text
 - Mirrored RFC texts live in `docs/rfcs/rfc*.txt` and groundtruth requirement tracking lives in `docs/rfcs/status/*.yaml`.
-- Always check the exact normative `MUST`/`SHOULD`/`MAY` wording in the mirrored RFC before encoding protocol behavior or invariants.
+- Always check the exact normative `MUST`/`SHOULD`/`MAY` wording in the mirrored RFC before encoding protocol behavior or invariants, and ensure any normative `MUST` touched or discovered is tracked in `docs/rfcs/status/*.yaml`.
 - When an RFC permits multiple compliant behaviors (`SHOULD`/`MAY`) or is silent/ambiguous on a behavior choice, model it explicitly as a `StrEnum` policy mode in `tests/spec/oracle_policy.py` (using permissive names like `MAY_*` where the alternative is not required) rather than silently baking in an implicit assumption.
 
 ## 3. Respect Layer Isolation
@@ -21,6 +21,11 @@
 
 ## 4. Prefer Minimal, Idiomatic Changes
 - Keep diffs tight and avoid reformatting unrelated docstrings or comments.
+- **Fix flawed abstractions instead of layering workarounds**: pre-1.0, clean breaking API or schema redesigns are preferred over papering over shared-role hacks, sentinel fields, or callback inversion — surface the underlying flaw and propose the clean fix.
+- **Keep signatures, return types, and concurrency simple**:
+  - Return a single cohesive type (raise a typed/HTTP exception on error paths rather than returning `Result | web.Response` unions).
+  - Trust static types on internal/typed parameters rather than adding speculative `isinstance(..., bool)` runtime guards, and omit unnecessary default parameter values (especially on private helpers).
+  - Prefer the simplest concurrency primitive (e.g., a single `asyncio.Lock` over multi-phase lock state machines) and reuse `aiohttp`, `ical`, and stdlib utilities instead of hand-rolling auth, HTTP, or recurrence helpers.
 - Write docstrings in plain English describing the caller-facing contract rather than internal mechanics; put non-obvious *why* rationale in brief inline comments.
 - Reuse existing public contracts and helpers rather than adding parallel hooks, defensive `getattr(...)` fallbacks, or unreachable branches.
 - Fix underlying types or designs rather than adding `# type: ignore` or `# noqa` suppressions.
@@ -29,7 +34,7 @@
 ## 5. Write Focused, Self-Contained Tests
 - Match tests to the module under test (e.g., `foo.py` -> `test_foo.py`).
 - Keep each test focused on a single behavior; avoid `if/else` conditionals inside test bodies (split into separate focused tests instead), and use `@pytest.mark.parametrize` for input matrices.
-- Keep test diffs proportional to the change: extend existing tests rather than duplicating them, avoid `_assert_*` helper wrappers, avoid `monkeypatch.setattr` on private helpers in fixtures, and avoid synthetic stub subclasses for contrived edge cases unless guarding a real failure mode.
+- Keep test diffs proportional to the change: extend existing tests and reuse shared fixtures rather than duplicating setup boilerplate, avoid `_assert_*` helper wrappers, avoid `monkeypatch.setattr` on private helpers in fixtures, and avoid synthetic stub subclasses for contrived edge cases unless guarding a real failure mode.
 - Never silently normalize away broken wire output in test helpers; assert exact protocol behavior so regressions fail loudly.
 
 ## 6. Communicate Tradeoffs in Plain English
