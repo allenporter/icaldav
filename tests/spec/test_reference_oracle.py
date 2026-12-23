@@ -719,3 +719,18 @@ def test_oracle_query_zero_duration_valarm_and_acl_aggregate_deny() -> None:
     assert "{DAV:}write-content" in bob_privs
     assert "{DAV:}unbind" not in bob_privs
     assert "{DAV:}write" not in bob_privs
+
+    # RFC 4791 §6.1.1: granting only read-free-busy MUST NOT escalate to DAV:read
+    oracle.set_acl(
+        "/q/z.ics",
+        (
+            OracleAce(
+                "/principals/bob/",
+                "grant",
+                ("{urn:ietf:params:xml:ns:caldav}read-free-busy",),
+            ),
+        ),
+    )
+    assert oracle.effective_privileges("/q/z.ics", "/principals/bob/") == frozenset(
+        {"{urn:ietf:params:xml:ns:caldav}read-free-busy"}
+    )

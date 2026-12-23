@@ -267,13 +267,17 @@ def _component_matches_query(
     return True
 
 
+_PURE_AGGREGATES: frozenset[str] = frozenset({"{DAV:}all", "{DAV:}write"})
+
+
 def _derive_aggregate_privileges(granted: set[str]) -> frozenset[str]:
-    """Derive aggregate privileges iff every contained child privilege is granted."""
+    """Derive pure aggregate privileges iff every contained child privilege is granted."""
     result = set(granted)
     changed = True
     while changed:
         changed = False
-        for agg, children in _PRIVILEGE_CHILDREN.items():
+        for agg in _PURE_AGGREGATES:
+            children = _PRIVILEGE_CHILDREN[agg]
             if agg not in result and all(c in result for c in children):
                 result.add(agg)
                 changed = True
@@ -749,11 +753,14 @@ class ReferenceCalDavOracle:
         for ace in aces:
             if not _ace_matches_principal(ace, caller):
                 continue
-            # Evaluate non-aggregate (leaf) privileges first-match-wins per RFC 3744 §6
+            # Evaluate non-pure-aggregate privileges first-match-wins per RFC 3744 §6
             for priv in _expand_privileges(ace.privileges):
-                if priv in _PRIVILEGE_CHILDREN or priv in granted or priv in denied:
+                if priv in _PURE_AGGREGATES or priv in granted or priv in denied:
                     continue
                 (granted if ace.action == "grant" else denied).add(priv)
+        # RFC 3744 §3.12: a parent privilege cannot be held if a contained child is denied
+        if "{urn:ietf:params:xml:ns:caldav}read-free-busy" in denied:
+            granted.discard("{DAV:}read")
         return _derive_aggregate_privileges(granted)
 
     def has_privilege(self, target: str, caller: str | None, privilege: str) -> bool:

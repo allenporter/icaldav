@@ -4,6 +4,7 @@ ty==0.0.99
 pdoc==15.0.4
 pip==24.3.1
 pre-commit==4.0.1
+hypothesis>=6.100.0
 pytest-cov==6.0.0
 pytest-asyncio==1.4.0
 pytest==8.4.1
