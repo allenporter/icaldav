@@ -8,6 +8,7 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
+from icaldav.client import client as client_mod
 from icaldav.client.auth import AuthProfile
 from icaldav.client.client import CalDavClient
 from icaldav.client.exceptions import CalDavAuthError, CalDavError
@@ -250,8 +251,11 @@ async def test_sync_collection_507_without_advancing_token_raises(
 
 
 @pytest.mark.asyncio
-async def test_sync_collection_max_pages_bound() -> None:
-    """auto_paginate=True enforces max_pages to prevent unbounded loops on fresh tokens."""
+async def test_sync_collection_max_pages_bound(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """auto_paginate=True enforces the internal page bound to prevent unbounded loops."""
+    monkeypatch.setattr(client_mod, "_MAX_SYNC_PAGES", 3)
     calls = 0
 
     async def handle_report(_request: web.Request) -> web.Response:
@@ -269,11 +273,8 @@ async def test_sync_collection_max_pages_bound() -> None:
         CalDavClient(session=test_client.session) as client,
     ):
         url = str(server.make_url("/work/"))
-        with pytest.raises(ValueError, match="max_pages must be positive"):
-            await client.sync_collection(url, auto_paginate=True, max_pages=0)
-
-        with pytest.raises(CalDavError, match="exceeded max_pages"):
-            await client.sync_collection(url, auto_paginate=True, max_pages=3)
+        with pytest.raises(CalDavError, match="exceeded max pages"):
+            await client.sync_collection(url, auto_paginate=True)
 
     assert calls == 3
 

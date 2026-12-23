@@ -197,8 +197,7 @@ class SQLiteStore(_SQLiteBase):
             (coll_str,),
         ).fetchone()
         if row is not None:
-            custom_tok = row["custom_sync_token"]
-            if custom_tok is not None:
+            if (custom_tok := row["custom_sync_token"]) is not None:
                 return str(custom_tok) if str(custom_tok).strip() != "" else None
             return SyncToken.for_collection(coll_str, row["sync_token_counter"]).uri
         return None
@@ -210,8 +209,7 @@ class SQLiteStore(_SQLiteBase):
 
     def _sync_set_sync_token(self, coll_str: str, token: str) -> None:
         conn = self._get_connection()
-        token_clean = token.strip()
-        if not token_clean:
+        if not (token_clean := token.strip()):
             conn.execute(
                 "UPDATE collections SET custom_sync_token = '' WHERE path = ?",
                 (coll_str,),

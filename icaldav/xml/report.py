@@ -10,11 +10,11 @@ RFC Reference:
 
 from __future__ import annotations
 
-import re
 import xml.etree.ElementTree as ET
 from collections.abc import Sequence
 from dataclasses import dataclass
-from urllib.parse import quote, urlsplit
+
+from yarl import URL
 
 from icaldav.engine.filter import (
     Collation,
@@ -86,10 +86,6 @@ _DAV_SYNC_TOKEN = qname(DAV, DavProp.SYNC_TOKEN)
 _DAV_SYNC_LEVEL = qname(DAV, DavTag.SYNC_LEVEL)
 _DAV_LIMIT = qname(DAV, DavTag.LIMIT)
 _DAV_NRESULTS = qname(DAV, DavTag.NRESULTS)
-_PERCENT_BYTE_RE = re.compile(r"%([0-9a-fA-F]{2})")
-_UNRESERVED_BYTES = frozenset(
-    b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~"
-)
 
 
 @dataclass(frozen=True)
@@ -105,7 +101,7 @@ class SyncCollectionPage:
 
     resources: list[ReportResource]
     sync_token: str | None
-    has_more: bool = False
+    has_more: bool
 
 
 def _parse_text_match(elem: ET.Element) -> TextMatch:
@@ -575,18 +571,6 @@ def parse_report_response(xml_bytes: bytes) -> list[ReportResource]:
     return _parse_report_responses(root) if root is not None else []
 
 
-def _canonical_percent_path(raw_path: str) -> str:
-    """Canonicalize percent-escapes without conflating `%252F`, `%2F`, or `/`."""
-
-    def _norm_escape(match: re.Match[str]) -> str:
-        hex_pair = match.group(1).upper()
-        byte_val = int(hex_pair, 16)
-        return chr(byte_val) if byte_val in _UNRESERVED_BYTES else f"%{hex_pair}"
-
-    norm = _PERCENT_BYTE_RE.sub(_norm_escape, raw_path)
-    return quote(norm, safe="/:@!$&'()*+,;=-._~%")
-
-
 def _parse_href_target(
     raw: str,
 ) -> tuple[tuple[str, str, int | None] | None, str] | None:
@@ -594,21 +578,16 @@ def _parse_href_target(
     cleaned = raw.strip()
     if not cleaned:
         return None
-    parsed = urlsplit(cleaned)
     try:
-        port = parsed.port
+        parsed = URL(cleaned)
     except ValueError:
         return None
-    origin: tuple[str, str, int | None] | None = None
-    if parsed.scheme or parsed.netloc:
-        scheme = parsed.scheme.lower()
-        default_port = 80 if scheme == "http" else (443 if scheme == "https" else None)
-        origin = (
-            scheme,
-            (parsed.hostname or "").lower(),
-            port if port is not None else default_port,
-        )
-    path = _canonical_percent_path(parsed.path)
+    origin = (
+        (parsed.scheme, parsed.host or "", parsed.port)
+        if parsed.scheme or parsed.host
+        else None
+    )
+    path = parsed.raw_path
     if not path.startswith("/"):
         path = f"/{path}"
     return origin, path.rstrip("/") or "/"

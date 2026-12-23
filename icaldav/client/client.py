@@ -37,8 +37,8 @@ from icaldav.xml.report import (
     parse_sync_collection_page,
 )
 
-DEFAULT_MAX_SYNC_PAGES = 10_000
-"""Default upper bound on 507-paginated sync-collection requests in auto_paginate mode."""
+_MAX_SYNC_PAGES = 10_000
+"""Upper bound on 507-paginated sync-collection requests in auto_paginate mode."""
 
 
 class CalDavClient:
@@ -544,8 +544,6 @@ class CalDavClient:
         sync_token: str | None = "",
         limit: int | None = None,
         auto_paginate: bool = False,
-        *,
-        max_pages: int = DEFAULT_MAX_SYNC_PAGES,
     ) -> tuple[list[ReportResource], str | None]:
         """Perform a WebDAV sync-collection REPORT (RFC 6578).
 
@@ -567,18 +565,14 @@ class CalDavClient:
             sync_token: Prior sync token string, or empty string for initial sync.
             limit: Optional result limit integer for paginated sync queries.
             auto_paginate: If True, automatically follow 507 truncation responses until complete.
-            max_pages: Maximum number of pages fetched when auto_paginate is True.
 
         Returns:
             Tuple of (list of ReportResource items for updated resources, server sync_token string or None).
 
         Raises:
-            ValueError: If max_pages is not positive.
             CalDavError: If auto_paginate is True and a 507-truncated page omits/repeats sync_token
-                or pagination exceeds max_pages.
+                or pagination exceeds the internal page limit.
         """
-        if max_pages <= 0:
-            raise ValueError(f"max_pages must be positive, got {max_pages}")
         if not auto_paginate:
             page = await self._sync_collection_page(url, sync_token, limit)
             return page.resources, page.sync_token
@@ -587,7 +581,7 @@ class CalDavClient:
         current_token = (sync_token or "").strip()
         seen_tokens: set[str] = {current_token} if current_token else set()
 
-        for _ in range(max_pages):
+        for _ in range(_MAX_SYNC_PAGES):
             page = await self._sync_collection_page(url, current_token, limit)
             all_resources.extend(page.resources)
 
@@ -604,5 +598,5 @@ class CalDavClient:
             current_token = next_token
 
         raise CalDavError(
-            f"sync-collection pagination exceeded max_pages ({max_pages})"
+            f"sync-collection pagination exceeded max pages ({_MAX_SYNC_PAGES})"
         )
