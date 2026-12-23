@@ -39,6 +39,7 @@ from icaldav.engine.models import (
 )
 from icaldav.store.types import PropertyTag
 from icaldav.xml.codec import (
+    append_prop_elements,
     append_propstat,
     assert_element_only,
     format_etag,
@@ -47,28 +48,32 @@ from icaldav.xml.codec import (
     parse_clark_tag,
     parse_http_status,
     parse_xml,
-    parse_xml_tolerant,
     require_single_child,
     serialize_xml,
     unquote_etag,
 )
+from icaldav.xml.multistatus import RawMultiStatusResponse, parse_multistatus
 from icaldav.xml.namespaces import (
     CALDAV,
+    CALDAV_CALENDAR_MULTIGET,
+    CALDAV_CALENDAR_QUERY,
+    CALDAV_FREE_BUSY_QUERY,
     DAV,
     DAV_ERROR,
+    DAV_EXPAND_PROPERTY,
     DAV_HREF,
     DAV_MULTISTATUS,
+    DAV_PRINCIPAL_PROPERTY_SEARCH,
     DAV_PROP,
     DAV_RESPONSE,
     DAV_STATUS,
+    DAV_SYNC_COLLECTION,
+    DAV_SYNC_TOKEN,
     CalDavFilterTag,
     CalDavProp,
-    CalDavReport,
     DavProp,
-    DavReport,
     DavTag,
     qname,
-    strip_ns,
 )
 
 MAX_COMP_FILTER_DEPTH = 8
@@ -87,21 +92,27 @@ _PROPERTY_NAME_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_.-]*\Z")
 
 _CALDAV_FILTER = qname(CALDAV, CalDavFilterTag.FILTER)
 _CALDAV_TIME_RANGE = qname(CALDAV, CalDavFilterTag.TIME_RANGE)
-_CALDAV_FREE_BUSY_QUERY = qname(CALDAV, CalDavReport.FREE_BUSY_QUERY)
 _CALDAV_IS_NOT_DEFINED = qname(CALDAV, CalDavFilterTag.IS_NOT_DEFINED)
 _CALDAV_TEXT_MATCH = qname(CALDAV, CalDavFilterTag.TEXT_MATCH)
 _CALDAV_PARAM_FILTER = qname(CALDAV, CalDavFilterTag.PARAM_FILTER)
 _CALDAV_PROP_FILTER = qname(CALDAV, CalDavFilterTag.PROP_FILTER)
 _CALDAV_COMP_FILTER = qname(CALDAV, CalDavFilterTag.COMP_FILTER)
+_CALDAV_CALENDAR_DATA = qname(CALDAV, CalDavProp.CALENDAR_DATA)
 
-_DAV_EXPAND_PROPERTY = qname(DAV, DavReport.EXPAND_PROPERTY)
 _DAV_PROPERTY = qname(DAV, "property")
+_DAV_GETETAG = qname(DAV, DavProp.GETETAG)
 _DAV_PROPERTY_SEARCH = qname(DAV, DavTag.PROPERTY_SEARCH)
 _DAV_MATCH = qname(DAV, DavTag.MATCH)
-_DAV_SYNC_TOKEN = qname(DAV, DavProp.SYNC_TOKEN)
 _DAV_SYNC_LEVEL = qname(DAV, DavTag.SYNC_LEVEL)
 _DAV_LIMIT = qname(DAV, DavTag.LIMIT)
 _DAV_NRESULTS = qname(DAV, DavTag.NRESULTS)
+
+_DAV_DISPLAYNAME_TAG = PropertyTag(DAV, DavProp.DISPLAYNAME)
+_DAV_GETETAG_TAG = PropertyTag(DAV, DavProp.GETETAG)
+_DEFAULT_REPORT_PROPS: tuple[PropertyTag, ...] = (
+    _DAV_GETETAG_TAG,
+    PropertyTag(CALDAV, CalDavProp.CALENDAR_DATA),
+)
 
 
 @dataclass(frozen=True)
@@ -237,37 +248,21 @@ def _parse_comp_filter(elem: ET.Element, *, _depth: int = 1) -> CompFilter:
 
 
 def _parse_props(prop_elem: ET.Element) -> list[PropertyTag]:
-    """Extract PropertyTag list from a <D:prop> element."""
-    props: list[PropertyTag] = []
-    for child in prop_elem:
-        default_ns = CALDAV if strip_ns(child.tag) == CalDavProp.CALENDAR_DATA else DAV
-        props.append(parse_clark_tag(child.tag, default_ns=default_ns))
-    return props
-
-
-def _append_report_props(root: ET.Element, props: Sequence[str] | None) -> None:
-    """Append a `<DAV:prop>` element to a CalDAV REPORT request root."""
-    prop_names = (
-        [DavProp.GETETAG, CalDavProp.CALENDAR_DATA] if props is None else list(props)
-    )
-    prop_elem = ET.SubElement(root, DAV_PROP)
-    for prop_name in prop_names:
-        ns = CALDAV if prop_name == CalDavProp.CALENDAR_DATA else DAV
-        ET.SubElement(prop_elem, qname(ns, prop_name))
+    """Extract namespace-qualified PropertyTag items from a `<DAV:prop>` element."""
+    return [parse_clark_tag(child.tag) for child in prop_elem]
 
 
 def parse_calendar_query(xml_bytes: bytes) -> CalendarQuery:
     """Parse a <C:calendar-query> REPORT request XML body into a CalendarQuery IR object."""
-    root = parse_xml(xml_bytes)
+    root = parse_xml(xml_bytes, expected_root=CALDAV_CALENDAR_QUERY)
 
     props: list[PropertyTag] = []
     comp_filter: CompFilter | None = None
 
     for child in root:
-        tag = strip_ns(child.tag)
-        if tag == DavTag.PROP:
+        if child.tag == DAV_PROP:
             props = _parse_props(child)
-        elif tag == CalDavFilterTag.FILTER:
+        elif child.tag == _CALDAV_FILTER:
             comp_filter_elem = optional_single_child(
                 child, _CALDAV_COMP_FILTER, "CALDAV:comp-filter"
             )
@@ -302,16 +297,19 @@ def parse_calendar_multiget(
     direct_child_limits = (
         {DavTag.HREF.value: max_hrefs} if max_hrefs is not None else None
     )
-    root = parse_xml(xml_bytes, direct_child_limits=direct_child_limits)
+    root = parse_xml(
+        xml_bytes,
+        expected_root=CALDAV_CALENDAR_MULTIGET,
+        direct_child_limits=direct_child_limits,
+    )
 
     props: list[PropertyTag] = []
     hrefs: list[str] = []
 
     for child in root:
-        tag = strip_ns(child.tag)
-        if tag == DavTag.PROP:
+        if child.tag == DAV_PROP:
             props = _parse_props(child)
-        elif tag == DavTag.HREF and child.text:
+        elif child.tag == DAV_HREF and child.text:
             hrefs.append(child.text.strip())
 
     return CalendarMultigetQuery(props=props, hrefs=hrefs)
@@ -319,7 +317,7 @@ def parse_calendar_multiget(
 
 def parse_free_busy_query(xml_bytes: bytes) -> FreeBusyQuery:
     """Parse a <C:free-busy-query> REPORT request XML body into a FreeBusyQuery IR object (RFC 4791 §7.10)."""
-    root = parse_xml(xml_bytes, expected_root=_CALDAV_FREE_BUSY_QUERY)
+    root = parse_xml(xml_bytes, expected_root=CALDAV_FREE_BUSY_QUERY)
     children = list(root)
     if len(children) != 1 or children[0].tag != _CALDAV_TIME_RANGE:
         raise ValueError(
@@ -333,7 +331,7 @@ def parse_free_busy_query(xml_bytes: bytes) -> FreeBusyQuery:
 
 def build_free_busy_query_xml(time_start: str, time_end: str) -> bytes:
     """Build a <C:free-busy-query> REPORT request XML body (RFC 4791 §7.10)."""
-    root = ET.Element(_CALDAV_FREE_BUSY_QUERY)
+    root = ET.Element(CALDAV_FREE_BUSY_QUERY)
     ET.SubElement(
         root, _CALDAV_TIME_RANGE, attrib={"start": time_start, "end": time_end}
     )
@@ -344,11 +342,11 @@ def build_calendar_query_xml(
     component: str = "VEVENT",
     time_start: str | None = None,
     time_end: str | None = None,
-    props: list[str] | None = None,
+    props: Sequence[PropertyTag] | None = None,
 ) -> bytes:
     """Build a <C:calendar-query> REPORT request XML body."""
-    root = ET.Element(qname(CALDAV, CalDavReport.CALENDAR_QUERY))
-    _append_report_props(root, props)
+    root = ET.Element(CALDAV_CALENDAR_QUERY)
+    append_prop_elements(root, _DEFAULT_REPORT_PROPS if props is None else props)
 
     filter_elem = ET.SubElement(root, _CALDAV_FILTER)
     vcal_filter = ET.SubElement(
@@ -371,11 +369,11 @@ def build_calendar_query_xml(
 
 def build_calendar_multiget_xml(
     hrefs: list[str],
-    props: list[str] | None = None,
+    props: Sequence[PropertyTag] | None = None,
 ) -> bytes:
     """Build a <C:calendar-multiget> REPORT request XML body."""
-    root = ET.Element(qname(CALDAV, CalDavReport.CALENDAR_MULTIGET))
-    _append_report_props(root, props)
+    root = ET.Element(CALDAV_CALENDAR_MULTIGET)
+    append_prop_elements(root, _DEFAULT_REPORT_PROPS if props is None else props)
     for href in hrefs:
         ET.SubElement(root, DAV_HREF).text = href
     return serialize_xml(root)
@@ -383,13 +381,12 @@ def build_calendar_multiget_xml(
 
 def build_principal_property_search_xml(
     match: str,
-    prop_tag: str = DavProp.DISPLAYNAME,
+    prop_tag: PropertyTag = _DAV_DISPLAYNAME_TAG,
 ) -> bytes:
     """Build a <DAV:principal-property-search> REPORT request XML body (RFC 3744 §9.4)."""
-    root = ET.Element(qname(DAV, DavReport.PRINCIPAL_PROPERTY_SEARCH))
+    root = ET.Element(DAV_PRINCIPAL_PROPERTY_SEARCH)
     ps_elem = ET.SubElement(root, _DAV_PROPERTY_SEARCH)
-    prop_elem = ET.SubElement(ps_elem, DAV_PROP)
-    ET.SubElement(prop_elem, qname(DAV, prop_tag))
+    append_prop_elements(ps_elem, (prop_tag,))
     ET.SubElement(ps_elem, _DAV_MATCH).text = match
     return serialize_xml(root)
 
@@ -400,28 +397,26 @@ def build_sync_collection_xml(
     sync_level: str = "1",
 ) -> bytes:
     """Build a <DAV:sync-collection> REPORT request XML body (RFC 6578 §3)."""
-    root = ET.Element(qname(DAV, DavReport.SYNC_COLLECTION))
-    ET.SubElement(root, _DAV_SYNC_TOKEN).text = sync_token
+    root = ET.Element(DAV_SYNC_COLLECTION)
+    ET.SubElement(root, DAV_SYNC_TOKEN).text = sync_token
     ET.SubElement(root, _DAV_SYNC_LEVEL).text = sync_level
     if limit is not None:
         limit_elem = ET.SubElement(root, _DAV_LIMIT)
         ET.SubElement(limit_elem, _DAV_NRESULTS).text = str(limit)
-    prop_elem = ET.SubElement(root, DAV_PROP)
-    ET.SubElement(prop_elem, qname(DAV, DavProp.GETETAG))
+    append_prop_elements(root, (_DAV_GETETAG_TAG,))
     return serialize_xml(root)
 
 
 def _parse_search_criterion(criterion_elem: ET.Element) -> SearchCriteria | None:
-    prop_tag = ""
+    prop_tag: PropertyTag | None = None
     match_str = ""
     for child in criterion_elem:
-        tag = strip_ns(child.tag)
-        if tag == DavTag.PROP:
+        if child.tag == DAV_PROP:
             for p in child:
-                prop_tag = strip_ns(p.tag)
-        elif tag == DavTag.MATCH and child.text:
+                prop_tag = parse_clark_tag(p.tag)
+        elif child.tag == _DAV_MATCH and child.text:
             match_str = child.text.strip()
-    if prop_tag and match_str:
+    if prop_tag is not None and match_str:
         return SearchCriteria(prop_tag=prop_tag, match=match_str)
     return None
 
@@ -497,24 +492,27 @@ def parse_expand_property(xml_bytes: bytes) -> tuple[PropertyExpandSpec, ...]:
             or namespace, contains invalid `<DAV:property>` attributes/children, or
             exceeds depth/node bounds.
     """
-    root = parse_xml(xml_bytes, expected_root=_DAV_EXPAND_PROPERTY)
+    root = parse_xml(xml_bytes, expected_root=DAV_EXPAND_PROPERTY)
     assert_element_only(root, "DAV:expand-property")
     return _parse_expand_property_children(root, depth=1, node_count=[0])
 
 
 def parse_principal_property_search(xml_bytes: bytes) -> PrincipalSearchQuery:
     """Parse a <DAV:principal-property-search> REPORT request XML body."""
-    root = parse_xml(xml_bytes, allow_empty=True)
+    root = parse_xml(
+        xml_bytes,
+        expected_root=DAV_PRINCIPAL_PROPERTY_SEARCH,
+        allow_empty=True,
+    )
     if root is None:
         return PrincipalSearchQuery(criteria=[], props=[])
 
     criteria: list[SearchCriteria] = []
     props: list[PropertyTag] = []
     for child in root:
-        tag = strip_ns(child.tag)
-        if tag == DavTag.PROP:
+        if child.tag == DAV_PROP:
             props = _parse_props(child)
-        elif tag == DavTag.PROPERTY_SEARCH:
+        elif child.tag == _DAV_PROPERTY_SEARCH:
             crit = _parse_search_criterion(child)
             if crit is not None:
                 criteria.append(crit)
@@ -538,9 +536,9 @@ def _parse_sync_limit(limit_elem: ET.Element) -> int:
 
 def parse_sync_collection(xml_bytes: bytes) -> SyncCollectionQuery:
     """Parse a <DAV:sync-collection> REPORT request XML body into a SyncCollectionQuery IR object."""
-    root = parse_xml(xml_bytes)
+    root = parse_xml(xml_bytes, expected_root=DAV_SYNC_COLLECTION)
     token_elem = require_single_child(
-        root, _DAV_SYNC_TOKEN, "DAV:sync-token", parent_label="DAV:sync-collection"
+        root, DAV_SYNC_TOKEN, "DAV:sync-token", parent_label="DAV:sync-collection"
     )
     level_elem = require_single_child(
         root, _DAV_SYNC_LEVEL, "DAV:sync-level", parent_label="DAV:sync-collection"
@@ -566,11 +564,11 @@ def build_report_response(multistatus: ReportMultiStatus) -> bytes:
 
         prop_elems: list[ET.Element] = []
         if multistatus.include_etag:
-            etag_elem = ET.Element(qname(DAV, DavProp.GETETAG))
+            etag_elem = ET.Element(_DAV_GETETAG)
             etag_elem.text = format_etag(resource.etag)
             prop_elems.append(etag_elem)
         if resource.ics_data is not None:
-            cal_data = ET.Element(qname(CALDAV, CalDavProp.CALENDAR_DATA))
+            cal_data = ET.Element(_CALDAV_CALENDAR_DATA)
             cal_data.text = resource.ics_data
             prop_elems.append(cal_data)
         append_propstat(resp, prop_elems, 200)
@@ -588,22 +586,9 @@ def build_report_response(multistatus: ReportMultiStatus) -> bytes:
         ET.SubElement(trunc_err, qname(DAV, "number-of-matches-within-limits"))
 
     if multistatus.sync_token is not None:
-        ET.SubElement(root, _DAV_SYNC_TOKEN).text = multistatus.sync_token
+        ET.SubElement(root, DAV_SYNC_TOKEN).text = multistatus.sync_token
 
     return serialize_xml(root)
-
-
-def _extract_ok_propstat(propstat_elem: ET.Element) -> tuple[bool, ET.Element | None]:
-    """Return `(is_ok, prop_elem)` for a `<DAV:propstat>` element."""
-    ps_ok = False
-    ps_prop: ET.Element | None = None
-    for ps_child in propstat_elem:
-        ps_tag = strip_ns(ps_child.tag)
-        if ps_tag == DavTag.STATUS:
-            ps_ok = parse_http_status(ps_child.text, default=0) == 200
-        elif ps_tag == DavTag.PROP:
-            ps_prop = ps_child
-    return ps_ok, ps_prop
 
 
 def _extract_report_props(
@@ -611,56 +596,39 @@ def _extract_report_props(
     etag: str,
     ics_data: str | None,
 ) -> tuple[str, str | None]:
-    """Extract `getetag` and `calendar-data` values from a 200 `<DAV:prop>` element."""
+    """Extract `DAV:getetag` and `CALDAV:calendar-data` values from a 200 `<DAV:prop>` element."""
     for prop_child in ps_prop:
-        prop_tag = strip_ns(prop_child.tag)
-        if prop_tag == DavProp.GETETAG and prop_child.text:
+        if prop_child.tag == _DAV_GETETAG and prop_child.text:
             etag = unquote_etag(prop_child.text)
-        elif prop_tag == CalDavProp.CALENDAR_DATA and prop_child.text:
+        elif prop_child.tag == _CALDAV_CALENDAR_DATA and prop_child.text:
             ics_data = prop_child.text
     return etag, ics_data
 
 
-def _parse_report_resource(resp_elem: ET.Element) -> ReportResource | None:
-    """Parse a single `<DAV:response>` element into a ReportResource if it has a 200 propstat."""
-    href = ""
+def _parse_report_resource(resp: RawMultiStatusResponse) -> ReportResource | None:
+    """Adapt a `RawMultiStatusResponse` into a `ReportResource` if it has a 200 propstat."""
+    href = resp.href
+    if not href:
+        return None
     etag = ""
     ics_data: str | None = None
     is_ok = False
-
-    for child in resp_elem:
-        tag = strip_ns(child.tag)
-        if tag == DavTag.HREF and child.text:
-            href = child.text.strip()
-        elif tag == DavTag.PROPSTAT:
-            ps_ok, ps_prop = _extract_ok_propstat(child)
-            if ps_ok:
-                is_ok = True
-                if ps_prop is not None:
-                    etag, ics_data = _extract_report_props(ps_prop, etag, ics_data)
-
-    return (
-        ReportResource(href=href, etag=etag, ics_data=ics_data)
-        if (href and is_ok)
-        else None
-    )
-
-
-def _parse_report_responses(root: ET.Element) -> list[ReportResource]:
-    """Extract ReportResource items from a parsed `<DAV:multistatus>` root element."""
-    resources: list[ReportResource] = []
-    for resp_elem in root:
-        if strip_ns(resp_elem.tag) == DavTag.RESPONSE:
-            resource = _parse_report_resource(resp_elem)
-            if resource is not None:
-                resources.append(resource)
-    return resources
+    for ps in resp.propstats:
+        if ps.status_code(default=0) == 200:
+            is_ok = True
+            for prop_elem in ps.props:
+                etag, ics_data = _extract_report_props(prop_elem, etag, ics_data)
+    return ReportResource(href=href, etag=etag, ics_data=ics_data) if is_ok else None
 
 
 def parse_report_response(xml_bytes: bytes) -> list[ReportResource]:
     """Parse a 207 Multi-Status XML response from a REPORT request."""
-    root = parse_xml_tolerant(xml_bytes)
-    return _parse_report_responses(root) if root is not None else []
+    multistatus = parse_multistatus(xml_bytes)
+    return [
+        resource
+        for resp in multistatus.responses
+        if (resource := _parse_report_resource(resp)) is not None
+    ]
 
 
 class _HrefTarget(NamedTuple):
@@ -708,7 +676,7 @@ def _href_matches_target(href: _HrefTarget, expected: _HrefTarget) -> bool:
 
 
 def _matches_truncation_hrefs(
-    hrefs: list[str], expected_target: _HrefTarget | None
+    hrefs: Sequence[str], expected_target: _HrefTarget | None
 ) -> bool:
     """Return True if any non-empty href in a 507 response matches `expected_target`."""
     parsed = [t for h in hrefs if (t := _parse_href_target(h)) is not None]
@@ -719,47 +687,16 @@ def _matches_truncation_hrefs(
     return any(_href_matches_target(t, expected_target) for t in parsed)
 
 
-def _parse_sync_response(
-    resp_elem: ET.Element,
+def _is_truncated_response(
+    resp: RawMultiStatusResponse,
     expected_target: _HrefTarget | None,
-    *,
-    check_truncation: bool,
-) -> tuple[ReportResource | None, bool]:
-    """Parse one `<DAV:response>` in a single pass for both resource data and 507 truncation."""
-    hrefs: list[str] = []
-    etag = ""
-    ics_data: str | None = None
-    is_ok = False
-    has_propstat = False
-    status_codes: list[int] = []
-
-    for child in resp_elem:
-        tag = strip_ns(child.tag)
-        if tag == DavTag.HREF and child.text:
-            hrefs.append(child.text)
-        elif tag == DavTag.PROPSTAT:
-            has_propstat = True
-            ps_ok, ps_prop = _extract_ok_propstat(child)
-            if ps_ok:
-                is_ok = True
-                if ps_prop is not None:
-                    etag, ics_data = _extract_report_props(ps_prop, etag, ics_data)
-        elif check_truncation and tag == DavTag.STATUS:
-            status_codes.append(parse_http_status(child.text, default=0))
-
-    last_href = hrefs[-1].strip() if hrefs else ""
-    resource = (
-        ReportResource(href=last_href, etag=etag, ics_data=ics_data)
-        if (last_href and is_ok)
-        else None
+) -> bool:
+    """Return True if `resp` is a direct 507 truncation entry matching `expected_target`."""
+    return (
+        not resp.propstats
+        and [parse_http_status(t, default=0) for t in resp.status_texts] == [507]
+        and _matches_truncation_hrefs(resp.hrefs, expected_target)
     )
-    is_truncated = (
-        check_truncation
-        and not has_propstat
-        and status_codes == [507]
-        and _matches_truncation_hrefs(hrefs, expected_target)
-    )
-    return resource, is_truncated
 
 
 def parse_sync_collection_page(
@@ -774,36 +711,28 @@ def parse_sync_collection_page(
     matches `collection_url`. When omitted, any direct 507 `<DAV:response>`
     without `<DAV:propstat>` sets `has_more=True`.
     """
-    root = parse_xml_tolerant(xml_bytes)
-    if root is None:
-        return SyncCollectionPage(resources=[], sync_token=None, has_more=False)
-
+    multistatus = parse_multistatus(xml_bytes)
     expected_target = (
         _parse_href_target(collection_url) if collection_url is not None else None
     )
     can_match_truncation = collection_url is None or expected_target is not None
     resources: list[ReportResource] = []
-    sync_token: str | None = None
     has_more = False
 
-    for child in root:
-        tag = strip_ns(child.tag)
-        if tag == DavTag.RESPONSE:
-            resource, truncated = _parse_sync_response(
-                child,
-                expected_target,
-                check_truncation=can_match_truncation and not has_more,
-            )
-            if resource is not None:
-                resources.append(resource)
-            if truncated:
-                has_more = True
-        elif tag == DavProp.SYNC_TOKEN and sync_token is None and child.text:
-            if token := child.text.strip():
-                sync_token = token
+    for resp in multistatus.responses:
+        if (resource := _parse_report_resource(resp)) is not None:
+            resources.append(resource)
+        if (
+            can_match_truncation
+            and not has_more
+            and _is_truncated_response(resp, expected_target)
+        ):
+            has_more = True
 
     return SyncCollectionPage(
-        resources=resources, sync_token=sync_token, has_more=has_more
+        resources=resources,
+        sync_token=multistatus.sync_token,
+        has_more=has_more,
     )
 
 

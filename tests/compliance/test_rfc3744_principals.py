@@ -1,5 +1,7 @@
 """Normative compliance test suite for RFC 3744 (WebDAV ACL / Principals), RFC 5397, and RFC 6764."""
 
+from icaldav.store.types import PropertyTag
+from icaldav.xml.namespaces import DAV, DavProp
 from tests.compliance.conftest import ComplianceHarness
 
 
@@ -24,7 +26,10 @@ async def test_rfc5397_current_user_principal(harness: ComplianceHarness) -> Non
     assert len(items) == 1
     ok_propstats = [ps for ps in items[0].propstats if ps.status_code == 200]
     assert len(ok_propstats) == 1
-    assert ok_propstats[0].properties["current-user-principal"] == "/principals/alice/"
+    assert (
+        ok_propstats[0].properties[PropertyTag(DAV, DavProp.CURRENT_USER_PRINCIPAL)]
+        == "/principals/alice/"
+    )
 
 
 async def test_rfc6764_well_known_caldav(harness: ComplianceHarness) -> None:

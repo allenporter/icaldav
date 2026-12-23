@@ -7,11 +7,11 @@ RFC Reference:
     - RFC 4791 Section 5.3.1: Creating Calendar Collections (MKCALENDAR).
 """
 
-from icaldav.engine.properties import PROPERTY_SPECS
+from icaldav.engine.properties import DEFAULT_SUPPORTED_COMPONENTS, PROPERTY_SPECS
 from icaldav.engine.validation import validate_calendar_timezone
 from icaldav.store.types import PropertyTag
 from icaldav.xml.codec import extract_plain_text_property_value
-from icaldav.xml.namespaces import CALDAV, DEFAULT_SUPPORTED_COMPONENTS, CalDavProp
+from icaldav.xml.namespaces import CALDAV, CalDavProp
 from icaldav.xml.proppatch import parse_supported_calendar_component_set
 
 PROTECTED_PROPERTIES: frozenset[PropertyTag] = frozenset(

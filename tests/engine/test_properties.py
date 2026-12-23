@@ -272,7 +272,9 @@ async def test_evaluate_principal_search() -> None:
     await p_store.add_principal(dummy)
 
     query_search = PrincipalSearchQuery(
-        criteria=[SearchCriteria(prop_tag="email", match="test@example.com")],
+        criteria=[
+            SearchCriteria(prop_tag=PropertyTag(DAV, "email"), match="test@example.com")
+        ],
         props=[PropertyTag(DAV, "displayname")],
         user_id="testuser",
     )
@@ -817,7 +819,11 @@ async def test_evaluate_principal_search_preserves_caller_and_owner() -> None:
     ms = await evaluate_principal_search(
         p_store,
         PrincipalSearchQuery(
-            criteria=[SearchCriteria(prop_tag="email", match="bob@example.com")],
+            criteria=[
+                SearchCriteria(
+                    prop_tag=PropertyTag(DAV, "email"), match="bob@example.com"
+                )
+            ],
             props=[
                 PropertyTag(DAV, DavProp.DISPLAYNAME),
                 PropertyTag(DAV, DavProp.CURRENT_USER_PRINCIPAL),
@@ -1122,53 +1128,82 @@ def test_required_privileges_for_propfind_deduplicates_read() -> None:
     [
         (
             [
-                SearchCriteria(prop_tag="displayname", match="  alice  "),
-                SearchCriteria(prop_tag="email", match="alice@example.com"),
+                SearchCriteria(
+                    prop_tag=PropertyTag(DAV, DavProp.DISPLAYNAME), match="  alice  "
+                ),
+                SearchCriteria(
+                    prop_tag=PropertyTag(DAV, "email"), match="alice@example.com"
+                ),
             ],
             ["/principals/alice/"],
         ),
         (
             [
-                SearchCriteria(prop_tag="displayname", match="Alice"),
-                SearchCriteria(prop_tag="email", match="bob@example.com"),
+                SearchCriteria(
+                    prop_tag=PropertyTag(DAV, DavProp.DISPLAYNAME), match="Alice"
+                ),
+                SearchCriteria(
+                    prop_tag=PropertyTag(DAV, "email"), match="bob@example.com"
+                ),
             ],
             [],
         ),
         (
-            [SearchCriteria(prop_tag="displayname", match="example.com")],
+            [
+                SearchCriteria(
+                    prop_tag=PropertyTag(DAV, DavProp.DISPLAYNAME), match="example.com"
+                )
+            ],
             [],
         ),
         (
-            [SearchCriteria(prop_tag="displayname", match="charlie")],
+            [
+                SearchCriteria(
+                    prop_tag=PropertyTag(DAV, DavProp.DISPLAYNAME), match="charlie"
+                )
+            ],
             [],
         ),
         (
-            [SearchCriteria(prop_tag="calendar-user-address-set", match="bob@")],
+            [
+                SearchCriteria(
+                    prop_tag=PropertyTag(CALDAV, "calendar-user-address-set"),
+                    match="bob@",
+                )
+            ],
             ["/principals/bob/"],
         ),
         (
-            [SearchCriteria(prop_tag="bogus", match="alice")],
+            [SearchCriteria(prop_tag=PropertyTag(DAV, "bogus"), match="alice")],
             [],
         ),
         (
-            [SearchCriteria(prop_tag="bogus", match="")],
+            [SearchCriteria(prop_tag=PropertyTag(DAV, "bogus"), match="")],
             [],
         ),
         (
             [
-                SearchCriteria(prop_tag="displayname", match="Alice"),
-                SearchCriteria(prop_tag="bogus", match=""),
+                SearchCriteria(
+                    prop_tag=PropertyTag(DAV, DavProp.DISPLAYNAME), match="Alice"
+                ),
+                SearchCriteria(prop_tag=PropertyTag(DAV, "bogus"), match=""),
             ],
             [],
         ),
         (
-            [SearchCriteria(prop_tag="displayname", match="   ")],
+            [
+                SearchCriteria(
+                    prop_tag=PropertyTag(DAV, DavProp.DISPLAYNAME), match="   "
+                )
+            ],
             [],
         ),
         (
             [
-                SearchCriteria(prop_tag="displayname", match="Alice"),
-                SearchCriteria(prop_tag="email", match="   "),
+                SearchCriteria(
+                    prop_tag=PropertyTag(DAV, DavProp.DISPLAYNAME), match="Alice"
+                ),
+                SearchCriteria(prop_tag=PropertyTag(DAV, "email"), match="   "),
             ],
             [],
         ),

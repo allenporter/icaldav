@@ -255,9 +255,9 @@ class FreeBusyQuery:
 
 @dataclass(frozen=True)
 class SearchCriteria:
-    """Search criterion mapping a property tag name to a match term."""
+    """Search criterion mapping a qualified property tag to a match term."""
 
-    prop_tag: str
+    prop_tag: PropertyTag
     match: str
 
 

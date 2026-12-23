@@ -4,7 +4,7 @@ import aiohttp
 import pytest
 
 from icaldav.store.types import PropertyTag
-from icaldav.xml.namespaces import DAV
+from icaldav.xml.namespaces import DAV, DavProp
 from tests.compliance.conftest import ComplianceHarness
 
 SAMPLE_RESOURCE = (
@@ -264,7 +264,10 @@ async def test_rfc4918_get_caching_and_getlastmodified(
         depth=0,
     )
     assert len(items) == 1
-    assert items[0].propstats[0].properties.get("getlastmodified") == last_modified
+    assert (
+        items[0].propstats[0].properties.get(PropertyTag(DAV, DavProp.GETLASTMODIFIED))
+        == last_modified
+    )
 
     not_mod = await harness.test_client.get(
         "/cache-cal/event.ics", headers={"If-None-Match": etag}

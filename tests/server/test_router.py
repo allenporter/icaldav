@@ -8,13 +8,13 @@ from aiohttp.test_utils import TestClient, TestServer
 
 from icaldav.engine.freebusy import MAX_FREE_BUSY_INSTANCES
 from icaldav.server.auth import HttpAuthConfig, dict_bearer_verifier
+from icaldav.server.context import DEFAULT_MAX_RESOURCE_SIZE
 from icaldav.server.router import CalDavRouter
 from icaldav.store.memory import MemoryStore
 from icaldav.store.principal import InMemoryPrincipalStore, PrincipalInfo
 from icaldav.xml.namespaces import (
     CALDAV,
     DAV,
-    DEFAULT_MAX_RESOURCE_SIZE,
     CalDavProp,
     qname,
 )

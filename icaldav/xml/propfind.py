@@ -25,6 +25,7 @@ from icaldav.engine.models import (
 from icaldav.store.types import PropertyTag, ResourcePath
 from icaldav.xml.acl import build_dav_acl_property
 from icaldav.xml.codec import (
+    append_prop_elements,
     append_propstat,
     assert_element_only,
     assert_empty_element,
@@ -35,13 +36,13 @@ from icaldav.xml.codec import (
     parse_clark_tag,
     parse_http_status,
     parse_xml,
-    parse_xml_tolerant,
     qname_tag,
     serialize_xml,
     strip_infoset_prefix,
     unquote_etag,
 )
 from icaldav.xml.lock import build_dav_lock_property
+from icaldav.xml.multistatus import RawPropstat, parse_multistatus
 from icaldav.xml.namespaces import (
     CALDAV,
     CALSERVER,
@@ -57,7 +58,6 @@ from icaldav.xml.namespaces import (
     DavProp,
     DavTag,
     qname,
-    strip_ns,
 )
 from icaldav.xml.proppatch import build_supported_calendar_component_set_element
 
@@ -67,6 +67,15 @@ _DAV_PROPFIND = qname(DAV, DavTag.PROPFIND)
 _DAV_ALLPROP = qname(DAV, DavTag.ALLPROP)
 _DAV_INCLUDE = qname(DAV, DavTag.INCLUDE)
 _DAV_PROPNAME = qname(DAV, DavTag.PROPNAME)
+_DAV_RESOURCETYPE = qname(DAV, DavProp.RESOURCETYPE)
+_DAV_RESOURCETYPE_TAG = PropertyTag(DAV, DavProp.RESOURCETYPE)
+_DAV_DISPLAYNAME_TAG = PropertyTag(DAV, DavProp.DISPLAYNAME)
+_DAV_GETETAG_TAG = PropertyTag(DAV, DavProp.GETETAG)
+_DAV_COLLECTION_TAG = PropertyTag(DAV, "collection")
+_CALDAV_CALENDAR_TAG = PropertyTag(CALDAV, "calendar")
+_DAV_CURRENT_USER_PRINCIPAL_TAG = PropertyTag(DAV, DavProp.CURRENT_USER_PRINCIPAL)
+_CALDAV_HOME_SET_TAG = PropertyTag(CALDAV, CalDavProp.CALENDAR_HOME_SET)
+_CALDAV_DESCRIPTION_TAG = PropertyTag(CALDAV, CalDavProp.CALENDAR_DESCRIPTION)
 _SINGLE_HREF_PROPS = frozenset(
     {
         qname(DAV, DavProp.CURRENT_USER_PRINCIPAL),
@@ -97,7 +106,7 @@ class Propstat:
     """
 
     status_code: int
-    properties: dict[str, Any] = field(default_factory=dict)
+    properties: dict[PropertyTag, Any] = field(default_factory=dict)
 
 
 @dataclass
@@ -115,7 +124,8 @@ class PropfindItem:
     def is_collection(self) -> bool:
         """Return True if any 200 propstat identifies this resource as a collection."""
         return any(
-            ps.status_code == 200 and ps.properties.get("is_collection")
+            ps.status_code == 200
+            and _DAV_COLLECTION_TAG in ps.properties.get(_DAV_RESOURCETYPE_TAG, ())
             for ps in self.propstats
         )
 
@@ -123,7 +133,8 @@ class PropfindItem:
     def is_calendar(self) -> bool:
         """Return True if any 200 propstat identifies this resource as a CalDAV calendar."""
         return any(
-            ps.status_code == 200 and ps.properties.get("is_calendar")
+            ps.status_code == 200
+            and _CALDAV_CALENDAR_TAG in ps.properties.get(_DAV_RESOURCETYPE_TAG, ())
             for ps in self.propstats
         )
 
@@ -131,16 +142,16 @@ class PropfindItem:
     def displayname(self) -> str | None:
         """Return the DAV:displayname property value if present in a 200 OK status."""
         for ps in self.propstats:
-            if ps.status_code == 200 and "displayname" in ps.properties:
-                return ps.properties["displayname"]
+            if ps.status_code == 200 and _DAV_DISPLAYNAME_TAG in ps.properties:
+                return ps.properties[_DAV_DISPLAYNAME_TAG]
         return None
 
     @property
     def etag(self) -> str | None:
         """Return the DAV:getetag property value if present in a 200 OK status."""
         for ps in self.propstats:
-            if ps.status_code == 200 and "getetag" in ps.properties:
-                return ps.properties["getetag"]
+            if ps.status_code == 200 and _DAV_GETETAG_TAG in ps.properties:
+                return ps.properties[_DAV_GETETAG_TAG]
         return None
 
     @property
@@ -160,18 +171,13 @@ class PropfindItem:
         return self.resource_path.canonical
 
 
-def build_propfind_xml(props: Sequence[str] | None = None) -> bytes:
+def build_propfind_xml(props: Sequence[PropertyTag] | None = None) -> bytes:
     """Build a <d:propfind> XML request body bytes (RFC 4918 §9.1, §14.20)."""
     root = ET.Element(_DAV_PROPFIND)
     if not props:
         ET.SubElement(root, _DAV_ALLPROP)
     else:
-        prop_elem = ET.SubElement(root, DAV_PROP)
-        for prop_name in props:
-            if prop_name.startswith("{"):
-                prop_elem.append(ET.Element(prop_name))
-            else:
-                ET.SubElement(prop_elem, qname(DAV, prop_name))
+        append_prop_elements(root, props)
     return serialize_xml(root)
 
 
@@ -211,7 +217,8 @@ def parse_propfind_request(xml_bytes: bytes) -> PropfindRequest:
 
     Raises:
         ValueError: If the body is malformed XML, violates the `propfind` grammar,
-            contains forbidden DTD/entity declarations, or exceeds XML depth limits.
+            contains unqualified property tags, contains forbidden DTD/entity
+            declarations, or exceeds XML depth limits.
     """
     root = parse_xml(xml_bytes, expected_root=_DAV_PROPFIND, allow_empty=True)
     if root is None:
@@ -259,57 +266,54 @@ def _parse_prop_value(prop: ET.Element) -> str | list[str]:
     return prop.text.strip() if prop.text else ""
 
 
-def _parse_prop_children(prop_elem: ET.Element) -> dict[str, Any]:
-    """Parse property children inside a <DAV:prop> element."""
-    parsed_props: dict[str, Any] = {}
+def _parse_resourcetype_children(prop: ET.Element) -> list[PropertyTag]:
+    """Parse namespace-qualified child elements inside `<DAV:resourcetype>`."""
+    tags: list[PropertyTag] = []
+    for rt_child in prop:
+        try:
+            tags.append(parse_clark_tag(rt_child.tag))
+        except ValueError:
+            continue
+    return tags
+
+
+def _parse_prop_children(prop_elem: ET.Element) -> dict[PropertyTag, Any]:
+    """Parse namespace-qualified property children inside a `<DAV:prop>` element."""
+    parsed_props: dict[PropertyTag, Any] = {}
     for prop in prop_elem:
-        prop_name = strip_ns(prop.tag)
-        if prop_name == DavProp.RESOURCETYPE:
-            for rt_child in prop:
-                rt_tag = strip_ns(rt_child.tag)
-                if rt_tag == "collection":
-                    parsed_props["is_collection"] = True
-                elif rt_tag == "calendar":
-                    parsed_props["is_calendar"] = True
+        try:
+            tag = parse_clark_tag(prop.tag)
+        except ValueError:
+            continue
+        if prop.tag == _DAV_RESOURCETYPE:
+            parsed_props[tag] = _parse_resourcetype_children(prop)
         else:
-            parsed_props[prop_name] = _parse_prop_value(prop)
+            parsed_props[tag] = _parse_prop_value(prop)
     return parsed_props
 
 
-def _parse_propstat(propstat_elem: ET.Element) -> Propstat:
-    """Parse a single <DAV:propstat> element into a Propstat dataclass."""
-    status_code = 200
-    parsed_props: dict[str, Any] = {}
-    for ps_child in propstat_elem:
-        ps_tag = strip_ns(ps_child.tag)
-        if ps_tag == DavTag.STATUS:
-            status_code = parse_http_status(ps_child.text, default=200)
-        elif ps_tag == DavTag.PROP:
-            parsed_props.update(_parse_prop_children(ps_child))
-    return Propstat(status_code=status_code, properties=parsed_props)
+def _adapt_propstat(raw: RawPropstat) -> Propstat:
+    """Convert a `RawPropstat` into a PROPFIND `Propstat` dataclass."""
+    parsed_props: dict[PropertyTag, Any] = {}
+    for prop_elem in raw.props:
+        parsed_props.update(_parse_prop_children(prop_elem))
+    return Propstat(
+        status_code=raw.status_code(default=0),
+        properties=parsed_props,
+    )
 
 
 def parse_multistatus_xml(xml_bytes: bytes) -> list[PropfindItem]:
     """Parse a WebDAV <DAV:multistatus> XML response body into PropfindItem dataclasses."""
-    root = parse_xml_tolerant(xml_bytes)
-    if root is None:
-        return []
-
-    items: list[PropfindItem] = []
-    for resp_elem in root:
-        if strip_ns(resp_elem.tag) != DavTag.RESPONSE:
-            continue
-        href = ""
-        propstats: list[Propstat] = []
-        for child in resp_elem:
-            tag_name = strip_ns(child.tag)
-            if tag_name == DavTag.HREF and child.text:
-                href = child.text.strip()
-            elif tag_name == DavTag.PROPSTAT:
-                propstats.append(_parse_propstat(child))
-        if href:
-            items.append(PropfindItem(href=href, propstats=propstats))
-    return items
+    multistatus = parse_multistatus(xml_bytes)
+    return [
+        PropfindItem(
+            href=resp.href,
+            propstats=[_adapt_propstat(ps) for ps in resp.propstats],
+        )
+        for resp in multistatus.responses
+        if resp.href
+    ]
 
 
 def _build_resourcetype_element(val: Sequence[str]) -> ET.Element:
@@ -546,7 +550,6 @@ def build_propfind_response_xml(multistatus: WebDavMultiStatus) -> bytes:
     return serialize_xml(root)
 
 
-_DAV_RESOURCETYPE = qname(DAV, DavProp.RESOURCETYPE)
 _DAV_COLLECTION = qname(DAV, "collection")
 _CALDAV_CALENDAR = qname(CALDAV, "calendar")
 _DAV_CURRENT_USER_PRINCIPAL = qname(DAV, DavProp.CURRENT_USER_PRINCIPAL)
@@ -572,39 +575,38 @@ def _parse_strict_current_user_principal(prop: ET.Element) -> str:
     raise ValueError(f"Invalid DAV:current-user-principal child element: {child.tag!r}")
 
 
-def _parse_strict_discovery_prop(prop: ET.Element) -> tuple[str, Any] | None:
+def _parse_strict_discovery_prop(prop: ET.Element) -> tuple[PropertyTag, Any] | None:
     """Parse one Clark-verified discovery property, or return None for ignored tags."""
     if prop.tag == _DAV_RESOURCETYPE:
-        return (
-            "resourcetype",
-            {
-                "is_collection": any(c.tag == _DAV_COLLECTION for c in prop),
-                "is_calendar": any(c.tag == _CALDAV_CALENDAR for c in prop),
-            },
-        )
+        rt_tags: list[PropertyTag] = []
+        if any(c.tag == _DAV_COLLECTION for c in prop):
+            rt_tags.append(_DAV_COLLECTION_TAG)
+        if any(c.tag == _CALDAV_CALENDAR for c in prop):
+            rt_tags.append(_CALDAV_CALENDAR_TAG)
+        return (_DAV_RESOURCETYPE_TAG, rt_tags)
     if prop.tag == _DAV_CURRENT_USER_PRINCIPAL:
         return (
-            DavProp.CURRENT_USER_PRINCIPAL,
+            _DAV_CURRENT_USER_PRINCIPAL_TAG,
             _parse_strict_current_user_principal(prop),
         )
     if prop.tag == _CALDAV_HOME_SET:
-        return (CalDavProp.CALENDAR_HOME_SET, _extract_hrefs(prop))
+        return (_CALDAV_HOME_SET_TAG, _extract_hrefs(prop))
     if prop.tag == _DAV_DISPLAYNAME:
         return (
-            DavProp.DISPLAYNAME,
+            _DAV_DISPLAYNAME_TAG,
             prop.text.strip() if len(prop) == 0 and prop.text else "",
         )
     if prop.tag == _CALDAV_DESCRIPTION:
         return (
-            CalDavProp.CALENDAR_DESCRIPTION,
+            _CALDAV_DESCRIPTION_TAG,
             prop.text.strip() if len(prop) == 0 and prop.text else "",
         )
     return None
 
 
-def _parse_strict_discovery_props(propstat_elem: ET.Element) -> dict[str, Any]:
+def _parse_strict_discovery_props(propstat_elem: ET.Element) -> dict[PropertyTag, Any]:
     """Extract Clark-verified discovery properties from `<DAV:prop>` children."""
-    parsed_props: dict[str, Any] = {}
+    parsed_props: dict[PropertyTag, Any] = {}
     seen_tags: set[str] = set()
     for ps_child in propstat_elem:
         if ps_child.tag != DAV_PROP:
@@ -617,10 +619,7 @@ def _parse_strict_discovery_props(propstat_elem: ET.Element) -> dict[str, Any]:
                 raise ValueError(f"Duplicate property {prop.tag} in DAV:prop")
             seen_tags.add(prop.tag)
             key, val = entry
-            if key == "resourcetype":
-                parsed_props.update(val)
-            else:
-                parsed_props[key] = val
+            parsed_props[key] = val
     return parsed_props
 
 

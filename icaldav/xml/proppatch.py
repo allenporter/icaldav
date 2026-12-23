@@ -15,6 +15,7 @@ from collections.abc import Sequence
 
 from icaldav.store.types import PropertyTag
 from icaldav.xml.codec import (
+    append_prop_elements,
     append_propstat,
     assert_element_only,
     assert_empty_element,
@@ -23,12 +24,11 @@ from icaldav.xml.codec import (
     encode_infoset,
     is_infoset_value,
     parse_clark_tag,
-    parse_http_status,
     parse_xml,
-    parse_xml_tolerant,
     qname_tag,
     serialize_xml,
 )
+from icaldav.xml.multistatus import parse_multistatus
 from icaldav.xml.namespaces import (
     CALDAV,
     DAV,
@@ -36,12 +36,10 @@ from icaldav.xml.namespaces import (
     DAV_MULTISTATUS,
     DAV_PROP,
     DAV_RESPONSE,
-    DAV_STATUS,
     XML_LANG,
     CalDavProp,
     DavTag,
     qname,
-    strip_ns,
 )
 
 _CALDAV_MKCALENDAR = qname(CALDAV, "mkcalendar")
@@ -69,9 +67,7 @@ def build_proppatch_xml(
 
     if remove_props:
         remove_elem = ET.SubElement(root, _DAV_REMOVE)
-        prop_elem = ET.SubElement(remove_elem, DAV_PROP)
-        for tag in remove_props:
-            ET.SubElement(prop_elem, qname_tag(tag))
+        append_prop_elements(remove_elem, remove_props)
 
     return serialize_xml(root)
 
@@ -98,7 +94,7 @@ def _apply_prop_element(
     remove_props: list[PropertyTag],
 ) -> None:
     """Fold a single `<DAV:set>` or `<DAV:remove>` property instruction in document order."""
-    tag = parse_clark_tag(prop_elem.tag, default_ns=DAV)
+    tag = parse_clark_tag(prop_elem.tag)
     if action_tag == _DAV_SET:
         set_props[tag] = _extract_property_value(prop_elem, inherited_lang)
         if tag in remove_props:
@@ -254,32 +250,21 @@ def build_proppatch_response_xml(
     return serialize_xml(root)
 
 
-def _process_propstat(
-    propstat: ET.Element,
-    result: dict[PropertyTag, int],
-) -> None:
-    if strip_ns(propstat.tag) != DavTag.PROPSTAT:
-        return
-    status_elem = propstat.find(DAV_STATUS)
-    status_code = parse_http_status(
-        status_elem.text if status_elem is not None else None, default=200
-    )
-    prop_elem = propstat.find(DAV_PROP)
-    if prop_elem is None:
-        return
-    for child in prop_elem:
-        result[parse_clark_tag(child.tag, default_ns=DAV)] = status_code
-
-
 def parse_proppatch_response(xml_bytes: bytes) -> dict[PropertyTag, int]:
-    """Parse a <DAV:multistatus> PROPPATCH response into a PropertyTag -> status code mapping."""
-    root = parse_xml_tolerant(xml_bytes, expected_root=DavTag.MULTISTATUS)
-    if root is None:
+    """Parse a single-resource <DAV:multistatus> PROPPATCH response into a PropertyTag -> status code mapping."""
+    multistatus = parse_multistatus(xml_bytes)
+    # RFC 4918 §9.2 & §14.24: PROPPATCH targets one resource and responses require DAV:href.
+    if len(multistatus.responses) != 1 or not multistatus.responses[0].href:
         return {}
 
     result: dict[PropertyTag, int] = {}
-    for resp in root:
-        if strip_ns(resp.tag) == DavTag.RESPONSE:
-            for propstat in resp:
-                _process_propstat(propstat, result)
+    for propstat in multistatus.responses[0].propstats:
+        status_code = propstat.status_code(default=0)
+        for prop_elem in propstat.props:
+            for child in prop_elem:
+                try:
+                    tag = parse_clark_tag(child.tag)
+                except ValueError:
+                    continue
+                result[tag] = status_code
     return result

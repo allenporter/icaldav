@@ -11,7 +11,13 @@ from icaldav.xml.propfind import build_propfind_xml, parse_propfind_request
 
 def test_build_propfind_xml(snapshot: SnapshotAssertion) -> None:
     """Test generating <d:propfind> XML payload bytes against snapshot."""
-    xml_bytes = build_propfind_xml(["resourcetype", "getetag", "displayname"])
+    xml_bytes = build_propfind_xml(
+        [
+            PropertyTag(DAV, "resourcetype"),
+            PropertyTag(DAV, "getetag"),
+            PropertyTag(DAV, "displayname"),
+        ]
+    )
     assert xml_bytes.decode("utf-8") == snapshot
 
 
@@ -25,8 +31,11 @@ def test_build_propfind_xml_allprop() -> None:
 
 
 def test_build_propfind_xml_qualified_props() -> None:
-    """Test generating <d:propfind> with Clark-notation namespace qualified properties."""
-    props = ["{DAV:}displayname", "{urn:ietf:params:xml:ns:caldav}calendar-data"]
+    """Test generating <d:propfind> with namespace-qualified PropertyTag items."""
+    props = [
+        PropertyTag(DAV, "displayname"),
+        PropertyTag(CALDAV, "calendar-data"),
+    ]
     xml_bytes = build_propfind_xml(props)
     assert b"displayname" in xml_bytes
     assert b"calendar-data" in xml_bytes
@@ -192,3 +201,24 @@ def test_propfind_request_rejects_propname_with_props() -> None:
             mode=PropfindMode.PROPNAME,
             props=(PropertyTag(DAV, "displayname"),),
         )
+
+
+@pytest.mark.parametrize(
+    ("bad_xml", "error_match"),
+    [
+        (b'<e:propfind xmlns:e="urn:evil"><e:allprop/></e:propfind>', "Expected root"),
+        (b'<d:acl xmlns:d="DAV:"/>', "Expected root"),
+        (
+            b'<d:propfind xmlns:d="DAV:"><d:prop><displayname xmlns=""/></d:prop></d:propfind>',
+            "namespace-qualified",
+        ),
+    ],
+    ids=["spoofed-root", "wrong-root", "unqualified-prop"],
+)
+def test_parse_propfind_request_rejects_wrong_root_and_unqualified_props(
+    bad_xml: bytes,
+    error_match: str,
+) -> None:
+    """parse_propfind_request rejects wrong/spoofed roots and unqualified property tags."""
+    with pytest.raises(ValueError, match=error_match):
+        parse_propfind_request(bad_xml)
