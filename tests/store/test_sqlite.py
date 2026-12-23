@@ -717,7 +717,6 @@ async def test_sqlite_store_upgrades_legacy_db_missing_min_sync_token(
     await store.close()
 
 
-@pytest.mark.asyncio
 async def test_sqlite_store_delete_collection_persists_across_reconnect(
     tmp_path: Path,
 ) -> None:

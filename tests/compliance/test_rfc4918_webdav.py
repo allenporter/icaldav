@@ -205,7 +205,6 @@ async def test_rfc4918_proppatch_custom_and_protected(
     assert res_fail[custom_tag] == 424
 
 
-@pytest.mark.asyncio
 async def test_rfc4918_delete_collection(harness: ComplianceHarness) -> None:
     """RFC 4918 §9.6.1: DELETE removes a collection and its members and rejects Depth != infinity."""
     await harness.test_client.request("MKCALENDAR", "/del-cal")

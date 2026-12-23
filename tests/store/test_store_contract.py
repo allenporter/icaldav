@@ -60,7 +60,6 @@ async def test_store_collection_lifecycle(store: LocalStore) -> None:
     assert await store.collection_exists(coll) is True
 
 
-@pytest.mark.asyncio
 async def test_store_list_and_delete_collection(store: LocalStore) -> None:
     """list_collections returns sorted paths; delete_collection cascades cleanly without prefix collisions."""
     assert await store.list_collections() == []
