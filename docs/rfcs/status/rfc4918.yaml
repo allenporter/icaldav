@@ -7,16 +7,22 @@ sections:
     title: "PROPFIND Method"
     requirements:
       - id: "REQ-4918-9.1-1"
-        summary: "Must support PROPFIND requests for allprop, propname, and explicit prop elements."
+        summary: "Must support PROPFIND requests for allprop and explicit prop elements with Depth 0 and 1."
         status: "implemented"
         maturity: "production_grade"
-        details: "ResourceTarget parses Depth: 0 and Depth: 1 headers and target property XML list; verified by RFC 4918 compliance tests."
+        details: "PropfindHandler and evaluate_propfind parse Depth: 0 and Depth: 1 headers, DAV:allprop, and explicit DAV:prop lists; verified by compliance tests."
 
       - id: "REQ-4918-9.1-2"
         summary: "Must return 207 Multi-Status response with 200 (Found) and 404 (Not Found) propstat blocks."
         status: "implemented"
         maturity: "production_grade"
         details: "_evaluate_target and build_propfind_response_xml group supported properties under status 200 and absent or unknown explicit properties under status 404 (omitting 404s for allprop); verified by unit and compliance tests."
+
+      - id: "REQ-4918-9.1-3"
+        summary: "Must support DAV:propname and DAV:allprop with DAV:include in PROPFIND requests."
+        status: "not_implemented"
+        maturity: "not_implemented"
+        details: "parse_propfind_request currently treats DAV:propname identically to DAV:allprop (returning values instead of empty property names) and ignores DAV:include."
 
   - id: "9.2"
     title: "PROPPATCH Method"
@@ -26,7 +32,7 @@ sections:
         status: "implemented"
         maturity: "production_grade"
         invariants: ["I-PROPPATCH-001", "I-PROPPATCH-002"]
-        details: "PROPPATCH parses <DAV:propertyupdate> with <DAV:set> and <DAV:remove>, updates dead custom properties or rejects protected live properties with 403; verified by unit and compliance tests."
+        details: "PROPPATCH parses <DAV:propertyupdate> with <DAV:set> and <DAV:remove>, atomically updates dead custom properties, and rejects protected live properties with 403/424; verified by unit and compliance tests."
 
   - id: "9.3"
     title: "MKCOL Method"
@@ -44,7 +50,7 @@ sections:
         summary: "Must return raw calendar resource bytes and HTTP ETag response header."
         status: "implemented"
         maturity: "production_grade"
-        details: "GET returns exact .ics byte stream with content-type text/calendar and matching ETag header; verified by compliance tests."
+        details: "GET/HEAD returns exact .ics byte stream with content-type text/calendar and matching quoted ETag header; verified by compliance tests."
 
   - id: "9.5"
     title: "POST Method"
@@ -77,21 +83,33 @@ sections:
     title: "COPY Method"
     requirements:
       - id: "REQ-4918-9.8-1"
-        summary: "Must support copying resources or collections between URI locations."
+        summary: "Must support copying non-collection resources between URI locations."
         status: "implemented"
         maturity: "production_grade"
         invariants: ["I-COPYMOVE-001", "I-COPYMOVE-002", "I-COPYMOVE-003"]
-        details: "COPY method duplicates resources across collections with Destination and Overwrite header handling; verified by unit and compliance tests."
+        details: "COPY duplicates calendar object resources across collections with Destination and Overwrite header handling; verified by unit and compliance tests."
+
+      - id: "REQ-4918-9.8-2"
+        summary: "Must support copying collections (§9.8.3)."
+        status: "not_implemented"
+        maturity: "not_implemented"
+        details: "Collection COPY is not routed in CalDavRouter."
 
   - id: "9.9"
     title: "MOVE Method"
     requirements:
       - id: "REQ-4918-9.9-1"
-        summary: "Must support moving/renaming resources or collections between URI locations."
+        summary: "Must support moving/renaming non-collection resources between URI locations."
         status: "implemented"
         maturity: "production_grade"
         invariants: ["I-COPYMOVE-001", "I-COPYMOVE-002", "I-COPYMOVE-003"]
-        details: "MOVE method relocates resources across collections with Destination and Overwrite header handling; verified by unit and compliance tests."
+        details: "MOVE relocates calendar object resources across collections with Destination and Overwrite header handling; verified by unit and compliance tests."
+
+      - id: "REQ-4918-9.9-2"
+        summary: "Must support moving/renaming collections (§9.9.2)."
+        status: "not_implemented"
+        maturity: "not_implemented"
+        details: "Collection MOVE is not routed in CalDavRouter."
 
   - id: "9.10"
     title: "LOCK and UNLOCK Methods"
@@ -103,11 +121,29 @@ sections:
         invariants: ["I-LOCK-001", "I-LOCK-002", "I-LOCK-003", "I-LOCK-004"]
         details: "WebDAV Level 2 locking is explicitly excluded from server scope (honest DAV header advertises DAV: 1)."
 
-  - id: "14.11"
+  - id: "10.4"
+    title: "If Header"
+    requirements:
+      - id: "REQ-4918-10.4-1"
+        summary: "Must parse and evaluate WebDAV If conditional request header (state tokens and ETags)."
+        status: "not_implemented"
+        maturity: "not_implemented"
+        details: "HTTP If-Match/If-None-Match are enforced, but WebDAV If header (tagged/no-tag lists) is not yet implemented."
+
+  - id: "15.2"
     title: "DAV:displayname Property"
     requirements:
-      - id: "REQ-4918-14.11-1"
-        summary: "Must return DAV:displayname property on collection resources."
+      - id: "REQ-4918-15.2-1"
+        summary: "Must return DAV:displayname property on collection and principal resources."
         status: "implemented"
         maturity: "production_grade"
-        details: "DAV:displayname is returned on collections and can be updated persistently via PROPPATCH; verified by compliance tests."
+        details: "DAV:displayname is returned on collections/principals/root and can be updated persistently via PROPPATCH; verified by compliance tests."
+
+  - id: "15.5"
+    title: "Standard Live Metadata Properties (creationdate, getcontentlength, getcontenttype, getlastmodified)"
+    requirements:
+      - id: "REQ-4918-15.5-1"
+        summary: "Must expose DAV:getcontenttype (§15.5) and DAV:getcontentlength (§15.4) on resources returning those GET headers, and should expose DAV:getlastmodified (§15.7) and DAV:creationdate (§15.1)."
+        status: "not_implemented"
+        maturity: "not_implemented"
+        details: "DAV:resourcetype (§15.9) and DAV:getetag (§15.6) are implemented; creationdate, getcontentlength, getcontenttype, and getlastmodified are not yet exposed in RESOLVER_REGISTRY."
