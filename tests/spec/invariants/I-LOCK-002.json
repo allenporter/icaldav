@@ -382,6 +382,76 @@
       "response": {
         "status": 400
       }
+    },
+    {
+      "name": "refresh-missing-if-412-allowed",
+      "before": {
+        "in_scope_tokens": [
+          "urn:uuid:11111111-1111-1111-1111-111111111111"
+        ]
+      },
+      "operation": {
+        "kind": "lock_refresh"
+      },
+      "response": {
+        "status": 412
+      }
+    },
+    {
+      "name": "unlock-valid-200-allowed",
+      "before": {
+        "in_scope_tokens": [
+          "urn:uuid:11111111-1111-1111-1111-111111111111"
+        ]
+      },
+      "operation": {
+        "kind": "unlock",
+        "lock_token_header": "<urn:uuid:11111111-1111-1111-1111-111111111111>",
+        "is_creator": true
+      },
+      "response": {
+        "status": 200
+      },
+      "after": {
+        "active_tokens": []
+      }
+    },
+    {
+      "name": "lock-conflict-plain-text-body-under-may-omit-xml-error",
+      "policy_modes": {
+        "lock_error_condition_mode": "MAY_OMIT_XML_ERROR"
+      },
+      "before": {
+        "existing_scopes": [
+          "exclusive"
+        ]
+      },
+      "operation": {
+        "kind": "lock_create",
+        "scope": "exclusive",
+        "depth": "0"
+      },
+      "response": {
+        "status": 423,
+        "body_xml": "423 Locked"
+      }
+    },
+    {
+      "name": "exclusive-lock-rejected-under-shared-only",
+      "policy_modes": {
+        "lock_shared_support_mode": "SHARED_ONLY"
+      },
+      "before": {
+        "existing_scopes": []
+      },
+      "operation": {
+        "kind": "lock_create",
+        "scope": "exclusive",
+        "depth": "0"
+      },
+      "response": {
+        "status": 412
+      }
     }
   ],
   "negative_examples": [

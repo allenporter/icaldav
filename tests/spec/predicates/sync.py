@@ -5,7 +5,11 @@ from __future__ import annotations
 from typing import Any
 
 from ..invariant_schema import InvariantExample
-from ..oracle_policy import PolicyConfig, SyncLevelMissingMode
+from ..oracle_policy import (
+    PolicyConfig,
+    SyncLevelInfiniteSupportMode,
+    SyncLevelMissingMode,
+)
 from .common import (
     InvariantPredicate,
     check_dav_error_body,
@@ -191,20 +195,29 @@ def _check_sync_incremental_delta_wire_shape_and_collapse(
     return violations
 
 
-def _expected_marshalling_status(
+def _expected_marshalling_statuses(
     sync_level: object, depth: object, policy: PolicyConfig
-) -> int:
-    """Compute expected HTTP status (207 vs 400) for sync-level & Depth marshalling."""
+) -> frozenset[int]:
+    """Compute allowed HTTP statuses for sync-level & Depth marshalling (RFC 6578 §3.2/§3.3/§6.3)."""
     if sync_level is not None:
-        if sync_level in ("1", "infinite") and depth in (None, "0"):
-            return 207
-        return 400
+        if depth not in (None, "0"):
+            return frozenset({400})
+        if sync_level == "1":
+            return frozenset({207})
+        if sync_level == "infinite":
+            if (
+                policy.sync_level_infinite_support_mode
+                == SyncLevelInfiniteSupportMode.MAY_REJECT_UNSUPPORTED
+            ):
+                return frozenset({207, 400, 403, 409})
+            return frozenset({207})
+        return frozenset({400, 422})
     if (
         policy.sync_level_missing_mode == SyncLevelMissingMode.APPENDIX_A_FALLBACK
         and depth in ("1", "infinity")
     ):
-        return 207
-    return 400
+        return frozenset({207})
+    return frozenset({400})
 
 
 def _check_sync_token_validity_and_marshalling(
@@ -228,13 +241,13 @@ def _check_sync_token_validity_and_marshalling(
         return violations
 
     if kind == "marshalling":
-        expected = _expected_marshalling_status(
+        expected = _expected_marshalling_statuses(
             op.get("sync_level"), op.get("depth"), policy
         )
         status = resp.get("status")
-        if status != expected:
+        if status not in expected:
             return [
-                f"Expected HTTP {expected} for sync_level={op.get('sync_level')!r}, "
+                f"Expected HTTP status in {sorted(expected)} for sync_level={op.get('sync_level')!r}, "
                 f"depth={op.get('depth')!r}, got {status!r}"
             ]
         return []

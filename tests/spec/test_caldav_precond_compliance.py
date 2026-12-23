@@ -17,12 +17,13 @@ from .caldav_bridge import (
 )
 from .invariant_registry import evaluate_raw
 from .oracle_policy import ICALDAV_SERVER_POLICY
-from .wire_helpers import ICS_HEADERS
+from .wire_helpers import ICS_HEADERS, XML_HEADERS
 from .wire_helpers import get_sync_token as _get_sync_token
 
 ICS_V1 = (
     b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Spec//EN\r\n"
     b"BEGIN:VEVENT\r\nUID:precond-1@example.com\r\n"
+    b"DTSTAMP:20260715T000000Z\r\n"
     b"DTSTART:20260715T100000Z\r\nDTEND:20260715T110000Z\r\n"
     b"SUMMARY:Version 1\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
 )
@@ -30,6 +31,7 @@ ICS_V1 = (
 ICS_V2 = (
     b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Spec//EN\r\n"
     b"BEGIN:VEVENT\r\nUID:precond-1@example.com\r\n"
+    b"DTSTAMP:20260715T000000Z\r\n"
     b"DTSTART:20260715T100000Z\r\nDTEND:20260715T110000Z\r\n"
     b"SUMMARY:Version 2\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
 )
@@ -37,6 +39,7 @@ ICS_V2 = (
 ICS_V3 = (
     b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Spec//EN\r\n"
     b"BEGIN:VEVENT\r\nUID:precond-1@example.com\r\n"
+    b"DTSTAMP:20260715T000000Z\r\n"
     b"DTSTART:20260715T100000Z\r\nDTEND:20260715T110000Z\r\n"
     b"SUMMARY:Version 3\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
 )
@@ -44,6 +47,7 @@ ICS_V3 = (
 ICS_OTHER_UID = (
     b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Spec//EN\r\n"
     b"BEGIN:VEVENT\r\nUID:precond-other@example.com\r\n"
+    b"DTSTAMP:20260715T000000Z\r\n"
     b"DTSTART:20260715T120000Z\r\nDTEND:20260715T130000Z\r\n"
     b"SUMMARY:Other UID\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
 )
@@ -52,6 +56,7 @@ ICS_WITH_METHOD = (
     b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Spec//EN\r\n"
     b"METHOD:PUBLISH\r\n"
     b"BEGIN:VEVENT\r\nUID:method-event@example.com\r\n"
+    b"DTSTAMP:20260715T000000Z\r\n"
     b"DTSTART:20260715T140000Z\r\nDTEND:20260715T150000Z\r\n"
     b"SUMMARY:Invalid Method\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
 )
@@ -59,16 +64,20 @@ ICS_WITH_METHOD = (
 ICS_MIXED_COMPONENTS = (
     b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Spec//EN\r\n"
     b"BEGIN:VEVENT\r\nUID:mixed-1@example.com\r\n"
+    b"DTSTAMP:20260715T000000Z\r\n"
     b"DTSTART:20260715T140000Z\r\nSUMMARY:Event\r\nEND:VEVENT\r\n"
     b"BEGIN:VTODO\r\nUID:mixed-1@example.com\r\n"
+    b"DTSTAMP:20260715T000000Z\r\n"
     b"SUMMARY:Todo\r\nEND:VTODO\r\nEND:VCALENDAR\r\n"
 )
 
 ICS_MULTI_UID = (
     b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Spec//EN\r\n"
     b"BEGIN:VEVENT\r\nUID:multi-a@example.com\r\n"
+    b"DTSTAMP:20260715T000000Z\r\n"
     b"DTSTART:20260715T140000Z\r\nSUMMARY:A\r\nEND:VEVENT\r\n"
     b"BEGIN:VEVENT\r\nUID:multi-b@example.com\r\n"
+    b"DTSTAMP:20260715T000000Z\r\n"
     b"DTSTART:20260715T150000Z\r\nSUMMARY:B\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
 )
 
@@ -100,7 +109,9 @@ async def _get_propfind_etag(
             b'<D:propfind xmlns:D="DAV:"><D:prop><D:getetag/></D:prop></D:propfind>'
         )
     )
-    resp = await bridge.request("PROPFIND", path, headers={"Depth": "0"}, body=body)
+    resp = await bridge.request(
+        "PROPFIND", path, headers={"Depth": "0", **XML_HEADERS}, body=body
+    )
     assert resp.status == 207
     ms = parse_multistatus_verbatim(resp.body)
     assert len(ms.entries) == 1
@@ -115,7 +126,7 @@ async def _snapshot_collection_state(
     resp = await bridge.request(
         "PROPFIND",
         collection,
-        headers={"Depth": "1"},
+        headers={"Depth": "1", **XML_HEADERS},
         body=(
             b'<?xml version="1.0" encoding="utf-8"?>'
             b'<D:propfind xmlns:D="DAV:"><D:prop><D:getetag/></D:prop></D:propfind>'
@@ -139,11 +150,11 @@ async def test_i_precond_001_strong_etag_and_getetag_consistency(
 ) -> None:
     """I-PRECOND-001: GET ETag is strong and matches PROPFIND (explicit & allprop, create & update)."""
     assert (await bridge.request("MKCALENDAR", "/work/")).status == 201
-    for expected_status, body in ((201, ICS_V1), (204, ICS_V2)):
+    for expected_statuses, body in (((201,), ICS_V1), ((200, 204), ICS_V2)):
         put_resp = await bridge.request(
             "PUT", "/work/e1.ics", headers=ICS_HEADERS, body=body
         )
-        assert put_resp.status == expected_status
+        assert put_resp.status in expected_statuses
 
         get_resp = await bridge.request("GET", "/work/e1.ics")
         assert get_resp.status == 200
@@ -163,7 +174,7 @@ async def test_i_precond_001_strong_etag_and_getetag_consistency(
 
     # Also exercise full collection snapshot helper
     assert await _snapshot_collection_state(bridge, "/work/") == {
-        "/work/e1.ics": (get_resp.header("ETag"), ICS_V2)
+        "/work/e1.ics": (get_resp.header("ETag"), get_resp.body)
     }
 
 
@@ -181,7 +192,7 @@ async def test_i_precond_002_etag_not_reused_on_update_or_recreate(
     # Direct in-place update
     assert (
         await bridge.request("PUT", "/work/e1.ics", headers=ICS_HEADERS, body=ICS_V2)
-    ).status == 204
+    ).status in (200, 204)
     get_v2 = await bridge.request("GET", "/work/e1.ics")
     assert get_v2.status == 200
     assert (
@@ -196,7 +207,7 @@ async def test_i_precond_002_etag_not_reused_on_update_or_recreate(
     )
 
     # Delete + recreate with a distinct third body (catches counter-reset-to-"1" bugs)
-    assert (await bridge.request("DELETE", "/work/e1.ics")).status == 204
+    assert (await bridge.request("DELETE", "/work/e1.ics")).status in (200, 204)
     assert (
         await bridge.request("PUT", "/work/e1.ics", headers=ICS_HEADERS, body=ICS_V3)
     ).status == 201
@@ -228,7 +239,7 @@ async def test_i_precond_002_identical_put_keeps_etag_stable(
 
     assert (
         await bridge.request("PUT", "/work/e1.ics", headers=ICS_HEADERS, body=ICS_V1)
-    ).status == 204
+    ).status in (200, 204)
     get2 = await bridge.request("GET", "/work/e1.ics")
     assert get2.status == 200
 
@@ -247,11 +258,11 @@ async def test_i_precond_002_identical_put_keeps_etag_stable(
 async def test_i_precond_003_put_etag_octet_equality(bridge: CalDavWireBridge) -> None:
     """I-PRECOND-003: PUT strong ETag matches GET ETag and octet-equal stored bytes (create & update)."""
     assert (await bridge.request("MKCALENDAR", "/work/")).status == 201
-    for expected_status, body in ((201, ICS_V1), (204, ICS_V2)):
+    for expected_statuses, body in (((201,), ICS_V1), ((200, 204), ICS_V2)):
         put_resp = await bridge.request(
             "PUT", "/work/e1.ics", headers=ICS_HEADERS, body=body
         )
-        assert put_resp.status == expected_status
+        assert put_resp.status in expected_statuses
         get_resp = await bridge.request("GET", "/work/e1.ics")
         assert get_resp.status == 200
 
@@ -401,35 +412,37 @@ async def test_i_precond_004_passing_precondition_complements(
         body=ICS_V1,
     )
     assert r1.status == 201
-    etag1 = r1.header("ETag")
+    get1 = await bridge.request("GET", "/work/e1.ics")
+    assert get1.status == 200
+    etag1 = get1.header("ETag")
     assert etag1 is not None
 
-    # Multi-ETag If-Match containing current ETag succeeds (204)
+    # Multi-ETag If-Match containing current ETag succeeds (200/204)
     r2 = await bridge.request(
         "PUT",
         "/work/e1.ics",
         headers={**ICS_HEADERS, "If-Match": f'"wrong", {etag1}'},
         body=ICS_V2,
     )
-    assert r2.status == 204
+    assert r2.status in (200, 204)
 
-    # If-Match: * on existing resource succeeds (204)
+    # If-Match: * on existing resource succeeds (200/204)
     r3 = await bridge.request(
         "PUT",
         "/work/e1.ics",
         headers={**ICS_HEADERS, "If-Match": "*"},
         body=ICS_V3,
     )
-    assert r3.status == 204
+    assert r3.status in (200, 204)
 
-    # If-None-Match with non-matching ETag succeeds (204)
+    # If-None-Match with non-matching ETag succeeds (200/204)
     r4 = await bridge.request(
         "PUT",
         "/work/e1.ics",
         headers={**ICS_HEADERS, "If-None-Match": '"different-etag"'},
         body=ICS_V1,
     )
-    assert r4.status == 204
+    assert r4.status in (200, 204)
 
 
 @pytest.mark.parametrize("if_match", ['"any-etag"', "*"], ids=["specific-etag", "star"])

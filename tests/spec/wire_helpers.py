@@ -54,13 +54,14 @@ def require_http_status_code(status_line: str | None) -> int:
 
 
 def make_ics(uid: str, summary: str, *, prodid: str = "-//Spec//EN") -> bytes:
-    """Build a minimal valid VEVENT iCalendar payload."""
+    """Build a minimal RFC 5545-valid VEVENT iCalendar payload (including DTSTAMP)."""
     return (
         "BEGIN:VCALENDAR\r\n"
         "VERSION:2.0\r\n"
         f"PRODID:{prodid}\r\n"
         "BEGIN:VEVENT\r\n"
         f"UID:{uid}\r\n"
+        "DTSTAMP:20260715T000000Z\r\n"
         "DTSTART:20260715T100000Z\r\n"
         "DTEND:20260715T110000Z\r\n"
         f"SUMMARY:{summary}\r\n"

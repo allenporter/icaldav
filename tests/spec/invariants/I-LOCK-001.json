@@ -204,6 +204,19 @@
         "status": 200,
         "lockdiscovery_xml": "<D:lockdiscovery xmlns:D=\"DAV:\"><D:activelock><D:locktype><D:write/></D:locktype><D:lockscope><D:exclusive/></D:lockscope><D:depth>0</D:depth><D:owner>server-default</D:owner><D:locktoken><D:href>urn:uuid:11111111-1111-1111-1111-111111111111</D:href></D:locktoken><D:lockroot><D:href>/cal/ev.ics</D:href></D:lockroot></D:activelock></D:lockdiscovery>"
       }
+    },
+    {
+      "name": "supportedlock-shared-only-mode",
+      "policy_modes": {
+        "lock_shared_support_mode": "SHARED_ONLY"
+      },
+      "operation": {
+        "kind": "supportedlock"
+      },
+      "response": {
+        "status": 200,
+        "supportedlock_xml": "<D:supportedlock xmlns:D=\"DAV:\"><D:lockentry><D:lockscope><D:shared/></D:lockscope><D:locktype><D:write/></D:locktype></D:lockentry></D:supportedlock>"
+      }
     }
   ],
   "negative_examples": [

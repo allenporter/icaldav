@@ -18,6 +18,7 @@ from .common import (
     DAV_ERROR_TAG,
     InvariantPredicate,
     check_dav_error_body,
+    normalize_href_path,
     parse_xml_root,
 )
 
@@ -97,6 +98,13 @@ _ACL_ACE_CHILDREN = frozenset(
 )
 
 
+def _resolve_xml_lang(elem: ET.Element, inherited_lang: str) -> str:
+    """Resolve effective `xml:lang` on `elem`, honoring explicit `xml:lang=""` reset."""
+    if _XML_LANG_ATTR in elem.attrib:
+        return (elem.get(_XML_LANG_ATTR) or "").strip()
+    return inherited_lang
+
+
 def _walk_supported_privilege(
     sp_elem: ET.Element,
     ancestors: tuple[str, ...],
@@ -104,8 +112,10 @@ def _walk_supported_privilege(
     abstract_privs: set[str],
     all_privs: set[str],
     violations: list[str],
+    inherited_lang: str = "",
 ) -> None:
     """Recursively validate a `<DAV:supported-privilege>` node (RFC 3744 §5.3)."""
+    current_lang = _resolve_xml_lang(sp_elem, inherited_lang)
     priv_elems = [c for c in sp_elem if c.tag == "{DAV:}privilege"]
     if len(priv_elems) != 1 or len(priv_elems[0]) != 1:
         violations.append(
@@ -125,7 +135,10 @@ def _walk_supported_privilege(
         abstract_privs.add(priv_tag)
 
     descs = [c for c in sp_elem if c.tag == "{DAV:}description"]
-    if len(descs) != 1 or not (descs[0].get(_XML_LANG_ATTR) or "").strip():
+    effective_lang = (
+        _resolve_xml_lang(descs[0], current_lang) if len(descs) == 1 else ""
+    )
+    if len(descs) != 1 or not effective_lang:
         violations.append(
             f"RFC 3744 §5.3: {priv_tag} <DAV:description> must specify xml:lang"
         )
@@ -139,6 +152,7 @@ def _walk_supported_privilege(
                 abstract_privs,
                 all_privs,
                 violations,
+                inherited_lang=current_lang,
             )
 
 
@@ -159,6 +173,7 @@ def _parse_supported_privilege_tree(
             all_privs,
             ["RFC 3744 §5.3: DAV:supported-privilege-set must not be empty"],
         )
+    root_lang = (root.get(_XML_LANG_ATTR) or "").strip()
     for child in root:
         if child.tag != "{DAV:}supported-privilege":
             violations.append(
@@ -166,7 +181,13 @@ def _parse_supported_privilege_tree(
             )
             continue
         _walk_supported_privilege(
-            child, (), descendants, abstract_privs, all_privs, violations
+            child,
+            (),
+            descendants,
+            abstract_privs,
+            all_privs,
+            violations,
+            inherited_lang=root_lang,
         )
     return descendants, abstract_privs, all_privs, violations
 
@@ -538,18 +559,15 @@ def _check_acl_method_semantics_and_preconditions(
 def _parse_need_privileges_resource(
     res: ET.Element,
 ) -> tuple[tuple[str, str] | None, str | None]:
-    """Parse one `<DAV:resource>` (`<!ELEMENT resource (href, privilege)>`)."""
-    children = list(res)
-    if (
-        len(children) != 2
-        or children[0].tag != "{DAV:}href"
-        or children[1].tag != "{DAV:}privilege"
-    ):
+    """Parse one `<DAV:resource>` (`<!ELEMENT resource (href, privilege)>`, order-independent per RFC 4918 §17)."""
+    href_elems = [c for c in res if c.tag == "{DAV:}href"]
+    priv_elems = [c for c in res if c.tag == "{DAV:}privilege"]
+    if len(href_elems) != 1 or len(priv_elems) != 1:
         return (
             None,
-            "RFC 3744 §7.1.1: <DAV:resource> MUST contain exact children (<DAV:href>, <DAV:privilege>)",
+            "RFC 3744 §7.1.1: <DAV:resource> MUST contain one <DAV:href> and one <DAV:privilege>",
         )
-    href_el, priv_el = children
+    href_el, priv_el = href_elems[0], priv_elems[0]
     if not href_el.text or href_el.text != href_el.text.strip() or len(priv_el) != 1:
         return (
             None,
@@ -590,9 +608,12 @@ def _check_need_privileges_body(
     if errors:
         return errors
     if required_privilege is not None or target_href is not None:
+        target_path = (
+            normalize_href_path(target_href) if target_href is not None else None
+        )
         matched = any(
             (required_privilege is None or priv == required_privilege)
-            and (target_href is None or href == target_href)
+            and (target_path is None or normalize_href_path(href) == target_path)
             for href, priv in pairs
         )
         if not matched:

@@ -19,6 +19,7 @@ from .common import (
     is_strong_etag,
     is_valid_uri,
     is_weak_etag,
+    normalize_href_path,
     parse_xml_root,
 )
 from .lock import (
@@ -222,6 +223,11 @@ def _check_lock_token_submitted_error(
         return []
     root, errs = parse_xml_root(body, DAV_ERROR_TAG)
     if root is None:
+        if (
+            policy.lock_error_condition_mode
+            == LockErrorConditionMode.MAY_OMIT_XML_ERROR
+        ):
+            return []
         return errs
     lts, dup = _singleton_child(root, _DAV_LOCK_TOKEN_SUBMITTED)
     if dup or lts is None:
@@ -234,8 +240,9 @@ def _check_lock_token_submitted_error(
         return [
             "<DAV:lock-token-submitted> MUST contain one or more Simple-ref <DAV:href> elements (RFC 4918 §16)"
         ]
-    hrefs = [c.text for c in children if c.text is not None]
-    if expected_resources and not set(hrefs).issubset(set(expected_resources)):
+    hrefs = [normalize_href_path(c.text) for c in children if c.text is not None]
+    expected_paths = {normalize_href_path(r) for r in expected_resources}
+    if expected_paths and not set(hrefs).issubset(expected_paths):
         return [
             (
                 f"<DAV:lock-token-submitted> hrefs {hrefs!r} not in locked resources "
@@ -452,21 +459,28 @@ def _check_collection_lock_conflict(
             f"Collection lock conflict expects 207 Multi-Status, got {resp.get('status')!r}"
         )
         return violations
-    entries: dict[str, int] = dict(resp.get("multistatus_entries") or {})
+    entries: dict[str, int] = {
+        normalize_href_path(k): v
+        for k, v in (resp.get("multistatus_entries") or {}).items()
+    }
     conflicting = op.get("conflicting_descendant")
-    if conflicting not in entries or entries[conflicting] not in (403, 423):
+    conflicting_path = (
+        normalize_href_path(conflicting) if isinstance(conflicting, str) else None
+    )
+    if conflicting_path not in entries or entries[conflicting_path] not in (403, 423):
         violations.append(
             f"207 Multi-Status must report conflicting descendant {conflicting!r} with 423/403, "
             f"got {entries!r}"
         )
     req_uri = op.get("request_uri")
-    if req_uri in entries and entries[req_uri] != 424:
+    req_path = normalize_href_path(req_uri) if isinstance(req_uri, str) else None
+    if req_path in entries and entries[req_path] != 424:
         violations.append(
-            f"Request-URI {req_uri!r} in 207 must be 424, got {entries[req_uri]!r}"
+            f"Request-URI {req_uri!r} in 207 must be 424, got {entries[req_path]!r}"
         )
     if (
         mode == CollectionLockConflictMode.MULTISTATUS_207_WITH_424
-        and entries.get(req_uri) != 424
+        and entries.get(req_path) != 424
     ):
         violations.append(
             f"MULTISTATUS_207_WITH_424 requires 424 entry for {req_uri!r}"

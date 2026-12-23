@@ -173,6 +173,33 @@
         ],
         "dest_sync_removed": []
       }
+    },
+    {
+      "name": "copy-identical-body-inplace-overwrite-stable-etag-no-sync-delta",
+      "before": {
+        "src_body": "ICS-SAME",
+        "src_dead_props": {},
+        "dest_etag": "\"e-stable\"",
+        "dest_body": "ICS-SAME"
+      },
+      "operation": {
+        "method": "COPY",
+        "overwrote": true,
+        "src_href": "/a/1.ics",
+        "dest_href": "/b/1.ics"
+      },
+      "after": {
+        "src_exists": true,
+        "src_body": "ICS-SAME",
+        "dest_exists": true,
+        "dest_body": "ICS-SAME",
+        "dest_etag": "\"e-stable\"",
+        "dest_dead_props": {},
+        "src_sync_changed": [],
+        "src_sync_removed": [],
+        "dest_sync_changed": [],
+        "dest_sync_removed": []
+      }
     }
   ],
   "negative_examples": [

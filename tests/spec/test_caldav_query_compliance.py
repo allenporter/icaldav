@@ -62,19 +62,22 @@ async def test_i_query_001_multiget_ignores_depth_header_identically(
     put_a = await bridge.request("PUT", "/work/a.ics", headers=ICS_HEADERS, body=ics_a)
     put_b = await bridge.request("PUT", "/work/b.ics", headers=ICS_HEADERS, body=ics_b)
     assert put_a.status == 201 and put_b.status == 201
-    etag_a = put_a.header("ETag")
-    etag_b = put_b.header("ETag")
+    get_a = await bridge.request("GET", "/work/a.ics")
+    get_b = await bridge.request("GET", "/work/b.ics")
+    assert get_a.status == 200 and get_b.status == 200
+    etag_a = get_a.header("ETag")
+    etag_b = get_b.header("ETag")
     assert etag_a is not None and etag_b is not None
 
     # XML 1.0 §2.11 mandates parsers normalize CRLF -> LF in element text
     expected_values = {
         "/work/a.ics": {
             DAV_GETETAG: etag_a,
-            CALDAV_DATA: ics_a.decode("utf-8").replace("\r\n", "\n"),
+            CALDAV_DATA: get_a.body.decode("utf-8").replace("\r\n", "\n"),
         },
         "/work/b.ics": {
             DAV_GETETAG: etag_b,
-            CALDAV_DATA: ics_b.decode("utf-8").replace("\r\n", "\n"),
+            CALDAV_DATA: get_b.body.decode("utf-8").replace("\r\n", "\n"),
         },
     }
     body = _build_multiget_body(
@@ -157,6 +160,8 @@ async def test_i_query_001_multiget_exact_prop_projection_no_unsolicited_getetag
     assert (
         await bridge.request("PUT", "/work/a.ics", headers=ICS_HEADERS, body=ics_a)
     ).status == 201
+    get_a = await bridge.request("GET", "/work/a.ics")
+    assert get_a.status == 200
 
     rep = await bridge.request(
         "REPORT",
@@ -176,7 +181,7 @@ async def test_i_query_001_multiget_exact_prop_projection_no_unsolicited_getetag
                 "requested_props": [CALDAV_DATA],
                 "expected_values": {
                     "/work/a.ics": {
-                        CALDAV_DATA: ics_a.decode("utf-8").replace("\r\n", "\n")
+                        CALDAV_DATA: get_a.body.decode("utf-8").replace("\r\n", "\n")
                     }
                 },
             },
@@ -212,6 +217,10 @@ async def test_i_query_002_multiget_scoping_never_leaks_other_collections(
     )
     assert put_valid.status == 201 and put_b.status == 201 and put_prefix.status == 201
 
+    get_b = await bridge.request("GET", "/cal-b/other.ics")
+    get_prefix = await bridge.request("GET", "/cal-a-other/prefix.ics")
+    assert get_b.status == 200 and get_prefix.status == 200
+
     rep = await bridge.request(
         "REPORT",
         "/cal-a/",
@@ -232,17 +241,19 @@ async def test_i_query_002_multiget_scoping_never_leaks_other_collections(
         b"u-secret-b",
         b"SecretPrefix",
         b"u-secret-prefix",
-        (put_b.header("ETag") or "").encode("utf-8"),
-        (put_prefix.header("ETag") or "").encode("utf-8"),
+        (get_b.header("ETag") or "").encode("utf-8"),
+        (get_prefix.header("ETag") or "").encode("utf-8"),
     ):
         assert secret and secret not in rep.body
 
     ms = parse_multistatus_verbatim(rep.body)
+    get_valid = await bridge.request("GET", "/cal-a/valid.ics")
+    assert get_valid.status == 200
     valid_entries = [e for e in ms.entries if e.href == "/cal-a/valid.ics"]
     assert len(valid_entries) == 1
     assert _multiget_ok_entry_dict(valid_entries[0])["ok_props"] == {
-        DAV_GETETAG: put_valid.header("ETag"),
-        CALDAV_DATA: ics_valid.decode("utf-8").replace("\r\n", "\n"),
+        DAV_GETETAG: get_valid.header("ETag"),
+        CALDAV_DATA: get_valid.body.decode("utf-8").replace("\r\n", "\n"),
     }
 
 

@@ -58,15 +58,29 @@ class SyncLevelMissingMode(StrEnum):
     APPENDIX_A_FALLBACK = "APPENDIX_A_FALLBACK"
 
 
-class MultigetOutOfScopeMode(StrEnum):
-    """RFC 4791 §7.9: per-href status in 207 Multi-Status for out-of-scope multiget hrefs.
+class SyncLevelInfiniteSupportMode(StrEnum):
+    """RFC 6578 §3.3: whether the server supports `<DAV:sync-level>infinite</DAV:sync-level>`.
 
-    - `RETURN_404`: return `404 Not Found` (avoids cross-collection existence disclosure).
-    - `RETURN_403`: return `403 Forbidden`.
+    RFC 6578 §3.3 notes that servers may not support infinite-depth collection sync.
+    - `SUPPORTED`: `<DAV:sync-level>infinite</DAV:sync-level>` with `Depth: 0` returns 207.
+    - `MAY_REJECT_UNSUPPORTED`: server may return 207 or reject with 400/403/409.
+    """
+
+    SUPPORTED = "SUPPORTED"
+    MAY_REJECT_UNSUPPORTED = "MAY_REJECT_UNSUPPORTED"
+
+
+class MultigetOutOfScopeMode(StrEnum):
+    """RFC 4791 §7.9: handling out-of-scope hrefs in CALDAV:calendar-multiget.
+
+    - `RETURN_404`: 207 Multi-Status with per-href `404 Not Found` (avoids cross-collection existence disclosure).
+    - `RETURN_403`: 207 Multi-Status with per-href `403 Forbidden`.
+    - `MAY_REJECT_TOP_LEVEL`: permits top-level `400`/`403` rejection (since out-of-scope hrefs violate a client MUST) or 207 with per-href `403`/`404`.
     """
 
     RETURN_404 = "RETURN_404"
     RETURN_403 = "RETURN_403"
+    MAY_REJECT_TOP_LEVEL = "MAY_REJECT_TOP_LEVEL"
 
 
 class NonStandardFilterSupportMode(StrEnum):
@@ -174,16 +188,19 @@ class UnauthenticatedDeniedMode(StrEnum):
 
 
 class LockSharedSupportMode(StrEnum):
-    """RFC 4918 §6.3: whether a Class 2 resource supports shared write locks.
+    """RFC 4918 §6.3: which write lock scopes a Class 2 resource supports.
 
     - `SUPPORT_SHARED`: Supports both exclusive and shared write locks (advertised in
       `DAV:supportedlock` and grants concurrent shared locks with distinct tokens).
     - `EXCLUSIVE_ONLY`: Supports only exclusive write locks (omits shared write lock
       from `DAV:supportedlock` and rejects shared lock requests).
+    - `SHARED_ONLY`: Supports only shared write locks (omits exclusive write lock
+      from `DAV:supportedlock`).
     """
 
     SUPPORT_SHARED = "SUPPORT_SHARED"
     EXCLUSIVE_ONLY = "EXCLUSIVE_ONLY"
+    SHARED_ONLY = "SHARED_ONLY"
 
 
 class LockUnmappedUrlMode(StrEnum):
@@ -303,6 +320,9 @@ class PolicyConfig:
         FailedMutationSyncTokenMode.UNCHANGED
     )
     sync_level_missing_mode: SyncLevelMissingMode = SyncLevelMissingMode.STRICT_REQUIRED
+    sync_level_infinite_support_mode: SyncLevelInfiniteSupportMode = (
+        SyncLevelInfiniteSupportMode.SUPPORTED
+    )
     multiget_out_of_scope_mode: MultigetOutOfScopeMode = (
         MultigetOutOfScopeMode.RETURN_404
     )

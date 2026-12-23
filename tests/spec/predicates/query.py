@@ -125,32 +125,38 @@ def _check_query_multiget_depth_and_prop_projection(
     return violations
 
 
-def _expected_multiget_error_code(
+def _expected_multiget_error_codes(
     href: str, missing_set: set[str], out_of_scope_set: set[str], policy: PolicyConfig
-) -> str | None:
+) -> tuple[str, ...] | None:
     if href in missing_set:
-        return "404"
+        return ("404",)
     if href in out_of_scope_set:
-        return (
-            "403"
-            if policy.multiget_out_of_scope_mode == MultigetOutOfScopeMode.RETURN_403
-            else "404"
-        )
+        if policy.multiget_out_of_scope_mode == MultigetOutOfScopeMode.RETURN_403:
+            return ("403",)
+        if (
+            policy.multiget_out_of_scope_mode
+            == MultigetOutOfScopeMode.MAY_REJECT_TOP_LEVEL
+        ):
+            return ("403", "404")
+        return ("404",)
     return None
 
 
 def _check_multiget_error_shape(
-    href: str, expected_code: str, propstat_count: int, direct_statuses: list[Any]
+    href: str,
+    expected_codes: tuple[str, ...],
+    propstat_count: int,
+    direct_statuses: list[Any],
 ) -> list[str]:
     if propstat_count != 0:
         return [
             f"Error entry {href!r} MUST have zero DAV:propstat, got {propstat_count!r}"
         ]
-    if len(direct_statuses) != 1 or not is_http_status_code(
-        direct_statuses[0], expected_code
+    if len(direct_statuses) != 1 or not any(
+        is_http_status_code(direct_statuses[0], code) for code in expected_codes
     ):
         return [
-            f"Error entry {href!r} expected single direct HTTP {expected_code} DAV:status, "
+            f"Error entry {href!r} expected single direct HTTP {expected_codes!r} DAV:status, "
             f"got {direct_statuses!r}"
         ]
     return []
@@ -183,13 +189,13 @@ def _validate_multiget_scoping_entry(
             ]
         return href, []
 
-    expected_code = _expected_multiget_error_code(
+    expected_codes = _expected_multiget_error_codes(
         href, missing_set, out_of_scope_set, policy
     )
-    if expected_code is None:
+    if expected_codes is None:
         return href, [f"Unexpected href {href!r} in multiget response"]
     return href, _check_multiget_error_shape(
-        href, expected_code, propstat_count, direct_statuses
+        href, expected_codes, propstat_count, direct_statuses
     )
 
 
@@ -212,6 +218,14 @@ def _check_query_multiget_scoping_and_error_format(
         return [
             "operation.valid_hrefs, missing_hrefs, out_of_scope_hrefs, and response.entries must be lists"
         ]
+
+    if (
+        out_of_scope
+        and policy.multiget_out_of_scope_mode
+        == MultigetOutOfScopeMode.MAY_REJECT_TOP_LEVEL
+        and resp.get("status") in (400, 403)
+    ):
+        return []
 
     violations: list[str] = []
     if resp.get("status") != 207:

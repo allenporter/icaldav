@@ -100,6 +100,27 @@
       "after": {
         "dead_props": {}
       }
+    },
+    {
+      "name": "atomic-failure-409-conflict-rolls-back-sibling",
+      "before": {
+        "dead_props": {"{urn:x}a": "old"}
+      },
+      "operation": {
+        "kind": "atomic_failure",
+        "failed_props": ["{DAV:}getetag"],
+        "sibling_props": ["{urn:x}a"]
+      },
+      "response": {
+        "status": 207,
+        "prop_statuses": {
+          "{DAV:}getetag": 409,
+          "{urn:x}a": 424
+        }
+      },
+      "after": {
+        "dead_props": {"{urn:x}a": "old"}
+      }
     }
   ],
   "negative_examples": [

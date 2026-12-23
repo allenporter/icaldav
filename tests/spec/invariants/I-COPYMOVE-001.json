@@ -70,6 +70,15 @@
       "response": {
         "status": 204
       }
+    },
+    {
+      "name": "remote-destination-rejected-with-403-under-expected-statuses",
+      "operation": {
+        "expected_statuses": [400, 403, 502]
+      },
+      "response": {
+        "status": 403
+      }
     }
   ],
   "negative_examples": [
