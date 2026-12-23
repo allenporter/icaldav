@@ -1,6 +1,7 @@
 """Credential storage manager for icaldav CLI and client authentication.
 
-Stores credentials locally in ~/.config/icaldav/auth.json with strict owner-only
+Stores credentials locally in $XDG_CONFIG_HOME/icaldav/auth.json (defaulting to
+~/.config/icaldav/auth.json) with strict owner-only
 (0o600) permissions according to the XDG Base Directory specification.
 
 RFC References:
@@ -33,23 +34,50 @@ def _profile_from_dict(data: Any) -> AuthProfile:
     return AuthProfile(**{k: v for k, v in data.items() if k in _PROFILE_FIELDS})
 
 
+def _default_auth_path() -> Path:
+    """Resolve the default auth.json path following XDG Base Directory rules."""
+    xdg_config_home = os.environ.get("XDG_CONFIG_HOME")
+    if xdg_config_home:
+        xdg_path = Path(xdg_config_home)
+        if xdg_path.is_absolute():
+            return xdg_path / "icaldav" / "auth.json"
+    return DEFAULT_AUTH_PATH
+
+
 def _host_key(url: str) -> str:
     """Derive a normalized host lookup key from a server URL."""
     parsed = urlparse(url)
     return parsed.netloc or url.strip("/").lower()
 
 
+def _is_default_host_match(url: str, profile: AuthProfile) -> bool:
+    """Return True when a 'default' entry belongs to the requested target."""
+    if _host_key(profile.server_url) != "default":
+        return False
+    stored = urlparse(profile.server_url)
+    target = urlparse(url)
+    if stored.netloc or target.netloc:
+        return (
+            stored.scheme.lower() == target.scheme.lower()
+            and stored.netloc == target.netloc
+        )
+    return profile.server_url == "default" and url == "default"
+
+
 class AuthStore:
-    """Manages persistent credential storage in ~/.config/icaldav/auth.json."""
+    """Manages persistent credential storage following XDG Base Directory rules."""
 
     def __init__(self, config_path: Path | None = None) -> None:
         """Initialize AuthStore with a target configuration file path.
 
         Args:
-            config_path: Custom configuration file path or None to use default
-                         (DEFAULT_AUTH_PATH).
+            config_path: Custom configuration file path or None to use
+                         $XDG_CONFIG_HOME/icaldav/auth.json (falling back to
+                         DEFAULT_AUTH_PATH).
         """
-        self.config_path = config_path or DEFAULT_AUTH_PATH
+        self.config_path = (
+            config_path if config_path is not None else _default_auth_path()
+        )
 
     def _ensure_dir(self) -> None:
         """Create parent directory if missing."""
@@ -88,17 +116,27 @@ class AuthStore:
         return profile
 
     def get_profile(self, url: str | None = None) -> AuthProfile | None:
-        """Retrieve stored AuthProfile matching a URL, falling back to default."""
+        """Retrieve stored AuthProfile matching a URL, or the default when url is None."""
         profiles = self.load_profiles()
         if not profiles:
             return None
 
-        if url:
-            host_key = _host_key(url)
-            if host_key in profiles:
-                return profiles[host_key]
+        if url is None:
+            return profiles.get("default")
 
-        return profiles.get("default")
+        if not url.strip():
+            return None
+
+        host_key = _host_key(url)
+        if not host_key:
+            return None
+
+        profile = profiles.get(host_key)
+        if profile is None:
+            return None
+        if host_key == "default" and not _is_default_host_match(url, profile):
+            return None
+        return profile
 
     def clear_credentials(self) -> bool:
         """Delete stored auth.json configuration file."""
