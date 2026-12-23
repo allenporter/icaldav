@@ -7,13 +7,25 @@ from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 
 from aiohttp import web
-from aiohttp.test_utils import TestClient, TestServer
+from aiohttp.test_utils import TestClient, TestServer, make_mocked_request
 from aiohttp.typedefs import Handler
 
+from icaldav.engine.models import PropfindQuery
+from icaldav.engine.properties import evaluate_propfind
+from icaldav.server.access import (
+    USER_REQUEST_KEY,
+    check_privileges,
+    current_user,
+    filter_hrefs_by_privileges,
+    resolve_effective_privileges,
+)
+from icaldav.server.auth import HttpAuthConfig, dict_bearer_verifier
+from icaldav.server.context import ServerContext
 from icaldav.server.router import create_app
 from icaldav.store.memory import MemoryStore
 from icaldav.store.principal import InMemoryPrincipalStore, PrincipalInfo
-from icaldav.xml.namespaces import DAV, qname
+from icaldav.store.types import PropertyTag
+from icaldav.xml.namespaces import DAV, DavPrivilege, DavProp, qname
 
 _XML_HEADERS = {"Content-Type": "application/xml; charset=utf-8"}
 
@@ -67,7 +79,7 @@ async def _user_middleware(
 ) -> web.StreamResponse:
     user = request.headers.get("X-Test-User")
     if user:
-        request["user"] = user
+        request[USER_REQUEST_KEY] = user
     return await handler(request)
 
 
@@ -294,7 +306,7 @@ async def test_mkcalendar_proppatch_copy_move_return_403_need_privileges() -> No
 
 
 async def test_unknown_user_with_all_ace_and_absolute_principal_url_in_acl() -> None:
-    """Unknown request['user'] succeeds without 500 on <D:all/>, and absolute principal URLs match during evaluation."""
+    """Unknown request['user'] fails closed with 403 (not 500) on <D:all/>, and absolute principal URLs match during evaluation."""
     async with _multi_user_client() as client:
         assert (
             await client.request("MKCALENDAR", "/cal/", headers=_hdrs("alice"))
@@ -305,7 +317,7 @@ async def test_unknown_user_with_all_ace_and_absolute_principal_url_in_acl() -> 
             )
         ).status == 201
 
-        # Grant <D:all/> DAV:read -> unknown user should get 207 (not 500 KeyError)
+        # Grant <D:all/> DAV:read -> unknown user fails closed with 403 (not 500 KeyError)
         all_read = (
             b'<D:acl xmlns:D="DAV:">'
             b"<D:ace><D:principal><D:href>/principals/alice/</D:href></D:principal>"
@@ -325,7 +337,7 @@ async def test_unknown_user_with_all_ace_and_absolute_principal_url_in_acl() -> 
             headers=_hdrs("ghost", xml=True, extra={"Depth": "0"}),
             data=b'<D:propfind xmlns:D="DAV:"><D:prop><D:displayname/></D:prop></D:propfind>',
         )
-        assert pf.status == 207
+        assert pf.status == 403
 
         # Same-origin absolute principal URL for bob in <D:deny> must actually deny bob!
         bob_abs = str(client.make_url("/principals/bob/"))
@@ -468,3 +480,153 @@ async def test_unauthenticated_requests_fail_closed_and_evaluate_unauthenticated
         )
         assert pps.status == 207
         assert _response_hrefs(await pps.read()) == set()
+
+
+async def test_authenticated_unregistered_user_is_rejected_fail_closed() -> None:
+    """Authenticated user_id missing from PrincipalStore is rejected fail-closed on all ACLs."""
+    unauth_grant_acl = (
+        b'<D:acl xmlns:D="DAV:">'
+        b"<D:ace><D:principal><D:href>/principals/alice/</D:href></D:principal>"
+        b"<D:grant><D:privilege><D:all/></D:privilege></D:grant></D:ace>"
+        b"<D:ace><D:principal><D:unauthenticated/></D:principal>"
+        b"<D:grant><D:privilege><D:read/></D:privilege></D:grant></D:ace>"
+        b"</D:acl>"
+    )
+    all_and_auth_grant_acl = (
+        b'<D:acl xmlns:D="DAV:">'
+        b"<D:ace><D:principal><D:href>/principals/alice/</D:href></D:principal>"
+        b"<D:grant><D:privilege><D:all/></D:privilege></D:grant></D:ace>"
+        b"<D:ace><D:principal><D:authenticated/></D:principal>"
+        b"<D:grant><D:privilege><D:read/></D:privilege></D:grant></D:ace>"
+        b"<D:ace><D:principal><D:all/></D:principal>"
+        b"<D:grant><D:privilege><D:read/></D:privilege></D:grant></D:ace>"
+        b"</D:acl>"
+    )
+
+    async with _multi_user_client() as client:
+        assert (
+            await client.request("MKCALENDAR", "/cal/", headers=_hdrs("alice"))
+        ).status == 201
+        assert (
+            await client.request(
+                "PUT", "/cal/ev.ics", headers=_hdrs("alice"), data=_ICS_PUBLIC
+            )
+        ).status == 201
+
+        # 1. DAV:unauthenticated grant allows anonymous, but rejects unregistered "charlie"
+        assert (
+            await client.request(
+                "ACL",
+                "/cal/ev.ics",
+                headers=_hdrs("alice", xml=True),
+                data=unauth_grant_acl,
+            )
+        ).status == 200
+        assert (await client.request("GET", "/cal/ev.ics")).status == 200
+        charlie_get = await client.request(
+            "GET", "/cal/ev.ics", headers=_hdrs("charlie")
+        )
+        assert charlie_get.status == 403
+        assert (
+            ET.fromstring(await charlie_get.read()).find(qname(DAV, "need-privileges"))
+            is not None
+        )
+
+        # 2. Even DAV:authenticated and DAV:all grants reject unregistered "charlie" (registered "bob" succeeds)
+        for target in ("/cal/", "/cal/ev.ics"):
+            assert (
+                await client.request(
+                    "ACL",
+                    target,
+                    headers=_hdrs("alice", xml=True),
+                    data=all_and_auth_grant_acl,
+                )
+            ).status == 200
+
+        assert (
+            await client.request("GET", "/cal/ev.ics", headers=_hdrs("bob"))
+        ).status == 200
+        assert (
+            await client.request("GET", "/cal/ev.ics", headers=_hdrs("charlie"))
+        ).status == 403
+        assert (
+            await client.request(
+                "PROPFIND",
+                "/cal/",
+                headers=_hdrs("charlie", xml=True, extra={"Depth": "0"}),
+                data=b'<D:propfind xmlns:D="DAV:"><D:prop><D:displayname/></D:prop></D:propfind>',
+            )
+        ).status == 403
+        # free-busy-query uses has_any_privilege and fails closed with 404 on collection (RFC 4791 §7.10)
+        assert (
+            await client.request(
+                "REPORT",
+                "/cal/",
+                headers=_hdrs("charlie", xml=True),
+                data=(
+                    b'<C:free-busy-query xmlns:C="urn:ietf:params:xml:ns:caldav">'
+                    b'<C:time-range start="20260104T000000Z" end="20260105T000000Z"/>'
+                    b"</C:free-busy-query>"
+                ),
+            )
+        ).status == 404
+
+
+async def test_unregistered_bearer_user_rejected_with_403_and_blank_user_normalized() -> (
+    None
+):
+    """Bearer-authenticated unregistered user gets 403; blank/whitespace request['user'] normalizes to None."""
+    store = MemoryStore()
+    ps = InMemoryPrincipalStore(principals=[_ALICE])
+    ctx = ServerContext(store=store, principal_store=ps)
+
+    # current_user normalizes empty/whitespace strings to None
+    for raw in ("", "   "):
+        req = make_mocked_request("GET", "/cal/")
+        req[USER_REQUEST_KEY] = raw
+        assert current_user(req) is None
+
+    # Direct access helpers fail closed for unregistered user_id
+    unreg_req = make_mocked_request("GET", "/cal/")
+    unreg_req[USER_REQUEST_KEY] = "charlie"
+    assert await resolve_effective_privileges(store, ps, "/cal/", "charlie") == set()
+    assert (
+        await filter_hrefs_by_privileges(
+            unreg_req, ctx, ["/cal/"], [PropertyTag(DAV, DavPrivilege.READ)]
+        )
+        == set()
+    )
+    empty_check_resp = await check_privileges(unreg_req, ctx, [])
+    assert empty_check_resp is not None
+    assert empty_check_resp.status == 403
+
+    # evaluate_propfind with blank user_id must not leak owner principal
+    ms = await evaluate_propfind(
+        store,
+        ps,
+        PropfindQuery(
+            href="/",
+            depth=0,
+            requested_props=[PropertyTag(DAV, DavProp.CURRENT_USER_PRINCIPAL)],
+            user_id="",
+        ),
+    )
+    assert ms.responses[0].propstats[0].properties == {
+        PropertyTag(DAV, DavProp.CURRENT_USER_PRINCIPAL): ""
+    }
+
+    # HTTP Bearer auth returning an unregistered user_id fails closed with 403 <D:need-privileges>
+    auth = HttpAuthConfig(bearer_verifier=dict_bearer_verifier({"tok": "charlie"}))
+    app = create_app(store, principal_store=ps, auth=auth)
+    async with TestClient(TestServer(app)) as client:
+        resp = await client.request(
+            "PROPFIND",
+            "/",
+            headers={**_XML_HEADERS, "Authorization": "Bearer tok"},
+            data=b'<D:propfind xmlns:D="DAV:"><D:prop><D:displayname/></D:prop></D:propfind>',
+        )
+        assert resp.status == 403
+        assert (
+            ET.fromstring(await resp.read()).find(qname(DAV, "need-privileges"))
+            is not None
+        )

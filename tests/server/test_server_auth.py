@@ -12,6 +12,7 @@ from aiohttp.typedefs import Handler
 from icaldav.client.auth.models import AuthProfile
 from icaldav.client.client import CalDavClient
 from icaldav.client.exceptions import CalDavAuthError
+from icaldav.server.access import USER_REQUEST_KEY
 from icaldav.server.auth import (
     HttpAuthConfig,
     dict_basic_verifier,
@@ -302,7 +303,7 @@ async def test_allow_anonymous_passes_options_and_evaluates_unauthenticated_acl(
 
 
 async def test_default_user_middleware_preserves_upstream_legacy_user() -> None:
-    """default_user middleware does not overwrite an upstream legacy request['user']."""
+    """default_user middleware does not overwrite an upstream USER_REQUEST_KEY."""
     ps = InMemoryPrincipalStore(
         principals=[
             _ALICE,
@@ -317,11 +318,13 @@ async def test_default_user_middleware_preserves_upstream_legacy_user() -> None:
     app = create_app(MemoryStore(), principal_store=ps, default_user="alice")
 
     @web.middleware
-    async def _legacy_bob(request: web.Request, handler: Handler) -> web.StreamResponse:
-        request["user"] = "bob"
+    async def _upstream_bob(
+        request: web.Request, handler: Handler
+    ) -> web.StreamResponse:
+        request[USER_REQUEST_KEY] = "bob"
         return await handler(request)
 
-    app.middlewares.insert(0, _legacy_bob)
+    app.middlewares.insert(0, _upstream_bob)
     async with TestClient(TestServer(app)) as client:
         # Bob does not hold DAV:read on / (owned by alice) -> must be 403, not overwritten to alice
         resp = await client.request("PROPFIND", "/")

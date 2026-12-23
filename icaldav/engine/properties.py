@@ -238,7 +238,7 @@ async def _safe_get_principal(
     principal_store: PrincipalStore, user_id: str | None
 ) -> PrincipalInfo | None:
     """Look up `user_id` in `principal_store`, returning None if unauthenticated or unregistered."""
-    if user_id is None:
+    if not user_id or not user_id.strip():
         return None
     try:
         return await principal_store.get_principal(user_id)
