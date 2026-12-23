@@ -715,3 +715,39 @@ async def test_sqlite_store_upgrades_legacy_db_missing_min_sync_token(
     ).deleted_hrefs == []
     assert store._get_connection().in_transaction is False
     await store.close()
+
+
+@pytest.mark.asyncio
+async def test_sqlite_store_delete_collection_persists_across_reconnect(
+    tmp_path: Path,
+) -> None:
+    """delete_collection commits collection and metadata removal durably across reopen."""
+    db_file = tmp_path / "delete_collection.db"
+    tag = PropertyTag("http://example.com/ns", "color")
+
+    store = SQLiteStore(db_file)
+    await store.create_collection("/work")
+    await store.create_collection("/keep")
+    await store.save_resource(
+        CalendarResource(
+            path=ResourcePath.parse("/work/ev.ics"),
+            etag="e1",
+            ics_data=SAMPLE_ICS_1,
+            uid="ev-1",
+        )
+    )
+    await store.set_properties("/work", {tag: "red"})
+    await store.set_acl("/work/ev.ics", '[{"acl":1}]')
+    assert await store.delete_collection("/work/") is True
+    assert store._get_connection().in_transaction is False
+    await store.close()
+
+    reopened = SQLiteStore(db_file)
+    try:
+        assert await reopened.list_collections() == [CollectionPath.parse("/keep")]
+        assert await reopened.collection_exists("/work") is False
+        assert await reopened.get_resource("/work/ev.ics") is None
+        assert await reopened.get_properties("/work") == {}
+        assert await reopened.get_acl("/work/ev.ics") is None
+    finally:
+        await reopened.close()

@@ -61,6 +61,95 @@ async def test_store_collection_lifecycle(store: LocalStore) -> None:
 
 
 @pytest.mark.asyncio
+async def test_store_list_and_delete_collection(store: LocalStore) -> None:
+    """list_collections returns sorted paths; delete_collection cascades cleanly without prefix collisions."""
+    assert await store.list_collections() == []
+
+    work = CollectionPath.parse("/work")
+    alpha = CollectionPath.parse("/alpha")
+    work2 = CollectionPath.parse("/work2")
+    work_a = CollectionPath.parse("/work_a")
+    for coll in (work, alpha, work2, work_a):
+        await store.create_collection(coll)
+    assert await store.list_collections() == [alpha, work, work2, work_a]
+
+    ev1 = ResourcePath.parse("/work/ev1.ics")
+    ev2 = ResourcePath.parse("/work/ev2.ics")
+    other_ev = ResourcePath.parse("/work2/ev.ics")
+    await store.save_resource(
+        CalendarResource(path=ev1, etag="e1", ics_data=SAMPLE_ICS_1, uid="uid-1")
+    )
+    await store.save_resource(
+        CalendarResource(path=ev2, etag="e2", ics_data=SAMPLE_ICS_2, uid="uid-2")
+    )
+    await store.save_resource(
+        CalendarResource(path=other_ev, etag="e3", ics_data=SAMPLE_ICS_1, uid="uid-3")
+    )
+    assert await store.delete_resource(ev2) is True
+
+    tag = PropertyTag("http://example.com/ns", "color")
+    for target, val in (
+        (CollectionPath.parse("/"), "root"),
+        (work, "blue"),
+        (ev1, "res-blue"),
+        (work2, "green"),
+        (other_ev, "res-green"),
+        (work_a, "yellow"),
+    ):
+        await store.set_properties(target, {tag: val})
+        await store.set_acl(target, f'[{{"t":"{val}"}}]')
+
+    assert await store.delete_collection(CollectionPath.parse("/missing")) is False
+    assert await store.delete_collection(CollectionPath.parse("/work/")) is True
+    assert await store.delete_collection(work) is False
+    assert await store.list_collections() == [alpha, work2, work_a]
+
+    assert await store.collection_exists(work) is False
+    assert await store.get_sync_token(work) is None
+    assert await store.get_resources(work) == []
+    assert await store.get_properties(work) == {}
+    assert await store.get_properties(ev1) == {}
+    assert await store.get_acl(work) is None
+    assert await store.get_acl(ev1) is None
+
+    # Sibling, prefix-colliding, and root rows remain untouched
+    assert await store.get_properties(CollectionPath.parse("/")) == {tag: "root"}
+    assert await store.get_acl(CollectionPath.parse("/")) == '[{"t":"root"}]'
+    assert await store.get_properties(work2) == {tag: "green"}
+    assert await store.get_properties(other_ev) == {tag: "res-green"}
+    assert await store.get_acl(work2) == '[{"t":"green"}]'
+    assert await store.get_acl(other_ev) == '[{"t":"res-green"}]'
+    assert await store.get_properties(work_a) == {tag: "yellow"}
+    assert await store.get_acl(work_a) == '[{"t":"yellow"}]'
+
+    # Recreating starts clean with reset sync history and no leaked tombstones
+    await store.create_collection(work)
+    assert await store.get_sync_token(work) == SyncToken.for_collection(work, 0).uri
+    fresh = await store.get_changes_since(work, sync_token=None)
+    assert fresh.changed == []
+    assert fresh.deleted_hrefs == []
+
+
+@pytest.mark.parametrize("raw_root", ["/", ""])
+async def test_store_delete_collection_rejects_root(
+    store: LocalStore, raw_root: str
+) -> None:
+    """delete_collection refuses to delete the root collection or clear root metadata."""
+    root = CollectionPath.parse("/")
+    tag = PropertyTag("http://example.com/ns", "marker")
+    await store.create_collection(root)
+    await store.set_properties(root, {tag: "keep"})
+    await store.set_acl(root, '[{"root":true}]')
+
+    with pytest.raises(ValueError, match="root collection"):
+        await store.delete_collection(CollectionPath.parse(raw_root))
+
+    assert await store.collection_exists(root) is True
+    assert await store.get_properties(root) == {tag: "keep"}
+    assert await store.get_acl(root) == '[{"root":true}]'
+
+
+@pytest.mark.asyncio
 async def test_store_sync_token_management(store: LocalStore) -> None:
     """Verify server-issued sync tokens advance monotonically across mutations."""
     coll = CollectionPath.parse("/work")

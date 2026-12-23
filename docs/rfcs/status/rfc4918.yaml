@@ -60,9 +60,9 @@ sections:
     requirements:
       - id: "REQ-4918-9.6-1"
         summary: "Must delete specified calendar resource or collection."
-        status: "partially_implemented"
-        maturity: "prototype"
-        details: "DELETE removes calendar object resources with ETag preconditions; collection DELETE is not yet routed in CalDavRouter."
+        status: "implemented"
+        maturity: "production_grade"
+        details: "DELETE removes calendar object resources (with ETag preconditions) and calendar collections (with DAV:unbind on '/', Depth: infinity enforcement, If-Match/If-None-Match checks, and atomic cleanup of resources, tombstones, properties, and ACLs); verified by unit and compliance tests. Tracked follow-ups: 404 on subsequent PROPFIND of deleted collections (#168); WebDAV locking is out of scope (#137 / REQ-4918-9.10-1)."
 
   - id: "9.7"
     title: "PUT Method"
