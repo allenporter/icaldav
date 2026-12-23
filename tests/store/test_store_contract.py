@@ -62,14 +62,21 @@ async def test_store_collection_lifecycle(store: LocalStore) -> None:
 
 @pytest.mark.asyncio
 async def test_store_sync_token_management(store: LocalStore) -> None:
-    """Verify sync token setting and retrieval across store implementations."""
+    """Verify server-issued sync tokens advance monotonically across mutations."""
     coll = CollectionPath.parse("/work")
     assert await store.get_sync_token(coll) is None
 
-    await store.set_sync_token(coll, "data:,5")
-    token = await store.get_sync_token(coll)
-    assert token is not None
-    assert "5" in token
+    await store.create_collection(coll)
+    assert await store.get_sync_token(coll) == SyncToken.for_collection(coll, 0).uri
+
+    res_path = ResourcePath.parse("/work/event1.ics")
+    await store.save_resource(
+        CalendarResource(path=res_path, etag="e1", ics_data=SAMPLE_ICS_1, uid="uid-1")
+    )
+    assert await store.get_sync_token(coll) == SyncToken.for_collection(coll, 1).uri
+
+    assert await store.delete_resource(res_path) is True
+    assert await store.get_sync_token(coll) == SyncToken.for_collection(coll, 2).uri
 
 
 @pytest.mark.asyncio
@@ -511,36 +518,6 @@ async def test_store_invalid_and_foreign_sync_tokens_raise(
         await store.get_changes_since(
             missing_coll, sync_token=SyncToken.for_collection(missing_coll, 0).uri
         )
-
-    # Custom token set via set_sync_token round-trips cleanly, and empty string does not emit ""
-    await store.set_sync_token(coll_work, "https://remote.example/sync/5")
-    custom_init = await store.get_changes_since(coll_work, sync_token=None)
-    assert custom_init.sync_token == "https://remote.example/sync/5"
-    custom_delta = await store.get_changes_since(
-        coll_work, sync_token="https://remote.example/sync/5"
-    )
-    assert custom_delta.changed == []
-    assert custom_delta.deleted_hrefs == []
-
-    await store.set_sync_token(coll_work, "")
-    assert await store.get_sync_token(coll_work) is None
-    cleared_init = await store.get_changes_since(coll_work, sync_token=None)
-    assert cleared_init.sync_token.startswith("data:,")
-    # Clearing custom token preserves sync_token_counter instead of resetting to 0
-    assert cleared_init.sync_token == SyncToken.for_collection(coll_work, 5).uri
-
-    # Whitespace-only token also clears cleanly without resetting counter
-    await store.set_sync_token(coll_work, "   ")
-    assert await store.get_sync_token(coll_work) is None
-    assert (
-        await store.get_changes_since(coll_work, sync_token=None)
-    ).sync_token == SyncToken.for_collection(coll_work, 5).uri
-
-    # Clearing a non-existent collection does not insert a phantom collection row
-    phantom_coll = CollectionPath.parse("/phantom/")
-    await store.set_sync_token(phantom_coll, "")
-    assert await store.collection_exists(phantom_coll) is False
-    assert await store.get_sync_token(phantom_coll) is None
 
 
 async def test_store_find_resource_by_uid(store: LocalStore) -> None:

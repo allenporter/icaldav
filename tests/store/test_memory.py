@@ -3,7 +3,7 @@
 import pytest
 
 from icaldav.store.memory import MemoryStore
-from icaldav.store.types import CalendarResource, ResourcePath
+from icaldav.store.types import CalendarResource, ResourcePath, SyncToken
 
 SAMPLE_ICS_DATA = """BEGIN:VCALENDAR
 VERSION:2.0
@@ -17,13 +17,27 @@ END:VCALENDAR"""
 
 @pytest.mark.asyncio
 async def test_memory_store_sync_token() -> None:
-    """Test setting and getting sync tokens in MemoryStore."""
+    """Test monotonic server-issued sync tokens in MemoryStore."""
     store = MemoryStore()
 
     assert await store.get_sync_token("/work") is None
 
-    await store.set_sync_token("/work", "token-123")
-    assert await store.get_sync_token("/work") == "token-123"
+    await store.create_collection("/work")
+    assert (
+        await store.get_sync_token("/work") == SyncToken.for_collection("/work", 0).uri
+    )
+
+    await store.save_resource(
+        CalendarResource(
+            path=ResourcePath.parse("/work/event1.ics"),
+            etag="etag-1",
+            ics_data=SAMPLE_ICS_DATA,
+            uid="123",
+        )
+    )
+    assert (
+        await store.get_sync_token("/work") == SyncToken.for_collection("/work", 1).uri
+    )
 
 
 @pytest.mark.asyncio

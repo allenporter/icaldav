@@ -200,17 +200,17 @@ class CalendarResource:
 
 
 class LocalStore(Protocol):
-    """Abstract protocol for local calendar resource and sync token persistence.
+    """Abstract protocol for server-side calendar collection and resource storage.
 
     Store Granularity & Architecture:
-      - A single `LocalStore` instance represents the local database for an application or engine.
+      - A single `LocalStore` instance backs a CalDAV server router (`CalDavRouter`).
       - Each collection is identified by its strongly-typed `CollectionPath` (e.g. CollectionPath('/work')).
       - Every resource is self-contained and identified by its strongly-typed `ResourcePath` (e.g. ResourcePath('/work/event1.ics')).
-      - Implementations include `MemoryStore` (in-memory caching/testing) and `SQLiteStore` (persistent disk storage).
+      - Implementations include `MemoryStore` (in-memory testing/dev) and `SQLiteStore` (persistent disk storage).
     """
 
     async def get_sync_token(self, collection: CollectionPath) -> str | None:
-        """Retrieve the latest DAV:sync-token for a given CollectionPath.
+        """Retrieve the latest server-issued DAV:sync-token for a given CollectionPath.
 
         RFC Reference:
             - RFC 6578 Section 3: The DAV:sync-token Property.
@@ -219,19 +219,7 @@ class LocalStore(Protocol):
             collection: CollectionPath object for the calendar collection.
 
         Returns:
-            The current sync token string, or None if no token exists.
-        """
-        ...
-
-    async def set_sync_token(self, collection: CollectionPath, token: str) -> None:
-        """Store or update the DAV:sync-token for a given CollectionPath.
-
-        RFC Reference:
-            - RFC 6578 Section 3: The DAV:sync-token Property.
-
-        Args:
-            collection: CollectionPath object for the calendar collection.
-            token: The new sync token string, or empty/whitespace string to clear it.
+            The current sync token string, or None if the collection does not exist.
         """
         ...
 

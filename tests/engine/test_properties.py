@@ -141,7 +141,8 @@ async def test_evaluate_propfind_calendar_collection() -> None:
         ics_data=SAMPLE_VEVENT,
     )
     await store.save_resource(res)
-    await store.set_sync_token("/work", "token-123")
+    expected_token = await store.get_sync_token("/work")
+    assert expected_token is not None
 
     query_d0 = PropfindQuery(
         href="/work/",
@@ -153,7 +154,7 @@ async def test_evaluate_propfind_calendar_collection() -> None:
     assert len(result_d0.responses) == 1
     assert result_d0.responses[0].href == "/work/"
     ok_block = next(b for b in result_d0.responses[0].propstats if b.status_code == 200)
-    assert ok_block.properties[PropertyTag(DAV, "sync-token")] == "token-123"
+    assert ok_block.properties[PropertyTag(DAV, "sync-token")] == expected_token
     ctag = ok_block.properties[PropertyTag(CALSERVER, "getctag")]
     assert isinstance(ctag, str) and ctag.startswith('"ctag-')
 

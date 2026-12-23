@@ -7,6 +7,7 @@ from icaldav.client.auth import BasicAuth
 from icaldav.client.client import CalDavClient
 from icaldav.client.sync import CalDavSyncManager
 from icaldav.server.router import create_app
+from icaldav.store.cache import SQLiteSyncCache
 from icaldav.store.sqlite import SQLiteStore
 from icaldav.store.types import CalendarResource, CollectionPath, ResourcePath
 
@@ -28,18 +29,19 @@ async def test_readme_quickstart_smoke() -> None:
         "SUMMARY:Smoke Test Event\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
     )
 
-    store = SQLiteStore(":memory:")
+    cache = SQLiteSyncCache(":memory:")
+    server_store = SQLiteStore(":memory:")
     try:
         async with CalDavClient(auth=BasicAuth("user", "password")) as client:
             sync_manager = CalDavSyncManager(
                 client=client,
                 collection_url="https://caldav.example.com/calendars/user/work/",
-                store=store,
+                store=cache,
             )
             assert sync_manager.collection_path == CollectionPath(
                 "/calendars/user/work"
             )
-            await store.save_resource(
+            await cache.save_resource(
                 CalendarResource(
                     path=ResourcePath.parse("/calendars/user/work/ev.ics"),
                     etag='"e1"',
@@ -52,7 +54,8 @@ async def test_readme_quickstart_smoke() -> None:
             assert today_events[0].summary == "Smoke Test Event"
             assert today_events[0].start is not None
 
-        app = create_app(store)
+        app = create_app(server_store)
         assert app is not None
     finally:
-        await store.close()
+        await cache.close()
+        await server_store.close()
