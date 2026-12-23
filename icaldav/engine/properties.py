@@ -69,19 +69,10 @@ _CALENDAR_REPORTS: tuple[PropertyTag, ...] = (
 )
 
 
-def _resolve_principal_path(ctx: ResourceTarget) -> str | None:
-    return ctx.principal.principal_path if ctx.principal else None
-
-
-def _resolve_current_user_principal(ctx: ResourceTarget) -> str:
-    """Return authenticated principal href or empty string for `<DAV:unauthenticated/>` (RFC 5397 §3)."""
-    return ctx.principal.principal_path if ctx.principal else ""
-
-
 def _resolve_owner(ctx: ResourceTarget) -> str:
     if ctx.owner_href is not None:
         return ctx.owner_href
-    return ctx.principal.principal_path if ctx.principal else ""
+    return ctx.principal_path or ""
 
 
 def _resolve_acl(ctx: ResourceTarget) -> list[AccessControlEntry]:
@@ -93,7 +84,7 @@ def _resolve_acl(ctx: ResourceTarget) -> list[AccessControlEntry]:
 def _resolve_current_user_privilege_set(ctx: ResourceTarget) -> list[PropertyTag]:
     return evaluate_privileges(
         _resolve_acl(ctx),
-        current_principal_href=_resolve_principal_path(ctx),
+        current_principal_href=ctx.principal_path,
         owner_href=_resolve_owner(ctx) or None,
         resource_href=ctx.href,
     )
@@ -122,8 +113,10 @@ RESOLVER_REGISTRY: dict[PropertyTag, _PropertyResolver] = {
         _RESOURCETYPE_BY_KIND.get(ctx.kind, ())
     ),
     PropertyTag(DAV, DavProp.GETETAG): lambda ctx: ctx.etag,
-    PropertyTag(DAV, DavProp.CURRENT_USER_PRINCIPAL): _resolve_current_user_principal,
-    PropertyTag(DAV, DavProp.PRINCIPAL_URL): _resolve_principal_path,
+    PropertyTag(DAV, DavProp.CURRENT_USER_PRINCIPAL): lambda ctx: (
+        ctx.current_user_principal
+    ),
+    PropertyTag(DAV, DavProp.PRINCIPAL_URL): lambda ctx: ctx.principal_path,
     PropertyTag(DAV, DavProp.OWNER): _resolve_owner,
     PropertyTag(DAV, DavProp.GROUP): lambda _ctx: "",
     PropertyTag(DAV, DavProp.SUPPORTED_PRIVILEGE_SET): lambda _ctx: list(

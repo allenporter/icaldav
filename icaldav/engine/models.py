@@ -66,6 +66,16 @@ class ResourceTarget:
     owner_href: str | None = None
     """Optional canonical owner principal URL for ACL evaluation and DAV:owner (RFC 3744 §5.1)."""
 
+    @property
+    def principal_path(self) -> str | None:
+        """Return the authenticated caller's principal URL, or None if unauthenticated."""
+        return self.principal.principal_path if self.principal else None
+
+    @property
+    def current_user_principal(self) -> str:
+        """Return authenticated principal URL or empty string for `<DAV:unauthenticated/>` (RFC 5397 §3)."""
+        return self.principal.principal_path if self.principal else ""
+
 
 @dataclass
 class ReportResource:
