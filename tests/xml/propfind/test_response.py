@@ -366,3 +366,358 @@ def test_build_propfind_response_malformed_infoset_strips_nul_prefix(
     assert b"\x00" not in xml_bytes
     root = ET.fromstring(xml_bytes)
     assert root.findtext(f".//{qname('urn:x', 'corrupt')}") == expected_text
+
+
+@pytest.mark.parametrize(
+    ("prop_xml", "prop_key", "expected"),
+    [
+        (
+            "<d:current-user-principal>\n  <d:href> /principals/alice/ </d:href>\n</d:current-user-principal>",
+            "current-user-principal",
+            "/principals/alice/",
+        ),
+        (
+            '<DAV:current-user-principal xmlns:DAV="DAV:"><DAV:href>/principals/bob/</DAV:href></DAV:current-user-principal>',
+            "current-user-principal",
+            "/principals/bob/",
+        ),
+        (
+            '<n0:principal-URL xmlns:n0="DAV:"><n0:href>/principals/alice/</n0:href></n0:principal-URL>',
+            "principal-URL",
+            "/principals/alice/",
+        ),
+        (
+            '<owner xmlns="DAV:"><href>/principals/alice/</href></owner>',
+            "owner",
+            "/principals/alice/",
+        ),
+        (
+            "<d:group><d:href>/principals/team/</d:href></d:group>",
+            "group",
+            "/principals/team/",
+        ),
+        (
+            "<d:current-user-principal><d:unauthenticated/></d:current-user-principal>",
+            "current-user-principal",
+            "",
+        ),
+        (
+            "<d:current-user-principal/>",
+            "current-user-principal",
+            "",
+        ),
+        (
+            "<d:current-user-principal>ignored<d:href>/principals/alice/</d:href></d:current-user-principal>",
+            "current-user-principal",
+            "/principals/alice/",
+        ),
+        (
+            "<d:owner><d:href>/principals/first/</d:href><d:href>/principals/second/</d:href></d:owner>",
+            "owner",
+            "/principals/first/",
+        ),
+        (
+            "<d:owner><d:href/><d:href>   </d:href><d:href>/principals/valid/</d:href></d:owner>",
+            "owner",
+            "/principals/valid/",
+        ),
+        (
+            "<d:owner><d:href>/a<d:x/>/b</d:href></d:owner>",
+            "owner",
+            "",
+        ),
+        (
+            '<d:owner><x:href xmlns:x="urn:example">/not-dav/</x:href></d:owner>',
+            "owner",
+            "",
+        ),
+        (
+            '<x:owner xmlns:x="urn:example"><d:href>/spoof/</d:href></x:owner>',
+            "owner",
+            "",
+        ),
+        (
+            '<d:owner><href xmlns="">/unqualified/</href></d:owner>',
+            "owner",
+            "",
+        ),
+        (
+            "<d:owner><d:wrapper><d:href>/nested/</d:href></d:wrapper></d:owner>",
+            "owner",
+            "",
+        ),
+        (
+            '<d:owner><x:href xmlns:x="urn:example">/spoof/</x:href><d:href>/real/</d:href></d:owner>',
+            "owner",
+            "/real/",
+        ),
+    ],
+    ids=[
+        "current-user-principal-whitespace",
+        "current-user-principal-DAV-prefix",
+        "principal-URL-n0-prefix",
+        "owner-default-ns",
+        "group",
+        "unauthenticated",
+        "empty-current-user-principal",
+        "surrounding-text-with-href",
+        "single-href-multiple-takes-first",
+        "skips-empty-and-whitespace-hrefs",
+        "ignores-href-with-child-element",
+        "ignores-non-dav-href-child",
+        "ignores-non-dav-property-namespace",
+        "ignores-unqualified-href",
+        "ignores-indirect-nested-href",
+        "mixed-spoofed-and-valid-href",
+    ],
+)
+def test_parse_multistatus_single_href_properties(
+    prop_xml: str,
+    prop_key: str,
+    expected: str,
+) -> None:
+    """Single-href WebDAV properties preserve nested DAV:href strings across prefixes and edge cases."""
+    xml_bytes = (
+        '<?xml version="1.0" encoding="utf-8"?>'
+        '<d:multistatus xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav">'
+        "<d:response><d:href>/</d:href><d:propstat>"
+        f"<d:prop>{prop_xml}</d:prop>"
+        "<d:status>HTTP/1.1 200 OK</d:status>"
+        "</d:propstat></d:response></d:multistatus>"
+    ).encode()
+    items = parse_multistatus_xml(xml_bytes)
+    assert len(items) == 1
+    assert items[0].propstats[0].properties[prop_key] == expected
+
+
+@pytest.mark.parametrize(
+    ("prop_xml", "prop_key", "expected"),
+    [
+        ("<c:calendar-home-set/>", "calendar-home-set", []),
+        (
+            "<c:calendar-home-set><d:href>/calendars/alice/</d:href></c:calendar-home-set>",
+            "calendar-home-set",
+            ["/calendars/alice/"],
+        ),
+        (
+            "<c:calendar-home-set><d:href>/cal1/</d:href><d:href>/cal2/</d:href></c:calendar-home-set>",
+            "calendar-home-set",
+            ["/cal1/", "/cal2/"],
+        ),
+        (
+            "<c:calendar-home-set><d:href>  </d:href><d:href>/cal1/</d:href></c:calendar-home-set>",
+            "calendar-home-set",
+            ["/cal1/"],
+        ),
+        (
+            '<c:calendar-home-set><x:href xmlns:x="urn:example">/bad/</x:href></c:calendar-home-set>',
+            "calendar-home-set",
+            [],
+        ),
+        (
+            "<c:calendar-user-address-set><d:href>mailto:alice@example.com</d:href><d:href>/principals/alice/</d:href></c:calendar-user-address-set>",
+            "calendar-user-address-set",
+            ["mailto:alice@example.com", "/principals/alice/"],
+        ),
+        (
+            "<d:inherited-acl-set/>",
+            "inherited-acl-set",
+            [],
+        ),
+        (
+            "<d:principal-collection-set><d:href>/principals/</d:href></d:principal-collection-set>",
+            "principal-collection-set",
+            ["/principals/"],
+        ),
+        (
+            "<d:alternate-URI-set><d:href>ldap://example.com/uid=alice</d:href></d:alternate-URI-set>",
+            "alternate-URI-set",
+            ["ldap://example.com/uid=alice"],
+        ),
+        (
+            "<d:group-member-set><d:href>/principals/alice/</d:href></d:group-member-set>",
+            "group-member-set",
+            ["/principals/alice/"],
+        ),
+        (
+            "<d:group-membership><d:href>/principals/group1/</d:href></d:group-membership>",
+            "group-membership",
+            ["/principals/group1/"],
+        ),
+        (
+            "<c:calendar-home-set><d:href>/cal1/</d:href><d:href>/cal1/</d:href></c:calendar-home-set>",
+            "calendar-home-set",
+            ["/cal1/", "/cal1/"],
+        ),
+        (
+            '<c:calendar-home-set><x:href xmlns:x="urn:example">/bad/</x:href><d:href>/cal1/</d:href></c:calendar-home-set>',
+            "calendar-home-set",
+            ["/cal1/"],
+        ),
+    ],
+    ids=[
+        "calendar-home-set-empty",
+        "calendar-home-set-one",
+        "calendar-home-set-two",
+        "calendar-home-set-skips-whitespace",
+        "calendar-home-set-ignores-non-dav-href",
+        "calendar-user-address-set-two",
+        "inherited-acl-set-empty",
+        "principal-collection-set-one",
+        "alternate-URI-set-one",
+        "group-member-set-one",
+        "group-membership-one",
+        "calendar-home-set-preserves-duplicates",
+        "calendar-home-set-mixed-spoofed-and-valid",
+    ],
+)
+def test_parse_multistatus_href_set_properties(
+    prop_xml: str,
+    prop_key: str,
+    expected: list[str],
+) -> None:
+    """RFC (href*) properties always parse as list[str] regardless of cardinality."""
+    xml_bytes = (
+        '<?xml version="1.0" encoding="utf-8"?>'
+        '<d:multistatus xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav">'
+        "<d:response><d:href>/</d:href><d:propstat>"
+        f"<d:prop>{prop_xml}</d:prop>"
+        "<d:status>HTTP/1.1 200 OK</d:status>"
+        "</d:propstat></d:response></d:multistatus>"
+    ).encode()
+    items = parse_multistatus_xml(xml_bytes)
+    assert len(items) == 1
+    assert items[0].propstats[0].properties[prop_key] == expected
+
+
+def test_parse_multistatus_pcdata_ignores_nested_href() -> None:
+    """PCDATA properties such as getetag and displayname never extract nested DAV:href lists."""
+    xml_bytes = b"""<?xml version="1.0" encoding="utf-8"?>
+    <d:multistatus xmlns:d="DAV:">
+        <d:response>
+            <d:href>/work/event.ics</d:href>
+            <d:propstat>
+                <d:prop>
+                    <d:getetag><d:href>a</d:href><d:href>b</d:href></d:getetag>
+                    <d:displayname><d:href>Name</d:href></d:displayname>
+                </d:prop>
+                <d:status>HTTP/1.1 200 OK</d:status>
+            </d:propstat>
+        </d:response>
+    </d:multistatus>
+    """
+    items = parse_multistatus_xml(xml_bytes)
+    assert len(items) == 1
+    assert items[0].etag == ""
+    assert items[0].normalized_etag == ""
+    assert items[0].displayname == ""
+
+
+def test_parse_multistatus_404_href_properties() -> None:
+    """404 propstat entries keep schema-consistent empty values for href properties."""
+    xml_bytes = b"""<?xml version="1.0" encoding="utf-8"?>
+    <d:multistatus xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav">
+        <d:response>
+            <d:href>/work/</d:href>
+            <d:propstat>
+                <d:prop>
+                    <d:current-user-principal/>
+                    <c:calendar-home-set/>
+                </d:prop>
+                <d:status>HTTP/1.1 404 Not Found</d:status>
+            </d:propstat>
+        </d:response>
+    </d:multistatus>
+    """
+    items = parse_multistatus_xml(xml_bytes)
+    assert len(items) == 1
+    assert items[0].propstats[0].status_code == 404
+    assert items[0].propstats[0].properties == {
+        "current-user-principal": "",
+        "calendar-home-set": [],
+    }
+
+
+@pytest.mark.parametrize(
+    "href_list",
+    [
+        [],
+        ["/principals/"],
+        ["/principals/", "/groups/"],
+    ],
+    ids=["zero", "one", "two"],
+)
+def test_propfind_href_properties_round_trip(href_list: list[str]) -> None:
+    """build_propfind_response_xml -> parse_multistatus_xml preserves href values and set cardinality.
+
+    Note: _build_caldav_property still serializes single strings for calendar-home-set and
+    calendar-user-address-set, so re-serialization is verified for the Sequence[str] DAV set
+    properties (inherited-acl-set and principal-collection-set) alongside single-href properties.
+    """
+    ms = WebDavMultiStatus(
+        responses=[
+            WebDavResourceStatus(
+                href="/principals/alice/",
+                propstats=[
+                    PropstatBlock(
+                        status_code=200,
+                        properties={
+                            PropertyTag(
+                                DAV, DavProp.CURRENT_USER_PRINCIPAL
+                            ): "/principals/alice/",
+                            PropertyTag(
+                                DAV, DavProp.PRINCIPAL_URL
+                            ): "/principals/alice/",
+                            PropertyTag(DAV, DavProp.OWNER): "/principals/alice/",
+                            PropertyTag(DAV, DavProp.INHERITED_ACL_SET): href_list,
+                            PropertyTag(
+                                DAV, DavProp.PRINCIPAL_COLLECTION_SET
+                            ): href_list,
+                            PropertyTag(
+                                CALDAV, CalDavProp.CALENDAR_HOME_SET
+                            ): "/calendars/alice/",
+                            PropertyTag(
+                                CALDAV, CalDavProp.CALENDAR_USER_ADDRESS_SET
+                            ): "mailto:alice@example.com",
+                        },
+                    )
+                ],
+            )
+        ]
+    )
+    xml_bytes = build_propfind_response_xml(ms)
+    items = parse_multistatus_xml(xml_bytes)
+    assert len(items) == 1
+    props = items[0].propstats[0].properties
+    assert props["current-user-principal"] == "/principals/alice/"
+    assert props["principal-URL"] == "/principals/alice/"
+    assert props["owner"] == "/principals/alice/"
+    assert props["inherited-acl-set"] == href_list
+    assert props["principal-collection-set"] == href_list
+    assert props["calendar-home-set"] == ["/calendars/alice/"]
+    assert props["calendar-user-address-set"] == ["mailto:alice@example.com"]
+
+    # Re-serializing parsed href-set properties must preserve list cardinality (no char iteration).
+    rebuilt = WebDavMultiStatus(
+        responses=[
+            WebDavResourceStatus(
+                href="/principals/alice/",
+                propstats=[
+                    PropstatBlock(
+                        status_code=200,
+                        properties={
+                            PropertyTag(DAV, DavProp.INHERITED_ACL_SET): props[
+                                "inherited-acl-set"
+                            ],
+                            PropertyTag(DAV, DavProp.PRINCIPAL_COLLECTION_SET): props[
+                                "principal-collection-set"
+                            ],
+                        },
+                    )
+                ],
+            )
+        ]
+    )
+    reparsed = parse_multistatus_xml(build_propfind_response_xml(rebuilt))
+    assert reparsed[0].propstats[0].properties["inherited-acl-set"] == href_list
+    assert reparsed[0].propstats[0].properties["principal-collection-set"] == href_list
