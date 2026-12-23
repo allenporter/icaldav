@@ -376,9 +376,9 @@ def run_serve(args: argparse.Namespace) -> int:
         Exit code integer.
     """
     store = MemoryStore()
-    app = create_app(store)
+    app = create_app(store, default_user="user")
     print(
-        f"Starting icaldav CalDavRouter server on http://{args.host}:{args.port} (store: {args.store})..."
+        f"Starting icaldav CalDavRouter server on http://{args.host}:{args.port} (store: {args.store}, unauthenticated single-user dev mode)..."
     )
     web.run_app(app, host=args.host, port=args.port)
     return 0

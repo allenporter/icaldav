@@ -282,7 +282,7 @@ async def test_differential_harness_catches_injected_store_faults(
     """Mutation canary: deliberate protocol bugs in a store MUST trip run_differential_trace."""
     faulty_store = store_cls()
     try:
-        app = create_app(faulty_store)
+        app = create_app(faulty_store, default_user="user")
         with pytest.raises(DifferentialFailure, match=expected_match):
             await run_differential_trace(
                 steps,

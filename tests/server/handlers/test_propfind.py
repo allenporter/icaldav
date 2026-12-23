@@ -11,7 +11,7 @@ from icaldav.store.memory import MemoryStore
 async def test_root_propfind_autodiscovery() -> None:
     """Test PROPFIND / root autodiscovery endpoint."""
     store = MemoryStore()
-    app = create_app(store)
+    app = create_app(store, default_user="user")
     async with TestClient(TestServer(app)) as client:
         resp = await client.request("PROPFIND", "/")
         assert resp.status == 207
@@ -24,7 +24,7 @@ async def test_root_propfind_autodiscovery() -> None:
 async def test_propfind_collection_depths() -> None:
     """Test PROPFIND on collection with Depth 0 vs Depth 1."""
     store = MemoryStore()
-    app = create_app(store)
+    app = create_app(store, default_user="user")
     async with TestClient(TestServer(app)) as client:
         # Depth 0 returns collection node only
         resp_d0 = await client.request("PROPFIND", "/work", headers={"Depth": "0"})
@@ -39,7 +39,7 @@ async def test_propfind_collection_depths() -> None:
 async def test_propfind_individual_resource() -> None:
     """Test PROPFIND query on an individual calendar object resource."""
     store = MemoryStore()
-    app = create_app(store)
+    app = create_app(store, default_user="user")
     async with TestClient(TestServer(app)) as client:
         # Non-existent resource returns 404
         pf_resp = await client.request("PROPFIND", "/work/missing.ics")
@@ -63,7 +63,7 @@ async def test_propfind_individual_resource() -> None:
 async def test_propfind_404_propstat_grouping() -> None:
     """Test PROPFIND with requested <d:prop> grouping 200 OK and 404 Not Found propstats."""
     store = MemoryStore()
-    app = create_app(store)
+    app = create_app(store, default_user="user")
     propfind_xml = b"""<?xml version="1.0"?>
 <d:propfind xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav">
     <d:prop>
@@ -87,7 +87,7 @@ async def test_propfind_404_propstat_grouping() -> None:
 async def test_propfind_invalid_depth_returns_400(target: str, bad_depth: str) -> None:
     """PROPFIND rejects invalid Depth headers with 400 Bad Request instead of swallowing them."""
     store = MemoryStore()
-    app = create_app(store)
+    app = create_app(store, default_user="user")
     async with TestClient(TestServer(app)) as client:
         resp = await client.request("PROPFIND", target, headers={"Depth": bad_depth})
         assert resp.status == 400

@@ -11,7 +11,7 @@ from icaldav.store.memory import MemoryStore
 async def test_mkcalendar_create_collection() -> None:
     """Test MKCALENDAR handler creates a collection."""
     store = MemoryStore()
-    app = create_app(store)
+    app = create_app(store, default_user="user")
     server = TestServer(app)
     async with TestClient(server) as client:
         resp = await client.request("MKCALENDAR", "/newcal")
@@ -23,7 +23,7 @@ async def test_mkcalendar_create_collection() -> None:
 async def test_mkcalendar_duplicate_collection() -> None:
     """Test MKCALENDAR returns 405 when collection already exists."""
     store = MemoryStore()
-    app = create_app(store)
+    app = create_app(store, default_user="user")
     server = TestServer(app)
     async with TestClient(server) as client:
         resp = await client.request("MKCALENDAR", "/work")
@@ -36,7 +36,7 @@ async def test_mkcalendar_duplicate_collection() -> None:
 async def test_collection_proppatch() -> None:
     """Test PROPPATCH on calendar collections."""
     store = MemoryStore()
-    app = create_app(store)
+    app = create_app(store, default_user="user")
 
     async with (
         TestServer(app) as server,

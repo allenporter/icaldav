@@ -69,14 +69,10 @@ _CALENDAR_REPORTS: tuple[PropertyTag, ...] = (
 )
 
 
-def _resolve_principal_path(ctx: ResourceTarget) -> str | None:
-    return ctx.principal.principal_path if ctx.principal else None
-
-
 def _resolve_owner(ctx: ResourceTarget) -> str:
     if ctx.owner_href is not None:
         return ctx.owner_href
-    return ctx.principal.principal_path if ctx.principal else ""
+    return ctx.current_user_principal
 
 
 def _resolve_acl(ctx: ResourceTarget) -> list[AccessControlEntry]:
@@ -88,7 +84,7 @@ def _resolve_acl(ctx: ResourceTarget) -> list[AccessControlEntry]:
 def _resolve_current_user_privilege_set(ctx: ResourceTarget) -> list[PropertyTag]:
     return evaluate_privileges(
         _resolve_acl(ctx),
-        current_principal_href=_resolve_principal_path(ctx),
+        current_principal_href=ctx.principal_path,
         owner_href=_resolve_owner(ctx) or None,
         resource_href=ctx.href,
     )
@@ -117,8 +113,10 @@ RESOLVER_REGISTRY: dict[PropertyTag, _PropertyResolver] = {
         _RESOURCETYPE_BY_KIND.get(ctx.kind, ())
     ),
     PropertyTag(DAV, DavProp.GETETAG): lambda ctx: ctx.etag,
-    PropertyTag(DAV, DavProp.CURRENT_USER_PRINCIPAL): _resolve_principal_path,
-    PropertyTag(DAV, DavProp.PRINCIPAL_URL): _resolve_principal_path,
+    PropertyTag(DAV, DavProp.CURRENT_USER_PRINCIPAL): lambda ctx: (
+        ctx.current_user_principal
+    ),
+    PropertyTag(DAV, DavProp.PRINCIPAL_URL): lambda ctx: ctx.principal_path,
     PropertyTag(DAV, DavProp.OWNER): _resolve_owner,
     PropertyTag(DAV, DavProp.GROUP): lambda _ctx: "",
     PropertyTag(DAV, DavProp.SUPPORTED_PRIVILEGE_SET): lambda _ctx: list(
@@ -239,7 +237,9 @@ def _evaluate_target(
 async def _safe_get_principal(
     principal_store: PrincipalStore, user_id: str | None
 ) -> PrincipalInfo | None:
-    """Look up `user_id` in `principal_store`, returning None if unregistered."""
+    """Look up `user_id` in `principal_store`, returning None if unauthenticated or unregistered."""
+    if user_id is None:
+        return None
     try:
         return await principal_store.get_principal(user_id)
     except KeyError:

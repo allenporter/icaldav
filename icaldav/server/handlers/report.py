@@ -132,14 +132,12 @@ class ReportHandler:
         depth: str = "1",
     ) -> list[CalendarResource] | None:
         """Return child resources in `coll` where the caller holds any of `privileges`."""
-        if depth == "0" or current_user(request) is None:
+        if depth == "0":
             return None
         resources = await self.ctx.store.get_resources(coll)
         allowed = await filter_hrefs_by_privileges(
             request, self.ctx, (res.href for res in resources), privileges
         )
-        if allowed is None:
-            return None
         return [res for res in resources if res.href in allowed]
 
     async def _handle_free_busy_query(
@@ -288,10 +286,8 @@ class ReportHandler:
 
     async def _allowed_multiget_hrefs(
         self, request: web.Request, hrefs: list[str]
-    ) -> set[str] | None:
+    ) -> set[str]:
         """Return canonical hrefs from `hrefs` on which the caller holds DAV:read."""
-        if current_user(request) is None:
-            return None
         canonical_hrefs: list[str] = []
         for href in hrefs:
             try:

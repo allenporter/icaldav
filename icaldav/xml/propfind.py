@@ -228,6 +228,16 @@ def _build_supported_report_set_element(val: Sequence[PropertyTag]) -> ET.Elemen
     return srs
 
 
+def _build_principal_ref_element(name: str, val: str) -> ET.Element:
+    """Build `<DAV:current-user-principal>` (RFC 5397 §3) or `<DAV:principal-URL>`."""
+    elem = ET.Element(qname(DAV, name))
+    if name == DavProp.CURRENT_USER_PRINCIPAL and not val:
+        ET.SubElement(elem, qname(DAV, "unauthenticated"))
+    else:
+        ET.SubElement(elem, DAV_HREF).text = val
+    return elem
+
+
 def _build_dav_property(name: str, val: Any) -> ET.Element | None:
     if (acl_elem := build_dav_acl_property(name, val)) is not None:
         return acl_elem
@@ -241,9 +251,7 @@ def _build_dav_property(name: str, val: Any) -> ET.Element | None:
         return etag_elem
 
     if name in (DavProp.CURRENT_USER_PRINCIPAL, DavProp.PRINCIPAL_URL):
-        elem = ET.Element(qname(DAV, name))
-        ET.SubElement(elem, DAV_HREF).text = val
-        return elem
+        return _build_principal_ref_element(name, val)
 
     if name == DavProp.SUPPORTED_REPORT_SET:
         return _build_supported_report_set_element(val)

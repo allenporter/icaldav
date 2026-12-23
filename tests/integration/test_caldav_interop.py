@@ -274,7 +274,7 @@ async def test_sync_manager_incremental_delete(
 async def test_external_target_over_real_http() -> None:
     """Self-test `ExternalCalDavTarget` over real loopback TCP HTTP + teardown DELETE."""
     store = MemoryStore()
-    app = create_app(store)
+    app = create_app(store, default_user="user")
     observed_deletes: list[str] = []
 
     @web.middleware

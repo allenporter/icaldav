@@ -11,7 +11,7 @@ from icaldav.store.memory import MemoryStore
 async def test_resource_get_put_delete_flow() -> None:
     """Test full HTTP GET, PUT, and DELETE flow on calendar resources."""
     store = MemoryStore()
-    app = create_app(store)
+    app = create_app(store, default_user="user")
     async with TestClient(TestServer(app)) as client:
         # GET non-existent returns 404
         assert (await client.get("/work/event1.ics")).status == 404
@@ -44,7 +44,7 @@ async def test_resource_get_put_delete_flow() -> None:
 async def test_resource_preconditions() -> None:
     """Test If-Match and If-None-Match HTTP conditional requests."""
     store = MemoryStore()
-    app = create_app(store)
+    app = create_app(store, default_user="user")
     ics_payload = (
         "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:123\r\nEND:VEVENT\r\nEND:VCALENDAR"
     )
@@ -99,7 +99,7 @@ async def test_resource_preconditions() -> None:
 async def test_resource_copy_and_move() -> None:
     """Test COPY and MOVE HTTP handlers on resources."""
     store = MemoryStore()
-    app = create_app(store)
+    app = create_app(store, default_user="user")
     ics_payload = (
         "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:123\r\nEND:VEVENT\r\nEND:VCALENDAR"
     )
@@ -198,7 +198,7 @@ async def test_resource_copy_and_move() -> None:
 async def test_resource_proppatch() -> None:
     """Test PROPPATCH HTTP handler on resources."""
     store = MemoryStore()
-    app = create_app(store)
+    app = create_app(store, default_user="user")
     ics_payload = (
         "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:123\r\nEND:VEVENT\r\nEND:VCALENDAR"
     )
@@ -284,7 +284,7 @@ async def test_resource_copy_destination_validation_edge_cases(
 ) -> None:
     """RFC 4918 §8.3 & §10.3: strict Destination Simple-ref and origin validation."""
     store = MemoryStore()
-    app = create_app(store)
+    app = create_app(store, default_user="user")
     ics_payload = (
         "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n"
         "BEGIN:VEVENT\r\nUID:dest-test\r\nEND:VEVENT\r\nEND:VCALENDAR"
@@ -304,7 +304,7 @@ async def test_resource_copy_destination_validation_edge_cases(
 async def test_resource_copy_same_origin_absolute_destination_succeeds() -> None:
     """RFC 4918 §10.3: same-origin absolute Destination URI succeeds with 201."""
     store = MemoryStore()
-    app = create_app(store)
+    app = create_app(store, default_user="user")
     ics_payload = (
         "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n"
         "BEGIN:VEVENT\r\nUID:abs-ok\r\nEND:VEVENT\r\nEND:VCALENDAR"

@@ -57,7 +57,7 @@ VTODO_ICS = (
 async def client_and_base():
     """Create a test client connected to a CalDavRouter with sample data."""
     store = MemoryStore()
-    app = create_app(store)
+    app = create_app(store, default_user="user")
     server = TestServer(app)
     async with (
         TestClient(server) as test_http_client,
@@ -149,7 +149,7 @@ async def test_calendar_multiget_missing_href(client_and_base) -> None:
 async def test_mkcalendar() -> None:
     """MKCALENDAR creates a new collection that can be queried with PROPFIND."""
     store = MemoryStore()
-    app = create_app(store)
+    app = create_app(store, default_user="user")
     server = TestServer(app)
     async with TestClient(server) as test_http_client:
         # MKCALENDAR
@@ -167,7 +167,7 @@ async def test_mkcalendar() -> None:
 async def test_mkcalendar_duplicate() -> None:
     """MKCALENDAR on existing collection returns 405."""
     store = MemoryStore()
-    app = create_app(store)
+    app = create_app(store, default_user="user")
     server = TestServer(app)
     async with TestClient(server) as test_http_client:
         # Create once
@@ -183,7 +183,7 @@ async def test_mkcalendar_duplicate() -> None:
 async def test_well_known_caldav_redirect() -> None:
     """/.well-known/caldav returns 301 redirect to /."""
     store = MemoryStore()
-    app = create_app(store)
+    app = create_app(store, default_user="user")
     server = TestServer(app)
     async with TestClient(server) as test_http_client:
         resp = await test_http_client.get("/.well-known/caldav", allow_redirects=False)
@@ -195,7 +195,7 @@ async def test_well_known_caldav_redirect() -> None:
 async def test_sync_collection_delta_tombstones() -> None:
     """Test sync-collection loopback returns initial resources and deleted tombstones."""
     store = MemoryStore()
-    app = create_app(store)
+    app = create_app(store, default_user="user")
     server = TestServer(app)
     async with (
         TestClient(server) as test_http_client,
