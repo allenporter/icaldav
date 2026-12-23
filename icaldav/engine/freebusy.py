@@ -9,7 +9,7 @@ RFC References:
 
 from collections import defaultdict
 from collections.abc import Iterable
-from datetime import UTC, datetime, tzinfo
+from datetime import UTC, datetime, timedelta, tzinfo
 
 from ical.calendar import Calendar
 from ical.calendar_stream import IcsCalendarStream
@@ -18,9 +18,17 @@ from ical.exceptions import CalendarError
 from ical.freebusy import FreeBusy
 from ical.types.period import FreeBusyType, Period
 
-from icaldav.engine.filter import TimeRange, parse_time_range, to_utc
+from icaldav.engine.filter import (
+    MAX_EXPANSION_RANGE,
+    ExpansionLimitError,
+    TimeRange,
+    parse_time_range,
+    to_utc,
+)
 
 _FREEBUSY_PRODID = "-//icaldav//CalDAV Server//EN"
+MAX_FREE_BUSY_INSTANCES = 50_000
+"""Maximum total VEVENT occurrences expanded across a single free-busy-query."""
 
 
 def _event_fbtype(event: Event) -> FreeBusyType | None:
@@ -55,11 +63,19 @@ def _collect_event_periods(
     end_dt: datetime,
     default_tz: tzinfo,
     buckets: dict[FreeBusyType, list[tuple[datetime, datetime]]],
-) -> None:
+    *,
+    total_count: int,
+    max_instances: int,
+) -> int:
     """Collect clamped busy intervals from VEVENTs (including recurrences) into `buckets`."""
     if not calendar.events:
-        return
+        return total_count
     for event in calendar.timeline_tz(default_tz).overlapping(start_dt, end_dt):
+        total_count += 1
+        if total_count > max_instances:
+            raise ExpansionLimitError(
+                f"Free-busy recurrence expansion exceeds limit of {max_instances} instances"
+            )
         fbtype = _event_fbtype(event)
         if fbtype is None:
             continue
@@ -68,6 +84,7 @@ def _collect_event_periods(
         clamped = _clamp_interval(ev_start, ev_end, start_dt, end_dt)
         if clamped is not None:
             buckets[fbtype].append(clamped)
+    return total_count
 
 
 def _collect_vfreebusy_periods(
@@ -118,6 +135,8 @@ def build_free_busy_calendar(
     *,
     default_tz: tzinfo = UTC,
     now: datetime | None = None,
+    max_span: timedelta | None = MAX_EXPANSION_RANGE,
+    max_instances: int = MAX_FREE_BUSY_INSTANCES,
 ) -> str:
     """Compute a VCALENDAR containing one VFREEBUSY component for `ics_items` over `time_range`.
 
@@ -130,19 +149,36 @@ def build_free_busy_calendar(
         time_range: Bounded UTC TimeRange specifying `[start, end)`.
         default_tz: Timezone for resolving floating DATE-TIME and DATE values.
         now: Optional UTC timestamp for `DTSTAMP` (defaults to current UTC time).
+        max_span: Optional maximum allowed duration for `[start, end)`.
+        max_instances: Maximum total VEVENT occurrences expanded across all resources.
 
     Returns:
         Serialized RFC 5545 VCALENDAR string containing exactly one VFREEBUSY component.
+
+    Raises:
+        InvalidFilterError: If required bounds are missing, malformed, or `end <= start`.
+        ExpansionLimitError: If the time range or expanded occurrence count exceeds limits.
     """
-    start_dt, end_dt = parse_time_range(time_range, require_both=True)
+    start_dt, end_dt = parse_time_range(
+        time_range, require_both=True, max_span=max_span
+    )
     buckets: dict[FreeBusyType, list[tuple[datetime, datetime]]] = defaultdict(list)
+    total_count = 0
 
     for ics_data in ics_items:
         try:
             calendar = IcsCalendarStream.calendar_from_ics(ics_data)
         except (CalendarError, ValueError):
             continue
-        _collect_event_periods(calendar, start_dt, end_dt, default_tz, buckets)
+        total_count = _collect_event_periods(
+            calendar,
+            start_dt,
+            end_dt,
+            default_tz,
+            buckets,
+            total_count=total_count,
+            max_instances=max_instances,
+        )
         _collect_vfreebusy_periods(calendar, start_dt, end_dt, default_tz, buckets)
 
     sorted_intervals = sorted(

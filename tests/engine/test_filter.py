@@ -1,11 +1,13 @@
 """Unit tests for iCalendar content filtering."""
 
+from datetime import timedelta
 from zoneinfo import ZoneInfo
 
 import pytest
 
 from icaldav.engine.filter import (
     CompFilter,
+    ExpansionLimitError,
     InvalidFilterError,
     ParamFilter,
     PropFilter,
@@ -1086,3 +1088,66 @@ def test_parse_time_range_allows_open_ended_sentinel_boundaries(tr: TimeRange) -
     """Open-ended time ranges at min/max UTC boundaries remain valid per RFC 4791 §9.9."""
     start_dt, end_dt = parse_time_range(tr)
     assert start_dt <= end_dt
+
+
+def test_parse_time_range_enforces_max_span_only_when_bounded() -> None:
+    """max_span allows exact boundary and open-ended ranges, rejects longer spans, keeps InvalidFilterError."""
+    start_dt, end_dt = parse_time_range(
+        TimeRange(start="20260101T000000Z", end="20260102T000000Z"),
+        max_span=timedelta(days=1),
+    )
+    assert end_dt - start_dt == timedelta(days=1)
+
+    with pytest.raises(ExpansionLimitError, match="maximum allowed duration"):
+        parse_time_range(
+            TimeRange(start="20260101T000000Z", end="20260102T000001Z"),
+            max_span=timedelta(days=1),
+        )
+
+    with pytest.raises(InvalidFilterError, match="greater than"):
+        parse_time_range(
+            TimeRange(start="20260101T000000Z", end="20260101T000000Z"),
+            max_span=timedelta(days=1),
+        )
+
+    parse_time_range(TimeRange(start="20260101T000000Z"), max_span=timedelta(days=1))
+    parse_time_range(TimeRange(end="20260101T000000Z"), max_span=timedelta(days=1))
+
+
+def test_validate_comp_filter_recurses_max_span_and_skips_prop_filter() -> None:
+    """validate_comp_filter enforces max_span on nested comp-filters, honors custom max_span, ignores prop-filters."""
+    wide_tr = TimeRange(start="20200101T000000Z", end="20300101T000000Z")
+    nested_comp = CompFilter(
+        name="VCALENDAR",
+        comp_filters=[CompFilter(name="VEVENT", time_range=wide_tr)],
+    )
+    with pytest.raises(ExpansionLimitError):
+        validate_comp_filter(nested_comp)
+
+    validate_comp_filter(nested_comp, max_span=None)
+
+    prop_only = CompFilter(
+        name="VCALENDAR",
+        comp_filters=[
+            CompFilter(
+                name="VEVENT",
+                prop_filters=[PropFilter(name="DTSTART", time_range=wide_tr)],
+            )
+        ],
+    )
+    validate_comp_filter(prop_only)
+
+
+def test_matches_comp_filter_propagates_expansion_limit_error() -> None:
+    """ExpansionLimitError is re-raised rather than swallowed as a non-match."""
+    wide_filter = CompFilter(
+        name="VCALENDAR",
+        comp_filters=[
+            CompFilter(
+                name="VEVENT",
+                time_range=TimeRange(start="20200101T000000Z", end="20300101T000000Z"),
+            )
+        ],
+    )
+    with pytest.raises(ExpansionLimitError):
+        matches_comp_filter(VEVENT_ICS, wide_filter)
