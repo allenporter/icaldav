@@ -311,3 +311,129 @@ async def test_report_malformed_principal_search_and_multiget_return_400() -> No
         b"<C:calendar-multiget xmlns:C='urn:ietf:params:xml:ns:caldav'><broken",
     )
     assert resp_mg.status == 400
+
+
+def _single_sync_token(root: ET.Element) -> str:
+    """Assert exactly one non-empty `<DAV:sync-token>` element exists and return it."""
+    tokens = root.findall(qname(DAV, "sync-token"))
+    assert len(tokens) == 1 and tokens[0].text
+    return tokens[0].text
+
+
+def _index_unique_responses(root: ET.Element) -> dict[str, ET.Element]:
+    """Index `<DAV:response>` elements by `<DAV:href>`, rejecting missing or duplicate hrefs."""
+    by_href: dict[str, ET.Element] = {}
+    for resp in root.findall(qname(DAV, "response")):
+        href = resp.findtext(qname(DAV, "href"))
+        assert href
+        assert href not in by_href, f"Duplicate DAV:response for {href!r}"
+        by_href[href] = resp
+    return by_href
+
+
+def _assert_changed_200_propstat(resp: ET.Element) -> None:
+    """Assert a changed member response has a 200 OK propstat with getetag and no direct status."""
+    assert resp.find(qname(DAV, "status")) is None
+    propstats = resp.findall(qname(DAV, "propstat"))
+    assert len(propstats) == 1
+    assert propstats[0].findtext(qname(DAV, "status")) == "HTTP/1.1 200 OK"
+    assert (
+        propstats[0].find(f"{qname(DAV, 'prop')}/{qname(DAV, 'getetag')}") is not None
+    )
+
+
+@pytest.mark.asyncio
+async def test_report_sync_collection_delta_pagination_emits_507_and_error() -> None:
+    """RFC 6578 §3.6/§3.7: truncated delta page emits 200, 404, 507 + error condition, and intermediate token."""
+    store = MemoryStore()
+    app = create_app(store, default_user="user")
+    headers_ics = {"Content-Type": "text/calendar"}
+    headers_xml = {"Depth": "0", "Content-Type": "application/xml"}
+
+    def _ics(uid: str, summary: str) -> str:
+        return (
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\n"
+            f"UID:{uid}\r\nSUMMARY:{summary}\r\nEND:VEVENT\r\nEND:VCALENDAR"
+        )
+
+    def _sync_body(token: str, limit: int) -> bytes:
+        tok_xml = (
+            f"<D:sync-token>{token}</D:sync-token>" if token else "<D:sync-token/>"
+        )
+        return (
+            '<D:sync-collection xmlns:D="DAV:">'
+            f"{tok_xml}<D:sync-level>1</D:sync-level>"
+            f"<D:limit><D:nresults>{limit}</D:nresults></D:limit>"
+            "<D:prop><D:getetag/></D:prop></D:sync-collection>"
+        ).encode()
+
+    async with TestClient(TestServer(app)) as client:
+        for name, uid in (("z.ics", "uid-z"), ("m.ics", "uid-m"), ("a.ics", "uid-a")):
+            resp = await client.put(
+                f"/work/{name}", data=_ics(uid, name), headers=headers_ics
+            )
+            assert resp.status == 201
+
+        init = await client.request(
+            "REPORT", "/work/", data=_sync_body("", 10), headers=headers_xml
+        )
+        assert init.status == 207
+        tok0 = _single_sync_token(ET.fromstring(await init.read()))
+
+        assert (
+            await client.put(
+                "/work/z.ics", data=_ics("uid-z", "updated"), headers=headers_ics
+            )
+        ).status in (200, 204)
+        assert (await client.delete("/work/m.ics")).status in (200, 204)
+        assert (
+            await client.put(
+                "/work/b.ics", data=_ics("uid-b", "new"), headers=headers_ics
+            )
+        ).status == 201
+
+        p1 = await client.request(
+            "REPORT", "/work/", data=_sync_body(tok0, 2), headers=headers_xml
+        )
+        assert p1.status == 207
+        p1_root = ET.fromstring(await p1.read())
+        p1_by_href = _index_unique_responses(p1_root)
+        assert set(p1_by_href) == {"/work/z.ics", "/work/m.ics", "/work/"}
+        _assert_changed_200_propstat(p1_by_href["/work/z.ics"])
+        assert p1_by_href["/work/m.ics"].find(qname(DAV, "propstat")) is None
+        assert (
+            p1_by_href["/work/m.ics"].findtext(qname(DAV, "status"))
+            == "HTTP/1.1 404 Not Found"
+        )
+        trunc = p1_by_href["/work/"]
+        assert trunc.find(qname(DAV, "propstat")) is None
+        assert (
+            trunc.findtext(qname(DAV, "status")) == "HTTP/1.1 507 Insufficient Storage"
+        )
+        assert (
+            trunc.find(
+                f"{qname(DAV, 'error')}/{qname(DAV, 'number-of-matches-within-limits')}"
+            )
+            is not None
+        )
+        tok1 = _single_sync_token(p1_root)
+        assert tok1 != tok0
+
+        p2 = await client.request(
+            "REPORT", "/work/", data=_sync_body(tok1, 2), headers=headers_xml
+        )
+        assert p2.status == 207
+        p2_root = ET.fromstring(await p2.read())
+        p2_by_href = _index_unique_responses(p2_root)
+        assert set(p2_by_href) == {"/work/b.ics"}
+        _assert_changed_200_propstat(p2_by_href["/work/b.ics"])
+        tok2 = _single_sync_token(p2_root)
+        assert tok2 != tok1
+
+        done = await client.request(
+            "REPORT", "/work/", data=_sync_body(tok2, 2), headers=headers_xml
+        )
+        assert done.status == 207
+        done_root = ET.fromstring(await done.read())
+        assert done_root.findall(qname(DAV, "response")) == []
+        assert _single_sync_token(done_root) == tok2

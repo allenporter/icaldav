@@ -3,54 +3,68 @@ rfc: 6578
 title: "WebDAV Collection Synchronization"
 spec_url: "https://datatracker.ietf.org/doc/html/rfc6578"
 sections:
-  - id: "3.1"
-    title: "sync-collection REPORT Request"
-    requirements:
-      - id: "REQ-6578-3.1-1"
-        summary: "Must parse <DAV:sync-collection> REPORT request containing <DAV:sync-token> element."
-        status: "implemented"
-        maturity: "production_grade"
-        invariants: ["I-SYNC-003", "I-SYNC-005"]
-        details: "parse_sync_collection parses sync_token string and optional limit parameters; verified by compliance test suite."
-
   - id: "3.2"
-    title: "sync-collection REPORT Response"
+    title: "DAV:sync-collection Report"
     requirements:
       - id: "REQ-6578-3.2-1"
-        summary: "Must return 207 Multi-Status XML response containing updated resource ETags."
-        status: "implemented"
-        maturity: "production_grade"
-        invariants: ["I-SYNC-001", "I-SYNC-002"]
-        details: "build_report_response constructs Multi-Status XML containing href and getetag for modified items; verified by compliance suite."
-
-      - id: "REQ-6578-3.2-2"
-        summary: "Must include deleted resource tombstones with 404 HTTP status responses in sync diff payload."
-        status: "implemented"
-        maturity: "production_grade"
-        invariants: ["I-SYNC-002"]
-        details: "Tombstone tracking on deletion implemented in SQLiteStore and MemoryStore; verified by RFC 6578 compliance tests."
-
-  - id: "3.7"
-    title: "Truncation and Pagination (<DAV:limit>)"
-    requirements:
-      - id: "REQ-6578-3.7-1"
-        summary: "Must parse <DAV:limit><DAV:nresults> element in sync-collection REPORT requests."
-        status: "implemented"
-        maturity: "production_grade"
-        details: "SyncCollectionQuery and parse_sync_collection parse integer nresults limit; verified by compliance suite."
-
-      - id: "REQ-6578-3.7-2"
-        summary: "Must support multi-page token pagination and return intermediate sync tokens when results are truncated."
+        summary: "Must parse <DAV:sync-collection> REPORT request containing <DAV:sync-token>, <DAV:sync-level>, and <DAV:prop>, and enforce Depth:0 and valid sync tokens."
         status: "implemented"
         maturity: "production_grade"
         invariants: ["I-SYNC-004"]
-        details: "Server emits intermediate sync tokens on limit truncation with has_more flag in SyncChanges and ReportMultiStatus; SQLiteStore and MemoryStore support sequential iteration; CalDavClient supports auto-pagination; verified by store contract and compliance test suites."
+        details: "parse_sync_collection validates required elements and optional limit; ReportHandler enforces Depth:0, sync-level '1'/'infinite', and collection-scoped valid-sync-token errors."
 
-  - id: "6.1"
-    title: "DAV:sync-token Property"
-    requirements:
-      - id: "REQ-6578-6.1-1"
-        summary: "Must advertise DAV:sync-token property on collection resources."
+      - id: "REQ-6578-3.2-2"
+        summary: "Must return 207 Multi-Status XML response containing updated resource ETags and a valid URI sync-token."
         status: "implemented"
         maturity: "production_grade"
-        details: "PROPFIND responses output <DAV:sync-token> element containing URI formatted state token; verified by RFC 6578 compliance tests."
+        invariants: ["I-SYNC-001", "I-SYNC-002"]
+        details: "build_report_response constructs Multi-Status XML containing href, getetag, and sync-token for initial and incremental responses; verified by compliance suite."
+
+      - id: "REQ-6578-3.2-3"
+        summary: "Must include deleted resource tombstones with direct 404 HTTP status responses and collapse multi-changes in delta responses."
+        status: "implemented"
+        maturity: "production_grade"
+        invariants: ["I-SYNC-002", "I-SYNC-003"]
+        details: "SQLiteStore (and MemoryStore) tracks deletion tombstones and build_report_response emits direct 404 responses without propstat; verified by RFC 6578 compliance tests."
+
+      - id: "REQ-6578-3.2-4"
+        summary: "Client must process direct 404 tombstone responses for removed members in sync-collection reports."
+        status: "partially_implemented"
+        maturity: "prototype"
+        details: "parse_sync_collection_response currently discards direct 404 tombstone entries lacking a 200 propstat."
+
+  - id: "3.6"
+    title: "Truncation of Results"
+    requirements:
+      - id: "REQ-6578-3.6-1"
+        summary: "Server must return 207 with a 507 Insufficient Storage response for the request-URI and an intermediate sync token when results are truncated."
+        status: "implemented"
+        maturity: "production_grade"
+        invariants: ["I-SYNC-005"]
+        details: "SQLiteStore/MemoryStore order initial and delta sync by (token_id, path) and emit intermediate tokens with has_more=True; build_report_response emits 507 with DAV:number-of-matches-within-limits."
+
+      - id: "REQ-6578-3.6-2"
+        summary: "Client must handle 507 Insufficient Storage truncation responses on the request-URI."
+        status: "partially_implemented"
+        maturity: "prototype"
+        details: "parse_sync_collection_response does not parse 507 truncation entries and CalDavClient.sync_collection(auto_paginate=True) stops on repeated token rather than absence of 507."
+
+  - id: "3.7"
+    title: "Limiting Results"
+    requirements:
+      - id: "REQ-6578-3.7-1"
+        summary: "Must parse <DAV:limit><DAV:nresults> element in sync-collection REPORT requests and limit results accordingly."
+        status: "implemented"
+        maturity: "production_grade"
+        invariants: ["I-SYNC-005"]
+        details: "SyncCollectionQuery and parse_sync_collection parse positive ASCII integer nresults limits; verified by handler and spec compliance tests."
+
+  - id: "4"
+    title: "DAV:sync-token Property"
+    requirements:
+      - id: "REQ-6578-4-1"
+        summary: "Must define DAV:sync-token property matching the sync-collection REPORT token on collection resources."
+        status: "implemented"
+        maturity: "production_grade"
+        invariants: ["I-SYNC-001"]
+        details: "PROPFIND responses output <DAV:sync-token> element containing collection-scoped URI state token; verified by RFC 6578 compliance tests."

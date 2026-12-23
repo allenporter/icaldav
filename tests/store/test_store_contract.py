@@ -590,3 +590,86 @@ async def test_store_same_collection_move_paginated_sync_lossless(
             break
     assert seen_changed == ["/work/new.ics"]
     assert seen_deleted == ["/work/old.ics"]
+
+
+async def test_store_paginated_sync_orders_by_token_id_with_exact_tokens(
+    store: LocalStore,
+) -> None:
+    """LocalStore contract (RFC 6578 §3.6/§3.7): paginate in token_id order with exact page tokens."""
+    coll = CollectionPath.parse("/work")
+    await store.create_collection(coll)
+
+    for name, uid in (("z.ics", "uid-z"), ("m.ics", "uid-m"), ("a.ics", "uid-a")):
+        await store.save_resource(
+            CalendarResource(
+                path=ResourcePath.parse(f"/work/{name}"),
+                etag=f"etag-{name}",
+                ics_data=f"BEGIN:VCALENDAR\nUID:{uid}\nEND:VCALENDAR",
+                uid=uid,
+            )
+        )
+
+    init_p1 = await store.get_changes_since(coll, sync_token=None, limit=1)
+    assert [r.href for r in init_p1.changed] == ["/work/z.ics"]
+    assert init_p1.deleted_hrefs == []
+    assert init_p1.has_more is True
+    assert init_p1.sync_token == SyncToken.for_collection(coll, 1).uri
+
+    init_p2 = await store.get_changes_since(
+        coll, sync_token=init_p1.sync_token, limit=1
+    )
+    assert [r.href for r in init_p2.changed] == ["/work/m.ics"]
+    assert init_p2.deleted_hrefs == []
+    assert init_p2.has_more is True
+    assert init_p2.sync_token == SyncToken.for_collection(coll, 2).uri
+
+    init_p3 = await store.get_changes_since(
+        coll, sync_token=init_p2.sync_token, limit=1
+    )
+    assert [r.href for r in init_p3.changed] == ["/work/a.ics"]
+    assert init_p3.deleted_hrefs == []
+    assert init_p3.has_more is False
+    assert init_p3.sync_token == SyncToken.for_collection(coll, 3).uri
+
+    # Non-alphabetical delta mutations: modify z (4), delete m (5), add b (6)
+    await store.save_resource(
+        CalendarResource(
+            path=ResourcePath.parse("/work/z.ics"),
+            etag="etag-z-v2",
+            ics_data="BEGIN:VCALENDAR\nUID:uid-z\nSUMMARY:Updated\nEND:VCALENDAR",
+            uid="uid-z",
+        )
+    )
+    assert await store.delete_resource(ResourcePath.parse("/work/m.ics")) is True
+    await store.save_resource(
+        CalendarResource(
+            path=ResourcePath.parse("/work/b.ics"),
+            etag="etag-b",
+            ics_data="BEGIN:VCALENDAR\nUID:uid-b\nEND:VCALENDAR",
+            uid="uid-b",
+        )
+    )
+
+    delta_p1 = await store.get_changes_since(
+        coll, sync_token=init_p3.sync_token, limit=2
+    )
+    assert [r.href for r in delta_p1.changed] == ["/work/z.ics"]
+    assert delta_p1.deleted_hrefs == ["/work/m.ics"]
+    assert delta_p1.has_more is True
+    assert delta_p1.sync_token == SyncToken.for_collection(coll, 5).uri
+
+    delta_p2 = await store.get_changes_since(
+        coll, sync_token=delta_p1.sync_token, limit=2
+    )
+    assert [r.href for r in delta_p2.changed] == ["/work/b.ics"]
+    assert delta_p2.deleted_hrefs == []
+    assert delta_p2.has_more is False
+    assert delta_p2.sync_token == SyncToken.for_collection(coll, 6).uri
+
+    delta_done = await store.get_changes_since(
+        coll, sync_token=delta_p2.sync_token, limit=2
+    )
+    assert delta_done.changed == []
+    assert delta_done.deleted_hrefs == []
+    assert delta_done.has_more is False
+    assert delta_done.sync_token == SyncToken.for_collection(coll, 6).uri
