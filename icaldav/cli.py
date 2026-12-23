@@ -74,6 +74,7 @@ from icaldav.client.client import CalDavClient
 from icaldav.client.exceptions import CalDavAuthError
 from icaldav.server.router import create_app
 from icaldav.store.memory import MemoryStore
+from icaldav.xml.codec import format_etag
 
 _GOOGLE_CALENDAR_SCOPE = "https://www.googleapis.com/auth/calendar"
 _GOOGLE_TOKEN_HOSTS = frozenset(
@@ -491,7 +492,7 @@ async def _client_propfind(client: CalDavClient, args: argparse.Namespace) -> in
 async def _client_get(client: CalDavClient, args: argparse.Namespace) -> int:
     """Fetch a calendar resource and print its ETag and body."""
     ics_text, etag = await client.get_resource(args.url)
-    print(f'ETag: "{etag}"\nContent:\n{ics_text}')
+    print(f"ETag: {format_etag(etag)}\nContent:\n{ics_text}")
     return 0
 
 
@@ -502,7 +503,9 @@ async def _client_put(client: CalDavClient, args: argparse.Namespace) -> int:
         return 1
     ics_content = args.file.read_text(encoding="utf-8")
     etag = await client.put_resource(args.url, ics_content)
-    print(f"Successfully uploaded '{args.file}' to {args.url} (ETag: \"{etag}\")")
+    print(
+        f"Successfully uploaded '{args.file}' to {args.url} (ETag: {format_etag(etag)})"
+    )
     return 0
 
 

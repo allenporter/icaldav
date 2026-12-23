@@ -14,6 +14,7 @@ from icaldav.server.handlers.resource import ResourceHandler
 from icaldav.server.router import create_app
 from icaldav.store.memory import MemoryStore
 from icaldav.store.principal import InMemoryPrincipalStore
+from icaldav.store.types import CalendarResource, ResourcePath
 from icaldav.xml.namespaces import DAV, qname
 
 from ..conftest import ClientFactory, ServerTestClient, StalledBodyFactory
@@ -565,3 +566,24 @@ async def test_resource_proppatch_error_precedence(
     assert resp.status == 403
     root = ET.fromstring(await resp.read())
     assert root.find(f".//{qname(DAV, 'need-privileges')}") is not None
+
+
+@pytest.mark.asyncio
+async def test_resource_get_preserves_weak_etag(
+    store: MemoryStore,
+    make_client: ClientFactory,
+) -> None:
+    """GET returns a stored weak ETag (W/"...") without double-quoting or corrupting it."""
+    await store.create_collection("/work")
+    await store.save_resource(
+        CalendarResource(
+            path=ResourcePath.parse("/work/weak.ics"),
+            etag='W/"weak-1"',
+            ics_data="BEGIN:VCALENDAR\r\nVERSION:2.0\r\nEND:VCALENDAR\r\n",
+            uid="weak-1",
+        )
+    )
+    client = await make_client()
+    resp = await client.get("/work/weak.ics")
+    assert resp.status == 200
+    assert resp.headers["ETag"] == 'W/"weak-1"'

@@ -20,6 +20,7 @@ from icaldav.xml.acl import build_dav_acl_property
 from icaldav.xml.codec import (
     append_propstat,
     decode_infoset,
+    format_etag,
     is_infoset_value,
     parse_clark_tag,
     parse_http_status,
@@ -28,6 +29,7 @@ from icaldav.xml.codec import (
     qname_tag,
     serialize_xml,
     strip_infoset_prefix,
+    unquote_etag,
 )
 from icaldav.xml.namespaces import (
     CALDAV,
@@ -126,9 +128,9 @@ class PropfindItem:
 
     @property
     def normalized_etag(self) -> str | None:
-        """Return the DAV:getetag property value stripped of surrounding quotes."""
+        """Return the DAV:getetag property value stripped of surrounding quotes (preserving weak ETags)."""
         raw = self.etag
-        return raw.strip('"') if raw is not None else None
+        return unquote_etag(raw) if raw is not None else None
 
     @property
     def resource_path(self) -> ResourcePath:
@@ -293,7 +295,7 @@ def _build_dav_property(name: str, val: Any) -> ET.Element | None:
 
     if name == DavProp.GETETAG:
         etag_elem = ET.Element(qname(DAV, DavProp.GETETAG))
-        etag_elem.text = f'"{val.strip('"')}"'
+        etag_elem.text = format_etag(val)
         return etag_elem
 
     if name in (DavProp.CURRENT_USER_PRINCIPAL, DavProp.PRINCIPAL_URL):

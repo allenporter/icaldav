@@ -4,7 +4,7 @@ import asyncio
 import json
 import time
 import warnings
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -26,6 +26,8 @@ from icaldav.client.exceptions import CalDavAuthError, CalDavError
 from icaldav.engine.models import ReportMultiStatus, ReportResource
 from icaldav.server.router import create_app
 from icaldav.store.memory import MemoryStore
+from icaldav.store.types import PropertyTag
+from icaldav.xml.namespaces import DAV
 from icaldav.xml.report import build_report_response, parse_sync_collection
 
 
@@ -510,17 +512,383 @@ async def test_client_persists_rotated_refresh_token_to_auth_store(
 
 
 @pytest.mark.asyncio
-async def test_client_insecure_auth_warning_points_to_caller() -> None:
-    """Test insecure HTTP credential warning stacklevel points to the caller."""
-    app, _, _ = _make_oauth_app()
+@pytest.mark.parametrize(
+    ("method", "response_factory", "call"),
+    [
+        (
+            "PROPFIND",
+            _multistatus_response,
+            lambda c, u: c.propfind(u, depth=0),
+        ),
+        (
+            "GET",
+            lambda: web.Response(status=200, text="BEGIN:VCALENDAR\r\nEND:VCALENDAR"),
+            lambda c, u: c.get_resource(u),
+        ),
+        (
+            "COPY",
+            lambda: web.Response(status=201),
+            lambda c, u: c.copy_resource(u, f"{u}-copy"),
+        ),
+    ],
+    ids=["propfind", "get_resource", "copy_resource"],
+)
+async def test_client_insecure_auth_warning_points_to_caller(
+    method: str,
+    response_factory: Callable[[], web.Response],
+    call: Callable[[CalDavClient, str], Awaitable[object]],
+) -> None:
+    """Test insecure HTTP credential warning points to the caller across helper depths."""
+
+    async def handle_any(_request: web.Request) -> web.Response:
+        return response_factory()
+
+    app = web.Application()
+    app.router.add_route(method, "/work", handle_any)
 
     async with TestServer(app) as server, TestClient(server) as test_client:
+        url = str(server.make_url("/work"))
         async with CalDavClient(
             session=test_client.session, auth=BearerAuth("plain-http-token")
         ) as c:
             with warnings.catch_warnings(record=True) as caught:
                 warnings.simplefilter("always")
-                await c.propfind(str(server.make_url("/work")), depth=0)
+                await call(c, url)
 
     assert len(caught) == 1
     assert caught[0].filename == __file__
+
+
+_MULTISTATUS_CALLS: list[
+    tuple[str, str, Callable[[CalDavClient, str], Awaitable[object]]]
+] = [
+    ("propfind", "PROPFIND", lambda c, u: c.propfind(u, depth=0)),
+    (
+        "proppatch",
+        "PROPPATCH",
+        lambda c, u: c.proppatch(u, set_props={PropertyTag(DAV, "displayname"): "x"}),
+    ),
+    ("calendar_query", "REPORT", lambda c, u: c.calendar_query(u)),
+    ("calendar_multiget", "REPORT", lambda c, u: c.calendar_multiget(u, hrefs=[u])),
+    (
+        "principal_property_search",
+        "REPORT",
+        lambda c, u: c.principal_property_search(u, match="alice"),
+    ),
+    ("sync_collection", "REPORT", lambda c, u: c.sync_collection(u)),
+]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("_name", "http_method", "call"),
+    _MULTISTATUS_CALLS,
+    ids=[name for name, _, _ in _MULTISTATUS_CALLS],
+)
+@pytest.mark.parametrize(
+    ("bad_status", "response_factory"),
+    [
+        (
+            200,
+            lambda: web.Response(
+                status=200, text="<html>login</html>", content_type="text/html"
+            ),
+        ),
+        (204, lambda: web.Response(status=204)),
+    ],
+    ids=["200-html", "204-no-content"],
+)
+async def test_multistatus_methods_reject_non_207_status(
+    _name: str,
+    http_method: str,
+    call: Callable[[CalDavClient, str], Awaitable[object]],
+    bad_status: int,
+    response_factory: Callable[[], web.Response],
+) -> None:
+    """Multistatus methods reject non-207 2xx responses (such as 200 HTML login pages)."""
+
+    async def handle(_request: web.Request) -> web.Response:
+        return response_factory()
+
+    app = web.Application()
+    app.router.add_route(http_method, "/work/", handle)
+
+    async with (
+        TestServer(app) as server,
+        TestClient(server) as test_client,
+        CalDavClient(session=test_client.session) as client,
+    ):
+        with pytest.raises(aiohttp.ClientResponseError, match="Expected HTTP 207") as e:
+            await call(client, str(server.make_url("/work/")))
+
+    assert e.value.status == bad_status
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("http_method", "call"),
+    [
+        ("GET", lambda c, u: c.get_resource(u)),
+        (
+            "REPORT",
+            lambda c, u: c.free_busy_query(u, "20260101T000000Z", "20260102T000000Z"),
+        ),
+    ],
+    ids=["get_resource", "free_busy_query"],
+)
+@pytest.mark.parametrize("bad_status", [204, 207])
+async def test_200_methods_reject_non_200_status(
+    http_method: str,
+    call: Callable[[CalDavClient, str], Awaitable[object]],
+    bad_status: int,
+) -> None:
+    """GET and free-busy-query reject non-200 2xx responses."""
+
+    async def handle(_request: web.Request) -> web.Response:
+        return web.Response(status=bad_status)
+
+    app = web.Application()
+    app.router.add_route(http_method, "/work/", handle)
+
+    async with (
+        TestServer(app) as server,
+        TestClient(server) as test_client,
+        CalDavClient(session=test_client.session) as client,
+    ):
+        with pytest.raises(aiohttp.ClientResponseError, match="Expected HTTP 200") as e:
+            await call(client, str(server.make_url("/work/")))
+
+    assert e.value.status == bad_status
+
+
+@pytest.mark.asyncio
+async def test_expected_status_preserves_401_and_404_errors() -> None:
+    """401 still raises CalDavAuthError and 404 keeps aiohttp's status error."""
+
+    async def handle_401(_request: web.Request) -> web.Response:
+        return web.Response(status=401, headers={"WWW-Authenticate": 'Basic realm="r"'})
+
+    async def handle_404(_request: web.Request) -> web.Response:
+        return web.Response(status=404, text="Missing")
+
+    app = web.Application()
+    app.router.add_route("PROPFIND", "/auth", handle_401)
+    app.router.add_route("PROPFIND", "/missing", handle_404)
+
+    async with (
+        TestServer(app) as server,
+        TestClient(server) as test_client,
+        CalDavClient(session=test_client.session) as client,
+    ):
+        with pytest.raises(CalDavAuthError) as auth_exc:
+            await client.propfind(str(server.make_url("/auth")))
+        assert auth_exc.value.status == 401
+
+        with pytest.raises(aiohttp.ClientResponseError) as nf_exc:
+            await client.propfind(str(server.make_url("/missing")))
+        assert nf_exc.value.status == 404
+
+
+_IF_MATCH_CALLS: list[
+    tuple[
+        str,
+        str,
+        Callable[[], web.Response],
+        Callable[[CalDavClient, str, str | None], Awaitable[object]],
+    ]
+] = [
+    (
+        "put_resource",
+        "PUT",
+        lambda: web.Response(status=204),
+        lambda c, u, e: c.put_resource(u, "BEGIN:VCALENDAR", e),
+    ),
+    (
+        "delete_resource",
+        "DELETE",
+        lambda: web.Response(status=204),
+        lambda c, u, e: c.delete_resource(u, e),
+    ),
+    (
+        "copy_resource",
+        "COPY",
+        lambda: web.Response(status=204),
+        lambda c, u, e: c.copy_resource(u, "/dst.ics", etag=e),
+    ),
+    (
+        "move_resource",
+        "MOVE",
+        lambda: web.Response(status=204),
+        lambda c, u, e: c.move_resource(u, "/dst.ics", etag=e),
+    ),
+    (
+        "proppatch",
+        "PROPPATCH",
+        _multistatus_response,
+        lambda c, u, e: c.proppatch(
+            u, set_props={PropertyTag(DAV, "displayname"): "x"}, etag=e
+        ),
+    ),
+]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("_name", "http_method", "response_factory", "call"),
+    _IF_MATCH_CALLS,
+    ids=[name for name, _, _, _ in _IF_MATCH_CALLS],
+)
+async def test_client_if_match_formatting(
+    _name: str,
+    http_method: str,
+    response_factory: Callable[[], web.Response],
+    call: Callable[[CalDavClient, str, str | None], Awaitable[object]],
+) -> None:
+    """All conditional client methods format If-Match consistently without corrupting weak ETags or '*'."""
+    cases: list[tuple[str | None, str | None]] = [
+        (None, None),
+        ("", None),
+        ("abc", '"abc"'),
+        ('W/"abc"', 'W/"abc"'),
+        ("*", "*"),
+        (" * ", "*"),
+    ]
+    seen: list[str | None] = []
+
+    async def handle(request: web.Request) -> web.Response:
+        seen.append(request.headers.get("If-Match"))
+        return response_factory()
+
+    app = web.Application()
+    app.router.add_route(http_method, "/item.ics", handle)
+
+    async with (
+        TestServer(app) as server,
+        TestClient(server) as test_client,
+        CalDavClient(session=test_client.session) as client,
+    ):
+        url = str(server.make_url("/item.ics"))
+        for etag_arg, _ in cases:
+            await call(client, url, etag_arg)
+
+    assert seen == [expected for _, expected in cases]
+
+
+@pytest.mark.asyncio
+async def test_client_rejects_whitespace_only_etag_in_if_match() -> None:
+    """Whitespace-only etag fails loudly before creating or using a session."""
+    client = CalDavClient()
+    with pytest.raises(ValueError, match="whitespace-only"):
+        await client.put_resource("http://example.test/item.ics", "BEGIN", etag="   ")
+    with pytest.raises(ValueError, match="whitespace-only"):
+        await client.delete_resource("http://example.test/item.ics", etag="  \t ")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("http_method", "call"),
+    [
+        ("GET", lambda c, u: c.get_resource(u)),
+        ("PUT", lambda c, u: c.put_resource(u, "BEGIN:VCALENDAR")),
+    ],
+    ids=["get_resource", "put_resource"],
+)
+@pytest.mark.parametrize(
+    ("headers", "expected"),
+    [
+        ({"ETag": '"abc"'}, "abc"),
+        ({"ETag": 'W/"abc"'}, 'W/"abc"'),
+        ({"ETag": 'W/""'}, 'W/""'),
+        ({}, ""),
+    ],
+)
+async def test_client_get_and_put_preserve_weak_etags(
+    http_method: str,
+    call: Callable[[CalDavClient, str], Awaitable[tuple[str, str] | str]],
+    headers: dict[str, str],
+    expected: str,
+) -> None:
+    """get_resource and put_resource unquote strong ETags while keeping weak ETags intact."""
+
+    async def handle(_request: web.Request) -> web.Response:
+        return web.Response(status=200, text="BEGIN:VCALENDAR", headers=headers)
+
+    app = web.Application()
+    app.router.add_route(http_method, "/item.ics", handle)
+
+    async with (
+        TestServer(app) as server,
+        TestClient(server) as test_client,
+        CalDavClient(session=test_client.session) as client,
+    ):
+        result = await call(client, str(server.make_url("/item.ics")))
+
+    etag = result[1] if isinstance(result, tuple) else result
+    assert etag == expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("method", "call", "overwrite", "expected_overwrite"),
+    [
+        (
+            "COPY",
+            lambda c, s, d, ow: c.copy_resource(s, d, overwrite=ow, etag="e1"),
+            True,
+            "T",
+        ),
+        (
+            "COPY",
+            lambda c, s, d, ow: c.copy_resource(s, d, overwrite=ow, etag="e1"),
+            False,
+            "F",
+        ),
+        (
+            "MOVE",
+            lambda c, s, d, ow: c.move_resource(s, d, overwrite=ow, etag="e1"),
+            True,
+            "T",
+        ),
+        (
+            "MOVE",
+            lambda c, s, d, ow: c.move_resource(s, d, overwrite=ow, etag="e1"),
+            False,
+            "F",
+        ),
+    ],
+)
+async def test_copy_and_move_send_expected_headers(
+    method: str,
+    call: Callable[[CalDavClient, str, str, bool], Awaitable[int]],
+    overwrite: bool,
+    expected_overwrite: str,
+) -> None:
+    """copy_resource and move_resource send matching method, Destination, Overwrite, and If-Match."""
+    recorded: dict[str, str | None] = {}
+
+    async def handle(request: web.Request) -> web.Response:
+        recorded["method"] = request.method
+        recorded["destination"] = request.headers.get("Destination")
+        recorded["overwrite"] = request.headers.get("Overwrite")
+        recorded["if_match"] = request.headers.get("If-Match")
+        return web.Response(status=201)
+
+    app = web.Application()
+    app.router.add_route(method, "/src.ics", handle)
+
+    async with (
+        TestServer(app) as server,
+        TestClient(server) as test_client,
+        CalDavClient(session=test_client.session) as client,
+    ):
+        src = str(server.make_url("/src.ics"))
+        dst = str(server.make_url("/dst.ics"))
+        status = await call(client, src, dst, overwrite)
+
+    assert status == 201
+    assert recorded == {
+        "method": method,
+        "destination": dst,
+        "overwrite": expected_overwrite,
+        "if_match": '"e1"',
+    }

@@ -16,6 +16,7 @@ from icaldav.engine.acl import AccessControlEntry, SupportedPrivilege
 from icaldav.engine.filter import CompFilter, TimeRange
 from icaldav.engine.validation import extract_calendar_uid
 from icaldav.store.types import PrincipalInfo, PropertyTag, ResourcePath
+from icaldav.xml.codec import unquote_etag
 
 type PropertyValue = (
     str
@@ -93,8 +94,8 @@ class ReportResource:
 
     @property
     def normalized_etag(self) -> str:
-        """Return the entity tag stripped of surrounding quotes."""
-        return self.etag.strip('"')
+        """Return the entity tag stripped of surrounding quotes (preserving weak ETags)."""
+        return unquote_etag(self.etag)
 
     @property
     def resource_path(self) -> ResourcePath:
