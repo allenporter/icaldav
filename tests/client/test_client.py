@@ -1,15 +1,26 @@
 """Unit tests for CalDavClient public interface and authentication."""
 
+import asyncio
+import json
+import time
+import warnings
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 import aiohttp
 import pytest
 from aiohttp import web
-from aiohttp.test_utils import TestClient, TestServer
+from aiohttp.test_utils import BaseTestServer, TestClient, TestServer
 from aiohttp.typedefs import Handler
 
-from icaldav.client.auth import AuthProfile
+from icaldav.client.auth import (
+    AuthProfile,
+    AuthStore,
+    BasicAuth,
+    BearerAuth,
+    OAuthAuth,
+)
 from icaldav.client.client import CalDavClient
 from icaldav.client.exceptions import CalDavAuthError, CalDavError
 from icaldav.engine.models import ReportMultiStatus, ReportResource
@@ -65,17 +76,15 @@ async def test_client_auth_error_challenge_parsing() -> None:
 
 
 @pytest.mark.asyncio
-async def test_client_with_auth_profile() -> None:
-    """Test CalDavClient with basic and bearer AuthProfile instances."""
-    # Basic auth profile
-    p_basic = AuthProfile(username="alice", password="secretpassword")
-    client_basic = CalDavClient(auth_profile=p_basic)
-    assert client_basic.auth_profile == p_basic
+async def test_client_with_auth_providers() -> None:
+    """Test CalDavClient accepts BasicAuth and BearerAuth providers."""
+    basic_auth = BasicAuth("alice", "secretpassword")
+    client_basic = CalDavClient(auth=basic_auth)
+    assert client_basic.auth is basic_auth
 
-    # Bearer auth profile
-    p_bearer = AuthProfile(token="token123")
-    client_bearer = CalDavClient(auth_profile=p_bearer)
-    assert client_bearer.auth_profile == p_bearer
+    bearer_auth = BearerAuth("token123")
+    client_bearer = CalDavClient(auth=bearer_auth)
+    assert client_bearer.auth is bearer_auth
 
 
 @asynccontextmanager
@@ -262,3 +271,256 @@ async def test_sync_collection_matches_507_after_redirect() -> None:
     assert seen_tokens == ["", "data:,1"]
     assert [r.href for r in resources] == ["/real/work/a.ics", "/real/work/b.ics"]
     assert token == "data:,2"
+
+
+def _multistatus_response() -> web.Response:
+    body = (
+        '<?xml version="1.0" encoding="utf-8"?>'
+        '<D:multistatus xmlns:D="DAV:">'
+        "<D:response><D:href>/work/</D:href>"
+        "<D:propstat><D:prop><D:resourcetype><D:collection/></D:resourcetype></D:prop>"
+        "<D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>"
+        "</D:multistatus>"
+    )
+    return web.Response(
+        status=207, text=body, content_type="application/xml", charset="utf-8"
+    )
+
+
+def _make_oauth_app(
+    *,
+    entered: asyncio.Event | None = None,
+    release: asyncio.Event | None = None,
+) -> tuple[web.Application, list[str], list[str | None]]:
+    """Build a test web app recording OAuth refresh tokens and PROPFIND Auth headers."""
+    seen_refresh_tokens: list[str] = []
+    seen_auth: list[str | None] = []
+
+    async def handle_refresh(request: web.Request) -> web.Response:
+        data = await request.post()
+        seen_refresh_tokens.append(str(data["refresh_token"]))
+        count = len(seen_refresh_tokens)
+        if entered is not None:
+            entered.set()
+        if release is not None:
+            await release.wait()
+        return web.json_response(
+            {
+                "access_token": f"access-{count}",
+                "refresh_token": f"refresh-{count + 1}",
+                "expires_in": 3600,
+            }
+        )
+
+    async def handle_propfind(request: web.Request) -> web.Response:
+        seen_auth.append(request.headers.get("Authorization"))
+        return _multistatus_response()
+
+    app = web.Application()
+    app.router.add_post("/token", handle_refresh)
+    app.router.add_route("PROPFIND", "/work", handle_propfind)
+    return app, seen_refresh_tokens, seen_auth
+
+
+def _expired_oauth_profile(server: BaseTestServer) -> AuthProfile:
+    """Create an expired OAuth AuthProfile pointing at ``server``."""
+    return AuthProfile(
+        server_url=str(server.make_url("")),
+        token="expired-token",
+        refresh_token="refresh-1",
+        token_uri=str(server.make_url("/token")),
+        token_expires_at=0.0,
+    )
+
+
+@pytest.mark.asyncio
+async def test_client_oauth_refresh_preserves_caller_owned_session() -> None:
+    """Test OAuth token refresh never closes or replaces a caller-owned session."""
+    app, seen_refresh_tokens, seen_auth = _make_oauth_app()
+
+    async with TestServer(app) as server, TestClient(server) as test_client:
+        shared_session = test_client.session
+        work_url = str(server.make_url("/work"))
+        profile = _expired_oauth_profile(server)
+        async with CalDavClient(
+            session=shared_session, auth=OAuthAuth(profile)
+        ) as client:
+            await client.propfind(work_url, depth=0)
+            assert shared_session.closed is False
+
+            # Force a second expiry and verify rotated refresh token is used.
+            profile.token_expires_at = 0.0
+            await client.propfind(work_url, depth=0)
+            assert shared_session.closed is False
+
+        assert shared_session.closed is False
+        async with shared_session.request("PROPFIND", work_url) as resp:
+            assert resp.status == 207
+
+    assert seen_refresh_tokens == ["refresh-1", "refresh-2"]
+    assert seen_auth == ["Bearer access-1", "Bearer access-2", None]
+
+
+@pytest.mark.asyncio
+async def test_client_owned_session_sends_refreshed_token() -> None:
+    """Test an internally created session refreshes OAuth tokens and closes cleanly."""
+    app, _, seen_auth = _make_oauth_app()
+
+    async with TestServer(app) as server:
+        async with CalDavClient(auth=OAuthAuth(_expired_oauth_profile(server))) as c:
+            await c.propfind(str(server.make_url("/work")), depth=0)
+
+    assert seen_auth == ["Bearer access-1"]
+
+
+@pytest.mark.asyncio
+async def test_client_caller_closed_session_raises_without_refresh() -> None:
+    """Test a closed caller-owned session fails fast without rotating refresh tokens."""
+    app, seen_refresh_tokens, _ = _make_oauth_app()
+
+    async with TestServer(app) as server:
+        session = aiohttp.ClientSession()
+        await session.close()
+        client = CalDavClient(
+            session=session, auth=OAuthAuth(_expired_oauth_profile(server))
+        )
+        with pytest.raises(RuntimeError, match="closed"):
+            await client.propfind(str(server.make_url("/work")), depth=0)
+
+    assert seen_refresh_tokens == []
+
+
+@pytest.mark.asyncio
+async def test_client_concurrent_oauth_refresh_single_flight() -> None:
+    """Test concurrent requests refresh once and keep the shared session open."""
+    entered_refresh = asyncio.Event()
+    release_refresh = asyncio.Event()
+    app, seen_refresh_tokens, seen_auth = _make_oauth_app(
+        entered=entered_refresh, release=release_refresh
+    )
+
+    async with TestServer(app) as server, TestClient(server) as test_client:
+        url = str(server.make_url("/work"))
+        async with CalDavClient(
+            session=test_client.session, auth=OAuthAuth(_expired_oauth_profile(server))
+        ) as client:
+            leader = asyncio.create_task(client.propfind(url, depth=0))
+            await entered_refresh.wait()
+            followers = [
+                asyncio.create_task(client.propfind(url, depth=0)) for _ in range(3)
+            ]
+            await asyncio.sleep(0)
+            release_refresh.set()
+            await asyncio.gather(leader, *followers)
+            assert test_client.session.closed is False
+
+    assert seen_refresh_tokens == ["refresh-1"]
+    assert seen_auth == ["Bearer access-1"] * 4
+
+
+@pytest.mark.asyncio
+async def test_client_per_request_auth_headers_and_override() -> None:
+    """Test per-request Authorization headers override lowercase session defaults."""
+    app, _, seen_auth = _make_oauth_app()
+    token_auth_headers: list[str | None] = []
+
+    async def handle_token(request: web.Request) -> web.Response:
+        token_auth_headers.append(request.headers.get("Authorization"))
+        return web.json_response({"access_token": "oauth-fresh", "expires_in": 3600})
+
+    app.router.add_post("/isolated-token", handle_token)
+
+    async with TestServer(app) as server:
+        url = str(server.make_url("/work"))
+        basic_auth = BasicAuth("alice", "secret")
+        bearer_auth = BearerAuth("tok-123")
+        oauth_auth = OAuthAuth(
+            AuthProfile(
+                server_url=url,
+                token="expired",
+                refresh_token="rt-1",
+                token_uri=str(server.make_url("/isolated-token")),
+                token_expires_at=0.0,
+            )
+        )
+
+        # Lowercase default Authorization header is overridden per request and
+        # never leaked to the OAuth token endpoint on refresh.
+        async with aiohttp.ClientSession(
+            headers={"authorization": "Bearer stale"}
+        ) as session:
+            async with CalDavClient(session=session, auth=basic_auth) as c:
+                await c.propfind(url, depth=0)
+            async with CalDavClient(session=session, auth=bearer_auth) as c:
+                await c.propfind(url, depth=0)
+            async with CalDavClient(session=session, auth=oauth_auth) as c:
+                await c.propfind(url, depth=0)
+
+        # Combining ClientSession(auth=...) with auth fails loudly per aiohttp.
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", DeprecationWarning)
+            basic_auth_session = aiohttp.ClientSession(
+                auth=aiohttp.BasicAuth("alice", "secret")
+            )
+        async with (
+            basic_auth_session,
+            CalDavClient(session=basic_auth_session, auth=basic_auth) as c,
+        ):
+            with pytest.raises(ValueError, match="AUTHORIZATION"):
+                await c.propfind(url, depth=0)
+
+    assert token_auth_headers == [None]
+    assert seen_auth == [
+        "Basic YWxpY2U6c2VjcmV0",
+        "Bearer tok-123",
+        "Bearer oauth-fresh",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_client_persists_rotated_refresh_token_to_auth_store(
+    tmp_path: Path,
+) -> None:
+    """Test OAuthAuth persists rotated OAuth tokens to AuthStore."""
+    config_file = tmp_path / "auth.json"
+    store = AuthStore(config_file)
+    app, seen_refresh_tokens, _ = _make_oauth_app()
+
+    async with TestServer(app) as server, TestClient(server) as test_client:
+        url = str(server.make_url("/work"))
+        profile = _expired_oauth_profile(server)
+        store.save_profile(profile)
+
+        async with CalDavClient(
+            session=test_client.session,
+            auth=OAuthAuth(profile, store=store),
+        ) as client:
+            await client.propfind(url, depth=0)
+
+        reloaded = store.get_profile(url)
+        assert reloaded is not None
+        assert reloaded.token == "access-1"
+        assert reloaded.refresh_token == "refresh-2"
+        assert reloaded.token_expires_at is not None
+        assert reloaded.token_expires_at > time.time()
+
+    assert seen_refresh_tokens == ["refresh-1"]
+    raw = json.loads(config_file.read_text(encoding="utf-8"))
+    assert raw["default"]["refresh_token"] == "refresh-2"
+
+
+@pytest.mark.asyncio
+async def test_client_insecure_auth_warning_points_to_caller() -> None:
+    """Test insecure HTTP credential warning stacklevel points to the caller."""
+    app, _, _ = _make_oauth_app()
+
+    async with TestServer(app) as server, TestClient(server) as test_client:
+        async with CalDavClient(
+            session=test_client.session, auth=BearerAuth("plain-http-token")
+        ) as c:
+            with warnings.catch_warnings(record=True) as caught:
+                warnings.simplefilter("always")
+                await c.propfind(str(server.make_url("/work")), depth=0)
+
+    assert len(caught) == 1
+    assert caught[0].filename == __file__

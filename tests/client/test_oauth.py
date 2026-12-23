@@ -11,7 +11,13 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestServer
 
-from icaldav.client.auth import AuthProfile
+from icaldav.client.auth import (
+    AuthProfile,
+    BasicAuth,
+    BearerAuth,
+    OAuthAuth,
+    auth_from_profile,
+)
 from icaldav.client.auth.oauth import (
     OAuthConfig,
     OAuthToken,
@@ -228,8 +234,8 @@ async def test_discover_oauth_config() -> None:
     assert config.scopes == ["openid", "calendar"]
 
 
-async def test_auth_profile_auto_refresh() -> None:
-    """Test AuthProfile.ensure_fresh_token() auto-refreshes expired OAuth token."""
+async def test_oauth_auth_auto_refresh() -> None:
+    """Test OAuthAuth.get_access_token() auto-refreshes expired OAuth token."""
 
     async def handle_refresh(request: web.Request) -> web.Response:
         return web.json_response(
@@ -253,7 +259,7 @@ async def test_auth_profile_auto_refresh() -> None:
             token_expires_at=0.0,  # expired
         )
 
-        fresh_token = await profile.ensure_fresh_token()
+        fresh_token = await OAuthAuth(profile).get_access_token()
 
     assert fresh_token == "new-access-token"
     assert profile.token == "new-access-token"
@@ -531,10 +537,10 @@ async def test_refresh_token_handles_null_optional_fields() -> None:
 
 
 @pytest.mark.parametrize("bad_token_uri", [None, "", "http://evil.example.com/token"])
-async def test_auth_profile_ensure_fresh_token_rejects_invalid_token_uri(
+async def test_oauth_auth_rejects_invalid_token_uri(
     bad_token_uri: str | None,
 ) -> None:
-    """Test AuthProfile.ensure_fresh_token rejects missing or insecure token_uri."""
+    """Test OAuthAuth.get_access_token rejects missing or insecure token_uri."""
     profile = AuthProfile(
         server_url="https://example.com",
         token="expired",
@@ -543,7 +549,7 @@ async def test_auth_profile_ensure_fresh_token_rejects_invalid_token_uri(
         token_expires_at=0.0,
     )
     with pytest.raises(ValueError, match="token_uri"):
-        await profile.ensure_fresh_token()
+        await OAuthAuth(profile).get_access_token()
 
 
 @pytest.mark.parametrize("bad_state", ["", "   "])
@@ -635,3 +641,101 @@ async def test_fetch_code_from_callback_without_expected_state() -> None:
     ):
         assert resp.status == 200
     assert await task == "compat-code"
+
+
+@pytest.mark.parametrize(
+    ("extra_payload", "expected_refresh"),
+    [
+        ({"refresh_token": "rotated-refresh-token"}, "rotated-refresh-token"),
+        ({"refresh_token": ""}, "original-refresh-token"),
+    ],
+)
+async def test_refresh_token_rotation_and_empty_preservation(
+    extra_payload: dict[str, object], expected_refresh: str
+) -> None:
+    """Test refresh_token() rotates when returned and preserves on empty string."""
+
+    async def handle_refresh(_request: web.Request) -> web.Response:
+        return web.json_response(
+            {
+                "access_token": "refreshed-access-token",
+                "expires_in": 3600,
+                **extra_payload,
+            }
+        )
+
+    app = web.Application()
+    app.router.add_post("/token", handle_refresh)
+
+    async with TestServer(app) as server:
+        config = OAuthConfig(
+            client_id="test-client",
+            client_secret="test-secret",
+            auth_uri="https://auth.example.com/authorize",
+            token_uri=str(server.make_url("/token")),
+        )
+        token = await refresh_token(config, refresh_token="original-refresh-token")
+
+    assert token.access_token == "refreshed-access-token"
+    assert token.refresh_token == expected_refresh
+
+
+async def test_oauth_auth_no_expiry_and_isolated_connector_reuse() -> None:
+    """Test token_expires_at=None matches OAuthToken.is_expired and isolates session auth."""
+    refresh_calls = 0
+    token_auth_headers: list[str | None] = []
+
+    async def handle_refresh(request: web.Request) -> web.Response:
+        nonlocal refresh_calls
+        refresh_calls += 1
+        token_auth_headers.append(request.headers.get("Authorization"))
+        return web.json_response({"access_token": "fetched-token"})
+
+    app = web.Application()
+    app.router.add_post("/token", handle_refresh)
+
+    async with (
+        TestServer(app) as server,
+        aiohttp.ClientSession(headers={"Authorization": "Bearer caller-secret"}) as s,
+    ):
+        profile = AuthProfile(
+            server_url="https://example.com",
+            token=None,
+            refresh_token="rt-1",
+            token_uri=str(server.make_url("/token")),
+            token_expires_at=None,
+        )
+        auth = OAuthAuth(profile)
+        assert profile.is_token_expired is False
+        # Missing access token still triggers refresh without leaking caller headers or closing connector.
+        assert await auth.get_access_token(session=s) == "fetched-token"
+        assert s.closed is False
+        assert s.connector is not None
+        assert s.connector.closed is False
+        # Subsequent call with token set and token_expires_at=None does not re-refresh.
+        assert await auth.get_access_token(session=s) == "fetched-token"
+
+    assert refresh_calls == 1
+    assert token_auth_headers == [None]
+
+
+def test_basic_auth_rejects_colon_in_username() -> None:
+    """Test RFC 7617 §2 validation rejects ':' in Basic auth usernames."""
+    with pytest.raises(ValueError, match=":"):
+        BasicAuth("alice:bob", "secret")
+
+
+@pytest.mark.parametrize(
+    ("profile", "expected_type"),
+    [
+        (AuthProfile(username="alice", password="pw"), BasicAuth),
+        (AuthProfile(token="tok-1"), BearerAuth),
+        (AuthProfile(refresh_token="rt-1", token_uri="https://a/t"), OAuthAuth),
+        (AuthProfile(server_url="https://example.com"), type(None)),
+    ],
+)
+def test_auth_from_profile_dispatch(
+    profile: AuthProfile, expected_type: type[object]
+) -> None:
+    """Test auth_from_profile returns the matching AuthProvider or None."""
+    assert isinstance(auth_from_profile(profile), expected_type)

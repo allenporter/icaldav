@@ -11,7 +11,6 @@ and cleans it up on exit.
 
 from __future__ import annotations
 
-import base64
 import os
 import uuid
 from dataclasses import dataclass
@@ -21,7 +20,7 @@ from urllib.parse import urlparse
 import aiohttp
 from aiohttp.test_utils import TestClient, TestServer
 
-from icaldav.client.auth import AuthProfile
+from icaldav.client.auth import BasicAuth
 from icaldav.client.client import CalDavClient
 from icaldav.server.router import create_app
 from icaldav.store.memory import MemoryStore
@@ -164,18 +163,11 @@ class ExternalCalDavTarget:
         self._collection_url: str | None = None
 
     async def __aenter__(self) -> CalDavTarget:
-        auth_profile: AuthProfile | None = None
+        auth: BasicAuth | None = None
         lifecycle_headers: dict[str, str] = {}
-        if self._config.username or self._config.password:
-            auth_profile = AuthProfile(
-                server_url=self._config.base_url,
-                username=self._config.username,
-                password=self._config.password,
-            )
-            if self._config.username is not None:
-                raw = f"{self._config.username}:{self._config.password or ''}".encode()
-                encoded = base64.b64encode(raw).decode("ascii")
-                lifecycle_headers["Authorization"] = f"Basic {encoded}"
+        if self._config.username is not None:
+            auth = BasicAuth(self._config.username, self._config.password or "")
+            lifecycle_headers["Authorization"] = await auth.get_auth_header()
 
         self._lifecycle_session = aiohttp.ClientSession(headers=lifecycle_headers)
         collection_slug = f"icaldav-test-{uuid.uuid4().hex[:8]}"
@@ -194,7 +186,7 @@ class ExternalCalDavTarget:
                         f"MKCALENDAR {collection_url} failed with HTTP {resp.status}: {body}"
                     )
             self._collection_url = collection_url
-            self._client = CalDavClient(auth_profile=auth_profile)
+            self._client = CalDavClient(auth=auth)
             await self._client.__aenter__()
             return CalDavTarget(
                 name="live",

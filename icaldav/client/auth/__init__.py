@@ -11,6 +11,13 @@ from icaldav.client.auth.oauth import (
     fetch_code_from_callback,
     refresh_token,
 )
+from icaldav.client.auth.providers import (
+    AuthProvider,
+    BasicAuth,
+    BearerAuth,
+    OAuthAuth,
+    auth_from_profile,
+)
 from icaldav.client.auth.store import DEFAULT_AUTH_PATH, AuthStore
 
 __all__ = [
@@ -18,10 +25,15 @@ __all__ = [
     "KNOWN_OAUTH_ISSUERS",
     "AuthMethod",
     "AuthProfile",
+    "AuthProvider",
     "AuthScheme",
     "AuthStore",
+    "BasicAuth",
+    "BearerAuth",
+    "OAuthAuth",
     "OAuthConfig",
     "OAuthToken",
+    "auth_from_profile",
     "authorize_url",
     "discover_oauth_config",
     "exchange_code",

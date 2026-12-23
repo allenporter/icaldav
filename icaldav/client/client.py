@@ -12,11 +12,13 @@ RFC References:
 """
 
 import warnings
+from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager
 from typing import Self
 
 import aiohttp
 
-from icaldav.client.auth import AuthProfile
+from icaldav.client.auth import AuthProvider
 from icaldav.client.exceptions import CalDavAuthError, CalDavError
 from icaldav.engine.models import ReportResource
 from icaldav.store.types import PropertyTag
@@ -54,50 +56,66 @@ class CalDavClient:
     def __init__(
         self,
         session: aiohttp.ClientSession | None = None,
-        auth_profile: AuthProfile | None = None,
+        auth: AuthProvider | None = None,
     ) -> None:
-        """Initialize CalDavClient with optional session and auth profile.
+        """Initialize CalDavClient with optional session and auth provider.
 
         Args:
-            session: Optional existing aiohttp.ClientSession. If None, an internal session is created.
-            auth_profile: Optional AuthProfile managing credentials and OAuth auto-refresh.
+            session: Optional existing aiohttp.ClientSession. If None, an internal session
+                is created and owned by this client. Caller-owned sessions are never closed
+                or replaced by this client.
+            auth: Optional AuthProvider supplying per-request ``Authorization`` headers
+                (e.g., ``BasicAuth``, ``BearerAuth``, ``OAuthAuth``, or a custom provider).
+                Callers must not combine ``auth`` with ``ClientSession(auth=...)``,
+                ``trust_env=True`` ``.netrc`` credentials, or credentials embedded in URLs.
         """
         self._session = session
         self._owned_session = session is None
-        self.auth_profile = auth_profile
-        self._active_token: str | None = auth_profile.token if auth_profile else None
+        self.auth = auth
 
     async def _get_session(self) -> aiohttp.ClientSession:
-        """Retrieve active ClientSession, obtaining configured session kwargs from auth_profile."""
-        if self.auth_profile and self.auth_profile.auth_type == "oauth":
-            fresh_token = await self.auth_profile.ensure_fresh_token()
-            if fresh_token and fresh_token != self._active_token:
-                self._active_token = fresh_token
-                if self._session is not None and not self._session.closed:
-                    await self._session.close()
-                self._session = None
-
+        """Retrieve the active ClientSession without closing or replacing caller-owned sessions."""
         if self._session is None or self._session.closed:
-            kwargs = (
-                await self.auth_profile.get_session_kwargs()
-                if self.auth_profile
-                else {}
-            )
-            self._session = aiohttp.ClientSession(**kwargs)
-            self._owned_session = True
+            if not self._owned_session:
+                raise RuntimeError("Client session is closed.")
+            self._session = aiohttp.ClientSession()
         return self._session
 
-    def _warn_insecure_auth(self, url: str) -> None:
+    @asynccontextmanager
+    async def _request(
+        self,
+        method: str,
+        url: str,
+        *,
+        headers: dict[str, str] | None = None,
+        data: bytes | str | None = None,
+    ) -> AsyncGenerator[aiohttp.ClientResponse]:
+        """Execute an HTTP request with per-request auth headers and status checks."""
+        # Obtain session before asking auth for a header so a closed caller session
+        # fails fast without spending a refresh token, and so OAuth can reuse its connector.
+        session = await self._get_session()
+        req_headers = dict(headers) if headers else {}
+        auth_header = (
+            await self.auth.get_auth_header(session=session)
+            if self.auth is not None
+            else None
+        )
+        if auth_header:
+            req_headers["Authorization"] = auth_header
+        self._warn_insecure_auth(url, has_auth=bool(auth_header))
+        async with session.request(method, url, data=data, headers=req_headers) as resp:
+            self._check_response(resp)
+            yield resp
+
+    def _warn_insecure_auth(self, url: str, *, has_auth: bool) -> None:
         """Emit a warning if credentials are being sent over non-HTTPS."""
-        if (
-            self.auth_profile
-            and not url.startswith("https://")
-            and (self.auth_profile.basic_auth or self.auth_profile.token)
-        ):
+        if has_auth and not url.lower().startswith("https://"):
+            # Frames: _warn_insecure_auth -> _request -> asynccontextmanager ->
+            # public client method -> caller.
             warnings.warn(
                 f"Sending credentials over insecure HTTP connection to {url}. "
                 "Use HTTPS to protect credentials in transit.",
-                stacklevel=3,
+                stacklevel=5,
             )
 
     def _check_response(self, resp: aiohttp.ClientResponse) -> None:
@@ -154,16 +172,13 @@ class CalDavClient:
             CalDavAuthError: If authentication is required or rejected (HTTP 401/403).
             aiohttp.ClientResponseError: If the server returns another non-207 status code.
         """
-        session = await self._get_session()
-        self._warn_insecure_auth(url)
         body = build_propfind_xml(props or ["resourcetype", "getetag", "displayname"])
         headers = {
             "Depth": str(depth),
             "Content-Type": "application/xml; charset=utf-8",
         }
 
-        async with session.request("PROPFIND", url, data=body, headers=headers) as resp:
-            self._check_response(resp)
+        async with self._request("PROPFIND", url, data=body, headers=headers) as resp:
             content = await resp.read()
             return parse_multistatus_xml(content)
 
@@ -183,12 +198,9 @@ class CalDavClient:
             CalDavAuthError: If authentication is required or rejected (HTTP 401/403).
             aiohttp.ClientResponseError: If the HTTP response status is not 200 OK.
         """
-        session = await self._get_session()
-        self._warn_insecure_auth(url)
         headers = {"Accept": "text/calendar, text/plain, */*"}
 
-        async with session.get(url, headers=headers) as resp:
-            self._check_response(resp)
+        async with self._request("GET", url, headers=headers) as resp:
             ics_text = await resp.text()
             etag = resp.headers.get("ETag", "").strip('"')
             return ics_text, etag
@@ -213,16 +225,13 @@ class CalDavClient:
             CalDavAuthError: If authentication is required or rejected (HTTP 401/403).
             aiohttp.ClientResponseError: If the server rejects the request.
         """
-        session = await self._get_session()
-        self._warn_insecure_auth(url)
         headers = {"Content-Type": "text/calendar; charset=utf-8"}
         if etag:
             headers["If-Match"] = f'"{etag}"' if not etag.startswith('"') else etag
 
-        async with session.put(
-            url, data=ics_content.encode("utf-8"), headers=headers
+        async with self._request(
+            "PUT", url, data=ics_content.encode("utf-8"), headers=headers
         ) as resp:
-            self._check_response(resp)
             resp_etag = resp.headers.get("ETag", "").strip('"')
             return resp_etag
 
@@ -240,14 +249,12 @@ class CalDavClient:
             CalDavAuthError: If authentication is required or rejected (HTTP 401/403).
             aiohttp.ClientResponseError: If the deletion fails.
         """
-        session = await self._get_session()
-        self._warn_insecure_auth(url)
         headers = {}
         if etag:
             headers["If-Match"] = f'"{etag}"' if not etag.startswith('"') else etag
 
-        async with session.delete(url, headers=headers) as resp:
-            self._check_response(resp)
+        async with self._request("DELETE", url, headers=headers):
+            pass
 
     async def copy_resource(
         self,
@@ -270,8 +277,6 @@ class CalDavClient:
         Returns:
             HTTP status code (201 for Created, 204 for Overwrite).
         """
-        session = await self._get_session()
-        self._warn_insecure_auth(url)
         headers = {
             "Destination": destination,
             "Overwrite": "T" if overwrite else "F",
@@ -279,8 +284,7 @@ class CalDavClient:
         if etag:
             headers["If-Match"] = f'"{etag}"' if not etag.startswith('"') else etag
 
-        async with session.request("COPY", url, headers=headers) as resp:
-            self._check_response(resp)
+        async with self._request("COPY", url, headers=headers) as resp:
             return resp.status
 
     async def move_resource(
@@ -304,8 +308,6 @@ class CalDavClient:
         Returns:
             HTTP status code (201 for Created, 204 for Overwrite).
         """
-        session = await self._get_session()
-        self._warn_insecure_auth(url)
         headers = {
             "Destination": destination,
             "Overwrite": "T" if overwrite else "F",
@@ -313,8 +315,7 @@ class CalDavClient:
         if etag:
             headers["If-Match"] = f'"{etag}"' if not etag.startswith('"') else etag
 
-        async with session.request("MOVE", url, headers=headers) as resp:
-            self._check_response(resp)
+        async with self._request("MOVE", url, headers=headers) as resp:
             return resp.status
 
     async def proppatch(
@@ -338,8 +339,6 @@ class CalDavClient:
         Returns:
             Mapping of PropertyTag to HTTP status code for each property.
         """
-        session = await self._get_session()
-        self._warn_insecure_auth(url)
         body = build_proppatch_xml(set_props=set_props, remove_props=remove_props)
         headers = {
             "Content-Type": "application/xml; charset=utf-8",
@@ -347,10 +346,7 @@ class CalDavClient:
         if etag:
             headers["If-Match"] = f'"{etag}"' if not etag.startswith('"') else etag
 
-        async with session.request(
-            "PROPPATCH", url, data=body, headers=headers
-        ) as resp:
-            self._check_response(resp)
+        async with self._request("PROPPATCH", url, data=body, headers=headers) as resp:
             content = await resp.read()
             return parse_proppatch_response(content)
 
@@ -384,8 +380,6 @@ class CalDavClient:
             CalDavAuthError: If authentication is required or rejected (HTTP 401/403).
             aiohttp.ClientResponseError: If the server returns a non-207 status code.
         """
-        session = await self._get_session()
-        self._warn_insecure_auth(url)
         body = build_calendar_query_xml(
             component=component, time_start=time_start, time_end=time_end
         )
@@ -394,8 +388,7 @@ class CalDavClient:
             "Depth": "1",
         }
 
-        async with session.request("REPORT", url, data=body, headers=headers) as resp:
-            self._check_response(resp)
+        async with self._request("REPORT", url, data=body, headers=headers) as resp:
             content = await resp.read()
             return parse_report_response(content)
 
@@ -425,15 +418,12 @@ class CalDavClient:
             CalDavAuthError: If authentication is required or rejected (HTTP 401/403).
             aiohttp.ClientResponseError: If the server returns a non-207 status code.
         """
-        session = await self._get_session()
-        self._warn_insecure_auth(url)
         body = build_calendar_multiget_xml(hrefs=hrefs)
         headers = {
             "Content-Type": "application/xml; charset=utf-8",
         }
 
-        async with session.request("REPORT", url, data=body, headers=headers) as resp:
-            self._check_response(resp)
+        async with self._request("REPORT", url, data=body, headers=headers) as resp:
             content = await resp.read()
             return parse_report_response(content)
 
@@ -464,16 +454,13 @@ class CalDavClient:
             CalDavAuthError: If authentication is required or rejected (HTTP 401/403).
             aiohttp.ClientResponseError: If the server returns a non-2xx status code.
         """
-        session = await self._get_session()
-        self._warn_insecure_auth(url)
         body = build_free_busy_query_xml(time_start=time_start, time_end=time_end)
         headers = {
             "Content-Type": "application/xml; charset=utf-8",
             "Depth": depth,
         }
 
-        async with session.request("REPORT", url, data=body, headers=headers) as resp:
-            self._check_response(resp)
+        async with self._request("REPORT", url, data=body, headers=headers) as resp:
             return await resp.text()
 
     async def principal_property_search(
@@ -505,16 +492,13 @@ class CalDavClient:
         Returns:
             List of parsed PropfindItem objects representing matching principals.
         """
-        session = await self._get_session()
-        self._warn_insecure_auth(url)
         body = build_principal_property_search_xml(match=match, prop_tag=prop_tag)
         headers = {
             "Content-Type": "application/xml; charset=utf-8",
             "Depth": "0",
         }
 
-        async with session.request("REPORT", url, data=body, headers=headers) as resp:
-            self._check_response(resp)
+        async with self._request("REPORT", url, data=body, headers=headers) as resp:
             content = await resp.read()
             return parse_multistatus_xml(content)
 
@@ -525,16 +509,13 @@ class CalDavClient:
         limit: int | None = None,
     ) -> SyncCollectionPage:
         """Fetch a single page of sync-collection REPORT results."""
-        session = await self._get_session()
-        self._warn_insecure_auth(url)
         body = build_sync_collection_xml(sync_token=sync_token or "", limit=limit)
         headers = {
             "Content-Type": "application/xml; charset=utf-8",
             "Depth": "0",
         }
 
-        async with session.request("REPORT", url, data=body, headers=headers) as resp:
-            self._check_response(resp)
+        async with self._request("REPORT", url, data=body, headers=headers) as resp:
             content = await resp.read()
             return parse_sync_collection_page(content, collection_url=str(resp.url))
 
