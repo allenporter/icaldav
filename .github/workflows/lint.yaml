@@ -50,4 +50,12 @@ jobs:
 
       - name: Static typing with ty
         run: |
-          ty check . --ignore import-not-found
+          ty check .
+
+      - name: Verify architecture layer isolation
+        run: |
+          ./script/check-architecture
+
+      - name: Verify RFC groundtruth coverage
+        run: |
+          ./script/check-rfc-coverage

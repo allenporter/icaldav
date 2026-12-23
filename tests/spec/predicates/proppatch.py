@@ -23,7 +23,9 @@ def _xml_infoset_equal(expected_xml: str, actual_xml: str) -> bool:
             return False
         if (e1.text or "") != (e2.text or "") or (e1.tail or "") != (e2.tail or ""):
             return False
-        return len(e1) == len(e2) and all(_eq(c1, c2) for c1, c2 in zip(e1, e2))
+        return len(e1) == len(e2) and all(
+            _eq(c1, c2) for c1, c2 in zip(e1, e2, strict=True)
+        )
 
     return _eq(a, b)
 

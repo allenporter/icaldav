@@ -33,9 +33,9 @@ sections:
     requirements:
       - id: "REQ-4918-9.3-1"
         summary: "Must support collection creation via MKCOL method."
-        status: "implemented"
-        maturity: "production_grade"
-        details: "MKCOL creates standard collection containers in SQLiteStore and MemoryStore; verified by compliance tests."
+        status: "not_implemented"
+        maturity: "not_implemented"
+        details: "MKCOL is not routed in CalDavRouter (calendar collections use MKCALENDAR)."
 
   - id: "9.4"
     title: "GET and HEAD Methods"
@@ -51,18 +51,18 @@ sections:
     requirements:
       - id: "REQ-4918-9.5-1"
         summary: "Must handle POST requests as defined for specific application endpoints."
-        status: "implemented"
-        maturity: "production_grade"
-        details: "CalDavRouter handles POST endpoints where appropriate; verified by compliance tests."
+        status: "not_implemented"
+        maturity: "not_implemented"
+        details: "POST endpoints (e.g., RFC 5995 add-member / RFC 6638 scheduling) are not yet routed in CalDavRouter."
 
   - id: "9.6"
     title: "DELETE Method"
     requirements:
       - id: "REQ-4918-9.6-1"
         summary: "Must delete specified calendar resource or collection."
-        status: "implemented"
-        maturity: "production_grade"
-        details: "DELETE removes resource entry from storage engine and verifies ETag precondition headers if provided; verified by compliance tests."
+        status: "partially_implemented"
+        maturity: "prototype"
+        details: "DELETE removes calendar object resources with ETag preconditions; collection DELETE is not yet routed in CalDavRouter."
 
   - id: "9.7"
     title: "PUT Method"

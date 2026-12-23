@@ -235,10 +235,10 @@ async def test_report_calendar_query_invalid_depth_returns_400() -> None:
     await store.create_collection("/work")
     app = create_app(store)
     valid_body = (
-        '<C:calendar-query xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">'
-        '<D:prop><D:getetag/></D:prop><C:filter><C:comp-filter name="VCALENDAR"/></C:filter>'
-        "</C:calendar-query>"
-    ).encode("utf-8")
+        b'<C:calendar-query xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">'
+        b'<D:prop><D:getetag/></D:prop><C:filter><C:comp-filter name="VCALENDAR"/></C:filter>'
+        b"</C:calendar-query>"
+    )
 
     async with TestClient(TestServer(app)) as test_client:
         resp_bad_depth = await test_client.request(
@@ -269,13 +269,13 @@ async def test_report_calendar_query_unsupported_collation_returns_403() -> None
     await store.create_collection("/work")
     app = create_app(store)
     bad_collation_body = (
-        '<C:calendar-query xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">'
-        "<D:prop><D:getetag/></D:prop>"
-        '<C:filter><C:comp-filter name="VCALENDAR"><C:comp-filter name="VEVENT">'
-        '<C:prop-filter name="SUMMARY"><C:text-match collation="i;bogus">x</C:text-match></C:prop-filter>'
-        "</C:comp-filter></C:comp-filter></C:filter>"
-        "</C:calendar-query>"
-    ).encode("utf-8")
+        b'<C:calendar-query xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">'
+        b"<D:prop><D:getetag/></D:prop>"
+        b'<C:filter><C:comp-filter name="VCALENDAR"><C:comp-filter name="VEVENT">'
+        b'<C:prop-filter name="SUMMARY"><C:text-match collation="i;bogus">x</C:text-match></C:prop-filter>'
+        b"</C:comp-filter></C:comp-filter></C:filter>"
+        b"</C:calendar-query>"
+    )
 
     async with TestClient(TestServer(app)) as test_client:
         resp = await test_client.request(

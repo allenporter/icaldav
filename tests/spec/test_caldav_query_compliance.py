@@ -31,7 +31,7 @@ def _build_multiget_body(hrefs: list[str], *, props: list[str]) -> bytes:
         f"<D:prop>{prop_xml}</D:prop>"
         f"{href_xml}"
         "</C:calendar-multiget>"
-    ).encode("utf-8")
+    ).encode()
 
 
 def _multiget_ok_entry_dict(entry: VerbatimMultiStatusEntry) -> dict[str, object]:
@@ -310,7 +310,7 @@ def _build_calendar_query_body(filter_xml: str) -> bytes:
         "<D:prop><D:getetag/></D:prop>"
         f"<C:filter>{filter_xml}</C:filter>"
         "</C:calendar-query>"
-    ).encode("utf-8")
+    ).encode()
 
 
 def _extract_matched_hrefs(body: bytes) -> list[str]:

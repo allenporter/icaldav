@@ -46,7 +46,7 @@ def _build_sync_body(
         f"{token_xml}{level_xml}{limit_xml}"
         "<D:prop><D:getetag/></D:prop>"
         "</D:sync-collection>"
-    ).encode("utf-8")
+    ).encode()
 
 
 def _entry_to_dict(entry: VerbatimMultiStatusEntry) -> dict[str, object]:

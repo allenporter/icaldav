@@ -1,6 +1,8 @@
 """Unit and integration tests for SQLiteStore persistence and delta sync."""
 
+import gc
 import sqlite3
+import warnings
 from pathlib import Path
 
 import pytest
@@ -282,3 +284,17 @@ async def test_sqlite_store_self_move_semantics() -> None:
     )
     assert tomb_count == 0
     await store.close()
+
+
+async def test_sqlite_store_gc_closes_connection_without_resource_warning(
+    tmp_path: Path,
+) -> None:
+    """Unclosed SQLiteStore closes its connection on GC without emitting ResourceWarning."""
+    store = SQLiteStore(tmp_path / "gc_test.db")
+    await store.create_collection("/cal")
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always", ResourceWarning)
+        del store
+        gc.collect()
+    resource_warnings = [w for w in caught if issubclass(w.category, ResourceWarning)]
+    assert resource_warnings == []

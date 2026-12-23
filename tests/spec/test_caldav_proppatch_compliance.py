@@ -40,7 +40,7 @@ async def _sync_collection_hrefs(
         "<D:sync-level>1</D:sync-level>"
         "<D:prop><D:getetag/></D:prop>"
         "</D:sync-collection>"
-    ).encode("utf-8")
+    ).encode()
     resp = await bridge.request(
         "REPORT", collection, headers={"Depth": "0", **XML_HEADERS}, body=body
     )
@@ -71,7 +71,7 @@ async def test_i_proppatch_001_set_empty_and_remove_nonexistent(
         f'<D:propertyupdate xmlns:D="DAV:" xmlns:X="{NS_X}">'
         f"<D:set><D:prop><X:color>blue</X:color><X:empty/></D:prop></D:set>"
         f"</D:propertyupdate>"
-    ).encode("utf-8")
+    ).encode()
     res = await bridge.request("PROPPATCH", target, headers=XML_HEADERS, body=set_body)
     dead_after, pf_statuses = await _propfind_dead_prop_statuses(
         bridge, target, ["color", "empty", "never-set"]
@@ -109,7 +109,7 @@ async def test_i_proppatch_001_set_empty_and_remove_nonexistent(
         f'<D:propertyupdate xmlns:D="DAV:" xmlns:X="{NS_X}">'
         f"<D:remove><D:prop><X:does-not-exist/><X:color/></D:prop></D:remove>"
         f"</D:propertyupdate>"
-    ).encode("utf-8")
+    ).encode()
     res_rem = await bridge.request(
         "PROPPATCH", target, headers=XML_HEADERS, body=rem_body
     )
@@ -168,7 +168,7 @@ async def test_i_proppatch_001_atomic_rollback_on_protected_property(
         f'<D:propertyupdate xmlns:D="DAV:" xmlns:X="{NS_X}">'
         f"<D:set><D:prop><X:label>initial</X:label></D:prop></D:set>"
         f"</D:propertyupdate>"
-    ).encode("utf-8")
+    ).encode()
     assert (
         await bridge.request("PROPPATCH", target, headers=XML_HEADERS, body=seed_body)
     ).status == 207
@@ -179,7 +179,7 @@ async def test_i_proppatch_001_atomic_rollback_on_protected_property(
         f'<D:propertyupdate xmlns:D="DAV:" xmlns:X="{NS_X}">'
         f"<D:set><D:prop><X:label>mutated</X:label>{protected_xml}</D:prop></D:set>"
         f"</D:propertyupdate>"
-    ).encode("utf-8")
+    ).encode()
     res = await bridge.request("PROPPATCH", target, headers=XML_HEADERS, body=fail_body)
     after_props = await _propfind_dead_props(bridge, target, ["label"])
     assert (
@@ -253,7 +253,7 @@ async def test_i_proppatch_001_document_order_set_then_set_and_set_then_remove(
         f"<D:set><D:prop><X:seq>v2</X:seq></D:prop></D:set>"
         f"<D:remove><D:prop><X:ephemeral/></D:prop></D:remove>"
         f"</D:propertyupdate>"
-    ).encode("utf-8")
+    ).encode()
     res = await bridge.request(
         "PROPPATCH", "/work/ev.ics", headers=XML_HEADERS, body=ordered
     )
@@ -298,7 +298,7 @@ async def test_i_proppatch_001_document_order_remove_then_set(
         f'<D:propertyupdate xmlns:D="DAV:" xmlns:X="{NS_X}">'
         f"<D:set><D:prop><X:step>v1</X:step></D:prop></D:set>"
         f"</D:propertyupdate>"
-    ).encode("utf-8")
+    ).encode()
     assert (
         await bridge.request(
             "PROPPATCH", "/work/ev.ics", headers=XML_HEADERS, body=seed
@@ -311,7 +311,7 @@ async def test_i_proppatch_001_document_order_remove_then_set(
         f"<D:remove><D:prop><X:step/></D:prop></D:remove>"
         f"<D:set><D:prop><X:step>v2</X:step></D:prop></D:set>"
         f"</D:propertyupdate>"
-    ).encode("utf-8")
+    ).encode()
     res = await bridge.request(
         "PROPPATCH", "/work/ev.ics", headers=XML_HEADERS, body=ordered
     )
@@ -352,7 +352,7 @@ async def test_i_proppatch_002_dead_property_xml_infoset_and_xml_lang(
         f'<D:propertyupdate xmlns:D="DAV:" xmlns:X="{NS_X}">'
         f"<D:set><D:prop>{expected_prop_xml}</D:prop></D:set>"
         f"</D:propertyupdate>"
-    ).encode("utf-8")
+    ).encode()
     assert (
         await bridge.request(
             "PROPPATCH", "/work/", headers=XML_HEADERS, body=patch_body
@@ -364,7 +364,7 @@ async def test_i_proppatch_002_dead_property_xml_infoset_and_xml_lang(
         f'<D:propfind xmlns:D="DAV:" xmlns:X="{NS_X}">'
         f"<D:prop><X:author/></D:prop>"
         f"</D:propfind>"
-    ).encode("utf-8")
+    ).encode()
     pf = await bridge.request(
         "PROPFIND", "/work/", headers={"Depth": "0", **XML_HEADERS}, body=pf_body
     )
@@ -409,7 +409,7 @@ async def test_i_proppatch_002_member_etag_and_collection_sync_delta(
         f'<D:propertyupdate xmlns:D="DAV:" xmlns:X="{NS_X}">'
         f"<D:set><D:prop><X:note>hello</X:note></D:prop></D:set>"
         f"</D:propertyupdate>"
-    ).encode("utf-8")
+    ).encode()
     assert (
         await bridge.request(
             "PROPPATCH", "/work/ev.ics", headers=XML_HEADERS, body=patch_member

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import time
 from dataclasses import dataclass
-from enum import Enum
+from enum import StrEnum
 from typing import Any
 
 import aiohttp
@@ -13,7 +13,7 @@ from icaldav.client.auth.oauth.config import OAuthConfig
 from icaldav.client.auth.oauth.session import refresh_token
 
 
-class AuthScheme(str, Enum):
+class AuthScheme(StrEnum):
     """Enumeration of supported CalDAV authentication schemes."""
 
     BASIC = "basic"
