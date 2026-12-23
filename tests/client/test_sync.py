@@ -24,6 +24,7 @@ from icaldav.client.sync import (
 )
 from icaldav.engine.models import ReportMultiStatus, ReportResource
 from icaldav.server.router import create_app
+from icaldav.store.cache import MemorySyncCache
 from icaldav.store.memory import MemoryStore
 from icaldav.store.types import ResourcePath
 from icaldav.xml.report import build_report_response, parse_sync_collection
@@ -72,7 +73,7 @@ END:VCALENDAR"""
 class LoopbackHarness:
     client: CalDavClient
     server_store: MemoryStore
-    local_store: MemoryStore
+    local_store: MemorySyncCache
     base_url: str
     sync_manager: CalDavSyncManager
 
@@ -91,7 +92,7 @@ async def harness() -> AsyncGenerator[LoopbackHarness]:
         CalDavClient(session=test_http_client.session) as client,
     ):
         base_url = str(server.make_url("/work/"))
-        local_store = MemoryStore()
+        local_store = MemorySyncCache()
         sync_manager = CalDavSyncManager(
             client=client,
             collection_url=base_url,
@@ -287,7 +288,7 @@ async def _recording_sync_manager(
 
     app = create_app(server_store, default_user="user")
     app.middlewares.append(_record)
-    local_store = MemoryStore()
+    local_store = MemorySyncCache()
 
     async with (
         TestServer(app) as server,
@@ -347,7 +348,7 @@ async def test_path1_missing_server_token_does_not_fabricate_token() -> None:
 
     app = web.Application()
     app.router.add_route("REPORT", "/work/", handle_report)
-    local_store = MemoryStore()
+    local_store = MemorySyncCache()
 
     async with (
         TestServer(app) as server,
@@ -444,7 +445,7 @@ async def test_sync_manager_handles_507_pagination() -> None:
 
     app = web.Application()
     app.router.add_route("REPORT", "/work/", handle_report)
-    local_store = MemoryStore()
+    local_store = MemorySyncCache()
 
     async with (
         TestServer(app) as server,

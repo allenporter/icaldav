@@ -6,8 +6,7 @@
 
 CREATE TABLE IF NOT EXISTS collections (
     path TEXT PRIMARY KEY,
-    sync_token_counter INTEGER NOT NULL DEFAULT 0,
-    custom_sync_token TEXT
+    sync_token_counter INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS resources (

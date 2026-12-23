@@ -53,8 +53,7 @@ def _advance_counter(conn: sqlite3.Connection, coll_str: str) -> int:
         INSERT INTO collections (path, sync_token_counter)
         VALUES (?, 1)
         ON CONFLICT(path) DO UPDATE SET
-            sync_token_counter = sync_token_counter + 1,
-            custom_sync_token = NULL
+            sync_token_counter = sync_token_counter + 1
         RETURNING sync_token_counter
         """,
         (coll_str,),
@@ -96,14 +95,9 @@ def _resolve_sync_sequence(
     coll_str: str,
     token_str: str,
     curr_counter: int,
-    custom_tok: str | None,
 ) -> int:
     """Validate a client sync token and return its integer sequence."""
-    token_clean = token_str.strip()
-    if custom_tok is not None and token_clean == custom_tok:
-        seq: int | None = curr_counter
-    else:
-        seq = SyncToken.parse_for_collection(token_clean, coll_str)
+    seq = SyncToken.parse_for_collection(token_str.strip(), coll_str)
     if seq is None or seq > curr_counter:
         raise InvalidSyncTokenError(
             f"Invalid sync token {token_str!r} for collection {coll_str!r}"
@@ -127,6 +121,10 @@ class _SQLiteBase:
         self._conn: sqlite3.Connection | None = None
         self._finalizer: weakref.finalize | None = None
 
+    def _schema_sql(self) -> str:
+        """Return the SQL DDL script used to initialize a new connection."""
+        return _load_schema()
+
     def _on_connect(self, conn: sqlite3.Connection) -> None:
         """Hook for subclasses to run post-schema setup on a newly opened connection."""
 
@@ -143,7 +141,7 @@ class _SQLiteBase:
                 conn.execute("PRAGMA foreign_keys = ON;")
                 conn.execute("PRAGMA busy_timeout = 5000;")
                 conn.execute("PRAGMA journal_mode = WAL;")
-                conn.executescript(_load_schema())
+                conn.executescript(self._schema_sql())
                 conn.autocommit = sqlite3.LEGACY_TRANSACTION_CONTROL
                 self._on_connect(conn)
             except BaseException:
@@ -182,58 +180,28 @@ class _SQLiteBase:
 
 
 class SQLiteStore(_SQLiteBase):
-    """Persistent calendar storage backed by an SQLite database.
+    """Persistent server-side calendar storage backed by an SQLite database.
 
     Features:
-        - Full persistence across server/client restarts.
-        - Incremental sync tokens per collection.
+        - Full persistence across server restarts.
+        - Monotonic per-collection sync tokens.
         - Deletion tombstone tracking for delta synchronization (RFC 6578).
     """
 
     def _sync_get_sync_token(self, coll_str: str) -> str | None:
         conn = self._get_connection()
         row = conn.execute(
-            "SELECT sync_token_counter, custom_sync_token FROM collections WHERE path = ?",
+            "SELECT sync_token_counter FROM collections WHERE path = ?",
             (coll_str,),
         ).fetchone()
         if row is not None:
-            if (custom_tok := row["custom_sync_token"]) is not None:
-                return str(custom_tok) if str(custom_tok).strip() != "" else None
             return SyncToken.for_collection(coll_str, row["sync_token_counter"]).uri
         return None
 
     async def get_sync_token(self, collection: CollectionPath | str) -> str | None:
-        """Retrieve the latest DAV:sync-token for a given CollectionPath."""
+        """Retrieve the latest server-issued DAV:sync-token for a given CollectionPath."""
         coll = CollectionPath.parse(collection)
         return await self._execute_sync(self._sync_get_sync_token, coll.canonical)
-
-    def _sync_set_sync_token(self, coll_str: str, token: str) -> None:
-        conn = self._get_connection()
-        if not (token_clean := token.strip()):
-            # Store '' (not NULL) so get_sync_token returns None instead of synthesizing a local data:, token.
-            conn.execute(
-                "UPDATE collections SET custom_sync_token = '' WHERE path = ?",
-                (coll_str,),
-            )
-            return
-        st = SyncToken.parse(token_clean)
-        conn.execute(
-            """
-            INSERT INTO collections (path, sync_token_counter, custom_sync_token)
-            VALUES (?, ?, ?)
-            ON CONFLICT(path) DO UPDATE SET
-                sync_token_counter = excluded.sync_token_counter,
-                custom_sync_token = excluded.custom_sync_token
-            """,
-            (coll_str, st.sequence, token_clean),
-        )
-
-    async def set_sync_token(
-        self, collection: CollectionPath | str, token: str
-    ) -> None:
-        """Store or update the DAV:sync-token for a given CollectionPath."""
-        coll = CollectionPath.parse(collection)
-        await self._execute_sync(self._sync_set_sync_token, coll.canonical, token)
 
     def _sync_get_etags(self, coll_str: str) -> dict[str, str]:
         conn = self._get_connection()
@@ -499,20 +467,11 @@ class SQLiteStore(_SQLiteBase):
     ) -> SyncChanges:
         conn = self._get_connection()
         coll_row = conn.execute(
-            "SELECT sync_token_counter, custom_sync_token FROM collections WHERE path = ?",
+            "SELECT sync_token_counter FROM collections WHERE path = ?",
             (coll_str,),
         ).fetchone()
         curr_counter = coll_row["sync_token_counter"] if coll_row else 0
-        custom_tok = (
-            str(coll_row["custom_sync_token"])
-            if coll_row is not None and coll_row["custom_sync_token"]
-            else None
-        )
-        curr_token_str = (
-            custom_tok
-            if custom_tok is not None
-            else SyncToken.for_collection(coll_str, curr_counter).uri
-        )
+        curr_token_str = SyncToken.for_collection(coll_str, curr_counter).uri
 
         if token_str is None or not token_str.strip():
             return self._sync_initial_sync_changes(
@@ -522,7 +481,7 @@ class SQLiteStore(_SQLiteBase):
             raise InvalidSyncTokenError(
                 f"Invalid sync token {token_str!r} for non-existent collection {coll_str!r}"
             )
-        seq = _resolve_sync_sequence(coll_str, token_str, curr_counter, custom_tok)
+        seq = _resolve_sync_sequence(coll_str, token_str, curr_counter)
         return self._sync_delta_sync_changes(conn, coll_str, seq, curr_token_str, limit)
 
     async def get_changes_since(

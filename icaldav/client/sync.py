@@ -1,7 +1,7 @@
 """High-level Local-First Synchronization Engine for CalDAV collections.
 
 `CalDavSyncManager` serves as the primary high-level bridge between a remote CalDAV
-server collection and a local application database (`LocalStore`).
+server collection and a local sync cache (`SyncCache`).
 
 Why Local-First Sync?
   CalDAV servers in the wild vary widely in their compliance with WebDAV specs,
@@ -24,9 +24,9 @@ Example:
     from icaldav.client.auth import BasicAuth
     from icaldav.client.client import CalDavClient
     from icaldav.client.sync import CalDavSyncManager
-    from icaldav.store.memory import MemoryStore
+    from icaldav.store.cache import MemorySyncCache
 
-    store = MemoryStore()
+    store = MemorySyncCache()
     async with CalDavClient(auth=BasicAuth("user", "secret")) as client:
         sync_mgr = CalDavSyncManager(
             client, "https://caldav.example.com/calendars/user/work/", store
@@ -57,10 +57,10 @@ from ical.exceptions import CalendarError
 from icaldav.client.client import CalDavClient
 from icaldav.client.exceptions import CalDavError
 from icaldav.engine.models import ReportResource
+from icaldav.store.cache import SyncCache
 from icaldav.store.types import (
     CalendarResource,
     CollectionPath,
-    LocalStore,
     ResourcePath,
 )
 
@@ -83,9 +83,9 @@ class SyncResult:
 
     Attributes:
         path_used: The synchronization path executed (RFC_6578 or ETAG_DIFF).
-        added: Count of new resources saved to LocalStore.
-        updated: Count of modified resources updated in LocalStore.
-        deleted: Count of removed resources deleted from LocalStore.
+        added: Count of new resources saved to SyncCache.
+        updated: Count of modified resources updated in SyncCache.
+        deleted: Count of removed resources deleted from SyncCache.
         unmodified: Count of unchanged resources skipped during sync.
         sync_token: The active DAV:sync-token stored after sync completion, or None if unavailable.
     """
@@ -101,7 +101,7 @@ class SyncResult:
 class CalDavSyncManager:
     """High-level Local-First Synchronization Engine for CalDAV collections.
 
-    Connects network transport (CalDavClient) to local store (LocalStore) and
+    Connects network transport (CalDavClient) to a local sync cache (SyncCache) and
     local calendar parsing (ical).
     """
 
@@ -109,14 +109,14 @@ class CalDavSyncManager:
         self,
         client: CalDavClient,
         collection_url: str,
-        store: LocalStore,
+        store: SyncCache,
     ) -> None:
         """Initialize sync manager.
 
         Args:
             client: Active CalDavClient instance bound to the user's authenticated session.
             collection_url: Target remote calendar collection URL (or relative path when using a base_url session).
-            store: Account-scoped LocalStore instance (MemoryStore or SQLiteStore).
+            store: Client SyncCache instance (MemorySyncCache or SQLiteSyncCache).
         """
         self.client = client
         self.collection_url = collection_url
@@ -134,7 +134,7 @@ class CalDavSyncManager:
             force_full_sync: If True, ignores stored sync token and forces ETag diffing.
 
         Returns:
-            SyncResult dataclass detailing changes applied to LocalStore.
+            SyncResult dataclass detailing changes applied to SyncCache.
         """
         if not force_full_sync:
             try:
@@ -145,14 +145,14 @@ class CalDavSyncManager:
                     err,
                 )
                 # Clear invalid sync token on failure
-                await self.store.set_sync_token(self.collection_path, "")
+                await self.store.set_sync_token(self.collection_path, None)
 
         return await self._sync_via_etag_diff()
 
     async def _clear_sync_token_best_effort(self) -> None:
-        """Clear any locally synthesized sync token after a failed write without masking the error."""
+        """Clear any stored sync token after a failed write without masking the error."""
         try:
-            await self.store.set_sync_token(self.collection_path, "")
+            await self.store.set_sync_token(self.collection_path, None)
         except Exception:
             _LOGGER.debug(
                 "Failed to clear sync token for %s after sync error",
@@ -203,7 +203,7 @@ class CalDavSyncManager:
                     items_to_save.append(item)
 
         try:
-            # TODO: Support batch store operations (save_resources / delete_resources) in LocalStore
+            # TODO: Support batch store operations (save_resources / delete_resources) in SyncCache
             for item in items_to_save:
                 resource = CalendarResource(
                     path=item.resource_path,
@@ -224,7 +224,7 @@ class CalDavSyncManager:
 
         unmodified = max(0, len(local_etags_norm) - updated - deleted)
         new_token = (server_token or "").strip() or None
-        await self.store.set_sync_token(self.collection_path, new_token or "")
+        await self.store.set_sync_token(self.collection_path, new_token)
 
         return SyncResult(
             path_used=SyncPath.RFC_6578,
@@ -278,7 +278,7 @@ class CalDavSyncManager:
                 fetched_resources = await self.client.calendar_multiget(
                     self.collection_url, hrefs=to_fetch
                 )
-                # TODO: Support batch store operations (save_resources / delete_resources) in LocalStore
+                # TODO: Support batch store operations (save_resources / delete_resources) in SyncCache
                 for item in fetched_resources:
                     if not item.ics_data:
                         continue
@@ -303,8 +303,8 @@ class CalDavSyncManager:
             await self._clear_sync_token_best_effort()
             raise
 
-        # Clear any prior or locally synthesized token so ETag diffing never leaves a fake token.
-        await self.store.set_sync_token(self.collection_path, "")
+        # Clear any prior token so ETag diffing never leaves a stale token behind.
+        await self.store.set_sync_token(self.collection_path, None)
 
         return SyncResult(
             path_used=SyncPath.ETAG_DIFF,

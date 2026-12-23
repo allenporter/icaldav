@@ -18,6 +18,7 @@ from ical.calendar_stream import CalendarStream
 
 from icaldav.client.sync import CalDavSyncManager, SyncPath
 from icaldav.server.router import create_app
+from icaldav.store.cache import MemorySyncCache
 from icaldav.store.memory import MemoryStore
 
 from .target import (
@@ -178,7 +179,7 @@ async def test_sync_manager_add_and_update(caldav_target: CalDavTarget) -> None:
     august_url = caldav_target.resource_url("august.ics")
     await client.put_resource(july_url, VEVENT_JULY)
 
-    local_store = MemoryStore()
+    local_store = MemorySyncCache()
     try:
         sync_mgr = CalDavSyncManager(client, caldav_target.collection_url, local_store)
 
@@ -215,7 +216,7 @@ async def test_sync_manager_etag_diff_handles_deletes(
     await client.put_resource(july_url, VEVENT_JULY)
     await client.put_resource(august_url, VEVENT_AUGUST)
 
-    local_store = MemoryStore()
+    local_store = MemorySyncCache()
     try:
         sync_mgr = CalDavSyncManager(client, caldav_target.collection_url, local_store)
 
@@ -257,7 +258,7 @@ async def test_sync_manager_incremental_delete(
     await client.put_resource(july_url, VEVENT_JULY)
     await client.put_resource(august_url, VEVENT_AUGUST)
 
-    local_store = MemoryStore()
+    local_store = MemorySyncCache()
     try:
         sync_mgr = CalDavSyncManager(client, caldav_target.collection_url, local_store)
         res1 = await sync_mgr.sync()

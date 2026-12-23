@@ -1,6 +1,7 @@
 """Store subpackage for local persistence and principal abstractions."""
 
 from icaldav.store import (
+    cache,
     memory,
     principal,
     sqlite,
@@ -9,6 +10,7 @@ from icaldav.store import (
 )
 
 __all__ = [
+    "cache",
     "memory",
     "principal",
     "sqlite",

@@ -63,11 +63,11 @@ import asyncio
 from icaldav.client.auth import BasicAuth
 from icaldav.client.client import CalDavClient
 from icaldav.client.sync import CalDavSyncManager
-from icaldav.store.sqlite import SQLiteStore
+from icaldav.store.cache import SQLiteSyncCache
 
 
 async def main() -> None:
-    store = SQLiteStore("calendar_cache.db")
+    store = SQLiteSyncCache("calendar_cache.db")
     try:
         async with CalDavClient(auth=BasicAuth("user", "password")) as client:
             sync_manager = CalDavSyncManager(

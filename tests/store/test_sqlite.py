@@ -37,13 +37,27 @@ END:VCALENDAR"""
 
 @pytest.mark.asyncio
 async def test_sqlite_store_sync_token() -> None:
-    """Test sync token management in SQLiteStore."""
+    """Test monotonic server-issued sync tokens in SQLiteStore."""
     store = SQLiteStore(":memory:")
 
     assert await store.get_sync_token("/work") is None
 
-    await store.set_sync_token("/work", "data:,5")
-    assert await store.get_sync_token("/work") == "data:,5"
+    await store.create_collection("/work")
+    assert (
+        await store.get_sync_token("/work") == SyncToken.for_collection("/work", 0).uri
+    )
+
+    await store.save_resource(
+        CalendarResource(
+            path=ResourcePath.parse("/work/event1.ics"),
+            etag="etag-1",
+            ics_data=SAMPLE_ICS_1,
+            uid="123",
+        )
+    )
+    assert (
+        await store.get_sync_token("/work") == SyncToken.for_collection("/work", 1).uri
+    )
     await store.close()
 
 
@@ -298,3 +312,46 @@ async def test_sqlite_store_gc_closes_connection_without_resource_warning(
         gc.collect()
     resource_warnings = [w for w in caught if issubclass(w.category, ResourceWarning)]
     assert resource_warnings == []
+
+
+async def test_sqlite_store_opens_legacy_db_with_custom_sync_token_column(
+    tmp_path: Path,
+) -> None:
+    """SQLiteStore operates cleanly on pre-existing DBs that still have custom_sync_token."""
+    db_file = tmp_path / "legacy.db"
+    conn = sqlite3.connect(db_file)
+    try:
+        conn.execute(
+            "CREATE TABLE collections ("
+            "path TEXT PRIMARY KEY, "
+            "sync_token_counter INTEGER NOT NULL DEFAULT 0, "
+            "custom_sync_token TEXT)"
+        )
+        conn.execute(
+            "INSERT INTO collections (path, sync_token_counter, custom_sync_token) "
+            "VALUES ('/work', 3, 'https://legacy.example/sync/3')"
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    store = SQLiteStore(db_file)
+    try:
+        assert (
+            await store.get_sync_token("/work")
+            == SyncToken.for_collection("/work", 3).uri
+        )
+        await store.save_resource(
+            CalendarResource(
+                path=ResourcePath.parse("/work/e1.ics"),
+                etag="etag-1",
+                ics_data=SAMPLE_ICS_1,
+                uid="123",
+            )
+        )
+        assert (
+            await store.get_sync_token("/work")
+            == SyncToken.for_collection("/work", 4).uri
+        )
+    finally:
+        await store.close()
