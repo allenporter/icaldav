@@ -41,6 +41,15 @@ sections:
         invariants: ["I-ACL-001", "I-ACL-004"]
         details: "Full RFC 3744 §5/§6 ACE storage, ordered first-match grant/deny/invert evaluation, privilege aggregation (including CALDAV:read-free-busy), dynamic DAV:current-user-privilege-set, and method privilege enforcement with 403 <D:need-privileges>; verified by I-ACL-001..004 compliance suites."
 
+  - id: "9.1"
+    title: "DAV:expand-property REPORT"
+    requirements:
+      - id: "REQ-3744-9.1-1"
+        summary: "Must support the DAV:expand-property REPORT defined in RFC 3253 Section 3.8."
+        status: "not_implemented"
+        maturity: "not_implemented"
+        details: "DAV:expand-property is not yet implemented (omitted from DAV:supported-report-set; returns 400). Tracked in issue #173."
+
   - id: "9.3"
     title: "ACL Method"
     requirements:

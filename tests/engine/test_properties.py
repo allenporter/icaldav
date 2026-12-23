@@ -11,7 +11,14 @@ from icaldav.engine.properties import evaluate_principal_search, evaluate_propfi
 from icaldav.store.memory import MemoryStore
 from icaldav.store.principal import InMemoryPrincipalStore, PrincipalInfo
 from icaldav.store.types import CalendarResource, PropertyTag, ResourcePath
-from icaldav.xml.namespaces import CALDAV, CALSERVER, DAV
+from icaldav.xml.namespaces import (
+    CALDAV,
+    CALSERVER,
+    DAV,
+    CalDavReport,
+    DavProp,
+    DavReport,
+)
 
 SAMPLE_VEVENT = """BEGIN:VCALENDAR
 VERSION:2.0
@@ -294,3 +301,100 @@ async def test_evaluate_propfind_max_resource_size_and_prefetched_resources() ->
     )
     assert len(result.responses) == 1
     assert result.responses[0].propstats[0].properties[mrs_tag] == "65536"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("href", "expected_status", "expected_value"),
+    [
+        (
+            "/",
+            200,
+            [PropertyTag(DAV, DavReport.PRINCIPAL_PROPERTY_SEARCH)],
+        ),
+        (
+            "/principals/user/",
+            200,
+            [PropertyTag(DAV, DavReport.PRINCIPAL_PROPERTY_SEARCH)],
+        ),
+        (
+            "/work/",
+            200,
+            [
+                PropertyTag(DAV, DavReport.PRINCIPAL_PROPERTY_SEARCH),
+                PropertyTag(DAV, DavReport.SYNC_COLLECTION),
+                PropertyTag(CALDAV, CalDavReport.CALENDAR_QUERY),
+                PropertyTag(CALDAV, CalDavReport.CALENDAR_MULTIGET),
+                PropertyTag(CALDAV, CalDavReport.FREE_BUSY_QUERY),
+            ],
+        ),
+        ("/work/event1.ics", 404, ""),
+    ],
+    ids=["root", "principal", "calendar", "resource"],
+)
+async def test_evaluate_propfind_supported_report_set_by_kind(
+    href: str,
+    expected_status: int,
+    expected_value: list[PropertyTag] | str,
+) -> None:
+    """DAV:supported-report-set advertises only reports supported on each target kind."""
+    store = MemoryStore()
+    p_store = InMemoryPrincipalStore()
+    await store.create_collection("/work")
+    await store.save_resource(
+        CalendarResource(
+            path=ResourcePath.parse("/work/event1.ics"),
+            etag="etag-123",
+            ics_data=SAMPLE_VEVENT,
+        )
+    )
+
+    srs_tag = PropertyTag(DAV, DavProp.SUPPORTED_REPORT_SET)
+    result = await evaluate_propfind(
+        store,
+        p_store,
+        PropfindQuery(href=href, depth=0, requested_props=[srs_tag], user_id=None),
+    )
+    assert len(result.responses) == 1
+    assert len(result.responses[0].propstats) == 1
+    block = result.responses[0].propstats[0]
+    assert block.status_code == expected_status
+    assert block.properties[srs_tag] == expected_value
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("href", "absent_tag"),
+    [
+        ("/", PropertyTag(DAV, DavProp.GETETAG)),
+        ("/principals/user/", PropertyTag(DAV, DavProp.GETETAG)),
+        ("/work/", PropertyTag(DAV, DavProp.GETETAG)),
+        ("/work/event1.ics", PropertyTag(CALDAV, "max-resource-size")),
+    ],
+    ids=["root", "principal", "calendar", "resource"],
+)
+async def test_evaluate_propfind_allprop_omits_404_propstat(
+    href: str,
+    absent_tag: PropertyTag,
+) -> None:
+    """allprop emits only a 200 propstat and omits undefined properties without 404 blocks."""
+    store = MemoryStore()
+    p_store = InMemoryPrincipalStore()
+    await store.create_collection("/work")
+    await store.save_resource(
+        CalendarResource(
+            path=ResourcePath.parse("/work/event1.ics"),
+            etag="etag-123",
+            ics_data=SAMPLE_VEVENT,
+        )
+    )
+
+    result = await evaluate_propfind(
+        store,
+        p_store,
+        PropfindQuery(href=href, depth=0, requested_props=None, user_id=None),
+    )
+    assert len(result.responses) == 1
+    propstats = result.responses[0].propstats
+    assert [block.status_code for block in propstats] == [200]
+    assert absent_tag not in propstats[0].properties

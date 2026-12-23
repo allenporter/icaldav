@@ -94,6 +94,15 @@ sections:
         maturity: "production_grade"
         details: "Returns user mailto address URIs via PrincipalStore; verified by compliance tests."
 
+  - id: "7.1"
+    title: "REPORT Method (DAV:expand-property)"
+    requirements:
+      - id: "REQ-4791-7.1-1"
+        summary: "Must support the DAV:expand-property REPORT defined in RFC 3253 Section 3.8."
+        status: "not_implemented"
+        maturity: "not_implemented"
+        details: "DAV:expand-property is not yet implemented (omitted from DAV:supported-report-set; returns 400). Tracked in issue #173."
+
   - id: "7.8"
     title: "calendar-query REPORT"
     requirements:

@@ -16,7 +16,7 @@ sections:
         summary: "Must return 207 Multi-Status response with 200 (Found) and 404 (Not Found) propstat blocks."
         status: "implemented"
         maturity: "production_grade"
-        details: "append_propfind_response groups supported properties under status 200 and unknown properties under status 404; verified by compliance tests."
+        details: "_evaluate_target and build_propfind_response_xml group supported properties under status 200 and absent or unknown explicit properties under status 404 (omitting 404s for allprop); verified by unit and compliance tests."
 
   - id: "9.2"
     title: "PROPPATCH Method"
