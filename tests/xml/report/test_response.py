@@ -207,6 +207,8 @@ def test_parse_sync_collection_page_empty_and_malformed() -> None:
         ("//work/", "https://example.com/", False),
         ("//work/", "/", False),
         ("http://example.com:abc/work/", "http://example.com/work/", False),
+        ("/work/", "", False),
+        ("/work/", "http://example.com:abc/work/", False),
         ("///", "https://example.com/", True),
         ("/work/sub/", "https://example.com/work/", False),
         ("/work/sub/", None, True),

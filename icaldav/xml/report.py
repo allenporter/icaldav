@@ -666,10 +666,14 @@ def parse_sync_collection_page(
     expected_target = (
         _parse_href_target(collection_url) if collection_url is not None else None
     )
-    has_more = any(
-        _is_truncation_response(child, expected_target)
-        for child in root
-        if strip_ns(child.tag) == DavTag.RESPONSE
+    has_more = (
+        False
+        if collection_url is not None and expected_target is None
+        else any(
+            _is_truncation_response(child, expected_target)
+            for child in root
+            if strip_ns(child.tag) == DavTag.RESPONSE
+        )
     )
     return SyncCollectionPage(
         resources=resources, sync_token=sync_token, has_more=has_more
