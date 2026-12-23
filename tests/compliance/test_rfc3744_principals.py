@@ -26,6 +26,9 @@ async def test_rfc5397_current_user_principal(harness: ComplianceHarness) -> Non
         props=["current-user-principal", "resourcetype"],
     )
     assert len(items) == 1
+    ok_propstats = [ps for ps in items[0].propstats if ps.status_code == 200]
+    assert len(ok_propstats) == 1
+    assert ok_propstats[0].properties["current-user-principal"] == "/principals/alice/"
 
 
 @pytest.mark.asyncio

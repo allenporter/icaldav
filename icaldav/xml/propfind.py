@@ -48,6 +48,25 @@ from icaldav.xml.namespaces import (
 _LOGGER = logging.getLogger(__name__)
 _DAV_PROPFIND = qname(DAV, DavTag.PROPFIND)
 _DAV_ALLPROP = qname(DAV, DavTag.ALLPROP)
+_SINGLE_HREF_PROPS = frozenset(
+    {
+        qname(DAV, DavProp.CURRENT_USER_PRINCIPAL),
+        qname(DAV, DavProp.PRINCIPAL_URL),
+        qname(DAV, DavProp.OWNER),
+        qname(DAV, DavProp.GROUP),
+    }
+)
+_HREF_SET_PROPS = frozenset(
+    {
+        qname(DAV, DavProp.INHERITED_ACL_SET),
+        qname(DAV, DavProp.PRINCIPAL_COLLECTION_SET),
+        qname(DAV, "alternate-URI-set"),
+        qname(DAV, "group-member-set"),
+        qname(DAV, "group-membership"),
+        qname(CALDAV, CalDavProp.CALENDAR_HOME_SET),
+        qname(CALDAV, CalDavProp.CALENDAR_USER_ADDRESS_SET),
+    }
+)
 
 
 @dataclass
@@ -158,6 +177,28 @@ def parse_propfind_request(xml_bytes: bytes) -> list[PropertyTag] | None:
     return None
 
 
+def _extract_hrefs(prop: ET.Element) -> list[str]:
+    """Extract non-empty direct `<DAV:href>` child URI values from a property element."""
+    return [
+        text
+        for child in prop
+        if child.tag == DAV_HREF
+        and len(child) == 0
+        and child.text
+        and (text := child.text.strip())
+    ]
+
+
+def _parse_prop_value(prop: ET.Element) -> str | list[str]:
+    """Parse a non-resourcetype property element, preserving nested `<DAV:href>` values."""
+    if prop.tag in _SINGLE_HREF_PROPS:
+        hrefs = _extract_hrefs(prop)
+        return hrefs[0] if hrefs else ""
+    if prop.tag in _HREF_SET_PROPS:
+        return _extract_hrefs(prop)
+    return prop.text.strip() if prop.text else ""
+
+
 def _parse_prop_children(prop_elem: ET.Element) -> dict[str, Any]:
     """Parse property children inside a <DAV:prop> element."""
     parsed_props: dict[str, Any] = {}
@@ -171,7 +212,7 @@ def _parse_prop_children(prop_elem: ET.Element) -> dict[str, Any]:
                 elif rt_tag == "calendar":
                     parsed_props["is_calendar"] = True
         else:
-            parsed_props[prop_name] = prop.text.strip() if prop.text else ""
+            parsed_props[prop_name] = _parse_prop_value(prop)
     return parsed_props
 
 
