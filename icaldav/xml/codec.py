@@ -5,8 +5,9 @@ from __future__ import annotations
 import http.client
 import logging
 import xml.etree.ElementTree as ET
-from collections.abc import Sequence
-from typing import Literal, overload
+import xml.parsers.expat as expat
+from collections.abc import Callable, Sequence
+from typing import Literal, NoReturn, overload
 
 from icaldav.store.types import PropertyTag
 from icaldav.xml.namespaces import (
@@ -18,9 +19,87 @@ from icaldav.xml.namespaces import (
     strip_ns,
 )
 
+MAX_XML_DEPTH = 64
+"""Maximum allowed XML element nesting depth (root element is depth 1)."""
+
 _LOGGER = logging.getLogger(__name__)
 _XML_INFOSET_PREFIX = "\x00xml:"
 """Internal sentinel prefix for stored XML Infoset dead-property payloads (U+0000 is illegal in XML 1.0 text)."""
+
+
+def _expat_to_clark(name: str) -> str:
+    """Convert an expat `uri}local` name (with `namespace_separator='}'`) to Clark notation."""
+    if "}" not in name:
+        return name
+    ns, local = name.rsplit("}", 1)
+    if "}" in ns:
+        raise ValueError("Invalid XML payload: namespace URI must not contain '}'")
+    return f"{{{ns}}}{local}"
+
+
+def _make_dtd_rejector(reason: str) -> Callable[..., NoReturn]:
+    """Return an expat callback that immediately rejects forbidden DTD/entity constructs."""
+
+    def _reject(*_args: object) -> NoReturn:
+        raise ValueError(f"Invalid XML payload: {reason}")
+
+    return _reject
+
+
+def _parse_xml_bytes(
+    xml_bytes: bytes,
+    *,
+    max_depth: int = MAX_XML_DEPTH,
+    encoding: str | None = None,
+) -> ET.Element:
+    """Parse XML bytes safely via expat, forbidding DTD/entity declarations and capping depth."""
+    parser = expat.ParserCreate(encoding, "}")
+    parser.buffer_text = True
+    parser.SetParamEntityParsing(expat.XML_PARAM_ENTITY_PARSING_NEVER)
+
+    reject_doctype = _make_dtd_rejector("DOCTYPE declarations are forbidden")
+    reject_entity = _make_dtd_rejector("entity declarations are forbidden")
+    reject_dtd = _make_dtd_rejector("DTD declarations are forbidden")
+    parser.StartDoctypeDeclHandler = reject_doctype
+    parser.EntityDeclHandler = reject_entity
+    parser.UnparsedEntityDeclHandler = reject_entity
+    parser.ElementDeclHandler = reject_dtd
+    parser.AttlistDeclHandler = reject_dtd
+    parser.NotationDeclHandler = reject_dtd
+    parser.ExternalEntityRefHandler = _make_dtd_rejector(
+        "external entities are forbidden"
+    )
+    parser.SkippedEntityHandler = _make_dtd_rejector(
+        "external or undeclared entities are forbidden"
+    )
+
+    builder = ET.TreeBuilder()
+    depth = 0
+
+    def _start_element(name: str, attrs: dict[str, str]) -> None:
+        nonlocal depth
+        depth += 1
+        if depth > max_depth:
+            raise ValueError(
+                f"Invalid XML payload: nesting depth exceeds limit of {max_depth}"
+            )
+        fixed_attrs = {_expat_to_clark(k): v for k, v in attrs.items()} if attrs else {}
+        builder.start(_expat_to_clark(name), fixed_attrs)
+
+    def _end_element(name: str) -> None:
+        nonlocal depth
+        depth -= 1
+        builder.end(_expat_to_clark(name))
+
+    parser.StartElementHandler = _start_element
+    parser.EndElementHandler = _end_element
+    parser.CharacterDataHandler = builder.data
+
+    try:
+        parser.Parse(xml_bytes, True)
+    except expat.ExpatError as err:
+        raise ValueError(f"Invalid XML payload: {err}") from err
+    return builder.close()
 
 
 def qname_tag(tag: PropertyTag) -> str:
@@ -69,24 +148,22 @@ def parse_xml(
     expected_root: str | None = None,
     allow_empty: bool = False,
 ) -> ET.Element | None:
-    """Parse XML bytes strictly, converting ET.ParseError to ValueError.
+    """Parse XML bytes strictly, rejecting DTD/entities and excessive nesting depth.
 
     Args:
-        xml_bytes: Raw UTF-8 XML payload bytes.
+        xml_bytes: Raw XML payload bytes.
         expected_root: Optional required Clark-notation root tag name.
         allow_empty: When True, empty/whitespace input returns None instead of raising ValueError.
 
     Raises:
-        ValueError: If input is empty (when `allow_empty` is False), invalid XML, or wrong root tag.
+        ValueError: If input is empty (when `allow_empty` is False), invalid XML, contains
+            forbidden DTD/entity declarations, exceeds `MAX_XML_DEPTH`, or has wrong root tag.
     """
     if not xml_bytes or not xml_bytes.strip():
         if allow_empty:
             return None
         raise ValueError("Empty XML payload")
-    try:
-        root = ET.fromstring(xml_bytes)
-    except ET.ParseError as err:
-        raise ValueError(f"Invalid XML payload: {err}") from err
+    root = _parse_xml_bytes(xml_bytes)
     if expected_root is not None and root.tag != expected_root:
         raise ValueError(f"Expected root tag {expected_root!r}, got {root.tag!r}")
     return root
@@ -97,12 +174,12 @@ def parse_xml_tolerant(
     *,
     expected_root: str | None = None,
 ) -> ET.Element | None:
-    """Parse XML bytes tolerantly, returning None on empty input, ParseError, or wrong root tag."""
+    """Parse XML bytes tolerantly, returning None on empty, unsafe, invalid XML, or wrong root tag."""
     if not xml_bytes or not xml_bytes.strip():
         return None
     try:
-        root = ET.fromstring(xml_bytes)
-    except ET.ParseError:
+        root = _parse_xml_bytes(xml_bytes)
+    except ValueError:
         _LOGGER.debug("Failed to parse XML payload", exc_info=True)
         return None
     if expected_root is not None and strip_ns(root.tag) != strip_ns(expected_root):
@@ -211,8 +288,16 @@ def strip_infoset_prefix(stored_value: str) -> str:
 
 
 def decode_infoset(stored_value: str) -> ET.Element:
-    """Decode an encoded XML Infoset dead-property string back into an Element."""
-    return ET.fromstring(strip_infoset_prefix(stored_value))
+    """Decode an encoded XML Infoset dead-property string back into an Element.
+
+    Raises:
+        ValueError: If the stored XML is malformed, contains forbidden DTD/entity
+            declarations, or exceeds `MAX_XML_DEPTH`.
+    """
+    return _parse_xml_bytes(
+        strip_infoset_prefix(stored_value).encode("utf-8"),
+        encoding="utf-8",
+    )
 
 
 def extract_plain_text_property_value(stored_value: str) -> str:

@@ -89,3 +89,40 @@ def test_parse_acl_request_rejects_malformed_xml(bad_xml: bytes) -> None:
     """Malformed ACL XML or ACE syntax raises ValueError."""
     with pytest.raises(ValueError):
         parse_acl_request(bad_xml)
+
+
+@pytest.mark.parametrize(
+    ("bad_xml", "match"),
+    [
+        (
+            b'<D:acl xmlns:D="DAV:"><D:ace><D:grant><D:privilege><D:read/></D:privilege></D:grant></D:ace></D:acl>',
+            "DAV:principal or DAV:invert",
+        ),
+        (
+            b'<D:acl xmlns:D="DAV:"><D:ace><D:principal><D:all/></D:principal><D:invert><D:principal><D:self/></D:principal></D:invert><D:grant><D:privilege><D:read/></D:privilege></D:grant></D:ace></D:acl>',
+            "DAV:principal or DAV:invert",
+        ),
+        (
+            b'<D:acl xmlns:D="DAV:"><D:ace><D:principal><D:all/></D:principal></D:ace></D:acl>',
+            "DAV:grant or DAV:deny",
+        ),
+        (
+            b'<D:acl xmlns:D="DAV:"><D:ace><D:principal><D:all/></D:principal><D:grant><D:privilege><D:read/></D:privilege></D:grant><D:deny><D:privilege><D:write/></D:privilege></D:deny></D:ace></D:acl>',
+            "DAV:grant or DAV:deny",
+        ),
+        (b'<!DOCTYPE D:acl><D:acl xmlns:D="DAV:"/>', "DOCTYPE"),
+    ],
+    ids=[
+        "missing-principal",
+        "both-principal-and-invert",
+        "missing-action",
+        "both-grant-and-deny",
+        "doctype",
+    ],
+)
+def test_parse_acl_request_validation_error_messages(
+    bad_xml: bytes, match: str
+) -> None:
+    """Explicit ValueError messages are raised without relying on assert statements."""
+    with pytest.raises(ValueError, match=match):
+        parse_acl_request(bad_xml)

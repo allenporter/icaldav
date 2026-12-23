@@ -7,6 +7,7 @@ from icaldav.engine.models import (
     CalendarQuery,
 )
 from icaldav.xml.report import (
+    MAX_COMP_FILTER_DEPTH,
     build_calendar_multiget_xml,
     build_calendar_query_xml,
     parse_calendar_multiget,
@@ -170,3 +171,41 @@ def test_report_parsers_convert_parse_error_to_value_error(parser) -> None:
     """Malformed XML raises ValueError instead of leaking ET.ParseError."""
     with pytest.raises(ValueError, match="Invalid XML"):
         parser(b"<unclosed")
+
+
+def _nested_comp_filter_xml(levels: int) -> bytes:
+    """Build a calendar-query XML payload with `levels` nested `<C:comp-filter>` elements."""
+    opening = "".join(f'<c:comp-filter name="C{i}">' for i in range(levels))
+    closing = "</c:comp-filter>" * levels
+    return (
+        '<?xml version="1.0" encoding="utf-8"?>'
+        '<c:calendar-query xmlns:c="urn:ietf:params:xml:ns:caldav" xmlns:d="DAV:">'
+        f"<d:prop><d:getetag/></d:prop><c:filter>{opening}{closing}</c:filter>"
+        "</c:calendar-query>"
+    ).encode()
+
+
+def test_parse_calendar_query_comp_filter_depth_cap() -> None:
+    """Recursive comp-filter parsing allows MAX_COMP_FILTER_DEPTH and rejects deeper trees."""
+    ok_req = parse_calendar_query(_nested_comp_filter_xml(MAX_COMP_FILTER_DEPTH))
+    node = ok_req.comp_filter
+    names = [node.name]
+    while node.comp_filters:
+        node = node.comp_filters[0]
+        names.append(node.name)
+    assert names == [f"C{i}" for i in range(MAX_COMP_FILTER_DEPTH)]
+
+    with pytest.raises(ValueError, match="nesting depth"):
+        parse_calendar_query(_nested_comp_filter_xml(MAX_COMP_FILTER_DEPTH + 1))
+
+
+def test_parse_calendar_query_rejects_doctype() -> None:
+    """calendar-query REPORT rejects <!DOCTYPE> declarations with ValueError."""
+    payload = (
+        b'<!DOCTYPE c:calendar-query [<!ENTITY x "y">]>'
+        b'<c:calendar-query xmlns:c="urn:ietf:params:xml:ns:caldav">'
+        b'<c:filter><c:comp-filter name="VCALENDAR"/></c:filter>'
+        b"</c:calendar-query>"
+    )
+    with pytest.raises(ValueError, match="DOCTYPE"):
+        parse_calendar_query(payload)

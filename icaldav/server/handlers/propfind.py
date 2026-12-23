@@ -57,8 +57,8 @@ class PropfindHandler:
     ) -> web.Response:
         """Execute a PROPFIND request against root, collection, or resource."""
         body_bytes = await request.read()
-        requested_props = parse_propfind_request(body_bytes)
         try:
+            requested_props = parse_propfind_request(body_bytes)
             depth_str = parse_depth_header(request, default=default_depth)
         except ValueError as err:
             return web.Response(status=400, text=str(err))

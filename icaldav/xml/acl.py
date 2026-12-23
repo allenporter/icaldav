@@ -102,16 +102,15 @@ def _extract_ace_principal(ace_elem: ET.Element) -> tuple[ET.Element, bool]:
     """Extract `(principal_elem, is_inverted)` from a validated `<DAV:ace>`."""
     invert_elem = ace_elem.find(_DAV_INVERT)
     principal_elem = ace_elem.find(_DAV_PRINCIPAL)
-    if (invert_elem is None) == (principal_elem is None):
-        raise ValueError("DAV:ace must contain exactly one DAV:principal or DAV:invert")
-    if invert_elem is not None:
+    if invert_elem is not None and principal_elem is None:
         assert_element_only(invert_elem, "DAV:invert")
         inv_children = list(invert_elem)
         if len(inv_children) != 1 or inv_children[0].tag != _DAV_PRINCIPAL:
             raise ValueError("DAV:invert must contain exactly one DAV:principal")
         return inv_children[0], True
-    assert principal_elem is not None
-    return principal_elem, False
+    if principal_elem is not None and invert_elem is None:
+        return principal_elem, False
+    raise ValueError("DAV:ace must contain exactly one DAV:principal or DAV:invert")
 
 
 def _extract_ace_action(
@@ -120,12 +119,11 @@ def _extract_ace_action(
     """Extract `(grant_privs, deny_privs)` from a validated `<DAV:ace>`."""
     grant_elem = ace_elem.find(_DAV_GRANT)
     deny_elem = ace_elem.find(_DAV_DENY)
-    if (grant_elem is None) == (deny_elem is None):
-        raise ValueError("DAV:ace must contain exactly one DAV:grant or DAV:deny")
-    if grant_elem is not None:
+    if grant_elem is not None and deny_elem is None:
         return _parse_privileges(grant_elem), ()
-    assert deny_elem is not None
-    return (), _parse_privileges(deny_elem)
+    if deny_elem is not None and grant_elem is None:
+        return (), _parse_privileges(deny_elem)
+    raise ValueError("DAV:ace must contain exactly one DAV:grant or DAV:deny")
 
 
 def _parse_ace(ace_elem: ET.Element) -> AccessControlEntry:
