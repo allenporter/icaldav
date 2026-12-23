@@ -53,12 +53,17 @@ def test_auth_config_and_router_validation() -> None:
                 realm=bad_realm,
             )
 
-    for bad_user_key in ("", "alice:bob"):
+    for bad_user_key in ("", "   ", "alice:bob"):
         with pytest.raises(ValueError, match="non-empty"):
             dict_basic_verifier({bad_user_key: "secret"})
 
-    with pytest.raises(ValueError, match="non-empty"):
-        dict_bearer_verifier({"": "alice"})
+    for bad_token in ("", "has space", "non-ascii-€"):
+        with pytest.raises(ValueError, match="printable ASCII"):
+            dict_bearer_verifier({bad_token: "alice"})
+
+    for bad_uid in ("", "   "):
+        with pytest.raises(ValueError, match="user_id"):
+            dict_bearer_verifier({"valid-tok": bad_uid})
 
     auth = HttpAuthConfig(basic_verifier=dict_basic_verifier({"alice": "secret"}))
     with pytest.raises(ValueError, match="Cannot combine auth with default_user"):
@@ -188,7 +193,7 @@ async def test_bearer_and_dual_scheme_challenges() -> None:
         "Basic ",
         "Basic not-valid-base64!!!",
         f"Basic {base64.b64encode(b'no-colon').decode('ascii')}",
-        f"Basic {base64.b64encode(b'alice:\\xff\\xfe').decode('ascii')}",
+        f"Basic {base64.b64encode(b'alice:\xff\xfe').decode('ascii')}",
         "Basic\tYWxpY2U6c2VjcmV0",
         "Bearer ",
         "Bearer tok with space",

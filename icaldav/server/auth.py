@@ -52,7 +52,7 @@ def dict_basic_verifier(users: Mapping[str, str]) -> BasicVerifier:
     """Build a constant-time Basic verifier from a `{username: password}` mapping."""
     snapshot: dict[str, bytes] = {}
     for user, password in users.items():
-        if not user or ":" in user:
+        if not user or not user.strip() or ":" in user:
             raise ValueError(
                 "Basic usernames must be non-empty and must not contain ':'"
             )
@@ -74,8 +74,10 @@ def dict_bearer_verifier(tokens: Mapping[str, str]) -> BearerVerifier:
     """Build a constant-time Bearer verifier from a `{token: user_id}` mapping."""
     entries: list[tuple[bytes, str]] = []
     for token, user_id in tokens.items():
-        if not token:
-            raise ValueError("Bearer token keys must be non-empty")
+        if not _is_printable_ascii(token):
+            raise ValueError("Bearer token keys must be non-empty printable ASCII")
+        if not user_id or not user_id.strip():
+            raise ValueError("Bearer token user_id values must be non-empty")
         entries.append((_digest(token), user_id))
 
     async def _verify(token: str) -> str | None:

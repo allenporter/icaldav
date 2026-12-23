@@ -112,7 +112,7 @@ class InProcessCalDavTarget:
 
     async def __aenter__(self) -> CalDavTarget:
         self._store = _create_store(self._backend)
-        app = create_app(self._store)
+        app = create_app(self._store, default_user="user")
         self._server = TestServer(app)
         self._http_client = TestClient(self._server)
         try:
