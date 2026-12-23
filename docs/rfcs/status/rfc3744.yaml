@@ -3,6 +3,15 @@ rfc: 3744
 title: "WebDAV Access Control Protocol (ACL)"
 spec_url: "https://datatracker.ietf.org/doc/html/rfc3744"
 sections:
+  - id: "4.1"
+    title: "Principal Group & Alternate URI Properties (§4.1, §4.3, §4.4)"
+    requirements:
+      - id: "REQ-3744-4.1-1"
+        summary: "Must expose DAV:alternate-URI-set (§4.1), DAV:group-member-set (§4.3), and DAV:group-membership (§4.4) on principal resources."
+        status: "not_implemented"
+        maturity: "not_implemented"
+        details: "Group principal membership expansion and alternate-URI-set properties are not yet implemented in PrincipalStore or RESOLVER_REGISTRY."
+
   - id: "4.2"
     title: "DAV:principal-URL Property"
     requirements:
@@ -19,12 +28,33 @@ sections:
         summary: "Must advertise DAV:owner property on resource and collection items."
         status: "implemented"
         maturity: "production_grade"
-        details: "PROPFIND responses return owner principal href; verified by compliance tests."
+        invariants: ["I-ACL-002"]
+        details: "PROPFIND responses return owner principal href (excluded from allprop); verified by I-ACL-002 compliance tests."
+
+  - id: "5.2"
+    title: "DAV:group Property"
+    requirements:
+      - id: "REQ-3744-5.2-1"
+        summary: "Must expose DAV:group property on ACL-controlled resources (may be empty when unassigned)."
+        status: "implemented"
+        maturity: "production_grade"
+        invariants: ["I-ACL-002"]
+        details: "PROPFIND exposes protected DAV:group property (empty when no group is assigned, excluded from allprop); verified by I-ACL-002 compliance tests."
 
   - id: "5.3"
-    title: "DAV:current-user-privilege-set Property"
+    title: "DAV:supported-privilege-set Property"
     requirements:
       - id: "REQ-3744-5.3-1"
+        summary: "Must advertise DAV:supported-privilege-set privilege hierarchy tree on resources."
+        status: "implemented"
+        maturity: "production_grade"
+        invariants: ["I-ACL-001"]
+        details: "PROPFIND returns full RFC 3744 §3 / RFC 4791 §6.1 privilege aggregation tree (DAV:all -> DAV:read/CALDAV:read-free-busy, DAV:write/*, DAV:read-acl, DAV:read-current-user-privilege-set, DAV:write-acl, DAV:unlock); verified by I-ACL-001."
+
+  - id: "5.4"
+    title: "DAV:current-user-privilege-set Property"
+    requirements:
+      - id: "REQ-3744-5.4-1"
         summary: "Must advertise DAV:current-user-privilege-set property on resources."
         status: "implemented"
         maturity: "production_grade"
@@ -32,14 +62,44 @@ sections:
         details: "PROPFIND responses dynamically evaluate per-resource ACLs for the current user and emit single-child <DAV:privilege> elements; verified by I-ACL-001 and I-ACL-004 compliance suites."
 
   - id: "5.5"
-    title: "Access Control Entries (ACEs)"
+    title: "DAV:acl Property and Access Control Entries (ACEs)"
     requirements:
       - id: "REQ-3744-5.5-1"
-        summary: "Must support granular per-resource Access Control Entries (ACEs) and privilege inheritance trees."
+        summary: "Must support per-resource DAV:acl storage with ordered ACEs (principal, invert, grant/deny, protected, inherited)."
         status: "implemented"
         maturity: "production_grade"
-        invariants: ["I-ACL-001", "I-ACL-004"]
-        details: "Full RFC 3744 §5/§6 ACE storage, ordered first-match grant/deny/invert evaluation, privilege aggregation (including CALDAV:read-free-busy), dynamic DAV:current-user-privilege-set, and method privilege enforcement with 403 <D:need-privileges>; verified by I-ACL-001..004 compliance suites."
+        invariants: ["I-ACL-001", "I-ACL-002", "I-ACL-004"]
+        details: "Stores and serializes ordered ACEs in SQLiteStore/MemoryStore with principal href/all/authenticated/unauthenticated/property/self, invert, grant/deny, protected, and inherited support; verified by I-ACL-001..004."
+
+  - id: "5.6"
+    title: "ACL Discovery Properties (§5.6 acl-restrictions, §5.7 inherited-acl-set, §5.8 principal-collection-set)"
+    requirements:
+      - id: "REQ-3744-5.6-1"
+        summary: "Must advertise DAV:acl-restrictions (§5.6), DAV:inherited-acl-set (§5.7), and DAV:principal-collection-set (§5.8)."
+        status: "implemented"
+        maturity: "production_grade"
+        invariants: ["I-ACL-002"]
+        details: "RESOLVER_REGISTRY and build_dav_acl_property expose DAV:acl-restrictions, DAV:inherited-acl-set, and DAV:principal-collection-set (pointing to /principals/), all excluded from allprop; verified by I-ACL-002."
+
+  - id: "6"
+    title: "ACL Evaluation and Method Privilege Enforcement (§6, §7.1.1)"
+    requirements:
+      - id: "REQ-3744-6-1"
+        summary: "Must evaluate ACEs in first-match order and enforce required privileges on HTTP/WebDAV/CalDAV methods with 403 <DAV:need-privileges>."
+        status: "implemented"
+        maturity: "production_grade"
+        invariants: ["I-ACL-004"]
+        details: "evaluate_privileges and server/access.py enforce fail-closed first-match ACE evaluation and return 403 <DAV:error><DAV:need-privileges> on denied operations; verified by I-ACL-004."
+
+  - id: "8.1"
+    title: "ACL Method"
+    requirements:
+      - id: "REQ-3744-8.1-1"
+        summary: "Must support ACL HTTP method for modifying access control lists with §8.1.1 preconditions and §8.1.5 validation."
+        status: "implemented"
+        maturity: "production_grade"
+        invariants: ["I-ACL-002", "I-ACL-003"]
+        details: "ACL HTTP method atomically replaces non-inherited/non-protected ACEs with strict §8.1.1 preconditions and §8.1.5 syntax validation; OPTIONS advertises access-control; verified by I-ACL-002 and I-ACL-003 compliance suites."
 
   - id: "9.1"
     title: "DAV:expand-property REPORT"
@@ -50,15 +110,14 @@ sections:
         maturity: "not_implemented"
         details: "DAV:expand-property is not yet implemented (omitted from DAV:supported-report-set; returns 400). Tracked in issue #173."
 
-  - id: "9.3"
-    title: "ACL Method"
+  - id: "9.2"
+    title: "Additional ACL Reports (§9.2 acl-principal-prop-set, §9.3 principal-match, §9.5 principal-search-property-set)"
     requirements:
-      - id: "REQ-3744-9.3-1"
-        summary: "Must support ACL HTTP method for modifying access control lists."
-        status: "implemented"
-        maturity: "production_grade"
-        invariants: ["I-ACL-002", "I-ACL-003"]
-        details: "ACL HTTP method atomically replaces non-inherited/non-protected ACEs with strict §8.1.1 preconditions and §8.1.5 syntax validation; OPTIONS advertises access-control; verified by I-ACL-002 and I-ACL-003 compliance suites."
+      - id: "REQ-3744-9.2-1"
+        summary: "Must support DAV:acl-principal-prop-set (§9.2), DAV:principal-match (§9.3), and DAV:principal-search-property-set (§9.5) REPORTs."
+        status: "not_implemented"
+        maturity: "not_implemented"
+        details: "Only DAV:principal-property-search (§9.4) is currently dispatched in ReportHandler."
 
   - id: "9.4"
     title: "DAV:principal-property-search REPORT"

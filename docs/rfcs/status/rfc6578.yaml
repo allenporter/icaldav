@@ -33,6 +33,16 @@ sections:
         maturity: "prototype"
         details: "parse_sync_collection_response currently discards direct 404 tombstone entries lacking a 200 propstat."
 
+  - id: "3.3"
+    title: "Depth Behavior"
+    requirements:
+      - id: "REQ-6578-3.3-1"
+        summary: "Must require Depth: 0 (or omitted) on sync-collection REPORT requests and reject non-zero Depth."
+        status: "implemented"
+        maturity: "production_grade"
+        invariants: ["I-SYNC-004"]
+        details: "ReportHandler._handle_sync_collection enforces Depth: 0 via parse_depth_header(..., default='0', allowed={'0'}) and rejects Depth: 1/infinity with 400."
+
   - id: "3.6"
     title: "Truncation of Results"
     requirements:
@@ -68,3 +78,12 @@ sections:
         maturity: "production_grade"
         invariants: ["I-SYNC-001"]
         details: "PROPFIND responses output <DAV:sync-token> element containing collection-scoped URI state token; verified by RFC 6578 compliance tests."
+
+  - id: "5"
+    title: "DAV:sync-token Use with If Header"
+    requirements:
+      - id: "REQ-6578-5-1"
+        summary: "Must support DAV:sync-token state token evaluation inside WebDAV If conditional headers."
+        status: "not_implemented"
+        maturity: "not_implemented"
+        details: "WebDAV If header evaluation (RFC 4918 §10.4) is not yet implemented."
