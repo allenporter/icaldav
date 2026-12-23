@@ -106,9 +106,10 @@ sections:
     requirements:
       - id: "REQ-3744-9.1-1"
         summary: "Must support the DAV:expand-property REPORT defined in RFC 3253 Section 3.8."
-        status: "not_implemented"
-        maturity: "not_implemented"
-        details: "DAV:expand-property is not yet implemented (omitted from DAV:supported-report-set; returns 400). Tracked in issue #173."
+        status: "implemented"
+        maturity: "production_grade"
+        invariants: ["I-QUERY-005"]
+        details: "parse_expand_property, evaluate_expand_property, and ReportHandler implement recursive RFC 3253 §3.8 href expansion (including DAV:owner and DAV:acl) with depth/node/expansion bounds, cycle protection, and per-target ACL checks; advertised in DAV:supported-report-set and verified by unit, ACL, and I-QUERY-005 compliance tests."
 
   - id: "9.2"
     title: "Additional ACL Reports (§9.2 acl-principal-prop-set, §9.3 principal-match, §9.5 principal-search-property-set)"

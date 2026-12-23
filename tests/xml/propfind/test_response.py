@@ -11,12 +11,13 @@ from icaldav.engine.acl import (
     SupportedPrivilege,
 )
 from icaldav.engine.models import (
+    ExpandedPropertyValue,
     PropstatBlock,
     WebDavMultiStatus,
     WebDavResourceStatus,
 )
 from icaldav.store.types import PropertyTag
-from icaldav.xml.codec import MAX_XML_DEPTH
+from icaldav.xml.codec import MAX_XML_DEPTH, encode_infoset
 from icaldav.xml.namespaces import (
     CALDAV,
     CALSERVER,
@@ -29,7 +30,11 @@ from icaldav.xml.namespaces import (
     qname,
     strip_ns,
 )
-from icaldav.xml.propfind import build_propfind_response_xml, parse_multistatus_xml
+from icaldav.xml.propfind import (
+    build_propfind_response_xml,
+    extract_property_hrefs,
+    parse_multistatus_xml,
+)
 
 # Billion Laughs (exponential entity expansion) attack payload.
 BILLION_LAUGHS_XML = b"""\
@@ -744,3 +749,154 @@ def test_propfind_weak_etag_round_trip() -> None:
     assert len(items) == 1
     assert items[0].etag == 'W/"weak-1"'
     assert items[0].normalized_etag == 'W/"weak-1"'
+
+
+def test_expanded_property_value_replaces_descendant_hrefs_and_preserves_tail() -> None:
+    """ExpandedPropertyValue replaces leaf DAV:href descendants (including ACL and Infoset) without replacing root DAV:href."""
+    alice_resp = WebDavResourceStatus(
+        href="/principals/alice/",
+        propstats=[
+            PropstatBlock(
+                status_code=200,
+                properties={PropertyTag(DAV, DavProp.DISPLAYNAME): "Alice"},
+            )
+        ],
+    )
+    missing_resp = WebDavResourceStatus(href="/missing/", status_code=404)
+    infoset_elem = ET.fromstring(
+        '<x:refs xmlns:x="urn:x" xmlns:d="DAV:">'
+        "<d:href>\n  /principals/alice/\n</d:href>, "
+        "<d:href>/missing/</d:href>, "
+        "<d:href>mailto:alice@example.com</d:href>"
+        "</x:refs>"
+    )
+    infoset_val = encode_infoset(infoset_elem)
+    root_href_val = encode_infoset(
+        ET.fromstring('<d:href xmlns:d="DAV:">/principals/alice/</d:href>')
+    )
+    acl_val = [
+        AccessControlEntry(
+            principal_href="/principals/alice/",
+            grant=(PropertyTag(DAV, DavPrivilege.READ),),
+        )
+    ]
+
+    assert extract_property_hrefs(PropertyTag("urn:x", "refs"), infoset_val) == [
+        "/principals/alice/",
+        "/missing/",
+        "mailto:alice@example.com",
+    ]
+    assert extract_property_hrefs(PropertyTag(DAV, "href"), root_href_val) == []
+    assert extract_property_hrefs(PropertyTag(DAV, DavProp.ACL), acl_val) == [
+        "/principals/alice/"
+    ]
+    assert (
+        extract_property_hrefs(
+            PropertyTag(DAV, "group-member-set"), "/principals/alice/"
+        )
+        == []
+    )
+
+    ms = WebDavMultiStatus(
+        responses=[
+            WebDavResourceStatus(
+                href="/work/",
+                propstats=[
+                    PropstatBlock(
+                        status_code=200,
+                        properties={
+                            PropertyTag("urn:x", "refs"): ExpandedPropertyValue(
+                                raw_value=infoset_val,
+                                expanded_hrefs={
+                                    "/principals/alice/": alice_resp,
+                                    "/missing/": missing_resp,
+                                },
+                            ),
+                            PropertyTag(DAV, DavProp.ACL): ExpandedPropertyValue(
+                                raw_value=acl_val,
+                                expanded_hrefs={"/principals/alice/": alice_resp},
+                            ),
+                            PropertyTag(DAV, "href"): ExpandedPropertyValue(
+                                raw_value=root_href_val,
+                                expanded_hrefs={"/principals/alice/": alice_resp},
+                            ),
+                        },
+                    )
+                ],
+            )
+        ]
+    )
+    root = ET.fromstring(build_propfind_response_xml(ms))
+    refs = root.find(f".//{qname('urn:x', 'refs')}")
+    assert refs is not None
+    assert [c.tag for c in refs] == [
+        qname(DAV, "response"),
+        qname(DAV, "response"),
+        qname(DAV, "href"),
+    ]
+    assert refs[0].tail == ", "
+    assert refs[1].findtext(qname(DAV, "status")) == "HTTP/1.1 404 Not Found"
+    assert refs[2].text == "mailto:alice@example.com"
+
+    acl_resp = root.find(
+        f".//{qname(DAV, 'acl')}/{qname(DAV, 'ace')}/{qname(DAV, 'principal')}/{qname(DAV, 'response')}"
+    )
+    assert acl_resp is not None
+    assert acl_resp.findtext(f".//{qname(DAV, 'displayname')}") == "Alice"
+
+    dead_href = root.find(f".//{qname(DAV, 'prop')}/{qname(DAV, 'href')}")
+    assert dead_href is not None and len(dead_href) == 0
+
+
+def test_webdav_resource_status_rejects_status_with_propstats() -> None:
+    """WebDavResourceStatus forbids combining direct status_code with propstats."""
+    with pytest.raises(ValueError, match="status_code"):
+        WebDavResourceStatus(
+            href="/work/",
+            status_code=404,
+            propstats=[PropstatBlock(status_code=200, properties={})],
+        )
+
+
+def test_expanded_property_skips_nested_dav_response_hrefs() -> None:
+    """Dead properties embedding <DAV:response> keep their inner <DAV:href> untouched."""
+    embedded = encode_infoset(
+        ET.fromstring(
+            '<x:log xmlns:x="urn:x" xmlns:d="DAV:">'
+            "<d:response><d:href>/principals/alice/</d:href>"
+            "<d:status>HTTP/1.1 200 OK</d:status></d:response>"
+            "<d:href>/principals/alice/</d:href>"
+            "</x:log>"
+        )
+    )
+    assert extract_property_hrefs(PropertyTag("urn:x", "log"), embedded) == [
+        "/principals/alice/"
+    ]
+    alice_resp = WebDavResourceStatus(href="/principals/alice/", status_code=403)
+    ms = WebDavMultiStatus(
+        responses=[
+            WebDavResourceStatus(
+                href="/work/",
+                propstats=[
+                    PropstatBlock(
+                        status_code=200,
+                        properties={
+                            PropertyTag("urn:x", "log"): ExpandedPropertyValue(
+                                raw_value=embedded,
+                                expanded_hrefs={"/principals/alice/": alice_resp},
+                            )
+                        },
+                    )
+                ],
+            )
+        ]
+    )
+    log_el = ET.fromstring(build_propfind_response_xml(ms)).find(
+        f".//{qname('urn:x', 'log')}"
+    )
+    assert log_el is not None
+    assert [c.tag for c in log_el] == [qname(DAV, "response"), qname(DAV, "response")]
+    assert log_el[0].find(qname(DAV, "response")) is None
+    assert log_el[0].findtext(qname(DAV, "status")) == "HTTP/1.1 200 OK"
+    assert log_el[0].findtext(qname(DAV, "href")) == "/principals/alice/"
+    assert log_el[1].findtext(qname(DAV, "status")) == "HTTP/1.1 403 Forbidden"

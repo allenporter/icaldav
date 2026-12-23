@@ -8,7 +8,10 @@ RFC Reference:
 from aiohttp import web
 
 from icaldav.engine.models import PropfindQuery
-from icaldav.engine.properties import evaluate_propfind
+from icaldav.engine.properties import (
+    evaluate_propfind,
+    required_privileges_for_props,
+)
 from icaldav.server.access import (
     check_privileges,
     current_user,
@@ -16,29 +19,8 @@ from icaldav.server.access import (
 )
 from icaldav.server.context import ServerContext
 from icaldav.server.http import parse_depth_header, resource_path, xml_response
-from icaldav.store.types import CalendarResource, CollectionPath, PropertyTag
-from icaldav.xml.namespaces import DAV, DavPrivilege, DavProp
+from icaldav.store.types import CalendarResource, CollectionPath
 from icaldav.xml.propfind import build_propfind_response_xml, parse_propfind_request
-
-_ACL_TAG = PropertyTag(DAV, DavProp.ACL)
-_CUPS_TAG = PropertyTag(DAV, DavProp.CURRENT_USER_PRIVILEGE_SET)
-_READ_PRIV = PropertyTag(DAV, DavPrivilege.READ)
-
-
-def _required_propfind_privileges(
-    requested_props: list[PropertyTag] | None,
-) -> tuple[PropertyTag, ...]:
-    """Return RFC 3744 Appendix B privileges required for PROPFIND."""
-    if requested_props is None:
-        return (_READ_PRIV,)
-    required: list[PropertyTag] = []
-    if any(p not in (_ACL_TAG, _CUPS_TAG) for p in requested_props):
-        required.append(_READ_PRIV)
-    if _ACL_TAG in requested_props:
-        required.append(PropertyTag(DAV, DavPrivilege.READ_ACL))
-    if _CUPS_TAG in requested_props:
-        required.append(PropertyTag(DAV, DavPrivilege.READ_CURRENT_USER_PRIVILEGE_SET))
-    return tuple(required) if required else (_READ_PRIV,)
 
 
 class PropfindHandler:
@@ -64,7 +46,7 @@ class PropfindHandler:
             return web.Response(status=400, text=str(err))
 
         depth = 0 if depth_str == "0" else 1
-        required_privs = _required_propfind_privileges(requested_props)
+        required_privs = required_privileges_for_props(requested_props)
         if denied := await check_privileges(
             request, self.ctx, [(href, priv) for priv in required_privs]
         ):

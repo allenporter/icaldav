@@ -1,10 +1,12 @@
-"""Live wire compliance suite for `I-QUERY-001` .. `I-QUERY-004` (RFC 4791 §7.8–§7.9, §9.7, §9.9).
+"""Live wire compliance suite for `I-QUERY-001` .. `I-QUERY-005` (RFC 4791 §7.1, §7.8–§7.9, §9.7, §9.9; RFC 3744 §9.1).
 
 Runs clean-room RFC 4791 invariants against `CalDavRouter` over real HTTP via
 the zero-fixup `CalDavWireBridge` on both `memory` and `sqlite` backends.
 """
 
 from __future__ import annotations
+
+import xml.etree.ElementTree as ET
 
 import pytest
 
@@ -829,6 +831,269 @@ async def test_i_query_004_invalid_time_range_rejected(
             policy=ICALDAV_SERVER_POLICY,
             operation={"kind": "invalid_range"},
             response={"status": rep.status, "body": rep.body},
+        )
+        == []
+    )
+
+
+@pytest.mark.parametrize(
+    "target",
+    ["/", "/principals/user/", "/work/", "/work/ev.ics"],
+    ids=["root", "principal", "calendar", "resource"],
+)
+async def test_i_query_005_supported_report_set_advertises_expand_property(
+    bridge: CalDavWireBridge, target: str
+) -> None:
+    """I-QUERY-005: DAV:supported-report-set advertises {DAV:}expand-property on every target kind."""
+    assert (await bridge.request("MKCALENDAR", "/work/")).status == 201
+    assert (
+        await bridge.request(
+            "PUT", "/work/ev.ics", headers=ICS_HEADERS, body=_make_ics("u-exp", "Exp")
+        )
+    ).status == 201
+    rep = await bridge.request(
+        "PROPFIND",
+        target,
+        headers={"Depth": "0", "Content-Type": "application/xml"},
+        body=(
+            b'<?xml version="1.0" encoding="utf-8"?>'
+            b'<D:propfind xmlns:D="DAV:"><D:prop><D:supported-report-set/></D:prop></D:propfind>'
+        ),
+    )
+    ms = parse_multistatus_verbatim(rep.body)
+    srs_props = ms.entries[0].propstats[0].props_by_tag("{DAV:}supported-report-set")
+    assert len(srs_props) == 1
+    srs_el = ET.fromstring(srs_props[0].xml)
+    reports = [
+        rep_child.tag
+        for sr in srs_el.findall("{DAV:}supported-report")
+        for rep_el in sr.findall("{DAV:}report")
+        for rep_child in rep_el
+    ]
+    assert (
+        evaluate_raw(
+            "query_expand_property_report",
+            policy=ICALDAV_SERVER_POLICY,
+            operation={"kind": "supported_report_set"},
+            response={"status": rep.status, "supported_reports": reports},
+        )
+        == []
+    )
+
+
+def _summarize_expanded_response(resp_el: ET.Element) -> dict[str, object]:
+    """Summarize one nested `<DAV:response>` element's status and 200 OK child prop tags."""
+    ok_propstats = [
+        ps
+        for ps in resp_el.findall("{DAV:}propstat")
+        if parse_http_status_code(ps.findtext("{DAV:}status")) == 200
+    ]
+    direct_status = resp_el.findtext("{DAV:}status")
+    status = (
+        200
+        if ok_propstats and direct_status is None
+        else parse_http_status_code(direct_status)
+    )
+    ok_props = [
+        p.tag
+        for ps in ok_propstats
+        for prop_el in ps.findall("{DAV:}prop")
+        for p in prop_el
+    ]
+    return {
+        "href": resp_el.findtext("{DAV:}href") or "",
+        "status": status,
+        "ok_props": ok_props,
+    }
+
+
+async def test_i_query_005_expand_property_replaces_hrefs_recursively(
+    bridge: CalDavWireBridge,
+) -> None:
+    """I-QUERY-005: DAV:expand-property replaces DAV:href in DAV:owner (2 hops) and DAV:acl."""
+    assert (await bridge.request("MKCALENDAR", "/work/")).status == 201
+    body = (
+        b'<?xml version="1.0" encoding="utf-8"?>'
+        b'<D:expand-property xmlns:D="DAV:">'
+        b'  <D:property name="owner">'
+        b'    <D:property name="principal-URL">'
+        b'      <D:property name="resourcetype"/>'
+        b"    </D:property>"
+        b"  </D:property>"
+        b'  <D:property name="acl">'
+        b'    <D:property name="resourcetype"/>'
+        b"  </D:property>"
+        b"</D:expand-property>"
+    )
+    rep = await bridge.request(
+        "REPORT",
+        "/work/",
+        headers={"Depth": "0", "Content-Type": "application/xml"},
+        body=body,
+    )
+    ms = parse_multistatus_verbatim(rep.body)
+
+    owner_el = ET.fromstring(
+        ms.entries[0].propstats[0].props_by_tag("{DAV:}owner")[0].xml
+    )
+    hop1 = owner_el.find("{DAV:}response")
+    assert hop1 is not None
+    hop2 = hop1.find(".//{DAV:}principal-URL/{DAV:}response")
+    assert hop2 is not None
+    for resp_el, expected_child, raw_href_elems in (
+        (hop1, ["{DAV:}principal-URL"], owner_el.findall("{DAV:}href")),
+        (
+            hop2,
+            ["{DAV:}resourcetype"],
+            hop1.findall(".//{DAV:}principal-URL/{DAV:}href"),
+        ),
+    ):
+        assert (
+            evaluate_raw(
+                "query_expand_property_report",
+                policy=ICALDAV_SERVER_POLICY,
+                operation={
+                    "kind": "expand_success",
+                    "expected_expanded_hrefs": ["/principals/user/"],
+                    "expected_child_props": {"/principals/user/": expected_child},
+                },
+                response={
+                    "status": rep.status,
+                    "expanded_response_hrefs": [resp_el.findtext("{DAV:}href") or ""],
+                    "expanded_responses": [_summarize_expanded_response(resp_el)],
+                    "remaining_hrefs": [
+                        el.text or "" for el in raw_href_elems if el.text
+                    ],
+                },
+            )
+            == []
+        )
+
+    acl_el = ET.fromstring(ms.entries[0].propstats[0].props_by_tag("{DAV:}acl")[0].xml)
+    acl_nested = acl_el.findall(".//{DAV:}principal/{DAV:}response")
+    assert len(acl_nested) == 1
+    assert (
+        evaluate_raw(
+            "query_expand_property_report",
+            policy=ICALDAV_SERVER_POLICY,
+            operation={
+                "kind": "expand_success",
+                "expected_expanded_hrefs": ["/principals/user/"],
+                "expected_child_props": {"/principals/user/": ["{DAV:}resourcetype"]},
+            },
+            response={
+                "status": rep.status,
+                "expanded_response_hrefs": [
+                    el.findtext("{DAV:}href") or "" for el in acl_nested
+                ],
+                "expanded_responses": [
+                    _summarize_expanded_response(el) for el in acl_nested
+                ],
+                "remaining_hrefs": [
+                    c.text or ""
+                    for c in acl_el.findall(".//{DAV:}principal/{DAV:}href")
+                    if c.text
+                ],
+            },
+        )
+        == []
+    )
+
+
+async def test_i_query_005_expand_property_denies_unauthorized_target(
+    multi_user_bridge: CalDavWireBridge,
+) -> None:
+    """I-QUERY-005 (security guard): denied expanded target returns 403 and leaks zero properties."""
+    acl_body = (
+        b'<D:acl xmlns:D="DAV:">'
+        b"<D:ace><D:principal><D:href>/principals/alice/</D:href></D:principal>"
+        b"<D:grant><D:privilege><D:all/></D:privilege></D:grant></D:ace>"
+        b"<D:ace><D:principal><D:href>/principals/bob/</D:href></D:principal>"
+        b"<D:grant><D:privilege><D:read/></D:privilege></D:grant></D:ace>"
+        b"</D:acl>"
+    )
+    expand_body = (
+        b'<?xml version="1.0" encoding="utf-8"?>'
+        b'<D:expand-property xmlns:D="DAV:">'
+        b'<D:property name="owner"><D:property name="displayname"/></D:property>'
+        b"</D:expand-property>"
+    )
+    assert (
+        await multi_user_bridge.request(
+            "MKCALENDAR", "/cal/", headers={"X-Test-User": "alice"}
+        )
+    ).status == 201
+    assert (
+        await multi_user_bridge.request(
+            "ACL",
+            "/cal/",
+            headers={"X-Test-User": "alice", "Content-Type": "application/xml"},
+            body=acl_body,
+        )
+    ).status == 200
+    rep = await multi_user_bridge.request(
+        "REPORT",
+        "/cal/",
+        headers={
+            "X-Test-User": "bob",
+            "Depth": "0",
+            "Content-Type": "application/xml",
+        },
+        body=expand_body,
+    )
+    assert ET.fromstring(rep.body).find(".//{DAV:}displayname") is None
+    ms = parse_multistatus_verbatim(rep.body)
+    owner_xml = ms.entries[0].propstats[0].props_by_tag("{DAV:}owner")[0].xml
+    sub_resp = ET.fromstring(owner_xml).find("{DAV:}response")
+    assert sub_resp is not None
+    target_status = parse_http_status_code(sub_resp.findtext("{DAV:}status"))
+    leaked = [
+        p.tag
+        for ps in sub_resp.findall("{DAV:}propstat")
+        if parse_http_status_code(ps.findtext("{DAV:}status")) == 200
+        for prop_el in ps.findall("{DAV:}prop")
+        for p in prop_el
+    ]
+    assert (
+        evaluate_raw(
+            "query_expand_property_report",
+            policy=ICALDAV_SERVER_POLICY,
+            operation={"kind": "expand_denied"},
+            response={
+                "status": rep.status,
+                "target_status": target_status,
+                "leaked_ok_props": leaked,
+            },
+        )
+        == []
+    )
+
+
+@pytest.mark.parametrize(
+    "bad_body",
+    [
+        b'<X:expand-property xmlns:X="urn:wrong"/>',
+        b'<D:expand-property xmlns:D="DAV:"><D:property/></D:expand-property>',
+    ],
+    ids=["wrong-root-ns", "missing-name"],
+)
+async def test_i_query_005_malformed_expand_property_returns_400(
+    bridge: CalDavWireBridge, bad_body: bytes
+) -> None:
+    """I-QUERY-005: malformed DAV:expand-property requests return 400 Bad Request."""
+    assert (await bridge.request("MKCALENDAR", "/work/")).status == 201
+    rep = await bridge.request(
+        "REPORT",
+        "/work/",
+        headers={"Depth": "0", "Content-Type": "application/xml"},
+        body=bad_body,
+    )
+    assert (
+        evaluate_raw(
+            "query_expand_property_report",
+            policy=ICALDAV_SERVER_POLICY,
+            operation={"kind": "invalid_request"},
+            response={"status": rep.status},
         )
         == []
     )

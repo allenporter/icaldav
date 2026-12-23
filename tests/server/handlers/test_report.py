@@ -645,3 +645,210 @@ async def test_report_free_busy_oversized_range_preserves_acl_404_opacity() -> N
             },
         )
         assert bob_resp.status == 404
+
+
+@pytest.mark.asyncio
+async def test_report_expand_property_targets_and_depth() -> None:
+    """DAV:expand-property works on root, principal, calendar (Depth 0/1), and resource."""
+    p_alice = PrincipalInfo(
+        user_id="alice",
+        principal_path="/principals/alice/",
+        calendar_home_path="/calendars/alice/",
+        email="mailto:alice@example.com",
+        display_name="Alice Example",
+    )
+    store = MemoryStore()
+    app = create_app(
+        store,
+        principal_store=InMemoryPrincipalStore(principals=[p_alice]),
+        default_user="alice",
+    )
+    ics = (
+        b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:exp-1\r\n"
+        b"END:VEVENT\r\nEND:VCALENDAR\r\n"
+    )
+    expand_owner = (
+        b'<D:expand-property xmlns:D="DAV:">'
+        b'<D:property name="owner">'
+        b'<D:property name="displayname"/>'
+        b'<D:property name="calendar-home-set" namespace="urn:ietf:params:xml:ns:caldav"/>'
+        b"</D:property></D:expand-property>"
+    )
+    async with TestClient(TestServer(app)) as client:
+        assert (await client.request("MKCALENDAR", "/work/")).status == 201
+        assert (await client.put("/work/e1.ics", data=ics)).status == 201
+
+        for target in ("/", "/principals/alice/", "/work/", "/work/e1.ics"):
+            resp = await client.request(
+                "REPORT",
+                target,
+                data=expand_owner,
+                headers={"Depth": "0", "Content-Type": "application/xml"},
+            )
+            assert resp.status == 207
+            root = ET.fromstring(await resp.read())
+            responses = root.findall(qname(DAV, "response"))
+            assert len(responses) == 1
+            owner_resp = responses[0].find(
+                f".//{qname(DAV, 'owner')}/{qname(DAV, 'response')}"
+            )
+            assert owner_resp is not None
+            assert owner_resp.findtext(qname(DAV, "href")) == "/principals/alice/"
+            assert (
+                owner_resp.findtext(f".//{qname(DAV, 'displayname')}")
+                == "Alice Example"
+            )
+            assert (
+                owner_resp.findtext(
+                    f".//{qname(CALDAV, 'calendar-home-set')}/{qname(DAV, 'href')}"
+                )
+                == "/calendars/alice/"
+            )
+
+        d1_resp = await client.request(
+            "REPORT",
+            "/work/",
+            data=expand_owner,
+            headers={"Depth": "1", "Content-Type": "application/xml"},
+        )
+        assert d1_resp.status == 207
+        d1_hrefs = [
+            r.findtext(qname(DAV, "href"))
+            for r in ET.fromstring(await d1_resp.read()).findall(qname(DAV, "response"))
+        ]
+        assert d1_hrefs == ["/work/", "/work/e1.ics"]
+
+        missing_resp = await client.request(
+            "REPORT",
+            "/missing/",
+            data=expand_owner,
+            headers={"Depth": "0", "Content-Type": "application/xml"},
+        )
+        assert missing_resp.status == 404
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("depth", "body"),
+    [
+        ("2", b'<D:expand-property xmlns:D="DAV:"/>'),
+        ("0", b'<X:expand-property xmlns:X="urn:wrong"/>'),
+        ("0", b'<D:expand-property xmlns:D="DAV:"><D:property/></D:expand-property>'),
+    ],
+    ids=["invalid-depth", "wrong-root-ns", "missing-name"],
+)
+async def test_report_expand_property_invalid_requests_return_400(
+    depth: str, body: bytes
+) -> None:
+    """Malformed DAV:expand-property XML or invalid Depth header returns 400."""
+    store = MemoryStore()
+    await store.create_collection("/work")
+    app = create_app(store, default_user="user")
+    async with TestClient(TestServer(app)) as client:
+        resp = await client.request(
+            "REPORT",
+            "/work/",
+            data=body,
+            headers={"Depth": depth, "Content-Type": "application/xml"},
+        )
+        assert resp.status == 400
+
+
+@pytest.mark.asyncio
+async def test_report_expand_property_same_origin_vs_cross_origin_hrefs() -> None:
+    """Same-origin absolute hrefs expand while cross-origin absolute hrefs stay raw DAV:href."""
+    store = MemoryStore()
+    app = create_app(store, default_user="user")
+    expand_links = (
+        b'<D:expand-property xmlns:D="DAV:">'
+        b'<D:property name="links" namespace="urn:x">'
+        b'<D:property name="resourcetype"/>'
+        b"</D:property></D:expand-property>"
+    )
+    async with TestClient(TestServer(app)) as client:
+        assert (await client.request("MKCALENDAR", "/work/")).status == 201
+        same_origin_url = str(client.make_url("/principals/user/"))
+        cross_origin_url = "https://other.example/principals/user/"
+        patch = (
+            '<D:propertyupdate xmlns:D="DAV:" xmlns:X="urn:x">'
+            "<D:set><D:prop><X:links>"
+            f"<D:href>{same_origin_url}</D:href>"
+            f"<D:href>{cross_origin_url}</D:href>"
+            "</X:links></D:prop></D:set></D:propertyupdate>"
+        ).encode()
+        assert (
+            await client.request(
+                "PROPPATCH",
+                "/work/",
+                data=patch,
+                headers={"Content-Type": "application/xml"},
+            )
+        ).status == 207
+
+        resp = await client.request(
+            "REPORT",
+            "/work/",
+            data=expand_links,
+            headers={"Depth": "0", "Content-Type": "application/xml"},
+        )
+        assert resp.status == 207
+        links = ET.fromstring(await resp.read()).find(f".//{qname('urn:x', 'links')}")
+        assert links is not None
+        assert [c.tag for c in links] == [qname(DAV, "response"), qname(DAV, "href")]
+        assert links[0].findtext(qname(DAV, "href")) == same_origin_url
+        assert links[1].text == cross_origin_url
+
+
+@pytest.mark.asyncio
+async def test_report_expand_property_limit_returns_507() -> None:
+    """Exceeding expansion budget in DAV:expand-property returns 507 with number-of-matches-within-limits."""
+    store = MemoryStore()
+    app = create_app(store, default_user="user")
+    ics = (
+        b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:lim\r\n"
+        b"END:VEVENT\r\nEND:VCALENDAR\r\n"
+    )
+    refs = "".join(f"<D:href>/work/e{i}.ics</D:href>" for i in range(33))
+    patch = (
+        '<D:propertyupdate xmlns:D="DAV:" xmlns:X="urn:x">'
+        f"<D:set><D:prop><X:fan>{refs}</X:fan></D:prop></D:set></D:propertyupdate>"
+    ).encode()
+    query = (
+        b'<D:expand-property xmlns:D="DAV:">'
+        b'<D:property name="fan" namespace="urn:x">'
+        b'<D:property name="fan" namespace="urn:x">'
+        b'<D:property name="getetag"/>'
+        b"</D:property></D:property></D:expand-property>"
+    )
+    async with TestClient(TestServer(app)) as client:
+        assert (await client.request("MKCALENDAR", "/work/")).status == 201
+        assert (
+            await client.request(
+                "PROPPATCH",
+                "/work/",
+                data=patch,
+                headers={"Content-Type": "application/xml"},
+            )
+        ).status == 207
+        for i in range(33):
+            ev_ics = ics.replace(b"UID:lim", f"UID:lim-{i}".encode())
+            assert (await client.put(f"/work/e{i}.ics", data=ev_ics)).status == 201
+            assert (
+                await client.request(
+                    "PROPPATCH",
+                    f"/work/e{i}.ics",
+                    data=patch,
+                    headers={"Content-Type": "application/xml"},
+                )
+            ).status == 207
+
+        resp = await client.request(
+            "REPORT",
+            "/work/",
+            data=query,
+            headers={"Depth": "0", "Content-Type": "application/xml"},
+        )
+        assert resp.status == 507
+        root = ET.fromstring(await resp.read())
+        assert root.tag == qname(DAV, "error")
+        assert root.find(qname(DAV, "number-of-matches-within-limits")) is not None

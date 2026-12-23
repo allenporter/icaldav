@@ -9,6 +9,7 @@ from urllib.parse import SplitResult, unquote, urlsplit
 
 from aiohttp import web
 
+from icaldav.engine.properties import normalized_origin
 from icaldav.engine.proppatch import (
     COLLECTION_ONLY_CALDAV_PROPERTIES,
     validate_calendar_collection_props,
@@ -27,7 +28,6 @@ from icaldav.xml.proppatch import (
     parse_proppatch_request,
 )
 
-_DEFAULT_PORTS: dict[str, int] = {"http": 80, "https": 443}
 _VALID_DEPTHS: frozenset[str] = frozenset({"0", "1", "infinity"})
 _READ_CHUNK_SIZE = 65536
 
@@ -87,28 +87,22 @@ def parse_depth_header(
     return depth
 
 
+def request_origin(request: web.Request) -> tuple[str, str, int] | None:
+    """Return normalized `(scheme, host, port)` for `request`, or None if port is unknown."""
+    return normalized_origin(request.url.scheme, request.url.host, request.url.port)
+
+
 def same_origin(request: web.Request, parsed: SplitResult) -> bool:
     """Return True iff `parsed` absolute URL matches `request` scheme, host, and port."""
     try:
         parsed_port = parsed.port
     except ValueError:
         return False
-    scheme = parsed.scheme.lower()
-    req_scheme = request.url.scheme.lower()
-    if scheme != req_scheme:
-        return False
-    req_host = (request.url.host or "").lower()
-    if (parsed.hostname or "").lower() != req_host:
-        return False
-    eff_parsed_port = (
-        parsed_port if parsed_port is not None else _DEFAULT_PORTS.get(scheme)
+    req_orig = request_origin(request)
+    return (
+        req_orig is not None
+        and normalized_origin(parsed.scheme, parsed.hostname, parsed_port) == req_orig
     )
-    eff_req_port = (
-        request.url.port
-        if request.url.port is not None
-        else _DEFAULT_PORTS.get(req_scheme)
-    )
-    return eff_parsed_port == eff_req_port
 
 
 def _normalize_etag(etag: str) -> str:

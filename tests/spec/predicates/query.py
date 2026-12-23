@@ -1,4 +1,4 @@
-"""CalDAV query and multiget invariant predicates (`I-QUERY-001` .. `I-QUERY-004`)."""
+"""CalDAV query and multiget invariant predicates (`I-QUERY-001` .. `I-QUERY-005`)."""
 
 from __future__ import annotations
 
@@ -6,6 +6,7 @@ from typing import Any
 
 from ..invariant_schema import InvariantExample
 from ..oracle_policy import (
+    AclDeniedExistenceMode,
     MultigetOutOfScopeMode,
     NonStandardFilterSupportMode,
     PolicyConfig,
@@ -340,9 +341,149 @@ def _check_query_calendar_time_range_semantics(
     return [f"Unknown I-QUERY-004 operation kind: {kind!r}"]
 
 
+_DAV_EXPAND_PROPERTY_TAG = "{DAV:}expand-property"
+
+
+def _check_expand_supported_report_set(resp: dict[str, Any]) -> list[str]:
+    violations: list[str] = []
+    if resp.get("status") != 207:
+        violations.append(f"Expected HTTP 207 Multi-Status, got {resp.get('status')!r}")
+    reports = resp.get("supported_reports")
+    if not isinstance(reports, list) or not all(isinstance(r, str) for r in reports):
+        return violations + ["response.supported_reports must be list[str]"]
+    if _DAV_EXPAND_PROPERTY_TAG not in reports:
+        violations.append(
+            f"DAV:supported-report-set missing {_DAV_EXPAND_PROPERTY_TAG!r}: {reports!r}"
+        )
+    return violations
+
+
+def _index_expanded_responses(
+    entries: list[Any],
+) -> tuple[dict[str, dict[str, Any]], list[str]]:
+    seen: dict[str, dict[str, Any]] = {}
+    violations: list[str] = []
+    for entry in entries:
+        if not isinstance(entry, dict) or not isinstance(entry.get("href"), str):
+            violations.append(f"Invalid expanded_responses entry: {entry!r}")
+            continue
+        href = entry["href"]
+        seen[href] = entry
+        if entry.get("status") != 200:
+            violations.append(
+                f"Expanded response {href!r} expected status 200, got {entry.get('status')!r}"
+            )
+    return seen, violations
+
+
+def _check_expanded_response_details(
+    resp: dict[str, Any],
+    expected_child_props: dict[str, list[str]],
+) -> list[str]:
+    entries = resp.get("expanded_responses")
+    if not isinstance(entries, list):
+        return ["response.expanded_responses must be list[dict]"]
+    seen, violations = _index_expanded_responses(entries)
+    for href, req_props in expected_child_props.items():
+        entry = seen.get(href)
+        if entry is None:
+            violations.append(f"Missing expanded response details for {href!r}")
+            continue
+        ok_props = entry.get("ok_props")
+        if not isinstance(ok_props, list) or not all(
+            isinstance(p, str) for p in ok_props
+        ):
+            violations.append(f"Expanded response {href!r} ok_props must be list[str]")
+            continue
+        missing = sorted(set(req_props) - set(ok_props))
+        if missing:
+            violations.append(
+                f"Expanded response {href!r} missing requested 200 props: {missing!r}"
+            )
+    return violations
+
+
+def _check_expand_success(op: dict[str, Any], resp: dict[str, Any]) -> list[str]:
+    expected = op.get("expected_expanded_hrefs")
+    if not isinstance(expected, list) or not all(isinstance(h, str) for h in expected):
+        return ["operation.expected_expanded_hrefs must be list[str]"]
+    violations: list[str] = []
+    if resp.get("status") != 207:
+        violations.append(f"Expected HTTP 207 Multi-Status, got {resp.get('status')!r}")
+    got_expanded = resp.get("expanded_response_hrefs")
+    if not isinstance(got_expanded, list) or not all(
+        isinstance(h, str) for h in got_expanded
+    ):
+        return violations + ["response.expanded_response_hrefs must be list[str]"]
+    if set(got_expanded) != set(expected):
+        violations.append(
+            f"Expanded DAV:response hrefs {sorted(set(got_expanded))!r} != expected {sorted(set(expected))!r}"
+        )
+    remaining = resp.get("remaining_hrefs", [])
+    if not isinstance(remaining, list) or not all(
+        isinstance(h, str) for h in remaining
+    ):
+        return violations + ["response.remaining_hrefs must be list[str]"]
+    leftover = sorted(set(remaining) & set(expected))
+    if leftover:
+        violations.append(
+            f"Expected expanded hrefs remained raw DAV:href: {leftover!r}"
+        )
+    expected_child_props = op.get("expected_child_props")
+    if isinstance(expected_child_props, dict):
+        violations.extend(_check_expanded_response_details(resp, expected_child_props))
+    return violations
+
+
+def _check_expand_denied(resp: dict[str, Any], policy: PolicyConfig) -> list[str]:
+    violations: list[str] = []
+    if resp.get("status") != 207:
+        violations.append(f"Expected HTTP 207 Multi-Status, got {resp.get('status')!r}")
+    allowed_statuses = (
+        {403, 404}
+        if policy.acl_denied_existence_mode == AclDeniedExistenceMode.MAY_RETURN_404
+        else {403}
+    )
+    target_status = resp.get("target_status")
+    if target_status not in allowed_statuses:
+        violations.append(
+            f"Denied expanded target status must be in {sorted(allowed_statuses)}, got {target_status!r}"
+        )
+    leaked = resp.get("leaked_ok_props", [])
+    if not isinstance(leaked, list) or leaked:
+        violations.append(
+            f"Denied expanded target MUST NOT leak 200 OK properties: {leaked!r}"
+        )
+    return violations
+
+
+def _check_query_expand_property_report(
+    ex: InvariantExample, policy: PolicyConfig
+) -> list[str]:
+    """I-QUERY-005: DAV:expand-property advertisement, expansion, ACL denial, and 400 rejection."""
+    op = ex.operation or {}
+    resp = ex.response or {}
+    kind = op.get("kind")
+
+    if kind == "supported_report_set":
+        return _check_expand_supported_report_set(resp)
+    if kind == "expand_success":
+        return _check_expand_success(op, resp)
+    if kind == "expand_denied":
+        return _check_expand_denied(resp, policy)
+    if kind == "invalid_request":
+        if resp.get("status") != 400:
+            return [
+                f"Malformed DAV:expand-property must return 400 Bad Request, got {resp.get('status')!r}"
+            ]
+        return []
+    return [f"Unknown I-QUERY-005 operation kind: {kind!r}"]
+
+
 QUERY_PREDICATES: dict[str, InvariantPredicate] = {
     "query_multiget_depth_and_prop_projection": _check_query_multiget_depth_and_prop_projection,
     "query_multiget_scoping_and_error_format": _check_query_multiget_scoping_and_error_format,
     "query_calendar_depth_and_filters": _check_query_calendar_depth_and_filters,
     "query_calendar_time_range_semantics": _check_query_calendar_time_range_semantics,
+    "query_expand_property_report": _check_query_expand_property_report,
 }

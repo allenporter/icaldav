@@ -1,21 +1,40 @@
 """Unit tests for WebDAV/CalDAV property resolution, PROPFIND, and principal search."""
 
+import xml.etree.ElementTree as ET
+
 import pytest
 
+from icaldav.engine.acl import AccessControlEntry, PrincipalMatchKind, serialize_acl
 from icaldav.engine.models import (
+    ExpandedPropertyValue,
+    ExpandPropertyQuery,
     PrincipalSearchQuery,
+    PropertyExpandSpec,
     PropfindQuery,
     SearchCriteria,
 )
-from icaldav.engine.properties import evaluate_principal_search, evaluate_propfind
+from icaldav.engine.properties import (
+    MAX_EXPAND_PROPERTY_EXPANSIONS,
+    ExpandLimitError,
+    evaluate_expand_property,
+    evaluate_principal_search,
+    evaluate_propfind,
+)
 from icaldav.store.memory import MemoryStore
 from icaldav.store.principal import InMemoryPrincipalStore, PrincipalInfo
-from icaldav.store.types import CalendarResource, PropertyTag, ResourcePath
+from icaldav.store.types import (
+    CalendarResource,
+    CollectionPath,
+    PropertyTag,
+    ResourcePath,
+)
+from icaldav.xml.codec import encode_infoset
 from icaldav.xml.namespaces import (
     CALDAV,
     CALSERVER,
     DAV,
     CalDavReport,
+    DavPrivilege,
     DavProp,
     DavReport,
 )
@@ -310,17 +329,24 @@ async def test_evaluate_propfind_max_resource_size_and_prefetched_resources() ->
         (
             "/",
             200,
-            [PropertyTag(DAV, DavReport.PRINCIPAL_PROPERTY_SEARCH)],
+            [
+                PropertyTag(DAV, DavReport.EXPAND_PROPERTY),
+                PropertyTag(DAV, DavReport.PRINCIPAL_PROPERTY_SEARCH),
+            ],
         ),
         (
             "/principals/user/",
             200,
-            [PropertyTag(DAV, DavReport.PRINCIPAL_PROPERTY_SEARCH)],
+            [
+                PropertyTag(DAV, DavReport.EXPAND_PROPERTY),
+                PropertyTag(DAV, DavReport.PRINCIPAL_PROPERTY_SEARCH),
+            ],
         ),
         (
             "/work/",
             200,
             [
+                PropertyTag(DAV, DavReport.EXPAND_PROPERTY),
                 PropertyTag(DAV, DavReport.PRINCIPAL_PROPERTY_SEARCH),
                 PropertyTag(DAV, DavReport.SYNC_COLLECTION),
                 PropertyTag(CALDAV, CalDavReport.CALENDAR_QUERY),
@@ -328,7 +354,7 @@ async def test_evaluate_propfind_max_resource_size_and_prefetched_resources() ->
                 PropertyTag(CALDAV, CalDavReport.FREE_BUSY_QUERY),
             ],
         ),
-        ("/work/event1.ics", 404, ""),
+        ("/work/event1.ics", 200, [PropertyTag(DAV, DavReport.EXPAND_PROPERTY)]),
     ],
     ids=["root", "principal", "calendar", "resource"],
 )
@@ -398,3 +424,349 @@ async def test_evaluate_propfind_allprop_omits_404_propstat(
     propstats = result.responses[0].propstats
     assert [block.status_code for block in propstats] == [200]
     assert absent_tag not in propstats[0].properties
+
+
+@pytest.mark.asyncio
+async def test_evaluate_expand_property_multi_hop_and_target_principal_isolation() -> (
+    None
+):
+    """Multi-hop expansion resolves target principal metadata while keeping current-user-principal on caller."""
+    alice = PrincipalInfo(
+        user_id="alice",
+        principal_path="/principals/alice/",
+        calendar_home_path="/calendars/alice/",
+        email="mailto:alice@example.com",
+        display_name="Alice",
+    )
+    bob = PrincipalInfo(
+        user_id="bob",
+        principal_path="/principals/bob/",
+        calendar_home_path="/calendars/bob/",
+        email="mailto:bob@example.com",
+        display_name="Bob",
+    )
+    store = MemoryStore()
+    p_store = InMemoryPrincipalStore(principals=[alice, bob], default_user_id="alice")
+    await store.create_collection(CollectionPath.parse("/work/"))
+    read_acl = serialize_acl(
+        [
+            AccessControlEntry(
+                principal_href="/principals/alice/",
+                grant=(PropertyTag(DAV, DavPrivilege.ALL),),
+            ),
+            AccessControlEntry(
+                principal_href="/principals/bob/",
+                grant=(PropertyTag(DAV, DavPrivilege.READ),),
+            ),
+        ]
+    )
+    await store.set_acl("/work/", read_acl)
+    await store.set_acl("/principals/alice/", read_acl)
+
+    query = ExpandPropertyQuery(
+        href="/work/",
+        depth=0,
+        properties=(
+            PropertyExpandSpec(
+                tag=PropertyTag(DAV, DavProp.OWNER),
+                children=(
+                    PropertyExpandSpec(
+                        tag=PropertyTag(DAV, DavProp.PRINCIPAL_URL),
+                        children=(
+                            PropertyExpandSpec(
+                                tag=PropertyTag(DAV, DavProp.DISPLAYNAME)
+                            ),
+                            PropertyExpandSpec(
+                                tag=PropertyTag(DAV, DavProp.CURRENT_USER_PRINCIPAL)
+                            ),
+                        ),
+                    ),
+                ),
+            ),
+        ),
+        user_id="bob",
+    )
+    ms = await evaluate_expand_property(store, p_store, query)
+    owner_val = ms.responses[0].propstats[0].properties[PropertyTag(DAV, DavProp.OWNER)]
+    assert isinstance(owner_val, ExpandedPropertyValue)
+    alice_status = owner_val.expanded_hrefs["/principals/alice/"]
+    purl_val = alice_status.propstats[0].properties[
+        PropertyTag(DAV, DavProp.PRINCIPAL_URL)
+    ]
+    assert isinstance(purl_val, ExpandedPropertyValue)
+    inner_props = purl_val.expanded_hrefs["/principals/alice/"].propstats[0].properties
+    assert inner_props[PropertyTag(DAV, DavProp.DISPLAYNAME)] == "Alice"
+    assert (
+        inner_props[PropertyTag(DAV, DavProp.CURRENT_USER_PRINCIPAL)]
+        == "/principals/bob/"
+    )
+
+
+@pytest.mark.asyncio
+async def test_evaluate_expand_property_handles_empty_cycles_external_missing_and_unregistered() -> (
+    None
+):
+    """Empty requests emit 200 propstat; cycles and external hrefs stay unexpanded; unregistered callers fail closed."""
+    alice = PrincipalInfo(
+        user_id="alice",
+        principal_path="/principals/alice/",
+        calendar_home_path="/calendars/alice/",
+        email="mailto:alice@example.com",
+        display_name="Alice",
+    )
+    store = MemoryStore()
+    p_store = InMemoryPrincipalStore(principals=[alice], default_user_id="alice")
+    await store.create_collection(CollectionPath.parse("/work/"))
+    await store.set_properties(
+        CollectionPath.parse("/work/"),
+        {
+            PropertyTag("urn:x", "links"): encode_infoset(
+                ET.fromstring(
+                    '<x:links xmlns:x="urn:x" xmlns:d="DAV:">'
+                    "<d:href>/missing.ics</d:href>"
+                    "<d:href>/work/missing.ics</d:href>"
+                    "<d:href>mailto:alice@example.com</d:href>"
+                    "<d:href>https://evil.example/work/a.ics</d:href>"
+                    "<d:href>//evil.example/work/a.ics</d:href>"
+                    "<d:href>/work/%2e%2e/secret.ics</d:href>"
+                    "<d:href>/work/a.ics?</d:href>"
+                    "<d:href>/principals/</d:href>"
+                    "</x:links>"
+                )
+            )
+        },
+    )
+
+    empty_ms = await evaluate_expand_property(
+        store,
+        p_store,
+        ExpandPropertyQuery(href="/work/", depth=0, properties=(), user_id="alice"),
+    )
+    assert [ps.status_code for ps in empty_ms.responses[0].propstats] == [200]
+    assert empty_ms.responses[0].propstats[0].properties == {}
+
+    links_ms = await evaluate_expand_property(
+        store,
+        p_store,
+        ExpandPropertyQuery(
+            href="/work/",
+            depth=0,
+            properties=(
+                PropertyExpandSpec(
+                    tag=PropertyTag("urn:x", "links"),
+                    children=(
+                        PropertyExpandSpec(tag=PropertyTag(DAV, DavProp.RESOURCETYPE)),
+                    ),
+                ),
+            ),
+            user_id="alice",
+        ),
+    )
+    links_val = (
+        links_ms.responses[0].propstats[0].properties[PropertyTag("urn:x", "links")]
+    )
+    assert isinstance(links_val, ExpandedPropertyValue)
+    assert set(links_val.expanded_hrefs) == {
+        "/missing.ics",
+        "/work/missing.ics",
+        "/principals/",
+    }
+    assert links_val.expanded_hrefs["/work/missing.ics"].status_code == 404
+    assert links_val.expanded_hrefs["/principals/"].propstats[0].properties == {
+        PropertyTag(DAV, DavProp.RESOURCETYPE): ["collection"]
+    }
+
+    cycle_ms = await evaluate_expand_property(
+        store,
+        p_store,
+        ExpandPropertyQuery(
+            href="/principals/alice/",
+            depth=0,
+            properties=(
+                PropertyExpandSpec(
+                    tag=PropertyTag(DAV, DavProp.OWNER),
+                    children=(
+                        PropertyExpandSpec(
+                            tag=PropertyTag(DAV, DavProp.OWNER),
+                            children=(
+                                PropertyExpandSpec(
+                                    tag=PropertyTag(DAV, DavProp.DISPLAYNAME)
+                                ),
+                            ),
+                        ),
+                    ),
+                ),
+            ),
+            user_id="alice",
+        ),
+    )
+    outer_owner = (
+        cycle_ms.responses[0].propstats[0].properties[PropertyTag(DAV, DavProp.OWNER)]
+    )
+    assert isinstance(outer_owner, ExpandedPropertyValue)
+    inner_owner = (
+        outer_owner.expanded_hrefs["/principals/alice/"]
+        .propstats[0]
+        .properties[PropertyTag(DAV, DavProp.OWNER)]
+    )
+    assert inner_owner == "/principals/alice/"
+
+    # Granting DAV:unauthenticated must NOT grant access to an unregistered authenticated user.
+    await store.set_acl(
+        "/principals/alice/",
+        serialize_acl(
+            [
+                AccessControlEntry(
+                    principal_kind=PrincipalMatchKind.UNAUTHENTICATED,
+                    grant=(PropertyTag(DAV, DavPrivilege.READ),),
+                )
+            ]
+        ),
+    )
+    unreg_ms = await evaluate_expand_property(
+        store,
+        p_store,
+        ExpandPropertyQuery(
+            href="/principals/alice/",
+            depth=0,
+            properties=(PropertyExpandSpec(tag=PropertyTag(DAV, DavProp.DISPLAYNAME)),),
+            user_id="ghost",
+        ),
+    )
+    assert [ps.status_code for ps in unreg_ms.responses[0].propstats] == [403]
+
+    unreg_empty_ms = await evaluate_expand_property(
+        store,
+        p_store,
+        ExpandPropertyQuery(href="/missing/", depth=0, properties=(), user_id="ghost"),
+    )
+    assert unreg_empty_ms.responses[0].status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_evaluate_expand_property_enforces_expansion_budget() -> None:
+    """Repeated hrefs chaining past MAX_EXPAND_PROPERTY_EXPANSIONS raise ExpandLimitError."""
+    store = MemoryStore()
+    p_store = InMemoryPrincipalStore()
+    await store.create_collection(CollectionPath.parse("/work/"))
+    refs = "".join(f"<d:href>/work/e{i}.ics</d:href>" for i in range(33))
+    for i in range(33):
+        res_path = ResourcePath.parse(f"/work/e{i}.ics")
+        await store.save_resource(
+            CalendarResource(path=res_path, etag=f"e{i}", ics_data=SAMPLE_VEVENT)
+        )
+        await store.set_properties(
+            res_path,
+            {
+                PropertyTag("urn:x", "fan"): encode_infoset(
+                    ET.fromstring(
+                        f'<x:fan xmlns:x="urn:x" xmlns:d="DAV:">{refs}</x:fan>'
+                    )
+                )
+            },
+        )
+    await store.set_properties(
+        CollectionPath.parse("/work/"),
+        {
+            PropertyTag("urn:x", "fan"): encode_infoset(
+                ET.fromstring(f'<x:fan xmlns:x="urn:x" xmlns:d="DAV:">{refs}</x:fan>')
+            )
+        },
+    )
+    assert 33 + 33 * 33 > MAX_EXPAND_PROPERTY_EXPANSIONS
+    with pytest.raises(ExpandLimitError):
+        await evaluate_expand_property(
+            store,
+            p_store,
+            ExpandPropertyQuery(
+                href="/work/",
+                depth=0,
+                properties=(
+                    PropertyExpandSpec(
+                        tag=PropertyTag("urn:x", "fan"),
+                        children=(
+                            PropertyExpandSpec(
+                                tag=PropertyTag("urn:x", "fan"),
+                                children=(
+                                    PropertyExpandSpec(
+                                        tag=PropertyTag(DAV, DavProp.GETETAG)
+                                    ),
+                                ),
+                            ),
+                        ),
+                    ),
+                ),
+                user_id="user",
+            ),
+        )
+
+
+@pytest.mark.asyncio
+async def test_propfind_principals_collection_and_unknown_principal() -> None:
+    """PROPFIND /principals/ reports collection only; unknown principals raise FileNotFoundError."""
+    store = MemoryStore()
+    p_store = InMemoryPrincipalStore()
+
+    coll_ms = await evaluate_propfind(
+        store,
+        p_store,
+        PropfindQuery(
+            href="/principals/",
+            depth=0,
+            requested_props=[PropertyTag(DAV, DavProp.RESOURCETYPE)],
+            user_id="user",
+        ),
+    )
+    assert coll_ms.responses[0].propstats[0].properties[
+        PropertyTag(DAV, DavProp.RESOURCETYPE)
+    ] == ["collection"]
+
+    with pytest.raises(FileNotFoundError):
+        await evaluate_propfind(
+            store,
+            p_store,
+            PropfindQuery(
+                href="/principals/unknown/",
+                depth=0,
+                requested_props=[PropertyTag(DAV, DavProp.RESOURCETYPE)],
+                user_id="user",
+            ),
+        )
+
+
+@pytest.mark.asyncio
+async def test_evaluate_principal_search_preserves_caller_and_owner() -> None:
+    """principal-property-search exposes target displayname alongside caller current-user-principal and owner."""
+    alice = PrincipalInfo(
+        user_id="alice",
+        principal_path="/principals/alice/",
+        calendar_home_path="/calendars/alice/",
+        email="mailto:alice@example.com",
+        display_name="Alice",
+    )
+    bob = PrincipalInfo(
+        user_id="bob",
+        principal_path="/principals/bob/",
+        calendar_home_path="/calendars/bob/",
+        email="mailto:bob@example.com",
+        display_name="Bob",
+    )
+    p_store = InMemoryPrincipalStore(principals=[alice, bob], default_user_id="alice")
+    ms = await evaluate_principal_search(
+        p_store,
+        PrincipalSearchQuery(
+            criteria=[SearchCriteria(prop_tag="email", match="bob@example.com")],
+            props=[
+                PropertyTag(DAV, DavProp.DISPLAYNAME),
+                PropertyTag(DAV, DavProp.CURRENT_USER_PRINCIPAL),
+                PropertyTag(DAV, DavProp.OWNER),
+            ],
+            user_id="alice",
+        ),
+    )
+    props = ms.responses[0].propstats[0].properties
+    assert props[PropertyTag(DAV, DavProp.DISPLAYNAME)] == "Bob"
+    assert (
+        props[PropertyTag(DAV, DavProp.CURRENT_USER_PRINCIPAL)] == "/principals/alice/"
+    )
+    assert props[PropertyTag(DAV, DavProp.OWNER)] == "/principals/alice/"

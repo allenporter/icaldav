@@ -7,14 +7,20 @@ import pytest
 from icaldav.engine.models import (
     CalendarMultigetQuery,
     CalendarQuery,
+    PropertyExpandSpec,
 )
+from icaldav.store.types import PropertyTag
+from icaldav.xml.namespaces import CALDAV, DAV
 from icaldav.xml.report import (
     DEFAULT_MAX_MULTIGET_HREFS,
     MAX_COMP_FILTER_DEPTH,
+    MAX_EXPAND_PROPERTY_DEPTH,
+    MAX_EXPAND_PROPERTY_NODES,
     build_calendar_multiget_xml,
     build_calendar_query_xml,
     parse_calendar_multiget,
     parse_calendar_query,
+    parse_expand_property,
     parse_principal_property_search,
     parse_sync_collection,
 )
@@ -166,6 +172,7 @@ def test_parse_calendar_query_rejects_malformed_filters(filter_inner: str) -> No
     [
         parse_calendar_query,
         parse_calendar_multiget,
+        parse_expand_property,
         parse_principal_property_search,
         parse_sync_collection,
     ],
@@ -295,3 +302,103 @@ def test_parse_calendar_multiget_rejects_invalid_max_hrefs(bad_limit: Any) -> No
     xml_bytes = build_calendar_multiget_xml(hrefs=["/work/a.ics"])
     with pytest.raises(ValueError, match="positive integer"):
         parse_calendar_multiget(xml_bytes, max_hrefs=bad_limit)
+
+
+def test_parse_expand_property_nested_and_merges_duplicates() -> None:
+    """parse_expand_property defaults namespace to DAV:, handles nested trees, and merges duplicates."""
+    xml_bytes = (
+        b'<?xml version="1.0" encoding="utf-8"?>'
+        b'<D:expand-property xmlns:D="DAV:">'
+        b'  <D:property name="owner">'
+        b'    <D:property name="displayname"/>'
+        b"  </D:property>"
+        b'  <D:property name="owner">'
+        b'    <D:property name="calendar-home-set" namespace="urn:ietf:params:xml:ns:caldav"/>'
+        b"  </D:property>"
+        b"</D:expand-property>"
+    )
+    specs = parse_expand_property(xml_bytes)
+    assert specs == (
+        PropertyExpandSpec(
+            tag=PropertyTag(DAV, "owner"),
+            children=(
+                PropertyExpandSpec(tag=PropertyTag(DAV, "displayname")),
+                PropertyExpandSpec(tag=PropertyTag(CALDAV, "calendar-home-set")),
+            ),
+        ),
+    )
+    assert parse_expand_property(b'<D:expand-property xmlns:D="DAV:"/>') == ()
+
+
+@pytest.mark.parametrize(
+    "bad_xml",
+    [
+        b'<X:expand-property xmlns:X="urn:wrong"/>',
+        b'<D:expand-property xmlns:D="DAV:">text</D:expand-property>',
+        b'<D:expand-property xmlns:D="DAV:"><D:owner/></D:expand-property>',
+        b'<D:expand-property xmlns:D="DAV:" xmlns:X="urn:ext"><X:property name="owner"/></D:expand-property>',
+        b'<D:expand-property xmlns:D="DAV:"><D:property name="owner">text</D:property></D:expand-property>',
+        b'<D:expand-property xmlns:D="DAV:"><D:property/></D:expand-property>',
+        b'<D:expand-property xmlns:D="DAV:"><D:property name="owner&#10;"/></D:expand-property>',
+        b'<D:expand-property xmlns:D="DAV:"><D:property name="{DAV:}owner"/></D:expand-property>',
+        b'<D:expand-property xmlns:D="DAV:"><D:property name="owner" namespace=""/></D:expand-property>',
+        b'<D:expand-property xmlns:D="DAV:"><D:property name="owner" namespace="urn:a}b"/></D:expand-property>',
+        b'<!DOCTYPE D:expand-property><D:expand-property xmlns:D="DAV:"/>',
+    ],
+    ids=[
+        "wrong-root-ns",
+        "root-text",
+        "non-property-child",
+        "foreign-ns-property",
+        "leaf-text",
+        "missing-name",
+        "trailing-newline-name",
+        "clark-name",
+        "empty-namespace",
+        "brace-in-namespace",
+        "doctype",
+    ],
+)
+def test_parse_expand_property_rejects_invalid_requests(bad_xml: bytes) -> None:
+    """RFC 3253 §3.8: malformed expand-property XML and attributes raise ValueError."""
+    with pytest.raises(ValueError):
+        parse_expand_property(bad_xml)
+
+
+def test_parse_expand_property_enforces_depth_and_node_caps() -> None:
+    """parse_expand_property enforces MAX_EXPAND_PROPERTY_DEPTH and MAX_EXPAND_PROPERTY_NODES."""
+    ok_depth_xml = (
+        '<D:expand-property xmlns:D="DAV:">'
+        + ('<D:property name="owner">' * MAX_EXPAND_PROPERTY_DEPTH)
+        + ("</D:property>" * MAX_EXPAND_PROPERTY_DEPTH)
+        + "</D:expand-property>"
+    ).encode()
+    assert len(parse_expand_property(ok_depth_xml)) == 1
+
+    over_depth_xml = (
+        '<D:expand-property xmlns:D="DAV:">'
+        + ('<D:property name="owner">' * (MAX_EXPAND_PROPERTY_DEPTH + 1))
+        + ("</D:property>" * (MAX_EXPAND_PROPERTY_DEPTH + 1))
+        + "</D:expand-property>"
+    ).encode()
+    with pytest.raises(ValueError, match="nesting depth"):
+        parse_expand_property(over_depth_xml)
+
+    ok_nodes_xml = (
+        '<D:expand-property xmlns:D="DAV:">'
+        + "".join(
+            f'<D:property name="p{i}"/>' for i in range(MAX_EXPAND_PROPERTY_NODES)
+        )
+        + "</D:expand-property>"
+    ).encode()
+    assert len(parse_expand_property(ok_nodes_xml)) == MAX_EXPAND_PROPERTY_NODES
+
+    over_nodes_xml = (
+        '<D:expand-property xmlns:D="DAV:">'
+        + "".join(
+            f'<D:property name="p{i}"/>' for i in range(MAX_EXPAND_PROPERTY_NODES + 1)
+        )
+        + "</D:expand-property>"
+    ).encode()
+    with pytest.raises(ValueError, match="element count"):
+        parse_expand_property(over_nodes_xml)

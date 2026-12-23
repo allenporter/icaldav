@@ -18,7 +18,7 @@ from icaldav.engine.validation import extract_calendar_uid
 from icaldav.store.types import LockRecord, PrincipalInfo, PropertyTag, ResourcePath
 from icaldav.xml.codec import unquote_etag
 
-type PropertyValue = (
+type BasePropertyValue = (
     str
     | int
     | Sequence[str]
@@ -29,11 +29,22 @@ type PropertyValue = (
     | Sequence[AccessControlEntry]
 )
 
+type PropertyValue = BasePropertyValue | ExpandedPropertyValue
+
+
+@dataclass(frozen=True)
+class ExpandedPropertyValue:
+    """Resolved property value whose leaf `<DAV:href>` elements map to sub-responses."""
+
+    raw_value: BasePropertyValue
+    expanded_hrefs: Mapping[str, WebDavResourceStatus]
+
 
 class ResourceKind(StrEnum):
     """Resource entity classification for WebDAV/CalDAV resources."""
 
     PRINCIPAL = "principal"
+    COLLECTION = "collection"
     ROOT = "root"
     CALENDAR = "calendar"
     RESOURCE = "resource"
@@ -71,6 +82,9 @@ class ResourceTarget:
 
     active_locks: tuple[LockRecord, ...] = ()
     """Active WebDAV write locks covering this resource (RFC 4918 §15.8)."""
+
+    target_principal: PrincipalInfo | None = None
+    """Principal metadata for `ResourceKind.PRINCIPAL` resources, distinct from caller `principal`."""
 
     @property
     def principal_path(self) -> str | None:
@@ -211,6 +225,24 @@ class PrincipalSearchQuery:
 
 
 @dataclass(frozen=True)
+class PropertyExpandSpec:
+    """Single `<DAV:property>` node inside a `DAV:expand-property` request (RFC 3253 §3.8)."""
+
+    tag: PropertyTag
+    children: tuple[PropertyExpandSpec, ...] = ()
+
+
+@dataclass(frozen=True)
+class ExpandPropertyQuery:
+    """Parsed, transport-agnostic representation of a `DAV:expand-property` REPORT (RFC 3253 §3.8)."""
+
+    href: str
+    depth: int
+    properties: tuple[PropertyExpandSpec, ...]
+    user_id: str | None
+
+
+@dataclass(frozen=True)
 class PropstatBlock:
     """Domain model capturing a single WebDAV property status group.
 
@@ -232,6 +264,13 @@ class WebDavResourceStatus:
 
     href: str
     propstats: list[PropstatBlock] = field(default_factory=list)
+    status_code: int | None = None
+
+    def __post_init__(self) -> None:
+        if self.status_code is not None and self.propstats:
+            raise ValueError(
+                "WebDavResourceStatus cannot combine direct status_code with propstats"
+            )
 
 
 @dataclass(frozen=True)
