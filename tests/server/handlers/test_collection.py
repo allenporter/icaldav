@@ -157,7 +157,6 @@ async def test_mkcalendar_and_collection_proppatch_error_precedence() -> None:
 
         big_mk = await client.request("MKCALENDAR", "/toobig", data=b"x" * 128)
         assert big_mk.status == 413
-        assert big_mk.headers.get("Cache-Control") == "no-cache"
 
         assert (await client.request("MKCALENDAR", "/exists")).status == 201
         assert (

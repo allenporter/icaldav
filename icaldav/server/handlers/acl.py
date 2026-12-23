@@ -20,7 +20,7 @@ from icaldav.engine.acl import (
 )
 from icaldav.server.access import check_privileges
 from icaldav.server.context import ServerContext
-from icaldav.server.http import dav_error_response, read_request_body, same_origin
+from icaldav.server.http import dav_error_response, same_origin
 from icaldav.store.types import CollectionPath, PropertyTag, ResourcePath
 from icaldav.xml.acl import parse_acl_request
 from icaldav.xml.namespaces import DAV, DavPrivilege
@@ -111,18 +111,6 @@ class AclHandler:
             [(request.path, PropertyTag(DAV, DavPrivilege.WRITE_ACL))],
         )
 
-    async def _prepare_acl_request(
-        self, request: web.Request
-    ) -> list[AccessControlEntry] | web.Response:
-        """Read and parse an ACL request body outside the collection lock."""
-        body_bytes = await read_request_body(request)
-        if isinstance(body_bytes, web.Response):
-            return body_bytes
-        try:
-            return parse_acl_request(body_bytes)
-        except ValueError as err:
-            return web.Response(status=400, text=str(err))
-
     async def handle_acl(self, request: web.Request) -> web.Response:
         """Handle RFC 3744 §8.1 ACL request to atomically replace mutable ACEs."""
         collection_id = request.match_info.get("collection_id", "")
@@ -133,16 +121,18 @@ class AclHandler:
         # Pre-check before buffering so 404/403 rejections read zero body bytes.
         if err := await self._check_acl_state(request, collection_id, resource_id):
             return err
-        prepared = await self._prepare_acl_request(request)
+        body_bytes = await request.read()
         async with self.ctx.locks.lock(lock_target):
             if err := await self._check_acl_state(request, collection_id, resource_id):
                 return err
-            if isinstance(prepared, web.Response):
-                return prepared
-
-            known = await self._collect_known_principals(request, prepared)
             try:
-                validate_acl_aces(prepared, known_principal_hrefs=known)
+                submitted = parse_acl_request(body_bytes)
+            except ValueError as err:
+                return web.Response(status=400, text=str(err))
+
+            known = await self._collect_known_principals(request, submitted)
+            try:
+                validate_acl_aces(submitted, known_principal_hrefs=known)
             except AclPreconditionError as err:
                 return dav_error_response(DAV, err.condition)
 
@@ -150,6 +140,6 @@ class AclHandler:
                 await self.ctx.store.get_acl(request.path)
             )
             await self.ctx.store.set_acl(
-                request.path, serialize_acl([*prepared, *immutable])
+                request.path, serialize_acl([*submitted, *immutable])
             )
             return web.Response(status=200)

@@ -1,19 +1,14 @@
 """Unit tests for shared server HTTP utilities."""
 
-import asyncio
 import ssl
 from urllib.parse import urlsplit
 
 import pytest
-from aiohttp import web
-from aiohttp.base_protocol import BaseProtocol
-from aiohttp.streams import StreamReader
 from aiohttp.test_utils import make_mocked_request
 
 from icaldav.server.http import (
     collection_path,
     parse_depth_header,
-    read_request_body,
     resource_path,
     same_origin,
 )
@@ -97,15 +92,3 @@ def test_path_extractors() -> None:
     )
     assert collection_path(req).canonical == "/work"
     assert resource_path(req).canonical == "/work/event.ics"
-
-
-async def test_read_request_body_returns_plain_413_response() -> None:
-    """read_request_body returns a plain web.Response (not HTTPException) on 413."""
-    loop = asyncio.get_running_loop()
-    stream = StreamReader(BaseProtocol(loop), limit=1024, loop=loop)
-    stream.feed_data(b"x" * 32)
-    stream.feed_eof()
-    req = make_mocked_request("PROPPATCH", "/work/", payload=stream, client_max_size=8)
-    result = await read_request_body(req)
-    assert type(result) is web.Response
-    assert result.status == 413

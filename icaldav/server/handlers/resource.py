@@ -10,7 +10,6 @@ RFC Reference:
 """
 
 import hashlib
-from dataclasses import dataclass
 
 from aiohttp import web
 
@@ -23,21 +22,11 @@ from icaldav.server.http import (
     evaluate_preconditions,
     max_resource_size_error,
     parse_destination_and_overwrite,
-    prepare_proppatch,
     read_bounded_body,
     resource_path,
 )
 from icaldav.store.types import CalendarResource, PropertyTag, ResourcePath
 from icaldav.xml.namespaces import CALDAV, DAV, DavPrivilege
-
-
-@dataclass(frozen=True)
-class _PreparedPut:
-    """Validated iCalendar payload and strong ETag ready to commit under lock."""
-
-    ics_data: str
-    uid: str
-    etag: str
 
 
 class ResourceHandler:
@@ -95,11 +84,13 @@ class ResourceHandler:
             )
         return None
 
-    async def _check_put_state(
-        self, request: web.Request, path: ResourcePath
-    ) -> CalendarResource | None | web.Response:
-        """Return existing resource or an ACL/precondition error response for PUT."""
-        existing = await self.ctx.store.get_resource(path)
+    async def _check_put_access(
+        self,
+        request: web.Request,
+        path: ResourcePath,
+        existing: CalendarResource | None,
+    ) -> web.Response | None:
+        """Enforce PUT ACL privileges and HTTP preconditions against `existing`."""
         put_check = (
             (path.canonical, PropertyTag(DAV, DavPrivilege.WRITE_CONTENT))
             if existing is not None
@@ -110,56 +101,49 @@ class ResourceHandler:
         )
         if denied := await check_privileges(request, self.ctx, [put_check]):
             return denied
-        if precond_error := evaluate_preconditions(request, existing):
-            return precond_error
-        return existing
-
-    async def _prepare_put_payload(
-        self, request: web.Request
-    ) -> _PreparedPut | web.Response:
-        """Read, decode, validate, and hash a PUT body outside the collection lock."""
-        body = await read_bounded_body(request, self.ctx.max_resource_size)
-        if isinstance(body, web.Response):
-            return body
-        try:
-            ics_content = body.decode("utf-8")
-        except UnicodeDecodeError:
-            return dav_error_response(CALDAV, "valid-calendar-data")
-        validation = validate_calendar_object(ics_content)
-        if validation.error_condition is not None or validation.uid is None:
-            return dav_error_response(
-                CALDAV, validation.error_condition or "valid-calendar-data"
-            )
-        etag = hashlib.sha256(body).hexdigest()[:16]
-        return _PreparedPut(ics_data=ics_content, uid=validation.uid, etag=etag)
+        return evaluate_preconditions(request, existing)
 
     async def handle_put(self, request: web.Request) -> web.Response:
         """Handle PUT request to create or replace an iCalendar object resource."""
         path = resource_path(request)
         # Pre-check before buffering so 403/412 rejections read zero body bytes.
-        pre = await self._check_put_state(request, path)
-        if isinstance(pre, web.Response):
-            return pre
-        prepared = await self._prepare_put_payload(request)
+        if err := await self._check_put_access(
+            request, path, await self.ctx.store.get_resource(path)
+        ):
+            return err
+
+        body = await read_bounded_body(request, self.ctx.max_resource_size)
+
         async with self.ctx.locks.lock(path.collection_path):
-            existing = await self._check_put_state(request, path)
-            if isinstance(existing, web.Response):
-                return existing
-            if isinstance(prepared, web.Response):
-                return prepared
+            existing = await self.ctx.store.get_resource(path)
+            if err := await self._check_put_access(request, path, existing):
+                return err
+            if isinstance(body, web.Response):
+                return body
+
+            try:
+                ics_content = body.decode("utf-8")
+            except UnicodeDecodeError:
+                return dav_error_response(CALDAV, "valid-calendar-data")
+
+            validation = validate_calendar_object(ics_content)
+            if validation.error_condition is not None or validation.uid is None:
+                return dav_error_response(
+                    CALDAV, validation.error_condition or "valid-calendar-data"
+                )
+
             if uid_error := await self._check_uid_conflict(
-                path, prepared.uid, existing
+                path, validation.uid, existing
             ):
                 return uid_error
+
+            etag = hashlib.sha256(body).hexdigest()[:16]
             resource = CalendarResource(
-                path=path,
-                etag=prepared.etag,
-                ics_data=prepared.ics_data,
-                uid=prepared.uid,
+                path=path, etag=etag, ics_data=ics_content, uid=validation.uid
             )
             await self.ctx.store.save_resource(resource)
             return web.Response(
-                status=204 if existing else 201, headers={"ETag": f'"{prepared.etag}"'}
+                status=204 if existing else 201, headers={"ETag": f'"{etag}"'}
             )
 
     async def handle_delete(self, request: web.Request) -> web.Response:
@@ -345,10 +329,10 @@ class ResourceHandler:
         path = resource_path(request)
         if err := await self._check_proppatch_state(request, path):
             return err
-        prepared = await prepare_proppatch(request, path, is_collection=False)
+        body_bytes = await request.read()
         async with self.ctx.locks.lock(path.collection_path):
             if err := await self._check_proppatch_state(request, path):
                 return err
-            if isinstance(prepared, web.Response):
-                return prepared
-            return await apply_proppatch(self.ctx.store, path, prepared)
+            return await apply_proppatch(
+                body_bytes, self.ctx.store, path, is_collection=False
+            )
