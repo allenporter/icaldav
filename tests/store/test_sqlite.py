@@ -1,7 +1,10 @@
 """Unit and integration tests for SQLiteStore persistence and delta sync."""
 
+import asyncio
+import contextlib
 import gc
 import sqlite3
+import threading
 import warnings
 from datetime import timedelta
 from pathlib import Path
@@ -15,6 +18,7 @@ from icaldav.store.types import (
     InvalidSyncTokenError,
     PropertyTag,
     ResourcePath,
+    SyncChanges,
     SyncLimitError,
     SyncToken,
 )
@@ -468,7 +472,6 @@ async def test_sqlite_store_age_pruning_and_collection_scoping() -> None:
         "UPDATE tombstones SET deleted_at = '2020-01-01 00:00:00' "
         "WHERE path IN ('/work/old1.ics', '/home/old2.ics')"
     )
-    conn.commit()
 
     assert await store.prune_tombstones("/work/") == 1
     assert await store.prune_tombstones() == 1
@@ -546,7 +549,6 @@ async def test_sqlite_store_combined_age_and_count_limits_use_max_cutoff(
         "VALUES ('/work', ?, ?, ?)",
         tombstones,
     )
-    conn.commit()
     assert await store.prune_tombstones(coll) == 2
     with pytest.raises(InvalidSyncTokenError):
         await store.get_changes_since(
@@ -575,7 +577,6 @@ async def test_sqlite_store_disabled_tombstone_retention_keeps_all() -> None:
 
     conn = store._get_connection()
     conn.execute("UPDATE tombstones SET deleted_at = '2000-01-01 00:00:00'")
-    conn.commit()
 
     assert await store.prune_tombstones() == 0
     delta = await store.get_changes_since(
@@ -750,3 +751,204 @@ async def test_sqlite_store_delete_collection_persists_across_reconnect(
         assert await reopened.get_acl("/work/ev.ics") is None
     finally:
         await reopened.close()
+
+
+@pytest.mark.asyncio
+async def test_sqlite_store_cancellation_keeps_connection_locked(
+    tmp_path: Path,
+) -> None:
+    """Cancelling an in-flight call must not let close() run until the worker exits."""
+    store = SQLiteStore(tmp_path / "cancel.db")
+    started = threading.Event()
+    release = threading.Event()
+    worker_finished = threading.Event()
+
+    def slow_write(conn: sqlite3.Connection) -> None:
+        started.set()
+        assert release.wait(timeout=5)
+        conn.execute(
+            "INSERT INTO collections (path, sync_token_counter) VALUES ('/slow', 0)"
+        )
+        worker_finished.set()
+
+    task = asyncio.create_task(store._execute_write(slow_write))
+    try:
+        assert await asyncio.to_thread(started.wait, 5)
+
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+        close_task = asyncio.create_task(store.close())
+        await asyncio.sleep(0.05)
+        assert close_task.done() is False
+        assert store._conn is not None
+
+        release.set()
+        await close_task
+        assert worker_finished.is_set()
+        assert store._conn is None
+
+        assert await store.collection_exists("/slow") is True
+    finally:
+        release.set()
+        await store.close()
+
+
+@pytest.mark.asyncio
+async def test_sqlite_store_cancelled_queued_write_does_not_execute() -> None:
+    """Cancelling a write queued behind an active operation prevents it from running."""
+    store = SQLiteStore(":memory:")
+    started = threading.Event()
+    release = threading.Event()
+
+    def hold_write(_conn: sqlite3.Connection) -> None:
+        started.set()
+        assert release.wait(timeout=5)
+
+    hold_task = asyncio.create_task(store._execute_write(hold_write))
+    try:
+        assert await asyncio.to_thread(started.wait, 5)
+
+        queued_task = asyncio.create_task(store.create_collection("/never"))
+        await asyncio.sleep(0)
+        queued_task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await queued_task
+
+        release.set()
+        await hold_task
+        assert await store.collection_exists("/never") is False
+    finally:
+        release.set()
+        await store.close()
+
+
+@pytest.mark.asyncio
+async def test_sqlite_store_get_changes_since_snapshot_isolation(
+    tmp_path: Path,
+) -> None:
+    """get_changes_since reads collections and resources from one WAL snapshot."""
+    db_file = tmp_path / "wal_snapshot.db"
+
+    class ConcurrentWriterSQLiteStore(SQLiteStore):
+        def _sync_initial_sync_changes(
+            self,
+            conn: sqlite3.Connection,
+            coll_str: str,
+            curr_token_str: str,
+            limit: int | None,
+            min_sync_token: int,
+        ) -> SyncChanges:
+            with contextlib.closing(
+                sqlite3.connect(db_file, autocommit=True)
+            ) as writer:
+                writer.execute(
+                    "UPDATE collections SET sync_token_counter = 2 WHERE path = '/work'"
+                )
+                writer.execute(
+                    "INSERT INTO resources (path, collection_path, etag, ics_data, uid, token_id) "
+                    "VALUES ('/work/e2.ics', '/work', 'e2', ?, 'uid-2', 2)",
+                    (SAMPLE_ICS_2,),
+                )
+            return super()._sync_initial_sync_changes(
+                conn, coll_str, curr_token_str, limit, min_sync_token
+            )
+
+    store = ConcurrentWriterSQLiteStore(db_file)
+    try:
+        await store.create_collection("/work")
+        await store.save_resource(_res("/work/e1.ics", "uid-1", "e1"))
+
+        changes = await store.get_changes_since("/work", sync_token=None)
+        assert changes.sync_token == SyncToken.for_collection("/work", 1).uri
+        assert [r.path.canonical for r in changes.changed] == ["/work/e1.ics"]
+        assert store._get_connection().in_transaction is False
+    finally:
+        await store.close()
+
+    plain = SQLiteStore(db_file)
+    try:
+        latest = await plain.get_changes_since("/work", sync_token=None)
+        assert latest.sync_token == SyncToken.for_collection("/work", 2).uri
+        assert [r.path.canonical for r in latest.changed] == [
+            "/work/e1.ics",
+            "/work/e2.ics",
+        ]
+    finally:
+        await plain.close()
+
+
+@pytest.mark.asyncio
+async def test_sqlite_store_execute_write_acquires_begin_immediate(
+    tmp_path: Path,
+) -> None:
+    """_execute_write acquires the SQLite write lock before running callback queries."""
+    db_file = tmp_path / "begin_immediate.db"
+    store = SQLiteStore(db_file)
+    started = threading.Event()
+    release = threading.Event()
+
+    def hold_write_lock(_conn: sqlite3.Connection) -> None:
+        started.set()
+        assert release.wait(timeout=5)
+
+    try:
+        await store.create_collection("/work")
+        write_task = asyncio.create_task(store._execute_write(hold_write_lock))
+        assert await asyncio.to_thread(started.wait, 5)
+
+        with (
+            contextlib.closing(
+                sqlite3.connect(db_file, timeout=0, autocommit=True)
+            ) as other,
+            pytest.raises(sqlite3.OperationalError, match="locked"),
+        ):
+            other.execute("BEGIN IMMEDIATE")
+
+        release.set()
+        await write_task
+        assert store._get_connection().in_transaction is False
+    finally:
+        release.set()
+        await store.close()
+
+
+@pytest.mark.asyncio
+async def test_sqlite_store_failed_commit_rolls_back_cleanly() -> None:
+    """A failure during COMMIT rolls back so subsequent operations remain usable."""
+    store = SQLiteStore(":memory:")
+    try:
+        conn = store._get_connection()
+        conn.executescript(
+            """
+            CREATE TABLE parent (id INTEGER PRIMARY KEY);
+            CREATE TABLE child (
+                parent_id INTEGER REFERENCES parent(id) DEFERRABLE INITIALLY DEFERRED
+            );
+            """
+        )
+
+        def insert_dangling_fk(c: sqlite3.Connection) -> None:
+            c.execute("INSERT INTO child (parent_id) VALUES (999)")
+
+        with pytest.raises(sqlite3.IntegrityError):
+            await store._execute_write(insert_dangling_fk)
+
+        assert conn.in_transaction is False
+        await store.create_collection("/after")
+        assert await store.collection_exists("/after") is True
+    finally:
+        await store.close()
+
+
+@pytest.mark.asyncio
+async def test_sqlite_store_disabled_prune_skips_opening_connection() -> None:
+    """prune_tombstones returns 0 without opening a connection when both limits are None."""
+    store = SQLiteStore(
+        ":memory:",
+        tombstone_max_age=None,
+        tombstone_max_per_collection=None,
+    )
+    assert await store.prune_tombstones() == 0
+    assert store._conn is None

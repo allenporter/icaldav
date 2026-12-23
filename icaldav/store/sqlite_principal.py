@@ -11,7 +11,7 @@ from __future__ import annotations
 import sqlite3
 from pathlib import Path
 
-from icaldav.store.sqlite import _SQLiteBase
+from icaldav.store.sqlite import _SQLiteBase, _transaction
 from icaldav.store.types import PrincipalInfo
 
 _UPSERT_PRINCIPAL_SQL = """
@@ -76,7 +76,13 @@ class SQLitePrincipalStore(_SQLiteBase):
     def _seed_initial_principals(self, conn: sqlite3.Connection) -> None:
         if not self._initial_principals:
             return
-        try:
+        with _transaction(conn, immediate=True):
+            if (
+                self._initialized
+                and conn.execute("SELECT 1 FROM principals LIMIT 1").fetchone()
+                is not None
+            ):
+                return
             has_default = any(
                 p.user_id == self._default_user_id for p in self._initial_principals
             )
@@ -95,18 +101,17 @@ class SQLitePrincipalStore(_SQLiteBase):
                         is_def,
                     ),
                 )
-            if conn.in_transaction:
-                conn.commit()
-        except BaseException:
-            if conn.in_transaction:
-                conn.rollback()
-            raise
+        self._initialized = True
 
     def _on_connect(self, conn: sqlite3.Connection) -> None:
-        is_empty = conn.execute("SELECT 1 FROM principals LIMIT 1").fetchone() is None
-        if not self._initialized or is_empty:
-            self._seed_initial_principals(conn)
-            self._initialized = True
+        if not self._initial_principals:
+            return
+        if (
+            self._initialized
+            and conn.execute("SELECT 1 FROM principals LIMIT 1").fetchone() is not None
+        ):
+            return
+        self._seed_initial_principals(conn)
 
     @classmethod
     def create_single_user(
@@ -131,8 +136,9 @@ class SQLitePrincipalStore(_SQLiteBase):
             initial_principals=[p],
         )
 
-    def _sync_add_principal(self, principal: PrincipalInfo, is_default: bool) -> None:
-        conn = self._get_connection()
+    def _sync_add_principal(
+        self, conn: sqlite3.Connection, principal: PrincipalInfo, is_default: bool
+    ) -> None:
         if is_default:
             conn.execute("UPDATE principals SET is_default = 0")
 
@@ -147,17 +153,18 @@ class SQLitePrincipalStore(_SQLiteBase):
                 1 if is_default else 0,
             ),
         )
-        if is_default:
-            self._default_user_id = principal.user_id
 
     async def add_principal(
         self, principal: PrincipalInfo, is_default: bool = False
     ) -> None:
         """Register or update a PrincipalInfo entry in persistent SQLite storage."""
-        await self._execute_sync(self._sync_add_principal, principal, is_default)
+        await self._execute_write(self._sync_add_principal, principal, is_default)
+        if is_default:
+            self._default_user_id = principal.user_id
 
-    def _sync_get_principal(self, user_id: str | None) -> PrincipalInfo:
-        conn = self._get_connection()
+    def _sync_get_principal(
+        self, conn: sqlite3.Connection, user_id: str | None
+    ) -> PrincipalInfo:
         target_id = user_id or self._default_user_id
 
         if target_id is not None:
@@ -200,10 +207,11 @@ class SQLitePrincipalStore(_SQLiteBase):
 
     async def get_principal(self, user_id: str | None = None) -> PrincipalInfo:
         """Resolve PrincipalInfo by user_id or return the default principal."""
-        return await self._execute_sync(self._sync_get_principal, user_id)
+        return await self._execute_read(self._sync_get_principal, user_id)
 
-    def _sync_search_principals(self, match_str: str) -> list[PrincipalInfo]:
-        conn = self._get_connection()
+    def _sync_search_principals(
+        self, conn: sqlite3.Connection, match_str: str
+    ) -> list[PrincipalInfo]:
         pattern = f"%{_escape_like(match_str)}%"
         rows = conn.execute(
             """
@@ -220,10 +228,11 @@ class SQLitePrincipalStore(_SQLiteBase):
 
     async def search_principals(self, match_str: str) -> list[PrincipalInfo]:
         """Search registered principals matching substring in user_id, email, or display_name."""
-        return await self._execute_sync(self._sync_search_principals, match_str)
+        return await self._execute_read(self._sync_search_principals, match_str)
 
-    def _sync_get_principal_by_path(self, principal_path: str) -> PrincipalInfo | None:
-        conn = self._get_connection()
+    def _sync_get_principal_by_path(
+        self, conn: sqlite3.Connection, principal_path: str
+    ) -> PrincipalInfo | None:
         target = _normalize_principal_path(principal_path)
         row = conn.execute(
             """
@@ -237,6 +246,6 @@ class SQLitePrincipalStore(_SQLiteBase):
 
     async def get_principal_by_path(self, principal_path: str) -> PrincipalInfo | None:
         """Look up a registered principal by its canonical principal_path URL."""
-        return await self._execute_sync(
+        return await self._execute_read(
             self._sync_get_principal_by_path, principal_path
         )

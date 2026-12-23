@@ -7,6 +7,7 @@ dead properties, or ACLs.
 
 from __future__ import annotations
 
+import sqlite3
 from typing import Protocol
 
 from icaldav.store.sqlite import _row_to_resource, _SQLiteBase
@@ -75,8 +76,9 @@ class SQLiteSyncCache(_SQLiteBase):
     def _schema_sql(self) -> str:
         return _CACHE_SCHEMA
 
-    def _sync_get_sync_token(self, coll_str: str) -> str | None:
-        conn = self._get_connection()
+    def _sync_get_sync_token(
+        self, conn: sqlite3.Connection, coll_str: str
+    ) -> str | None:
         row = conn.execute(
             "SELECT sync_token FROM sync_tokens WHERE collection_path = ?",
             (coll_str,),
@@ -86,10 +88,11 @@ class SQLiteSyncCache(_SQLiteBase):
     async def get_sync_token(self, collection: CollectionPath | str) -> str | None:
         """Retrieve the stored opaque remote sync token for `collection`, or None."""
         coll = CollectionPath.parse(collection)
-        return await self._execute_sync(self._sync_get_sync_token, coll.canonical)
+        return await self._execute_read(self._sync_get_sync_token, coll.canonical)
 
-    def _sync_set_sync_token(self, coll_str: str, token: str | None) -> None:
-        conn = self._get_connection()
+    def _sync_set_sync_token(
+        self, conn: sqlite3.Connection, coll_str: str, token: str | None
+    ) -> None:
         token_clean = token.strip() if token is not None else ""
         if not token_clean:
             conn.execute(
@@ -112,10 +115,11 @@ class SQLiteSyncCache(_SQLiteBase):
     ) -> None:
         """Store an opaque remote sync token for `collection`, or clear it when None/blank."""
         coll = CollectionPath.parse(collection)
-        await self._execute_sync(self._sync_set_sync_token, coll.canonical, token)
+        await self._execute_write(self._sync_set_sync_token, coll.canonical, token)
 
-    def _sync_get_etags(self, coll_str: str) -> dict[str, str]:
-        conn = self._get_connection()
+    def _sync_get_etags(
+        self, conn: sqlite3.Connection, coll_str: str
+    ) -> dict[str, str]:
         rows = conn.execute(
             "SELECT path, etag FROM cached_resources WHERE collection_path = ?",
             (coll_str,),
@@ -125,10 +129,11 @@ class SQLiteSyncCache(_SQLiteBase):
     async def get_etags(self, collection: CollectionPath | str) -> dict[str, str]:
         """Retrieve a mapping of canonical resource href to ETag for `collection`."""
         coll = CollectionPath.parse(collection)
-        return await self._execute_sync(self._sync_get_etags, coll.canonical)
+        return await self._execute_read(self._sync_get_etags, coll.canonical)
 
-    def _sync_get_resource(self, res_str: str) -> CalendarResource | None:
-        conn = self._get_connection()
+    def _sync_get_resource(
+        self, conn: sqlite3.Connection, res_str: str
+    ) -> CalendarResource | None:
         row = conn.execute(
             "SELECT path, etag, ics_data, uid FROM cached_resources WHERE path = ?",
             (res_str,),
@@ -138,10 +143,11 @@ class SQLiteSyncCache(_SQLiteBase):
     async def get_resource(self, path: ResourcePath | str) -> CalendarResource | None:
         """Retrieve a single cached calendar resource by its ResourcePath, or None."""
         res_path = ResourcePath.parse(path)
-        return await self._execute_sync(self._sync_get_resource, res_path.canonical)
+        return await self._execute_read(self._sync_get_resource, res_path.canonical)
 
-    def _sync_get_resources(self, coll_str: str) -> list[CalendarResource]:
-        conn = self._get_connection()
+    def _sync_get_resources(
+        self, conn: sqlite3.Connection, coll_str: str
+    ) -> list[CalendarResource]:
         rows = conn.execute(
             "SELECT path, etag, ics_data, uid FROM cached_resources WHERE collection_path = ?",
             (coll_str,),
@@ -153,10 +159,11 @@ class SQLiteSyncCache(_SQLiteBase):
     ) -> list[CalendarResource]:
         """Retrieve all cached calendar resources in `collection`."""
         coll = CollectionPath.parse(collection)
-        return await self._execute_sync(self._sync_get_resources, coll.canonical)
+        return await self._execute_read(self._sync_get_resources, coll.canonical)
 
-    def _sync_save_resource(self, resource: CalendarResource) -> None:
-        conn = self._get_connection()
+    def _sync_save_resource(
+        self, conn: sqlite3.Connection, resource: CalendarResource
+    ) -> None:
         conn.execute(
             """
             INSERT INTO cached_resources (path, collection_path, etag, ics_data, uid)
@@ -178,10 +185,9 @@ class SQLiteSyncCache(_SQLiteBase):
 
     async def save_resource(self, resource: CalendarResource) -> None:
         """Save or overwrite a cached calendar resource."""
-        await self._execute_sync(self._sync_save_resource, resource)
+        await self._execute_write(self._sync_save_resource, resource)
 
-    def _sync_delete_resource(self, res_str: str) -> bool:
-        conn = self._get_connection()
+    def _sync_delete_resource(self, conn: sqlite3.Connection, res_str: str) -> bool:
         cursor = conn.execute(
             "DELETE FROM cached_resources WHERE path = ?",
             (res_str,),
@@ -191,7 +197,7 @@ class SQLiteSyncCache(_SQLiteBase):
     async def delete_resource(self, path: ResourcePath | str) -> bool:
         """Delete a cached calendar resource, returning True if it existed."""
         res_path = ResourcePath.parse(path)
-        return await self._execute_sync(self._sync_delete_resource, res_path.canonical)
+        return await self._execute_write(self._sync_delete_resource, res_path.canonical)
 
 
 class MemorySyncCache(SQLiteSyncCache):

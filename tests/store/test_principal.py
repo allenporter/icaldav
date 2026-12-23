@@ -375,6 +375,7 @@ async def test_sqlite_principal_store_atomic_add_default_rollback() -> None:
 
         # Alice must still be is_default = 1 in SQLite and default in store
         conn = store._get_connection()
+        assert conn.in_transaction is False
         row = conn.execute(
             "SELECT user_id FROM principals WHERE is_default = 1"
         ).fetchone()

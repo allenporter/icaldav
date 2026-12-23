@@ -13,10 +13,12 @@ import contextlib
 import functools
 import importlib.resources
 import sqlite3
+import threading
 import weakref
+from collections.abc import Callable, Generator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, Concatenate
 
 from icaldav.store.types import (
     CalendarResource,
@@ -133,13 +135,33 @@ def _close_connection(conn: sqlite3.Connection) -> None:
         conn.close()
 
 
+@contextlib.contextmanager
+def _transaction(conn: sqlite3.Connection, *, immediate: bool) -> Generator[None]:
+    """Run statements inside an explicit SQLite transaction (autocommit=True)."""
+    conn.execute("BEGIN IMMEDIATE" if immediate else "BEGIN")
+    try:
+        yield
+        if conn.in_transaction:
+            conn.execute("COMMIT")
+    except BaseException:
+        # A failed COMMIT (e.g. deferred FK error) leaves the transaction open until rolled back.
+        if conn.in_transaction:
+            with contextlib.suppress(sqlite3.Error):
+                conn.execute("ROLLBACK")
+        raise
+
+
 class _SQLiteBase:
     """Shared SQLite connection, schema initialization, lock, and transaction plumbing."""
 
     def __init__(self, db_path: str | Path = ":memory:") -> None:
         """Initialize SQLite store with database file path."""
         self._db_path = str(db_path)
-        self._lock = asyncio.Lock()
+        # async_lock keeps normal contention on the event loop so queued callers
+        # do not occupy default-executor threads and cancelled waiters never run;
+        # thread_lock stays held in the worker thread if a running task is cancelled.
+        self._async_lock = asyncio.Lock()
+        self._thread_lock = threading.Lock()
         self._conn: sqlite3.Connection | None = None
         self._finalizer: weakref.finalize | None = None
 
@@ -164,7 +186,6 @@ class _SQLiteBase:
                 conn.execute("PRAGMA busy_timeout = 5000;")
                 conn.execute("PRAGMA journal_mode = WAL;")
                 conn.executescript(self._schema_sql())
-                conn.autocommit = sqlite3.LEGACY_TRANSACTION_CONTROL
                 self._on_connect(conn)
             except BaseException:
                 conn.close()
@@ -173,9 +194,8 @@ class _SQLiteBase:
             self._finalizer = weakref.finalize(self, _close_connection, conn)
         return self._conn
 
-    async def close(self) -> None:
-        """Close the underlying SQLite connection."""
-        async with self._lock:
+    def _close_sync(self) -> None:
+        with self._thread_lock:
             if self._finalizer is not None:
                 self._finalizer.detach()
                 self._finalizer = None
@@ -183,22 +203,48 @@ class _SQLiteBase:
                 self._conn.close()
                 self._conn = None
 
-    def _run_sync(self, fn: Any, *args: Any) -> Any:
-        conn = self._get_connection()
-        try:
-            result = fn(*args)
-            if conn.in_transaction:
-                conn.commit()
-            return result
-        except BaseException:
-            if conn.in_transaction:
-                conn.rollback()
-            raise
+    async def close(self) -> None:
+        """Close the underlying SQLite connection."""
+        async with self._async_lock:
+            await asyncio.to_thread(self._close_sync)
 
-    async def _execute_sync(self, fn: Any, *args: Any) -> Any:
-        """Run a synchronous database function under the store lock."""
-        async with self._lock:
-            return await asyncio.to_thread(self._run_sync, fn, *args)
+    def _run_sync[R](
+        self,
+        immediate: bool,
+        fn: Callable[[sqlite3.Connection], R],
+    ) -> R:
+        with self._thread_lock:
+            conn = self._get_connection()
+            with _transaction(conn, immediate=immediate):
+                return fn(conn)
+
+    async def _execute_read[**P, R](
+        self,
+        fn: Callable[Concatenate[sqlite3.Connection, P], R],
+        *args: P.args,
+        **kwargs: P.kwargs,
+    ) -> R:
+        """Run a read-only database callback inside a deferred BEGIN snapshot."""
+
+        def _invoke() -> R:
+            return self._run_sync(False, lambda conn: fn(conn, *args, **kwargs))
+
+        async with self._async_lock:
+            return await asyncio.to_thread(_invoke)
+
+    async def _execute_write[**P, R](
+        self,
+        fn: Callable[Concatenate[sqlite3.Connection, P], R],
+        *args: P.args,
+        **kwargs: P.kwargs,
+    ) -> R:
+        """Run a mutating database callback inside a BEGIN IMMEDIATE transaction."""
+
+        def _invoke() -> R:
+            return self._run_sync(True, lambda conn: fn(conn, *args, **kwargs))
+
+        async with self._async_lock:
+            return await asyncio.to_thread(_invoke)
 
 
 class SQLiteStore(_SQLiteBase):
@@ -235,8 +281,7 @@ class SQLiteStore(_SQLiteBase):
         cols = {row["name"] for row in conn.execute("PRAGMA table_info(collections)")}
         if "min_sync_token" in cols:
             return
-        conn.execute("BEGIN IMMEDIATE")
-        try:
+        with _transaction(conn, immediate=True):
             cols = {
                 row["name"] for row in conn.execute("PRAGMA table_info(collections)")
             }
@@ -245,11 +290,6 @@ class SQLiteStore(_SQLiteBase):
                     "ALTER TABLE collections "
                     "ADD COLUMN min_sync_token INTEGER NOT NULL DEFAULT 0"
                 )
-            conn.commit()
-        except BaseException:
-            if conn.in_transaction:
-                conn.rollback()
-            raise
 
     def _prune_collection_tombstones(
         self, conn: sqlite3.Connection, coll_str: str
@@ -291,14 +331,9 @@ class SQLiteStore(_SQLiteBase):
         )
         return int(cursor.rowcount)
 
-    def _sync_prune_tombstones(self, coll_str: str | None) -> int:
-        if (
-            self._tombstone_max_age is None
-            and self._tombstone_max_per_collection is None
-        ):
-            return 0
-        conn = self._get_connection()
-        conn.execute("BEGIN IMMEDIATE")
+    def _sync_prune_tombstones(
+        self, conn: sqlite3.Connection, coll_str: str | None
+    ) -> int:
         paths = (
             [coll_str]
             if coll_str is not None
@@ -326,10 +361,16 @@ class SQLiteStore(_SQLiteBase):
             if collection is not None
             else None
         )
-        return await self._execute_sync(self._sync_prune_tombstones, coll_str)
+        if (
+            self._tombstone_max_age is None
+            and self._tombstone_max_per_collection is None
+        ):
+            return 0
+        return await self._execute_write(self._sync_prune_tombstones, coll_str)
 
-    def _sync_get_sync_token(self, coll_str: str) -> str | None:
-        conn = self._get_connection()
+    def _sync_get_sync_token(
+        self, conn: sqlite3.Connection, coll_str: str
+    ) -> str | None:
         row = conn.execute(
             "SELECT sync_token_counter FROM collections WHERE path = ?",
             (coll_str,),
@@ -341,10 +382,11 @@ class SQLiteStore(_SQLiteBase):
     async def get_sync_token(self, collection: CollectionPath | str) -> str | None:
         """Retrieve the latest server-issued DAV:sync-token for a given CollectionPath."""
         coll = CollectionPath.parse(collection)
-        return await self._execute_sync(self._sync_get_sync_token, coll.canonical)
+        return await self._execute_read(self._sync_get_sync_token, coll.canonical)
 
-    def _sync_get_etags(self, coll_str: str) -> dict[str, str]:
-        conn = self._get_connection()
+    def _sync_get_etags(
+        self, conn: sqlite3.Connection, coll_str: str
+    ) -> dict[str, str]:
         rows = conn.execute(
             "SELECT path, etag FROM resources WHERE collection_path = ?",
             (coll_str,),
@@ -354,10 +396,11 @@ class SQLiteStore(_SQLiteBase):
     async def get_etags(self, collection: CollectionPath | str) -> dict[str, str]:
         """Retrieve a mapping of resource href to etag for all items in a CollectionPath."""
         coll = CollectionPath.parse(collection)
-        return await self._execute_sync(self._sync_get_etags, coll.canonical)
+        return await self._execute_read(self._sync_get_etags, coll.canonical)
 
-    def _sync_get_resource(self, res_str: str) -> CalendarResource | None:
-        conn = self._get_connection()
+    def _sync_get_resource(
+        self, conn: sqlite3.Connection, res_str: str
+    ) -> CalendarResource | None:
         row = conn.execute(
             "SELECT path, etag, ics_data, uid FROM resources WHERE path = ?",
             (res_str,),
@@ -367,10 +410,11 @@ class SQLiteStore(_SQLiteBase):
     async def get_resource(self, path: ResourcePath | str) -> CalendarResource | None:
         """Retrieve a single calendar resource by its ResourcePath."""
         res_path = ResourcePath.parse(path)
-        return await self._execute_sync(self._sync_get_resource, res_path.canonical)
+        return await self._execute_read(self._sync_get_resource, res_path.canonical)
 
-    def _sync_save_resource(self, resource: CalendarResource) -> None:
-        conn = self._get_connection()
+    def _sync_save_resource(
+        self, conn: sqlite3.Connection, resource: CalendarResource
+    ) -> None:
         coll_str = resource.path.collection_path.canonical
         res_str = resource.path.canonical
         new_counter = _advance_counter(conn, coll_str)
@@ -401,10 +445,9 @@ class SQLiteStore(_SQLiteBase):
 
     async def save_resource(self, resource: CalendarResource) -> None:
         """Save or overwrite a calendar object resource in SQLite storage."""
-        await self._execute_sync(self._sync_save_resource, resource)
+        await self._execute_write(self._sync_save_resource, resource)
 
-    def _sync_delete_resource(self, res_str: str) -> bool:
-        conn = self._get_connection()
+    def _sync_delete_resource(self, conn: sqlite3.Connection, res_str: str) -> bool:
         coll_str = ResourcePath(path=res_str).collection_path.canonical
 
         existing = conn.execute(
@@ -434,10 +477,11 @@ class SQLiteStore(_SQLiteBase):
     async def delete_resource(self, path: ResourcePath | str) -> bool:
         """Delete a calendar object resource and record a tombstone."""
         res_path = ResourcePath.parse(path)
-        return await self._execute_sync(self._sync_delete_resource, res_path.canonical)
+        return await self._execute_write(self._sync_delete_resource, res_path.canonical)
 
-    def _sync_get_resources(self, coll_str: str) -> list[CalendarResource]:
-        conn = self._get_connection()
+    def _sync_get_resources(
+        self, conn: sqlite3.Connection, coll_str: str
+    ) -> list[CalendarResource]:
         rows = conn.execute(
             "SELECT path, etag, ics_data, uid FROM resources WHERE collection_path = ?",
             (coll_str,),
@@ -449,12 +493,15 @@ class SQLiteStore(_SQLiteBase):
     ) -> list[CalendarResource]:
         """Retrieve all calendar resources in a CollectionPath."""
         coll = CollectionPath.parse(collection)
-        return await self._execute_sync(self._sync_get_resources, coll.canonical)
+        return await self._execute_read(self._sync_get_resources, coll.canonical)
 
     def _sync_find_resource_by_uid(
-        self, coll_str: str, uid: str, exclude_str: str | None
+        self,
+        conn: sqlite3.Connection,
+        coll_str: str,
+        uid: str,
+        exclude_str: str | None,
     ) -> ResourcePath | None:
-        conn = self._get_connection()
         if exclude_str is not None:
             row = conn.execute(
                 "SELECT path FROM resources "
@@ -479,12 +526,11 @@ class SQLiteStore(_SQLiteBase):
         """Return a resource path in `collection` matching `uid` via indexed lookup."""
         coll = CollectionPath.parse(collection)
         exclude_str = exclude_path.canonical if exclude_path is not None else None
-        return await self._execute_sync(
+        return await self._execute_read(
             self._sync_find_resource_by_uid, coll.canonical, uid, exclude_str
         )
 
-    def _sync_collection_exists(self, coll_str: str) -> bool:
-        conn = self._get_connection()
+    def _sync_collection_exists(self, conn: sqlite3.Connection, coll_str: str) -> bool:
         row = conn.execute(
             "SELECT 1 FROM collections WHERE path = ?",
             (coll_str,),
@@ -494,10 +540,9 @@ class SQLiteStore(_SQLiteBase):
     async def collection_exists(self, collection: CollectionPath | str) -> bool:
         """Check whether a CollectionPath exists in the store."""
         coll = CollectionPath.parse(collection)
-        return await self._execute_sync(self._sync_collection_exists, coll.canonical)
+        return await self._execute_read(self._sync_collection_exists, coll.canonical)
 
-    def _sync_create_collection(self, coll_str: str) -> None:
-        conn = self._get_connection()
+    def _sync_create_collection(self, conn: sqlite3.Connection, coll_str: str) -> None:
         conn.execute(
             """
             INSERT INTO collections (path, sync_token_counter)
@@ -510,20 +555,17 @@ class SQLiteStore(_SQLiteBase):
     async def create_collection(self, collection: CollectionPath | str) -> None:
         """Create a new empty calendar collection."""
         coll = CollectionPath.parse(collection)
-        await self._execute_sync(self._sync_create_collection, coll.canonical)
+        await self._execute_write(self._sync_create_collection, coll.canonical)
 
-    def _sync_list_collections(self) -> list[CollectionPath]:
-        conn = self._get_connection()
+    def _sync_list_collections(self, conn: sqlite3.Connection) -> list[CollectionPath]:
         rows = conn.execute("SELECT path FROM collections ORDER BY path ASC").fetchall()
         return [CollectionPath(path=row["path"]) for row in rows]
 
     async def list_collections(self) -> list[CollectionPath]:
         """List all calendar collections ordered by canonical path."""
-        return await self._execute_sync(self._sync_list_collections)
+        return await self._execute_read(self._sync_list_collections)
 
-    def _sync_delete_collection(self, coll_str: str) -> bool:
-        conn = self._get_connection()
-        conn.execute("BEGIN IMMEDIATE")
+    def _sync_delete_collection(self, conn: sqlite3.Connection, coll_str: str) -> bool:
         existing = conn.execute(
             "SELECT 1 FROM collections WHERE path = ?",
             (coll_str,),
@@ -550,7 +592,7 @@ class SQLiteStore(_SQLiteBase):
         coll = CollectionPath.parse(collection)
         if coll.canonical == "/":
             raise ValueError("Cannot delete root collection '/'")
-        return await self._execute_sync(self._sync_delete_collection, coll.canonical)
+        return await self._execute_write(self._sync_delete_collection, coll.canonical)
 
     def _sync_initial_sync_changes(
         self,
@@ -655,11 +697,11 @@ class SQLiteStore(_SQLiteBase):
 
     def _sync_get_changes_since(
         self,
+        conn: sqlite3.Connection,
         coll_str: str,
         token_str: str | None,
         limit: int | None,
     ) -> SyncChanges:
-        conn = self._get_connection()
         coll_row = conn.execute(
             "SELECT sync_token_counter, min_sync_token FROM collections WHERE path = ?",
             (coll_str,),
@@ -687,15 +729,16 @@ class SQLiteStore(_SQLiteBase):
     ) -> SyncChanges:
         """Retrieve modified and deleted resources in a CollectionPath since a sync token."""
         coll = CollectionPath.parse(collection)
-        return await self._execute_sync(
+        return await self._execute_read(
             self._sync_get_changes_since,
             coll.canonical,
             sync_token,
             limit,
         )
 
-    def _sync_copy_resource(self, src_str: str, dst_str: str, overwrite: bool) -> bool:
-        conn = self._get_connection()
+    def _sync_copy_resource(
+        self, conn: sqlite3.Connection, src_str: str, dst_str: str, overwrite: bool
+    ) -> bool:
         dst_coll_str = ResourcePath(path=dst_str).collection_path.canonical
 
         s_row = conn.execute(
@@ -705,7 +748,7 @@ class SQLiteStore(_SQLiteBase):
         if s_row is None:
             raise FileNotFoundError(f"Source resource not found: {src_str}")
 
-        if not self._sync_collection_exists(dst_coll_str):
+        if not self._sync_collection_exists(conn, dst_coll_str):
             raise FileNotFoundError(
                 f"Destination collection does not exist: {dst_coll_str}"
             )
@@ -769,15 +812,16 @@ class SQLiteStore(_SQLiteBase):
         """Copy a calendar resource from source to destination path."""
         src_path = ResourcePath.parse(source)
         dst_path = ResourcePath.parse(destination)
-        return await self._execute_sync(
+        return await self._execute_write(
             self._sync_copy_resource,
             src_path.canonical,
             dst_path.canonical,
             overwrite,
         )
 
-    def _sync_move_resource(self, src_str: str, dst_str: str, overwrite: bool) -> bool:
-        conn = self._get_connection()
+    def _sync_move_resource(
+        self, conn: sqlite3.Connection, src_str: str, dst_str: str, overwrite: bool
+    ) -> bool:
         dst_coll_str = ResourcePath(path=dst_str).collection_path.canonical
 
         s_row = conn.execute(
@@ -792,7 +836,7 @@ class SQLiteStore(_SQLiteBase):
                 raise FileExistsError(f"Destination resource already exists: {dst_str}")
             return True
 
-        if not self._sync_collection_exists(dst_coll_str):
+        if not self._sync_collection_exists(conn, dst_coll_str):
             raise FileNotFoundError(
                 f"Destination collection does not exist: {dst_coll_str}"
             )
@@ -823,7 +867,7 @@ class SQLiteStore(_SQLiteBase):
         )
         # Delete source first (and destination if overwriting) so UNIQUE(collection_path, uid)
         # is never violated mid-move during same-collection renames.
-        self._sync_delete_resource(src_str)
+        self._sync_delete_resource(conn, src_str)
         conn.execute("DELETE FROM acls WHERE path = ?", (dst_str,))
         if overwritten:
             conn.execute("DELETE FROM resources WHERE path = ?", (dst_str,))
@@ -856,15 +900,16 @@ class SQLiteStore(_SQLiteBase):
         """Move a calendar resource from source to destination path."""
         src_path = ResourcePath.parse(source)
         dst_path = ResourcePath.parse(destination)
-        return await self._execute_sync(
+        return await self._execute_write(
             self._sync_move_resource,
             src_path.canonical,
             dst_path.canonical,
             overwrite,
         )
 
-    def _sync_get_properties(self, path_str: str) -> dict[PropertyTag, str]:
-        conn = self._get_connection()
+    def _sync_get_properties(
+        self, conn: sqlite3.Connection, path_str: str
+    ) -> dict[PropertyTag, str]:
         rows = conn.execute(
             "SELECT namespace, name, value FROM properties WHERE path = ?",
             (path_str,),
@@ -875,17 +920,17 @@ class SQLiteStore(_SQLiteBase):
         self, path: CollectionPath | ResourcePath | str
     ) -> dict[PropertyTag, str]:
         """Retrieve custom dead properties for a collection or resource path."""
-        return await self._execute_sync(
+        return await self._execute_read(
             self._sync_get_properties, _normalize_path(path)
         )
 
     def _sync_set_properties(
         self,
+        conn: sqlite3.Connection,
         path_str: str,
         set_props: dict[PropertyTag, str],
         remove_props: list[PropertyTag] | None,
     ) -> None:
-        conn = self._get_connection()
         if set_props:
             conn.executemany(
                 """
@@ -911,15 +956,14 @@ class SQLiteStore(_SQLiteBase):
         remove_props: list[PropertyTag] | None = None,
     ) -> None:
         """Set or remove custom dead properties on a collection or resource path."""
-        await self._execute_sync(
+        await self._execute_write(
             self._sync_set_properties,
             _normalize_path(path),
             set_props,
             remove_props,
         )
 
-    def _sync_get_acl(self, path_key: str) -> str | None:
-        conn = self._get_connection()
+    def _sync_get_acl(self, conn: sqlite3.Connection, path_key: str) -> str | None:
         row = conn.execute(
             "SELECT acl_json FROM acls WHERE path = ?",
             (path_key,),
@@ -928,10 +972,11 @@ class SQLiteStore(_SQLiteBase):
 
     async def get_acl(self, path: CollectionPath | ResourcePath | str) -> str | None:
         """Retrieve serialized ACL JSON for `path`, or None if using default ACL."""
-        return await self._execute_sync(self._sync_get_acl, _normalize_path(path))
+        return await self._execute_read(self._sync_get_acl, _normalize_path(path))
 
-    def _sync_set_acl(self, path_key: str, acl_json: str) -> None:
-        conn = self._get_connection()
+    def _sync_set_acl(
+        self, conn: sqlite3.Connection, path_key: str, acl_json: str
+    ) -> None:
         conn.execute(
             "INSERT INTO acls (path, acl_json) VALUES (?, ?) "
             "ON CONFLICT(path) DO UPDATE SET acl_json = excluded.acl_json",
@@ -942,4 +987,4 @@ class SQLiteStore(_SQLiteBase):
         self, path: CollectionPath | ResourcePath | str, acl_json: str
     ) -> None:
         """Persist serialized ACL JSON for `path`."""
-        await self._execute_sync(self._sync_set_acl, _normalize_path(path), acl_json)
+        await self._execute_write(self._sync_set_acl, _normalize_path(path), acl_json)
