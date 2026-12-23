@@ -1,7 +1,7 @@
 # Security Review: OAuth 2.0 & Client Auth Architecture
 
 **Date:** July 20, 2026
-**Scope:** `icaldav` Client Subpackage (`icaldav/client/oauth.py`, `negotiator.py`, `auth.py`, `client.py`, `cli.py`)
+**Scope:** `icaldav` Client Subpackage (`icaldav/client/auth/oauth/config.py`, `icaldav/client/auth/oauth/session.py`, `icaldav/client/auth/negotiator.py`, `icaldav/client/auth/models.py`, `icaldav/client/auth/store.py`, `icaldav/client/client.py`, `icaldav/cli.py`)
 **Target:** OAuth 2.0 Authorization Code Flow with PKCE, OpenID Connect Discovery, Token Management, and Local Credential Persistence.
 
 ---
@@ -10,7 +10,7 @@
 
 A security review was conducted on `icaldav`'s newly implemented OAuth 2.0 authentication stack and credential management modules.
 
-The implementation strictly follows modern OAuth 2.0 security standards (**RFC 6749**, **RFC 7636 / PKCE**, **RFC 6750**, and **OAuth 2.0 Security Best Current Practice**). The codebase demonstrates strong defensive posture against common OAuth vulnerabilities (such as CSRF, authorization code injection, and open redirect attacks).
+The implementation follows modern OAuth 2.0 security standards (**RFC 6749**, **RFC 7636 / PKCE**, **RFC 6750**, and **RFC 8252**). See §2 for controls and §3 for hardening status.
 
 ---
 
@@ -25,15 +25,15 @@ The implementation strictly follows modern OAuth 2.0 security standards (**RFC 6
 
 ### 2.2 CSRF & State Parameter Validation
 - **Specification:** RFC 6749 §10.12 (Cross-Site Request Forgery).
-- **Finding:** **[LOW RISK] Cryptographic State Generation**.
-  - `OAuthSession.authorize_url()` generates a 256-bit cryptographically random `state` parameter using `secrets.token_urlsafe(32)`.
-  - **Recommendation:** While `code_verifier` (PKCE) protects code exchange against code injection, the local callback handler (`OAuthSession.fetch_code_from_callback`) currently extracts `code` from query params without validating `state` matching against the initial authorization request.
-  - **Action Item:** Extend `fetch_code_from_callback` to accept an optional `expected_state: str` parameter and verify `request.query.get("state") == expected_state`.
+- **Finding:** **[PASS] Cryptographic State Generation & Callback Verification**.
+  - `authorize_url()` generates a 256-bit cryptographically random `state` parameter using `secrets.token_urlsafe(32)` when callers omit `state`.
+  - `fetch_code_from_callback()` accepts `expected_state: str | None = None`, requires a single UTF-8 `state` query parameter matching via `secrets.compare_digest` (rejecting mismatches or duplicates with HTTP 400 without aborting the pending flow), rejects duplicate/conflicting `code` and `error` parameters, and guards `code_future.done()` against duplicate callbacks (HTTP 409).
+  - `icaldav auth oauth` always generates a fresh random `state` and passes it to both `authorize_url(..., state=state)` and `fetch_code_from_callback(..., expected_state=state)`. Direct library callers that omit `expected_state` skip state verification for backwards compatibility.
 
 ### 2.3 Local Callback Server Isolation & Lifetime
 - **Specification:** OAuth 2.0 for Native Apps (RFC 8252 §7.3 - Loopback Interface Redirect).
 - **Finding:** **[PASS] Strict Localhost Binding & Transient Lifetime**.
-  - The callback listener (`OAuthSession.fetch_code_from_callback`) binds strictly to `"localhost"` (`127.0.0.1`), ensuring it is not accessible to remote network interfaces.
+  - The callback listener (`fetch_code_from_callback`) binds to `"localhost"` (loopback interface), ensuring it is not exposed on remote network interfaces.
   - Uses `asyncio.wait_for(timeout=300)` with a `finally: await runner.cleanup()` block. The temporary `aiohttp.web` server is torn down immediately after receiving the authorization code or upon timeout (5 minutes).
 
 ### 2.4 Credential Storage & File System Permissions
@@ -47,16 +47,17 @@ The implementation strictly follows modern OAuth 2.0 security standards (**RFC 6
 - **Specification:** RFC 6750 §5.1 (Leveraging Transport Layer Security).
 - **Finding:** **[PASS] Insecure Auth Transport Warnings**.
   - `CalDavClient._warn_insecure_auth()` issues a Python warning whenever Basic Auth credentials or Bearer tokens are transmitted over unencrypted `http://` URLs.
-  - OpenID Connect discovery (`discover_oauth_config`) strips endpoints that do not use HTTPS.
+  - `validate_oauth_endpoint()` (enforced by `OAuthConfig`, `discover_oauth_config()`, `authorize_url()`, and token requests) rejects endpoints that do not use `https://` — permitting `http://` only for exact loopback hosts (`localhost`, `127.0.0.1`, `::1`). It also rejects userinfo, invalid ports, backslashes, URL fragments, whitespace/control characters, query strings on `issuer_url`, and `https://` issuers returning `http://` loopback endpoints.
+  - Both OpenID Connect discovery (`GET`) and token endpoint requests (`POST`) disable HTTP redirects (`allow_redirects=False`) and explicitly reject `3xx` responses.
 
 ---
 
 ## 3. Recommended Hardening Actions
 
-| Priority | Component | Recommendation |
+| Status | Component | Action |
 | :--- | :--- | :--- |
-| **Low** | `OAuthSession` | Validate `state` parameter during local callback handling to match initial authorization request. |
-| **Low** | `OAuthConfig` | Reject non-HTTPS `auth_uri` and `token_uri` values in production (allow `http://localhost` only for testing). |
+| **Resolved (#58)** | `fetch_code_from_callback` / `cli.py` | Validate a single `state` parameter with `secrets.compare_digest`, reject duplicate/conflicting `code`/`error` params, and guard `code_future.done()` (optional `expected_state` for direct callers; always enforced by CLI). |
+| **Resolved (#58)** | `OAuthConfig` / `discover_oauth_config` / token requests | Enforce `https://` (or exact loopback `http://` for local testing) on `issuer_url`, `auth_uri`, and `token_uri`, forbid `https` -> `http` downgrade, and disable redirects on discovery GET and token POST. |
 
 ---
 

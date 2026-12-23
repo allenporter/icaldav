@@ -47,7 +47,9 @@ RFC References:
 import argparse
 import asyncio
 import os
+import secrets
 import sys
+import urllib.parse
 import webbrowser
 from collections.abc import Awaitable, Callable, Coroutine, Sequence
 from pathlib import Path
@@ -68,6 +70,11 @@ from icaldav.client.client import CalDavClient
 from icaldav.client.exceptions import CalDavAuthError
 from icaldav.server.router import create_app
 from icaldav.store.memory import MemoryStore
+
+_GOOGLE_CALENDAR_SCOPE = "https://www.googleapis.com/auth/calendar"
+_GOOGLE_TOKEN_HOSTS = frozenset(
+    {"oauth2.googleapis.com", "www.googleapis.com", "accounts.google.com"}
+)
 
 
 def _add_auth_flags(parser: argparse.ArgumentParser) -> None:
@@ -122,6 +129,13 @@ def build_parser() -> argparse.ArgumentParser:
     )
     oauth_parser.add_argument(
         "--port", type=int, default=8088, help="Local callback port (default: 8088)"
+    )
+    oauth_parser.add_argument(
+        "--scope",
+        action="append",
+        dest="scopes",
+        default=None,
+        help="OAuth 2.0 scope token to request (may be repeated)",
     )
 
     # 2. serve
@@ -268,6 +282,46 @@ async def _auth_probe(args: argparse.Namespace) -> int:
     return 0
 
 
+def _validate_cli_scopes(raw_scopes: Sequence[str]) -> list[str]:
+    """Validate CLI --scope values are non-empty single scope tokens."""
+    validated: list[str] = []
+    for scope in raw_scopes:
+        if not scope or any(ch.isspace() for ch in scope):
+            raise ValueError(
+                f"Invalid OAuth scope {scope!r}. Pass a single scope token per --scope flag."
+            )
+        validated.append(scope)
+    return validated
+
+
+def _is_google_oauth_endpoint(auth_uri: str, token_uri: str) -> bool:
+    """Return True when both OAuth endpoints are HTTPS Google endpoints."""
+    auth_parsed = urllib.parse.urlsplit(auth_uri)
+    token_parsed = urllib.parse.urlsplit(token_uri)
+    return (
+        auth_parsed.scheme.lower() == "https"
+        and token_parsed.scheme.lower() == "https"
+        and (auth_parsed.hostname or "").lower() == "accounts.google.com"
+        and (token_parsed.hostname or "").lower() in _GOOGLE_TOKEN_HOSTS
+    )
+
+
+def _resolve_oauth_scopes(
+    cli_scopes: Sequence[str] | None,
+    discovered_scopes: Sequence[str],
+    auth_uri: str,
+    token_uri: str,
+) -> list[str]:
+    """Select OAuth scopes: explicit --scope > discovered > Google default > empty."""
+    if cli_scopes is not None:
+        return _validate_cli_scopes(cli_scopes)
+    if discovered_scopes:
+        return list(discovered_scopes)
+    if _is_google_oauth_endpoint(auth_uri, token_uri):
+        return [_GOOGLE_CALENDAR_SCOPE]
+    return []
+
+
 async def _discover_oauth_config(args: argparse.Namespace) -> OAuthConfig | None:
     """Probe the target server and construct an OAuthConfig from discovered endpoints."""
     print(f"Probing {args.url} for OAuth endpoints...")
@@ -286,15 +340,24 @@ async def _discover_oauth_config(args: argparse.Namespace) -> OAuthConfig | None
         print(f"Discovered methods: {discovered}", file=sys.stderr)
         return None
 
-    return OAuthConfig(
-        client_id=args.client_id,
-        client_secret=args.client_secret,
-        auth_uri=oauth_method.oauth_config.auth_uri,
-        token_uri=oauth_method.oauth_config.token_uri,
-        redirect_uri=f"http://localhost:{args.port}",
-        scopes=oauth_method.oauth_config.scopes
-        or ["https://www.googleapis.com/auth/calendar"],
-    )
+    try:
+        scopes = _resolve_oauth_scopes(
+            args.scopes,
+            oauth_method.oauth_config.scopes,
+            oauth_method.oauth_config.auth_uri,
+            oauth_method.oauth_config.token_uri,
+        )
+        return OAuthConfig(
+            client_id=args.client_id,
+            client_secret=args.client_secret,
+            auth_uri=oauth_method.oauth_config.auth_uri,
+            token_uri=oauth_method.oauth_config.token_uri,
+            redirect_uri=f"http://localhost:{args.port}",
+            scopes=scopes,
+        )
+    except ValueError as err:
+        print(f"Error: Invalid OAuth configuration: {err}", file=sys.stderr)
+        return None
 
 
 async def _auth_oauth(args: argparse.Namespace) -> int:
@@ -303,14 +366,16 @@ async def _auth_oauth(args: argparse.Namespace) -> int:
     if config is None:
         return 1
 
-    auth_url, code_verifier = authorize_url(config)
+    state = secrets.token_urlsafe(32)
+    auth_url, code_verifier = authorize_url(config, state=state)
+
     print("\nOpening browser for authorization...")
     print(f"If the browser doesn't open, visit:\n  {auth_url}\n")
     webbrowser.open(auth_url)
 
     print(f"Waiting for OAuth callback on http://localhost:{args.port} ...")
     try:
-        code = await fetch_code_from_callback(port=args.port)
+        code = await fetch_code_from_callback(port=args.port, expected_state=state)
     except TimeoutError:
         print("Error: OAuth callback timed out after 5 minutes.", file=sys.stderr)
         return 1

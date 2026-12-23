@@ -1,8 +1,13 @@
 """Unit tests for OAuth 2.0 authorization support."""
 
+import asyncio
+import socket
 import time
 import urllib.parse
+from unittest.mock import AsyncMock, MagicMock, patch
 
+import aiohttp
+import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestServer
 
@@ -13,8 +18,10 @@ from icaldav.client.auth.oauth import (
     authorize_url,
     discover_oauth_config,
     exchange_code,
+    fetch_code_from_callback,
     refresh_token,
 )
+from icaldav.client.auth.oauth.config import validate_oauth_endpoint
 
 
 def test_oauth_config_google() -> None:
@@ -252,3 +259,379 @@ async def test_auth_profile_auto_refresh() -> None:
     assert profile.token == "new-access-token"
     assert profile.token_expires_at is not None
     assert profile.token_expires_at > 0
+
+
+def _unused_port() -> int:
+    """Allocate and release an ephemeral local TCP port for callback tests."""
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(("localhost", 0))
+        return int(sock.getsockname()[1])
+
+
+async def _wait_for_callback_server(port: int) -> None:
+    """Wait until the callback listener accepts TCP connections."""
+    for _ in range(50):
+        try:
+            _reader, writer = await asyncio.open_connection("localhost", port)
+        except OSError:
+            await asyncio.sleep(0.02)
+            continue
+        writer.close()
+        await writer.wait_closed()
+        return
+    raise TimeoutError(f"Callback server did not start on localhost:{port}")
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://auth.example.com/authorize",
+        "https://auth.example.com:8443/authorize?tenant=abc",
+        "http://localhost/token",
+        "http://localhost:8080/token",
+        "http://127.0.0.1/token",
+        "http://127.0.0.1:12345/token",
+        "http://[::1]/token",
+        "http://[::1]:8080/token",
+    ],
+)
+def test_validate_oauth_endpoint_accepts_valid_urls(url: str) -> None:
+    """Test valid HTTPS and exact loopback HTTP URLs pass endpoint validation."""
+    assert validate_oauth_endpoint(url, "endpoint") == url
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "",
+        "http://auth.example.com/authorize",
+        "http://0.0.0.0/token",
+        "http://localhost.evil.com/token",
+        "https://user:pass@auth.example.com/token",
+        "https://evil.com\\@accounts.google.com/auth",
+        "https://auth.example.com/auth#",
+        "https://auth.example.com/auth#frag",
+        " https://auth.example.com/auth",
+        "https://auth.example.com:99999/auth",
+        "https:///missing-host",
+        "javascript:alert(1)",
+    ],
+)
+def test_validate_oauth_endpoint_rejects_invalid_urls(url: str) -> None:
+    """Test insecure schemes, non-loopback HTTP, userinfo, and parser differentials fail."""
+    with pytest.raises(ValueError):
+        validate_oauth_endpoint(url, "endpoint")
+
+
+def test_validate_oauth_endpoint_require_https_rejects_loopback() -> None:
+    """Test require_https=True rejects loopback http:// URLs."""
+    with pytest.raises(ValueError, match="https://"):
+        validate_oauth_endpoint("http://localhost/auth", "endpoint", require_https=True)
+
+
+def test_oauth_config_rejects_insecure_endpoints() -> None:
+    """Test OAuthConfig validates auth_uri and token_uri on construction."""
+    with pytest.raises(ValueError, match="auth_uri"):
+        OAuthConfig(
+            client_id="cid",
+            client_secret="csecret",
+            auth_uri="http://evil.example.com/auth",
+            token_uri="https://auth.example.com/token",
+        )
+    with pytest.raises(ValueError, match="token_uri"):
+        OAuthConfig(
+            client_id="cid",
+            client_secret="csecret",
+            auth_uri="https://auth.example.com/auth",
+            token_uri="",
+        )
+
+
+def test_authorize_url_edge_cases() -> None:
+    """Test authorize_url omits empty scopes, rejects mutated auth_uri, and merges query safely."""
+    config = OAuthConfig(
+        client_id="cid",
+        client_secret="csecret",
+        auth_uri="https://auth.example.com/authorize?tenant=abc",
+        token_uri="https://auth.example.com/token",
+        scopes=[],
+    )
+    url, _verifier = authorize_url(config, state="s1")
+    parsed = urllib.parse.urlsplit(url)
+    params = urllib.parse.parse_qs(parsed.query)
+    assert "??" not in url
+    assert params["tenant"] == ["abc"]
+    assert params["state"] == ["s1"]
+    assert "scope" not in params
+
+    with pytest.raises(ValueError, match="state"):
+        authorize_url(config, state="")
+
+    config.auth_uri = "http://evil.example.com/authorize"
+    with pytest.raises(ValueError, match="auth_uri"):
+        authorize_url(config, state="s1")
+
+
+@pytest.mark.parametrize(
+    "issuer_url",
+    [
+        "http://evil.example.com",
+        "https://auth.example.com/tenant?foo=bar",
+        "https://auth.example.com/tenant?",
+        "https://auth.example.com/tenant#",
+        "https://auth.example.com/tenant#frag",
+    ],
+)
+async def test_discover_oauth_config_rejects_invalid_issuer(issuer_url: str) -> None:
+    """Test discover_oauth_config rejects insecure or query/fragment issuer URLs."""
+    with pytest.raises(ValueError, match="issuer_url"):
+        await discover_oauth_config(issuer_url)
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        ["not", "an", "object"],
+        {"authorization_endpoint": "https://auth.example.com/auth"},
+        {
+            "authorization_endpoint": "http://evil.example.com/auth",
+            "token_endpoint": "https://auth.example.com/token",
+        },
+        {
+            "authorization_endpoint": "https://auth.example.com/auth",
+            "token_endpoint": "http://evil.example.com/token",
+        },
+    ],
+)
+async def test_discover_oauth_config_rejects_invalid_document(
+    payload: object,
+) -> None:
+    """Test discover_oauth_config rejects malformed docs and insecure endpoints."""
+
+    async def handle_discovery(_request: web.Request) -> web.Response:
+        return web.json_response(payload)
+
+    app = web.Application()
+    app.router.add_get("/.well-known/openid-configuration", handle_discovery)
+    async with TestServer(app) as server:
+        with pytest.raises(ValueError):
+            await discover_oauth_config(str(server.make_url("")))
+
+
+async def test_discover_oauth_config_blocks_redirects() -> None:
+    """Test discover_oauth_config refuses 3xx redirects without following them."""
+    target_hit = False
+
+    async def handle_target(_request: web.Request) -> web.Response:
+        nonlocal target_hit
+        target_hit = True
+        return web.json_response(
+            {
+                "authorization_endpoint": "https://auth.example.com/auth",
+                "token_endpoint": "https://auth.example.com/token",
+            }
+        )
+
+    async def handle_redirect(_request: web.Request) -> web.Response:
+        raise web.HTTPFound(location="/target")
+
+    app = web.Application()
+    app.router.add_get("/.well-known/openid-configuration", handle_redirect)
+    app.router.add_get("/target", handle_target)
+    async with TestServer(app) as server:
+        with pytest.raises(ValueError, match="redirect"):
+            await discover_oauth_config(str(server.make_url("")))
+    assert target_hit is False
+
+
+async def test_discover_oauth_config_forbids_https_issuer_loopback_downgrade() -> None:
+    """Test an HTTPS issuer cannot return http://localhost endpoints."""
+    resp = MagicMock(status=200)
+    resp.__aenter__ = AsyncMock(return_value=resp)
+    resp.__aexit__ = AsyncMock(return_value=None)
+    resp.json = AsyncMock(
+        return_value={
+            "authorization_endpoint": "http://localhost:9000/auth",
+            "token_endpoint": "https://auth.example.com/token",
+        }
+    )
+    session = MagicMock()
+    session.__aenter__ = AsyncMock(return_value=session)
+    session.__aexit__ = AsyncMock(return_value=None)
+    session.get.return_value = resp
+
+    with patch(
+        "icaldav.client.auth.oauth.config.aiohttp.ClientSession", return_value=session
+    ):
+        with pytest.raises(ValueError, match="https://"):
+            await discover_oauth_config("https://issuer.example.com")
+    session.get.assert_called_once_with(
+        "https://issuer.example.com/.well-known/openid-configuration",
+        allow_redirects=False,
+    )
+
+
+async def test_exchange_code_blocks_redirects_and_validates_mutated_uri() -> None:
+    """Test token POST refuses redirects without forwarding credentials."""
+    target_hit = False
+
+    async def handle_target(_request: web.Request) -> web.Response:
+        nonlocal target_hit
+        target_hit = True
+        return web.json_response({"access_token": "leaked"})
+
+    async def handle_redirect(_request: web.Request) -> web.Response:
+        raise web.HTTPTemporaryRedirect(location="/target")
+
+    app = web.Application()
+    app.router.add_post("/token", handle_redirect)
+    app.router.add_post("/target", handle_target)
+    async with TestServer(app) as server:
+        config = OAuthConfig(
+            client_id="cid",
+            client_secret="super-secret",
+            auth_uri="https://auth.example.com/auth",
+            token_uri=str(server.make_url("/token")),
+        )
+        with pytest.raises(ValueError, match="redirect"):
+            await exchange_code(config, code="abc", code_verifier="ver")
+        config.token_uri = "http://evil.example.com/token"
+        with pytest.raises(ValueError, match="token_uri"):
+            await exchange_code(config, code="abc", code_verifier="ver")
+    assert target_hit is False
+
+
+async def test_refresh_token_handles_null_optional_fields() -> None:
+    """Test null refresh_token, expires_in, and token_type fall back safely."""
+
+    async def handle_refresh(_request: web.Request) -> web.Response:
+        return web.json_response(
+            {
+                "access_token": "fresh",
+                "refresh_token": None,
+                "expires_in": None,
+                "token_type": None,
+            }
+        )
+
+    app = web.Application()
+    app.router.add_post("/token", handle_refresh)
+    async with TestServer(app) as server:
+        config = OAuthConfig(
+            client_id="cid",
+            client_secret="csecret",
+            auth_uri="https://auth.example.com/auth",
+            token_uri=str(server.make_url("/token")),
+        )
+        token = await refresh_token(config, refresh_token="keep-me")
+    assert token.access_token == "fresh"
+    assert token.refresh_token == "keep-me"
+    assert token.expires_at is None
+    assert token.token_type == "Bearer"
+
+
+@pytest.mark.parametrize("bad_token_uri", [None, "", "http://evil.example.com/token"])
+async def test_auth_profile_ensure_fresh_token_rejects_invalid_token_uri(
+    bad_token_uri: str | None,
+) -> None:
+    """Test AuthProfile.ensure_fresh_token rejects missing or insecure token_uri."""
+    profile = AuthProfile(
+        server_url="https://example.com",
+        token="expired",
+        refresh_token="refresh",
+        token_uri=bad_token_uri,
+        token_expires_at=0.0,
+    )
+    with pytest.raises(ValueError, match="token_uri"):
+        await profile.ensure_fresh_token()
+
+
+@pytest.mark.parametrize("bad_state", ["", "   "])
+async def test_fetch_code_from_callback_rejects_empty_expected_state(
+    bad_state: str,
+) -> None:
+    """Test empty expected_state fails with ValueError before binding."""
+    with pytest.raises(ValueError, match="expected_state"):
+        await fetch_code_from_callback(port=_unused_port(), expected_state=bad_state)
+
+
+async def test_fetch_code_from_callback_state_and_hpp_guards() -> None:
+    """Test invalid state, HPP params, and unverified error return 400 without aborting."""
+    port = _unused_port()
+    task = asyncio.create_task(
+        fetch_code_from_callback(port=port, timeout=5.0, expected_state="good-state")
+    )
+    await _wait_for_callback_server(port)
+    base_url = f"http://localhost:{port}/"
+
+    bad_queries = [
+        f"{base_url}?code=evil",
+        f"{base_url}?code=evil&state=wrong",
+        f"{base_url}?code=evil&state=%C3%A9",
+        f"{base_url}?code=evil&state=%FF",
+        f"{base_url}?code=evil&state=wrong&state=good-state",
+        f"{base_url}?code=evil&state=good-state&state=good-state",
+        f"{base_url}?error=access_denied&state=wrong",
+        f"{base_url}?code=a&code=b&state=good-state",
+        f"{base_url}?error=a&error=b&state=good-state",
+        f"{base_url}?error=a&code=b&state=good-state",
+        f"{base_url}?error=&state=good-state",
+        f"{base_url}?error=%20&state=good-state",
+        f"{base_url}?code=&state=good-state",
+        f"{base_url}?code=%20&state=good-state",
+    ]
+    async with aiohttp.ClientSession() as client:
+        for query_url in bad_queries:
+            async with client.get(query_url) as resp:
+                assert resp.status == 400, query_url
+        async with client.get(f"{base_url}?code=real-code&state=good-state") as resp:
+            assert resp.status == 200
+
+    assert await task == "real-code"
+
+
+async def test_fetch_code_from_callback_duplicate_request_returns_409() -> None:
+    """Test duplicate callback requests after completion return 409 without InvalidStateError."""
+    port = _unused_port()
+    allow_cleanup = asyncio.Event()
+    cleanup_entered = asyncio.Event()
+    orig_cleanup = web.AppRunner.cleanup
+
+    async def gated_cleanup(self: web.AppRunner) -> None:
+        cleanup_entered.set()
+        await allow_cleanup.wait()
+        await orig_cleanup(self)
+
+    with patch.object(web.AppRunner, "cleanup", gated_cleanup):
+        task = asyncio.create_task(
+            fetch_code_from_callback(port=port, timeout=5.0, expected_state="s1")
+        )
+        await _wait_for_callback_server(port)
+        url = f"http://localhost:{port}/?code=first&state=s1"
+        async with aiohttp.ClientSession() as client:
+            async with client.get(url) as first_resp:
+                assert first_resp.status == 200
+            await cleanup_entered.wait()
+            async with client.get(
+                f"http://localhost:{port}/?code=second&state=s1"
+            ) as dup_code_resp:
+                assert dup_code_resp.status == 409
+            async with client.get(
+                f"http://localhost:{port}/?error=access_denied&state=s1"
+            ) as dup_err_resp:
+                assert dup_err_resp.status == 409
+        allow_cleanup.set()
+        assert await task == "first"
+
+
+async def test_fetch_code_from_callback_without_expected_state() -> None:
+    """Test omitting expected_state remains backwards compatible for direct callers."""
+    port = _unused_port()
+    task = asyncio.create_task(fetch_code_from_callback(port=port, timeout=5.0))
+    await _wait_for_callback_server(port)
+    async with (
+        aiohttp.ClientSession() as client,
+        client.get(f"http://localhost:{port}/?code=compat-code") as resp,
+    ):
+        assert resp.status == 200
+    assert await task == "compat-code"
