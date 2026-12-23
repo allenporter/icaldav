@@ -72,7 +72,7 @@ _CALENDAR_REPORTS: tuple[PropertyTag, ...] = (
 def _resolve_owner(ctx: ResourceTarget) -> str:
     if ctx.owner_href is not None:
         return ctx.owner_href
-    return ctx.principal_path or ""
+    return ctx.current_user_principal
 
 
 def _resolve_acl(ctx: ResourceTarget) -> list[AccessControlEntry]:
