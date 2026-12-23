@@ -1,11 +1,7 @@
 """Shared LocalStore contract test suite verifying MemoryStore and SQLiteStore parity."""
 
-from collections.abc import AsyncGenerator
-
 import pytest
 
-from icaldav.store.memory import MemoryStore
-from icaldav.store.sqlite import SQLiteStore
 from icaldav.store.types import (
     CalendarResource,
     CollectionPath,
@@ -35,22 +31,6 @@ END:VEVENT
 END:VCALENDAR"""
 
 
-@pytest.fixture(params=["memory", "sqlite"])
-async def store(request: pytest.FixtureRequest) -> AsyncGenerator[LocalStore]:
-    """Yield freshly initialized LocalStore instances for each backend."""
-    if request.param == "memory":
-        backend: LocalStore = MemoryStore()
-    elif request.param == "sqlite":
-        backend = SQLiteStore(":memory:")
-    else:
-        raise ValueError(f"Unknown store backend: {request.param}")
-    try:
-        yield backend
-    finally:
-        await backend.close()
-
-
-@pytest.mark.asyncio
 async def test_store_collection_lifecycle(store: LocalStore) -> None:
     """Verify collection existence and creation across store implementations."""
     coll = CollectionPath.parse("/work")
@@ -60,7 +40,6 @@ async def test_store_collection_lifecycle(store: LocalStore) -> None:
     assert await store.collection_exists(coll) is True
 
 
-@pytest.mark.asyncio
 async def test_store_sync_token_management(store: LocalStore) -> None:
     """Verify sync token setting and retrieval across store implementations."""
     coll = CollectionPath.parse("/work")
@@ -72,7 +51,6 @@ async def test_store_sync_token_management(store: LocalStore) -> None:
     assert "5" in token
 
 
-@pytest.mark.asyncio
 async def test_store_resource_crud(store: LocalStore) -> None:
     """Verify complete CRUD lifecycle across store implementations."""
     res_path = ResourcePath.parse("/work/event1.ics")
@@ -110,7 +88,6 @@ async def test_store_resource_crud(store: LocalStore) -> None:
     assert await store.delete_resource(res_path) is False
 
 
-@pytest.mark.asyncio
 async def test_store_get_changes_since_and_tombstones(store: LocalStore) -> None:
     """Verify initial sync, delta sync, tombstones, and limits across store implementations."""
     coll = CollectionPath.parse("/work")
@@ -168,7 +145,6 @@ async def test_store_get_changes_since_and_tombstones(store: LocalStore) -> None
     assert len(changes_3.deleted_hrefs) == 0
 
 
-@pytest.mark.asyncio
 async def test_store_multipage_sync_pagination(store: LocalStore) -> None:
     """RFC 6578 §3.7: Verify multi-page sync token iteration for initial and delta sync."""
     coll = CollectionPath.parse("/work")
@@ -245,7 +221,6 @@ async def test_store_multipage_sync_pagination(store: LocalStore) -> None:
     assert d_page3.has_more is False
 
 
-@pytest.mark.asyncio
 async def test_store_copy_resource(store: LocalStore) -> None:
     """Verify COPY method in LocalStore implementations."""
     coll_src = CollectionPath.parse("/work")
@@ -303,7 +278,6 @@ async def test_store_copy_resource(store: LocalStore) -> None:
     assert overwritten2 is True
 
 
-@pytest.mark.asyncio
 async def test_store_move_resource(store: LocalStore) -> None:
     """Verify MOVE method in LocalStore implementations."""
     coll_src = CollectionPath.parse("/work")
@@ -341,7 +315,6 @@ async def test_store_move_resource(store: LocalStore) -> None:
     assert props.get(PropertyTag("http://example.com/ns", "tag")) == "important"
 
 
-@pytest.mark.asyncio
 async def test_store_custom_properties(store: LocalStore) -> None:
     """Verify setting, getting, and removing custom dead properties."""
 
@@ -365,7 +338,6 @@ async def test_store_custom_properties(store: LocalStore) -> None:
     assert props2 == {tag1: "My Calendar"}
 
 
-@pytest.mark.asyncio
 async def test_store_tombstone_deduplication_and_recreation(store: LocalStore) -> None:
     """Verify recreating and re-deleting a resource does not duplicate tombstones."""
     coll = CollectionPath.parse("/work")
@@ -590,3 +562,58 @@ async def test_store_same_collection_move_paginated_sync_lossless(
             break
     assert seen_changed == ["/work/new.ics"]
     assert seen_deleted == ["/work/old.ics"]
+
+
+async def test_acl_get_set_and_trailing_slash_normalization(store: LocalStore) -> None:
+    """get_acl/set_acl normalize trailing slashes and return None before first write."""
+    assert await store.get_acl("/work/") is None
+    await store.set_acl("/work/", "[]")
+    assert await store.get_acl("/work") == "[]"
+    assert await store.get_acl("/work/") == "[]"
+
+
+async def test_acl_delete_copy_and_move_semantics(store: LocalStore) -> None:
+    """DELETE clears ACL, COPY resets destination ACL (RFC 3744 §7.4), MOVE preserves ACL (§7.3)."""
+    await store.create_collection(CollectionPath.parse("/cal"))
+    await store.create_collection(CollectionPath.parse("/dst"))
+    src = ResourcePath.parse("/cal/src.ics")
+    copied = ResourcePath.parse("/dst/copied.ics")
+    moved = ResourcePath.parse("/cal/moved.ics")
+    await store.save_resource(
+        CalendarResource(path=src, etag="e1", ics_data="ICS", uid="u1")
+    )
+    await store.set_acl(src, '[{"custom":1}]')
+
+    # COPY resets destination ACL (even if destination previously had one)
+    await store.set_acl(copied, '[{"stale":1}]')
+    await store.copy_resource(src, copied, overwrite=True)
+    assert await store.get_acl(copied) is None
+    assert await store.get_acl(src) == '[{"custom":1}]'
+
+    # MOVE preserves source ACL on destination and removes it from source
+    await store.move_resource(src, moved, overwrite=True)
+    assert await store.get_acl(src) is None
+    assert await store.get_acl(moved) == '[{"custom":1}]'
+
+    # DELETE cleans up resource ACL
+    assert await store.delete_resource(moved) is True
+    assert await store.get_acl(moved) is None
+
+
+async def test_acl_move_without_source_acl_clears_destination_acl(
+    store: LocalStore,
+) -> None:
+    """MOVE overwriting a resource with a custom ACL clears it when source has no custom ACL."""
+    await store.create_collection(CollectionPath.parse("/cal"))
+    src = ResourcePath.parse("/cal/src.ics")
+    dst = ResourcePath.parse("/cal/dst.ics")
+    await store.save_resource(
+        CalendarResource(path=src, etag="e1", ics_data="ICS1", uid="u1")
+    )
+    await store.save_resource(
+        CalendarResource(path=dst, etag="e2", ics_data="ICS2", uid="u2")
+    )
+    await store.set_acl(dst, '[{"stale":1}]')
+
+    await store.move_resource(src, dst, overwrite=True)
+    assert await store.get_acl(dst) is None

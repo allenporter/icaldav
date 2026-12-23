@@ -19,7 +19,6 @@ SAMPLE_RESOURCE = (
 )
 
 
-@pytest.mark.asyncio
 async def test_rfc4918_propfind_depth_0_and_1(harness: ComplianceHarness) -> None:
     """RFC 4918 §9.1: PROPFIND with Depth 0 and Depth 1 semantics."""
     await harness.test_client.request("MKCALENDAR", "/props")
@@ -40,7 +39,6 @@ async def test_rfc4918_propfind_depth_0_and_1(harness: ComplianceHarness) -> Non
     assert "/props/event1.ics" in hrefs
 
 
-@pytest.mark.asyncio
 async def test_rfc4918_get_and_put_etags(harness: ComplianceHarness) -> None:
     """RFC 4918 §9.4 & §9.7: PUT creates resource with ETag; GET returns exact content and matching ETag."""
     await harness.test_client.request("MKCALENDAR", "/etag-test")
@@ -60,7 +58,6 @@ async def test_rfc4918_get_and_put_etags(harness: ComplianceHarness) -> None:
     assert (await get_resp.text()) == SAMPLE_RESOURCE
 
 
-@pytest.mark.asyncio
 async def test_rfc4918_conditional_preconditions(harness: ComplianceHarness) -> None:
     """RFC 4918 / RFC 7232: Evaluate If-Match and If-None-Match preconditions."""
     await harness.test_client.request("MKCALENDAR", "/precond-test")
@@ -115,7 +112,6 @@ async def test_rfc4918_conditional_preconditions(harness: ComplianceHarness) -> 
     assert del_resp.status == 204
 
 
-@pytest.mark.asyncio
 async def test_rfc4918_copy_resource(harness: ComplianceHarness) -> None:
     """RFC 4918 §9.8: COPY method duplicates resource with Destination and Overwrite header handling."""
     await harness.test_client.request("MKCALENDAR", "/src-cal")
@@ -146,7 +142,6 @@ async def test_rfc4918_copy_resource(harness: ComplianceHarness) -> None:
     assert status_ow == 204
 
 
-@pytest.mark.asyncio
 async def test_rfc4918_move_resource(harness: ComplianceHarness) -> None:
     """RFC 4918 §9.9: MOVE method relocates resource to new destination."""
     await harness.test_client.request("MKCALENDAR", "/move-src")
@@ -170,7 +165,6 @@ async def test_rfc4918_move_resource(harness: ComplianceHarness) -> None:
     assert dst_ics == SAMPLE_RESOURCE
 
 
-@pytest.mark.asyncio
 async def test_rfc4918_proppatch_custom_and_protected(
     harness: ComplianceHarness,
 ) -> None:

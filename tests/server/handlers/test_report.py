@@ -3,43 +3,44 @@
 import xml.etree.ElementTree as ET
 
 import pytest
-from aiohttp.test_utils import TestClient, TestServer, make_mocked_request
+from aiohttp.test_utils import make_mocked_request
 
 from icaldav.client.client import CalDavClient
 from icaldav.server.access import USER_REQUEST_KEY
-from icaldav.server.router import CalDavRouter, create_app
+from icaldav.server.router import CalDavRouter
 from icaldav.store.memory import MemoryStore
-from icaldav.store.principal import InMemoryPrincipalStore, PrincipalInfo
 from icaldav.xml.namespaces import CALDAV, DAV, qname
 from icaldav.xml.report import build_calendar_multiget_xml
+from tests.conftest import (
+    ALICE_PRINCIPAL,
+    BOB_PRINCIPAL,
+    LoopbackHarness,
+    ServerClientFactory,
+    TestHttpClient,
+)
 
 
-@pytest.mark.asyncio
-async def test_report_error_paths() -> None:
+async def test_report_error_paths(server_client: TestHttpClient) -> None:
     """Test router error responses for invalid REPORT requests."""
-    store = MemoryStore()
-    app = create_app(store, default_user="user")
-    async with TestClient(TestServer(app)) as client:
-        # Empty body REPORT returns 400
-        resp = await client.request("REPORT", "/work", data="")
-        assert resp.status == 400
+    # Empty body REPORT returns 400
+    resp = await server_client.request("REPORT", "/work", data="")
+    assert resp.status == 400
 
-        # Invalid XML REPORT returns 400
-        resp = await client.request("REPORT", "/work", data="<not-valid-xml")
-        assert resp.status == 400
+    # Invalid XML REPORT returns 400
+    resp = await server_client.request("REPORT", "/work", data="<not-valid-xml")
+    assert resp.status == 400
 
-        # Unsupported REPORT type tag returns 400
-        resp = await client.request(
-            "REPORT", "/work", data="<unsupported-report xmlns='DAV:'/>"
-        )
-        assert resp.status == 400
+    # Unsupported REPORT type tag returns 400
+    resp = await server_client.request(
+        "REPORT", "/work", data="<unsupported-report xmlns='DAV:'/>"
+    )
+    assert resp.status == 400
 
 
-@pytest.mark.asyncio
-async def test_report_calendar_multiget_collection_scoping() -> None:
+async def test_report_calendar_multiget_collection_scoping(
+    server_client: TestHttpClient,
+) -> None:
     """Test calendar-multiget scopes hrefs to the target collection."""
-    store = MemoryStore()
-    app = create_app(store, default_user="user")
     ics_work = (
         "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:work-1\r\nEND:VEVENT\r\nEND:VCALENDAR"
     )
@@ -47,48 +48,32 @@ async def test_report_calendar_multiget_collection_scoping() -> None:
         "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:secret-1\r\nEND:VEVENT\r\nEND:VCALENDAR"
     )
 
-    async with TestClient(TestServer(app)) as client:
-        assert (await client.put("/work/ev1.ics", data=ics_work)).status == 201
-        assert (
-            await client.put("/personal/secret.ics", data=ics_personal)
-        ).status == 201
+    assert (await server_client.put("/work/ev1.ics", data=ics_work)).status == 201
+    assert (
+        await server_client.put("/personal/secret.ics", data=ics_personal)
+    ).status == 201
 
-        multiget_xml = build_calendar_multiget_xml(
-            hrefs=["/work/ev1.ics", "/personal/secret.ics", "/"]
-        )
-        resp = await client.request("REPORT", "/work/", data=multiget_xml)
-        assert resp.status == 207
-        xml_text = await resp.text()
-        assert "UID:work-1" in xml_text
-        assert "UID:secret-1" not in xml_text
-        assert "HTTP/1.1 200 OK" in xml_text
-        assert "HTTP/1.1 404 Not Found" in xml_text
-        assert "/personal/secret.ics" in xml_text
+    multiget_xml = build_calendar_multiget_xml(
+        hrefs=["/work/ev1.ics", "/personal/secret.ics", "/"]
+    )
+    resp = await server_client.request("REPORT", "/work/", data=multiget_xml)
+    assert resp.status == 207
+    xml_text = await resp.text()
+    assert "UID:work-1" in xml_text
+    assert "UID:secret-1" not in xml_text
+    assert "HTTP/1.1 200 OK" in xml_text
+    assert "HTTP/1.1 404 Not Found" in xml_text
+    assert "/personal/secret.ics" in xml_text
 
 
-@pytest.mark.asyncio
-async def test_report_principal_property_search() -> None:
+async def test_report_principal_property_search(
+    make_server_client: ServerClientFactory,
+) -> None:
     """Test principal-property-search REPORT filtering using CalDavClient."""
-    p_alice = PrincipalInfo(
-        user_id="alice",
-        principal_path="/principals/alice/",
-        calendar_home_path="/calendars/alice/",
-        email="mailto:alice@example.com",
+    test_client = await make_server_client(
+        principals=[ALICE_PRINCIPAL, BOB_PRINCIPAL], default_user="alice"
     )
-    p_bob = PrincipalInfo(
-        user_id="bob",
-        principal_path="/principals/bob/",
-        calendar_home_path="/calendars/bob/",
-        email="mailto:bob@example.com",
-    )
-    p_store = InMemoryPrincipalStore(principals=[p_alice, p_bob])
-    store = MemoryStore()
-    app = create_app(store, principal_store=p_store, default_user="alice")
-
-    async with (
-        TestClient(TestServer(app)) as test_client,
-        CalDavClient(session=test_client.session) as caldav_client,
-    ):
+    async with CalDavClient(session=test_client.session) as caldav_client:
         # Search matching 'alice'
         results_alice = await caldav_client.principal_property_search(
             url=str(test_client.make_url("/")),
@@ -105,26 +90,20 @@ async def test_report_principal_property_search() -> None:
         assert len(results_none) == 0
 
 
-@pytest.mark.asyncio
-async def test_report_sync_collection() -> None:
+async def test_report_sync_collection(loopback_harness: LoopbackHarness) -> None:
     """Test sync-collection REPORT dispatching using CalDavClient."""
-    store = MemoryStore()
-    await store.create_collection("/work")
-    app = create_app(store, default_user="user")
-    async with (
-        TestClient(TestServer(app)) as test_client,
-        CalDavClient(session=test_client.session) as caldav_client,
-    ):
-        url = str(test_client.make_url("/work/"))
-        resources, token = await caldav_client.sync_collection(url=url, sync_token="")
-        assert isinstance(resources, list)
-        assert token is not None
+    await loopback_harness.store.create_collection("/work")
+    url = str(loopback_harness.server.make_url("/work/"))
+    resources, token = await loopback_harness.client.sync_collection(
+        url=url, sync_token=""
+    )
+    assert isinstance(resources, list)
+    assert token is not None
 
-        delta, _ = await caldav_client.sync_collection(url=url, sync_token=token)
-        assert delta == []
+    delta, _ = await loopback_harness.client.sync_collection(url=url, sync_token=token)
+    assert delta == []
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("depth", "body"),
     [
@@ -188,87 +167,82 @@ async def test_report_sync_collection() -> None:
     ],
 )
 async def test_report_sync_collection_invalid_marshalling_returns_400(
-    depth: str, body: str
+    server_client: TestHttpClient,
+    memory_store: MemoryStore,
+    depth: str,
+    body: str,
 ) -> None:
     """RFC 6578 §3.2/§3.3/§3.7: malformed Depth, sync-level, or limit returns 400."""
-    store = MemoryStore()
-    await store.create_collection("/work")
-    app = create_app(store, default_user="user")
-    async with TestClient(TestServer(app)) as test_client:
-        resp = await test_client.request(
-            "REPORT",
-            "/work/",
-            data=body.encode("utf-8"),
-            headers={"Depth": depth, "Content-Type": "application/xml"},
-        )
-        assert resp.status == 400
+    await memory_store.create_collection("/work")
+    resp = await server_client.request(
+        "REPORT",
+        "/work/",
+        data=body.encode("utf-8"),
+        headers={"Depth": depth, "Content-Type": "application/xml"},
+    )
+    assert resp.status == 400
 
 
-@pytest.mark.asyncio
-async def test_report_sync_collection_duplicate_depth_header_returns_400() -> None:
+async def test_report_sync_collection_duplicate_depth_header_returns_400(
+    server_client: TestHttpClient, memory_store: MemoryStore
+) -> None:
     """RFC 6578 §3.2: duplicate Depth headers (e.g. Depth: 0 and Depth: 1) return 400."""
-    store = MemoryStore()
-    await store.create_collection("/work")
-    app = create_app(store, default_user="user")
+    await memory_store.create_collection("/work")
     body = (
         '<D:sync-collection xmlns:D="DAV:">'
         "<D:sync-token/><D:sync-level>1</D:sync-level><D:prop><D:getetag/></D:prop>"
         "</D:sync-collection>"
     )
-    async with TestClient(TestServer(app)) as test_client:
-        resp = await test_client.request(
-            "REPORT",
-            "/work/",
-            data=body.encode("utf-8"),
-            headers=[
-                ("Depth", "0"),
-                ("Depth", "1"),
-                ("Content-Type", "application/xml"),
-            ],
-        )
-        assert resp.status == 400
+    resp = await server_client.request(
+        "REPORT",
+        "/work/",
+        data=body.encode("utf-8"),
+        headers=[
+            ("Depth", "0"),
+            ("Depth", "1"),
+            ("Content-Type", "application/xml"),
+        ],
+    )
+    assert resp.status == 400
 
 
-@pytest.mark.asyncio
-async def test_report_calendar_query_invalid_depth_returns_400() -> None:
+async def test_report_calendar_query_invalid_depth_returns_400(
+    server_client: TestHttpClient, memory_store: MemoryStore
+) -> None:
     """RFC 4791 §7.8: invalid or duplicate Depth headers on calendar-query return 400."""
-    store = MemoryStore()
-    await store.create_collection("/work")
-    app = create_app(store, default_user="user")
+    await memory_store.create_collection("/work")
     valid_body = (
         b'<C:calendar-query xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">'
         b'<D:prop><D:getetag/></D:prop><C:filter><C:comp-filter name="VCALENDAR"/></C:filter>'
         b"</C:calendar-query>"
     )
 
-    async with TestClient(TestServer(app)) as test_client:
-        resp_bad_depth = await test_client.request(
-            "REPORT",
-            "/work/",
-            data=valid_body,
-            headers={"Depth": "2", "Content-Type": "application/xml"},
-        )
-        assert resp_bad_depth.status == 400
+    resp_bad_depth = await server_client.request(
+        "REPORT",
+        "/work/",
+        data=valid_body,
+        headers={"Depth": "2", "Content-Type": "application/xml"},
+    )
+    assert resp_bad_depth.status == 400
 
-        resp_dup_depth = await test_client.request(
-            "REPORT",
-            "/work/",
-            data=valid_body,
-            headers=[
-                ("Depth", "0"),
-                ("Depth", "1"),
-                ("Content-Type", "application/xml"),
-            ],
-        )
-        assert resp_dup_depth.status == 400
+    resp_dup_depth = await server_client.request(
+        "REPORT",
+        "/work/",
+        data=valid_body,
+        headers=[
+            ("Depth", "0"),
+            ("Depth", "1"),
+            ("Content-Type", "application/xml"),
+        ],
+    )
+    assert resp_dup_depth.status == 400
 
 
-@pytest.mark.asyncio
-async def test_report_calendar_query_unsupported_collation_returns_403() -> None:
+async def test_report_calendar_query_unsupported_collation_returns_403(
+    server_client: TestHttpClient, memory_store: MemoryStore
+) -> None:
     """RFC 4791 §7.5: unsupported text-match collation returns 403 <C:supported-collation/>."""
-    store = MemoryStore()
-    await store.create_collection("/work")
-    app = create_app(store, default_user="user")
+    await memory_store.create_collection("/work")
     bad_collation_body = (
         b'<C:calendar-query xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">'
         b"<D:prop><D:getetag/></D:prop>"
@@ -278,25 +252,24 @@ async def test_report_calendar_query_unsupported_collation_returns_403() -> None
         b"</C:calendar-query>"
     )
 
-    async with TestClient(TestServer(app)) as test_client:
-        resp = await test_client.request(
-            "REPORT",
-            "/work/",
-            data=bad_collation_body,
-            headers={"Depth": "1", "Content-Type": "application/xml"},
-        )
-        assert resp.status == 403
-        root = ET.fromstring(await resp.read())
-        assert root.tag == qname(DAV, "error")
-        assert root.find(qname(CALDAV, "supported-collation")) is not None
+    resp = await server_client.request(
+        "REPORT",
+        "/work/",
+        data=bad_collation_body,
+        headers={"Depth": "1", "Content-Type": "application/xml"},
+    )
+    assert resp.status == 403
+    root = ET.fromstring(await resp.read())
+    assert root.tag == qname(DAV, "error")
+    assert root.find(qname(CALDAV, "supported-collation")) is not None
 
 
-@pytest.mark.asyncio
-async def test_report_malformed_principal_search_and_multiget_return_400() -> None:
+async def test_report_malformed_principal_search_and_multiget_return_400(
+    memory_store: MemoryStore,
+) -> None:
     """Malformed XML in principal-property-search and calendar-multiget returns 400, not 500."""
-    store = MemoryStore()
-    await store.create_collection("/work")
-    router = CalDavRouter(store)
+    await memory_store.create_collection("/work")
+    router = CalDavRouter(memory_store)
     req = make_mocked_request("REPORT", "/work/")
     req[USER_REQUEST_KEY] = "user"
 

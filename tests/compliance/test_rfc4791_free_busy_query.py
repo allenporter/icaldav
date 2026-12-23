@@ -4,16 +4,13 @@ import xml.etree.ElementTree as ET
 from datetime import UTC, datetime
 
 import pytest
-from aiohttp.test_utils import TestClient, TestServer
 from ical.calendar_stream import IcsCalendarStream
 from ical.types.period import FreeBusyType
 
-from icaldav.client.client import CalDavClient
-from icaldav.server.router import create_app
-from icaldav.store.memory import MemoryStore
-from icaldav.store.types import PropertyTag
+from icaldav.store.types import CollectionPath, PropertyTag
 from icaldav.xml.namespaces import CALDAV, DAV, CalDavProp
 from icaldav.xml.report import build_free_busy_query_xml
+from tests.compliance.conftest import ComplianceHarness
 
 _EST_VTIMEZONE = (
     "BEGIN:VCALENDAR\r\n"
@@ -33,20 +30,17 @@ _EST_VTIMEZONE = (
 
 
 @pytest.fixture
-async def fb_client():
-    """Spin up an aiohttp test server with an InMemoryStore and /work/ collection."""
-    store = MemoryStore()
-    await store.create_collection("/work")
-    app = create_app(store, default_user="user")
-    async with TestClient(TestServer(app)) as client:
-        yield client, store
+async def fb_harness(harness: ComplianceHarness) -> ComplianceHarness:
+    """Provide the compliance harness with a pre-created /work collection."""
+    await harness.store.create_collection(CollectionPath.parse("/work"))
+    return harness
 
 
 async def test_free_busy_query_returns_text_calendar_with_busy_and_tentative(
-    fb_client,
+    fb_harness: ComplianceHarness,
 ) -> None:
     """RFC 4791 §7.10: Depth:1 returns 200 text/calendar VFREEBUSY with busy intervals."""
-    client, _ = fb_client
+    client = fb_harness.test_client
     ev_busy = (
         "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n"
         "BEGIN:VEVENT\r\nUID:fb-busy\r\nDTSTAMP:20260101T000000Z\r\n"
@@ -99,9 +93,11 @@ async def test_free_busy_query_returns_text_calendar_with_busy_and_tentative(
     assert periods[1].end == datetime(2026, 1, 4, 20, 0, tzinfo=UTC)
 
 
-async def test_free_busy_query_defaults_to_depth_0_empty_vfreebusy(fb_client) -> None:
+async def test_free_busy_query_defaults_to_depth_0_empty_vfreebusy(
+    fb_harness: ComplianceHarness,
+) -> None:
     """RFC 4791 §7.10: Omitting Depth defaults to Depth:0 and returns empty VFREEBUSY."""
-    client, _ = fb_client
+    client = fb_harness.test_client
     ev = (
         "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n"
         "BEGIN:VEVENT\r\nUID:fb-d0\r\nDTSTAMP:20260101T000000Z\r\n"
@@ -125,12 +121,11 @@ async def test_free_busy_query_defaults_to_depth_0_empty_vfreebusy(fb_client) ->
 
 
 async def test_free_busy_query_uses_calendar_timezone_for_floating_events(
-    fb_client,
+    fb_harness: ComplianceHarness,
 ) -> None:
     """RFC 4791 §5.2.2 & §7.10: Floating events resolve via CALDAV:calendar-timezone."""
-    client, store = fb_client
-    await store.set_properties(
-        "/work",
+    await fb_harness.store.set_properties(
+        CollectionPath.parse("/work"),
         {PropertyTag(CALDAV, CalDavProp.CALENDAR_TIMEZONE): _EST_VTIMEZONE},
     )
     ev = (
@@ -139,10 +134,10 @@ async def test_free_busy_query_uses_calendar_timezone_for_floating_events(
         "DTSTART:20260104T100000\r\nDTEND:20260104T110000\r\n"
         "END:VEVENT\r\nEND:VCALENDAR\r\n"
     )
-    assert (await client.put("/work/float.ics", data=ev)).status == 201
+    assert (await fb_harness.test_client.put("/work/float.ics", data=ev)).status == 201
 
     xml_body = build_free_busy_query_xml("20260104T140000Z", "20260105T220000Z")
-    resp = await client.request(
+    resp = await fb_harness.test_client.request(
         "REPORT",
         "/work/",
         data=xml_body,
@@ -156,9 +151,11 @@ async def test_free_busy_query_uses_calendar_timezone_for_floating_events(
     assert periods[0].end == datetime(2026, 1, 4, 16, 0, tzinfo=UTC)
 
 
-async def test_free_busy_query_on_resource_returns_403(fb_client) -> None:
+async def test_free_busy_query_on_resource_returns_403(
+    fb_harness: ComplianceHarness,
+) -> None:
     """RFC 4791 §7.10: Running free-busy-query against a calendar object resource MUST return 403."""
-    client, _ = fb_client
+    client = fb_harness.test_client
     ev = (
         "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n"
         "BEGIN:VEVENT\r\nUID:fb-res\r\nDTSTAMP:20260101T000000Z\r\n"
@@ -177,11 +174,12 @@ async def test_free_busy_query_on_resource_returns_403(fb_client) -> None:
     assert resp.status == 403
 
 
-async def test_free_busy_query_on_missing_collection_returns_404(fb_client) -> None:
+async def test_free_busy_query_on_missing_collection_returns_404(
+    fb_harness: ComplianceHarness,
+) -> None:
     """Running free-busy-query against a non-existent collection returns 404."""
-    client, _ = fb_client
     xml_body = build_free_busy_query_xml("20260104T140000Z", "20260105T220000Z")
-    resp = await client.request(
+    resp = await fb_harness.test_client.request(
         "REPORT",
         "/does-not-exist/",
         data=xml_body,
@@ -213,11 +211,10 @@ async def test_free_busy_query_on_missing_collection_returns_404(fb_client) -> N
     ],
 )
 async def test_free_busy_query_rejects_invalid_requests_with_400(
-    fb_client, xml_body: bytes
+    fb_harness: ComplianceHarness, xml_body: bytes
 ) -> None:
     """Malformed or invalid free-busy-query payloads return 400 Bad Request."""
-    client, _ = fb_client
-    resp = await client.request(
+    resp = await fb_harness.test_client.request(
         "REPORT",
         "/work/",
         data=xml_body,
@@ -226,11 +223,12 @@ async def test_free_busy_query_rejects_invalid_requests_with_400(
     assert resp.status == 400
 
 
-async def test_free_busy_query_on_missing_resource_returns_404(fb_client) -> None:
+async def test_free_busy_query_on_missing_resource_returns_404(
+    fb_harness: ComplianceHarness,
+) -> None:
     """Running free-busy-query against a non-existent resource URI returns 404."""
-    client, _ = fb_client
     xml_body = build_free_busy_query_xml("20260104T140000Z", "20260105T220000Z")
-    resp = await client.request(
+    resp = await fb_harness.test_client.request(
         "REPORT",
         "/work/does-not-exist.ics",
         data=xml_body,
@@ -240,10 +238,10 @@ async def test_free_busy_query_on_missing_resource_returns_404(fb_client) -> Non
 
 
 async def test_free_busy_query_spoofed_namespace_on_resource_returns_400(
-    fb_client,
+    fb_harness: ComplianceHarness,
 ) -> None:
     """Spoofed XML namespace on a resource URI returns 400 rather than 403."""
-    client, _ = fb_client
+    client = fb_harness.test_client
     ev = (
         "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n"
         "BEGIN:VEVENT\r\nUID:fb-spoof\r\nDTSTAMP:20260101T000000Z\r\n"
@@ -266,11 +264,12 @@ async def test_free_busy_query_spoofed_namespace_on_resource_returns_400(
     assert resp.status == 400
 
 
-async def test_free_busy_query_on_root_returns_403_supported_report(fb_client) -> None:
+async def test_free_busy_query_on_root_returns_403_supported_report(
+    fb_harness: ComplianceHarness,
+) -> None:
     """Running free-busy-query on root '/' returns 403 <D:supported-report/>."""
-    client, _ = fb_client
     xml_body = build_free_busy_query_xml("20260104T140000Z", "20260105T220000Z")
-    resp = await client.request(
+    resp = await fb_harness.test_client.request(
         "REPORT",
         "/",
         data=xml_body,
@@ -282,11 +281,12 @@ async def test_free_busy_query_on_root_returns_403_supported_report(fb_client) -
     assert root.find(f"{{{DAV}}}supported-report") is not None
 
 
-async def test_free_busy_query_invalid_depth_returns_400(fb_client) -> None:
+async def test_free_busy_query_invalid_depth_returns_400(
+    fb_harness: ComplianceHarness,
+) -> None:
     """Invalid Depth header returns 400 Bad Request."""
-    client, _ = fb_client
     xml_body = build_free_busy_query_xml("20260104T140000Z", "20260105T220000Z")
-    resp = await client.request(
+    resp = await fb_harness.test_client.request(
         "REPORT",
         "/work/",
         data=xml_body,
@@ -295,9 +295,11 @@ async def test_free_busy_query_invalid_depth_returns_400(fb_client) -> None:
     assert resp.status == 400
 
 
-async def test_free_busy_query_depth_infinity_scans_calendar(fb_client) -> None:
+async def test_free_busy_query_depth_infinity_scans_calendar(
+    fb_harness: ComplianceHarness,
+) -> None:
     """Depth: infinity on a calendar collection scans its resources."""
-    client, _ = fb_client
+    client = fb_harness.test_client
     ev = (
         "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n"
         "BEGIN:VEVENT\r\nUID:fb-inf\r\nDTSTAMP:20260101T000000Z\r\n"
@@ -319,17 +321,16 @@ async def test_free_busy_query_depth_infinity_scans_calendar(fb_client) -> None:
 
 
 async def test_propfind_supported_report_set_advertises_free_busy_query(
-    fb_client,
+    fb_harness: ComplianceHarness,
 ) -> None:
     """PROPFIND DAV:supported-report-set includes CALDAV:free-busy-query in 200 OK propstat."""
-    client, _ = fb_client
     body = (
         b'<?xml version="1.0" encoding="utf-8"?>'
         b'<D:propfind xmlns:D="DAV:">'
         b"<D:prop><D:supported-report-set/></D:prop>"
         b"</D:propfind>"
     )
-    resp = await client.request(
+    resp = await fb_harness.test_client.request(
         "PROPFIND",
         "/work/",
         data=body,
@@ -350,20 +351,20 @@ async def test_propfind_supported_report_set_advertises_free_busy_query(
     assert f"{{{CALDAV}}}free-busy-query" in reports
 
 
-async def test_client_free_busy_query_round_trip(fb_client) -> None:
+async def test_client_free_busy_query_round_trip(
+    fb_harness: ComplianceHarness,
+) -> None:
     """CalDavClient.free_busy_query sends Depth:1 REPORT and returns VFREEBUSY ICS."""
-    client, _ = fb_client
     ev = (
         "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n"
         "BEGIN:VEVENT\r\nUID:fb-cli\r\nDTSTAMP:20260101T000000Z\r\n"
         "DTSTART:20260104T160000Z\r\nDTEND:20260104T170000Z\r\n"
         "END:VEVENT\r\nEND:VCALENDAR\r\n"
     )
-    assert (await client.put("/work/cli.ics", data=ev)).status == 201
+    assert (await fb_harness.test_client.put("/work/cli.ics", data=ev)).status == 201
 
-    dav_client = CalDavClient(session=client.session)
-    url = str(client.make_url("/work/"))
-    ics_out = await dav_client.free_busy_query(
+    url = str(fb_harness.server.make_url("/work/"))
+    ics_out = await fb_harness.client.free_busy_query(
         url, "20260104T140000Z", "20260105T220000Z"
     )
     cal = IcsCalendarStream.calendar_from_ics(ics_out)

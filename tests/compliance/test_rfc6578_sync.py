@@ -1,7 +1,5 @@
 """Normative compliance test suite for RFC 6578 (WebDAV Collection Synchronization)."""
 
-import pytest
-
 from tests.compliance.conftest import ComplianceHarness
 
 SAMPLE_EVENT = (
@@ -16,7 +14,6 @@ SAMPLE_EVENT = (
 )
 
 
-@pytest.mark.asyncio
 async def test_rfc6578_sync_collection_lifecycle(harness: ComplianceHarness) -> None:
     """RFC 6578 §3.1 & §3.2: Full sync-collection lifecycle with initial sync, delta updates, and tombstones."""
     await harness.test_client.request("MKCALENDAR", "/sync-test")
@@ -64,7 +61,6 @@ async def test_rfc6578_sync_collection_lifecycle(harness: ComplianceHarness) -> 
     assert "sync-token>" in xml_text
 
 
-@pytest.mark.asyncio
 async def test_rfc6578_sync_token_property(harness: ComplianceHarness) -> None:
     """RFC 6578 §6.1: Collection PROPFIND advertises DAV:sync-token property."""
     await harness.test_client.request("MKCALENDAR", "/token-prop-test")
@@ -74,7 +70,6 @@ async def test_rfc6578_sync_token_property(harness: ComplianceHarness) -> None:
     assert len(items) == 1
 
 
-@pytest.mark.asyncio
 async def test_rfc6578_multipage_sync_pagination(harness: ComplianceHarness) -> None:
     """RFC 6578 §3.7: Multi-page sync token iteration and client auto-pagination."""
     await harness.test_client.request("MKCALENDAR", "/multipage-sync")

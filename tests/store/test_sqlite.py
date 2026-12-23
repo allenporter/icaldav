@@ -35,7 +35,6 @@ END:VEVENT
 END:VCALENDAR"""
 
 
-@pytest.mark.asyncio
 async def test_sqlite_store_sync_token() -> None:
     """Test sync token management in SQLiteStore."""
     store = SQLiteStore(":memory:")
@@ -47,7 +46,6 @@ async def test_sqlite_store_sync_token() -> None:
     await store.close()
 
 
-@pytest.mark.asyncio
 async def test_sqlite_store_resource_crud() -> None:
     """Test saving, retrieving, listing, and deleting resources in SQLiteStore."""
     store = SQLiteStore(":memory:")
@@ -87,7 +85,6 @@ async def test_sqlite_store_resource_crud() -> None:
     await store.close()
 
 
-@pytest.mark.asyncio
 async def test_sqlite_store_get_changes_since_and_tombstones() -> None:
     """Test delta sync changes and tombstone tracking."""
     store = SQLiteStore(":memory:")
@@ -141,7 +138,6 @@ async def test_sqlite_store_get_changes_since_and_tombstones() -> None:
     await store.close()
 
 
-@pytest.mark.asyncio
 async def test_sqlite_store_persistence(tmp_path: Path) -> None:
     """Test data persistence across SQLiteStore instances with disk database."""
     db_file = tmp_path / "test_calendar.db"
@@ -168,7 +164,6 @@ async def test_sqlite_store_persistence(tmp_path: Path) -> None:
     await store2.close()
 
 
-@pytest.mark.asyncio
 async def test_sqlite_store_transaction_rollback_on_failure() -> None:
     """Test that mid-operation failures roll back sync_token_counter."""
     store = SQLiteStore(":memory:")
@@ -201,7 +196,6 @@ async def test_sqlite_store_transaction_rollback_on_failure() -> None:
     await store.close()
 
 
-@pytest.mark.asyncio
 async def test_sqlite_store_reconnect_preserves_foreign_keys(tmp_path: Path) -> None:
     """Reconnecting SQLiteStore after close() re-enables PRAGMA foreign_keys."""
     db_file = tmp_path / "fk_reconnect.db"
@@ -216,7 +210,6 @@ async def test_sqlite_store_reconnect_preserves_foreign_keys(tmp_path: Path) -> 
     await store.close()
 
 
-@pytest.mark.asyncio
 async def test_sqlite_store_tombstone_upsert_single_row() -> None:
     """Repeated save/delete cycles upsert a single tombstone row per (collection, path)."""
     store = SQLiteStore(":memory:")
@@ -246,7 +239,6 @@ async def test_sqlite_store_tombstone_upsert_single_row() -> None:
     await store.close()
 
 
-@pytest.mark.asyncio
 async def test_sqlite_store_properties_trailing_slash_normalization() -> None:
     """get_properties and set_properties normalize trailing slashes consistently."""
     store = SQLiteStore(":memory:")
@@ -259,7 +251,6 @@ async def test_sqlite_store_properties_trailing_slash_normalization() -> None:
     await store.close()
 
 
-@pytest.mark.asyncio
 async def test_sqlite_store_self_move_semantics() -> None:
     """move_resource(p, p) raises FileNotFoundError if missing, and is a no-op if present."""
     store = SQLiteStore(":memory:")

@@ -1,34 +1,18 @@
-"""Unit tests for OAuth 2.0 authorization support."""
+"""Unit tests for OAuth 2.0 tokens, PKCE authorization, token exchange, and refresh."""
 
 import time
 import urllib.parse
 
 from aiohttp import web
-from aiohttp.test_utils import TestServer
 
-from icaldav.client.auth import AuthProfile
-from icaldav.client.auth.oauth import (
-    OAuthConfig,
+from icaldav.client.auth.oauth.config import OAuthConfig
+from icaldav.client.auth.oauth.session import (
     OAuthToken,
     authorize_url,
-    discover_oauth_config,
     exchange_code,
     refresh_token,
 )
-
-
-def test_oauth_config_google() -> None:
-    """Test OAuthConfig.google() returns correct endpoints, scopes, and redirect_uri."""
-    config = OAuthConfig.google(
-        client_id="test-client-id",
-        client_secret="test-client-secret",
-    )
-    assert config.client_id == "test-client-id"
-    assert config.client_secret == "test-client-secret"
-    assert config.auth_uri == "https://accounts.google.com/o/oauth2/v2/auth"
-    assert config.token_uri == "https://oauth2.googleapis.com/token"
-    assert config.redirect_uri == "http://localhost:8088"
-    assert config.scopes == ["https://www.googleapis.com/auth/calendar"]
+from tests.client.conftest import MockHttpServerFactory
 
 
 def test_oauth_token_not_expired() -> None:
@@ -100,7 +84,9 @@ def test_authorize_url_pkce() -> None:
     assert "/" not in code_verifier
 
 
-async def test_exchange_code() -> None:
+async def test_exchange_code(
+    mock_http_server: MockHttpServerFactory,
+) -> None:
     """Test exchange_code() posts correct data and returns valid OAuthToken."""
     received_data: dict[str, str] = {}
 
@@ -116,22 +102,18 @@ async def test_exchange_code() -> None:
             }
         )
 
-    app = web.Application()
-    app.router.add_post("/token", handle_token)
+    server = await mock_http_server(("POST", "/token", handle_token))
+    config = OAuthConfig(
+        client_id="test-client",
+        client_secret="test-secret",
+        auth_uri="https://auth.example.com/authorize",
+        token_uri=str(server.make_url("/token")),
+        redirect_uri="http://localhost:8088",
+    )
 
-    async with TestServer(app) as server:
-        token_url = str(server.make_url("/token"))
-        config = OAuthConfig(
-            client_id="test-client",
-            client_secret="test-secret",
-            auth_uri="https://auth.example.com/authorize",
-            token_uri=token_url,
-            redirect_uri="http://localhost:8088",
-        )
-
-        token = await exchange_code(
-            config, code="auth-code-123", code_verifier="verifier-456"
-        )
+    token = await exchange_code(
+        config, code="auth-code-123", code_verifier="verifier-456"
+    )
 
     assert token.access_token == "new-access-token"
     assert token.refresh_token == "new-refresh-token"
@@ -148,7 +130,9 @@ async def test_exchange_code() -> None:
     assert received_data["client_secret"] == "test-secret"
 
 
-async def test_refresh_token() -> None:
+async def test_refresh_token(
+    mock_http_server: MockHttpServerFactory,
+) -> None:
     """Test refresh_token() preserves original refresh_token when not returned."""
     received_data: dict[str, str] = {}
 
@@ -164,19 +148,15 @@ async def test_refresh_token() -> None:
             }
         )
 
-    app = web.Application()
-    app.router.add_post("/token", handle_refresh)
+    server = await mock_http_server(("POST", "/token", handle_refresh))
+    config = OAuthConfig(
+        client_id="test-client",
+        client_secret="test-secret",
+        auth_uri="https://auth.example.com/authorize",
+        token_uri=str(server.make_url("/token")),
+    )
 
-    async with TestServer(app) as server:
-        token_url = str(server.make_url("/token"))
-        config = OAuthConfig(
-            client_id="test-client",
-            client_secret="test-secret",
-            auth_uri="https://auth.example.com/authorize",
-            token_uri=token_url,
-        )
-
-        token = await refresh_token(config, refresh_token="original-refresh-token")
+    token = await refresh_token(config, refresh_token="original-refresh-token")
 
     assert token.access_token == "refreshed-access-token"
     assert token.refresh_token == "original-refresh-token"  # preserved
@@ -188,67 +168,3 @@ async def test_refresh_token() -> None:
     assert received_data["refresh_token"] == "original-refresh-token"
     assert received_data["client_id"] == "test-client"
     assert received_data["client_secret"] == "test-secret"
-
-
-async def test_discover_oauth_config() -> None:
-    """Test discover_oauth_config() fetches and parses OpenID discovery document."""
-
-    async def handle_discovery(request: web.Request) -> web.Response:
-        return web.json_response(
-            {
-                "issuer": "https://auth.example.com",
-                "authorization_endpoint": "https://auth.example.com/authorize",
-                "token_endpoint": "https://auth.example.com/token",
-            }
-        )
-
-    app = web.Application()
-    app.router.add_get("/.well-known/openid-configuration", handle_discovery)
-
-    async with TestServer(app) as server:
-        issuer_url = str(server.make_url(""))
-        config = await discover_oauth_config(
-            issuer_url=issuer_url,
-            client_id="disc-client-id",
-            client_secret="disc-client-secret",
-            scopes=["openid", "calendar"],
-        )
-
-    assert config.client_id == "disc-client-id"
-    assert config.client_secret == "disc-client-secret"
-    assert config.auth_uri == "https://auth.example.com/authorize"
-    assert config.token_uri == "https://auth.example.com/token"
-    assert config.scopes == ["openid", "calendar"]
-
-
-async def test_auth_profile_auto_refresh() -> None:
-    """Test AuthProfile.ensure_fresh_token() auto-refreshes expired OAuth token."""
-
-    async def handle_refresh(request: web.Request) -> web.Response:
-        return web.json_response(
-            {
-                "access_token": "new-access-token",
-                "expires_in": 3600,
-                "token_type": "Bearer",
-            }
-        )
-
-    app = web.Application()
-    app.router.add_post("/token", handle_refresh)
-
-    async with TestServer(app) as server:
-        token_url = str(server.make_url("/token"))
-        profile = AuthProfile(
-            server_url="https://example.com",
-            token="old-expired-token",
-            refresh_token="my-refresh-token",
-            token_uri=token_url,
-            token_expires_at=0.0,  # expired
-        )
-
-        fresh_token = await profile.ensure_fresh_token()
-
-    assert fresh_token == "new-access-token"
-    assert profile.token == "new-access-token"
-    assert profile.token_expires_at is not None
-    assert profile.token_expires_at > 0
