@@ -13,9 +13,9 @@ import contextlib
 import functools
 import importlib.resources
 import sqlite3
-import threading
 import weakref
 from collections.abc import Callable, Generator
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Concatenate
@@ -157,11 +157,16 @@ class _SQLiteBase:
     def __init__(self, db_path: str | Path = ":memory:") -> None:
         """Initialize SQLite store with database file path."""
         self._db_path = str(db_path)
-        # async_lock keeps normal contention on the event loop so queued callers
-        # do not occupy default-executor threads and cancelled waiters never run;
-        # thread_lock stays held in the worker thread if a running task is cancelled.
-        self._async_lock = asyncio.Lock()
-        self._thread_lock = threading.Lock()
+        # Serialize all connection access (including close) on one worker thread so
+        # task cancellation cannot interleave queries and queued callers never block
+        # the shared default executor.
+        self._executor = ThreadPoolExecutor(
+            max_workers=1, thread_name_prefix="icaldav-sqlite"
+        )
+        # wait=False avoids self-join if GC runs on the worker thread after cancellation.
+        self._executor_finalizer = weakref.finalize(
+            self, self._executor.shutdown, wait=False
+        )
         self._conn: sqlite3.Connection | None = None
         self._finalizer: weakref.finalize | None = None
 
@@ -195,28 +200,27 @@ class _SQLiteBase:
         return self._conn
 
     def _close_sync(self) -> None:
-        with self._thread_lock:
-            if self._finalizer is not None:
-                self._finalizer.detach()
-                self._finalizer = None
-            if self._conn is not None:
-                self._conn.close()
-                self._conn = None
+        if self._finalizer is not None:
+            self._finalizer.detach()
+            self._finalizer = None
+        if self._conn is not None:
+            self._conn.close()
+            self._conn = None
 
     async def close(self) -> None:
         """Close the underlying SQLite connection."""
-        async with self._async_lock:
-            await asyncio.to_thread(self._close_sync)
+        await asyncio.get_running_loop().run_in_executor(
+            self._executor, self._close_sync
+        )
 
     def _run_sync[R](
         self,
         immediate: bool,
         fn: Callable[[sqlite3.Connection], R],
     ) -> R:
-        with self._thread_lock:
-            conn = self._get_connection()
-            with _transaction(conn, immediate=immediate):
-                return fn(conn)
+        conn = self._get_connection()
+        with _transaction(conn, immediate=immediate):
+            return fn(conn)
 
     async def _execute_read[**P, R](
         self,
@@ -229,8 +233,7 @@ class _SQLiteBase:
         def _invoke() -> R:
             return self._run_sync(False, lambda conn: fn(conn, *args, **kwargs))
 
-        async with self._async_lock:
-            return await asyncio.to_thread(_invoke)
+        return await asyncio.get_running_loop().run_in_executor(self._executor, _invoke)
 
     async def _execute_write[**P, R](
         self,
@@ -243,8 +246,7 @@ class _SQLiteBase:
         def _invoke() -> R:
             return self._run_sync(True, lambda conn: fn(conn, *args, **kwargs))
 
-        async with self._async_lock:
-            return await asyncio.to_thread(_invoke)
+        return await asyncio.get_running_loop().run_in_executor(self._executor, _invoke)
 
 
 class SQLiteStore(_SQLiteBase):
