@@ -56,7 +56,7 @@ def _bridge_params() -> list[str]:
         "yes",
     ):
         if not live_url:
-            pytest.fail(
+            raise pytest.UsageError(
                 "ICALDAV_SPEC_LIVE_ONLY is set but ICALDAV_SPEC_LIVE_URL is not set"
             )
         return ["live"]

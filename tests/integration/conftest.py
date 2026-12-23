@@ -19,7 +19,9 @@ def _target_params() -> list[str]:
     live_config = load_live_server_config()
     if os.environ.get("ICALDAV_LIVE_ONLY", "").strip().lower() in ("1", "true", "yes"):
         if live_config is None:
-            pytest.fail("ICALDAV_LIVE_ONLY is set but ICALDAV_LIVE_URL is not set")
+            raise pytest.UsageError(
+                "ICALDAV_LIVE_ONLY is set but ICALDAV_LIVE_URL is not set"
+            )
         return ["live"]
     params = ["memory", "sqlite"]
     if live_config is not None:
