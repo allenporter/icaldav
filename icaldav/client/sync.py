@@ -90,7 +90,7 @@ class SyncResult:
         updated: Count of modified resources updated in LocalStore.
         deleted: Count of removed resources deleted from LocalStore.
         unmodified: Count of unchanged resources skipped during sync.
-        sync_token: The active DAV:sync-token stored after sync completion.
+        sync_token: The active DAV:sync-token stored after sync completion, or None if unavailable.
     """
 
     path_used: SyncPath
@@ -122,7 +122,7 @@ class CalDavSyncManager:
             store: Account-scoped LocalStore instance (MemoryStore or SQLiteStore).
         """
         self.client = client
-        self.collection_url = collection_url.rstrip("/")
+        self.collection_url = collection_url
         self.store = store
         self.collection_path = CollectionPath.parse(collection_url)
 
@@ -194,25 +194,33 @@ class CalDavSyncManager:
                 if item.ics_data:
                     items_to_save.append(item)
 
-        # TODO: Support batch store operations (save_resources / delete_resources) in LocalStore
-        for item in items_to_save:
-            resource = CalendarResource(
-                path=item.resource_path,
-                etag=item.normalized_etag,
-                ics_data=item.ics_data or "",
-                uid=item.extracted_uid,
-            )
+        new_token = (server_token or "").strip() or None
+        committed_token = False
+        try:
+            # TODO: Support batch store operations (save_resources / delete_resources) in LocalStore
+            for item in items_to_save:
+                resource = CalendarResource(
+                    path=item.resource_path,
+                    etag=item.normalized_etag,
+                    ics_data=item.ics_data or "",
+                    uid=item.extracted_uid,
+                )
 
-            if item.normalized_href not in local_etags_norm:
-                added += 1
-            elif local_etags_norm[item.normalized_href] != item.normalized_etag:
-                updated += 1
+                if item.normalized_href not in local_etags_norm:
+                    added += 1
+                elif local_etags_norm[item.normalized_href] != item.normalized_etag:
+                    updated += 1
 
-            await self.store.save_resource(resource)
+                await self.store.save_resource(resource)
+
+            if new_token is not None:
+                await self.store.set_sync_token(self.collection_path, new_token)
+                committed_token = True
+        finally:
+            if not committed_token:
+                await self.store.set_sync_token(self.collection_path, "")
 
         unmodified = max(0, len(local_etags_norm) - updated - deleted)
-        new_token = server_token or f"sync-token-{len(local_etags) + added - deleted}"
-        await self.store.set_sync_token(self.collection_path, new_token)
 
         return SyncResult(
             path_used=SyncPath.RFC_6578,
@@ -260,36 +268,36 @@ class CalDavSyncManager:
 
         added = 0
         updated = 0
-
-        if to_fetch:
-            fetched_resources = await self.client.calendar_multiget(
-                self.collection_url, hrefs=to_fetch
-            )
-            # TODO: Support batch store operations (save_resources / delete_resources) in LocalStore
-            for item in fetched_resources:
-                if not item.ics_data:
-                    continue
-
-                if item.normalized_href not in local_etags_norm:
-                    added += 1
-                else:
-                    updated += 1
-
-                res = CalendarResource(
-                    path=item.resource_path,
-                    etag=item.normalized_etag,
-                    ics_data=item.ics_data,
-                    uid=item.extracted_uid,
-                )
-                await self.store.save_resource(res)
-
         deleted = 0
-        for path_to_del in to_delete:
-            if await self.store.delete_resource(path_to_del):
-                deleted += 1
+        try:
+            if to_fetch:
+                fetched_resources = await self.client.calendar_multiget(
+                    self.collection_url, hrefs=to_fetch
+                )
+                # TODO: Support batch store operations (save_resources / delete_resources) in LocalStore
+                for item in fetched_resources:
+                    if not item.ics_data:
+                        continue
 
-        new_token = f"etag-sync-token-{len(remote_etags)}"
-        await self.store.set_sync_token(self.collection_path, new_token)
+                    if item.normalized_href not in local_etags_norm:
+                        added += 1
+                    else:
+                        updated += 1
+
+                    res = CalendarResource(
+                        path=item.resource_path,
+                        etag=item.normalized_etag,
+                        ics_data=item.ics_data,
+                        uid=item.extracted_uid,
+                    )
+                    await self.store.save_resource(res)
+
+            for path_to_del in to_delete:
+                if await self.store.delete_resource(path_to_del):
+                    deleted += 1
+        finally:
+            # Clear any prior or locally synthesized token so no fake token is persisted.
+            await self.store.set_sync_token(self.collection_path, "")
 
         return SyncResult(
             path_used=SyncPath.ETAG_DIFF,
@@ -297,7 +305,7 @@ class CalDavSyncManager:
             updated=updated,
             deleted=deleted,
             unmodified=unmodified,
-            sync_token=new_token,
+            sync_token=None,
         )
 
     async def get_calendar(self) -> Calendar:

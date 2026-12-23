@@ -2,11 +2,15 @@
 
 import xml.etree.ElementTree as ET
 
+import pytest
+
 from icaldav.engine.models import ReportMultiStatus, ReportResource
 from icaldav.xml.namespaces import DAV
 from icaldav.xml.report import (
+    SyncCollectionPage,
     build_report_response,
     parse_report_response,
+    parse_sync_collection_page,
     parse_sync_collection_response,
 )
 
@@ -166,3 +170,116 @@ def test_build_report_response_omits_507_when_not_truncated() -> None:
     assert [
         r.findtext(f"{{{DAV}}}href") for r in root.findall(f"{{{DAV}}}response")
     ] == ["/work/a.ics"]
+
+
+def test_parse_sync_collection_page_empty_and_malformed() -> None:
+    """Empty, malformed, or whitespace-token payloads return safe defaults."""
+    expected = SyncCollectionPage(resources=[], sync_token=None, has_more=False)
+    assert parse_sync_collection_page(b"") == expected
+    assert parse_sync_collection_page(b"<broken") == expected
+
+    whitespace_tok = b"""<?xml version="1.0" encoding="utf-8"?>
+    <d:multistatus xmlns:d="DAV:">
+        <d:sync-token>   </d:sync-token>
+    </d:multistatus>"""
+    assert parse_sync_collection_page(whitespace_tok) == expected
+
+
+@pytest.mark.parametrize(
+    ("resp_href", "collection_url", "expected_has_more"),
+    [
+        (
+            "\n  http://webdav.example.com/work/\n  ",
+            "http://webdav.example.com/work/",
+            True,
+        ),
+        ("/work/", "http://example.com/work", True),
+        ("/work", "work/", True),
+        ("/my%20cal%c3%a9/", "https://example.com/my calé/", True),
+        ("/user%7E1/", "https://example.com/user~1/", True),
+        ("/a%2fb/", "https://example.com/a%2Fb/", True),
+        ("/a%2Fb/", "https://example.com/a/b/", False),
+        ("/a%252Fb/", "https://example.com/a%2Fb/", False),
+        ("/a%3fb/", "https://example.com/a?b/", False),
+        ("https://example.com:443/work/", "https://example.com/work/", True),
+        ("https://example.com:9443/work/", "https://example.com/work/", False),
+        ("https://evil.example/work/", "https://example.com/work/", False),
+        ("//work/", "https://example.com/", False),
+        ("//work/", "/", False),
+        ("http://example.com:abc/work/", "http://example.com/work/", False),
+        ("///", "https://example.com/", True),
+        ("/work/sub/", "https://example.com/work/", False),
+        ("/work/sub/", None, True),
+    ],
+)
+def test_parse_sync_collection_page_507_href_matching(
+    resp_href: str,
+    collection_url: str | None,
+    expected_has_more: bool,
+) -> None:
+    """RFC 6578 §3.6: 507 truncation matches normalized collection request-URI (without requiring DAV:error)."""
+    xml_bytes = f"""<?xml version="1.0" encoding="utf-8"?>
+    <d:multistatus xmlns:d="DAV:">
+        <d:response>
+            <d:href>{resp_href}</d:href>
+            <d:status>HTTP/1.1 507 Insufficient Storage</d:status>
+        </d:response>
+        <d:sync-token>data:,1</d:sync-token>
+    </d:multistatus>""".encode()
+
+    page = parse_sync_collection_page(xml_bytes, collection_url=collection_url)
+    assert page.has_more is expected_has_more
+    assert page.sync_token == "data:,1"
+
+
+def test_parse_sync_collection_page_507_edge_cases() -> None:
+    """Verify propstat 507, multi-status, empty href are ignored and multi-href 507 matches."""
+    propstat_507 = b"""<?xml version="1.0" encoding="utf-8"?>
+    <d:multistatus xmlns:d="DAV:">
+        <d:response>
+            <d:href>/work/</d:href>
+            <d:propstat>
+                <d:prop><d:getetag/></d:prop>
+                <d:status>HTTP/1.1 507 Insufficient Storage</d:status>
+            </d:propstat>
+        </d:response>
+    </d:multistatus>"""
+    assert (
+        parse_sync_collection_page(propstat_507, collection_url="/work/").has_more
+        is False
+    )
+
+    multi_status_507 = b"""<?xml version="1.0" encoding="utf-8"?>
+    <d:multistatus xmlns:d="DAV:">
+        <d:response>
+            <d:href>/work/</d:href>
+            <d:status>HTTP/1.1 507 Insufficient Storage</d:status>
+            <d:status>HTTP/1.1 403 Forbidden</d:status>
+        </d:response>
+    </d:multistatus>"""
+    assert (
+        parse_sync_collection_page(multi_status_507, collection_url="/work/").has_more
+        is False
+    )
+
+    empty_href_507 = b"""<?xml version="1.0" encoding="utf-8"?>
+    <d:multistatus xmlns:d="DAV:">
+        <d:response>
+            <d:href>   </d:href>
+            <d:status>HTTP/1.1 507 Insufficient Storage</d:status>
+        </d:response>
+    </d:multistatus>"""
+    assert parse_sync_collection_page(empty_href_507).has_more is False
+
+    multi_href_507 = b"""<?xml version="1.0" encoding="utf-8"?>
+    <d:multistatus xmlns:d="DAV:">
+        <d:response>
+            <d:href>/other/</d:href>
+            <d:href>/work/</d:href>
+            <d:status>HTTP/1.1 507 Insufficient Storage</d:status>
+        </d:response>
+    </d:multistatus>"""
+    assert (
+        parse_sync_collection_page(multi_href_507, collection_url="/work/").has_more
+        is True
+    )
