@@ -12,7 +12,6 @@ from collections.abc import AsyncGenerator
 from dataclasses import dataclass
 
 import pytest
-from aiohttp.test_utils import TestClient, TestServer
 
 from icaldav.client.client import CalDavClient
 from icaldav.client.sync import (
@@ -20,9 +19,9 @@ from icaldav.client.sync import (
     SyncPath,
 )
 from icaldav.engine.models import ReportResource
-from icaldav.server.router import create_app
 from icaldav.store.memory import MemoryStore
 from icaldav.store.types import ResourcePath
+from tests.conftest import LoopbackHarness as BaseLoopbackHarness
 
 SAMPLE_ICS_1 = """BEGIN:VCALENDAR
 VERSION:2.0
@@ -65,7 +64,7 @@ END:VCALENDAR"""
 
 
 @dataclass
-class LoopbackHarness:
+class SyncLoopbackHarness:
     client: CalDavClient
     server_store: MemoryStore
     local_store: MemoryStore
@@ -74,33 +73,28 @@ class LoopbackHarness:
 
 
 @pytest.fixture
-async def harness() -> AsyncGenerator[LoopbackHarness]:
+async def harness(
+    loopback_harness: BaseLoopbackHarness,
+) -> AsyncGenerator[SyncLoopbackHarness]:
     """Pytest fixture setting up real server, client, and memory stores for in-process loopback testing."""
-    server_store = MemoryStore()
-    await server_store.create_collection("/work")
-
-    app = create_app(server_store, default_user="user")
-    server = TestServer(app)
-
-    async with (
-        TestClient(server) as test_http_client,
-        CalDavClient(session=test_http_client.session) as client,
-    ):
-        base_url = str(server.make_url("/work/"))
-        local_store = MemoryStore()
-        sync_manager = CalDavSyncManager(
-            client=client,
-            collection_url=base_url,
-            store=local_store,
-        )
-
-        yield LoopbackHarness(
-            client=client,
-            server_store=server_store,
+    await loopback_harness.store.create_collection("/work")
+    base_url = str(loopback_harness.server.make_url("/work/"))
+    local_store = MemoryStore()
+    sync_manager = CalDavSyncManager(
+        client=loopback_harness.client,
+        collection_url=base_url,
+        store=local_store,
+    )
+    try:
+        yield SyncLoopbackHarness(
+            client=loopback_harness.client,
+            server_store=loopback_harness.store,
             local_store=local_store,
             base_url=base_url,
             sync_manager=sync_manager,
         )
+    finally:
+        await local_store.close()
 
 
 def test_extract_uid_and_normalize_href() -> None:
@@ -115,8 +109,7 @@ def test_extract_uid_and_normalize_href() -> None:
     assert ResourcePath.parse("/").canonical == "/"
 
 
-@pytest.mark.asyncio
-async def test_path1_initial_sync(harness: LoopbackHarness) -> None:
+async def test_path1_initial_sync(harness: SyncLoopbackHarness) -> None:
     """Real Path 1 (RFC 6578 sync-collection) initial synchronization."""
     await harness.client.put_resource(f"{harness.base_url}event1.ics", SAMPLE_ICS_1)
     await harness.client.put_resource(f"{harness.base_url}event2.ics", SAMPLE_ICS_2)
@@ -132,8 +125,7 @@ async def test_path1_initial_sync(harness: LoopbackHarness) -> None:
     assert len(resources) == 2
 
 
-@pytest.mark.asyncio
-async def test_path1_incremental_sync(harness: LoopbackHarness) -> None:
+async def test_path1_incremental_sync(harness: SyncLoopbackHarness) -> None:
     """Real Path 1 incremental synchronization with updated resources."""
     await harness.client.put_resource(f"{harness.base_url}event1.ics", SAMPLE_ICS_1)
     res1 = await harness.sync_manager.sync()
@@ -151,8 +143,7 @@ async def test_path1_incremental_sync(harness: LoopbackHarness) -> None:
     assert "Updated Work Meeting" in local_res.ics_data
 
 
-@pytest.mark.asyncio
-async def test_path2_etag_diff_fallback(harness: LoopbackHarness) -> None:
+async def test_path2_etag_diff_fallback(harness: SyncLoopbackHarness) -> None:
     """Real Path 2 (ETag diffing via PROPFIND Depth 1 + calendar-multiget) synchronization."""
     await harness.client.put_resource(f"{harness.base_url}event1.ics", SAMPLE_ICS_1)
     await harness.client.put_resource(f"{harness.base_url}event2.ics", SAMPLE_ICS_2)
@@ -169,8 +160,7 @@ async def test_path2_etag_diff_fallback(harness: LoopbackHarness) -> None:
     assert len(cal.events) == 2
 
 
-@pytest.mark.asyncio
-async def test_path2_etag_diff_deletion(harness: LoopbackHarness) -> None:
+async def test_path2_etag_diff_deletion(harness: SyncLoopbackHarness) -> None:
     """Real Path 2 ETag diff detection of remote deletions."""
     await harness.client.put_resource(f"{harness.base_url}event1.ics", SAMPLE_ICS_1)
     await harness.client.put_resource(f"{harness.base_url}event2.ics", SAMPLE_ICS_2)
@@ -187,8 +177,7 @@ async def test_path2_etag_diff_deletion(harness: LoopbackHarness) -> None:
     assert len(await harness.local_store.get_resources("/work")) == 1
 
 
-@pytest.mark.asyncio
-async def test_raw_ics_immutability(harness: LoopbackHarness) -> None:
+async def test_raw_ics_immutability(harness: SyncLoopbackHarness) -> None:
     """Verify raw .ics payloads are saved verbatim through client-server loopback."""
     raw_ics = (
         "BEGIN:VCALENDAR\n"
@@ -208,8 +197,7 @@ async def test_raw_ics_immutability(harness: LoopbackHarness) -> None:
     assert local_res.ics_data == raw_ics
 
 
-@pytest.mark.asyncio
-async def test_sync_convergence(harness: LoopbackHarness) -> None:
+async def test_sync_convergence(harness: SyncLoopbackHarness) -> None:
     """Verify consecutive sync calls with no remote changes yield 0 updates/additions."""
     await harness.client.put_resource(f"{harness.base_url}event1.ics", SAMPLE_ICS_1)
 
@@ -223,8 +211,7 @@ async def test_sync_convergence(harness: LoopbackHarness) -> None:
     assert res2.unmodified == 1
 
 
-@pytest.mark.asyncio
-async def test_empty_collection_sync(harness: LoopbackHarness) -> None:
+async def test_empty_collection_sync(harness: SyncLoopbackHarness) -> None:
     """Synchronize an empty calendar collection cleanly on both paths."""
     res1 = await harness.sync_manager.sync()
     assert res1.added == 0
@@ -237,8 +224,7 @@ async def test_empty_collection_sync(harness: LoopbackHarness) -> None:
     assert res2.deleted == 0
 
 
-@pytest.mark.asyncio
-async def test_uri_trailing_slash_normalization(harness: LoopbackHarness) -> None:
+async def test_uri_trailing_slash_normalization(harness: SyncLoopbackHarness) -> None:
     """Verify collection URLs and resource paths normalize correctly."""
     await harness.client.put_resource(f"{harness.base_url}event1.ics", SAMPLE_ICS_1)
     result = await harness.sync_manager.sync()
@@ -248,9 +234,8 @@ async def test_uri_trailing_slash_normalization(harness: LoopbackHarness) -> Non
     assert res is not None
 
 
-@pytest.mark.asyncio
 async def test_recurrence_exceptions_and_multi_vevent_parse(
-    harness: LoopbackHarness,
+    harness: SyncLoopbackHarness,
 ) -> None:
     """Verify multi-VEVENT files (recurrence rules and RECURRENCE-ID exceptions) aggregate properly."""
     await harness.client.put_resource(

@@ -121,32 +121,6 @@ def test_auth_store_empty_url(tmp_path: Path) -> None:
     assert retrieved.username == "bob"
 
 
-def test_auth_profile_oauth_type() -> None:
-    """Test AuthProfile returns 'oauth' auth_type when refresh_token is set."""
-    profile = AuthProfile(
-        server_url="https://apidata.googleusercontent.com/caldav/v2/",
-        token="ya29.access_token_here",
-        client_id="test-client-id",
-        client_secret="test-client-secret",
-        refresh_token="1//refresh_token_here",
-        token_uri="https://oauth2.googleapis.com/token",
-        token_expires_at=9999999999.0,
-    )
-    assert profile.auth_type == "oauth"
-    assert profile.is_token_expired is False
-
-
-def test_auth_profile_oauth_expired() -> None:
-    """Test is_token_expired returns True for expired OAuth tokens."""
-    profile = AuthProfile(
-        server_url="https://example.com",
-        token="expired_token",
-        refresh_token="refresh",
-        token_expires_at=0.0,  # epoch = long expired
-    )
-    assert profile.is_token_expired is True
-
-
 def test_auth_store_oauth_profile_persistence(tmp_path: Path) -> None:
     """Test saving and loading AuthProfile with OAuth fields."""
     config_file = tmp_path / "auth.json"

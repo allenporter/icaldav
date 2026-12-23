@@ -1,0 +1,35 @@
+# serializer version: 1
+# name: test_build_propfind_xml
+  '''
+  <?xml version='1.0' encoding='utf-8'?>
+  <d:propfind xmlns:d="DAV:"><d:prop><d:resourcetype /><d:getetag /><d:displayname /></d:prop></d:propfind>
+  '''
+# ---
+# name: test_parse_multistatus_xml
+  list([
+    PropfindItem(
+      href='/calendars/work/',
+      propstats=list([
+        Propstat(
+          properties=dict({
+            'displayname': 'Work Calendar',
+            'is_calendar': True,
+            'is_collection': True,
+          }),
+          status_code=200,
+        ),
+      ]),
+    ),
+    PropfindItem(
+      href='/calendars/work/event1.ics',
+      propstats=list([
+        Propstat(
+          properties=dict({
+            'getetag': '"etag-123"',
+          }),
+          status_code=200,
+        ),
+      ]),
+    ),
+  ])
+# ---

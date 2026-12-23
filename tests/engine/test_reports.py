@@ -1,7 +1,5 @@
 """Unit tests for CalDAV and WebDAV REPORT evaluation functions."""
 
-import pytest
-
 from icaldav.engine.filter import CompFilter, TimeRange
 from icaldav.engine.models import (
     CalendarMultigetQuery,
@@ -35,7 +33,6 @@ END:VEVENT
 END:VCALENDAR"""
 
 
-@pytest.mark.asyncio
 async def test_evaluate_sync_collection() -> None:
     """Test sync-collection evaluation returns active resources and tombstones."""
     store = MemoryStore()
@@ -74,7 +71,6 @@ async def test_evaluate_sync_collection() -> None:
     assert del_result.deleted_hrefs == ["/work/event1.ics"]
 
 
-@pytest.mark.asyncio
 async def test_evaluate_calendar_query() -> None:
     """Test calendar-query filtering."""
     store = MemoryStore()
@@ -114,7 +110,6 @@ async def test_evaluate_calendar_query() -> None:
     assert len(result_miss.responses) == 0
 
 
-@pytest.mark.asyncio
 async def test_evaluate_calendar_multiget() -> None:
     """Test calendar-multiget retrieval."""
     store = MemoryStore()
@@ -137,7 +132,6 @@ async def test_evaluate_calendar_multiget() -> None:
     assert result.missing_hrefs == ["/work/missing.ics"]
 
 
-@pytest.mark.asyncio
 async def test_evaluate_free_busy_query_and_prefetched_resources() -> None:
     """Free-busy query evaluates stored resources and respects pre-fetched resources=[]."""
     store = MemoryStore()

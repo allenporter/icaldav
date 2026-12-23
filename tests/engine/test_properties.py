@@ -24,7 +24,6 @@ END:VEVENT
 END:VCALENDAR"""
 
 
-@pytest.mark.asyncio
 async def test_evaluate_propfind_root() -> None:
     """Test PROPFIND on the root path."""
     store = MemoryStore()
@@ -45,7 +44,6 @@ async def test_evaluate_propfind_root() -> None:
     assert ok_block.properties[PropertyTag(DAV, "resourcetype")] == ["collection"]
 
 
-@pytest.mark.asyncio
 async def test_evaluate_propfind_principal() -> None:
     """Test PROPFIND on a principal path with display_name set."""
     store = MemoryStore()
@@ -87,7 +85,6 @@ async def test_evaluate_propfind_principal() -> None:
     assert PropertyTag(DAV, "nonexistent") in err_block.properties
 
 
-@pytest.mark.asyncio
 async def test_evaluate_propfind_principal_without_displayname() -> None:
     """Test PROPFIND on a principal path where display_name is not set (404 for displayname)."""
     store = MemoryStore()
@@ -127,7 +124,6 @@ async def test_evaluate_propfind_principal_without_displayname() -> None:
     assert PropertyTag(DAV, "displayname") in err_block.properties
 
 
-@pytest.mark.asyncio
 async def test_evaluate_propfind_calendar_collection() -> None:
     """Test PROPFIND on a calendar collection."""
     store = MemoryStore()
@@ -175,7 +171,6 @@ async def test_evaluate_propfind_calendar_collection() -> None:
     assert res_ok.properties[PropertyTag(DAV, "resourcetype")] == []
 
 
-@pytest.mark.asyncio
 async def test_evaluate_propfind_resource() -> None:
     """Test PROPFIND on a single resource."""
     store = MemoryStore()
@@ -201,7 +196,6 @@ async def test_evaluate_propfind_resource() -> None:
     assert ok_block.properties[PropertyTag(DAV, "getetag")] == "etag-123"
 
 
-@pytest.mark.asyncio
 async def test_evaluate_propfind_missing_resource() -> None:
     """Test PROPFIND on a non-existent path raises FileNotFoundError."""
     store = MemoryStore()
@@ -217,7 +211,6 @@ async def test_evaluate_propfind_missing_resource() -> None:
         await evaluate_propfind(store, p_store, query)
 
 
-@pytest.mark.asyncio
 async def test_evaluate_principal_search() -> None:
     """Test principal-property-search."""
     p_store = InMemoryPrincipalStore()
@@ -249,7 +242,6 @@ async def test_evaluate_principal_search() -> None:
     assert result_default.responses[0].href == "/principals/testuser/"
 
 
-@pytest.mark.asyncio
 async def test_engine_supported_calendar_component_set_includes_vjournal() -> None:
     """Calendar collections advertise VEVENT, VTODO, and VJOURNAL."""
     store = MemoryStore()
@@ -269,7 +261,6 @@ async def test_engine_supported_calendar_component_set_includes_vjournal() -> No
     ]
 
 
-@pytest.mark.asyncio
 async def test_evaluate_propfind_max_resource_size_and_prefetched_resources() -> None:
     """Explicit max_resource_size is exposed and pre-fetched resources=[] skips extra store reads."""
     store = MemoryStore()

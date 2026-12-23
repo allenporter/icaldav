@@ -2,34 +2,25 @@
 
 import pytest
 from aiohttp import web
-from aiohttp.test_utils import TestClient, TestServer
 
 from icaldav.client.auth import AuthProfile
 from icaldav.client.client import CalDavClient
 from icaldav.client.exceptions import CalDavAuthError
-from icaldav.server.router import create_app
-from icaldav.store.memory import MemoryStore
+from tests.client.conftest import MockHttpServerFactory
+from tests.conftest import LoopbackHarness
 
 
-@pytest.mark.asyncio
-async def test_client_context_manager() -> None:
+async def test_client_context_manager(loopback_harness: LoopbackHarness) -> None:
     """Test CalDavClient lifecycle and operations using async context manager."""
-    store = MemoryStore()
-    app = create_app(store, default_user="user")
-
-    async with (
-        TestServer(app) as server,
-        TestClient(server) as test_client,
-        CalDavClient(session=test_client.session) as client,
-    ):
-        url = str(server.make_url("/work"))
-        items = await client.propfind(url, depth=0)
-        assert len(items) == 1
-        assert items[0].is_collection is True
+    url = str(loopback_harness.server.make_url("/work"))
+    items = await loopback_harness.client.propfind(url, depth=0)
+    assert len(items) == 1
+    assert items[0].is_collection is True
 
 
-@pytest.mark.asyncio
-async def test_client_auth_error_challenge_parsing() -> None:
+async def test_client_auth_error_challenge_parsing(
+    mock_http_server: MockHttpServerFactory,
+) -> None:
     """Test that 401 response with WWW-Authenticate header raises CalDavAuthError with parsed challenges."""
 
     async def handle_401(request: web.Request) -> web.Response:
@@ -38,14 +29,8 @@ async def test_client_auth_error_challenge_parsing() -> None:
         }
         return web.Response(status=401, headers=headers)
 
-    app = web.Application()
-    app.router.add_route("PROPFIND", "/protected", handle_401)
-
-    async with (
-        TestServer(app) as server,
-        TestClient(server) as test_client,
-        CalDavClient(session=test_client.session) as client,
-    ):
+    server = await mock_http_server(("PROPFIND", "/protected", handle_401))
+    async with CalDavClient() as client:
         url = str(server.make_url("/protected"))
         with pytest.raises(CalDavAuthError) as exc_info:
             await client.propfind(url)
@@ -57,7 +42,6 @@ async def test_client_auth_error_challenge_parsing() -> None:
         assert "Basic" in err.parse_schemes(err.challenges)
 
 
-@pytest.mark.asyncio
 async def test_client_with_auth_profile() -> None:
     """Test CalDavClient with basic and bearer AuthProfile instances."""
     # Basic auth profile

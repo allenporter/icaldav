@@ -11,12 +11,12 @@ from icaldav.server.router import create_app
 from icaldav.store.memory import MemoryStore
 from icaldav.store.principal import (
     InMemoryPrincipalStore,
-    PrincipalInfo,
     PrincipalStore,
 )
 from icaldav.store.sqlite import SQLiteStore
 from icaldav.store.sqlite_principal import SQLitePrincipalStore
 from icaldav.store.types import LocalStore
+from tests.conftest import ALICE_PRINCIPAL, BOB_PRINCIPAL
 
 
 @dataclass
@@ -34,20 +34,7 @@ class ComplianceHarness:
 @pytest.fixture(params=["memory", "sqlite"])
 async def harness(request: pytest.FixtureRequest) -> AsyncGenerator[ComplianceHarness]:
     """Provide a running CalDavRouter application backed by each storage engine."""
-    principals = [
-        PrincipalInfo(
-            user_id="alice",
-            principal_path="/principals/alice/",
-            calendar_home_path="/",
-            email="mailto:alice@example.com",
-        ),
-        PrincipalInfo(
-            user_id="bob",
-            principal_path="/principals/bob/",
-            calendar_home_path="/",
-            email="mailto:bob@example.com",
-        ),
-    ]
+    principals = [ALICE_PRINCIPAL, BOB_PRINCIPAL]
 
     if request.param == "memory":
         store: LocalStore = MemoryStore()
@@ -64,19 +51,20 @@ async def harness(request: pytest.FixtureRequest) -> AsyncGenerator[ComplianceHa
 
     app = create_app(store=store, principal_store=principal_store, default_user="alice")
     server = TestServer(app)
-    async with (
-        TestClient(server) as test_http_client,
-        CalDavClient(session=test_http_client.session) as client,
-    ):
-        base_url = str(server.make_url("/"))
-        yield ComplianceHarness(
-            client=client,
-            test_client=test_http_client,
-            server=server,
-            store=store,
-            principal_store=principal_store,
-            base_url=base_url,
-        )
-
-    await principal_store.close()
-    await store.close()
+    try:
+        async with (
+            TestClient(server) as test_http_client,
+            CalDavClient(session=test_http_client.session) as client,
+        ):
+            base_url = str(server.make_url("/"))
+            yield ComplianceHarness(
+                client=client,
+                test_client=test_http_client,
+                server=server,
+                store=store,
+                principal_store=principal_store,
+                base_url=base_url,
+            )
+    finally:
+        await principal_store.close()
+        await store.close()

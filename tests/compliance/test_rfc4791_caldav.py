@@ -2,8 +2,6 @@
 
 import xml.etree.ElementTree as ET
 
-import pytest
-
 from icaldav.xml.namespaces import CALDAV, DAV, XML_NS, CalDavProp, qname
 from tests.compliance.conftest import ComplianceHarness
 
@@ -45,7 +43,6 @@ SAMPLE_TODO = (
 )
 
 
-@pytest.mark.asyncio
 async def test_rfc4791_options_calendar_access(harness: ComplianceHarness) -> None:
     """RFC 4791 §5.1: Must advertise 'calendar-access' in DAV OPTIONS header."""
     resp = await harness.test_client.options("/")
@@ -55,7 +52,6 @@ async def test_rfc4791_options_calendar_access(harness: ComplianceHarness) -> No
     assert "1" in dav_header
 
 
-@pytest.mark.asyncio
 async def test_rfc4791_mkcalendar_lifecycle(harness: ComplianceHarness) -> None:
     """RFC 4791 §5.3.1: MKCALENDAR creates calendar collection; duplicate returns 405."""
     # 1. MKCALENDAR creates new collection
@@ -73,7 +69,6 @@ async def test_rfc4791_mkcalendar_lifecycle(harness: ComplianceHarness) -> None:
     assert items[0].is_calendar is True
 
 
-@pytest.mark.asyncio
 async def test_rfc4791_calendar_properties(harness: ComplianceHarness) -> None:
     """RFC 4791 §5.2.3 - §5.2.5: Advertise supported components, data format, and max size."""
     await harness.test_client.request("MKCALENDAR", "/props-test")
@@ -89,7 +84,6 @@ async def test_rfc4791_calendar_properties(harness: ComplianceHarness) -> None:
     assert len(items) == 1
 
 
-@pytest.mark.asyncio
 async def test_rfc4791_calendar_query_component_filtering(
     harness: ComplianceHarness,
 ) -> None:
@@ -118,7 +112,6 @@ async def test_rfc4791_calendar_query_component_filtering(
     assert len(journals) == 0
 
 
-@pytest.mark.asyncio
 async def test_rfc4791_calendar_query_time_range(
     harness: ComplianceHarness,
 ) -> None:
@@ -150,7 +143,6 @@ async def test_rfc4791_calendar_query_time_range(
     assert august_events[0].href == "/timerange-cal/august.ics"
 
 
-@pytest.mark.asyncio
 async def test_rfc4791_calendar_multiget(harness: ComplianceHarness) -> None:
     """RFC 4791 §7.9: calendar-multiget REPORT retrieves multiple specific resources."""
     cal_url = f"{harness.base_url}multiget-cal"
@@ -193,7 +185,6 @@ _US_EASTERN_VTIMEZONE = (
 )
 
 
-@pytest.mark.asyncio
 async def test_rfc4791_calendar_description_and_xml_lang(
     harness: ComplianceHarness,
 ) -> None:
@@ -250,7 +241,6 @@ async def test_rfc4791_calendar_description_and_xml_lang(
     )
 
 
-@pytest.mark.asyncio
 async def test_rfc4791_calendar_timezone_validation_and_query_resolution(
     harness: ComplianceHarness,
 ) -> None:

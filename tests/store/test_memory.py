@@ -1,7 +1,5 @@
 """Unit tests for MemoryStore."""
 
-import pytest
-
 from icaldav.store.memory import MemoryStore
 from icaldav.store.types import CalendarResource, ResourcePath
 
@@ -15,7 +13,6 @@ END:VEVENT
 END:VCALENDAR"""
 
 
-@pytest.mark.asyncio
 async def test_memory_store_sync_token() -> None:
     """Test setting and getting sync tokens in MemoryStore."""
     store = MemoryStore()
@@ -26,7 +23,6 @@ async def test_memory_store_sync_token() -> None:
     assert await store.get_sync_token("/work") == "token-123"
 
 
-@pytest.mark.asyncio
 async def test_memory_store_resource_crud() -> None:
     """Test saving, retrieving, etag listing, and deleting resources in MemoryStore."""
     store = MemoryStore()
@@ -62,7 +58,6 @@ async def test_memory_store_resource_crud() -> None:
     assert await store.delete_resource("/work/event1.ics") is False
 
 
-@pytest.mark.asyncio
 async def test_memory_store_get_changes_since() -> None:
     """Test delta sync changes and tombstone tracking in MemoryStore."""
     store = MemoryStore()
