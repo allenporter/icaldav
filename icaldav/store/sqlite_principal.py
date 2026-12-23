@@ -11,7 +11,9 @@ from __future__ import annotations
 import sqlite3
 from pathlib import Path
 
-from icaldav.store.sqlite import _SQLiteBase
+import aiosqlite
+
+from icaldav.store.sqlite import _SQLiteBase, _transaction_scope
 from icaldav.store.types import PrincipalInfo
 
 _UPSERT_PRINCIPAL_SQL = """
@@ -73,18 +75,24 @@ class SQLitePrincipalStore(_SQLiteBase):
         else:
             self._default_user_id = default_user_id
 
-    def _seed_initial_principals(self, conn: sqlite3.Connection) -> None:
+    async def _has_principals(self, conn: aiosqlite.Connection) -> bool:
+        async with conn.execute("SELECT 1 FROM principals LIMIT 1") as cursor:
+            return await cursor.fetchone() is not None
+
+    async def _seed_initial_principals(self, conn: aiosqlite.Connection) -> None:
         if not self._initial_principals:
             return
-        try:
+        async with _transaction_scope(conn, immediate=True):
+            if self._initialized and await self._has_principals(conn):
+                return
             has_default = any(
                 p.user_id == self._default_user_id for p in self._initial_principals
             )
             if has_default:
-                conn.execute("UPDATE principals SET is_default = 0")
+                await conn.execute("UPDATE principals SET is_default = 0")
             for p in self._initial_principals:
                 is_def = 1 if self._default_user_id == p.user_id else 0
-                conn.execute(
+                await conn.execute(
                     _UPSERT_PRINCIPAL_SQL,
                     (
                         p.user_id,
@@ -95,18 +103,14 @@ class SQLitePrincipalStore(_SQLiteBase):
                         is_def,
                     ),
                 )
-            if conn.in_transaction:
-                conn.commit()
-        except BaseException:
-            if conn.in_transaction:
-                conn.rollback()
-            raise
+        self._initialized = True
 
-    def _on_connect(self, conn: sqlite3.Connection) -> None:
-        is_empty = conn.execute("SELECT 1 FROM principals LIMIT 1").fetchone() is None
-        if not self._initialized or is_empty:
-            self._seed_initial_principals(conn)
-            self._initialized = True
+    async def _on_connect(self, conn: aiosqlite.Connection) -> None:
+        if not self._initial_principals:
+            return
+        if self._initialized and await self._has_principals(conn):
+            return
+        await self._seed_initial_principals(conn)
 
     @classmethod
     def create_single_user(
@@ -131,112 +135,109 @@ class SQLitePrincipalStore(_SQLiteBase):
             initial_principals=[p],
         )
 
-    def _sync_add_principal(self, principal: PrincipalInfo, is_default: bool) -> None:
-        conn = self._get_connection()
-        if is_default:
-            conn.execute("UPDATE principals SET is_default = 0")
-
-        conn.execute(
-            _UPSERT_PRINCIPAL_SQL,
-            (
-                principal.user_id,
-                _normalize_principal_path(principal.principal_path),
-                principal.calendar_home_path,
-                principal.email,
-                principal.display_name,
-                1 if is_default else 0,
-            ),
-        )
-        if is_default:
-            self._default_user_id = principal.user_id
-
     async def add_principal(
         self, principal: PrincipalInfo, is_default: bool = False
     ) -> None:
         """Register or update a PrincipalInfo entry in persistent SQLite storage."""
-        await self._execute_sync(self._sync_add_principal, principal, is_default)
+        async with self._acquire(write=True) as conn:
+            if is_default:
+                await conn.execute("UPDATE principals SET is_default = 0")
 
-    def _sync_get_principal(self, user_id: str | None) -> PrincipalInfo:
-        conn = self._get_connection()
-        target_id = user_id or self._default_user_id
+            await conn.execute(
+                _UPSERT_PRINCIPAL_SQL,
+                (
+                    principal.user_id,
+                    _normalize_principal_path(principal.principal_path),
+                    principal.calendar_home_path,
+                    principal.email,
+                    principal.display_name,
+                    1 if is_default else 0,
+                ),
+            )
 
-        if target_id is not None:
-            row = conn.execute(
-                """
-                SELECT user_id, principal_path, calendar_home_path, email, display_name
-                FROM principals
-                WHERE user_id = ?
-                """,
-                (target_id,),
-            ).fetchone()
-            if row is not None:
-                return _row_to_principal(row)
-            if user_id is not None:
-                raise KeyError(f"Principal for user '{user_id}' not found")
-
-        row = conn.execute(
+    async def _fetch_by_user_id(
+        self, conn: aiosqlite.Connection, user_id: str
+    ) -> PrincipalInfo | None:
+        async with conn.execute(
             """
             SELECT user_id, principal_path, calendar_home_path, email, display_name
             FROM principals
-            WHERE is_default = 1
-            LIMIT 1
-            """
-        ).fetchone()
-        if row is not None:
-            return _row_to_principal(row)
-
-        row = conn.execute(
-            """
-            SELECT user_id, principal_path, calendar_home_path, email, display_name
-            FROM principals
-            ORDER BY CASE WHEN user_id = 'user' THEN 0 ELSE 1 END, rowid ASC
-            LIMIT 1
-            """
-        ).fetchone()
-        if row is not None:
-            return _row_to_principal(row)
-
-        raise KeyError(f"Principal for user '{target_id}' not found")
+            WHERE user_id = ?
+            """,
+            (user_id,),
+        ) as cursor:
+            row = await cursor.fetchone()
+        return _row_to_principal(row) if row is not None else None
 
     async def get_principal(self, user_id: str | None = None) -> PrincipalInfo:
         """Resolve PrincipalInfo by user_id or return the default principal."""
-        return await self._execute_sync(self._sync_get_principal, user_id)
+        async with self._acquire(write=False) as conn:
+            if user_id is not None:
+                found = await self._fetch_by_user_id(conn, user_id)
+                if found is not None:
+                    return found
+                raise KeyError(f"Principal for user '{user_id}' not found")
 
-    def _sync_search_principals(self, match_str: str) -> list[PrincipalInfo]:
-        conn = self._get_connection()
-        pattern = f"%{_escape_like(match_str)}%"
-        rows = conn.execute(
-            """
-            SELECT user_id, principal_path, calendar_home_path, email, display_name
-            FROM principals
-            WHERE user_id LIKE ? ESCAPE '\\' COLLATE NOCASE
-               OR email LIKE ? ESCAPE '\\' COLLATE NOCASE
-               OR (display_name IS NOT NULL AND display_name LIKE ? ESCAPE '\\' COLLATE NOCASE)
-            ORDER BY user_id ASC
-            """,
-            (pattern, pattern, pattern),
-        ).fetchall()
-        return [_row_to_principal(row) for row in rows]
+            async with conn.execute(
+                """
+                SELECT user_id, principal_path, calendar_home_path, email, display_name
+                FROM principals
+                WHERE is_default = 1
+                LIMIT 1
+                """
+            ) as cursor:
+                row = await cursor.fetchone()
+            if row is not None:
+                return _row_to_principal(row)
+
+            if self._default_user_id is not None:
+                found = await self._fetch_by_user_id(conn, self._default_user_id)
+                if found is not None:
+                    return found
+
+            async with conn.execute(
+                """
+                SELECT user_id, principal_path, calendar_home_path, email, display_name
+                FROM principals
+                ORDER BY CASE WHEN user_id = 'user' THEN 0 ELSE 1 END, rowid ASC
+                LIMIT 1
+                """
+            ) as cursor:
+                row = await cursor.fetchone()
+            if row is not None:
+                return _row_to_principal(row)
+
+            raise KeyError(f"Principal for user '{self._default_user_id}' not found")
 
     async def search_principals(self, match_str: str) -> list[PrincipalInfo]:
         """Search registered principals matching substring in user_id, email, or display_name."""
-        return await self._execute_sync(self._sync_search_principals, match_str)
-
-    def _sync_get_principal_by_path(self, principal_path: str) -> PrincipalInfo | None:
-        conn = self._get_connection()
-        target = _normalize_principal_path(principal_path)
-        row = conn.execute(
-            """
-            SELECT user_id, principal_path, calendar_home_path, email, display_name
-            FROM principals
-            WHERE principal_path = ?
-            """,
-            (target,),
-        ).fetchone()
-        return _row_to_principal(row) if row is not None else None
+        pattern = f"%{_escape_like(match_str)}%"
+        async with self._acquire(write=False) as conn:
+            async with conn.execute(
+                """
+                SELECT user_id, principal_path, calendar_home_path, email, display_name
+                FROM principals
+                WHERE user_id LIKE ? ESCAPE '\\' COLLATE NOCASE
+                   OR email LIKE ? ESCAPE '\\' COLLATE NOCASE
+                   OR (display_name IS NOT NULL AND display_name LIKE ? ESCAPE '\\' COLLATE NOCASE)
+                ORDER BY user_id ASC
+                """,
+                (pattern, pattern, pattern),
+            ) as cursor:
+                rows = await cursor.fetchall()
+            return [_row_to_principal(row) for row in rows]
 
     async def get_principal_by_path(self, principal_path: str) -> PrincipalInfo | None:
         """Look up a registered principal by its canonical principal_path URL."""
-        return await self._execute_sync(
-            self._sync_get_principal_by_path, principal_path
-        )
+        target = _normalize_principal_path(principal_path)
+        async with self._acquire(write=False) as conn:
+            async with conn.execute(
+                """
+                SELECT user_id, principal_path, calendar_home_path, email, display_name
+                FROM principals
+                WHERE principal_path = ?
+                """,
+                (target,),
+            ) as cursor:
+                row = await cursor.fetchone()
+            return _row_to_principal(row) if row is not None else None

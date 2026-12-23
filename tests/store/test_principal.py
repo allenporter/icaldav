@@ -374,10 +374,11 @@ async def test_sqlite_principal_store_atomic_add_default_rollback() -> None:
             await store.add_principal(dup_path, is_default=True)
 
         # Alice must still be is_default = 1 in SQLite and default in store
-        conn = store._get_connection()
-        row = conn.execute(
-            "SELECT user_id FROM principals WHERE is_default = 1"
-        ).fetchone()
+        async with store._acquire(write=False) as conn:
+            async with conn.execute(
+                "SELECT user_id FROM principals WHERE is_default = 1"
+            ) as cursor:
+                row = await cursor.fetchone()
         assert row is not None
         assert row["user_id"] == "alice"
         assert (await store.get_principal()).user_id == "alice"
@@ -403,6 +404,9 @@ async def test_sqlite_principal_store_reconnect_preserves_foreign_keys(
 
     # Reconnect and verify foreign_keys pragma is ON
     assert (await store.get_principal("alice")).user_id == "alice"
-    fk_val = store._get_connection().execute("PRAGMA foreign_keys").fetchone()[0]
-    assert fk_val == 1
+    async with store._acquire(write=False) as conn:
+        async with conn.execute("PRAGMA foreign_keys") as cursor:
+            row = await cursor.fetchone()
+        assert row is not None
+        assert row[0] == 1
     await store.close()
