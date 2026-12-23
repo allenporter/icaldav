@@ -22,7 +22,46 @@ curl -s -u testuser:testpass -X MKCALENDAR http://localhost:5232/testuser/work/
 # Expected: HTTP 201
 ```
 
-## Test Sequence
+## Automated Interop & RFC Spec Harness
+
+Use [`script/check-live-server`](../../script/check-live-server) (manual developer harness, not run in CI) to run either the client interoperability suite (`tests/integration/test_caldav_interop.py`) or the raw HTTP/XML RFC compliance suites (`tests/spec/test_caldav_*_compliance.py`) against a live CalDAV server:
+
+```bash
+# Auto-launch Radicale via uvx (no Docker required) and run client interop tests:
+./script/check-live-server
+
+# Run the raw HTTP/XML RFC compliance suites against auto-launched Radicale:
+./script/check-live-server --suite spec
+
+# Run both suites side-by-side with in-process icaldav (memory + sqlite):
+./script/check-live-server --suite all --include-in-process
+
+# Point at an already-running Docker container (or any remote CalDAV server):
+./script/check-live-server --url http://localhost:5232 --username testuser --password testpass --suite all
+
+# Pass extra pytest flags (e.g. filter to sync tests):
+./script/check-live-server --suite spec -- -k sync -v
+```
+
+### Running `pytest` directly (without the wrapper script)
+
+If you prefer to manage the server yourself:
+
+```bash
+# Start Radicale via uvx (works in Kubernetes devcontainers) OR Docker:
+uvx radicale --server-hosts 127.0.0.1:5232 --auth-type none --storage-filesystem-folder /tmp/radicale-test
+# docker run -d --name radicale-test -p 5232:5232 tomsquest/docker-radicale:latest
+
+ICALDAV_LIVE_ONLY=1 \
+ICALDAV_LIVE_URL=http://127.0.0.1:5232 \
+ICALDAV_LIVE_USERNAME=testuser \
+ICALDAV_LIVE_PASSWORD=testpass \
+uv run pytest tests/integration/test_caldav_interop.py -v
+```
+
+Each test creates an isolated calendar collection under `/{username}/icaldav-test-<id>/` via `MKCALENDAR` and deletes it on teardown. Set `ICALDAV_LIVE_HOME_PATH` (or `--home-path`) if your server uses a different calendar home prefix (for example `/calendars/testuser/`).
+
+## Manual Test Sequence
 
 ### 1. PROPFIND — Empty Collection
 

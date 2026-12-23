@@ -9,11 +9,13 @@ Per `tests/spec/AGENTS.md`:
 
 from __future__ import annotations
 
+import re
 import xml.etree.ElementTree as ET
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Literal, Self
 
+import aiohttp
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
@@ -218,23 +220,52 @@ def _create_store(backend: StoreBackend) -> LocalStore:
     raise ValueError(f"Unsupported store backend: {backend!r}")
 
 
+_HREF_ELEM_RE = re.compile(
+    rb"(<(?:[A-Za-z0-9_.-]+:)?href(?:\s[^>]*)?>)(/[^<]*)(</(?:[A-Za-z0-9_.-]+:)?href>)"
+)
+
+
+def _is_xml_content_type(headers: RequestHeaders | None) -> bool:
+    if headers is None:
+        return False
+    pairs = headers.items() if isinstance(headers, Mapping) else headers
+    return any(k.lower() == "content-type" and "xml" in v.lower() for k, v in pairs)
+
+
 class CalDavWireBridge:
-    """Async context manager driving an aiohttp app over HTTP with zero fixups."""
+    """Async context manager driving an aiohttp app or external CalDAV URL with zero fixups."""
 
     def __init__(
         self,
         *,
         backend: StoreBackend | None = None,
         app: web.Application | None = None,
+        base_url: str | None = None,
+        path_prefix: str = "",
+        default_headers: Mapping[str, str] | None = None,
     ) -> None:
-        if (backend is None) == (app is None):
-            raise ValueError("Provide exactly one of `backend` or `app`")
+        modes = sum(x is not None for x in (backend, app, base_url))
+        if modes != 1:
+            raise ValueError("Provide exactly one of `backend`, `app`, or `base_url`")
         self._backend = backend
         self._custom_app = app
+        self._base_url = base_url.rstrip("/") if base_url is not None else None
+        self._path_prefix = (
+            f"/{path_prefix.strip('/')}" if path_prefix.strip("/") else ""
+        )
+        self._default_headers = {
+            "Accept-Encoding": "identity",
+            **(dict(default_headers) if default_headers else {}),
+        }
         self._store: LocalStore | None = None
         self._client: TestClient[web.Request, web.Application] | None = None
+        self._session: aiohttp.ClientSession | None = None
 
     async def __aenter__(self) -> Self:
+        if self._base_url is not None:
+            self._session = aiohttp.ClientSession(headers=self._default_headers)
+            return self
+
         if self._custom_app is not None:
             app = self._custom_app
         else:
@@ -254,12 +285,79 @@ class CalDavWireBridge:
         return self
 
     async def __aexit__(self, *exc_info: object) -> None:
-        if self._client is not None:
-            await self._client.__aexit__(None, None, None)
-            self._client = None
-        if self._store is not None:
-            await self._store.close()
-        self._store = None
+        try:
+            if self._session is not None:
+                await self._session.close()
+                self._session = None
+        finally:
+            try:
+                if self._client is not None:
+                    await self._client.__aexit__(None, None, None)
+                    self._client = None
+            finally:
+                if self._store is not None:
+                    await self._store.close()
+                    self._store = None
+
+    def _apply_prefix(self, path: str) -> str:
+        if not self._path_prefix or not path.startswith("/"):
+            return path
+        if path == self._path_prefix or path.startswith(f"{self._path_prefix}/"):
+            return path
+        return f"{self._path_prefix}{path}"
+
+    def _rewrite_outbound_headers(
+        self, headers: RequestHeaders | None
+    ) -> list[tuple[str, str]] | None:
+        if headers is None:
+            return None
+        pairs = list(headers.items()) if isinstance(headers, Mapping) else list(headers)
+        if self._base_url is None:
+            return pairs
+        rewritten: list[tuple[str, str]] = []
+        for k, v in pairs:
+            if (
+                k.lower() == "destination"
+                and v.startswith("/")
+                and not v.startswith("//")
+            ):
+                rewritten.append((k, f"{self._base_url}{self._apply_prefix(v)}"))
+            else:
+                rewritten.append((k, v))
+        return rewritten
+
+    def _rewrite_outbound_body(
+        self, body: bytes | None, headers: RequestHeaders | None
+    ) -> bytes | None:
+        if body is None or not self._path_prefix or not _is_xml_content_type(headers):
+            return body
+        prefix_bytes = self._path_prefix.encode("utf-8")
+
+        def _add_prefix(match: re.Match[bytes]) -> bytes:
+            open_tag, href_bytes, close_tag = match.groups()
+            if href_bytes == prefix_bytes or href_bytes.startswith(prefix_bytes + b"/"):
+                return match.group(0)
+            return open_tag + prefix_bytes + href_bytes + close_tag
+
+        return _HREF_ELEM_RE.sub(_add_prefix, body)
+
+    def _unmap_inbound_hrefs(
+        self, body: bytes, response_headers: Sequence[tuple[str, str]]
+    ) -> bytes:
+        """Strip virtual `path_prefix` strictly from `<*:href>` elements in XML responses."""
+        if not self._path_prefix or not _is_xml_content_type(response_headers):
+            return body
+        prefix_bytes = self._path_prefix.encode("utf-8")
+
+        def _strip_prefix(match: re.Match[bytes]) -> bytes:
+            open_tag, href_bytes, close_tag = match.groups()
+            if href_bytes == prefix_bytes:
+                return open_tag + b"/" + close_tag
+            if href_bytes.startswith(prefix_bytes + b"/"):
+                return open_tag + href_bytes[len(prefix_bytes) :] + close_tag
+            return match.group(0)
+
+        return _HREF_ELEM_RE.sub(_strip_prefix, body)
 
     async def request(
         self,
@@ -270,6 +368,27 @@ class CalDavWireBridge:
         body: bytes | None = None,
     ) -> WireResponse:
         """Send an HTTP request and return the exact verbatim WireResponse."""
+        if self._session is not None and self._base_url is not None:
+            url = f"{self._base_url}{self._apply_prefix(path)}"
+            req_headers = self._rewrite_outbound_headers(headers)
+            req_body = self._rewrite_outbound_body(body, headers)
+            async with self._session.request(
+                method,
+                url,
+                headers=req_headers,
+                data=req_body,
+                allow_redirects=False,
+                auto_decompress=False,
+            ) as resp:
+                raw_body = await resp.read()
+                resp_headers = tuple(resp.headers.items())
+                mapped_body = self._unmap_inbound_hrefs(raw_body, resp_headers)
+                return WireResponse(
+                    status=resp.status,
+                    headers=resp_headers,
+                    body=mapped_body,
+                )
+
         if self._client is None:
             raise RuntimeError("CalDavWireBridge must be entered as an async context")
         resp = await self._client.request(

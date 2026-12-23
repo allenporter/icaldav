@@ -1,0 +1,271 @@
+#!/usr/bin/env python3
+"""Run CalDAV client interop and/or RFC spec suites against a live CalDAV server.
+
+Intended for regular manual / developer interoperability checks (not run in CI).
+
+Examples:
+    # Auto-start Radicale via uvx and run client interop tests:
+    ./script/check-live-server
+
+    # Auto-start Radicale via uvx and run raw HTTP/XML RFC compliance suites:
+    ./script/check-live-server --suite spec
+
+    # Run both interop and RFC spec suites against an already-running server:
+    ./script/check-live-server --url http://localhost:5232 --username testuser --password testpass --suite all
+
+    # Forward extra pytest flags (e.g. filter to sync tests):
+    ./script/check-live-server --suite spec -- -k sync -v
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+_SPEC_LIVE_SUITES = [
+    "tests/spec/test_caldav_precond_compliance.py",
+    "tests/spec/test_caldav_proppatch_compliance.py",
+    "tests/spec/test_caldav_query_compliance.py",
+    "tests/spec/test_caldav_sync_compliance.py",
+    "tests/spec/test_caldav_copymove_compliance.py",
+]
+
+
+def _pick_free_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        return int(sock.getsockname()[1])
+
+
+def _wait_for_http(
+    url: str,
+    proc: subprocess.Popen[bytes] | None = None,
+    timeout_s: float = 15.0,
+) -> bool:
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        if proc is not None and proc.poll() is not None:
+            return False
+        try:
+            with opener.open(url, timeout=1.0):
+                return True
+        except urllib.error.HTTPError:
+            # Any direct HTTP response (e.g. 401/404/302) means the server is up.
+            return True
+        except (urllib.error.URLError, OSError):
+            time.sleep(0.2)
+    return False
+
+
+def _pytest_command(targets: list[str], extra_args: list[str]) -> list[str]:
+    if shutil.which("uv"):
+        return ["uv", "run", "pytest", *targets, *extra_args]
+    return [sys.executable, "-m", "pytest", *targets, *extra_args]
+
+
+def _parse_args(argv: list[str]) -> tuple[argparse.Namespace, list[str]]:
+    parser = argparse.ArgumentParser(
+        description="Run CalDAV interop and/or RFC spec tests against a live server."
+    )
+    parser.add_argument(
+        "--server",
+        choices=("radicale",),
+        default="radicale",
+        help="Managed local server to launch via uvx when --url is not set (default: radicale).",
+    )
+    parser.add_argument(
+        "--url",
+        default=None,
+        help="Base URL of an already-running CalDAV server (skips spawning a local server).",
+    )
+    parser.add_argument(
+        "--port",
+        type=int,
+        default=None,
+        help="Port for managed local server (defaults to an ephemeral free port).",
+    )
+    parser.add_argument(
+        "--username",
+        default="testuser",
+        help="HTTP Basic Auth username for interop tests (default: testuser).",
+    )
+    parser.add_argument(
+        "--password",
+        default="testpass",
+        help="HTTP Basic Auth password (default: testpass).",
+    )
+    parser.add_argument(
+        "--home-path",
+        default=None,
+        help="Calendar home path prefix for interop tests (default: /{username}/).",
+    )
+    parser.add_argument(
+        "--suite",
+        choices=("interop", "spec", "all"),
+        default="interop",
+        help="Test suite to run: client 'interop', raw XML 'spec', or 'all' (default: interop).",
+    )
+    parser.add_argument(
+        "--include-in-process",
+        action="store_true",
+        help="Also run tests against in-process icaldav memory/sqlite backends alongside the live server.",
+    )
+    args, extra = parser.parse_known_args(argv)
+    if extra and extra[0] == "--":
+        extra = extra[1:]
+    return args, extra
+
+
+def _resolve_targets(suite: str) -> list[str]:
+    targets: list[str] = []
+    if suite in ("interop", "all"):
+        targets.append("tests/integration/test_caldav_interop.py")
+    if suite in ("spec", "all"):
+        targets.extend(_SPEC_LIVE_SUITES)
+    return targets
+
+
+def _build_env(args: argparse.Namespace, base_url: str) -> dict[str, str]:
+    env = os.environ.copy()
+    env["ICALDAV_LIVE_URL"] = base_url
+    env["ICALDAV_LIVE_USERNAME"] = args.username
+    env["ICALDAV_LIVE_PASSWORD"] = args.password
+    if args.home_path:
+        env["ICALDAV_LIVE_HOME_PATH"] = args.home_path
+    else:
+        env.pop("ICALDAV_LIVE_HOME_PATH", None)
+
+    env["ICALDAV_SPEC_LIVE_URL"] = base_url
+    env["ICALDAV_SPEC_LIVE_PASSWORD"] = args.password
+    if args.url:
+        env["ICALDAV_SPEC_LIVE_USERNAME"] = args.username
+        if args.home_path:
+            env["ICALDAV_SPEC_LIVE_PREFIX"] = args.home_path
+        else:
+            env.pop("ICALDAV_SPEC_LIVE_PREFIX", None)
+    else:
+        # Managed Radicale runs with --auth-type none, so let each spec test allocate
+        # an isolated /spec-<uuid> user namespace without inheriting stale env vars.
+        env.pop("ICALDAV_SPEC_LIVE_USERNAME", None)
+        env.pop("ICALDAV_SPEC_LIVE_PREFIX", None)
+
+    if args.include_in_process:
+        env.pop("ICALDAV_LIVE_ONLY", None)
+        env.pop("ICALDAV_SPEC_LIVE_ONLY", None)
+    else:
+        env["ICALDAV_LIVE_ONLY"] = "1"
+        env["ICALDAV_SPEC_LIVE_ONLY"] = "1"
+    return env
+
+
+def _start_radicale(
+    port: int, storage_dir: Path, log_path: Path
+) -> subprocess.Popen[bytes]:
+    uvx = shutil.which("uvx")
+    if not uvx:
+        raise FileNotFoundError(
+            "`uvx` is required to auto-launch Radicale. "
+            "Install uv or pass --url to target an already-running server."
+        )
+    with log_path.open("wb") as log_file:
+        return subprocess.Popen(
+            [
+                uvx,
+                "radicale",
+                "--server-hosts",
+                f"127.0.0.1:{port}",
+                "--auth-type",
+                "none",
+                "--storage-filesystem-folder",
+                str(storage_dir),
+            ],
+            stdout=log_file,
+            stderr=subprocess.STDOUT,
+            start_new_session=True,
+        )
+
+
+def _stop_process(proc: subprocess.Popen[bytes] | None) -> None:
+    if proc is None or proc.poll() is not None:
+        return
+    try:
+        os.killpg(proc.pid, signal.SIGTERM)
+    except ProcessLookupError:
+        return
+    try:
+        proc.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        proc.wait(timeout=5)
+
+
+def main(argv: list[str] | None = None) -> int:
+    args, extra_pytest_args = _parse_args(sys.argv[1:] if argv is None else argv)
+    repo_root = Path(__file__).resolve().parent.parent
+    targets = _resolve_targets(args.suite)
+    pytest_args = extra_pytest_args or ["-v"]
+
+    proc: subprocess.Popen[bytes] | None = None
+    temp_dir: tempfile.TemporaryDirectory[str] | None = None
+
+    try:
+        if args.url:
+            base_url = args.url.rstrip("/")
+            server_label = f"external ({base_url})"
+        else:
+            port = args.port or _pick_free_port()
+            base_url = f"http://127.0.0.1:{port}"
+            server_label = f"uvx {args.server} ({base_url})"
+            temp_dir = tempfile.TemporaryDirectory(prefix="icaldav-radicale-")
+            storage_dir = Path(temp_dir.name) / "data"
+            storage_dir.mkdir()
+            log_path = Path(temp_dir.name) / "radicale.log"
+
+            print(f"==> Starting {server_label} ...")
+            try:
+                proc = _start_radicale(port, storage_dir, log_path)
+            except FileNotFoundError as err:
+                print(f"[ERROR] {err}", file=sys.stderr)
+                return 2
+
+            if not _wait_for_http(f"{base_url}/", proc=proc):
+                print(
+                    f"[ERROR] {server_label} failed to become ready.", file=sys.stderr
+                )
+                if log_path.exists():
+                    print(log_path.read_text(errors="replace"), file=sys.stderr)
+                return 1
+
+        env = _build_env(args, base_url)
+        cmd = _pytest_command(targets, pytest_args)
+        print(
+            "=========================================================================="
+        )
+        print(f"  Live CalDAV Harness | target: {server_label} | suite: {args.suite}")
+        print(
+            "=========================================================================="
+        )
+        res = subprocess.run(cmd, cwd=repo_root, env=env, check=False)
+        return res.returncode
+    finally:
+        _stop_process(proc)
+        if temp_dir is not None:
+            temp_dir.cleanup()
+
+
+if __name__ == "__main__":
+    sys.exit(main())
