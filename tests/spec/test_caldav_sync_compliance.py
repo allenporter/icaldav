@@ -531,3 +531,137 @@ async def test_i_sync_005_limit_truncation_507_and_convergence(
         )
         == []
     )
+
+
+def _assert_collection_507(entry: VerbatimMultiStatusEntry, has_507: bool) -> None:
+    """Assert a unique, propstat-free direct 507 entry for the collection request-URI."""
+    if has_507:
+        raise AssertionError(f"Duplicate collection 507 entry: {entry!r}")
+    if entry.propstats:
+        raise AssertionError(
+            f"Collection 507 entry must not contain propstats: {entry!r}"
+        )
+    assert len(entry.statuses) == 1 and parse_http_status_code(entry.statuses[0]) == 507
+
+
+def _assert_changed_entry(entry: VerbatimMultiStatusEntry) -> None:
+    """Assert a changed member entry has no direct status and valid propstat statuses."""
+    if entry.statuses:
+        raise AssertionError(
+            f"Changed entry {entry.href!r} must not have direct status: {entry!r}"
+        )
+    for ps in entry.propstats:
+        assert (
+            len(ps.statuses) == 1 and parse_http_status_code(ps.statuses[0]) is not None
+        )
+
+
+def _classify_sync_page(
+    body: bytes, collection_href: str
+) -> tuple[list[str], list[str], bool, str | None]:
+    """Extract changed hrefs, removed 404 hrefs, 507 flag, and sync_token strictly."""
+    ms = parse_multistatus_verbatim(body)
+    changed: list[str] = []
+    removed: list[str] = []
+    has_507 = False
+    for entry in ms.entries:
+        assert entry.href is not None
+        if entry.href == collection_href:
+            _assert_collection_507(entry, has_507)
+            has_507 = True
+        elif entry.propstats:
+            _assert_changed_entry(entry)
+            changed.append(entry.href)
+        elif (
+            len(entry.statuses) == 1
+            and parse_http_status_code(entry.statuses[0]) == 404
+        ):
+            removed.append(entry.href)
+        else:
+            raise AssertionError(f"Malformed sync-collection entry: {entry!r}")
+    return changed, removed, has_507, ms.sync_token
+
+
+async def test_i_sync_005_delta_pagination_mixed_entries_non_alpha_order(
+    bridge: CalDavWireBridge,
+) -> None:
+    """I-SYNC-005: paginated delta sync with non-alphabetical changed and deleted entries converges."""
+    assert (await bridge.request("MKCALENDAR", "/work/")).status == 201
+    for name, uid in (("z.ics", "u-z"), ("m.ics", "u-m"), ("a.ics", "u-a")):
+        assert (
+            await bridge.request(
+                "PUT",
+                f"/work/{name}",
+                headers=ICS_HEADERS,
+                body=_make_ics(uid, name),
+            )
+        ).status == 201
+
+    init_rep = await bridge.request(
+        "REPORT",
+        "/work/",
+        headers={"Depth": "0", "Content-Type": "application/xml"},
+        body=_build_sync_body(),
+    )
+    assert init_rep.status == 207
+    token = parse_multistatus_verbatim(init_rep.body).sync_token
+    assert token is not None
+
+    # Non-alphabetical delta: modify z, delete m, create b
+    assert (
+        await bridge.request(
+            "PUT",
+            "/work/z.ics",
+            headers=ICS_HEADERS,
+            body=_make_ics("u-z", "updated"),
+        )
+    ).status in (200, 204)
+    assert (await bridge.request("DELETE", "/work/m.ics")).status in (200, 204)
+    assert (
+        await bridge.request(
+            "PUT",
+            "/work/b.ics",
+            headers=ICS_HEADERS,
+            body=_make_ics("u-b", "new"),
+        )
+    ).status == 201
+
+    pages: list[dict[str, object]] = []
+    all_changed: list[str] = []
+    all_removed: list[str] = []
+    for _ in range(5):
+        rep = await bridge.request(
+            "REPORT",
+            "/work/",
+            headers={"Depth": "0", "Content-Type": "application/xml"},
+            body=_build_sync_body(token, limit=2),
+        )
+        assert rep.status == 207
+        changed, removed, has_507, next_token = _classify_sync_page(rep.body, "/work/")
+        all_changed.extend(changed)
+        all_removed.extend(removed)
+        pages.append(
+            {
+                "status": rep.status,
+                "member_hrefs": [*changed, *removed],
+                "has_collection_507": has_507,
+                "sync_token": next_token,
+            }
+        )
+        if not has_507 or next_token is None or next_token == token:
+            break
+        token = next_token
+
+    expected = ["/work/z.ics", "/work/m.ics", "/work/b.ics"]
+    assert (
+        evaluate_raw(
+            "sync_limit_truncation_and_convergence",
+            policy=ICALDAV_SERVER_POLICY,
+            before={"collection_href": "/work/", "expected_hrefs": expected},
+            operation={"limit": 2},
+            response={"pages": pages},
+        )
+        == []
+    )
+    assert set(all_changed) == {"/work/z.ics", "/work/b.ics"}
+    assert set(all_removed) == {"/work/m.ics"}
