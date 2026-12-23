@@ -210,6 +210,7 @@ class SQLiteStore(_SQLiteBase):
     def _sync_set_sync_token(self, coll_str: str, token: str) -> None:
         conn = self._get_connection()
         if not (token_clean := token.strip()):
+            # Store '' (not NULL) so get_sync_token returns None instead of synthesizing a local data:, token.
             conn.execute(
                 "UPDATE collections SET custom_sync_token = '' WHERE path = ?",
                 (coll_str,),

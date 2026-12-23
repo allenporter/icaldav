@@ -13,6 +13,7 @@ from __future__ import annotations
 import xml.etree.ElementTree as ET
 from collections.abc import Sequence
 from dataclasses import dataclass
+from typing import NamedTuple
 
 from yarl import URL
 
@@ -571,10 +572,15 @@ def parse_report_response(xml_bytes: bytes) -> list[ReportResource]:
     return _parse_report_responses(root) if root is not None else []
 
 
-def _parse_href_target(
-    raw: str,
-) -> tuple[tuple[str, str, int | None] | None, str] | None:
-    """Parse an href or URL into `(origin, canonical_path)`, or None if empty/invalid."""
+class _HrefTarget(NamedTuple):
+    scheme: str | None
+    host: str | None
+    port: int | None
+    path: str
+
+
+def _parse_href_target(raw: str) -> _HrefTarget | None:
+    """Parse an href or URL into a canonical `_HrefTarget`, or None if empty/invalid."""
     cleaned = raw.strip()
     if not cleaned:
         return None
@@ -582,67 +588,87 @@ def _parse_href_target(
         parsed = URL(cleaned)
     except ValueError:
         return None
-    origin = (
-        (parsed.scheme, parsed.host or "", parsed.port)
-        if parsed.scheme or parsed.host
-        else None
-    )
+    has_origin = bool(parsed.scheme or parsed.host)
     path = parsed.raw_path
     if not path.startswith("/"):
         path = f"/{path}"
-    return origin, path.rstrip("/") or "/"
+    return _HrefTarget(
+        scheme=parsed.scheme if has_origin else None,
+        host=(parsed.host or "") if has_origin else None,
+        port=parsed.port if has_origin else None,
+        path=path.rstrip("/") or "/",
+    )
 
 
-def _href_matches_target(
-    href_target: tuple[tuple[str, str, int | None] | None, str],
-    expected_target: tuple[tuple[str, str, int | None] | None, str],
-) -> bool:
-    """Return True when `href_target` matches `expected_target` path and compatible origin."""
-    href_origin, href_path = href_target
-    exp_origin, exp_path = expected_target
-    if href_path != exp_path:
+def _href_matches_target(href: _HrefTarget, expected: _HrefTarget) -> bool:
+    """Return True when `href` matches `expected` path and compatible origin."""
+    if href.path != expected.path:
         return False
-    if href_origin is not None and exp_origin is not None:
-        return href_origin == exp_origin
+    href_has_origin = href.scheme is not None or href.host is not None
+    exp_has_origin = expected.scheme is not None or expected.host is not None
+    if href_has_origin and exp_has_origin:
+        return (href.scheme, href.host, href.port) == (
+            expected.scheme,
+            expected.host,
+            expected.port,
+        )
     # Reject scheme-relative authority hrefs like `//work/` against a path-only target.
-    if href_origin is not None and href_origin[0] == "":
-        return False
-    return True
+    return not (href_has_origin and href.scheme == "")
 
 
-def _is_truncation_response(
-    resp_elem: ET.Element,
-    expected_target: tuple[tuple[str, str, int | None] | None, str] | None,
+def _matches_truncation_hrefs(
+    hrefs: list[str], expected_target: _HrefTarget | None
 ) -> bool:
-    """Return True if `<DAV:response>` signals RFC 6578 §3.6 507 truncation."""
-    hrefs: list[str] = []
-    status_codes: list[int] = []
-    for child in resp_elem:
-        tag = strip_ns(child.tag)
-        if tag == DavTag.PROPSTAT:
-            return False
-        if tag == DavTag.HREF and child.text:
-            hrefs.append(child.text)
-        elif tag == DavTag.STATUS:
-            status_codes.append(parse_http_status(child.text, default=0))
-    if status_codes != [507]:
-        return False
-    parsed_hrefs = [t for h in hrefs if (t := _parse_href_target(h)) is not None]
-    if not parsed_hrefs:
+    """Return True if any non-empty href in a 507 response matches `expected_target`."""
+    parsed = [t for h in hrefs if (t := _parse_href_target(h)) is not None]
+    if not parsed:
         return False
     if expected_target is None:
         return True
-    return any(_href_matches_target(t, expected_target) for t in parsed_hrefs)
+    return any(_href_matches_target(t, expected_target) for t in parsed)
 
 
-def _extract_sync_token(root: ET.Element) -> str | None:
-    """Return the first non-empty trimmed `<DAV:sync-token>` text under `root`."""
-    for child in root:
-        if strip_ns(child.tag) == DavProp.SYNC_TOKEN and child.text:
-            token = child.text.strip()
-            if token:
-                return token
-    return None
+def _parse_sync_response(
+    resp_elem: ET.Element,
+    expected_target: _HrefTarget | None,
+    *,
+    check_truncation: bool,
+) -> tuple[ReportResource | None, bool]:
+    """Parse one `<DAV:response>` in a single pass for both resource data and 507 truncation."""
+    hrefs: list[str] = []
+    etag = ""
+    ics_data: str | None = None
+    is_ok = False
+    has_propstat = False
+    status_codes: list[int] = []
+
+    for child in resp_elem:
+        tag = strip_ns(child.tag)
+        if tag == DavTag.HREF and child.text:
+            hrefs.append(child.text)
+        elif tag == DavTag.PROPSTAT:
+            has_propstat = True
+            ps_ok, ps_prop = _extract_ok_propstat(child)
+            if ps_ok:
+                is_ok = True
+                if ps_prop is not None:
+                    etag, ics_data = _extract_report_props(ps_prop, etag, ics_data)
+        elif check_truncation and tag == DavTag.STATUS:
+            status_codes.append(parse_http_status(child.text, default=0))
+
+    last_href = hrefs[-1].strip() if hrefs else ""
+    resource = (
+        ReportResource(href=last_href, etag=etag, ics_data=ics_data)
+        if (last_href and is_ok)
+        else None
+    )
+    is_truncated = (
+        check_truncation
+        and not has_propstat
+        and status_codes == [507]
+        and _matches_truncation_hrefs(hrefs, expected_target)
+    )
+    return resource, is_truncated
 
 
 def parse_sync_collection_page(
@@ -661,20 +687,30 @@ def parse_sync_collection_page(
     if root is None:
         return SyncCollectionPage(resources=[], sync_token=None, has_more=False)
 
-    resources = _parse_report_responses(root)
-    sync_token = _extract_sync_token(root)
     expected_target = (
         _parse_href_target(collection_url) if collection_url is not None else None
     )
-    has_more = (
-        False
-        if collection_url is not None and expected_target is None
-        else any(
-            _is_truncation_response(child, expected_target)
-            for child in root
-            if strip_ns(child.tag) == DavTag.RESPONSE
-        )
-    )
+    can_match_truncation = collection_url is None or expected_target is not None
+    resources: list[ReportResource] = []
+    sync_token: str | None = None
+    has_more = False
+
+    for child in root:
+        tag = strip_ns(child.tag)
+        if tag == DavTag.RESPONSE:
+            resource, truncated = _parse_sync_response(
+                child,
+                expected_target,
+                check_truncation=can_match_truncation and not has_more,
+            )
+            if resource is not None:
+                resources.append(resource)
+            if truncated:
+                has_more = True
+        elif tag == DavProp.SYNC_TOKEN and sync_token is None and child.text:
+            if token := child.text.strip():
+                sync_token = token
+
     return SyncCollectionPage(
         resources=resources, sync_token=sync_token, has_more=has_more
     )

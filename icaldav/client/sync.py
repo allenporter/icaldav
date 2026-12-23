@@ -152,6 +152,17 @@ class CalDavSyncManager:
 
         return await self._sync_via_etag_diff()
 
+    async def _clear_sync_token_best_effort(self) -> None:
+        """Clear any locally synthesized sync token after a failed write without masking the error."""
+        try:
+            await self.store.set_sync_token(self.collection_path, "")
+        except Exception:
+            _LOGGER.debug(
+                "Failed to clear sync token for %s after sync error",
+                self.collection_path,
+                exc_info=True,
+            )
+
     async def _sync_via_sync_collection(self) -> SyncResult:
         """Execute incremental sync using RFC 6578 WebDAV Collection Synchronization."""
         stored_token = await self.store.get_sync_token(self.collection_path) or ""
@@ -194,8 +205,6 @@ class CalDavSyncManager:
                 if item.ics_data:
                     items_to_save.append(item)
 
-        new_token = (server_token or "").strip() or None
-        committed_token = False
         try:
             # TODO: Support batch store operations (save_resources / delete_resources) in LocalStore
             for item in items_to_save:
@@ -212,15 +221,13 @@ class CalDavSyncManager:
                     updated += 1
 
                 await self.store.save_resource(resource)
-
-            if new_token is not None:
-                await self.store.set_sync_token(self.collection_path, new_token)
-                committed_token = True
-        finally:
-            if not committed_token:
-                await self.store.set_sync_token(self.collection_path, "")
+        except BaseException:
+            await self._clear_sync_token_best_effort()
+            raise
 
         unmodified = max(0, len(local_etags_norm) - updated - deleted)
+        new_token = (server_token or "").strip() or None
+        await self.store.set_sync_token(self.collection_path, new_token or "")
 
         return SyncResult(
             path_used=SyncPath.RFC_6578,
@@ -295,9 +302,12 @@ class CalDavSyncManager:
             for path_to_del in to_delete:
                 if await self.store.delete_resource(path_to_del):
                     deleted += 1
-        finally:
-            # Clear any prior or locally synthesized token so no fake token is persisted.
-            await self.store.set_sync_token(self.collection_path, "")
+        except BaseException:
+            await self._clear_sync_token_best_effort()
+            raise
+
+        # Clear any prior or locally synthesized token so ETag diffing never leaves a fake token.
+        await self.store.set_sync_token(self.collection_path, "")
 
         return SyncResult(
             path_used=SyncPath.ETAG_DIFF,

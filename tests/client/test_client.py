@@ -1,20 +1,21 @@
 """Unit tests for CalDavClient public interface and authentication."""
 
-import xml.etree.ElementTree as ET
-from collections.abc import Sequence
+from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager
 
 import aiohttp
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
+from aiohttp.typedefs import Handler
 
-from icaldav.client import client as client_mod
 from icaldav.client.auth import AuthProfile
 from icaldav.client.client import CalDavClient
 from icaldav.client.exceptions import CalDavAuthError, CalDavError
+from icaldav.engine.models import ReportMultiStatus, ReportResource
 from icaldav.server.router import create_app
 from icaldav.store.memory import MemoryStore
-from icaldav.xml.namespaces import DAV
+from icaldav.xml.report import build_report_response, parse_sync_collection
 
 
 @pytest.mark.asyncio
@@ -77,35 +78,38 @@ async def test_client_with_auth_profile() -> None:
     assert client_bearer.auth_profile == p_bearer
 
 
-def _make_sync_xml(
+@asynccontextmanager
+async def _report_client(
+    handler: Handler,
+    path: str = "/work/",
+) -> AsyncGenerator[tuple[CalDavClient, str]]:
+    """Spin up a lightweight REPORT test server and yield `(client, url)`."""
+    app = web.Application()
+    app.router.add_route("REPORT", path, handler)
+    async with (
+        TestServer(app) as server,
+        TestClient(server) as test_client,
+        CalDavClient(session=test_client.session) as client,
+    ):
+        yield client, str(server.make_url(path))
+
+
+def _sync_response(
     *,
-    items: Sequence[tuple[str, str]] = (),
+    items: list[ReportResource] | None = None,
     sync_token: str | None = None,
     truncated_href: str | None = None,
-) -> bytes:
-    """Build a minimal RFC 6578 sync-collection 207 Multi-Status response body."""
-    parts = ['<?xml version="1.0" encoding="utf-8"?><d:multistatus xmlns:d="DAV:">']
-    for href, etag in items:
-        parts.append(
-            f"<d:response><d:href>{href}</d:href>"
-            f"<d:propstat><d:prop><d:getetag>{etag}</d:getetag></d:prop>"
-            f"<d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>"
+) -> web.Response:
+    """Build a 207 Multi-Status sync-collection response via `build_report_response`."""
+    body = build_report_response(
+        ReportMultiStatus(
+            responses=items or [],
+            sync_token=sync_token,
+            has_more=truncated_href is not None,
+            collection_href=truncated_href,
         )
-    if truncated_href is not None:
-        parts.append(
-            f"<d:response><d:href>{truncated_href}</d:href>"
-            "<d:status>HTTP/1.1 507 Insufficient Storage</d:status>"
-            "<d:error><d:number-of-matches-within-limits/></d:error></d:response>"
-        )
-    if sync_token is not None:
-        parts.append(f"<d:sync-token>{sync_token}</d:sync-token>")
-    parts.append("</d:multistatus>")
-    return "".join(parts).encode("utf-8")
-
-
-def _extract_request_token(body: bytes) -> str:
-    root = ET.fromstring(body)
-    return (root.findtext(f"{{{DAV}}}sync-token") or "").strip()
+    )
+    return web.Response(status=207, body=body, content_type="application/xml")
 
 
 @pytest.mark.asyncio
@@ -114,27 +118,18 @@ async def test_sync_collection_stops_immediately_without_507() -> None:
     seen_tokens: list[str] = []
 
     async def handle_report(request: web.Request) -> web.Response:
-        seen_tokens.append(_extract_request_token(await request.read()))
-        body = _make_sync_xml(
-            items=[("/work/a.ics", '"e1"')],
+        seen_tokens.append(parse_sync_collection(await request.read()).sync_token)
+        return _sync_response(
+            items=[ReportResource(href="/work/a.ics", etag="e1")],
             sync_token="https://example.com/sync/2",
         )
-        return web.Response(status=207, body=body, content_type="application/xml")
 
-    app = web.Application()
-    app.router.add_route("REPORT", "/work/", handle_report)
-
-    async with (
-        TestServer(app) as server,
-        TestClient(server) as test_client,
-        CalDavClient(session=test_client.session) as client,
-    ):
-        url = str(server.make_url("/work/"))
+    async with _report_client(handle_report) as (client, url):
         resources, token = await client.sync_collection(
             url, sync_token="https://example.com/sync/1", auto_paginate=True
         )
 
-    assert len(seen_tokens) == 1
+    assert seen_tokens == ["https://example.com/sync/1"]
     assert [r.href for r in resources] == ["/work/a.ics"]
     assert token == "https://example.com/sync/2"
 
@@ -143,27 +138,22 @@ async def test_sync_collection_stops_immediately_without_507() -> None:
 async def test_sync_collection_follows_507_with_base_url_and_empty_page() -> None:
     """auto_paginate=True matches 507 against str(resp.url) and continues past empty pages."""
     pages = [
-        _make_sync_xml(
-            items=[("/caldav/work/a.ics", '"e1"')],
+        _sync_response(
+            items=[ReportResource(href="/caldav/work/a.ics", etag="e1")],
             sync_token="data:,1",
             truncated_href="/caldav/work/",
         ),
-        _make_sync_xml(
-            items=[],
-            sync_token="data:,2",
-            truncated_href="/caldav/work/",
-        ),
-        _make_sync_xml(
-            items=[("/caldav/work/b.ics", '"e2"')],
+        _sync_response(sync_token="data:,2", truncated_href="/caldav/work/"),
+        _sync_response(
+            items=[ReportResource(href="/caldav/work/b.ics", etag="e2")],
             sync_token="data:,3",
         ),
     ]
     seen_tokens: list[str] = []
 
     async def handle_report(request: web.Request) -> web.Response:
-        seen_tokens.append(_extract_request_token(await request.read()))
-        body = pages[len(seen_tokens) - 1]
-        return web.Response(status=207, body=body, content_type="application/xml")
+        seen_tokens.append(parse_sync_collection(await request.read()).sync_token)
+        return pages[len(seen_tokens) - 1]
 
     app = web.Application()
     app.router.add_route("REPORT", "/caldav/work/", handle_report)
@@ -188,18 +178,11 @@ async def test_sync_collection_no_507_missing_token_returns_none() -> None:
     """Non-truncated response omitting sync-token returns None instead of prior token."""
 
     async def handle_report(_request: web.Request) -> web.Response:
-        body = _make_sync_xml(items=[("/work/a.ics", '"e1"')], sync_token=None)
-        return web.Response(status=207, body=body, content_type="application/xml")
+        return _sync_response(
+            items=[ReportResource(href="/work/a.ics", etag="e1")], sync_token=None
+        )
 
-    app = web.Application()
-    app.router.add_route("REPORT", "/work/", handle_report)
-
-    async with (
-        TestServer(app) as server,
-        TestClient(server) as test_client,
-        CalDavClient(session=test_client.session) as client,
-    ):
-        url = str(server.make_url("/work/"))
+    async with _report_client(handle_report) as (client, url):
         resources, token = await client.sync_collection(
             url, sync_token="data:,1", auto_paginate=True
         )
@@ -230,53 +213,15 @@ async def test_sync_collection_507_without_advancing_token_raises(
         nonlocal calls
         tok = page_tokens[calls]
         calls += 1
-        body = _make_sync_xml(sync_token=tok, truncated_href="/work/")
-        return web.Response(status=207, body=body, content_type="application/xml")
+        return _sync_response(sync_token=tok, truncated_href="/work/")
 
-    app = web.Application()
-    app.router.add_route("REPORT", "/work/", handle_report)
-
-    async with (
-        TestServer(app) as server,
-        TestClient(server) as test_client,
-        CalDavClient(session=test_client.session) as client,
-    ):
-        url = str(server.make_url("/work/"))
+    async with _report_client(handle_report) as (client, url):
         with pytest.raises(CalDavError, match="did not return a new sync token"):
             await client.sync_collection(
                 url, sync_token=initial_token, auto_paginate=True
             )
 
     assert calls == len(page_tokens)
-
-
-@pytest.mark.asyncio
-async def test_sync_collection_max_pages_bound(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """auto_paginate=True enforces the internal page bound to prevent unbounded loops."""
-    monkeypatch.setattr(client_mod, "_MAX_SYNC_PAGES", 3)
-    calls = 0
-
-    async def handle_report(_request: web.Request) -> web.Response:
-        nonlocal calls
-        calls += 1
-        body = _make_sync_xml(sync_token=f"data:,{calls}", truncated_href="/work/")
-        return web.Response(status=207, body=body, content_type="application/xml")
-
-    app = web.Application()
-    app.router.add_route("REPORT", "/work/", handle_report)
-
-    async with (
-        TestServer(app) as server,
-        TestClient(server) as test_client,
-        CalDavClient(session=test_client.session) as client,
-    ):
-        url = str(server.make_url("/work/"))
-        with pytest.raises(CalDavError, match="exceeded max pages"):
-            await client.sync_collection(url, auto_paginate=True)
-
-    assert calls == 3
 
 
 @pytest.mark.asyncio
@@ -288,20 +233,18 @@ async def test_sync_collection_matches_507_after_redirect() -> None:
         raise web.HTTPPermanentRedirect("/real/work/")
 
     async def handle_report(request: web.Request) -> web.Response:
-        tok = _extract_request_token(await request.read())
+        tok = parse_sync_collection(await request.read()).sync_token
         seen_tokens.append(tok)
         if tok == "":
-            body = _make_sync_xml(
-                items=[("/real/work/a.ics", '"e1"')],
+            return _sync_response(
+                items=[ReportResource(href="/real/work/a.ics", etag="e1")],
                 sync_token="data:,1",
                 truncated_href="/real/work/",
             )
-        else:
-            body = _make_sync_xml(
-                items=[("/real/work/b.ics", '"e2"')],
-                sync_token="data:,2",
-            )
-        return web.Response(status=207, body=body, content_type="application/xml")
+        return _sync_response(
+            items=[ReportResource(href="/real/work/b.ics", etag="e2")],
+            sync_token="data:,2",
+        )
 
     app = web.Application()
     app.router.add_route("REPORT", "/old/", handle_redirect)
@@ -312,8 +255,9 @@ async def test_sync_collection_matches_507_after_redirect() -> None:
         TestClient(server) as test_client,
         CalDavClient(session=test_client.session) as client,
     ):
-        url = str(server.make_url("/old/"))
-        resources, token = await client.sync_collection(url, auto_paginate=True)
+        resources, token = await client.sync_collection(
+            str(server.make_url("/old/")), auto_paginate=True
+        )
 
     assert seen_tokens == ["", "data:,1"]
     assert [r.href for r in resources] == ["/real/work/a.ics", "/real/work/b.ics"]

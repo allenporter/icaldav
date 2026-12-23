@@ -231,7 +231,7 @@ class LocalStore(Protocol):
 
         Args:
             collection: CollectionPath object for the calendar collection.
-            token: The new sync token string.
+            token: The new sync token string, or empty/whitespace string to clear it.
         """
         ...
 

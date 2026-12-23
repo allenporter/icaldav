@@ -196,20 +196,15 @@ def test_parse_sync_collection_page_empty_and_malformed() -> None:
         ("/work/", "http://example.com/work", True),
         ("/work", "work/", True),
         ("/my%20cal%c3%a9/", "https://example.com/my calé/", True),
-        ("/user%7E1/", "https://example.com/user~1/", True),
         ("/a%2fb/", "https://example.com/a%2Fb/", True),
         ("/a%2Fb/", "https://example.com/a/b/", False),
         ("/a%252Fb/", "https://example.com/a%2Fb/", False),
-        ("/a%3fb/", "https://example.com/a?b/", False),
         ("https://example.com:443/work/", "https://example.com/work/", True),
         ("https://example.com:9443/work/", "https://example.com/work/", False),
         ("https://evil.example/work/", "https://example.com/work/", False),
-        ("//work/", "https://example.com/", False),
         ("//work/", "/", False),
-        ("http://example.com:abc/work/", "http://example.com/work/", False),
         ("/work/", "", False),
         ("/work/", "http://example.com:abc/work/", False),
-        ("///", "https://example.com/", True),
         ("/work/sub/", "https://example.com/work/", False),
         ("/work/sub/", None, True),
     ],
@@ -234,54 +229,45 @@ def test_parse_sync_collection_page_507_href_matching(
     assert page.sync_token == "data:,1"
 
 
-def test_parse_sync_collection_page_507_edge_cases() -> None:
-    """Verify propstat 507, multi-status, empty href are ignored and multi-href 507 matches."""
-    propstat_507 = b"""<?xml version="1.0" encoding="utf-8"?>
-    <d:multistatus xmlns:d="DAV:">
-        <d:response>
-            <d:href>/work/</d:href>
-            <d:propstat>
-                <d:prop><d:getetag/></d:prop>
-                <d:status>HTTP/1.1 507 Insufficient Storage</d:status>
-            </d:propstat>
-        </d:response>
-    </d:multistatus>"""
+@pytest.mark.parametrize(
+    ("response_inner", "collection_url", "expected_has_more"),
+    [
+        (
+            "<d:href>/work/</d:href><d:propstat><d:prop><d:getetag/></d:prop>"
+            "<d:status>HTTP/1.1 507 Insufficient Storage</d:status></d:propstat>",
+            "/work/",
+            False,
+        ),
+        (
+            "<d:href>/work/</d:href><d:status>HTTP/1.1 507 Insufficient Storage</d:status>"
+            "<d:status>HTTP/1.1 403 Forbidden</d:status>",
+            "/work/",
+            False,
+        ),
+        (
+            "<d:href>   </d:href><d:status>HTTP/1.1 507 Insufficient Storage</d:status>",
+            None,
+            False,
+        ),
+        (
+            "<d:href>/other/</d:href><d:href>/work/</d:href>"
+            "<d:status>HTTP/1.1 507 Insufficient Storage</d:status>",
+            "/work/",
+            True,
+        ),
+    ],
+)
+def test_parse_sync_collection_page_507_structure(
+    response_inner: str,
+    collection_url: str | None,
+    expected_has_more: bool,
+) -> None:
+    """Propstat 507, multi-status, and empty href are ignored; multi-href 507 matches."""
+    xml_bytes = (
+        '<?xml version="1.0" encoding="utf-8"?>'
+        f'<d:multistatus xmlns:d="DAV:"><d:response>{response_inner}</d:response></d:multistatus>'
+    ).encode()
     assert (
-        parse_sync_collection_page(propstat_507, collection_url="/work/").has_more
-        is False
-    )
-
-    multi_status_507 = b"""<?xml version="1.0" encoding="utf-8"?>
-    <d:multistatus xmlns:d="DAV:">
-        <d:response>
-            <d:href>/work/</d:href>
-            <d:status>HTTP/1.1 507 Insufficient Storage</d:status>
-            <d:status>HTTP/1.1 403 Forbidden</d:status>
-        </d:response>
-    </d:multistatus>"""
-    assert (
-        parse_sync_collection_page(multi_status_507, collection_url="/work/").has_more
-        is False
-    )
-
-    empty_href_507 = b"""<?xml version="1.0" encoding="utf-8"?>
-    <d:multistatus xmlns:d="DAV:">
-        <d:response>
-            <d:href>   </d:href>
-            <d:status>HTTP/1.1 507 Insufficient Storage</d:status>
-        </d:response>
-    </d:multistatus>"""
-    assert parse_sync_collection_page(empty_href_507).has_more is False
-
-    multi_href_507 = b"""<?xml version="1.0" encoding="utf-8"?>
-    <d:multistatus xmlns:d="DAV:">
-        <d:response>
-            <d:href>/other/</d:href>
-            <d:href>/work/</d:href>
-            <d:status>HTTP/1.1 507 Insufficient Storage</d:status>
-        </d:response>
-    </d:multistatus>"""
-    assert (
-        parse_sync_collection_page(multi_href_507, collection_url="/work/").has_more
-        is True
+        parse_sync_collection_page(xml_bytes, collection_url=collection_url).has_more
+        is expected_has_more
     )

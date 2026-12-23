@@ -571,7 +571,7 @@ class CalDavClient:
 
         Raises:
             CalDavError: If auto_paginate is True and a 507-truncated page omits/repeats sync_token
-                or pagination exceeds the internal page limit.
+                or pagination exceeds the maximum page limit.
         """
         if not auto_paginate:
             page = await self._sync_collection_page(url, sync_token, limit)
