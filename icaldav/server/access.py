@@ -22,9 +22,8 @@ USER_REQUEST_KEY: web.RequestKey[str] = web.RequestKey("user", str)
 
 def current_user(request: web.Request) -> str | None:
     """Return the authenticated user id attached to `request`, or None."""
-    if USER_REQUEST_KEY in request:
-        return request[USER_REQUEST_KEY]
-    return request.get("user")
+    raw = request.get(USER_REQUEST_KEY)
+    return raw if isinstance(raw, str) and raw.strip() else None
 
 
 def collection_href(coll: CollectionPath) -> str:
@@ -37,21 +36,23 @@ def collection_href(coll: CollectionPath) -> str:
 async def _resolve_principal_hrefs(
     principal_store: PrincipalStore,
     user_id: str | None,
-) -> tuple[str, str | None]:
+) -> tuple[str, str | None] | None:
     """Resolve `(owner_href, caller_href)` once per request or listing.
 
-    Unauthenticated requests (`user_id is None`) resolve `caller_href` to `None`
-    so RFC 3744 §5.5.1 `DAV:unauthenticated` matching applies and ACLs fail closed.
+    - Unauthenticated requests (`user_id is None` or blank) return
+      `(owner_href, None)` so RFC 3744 §5.5.1 `DAV:unauthenticated` matching
+      applies and ACLs fail closed.
+    - Authenticated requests whose `user_id` is not registered in
+      `principal_store` return `None` so callers are rejected fail-closed
+      instead of falling back to `DAV:unauthenticated`.
     """
     owner_href = (await principal_store.get_principal(None)).principal_path
-    if user_id is None:
+    if not user_id or not user_id.strip():
         return owner_href, None
     try:
-        caller_href: str | None = (
-            await principal_store.get_principal(user_id)
-        ).principal_path
+        caller_href = (await principal_store.get_principal(user_id)).principal_path
     except KeyError:
-        caller_href = None
+        return None
     return owner_href, caller_href
 
 
@@ -64,11 +65,14 @@ async def resolve_effective_privileges(
     principal_hrefs: tuple[str, str | None] | None = None,
 ) -> set[PropertyTag]:
     """Evaluate effective non-abstract privileges for `user_id` on `resource_path`."""
-    owner_href, caller_href = (
+    resolved = (
         principal_hrefs
         if principal_hrefs is not None
         else await _resolve_principal_hrefs(principal_store, user_id)
     )
+    if resolved is None:
+        return set()
+    owner_href, caller_href = resolved
     raw_acl = await store.get_acl(resource_path)
     aces = (
         deserialize_acl(raw_acl)
@@ -93,6 +97,10 @@ async def check_privileges(
     """Enforce required `(href, privilege)` pairs, returning 403 `<D:need-privileges>` on denial."""
     user_id = current_user(request)
     principal_hrefs = await _resolve_principal_hrefs(ctx.principal_store, user_id)
+    if principal_hrefs is None:
+        if checks:
+            return xml_response(build_need_privileges_xml([checks[0]]), status=403)
+        return web.Response(status=403, text="Forbidden")
     cache: dict[str, set[PropertyTag]] = {}
     for href, required_priv in checks:
         granted = cache.get(href)
@@ -137,6 +145,8 @@ async def filter_hrefs_by_privileges(
     """Return subset of `hrefs` passing privilege checks, resolving principals once."""
     user_id = current_user(request)
     principal_hrefs = await _resolve_principal_hrefs(ctx.principal_store, user_id)
+    if principal_hrefs is None:
+        return set()
     allowed: set[str] = set()
     for href in set(hrefs):
         granted = await resolve_effective_privileges(
