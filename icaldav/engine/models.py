@@ -15,13 +15,15 @@ from enum import StrEnum
 from icaldav.engine.acl import AccessControlEntry, SupportedPrivilege
 from icaldav.engine.filter import CompFilter, TimeRange
 from icaldav.engine.validation import extract_calendar_uid
-from icaldav.store.types import PrincipalInfo, PropertyTag, ResourcePath
+from icaldav.store.types import LockRecord, PrincipalInfo, PropertyTag, ResourcePath
 from icaldav.xml.codec import unquote_etag
 
 type PropertyValue = (
     str
     | int
     | Sequence[str]
+    | Sequence[tuple[str, str]]
+    | Sequence[LockRecord]
     | Sequence[PropertyTag]
     | Sequence[SupportedPrivilege]
     | Sequence[AccessControlEntry]
@@ -66,6 +68,9 @@ class ResourceTarget:
 
     owner_href: str | None = None
     """Optional canonical owner principal URL for ACL evaluation and DAV:owner (RFC 3744 §5.1)."""
+
+    active_locks: tuple[LockRecord, ...] = ()
+    """Active WebDAV write locks covering this resource (RFC 4918 §15.8)."""
 
     @property
     def principal_path(self) -> str | None:

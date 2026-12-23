@@ -235,7 +235,8 @@ async def test_i_lock_003_put_proppatch_delete_blocked_without_token_and_allowed
     )
 
 
-@_LOCK_ENF_NOT_IMPL
+# Currently passes via ACL 403 on bob's PUT; #138 still adds lock-creator enforcement
+# for non-creators who do hold DAV:write-content.
 async def test_i_lock_003_non_creator_cannot_use_creators_lock_token(
     multi_user_bridge: CalDavWireBridge,
 ) -> None:

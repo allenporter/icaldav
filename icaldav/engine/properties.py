@@ -17,6 +17,7 @@ from icaldav.engine.acl import (
     deserialize_acl,
     evaluate_privileges,
 )
+from icaldav.engine.lock import SUPPORTED_LOCKS
 from icaldav.engine.models import (
     PrincipalSearchQuery,
     PropertyValue,
@@ -132,6 +133,8 @@ RESOLVER_REGISTRY: dict[PropertyTag, _PropertyResolver] = {
     PropertyTag(DAV, DavProp.PRINCIPAL_COLLECTION_SET): lambda _ctx: ["/principals/"],
     PropertyTag(DAV, DavProp.SUPPORTED_REPORT_SET): _resolve_supported_report_set,
     PropertyTag(DAV, DavProp.SYNC_TOKEN): lambda ctx: ctx.sync_token,
+    PropertyTag(DAV, DavProp.SUPPORTEDLOCK): lambda _ctx: list(SUPPORTED_LOCKS),
+    PropertyTag(DAV, DavProp.LOCKDISCOVERY): lambda ctx: list(ctx.active_locks),
     PropertyTag(DAV, DavProp.DISPLAYNAME): _resolve_displayname,
     PropertyTag(CALDAV, CalDavProp.CALENDAR_HOME_SET): (
         lambda ctx: ctx.principal.calendar_home_path if ctx.principal else None
@@ -247,12 +250,17 @@ async def _safe_get_principal(
         return None
 
 
+_LOCKDISCOVERY_TAG = PropertyTag(DAV, DavProp.LOCKDISCOVERY)
+
+
 async def _build_target_context(
     store: LocalStore,
     href: str,
     principal: PrincipalInfo | None,
     owner_href: str,
     max_resource_size: int | None,
+    *,
+    include_locks: bool,
 ) -> ResourceTarget:
     """Classify `href` and load its store metadata into a ResourceTarget."""
     kind = ResourceKind.RESOURCE
@@ -284,6 +292,7 @@ async def _build_target_context(
             custom_props = await store.get_properties(res_path)
 
     acl_json = await store.get_acl(href)
+    active_locks = tuple(await store.get_locks_in_scope(href)) if include_locks else ()
     return ResourceTarget(
         href=href,
         kind=kind,
@@ -295,6 +304,7 @@ async def _build_target_context(
         max_resource_size=max_resource_size if kind == ResourceKind.CALENDAR else None,
         acl_json=acl_json,
         owner_href=owner_href,
+        active_locks=active_locks,
     )
 
 
@@ -312,8 +322,16 @@ async def evaluate_propfind(
     default_principal = await principal_store.get_principal(None)
     owner_href = default_principal.principal_path
 
+    include_locks = (
+        query.requested_props is None or _LOCKDISCOVERY_TAG in query.requested_props
+    )
     ctx = await _build_target_context(
-        store, query.href, principal, owner_href, max_resource_size
+        store,
+        query.href,
+        principal,
+        owner_href,
+        max_resource_size,
+        include_locks=include_locks,
     )
     responses: list[WebDavResourceStatus] = [
         _evaluate_target(ctx, query.requested_props)
@@ -330,6 +348,9 @@ async def evaluate_propfind(
                 continue
             child_props = await store.get_properties(res.path)
             child_acl = await store.get_acl(res.path)
+            child_locks = (
+                tuple(await store.get_locks_in_scope(res.path)) if include_locks else ()
+            )
             child_ctx = ResourceTarget(
                 href=res.href,
                 kind=ResourceKind.RESOURCE,
@@ -338,6 +359,7 @@ async def evaluate_propfind(
                 custom_properties=child_props,
                 acl_json=child_acl,
                 owner_href=owner_href,
+                active_locks=child_locks,
             )
             responses.append(_evaluate_target(child_ctx, query.requested_props))
 

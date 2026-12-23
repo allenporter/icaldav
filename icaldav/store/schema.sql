@@ -58,3 +58,20 @@ CREATE TABLE IF NOT EXISTS acls (
     path TEXT PRIMARY KEY,
     acl_json TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS locks (
+    token TEXT PRIMARY KEY,
+    lock_root TEXT NOT NULL,
+    lock_root_href TEXT NOT NULL,
+    scope TEXT NOT NULL CHECK (scope IN ('exclusive', 'shared')),
+    lock_type TEXT NOT NULL CHECK (lock_type = 'write'),
+    depth TEXT NOT NULL CHECK (depth IN ('0', 'infinity')),
+    owner_xml TEXT,
+    creator_user_id TEXT,
+    timeout_seconds INTEGER,
+    expires_at REAL,
+    created_at REAL NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_locks_lock_root ON locks(lock_root);
+CREATE INDEX IF NOT EXISTS idx_locks_expires_at ON locks(expires_at);
