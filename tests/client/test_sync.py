@@ -9,20 +9,24 @@ RFC References:
 """
 
 from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 
 import pytest
+from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
+from aiohttp.typedefs import Handler
 
 from icaldav.client.client import CalDavClient
 from icaldav.client.sync import (
     CalDavSyncManager,
     SyncPath,
 )
-from icaldav.engine.models import ReportResource
+from icaldav.engine.models import ReportMultiStatus, ReportResource
 from icaldav.server.router import create_app
 from icaldav.store.memory import MemoryStore
 from icaldav.store.types import ResourcePath
+from icaldav.xml.report import build_report_response, parse_sync_collection
 
 SAMPLE_ICS_1 = """BEGIN:VCALENDAR
 VERSION:2.0
@@ -264,3 +268,197 @@ async def test_recurrence_exceptions_and_multi_vevent_parse(
     summaries = [e.summary for e in cal.events]
     assert "Weekly Meeting" in summaries
     assert "Weekly Meeting (Rescheduled)" in summaries
+
+
+@asynccontextmanager
+async def _recording_sync_manager(
+    collection_path: str,
+) -> AsyncGenerator[tuple[CalDavSyncManager, CalDavClient, list[tuple[str, str]]]]:
+    """Run a real CalDavRouter with middleware recording REPORT/PROPFIND request paths."""
+    server_store = MemoryStore()
+    await server_store.create_collection(collection_path)
+    recorded: list[tuple[str, str]] = []
+
+    @web.middleware
+    async def _record(request: web.Request, handler: Handler) -> web.StreamResponse:
+        if request.method in ("REPORT", "PROPFIND"):
+            recorded.append((request.method, request.path))
+        return await handler(request)
+
+    app = create_app(server_store, default_user="user")
+    app.middlewares.append(_record)
+    local_store = MemoryStore()
+
+    async with (
+        TestServer(app) as server,
+        TestClient(server) as test_http_client,
+        CalDavClient(session=test_http_client.session) as client,
+    ):
+        col_url = str(server.make_url(collection_path))
+        yield CalDavSyncManager(client, col_url, local_store), client, recorded
+
+
+@pytest.mark.asyncio
+async def test_path2_etag_diff_does_not_persist_fabricated_token(
+    harness: LoopbackHarness,
+) -> None:
+    """ETag diff fallback never persists fabricated tokens (fresh empty, fresh non-empty, or after RFC 6578)."""
+    empty_res = await harness.sync_manager.sync(force_full_sync=True)
+    assert empty_res.path_used == SyncPath.ETAG_DIFF
+    assert empty_res.sync_token is None
+    assert await harness.local_store.get_sync_token("/work") is None
+
+    await harness.client.put_resource(f"{harness.base_url}event1.ics", SAMPLE_ICS_1)
+    full_res = await harness.sync_manager.sync(force_full_sync=True)
+    assert full_res.path_used == SyncPath.ETAG_DIFF
+    assert full_res.sync_token is None
+    assert await harness.local_store.get_sync_token("/work") is None
+
+    rfc_res = await harness.sync_manager.sync()
+    assert rfc_res.path_used == SyncPath.RFC_6578
+    assert rfc_res.sync_token is not None
+    assert await harness.local_store.get_sync_token("/work") == rfc_res.sync_token
+
+    cleared_res = await harness.sync_manager.sync(force_full_sync=True)
+    assert cleared_res.path_used == SyncPath.ETAG_DIFF
+    assert cleared_res.sync_token is None
+    assert await harness.local_store.get_sync_token("/work") is None
+
+
+@pytest.mark.asyncio
+async def test_path1_missing_server_token_does_not_fabricate_token() -> None:
+    """Missing server sync-token leaves store token None even after saving resources."""
+    responses = [
+        ReportMultiStatus(
+            responses=[
+                ReportResource(href="/work/e1.ics", etag="e1", ics_data=SAMPLE_ICS_1)
+            ],
+            sync_token=None,
+        ),
+        ReportMultiStatus(sync_token="https://example.com/sync/2"),
+        ReportMultiStatus(sync_token=None),
+    ]
+    observed_tokens: list[str] = []
+
+    async def handle_report(request: web.Request) -> web.Response:
+        observed_tokens.append(parse_sync_collection(await request.read()).sync_token)
+        body = build_report_response(responses[len(observed_tokens) - 1])
+        return web.Response(status=207, body=body, content_type="application/xml")
+
+    app = web.Application()
+    app.router.add_route("REPORT", "/work/", handle_report)
+    local_store = MemoryStore()
+
+    async with (
+        TestServer(app) as server,
+        TestClient(server) as test_http_client,
+        CalDavClient(session=test_http_client.session) as client,
+    ):
+        sync_mgr = CalDavSyncManager(
+            client, str(server.make_url("/work/")), local_store
+        )
+
+        res1 = await sync_mgr.sync()
+        assert res1.sync_token is None
+        assert res1.added == 1
+        assert await local_store.get_sync_token("/work") is None
+
+        res2 = await sync_mgr.sync()
+        assert res2.sync_token == "https://example.com/sync/2"
+        assert await local_store.get_sync_token("/work") == "https://example.com/sync/2"
+
+        res3 = await sync_mgr.sync()
+        assert res3.sync_token is None
+        assert await local_store.get_sync_token("/work") is None
+
+    assert observed_tokens == ["", "", "https://example.com/sync/2"]
+
+
+@pytest.mark.asyncio
+async def test_collection_url_preserves_trailing_slash() -> None:
+    """CalDavSyncManager preserves trailing slashes on collection URLs for PROPFIND and REPORT."""
+    async with _recording_sync_manager("/work/") as (sync_mgr, client, recorded):
+        await client.put_resource(f"{sync_mgr.collection_url}event1.ics", SAMPLE_ICS_1)
+        assert sync_mgr.collection_url.endswith("/work/")
+
+        # Run ETag diff first so PROPFIND and calendar-multiget both hit the server
+        res1 = await sync_mgr.sync(force_full_sync=True)
+        res2 = await sync_mgr.sync()
+
+    assert res1.path_used == SyncPath.ETAG_DIFF
+    assert res1.added == 1
+    assert res2.path_used == SyncPath.RFC_6578
+    assert ("PROPFIND", "/work/") in recorded
+    assert recorded.count(("REPORT", "/work/")) >= 2
+    assert all(path == "/work/" for _method, path in recorded)
+
+
+@pytest.mark.asyncio
+async def test_root_collection_url_preserves_slash() -> None:
+    """CalDavSyncManager does not strip a root collection URL '/' to ''."""
+    async with _recording_sync_manager("/") as (sync_mgr, _client, recorded):
+        assert sync_mgr.collection_url.endswith("/")
+        res1 = await sync_mgr.sync(force_full_sync=True)
+        res2 = await sync_mgr.sync()
+
+    assert res1.path_used == SyncPath.ETAG_DIFF
+    assert res2.path_used == SyncPath.RFC_6578
+    assert ("PROPFIND", "/") in recorded
+    assert ("REPORT", "/") in recorded
+    assert all(path == "/" for _method, path in recorded)
+
+
+@pytest.mark.asyncio
+async def test_sync_manager_handles_507_pagination() -> None:
+    """CalDavSyncManager syncs all pages of a 507-truncated sync-collection response."""
+    seen_tokens: list[str] = []
+
+    async def handle_report(request: web.Request) -> web.Response:
+        tok = parse_sync_collection(await request.read()).sync_token
+        seen_tokens.append(tok)
+        if tok == "":
+            ms = ReportMultiStatus(
+                responses=[
+                    ReportResource(
+                        href="/work/e1.ics", etag="e1", ics_data=SAMPLE_ICS_1
+                    )
+                ],
+                sync_token="https://example.com/sync/1",
+                has_more=True,
+                collection_href="/work/",
+            )
+        elif tok == "https://example.com/sync/1":
+            ms = ReportMultiStatus(
+                responses=[
+                    ReportResource(
+                        href="/work/e2.ics", etag="e2", ics_data=SAMPLE_ICS_2
+                    )
+                ],
+                sync_token="https://example.com/sync/2",
+            )
+        else:
+            return web.Response(status=400, text=f"unexpected sync token: {tok!r}")
+        return web.Response(
+            status=207, body=build_report_response(ms), content_type="application/xml"
+        )
+
+    app = web.Application()
+    app.router.add_route("REPORT", "/work/", handle_report)
+    local_store = MemoryStore()
+
+    async with (
+        TestServer(app) as server,
+        TestClient(server) as test_http_client,
+        CalDavClient(session=test_http_client.session) as client,
+    ):
+        sync_mgr = CalDavSyncManager(
+            client, str(server.make_url("/work/")), local_store
+        )
+        result = await sync_mgr.sync()
+
+    assert seen_tokens == ["", "https://example.com/sync/1"]
+    assert result.path_used == SyncPath.RFC_6578
+    assert result.added == 2
+    assert result.sync_token == "https://example.com/sync/2"
+    assert await local_store.get_sync_token("/work") == "https://example.com/sync/2"
+    assert len(await local_store.get_resources("/work")) == 2

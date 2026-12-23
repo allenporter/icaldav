@@ -523,8 +523,24 @@ async def test_store_invalid_and_foreign_sync_tokens_raise(
     assert custom_delta.deleted_hrefs == []
 
     await store.set_sync_token(coll_work, "")
+    assert await store.get_sync_token(coll_work) is None
     cleared_init = await store.get_changes_since(coll_work, sync_token=None)
     assert cleared_init.sync_token.startswith("data:,")
+    # Clearing custom token preserves sync_token_counter instead of resetting to 0
+    assert cleared_init.sync_token == SyncToken.for_collection(coll_work, 5).uri
+
+    # Whitespace-only token also clears cleanly without resetting counter
+    await store.set_sync_token(coll_work, "   ")
+    assert await store.get_sync_token(coll_work) is None
+    assert (
+        await store.get_changes_since(coll_work, sync_token=None)
+    ).sync_token == SyncToken.for_collection(coll_work, 5).uri
+
+    # Clearing a non-existent collection does not insert a phantom collection row
+    phantom_coll = CollectionPath.parse("/phantom/")
+    await store.set_sync_token(phantom_coll, "")
+    assert await store.collection_exists(phantom_coll) is False
+    assert await store.get_sync_token(phantom_coll) is None
 
 
 async def test_store_find_resource_by_uid(store: LocalStore) -> None:

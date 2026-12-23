@@ -17,7 +17,7 @@ from typing import Self
 import aiohttp
 
 from icaldav.client.auth import AuthProfile
-from icaldav.client.exceptions import CalDavAuthError
+from icaldav.client.exceptions import CalDavAuthError, CalDavError
 from icaldav.engine.models import ReportResource
 from icaldav.store.types import PropertyTag
 from icaldav.xml.propfind import (
@@ -27,14 +27,18 @@ from icaldav.xml.propfind import (
 )
 from icaldav.xml.proppatch import build_proppatch_xml, parse_proppatch_response
 from icaldav.xml.report import (
+    SyncCollectionPage,
     build_calendar_multiget_xml,
     build_calendar_query_xml,
     build_free_busy_query_xml,
     build_principal_property_search_xml,
     build_sync_collection_xml,
     parse_report_response,
-    parse_sync_collection_response,
+    parse_sync_collection_page,
 )
+
+_MAX_SYNC_PAGES = 10_000
+"""Upper bound on 507-paginated sync-collection requests in auto_paginate mode."""
 
 
 class CalDavClient:
@@ -519,7 +523,7 @@ class CalDavClient:
         url: str,
         sync_token: str | None = "",
         limit: int | None = None,
-    ) -> tuple[list[ReportResource], str | None]:
+    ) -> SyncCollectionPage:
         """Fetch a single page of sync-collection REPORT results."""
         session = await self._get_session()
         self._warn_insecure_auth(url)
@@ -532,7 +536,7 @@ class CalDavClient:
         async with session.request("REPORT", url, data=body, headers=headers) as resp:
             self._check_response(resp)
             content = await resp.read()
-            return parse_sync_collection_response(content)
+            return parse_sync_collection_page(content, collection_url=str(resp.url))
 
     async def sync_collection(
         self,
@@ -549,39 +553,50 @@ class CalDavClient:
             - **Fast Synchronization**: Allows CalDAV client applications (e.g. mobile/desktop apps)
               to synchronize only resources that have been added, modified, or deleted since the
               last sync, drastically reducing bandwidth and latency compared to full collection scans.
-            - **Multi-page Auto-pagination**: When auto_paginate is True, iteratively requests
-              intermediate sync token pages until all pages are retrieved and the final sync token
-              is reached (RFC 6578 §3.7).
+            - **Multi-page Auto-pagination**: When auto_paginate is True, iteratively follows
+              RFC 6578 §3.6 507 Insufficient Storage truncation responses until a non-truncated
+              page is received.
 
         RFC Reference:
-            - RFC 6578 Section 3 & 3.7: WebDAV Sync Protocol & DAV:limit.
+            - RFC 6578 Section 3, 3.6 & 3.7: WebDAV Sync Protocol, Truncation & DAV:limit.
 
         Args:
             url: Target calendar collection URI path.
             sync_token: Prior sync token string, or empty string for initial sync.
             limit: Optional result limit integer for paginated sync queries.
-            auto_paginate: If True, automatically iterate through intermediate sync tokens.
+            auto_paginate: If True, automatically follow 507 truncation responses until complete.
 
         Returns:
             Tuple of (list of ReportResource items for updated resources, server sync_token string or None).
+
+        Raises:
+            CalDavError: If auto_paginate is True and a 507-truncated page omits/repeats sync_token
+                or pagination exceeds the maximum page limit.
         """
         if not auto_paginate:
-            return await self._sync_collection_page(url, sync_token, limit)
+            page = await self._sync_collection_page(url, sync_token, limit)
+            return page.resources, page.sync_token
 
         all_resources: list[ReportResource] = []
-        current_token: str = sync_token or ""
-        seen_tokens: set[str] = set()
+        current_token = (sync_token or "").strip()
+        seen_tokens: set[str] = {current_token} if current_token else set()
 
-        while True:
-            page_resources, next_token = await self._sync_collection_page(
-                url, current_token, limit
-            )
-            all_resources.extend(page_resources)
+        for _ in range(_MAX_SYNC_PAGES):
+            page = await self._sync_collection_page(url, current_token, limit)
+            all_resources.extend(page.resources)
 
-            if next_token is None:
-                return all_resources, current_token
-            if next_token == current_token or next_token in seen_tokens:
-                return all_resources, next_token
+            if not page.has_more:
+                return all_resources, page.sync_token
 
-            seen_tokens.add(current_token)
+            next_token = page.sync_token
+            if not next_token or next_token in seen_tokens:
+                raise CalDavError(
+                    "Truncated sync-collection response did not return a new sync token"
+                )
+
+            seen_tokens.add(next_token)
             current_token = next_token
+
+        raise CalDavError(
+            f"sync-collection pagination exceeded max pages ({_MAX_SYNC_PAGES})"
+        )

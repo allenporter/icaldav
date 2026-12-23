@@ -45,9 +45,9 @@ sections:
 
       - id: "REQ-6578-3.6-2"
         summary: "Client must handle 507 Insufficient Storage truncation responses on the request-URI."
-        status: "partially_implemented"
-        maturity: "prototype"
-        details: "parse_sync_collection_response does not parse 507 truncation entries and CalDavClient.sync_collection(auto_paginate=True) stops on repeated token rather than absence of 507."
+        status: "implemented"
+        maturity: "production_grade"
+        details: "parse_sync_collection_page detects direct 507 collection responses (RFC 6578 §3.6) and CalDavClient.sync_collection(auto_paginate=True) follows truncated pages using str(resp.url) until 507 is absent, raising CalDavError if a truncated page omits or repeats sync_token."
 
   - id: "3.7"
     title: "Limiting Results"
