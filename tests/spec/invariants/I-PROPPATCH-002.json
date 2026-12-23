@@ -90,6 +90,17 @@
           "/work/a.ics"
         ]
       }
+    },
+    {
+      "name": "infoset-non-xml-lang-attr-on-property-root-may-be-dropped",
+      "operation": {
+        "kind": "infoset_roundtrip",
+        "expected_xml": "<X:author xmlns:X=\"urn:x\" xml:lang=\"en\" custom=\"may-drop\"><X:name id=\"1\">Alice</X:name></X:author>"
+      },
+      "response": {
+        "status": 200,
+        "actual_xml": "<X:author xmlns:X=\"urn:x\" xml:lang=\"en\"><X:name id=\"1\">Alice</X:name></X:author>"
+      }
     }
   ],
   "negative_examples": [

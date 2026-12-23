@@ -239,6 +239,20 @@
       "response": {
         "status": 401
       }
+    },
+    {
+      "name": "denied-need-privileges-absolute-uri-and-reordered-resource-children",
+      "operation": {
+        "kind": "method_access",
+        "expected_allowed": false,
+        "authenticated": true,
+        "required_privilege": "{DAV:}write-content",
+        "target_href": "/work/ev.ics"
+      },
+      "response": {
+        "status": 403,
+        "body": "<D:error xmlns:D=\"DAV:\"><D:need-privileges><D:resource><D:privilege><D:write-content/></D:privilege><D:href>http://example.com/work/ev.ics</D:href></D:resource></D:need-privileges></D:error>"
+      }
     }
   ],
   "negative_examples": [

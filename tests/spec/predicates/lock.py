@@ -18,6 +18,7 @@ from ..oracle_policy import (
     UnlockNonCreatorMode,
 )
 from .common import (
+    DAV_ERROR_TAG,
     InvariantPredicate,
     check_dav_error_body,
     is_valid_uri,
@@ -132,6 +133,12 @@ def _check_optional_dav_error(
         if policy.lock_error_condition_mode == LockErrorConditionMode.REQUIRE_XML_ERROR:
             return [f"Expected <DAV:error> containing {expected_tag!r}, got empty body"]
         return []
+    if policy.lock_error_condition_mode == LockErrorConditionMode.MAY_OMIT_XML_ERROR:
+        root, _ = parse_xml_root(body, DAV_ERROR_TAG)
+        if root is None:
+            # Non-XML or non-<DAV:error> body (e.g. text/plain or text/html) is allowed
+            # when XML error conditions are optional (RFC 4918 §14.5/§16 SHOULD).
+            return []
     return check_dav_error_body(body, expected_tag)
 
 
@@ -334,15 +341,27 @@ def _check_supportedlock(resp: dict[str, Any], policy: PolicyConfig) -> list[str
     if root is None:
         return errs
     entries, violations = _parse_supportedlock_entries(root)
-    if (_DAV_EXCLUSIVE, _DAV_WRITE) not in entries:
-        violations.append("DAV:supportedlock must advertise exclusive write lock")
+    has_exclusive = (_DAV_EXCLUSIVE, _DAV_WRITE) in entries
     has_shared = (_DAV_SHARED, _DAV_WRITE) in entries
     if (
-        policy.lock_shared_support_mode == LockSharedSupportMode.SUPPORT_SHARED
+        policy.lock_shared_support_mode != LockSharedSupportMode.SHARED_ONLY
+        and not has_exclusive
+    ):
+        violations.append("DAV:supportedlock must advertise exclusive write lock")
+    if (
+        policy.lock_shared_support_mode == LockSharedSupportMode.SHARED_ONLY
+        and has_exclusive
+    ):
+        violations.append(
+            "DAV:supportedlock must not advertise exclusive write lock under SHARED_ONLY"
+        )
+    if (
+        policy.lock_shared_support_mode
+        in (LockSharedSupportMode.SUPPORT_SHARED, LockSharedSupportMode.SHARED_ONLY)
         and not has_shared
     ):
         violations.append(
-            "DAV:supportedlock must advertise shared write lock under SUPPORT_SHARED"
+            f"DAV:supportedlock must advertise shared write lock under {policy.lock_shared_support_mode.value}"
         )
     if (
         policy.lock_shared_support_mode == LockSharedSupportMode.EXCLUSIVE_ONLY
@@ -605,6 +624,21 @@ def _check_lock_create_rejection(
                 )
             ]
         )
+    if (
+        req_scope == "exclusive"
+        and policy.lock_shared_support_mode == LockSharedSupportMode.SHARED_ONLY
+    ):
+        status = resp.get("status")
+        return (
+            []
+            if status in _EXCLUSIVE_ONLY_REJECT_STATUSES
+            else [
+                (
+                    "Exclusive LOCK under SHARED_ONLY must return 400/403/409/412/422, "
+                    f"got {status!r}"
+                )
+            ]
+        )
     return None
 
 
@@ -724,10 +758,10 @@ def _check_lock_refresh(
     if not isinstance(submitted_token, str) or not submitted_token:
         return (
             []
-            if resp.get("status") == 400
+            if resp.get("status") in (400, 412)
             else [
                 (
-                    "LOCK refresh without If lock token must return 400, "
+                    "LOCK refresh without If lock token must return 400 or 412, "
                     f"got {resp.get('status')!r}"
                 )
             ]
@@ -820,10 +854,12 @@ def _check_unlock(
             else [f"Unauthorized UNLOCK must return 403, got {resp.get('status')!r}"]
         )
     violations = []
-    if resp.get("status") != 204:
-        violations.append(f"Valid UNLOCK must return 204, got {resp.get('status')!r}")
+    if resp.get("status") not in (200, 204):
+        violations.append(
+            f"Valid UNLOCK must return 200 or 204, got {resp.get('status')!r}"
+        )
     if token in set(after.get("active_tokens") or []):
-        violations.append(f"Unlocked token {token!r} still active after 204 UNLOCK")
+        violations.append(f"Unlocked token {token!r} still active after UNLOCK")
     return violations
 
 

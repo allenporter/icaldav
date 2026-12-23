@@ -341,6 +341,31 @@
       "response": {
         "status": 400
       }
+    },
+    {
+      "name": "policy-infinite-unsupported-rejected-403",
+      "policy_modes": {
+        "sync_level_infinite_support_mode": "MAY_REJECT_UNSUPPORTED"
+      },
+      "operation": {
+        "kind": "marshalling",
+        "sync_level": "infinite",
+        "depth": "0"
+      },
+      "response": {
+        "status": 403
+      }
+    },
+    {
+      "name": "invalid-level-infinity-422-allowed",
+      "operation": {
+        "kind": "marshalling",
+        "sync_level": "infinity",
+        "depth": "0"
+      },
+      "response": {
+        "status": 422
+      }
     }
   ],
   "negative_examples": [

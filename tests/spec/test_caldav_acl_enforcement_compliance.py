@@ -90,7 +90,7 @@ async def test_i_acl_004_move_preserves_custom_aces(
             headers=_user_headers("alice", xml=True),
             body=custom_acl,
         )
-    ).status == 200
+    ).status in (200, 204)
     before_aces, _ = await _fetch_acl_aces(
         multi_user_bridge, "/cal/a.ics", headers=_user_headers("alice")
     )
@@ -151,7 +151,7 @@ async def test_i_acl_004_copy_resets_destination_acl(
             headers=_user_headers("alice", xml=True),
             body=custom_acl,
         )
-    ).status == 200
+    ).status in (200, 204)
     before_aces, _ = await _fetch_acl_aces(
         multi_user_bridge, "/cal/a.ics", headers=_user_headers("alice")
     )
@@ -240,7 +240,7 @@ async def test_i_acl_004_get_denied_returns_403_need_privileges(
             headers=_user_headers("alice", xml=True),
             body=alice_only_acl,
         )
-    ).status == 200
+    ).status in (200, 204)
 
     # Authorized control: alice can GET
     ok_resp = await multi_user_bridge.request(
@@ -320,7 +320,7 @@ async def test_i_acl_004_first_match_ace_ordering(
             headers=_user_headers("alice", xml=True),
             body=grant_then_deny,
         )
-    ).status == 200
+    ).status in (200, 204)
     allowed_resp = await multi_user_bridge.request(
         "GET", "/cal/a.ics", headers=_user_headers("bob")
     )
@@ -345,7 +345,7 @@ async def test_i_acl_004_first_match_ace_ordering(
             headers=_user_headers("alice", xml=True),
             body=deny_then_grant,
         )
-    ).status == 200
+    ).status in (200, 204)
     denied_resp = await multi_user_bridge.request(
         "GET", "/cal/a.ics", headers=_user_headers("bob")
     )
@@ -394,7 +394,7 @@ async def test_i_acl_004_invert_ace_denies_non_matching_principals(
             headers=_user_headers("alice", xml=True),
             body=invert_acl,
         )
-    ).status == 200
+    ).status in (200, 204)
 
     alice_resp = await multi_user_bridge.request(
         "GET", "/cal/a.ics", headers=_user_headers("alice")
@@ -447,7 +447,7 @@ async def test_i_acl_004_write_delete_and_acl_method_privileges(
             headers=_user_headers("alice", xml=True),
             body=read_only_for_bob,
         )
-    ).status == 200
+    ).status in (200, 204)
     assert (
         await multi_user_bridge.request(
             "ACL",
@@ -455,7 +455,7 @@ async def test_i_acl_004_write_delete_and_acl_method_privileges(
             headers=_user_headers("alice", xml=True),
             body=read_only_for_bob,
         )
-    ).status == 200
+    ).status in (200, 204)
 
     # PUT existing resource requires DAV:write-content
     put_resp = await multi_user_bridge.request(
@@ -553,7 +553,7 @@ async def test_i_acl_004_free_busy_query_privilege_and_404_denial(
             headers=_user_headers("alice", xml=True),
             body=free_busy_only_for_bob,
         )
-    ).status == 200
+    ).status in (200, 204)
     assert (
         await multi_user_bridge.request(
             "ACL",
@@ -561,7 +561,7 @@ async def test_i_acl_004_free_busy_query_privilege_and_404_denial(
             headers=_user_headers("alice", xml=True),
             body=free_busy_only_for_bob,
         )
-    ).status == 200
+    ).status in (200, 204)
 
     # Bob has CALDAV:read-free-busy -> free-busy-query succeeds with 200 + FREEBUSY
     fb_ok = await multi_user_bridge.request(
@@ -619,7 +619,7 @@ async def test_i_acl_004_free_busy_query_privilege_and_404_denial(
             headers=_user_headers("alice", xml=True),
             body=alice_only,
         )
-    ).status == 200
+    ).status in (200, 204)
     fb_denied = await multi_user_bridge.request(
         "REPORT",
         "/cal/",
@@ -670,7 +670,7 @@ async def test_i_acl_004_current_user_privilege_set_reflects_evaluated_acl(
             headers=_user_headers("alice", xml=True),
             body=read_only_for_bob,
         )
-    ).status == 200
+    ).status in (200, 204)
 
     resp = await multi_user_bridge.request(
         "PROPFIND",

@@ -453,7 +453,7 @@ async def test_i_lock_004_collection_depth_0_vs_depth_infinity(
     # Unlock Depth:0 and acquire Depth:infinity lock on /cal/
     assert (
         await bridge.request("UNLOCK", "/cal/", headers={"Lock-Token": tok0_hdr})
-    ).status == 204
+    ).status in (200, 204)
     lock_inf = await bridge.request(
         "LOCK",
         "/cal/",

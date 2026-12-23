@@ -6,6 +6,7 @@ import re
 import xml.etree.ElementTree as ET
 from collections.abc import Callable
 from typing import Any
+from urllib.parse import urlparse
 
 from ..invariant_schema import InvariantExample
 from ..oracle_policy import FailedMutationSyncTokenMode, PolicyConfig
@@ -67,6 +68,11 @@ def is_weak_etag(value: object) -> bool:
 def is_valid_uri(value: object) -> bool:
     """Return True iff `value` is a valid RFC 3986 §4.3 absolute-URI (safe for Coded-URL)."""
     return isinstance(value, str) and bool(_ABSOLUTE_URI_RE.fullmatch(value))
+
+
+def normalize_href_path(href: str) -> str:
+    """Extract the path component of a relative or absolute `<DAV:href>` (RFC 4918 §8.3)."""
+    return urlparse(href).path
 
 
 def is_http_status_code(status: object, code: str) -> bool:

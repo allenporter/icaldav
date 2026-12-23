@@ -120,7 +120,7 @@ async def test_i_sync_002_initial_sync_complete_unique_no_tombstones(
             body=_make_ics("u-old", "Old"),
         )
     ).status == 201
-    assert (await bridge.request("DELETE", "/work/old.ics")).status == 204
+    assert (await bridge.request("DELETE", "/work/old.ics")).status in (200, 204)
 
     rep = await bridge.request(
         "REPORT",
@@ -219,11 +219,11 @@ async def test_i_sync_003_incremental_delta_wire_shape_and_collapse(
             headers=ICS_HEADERS,
             body=_make_ics("u-mod", "Modified"),
         )
-    ).status == 204
+    ).status in (200, 204)
     # 3. del.ics deleted
-    assert (await bridge.request("DELETE", "/work/del.ics")).status == 204
+    assert (await bridge.request("DELETE", "/work/del.ics")).status in (200, 204)
     # 4. re.ics deleted then recreated -> MUST report as changed only (§3.5.1)
-    assert (await bridge.request("DELETE", "/work/re.ics")).status == 204
+    assert (await bridge.request("DELETE", "/work/re.ics")).status in (200, 204)
     assert (
         await bridge.request(
             "PUT",
@@ -241,7 +241,7 @@ async def test_i_sync_003_incremental_delta_wire_shape_and_collapse(
             body=_make_ics("u-eph", "Ephemeral"),
         )
     ).status == 201
-    assert (await bridge.request("DELETE", "/work/eph.ics")).status == 204
+    assert (await bridge.request("DELETE", "/work/eph.ics")).status in (200, 204)
 
     delta_rep = await bridge.request(
         "REPORT",

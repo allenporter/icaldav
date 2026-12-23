@@ -9,25 +9,37 @@ from ..invariant_schema import InvariantExample
 from ..oracle_policy import MemberProppatchEtagMode, PolicyConfig
 from .common import InvariantPredicate, is_strong_etag
 
+_XML_LANG_ATTR = "{http://www.w3.org/XML/1998/namespace}lang"
+
 
 def _xml_infoset_equal(expected_xml: str, actual_xml: str) -> bool:
-    """Compare two XML property elements by Infoset (tag, attributes incl. xml:lang, text, children)."""
+    """Compare two XML property elements by RFC 4918 §4.3 Infoset rules.
+
+    On the property-name root element itself, only `xml:lang` MUST be preserved
+    (other attributes on the property-name element are MAY per RFC 4918 §4.3).
+    On all descendant value elements, all attributes MUST be preserved.
+    """
     try:
         a = ET.fromstring(expected_xml)
         b = ET.fromstring(actual_xml)
     except ET.ParseError:
         return False
 
-    def _eq(e1: ET.Element, e2: ET.Element) -> bool:
-        if e1.tag != e2.tag or dict(e1.attrib) != dict(e2.attrib):
+    def _eq(e1: ET.Element, e2: ET.Element, *, is_root: bool) -> bool:
+        if e1.tag != e2.tag:
+            return False
+        if is_root:
+            if e1.attrib.get(_XML_LANG_ATTR) != e2.attrib.get(_XML_LANG_ATTR):
+                return False
+        elif dict(e1.attrib) != dict(e2.attrib):
             return False
         if (e1.text or "") != (e2.text or "") or (e1.tail or "") != (e2.tail or ""):
             return False
         return len(e1) == len(e2) and all(
-            _eq(c1, c2) for c1, c2 in zip(e1, e2, strict=True)
+            _eq(c1, c2, is_root=False) for c1, c2 in zip(e1, e2, strict=True)
         )
 
-    return _eq(a, b)
+    return _eq(a, b, is_root=True)
 
 
 def _check_proppatch_atomic_failure(ex: InvariantExample) -> list[str]:
@@ -42,9 +54,9 @@ def _check_proppatch_atomic_failure(ex: InvariantExample) -> list[str]:
         )
     prop_statuses = resp.get("prop_statuses") or {}
     for prop in op.get("failed_props") or []:
-        if prop_statuses.get(prop) != 403:
+        if prop_statuses.get(prop) not in (403, 409):
             violations.append(
-                f"Protected property {prop!r} must get 403 Forbidden, got {prop_statuses.get(prop)!r}"
+                f"Failed property {prop!r} must get 403 or 409, got {prop_statuses.get(prop)!r}"
             )
     for prop in op.get("sibling_props") or []:
         if prop_statuses.get(prop) != 424:

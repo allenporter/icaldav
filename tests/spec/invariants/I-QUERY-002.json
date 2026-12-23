@@ -108,6 +108,22 @@
           }
         ]
       }
+    },
+    {
+      "name": "out-of-scope-top-level-403-under-may-reject-top-level",
+      "policy_modes": {
+        "multiget_out_of_scope_mode": "MAY_REJECT_TOP_LEVEL"
+      },
+      "operation": {
+        "missing_hrefs": [],
+        "out_of_scope_hrefs": [
+          "/cal-b/other.ics"
+        ]
+      },
+      "response": {
+        "status": 403,
+        "entries": []
+      }
     }
   ],
   "negative_examples": [

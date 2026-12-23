@@ -20,11 +20,18 @@ def _check_copymove_destination_and_overwrite(
     before = ex.before or {}
     after = ex.after or {}
     violations: list[str] = []
-    expected_status = op.get("expected_status")
-    if resp.get("status") != expected_status:
-        violations.append(
-            f"Expected HTTP {expected_status!r}, got {resp.get('status')!r}"
-        )
+    expected_statuses = op.get("expected_statuses")
+    if isinstance(expected_statuses, list) and expected_statuses:
+        if resp.get("status") not in expected_statuses:
+            violations.append(
+                f"Expected HTTP status in {expected_statuses!r}, got {resp.get('status')!r}"
+            )
+    else:
+        expected_status = op.get("expected_status")
+        if resp.get("status") != expected_status:
+            violations.append(
+                f"Expected HTTP {expected_status!r}, got {resp.get('status')!r}"
+            )
     if op.get("preserve_dest") and after.get("dest_body") != before.get("dest_body"):
         violations.append(
             "Destination body must remain unchanged when COPY/MOVE is rejected"
@@ -81,14 +88,27 @@ def _check_copymove_dead_props(
 
 
 def _check_copymove_sync_deltas(
-    method: str, src_href: Any, dest_href: Any, after: dict[str, Any]
+    method: str,
+    overwrote: bool,
+    src_href: Any,
+    dest_href: Any,
+    before: dict[str, Any],
+    after: dict[str, Any],
 ) -> list[str]:
     violations: list[str] = []
     dest_changed = after.get("dest_sync_changed") or []
     dest_removed = after.get("dest_sync_removed") or []
     src_changed = after.get("src_sync_changed") or []
     src_removed = after.get("src_sync_removed") or []
-    if dest_href not in dest_changed:
+    # RFC 6578 §3.5.1 + RFC 4918 §9.8.4/§8.6: on identical-body in-place COPY overwrite
+    # where the server preserves dest_etag, dest was neither newly mapped nor had its ETag
+    # change, so reporting it in dest_sync_changed is not required.
+    dest_must_be_reported = (
+        method == "MOVE"
+        or not overwrote
+        or after.get("dest_etag") != before.get("dest_etag")
+    )
+    if dest_must_be_reported and dest_href not in dest_changed:
         violations.append(
             f"RFC 6578 §3.5.1: dest {dest_href!r} not in dest_sync_changed {dest_changed!r}"
         )
@@ -158,7 +178,12 @@ def _check_copymove_state_props_and_sync(
     )
     violations.extend(
         _check_copymove_sync_deltas(
-            str(method), op.get("src_href"), op.get("dest_href"), after
+            str(method),
+            overwrote,
+            op.get("src_href"),
+            op.get("dest_href"),
+            before,
+            after,
         )
     )
     return violations
