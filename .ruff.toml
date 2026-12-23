@@ -2,8 +2,9 @@ target-version = "py313"
 extend-exclude = ["*.ipynb", "*.md"]
 
 [lint]
+preview = true
 select = ["E4", "E7", "E9", "F", "B", "I", "UP", "ASYNC", "DTZ", "PLC0415", "C901"]
-ignore = ["E501", "ASYNC109"]
+ignore = ["E501", "ASYNC109", "UP038"]
 
 [lint.mccabe]
 max-complexity = 8
