@@ -80,6 +80,10 @@ class InvalidSyncTokenError(ValueError):
     """Raised when a client supplies an invalid, foreign, or unissued RFC 6578 sync token."""
 
 
+class SyncLimitError(ValueError):
+    """Raised when a sync-collection result cannot be truncated within the requested limit (RFC 6578 §3.7)."""
+
+
 _SCOPED_SYNC_TOKEN_RE = re.compile(r"^data:,([0-9a-f]{16}):(0|[1-9][0-9]*)\Z")
 
 

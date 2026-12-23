@@ -41,6 +41,7 @@ from icaldav.store.types import (
     InvalidSyncTokenError,
     PropertyTag,
     ResourcePath,
+    SyncLimitError,
 )
 from icaldav.xml.codec import peek_root_tag
 from icaldav.xml.namespaces import (
@@ -251,6 +252,10 @@ class ReportHandler:
             )
         except InvalidSyncTokenError:
             return dav_error_response(DAV, "valid-sync-token")
+        except SyncLimitError:
+            return dav_error_response(
+                DAV, "number-of-matches-within-limits", status=507
+            )
 
         return xml_response(build_report_response(result))
 

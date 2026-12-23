@@ -3,6 +3,7 @@
 import gc
 import sqlite3
 import warnings
+from datetime import timedelta
 from pathlib import Path
 
 import pytest
@@ -11,8 +12,10 @@ from icaldav.store.sqlite import SQLiteStore
 from icaldav.store.types import (
     CalendarResource,
     CollectionPath,
+    InvalidSyncTokenError,
     PropertyTag,
     ResourcePath,
+    SyncLimitError,
     SyncToken,
 )
 
@@ -355,3 +358,360 @@ async def test_sqlite_store_opens_legacy_db_with_custom_sync_token_column(
         )
     finally:
         await store.close()
+
+
+def _res(path: str, uid: str, etag: str = "etag-1") -> CalendarResource:
+    ics = (
+        "BEGIN:VCALENDAR\nVERSION:2.0\nPRODID:-//Example//EN\n"
+        f"BEGIN:VEVENT\nUID:{uid}\nSUMMARY:{uid}\nEND:VEVENT\nEND:VCALENDAR"
+    )
+    return CalendarResource(
+        path=ResourcePath.parse(path),
+        etag=etag,
+        ics_data=ics,
+        uid=uid,
+    )
+
+
+@pytest.mark.parametrize(
+    ("max_age", "max_per_collection"),
+    [
+        (timedelta(0), None),
+        (timedelta(seconds=-1), None),
+        (None, 0),
+        (None, -5),
+    ],
+)
+def test_sqlite_store_invalid_tombstone_retention_raises(
+    max_age: timedelta | None,
+    max_per_collection: int | None,
+) -> None:
+    """Invalid tombstone retention limits fail fast at construction."""
+    with pytest.raises(ValueError):
+        SQLiteStore(
+            ":memory:",
+            tombstone_max_age=max_age,
+            tombstone_max_per_collection=max_per_collection,
+        )
+
+
+@pytest.mark.asyncio
+async def test_sqlite_store_count_pruning_advances_min_sync_token() -> None:
+    """Count-based auto-pruning keeps newest tombstones and invalidates older tokens."""
+    store = SQLiteStore(
+        ":memory:",
+        tombstone_max_age=None,
+        tombstone_max_per_collection=2,
+    )
+    coll = CollectionPath.parse("/work")
+    await store.create_collection(coll)
+
+    for i in range(1, 5):
+        p = ResourcePath.parse(f"/work/e{i}.ics")
+        await store.save_resource(_res(p.canonical, f"uid-{i}", f"e-{i}"))
+        await store.delete_resource(p)
+    await store.save_resource(_res("/work/live.ics", "uid-live", "e-live"))
+
+    # Deletions occurred at token_ids 2, 4, 6, 8; keeping newest 2 prunes 2 and 4 -> min_sync_token=4.
+    remaining = (
+        store._get_connection()
+        .execute("SELECT path, token_id FROM tombstones ORDER BY token_id")
+        .fetchall()
+    )
+    assert [(r["path"], r["token_id"]) for r in remaining] == [
+        ("/work/e3.ics", 6),
+        ("/work/e4.ics", 8),
+    ]
+
+    for stale_seq in (0, 1, 2, 3):
+        with pytest.raises(InvalidSyncTokenError):
+            await store.get_changes_since(
+                coll, sync_token=SyncToken.for_collection(coll, stale_seq).uri
+            )
+
+    boundary = await store.get_changes_since(
+        coll, sync_token=SyncToken.for_collection(coll, 4).uri
+    )
+    assert boundary.deleted_hrefs == ["/work/e3.ics", "/work/e4.ics"]
+    assert [r.path.canonical for r in boundary.changed] == ["/work/live.ics"]
+
+    initial = await store.get_changes_since(coll, sync_token=None)
+    assert [r.path.canonical for r in initial.changed] == ["/work/live.ics"]
+    assert initial.deleted_hrefs == []
+    await store.close()
+
+
+@pytest.mark.asyncio
+async def test_sqlite_store_age_pruning_and_collection_scoping() -> None:
+    """Explicit prune_tombstones removes aged rows and respects collection scope."""
+    store = SQLiteStore(
+        ":memory:",
+        tombstone_max_age=timedelta(days=30),
+        tombstone_max_per_collection=None,
+    )
+    work = CollectionPath.parse("/work")
+    home = CollectionPath.parse("/home")
+    await store.create_collection(work)
+    await store.create_collection(home)
+
+    for coll_path, name in (
+        (work, "old1"),
+        (work, "fresh"),
+        (home, "old2"),
+    ):
+        p = f"{coll_path.canonical}/{name}.ics"
+        await store.save_resource(_res(p, f"uid-{coll_path.canonical}-{name}"))
+        await store.delete_resource(p)
+
+    conn = store._get_connection()
+    conn.execute(
+        "UPDATE tombstones SET deleted_at = '2020-01-01 00:00:00' "
+        "WHERE path IN ('/work/old1.ics', '/home/old2.ics')"
+    )
+    conn.commit()
+
+    assert await store.prune_tombstones("/work/") == 1
+    assert await store.prune_tombstones() == 1
+    assert await store.prune_tombstones("/nonexistent") == 0
+
+    remaining = conn.execute("SELECT path FROM tombstones ORDER BY path").fetchall()
+    assert [r["path"] for r in remaining] == ["/work/fresh.ics"]
+
+    with pytest.raises(InvalidSyncTokenError):
+        await store.get_changes_since(
+            work, sync_token=SyncToken.for_collection(work, 1).uri
+        )
+    delta = await store.get_changes_since(
+        work, sync_token=SyncToken.for_collection(work, 2).uri
+    )
+    assert delta.deleted_hrefs == ["/work/fresh.ics"]
+    with pytest.raises(InvalidSyncTokenError):
+        await store.get_changes_since(
+            home, sync_token=SyncToken.for_collection(home, 1).uri
+        )
+    home_delta = await store.get_changes_since(
+        home, sync_token=SyncToken.for_collection(home, 2).uri
+    )
+    assert home_delta.deleted_hrefs == []
+    await store.close()
+
+
+@pytest.mark.parametrize(
+    ("max_per_collection", "tombstones"),
+    [
+        (
+            1,
+            [
+                ("/work/e1.ics", 2, "2020-01-01 00:00:00"),
+                ("/work/e2.ics", 4, "2099-01-01 00:00:00"),
+                ("/work/e3.ics", 6, "2099-01-01 00:00:00"),
+            ],
+        ),
+        (
+            2,
+            [
+                ("/work/e1.ics", 2, "2020-01-01 00:00:00"),
+                ("/work/e2.ics", 4, "2020-01-01 00:00:00"),
+                ("/work/e3.ics", 6, "2099-01-01 00:00:00"),
+            ],
+        ),
+        (
+            None,
+            [
+                ("/work/e1.ics", 2, "2099-01-01 00:00:00"),
+                ("/work/e2.ics", 4, "2020-01-01 00:00:00"),
+                ("/work/e3.ics", 6, "2099-01-01 00:00:00"),
+            ],
+        ),
+    ],
+    ids=["count-stricter", "age-stricter", "clock-skew"],
+)
+@pytest.mark.asyncio
+async def test_sqlite_store_combined_age_and_count_limits_use_max_cutoff(
+    max_per_collection: int | None,
+    tombstones: list[tuple[str, int, str]],
+) -> None:
+    """Pruning advances to the strictest cutoff across count, age, and clock skew."""
+    store = SQLiteStore(
+        ":memory:",
+        tombstone_max_age=timedelta(days=30),
+        tombstone_max_per_collection=max_per_collection,
+    )
+    coll = CollectionPath.parse("/work")
+    await store.create_collection(coll)
+    conn = store._get_connection()
+    conn.execute("UPDATE collections SET sync_token_counter = 6 WHERE path = '/work'")
+    conn.executemany(
+        "INSERT INTO tombstones (collection_path, path, token_id, deleted_at) "
+        "VALUES ('/work', ?, ?, ?)",
+        tombstones,
+    )
+    conn.commit()
+    assert await store.prune_tombstones(coll) == 2
+    with pytest.raises(InvalidSyncTokenError):
+        await store.get_changes_since(
+            coll, sync_token=SyncToken.for_collection(coll, 3).uri
+        )
+    assert (
+        await store.get_changes_since(
+            coll, sync_token=SyncToken.for_collection(coll, 4).uri
+        )
+    ).deleted_hrefs == ["/work/e3.ics"]
+    await store.close()
+
+
+@pytest.mark.asyncio
+async def test_sqlite_store_disabled_tombstone_retention_keeps_all() -> None:
+    """Passing None for both limits disables automatic and explicit pruning."""
+    store = SQLiteStore(
+        ":memory:",
+        tombstone_max_age=None,
+        tombstone_max_per_collection=None,
+    )
+    coll = CollectionPath.parse("/work")
+    await store.create_collection(coll)
+    await store.save_resource(_res("/work/old.ics", "uid-old"))
+    await store.delete_resource("/work/old.ics")
+
+    conn = store._get_connection()
+    conn.execute("UPDATE tombstones SET deleted_at = '2000-01-01 00:00:00'")
+    conn.commit()
+
+    assert await store.prune_tombstones() == 0
+    delta = await store.get_changes_since(
+        coll, sync_token=SyncToken.for_collection(coll, 0).uri
+    )
+    assert delta.deleted_hrefs == ["/work/old.ics"]
+    await store.close()
+
+
+@pytest.mark.asyncio
+async def test_sqlite_store_paginated_initial_sync_after_pruning() -> None:
+    """Initial sync with limit paginates when safe and raises SyncLimitError when blocked by pruning."""
+    store = SQLiteStore(
+        ":memory:",
+        tombstone_max_age=None,
+        tombstone_max_per_collection=1,
+    )
+    coll = CollectionPath.parse("/work")
+    await store.create_collection(coll)
+    await store.save_resource(_res("/work/old1.ics", "uid-old1"))  # token_id = 1
+    await store.save_resource(_res("/work/tmp1.ics", "uid-tmp1"))  # token_id = 2
+    await store.delete_resource("/work/tmp1.ics")  # token_id = 3
+    await store.save_resource(_res("/work/tmp2.ics", "uid-tmp2"))  # token_id = 4
+    await store.delete_resource("/work/tmp2.ics")  # token_id = 5 -> prunes 3, min=3
+    await store.save_resource(_res("/work/new1.ics", "uid-new1"))  # token_id = 6
+
+    # next_tid (6) > min_sync_token (3): paginates cleanly using floor token 3.
+    page1 = await store.get_changes_since(coll, sync_token=None, limit=1)
+    assert page1.has_more is True
+    assert [r.path.canonical for r in page1.changed] == ["/work/old1.ics"]
+    assert page1.deleted_hrefs == []
+    assert page1.sync_token == SyncToken.for_collection(coll, 3).uri
+
+    page2 = await store.get_changes_since(coll, sync_token=page1.sync_token, limit=1)
+    assert page2.has_more is True
+    assert page2.deleted_hrefs == ["/work/tmp2.ics"]
+    assert page2.changed == []
+
+    page3 = await store.get_changes_since(coll, sync_token=page2.sync_token, limit=1)
+    assert page3.has_more is False
+    assert [r.path.canonical for r in page3.changed] == ["/work/new1.ics"]
+    assert page3.deleted_hrefs == []
+
+    # When >= 2 surviving resources predate min_sync_token, limit=1 cannot truncate safely (RFC 6578 §3.7).
+    await store.save_resource(_res("/work/tmp3.ics", "uid-tmp3"))  # token_id = 7
+    await store.delete_resource("/work/tmp3.ics")  # token_id = 8 -> prunes 5, min=5
+    await store.save_resource(_res("/work/tmp4.ics", "uid-tmp4"))  # token_id = 9
+    await store.delete_resource("/work/tmp4.ics")  # token_id = 10 -> prunes 8, min=8
+    with pytest.raises(SyncLimitError):
+        await store.get_changes_since(coll, sync_token=None, limit=1)
+    await store.close()
+
+
+@pytest.mark.asyncio
+async def test_sqlite_store_shadowed_tombstones_cleared_on_write_and_move() -> None:
+    """Recreate, copy, and same-collection move clear shadowed tombstones without advancing min_sync_token."""
+    store = SQLiteStore(
+        ":memory:",
+        tombstone_max_age=None,
+        tombstone_max_per_collection=1,
+    )
+    coll = CollectionPath.parse("/work")
+    await store.create_collection(coll)
+    await store.save_resource(_res("/work/a.ics", "uid-a"))
+    await store.delete_resource("/work/a.ics")
+    await store.save_resource(_res("/work/b.ics", "uid-b"))
+
+    # Moving b.ics onto previously deleted a.ics clears a.ics's tombstone before deleting b.ics.
+    await store.move_resource("/work/b.ics", "/work/a.ics")
+    delta = await store.get_changes_since(
+        coll, sync_token=SyncToken.for_collection(coll, 0).uri
+    )
+    assert [r.path.canonical for r in delta.changed] == ["/work/a.ics"]
+    assert delta.deleted_hrefs == ["/work/b.ics"]
+
+    # Recreating b.ics and copying to c.ics clear b.ics's tombstone.
+    await store.save_resource(_res("/work/b.ics", "uid-b-new"))
+    tomb_count = (
+        store._get_connection().execute("SELECT COUNT(*) FROM tombstones").fetchone()[0]
+    )
+    assert tomb_count == 0
+
+    other = CollectionPath.parse("/other")
+    await store.create_collection(other)
+    await store.save_resource(_res("/other/c.ics", "uid-c"))
+    await store.delete_resource("/other/c.ics")
+    await store.copy_resource("/work/b.ics", "/other/c.ics")
+    tomb_count = (
+        store._get_connection().execute("SELECT COUNT(*) FROM tombstones").fetchone()[0]
+    )
+    assert tomb_count == 0
+    await store.close()
+
+
+@pytest.mark.asyncio
+async def test_sqlite_store_upgrades_legacy_db_missing_min_sync_token(
+    tmp_path: Path,
+) -> None:
+    """Opening a pre-existing DB without collections.min_sync_token upgrades it in place."""
+    db_file = tmp_path / "legacy.db"
+    raw = sqlite3.connect(db_file)
+    raw.executescript(
+        """
+        CREATE TABLE collections (
+            path TEXT PRIMARY KEY,
+            sync_token_counter INTEGER NOT NULL DEFAULT 0
+        );
+        CREATE TABLE tombstones (
+            collection_path TEXT NOT NULL,
+            path TEXT NOT NULL,
+            token_id INTEGER NOT NULL,
+            deleted_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            PRIMARY KEY (collection_path, path)
+        );
+        INSERT INTO collections (path, sync_token_counter) VALUES ('/work', 2);
+        INSERT INTO tombstones (collection_path, path, token_id, deleted_at)
+        VALUES ('/work', '/work/old.ics', 2, '2020-01-01 00:00:00');
+        """
+    )
+    raw.commit()
+    raw.close()
+
+    store = SQLiteStore(
+        db_file,
+        tombstone_max_age=timedelta(days=30),
+        tombstone_max_per_collection=None,
+    )
+    assert await store.prune_tombstones() == 1
+    with pytest.raises(InvalidSyncTokenError):
+        await store.get_changes_since(
+            "/work", sync_token=SyncToken.for_collection("/work", 1).uri
+        )
+    assert (
+        await store.get_changes_since(
+            "/work", sync_token=SyncToken.for_collection("/work", 2).uri
+        )
+    ).deleted_hrefs == []
+    assert store._get_connection().in_transaction is False
+    await store.close()
