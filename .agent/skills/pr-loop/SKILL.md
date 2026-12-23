@@ -12,9 +12,9 @@ Follow this closed-loop procedure for each GitHub issue or focused task.
 Never skip a gate. Every defect caught at a gate should tighten the suite (test, invariant, or lint rule) so the defect class cannot recur.
 
 ## Stage 0: Pick & Isolate
-1. Sync `main` (`git checkout main && git pull --ff-only origin main`).
-2. Pick **one** open issue (e.g., `gh issue list --label roadmap --state open`) and create a focused feature branch (`git checkout -b <type>/<slug>`).
-3. Keep the PR strictly scoped to that single cohesive problem (no drive-by refactors).
+1. If a dedicated git worktree and branch were already prepared for this task, work exclusively inside that worktree and skip branch creation (never touch another worktree's checkout).
+2. Otherwise, sync `origin/main` (`git fetch origin main`) and isolate the work in a dedicated branch/worktree (e.g., `git worktree add -b <type>/<slug> ../<repo>-issue-<N> origin/main`, or `git checkout -b <type>/<slug> origin/main` when working solo).
+3. Pick **one** open issue and keep the PR strictly scoped to that single cohesive problem (no drive-by refactors).
 
 ## Stage 1: Deep Review & Mini-Plan
 1. Read all affected production, spec, and test files (and verbatim RFC sections in `docs/rfcs/rfc*.txt` if protocol behavior is touched).
@@ -51,4 +51,10 @@ Ensure `uv.lock` is not dirtied (`git diff --name-only`).
 
 ## Stage 5: Ship & Close Issue
 1. Commit cleanly, push the branch, and open a PR against `main` via `gh pr create --base main` referencing `Closes #<issue>`.
-2. Once merged, sync `main`, delete the merged branch, and advance to the next open issue.
+2. **Write a plain-English PR description** aimed at a human reviewer:
+   - Lead with `Closes #<issue>`.
+   - Under **What changed / What this fixes**, explain in plain English what was broken or missing before ("Previously, ...") and what the change does behaviorally — avoid file-by-file symbol dumps.
+   - If the PR is **test-only** (e.g., production code on `main` already handled the issue), state that clearly in the opening sentence so the reviewer knows why no production code changed.
+   - Briefly summarize what the tests cover and any deliberate out-of-scope follow-ups.
+3. Verify GitHub Actions CI passes (`gh pr checks --watch`). If any check fails, diagnose, fix, push, and re-verify until all checks are green before reporting the PR as ready for review.
+4. Once merged, remove any temporary worktree/branch and sync `main`.
