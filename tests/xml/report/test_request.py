@@ -1,5 +1,7 @@
 """Unit tests for CalDAV REPORT XML request generation and parsing."""
 
+from typing import Any
+
 import pytest
 
 from icaldav.engine.models import (
@@ -7,6 +9,7 @@ from icaldav.engine.models import (
     CalendarQuery,
 )
 from icaldav.xml.report import (
+    DEFAULT_MAX_MULTIGET_HREFS,
     MAX_COMP_FILTER_DEPTH,
     build_calendar_multiget_xml,
     build_calendar_query_xml,
@@ -209,3 +212,86 @@ def test_parse_calendar_query_rejects_doctype() -> None:
     )
     with pytest.raises(ValueError, match="DOCTYPE"):
         parse_calendar_query(payload)
+
+
+def _multiget_xml_raw(inner_children: str) -> bytes:
+    """Build a raw calendar-multiget XML payload with custom child elements."""
+    return (
+        '<?xml version="1.0" encoding="utf-8"?>'
+        '<c:calendar-multiget xmlns:c="urn:ietf:params:xml:ns:caldav" '
+        'xmlns:d="DAV:" xmlns:x="urn:ext">'
+        f"{inner_children}"
+        "</c:calendar-multiget>"
+    ).encode()
+
+
+def test_parse_calendar_multiget_href_cap_boundary_and_none() -> None:
+    """parse_calendar_multiget enforces default/custom href caps and supports None."""
+    exact_default = build_calendar_multiget_xml(
+        hrefs=[f"/work/e{i}.ics" for i in range(DEFAULT_MAX_MULTIGET_HREFS)]
+    )
+    assert len(parse_calendar_multiget(exact_default).hrefs) == (
+        DEFAULT_MAX_MULTIGET_HREFS
+    )
+
+    over_default = build_calendar_multiget_xml(
+        hrefs=[f"/work/e{i}.ics" for i in range(DEFAULT_MAX_MULTIGET_HREFS + 1)]
+    )
+    with pytest.raises(
+        ValueError,
+        match=f"href element count exceeds limit of {DEFAULT_MAX_MULTIGET_HREFS}",
+    ):
+        parse_calendar_multiget(over_default)
+
+    assert len(parse_calendar_multiget(over_default, max_hrefs=None).hrefs) == (
+        DEFAULT_MAX_MULTIGET_HREFS + 1
+    )
+
+    exact_custom = build_calendar_multiget_xml(hrefs=["/work/a.ics", "/work/b.ics"])
+    assert len(parse_calendar_multiget(exact_custom, max_hrefs=2).hrefs) == 2
+
+
+def test_parse_calendar_multiget_counts_duplicates_empty_foreign_ns_and_aborts_early() -> (
+    None
+):
+    """Cap counts duplicate, empty, whitespace, and foreign-ns hrefs; depth-3 hrefs are ignored."""
+    duplicates = _multiget_xml_raw("<d:href>/work/a.ics</d:href>" * 3)
+    with pytest.raises(ValueError, match="href element count exceeds limit of 2"):
+        parse_calendar_multiget(duplicates, max_hrefs=2)
+
+    empty_and_ws = _multiget_xml_raw(
+        "<d:href/><d:href>   </d:href><d:href>/work/a.ics</d:href>"
+    )
+    with pytest.raises(ValueError, match="href element count exceeds limit of 2"):
+        parse_calendar_multiget(empty_and_ws, max_hrefs=2)
+
+    empty_within_cap = _multiget_xml_raw("<d:href/><d:href>/work/a.ics</d:href>")
+    assert parse_calendar_multiget(empty_within_cap, max_hrefs=2).hrefs == [
+        "/work/a.ics"
+    ]
+
+    foreign_ns = _multiget_xml_raw("<d:href>/a</d:href><x:href>/b</x:href>")
+    with pytest.raises(ValueError, match="href element count exceeds limit of 1"):
+        parse_calendar_multiget(foreign_ns, max_hrefs=1)
+
+    nested_in_prop = _multiget_xml_raw(
+        "<d:prop><d:href/><d:href/></d:prop><d:href>/work/a.ics</d:href>"
+    )
+    assert parse_calendar_multiget(nested_in_prop, max_hrefs=1).hrefs == ["/work/a.ics"]
+
+    trailing_broken = (
+        b'<c:calendar-multiget xmlns:c="urn:ietf:params:xml:ns:caldav" xmlns:d="DAV:">'
+        b"<d:href/><d:href/><d:href/><broken"
+    )
+    with pytest.raises(ValueError, match="href element count exceeds limit of 2"):
+        parse_calendar_multiget(trailing_broken, max_hrefs=2)
+
+
+@pytest.mark.parametrize(
+    "bad_limit", [0, -1, True, False, 1.5, float("nan"), float("inf")]
+)
+def test_parse_calendar_multiget_rejects_invalid_max_hrefs(bad_limit: Any) -> None:
+    """parse_calendar_multiget rejects non-positive, boolean, and non-int max_hrefs values."""
+    xml_bytes = build_calendar_multiget_xml(hrefs=["/work/a.ics"])
+    with pytest.raises(ValueError, match="positive integer"):
+        parse_calendar_multiget(xml_bytes, max_hrefs=bad_limit)

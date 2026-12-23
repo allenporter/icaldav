@@ -6,7 +6,7 @@ import http.client
 import logging
 import xml.etree.ElementTree as ET
 import xml.parsers.expat as expat
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from typing import Literal, NoReturn, overload
 
 from icaldav.store.types import PropertyTag
@@ -46,13 +46,15 @@ def _make_dtd_rejector(reason: str) -> Callable[..., NoReturn]:
     return _reject
 
 
-def _parse_xml_bytes(
-    xml_bytes: bytes,
-    *,
-    max_depth: int = MAX_XML_DEPTH,
-    encoding: str | None = None,
-) -> ET.Element:
-    """Parse XML bytes safely via expat, forbidding DTD/entity declarations and capping depth."""
+class _RootTagFound(Exception):
+    """Internal sentinel used to abort streaming root-tag inspection early."""
+
+    def __init__(self, tag: str) -> None:
+        self.tag = tag
+
+
+def _create_safe_expat_parser(encoding: str | None = None) -> expat.XMLParserType:
+    """Create an expat parser configured to reject DTDs, entities, and external refs."""
     parser = expat.ParserCreate(encoding, "}")
     parser.buffer_text = True
     parser.SetParamEntityParsing(expat.XML_PARAM_ENTITY_PARSING_NEVER)
@@ -72,9 +74,50 @@ def _parse_xml_bytes(
     parser.SkippedEntityHandler = _make_dtd_rejector(
         "external or undeclared entities are forbidden"
     )
+    return parser
+
+
+def _check_direct_child_limit(
+    local_tag: str,
+    limits: Mapping[str, int],
+    counts: dict[str, int],
+) -> None:
+    """Increment and enforce per-tag direct-child limits (depth 2)."""
+    limit = limits.get(local_tag)
+    if limit is None:
+        return
+    count = counts.get(local_tag, 0) + 1
+    if count > limit:
+        raise ValueError(
+            f"Invalid XML payload: {local_tag} element count exceeds limit of {limit}"
+        )
+    counts[local_tag] = count
+
+
+def _validate_direct_child_limits(limits: Mapping[str, int]) -> None:
+    """Ensure every direct-child limit is a positive non-bool integer."""
+    for tag, limit in limits.items():
+        if not isinstance(limit, int) or isinstance(limit, bool) or limit <= 0:
+            raise ValueError(
+                f"direct_child_limits[{tag!r}] must be a positive integer, got {limit!r}"
+            )
+
+
+def _parse_xml_bytes(
+    xml_bytes: bytes,
+    *,
+    max_depth: int = MAX_XML_DEPTH,
+    encoding: str | None = None,
+    direct_child_limits: Mapping[str, int] | None = None,
+) -> ET.Element:
+    """Parse XML bytes safely via expat, forbidding DTD/entity declarations and capping depth."""
+    if direct_child_limits is not None:
+        _validate_direct_child_limits(direct_child_limits)
+    parser = _create_safe_expat_parser(encoding)
 
     builder = ET.TreeBuilder()
     depth = 0
+    child_counts: dict[str, int] = {}
 
     def _start_element(name: str, attrs: dict[str, str]) -> None:
         nonlocal depth
@@ -83,8 +126,13 @@ def _parse_xml_bytes(
             raise ValueError(
                 f"Invalid XML payload: nesting depth exceeds limit of {max_depth}"
             )
+        clark_name = _expat_to_clark(name)
+        if depth == 2 and direct_child_limits is not None:
+            _check_direct_child_limit(
+                strip_ns(clark_name), direct_child_limits, child_counts
+            )
         fixed_attrs = {_expat_to_clark(k): v for k, v in attrs.items()} if attrs else {}
-        builder.start(_expat_to_clark(name), fixed_attrs)
+        builder.start(clark_name, fixed_attrs)
 
     def _end_element(name: str) -> None:
         nonlocal depth
@@ -130,6 +178,7 @@ def parse_xml(
     *,
     expected_root: str | None = None,
     allow_empty: Literal[False] = False,
+    direct_child_limits: Mapping[str, int] | None = None,
 ) -> ET.Element: ...
 
 
@@ -139,6 +188,7 @@ def parse_xml(
     *,
     expected_root: str | None = None,
     allow_empty: Literal[True],
+    direct_child_limits: Mapping[str, int] | None = None,
 ) -> ET.Element | None: ...
 
 
@@ -147,6 +197,7 @@ def parse_xml(
     *,
     expected_root: str | None = None,
     allow_empty: bool = False,
+    direct_child_limits: Mapping[str, int] | None = None,
 ) -> ET.Element | None:
     """Parse XML bytes strictly, rejecting DTD/entities and excessive nesting depth.
 
@@ -154,16 +205,19 @@ def parse_xml(
         xml_bytes: Raw XML payload bytes.
         expected_root: Optional required Clark-notation root tag name.
         allow_empty: When True, empty/whitespace input returns None instead of raising ValueError.
+        direct_child_limits: Optional mapping from namespace-stripped direct child local
+            tag name (depth 2) to maximum allowed element count enforced while parsing.
 
     Raises:
         ValueError: If input is empty (when `allow_empty` is False), invalid XML, contains
-            forbidden DTD/entity declarations, exceeds `MAX_XML_DEPTH`, or has wrong root tag.
+            forbidden DTD/entity declarations, exceeds `MAX_XML_DEPTH`, exceeds any
+            `direct_child_limits` cap, or has wrong root tag.
     """
     if not xml_bytes or not xml_bytes.strip():
         if allow_empty:
             return None
         raise ValueError("Empty XML payload")
-    root = _parse_xml_bytes(xml_bytes)
+    root = _parse_xml_bytes(xml_bytes, direct_child_limits=direct_child_limits)
     if expected_root is not None and root.tag != expected_root:
         raise ValueError(f"Expected root tag {expected_root!r}, got {root.tag!r}")
     return root
@@ -191,6 +245,30 @@ def parse_root_tag(xml_bytes: bytes) -> str:
     """Return the namespace-stripped root tag name of an XML payload, or empty string if invalid."""
     root = parse_xml_tolerant(xml_bytes)
     return strip_ns(root.tag) if root is not None else ""
+
+
+def peek_root_tag(xml_bytes: bytes) -> str:
+    """Return the namespace-stripped root tag name via streaming expat without building a DOM.
+
+    Rejects DTD/entity declarations and invalid namespaces encountered before the root
+    start tag; callers must still run full XML parsing for body validation.
+    """
+    if not xml_bytes or not xml_bytes.strip():
+        return ""
+    parser = _create_safe_expat_parser()
+
+    def _on_start(name: str, _attrs: dict[str, str]) -> NoReturn:
+        raise _RootTagFound(strip_ns(_expat_to_clark(name)))
+
+    parser.StartElementHandler = _on_start
+    try:
+        parser.Parse(xml_bytes, True)
+    except _RootTagFound as found:
+        return found.tag
+    except (ValueError, expat.ExpatError):
+        _LOGGER.debug("Failed to peek XML root tag", exc_info=True)
+        return ""
+    return ""
 
 
 def serialize_xml(root: ET.Element) -> bytes:

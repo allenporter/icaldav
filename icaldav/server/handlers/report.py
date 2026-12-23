@@ -38,7 +38,7 @@ from icaldav.store.types import (
     PropertyTag,
     ResourcePath,
 )
-from icaldav.xml.codec import parse_root_tag
+from icaldav.xml.codec import peek_root_tag
 from icaldav.xml.namespaces import (
     CALDAV,
     DAV,
@@ -82,7 +82,7 @@ class ReportHandler:
         if not body_bytes:
             return web.Response(status=400, text="REPORT requires XML body")
 
-        root_tag = parse_root_tag(body_bytes)
+        root_tag = peek_root_tag(body_bytes)
         if not root_tag:
             return web.Response(status=400, text="Invalid XML")
 
@@ -303,7 +303,9 @@ class ReportHandler:
     ) -> web.Response:
         """Resolve specific resource hrefs for a calendar-multiget REPORT."""
         try:
-            query = parse_calendar_multiget(body_bytes)
+            query = parse_calendar_multiget(
+                body_bytes, max_hrefs=self.ctx.max_multiget_hrefs
+            )
         except ValueError as err:
             return web.Response(status=400, text=str(err))
 

@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 from icaldav.store.principal import PrincipalStore
 from icaldav.store.types import CollectionPath, LocalStore
 from icaldav.xml.namespaces import DEFAULT_MAX_RESOURCE_SIZE
+from icaldav.xml.report import DEFAULT_MAX_MULTIGET_HREFS
 
 
 class CollectionLockManager:
@@ -55,4 +56,5 @@ class ServerContext:
     store: LocalStore
     principal_store: PrincipalStore
     max_resource_size: int | None = DEFAULT_MAX_RESOURCE_SIZE
+    max_multiget_hrefs: int | None = DEFAULT_MAX_MULTIGET_HREFS
     locks: CollectionLockManager = field(default_factory=CollectionLockManager)

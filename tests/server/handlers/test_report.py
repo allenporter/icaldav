@@ -11,7 +11,7 @@ from icaldav.server.router import CalDavRouter, create_app
 from icaldav.store.memory import MemoryStore
 from icaldav.store.principal import InMemoryPrincipalStore, PrincipalInfo
 from icaldav.xml.namespaces import CALDAV, DAV, qname
-from icaldav.xml.report import build_calendar_multiget_xml
+from icaldav.xml.report import DEFAULT_MAX_MULTIGET_HREFS, build_calendar_multiget_xml
 
 
 @pytest.mark.asyncio
@@ -437,3 +437,64 @@ async def test_report_sync_collection_delta_pagination_emits_507_and_error() -> 
         done_root = ET.fromstring(await done.read())
         assert done_root.findall(qname(DAV, "response")) == []
         assert _single_sync_token(done_root) == tok2
+
+
+@pytest.mark.asyncio
+async def test_report_calendar_multiget_enforces_configured_href_cap() -> None:
+    """calendar-multiget enforces max_multiget_hrefs via create_app (exact=207, over=400)."""
+    store = MemoryStore()
+    await store.create_collection("/work")
+    app = create_app(store, max_multiget_hrefs=2, default_user="user")
+
+    async with TestClient(TestServer(app)) as client:
+        ok_xml = build_calendar_multiget_xml(hrefs=["/work/a.ics", "/work/b.ics"])
+        ok_resp = await client.request("REPORT", "/work/", data=ok_xml)
+        assert ok_resp.status == 207
+
+        over_xml = build_calendar_multiget_xml(
+            hrefs=["/work/a.ics", "/work/b.ics", "/work/c.ics"]
+        )
+        over_resp = await client.request("REPORT", "/work/", data=over_xml)
+        assert over_resp.status == 400
+        assert "href element count exceeds limit of 2" in await over_resp.text()
+
+        root_over_resp = await client.request("REPORT", "/", data=over_xml)
+        assert root_over_resp.status == 400
+        assert "href element count exceeds limit of 2" in await root_over_resp.text()
+
+        dup_and_empty_xml = (
+            b'<c:calendar-multiget xmlns:c="urn:ietf:params:xml:ns:caldav" xmlns:d="DAV:">'
+            b"<d:href>/work/a.ics</d:href><d:href>/work/a.ics</d:href><d:href/>"
+            b"</c:calendar-multiget>"
+        )
+        dup_resp = await client.request("REPORT", "/work/", data=dup_and_empty_xml)
+        assert dup_resp.status == 400
+
+
+@pytest.mark.asyncio
+async def test_report_calendar_multiget_default_cap_and_unlimited_override() -> None:
+    """Default cap rejects DEFAULT_MAX_MULTIGET_HREFS + 1 with 400 before ACL; None disables cap."""
+    store = MemoryStore()
+    await store.create_collection("/work")
+    over_xml = build_calendar_multiget_xml(
+        hrefs=[f"/work/e{i}.ics" for i in range(DEFAULT_MAX_MULTIGET_HREFS + 1)]
+    )
+
+    # No default_user so ACL would deny with 403 if reached before href cap check.
+    default_app = create_app(store)
+    async with TestClient(TestServer(default_app)) as client:
+        resp = await client.request("REPORT", "/work/", data=over_xml)
+        assert resp.status == 400
+        assert (
+            f"href element count exceeds limit of {DEFAULT_MAX_MULTIGET_HREFS}"
+            in await resp.text()
+        )
+
+    unlimited_app = create_app(store, max_multiget_hrefs=None, default_user="user")
+    async with TestClient(TestServer(unlimited_app)) as client:
+        resp = await client.request("REPORT", "/work/", data=over_xml)
+        assert resp.status == 207
+        root = ET.fromstring(await resp.read())
+        assert (
+            len(root.findall(qname(DAV, "response"))) == DEFAULT_MAX_MULTIGET_HREFS + 1
+        )
