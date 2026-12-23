@@ -10,11 +10,15 @@ RFC Reference:
 from aiohttp import web
 
 from icaldav.engine.filter import (
+    MAX_EXPANSION_RANGE,
+    ExpansionLimitError,
     InvalidFilterError,
     UnsupportedCollationError,
     UnsupportedFilterError,
+    parse_time_range,
+    validate_comp_filter,
 )
-from icaldav.engine.models import PrincipalSearchQuery
+from icaldav.engine.models import FreeBusyQuery, PrincipalSearchQuery
 from icaldav.engine.properties import evaluate_principal_search
 from icaldav.engine.reports import (
     evaluate_calendar_multiget,
@@ -68,6 +72,11 @@ _FREE_BUSY_PRIVS = (
     PropertyTag(CALDAV, CalDavPrivilege.READ_FREE_BUSY),
     _READ_PRIV,
 )
+
+
+def _expansion_limit_response() -> web.Response:
+    """Return 507 Insufficient Storage with `<D:error><D:number-of-matches-within-limits/></D:error>`."""
+    return dav_error_response(DAV, "number-of-matches-within-limits", status=507)
 
 
 class ReportHandler:
@@ -177,13 +186,28 @@ class ReportHandler:
         ):
             return web.Response(status=404, text="Collection not found")
 
-        allowed_resources = await self._allowed_collection_resources(
-            request, coll, _FREE_BUSY_PRIVS, depth=depth
-        )
+        return await self._evaluate_free_busy_response(request, coll, query, depth)
+
+    async def _evaluate_free_busy_response(
+        self,
+        request: web.Request,
+        coll: CollectionPath,
+        query: FreeBusyQuery,
+        depth: str,
+    ) -> web.Response:
+        """Validate time-range bounds before loading resources and build the free-busy response."""
         try:
+            parse_time_range(
+                query.time_range, require_both=True, max_span=MAX_EXPANSION_RANGE
+            )
+            allowed_resources = await self._allowed_collection_resources(
+                request, coll, _FREE_BUSY_PRIVS, depth=depth
+            )
             ics_body = await evaluate_free_busy_query(
                 self.ctx.store, coll, query, depth=depth, resources=allowed_resources
             )
+        except ExpansionLimitError:
+            return _expansion_limit_response()
         except ValueError as err:
             return web.Response(status=400, text=str(err))
 
@@ -268,13 +292,16 @@ class ReportHandler:
         ):
             return denied
 
-        allowed_resources = await self._allowed_collection_resources(
-            request, coll, (_READ_PRIV,), depth=depth
-        )
         try:
+            validate_comp_filter(query.comp_filter)
+            allowed_resources = await self._allowed_collection_resources(
+                request, coll, (_READ_PRIV,), depth=depth
+            )
             result = await evaluate_calendar_query(
                 self.ctx.store, coll, query, depth=depth, resources=allowed_resources
             )
+        except ExpansionLimitError:
+            return _expansion_limit_response()
         except (
             UnsupportedFilterError,
             UnsupportedCollationError,

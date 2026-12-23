@@ -37,6 +37,8 @@ from ical.todo import Todo
 
 _MIN_DT = datetime(1, 1, 1, tzinfo=UTC)
 _MAX_DT = datetime(9999, 12, 31, 23, 59, 59, tzinfo=UTC)
+MAX_EXPANSION_RANGE = timedelta(days=366 * 5)
+"""Maximum explicit `[start, end)` span allowed for recurrence expansion."""
 _UTC_DATETIME_RE = re.compile(r"[0-9]{8}T[0-9]{6}Z")
 _ASCII_LOWER = str.maketrans(
     string.ascii_uppercase,
@@ -62,6 +64,10 @@ class UnsupportedCollationError(ValueError):
 
 class InvalidFilterError(ValueError):
     """Raised when a CALDAV:filter element violates RFC 4791 validity rules (CALDAV:valid-filter)."""
+
+
+class ExpansionLimitError(ValueError):
+    """Raised when a time-range span or recurrence expansion exceeds server limits."""
 
 
 @dataclass(frozen=True)
@@ -220,7 +226,10 @@ def parse_strict_utc_timestamp(value: str, attr_name: str = "value") -> datetime
 
 
 def parse_time_range(
-    tr: TimeRange, *, require_both: bool = False
+    tr: TimeRange,
+    *,
+    require_both: bool = False,
+    max_span: timedelta | None = None,
 ) -> tuple[datetime, datetime]:
     """Validate and parse a CALDAV:time-range into `(start_dt, end_dt)` UTC datetimes.
 
@@ -228,9 +237,12 @@ def parse_time_range(
         tr: TimeRange containing `start` and/or `end` UTC DATE-TIME strings.
         require_both: When True (e.g. RFC 4791 §7.10 free-busy-query), both `start`
             and `end` must be present and non-empty.
+        max_span: Optional maximum allowed duration when both `start` and `end`
+            are specified. Open-ended ranges remain valid per RFC 4791 §9.9.
 
     Raises:
         InvalidFilterError: If required bounds are missing, malformed, or `end <= start`.
+        ExpansionLimitError: If both bounds are present and `end - start > max_span`.
     """
     if require_both and (not tr.start or not tr.end):
         raise InvalidFilterError(
@@ -248,10 +260,15 @@ def parse_time_range(
     end_dt = (
         parse_strict_utc_timestamp(tr.end, "end") if tr.end is not None else _MAX_DT
     )
-    if tr.start is not None and tr.end is not None and end_dt <= start_dt:
-        raise InvalidFilterError(
-            f"CALDAV:time-range 'end' ({tr.end!r}) must be greater than 'start' ({tr.start!r})"
-        )
+    if tr.start is not None and tr.end is not None:
+        if end_dt <= start_dt:
+            raise InvalidFilterError(
+                f"CALDAV:time-range 'end' ({tr.end!r}) must be greater than 'start' ({tr.start!r})"
+            )
+        if max_span is not None and end_dt - start_dt > max_span:
+            raise ExpansionLimitError(
+                f"CALDAV:time-range span exceeds maximum allowed duration of {max_span}"
+            )
     return start_dt, end_dt
 
 
@@ -348,8 +365,12 @@ def _validate_prop_filter(pf: PropFilter) -> None:
         _validate_text_match(param_f.text_match)
 
 
-def validate_comp_filter(comp_filter: CompFilter) -> None:
-    """Validate that a CompFilter tree contains no unsupported targets, collations, or invalid time-ranges.
+def validate_comp_filter(
+    comp_filter: CompFilter,
+    *,
+    max_span: timedelta | None = MAX_EXPANSION_RANGE,
+) -> None:
+    """Validate that a CompFilter tree contains no unsupported targets, collations, or invalid/oversized time-ranges.
 
     Raises:
         UnsupportedFilterError: If any component, property, or parameter filter
@@ -357,17 +378,18 @@ def validate_comp_filter(comp_filter: CompFilter) -> None:
         UnsupportedCollationError: If any `text-match` specifies an unsupported
             collation (RFC 4791 §7.5).
         InvalidFilterError: If any `time-range` violates RFC 4791 §9.9.
+        ExpansionLimitError: If any bounded `comp-filter` `time-range` exceeds `max_span`.
     """
     if comp_filter.name.upper().startswith("X-"):
         raise UnsupportedFilterError(
             f"Unsupported non-standard component filter: {comp_filter.name!r}"
         )
     if comp_filter.time_range is not None:
-        parse_time_range(comp_filter.time_range)
+        parse_time_range(comp_filter.time_range, max_span=max_span)
     for pf in comp_filter.prop_filters:
         _validate_prop_filter(pf)
     for sub in comp_filter.comp_filters:
-        validate_comp_filter(sub)
+        validate_comp_filter(sub, max_span=max_span)
 
 
 def _text_matches(value: str, tm: TextMatch) -> bool:
@@ -530,7 +552,7 @@ def _matches_comp_time_range(
     default_tz: tzinfo = UTC,
 ) -> bool:
     """Evaluate a component-level CALDAV:time-range using parsed ical.Calendar timelines."""
-    start_dt, end_dt = parse_time_range(time_range)
+    start_dt, end_dt = parse_time_range(time_range, max_span=MAX_EXPANSION_RANGE)
     target = comp_name.upper()
     if target == "VEVENT":
         return bool(calendar.events) and any(
@@ -717,5 +739,7 @@ def matches_comp_filter(
             _matches_comp_node(root_comp, sub, calendar, default_tz)
             for sub in comp_filter.comp_filters
         )
+    except ExpansionLimitError:
+        raise
     except (CalendarError, ValueError):
         return False

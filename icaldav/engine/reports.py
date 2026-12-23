@@ -7,10 +7,17 @@ RFC References:
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Collection, Sequence
 from datetime import UTC, tzinfo
 
-from icaldav.engine.filter import matches_comp_filter, validate_comp_filter
+from icaldav.engine.filter import (
+    MAX_EXPANSION_RANGE,
+    CompFilter,
+    matches_comp_filter,
+    parse_time_range,
+    validate_comp_filter,
+)
 from icaldav.engine.freebusy import build_free_busy_calendar
 from icaldav.engine.models import (
     CalendarMultigetQuery,
@@ -74,6 +81,24 @@ async def evaluate_sync_collection(
     )
 
 
+def _match_calendar_resources(
+    resources: Sequence[CalendarResource],
+    comp_filter: CompFilter,
+    default_tz: tzinfo,
+    include_data: bool,
+) -> list[ReportResource]:
+    """Filter calendar resources synchronously for offloading to a worker thread."""
+    return [
+        ReportResource(
+            href=resource.href,
+            etag=resource.etag,
+            ics_data=resource.ics_data if include_data else None,
+        )
+        for resource in resources
+        if matches_comp_filter(resource.ics_data, comp_filter, default_tz=default_tz)
+    ]
+
+
 async def evaluate_calendar_query(
     store: LocalStore,
     collection: CollectionPath,
@@ -100,17 +125,18 @@ async def evaluate_calendar_query(
     )
     include_data = PropertyTag(CALDAV, CalDavProp.CALENDAR_DATA) in query.props
 
-    matched = [
-        ReportResource(
-            href=resource.href,
-            etag=resource.etag,
-            ics_data=resource.ics_data if include_data else None,
+    resource_snapshot = list(all_resources)
+    matched = (
+        await asyncio.to_thread(
+            _match_calendar_resources,
+            resource_snapshot,
+            query.comp_filter,
+            default_tz,
+            include_data,
         )
-        for resource in all_resources
-        if matches_comp_filter(
-            resource.ics_data, query.comp_filter, default_tz=default_tz
-        )
-    ]
+        if resource_snapshot
+        else []
+    )
     return ReportMultiStatus(responses=matched, include_etag=include_etag)
 
 
@@ -124,6 +150,7 @@ async def evaluate_free_busy_query(
     resources: Sequence[CalendarResource] | None = None,
 ) -> str:
     """Evaluate a CALDAV:free-busy-query REPORT against a collection (RFC 4791 §7.10)."""
+    parse_time_range(query.time_range, require_both=True, max_span=MAX_EXPANSION_RANGE)
     if depth == "0":
         return build_free_busy_calendar((), query.time_range)
 
@@ -135,8 +162,10 @@ async def evaluate_free_busy_query(
             res for res in target_resources if res.href in allowed_hrefs
         ]
     default_tz = await _resolve_collection_default_tz(store, collection)
-    return build_free_busy_calendar(
-        (res.ics_data for res in target_resources),
+    ics_items = [res.ics_data for res in target_resources]
+    return await asyncio.to_thread(
+        build_free_busy_calendar,
+        ics_items,
         query.time_range,
         default_tz=default_tz,
     )

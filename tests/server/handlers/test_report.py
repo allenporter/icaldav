@@ -7,6 +7,7 @@ from aiohttp.test_utils import TestClient, TestServer, make_mocked_request
 
 from icaldav.client.client import CalDavClient
 from icaldav.server.access import USER_REQUEST_KEY
+from icaldav.server.auth import HttpAuthConfig, dict_bearer_verifier
 from icaldav.server.router import CalDavRouter, create_app
 from icaldav.store.memory import MemoryStore
 from icaldav.store.principal import InMemoryPrincipalStore, PrincipalInfo
@@ -498,3 +499,149 @@ async def test_report_calendar_multiget_default_cap_and_unlimited_override() -> 
         assert (
             len(root.findall(qname(DAV, "response"))) == DEFAULT_MAX_MULTIGET_HREFS + 1
         )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("body", "depth"),
+    [
+        (
+            b'<C:calendar-query xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">'
+            b"<D:prop><D:getetag/></D:prop>"
+            b'<C:filter><C:comp-filter name="VCALENDAR"><C:comp-filter name="VEVENT">'
+            b'<C:time-range start="20200101T000000Z" end="20300101T000000Z"/>'
+            b"</C:comp-filter></C:comp-filter></C:filter>"
+            b"</C:calendar-query>",
+            "1",
+        ),
+        (
+            b'<C:free-busy-query xmlns:C="urn:ietf:params:xml:ns:caldav">'
+            b'<C:time-range start="20200101T000000Z" end="20300101T000000Z"/>'
+            b"</C:free-busy-query>",
+            "1",
+        ),
+        (
+            b'<C:free-busy-query xmlns:C="urn:ietf:params:xml:ns:caldav">'
+            b'<C:time-range start="20200101T000000Z" end="20300101T000000Z"/>'
+            b"</C:free-busy-query>",
+            "0",
+        ),
+    ],
+    ids=["calendar-query-d1", "free-busy-d1", "free-busy-d0"],
+)
+async def test_report_oversized_time_range_returns_507(body: bytes, depth: str) -> None:
+    """Oversized bounded time-range returns 507 <D:number-of-matches-within-limits/>."""
+    store = MemoryStore()
+    await store.create_collection("/work")
+    app = create_app(store, default_user="user")
+
+    async with TestClient(TestServer(app)) as client:
+        resp = await client.request(
+            "REPORT",
+            "/work/",
+            data=body,
+            headers={"Depth": depth, "Content-Type": "application/xml"},
+        )
+        assert resp.status == 507
+        root = ET.fromstring(await resp.read())
+        assert root.tag == qname(DAV, "error")
+        assert root.find(qname(DAV, "number-of-matches-within-limits")) is not None
+
+
+@pytest.mark.asyncio
+async def test_report_free_busy_instance_limit_returns_507() -> None:
+    """Excessive FREQ=SECONDLY expansion in a valid 1-day free-busy-query returns 507."""
+    store = MemoryStore()
+    app = create_app(store, default_user="user")
+    dos_ics = (
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n"
+        "BEGIN:VEVENT\r\nUID:sec-dos\r\nDTSTAMP:20260101T000000Z\r\n"
+        "DTSTART:20260101T000000Z\r\nDTEND:20260101T000001Z\r\n"
+        "RRULE:FREQ=SECONDLY\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+    )
+    fb_1d = (
+        b'<C:free-busy-query xmlns:C="urn:ietf:params:xml:ns:caldav">'
+        b'<C:time-range start="20260101T000000Z" end="20260102T000000Z"/>'
+        b"</C:free-busy-query>"
+    )
+
+    async with TestClient(TestServer(app)) as client:
+        assert (
+            await client.put(
+                "/work/dos.ics", data=dos_ics, headers={"Content-Type": "text/calendar"}
+            )
+        ).status == 201
+
+        resp = await client.request(
+            "REPORT",
+            "/work/",
+            data=fb_1d,
+            headers={"Depth": "1", "Content-Type": "application/xml"},
+        )
+        assert resp.status == 507
+        root = ET.fromstring(await resp.read())
+        assert root.tag == qname(DAV, "error")
+        assert root.find(qname(DAV, "number-of-matches-within-limits")) is not None
+
+
+@pytest.mark.asyncio
+async def test_report_free_busy_oversized_range_preserves_acl_404_opacity() -> None:
+    """Unauthorized caller sending oversized free-busy-query still receives 404, not 507."""
+    store = MemoryStore()
+    p_store = InMemoryPrincipalStore(
+        principals=[
+            PrincipalInfo(
+                user_id="alice",
+                principal_path="/principals/alice/",
+                calendar_home_path="/calendars/alice/",
+                email="mailto:alice@example.com",
+            ),
+            PrincipalInfo(
+                user_id="bob",
+                principal_path="/principals/bob/",
+                calendar_home_path="/calendars/bob/",
+                email="mailto:bob@example.com",
+            ),
+        ]
+    )
+    auth = HttpAuthConfig(
+        bearer_verifier=dict_bearer_verifier({"tok-alice": "alice", "tok-bob": "bob"})
+    )
+    app = create_app(store, principal_store=p_store, auth=auth)
+    fb_wide = (
+        b'<C:free-busy-query xmlns:C="urn:ietf:params:xml:ns:caldav">'
+        b'<C:time-range start="20200101T000000Z" end="20300101T000000Z"/>'
+        b"</C:free-busy-query>"
+    )
+    async with TestClient(TestServer(app)) as client:
+        assert (
+            await client.request(
+                "MKCALENDAR",
+                "/work/",
+                headers={"Authorization": "Bearer tok-alice"},
+            )
+        ).status == 201
+
+        alice_resp = await client.request(
+            "REPORT",
+            "/work/",
+            data=fb_wide,
+            headers={
+                "Authorization": "Bearer tok-alice",
+                "Depth": "1",
+                "Content-Type": "application/xml",
+            },
+        )
+        assert alice_resp.status == 507
+
+        bob_resp = await client.request(
+            "REPORT",
+            "/work/",
+            data=fb_wide,
+            headers={
+                "Authorization": "Bearer tok-bob",
+                "Depth": "1",
+                "Content-Type": "application/xml",
+            },
+        )
+        assert bob_resp.status == 404

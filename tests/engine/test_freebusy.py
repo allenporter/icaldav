@@ -1,13 +1,13 @@
 """Unit tests for free-busy rollup calculation (RFC 4791 §7.10)."""
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 import pytest
 from ical.calendar_stream import IcsCalendarStream
 from ical.types.period import FreeBusyType
 
-from icaldav.engine.filter import TimeRange, parse_time_range
+from icaldav.engine.filter import ExpansionLimitError, TimeRange, parse_time_range
 from icaldav.engine.freebusy import build_free_busy_calendar
 
 _WINDOW = TimeRange(start="20260104T140000Z", end="20260105T220000Z")
@@ -277,3 +277,60 @@ def test_coalesces_vfreebusy_and_vevent_periods_together() -> None:
     assert len(periods) == 1
     assert periods[0].start == datetime(2026, 1, 4, 14, 0, tzinfo=UTC)
     assert periods[0].end == datetime(2026, 1, 4, 16, 0, tzinfo=UTC)
+
+
+def test_build_free_busy_enforces_max_span() -> None:
+    """build_free_busy_calendar allows exact max_span and raises ExpansionLimitError beyond it."""
+    build_free_busy_calendar(
+        (),
+        TimeRange(start="20260101T000000Z", end="20260102T000000Z"),
+        max_span=timedelta(days=1),
+        now=_NOW,
+    )
+    with pytest.raises(ExpansionLimitError, match="maximum allowed duration"):
+        build_free_busy_calendar(
+            (),
+            TimeRange(start="20260101T000000Z", end="20260102T000001Z"),
+            max_span=timedelta(days=1),
+            now=_NOW,
+        )
+
+
+@pytest.mark.parametrize(
+    "extra",
+    ["", "TRANSP:TRANSPARENT", "STATUS:CANCELLED"],
+    ids=["opaque", "transparent", "cancelled"],
+)
+def test_build_free_busy_enforces_max_instances_for_all_transp_and_status(
+    extra: str,
+) -> None:
+    """max_instances caps total expanded occurrences across resources including TRANSPARENT/CANCELLED."""
+    ics = _vevent_ics(
+        "rec-cap",
+        ":20260104T150000Z",
+        ":20260104T150001Z",
+        extra="\r\n".join(filter(None, ["RRULE:FREQ=SECONDLY", extra])),
+    )
+    # Exact boundary (5 occurrences) succeeds
+    build_free_busy_calendar(
+        [ics],
+        TimeRange(start="20260104T150000Z", end="20260104T150005Z"),
+        max_instances=5,
+        now=_NOW,
+    )
+    # 6 occurrences exceeds cap
+    with pytest.raises(ExpansionLimitError, match="limit of 5 instances"):
+        build_free_busy_calendar(
+            [ics],
+            TimeRange(start="20260104T150000Z", end="20260104T150006Z"),
+            max_instances=5,
+            now=_NOW,
+        )
+    # Cumulative across 2 resources (4 + 4 = 8 > 7) exceeds cap
+    with pytest.raises(ExpansionLimitError, match="limit of 7 instances"):
+        build_free_busy_calendar(
+            [ics, ics],
+            TimeRange(start="20260104T150000Z", end="20260104T150004Z"),
+            max_instances=7,
+            now=_NOW,
+        )

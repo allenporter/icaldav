@@ -1,8 +1,12 @@
 """Unit tests for CalDAV and WebDAV REPORT evaluation functions."""
 
+import asyncio
+import threading
+from unittest.mock import AsyncMock
+
 import pytest
 
-from icaldav.engine.filter import CompFilter, TimeRange
+from icaldav.engine.filter import CompFilter, ExpansionLimitError, TimeRange
 from icaldav.engine.models import (
     CalendarMultigetQuery,
     CalendarQuery,
@@ -164,3 +168,79 @@ async def test_evaluate_free_busy_query_and_prefetched_resources() -> None:
     )
     assert "BEGIN:VFREEBUSY" in ics_empty
     assert "FREEBUSY;" not in ics_empty and "FREEBUSY:" not in ics_empty
+
+
+@pytest.mark.asyncio
+async def test_evaluate_reports_offload_work_via_to_thread(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """evaluate_calendar_query and evaluate_free_busy_query offload CPU work via asyncio.to_thread."""
+    store = MemoryStore()
+    await store.create_collection("/work")
+    await store.save_resource(
+        CalendarResource(
+            path=ResourcePath.parse("/work/event1.ics"),
+            etag="etag-123",
+            ics_data=SAMPLE_VEVENT,
+        )
+    )
+    loop_thread = threading.get_ident()
+    engine_threads: list[int] = []
+    real_to_thread = asyncio.to_thread
+
+    async def spy_to_thread(func, /, *args, **kwargs):
+        def record_and_run():
+            if func.__module__.startswith("icaldav.engine."):
+                engine_threads.append(threading.get_ident())
+            return func(*args, **kwargs)
+
+        return await real_to_thread(record_and_run)
+
+    monkeypatch.setattr(asyncio, "to_thread", spy_to_thread)
+
+    cal_query = CalendarQuery(
+        comp_filter=CompFilter(
+            name="VCALENDAR", comp_filters=[CompFilter(name="VEVENT")]
+        )
+    )
+    await evaluate_calendar_query(store, CollectionPath("/work"), cal_query, depth="1")
+    fb_query = FreeBusyQuery(
+        time_range=TimeRange(start="20260810T000000Z", end="20260811T000000Z")
+    )
+    await evaluate_free_busy_query(store, CollectionPath("/work"), fb_query, depth="1")
+
+    assert len(engine_threads) == 2
+    assert all(tid != loop_thread for tid in engine_threads)
+
+
+@pytest.mark.asyncio
+async def test_evaluate_reports_reject_oversized_time_range_before_store_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Oversized time-range raises ExpansionLimitError before store.get_resources (including depth=0)."""
+    store = MemoryStore()
+    get_resources = AsyncMock(return_value=[])
+    monkeypatch.setattr(store, "get_resources", get_resources)
+    wide_tr = TimeRange(start="20200101T000000Z", end="20300101T000000Z")
+
+    with pytest.raises(ExpansionLimitError):
+        await evaluate_calendar_query(
+            store,
+            CollectionPath("/work"),
+            CalendarQuery(
+                comp_filter=CompFilter(
+                    name="VCALENDAR",
+                    comp_filters=[CompFilter(name="VEVENT", time_range=wide_tr)],
+                )
+            ),
+            depth="1",
+        )
+    with pytest.raises(ExpansionLimitError):
+        await evaluate_free_busy_query(
+            store, CollectionPath("/work"), FreeBusyQuery(time_range=wide_tr), depth="1"
+        )
+    with pytest.raises(ExpansionLimitError):
+        await evaluate_free_busy_query(
+            store, CollectionPath("/work"), FreeBusyQuery(time_range=wide_tr), depth="0"
+        )
+    get_resources.assert_not_awaited()
