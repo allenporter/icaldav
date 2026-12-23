@@ -5,6 +5,7 @@ from aiohttp.test_utils import TestClient, TestServer
 
 from icaldav.server.router import create_app
 from icaldav.store.memory import MemoryStore
+from icaldav.xml.codec import MAX_XML_DEPTH
 
 
 @pytest.mark.asyncio
@@ -91,3 +92,32 @@ async def test_propfind_invalid_depth_returns_400(target: str, bad_depth: str) -
     async with TestClient(TestServer(app)) as client:
         resp = await client.request("PROPFIND", target, headers={"Depth": bad_depth})
         assert resp.status == 400
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("bad_body", "expected_text"),
+    [
+        (
+            b'<!DOCTYPE d:propfind><d:propfind xmlns:d="DAV:"><d:allprop/></d:propfind>',
+            "DOCTYPE",
+        ),
+        (
+            (b"<a>" * (MAX_XML_DEPTH + 1)) + (b"</a>" * (MAX_XML_DEPTH + 1)),
+            "nesting depth",
+        ),
+        (b"<unclosed", "Invalid XML"),
+    ],
+    ids=["doctype", "excessive-depth", "malformed-xml"],
+)
+async def test_propfind_rejects_unsafe_or_malformed_xml_with_400(
+    bad_body: bytes,
+    expected_text: str,
+) -> None:
+    """PROPFIND rejects DOCTYPE, excessive nesting depth, and invalid XML with 400."""
+    store = MemoryStore()
+    app = create_app(store, default_user="user")
+    async with TestClient(TestServer(app)) as client:
+        resp = await client.request("PROPFIND", "/work/", data=bad_body)
+        assert resp.status == 400
+        assert expected_text in await resp.text()

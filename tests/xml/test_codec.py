@@ -6,6 +6,8 @@ import pytest
 
 from icaldav.store.types import PropertyTag
 from icaldav.xml.codec import (
+    MAX_XML_DEPTH,
+    _expat_to_clark,
     append_propstat,
     assert_element_only,
     assert_empty_element,
@@ -129,3 +131,100 @@ def test_infoset_helpers() -> None:
     assert strip_infoset_prefix("plain") == "plain"
     assert extract_plain_text_property_value(encoded) == "hello"
     assert extract_plain_text_property_value("plain") == "plain"
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        b"<!DOCTYPE foo><root/>",
+        b'<!DOCTYPE foo [<!ENTITY a "x">]><root>&a;</root>',
+        b'<!DOCTYPE foo SYSTEM "http://example.invalid/ext.dtd"><root/>',
+        b'<?xml version="1.0"?><!-- comment --><!DOCTYPE foo><root/>',
+        b'<?xml version="1.0"?><?pi data?><!DOCTYPE foo><root/>',
+        b"\xef\xbb\xbf<!DOCTYPE foo><root/>",
+        '<?xml version="1.0" encoding="utf-16"?><!DOCTYPE foo><root/>'.encode("utf-16"),
+        '<?xml version="1.0" encoding="iso-8859-1"?><!DOCTYPE foo><root/>'.encode(
+            "iso-8859-1"
+        ),
+    ],
+    ids=[
+        "plain-doctype",
+        "internal-entity",
+        "external-system-dtd",
+        "comment-before-doctype",
+        "pi-before-doctype",
+        "utf8-bom-doctype",
+        "utf16-doctype",
+        "latin1-doctype",
+    ],
+)
+def test_parse_xml_rejects_doctype_and_entities(payload: bytes) -> None:
+    """parse_xml, parse_xml_tolerant, parse_root_tag, and decode_infoset reject DTD/DOCTYPE."""
+    with pytest.raises(ValueError, match="DOCTYPE"):
+        parse_xml(payload)
+    assert parse_xml_tolerant(payload) is None
+    assert parse_root_tag(payload) == ""
+    if payload.startswith((b"\xff\xfe", b"\xfe\xff")) or b"iso-8859-1" in payload:
+        return
+    with pytest.raises(ValueError, match="DOCTYPE"):
+        decode_infoset(f"\x00xml:{payload.decode('utf-8-sig')}")
+
+
+def test_parse_xml_allows_literal_doctype_in_text_and_cdata() -> None:
+    """Literal '<!DOCTYPE>' inside element text or CDATA is accepted without false positives."""
+    from_text = parse_xml(b"<r>&lt;!DOCTYPE html&gt;</r>")
+    assert from_text.text == "<!DOCTYPE html>"
+    from_cdata = parse_xml(b"<r><![CDATA[<!DOCTYPE html>]]></r>")
+    assert from_cdata.text == "<!DOCTYPE html>"
+    from_comment = parse_xml(b"<!-- <!DOCTYPE html> --><r>ok</r>")
+    assert from_comment.text == "ok"
+
+
+def test_parse_xml_nesting_depth_cap() -> None:
+    """XML nesting depth allows MAX_XML_DEPTH and rejects MAX_XML_DEPTH + 1."""
+    exact = (b"<a>" * MAX_XML_DEPTH) + (b"</a>" * MAX_XML_DEPTH)
+    assert parse_xml(exact).tag == "a"
+
+    too_deep = (b"<a>" * (MAX_XML_DEPTH + 1)) + (b"</a>" * (MAX_XML_DEPTH + 1))
+    with pytest.raises(ValueError, match="nesting depth"):
+        parse_xml(too_deep)
+    assert parse_xml_tolerant(too_deep) is None
+    assert parse_root_tag(too_deep) == ""
+    with pytest.raises(ValueError, match="nesting depth"):
+        decode_infoset(f"\x00xml:{too_deep.decode('ascii')}")
+
+    extreme = (b"<a>" * 5000) + (b"</a>" * 5000)
+    with pytest.raises(ValueError, match="nesting depth"):
+        parse_xml(extreme)
+
+
+def test_decode_infoset_rejects_malformed_and_surrogate() -> None:
+    """decode_infoset handles non-UTF-8 declarations like ET.fromstring(str) and rejects bad XML/surrogates."""
+    assert (
+        decode_infoset(
+            '\x00xml:<?xml version="1.0" encoding="iso-8859-1"?><r>é</r>'
+        ).text
+        == "é"
+    )
+    assert (
+        decode_infoset('\x00xml:<?xml version="1.0" encoding="utf-16"?><r>hi</r>').text
+        == "hi"
+    )
+    with pytest.raises(ValueError, match="DOCTYPE"):
+        decode_infoset(
+            '\x00xml:<?xml version="1.0" encoding="utf-16"?><!DOCTYPE r><r/>'
+        )
+    with pytest.raises(ValueError, match="Invalid XML"):
+        decode_infoset("\x00xml:<broken")
+    with pytest.raises(UnicodeEncodeError):
+        decode_infoset("\x00xml:<r>\ud800</r>")
+
+
+def test_expat_to_clark_rejects_brace_in_namespace() -> None:
+    """_expat_to_clark rejects namespace URIs containing '}' and parse_xml rejects them."""
+    assert _expat_to_clark("plain") == "plain"
+    assert _expat_to_clark("DAV:}propfind") == "{DAV:}propfind"
+    with pytest.raises(ValueError, match="namespace URI"):
+        _expat_to_clark("urn:a}b}c")
+    with pytest.raises(ValueError, match="Invalid XML"):
+        parse_xml(b'<x:a xmlns:x="urn:a}b"/>')

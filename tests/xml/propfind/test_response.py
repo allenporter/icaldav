@@ -16,6 +16,7 @@ from icaldav.engine.models import (
     WebDavResourceStatus,
 )
 from icaldav.store.types import PropertyTag
+from icaldav.xml.codec import MAX_XML_DEPTH
 from icaldav.xml.namespaces import (
     CALDAV,
     CALSERVER,
@@ -335,20 +336,33 @@ def test_parse_multistatus_empty_displayname_and_404_getetag() -> None:
     assert items[0].propstats[1].properties == {"getetag": ""}
 
 
-def test_build_propfind_response_malformed_infoset_strips_nul_prefix() -> None:
-    """Corrupted Infoset payloads fall back to escaped text without illegal NUL bytes."""
+@pytest.mark.parametrize(
+    ("raw_value", "expected_text"),
+    [
+        ("\x00xml:<broken", "<broken"),
+        ("\x00xml:<!DOCTYPE x><x/>", "<!DOCTYPE x><x/>"),
+        (
+            f"\x00xml:{'<a>' * (MAX_XML_DEPTH + 1)}{'</a>' * (MAX_XML_DEPTH + 1)}",
+            f"{'<a>' * (MAX_XML_DEPTH + 1)}{'</a>' * (MAX_XML_DEPTH + 1)}",
+        ),
+    ],
+    ids=["broken", "doctype", "excessive-depth"],
+)
+def test_build_propfind_response_malformed_infoset_strips_nul_prefix(
+    raw_value: str,
+    expected_text: str,
+) -> None:
+    """Corrupted or unsafe Infoset payloads fall back to escaped text without illegal NUL bytes."""
     tag = PropertyTag("urn:x", "corrupt")
     ms = WebDavMultiStatus(
         responses=[
             WebDavResourceStatus(
                 href="/work/",
-                propstats=[
-                    PropstatBlock(status_code=200, properties={tag: "\x00xml:<broken"})
-                ],
+                propstats=[PropstatBlock(status_code=200, properties={tag: raw_value})],
             )
         ]
     )
     xml_bytes = build_propfind_response_xml(ms)
     assert b"\x00" not in xml_bytes
     root = ET.fromstring(xml_bytes)
-    assert root.findtext(f".//{qname('urn:x', 'corrupt')}") == "<broken"
+    assert root.findtext(f".//{qname('urn:x', 'corrupt')}") == expected_text

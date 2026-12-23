@@ -23,6 +23,7 @@ from icaldav.xml.codec import (
     is_infoset_value,
     parse_clark_tag,
     parse_http_status,
+    parse_xml,
     parse_xml_tolerant,
     qname_tag,
     serialize_xml,
@@ -142,9 +143,13 @@ def parse_propfind_request(xml_bytes: bytes) -> list[PropertyTag] | None:
     Returns:
         A list of PropertyTag objects if explicit properties were requested in <DAV:prop>,
         or None if <DAV:allprop/>, <DAV:propname/>, or no body was supplied.
+
+    Raises:
+        ValueError: If the body is malformed XML, contains forbidden DTD/entity
+            declarations, or exceeds the XML nesting depth limit.
     """
-    root = parse_xml_tolerant(xml_bytes, expected_root=DavTag.PROPFIND)
-    if root is None:
+    root = parse_xml(xml_bytes, allow_empty=True)
+    if root is None or strip_ns(root.tag) != DavTag.PROPFIND:
         return None
 
     for child in root:
@@ -287,7 +292,7 @@ def _build_resolved_property_element(tag: PropertyTag, val: Any) -> ET.Element:
     if is_infoset_value(val):
         try:
             return decode_infoset(val)
-        except ET.ParseError:
+        except ValueError:
             _LOGGER.warning("Malformed XML Infoset payload for %s", tag)
             val = strip_infoset_prefix(val)
 

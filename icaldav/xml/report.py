@@ -62,6 +62,9 @@ from icaldav.xml.namespaces import (
     strip_ns,
 )
 
+MAX_COMP_FILTER_DEPTH = 8
+"""Maximum allowed nesting depth for recursive `<C:comp-filter>` elements."""
+
 _CALDAV_FILTER = qname(CALDAV, CalDavFilterTag.FILTER)
 _CALDAV_TIME_RANGE = qname(CALDAV, CalDavFilterTag.TIME_RANGE)
 _CALDAV_FREE_BUSY_QUERY = qname(CALDAV, CalDavReport.FREE_BUSY_QUERY)
@@ -153,8 +156,12 @@ def _parse_prop_filter(elem: ET.Element) -> PropFilter:
     )
 
 
-def _parse_comp_filter(elem: ET.Element) -> CompFilter:
+def _parse_comp_filter(elem: ET.Element, *, _depth: int = 1) -> CompFilter:
     """Recursively parse a <C:comp-filter> element into a CompFilter dataclass."""
+    if _depth > MAX_COMP_FILTER_DEPTH:
+        raise ValueError(
+            f"CALDAV:comp-filter nesting depth exceeds limit of {MAX_COMP_FILTER_DEPTH}"
+        )
     name = (elem.get("name") or "").strip()
     if not name:
         raise ValueError("CALDAV:comp-filter missing required 'name' attribute")
@@ -173,7 +180,9 @@ def _parse_comp_filter(elem: ET.Element) -> CompFilter:
         _parse_prop_filter(child) for child in elem if child.tag == _CALDAV_PROP_FILTER
     ]
     comp_filters = [
-        _parse_comp_filter(child) for child in elem if child.tag == _CALDAV_COMP_FILTER
+        _parse_comp_filter(child, _depth=_depth + 1)
+        for child in elem
+        if child.tag == _CALDAV_COMP_FILTER
     ]
 
     if is_not_defined and (time_range or prop_filters or comp_filters):
