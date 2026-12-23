@@ -81,7 +81,7 @@ async def test_router_default_max_resource_size_alignment() -> None:
         "DTSTART:20260715T100000Z\r\n"
         f"DESCRIPTION:{large_description}\r\n"
         "END:VEVENT\r\nEND:VCALENDAR\r\n"
-    ).encode("utf-8")
+    ).encode()
 
     async with TestClient(TestServer(app)) as client:
         propfind_resp = await client.request(

@@ -9,9 +9,11 @@ RFC References:
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import functools
 import importlib.resources
 import sqlite3
+import weakref
 from pathlib import Path
 from typing import Any
 
@@ -109,6 +111,12 @@ def _resolve_sync_sequence(
     return seq
 
 
+def _close_connection(conn: sqlite3.Connection) -> None:
+    """Best-effort close for GC finalization (suppresses shutdown SQLite errors)."""
+    with contextlib.suppress(sqlite3.Error):
+        conn.close()
+
+
 class _SQLiteBase:
     """Shared SQLite connection, schema initialization, lock, and transaction plumbing."""
 
@@ -117,6 +125,7 @@ class _SQLiteBase:
         self._db_path = str(db_path)
         self._lock = asyncio.Lock()
         self._conn: sqlite3.Connection | None = None
+        self._finalizer: weakref.finalize | None = None
 
     def _on_connect(self, conn: sqlite3.Connection) -> None:
         """Hook for subclasses to run post-schema setup on a newly opened connection."""
@@ -141,11 +150,15 @@ class _SQLiteBase:
                 conn.close()
                 raise
             self._conn = conn
+            self._finalizer = weakref.finalize(self, _close_connection, conn)
         return self._conn
 
     async def close(self) -> None:
         """Close the underlying SQLite connection."""
         async with self._lock:
+            if self._finalizer is not None:
+                self._finalizer.detach()
+                self._finalizer = None
             if self._conn is not None:
                 self._conn.close()
                 self._conn = None

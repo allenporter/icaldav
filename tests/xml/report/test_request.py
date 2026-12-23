@@ -152,7 +152,7 @@ def test_parse_calendar_query_rejects_malformed_filters(filter_inner: str) -> No
         '<c:calendar-query xmlns:c="urn:ietf:params:xml:ns:caldav" xmlns:d="DAV:">'
         f"<d:prop><d:getetag/></d:prop><c:filter>{filter_inner}</c:filter>"
         "</c:calendar-query>"
-    ).encode("utf-8")
+    ).encode()
     with pytest.raises(ValueError):
         parse_calendar_query(xml_bytes)
 

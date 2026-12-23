@@ -30,7 +30,7 @@ async def _set_dead_prop(
         f'<D:propertyupdate xmlns:D="DAV:" xmlns:X="{NS_X}">'
         f"<D:set><D:prop><X:{name}>{value}</X:{name}></D:prop></D:set>"
         f"</D:propertyupdate>"
-    ).encode("utf-8")
+    ).encode()
     resp = await bridge.request("PROPPATCH", path, headers=XML_HEADERS, body=body)
     assert resp.status == 207
 
