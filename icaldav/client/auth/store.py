@@ -11,9 +11,12 @@ RFC References:
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import os
+import sys
+import tempfile
 from dataclasses import asdict, fields
 from pathlib import Path
 from typing import Any
@@ -50,18 +53,50 @@ def _host_key(url: str) -> str:
     return parsed.netloc or url.strip("/").lower()
 
 
+def _same_origin(first_url: str, second_url: str) -> bool:
+    """Return True when two URLs share normalized scheme and netloc."""
+    first = urlparse(first_url)
+    second = urlparse(second_url)
+    if first.netloc or second.netloc:
+        return (
+            first.scheme.lower() == second.scheme.lower()
+            and first.netloc == second.netloc
+        )
+    return False
+
+
 def _is_default_host_match(url: str, profile: AuthProfile) -> bool:
     """Return True when a 'default' entry belongs to the requested target."""
     if _host_key(profile.server_url) != "default":
         return False
-    stored = urlparse(profile.server_url)
-    target = urlparse(url)
-    if stored.netloc or target.netloc:
-        return (
-            stored.scheme.lower() == target.scheme.lower()
-            and stored.netloc == target.netloc
-        )
-    return profile.server_url == "default" and url == "default"
+    return _same_origin(profile.server_url, url) or (
+        profile.server_url == "default" and url == "default"
+    )
+
+
+def _write_json_atomic(path: Path, data: dict[str, Any]) -> None:
+    """Write JSON atomically to path with owner-only (0o600) permissions."""
+    fd, tmp_name = tempfile.mkstemp(
+        prefix=f".{path.name}.", suffix=".tmp", dir=path.parent
+    )
+    tmp_path = Path(tmp_name)
+    replaced = False
+    try:
+        try:
+            if sys.platform != "win32":
+                os.fchmod(fd, 0o600)
+            with open(fd, "w", encoding="utf-8", closefd=False) as f:
+                json.dump(data, f, indent=2)
+                f.flush()
+                os.fsync(fd)
+        finally:
+            os.close(fd)
+        os.replace(tmp_path, path)
+        replaced = True
+    finally:
+        if not replaced:
+            with contextlib.suppress(OSError):
+                tmp_path.unlink(missing_ok=True)
 
 
 class AuthStore:
@@ -98,21 +133,42 @@ class AuthStore:
             _LOGGER.warning("Failed to parse auth config %s: %s", self.config_path, err)
             return {}
 
-    def save_profile(self, profile: AuthProfile) -> AuthProfile:
-        """Save an AuthProfile to auth.json with owner-only (0o600) permissions."""
+    def save_profile(
+        self, profile: AuthProfile, *, set_default: bool = False
+    ) -> AuthProfile:
+        """Save an AuthProfile atomically to auth.json with 0o600 permissions.
+
+        Replaces ``self.config_path`` via a same-directory temp file and
+        ``os.replace`` so existing files with looser permissions are tightened
+        to ``0o600`` and symlink paths are replaced rather than followed on
+        write. ``load_profiles`` still follows symlinks when reading prior
+        entries.
+
+        Updates the ``"default"`` profile only when no default exists, when
+        ``set_default=True``, or when the existing default shares the same
+        origin (scheme and netloc). Note that because ``"default"`` shares the
+        host-key namespace, saving a profile whose resolved host key
+        (``_host_key(profile.server_url) or "default"``) is ``"default"``
+        (e.g. ``""``, ``"default"``, or ``"https://default"``) overwrites the
+        ``"default"`` slot even when ``set_default=False``, and passing
+        ``set_default=True`` for another host overwrites any entry stored under
+        ``"default"``.
+        """
         self._ensure_dir()
         profiles = self.load_profiles()
 
+        existing_default = profiles.get("default")
         host_key = _host_key(profile.server_url) or "default"
         profiles[host_key] = profile
-        profiles["default"] = profile
+        if (
+            set_default
+            or existing_default is None
+            or _same_origin(existing_default.server_url, profile.server_url)
+        ):
+            profiles["default"] = profile
 
         serialized = {k: asdict(v) for k, v in profiles.items()}
-        fd = os.open(
-            str(self.config_path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600
-        )
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            json.dump(serialized, f, indent=2)
+        _write_json_atomic(self.config_path, serialized)
         return profile
 
     def get_profile(self, url: str | None = None) -> AuthProfile | None:
