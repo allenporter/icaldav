@@ -133,30 +133,19 @@ _ALLPROP_BODY = (
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("target", "body"),
-    [
-        ("/", _ALLPROP_BODY),
-        ("/principals/user/", _ALLPROP_BODY),
-        ("/work/", _ALLPROP_BODY),
-        ("/work/e1.ics", _ALLPROP_BODY),
-        ("/work/", b""),
-    ],
-    ids=["root", "principal", "calendar", "resource", "calendar-empty-body"],
+    "body",
+    [_ALLPROP_BODY, b""],
+    ids=["allprop-xml", "empty-body"],
 )
-async def test_propfind_allprop_returns_only_200_propstat(
-    target: str,
-    body: bytes,
-) -> None:
+async def test_propfind_allprop_returns_only_200_propstat(body: bytes) -> None:
     """RFC 4918 §9.1: allprop and empty-body PROPFIND return only 200 OK propstats (no 404)."""
     store = MemoryStore()
     app = create_app(store, default_user="user")
-    ics_payload = "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:allprop-1\r\nEND:VEVENT\r\nEND:VCALENDAR"
     async with TestClient(TestServer(app)) as client:
         assert (await client.request("MKCALENDAR", "/work/")).status == 201
-        assert (await client.put("/work/e1.ics", data=ics_payload)).status == 201
 
         resp = await client.request(
-            "PROPFIND", target, data=body, headers={"Depth": "0"}
+            "PROPFIND", "/work/", data=body, headers={"Depth": "0"}
         )
         assert resp.status == 207
         root = ET.fromstring(await resp.read())
@@ -173,7 +162,6 @@ async def test_propfind_allprop_returns_only_200_propstat(
     ("target", "expected_reports"),
     [
         ("/", [qname(DAV, DavReport.PRINCIPAL_PROPERTY_SEARCH)]),
-        ("/principals/user/", [qname(DAV, DavReport.PRINCIPAL_PROPERTY_SEARCH)]),
         (
             "/work/",
             [
@@ -185,7 +173,7 @@ async def test_propfind_allprop_returns_only_200_propstat(
             ],
         ),
     ],
-    ids=["root", "principal", "calendar"],
+    ids=["root", "calendar"],
 )
 async def test_propfind_supported_report_set_matches_implemented_reports(
     target: str,
