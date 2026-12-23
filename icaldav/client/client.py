@@ -11,8 +11,6 @@ RFC References:
   - RFC 7235 Section 4.1: WWW-Authenticate Header Field.
 """
 
-import contextlib
-import warnings
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from typing import Self
@@ -43,12 +41,6 @@ from icaldav.xml.report import (
 
 _MAX_SYNC_PAGES = 10_000
 """Upper bound on 507-paginated sync-collection requests in auto_paginate mode."""
-
-# Strip ".py" to avoid CPython 3.13 gh-126209, where _warnings.c misses exact __file__ matches.
-_WARNING_SKIP_PREFIXES = (
-    __file__.removesuffix(".py"),
-    contextlib.__file__.removesuffix(".py"),
-)
 
 
 def _add_if_match(headers: dict[str, str], etag: str | None) -> None:
@@ -121,7 +113,6 @@ class CalDavClient:
         )
         if auth_header:
             req_headers["Authorization"] = auth_header
-        self._warn_insecure_auth(url, has_auth=bool(auth_header))
         async with session.request(method, url, data=data, headers=req_headers) as resp:
             self._check_response(resp, expected_status=expected_status)
             yield resp
@@ -143,16 +134,6 @@ class CalDavClient:
             method, url, data=body, headers=req_headers, expected_status=207
         ) as resp:
             return await resp.read(), str(resp.url)
-
-    def _warn_insecure_auth(self, url: str, *, has_auth: bool) -> None:
-        """Emit a warning if credentials are being sent over non-HTTPS."""
-        if has_auth and not url.lower().startswith("https://"):
-            warnings.warn(
-                f"Sending credentials over insecure HTTP connection to {url}. "
-                "Use HTTPS to protect credentials in transit.",
-                stacklevel=1,
-                skip_file_prefixes=_WARNING_SKIP_PREFIXES,
-            )
 
     def _check_response(
         self,

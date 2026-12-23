@@ -511,54 +511,6 @@ async def test_client_persists_rotated_refresh_token_to_auth_store(
     assert raw["default"]["refresh_token"] == "refresh-2"
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("method", "response_factory", "call"),
-    [
-        (
-            "PROPFIND",
-            _multistatus_response,
-            lambda c, u: c.propfind(u, depth=0),
-        ),
-        (
-            "GET",
-            lambda: web.Response(status=200, text="BEGIN:VCALENDAR\r\nEND:VCALENDAR"),
-            lambda c, u: c.get_resource(u),
-        ),
-        (
-            "COPY",
-            lambda: web.Response(status=201),
-            lambda c, u: c.copy_resource(u, f"{u}-copy"),
-        ),
-    ],
-    ids=["propfind", "get_resource", "copy_resource"],
-)
-async def test_client_insecure_auth_warning_points_to_caller(
-    method: str,
-    response_factory: Callable[[], web.Response],
-    call: Callable[[CalDavClient, str], Awaitable[object]],
-) -> None:
-    """Test insecure HTTP credential warning points to the caller across helper depths."""
-
-    async def handle_any(_request: web.Request) -> web.Response:
-        return response_factory()
-
-    app = web.Application()
-    app.router.add_route(method, "/work", handle_any)
-
-    async with TestServer(app) as server, TestClient(server) as test_client:
-        url = str(server.make_url("/work"))
-        async with CalDavClient(
-            session=test_client.session, auth=BearerAuth("plain-http-token")
-        ) as c:
-            with warnings.catch_warnings(record=True) as caught:
-                warnings.simplefilter("always")
-                await call(c, url)
-
-    assert len(caught) == 1
-    assert caught[0].filename == __file__
-
-
 _MULTISTATUS_CALLS: list[
     tuple[str, str, Callable[[CalDavClient, str], Awaitable[object]]]
 ] = [

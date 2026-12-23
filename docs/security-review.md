@@ -45,8 +45,7 @@ The implementation follows modern OAuth 2.0 security standards (**RFC 6749**, **
 
 ### 2.5 Transport Security (HTTPS Enforcements)
 - **Specification:** RFC 6750 §5.1 (Leveraging Transport Layer Security).
-- **Finding:** **[PASS] Insecure Auth Transport Warnings**.
-  - `CalDavClient._warn_insecure_auth()` issues a Python warning whenever Basic Auth credentials or Bearer tokens are transmitted over unencrypted `http://` URLs.
+- **Finding:** **[PASS] OAuth Endpoint & Redirect Hardening**.
   - `validate_oauth_endpoint()` (enforced by `OAuthConfig`, `discover_oauth_config()`, `authorize_url()`, and token requests) rejects endpoints that do not use `https://` — permitting `http://` only for exact loopback hosts (`localhost`, `127.0.0.1`, `::1`). It also rejects userinfo, invalid ports, backslashes, URL fragments, whitespace/control characters, query strings on `issuer_url`, and `https://` issuers returning `http://` loopback endpoints.
   - Both OpenID Connect discovery (`GET`) and token endpoint requests (`POST`) disable HTTP redirects (`allow_redirects=False`) and explicitly reject `3xx` responses.
 
