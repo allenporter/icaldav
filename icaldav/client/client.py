@@ -11,7 +11,6 @@ RFC References:
   - RFC 7235 Section 4.1: WWW-Authenticate Header Field.
 """
 
-import warnings
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from typing import Self
@@ -22,6 +21,7 @@ from icaldav.client.auth import AuthProvider
 from icaldav.client.exceptions import CalDavAuthError, CalDavError
 from icaldav.engine.models import ReportResource
 from icaldav.store.types import PropertyTag
+from icaldav.xml.codec import format_etag, unquote_etag
 from icaldav.xml.propfind import (
     PropfindItem,
     build_propfind_xml,
@@ -41,6 +41,16 @@ from icaldav.xml.report import (
 
 _MAX_SYNC_PAGES = 10_000
 """Upper bound on 507-paginated sync-collection requests in auto_paginate mode."""
+
+
+def _add_if_match(headers: dict[str, str], etag: str | None) -> None:
+    """Set an If-Match header, preserving ``*`` and valid weak or strong ETags."""
+    if not etag:
+        return
+    cleaned = etag.strip()
+    if not cleaned:
+        raise ValueError("ETag must not be whitespace-only")
+    headers["If-Match"] = "*" if cleaned == "*" else format_etag(cleaned)
 
 
 class CalDavClient:
@@ -89,6 +99,7 @@ class CalDavClient:
         *,
         headers: dict[str, str] | None = None,
         data: bytes | str | None = None,
+        expected_status: int | None = None,
     ) -> AsyncGenerator[aiohttp.ClientResponse]:
         """Execute an HTTP request with per-request auth headers and status checks."""
         # Obtain session before asking auth for a header so a closed caller session
@@ -102,31 +113,43 @@ class CalDavClient:
         )
         if auth_header:
             req_headers["Authorization"] = auth_header
-        self._warn_insecure_auth(url, has_auth=bool(auth_header))
         async with session.request(method, url, data=data, headers=req_headers) as resp:
-            self._check_response(resp)
+            self._check_response(resp, expected_status=expected_status)
             yield resp
 
-    def _warn_insecure_auth(self, url: str, *, has_auth: bool) -> None:
-        """Emit a warning if credentials are being sent over non-HTTPS."""
-        if has_auth and not url.lower().startswith("https://"):
-            # Frames: _warn_insecure_auth -> _request -> asynccontextmanager ->
-            # public client method -> caller.
-            warnings.warn(
-                f"Sending credentials over insecure HTTP connection to {url}. "
-                "Use HTTPS to protect credentials in transit.",
-                stacklevel=5,
-            )
+    async def _xml_request(
+        self,
+        method: str,
+        url: str,
+        body: bytes,
+        *,
+        headers: dict[str, str] | None = None,
+    ) -> tuple[bytes, str]:
+        """Send an XML request expecting 207 Multi-Status and return ``(body, final_url)``."""
+        req_headers = {
+            **(headers or {}),
+            "Content-Type": "application/xml; charset=utf-8",
+        }
+        async with self._request(
+            method, url, data=body, headers=req_headers, expected_status=207
+        ) as resp:
+            return await resp.read(), str(resp.url)
 
-    def _check_response(self, resp: aiohttp.ClientResponse) -> None:
+    def _check_response(
+        self,
+        resp: aiohttp.ClientResponse,
+        *,
+        expected_status: int | None = None,
+    ) -> None:
         """Inspect HTTP response status and raise CalDavAuthError on 401/403 with WWW-Authenticate.
 
         Args:
             resp: The aiohttp.ClientResponse object.
+            expected_status: Optional exact HTTP status code required for success.
 
         Raises:
             CalDavAuthError: If HTTP status is 401 or 403.
-            aiohttp.ClientResponseError: For other 4xx/5xx HTTP status codes.
+            aiohttp.ClientResponseError: For other 4xx/5xx or mismatched status codes.
         """
         if resp.status in (401, 403):
             challenges: list[str] = []
@@ -138,6 +161,14 @@ class CalDavClient:
                 challenges=challenges,
             )
         resp.raise_for_status()
+        if expected_status is not None and resp.status != expected_status:
+            raise aiohttp.ClientResponseError(
+                resp.request_info,
+                resp.history,
+                status=resp.status,
+                message=f"Expected HTTP {expected_status}, got {resp.status}",
+                headers=resp.headers,
+            )
 
     async def close(self) -> None:
         """Close the underlying ClientSession if owned by this client instance."""
@@ -173,14 +204,10 @@ class CalDavClient:
             aiohttp.ClientResponseError: If the server returns another non-207 status code.
         """
         body = build_propfind_xml(props or ["resourcetype", "getetag", "displayname"])
-        headers = {
-            "Depth": str(depth),
-            "Content-Type": "application/xml; charset=utf-8",
-        }
-
-        async with self._request("PROPFIND", url, data=body, headers=headers) as resp:
-            content = await resp.read()
-            return parse_multistatus_xml(content)
+        content, _ = await self._xml_request(
+            "PROPFIND", url, body, headers={"Depth": str(depth)}
+        )
+        return parse_multistatus_xml(content)
 
     async def get_resource(self, url: str) -> tuple[str, str]:
         """Fetch raw iCalendar content and etag from a calendar resource URL via HTTP GET.
@@ -192,7 +219,8 @@ class CalDavClient:
             url: Target resource URI path.
 
         Returns:
-            Tuple of (ics_content_string, etag_string).
+            Tuple of (ics_content_string, etag_string). Strong ETags are unquoted;
+            weak ETags retain their ``W/"..."`` form.
 
         Raises:
             CalDavAuthError: If authentication is required or rejected (HTTP 401/403).
@@ -200,10 +228,11 @@ class CalDavClient:
         """
         headers = {"Accept": "text/calendar, text/plain, */*"}
 
-        async with self._request("GET", url, headers=headers) as resp:
+        async with self._request(
+            "GET", url, headers=headers, expected_status=200
+        ) as resp:
             ics_text = await resp.text()
-            etag = resp.headers.get("ETag", "").strip('"')
-            return ics_text, etag
+            return ics_text, unquote_etag(resp.headers.get("ETag", ""))
 
     async def put_resource(
         self, url: str, ics_content: str, etag: str | None = None
@@ -219,21 +248,21 @@ class CalDavClient:
             etag: Optional ETag for conditional If-Match precondition checks.
 
         Returns:
-            The server-returned or assigned ETag string.
+            The server-returned or assigned ETag string. Strong ETags are unquoted;
+            weak ETags retain their ``W/"..."`` form.
 
         Raises:
+            ValueError: If ``etag`` is whitespace-only or malformed.
             CalDavAuthError: If authentication is required or rejected (HTTP 401/403).
             aiohttp.ClientResponseError: If the server rejects the request.
         """
         headers = {"Content-Type": "text/calendar; charset=utf-8"}
-        if etag:
-            headers["If-Match"] = f'"{etag}"' if not etag.startswith('"') else etag
+        _add_if_match(headers, etag)
 
         async with self._request(
             "PUT", url, data=ics_content.encode("utf-8"), headers=headers
         ) as resp:
-            resp_etag = resp.headers.get("ETag", "").strip('"')
-            return resp_etag
+            return unquote_etag(resp.headers.get("ETag", ""))
 
     async def delete_resource(self, url: str, etag: str | None = None) -> None:
         """Delete a calendar resource via HTTP DELETE.
@@ -246,15 +275,32 @@ class CalDavClient:
             etag: Optional ETag for conditional If-Match check.
 
         Raises:
+            ValueError: If ``etag`` is whitespace-only or malformed.
             CalDavAuthError: If authentication is required or rejected (HTTP 401/403).
             aiohttp.ClientResponseError: If the deletion fails.
         """
-        headers = {}
-        if etag:
-            headers["If-Match"] = f'"{etag}"' if not etag.startswith('"') else etag
+        headers: dict[str, str] = {}
+        _add_if_match(headers, etag)
 
         async with self._request("DELETE", url, headers=headers):
             pass
+
+    async def _copy_or_move(
+        self,
+        method: str,
+        url: str,
+        destination: str,
+        overwrite: bool,
+        etag: str | None,
+    ) -> int:
+        headers = {
+            "Destination": destination,
+            "Overwrite": "T" if overwrite else "F",
+        }
+        _add_if_match(headers, etag)
+
+        async with self._request(method, url, headers=headers) as resp:
+            return resp.status
 
     async def copy_resource(
         self,
@@ -276,16 +322,13 @@ class CalDavClient:
 
         Returns:
             HTTP status code (201 for Created, 204 for Overwrite).
-        """
-        headers = {
-            "Destination": destination,
-            "Overwrite": "T" if overwrite else "F",
-        }
-        if etag:
-            headers["If-Match"] = f'"{etag}"' if not etag.startswith('"') else etag
 
-        async with self._request("COPY", url, headers=headers) as resp:
-            return resp.status
+        Raises:
+            ValueError: If ``etag`` is whitespace-only or malformed.
+            CalDavAuthError: If authentication is required or rejected (HTTP 401/403).
+            aiohttp.ClientResponseError: If the server returns a 4xx/5xx error status.
+        """
+        return await self._copy_or_move("COPY", url, destination, overwrite, etag)
 
     async def move_resource(
         self,
@@ -307,16 +350,13 @@ class CalDavClient:
 
         Returns:
             HTTP status code (201 for Created, 204 for Overwrite).
-        """
-        headers = {
-            "Destination": destination,
-            "Overwrite": "T" if overwrite else "F",
-        }
-        if etag:
-            headers["If-Match"] = f'"{etag}"' if not etag.startswith('"') else etag
 
-        async with self._request("MOVE", url, headers=headers) as resp:
-            return resp.status
+        Raises:
+            ValueError: If ``etag`` is whitespace-only or malformed.
+            CalDavAuthError: If authentication is required or rejected (HTTP 401/403).
+            aiohttp.ClientResponseError: If the server returns a 4xx/5xx error status.
+        """
+        return await self._copy_or_move("MOVE", url, destination, overwrite, etag)
 
     async def proppatch(
         self,
@@ -338,17 +378,18 @@ class CalDavClient:
 
         Returns:
             Mapping of PropertyTag to HTTP status code for each property.
+
+        Raises:
+            ValueError: If ``etag`` is whitespace-only or malformed.
+            CalDavAuthError: If authentication is required or rejected (HTTP 401/403).
+            aiohttp.ClientResponseError: If the server returns a non-207 status code.
         """
         body = build_proppatch_xml(set_props=set_props, remove_props=remove_props)
-        headers = {
-            "Content-Type": "application/xml; charset=utf-8",
-        }
-        if etag:
-            headers["If-Match"] = f'"{etag}"' if not etag.startswith('"') else etag
+        headers: dict[str, str] = {}
+        _add_if_match(headers, etag)
 
-        async with self._request("PROPPATCH", url, data=body, headers=headers) as resp:
-            content = await resp.read()
-            return parse_proppatch_response(content)
+        content, _ = await self._xml_request("PROPPATCH", url, body, headers=headers)
+        return parse_proppatch_response(content)
 
     async def calendar_query(
         self,
@@ -383,14 +424,10 @@ class CalDavClient:
         body = build_calendar_query_xml(
             component=component, time_start=time_start, time_end=time_end
         )
-        headers = {
-            "Content-Type": "application/xml; charset=utf-8",
-            "Depth": "1",
-        }
-
-        async with self._request("REPORT", url, data=body, headers=headers) as resp:
-            content = await resp.read()
-            return parse_report_response(content)
+        content, _ = await self._xml_request(
+            "REPORT", url, body, headers={"Depth": "1"}
+        )
+        return parse_report_response(content)
 
     async def calendar_multiget(
         self,
@@ -419,13 +456,8 @@ class CalDavClient:
             aiohttp.ClientResponseError: If the server returns a non-207 status code.
         """
         body = build_calendar_multiget_xml(hrefs=hrefs)
-        headers = {
-            "Content-Type": "application/xml; charset=utf-8",
-        }
-
-        async with self._request("REPORT", url, data=body, headers=headers) as resp:
-            content = await resp.read()
-            return parse_report_response(content)
+        content, _ = await self._xml_request("REPORT", url, body)
+        return parse_report_response(content)
 
     async def free_busy_query(
         self,
@@ -452,7 +484,7 @@ class CalDavClient:
 
         Raises:
             CalDavAuthError: If authentication is required or rejected (HTTP 401/403).
-            aiohttp.ClientResponseError: If the server returns a non-2xx status code.
+            aiohttp.ClientResponseError: If the server returns a non-200 status code.
         """
         body = build_free_busy_query_xml(time_start=time_start, time_end=time_end)
         headers = {
@@ -460,7 +492,9 @@ class CalDavClient:
             "Depth": depth,
         }
 
-        async with self._request("REPORT", url, data=body, headers=headers) as resp:
+        async with self._request(
+            "REPORT", url, data=body, headers=headers, expected_status=200
+        ) as resp:
             return await resp.text()
 
     async def principal_property_search(
@@ -491,16 +525,16 @@ class CalDavClient:
 
         Returns:
             List of parsed PropfindItem objects representing matching principals.
+
+        Raises:
+            CalDavAuthError: If authentication is required or rejected (HTTP 401/403).
+            aiohttp.ClientResponseError: If the server returns a non-207 status code.
         """
         body = build_principal_property_search_xml(match=match, prop_tag=prop_tag)
-        headers = {
-            "Content-Type": "application/xml; charset=utf-8",
-            "Depth": "0",
-        }
-
-        async with self._request("REPORT", url, data=body, headers=headers) as resp:
-            content = await resp.read()
-            return parse_multistatus_xml(content)
+        content, _ = await self._xml_request(
+            "REPORT", url, body, headers={"Depth": "0"}
+        )
+        return parse_multistatus_xml(content)
 
     async def _sync_collection_page(
         self,
@@ -510,14 +544,10 @@ class CalDavClient:
     ) -> SyncCollectionPage:
         """Fetch a single page of sync-collection REPORT results."""
         body = build_sync_collection_xml(sync_token=sync_token or "", limit=limit)
-        headers = {
-            "Content-Type": "application/xml; charset=utf-8",
-            "Depth": "0",
-        }
-
-        async with self._request("REPORT", url, data=body, headers=headers) as resp:
-            content = await resp.read()
-            return parse_sync_collection_page(content, collection_url=str(resp.url))
+        content, final_url = await self._xml_request(
+            "REPORT", url, body, headers={"Depth": "0"}
+        )
+        return parse_sync_collection_page(content, collection_url=final_url)
 
     async def sync_collection(
         self,
@@ -551,6 +581,8 @@ class CalDavClient:
             Tuple of (list of ReportResource items for updated resources, server sync_token string or None).
 
         Raises:
+            CalDavAuthError: If authentication is required or rejected (HTTP 401/403).
+            aiohttp.ClientResponseError: If the server returns a non-207 status code.
             CalDavError: If auto_paginate is True and a 507-truncated page omits/repeats sync_token
                 or pagination exceeds the maximum page limit.
         """

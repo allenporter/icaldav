@@ -26,6 +26,7 @@ from icaldav.server.http import (
     resource_path,
 )
 from icaldav.store.types import CalendarResource, PropertyTag, ResourcePath
+from icaldav.xml.codec import format_etag
 from icaldav.xml.namespaces import CALDAV, DAV, DavPrivilege
 
 
@@ -47,13 +48,12 @@ class ResourceHandler:
         ):
             return denied
 
-        clean_etag = resource.etag.strip('"')
         return web.Response(
             status=200,
             text=resource.ics_data,
             content_type="text/calendar",
             charset="utf-8",
-            headers={"ETag": f'"{clean_etag}"'},
+            headers={"ETag": format_etag(resource.etag)},
         )
 
     async def _check_uid_conflict(

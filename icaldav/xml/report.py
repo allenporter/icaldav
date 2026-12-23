@@ -38,6 +38,7 @@ from icaldav.engine.models import (
 from icaldav.store.types import PropertyTag
 from icaldav.xml.codec import (
     append_propstat,
+    format_etag,
     format_http_status,
     optional_single_child,
     parse_clark_tag,
@@ -46,6 +47,7 @@ from icaldav.xml.codec import (
     parse_xml_tolerant,
     require_single_child,
     serialize_xml,
+    unquote_etag,
 )
 from icaldav.xml.namespaces import (
     CALDAV,
@@ -476,7 +478,7 @@ def build_report_response(multistatus: ReportMultiStatus) -> bytes:
         prop_elems: list[ET.Element] = []
         if multistatus.include_etag:
             etag_elem = ET.Element(qname(DAV, DavProp.GETETAG))
-            etag_elem.text = f'"{resource.etag.strip('"')}"'
+            etag_elem.text = format_etag(resource.etag)
             prop_elems.append(etag_elem)
         if resource.ics_data is not None:
             cal_data = ET.Element(qname(CALDAV, CalDavProp.CALENDAR_DATA))
@@ -524,7 +526,7 @@ def _extract_report_props(
     for prop_child in ps_prop:
         prop_tag = strip_ns(prop_child.tag)
         if prop_tag == DavProp.GETETAG and prop_child.text:
-            etag = prop_child.text.strip().strip('"')
+            etag = unquote_etag(prop_child.text)
         elif prop_tag == CalDavProp.CALENDAR_DATA and prop_child.text:
             ics_data = prop_child.text
     return etag, ics_data

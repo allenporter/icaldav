@@ -15,6 +15,7 @@ from icaldav.xml.codec import (
     decode_infoset,
     encode_infoset,
     extract_plain_text_property_value,
+    format_etag,
     format_http_status,
     is_infoset_value,
     optional_single_child,
@@ -28,6 +29,7 @@ from icaldav.xml.codec import (
     require_single_child,
     serialize_xml,
     strip_infoset_prefix,
+    unquote_etag,
 )
 from icaldav.xml.namespaces import DAV, DAV_RESPONSE, qname
 
@@ -86,6 +88,55 @@ def test_http_status_format_and_parse() -> None:
     assert parse_http_status("HTTP/1.1 ²⁰⁰ OK", default=0) == 0
     assert parse_http_status(None, default=0) == 0
     assert parse_http_status("INVALID", default=200) == 200
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("abc", '"abc"'),
+        ('"abc"', '"abc"'),
+        ('  "abc"  ', '"abc"'),
+        ("", '""'),
+        ('""', '""'),
+        ('W/"abc"', 'W/"abc"'),
+        ('  W/"abc"  ', 'W/"abc"'),
+        ('W/""', 'W/""'),
+        ("*", '"*"'),
+        ('"*"', '"*"'),
+    ],
+)
+def test_format_etag_valid(raw: str, expected: str) -> None:
+    """format_etag wraps opaque tags and preserves valid strong and weak ETags."""
+    assert format_etag(raw) == expected
+
+
+@pytest.mark.parametrize(
+    "raw",
+    ["W/abc", 'W/"', 'W/"abc', 'W/"a"b"', '"a"b"', '"', 'w/"abc"'],
+)
+def test_format_etag_rejects_malformed(raw: str) -> None:
+    """format_etag rejects unquoted W/ indicators and malformed quotes."""
+    with pytest.raises(ValueError, match="Invalid ETag"):
+        format_etag(raw)
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ('"abc"', "abc"),
+        ('  "abc"  ', "abc"),
+        ("abc", "abc"),
+        ('""', ""),
+        ("", ""),
+        ('W/"abc"', 'W/"abc"'),
+        ('  W/"abc"  ', 'W/"abc"'),
+        ('W/""', 'W/""'),
+        ('"a"b"', '"a"b"'),
+    ],
+)
+def test_unquote_etag(raw: str, expected: str) -> None:
+    """unquote_etag strips matching outer quotes on strong ETags and preserves weak ETags."""
+    assert unquote_etag(raw) == expected
 
 
 def test_append_propstat_and_validators() -> None:

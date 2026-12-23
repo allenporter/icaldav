@@ -292,6 +292,42 @@ def parse_http_status(text: str | None, default: int = 200) -> int:
     return default
 
 
+def _is_quoted_strong_etag(value: str) -> bool:
+    """Return True if ``value`` is a double-quoted strong ETag with no inner quotes."""
+    return (
+        len(value) >= 2
+        and value[0] == '"'
+        and value[-1] == '"'
+        and '"' not in value[1:-1]
+    )
+
+
+def format_etag(etag: str) -> str:
+    """Format an entity tag as a quoted HTTP ETag header value.
+
+    Preserves quoted strong ETags (``"abc"``) and weak ETags (``W/"abc"``)
+    without double-quoting, and wraps unquoted values (including ``""``) in
+    double quotes. Raises ``ValueError`` for embedded quotes or an unquoted
+    ``W/`` weak indicator.
+    """
+    value = etag.strip()
+    if _is_quoted_strong_etag(value):
+        return value
+    if value.startswith("W/") and _is_quoted_strong_etag(value[2:]):
+        return value
+    if '"' in value or value.startswith("W/"):
+        raise ValueError(f"Invalid ETag value: {etag!r}")
+    return f'"{value}"'
+
+
+def unquote_etag(etag: str) -> str:
+    """Remove surrounding quotes from a strong ETag while preserving weak ETags (``W/"..."``)."""
+    value = etag.strip()
+    if _is_quoted_strong_etag(value):
+        return value[1:-1]
+    return value
+
+
 def append_propstat(
     resp: ET.Element,
     elements: Sequence[ET.Element],

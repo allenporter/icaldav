@@ -271,3 +271,17 @@ def test_parse_sync_collection_page_507_structure(
         parse_sync_collection_page(xml_bytes, collection_url=collection_url).has_more
         is expected_has_more
     )
+
+
+def test_report_weak_etag_round_trip() -> None:
+    """REPORT XML serialization, parsing, and normalized_etag preserve weak ETags (W/"...")."""
+    response_xml = build_report_response(
+        ReportMultiStatus(
+            responses=[ReportResource(href="/work/event1.ics", etag='W/"weak-1"')]
+        )
+    )
+    assert b'W/"weak-1"' in response_xml
+    parsed = parse_report_response(response_xml)
+    assert len(parsed) == 1
+    assert parsed[0].etag == 'W/"weak-1"'
+    assert parsed[0].normalized_etag == 'W/"weak-1"'

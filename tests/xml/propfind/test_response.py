@@ -721,3 +721,26 @@ def test_propfind_href_properties_round_trip(href_list: list[str]) -> None:
     reparsed = parse_multistatus_xml(build_propfind_response_xml(rebuilt))
     assert reparsed[0].propstats[0].properties["inherited-acl-set"] == href_list
     assert reparsed[0].propstats[0].properties["principal-collection-set"] == href_list
+
+
+def test_propfind_weak_etag_round_trip() -> None:
+    """PROPFIND XML serialization and normalized_etag preserve weak ETags (W/"...")."""
+    ms = WebDavMultiStatus(
+        responses=[
+            WebDavResourceStatus(
+                href="/work/event.ics",
+                propstats=[
+                    PropstatBlock(
+                        status_code=200,
+                        properties={PropertyTag(DAV, DavProp.GETETAG): 'W/"weak-1"'},
+                    )
+                ],
+            )
+        ]
+    )
+    xml_bytes = build_propfind_response_xml(ms)
+    assert b'W/"weak-1"' in xml_bytes
+    items = parse_multistatus_xml(xml_bytes)
+    assert len(items) == 1
+    assert items[0].etag == 'W/"weak-1"'
+    assert items[0].normalized_etag == 'W/"weak-1"'
