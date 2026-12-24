@@ -12,10 +12,11 @@ import logging
 import xml.etree.ElementTree as ET
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Literal
 
 from icaldav.engine.models import (
     ExpandedPropertyValue,
+    SpecialPropertyValue,
     WebDavMultiStatus,
     WebDavResourceStatus,
 )
@@ -283,13 +284,19 @@ def _build_supported_report_set_element(val: Sequence[PropertyTag]) -> ET.Elemen
     return srs
 
 
-def _build_principal_ref_element(name: str, val: str) -> ET.Element:
+def _build_principal_ref_element(
+    name: str, val: str | Literal[SpecialPropertyValue.UNAUTHENTICATED]
+) -> ET.Element:
     """Build `<DAV:current-user-principal>` (RFC 5397 §3) or `<DAV:principal-URL>`."""
     elem = ET.Element(qname(DAV, name))
-    if name == DavProp.CURRENT_USER_PRINCIPAL and not val:
+    if val is SpecialPropertyValue.UNAUTHENTICATED:
+        if name != DavProp.CURRENT_USER_PRINCIPAL:
+            raise ValueError(f"{name} cannot use SpecialPropertyValue.UNAUTHENTICATED")
         ET.SubElement(elem, qname(DAV, "unauthenticated"))
-    else:
-        ET.SubElement(elem, DAV_HREF).text = val
+        return elem
+    if not isinstance(val, str) or not val:
+        raise ValueError(f"{name} requires a non-empty href string, got {val!r}")
+    ET.SubElement(elem, DAV_HREF).text = val
     return elem
 
 

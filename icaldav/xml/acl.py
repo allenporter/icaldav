@@ -11,13 +11,14 @@ from __future__ import annotations
 
 import xml.etree.ElementTree as ET
 from collections.abc import Callable, Sequence
-from typing import Any
+from typing import Any, Literal
 
 from icaldav.engine.acl import (
     AccessControlEntry,
     PrincipalMatchKind,
     SupportedPrivilege,
 )
+from icaldav.engine.models import SpecialPropertyValue
 from icaldav.store.types import PropertyTag
 from icaldav.xml.codec import (
     assert_element_only,
@@ -174,11 +175,18 @@ def _append_supported_privilege(parent: ET.Element, node: SupportedPrivilege) ->
         _append_supported_privilege(sp, child)
 
 
-def _build_optional_href_element(name: str, href: str) -> ET.Element:
+def _build_optional_href_element(
+    name: str, val: str | Literal[SpecialPropertyValue.EMPTY_HREF]
+) -> ET.Element:
     """Serialize an optional-href DAV element such as DAV:owner or DAV:group (RFC 3744 §5.1/§5.2)."""
     elem = ET.Element(qname(DAV, name))
-    if href:
-        ET.SubElement(elem, DAV_HREF).text = href
+    if val is SpecialPropertyValue.EMPTY_HREF:
+        return elem
+    if not isinstance(val, str) or not val:
+        raise ValueError(
+            f"{name} requires a non-empty href string or EMPTY_HREF, got {val!r}"
+        )
+    ET.SubElement(elem, DAV_HREF).text = val
     return elem
 
 

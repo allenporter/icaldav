@@ -46,7 +46,7 @@ sections:
         summary: "May advertise supported calendar content types and versions via CALDAV:supported-calendar-data."
         status: "not_implemented"
         maturity: "not_implemented"
-        details: "CALDAV:supported-calendar-data is not yet defined in CalDavProp or RESOLVER_REGISTRY."
+        details: "CALDAV:supported-calendar-data is not yet defined in CalDavProp or PROPERTY_SPECS."
 
   - id: "5.2.5"
     title: "CALDAV:max-resource-size Property"
@@ -134,7 +134,7 @@ sections:
         summary: "Must advertise CALDAV:supported-collation-set property on calendar collections."
         status: "not_implemented"
         maturity: "not_implemented"
-        details: "CALDAV:supported-collation-set (§7.5.1) is not yet exposed in CalDavProp or RESOLVER_REGISTRY."
+        details: "CALDAV:supported-collation-set (§7.5.1) is not yet exposed in CalDavProp or PROPERTY_SPECS."
 
   - id: "7.6"
     title: "Partial Retrieval (CALDAV:calendar-data Subsetting & Expansion)"

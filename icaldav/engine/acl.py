@@ -15,7 +15,7 @@ import json
 from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
-from urllib.parse import urlsplit
+from urllib.parse import SplitResult, urlsplit
 
 from icaldav.store.types import PropertyTag
 from icaldav.xml.namespaces import CALDAV, DAV, CalDavPrivilege, DavPrivilege, DavProp
@@ -47,6 +47,7 @@ class AclPrecondition(StrEnum):
     """RFC 3744 §8.1.1 ACL precondition error condition names."""
 
     RECOGNIZED_PRINCIPAL = "recognized-principal"
+    ALLOWED_PRINCIPAL = "allowed-principal"
     NOT_SUPPORTED_PRIVILEGE = "not-supported-privilege"
     NO_ABSTRACT = "no-abstract"
 
@@ -236,6 +237,9 @@ _DEFAULT_PRIVILEGE_DESCENDANTS: dict[PropertyTag, frozenset[PropertyTag]] = (
 )
 
 _OWNER_PROPERTY_TAG = PropertyTag(DAV, DavProp.OWNER)
+_SUPPORTED_PRINCIPAL_PROPERTIES: frozenset[PropertyTag] = frozenset(
+    {_OWNER_PROPERTY_TAG}
+)
 
 
 def _normalize_principal_href(href: str) -> str:
@@ -245,6 +249,60 @@ def _normalize_principal_href(href: str) -> str:
     except ValueError:
         path = href
     return path.rstrip("/") or "/"
+
+
+_DEFAULT_PORTS: dict[str, int] = {"http": 80, "https": 443}
+
+
+def normalized_origin(
+    scheme: str, host: str | None, port: int | None
+) -> tuple[str, str, int] | None:
+    """Return normalized `(scheme, host, port)` applying default HTTP/HTTPS ports."""
+    norm_scheme = scheme.lower()
+    norm_host = (host or "").lower()
+    eff_port = port if port is not None else _DEFAULT_PORTS.get(norm_scheme)
+    if not norm_scheme or not norm_host or eff_port is None:
+        return None
+    return norm_scheme, norm_host, eff_port
+
+
+def parse_safe_href(raw: str) -> SplitResult | None:
+    """Parse `raw` via `urlsplit`, rejecting unsafe characters, query/fragment, userinfo, and bad ports."""
+    if (
+        not raw
+        or "?" in raw
+        or "#" in raw
+        or "\\" in raw
+        or any(ord(c) < 0x21 or ord(c) >= 0x7F for c in raw)
+    ):
+        return None
+    try:
+        parsed = urlsplit(raw)
+        _ = parsed.port
+    except ValueError:
+        return None
+    if parsed.username is not None or parsed.password is not None:
+        return None
+    return parsed
+
+
+def _normalize_validation_href(href: str) -> str | None:
+    """Normalize a principal URL for ACL validation, preserving origin and rejecting unsafe URLs."""
+    parsed = parse_safe_href(href)
+    if parsed is None:
+        return None
+    norm_path = parsed.path.rstrip("/") or "/"
+    if parsed.scheme:
+        origin = normalized_origin(parsed.scheme, parsed.hostname, parsed.port)
+        if origin is None or not parsed.path.startswith("/"):
+            return None
+        scheme, host, port = origin
+        host_fmt = f"[{host}]" if ":" in host else host
+        port_fmt = "" if port == _DEFAULT_PORTS.get(scheme) else f":{port}"
+        return f"{scheme}://{host_fmt}{port_fmt}{norm_path}"
+    if parsed.netloc or not parsed.path.startswith("/"):
+        return None
+    return norm_path
 
 
 def _ace_matches_principal(
@@ -275,9 +333,11 @@ def _ace_matches_principal(
             and norm_principal == norm_resource
         )
     elif kind == PrincipalMatchKind.PROPERTY:
+        # Fail closed (even under DAV:invert) for unsupported principal properties.
+        if ace.principal_property not in _SUPPORTED_PRINCIPAL_PROPERTIES:
+            return False
         matched = (
-            ace.principal_property == _OWNER_PROPERTY_TAG
-            and norm_principal is not None
+            norm_principal is not None
             and norm_owner is not None
             and norm_principal == norm_owner
         )
@@ -385,14 +445,29 @@ def validate_acl_aces(
         AclPreconditionError: With the RFC 3744 §8.1.1 error condition name.
     """
     all_privs, abstract_privs = _collect_privilege_sets(supported_privileges)
+    norm_known = {
+        norm
+        for href in known_principal_hrefs
+        if (norm := _normalize_validation_href(href)) is not None
+    }
     for ace in aces:
-        if (
-            ace.principal_kind == PrincipalMatchKind.HREF
-            and ace.principal_href not in known_principal_hrefs
+        if ace.principal_kind == PrincipalMatchKind.HREF:
+            if (
+                ace.principal_href is None
+                or (norm_href := _normalize_validation_href(ace.principal_href)) is None
+                or norm_href not in norm_known
+            ):
+                raise AclPreconditionError(
+                    AclPrecondition.RECOGNIZED_PRINCIPAL,
+                    f"Unrecognized principal URL: {ace.principal_href!r}",
+                )
+        elif (
+            ace.principal_kind == PrincipalMatchKind.PROPERTY
+            and ace.principal_property not in _SUPPORTED_PRINCIPAL_PROPERTIES
         ):
             raise AclPreconditionError(
-                AclPrecondition.RECOGNIZED_PRINCIPAL,
-                f"Unrecognized principal URL: {ace.principal_href!r}",
+                AclPrecondition.ALLOWED_PRINCIPAL,
+                f"Unsupported principal property: {ace.principal_property}",
             )
         for priv in ace.grant or ace.deny:
             if priv not in all_privs:

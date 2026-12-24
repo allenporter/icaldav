@@ -10,7 +10,8 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
-from enum import StrEnum
+from enum import Enum, StrEnum
+from typing import Literal
 
 from icaldav.engine.acl import AccessControlEntry, SupportedPrivilege
 from icaldav.engine.filter import CompFilter, TimeRange
@@ -18,9 +19,21 @@ from icaldav.engine.validation import extract_calendar_uid
 from icaldav.store.types import LockRecord, PrincipalInfo, PropertyTag, ResourcePath
 from icaldav.xml.codec import unquote_etag
 
+
+class SpecialPropertyValue(Enum):
+    """Non-string marker values for 200-OK properties distinct from empty strings and 404 None."""
+
+    UNAUTHENTICATED = "unauthenticated"
+    """Represents `<DAV:unauthenticated/>` inside `<DAV:current-user-principal>` (RFC 5397 §3)."""
+
+    EMPTY_HREF = "empty_href"
+    """Represents an empty optional-href property such as `<DAV:owner/>` or `<DAV:group/>`."""
+
+
 type BasePropertyValue = (
     str
     | int
+    | SpecialPropertyValue
     | Sequence[str]
     | Sequence[tuple[str, str]]
     | Sequence[LockRecord]
@@ -74,8 +87,8 @@ class ResourceTarget:
     max_resource_size: int | None = None
     """Optional maximum calendar object resource size in octets (RFC 4791 §5.2.5)."""
 
-    acl_json: str | None = None
-    """Optional serialized per-resource ACL JSON (RFC 3744 §5.5, §8.1)."""
+    acl: tuple[AccessControlEntry, ...] | None = None
+    """Optional deserialized per-resource ACL (`()` is explicit fail-closed empty; `None` falls back to default owner ACL)."""
 
     owner_href: str | None = None
     """Optional canonical owner principal URL for ACL evaluation and DAV:owner (RFC 3744 §5.1)."""
@@ -92,9 +105,15 @@ class ResourceTarget:
         return self.principal.principal_path if self.principal else None
 
     @property
-    def current_user_principal(self) -> str:
-        """Return authenticated principal URL or empty string for `<DAV:unauthenticated/>` (RFC 5397 §3)."""
-        return self.principal.principal_path if self.principal else ""
+    def current_user_principal(
+        self,
+    ) -> str | Literal[SpecialPropertyValue.UNAUTHENTICATED]:
+        """Return authenticated principal URL or `UNAUTHENTICATED` (RFC 5397 §3)."""
+        return (
+            self.principal.principal_path
+            if self.principal
+            else SpecialPropertyValue.UNAUTHENTICATED
+        )
 
 
 @dataclass

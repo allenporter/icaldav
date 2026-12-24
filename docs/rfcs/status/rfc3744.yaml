@@ -10,7 +10,7 @@ sections:
         summary: "Must expose DAV:alternate-URI-set (§4.1), DAV:group-member-set (§4.3), and DAV:group-membership (§4.4) on principal resources."
         status: "not_implemented"
         maturity: "not_implemented"
-        details: "Group principal membership expansion and alternate-URI-set properties are not yet implemented in PrincipalStore or RESOLVER_REGISTRY."
+        details: "Group principal membership expansion and alternate-URI-set properties are not yet implemented in PrincipalStore or PROPERTY_SPECS."
 
   - id: "4.2"
     title: "DAV:principal-URL Property"
@@ -79,7 +79,7 @@ sections:
         status: "implemented"
         maturity: "production_grade"
         invariants: ["I-ACL-002"]
-        details: "RESOLVER_REGISTRY and build_dav_acl_property expose DAV:acl-restrictions, DAV:inherited-acl-set, and DAV:principal-collection-set (pointing to /principals/), all excluded from allprop; verified by I-ACL-002."
+        details: "PROPERTY_SPECS and build_dav_acl_property expose DAV:acl-restrictions, DAV:inherited-acl-set, and DAV:principal-collection-set (pointing to /principals/), all excluded from allprop; verified by I-ACL-002."
 
   - id: "6"
     title: "ACL Evaluation and Method Privilege Enforcement (§6, §7.1.1)"

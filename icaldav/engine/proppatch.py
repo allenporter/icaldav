@@ -7,49 +7,18 @@ RFC Reference:
     - RFC 4791 Section 5.3.1: Creating Calendar Collections (MKCALENDAR).
 """
 
+from icaldav.engine.properties import PROPERTY_SPECS
 from icaldav.engine.validation import validate_calendar_timezone
 from icaldav.store.types import PropertyTag
 from icaldav.xml.codec import extract_plain_text_property_value
-from icaldav.xml.namespaces import (
-    CALDAV,
-    CALSERVER,
-    DAV,
-    CalDavProp,
-    CalServerProp,
-    DavProp,
+from icaldav.xml.namespaces import CALDAV, CalDavProp
+
+PROTECTED_PROPERTIES: frozenset[PropertyTag] = frozenset(
+    tag for tag, spec in PROPERTY_SPECS.items() if spec.protected
 )
 
-PROTECTED_PROPERTIES: frozenset[tuple[str, str]] = frozenset(
-    {
-        (DAV, DavProp.RESOURCETYPE),
-        (DAV, DavProp.GETETAG),
-        (DAV, DavProp.CURRENT_USER_PRINCIPAL),
-        (DAV, DavProp.PRINCIPAL_URL),
-        (DAV, DavProp.OWNER),
-        (DAV, DavProp.GROUP),
-        (DAV, DavProp.SUPPORTED_PRIVILEGE_SET),
-        (DAV, DavProp.CURRENT_USER_PRIVILEGE_SET),
-        (DAV, DavProp.ACL),
-        (DAV, DavProp.ACL_RESTRICTIONS),
-        (DAV, DavProp.INHERITED_ACL_SET),
-        (DAV, DavProp.PRINCIPAL_COLLECTION_SET),
-        (DAV, DavProp.SUPPORTED_REPORT_SET),
-        (DAV, DavProp.SYNC_TOKEN),
-        (DAV, DavProp.SUPPORTEDLOCK),
-        (DAV, DavProp.LOCKDISCOVERY),
-        (CALDAV, CalDavProp.CALENDAR_HOME_SET),
-        (CALDAV, CalDavProp.CALENDAR_USER_ADDRESS_SET),
-        (CALDAV, CalDavProp.SUPPORTED_CALENDAR_COMPONENT_SET),
-        (CALDAV, CalDavProp.MAX_RESOURCE_SIZE),
-        (CALSERVER, CalServerProp.GETCTAG),
-    }
-)
-
-COLLECTION_ONLY_CALDAV_PROPERTIES: frozenset[tuple[str, str]] = frozenset(
-    {
-        (CALDAV, CalDavProp.CALENDAR_DESCRIPTION),
-        (CALDAV, CalDavProp.CALENDAR_TIMEZONE),
-    }
+COLLECTION_ONLY_CALDAV_PROPERTIES: frozenset[PropertyTag] = frozenset(
+    tag for tag, spec in PROPERTY_SPECS.items() if spec.collection_only
 )
 
 _CALENDAR_DESCRIPTION_TAG = PropertyTag(CALDAV, CalDavProp.CALENDAR_DESCRIPTION)
@@ -60,7 +29,7 @@ def validate_proppatch_properties(
     set_props: dict[PropertyTag, str],
     remove_props: list[PropertyTag],
     *,
-    extra_protected: frozenset[tuple[str, str]] | None = None,
+    extra_protected: frozenset[PropertyTag] | None = None,
 ) -> tuple[list[PropertyTag], dict[PropertyTag, int]]:
     """Validate requested properties against protected live properties."""
     protected = (
@@ -72,7 +41,7 @@ def validate_proppatch_properties(
     ok_props: list[PropertyTag] = []
 
     for tag in list(set_props.keys()) + remove_props:
-        if (tag.namespace, tag.name) in protected:
+        if tag in protected:
             failed_props[tag] = 403
         else:
             ok_props.append(tag)

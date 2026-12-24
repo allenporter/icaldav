@@ -39,7 +39,7 @@ def test_validate_proppatch_properties_extra_protected() -> None:
     )
     assert ok_props == []
     assert failed_props == {desc_tag: 403}
-    assert (DAV, DavProp.RESOURCETYPE) in PROTECTED_PROPERTIES
+    assert PropertyTag(DAV, DavProp.RESOURCETYPE) in PROTECTED_PROPERTIES
 
 
 @pytest.mark.parametrize(

@@ -239,3 +239,123 @@ def test_evaluate_privileges_all_principal_kinds_and_invert() -> None:
     assert PropertyTag(DAV, DavPrivilege.WRITE_PROPERTIES) in self_owner
     assert PropertyTag(DAV, DavPrivilege.WRITE_ACL) in self_owner
     assert PropertyTag(CALDAV, CalDavPrivilege.READ_FREE_BUSY) not in self_owner
+
+
+@pytest.mark.parametrize(
+    ("ace_href", "known"),
+    [
+        ("/principals/user", {"/principals/user/"}),
+        ("/principals/user/", {"/principals/user"}),
+        (
+            "http://example.com/principals/user",
+            {"http://example.com/principals/user/"},
+        ),
+        (
+            "http://example.com:80/principals/user/",
+            {"http://example.com/principals/user/"},
+        ),
+        (
+            "https://example.com:443/principals/user/",
+            {"https://example.com/principals/user/"},
+        ),
+        (
+            "http://example.com:/principals/user/",
+            {"http://example.com/principals/user/"},
+        ),
+        (
+            "http://[::1]:80/principals/user/",
+            {"http://[::1]/principals/user/"},
+        ),
+    ],
+    ids=[
+        "path-no-slash",
+        "known-no-slash",
+        "matching-origin",
+        "http-default-port",
+        "https-default-port",
+        "empty-port",
+        "ipv6-default-port",
+    ],
+)
+def test_validate_acl_aces_accepts_normalized_hrefs(
+    ace_href: str, known: set[str]
+) -> None:
+    """validate_acl_aces accepts equivalent trailing slashes, default/empty ports, and IPv6 origins."""
+    aces = [
+        AccessControlEntry(
+            principal_href=ace_href,
+            grant=(PropertyTag(DAV, DavPrivilege.READ),),
+        )
+    ]
+    validate_acl_aces(aces, known_principal_hrefs=known)
+
+
+@pytest.mark.parametrize(
+    "ace_href",
+    [
+        "https://evil.example/principals/user/",
+        "//evil.example/principals/user/",
+        "/principals/user/?x=1",
+        "/principals/user/?",
+        "/principals/user/#frag",
+        "/principals/user/#",
+        "/principals/user/\n",
+        "http://example.com/principals/user\\/",
+        "http://example.com:bad/principals/user/",
+    ],
+    ids=[
+        "cross-origin",
+        "scheme-relative",
+        "query",
+        "empty-query",
+        "fragment",
+        "empty-fragment",
+        "newline",
+        "backslash",
+        "bad-port",
+    ],
+)
+def test_validate_acl_aces_rejects_unsafe_hrefs(ace_href: str) -> None:
+    """validate_acl_aces preserves origin and rejects query, fragment, and invalid URLs."""
+    aces = [
+        AccessControlEntry(
+            principal_href=ace_href,
+            grant=(PropertyTag(DAV, DavPrivilege.READ),),
+        )
+    ]
+    with pytest.raises(AclPreconditionError) as exc:
+        validate_acl_aces(aces, known_principal_hrefs={"/principals/user/"})
+    assert exc.value.condition == AclPrecondition.RECOGNIZED_PRINCIPAL
+
+
+def test_validate_and_evaluate_unsupported_principal_property_fails_closed() -> None:
+    """Unsupported DAV:property matchers fail validation and fail closed even under DAV:invert."""
+    unsupported_ace = AccessControlEntry(
+        principal_kind=PrincipalMatchKind.PROPERTY,
+        principal_property=PropertyTag(DAV, DavProp.GROUP),
+        invert=True,
+        grant=(PropertyTag(DAV, DavPrivilege.ALL),),
+    )
+    with pytest.raises(AclPreconditionError) as exc:
+        validate_acl_aces([unsupported_ace], known_principal_hrefs=set())
+    assert exc.value.condition == AclPrecondition.ALLOWED_PRINCIPAL
+
+    validate_acl_aces(
+        [
+            AccessControlEntry(
+                principal_kind=PrincipalMatchKind.PROPERTY,
+                principal_property=PropertyTag(DAV, DavProp.OWNER),
+                grant=(PropertyTag(DAV, DavPrivilege.READ),),
+            )
+        ],
+        known_principal_hrefs=set(),
+    )
+
+    assert (
+        evaluate_privileges(
+            [unsupported_ace],
+            current_principal_href="/principals/alice/",
+            owner_href="/principals/owner/",
+        )
+        == []
+    )

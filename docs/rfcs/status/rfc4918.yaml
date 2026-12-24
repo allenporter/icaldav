@@ -147,4 +147,4 @@ sections:
         summary: "Must expose DAV:getcontenttype (§15.5) and DAV:getcontentlength (§15.4) on resources returning those GET headers, and should expose DAV:getlastmodified (§15.7) and DAV:creationdate (§15.1)."
         status: "not_implemented"
         maturity: "not_implemented"
-        details: "DAV:resourcetype (§15.9) and DAV:getetag (§15.6) are implemented; creationdate, getcontentlength, getcontenttype, and getlastmodified are not yet exposed in RESOLVER_REGISTRY."
+        details: "DAV:resourcetype (§15.9) and DAV:getetag (§15.6) are implemented; creationdate, getcontentlength, getcontenttype, and getlastmodified are not yet exposed in PROPERTY_SPECS."

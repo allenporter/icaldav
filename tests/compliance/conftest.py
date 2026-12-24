@@ -40,12 +40,14 @@ async def harness(request: pytest.FixtureRequest) -> AsyncGenerator[ComplianceHa
             principal_path="/principals/alice/",
             calendar_home_path="/",
             email="mailto:alice@example.com",
+            display_name="Alice",
         ),
         PrincipalInfo(
             user_id="bob",
             principal_path="/principals/bob/",
             calendar_home_path="/",
             email="mailto:bob@example.com",
+            display_name="Bob",
         ),
     ]
 

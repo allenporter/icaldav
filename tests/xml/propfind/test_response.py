@@ -13,6 +13,7 @@ from icaldav.engine.acl import (
 from icaldav.engine.models import (
     ExpandedPropertyValue,
     PropstatBlock,
+    SpecialPropertyValue,
     WebDavMultiStatus,
     WebDavResourceStatus,
 )
@@ -281,7 +282,9 @@ def test_build_dav_acl_xml_serialization_variants() -> None:
                     PropstatBlock(
                         status_code=200,
                         properties={
-                            PropertyTag(DAV, DavProp.OWNER): "",
+                            PropertyTag(
+                                DAV, DavProp.OWNER
+                            ): SpecialPropertyValue.EMPTY_HREF,
                             PropertyTag(DAV, DavProp.SUPPORTED_PRIVILEGE_SET): sps,
                             PropertyTag(DAV, DavProp.ACL): aces,
                             PropertyTag(DAV, DavProp.ACL_RESTRICTIONS): ["grant-only"],
@@ -315,6 +318,50 @@ def test_build_dav_acl_xml_serialization_variants() -> None:
         root.find(f".//{qname(DAV, 'inherited-acl-set')}/{qname(DAV, 'href')}")
         is not None
     )
+
+
+@pytest.mark.parametrize(
+    ("prop_tag", "bad_value"),
+    [
+        (PropertyTag(DAV, DavProp.OWNER), ""),
+        (PropertyTag(DAV, DavProp.OWNER), SpecialPropertyValue.UNAUTHENTICATED),
+        (PropertyTag(DAV, DavProp.GROUP), ""),
+        (PropertyTag(DAV, DavProp.CURRENT_USER_PRINCIPAL), ""),
+        (
+            PropertyTag(DAV, DavProp.CURRENT_USER_PRINCIPAL),
+            SpecialPropertyValue.EMPTY_HREF,
+        ),
+        (
+            PropertyTag(DAV, DavProp.PRINCIPAL_URL),
+            SpecialPropertyValue.UNAUTHENTICATED,
+        ),
+    ],
+    ids=[
+        "owner-empty-str",
+        "owner-unauth",
+        "group-empty-str",
+        "cup-empty-str",
+        "cup-empty-href",
+        "principal-url-unauth",
+    ],
+)
+def test_build_propfind_response_rejects_invalid_href_sentinels(
+    prop_tag: PropertyTag,
+    bad_value: str | SpecialPropertyValue,
+) -> None:
+    """XML builders reject empty strings and mismatched SpecialPropertyValue markers."""
+    ms = WebDavMultiStatus(
+        responses=[
+            WebDavResourceStatus(
+                href="/work/",
+                propstats=[
+                    PropstatBlock(status_code=200, properties={prop_tag: bad_value})
+                ],
+            )
+        ]
+    )
+    with pytest.raises(ValueError):
+        build_propfind_response_xml(ms)
 
 
 def test_parse_multistatus_empty_displayname_and_404_getetag() -> None:
