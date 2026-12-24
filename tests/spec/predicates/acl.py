@@ -1,9 +1,10 @@
-"""RFC 3744 WebDAV ACL invariant predicates (`I-ACL-001` .. `I-ACL-004`)."""
+"""RFC 3744 WebDAV ACL invariant predicates (`I-ACL-001` .. `I-ACL-005`)."""
 
 from __future__ import annotations
 
 import xml.etree.ElementTree as ET
 from typing import Any
+from urllib.parse import urlsplit
 
 from ..invariant_schema import InvariantExample
 from ..oracle_policy import (
@@ -12,6 +13,7 @@ from ..oracle_policy import (
     AclDenySupportMode,
     AclInvertSupportMode,
     PolicyConfig,
+    PrincipalPropsAllpropMode,
     UnauthenticatedDeniedMode,
 )
 from .common import (
@@ -746,9 +748,144 @@ def _check_acl_evaluation_and_enforcement(
     return [f"Unknown I-ACL-004 operation kind: {kind!r}"]
 
 
+_DAV_PRINCIPAL_URL = "{DAV:}principal-URL"
+
+
+def _is_valid_principal_href(raw: object) -> bool:
+    """Return True for non-empty trimmed ASCII http(s) or path-absolute (`/…`) URIs."""
+    if not isinstance(raw, str) or not raw:
+        return False
+    if any(ord(ch) < 0x21 or ord(ch) >= 0x7F for ch in raw):
+        return False
+    parsed = urlsplit(raw)
+    if parsed.scheme:
+        return parsed.scheme.lower() in ("http", "https") and bool(parsed.netloc)
+    return not parsed.netloc and raw.startswith("/")
+
+
+def _check_principal_url_explicit(
+    op: dict[str, Any], resp: dict[str, Any]
+) -> list[str]:
+    """Validate explicit PROPFIND for `DAV:principal-URL` (RFC 3744 §4.2)."""
+    expected_href = op.get("expected_href")
+    if not isinstance(expected_href, str) or not expected_href:
+        return ["operation.expected_href must be a non-empty str"]
+    if resp.get("status") != 207 or resp.get("prop_status") != 200:
+        return [
+            f"RFC 3744 §4.2: DAV:principal-URL PROPFIND must return 207/200, "
+            f"got {resp.get('status')!r}/{resp.get('prop_status')!r}"
+        ]
+    root, errors = parse_xml_root(resp.get("principal_url_xml"), _DAV_PRINCIPAL_URL)
+    if root is None:
+        return errors
+    children = list(root)
+    if len(children) != 1 or children[0].tag != "{DAV:}href":
+        return [
+            f"RFC 3744 §4.2: DAV:principal-URL MUST contain exactly one <DAV:href>, "
+            f"got {[c.tag for c in children]!r}"
+        ]
+    href_elem = children[0]
+    if list(href_elem):
+        return [
+            f"RFC 3744 §4.2: DAV:principal-URL <DAV:href> must not contain child elements, "
+            f"got {[c.tag for c in href_elem]!r}"
+        ]
+    href_text = href_elem.text
+    if not isinstance(href_text, str) or not _is_valid_principal_href(href_text):
+        return [
+            f"RFC 3744 §4.2: DAV:principal-URL <DAV:href> must be a valid URI, got {href_text!r}"
+        ]
+    if normalize_href_path(href_text) != normalize_href_path(expected_href):
+        return [
+            f"RFC 3744 §4.2: DAV:principal-URL href {href_text!r} does not match "
+            f"expected principal URL {expected_href!r}"
+        ]
+    return []
+
+
+def _check_principal_url_allprop(
+    resp: dict[str, Any], policy: PolicyConfig
+) -> list[str]:
+    """Validate PROPFIND DAV:allprop for `DAV:principal-URL` against policy (RFC 3744 §4)."""
+    if resp.get("status") != 207:
+        return [f"Expected 207 Multi-Status, got {resp.get('status')!r}"]
+    returned = resp.get("returned_props")
+    if not isinstance(returned, list) or not all(isinstance(p, str) for p in returned):
+        return ["response.returned_props must be list[str]"]
+    if (
+        policy.principal_props_allprop_mode == PrincipalPropsAllpropMode.EXCLUDE
+        and _DAV_PRINCIPAL_URL in returned
+    ):
+        return [
+            "RFC 3744 §4 (PrincipalPropsAllpropMode.EXCLUDE): allprop leaked DAV:principal-URL"
+        ]
+    return []
+
+
+def _check_principal_url_proppatch(
+    before: dict[str, Any],
+    op: dict[str, Any],
+    resp: dict[str, Any],
+    after: dict[str, Any],
+) -> list[str]:
+    """Verify PROPPATCH on protected `DAV:principal-URL` is rejected and leaves value unchanged."""
+    violations: list[str] = []
+    status = resp.get("status")
+    prop_status = resp.get("prop_status")
+    rejected = status in (403, 405) or (status == 207 and prop_status == 403)
+    if not rejected:
+        violations.append(
+            f"RFC 3744 §4.2: PROPPATCH on protected DAV:principal-URL must be rejected "
+            f"(403/405 or 207/403), got {status!r}/{prop_status!r}"
+        )
+    if op.get("is_principal", True):
+        before_url = before.get("principal_url")
+        after_url = after.get("principal_url")
+        if (
+            not isinstance(before_url, str)
+            or not before_url
+            or not isinstance(after_url, str)
+            or not after_url
+        ):
+            violations.append(
+                "RFC 3744 §4.2: principal PROPPATCH check requires non-empty before.principal_url and after.principal_url"
+            )
+        elif normalize_href_path(after_url) != normalize_href_path(before_url):
+            violations.append(
+                f"RFC 3744 §4.2: protected DAV:principal-URL mutated from {before_url!r} to {after_url!r}"
+            )
+    return violations
+
+
+def _check_acl_principal_url_property(
+    ex: InvariantExample, policy: PolicyConfig
+) -> list[str]:
+    """I-ACL-005: RFC 3744 §4/§4.2 protected DAV:principal-URL property on principal resources."""
+    before = ex.before or {}
+    op = ex.operation or {}
+    resp = ex.response or {}
+    after = ex.after or {}
+    kind = op.get("kind")
+
+    if kind == "explicit_propfind":
+        return _check_principal_url_explicit(op, resp)
+    if kind == "allprop":
+        return _check_principal_url_allprop(resp, policy)
+    if kind == "proppatch_protected":
+        return _check_principal_url_proppatch(before, op, resp, after)
+    if kind == "unmapped_principal":
+        if resp.get("status") != 404:
+            return [
+                f"RFC 3744 §4.2: unmapped principal URL must return 404, got {resp.get('status')!r}"
+            ]
+        return []
+    return [f"Unknown I-ACL-005 operation kind: {kind!r}"]
+
+
 ACL_PREDICATES: dict[str, InvariantPredicate] = {
     "acl_privilege_tree_and_current_user_set": _check_acl_privilege_tree_and_current_user_set,
     "acl_live_properties_and_discovery": _check_acl_live_properties_and_discovery,
     "acl_method_semantics_and_preconditions": _check_acl_method_semantics_and_preconditions,
     "acl_evaluation_and_enforcement": _check_acl_evaluation_and_enforcement,
+    "acl_principal_url_property": _check_acl_principal_url_property,
 }

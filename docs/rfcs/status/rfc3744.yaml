@@ -47,7 +47,8 @@ sections:
         summary: "Must advertise DAV:principal-URL property on principal resources."
         status: "implemented"
         maturity: "production_grade"
-        details: "PROPFIND responses return principal URI path (e.g. '/principals/alice/'); verified by compliance tests."
+        invariants: ["I-ACL-005"]
+        details: "PROPFIND responses return protected DAV:principal-URL href matching the principal resource URL (e.g. '/principals/alice/'); verified by I-ACL-005 compliance tests."
 
   - id: "5"
     title: "Access Control Properties (Null Resource Exclusion & Completeness)"

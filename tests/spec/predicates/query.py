@@ -1,4 +1,4 @@
-"""CalDAV query and multiget invariant predicates (`I-QUERY-001` .. `I-QUERY-005`)."""
+"""CalDAV query and multiget invariant predicates (`I-QUERY-001` .. `I-QUERY-006`)."""
 
 from __future__ import annotations
 
@@ -22,6 +22,7 @@ _DAV_GETETAG_TAG = "{DAV:}getetag"
 _CALDAV_DATA_TAG = "{urn:ietf:params:xml:ns:caldav}calendar-data"
 _CALDAV_SUPPORTED_FILTER_TAG = "{urn:ietf:params:xml:ns:caldav}supported-filter"
 _CALDAV_VALID_FILTER_TAG = "{urn:ietf:params:xml:ns:caldav}valid-filter"
+_CALDAV_SUPPORTED_COLLATION_TAG = "{urn:ietf:params:xml:ns:caldav}supported-collation"
 
 
 def _validate_multiget_prop_values(
@@ -480,10 +481,44 @@ def _check_query_expand_property_report(
     return [f"Unknown I-QUERY-005 operation kind: {kind!r}"]
 
 
+def _check_query_text_match_collations(
+    ex: InvariantExample, policy: PolicyConfig
+) -> list[str]:
+    """I-QUERY-006: CALDAV:text-match collations, default collation, negation, and unsupported rejection."""
+    op = ex.operation or {}
+    resp = ex.response or {}
+    kind = op.get("kind")
+
+    if kind == "collation_match":
+        expected = op.get("expected_hrefs")
+        if not isinstance(expected, list) or not all(
+            isinstance(h, str) for h in expected
+        ):
+            return ["operation.expected_hrefs must be list[str]"]
+        return _check_207_href_set(
+            resp, expected, "text-match collation calendar-query"
+        )
+
+    if kind == "unsupported_collation":
+        violations: list[str] = []
+        if resp.get("status") not in policy.caldav_precondition_statuses:
+            violations.append(
+                f"RFC 4791 §7.5: unsupported collation must return status in "
+                f"{sorted(policy.caldav_precondition_statuses)}, got {resp.get('status')!r}"
+            )
+        violations.extend(
+            check_dav_error_body(resp.get("body"), _CALDAV_SUPPORTED_COLLATION_TAG)
+        )
+        return violations
+
+    return [f"Unknown I-QUERY-006 operation kind: {kind!r}"]
+
+
 QUERY_PREDICATES: dict[str, InvariantPredicate] = {
     "query_multiget_depth_and_prop_projection": _check_query_multiget_depth_and_prop_projection,
     "query_multiget_scoping_and_error_format": _check_query_multiget_scoping_and_error_format,
     "query_calendar_depth_and_filters": _check_query_calendar_depth_and_filters,
     "query_calendar_time_range_semantics": _check_query_calendar_time_range_semantics,
     "query_expand_property_report": _check_query_expand_property_report,
+    "query_text_match_collations": _check_query_text_match_collations,
 }

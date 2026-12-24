@@ -469,6 +469,20 @@ class CalendarDescriptionProtectionMode(StrEnum):
     MAY_BE_PROTECTED = "MAY_BE_PROTECTED"
 
 
+class PrincipalPropsAllpropMode(StrEnum):
+    """RFC 3744 §4 (SHOULD NOT): whether bare `PROPFIND DAV:allprop` omits principal properties.
+
+    RFC 3744 §4 states that the name and value of Section 4 principal properties
+    (including `DAV:principal-URL`) SHOULD NOT be returned by a `PROPFIND allprop`
+    request.
+    - `EXCLUDE`: Bare `PROPFIND DAV:allprop` MUST omit `DAV:principal-URL`.
+    - `MAY_INCLUDE`: Bare `PROPFIND DAV:allprop` may include `DAV:principal-URL`.
+    """
+
+    EXCLUDE = "EXCLUDE"
+    MAY_INCLUDE = "MAY_INCLUDE"
+
+
 @dataclass(frozen=True)
 class PolicyConfig:
     """Explicit policy configuration for CalDAV/WebDAV spec verification."""
@@ -552,6 +566,9 @@ class PolicyConfig:
     calprop_allprop_mode: CalPropAllpropMode = CalPropAllpropMode.EXCLUDE
     calendar_description_protection_mode: CalendarDescriptionProtectionMode = (
         CalendarDescriptionProtectionMode.WRITABLE
+    )
+    principal_props_allprop_mode: PrincipalPropsAllpropMode = (
+        PrincipalPropsAllpropMode.MAY_INCLUDE
     )
     caldav_precondition_statuses: frozenset[int] = frozenset({403, 409})
 

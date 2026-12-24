@@ -1,4 +1,4 @@
-"""Live wire compliance suite for `I-ACL-001` .. `I-ACL-002` (RFC 3744 §3.12, §5, §7.2; RFC 4791 §6.1.1).
+"""Live wire compliance suite for `I-ACL-001`, `I-ACL-002`, and `I-ACL-005` (RFC 3744 §3.12, §4.2, §5, §7.2; RFC 4791 §6.1.1).
 
 Runs clean-room RFC 3744 ACL discovery & live-property invariants against `CalDavRouter`
 over real HTTP via the zero-fixup `CalDavWireBridge` on both `memory` and `sqlite` backends.
@@ -6,12 +6,14 @@ over real HTTP via the zero-fixup `CalDavWireBridge` on both `memory` and `sqlit
 
 from __future__ import annotations
 
+import xml.etree.ElementTree as ET
+
 import pytest
 
 from .caldav_bridge import CalDavWireBridge
 from .invariant_registry import evaluate_raw
 from .oracle_policy import ICALDAV_SERVER_POLICY
-from .wire_helpers import XML_HEADERS
+from .wire_helpers import XML_HEADERS, user_headers
 from .wire_helpers import extract_props_and_statuses as _extract_props_and_statuses
 
 _EXPLICIT_ACL_PROPFIND = (
@@ -232,3 +234,300 @@ async def test_i_acl_002_options_advertises_access_control(
         response={"status": resp.status, "dav_tokens": dav_tokens},
     )
     assert violations == []
+
+
+_PRINCIPAL_URL_PROPFIND = (
+    b'<?xml version="1.0" encoding="utf-8"?>'
+    b'<D:propfind xmlns:D="DAV:"><D:prop><D:principal-URL/></D:prop></D:propfind>'
+)
+
+_PRINCIPAL_URL_PROPPATCH_SET = (
+    b'<?xml version="1.0" encoding="utf-8"?>'
+    b'<D:propertyupdate xmlns:D="DAV:">'
+    b"<D:set><D:prop>"
+    b"<D:principal-URL><D:href>/principals/hijack/</D:href></D:principal-URL>"
+    b"</D:prop></D:set>"
+    b"</D:propertyupdate>"
+)
+
+_PRINCIPAL_URL_PROPPATCH_REMOVE = (
+    b'<?xml version="1.0" encoding="utf-8"?>'
+    b'<D:propertyupdate xmlns:D="DAV:">'
+    b"<D:remove><D:prop><D:principal-URL/></D:prop></D:remove>"
+    b"</D:propertyupdate>"
+)
+
+
+@pytest.mark.parametrize(
+    "target_principal",
+    ["/principals/alice/", "/principals/bob/"],
+    ids=["alice-own", "alice-reads-bob"],
+)
+async def test_i_acl_005_principal_url_explicit_propfind_owner(
+    multi_user_bridge: CalDavWireBridge, target_principal: str
+) -> None:
+    """I-ACL-005: Explicit PROPFIND on principal returns DAV:principal-URL matching the target principal."""
+    resp = await multi_user_bridge.request(
+        "PROPFIND",
+        target_principal,
+        headers={**XML_HEADERS, "Depth": "0", **user_headers("alice")},
+        body=_PRINCIPAL_URL_PROPFIND,
+    )
+    statuses, xml_by_tag = _extract_props_and_statuses(resp.body)
+    assert (
+        evaluate_raw(
+            "acl_principal_url_property",
+            policy=ICALDAV_SERVER_POLICY,
+            operation={"kind": "explicit_propfind", "expected_href": target_principal},
+            response={
+                "status": resp.status,
+                "prop_status": statuses.get("{DAV:}principal-URL"),
+                "principal_url_xml": xml_by_tag.get("{DAV:}principal-URL"),
+            },
+        )
+        == []
+    )
+
+
+async def test_i_acl_005_principal_url_non_owner_acl_grant(
+    multi_user_bridge: CalDavWireBridge,
+) -> None:
+    """I-ACL-005: Non-owner is denied before grant and receives valid DAV:principal-URL after DAV:read grant."""
+    denied = await multi_user_bridge.request(
+        "PROPFIND",
+        "/principals/bob/",
+        headers={**XML_HEADERS, "Depth": "0", **user_headers("bob")},
+        body=_PRINCIPAL_URL_PROPFIND,
+    )
+    assert denied.status == 403
+
+    grant_body = (
+        b'<?xml version="1.0" encoding="utf-8"?>'
+        b'<D:acl xmlns:D="DAV:"><D:ace>'
+        b"<D:principal><D:href>/principals/bob/</D:href></D:principal>"
+        b"<D:grant><D:privilege><D:read/></D:privilege></D:grant>"
+        b"</D:ace></D:acl>"
+    )
+    assert (
+        await multi_user_bridge.request(
+            "ACL",
+            "/principals/bob/",
+            headers={**XML_HEADERS, **user_headers("alice")},
+            body=grant_body,
+        )
+    ).status == 200
+
+    resp = await multi_user_bridge.request(
+        "PROPFIND",
+        "/principals/bob/",
+        headers={**XML_HEADERS, "Depth": "0", **user_headers("bob")},
+        body=_PRINCIPAL_URL_PROPFIND,
+    )
+    statuses, xml_by_tag = _extract_props_and_statuses(resp.body)
+    assert (
+        evaluate_raw(
+            "acl_principal_url_property",
+            policy=ICALDAV_SERVER_POLICY,
+            operation={
+                "kind": "explicit_propfind",
+                "expected_href": "/principals/bob/",
+            },
+            response={
+                "status": resp.status,
+                "prop_status": statuses.get("{DAV:}principal-URL"),
+                "principal_url_xml": xml_by_tag.get("{DAV:}principal-URL"),
+            },
+        )
+        == []
+    )
+
+
+async def test_i_acl_005_principal_url_allprop(
+    multi_user_bridge: CalDavWireBridge,
+) -> None:
+    """I-ACL-005: PROPFIND DAV:allprop on principal honors PrincipalPropsAllpropMode."""
+    resp = await multi_user_bridge.request(
+        "PROPFIND",
+        "/principals/alice/",
+        headers={**XML_HEADERS, "Depth": "0", **user_headers("alice")},
+        body=_ALLPROP_PROPFIND,
+    )
+    statuses, _ = _extract_props_and_statuses(resp.body)
+    assert (
+        evaluate_raw(
+            "acl_principal_url_property",
+            policy=ICALDAV_SERVER_POLICY,
+            operation={"kind": "allprop"},
+            response={"status": resp.status, "returned_props": list(statuses.keys())},
+        )
+        == []
+    )
+
+
+async def test_i_acl_005_principal_url_unauthenticated_access(
+    multi_user_bridge: CalDavWireBridge,
+) -> None:
+    """I-ACL-005: Unauthenticated PROPFIND on /principals/alice/ is denied (403) without leaking principal-URL."""
+    resp = await multi_user_bridge.request(
+        "PROPFIND",
+        "/principals/alice/",
+        headers={**XML_HEADERS, "Depth": "0"},
+        body=_PRINCIPAL_URL_PROPFIND,
+    )
+    assert resp.status == 403
+    assert b"principal-URL" not in resp.body
+
+
+@pytest.mark.parametrize(
+    "patch_body",
+    [_PRINCIPAL_URL_PROPPATCH_SET, _PRINCIPAL_URL_PROPPATCH_REMOVE],
+    ids=["set", "remove"],
+)
+async def test_i_acl_005_principal_url_proppatch_protected_on_principal(
+    multi_user_bridge: CalDavWireBridge, patch_body: bytes
+) -> None:
+    """I-ACL-005: PROPPATCH set/remove on DAV:principal-URL on a principal is rejected and leaves it unchanged."""
+    patch_resp = await multi_user_bridge.request(
+        "PROPPATCH",
+        "/principals/alice/",
+        headers={**XML_HEADERS, **user_headers("alice")},
+        body=patch_body,
+    )
+    prop_status = (
+        _extract_props_and_statuses(patch_resp.body)[0].get("{DAV:}principal-URL")
+        if patch_resp.status == 207
+        else None
+    )
+    after_resp = await multi_user_bridge.request(
+        "PROPFIND",
+        "/principals/alice/",
+        headers={**XML_HEADERS, "Depth": "0", **user_headers("alice")},
+        body=_PRINCIPAL_URL_PROPFIND,
+    )
+    assert after_resp.status == 207
+    _, after_xml = _extract_props_and_statuses(after_resp.body)
+    after_href = ET.fromstring(after_xml["{DAV:}principal-URL"]).findtext("{DAV:}href")
+    assert (
+        evaluate_raw(
+            "acl_principal_url_property",
+            policy=ICALDAV_SERVER_POLICY,
+            before={"principal_url": "/principals/alice/"},
+            operation={"kind": "proppatch_protected"},
+            response={"status": patch_resp.status, "prop_status": prop_status},
+            after={"principal_url": after_href},
+        )
+        == []
+    )
+
+
+@pytest.mark.parametrize(
+    "patch_body",
+    [_PRINCIPAL_URL_PROPPATCH_SET, _PRINCIPAL_URL_PROPPATCH_REMOVE],
+    ids=["set", "remove"],
+)
+async def test_i_acl_005_principal_url_proppatch_protected_on_calendar(
+    multi_user_bridge: CalDavWireBridge, patch_body: bytes
+) -> None:
+    """I-ACL-005: PROPPATCH set/remove on DAV:principal-URL on a calendar collection is rejected with 207/403."""
+    assert (
+        await multi_user_bridge.request(
+            "MKCALENDAR", "/cal/", headers=user_headers("alice")
+        )
+    ).status == 201
+    patch_resp = await multi_user_bridge.request(
+        "PROPPATCH",
+        "/cal/",
+        headers={**XML_HEADERS, **user_headers("alice")},
+        body=patch_body,
+    )
+    prop_status = (
+        _extract_props_and_statuses(patch_resp.body)[0].get("{DAV:}principal-URL")
+        if patch_resp.status == 207
+        else None
+    )
+    assert (
+        evaluate_raw(
+            "acl_principal_url_property",
+            policy=ICALDAV_SERVER_POLICY,
+            operation={"kind": "proppatch_protected", "is_principal": False},
+            response={"status": patch_resp.status, "prop_status": prop_status},
+        )
+        == []
+    )
+
+
+async def test_i_acl_005_unmapped_principal_returns_404(
+    multi_user_bridge: CalDavWireBridge,
+) -> None:
+    """I-ACL-005: PROPFIND on an unmapped principal URL returns 404 Not Found."""
+    resp = await multi_user_bridge.request(
+        "PROPFIND",
+        "/principals/nonexistent/",
+        headers={**XML_HEADERS, "Depth": "0", **user_headers("alice")},
+        body=_PRINCIPAL_URL_PROPFIND,
+    )
+    assert (
+        evaluate_raw(
+            "acl_principal_url_property",
+            policy=ICALDAV_SERVER_POLICY,
+            operation={"kind": "unmapped_principal"},
+            response={"status": resp.status},
+        )
+        == []
+    )
+
+
+async def test_i_acl_005_principal_url_identifies_principal_in_acl_request(
+    multi_user_bridge: CalDavWireBridge,
+) -> None:
+    """I-ACL-005 (RFC 3744 §4.2): DAV:principal-URL href can be used directly in an ACL request."""
+    assert (
+        await multi_user_bridge.request(
+            "MKCALENDAR", "/shared/", headers=user_headers("alice")
+        )
+    ).status == 201
+    # Bob initially denied on alice's calendar
+    denied = await multi_user_bridge.request(
+        "PROPFIND",
+        "/shared/",
+        headers={**XML_HEADERS, "Depth": "0", **user_headers("bob")},
+        body=_PRINCIPAL_URL_PROPFIND,
+    )
+    assert denied.status == 403
+
+    # Fetch bob's DAV:principal-URL and use that exact href in an ACL grant
+    bob_prop = await multi_user_bridge.request(
+        "PROPFIND",
+        "/principals/bob/",
+        headers={**XML_HEADERS, "Depth": "0", **user_headers("alice")},
+        body=_PRINCIPAL_URL_PROPFIND,
+    )
+    assert bob_prop.status == 207
+    _, bob_xml = _extract_props_and_statuses(bob_prop.body)
+    bob_href = ET.fromstring(bob_xml["{DAV:}principal-URL"]).findtext("{DAV:}href")
+    assert bob_href == "/principals/bob/"
+
+    acl_body = (
+        '<?xml version="1.0" encoding="utf-8"?>'
+        '<D:acl xmlns:D="DAV:"><D:ace>'
+        f"<D:principal><D:href>{bob_href}</D:href></D:principal>"
+        "<D:grant><D:privilege><D:read/></D:privilege></D:grant>"
+        "</D:ace></D:acl>"
+    ).encode()
+    assert (
+        await multi_user_bridge.request(
+            "ACL",
+            "/shared/",
+            headers={**XML_HEADERS, **user_headers("alice")},
+            body=acl_body,
+        )
+    ).status == 200
+
+    # Bob can now read /shared/
+    allowed = await multi_user_bridge.request(
+        "PROPFIND",
+        "/shared/",
+        headers={**XML_HEADERS, "Depth": "0", **user_headers("bob")},
+        body=_PRINCIPAL_URL_PROPFIND,
+    )
+    assert allowed.status == 207
