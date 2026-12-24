@@ -17,10 +17,10 @@ sections:
     requirements:
       - id: "REQ-6764-5-1"
         summary: "Must support /.well-known/caldav endpoint with HTTP 301 or 307 redirect."
-        status: "partially_implemented"
-        maturity: "prototype"
+        status: "implemented"
+        maturity: "production_grade"
         invariants: ["I-DISCOVERY-001"]
-        details: "CalDavRouter redirects GET/HEAD /.well-known/caldav with 301 to /; PROPFIND /.well-known/caldav currently falls through to 404 and OPTIONS returns 200 instead of redirecting."
+        details: "CalDavRouter redirects GET/HEAD/PROPFIND/OPTIONS /.well-known/caldav with 301 to / and excludes .well-known from collection/resource routes (unauthenticated GET/HEAD are exempt from auth middleware, while OPTIONS/PROPFIND may require 401 when allow_anonymous=False as permitted by RFC 6764 §5); verified by I-DISCOVERY-001 compliance tests."
 
       - id: "REQ-6764-5-2"
         summary: "Clients must handle HTTP redirects on /.well-known/caldav and discovery PROPFIND requests."
@@ -35,12 +35,12 @@ sections:
       - id: "REQ-6764-6-1"
         summary: "Must allow clients to bootstrap calendar discovery via PROPFIND of principal URL."
         status: "implemented"
-        maturity: "prototype"
+        maturity: "production_grade"
         invariants: ["I-DISCOVERY-002", "I-DISCOVERY-003"]
         cross_rfc_invariants:
           I-DISCOVERY-002: "RFC 6764 §6 bootstrapping locates the user principal via RFC 5397 DAV:current-user-principal."
           I-DISCOVERY-003: "RFC 6764 §6 bootstrapping locates calendar collections via RFC 4791 §6.2.1 CALDAV:calendar-home-set."
-        details: "Principal discovery properties and CalDavClient HTTP autodiscovery allow clients to locate calendar collections; allprop omission of calendar-home-set is currently xfailed in I-DISCOVERY-003, and optional DNS SRV/TXT bootstrapping is tracked separately in #158."
+        details: "Principal discovery properties and CalDavClient HTTP autodiscovery allow clients to locate calendar collections; verified by I-DISCOVERY-002 and I-DISCOVERY-003 compliance tests (optional DNS SRV/TXT bootstrapping is tracked separately in #158)."
 
   - id: "7"
     title: "Guidance for Service Providers"

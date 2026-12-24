@@ -124,6 +124,55 @@ async def test_evaluate_propfind_principal() -> None:
     assert PropertyTag(DAV, "nonexistent") in err_block.properties
 
 
+async def test_evaluate_propfind_principal_allprop_omits_calendar_home_set() -> None:
+    """Bare allprop omits CALDAV:calendar-home-set, while allprop+include returns it."""
+    home_tag = PropertyTag(CALDAV, "calendar-home-set")
+    store, p_store = await _make_work_calendar_with_principals()
+
+    bare = await evaluate_propfind(
+        store,
+        p_store,
+        PropfindQuery(
+            href="/principals/alice/",
+            depth=0,
+            request=PropfindRequest(mode=PropfindMode.ALLPROP),
+            user_id="alice",
+        ),
+    )
+    bare_ok = next(b for b in bare.responses[0].propstats if b.status_code == 200)
+    assert home_tag not in bare_ok.properties
+
+    included = await evaluate_propfind(
+        store,
+        p_store,
+        PropfindQuery(
+            href="/principals/alice/",
+            depth=0,
+            request=PropfindRequest(mode=PropfindMode.ALLPROP, props=(home_tag,)),
+            user_id="alice",
+        ),
+    )
+    included_ok = next(
+        b for b in included.responses[0].propstats if b.status_code == 200
+    )
+    assert included_ok.properties[home_tag] == "/calendars/alice/"
+
+    propnames = await evaluate_propfind(
+        store,
+        p_store,
+        PropfindQuery(
+            href="/principals/alice/",
+            depth=0,
+            request=PropfindRequest(mode=PropfindMode.PROPNAME),
+            user_id="alice",
+        ),
+    )
+    propname_ok = next(
+        b for b in propnames.responses[0].propstats if b.status_code == 200
+    )
+    assert home_tag in propname_ok.properties
+
+
 async def test_evaluate_propfind_principal_without_displayname() -> None:
     """Test PROPFIND on a principal path where display_name is not set (404 for displayname)."""
     store = MemoryStore()

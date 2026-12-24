@@ -29,11 +29,17 @@ from icaldav.xml.namespaces import (
 
 
 async def test_root_propfind_autodiscovery() -> None:
-    """Test PROPFIND / root autodiscovery endpoint."""
+    """Test PROPFIND / root autodiscovery endpoint with explicit discovery properties."""
+    body = (
+        b'<?xml version="1.0" encoding="utf-8"?>'
+        b'<D:propfind xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">'
+        b"<D:prop><D:current-user-principal/><C:calendar-home-set/></D:prop>"
+        b"</D:propfind>"
+    )
     store = MemoryStore()
     app = create_app(store, default_user="user")
     async with TestClient(TestServer(app)) as client:
-        resp = await client.request("PROPFIND", "/")
+        resp = await client.request("PROPFIND", "/", data=body)
         assert resp.status == 207
         xml_text = await resp.text()
         assert "current-user-principal" in xml_text

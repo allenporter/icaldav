@@ -175,11 +175,11 @@ sections:
     title: "CALDAV:calendar-home-set Property"
     requirements:
       - id: "REQ-4791-6.2.1-1"
-        summary: "Must advertise CALDAV:calendar-home-set property on principal resources."
+        summary: "Should define CALDAV:calendar-home-set property on principal resources and omit it from bare DAV:allprop."
         status: "implemented"
-        maturity: "prototype"
+        maturity: "production_grade"
         invariants: ["I-DISCOVERY-003"]
-        details: "Returns calendar home URI path on PROPFIND of principal via PrincipalStore; allprop omission of calendar-home-set is currently xfailed in test_caldav_discovery_compliance.py."
+        details: "Returns calendar home URI path on explicit PROPFIND (and allprop+include) of principal via PrincipalStore and omits it from bare DAV:allprop (include_in_allprop=False); verified by I-DISCOVERY-003 compliance tests."
 
   - id: "7"
     covers: ["7.2"]

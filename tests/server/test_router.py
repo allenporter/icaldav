@@ -60,12 +60,18 @@ async def test_router_with_custom_principal_store() -> None:
     router = CalDavRouter(store, principal_store=p_store, default_user="custom")
     app = router.create_app()
 
+    body = (
+        b'<?xml version="1.0" encoding="utf-8"?>'
+        b'<D:propfind xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">'
+        b"<D:prop><D:current-user-principal/><C:calendar-home-set/></D:prop>"
+        b"</D:propfind>"
+    )
     async with TestClient(TestServer(app)) as client:
-        resp = await client.request("PROPFIND", "/")
+        resp = await client.request("PROPFIND", "/", data=body)
         assert resp.status == 207
-        body = await resp.text()
-        assert "/principals/custom/" in body
-        assert "/custom_home/" in body
+        resp_body = await resp.text()
+        assert "/principals/custom/" in resp_body
+        assert "/custom_home/" in resp_body
 
 
 @pytest.mark.parametrize("bad_owner", ["", "   ", "/"])

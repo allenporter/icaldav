@@ -103,14 +103,10 @@ async def test_i_discovery_001_well_known_get_redirects(
     )
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="CalDavRouter only registers GET/HEAD on /.well-known/caldav; PROPFIND falls through to resource route and returns 404 (RFC 6764 §5).",
-)
 async def test_i_discovery_001_well_known_propfind_redirects(
     bridge: CalDavWireBridge,
 ) -> None:
-    """I-DISCOVERY-001: PROPFIND /.well-known/caldav must redirect rather than returning 404."""
+    """I-DISCOVERY-001: PROPFIND /.well-known/caldav redirects rather than returning 404."""
     resp = await bridge.request(
         "PROPFIND",
         "/.well-known/caldav",
@@ -124,6 +120,30 @@ async def test_i_discovery_001_well_known_propfind_redirects(
             operation={
                 "kind": "well_known_request",
                 "method": "PROPFIND",
+                "authenticated": True,
+            },
+            response={
+                "status": resp.status,
+                "location": resp.header("Location"),
+                "www_authenticate": resp.header("WWW-Authenticate"),
+            },
+        )
+        == []
+    )
+
+
+async def test_i_discovery_001_well_known_options_redirects(
+    bridge: CalDavWireBridge,
+) -> None:
+    """I-DISCOVERY-001: OPTIONS /.well-known/caldav redirects to the service root."""
+    resp = await bridge.request("OPTIONS", "/.well-known/caldav")
+    assert (
+        evaluate_raw(
+            "well_known_caldav_redirect",
+            policy=ICALDAV_SERVER_POLICY,
+            operation={
+                "kind": "well_known_request",
+                "method": "OPTIONS",
                 "authenticated": True,
             },
             response={
@@ -334,10 +354,6 @@ async def test_i_discovery_003_principal_calendar_home_set(
     )
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="PROPERTY_SPECS[CALENDAR_HOME_SET] leaves include_in_allprop=True (RFC 4791 §6.2.1 SHOULD NOT).",
-)
 async def test_i_discovery_003_allprop_omits_calendar_home_set(
     multi_user_bridge: CalDavWireBridge,
 ) -> None:
