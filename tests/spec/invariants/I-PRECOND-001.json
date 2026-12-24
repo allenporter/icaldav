@@ -27,14 +27,21 @@
     },
     {
       "rfc": 4918,
+      "section": "9.4",
+      "line_start": 2660,
+      "line_end": 2662,
+      "quote": "Similarly, since the definition of HEAD is a GET without a response message body, the semantics of HEAD are unmodified when applied to collection resources."
+    },
+    {
+      "rfc": 4918,
       "section": "15.6",
       "line_start": 5186,
       "line_end": 5187,
       "quote": "The getetag property MUST be defined on any DAV- compliant resource that returns the Etag header."
     }
   ],
-  "statement": "Every calendar object resource MUST return a strong quoted ETag header on GET (without accept headers) and expose the identical strong entity tag in its DAV:getetag property on PROPFIND.",
-  "rationale": "Clients rely on strong ETags and matching DAV:getetag values for conditional updates (If-Match) and ETag-diff synchronization.",
+  "statement": "Every calendar object resource MUST return its raw iCalendar bytes and a strong quoted ETag header on GET (without accept headers), return the identical strong ETag with an empty body on HEAD, and expose the identical strong entity tag in its DAV:getetag property on PROPFIND.",
+  "rationale": "Clients rely on exact raw representation retrieval, HEAD/GET parity, and matching strong ETags across GET, HEAD, and PROPFIND for conditional updates (If-Match) and ETag-diff synchronization.",
   "check": "precond_strong_etag_and_getetag_consistency",
   "positive_examples": [
     {
@@ -42,6 +49,36 @@
       "response": {
         "get_etag": "\"abc123\"",
         "propfind_getetag": "\"abc123\""
+      }
+    },
+    {
+      "name": "matching-get-head-and-propfind-with-raw-bytes",
+      "operation": {
+        "expected_body": "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:e1\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+      },
+      "response": {
+        "get_etag": "\"abc123\"",
+        "head_etag": "\"abc123\"",
+        "head_body_len": 0,
+        "get_content_type": "text/calendar; charset=utf-8",
+        "head_content_type": "text/calendar; charset=utf-8",
+        "get_body": "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:e1\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n",
+        "propfind_getetag": "\"abc123\""
+      }
+    },
+    {
+      "name": "matching-get-head-vtodo",
+      "operation": {
+        "expected_body": "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VTODO\r\nUID:t1\r\nEND:VTODO\r\nEND:VCALENDAR\r\n"
+      },
+      "response": {
+        "get_etag": "\"todo456\"",
+        "head_etag": "\"todo456\"",
+        "head_body_len": 0,
+        "get_content_type": "text/calendar",
+        "head_content_type": "text/calendar",
+        "get_body": "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VTODO\r\nUID:t1\r\nEND:VTODO\r\nEND:VCALENDAR\r\n",
+        "propfind_getetag": "\"todo456\""
       }
     }
   ],
@@ -90,6 +127,62 @@
       "response": {
         "get_etag": "\"abc123\"",
         "propfind_getetag": "\"def456\""
+      }
+    },
+    {
+      "name": "head-etag-mismatch",
+      "response": {
+        "get_etag": "\"abc123\"",
+        "head_etag": "\"other\"",
+        "head_body_len": 0,
+        "propfind_getetag": "\"abc123\""
+      }
+    },
+    {
+      "name": "head-non-empty-body",
+      "response": {
+        "get_etag": "\"abc123\"",
+        "head_etag": "\"abc123\"",
+        "head_body_len": 42,
+        "propfind_getetag": "\"abc123\""
+      }
+    },
+    {
+      "name": "get-body-mutated",
+      "operation": {
+        "expected_body": "BEGIN:VCALENDAR\r\nUID:a\r\nEND:VCALENDAR\r\n"
+      },
+      "response": {
+        "get_etag": "\"abc123\"",
+        "get_body": "BEGIN:VCALENDAR\r\nUID:b\r\nEND:VCALENDAR\r\n",
+        "propfind_getetag": "\"abc123\""
+      }
+    },
+    {
+      "name": "get-wrong-content-type",
+      "response": {
+        "get_etag": "\"abc123\"",
+        "get_content_type": "text/plain",
+        "propfind_getetag": "\"abc123\""
+      }
+    },
+    {
+      "name": "missing-head-etag",
+      "response": {
+        "get_etag": "\"abc123\"",
+        "head_etag": null,
+        "head_body_len": 0,
+        "propfind_getetag": "\"abc123\""
+      }
+    },
+    {
+      "name": "head-wrong-content-type",
+      "response": {
+        "get_etag": "\"abc123\"",
+        "head_etag": "\"abc123\"",
+        "head_body_len": 0,
+        "head_content_type": "text/plain",
+        "propfind_getetag": "\"abc123\""
       }
     }
   ]

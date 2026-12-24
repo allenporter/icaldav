@@ -97,7 +97,8 @@ sections:
         summary: "Must return raw calendar resource bytes and HTTP ETag response header."
         status: "implemented"
         maturity: "production_grade"
-        details: "GET/HEAD returns exact .ics byte stream with content-type text/calendar and matching quoted ETag header; verified by compliance tests."
+        invariants: ["I-PRECOND-001"]
+        details: "GET/HEAD returns exact .ics byte stream (empty body on HEAD) with content-type text/calendar and matching strong quoted ETag header; verified by I-PRECOND-001 compliance tests."
 
   - id: "9.5"
     title: "POST Method"

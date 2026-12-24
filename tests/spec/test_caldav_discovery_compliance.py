@@ -1,4 +1,4 @@
-"""Live wire compliance suite for `I-DISCOVERY-001`..`I-DISCOVERY-003` (RFC 6764, 5397, 4791)."""
+"""Live wire compliance suite for `I-DISCOVERY-001`..`I-DISCOVERY-004` (RFC 6764, 5397, 4791)."""
 
 from __future__ import annotations
 
@@ -411,6 +411,150 @@ async def test_i_discovery_003_calendar_and_ordinary_resourcetype(
                 "prop_status": dir_status,
                 "resourcetype": list(dir_rt.child_tags),
             },
+        )
+        == []
+    )
+
+
+async def test_i_discovery_004_calendar_resourcetype_and_nested_prohibition(
+    bridge: CalDavWireBridge,
+) -> None:
+    """I-DISCOVERY-004: calendar/ordinary/leaf resourcetype and nested MKCALENDAR rejection."""
+    assert (await bridge.request("MKCALENDAR", "/cal/")).status == 201
+    assert (await bridge.request("MKCOL", "/folder/")).status == 201
+    ics = (
+        b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Spec//EN\r\n"
+        b"BEGIN:VEVENT\r\nUID:rt-1@example.com\r\nDTSTAMP:20260715T000000Z\r\n"
+        b"DTSTART:20260715T100000Z\r\nDTEND:20260715T110000Z\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+    )
+    assert (
+        await bridge.request(
+            "PUT",
+            "/cal/ev.ics",
+            headers={"Content-Type": "text/calendar; charset=utf-8"},
+            body=ics,
+        )
+    ).status == 201
+
+    for path, resource_kind in (
+        ("/", "ordinary_collection"),
+        ("/cal/", "calendar"),
+        ("/folder/", "ordinary_collection"),
+        ("/cal/ev.ics", "resource"),
+    ):
+        for body in (_RESOURCETYPE_PROPFIND, _ALLPROP_PROPFIND):
+            resp = await bridge.request(
+                "PROPFIND",
+                path,
+                headers={"Depth": "0", **XML_HEADERS},
+                body=body,
+            )
+            prop_status, rt = _find_prop(resp.body, path, _DAV_RESOURCETYPE)
+            assert (
+                evaluate_raw(
+                    "calendar_collection_semantics",
+                    policy=ICALDAV_SERVER_POLICY,
+                    operation={"kind": "resourcetype", "resource_kind": resource_kind},
+                    response={
+                        "status": resp.status,
+                        "prop_status": prop_status,
+                        "resourcetype": list(rt.child_tags),
+                    },
+                )
+                == []
+            )
+
+    # Verify Depth: 1 on /cal/ reports calendar on /cal/ and empty resourcetype on /cal/ev.ics.
+    d1_resp = await bridge.request(
+        "PROPFIND",
+        "/cal/",
+        headers={"Depth": "1", **XML_HEADERS},
+        body=_RESOURCETYPE_PROPFIND,
+    )
+    for target_href, target_kind in (
+        ("/cal/", "calendar"),
+        ("/cal/ev.ics", "resource"),
+    ):
+        prop_status, rt = _find_prop(d1_resp.body, target_href, _DAV_RESOURCETYPE)
+        assert (
+            evaluate_raw(
+                "calendar_collection_semantics",
+                policy=ICALDAV_SERVER_POLICY,
+                operation={"kind": "resourcetype", "resource_kind": target_kind},
+                response={
+                    "status": d1_resp.status,
+                    "prop_status": prop_status,
+                    "resourcetype": list(rt.child_tags),
+                },
+            )
+            == []
+        )
+
+    # Nested calendar collections at any depth (with or without trailing slash) are forbidden.
+    for nested_path in ("/cal/nested/", "/cal/nested", "/cal/sub/nested/"):
+        nested = await bridge.request("MKCALENDAR", nested_path)
+        list_resp = await bridge.request(
+            "PROPFIND",
+            "/cal/",
+            headers={"Depth": "1", **XML_HEADERS},
+            body=_RESOURCETYPE_PROPFIND,
+        )
+        member_hrefs = {
+            e.href for e in parse_multistatus_verbatim(list_resp.body).entries
+        }
+        assert (
+            evaluate_raw(
+                "calendar_collection_semantics",
+                policy=ICALDAV_SERVER_POLICY,
+                operation={"kind": "nested_calendar_forbidden"},
+                response={"status": nested.status},
+                after={"exists": nested_path in member_hrefs},
+            )
+            == []
+        )
+
+
+async def test_i_discovery_004_principal_resourcetype_and_multi_user(
+    multi_user_bridge: CalDavWireBridge,
+) -> None:
+    """I-DISCOVERY-004: principal omits CALDAV:calendar; non-owner cannot nest calendars."""
+    alice = user_headers("alice")
+    bob = user_headers("bob")
+    assert (
+        await multi_user_bridge.request("MKCALENDAR", "/cal/", headers=alice)
+    ).status == 201
+
+    p_resp = await multi_user_bridge.request(
+        "PROPFIND",
+        "/principals/alice/",
+        headers={"Depth": "0", **XML_HEADERS, **alice},
+        body=_RESOURCETYPE_PROPFIND,
+    )
+    prop_status, rt = _find_prop(p_resp.body, "/principals/alice/", _DAV_RESOURCETYPE)
+    assert (
+        evaluate_raw(
+            "calendar_collection_semantics",
+            policy=ICALDAV_SERVER_POLICY,
+            operation={"kind": "resourcetype", "resource_kind": "ordinary_collection"},
+            response={
+                "status": p_resp.status,
+                "prop_status": prop_status,
+                "resourcetype": list(rt.child_tags),
+            },
+        )
+        == []
+    )
+
+    nested_bob = await multi_user_bridge.request(
+        "MKCALENDAR", "/cal/nested/", headers=bob
+    )
+    assert (
+        evaluate_raw(
+            "calendar_collection_semantics",
+            policy=ICALDAV_SERVER_POLICY,
+            operation={"kind": "nested_calendar_forbidden"},
+            response={"status": nested_bob.status},
+            after={"exists": False},
         )
         == []
     )

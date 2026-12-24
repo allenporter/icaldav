@@ -48,7 +48,8 @@ sections:
         summary: "Must report DAV:collection and CALDAV:calendar resourcetype and disallow nested calendar collections."
         status: "implemented"
         maturity: "production_grade"
-        details: "Calendar collections report DAV:collection + CALDAV:calendar and flat single-level routing prevents nested calendar collections."
+        invariants: ["I-DISCOVERY-004"]
+        details: "Calendar collections report DAV:collection + CALDAV:calendar, ordinary collections omit CALDAV:calendar, leaf resources omit both, and nested MKCALENDAR is rejected without creating a child collection; verified by I-DISCOVERY-004 compliance tests."
 
   - id: "5.1"
     title: "Calendar Access Support"
