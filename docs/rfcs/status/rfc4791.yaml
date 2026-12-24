@@ -127,7 +127,7 @@ sections:
         summary: "Must support MKCALENDAR HTTP method to create calendar collections."
         status: "partially_implemented"
         maturity: "prototype"
-        details: "Creates calendar collections with Cache-Control: no-cache, DAV:bind ACL checks, and calendar-timezone validation; missing <D:resource-must-be-null/> body on 405, CALDAV:calendar-collection-location-ok, and atomic rollback on set_properties failure (#247)."
+        details: "Creates calendar collections with Cache-Control: no-cache, DAV:bind ACL checks, calendar-timezone validation, 405 <D:resource-must-be-null/> on mapped targets, 403 <C:calendar-collection-location-ok/> on disallowed locations, and transactional rollback on set_properties failure; no dedicated I-MKCALENDAR-* spec invariant yet."
 
   - id: "5.3.2"
     covers: ["5.3.3", "5.3.4"]

@@ -7,6 +7,7 @@ RFC Reference:
     - RFC 4791 Section 5.3.1: Creating Calendar Collections.
 """
 
+from typing import NoReturn
 from urllib.parse import unquote
 
 from aiohttp import web
@@ -61,6 +62,22 @@ def _with_no_store(resp: web.Response) -> web.Response:
 
 def _method_not_allowed(allow: str, text: str) -> web.Response:
     return web.Response(status=405, text=text, headers={"Allow": allow})
+
+
+def _resource_must_be_null_error(allow: str) -> DavHttpError:
+    """Return 405 with Allow and `<D:error><D:resource-must-be-null/></D:error>`."""
+    # RFC 4791 §1.3 prescribes 403/409 for failed preconditions; RFC 4918 §9.3.1
+    # uses 405 for mapped targets and §16 allows <D:error> with any appropriate status.
+    return DavHttpError.from_dav_error(
+        DAV, "resource-must-be-null", status=405
+    ).with_header("Allow", allow)
+
+
+def _calendar_location_not_ok_error() -> DavHttpError:
+    """Return 403 `<D:error><C:calendar-collection-location-ok/></D:error>`."""
+    return DavHttpError.from_dav_error(
+        CALDAV, "calendar-collection-location-ok", status=403
+    )
 
 
 def _parse_mkcol_segments(raw_path: str) -> list[str] | None:
@@ -264,52 +281,129 @@ class CollectionHandler:
             request, self.ctx, coll.canonical, authorized_paths=(coll.canonical, "/")
         )
         if await self.ctx.store.collection_exists(coll):
-            raise DavHttpError(405, "Collection already exists")
+            raise _resource_must_be_null_error(_ALLOW_COLLECTION)
         required_locks = await collect_locks_for_paths(self.ctx.store, ("/",))
         enforce_write_locks(request, required_locks, parsed_if)
+
+    async def _handle_mkcalendar_principals(
+        self, request: web.Request, segments: list[str]
+    ) -> NoReturn:
+        await check_privileges(request, self.ctx, [("/", _BIND_PRIV)])
+        await evaluate_if_header(
+            request, self.ctx, request.path, authorized_paths=(request.path, "/")
+        )
+        if len(segments) == 1 or await self.ctx.principal_store.get_principal_by_path(
+            f"/{'/'.join(segments)}/"
+        ):
+            raise _resource_must_be_null_error(_ALLOW_ROOT_OR_PRINCIPAL)
+        raise _calendar_location_not_ok_error()
+
+    async def _handle_mkcalendar_well_known(
+        self, request: web.Request, segments: list[str]
+    ) -> NoReturn:
+        await check_privileges(request, self.ctx, [("/", _BIND_PRIV)])
+        await evaluate_if_header(
+            request, self.ctx, request.path, authorized_paths=(request.path, "/")
+        )
+        if segments == [".well-known", "caldav"]:
+            raise _resource_must_be_null_error(_ALLOW_WELL_KNOWN)
+        raise _calendar_location_not_ok_error()
+
+    async def _handle_mkcalendar_nested(
+        self, request: web.Request, segments: list[str]
+    ) -> NoReturn:
+        # Check DAV:bind on '/' before probing parent_coll so unauthorized callers
+        # cannot distinguish existing top-level collections from missing ones.
+        await check_privileges(request, self.ctx, [("/", _BIND_PRIV)])
+        parent_coll = CollectionPath(path=f"/{segments[0]}")
+        if await self.ctx.store.collection_exists(parent_coll):
+            parent_href = collection_href(parent_coll)
+            await check_privileges(request, self.ctx, [(parent_href, _BIND_PRIV)])
+            await evaluate_if_header(
+                request,
+                self.ctx,
+                request.path,
+                authorized_paths=(request.path, parent_href),
+            )
+            if (
+                len(segments) == 2
+                and await self.ctx.store.get_resource(
+                    ResourcePath(path=f"/{segments[0]}/{segments[1]}")
+                )
+                is not None
+            ):
+                raise _resource_must_be_null_error(_ALLOW_RESOURCE)
+            raise _calendar_location_not_ok_error()
+        await evaluate_if_header(
+            request, self.ctx, request.path, authorized_paths=(request.path, "/")
+        )
+        # Return 403 rather than MKCOL's 409 because icaldav only permits top-level
+        # calendar collections, so creating intermediate collections still fails.
+        raise _calendar_location_not_ok_error()
+
+    async def _handle_mkcalendar_top_level(
+        self, request: web.Request, segment: str
+    ) -> web.Response:
+        coll = CollectionPath(path=f"/{segment}")
+        await self._check_mkcalendar_state(request, coll)
+        body_bytes = await request.read()
+        async with self.ctx.locks.lock(coll):
+            async with self.ctx.store.transaction(write=True):
+                await self._check_mkcalendar_state(request, coll)
+                try:
+                    set_props = parse_mkcalendar_request(body_bytes)
+                except ValueError as err:
+                    raise DavHttpError(400, str(err)) from err
+
+                if set_props:
+                    ok_props, failed_props, error_conditions = (
+                        validate_calendar_collection_props(
+                            set_props, [], is_mkcalendar=True
+                        )
+                    )
+                    if failed_props:
+                        return xml_response(
+                            build_proppatch_response_xml(
+                                coll.canonical,
+                                ok_props,
+                                failed_props,
+                                error_conditions,
+                            ),
+                            headers=_NO_CACHE,
+                        )
+                    if _SUPPORTED_COMPONENT_SET_TAG in set_props:
+                        comps = parse_supported_calendar_component_set(
+                            set_props[_SUPPORTED_COMPONENT_SET_TAG]
+                        )
+                        set_props[_SUPPORTED_COMPONENT_SET_TAG] = (
+                            encode_supported_calendar_component_set(comps)
+                        )
+
+                await self.ctx.store.create_collection(coll)
+                if set_props:
+                    await self.ctx.store.set_properties(coll, set_props, [])
+                return web.Response(status=201, headers=_NO_CACHE)
+
+    async def _handle_mkcalendar_dispatch(self, request: web.Request) -> web.Response:
+        segments = _parse_mkcol_segments(request.raw_path)
+        if segments is None:
+            raise DavHttpError(400, "Bad Request: Invalid MKCALENDAR path")
+        if not segments:
+            await check_privileges(request, self.ctx, [("/", _BIND_PRIV)])
+            await evaluate_if_header(request, self.ctx, "/", authorized_paths=("/",))
+            raise _resource_must_be_null_error(_ALLOW_ROOT_OR_PRINCIPAL)
+        if segments[0] == "principals":
+            await self._handle_mkcalendar_principals(request, segments)
+        if segments[0] == ".well-known":
+            await self._handle_mkcalendar_well_known(request, segments)
+        if len(segments) >= 2:
+            await self._handle_mkcalendar_nested(request, segments)
+        return await self._handle_mkcalendar_top_level(request, segments[0])
 
     async def handle_mkcalendar(self, request: web.Request) -> web.Response:
         """Handle MKCALENDAR request (RFC 4791 §5.3.1) to create a new calendar collection."""
         try:
-            coll = collection_path(request)
-            await self._check_mkcalendar_state(request, coll)
-            body_bytes = await request.read()
-            async with self.ctx.locks.lock(coll):
-                async with self.ctx.store.transaction(write=True):
-                    await self._check_mkcalendar_state(request, coll)
-                    try:
-                        set_props = parse_mkcalendar_request(body_bytes)
-                    except ValueError as err:
-                        raise DavHttpError(400, str(err)) from err
-
-                    if set_props:
-                        ok_props, failed_props, error_conditions = (
-                            validate_calendar_collection_props(
-                                set_props, [], is_mkcalendar=True
-                            )
-                        )
-                        if failed_props:
-                            return xml_response(
-                                build_proppatch_response_xml(
-                                    coll.canonical,
-                                    ok_props,
-                                    failed_props,
-                                    error_conditions,
-                                ),
-                                headers=_NO_CACHE,
-                            )
-                        if _SUPPORTED_COMPONENT_SET_TAG in set_props:
-                            comps = parse_supported_calendar_component_set(
-                                set_props[_SUPPORTED_COMPONENT_SET_TAG]
-                            )
-                            set_props[_SUPPORTED_COMPONENT_SET_TAG] = (
-                                encode_supported_calendar_component_set(comps)
-                            )
-
-                    await self.ctx.store.create_collection(coll)
-                    if set_props:
-                        await self.ctx.store.set_properties(coll, set_props, [])
-                    return web.Response(status=201, headers=_NO_CACHE)
+            return await self._handle_mkcalendar_dispatch(request)
         except DavHttpError as err:
             raise err.with_header("Cache-Control", "no-cache") from err
 

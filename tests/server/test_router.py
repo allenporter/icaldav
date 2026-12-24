@@ -242,7 +242,7 @@ async def test_router_head_on_resource_and_well_known() -> None:
 
 @pytest.mark.parametrize(
     "method",
-    ["GET", "HEAD", "PUT", "DELETE", "PROPPATCH", "COPY", "MOVE", "MKCALENDAR"],
+    ["GET", "HEAD", "PUT", "DELETE", "PROPPATCH", "COPY", "MOVE"],
 )
 @pytest.mark.parametrize("path", ["/principals", "/principals/alice"])
 async def test_router_blocks_principals_fallthrough_with_405(
@@ -256,6 +256,38 @@ async def test_router_blocks_principals_fallthrough_with_405(
             method, path, headers={"Destination": "/work/x.ics"}
         )
         assert resp.status == 405
+        assert await store.collection_exists("/principals") is False
+        assert await store.get_resource("/principals/alice") is None
+
+
+async def test_router_mkcalendar_on_principals_returns_dav_errors() -> None:
+    """MKCALENDAR returns 405 resource-must-be-null on mapped principals and 403 location-ok otherwise."""
+    store = MemoryStore()
+    app = CalDavRouter(store, default_user="user").create_app()
+    async with TestClient(TestServer(app)) as client:
+        for mapped in ("/principals", "/principals/user/"):
+            resp = await client.request("MKCALENDAR", mapped)
+            assert resp.status == 405
+            assert resp.headers.get("Cache-Control") == "no-cache"
+            assert resp.content_type == "application/xml"
+            allow = {
+                m.strip() for m in resp.headers.get("Allow", "").split(",") if m.strip()
+            }
+            assert allow and "MKCALENDAR" not in allow
+            root = ET.fromstring(await resp.read())
+            assert root.tag == qname(DAV, "error")
+            assert root.find(qname(DAV, "resource-must-be-null")) is not None
+
+        unmapped = await client.request("MKCALENDAR", "/principals/alice")
+        assert unmapped.status == 403
+        assert unmapped.headers.get("Cache-Control") == "no-cache"
+        assert unmapped.content_type == "application/xml"
+        unmapped_root = ET.fromstring(await unmapped.read())
+        assert unmapped_root.tag == qname(DAV, "error")
+        assert (
+            unmapped_root.find(qname(CALDAV, "calendar-collection-location-ok"))
+            is not None
+        )
         assert await store.collection_exists("/principals") is False
         assert await store.get_resource("/principals/alice") is None
 
@@ -274,6 +306,8 @@ async def test_router_principals_allow_header_and_prefix_collection() -> None:
         allow = {
             m.strip() for m in post.headers.get("Allow", "").split(",") if m.strip()
         }
+        # MKCOL and MKCALENDAR are routed on /{tail:.*} so they return WebDAV/CalDAV
+        # precondition errors and Cache-Control headers on every path.
         for forbidden in (
             "GET",
             "HEAD",
@@ -282,7 +316,6 @@ async def test_router_principals_allow_header_and_prefix_collection() -> None:
             "PROPPATCH",
             "COPY",
             "MOVE",
-            "MKCALENDAR",
         ):
             assert forbidden not in allow
 
