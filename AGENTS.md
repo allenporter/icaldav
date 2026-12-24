@@ -10,7 +10,7 @@
 
 ## 2. Ground Protocol Decisions in Verbatim RFC Text
 - Mirrored RFC texts live in `docs/rfcs/rfc*.txt` and groundtruth requirement tracking lives in `docs/rfcs/status/*.yaml`.
-- Always check the exact normative `MUST`/`SHOULD`/`MAY` wording in the mirrored RFC before encoding protocol behavior or invariants, and ensure any normative `MUST` touched or discovered is tracked in `docs/rfcs/status/*.yaml`.
+- Always check the exact normative `MUST`/`SHOULD`/`MAY` wording in the mirrored RFC before encoding protocol behavior or invariants, track every normative `MUST` touched or discovered in `docs/rfcs/status/*.yaml` (verified via `./script/check-rfc-coverage --details`), and only mark a requirement `production_grade` once verified in code with zero `xfail` invariants.
 - When an RFC permits multiple compliant behaviors (`SHOULD`/`MAY`) or is silent/ambiguous on a behavior choice, model it explicitly as a `StrEnum` policy mode in `tests/spec/oracle_policy.py` (using permissive names like `MAY_*` where the alternative is not required) rather than silently baking in an implicit assumption.
 
 ## 3. Respect Layer Isolation
