@@ -142,7 +142,13 @@ ON CONFLICT(path) DO UPDATE SET
     ics_data = excluded.ics_data,
     uid = excluded.uid,
     token_id = excluded.token_id,
-    updated_at = CURRENT_TIMESTAMP
+    updated_at = CASE
+        WHEN etag = excluded.etag
+         AND ics_data = excluded.ics_data
+         AND updated_at IS NOT NULL
+        THEN updated_at
+        ELSE CURRENT_TIMESTAMP
+    END
 """
 
 _UPSERT_PROPERTY_SQL = """
@@ -192,6 +198,16 @@ async def _restore_resource_metadata(
         )
 
 
+def _parse_sqlite_timestamp(raw: str | None) -> datetime | None:
+    """Parse a SQLite timestamp string as a UTC-aware datetime."""
+    if not raw or not raw.strip():
+        return None
+    parsed = datetime.fromisoformat(raw.strip())
+    return (
+        parsed.replace(tzinfo=UTC) if parsed.tzinfo is None else parsed.astimezone(UTC)
+    )
+
+
 def _row_to_resource(row: sqlite3.Row) -> CalendarResource:
     """Hydrate a CalendarResource directly from a trusted SQLite row."""
     return CalendarResource(
@@ -199,6 +215,17 @@ def _row_to_resource(row: sqlite3.Row) -> CalendarResource:
         etag=row["etag"],
         ics_data=row["ics_data"],
         uid=row["uid"],
+    )
+
+
+def _row_to_stored_resource(row: sqlite3.Row) -> CalendarResource:
+    """Hydrate a CalendarResource including `updated_at` from a `resources` table row."""
+    return CalendarResource(
+        path=ResourcePath(path=row["path"]),
+        etag=row["etag"],
+        ics_data=row["ics_data"],
+        uid=row["uid"],
+        last_modified=_parse_sqlite_timestamp(row["updated_at"]),
     )
 
 
@@ -807,11 +834,11 @@ class SQLiteStore(_SQLiteBase):
         res_str = ResourcePath.parse(path).canonical
         async with self._acquire(write=False) as conn:
             async with conn.execute(
-                "SELECT path, etag, ics_data, uid FROM resources WHERE path = ?",
+                "SELECT path, etag, ics_data, uid, updated_at FROM resources WHERE path = ?",
                 (res_str,),
             ) as cursor:
                 row = await cursor.fetchone()
-            return _row_to_resource(row) if row is not None else None
+            return _row_to_stored_resource(row) if row is not None else None
 
     async def save_resource(self, resource: CalendarResource) -> None:
         """Save or overwrite a calendar object resource in SQLite storage."""
@@ -875,11 +902,11 @@ class SQLiteStore(_SQLiteBase):
         coll_str = CollectionPath.parse(collection).canonical
         async with self._acquire(write=False) as conn:
             async with conn.execute(
-                "SELECT path, etag, ics_data, uid FROM resources WHERE collection_path = ?",
+                "SELECT path, etag, ics_data, uid, updated_at FROM resources WHERE collection_path = ?",
                 (coll_str,),
             ) as cursor:
                 rows = await cursor.fetchall()
-            return [_row_to_resource(row) for row in rows]
+            return [_row_to_stored_resource(row) for row in rows]
 
     async def find_resource_by_uid(
         self,
@@ -1031,7 +1058,7 @@ class SQLiteStore(_SQLiteBase):
         min_sync_token: int,
     ) -> SyncChanges:
         base_query = (
-            "SELECT path, etag, ics_data, uid, token_id FROM resources "
+            "SELECT path, etag, ics_data, uid, token_id, updated_at FROM resources "
             "WHERE collection_path = ? ORDER BY token_id ASC, path ASC"
         )
         selected, page_token, has_more = await self._fetch_sync_page(
@@ -1045,7 +1072,7 @@ class SQLiteStore(_SQLiteBase):
         )
         return SyncChanges(
             sync_token=page_token,
-            changed=[_row_to_resource(r) for r in selected],
+            changed=[_row_to_stored_resource(r) for r in selected],
             deleted_hrefs=[],
             has_more=has_more,
         )
@@ -1059,11 +1086,11 @@ class SQLiteStore(_SQLiteBase):
         limit: int | None,
     ) -> SyncChanges:
         base_query = """
-            SELECT 'changed' AS kind, path, etag, ics_data, uid, token_id
+            SELECT 'changed' AS kind, path, etag, ics_data, uid, token_id, updated_at
             FROM resources
             WHERE collection_path = ? AND token_id > ?
             UNION ALL
-            SELECT 'deleted' AS kind, t.path, NULL AS etag, NULL AS ics_data, NULL AS uid, t.token_id
+            SELECT 'deleted' AS kind, t.path, NULL AS etag, NULL AS ics_data, NULL AS uid, t.token_id, NULL AS updated_at
             FROM tombstones t
             WHERE t.collection_path = ? AND t.token_id > ?
               AND NOT EXISTS (
@@ -1085,7 +1112,7 @@ class SQLiteStore(_SQLiteBase):
         deleted_hrefs: list[str] = []
         for row in selected:
             if row["kind"] == "changed":
-                changed_res.append(_row_to_resource(row))
+                changed_res.append(_row_to_stored_resource(row))
             else:
                 deleted_hrefs.append(row["path"])
 

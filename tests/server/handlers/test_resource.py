@@ -16,7 +16,7 @@ from icaldav.server.router import create_app
 from icaldav.store.memory import MemoryStore
 from icaldav.store.principal import InMemoryPrincipalStore
 from icaldav.store.types import CalendarResource, ResourcePath
-from icaldav.xml.namespaces import DAV, qname
+from icaldav.xml.namespaces import DAV, DavProp, qname
 
 from ..conftest import ClientFactory, ServerTestClient, StalledBodyFactory
 
@@ -602,3 +602,256 @@ async def test_put_mid_upload_acl_revocation_beats_max_resource_size(
         ET.fromstring(await resp.read()).find(f".//{qname(DAV, 'need-privileges')}")
         is not None
     )
+
+
+async def test_resource_get_and_head_caching_headers_and_propfind_parity(
+    store: MemoryStore,
+    client: ServerTestClient,
+) -> None:
+    """GET/HEAD return ETag, Cache-Control, and Last-Modified matching DAV:getlastmodified."""
+    await store.create_collection("/work")
+    ics = (
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n"
+        "BEGIN:VEVENT\r\nUID:cache-1\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+    )
+    put_resp = await client.put("/work/cache.ics", data=ics)
+    assert put_resp.status == 201
+    etag = put_resp.headers["ETag"]
+
+    get_resp = await client.get("/work/cache.ics")
+    assert get_resp.status == 200
+    assert await get_resp.text() == ics
+    assert get_resp.headers["ETag"] == etag
+    assert get_resp.headers["Cache-Control"] == "private, no-cache"
+    last_modified = get_resp.headers["Last-Modified"]
+    assert last_modified.endswith(" GMT")
+
+    head_resp = await client.head("/work/cache.ics")
+    assert head_resp.status == 200
+    assert await head_resp.read() == b""
+    assert head_resp.headers["ETag"] == etag
+    assert head_resp.headers["Cache-Control"] == "private, no-cache"
+    assert head_resp.headers["Last-Modified"] == last_modified
+
+    pf_body = (
+        b'<D:propfind xmlns:D="DAV:"><D:prop><D:getlastmodified/></D:prop></D:propfind>'
+    )
+    pf_resp = await client.request("PROPFIND", "/work/cache.ics", data=pf_body)
+    assert pf_resp.status == 207
+    pf_root = ET.fromstring(await pf_resp.read())
+    assert (
+        pf_root.findtext(f".//{qname(DAV, DavProp.GETLASTMODIFIED)}") == last_modified
+    )
+
+    # Depth: 1 expand-property also exposes DAV:getlastmodified on collection members.
+    exp_body = (
+        b'<D:expand-property xmlns:D="DAV:">'
+        b'<D:property name="getlastmodified"/></D:expand-property>'
+    )
+    exp_resp = await client.request(
+        "REPORT", "/work/", headers={"Depth": "1"}, data=exp_body
+    )
+    assert exp_resp.status == 207
+    exp_root = ET.fromstring(await exp_resp.read())
+    member_responses = [
+        r
+        for r in exp_root.findall(qname(DAV, "response"))
+        if r.findtext(qname(DAV, "href")) == "/work/cache.ics"
+    ]
+    assert len(member_responses) == 1
+    assert (
+        member_responses[0].findtext(f".//{qname(DAV, DavProp.GETLASTMODIFIED)}")
+        == last_modified
+    )
+
+
+@pytest.mark.parametrize("method", ["GET", "HEAD"])
+@pytest.mark.parametrize(
+    "header_template",
+    ["{etag}", "W/{etag}", '"stale", {etag}', "*"],
+    ids=["strong", "weak", "multi", "star"],
+)
+async def test_resource_if_none_match_returns_304_with_cache_headers(
+    store: MemoryStore,
+    client: ServerTestClient,
+    method: str,
+    header_template: str,
+) -> None:
+    """Matching If-None-Match on GET/HEAD returns 304 with validator headers and no body."""
+    await store.create_collection("/work")
+    ics = (
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n"
+        "BEGIN:VEVENT\r\nUID:inm-1\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+    )
+    put_resp = await client.put("/work/inm.ics", data=ics)
+    assert put_resp.status == 201
+    etag = put_resp.headers["ETag"]
+    first_get = await client.get("/work/inm.ics")
+    last_modified = first_get.headers["Last-Modified"]
+
+    resp = await client.request(
+        method,
+        "/work/inm.ics",
+        headers={"If-None-Match": header_template.format(etag=etag)},
+    )
+    assert resp.status == 304
+    assert await resp.read() == b""
+    assert resp.headers["ETag"] == etag
+    assert resp.headers["Cache-Control"] == "private, no-cache"
+    assert resp.headers["Last-Modified"] == last_modified
+    assert "Content-Type" not in resp.headers
+    assert "Content-Length" not in resp.headers
+
+
+async def test_resource_get_if_none_match_weak_stored_etag(
+    store: MemoryStore,
+    client: ServerTestClient,
+) -> None:
+    """GET with strong If-None-Match matches a stored weak ETag under weak comparison."""
+    await store.create_collection("/work")
+    await store.save_resource(
+        CalendarResource(
+            path=ResourcePath.parse("/work/weak304.ics"),
+            etag='W/"weak-304"',
+            ics_data="BEGIN:VCALENDAR\r\nVERSION:2.0\r\nEND:VCALENDAR\r\n",
+            uid="weak-304",
+        )
+    )
+    resp = await client.get(
+        "/work/weak304.ics", headers={"If-None-Match": '"weak-304"'}
+    )
+    assert resp.status == 304
+    assert await resp.read() == b""
+    assert resp.headers["ETag"] == 'W/"weak-304"'
+    assert resp.headers["Cache-Control"] == "private, no-cache"
+
+
+@pytest.mark.parametrize(
+    "header",
+    ['"stale"', '*, "stale"', "unquoted"],
+    ids=["stale", "mixed-star", "unquoted"],
+)
+async def test_resource_get_if_none_match_miss_returns_200(
+    store: MemoryStore,
+    client: ServerTestClient,
+    header: str,
+) -> None:
+    """Non-matching or malformed If-None-Match returns 200 with full representation."""
+    await store.create_collection("/work")
+    ics = (
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n"
+        "BEGIN:VEVENT\r\nUID:miss-1\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+    )
+    assert (await client.put("/work/miss.ics", data=ics)).status == 201
+    resp = await client.get("/work/miss.ics", headers={"If-None-Match": header})
+    assert resp.status == 200
+    assert await resp.text() == ics
+    assert resp.headers["Cache-Control"] == "private, no-cache"
+
+
+@pytest.mark.parametrize("header_name", ["If-None-Match", "If-Match"])
+async def test_resource_get_missing_with_conditional_header_returns_404(
+    client: ServerTestClient,
+    header_name: str,
+) -> None:
+    """GET on a missing resource returns 404 even when If-None-Match or If-Match is '*'."""
+    resp = await client.get("/work/missing.ics", headers={header_name: "*"})
+    assert resp.status == 404
+
+
+async def test_resource_get_if_match_precedence_over_if_none_match(
+    store: MemoryStore,
+    client: ServerTestClient,
+) -> None:
+    """RFC 9110 §13.2.2: If-Match is evaluated before If-None-Match on GET."""
+    await store.create_collection("/work")
+    ics = (
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n"
+        "BEGIN:VEVENT\r\nUID:prec-get\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+    )
+    put_resp = await client.put("/work/prec.ics", data=ics)
+    assert put_resp.status == 201
+    etag = put_resp.headers["ETag"]
+
+    fail_resp = await client.get(
+        "/work/prec.ics",
+        headers={"If-Match": '"stale"', "If-None-Match": etag},
+    )
+    assert fail_resp.status == 412
+
+    ok_resp = await client.get(
+        "/work/prec.ics",
+        headers={"If-Match": etag, "If-None-Match": etag},
+    )
+    assert ok_resp.status == 304
+
+
+async def test_resource_getlastmodified_protected_and_stable_on_proppatch(
+    store: MemoryStore,
+    client: ServerTestClient,
+) -> None:
+    """DAV:getlastmodified is protected (403) and unchanged by dead-property PROPPATCH."""
+    await store.create_collection("/work")
+    ics = (
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n"
+        "BEGIN:VEVENT\r\nUID:glm-1\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+    )
+    assert (await client.put("/work/glm.ics", data=ics)).status == 201
+    async with store._acquire(write=True) as conn:
+        await conn.execute(
+            "UPDATE resources SET updated_at = '2020-01-02 03:04:05' "
+            "WHERE path = '/work/glm.ics'"
+        )
+    expected_date = "Thu, 02 Jan 2020 03:04:05 GMT"
+
+    patch_protected = (
+        b'<D:propertyupdate xmlns:D="DAV:">'
+        b"<D:set><D:prop><D:getlastmodified>Fri, 03 Jan 2020 00:00:00 GMT"
+        b"</D:getlastmodified></D:prop></D:set></D:propertyupdate>"
+    )
+    prot_resp = await client.request("PROPPATCH", "/work/glm.ics", data=patch_protected)
+    assert prot_resp.status == 207
+    prot_root = ET.fromstring(await prot_resp.read())
+    prot_stat = prot_root.find(f".//{qname(DAV, 'propstat')}")
+    assert prot_stat is not None
+    assert prot_stat.findtext(qname(DAV, "status")) == "HTTP/1.1 403 Forbidden"
+
+    patch_dead = (
+        b'<D:propertyupdate xmlns:D="DAV:" xmlns:Z="http://example.com/ns">'
+        b"<D:set><D:prop><Z:note>hello</Z:note></D:prop></D:set></D:propertyupdate>"
+    )
+    assert (
+        await client.request("PROPPATCH", "/work/glm.ics", data=patch_dead)
+    ).status == 207
+    assert (await client.get("/work/glm.ics")).headers["Last-Modified"] == expected_date
+
+
+async def test_resource_get_and_propfind_omit_last_modified_when_null(
+    store: MemoryStore,
+    client: ServerTestClient,
+) -> None:
+    """When updated_at is NULL, GET omits Last-Modified and PROPFIND returns 404 for getlastmodified."""
+    await store.create_collection("/work")
+    ics = (
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n"
+        "BEGIN:VEVENT\r\nUID:null-lm\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+    )
+    assert (await client.put("/work/null.ics", data=ics)).status == 201
+    async with store._acquire(write=True) as conn:
+        await conn.execute(
+            "UPDATE resources SET updated_at = NULL WHERE path = '/work/null.ics'"
+        )
+
+    get_resp = await client.get("/work/null.ics")
+    assert get_resp.status == 200
+    assert "Last-Modified" not in get_resp.headers
+
+    pf_body = (
+        b'<D:propfind xmlns:D="DAV:"><D:prop><D:getlastmodified/></D:prop></D:propfind>'
+    )
+    pf_resp = await client.request("PROPFIND", "/work/null.ics", data=pf_body)
+    assert pf_resp.status == 207
+    root = ET.fromstring(await pf_resp.read())
+    propstat = root.find(f".//{qname(DAV, 'propstat')}")
+    assert propstat is not None
+    assert propstat.findtext(qname(DAV, "status")) == "HTTP/1.1 404 Not Found"

@@ -1413,3 +1413,125 @@ async def test_principal_store_first_upgrades_legacy_collections_db(
         assert await cal_store.get_collection_kind("/work") == CollectionKind.CALENDAR
     finally:
         await cal_store.close()
+
+
+async def test_sqlite_last_modified_populated_and_preserved_semantics() -> None:
+    """updated_at populates last_modified across reads, stays put on identical upsert, and refreshes on change."""
+    store = SQLiteStore(":memory:")
+    try:
+        coll = CollectionPath.parse("/work")
+        archive = CollectionPath.parse("/archive")
+        src = ResourcePath.parse("/work/ev.ics")
+        dst = ResourcePath.parse("/archive/dst.ics")
+        await store.create_collection(coll)
+        await store.create_collection(archive)
+        old_ts = "2020-01-02 03:04:05"
+        ics_v1 = "BEGIN:VCALENDAR\r\nUID:lm-1\r\nSUMMARY:V1\r\nEND:VCALENDAR\r\n"
+        ics_v2 = "BEGIN:VCALENDAR\r\nUID:lm-1\r\nSUMMARY:V2\r\nEND:VCALENDAR\r\n"
+
+        await store.save_resource(
+            CalendarResource(path=src, etag="e1", ics_data=ics_v1, uid="lm-1")
+        )
+        initial_sync = await store.get_changes_since(coll, sync_token=None)
+        assert initial_sync.changed[0].last_modified is not None
+
+        async with store._acquire(write=True) as conn:
+            await conn.execute(
+                "UPDATE resources SET updated_at = ? WHERE path = ?",
+                (old_ts, src.canonical),
+            )
+        old_res = await store.get_resource(src)
+        assert old_res is not None
+        old_dt = old_res.last_modified
+        assert old_dt is not None
+        assert old_dt.year == 2020
+
+        # Identical body/etag preserves updated_at (RFC 4918 §8.6).
+        await store.save_resource(
+            CalendarResource(path=src, etag="e1", ics_data=ics_v1, uid="lm-1")
+        )
+        same_res = await store.get_resource(src)
+        assert same_res is not None
+        assert same_res.last_modified == old_dt
+        assert (await store.get_resources(coll))[0].last_modified == old_dt
+
+        # Modified body refreshes updated_at (RFC 4918 §8.8).
+        await store.save_resource(
+            CalendarResource(path=src, etag="e2", ics_data=ics_v2, uid="lm-1")
+        )
+        updated_res = await store.get_resource(src)
+        assert updated_res is not None
+        assert updated_res.last_modified is not None
+        assert updated_res.last_modified > old_dt
+        delta_sync = await store.get_changes_since(
+            coll, sync_token=initial_sync.sync_token
+        )
+        assert delta_sync.changed[0].last_modified == updated_res.last_modified
+
+        # COPY overwrite with identical body preserves destination timestamp; different body refreshes it.
+        await store.save_resource(
+            CalendarResource(path=dst, etag="e2", ics_data=ics_v2, uid="lm-2")
+        )
+        async with store._acquire(write=True) as conn:
+            await conn.execute(
+                "UPDATE resources SET updated_at = ? WHERE path = ?",
+                (old_ts, dst.canonical),
+            )
+        await store.copy_resource(src, dst, overwrite=True)
+        copied_same = await store.get_resource(dst)
+        assert copied_same is not None
+        assert copied_same.last_modified == old_dt
+
+        await store.save_resource(
+            CalendarResource(path=src, etag="e3", ics_data=ics_v1, uid="lm-1")
+        )
+        await store.copy_resource(src, dst, overwrite=True)
+        copied_changed = await store.get_resource(dst)
+        assert copied_changed is not None
+        assert copied_changed.last_modified is not None
+        assert copied_changed.last_modified > old_dt
+
+        # NULL updated_at is hydrated as None and healed on identical upsert.
+        async with store._acquire(write=True) as conn:
+            await conn.execute(
+                "UPDATE resources SET updated_at = NULL WHERE path = ?",
+                (src.canonical,),
+            )
+        null_res = await store.get_resource(src)
+        assert null_res is not None
+        assert null_res.last_modified is None
+        await store.save_resource(
+            CalendarResource(path=src, etag="e3", ics_data=ics_v1, uid="lm-1")
+        )
+        healed = await store.get_resource(src)
+        assert healed is not None
+        assert healed.last_modified is not None
+
+        # MOVE to a new destination and DELETE+recreate both assign a fresh timestamp.
+        async with store._acquire(write=True) as conn:
+            await conn.execute(
+                "UPDATE resources SET updated_at = ? WHERE path = ?",
+                (old_ts, src.canonical),
+            )
+        moved_path = ResourcePath.parse("/work/moved.ics")
+        await store.move_resource(src, moved_path, overwrite=False)
+        moved = await store.get_resource(moved_path)
+        assert moved is not None
+        assert moved.last_modified is not None
+        assert moved.last_modified > old_dt
+
+        async with store._acquire(write=True) as conn:
+            await conn.execute(
+                "UPDATE resources SET updated_at = ? WHERE path = ?",
+                (old_ts, moved_path.canonical),
+            )
+        assert await store.delete_resource(moved_path) is True
+        await store.save_resource(
+            CalendarResource(path=moved_path, etag="e3", ics_data=ics_v1, uid="lm-1")
+        )
+        recreated = await store.get_resource(moved_path)
+        assert recreated is not None
+        assert recreated.last_modified is not None
+        assert recreated.last_modified > old_dt
+    finally:
+        await store.close()

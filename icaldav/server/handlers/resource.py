@@ -20,7 +20,9 @@ from icaldav.server.handlers.proppatch import apply_proppatch
 from icaldav.server.http import (
     DavHttpError,
     dav_error_response,
+    evaluate_if_match,
     evaluate_preconditions,
+    if_none_match_matches,
     max_resource_size_error,
     parse_destination_and_overwrite,
     read_bounded_body,
@@ -38,7 +40,7 @@ from icaldav.store.types import (
     PropertyTag,
     ResourcePath,
 )
-from icaldav.xml.codec import format_etag
+from icaldav.xml.codec import format_etag, format_http_date
 from icaldav.xml.namespaces import CALDAV, DAV, CalDavProp, DavPrivilege
 from icaldav.xml.proppatch import parse_supported_calendar_component_set
 
@@ -50,6 +52,19 @@ _WRITE_PROPS_PRIV = PropertyTag(DAV, DavPrivilege.WRITE_PROPERTIES)
 _SUPPORTED_COMPONENT_SET_TAG = PropertyTag(
     CALDAV, CalDavProp.SUPPORTED_CALENDAR_COMPONENT_SET
 )
+# Keep shared proxies from storing ACL-gated calendars while allowing client revalidation.
+_RESOURCE_CACHE_CONTROL = "private, no-cache"
+
+
+def _resource_headers(resource: CalendarResource) -> dict[str, str]:
+    """Build ETag, Cache-Control, and optional Last-Modified headers for GET/HEAD."""
+    headers = {
+        "ETag": format_etag(resource.etag),
+        "Cache-Control": _RESOURCE_CACHE_CONTROL,
+    }
+    if resource.last_modified is not None:
+        headers["Last-Modified"] = format_http_date(resource.last_modified)
+    return headers
 
 
 def _copymove_lock_scopes(
@@ -98,12 +113,18 @@ class ResourceHandler:
         if resource is None:
             return web.Response(status=404, text="Resource Not Found")
 
+        # Evaluate If-Match before If-None-Match (RFC 9110 §13.2.2).
+        evaluate_if_match(request, resource)
+        headers = _resource_headers(resource)
+        if if_none_match_matches(request, resource):
+            return web.Response(status=304, headers=headers)
+
         return web.Response(
             status=200,
             text=resource.ics_data,
             content_type="text/calendar",
             charset="utf-8",
-            headers={"ETag": format_etag(resource.etag)},
+            headers=headers,
         )
 
     async def _get_supported_components(

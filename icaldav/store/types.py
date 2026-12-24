@@ -11,6 +11,7 @@ import hashlib
 import re
 from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
+from datetime import datetime
 from enum import StrEnum
 from typing import Protocol
 
@@ -254,6 +255,9 @@ class CalendarResource:
 
     uid: str | None = None
     """The optional VEVENT/VTODO UID extracted from the iCalendar content."""
+
+    last_modified: datetime | None = None
+    """Store-managed UTC timestamp of the last body change, ignored on `save_resource`."""
 
     @property
     def href(self) -> str:

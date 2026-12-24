@@ -1,6 +1,7 @@
 """Unit tests for shared XML codec primitives."""
 
 import xml.etree.ElementTree as ET
+from datetime import UTC, datetime, timedelta, timezone
 from typing import Any
 
 import pytest
@@ -16,6 +17,7 @@ from icaldav.xml.codec import (
     encode_infoset,
     extract_plain_text_property_value,
     format_etag,
+    format_http_date,
     format_http_status,
     is_infoset_value,
     optional_single_child,
@@ -72,6 +74,19 @@ def test_parse_xml_strict_and_tolerant() -> None:
     assert parse_xml_tolerant(raw, expected_root="acl") is None
     assert parse_xml_tolerant(raw, expected_root="propfind") is not None
     assert serialize_xml(root).startswith(b"<?xml version='1.0' encoding='utf-8'?>")
+
+
+def test_format_http_date_normalizes_to_gmt() -> None:
+    """format_http_date formats naive UTC and offset-aware datetimes as IMF-fixdate GMT."""
+    naive_utc = datetime(2026, 12, 24, 16, 37, 16, tzinfo=UTC).replace(tzinfo=None)
+    aware_plus_two = datetime(
+        2026, 12, 24, 18, 37, 16, tzinfo=timezone(timedelta(hours=2))
+    )
+    aware_utc = datetime(2026, 12, 24, 16, 37, 16, tzinfo=UTC)
+    expected = "Thu, 24 Dec 2026 16:37:16 GMT"
+    assert format_http_date(naive_utc) == expected
+    assert format_http_date(aware_plus_two) == expected
+    assert format_http_date(aware_utc) == expected
 
 
 def test_http_status_format_and_parse() -> None:

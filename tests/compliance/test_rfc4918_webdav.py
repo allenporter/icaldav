@@ -239,3 +239,38 @@ async def test_rfc4918_mkcol_lifecycle(harness: ComplianceHarness) -> None:
     )
     assert with_body.status == 415
     assert with_body.headers.get("Cache-Control") == "no-store"
+
+
+async def test_rfc4918_get_caching_and_getlastmodified(
+    harness: ComplianceHarness,
+) -> None:
+    """RFC 4918 §9.4/§15.7: GET emits Cache-Control, Last-Modified matching getlastmodified, and 304."""
+    await harness.test_client.request("MKCALENDAR", "/cache-cal")
+    put_resp = await harness.test_client.put(
+        "/cache-cal/event.ics", data=SAMPLE_RESOURCE
+    )
+    assert put_resp.status == 201
+    etag = put_resp.headers["ETag"]
+
+    get_resp = await harness.test_client.get("/cache-cal/event.ics")
+    assert get_resp.status == 200
+    assert get_resp.headers["Cache-Control"] == "private, no-cache"
+    last_modified = get_resp.headers["Last-Modified"]
+    assert last_modified.endswith(" GMT")
+
+    items = await harness.client.propfind(
+        f"{harness.base_url}cache-cal/event.ics",
+        props=["getlastmodified"],
+        depth=0,
+    )
+    assert len(items) == 1
+    assert items[0].propstats[0].properties.get("getlastmodified") == last_modified
+
+    not_mod = await harness.test_client.get(
+        "/cache-cal/event.ics", headers={"If-None-Match": etag}
+    )
+    assert not_mod.status == 304
+    assert await not_mod.read() == b""
+    assert not_mod.headers["ETag"] == etag
+    assert not_mod.headers["Cache-Control"] == "private, no-cache"
+    assert not_mod.headers["Last-Modified"] == last_modified

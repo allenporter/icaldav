@@ -21,6 +21,7 @@ from icaldav.store.types import (
     LocalStore,
     ResourcePath,
 )
+from icaldav.xml.codec import format_etag
 from icaldav.xml.error import build_dav_error_xml
 from icaldav.xml.namespaces import CALDAV, CalDavProp
 
@@ -212,19 +213,22 @@ def _parse_header_tags(request: web.Request, name: str) -> list[str] | None:
     return tags
 
 
-def _normalize_etag(etag: str) -> str:
-    """Normalize an HTTP ETag by stripping whitespace, quotes, and weak validator prefix."""
-    return etag.strip().removeprefix("W/").strip('"')
+def _parse_weak_etag(tag: str) -> str | None:
+    """Return the unquoted opaque-tag iff `tag` is a valid strong or weak ETag (RFC 9110 §8.8.3)."""
+    cleaned = tag.strip()
+    # Keep no whitespace between case-sensitive W/ and the opening quote.
+    body = cleaned[2:] if cleaned.startswith("W/") else cleaned
+    if len(body) >= 2 and body[0] == '"' and body[-1] == '"' and '"' not in body[1:-1]:
+        return body[1:-1]
+    return None
 
 
 def _parse_strong_etag(tag: str) -> str | None:
     """Return the unquoted opaque-tag iff `tag` is a syntactically valid strong ETag."""
     cleaned = tag.strip()
-    if len(cleaned) >= 2 and cleaned[0] == '"' and cleaned[-1] == '"':
-        inner = cleaned[1:-1]
-        if '"' not in inner:
-            return inner
-    return None
+    if cleaned.startswith("W/"):
+        return None
+    return _parse_weak_etag(cleaned)
 
 
 def _check_if_match(tags: Sequence[str], existing: CalendarResource | None) -> None:
@@ -243,24 +247,43 @@ def _check_if_match(tags: Sequence[str], existing: CalendarResource | None) -> N
         raise DavHttpError(412, "Precondition Failed: ETag mismatch")
 
 
+def _if_none_match_matches(tags: Sequence[str], existing: CalendarResource) -> bool:
+    """Return True iff `If-None-Match` tags match `existing` under weak comparison."""
+    if tags == ["*"]:
+        return True
+    if "*" in tags:
+        return False
+    existing_tag = _parse_weak_etag(format_etag(existing.etag))
+    return existing_tag in {s for t in tags if (s := _parse_weak_etag(t)) is not None}
+
+
 def _check_if_none_match(
     tags: Sequence[str], existing: CalendarResource | None
 ) -> None:
-    if existing is None:
+    if existing is None or not _if_none_match_matches(tags, existing):
         return
-    if "*" in tags:
+    if tags == ["*"]:
         raise DavHttpError(412, "Precondition Failed: Resource already exists")
-    existing_clean = _normalize_etag(existing.etag)
-    if existing_clean in {_normalize_etag(t) for t in tags}:
-        raise DavHttpError(412, "Precondition Failed: ETag match")
+    raise DavHttpError(412, "Precondition Failed: ETag match")
+
+
+def evaluate_if_match(request: web.Request, existing: CalendarResource | None) -> None:
+    """Evaluate HTTP If-Match precondition (RFC 9110 §13.1.1)."""
+    if (if_match_tags := _parse_header_tags(request, "If-Match")) is not None:
+        _check_if_match(if_match_tags, existing)
+
+
+def if_none_match_matches(request: web.Request, existing: CalendarResource) -> bool:
+    """Return True iff an HTTP If-None-Match header matches `existing` (RFC 9110 §13.1.2)."""
+    tags = _parse_header_tags(request, "If-None-Match")
+    return tags is not None and _if_none_match_matches(tags, existing)
 
 
 def evaluate_preconditions(
     request: web.Request, existing: CalendarResource | None
 ) -> None:
     """Evaluate HTTP If-Match and If-None-Match preconditions (RFC 9110 §13.1)."""
-    if (if_match_tags := _parse_header_tags(request, "If-Match")) is not None:
-        _check_if_match(if_match_tags, existing)
+    evaluate_if_match(request, existing)
     if (if_none_match_tags := _parse_header_tags(request, "If-None-Match")) is not None:
         _check_if_none_match(if_none_match_tags, existing)
 
@@ -285,11 +308,17 @@ async def evaluate_collection_preconditions(
     if_none_match_tags = _parse_header_tags(request, "If-None-Match")
     if if_none_match_tags is None or not exists:
         return
-    if "*" in if_none_match_tags:
+    if if_none_match_tags == ["*"]:
         raise DavHttpError(412, "Precondition Failed: Collection already exists")
-    normalized = {_normalize_etag(t) for t in if_none_match_tags}
+    if "*" in if_none_match_tags:
+        return
+    parsed_tags = {
+        s for t in if_none_match_tags if (s := _parse_weak_etag(t)) is not None
+    }
+    if not parsed_tags:
+        return
     member_etags = (await store.get_etags(coll)).values()
-    if any(_normalize_etag(etag) in normalized for etag in member_etags):
+    if any(_parse_weak_etag(format_etag(etag)) in parsed_tags for etag in member_etags):
         raise DavHttpError(412, "Precondition Failed: Member ETag match")
 
 

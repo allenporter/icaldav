@@ -7,6 +7,8 @@ import logging
 import xml.etree.ElementTree as ET
 import xml.parsers.expat as expat
 from collections.abc import Callable, Mapping, Sequence
+from datetime import UTC, datetime
+from email.utils import format_datetime
 from typing import Literal, NoReturn, overload
 
 from icaldav.store.types import PropertyTag
@@ -275,6 +277,12 @@ def peek_root_tag(xml_bytes: bytes) -> str:
 def serialize_xml(root: ET.Element) -> bytes:
     """Serialize an ElementTree root element to UTF-8 XML bytes with XML declaration."""
     return ET.tostring(root, encoding="utf-8", xml_declaration=True)
+
+
+def format_http_date(dt: datetime) -> str:
+    """Format a datetime as an IMF-fixdate HTTP-date string in GMT (RFC 9110 §5.6.7)."""
+    utc = dt.replace(tzinfo=UTC) if dt.tzinfo is None else dt.astimezone(UTC)
+    return format_datetime(utc, usegmt=True)
 
 
 def format_http_status(code: int) -> str:
