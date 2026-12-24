@@ -50,15 +50,8 @@ def _row_to_principal(row: sqlite3.Row) -> PrincipalInfo:
     )
 
 
-class SQLitePrincipalStore(_SQLiteBase):
-    """Persistent multi-user principal directory store backed by SQLite.
-
-    Features:
-        - Full persistence of user accounts, principal paths, calendar home paths,
-          emails, and display names across server restarts.
-        - Case-insensitive search across user_id, email, and display_name.
-        - Support for default principal resolution.
-    """
+class _SQLitePrincipalStoreBase(_SQLiteBase):
+    """Shared SQLite principal directory operations."""
 
     def __init__(
         self,
@@ -66,32 +59,33 @@ class SQLitePrincipalStore(_SQLiteBase):
         default_user_id: str | None = None,
         initial_principals: list[PrincipalInfo] | None = None,
     ) -> None:
-        """Initialize SQLitePrincipalStore with database file path."""
+        """Initialize SQLite principal store with database file path.
+
+        ``default_user_id`` selects which entry in ``initial_principals`` is
+        seeded with ``is_default = 1`` when initializing an empty database.
+        """
         super().__init__(db_path)
-        self._initialized = False
-        self._initial_principals = initial_principals
-        if default_user_id is None and initial_principals:
-            self._default_user_id: str | None = initial_principals[0].user_id
+        self._initial_principals = (
+            list(initial_principals) if initial_principals else None
+        )
+        if default_user_id is None and self._initial_principals:
+            self._seed_default_user_id: str | None = self._initial_principals[0].user_id
         else:
-            self._default_user_id = default_user_id
+            self._seed_default_user_id = default_user_id
 
     async def _has_principals(self, conn: aiosqlite.Connection) -> bool:
         async with conn.execute("SELECT 1 FROM principals LIMIT 1") as cursor:
             return await cursor.fetchone() is not None
 
-    async def _seed_initial_principals(self, conn: aiosqlite.Connection) -> None:
-        if not self._initial_principals:
-            return
+    async def _seed_initial_principals(
+        self, conn: aiosqlite.Connection, principals: list[PrincipalInfo]
+    ) -> None:
         async with _transaction_scope(conn, immediate=True):
-            if self._initialized and await self._has_principals(conn):
+            # Re-check inside BEGIN IMMEDIATE so concurrent startups seed at most once.
+            if await self._has_principals(conn):
                 return
-            has_default = any(
-                p.user_id == self._default_user_id for p in self._initial_principals
-            )
-            if has_default:
-                await conn.execute("UPDATE principals SET is_default = 0")
-            for p in self._initial_principals:
-                is_def = 1 if self._default_user_id == p.user_id else 0
+            for p in principals:
+                is_def = 1 if self._seed_default_user_id == p.user_id else 0
                 await conn.execute(
                     _UPSERT_PRINCIPAL_SQL,
                     (
@@ -103,37 +97,11 @@ class SQLitePrincipalStore(_SQLiteBase):
                         is_def,
                     ),
                 )
-        self._initialized = True
 
     async def _on_connect(self, conn: aiosqlite.Connection) -> None:
-        if not self._initial_principals:
+        if not self._initial_principals or await self._has_principals(conn):
             return
-        if self._initialized and await self._has_principals(conn):
-            return
-        await self._seed_initial_principals(conn)
-
-    @classmethod
-    def create_single_user(
-        cls,
-        user_id: str = "user",
-        principal_path: str = "/principals/user/",
-        calendar_home_path: str = "/",
-        email: str = "mailto:user@localhost",
-        display_name: str | None = None,
-    ) -> SQLitePrincipalStore:
-        """Factory method creating a single-user SQLite principal store."""
-        p = PrincipalInfo(
-            user_id=user_id,
-            principal_path=principal_path,
-            calendar_home_path=calendar_home_path,
-            email=email,
-            display_name=display_name,
-        )
-        return cls(
-            db_path=":memory:",
-            default_user_id=user_id,
-            initial_principals=[p],
-        )
+        await self._seed_initial_principals(conn, self._initial_principals)
 
     async def add_principal(
         self, principal: PrincipalInfo, is_default: bool = False
@@ -190,11 +158,6 @@ class SQLitePrincipalStore(_SQLiteBase):
             if row is not None:
                 return _row_to_principal(row)
 
-            if self._default_user_id is not None:
-                found = await self._fetch_by_user_id(conn, self._default_user_id)
-                if found is not None:
-                    return found
-
             async with conn.execute(
                 """
                 SELECT user_id, principal_path, calendar_home_path, email, display_name
@@ -207,7 +170,7 @@ class SQLitePrincipalStore(_SQLiteBase):
             if row is not None:
                 return _row_to_principal(row)
 
-            raise KeyError(f"Principal for user '{self._default_user_id}' not found")
+            raise KeyError("No default principal found")
 
     async def search_principals(self, match_str: str) -> list[PrincipalInfo]:
         """Search registered principals matching substring in user_id, email, or display_name."""
@@ -241,3 +204,39 @@ class SQLitePrincipalStore(_SQLiteBase):
             ) as cursor:
                 row = await cursor.fetchone()
             return _row_to_principal(row) if row is not None else None
+
+
+class SQLitePrincipalStore(_SQLitePrincipalStoreBase):
+    """Persistent multi-user principal directory store backed by SQLite.
+
+    Features:
+        - Full persistence of user accounts, principal paths, calendar home paths,
+          emails, and display names across server restarts.
+        - Case-insensitive search across user_id, email, and display_name.
+        - Support for default principal resolution.
+    """
+
+    @classmethod
+    def create_single_user(
+        cls,
+        user_id: str = "user",
+        principal_path: str = "/principals/user/",
+        calendar_home_path: str = "/",
+        email: str = "mailto:user@localhost",
+        display_name: str | None = None,
+        *,
+        db_path: str | Path = ":memory:",
+    ) -> SQLitePrincipalStore:
+        """Factory method creating a single-user SQLite principal store."""
+        p = PrincipalInfo(
+            user_id=user_id,
+            principal_path=principal_path,
+            calendar_home_path=calendar_home_path,
+            email=email,
+            display_name=display_name,
+        )
+        return cls(
+            db_path=db_path,
+            default_user_id=user_id,
+            initial_principals=[p],
+        )

@@ -310,6 +310,64 @@ async def test_sqlite_store_self_move_semantics() -> None:
     await store.close()
 
 
+@pytest.mark.asyncio
+async def test_sqlite_store_self_copy_semantics() -> None:
+    """copy_resource(p, p) mirrors self-move semantics without wiping ACL, props, or bumping sync token."""
+    store = SQLiteStore(":memory:")
+    try:
+        coll = CollectionPath.parse("/work")
+        res_path = ResourcePath.parse("/work/e1.ics")
+        prop_tag = PropertyTag("http://example.com/ns", "color")
+        await store.create_collection(coll)
+
+        with pytest.raises(FileNotFoundError):
+            await store.copy_resource(res_path, res_path)
+
+        await store.save_resource(
+            CalendarResource(
+                path=res_path, etag="etag-1", ics_data=SAMPLE_ICS_1, uid="123"
+            )
+        )
+        await store.set_acl(res_path, '[{"custom":1}]')
+        await store.set_properties(res_path, {prop_tag: "blue"})
+        tok_before = await store.get_sync_token(coll)
+
+        with pytest.raises(FileExistsError):
+            await store.copy_resource(res_path, res_path, overwrite=False)
+
+        assert await store.copy_resource(res_path, res_path) is True
+        assert await store.get_sync_token(coll) == tok_before
+        assert await store.get_acl(res_path) == '[{"custom":1}]'
+        assert await store.get_properties(res_path) == {prop_tag: "blue"}
+    finally:
+        await store.close()
+
+
+@pytest.mark.asyncio
+async def test_sqlite_store_move_clears_orphaned_destination_metadata() -> None:
+    """move_resource clears orphaned dead properties and ACLs at dst even when dst resource is absent."""
+    store = SQLiteStore(":memory:")
+    try:
+        coll = CollectionPath.parse("/work")
+        src = ResourcePath.parse("/work/src.ics")
+        dst = ResourcePath.parse("/work/dst.ics")
+        shared_tag = PropertyTag("http://example.com/ns", "shared")
+        orphan_tag = PropertyTag("http://example.com/ns", "orphan")
+        await store.create_collection(coll)
+        await store.save_resource(
+            CalendarResource(path=src, etag="etag-1", ics_data=SAMPLE_ICS_1, uid="123")
+        )
+        await store.set_properties(src, {shared_tag: "from-src"})
+        await store.set_properties(dst, {shared_tag: "stale", orphan_tag: "leftover"})
+        await store.set_acl(dst, '[{"stale":1}]')
+
+        assert await store.move_resource(src, dst) is False
+        assert await store.get_properties(dst) == {shared_tag: "from-src"}
+        assert await store.get_acl(dst) is None
+    finally:
+        await store.close()
+
+
 async def test_sqlite_store_gc_closes_connection_without_resource_warning(
     tmp_path: Path,
 ) -> None:

@@ -78,7 +78,7 @@ def _canonicalize_path(raw: str) -> str:
     p = URL(str(raw)).path.strip()
     if not p.startswith("/"):
         p = "/" + p
-    return p.rstrip("/") if p != "/" else p
+    return p.rstrip("/") or "/"
 
 
 class InvalidSyncTokenError(ValueError):
@@ -496,11 +496,6 @@ class SyncToken:
     raw_uri: str | None = None
 
     @classmethod
-    def initial(cls) -> SyncToken:
-        """Return the initial sync token representing the start of history."""
-        return cls(sequence=0)
-
-    @classmethod
     def for_collection(cls, collection: CollectionPath | str, seq: int) -> SyncToken:
         """Create a collection-scoped RFC 6578 sync token URI (`data:,<scope>:<seq>`)."""
         bounded = max(0, seq)
@@ -529,13 +524,13 @@ class SyncToken:
         stores the raw URI with sequence 0.
         """
         if raw is None:
-            return cls.initial()
+            return cls(sequence=0)
         if isinstance(raw, SyncToken):
             return raw
 
         token_str = str(raw).strip()
         if not token_str:
-            return cls.initial()
+            return cls(sequence=0)
 
         match = re.search(r"(\d+)$", token_str)
         if match:
@@ -552,15 +547,6 @@ class SyncToken:
         if self.raw_uri is not None:
             return self.raw_uri
         return f"data:,{self.sequence}"
-
-    @property
-    def is_initial(self) -> bool:
-        """Return True if this token represents an initial (empty) sync state."""
-        return self.sequence == 0 and not bool(self.raw_uri)
-
-    def next(self) -> SyncToken:
-        """Generate the next sequential sync token."""
-        return SyncToken(sequence=self.sequence + 1)
 
     def __str__(self) -> str:
         return self.uri
