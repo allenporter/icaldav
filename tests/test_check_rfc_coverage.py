@@ -783,3 +783,184 @@ def test_invalid_planned_rfcs_rejected(
     res = _run(script)
     assert res.returncode == 1
     assert expected_error in res.stderr
+
+
+def test_duplicate_req_id_within_rfc_rejected(tmp_path: Path) -> None:
+    """Duplicate `REQ-*` IDs within the same RFC status YAML fail loudly."""
+    script = _write_repo(
+        tmp_path,
+        rfcs=[
+            _rfc(
+                4918,
+                [
+                    _req("REQ-4918-1-1"),
+                    _req("REQ-4918-1-1", summary="Duplicate requirement."),
+                ],
+            )
+        ],
+        invariants={},
+        compliance_files={},
+    )
+    res = _run(script)
+    assert res.returncode == 1
+    assert "duplicate requirement id 'REQ-4918-1-1'" in res.stderr
+
+
+def test_duplicate_req_id_across_rfcs_rejected(tmp_path: Path) -> None:
+    """Duplicate `REQ-*` IDs across different RFC status YAMLs fail loudly."""
+    script = _write_repo(
+        tmp_path,
+        rfcs=[
+            _rfc(4918, [_req("REQ-SHARED-1")]),
+            _rfc(6578, [_req("REQ-SHARED-1")]),
+        ],
+        invariants={},
+        compliance_files={},
+    )
+    res = _run(script)
+    assert res.returncode == 1
+    assert "duplicate requirement id 'REQ-SHARED-1'" in res.stderr
+    assert "already defined in rfc4918.yaml" in res.stderr
+
+
+@pytest.mark.parametrize(
+    ("rfc_payload", "expected_error"),
+    [
+        (
+            {
+                "rfc": 4918,
+                "sections": [
+                    {"id": "2", "requirements": [_req("REQ-4918-2-1")]},
+                    {"id": "2", "requirements": [_req("REQ-4918-2-2")]},
+                ],
+            },
+            "duplicate section/covers id '2'",
+        ),
+        (
+            {
+                "rfc": 4918,
+                "sections": [
+                    {
+                        "id": "2",
+                        "covers": ["2.1", "2.1"],
+                        "requirements": [_req("REQ-4918-2-1")],
+                    }
+                ],
+            },
+            "duplicate section/covers id '2.1'",
+        ),
+        (
+            {
+                "rfc": 4918,
+                "sections": [
+                    {
+                        "id": "2",
+                        "covers": ["3"],
+                        "requirements": [_req("REQ-4918-2-1")],
+                    },
+                    {"id": "3", "requirements": [_req("REQ-4918-3-1")]},
+                ],
+            },
+            "duplicate section/covers id '3'",
+        ),
+        (
+            {
+                "rfc": 4918,
+                "non_applicable_sections": [
+                    {"id": "1", "reason": "Boilerplate."},
+                    {"id": "1", "reason": "Duplicate boilerplate."},
+                ],
+                "sections": [{"id": "2", "requirements": [_req("REQ-4918-2-1")]}],
+            },
+            "duplicate non_applicable_sections id '1'",
+        ),
+    ],
+    ids=[
+        "duplicate-section-id",
+        "duplicate-covers-id",
+        "covers-overlaps-section-id",
+        "duplicate-non-applicable-id",
+    ],
+)
+def test_duplicate_section_and_non_applicable_ids_rejected(
+    tmp_path: Path,
+    rfc_payload: dict[str, Any],
+    expected_error: str,
+) -> None:
+    """Duplicate `sections`, `covers`, and `non_applicable_sections` IDs fail loudly."""
+    script = _write_repo(
+        tmp_path,
+        rfcs=[rfc_payload],
+        invariants={},
+        compliance_files={},
+    )
+    res = _run(script)
+    assert res.returncode == 1
+    assert expected_error in res.stderr
+
+
+_SAMPLE_RFC_WITH_APPENDICES_TXT = (
+    "1.  Conventions\n\n"
+    "The key words MUST and MUST NOT are defined in RFC 2119.\n\n"
+    "2.  Core Behavior\n\n"
+    "Servers MUST validate requests.\n\n"
+    "Appendix A.  Informative Notes\n\n"
+    "No normative keywords here.\n\n"
+    "Appendix B. Method Privilege Table (Normative)\n\n"
+    "Denied privileges MUST cause access to be denied.\n\n"
+    "B.1.  Extra Rule\n\n"
+    "Servers SHALL enforce this rule.\n"
+)
+
+
+def test_normative_appendices_detected_and_accounted(tmp_path: Path) -> None:
+    """Normative appendices (single or double space) and subsections must be accounted for."""
+    unaccounted = _write_repo(
+        tmp_path / "missing",
+        rfcs=[
+            {
+                "rfc": 4918,
+                "non_applicable_sections": [
+                    {"id": "1", "reason": "RFC 2119 boilerplate."}
+                ],
+                "sections": [{"id": "2", "requirements": [_req("REQ-4918-2-1")]}],
+            }
+        ],
+        invariants={},
+        compliance_files={},
+    )
+    (tmp_path / "missing" / "docs" / "rfcs" / "rfc4918.txt").write_text(
+        _SAMPLE_RFC_WITH_APPENDICES_TXT, encoding="utf-8"
+    )
+    res_missing = _run(unaccounted)
+    assert res_missing.returncode == 1
+    assert "§B (Method Privilege Table (Normative))" in res_missing.stderr
+    assert "§B.1 (Extra Rule)" in res_missing.stderr
+    assert "§A " not in res_missing.stderr
+
+    accounted = _write_repo(
+        tmp_path / "covered",
+        rfcs=[
+            {
+                "rfc": 4918,
+                "non_applicable_sections": [
+                    {"id": "1", "reason": "RFC 2119 boilerplate."},
+                    {"id": "B.1", "reason": "Not applicable."},
+                ],
+                "sections": [
+                    {
+                        "id": "2",
+                        "covers": ["B"],
+                        "requirements": [_req("REQ-4918-2-1")],
+                    }
+                ],
+            }
+        ],
+        invariants={},
+        compliance_files={},
+    )
+    (tmp_path / "covered" / "docs" / "rfcs" / "rfc4918.txt").write_text(
+        _SAMPLE_RFC_WITH_APPENDICES_TXT, encoding="utf-8"
+    )
+    res_covered = _run(accounted)
+    assert res_covered.returncode == 0, res_covered.stderr

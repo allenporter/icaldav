@@ -8,7 +8,7 @@ reference oracle to verify multiple compliant server behaviors while
 
 from __future__ import annotations
 
-from dataclasses import dataclass, fields
+from dataclasses import dataclass, fields, replace
 from enum import StrEnum
 from typing import Any
 
@@ -601,3 +601,18 @@ def policy_from_modes(modes: dict[str, str] | None = None) -> PolicyConfig:
                 f"expected one of {valid}"
             ) from err
     return PolicyConfig(**kwargs)
+
+
+def single_axis_policies(
+    base: PolicyConfig = ICALDAV_SERVER_POLICY,
+) -> list[PolicyConfig]:
+    """Return `base` plus one config per non-base option across every `StrEnum` axis."""
+    policies: list[PolicyConfig] = [base]
+    for mode_id, enum_cls in _MODE_ENUM_BY_FIELD.items():
+        base_val = getattr(base, mode_id)
+        policies.extend(
+            replace(base, **{mode_id: option})
+            for option in enum_cls
+            if option != base_val
+        )
+    return policies

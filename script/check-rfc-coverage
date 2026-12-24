@@ -20,7 +20,9 @@ VALID_PLANNED_TRACKS = frozenset({"caldav", "jmap"})
 VALID_PLANNED_PRIORITIES = frozenset({"p0", "p1", "p2", "p3", "out_of_scope"})
 VALID_PLANNED_STATES = frozenset({"ready", "blocked", "out_of_scope"})
 _EVAL_FUNC_NAMES = frozenset({"evaluate_raw", "evaluate_invariant"})
-_SECTION_HEADING_RE = re.compile(r"^([0-9]+(?:\.[0-9]+)*)\.?\s{2,}(.+?)\s*$")
+_SECTION_HEADING_RE = re.compile(
+    r"^(?:Appendix\s+([A-Z](?:\.[0-9]+)*)\.?\s+|((?:[0-9]+|[A-Z])(?:\.[0-9]+)*)\.?\s{2,})(.+?)\s*$"
+)
 _SEC1_HEADING_RE = re.compile(r"^1\.\s{2,}\S")
 _NORMATIVE_RE = re.compile(r"\b(MUST NOT|MUST|REQUIRED|SHALL NOT|SHALL)\b")
 _PLANNED_RFC_NUM_RE = re.compile(r"rfc\s*(\d+)", re.IGNORECASE)
@@ -93,6 +95,7 @@ class _AuditContext:
     invariants: dict[str, _InvariantInfo]
     scan: _ComplianceScan
     linked_invariants: set[str]
+    seen_req_ids: dict[str, str]
     unbacked: list[_UnbackedReq]
     errors: list[str]
 
@@ -699,6 +702,19 @@ def _audit_requirement(
             f"Error in {yaml_name} Section {sec_id}: missing fields in requirement {req}"
         )
         return
+    if req_id in ctx.seen_req_ids:
+        prev_yaml = ctx.seen_req_ids[req_id]
+        if prev_yaml == yaml_name:
+            ctx.errors.append(
+                f"Error in {yaml_name}: duplicate requirement id '{req_id}'"
+            )
+        else:
+            ctx.errors.append(
+                f"Error in {yaml_name}: duplicate requirement id '{req_id}' "
+                f"(already defined in {prev_yaml})"
+            )
+        return
+    ctx.seen_req_ids[req_id] = yaml_name
     _validate_req_metadata(yaml_name, req_id, status, maturity, ctx.errors)
     maturity_str = str(maturity)
     valid_invs = _validate_req_invariants(
@@ -729,8 +745,8 @@ def _extract_normative_sections(txt_path: Path) -> dict[str, str]:
         if match and not line.rstrip()[-1:].isdigit():
             if cur_id is not None and has_must:
                 normative[cur_id] = cur_title
-            cur_id = match.group(1)
-            cur_title = match.group(2).strip()
+            cur_id = match.group(1) or match.group(2)
+            cur_title = match.group(3).strip()
             has_must = False
         elif cur_id is not None and not has_must and _NORMATIVE_RE.search(line):
             has_must = True
@@ -749,7 +765,12 @@ def _collect_tracked_sections(
     for section in sections:
         sec_id = str(section.get("id", "")).strip()
         if sec_id:
-            tracked.add(sec_id)
+            if sec_id in tracked:
+                errors.append(
+                    f"Error in {yaml_name}: duplicate section/covers id '{sec_id}'"
+                )
+            else:
+                tracked.add(sec_id)
         covers = section.get("covers", [])
         if not isinstance(covers, list) or not all(
             isinstance(item, str) and item.strip() for item in covers
@@ -758,7 +779,14 @@ def _collect_tracked_sections(
                 f"Error in {yaml_name} Section {sec_id}: 'covers' must be a list of non-empty section IDs"
             )
             continue
-        tracked.update(item.strip() for item in covers)
+        for item in covers:
+            cov_id = item.strip()
+            if cov_id in tracked:
+                errors.append(
+                    f"Error in {yaml_name}: duplicate section/covers id '{cov_id}'"
+                )
+            else:
+                tracked.add(cov_id)
     return tracked
 
 
@@ -780,6 +808,11 @@ def _collect_non_applicable_sections(
         if not na_id or not reason:
             errors.append(
                 f"Error in {yaml_name}: non_applicable_sections entry missing 'id' or 'reason': {entry}"
+            )
+            continue
+        if na_id in na_ids:
+            errors.append(
+                f"Error in {yaml_name}: duplicate non_applicable_sections id '{na_id}'"
             )
             continue
         if na_id in tracked:
@@ -815,25 +848,27 @@ def _check_normative_section_coverage(
         )
 
 
+def _resolve_rfc_path(repo_root: Path, rel_path: object) -> Path | None:
+    if not rel_path:
+        return None
+    path = repo_root / str(rel_path)
+    return path if path.exists() else None
+
+
 def _audit_rfc_entry(
     rfc_entry: dict[object, object], repo_root: Path, ctx: _AuditContext
 ) -> _RfcStats | None:
     rfc_num = rfc_entry.get("rfc")
-    rel_yaml_path = rfc_entry.get("file")
-    rel_txt_path = rfc_entry.get("local_txt")
     if not isinstance(rfc_num, int) or isinstance(rfc_num, bool):
         ctx.errors.append(f"Error in index.yaml: invalid RFC number {rfc_num!r}")
         return None
 
-    yaml_path = repo_root / str(rel_yaml_path) if rel_yaml_path else None
-    txt_path = repo_root / str(rel_txt_path) if rel_txt_path else None
-    if not yaml_path or not yaml_path.exists():
-        ctx.errors.append(f"Error: YAML file missing for RFC {rfc_num}: {yaml_path}")
-        return None
-    if not txt_path or not txt_path.exists():
+    yaml_path = _resolve_rfc_path(repo_root, rfc_entry.get("file"))
+    if yaml_path is None:
         ctx.errors.append(
-            f"Error: Local text file missing for RFC {rfc_num}: {txt_path}"
+            f"Error: YAML file missing for RFC {rfc_num}: {rfc_entry.get('file')}"
         )
+        return None
 
     data = yaml.safe_load(yaml_path.read_text(encoding="utf-8"))
     if not isinstance(data, dict):
@@ -845,7 +880,12 @@ def _audit_rfc_entry(
         )
 
     sections = data.get("sections", [])
-    if txt_path and txt_path.exists():
+    txt_path = _resolve_rfc_path(repo_root, rfc_entry.get("local_txt"))
+    if txt_path is None:
+        ctx.errors.append(
+            f"Error: Local text file missing for RFC {rfc_num}: {rfc_entry.get('local_txt')}"
+        )
+    else:
         _check_normative_section_coverage(
             yaml_path.name,
             txt_path,
@@ -1131,6 +1171,7 @@ def main(argv: list[str] | None = None) -> int:
         invariants=invariants,
         scan=scan,
         linked_invariants=set(),
+        seen_req_ids={},
         unbacked=[],
         errors=[*inv_errors, *scan.errors],
     )

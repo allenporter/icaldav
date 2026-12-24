@@ -7,8 +7,6 @@ non_applicable_sections:
     reason: "RFC 2119 notational conventions boilerplate."
   - id: "13"
     reason: "TLS transport requirement for HTTP Basic auth is deployment-level."
-  - id: "16.2"
-    reason: "Informative references boilerplate."
 sections:
   - id: "2"
     covers: ["4"]
@@ -121,8 +119,8 @@ sections:
         details: "PROPERTY_SPECS and build_dav_acl_property expose DAV:acl-restrictions, DAV:inherited-acl-set, and DAV:principal-collection-set (pointing to /principals/), all excluded from allprop; verified by I-ACL-002."
 
   - id: "6"
-    covers: ["7.1.1", "7.2", "7.3", "7.4"]
-    title: "ACL Evaluation and Method Privilege Enforcement (§6, §7.1.1–§7.4)"
+    covers: ["7.1.1", "7.2", "7.3", "7.4", "B"]
+    title: "ACL Evaluation and Method Privilege Enforcement (§6, §7.1.1–§7.4, Appendix B)"
     requirements:
       - id: "REQ-3744-6-1"
         summary: "Must evaluate ACEs in first-match order, enforce required privileges with 403 <DAV:need-privileges>, preserve ACLs on MOVE, reset ACLs on COPY, and advertise access-control in OPTIONS."
