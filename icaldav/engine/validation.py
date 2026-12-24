@@ -107,8 +107,12 @@ def extract_calendar_uid(ics_data: str) -> str | None:
     return uids[0]
 
 
+class InvalidCalendarTimezoneError(ValueError):
+    """Raised when a CALDAV:calendar-timezone or CALDAV:timezone payload is invalid."""
+
+
 def parse_calendar_timezone(ics_data: str) -> tzinfo:
-    """Validate and parse an RFC 4791 §5.2.2 CALDAV:calendar-timezone VCALENDAR payload.
+    """Validate and parse an RFC 4791 §5.2.2 / §9.8 VTIMEZONE VCALENDAR payload.
 
     Must be a single VCALENDAR object containing exactly one VTIMEZONE component
     and no other calendar components.
@@ -117,25 +121,32 @@ def parse_calendar_timezone(ics_data: str) -> tzinfo:
         An `IcsTimezoneInfo` usable for floating/DATE time-range resolution.
 
     Raises:
-        ValueError: If `ics_data` is not a valid single-VTIMEZONE iCalendar object.
+        InvalidCalendarTimezoneError: If `ics_data` is not a valid single-VTIMEZONE
+            iCalendar object.
     """
-    vcal = _parse_single_vcalendar(ics_data)
+    vcal = _parse_single_vcalendar(ics_data.strip())
     if vcal is None:
-        raise ValueError("CALDAV:calendar-timezone must be a single VCALENDAR object")
+        raise InvalidCalendarTimezoneError(
+            "Calendar timezone must be a single VCALENDAR object"
+        )
 
     comp_names = [c.name.lower() for c in vcal.components]
     if comp_names != ["vtimezone"]:
-        raise ValueError(
-            "CALDAV:calendar-timezone must contain exactly one VTIMEZONE component"
+        raise InvalidCalendarTimezoneError(
+            "Calendar timezone must contain exactly one VTIMEZONE component"
         )
 
     try:
         cal = Calendar.model_validate(vcal.as_dict())
     except (CalendarError, ValueError) as err:
-        raise ValueError(f"Invalid VTIMEZONE in calendar-timezone: {err}") from err
+        raise InvalidCalendarTimezoneError(
+            f"Invalid VTIMEZONE in calendar timezone: {err}"
+        ) from err
 
     if len(cal.timezones) != 1:
-        raise ValueError("CALDAV:calendar-timezone must define exactly one VTIMEZONE")
+        raise InvalidCalendarTimezoneError(
+            "Calendar timezone must define exactly one VTIMEZONE"
+        )
     return IcsTimezoneInfo(cal.timezones[0])
 
 

@@ -37,6 +37,10 @@ from icaldav.engine.reports import (
     evaluate_free_busy_query,
     evaluate_sync_collection,
 )
+from icaldav.engine.validation import (
+    InvalidCalendarTimezoneError,
+    parse_calendar_timezone,
+)
 from icaldav.server.access import (
     canonical_target_href,
     check_privileges,
@@ -521,6 +525,14 @@ class ReportHandler:
                 return err
             try:
                 validate_comp_filter(query.comp_filter)
+                # Validate request-scoped timezone after ACL/existence/collection checks and before resource reads.
+                default_tz = (
+                    parse_calendar_timezone(query.timezone)
+                    if query.timezone is not None
+                    else None
+                )
+            except InvalidCalendarTimezoneError:
+                return dav_error_response(CALDAV, "valid-calendar-data")
             except ExpansionLimitError:
                 return _expansion_limit_response()
             except (
@@ -544,6 +556,7 @@ class ReportHandler:
                 query,
                 depth=depth,
                 resources=allowed_resources,
+                default_tz=default_tz,
             )
         except ExpansionLimitError:
             return _expansion_limit_response()

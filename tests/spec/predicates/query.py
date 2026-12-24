@@ -1,4 +1,4 @@
-"""CalDAV query and multiget invariant predicates (`I-QUERY-001` .. `I-QUERY-006`)."""
+"""CalDAV query and multiget invariant predicates (`I-QUERY-001` .. `I-QUERY-007`)."""
 
 from __future__ import annotations
 
@@ -23,6 +23,7 @@ _CALDAV_DATA_TAG = "{urn:ietf:params:xml:ns:caldav}calendar-data"
 _CALDAV_SUPPORTED_FILTER_TAG = "{urn:ietf:params:xml:ns:caldav}supported-filter"
 _CALDAV_VALID_FILTER_TAG = "{urn:ietf:params:xml:ns:caldav}valid-filter"
 _CALDAV_SUPPORTED_COLLATION_TAG = "{urn:ietf:params:xml:ns:caldav}supported-collation"
+_CALDAV_VALID_CALENDAR_DATA_TAG = "{urn:ietf:params:xml:ns:caldav}valid-calendar-data"
 
 
 def _validate_multiget_prop_values(
@@ -514,6 +515,51 @@ def _check_query_text_match_collations(
     return [f"Unknown I-QUERY-006 operation kind: {kind!r}"]
 
 
+def _check_query_calendar_timezone_override(
+    ex: InvariantExample, policy: PolicyConfig
+) -> list[str]:
+    """I-QUERY-007: <CALDAV:timezone> override, collection fallback, and invalid payload rejection."""
+    op = ex.operation or {}
+    resp = ex.response or {}
+    kind = op.get("kind")
+
+    if kind == "timezone_query_resolution":
+        expected = op.get("expected_hrefs")
+        if not isinstance(expected, list) or not all(
+            isinstance(h, str) for h in expected
+        ):
+            return ["operation.expected_hrefs must be list[str]"]
+        return _check_207_href_set(resp, expected, "timezone calendar-query")
+
+    if kind == "invalid_timezone":
+        violations: list[str] = []
+        if resp.get("status") not in policy.caldav_precondition_statuses:
+            violations.append(
+                f"RFC 4791 §7.8: invalid CALDAV:timezone must return status in "
+                f"{sorted(policy.caldav_precondition_statuses)}, got {resp.get('status')!r}"
+            )
+        violations.extend(
+            check_dav_error_body(resp.get("body"), _CALDAV_VALID_CALENDAR_DATA_TAG)
+        )
+        return violations
+
+    if kind == "invalid_timezone_xml":
+        allowed = policy.caldav_precondition_statuses | {400}
+        status = resp.get("status")
+        if status not in allowed:
+            return [
+                f"Invalid CALDAV:timezone XML must be rejected with status in "
+                f"{sorted(allowed)}, got {status!r}"
+            ]
+        if status in policy.caldav_precondition_statuses:
+            return check_dav_error_body(
+                resp.get("body"), _CALDAV_VALID_CALENDAR_DATA_TAG
+            )
+        return []
+
+    return [f"Unknown I-QUERY-007 operation kind: {kind!r}"]
+
+
 QUERY_PREDICATES: dict[str, InvariantPredicate] = {
     "query_multiget_depth_and_prop_projection": _check_query_multiget_depth_and_prop_projection,
     "query_multiget_scoping_and_error_format": _check_query_multiget_scoping_and_error_format,
@@ -521,4 +567,5 @@ QUERY_PREDICATES: dict[str, InvariantPredicate] = {
     "query_calendar_time_range_semantics": _check_query_calendar_time_range_semantics,
     "query_expand_property_report": _check_query_expand_property_report,
     "query_text_match_collations": _check_query_text_match_collations,
+    "query_calendar_timezone_override": _check_query_calendar_timezone_override,
 }

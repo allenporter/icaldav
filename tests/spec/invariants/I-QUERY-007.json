@@ -1,0 +1,183 @@
+{
+  "id": "I-QUERY-007",
+  "title": "CALDAV:timezone Override in calendar-query REPORT and Validation",
+  "scope": "COLLECTION",
+  "authority": "MUST",
+  "citations": [
+    {
+      "rfc": 4791,
+      "section": "7.3",
+      "line_start": 1758,
+      "line_end": 1765,
+      "quote": "For the CALDAV:calendar-query REPORT, CalDAV servers MUST rely on the value of the CALDAV:timezone XML element, if specified as part of the request body, to perform the proper conversion of \"floating date\" and \"floating time\" values to date with UTC time values.  If the CALDAV: timezone XML element is not specified in the request body, CalDAV servers MUST rely on the value of the CALDAV:calendar-timezone property, if defined, or else the CalDAV servers MAY rely on the time zone of their choice."
+    },
+    {
+      "rfc": 4791,
+      "section": "7.8",
+      "line_start": 2048,
+      "line_end": 2050,
+      "quote": "(CALDAV:valid-calendar-data): The time zone specified in the REPORT request MUST be a valid iCalendar object containing a single valid VTIMEZONE component."
+    },
+    {
+      "rfc": 4791,
+      "section": "9.5",
+      "line_start": 4363,
+      "line_end": 4365,
+      "quote": "<!ELEMENT calendar-query ((DAV:allprop |\nDAV:propname |\nDAV:prop)?, filter, timezone?)>"
+    },
+    {
+      "rfc": 4791,
+      "section": "9.8",
+      "line_start": 4968,
+      "line_end": 4977,
+      "quote": "Description:  The CALDAV:timezone XML element specifies that for a given calendaring REPORT request, the server MUST rely on the specified VTIMEZONE component instead of the CALDAV:calendar- timezone property of the calendar collection, in which the calendar object resource is contained to resolve \"date\" values and \"date with local time\" values (i.e., floating time) to \"date with UTC time\" values.  The server will require this information to determine if a calendar component scheduled with \"date\" values or \"date with local time\" values intersects a CALDAV:time-range specified in a CALDAV:calendar-query REPORT."
+    },
+    {
+      "rfc": 4791,
+      "section": "9.8",
+      "line_start": 4996,
+      "line_end": 4997,
+      "quote": "<!ELEMENT timezone (#PCDATA)>\nPCDATA value: an iCalendar object with exactly one VTIMEZONE"
+    }
+  ],
+  "statement": "When a CALDAV:calendar-query REPORT includes a valid single-VTIMEZONE <CALDAV:timezone> element, the server MUST use it instead of the collection's CALDAV:calendar-timezone property to resolve floating DATE-TIME and DATE values when evaluating CALDAV:time-range filters. When <CALDAV:timezone> is omitted, the server MUST use CALDAV:calendar-timezone if defined (and MAY choose any timezone otherwise). Invalid #PCDATA <CALDAV:timezone> payloads MUST be rejected with HTTP 403/409 containing <DAV:error><CALDAV:valid-calendar-data/></DAV:error>, and duplicate <CALDAV:timezone> or nested XML elements MUST be rejected with HTTP 400 or 403/409 <CALDAV:valid-calendar-data/>.",
+  "rationale": "Clients querying across timezones need deterministic per-request floating/DATE resolution without mutating collection properties, and clear precondition errors prevent silently falling back to the wrong timezone.",
+  "check": "query_calendar_timezone_override",
+  "positive_examples": [
+    {
+      "name": "request-timezone-overrides-collection-timezone",
+      "operation": {
+        "kind": "timezone_query_resolution",
+        "expected_hrefs": ["/tzcal/tokyo-in.ics"]
+      },
+      "response": {
+        "status": 207,
+        "matched_hrefs": ["/tzcal/tokyo-in.ics"]
+      }
+    },
+    {
+      "name": "omitted-timezone-falls-back-to-collection-timezone",
+      "operation": {
+        "kind": "timezone_query_resolution",
+        "expected_hrefs": ["/tzcal/ny-in.ics"]
+      },
+      "response": {
+        "status": 207,
+        "matched_hrefs": ["/tzcal/ny-in.ics"]
+      }
+    },
+    {
+      "name": "invalid-timezone-rejected-403-valid-calendar-data",
+      "operation": {
+        "kind": "invalid_timezone"
+      },
+      "response": {
+        "status": 403,
+        "body": "<D:error xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\"><C:valid-calendar-data/></D:error>"
+      }
+    },
+    {
+      "name": "invalid-timezone-rejected-409-valid-calendar-data",
+      "operation": {
+        "kind": "invalid_timezone"
+      },
+      "response": {
+        "status": 409,
+        "body": "<D:error xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\"><C:valid-calendar-data/></D:error>"
+      }
+    },
+    {
+      "name": "invalid-timezone-xml-rejected-400",
+      "operation": {
+        "kind": "invalid_timezone_xml"
+      },
+      "response": {
+        "status": 400
+      }
+    },
+    {
+      "name": "invalid-timezone-xml-rejected-403-valid-calendar-data",
+      "operation": {
+        "kind": "invalid_timezone_xml"
+      },
+      "response": {
+        "status": 403,
+        "body": "<D:error xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\"><C:valid-calendar-data/></D:error>"
+      }
+    }
+  ],
+  "negative_examples": [
+    {
+      "name": "query-ignores-request-timezone-and-uses-collection-tz",
+      "operation": {
+        "kind": "timezone_query_resolution",
+        "expected_hrefs": ["/tzcal/tokyo-in.ics"]
+      },
+      "response": {
+        "status": 207,
+        "matched_hrefs": ["/tzcal/ny-in.ics"]
+      }
+    },
+    {
+      "name": "query-returns-duplicate-href",
+      "operation": {
+        "kind": "timezone_query_resolution",
+        "expected_hrefs": ["/tzcal/tokyo-in.ics"]
+      },
+      "response": {
+        "status": 207,
+        "matched_hrefs": ["/tzcal/tokyo-in.ics", "/tzcal/tokyo-in.ics"]
+      }
+    },
+    {
+      "name": "invalid-timezone-accepted-207",
+      "operation": {
+        "kind": "invalid_timezone"
+      },
+      "response": {
+        "status": 207,
+        "matched_hrefs": []
+      }
+    },
+    {
+      "name": "invalid-timezone-returns-400-instead-of-precondition-error",
+      "operation": {
+        "kind": "invalid_timezone"
+      },
+      "response": {
+        "status": 400,
+        "body": "invalid timezone"
+      }
+    },
+    {
+      "name": "invalid-timezone-403-wrong-precondition-tag",
+      "operation": {
+        "kind": "invalid_timezone"
+      },
+      "response": {
+        "status": 403,
+        "body": "<D:error xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\"><C:valid-filter/></D:error>"
+      }
+    },
+    {
+      "name": "invalid-timezone-xml-accepted-207",
+      "operation": {
+        "kind": "invalid_timezone_xml"
+      },
+      "response": {
+        "status": 207,
+        "matched_hrefs": []
+      }
+    },
+    {
+      "name": "invalid-timezone-xml-403-missing-valid-calendar-data",
+      "operation": {
+        "kind": "invalid_timezone_xml"
+      },
+      "response": {
+        "status": 403,
+        "body": ""
+      }
+    }
+  ]
+}

@@ -1188,3 +1188,91 @@ async def test_report_nonexistent_collection_404_beats_filter_and_pps_malformed_
                 headers={"Depth": "0", "Content-Type": "application/xml"},
             )
         ).status == 400
+
+
+async def test_report_calendar_query_timezone_override_and_errors() -> None:
+    """calendar-query <C:timezone> overrides collection TZ, rejects invalid payloads with 403, and checks ACL first."""
+    app = _create_alice_bob_app()
+    alice_hdrs = {"Authorization": "Bearer tok-alice", "Depth": "1"}
+    bob_hdrs = {"Authorization": "Bearer tok-bob", "Depth": "1"}
+    ny_vtz = (
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n"
+        "BEGIN:VTIMEZONE\r\nTZID:America/New_York\r\n"
+        "BEGIN:STANDARD\r\nDTSTART:19701101T020000\r\n"
+        "TZOFFSETFROM:-0400\r\nTZOFFSETTO:-0500\r\nEND:STANDARD\r\n"
+        "END:VTIMEZONE\r\nEND:VCALENDAR\r\n"
+    )
+    tokyo_vtz = (
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n"
+        "BEGIN:VTIMEZONE\r\nTZID:Asia/Tokyo\r\n"
+        "BEGIN:STANDARD\r\nDTSTART:19700101T000000\r\n"
+        "TZOFFSETFROM:+0900\r\nTZOFFSETTO:+0900\r\nEND:STANDARD\r\n"
+        "END:VTIMEZONE\r\nEND:VCALENDAR\r\n"
+    )
+    mkcal_body = (
+        '<C:mkcalendar xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">'
+        "<D:set><D:prop>"
+        f"<C:calendar-timezone>{ny_vtz}</C:calendar-timezone>"
+        "</D:prop></D:set></C:mkcalendar>"
+    ).encode()
+    floating_ics = (
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:tz-1\r\n"
+        "DTSTART:20260115T100000\r\nDTEND:20260115T110000\r\nEND:VEVENT\r\nEND:VCALENDAR"
+    )
+    base_filter = (
+        "<D:prop><D:getetag/></D:prop>"
+        '<C:filter><C:comp-filter name="VCALENDAR"><C:comp-filter name="VEVENT">'
+        '<C:time-range start="20260115T003000Z" end="20260115T023000Z"/>'
+        "</C:comp-filter></C:comp-filter></C:filter>"
+    )
+    tokyo_query = (
+        '<C:calendar-query xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">'
+        f"{base_filter}<C:timezone>{tokyo_vtz}</C:timezone></C:calendar-query>"
+    ).encode()
+    bad_tz_query = (
+        '<C:calendar-query xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">'
+        f"{base_filter}<C:timezone>NOT-ICALENDAR</C:timezone></C:calendar-query>"
+    ).encode()
+
+    async with TestClient(TestServer(app)) as client:
+        assert (
+            await client.request(
+                "MKCALENDAR",
+                "/tz/",
+                data=mkcal_body,
+                headers={"Authorization": "Bearer tok-alice"},
+            )
+        ).status == 201
+        assert (
+            await client.put(
+                "/tz/fl.ics",
+                data=floating_ics,
+                headers={
+                    "Authorization": "Bearer tok-alice",
+                    "Content-Type": "text/calendar",
+                },
+            )
+        ).status == 201
+
+        ok_resp = await client.request(
+            "REPORT", "/tz/", data=tokyo_query, headers=alice_hdrs
+        )
+        assert ok_resp.status == 207
+        assert "/tz/fl.ics" in await ok_resp.text()
+
+        bad_resp = await client.request(
+            "REPORT", "/tz/", data=bad_tz_query, headers=alice_hdrs
+        )
+        assert bad_resp.status == 403
+        bad_root = ET.fromstring(await bad_resp.read())
+        assert bad_root.tag == qname(DAV, "error")
+        assert bad_root.find(qname(CALDAV, "valid-calendar-data")) is not None
+
+        # Unauthorized caller gets need-privileges rather than valid-calendar-data.
+        bob_resp = await client.request(
+            "REPORT", "/tz/", data=bad_tz_query, headers=bob_hdrs
+        )
+        assert bob_resp.status == 403
+        bob_root = ET.fromstring(await bob_resp.read())
+        assert bob_root.find(qname(DAV, "need-privileges")) is not None
+        assert bob_root.find(qname(CALDAV, "valid-calendar-data")) is None

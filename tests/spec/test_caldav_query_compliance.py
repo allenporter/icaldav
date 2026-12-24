@@ -1,4 +1,4 @@
-"""Live wire compliance suite for `I-QUERY-001` .. `I-QUERY-006` (RFC 4791 §7.1, §7.5, §7.8–§7.9, §9.7, §9.9; RFC 3744 §9.1).
+"""Live wire compliance suite for `I-QUERY-001` .. `I-QUERY-007` (RFC 4791 §7.1, §7.3, §7.5, §7.8–§7.9, §9.5, §9.7–§9.9; RFC 3744 §9.1).
 
 Runs clean-room RFC 4791 invariants against `CalDavRouter` over real HTTP via
 the zero-fixup `CalDavWireBridge` on both `memory` and `sqlite` backends.
@@ -1574,6 +1574,475 @@ async def test_i_query_006_collation_query_respects_acl_read_isolation(
                 if bob_allowed.status == 207
                 else [],
             },
+        )
+        == []
+    )
+
+
+_I_QUERY_007_NY_VTZ = (
+    "BEGIN:VCALENDAR\r\nPRODID:-//Spec//EN\r\nVERSION:2.0\r\n"
+    "BEGIN:VTIMEZONE\r\nTZID:US-Eastern\r\n"
+    "BEGIN:STANDARD\r\nDTSTART:19701101T020000\r\n"
+    "RRULE:FREQ=YEARLY;BYMONTH=11;BYDAY=1SU\r\n"
+    "TZOFFSETFROM:-0400\r\nTZOFFSETTO:-0500\r\n"
+    "TZNAME:Eastern Standard Time (US &amp; Canada)\r\nEND:STANDARD\r\n"
+    "BEGIN:DAYLIGHT\r\nDTSTART:19700308T020000\r\n"
+    "RRULE:FREQ=YEARLY;BYMONTH=3;BYDAY=2SU\r\n"
+    "TZOFFSETFROM:-0500\r\nTZOFFSETTO:-0400\r\n"
+    "TZNAME:Eastern Daylight Time (US &amp; Canada)\r\nEND:DAYLIGHT\r\n"
+    "END:VTIMEZONE\r\nEND:VCALENDAR\r\n"
+)
+_I_QUERY_007_TOKYO_VTZ = (
+    "BEGIN:VCALENDAR\r\nPRODID:-//Spec//EN\r\nVERSION:2.0\r\n"
+    "BEGIN:VTIMEZONE\r\nTZID:Asia/Tokyo\r\n"
+    "BEGIN:STANDARD\r\nDTSTART:19700101T000000\r\n"
+    "TZOFFSETFROM:+0900\r\nTZOFFSETTO:+0900\r\nTZNAME:JST\r\n"
+    "END:STANDARD\r\nEND:VTIMEZONE\r\nEND:VCALENDAR\r\n"
+)
+
+
+def _build_tz_query_body(filter_xml: str, extra_children: str) -> bytes:
+    return (
+        '<?xml version="1.0" encoding="utf-8"?>'
+        '<C:calendar-query xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav" '
+        'xmlns:X="urn:ext">'
+        "<D:prop><D:getetag/></D:prop>"
+        f"<C:filter>{filter_xml}</C:filter>"
+        f"{extra_children}"
+        "</C:calendar-query>"
+    ).encode()
+
+
+def _tz_query_resp(rep) -> dict[str, object]:
+    return {
+        "status": rep.status,
+        "matched_hrefs": _extract_matched_hrefs(rep.body) if rep.status == 207 else [],
+    }
+
+
+async def test_i_query_007_timezone_overrides_collection_tz_for_components_and_prop_filter(
+    bridge: CalDavWireBridge,
+) -> None:
+    """I-QUERY-007: <CALDAV:timezone> overrides CALDAV:calendar-timezone for VEVENT, VTODO, VJOURNAL, DATE, and prop-filter."""
+    mkcal = (
+        '<?xml version="1.0" encoding="utf-8"?>'
+        '<C:mkcalendar xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">'
+        "<D:set><D:prop>"
+        f"<C:calendar-timezone>{_I_QUERY_007_NY_VTZ}</C:calendar-timezone>"
+        "</D:prop></D:set></C:mkcalendar>"
+    ).encode()
+    assert (
+        await bridge.request(
+            "MKCALENDAR",
+            "/tzcal/",
+            headers={"Content-Type": "application/xml"},
+            body=mkcal,
+        )
+    ).status == 201
+
+    # 2026-07-15 10:00-11:00 floating: JST=01:00-02:00Z, EDT=14:00-15:00Z.
+    # DATE 2026-07-15: JST=2026-07-14T15:00Z..2026-07-15T15:00Z, EDT=2026-07-15T04:00Z..2026-07-16T04:00Z.
+    fixtures = [
+        (
+            "/tzcal/ev-float.ics",
+            b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Spec//EN\r\n"
+            b"BEGIN:VEVENT\r\nUID:ev-fl\r\nDTSTART:20260715T100000\r\n"
+            b"DTEND:20260715T110000\r\nSUMMARY:FloatEv\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n",
+        ),
+        (
+            "/tzcal/ev-date.ics",
+            b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Spec//EN\r\n"
+            b"BEGIN:VEVENT\r\nUID:ev-dt\r\nDTSTART;VALUE=DATE:20260715\r\n"
+            b"SUMMARY:DateEv\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n",
+        ),
+        (
+            "/tzcal/ev-utc.ics",
+            b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Spec//EN\r\n"
+            b"BEGIN:VEVENT\r\nUID:ev-utc\r\nDTSTART:20260715T140000Z\r\n"
+            b"DTEND:20260715T150000Z\r\nSUMMARY:UtcEv\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n",
+        ),
+        (
+            "/tzcal/ev-rrule.ics",
+            b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Spec//EN\r\n"
+            b"BEGIN:VEVENT\r\nUID:ev-rr\r\nDTSTART:20260714T100000\r\n"
+            b"DTEND:20260714T110000\r\nRRULE:FREQ=DAILY;COUNT=3\r\n"
+            b"SUMMARY:FloatingSeries\r\nEND:VEVENT\r\n"
+            b"BEGIN:VEVENT\r\nUID:ev-rr\r\nRECURRENCE-ID:20260715T100000\r\n"
+            b"DTSTART:20260715T190000\r\nDTEND:20260715T200000\r\n"
+            b"SUMMARY:MovedOverride\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n",
+        ),
+        (
+            "/tzcal/todo-float.ics",
+            b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Spec//EN\r\n"
+            b"BEGIN:VTODO\r\nUID:td-fl\r\nDTSTART:20260715T100000\r\n"
+            b"DUE:20260715T110000\r\nSUMMARY:FloatTodo\r\nEND:VTODO\r\nEND:VCALENDAR\r\n",
+        ),
+        (
+            "/tzcal/journal-date.ics",
+            b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Spec//EN\r\n"
+            b"BEGIN:VJOURNAL\r\nUID:jn-dt\r\nDTSTART;VALUE=DATE:20260715\r\n"
+            b"SUMMARY:DateJournal\r\nEND:VJOURNAL\r\nEND:VCALENDAR\r\n",
+        ),
+    ]
+    for href, body in fixtures:
+        assert (
+            await bridge.request("PUT", href, headers=ICS_HEADERS, body=body)
+        ).status == 201
+
+    jst_window = '<C:time-range start="20260715T003000Z" end="20260715T023000Z"/>'
+    jst_override_window = (
+        '<C:time-range start="20260715T100000Z" end="20260715T103000Z"/>'
+    )
+    edt_window = '<C:time-range start="20260715T140000Z" end="20260715T143000Z"/>'
+    tokyo_tz_xml = f"<C:timezone>{_I_QUERY_007_TOKYO_VTZ}</C:timezone>"
+    vevent_jst = f'<C:comp-filter name="VCALENDAR"><C:comp-filter name="VEVENT">{jst_window}</C:comp-filter></C:comp-filter>'
+    vevent_override = f'<C:comp-filter name="VCALENDAR"><C:comp-filter name="VEVENT">{jst_override_window}</C:comp-filter></C:comp-filter>'
+    vevent_edt = f'<C:comp-filter name="VCALENDAR"><C:comp-filter name="VEVENT">{edt_window}</C:comp-filter></C:comp-filter>'
+    # Under JST, ev-rrule's 2026-07-15 instance moved to 19:00 JST (10:00Z), leaving jst_window
+    # and matching jst_override_window (alongside ev-date, which spans 2026-07-14T15Z..15T15Z in JST).
+    # Under EDT fallback, ev-rrule's override is 23:00Z, so edt_window excludes it and override_window only hits ev-date.
+    cases = [
+        (vevent_jst, tokyo_tz_xml, ["/tzcal/ev-float.ics", "/tzcal/ev-date.ics"]),
+        (
+            vevent_jst,
+            f"<C:timezone><![CDATA[{_I_QUERY_007_TOKYO_VTZ}]]></C:timezone>",
+            ["/tzcal/ev-float.ics", "/tzcal/ev-date.ics"],
+        ),
+        (vevent_jst, "", []),
+        (vevent_jst, "<X:timezone>ignored-foreign-ns</X:timezone>", []),
+        (
+            vevent_override,
+            tokyo_tz_xml,
+            ["/tzcal/ev-date.ics", "/tzcal/ev-rrule.ics"],
+        ),
+        (vevent_override, "", ["/tzcal/ev-date.ics"]),
+        (
+            vevent_edt,
+            tokyo_tz_xml,
+            ["/tzcal/ev-utc.ics", "/tzcal/ev-date.ics"],
+        ),
+        (
+            vevent_edt,
+            "",
+            [
+                "/tzcal/ev-float.ics",
+                "/tzcal/ev-date.ics",
+                "/tzcal/ev-utc.ics",
+            ],
+        ),
+        (
+            f'<C:comp-filter name="VCALENDAR"><C:comp-filter name="VTODO">{jst_window}</C:comp-filter></C:comp-filter>',
+            tokyo_tz_xml,
+            ["/tzcal/todo-float.ics"],
+        ),
+        (
+            f'<C:comp-filter name="VCALENDAR"><C:comp-filter name="VJOURNAL">{jst_window}</C:comp-filter></C:comp-filter>',
+            tokyo_tz_xml,
+            ["/tzcal/journal-date.ics"],
+        ),
+        (
+            '<C:comp-filter name="VCALENDAR"><C:comp-filter name="VEVENT">'
+            f'<C:prop-filter name="DTSTART">{jst_window}</C:prop-filter>'
+            "</C:comp-filter></C:comp-filter>",
+            tokyo_tz_xml,
+            ["/tzcal/ev-float.ics", "/tzcal/ev-date.ics"],
+        ),
+    ]
+    for filter_xml, extra, expected in cases:
+        rep = await bridge.request(
+            "REPORT",
+            "/tzcal/",
+            headers={"Depth": "1", "Content-Type": "application/xml"},
+            body=_build_tz_query_body(filter_xml, extra),
+        )
+        assert (
+            evaluate_raw(
+                "query_calendar_timezone_override",
+                policy=ICALDAV_SERVER_POLICY,
+                operation={
+                    "kind": "timezone_query_resolution",
+                    "expected_hrefs": expected,
+                },
+                response=_tz_query_resp(rep),
+            )
+            == []
+        )
+
+    # Leaf calendar object resource rejects calendar-query with 405 per handler contract.
+    leaf_rep = await bridge.request(
+        "REPORT",
+        "/tzcal/ev-float.ics",
+        headers={"Depth": "0", "Content-Type": "application/xml"},
+        body=_build_tz_query_body(vevent_jst, tokyo_tz_xml),
+    )
+    assert leaf_rep.status == 405
+
+
+async def test_i_query_007_dst_transition_entity_encoding_and_whitespace(
+    bridge: CalDavWireBridge,
+) -> None:
+    """I-QUERY-007: XML-entity-escaped DST VTIMEZONE with surrounding whitespace resolves spring-forward day."""
+    assert (await bridge.request("MKCALENDAR", "/dstcal/")).status == 201
+    # US-Eastern spring-forward 2026-03-08: 01:30 EST = 06:30Z; 03:30 EDT = 07:30Z.
+    pre_dst = (
+        b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Spec//EN\r\n"
+        b"BEGIN:VEVENT\r\nUID:dst-pre\r\nDTSTART:20260308T013000\r\n"
+        b"DTEND:20260308T014500\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+    )
+    post_dst = (
+        b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Spec//EN\r\n"
+        b"BEGIN:VEVENT\r\nUID:dst-post\r\nDTSTART:20260308T033000\r\n"
+        b"DTEND:20260308T034500\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+    )
+    for href, body in [("/dstcal/pre.ics", pre_dst), ("/dstcal/post.ics", post_dst)]:
+        assert (
+            await bridge.request("PUT", href, headers=ICS_HEADERS, body=body)
+        ).status == 201
+
+    tz_xml = f"<C:timezone>\n  {_I_QUERY_007_NY_VTZ}  \n</C:timezone>"
+    for tr_xml, expected in [
+        (
+            '<C:time-range start="20260308T061500Z" end="20260308T064500Z"/>',
+            ["/dstcal/pre.ics"],
+        ),
+        ('<C:time-range start="20260308T051500Z" end="20260308T054500Z"/>', []),
+        (
+            '<C:time-range start="20260308T071500Z" end="20260308T074500Z"/>',
+            ["/dstcal/post.ics"],
+        ),
+        ('<C:time-range start="20260308T081500Z" end="20260308T084500Z"/>', []),
+    ]:
+        rep = await bridge.request(
+            "REPORT",
+            "/dstcal/",
+            headers={"Depth": "1", "Content-Type": "application/xml"},
+            body=_build_tz_query_body(
+                f'<C:comp-filter name="VCALENDAR"><C:comp-filter name="VEVENT">{tr_xml}</C:comp-filter></C:comp-filter>',
+                tz_xml,
+            ),
+        )
+        assert (
+            evaluate_raw(
+                "query_calendar_timezone_override",
+                policy=ICALDAV_SERVER_POLICY,
+                operation={
+                    "kind": "timezone_query_resolution",
+                    "expected_hrefs": expected,
+                },
+                response=_tz_query_resp(rep),
+            )
+            == []
+        )
+
+
+@pytest.mark.parametrize(
+    "tz_xml",
+    [
+        "<C:timezone/>",
+        "<C:timezone>   </C:timezone>",
+        "<C:timezone>NOT-ICALENDAR</C:timezone>",
+        "<C:timezone>BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//T//EN\r\nEND:VCALENDAR\r\n</C:timezone>",
+        "<C:timezone>BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//T//EN\r\nBEGIN:VEVENT\r\nUID:e1\r\nDTSTART:20260715T100000Z\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n</C:timezone>",
+        "<C:timezone>BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//T//EN\r\nBEGIN:VTIMEZONE\r\nTZID:A\r\nBEGIN:STANDARD\r\nDTSTART:19700101T000000\r\nTZOFFSETFROM:+0000\r\nTZOFFSETTO:+0000\r\nEND:STANDARD\r\nEND:VTIMEZONE\r\nBEGIN:VTIMEZONE\r\nTZID:B\r\nBEGIN:STANDARD\r\nDTSTART:19700101T000000\r\nTZOFFSETFROM:+0000\r\nTZOFFSETTO:+0000\r\nEND:STANDARD\r\nEND:VTIMEZONE\r\nEND:VCALENDAR\r\n</C:timezone>",
+        "<C:timezone>BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//T//EN\r\nBEGIN:VTIMEZONE\r\nTZID:A\r\nBEGIN:STANDARD\r\nDTSTART:19700101T000000\r\nTZOFFSETFROM:+0000\r\nTZOFFSETTO:+0000\r\nEND:STANDARD\r\nEND:VTIMEZONE\r\nBEGIN:VEVENT\r\nUID:e1\r\nDTSTART:20260715T100000Z\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n</C:timezone>",
+        "<C:timezone>BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VTIMEZONE\r\nEND:VTIMEZONE\r\nEND:VCALENDAR\r\n</C:timezone>",
+    ],
+    ids=[
+        "empty",
+        "whitespace",
+        "garbage",
+        "zero-components",
+        "vevent-only",
+        "two-vtimezones",
+        "vtimezone-plus-vevent",
+        "malformed-vtimezone",
+    ],
+)
+@pytest.mark.parametrize("depth", ["0", "1"], ids=["depth-0", "depth-1"])
+async def test_i_query_007_invalid_timezone_payload_returns_precondition_error(
+    bridge: CalDavWireBridge, tz_xml: str, depth: str
+) -> None:
+    """I-QUERY-007: invalid #PCDATA <CALDAV:timezone> fails with 403/409 <C:valid-calendar-data/> at Depth 0 and 1."""
+    assert (await bridge.request("MKCALENDAR", "/tzerr/")).status == 201
+    rep = await bridge.request(
+        "REPORT",
+        "/tzerr/",
+        headers={"Depth": depth, "Content-Type": "application/xml"},
+        body=_build_tz_query_body('<C:comp-filter name="VCALENDAR"/>', tz_xml),
+    )
+    assert (
+        evaluate_raw(
+            "query_calendar_timezone_override",
+            policy=ICALDAV_SERVER_POLICY,
+            operation={"kind": "invalid_timezone"},
+            response={"status": rep.status, "body": rep.body},
+        )
+        == []
+    )
+
+
+async def test_i_query_007_depth_zero_valid_timezone_returns_empty_multistatus(
+    bridge: CalDavWireBridge,
+) -> None:
+    """I-QUERY-007: Depth:0 with valid <CALDAV:timezone> returns empty 207 Multi-Status."""
+    assert (await bridge.request("MKCALENDAR", "/tzd0/")).status == 201
+    rep = await bridge.request(
+        "REPORT",
+        "/tzd0/",
+        headers={"Depth": "0", "Content-Type": "application/xml"},
+        body=_build_tz_query_body(
+            '<C:comp-filter name="VCALENDAR"><C:comp-filter name="VEVENT"/></C:comp-filter>',
+            f"<C:timezone>{_I_QUERY_007_TOKYO_VTZ}</C:timezone>",
+        ),
+    )
+    assert (
+        evaluate_raw(
+            "query_calendar_timezone_override",
+            policy=ICALDAV_SERVER_POLICY,
+            operation={"kind": "timezone_query_resolution", "expected_hrefs": []},
+            response=_tz_query_resp(rep),
+        )
+        == []
+    )
+
+
+@pytest.mark.parametrize(
+    "tz_xml",
+    [
+        f"<C:timezone>{_I_QUERY_007_TOKYO_VTZ}</C:timezone><C:timezone>{_I_QUERY_007_NY_VTZ}</C:timezone>",
+        "<C:timezone><X:nested/></C:timezone>",
+    ],
+    ids=["duplicate", "nested-xml"],
+)
+async def test_i_query_007_invalid_timezone_xml_structure_rejected(
+    bridge: CalDavWireBridge, tz_xml: str
+) -> None:
+    """I-QUERY-007: duplicate or nested-XML <CALDAV:timezone> is rejected with 400 or valid-calendar-data."""
+    assert (await bridge.request("MKCALENDAR", "/tzxml/")).status == 201
+    rep = await bridge.request(
+        "REPORT",
+        "/tzxml/",
+        headers={"Depth": "1", "Content-Type": "application/xml"},
+        body=_build_tz_query_body('<C:comp-filter name="VCALENDAR"/>', tz_xml),
+    )
+    assert (
+        evaluate_raw(
+            "query_calendar_timezone_override",
+            policy=ICALDAV_SERVER_POLICY,
+            operation={"kind": "invalid_timezone_xml"},
+            response={"status": rep.status, "body": rep.body},
+        )
+        == []
+    )
+
+
+@pytest.mark.parametrize(
+    "tz_xml",
+    [
+        f"<C:timezone>{_I_QUERY_007_TOKYO_VTZ}</C:timezone>",
+        "<C:timezone>INVALID</C:timezone>",
+    ],
+    ids=["valid-tz", "invalid-tz"],
+)
+async def test_i_query_007_ordinary_collection_rejects_supported_report(
+    bridge: CalDavWireBridge, tz_xml: str
+) -> None:
+    """I-QUERY-007: ordinary MKCOL collection returns 403 <D:supported-report/> before timezone validation."""
+    assert (await bridge.request("MKCOL", "/plain/")).status == 201
+    rep = await bridge.request(
+        "REPORT",
+        "/plain/",
+        headers={"Depth": "1", "Content-Type": "application/xml"},
+        body=_build_tz_query_body('<C:comp-filter name="VCALENDAR"/>', tz_xml),
+    )
+    assert rep.status == 403
+    root = ET.fromstring(rep.body)
+    assert root.tag == "{DAV:}error"
+    assert root.find("{DAV:}supported-report") is not None
+
+
+async def test_i_query_007_timezone_query_acl_ordering_and_isolation(
+    multi_user_bridge: CalDavWireBridge,
+) -> None:
+    """I-QUERY-007: anonymous/non-owner invalid timezone gets need-privileges; partial read grant never leaks."""
+    assert (
+        await multi_user_bridge.request(
+            "MKCALENDAR", "/tzacl/", headers=user_headers("alice")
+        )
+    ).status == 201
+    floating_a = (
+        b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Spec//EN\r\n"
+        b"BEGIN:VEVENT\r\nUID:tz-a\r\nDTSTART:20260715T100000\r\n"
+        b"DTEND:20260715T110000\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+    )
+    floating_b = (
+        b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Spec//EN\r\n"
+        b"BEGIN:VEVENT\r\nUID:tz-b\r\nDTSTART:20260715T100000\r\n"
+        b"DTEND:20260715T110000\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+    )
+    for href, body in [("/tzacl/a.ics", floating_a), ("/tzacl/b.ics", floating_b)]:
+        assert (
+            await multi_user_bridge.request(
+                "PUT", href, headers={**ICS_HEADERS, **user_headers("alice")}, body=body
+            )
+        ).status == 201
+
+    bad_tz_body = _build_tz_query_body(
+        '<C:comp-filter name="VCALENDAR"/>', "<C:timezone>INVALID</C:timezone>"
+    )
+    for hdrs in ({}, user_headers("bob")):
+        denied = await multi_user_bridge.request(
+            "REPORT",
+            "/tzacl/",
+            headers={"Depth": "1", "Content-Type": "application/xml", **hdrs},
+            body=bad_tz_body,
+        )
+        assert denied.status == 403
+        root = ET.fromstring(denied.body)
+        assert root.find("{DAV:}need-privileges") is not None
+        assert root.find("{urn:ietf:params:xml:ns:caldav}valid-calendar-data") is None
+
+    grant_body = (
+        b'<?xml version="1.0" encoding="utf-8"?>'
+        b'<D:acl xmlns:D="DAV:"><D:ace>'
+        b"<D:principal><D:href>/principals/bob/</D:href></D:principal>"
+        b"<D:grant><D:privilege><D:read/></D:privilege></D:grant>"
+        b"</D:ace></D:acl>"
+    )
+    for target in ("/tzacl/", "/tzacl/a.ics"):
+        assert (
+            await multi_user_bridge.request(
+                "ACL",
+                target,
+                headers={"Content-Type": "application/xml", **user_headers("alice")},
+                body=grant_body,
+            )
+        ).status == 200
+
+    bob_rep = await multi_user_bridge.request(
+        "REPORT",
+        "/tzacl/",
+        headers={
+            "Depth": "1",
+            "Content-Type": "application/xml",
+            **user_headers("bob"),
+        },
+        body=_build_tz_query_body(
+            '<C:comp-filter name="VCALENDAR"><C:comp-filter name="VEVENT">'
+            '<C:time-range start="20260715T003000Z" end="20260715T023000Z"/>'
+            "</C:comp-filter></C:comp-filter>",
+            f"<C:timezone>{_I_QUERY_007_TOKYO_VTZ}</C:timezone>",
+        ),
+    )
+    assert (
+        evaluate_raw(
+            "query_calendar_timezone_override",
+            policy=ICALDAV_SERVER_POLICY,
+            operation={
+                "kind": "timezone_query_resolution",
+                "expected_hrefs": ["/tzacl/a.ics"],
+            },
+            response=_tz_query_resp(bob_rep),
         )
         == []
     )

@@ -5,6 +5,7 @@ from datetime import UTC, datetime
 import pytest
 
 from icaldav.engine.validation import (
+    InvalidCalendarTimezoneError,
     parse_calendar_timezone,
     validate_calendar_object,
     validate_calendar_timezone,
@@ -36,7 +37,7 @@ VALID_VTIMEZONE = (
 def test_parse_calendar_timezone_valid_vtimezone() -> None:
     """Valid single-VTIMEZONE VCALENDAR produces a DST-aware tzinfo."""
     assert validate_calendar_timezone(VALID_VTIMEZONE) is None
-    tz = parse_calendar_timezone(VALID_VTIMEZONE)
+    tz = parse_calendar_timezone(f"\n  {VALID_VTIMEZONE}  \n")
     assert datetime(2026, 7, 15, 10, 0, tzinfo=tz).astimezone(UTC) == datetime(
         2026, 7, 15, 14, 0, tzinfo=UTC
     )
@@ -85,7 +86,7 @@ def test_parse_calendar_timezone_valid_vtimezone() -> None:
 def test_validate_calendar_timezone_rejects_invalid_payloads(bad_ics: str) -> None:
     """RFC 4791 §5.2.2: invalid calendar-timezone payloads fail validation."""
     assert validate_calendar_timezone(bad_ics) is not None
-    with pytest.raises(ValueError):
+    with pytest.raises(InvalidCalendarTimezoneError):
         parse_calendar_timezone(bad_ics)
 
 

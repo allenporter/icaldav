@@ -478,3 +478,56 @@ def test_build_and_parse_principal_property_search_preserves_custom_namespace() 
     parsed = parse_principal_property_search(search_xml)
     assert parsed.criteria[0].prop_tag == custom_tag
     assert parsed.criteria[0].match == "alice"
+
+
+def test_parse_calendar_query_timezone() -> None:
+    """parse_calendar_query captures raw <CALDAV:timezone> text and ignores foreign namespaces."""
+    vtz = (
+        "BEGIN:VCALENDAR\nVERSION:2.0\nBEGIN:VTIMEZONE\nTZID:UTC\n"
+        "BEGIN:STANDARD\nDTSTART:19700101T000000\nTZOFFSETFROM:+0000\n"
+        "TZOFFSETTO:+0000\nEND:STANDARD\nEND:VTIMEZONE\nEND:VCALENDAR"
+    )
+    with_tz = (
+        '<c:calendar-query xmlns:c="urn:ietf:params:xml:ns:caldav" xmlns:d="DAV:">'
+        "<d:prop><d:getetag/></d:prop>"
+        '<c:filter><c:comp-filter name="VCALENDAR"/></c:filter>'
+        f"<c:timezone>{vtz}</c:timezone>"
+        "</c:calendar-query>"
+    ).encode()
+    assert parse_calendar_query(with_tz).timezone == vtz
+
+    empty_tz = (
+        b'<c:calendar-query xmlns:c="urn:ietf:params:xml:ns:caldav">'
+        b'<c:filter><c:comp-filter name="VCALENDAR"/></c:filter>'
+        b"<c:timezone/>"
+        b"</c:calendar-query>"
+    )
+    assert parse_calendar_query(empty_tz).timezone == ""
+
+    foreign_tz = (
+        b'<c:calendar-query xmlns:c="urn:ietf:params:xml:ns:caldav" xmlns:x="urn:ext">'
+        b'<c:filter><c:comp-filter name="VCALENDAR"/></c:filter>'
+        b"<x:timezone>ignored</x:timezone>"
+        b"</c:calendar-query>"
+    )
+    assert parse_calendar_query(foreign_tz).timezone is None
+
+
+@pytest.mark.parametrize(
+    "tz_xml",
+    [
+        "<c:timezone>a</c:timezone><c:timezone>b</c:timezone>",
+        '<c:timezone><x:child xmlns:x="urn:ext"/></c:timezone>',
+    ],
+    ids=["duplicate-timezone", "child-element"],
+)
+def test_parse_calendar_query_rejects_invalid_timezone_xml(tz_xml: str) -> None:
+    """RFC 4791 §9.5 / §9.8: duplicate or non-PCDATA <CALDAV:timezone> raises ValueError."""
+    xml_bytes = (
+        '<c:calendar-query xmlns:c="urn:ietf:params:xml:ns:caldav">'
+        '<c:filter><c:comp-filter name="VCALENDAR"/></c:filter>'
+        f"{tz_xml}"
+        "</c:calendar-query>"
+    ).encode()
+    with pytest.raises(ValueError):
+        parse_calendar_query(xml_bytes)

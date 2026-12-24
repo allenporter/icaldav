@@ -226,6 +226,8 @@ class CalendarQuery:
 
     comp_filter: CompFilter
     props: list[PropertyTag] = field(default_factory=list)
+    timezone: str | None = None
+    """Optional raw iCalendar payload from `<CALDAV:timezone>` (RFC 4791 §9.8)."""
 
 
 @dataclass(frozen=True)

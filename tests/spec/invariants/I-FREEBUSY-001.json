@@ -3,9 +3,16 @@
   "title": "CALDAV:free-busy-query REPORT calculation, marshalling, coalescing, and access opacity",
   "scope": "COLLECTION",
   "authority": "MUST",
-  "statement": "A CALDAV:free-busy-query REPORT MUST accept exactly one CALDAV:time-range, default to Depth: 0, return 200 text/calendar with exactly one VFREEBUSY component containing only busy periods (never FBTYPE=FREE) clamped to the query range (or zero FREEBUSY properties when empty), return 403 on authorized calendar object resources, return 404 when the caller lacks CALDAV:read-free-busy or DAV:read, return 400 on malformed requests, and return 403/409/507 with DAV:number-of-matches-within-limits when server limits are exceeded.",
+  "statement": "A CALDAV:free-busy-query REPORT MUST accept exactly one CALDAV:time-range, default to Depth: 0, resolve floating DATE-TIME and DATE values using CALDAV:calendar-timezone when defined, return 200 text/calendar with exactly one VFREEBUSY component containing only busy periods (never FBTYPE=FREE) clamped to the query range (or zero FREEBUSY properties when empty), return 403 on authorized calendar object resources, return 404 when the caller lacks CALDAV:read-free-busy or DAV:read, return 400 on malformed requests, and return 403/409/507 with DAV:number-of-matches-within-limits when server limits are exceeded.",
   "rationale": "Free-busy rollups allow scheduling without exposing full event details. Enforcing exact VFREEBUSY framing, TRANSP/STATUS FBTYPE derivation, coalescing policy, UTC/timezone resolution, and 404 opacity prevents both scheduling corruption and resource-existence leaks.",
   "citations": [
+    {
+      "rfc": 4791,
+      "section": "7.3",
+      "line_start": 1767,
+      "line_end": 1772,
+      "quote": "For the CALDAV:free-busy-query REPORT, CalDAV servers MUST rely on the value of the CALDAV:calendar-timezone property, if defined, to compute the proper FREEBUSY time period value as date with UTC time for calendar components scheduled with \"floating date\" or \"floating time\".  If the CALDAV:calendar-timezone property is not defined, CalDAV servers MAY rely on the time zone of their choice."
+    },
     {
       "rfc": 4791,
       "section": "7.10",
