@@ -208,7 +208,8 @@ sections:
         summary: "Must support i;ascii-casemap and i;octet collations in CALDAV:text-match and reject unsupported collations with CALDAV:supported-collation."
         status: "implemented"
         maturity: "production_grade"
-        details: "icaldav/engine/filter.py implements i;ascii-casemap, i;octet, and default collations with negate-condition and raises UnsupportedCollationError mapped to 403 <C:supported-collation/>."
+        invariants: ["I-QUERY-006"]
+        details: "icaldav/engine/filter.py implements i;ascii-casemap, i;octet, and default collations with negate-condition and raises UnsupportedCollationError mapped to 403 <C:supported-collation/>; verified by I-QUERY-006 compliance tests."
 
   - id: "7.5.1"
     title: "CALDAV:supported-collation-set Property"

@@ -1,0 +1,222 @@
+{
+  "id": "I-QUERY-006",
+  "title": "CALDAV:text-match Collations, Default Collation, Negation, and Unsupported Collation Rejection",
+  "scope": "COLLECTION",
+  "authority": "MUST",
+  "citations": [
+    {
+      "rfc": 4791,
+      "section": "7.5",
+      "line_start": 1823,
+      "line_end": 1825,
+      "quote": "CalDAV servers are REQUIRED to support the \"i;ascii-casemap\" and \"i;octet\" collations, as described in [RFC4790], and MAY support other collations."
+    },
+    {
+      "rfc": 4791,
+      "section": "7.5",
+      "line_start": 1834,
+      "line_end": 1837,
+      "quote": "In the absence of a collation explicitly specified by the client, or if the client specifies the \"default\" collation identifier (as defined in [RFC4790], Section 3.1), the server MUST default to using \"i;ascii-casemap\" as the collation."
+    },
+    {
+      "rfc": 4791,
+      "section": "7.5",
+      "line_start": 1839,
+      "line_end": 1840,
+      "quote": "Wildcards (as defined in [RFC4790], Section 3.2) MUST NOT be used in the collation identifier."
+    },
+    {
+      "rfc": 4791,
+      "section": "7.5",
+      "line_start": 1842,
+      "line_end": 1844,
+      "quote": "If the client chooses a collation not supported by the server, the server MUST respond with a CALDAV:supported-collation precondition error response."
+    },
+    {
+      "rfc": 4791,
+      "section": "9.7.5",
+      "line_start": 4944,
+      "line_end": 4947,
+      "quote": "The \"negate-condition\" attribute is used to indicate that this test returns a match if the text matches when the attribute value is set to \"no\", or return a match if the text does not match, if the attribute value is set to \"yes\"."
+    }
+  ],
+  "statement": "CALDAV:text-match MUST support substring matching with the i;ascii-casemap and i;octet collations (defaulting absent or 'default' collation identifiers to i;ascii-casemap), honor negate-condition ('yes'/'no'), and reject unsupported or wildcard collations with HTTP 403/409 containing <DAV:error><CALDAV:supported-collation/></DAV:error>.",
+  "rationale": "Well-defined collation semantics ensure predictable ASCII case-insensitive vs byte-exact text filtering across UTF-8 iCalendar data, while explicit precondition errors prevent silent fallback when a client requests an unsupported collation.",
+  "check": "query_text_match_collations",
+  "positive_examples": [
+    {
+      "name": "ascii-casemap-matches-case-insensitively",
+      "operation": {
+        "kind": "collation_match",
+        "collation": "i;ascii-casemap",
+        "negate_condition": false,
+        "expected_hrefs": ["/work/alpha.ics", "/work/ALPHA.ics"]
+      },
+      "response": {
+        "status": 207,
+        "matched_hrefs": ["/work/alpha.ics", "/work/ALPHA.ics"]
+      }
+    },
+    {
+      "name": "omitted-collation-defaults-to-ascii-casemap",
+      "operation": {
+        "kind": "collation_match",
+        "collation": null,
+        "negate_condition": false,
+        "expected_hrefs": ["/work/alpha.ics", "/work/ALPHA.ics"]
+      },
+      "response": {
+        "status": 207,
+        "matched_hrefs": ["/work/alpha.ics", "/work/ALPHA.ics"]
+      }
+    },
+    {
+      "name": "default-collation-identifier-aliases-ascii-casemap",
+      "operation": {
+        "kind": "collation_match",
+        "collation": "default",
+        "negate_condition": false,
+        "expected_hrefs": ["/work/alpha.ics", "/work/ALPHA.ics"]
+      },
+      "response": {
+        "status": 207,
+        "matched_hrefs": ["/work/alpha.ics", "/work/ALPHA.ics"]
+      }
+    },
+    {
+      "name": "octet-collation-matches-exact-case-only",
+      "operation": {
+        "kind": "collation_match",
+        "collation": "i;octet",
+        "negate_condition": false,
+        "expected_hrefs": ["/work/ALPHA.ics"]
+      },
+      "response": {
+        "status": 207,
+        "matched_hrefs": ["/work/ALPHA.ics"]
+      }
+    },
+    {
+      "name": "negate-condition-yes-returns-non-matching-resources",
+      "operation": {
+        "kind": "collation_match",
+        "collation": "i;ascii-casemap",
+        "negate_condition": true,
+        "expected_hrefs": ["/work/beta.ics"]
+      },
+      "response": {
+        "status": 207,
+        "matched_hrefs": ["/work/beta.ics"]
+      }
+    },
+    {
+      "name": "unsupported-collation-rejected-403-supported-collation",
+      "operation": {
+        "kind": "unsupported_collation",
+        "collation": "i;unicode-casemap"
+      },
+      "response": {
+        "status": 403,
+        "body": "<D:error xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\"><C:supported-collation/></D:error>"
+      }
+    },
+    {
+      "name": "unsupported-wildcard-collation-rejected-409-supported-collation",
+      "operation": {
+        "kind": "unsupported_collation",
+        "collation": "i;*"
+      },
+      "response": {
+        "status": 409,
+        "body": "<D:error xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\"><C:supported-collation/></D:error>"
+      }
+    }
+  ],
+  "negative_examples": [
+    {
+      "name": "ascii-casemap-misses-different-ascii-case",
+      "operation": {
+        "kind": "collation_match",
+        "collation": "i;ascii-casemap",
+        "negate_condition": false,
+        "expected_hrefs": ["/work/alpha.ics", "/work/ALPHA.ics"]
+      },
+      "response": {
+        "status": 207,
+        "matched_hrefs": ["/work/alpha.ics"]
+      }
+    },
+    {
+      "name": "octet-collation-matches-case-insensitively",
+      "operation": {
+        "kind": "collation_match",
+        "collation": "i;octet",
+        "negate_condition": false,
+        "expected_hrefs": ["/work/ALPHA.ics"]
+      },
+      "response": {
+        "status": 207,
+        "matched_hrefs": ["/work/alpha.ics", "/work/ALPHA.ics"]
+      }
+    },
+    {
+      "name": "negate-condition-ignored",
+      "operation": {
+        "kind": "collation_match",
+        "collation": "i;ascii-casemap",
+        "negate_condition": true,
+        "expected_hrefs": ["/work/beta.ics"]
+      },
+      "response": {
+        "status": 207,
+        "matched_hrefs": ["/work/alpha.ics"]
+      }
+    },
+    {
+      "name": "collation-match-returns-duplicate-href",
+      "operation": {
+        "kind": "collation_match",
+        "collation": "i;octet",
+        "negate_condition": false,
+        "expected_hrefs": ["/work/ALPHA.ics"]
+      },
+      "response": {
+        "status": 207,
+        "matched_hrefs": ["/work/ALPHA.ics", "/work/ALPHA.ics"]
+      }
+    },
+    {
+      "name": "unsupported-collation-silently-returns-207",
+      "operation": {
+        "kind": "unsupported_collation",
+        "collation": "i;unicode-casemap"
+      },
+      "response": {
+        "status": 207,
+        "body": "<D:multistatus xmlns:D=\"DAV:\"/>"
+      }
+    },
+    {
+      "name": "unsupported-collation-missing-dav-error-body",
+      "operation": {
+        "kind": "unsupported_collation",
+        "collation": "i;unicode-casemap"
+      },
+      "response": {
+        "status": 403,
+        "body": ""
+      }
+    },
+    {
+      "name": "unsupported-collation-wrong-precondition-tag",
+      "operation": {
+        "kind": "unsupported_collation",
+        "collation": "i;unicode-casemap"
+      },
+      "response": {
+        "status": 403,
+        "body": "<D:error xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\"><C:valid-filter/></D:error>"
+      }
+    }
+  ]
+}

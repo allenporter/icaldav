@@ -1,0 +1,246 @@
+{
+  "id": "I-ACL-005",
+  "title": "Protected DAV:principal-URL Property on Principal Resources",
+  "scope": "RESOURCE",
+  "authority": "MUST",
+  "citations": [
+    {
+      "rfc": 3744,
+      "section": "4",
+      "line_start": 735,
+      "line_end": 739,
+      "quote": "This protocol defines the following additional properties for a principal.  Since it can be expensive for a server to retrieve access control information, the name and value of these properties SHOULD NOT be returned by a PROPFIND allprop request (as defined in Section 12.14.1 of [RFC2518])."
+    },
+    {
+      "rfc": 3744,
+      "section": "4.2",
+      "line_start": 759,
+      "line_end": 763,
+      "quote": "A principal may have many URLs, but there must be one \"principal URL\" that clients can use to uniquely identify a principal.  This protected property contains the URL that MUST be used to identify this principal in an ACL request.  Support for this property is REQUIRED."
+    }
+  ],
+  "statement": "Every principal resource MUST expose the protected DAV:principal-URL property containing exactly one valid <DAV:href> matching the principal resource's canonical URL, reject PROPPATCH modification attempts without mutating its value, return 404 Not Found for unmapped principal URLs, and honor PrincipalPropsAllpropMode on bare PROPFIND DAV:allprop.",
+  "rationale": "Clients rely on a canonical, immutable DAV:principal-URL to identify principals unambiguously in ACL requests and discovery workflows.",
+  "check": "acl_principal_url_property",
+  "positive_examples": [
+    {
+      "name": "explicit-propfind-returns-matching-principal-url",
+      "operation": {
+        "kind": "explicit_propfind",
+        "expected_href": "/principals/alice/"
+      },
+      "response": {
+        "status": 207,
+        "prop_status": 200,
+        "principal_url_xml": "<D:principal-URL xmlns:D=\"DAV:\"><D:href>/principals/alice/</D:href></D:principal-URL>"
+      }
+    },
+    {
+      "name": "explicit-propfind-accepts-absolute-http-principal-url",
+      "operation": {
+        "kind": "explicit_propfind",
+        "expected_href": "/principals/bob/"
+      },
+      "response": {
+        "status": 207,
+        "prop_status": 200,
+        "principal_url_xml": "<D:principal-URL xmlns:D=\"DAV:\"><D:href>https://cal.example.com/principals/bob/</D:href></D:principal-URL>"
+      }
+    },
+    {
+      "name": "allprop-excludes-principal-url-under-exclude-policy",
+      "policy_modes": {
+        "principal_props_allprop_mode": "EXCLUDE"
+      },
+      "operation": {
+        "kind": "allprop"
+      },
+      "response": {
+        "status": 207,
+        "returned_props": ["{DAV:}resourcetype", "{DAV:}displayname"]
+      }
+    },
+    {
+      "name": "allprop-may-include-principal-url-under-may-include-policy",
+      "policy_modes": {
+        "principal_props_allprop_mode": "MAY_INCLUDE"
+      },
+      "operation": {
+        "kind": "allprop"
+      },
+      "response": {
+        "status": 207,
+        "returned_props": ["{DAV:}resourcetype", "{DAV:}principal-URL"]
+      }
+    },
+    {
+      "name": "proppatch-on-principal-url-rejected-405-and-unchanged",
+      "before": {
+        "principal_url": "/principals/alice/"
+      },
+      "operation": {
+        "kind": "proppatch_protected"
+      },
+      "response": {
+        "status": 405,
+        "prop_status": null
+      },
+      "after": {
+        "principal_url": "/principals/alice/"
+      }
+    },
+    {
+      "name": "proppatch-on-principal-url-rejected-207-403-and-unchanged",
+      "before": {
+        "principal_url": "/principals/alice/"
+      },
+      "operation": {
+        "kind": "proppatch_protected"
+      },
+      "response": {
+        "status": 207,
+        "prop_status": 403
+      },
+      "after": {
+        "principal_url": "/principals/alice/"
+      }
+    },
+    {
+      "name": "unmapped-principal-returns-404",
+      "operation": {
+        "kind": "unmapped_principal"
+      },
+      "response": {
+        "status": 404
+      }
+    }
+  ],
+  "negative_examples": [
+    {
+      "name": "explicit-propfind-missing-principal-url-404-propstat",
+      "operation": {
+        "kind": "explicit_propfind",
+        "expected_href": "/principals/alice/"
+      },
+      "response": {
+        "status": 207,
+        "prop_status": 404,
+        "principal_url_xml": "<D:principal-URL xmlns:D=\"DAV:\"/>"
+      }
+    },
+    {
+      "name": "explicit-propfind-empty-principal-url-element",
+      "operation": {
+        "kind": "explicit_propfind",
+        "expected_href": "/principals/alice/"
+      },
+      "response": {
+        "status": 207,
+        "prop_status": 200,
+        "principal_url_xml": "<D:principal-URL xmlns:D=\"DAV:\"/>"
+      }
+    },
+    {
+      "name": "explicit-propfind-multiple-href-children",
+      "operation": {
+        "kind": "explicit_propfind",
+        "expected_href": "/principals/alice/"
+      },
+      "response": {
+        "status": 207,
+        "prop_status": 200,
+        "principal_url_xml": "<D:principal-URL xmlns:D=\"DAV:\"><D:href>/principals/alice/</D:href><D:href>/principals/alias/</D:href></D:principal-URL>"
+      }
+    },
+    {
+      "name": "explicit-propfind-mismatched-principal-href",
+      "operation": {
+        "kind": "explicit_propfind",
+        "expected_href": "/principals/bob/"
+      },
+      "response": {
+        "status": 207,
+        "prop_status": 200,
+        "principal_url_xml": "<D:principal-URL xmlns:D=\"DAV:\"><D:href>/principals/alice/</D:href></D:principal-URL>"
+      }
+    },
+    {
+      "name": "explicit-propfind-invalid-whitespace-href",
+      "operation": {
+        "kind": "explicit_propfind",
+        "expected_href": "/principals/alice/"
+      },
+      "response": {
+        "status": 207,
+        "prop_status": 200,
+        "principal_url_xml": "<D:principal-URL xmlns:D=\"DAV:\"><D:href> /principals/alice/ </D:href></D:principal-URL>"
+      }
+    },
+    {
+      "name": "explicit-propfind-nested-element-inside-href",
+      "operation": {
+        "kind": "explicit_propfind",
+        "expected_href": "/principals/alice/"
+      },
+      "response": {
+        "status": 207,
+        "prop_status": 200,
+        "principal_url_xml": "<D:principal-URL xmlns:D=\"DAV:\"><D:href>/principals/alice/<D:extra/></D:href></D:principal-URL>"
+      }
+    },
+    {
+      "name": "allprop-includes-principal-url-under-exclude-policy",
+      "policy_modes": {
+        "principal_props_allprop_mode": "EXCLUDE"
+      },
+      "operation": {
+        "kind": "allprop"
+      },
+      "response": {
+        "status": 207,
+        "returned_props": ["{DAV:}resourcetype", "{DAV:}principal-URL"]
+      }
+    },
+    {
+      "name": "proppatch-on-principal-url-succeeds-207-200",
+      "before": {
+        "principal_url": "/principals/alice/"
+      },
+      "operation": {
+        "kind": "proppatch_protected"
+      },
+      "response": {
+        "status": 207,
+        "prop_status": 200
+      },
+      "after": {
+        "principal_url": "/principals/hijack/"
+      }
+    },
+    {
+      "name": "proppatch-rejected-but-mutated-principal-url",
+      "before": {
+        "principal_url": "/principals/alice/"
+      },
+      "operation": {
+        "kind": "proppatch_protected"
+      },
+      "response": {
+        "status": 403,
+        "prop_status": null
+      },
+      "after": {
+        "principal_url": "/principals/hijack/"
+      }
+    },
+    {
+      "name": "unmapped-principal-synthesizes-207",
+      "operation": {
+        "kind": "unmapped_principal"
+      },
+      "response": {
+        "status": 207
+      }
+    }
+  ]
+}

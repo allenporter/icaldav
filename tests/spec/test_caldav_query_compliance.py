@@ -1,4 +1,4 @@
-"""Live wire compliance suite for `I-QUERY-001` .. `I-QUERY-005` (RFC 4791 §7.1, §7.8–§7.9, §9.7, §9.9; RFC 3744 §9.1).
+"""Live wire compliance suite for `I-QUERY-001` .. `I-QUERY-006` (RFC 4791 §7.1, §7.5, §7.8–§7.9, §9.7, §9.9; RFC 3744 §9.1).
 
 Runs clean-room RFC 4791 invariants against `CalDavRouter` over real HTTP via
 the zero-fixup `CalDavWireBridge` on both `memory` and `sqlite` backends.
@@ -18,7 +18,7 @@ from .caldav_bridge import (
 )
 from .invariant_registry import evaluate_raw
 from .oracle_policy import ICALDAV_SERVER_POLICY
-from .wire_helpers import DAV_GETETAG, ICS_HEADERS
+from .wire_helpers import DAV_GETETAG, ICS_HEADERS, user_headers
 from .wire_helpers import make_ics as _make_ics
 
 CALDAV_DATA = "{urn:ietf:params:xml:ns:caldav}calendar-data"
@@ -1094,6 +1094,486 @@ async def test_i_query_005_malformed_expand_property_returns_400(
             policy=ICALDAV_SERVER_POLICY,
             operation={"kind": "invalid_request"},
             response={"status": rep.status},
+        )
+        == []
+    )
+
+
+def _make_component_ics(
+    comp_name: str, uid: str, summary: str, *, extra_lines: str = ""
+) -> bytes:
+    """Build a minimal valid VEVENT, VTODO, or VJOURNAL iCalendar payload."""
+    dt_lines = (
+        "DTSTART:20260715T100000Z\r\nDTEND:20260715T110000Z\r\n"
+        if comp_name == "VEVENT"
+        else ""
+    )
+    return (
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Spec//EN\r\n"
+        f"BEGIN:{comp_name}\r\nUID:{uid}\r\n"
+        f"{dt_lines}{extra_lines}"
+        f"SUMMARY:{summary}\r\n"
+        f"END:{comp_name}\r\nEND:VCALENDAR\r\n"
+    ).encode()
+
+
+@pytest.mark.parametrize("comp_name", ["VEVENT", "VTODO", "VJOURNAL"])
+@pytest.mark.parametrize(
+    ("collation_attr", "search_text", "expected_hrefs"),
+    [
+        (
+            ' collation="i;ascii-casemap"',
+            "alpha",
+            ["/work/mixed.ics", "/work/upper.ics"],
+        ),
+        ("", "alpha", ["/work/mixed.ics", "/work/upper.ics"]),
+        (' collation="default"', "alpha", ["/work/mixed.ics", "/work/upper.ics"]),
+        (' collation="i;octet"', "ALPHA", ["/work/upper.ics"]),
+        (' collation="i;ascii-casemap"', "café", ["/work/utf8-lower.ics"]),
+        (' collation="i;octet"', "Café", ["/work/utf8-lower.ics"]),
+    ],
+    ids=[
+        "ascii-casemap-explicit",
+        "collation-omitted-defaults-ascii-casemap",
+        "collation-default-aliases-ascii-casemap",
+        "octet-case-sensitive",
+        "ascii-casemap-non-ascii-not-folded",
+        "octet-utf8-exact",
+    ],
+)
+async def test_i_query_006_text_match_collations_across_components(
+    bridge: CalDavWireBridge,
+    comp_name: str,
+    collation_attr: str,
+    search_text: str,
+    expected_hrefs: list[str],
+) -> None:
+    """I-QUERY-006: i;ascii-casemap, default/omitted, and i;octet collations across VEVENT/VTODO/VJOURNAL."""
+    assert (await bridge.request("MKCALENDAR", "/work/")).status == 201
+    fixtures = [
+        ("/work/mixed.ics", "u-mixed", "Project Alpha"),
+        ("/work/upper.ics", "u-upper", "ALPHA Review"),
+        ("/work/utf8-lower.ics", "u-utf8-l", "Café Meeting"),
+        ("/work/utf8-upper.ics", "u-utf8-u", "CAFÉ Meeting"),
+    ]
+    for href, uid, summary in fixtures:
+        body = _make_component_ics(comp_name, uid, summary)
+        assert (
+            await bridge.request("PUT", href, headers=ICS_HEADERS, body=body)
+        ).status == 201
+
+    rep = await bridge.request(
+        "REPORT",
+        "/work/",
+        headers={"Depth": "1", "Content-Type": "application/xml"},
+        body=_build_calendar_query_body(
+            '<C:comp-filter name="VCALENDAR">'
+            f'<C:comp-filter name="{comp_name}">'
+            f'<C:prop-filter name="SUMMARY">'
+            f"<C:text-match{collation_attr}>{search_text}</C:text-match>"
+            "</C:prop-filter>"
+            "</C:comp-filter>"
+            "</C:comp-filter>"
+        ),
+    )
+    assert (
+        evaluate_raw(
+            "query_text_match_collations",
+            policy=ICALDAV_SERVER_POLICY,
+            operation={"kind": "collation_match", "expected_hrefs": expected_hrefs},
+            response={
+                "status": rep.status,
+                "matched_hrefs": _extract_matched_hrefs(rep.body)
+                if rep.status == 207
+                else [],
+            },
+        )
+        == []
+    )
+
+
+@pytest.mark.parametrize(
+    ("collation", "negate", "search_text", "expected_hrefs"),
+    [
+        ("i;ascii-casemap", "yes", "cancelled", ["/work/confirmed.ics"]),
+        ("i;ascii-casemap", "no", "cancelled", ["/work/cancelled.ics"]),
+        ("i;octet", "yes", "CONFIRMED", ["/work/cancelled.ics"]),
+    ],
+    ids=["ascii-casemap-negate-yes", "ascii-casemap-negate-no", "octet-negate-yes"],
+)
+async def test_i_query_006_text_match_negate_condition(
+    bridge: CalDavWireBridge,
+    collation: str,
+    negate: str,
+    search_text: str,
+    expected_hrefs: list[str],
+) -> None:
+    """I-QUERY-006: CALDAV:text-match honors negate-condition='yes'/'no' with both collations."""
+    assert (await bridge.request("MKCALENDAR", "/work/")).status == 201
+    confirmed = _make_component_ics(
+        "VEVENT", "u-conf", "Team Sync", extra_lines="STATUS:CONFIRMED\r\n"
+    )
+    cancelled = _make_component_ics(
+        "VEVENT", "u-canc", "Old Sync", extra_lines="STATUS:CANCELLED\r\n"
+    )
+    assert (
+        await bridge.request(
+            "PUT", "/work/confirmed.ics", headers=ICS_HEADERS, body=confirmed
+        )
+    ).status == 201
+    assert (
+        await bridge.request(
+            "PUT", "/work/cancelled.ics", headers=ICS_HEADERS, body=cancelled
+        )
+    ).status == 201
+
+    rep = await bridge.request(
+        "REPORT",
+        "/work/",
+        headers={"Depth": "1", "Content-Type": "application/xml"},
+        body=_build_calendar_query_body(
+            '<C:comp-filter name="VCALENDAR">'
+            '<C:comp-filter name="VEVENT">'
+            '<C:prop-filter name="STATUS">'
+            f'<C:text-match collation="{collation}" negate-condition="{negate}">{search_text}</C:text-match>'
+            "</C:prop-filter>"
+            "</C:comp-filter>"
+            "</C:comp-filter>"
+        ),
+    )
+    assert (
+        evaluate_raw(
+            "query_text_match_collations",
+            policy=ICALDAV_SERVER_POLICY,
+            operation={"kind": "collation_match", "expected_hrefs": expected_hrefs},
+            response={
+                "status": rep.status,
+                "matched_hrefs": _extract_matched_hrefs(rep.body)
+                if rep.status == 207
+                else [],
+            },
+        )
+        == []
+    )
+
+
+@pytest.mark.parametrize(
+    ("collation", "negate", "search_text", "expected_hrefs"),
+    [
+        ("i;ascii-casemap", "no", "alice", ["/work/ev-alice.ics"]),
+        ("i;octet", "no", "alice", []),
+        ("i;octet", "no", "Alice", ["/work/ev-alice.ics"]),
+        ("i;ascii-casemap", "yes", "alice", ["/work/ev-bob.ics"]),
+    ],
+    ids=[
+        "param-ascii-casemap-match",
+        "param-octet-case-mismatch",
+        "param-octet-exact-match",
+        "param-negate-yes",
+    ],
+)
+async def test_i_query_006_param_filter_text_match_collations(
+    bridge: CalDavWireBridge,
+    collation: str,
+    negate: str,
+    search_text: str,
+    expected_hrefs: list[str],
+) -> None:
+    """I-QUERY-006: CALDAV:param-filter text-match honors i;ascii-casemap, i;octet, and negate-condition."""
+    assert (await bridge.request("MKCALENDAR", "/work/")).status == 201
+    ev_alice = _make_component_ics(
+        "VEVENT",
+        "u-att-a",
+        "Alice Meeting",
+        extra_lines='ATTENDEE;CN="Alice Smith":mailto:alice@example.com\r\n',
+    )
+    ev_bob = _make_component_ics(
+        "VEVENT",
+        "u-att-b",
+        "Bob Meeting",
+        extra_lines='ATTENDEE;CN="Bob Jones":mailto:bob@example.com\r\n',
+    )
+    assert (
+        await bridge.request(
+            "PUT", "/work/ev-alice.ics", headers=ICS_HEADERS, body=ev_alice
+        )
+    ).status == 201
+    assert (
+        await bridge.request(
+            "PUT", "/work/ev-bob.ics", headers=ICS_HEADERS, body=ev_bob
+        )
+    ).status == 201
+
+    rep = await bridge.request(
+        "REPORT",
+        "/work/",
+        headers={"Depth": "1", "Content-Type": "application/xml"},
+        body=_build_calendar_query_body(
+            '<C:comp-filter name="VCALENDAR">'
+            '<C:comp-filter name="VEVENT">'
+            '<C:prop-filter name="ATTENDEE">'
+            '<C:param-filter name="CN">'
+            f'<C:text-match collation="{collation}" negate-condition="{negate}">{search_text}</C:text-match>'
+            "</C:param-filter>"
+            "</C:prop-filter>"
+            "</C:comp-filter>"
+            "</C:comp-filter>"
+        ),
+    )
+    assert (
+        evaluate_raw(
+            "query_text_match_collations",
+            policy=ICALDAV_SERVER_POLICY,
+            operation={"kind": "collation_match", "expected_hrefs": expected_hrefs},
+            response={
+                "status": rep.status,
+                "matched_hrefs": _extract_matched_hrefs(rep.body)
+                if rep.status == 207
+                else [],
+            },
+        )
+        == []
+    )
+
+
+@pytest.mark.parametrize(
+    ("collation", "prop_filter_xml"),
+    [
+        (
+            "i;unicode-casemap",
+            '<C:prop-filter name="SUMMARY">'
+            '<C:text-match collation="i;unicode-casemap">Test</C:text-match>'
+            "</C:prop-filter>",
+        ),
+        (
+            "i;*",
+            '<C:prop-filter name="SUMMARY">'
+            '<C:text-match collation="i;*">Test</C:text-match>'
+            "</C:prop-filter>",
+        ),
+        (
+            "i;bogus-collation",
+            '<C:prop-filter name="ATTENDEE">'
+            '<C:param-filter name="CN">'
+            '<C:text-match collation="i;bogus-collation">Alice</C:text-match>'
+            "</C:param-filter>"
+            "</C:prop-filter>",
+        ),
+    ],
+    ids=["prop-unicode-casemap", "prop-wildcard-forbidden", "param-bogus-collation"],
+)
+async def test_i_query_006_unsupported_collation_rejected(
+    bridge: CalDavWireBridge, collation: str, prop_filter_xml: str
+) -> None:
+    """I-QUERY-006: unsupported or wildcard collations return 403/409 <DAV:error><CALDAV:supported-collation/>."""
+    assert (await bridge.request("MKCALENDAR", "/work/")).status == 201
+    assert (
+        await bridge.request(
+            "PUT", "/work/ev.ics", headers=ICS_HEADERS, body=_make_ics("u-col", "Test")
+        )
+    ).status == 201
+
+    rep = await bridge.request(
+        "REPORT",
+        "/work/",
+        headers={"Depth": "1", "Content-Type": "application/xml"},
+        body=_build_calendar_query_body(
+            '<C:comp-filter name="VCALENDAR">'
+            f'<C:comp-filter name="VEVENT">{prop_filter_xml}</C:comp-filter>'
+            "</C:comp-filter>"
+        ),
+    )
+    assert (
+        evaluate_raw(
+            "query_text_match_collations",
+            policy=ICALDAV_SERVER_POLICY,
+            operation={"kind": "unsupported_collation", "collation": collation},
+            response={"status": rep.status, "body": rep.body},
+        )
+        == []
+    )
+
+
+async def test_i_query_006_negate_condition_absent_property_does_not_match(
+    bridge: CalDavWireBridge,
+) -> None:
+    """I-QUERY-006: prop-filter with negate-condition='yes' requires the property to exist (absent STATUS does not match)."""
+    assert (await bridge.request("MKCALENDAR", "/work/")).status == 201
+    confirmed = _make_component_ics(
+        "VEVENT", "u-conf", "With Status", extra_lines="STATUS:CONFIRMED\r\n"
+    )
+    cancelled = _make_component_ics(
+        "VEVENT", "u-canc", "Cancelled", extra_lines="STATUS:CANCELLED\r\n"
+    )
+    no_status = _make_component_ics("VEVENT", "u-none", "No Status Property")
+    for href, body in [
+        ("/work/confirmed.ics", confirmed),
+        ("/work/cancelled.ics", cancelled),
+        ("/work/no-status.ics", no_status),
+    ]:
+        assert (
+            await bridge.request("PUT", href, headers=ICS_HEADERS, body=body)
+        ).status == 201
+
+    rep = await bridge.request(
+        "REPORT",
+        "/work/",
+        headers={"Depth": "1", "Content-Type": "application/xml"},
+        body=_build_calendar_query_body(
+            '<C:comp-filter name="VCALENDAR">'
+            '<C:comp-filter name="VEVENT">'
+            '<C:prop-filter name="STATUS">'
+            '<C:text-match collation="i;ascii-casemap" negate-condition="yes">cancelled</C:text-match>'
+            "</C:prop-filter>"
+            "</C:comp-filter>"
+            "</C:comp-filter>"
+        ),
+    )
+    assert (
+        evaluate_raw(
+            "query_text_match_collations",
+            policy=ICALDAV_SERVER_POLICY,
+            operation={
+                "kind": "collation_match",
+                "expected_hrefs": ["/work/confirmed.ics"],
+            },
+            response={
+                "status": rep.status,
+                "matched_hrefs": _extract_matched_hrefs(rep.body)
+                if rep.status == 207
+                else [],
+            },
+        )
+        == []
+    )
+
+
+async def test_i_query_006_collation_query_respects_acl_read_isolation(
+    multi_user_bridge: CalDavWireBridge,
+) -> None:
+    """I-QUERY-006: collation-filtered calendar-query respects DAV:read ACL across anonymous, non-owner, and granted roles."""
+    assert (
+        await multi_user_bridge.request(
+            "MKCALENDAR", "/work/", headers=user_headers("alice")
+        )
+    ).status == 201
+    for href, uid, summary in [
+        ("/work/alpha.ics", "u-acl-a", "Alpha Secret"),
+        ("/work/beta.ics", "u-acl-b", "Beta Secret"),
+    ]:
+        assert (
+            await multi_user_bridge.request(
+                "PUT",
+                href,
+                headers={**ICS_HEADERS, **user_headers("alice")},
+                body=_make_ics(uid, summary),
+            )
+        ).status == 201
+
+    query_body = _build_calendar_query_body(
+        '<C:comp-filter name="VCALENDAR">'
+        '<C:comp-filter name="VEVENT">'
+        '<C:prop-filter name="SUMMARY">'
+        '<C:text-match collation="i;ascii-casemap">alpha</C:text-match>'
+        "</C:prop-filter>"
+        "</C:comp-filter>"
+        "</C:comp-filter>"
+    )
+
+    # Unauthenticated and ungranted non-owner denied without leaking hrefs
+    anon_rep = await multi_user_bridge.request(
+        "REPORT",
+        "/work/",
+        headers={"Depth": "1", "Content-Type": "application/xml"},
+        body=query_body,
+    )
+    assert anon_rep.status == 403
+    assert b"alpha.ics" not in anon_rep.body
+
+    bob_denied = await multi_user_bridge.request(
+        "REPORT",
+        "/work/",
+        headers={
+            "Depth": "1",
+            "Content-Type": "application/xml",
+            **user_headers("bob"),
+        },
+        body=query_body,
+    )
+    assert bob_denied.status == 403
+    assert b"alpha.ics" not in bob_denied.body
+
+    # Owner gets collation-filtered match
+    alice_rep = await multi_user_bridge.request(
+        "REPORT",
+        "/work/",
+        headers={
+            "Depth": "1",
+            "Content-Type": "application/xml",
+            **user_headers("alice"),
+        },
+        body=query_body,
+    )
+    assert (
+        evaluate_raw(
+            "query_text_match_collations",
+            policy=ICALDAV_SERVER_POLICY,
+            operation={
+                "kind": "collation_match",
+                "expected_hrefs": ["/work/alpha.ics"],
+            },
+            response={
+                "status": alice_rep.status,
+                "matched_hrefs": _extract_matched_hrefs(alice_rep.body)
+                if alice_rep.status == 207
+                else [],
+            },
+        )
+        == []
+    )
+
+    # After alice grants DAV:read on /work/ and /work/alpha.ics to bob, bob gets collation-filtered match
+    grant_body = (
+        b'<?xml version="1.0" encoding="utf-8"?>'
+        b'<D:acl xmlns:D="DAV:"><D:ace>'
+        b"<D:principal><D:href>/principals/bob/</D:href></D:principal>"
+        b"<D:grant><D:privilege><D:read/></D:privilege></D:grant>"
+        b"</D:ace></D:acl>"
+    )
+    for target in ("/work/", "/work/alpha.ics"):
+        assert (
+            await multi_user_bridge.request(
+                "ACL",
+                target,
+                headers={"Content-Type": "application/xml", **user_headers("alice")},
+                body=grant_body,
+            )
+        ).status == 200
+
+    bob_allowed = await multi_user_bridge.request(
+        "REPORT",
+        "/work/",
+        headers={
+            "Depth": "1",
+            "Content-Type": "application/xml",
+            **user_headers("bob"),
+        },
+        body=query_body,
+    )
+    assert (
+        evaluate_raw(
+            "query_text_match_collations",
+            policy=ICALDAV_SERVER_POLICY,
+            operation={
+                "kind": "collation_match",
+                "expected_hrefs": ["/work/alpha.ics"],
+            },
+            response={
+                "status": bob_allowed.status,
+                "matched_hrefs": _extract_matched_hrefs(bob_allowed.body)
+                if bob_allowed.status == 207
+                else [],
+            },
         )
         == []
     )
