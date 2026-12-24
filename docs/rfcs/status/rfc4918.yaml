@@ -87,7 +87,7 @@ sections:
         summary: "Must support copying non-collection resources between URI locations."
         status: "implemented"
         maturity: "production_grade"
-        invariants: ["I-COPYMOVE-001", "I-COPYMOVE-002", "I-COPYMOVE-003"]
+        invariants: ["I-COPYMOVE-001", "I-COPYMOVE-002"]
         details: "COPY duplicates calendar object resources across collections with Destination and Overwrite header handling; verified by unit and compliance tests."
 
       - id: "REQ-4918-9.8-2"
@@ -103,7 +103,7 @@ sections:
         summary: "Must support moving/renaming non-collection resources between URI locations."
         status: "implemented"
         maturity: "production_grade"
-        invariants: ["I-COPYMOVE-001", "I-COPYMOVE-002", "I-COPYMOVE-003"]
+        invariants: ["I-COPYMOVE-001", "I-COPYMOVE-002"]
         details: "MOVE relocates calendar object resources across collections with Destination and Overwrite header handling; verified by unit and compliance tests."
 
       - id: "REQ-4918-9.9-2"
