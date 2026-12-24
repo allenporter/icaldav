@@ -12,6 +12,7 @@ from icaldav.server.http import (
     collection_path,
     evaluate_collection_preconditions,
     evaluate_preconditions,
+    if_none_match_matches,
     parse_depth_header,
     resolve_same_origin_path,
     resource_path,
@@ -241,3 +242,68 @@ async def test_evaluate_collection_preconditions_quoted_comma_member_etag() -> N
         "DELETE", "/work/", headers={"If-None-Match": '"a", "b"'}
     )
     await evaluate_collection_preconditions(req_miss, store, coll, exists=True)
+
+
+@pytest.mark.parametrize(
+    ("header", "etag", "expected"),
+    [
+        ('"abc"', "abc", True),
+        ('W/"abc"', "abc", True),
+        ('"abc"', 'W/"abc"', True),
+        ('W/"abc"', 'W/"abc"', True),
+        ('"other", W/"abc"', "abc", True),
+        ("*", "abc", True),
+        ('W/""', "", True),
+        ('"a,b", "c"', '"a,b"', True),
+        ('"stale"', "abc", False),
+        ("abc", "abc", False),
+        ('w/"abc"', "abc", False),
+        ('W/ "abc"', "abc", False),
+        ('"', "", False),
+        ("W/", "", False),
+        ('*, "other"', "abc", False),
+        ('*, "abc"', "abc", False),
+        ("", "abc", False),
+        (", ,", "abc", False),
+        ('"*"', "abc", False),
+    ],
+    ids=[
+        "strong-match",
+        "weak-hdr-matches-strong-res",
+        "strong-hdr-matches-weak-res",
+        "weak-matches-weak",
+        "list-match",
+        "star-match",
+        "weak-empty-matches-empty",
+        "quoted-comma-match",
+        "stale-miss",
+        "unquoted-rejected",
+        "lowercase-weak-rejected",
+        "space-after-weak-prefix-rejected",
+        "dangling-quote-rejected",
+        "bare-weak-prefix-rejected",
+        "mixed-star-list-rejected",
+        "mixed-star-with-matching-tag-rejected",
+        "empty-header-rejected",
+        "comma-only-header-rejected",
+        "quoted-star-literal",
+    ],
+)
+def test_if_none_match_matches_strict_weak_comparison(
+    header: str, etag: str, expected: bool
+) -> None:
+    """if_none_match_matches enforces RFC 9110 §8.8.3 / §13.1.2 weak ETag comparison."""
+    req = make_mocked_request("GET", "/work/e.ics", headers={"If-None-Match": header})
+    assert if_none_match_matches(req, _make_resource(etag)) is expected
+
+
+def test_if_none_match_matches_multi_header_lines() -> None:
+    """Unclosed quotes on one If-None-Match line cannot swallow a matching later line."""
+    req = make_mocked_request(
+        "GET",
+        "/work/e.ics",
+        headers=CIMultiDict(
+            [("If-None-Match", '"unclosed'), ("If-None-Match", '"a,b"')]
+        ),
+    )
+    assert if_none_match_matches(req, _make_resource('"a,b"')) is True

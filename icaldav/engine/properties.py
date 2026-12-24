@@ -51,6 +51,7 @@ from icaldav.store.types import (
     PropertyTag,
     ResourcePath,
 )
+from icaldav.xml.codec import format_http_date
 from icaldav.xml.namespaces import (
     CALDAV,
     CALSERVER,
@@ -208,6 +209,14 @@ PROPERTY_SPECS: dict[PropertyTag, PropertySpec] = {
     ),
     PropertyTag(DAV, DavProp.GETETAG): PropertySpec(
         resolver=lambda ctx: ctx.etag,
+        protected=True,
+    ),
+    PropertyTag(DAV, DavProp.GETLASTMODIFIED): PropertySpec(
+        resolver=lambda ctx: (
+            format_http_date(ctx.last_modified)
+            if ctx.last_modified is not None
+            else None
+        ),
         protected=True,
     ),
     PropertyTag(DAV, DavProp.CURRENT_USER_PRINCIPAL): PropertySpec(
@@ -619,6 +628,7 @@ async def _load_resource_target(
         kind=ResourceKind.RESOURCE,
         principal=caller,
         etag=res.etag,
+        last_modified=res.last_modified,
         custom_properties=await store.get_properties(res_path),
         acl=acl,
         owner_href=owner_href,
@@ -718,6 +728,7 @@ async def evaluate_propfind(
                 kind=ResourceKind.RESOURCE,
                 principal=principal,
                 etag=res.etag,
+                last_modified=res.last_modified,
                 custom_properties=child_props,
                 acl=child_acl,
                 owner_href=owner_href,
@@ -1067,6 +1078,7 @@ async def _evaluate_expand_member(
         kind=ResourceKind.RESOURCE,
         principal=state.caller,
         etag=res.etag,
+        last_modified=res.last_modified,
         custom_properties=await state.store.get_properties(res.path),
         acl=await state.get_acl(res.href),
         owner_href=state.owner_href,

@@ -94,11 +94,11 @@ sections:
     title: "GET and HEAD Methods"
     requirements:
       - id: "REQ-4918-9.4-1"
-        summary: "Must return raw calendar resource bytes and HTTP ETag response header."
+        summary: "Must return raw calendar resource bytes and HTTP ETag response header, evaluate If-None-Match (304 Not Modified), and send Cache-Control and Last-Modified headers (incrementing when GET representation changes per §8.8)."
         status: "implemented"
         maturity: "production_grade"
         invariants: ["I-PRECOND-001"]
-        details: "GET/HEAD returns exact .ics byte stream (empty body on HEAD) with content-type text/calendar and matching strong quoted ETag header; verified by I-PRECOND-001 compliance tests."
+        details: "GET/HEAD returns exact .ics byte stream (empty body on HEAD) with content-type text/calendar, quoted ETag, Cache-Control: private, no-cache, and Last-Modified (from store-managed UTC updated_at, preserved on unchanged PUT per §8.6), evaluates If-Match before If-None-Match, and responds 304 Not Modified with matching validator/cache headers and no body on weak ETag match or '*'; verified by unit and I-PRECOND-001 compliance tests."
 
   - id: "9.5"
     title: "POST Method"
@@ -200,10 +200,10 @@ sections:
     title: "Standard Live Metadata Properties (creationdate, getcontentlength, getcontenttype, getlastmodified)"
     requirements:
       - id: "REQ-4918-15.5-1"
-        summary: "Must expose DAV:getcontenttype (§15.5) and DAV:getcontentlength (§15.4) on resources returning those GET headers, and should expose DAV:getlastmodified (§15.7) and DAV:creationdate (§15.1)."
-        status: "not_implemented"
-        maturity: "not_implemented"
-        details: "DAV:resourcetype (§15.9) and DAV:getetag (§15.6) are implemented; creationdate, getcontentlength, getcontenttype, and getlastmodified are not yet exposed in PROPERTY_SPECS."
+        summary: "Must expose DAV:getcontenttype (§15.5) and DAV:getcontentlength (§15.4) on resources returning those GET headers, must expose DAV:getlastmodified (§15.7) when Last-Modified is returned on GET, and should expose DAV:creationdate (§15.1)."
+        status: "partially_implemented"
+        maturity: "prototype"
+        details: "DAV:resourcetype (§15.9), DAV:getetag (§15.6), and protected DAV:getlastmodified (§15.7, matching GET Last-Modified) are implemented in PROPERTY_SPECS; creationdate, getcontentlength, and getcontenttype are not yet exposed."
 
   - id: "20.1"
     title: "Authentication of Clients"

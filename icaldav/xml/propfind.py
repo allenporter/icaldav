@@ -371,7 +371,7 @@ def _build_dav_property(name: str, val: Any) -> ET.Element | None:
     if name == DavProp.SUPPORTED_REPORT_SET:
         return _build_supported_report_set_element(val)
 
-    if name in (DavProp.SYNC_TOKEN, DavProp.DISPLAYNAME):
+    if name in (DavProp.SYNC_TOKEN, DavProp.DISPLAYNAME, DavProp.GETLASTMODIFIED):
         elem = ET.Element(qname(DAV, name))
         elem.text = val
         return elem

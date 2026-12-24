@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
+from datetime import datetime
 from enum import Enum, StrEnum
 from typing import Literal
 
@@ -84,6 +85,9 @@ class ResourceTarget:
     kind: ResourceKind
     displayname: str | None = None
     etag: str | None = None
+    last_modified: datetime | None = None
+    """Optional UTC timestamp of the last body change (RFC 4918 §15.7)."""
+
     sync_token: str | None = None
     principal: PrincipalInfo | None = None
     custom_properties: dict[PropertyTag, str] | None = None

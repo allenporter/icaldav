@@ -43,6 +43,9 @@ class DavProp(StrEnum):
     GETETAG = "getetag"
     """Entity tag for cache control and optimistic concurrency diffing. RFC 4918 §14.19."""
 
+    GETLASTMODIFIED = "getlastmodified"
+    """HTTP Last-Modified timestamp formatted as an RFC 1123 GMT date. RFC 4918 §15.7."""
+
     DISPLAYNAME = "displayname"
     """Human-readable display name of a collection or resource. RFC 4918 §14.11."""
 
