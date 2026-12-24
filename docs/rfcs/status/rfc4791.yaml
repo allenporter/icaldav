@@ -39,7 +39,7 @@ sections:
         summary: "Must enforce single component type, no METHOD, collection-unique UID, and VTIMEZONE for each unique TZID."
         status: "partially_implemented"
         maturity: "prototype"
-        details: "validate_calendar_object enforces single component type, no METHOD, and uniform UID on PUT; VTIMEZONE-per-TZID validation and COPY/MOVE invocation are tracked in #246."
+        details: "validate_calendar_object enforces single component type, no METHOD, and uniform UID on PUT, COPY, and MOVE; VTIMEZONE-per-TZID validation is tracked in #246."
 
   - id: "4.2"
     title: "Calendar Collection"
@@ -86,10 +86,10 @@ sections:
     requirements:
       - id: "REQ-4791-5.2.3-1"
         summary: "Must advertise CALDAV:supported-calendar-component-set property and enforce it on writes."
-        status: "partially_implemented"
-        maturity: "prototype"
+        status: "implemented"
+        maturity: "production_grade"
         invariants: ["I-CALPROP-002"]
-        details: "Supports initializing CALDAV:supported-calendar-component-set on MKCALENDAR (VEVENT, VTODO, VJOURNAL, VFREEBUSY; canonicalized and persisted in properties), protects it from PROPPATCH (403 cannot-modify-protected-property), returns the stored set on PROPFIND (defaulting to VEVENT/VTODO/VJOURNAL when omitted), and enforces CALDAV:supported-calendar-component on PUT/COPY/MOVE when initialized via MKCALENDAR. Remaining gaps (xfailed in test_caldav_calprop_compliance.py): bare DAV:allprop still includes supported-calendar-component-set (RFC 4791 §5.2.3 SHOULD NOT), and default calendars advertise VEVENT/VTODO/VJOURNAL while still accepting VFREEBUSY."
+        details: "Supports initializing CALDAV:supported-calendar-component-set on MKCALENDAR (VEVENT, VTODO, VJOURNAL, VFREEBUSY; canonicalized and persisted in properties), protects it from PROPPATCH (403 cannot-modify-protected-property), excludes it from bare DAV:allprop (RFC 4791 §5.2.3 SHOULD NOT), returns the stored set on explicit PROPFIND or allprop+include (defaulting to VEVENT/VTODO/VJOURNAL when omitted), and enforces CALDAV:supported-calendar-component against the advertised set on PUT/COPY/MOVE."
 
   - id: "5.2.4"
     title: "CALDAV:supported-calendar-data Property"
@@ -150,7 +150,7 @@ sections:
         status: "partially_implemented"
         maturity: "prototype"
         invariants: ["I-PRECOND-005", "I-COPYMOVE-003"]
-        details: "Enforces valid-calendar-data, valid-calendar-object-resource (on PUT, and on COPY/MOVE into restricted collections), supported-calendar-component (when initialized via MKCALENDAR), no-uid-conflict, and max-resource-size; supported-calendar-data, unconditional COPY/MOVE validate_calendar_object (#246), and collection COPY/MOVE calendar-collection-location-ok remain."
+        details: "Enforces valid-calendar-data, valid-calendar-object-resource (unconditionally on PUT, COPY, and MOVE), supported-calendar-component (against the persisted or default advertised set), no-uid-conflict, and max-resource-size; supported-calendar-data (#246) and collection COPY/MOVE calendar-collection-location-ok remain."
 
   - id: "6.1"
     title: "Calendaring Privilege (WebDAV ACL Adherence)"

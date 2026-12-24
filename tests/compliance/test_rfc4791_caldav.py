@@ -572,7 +572,11 @@ async def test_rfc4791_mkcalendar_supported_component_set(
     fb_err = ET.fromstring(await fb_rej.read())
     assert fb_err.tag == qname(DAV, "error")
     assert fb_err.find(qname(CALDAV, "supported-calendar-component")) is not None
-    # Default calendar without explicit property still accepts VFREEBUSY
+    # Default calendar advertises VEVENT/VTODO/VJOURNAL and rejects VFREEBUSY
+    default_fb_rej = await harness.test_client.put("/mixed/fb.ics", data=vfreebusy)
+    assert default_fb_rej.status == 403
+    default_fb_err = ET.fromstring(await default_fb_rej.read())
+    assert default_fb_err.tag == qname(DAV, "error")
     assert (
-        await harness.test_client.put("/mixed/fb.ics", data=vfreebusy)
-    ).status == 201
+        default_fb_err.find(qname(CALDAV, "supported-calendar-component")) is not None
+    )

@@ -304,6 +304,7 @@ PROPERTY_SPECS: dict[PropertyTag, PropertySpec] = {
     ),
     PropertyTag(CALDAV, CalDavProp.SUPPORTED_CALENDAR_COMPONENT_SET): PropertySpec(
         resolver=_resolve_supported_calendar_component_set,
+        include_in_allprop=False,
         protected=True,
     ),
     PropertyTag(CALDAV, CalDavProp.MAX_RESOURCE_SIZE): PropertySpec(
