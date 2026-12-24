@@ -481,3 +481,108 @@ async def test_sqlite_principal_store_db_default_precedence_and_empty_user_id(
             await store2.get_principal("")
     finally:
         await store2.close()
+
+
+@pytest.mark.asyncio
+async def test_sqlite_principal_store_restart_does_not_clobber_rows(
+    tmp_path: Path,
+) -> None:
+    """Reopening a populated DB with initial_principals preserves edits and is_default."""
+    db_file = tmp_path / "no_clobber.db"
+    alice_v1 = PrincipalInfo(
+        user_id="alice",
+        principal_path="/principals/alice/",
+        calendar_home_path="/alice/",
+        email="mailto:alice@old.example.com",
+        display_name="Alice Old",
+    )
+    alice_v2 = PrincipalInfo(
+        user_id="alice",
+        principal_path="/principals/alice/",
+        calendar_home_path="/alice/",
+        email="mailto:alice@new.example.com",
+        display_name="Alice New",
+    )
+    bob = PrincipalInfo(
+        user_id="bob",
+        principal_path="/principals/bob/",
+        calendar_home_path="/bob/",
+        email="mailto:bob@example.com",
+    )
+
+    store1 = SQLitePrincipalStore(
+        db_path=db_file, default_user_id="alice", initial_principals=[alice_v1]
+    )
+    try:
+        await store1.add_principal(alice_v2, is_default=False)
+        await store1.add_principal(bob, is_default=True)
+    finally:
+        await store1.close()
+
+    store2 = SQLitePrincipalStore(
+        db_path=db_file, default_user_id="alice", initial_principals=[alice_v1]
+    )
+    try:
+        reloaded = await store2.get_principal("alice")
+        assert reloaded == alice_v2
+        assert (await store2.get_principal()).user_id == "bob"
+    finally:
+        await store2.close()
+
+
+@pytest.mark.asyncio
+async def test_sqlite_principal_store_is_default_single_source_of_truth(
+    tmp_path: Path,
+) -> None:
+    """Empty store raises KeyError; default_user_id does not override all is_default=0 rows."""
+    db_file = tmp_path / "default_truth.db"
+    alice = PrincipalInfo(
+        user_id="alice",
+        principal_path="/principals/alice/",
+        calendar_home_path="/alice/",
+        email="mailto:alice@example.com",
+    )
+    bob = PrincipalInfo(
+        user_id="bob",
+        principal_path="/principals/bob/",
+        calendar_home_path="/bob/",
+        email="mailto:bob@example.com",
+    )
+
+    empty_store = SQLitePrincipalStore(db_path=db_file, default_user_id="bob")
+    try:
+        with pytest.raises(KeyError, match="No default principal found"):
+            await empty_store.get_principal()
+        await empty_store.add_principal(alice, is_default=False)
+        await empty_store.add_principal(bob, is_default=False)
+        assert (await empty_store.get_principal()).user_id == "alice"
+    finally:
+        await empty_store.close()
+
+
+@pytest.mark.asyncio
+async def test_sqlite_principal_store_create_single_user_disk_path(
+    tmp_path: Path,
+) -> None:
+    """create_single_user accepts db_path and persists the principal across restarts."""
+    db_file = tmp_path / "single_user.db"
+    store1 = SQLitePrincipalStore.create_single_user(
+        user_id="alice",
+        principal_path="/principals/alice/",
+        calendar_home_path="/alice/",
+        email="mailto:alice@example.com",
+        display_name="Alice",
+        db_path=db_file,
+    )
+    try:
+        assert (await store1.get_principal()).user_id == "alice"
+    finally:
+        await store1.close()
+
+    store2 = SQLitePrincipalStore(db_path=db_file)
+    try:
+        p = await store2.get_principal()
+        assert p.user_id == "alice"
+        assert p.display_name == "Alice"
+    finally:
+        await store2.close()

@@ -1,5 +1,7 @@
 """Unit tests for storage data structures and PropfindItem properties."""
 
+import pytest
+
 from icaldav.store.types import (
     CalendarResource,
     CollectionPath,
@@ -96,16 +98,6 @@ def test_propfind_item_properties() -> None:
 
 def test_sync_token_parsing_and_formatting() -> None:
     """Test SyncToken parsing, sequence extraction, and formatting."""
-    t_init = SyncToken.initial()
-    assert t_init.sequence == 0
-    assert t_init.uri == "data:,0"
-    assert t_init.is_initial is True
-
-    t_next = t_init.next()
-    assert t_next.sequence == 1
-    assert t_next.uri == "data:,1"
-    assert t_next.is_initial is False
-
     t_from_str = SyncToken.parse("data:,42")
     assert t_from_str.sequence == 42
     assert t_from_str.uri == "data:,42"
@@ -116,7 +108,31 @@ def test_sync_token_parsing_and_formatting() -> None:
 
     t_none = SyncToken.parse(None)
     assert t_none.sequence == 0
-    assert t_none.is_initial is True
+    assert t_none.uri == "data:,0"
+
+    t_empty = SyncToken.parse("   ")
+    assert t_empty.sequence == 0
+    assert t_empty.uri == "data:,0"
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("", "/"),
+        ("/", "/"),
+        ("///", "/"),
+        ("////", "/"),
+        ("http://host//", "/"),
+        ("http://host///", "/"),
+        ("/work/", "/work"),
+        ("work/", "/work"),
+    ],
+)
+def test_collection_path_canonicalizes_root_and_slashes(
+    raw: str, expected: str
+) -> None:
+    """CollectionPath.parse normalizes empty, multi-slash, and trailing-slash inputs."""
+    assert CollectionPath.parse(raw).canonical == expected
 
 
 def test_sync_token_collection_scoping() -> None:

@@ -8,7 +8,7 @@ RFC References:
 
 from __future__ import annotations
 
-from icaldav.store.sqlite_principal import SQLitePrincipalStore
+from icaldav.store.sqlite_principal import _SQLitePrincipalStoreBase
 from icaldav.store.types import PrincipalInfo, PrincipalStore
 
 _DEFAULT_PRINCIPAL = PrincipalInfo(
@@ -20,7 +20,7 @@ _DEFAULT_PRINCIPAL = PrincipalInfo(
 )
 
 
-class InMemoryPrincipalStore(SQLitePrincipalStore):
+class InMemoryPrincipalStore(_SQLitePrincipalStoreBase):
     """In-memory principal store backed by an inline SQLite ``:memory:`` database."""
 
     def __init__(
