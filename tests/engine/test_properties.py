@@ -10,7 +10,9 @@ from icaldav.engine.models import (
     ExpandPropertyQuery,
     PrincipalSearchQuery,
     PropertyExpandSpec,
+    PropfindMode,
     PropfindQuery,
+    PropfindRequest,
     SearchCriteria,
     SpecialPropertyValue,
 )
@@ -21,6 +23,7 @@ from icaldav.engine.properties import (
     evaluate_expand_property,
     evaluate_principal_search,
     evaluate_propfind,
+    required_privileges_for_propfind,
 )
 from icaldav.engine.proppatch import (
     COLLECTION_ONLY_CALDAV_PROPERTIES,
@@ -64,7 +67,7 @@ async def test_evaluate_propfind_root() -> None:
     query = PropfindQuery(
         href="/",
         depth=0,
-        requested_props=None,
+        request=PropfindRequest(mode=PropfindMode.ALLPROP),
         user_id="user",
     )
     result = await evaluate_propfind(store, p_store, query)
@@ -94,11 +97,14 @@ async def test_evaluate_propfind_principal() -> None:
     query = PropfindQuery(
         href="/principals/user/",
         depth=0,
-        requested_props=[
-            PropertyTag(DAV, "resourcetype"),
-            PropertyTag(DAV, "displayname"),
-            PropertyTag(DAV, "nonexistent"),
-        ],
+        request=PropfindRequest(
+            mode=PropfindMode.PROP,
+            props=(
+                PropertyTag(DAV, "resourcetype"),
+                PropertyTag(DAV, "displayname"),
+                PropertyTag(DAV, "nonexistent"),
+            ),
+        ),
         user_id="user",
     )
     result = await evaluate_propfind(store, p_store, query)
@@ -135,10 +141,13 @@ async def test_evaluate_propfind_principal_without_displayname() -> None:
     query = PropfindQuery(
         href="/principals/user/",
         depth=0,
-        requested_props=[
-            PropertyTag(DAV, "resourcetype"),
-            PropertyTag(DAV, "displayname"),
-        ],
+        request=PropfindRequest(
+            mode=PropfindMode.PROP,
+            props=(
+                PropertyTag(DAV, "resourcetype"),
+                PropertyTag(DAV, "displayname"),
+            ),
+        ),
         user_id="user",
     )
     result = await evaluate_propfind(store, p_store, query)
@@ -175,7 +184,7 @@ async def test_evaluate_propfind_calendar_collection() -> None:
     query_d0 = PropfindQuery(
         href="/work/",
         depth=0,
-        requested_props=None,
+        request=PropfindRequest(mode=PropfindMode.ALLPROP),
         user_id="user",
     )
     result_d0 = await evaluate_propfind(store, p_store, query_d0)
@@ -189,10 +198,13 @@ async def test_evaluate_propfind_calendar_collection() -> None:
     query_d1 = PropfindQuery(
         href="/work/",
         depth=1,
-        requested_props=[
-            PropertyTag(DAV, "getetag"),
-            PropertyTag(DAV, "resourcetype"),
-        ],
+        request=PropfindRequest(
+            mode=PropfindMode.PROP,
+            props=(
+                PropertyTag(DAV, "getetag"),
+                PropertyTag(DAV, "resourcetype"),
+            ),
+        ),
         user_id="user",
     )
     result_d1 = await evaluate_propfind(store, p_store, query_d1)
@@ -220,7 +232,9 @@ async def test_evaluate_propfind_resource() -> None:
     query = PropfindQuery(
         href="/work/event1.ics",
         depth=0,
-        requested_props=[PropertyTag(DAV, "getetag")],
+        request=PropfindRequest(
+            mode=PropfindMode.PROP, props=(PropertyTag(DAV, "getetag"),)
+        ),
         user_id="user",
     )
     result = await evaluate_propfind(store, p_store, query)
@@ -237,7 +251,7 @@ async def test_evaluate_propfind_missing_resource() -> None:
     query = PropfindQuery(
         href="/work/missing.ics",
         depth=0,
-        requested_props=None,
+        request=PropfindRequest(mode=PropfindMode.ALLPROP),
         user_id="user",
     )
     with pytest.raises(FileNotFoundError):
@@ -285,7 +299,12 @@ async def test_engine_supported_calendar_component_set_includes_vjournal() -> No
     result = await evaluate_propfind(
         store,
         p_store,
-        PropfindQuery(href="/work/", depth=0, requested_props=[comp_tag], user_id=None),
+        PropfindQuery(
+            href="/work/",
+            depth=0,
+            request=PropfindRequest(mode=PropfindMode.PROP, props=(comp_tag,)),
+            user_id=None,
+        ),
     )
     assert result.responses[0].propstats[0].properties[comp_tag] == [
         "VEVENT",
@@ -311,7 +330,12 @@ async def test_evaluate_propfind_max_resource_size_and_prefetched_resources() ->
     result = await evaluate_propfind(
         store,
         p_store,
-        PropfindQuery(href="/work/", depth=1, requested_props=[mrs_tag], user_id=None),
+        PropfindQuery(
+            href="/work/",
+            depth=1,
+            request=PropfindRequest(mode=PropfindMode.PROP, props=(mrs_tag,)),
+            user_id=None,
+        ),
         max_resource_size=65536,
         resources=[],
     )
@@ -375,7 +399,12 @@ async def test_evaluate_propfind_supported_report_set_by_kind(
     result = await evaluate_propfind(
         store,
         p_store,
-        PropfindQuery(href=href, depth=0, requested_props=[srs_tag], user_id=None),
+        PropfindQuery(
+            href=href,
+            depth=0,
+            request=PropfindRequest(mode=PropfindMode.PROP, props=(srs_tag,)),
+            user_id=None,
+        ),
     )
     assert len(result.responses) == 1
     assert len(result.responses[0].propstats) == 1
@@ -413,7 +442,12 @@ async def test_evaluate_propfind_allprop_omits_404_propstat(
     result = await evaluate_propfind(
         store,
         p_store,
-        PropfindQuery(href=href, depth=0, requested_props=None, user_id=None),
+        PropfindQuery(
+            href=href,
+            depth=0,
+            request=PropfindRequest(mode=PropfindMode.ALLPROP),
+            user_id=None,
+        ),
     )
     assert len(result.responses) == 1
     propstats = result.responses[0].propstats
@@ -710,7 +744,10 @@ async def test_propfind_principals_collection_and_unknown_principal() -> None:
         PropfindQuery(
             href="/principals/",
             depth=0,
-            requested_props=[PropertyTag(DAV, DavProp.RESOURCETYPE)],
+            request=PropfindRequest(
+                mode=PropfindMode.PROP,
+                props=(PropertyTag(DAV, DavProp.RESOURCETYPE),),
+            ),
             user_id="user",
         ),
     )
@@ -725,7 +762,10 @@ async def test_propfind_principals_collection_and_unknown_principal() -> None:
             PropfindQuery(
                 href="/principals/unknown/",
                 depth=0,
-                requested_props=[PropertyTag(DAV, DavProp.RESOURCETYPE)],
+                request=PropfindRequest(
+                    mode=PropfindMode.PROP,
+                    props=(PropertyTag(DAV, DavProp.RESOURCETYPE),),
+                ),
                 user_id="user",
             ),
             owner_href="/principals/user/",
@@ -776,7 +816,10 @@ async def test_evaluate_propfind_owner_requires_explicit_owner_href() -> None:
     p_store = InMemoryPrincipalStore()
     owner_tag = PropertyTag(DAV, "owner")
     query = PropfindQuery(
-        href="/", depth=0, requested_props=[owner_tag], user_id="user"
+        href="/",
+        depth=0,
+        request=PropfindRequest(mode=PropfindMode.PROP, props=(owner_tag,)),
+        user_id="user",
     )
 
     unowned = await evaluate_propfind(store, p_store, query)
@@ -812,7 +855,7 @@ async def test_evaluate_propfind_sentinels_and_empty_acl() -> None:
         PropfindQuery(
             href="/work/",
             depth=0,
-            requested_props=requested,
+            request=PropfindRequest(mode=PropfindMode.PROP, props=tuple(requested)),
             user_id=None,
         ),
         owner_href="/principals/alice/",
@@ -846,6 +889,207 @@ def test_property_specs_drive_proppatch_registries() -> None:
     assert PropertyTag(CALDAV, "calendar-timezone") in COLLECTION_ONLY_CALDAV_PROPERTIES
     for tag in COLLECTION_ONLY_CALDAV_PROPERTIES:
         assert not PROPERTY_SPECS[tag].include_in_allprop
+
+
+async def _make_work_calendar_with_principals(
+    *,
+    work_acl: list[AccessControlEntry] | None = None,
+    work_props: dict[PropertyTag, str] | None = None,
+) -> tuple[MemoryStore, InMemoryPrincipalStore]:
+    """Create a MemoryStore with `/work/` and Alice/Bob principals."""
+    alice = PrincipalInfo(
+        user_id="alice",
+        principal_path="/principals/alice/",
+        calendar_home_path="/calendars/alice/",
+        email="mailto:alice@example.com",
+    )
+    bob = PrincipalInfo(
+        user_id="bob",
+        principal_path="/principals/bob/",
+        calendar_home_path="/calendars/bob/",
+        email="mailto:bob@example.com",
+    )
+    store = MemoryStore()
+    p_store = InMemoryPrincipalStore(principals=[alice, bob])
+    await store.create_collection("/work")
+    if work_props is not None:
+        await store.set_properties(CollectionPath.parse("/work/"), work_props)
+    if work_acl is not None:
+        await store.set_acl("/work/", serialize_acl(work_acl))
+    return store, p_store
+
+
+async def test_evaluate_propfind_propname_includes_live_and_dead_props() -> None:
+    """propname lists defined live (even non-allprop) and stored dead props as NAME_ONLY."""
+    store, p_store = await _make_work_calendar_with_principals(
+        work_props={
+            PropertyTag(CALDAV, "calendar-description"): "Team calendar",
+            PropertyTag("urn:example", "custom"): "value",
+        }
+    )
+    await store.save_resource(
+        CalendarResource(
+            path=ResourcePath.parse("/work/ev.ics"),
+            etag="etag-1",
+            ics_data=SAMPLE_VEVENT,
+        )
+    )
+
+    ms = await evaluate_propfind(
+        store,
+        p_store,
+        PropfindQuery(
+            href="/work/",
+            depth=1,
+            request=PropfindRequest(mode=PropfindMode.PROPNAME),
+            user_id="alice",
+        ),
+        owner_href="/principals/alice/",
+        max_resource_size=4096,
+    )
+    assert [r.href for r in ms.responses] == ["/work/", "/work/ev.ics"]
+    coll_props = ms.responses[0].propstats[0].properties
+    res_props = ms.responses[1].propstats[0].properties
+    assert all(v is SpecialPropertyValue.NAME_ONLY for v in coll_props.values())
+    assert all(v is SpecialPropertyValue.NAME_ONLY for v in res_props.values())
+    assert {
+        PropertyTag(DAV, DavProp.RESOURCETYPE),
+        PropertyTag(DAV, DavProp.OWNER),
+        PropertyTag(DAV, DavProp.ACL),
+        PropertyTag(DAV, DavProp.CURRENT_USER_PRIVILEGE_SET),
+        PropertyTag(DAV, DavProp.LOCKDISCOVERY),
+        PropertyTag(CALDAV, "max-resource-size"),
+        PropertyTag(CALDAV, "calendar-description"),
+        PropertyTag("urn:example", "custom"),
+    }.issubset(coll_props)
+    assert PropertyTag(CALDAV, "calendar-timezone") not in coll_props
+    assert PropertyTag(DAV, DavProp.GETETAG) in res_props
+    assert PropertyTag(CALDAV, "max-resource-size") not in res_props
+
+
+async def test_evaluate_propfind_propname_omits_restricted_acl_props_per_target() -> (
+    None
+):
+    """propname keeps DAV:read props even without owner_href and omits restricted ACL props when denied."""
+    store, p_store = await _make_work_calendar_with_principals(
+        work_acl=[
+            AccessControlEntry(
+                principal_href="/principals/bob/",
+                grant=(PropertyTag(DAV, DavPrivilege.READ),),
+            )
+        ]
+    )
+
+    ms_bob = await evaluate_propfind(
+        store,
+        p_store,
+        PropfindQuery(
+            href="/work/",
+            depth=0,
+            request=PropfindRequest(mode=PropfindMode.PROPNAME),
+            user_id="bob",
+        ),
+        owner_href="/principals/alice/",
+    )
+    bob_props = ms_bob.responses[0].propstats[0].properties
+    assert PropertyTag(DAV, DavProp.RESOURCETYPE) in bob_props
+    assert PropertyTag(DAV, DavProp.ACL) not in bob_props
+    assert PropertyTag(DAV, DavProp.CURRENT_USER_PRIVILEGE_SET) not in bob_props
+
+    # Direct engine call with owner_href=None still exposes DAV:read properties.
+    ms_unowned = await evaluate_propfind(
+        store,
+        p_store,
+        PropfindQuery(
+            href="/",
+            depth=0,
+            request=PropfindRequest(mode=PropfindMode.PROPNAME),
+            user_id=None,
+        ),
+    )
+    unowned_props = ms_unowned.responses[0].propstats[0].properties
+    assert PropertyTag(DAV, DavProp.RESOURCETYPE) in unowned_props
+    assert PropertyTag(DAV, DavProp.ACL) not in unowned_props
+    assert PropertyTag(DAV, DavProp.CURRENT_USER_PRIVILEGE_SET) not in unowned_props
+
+
+async def test_evaluate_propfind_allprop_with_include() -> None:
+    """allprop + include adds requested live/dead props, omits duplicates, and reports 403/404."""
+    custom_acl = [
+        AccessControlEntry(
+            principal_href="/principals/alice/",
+            grant=(PropertyTag(DAV, DavPrivilege.ALL),),
+        ),
+        AccessControlEntry(
+            principal_href="/principals/bob/",
+            grant=(PropertyTag(DAV, DavPrivilege.READ),),
+        ),
+    ]
+    store, p_store = await _make_work_calendar_with_principals(
+        work_acl=custom_acl,
+        work_props={PropertyTag(CALDAV, "calendar-description"): "Shared"},
+    )
+
+    include = (
+        PropertyTag(DAV, DavProp.DISPLAYNAME),
+        PropertyTag(DAV, DavProp.OWNER),
+        PropertyTag(CALDAV, "calendar-description"),
+        PropertyTag(CALDAV, "max-resource-size"),
+        PropertyTag(DAV, DavProp.ACL),
+        PropertyTag("urn:example", "missing"),
+    )
+    ms_alice = await evaluate_propfind(
+        store,
+        p_store,
+        PropfindQuery(
+            href="/work/",
+            depth=0,
+            request=PropfindRequest(mode=PropfindMode.ALLPROP, props=include),
+            user_id="alice",
+        ),
+        owner_href="/principals/alice/",
+        max_resource_size=8192,
+    )
+    by_status = {b.status_code: b.properties for b in ms_alice.responses[0].propstats}
+    assert set(by_status) == {200, 404}
+    assert by_status[200][PropertyTag(DAV, DavProp.OWNER)] == "/principals/alice/"
+    assert by_status[200][PropertyTag(CALDAV, "calendar-description")] == "Shared"
+    assert by_status[200][PropertyTag(CALDAV, "max-resource-size")] == "8192"
+    assert by_status[200][PropertyTag(DAV, DavProp.ACL)] == custom_acl
+    assert by_status[404] == {PropertyTag("urn:example", "missing"): None}
+
+    ms_bob = await evaluate_propfind(
+        store,
+        p_store,
+        PropfindQuery(
+            href="/work/",
+            depth=0,
+            request=PropfindRequest(mode=PropfindMode.ALLPROP, props=include),
+            user_id="bob",
+        ),
+        owner_href="/principals/alice/",
+        max_resource_size=8192,
+    )
+    bob_by_status = {b.status_code: b.properties for b in ms_bob.responses[0].propstats}
+    assert set(bob_by_status) == {200, 403, 404}
+    assert PropertyTag(DAV, DavProp.ACL) not in bob_by_status[200]
+    assert bob_by_status[403] == {PropertyTag(DAV, DavProp.ACL): None}
+    assert bob_by_status[404] == {PropertyTag("urn:example", "missing"): None}
+
+
+def test_required_privileges_for_propfind_deduplicates_read() -> None:
+    """PROPNAME requires only DAV:read; ALLPROP deduplicates DAV:read alongside include privs."""
+    read_priv = PropertyTag(DAV, DavPrivilege.READ)
+    read_acl = PropertyTag(DAV, DavPrivilege.READ_ACL)
+    assert required_privileges_for_propfind(
+        PropfindRequest(mode=PropfindMode.PROPNAME)
+    ) == (read_priv,)
+    assert required_privileges_for_propfind(
+        PropfindRequest(
+            mode=PropfindMode.ALLPROP,
+            props=(PropertyTag(DAV, DavProp.OWNER), PropertyTag(DAV, DavProp.ACL)),
+        )
+    ) == (read_priv, read_acl)
 
 
 @pytest.mark.parametrize(

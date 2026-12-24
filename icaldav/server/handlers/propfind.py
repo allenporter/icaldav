@@ -7,10 +7,10 @@ RFC Reference:
 
 from aiohttp import web
 
-from icaldav.engine.models import PropfindQuery
+from icaldav.engine.models import PropfindMode, PropfindQuery
 from icaldav.engine.properties import (
     evaluate_propfind,
-    required_privileges_for_props,
+    required_privileges_for_propfind,
 )
 from icaldav.server.access import (
     canonical_target_href,
@@ -21,8 +21,11 @@ from icaldav.server.access import (
 )
 from icaldav.server.context import ServerContext
 from icaldav.server.http import parse_depth_header, xml_response
-from icaldav.store.types import CollectionPath
+from icaldav.store.types import CollectionPath, PropertyTag
+from icaldav.xml.namespaces import DAV, DavPrivilege
 from icaldav.xml.propfind import build_propfind_response_xml, parse_propfind_request
+
+_READ_PRIV = PropertyTag(DAV, DavPrivilege.READ)
 
 
 class PropfindHandler:
@@ -42,23 +45,30 @@ class PropfindHandler:
         """Execute a PROPFIND request against root, collection, or resource."""
         body_bytes = await request.read()
         try:
-            requested_props = parse_propfind_request(body_bytes)
+            propfind_req = parse_propfind_request(body_bytes)
         except ValueError as err:
             return web.Response(status=400, text=str(err))
         depth_str = parse_depth_header(request, default=default_depth)
 
         depth = 0 if depth_str == "0" else 1
-        required_privs = required_privileges_for_props(requested_props)
+        required_privs = required_privileges_for_propfind(propfind_req)
         await check_privileges(
             request, self.ctx, [(href, priv) for priv in required_privs]
         )
 
+        # For allprop/propname, include every readable member and let evaluation
+        # omit or 403 restricted included properties per resource (RFC 4918 §9.1).
+        child_privs = (
+            (_READ_PRIV,)
+            if propfind_req.mode in (PropfindMode.ALLPROP, PropfindMode.PROPNAME)
+            else required_privs
+        )
         child_resources = (
             await filter_collection_resources(
                 request,
                 self.ctx,
                 CollectionPath.parse(href),
-                required_privs,
+                child_privs,
                 require_all=True,
             )
             if is_collection and depth > 0
@@ -68,7 +78,7 @@ class PropfindHandler:
         query = PropfindQuery(
             href=href,
             depth=depth,
-            requested_props=requested_props,
+            request=propfind_req,
             user_id=current_user(request),
         )
         owner_href = await resolve_owner_href(self.ctx)

@@ -5,10 +5,27 @@ import xml.etree.ElementTree as ET
 import pytest
 from aiohttp.test_utils import TestClient, TestServer
 
+from icaldav.engine.acl import AccessControlEntry, serialize_acl
 from icaldav.server.router import create_app
 from icaldav.store.memory import MemoryStore
+from icaldav.store.principal import InMemoryPrincipalStore, PrincipalInfo
+from icaldav.store.types import (
+    CalendarResource,
+    CollectionPath,
+    PropertyTag,
+    ResourcePath,
+)
 from icaldav.xml.codec import MAX_XML_DEPTH
-from icaldav.xml.namespaces import CALDAV, DAV, CalDavReport, DavProp, DavReport, qname
+from icaldav.xml.namespaces import (
+    CALDAV,
+    DAV,
+    CalDavProp,
+    CalDavReport,
+    DavPrivilege,
+    DavProp,
+    DavReport,
+    qname,
+)
 
 
 async def test_root_propfind_autodiscovery() -> None:
@@ -222,3 +239,194 @@ async def test_propfind_supported_report_set_matches_implemented_reports(
 
         expand_resp = await client.request("REPORT", target, data=expand_body)
         assert expand_resp.status == 207
+
+
+async def _setup_bob_work_store(
+    bob_grants: tuple[PropertyTag, ...],
+    *,
+    with_description: bool = False,
+) -> tuple[MemoryStore, InMemoryPrincipalStore]:
+    """Create a store with Alice as owner, Bob granted `bob_grants` on `/work/`."""
+    store = MemoryStore()
+    p_store = InMemoryPrincipalStore(
+        principals=[
+            PrincipalInfo(
+                user_id="alice",
+                principal_path="/principals/alice/",
+                calendar_home_path="/calendars/alice/",
+                email="mailto:alice@example.com",
+            ),
+            PrincipalInfo(
+                user_id="bob",
+                principal_path="/principals/bob/",
+                calendar_home_path="/calendars/bob/",
+                email="mailto:bob@example.com",
+            ),
+        ]
+    )
+    await store.create_collection("/work")
+    if with_description:
+        await store.set_properties(
+            CollectionPath.parse("/work/"),
+            {PropertyTag(CALDAV, CalDavProp.CALENDAR_DESCRIPTION): "Work"},
+        )
+    await store.set_acl(
+        "/work/",
+        serialize_acl(
+            [AccessControlEntry(principal_href="/principals/bob/", grant=bob_grants)]
+        ),
+    )
+    return store, p_store
+
+
+async def test_propfind_propname_returns_empty_names_and_respects_acl() -> None:
+    """RFC 4918 §9.1: propname returns empty property names and omits restricted ACL props when denied."""
+    store, p_store = await _setup_bob_work_store(
+        (PropertyTag(DAV, DavPrivilege.READ),),
+        with_description=True,
+    )
+    app = create_app(
+        store,
+        principal_store=p_store,
+        owner_href="/principals/alice/",
+        default_user="bob",
+    )
+    propname_body = (
+        b'<?xml version="1.0"?><D:propfind xmlns:D="DAV:"><D:propname/></D:propfind>'
+    )
+    async with TestClient(TestServer(app)) as client:
+        resp = await client.request(
+            "PROPFIND", "/work/", data=propname_body, headers={"Depth": "0"}
+        )
+        assert resp.status == 207
+        root = ET.fromstring(await resp.read())
+        propstats = root.findall(f".//{qname(DAV, 'propstat')}")
+        assert [ps.findtext(qname(DAV, "status")) for ps in propstats] == [
+            "HTTP/1.1 200 OK"
+        ]
+        prop = propstats[0].find(qname(DAV, "prop"))
+        assert prop is not None
+        assert all(len(child) == 0 and child.text is None for child in prop)
+        tags = {child.tag for child in prop}
+        assert qname(DAV, DavProp.OWNER) in tags
+        assert qname(CALDAV, CalDavProp.CALENDAR_DESCRIPTION) in tags
+        assert qname(DAV, DavProp.ACL) not in tags
+        assert qname(DAV, DavProp.CURRENT_USER_PRIVILEGE_SET) not in tags
+
+
+async def test_propfind_allprop_include_depth1_preserves_readable_child() -> None:
+    """allprop + include returns included props, 404 for missing, and keeps readable Depth:1 children."""
+    store, p_store = await _setup_bob_work_store(
+        (
+            PropertyTag(DAV, DavPrivilege.READ),
+            PropertyTag(DAV, DavPrivilege.READ_ACL),
+        ),
+        with_description=True,
+    )
+    app = create_app(
+        store,
+        principal_store=p_store,
+        owner_href="/principals/alice/",
+        default_user="bob",
+    )
+    ics = b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:inc-1\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+    await store.save_resource(
+        CalendarResource(
+            path=ResourcePath.parse("/work/ev.ics"),
+            etag="etag-1",
+            ics_data=ics.decode(),
+        )
+    )
+    await store.set_acl(
+        "/work/ev.ics",
+        serialize_acl(
+            [
+                AccessControlEntry(
+                    principal_href="/principals/bob/",
+                    grant=(PropertyTag(DAV, DavPrivilege.READ),),
+                )
+            ]
+        ),
+    )
+    include_body = (
+        b'<?xml version="1.0"?>'
+        b'<D:propfind xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">'
+        b"<D:allprop/>"
+        b"<D:include><D:owner/><D:acl/><C:calendar-description/><D:missing/></D:include>"
+        b"</D:propfind>"
+    )
+    async with TestClient(TestServer(app)) as client:
+        resp = await client.request(
+            "PROPFIND", "/work/", data=include_body, headers={"Depth": "1"}
+        )
+        assert resp.status == 207
+        root = ET.fromstring(await resp.read())
+        responses = root.findall(qname(DAV, "response"))
+        hrefs = [r.findtext(qname(DAV, "href")) for r in responses]
+        assert hrefs == ["/work/", "/work/ev.ics"]
+        coll_ps = responses[0].findall(qname(DAV, "propstat"))
+        assert [ps.findtext(qname(DAV, "status")) for ps in coll_ps] == [
+            "HTTP/1.1 200 OK",
+            "HTTP/1.1 404 Not Found",
+        ]
+        coll_200 = coll_ps[0].find(qname(DAV, "prop"))
+        assert coll_200 is not None
+        assert (
+            coll_200.findtext(f"{qname(DAV, DavProp.OWNER)}/{qname(DAV, 'href')}")
+            == "/principals/alice/"
+        )
+        assert coll_200.find(qname(DAV, DavProp.ACL)) is not None
+        assert (
+            coll_200.findtext(qname(CALDAV, CalDavProp.CALENDAR_DESCRIPTION)) == "Work"
+        )
+        coll_404 = coll_ps[1].find(qname(DAV, "prop"))
+        assert coll_404 is not None
+        assert coll_404.find(qname(DAV, "missing")) is not None
+
+        ev_ps = responses[1].findall(qname(DAV, "propstat"))
+        assert [ps.findtext(qname(DAV, "status")) for ps in ev_ps] == [
+            "HTTP/1.1 200 OK",
+            "HTTP/1.1 403 Forbidden",
+            "HTTP/1.1 404 Not Found",
+        ]
+        ev_200 = ev_ps[0].find(qname(DAV, "prop"))
+        assert ev_200 is not None
+        assert ev_200.find(qname(DAV, DavProp.GETETAG)) is not None
+        assert ev_200.find(qname(DAV, DavProp.ACL)) is None
+        ev_403 = ev_ps[1].find(qname(DAV, "prop"))
+        assert ev_403 is not None
+        assert ev_403.find(qname(DAV, DavProp.ACL)) is not None
+
+
+@pytest.mark.parametrize(
+    "bad_body",
+    [
+        b'<D:propfind xmlns:D="DAV:"><D:allprop/><D:propname/></D:propfind>',
+        b'<D:propfind xmlns:D="DAV:"><D:include><D:owner/></D:include></D:propfind>',
+        b'<D:propfind xmlns:D="DAV:"><D:expired-props/></D:propfind>',
+        b'<wrong xmlns="urn:other"><allprop/></wrong>',
+    ],
+    ids=["allprop-and-propname", "include-alone", "unknown-dav-child", "wrong-root"],
+)
+async def test_propfind_invalid_body_returns_400(bad_body: bytes) -> None:
+    """Invalid PROPFIND bodies return 400 Bad Request per RFC 4918 §14.20 and Appendix A."""
+    store = MemoryStore()
+    app = create_app(store, default_user="user")
+    async with TestClient(TestServer(app)) as client:
+        resp = await client.request("PROPFIND", "/", data=bad_body)
+        assert resp.status == 400
+
+
+async def test_propfind_allprop_include_acl_denied_on_target_returns_403() -> None:
+    """allprop + include requesting DAV:acl without DAV:read-acl on target returns 403."""
+    store, p_store = await _setup_bob_work_store((PropertyTag(DAV, DavPrivilege.READ),))
+    app = create_app(
+        store,
+        principal_store=p_store,
+        owner_href="/principals/alice/",
+        default_user="bob",
+    )
+    body = b'<D:propfind xmlns:D="DAV:"><D:allprop/><D:include><D:acl/></D:include></D:propfind>'
+    async with TestClient(TestServer(app)) as client:
+        resp = await client.request("PROPFIND", "/work/", data=body)
+        assert resp.status == 403

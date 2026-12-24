@@ -16,6 +16,8 @@ from typing import Any, Literal
 
 from icaldav.engine.models import (
     ExpandedPropertyValue,
+    PropfindMode,
+    PropfindRequest,
     SpecialPropertyValue,
     WebDavMultiStatus,
     WebDavResourceStatus,
@@ -24,6 +26,8 @@ from icaldav.store.types import PropertyTag, ResourcePath
 from icaldav.xml.acl import build_dav_acl_property
 from icaldav.xml.codec import (
     append_propstat,
+    assert_element_only,
+    assert_empty_element,
     decode_infoset,
     format_etag,
     format_http_status,
@@ -56,8 +60,11 @@ from icaldav.xml.namespaces import (
 )
 
 _LOGGER = logging.getLogger(__name__)
+_DAV_PREFIX = f"{{{DAV}}}"
 _DAV_PROPFIND = qname(DAV, DavTag.PROPFIND)
 _DAV_ALLPROP = qname(DAV, DavTag.ALLPROP)
+_DAV_INCLUDE = qname(DAV, DavTag.INCLUDE)
+_DAV_PROPNAME = qname(DAV, DavTag.PROPNAME)
 _SINGLE_HREF_PROPS = frozenset(
     {
         qname(DAV, DavProp.CURRENT_USER_PRINCIPAL),
@@ -166,25 +173,66 @@ def build_propfind_xml(props: Sequence[str] | None = None) -> bytes:
     return serialize_xml(root)
 
 
-def parse_propfind_request(xml_bytes: bytes) -> list[PropertyTag] | None:
-    """Parse a <DAV:propfind> XML request body to extract requested property names.
+def _parse_prop_tag_list(elem: ET.Element, label: str) -> tuple[PropertyTag, ...]:
+    """Parse empty namespace-qualified property names from `<DAV:prop>` or `<DAV:include>`."""
+    assert_element_only(elem, label)
+    tags: list[PropertyTag] = []
+    for child in elem:
+        assert_empty_element(child, child.tag)
+        tags.append(parse_clark_tag(child.tag))
+    # RFC 4918 §9.1: a property may appear only once in a PROPFIND response.
+    return tuple(dict.fromkeys(tags))
 
-    Returns:
-        A list of PropertyTag objects if explicit properties were requested in <DAV:prop>,
-        or None if <DAV:allprop/>, <DAV:propname/>, or no body was supplied.
+
+def _parse_single_propfind_child(child: ET.Element) -> PropfindRequest:
+    """Parse a single recognized `<DAV:propfind>` child element."""
+    if child.tag == _DAV_PROPNAME:
+        assert_empty_element(child, "DAV:propname")
+        return PropfindRequest(mode=PropfindMode.PROPNAME)
+    if child.tag == _DAV_ALLPROP:
+        assert_empty_element(child, "DAV:allprop")
+        return PropfindRequest(mode=PropfindMode.ALLPROP)
+    if child.tag == DAV_PROP:
+        return PropfindRequest(
+            mode=PropfindMode.PROP,
+            props=_parse_prop_tag_list(child, "DAV:prop"),
+        )
+    raise ValueError(f"Unexpected element in DAV:propfind: {child.tag!r}")
+
+
+def parse_propfind_request(xml_bytes: bytes) -> PropfindRequest:
+    """Parse and validate a `<DAV:propfind>` XML request body (RFC 4918 §9.1, §14.20).
+
+    Empty or whitespace-only request bodies are treated as `DAV:allprop` requests.
+    Unrecognized non-`DAV:` extension children are ignored per RFC 4918 §17 and
+    Appendix A.4; if none of the recognized `DAV:` forms remain, raises `ValueError`.
 
     Raises:
-        ValueError: If the body is malformed XML, contains forbidden DTD/entity
-            declarations, or exceeds the XML nesting depth limit.
+        ValueError: If the body is malformed XML, violates the `propfind` grammar,
+            contains forbidden DTD/entity declarations, or exceeds XML depth limits.
     """
-    root = parse_xml(xml_bytes, allow_empty=True)
-    if root is None or strip_ns(root.tag) != DavTag.PROPFIND:
-        return None
+    root = parse_xml(xml_bytes, expected_root=_DAV_PROPFIND, allow_empty=True)
+    if root is None:
+        return PropfindRequest(mode=PropfindMode.ALLPROP)
+    assert_element_only(root, "DAV:propfind")
 
-    for child in root:
-        if strip_ns(child.tag) == DavTag.PROP:
-            return [parse_clark_tag(prop.tag, default_ns=DAV) for prop in child]
-    return None
+    dav_children = [child for child in root if child.tag.startswith(_DAV_PREFIX)]
+    if len(dav_children) == 1:
+        return _parse_single_propfind_child(dav_children[0])
+    # RFC 4918 §17: element ordering is irrelevant unless otherwise stated.
+    if len(dav_children) == 2 and {c.tag for c in dav_children} == {
+        _DAV_ALLPROP,
+        _DAV_INCLUDE,
+    }:
+        by_tag = {c.tag: c for c in dav_children}
+        assert_empty_element(by_tag[_DAV_ALLPROP], "DAV:allprop")
+        return PropfindRequest(
+            mode=PropfindMode.ALLPROP,
+            props=_parse_prop_tag_list(by_tag[_DAV_INCLUDE], "DAV:include"),
+        )
+    raise ValueError(
+        "DAV:propfind must contain propname, allprop (with optional include), or prop"
+    )
 
 
 def _extract_hrefs(prop: ET.Element) -> list[str]:
@@ -482,6 +530,7 @@ def _build_response_element(response_ir: WebDavResourceStatus) -> ET.Element:
             (
                 _build_resolved_property_element(tag, val)
                 if block.status_code == 200
+                and val is not SpecialPropertyValue.NAME_ONLY
                 else ET.Element(qname_tag(tag))
             )
             for tag, val in block.properties.items()

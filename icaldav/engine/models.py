@@ -29,6 +29,9 @@ class SpecialPropertyValue(Enum):
     EMPTY_HREF = "empty_href"
     """Represents an empty optional-href property such as `<DAV:owner/>` or `<DAV:group/>`."""
 
+    NAME_ONLY = "name_only"
+    """Represents a 200 OK property name with no value for `<DAV:propname/>` (RFC 4918 §9.1)."""
+
 
 type BasePropertyValue = (
     str
@@ -153,6 +156,30 @@ class ReportResource:
         return extract_calendar_uid(self.ics_data)
 
 
+class PropfindMode(StrEnum):
+    """Selection mode for a WebDAV PROPFIND request (RFC 4918 §9.1, §14.20)."""
+
+    ALLPROP = "allprop"
+    PROPNAME = "propname"
+    PROP = "prop"
+
+
+@dataclass(frozen=True)
+class PropfindRequest:
+    """Parsed `<DAV:propfind>` request body (RFC 4918 §9.1, §14.20).
+
+    `props` holds `<DAV:prop>` names in `PROP` mode, `<DAV:include>` names in
+    `ALLPROP` mode, and must be empty in `PROPNAME` mode.
+    """
+
+    mode: PropfindMode
+    props: tuple[PropertyTag, ...] = ()
+
+    def __post_init__(self) -> None:
+        if self.mode == PropfindMode.PROPNAME and self.props:
+            raise ValueError("DAV:propname requests cannot include property names")
+
+
 @dataclass(frozen=True)
 class PropfindQuery:
     """Parsed, transport-agnostic representation of a PROPFIND request.
@@ -163,7 +190,7 @@ class PropfindQuery:
 
     href: str
     depth: int
-    requested_props: list[PropertyTag] | None
+    request: PropfindRequest
     user_id: str | None
 
 
