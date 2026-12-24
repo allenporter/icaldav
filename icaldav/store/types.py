@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import re
+from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
 from typing import Protocol
 
@@ -61,6 +62,10 @@ class PrincipalStore(Protocol):
 
     async def get_principal_by_path(self, principal_path: str) -> PrincipalInfo | None:
         """Look up a registered principal by its canonical principal_path URL."""
+        ...
+
+    def transaction(self, *, write: bool = False) -> AbstractAsyncContextManager[None]:
+        """Run one or more store operations inside an atomic transaction."""
         ...
 
     async def close(self) -> None:
@@ -463,6 +468,10 @@ class LocalStore(Protocol):
         self, path: CollectionPath | ResourcePath | str, acl_json: str
     ) -> None:
         """Persist serialized ACL JSON for `path` (RFC 3744 §8.1)."""
+        ...
+
+    def transaction(self, *, write: bool = False) -> AbstractAsyncContextManager[None]:
+        """Run one or more store operations inside an atomic transaction."""
         ...
 
     async def close(self) -> None:

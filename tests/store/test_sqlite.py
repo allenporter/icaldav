@@ -1,11 +1,14 @@
 """Unit and integration tests for SQLiteStore persistence and delta sync."""
 
+import asyncio
+import contextlib
 import gc
 import sqlite3
 import warnings
 from datetime import timedelta
 from pathlib import Path
 
+import aiosqlite
 import pytest
 
 from icaldav.store.sqlite import SQLiteStore
@@ -15,6 +18,7 @@ from icaldav.store.types import (
     InvalidSyncTokenError,
     PropertyTag,
     ResourcePath,
+    SyncChanges,
     SyncLimitError,
     SyncToken,
 )
@@ -193,16 +197,16 @@ async def test_sqlite_store_transaction_rollback_on_failure() -> None:
     await store.create_collection(coll)
     res_path = ResourcePath.parse("/work/event1.ics")
 
-    conn = store._get_connection()
-    conn.execute(
-        """
-        CREATE TRIGGER fail_resource_insert
-        BEFORE INSERT ON resources
-        BEGIN
-            SELECT RAISE(ABORT, 'simulated save failure');
-        END;
-        """
-    )
+    async with store._acquire(write=True) as conn:
+        await conn.execute(
+            """
+            CREATE TRIGGER fail_resource_insert
+            BEFORE INSERT ON resources
+            BEGIN
+                SELECT RAISE(ABORT, 'simulated save failure');
+            END;
+            """
+        )
 
     valid_res = CalendarResource(
         path=res_path,
@@ -227,9 +231,11 @@ async def test_sqlite_store_reconnect_preserves_foreign_keys(tmp_path: Path) -> 
     await store.close()
 
     assert await store.collection_exists("/work") is True
-    conn = store._get_connection()
-    fk_val = conn.execute("PRAGMA foreign_keys").fetchone()[0]
-    assert fk_val == 1
+    async with store._acquire(write=False) as conn:
+        async with conn.execute("PRAGMA foreign_keys") as cursor:
+            row = await cursor.fetchone()
+        assert row is not None
+        assert row[0] == 1
     await store.close()
 
 
@@ -252,14 +258,13 @@ async def test_sqlite_store_tombstone_upsert_single_row() -> None:
         )
         assert await store.delete_resource(res_path) is True
 
-    count = (
-        store._get_connection()
-        .execute(
+    async with store._acquire(write=False) as conn:
+        async with conn.execute(
             "SELECT COUNT(*) FROM tombstones WHERE path = ?", (res_path.canonical,)
-        )
-        .fetchone()[0]
-    )
-    assert count == 1
+        ) as cursor:
+            row = await cursor.fetchone()
+        assert row is not None
+        assert row[0] == 1
     await store.close()
 
 
@@ -295,11 +300,13 @@ async def test_sqlite_store_self_move_semantics() -> None:
         await store.move_resource(res_path, res_path, overwrite=False)
     assert await store.move_resource(res_path, res_path) is True
     assert await store.get_sync_token(coll) == tok_before
-    assert store._get_connection().in_transaction is False
-    tomb_count = (
-        store._get_connection().execute("SELECT COUNT(*) FROM tombstones").fetchone()[0]
-    )
-    assert tomb_count == 0
+    assert store._mem_conn is not None
+    assert store._mem_conn.in_transaction is False
+    async with store._acquire(write=False) as conn:
+        async with conn.execute("SELECT COUNT(*) FROM tombstones") as cursor:
+            row = await cursor.fetchone()
+        assert row is not None
+        assert row[0] == 0
     await store.close()
 
 
@@ -413,11 +420,11 @@ async def test_sqlite_store_count_pruning_advances_min_sync_token() -> None:
     await store.save_resource(_res("/work/live.ics", "uid-live", "e-live"))
 
     # Deletions occurred at token_ids 2, 4, 6, 8; keeping newest 2 prunes 2 and 4 -> min_sync_token=4.
-    remaining = (
-        store._get_connection()
-        .execute("SELECT path, token_id FROM tombstones ORDER BY token_id")
-        .fetchall()
-    )
+    async with store._acquire(write=False) as conn:
+        async with conn.execute(
+            "SELECT path, token_id FROM tombstones ORDER BY token_id"
+        ) as cursor:
+            remaining = await cursor.fetchall()
     assert [(r["path"], r["token_id"]) for r in remaining] == [
         ("/work/e3.ics", 6),
         ("/work/e4.ics", 8),
@@ -463,18 +470,19 @@ async def test_sqlite_store_age_pruning_and_collection_scoping() -> None:
         await store.save_resource(_res(p, f"uid-{coll_path.canonical}-{name}"))
         await store.delete_resource(p)
 
-    conn = store._get_connection()
-    conn.execute(
-        "UPDATE tombstones SET deleted_at = '2020-01-01 00:00:00' "
-        "WHERE path IN ('/work/old1.ics', '/home/old2.ics')"
-    )
-    conn.commit()
+    async with store._acquire(write=True) as conn:
+        await conn.execute(
+            "UPDATE tombstones SET deleted_at = '2020-01-01 00:00:00' "
+            "WHERE path IN ('/work/old1.ics', '/home/old2.ics')"
+        )
 
     assert await store.prune_tombstones("/work/") == 1
     assert await store.prune_tombstones() == 1
     assert await store.prune_tombstones("/nonexistent") == 0
 
-    remaining = conn.execute("SELECT path FROM tombstones ORDER BY path").fetchall()
+    async with store._acquire(write=False) as conn:
+        async with conn.execute("SELECT path FROM tombstones ORDER BY path") as cursor:
+            remaining = await cursor.fetchall()
     assert [r["path"] for r in remaining] == ["/work/fresh.ics"]
 
     with pytest.raises(InvalidSyncTokenError):
@@ -539,14 +547,15 @@ async def test_sqlite_store_combined_age_and_count_limits_use_max_cutoff(
     )
     coll = CollectionPath.parse("/work")
     await store.create_collection(coll)
-    conn = store._get_connection()
-    conn.execute("UPDATE collections SET sync_token_counter = 6 WHERE path = '/work'")
-    conn.executemany(
-        "INSERT INTO tombstones (collection_path, path, token_id, deleted_at) "
-        "VALUES ('/work', ?, ?, ?)",
-        tombstones,
-    )
-    conn.commit()
+    async with store._acquire(write=True) as conn:
+        await conn.execute(
+            "UPDATE collections SET sync_token_counter = 6 WHERE path = '/work'"
+        )
+        await conn.executemany(
+            "INSERT INTO tombstones (collection_path, path, token_id, deleted_at) "
+            "VALUES ('/work', ?, ?, ?)",
+            tombstones,
+        )
     assert await store.prune_tombstones(coll) == 2
     with pytest.raises(InvalidSyncTokenError):
         await store.get_changes_since(
@@ -573,9 +582,8 @@ async def test_sqlite_store_disabled_tombstone_retention_keeps_all() -> None:
     await store.save_resource(_res("/work/old.ics", "uid-old"))
     await store.delete_resource("/work/old.ics")
 
-    conn = store._get_connection()
-    conn.execute("UPDATE tombstones SET deleted_at = '2000-01-01 00:00:00'")
-    conn.commit()
+    async with store._acquire(write=True) as conn:
+        await conn.execute("UPDATE tombstones SET deleted_at = '2000-01-01 00:00:00'")
 
     assert await store.prune_tombstones() == 0
     delta = await store.get_changes_since(
@@ -653,20 +661,22 @@ async def test_sqlite_store_shadowed_tombstones_cleared_on_write_and_move() -> N
 
     # Recreating b.ics and copying to c.ics clear b.ics's tombstone.
     await store.save_resource(_res("/work/b.ics", "uid-b-new"))
-    tomb_count = (
-        store._get_connection().execute("SELECT COUNT(*) FROM tombstones").fetchone()[0]
-    )
-    assert tomb_count == 0
+    async with store._acquire(write=False) as conn:
+        async with conn.execute("SELECT COUNT(*) FROM tombstones") as cursor:
+            row = await cursor.fetchone()
+        assert row is not None
+        assert row[0] == 0
 
     other = CollectionPath.parse("/other")
     await store.create_collection(other)
     await store.save_resource(_res("/other/c.ics", "uid-c"))
     await store.delete_resource("/other/c.ics")
     await store.copy_resource("/work/b.ics", "/other/c.ics")
-    tomb_count = (
-        store._get_connection().execute("SELECT COUNT(*) FROM tombstones").fetchone()[0]
-    )
-    assert tomb_count == 0
+    async with store._acquire(write=False) as conn:
+        async with conn.execute("SELECT COUNT(*) FROM tombstones") as cursor:
+            row = await cursor.fetchone()
+        assert row is not None
+        assert row[0] == 0
     await store.close()
 
 
@@ -713,7 +723,7 @@ async def test_sqlite_store_upgrades_legacy_db_missing_min_sync_token(
             "/work", sync_token=SyncToken.for_collection("/work", 2).uri
         )
     ).deleted_hrefs == []
-    assert store._get_connection().in_transaction is False
+    assert store._tx_var.get() is None
     await store.close()
 
 
@@ -738,7 +748,7 @@ async def test_sqlite_store_delete_collection_persists_across_reconnect(
     await store.set_properties("/work", {tag: "red"})
     await store.set_acl("/work/ev.ics", '[{"acl":1}]')
     assert await store.delete_collection("/work/") is True
-    assert store._get_connection().in_transaction is False
+    assert store._tx_var.get() is None
     await store.close()
 
     reopened = SQLiteStore(db_file)
@@ -750,3 +760,389 @@ async def test_sqlite_store_delete_collection_persists_across_reconnect(
         assert await reopened.get_acl("/work/ev.ics") is None
     finally:
         await reopened.close()
+
+
+@pytest.mark.asyncio
+async def test_sqlite_store_memory_gc_closes_without_resource_warning() -> None:
+    """Unclosed :memory: SQLiteStore stops its worker on GC without ResourceWarning."""
+    store = SQLiteStore(":memory:")
+    await store.create_collection("/cal")
+    assert store._mem_conn is not None
+    worker = store._mem_conn._thread
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always", ResourceWarning)
+        del store
+        gc.collect()
+    worker.join(timeout=2.0)
+    assert not worker.is_alive()
+    resource_warnings = [w for w in caught if issubclass(w.category, ResourceWarning)]
+    assert resource_warnings == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("use_file", [False, True], ids=["memory", "file"])
+async def test_sqlite_store_transaction_commit_and_rollback(
+    tmp_path: Path, use_file: bool
+) -> None:
+    """Multi-statement store.transaction() commits atomically and rolls back on error."""
+    store = SQLiteStore(tmp_path / "tx.db" if use_file else ":memory:")
+    tag = PropertyTag("urn:example:ns", "color")
+    try:
+        async with store.transaction(write=True):
+            await store.create_collection("/ok")
+            await store.set_properties("/ok", {tag: "green"})
+        assert await store.collection_exists("/ok") is True
+        assert await store.get_properties("/ok") == {tag: "green"}
+
+        with pytest.raises(RuntimeError, match="boom"):
+            async with store.transaction(write=True):
+                await store.create_collection("/rolled-back")
+                await store.set_properties("/rolled-back", {tag: "red"})
+                raise RuntimeError("boom")
+
+        assert await store.collection_exists("/rolled-back") is False
+        assert await store.get_properties("/rolled-back") == {}
+    finally:
+        await store.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("use_file", [False, True], ids=["memory", "file"])
+async def test_sqlite_store_transaction_rollback_on_cancellation(
+    tmp_path: Path, use_file: bool
+) -> None:
+    """Cancelling a task mid-transaction rolls back all uncommitted writes."""
+    store = SQLiteStore(tmp_path / "cancel_tx.db" if use_file else ":memory:")
+    entered = asyncio.Event()
+    never = asyncio.Event()
+
+    async def writer() -> None:
+        async with store.transaction(write=True):
+            await store.create_collection("/cancelled")
+            entered.set()
+            await never.wait()
+
+    try:
+        task = asyncio.create_task(writer())
+        await entered.wait()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+        assert await store.collection_exists("/cancelled") is False
+        await store.create_collection("/after-cancel")
+        assert await store.collection_exists("/after-cancel") is True
+    finally:
+        await store.close()
+
+
+@pytest.mark.asyncio
+async def test_sqlite_store_transaction_guards() -> None:
+    """Reject write-in-read nesting, cross-task sharing, and close() inside a transaction."""
+    store = SQLiteStore(":memory:")
+    try:
+        await store.create_collection("/work")
+
+        async with store.transaction(write=False):
+            with pytest.raises(RuntimeError, match="read-only"):
+                async with store.transaction(write=True):
+                    pass
+
+            with pytest.raises(RuntimeError, match="active transaction"):
+                await store.close()
+
+            async def child() -> None:
+                await store.collection_exists("/work")
+
+            with pytest.raises(RuntimeError, match="concurrent tasks"):
+                await asyncio.create_task(child())
+    finally:
+        await store.close()
+
+
+@pytest.mark.asyncio
+async def test_sqlite_store_concurrent_wal_read_during_active_write(
+    tmp_path: Path,
+) -> None:
+    """File-backed WAL store allows concurrent reads while a write transaction is open."""
+    store = SQLiteStore(tmp_path / "wal_concurrent.db")
+    write_started = asyncio.Event()
+    release_write = asyncio.Event()
+
+    async def hold_write() -> None:
+        async with store.transaction(write=True):
+            await store.create_collection("/uncommitted")
+            write_started.set()
+            await release_write.wait()
+
+    try:
+        await store.create_collection("/committed")
+        write_task = asyncio.create_task(hold_write())
+        await write_started.wait()
+
+        # Reader runs concurrently on its own WAL connection and sees only committed state.
+        assert await asyncio.wait_for(
+            store.collection_exists("/committed"), timeout=2.0
+        )
+        assert (
+            await asyncio.wait_for(store.collection_exists("/uncommitted"), timeout=2.0)
+            is False
+        )
+
+        release_write.set()
+        await write_task
+        assert await store.collection_exists("/uncommitted") is True
+    finally:
+        release_write.set()
+        await store.close()
+
+
+@pytest.mark.asyncio
+async def test_sqlite_store_get_changes_since_snapshot_isolation(
+    tmp_path: Path,
+) -> None:
+    """get_changes_since reads collections and resources from one WAL snapshot."""
+    db_file = tmp_path / "wal_snapshot.db"
+
+    class ConcurrentWriterSQLiteStore(SQLiteStore):
+        async def _initial_sync_changes(
+            self,
+            conn: aiosqlite.Connection,
+            coll_str: str,
+            curr_token_str: str,
+            limit: int | None,
+            min_sync_token: int,
+        ) -> SyncChanges:
+            with contextlib.closing(
+                sqlite3.connect(db_file, autocommit=True)
+            ) as writer:
+                writer.execute(
+                    "UPDATE collections SET sync_token_counter = 2 WHERE path = '/work'"
+                )
+                writer.execute(
+                    "INSERT INTO resources (path, collection_path, etag, ics_data, uid, token_id) "
+                    "VALUES ('/work/e2.ics', '/work', 'e2', ?, 'uid-2', 2)",
+                    (SAMPLE_ICS_2,),
+                )
+            return await super()._initial_sync_changes(
+                conn, coll_str, curr_token_str, limit, min_sync_token
+            )
+
+    store = ConcurrentWriterSQLiteStore(db_file)
+    try:
+        await store.create_collection("/work")
+        await store.save_resource(_res("/work/e1.ics", "uid-1", "e1"))
+
+        changes = await store.get_changes_since("/work", sync_token=None)
+        assert changes.sync_token == SyncToken.for_collection("/work", 1).uri
+        assert [r.path.canonical for r in changes.changed] == ["/work/e1.ics"]
+    finally:
+        await store.close()
+
+    plain = SQLiteStore(db_file)
+    try:
+        latest = await plain.get_changes_since("/work", sync_token=None)
+        assert latest.sync_token == SyncToken.for_collection("/work", 2).uri
+        assert [r.path.canonical for r in latest.changed] == [
+            "/work/e1.ics",
+            "/work/e2.ics",
+        ]
+    finally:
+        await plain.close()
+
+
+@pytest.mark.asyncio
+async def test_sqlite_store_write_transaction_acquires_begin_immediate(
+    tmp_path: Path,
+) -> None:
+    """transaction(write=True) acquires the SQLite write lock before running queries."""
+    db_file = tmp_path / "begin_immediate.db"
+    store = SQLiteStore(db_file)
+    try:
+        await store.create_collection("/work")
+        async with store.transaction(write=True):
+            with (
+                contextlib.closing(
+                    sqlite3.connect(db_file, timeout=0, autocommit=True)
+                ) as other,
+                pytest.raises(sqlite3.OperationalError, match="locked"),
+            ):
+                other.execute("BEGIN IMMEDIATE")
+    finally:
+        await store.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("use_file", [False, True], ids=["memory", "file"])
+async def test_sqlite_store_failed_commit_rolls_back_cleanly(
+    tmp_path: Path, use_file: bool
+) -> None:
+    """A failure during COMMIT rolls back so subsequent operations remain usable."""
+    store = SQLiteStore(tmp_path / "deferred_fk.db" if use_file else ":memory:")
+    try:
+        async with store._acquire(write=True) as conn:
+            await conn.execute("CREATE TABLE parent (id INTEGER PRIMARY KEY)")
+            await conn.execute(
+                "CREATE TABLE child ("
+                "parent_id INTEGER REFERENCES parent(id) DEFERRABLE INITIALLY DEFERRED"
+                ")"
+            )
+
+        with pytest.raises(sqlite3.IntegrityError):
+            async with store._acquire(write=True) as conn:
+                await conn.execute("INSERT INTO child (parent_id) VALUES (999)")
+
+        await store.create_collection("/after")
+        assert await store.collection_exists("/after") is True
+    finally:
+        await store.close()
+
+
+@pytest.mark.asyncio
+async def test_sqlite_store_cancel_during_blocked_begin_immediate(
+    tmp_path: Path,
+) -> None:
+    """Cancelling while BEGIN IMMEDIATE waits on busy_timeout leaves the store clean."""
+    db_file = tmp_path / "blocked_begin.db"
+    store = SQLiteStore(db_file)
+    try:
+        await store.create_collection("/init")
+        assert len(store._idle_conns) == 1
+        pooled_conn = store._idle_conns[0]
+        loop = asyncio.get_running_loop()
+        begin_started = asyncio.Event()
+
+        def _on_sql(stmt: str) -> None:
+            if stmt.strip().upper().startswith("BEGIN IMMEDIATE"):
+                loop.call_soon_threadsafe(begin_started.set)
+
+        await pooled_conn.set_trace_callback(_on_sql)
+        blocker = sqlite3.connect(db_file, autocommit=True)
+        try:
+            blocker.execute("BEGIN IMMEDIATE")
+            blocked_task = asyncio.create_task(store.create_collection("/blocked"))
+            await asyncio.wait_for(begin_started.wait(), timeout=2.0)
+            blocked_task.cancel()
+            blocker.execute("ROLLBACK")
+            with pytest.raises(asyncio.CancelledError):
+                await blocked_task
+        finally:
+            blocker.close()
+
+        await store.create_collection("/after")
+        assert await store.collection_exists("/after") is True
+    finally:
+        await store.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("use_file", [False, True], ids=["memory", "file"])
+async def test_sqlite_store_nested_write_savepoint_rollback(
+    tmp_path: Path, use_file: bool
+) -> None:
+    """Caught failures in nested write transactions or multi-step writes roll back via SAVEPOINT."""
+    store = SQLiteStore(tmp_path / "savepoint.db" if use_file else ":memory:")
+    try:
+        await store.create_collection("/work")
+        await store.save_resource(_res("/work/src.ics", "uid-src", "e1"))
+        async with store._acquire(write=True) as conn:
+            await conn.execute(
+                """
+                CREATE TRIGGER fail_dst_insert
+                BEFORE INSERT ON resources
+                WHEN NEW.path = '/work/dst.ics'
+                BEGIN
+                    SELECT RAISE(ABORT, 'simulated move failure');
+                END;
+                """
+            )
+
+        async with store.transaction(write=True):
+            await store.create_collection("/outer-kept")
+            with pytest.raises(RuntimeError, match="inner-boom"):
+                async with store.transaction(write=True):
+                    await store.create_collection("/inner-rolled-back")
+                    raise RuntimeError("inner-boom")
+
+            # Caught multi-statement move failure must not lose /work/src.ics.
+            with pytest.raises(sqlite3.IntegrityError, match="simulated move failure"):
+                await store.move_resource("/work/src.ics", "/work/dst.ics")
+
+        assert await store.collection_exists("/outer-kept") is True
+        assert await store.collection_exists("/inner-rolled-back") is False
+        assert await store.get_resource("/work/src.ics") is not None
+        assert await store.get_resource("/work/dst.ics") is None
+    finally:
+        await store.close()
+
+
+@pytest.mark.asyncio
+async def test_sqlite_store_file_pool_reuse_and_concurrent_close(
+    tmp_path: Path,
+) -> None:
+    """File-backed store reuses idle connections and closes in-flight connections after close()."""
+    store = SQLiteStore(tmp_path / "pool.db")
+    tx_entered = asyncio.Event()
+    release_tx = asyncio.Event()
+
+    try:
+        await store.create_collection("/a")
+        assert len(store._idle_conns) == 1
+        first_conn = store._idle_conns[0]
+
+        assert await store.collection_exists("/a") is True
+        assert len(store._idle_conns) == 1
+        assert store._idle_conns[0] is first_conn
+
+        async def hold_tx() -> None:
+            async with store.transaction(write=True):
+                await store.create_collection("/in-flight")
+                tx_entered.set()
+                await release_tx.wait()
+
+        task = asyncio.create_task(hold_tx())
+        await tx_entered.wait()
+        await store.close()
+        release_tx.set()
+        await task
+
+        # Stale connection from before close() must be closed rather than re-pooled.
+        assert len(store._idle_conns) == 0
+        assert await store.collection_exists("/in-flight") is True
+    finally:
+        release_tx.set()
+        await store.close()
+
+
+@pytest.mark.asyncio
+async def test_sqlite_store_child_task_after_parent_exits_transaction() -> None:
+    """A child task spawned inside transaction() runs cleanly once the parent exits."""
+    store = SQLiteStore(":memory:")
+    parent_done = asyncio.Event()
+
+    async def child() -> bool:
+        await parent_done.wait()
+        return await store.collection_exists("/parent")
+
+    try:
+        async with store.transaction(write=True):
+            await store.create_collection("/parent")
+            child_task = asyncio.create_task(child())
+
+        parent_done.set()
+        assert await child_task is True
+    finally:
+        parent_done.set()
+        await store.close()
+
+
+@pytest.mark.asyncio
+async def test_sqlite_store_disabled_prune_skips_opening_connection() -> None:
+    """prune_tombstones returns 0 without opening a connection when both limits are None."""
+    store = SQLiteStore(
+        ":memory:",
+        tombstone_max_age=None,
+        tombstone_max_per_collection=None,
+    )
+    assert await store.prune_tombstones() == 0
+    assert store._mem_conn is None

@@ -180,3 +180,36 @@ async def test_sqlite_sync_cache_gc_closes_connection_without_warning(
 
     resource_warnings = [w for w in caught if issubclass(w.category, ResourceWarning)]
     assert resource_warnings == []
+
+
+@pytest.mark.asyncio
+async def test_sync_cache_transaction_commit_and_rollback(cache: SyncCache) -> None:
+    """SyncCache.transaction(write=True) commits resource+token together and rolls back on error."""
+    coll = CollectionPath.parse("/work")
+    res_ok = CalendarResource(
+        path=ResourcePath.parse("/work/ok.ics"),
+        etag="e1",
+        ics_data=SAMPLE_ICS_1,
+        uid="uid-1",
+    )
+    res_bad = CalendarResource(
+        path=ResourcePath.parse("/work/bad.ics"),
+        etag="e2",
+        ics_data=SAMPLE_ICS_2,
+        uid="uid-2",
+    )
+
+    async with cache.transaction(write=True):
+        await cache.save_resource(res_ok)
+        await cache.set_sync_token(coll, "https://remote.example/sync/1")
+    assert await cache.get_resource(res_ok.path) == res_ok
+    assert await cache.get_sync_token(coll) == "https://remote.example/sync/1"
+
+    with pytest.raises(RuntimeError, match="sync-abort"):
+        async with cache.transaction(write=True):
+            await cache.save_resource(res_bad)
+            await cache.set_sync_token(coll, "https://remote.example/sync/2")
+            raise RuntimeError("sync-abort")
+
+    assert await cache.get_resource(res_bad.path) is None
+    assert await cache.get_sync_token(coll) == "https://remote.example/sync/1"
