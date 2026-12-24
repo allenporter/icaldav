@@ -206,16 +206,16 @@ wheels = [
 
 [[package]]
 name = "ical"
-version = "14.5.0"
+version = "14.6.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "pydantic" },
     { name = "python-dateutil" },
     { name = "tzdata" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/39/93/0fecd0898e796c270df22b043a972e05be5e913c9c1d0ded8d68cf1def36/ical-14.5.0.tar.gz", hash = "sha256:631edcbb8bf15e6c585af960d28062bf535a845a6609ae597011baafb9612d7b", size = 246431, upload-time = "2026-12-24T16:37:19.299Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/37/03/e1141c9de7925fb6ab12b633a551ee693ece5739921f27bd510201c1a63d/ical-14.6.0.tar.gz", hash = "sha256:ea66703f1f641c2540f802a7f28d3ab102ad65b549fdb14500539cc4b2937307", size = 259139, upload-time = "2026-12-24T18:22:15.612Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/78/ba/98e7a9204c949a4cc56708f7311484bea35cbf68efa201c5d0814bce895a/ical-14.5.0-py3-none-any.whl", hash = "sha256:36e0a0a153a5ea45b1e10a0c151959c24f7c911726a89662a816297883ddaa7a", size = 164187, upload-time = "2026-12-24T16:37:17.601Z" },
+    { url = "https://files.pythonhosted.org/packages/ac/b2/b31a70dea940a2d5cdb2c4adeb1db01082b67d868f89f8e873cc40bec15b/ical-14.6.0-py3-none-any.whl", hash = "sha256:3599144ad2a5bf91c45d4e0ca6c6f6b1e8a7a064d100bcb7115a0e35c5ae9839", size = 167329, upload-time = "2026-12-24T18:22:14.434Z" },
 ]
 
 [[package]]
@@ -232,7 +232,7 @@ dependencies = [
 requires-dist = [
     { name = "aiohttp", specifier = ">=3.14.0" },
     { name = "aiosqlite", specifier = ">=0.22.0" },
-    { name = "ical", specifier = ">=14.5.0" },
+    { name = "ical", specifier = ">=14.6.0" },
 ]
 
 [[package]]
