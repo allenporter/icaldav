@@ -49,6 +49,7 @@ from icaldav.xml.namespaces import (
     DAV_HREF,
     DAV_MULTISTATUS,
     DAV_PROP,
+    DAV_PROPSTAT,
     DAV_RESPONSE,
     DAV_STATUS,
     CalDavProp,
@@ -545,3 +546,127 @@ def build_propfind_response_xml(multistatus: WebDavMultiStatus) -> bytes:
     for response_ir in multistatus.responses:
         root.append(_build_response_element(response_ir))
     return serialize_xml(root)
+
+
+_DAV_RESOURCETYPE = qname(DAV, DavProp.RESOURCETYPE)
+_DAV_COLLECTION = qname(DAV, "collection")
+_CALDAV_CALENDAR = qname(CALDAV, "calendar")
+_DAV_CURRENT_USER_PRINCIPAL = qname(DAV, DavProp.CURRENT_USER_PRINCIPAL)
+_DAV_UNAUTHENTICATED = qname(DAV, "unauthenticated")
+_DAV_DISPLAYNAME = qname(DAV, DavProp.DISPLAYNAME)
+_CALDAV_HOME_SET = qname(CALDAV, CalDavProp.CALENDAR_HOME_SET)
+_CALDAV_DESCRIPTION = qname(CALDAV, CalDavProp.CALENDAR_DESCRIPTION)
+
+
+def _parse_strict_current_user_principal(prop: ET.Element) -> str:
+    """Parse `<DAV:current-user-principal>` per RFC 5397 §3 (`unauthenticated | href`)."""
+    if len(prop) != 1:
+        raise ValueError(
+            "DAV:current-user-principal must contain exactly one child element"
+        )
+    child = prop[0]
+    if child.tag == _DAV_UNAUTHENTICATED and len(child) == 0:
+        return ""
+    if child.tag == DAV_HREF and len(child) == 0 and child.text:
+        href = child.text.strip()
+        if href:
+            return href
+    raise ValueError(f"Invalid DAV:current-user-principal child element: {child.tag!r}")
+
+
+def _parse_strict_discovery_prop(prop: ET.Element) -> tuple[str, Any] | None:
+    """Parse one Clark-verified discovery property, or return None for ignored tags."""
+    if prop.tag == _DAV_RESOURCETYPE:
+        return (
+            "resourcetype",
+            {
+                "is_collection": any(c.tag == _DAV_COLLECTION for c in prop),
+                "is_calendar": any(c.tag == _CALDAV_CALENDAR for c in prop),
+            },
+        )
+    if prop.tag == _DAV_CURRENT_USER_PRINCIPAL:
+        return (
+            DavProp.CURRENT_USER_PRINCIPAL,
+            _parse_strict_current_user_principal(prop),
+        )
+    if prop.tag == _CALDAV_HOME_SET:
+        return (CalDavProp.CALENDAR_HOME_SET, _extract_hrefs(prop))
+    if prop.tag == _DAV_DISPLAYNAME:
+        return (
+            DavProp.DISPLAYNAME,
+            prop.text.strip() if len(prop) == 0 and prop.text else "",
+        )
+    if prop.tag == _CALDAV_DESCRIPTION:
+        return (
+            CalDavProp.CALENDAR_DESCRIPTION,
+            prop.text.strip() if len(prop) == 0 and prop.text else "",
+        )
+    return None
+
+
+def _parse_strict_discovery_props(propstat_elem: ET.Element) -> dict[str, Any]:
+    """Extract Clark-verified discovery properties from `<DAV:prop>` children."""
+    parsed_props: dict[str, Any] = {}
+    seen_tags: set[str] = set()
+    for ps_child in propstat_elem:
+        if ps_child.tag != DAV_PROP:
+            continue
+        for prop in ps_child:
+            entry = _parse_strict_discovery_prop(prop)
+            if entry is None:
+                continue
+            if prop.tag in seen_tags:
+                raise ValueError(f"Duplicate property {prop.tag} in DAV:prop")
+            seen_tags.add(prop.tag)
+            key, val = entry
+            if key == "resourcetype":
+                parsed_props.update(val)
+            else:
+                parsed_props[key] = val
+    return parsed_props
+
+
+def _parse_strict_discovery_propstat(propstat_elem: ET.Element) -> Propstat:
+    """Parse a `<DAV:propstat>` strictly, requiring exactly one valid `<DAV:status>`."""
+    status_elems = [c for c in propstat_elem if c.tag == DAV_STATUS]
+    status_code = (
+        parse_http_status(status_elems[0].text, default=0)
+        if len(status_elems) == 1
+        else 0
+    )
+    if status_code != 200:
+        return Propstat(status_code=status_code, properties={})
+    return Propstat(
+        status_code=status_code,
+        properties=_parse_strict_discovery_props(propstat_elem),
+    )
+
+
+def parse_discovery_multistatus_xml(xml_bytes: bytes) -> list[PropfindItem]:
+    """Strictly parse a `<DAV:multistatus>` response using Clark-notation matching.
+
+    Unlike `parse_multistatus_xml`, this rejects empty, malformed, or wrong-root XML,
+    ignores non-standard-namespace elements, requires exactly one valid `<DAV:status>`
+    per `<DAV:propstat>` (defaulting to 0 rather than 200), and enforces RFC 5397 §3
+    cardinality on `<DAV:current-user-principal>`.
+
+    Raises:
+        ValueError: If XML is empty, unsafe, malformed, has a non-`DAV:multistatus` root,
+            contains duplicate discovery properties in a `<DAV:prop>`, or has an invalid
+            `<DAV:current-user-principal>` value.
+    """
+    root = parse_xml(xml_bytes, expected_root=DAV_MULTISTATUS)
+    items: list[PropfindItem] = []
+    for resp_elem in root:
+        if resp_elem.tag != DAV_RESPONSE:
+            continue
+        href = ""
+        propstats: list[Propstat] = []
+        for child in resp_elem:
+            if child.tag == DAV_HREF and len(child) == 0 and child.text:
+                href = child.text.strip()
+            elif child.tag == DAV_PROPSTAT:
+                propstats.append(_parse_strict_discovery_propstat(child))
+        if href:
+            items.append(PropfindItem(href=href, propstats=propstats))
+    return items

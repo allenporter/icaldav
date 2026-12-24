@@ -10,10 +10,12 @@ sections:
         summary: "Must advertise DAV:current-user-principal property on DAV resources."
         status: "implemented"
         maturity: "production_grade"
+        invariants: ["I-DISCOVERY-002"]
         details: "PROPFIND responses return current-user-principal href via PrincipalStore; verified by compliance tests."
 
       - id: "REQ-5397-3-2"
         summary: "Must return <DAV:unauthenticated/> element when request is unauthenticated."
         status: "implemented"
         maturity: "production_grade"
+        invariants: ["I-DISCOVERY-002"]
         details: "PROPFIND returns unauthenticated principal tag if user session is anonymous; verified by compliance tests."

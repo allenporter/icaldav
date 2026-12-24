@@ -5,6 +5,7 @@ from __future__ import annotations
 from .acl import ACL_PREDICATES
 from .common import InvariantPredicate, is_strong_etag, is_valid_uri, is_weak_etag
 from .copymove import COPYMOVE_PREDICATES
+from .discovery import DISCOVERY_PREDICATES
 from .lock import LOCK_PREDICATES
 from .lock_enforcement import LOCK_ENFORCEMENT_PREDICATES
 from .mkcol import MKCOL_PREDICATES
@@ -16,6 +17,7 @@ from .sync import SYNC_PREDICATES
 __all__ = [
     "ACL_PREDICATES",
     "COPYMOVE_PREDICATES",
+    "DISCOVERY_PREDICATES",
     "InvariantPredicate",
     "LOCK_ENFORCEMENT_PREDICATES",
     "LOCK_PREDICATES",

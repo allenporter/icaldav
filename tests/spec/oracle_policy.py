@@ -331,6 +331,31 @@ class MkcolBodyMode(StrEnum):
     MAY_SUPPORT_BODY = "MAY_SUPPORT_BODY"
 
 
+class WellKnownAuthMode(StrEnum):
+    """RFC 6764 §5 (MAY): whether `/.well-known/caldav` may require authentication.
+
+    RFC 6764 §5 allows servers to return `401 Unauthorized` to unauthenticated
+    requests on `/.well-known/caldav` and issue the redirect only after auth.
+    - `MAY_REQUIRE_AUTH`: Unauthenticated requests may return `401` (with
+      `WWW-Authenticate`) or a redirect; authenticated requests MUST redirect.
+    - `ALLOW_UNAUTHENTICATED`: Unauthenticated requests MUST return a redirect.
+    """
+
+    MAY_REQUIRE_AUTH = "MAY_REQUIRE_AUTH"
+    ALLOW_UNAUTHENTICATED = "ALLOW_UNAUTHENTICATED"
+
+
+class CalendarHomeSetAllpropMode(StrEnum):
+    """RFC 4791 §6.2.1 (SHOULD NOT): whether bare `PROPFIND DAV:allprop` omits `CALDAV:calendar-home-set`.
+
+    - `EXCLUDE`: Bare `PROPFIND DAV:allprop` MUST omit `CALDAV:calendar-home-set`.
+    - `MAY_INCLUDE`: Bare `PROPFIND DAV:allprop` may include `CALDAV:calendar-home-set`.
+    """
+
+    EXCLUDE = "EXCLUDE"
+    MAY_INCLUDE = "MAY_INCLUDE"
+
+
 @dataclass(frozen=True)
 class PolicyConfig:
     """Explicit policy configuration for CalDAV/WebDAV spec verification."""
@@ -391,6 +416,10 @@ class PolicyConfig:
     )
     nested_collection_mode: NestedCollectionMode = NestedCollectionMode.DISALLOWED_403
     mkcol_body_mode: MkcolBodyMode = MkcolBodyMode.REJECT_ALL_415
+    well_known_auth_mode: WellKnownAuthMode = WellKnownAuthMode.MAY_REQUIRE_AUTH
+    calendar_home_set_allprop_mode: CalendarHomeSetAllpropMode = (
+        CalendarHomeSetAllpropMode.EXCLUDE
+    )
     caldav_precondition_statuses: frozenset[int] = frozenset({403, 409})
 
 
