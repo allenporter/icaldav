@@ -8,7 +8,10 @@ from ical.calendar_stream import IcsCalendarStream
 from ical.types.period import FreeBusyType
 
 from icaldav.engine.filter import ExpansionLimitError, TimeRange, parse_time_range
-from icaldav.engine.freebusy import build_free_busy_calendar
+from icaldav.engine.freebusy import (
+    build_free_busy_calendar,
+    build_free_busy_calendar_rollup,
+)
 
 _WINDOW = TimeRange(start="20260104T140000Z", end="20260105T220000Z")
 _NOW = datetime(2026, 1, 4, 12, 0, 0, tzinfo=UTC)
@@ -330,6 +333,38 @@ def test_build_free_busy_enforces_max_instances_for_all_transp_and_status(
     with pytest.raises(ExpansionLimitError, match="limit of 7 instances"):
         build_free_busy_calendar(
             [ics, ics],
+            TimeRange(start="20260104T150000Z", end="20260104T150004Z"),
+            max_instances=7,
+            now=_NOW,
+        )
+
+
+def test_build_free_busy_calendar_rollup_per_group_tz_and_global_cap() -> None:
+    """Rollup applies each group's default_tz, coalesces globally, and shares max_instances."""
+    est = ZoneInfo("America/New_York")
+    floating = _vevent_ics("grp-est", ":20260104T100000", ":20260104T110000")
+    utc_ev = _vevent_ics("grp-utc", ":20260104T153000Z", ":20260104T163000Z")
+    cal = IcsCalendarStream.calendar_from_ics(
+        build_free_busy_calendar_rollup(
+            [([floating], est), ([utc_ev], UTC)],
+            _WINDOW,
+            now=_NOW,
+        )
+    )
+    periods = cal.freebusy[0].freebusy
+    assert len(periods) == 1
+    assert periods[0].start == datetime(2026, 1, 4, 15, 0, tzinfo=UTC)
+    assert periods[0].end == datetime(2026, 1, 4, 16, 30, tzinfo=UTC)
+
+    sec = _vevent_ics(
+        "grp-cap",
+        ":20260104T150000Z",
+        ":20260104T150001Z",
+        extra="RRULE:FREQ=SECONDLY",
+    )
+    with pytest.raises(ExpansionLimitError, match="limit of 7 instances"):
+        build_free_busy_calendar_rollup(
+            [([sec], UTC), ([sec], UTC)],
             TimeRange(start="20260104T150000Z", end="20260104T150004Z"),
             max_instances=7,
             now=_NOW,

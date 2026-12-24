@@ -266,18 +266,54 @@ async def test_free_busy_query_spoofed_namespace_on_resource_returns_400(
     assert resp.status == 400
 
 
-async def test_free_busy_query_on_root_returns_403_supported_report(fb_client) -> None:
-    """Running free-busy-query on root '/' returns 403 <D:supported-report/>."""
+async def test_free_busy_query_on_root_and_principal(fb_client) -> None:
+    """Root '/' returns 200 VFREEBUSY (rollup at Depth:infinity); authorized principal returns 403."""
     client, _ = fb_client
+    ev = (
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n"
+        "BEGIN:VEVENT\r\nUID:fb-root\r\nDTSTAMP:20260101T000000Z\r\n"
+        "DTSTART:20260104T150000Z\r\nDTEND:20260104T160000Z\r\n"
+        "END:VEVENT\r\nEND:VCALENDAR\r\n"
+    )
+    assert (await client.put("/work/root.ics", data=ev)).status == 201
     xml_body = build_free_busy_query_xml("20260104T140000Z", "20260105T220000Z")
-    resp = await client.request(
+
+    resp_d0 = await client.request(
+        "REPORT",
+        "/",
+        data=xml_body,
+        headers={"Content-Type": "application/xml", "Depth": "0"},
+    )
+    assert resp_d0.status == 200
+    assert resp_d0.content_type == "text/calendar"
+    assert (
+        IcsCalendarStream.calendar_from_ics(await resp_d0.text()).freebusy[0].freebusy
+        == []
+    )
+
+    resp_inf = await client.request(
         "REPORT",
         "/",
         data=xml_body,
         headers={"Content-Type": "application/xml", "Depth": "infinity"},
     )
-    assert resp.status == 403
-    root = ET.fromstring(await resp.read())
+    assert resp_inf.status == 200
+    assert resp_inf.content_type == "text/calendar"
+    periods = (
+        IcsCalendarStream.calendar_from_ics(await resp_inf.text()).freebusy[0].freebusy
+    )
+    assert len(periods) == 1
+    assert periods[0].start == datetime(2026, 1, 4, 15, 0, tzinfo=UTC)
+    assert periods[0].end == datetime(2026, 1, 4, 16, 0, tzinfo=UTC)
+
+    resp_principal = await client.request(
+        "REPORT",
+        "/principals/user/",
+        data=xml_body,
+        headers={"Content-Type": "application/xml", "Depth": "0"},
+    )
+    assert resp_principal.status == 403
+    root = ET.fromstring(await resp_principal.read())
     assert root.tag == f"{{{DAV}}}error"
     assert root.find(f"{{{DAV}}}supported-report") is not None
 

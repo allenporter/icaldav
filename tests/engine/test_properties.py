@@ -379,6 +379,16 @@ async def test_evaluate_propfind_max_resource_size_and_prefetched_resources() ->
             [
                 PropertyTag(DAV, DavReport.EXPAND_PROPERTY),
                 PropertyTag(DAV, DavReport.PRINCIPAL_PROPERTY_SEARCH),
+                PropertyTag(CALDAV, CalDavReport.FREE_BUSY_QUERY),
+            ],
+        ),
+        (
+            "/principals/",
+            200,
+            [
+                PropertyTag(DAV, DavReport.EXPAND_PROPERTY),
+                PropertyTag(DAV, DavReport.PRINCIPAL_PROPERTY_SEARCH),
+                PropertyTag(CALDAV, CalDavReport.FREE_BUSY_QUERY),
             ],
         ),
         (
@@ -395,15 +405,15 @@ async def test_evaluate_propfind_max_resource_size_and_prefetched_resources() ->
             [
                 PropertyTag(DAV, DavReport.EXPAND_PROPERTY),
                 PropertyTag(DAV, DavReport.PRINCIPAL_PROPERTY_SEARCH),
+                PropertyTag(CALDAV, CalDavReport.FREE_BUSY_QUERY),
                 PropertyTag(DAV, DavReport.SYNC_COLLECTION),
                 PropertyTag(CALDAV, CalDavReport.CALENDAR_QUERY),
                 PropertyTag(CALDAV, CalDavReport.CALENDAR_MULTIGET),
-                PropertyTag(CALDAV, CalDavReport.FREE_BUSY_QUERY),
             ],
         ),
         ("/work/event1.ics", 200, [PropertyTag(DAV, DavReport.EXPAND_PROPERTY)]),
     ],
-    ids=["root", "principal", "calendar", "resource"],
+    ids=["root", "collection", "principal", "calendar", "resource"],
 )
 async def test_evaluate_propfind_supported_report_set_by_kind(
     href: str,

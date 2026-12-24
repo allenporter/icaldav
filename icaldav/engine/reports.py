@@ -18,7 +18,11 @@ from icaldav.engine.filter import (
     parse_time_range,
     validate_comp_filter,
 )
-from icaldav.engine.freebusy import MAX_FREE_BUSY_INSTANCES, build_free_busy_calendar
+from icaldav.engine.freebusy import (
+    MAX_FREE_BUSY_INSTANCES,
+    build_free_busy_calendar,
+    build_free_busy_calendar_rollup,
+)
 from icaldav.engine.models import (
     CalendarMultigetQuery,
     CalendarQuery,
@@ -169,6 +173,31 @@ async def evaluate_free_busy_query(
         ics_items,
         query.time_range,
         default_tz=default_tz,
+        max_instances=max_instances,
+    )
+
+
+async def evaluate_free_busy_collections(
+    store: LocalStore,
+    collections: Sequence[tuple[CollectionPath, Sequence[CalendarResource]]],
+    query: FreeBusyQuery,
+    *,
+    max_instances: int = MAX_FREE_BUSY_INSTANCES,
+) -> str:
+    """Evaluate a CALDAV:free-busy-query rollup across authorized collections (RFC 4791 §7.10)."""
+    parse_time_range(query.time_range, require_both=True, max_span=MAX_EXPANSION_RANGE)
+    groups: list[tuple[list[str], tzinfo]] = []
+    for collection, resources in collections:
+        if not resources:
+            continue
+        default_tz = await _resolve_collection_default_tz(store, collection)
+        groups.append(([res.ics_data for res in resources], default_tz))
+    if not groups:
+        return build_free_busy_calendar((), query.time_range)
+    return await asyncio.to_thread(
+        build_free_busy_calendar_rollup,
+        groups,
+        query.time_range,
         max_instances=max_instances,
     )
 

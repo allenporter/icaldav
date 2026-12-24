@@ -16,6 +16,7 @@ from icaldav.engine.models import (
 from icaldav.engine.reports import (
     evaluate_calendar_multiget,
     evaluate_calendar_query,
+    evaluate_free_busy_collections,
     evaluate_free_busy_query,
     evaluate_sync_collection,
 )
@@ -238,3 +239,60 @@ async def test_evaluate_reports_reject_oversized_time_range_before_store_read(
             store, CollectionPath("/work"), FreeBusyQuery(time_range=wide_tr), depth="0"
         )
     get_resources.assert_not_awaited()
+
+
+async def test_evaluate_free_busy_collections_per_tz_and_oversized_range(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Collection rollup uses each collection's timezone and validates range before reads."""
+    store = MemoryStore()
+    await store.create_collection("/est")
+    await store.create_collection("/utc")
+    await store.set_properties(
+        "/est",
+        {
+            PropertyTag(CALDAV, "calendar-timezone"): (
+                "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n"
+                "BEGIN:VTIMEZONE\r\nTZID:America/New_York\r\n"
+                "BEGIN:STANDARD\r\nDTSTART:19701101T020000\r\n"
+                "TZOFFSETFROM:-0400\r\nTZOFFSETTO:-0500\r\nTZNAME:EST\r\n"
+                "END:STANDARD\r\nEND:VTIMEZONE\r\nEND:VCALENDAR\r\n"
+            )
+        },
+    )
+    est_res = CalendarResource(
+        path=ResourcePath.parse("/est/a.ics"),
+        etag="e1",
+        ics_data=(
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:c1\r\n"
+            "DTSTART:20260104T100000\r\nDTEND:20260104T110000\r\nEND:VEVENT\r\nEND:VCALENDAR"
+        ),
+    )
+    utc_res = CalendarResource(
+        path=ResourcePath.parse("/utc/b.ics"),
+        etag="e2",
+        ics_data=(
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:c2\r\n"
+            "DTSTART:20260104T153000Z\r\nDTEND:20260104T163000Z\r\nEND:VEVENT\r\nEND:VCALENDAR"
+        ),
+    )
+    ics_out = await evaluate_free_busy_collections(
+        store,
+        [(CollectionPath("/est"), [est_res]), (CollectionPath("/utc"), [utc_res])],
+        FreeBusyQuery(
+            time_range=TimeRange(start="20260104T140000Z", end="20260105T000000Z")
+        ),
+    )
+    assert "20260104T150000Z/20260104T163000Z" in ics_out
+
+    get_props = AsyncMock(return_value={})
+    monkeypatch.setattr(store, "get_properties", get_props)
+    with pytest.raises(ExpansionLimitError):
+        await evaluate_free_busy_collections(
+            store,
+            [(CollectionPath("/est"), [est_res])],
+            FreeBusyQuery(
+                time_range=TimeRange(start="20200101T000000Z", end="20300101T000000Z")
+            ),
+        )
+    get_props.assert_not_awaited()
