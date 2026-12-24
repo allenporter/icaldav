@@ -11,7 +11,8 @@ description: >-
 # Code Review Skill
 
 Follow this workflow to review an open PR, a local branch diff, or a `pr-loop`
-Stage 4 diff in `icaldav`. Refer to `AGENTS.md` and `docs/rfcs/rfc*.txt` rather
+Stage 4 diff in `icaldav`. Refer to `AGENTS.md`,
+`.agent/rules/caldav-architecture.md`, and `docs/rfcs/rfc*.txt` rather
 than duplicating their rules here.
 
 ## Step 1: Map Scope & Check Layering
@@ -61,12 +62,15 @@ diff to check:
    `tests/spec/oracle_policy.py` where RFCs permit multiple compliant behaviors,
    and exact wire behavior (status codes, XML namespaces, ETag/sync-token
    semantics, preconditions).
-2. **Security, concurrency, resource safety & hot-path performance**:
-   untrusted-input bounds (XML depth/DTD, request/href limits, recurrence
-   bounds), fail-closed auth and ACL evaluation, atomic file writes and
-   permissions, race/TOCTOU risks, leaked sessions/file descriptors, and
-   hot-path regressions in `icaldav/xml/` or `icaldav/engine/` (e.g., redundant
-   full-DOM parses or per-line regexes where a single boundary check suffices).
+2. **Security, concurrency, resource safety & hot-path performance
+   (`.agent/rules/caldav-architecture.md`)**:
+   untrusted-input bounds (XML depth/DTD/XXE, Clark-notation tag matching,
+   request/href limits, recurrence bounds), fail-closed auth and ACL evaluation,
+   ETag/sync-token/tombstone transaction atomicity, lock/`If`-header enforcement,
+   atomic file writes and permissions, race/TOCTOU risks, leaked sessions/file
+   descriptors, and hot-path regressions in `icaldav/xml/` or `icaldav/engine/`
+   (e.g., redundant full-DOM parses or per-line regexes where a single boundary
+   check suffices).
 3. **Contract consistency & simplicity**: no dead state, silent fallbacks,
    unreachable branches, suppressions (`# type: ignore`, `# noqa`), `C901 > 8`,
    over-engineered locking/state machines (prefer a single `asyncio.Lock`),

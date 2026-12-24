@@ -29,6 +29,7 @@
 - Write docstrings in plain English describing the caller-facing contract rather than internal mechanics; put non-obvious *why* rationale in brief inline comments.
 - Reuse existing public contracts and helpers rather than adding parallel hooks, defensive `getattr(...)` fallbacks, or unreachable branches.
 - Fix underlying types or designs rather than adding `# type: ignore` or `# noqa` suppressions.
+- Use `./script/bootstrap` to initialize or repair the development environment instead of ad-hoc `pip install` or virtualenv workarounds.
 - Run `./script/test` and `./script/lint` (or `ruff`, `ty`, `check-architecture`, `check-rfc-coverage`) before finishing.
 
 ## 5. Write Focused, Self-Contained Tests
