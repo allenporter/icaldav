@@ -11,12 +11,14 @@ from pathlib import Path
 import aiosqlite
 import pytest
 
-from icaldav.store.sqlite import SQLiteStore
+from icaldav.store.sqlite import SQLiteStore, _migrate_schema
+from icaldav.store.sqlite_principal import SQLitePrincipalStore
 from icaldav.store.types import (
     CalendarResource,
     CollectionKind,
     CollectionPath,
     InvalidSyncTokenError,
+    PrincipalInfo,
     PropertyTag,
     ResourcePath,
     SyncChanges,
@@ -413,6 +415,8 @@ async def test_sqlite_store_opens_legacy_db_with_custom_sync_token_column(
         )
     finally:
         await store.close()
+    with contextlib.closing(sqlite3.connect(db_file)) as check:
+        assert check.execute("PRAGMA user_version").fetchone()[0] == 1
 
 
 def _res(path: str, uid: str, etag: str = "etag-1") -> CalendarResource:
@@ -767,6 +771,8 @@ async def test_sqlite_store_upgrades_legacy_db_missing_min_sync_token(
     assert await store.get_collection_kind("/work") == CollectionKind.CALENDAR
     assert store._tx_var.get() is None
     await store.close()
+    with contextlib.closing(sqlite3.connect(db_file)) as check:
+        assert check.execute("PRAGMA user_version").fetchone()[0] == 1
 
 
 async def test_sqlite_store_delete_collection_persists_across_reconnect(
@@ -1201,3 +1207,209 @@ async def test_sqlite_store_upgrades_db_with_min_sync_token_missing_kind(
     await store.create_collection("/plain", kind=CollectionKind.COLLECTION)
     assert await store.get_collection_kind("/plain") == CollectionKind.COLLECTION
     await store.close()
+    with contextlib.closing(sqlite3.connect(db_file)) as check:
+        assert check.execute("PRAGMA user_version").fetchone()[0] == 1
+
+
+@pytest.mark.parametrize("use_file", [False, True], ids=["memory", "file"])
+async def test_sqlite_store_initializes_schema_user_version(
+    tmp_path: Path, use_file: bool
+) -> None:
+    """Fresh SQLiteStore databases initialize PRAGMA user_version to 1."""
+    store = SQLiteStore(tmp_path / "fresh.db" if use_file else ":memory:")
+    try:
+        async with store._acquire(write=False) as conn:
+            async with conn.execute("PRAGMA user_version") as cursor:
+                row = await cursor.fetchone()
+            assert row is not None
+            assert row[0] == 1
+    finally:
+        await store.close()
+
+
+async def test_sqlite_store_reopen_at_current_version_skips_write_lock(
+    tmp_path: Path,
+) -> None:
+    """Reopening a DB already at the current user_version does not acquire a write lock."""
+    db_file = tmp_path / "current_version.db"
+    store = SQLiteStore(db_file)
+    await store.create_collection("/work")
+    await store.close()
+
+    reopened = SQLiteStore(db_file)
+    with contextlib.closing(sqlite3.connect(db_file, autocommit=True)) as writer:
+        writer.execute("BEGIN IMMEDIATE")
+        try:
+            assert await asyncio.wait_for(
+                reopened.collection_exists("/work"), timeout=1.0
+            )
+        finally:
+            writer.execute("ROLLBACK")
+    await reopened.close()
+
+
+@pytest.mark.parametrize("version", [-1, 2, 99])
+async def test_sqlite_store_rejects_invalid_or_future_user_version(
+    tmp_path: Path, version: int
+) -> None:
+    """SQLiteStore refuses negative or newer schema versions without mutating the DB."""
+    db_file = tmp_path / f"bad_version_{version}.db"
+    with contextlib.closing(sqlite3.connect(db_file)) as raw, raw:
+        raw.execute(f"PRAGMA user_version = {version}")
+        raw.execute("CREATE TABLE sentinel (id INTEGER PRIMARY KEY)")
+
+    store = SQLiteStore(db_file)
+    try:
+        with pytest.raises(RuntimeError, match=str(version)):
+            await store.list_collections()
+        with pytest.raises(RuntimeError, match=str(version)):
+            await store.list_collections()
+    finally:
+        await store.close()
+
+    with contextlib.closing(sqlite3.connect(db_file)) as check:
+        assert check.execute("PRAGMA user_version").fetchone()[0] == version
+        assert check.execute("PRAGMA journal_mode").fetchone()[0] == "delete"
+
+
+async def test_migrate_schema_runs_multistep_upgrades_in_order() -> None:
+    """Schema migration executes pending steps sequentially and stamps target user_version."""
+    steps: list[str] = []
+
+    async def migrate_v1(conn: aiosqlite.Connection) -> None:
+        steps.append("v1")
+        await conn.execute("CREATE TABLE items (id INTEGER PRIMARY KEY)")
+
+    async def migrate_v2(conn: aiosqlite.Connection) -> None:
+        steps.append("v2")
+        await conn.execute(
+            "ALTER TABLE items ADD COLUMN label TEXT NOT NULL DEFAULT ''"
+        )
+        await conn.execute("INSERT INTO items (id, label) VALUES (1, 'ok')")
+
+    async with aiosqlite.connect(":memory:", autocommit=True) as conn:
+        await _migrate_schema(conn, 2, {2: migrate_v2, 1: migrate_v1})
+        async with conn.execute("PRAGMA user_version") as cursor:
+            assert (await cursor.fetchone()) == (2,)
+        async with conn.execute("SELECT id, label FROM items") as cursor:
+            assert await cursor.fetchall() == [(1, "ok")]
+    assert steps == ["v1", "v2"]
+
+
+async def test_migrate_schema_missing_step_rolls_back() -> None:
+    """Missing intermediate migration raises RuntimeError and rolls back earlier steps."""
+
+    async def migrate_v1(conn: aiosqlite.Connection) -> None:
+        await conn.execute("CREATE TABLE step1 (id INTEGER PRIMARY KEY)")
+
+    async def migrate_v3(conn: aiosqlite.Connection) -> None:
+        await conn.execute("CREATE TABLE step3 (id INTEGER PRIMARY KEY)")
+
+    async with aiosqlite.connect(":memory:", autocommit=True) as conn:
+        with pytest.raises(RuntimeError, match="version 2"):
+            await _migrate_schema(conn, 3, {1: migrate_v1, 3: migrate_v3})
+        async with conn.execute("PRAGMA user_version") as cursor:
+            assert (await cursor.fetchone()) == (0,)
+        async with conn.execute(
+            "SELECT name FROM sqlite_master WHERE type = 'table'"
+        ) as cursor:
+            assert await cursor.fetchall() == []
+
+
+async def test_migrate_schema_failure_rolls_back_executescript_and_version(
+    tmp_path: Path,
+) -> None:
+    """A failure in a later step rolls back executescript DDL and user_version atomically."""
+    db_file = tmp_path / "rollback.db"
+
+    async def migrate_v1(conn: aiosqlite.Connection) -> None:
+        await conn.executescript(
+            "CREATE TABLE step1 (id INTEGER PRIMARY KEY);"
+            "INSERT INTO step1 (id) VALUES (1);"
+        )
+
+    async def migrate_v2(conn: aiosqlite.Connection) -> None:
+        raise RuntimeError("step 2 boom")
+
+    async with aiosqlite.connect(db_file, autocommit=True) as conn:
+        await conn.execute("PRAGMA journal_mode = WAL")
+        with pytest.raises(RuntimeError, match="step 2 boom"):
+            await _migrate_schema(conn, 2, {1: migrate_v1, 2: migrate_v2})
+
+    with contextlib.closing(sqlite3.connect(db_file)) as check:
+        assert check.execute("PRAGMA user_version").fetchone()[0] == 0
+        assert (
+            check.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table'"
+            ).fetchall()
+            == []
+        )
+
+
+async def test_sqlite_store_and_principal_store_concurrent_shared_upgrade(
+    tmp_path: Path,
+) -> None:
+    """SQLiteStore and SQLitePrincipalStore concurrently upgrade one shared WAL DB cleanly."""
+    db_file = tmp_path / "shared_legacy.db"
+    with contextlib.closing(sqlite3.connect(db_file)) as raw, raw:
+        raw.execute("PRAGMA journal_mode = WAL")
+        raw.execute(
+            "CREATE TABLE collections ("
+            "path TEXT PRIMARY KEY, sync_token_counter INTEGER NOT NULL DEFAULT 0)"
+        )
+        raw.execute(
+            "INSERT INTO collections (path, sync_token_counter) VALUES ('/work', 2)"
+        )
+
+    cal_store = SQLiteStore(db_file)
+    principal_store = SQLitePrincipalStore(db_file)
+    try:
+        alice = PrincipalInfo(
+            user_id="alice",
+            principal_path="/principals/alice/",
+            calendar_home_path="/alice/",
+            email="mailto:alice@example.com",
+        )
+        await asyncio.gather(
+            cal_store.get_collection_kind("/work"),
+            principal_store.add_principal(alice),
+        )
+        assert await cal_store.get_collection_kind("/work") == CollectionKind.CALENDAR
+        assert await principal_store.get_principal("alice") == alice
+    finally:
+        await cal_store.close()
+        await principal_store.close()
+
+    with contextlib.closing(sqlite3.connect(db_file)) as check:
+        assert check.execute("PRAGMA user_version").fetchone()[0] == 1
+
+
+async def test_principal_store_first_upgrades_legacy_collections_db(
+    tmp_path: Path,
+) -> None:
+    """Opening SQLitePrincipalStore first upgrades legacy collections columns before SQLiteStore opens."""
+    db_file = tmp_path / "principal_first_legacy.db"
+    with contextlib.closing(sqlite3.connect(db_file)) as raw, raw:
+        raw.execute(
+            "CREATE TABLE collections ("
+            "path TEXT PRIMARY KEY, sync_token_counter INTEGER NOT NULL DEFAULT 0)"
+        )
+        raw.execute(
+            "INSERT INTO collections (path, sync_token_counter) VALUES ('/work', 2)"
+        )
+
+    principal_store = SQLitePrincipalStore(db_file)
+    try:
+        with pytest.raises(KeyError):
+            await principal_store.get_principal("missing")
+    finally:
+        await principal_store.close()
+
+    with contextlib.closing(sqlite3.connect(db_file)) as check:
+        assert check.execute("PRAGMA user_version").fetchone()[0] == 1
+
+    cal_store = SQLiteStore(db_file)
+    try:
+        assert await cal_store.get_collection_kind("/work") == CollectionKind.CALENDAR
+    finally:
+        await cal_store.close()

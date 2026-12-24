@@ -361,3 +361,36 @@ async def test_sqlite_principal_store_reads_and_writes_legacy_is_default_schema(
         assert await store.get_principal("bob") == bob
     finally:
         await store.close()
+    with contextlib.closing(sqlite3.connect(db_file)) as check:
+        assert check.execute("PRAGMA user_version").fetchone()[0] == 1
+
+
+async def test_sqlite_principal_store_initializes_schema_user_version(
+    tmp_path: Path,
+) -> None:
+    """Fresh SQLitePrincipalStore databases initialize PRAGMA user_version to 1."""
+    db_file = tmp_path / "principals_version.db"
+    store = SQLitePrincipalStore(db_path=db_file)
+    try:
+        with pytest.raises(KeyError):
+            await store.get_principal("missing")
+    finally:
+        await store.close()
+    with contextlib.closing(sqlite3.connect(db_file)) as check:
+        assert check.execute("PRAGMA user_version").fetchone()[0] == 1
+
+
+async def test_sqlite_principal_store_rejects_future_user_version(
+    tmp_path: Path,
+) -> None:
+    """SQLitePrincipalStore refuses databases whose PRAGMA user_version exceeds supported version."""
+    db_file = tmp_path / "principals_future.db"
+    with contextlib.closing(sqlite3.connect(db_file)) as raw, raw:
+        raw.execute("PRAGMA user_version = 99")
+
+    store = SQLitePrincipalStore(db_path=db_file)
+    try:
+        with pytest.raises(RuntimeError, match="99"):
+            await store.get_principal("alice")
+    finally:
+        await store.close()

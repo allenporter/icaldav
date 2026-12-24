@@ -158,7 +158,9 @@ async def test_sqlite_sync_cache_persistence_and_schema(tmp_path: Path) -> None:
                 "SELECT name FROM sqlite_master WHERE type = 'table'"
             ).fetchall()
         }
+        user_version = conn.execute("PRAGMA user_version").fetchone()[0]
     assert tables == {"sync_tokens", "cached_resources"}
+    assert user_version == 0
 
 
 async def test_sqlite_sync_cache_gc_closes_connection_without_warning(

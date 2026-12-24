@@ -10,6 +10,8 @@ from __future__ import annotations
 from contextlib import AbstractAsyncContextManager
 from typing import Protocol
 
+import aiosqlite
+
 from icaldav.store.sqlite import _row_to_resource, _SQLiteBase
 from icaldav.store.types import CalendarResource, CollectionPath, ResourcePath
 
@@ -77,8 +79,8 @@ class SyncCache(Protocol):
 class SQLiteSyncCache(_SQLiteBase):
     """Persistent client sync cache backed by an SQLite database."""
 
-    def _schema_sql(self) -> str:
-        return _CACHE_SCHEMA
+    async def _initialize_schema(self, conn: aiosqlite.Connection) -> None:
+        await conn.executescript(_CACHE_SCHEMA)
 
     async def get_sync_token(self, collection: CollectionPath | str) -> str | None:
         """Retrieve the stored opaque remote sync token for `collection`, or None."""
