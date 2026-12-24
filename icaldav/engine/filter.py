@@ -22,23 +22,28 @@ from __future__ import annotations
 
 import re
 import string
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta, tzinfo
 from enum import StrEnum
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from ical.calendar import Calendar
+from ical.event import Event
 from ical.exceptions import CalendarError
 from ical.journal import Journal
 from ical.parsing.component import ParsedComponent, parse_content
-from ical.parsing.property import ParsedProperty
+from ical.parsing.property import ParsedProperty, ParsedPropertyParameter
 from ical.timeline import generic_timeline
+from ical.timezone import IcsTimezoneInfo, Timezone
 from ical.todo import Todo
+from ical.types.recur import RecurrenceId
 
 _MIN_DT = datetime(1, 1, 1, tzinfo=UTC)
 _MAX_DT = datetime(9999, 12, 31, 23, 59, 59, tzinfo=UTC)
 MAX_EXPANSION_RANGE = timedelta(days=366 * 5)
 """Maximum explicit `[start, end)` span allowed for recurrence expansion."""
+_TIME_RANGE_COMPONENTS = frozenset({"VEVENT", "VTODO", "VJOURNAL"})
 _UTC_DATETIME_RE = re.compile(r"[0-9]{8}T[0-9]{6}Z")
 _ASCII_LOWER = str.maketrans(
     string.ascii_uppercase,
@@ -416,26 +421,123 @@ def _matches_param_filter(prop: ParsedProperty, pf: ParamFilter) -> bool:
     )
 
 
-def _prop_effective_tz(prop: ParsedProperty, default_tz: tzinfo) -> tzinfo:
-    """Resolve the timezone for a property from its TZID parameter or `default_tz`."""
+def _needs_snapshot(root_comp: ParsedComponent) -> bool:
+    """Return True if `root_comp` contains VTIMEZONE or X-WR-TIMEZONE that ical mutates in place."""
+    return any(p.name.upper() == "X-WR-TIMEZONE" for p in root_comp.properties) or any(
+        c.name.upper() == "VTIMEZONE" for c in root_comp.components
+    )
+
+
+def _snapshot_component(comp: ParsedComponent) -> ParsedComponent:
+    """Clone a ParsedComponent's property parameter lists to isolate it from Calendar mutation."""
+    return ParsedComponent(
+        name=comp.name,
+        properties=[
+            ParsedProperty(
+                name=prop.name,
+                value=prop.value,
+                params=[
+                    ParsedPropertyParameter(name=param.name, values=list(param.values))
+                    for param in prop.params
+                ]
+                if prop.params is not None
+                else None,
+            )
+            for prop in comp.properties
+        ],
+        components=[_snapshot_component(sub) for sub in comp.components],
+    )
+
+
+def _collect_time_ranges(
+    comp_filter: CompFilter,
+    comp_ranges: dict[TimeRange, tuple[datetime, datetime]],
+    prop_ranges: dict[TimeRange, tuple[datetime, datetime]],
+) -> None:
+    """Pre-parse all comp-filter (span-limited) and prop-filter TimeRanges once."""
+    if comp_filter.time_range is not None and comp_filter.time_range not in comp_ranges:
+        comp_ranges[comp_filter.time_range] = parse_time_range(
+            comp_filter.time_range, max_span=MAX_EXPANSION_RANGE
+        )
+    for pf in comp_filter.prop_filters:
+        if pf.time_range is not None and pf.time_range not in prop_ranges:
+            prop_ranges[pf.time_range] = parse_time_range(pf.time_range)
+    for sub in comp_filter.comp_filters:
+        _collect_time_ranges(sub, comp_ranges, prop_ranges)
+
+
+@dataclass
+class _EvalContext:
+    """Per-resource state caching lazy Calendar, VTIMEZONE, and TimeRange parses."""
+
+    root_comp: ParsedComponent
+    default_tz: tzinfo
+    comp_ranges: dict[TimeRange, tuple[datetime, datetime]]
+    prop_ranges: dict[TimeRange, tuple[datetime, datetime]]
+    _calendar: Calendar | None = None
+    _calendar_parsed: bool = False
+    _vtimezones: dict[str, tzinfo] | None = None
+
+    def calendar(self) -> Calendar | None:
+        """Lazily validate and cache the Calendar without mutating `root_comp`."""
+        if not self._calendar_parsed:
+            self._calendar_parsed = True
+            source = (
+                # ical 14.4.0 mutates ParsedProperty.params in place during timezone propagation.
+                _snapshot_component(self.root_comp)
+                if _needs_snapshot(self.root_comp)
+                else self.root_comp
+            )
+            try:
+                self._calendar = Calendar.model_validate(source.as_dict())
+            except (CalendarError, ValueError):
+                self._calendar = None
+        return self._calendar
+
+    def vtimezones(self) -> dict[str, tzinfo]:
+        """Lazily build a TZID-to-IcsTimezoneInfo map from embedded VTIMEZONE components."""
+        if self._vtimezones is None:
+            if self._calendar is not None:
+                self._vtimezones = {
+                    tz.tz_id: IcsTimezoneInfo.from_timezone(tz)
+                    for tz in self._calendar.timezones
+                }
+            else:
+                tzinfos: dict[str, tzinfo] = {}
+                for comp in self.root_comp.components:
+                    if comp.name.upper() != "VTIMEZONE":
+                        continue
+                    try:
+                        tz = Timezone.model_validate(comp.as_dict())
+                    except (CalendarError, ValueError):
+                        continue
+                    tzinfos[tz.tz_id] = IcsTimezoneInfo.from_timezone(tz)
+                self._vtimezones = tzinfos
+        return self._vtimezones
+
+
+def _prop_effective_tz(prop: ParsedProperty, ctx: _EvalContext) -> tzinfo:
+    """Resolve a property's timezone from TZID (ZoneInfo, then embedded VTIMEZONE) or `default_tz`."""
     for param in prop.params or []:
         if param.name.upper() == "TZID" and param.values:
+            tzid = str(param.values[0])
+            # Match ical's native-TZID precedence so prop-filter and comp-filter agree.
             try:
-                return ZoneInfo(str(param.values[0]))
+                return ZoneInfo(tzid)
             except (ZoneInfoNotFoundError, ValueError):
-                return default_tz
-    return default_tz
+                return ctx.vtimezones().get(tzid, ctx.default_tz)
+    return ctx.default_tz
 
 
 def _prop_time_range_matches(
-    prop: ParsedProperty, tr: TimeRange, default_tz: tzinfo = UTC
+    prop: ParsedProperty, tr: TimeRange, ctx: _EvalContext
 ) -> bool:
     """Evaluate a CALDAV:time-range against a date/date-time property."""
     raw = prop.value.strip()
     if not raw:
         return False
-    tz = _prop_effective_tz(prop, default_tz)
-    start_dt, end_dt = parse_time_range(tr)
+    tz = _prop_effective_tz(prop, ctx)
+    start_dt, end_dt = ctx.prop_ranges[tr]
     try:
         if "T" in raw.upper():
             dt = datetime.fromisoformat(raw)
@@ -455,7 +557,7 @@ def _prop_time_range_matches(
 
 
 def _matches_prop_filter(
-    comp: ParsedComponent, pf: PropFilter, default_tz: tzinfo = UTC
+    comp: ParsedComponent, pf: PropFilter, ctx: _EvalContext
 ) -> bool:
     """Evaluate a CALDAV:prop-filter against a parsed iCalendar component."""
     target = pf.name.upper()
@@ -466,7 +568,7 @@ def _matches_prop_filter(
         if pf.text_match is not None and not _text_matches(prop.value, pf.text_match):
             continue
         if pf.time_range is not None and not _prop_time_range_matches(
-            prop, pf.time_range, default_tz
+            prop, pf.time_range, ctx
         ):
             continue
         if all(_matches_param_filter(prop, param_f) for param_f in pf.param_filters):
@@ -474,16 +576,56 @@ def _matches_prop_filter(
     return False
 
 
-def _has_comp_time_range(comp_filter: CompFilter) -> bool:
-    """Return True if any CompFilter in the tree specifies a time_range."""
-    return comp_filter.time_range is not None or any(
-        _has_comp_time_range(sub) for sub in comp_filter.comp_filters
-    )
-
-
 def _todo_is_recurring(todo: Todo) -> bool:
     """Return True if `todo` defines a recurrence set via RRULE or RDATE."""
     return todo.dtstart is not None and (todo.rrule is not None or bool(todo.rdate))
+
+
+def _override_row3_key(rid: RecurrenceId | None) -> date | datetime | None:
+    """Return a timezone-aware/date key for `rid` so distinct zones sharing wall time don't collide."""
+    if rid is None:
+        return None
+    try:
+        return RecurrenceId.to_value(rid)
+    except ValueError:
+        return None
+
+
+def _prepare_recurring_todos(
+    group: list[Todo],
+) -> tuple[list[Todo], bool, dict[date | datetime, bool]]:
+    """Coerce dated Row-3 VTODOs to zero duration for `ical` expansion while tracking Row-3 status."""
+    master_is_row3 = any(
+        t.recurrence_id is None and t.due is None and t.duration is None for t in group
+    )
+    override_is_row3: dict[date | datetime, bool] = {}
+    for todo in group:
+        key = _override_row3_key(todo.recurrence_id)
+        if key is not None:
+            override_is_row3[key] = todo.due is None and todo.duration is None
+    prepared = [
+        # ical 14.4.0 rejects recurring VTODOs lacking both DUE and DURATION.
+        t.model_copy(update={"duration": timedelta(0)})
+        if t.dtstart is not None and t.due is None and t.duration is None
+        else t
+        for t in group
+    ]
+    return prepared, master_is_row3, override_is_row3
+
+
+def _recurring_todo_instance_overlaps(
+    inst: Todo,
+    is_row3: bool,
+    start_dt: datetime,
+    end_dt: datetime,
+    default_tz: tzinfo,
+) -> bool:
+    """Evaluate RFC 4791 §9.9 overlap for a single expanded recurring VTODO instance."""
+    if inst.dtstart is None:
+        return False
+    if is_row3:
+        return start_dt <= to_utc(inst.dtstart, default_tz) < end_dt
+    return _todo_overlaps(inst, start_dt, end_dt, default_tz)
 
 
 def _expand_recurring_todo_overlaps(
@@ -493,33 +635,31 @@ def _expand_recurring_todo_overlaps(
     default_tz: tzinfo = UTC,
 ) -> bool:
     """Expand a recurring VTODO master (plus any RECURRENCE-ID overrides) and check overlap."""
+    # ical's overlapping() is strictly half-open; ±1s captures VTODO row 1-2 boundary equality.
     w_start = start_dt - timedelta(seconds=1) if start_dt > _MIN_DT else _MIN_DT
     w_end = end_dt + timedelta(seconds=1) if end_dt < _MAX_DT else _MAX_DT
-    master_is_row3 = any(
-        t.recurrence_id is None and t.due is None and t.duration is None for t in group
+    prepared, master_is_row3, override_is_row3 = _prepare_recurring_todos(group)
+    return any(
+        _recurring_todo_instance_overlaps(
+            inst,
+            override_is_row3.get(key, master_is_row3)
+            if (key := _override_row3_key(inst.recurrence_id)) is not None
+            else master_is_row3,
+            start_dt,
+            end_dt,
+            default_tz,
+        )
+        for inst in generic_timeline(prepared, default_tz).overlapping(w_start, w_end)
     )
-    override_is_row3 = {
-        t.recurrence_id: (t.due is None and t.duration is None)
-        for t in group
-        if t.recurrence_id is not None
-    }
-    prepared = [
-        t.model_copy(update={"duration": timedelta(0)})
-        if t.due is None and t.duration is None
-        else t
-        for t in group
-    ]
-    for inst in generic_timeline(prepared, default_tz).overlapping(w_start, w_end):
-        is_row3 = override_is_row3.get(inst.recurrence_id, master_is_row3)
-        if is_row3:
-            if (
-                inst.dtstart is not None
-                and start_dt <= to_utc(inst.dtstart, default_tz) < end_dt
-            ):
-                return True
-        elif _todo_overlaps(inst, start_dt, end_dt, default_tz):
-            return True
-    return False
+
+
+def _dated_todo_overlaps(
+    todo: Todo, start_dt: datetime, end_dt: datetime, default_tz: tzinfo
+) -> bool:
+    """Evaluate overlap for a standalone dated VTODO (recurring or single)."""
+    if _todo_is_recurring(todo):
+        return _expand_recurring_todo_overlaps([todo], start_dt, end_dt, default_tz)
+    return _todo_overlaps(todo, start_dt, end_dt, default_tz)
 
 
 def _matches_vtodo_time_range(
@@ -532,12 +672,16 @@ def _matches_vtodo_time_range(
     recurring_uids = {t.uid for t in todos if _todo_is_recurring(t) and t.uid}
     grouped: dict[str, list[Todo]] = {}
     for todo in todos:
-        if todo.uid and todo.uid in recurring_uids:
-            grouped.setdefault(todo.uid, []).append(todo)
-        elif _todo_is_recurring(todo):
-            if _expand_recurring_todo_overlaps([todo], start_dt, end_dt, default_tz):
+        # Evaluate undated VTODOs directly so ical's timespan_of() never substitutes today's date.
+        if todo.dtstart is None:
+            if _todo_overlaps(todo, start_dt, end_dt, default_tz):
                 return True
-        elif _todo_overlaps(todo, start_dt, end_dt, default_tz):
+            if todo.recurrence_id is not None and todo.uid in recurring_uids:
+                grouped.setdefault(todo.uid, []).append(todo)
+            continue
+        if todo.uid in recurring_uids:
+            grouped.setdefault(todo.uid, []).append(todo)
+        elif _dated_todo_overlaps(todo, start_dt, end_dt, default_tz):
             return True
     return any(
         _expand_recurring_todo_overlaps(group, start_dt, end_dt, default_tz)
@@ -547,132 +691,211 @@ def _matches_vtodo_time_range(
 
 def _matches_comp_time_range(
     calendar: Calendar,
-    comp_name: str,
-    time_range: TimeRange,
+    target: str,
+    start_dt: datetime,
+    end_dt: datetime,
     default_tz: tzinfo = UTC,
 ) -> bool:
     """Evaluate a component-level CALDAV:time-range using parsed ical.Calendar timelines."""
-    start_dt, end_dt = parse_time_range(time_range, max_span=MAX_EXPANSION_RANGE)
-    target = comp_name.upper()
-    if target == "VEVENT":
-        return bool(calendar.events) and any(
-            calendar.timeline_tz(default_tz).overlapping(start_dt, end_dt)
-        )
-    if target == "VTODO":
-        return bool(calendar.todos) and _matches_vtodo_time_range(
-            calendar.todos, start_dt, end_dt, default_tz
-        )
-    if target == "VJOURNAL":
-        dated_j = [j for j in calendar.journal if j.dtstart is not None]
-        return bool(dated_j) and any(
-            _journal_overlaps(j, start_dt, end_dt, default_tz)
-            for j in generic_timeline(dated_j, default_tz).overlapping(start_dt, end_dt)
-        )
+    try:
+        if target == "VEVENT":
+            dated_e = [e for e in calendar.events if e.dtstart is not None]
+            return bool(dated_e) and any(
+                generic_timeline(dated_e, default_tz).overlapping(start_dt, end_dt)
+            )
+        if target == "VTODO":
+            return bool(calendar.todos) and _matches_vtodo_time_range(
+                calendar.todos, start_dt, end_dt, default_tz
+            )
+        if target == "VJOURNAL":
+            dated_j = [j for j in calendar.journal if j.dtstart is not None]
+            return bool(dated_j) and any(
+                _journal_overlaps(j, start_dt, end_dt, default_tz)
+                for j in generic_timeline(dated_j, default_tz).overlapping(
+                    start_dt, end_dt
+                )
+            )
+    except CalendarError:
+        return False
     return False
 
 
-def _prop_value(comp: ParsedComponent, name: str) -> str | None:
-    """Return the first property value matching `name` (case-insensitive), or None."""
-    target = name.upper()
-    for p in comp.properties:
-        if p.name.upper() == target:
-            return p.value
-    return None
+def _normalize_exdate_for_master(
+    master_dtstart: date | datetime | None,
+    rid_val: date | datetime,
+    default_tz: tzinfo,
+) -> date | datetime | None:
+    """Normalize `rid_val` to match `master_dtstart`'s date/datetime and tzinfo kind, or None."""
+    if master_dtstart is None or type(master_dtstart) is not type(rid_val):
+        return None
+    if isinstance(master_dtstart, datetime) and isinstance(rid_val, datetime):
+        if master_dtstart.tzinfo is not None:
+            aware_rid = (
+                rid_val.replace(tzinfo=default_tz)
+                if rid_val.tzinfo is None
+                else rid_val
+            )
+            return aware_rid.astimezone(master_dtstart.tzinfo)
+        if rid_val.tzinfo is not None:
+            return rid_val.astimezone(default_tz).replace(tzinfo=None)
+    return rid_val
 
 
-def _override_exdates_for_master(
-    parent: ParsedComponent, candidate: ParsedComponent
-) -> list[ParsedProperty]:
-    """Return synthetic EXDATE properties for sibling RECURRENCE-ID overrides of `candidate`."""
-    if _prop_value(candidate, "RECURRENCE-ID") is not None:
-        return []
-    uid = _prop_value(candidate, "UID")
-    if not uid:
-        return []
-    exdates: list[ParsedProperty] = []
-    for sib in parent.components:
-        if sib is candidate or sib.name.upper() != candidate.name.upper():
+def _with_override_exdates[ItemT: (Event, Todo, Journal)](
+    master: ItemT,
+    items: Sequence[ItemT],
+    default_tz: tzinfo,
+) -> ItemT:
+    """Return `master` with sibling RECURRENCE-ID anchor slots excluded via normalized EXDATEs."""
+    if master.recurrence_id is not None or not master.uid:
+        return master
+    extra_exdates: list[date | datetime] = []
+    for sib in items:
+        if sib is master or sib.uid != master.uid or sib.recurrence_id is None:
             continue
-        if _prop_value(sib, "UID") != uid:
+        try:
+            # to_value returns only date/datetime (stripping RANGE, which is illegal on EXDATE).
+            # Full RANGE=THISANDFUTURE series splitting is deferred until ical is bumped past 14.4.0.
+            rid_val = RecurrenceId.to_value(sib.recurrence_id)
+        except ValueError:
             continue
-        for p in sib.properties:
-            if p.name.upper() == "RECURRENCE-ID":
-                exdates.append(
-                    ParsedProperty(name="exdate", value=p.value, params=p.params)
-                )
-    return exdates
+        normalized = _normalize_exdate_for_master(master.dtstart, rid_val, default_tz)
+        if normalized is not None:
+            extra_exdates.append(normalized)
+    if not extra_exdates:
+        return master
+    return master.model_copy(update={"exdate": [*master.exdate, *extra_exdates]})
+
+
+def _event_item_overlaps(
+    events: Sequence[Event],
+    idx: int,
+    start_dt: datetime,
+    end_dt: datetime,
+    default_tz: tzinfo,
+) -> bool:
+    """Evaluate `[start_dt, end_dt)` strictly on `events[idx]`."""
+    event = events[idx]
+    if event.dtstart is None:
+        return False
+    scoped = (
+        _with_override_exdates(event, events, default_tz)
+        if event.rrule is not None or event.rdate
+        else event
+    )
+    return any(generic_timeline([scoped], default_tz).overlapping(start_dt, end_dt))
+
+
+def _todo_item_overlaps(
+    todos: Sequence[Todo],
+    idx: int,
+    start_dt: datetime,
+    end_dt: datetime,
+    default_tz: tzinfo,
+) -> bool:
+    """Evaluate `[start_dt, end_dt)` strictly on `todos[idx]`."""
+    todo = todos[idx]
+    if not _todo_is_recurring(todo):
+        return _todo_overlaps(todo, start_dt, end_dt, default_tz)
+    scoped = _with_override_exdates(todo, todos, default_tz)
+    return _expand_recurring_todo_overlaps([scoped], start_dt, end_dt, default_tz)
+
+
+def _journal_item_overlaps(
+    journals: Sequence[Journal],
+    idx: int,
+    start_dt: datetime,
+    end_dt: datetime,
+    default_tz: tzinfo,
+) -> bool:
+    """Evaluate `[start_dt, end_dt)` strictly on `journals[idx]`."""
+    journal = journals[idx]
+    if journal.dtstart is None:
+        return False
+    if journal.rrule is None and not journal.rdate:
+        return _journal_overlaps(journal, start_dt, end_dt, default_tz)
+    scoped = _with_override_exdates(journal, journals, default_tz)
+    return any(
+        _journal_overlaps(j, start_dt, end_dt, default_tz)
+        for j in generic_timeline([scoped], default_tz).overlapping(start_dt, end_dt)
+    )
 
 
 def _matches_single_comp_time_range(
-    parent: ParsedComponent,
-    candidate: ParsedComponent,
-    comp_name: str,
-    time_range: TimeRange,
-    default_tz: tzinfo = UTC,
+    calendar: Calendar,
+    target: str,
+    candidate_idx: int,
+    expected_count: int,
+    start_dt: datetime,
+    end_dt: datetime,
+    default_tz: tzinfo,
 ) -> bool:
-    """Evaluate `time_range` scoped strictly to `candidate` (no cross-component split-brain)."""
-    if parent.name.upper() != "VCALENDAR" or comp_name.upper() not in (
-        "VEVENT",
-        "VTODO",
-        "VJOURNAL",
-    ):
+    """Evaluate `[start_dt, end_dt)` scoped strictly to the candidate at `candidate_idx`."""
+    try:
+        if target == "VEVENT":
+            return len(calendar.events) == expected_count and _event_item_overlaps(
+                calendar.events, candidate_idx, start_dt, end_dt, default_tz
+            )
+        if target == "VTODO":
+            return len(calendar.todos) == expected_count and _todo_item_overlaps(
+                calendar.todos, candidate_idx, start_dt, end_dt, default_tz
+            )
+        if target == "VJOURNAL":
+            return len(calendar.journal) == expected_count and _journal_item_overlaps(
+                calendar.journal, candidate_idx, start_dt, end_dt, default_tz
+            )
+    except CalendarError:
         return False
-    vtimezones = [c for c in parent.components if c.name.upper() == "VTIMEZONE"]
-    exdates = _override_exdates_for_master(parent, candidate)
-    scoped_candidate = (
-        ParsedComponent(
-            name=candidate.name,
-            properties=[*candidate.properties, *exdates],
-            components=candidate.components,
-        )
-        if exdates
-        else candidate
-    )
-    scoped = ParsedComponent(
-        name=parent.name,
-        properties=parent.properties,
-        components=[*vtimezones, scoped_candidate],
-    )
-    scoped_cal = Calendar.model_validate(scoped.as_dict())
-    return _matches_comp_time_range(scoped_cal, comp_name, time_range, default_tz)
+    return False
 
 
 def _matches_comp_candidate(
     parent: ParsedComponent,
     candidate: ParsedComponent,
+    candidate_idx: int,
+    expected_count: int,
     comp_filter: CompFilter,
-    calendar: Calendar | None,
+    ctx: _EvalContext,
     *,
     single_match: bool,
-    default_tz: tzinfo = UTC,
 ) -> bool:
     """Evaluate a CompFilter's prop/sub-comp/time-range criteria on a single candidate."""
     if not all(
-        _matches_prop_filter(candidate, pf, default_tz)
-        for pf in comp_filter.prop_filters
+        _matches_prop_filter(candidate, pf, ctx) for pf in comp_filter.prop_filters
     ):
         return False
     if not all(
-        _matches_comp_node(candidate, sub, calendar, default_tz)
-        for sub in comp_filter.comp_filters
+        _matches_comp_node(candidate, sub, ctx) for sub in comp_filter.comp_filters
     ):
         return False
     if comp_filter.time_range is None:
         return True
+    target = comp_filter.name.upper()
+    if parent is not ctx.root_comp or target not in _TIME_RANGE_COMPONENTS:
+        return False
+    calendar = ctx.calendar()
+    if calendar is None:
+        return False
+    start_dt, end_dt = ctx.comp_ranges[comp_filter.time_range]
     if single_match:
-        return calendar is not None and _matches_comp_time_range(
-            calendar, comp_filter.name, comp_filter.time_range, default_tz
+        return _matches_comp_time_range(
+            calendar, target, start_dt, end_dt, ctx.default_tz
         )
     return _matches_single_comp_time_range(
-        parent, candidate, comp_filter.name, comp_filter.time_range, default_tz
+        calendar,
+        target,
+        candidate_idx,
+        expected_count,
+        start_dt,
+        end_dt,
+        ctx.default_tz,
     )
 
 
 def _matches_comp_node(
     parent: ParsedComponent,
     comp_filter: CompFilter,
-    calendar: Calendar | None,
-    default_tz: tzinfo = UTC,
+    ctx: _EvalContext,
 ) -> bool:
     """Evaluate a child CompFilter against the direct sub-components of `parent`."""
     target = comp_filter.name.upper()
@@ -684,8 +907,14 @@ def _matches_comp_node(
 
     has_child_criteria = bool(comp_filter.prop_filters or comp_filter.comp_filters)
     if comp_filter.time_range is not None and not has_child_criteria:
-        return calendar is not None and _matches_comp_time_range(
-            calendar, comp_filter.name, comp_filter.time_range, default_tz
+        if parent is not ctx.root_comp or target not in _TIME_RANGE_COMPONENTS:
+            return False
+        calendar = ctx.calendar()
+        if calendar is None:
+            return False
+        start_dt, end_dt = ctx.comp_ranges[comp_filter.time_range]
+        return _matches_comp_time_range(
+            calendar, target, start_dt, end_dt, ctx.default_tz
         )
 
     single_match = len(matching) == 1
@@ -693,12 +922,13 @@ def _matches_comp_node(
         _matches_comp_candidate(
             parent,
             candidate,
+            idx,
+            len(matching),
             comp_filter,
-            calendar,
+            ctx,
             single_match=single_match,
-            default_tz=default_tz,
         )
-        for candidate in matching
+        for idx, candidate in enumerate(matching)
     )
 
 
@@ -718,28 +948,33 @@ def matches_comp_filter(
 
     Returns:
         True if the data matches the filter tree, False otherwise.
+
+    Raises:
+        InvalidFilterError: If any `time-range` in `comp_filter` violates RFC 4791 §9.9.
+        ExpansionLimitError: If any bounded `comp-filter` `time-range` exceeds `MAX_EXPANSION_RANGE`.
     """
     if comp_filter.name.upper() != "VCALENDAR" or comp_filter.is_not_defined:
         return False
 
+    comp_ranges: dict[TimeRange, tuple[datetime, datetime]] = {}
+    prop_ranges: dict[TimeRange, tuple[datetime, datetime]] = {}
+    _collect_time_ranges(comp_filter, comp_ranges, prop_ranges)
+
     try:
         parsed = parse_content(ics_data)
-        if not parsed or parsed[0].name.upper() != "VCALENDAR":
-            return False
-        root_comp = parsed[0]
-        calendar = (
-            Calendar.model_validate(root_comp.as_dict())
-            if _has_comp_time_range(comp_filter)
-            else None
-        )
-        return all(
-            _matches_prop_filter(root_comp, pf, default_tz)
-            for pf in comp_filter.prop_filters
-        ) and all(
-            _matches_comp_node(root_comp, sub, calendar, default_tz)
-            for sub in comp_filter.comp_filters
-        )
-    except ExpansionLimitError:
-        raise
     except (CalendarError, ValueError):
         return False
+    if not parsed or parsed[0].name.upper() != "VCALENDAR":
+        return False
+
+    ctx = _EvalContext(
+        root_comp=parsed[0],
+        default_tz=default_tz,
+        comp_ranges=comp_ranges,
+        prop_ranges=prop_ranges,
+    )
+    return all(
+        _matches_prop_filter(ctx.root_comp, pf, ctx) for pf in comp_filter.prop_filters
+    ) and all(
+        _matches_comp_node(ctx.root_comp, sub, ctx) for sub in comp_filter.comp_filters
+    )
