@@ -1,11 +1,15 @@
 """Unit tests for the icaldav CLI module."""
 
+import asyncio
 import json
 import time
 import urllib.parse
 from pathlib import Path
+from types import SimpleNamespace
+from typing import Literal
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import aiohttp
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
@@ -22,7 +26,7 @@ from icaldav.client.auth import (
     OAuthConfig,
     OAuthToken,
 )
-from icaldav.client.exceptions import CalDavAuthError
+from icaldav.client.exceptions import CalDavAuthError, CalDavError
 from icaldav.server.router import create_app
 from icaldav.store.memory import MemoryStore
 
@@ -129,13 +133,106 @@ async def test_cli_main_async_no_command_prints_help(
 
 def test_cli_main_serve_dispatch(capsys: pytest.CaptureFixture[str]) -> None:
     """Test sync main() dispatches serve to web.run_app with parsed host/port."""
-    with patch("icaldav.cli.web.run_app") as mock_run_app:
+    with patch("icaldav.cli.serve.web.run_app") as mock_run_app:
         code = main(["serve", "--host", "0.0.0.0", "--port", "9091"])
     assert code == 0
     mock_run_app.assert_called_once()
     _, kwargs = mock_run_app.call_args
     assert kwargs == {"host": "0.0.0.0", "port": 9091}
     assert "http://0.0.0.0:9091" in capsys.readouterr().out
+
+
+def test_cli_main_serve_oserror(capsys: pytest.CaptureFixture[str]) -> None:
+    """Test sync main() serve returns 1 cleanly on OSError."""
+    with patch("icaldav.cli.serve.web.run_app", side_effect=OSError("address in use")):
+        assert main(["serve", "--host", "127.0.0.1", "--port", "9091"]) == 1
+    assert "Error starting server" in capsys.readouterr().err
+
+
+async def test_cli_main_async_serve_starts_and_cleans_up(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Test main_async serve uses AppRunner/TCPSite, serves HTTP, and cleans up."""
+    started: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+    runners: list[web.AppRunner] = []
+    real_runner_cls = web.AppRunner
+    real_event_cls = asyncio.Event
+
+    def capture_runner(app: web.Application) -> web.AppRunner:
+        runner = real_runner_cls(app)
+        runners.append(runner)
+        return runner
+
+    class _ReadyEvent(real_event_cls):
+        async def wait(self) -> Literal[True]:
+            if not started.done():
+                started.set_result(None)
+            return await super().wait()
+
+    with (
+        patch("icaldav.cli.serve.web.AppRunner", side_effect=capture_runner),
+        patch("icaldav.cli.serve.asyncio.Event", _ReadyEvent),
+    ):
+        task = asyncio.create_task(
+            main_async(["serve", "--host", "127.0.0.1", "--port", "0"])
+        )
+        await asyncio.wait_for(started, timeout=5.0)
+        assert len(runners) == 1
+        bound_port = runners[0].addresses[0][1]
+        assert bound_port > 0
+        async with (
+            aiohttp.ClientSession() as session,
+            session.request("OPTIONS", f"http://127.0.0.1:{bound_port}/work") as resp,
+        ):
+            assert resp.status == 200
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    assert runners[0].addresses == []
+    assert f"http://127.0.0.1:{bound_port}" in capsys.readouterr().out
+
+
+async def test_cli_main_async_serve_oserror(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Test main_async serve cleans up and returns 1 on bind OSError."""
+    real_cleanup = web.AppRunner.cleanup
+    cleanup_calls: list[web.AppRunner] = []
+
+    async def cleanup_hook(self: web.AppRunner) -> None:
+        cleanup_calls.append(self)
+        await real_cleanup(self)
+
+    with (
+        patch.object(web.TCPSite, "start", AsyncMock(side_effect=OSError("in use"))),
+        patch.object(web.AppRunner, "cleanup", cleanup_hook),
+    ):
+        code = await main_async(["serve", "--host", "127.0.0.1", "--port", "0"])
+    assert code == 1
+    assert len(cleanup_calls) == 1
+    assert "Error starting server" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("exc", [asyncio.CancelledError(), OverflowError("bad")])
+async def test_cli_main_async_serve_cleans_up_on_start_error(
+    exc: BaseException,
+) -> None:
+    """Test main_async serve cleans up AppRunner on non-OSError startup failures."""
+    real_cleanup = web.AppRunner.cleanup
+    cleanup_calls: list[web.AppRunner] = []
+
+    async def cleanup_hook(self: web.AppRunner) -> None:
+        cleanup_calls.append(self)
+        await real_cleanup(self)
+
+    with (
+        patch.object(web.TCPSite, "start", AsyncMock(side_effect=exc)),
+        patch.object(web.AppRunner, "cleanup", cleanup_hook),
+        pytest.raises(type(exc)),
+    ):
+        await main_async(["serve", "--host", "127.0.0.1", "--port", "0"])
+    assert len(cleanup_calls) == 1
 
 
 def test_cli_main_sync_dispatches_async_command(
@@ -183,7 +280,7 @@ async def test_cli_auth_subcommands(
         code = await main_async(["auth", "status"])
         assert code == 0
         captured = capsys.readouterr()
-        assert "Saved Authentication Profiles" in captured.out
+        assert f"Saved Authentication Profiles ({config_file}):" in captured.out
         assert "alice" in captured.out
 
         # 3. logout
@@ -199,12 +296,31 @@ async def test_cli_auth_subcommands(
         assert "No stored credentials found" in captured.out
 
 
-async def test_cli_auth_validation_errors(capsys: pytest.CaptureFixture[str]) -> None:
-    """Test auth subcommand error handling for missing action or credentials."""
+async def test_cli_auth_missing_action(capsys: pytest.CaptureFixture[str]) -> None:
+    """Test auth subcommand without an action exits with code 1."""
     assert await main_async(["auth"]) == 1
     assert "Missing auth action" in capsys.readouterr().err
 
-    assert await main_async(["auth", "login"]) == 1
+
+@pytest.mark.parametrize(
+    "bad_args",
+    [
+        [],
+        ["-u", "alice"],
+        ["-p", "secret"],
+        ["-u", "alice", "-p", ""],
+        ["-u", "", "-p", "secret"],
+        ["--token", ""],
+        ["--token", "   "],
+        ["--token", "tok", "-u", "alice"],
+        ["--token", "tok", "-u", "alice", "-p", "secret"],
+    ],
+)
+async def test_cli_auth_validation_errors(
+    capsys: pytest.CaptureFixture[str], bad_args: list[str]
+) -> None:
+    """Test auth login error handling for missing or conflicting credentials."""
+    assert await main_async(["auth", "login", *bad_args]) == 1
     err = capsys.readouterr().err
     assert "Specify either --username and --password OR --token" in err
 
@@ -221,14 +337,15 @@ async def test_cli_auth_probe(capsys: pytest.CaptureFixture[str]) -> None:
         AuthMethod(scheme=AuthScheme.BASIC, realm="CalDAV"),
         AuthMethod(scheme=AuthScheme.OAUTH, realm="Google", oauth_config=oauth_cfg),
     ]
-    with patch("icaldav.cli.probe_auth", new=AsyncMock(return_value=methods)):
+    with patch("icaldav.cli.auth.probe_auth", new=AsyncMock(return_value=methods)):
         assert await main_async(["auth", "probe", "https://caldav.example.com"]) == 0
     out = capsys.readouterr().out
     assert "Discovered 2 authentication method(s)" in out
     assert "Auth URI:  https://accounts.example.com/auth" in out
 
     with patch(
-        "icaldav.cli.probe_auth", new=AsyncMock(side_effect=RuntimeError("boom"))
+        "icaldav.cli.auth.probe_auth",
+        new=AsyncMock(side_effect=aiohttp.ClientError("boom")),
     ):
         assert await main_async(["auth", "probe", "https://caldav.example.com"]) == 1
     assert "Error probing" in capsys.readouterr().err
@@ -259,19 +376,19 @@ async def test_cli_auth_oauth_flow(
             ),
         ),
         patch(
-            "icaldav.cli.probe_auth",
+            "icaldav.cli.auth.probe_auth",
             new=AsyncMock(
                 return_value=[
                     AuthMethod(scheme=AuthScheme.OAUTH, oauth_config=oauth_cfg)
                 ]
             ),
         ),
-        patch("icaldav.cli.webbrowser.open"),
+        patch("icaldav.cli.auth.webbrowser.open"),
         patch(
-            "icaldav.cli.fetch_code_from_callback",
+            "icaldav.cli.auth.fetch_code_from_callback",
             new=AsyncMock(return_value="auth-code"),
         ),
-        patch("icaldav.cli.exchange_code", new=AsyncMock(return_value=token)),
+        patch("icaldav.cli.auth.exchange_code", new=AsyncMock(return_value=token)),
     ):
         code = await main_async(
             [
@@ -291,7 +408,7 @@ async def test_cli_auth_oauth_flow(
 
     # No OAuth endpoint discovered
     with patch(
-        "icaldav.cli.probe_auth",
+        "icaldav.cli.auth.probe_auth",
         new=AsyncMock(return_value=[AuthMethod(scheme=AuthScheme.BASIC)]),
     ):
         code = await main_async(
@@ -392,11 +509,192 @@ async def test_cli_client_error_paths(
             "Unauthorized", status=401, challenges=['Basic realm="CalDAV"']
         )
     )
-    with patch("icaldav.cli.CalDavClient", return_value=mock_client):
+    with patch("icaldav.cli.client.CalDavClient", return_value=mock_client):
         assert await main_async(["client", "get", "http://localhost/work/a.ics"]) == 1
     err = capsys.readouterr().err
     assert "Authentication Error (HTTP 401)" in err
     assert "WWW-Authenticate Challenges" in err
+
+
+@pytest.mark.parametrize(
+    "exc",
+    [
+        aiohttp.ClientError("connection dropped"),
+        OSError("network unreachable"),
+        CalDavError("bad report response"),
+        ValueError("malformed xml"),
+    ],
+)
+async def test_cli_client_handles_runtime_errors(
+    capsys: pytest.CaptureFixture[str], exc: Exception
+) -> None:
+    """Test client subcommands print errors cleanly instead of raw tracebacks."""
+    mock_client = MagicMock()
+    mock_client.__aenter__ = AsyncMock(return_value=mock_client)
+    mock_client.__aexit__ = AsyncMock(return_value=None)
+    mock_client.get_resource = AsyncMock(side_effect=exc)
+    with patch("icaldav.cli.client.CalDavClient", return_value=mock_client):
+        assert await main_async(["client", "get", "http://localhost/work/a.ics"]) == 1
+    err = capsys.readouterr().err
+    assert f"Error: {exc}" in err
+
+
+async def test_cli_client_put_invalid_utf8(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Test client put reports invalid UTF-8 input files cleanly."""
+    bad_file = tmp_path / "binary.ics"
+    bad_file.write_bytes(b"\xff\xfe")
+    code = await main_async(
+        ["client", "put", "http://localhost/work/binary.ics", str(bad_file)]
+    )
+    assert code == 1
+    assert f"Error reading '{bad_file}'" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("component", "ics_data", "expected_line", "unexpected_text"),
+    [
+        (
+            "VEVENT",
+            (
+                "BEGIN:VCALENDAR\r\n"
+                "BEGIN:VEVENT\r\n"
+                "UID:1\r\n"
+                "BEGIN:VALARM\r\n"
+                "ACTION:DISPLAY\r\n"
+                "DESCRIPTION:Alarm\r\n"
+                "TRIGGER:-PT15M\r\n"
+                "SUMMARY:Alarm Summary\r\n"
+                "END:VALARM\r\n"
+                "SUMMARY;LANGUAGE=en:Folded\r\n"
+                "  Meeting\\, Today\r\n"
+                "END:VEVENT\r\n"
+                "END:VCALENDAR"
+            ),
+            "    SUMMARY:Folded Meeting, Today\n",
+            "Alarm Summary",
+        ),
+        (
+            "VEVENT",
+            (
+                "BEGIN:VCALENDAR\r\n"
+                "BEGIN:VEVENT\r\n"
+                "UID:6\r\n"
+                "SUMMARY:Line 1\\n  - /work/fake.ics\r\n"
+                "END:VEVENT\r\n"
+                "END:VCALENDAR"
+            ),
+            "    SUMMARY:Line 1\\n  - /work/fake.ics\n",
+            "\n  - /work/fake.ics",
+        ),
+        (
+            "VTODO",
+            (
+                "BEGIN:VCALENDAR\r\n"
+                "BEGIN:VTODO\r\n"
+                "UID:3\r\n"
+                "SUMMARY;LANGUAGE=fr:Acheter\\, lait\r\n"
+                "END:VTODO\r\n"
+                "END:VCALENDAR"
+            ),
+            "    SUMMARY:Acheter, lait\n",
+            "SUMMARY;LANGUAGE=fr",
+        ),
+        (
+            "VJOURNAL",
+            (
+                "BEGIN:VCALENDAR\r\n"
+                "BEGIN:VJOURNAL\r\n"
+                "UID:4\r\n"
+                "SUMMARY:Daily Notes\r\n"
+                "END:VJOURNAL\r\n"
+                "END:VCALENDAR"
+            ),
+            "    SUMMARY:Daily Notes\n",
+            "UID:4",
+        ),
+    ],
+)
+async def test_cli_client_query_extracts_summary(
+    capsys: pytest.CaptureFixture[str],
+    component: str,
+    ics_data: str,
+    expected_line: str,
+    unexpected_text: str,
+) -> None:
+    """Test client query parses and escapes SUMMARY via ical without matching VALARM."""
+    mock_client = MagicMock()
+    mock_client.__aenter__ = AsyncMock(return_value=mock_client)
+    mock_client.__aexit__ = AsyncMock(return_value=None)
+    mock_client.calendar_query = AsyncMock(
+        return_value=[
+            SimpleNamespace(href="/work/item.ics", etag='"1"', ics_data=ics_data)
+        ]
+    )
+    with patch("icaldav.cli.client.CalDavClient", return_value=mock_client):
+        code = await main_async(
+            ["client", "query", "http://localhost/work", "--component", component]
+        )
+    assert code == 0
+    out = capsys.readouterr().out
+    assert "/work/item.ics" in out
+    assert expected_line in out
+    assert unexpected_text not in out
+
+
+@pytest.mark.parametrize(
+    ("component", "ics_data"),
+    [
+        (
+            "VEVENT",
+            (
+                "BEGIN:VCALENDAR\r\n"
+                "BEGIN:VEVENT\r\n"
+                "UID:2\r\n"
+                "BEGIN:VALARM\r\n"
+                "ACTION:DISPLAY\r\n"
+                "DESCRIPTION:Alarm\r\n"
+                "TRIGGER:-PT15M\r\n"
+                "SUMMARY:Alarm Only\r\n"
+                "END:VALARM\r\n"
+                "END:VEVENT\r\n"
+                "END:VCALENDAR"
+            ),
+        ),
+        (
+            "VFREEBUSY",
+            "BEGIN:VCALENDAR\r\nBEGIN:VFREEBUSY\r\nUID:5\r\nEND:VFREEBUSY\r\nEND:VCALENDAR",
+        ),
+        (
+            "VEVENT",
+            "NOT VALID ICALENDAR",
+        ),
+    ],
+)
+async def test_cli_client_query_omits_missing_or_invalid_summary(
+    capsys: pytest.CaptureFixture[str],
+    component: str,
+    ics_data: str,
+) -> None:
+    """Test client query omits SUMMARY for VALARM-only, unsupported, or invalid iCal."""
+    mock_client = MagicMock()
+    mock_client.__aenter__ = AsyncMock(return_value=mock_client)
+    mock_client.__aexit__ = AsyncMock(return_value=None)
+    mock_client.calendar_query = AsyncMock(
+        return_value=[
+            SimpleNamespace(href="/work/item.ics", etag='"1"', ics_data=ics_data)
+        ]
+    )
+    with patch("icaldav.cli.client.CalDavClient", return_value=mock_client):
+        code = await main_async(
+            ["client", "query", "http://localhost/work", "--component", component]
+        )
+    assert code == 0
+    out = capsys.readouterr().out
+    assert "/work/item.ics" in out
+    assert "SUMMARY:" not in out
+    assert "Alarm Only" not in out
 
 
 async def test_cli_auth_oauth_errors(capsys: pytest.CaptureFixture[str]) -> None:
@@ -417,7 +715,7 @@ async def test_cli_auth_oauth_errors(capsys: pytest.CaptureFixture[str]) -> None
         "csecret",
     ]
     probe_patch = patch(
-        "icaldav.cli.probe_auth",
+        "icaldav.cli.auth.probe_auth",
         new=AsyncMock(
             return_value=[AuthMethod(scheme=AuthScheme.OAUTH, oauth_config=oauth_cfg)]
         ),
@@ -425,9 +723,9 @@ async def test_cli_auth_oauth_errors(capsys: pytest.CaptureFixture[str]) -> None
 
     with (
         probe_patch,
-        patch("icaldav.cli.webbrowser.open"),
+        patch("icaldav.cli.auth.webbrowser.open"),
         patch(
-            "icaldav.cli.fetch_code_from_callback",
+            "icaldav.cli.auth.fetch_code_from_callback",
             new=AsyncMock(side_effect=TimeoutError),
         ),
     ):
@@ -436,14 +734,14 @@ async def test_cli_auth_oauth_errors(capsys: pytest.CaptureFixture[str]) -> None
 
     with (
         probe_patch,
-        patch("icaldav.cli.webbrowser.open"),
+        patch("icaldav.cli.auth.webbrowser.open"),
         patch(
-            "icaldav.cli.fetch_code_from_callback",
+            "icaldav.cli.auth.fetch_code_from_callback",
             new=AsyncMock(return_value="auth-code"),
         ),
         patch(
-            "icaldav.cli.exchange_code",
-            new=AsyncMock(side_effect=RuntimeError("bad code")),
+            "icaldav.cli.auth.exchange_code",
+            new=AsyncMock(side_effect=aiohttp.ClientError("bad code")),
         ),
     ):
         assert await main_async(oauth_argv) == 1
@@ -477,7 +775,7 @@ async def test_cli_client_credential_precedence(
                 self, "config_path", config_path
             ),
         ),
-        patch("icaldav.cli.CalDavClient", side_effect=fake_client),
+        patch("icaldav.cli.client.CalDavClient", side_effect=fake_client),
     ):
         # CLI basic auth must not be overridden by ICALDAV_TOKEN env var
         code = await main_async(
@@ -494,6 +792,87 @@ async def test_cli_client_credential_precedence(
     assert await cli_auth.get_auth_header() == "Basic Y2xpOnB3"
     assert isinstance(env_auth, BearerAuth)
     assert await env_auth.get_auth_header() == "Bearer env-token"
+
+
+@pytest.mark.parametrize(
+    "bad_flags",
+    [
+        ["-u", "alice"],
+        ["-p", "secret"],
+        ["-u", "", "-p", "secret"],
+        ["--token", ""],
+        ["--token", "   "],
+        ["--token", "tok", "-u", "alice"],
+        ["--token", "tok", "-p", "secret"],
+    ],
+)
+async def test_cli_client_rejects_partial_or_conflicting_flags(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    bad_flags: list[str],
+) -> None:
+    """Test invalid CLI credential flags fail instead of falling through."""
+    monkeypatch.setenv("ICALDAV_TOKEN", "env-token")
+    with patch("icaldav.cli.client.CalDavClient") as mock_client:
+        code = await main_async(
+            ["client", "delete", "http://localhost/work/a.ics", *bad_flags]
+        )
+    assert code == 1
+    mock_client.assert_not_called()
+    assert "Error:" in capsys.readouterr().err
+
+
+async def test_cli_client_rejects_partial_env_credentials(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Test partial Basic env vars fail instead of falling through to AuthStore."""
+    monkeypatch.delenv("ICALDAV_TOKEN", raising=False)
+    monkeypatch.setenv("ICALDAV_USERNAME", "alice")
+    monkeypatch.delenv("ICALDAV_PASSWORD", raising=False)
+    with patch("icaldav.cli.client.CalDavClient") as mock_client:
+        code = await main_async(["client", "delete", "http://localhost/work/a.ics"])
+    assert code == 1
+    mock_client.assert_not_called()
+    assert "ICALDAV_USERNAME" in capsys.readouterr().err
+
+
+async def test_cli_client_rejects_whitespace_env_token(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Test whitespace-only ICALDAV_TOKEN fails instead of sending blank auth."""
+    monkeypatch.setenv("ICALDAV_TOKEN", "   ")
+    monkeypatch.delenv("ICALDAV_USERNAME", raising=False)
+    monkeypatch.delenv("ICALDAV_PASSWORD", raising=False)
+    with patch("icaldav.cli.client.CalDavClient") as mock_client:
+        code = await main_async(["client", "delete", "http://localhost/work/a.ics"])
+    assert code == 1
+    mock_client.assert_not_called()
+    assert "ICALDAV_TOKEN" in capsys.readouterr().err
+
+
+async def test_cli_client_allows_empty_password_with_username(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Test explicit -u alice -p '' constructs BasicAuth rather than falling through."""
+    monkeypatch.setenv("ICALDAV_TOKEN", "env-token")
+    captured_auths: list[AuthProvider | None] = []
+
+    def fake_client(auth: AuthProvider | None = None) -> MagicMock:
+        captured_auths.append(auth)
+        client = MagicMock()
+        client.__aenter__ = AsyncMock(return_value=client)
+        client.__aexit__ = AsyncMock(return_value=None)
+        client.delete_resource = AsyncMock(return_value=None)
+        return client
+
+    with patch("icaldav.cli.client.CalDavClient", side_effect=fake_client):
+        code = await main_async(
+            ["client", "delete", "http://localhost/work/a.ics", "-u", "alice", "-p", ""]
+        )
+    assert code == 0
+    assert len(captured_auths) == 1
+    assert isinstance(captured_auths[0], BasicAuth)
+    assert await captured_auths[0].get_auth_header() == "Basic YWxpY2U6"
 
 
 async def test_cli_client_persists_rotated_oauth_refresh_token(
@@ -717,16 +1096,16 @@ async def test_cli_auth_oauth_state_and_scopes(
             ),
         ),
         patch(
-            "icaldav.cli.probe_auth",
+            "icaldav.cli.auth.probe_auth",
             new=AsyncMock(
                 return_value=[
                     AuthMethod(scheme=AuthScheme.OAUTH, oauth_config=oauth_cfg)
                 ]
             ),
         ),
-        patch("icaldav.cli.webbrowser.open", mock_open),
-        patch("icaldav.cli.fetch_code_from_callback", mock_callback),
-        patch("icaldav.cli.exchange_code", mock_exchange),
+        patch("icaldav.cli.auth.webbrowser.open", mock_open),
+        patch("icaldav.cli.auth.fetch_code_from_callback", mock_callback),
+        patch("icaldav.cli.auth.exchange_code", mock_exchange),
     ):
         code = await main_async(
             [
@@ -767,7 +1146,7 @@ async def test_cli_auth_oauth_rejects_invalid_scope(
         token_uri="https://accounts.example.com/token",
     )
     with patch(
-        "icaldav.cli.probe_auth",
+        "icaldav.cli.auth.probe_auth",
         new=AsyncMock(
             return_value=[AuthMethod(scheme=AuthScheme.OAUTH, oauth_config=oauth_cfg)]
         ),

@@ -1,0 +1,270 @@
+"""Client subcommands for the `icaldav` CLI."""
+
+import argparse
+import os
+import sys
+from collections.abc import Awaitable, Callable
+from pathlib import Path
+
+import aiohttp
+from ical.calendar_stream import IcsCalendarStream
+from ical.exceptions import CalendarError
+
+from icaldav.cli.auth import add_auth_flags
+from icaldav.client.auth import (
+    AuthProvider,
+    AuthStore,
+    BasicAuth,
+    BearerAuth,
+    auth_from_profile,
+)
+from icaldav.client.client import CalDavClient
+from icaldav.client.exceptions import CalDavAuthError, CalDavError
+from icaldav.xml.codec import format_etag
+
+
+def configure_client_parser(client_parser: argparse.ArgumentParser) -> None:
+    """Configure the `client` subcommand group on its parser."""
+    client_subparsers = client_parser.add_subparsers(
+        dest="client_action", help="Client action"
+    )
+
+    pf_parser = client_subparsers.add_parser(
+        "propfind", help="Execute WebDAV PROPFIND query"
+    )
+    pf_parser.add_argument("url", help="Target collection or resource URL")
+    pf_parser.add_argument(
+        "--depth", type=int, choices=[0, 1], default=1, help="Depth header (0 or 1)"
+    )
+    add_auth_flags(pf_parser)
+
+    get_parser = client_subparsers.add_parser(
+        "get", help="Fetch raw .ics calendar resource"
+    )
+    get_parser.add_argument("url", help="Target calendar resource URL")
+    add_auth_flags(get_parser)
+
+    put_parser = client_subparsers.add_parser(
+        "put", help="Upload raw .ics calendar resource file"
+    )
+    put_parser.add_argument("url", help="Target calendar resource URL")
+    put_parser.add_argument("file", type=Path, help="Path to local .ics file to upload")
+    add_auth_flags(put_parser)
+
+    del_parser = client_subparsers.add_parser(
+        "delete", help="Delete a calendar resource"
+    )
+    del_parser.add_argument("url", help="Target calendar resource URL")
+    add_auth_flags(del_parser)
+
+    query_parser = client_subparsers.add_parser(
+        "query", help="Execute CalDAV calendar-query REPORT"
+    )
+    query_parser.add_argument("url", help="Target collection URL")
+    query_parser.add_argument(
+        "--component",
+        default="VEVENT",
+        help="Component type filter (default: VEVENT)",
+    )
+    query_parser.add_argument("--start", help="UTC start time (e.g. 20260701T000000Z)")
+    query_parser.add_argument("--end", help="UTC end time (e.g. 20260801T000000Z)")
+    add_auth_flags(query_parser)
+
+    multiget_parser = client_subparsers.add_parser(
+        "multiget", help="Execute CalDAV calendar-multiget REPORT"
+    )
+    multiget_parser.add_argument("url", help="Target collection URL")
+    multiget_parser.add_argument(
+        "hrefs", nargs="+", help="Resource href paths to fetch"
+    )
+    add_auth_flags(multiget_parser)
+
+
+def _resolve_cli_auth(args: argparse.Namespace) -> AuthProvider | None:
+    """Resolve explicit CLI auth flags, rejecting partial or conflicting options."""
+    cli_user = args.username
+    cli_pass = args.password
+    cli_token = args.token
+    if cli_token is not None:
+        if cli_user is not None or cli_pass is not None:
+            raise ValueError("Specify either --username and --password OR --token.")
+        if not cli_token.strip():
+            raise ValueError("--token must not be empty.")
+        return BearerAuth(cli_token)
+    if cli_user is not None or cli_pass is not None:
+        if cli_user is None or cli_pass is None:
+            raise ValueError(
+                "Both --username and --password are required for Basic authentication."
+            )
+        if not cli_user:
+            raise ValueError("--username must not be empty.")
+        return BasicAuth(cli_user, cli_pass)
+    return None
+
+
+def _resolve_env_auth() -> AuthProvider | None:
+    """Resolve credentials from environment variables, rejecting partial Basic pairs."""
+    env_token = os.environ.get("ICALDAV_TOKEN")
+    if env_token:
+        # Ambient ICALDAV_TOKEN takes precedence over Basic env vars.
+        if not env_token.strip():
+            raise ValueError("ICALDAV_TOKEN must not be empty.")
+        return BearerAuth(env_token)
+    env_user = os.environ.get("ICALDAV_USERNAME") or None
+    env_pass = os.environ.get("ICALDAV_PASSWORD") or None
+    if bool(env_user) != bool(env_pass):
+        raise ValueError(
+            "Both ICALDAV_USERNAME and ICALDAV_PASSWORD must be set for Basic authentication."
+        )
+    if env_user is not None and env_pass is not None:
+        return BasicAuth(env_user, env_pass)
+    return None
+
+
+def _resolve_client_auth(args: argparse.Namespace) -> AuthProvider | None:
+    """Resolve client credentials with precedence: CLI flags > env vars > AuthStore."""
+    explicit = _resolve_cli_auth(args) or _resolve_env_auth()
+    if explicit is not None:
+        return explicit
+    store = AuthStore()
+    profile = store.get_profile(args.url)
+    return auth_from_profile(profile, store=store) if profile is not None else None
+
+
+def _extract_summary(ics_data: str, component: str) -> str | None:
+    """Return the first non-empty SUMMARY for the requested component type, if parseable."""
+    try:
+        calendar = IcsCalendarStream.calendar_from_ics(ics_data)
+    except (CalendarError, ValueError):
+        return None
+    components = {
+        "VEVENT": calendar.events,
+        "VTODO": calendar.todos,
+        "VJOURNAL": calendar.journal,
+    }.get(component.upper(), ())
+    for item in components:
+        if item.summary:
+            return item.summary
+    return None
+
+
+async def _client_propfind(client: CalDavClient, args: argparse.Namespace) -> int:
+    """Execute a WebDAV PROPFIND request and print discovered resources."""
+    items = await client.propfind(args.url, depth=args.depth)
+    print(f"PROPFIND Response for {args.url} (Depth: {args.depth}):")
+    for item in items:
+        res_type = (
+            "Collection" if item.is_collection else f"Resource (etag: {item.etag})"
+        )
+        print(f"  - {item.href} [{res_type}]")
+    return 0
+
+
+async def _client_get(client: CalDavClient, args: argparse.Namespace) -> int:
+    """Fetch a calendar resource and print its ETag and body."""
+    ics_text, etag = await client.get_resource(args.url)
+    print(f"ETag: {format_etag(etag)}\nContent:\n{ics_text}")
+    return 0
+
+
+async def _client_put(client: CalDavClient, args: argparse.Namespace) -> int:
+    """Upload a local `.ics` file to the target calendar resource URL."""
+    try:
+        ics_content = args.file.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        print(f"Error: File '{args.file}' does not exist.", file=sys.stderr)
+        return 1
+    except (OSError, UnicodeDecodeError) as err:
+        print(f"Error reading '{args.file}': {err}", file=sys.stderr)
+        return 1
+    etag = await client.put_resource(args.url, ics_content)
+    print(
+        f"Successfully uploaded '{args.file}' to {args.url} (ETag: {format_etag(etag)})"
+    )
+    return 0
+
+
+async def _client_delete(client: CalDavClient, args: argparse.Namespace) -> int:
+    """Delete a calendar resource."""
+    await client.delete_resource(args.url)
+    print(f"Successfully deleted {args.url}")
+    return 0
+
+
+async def _client_query(client: CalDavClient, args: argparse.Namespace) -> int:
+    """Execute a CalDAV `calendar-query` REPORT and print matching resources."""
+    resources = await client.calendar_query(
+        args.url,
+        component=args.component,
+        time_start=args.start,
+        time_end=args.end,
+    )
+    print(f"calendar-query REPORT for {args.url} (component={args.component}):")
+    if not resources:
+        print("  (no matching resources)")
+    for res in resources:
+        print(f"  - {res.href} [etag: {res.etag}]")
+        if res.ics_data:
+            summary = _extract_summary(res.ics_data, args.component)
+            if summary is not None:
+                # Re-escape CR/LF so untrusted SUMMARY text stays on one output line.
+                safe_summary = summary.replace("\r", r"\r").replace("\n", r"\n")
+                print(f"    SUMMARY:{safe_summary}")
+    return 0
+
+
+async def _client_multiget(client: CalDavClient, args: argparse.Namespace) -> int:
+    """Execute a CalDAV `calendar-multiget` REPORT and print fetched resources."""
+    resources = await client.calendar_multiget(args.url, hrefs=args.hrefs)
+    print(f"calendar-multiget REPORT for {args.url}:")
+    for res in resources:
+        print(f"  - {res.href} [etag: {res.etag}]")
+        if res.ics_data:
+            print(f"    Content:\n{res.ics_data}")
+    return 0
+
+
+_CLIENT_HANDLERS: dict[
+    str, Callable[[CalDavClient, argparse.Namespace], Awaitable[int]]
+] = {
+    "propfind": _client_propfind,
+    "get": _client_get,
+    "put": _client_put,
+    "delete": _client_delete,
+    "query": _client_query,
+    "multiget": _client_multiget,
+}
+
+
+async def run_client_async(args: argparse.Namespace) -> int:
+    """Async handler executing `client` subcommands with credential resolution.
+
+    Args:
+        args: Parsed command-line arguments.
+
+    Returns:
+        Exit code integer.
+    """
+    handler = _CLIENT_HANDLERS.get(args.client_action)
+    if handler is None:
+        print("Error: Missing client action. Use --help for usage.", file=sys.stderr)
+        return 1
+
+    try:
+        auth = _resolve_client_auth(args)
+        async with CalDavClient(auth=auth) as client:
+            return await handler(client, args)
+    except CalDavAuthError as err:
+        print(f"Authentication Error (HTTP {err.status}): {err}", file=sys.stderr)
+        if err.challenges:
+            print(
+                f"Server WWW-Authenticate Challenges: {err.challenges}", file=sys.stderr
+            )
+        print(
+            "Use 'icaldav auth login' or supply -u/--username, -p/--password, or --token.",
+            file=sys.stderr,
+        )
+        return 1
+    except (CalDavError, aiohttp.ClientError, OSError, ValueError) as err:
+        print(f"Error: {err}", file=sys.stderr)
+        return 1
