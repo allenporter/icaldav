@@ -1,0 +1,39 @@
+---
+trigger: glob
+globs: "**/icaldav/**/*.py"
+description: Architectural invariants for Python code in icaldav covering layer isolation, fail-closed ACL/auth, ETag/sync-token atomicity, lock/If-header enforcement, XML safety, and single-lock concurrency.
+---
+
+# CalDAV/WebDAV Architecture & Correctness Guardrails
+
+Apply these invariants whenever authoring or modifying modules under `icaldav/`.
+
+## 1. Layer Boundaries & Pure Domain Isolation
+- **Keep XML out of server handlers**: Modules under `icaldav/server/handlers/` MUST NOT import `xml.etree` directly; route XML parsing and serialization through `icaldav/xml/` and domain evaluation through `icaldav/engine/`.
+- **Keep HTTP and XML out of storage**: Modules under `icaldav/store/` MUST NOT import `aiohttp` or `xml.etree`.
+- **Keep `icaldav/__init__.py` minimal**: Prefer canonical submodule imports over top-level re-export sprawl.
+- **Return one cohesive type**: Raise `DavHttpError` on HTTP/WebDAV error paths rather than returning `Result | web.Response` unions or smuggling error state through sentinel fields.
+
+## 2. Fail-Closed Auth & ACL Evaluation (RFC 3744)
+- **Fail closed on missing or invalid identity**: Default to deny when authentication, principal lookup, or ACL decoding fails; never fall back to anonymous or owner privileges.
+- **Preserve strict ACE evaluation order**: Evaluate ACEs in document order (first matching grant/deny wins per privilege), honoring `<DAV:invert>` and aggregate privilege expansion.
+- **Keep authenticated-unregistered callers distinct**: Never grant owner privileges to an authenticated user absent from the principal store, and avoid leaking private collection or resource existence across 403/404 responses.
+
+## 3. ETag, Precondition & Sync-Token Atomicity (RFC 4791, RFC 6578, RFC 9110)
+- **Apply RFC 9110 ETag comparison rules strictly**: `If-Match` MUST use strong comparison (rejecting weak `W/...` and malformed tags), while `If-None-Match` uses weak comparison; always emit quoted ETags on the wire.
+- **Keep mutations, dead properties, tombstones, and sync tokens atomic**: Resource writes, deletes, dead-property cleanup, tombstone recording, and sync-token increments must commit in one store transaction so failures never leave orphaned dead properties or stale tokens.
+- **Never silently fall back on invalid sync tokens**: Distinguish initial sync (empty token) from incremental sync (including token `"0"`), and reject unknown or pruned tokens with `403 <DAV:valid-sync-token/>`.
+
+## 4. WebDAV Locks & `If` Header Enforcement (RFC 4918)
+- **Enforce locks on every mutating method**: Check both direct locks and ancestor `Depth: infinity` locks across `PUT`, `DELETE`, `PROPPATCH`, `COPY`, `MOVE`, `MKCOL`, `MKCALENDAR`, `ACL`, and `LOCK` conflicts/refreshes.
+- **Validate token ownership and `If` semantics**: Require submitted lock tokens to satisfy creator identity as well as token match; evaluate `If` headers with AND inside each condition list and OR across lists/clauses using strong ETag comparison.
+- **Bound and validate lock headers**: Clamp `Timeout` headers to `MAX_LOCK_TIMEOUT_SECONDS` and reject duplicate or syntactically invalid `If` and `Lock-Token` headers with `400`.
+
+## 5. XML Safety, Clark Notation & Resource Bounds
+- **Route all XML parsing through `icaldav/xml/codec.py`**: Never call `xml.etree.ElementTree.fromstring` directly on untrusted input; `parse_xml` / `parse_root_tag` enforce expat DTD/entity/XXE rejection, forbid `}` in namespace URIs, and cap nesting at `MAX_XML_DEPTH`.
+- **Match protocol tags in Clark notation**: Match XML elements by qualified `{namespace}local` tags rather than stripping namespaces on protocol- or security-sensitive elements.
+- **Bound untrusted input work**: Enforce streaming body-size limits, `calendar-multiget` href caps, and recurrence expansion bounds.
+
+## 6. Single-Lock Concurrency & Idiomatic Simplicity
+- **Prefer a single `asyncio.Lock`**: Avoid multi-phase lock state machines, and never hold an async lock across external network I/O.
+- **Reuse platform primitives**: Prefer `aiohttp`, `ical`, and stdlib helpers over hand-rolled HTTP, auth, or recurrence parsers, and fix root causes rather than adding `# type: ignore` or `# noqa` suppressions.
