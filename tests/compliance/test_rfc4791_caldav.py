@@ -2,6 +2,7 @@
 
 import xml.etree.ElementTree as ET
 
+from icaldav.store.types import CollectionPath
 from icaldav.xml.namespaces import CALDAV, DAV, XML_NS, CalDavProp, qname
 from tests.compliance.conftest import ComplianceHarness
 
@@ -392,3 +393,186 @@ async def test_rfc4791_calendar_timezone_validation_and_query_resolution(
     )
     assert pp_member.status == 207
     assert "403 Forbidden" in await pp_member.text()
+
+
+async def test_rfc4791_mkcalendar_supported_component_set(
+    harness: ComplianceHarness,
+) -> None:
+    """RFC 4791 §5.2.3 & §5.3.2.1: MKCALENDAR initializes, persists, advertises, and enforces component sets."""
+    # Invalid component set fails atomically (207 with 409 + 424) without creating collection
+    bad_mk = (
+        b'<?xml version="1.0" encoding="utf-8"?>'
+        b'<C:mkcalendar xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">'
+        b"<D:set><D:prop>"
+        b"<D:displayname>ShouldNotExist</D:displayname>"
+        b'<C:supported-calendar-component-set><C:comp name="VTIMEZONE"/></C:supported-calendar-component-set>'
+        b"</D:prop></D:set>"
+        b"</C:mkcalendar>"
+    )
+    bad_resp = await harness.test_client.request(
+        "MKCALENDAR",
+        "/events-only",
+        data=bad_mk,
+        headers={"Content-Type": "application/xml"},
+    )
+    assert bad_resp.status == 207
+    assert bad_resp.headers.get("Cache-Control") == "no-cache"
+    bad_root = ET.fromstring(await bad_resp.read())
+    bad_propstats = {
+        prop_elem[0].tag: (
+            ps.findtext(qname(DAV, "status")),
+            ps.find(qname(DAV, "error")),
+        )
+        for ps in bad_root.findall(f".//{qname(DAV, 'propstat')}")
+        if (prop_elem := ps.find(qname(DAV, "prop"))) is not None
+    }
+    assert bad_propstats[
+        qname(CALDAV, CalDavProp.SUPPORTED_CALENDAR_COMPONENT_SET)
+    ] == ("HTTP/1.1 409 Conflict", None)
+    assert bad_propstats[qname(DAV, "displayname")] == (
+        "HTTP/1.1 424 Failed Dependency",
+        None,
+    )
+    assert (
+        await harness.store.collection_exists(CollectionPath.parse("/events-only"))
+        is False
+    )
+
+    # Valid MKCALENDAR normalizes lowercase/duplicate components, strips xml:lang, and persists sibling props
+    mk_body = (
+        b'<?xml version="1.0" encoding="utf-8"?>'
+        b'<C:mkcalendar xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav" xml:lang="en">'
+        b"<D:set><D:prop>"
+        b"<D:displayname>Events Only</D:displayname>"
+        b"<C:supported-calendar-component-set>"
+        b'<C:comp name="vevent"/><C:comp name="VEVENT"/>'
+        b"</C:supported-calendar-component-set>"
+        b"</D:prop></D:set>"
+        b"</C:mkcalendar>"
+    )
+    mk_resp = await harness.test_client.request(
+        "MKCALENDAR",
+        "/events-only",
+        data=mk_body,
+        headers={"Content-Type": "application/xml"},
+    )
+    assert mk_resp.status == 201
+    assert mk_resp.headers.get("Cache-Control") == "no-cache"
+
+    # Explicit PROPFIND advertises displayname and normalized VEVENT without xml:lang
+    pf_body = (
+        b'<D:propfind xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">'
+        b"<D:prop><D:displayname/><C:supported-calendar-component-set/></D:prop>"
+        b"</D:propfind>"
+    )
+    pf_resp = await harness.test_client.request(
+        "PROPFIND",
+        "/events-only/",
+        data=pf_body,
+        headers={"Depth": "0", "Content-Type": "application/xml"},
+    )
+    assert pf_resp.status == 207
+    pf_root = ET.fromstring(await pf_resp.read())
+    assert pf_root.findtext(f".//{qname(DAV, 'displayname')}") == "Events Only"
+    sccs = pf_root.find(
+        f".//{qname(CALDAV, CalDavProp.SUPPORTED_CALENDAR_COMPONENT_SET)}"
+    )
+    assert sccs is not None
+    assert qname(XML_NS, "lang") not in sccs.attrib
+    assert [c.get("name") for c in sccs.findall(qname(CALDAV, "comp"))] == ["VEVENT"]
+
+    # PROPPATCH cannot modify the protected component set
+    pp_resp = await harness.test_client.request(
+        "PROPPATCH",
+        "/events-only/",
+        data=(
+            b'<D:propertyupdate xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">'
+            b"<D:set><D:prop><C:supported-calendar-component-set>"
+            b'<C:comp name="VTODO"/></C:supported-calendar-component-set></D:prop></D:set>'
+            b"</D:propertyupdate>"
+        ),
+        headers={"Content-Type": "application/xml"},
+    )
+    assert pp_resp.status == 207
+    pp_root = ET.fromstring(await pp_resp.read())
+    assert "403 Forbidden" in (pp_root.findtext(f".//{qname(DAV, 'status')}") or "")
+    assert (
+        pp_root.find(
+            f".//{qname(DAV, 'error')}/{qname(DAV, 'cannot-modify-protected-property')}"
+        )
+        is not None
+    )
+
+    # PUT accepts VEVENT (including with embedded VTIMEZONE), rejects VTODO on create and overwrite
+    event_with_tz = _US_EASTERN_VTIMEZONE.replace(
+        "END:VCALENDAR\r\n",
+        "BEGIN:VEVENT\r\nUID:ev-tz-1\r\nDTSTART;TZID=US-Eastern:20260715T100000\r\n"
+        "DTEND;TZID=US-Eastern:20260715T110000\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n",
+    )
+    assert (
+        await harness.test_client.put(
+            "/events-only/ev.ics",
+            data=event_with_tz,
+            headers={"Content-Type": "text/calendar"},
+        )
+    ).status == 201
+    for target in ("/events-only/todo.ics", "/events-only/ev.ics"):
+        rej = await harness.test_client.put(
+            target,
+            data=SAMPLE_TODO,
+            headers={"Content-Type": "text/calendar"},
+        )
+        assert rej.status == 403
+        err_root = ET.fromstring(await rej.read())
+        assert err_root.tag == qname(DAV, "error")
+        assert err_root.find(qname(CALDAV, "supported-calendar-component")) is not None
+
+    # COPY and MOVE reject disallowed component type with 403 <C:supported-calendar-component/>
+    assert (await harness.test_client.request("MKCALENDAR", "/mixed")).status == 201
+    assert (
+        await harness.test_client.put(
+            "/mixed/todo.ics",
+            data=SAMPLE_TODO,
+            headers={"Content-Type": "text/calendar"},
+        )
+    ).status == 201
+    for method in ("COPY", "MOVE"):
+        xfer = await harness.test_client.request(
+            method,
+            "/mixed/todo.ics",
+            headers={"Destination": f"{harness.base_url}events-only/todo.ics"},
+        )
+        assert xfer.status == 403
+        err_root = ET.fromstring(await xfer.read())
+        assert err_root.tag == qname(DAV, "error")
+        assert err_root.find(qname(CALDAV, "supported-calendar-component")) is not None
+    assert (await harness.test_client.get("/mixed/todo.ics")).status == 200
+    assert (await harness.test_client.get("/events-only/todo.ics")).status == 404
+
+    # VFREEBUSY-only calendar accepts VFREEBUSY and rejects VEVENT
+    fb_mk = (
+        b'<C:mkcalendar xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">'
+        b"<D:set><D:prop><C:supported-calendar-component-set>"
+        b'<C:comp name="VFREEBUSY"/></C:supported-calendar-component-set></D:prop></D:set>'
+        b"</C:mkcalendar>"
+    )
+    assert (
+        await harness.test_client.request("MKCALENDAR", "/fb-only", data=fb_mk)
+    ).status == 201
+    vfreebusy = (
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n"
+        "BEGIN:VFREEBUSY\r\nUID:fb-1\r\nDTSTART:20260715T100000Z\r\n"
+        "DTEND:20260715T110000Z\r\nEND:VFREEBUSY\r\nEND:VCALENDAR\r\n"
+    )
+    assert (
+        await harness.test_client.put("/fb-only/fb.ics", data=vfreebusy)
+    ).status == 201
+    fb_rej = await harness.test_client.put("/fb-only/ev.ics", data=SAMPLE_EVENT_JULY)
+    assert fb_rej.status == 403
+    fb_err = ET.fromstring(await fb_rej.read())
+    assert fb_err.tag == qname(DAV, "error")
+    assert fb_err.find(qname(CALDAV, "supported-calendar-component")) is not None
+    # Default calendar without explicit property still accepts VFREEBUSY
+    assert (
+        await harness.test_client.put("/mixed/fb.ics", data=vfreebusy)
+    ).status == 201

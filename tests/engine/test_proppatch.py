@@ -13,6 +13,7 @@ from icaldav.engine.proppatch import (
 from icaldav.store.types import PropertyTag
 from icaldav.xml.codec import encode_infoset
 from icaldav.xml.namespaces import CALDAV, DAV, CalDavProp, DavProp
+from icaldav.xml.proppatch import encode_supported_calendar_component_set
 
 
 def test_validate_proppatch_properties_splits_ok_and_protected() -> None:
@@ -83,3 +84,54 @@ def test_validate_calendar_collection_props(
         assert ok_props == []
         assert failed_props == {tag: 403}
         assert error_conditions == {tag: (CALDAV, "valid-calendar-data")}
+
+
+def test_validate_supported_component_set_mkcalendar_vs_proppatch() -> None:
+    """RFC 4791 §5.2.3: supported-calendar-component-set is writable only on MKCALENDAR."""
+    sccs_tag = PropertyTag(CALDAV, CalDavProp.SUPPORTED_CALENDAR_COMPONENT_SET)
+    disp_tag = PropertyTag(DAV, DavProp.DISPLAYNAME)
+    valid_sccs = encode_supported_calendar_component_set(["VEVENT", "VFREEBUSY"])
+
+    ok_props, failed_props, error_conditions = validate_calendar_collection_props(
+        {disp_tag: "Events", sccs_tag: valid_sccs}, [], is_mkcalendar=True
+    )
+    assert ok_props == [disp_tag, sccs_tag]
+    assert failed_props == {}
+    assert error_conditions == {}
+
+    ok_pp, failed_pp, err_pp = validate_calendar_collection_props(
+        {sccs_tag: valid_sccs}, []
+    )
+    assert ok_pp == []
+    assert failed_pp == {sccs_tag: 403}
+    assert err_pp == {}
+
+    ok_rem, failed_rem, _ = validate_calendar_collection_props(
+        {sccs_tag: valid_sccs}, [sccs_tag], is_mkcalendar=True
+    )
+    assert ok_rem == []
+    assert failed_rem == {sccs_tag: 403}
+
+
+@pytest.mark.parametrize(
+    "raw_value",
+    [
+        "",
+        encode_supported_calendar_component_set(["VTIMEZONE"]),
+        encode_supported_calendar_component_set(["BOGUS"]),
+        encode_supported_calendar_component_set(["X-CUSTOM"]),
+    ],
+    ids=["empty", "vtimezone-only", "unknown", "non-standard"],
+)
+def test_validate_supported_component_set_mkcalendar_rejects_unsupported(
+    raw_value: str,
+) -> None:
+    """MKCALENDAR returns 409 Conflict with no DAV:error for invalid/unsupported component sets."""
+    sccs_tag = PropertyTag(CALDAV, CalDavProp.SUPPORTED_CALENDAR_COMPONENT_SET)
+    disp_tag = PropertyTag(DAV, DavProp.DISPLAYNAME)
+    ok_props, failed_props, error_conditions = validate_calendar_collection_props(
+        {disp_tag: "Events", sccs_tag: raw_value}, [], is_mkcalendar=True
+    )
+    assert ok_props == [disp_tag]
+    assert failed_props == {sccs_tag: 409}
+    assert error_conditions == {}

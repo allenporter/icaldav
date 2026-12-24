@@ -11,7 +11,8 @@ from icaldav.engine.properties import PROPERTY_SPECS
 from icaldav.engine.validation import validate_calendar_timezone
 from icaldav.store.types import PropertyTag
 from icaldav.xml.codec import extract_plain_text_property_value
-from icaldav.xml.namespaces import CALDAV, CalDavProp
+from icaldav.xml.namespaces import CALDAV, DEFAULT_SUPPORTED_COMPONENTS, CalDavProp
+from icaldav.xml.proppatch import parse_supported_calendar_component_set
 
 PROTECTED_PROPERTIES: frozenset[PropertyTag] = frozenset(
     tag for tag, spec in PROPERTY_SPECS.items() if spec.protected
@@ -21,8 +22,15 @@ COLLECTION_ONLY_CALDAV_PROPERTIES: frozenset[PropertyTag] = frozenset(
     tag for tag, spec in PROPERTY_SPECS.items() if spec.collection_only
 )
 
+SUPPORTED_CALENDAR_COMPONENTS: frozenset[str] = frozenset(
+    (*DEFAULT_SUPPORTED_COMPONENTS, "VFREEBUSY")
+)
+
 _CALENDAR_DESCRIPTION_TAG = PropertyTag(CALDAV, CalDavProp.CALENDAR_DESCRIPTION)
 _CALENDAR_TIMEZONE_TAG = PropertyTag(CALDAV, CalDavProp.CALENDAR_TIMEZONE)
+_SUPPORTED_COMPONENT_SET_TAG = PropertyTag(
+    CALDAV, CalDavProp.SUPPORTED_CALENDAR_COMPONENT_SET
+)
 
 
 def validate_proppatch_properties(
@@ -67,15 +75,38 @@ def _is_valid_calendar_timezone(raw_value: str) -> bool:
     return validate_calendar_timezone(tz_text) is None
 
 
+def _is_valid_supported_component_set(raw_value: str) -> bool:
+    """Return True iff raw property payload declares only supported component types."""
+    try:
+        comps = parse_supported_calendar_component_set(raw_value)
+    except ValueError:
+        return False
+    return all(comp in SUPPORTED_CALENDAR_COMPONENTS for comp in comps)
+
+
 def validate_calendar_collection_props(
     set_props: dict[PropertyTag, str],
     remove_props: list[PropertyTag],
+    *,
+    is_mkcalendar: bool = False,
 ) -> tuple[
     list[PropertyTag], dict[PropertyTag, int], dict[PropertyTag, tuple[str, str]]
 ]:
-    """Validate protected properties, CALDAV:calendar-description, and CALDAV:calendar-timezone."""
+    """Validate protected and CalDAV calendar collection properties for PROPPATCH or MKCALENDAR."""
     ok_props, failed_props = validate_proppatch_properties(set_props, remove_props)
     error_conditions: dict[PropertyTag, tuple[str, str]] = {}
+
+    if (
+        is_mkcalendar
+        and _SUPPORTED_COMPONENT_SET_TAG in set_props
+        and _SUPPORTED_COMPONENT_SET_TAG not in remove_props
+    ):
+        # RFC 4791 §5.2.3 permits initializing this protected property on MKCALENDAR.
+        failed_props.pop(_SUPPORTED_COMPONENT_SET_TAG, None)
+        if _is_valid_supported_component_set(set_props[_SUPPORTED_COMPONENT_SET_TAG]):
+            ok_props.append(_SUPPORTED_COMPONENT_SET_TAG)
+        else:
+            failed_props[_SUPPORTED_COMPONENT_SET_TAG] = 409
 
     validators = (
         (_CALENDAR_DESCRIPTION_TAG, _is_valid_calendar_description),

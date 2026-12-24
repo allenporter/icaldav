@@ -47,6 +47,7 @@ from icaldav.xml.namespaces import (
     DavProp,
     DavReport,
 )
+from icaldav.xml.proppatch import encode_supported_calendar_component_set
 
 SAMPLE_VEVENT = """BEGIN:VCALENDAR
 VERSION:2.0
@@ -311,6 +312,30 @@ async def test_engine_supported_calendar_component_set_includes_vjournal() -> No
         "VTODO",
         "VJOURNAL",
     ]
+
+
+async def test_engine_supported_calendar_component_set_uses_stored_value() -> None:
+    """Persisted supported-calendar-component-set overrides the default advertisement."""
+    store = MemoryStore()
+    p_store = InMemoryPrincipalStore()
+    await store.create_collection("/tasks")
+    comp_tag = PropertyTag(CALDAV, "supported-calendar-component-set")
+    await store.set_properties(
+        CollectionPath.parse("/tasks/"),
+        {comp_tag: encode_supported_calendar_component_set(["VTODO"])},
+    )
+
+    result = await evaluate_propfind(
+        store,
+        p_store,
+        PropfindQuery(
+            href="/tasks/",
+            depth=0,
+            request=PropfindRequest(mode=PropfindMode.PROP, props=(comp_tag,)),
+            user_id=None,
+        ),
+    )
+    assert result.responses[0].propstats[0].properties[comp_tag] == ["VTODO"]
 
 
 async def test_evaluate_propfind_max_resource_size_and_prefetched_resources() -> None:

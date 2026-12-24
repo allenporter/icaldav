@@ -34,17 +34,22 @@ from icaldav.server.locks import (
 from icaldav.store.types import (
     CalendarResource,
     CollectionKind,
+    CollectionPath,
     PropertyTag,
     ResourcePath,
 )
 from icaldav.xml.codec import format_etag
-from icaldav.xml.namespaces import CALDAV, DAV, DavPrivilege
+from icaldav.xml.namespaces import CALDAV, DAV, CalDavProp, DavPrivilege
+from icaldav.xml.proppatch import parse_supported_calendar_component_set
 
 _BIND_PRIV = PropertyTag(DAV, DavPrivilege.BIND)
 _UNBIND_PRIV = PropertyTag(DAV, DavPrivilege.UNBIND)
 _READ_PRIV = PropertyTag(DAV, DavPrivilege.READ)
 _WRITE_CONTENT_PRIV = PropertyTag(DAV, DavPrivilege.WRITE_CONTENT)
 _WRITE_PROPS_PRIV = PropertyTag(DAV, DavPrivilege.WRITE_PROPERTIES)
+_SUPPORTED_COMPONENT_SET_TAG = PropertyTag(
+    CALDAV, CalDavProp.SUPPORTED_CALENDAR_COMPONENT_SET
+)
 
 
 def _copymove_lock_scopes(
@@ -100,6 +105,16 @@ class ResourceHandler:
             charset="utf-8",
             headers={"ETag": format_etag(resource.etag)},
         )
+
+    async def _get_supported_components(
+        self, coll_path: CollectionPath
+    ) -> tuple[str, ...] | None:
+        """Return persisted supported component types for `coll_path`, or None if unrestricted."""
+        props = await self.ctx.store.get_properties(coll_path)
+        raw = props.get(_SUPPORTED_COMPONENT_SET_TAG)
+        if raw is None:
+            return None
+        return parse_supported_calendar_component_set(raw)
 
     async def _check_uid_conflict(
         self,
@@ -196,9 +211,19 @@ class ResourceHandler:
                     return dav_error_response(CALDAV, "valid-calendar-data")
 
                 validation = validate_calendar_object(ics_content)
-                if validation.error_condition is not None or validation.uid is None:
+                if (
+                    validation.error_condition is not None
+                    or validation.uid is None
+                    or validation.component_type is None
+                ):
                     return dav_error_response(
                         CALDAV, validation.error_condition or "valid-calendar-data"
+                    )
+
+                allowed = await self._get_supported_components(path.collection_path)
+                if allowed is not None and validation.component_type not in allowed:
+                    raise DavHttpError.from_dav_error(
+                        CALDAV, "supported-calendar-component"
                     )
 
                 await self._check_uid_conflict(path, validation.uid, existing)
@@ -283,7 +308,7 @@ class ResourceHandler:
         *,
         is_move: bool,
     ) -> None:
-        """Enforce calendar collection, size, and UID rules for COPY and MOVE."""
+        """Enforce calendar collection, size, component-type, and UID rules for COPY and MOVE."""
         if (
             await self.ctx.store.get_collection_kind(dest_path.collection_path)
             == CollectionKind.COLLECTION
@@ -296,7 +321,23 @@ class ResourceHandler:
             and len(src_res.ics_data.encode("utf-8")) > self.ctx.max_resource_size
         ):
             raise max_resource_size_error()
-        src_uid = src_res.uid or extract_calendar_uid(src_res.ics_data)
+        src_uid = src_res.uid
+        allowed = await self._get_supported_components(dest_path.collection_path)
+        if allowed is not None:
+            validation = validate_calendar_object(src_res.ics_data)
+            if (
+                validation.error_condition is not None
+                or validation.component_type is None
+            ):
+                raise DavHttpError.from_dav_error(
+                    CALDAV, validation.error_condition or "valid-calendar-data"
+                )
+            if validation.component_type not in allowed:
+                raise DavHttpError.from_dav_error(
+                    CALDAV, "supported-calendar-component"
+                )
+            src_uid = src_uid or validation.uid
+        src_uid = src_uid or extract_calendar_uid(src_res.ics_data)
         if src_uid is None:
             return
         exclude = (

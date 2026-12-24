@@ -64,6 +64,7 @@ from icaldav.xml.namespaces import (
     DavReport,
 )
 from icaldav.xml.propfind import extract_property_hrefs
+from icaldav.xml.proppatch import parse_supported_calendar_component_set
 
 type _PropertyResolver = Callable[[ResourceTarget], BasePropertyValue | None]
 
@@ -73,6 +74,9 @@ MAX_EXPAND_PROPERTY_EXPANSIONS = 1024
 _READ_PRIV = PropertyTag(DAV, DavPrivilege.READ)
 _READ_ACL_PRIV = PropertyTag(DAV, DavPrivilege.READ_ACL)
 _READ_CUPS_PRIV = PropertyTag(DAV, DavPrivilege.READ_CURRENT_USER_PRIVILEGE_SET)
+_SUPPORTED_COMPONENT_SET_TAG = PropertyTag(
+    CALDAV, CalDavProp.SUPPORTED_CALENDAR_COMPONENT_SET
+)
 _SEARCHABLE_PRINCIPAL_PROPS = frozenset(
     {DavProp.DISPLAYNAME, "email", CalDavProp.CALENDAR_USER_ADDRESS_SET}
 )
@@ -185,6 +189,18 @@ def _resolve_calendar_user_address_set(ctx: ResourceTarget) -> str | None:
     return subject.email if subject else None
 
 
+def _resolve_supported_calendar_component_set(ctx: ResourceTarget) -> list[str] | None:
+    if ctx.kind != ResourceKind.CALENDAR:
+        return None
+    if ctx.custom_properties and _SUPPORTED_COMPONENT_SET_TAG in ctx.custom_properties:
+        return list(
+            parse_supported_calendar_component_set(
+                ctx.custom_properties[_SUPPORTED_COMPONENT_SET_TAG]
+            )
+        )
+    return list(DEFAULT_SUPPORTED_COMPONENTS)
+
+
 PROPERTY_SPECS: dict[PropertyTag, PropertySpec] = {
     PropertyTag(DAV, DavProp.RESOURCETYPE): PropertySpec(
         resolver=lambda ctx: list(_RESOURCETYPE_BY_KIND.get(ctx.kind, ())),
@@ -272,11 +288,7 @@ PROPERTY_SPECS: dict[PropertyTag, PropertySpec] = {
         protected=True,
     ),
     PropertyTag(CALDAV, CalDavProp.SUPPORTED_CALENDAR_COMPONENT_SET): PropertySpec(
-        resolver=lambda ctx: (
-            list(DEFAULT_SUPPORTED_COMPONENTS)
-            if ctx.kind == ResourceKind.CALENDAR
-            else None
-        ),
+        resolver=_resolve_supported_calendar_component_set,
         protected=True,
     ),
     PropertyTag(CALDAV, CalDavProp.MAX_RESOURCE_SIZE): PropertySpec(

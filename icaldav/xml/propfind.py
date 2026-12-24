@@ -59,6 +59,7 @@ from icaldav.xml.namespaces import (
     qname,
     strip_ns,
 )
+from icaldav.xml.proppatch import build_supported_calendar_component_set_element
 
 _LOGGER = logging.getLogger(__name__)
 _DAV_PREFIX = f"{{{DAV}}}"
@@ -384,10 +385,7 @@ def _build_caldav_property(name: str, val: Any) -> ET.Element | None:
         return elem
 
     if name == CalDavProp.SUPPORTED_CALENDAR_COMPONENT_SET:
-        sccs = ET.Element(qname(CALDAV, CalDavProp.SUPPORTED_CALENDAR_COMPONENT_SET))
-        for comp in val:
-            ET.SubElement(sccs, qname(CALDAV, "comp"), attrib={"name": comp})
-        return sccs
+        return build_supported_calendar_component_set_element(val)
 
     if name == CalDavProp.MAX_RESOURCE_SIZE:
         mrs = ET.Element(qname(CALDAV, CalDavProp.MAX_RESOURCE_SIZE))

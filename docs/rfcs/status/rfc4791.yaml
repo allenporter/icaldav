@@ -83,9 +83,9 @@ sections:
     requirements:
       - id: "REQ-4791-5.2.3-1"
         summary: "Must advertise CALDAV:supported-calendar-component-set property and enforce it on writes."
-        status: "partially_implemented"
-        maturity: "prototype"
-        details: "Advertises VEVENT, VTODO, and VJOURNAL on PROPFIND; MKCALENDAR initialization and PUT/COPY/MOVE CALDAV:supported-calendar-component enforcement are tracked in #169."
+        status: "implemented"
+        maturity: "production_grade"
+        details: "Supports initializing CALDAV:supported-calendar-component-set on MKCALENDAR (VEVENT, VTODO, VJOURNAL, VFREEBUSY; canonicalized and persisted in properties), protects it from PROPPATCH (403 cannot-modify-protected-property), returns the stored set on PROPFIND (defaulting to VEVENT/VTODO/VJOURNAL when omitted), and enforces CALDAV:supported-calendar-component on PUT/COPY/MOVE when set. Follow-ups: include_in_allprop is still True (RFC 4791 §5.2.3 SHOULD NOT), VTIMEZONE-only and X-* component declarations are rejected, and default calendars advertise VEVENT/VTODO/VJOURNAL while still accepting VFREEBUSY and X-*."
 
   - id: "5.2.4"
     title: "CALDAV:supported-calendar-data Property"
@@ -142,7 +142,7 @@ sections:
         status: "partially_implemented"
         maturity: "prototype"
         invariants: ["I-PRECOND-005", "I-COPYMOVE-003"]
-        details: "Enforces valid-calendar-data, valid-calendar-object-resource (on PUT), no-uid-conflict, and max-resource-size; supported-calendar-component (#169), supported-calendar-data, COPY/MOVE validate_calendar_object (#246), and collection COPY/MOVE calendar-collection-location-ok remain."
+        details: "Enforces valid-calendar-data, valid-calendar-object-resource (on PUT, and on COPY/MOVE into restricted collections), supported-calendar-component (when initialized via MKCALENDAR), no-uid-conflict, and max-resource-size; supported-calendar-data, unconditional COPY/MOVE validate_calendar_object (#246), and collection COPY/MOVE calendar-collection-location-ok remain."
 
   - id: "6.1.1"
     covers: ["6.1"]
