@@ -175,6 +175,15 @@ async def test_propfind_allprop_returns_only_200_propstat(body: bytes) -> None:
             [
                 qname(DAV, DavReport.EXPAND_PROPERTY),
                 qname(DAV, DavReport.PRINCIPAL_PROPERTY_SEARCH),
+                qname(CALDAV, CalDavReport.FREE_BUSY_QUERY),
+            ],
+        ),
+        (
+            "/principals/",
+            [
+                qname(DAV, DavReport.EXPAND_PROPERTY),
+                qname(DAV, DavReport.PRINCIPAL_PROPERTY_SEARCH),
+                qname(CALDAV, CalDavReport.FREE_BUSY_QUERY),
             ],
         ),
         (
@@ -190,7 +199,7 @@ async def test_propfind_allprop_returns_only_200_propstat(body: bytes) -> None:
         ),
         ("/work/ev.ics", [qname(DAV, DavReport.EXPAND_PROPERTY)]),
     ],
-    ids=["root", "calendar", "resource"],
+    ids=["root", "collection", "calendar", "resource"],
 )
 async def test_propfind_supported_report_set_matches_implemented_reports(
     target: str,

@@ -620,10 +620,6 @@ async def test_i_freebusy_001_acl_roles_and_member_filtering(
     )
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="icaldav rejects free-busy-query on ordinary MKCOL collections with 403 <D:supported-report/> instead of 200 empty VFREEBUSY (RFC 4791 §7.10, #261)",
-)
 async def test_i_freebusy_001_ordinary_mkcol_collection_returns_empty_vfreebusy(
     bridge: CalDavWireBridge,
 ) -> None:
@@ -632,10 +628,6 @@ async def test_i_freebusy_001_ordinary_mkcol_collection_returns_empty_vfreebusy(
     assert _eval_rollup(await _run_fb(bridge, "/folder/", depth="1"), []) == []
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="icaldav rejects free-busy-query on root '/' with 403 <D:supported-report/> instead of 200 VFREEBUSY (RFC 4791 §7.10, #261)",
-)
 async def test_i_freebusy_001_root_collection_returns_empty_vfreebusy_at_depth_0(
     bridge: CalDavWireBridge,
 ) -> None:
@@ -643,10 +635,136 @@ async def test_i_freebusy_001_root_collection_returns_empty_vfreebusy_at_depth_0
     assert _eval_rollup(await _run_fb(bridge, "/", depth="0"), []) == []
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="icaldav returns 403 before ACL check on existing leaf .ics, leaking existence instead of returning 404 opacity (RFC 4791 §7.10, #261)",
-)
+async def test_i_freebusy_001_root_depth_infinity_rollup_and_acl_opacity(
+    multi_user_bridge: CalDavWireBridge,
+) -> None:
+    """I-FREEBUSY-001: root Depth:1 is empty; Depth:infinity rolls up authorized calendars with per-collection TZ."""
+    alice = user_headers("alice")
+    bob = user_headers("bob")
+    assert (
+        await multi_user_bridge.request("MKCOL", "/folder/", headers=alice)
+    ).status == 201
+    mkcal_tz = (
+        '<?xml version="1.0" encoding="utf-8"?>'
+        '<C:mkcalendar xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">'
+        "<D:set><D:prop>"
+        f"<C:calendar-timezone>{_NYC_VTIMEZONE}</C:calendar-timezone>"
+        "</D:prop></D:set></C:mkcalendar>"
+    ).encode()
+    assert (
+        await multi_user_bridge.request(
+            "MKCALENDAR", "/nyc/", headers={**XML_HEADERS, **alice}, body=mkcal_tz
+        )
+    ).status == 201
+    assert (
+        await multi_user_bridge.request("MKCALENDAR", "/utc/", headers=alice)
+    ).status == 201
+    assert (
+        await multi_user_bridge.request("MKCALENDAR", "/private/", headers=alice)
+    ).status == 201
+
+    # 2026-06-01 is EDT (-0400): floating 09:00-10:00 in /nyc/ -> 13:00Z-14:00Z,
+    # coalesced with 13:30Z-15:00Z in /utc/ -> 13:00Z-15:00Z.
+    nyc_ev = (
+        b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Spec//EN\r\nBEGIN:VEVENT\r\n"
+        b"UID:fb-root-nyc\r\nDTSTAMP:20260601T000000Z\r\n"
+        b"DTSTART:20260601T090000\r\nDTEND:20260601T100000\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+    )
+    utc_ev = (
+        b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Spec//EN\r\nBEGIN:VEVENT\r\n"
+        b"UID:fb-root-utc\r\nDTSTAMP:20260601T000000Z\r\n"
+        b"DTSTART:20260601T133000Z\r\nDTEND:20260601T150000Z\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+    )
+    priv_ev = (
+        b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Spec//EN\r\nBEGIN:VEVENT\r\n"
+        b"UID:fb-root-priv\r\nDTSTAMP:20260601T000000Z\r\n"
+        b"DTSTART:20260601T160000Z\r\nDTEND:20260601T170000Z\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+    )
+    await _put_ics(multi_user_bridge, "/nyc/ev.ics", nyc_ev, headers=alice)
+    await _put_ics(multi_user_bridge, "/utc/ev.ics", utc_ev, headers=alice)
+    await _put_ics(multi_user_bridge, "/private/ev.ics", priv_ev, headers=alice)
+
+    # Unauthorized bob receives identical 404 opacity on /, /principals/, and /principals/alice/.
+    denied_bodies: list[bytes] = []
+    for path in ("/", "/principals/", "/principals/alice/", "/principals/missing/"):
+        denied = await _run_fb(multi_user_bridge, path, depth="infinity", headers=bob)
+        assert (
+            evaluate_raw(
+                "free_busy_query_semantics",
+                policy=ICALDAV_SERVER_POLICY,
+                operation={"kind": "denied_opacity"},
+                response={"status": denied.status},
+            )
+            == []
+        )
+        denied_bodies.append(denied.body)
+    assert denied_bodies[2] == denied_bodies[3]
+
+    assert (
+        _eval_rollup(
+            await _run_fb(multi_user_bridge, "/", depth="1", headers=alice), []
+        )
+        == []
+    )
+    assert (
+        _eval_rollup(
+            await _run_fb(
+                multi_user_bridge, "/principals/", depth="infinity", headers=alice
+            ),
+            [],
+        )
+        == []
+    )
+    assert (
+        _eval_rollup(
+            await _run_fb(multi_user_bridge, "/", depth="infinity", headers=alice),
+            [
+                {
+                    "fbtype": "BUSY",
+                    "start": "20260601T130000Z",
+                    "end": "20260601T150000Z",
+                },
+                {
+                    "fbtype": "BUSY",
+                    "start": "20260601T160000Z",
+                    "end": "20260601T170000Z",
+                },
+            ],
+        )
+        == []
+    )
+
+    grant_bob = (
+        b'<?xml version="1.0" encoding="utf-8"?>'
+        b'<D:acl xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">'
+        b"<D:ace><D:principal><D:href>/principals/alice/</D:href></D:principal>"
+        b"<D:grant><D:privilege><D:all/></D:privilege></D:grant></D:ace>"
+        b"<D:ace><D:principal><D:href>/principals/bob/</D:href></D:principal>"
+        b"<D:grant><D:privilege><C:read-free-busy/></D:privilege></D:grant></D:ace>"
+        b"</D:acl>"
+    )
+    for target in ("/", "/nyc/", "/nyc/ev.ics", "/utc/", "/utc/ev.ics"):
+        assert (
+            await multi_user_bridge.request(
+                "ACL", target, headers={**XML_HEADERS, **alice}, body=grant_bob
+            )
+        ).status == 200
+
+    assert (
+        _eval_rollup(
+            await _run_fb(multi_user_bridge, "/", depth="infinity", headers=bob),
+            [
+                {
+                    "fbtype": "BUSY",
+                    "start": "20260601T130000Z",
+                    "end": "20260601T150000Z",
+                }
+            ],
+        )
+        == []
+    )
+
+
 async def test_i_freebusy_001_unauthorized_leaf_resource_returns_404_opacity(
     multi_user_bridge: CalDavWireBridge,
 ) -> None:

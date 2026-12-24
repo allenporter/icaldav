@@ -129,6 +129,68 @@ def _coalesce_intervals(
     return merged
 
 
+def build_free_busy_calendar_rollup(
+    groups: Iterable[tuple[Iterable[str], tzinfo]],
+    time_range: TimeRange,
+    *,
+    now: datetime | None = None,
+    max_span: timedelta | None = MAX_EXPANSION_RANGE,
+    max_instances: int = MAX_FREE_BUSY_INSTANCES,
+) -> str:
+    """Compute one VFREEBUSY component across `(ics_items, default_tz)` collection groups.
+
+    Each group resolves floating DATE-TIME and DATE values in its own `default_tz`,
+    while coalescing and `max_instances` apply globally across all groups.
+    """
+    start_dt, end_dt = parse_time_range(
+        time_range, require_both=True, max_span=max_span
+    )
+    buckets: dict[FreeBusyType, list[tuple[datetime, datetime]]] = defaultdict(list)
+    total_count = 0
+
+    for ics_items, default_tz in groups:
+        for ics_data in ics_items:
+            try:
+                calendar = IcsCalendarStream.calendar_from_ics(ics_data)
+            except (CalendarError, ValueError):
+                continue
+            total_count = _collect_event_periods(
+                calendar,
+                start_dt,
+                end_dt,
+                default_tz,
+                buckets,
+                total_count=total_count,
+                max_instances=max_instances,
+            )
+            _collect_vfreebusy_periods(calendar, start_dt, end_dt, default_tz, buckets)
+
+    sorted_intervals = sorted(
+        (
+            (iv_start, iv_end, fbtype)
+            for fbtype, raw_intervals in buckets.items()
+            for iv_start, iv_end in _coalesce_intervals(raw_intervals)
+        ),
+        key=lambda item: (item[0], item[1], item[2].value),
+    )
+    periods = [
+        Period(start=iv_start, end=iv_end, free_busy_type=fbtype)
+        for iv_start, iv_end, fbtype in sorted_intervals
+    ]
+
+    dtstamp = (to_utc(now) if now is not None else datetime.now(UTC)).replace(
+        microsecond=0
+    )
+    vfreebusy = FreeBusy(
+        dtstamp=dtstamp,
+        dtstart=start_dt,
+        dtend=end_dt,
+        freebusy=periods,
+    )
+    out_cal = Calendar(prodid=_FREEBUSY_PRODID, freebusy=[vfreebusy])
+    return IcsCalendarStream.calendar_to_ics(out_cal)
+
+
 def build_free_busy_calendar(
     ics_items: Iterable[str],
     time_range: TimeRange,
@@ -159,49 +221,10 @@ def build_free_busy_calendar(
         InvalidFilterError: If required bounds are missing, malformed, or `end <= start`.
         ExpansionLimitError: If the time range or expanded occurrence count exceeds limits.
     """
-    start_dt, end_dt = parse_time_range(
-        time_range, require_both=True, max_span=max_span
+    return build_free_busy_calendar_rollup(
+        ((ics_items, default_tz),),
+        time_range,
+        now=now,
+        max_span=max_span,
+        max_instances=max_instances,
     )
-    buckets: dict[FreeBusyType, list[tuple[datetime, datetime]]] = defaultdict(list)
-    total_count = 0
-
-    for ics_data in ics_items:
-        try:
-            calendar = IcsCalendarStream.calendar_from_ics(ics_data)
-        except (CalendarError, ValueError):
-            continue
-        total_count = _collect_event_periods(
-            calendar,
-            start_dt,
-            end_dt,
-            default_tz,
-            buckets,
-            total_count=total_count,
-            max_instances=max_instances,
-        )
-        _collect_vfreebusy_periods(calendar, start_dt, end_dt, default_tz, buckets)
-
-    sorted_intervals = sorted(
-        (
-            (iv_start, iv_end, fbtype)
-            for fbtype, raw_intervals in buckets.items()
-            for iv_start, iv_end in _coalesce_intervals(raw_intervals)
-        ),
-        key=lambda item: (item[0], item[1], item[2].value),
-    )
-    periods = [
-        Period(start=iv_start, end=iv_end, free_busy_type=fbtype)
-        for iv_start, iv_end, fbtype in sorted_intervals
-    ]
-
-    dtstamp = (to_utc(now) if now is not None else datetime.now(UTC)).replace(
-        microsecond=0
-    )
-    vfreebusy = FreeBusy(
-        dtstamp=dtstamp,
-        dtstart=start_dt,
-        dtend=end_dt,
-        freebusy=periods,
-    )
-    out_cal = Calendar(prodid=_FREEBUSY_PRODID, freebusy=[vfreebusy])
-    return IcsCalendarStream.calendar_to_ics(out_cal)

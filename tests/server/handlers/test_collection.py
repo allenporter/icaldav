@@ -567,7 +567,6 @@ async def test_mkcol_ordinary_collection_rejects_calendar_operations(
         b'<D:sync-collection xmlns:D="DAV:"><D:sync-token/><D:sync-level>1</D:sync-level><D:prop><D:getetag/></D:prop></D:sync-collection>',
         b'<C:calendar-query xmlns:C="urn:ietf:params:xml:ns:caldav" xmlns:D="DAV:"><D:prop><D:getetag/></D:prop><C:filter><C:comp-filter name="VCALENDAR"/></C:filter></C:calendar-query>',
         b'<C:calendar-multiget xmlns:C="urn:ietf:params:xml:ns:caldav" xmlns:D="DAV:"><D:prop><D:getetag/></D:prop><D:href>/plain/ev.ics</D:href></C:calendar-multiget>',
-        b'<C:free-busy-query xmlns:C="urn:ietf:params:xml:ns:caldav"><C:time-range start="20260101T000000Z" end="20260102T000000Z"/></C:free-busy-query>',
     ):
         resp = await client.request(
             "REPORT",
@@ -580,6 +579,18 @@ async def test_mkcol_ordinary_collection_rejects_calendar_operations(
             ET.fromstring(await resp.read()).find(qname(DAV, "supported-report"))
             is not None
         )
+
+    fb_resp = await client.request(
+        "REPORT",
+        "/plain/",
+        headers={"Depth": "1", "Content-Type": "application/xml"},
+        data=b'<C:free-busy-query xmlns:C="urn:ietf:params:xml:ns:caldav"><C:time-range start="20260101T000000Z" end="20260102T000000Z"/></C:free-busy-query>',
+    )
+    assert fb_resp.status == 200
+    assert fb_resp.content_type == "text/calendar"
+    fb_text = await fb_resp.text()
+    assert "BEGIN:VFREEBUSY" in fb_text
+    assert "FREEBUSY;" not in fb_text and "FREEBUSY:" not in fb_text
 
     # Dead properties and displayname work, while calendar-description is rejected with 403.
     ok_pp = await client.request(

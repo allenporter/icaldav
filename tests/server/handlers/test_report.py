@@ -1,11 +1,14 @@
 """Unit tests for server REPORT handlers."""
 
 import xml.etree.ElementTree as ET
+from unittest.mock import AsyncMock
 
 import pytest
+from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer, make_mocked_request
 
 from icaldav.client.client import CalDavClient
+from icaldav.engine.freebusy import MAX_FREE_BUSY_INSTANCES
 from icaldav.server.access import USER_REQUEST_KEY
 from icaldav.server.auth import HttpAuthConfig, dict_bearer_verifier
 from icaldav.server.router import CalDavRouter, create_app
@@ -580,9 +583,10 @@ async def test_report_free_busy_instance_limit_returns_507() -> None:
         assert root.find(qname(DAV, "number-of-matches-within-limits")) is not None
 
 
-async def test_report_free_busy_oversized_range_preserves_acl_404_opacity() -> None:
-    """Unauthorized caller sending oversized free-busy-query still receives 404, not 507."""
-    store = MemoryStore()
+def _create_alice_bob_app(
+    *, max_free_busy_instances: int = MAX_FREE_BUSY_INSTANCES
+) -> web.Application:
+    """Create an authenticated app owned by Alice with Bob as an ungranted principal."""
     p_store = InMemoryPrincipalStore(
         principals=[
             PrincipalInfo(
@@ -602,12 +606,18 @@ async def test_report_free_busy_oversized_range_preserves_acl_404_opacity() -> N
     auth = HttpAuthConfig(
         bearer_verifier=dict_bearer_verifier({"tok-alice": "alice", "tok-bob": "bob"})
     )
-    app = create_app(
-        store,
+    return create_app(
+        MemoryStore(),
         principal_store=p_store,
         auth=auth,
         owner_href="/principals/alice/",
+        max_free_busy_instances=max_free_busy_instances,
     )
+
+
+async def test_report_free_busy_oversized_range_preserves_acl_404_opacity() -> None:
+    """Unauthorized caller sending oversized free-busy-query still receives 404, not 507."""
+    app = _create_alice_bob_app()
     fb_wide = (
         b'<C:free-busy-query xmlns:C="urn:ietf:params:xml:ns:caldav">'
         b'<C:time-range start="20200101T000000Z" end="20300101T000000Z"/>'
@@ -848,3 +858,162 @@ async def test_report_expand_property_limit_returns_507() -> None:
         root = ET.fromstring(await resp.read())
         assert root.tag == qname(DAV, "error")
         assert root.find(qname(DAV, "number-of-matches-within-limits")) is not None
+
+
+async def test_report_free_busy_root_global_limit_and_opacity() -> None:
+    """Root free-busy enforces global max_free_busy_instances and validates range after ACL."""
+    app = _create_alice_bob_app(max_free_busy_instances=7)
+    rec_ics = (
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n"
+        "BEGIN:VEVENT\r\nUID:{uid}\r\nDTSTAMP:20260101T000000Z\r\n"
+        "DTSTART:20260101T000000Z\r\nDTEND:20260101T000001Z\r\n"
+        "RRULE:FREQ=SECONDLY\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+    )
+    fb_4s = (
+        b'<C:free-busy-query xmlns:C="urn:ietf:params:xml:ns:caldav">'
+        b'<C:time-range start="20260101T000000Z" end="20260101T000004Z"/>'
+        b"</C:free-busy-query>"
+    )
+    fb_wide = (
+        b'<C:free-busy-query xmlns:C="urn:ietf:params:xml:ns:caldav">'
+        b'<C:time-range start="20200101T000000Z" end="20300101T000000Z"/>'
+        b"</C:free-busy-query>"
+    )
+    alice_hdrs = {
+        "Authorization": "Bearer tok-alice",
+        "Depth": "infinity",
+        "Content-Type": "application/xml",
+    }
+    bob_hdrs = {
+        "Authorization": "Bearer tok-bob",
+        "Depth": "infinity",
+        "Content-Type": "application/xml",
+    }
+    async with TestClient(TestServer(app)) as client:
+        for coll, uid in (("c1", "u1"), ("c2", "u2")):
+            assert (
+                await client.request(
+                    "MKCALENDAR",
+                    f"/{coll}/",
+                    headers={"Authorization": "Bearer tok-alice"},
+                )
+            ).status == 201
+            assert (
+                await client.put(
+                    f"/{coll}/ev.ics",
+                    data=rec_ics.format(uid=uid),
+                    headers={
+                        "Authorization": "Bearer tok-alice",
+                        "Content-Type": "text/calendar",
+                    },
+                )
+            ).status == 201
+
+        # 4 + 4 = 8 > 7 across c1 and c2 triggers 507 globally.
+        assert (
+            await client.request("REPORT", "/", data=fb_4s, headers=alice_hdrs)
+        ).status == 507
+        assert (
+            await client.request("REPORT", "/", data=fb_wide, headers=alice_hdrs)
+        ).status == 507
+        assert (
+            await client.request("REPORT", "/", data=fb_wide, headers=bob_hdrs)
+        ).status == 404
+
+
+async def test_report_free_busy_leaf_acl_opacity() -> None:
+    """Unauthorized leaf matches missing 404; authorized read-free-busy or read returns 403."""
+    app = _create_alice_bob_app()
+    fb_body = (
+        b'<C:free-busy-query xmlns:C="urn:ietf:params:xml:ns:caldav">'
+        b'<C:time-range start="20260101T000000Z" end="20260102T000000Z"/>'
+        b"</C:free-busy-query>"
+    )
+    ev_ics = (
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n"
+        "BEGIN:VEVENT\r\nUID:leaf-acl\r\nDTSTAMP:20260101T000000Z\r\n"
+        "DTSTART:20260101T090000Z\r\nDTEND:20260101T100000Z\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+    )
+    grant_rfb = (
+        b'<D:acl xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">'
+        b"<D:ace><D:principal><D:href>/principals/alice/</D:href></D:principal>"
+        b"<D:grant><D:privilege><D:all/></D:privilege></D:grant></D:ace>"
+        b"<D:ace><D:principal><D:href>/principals/bob/</D:href></D:principal>"
+        b"<D:grant><D:privilege><C:read-free-busy/></D:privilege></D:grant></D:ace>"
+        b"</D:acl>"
+    )
+    alice_hdrs = {
+        "Authorization": "Bearer tok-alice",
+        "Depth": "0",
+        "Content-Type": "application/xml",
+    }
+    bob_hdrs = {
+        "Authorization": "Bearer tok-bob",
+        "Depth": "0",
+        "Content-Type": "application/xml",
+    }
+    async with TestClient(TestServer(app)) as client:
+        assert (
+            await client.request(
+                "MKCALENDAR", "/cal/", headers={"Authorization": "Bearer tok-alice"}
+            )
+        ).status == 201
+        assert (
+            await client.put(
+                "/cal/secret.ics",
+                data=ev_ics,
+                headers={
+                    "Authorization": "Bearer tok-alice",
+                    "Content-Type": "text/calendar",
+                },
+            )
+        ).status == 201
+
+        missing = await client.request(
+            "REPORT", "/cal/missing.ics", data=fb_body, headers=bob_hdrs
+        )
+        denied = await client.request(
+            "REPORT", "/cal/secret.ics", data=fb_body, headers=bob_hdrs
+        )
+        assert missing.status == denied.status == 404
+        assert await missing.text() == await denied.text()
+
+        assert (
+            await client.request(
+                "REPORT", "/cal/secret.ics", data=fb_body, headers=alice_hdrs
+            )
+        ).status == 403
+        assert (
+            await client.request(
+                "ACL", "/cal/secret.ics", data=grant_rfb, headers=alice_hdrs
+            )
+        ).status == 200
+        assert (
+            await client.request(
+                "REPORT", "/cal/secret.ics", data=fb_body, headers=bob_hdrs
+            )
+        ).status == 403
+
+
+async def test_report_free_busy_root_oversized_range_skips_list_collections(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Authorized oversized root free-busy-query returns 507 before store.list_collections."""
+    store = MemoryStore()
+    list_collections = AsyncMock(return_value=[])
+    monkeypatch.setattr(store, "list_collections", list_collections)
+    app = create_app(store, default_user="user")
+    fb_wide = (
+        b'<C:free-busy-query xmlns:C="urn:ietf:params:xml:ns:caldav">'
+        b'<C:time-range start="20200101T000000Z" end="20300101T000000Z"/>'
+        b"</C:free-busy-query>"
+    )
+    async with TestClient(TestServer(app)) as client:
+        resp = await client.request(
+            "REPORT",
+            "/",
+            data=fb_wide,
+            headers={"Depth": "infinity", "Content-Type": "application/xml"},
+        )
+        assert resp.status == 507
+    list_collections.assert_not_awaited()
