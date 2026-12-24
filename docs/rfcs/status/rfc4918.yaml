@@ -39,9 +39,10 @@ sections:
     requirements:
       - id: "REQ-4918-9.3-1"
         summary: "Must support collection creation via MKCOL method."
-        status: "not_implemented"
-        maturity: "not_implemented"
-        details: "MKCOL is not routed in CalDavRouter (calendar collections use MKCALENDAR)."
+        status: "implemented"
+        maturity: "production_grade"
+        invariants: ["I-MKCOL-001"]
+        details: "MKCOL creates ordinary DAV:collection resources with 201 Created, rejects mapped URLs with 405, missing ancestors with 409, unsupported bodies with 415, nested collections with 403, enforces DAV:bind on the parent collection, validates raw path segments, and sends Cache-Control: no-store; verified by unit, store, ACL, and compliance tests."
 
   - id: "9.4"
     title: "GET and HEAD Methods"

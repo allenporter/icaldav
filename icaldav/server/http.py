@@ -352,7 +352,7 @@ async def apply_proppatch(
     store: LocalStore,
     target: CollectionPath | ResourcePath,
     *,
-    is_collection: bool,
+    is_calendar_collection: bool,
 ) -> web.Response:
     """Parse, validate, and apply a WebDAV PROPPATCH request body (RFC 4918 §9.2)."""
     try:
@@ -363,7 +363,7 @@ async def apply_proppatch(
     if not set_props and not remove_props:
         return web.Response(status=400, text="Bad Request: Empty propertyupdate")
 
-    if is_collection:
+    if is_calendar_collection:
         ok_props, failed_props, error_conditions = validate_calendar_collection_props(
             set_props, remove_props
         )

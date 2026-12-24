@@ -2,6 +2,7 @@
 
 import asyncio
 import xml.etree.ElementTree as ET
+from collections.abc import AsyncIterator
 
 import pytest
 from aiohttp.test_utils import TestClient, TestServer
@@ -12,6 +13,13 @@ from icaldav.store.memory import MemoryStore
 from icaldav.xml.namespaces import DAV, qname
 
 from ..conftest import ClientFactory, ServerTestClient, StalledBodyFactory
+
+_SAMPLE_ICS = (
+    b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n"
+    b"BEGIN:VEVENT\r\nUID:mkcol-ev\r\nDTSTAMP:20260101T000000Z\r\n"
+    b"DTSTART:20260101T100000Z\r\nDTEND:20260101T110000Z\r\n"
+    b"END:VEVENT\r\nEND:VCALENDAR\r\n"
+)
 
 
 @pytest.mark.asyncio
@@ -171,12 +179,6 @@ async def test_mkcalendar_and_proppatch_unauth_beats_body_errors(
     assert root.find(f".//{qname(DAV, 'need-privileges')}") is not None
 
 
-_SAMPLE_ICS = (
-    b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n"
-    b"BEGIN:VEVENT\r\nUID:del-coll-1\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
-)
-
-
 @pytest.mark.parametrize("path", ["/work", "/work/"])
 async def test_delete_collection_removes_collection_and_members(
     client: ServerTestClient,
@@ -294,3 +296,320 @@ async def test_delete_collection_unauth_returns_403_unbind_before_depth_and_404(
     assert root.find(f".//{qname(DAV, 'need-privileges')}") is not None
     assert root.find(f".//{qname(DAV, 'unbind')}") is not None
     assert await store.collection_exists("/work") is True
+
+
+@pytest.mark.parametrize(
+    ("path", "headers", "body"),
+    [
+        ("/plain", {}, None),
+        ("/plain-slash/", {}, None),
+        ("/plain-empty-cl", {"Content-Length": "0"}, b""),
+        (
+            "/plain-empty-xml-ct",
+            {"Content-Type": "application/xml", "Content-Length": "0"},
+            b"",
+        ),
+    ],
+)
+async def test_mkcol_creates_ordinary_collection(
+    store: MemoryStore,
+    client: ServerTestClient,
+    path: str,
+    headers: dict[str, str],
+    body: bytes | None,
+) -> None:
+    """MKCOL without a request body creates an ordinary DAV:collection with no-store."""
+    resp = await client.request("MKCOL", path, headers=headers, data=body)
+    assert resp.status == 201
+    assert resp.headers.get("Cache-Control") == "no-store"
+    assert await store.collection_exists(path) is True
+
+    pf = await client.request(
+        "PROPFIND",
+        f"{path.rstrip('/')}/",
+        headers={"Depth": "0", "Content-Type": "application/xml"},
+        data=(
+            b'<D:propfind xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">'
+            b"<D:prop><D:resourcetype/><D:sync-token/><D:supported-report-set/>"
+            b"<C:supported-calendar-component-set/><C:max-resource-size/></D:prop>"
+            b"</D:propfind>"
+        ),
+    )
+    assert pf.status == 207
+    root = ET.fromstring(await pf.read())
+    rt = root.find(f".//{qname(DAV, 'resourcetype')}")
+    assert rt is not None
+    assert rt.find(qname(DAV, "collection")) is not None
+    assert rt.find("{urn:ietf:params:xml:ns:caldav}calendar") is None
+    ok_props = next(
+        ps
+        for ps in root.findall(f".//{qname(DAV, 'propstat')}")
+        if "200" in (ps.findtext(qname(DAV, "status")) or "")
+    )
+    assert ok_props.find(f".//{qname(DAV, 'sync-token')}") is None
+    assert (
+        ok_props.find(
+            ".//{urn:ietf:params:xml:ns:caldav}supported-calendar-component-set"
+        )
+        is None
+    )
+    assert ok_props.find(".//{urn:ietf:params:xml:ns:caldav}max-resource-size") is None
+    assert ok_props.find(f".//{qname(DAV, 'supported-report-set')}") is not None
+
+
+async def test_mkcol_empty_chunked_body_succeeds_and_nonempty_chunked_returns_415(
+    client: ServerTestClient,
+) -> None:
+    """Empty chunked MKCOL returns 201; non-empty chunked MKCOL returns 415."""
+
+    async def _empty_gen() -> AsyncIterator[bytes]:
+        if False:
+            yield b""
+
+    async def _one_byte_gen() -> AsyncIterator[bytes]:
+        yield b"x"
+
+    resp_empty = await client.request("MKCOL", "/chunk-empty", data=_empty_gen())
+    assert resp_empty.status == 201
+    assert resp_empty.headers.get("Cache-Control") == "no-store"
+
+    resp_nonempty = await client.request("MKCOL", "/chunk-data", data=_one_byte_gen())
+    assert resp_nonempty.status == 415
+    assert resp_nonempty.headers.get("Cache-Control") == "no-store"
+
+
+async def test_mkcol_mapped_targets_return_405_with_allow(
+    client: ServerTestClient,
+) -> None:
+    """MKCOL on /, /principals/, mapped principal, existing collections, resources, and .well-known/caldav returns 405."""
+    assert (await client.request("MKCOL", "/plain")).status == 201
+    assert (await client.request("MKCALENDAR", "/cal")).status == 201
+    assert (await client.put("/implicit/ev.ics", data=_SAMPLE_ICS)).status == 201
+    assert (await client.put("/cal/ev.ics", data=_SAMPLE_ICS)).status == 201
+
+    for mapped in (
+        "/",
+        "/principals/",
+        "/principals/user/",
+        "/.well-known/caldav",
+        "/plain",
+        "/plain/",
+        "/cal",
+        "/implicit",
+        "/cal/ev.ics",
+    ):
+        resp = await client.request("MKCOL", mapped)
+        assert resp.status == 405, f"Expected 405 on {mapped}, got {resp.status}"
+        assert resp.headers.get("Cache-Control") == "no-store"
+        allow = {
+            m.strip() for m in resp.headers.get("Allow", "").split(",") if m.strip()
+        }
+        assert allow and "MKCOL" not in allow
+
+    # Cross-method conflict: MKCALENDAR on an MKCOL collection also returns 405.
+    assert (await client.request("MKCALENDAR", "/plain")).status == 405
+
+
+@pytest.mark.parametrize(
+    ("path", "expected_status"),
+    [
+        ("/missing/child", 409),
+        ("/a/b/c/d/", 409),
+        ("/principals/nobody/sub", 409),
+        ("/cal/sub", 403),
+        ("/plain/sub", 403),
+        ("/cal/ev.ics/sub", 403),
+        ("/principals/nobody", 403),
+        ("/principals/user/sub", 403),
+        ("/.well-known", 403),
+        ("/.well-known/other", 403),
+    ],
+)
+async def test_mkcol_missing_ancestors_and_disallowed_locations(
+    store: MemoryStore,
+    client: ServerTestClient,
+    path: str,
+    expected_status: int,
+) -> None:
+    """MKCOL returns 409 on missing ancestors and 403 on disallowed locations without creating parents."""
+    assert (await client.request("MKCALENDAR", "/cal")).status == 201
+    assert (await client.request("MKCOL", "/plain")).status == 201
+    assert (await client.put("/cal/ev.ics", data=_SAMPLE_ICS)).status == 201
+
+    resp = await client.request("MKCOL", path)
+    assert resp.status == expected_status
+    assert resp.headers.get("Cache-Control") == "no-store"
+    assert await store.collection_exists("/missing") is False
+    assert await store.collection_exists("/a") is False
+
+
+@pytest.mark.parametrize(
+    "raw_path",
+    [
+        "//",
+        "/a//b",
+        "/a//",
+        "/.",
+        "/..",
+        "/%2e",
+        "/%2e%2e/x",
+        "/a/../b",
+        "/a/./b",
+        "/a%2Fb",
+        "/cal%23frag",
+        "/cal%3Ffoo",
+        "/a%20",
+        "/%20",
+        "/a%2520b",
+        "/foo%80",
+    ],
+)
+async def test_mkcol_rejects_malformed_raw_paths(
+    client: ServerTestClient,
+    raw_path: str,
+) -> None:
+    """MKCOL rejects dot-segments, encoded separators/delimiters, empty segments, and edge whitespace."""
+    reader, writer = await asyncio.open_connection(client.host, client.port)
+    try:
+        req = (
+            f"MKCOL {raw_path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
+        )
+        writer.write(req.encode("ascii"))
+        await writer.drain()
+        raw_resp = await reader.read()
+    finally:
+        writer.close()
+        await writer.wait_closed()
+    status_line = raw_resp.split(b"\r\n", 1)[0].decode("ascii")
+    assert " 400 " in status_line, f"{raw_path!r} got {status_line!r}"
+    assert b"cache-control: no-store" in raw_resp.lower()
+
+
+async def test_mkcol_rejects_nonempty_body_with_415(
+    make_client: ClientFactory,
+) -> None:
+    """MKCOL returns 415 on non-empty/oversized bodies while keeping the session usable."""
+    client = await make_client(client_max_size=64)
+    for body, headers in (
+        (b" ", {}),
+        (b'<D:mkcol xmlns:D="DAV:"/>', {"Content-Type": "application/xml"}),
+        (b"x" * 128, {"Content-Type": "text/plain"}),
+    ):
+        resp = await client.request("MKCOL", "/body-rej", headers=headers, data=body)
+        assert resp.status == 415
+        assert resp.headers.get("Cache-Control") == "no-store"
+
+    assert (await client.request("MKCOL", "/after-415")).status == 201
+
+
+async def test_mkcol_error_precedence_beats_415(
+    make_client: ClientFactory,
+) -> None:
+    """403, 405, and 409 take precedence over 415 on MKCOL with a body."""
+    client = await make_client(client_max_size=64)
+    assert (await client.request("MKCOL", "/exists")).status == 201
+    assert (await client.request("MKCOL", "/exists", data=b"body")).status == 405
+    assert (await client.request("MKCOL", "/no-parent/c", data=b"body")).status == 409
+
+    unauth = await make_client(default_user=None, client_max_size=64)
+    denied = await unauth.request("MKCOL", "/new", data=b"x" * 128)
+    assert denied.status == 403
+    assert denied.headers.get("Cache-Control") == "no-store"
+    assert (
+        ET.fromstring(await denied.read()).find(f".//{qname(DAV, 'need-privileges')}")
+        is not None
+    )
+
+
+async def test_mkcol_slow_body_does_not_hold_lock(
+    client: ServerTestClient,
+) -> None:
+    """MKCOL stalled before byte 1 does not block a concurrent MKCOL on the same path."""
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    # Shared stalled_body fixture yields bytes 0..15 immediately, which satisfies
+    # MKCOL's 1-byte probe before pausing; pause prior to byte 1 here.
+    async def _delayed_first_byte() -> AsyncIterator[bytes]:
+        started.set()
+        await release.wait()
+        yield b"payload"
+
+    slow_task = asyncio.create_task(
+        client.request("MKCOL", "/mk-race", data=_delayed_first_byte())
+    )
+    await asyncio.wait_for(started.wait(), timeout=2.0)
+    winner = await asyncio.wait_for(client.request("MKCOL", "/mk-race"), timeout=2.0)
+    assert winner.status == 201
+    release.set()
+    loser = await asyncio.wait_for(slow_task, timeout=2.0)
+    assert loser.status == 405
+
+
+async def test_mkcol_ordinary_collection_rejects_calendar_operations(
+    client: ServerTestClient,
+) -> None:
+    """Ordinary MKCOL collections reject PUT, COPY, MOVE, calendar REPORTs, and calendar-only PROPPATCH props."""
+    assert (await client.request("MKCOL", "/plain")).status == 201
+    assert (await client.request("MKCALENDAR", "/cal")).status == 201
+    assert (await client.put("/cal/ev.ics", data=_SAMPLE_ICS)).status == 201
+
+    assert (await client.put("/plain/ev.ics", data=_SAMPLE_ICS)).status == 403
+    assert (
+        await client.request(
+            "COPY", "/cal/ev.ics", headers={"Destination": "/plain/ev.ics"}
+        )
+    ).status == 403
+    assert (
+        await client.request(
+            "MOVE", "/cal/ev.ics", headers={"Destination": "/plain/ev.ics"}
+        )
+    ).status == 403
+
+    for report_body in (
+        b'<D:sync-collection xmlns:D="DAV:"><D:sync-token/><D:sync-level>1</D:sync-level><D:prop><D:getetag/></D:prop></D:sync-collection>',
+        b'<C:calendar-query xmlns:C="urn:ietf:params:xml:ns:caldav" xmlns:D="DAV:"><D:prop><D:getetag/></D:prop><C:filter><C:comp-filter name="VCALENDAR"/></C:filter></C:calendar-query>',
+        b'<C:calendar-multiget xmlns:C="urn:ietf:params:xml:ns:caldav" xmlns:D="DAV:"><D:prop><D:getetag/></D:prop><D:href>/plain/ev.ics</D:href></C:calendar-multiget>',
+        b'<C:free-busy-query xmlns:C="urn:ietf:params:xml:ns:caldav"><C:time-range start="20260101T000000Z" end="20260102T000000Z"/></C:free-busy-query>',
+    ):
+        resp = await client.request(
+            "REPORT",
+            "/plain/",
+            headers={"Depth": "0", "Content-Type": "application/xml"},
+            data=report_body,
+        )
+        assert resp.status == 403
+        assert (
+            ET.fromstring(await resp.read()).find(qname(DAV, "supported-report"))
+            is not None
+        )
+
+    # Dead properties and displayname work, while calendar-description is rejected with 403.
+    ok_pp = await client.request(
+        "PROPPATCH",
+        "/plain/",
+        headers={"Content-Type": "application/xml"},
+        data=(
+            b'<D:propertyupdate xmlns:D="DAV:"><D:set><D:prop>'
+            b"<D:displayname>Docs</D:displayname></D:prop></D:set></D:propertyupdate>"
+        ),
+    )
+    assert ok_pp.status == 207
+    assert "200 OK" in await ok_pp.text()
+
+    cal_pp = await client.request(
+        "PROPPATCH",
+        "/plain/",
+        headers={"Content-Type": "application/xml"},
+        data=(
+            b'<D:propertyupdate xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">'
+            b"<D:set><D:prop><C:calendar-description>Nope</C:calendar-description></D:prop></D:set>"
+            b"</D:propertyupdate>"
+        ),
+    )
+    assert cal_pp.status == 207
+    pp_root = ET.fromstring(await cal_pp.read())
+    assert "403" in (pp_root.findtext(f".//{qname(DAV, 'status')}") or "")
+    assert (
+        pp_root.find(f".//{qname(DAV, 'cannot-modify-protected-property')}") is not None
+    )

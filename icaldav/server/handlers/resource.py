@@ -25,7 +25,12 @@ from icaldav.server.http import (
     read_bounded_body,
     resource_path,
 )
-from icaldav.store.types import CalendarResource, PropertyTag, ResourcePath
+from icaldav.store.types import (
+    CalendarResource,
+    CollectionKind,
+    PropertyTag,
+    ResourcePath,
+)
 from icaldav.xml.codec import format_etag
 from icaldav.xml.namespaces import CALDAV, DAV, DavPrivilege
 
@@ -101,6 +106,14 @@ class ResourceHandler:
         )
         if denied := await check_privileges(request, self.ctx, [put_check]):
             return denied
+        if (
+            existing is None
+            and await self.ctx.store.get_collection_kind(path.collection_path)
+            == CollectionKind.COLLECTION
+        ):
+            return web.Response(
+                status=403, text="Forbidden: Target is not a calendar collection"
+            )
         return evaluate_preconditions(request, existing)
 
     async def handle_put(self, request: web.Request) -> web.Response:
@@ -219,6 +232,13 @@ class ResourceHandler:
             request, src_path, dest_path, dst_res, is_move=is_move
         ):
             return denied
+        if (
+            await self.ctx.store.get_collection_kind(dest_path.collection_path)
+            == CollectionKind.COLLECTION
+        ):
+            return web.Response(
+                status=403, text="Forbidden: Destination is not a calendar collection"
+            )
         if precond_error := evaluate_preconditions(request, src_res):
             return precond_error
         if (
@@ -334,5 +354,5 @@ class ResourceHandler:
             if err := await self._check_proppatch_state(request, path):
                 return err
             return await apply_proppatch(
-                body_bytes, self.ctx.store, path, is_collection=False
+                body_bytes, self.ctx.store, path, is_calendar_collection=False
             )

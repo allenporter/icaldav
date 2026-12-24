@@ -276,6 +276,17 @@ async def test_mkcalendar_proppatch_copy_move_return_403_need_privileges() -> No
         assert mk.status == 403
         assert _has_dav_tag(await mk.read(), "bind")
 
+        # MKCOL requires DAV:bind on parent collection (/ or /cal/) with Cache-Control: no-store
+        mkcol_root = await client.request("MKCOL", "/bobdir/", headers=_hdrs("bob"))
+        assert mkcol_root.status == 403
+        assert mkcol_root.headers.get("Cache-Control") == "no-store"
+        assert _has_dav_tag(await mkcol_root.read(), "bind")
+
+        mkcol_nested = await client.request("MKCOL", "/cal/sub/", headers=_hdrs("bob"))
+        assert mkcol_nested.status == 403
+        assert mkcol_nested.headers.get("Cache-Control") == "no-store"
+        assert _has_dav_tag(await mkcol_nested.read(), "bind")
+
         # PROPPATCH requires DAV:write-properties
         pp = await client.request(
             "PROPPATCH",

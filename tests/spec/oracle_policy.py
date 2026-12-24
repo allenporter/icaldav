@@ -307,6 +307,30 @@ class CollectionLockConflictMode(StrEnum):
     DIRECT_423 = "DIRECT_423"
 
 
+class NestedCollectionMode(StrEnum):
+    """RFC 4918 §9.3.1 / RFC 4791 §8.5.2 (MAY): MKCOL inside an existing collection.
+
+    - `DISALLOWED_403`: Rejects nested collection creation with `403 Forbidden`.
+    - `MAY_ALLOW_201`: Permits either `201 Created` or `403 Forbidden`.
+    """
+
+    DISALLOWED_403 = "DISALLOWED_403"
+    MAY_ALLOW_201 = "MAY_ALLOW_201"
+
+
+class MkcolBodyMode(StrEnum):
+    """RFC 4918 §9.3: handling non-empty request bodies on MKCOL.
+
+    RFC 4918 §9.3 permits extension bodies (e.g. RFC 5689) while requiring
+    `415 Unsupported Media Type` for unsupported entity types.
+    - `REJECT_ALL_415`: Rejects any non-empty MKCOL request body with `415`.
+    - `MAY_SUPPORT_BODY`: Permits either `201 Created` (supported extension) or `415`.
+    """
+
+    REJECT_ALL_415 = "REJECT_ALL_415"
+    MAY_SUPPORT_BODY = "MAY_SUPPORT_BODY"
+
+
 @dataclass(frozen=True)
 class PolicyConfig:
     """Explicit policy configuration for CalDAV/WebDAV spec verification."""
@@ -365,6 +389,8 @@ class PolicyConfig:
     collection_lock_conflict_mode: CollectionLockConflictMode = (
         CollectionLockConflictMode.MULTISTATUS_207_WITH_424
     )
+    nested_collection_mode: NestedCollectionMode = NestedCollectionMode.DISALLOWED_403
+    mkcol_body_mode: MkcolBodyMode = MkcolBodyMode.REJECT_ALL_415
     caldav_precondition_statuses: frozenset[int] = frozenset({403, 409})
 
 

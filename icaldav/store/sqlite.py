@@ -28,6 +28,7 @@ import aiosqlite.core
 
 from icaldav.store.types import (
     CalendarResource,
+    CollectionKind,
     CollectionPath,
     InvalidSyncTokenError,
     LockConflictError,
@@ -227,6 +228,40 @@ def _resolve_sync_sequence(
             f"Invalid sync token {token_str!r} for collection {coll_str!r}"
         )
     return seq
+
+
+async def _get_collection_kind(
+    conn: aiosqlite.Connection, coll_str: str
+) -> CollectionKind | None:
+    """Read the stored CollectionKind for `coll_str`, or None if absent."""
+    async with conn.execute(
+        "SELECT kind FROM collections WHERE path = ?",
+        (coll_str,),
+    ) as cursor:
+        row = await cursor.fetchone()
+    if row is None:
+        return None
+    return CollectionKind(row["kind"])
+
+
+async def _ensure_calendar_destination(
+    conn: aiosqlite.Connection, dst_coll_str: str
+) -> None:
+    """Verify `dst_coll_str` exists and is a calendar collection."""
+    dst_kind = await _get_collection_kind(conn, dst_coll_str)
+    if dst_kind is None:
+        raise FileNotFoundError(
+            f"Destination collection does not exist: {dst_coll_str}"
+        )
+    if dst_kind == CollectionKind.COLLECTION:
+        raise PermissionError(
+            f"Destination is not a calendar collection: {dst_coll_str}"
+        )
+
+
+async def _collection_columns(conn: aiosqlite.Connection) -> set[str]:
+    async with conn.execute("PRAGMA table_info(collections)") as cursor:
+        return {row["name"] for row in await cursor.fetchall()}
 
 
 async def _uninterruptible(coro: Coroutine[Any, Any, None]) -> None:
@@ -576,17 +611,21 @@ class SQLiteStore(_SQLiteBase):
         self._tombstone_max_per_collection = tombstone_max_per_collection
 
     async def _on_connect(self, conn: aiosqlite.Connection) -> None:
-        async with conn.execute("PRAGMA table_info(collections)") as cursor:
-            cols = {row["name"] for row in await cursor.fetchall()}
-        if "min_sync_token" in cols:
+        cols = await _collection_columns(conn)
+        if {"min_sync_token", "kind"} <= cols:
             return
         async with _transaction_scope(conn, immediate=True):
-            async with conn.execute("PRAGMA table_info(collections)") as cursor:
-                cols = {row["name"] for row in await cursor.fetchall()}
+            cols = await _collection_columns(conn)
             if "min_sync_token" not in cols:
                 await conn.execute(
                     "ALTER TABLE collections "
                     "ADD COLUMN min_sync_token INTEGER NOT NULL DEFAULT 0"
+                )
+            if "kind" not in cols:
+                await conn.execute(
+                    "ALTER TABLE collections "
+                    "ADD COLUMN kind TEXT NOT NULL DEFAULT 'calendar' "
+                    "CHECK (kind IN ('calendar', 'collection'))"
                 )
 
     async def _prune_collection_tombstones(
@@ -708,6 +747,10 @@ class SQLiteStore(_SQLiteBase):
         coll_str = resource.path.collection_path.canonical
         res_str = resource.path.canonical
         async with self._acquire(write=True) as conn:
+            if await _get_collection_kind(conn, coll_str) == CollectionKind.COLLECTION:
+                raise PermissionError(
+                    f"Cannot store calendar resource in ordinary collection: {coll_str}"
+                )
             await _upsert_resource(
                 conn,
                 res_str,
@@ -807,17 +850,30 @@ class SQLiteStore(_SQLiteBase):
         async with self._acquire(write=False) as conn:
             return await self._collection_exists_in_tx(conn, coll_str)
 
-    async def create_collection(self, collection: CollectionPath | str) -> None:
-        """Create a new empty calendar collection."""
+    async def get_collection_kind(
+        self, collection: CollectionPath | str
+    ) -> CollectionKind | None:
+        """Return the stored CollectionKind for `collection`, or None if absent."""
+        coll_str = CollectionPath.parse(collection).canonical
+        async with self._acquire(write=False) as conn:
+            return await _get_collection_kind(conn, coll_str)
+
+    async def create_collection(
+        self,
+        collection: CollectionPath | str,
+        *,
+        kind: CollectionKind = CollectionKind.CALENDAR,
+    ) -> None:
+        """Create a new empty collection of the specified `kind`."""
         coll_str = CollectionPath.parse(collection).canonical
         async with self._acquire(write=True) as conn:
             await conn.execute(
                 """
-                INSERT INTO collections (path, sync_token_counter)
-                VALUES (?, 0)
+                INSERT INTO collections (path, sync_token_counter, kind)
+                VALUES (?, 0, ?)
                 ON CONFLICT(path) DO NOTHING
                 """,
-                (coll_str,),
+                (coll_str, kind.value),
             )
 
     async def list_collections(self) -> list[CollectionPath]:
@@ -1016,10 +1072,7 @@ class SQLiteStore(_SQLiteBase):
                 raise FileExistsError(f"Destination resource already exists: {dst_str}")
             return s_row, True
 
-        if not await self._collection_exists_in_tx(conn, dst_coll_str):
-            raise FileNotFoundError(
-                f"Destination collection does not exist: {dst_coll_str}"
-            )
+        await _ensure_calendar_destination(conn, dst_coll_str)
 
         async with conn.execute(
             "SELECT 1 FROM resources WHERE path = ?", (dst_str,)

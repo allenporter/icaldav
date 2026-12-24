@@ -17,3 +17,15 @@ async def test_well_known_caldav_redirect() -> None:
         resp = await client.get("/.well-known/caldav", allow_redirects=False)
         assert resp.status == 301
         assert resp.headers["Location"] == "/"
+
+
+@pytest.mark.asyncio
+async def test_options_allow_advertises_mkcol() -> None:
+    """OPTIONS Allow header advertises MKCOL."""
+    store = MemoryStore()
+    app = create_app(store)
+    async with TestClient(TestServer(app)) as client:
+        resp = await client.options("/")
+        assert resp.status == 200
+        methods = {m.strip() for m in resp.headers["Allow"].split(",")}
+        assert "MKCOL" in methods
