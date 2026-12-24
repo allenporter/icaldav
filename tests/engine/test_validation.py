@@ -146,3 +146,217 @@ def test_validate_calendar_object_invalid_clears_component_type(
     result = validate_calendar_object(ics_data)
     assert result.error_condition == expected_error
     assert result.component_type is None
+
+
+@pytest.mark.parametrize(
+    ("ics_data", "expected_error"),
+    [
+        (
+            "BEGIN:VCALENDAR\r\nPRODID:-//T//EN\r\n"
+            "BEGIN:VEVENT\r\nUID:v-miss\r\nDTSTART:20260715T100000Z\r\nEND:VEVENT\r\n"
+            "END:VCALENDAR\r\n",
+            "valid-calendar-data",
+        ),
+        (
+            "BEGIN:VCALENDAR\r\nVERSION:\r\nPRODID:-//T//EN\r\n"
+            "BEGIN:VEVENT\r\nUID:v-empty\r\nDTSTART:20260715T100000Z\r\nEND:VEVENT\r\n"
+            "END:VCALENDAR\r\n",
+            "valid-calendar-data",
+        ),
+        (
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nVERSION:2.0\r\nPRODID:-//T//EN\r\n"
+            "BEGIN:VEVENT\r\nUID:v-dup\r\nDTSTART:20260715T100000Z\r\nEND:VEVENT\r\n"
+            "END:VCALENDAR\r\n",
+            "valid-calendar-data",
+        ),
+        (
+            "BEGIN:VCALENDAR\r\nVERSION:1.0\r\nPRODID:-//T//EN\r\n"
+            "BEGIN:VEVENT\r\nUID:v1\r\nDTSTART:20260715T100000Z\r\nEND:VEVENT\r\n"
+            "END:VCALENDAR\r\n",
+            "supported-calendar-data",
+        ),
+        (
+            "BEGIN:VCALENDAR\r\nVERSION:3.0\r\nPRODID:-//T//EN\r\n"
+            "BEGIN:VEVENT\r\nUID:v3\r\nDTSTART:20260715T100000Z\r\nEND:VEVENT\r\n"
+            "END:VCALENDAR\r\n",
+            "supported-calendar-data",
+        ),
+        (
+            "BEGIN:VCALENDAR\r\nVERSION: 2.0 \r\nPRODID:-//T//EN\r\n"
+            "BEGIN:VEVENT\r\nUID:vsp\r\nDTSTART:20260715T100000Z\r\nEND:VEVENT\r\n"
+            "END:VCALENDAR\r\n",
+            "supported-calendar-data",
+        ),
+    ],
+    ids=[
+        "missing-version",
+        "empty-version",
+        "duplicate-version",
+        "version-1-0",
+        "version-3-0",
+        "version-with-whitespace",
+    ],
+)
+def test_validate_calendar_object_version_checks(
+    ics_data: str, expected_error: str
+) -> None:
+    """RFC 4791 §5.2.4: require exactly one VERSION property equal to '2.0'."""
+    result = validate_calendar_object(ics_data)
+    assert result.error_condition == expected_error
+    assert result.component_type is None
+
+
+@pytest.mark.parametrize(
+    "ics_data",
+    [
+        (
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//T//EN\r\n"
+            "BEGIN:VTIMEZONE\r\nTZID:US-Eastern\r\n"
+            "BEGIN:STANDARD\r\nDTSTART:19701101T020000\r\nTZOFFSETFROM:-0400\r\nTZOFFSETTO:-0500\r\nEND:STANDARD\r\n"
+            "END:VTIMEZONE\r\n"
+            "BEGIN:VEVENT\r\nUID:tz-ok\r\n"
+            "DTSTART;TZID=US-Eastern:20260715T100000\r\n"
+            'DTEND;tzid="US-Eastern":20260715T110000\r\n'
+            "END:VEVENT\r\nEND:VCALENDAR\r\n"
+        ),
+        (
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//T//EN\r\n"
+            "BEGIN:VTIMEZONE\r\nTZID:A\\,B\r\n"
+            "BEGIN:STANDARD\r\nDTSTART:19700101T000000\r\nTZOFFSETFROM:+0000\r\nTZOFFSETTO:+0000\r\nEND:STANDARD\r\n"
+            "END:VTIMEZONE\r\n"
+            "BEGIN:VEVENT\r\nUID:tz-esc\r\n"
+            'DTSTART;TZID="A,B":20260715T100000\r\n'
+            "END:VEVENT\r\nEND:VCALENDAR\r\n"
+        ),
+        (
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//T//EN\r\n"
+            "BEGIN:VTIMEZONE\r\nTZID:/example.org/Zone\r\n"
+            "BEGIN:STANDARD\r\nDTSTART:19700101T000000\r\nTZOFFSETFROM:+0000\r\nTZOFFSETTO:+0000\r\nEND:STANDARD\r\n"
+            "END:VTIMEZONE\r\n"
+            "BEGIN:VEVENT\r\nUID:tz-global\r\n"
+            "DTSTART;TZID=/example.org/Zone:20260715T100000\r\n"
+            "END:VEVENT\r\nEND:VCALENDAR\r\n"
+        ),
+    ],
+    ids=["matching-quoted-case-param-name", "escaped-comma-tzid", "global-prefix-tzid"],
+)
+def test_validate_calendar_object_accepts_matching_vtimezones(ics_data: str) -> None:
+    """RFC 4791 §4.1: accept payloads providing VTIMEZONE for every unique TZID parameter."""
+    result = validate_calendar_object(ics_data)
+    assert result.error_condition is None
+    assert result.component_type == "VEVENT"
+
+
+@pytest.mark.parametrize(
+    ("ics_data", "expected_error"),
+    [
+        (
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//T//EN\r\n"
+            "BEGIN:VEVENT\r\nUID:tz-miss\r\n"
+            "DTSTART;TZID=America/New_York:20260715T100000\r\n"
+            "END:VEVENT\r\nEND:VCALENDAR\r\n",
+            "valid-calendar-object-resource",
+        ),
+        (
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//T//EN\r\n"
+            "BEGIN:VTIMEZONE\r\nTZID:America/New_York\r\n"
+            "BEGIN:STANDARD\r\nDTSTART:19701101T020000\r\nTZOFFSETFROM:-0400\r\nTZOFFSETTO:-0500\r\nEND:STANDARD\r\n"
+            "END:VTIMEZONE\r\n"
+            "BEGIN:VEVENT\r\nUID:tz-case\r\n"
+            "DTSTART;TZID=america/new_york:20260715T100000\r\n"
+            "END:VEVENT\r\nEND:VCALENDAR\r\n",
+            "valid-calendar-object-resource",
+        ),
+        (
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//T//EN\r\n"
+            "BEGIN:VTIMEZONE\r\nTZID:America/New_York\r\n"
+            "BEGIN:STANDARD\r\nDTSTART:19701101T020000\r\nTZOFFSETFROM:-0400\r\nTZOFFSETTO:-0500\r\nEND:STANDARD\r\n"
+            "END:VTIMEZONE\r\n"
+            "BEGIN:VEVENT\r\nUID:tz-exdate\r\n"
+            "DTSTART;TZID=America/New_York:20260715T100000\r\n"
+            "EXDATE;TZID=Europe/Paris:20260716T100000\r\n"
+            "END:VEVENT\r\nEND:VCALENDAR\r\n",
+            "valid-calendar-object-resource",
+        ),
+        (
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//T//EN\r\n"
+            "BEGIN:VTIMEZONE\r\nTZID:America/New_York\r\n"
+            "BEGIN:STANDARD\r\nDTSTART:19701101T020000\r\nTZOFFSETFROM:-0400\r\nTZOFFSETTO:-0500\r\nEND:STANDARD\r\n"
+            "END:VTIMEZONE\r\n"
+            "BEGIN:VEVENT\r\nUID:tz-multi\r\n"
+            "DTSTART;TZID=America/New_York,Europe/Paris:20260715T100000\r\n"
+            "END:VEVENT\r\nEND:VCALENDAR\r\n",
+            "valid-calendar-object-resource",
+        ),
+        (
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//T//EN\r\n"
+            "X-ROOT;TZID=Europe/Paris:20260715T100000\r\n"
+            "BEGIN:VEVENT\r\nUID:tz-root\r\nDTSTART:20260715T100000Z\r\nEND:VEVENT\r\n"
+            "END:VCALENDAR\r\n",
+            "valid-calendar-object-resource",
+        ),
+        (
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//T//EN\r\n"
+            "BEGIN:VTIMEZONE\r\nTZID:America/New_York\r\n"
+            "X-NOTE;TZID=Europe/Paris:hi\r\n"
+            "BEGIN:STANDARD\r\nDTSTART:19701101T020000\r\nTZOFFSETFROM:-0400\r\nTZOFFSETTO:-0500\r\nEND:STANDARD\r\n"
+            "END:VTIMEZONE\r\n"
+            "BEGIN:VEVENT\r\nUID:tz-in-vtz\r\nDTSTART:20260715T100000Z\r\nEND:VEVENT\r\n"
+            "END:VCALENDAR\r\n",
+            "valid-calendar-object-resource",
+        ),
+        (
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//T//EN\r\n"
+            "BEGIN:VEVENT\r\nUID:tz-nested-vtz\r\n"
+            "DTSTART;TZID=America/New_York:20260715T100000\r\n"
+            "BEGIN:VTIMEZONE\r\nTZID:America/New_York\r\n"
+            "BEGIN:STANDARD\r\nDTSTART:19701101T020000\r\nTZOFFSETFROM:-0400\r\nTZOFFSETTO:-0500\r\nEND:STANDARD\r\n"
+            "END:VTIMEZONE\r\n"
+            "END:VEVENT\r\nEND:VCALENDAR\r\n",
+            "valid-calendar-object-resource",
+        ),
+        (
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//T//EN\r\n"
+            "BEGIN:VEVENT\r\nUID:tz-alarm\r\nDTSTART:20260715T100000Z\r\n"
+            "BEGIN:VALARM\r\nACTION:DISPLAY\r\nDESCRIPTION:Hi\r\n"
+            "TRIGGER;TZID=Europe/Paris:20260715T090000\r\n"
+            "END:VALARM\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n",
+            "valid-calendar-object-resource",
+        ),
+        (
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//T//EN\r\n"
+            "BEGIN:VEVENT\r\nUID:tz-empty-param\r\n"
+            "DTSTART;TZID=:20260715T100000\r\n"
+            "END:VEVENT\r\nEND:VCALENDAR\r\n",
+            "valid-calendar-data",
+        ),
+        (
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//T//EN\r\n"
+            "BEGIN:VTIMEZONE\r\nTZID:\r\n"
+            "BEGIN:STANDARD\r\nDTSTART:19700101T000000\r\nTZOFFSETFROM:+0000\r\nTZOFFSETTO:+0000\r\nEND:STANDARD\r\n"
+            "END:VTIMEZONE\r\n"
+            "BEGIN:VEVENT\r\nUID:tz-empty-prop\r\nDTSTART:20260715T100000Z\r\nEND:VEVENT\r\n"
+            "END:VCALENDAR\r\n",
+            "valid-calendar-data",
+        ),
+    ],
+    ids=[
+        "missing-vtimezone",
+        "case-mismatch",
+        "missing-exdate-tzid",
+        "multi-valued-tzid-missing-second",
+        "vcalendar-root-tzid-param",
+        "vtimezone-internal-tzid-param",
+        "nested-vtimezone-ignored",
+        "valarm-subcomponent-tzid-param",
+        "empty-tzid-param",
+        "empty-vtimezone-tzid-prop",
+    ],
+)
+def test_validate_calendar_object_rejects_unmatched_or_empty_tzids(
+    ics_data: str, expected_error: str
+) -> None:
+    """RFC 4791 §4.1: reject missing, unmatched, case-mismatched, nested, or empty TZIDs."""
+    result = validate_calendar_object(ics_data)
+    assert result.error_condition == expected_error
+    assert result.component_type is None

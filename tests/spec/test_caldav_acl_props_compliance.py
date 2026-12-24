@@ -13,7 +13,7 @@ import pytest
 from .caldav_bridge import CalDavWireBridge
 from .invariant_registry import evaluate_raw
 from .oracle_policy import ICALDAV_SERVER_POLICY
-from .wire_helpers import XML_HEADERS, user_headers
+from .wire_helpers import ICS_HEADERS, XML_HEADERS, user_headers
 from .wire_helpers import extract_props_and_statuses as _extract_props_and_statuses
 
 _EXPLICIT_ACL_PROPFIND = (
@@ -96,7 +96,9 @@ async def test_i_acl_002_explicit_acl_props_on_non_calendar_targets(
     )
     if target == "/cal/ev.ics":
         assert (await bridge.request("MKCALENDAR", "/cal/")).status == 201
-        assert (await bridge.request("PUT", "/cal/ev.ics", body=ics)).status == 201
+        assert (
+            await bridge.request("PUT", "/cal/ev.ics", headers=ICS_HEADERS, body=ics)
+        ).status == 201
     resp = await bridge.request(
         "PROPFIND",
         target,

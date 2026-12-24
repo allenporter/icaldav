@@ -137,6 +137,9 @@ class ExpandLimitError(ValueError):
 
 
 DEFAULT_SUPPORTED_COMPONENTS = ("VEVENT", "VTODO", "VJOURNAL")
+DEFAULT_SUPPORTED_CALENDAR_DATA: tuple[tuple[str, str], ...] = (
+    ("text/calendar", "2.0"),
+)
 
 _RESOURCETYPE_BY_KIND: dict[ResourceKind, tuple[str, ...]] = {
     ResourceKind.PRINCIPAL: ("collection", "principal"),
@@ -345,6 +348,15 @@ PROPERTY_SPECS: dict[PropertyTag, PropertySpec] = {
     ),
     PropertyTag(CALDAV, CalDavProp.SUPPORTED_CALENDAR_COMPONENT_SET): PropertySpec(
         resolver=_resolve_supported_calendar_component_set,
+        include_in_allprop=False,
+        protected=True,
+    ),
+    PropertyTag(CALDAV, CalDavProp.SUPPORTED_CALENDAR_DATA): PropertySpec(
+        resolver=lambda ctx: (
+            list(DEFAULT_SUPPORTED_CALENDAR_DATA)
+            if ctx.kind == ResourceKind.CALENDAR
+            else None
+        ),
         include_in_allprop=False,
         protected=True,
     ),

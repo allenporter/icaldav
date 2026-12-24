@@ -76,10 +76,14 @@ async def test_propfind_individual_resource() -> None:
         assert pf_resp.status == 404
 
         # Upload resource
-        ics_payload = (
-            "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:999\r\nEND:VEVENT\r\nEND:VCALENDAR"
-        )
-        await client.put("/work/event999.ics", data=ics_payload)
+        ics_payload = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:999\r\nEND:VEVENT\r\nEND:VCALENDAR"
+        assert (
+            await client.put(
+                "/work/event999.ics",
+                data=ics_payload,
+                headers={"Content-Type": "text/calendar"},
+            )
+        ).status == 201
 
         # PROPFIND existing resource returns 207 Multi-Status XML
         pf_resp = await client.request("PROPFIND", "/work/event999.ics")
@@ -232,7 +236,11 @@ async def test_propfind_supported_report_set_matches_implemented_reports(
     ics = b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:srs-1\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
     async with TestClient(TestServer(app)) as client:
         assert (await client.request("MKCALENDAR", "/work/")).status == 201
-        assert (await client.put("/work/ev.ics", data=ics)).status == 201
+        assert (
+            await client.put(
+                "/work/ev.ics", data=ics, headers={"Content-Type": "text/calendar"}
+            )
+        ).status == 201
 
         pf_resp = await client.request(
             "PROPFIND", target, data=srs_body, headers={"Depth": "0"}
@@ -473,7 +481,11 @@ async def test_root_propfind_depth1_enumerates_collections_and_excludes_depth2()
     async with TestClient(TestServer(app)) as client:
         assert (await client.request("MKCALENDAR", "/work/")).status == 201
         assert (await client.request("MKCOL", "/folder/")).status == 201
-        assert (await client.put("/work/ev.ics", data=ics)).status == 201
+        assert (
+            await client.put(
+                "/work/ev.ics", data=ics, headers={"Content-Type": "text/calendar"}
+            )
+        ).status == 201
 
         for headers in ({}, {"Depth": "0"}):
             resp = await client.request("PROPFIND", "/", data=body, headers=headers)

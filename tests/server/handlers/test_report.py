@@ -52,17 +52,23 @@ async def test_report_calendar_multiget_collection_scoping() -> None:
     await store.create_collection("/work")
     await store.create_collection("/personal")
     app = create_app(store, default_user="user")
-    ics_work = (
-        "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:work-1\r\nEND:VEVENT\r\nEND:VCALENDAR"
-    )
-    ics_personal = (
-        "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:secret-1\r\nEND:VEVENT\r\nEND:VCALENDAR"
-    )
+    ics_work = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:work-1\r\nEND:VEVENT\r\nEND:VCALENDAR"
+    ics_personal = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:secret-1\r\nEND:VEVENT\r\nEND:VCALENDAR"
 
     async with TestClient(TestServer(app)) as client:
-        assert (await client.put("/work/ev1.ics", data=ics_work)).status == 201
         assert (
-            await client.put("/personal/secret.ics", data=ics_personal)
+            await client.put(
+                "/work/ev1.ics",
+                data=ics_work,
+                headers={"Content-Type": "text/calendar"},
+            )
+        ).status == 201
+        assert (
+            await client.put(
+                "/personal/secret.ics",
+                data=ics_personal,
+                headers={"Content-Type": "text/calendar"},
+            )
         ).status == 201
 
         multiget_xml = build_calendar_multiget_xml(
@@ -690,7 +696,11 @@ async def test_report_expand_property_targets_and_depth() -> None:
     )
     async with TestClient(TestServer(app)) as client:
         assert (await client.request("MKCALENDAR", "/work/")).status == 201
-        assert (await client.put("/work/e1.ics", data=ics)).status == 201
+        assert (
+            await client.put(
+                "/work/e1.ics", data=ics, headers={"Content-Type": "text/calendar"}
+            )
+        ).status == 201
 
         for target in ("/", "/principals/alice/", "/work/", "/work/e1.ics"):
             resp = await client.request(
@@ -843,7 +853,13 @@ async def test_report_expand_property_limit_returns_507() -> None:
         ).status == 207
         for i in range(33):
             ev_ics = ics.replace(b"UID:lim", f"UID:lim-{i}".encode())
-            assert (await client.put(f"/work/e{i}.ics", data=ev_ics)).status == 201
+            assert (
+                await client.put(
+                    f"/work/e{i}.ics",
+                    data=ev_ics,
+                    headers={"Content-Type": "text/calendar"},
+                )
+            ).status == 201
             assert (
                 await client.request(
                     "PROPPATCH",

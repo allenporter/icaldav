@@ -35,6 +35,7 @@ from icaldav.store.types import PropertyTag
 from icaldav.xml.namespaces import DAV, DavPrivilege, DavProp, qname
 
 _XML_HEADERS = {"Content-Type": "application/xml; charset=utf-8"}
+_ICS_HEADERS = {"Content-Type": "text/calendar"}
 
 _ALICE = PrincipalInfo(
     user_id="alice",
@@ -130,12 +131,18 @@ async def test_propfind_and_reports_filter_unauthorized_child_resources() -> Non
         ).status == 201
         assert (
             await client.request(
-                "PUT", "/cal/public.ics", headers=_hdrs("alice"), data=_ICS_PUBLIC
+                "PUT",
+                "/cal/public.ics",
+                headers=_hdrs("alice", extra=_ICS_HEADERS),
+                data=_ICS_PUBLIC,
             )
         ).status == 201
         assert (
             await client.request(
-                "PUT", "/cal/secret.ics", headers=_hdrs("alice"), data=_ICS_SECRET
+                "PUT",
+                "/cal/secret.ics",
+                headers=_hdrs("alice", extra=_ICS_HEADERS),
+                data=_ICS_SECRET,
             )
         ).status == 201
         # Grant bob read on /cal/ and /cal/public.ics, but NOT /cal/secret.ics
@@ -258,7 +265,10 @@ async def test_mkcalendar_proppatch_copy_move_return_403_need_privileges() -> No
         ).status == 201
         assert (
             await client.request(
-                "PUT", "/cal/a.ics", headers=_hdrs("alice"), data=_ICS_PUBLIC
+                "PUT",
+                "/cal/a.ics",
+                headers=_hdrs("alice", extra=_ICS_HEADERS),
+                data=_ICS_PUBLIC,
             )
         ).status == 201
         assert (
@@ -331,7 +341,10 @@ async def test_unknown_user_with_all_ace_and_absolute_principal_url_in_acl() -> 
         ).status == 201
         assert (
             await client.request(
-                "PUT", "/cal/a.ics", headers=_hdrs("alice"), data=_ICS_PUBLIC
+                "PUT",
+                "/cal/a.ics",
+                headers=_hdrs("alice", extra=_ICS_HEADERS),
+                data=_ICS_PUBLIC,
             )
         ).status == 201
 
@@ -390,12 +403,18 @@ async def test_unauthenticated_requests_fail_closed_and_evaluate_unauthenticated
         ).status == 201
         assert (
             await client.request(
-                "PUT", "/cal/public.ics", headers=_hdrs("alice"), data=_ICS_PUBLIC
+                "PUT",
+                "/cal/public.ics",
+                headers=_hdrs("alice", extra=_ICS_HEADERS),
+                data=_ICS_PUBLIC,
             )
         ).status == 201
         assert (
             await client.request(
-                "PUT", "/cal/secret.ics", headers=_hdrs("alice"), data=_ICS_SECRET
+                "PUT",
+                "/cal/secret.ics",
+                headers=_hdrs("alice", extra=_ICS_HEADERS),
+                data=_ICS_SECRET,
             )
         ).status == 201
 
@@ -527,7 +546,10 @@ async def test_authenticated_unregistered_user_is_rejected_fail_closed() -> None
         ).status == 201
         assert (
             await client.request(
-                "PUT", "/cal/ev.ics", headers=_hdrs("alice"), data=_ICS_PUBLIC
+                "PUT",
+                "/cal/ev.ics",
+                headers=_hdrs("alice", extra=_ICS_HEADERS),
+                data=_ICS_PUBLIC,
             )
         ).status == 201
 
@@ -715,12 +737,18 @@ async def test_acl_denied_beats_existence_and_precondition_checks(
         ).status == 201
         assert (
             await client.request(
-                "PUT", "/cal/secret.ics", headers=_hdrs("alice"), data=_ICS_SECRET
+                "PUT",
+                "/cal/secret.ics",
+                headers=_hdrs("alice", extra=_ICS_HEADERS),
+                data=_ICS_SECRET,
             )
         ).status == 201
         assert (
             await client.request(
-                "PUT", "/dst/existing.ics", headers=_hdrs("alice"), data=_ICS_PUBLIC
+                "PUT",
+                "/dst/existing.ics",
+                headers=_hdrs("alice", extra=_ICS_HEADERS),
+                data=_ICS_PUBLIC,
             )
         ).status == 201
 
@@ -754,19 +782,25 @@ async def test_copy_destination_acl_hides_existence_without_bind_and_allows_dire
             ).status == 201
         assert (
             await client.request(
-                "PUT", "/src/a.ics", headers=_hdrs("alice"), data=_ICS_PUBLIC
+                "PUT",
+                "/src/a.ics",
+                headers=_hdrs("alice", extra=_ICS_HEADERS),
+                data=_ICS_PUBLIC,
             )
         ).status == 201
         assert (
             await client.request(
-                "PUT", "/dst/secret.ics", headers=_hdrs("alice"), data=_ICS_SECRET
+                "PUT",
+                "/dst/secret.ics",
+                headers=_hdrs("alice", extra=_ICS_HEADERS),
+                data=_ICS_SECRET,
             )
         ).status == 201
         assert (
             await client.request(
                 "PUT",
                 "/dst/shared.ics",
-                headers=_hdrs("alice"),
+                headers=_hdrs("alice", extra=_ICS_HEADERS),
                 data=_ICS_PUBLIC,
             )
         ).status == 201
@@ -842,12 +876,18 @@ async def test_expand_property_enforces_per_target_acls_without_leaks() -> None:
         ).status == 201
         assert (
             await client.request(
-                "PUT", "/cal/public.ics", headers=_hdrs("alice"), data=_ICS_PUBLIC
+                "PUT",
+                "/cal/public.ics",
+                headers=_hdrs("alice", extra=_ICS_HEADERS),
+                data=_ICS_PUBLIC,
             )
         ).status == 201
         assert (
             await client.request(
-                "PUT", "/cal/secret.ics", headers=_hdrs("alice"), data=_ICS_SECRET
+                "PUT",
+                "/cal/secret.ics",
+                headers=_hdrs("alice", extra=_ICS_HEADERS),
+                data=_ICS_SECRET,
             )
         ).status == 201
         assert (

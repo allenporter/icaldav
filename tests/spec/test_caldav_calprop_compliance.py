@@ -40,9 +40,12 @@ _XML_LANG_ATTR = "{http://www.w3.org/XML/1998/namespace}lang"
 _DESC_TAG = f"{{{_CALDAV_NS}}}calendar-description"
 _TZ_TAG = f"{{{_CALDAV_NS}}}calendar-timezone"
 _COMP_SET_TAG = f"{{{_CALDAV_NS}}}supported-calendar-component-set"
+_SUPP_DATA_TAG = f"{{{_CALDAV_NS}}}supported-calendar-data"
+_CAL_DATA_TAG = f"{{{_CALDAV_NS}}}calendar-data"
 _MAX_SIZE_TAG = f"{{{_CALDAV_NS}}}max-resource-size"
 _COMP_TAG = f"{{{_CALDAV_NS}}}comp"
 _SUPPORTED_COMP_ERR = f"{{{_CALDAV_NS}}}supported-calendar-component"
+_SUPPORTED_DATA_ERR = f"{{{_CALDAV_NS}}}supported-calendar-data"
 _MAX_SIZE_ERR = f"{{{_CALDAV_NS}}}max-resource-size"
 
 _NY_VTIMEZONE = (
@@ -1359,3 +1362,458 @@ async def test_i_calprop_002_default_calendar_enforces_advertised_component_set(
             == []
         )
     assert (await bridge.request("GET", "/fb-src/fb.ics")).status == 200
+
+
+def _parse_supported_calendar_data(
+    xml_str: str,
+) -> tuple[list[dict[str, str]], list[str]]:
+    elem = ET.fromstring(xml_str)
+    entries: list[dict[str, str]] = []
+    invalid: list[str] = []
+    for child in elem:
+        if (
+            child.tag == _CAL_DATA_TAG
+            and len(child) == 0
+            and not (child.text or "").strip()
+            and set(child.attrib) == {"content-type", "version"}
+        ):
+            entries.append(
+                {
+                    "content-type": child.attrib["content-type"],
+                    "version": child.attrib["version"],
+                }
+            )
+        else:
+            invalid.append(child.tag)
+    return entries, invalid
+
+
+async def test_i_calprop_003_advertisement_and_propname(
+    bridge: CalDavWireBridge,
+) -> None:
+    """I-CALPROP-003: supported-calendar-data exposed on calendars only (explicit and DAV:propname)."""
+    assert (await bridge.request("MKCALENDAR", "/cal/")).status == 201
+    assert (await bridge.request("MKCOL", "/ordinary/")).status == 201
+    assert (
+        await bridge.request(
+            "PUT",
+            "/cal/ev.ics",
+            headers=ICS_HEADERS,
+            body=make_ics("scd-ev@example.com", "Item"),
+        )
+    ).status == 201
+
+    status, entry = await _propfind_prop(
+        bridge, "/cal/", "<C:supported-calendar-data/>"
+    )
+    prop_status, prop_xml, _ = _prop_info(entry, _SUPP_DATA_TAG)
+    entries, invalid = _parse_supported_calendar_data(prop_xml)
+    assert (
+        evaluate_raw(
+            "calprop_supported_calendar_data",
+            policy=ICALDAV_SERVER_POLICY,
+            operation={
+                "kind": "supported_data_prop",
+                "is_calendar": True,
+                "expected_entries": [
+                    {"content-type": "text/calendar", "version": "2.0"}
+                ],
+            },
+            response={
+                "status": status,
+                "prop_status": prop_status,
+                "entries": entries,
+                "invalid_children": invalid,
+            },
+        )
+        == []
+    )
+
+    for path in ("/", "/principals/user/", "/ordinary/", "/cal/ev.ics"):
+        st, non_cal_entry = await _propfind_prop(
+            bridge, path, "<C:supported-calendar-data/>"
+        )
+        p_st, _, _ = _prop_info(non_cal_entry, _SUPP_DATA_TAG)
+        assert (
+            evaluate_raw(
+                "calprop_supported_calendar_data",
+                policy=ICALDAV_SERVER_POLICY,
+                operation={"kind": "supported_data_prop", "is_calendar": False},
+                response={"status": st, "prop_status": p_st},
+            )
+            == []
+        )
+
+    propname_body = (
+        b'<?xml version="1.0" encoding="utf-8"?>'
+        b'<D:propfind xmlns:D="DAV:"><D:propname/></D:propfind>'
+    )
+    cal_pn = await bridge.request(
+        "PROPFIND", "/cal/", headers={"Depth": "0", **XML_HEADERS}, body=propname_body
+    )
+    ord_pn = await bridge.request(
+        "PROPFIND",
+        "/ordinary/",
+        headers={"Depth": "0", **XML_HEADERS},
+        body=propname_body,
+    )
+    assert _SUPP_DATA_TAG in _prop_200_tags(_single_entry(cal_pn.body))
+    assert _SUPP_DATA_TAG not in _prop_200_tags(_single_entry(ord_pn.body))
+
+
+async def test_i_calprop_003_allprop_exclusion_and_include(
+    bridge: CalDavWireBridge,
+) -> None:
+    """I-CALPROP-003: excluded from bare DAV:allprop and returned via DAV:allprop + DAV:include."""
+    assert (await bridge.request("MKCALENDAR", "/cal/")).status == 201
+    bare_allprop = (
+        b'<?xml version="1.0" encoding="utf-8"?>'
+        b'<D:propfind xmlns:D="DAV:"><D:allprop/></D:propfind>'
+    )
+    bare_resp = await bridge.request(
+        "PROPFIND", "/cal/", headers={"Depth": "0", **XML_HEADERS}, body=bare_allprop
+    )
+    assert (
+        evaluate_raw(
+            "calprop_supported_calendar_data",
+            policy=ICALDAV_SERVER_POLICY,
+            operation={
+                "kind": "allprop_exclusion",
+                "bare_allprop": True,
+                "calprops": [_SUPP_DATA_TAG],
+            },
+            response={
+                "status": bare_resp.status,
+                "returned_200_tags": _prop_200_tags(_single_entry(bare_resp.body)),
+            },
+        )
+        == []
+    )
+    inc_body = (
+        '<?xml version="1.0" encoding="utf-8"?>'
+        f'<D:propfind xmlns:D="DAV:" xmlns:C="{_CALDAV_NS}">'
+        "<D:allprop/><D:include><C:supported-calendar-data/></D:include>"
+        "</D:propfind>"
+    ).encode()
+    inc_resp = await bridge.request(
+        "PROPFIND", "/cal/", headers={"Depth": "0", **XML_HEADERS}, body=inc_body
+    )
+    assert (
+        evaluate_raw(
+            "calprop_supported_calendar_data",
+            policy=ICALDAV_SERVER_POLICY,
+            operation={
+                "kind": "allprop_exclusion",
+                "bare_allprop": False,
+                "calprops": [_SUPP_DATA_TAG],
+            },
+            response={
+                "status": inc_resp.status,
+                "returned_200_tags": _prop_200_tags(_single_entry(inc_resp.body)),
+            },
+        )
+        == []
+    )
+
+
+async def test_i_calprop_003_protected_against_proppatch_and_mkcalendar(
+    bridge: CalDavWireBridge,
+) -> None:
+    """I-CALPROP-003: protected against PROPPATCH set/remove and MKCALENDAR initialization."""
+    assert (await bridge.request("MKCALENDAR", "/cal/")).status == 201
+    for action_xml in (
+        "<D:set><D:prop><C:supported-calendar-data>"
+        '<C:calendar-data content-type="text/plain" version="1.0"/>'
+        "</C:supported-calendar-data></D:prop></D:set>",
+        "<D:remove><D:prop><C:supported-calendar-data/></D:prop></D:remove>",
+    ):
+        patch_body = (
+            '<?xml version="1.0" encoding="utf-8"?>'
+            f'<D:propertyupdate xmlns:D="DAV:" xmlns:C="{_CALDAV_NS}">'
+            f"{action_xml}</D:propertyupdate>"
+        ).encode()
+        patch_resp = await bridge.request(
+            "PROPPATCH", "/cal/", headers=XML_HEADERS, body=patch_body
+        )
+        pp_status, _, pp_errs = _prop_info(
+            _single_entry(patch_resp.body), _SUPP_DATA_TAG
+        )
+        _, after_entry = await _propfind_prop(
+            bridge, "/cal/", "<C:supported-calendar-data/>"
+        )
+        _, after_xml, _ = _prop_info(after_entry, _SUPP_DATA_TAG)
+        after_entries, _ = _parse_supported_calendar_data(after_xml)
+        assert (
+            evaluate_raw(
+                "calprop_supported_calendar_data",
+                policy=ICALDAV_SERVER_POLICY,
+                operation={
+                    "kind": "protected_property_rejection",
+                    "property_tag": _SUPP_DATA_TAG,
+                },
+                response={
+                    "status": patch_resp.status,
+                    "prop_status": pp_status,
+                    "error_conditions": pp_errs,
+                },
+                after={
+                    "unchanged": after_entries
+                    == [{"content-type": "text/calendar", "version": "2.0"}]
+                },
+            )
+            == []
+        )
+
+    mk_body = (
+        '<?xml version="1.0" encoding="utf-8"?>'
+        f'<C:mkcalendar xmlns:D="DAV:" xmlns:C="{_CALDAV_NS}">'
+        "<D:set><D:prop><C:supported-calendar-data>"
+        '<C:calendar-data content-type="text/calendar" version="2.0"/>'
+        "</C:supported-calendar-data></D:prop></D:set></C:mkcalendar>"
+    ).encode()
+    mk_resp = await bridge.request(
+        "MKCALENDAR", "/blocked/", headers=XML_HEADERS, body=mk_body
+    )
+    mk_status, _, mk_errs = _prop_info(_single_entry(mk_resp.body), _SUPP_DATA_TAG)
+    blocked_probe = await bridge.request(
+        "PROPFIND", "/blocked/", headers={"Depth": "0", **XML_HEADERS}
+    )
+    assert (
+        evaluate_raw(
+            "calprop_supported_calendar_data",
+            policy=ICALDAV_SERVER_POLICY,
+            operation={
+                "kind": "protected_property_rejection",
+                "property_tag": _SUPP_DATA_TAG,
+            },
+            response={
+                "status": mk_resp.status,
+                "prop_status": mk_status,
+                "error_conditions": mk_errs,
+            },
+            after={"unchanged": blocked_probe.status == 404},
+        )
+        == []
+    )
+
+
+@pytest.mark.parametrize(
+    ("name", "headers", "body"),
+    [
+        ("ev-bare.ics", {"Content-Type": "text/calendar"}, make_ics("ok-1", "Bare")),
+        (
+            "ev-utf8.ics",
+            {"Content-Type": 'TEXT/CALENDAR; CHARSET="UTF-8"'},
+            make_ics("ok-2", "Utf8"),
+        ),
+        (
+            "ev-ascii.ics",
+            {"Content-Type": "text/calendar; charset=ascii"},
+            make_ics("ok-3", "Ascii"),
+        ),
+        ("todo.ics", ICS_HEADERS, _VTODO_ICS),
+        ("journal.ics", ICS_HEADERS, _VJOURNAL_ICS),
+    ],
+    ids=["vevent-bare", "vevent-utf8", "vevent-ascii", "vtodo", "vjournal"],
+)
+async def test_i_calprop_003_compliant_put_copy_move_succeed(
+    bridge: CalDavWireBridge, name: str, headers: dict[str, str], body: bytes
+) -> None:
+    """I-CALPROP-003 passing controls: compliant text/calendar 2.0 PUT/COPY/MOVE succeed."""
+    assert (await bridge.request("MKCALENDAR", "/src/")).status == 201
+    assert (await bridge.request("MKCALENDAR", "/dst/")).status == 201
+    assert (await bridge.request("MKCALENDAR", "/dst2/")).status == 201
+    put_resp = await bridge.request("PUT", f"/src/{name}", headers=headers, body=body)
+    assert (
+        evaluate_raw(
+            "calprop_supported_calendar_data",
+            policy=ICALDAV_SERVER_POLICY,
+            operation={
+                "kind": "write_precondition",
+                "method": "PUT",
+                "should_succeed": True,
+            },
+            response={"status": put_resp.status},
+        )
+        == []
+    )
+    copy_resp = await bridge.request(
+        "COPY", f"/src/{name}", headers={"Destination": f"/dst/c-{name}"}
+    )
+    move_resp = await bridge.request(
+        "MOVE", f"/src/{name}", headers={"Destination": f"/dst2/m-{name}"}
+    )
+    for method, resp in (("COPY", copy_resp), ("MOVE", move_resp)):
+        assert (
+            evaluate_raw(
+                "calprop_supported_calendar_data",
+                policy=ICALDAV_SERVER_POLICY,
+                operation={
+                    "kind": "write_precondition",
+                    "method": method,
+                    "should_succeed": True,
+                },
+                response={"status": resp.status},
+            )
+            == []
+        )
+
+
+@pytest.mark.parametrize(
+    ("headers", "body"),
+    [
+        ({"Content-Type": "text/plain"}, make_ics("bad-ct@example.com", "Plain")),
+        ({"Content-Type": "application/json"}, b'{"summary":"hi"}'),
+        ({}, make_ics("missing-ct@example.com", "NoCT")),
+        (
+            {"Content-Type": "text/calendar; charset=iso-8859-1"},
+            make_ics("bad-cs@example.com", "Latin1"),
+        ),
+        (
+            {"Content-Type": "text/calendar; charset=utf-8; charset=latin-1"},
+            make_ics("dup-cs@example.com", "DupCharset"),
+        ),
+        (
+            {"Content-Type": 'text/calendar; charset="utf-8'},
+            make_ics("bad-quote@example.com", "BadQuote"),
+        ),
+        (
+            {"Content-Type": "text/calendar; charset=---utf8---"},
+            make_ics("bad-punct@example.com", "BadPunct"),
+        ),
+        (
+            {"Content-Type": "text/calendar; charset*=utf-8''utf-8"},
+            make_ics("rfc2231@example.com", "Rfc2231"),
+        ),
+        (
+            {"Content-Type": "text/calendar; charset*0=utf; charset*1=-8"},
+            make_ics("rfc2231-cont@example.com", "Rfc2231Cont"),
+        ),
+        (
+            ICS_HEADERS,
+            make_ics("v1@example.com", "Old").replace(b"VERSION:2.0", b"VERSION:1.0"),
+        ),
+        (
+            ICS_HEADERS,
+            make_ics("v3@example.com", "Future").replace(
+                b"VERSION:2.0", b"VERSION:3.0"
+            ),
+        ),
+    ],
+    ids=[
+        "text-plain",
+        "application-json",
+        "missing-content-type",
+        "iso-8859-1-charset",
+        "conflicting-charsets",
+        "unclosed-quote",
+        "punctuated-charset",
+        "rfc2231-charset",
+        "rfc2231-continuation",
+        "version-1-0",
+        "version-3-0",
+    ],
+)
+async def test_i_calprop_003_put_rejects_unsupported_media_type_and_version(
+    bridge: CalDavWireBridge, headers: dict[str, str], body: bytes
+) -> None:
+    """I-CALPROP-003: PUT rejects unsupported/missing Content-Type, charset, or non-2.0 VERSION."""
+    assert (await bridge.request("MKCALENDAR", "/cal/")).status == 201
+    resp = await bridge.request("PUT", "/cal/bad.ics", headers=headers, body=body)
+    probe = await bridge.request("GET", "/cal/bad.ics")
+    assert (
+        evaluate_raw(
+            "calprop_supported_calendar_data",
+            policy=ICALDAV_SERVER_POLICY,
+            operation={
+                "kind": "write_precondition",
+                "method": "PUT",
+                "should_succeed": False,
+                "expected_precondition": _SUPPORTED_DATA_ERR,
+            },
+            response={
+                "status": resp.status,
+                "error_conditions": _extract_error_conditions(resp.body),
+            },
+            after={"dest_exists": probe.status != 404},
+        )
+        == []
+    )
+
+
+async def test_i_calprop_003_acl_precedence_for_non_owner_and_anonymous(
+    multi_user_bridge: CalDavWireBridge,
+) -> None:
+    """I-CALPROP-003: unauthorized non-owner/anonymous receive 403 need-privileges over supported-calendar-data."""
+    assert (
+        await multi_user_bridge.request(
+            "MKCALENDAR", "/cal/", headers=user_headers("alice")
+        )
+    ).status == 201
+    for headers in (
+        {**user_headers("bob"), "Content-Type": "image/jpeg"},
+        {"Content-Type": "image/jpeg"},
+    ):
+        resp = await multi_user_bridge.request(
+            "PUT", "/cal/blocked.ics", headers=headers, body=b"not-ics"
+        )
+        assert resp.status == 403
+        assert _extract_error_conditions(resp.body) == ["{DAV:}need-privileges"]
+
+
+@pytest.mark.parametrize("version", ["1.0", "3.0"])
+@pytest.mark.parametrize("method", ["COPY", "MOVE"])
+@pytest.mark.parametrize("backend", BACKENDS)
+async def test_i_calprop_003_copymove_rejects_seeded_non_2_0_payload(
+    backend: StoreBackend, method: str, version: str
+) -> None:
+    """I-CALPROP-003: COPY and MOVE reject pre-seeded non-2.0 payloads and keep source body/ETag intact."""
+    store: LocalStore = (
+        MemoryStore() if backend == "memory" else SQLiteStore(":memory:")
+    )
+    await store.create_collection(CollectionPath("/src"))
+    await store.create_collection(CollectionPath("/dst"))
+    bad_ics_bytes = make_ics(f"seeded-v{version}@example.com", "Legacy").replace(
+        b"VERSION:2.0", f"VERSION:{version}".encode("ascii")
+    )
+    await store.save_resource(
+        CalendarResource(
+            path=ResourcePath("/src/bad.ics"),
+            etag="seed-bad-etag",
+            ics_data=bad_ics_bytes.decode("utf-8"),
+            uid=f"seeded-v{version}@example.com",
+        )
+    )
+    app = create_app(store, default_user="user")
+    try:
+        async with CalDavWireBridge(app=app) as wire_bridge:
+            resp = await wire_bridge.request(
+                method, "/src/bad.ics", headers={"Destination": "/dst/bad.ics"}
+            )
+            dest_probe = await wire_bridge.request("GET", "/dst/bad.ics")
+            src_probe = await wire_bridge.request("GET", "/src/bad.ics")
+            assert (
+                evaluate_raw(
+                    "calprop_supported_calendar_data",
+                    policy=ICALDAV_SERVER_POLICY,
+                    operation={
+                        "kind": "write_precondition",
+                        "method": method,
+                        "should_succeed": False,
+                        "expected_precondition": _SUPPORTED_DATA_ERR,
+                    },
+                    response={
+                        "status": resp.status,
+                        "error_conditions": _extract_error_conditions(resp.body),
+                    },
+                    after={
+                        "dest_exists": dest_probe.status != 404,
+                        "src_exists": src_probe.status == 200,
+                    },
+                )
+                == []
+            )
+            assert src_probe.body == bad_ics_bytes
+            assert src_probe.header("ETag") == '"seed-bad-etag"'
+    finally:
+        await store.close()

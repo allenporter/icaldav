@@ -10,6 +10,7 @@ RFC Reference:
 """
 
 import hashlib
+import re
 
 from aiohttp import web
 
@@ -55,6 +56,49 @@ _SUPPORTED_COMPONENT_SET_TAG = PropertyTag(
 )
 # Keep shared proxies from storing ACL-gated calendars while allowing client revalidation.
 _RESOURCE_CACHE_CONTROL = "private, no-cache"
+
+
+_HTTP_TOKEN = r"[!#$%&'*+\-.^_`|~0-9A-Za-z]+"
+_PARAM_VALUE = rf'(?:{_HTTP_TOKEN}|"(?:[^"\\]|\\.)*")'
+_MEDIA_TYPE_RE = re.compile(
+    rf"^({_HTTP_TOKEN}/{_HTTP_TOKEN})((?:\s*;\s*{_HTTP_TOKEN}={_PARAM_VALUE})*)\Z"
+)
+_PARAM_RE = re.compile(rf"\s*;\s*({_HTTP_TOKEN})=({_PARAM_VALUE})")
+_ALLOWED_CHARSETS = frozenset({"utf-8", "us-ascii", "ascii"})
+
+
+def _extract_content_type_charsets(params_text: str) -> list[str] | None:
+    """Extract lowercased `charset` values from Content-Type params, or None on RFC 2231 `charset*`."""
+    charsets: list[str] = []
+    for param_match in _PARAM_RE.finditer(params_text):
+        name = param_match.group(1).lower()
+        if name.startswith("charset*"):
+            return None
+        if name != "charset":
+            continue
+        raw_val = param_match.group(2)
+        if raw_val.startswith('"'):
+            raw_val = re.sub(r"\\(.)", r"\1", raw_val[1:-1])
+        charsets.append(raw_val.lower())
+    return charsets
+
+
+def _parse_calendar_content_type(request: web.Request) -> str | None:
+    """Return the validated decode charset for a single `text/calendar` Content-Type, or None."""
+    headers = request.headers.getall("Content-Type", [])
+    if len(headers) != 1:
+        return None
+    match = _MEDIA_TYPE_RE.match(headers[0].strip())
+    if match is None or match.group(1).lower() != "text/calendar":
+        return None
+    charsets = _extract_content_type_charsets(match.group(2))
+    if charsets is None:
+        return None
+    if not charsets:
+        return "utf-8"
+    if len(charsets) != 1 or charsets[0] not in _ALLOWED_CHARSETS:
+        return None
+    return charsets[0]
 
 
 def _resource_headers(resource: CalendarResource) -> dict[str, str]:
@@ -212,6 +256,11 @@ class ResourceHandler:
         await self._check_put_access(
             request, path, await self.ctx.store.get_resource(path)
         )
+        charset = _parse_calendar_content_type(request)
+        if charset is None:
+            raise DavHttpError.from_dav_error(
+                CALDAV, CalDavProp.SUPPORTED_CALENDAR_DATA
+            )
 
         # Defer size errors until after re-checking ACL/preconditions under the lock.
         body_error: DavHttpError | None = None
@@ -229,7 +278,7 @@ class ResourceHandler:
                     raise body_error
 
                 try:
-                    ics_content = body.decode("utf-8")
+                    ics_content = body.decode(charset)
                 except UnicodeDecodeError:
                     return dav_error_response(CALDAV, "valid-calendar-data")
 

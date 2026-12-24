@@ -391,6 +391,16 @@ def _build_caldav_property(name: str, val: Any) -> ET.Element | None:
     if name == CalDavProp.SUPPORTED_CALENDAR_COMPONENT_SET:
         return build_supported_calendar_component_set_element(val)
 
+    if name == CalDavProp.SUPPORTED_CALENDAR_DATA:
+        scd = ET.Element(qname(CALDAV, CalDavProp.SUPPORTED_CALENDAR_DATA))
+        for content_type, version in val:
+            ET.SubElement(
+                scd,
+                qname(CALDAV, CalDavProp.CALENDAR_DATA),
+                attrib={"content-type": content_type, "version": version},
+            )
+        return scd
+
     if name == CalDavProp.MAX_RESOURCE_SIZE:
         mrs = ET.Element(qname(CALDAV, CalDavProp.MAX_RESOURCE_SIZE))
         mrs.text = str(val)

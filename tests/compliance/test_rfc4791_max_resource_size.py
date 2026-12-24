@@ -53,11 +53,19 @@ async def test_put_enforces_exact_octet_boundary_and_returns_403_precondition() 
 
     async with TestClient(TestServer(app)) as client:
         exact_payload = _event_of_exact_octet_size("exact@example.com", limit)
-        ok_resp = await client.put("/work/exact.ics", data=exact_payload)
+        ok_resp = await client.put(
+            "/work/exact.ics",
+            data=exact_payload,
+            headers={"Content-Type": "text/calendar"},
+        )
         assert ok_resp.status == 201
 
         too_big = _event_of_exact_octet_size("over@example.com", limit + 1)
-        err_resp = await client.put("/work/over.ics", data=too_big)
+        err_resp = await client.put(
+            "/work/over.ics",
+            data=too_big,
+            headers={"Content-Type": "text/calendar"},
+        )
         await _assert_max_resource_size_403(err_resp)
         assert await store.get_resource(ResourcePath.parse("/work/over.ics")) is None
 
@@ -72,11 +80,19 @@ async def test_put_exceeding_client_max_size_still_returns_403_not_413() -> None
 
     async with TestClient(TestServer(app)) as client:
         mid_ok = _event_of_exact_octet_size("mid@example.com", 280)
-        ok_resp = await client.put("/work/mid.ics", data=mid_ok)
+        ok_resp = await client.put(
+            "/work/mid.ics",
+            data=mid_ok,
+            headers={"Content-Type": "text/calendar"},
+        )
         assert ok_resp.status == 201
 
         too_big = _event_of_exact_octet_size("big@example.com", 400)
-        resp = await client.put("/work/big.ics", data=too_big)
+        resp = await client.put(
+            "/work/big.ics",
+            data=too_big,
+            headers={"Content-Type": "text/calendar"},
+        )
         await _assert_max_resource_size_403(resp)
 
 
@@ -200,7 +216,11 @@ async def test_max_resource_size_none_omits_property_and_allows_put() -> None:
         assert status_elem is not None and "404" in (status_elem.text or "")
 
         payload = _event_of_exact_octet_size("unlimited@example.com", 500)
-        put_resp = await client.put("/work/unlimited.ics", data=payload)
+        put_resp = await client.put(
+            "/work/unlimited.ics",
+            data=payload,
+            headers={"Content-Type": "text/calendar"},
+        )
         assert put_resp.status == 201
 
 
@@ -219,6 +239,7 @@ async def test_chunked_put_enforces_exact_boundary() -> None:
         ok_resp = await client.put(
             "/work/chunk-ok.ics",
             data=_chunked(_event_of_exact_octet_size("chunk-ok@example.com", limit)),
+            headers={"Content-Type": "text/calendar"},
         )
         assert ok_resp.status == 201
 
@@ -227,6 +248,7 @@ async def test_chunked_put_enforces_exact_boundary() -> None:
             data=_chunked(
                 _event_of_exact_octet_size("chunk-over@example.com", limit + 2048)
             ),
+            headers={"Content-Type": "text/calendar"},
         )
         await _assert_max_resource_size_403(err_resp)
 
@@ -254,7 +276,11 @@ async def test_multibyte_utf8_counts_octets_not_characters() -> None:
     app = create_app(store, max_resource_size=byte_len - 1, default_user="user")
 
     async with TestClient(TestServer(app)) as client:
-        resp = await client.put("/work/utf8.ics", data=ics.encode("utf-8"))
+        resp = await client.put(
+            "/work/utf8.ics",
+            data=ics.encode("utf-8"),
+            headers={"Content-Type": "text/calendar"},
+        )
         await _assert_max_resource_size_403(resp)
 
 
@@ -267,12 +293,20 @@ async def test_oversized_put_overwrite_preserves_existing_resource() -> None:
 
     async with TestClient(TestServer(app)) as client:
         original = _event_of_exact_octet_size("keep@example.com", 250)
-        put1 = await client.put("/work/keep.ics", data=original)
+        put1 = await client.put(
+            "/work/keep.ics",
+            data=original,
+            headers={"Content-Type": "text/calendar"},
+        )
         assert put1.status == 201
         orig_etag = put1.headers["ETag"]
 
         oversized = _event_of_exact_octet_size("keep@example.com", limit + 1)
-        put2 = await client.put("/work/keep.ics", data=oversized)
+        put2 = await client.put(
+            "/work/keep.ics",
+            data=oversized,
+            headers={"Content-Type": "text/calendar"},
+        )
         await _assert_max_resource_size_403(put2)
 
         get_resp = await client.get("/work/keep.ics")

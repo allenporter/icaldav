@@ -135,7 +135,14 @@ async def test_propfind_depth_1_returns_child_custom_acl() -> None:
     propfind_body = b'<D:propfind xmlns:D="DAV:"><D:prop><D:acl/></D:prop></D:propfind>'
     async with TestClient(TestServer(app)) as client:
         assert (await client.request("MKCALENDAR", "/cal/")).status == 201
-        assert (await client.request("PUT", "/cal/ev.ics", data=ics)).status == 201
+        assert (
+            await client.request(
+                "PUT",
+                "/cal/ev.ics",
+                data=ics,
+                headers={"Content-Type": "text/calendar"},
+            )
+        ).status == 201
         assert (
             await client.request(
                 "ACL", "/cal/ev.ics", headers=_XML_HEADERS, data=child_acl
@@ -182,7 +189,10 @@ async def test_acl_slow_body_does_not_block_same_collection(
         client.request("ACL", "/cal/", headers=_XML_HEADERS, data=chunks)
     )
     await asyncio.wait_for(started.wait(), timeout=2.0)
-    put_resp = await asyncio.wait_for(client.put("/cal/ev.ics", data=ics), timeout=2.0)
+    put_resp = await asyncio.wait_for(
+        client.put("/cal/ev.ics", data=ics, headers={"Content-Type": "text/calendar"}),
+        timeout=2.0,
+    )
     assert put_resp.status == 201
     release.set()
     acl_resp = await asyncio.wait_for(slow_task, timeout=2.0)

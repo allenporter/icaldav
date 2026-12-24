@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import tzinfo
+from typing import Any
 
 from ical.calendar import Calendar
 from ical.exceptions import CalendarError
 from ical.parsing.component import ParsedComponent, parse_content
-from ical.timezone import IcsTimezoneInfo
+from ical.parsing.property import ParsedPropertyParameter
+from ical.timezone import IcsTimezoneInfo, Timezone
 
 
 @dataclass(frozen=True)
@@ -55,12 +58,82 @@ def _extract_raw_uids(vcal: ParsedComponent) -> tuple[set[str], list[str | None]
     return comp_types, uids
 
 
+def _validate_version(vcal: ParsedComponent) -> str | None:
+    """Return a CALDAV error condition if VCALENDAR lacks a single VERSION:2.0."""
+    # Check raw properties because ical silently defaults missing VERSION to "2.0"
+    # and accepts non-2.0 values such as "1.0" or "3.0".
+    versions = [p.value for p in vcal.properties if p.name.lower() == "version"]
+    if len(versions) != 1 or not versions[0] or not versions[0].strip():
+        return "valid-calendar-data"
+    if versions[0] != "2.0":
+        return "supported-calendar-data"
+    return None
+
+
+def _collect_property_tzids(
+    prop_params: Sequence[ParsedPropertyParameter],
+) -> tuple[set[str], bool]:
+    """Collect TZID parameter values from a property's params; return `(tzids, has_empty)`."""
+    tzids: set[str] = set()
+    for param in prop_params:
+        if param.name.upper() != "TZID":
+            continue
+        if not param.values or any(not v or not v.strip() for v in param.values):
+            return tzids, True
+        tzids.update(param.values)
+    return tzids, False
+
+
+def _collect_referenced_tzids(comp: ParsedComponent) -> tuple[set[str], bool]:
+    """Recursively collect all TZID parameter values in `comp` and its descendants."""
+    tzids: set[str] = set()
+    for prop in comp.properties:
+        prop_tzids, has_empty = _collect_property_tzids(prop.params or [])
+        if has_empty:
+            return tzids, True
+        tzids.update(prop_tzids)
+    for child in comp.components:
+        child_tzids, has_empty = _collect_referenced_tzids(child)
+        if has_empty:
+            return tzids, True
+        tzids.update(child_tzids)
+    return tzids, False
+
+
+def _validate_timezones(vcal: ParsedComponent, vcal_dict: dict[str, Any]) -> str | None:
+    """Validate top-level VTIMEZONEs and verify every TZID parameter matches one."""
+    # Validate top-level VTIMEZONEs BEFORE Calendar.model_validate so unescaped
+    # TZIDs (e.g. TZID:A\,B -> 'A,B') match and unknown TZIDs report
+    # valid-calendar-object-resource instead of failing zoneinfo lookup as
+    # valid-calendar-data (tradeoff: missing VTIMEZONE takes precedence over
+    # malformed sibling components).
+    defined_tzids: set[str] = set()
+    for raw_tz in vcal_dict.get("vtimezone", ()):
+        try:
+            tz = Timezone.model_validate(raw_tz)
+        except (CalendarError, ValueError):
+            return "valid-calendar-data"
+        if not tz.tz_id or not tz.tz_id.strip():
+            return "valid-calendar-data"
+        defined_tzids.add(tz.tz_id)
+    referenced_tzids, has_empty = _collect_referenced_tzids(vcal)
+    if has_empty:
+        return "valid-calendar-data"
+    if not referenced_tzids.issubset(defined_tzids):
+        return "valid-calendar-object-resource"
+    return None
+
+
 def validate_calendar_object(ics_data: str) -> CalendarValidationResult:
-    """Validate raw iCalendar text against RFC 4791 §4.1 & §5.3.2.1 in a single parse pass.
+    """Validate raw iCalendar text against RFC 4791 §4.1, §5.2.4, & §5.3.2.1.
 
     Checks:
-    - Syntactically valid iCalendar (`CALDAV:valid-calendar-data`).
+    - Syntactically valid iCalendar with a single `VERSION` property
+      (`CALDAV:valid-calendar-data`).
+    - `VERSION:2.0` (`CALDAV:supported-calendar-data`).
     - No `METHOD` property (`CALDAV:valid-calendar-object-resource`).
+    - A matching top-level `VTIMEZONE` component for each unique `TZID` parameter
+      value (`CALDAV:valid-calendar-object-resource`).
     - At least one non-`VTIMEZONE` component, all of a single component type
       (`CALDAV:valid-calendar-object-resource`).
     - Every component explicitly declares a non-empty `UID` (not auto-generated)
@@ -70,8 +143,19 @@ def validate_calendar_object(ics_data: str) -> CalendarValidationResult:
     if vcal is None:
         return CalendarValidationResult(error_condition="valid-calendar-data")
 
+    version_err = _validate_version(vcal)
+    if version_err is not None:
+        return CalendarValidationResult(error_condition=version_err)
+
+    # Leave vcal_dict['vtimezone'] as raw dicts: Calendar's before-validator reads them
+    # to register embedded timezones before parsing VEVENT/VTODO properties.
+    vcal_dict = vcal.as_dict()
+    tz_err = _validate_timezones(vcal, vcal_dict)
+    if tz_err is not None:
+        return CalendarValidationResult(error_condition=tz_err)
+
     try:
-        cal = Calendar.model_validate(vcal.as_dict())
+        cal = Calendar.model_validate(vcal_dict)
     except (CalendarError, ValueError):
         return CalendarValidationResult(error_condition="valid-calendar-data")
 

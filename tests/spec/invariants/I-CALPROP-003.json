@@ -1,0 +1,275 @@
+{
+  "id": "I-CALPROP-003",
+  "title": "CALDAV:supported-calendar-data Advertisement, Protection, Allprop Exclusion, and Write Enforcement",
+  "scope": "COLLECTION",
+  "authority": "MUST",
+  "citations": [
+    {
+      "rfc": 4791,
+      "section": "5.2.4",
+      "line_start": 830,
+      "line_end": 833,
+      "quote": "Conformance:  This property MAY be defined on any calendar collection.  If defined, it MUST be protected and SHOULD NOT be returned by a PROPFIND DAV:allprop request (as defined in Section 12.14.1 of [RFC2518])."
+    },
+    {
+      "rfc": 4791,
+      "section": "5.2.4",
+      "line_start": 847,
+      "line_end": 852,
+      "quote": "resources with a media type not listed in this property MUST result in an error, with the CALDAV:supported-calendar-data precondition (Section 5.3.2.1) being violated.  In the absence of this property, the server MUST only accept data with the media type \"text/calendar\" and iCalendar version 2.0, and clients can assume that the server will only accept this data."
+    },
+    {
+      "rfc": 4791,
+      "section": "5.3.2.1",
+      "line_start": 1465,
+      "line_end": 1468,
+      "quote": "(CALDAV:supported-calendar-data): The resource submitted in the PUT request, or targeted by a COPY or MOVE request, MUST be a supported media type (i.e., iCalendar) for calendar object resources;"
+    },
+    {
+      "rfc": 4791,
+      "section": "9.6",
+      "line_start": 4440,
+      "line_end": 4444,
+      "quote": "<!ELEMENT calendar-data EMPTY>\n\nwhen nested in the CALDAV:supported-calendar-data property to specify a supported media type for calendar object resources;"
+    }
+  ],
+  "statement": "If defined on a calendar collection, CALDAV:supported-calendar-data MUST NOT be exposed on non-calendar resources, MUST contain one or more empty <CALDAV:calendar-data content-type='...' version='...'/> elements (no duplicate entries or unexpected children/attributes), MUST be protected against PROPPATCH and MKCALENDAR (403 <DAV:cannot-modify-protected-property/>), MUST follow CalPropAllpropMode for bare DAV:allprop vs explicit/allprop+include retrieval, and MUST reject unsupported media types, unsupported/malformed/conflicting charsets, missing Content-Type, or non-2.0 iCalendar payloads on PUT, COPY, and MOVE with 403/409 <CALDAV:supported-calendar-data/> while leaving destination absent and MOVE source intact (duplicate HTTP Content-Type headers may be rejected with 400 at the HTTP parse layer).",
+  "rationale": "Clients inspect CALDAV:supported-calendar-data to confirm accepted media types and iCalendar versions; failing to protect it or silently accepting non-iCalendar or non-2.0 payloads breaks interoperability and corrupts calendar collections.",
+  "check": "calprop_supported_calendar_data",
+  "positive_examples": [
+    {
+      "name": "supported-calendar-data-advertised-on-calendar",
+      "operation": {
+        "kind": "supported_data_prop",
+        "is_calendar": true,
+        "expected_entries": [{"content-type": "text/calendar", "version": "2.0"}]
+      },
+      "response": {
+        "status": 207,
+        "prop_status": 200,
+        "entries": [{"content-type": "text/calendar", "version": "2.0"}],
+        "invalid_children": []
+      }
+    },
+    {
+      "name": "supported-calendar-data-404-on-non-calendar",
+      "operation": {"kind": "supported_data_prop", "is_calendar": false},
+      "response": {"status": 207, "prop_status": 404}
+    },
+    {
+      "name": "supported-calendar-data-excluded-from-bare-allprop",
+      "policy_modes": {"calprop_allprop_mode": "EXCLUDE"},
+      "operation": {
+        "kind": "allprop_exclusion",
+        "bare_allprop": true,
+        "calprops": ["{urn:ietf:params:xml:ns:caldav}supported-calendar-data"]
+      },
+      "response": {
+        "status": 207,
+        "returned_200_tags": ["{DAV:}resourcetype", "{DAV:}displayname"]
+      }
+    },
+    {
+      "name": "supported-calendar-data-allowed-in-bare-allprop-under-may-include",
+      "policy_modes": {"calprop_allprop_mode": "MAY_INCLUDE"},
+      "operation": {
+        "kind": "allprop_exclusion",
+        "bare_allprop": true,
+        "calprops": ["{urn:ietf:params:xml:ns:caldav}supported-calendar-data"]
+      },
+      "response": {
+        "status": 207,
+        "returned_200_tags": [
+          "{DAV:}resourcetype",
+          "{urn:ietf:params:xml:ns:caldav}supported-calendar-data"
+        ]
+      }
+    },
+    {
+      "name": "supported-calendar-data-protected-against-proppatch",
+      "operation": {
+        "kind": "protected_property_rejection",
+        "property_tag": "{urn:ietf:params:xml:ns:caldav}supported-calendar-data"
+      },
+      "response": {
+        "status": 207,
+        "prop_status": 403,
+        "error_conditions": ["{DAV:}cannot-modify-protected-property"]
+      },
+      "after": {"unchanged": true}
+    },
+    {
+      "name": "write-precondition-allows-text-calendar-2-0-put",
+      "operation": {"kind": "write_precondition", "method": "PUT", "should_succeed": true},
+      "response": {"status": 201}
+    },
+    {
+      "name": "write-precondition-rejects-unsupported-move-and-keeps-source",
+      "operation": {
+        "kind": "write_precondition",
+        "method": "MOVE",
+        "should_succeed": false,
+        "expected_precondition": "{urn:ietf:params:xml:ns:caldav}supported-calendar-data"
+      },
+      "response": {
+        "status": 403,
+        "error_conditions": ["{urn:ietf:params:xml:ns:caldav}supported-calendar-data"]
+      },
+      "after": {"dest_exists": false, "src_exists": true}
+    }
+  ],
+  "negative_examples": [
+    {
+      "name": "supported-calendar-data-exposed-on-non-calendar",
+      "operation": {"kind": "supported_data_prop", "is_calendar": false},
+      "response": {
+        "status": 207,
+        "prop_status": 200,
+        "entries": [{"content-type": "text/calendar", "version": "2.0"}],
+        "invalid_children": []
+      }
+    },
+    {
+      "name": "supported-calendar-data-non-empty-child",
+      "operation": {
+        "kind": "supported_data_prop",
+        "is_calendar": true,
+        "expected_entries": [{"content-type": "text/calendar", "version": "2.0"}]
+      },
+      "response": {
+        "status": 207,
+        "prop_status": 200,
+        "entries": [{"content-type": "text/calendar", "version": "2.0"}],
+        "invalid_children": ["{urn:ietf:params:xml:ns:caldav}calendar-data"]
+      }
+    },
+    {
+      "name": "supported-calendar-data-duplicate-entry",
+      "operation": {
+        "kind": "supported_data_prop",
+        "is_calendar": true,
+        "expected_entries": [{"content-type": "text/calendar", "version": "2.0"}]
+      },
+      "response": {
+        "status": 207,
+        "prop_status": 200,
+        "entries": [
+          {"content-type": "text/calendar", "version": "2.0"},
+          {"content-type": "text/calendar", "version": "2.0"}
+        ],
+        "invalid_children": []
+      }
+    },
+    {
+      "name": "supported-calendar-data-leaked-in-bare-allprop",
+      "policy_modes": {"calprop_allprop_mode": "EXCLUDE"},
+      "operation": {
+        "kind": "allprop_exclusion",
+        "bare_allprop": true,
+        "calprops": ["{urn:ietf:params:xml:ns:caldav}supported-calendar-data"]
+      },
+      "response": {
+        "status": 207,
+        "returned_200_tags": [
+          "{DAV:}resourcetype",
+          "{urn:ietf:params:xml:ns:caldav}supported-calendar-data"
+        ]
+      }
+    },
+    {
+      "name": "supported-calendar-data-proppatch-allows-mutation",
+      "operation": {
+        "kind": "protected_property_rejection",
+        "property_tag": "{urn:ietf:params:xml:ns:caldav}supported-calendar-data"
+      },
+      "response": {"status": 207, "prop_status": 200, "error_conditions": []},
+      "after": {"unchanged": false}
+    },
+    {
+      "name": "write-precondition-accepts-unsupported-media-type",
+      "operation": {
+        "kind": "write_precondition",
+        "method": "PUT",
+        "should_succeed": false,
+        "expected_precondition": "{urn:ietf:params:xml:ns:caldav}supported-calendar-data"
+      },
+      "response": {"status": 201, "error_conditions": []},
+      "after": {"dest_exists": true}
+    },
+    {
+      "name": "write-precondition-403-missing-supported-calendar-data-tag",
+      "operation": {
+        "kind": "write_precondition",
+        "method": "COPY",
+        "should_succeed": false,
+        "expected_precondition": "{urn:ietf:params:xml:ns:caldav}supported-calendar-data"
+      },
+      "response": {"status": 403, "error_conditions": []},
+      "after": {"dest_exists": false}
+    },
+    {
+      "name": "supported-calendar-data-empty-entries",
+      "operation": {
+        "kind": "supported_data_prop",
+        "is_calendar": true,
+        "expected_entries": [{"content-type": "text/calendar", "version": "2.0"}]
+      },
+      "response": {
+        "status": 207,
+        "prop_status": 200,
+        "entries": [],
+        "invalid_children": []
+      }
+    },
+    {
+      "name": "supported-calendar-data-missing-version-attr",
+      "operation": {
+        "kind": "supported_data_prop",
+        "is_calendar": true,
+        "expected_entries": [{"content-type": "text/calendar", "version": "2.0"}]
+      },
+      "response": {
+        "status": 207,
+        "prop_status": 200,
+        "entries": [{"content-type": "text/calendar"}],
+        "invalid_children": []
+      }
+    },
+    {
+      "name": "allprop-include-omits-supported-calendar-data",
+      "policy_modes": {"calprop_allprop_mode": "EXCLUDE"},
+      "operation": {
+        "kind": "allprop_exclusion",
+        "bare_allprop": false,
+        "calprops": ["{urn:ietf:params:xml:ns:caldav}supported-calendar-data"]
+      },
+      "response": {
+        "status": 207,
+        "returned_200_tags": ["{DAV:}resourcetype"]
+      }
+    },
+    {
+      "name": "write-precondition-compliant-put-rejected-403",
+      "operation": {
+        "kind": "write_precondition",
+        "method": "PUT",
+        "should_succeed": true
+      },
+      "response": {"status": 403}
+    },
+    {
+      "name": "write-precondition-rejected-move-deleted-source",
+      "operation": {
+        "kind": "write_precondition",
+        "method": "MOVE",
+        "should_succeed": false,
+        "expected_precondition": "{urn:ietf:params:xml:ns:caldav}supported-calendar-data"
+      },
+      "response": {
+        "status": 403,
+        "error_conditions": ["{urn:ietf:params:xml:ns:caldav}supported-calendar-data"]
+      },
+      "after": {"dest_exists": false, "src_exists": false}
+    }
+  ]
+}

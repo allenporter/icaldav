@@ -17,7 +17,7 @@ from icaldav.server.router import create_app
 from icaldav.store.memory import MemoryStore
 from icaldav.store.principal import InMemoryPrincipalStore
 from icaldav.store.types import CalendarResource, ResourcePath
-from icaldav.xml.namespaces import DAV, DavProp, qname
+from icaldav.xml.namespaces import CALDAV, DAV, CalDavProp, DavProp, qname
 
 from ..conftest import ClientFactory, ServerTestClient, StalledBodyFactory
 
@@ -35,14 +35,20 @@ async def test_resource_get_put_delete_flow() -> None:
         assert (await client.delete("/work/event1.ics")).status == 404
 
         # PUT resource
-        ics_payload = (
-            "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:123\r\nEND:VEVENT\r\nEND:VCALENDAR"
+        ics_payload = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:123\r\nEND:VEVENT\r\nEND:VCALENDAR"
+        put_resp = await client.put(
+            "/work/event1.ics",
+            data=ics_payload,
+            headers={"Content-Type": "text/calendar"},
         )
-        put_resp = await client.put("/work/event1.ics", data=ics_payload)
         assert put_resp.status == 201
 
         # PUT update existing resource returns 204
-        put_update = await client.put("/work/event1.ics", data=ics_payload)
+        put_update = await client.put(
+            "/work/event1.ics",
+            data=ics_payload,
+            headers={"Content-Type": "text/calendar"},
+        )
         assert put_update.status == 204
 
         # GET returns 200 OK
@@ -60,20 +66,22 @@ async def test_resource_preconditions() -> None:
     store = MemoryStore()
     await store.create_collection("/work")
     app = create_app(store, default_user="user")
-    ics_payload = (
-        "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:123\r\nEND:VEVENT\r\nEND:VCALENDAR"
-    )
+    ics_payload = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:123\r\nEND:VEVENT\r\nEND:VCALENDAR"
 
     async with TestClient(TestServer(app)) as client:
         # If-Match: * on non-existent resource fails with 412
         resp = await client.put(
-            "/work/event1.ics", data=ics_payload, headers={"If-Match": "*"}
+            "/work/event1.ics",
+            data=ics_payload,
+            headers={"If-Match": "*", "Content-Type": "text/calendar"},
         )
         assert resp.status == 412
 
         # If-None-Match: * on non-existent resource succeeds (201 Created)
         resp = await client.put(
-            "/work/event1.ics", data=ics_payload, headers={"If-None-Match": "*"}
+            "/work/event1.ics",
+            data=ics_payload,
+            headers={"If-None-Match": "*", "Content-Type": "text/calendar"},
         )
         assert resp.status == 201
         etag = resp.headers.get("ETag")
@@ -81,13 +89,17 @@ async def test_resource_preconditions() -> None:
 
         # If-None-Match: * on existing resource fails with 412
         resp = await client.put(
-            "/work/event1.ics", data=ics_payload, headers={"If-None-Match": "*"}
+            "/work/event1.ics",
+            data=ics_payload,
+            headers={"If-None-Match": "*", "Content-Type": "text/calendar"},
         )
         assert resp.status == 412
 
         # If-Match with matching ETag succeeds (204 No Content)
         resp = await client.put(
-            "/work/event1.ics", data=ics_payload, headers={"If-Match": etag}
+            "/work/event1.ics",
+            data=ics_payload,
+            headers={"If-Match": etag, "Content-Type": "text/calendar"},
         )
         assert resp.status == 204
 
@@ -95,7 +107,7 @@ async def test_resource_preconditions() -> None:
         resp = await client.put(
             "/work/event1.ics",
             data=ics_payload,
-            headers={"If-Match": '"wrong-etag"'},
+            headers={"If-Match": '"wrong-etag"', "Content-Type": "text/calendar"},
         )
         assert resp.status == 412
 
@@ -114,9 +126,7 @@ async def test_resource_copy_and_move() -> None:
     """Test COPY and MOVE HTTP handlers on resources."""
     store = MemoryStore()
     app = create_app(store, default_user="user")
-    ics_payload = (
-        "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:123\r\nEND:VEVENT\r\nEND:VCALENDAR"
-    )
+    ics_payload = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:123\r\nEND:VEVENT\r\nEND:VCALENDAR"
 
     async with (
         TestServer(app) as server,
@@ -126,7 +136,13 @@ async def test_resource_copy_and_move() -> None:
         await store.create_collection("/archive")
 
         # PUT initial resource in /work
-        assert (await client.put("/work/event.ics", data=ics_payload)).status == 201
+        assert (
+            await client.put(
+                "/work/event.ics",
+                data=ics_payload,
+                headers={"Content-Type": "text/calendar"},
+            )
+        ).status == 201
 
         # COPY without Destination header fails with 400
         resp_no_dest = await client.request("COPY", "/work/event.ics")
@@ -212,16 +228,18 @@ async def test_resource_proppatch() -> None:
     """Test PROPPATCH HTTP handler on resources."""
     store = MemoryStore()
     app = create_app(store, default_user="user")
-    ics_payload = (
-        "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:123\r\nEND:VEVENT\r\nEND:VCALENDAR"
-    )
+    ics_payload = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:123\r\nEND:VEVENT\r\nEND:VCALENDAR"
 
     async with (
         TestServer(app) as server,
         TestClient(server) as client,
     ):
         await store.create_collection("/work")
-        await client.put("/work/event.ics", data=ics_payload)
+        await client.put(
+            "/work/event.ics",
+            data=ics_payload,
+            headers={"Content-Type": "text/calendar"},
+        )
 
         # 1. PROPPATCH on non-existent returns 404
         proppatch_body = (
@@ -304,7 +322,13 @@ async def test_resource_copy_destination_validation_edge_cases(
     async with TestServer(app) as server, TestClient(server) as client:
         await store.create_collection("/work")
         await store.create_collection("/archive")
-        assert (await client.put("/work/e.ics", data=ics_payload)).status == 201
+        assert (
+            await client.put(
+                "/work/e.ics",
+                data=ics_payload,
+                headers={"Content-Type": "text/calendar"},
+            )
+        ).status == 201
 
         resp = await client.request(
             "COPY", "/work/e.ics", headers={"Destination": dest}
@@ -323,7 +347,13 @@ async def test_resource_copy_same_origin_absolute_destination_succeeds() -> None
     async with TestServer(app) as server, TestClient(server) as client:
         await store.create_collection("/work")
         await store.create_collection("/archive")
-        assert (await client.put("/work/e.ics", data=ics_payload)).status == 201
+        assert (
+            await client.put(
+                "/work/e.ics",
+                data=ics_payload,
+                headers={"Content-Type": "text/calendar"},
+            )
+        ).status == 201
 
         same_origin_dest = str(server.make_url("/archive/e.ics"))
         resp = await client.request(
@@ -387,10 +417,21 @@ async def test_put_slow_body_does_not_block_same_collection(
     fast_ics = slow_ics.replace(b"slow-put", b"fast-put")
     chunks, started, release = stalled_body(slow_ics)
 
-    slow_task = asyncio.create_task(client.put("/work/slow.ics", data=chunks))
+    slow_task = asyncio.create_task(
+        client.put(
+            "/work/slow.ics",
+            data=chunks,
+            headers={"Content-Type": "text/calendar"},
+        )
+    )
     await asyncio.wait_for(started.wait(), timeout=2.0)
     fast_resp = await asyncio.wait_for(
-        client.put("/work/fast.ics", data=fast_ics), timeout=2.0
+        client.put(
+            "/work/fast.ics",
+            data=fast_ics,
+            headers={"Content-Type": "text/calendar"},
+        ),
+        timeout=2.0,
     )
     assert fast_resp.status == 201
     release.set()
@@ -415,11 +456,20 @@ async def test_put_slow_body_rechecks_if_none_match_under_lock(
     chunks, started, release = stalled_body(ics)
 
     slow_task = asyncio.create_task(
-        client.put("/work/race.ics", headers={"If-None-Match": "*"}, data=chunks)
+        client.put(
+            "/work/race.ics",
+            headers={"If-None-Match": "*", "Content-Type": "text/calendar"},
+            data=chunks,
+        )
     )
     await asyncio.wait_for(started.wait(), timeout=2.0)
     winner = await asyncio.wait_for(
-        client.put("/work/race.ics", data=winner_ics), timeout=2.0
+        client.put(
+            "/work/race.ics",
+            data=winner_ics,
+            headers={"Content-Type": "text/calendar"},
+        ),
+        timeout=2.0,
     )
     assert winner.status == 201
     release.set()
@@ -437,7 +487,13 @@ async def test_put_slow_body_rechecks_acl_under_lock(
     await store.create_collection("/work")
     chunks, started, release = stalled_body(b"not-valid-icalendar-data")
 
-    slow_invalid = asyncio.create_task(client.put("/work/revoked.ics", data=chunks))
+    slow_invalid = asyncio.create_task(
+        client.put(
+            "/work/revoked.ics",
+            data=chunks,
+            headers={"Content-Type": "text/calendar"},
+        )
+    )
     await asyncio.wait_for(started.wait(), timeout=2.0)
     await store.set_acl("/work/", serialize_acl([]))
     release.set()
@@ -466,13 +522,21 @@ async def test_resource_proppatch_slow_body_does_not_block_same_collection(
     )
     chunks, started, release = stalled_body(patch)
 
-    assert (await client.put("/work/ev.ics", data=ics)).status == 201
+    assert (
+        await client.put(
+            "/work/ev.ics", data=ics, headers={"Content-Type": "text/calendar"}
+        )
+    ).status == 201
     slow_task = asyncio.create_task(
         client.request("PROPPATCH", "/work/ev.ics", data=chunks)
     )
     await asyncio.wait_for(started.wait(), timeout=2.0)
     other = await asyncio.wait_for(
-        client.put("/work/other.ics", data=ics.replace(b"pp-slow", b"pp-other")),
+        client.put(
+            "/work/other.ics",
+            data=ics.replace(b"pp-slow", b"pp-other"),
+            headers={"Content-Type": "text/calendar"},
+        ),
         timeout=2.0,
     )
     assert other.status == 201
@@ -530,7 +594,11 @@ async def test_put_stale_if_match_beats_size_and_syntax_errors(
         b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n"
         b"BEGIN:VEVENT\r\nUID:prec-1\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
     )
-    assert (await client.put("/work/e.ics", data=ics)).status == 201
+    assert (
+        await client.put(
+            "/work/e.ics", data=ics, headers={"Content-Type": "text/calendar"}
+        )
+    ).status == 201
     resp = await client.put("/work/e.ics", headers={"If-Match": '"stale"'}, data=body)
     assert resp.status == 412
 
@@ -551,7 +619,11 @@ async def test_resource_proppatch_error_precedence(
     assert (
         await client.request("PROPPATCH", "/work/missing.ics", data=body)
     ).status == 404
-    assert (await client.put("/work/e.ics", data=ics)).status == 201
+    assert (
+        await client.put(
+            "/work/e.ics", data=ics, headers={"Content-Type": "text/calendar"}
+        )
+    ).status == 201
     assert (
         await client.request(
             "PROPPATCH", "/work/e.ics", headers={"If-Match": '"stale"'}, data=body
@@ -595,7 +667,11 @@ async def test_put_mid_upload_acl_revocation_beats_max_resource_size(
     client = await make_client(max_resource_size=32, client_max_size=128)
     chunks, started, release = stalled_body(b"x" * 64)
 
-    slow_put = asyncio.create_task(client.put("/work/big.ics", data=chunks))
+    slow_put = asyncio.create_task(
+        client.put(
+            "/work/big.ics", data=chunks, headers={"Content-Type": "text/calendar"}
+        )
+    )
     await asyncio.wait_for(started.wait(), timeout=2.0)
     await store.set_acl("/work/", serialize_acl([]))
     release.set()
@@ -617,7 +693,9 @@ async def test_resource_get_and_head_caching_headers_and_propfind_parity(
         "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n"
         "BEGIN:VEVENT\r\nUID:cache-1\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
     )
-    put_resp = await client.put("/work/cache.ics", data=ics)
+    put_resp = await client.put(
+        "/work/cache.ics", data=ics, headers={"Content-Type": "text/calendar"}
+    )
     assert put_resp.status == 201
     etag = put_resp.headers["ETag"]
 
@@ -686,7 +764,9 @@ async def test_resource_if_none_match_returns_304_with_cache_headers(
         "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n"
         "BEGIN:VEVENT\r\nUID:inm-1\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
     )
-    put_resp = await client.put("/work/inm.ics", data=ics)
+    put_resp = await client.put(
+        "/work/inm.ics", data=ics, headers={"Content-Type": "text/calendar"}
+    )
     assert put_resp.status == 201
     etag = put_resp.headers["ETag"]
     first_get = await client.get("/work/inm.ics")
@@ -745,7 +825,11 @@ async def test_resource_get_if_none_match_miss_returns_200(
         "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n"
         "BEGIN:VEVENT\r\nUID:miss-1\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
     )
-    assert (await client.put("/work/miss.ics", data=ics)).status == 201
+    assert (
+        await client.put(
+            "/work/miss.ics", data=ics, headers={"Content-Type": "text/calendar"}
+        )
+    ).status == 201
     resp = await client.get("/work/miss.ics", headers={"If-None-Match": header})
     assert resp.status == 200
     assert await resp.text() == ics
@@ -772,7 +856,9 @@ async def test_resource_get_if_match_precedence_over_if_none_match(
         "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n"
         "BEGIN:VEVENT\r\nUID:prec-get\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
     )
-    put_resp = await client.put("/work/prec.ics", data=ics)
+    put_resp = await client.put(
+        "/work/prec.ics", data=ics, headers={"Content-Type": "text/calendar"}
+    )
     assert put_resp.status == 201
     etag = put_resp.headers["ETag"]
 
@@ -799,7 +885,11 @@ async def test_resource_getlastmodified_protected_and_stable_on_proppatch(
         "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n"
         "BEGIN:VEVENT\r\nUID:glm-1\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
     )
-    assert (await client.put("/work/glm.ics", data=ics)).status == 201
+    assert (
+        await client.put(
+            "/work/glm.ics", data=ics, headers={"Content-Type": "text/calendar"}
+        )
+    ).status == 201
     async with store._acquire(write=True) as conn:
         await conn.execute(
             "UPDATE resources SET updated_at = '2020-01-02 03:04:05' "
@@ -839,7 +929,11 @@ async def test_resource_get_and_propfind_omit_last_modified_when_null(
         "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n"
         "BEGIN:VEVENT\r\nUID:null-lm\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
     )
-    assert (await client.put("/work/null.ics", data=ics)).status == 201
+    assert (
+        await client.put(
+            "/work/null.ics", data=ics, headers={"Content-Type": "text/calendar"}
+        )
+    ).status == 201
     async with store._acquire(write=True) as conn:
         await conn.execute(
             "UPDATE resources SET updated_at = NULL WHERE path = '/work/null.ics'"
@@ -952,3 +1046,263 @@ async def test_put_nonexistent_collection_respects_acl_precedence(
         ET.fromstring(await denied.read()).find(f".//{qname(DAV, 'need-privileges')}")
         is not None
     )
+
+
+@pytest.mark.parametrize(
+    "content_type",
+    [
+        "text/calendar",
+        'TEXT/CALENDAR; CHARSET="UTF-8"',
+        "text/calendar; charset=us-ascii",
+        "text/calendar; charset=ascii; component=vevent",
+        'text/calendar; note="a;b"',
+    ],
+    ids=[
+        "bare",
+        "uppercase-quoted-utf8",
+        "us-ascii",
+        "ascii-with-param",
+        "quoted-semicolon-param",
+    ],
+)
+async def test_put_accepts_supported_calendar_content_types(
+    store: MemoryStore,
+    client: ServerTestClient,
+    content_type: str,
+) -> None:
+    """RFC 4791 §5.2.4: PUT accepts valid text/calendar media types with UTF-8/ASCII charset."""
+    await store.create_collection("/work")
+    ics = (
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n"
+        "BEGIN:VEVENT\r\nUID:ct-ok\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+    )
+    resp = await client.put(
+        "/work/ok.ics", data=ics, headers={"Content-Type": content_type}
+    )
+    assert resp.status == 201
+
+
+@pytest.mark.parametrize(
+    ("headers", "skip_auto_headers"),
+    [
+        ([("Content-Type", "text/plain")], None),
+        ([("Content-Type", "application/json")], None),
+        ([("Content-Type", "text/calendar; charset=iso-8859-1")], None),
+        ([("Content-Type", "text/calendar; charset=bogus")], None),
+        ([("Content-Type", "text/calendar; charset=")], None),
+        ([("Content-Type", "text/calendar; charset=utf-8; charset=latin-1")], None),
+        ([("Content-Type", 'text/calendar; charset="utf-8')], None),
+        ([("Content-Type", 'text/calendar; charset=utf-8"')], None),
+        ([("Content-Type", "text/calendar; charset=---utf8---")], None),
+        ([("Content-Type", "text/calendar; charset=utf 8")], None),
+        ([("Content-Type", "text/calendar; charset=cp65001")], None),
+        ([("Content-Type", "text/calendar; charset=utf_8")], None),
+        ([("Content-Type", "text/calendar; charset*=utf-8''utf-8")], None),
+        ([("Content-Type", "text/calendar; charset*0=utf; charset*1=-8")], None),
+        ([("Content-Type", "text/calendar; =foo")], None),
+        ([("Content-Type", "text/calendar;")], None),
+        ([], ["Content-Type"]),
+    ],
+    ids=[
+        "text-plain",
+        "application-json",
+        "iso-8859-1",
+        "unknown-charset",
+        "empty-charset",
+        "duplicate-charset",
+        "unclosed-quote",
+        "trailing-quote",
+        "punctuated-charset",
+        "space-in-charset",
+        "cp65001-alias",
+        "utf_8-alias",
+        "rfc2231-charset",
+        "rfc2231-continuation",
+        "empty-param-name",
+        "trailing-semicolon",
+        "missing-header",
+    ],
+)
+async def test_put_rejects_unsupported_content_type_with_403_precondition(
+    store: MemoryStore,
+    client: ServerTestClient,
+    headers: list[tuple[str, str]],
+    skip_auto_headers: list[str] | None,
+) -> None:
+    """RFC 4791 §5.2.4/§5.3.2.1: unsupported Content-Type returns 403 <C:supported-calendar-data/>."""
+    await store.create_collection("/work")
+    ics = (
+        b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n"
+        b"BEGIN:VEVENT\r\nUID:ct-bad\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+    )
+    resp = await client.put(
+        "/work/bad.ics",
+        data=ics,
+        headers=headers or None,
+        skip_auto_headers=skip_auto_headers,
+    )
+    assert resp.status == 403
+    root = ET.fromstring(await resp.read())
+    assert root.tag == qname(DAV, "error")
+    assert root.find(qname(CALDAV, CalDavProp.SUPPORTED_CALENDAR_DATA)) is not None
+
+
+async def test_put_rejects_duplicate_content_type_header(
+    store: MemoryStore,
+    client: ServerTestClient,
+) -> None:
+    """Duplicate Content-Type headers are rejected with 400 by the HTTP parser."""
+    await store.create_collection("/work")
+    ics = (
+        b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n"
+        b"BEGIN:VEVENT\r\nUID:ct-dup\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+    )
+    resp = await client.put(
+        "/work/dup.ics",
+        data=ics,
+        headers=[("Content-Type", "text/calendar"), ("Content-Type", "text/calendar")],
+    )
+    assert resp.status == 400
+
+
+async def test_put_ascii_charset_rejects_non_ascii_body(
+    store: MemoryStore,
+    client: ServerTestClient,
+) -> None:
+    """PUT with charset=ascii rejects non-ASCII UTF-8 bytes with valid-calendar-data."""
+    await store.create_collection("/work")
+    ics = (
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n"
+        "BEGIN:VEVENT\r\nUID:ascii-bad\r\nSUMMARY:\u00e9\r\n"
+        "END:VEVENT\r\nEND:VCALENDAR\r\n"
+    ).encode()
+    resp = await client.put(
+        "/work/cafe.ics",
+        data=ics,
+        headers={"Content-Type": "text/calendar; charset=ascii"},
+    )
+    assert resp.status == 403
+    root = ET.fromstring(await resp.read())
+    assert root.find(qname(CALDAV, "valid-calendar-data")) is not None
+
+
+async def test_put_unsupported_content_type_reads_zero_bytes_and_preserves_precedence(
+    store: MemoryStore,
+    make_client: ClientFactory,
+) -> None:
+    """Unsupported Content-Type reads zero body bytes, beats max-resource-size, and loses to ACL/409/412."""
+    await store.create_collection("/work")
+    loop = asyncio.get_running_loop()
+    unbounded_stream = StreamReader(BaseProtocol(loop), limit=1024, loop=loop)
+    ctx = ServerContext(
+        store=store,
+        principal_store=InMemoryPrincipalStore(),
+        default_user="user",
+        max_resource_size=None,
+    )
+    req = make_mocked_request(
+        "PUT",
+        "/work/img.ics",
+        headers={"Content-Type": "image/jpeg"},
+        payload=unbounded_stream,
+        match_info={"collection_id": "work", "resource_id": "img.ics"},
+    )
+    req[USER_REQUEST_KEY] = "user"
+    with pytest.raises(DavHttpError) as exc_info:
+        await asyncio.wait_for(ResourceHandler(ctx).handle_put(req), timeout=1.0)
+    assert exc_info.value.status == 403
+    assert exc_info.value.body is not None
+    assert (
+        ET.fromstring(exc_info.value.body).find(
+            qname(CALDAV, CalDavProp.SUPPORTED_CALENDAR_DATA)
+        )
+        is not None
+    )
+
+    client = await make_client(max_resource_size=32)
+    oversized_plain = await client.put(
+        "/work/big-plain.ics",
+        data=b"x" * 128,
+        headers={"Content-Type": "text/plain"},
+    )
+    assert oversized_plain.status == 403
+    assert (
+        ET.fromstring(await oversized_plain.read()).find(
+            qname(CALDAV, CalDavProp.SUPPORTED_CALENDAR_DATA)
+        )
+        is not None
+    )
+    assert (
+        await client.put(
+            "/missing/img.ics",
+            data=b"x",
+            headers={"Content-Type": "image/jpeg"},
+        )
+    ).status == 409
+    assert (
+        await client.put(
+            "/work/img.ics",
+            data=b"x",
+            headers={"Content-Type": "image/jpeg", "If-Match": '"stale"'},
+        )
+    ).status == 412
+
+    unauth_client = await make_client(default_user=None)
+    denied = await unauth_client.put(
+        "/work/img.ics",
+        data=b"x",
+        headers={"Content-Type": "image/jpeg"},
+    )
+    assert denied.status == 403
+    assert (
+        ET.fromstring(await denied.read()).find(f".//{qname(DAV, 'need-privileges')}")
+        is not None
+    )
+
+
+@pytest.mark.parametrize("method", ["COPY", "MOVE"])
+@pytest.mark.parametrize(
+    ("ics_data", "expected_condition"),
+    [
+        (
+            "BEGIN:VCALENDAR\r\nVERSION:1.0\r\nPRODID:-//Test//EN\r\n"
+            "BEGIN:VEVENT\r\nUID:cm-v1\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n",
+            CalDavProp.SUPPORTED_CALENDAR_DATA,
+        ),
+        (
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n"
+            "BEGIN:VEVENT\r\nUID:cm-notz\r\n"
+            "DTSTART;TZID=America/New_York:20260715T100000\r\n"
+            "END:VEVENT\r\nEND:VCALENDAR\r\n",
+            "valid-calendar-object-resource",
+        ),
+    ],
+    ids=["version-1-0", "missing-vtimezone"],
+)
+async def test_copymove_rejects_invalid_seeded_calendar_object(
+    store: MemoryStore,
+    client: ServerTestClient,
+    method: str,
+    ics_data: str,
+    expected_condition: str,
+) -> None:
+    """RFC 4791 §5.3.2.1: COPY and MOVE reject non-2.0 and missing-VTIMEZONE resources."""
+    await store.create_collection("/src")
+    await store.create_collection("/dst")
+    await store.save_resource(
+        CalendarResource(
+            path=ResourcePath.parse("/src/bad.ics"),
+            etag="seed-bad",
+            ics_data=ics_data,
+            uid="seed-bad",
+        )
+    )
+    resp = await client.request(
+        method, "/src/bad.ics", headers={"Destination": "/dst/bad.ics"}
+    )
+    assert resp.status == 403
+    root = ET.fromstring(await resp.read())
+    assert root.tag == qname(DAV, "error")
+    assert root.find(qname(CALDAV, expected_condition)) is not None
+    assert await store.get_resource(ResourcePath.parse("/dst/bad.ics")) is None
+    assert await store.get_resource(ResourcePath.parse("/src/bad.ics")) is not None

@@ -8,8 +8,14 @@ from __future__ import annotations
 
 import pytest
 
+from icaldav.server.router import create_app
+from icaldav.store.memory import MemoryStore
+from icaldav.store.sqlite import SQLiteStore
+from icaldav.store.types import CalendarResource, CollectionPath, ResourcePath
+
 from .caldav_bridge import (
     CalDavWireBridge,
+    StoreBackend,
     VerbatimMultiStatusEntry,
     VerbatimProperty,
     parse_http_status_code,
@@ -17,7 +23,7 @@ from .caldav_bridge import (
 )
 from .invariant_registry import evaluate_raw
 from .oracle_policy import ICALDAV_SERVER_POLICY
-from .wire_helpers import ICS_HEADERS, XML_HEADERS, user_headers
+from .wire_helpers import BACKENDS, ICS_HEADERS, XML_HEADERS, user_headers
 from .wire_helpers import get_sync_token as _get_sync_token
 
 ICS_V1 = (
@@ -763,8 +769,59 @@ async def test_i_precond_005_uid_change_on_overwrite_rejected(
             b"NOT VALID ICALENDAR DATA",
             "{urn:ietf:params:xml:ns:caldav}valid-calendar-data",
         ),
+        (
+            "/work/missing-vtz.ics",
+            (
+                b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Spec//EN\r\n"
+                b"BEGIN:VEVENT\r\nUID:no-vtz@example.com\r\n"
+                b"DTSTAMP:20260715T000000Z\r\n"
+                b"DTSTART;TZID=America/New_York:20260715T100000\r\n"
+                b"END:VEVENT\r\nEND:VCALENDAR\r\n"
+            ),
+            "{urn:ietf:params:xml:ns:caldav}valid-calendar-object-resource",
+        ),
+        (
+            "/work/tz-case.ics",
+            (
+                b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Spec//EN\r\n"
+                b"BEGIN:VTIMEZONE\r\nTZID:America/New_York\r\n"
+                b"BEGIN:STANDARD\r\nDTSTART:19701101T020000\r\n"
+                b"TZOFFSETFROM:-0400\r\nTZOFFSETTO:-0500\r\nEND:STANDARD\r\n"
+                b"END:VTIMEZONE\r\n"
+                b"BEGIN:VEVENT\r\nUID:case-vtz@example.com\r\n"
+                b"DTSTAMP:20260715T000000Z\r\n"
+                b"DTSTART;TZID=america/new_york:20260715T100000\r\n"
+                b"END:VEVENT\r\nEND:VCALENDAR\r\n"
+            ),
+            "{urn:ietf:params:xml:ns:caldav}valid-calendar-object-resource",
+        ),
+        (
+            "/work/missing-ver.ics",
+            (
+                b"BEGIN:VCALENDAR\r\nPRODID:-//Spec//EN\r\n"
+                b"BEGIN:VEVENT\r\nUID:no-ver@example.com\r\n"
+                b"DTSTAMP:20260715T000000Z\r\n"
+                b"DTSTART:20260715T100000Z\r\n"
+                b"END:VEVENT\r\nEND:VCALENDAR\r\n"
+            ),
+            "{urn:ietf:params:xml:ns:caldav}valid-calendar-data",
+        ),
+        (
+            "/work/ver-1.ics",
+            ICS_V1.replace(b"VERSION:2.0", b"VERSION:1.0"),
+            "{urn:ietf:params:xml:ns:caldav}supported-calendar-data",
+        ),
     ],
-    ids=["method-property", "mixed-components", "multi-uid", "malformed-ical"],
+    ids=[
+        "method-property",
+        "mixed-components",
+        "multi-uid",
+        "malformed-ical",
+        "missing-vtimezone",
+        "tzid-case-mismatch",
+        "missing-version",
+        "version-1-0",
+    ],
 )
 async def test_i_precond_005_invalid_calendar_object_rejected(
     bridge: CalDavWireBridge,
@@ -792,3 +849,80 @@ async def test_i_precond_005_invalid_calendar_object_rejected(
         )
         == []
     )
+
+
+async def test_i_precond_005_matching_and_escaped_vtimezone_accepted(
+    bridge: CalDavWireBridge,
+) -> None:
+    """I-PRECOND-005 complement: matching VTIMEZONE (including escaped TZID) succeeds."""
+    assert (await bridge.request("MKCALENDAR", "/work/")).status == 201
+    escaped_ics = (
+        b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Spec//EN\r\n"
+        b"BEGIN:VTIMEZONE\r\nTZID:A\\,B\r\n"
+        b"BEGIN:STANDARD\r\nDTSTART:19700101T000000\r\n"
+        b"TZOFFSETFROM:+0000\r\nTZOFFSETTO:+0000\r\nEND:STANDARD\r\n"
+        b"END:VTIMEZONE\r\n"
+        b"BEGIN:VEVENT\r\nUID:escaped-vtz@example.com\r\n"
+        b"DTSTAMP:20260715T000000Z\r\n"
+        b'DTSTART;TZID="A,B":20260715T100000\r\n'
+        b"END:VEVENT\r\nEND:VCALENDAR\r\n"
+    )
+    resp = await bridge.request(
+        "PUT", "/work/esc.ics", headers=ICS_HEADERS, body=escaped_ics
+    )
+    assert resp.status == 201
+
+
+@pytest.mark.parametrize("method", ["COPY", "MOVE"])
+@pytest.mark.parametrize("backend", BACKENDS)
+async def test_i_precond_005_copymove_rejects_seeded_missing_vtimezone(
+    backend: StoreBackend, method: str
+) -> None:
+    """I-PRECOND-005: COPY/MOVE reject pre-seeded missing-VTIMEZONE resource and preserve source and dest."""
+    store = MemoryStore() if backend == "memory" else SQLiteStore(":memory:")
+    await store.create_collection(CollectionPath("/src"))
+    await store.create_collection(CollectionPath("/dst"))
+    bad_ics = (
+        b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Spec//EN\r\n"
+        b"BEGIN:VEVENT\r\nUID:cm-no-vtz@example.com\r\n"
+        b"DTSTAMP:20260715T000000Z\r\n"
+        b"DTSTART;TZID=America/New_York:20260715T100000\r\n"
+        b"END:VEVENT\r\nEND:VCALENDAR\r\n"
+    )
+    await store.save_resource(
+        CalendarResource(
+            path=ResourcePath("/src/no-vtz.ics"),
+            etag="seed-vtz-etag",
+            ics_data=bad_ics.decode("utf-8"),
+            uid="cm-no-vtz@example.com",
+        )
+    )
+    app = create_app(store, default_user="user")
+    try:
+        async with CalDavWireBridge(app=app) as wire_bridge:
+            before_dst = await _snapshot_collection_state(wire_bridge, "/dst/")
+            before_tok = await _get_sync_token(wire_bridge, "/dst/")
+            resp = await wire_bridge.request(
+                method, "/src/no-vtz.ics", headers={"Destination": "/dst/no-vtz.ics"}
+            )
+            after_dst = await _snapshot_collection_state(wire_bridge, "/dst/")
+            after_tok = await _get_sync_token(wire_bridge, "/dst/")
+            assert (
+                evaluate_raw(
+                    "precond_caldav_domain_rejection_preserves_collection",
+                    policy=ICALDAV_SERVER_POLICY,
+                    before={"resources": before_dst, "sync_token": before_tok},
+                    operation={
+                        "expected_error_tag": "{urn:ietf:params:xml:ns:caldav}valid-calendar-object-resource"
+                    },
+                    response={"status": resp.status, "body": resp.body},
+                    after={"resources": after_dst, "sync_token": after_tok},
+                )
+                == []
+            )
+            src_probe = await wire_bridge.request("GET", "/src/no-vtz.ics")
+            assert src_probe.status == 200
+            assert src_probe.body == bad_ics
+            assert src_probe.header("ETag") == '"seed-vtz-etag"'
+    finally:
+        await store.close()

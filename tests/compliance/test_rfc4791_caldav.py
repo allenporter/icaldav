@@ -565,15 +565,27 @@ async def test_rfc4791_mkcalendar_supported_component_set(
         "DTEND:20260715T110000Z\r\nEND:VFREEBUSY\r\nEND:VCALENDAR\r\n"
     )
     assert (
-        await harness.test_client.put("/fb-only/fb.ics", data=vfreebusy)
+        await harness.test_client.put(
+            "/fb-only/fb.ics",
+            data=vfreebusy,
+            headers={"Content-Type": "text/calendar"},
+        )
     ).status == 201
-    fb_rej = await harness.test_client.put("/fb-only/ev.ics", data=SAMPLE_EVENT_JULY)
+    fb_rej = await harness.test_client.put(
+        "/fb-only/ev.ics",
+        data=SAMPLE_EVENT_JULY,
+        headers={"Content-Type": "text/calendar"},
+    )
     assert fb_rej.status == 403
     fb_err = ET.fromstring(await fb_rej.read())
     assert fb_err.tag == qname(DAV, "error")
     assert fb_err.find(qname(CALDAV, "supported-calendar-component")) is not None
     # Default calendar advertises VEVENT/VTODO/VJOURNAL and rejects VFREEBUSY
-    default_fb_rej = await harness.test_client.put("/mixed/fb.ics", data=vfreebusy)
+    default_fb_rej = await harness.test_client.put(
+        "/mixed/fb.ics",
+        data=vfreebusy,
+        headers={"Content-Type": "text/calendar"},
+    )
     assert default_fb_rej.status == 403
     default_fb_err = ET.fromstring(await default_fb_rej.read())
     assert default_fb_err.tag == qname(DAV, "error")

@@ -39,7 +39,8 @@ sections:
         summary: "Must enforce single component type, no METHOD, collection-unique UID, and VTIMEZONE for each unique TZID."
         status: "partially_implemented"
         maturity: "prototype"
-        details: "validate_calendar_object enforces single component type, no METHOD, and uniform UID on PUT, COPY, and MOVE; VTIMEZONE-per-TZID validation is tracked in #246."
+        invariants: ["I-PRECOND-005"]
+        details: "validate_calendar_object enforces single top-level component type, no METHOD, uniform UID, and a matching top-level VTIMEZONE for each unique TZID parameter on PUT, COPY, and MOVE; nested non-VTIMEZONE components (e.g., VTODO inside VEVENT) are still accepted by ical's Calendar.model_validate."
 
   - id: "4.2"
     title: "Calendar Collection"
@@ -96,9 +97,10 @@ sections:
     requirements:
       - id: "REQ-4791-5.2.4-1"
         summary: "May advertise supported calendar content types and versions via CALDAV:supported-calendar-data and enforce text/calendar 2.0."
-        status: "not_implemented"
-        maturity: "not_implemented"
-        details: "CALDAV:supported-calendar-data advertisement and Content-Type/VERSION:2.0 enforcement are tracked in #246."
+        status: "implemented"
+        maturity: "production_grade"
+        invariants: ["I-CALPROP-003"]
+        details: "Advertises protected CALDAV:supported-calendar-data (text/calendar, version 2.0) on calendar collections only (excluded from bare DAV:allprop, returned on explicit PROPFIND, allprop+include, and DAV:propname), rejects PROPPATCH/MKCALENDAR mutation with 403 cannot-modify-protected-property, rejects non-text/calendar, unsupported/malformed/conflicting charset, or missing Content-Type on PUT with 403 <C:supported-calendar-data/> (duplicate Content-Type headers are rejected with 400 by aiohttp's HTTP parser), and rejects non-2.0 VERSION payloads on PUT/COPY/MOVE with 403 <C:supported-calendar-data/>."
 
   - id: "5.2.5"
     title: "CALDAV:max-resource-size Property"
@@ -150,7 +152,7 @@ sections:
         status: "partially_implemented"
         maturity: "prototype"
         invariants: ["I-PRECOND-005", "I-COPYMOVE-003"]
-        details: "Enforces valid-calendar-data, valid-calendar-object-resource (unconditionally on PUT, COPY, and MOVE), supported-calendar-component (against the persisted or default advertised set), no-uid-conflict, and max-resource-size; supported-calendar-data (#246) and collection COPY/MOVE calendar-collection-location-ok remain."
+        details: "Enforces supported-calendar-data, valid-calendar-data, valid-calendar-object-resource (unconditionally on PUT, COPY, and MOVE, including VTIMEZONE-per-TZID), supported-calendar-component (against the persisted or default advertised set), no-uid-conflict, and max-resource-size; collection COPY/MOVE calendar-collection-location-ok remains."
 
   - id: "6.1"
     title: "Calendaring Privilege (WebDAV ACL Adherence)"
