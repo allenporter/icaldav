@@ -13,8 +13,9 @@ from __future__ import annotations
 import re
 import xml.etree.ElementTree as ET
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import NamedTuple
+from urllib.parse import unquote, urlsplit
 
 from yarl import URL
 
@@ -124,11 +125,14 @@ class SyncCollectionPage:
         sync_token: Server-returned DAV:sync-token URI, or None if absent/empty.
         has_more: True when the response includes a 507 Insufficient Storage
             truncation entry for the collection request-URI (RFC 6578 §3.6).
+        deleted_hrefs: Removed member hrefs returned with a direct 404 status
+            and no propstat element (RFC 6578 §3.2).
     """
 
     resources: list[ReportResource]
     sync_token: str | None
     has_more: bool
+    deleted_hrefs: list[str] = field(default_factory=list)
 
 
 def _parse_text_match(elem: ET.Element) -> TextMatch:
@@ -659,10 +663,8 @@ def _parse_href_target(raw: str) -> _HrefTarget | None:
     )
 
 
-def _href_matches_target(href: _HrefTarget, expected: _HrefTarget) -> bool:
-    """Return True when `href` matches `expected` path and compatible origin."""
-    if href.path != expected.path:
-        return False
+def _origin_matches(href: _HrefTarget, expected: _HrefTarget) -> bool:
+    """Return True when `href` has an origin compatible with `expected`."""
     href_has_origin = href.scheme is not None or href.host is not None
     exp_has_origin = expected.scheme is not None or expected.host is not None
     if href_has_origin and exp_has_origin:
@@ -675,6 +677,11 @@ def _href_matches_target(href: _HrefTarget, expected: _HrefTarget) -> bool:
     return not (href_has_origin and href.scheme == "")
 
 
+def _href_matches_target(href: _HrefTarget, expected: _HrefTarget) -> bool:
+    """Return True when `href` matches `expected` path and compatible origin."""
+    return href.path == expected.path and _origin_matches(href, expected)
+
+
 def _matches_truncation_hrefs(
     hrefs: Sequence[str], expected_target: _HrefTarget | None
 ) -> bool:
@@ -685,6 +692,62 @@ def _matches_truncation_hrefs(
     if expected_target is None:
         return True
     return any(_href_matches_target(t, expected_target) for t in parsed)
+
+
+def _is_valid_tombstone_path(cleaned: str) -> bool:
+    """Return True if `cleaned` has a rooted, traversal-free, query/fragment-free path."""
+    if any(ord(c) < 0x20 or ord(c) == 0x7F or c in "\\?#" for c in cleaned):
+        return False
+    try:
+        raw_path = urlsplit(cleaned).path
+    except ValueError:
+        return False
+    if not raw_path.startswith("/"):
+        return False
+    trimmed = raw_path.rstrip("/")
+    if not trimmed:
+        return True
+    for raw_seg in trimmed.split("/")[1:]:
+        seg = unquote(raw_seg)
+        if seg in ("", ".", "..") or "/" in seg or "\\" in seg:
+            return False
+    return True
+
+
+def _is_deleted_href_allowed(href: str, expected_target: _HrefTarget | None) -> bool:
+    """Return True if a direct 404 tombstone `href` is safe and scoped to `expected_target`."""
+    cleaned = href.strip()
+    if not _is_valid_tombstone_path(cleaned):
+        return False
+    target = _parse_href_target(cleaned)
+    if target is None or target.scheme == "":
+        return False
+    if expected_target is None:
+        return True
+    exp_has_origin = (
+        expected_target.scheme is not None or expected_target.host is not None
+    )
+    target_has_origin = target.scheme is not None or target.host is not None
+    if not exp_has_origin and target_has_origin:
+        return False
+    if not _origin_matches(target, expected_target):
+        return False
+    prefix = "/" if expected_target.path == "/" else f"{expected_target.path}/"
+    return target.path.startswith(prefix) and target.path != expected_target.path
+
+
+def _parse_deleted_hrefs(
+    resp: RawMultiStatusResponse,
+    expected_target: _HrefTarget | None,
+) -> list[str]:
+    """Return valid scoped hrefs if `resp` is a direct 404 tombstone entry (RFC 6578 §3.2)."""
+    if resp.propstats or [
+        parse_http_status(t, default=0) for t in resp.status_texts
+    ] != [404]:
+        return []
+    return [
+        href for href in resp.hrefs if _is_deleted_href_allowed(href, expected_target)
+    ]
 
 
 def _is_truncated_response(
@@ -706,24 +769,34 @@ def parse_sync_collection_page(
 ) -> SyncCollectionPage:
     """Parse a 207 Multi-Status XML page from an RFC 6578 sync-collection REPORT.
 
-    When `collection_url` is provided, a direct 507 `<DAV:response>` only sets
-    `has_more=True` when its `<DAV:href>` path (and origin, if both are present)
-    matches `collection_url`. When omitted, any direct 507 `<DAV:response>`
-    without `<DAV:propstat>` sets `has_more=True`.
+    Direct 404 `<DAV:response>` entries without `<DAV:propstat>` are collected
+    in `deleted_hrefs`; `<DAV:propstat>` 404s indicate missing properties and
+    are never treated as deletions (RFC 6578 §3.2).
+
+    When `collection_url` is provided, direct 507 entries must match its path
+    and compatible origin, and direct 404 tombstones must be rooted,
+    traversal-free paths strictly beneath `collection_url` with a compatible
+    origin. When omitted, any rooted, traversal-free direct 404 (excluding
+    scheme-relative authority URLs) or parseable direct 507 entry is accepted.
     """
     multistatus = parse_multistatus(xml_bytes)
     expected_target = (
         _parse_href_target(collection_url) if collection_url is not None else None
     )
-    can_match_truncation = collection_url is None or expected_target is not None
+    can_match_collection = collection_url is None or expected_target is not None
     resources: list[ReportResource] = []
+    deleted_hrefs: list[str] = []
     has_more = False
 
     for resp in multistatus.responses:
         if (resource := _parse_report_resource(resp)) is not None:
             resources.append(resource)
-        if (
-            can_match_truncation
+        elif can_match_collection and (
+            tombstones := _parse_deleted_hrefs(resp, expected_target)
+        ):
+            deleted_hrefs.extend(tombstones)
+        elif (
+            can_match_collection
             and not has_more
             and _is_truncated_response(resp, expected_target)
         ):
@@ -733,12 +806,5 @@ def parse_sync_collection_page(
         resources=resources,
         sync_token=multistatus.sync_token,
         has_more=has_more,
+        deleted_hrefs=deleted_hrefs,
     )
-
-
-def parse_sync_collection_response(
-    xml_bytes: bytes,
-) -> tuple[list[ReportResource], str | None]:
-    """Parse a 207 Multi-Status XML response from an RFC 6578 sync-collection REPORT."""
-    page = parse_sync_collection_page(xml_bytes)
-    return page.resources, page.sync_token

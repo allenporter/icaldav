@@ -32,10 +32,10 @@ sections:
         details: "SQLiteStore (and MemoryStore) tracks deletion tombstones and build_report_response emits direct 404 responses without propstat; verified by RFC 6578 compliance tests."
 
       - id: "REQ-6578-3.2-4"
-        summary: "Client must process direct 404 tombstone responses for removed members in sync-collection reports."
-        status: "partially_implemented"
-        maturity: "prototype"
-        details: "parse_sync_collection_response currently discards direct 404 tombstone entries lacking a 200 propstat."
+        summary: "Client processes direct 404 tombstone responses for removed members in sync-collection reports."
+        status: "implemented"
+        maturity: "production_grade"
+        details: "parse_sync_collection_page collects direct 404 tombstones (without propstat), rejecting relative, dot-segment, encoded-slash, query/fragment, scheme-relative, cross-origin, and out-of-collection hrefs; CalDavClient.sync_collection returns SyncCollectionPage and reconciles cross-page changes/deletions (last-wins); CalDavSyncManager._sync_via_sync_collection restricts deletions to the target collection, prunes absent cached entries on empty-token resyncs (RFC 6578 §3.4), and clears sync_token on delete failure so recovery removes ghosts."
 
   - id: "3.3"
     title: "Depth Behavior"

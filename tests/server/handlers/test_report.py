@@ -126,12 +126,13 @@ async def test_report_sync_collection() -> None:
         CalDavClient(session=test_client.session) as caldav_client,
     ):
         url = str(test_client.make_url("/work/"))
-        resources, token = await caldav_client.sync_collection(url=url, sync_token="")
-        assert isinstance(resources, list)
-        assert token is not None
+        page = await caldav_client.sync_collection(url=url, sync_token="")
+        assert isinstance(page.resources, list)
+        assert page.sync_token is not None
 
-        delta, _ = await caldav_client.sync_collection(url=url, sync_token=token)
-        assert delta == []
+        delta = await caldav_client.sync_collection(url=url, sync_token=page.sync_token)
+        assert delta.resources == []
+        assert delta.deleted_hrefs == []
 
 
 @pytest.mark.parametrize(

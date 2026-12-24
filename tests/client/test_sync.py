@@ -167,6 +167,177 @@ async def test_path1_incremental_sync(harness: LoopbackHarness) -> None:
     assert "Updated Work Meeting" in local_res.ics_data
 
 
+async def test_path1_incremental_deletion(harness: LoopbackHarness) -> None:
+    """Path 1 (RFC 6578) removes deleted tombstones before advancing sync_token."""
+    await harness.client.put_resource(f"{harness.base_url}event1.ics", SAMPLE_ICS_1)
+    await harness.client.put_resource(f"{harness.base_url}event2.ics", SAMPLE_ICS_2)
+    res1 = await harness.sync_manager.sync()
+    assert res1.added == 2
+    assert res1.sync_token is not None
+
+    await harness.client.delete_resource(f"{harness.base_url}event1.ics")
+    res2 = await harness.sync_manager.sync()
+
+    assert res2.path_used == SyncPath.RFC_6578
+    assert res2.added == 0
+    assert res2.updated == 0
+    assert res2.deleted == 1
+    assert res2.unmodified == 1
+    assert res2.sync_token is not None
+    assert res2.sync_token != res1.sync_token
+    assert await harness.local_store.get_sync_token("/work") == res2.sync_token
+    assert await harness.local_store.get_resource("/work/event1.ics") is None
+    cal = await harness.sync_manager.get_calendar()
+    assert [e.summary for e in cal.events] == ["Standup Sync"]
+
+
+async def test_path1_delete_unknown_href_and_percent_encoded_href() -> None:
+    """Deleting a percent-encoded cached href counts 1; deleting an absent href counts 0."""
+
+    async def handle_report(_request: web.Request) -> web.Response:
+        ms = ReportMultiStatus(
+            deleted_hrefs=["/work/my%20event.ics", "/work/never-cached.ics"],
+            sync_token="https://example.com/sync/2",
+        )
+        return web.Response(
+            status=207, body=build_report_response(ms), content_type="application/xml"
+        )
+
+    app = web.Application()
+    app.router.add_route("REPORT", "/work/", handle_report)
+    local_store = MemorySyncCache()
+    await local_store.save_resource(
+        CalendarResource(
+            path=ResourcePath.parse("/work/my event.ics"),
+            etag="e1",
+            ics_data=SAMPLE_ICS_1,
+        )
+    )
+    await local_store.save_resource(
+        CalendarResource(
+            path=ResourcePath.parse("/work/keep.ics"),
+            etag="e2",
+            ics_data=SAMPLE_ICS_2,
+        )
+    )
+    await local_store.set_sync_token("/work", "https://example.com/sync/1")
+
+    async with _serve_sync_manager(app, local_store) as sync_mgr:
+        result = await sync_mgr.sync()
+
+    assert result.path_used == SyncPath.RFC_6578
+    assert result.deleted == 1
+    assert result.unmodified == 1
+    assert await local_store.get_resource("/work/my event.ics") is None
+    assert await local_store.get_resource("/work/keep.ics") is not None
+    assert await local_store.get_sync_token("/work") == "https://example.com/sync/2"
+
+
+async def test_path1_paginated_add_then_delete_skips_multiget() -> None:
+    """Cross-page add-then-delete skips multiget and removes any cached copy; delete-then-add keeps it."""
+    multiget_calls = 0
+
+    async def handle_report(request: web.Request) -> web.Response:
+        nonlocal multiget_calls
+        raw_body = await request.read()
+        if b"calendar-multiget" in raw_body:
+            multiget_calls += 1
+            return web.Response(status=500, text="unexpected multiget")
+
+        tok = parse_sync_collection(raw_body).sync_token
+        if tok == "":
+            ms = ReportMultiStatus(
+                responses=[ReportResource(href="/work/gone.ics", etag="g1")],
+                deleted_hrefs=["/work/back.ics"],
+                sync_token="https://example.com/sync/1",
+                has_more=True,
+                collection_href="/work/",
+            )
+        else:
+            ms = ReportMultiStatus(
+                responses=[
+                    ReportResource(
+                        href="/work/back.ics", etag="b2", ics_data=SAMPLE_ICS_2
+                    )
+                ],
+                deleted_hrefs=["/work/gone.ics"],
+                sync_token="https://example.com/sync/2",
+            )
+        return web.Response(
+            status=207, body=build_report_response(ms), content_type="application/xml"
+        )
+
+    app = web.Application()
+    app.router.add_route("REPORT", "/work/", handle_report)
+    local_store = MemorySyncCache()
+    await local_store.save_resource(
+        CalendarResource(
+            path=ResourcePath.parse("/work/back.ics"),
+            etag="b1",
+            ics_data=SAMPLE_ICS_1,
+        )
+    )
+    await local_store.save_resource(
+        CalendarResource(
+            path=ResourcePath.parse("/work/gone.ics"),
+            etag="g0",
+            ics_data=SAMPLE_ICS_1,
+        )
+    )
+
+    async with _serve_sync_manager(app, local_store) as sync_mgr:
+        result = await sync_mgr.sync()
+
+    assert multiget_calls == 0
+    assert result.added == 0
+    assert result.updated == 1
+    assert result.deleted == 1
+    assert result.unmodified == 0
+    assert await local_store.get_resource("/work/gone.ics") is None
+    stored = await local_store.get_resource("/work/back.ics")
+    assert stored is not None
+    assert stored.etag == "b2"
+
+
+async def test_path1_ignores_out_of_collection_tombstones() -> None:
+    """RFC 6578 sync-level 1 tombstones outside the target collection do not delete sibling caches."""
+
+    async def handle_report(_request: web.Request) -> web.Response:
+        ms = ReportMultiStatus(
+            deleted_hrefs=["/work/sub/child.ics", "/personal/other.ics"],
+            sync_token="https://example.com/sync/2",
+        )
+        return web.Response(
+            status=207, body=build_report_response(ms), content_type="application/xml"
+        )
+
+    app = web.Application()
+    app.router.add_route("REPORT", "/work/", handle_report)
+    local_store = MemorySyncCache()
+    await local_store.save_resource(
+        CalendarResource(
+            path=ResourcePath.parse("/personal/other.ics"),
+            etag="p1",
+            ics_data=SAMPLE_ICS_1,
+        )
+    )
+    await local_store.save_resource(
+        CalendarResource(
+            path=ResourcePath.parse("/work/sub/child.ics"),
+            etag="s1",
+            ics_data=SAMPLE_ICS_2,
+        )
+    )
+    await local_store.set_sync_token("/work", "https://example.com/sync/1")
+
+    async with _serve_sync_manager(app, local_store) as sync_mgr:
+        result = await sync_mgr.sync()
+
+    assert result.deleted == 0
+    assert await local_store.get_resource("/personal/other.ics") is not None
+    assert await local_store.get_resource("/work/sub/child.ics") is not None
+
+
 async def test_path2_etag_diff_fallback(harness: LoopbackHarness) -> None:
     """Real Path 2 (ETag diffing via PROPFIND Depth 1 + calendar-multiget) synchronization."""
     await harness.client.put_resource(f"{harness.base_url}event1.ics", SAMPLE_ICS_1)
@@ -755,6 +926,64 @@ async def test_sync_collection_clears_token_on_save_failure() -> None:
             await sync_mgr.sync()
 
     assert await local_store.get_sync_token("/work") is None
+
+
+async def test_sync_collection_clears_token_on_delete_failure() -> None:
+    """A delete_resource failure clears the token and the retry prunes the missing item via §3.4."""
+    seen_tokens: list[str] = []
+
+    async def handle_report(request: web.Request) -> web.Response:
+        tok = parse_sync_collection(await request.read()).sync_token
+        seen_tokens.append(tok)
+        ms = (
+            ReportMultiStatus(
+                deleted_hrefs=["/work/stale.ics"],
+                sync_token="https://example.com/sync/2",
+            )
+            if tok
+            else ReportMultiStatus(
+                responses=[ReportResource(href="/work/keep.ics", etag="k1")],
+                sync_token="https://example.com/sync/2",
+            )
+        )
+        return web.Response(
+            status=207, body=build_report_response(ms), content_type="application/xml"
+        )
+
+    app = web.Application()
+    app.router.add_route("REPORT", "/work/", handle_report)
+    local_store = _FailingSyncCache(fail_delete=True)
+    await local_store.save_resource(
+        CalendarResource(
+            path=ResourcePath.parse("/work/keep.ics"),
+            etag="k1",
+            ics_data=SAMPLE_ICS_2,
+        )
+    )
+    await local_store.save_resource(
+        CalendarResource(
+            path=ResourcePath.parse("/work/stale.ics"),
+            etag="old",
+            ics_data=SAMPLE_ICS_1,
+        )
+    )
+    await local_store.set_sync_token("/work", "https://example.com/sync/1")
+
+    async with _serve_sync_manager(app, local_store) as sync_mgr:
+        with pytest.raises(RuntimeError, match="disk full"):
+            await sync_mgr.sync()
+        assert await local_store.get_sync_token("/work") is None
+
+        local_store._fail_delete = False
+        recovered = await sync_mgr.sync()
+
+    assert seen_tokens == ["https://example.com/sync/1", ""]
+    assert recovered.path_used == SyncPath.RFC_6578
+    assert recovered.deleted == 1
+    assert recovered.unmodified == 1
+    assert await local_store.get_resource("/work/stale.ics") is None
+    assert await local_store.get_resource("/work/keep.ics") is not None
+    assert await local_store.get_sync_token("/work") == "https://example.com/sync/2"
 
 
 async def test_etag_diff_clears_token_on_delete_failure() -> None:

@@ -239,19 +239,8 @@ async def test_sync_manager_etag_diff_handles_deletes(
 
 async def test_sync_manager_incremental_delete(
     caldav_target: CalDavTarget,
-    request: pytest.FixtureRequest,
 ) -> None:
     """CalDavSyncManager incremental sync removes remotely deleted resources."""
-    if caldav_target.name.startswith("icaldav-"):
-        request.applymarker(
-            pytest.mark.xfail(
-                strict=True,
-                reason=(
-                    "Known defect: CalDavSyncManager._sync_via_sync_collection does not "
-                    "yet process RFC 6578 404 tombstones to delete removed resources."
-                ),
-            )
-        )
     client = caldav_target.client
     july_url = caldav_target.resource_url("july.ics")
     august_url = caldav_target.resource_url("august.ics")

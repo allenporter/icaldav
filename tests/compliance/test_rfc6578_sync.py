@@ -20,22 +20,24 @@ async def test_rfc6578_sync_collection_lifecycle(harness: ComplianceHarness) -> 
     cal_url = f"{harness.base_url}sync-test"
 
     # 1. Initial sync on empty collection
-    res0, token0 = await harness.client.sync_collection(cal_url, sync_token="")
-    assert len(res0) == 0
-    assert token0 is not None
+    page0 = await harness.client.sync_collection(cal_url, sync_token="")
+    assert len(page0.resources) == 0
+    assert page0.sync_token is not None
 
     # 2. Add resource
     await harness.client.put_resource(f"{cal_url}/event1.ics", SAMPLE_EVENT)
 
     # 3. Delta sync since token0 returns event1
-    res1, token1 = await harness.client.sync_collection(cal_url, sync_token=token0)
-    assert len(res1) == 1
-    assert res1[0].href == "/sync-test/event1.ics"
-    assert token1 is not None
+    page1 = await harness.client.sync_collection(cal_url, sync_token=page0.sync_token)
+    assert len(page1.resources) == 1
+    assert page1.resources[0].href == "/sync-test/event1.ics"
+    assert page1.sync_token is not None
 
     # 4. Sync with token1 returns 0 updates (converged)
-    res_converged, _ = await harness.client.sync_collection(cal_url, sync_token=token1)
-    assert len(res_converged) == 0
+    page_converged = await harness.client.sync_collection(
+        cal_url, sync_token=page1.sync_token
+    )
+    assert len(page_converged.resources) == 0
 
     # 5. Delete event1
     del_resp = await harness.test_client.delete("/sync-test/event1.ics")
@@ -44,7 +46,7 @@ async def test_rfc6578_sync_collection_lifecycle(harness: ComplianceHarness) -> 
     # 6. Raw REPORT request verifies 404 tombstone XML response
     report_body = f"""<?xml version="1.0" encoding="utf-8" ?>
 <D:sync-collection xmlns:D="DAV:">
-  <D:sync-token>{token1}</D:sync-token>
+  <D:sync-token>{page1.sync_token}</D:sync-token>
   <D:sync-level>1</D:sync-level>
   <D:prop><D:getetag/></D:prop>
 </D:sync-collection>"""
@@ -84,34 +86,41 @@ async def test_rfc6578_multipage_sync_pagination(harness: ComplianceHarness) -> 
         await harness.client.put_resource(f"{cal_url}/event{i}.ics", body)
 
     # 2. Step-by-step multi-page pagination using intermediate sync tokens
-    res_p1, token_p1 = await harness.client.sync_collection(
+    page_p1 = await harness.client.sync_collection(
         cal_url, sync_token="", limit=2, auto_paginate=False
     )
-    assert len(res_p1) == 2
-    assert token_p1 is not None
+    assert len(page_p1.resources) == 2
+    assert page_p1.has_more is True
+    assert page_p1.sync_token is not None
 
-    res_p2, token_p2 = await harness.client.sync_collection(
-        cal_url, sync_token=token_p1, limit=2, auto_paginate=False
+    page_p2 = await harness.client.sync_collection(
+        cal_url, sync_token=page_p1.sync_token, limit=2, auto_paginate=False
     )
-    assert len(res_p2) == 2
-    assert token_p2 is not None
-    assert token_p2 != token_p1
+    assert len(page_p2.resources) == 2
+    assert page_p2.has_more is True
+    assert page_p2.sync_token is not None
+    assert page_p2.sync_token != page_p1.sync_token
 
-    res_p3, token_p3 = await harness.client.sync_collection(
-        cal_url, sync_token=token_p2, limit=2, auto_paginate=False
+    page_p3 = await harness.client.sync_collection(
+        cal_url, sync_token=page_p2.sync_token, limit=2, auto_paginate=False
     )
-    assert len(res_p3) == 1
-    assert token_p3 is not None
+    assert len(page_p3.resources) == 1
+    assert page_p3.has_more is False
+    assert page_p3.sync_token is not None
 
-    all_manual_hrefs = [r.href for r in res_p1 + res_p2 + res_p3]
+    all_manual_hrefs = [
+        r.href for r in page_p1.resources + page_p2.resources + page_p3.resources
+    ]
     assert len(all_manual_hrefs) == 5
 
     # 3. Verify client auto_paginate=True collects all 5 items in one call
-    res_auto, token_auto = await harness.client.sync_collection(
+    page_auto = await harness.client.sync_collection(
         cal_url, sync_token="", limit=2, auto_paginate=True
     )
-    assert len(res_auto) == 5
-    assert token_auto == token_p3
+    assert len(page_auto.resources) == 5
+    assert page_auto.deleted_hrefs == []
+    assert page_auto.sync_token == page_p3.sync_token
+    assert page_auto.has_more is False
 
     # 4. Modify event1, delete event2, and add event6
     await harness.client.put_resource(
@@ -125,11 +134,12 @@ async def test_rfc6578_multipage_sync_pagination(harness: ComplianceHarness) -> 
     )
 
     # 5. Delta sync with auto_paginate=True and limit=1
-    res_delta, token_delta = await harness.client.sync_collection(
-        cal_url, sync_token=token_auto, limit=1, auto_paginate=True
+    page_delta = await harness.client.sync_collection(
+        cal_url, sync_token=page_auto.sync_token, limit=1, auto_paginate=True
     )
-    delta_hrefs = [r.href for r in res_delta]
+    delta_hrefs = [r.href for r in page_delta.resources]
     assert "/multipage-sync/event1.ics" in delta_hrefs
     assert "/multipage-sync/event6.ics" in delta_hrefs
-    assert token_delta is not None
-    assert token_delta != token_auto
+    assert page_delta.deleted_hrefs == ["/multipage-sync/event2.ics"]
+    assert page_delta.sync_token is not None
+    assert page_delta.sync_token != page_auto.sync_token

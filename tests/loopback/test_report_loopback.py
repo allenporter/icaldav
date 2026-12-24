@@ -195,19 +195,23 @@ async def test_sync_collection_delta_tombstones() -> None:
         await client.put_resource(f"{base_url}/event1.ics", VEVENT_JULY)
 
         # Initial sync returns event1
-        res1, token1 = await client.sync_collection(base_url, sync_token="")
-        assert len(res1) == 1
-        assert res1[0].href == "/work/event1.ics"
-        assert token1 is not None
+        page1 = await client.sync_collection(base_url, sync_token="")
+        assert len(page1.resources) == 1
+        assert page1.resources[0].href == "/work/event1.ics"
+        assert page1.sync_token is not None
 
         # Delete event1
         del_resp = await test_http_client.delete("/work/event1.ics")
         assert del_resp.status == 204
 
+        page2 = await client.sync_collection(base_url, sync_token=page1.sync_token)
+        assert page2.resources == []
+        assert page2.deleted_hrefs == ["/work/event1.ics"]
+
         # REPORT request body with token1
         body = f"""<?xml version="1.0" encoding="utf-8" ?>
 <D:sync-collection xmlns:D="DAV:">
-  <D:sync-token>{token1}</D:sync-token>
+  <D:sync-token>{page1.sync_token}</D:sync-token>
   <D:sync-level>1</D:sync-level>
   <D:prop><D:getetag/></D:prop>
 </D:sync-collection>"""

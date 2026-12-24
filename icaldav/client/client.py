@@ -27,7 +27,7 @@ from icaldav.client.auth import AuthProvider
 from icaldav.client.exceptions import CalDavAuthError, CalDavError
 from icaldav.engine.models import ReportResource
 from icaldav.engine.properties import normalized_origin
-from icaldav.store.types import PropertyTag
+from icaldav.store.types import PropertyTag, ResourcePath
 from icaldav.xml.codec import format_etag, parse_clark_tag, unquote_etag
 from icaldav.xml.namespaces import CALDAV, DAV, CalDavProp, DavProp
 from icaldav.xml.propfind import (
@@ -232,6 +232,26 @@ def _add_if_match(headers: dict[str, str], etag: str | None) -> None:
     if not cleaned:
         raise ValueError("ETag must not be whitespace-only")
     headers["If-Match"] = "*" if cleaned == "*" else format_etag(cleaned)
+
+
+def _merge_sync_page(
+    page: SyncCollectionPage,
+    changed_by_path: dict[str, ReportResource],
+    deleted_by_path: dict[str, str],
+) -> None:
+    """Fold one sync-collection page into canonical change/delete maps (last-wins).
+
+    Within a single page, a deletion overrides a change for the same member URL
+    because `SyncCollectionPage` separates `resources` and `deleted_hrefs`.
+    """
+    for item in page.resources:
+        key = item.normalized_href
+        deleted_by_path.pop(key, None)
+        changed_by_path[key] = item
+    for href in page.deleted_hrefs:
+        key = ResourcePath.parse(href).canonical
+        changed_by_path.pop(key, None)
+        deleted_by_path[key] = href
 
 
 class CalDavClient:
@@ -1059,18 +1079,16 @@ class CalDavClient:
         sync_token: str | None = "",
         limit: int | None = None,
         auto_paginate: bool = False,
-    ) -> tuple[list[ReportResource], str | None]:
+    ) -> SyncCollectionPage:
         """Perform a WebDAV sync-collection REPORT (RFC 6578).
 
-        Fetch updated calendar resources changed since the specified sync token.
+        Fetch changed calendar resources and removed-member 404 tombstones
+        since the specified sync token.
 
-        Use Cases for Clients:
-            - **Fast Synchronization**: Allows CalDAV client applications (e.g. mobile/desktop apps)
-              to synchronize only resources that have been added, modified, or deleted since the
-              last sync, drastically reducing bandwidth and latency compared to full collection scans.
-            - **Multi-page Auto-pagination**: When auto_paginate is True, iteratively follows
-              RFC 6578 §3.6 507 Insufficient Storage truncation responses until a non-truncated
-              page is received.
+        When `auto_paginate` is True, iteratively follows RFC 6578 §3.6 507
+        Insufficient Storage truncation responses until a non-truncated page
+        is received, reconciling cross-page updates and deletions by canonical
+        resource path (last page wins) and returning `has_more=False`.
 
         RFC Reference:
             - RFC 6578 Section 3, 3.6 & 3.7: WebDAV Sync Protocol, Truncation & DAV:limit.
@@ -1082,7 +1100,8 @@ class CalDavClient:
             auto_paginate: If True, automatically follow 507 truncation responses until complete.
 
         Returns:
-            Tuple of (list of ReportResource items for updated resources, server sync_token string or None).
+            SyncCollectionPage containing changed resources, deleted_hrefs,
+            the server sync_token (or None), and has_more.
 
         Raises:
             CalDavAuthError: If authentication is required or rejected (HTTP 401/403).
@@ -1091,19 +1110,24 @@ class CalDavClient:
                 or pagination exceeds the maximum page limit.
         """
         if not auto_paginate:
-            page = await self._sync_collection_page(url, sync_token, limit)
-            return page.resources, page.sync_token
+            return await self._sync_collection_page(url, sync_token, limit)
 
-        all_resources: list[ReportResource] = []
+        changed_by_path: dict[str, ReportResource] = {}
+        deleted_by_path: dict[str, str] = {}
         current_token = (sync_token or "").strip()
         seen_tokens: set[str] = {current_token} if current_token else set()
 
         for _ in range(_MAX_SYNC_PAGES):
             page = await self._sync_collection_page(url, current_token, limit)
-            all_resources.extend(page.resources)
+            _merge_sync_page(page, changed_by_path, deleted_by_path)
 
             if not page.has_more:
-                return all_resources, page.sync_token
+                return SyncCollectionPage(
+                    resources=list(changed_by_path.values()),
+                    sync_token=page.sync_token,
+                    has_more=False,
+                    deleted_hrefs=list(deleted_by_path.values()),
+                )
 
             next_token = page.sync_token
             if not next_token or next_token in seen_tokens:
