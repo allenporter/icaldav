@@ -26,7 +26,7 @@ This runs:
 * **Design Spec**: [architecture-design-space.md](architecture-design-space.md)
 * **Roadmap & Task List**: [architecture-roadmap.md](architecture-roadmap.md)
 * **Verification Tool**: `./script/check-architecture`
-* **Status**: Phases 1–4 are complete (`icaldav/engine/models.py`, `icaldav/engine/core.py`, pure engine unit tests, decoupled XML codecs, and 0 legacy handler XML imports). Phase 5 (alternative jCal / RFC 7265 serializer) remains optional future work.
+* **Status**: Phases 1–4 are complete (`icaldav/engine/models.py`, `icaldav/engine/core.py`, pure engine unit tests, decoupled XML codecs, and 0 legacy handler XML imports). Phase 5 (optional CalDAV JSCalendar / RFC 8984 content negotiation backed by `ical`) remains future work; jCal / RFC 7265 was explicitly dropped.
 
 ---
 

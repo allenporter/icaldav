@@ -9,7 +9,7 @@ This document codifies the architectural vision, decoupled Intermediate Represen
 ### Current Bottlenecks
 In many legacy WebDAV implementations, HTTP request handlers parse XML payloads directly, mix business logic with web framework calls (`aiohttp.web`), and manually construct XML string outputs. This introduces several maintainability risks:
 * **Fragile Handlers**: Deeply nested `if/elif/else` blocks handling XML element tags inside web route handlers.
-* **Tight Serialization Coupling**: Inability to support alternative protocol formats (e.g. **jCal / RFC 7265** JSON iCalendar payloads or REST/GraphQL APIs) without rewriting handlers.
+* **Tight Serialization Coupling**: Inability to support alternative protocol or API layers (e.g. REST/JSON or CalDAV `application/jscalendar+json` content negotiation backed by `ical`) without rewriting handlers.
 * **Difficult Domain Testing**: Testing business logic requires creating HTTP webservers or matching raw XML string snapshots rather than inspecting clean domain objects.
 
 ---
@@ -24,7 +24,7 @@ To ensure strict decoupling, `icaldav` separates WebDAV request processing into 
                                           ▼
                       ┌───────────────────────────────────────┐
                       │    Layer 1: Protocol Decoders         │
-                      │    (Parses XML / jCal into Request IR)│
+                      │    (Parses XML / wire into Request IR)│
                       └───────────────────┬───────────────────┘
                                           │
                                           ▼ [Strongly-Typed Request IR]
@@ -36,12 +36,12 @@ To ensure strict decoupling, `icaldav` separates WebDAV request processing into 
                                           ▼ [Strongly-Typed Response IR]
                       ┌───────────────────────────────────────┐
                       │    Layer 3: Protocol Encoders         │
-                      │    (Renders Response IR to XML / jCal)│
+                      │    (Renders Response IR to XML / wire)│
                       └───────────────────────────────────────┘
 ```
 
-### Layer 1: Protocol Decoders (`icaldav/xml/` and `icaldav/jcal/`)
-* Responsible solely for unmarshalling incoming bytes (XML or JSON) into strongly-typed **Request IR** objects.
+### Layer 1: Protocol Decoders (`icaldav/xml/`)
+* Responsible solely for unmarshalling incoming WebDAV/CalDAV protocol bytes into strongly-typed **Request IR** objects.
 * Raises clean parsing exceptions (`InvalidXmlError`, `MalformedPayloadError`) before business logic is invoked.
 
 ### Layer 2: Core WebDAV Engine (`icaldav/engine/`)
@@ -49,8 +49,8 @@ To ensure strict decoupling, `icaldav` separates WebDAV request processing into 
 * Returns strongly-typed **Response IR** objects (`WebDavMultiStatus`, `WebDavResourceStatus`, `PropstatBlock`).
 * Can be tested in 100% pure Python domain tests with zero network or XML string matching overhead.
 
-### Layer 3: Protocol Encoders (`icaldav/xml/` and `icaldav/jcal/`)
-* Accepts Response IR objects and serializes them into the target wire format (WebDAV Multi-Status XML or jCal JSON).
+### Layer 3: Protocol Encoders (`icaldav/xml/`)
+* Accepts Response IR objects and serializes them into the target wire format (WebDAV Multi-Status XML). Calendar payload format conversion (e.g. iCalendar ↔ JSCalendar / RFC 8984) is delegated to `ical`.
 
 ---
 

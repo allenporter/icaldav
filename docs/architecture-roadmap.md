@@ -7,7 +7,7 @@ Progress tracking and task breakdown for decoupling WebDAV handlers from XML ser
 ## 1. Refactoring Goals
 1. **Decouple Handlers from XML**: Handlers in `icaldav/server/handlers/` MUST NOT import `xml.etree` or parse/format XML strings directly.
 2. **Introduce Core WebDAV Engine (`icaldav/engine/`)**: Pure domain logic operating on strongly-typed Request/Response IR dataclasses with **zero HTTP and zero XML dependencies**.
-3. **Pluggable Serialization**: Support swapping XML serializers (`icaldav/xml/`) for alternative wire formats (e.g. **jCal / RFC 7265** JSON iCalendar payloads).
+3. **Pluggable Serialization**: Keep XML framing (`icaldav/xml/`) decoupled from domain logic so alternative wire/API layers (e.g. REST/JSON or CalDAV `application/jscalendar+json` content negotiation backed by `ical`) can be added without modifying engine or handler logic.
 4. **Zero New Architecture Violations**: Enforce layer isolation using `./script/check-architecture` in CI.
 
 ---
@@ -46,9 +46,10 @@ Progress tracking and task breakdown for decoupling WebDAV handlers from XML ser
 - [x] **Clear Legacy Allowlist in `script/check-architecture`**:
   - Emptied `KNOWN_LEGACY_XML_HANDLERS` in `script/check-architecture`, enforcing 0 architecture violations across the entire codebase.
 
-### Phase 5: Alternative Serializer Readiness (jCal / RFC 7265)
-- [ ] **Validate Serializer Swap**:
-  - Implement prototype jCal encoder (`icaldav/jcal/`) to verify that `CoreWebDavEngine` IR objects render to JSON payloads without engine or handler changes.
+### Phase 5: JSCalendar Content Negotiation (Optional Future Work)
+- [ ] **CalDAV Content Negotiation (`application/jscalendar+json`)**:
+  - Once `ical` provides RFC 8984 models and iCalendar ↔ JSCalendar conversion, add optional CalDAV content negotiation (`CALDAV:supported-calendar-data`, `Accept`, `Content-Type`) without modifying `CoreWebDavEngine` domain logic.
+  - *(Note: jCal / RFC 7265 was explicitly dropped in favor of JSCalendar / RFC 8984 in `ical`.)*
 
 ---
 
@@ -60,4 +61,4 @@ Progress tracking and task breakdown for decoupling WebDAV handlers from XML ser
 | **Phase 2** | Core IR Engine (`icaldav/engine/`) | **100% Complete** |
 | **Phase 3** | Decoders & Encoders Refactoring (`icaldav/xml/`) | **100% Complete** |
 | **Phase 4** | Handler Refactoring & 0 Violations | **100% Complete** |
-| **Phase 5** | Alternative Serializer Readiness (jCal) | **0% (Optional)** |
+| **Phase 5** | JSCalendar Content Negotiation (via `ical`) | **0% (Optional, depends on `ical`)** |

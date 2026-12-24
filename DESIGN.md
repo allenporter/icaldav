@@ -215,6 +215,7 @@ Optional or auxiliary standards supported for enhanced discovery and compliance:
 - **[RFC 5689](https://datatracker.ietf.org/doc/html/rfc5689):** Extended `MKCOL` — Creating calendar collections via extended `MKCOL` requests.
 - **[RFC 7986](https://datatracker.ietf.org/doc/html/rfc7986):** iCalendar Component Extensions — Support for newer iCalendar properties like `COLOR`, `IMAGE`, `CONFERENCE` (delegated to `ical`).
 - **[RFC 8536](https://datatracker.ietf.org/doc/html/rfc8536):** Timezone Information Format (TZif) — (delegated to `ical`).
+- **[RFC 8984](https://datatracker.ietf.org/doc/html/rfc8984):** JSCalendar — Data models and iCalendar ↔ JSCalendar conversion delegated to `ical`; `icaldav` scope is limited to optional CalDAV `application/jscalendar+json` content negotiation (`CALDAV:supported-calendar-data`, `Accept`, `Content-Type`).
 
 ### Tier 3: Explicitly Excluded Standards (Out of Scope)
 These RFCs add massive complexity without benefitting local-first calendar synchronization or lightweight server routing:
@@ -222,3 +223,4 @@ These RFCs add massive complexity without benefitting local-first calendar synch
 - **[RFC 3744](https://datatracker.ietf.org/doc/html/rfc3744):** WebDAV Access Control List (ACL) — Multi-user hierarchical permission inheritance trees.
 - **[RFC 6352](https://datatracker.ietf.org/doc/html/rfc6352) / [RFC 4792](https://datatracker.ietf.org/doc/html/rfc4792):** CardDAV — VCard and contact synchronization.
 - **[RFC 7211](https://datatracker.ietf.org/doc/html/rfc7211):** CalDAV Managed Attachments — Server-side binary attachment management.
+- **[RFC 7265](https://datatracker.ietf.org/doc/html/rfc7265):** jCal — Legacy JSON syntax encoding of iCalendar; superseded by JSCalendar (RFC 8984).
