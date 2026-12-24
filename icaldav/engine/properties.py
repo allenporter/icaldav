@@ -9,7 +9,7 @@ RFC References:
 
 from __future__ import annotations
 
-from collections.abc import Callable, Collection, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Literal
 from urllib.parse import SplitResult, unquote
@@ -31,7 +31,9 @@ from icaldav.engine.models import (
     PrincipalSearchQuery,
     PropertyExpandSpec,
     PropertyValue,
+    PropfindMode,
     PropfindQuery,
+    PropfindRequest,
     PropstatBlock,
     ResourceKind,
     ResourceTarget,
@@ -68,8 +70,6 @@ type _PropertyResolver = Callable[[ResourceTarget], BasePropertyValue | None]
 MAX_EXPAND_PROPERTY_EXPANSIONS = 1024
 """Maximum total href expansion occurrences evaluated in a single DAV:expand-property REPORT."""
 
-_ACL_TAG = PropertyTag(DAV, DavProp.ACL)
-_CUPS_TAG = PropertyTag(DAV, DavProp.CURRENT_USER_PRIVILEGE_SET)
 _READ_PRIV = PropertyTag(DAV, DavPrivilege.READ)
 _READ_ACL_PRIV = PropertyTag(DAV, DavPrivilege.READ_ACL)
 _READ_CUPS_PRIV = PropertyTag(DAV, DavPrivilege.READ_CURRENT_USER_PRIVILEGE_SET)
@@ -307,7 +307,66 @@ PROPERTY_SPECS: dict[PropertyTag, PropertySpec] = {
 }
 
 
-def _resolve_all_props(ctx: ResourceTarget) -> dict[PropertyTag, PropertyValue]:
+def _granted_privileges_for_target(
+    ctx: ResourceTarget, *, caller_known: bool
+) -> set[PropertyTag]:
+    """Return effective privileges for the caller on `ctx` (fail-closed if unknown)."""
+    if not caller_known:
+        return set()
+    aces = ctx.acl if ctx.acl is not None else default_owner_acl(ctx.owner_href or None)
+    return set(
+        evaluate_privileges(
+            aces,
+            current_principal_href=ctx.principal_path,
+            owner_href=ctx.owner_href or None,
+            resource_href=ctx.href,
+        )
+    )
+
+
+def _is_restricted_prop_permitted(
+    spec: PropertySpec | None,
+    granted: set[PropertyTag] | None,
+    ctx: ResourceTarget,
+    *,
+    caller_known: bool,
+) -> tuple[bool, set[PropertyTag] | None]:
+    """Gate non-`DAV:read` properties lazily; `DAV:read` is enforced by the handler."""
+    if spec is None or spec.read_privilege == _READ_PRIV:
+        return True, granted
+    if granted is None:
+        granted = _granted_privileges_for_target(ctx, caller_known=caller_known)
+    return spec.read_privilege in granted, granted
+
+
+def _resolve_propnames(
+    ctx: ResourceTarget, *, caller_known: bool
+) -> dict[PropertyTag, PropertyValue | None]:
+    """List names of all defined live and dead properties without values (RFC 4918 §9.1)."""
+    propnames: dict[PropertyTag, PropertyValue | None] = {}
+    granted: set[PropertyTag] | None = None
+    for tag, spec in PROPERTY_SPECS.items():
+        if spec.resolver is None:
+            continue
+        allowed, granted = _is_restricted_prop_permitted(
+            spec, granted, ctx, caller_known=caller_known
+        )
+        if allowed and spec.resolver(ctx) is not None:
+            propnames[tag] = SpecialPropertyValue.NAME_ONLY
+    if ctx.custom_properties:
+        for tag in ctx.custom_properties:
+            if tag in propnames:
+                continue
+            allowed, granted = _is_restricted_prop_permitted(
+                PROPERTY_SPECS.get(tag), granted, ctx, caller_known=caller_known
+            )
+            if allowed:
+                propnames[tag] = SpecialPropertyValue.NAME_ONLY
+    return propnames
+
+
+def _collect_allprop_values(ctx: ResourceTarget) -> dict[PropertyTag, PropertyValue]:
+    """Collect standard live and dead properties included in `DAV:allprop`."""
     ok_props: dict[PropertyTag, PropertyValue] = {}
     for tag, spec in PROPERTY_SPECS.items():
         if not spec.include_in_allprop or spec.resolver is None:
@@ -321,6 +380,37 @@ def _resolve_all_props(ctx: ResourceTarget) -> dict[PropertyTag, PropertyValue]:
             if tag not in ok_props and (spec is None or spec.include_in_allprop):
                 ok_props[tag] = custom_val
     return ok_props
+
+
+def _resolve_all_props(
+    ctx: ResourceTarget,
+    include_props: Sequence[PropertyTag],
+    *,
+    caller_known: bool,
+) -> tuple[
+    dict[PropertyTag, PropertyValue],
+    dict[PropertyTag, PropertyValue | None],
+    dict[PropertyTag, PropertyValue | None],
+]:
+    ok_props = _collect_allprop_values(ctx)
+    forbidden_props: dict[PropertyTag, PropertyValue | None] = {}
+    err_props: dict[PropertyTag, PropertyValue | None] = {}
+    granted: set[PropertyTag] | None = None
+    for tag in include_props:
+        if tag in ok_props:
+            continue
+        allowed, granted = _is_restricted_prop_permitted(
+            PROPERTY_SPECS.get(tag), granted, ctx, caller_known=caller_known
+        )
+        if not allowed:
+            forbidden_props[tag] = None
+            continue
+        val = _resolve_single_prop(ctx, tag)
+        if val is not None:
+            ok_props[tag] = val
+        else:
+            err_props[tag] = None
+    return ok_props, forbidden_props, err_props
 
 
 def _required_privilege_for_prop(tag: PropertyTag) -> PropertyTag:
@@ -343,6 +433,23 @@ def required_privileges_for_props(
     return tuple(required)
 
 
+def required_privileges_for_propfind(
+    request: PropfindRequest,
+) -> tuple[PropertyTag, ...]:
+    """Return RFC 3744 Appendix B privileges required on the target for a PROPFIND request."""
+    if request.mode == PropfindMode.PROPNAME:
+        # Restricted properties are omitted from propname results rather than failing with 403.
+        return (_READ_PRIV,)
+    if request.mode == PropfindMode.ALLPROP:
+        extra = tuple(
+            priv
+            for priv in required_privileges_for_props(request.props)
+            if priv != _READ_PRIV
+        )
+        return (_READ_PRIV, *extra)
+    return required_privileges_for_props(request.props)
+
+
 def _resolve_single_prop(
     ctx: ResourceTarget, tag: PropertyTag
 ) -> BasePropertyValue | None:
@@ -359,7 +466,7 @@ def _resolve_single_prop(
 
 def _resolve_explicit_props(
     ctx: ResourceTarget,
-    requested_props: list[PropertyTag],
+    requested_props: Sequence[PropertyTag],
 ) -> tuple[dict[PropertyTag, PropertyValue], dict[PropertyTag, PropertyValue | None]]:
     ok_props: dict[PropertyTag, PropertyValue] = {}
     err_props: dict[PropertyTag, PropertyValue | None] = {}
@@ -374,18 +481,28 @@ def _resolve_explicit_props(
 
 def _evaluate_target(
     ctx: ResourceTarget,
-    requested_props: list[PropertyTag] | None,
+    request: PropfindRequest,
+    *,
+    caller_known: bool,
 ) -> WebDavResourceStatus:
     """Evaluate properties of a target resource context, returning a structured status block."""
-    if requested_props is None:
-        ok_props = _resolve_all_props(ctx)
-        err_props: dict[PropertyTag, PropertyValue | None] = {}
+    ok_props: Mapping[PropertyTag, PropertyValue | None]
+    forbidden_props: dict[PropertyTag, PropertyValue | None] = {}
+    err_props: dict[PropertyTag, PropertyValue | None] = {}
+    if request.mode == PropfindMode.PROPNAME:
+        ok_props = _resolve_propnames(ctx, caller_known=caller_known)
+    elif request.mode == PropfindMode.ALLPROP:
+        ok_props, forbidden_props, err_props = _resolve_all_props(
+            ctx, request.props, caller_known=caller_known
+        )
     else:
-        ok_props, err_props = _resolve_explicit_props(ctx, requested_props)
+        ok_props, err_props = _resolve_explicit_props(ctx, request.props)
 
     blocks = []
     if ok_props:
         blocks.append(PropstatBlock(status_code=200, properties=ok_props))
+    if forbidden_props:
+        blocks.append(PropstatBlock(status_code=403, properties=forbidden_props))
     if err_props:
         blocks.append(PropstatBlock(status_code=404, properties=err_props))
 
@@ -544,13 +661,15 @@ async def evaluate_propfind(
     resources: Sequence[CalendarResource] | None = None,
 ) -> WebDavMultiStatus:
     """Perform a logical WebDAV PROPFIND query against the storage layer."""
-    principal = await _safe_get_principal(principal_store, query.user_id)
-
-    include_locks = (
-        query.requested_props is None or _LOCKDISCOVERY_TAG in query.requested_props
+    caller_known, principal = await _resolve_caller_principal(
+        principal_store, query.user_id
     )
-    include_acl = query.requested_props is not None and (
-        _ACL_TAG in query.requested_props or _CUPS_TAG in query.requested_props
+    req = query.request
+    include_locks = req.mode == PropfindMode.ALLPROP or (
+        req.mode == PropfindMode.PROP and _LOCKDISCOVERY_TAG in req.props
+    )
+    include_acl = req.mode == PropfindMode.PROPNAME or any(
+        _required_privilege_for_prop(tag) != _READ_PRIV for tag in req.props
     )
     ctx = await _build_target_context(
         store,
@@ -563,7 +682,7 @@ async def evaluate_propfind(
         include_acl=include_acl,
     )
     responses: list[WebDavResourceStatus] = [
-        _evaluate_target(ctx, query.requested_props)
+        _evaluate_target(ctx, req, caller_known=caller_known)
     ]
 
     if query.depth > 0 and ctx.kind == ResourceKind.CALENDAR:
@@ -592,7 +711,9 @@ async def evaluate_propfind(
                 owner_href=owner_href,
                 active_locks=child_locks,
             )
-            responses.append(_evaluate_target(child_ctx, query.requested_props))
+            responses.append(
+                _evaluate_target(child_ctx, req, caller_known=caller_known)
+            )
 
     return WebDavMultiStatus(responses=responses)
 
@@ -662,6 +783,7 @@ async def evaluate_principal_search(
                     break
             principals = candidates or []
 
+    search_request = PropfindRequest(mode=PropfindMode.PROP, props=tuple(query.props))
     responses = [
         _evaluate_target(
             ResourceTarget(
@@ -671,7 +793,8 @@ async def evaluate_principal_search(
                 target_principal=p,
                 owner_href=owner_href,
             ),
-            query.props,
+            search_request,
+            caller_known=True,
         )
         for p in principals
     ]

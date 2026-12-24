@@ -20,9 +20,9 @@ sections:
 
       - id: "REQ-4918-9.1-3"
         summary: "Must support DAV:propname and DAV:allprop with DAV:include in PROPFIND requests."
-        status: "not_implemented"
-        maturity: "not_implemented"
-        details: "parse_propfind_request currently treats DAV:propname identically to DAV:allprop (returning values instead of empty property names) and ignores DAV:include."
+        status: "implemented"
+        maturity: "production_grade"
+        details: "parse_propfind_request validates DAV:propname, DAV:allprop with optional DAV:include, and DAV:prop per RFC 4918 §14.20/§17/Appendix A; evaluate_propfind returns empty property names for propname (omitting restricted properties the caller lacks privilege for) and merges DAV:include into allprop responses with 403/404 propstats as appropriate; verified by unit and handler tests."
 
   - id: "9.2"
     title: "PROPPATCH Method"

@@ -947,3 +947,39 @@ def test_expanded_property_skips_nested_dav_response_hrefs() -> None:
     assert log_el[0].findtext(qname(DAV, "status")) == "HTTP/1.1 200 OK"
     assert log_el[0].findtext(qname(DAV, "href")) == "/principals/alice/"
     assert log_el[1].findtext(qname(DAV, "status")) == "HTTP/1.1 403 Forbidden"
+
+
+def test_build_propfind_response_name_only_emits_empty_elements() -> None:
+    """200 OK propstat entries marked NAME_ONLY serialize as empty elements without text."""
+    ms = WebDavMultiStatus(
+        responses=[
+            WebDavResourceStatus(
+                href="/work/",
+                propstats=[
+                    PropstatBlock(
+                        status_code=200,
+                        properties={
+                            PropertyTag(
+                                DAV, DavProp.RESOURCETYPE
+                            ): SpecialPropertyValue.NAME_ONLY,
+                            PropertyTag(
+                                DAV, DavProp.DISPLAYNAME
+                            ): SpecialPropertyValue.NAME_ONLY,
+                            PropertyTag(
+                                CALDAV, CalDavProp.CALENDAR_DESCRIPTION
+                            ): SpecialPropertyValue.NAME_ONLY,
+                        },
+                    )
+                ],
+            )
+        ]
+    )
+    root = ET.fromstring(build_propfind_response_xml(ms))
+    prop = root.find(f".//{qname(DAV, 'prop')}")
+    assert prop is not None
+    assert [child.tag for child in prop] == [
+        qname(DAV, DavProp.RESOURCETYPE),
+        qname(DAV, DavProp.DISPLAYNAME),
+        qname(CALDAV, CalDavProp.CALENDAR_DESCRIPTION),
+    ]
+    assert all(len(child) == 0 and child.text is None for child in prop)

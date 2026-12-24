@@ -1,7 +1,9 @@
 """Unit tests for PROPFIND XML request generation and parsing."""
 
+import pytest
 from syrupy.assertion import SnapshotAssertion
 
+from icaldav.engine.models import PropfindMode, PropfindRequest
 from icaldav.store.types import PropertyTag
 from icaldav.xml.namespaces import CALDAV, DAV
 from icaldav.xml.propfind import build_propfind_xml, parse_propfind_request
@@ -30,29 +32,163 @@ def test_build_propfind_xml_qualified_props() -> None:
     assert b"calendar-data" in xml_bytes
 
 
-def test_parse_propfind_request() -> None:
-    """Test parsing PROPFIND request XML bodies."""
-    # Empty / no body
-    assert parse_propfind_request(b"") is None
-
-    # <allprop/> body
-    allprop_xml = (
-        b'<?xml version="1.0"?><d:propfind xmlns:d="DAV:"><d:allprop/></d:propfind>'
-    )
-    assert parse_propfind_request(allprop_xml) is None
-
-    # <prop> body with DAV and CalDAV properties
-    prop_xml = b"""<?xml version="1.0"?>
+@pytest.mark.parametrize(
+    ("xml_bytes", "expected"),
+    [
+        (b"", PropfindRequest(mode=PropfindMode.ALLPROP)),
+        (b"   \n\t ", PropfindRequest(mode=PropfindMode.ALLPROP)),
+        (
+            b'<?xml version="1.0"?><d:propfind xmlns:d="DAV:"><d:allprop/></d:propfind>',
+            PropfindRequest(mode=PropfindMode.ALLPROP),
+        ),
+        (
+            b'<?xml version="1.0"?><propfind xmlns="DAV:"><propname/></propfind>',
+            PropfindRequest(mode=PropfindMode.PROPNAME),
+        ),
+        (
+            b'<?xml version="1.0"?><d:propfind xmlns:d="DAV:"><d:propname></d:propname></d:propfind>',
+            PropfindRequest(mode=PropfindMode.PROPNAME),
+        ),
+        (
+            b'<?xml version="1.0"?><d:propfind xmlns:d="DAV:" xmlns:e="urn:ext"><d:propname/><e:leave-out>*boss*</e:leave-out></d:propfind>',
+            PropfindRequest(mode=PropfindMode.PROPNAME),
+        ),
+        (
+            b'<?xml version="1.0"?><d:propfind xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav"><d:allprop/><d:include><d:owner/><c:calendar-description/><d:owner/></d:include></d:propfind>',
+            PropfindRequest(
+                mode=PropfindMode.ALLPROP,
+                props=(
+                    PropertyTag(DAV, "owner"),
+                    PropertyTag(CALDAV, "calendar-description"),
+                ),
+            ),
+        ),
+        (
+            b'<?xml version="1.0"?><d:propfind xmlns:d="DAV:"><d:allprop/><d:include/></d:propfind>',
+            PropfindRequest(mode=PropfindMode.ALLPROP),
+        ),
+        (
+            b'<?xml version="1.0"?><d:propfind xmlns:d="DAV:" xmlns:e="urn:ext"><d:allprop/><e:ignored/><d:include><d:owner/></d:include></d:propfind>',
+            PropfindRequest(
+                mode=PropfindMode.ALLPROP,
+                props=(PropertyTag(DAV, "owner"),),
+            ),
+        ),
+        (
+            b'<?xml version="1.0"?><d:propfind xmlns:d="DAV:"><d:include><d:owner/></d:include><d:allprop/></d:propfind>',
+            PropfindRequest(
+                mode=PropfindMode.ALLPROP,
+                props=(PropertyTag(DAV, "owner"),),
+            ),
+        ),
+        (
+            b"""<?xml version="1.0"?>
 <d:propfind xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav">
     <d:prop>
         <d:resourcetype/>
         <d:owner/>
+        <d:resourcetype/>
         <c:calendar-home-set/>
     </d:prop>
-</d:propfind>"""
-    parsed = parse_propfind_request(prop_xml)
-    assert parsed == [
-        PropertyTag(DAV, "resourcetype"),
-        PropertyTag(DAV, "owner"),
-        PropertyTag(CALDAV, "calendar-home-set"),
-    ]
+</d:propfind>""",
+            PropfindRequest(
+                mode=PropfindMode.PROP,
+                props=(
+                    PropertyTag(DAV, "resourcetype"),
+                    PropertyTag(DAV, "owner"),
+                    PropertyTag(CALDAV, "calendar-home-set"),
+                ),
+            ),
+        ),
+        (
+            b'<?xml version="1.0"?><propfind xmlns="DAV:"><prop><displayname/></prop></propfind>',
+            PropfindRequest(
+                mode=PropfindMode.PROP,
+                props=(PropertyTag(DAV, "displayname"),),
+            ),
+        ),
+    ],
+    ids=[
+        "empty-body",
+        "whitespace-body",
+        "allprop",
+        "propname-default-ns",
+        "propname-explicit-close",
+        "propname-ignores-extension",
+        "allprop-include-dedup",
+        "allprop-empty-include",
+        "allprop-include-ignores-extension",
+        "include-before-allprop",
+        "prop-dedup",
+        "prop-default-ns",
+    ],
+)
+def test_parse_propfind_request(xml_bytes: bytes, expected: PropfindRequest) -> None:
+    """parse_propfind_request parses all RFC 4918 §14.20 forms and ignores non-DAV extensions."""
+    assert parse_propfind_request(xml_bytes) == expected
+
+
+@pytest.mark.parametrize(
+    "xml_bytes",
+    [
+        b'<wrong xmlns="urn:other"><allprop/></wrong>',
+        b'<propfind xmlns="urn:other"><propname/></propfind>',
+        b'<d:propfind xmlns:d="DAV:"/>',
+        b'<d:propfind xmlns:d="DAV:" xmlns:e="urn:ext"><e:expired-props/></d:propfind>',
+        b'<d:propfind xmlns:d="DAV:"><d:expired-props/></d:propfind>',
+        b'<d:propfind xmlns:d="DAV:">text<d:allprop/></d:propfind>',
+        b'<d:propfind xmlns:d="DAV:"><d:allprop/><d:propname/></d:propfind>',
+        b'<d:propfind xmlns:d="DAV:"><d:allprop/><d:prop><d:displayname/></d:prop></d:propfind>',
+        b'<d:propfind xmlns:d="DAV:"><d:propname/><d:include><d:owner/></d:include></d:propfind>',
+        b'<d:propfind xmlns:d="DAV:"><d:prop><d:displayname/></d:prop><d:include><d:owner/></d:include></d:propfind>',
+        b'<d:propfind xmlns:d="DAV:"><d:include><d:owner/></d:include></d:propfind>',
+        b'<d:propfind xmlns:d="DAV:"><d:allprop/><d:include/><d:include/></d:propfind>',
+        b'<d:propfind xmlns:d="DAV:"><d:allprop/><d:allprop/></d:propfind>',
+        b'<d:propfind xmlns:d="DAV:"><d:propname><d:displayname/></d:propname></d:propfind>',
+        b'<d:propfind xmlns:d="DAV:"><d:propname>text</d:propname></d:propfind>',
+        b'<d:propfind xmlns:d="DAV:"><d:allprop><d:displayname/></d:allprop></d:propfind>',
+        b'<d:propfind xmlns:d="DAV:"><d:allprop/><d:include>text</d:include></d:propfind>',
+        b'<d:propfind xmlns:d="DAV:"><d:allprop/><d:include><d:owner/>tail</d:include></d:propfind>',
+        b'<d:propfind xmlns:d="DAV:"><d:allprop/><d:include><d:owner>value</d:owner></d:include></d:propfind>',
+        b'<d:propfind xmlns:d="DAV:"><d:prop><d:displayname>value</d:displayname></d:prop></d:propfind>',
+        b'<d:propfind xmlns:d="DAV:"><d:prop><foo/></d:prop></d:propfind>',
+        b'<d:propfind xmlns:d="DAV:"><d:allprop/><d:include><foo/></d:include></d:propfind>',
+    ],
+    ids=[
+        "wrong-root-tag",
+        "wrong-root-namespace",
+        "empty-propfind",
+        "only-unknown-extension",
+        "unknown-dav-child",
+        "propfind-text",
+        "allprop-and-propname",
+        "allprop-and-prop",
+        "propname-and-include",
+        "prop-and-include",
+        "include-alone",
+        "duplicate-include",
+        "duplicate-allprop",
+        "propname-with-child",
+        "propname-with-text",
+        "allprop-with-child",
+        "include-with-text",
+        "include-mixed-content",
+        "include-child-with-value",
+        "prop-child-with-value",
+        "prop-unqualified-tag",
+        "include-unqualified-tag",
+    ],
+)
+def test_parse_propfind_request_rejects_invalid_grammar(xml_bytes: bytes) -> None:
+    """Invalid PROPFIND XML forms raise ValueError per RFC 4918 §14.20 and Appendix A."""
+    with pytest.raises(ValueError):
+        parse_propfind_request(xml_bytes)
+
+
+def test_propfind_request_rejects_propname_with_props() -> None:
+    """PropfindRequest rejects combining PROPNAME mode with property tags."""
+    with pytest.raises(ValueError, match="propname"):
+        PropfindRequest(
+            mode=PropfindMode.PROPNAME,
+            props=(PropertyTag(DAV, "displayname"),),
+        )

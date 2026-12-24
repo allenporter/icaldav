@@ -167,6 +167,12 @@ class DavTag(StrEnum):
     ALLPROP = "allprop"
     """Requests all dead and live properties in PROPFIND. RFC 4918 §14.2."""
 
+    INCLUDE = "include"
+    """Requests additional live properties alongside DAV:allprop. RFC 4918 §14.8."""
+
+    PROPNAME = "propname"
+    """Requests only the names of all properties defined on a resource. RFC 4918 §14.21."""
+
     PROPERTYUPDATE = "propertyupdate"
     """PROPPATCH request root element. RFC 4918 §14.19."""
 
