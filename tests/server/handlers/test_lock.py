@@ -196,7 +196,9 @@ async def test_propfind_allprop_includes_lock_properties() -> None:
 
 async def test_unlock_and_refresh_acl_semantics() -> None:
     p_store = InMemoryPrincipalStore(principals=[_ALICE, _BOB])
-    app = create_app(MemoryStore(), principal_store=p_store)
+    app = create_app(
+        MemoryStore(), principal_store=p_store, owner_href=_ALICE.principal_path
+    )
     app.middlewares.append(_user_mw)
     try:
         async with TestClient(TestServer(app)) as client:
@@ -261,7 +263,9 @@ async def test_creator_can_unlock_without_unlock_privilege_but_not_lock_without_
     None
 ):
     p_store = InMemoryPrincipalStore(principals=[_ALICE, _BOB])
-    app = create_app(MemoryStore(), principal_store=p_store)
+    app = create_app(
+        MemoryStore(), principal_store=p_store, owner_href=_ALICE.principal_path
+    )
     app.middlewares.append(_user_mw)
     try:
         async with TestClient(TestServer(app)) as client:
@@ -358,7 +362,9 @@ async def test_lock_refresh_percent_encoded_tag_and_userinfo_rejected() -> None:
 
 async def test_anonymous_lock_refresh_denied_and_authz_precedes_token_lookup() -> None:
     p_store = InMemoryPrincipalStore(principals=[_ALICE, _BOB])
-    app = create_app(MemoryStore(), principal_store=p_store)
+    app = create_app(
+        MemoryStore(), principal_store=p_store, owner_href=_ALICE.principal_path
+    )
     app.middlewares.append(_user_mw)
     try:
         async with TestClient(TestServer(app)) as client:

@@ -42,6 +42,7 @@ from icaldav.server.access import (
     current_user,
     filter_hrefs_by_privileges,
     has_any_privilege,
+    resolve_owner_href,
 )
 from icaldav.server.context import ServerContext
 from icaldav.server.http import (
@@ -203,11 +204,13 @@ class ReportHandler:
             properties=specs,
             user_id=current_user(request),
         )
+        owner_href = await resolve_owner_href(self.ctx)
         try:
             multistatus = await evaluate_expand_property(
                 self.ctx.store,
                 self.ctx.principal_store,
                 query,
+                owner_href=owner_href,
                 max_resource_size=self.ctx.max_resource_size,
                 origin=request_origin(request),
                 resources=child_resources,
@@ -369,7 +372,10 @@ class ReportHandler:
             props=parsed.props,
             user_id=current_user(request),
         )
-        multistatus = await evaluate_principal_search(self.ctx.principal_store, query)
+        owner_href = await resolve_owner_href(self.ctx)
+        multistatus = await evaluate_principal_search(
+            self.ctx.principal_store, query, owner_href=owner_href
+        )
         return xml_response(build_propfind_response_xml(multistatus))
 
     async def _handle_calendar_query(

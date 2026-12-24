@@ -101,7 +101,7 @@ _TestClient = TestClient[web.Request, web.Application]
 async def _multi_user_client() -> AsyncGenerator[_TestClient]:
     store = MemoryStore()
     ps = InMemoryPrincipalStore(principals=[_ALICE, _BOB])
-    app = create_app(store, principal_store=ps)
+    app = create_app(store, principal_store=ps, owner_href=_ALICE.principal_path)
     app.middlewares.append(_user_middleware)
     async with TestClient(TestServer(app)) as client:
         yield client

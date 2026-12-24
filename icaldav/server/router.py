@@ -26,6 +26,16 @@ from icaldav.xml.namespaces import DEFAULT_MAX_RESOURCE_SIZE
 from icaldav.xml.report import DEFAULT_MAX_MULTIGET_HREFS
 
 
+def _normalize_owner_href(owner_href: str | None) -> str | None:
+    """Validate and normalize an optional owner principal path."""
+    if owner_href is None:
+        return None
+    stripped = owner_href.strip().strip("/")
+    if not stripped:
+        raise ValueError("owner_href must be a non-empty principal path")
+    return f"/{stripped}/"
+
+
 class CalDavRouter:
     """Embeddable CalDAV server router producing an aiohttp.web.Application.
 
@@ -44,6 +54,7 @@ class CalDavRouter:
         client_max_size: int = DEFAULT_MAX_RESOURCE_SIZE,
         auth: HttpAuthConfig | None = None,
         default_user: str | None = None,
+        owner_href: str | None = None,
     ) -> None:
         """Initialize router with storage, principal resolution, auth, and size limits.
 
@@ -62,6 +73,10 @@ class CalDavRouter:
             auth: Optional HTTP Basic/Bearer authentication configuration.
             default_user: Optional user ID assigned to unauthenticated requests for
                 single-user local/dev servers. Mutually exclusive with `auth`.
+            owner_href: Optional principal URL path owning resources that have no
+                explicit ACL (e.g. `"/principals/alice/"`). Defaults to the
+                `default_user` principal when `default_user` is set, or `None`
+                (fail-closed) otherwise.
         """
         if max_resource_size is not None and max_resource_size <= 0:
             raise ValueError(
@@ -83,12 +98,15 @@ class CalDavRouter:
             raise ValueError("Cannot combine auth with default_user")
         if default_user is not None and not default_user.strip():
             raise ValueError("default_user must be a non-empty user ID")
+        normalized_owner_href = _normalize_owner_href(owner_href)
         resolved_principal_store = principal_store or InMemoryPrincipalStore()
         self.ctx = ServerContext(
             store=store,
             principal_store=resolved_principal_store,
             max_resource_size=max_resource_size,
             max_multiget_hrefs=max_multiget_hrefs,
+            owner_href=normalized_owner_href,
+            default_user=default_user,
         )
         self.store = store
         self.principal_store = resolved_principal_store
@@ -97,6 +115,7 @@ class CalDavRouter:
         self.client_max_size = client_max_size
         self.auth = auth
         self.default_user = default_user
+        self.owner_href = normalized_owner_href
         self.propfind_handler = PropfindHandler(self.ctx)
         self.report_handler = ReportHandler(self.ctx)
         self.resource_handler = ResourceHandler(self.ctx)
@@ -172,11 +191,12 @@ def create_app(
     client_max_size: int = DEFAULT_MAX_RESOURCE_SIZE,
     auth: HttpAuthConfig | None = None,
     default_user: str | None = None,
+    owner_href: str | None = None,
 ) -> web.Application:
     """Instantiate a CalDavRouter aiohttp.web.Application for `store`.
 
     See `CalDavRouter.__init__` for `max_resource_size`, `max_multiget_hrefs`,
-    `client_max_size`, `auth`, and `default_user` semantics.
+    `client_max_size`, `auth`, `default_user`, and `owner_href` semantics.
     """
     return CalDavRouter(
         store,
@@ -186,4 +206,5 @@ def create_app(
         client_max_size=client_max_size,
         auth=auth,
         default_user=default_user,
+        owner_href=owner_href,
     ).create_app()

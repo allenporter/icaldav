@@ -51,14 +51,13 @@ async def harness(request: pytest.FixtureRequest) -> AsyncGenerator[ComplianceHa
 
     if request.param == "memory":
         store: LocalStore = MemoryStore()
-        principal_store: PrincipalStore = InMemoryPrincipalStore(
-            principals=principals, default_user_id="alice"
-        )
+        principal_store: PrincipalStore = InMemoryPrincipalStore(principals=principals)
     elif request.param == "sqlite":
         store = SQLiteStore(":memory:")
-        principal_store = SQLitePrincipalStore(
-            ":memory:", default_user_id="alice", initial_principals=principals
-        )
+        sqlite_ps = SQLitePrincipalStore(":memory:")
+        for p in principals:
+            await sqlite_ps.add_principal(p)
+        principal_store = sqlite_ps
     else:
         raise ValueError(f"Unknown backend: {request.param}")
 

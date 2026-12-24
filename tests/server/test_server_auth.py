@@ -85,7 +85,12 @@ async def test_basic_auth_utf8_and_snapshot_isolation() -> None:
     users["alice"] = "mutated"
 
     ps = InMemoryPrincipalStore(principals=[_ALICE])
-    app = create_app(MemoryStore(), principal_store=ps, auth=auth)
+    app = create_app(
+        MemoryStore(),
+        principal_store=ps,
+        auth=auth,
+        owner_href=_ALICE.principal_path,
+    )
     async with TestClient(TestServer(app)) as client:
         # Missing credentials -> 401 with escaped realm and charset="UTF-8"
         unauth = await client.request("PROPFIND", "/")
@@ -142,7 +147,12 @@ async def test_bearer_and_dual_scheme_challenges() -> None:
     tokens["tok-123"] = "mutated"
 
     ps = InMemoryPrincipalStore(principals=[_ALICE])
-    app = create_app(MemoryStore(), principal_store=ps, auth=auth)
+    app = create_app(
+        MemoryStore(),
+        principal_store=ps,
+        auth=auth,
+        owner_href=_ALICE.principal_path,
+    )
     async with TestClient(TestServer(app)) as client:
         # Missing auth -> two separate headers, NO error="invalid_token"
         unauth = await client.request("PROPFIND", "/")
@@ -212,7 +222,12 @@ async def test_malformed_authorization_always_returns_401_even_when_allow_anonym
         allow_anonymous=True,
     )
     ps = InMemoryPrincipalStore(principals=[_ALICE])
-    app = create_app(MemoryStore(), principal_store=ps, auth=auth)
+    app = create_app(
+        MemoryStore(),
+        principal_store=ps,
+        auth=auth,
+        owner_href=_ALICE.principal_path,
+    )
     async with TestClient(TestServer(app)) as client:
         resp = await client.request(
             "PROPFIND", "/", headers={"Authorization": auth_header}
@@ -224,7 +239,12 @@ async def test_duplicate_authorization_headers_and_single_scheme_mismatch() -> N
     """Duplicate Authorization headers and unconfigured schemes return 401 without wrong challenges."""
     auth = HttpAuthConfig(basic_verifier=dict_basic_verifier({"alice": "secret"}))
     ps = InMemoryPrincipalStore(principals=[_ALICE])
-    app = create_app(MemoryStore(), principal_store=ps, auth=auth)
+    app = create_app(
+        MemoryStore(),
+        principal_store=ps,
+        auth=auth,
+        owner_href=_ALICE.principal_path,
+    )
     async with TestClient(TestServer(app)) as client:
         dup = await client.request(
             "PROPFIND",
@@ -288,7 +308,12 @@ async def test_allow_anonymous_passes_options_and_evaluates_unauthenticated_acl(
         allow_anonymous=True,
     )
     ps = InMemoryPrincipalStore(principals=[_ALICE])
-    app = create_app(MemoryStore(), principal_store=ps, auth=auth)
+    app = create_app(
+        MemoryStore(),
+        principal_store=ps,
+        auth=auth,
+        owner_href=_ALICE.principal_path,
+    )
     async with TestClient(TestServer(app)) as client:
         assert (await client.options("/")).status == 200
         # Default ACL grants only /principals/alice/ -> unauthenticated PROPFIND gets 403
@@ -339,7 +364,12 @@ async def test_caldav_client_interop_with_basic_and_bearer_auth() -> None:
         realm="Interop",
     )
     ps = InMemoryPrincipalStore(principals=[_ALICE])
-    app = create_app(MemoryStore(), principal_store=ps, auth=auth)
+    app = create_app(
+        MemoryStore(),
+        principal_store=ps,
+        auth=auth,
+        owner_href=_ALICE.principal_path,
+    )
     async with TestServer(app) as server:
         url = str(server.make_url("/"))
 

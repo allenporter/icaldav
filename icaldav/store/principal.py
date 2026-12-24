@@ -8,7 +8,16 @@ RFC References:
 
 from __future__ import annotations
 
-from icaldav.store.sqlite_principal import _SQLitePrincipalStoreBase
+from collections.abc import Sequence
+
+import aiosqlite
+
+from icaldav.store.sqlite import _transaction_scope
+from icaldav.store.sqlite_principal import (
+    _UPSERT_PRINCIPAL_SQL,
+    SQLitePrincipalStore,
+    _normalize_principal_path,
+)
 from icaldav.store.types import PrincipalInfo, PrincipalStore
 
 _DEFAULT_PRINCIPAL = PrincipalInfo(
@@ -20,45 +29,31 @@ _DEFAULT_PRINCIPAL = PrincipalInfo(
 )
 
 
-class InMemoryPrincipalStore(_SQLitePrincipalStoreBase):
-    """In-memory principal store backed by an inline SQLite ``:memory:`` database."""
+class InMemoryPrincipalStore(SQLitePrincipalStore):
+    """In-memory principal store backed by an inline SQLite `:memory:` database."""
 
-    def __init__(
-        self,
-        principals: list[PrincipalInfo] | None = None,
-        default_user_id: str | None = None,
-    ) -> None:
-        """Initialize store with optional list of principals and default user ID."""
-        if principals:
-            initial = list(principals)
-            effective_default = default_user_id or initial[0].user_id
-        else:
-            initial = [_DEFAULT_PRINCIPAL]
-            effective_default = "user"
-        super().__init__(
-            db_path=":memory:",
-            default_user_id=effective_default,
-            initial_principals=initial,
+    def __init__(self, principals: Sequence[PrincipalInfo] | None = None) -> None:
+        """Initialize store with an optional sequence of principals."""
+        super().__init__(db_path=":memory:")
+        self._principals = (
+            [_DEFAULT_PRINCIPAL] if principals is None else list(principals)
         )
 
-    @classmethod
-    def create_single_user(
-        cls,
-        user_id: str = "user",
-        principal_path: str = "/principals/user/",
-        calendar_home_path: str = "/",
-        email: str = "mailto:user@localhost",
-        display_name: str | None = None,
-    ) -> InMemoryPrincipalStore:
-        """Factory method creating a single-user in-memory principal store."""
-        p = PrincipalInfo(
-            user_id=user_id,
-            principal_path=principal_path,
-            calendar_home_path=calendar_home_path,
-            email=email,
-            display_name=display_name,
-        )
-        return cls(principals=[p], default_user_id=user_id)
+    async def _on_connect(self, conn: aiosqlite.Connection) -> None:
+        if not self._principals:
+            return
+        async with _transaction_scope(conn, immediate=True):
+            for p in self._principals:
+                await conn.execute(
+                    _UPSERT_PRINCIPAL_SQL,
+                    (
+                        p.user_id,
+                        _normalize_principal_path(p.principal_path),
+                        p.calendar_home_path,
+                        p.email,
+                        p.display_name,
+                    ),
+                )
 
 
 __all__ = ["InMemoryPrincipalStore", "PrincipalInfo", "PrincipalStore"]

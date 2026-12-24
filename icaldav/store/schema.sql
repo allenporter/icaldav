@@ -35,8 +35,7 @@ CREATE TABLE IF NOT EXISTS principals (
     principal_path TEXT NOT NULL,
     calendar_home_path TEXT NOT NULL,
     email TEXT NOT NULL,
-    display_name TEXT,
-    is_default INTEGER NOT NULL DEFAULT 0
+    display_name TEXT
 );
 
 CREATE INDEX IF NOT EXISTS idx_resources_collection_token ON resources(collection_path, token_id);

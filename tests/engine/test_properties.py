@@ -446,7 +446,7 @@ async def test_evaluate_expand_property_multi_hop_and_target_principal_isolation
         display_name="Bob",
     )
     store = MemoryStore()
-    p_store = InMemoryPrincipalStore(principals=[alice, bob], default_user_id="alice")
+    p_store = InMemoryPrincipalStore(principals=[alice, bob])
     await store.create_collection(CollectionPath.parse("/work/"))
     read_acl = serialize_acl(
         [
@@ -486,7 +486,9 @@ async def test_evaluate_expand_property_multi_hop_and_target_principal_isolation
         ),
         user_id="bob",
     )
-    ms = await evaluate_expand_property(store, p_store, query)
+    ms = await evaluate_expand_property(
+        store, p_store, query, owner_href="/principals/alice/"
+    )
     owner_val = ms.responses[0].propstats[0].properties[PropertyTag(DAV, DavProp.OWNER)]
     assert isinstance(owner_val, ExpandedPropertyValue)
     alice_status = owner_val.expanded_hrefs["/principals/alice/"]
@@ -515,7 +517,7 @@ async def test_evaluate_expand_property_handles_empty_cycles_external_missing_an
         display_name="Alice",
     )
     store = MemoryStore()
-    p_store = InMemoryPrincipalStore(principals=[alice], default_user_id="alice")
+    p_store = InMemoryPrincipalStore(principals=[alice])
     await store.create_collection(CollectionPath.parse("/work/"))
     await store.set_properties(
         CollectionPath.parse("/work/"),
@@ -541,6 +543,7 @@ async def test_evaluate_expand_property_handles_empty_cycles_external_missing_an
         store,
         p_store,
         ExpandPropertyQuery(href="/work/", depth=0, properties=(), user_id="alice"),
+        owner_href="/principals/alice/",
     )
     assert [ps.status_code for ps in empty_ms.responses[0].propstats] == [200]
     assert empty_ms.responses[0].propstats[0].properties == {}
@@ -561,6 +564,7 @@ async def test_evaluate_expand_property_handles_empty_cycles_external_missing_an
             ),
             user_id="alice",
         ),
+        owner_href="/principals/alice/",
     )
     links_val = (
         links_ms.responses[0].propstats[0].properties[PropertyTag("urn:x", "links")]
@@ -599,6 +603,7 @@ async def test_evaluate_expand_property_handles_empty_cycles_external_missing_an
             ),
             user_id="alice",
         ),
+        owner_href="/principals/alice/",
     )
     outer_owner = (
         cycle_ms.responses[0].propstats[0].properties[PropertyTag(DAV, DavProp.OWNER)]
@@ -698,6 +703,7 @@ async def test_evaluate_expand_property_enforces_expansion_budget() -> None:
                 ),
                 user_id="user",
             ),
+            owner_href="/principals/user/",
         )
 
 
@@ -731,6 +737,7 @@ async def test_propfind_principals_collection_and_unknown_principal() -> None:
                 requested_props=[PropertyTag(DAV, DavProp.RESOURCETYPE)],
                 user_id="user",
             ),
+            owner_href="/principals/user/",
         )
 
 
@@ -751,7 +758,7 @@ async def test_evaluate_principal_search_preserves_caller_and_owner() -> None:
         email="mailto:bob@example.com",
         display_name="Bob",
     )
-    p_store = InMemoryPrincipalStore(principals=[alice, bob], default_user_id="alice")
+    p_store = InMemoryPrincipalStore(principals=[alice, bob])
     ms = await evaluate_principal_search(
         p_store,
         PrincipalSearchQuery(
@@ -763,6 +770,7 @@ async def test_evaluate_principal_search_preserves_caller_and_owner() -> None:
             ],
             user_id="alice",
         ),
+        owner_href="/principals/alice/",
     )
     props = ms.responses[0].propstats[0].properties
     assert props[PropertyTag(DAV, DavProp.DISPLAYNAME)] == "Bob"
@@ -770,3 +778,22 @@ async def test_evaluate_principal_search_preserves_caller_and_owner() -> None:
         props[PropertyTag(DAV, DavProp.CURRENT_USER_PRINCIPAL)] == "/principals/alice/"
     )
     assert props[PropertyTag(DAV, DavProp.OWNER)] == "/principals/alice/"
+
+
+@pytest.mark.asyncio
+async def test_evaluate_propfind_owner_requires_explicit_owner_href() -> None:
+    """evaluate_propfind uses explicit owner_href and does not infer owner from caller user_id."""
+    store = MemoryStore()
+    p_store = InMemoryPrincipalStore()
+    owner_tag = PropertyTag(DAV, "owner")
+    query = PropfindQuery(
+        href="/", depth=0, requested_props=[owner_tag], user_id="user"
+    )
+
+    unowned = await evaluate_propfind(store, p_store, query)
+    assert unowned.responses[0].propstats[0].properties[owner_tag] == ""
+
+    owned = await evaluate_propfind(
+        store, p_store, query, owner_href="/principals/alice/"
+    )
+    assert owned.responses[0].propstats[0].properties[owner_tag] == "/principals/alice/"
