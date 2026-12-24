@@ -1,0 +1,945 @@
+"""Unit and loopback tests for CalDavClient HTTP autodiscovery (RFC 6764 / 5397 / 4791)."""
+
+import xml.etree.ElementTree as ET
+from collections.abc import AsyncGenerator, Awaitable, Callable
+from contextlib import asynccontextmanager
+
+import aiohttp
+import pytest
+from aiohttp import web
+from aiohttp.test_utils import TestClient, TestServer
+
+from icaldav.client.auth import AuthProvider, BasicAuth
+from icaldav.client.client import (
+    CalDavClient,
+    CalendarInfo,
+    _discovery_targets,
+    _parse_http_url,
+    _resolve_discovery_url,
+)
+from icaldav.client.exceptions import CalDavAuthError, CalDavError
+from icaldav.server.auth import HttpAuthConfig, dict_basic_verifier
+from icaldav.server.router import create_app
+from icaldav.store.memory import MemoryStore
+from icaldav.store.principal import InMemoryPrincipalStore
+from icaldav.store.types import PrincipalInfo
+from icaldav.xml.namespaces import DAV
+
+_MULTISTATUS_NS = 'xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav"'
+
+
+def _multistatus(*responses: str) -> web.Response:
+    body = (
+        f'<?xml version="1.0" encoding="utf-8"?>'
+        f"<d:multistatus {_MULTISTATUS_NS}>{''.join(responses)}</d:multistatus>"
+    )
+    return web.Response(
+        status=207,
+        body=body.encode("utf-8"),
+        content_type="application/xml",
+    )
+
+
+def _prop_response(href: str, ok_xml: str, err_xml: str = "") -> str:
+    err_block = (
+        f"<d:propstat><d:prop>{err_xml}</d:prop>"
+        f"<d:status>HTTP/1.1 404 Not Found</d:status></d:propstat>"
+        if err_xml
+        else ""
+    )
+    return (
+        f"<d:response><d:href>{href}</d:href>"
+        f"<d:propstat><d:prop>{ok_xml}</d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat>"
+        f"{err_block}</d:response>"
+    )
+
+
+@asynccontextmanager
+async def _client_for(
+    app: web.Application, *, auth: AuthProvider | None = None
+) -> AsyncGenerator[tuple[CalDavClient, str]]:
+    async with (
+        TestServer(app) as server,
+        TestClient(server) as test_client,
+        CalDavClient(session=test_client.session, auth=auth) as client,
+    ):
+        yield client, str(server.make_url("")).rstrip("/")
+
+
+def _make_full_discovery_app(
+    *,
+    redirect_status: int = 301,
+    well_known_location: str = "/dav/",
+    principal_href: str = "/principals/alice/",
+    home_hrefs: list[str] | None = None,
+    calendars_xml: str | None = None,
+) -> tuple[web.Application, list[tuple[str, str, str | None]]]:
+    """Build a minimal fake CalDAV server recording `(method, path, depth)`."""
+    recorded: list[tuple[str, str, str | None]] = []
+    homes = home_hrefs if home_hrefs is not None else ["/calendars/alice/"]
+    cal_items = (
+        calendars_xml
+        if calendars_xml is not None
+        else (
+            _prop_response(
+                "/calendars/alice/",
+                "<d:resourcetype><d:collection/></d:resourcetype><d:displayname>Home</d:displayname>",
+            )
+            + _prop_response(
+                "/calendars/alice/work/",
+                "<d:resourcetype><d:collection/><c:calendar/></d:resourcetype>"
+                "<d:displayname>Work</d:displayname>"
+                "<c:calendar-description>Work events</c:calendar-description>",
+            )
+            + _prop_response(
+                "/calendars/alice/empty-meta/",
+                "<d:resourcetype><d:collection/><c:calendar/></d:resourcetype>"
+                "<d:displayname/>"
+                "<c:calendar-description/>",
+            )
+            + _prop_response(
+                "/calendars/alice/event.ics",
+                "<d:resourcetype/><d:displayname>Event</d:displayname>",
+            )
+        )
+    )
+
+    async def handle_well_known(request: web.Request) -> web.Response:
+        recorded.append((request.method, request.path, request.headers.get("Depth")))
+        return web.Response(
+            status=redirect_status, headers={"Location": well_known_location}
+        )
+
+    async def handle_dav(request: web.Request) -> web.Response:
+        recorded.append((request.method, request.path, request.headers.get("Depth")))
+        root = ET.fromstring(await request.read())
+        assert root.find(f".//{{{DAV}}}current-user-principal") is not None
+        return _multistatus(
+            _prop_response(
+                "/dav/",
+                f"<d:current-user-principal><d:href>{principal_href}</d:href></d:current-user-principal>",
+            )
+        )
+
+    async def handle_principal(request: web.Request) -> web.Response:
+        recorded.append((request.method, request.path, request.headers.get("Depth")))
+        href_tags = "".join(f"<d:href>{h}</d:href>" for h in homes)
+        return _multistatus(
+            _prop_response(
+                "/principals/alice/",
+                f"<c:calendar-home-set>{href_tags}</c:calendar-home-set>",
+            )
+        )
+
+    async def handle_home(request: web.Request) -> web.Response:
+        recorded.append((request.method, request.path, request.headers.get("Depth")))
+        return _multistatus(cal_items)
+
+    app = web.Application()
+    app.router.add_route("PROPFIND", "/.well-known/caldav", handle_well_known)
+    app.router.add_route("PROPFIND", "/dav/", handle_dav)
+    app.router.add_route("PROPFIND", "/principals/alice/", handle_principal)
+    app.router.add_route("PROPFIND", "/calendars/alice/", handle_home)
+    return app, recorded
+
+
+class _CountingAuth(AuthProvider):
+    """Test AuthProvider counting how many times headers are requested."""
+
+    def __init__(self, header: str) -> None:
+        self.header = header
+        self.calls = 0
+
+    async def get_auth_header(
+        self, session: aiohttp.ClientSession | None = None
+    ) -> str:
+        self.calls += 1
+        return self.header
+
+
+@pytest.mark.parametrize("status", [301, 302, 303, 307, 308])
+async def test_discover_calendars_follows_redirects_preserving_propfind(
+    status: int,
+) -> None:
+    """Discovery follows 301/302/303/307/308 redirects while keeping PROPFIND and Depth."""
+    app, recorded = _make_full_discovery_app(redirect_status=status)
+    async with _client_for(app) as (client, base):
+        calendars = await client.discover_calendars(base)
+        assert calendars == [
+            CalendarInfo(
+                url=f"{base}/calendars/alice/work/",
+                displayname="Work",
+                description="Work events",
+            ),
+            CalendarInfo(
+                url=f"{base}/calendars/alice/empty-meta/",
+                displayname=None,
+                description=None,
+            ),
+        ]
+        assert recorded == [
+            ("PROPFIND", "/.well-known/caldav", "0"),
+            ("PROPFIND", "/dav/", "0"),
+            ("PROPFIND", "/principals/alice/", "0"),
+            ("PROPFIND", "/calendars/alice/", "1"),
+        ]
+
+
+async def test_discover_calendars_deduplicates_homes_and_calendars() -> None:
+    """Equivalent home-set hrefs are fetched once and duplicate calendars are returned once."""
+    home_a_hits = 0
+
+    async def handle_dav(request: web.Request) -> web.Response:
+        return _multistatus(
+            _prop_response(
+                "/dav/",
+                "<d:current-user-principal><d:href>/principals/alice/</d:href></d:current-user-principal>",
+            )
+        )
+
+    async def handle_principal(request: web.Request) -> web.Response:
+        return _multistatus(
+            _prop_response(
+                "/principals/alice/",
+                "<c:calendar-home-set>"
+                "<d:href>/calendars/alice/</d:href>"
+                "<d:href>/calendars/alice</d:href>"
+                "<d:href>/calendars/shared/</d:href>"
+                "</c:calendar-home-set>",
+            )
+        )
+
+    async def handle_alice_home(request: web.Request) -> web.Response:
+        nonlocal home_a_hits
+        home_a_hits += 1
+        return _multistatus(
+            _prop_response(
+                "/calendars/alice/work/",
+                "<d:resourcetype><d:collection/><c:calendar/></d:resourcetype><d:displayname>Work</d:displayname>",
+            )
+        )
+
+    async def handle_shared_home(request: web.Request) -> web.Response:
+        return _multistatus(
+            _prop_response(
+                "/calendars/alice/work",
+                "<d:resourcetype><d:collection/><c:calendar/></d:resourcetype><d:displayname>Work Dup</d:displayname>",
+            )
+            + _prop_response(
+                "/calendars/shared/",
+                "<d:resourcetype><d:collection/><c:calendar/></d:resourcetype><d:displayname>Shared Calendar</d:displayname>",
+            )
+        )
+
+    app = web.Application()
+    app.router.add_route("PROPFIND", "/dav/", handle_dav)
+    app.router.add_route("PROPFIND", "/principals/alice/", handle_principal)
+    app.router.add_route("PROPFIND", "/calendars/alice/", handle_alice_home)
+    app.router.add_route("PROPFIND", "/calendars/shared/", handle_shared_home)
+
+    async with _client_for(app) as (client, base):
+        calendars = await client.discover_calendars(f"{base}/dav/")
+        assert calendars == [
+            CalendarInfo(url=f"{base}/calendars/alice/work/", displayname="Work"),
+            CalendarInfo(
+                url=f"{base}/calendars/shared/", displayname="Shared Calendar"
+            ),
+        ]
+        assert home_a_hits == 1
+
+
+async def test_list_calendars_handles_calendar_home_relative_href_and_dedup() -> None:
+    """list_calendars includes a calendar home collection, resolves relative hrefs, and deduplicates."""
+    app = web.Application()
+
+    async def handle_home(request: web.Request) -> web.Response:
+        return _multistatus(
+            _prop_response(
+                "/home/",
+                "<d:resourcetype><d:collection/><c:calendar/></d:resourcetype>",
+            )
+            + _prop_response(
+                "work/",
+                "<d:resourcetype><d:collection/><c:calendar/></d:resourcetype><d:displayname>Work</d:displayname>",
+            )
+            + _prop_response(
+                "/home/work",
+                "<d:resourcetype><d:collection/><c:calendar/></d:resourcetype><d:displayname>Work Dup</d:displayname>",
+            )
+        )
+
+    app.router.add_route("PROPFIND", "/home/", handle_home)
+
+    async with _client_for(app) as (client, base):
+        assert await client.list_calendars(f"{base}/home/") == [
+            CalendarInfo(url=f"{base}/home/", displayname=None, description=None),
+            CalendarInfo(
+                url=f"{base}/home/work/", displayname="Work", description=None
+            ),
+        ]
+
+
+async def test_discover_principal_explicit_context_path_no_well_known() -> None:
+    """Explicit non-root context path is probed directly without trying /.well-known/caldav."""
+    seen: list[str] = []
+
+    async def handle_dav(request: web.Request) -> web.Response:
+        seen.append(request.path)
+        return _multistatus(
+            _prop_response(
+                "/custom/dav/",
+                "<d:current-user-principal><d:href>/principals/alice/</d:href></d:current-user-principal>",
+            )
+        )
+
+    app = web.Application()
+    app.router.add_route("PROPFIND", "/custom/dav/", handle_dav)
+
+    async with _client_for(app) as (client, base):
+        assert await client.discover_principal(f"{base}/custom/dav/") == (
+            f"{base}/principals/alice/"
+        )
+        assert seen == ["/custom/dav/"]
+
+
+@pytest.mark.parametrize("wk_status", [404, 405])
+async def test_discover_principal_falls_back_to_root_on_404_or_405(
+    wk_status: int,
+) -> None:
+    """When /.well-known/caldav returns 404 or 405, discovery falls back to /."""
+    seen: list[str] = []
+
+    async def handle_wk(request: web.Request) -> web.Response:
+        seen.append(request.path)
+        return web.Response(status=wk_status)
+
+    async def handle_root(request: web.Request) -> web.Response:
+        seen.append(request.path)
+        return _multistatus(
+            _prop_response(
+                "/",
+                "<d:current-user-principal><d:href>/principals/alice/</d:href></d:current-user-principal>",
+            )
+        )
+
+    app = web.Application()
+    app.router.add_route("PROPFIND", "/.well-known/caldav", handle_wk)
+    app.router.add_route("PROPFIND", "/", handle_root)
+
+    async with _client_for(app) as (client, base):
+        assert await client.discover_principal(f"{base}/") == (
+            f"{base}/principals/alice/"
+        )
+        assert seen == ["/.well-known/caldav", "/"]
+
+
+async def test_discover_principal_does_not_fallback_on_401() -> None:
+    """HTTP 401 on /.well-known/caldav raises CalDavAuthError immediately without falling back."""
+    seen: list[str] = []
+
+    async def handle_wk(request: web.Request) -> web.Response:
+        seen.append(request.path)
+        return web.Response(
+            status=401, headers={"WWW-Authenticate": 'Basic realm="CalDAV"'}
+        )
+
+    async def handle_root(request: web.Request) -> web.Response:
+        seen.append(request.path)
+        return _multistatus()
+
+    app = web.Application()
+    app.router.add_route("PROPFIND", "/.well-known/caldav", handle_wk)
+    app.router.add_route("PROPFIND", "/", handle_root)
+
+    async with _client_for(app) as (client, base):
+        with pytest.raises(CalDavAuthError) as exc_info:
+            await client.discover_principal(f"{base}/")
+        assert exc_info.value.status == 401
+        assert seen == ["/.well-known/caldav"]
+
+
+@pytest.mark.parametrize("redirect_target", ["/", "/dav/"])
+async def test_discover_principal_no_root_fallback_after_same_origin_redirect(
+    redirect_target: str,
+) -> None:
+    """404 from a same-origin redirect target does not fall back to /."""
+    seen: list[str] = []
+
+    async def handle_wk(request: web.Request) -> web.Response:
+        seen.append(request.path)
+        return web.Response(status=301, headers={"Location": redirect_target})
+
+    async def handle_missing(request: web.Request) -> web.Response:
+        seen.append(request.path)
+        return web.Response(status=404)
+
+    app = web.Application()
+    app.router.add_route("PROPFIND", "/.well-known/caldav", handle_wk)
+    app.router.add_route("PROPFIND", redirect_target, handle_missing)
+    if redirect_target != "/":
+        app.router.add_route("PROPFIND", "/", handle_missing)
+
+    async with _client_for(app) as (client, base):
+        with pytest.raises(aiohttp.ClientResponseError) as exc_info:
+            await client.discover_principal(f"{base}/")
+        assert exc_info.value.status == 404
+        assert seen == ["/.well-known/caldav", redirect_target]
+
+
+async def test_discover_principal_no_root_fallback_after_cross_origin_redirect() -> (
+    None
+):
+    """If /.well-known/caldav redirects to another origin returning 404, initial / is not probed."""
+    origin_seen: list[str] = []
+    other_app = web.Application()
+
+    async def handle_other_missing(request: web.Request) -> web.Response:
+        return web.Response(status=404)
+
+    other_app.router.add_route("PROPFIND", "/dav/", handle_other_missing)
+
+    async with TestServer(other_app) as other_server:
+        origin_app = web.Application()
+
+        async def handle_wk(request: web.Request) -> web.Response:
+            origin_seen.append(request.path)
+            return web.Response(
+                status=301, headers={"Location": str(other_server.make_url("/dav/"))}
+            )
+
+        async def handle_root(request: web.Request) -> web.Response:
+            origin_seen.append(request.path)
+            return _multistatus()
+
+        origin_app.router.add_route("PROPFIND", "/.well-known/caldav", handle_wk)
+        origin_app.router.add_route("PROPFIND", "/", handle_root)
+
+        async with _client_for(origin_app) as (client, base):
+            with pytest.raises(aiohttp.ClientResponseError) as exc_info:
+                await client.discover_principal(f"{base}/")
+            assert exc_info.value.status == 404
+            assert origin_seen == ["/.well-known/caldav"]
+
+
+async def test_discover_auth_stays_disabled_across_a_to_b_to_a_redirects() -> None:
+    """Redirecting A -> B -> A permanently drops self.auth for the remainder of the request."""
+    a_auth: list[str | None] = []
+    b_app = web.Application()
+    a_app = web.Application()
+    a_final_url = ""
+
+    async def handle_b(request: web.Request) -> web.Response:
+        assert request.headers.get("Authorization") is None
+        return web.Response(status=302, headers={"Location": a_final_url})
+
+    b_app.router.add_route("PROPFIND", "/bounce/", handle_b)
+
+    async with TestServer(b_app) as b_server:
+        b_url = str(b_server.make_url("/bounce/"))
+
+        async def handle_wk(request: web.Request) -> web.Response:
+            a_auth.append(request.headers.get("Authorization"))
+            return web.Response(status=301, headers={"Location": b_url})
+
+        async def handle_back(request: web.Request) -> web.Response:
+            a_auth.append(request.headers.get("Authorization"))
+            return web.Response(
+                status=401, headers={"WWW-Authenticate": 'Basic realm="A"'}
+            )
+
+        a_app.router.add_route("PROPFIND", "/.well-known/caldav", handle_wk)
+        a_app.router.add_route("PROPFIND", "/back/", handle_back)
+
+        auth = _CountingAuth("Bearer secret")
+        async with _client_for(a_app, auth=auth) as (client, base):
+            a_final_url = f"{base}/back/"
+            with pytest.raises(CalDavAuthError) as exc_info:
+                await client.discover_principal(f"{base}/")
+            assert exc_info.value.url == a_final_url
+            assert auth.calls == 1
+            assert a_auth == ["Bearer secret", None]
+
+
+async def test_discover_calendars_auth_stays_disabled_when_b_points_back_to_a() -> None:
+    """If principal on B returns a calendar-home-set back on A, auth stays disabled."""
+    home_auth: list[str | None] = []
+    b_app = web.Application()
+    a_app = web.Application()
+    a_home_url = ""
+
+    async def handle_b_principal(request: web.Request) -> web.Response:
+        assert request.headers.get("Authorization") is None
+        return _multistatus(
+            _prop_response(
+                "/principals/alice/",
+                f"<c:calendar-home-set><d:href>{a_home_url}</d:href></c:calendar-home-set>",
+            )
+        )
+
+    b_app.router.add_route("PROPFIND", "/principals/alice/", handle_b_principal)
+
+    async with TestServer(b_app) as b_server:
+        b_principal = str(b_server.make_url("/principals/alice/"))
+
+        async def handle_dav(request: web.Request) -> web.Response:
+            return _multistatus(
+                _prop_response(
+                    "/dav/",
+                    f"<d:current-user-principal><d:href>{b_principal}</d:href></d:current-user-principal>",
+                )
+            )
+
+        async def handle_a_home(request: web.Request) -> web.Response:
+            home_auth.append(request.headers.get("Authorization"))
+            return web.Response(
+                status=401, headers={"WWW-Authenticate": 'Basic realm="A"'}
+            )
+
+        a_app.router.add_route("PROPFIND", "/dav/", handle_dav)
+        a_app.router.add_route("PROPFIND", "/calendars/alice/", handle_a_home)
+
+        auth = _CountingAuth("Bearer secret")
+        async with _client_for(a_app, auth=auth) as (client, base):
+            a_home_url = f"{base}/calendars/alice/"
+            with pytest.raises(CalDavAuthError) as exc_info:
+                await client.discover_calendars(f"{base}/dav/")
+            assert exc_info.value.url == a_home_url
+            assert auth.calls == 1
+            assert home_auth == [None]
+
+
+async def test_discover_strips_auth_on_cross_origin_home_href() -> None:
+    """Cross-origin calendar-home-set href omits Authorization without calling the auth provider."""
+    other_auth_headers: list[str | None] = []
+    other_app = web.Application()
+
+    async def handle_other(request: web.Request) -> web.Response:
+        other_auth_headers.append(request.headers.get("Authorization"))
+        return web.Response(
+            status=401, headers={"WWW-Authenticate": 'Basic realm="Other"'}
+        )
+
+    other_app.router.add_route("PROPFIND", "/calendars/alice/", handle_other)
+
+    async with TestServer(other_app) as other_server:
+        other_home = str(other_server.make_url("/calendars/alice/"))
+        href_app, _ = _make_full_discovery_app(home_hrefs=[other_home])
+        auth = _CountingAuth("Bearer secret")
+        async with _client_for(href_app, auth=auth) as (client, base):
+            with pytest.raises(CalDavAuthError) as exc_info:
+                await client.discover_calendars(f"{base}/")
+            assert exc_info.value.url == other_home
+            assert auth.calls == 3  # well-known, /dav/, principal only
+            assert other_auth_headers == [None]
+
+
+async def test_discover_preserves_percent_encoded_hrefs() -> None:
+    """Percent-encoded href segments like `%40` survive resolution and follow-up requests."""
+    requested_raw_paths: list[str] = []
+
+    async def handle_dav(request: web.Request) -> web.Response:
+        return _multistatus(
+            _prop_response(
+                "/dav/",
+                "<d:current-user-principal><d:href>/principals/alice%40example.com/</d:href></d:current-user-principal>",
+            )
+        )
+
+    async def handle_principal(request: web.Request) -> web.Response:
+        requested_raw_paths.append(request.raw_path)
+        return _multistatus(
+            _prop_response(
+                "/principals/alice%40example.com/",
+                "<c:calendar-home-set><d:href>/calendars/alice%40example.com/</d:href></c:calendar-home-set>",
+            )
+        )
+
+    async def handle_home(request: web.Request) -> web.Response:
+        requested_raw_paths.append(request.raw_path)
+        return _multistatus(
+            _prop_response(
+                "/calendars/alice%40example.com/work/",
+                "<d:resourcetype><d:collection/><c:calendar/></d:resourcetype><d:displayname>Work</d:displayname>",
+            )
+        )
+
+    app = web.Application()
+    app.router.add_route("PROPFIND", "/dav/", handle_dav)
+    app.router.add_route("PROPFIND", "/principals/{user}/", handle_principal)
+    app.router.add_route("PROPFIND", "/calendars/{user}/", handle_home)
+
+    async with _client_for(app) as (client, base):
+        cals = await client.discover_calendars(f"{base}/dav/")
+        assert cals == [
+            CalendarInfo(
+                url=f"{base}/calendars/alice%40example.com/work/",
+                displayname="Work",
+            )
+        ]
+        assert requested_raw_paths == [
+            "/principals/alice%40example.com/",
+            "/calendars/alice%40example.com/",
+        ]
+
+
+async def test_discover_principal_selects_matching_item_in_multistatus() -> None:
+    """When Depth: 0 returns multiple entries, the one matching final_url is selected."""
+    app = web.Application()
+
+    async def handle_dav(request: web.Request) -> web.Response:
+        return _multistatus(
+            _prop_response(
+                "/other/",
+                "<d:current-user-principal><d:href>/principals/wrong/</d:href></d:current-user-principal>",
+            ),
+            _prop_response(
+                "/dav/",
+                "<d:current-user-principal><d:href>/principals/alice/</d:href></d:current-user-principal>",
+            ),
+        )
+
+    async def handle_ambiguous(request: web.Request) -> web.Response:
+        return _multistatus(
+            _prop_response("/a/", "<d:displayname>A</d:displayname>"),
+            _prop_response("/b/", "<d:displayname>B</d:displayname>"),
+        )
+
+    app.router.add_route("PROPFIND", "/dav/", handle_dav)
+    app.router.add_route("PROPFIND", "/ambiguous/", handle_ambiguous)
+
+    async with _client_for(app) as (client, base):
+        assert await client.discover_principal(f"{base}/dav/") == (
+            f"{base}/principals/alice/"
+        )
+        with pytest.raises(CalDavError, match="did not include target resource"):
+            await client.discover_principal(f"{base}/ambiguous/")
+
+
+def _make_redirect_response(status: int, locations: list[str]) -> web.Response:
+    resp = web.Response(status=status)
+    for loc in locations:
+        resp.headers.add("Location", loc)
+    return resp
+
+
+@pytest.mark.parametrize(
+    "response_factory",
+    [
+        lambda: _make_redirect_response(307, ["/target/"]),
+        lambda: _make_redirect_response(301, []),
+        lambda: _make_redirect_response(302, ["/a/", "/b/"]),
+        lambda: _make_redirect_response(301, ["   "]),
+        lambda: _make_redirect_response(301, ["/a/ /b/"]),
+        lambda: _make_redirect_response(301, ["/a/\\b/"]),
+        lambda: web.Response(
+            status=207, text="<html>not xml</html>", content_type="text/html"
+        ),
+        lambda: web.Response(
+            status=207,
+            text='<d:other xmlns:d="DAV:"/>',
+            content_type="application/xml",
+        ),
+    ],
+    ids=[
+        "redirect-loop",
+        "missing-location",
+        "duplicate-location",
+        "empty-location",
+        "space-location",
+        "backslash-location",
+        "malformed-xml",
+        "wrong-root-tag",
+    ],
+)
+async def test_discover_rejects_bad_redirects_and_xml(
+    response_factory: Callable[[], web.Response],
+) -> None:
+    """Redirect loops, invalid Location headers, and malformed/wrong-root 207 XML raise CalDavError."""
+
+    async def handler(request: web.Request) -> web.Response:
+        return response_factory()
+
+    app = web.Application()
+    app.router.add_route("PROPFIND", "/target/", handler)
+
+    async with _client_for(app) as (client, base):
+        with pytest.raises(CalDavError):
+            await client.discover_principal(f"{base}/target/")
+
+
+async def test_list_calendars_rejects_malformed_207_xml() -> None:
+    """Malformed 207 XML in list_calendars raises CalDavError instead of returning []."""
+
+    async def handler(request: web.Request) -> web.Response:
+        return web.Response(
+            status=207, text="<html>broken</html>", content_type="text/html"
+        )
+
+    app = web.Application()
+    app.router.add_route("PROPFIND", "/home/", handler)
+
+    async with _client_for(app) as (client, base):
+        with pytest.raises(CalDavError):
+            await client.list_calendars(f"{base}/home/")
+
+
+async def test_discover_rejects_200_html_response() -> None:
+    """Non-207 HTTP 200 responses raise ClientResponseError instead of parsing as XML."""
+
+    async def handler(request: web.Request) -> web.Response:
+        return web.Response(
+            status=200, text="<html>login</html>", content_type="text/html"
+        )
+
+    app = web.Application()
+    app.router.add_route("PROPFIND", "/dav/", handler)
+
+    async with _client_for(app) as (client, base):
+        with pytest.raises(aiohttp.ClientResponseError) as exc_info:
+            await client.discover_principal(f"{base}/dav/")
+        assert exc_info.value.status == 200
+
+
+@pytest.mark.parametrize(
+    "bad_url",
+    [
+        "",
+        "ftp://example.com/",
+        "https://@example.com/",
+        "https://user:pass@example.com/",
+        "https://example.com/a\rb/",
+        "https://example.com/dav/\n",
+        "https://example.com/café/",
+        "https://example.com/dav/#frag",
+        "https://example.com\\evil/",
+        "https://example.com:99999/",
+    ],
+)
+async def test_discover_rejects_invalid_input_urls(bad_url: str) -> None:
+    """Malformed, non-HTTP(S), non-ASCII, userinfo, control-char, or fragment URLs raise ValueError."""
+    async with CalDavClient() as client:
+        with pytest.raises(ValueError):
+            await client.discover_principal(bad_url)
+
+
+@pytest.mark.parametrize(
+    ("method_name", "response_xml", "match"),
+    [
+        (
+            "discover_principal",
+            _prop_response(
+                "/target/",
+                "<d:current-user-principal><d:unauthenticated/></d:current-user-principal>",
+            ),
+            "unauthenticated or empty",
+        ),
+        (
+            "discover_principal",
+            _prop_response(
+                "/target/",
+                "<d:current-user-principal><d:unauthenticated/><d:href>/principals/alice/</d:href></d:current-user-principal>",
+            ),
+            "Invalid Multi-Status XML",
+        ),
+        (
+            "discover_principal",
+            _prop_response(
+                "/target/",
+                "<d:current-user-principal><d:href>/p/a/</d:href></d:current-user-principal>"
+                "<d:current-user-principal><d:href>/p/b/</d:href></d:current-user-principal>",
+            ),
+            "Duplicate property",
+        ),
+        (
+            "discover_principal",
+            _prop_response("/target/", "", err_xml="<d:current-user-principal/>"),
+            "did not return DAV:current-user-principal",
+        ),
+        (
+            "discover_principal",
+            _prop_response(
+                "/target/",
+                '<x:current-user-principal xmlns:x="urn:other">/evil/</x:current-user-principal>',
+            ),
+            "did not return DAV:current-user-principal",
+        ),
+        (
+            "discover_principal",
+            _prop_response(
+                "/target/",
+                "<d:current-user-principal><d:href>file:///etc/passwd</d:href></d:current-user-principal>",
+            ),
+            "http:// or https://",
+        ),
+        (
+            "discover_principal",
+            _prop_response(
+                "/target/",
+                "<d:current-user-principal><d:href>/principals/café/</d:href></d:current-user-principal>",
+            ),
+            "disallowed characters",
+        ),
+        (
+            "discover_principal",
+            "<d:response><d:href>/target/</d:href><d:propstat><d:prop>"
+            "<d:current-user-principal><d:href>/principals/alice/</d:href></d:current-user-principal>"
+            "</d:prop></d:propstat></d:response>",
+            "did not return DAV:current-user-principal",
+        ),
+        (
+            "discover_calendar_homes",
+            _prop_response("/target/", "", err_xml="<c:calendar-home-set/>"),
+            "did not return CALDAV:calendar-home-set",
+        ),
+        (
+            "discover_calendar_homes",
+            _prop_response(
+                "/target/",
+                '<x:calendar-home-set xmlns:x="urn:other"><d:href>/wrong/</d:href></x:calendar-home-set>',
+            ),
+            "did not return CALDAV:calendar-home-set",
+        ),
+    ],
+    ids=[
+        "unauthenticated-principal",
+        "unauthenticated-plus-href",
+        "duplicate-principal",
+        "missing-principal",
+        "spoofed-ns-principal",
+        "non-http-principal-href",
+        "non-ascii-principal-href",
+        "missing-propstat-status",
+        "missing-home-set",
+        "spoofed-ns-home-set",
+    ],
+)
+async def test_discover_rejects_invalid_discovery_properties(
+    method_name: str, response_xml: str, match: str
+) -> None:
+    """Missing, unauthenticated, spoofed, duplicate, non-ASCII, or statusless properties raise CalDavError."""
+
+    async def handler(request: web.Request) -> web.Response:
+        return _multistatus(response_xml)
+
+    app = web.Application()
+    app.router.add_route("PROPFIND", "/target/", handler)
+
+    async with _client_for(app) as (client, base):
+        fn: Callable[[str], Awaitable[object]] = getattr(client, method_name)
+        with pytest.raises(CalDavError, match=match):
+            await fn(f"{base}/target/")
+
+
+async def test_discover_ignores_non_standard_namespace_shadowing() -> None:
+    """Non-standard namespace properties cannot shadow DAV/CALDAV discovery properties."""
+
+    async def handler(request: web.Request) -> web.Response:
+        return _multistatus(
+            _prop_response(
+                "/target/",
+                "<d:current-user-principal><d:href>/principals/alice/</d:href></d:current-user-principal>"
+                '<x:current-user-principal xmlns:x="urn:other">/evil/</x:current-user-principal>'
+                "<c:calendar-home-set><d:href>/calendars/alice/</d:href></c:calendar-home-set>"
+                '<x:calendar-home-set xmlns:x="urn:other">/wrong/</x:calendar-home-set>',
+            )
+        )
+
+    app = web.Application()
+    app.router.add_route("PROPFIND", "/target/", handler)
+
+    async with _client_for(app) as (client, base):
+        assert await client.discover_principal(f"{base}/target/") == (
+            f"{base}/principals/alice/"
+        )
+        assert await client.discover_calendar_homes(f"{base}/target/") == [
+            f"{base}/calendars/alice/"
+        ]
+
+
+@pytest.mark.parametrize(
+    "resourcetype_xml",
+    [
+        "<d:resourcetype><c:calendar/></d:resourcetype>",
+        '<x:resourcetype xmlns:x="urn:other"><x:collection/><x:calendar/></x:resourcetype>',
+        '<d:resourcetype><d:collection/><x:calendar xmlns:x="urn:other"/></d:resourcetype>',
+    ],
+    ids=["missing-collection", "spoofed-resourcetype", "spoofed-calendar-tag"],
+)
+async def test_list_calendars_requires_dav_collection_and_caldav_calendar(
+    resourcetype_xml: str,
+) -> None:
+    """RFC 4791 §4.2: only exact DAV:collection + CALDAV:calendar resourcetypes qualify."""
+
+    async def handler(request: web.Request) -> web.Response:
+        return _multistatus(_prop_response("/home/fake/", resourcetype_xml))
+
+    app = web.Application()
+    app.router.add_route("PROPFIND", "/home/", handler)
+
+    async with _client_for(app) as (client, base):
+        assert await client.list_calendars(f"{base}/home/") == []
+
+
+async def test_discover_loopback_against_icaldav_server() -> None:
+    """Loopback test against CalDavRouter verifies principal and calendar-home discovery."""
+    alice = PrincipalInfo(
+        user_id="alice",
+        principal_path="/principals/alice/",
+        calendar_home_path="/",
+        email="mailto:alice@example.com",
+        display_name="Alice",
+    )
+    app = create_app(
+        MemoryStore(),
+        principal_store=InMemoryPrincipalStore([alice]),
+        auth=HttpAuthConfig(basic_verifier=dict_basic_verifier({"alice": "secret"})),
+        owner_href=alice.principal_path,
+    )
+    async with _client_for(app, auth=BasicAuth("alice", "secret")) as (client, base):
+        # CalDavRouter returns 405 on PROPFIND /.well-known/caldav -> falls back to /.
+        principal_url = await client.discover_principal(base)
+        assert principal_url == f"{base}/principals/alice/"
+        homes = await client.discover_calendar_homes(principal_url)
+        assert homes == [f"{base}/"]
+        # CalDavRouter does not yet enumerate child calendars on PROPFIND / Depth: 1 (#167).
+        assert await client.list_calendars(homes[0]) == []
+
+
+def test_url_match_key_normalizes_origin_and_trailing_slash() -> None:
+    """Origin case, default port, and trailing slash normalize to the same key."""
+    a = _parse_http_url(
+        "https://EXAMPLE.COM:443/cal/", exc_type=ValueError, allow_fragment=False
+    )
+    b = _parse_http_url(
+        "https://example.com/cal", exc_type=ValueError, allow_fragment=False
+    )
+    assert a.key == b.key
+
+
+def test_ipv6_discovery_targets() -> None:
+    """IPv6 literals remain bracketed when constructing well-known and fallback URLs."""
+    initial, fallback = _discovery_targets(
+        _parse_http_url("http://[::1]:8080", exc_type=ValueError, allow_fragment=False)
+    )
+    assert initial.url == "http://[::1]:8080/.well-known/caldav"
+    assert fallback is not None
+    assert fallback.url == "http://[::1]:8080/"
+
+
+def test_resolve_discovery_url_rejects_https_downgrade_and_strips_fragment() -> None:
+    """Server-supplied HTTP targets fail under require_https, control chars fail, and fragments are stripped."""
+    with pytest.raises(CalDavError, match="HTTPS downgrade"):
+        _resolve_discovery_url(
+            "https://example.com/.well-known/caldav",
+            "http://example.com/dav/",
+            require_https=True,
+        )
+    for bad_ref in ("/a/\r\nX-Injected: 1", "/a/\u00a0", "/café/"):
+        with pytest.raises(CalDavError):
+            _resolve_discovery_url(
+                "https://example.com/dav/", bad_ref, require_https=True
+            )
+    resolved = _resolve_discovery_url(
+        "https://example.com/dav/", "/cal/#frag", require_https=True
+    )
+    assert resolved.url == "https://example.com/cal/"

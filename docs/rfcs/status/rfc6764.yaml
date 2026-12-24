@@ -12,6 +12,12 @@ sections:
         maturity: "production_grade"
         details: "CalDavRouter handles /.well-known/caldav route and redirects to root CalDAV endpoint; verified by compliance tests."
 
+      - id: "REQ-6764-5-2"
+        summary: "Clients must handle HTTP redirects on /.well-known/caldav and discovery PROPFIND requests."
+        status: "implemented"
+        maturity: "prototype"
+        details: "CalDavClient.discover_principal, discover_calendar_homes, list_calendars, and discover_calendars follow 301/302/303/307/308 redirects preserving PROPFIND, strip auth cross-origin, reject HTTPS downgrades, and fall back to / on 404/405 from the initial origin; verified by unit and loopback tests."
+
   - id: "6"
     title: "Service Discovery Properties"
     requirements:
