@@ -18,7 +18,7 @@ from icaldav.engine.filter import (
     parse_time_range,
     validate_comp_filter,
 )
-from icaldav.engine.freebusy import build_free_busy_calendar
+from icaldav.engine.freebusy import MAX_FREE_BUSY_INSTANCES, build_free_busy_calendar
 from icaldav.engine.models import (
     CalendarMultigetQuery,
     CalendarQuery,
@@ -148,6 +148,7 @@ async def evaluate_free_busy_query(
     depth: str,
     allowed_hrefs: Collection[str] | None = None,
     resources: Sequence[CalendarResource] | None = None,
+    max_instances: int = MAX_FREE_BUSY_INSTANCES,
 ) -> str:
     """Evaluate a CALDAV:free-busy-query REPORT against a collection (RFC 4791 §7.10)."""
     parse_time_range(query.time_range, require_both=True, max_span=MAX_EXPANSION_RANGE)
@@ -168,6 +169,7 @@ async def evaluate_free_busy_query(
         ics_items,
         query.time_range,
         default_tz=default_tz,
+        max_instances=max_instances,
     )
 
 

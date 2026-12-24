@@ -31,11 +31,15 @@ END:VEVENT
 END:VCALENDAR"""
 
 
-@pytest.fixture(params=["memory", "sqlite"])
-async def cache(request: pytest.FixtureRequest) -> AsyncGenerator[SyncCache]:
-    """Yield freshly initialized SyncCache instances for each backend."""
+@pytest.fixture(params=["memory", "sqlite-file"])
+async def cache(
+    request: pytest.FixtureRequest, tmp_path: Path
+) -> AsyncGenerator[SyncCache]:
+    """Yield freshly initialized SyncCache instances for in-memory and file-backed SQLite."""
     backend: SyncCache = (
-        MemorySyncCache() if request.param == "memory" else SQLiteSyncCache(":memory:")
+        MemorySyncCache()
+        if request.param == "memory"
+        else SQLiteSyncCache(tmp_path / "cache.db")
     )
     try:
         yield backend

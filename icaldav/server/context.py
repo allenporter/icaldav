@@ -6,6 +6,7 @@ from collections.abc import AsyncGenerator
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass, field
 
+from icaldav.engine.freebusy import MAX_FREE_BUSY_INSTANCES
 from icaldav.store.principal import PrincipalStore
 from icaldav.store.types import CollectionPath, LocalStore
 from icaldav.xml.namespaces import DEFAULT_MAX_RESOURCE_SIZE
@@ -57,6 +58,7 @@ class ServerContext:
     principal_store: PrincipalStore
     max_resource_size: int | None = DEFAULT_MAX_RESOURCE_SIZE
     max_multiget_hrefs: int | None = DEFAULT_MAX_MULTIGET_HREFS
+    max_free_busy_instances: int = MAX_FREE_BUSY_INSTANCES
     owner_href: str | None = None
     default_user: str | None = None
     locks: CollectionLockManager = field(default_factory=CollectionLockManager)

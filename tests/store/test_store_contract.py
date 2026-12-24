@@ -1,6 +1,7 @@
-"""Shared LocalStore contract test suite verifying MemoryStore and SQLiteStore parity."""
+"""Shared LocalStore contract test suite verifying in-memory and file-backed SQLite parity."""
 
 from collections.abc import AsyncGenerator
+from pathlib import Path
 
 import pytest
 
@@ -36,13 +37,15 @@ END:VEVENT
 END:VCALENDAR"""
 
 
-@pytest.fixture(params=["memory", "sqlite"])
-async def store(request: pytest.FixtureRequest) -> AsyncGenerator[LocalStore]:
-    """Yield freshly initialized LocalStore instances for each backend."""
+@pytest.fixture(params=["memory", "sqlite-file"])
+async def store(
+    request: pytest.FixtureRequest, tmp_path: Path
+) -> AsyncGenerator[LocalStore]:
+    """Yield freshly initialized LocalStore instances for in-memory and file-backed SQLite."""
     if request.param == "memory":
         backend: LocalStore = MemoryStore()
-    elif request.param == "sqlite":
-        backend = SQLiteStore(":memory:")
+    elif request.param == "sqlite-file":
+        backend = SQLiteStore(tmp_path / "contract.db")
     else:
         raise ValueError(f"Unknown store backend: {request.param}")
     try:

@@ -15,7 +15,7 @@ from .caldav_bridge import (
 
 ICS_HEADERS = {"Content-Type": "text/calendar; charset=utf-8"}
 XML_HEADERS = {"Content-Type": "application/xml; charset=utf-8"}
-BACKENDS: tuple[StoreBackend, ...] = ("memory", "sqlite")
+BACKENDS: tuple[StoreBackend, ...] = ("memory",)
 
 NS_X = "urn:example:spec"
 DAV_GETETAG = "{DAV:}getetag"

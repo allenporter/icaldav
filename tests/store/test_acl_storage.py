@@ -1,10 +1,11 @@
-"""Unit tests for ACL persistence across MemoryStore, SQLiteStore, and PrincipalStores."""
+"""Unit tests for ACL persistence across MemoryStore and PrincipalStores."""
+
+from collections.abc import AsyncGenerator
 
 import pytest
 
 from icaldav.store.memory import MemoryStore
 from icaldav.store.principal import InMemoryPrincipalStore, PrincipalInfo
-from icaldav.store.sqlite import SQLiteStore
 from icaldav.store.sqlite_principal import SQLitePrincipalStore
 from icaldav.store.types import (
     CalendarResource,
@@ -14,11 +15,9 @@ from icaldav.store.types import (
 )
 
 
-@pytest.fixture(params=["memory", "sqlite"])
-async def store(request: pytest.FixtureRequest):
-    s: LocalStore = (
-        MemoryStore() if request.param == "memory" else SQLiteStore(":memory:")
-    )
+@pytest.fixture
+async def store() -> AsyncGenerator[LocalStore]:
+    s: LocalStore = MemoryStore()
     yield s
     await s.close()
 

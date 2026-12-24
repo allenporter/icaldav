@@ -4,7 +4,6 @@ import builtins
 import errno
 import json
 import os
-import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -570,30 +569,13 @@ def test_auth_store_enforces_0o600_under_umask(
 ) -> None:
     """Test save_profile writes exact 0o600 mode regardless of process umask."""
     config_file = tmp_path / "auth.json"
-    repo_root = str(Path(__file__).resolve().parents[2])
-    env = os.environ.copy()
-    existing_pythonpath = env.get("PYTHONPATH")
-    env["PYTHONPATH"] = (
-        f"{repo_root}{os.pathsep}{existing_pythonpath}"
-        if existing_pythonpath
-        else repo_root
-    )
-    script = (
-        "import os; from pathlib import Path; "
-        "from icaldav.client.auth import AuthProfile, AuthStore; "
-        f"os.umask({umask_value:#o}); "
-        f"AuthStore(Path({str(config_file)!r})).save_profile("
-        "AuthProfile(server_url='https://caldav.example.com', username='alice'))"
-    )
-    result = subprocess.run(
-        [sys.executable, "-c", script],
-        check=False,
-        capture_output=True,
-        text=True,
-        env=env,
-        timeout=15,
-    )
-    assert result.returncode == 0, result.stderr
+    old_umask = os.umask(umask_value)
+    try:
+        AuthStore(config_file).save_profile(
+            AuthProfile(server_url="https://caldav.example.com", username="alice")
+        )
+    finally:
+        os.umask(old_umask)
     assert config_file.stat().st_mode & 0o777 == 0o600
 
 

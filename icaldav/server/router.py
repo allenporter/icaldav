@@ -7,6 +7,7 @@ RFC References:
 
 from aiohttp import web
 
+from icaldav.engine.freebusy import MAX_FREE_BUSY_INSTANCES
 from icaldav.server.auth import (
     HttpAuthConfig,
     create_auth_middleware,
@@ -52,6 +53,7 @@ class CalDavRouter:
         *,
         max_resource_size: int | None = DEFAULT_MAX_RESOURCE_SIZE,
         max_multiget_hrefs: int | None = DEFAULT_MAX_MULTIGET_HREFS,
+        max_free_busy_instances: int = MAX_FREE_BUSY_INSTANCES,
         client_max_size: int = DEFAULT_MAX_RESOURCE_SIZE,
         auth: HttpAuthConfig | None = None,
         default_user: str | None = None,
@@ -68,6 +70,8 @@ class CalDavRouter:
             max_multiget_hrefs: Optional maximum number of direct href elements (any
                 namespace) accepted in a single calendar-multiget REPORT request. Set to
                 None to disable the limit.
+            max_free_busy_instances: Maximum recurrence instances expanded across
+                resources in a single free-busy-query REPORT before returning 507.
             client_max_size: Maximum HTTP request body size in octets for aiohttp
                 non-streaming endpoints (PROPFIND/REPORT/PROPPATCH/MKCALENDAR).
                 Pass 0 to disable aiohttp's request body limit.
@@ -91,6 +95,10 @@ class CalDavRouter:
             raise ValueError(
                 f"max_multiget_hrefs must be a positive integer or None, got {max_multiget_hrefs!r}"
             )
+        if max_free_busy_instances <= 0:
+            raise ValueError(
+                f"max_free_busy_instances must be a positive integer, got {max_free_busy_instances!r}"
+            )
         if client_max_size < 0:
             raise ValueError(
                 f"client_max_size must be a non-negative integer, got {client_max_size!r}"
@@ -106,6 +114,7 @@ class CalDavRouter:
             principal_store=resolved_principal_store,
             max_resource_size=max_resource_size,
             max_multiget_hrefs=max_multiget_hrefs,
+            max_free_busy_instances=max_free_busy_instances,
             owner_href=normalized_owner_href,
             default_user=default_user,
         )
@@ -113,6 +122,7 @@ class CalDavRouter:
         self.principal_store = resolved_principal_store
         self.max_resource_size = max_resource_size
         self.max_multiget_hrefs = max_multiget_hrefs
+        self.max_free_busy_instances = max_free_busy_instances
         self.client_max_size = client_max_size
         self.auth = auth
         self.default_user = default_user
@@ -193,6 +203,7 @@ def create_app(
     *,
     max_resource_size: int | None = DEFAULT_MAX_RESOURCE_SIZE,
     max_multiget_hrefs: int | None = DEFAULT_MAX_MULTIGET_HREFS,
+    max_free_busy_instances: int = MAX_FREE_BUSY_INSTANCES,
     client_max_size: int = DEFAULT_MAX_RESOURCE_SIZE,
     auth: HttpAuthConfig | None = None,
     default_user: str | None = None,
@@ -201,13 +212,15 @@ def create_app(
     """Instantiate a CalDavRouter aiohttp.web.Application for `store`.
 
     See `CalDavRouter.__init__` for `max_resource_size`, `max_multiget_hrefs`,
-    `client_max_size`, `auth`, `default_user`, and `owner_href` semantics.
+    `max_free_busy_instances`, `client_max_size`, `auth`, `default_user`, and
+    `owner_href` semantics.
     """
     return CalDavRouter(
         store,
         principal_store=principal_store,
         max_resource_size=max_resource_size,
         max_multiget_hrefs=max_multiget_hrefs,
+        max_free_busy_instances=max_free_busy_instances,
         client_max_size=client_max_size,
         auth=auth,
         default_user=default_user,
