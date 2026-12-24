@@ -40,7 +40,7 @@ For each new slot:
    - `model`: `"pro"`
    - `title`: `#<N>: <short title>`
    - `tags`: `["pr-loop", "issue-<N>"]`
-   - `prompt`: Instruct the worker to work exclusively inside `<worktree-base>/issue-<N>`, follow `.agent/skills/pr-loop/SKILL.md` Stages 1–5 (including a plain-English PR description), and verify CI is green via `gh pr checks --watch`.
+   - `prompt`: Instruct the worker to work exclusively inside `<worktree-base>/issue-<N>`, follow `.agent/skills/pr-loop/SKILL.md` Stages 1–5 (including a plain-English PR description), follow `.agent/skills/spec-verification/SKILL.md` for any RFC/protocol issue (removing `xfail`s, adding/extending clean-room `tests/spec/` invariants, grading Phase 1–3 against `rubric.md`, and promoting `docs/rfcs/status/rfc*.yaml` to `production_grade` when all `MUST`s pass), and verify CI is green via `gh pr checks --watch`.
 
 ## 4. Monitor & Flag Status
 Use the `schedule` tool (e.g., `*/5 * * * *`) for periodic check-ins. Classify each worker:

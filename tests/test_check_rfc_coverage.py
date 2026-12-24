@@ -964,3 +964,43 @@ def test_normative_appendices_detected_and_accounted(tmp_path: Path) -> None:
     )
     res_covered = _run(accounted)
     assert res_covered.returncode == 0, res_covered.stderr
+
+
+@pytest.mark.parametrize(
+    ("status", "maturity", "expected_error"),
+    [
+        (
+            "not_implemented",
+            "prototype",
+            "status 'not_implemented' requires maturity 'not_implemented'",
+        ),
+        (
+            "implemented",
+            "not_implemented",
+            "status 'implemented' cannot have maturity 'not_implemented'",
+        ),
+        (
+            "partially_implemented",
+            "not_implemented",
+            "status 'partially_implemented' cannot have maturity 'not_implemented'",
+        ),
+    ],
+)
+def test_cross_field_status_maturity_validation(
+    tmp_path: Path, status: str, maturity: str, expected_error: str
+) -> None:
+    """Reject contradictory status/maturity pairs in RFC status YAMLs."""
+    script = _write_repo(
+        tmp_path,
+        rfcs=[
+            _rfc(
+                4918,
+                [_req("REQ-4918-1-1", status=status, maturity=maturity)],
+            )
+        ],
+        invariants={},
+        compliance_files={},
+    )
+    res = _run(script)
+    assert res.returncode == 1
+    assert expected_error in res.stderr
