@@ -11,4 +11,3 @@ max-complexity = 8
 
 [lint.per-file-ignores]
 "script/check-architecture" = ["C901"]
-"script/check-rfc-coverage" = ["C901"]

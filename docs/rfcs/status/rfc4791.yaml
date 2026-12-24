@@ -83,6 +83,8 @@ sections:
         status: "implemented"
         maturity: "production_grade"
         invariants: ["I-PRECOND-001", "I-PRECOND-002", "I-PRECOND-003", "I-PRECOND-004", "I-PRECOND-005"]
+        cross_rfc_invariants:
+          I-PRECOND-002: "RFC 4791 §2 builds on WebDAV (RFC 2518 / rfc2518bis, finalized as RFC 4918) and HTTP ETag requirements; ETag stability and non-reuse across representations are specified in RFC 4918 §8.6 and §8.8."
         details: "PUT checks iCalendar syntax and verifies If-Match ETags and If-None-Match preconditions; verified by compliance tests."
 
       - id: "REQ-4791-5.3.2.1-1"

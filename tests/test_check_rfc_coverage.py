@@ -1,0 +1,507 @@
+"""Tests for `script/check-rfc-coverage` requirement, invariant, and compliance checks."""
+
+from __future__ import annotations
+
+import json
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any
+
+import pytest
+import yaml
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+SCRIPT_PATH = REPO_ROOT / "script" / "check-rfc-coverage"
+
+
+def _write_repo(
+    root: Path,
+    *,
+    rfcs: list[dict[str, Any]],
+    invariants: dict[str, dict[str, Any]],
+    compliance_files: dict[str, str],
+) -> Path:
+    script_copy = root / "script" / "check-rfc-coverage"
+    script_copy.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(SCRIPT_PATH, script_copy)
+
+    status_dir = root / "docs" / "rfcs" / "status"
+    status_dir.mkdir(parents=True, exist_ok=True)
+    index_entries = []
+    for rfc_data in rfcs:
+        rfc_num = rfc_data["rfc"]
+        yaml_rel = f"docs/rfcs/status/rfc{rfc_num}.yaml"
+        txt_rel = f"docs/rfcs/rfc{rfc_num}.txt"
+        (root / yaml_rel).write_text(yaml.safe_dump(rfc_data), encoding="utf-8")
+        (root / txt_rel).write_text(f"RFC {rfc_num}\n", encoding="utf-8")
+        index_entries.append(
+            {
+                "file": yaml_rel,
+                "local_txt": txt_rel,
+                "rfc": rfc_num,
+                "title": f"RFC {rfc_num}",
+            }
+        )
+    (status_dir / "index.yaml").write_text(
+        yaml.safe_dump({"groundtruth_rfcs": index_entries}), encoding="utf-8"
+    )
+
+    inv_dir = root / "tests" / "spec" / "invariants"
+    inv_dir.mkdir(parents=True, exist_ok=True)
+    for stem, payload in invariants.items():
+        (inv_dir / f"{stem}.json").write_text(json.dumps(payload), encoding="utf-8")
+
+    spec_dir = root / "tests" / "spec"
+    spec_dir.mkdir(parents=True, exist_ok=True)
+    for name, content in compliance_files.items():
+        (spec_dir / name).write_text(content, encoding="utf-8")
+
+    return script_copy
+
+
+def _run(script_path: Path, *args: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [sys.executable, str(script_path), *args],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+def _req(
+    req_id: str,
+    *,
+    status: str = "implemented",
+    maturity: str = "production_grade",
+    summary: str = "Sample requirement.",
+    **extra: Any,
+) -> dict[str, Any]:
+    return {
+        "id": req_id,
+        "summary": summary,
+        "status": status,
+        "maturity": maturity,
+        **extra,
+    }
+
+
+def _rfc(rfc_num: int, requirements: list[dict[str, Any]]) -> dict[str, Any]:
+    return {
+        "rfc": rfc_num,
+        "sections": [{"id": "1", "requirements": requirements}],
+    }
+
+
+def _inv(
+    inv_id: str,
+    check: str,
+    rfcs: list[int],
+    *,
+    authority: str = "MUST",
+) -> dict[str, Any]:
+    return {
+        "id": inv_id,
+        "check": check,
+        "authority": authority,
+        "citations": [{"rfc": rfc} for rfc in rfcs],
+    }
+
+
+def test_current_repo_passes_with_spec_column_and_details() -> None:
+    """The repository passes all checks and `--details` prints the unbacked section."""
+    res = _run(SCRIPT_PATH, "--details")
+    assert res.returncode == 0, res.stderr
+    assert "Spec %" in res.stdout
+    assert "implemented REQs backed by specs" in res.stdout
+    assert "Unbacked implemented/production_grade requirements (" in res.stdout
+
+
+def test_spec_pct_and_details_exclude_partial_and_handle_zero_implemented(
+    tmp_path: Path,
+) -> None:
+    """`Spec %` counts only `status: implemented` and renders `N/A` when zero are implemented."""
+    script = _write_repo(
+        tmp_path,
+        rfcs=[
+            _rfc(
+                4918,
+                [
+                    _req("REQ-4918-1-1", invariants=["I-A-001"]),
+                    _req("REQ-4918-1-2", summary="Missing spec."),
+                    _req(
+                        "REQ-4918-1-3",
+                        status="partially_implemented",
+                        maturity="prototype",
+                        invariants=["I-A-001"],
+                    ),
+                ],
+            ),
+            _rfc(
+                6578,
+                [
+                    _req(
+                        "REQ-6578-1-1",
+                        status="not_implemented",
+                        maturity="not_implemented",
+                    )
+                ],
+            ),
+        ],
+        invariants={"I-A-001": _inv("I-A-001", "check_a", [4918])},
+        compliance_files={
+            "test_caldav_a_compliance.py": 'def test_a(): evaluate_raw("check_a")\n'
+        },
+    )
+    res = _run(script, "--details")
+    assert res.returncode == 0, res.stderr
+    assert "RFC 4918" in res.stdout
+    assert "50.0%" in res.stdout
+    assert "N/A" in res.stdout
+    assert (
+        "(1/2 implemented REQs backed by specs, 1/1 spec invariants linked)"
+        in res.stdout
+    )
+    assert "Unbacked implemented/production_grade requirements (1):" in res.stdout
+    assert "REQ-4918-1-2" in res.stdout
+    assert "REQ-4918-1-3" not in res.stdout
+
+
+def test_details_reports_none_when_all_backed(tmp_path: Path) -> None:
+    """`--details` prints `(none)` when every implemented requirement is backed."""
+    script = _write_repo(
+        tmp_path,
+        rfcs=[_rfc(4918, [_req("REQ-4918-1-1", invariants=["I-A-001"])])],
+        invariants={"I-A-001": _inv("I-A-001", "check_a", [4918])},
+        compliance_files={
+            "test_caldav_a_compliance.py": 'def test_a(): evaluate_raw("check_a")\n'
+        },
+    )
+    res = _run(script, "--details")
+    assert res.returncode == 0, res.stderr
+    assert "Unbacked implemented/production_grade requirements (0):" in res.stdout
+    assert "(none)" in res.stdout
+
+
+def test_cross_rfc_link_requires_rationale_and_accepts_documented(
+    tmp_path: Path,
+) -> None:
+    """Cross-RFC links fail without `cross_rfc_invariants` and pass with a non-empty rationale."""
+    missing = _write_repo(
+        tmp_path / "missing",
+        rfcs=[_rfc(4791, [_req("REQ-4791-1-1", invariants=["I-A-001"])])],
+        invariants={"I-A-001": _inv("I-A-001", "check_a", [4918])},
+        compliance_files={
+            "test_caldav_a_compliance.py": 'def test_a(): evaluate_raw("check_a")\n'
+        },
+    )
+    res_missing = _run(missing)
+    assert res_missing.returncode == 1
+    assert "cites RFC [4918], not RFC 4791" in res_missing.stderr
+
+    documented = _write_repo(
+        tmp_path / "documented",
+        rfcs=[
+            _rfc(
+                4791,
+                [
+                    _req(
+                        "REQ-4791-1-1",
+                        invariants=["I-A-001"],
+                        cross_rfc_invariants={"I-A-001": "Builds on RFC 4918."},
+                    )
+                ],
+            )
+        ],
+        invariants={"I-A-001": _inv("I-A-001", "check_a", [4918])},
+        compliance_files={
+            "test_caldav_a_compliance.py": 'def test_a(): evaluate_raw("check_a")\n'
+        },
+    )
+    res_doc = _run(documented)
+    assert res_doc.returncode == 0, res_doc.stderr
+
+
+@pytest.mark.parametrize(
+    ("cross_rfc", "inv_rfcs", "expected_error"),
+    [
+        (None, [4791], "must be a mapping"),
+        ({"I-A-001": "   "}, [4918], "non-empty rationale"),
+        ({"I-OTHER-001": "Not linked."}, [4791], "is not listed in 'invariants'"),
+        ({"I-A-001": "Already cites 4791."}, [4791], "is redundant"),
+    ],
+)
+def test_invalid_cross_rfc_invariants_rejected(
+    tmp_path: Path,
+    cross_rfc: Any,
+    inv_rfcs: list[int],
+    expected_error: str,
+) -> None:
+    """Malformed, dangling, empty, or redundant `cross_rfc_invariants` entries fail."""
+    script = _write_repo(
+        tmp_path,
+        rfcs=[
+            _rfc(
+                4791,
+                [
+                    _req(
+                        "REQ-4791-1-1",
+                        invariants=["I-A-001"],
+                        cross_rfc_invariants=cross_rfc,
+                    )
+                ],
+            )
+        ],
+        invariants={"I-A-001": _inv("I-A-001", "check_a", inv_rfcs)},
+        compliance_files={
+            "test_caldav_a_compliance.py": 'def test_a(): evaluate_raw("check_a")\n'
+        },
+    )
+    res = _run(script)
+    assert res.returncode == 1
+    assert expected_error in res.stderr
+    assert "add rationale in cross_rfc_invariants" not in res.stderr
+
+
+def test_uncited_policy_invariant_exempt_from_rfc_match(tmp_path: Path) -> None:
+    """An uncited `POLICY` invariant links without requiring `cross_rfc_invariants`."""
+    script = _write_repo(
+        tmp_path,
+        rfcs=[_rfc(4791, [_req("REQ-4791-1-1", invariants=["I-POL-001"])])],
+        invariants={
+            "I-POL-001": {
+                "id": "I-POL-001",
+                "check": "check_pol",
+                "authority": "POLICY",
+                "citations": [],
+            }
+        },
+        compliance_files={
+            "test_caldav_pol_compliance.py": 'def test_p(): evaluate_raw("check_pol")\n'
+        },
+    )
+    res = _run(script)
+    assert res.returncode == 0, res.stderr
+
+
+@pytest.mark.parametrize(
+    "compliance_source",
+    [
+        'def test_a(): evaluate_raw("check_a")\n',
+        'def test_a(): evaluate_raw(check_name="check_a")\n',
+        'def test_a(): evaluate_invariant("check_a")\n',
+        'def _helper(): evaluate_raw("check_a")\ndef test_a(): _helper()\n',
+        'class TestSuite:\n    def _h(self): evaluate_raw("check_a")\n    def test_a(self): self._h()\n',
+    ],
+)
+def test_live_compliance_suite_linkage_passes(
+    tmp_path: Path, compliance_source: str
+) -> None:
+    """Reachable `evaluate_raw` and `evaluate_invariant` calls satisfy live compliance linkage."""
+    script = _write_repo(
+        tmp_path,
+        rfcs=[_rfc(4918, [_req("REQ-4918-1-1", invariants=["I-A-001"])])],
+        invariants={"I-A-001": _inv("I-A-001", "check_a", [4918])},
+        compliance_files={"test_caldav_a_compliance.py": compliance_source},
+    )
+    res = _run(script)
+    assert res.returncode == 0, res.stderr
+
+
+@pytest.mark.parametrize(
+    "compliance_source",
+    [
+        'def test_a():\n    # evaluate_raw("check_a")\n    pass\n',
+        'def test_a():\n    """evaluate_raw("check_a")"""\n',
+        'def _dead_helper(): evaluate_raw("check_a")\ndef test_a(): pass\n',
+        'def test_a():\n    def _dead(): evaluate_raw("check_a")\n    pass\n',
+        'class TestSuite:\n    def _h(self): evaluate_raw("check_a")\n    def test_a(self): _h()\n',
+    ],
+)
+def test_live_compliance_suite_linkage_fails(
+    tmp_path: Path, compliance_source: str
+) -> None:
+    """Comments, docstrings, dead helpers, and shadowed class methods do not satisfy linkage."""
+    script = _write_repo(
+        tmp_path,
+        rfcs=[_rfc(4918, [_req("REQ-4918-1-1", invariants=["I-A-001"])])],
+        invariants={"I-A-001": _inv("I-A-001", "check_a", [4918])},
+        compliance_files={"test_caldav_a_compliance.py": compliance_source},
+    )
+    res = _run(script)
+    assert res.returncode == 1
+    assert "not referenced in any live compliance test" in res.stderr
+
+
+def test_non_literal_eval_call_is_rejected(tmp_path: Path) -> None:
+    """Dynamic check names passed to `evaluate_raw` fail loudly instead of silently passing."""
+    script = _write_repo(
+        tmp_path,
+        rfcs=[_rfc(4918, [_req("REQ-4918-1-1", invariants=["I-A-001"])])],
+        invariants={"I-A-001": _inv("I-A-001", "check_a", [4918])},
+        compliance_files={
+            "test_caldav_a_compliance.py": (
+                'NAME = "check_a"\ndef test_a(): evaluate_raw(NAME)\n'
+            )
+        },
+    )
+    res = _run(script)
+    assert res.returncode == 1
+    assert "non-literal check_name" in res.stderr
+
+
+@pytest.mark.parametrize(
+    "xfail_source",
+    [
+        'import pytest\n@pytest.mark.xfail\ndef test_a(): evaluate_raw("check_a")\n',
+        'import pytest\n@pytest.mark.xfail(strict=True, reason="bug")\ndef test_a(): evaluate_raw("check_a")\n',
+        'from pytest import mark\n@mark.xfail(strict=True)\ndef test_a(): evaluate_raw("check_a")\n',
+        'import pytest\n_NOT_IMPL = pytest.mark.xfail(strict=True)\n@_NOT_IMPL\ndef test_a(): evaluate_raw("check_a")\n',
+        'import pytest\npytestmark = pytest.mark.xfail(strict=True)\ndef test_a(): evaluate_raw("check_a")\n',
+        'import pytest\n@pytest.mark.parametrize("x", [pytest.param(1, marks=pytest.mark.xfail)])\ndef test_a(x): evaluate_raw("check_a")\n',
+        'import pytest\ndef _cases():\n    return [pytest.param(1, marks=pytest.mark.xfail)]\n@pytest.mark.parametrize("x", _cases())\ndef test_a(x): evaluate_raw("check_a")\n',
+        'import pytest\ndef _cases():\n    items = []\n    items.append(pytest.param(1, marks=pytest.mark.xfail))\n    return items\n@pytest.mark.parametrize("x", _cases())\ndef test_a(x): evaluate_raw("check_a")\n',
+        'import pytest\n@pytest.mark.xfail\nclass TestA:\n    def test_a(self): evaluate_raw("check_a")\n',
+        'import pytest\nclass TestA:\n    pytestmark = pytest.mark.xfail\n    def test_a(self): evaluate_raw("check_a")\n',
+        'import pytest\ndef test_a():\n    pytest.xfail("bug")\n    evaluate_raw("check_a")\n',
+        'import pytest\ndef _h():\n    pytest.xfail("bug")\n    evaluate_raw("check_a")\ndef test_a(): _h()\n',
+    ],
+)
+def test_production_grade_rejects_xfail_live_compliance_test(
+    tmp_path: Path, xfail_source: str
+) -> None:
+    """A `production_grade` requirement fails if any linked live compliance test carries `xfail`."""
+    script = _write_repo(
+        tmp_path,
+        rfcs=[_rfc(4918, [_req("REQ-4918-1-1", invariants=["I-A-001"])])],
+        invariants={"I-A-001": _inv("I-A-001", "check_a", [4918])},
+        compliance_files={"test_caldav_a_compliance.py": xfail_source},
+    )
+    res = _run(script)
+    assert res.returncode == 1
+    assert "carries xfail" in res.stderr
+
+
+def test_prototype_allows_xfail_and_sibling_production_test_stays_clean(
+    tmp_path: Path,
+) -> None:
+    """An `xfail` on a `prototype` invariant does not taint a passing `production_grade` sibling in the same file."""
+    script = _write_repo(
+        tmp_path,
+        rfcs=[
+            _rfc(
+                4918,
+                [
+                    _req("REQ-4918-1-1", invariants=["I-A-001"]),
+                    _req(
+                        "REQ-4918-1-2",
+                        maturity="prototype",
+                        invariants=["I-B-001"],
+                    ),
+                ],
+            )
+        ],
+        invariants={
+            "I-A-001": _inv("I-A-001", "check_a", [4918]),
+            "I-B-001": _inv("I-B-001", "check_b", [4918]),
+        },
+        compliance_files={
+            "test_caldav_shared_compliance.py": (
+                "import pytest\n"
+                'def test_a(): evaluate_raw("check_a")\n'
+                "@pytest.mark.xfail(strict=True)\n"
+                'def test_b(): evaluate_raw("check_b")\n'
+            )
+        },
+    )
+    res = _run(script)
+    assert res.returncode == 0, res.stderr
+
+
+def test_duplicate_invariant_check_rejected(tmp_path: Path) -> None:
+    """Two invariant JSON files sharing the same `check` predicate fail loudly."""
+    script = _write_repo(
+        tmp_path,
+        rfcs=[_rfc(4918, [_req("REQ-4918-1-1", invariants=["I-A-001"])])],
+        invariants={
+            "I-A-001": _inv("I-A-001", "check_a", [4918]),
+            "I-A-002": _inv("I-A-002", "check_a", [4918]),
+        },
+        compliance_files={
+            "test_caldav_a_compliance.py": 'def test_a(): evaluate_raw("check_a")\n'
+        },
+    )
+    res = _run(script)
+    assert res.returncode == 1
+    assert "duplicate check predicate 'check_a'" in res.stderr
+
+
+def test_invariant_id_filename_mismatch_rejected(tmp_path: Path) -> None:
+    """An invariant whose `id` does not match its filename stem fails loudly."""
+    script = _write_repo(
+        tmp_path,
+        rfcs=[_rfc(4918, [_req("REQ-4918-1-1", invariants=["I-A-001"])])],
+        invariants={
+            "I-A-001": _inv("I-A-001", "check_a", [4918]),
+            "I-A-003": _inv("I-WRONG-003", "check_c", [4918]),
+        },
+        compliance_files={
+            "test_caldav_a_compliance.py": 'def test_a(): evaluate_raw("check_a")\n'
+        },
+    )
+    res = _run(script)
+    assert res.returncode == 1
+    assert "must match filename stem 'I-A-003'" in res.stderr
+
+
+def test_production_grade_requires_implemented_status(tmp_path: Path) -> None:
+    """`production_grade` maturity without `implemented` status fails loudly."""
+    script = _write_repo(
+        tmp_path,
+        rfcs=[
+            _rfc(
+                4918,
+                [
+                    _req(
+                        "REQ-4918-1-1",
+                        status="partially_implemented",
+                        maturity="production_grade",
+                    )
+                ],
+            )
+        ],
+        invariants={},
+        compliance_files={},
+    )
+    res = _run(script)
+    assert res.returncode == 1
+    assert "maturity 'production_grade' requires status 'implemented'" in res.stderr
+
+
+def test_rfc_number_mismatch_with_index_rejected(tmp_path: Path) -> None:
+    """A status YAML whose top-level `rfc` disagrees with `index.yaml` fails loudly."""
+    script = _write_repo(
+        tmp_path,
+        rfcs=[_rfc(4791, [_req("REQ-4791-1-1")])],
+        invariants={},
+        compliance_files={},
+    )
+    (tmp_path / "docs" / "rfcs" / "status" / "index.yaml").write_text(
+        yaml.safe_dump(
+            {
+                "groundtruth_rfcs": [
+                    {
+                        "file": "docs/rfcs/status/rfc4791.yaml",
+                        "local_txt": "docs/rfcs/rfc4791.txt",
+                        "rfc": 4918,
+                        "title": "Mismatch",
+                    }
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    res = _run(script)
+    assert res.returncode == 1
+    assert "does not match index.yaml (4918)" in res.stderr

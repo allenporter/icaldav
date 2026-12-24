@@ -1,196 +1,873 @@
 #!/usr/bin/env python3
 """Verification tool for CalDAV/WebDAV RFC groundtruth requirement coverage and maturity."""
 
+from __future__ import annotations
+
+import argparse
+import ast
+import json
 import sys
+from collections.abc import Iterator
+from dataclasses import dataclass
 from pathlib import Path
 
 import yaml
 
+VALID_STATUSES = frozenset({"implemented", "partially_implemented", "not_implemented"})
+VALID_MATURITIES = frozenset({"production_grade", "prototype", "not_implemented"})
+_EVAL_FUNC_NAMES = frozenset({"evaluate_raw", "evaluate_invariant"})
 
-def main() -> int:
+
+@dataclass(frozen=True)
+class _InvariantInfo:
+    inv_id: str
+    check: str
+    cited_rfcs: frozenset[int]
+    authority: str
+
+
+@dataclass(frozen=True)
+class _PytestImports:
+    pytest_aliases: frozenset[str]
+    mark_aliases: frozenset[str]
+    xfail_aliases: frozenset[str]
+
+
+@dataclass(frozen=True)
+class _FuncInfo:
+    scope: tuple[str, ...]
+    lineno: int
+    is_test: bool
+    has_xfail_decorator: bool
+    has_xfail_call: bool
+    direct_checks: tuple[str, ...]
+    called_scopes: tuple[tuple[str, ...], ...]
+
+
+@dataclass
+class _ComplianceScan:
+    live_checks: set[str]
+    xfail_checks: dict[str, list[str]]
+    errors: list[str]
+
+
+@dataclass
+class _RfcStats:
+    rfc: int
+    total: int = 0
+    prod: int = 0
+    proto: int = 0
+    pending: int = 0
+    impl: int = 0
+    backed: int = 0
+
+
+@dataclass(frozen=True)
+class _UnbackedReq:
+    rfc: int
+    req_id: str
+    status: str
+    maturity: str
+    summary: str
+
+
+@dataclass
+class _AuditContext:
+    invariants: dict[str, _InvariantInfo]
+    scan: _ComplianceScan
+    linked_invariants: set[str]
+    unbacked: list[_UnbackedReq]
+    errors: list[str]
+
+
+def _extract_cited_rfcs(
+    raw_citations: object, inv_name: str
+) -> tuple[frozenset[int], list[str]]:
+    if not isinstance(raw_citations, list):
+        return frozenset(), [f"Error in {inv_name}: 'citations' must be a list"]
+    rfcs: set[int] = set()
+    errors: list[str] = []
+    for idx, citation in enumerate(raw_citations):
+        rfc = citation.get("rfc") if isinstance(citation, dict) else None
+        if not isinstance(rfc, int) or isinstance(rfc, bool):
+            errors.append(
+                f"Error in {inv_name}: citations[{idx}].rfc must be an integer"
+            )
+        else:
+            rfcs.add(rfc)
+    return frozenset(rfcs), errors
+
+
+def _parse_invariant_file(path: Path) -> tuple[_InvariantInfo | None, list[str]]:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        return None, [f"Error in {path.name}: failed to parse JSON ({exc})"]
+    if not isinstance(data, dict):
+        return None, [f"Error in {path.name}: invariant root must be a JSON object"]
+
+    errors: list[str] = []
+    inv_id = data.get("id")
+    if not isinstance(inv_id, str) or inv_id != path.stem:
+        errors.append(
+            f"Error in {path.name}: 'id' ({inv_id!r}) must match filename stem {path.stem!r}"
+        )
+    check = data.get("check")
+    if not isinstance(check, str) or not check.strip():
+        errors.append(f"Error in {path.name}: 'check' must be a non-empty string")
+    authority = data.get("authority", "")
+    if not isinstance(authority, str):
+        errors.append(f"Error in {path.name}: 'authority' must be a string")
+        authority = ""
+
+    cited_rfcs, citation_errors = _extract_cited_rfcs(
+        data.get("citations", []), path.name
+    )
+    errors.extend(citation_errors)
+    if errors:
+        return None, errors
+    return _InvariantInfo(path.stem, check, cited_rfcs, authority), []
+
+
+def _load_invariants(
+    invariants_dir: Path,
+) -> tuple[dict[str, _InvariantInfo], list[str]]:
+    if not invariants_dir.is_dir():
+        return {}, []
+    invariants: dict[str, _InvariantInfo] = {}
+    check_owners: dict[str, str] = {}
+    errors: list[str] = []
+    for path in sorted(invariants_dir.glob("I-*.json")):
+        info, file_errors = _parse_invariant_file(path)
+        errors.extend(file_errors)
+        if info is None:
+            continue
+        if info.check in check_owners:
+            errors.append(
+                f"Error in {path.name}: duplicate check predicate '{info.check}' "
+                f"(already used by {check_owners[info.check]})"
+            )
+            continue
+        check_owners[info.check] = info.inv_id
+        invariants[info.inv_id] = info
+    return invariants, errors
+
+
+def _is_uncited_policy(info: _InvariantInfo) -> bool:
+    return info.authority == "POLICY" and not info.cited_rfcs
+
+
+def _collect_pytest_imports(tree: ast.Module) -> _PytestImports:
+    pytest_aliases: set[str] = set()
+    mark_aliases: set[str] = set()
+    xfail_aliases: set[str] = set()
+    from_targets = {"mark": mark_aliases, "xfail": xfail_aliases}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            pytest_aliases.update(
+                alias.asname or alias.name
+                for alias in node.names
+                if alias.name == "pytest"
+            )
+        elif isinstance(node, ast.ImportFrom) and node.module == "pytest":
+            for alias in node.names:
+                target = from_targets.get(alias.name)
+                if target is not None:
+                    target.add(alias.asname or alias.name)
+    return _PytestImports(
+        frozenset(pytest_aliases),
+        frozenset(mark_aliases),
+        frozenset(xfail_aliases),
+    )
+
+
+def _is_xfail_attr(node: ast.Attribute, imports: _PytestImports) -> bool:
+    if node.attr != "xfail":
+        return False
+    val = node.value
+    if (
+        isinstance(val, ast.Attribute)
+        and val.attr == "mark"
+        and isinstance(val.value, ast.Name)
+        and val.value.id in imports.pytest_aliases
+    ):
+        return True
+    return isinstance(val, ast.Name) and val.id in imports.mark_aliases
+
+
+def _is_xfail_call(func: ast.expr, imports: _PytestImports) -> bool:
+    if isinstance(func, ast.Name):
+        return func.id in imports.xfail_aliases
+    return (
+        isinstance(func, ast.Attribute)
+        and func.attr == "xfail"
+        and isinstance(func.value, ast.Name)
+        and func.value.id in imports.pytest_aliases
+    )
+
+
+def _contains_xfail_marker(
+    expr: ast.AST,
+    imports: _PytestImports,
+    marker_names: set[str],
+    marker_builders: set[str],
+) -> bool:
+    for node in ast.walk(expr):
+        if isinstance(node, ast.Attribute) and _is_xfail_attr(node, imports):
+            return True
+        if isinstance(node, ast.Name) and node.id in marker_names:
+            return True
+        if (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id in marker_builders
+        ):
+            return True
+    return False
+
+
+def _walk_own_nodes(stmts: list[ast.stmt]) -> Iterator[ast.AST]:
+    """Yield AST nodes in `stmts` without descending into nested defs or classes."""
+    stack: list[ast.AST] = list(stmts)
+    while stack:
+        node = stack.pop()
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            continue
+        yield node
+        stack.extend(ast.iter_child_nodes(node))
+
+
+def _target_names(stmt: ast.stmt) -> list[tuple[str, ast.expr]]:
+    if isinstance(stmt, ast.Assign):
+        return [
+            (target.id, stmt.value)
+            for target in stmt.targets
+            if isinstance(target, ast.Name)
+        ]
+    if (
+        isinstance(stmt, ast.AnnAssign)
+        and isinstance(stmt.target, ast.Name)
+        and stmt.value is not None
+    ):
+        return [(stmt.target.id, stmt.value)]
+    return []
+
+
+def _builder_uses_xfail_marker(
+    func: ast.FunctionDef | ast.AsyncFunctionDef,
+    imports: _PytestImports,
+    marker_names: set[str],
+    marker_builders: set[str],
+) -> bool:
+    return any(
+        _contains_xfail_marker(node, imports, marker_names, marker_builders)
+        for node in _walk_own_nodes(func.body)
+    )
+
+
+def _collect_xfail_symbols(
+    tree: ast.Module, imports: _PytestImports
+) -> tuple[set[str], set[str]]:
+    marker_names: set[str] = set()
+    marker_builders: set[str] = set()
+    changed = True
+    while changed:
+        changed = False
+        for stmt in tree.body:
+            for name, value in _target_names(stmt):
+                if name not in marker_names and _contains_xfail_marker(
+                    value, imports, marker_names, marker_builders
+                ):
+                    marker_names.add(name)
+                    changed = True
+            if (
+                isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef))
+                and not stmt.name.startswith("test_")
+                and stmt.name not in marker_builders
+                and _builder_uses_xfail_marker(
+                    stmt, imports, marker_names, marker_builders
+                )
+            ):
+                marker_builders.add(stmt.name)
+                changed = True
+    return marker_names, marker_builders
+
+
+def _body_has_pytestmark_xfail(
+    stmts: list[ast.stmt],
+    imports: _PytestImports,
+    marker_names: set[str],
+    marker_builders: set[str],
+) -> bool:
+    for stmt in stmts:
+        for name, value in _target_names(stmt):
+            if name == "pytestmark" and _contains_xfail_marker(
+                value, imports, marker_names, marker_builders
+            ):
+                return True
+    return False
+
+
+def _eval_call_target(node: ast.Call) -> str | None:
+    if isinstance(node.func, ast.Name) and node.func.id in _EVAL_FUNC_NAMES:
+        return node.func.id
+    if isinstance(node.func, ast.Attribute) and node.func.attr in _EVAL_FUNC_NAMES:
+        return node.func.attr
+    return None
+
+
+def _eval_check_arg(node: ast.Call) -> ast.expr | None:
+    if node.args:
+        return node.args[0]
+    for kw in node.keywords:
+        if kw.arg == "check_name":
+            return kw.value
+    return None
+
+
+def _register_scopes(
+    stmts: list[ast.stmt],
+    prefix: tuple[str, ...],
+    enclosing_class: str | None,
+    funcs: dict[
+        tuple[str, ...], tuple[ast.FunctionDef | ast.AsyncFunctionDef, str | None]
+    ],
+) -> None:
+    for stmt in stmts:
+        if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            scope = (*prefix, stmt.name)
+            funcs[scope] = (stmt, enclosing_class)
+            _register_scopes(stmt.body, scope, enclosing_class, funcs)
+        elif isinstance(stmt, ast.ClassDef) and stmt.name.startswith("Test"):
+            _register_scopes(stmt.body, (*prefix, stmt.name), stmt.name, funcs)
+
+
+def _resolve_callee_scope(
+    call: ast.Call,
+    caller_scope: tuple[str, ...],
+    enclosing_class: str | None,
+    known_scopes: set[tuple[str, ...]],
+) -> tuple[str, ...] | None:
+    if isinstance(call.func, ast.Name):
+        for depth in range(len(caller_scope), -1, -1):
+            # In Python, a class body is not an enclosing lexical scope for methods.
+            if depth == 1 and enclosing_class is not None:
+                continue
+            candidate = (*caller_scope[:depth], call.func.id)
+            if candidate in known_scopes:
+                return candidate
+        return None
+    if (
+        enclosing_class is not None
+        and isinstance(call.func, ast.Attribute)
+        and isinstance(call.func.value, ast.Name)
+        and call.func.value.id in {"self", "cls"}
+    ):
+        candidate = (enclosing_class, call.func.attr)
+        return candidate if candidate in known_scopes else None
+    return None
+
+
+def _analyze_function(
+    rel_path: str,
+    func: ast.FunctionDef | ast.AsyncFunctionDef,
+    scope: tuple[str, ...],
+    enclosing_class: str | None,
+    known_scopes: set[tuple[str, ...]],
+    imports: _PytestImports,
+    marker_names: set[str],
+    marker_builders: set[str],
+    errors: list[str],
+) -> _FuncInfo:
+    has_xfail_dec = any(
+        _contains_xfail_marker(dec, imports, marker_names, marker_builders)
+        for dec in func.decorator_list
+    )
+    has_xfail_call = False
+    direct_checks: list[str] = []
+    called_scopes: list[tuple[str, ...]] = []
+    for node in _walk_own_nodes(func.body):
+        if not isinstance(node, ast.Call):
+            continue
+        if _is_xfail_call(node.func, imports):
+            has_xfail_call = True
+        eval_name = _eval_call_target(node)
+        if eval_name is not None:
+            arg = _eval_check_arg(node)
+            if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
+                direct_checks.append(arg.value)
+            else:
+                errors.append(
+                    f"Error in {rel_path}:{node.lineno}: non-literal check_name passed to {eval_name}()"
+                )
+        callee = _resolve_callee_scope(node, scope, enclosing_class, known_scopes)
+        if callee is not None:
+            called_scopes.append(callee)
+    is_test = func.name.startswith("test_") and (
+        len(scope) == 1 or (len(scope) == 2 and scope[0] == enclosing_class)
+    )
+    return _FuncInfo(
+        scope=scope,
+        lineno=func.lineno,
+        is_test=is_test,
+        has_xfail_decorator=has_xfail_dec,
+        has_xfail_call=has_xfail_call,
+        direct_checks=tuple(direct_checks),
+        called_scopes=tuple(called_scopes),
+    )
+
+
+def _reachable_functions(
+    root_scope: tuple[str, ...], func_infos: dict[tuple[str, ...], _FuncInfo]
+) -> list[_FuncInfo]:
+    visited: set[tuple[str, ...]] = set()
+    stack = [root_scope]
+    reachable: list[_FuncInfo] = []
+    while stack:
+        current = stack.pop()
+        if current in visited:
+            continue
+        visited.add(current)
+        info = func_infos[current]
+        reachable.append(info)
+        stack.extend(info.called_scopes)
+    return reachable
+
+
+def _scan_compliance_file(path: Path, repo_root: Path, scan: _ComplianceScan) -> None:
+    rel_path = str(path.relative_to(repo_root))
+    try:
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=rel_path)
+    except (OSError, SyntaxError) as exc:
+        scan.errors.append(f"Error in {rel_path}: failed to parse Python ({exc})")
+        return
+
+    imports = _collect_pytest_imports(tree)
+    marker_names, marker_builders = _collect_xfail_symbols(tree, imports)
+    module_xfail = _body_has_pytestmark_xfail(
+        tree.body, imports, marker_names, marker_builders
+    )
+    class_xfail = {
+        stmt.name: (
+            any(
+                _contains_xfail_marker(dec, imports, marker_names, marker_builders)
+                for dec in stmt.decorator_list
+            )
+            or _body_has_pytestmark_xfail(
+                stmt.body, imports, marker_names, marker_builders
+            )
+        )
+        for stmt in tree.body
+        if isinstance(stmt, ast.ClassDef) and stmt.name.startswith("Test")
+    }
+
+    raw_funcs: dict[
+        tuple[str, ...], tuple[ast.FunctionDef | ast.AsyncFunctionDef, str | None]
+    ] = {}
+    _register_scopes(tree.body, (), None, raw_funcs)
+    known_scopes = set(raw_funcs)
+    func_infos = {
+        scope: _analyze_function(
+            rel_path,
+            func,
+            scope,
+            cls_name,
+            known_scopes,
+            imports,
+            marker_names,
+            marker_builders,
+            scan.errors,
+        )
+        for scope, (func, cls_name) in raw_funcs.items()
+    }
+
+    for scope, info in func_infos.items():
+        if not info.is_test:
+            continue
+        reachable = _reachable_functions(scope, func_infos)
+        test_xfail = (
+            module_xfail
+            or (len(scope) == 2 and class_xfail.get(scope[0], False))
+            or info.has_xfail_decorator
+            or any(fn.has_xfail_call for fn in reachable)
+        )
+        test_loc = f"{rel_path}:{info.lineno}:{'.'.join(scope)}"
+        for fn in reachable:
+            for check_name in fn.direct_checks:
+                scan.live_checks.add(check_name)
+                if test_xfail:
+                    scan.xfail_checks.setdefault(check_name, []).append(test_loc)
+
+
+def _scan_compliance_suite(repo_root: Path) -> _ComplianceScan:
+    scan = _ComplianceScan(live_checks=set(), xfail_checks={}, errors=[])
+    spec_dir = repo_root / "tests" / "spec"
+    if not spec_dir.is_dir():
+        return scan
+    for path in sorted(spec_dir.glob("test_caldav_*_compliance.py")):
+        _scan_compliance_file(path, repo_root, scan)
+    return scan
+
+
+def _parse_cross_rfc_keys(
+    req: dict[object, object],
+    yaml_name: str,
+    req_id: str,
+    errors: list[str],
+) -> set[str]:
+    if "cross_rfc_invariants" not in req:
+        return set()
+    raw = req["cross_rfc_invariants"]
+    if not isinstance(raw, dict):
+        errors.append(
+            f"Error in {yaml_name} {req_id}: 'cross_rfc_invariants' must be a mapping of invariant ID to rationale"
+        )
+        return set()
+    keys: set[str] = set()
+    for inv_id, reason in raw.items():
+        if not isinstance(inv_id, str):
+            errors.append(
+                f"Error in {yaml_name} {req_id}: 'cross_rfc_invariants' entries must map invariant ID to a non-empty rationale"
+            )
+            continue
+        keys.add(inv_id)
+        if not isinstance(reason, str) or not reason.strip():
+            errors.append(
+                f"Error in {yaml_name} {req_id}: 'cross_rfc_invariants' entries must map invariant ID to a non-empty rationale"
+            )
+    return keys
+
+
+def _check_cross_rfc_entries(
+    cross_rfc_keys: set[str],
+    req_invs: list[str],
+    yaml_name: str,
+    rfc_num: int,
+    req_id: str,
+    ctx: _AuditContext,
+) -> None:
+    for inv_id in cross_rfc_keys:
+        if inv_id not in req_invs:
+            ctx.errors.append(
+                f"Error in {yaml_name} {req_id}: cross_rfc_invariants entry '{inv_id}' is not listed in 'invariants'"
+            )
+            continue
+        info = ctx.invariants.get(inv_id)
+        if info is not None and (
+            rfc_num in info.cited_rfcs or _is_uncited_policy(info)
+        ):
+            ctx.errors.append(
+                f"Error in {yaml_name} {req_id}: cross_rfc_invariants entry '{inv_id}' is redundant"
+            )
+
+
+def _check_single_invariant(
+    inv_id: str,
+    cross_rfc_keys: set[str],
+    yaml_name: str,
+    rfc_num: int,
+    req_id: str,
+    maturity: str,
+    ctx: _AuditContext,
+) -> bool:
+    info = ctx.invariants.get(inv_id)
+    if info is None:
+        ctx.errors.append(
+            f"Error in {yaml_name} {req_id}: unknown invariant '{inv_id}'"
+        )
+        return False
+    ctx.linked_invariants.add(inv_id)
+    if (
+        not _is_uncited_policy(info)
+        and rfc_num not in info.cited_rfcs
+        and inv_id not in cross_rfc_keys
+    ):
+        cited = sorted(info.cited_rfcs)
+        ctx.errors.append(
+            f"Error in {yaml_name} {req_id}: invariant '{inv_id}' cites RFC {cited}, "
+            f"not RFC {rfc_num} (add rationale in cross_rfc_invariants if intentional)"
+        )
+    if maturity == "production_grade" and info.check in ctx.scan.xfail_checks:
+        locs = ", ".join(ctx.scan.xfail_checks[info.check])
+        ctx.errors.append(
+            f"Error in {yaml_name} {req_id}: production_grade requirement links "
+            f"'{inv_id}' ({info.check}) whose live compliance test carries xfail: {locs}"
+        )
+    return True
+
+
+def _validate_req_invariants(
+    req: dict[object, object],
+    yaml_name: str,
+    rfc_num: int,
+    req_id: str,
+    maturity: str,
+    ctx: _AuditContext,
+) -> list[str]:
+    req_invs = req.get("invariants", [])
+    cross_rfc_keys = _parse_cross_rfc_keys(req, yaml_name, req_id, ctx.errors)
+    if not isinstance(req_invs, list) or not all(
+        isinstance(inv_id, str) for inv_id in req_invs
+    ):
+        ctx.errors.append(
+            f"Error in {yaml_name} {req_id}: 'invariants' must be a list of invariant IDs"
+        )
+        return []
+    _check_cross_rfc_entries(cross_rfc_keys, req_invs, yaml_name, rfc_num, req_id, ctx)
+    return [
+        inv_id
+        for inv_id in req_invs
+        if _check_single_invariant(
+            inv_id, cross_rfc_keys, yaml_name, rfc_num, req_id, maturity, ctx
+        )
+    ]
+
+
+def _validate_req_metadata(
+    yaml_name: str,
+    req_id: str,
+    status: str,
+    maturity: object,
+    errors: list[str],
+) -> None:
+    if status not in VALID_STATUSES:
+        errors.append(f"Error in {yaml_name} {req_id}: invalid status '{status}'")
+    if not isinstance(maturity, str) or maturity not in VALID_MATURITIES:
+        errors.append(f"Error in {yaml_name} {req_id}: invalid maturity '{maturity}'")
+    elif maturity == "production_grade" and status != "implemented":
+        errors.append(
+            f"Error in {yaml_name} {req_id}: maturity 'production_grade' requires status 'implemented' (got '{status}')"
+        )
+
+
+def _record_req_stats(
+    stats: _RfcStats, status: str, maturity: str, backed: bool
+) -> None:
+    stats.total += 1
+    if maturity == "production_grade":
+        stats.prod += 1
+    elif maturity == "prototype":
+        stats.proto += 1
+    else:
+        stats.pending += 1
+    if status == "implemented":
+        stats.impl += 1
+        if backed:
+            stats.backed += 1
+
+
+def _audit_requirement(
+    req: dict[object, object],
+    yaml_name: str,
+    sec_id: object,
+    rfc_num: int,
+    stats: _RfcStats,
+    ctx: _AuditContext,
+) -> None:
+    req_id = req.get("id")
+    status = req.get("status")
+    maturity = req.get(
+        "maturity",
+        "production_grade" if status == "implemented" else "not_implemented",
+    )
+    summary = req.get("summary")
+    if (
+        not isinstance(req_id, str)
+        or not req_id
+        or not isinstance(status, str)
+        or not isinstance(summary, str)
+        or not summary
+    ):
+        ctx.errors.append(
+            f"Error in {yaml_name} Section {sec_id}: missing fields in requirement {req}"
+        )
+        return
+    _validate_req_metadata(yaml_name, req_id, status, maturity, ctx.errors)
+    maturity_str = str(maturity)
+    valid_invs = _validate_req_invariants(
+        req, yaml_name, rfc_num, req_id, maturity_str, ctx
+    )
+    _record_req_stats(stats, status, maturity_str, bool(valid_invs))
+    if (
+        status == "implemented" or maturity_str == "production_grade"
+    ) and not valid_invs:
+        ctx.unbacked.append(
+            _UnbackedReq(rfc_num, req_id, status, maturity_str, summary)
+        )
+
+
+def _audit_rfc_entry(
+    rfc_entry: dict[object, object], repo_root: Path, ctx: _AuditContext
+) -> _RfcStats | None:
+    rfc_num = rfc_entry.get("rfc")
+    rel_yaml_path = rfc_entry.get("file")
+    rel_txt_path = rfc_entry.get("local_txt")
+    if not isinstance(rfc_num, int) or isinstance(rfc_num, bool):
+        ctx.errors.append(f"Error in index.yaml: invalid RFC number {rfc_num!r}")
+        return None
+
+    yaml_path = repo_root / str(rel_yaml_path) if rel_yaml_path else None
+    txt_path = repo_root / str(rel_txt_path) if rel_txt_path else None
+    if not yaml_path or not yaml_path.exists():
+        ctx.errors.append(f"Error: YAML file missing for RFC {rfc_num}: {yaml_path}")
+        return None
+    if not txt_path or not txt_path.exists():
+        ctx.errors.append(
+            f"Error: Local text file missing for RFC {rfc_num}: {txt_path}"
+        )
+
+    data = yaml.safe_load(yaml_path.read_text(encoding="utf-8"))
+    if not isinstance(data, dict):
+        ctx.errors.append(f"Error in {yaml_path.name}: root must be a YAML mapping")
+        return None
+    if data.get("rfc") != rfc_num:
+        ctx.errors.append(
+            f"Error in {yaml_path.name}: top-level rfc ({data.get('rfc')!r}) does not match index.yaml ({rfc_num!r})"
+        )
+
+    stats = _RfcStats(rfc=rfc_num)
+    for section in data.get("sections", []):
+        sec_id = section.get("id")
+        for req in section.get("requirements", []):
+            _audit_requirement(req, yaml_path.name, sec_id, rfc_num, stats, ctx)
+    return stats
+
+
+def _format_pct(num: int, den: int) -> str:
+    if den <= 0:
+        return "   N/A "
+    return f"{num / den * 100:>6.1f}%"
+
+
+def _print_row(label: str, stats: _RfcStats) -> None:
+    prod_pct = _format_pct(stats.prod, stats.total)
+    cov_pct = _format_pct(stats.prod + stats.proto, stats.total)
+    spec_pct = _format_pct(stats.backed, stats.impl)
+    print(
+        f"{label:<10} | {stats.total:<6} | {stats.prod:<11} | {stats.proto:<10} "
+        f"| {stats.pending:<8} | {prod_pct:<8} | {cov_pct:<8} | {spec_pct:<8}"
+    )
+
+
+def _print_report(all_stats: list[_RfcStats], overall: _RfcStats) -> None:
+    bar = "=" * 97
+    sep = "-" * 97
+    print(bar)
+    print(
+        "                      CalDAV / WebDAV RFC Coverage & Maturity Report                             "
+    )
+    print(bar)
+    print(
+        f"{'RFC':<10} | {'Total':<6} | {'Production':<11} | {'Prototype':<10} "
+        f"| {'Pending':<8} | {'Prod %':<8} | {'Cov %':<8} | {'Spec %':<8}"
+    )
+    print(sep)
+    for stats in all_stats:
+        _print_row(f"RFC {stats.rfc}", stats)
+    print(sep)
+    _print_row("OVERALL", overall)
+    print(bar)
+
+
+def _print_unbacked_details(unbacked: list[_UnbackedReq]) -> None:
+    print(f"\nUnbacked implemented/production_grade requirements ({len(unbacked)}):")
+    if not unbacked:
+        print("  (none)")
+        return
+    for item in unbacked:
+        print(
+            f"  RFC {item.rfc:<4} {item.req_id:<18} "
+            f"({item.status}/{item.maturity}): {item.summary}"
+        )
+
+
+def _check_invariant_coverage(ctx: _AuditContext) -> None:
+    unlinked = sorted(set(ctx.invariants) - ctx.linked_invariants)
+    if unlinked:
+        ctx.errors.append(
+            f"Error: Spec invariants not linked to any RFC requirement in docs/rfcs/status/*.yaml: {unlinked}"
+        )
+    missing_live = sorted(
+        f"{info.inv_id} ({info.check})"
+        for info in ctx.invariants.values()
+        if info.check not in ctx.scan.live_checks
+    )
+    if missing_live:
+        ctx.errors.append(
+            "Error: Spec invariants not referenced in any live compliance test "
+            f"(tests/spec/test_caldav_*_compliance.py): {missing_live}"
+        )
+
+
+def _parse_args(argv: list[str] | None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        description="Verify CalDAV/WebDAV RFC requirement coverage, invariant links, and live compliance alignment."
+    )
+    parser.add_argument(
+        "--details",
+        action="store_true",
+        help="List implemented/production_grade requirements without linked spec invariants.",
+    )
+    return parser.parse_args(argv)
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = _parse_args(argv)
     repo_root = Path(__file__).resolve().parent.parent
-    status_dir = repo_root / "docs" / "rfcs" / "status"
-    index_file = status_dir / "index.yaml"
-
+    index_file = repo_root / "docs" / "rfcs" / "status" / "index.yaml"
     if not index_file.exists():
         print(f"Error: Index file not found: {index_file}", file=sys.stderr)
         return 1
 
-    with index_file.open("r", encoding="utf-8") as f:
-        index_data = yaml.safe_load(f)
-
-    rfcs = index_data.get("groundtruth_rfcs", [])
+    index_data = yaml.safe_load(index_file.read_text(encoding="utf-8"))
+    rfcs = (
+        index_data.get("groundtruth_rfcs", []) if isinstance(index_data, dict) else []
+    )
     if not rfcs:
         print("Error: No RFCs defined in index.yaml", file=sys.stderr)
         return 1
 
-    print(
-        "======================================================================================"
+    invariants, inv_errors = _load_invariants(
+        repo_root / "tests" / "spec" / "invariants"
     )
-    print(
-        "                CalDAV / WebDAV RFC Coverage & Maturity Report                       "
+    scan = _scan_compliance_suite(repo_root)
+    ctx = _AuditContext(
+        invariants=invariants,
+        scan=scan,
+        linked_invariants=set(),
+        unbacked=[],
+        errors=[*inv_errors, *scan.errors],
     )
-    print(
-        "======================================================================================"
-    )
-    print(
-        f"{'RFC':<10} | {'Total':<6} | {'Production':<11} | {'Prototype':<10} | {'Pending':<8} | {'Prod %':<8} | {'Cov %':<8}"
-    )
-    print("-" * 86)
 
-    total_reqs = 0
-    total_prod = 0
-    total_proto = 0
-    total_pending = 0
-    errors = 0
-
-    valid_statuses = {"implemented", "partially_implemented", "not_implemented"}
-    valid_maturities = {"production_grade", "prototype", "not_implemented"}
-
-    invariants_dir = repo_root / "tests" / "spec" / "invariants"
-    known_invariants = (
-        {p.stem for p in invariants_dir.glob("I-*.json")}
-        if invariants_dir.is_dir()
-        else set()
-    )
-    linked_invariants: set[str] = set()
-
+    all_stats: list[_RfcStats] = []
+    overall = _RfcStats(rfc=0)
     for rfc_entry in rfcs:
-        rfc_num = rfc_entry.get("rfc")
-        rel_yaml_path = rfc_entry.get("file")
-        rel_txt_path = rfc_entry.get("local_txt")
-
-        yaml_path = repo_root / rel_yaml_path if rel_yaml_path else None
-        txt_path = repo_root / rel_txt_path if rel_txt_path else None
-
-        if not yaml_path or not yaml_path.exists():
-            print(
-                f"Error: YAML file missing for RFC {rfc_num}: {yaml_path}",
-                file=sys.stderr,
-            )
-            errors += 1
+        stats = _audit_rfc_entry(rfc_entry, repo_root, ctx)
+        if stats is None:
             continue
+        all_stats.append(stats)
+        overall.total += stats.total
+        overall.prod += stats.prod
+        overall.proto += stats.proto
+        overall.pending += stats.pending
+        overall.impl += stats.impl
+        overall.backed += stats.backed
 
-        if not txt_path or not txt_path.exists():
-            print(
-                f"Error: Local text file missing for RFC {rfc_num}: {txt_path}",
-                file=sys.stderr,
-            )
-            errors += 1
+    _print_report(all_stats, overall)
+    if args.details:
+        _print_unbacked_details(ctx.unbacked)
+    _check_invariant_coverage(ctx)
 
-        with yaml_path.open("r", encoding="utf-8") as f:
-            data = yaml.safe_load(f)
-
-        sections = data.get("sections", [])
-        rfc_total = 0
-        rfc_prod = 0
-        rfc_proto = 0
-        rfc_pending = 0
-
-        for section in sections:
-            sec_id = section.get("id")
-            reqs = section.get("requirements", [])
-            for req in reqs:
-                req_id = req.get("id")
-                status = req.get("status")
-                maturity = req.get(
-                    "maturity",
-                    "production_grade"
-                    if status == "implemented"
-                    else "not_implemented",
-                )
-                summary = req.get("summary")
-
-                if not req_id or not status or not summary:
-                    print(
-                        f"Error in {yaml_path.name} Section {sec_id}: missing fields in requirement {req}",
-                        file=sys.stderr,
-                    )
-                    errors += 1
-                    continue
-
-                if status not in valid_statuses:
-                    print(
-                        f"Error in {yaml_path.name} {req_id}: invalid status '{status}'",
-                        file=sys.stderr,
-                    )
-                    errors += 1
-
-                if maturity not in valid_maturities:
-                    print(
-                        f"Error in {yaml_path.name} {req_id}: invalid maturity '{maturity}'",
-                        file=sys.stderr,
-                    )
-                    errors += 1
-
-                req_invs = req.get("invariants", [])
-                if not isinstance(req_invs, list) or not all(
-                    isinstance(inv_id, str) for inv_id in req_invs
-                ):
-                    print(
-                        f"Error in {yaml_path.name} {req_id}: 'invariants' must be a list of invariant IDs",
-                        file=sys.stderr,
-                    )
-                    errors += 1
-                else:
-                    for inv_id in req_invs:
-                        if inv_id not in known_invariants:
-                            print(
-                                f"Error in {yaml_path.name} {req_id}: unknown invariant '{inv_id}'",
-                                file=sys.stderr,
-                            )
-                            errors += 1
-                        else:
-                            linked_invariants.add(inv_id)
-
-                rfc_total += 1
-                if maturity == "production_grade":
-                    rfc_prod += 1
-                elif maturity == "prototype":
-                    rfc_proto += 1
-                else:
-                    rfc_pending += 1
-
-        rfc_cov = ((rfc_prod + rfc_proto) / rfc_total * 100) if rfc_total > 0 else 0.0
-        rfc_prod_pct = (rfc_prod / rfc_total * 100) if rfc_total > 0 else 0.0
-
-        print(
-            f"RFC {rfc_num:<6} | {rfc_total:<6} | {rfc_prod:<11} | {rfc_proto:<10} | {rfc_pending:<8} | {rfc_prod_pct:>6.1f}% | {rfc_cov:>6.1f}%"
-        )
-
-        total_reqs += rfc_total
-        total_prod += rfc_prod
-        total_proto += rfc_proto
-        total_pending += rfc_pending
-
-    print("-" * 86)
-    overall_cov = (
-        ((total_prod + total_proto) / total_reqs * 100) if total_reqs > 0 else 0.0
-    )
-    overall_prod_pct = (total_prod / total_reqs * 100) if total_reqs > 0 else 0.0
-
-    print(
-        f"{'OVERALL':<10} | {total_reqs:<6} | {total_prod:<11} | {total_proto:<10} | {total_pending:<8} | {overall_prod_pct:>6.1f}% | {overall_cov:>6.1f}%"
-    )
-    print(
-        "======================================================================================"
-    )
-
-    unlinked = sorted(known_invariants - linked_invariants)
-    if unlinked:
-        print(
-            f"Error: Spec invariants not linked to any RFC requirement in docs/rfcs/status/*.yaml: {unlinked}",
-            file=sys.stderr,
-        )
-        errors += 1
-
-    if errors > 0:
-        print(f"\nValidation failed with {errors} error(s).", file=sys.stderr)
+    if ctx.errors:
+        for err in ctx.errors:
+            print(err, file=sys.stderr)
+        print(f"\nValidation failed with {len(ctx.errors)} error(s).", file=sys.stderr)
         return 1
 
     print(
         f"\n[SUCCESS] Groundtruth RFC requirements and maturity verified across {len(rfcs)} RFCs "
-        f"({len(linked_invariants)}/{len(known_invariants)} spec invariants linked)."
+        f"({overall.backed}/{overall.impl} implemented REQs backed by specs, "
+        f"{len(ctx.linked_invariants)}/{len(invariants)} spec invariants linked)."
     )
     return 0
 
