@@ -6,6 +6,7 @@ import pytest
 
 from icaldav.engine.validation import (
     parse_calendar_timezone,
+    validate_calendar_object,
     validate_calendar_timezone,
 )
 
@@ -86,3 +87,61 @@ def test_validate_calendar_timezone_rejects_invalid_payloads(bad_ics: str) -> No
     assert validate_calendar_timezone(bad_ics) is not None
     with pytest.raises(ValueError):
         parse_calendar_timezone(bad_ics)
+
+
+@pytest.mark.parametrize(
+    ("ics_data", "expected"),
+    [
+        (
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//T//EN\r\n"
+            "BEGIN:VTIMEZONE\r\nTZID:UTC\r\n"
+            "BEGIN:STANDARD\r\nDTSTART:19700101T000000\r\nTZOFFSETFROM:+0000\r\nTZOFFSETTO:+0000\r\nEND:STANDARD\r\n"
+            "END:VTIMEZONE\r\n"
+            "BEGIN:VEVENT\r\nUID:e1\r\nDTSTART:20260715T100000Z\r\nEND:VEVENT\r\n"
+            "END:VCALENDAR\r\n",
+            "VEVENT",
+        ),
+        (
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//T//EN\r\n"
+            "BEGIN:VTODO\r\nUID:t1\r\nSUMMARY:Task\r\nEND:VTODO\r\n"
+            "END:VCALENDAR\r\n",
+            "VTODO",
+        ),
+        (
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//T//EN\r\n"
+            "BEGIN:VFREEBUSY\r\nUID:fb1\r\nDTSTART:20260715T100000Z\r\nDTEND:20260715T110000Z\r\nEND:VFREEBUSY\r\n"
+            "END:VCALENDAR\r\n",
+            "VFREEBUSY",
+        ),
+    ],
+    ids=["vevent-with-vtimezone", "vtodo", "vfreebusy"],
+)
+def test_validate_calendar_object_component_type(ics_data: str, expected: str) -> None:
+    """validate_calendar_object returns the uppercase single non-VTIMEZONE component name."""
+    result = validate_calendar_object(ics_data)
+    assert result.error_condition is None
+    assert result.component_type == expected
+
+
+@pytest.mark.parametrize(
+    ("ics_data", "expected_error"),
+    [
+        ("NOT-ICALENDAR", "valid-calendar-data"),
+        (VALID_VTIMEZONE, "valid-calendar-object-resource"),
+        (
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//T//EN\r\n"
+            "BEGIN:VEVENT\r\nUID:e1\r\nDTSTART:20260715T100000Z\r\nEND:VEVENT\r\n"
+            "BEGIN:VTODO\r\nUID:e1\r\nSUMMARY:Task\r\nEND:VTODO\r\n"
+            "END:VCALENDAR\r\n",
+            "valid-calendar-object-resource",
+        ),
+    ],
+    ids=["invalid-ics", "vtimezone-only", "mixed-components"],
+)
+def test_validate_calendar_object_invalid_clears_component_type(
+    ics_data: str, expected_error: str
+) -> None:
+    """Invalid, VTIMEZONE-only, or mixed payloads leave component_type unset."""
+    result = validate_calendar_object(ics_data)
+    assert result.error_condition == expected_error
+    assert result.component_type is None

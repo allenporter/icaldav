@@ -16,6 +16,7 @@ class CalendarValidationResult:
     """Result of validating a raw iCalendar payload for a calendar collection."""
 
     uid: str | None = None
+    component_type: str | None = None  # Uppercase non-VTIMEZONE component name
     error_condition: str | None = None  # CALDAV local-name on failure
 
 
@@ -90,7 +91,9 @@ def validate_calendar_object(ics_data: str) -> CalendarValidationResult:
             error_condition="valid-calendar-object-resource"
         )
 
-    return CalendarValidationResult(uid=uids[0])
+    return CalendarValidationResult(
+        uid=uids[0], component_type=next(iter(comp_types)).upper()
+    )
 
 
 def extract_calendar_uid(ics_data: str) -> str | None:

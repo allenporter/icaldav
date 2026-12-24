@@ -33,10 +33,12 @@ from icaldav.store.types import (
     PropertyTag,
     ResourcePath,
 )
-from icaldav.xml.namespaces import DAV, DavPrivilege
+from icaldav.xml.namespaces import CALDAV, DAV, CalDavProp, DavPrivilege
 from icaldav.xml.proppatch import (
     build_proppatch_response_xml,
+    encode_supported_calendar_component_set,
     parse_mkcalendar_request,
+    parse_supported_calendar_component_set,
 )
 
 _NO_CACHE = {"Cache-Control": "no-cache"}
@@ -46,6 +48,9 @@ _ALLOW_WELL_KNOWN = "OPTIONS, GET, HEAD"
 _ALLOW_COLLECTION = "OPTIONS, DELETE, PROPFIND, PROPPATCH, REPORT, ACL, LOCK, UNLOCK"
 _ALLOW_RESOURCE = "OPTIONS, GET, HEAD, PUT, DELETE, PROPFIND, PROPPATCH, COPY, MOVE, REPORT, ACL, LOCK, UNLOCK"
 _BIND_PRIV = PropertyTag(DAV, DavPrivilege.BIND)
+_SUPPORTED_COMPONENT_SET_TAG = PropertyTag(
+    CALDAV, CalDavProp.SUPPORTED_CALENDAR_COMPONENT_SET
+)
 
 
 def _with_no_store(resp: web.Response) -> web.Response:
@@ -279,7 +284,9 @@ class CollectionHandler:
 
                     if set_props:
                         ok_props, failed_props, error_conditions = (
-                            validate_calendar_collection_props(set_props, [])
+                            validate_calendar_collection_props(
+                                set_props, [], is_mkcalendar=True
+                            )
                         )
                         if failed_props:
                             return xml_response(
@@ -290,6 +297,13 @@ class CollectionHandler:
                                     error_conditions,
                                 ),
                                 headers=_NO_CACHE,
+                            )
+                        if _SUPPORTED_COMPONENT_SET_TAG in set_props:
+                            comps = parse_supported_calendar_component_set(
+                                set_props[_SUPPORTED_COMPONENT_SET_TAG]
+                            )
+                            set_props[_SUPPORTED_COMPONENT_SET_TAG] = (
+                                encode_supported_calendar_component_set(comps)
                             )
 
                     await self.ctx.store.create_collection(coll)

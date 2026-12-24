@@ -15,8 +15,10 @@ from icaldav.xml.namespaces import DAV, XML_NS, qname
 from icaldav.xml.propfind import _build_resolved_property_element
 from icaldav.xml.proppatch import (
     build_proppatch_xml,
+    encode_supported_calendar_component_set,
     parse_mkcalendar_request,
     parse_proppatch_request,
+    parse_supported_calendar_component_set,
 )
 
 
@@ -146,3 +148,74 @@ def test_parse_mkcalendar_request_and_extract_plain_text() -> None:
     nested_elem = ET.fromstring("<X:a xmlns:X='urn:x'><X:b/></X:a>")
     with pytest.raises(ValueError, match="child XML elements"):
         extract_plain_text_property_value(encode_infoset(nested_elem))
+
+
+def test_parse_and_encode_supported_calendar_component_set() -> None:
+    """RFC 4791 §5.2.3: parse, uppercase, deduplicate, and canonicalize component sets."""
+    mk_props = parse_mkcalendar_request(
+        b'<C:mkcalendar xmlns:D="DAV:" xmlns:cal="urn:ietf:params:xml:ns:caldav" '
+        b'xmlns:C="urn:ietf:params:xml:ns:caldav" xml:lang="en">'
+        b"<D:set><D:prop><cal:supported-calendar-component-set>"
+        b'<cal:comp name="vevent"/><cal:comp name="VTODO"/><cal:comp name="VEVENT"/>'
+        b"</cal:supported-calendar-component-set></D:prop></D:set>"
+        b"</C:mkcalendar>"
+    )
+    tag = PropertyTag(
+        "urn:ietf:params:xml:ns:caldav", "supported-calendar-component-set"
+    )
+    parsed = parse_supported_calendar_component_set(mk_props[tag])
+    assert parsed == ("VEVENT", "VTODO")
+
+    encoded = encode_supported_calendar_component_set(parsed)
+    elem = decode_infoset(encoded)
+    assert qname(XML_NS, "lang") not in elem.attrib
+    assert [child.attrib for child in elem] == [{"name": "VEVENT"}, {"name": "VTODO"}]
+    assert parse_supported_calendar_component_set(encoded) == ("VEVENT", "VTODO")
+
+
+@pytest.mark.parametrize(
+    "xml_str",
+    [
+        '<C:supported-calendar-component-set xmlns:C="urn:ietf:params:xml:ns:caldav" xml:lang="en"/>',
+        '<C:supported-calendar-component-set xmlns:C="urn:ietf:params:xml:ns:caldav" extra="1"><C:comp name="VEVENT"/></C:supported-calendar-component-set>',
+        '<C:supported-calendar-component-set xmlns:C="urn:ietf:params:xml:ns:caldav">stray<C:comp name="VEVENT"/></C:supported-calendar-component-set>',
+        '<C:other xmlns:C="urn:ietf:params:xml:ns:caldav"><C:comp name="VEVENT"/></C:other>',
+        '<C:supported-calendar-component-set xmlns:C="urn:ietf:params:xml:ns:caldav" xmlns:D="DAV:"><D:comp name="VEVENT"/></C:supported-calendar-component-set>',
+        '<C:supported-calendar-component-set xmlns:C="urn:ietf:params:xml:ns:caldav"><C:comp name="VEVENT"><C:comp name="VALARM"/></C:comp></C:supported-calendar-component-set>',
+        '<C:supported-calendar-component-set xmlns:C="urn:ietf:params:xml:ns:caldav"><C:comp name="VEVENT">text</C:comp></C:supported-calendar-component-set>',
+        '<C:supported-calendar-component-set xmlns:C="urn:ietf:params:xml:ns:caldav"><C:comp/></C:supported-calendar-component-set>',
+        '<C:supported-calendar-component-set xmlns:C="urn:ietf:params:xml:ns:caldav"><C:comp name=""/></C:supported-calendar-component-set>',
+        '<C:supported-calendar-component-set xmlns:C="urn:ietf:params:xml:ns:caldav"><C:comp name=" VEVENT "/></C:supported-calendar-component-set>',
+        '<C:supported-calendar-component-set xmlns:C="urn:ietf:params:xml:ns:caldav"><C:comp name="VEVENT" extra="1"/></C:supported-calendar-component-set>',
+        '<C:supported-calendar-component-set xmlns:C="urn:ietf:params:xml:ns:caldav"><C:comp name="VFREEBU\u017fY"/></C:supported-calendar-component-set>',
+    ],
+    ids=[
+        "empty-with-xml-lang",
+        "unexpected-root-attr",
+        "mixed-text",
+        "wrong-root",
+        "wrong-child-ns",
+        "nested-comp",
+        "text-in-comp",
+        "missing-name",
+        "blank-name",
+        "padded-name",
+        "extra-comp-attr",
+        "non-ascii-lookalike",
+    ],
+)
+def test_parse_supported_calendar_component_set_rejects_invalid_xml(
+    xml_str: str,
+) -> None:
+    """RFC 4791 §5.2.3: malformed supported-calendar-component-set XML raises ValueError."""
+    with pytest.raises(ValueError):
+        parse_supported_calendar_component_set(encode_infoset(ET.fromstring(xml_str)))
+
+
+@pytest.mark.parametrize("raw_value", ["", "VEVENT"], ids=["empty", "plain-text"])
+def test_parse_supported_calendar_component_set_rejects_non_infoset(
+    raw_value: str,
+) -> None:
+    """RFC 4791 §5.2.3: non-Infoset component-set values raise ValueError."""
+    with pytest.raises(ValueError):
+        parse_supported_calendar_component_set(raw_value)
