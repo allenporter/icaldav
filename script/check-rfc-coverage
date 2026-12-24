@@ -652,11 +652,24 @@ def _validate_req_metadata(
 ) -> None:
     if status not in VALID_STATUSES:
         errors.append(f"Error in {yaml_name} {req_id}: invalid status '{status}'")
+        return
     if not isinstance(maturity, str) or maturity not in VALID_MATURITIES:
         errors.append(f"Error in {yaml_name} {req_id}: invalid maturity '{maturity}'")
-    elif maturity == "production_grade" and status != "implemented":
+        return
+    if maturity == "production_grade" and status != "implemented":
         errors.append(
             f"Error in {yaml_name} {req_id}: maturity 'production_grade' requires status 'implemented' (got '{status}')"
+        )
+    elif status == "not_implemented" and maturity != "not_implemented":
+        errors.append(
+            f"Error in {yaml_name} {req_id}: status 'not_implemented' requires maturity 'not_implemented' (got '{maturity}')"
+        )
+    elif (
+        status in ("implemented", "partially_implemented")
+        and maturity == "not_implemented"
+    ):
+        errors.append(
+            f"Error in {yaml_name} {req_id}: status '{status}' cannot have maturity 'not_implemented'"
         )
 
 

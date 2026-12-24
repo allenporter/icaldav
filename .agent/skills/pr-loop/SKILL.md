@@ -17,7 +17,7 @@ Never skip a gate. Every defect caught at a gate should tighten the suite (test,
 3. Pick **one** open issue and keep the PR strictly scoped to that single cohesive problem (no drive-by refactors).
 
 ## Stage 1: Deep Review & Mini-Plan
-1. Read all affected production, spec, and test files (and verbatim RFC sections in `docs/rfcs/rfc*.txt` if protocol behavior is touched).
+1. Read all affected production, spec, and test files (and verbatim RFC sections in `docs/rfcs/rfc*.txt` if protocol behavior is touched). If the issue touches RFC/protocol behavior, also check the affected `REQ-*` entries in `docs/rfcs/status/rfc*.yaml` and any linked `I-*` invariants or `xfail` markers in `tests/spec/`.
 2. Formulate a concise implementation plan listing:
    - Exact files to modify/create
    - Layer boundaries & invariants (`icaldav/server/` no `xml.etree`; `icaldav/store/` no `aiohttp`/`xml.etree`)
@@ -36,6 +36,7 @@ Never skip a gate. Every defect caught at a gate should tighten the suite (test,
    - **Hot-path performance**: in `icaldav/xml/` and `icaldav/engine/`, avoid redundant DOM parses or per-line regexes where a single boundary check suffices.
    - **Concise, non-repetitive comments**: state non-obvious *why* rationale once in a brief inline comment at the behavior site (do not repeat issue/version numbers across docstrings, comments, and tests, and avoid decorative AI-style section-banner comments).
 2. Add focused unit tests matching the module under test (`foo.py` -> `test_foo.py`) and/or clean-room spec tests in `tests/spec/`:
+   - For RFC/protocol issues, follow `.agent/skills/spec-verification/SKILL.md`: burn down any `xfail(strict=True)` tests for the fixed defect (or add/extend a clean-room `I-*` invariant + Phase 3 live compliance test if the requirement is unbacked), and update `docs/rfcs/status/rfc*.yaml` (promoting `maturity` from `prototype` to `production_grade` once every normative `MUST` is verified in code with zero `xfail`s).
    - Reuse shared fixtures cleanly, and avoid `_assert_*` wrappers, `if/else` conditionals inside test bodies (split into separate focused tests instead), and `monkeypatch.setattr` on private helpers.
    - Keep test runtime proportional to bug-finding ROI (check wall-clock impact when adding sweep, matrix, or fuzz tests).
 
@@ -43,18 +44,19 @@ Never skip a gate. Every defect caught at a gate should tighten the suite (test,
 Run all checks and fix every error before advancing:
 ```bash
 export PATH="$HOME/.local/bin:$PATH"
-ruff check .
-ruff format --check .
-ty check --extra-search-path "$HOME/.local/lib/python3.14/site-packages"
+uv run ruff check .
+uv run ruff format --check .
+uv run ty check
 ./script/check-architecture
-./script/check-rfc-coverage
-pytest -q -k "not test_parse_multistatus_xml"
+./script/check-rfc-coverage --details
+./script/test -q
 ```
-Ensure `uv.lock` is not dirtied (`git diff --name-only`).
+If any `xfail(strict=True)` tests remain in a touched `tests/spec/` compliance file, audit them with `./script/test --runxfail --tb=line <file>` to confirm each fails for the exact documented defect. Ensure `uv.lock` is not dirtied (`git diff --name-only`).
 
 ## Stage 4: Adversarial Code Review
 1. Run the `code-review` skill (`.agent/skills/code-review/SKILL.md`) against `git diff origin/main` (ship bar: 9–10 with no `0`s).
-2. Fix every **Blocking** and **High-Signal Non-Blocking** finding from the report, leave **Deferred / Skipped** items out of the PR, and re-run Stage 3.
+2. Whenever `docs/rfcs/status/` or `tests/spec/` is modified, also grade Phases 1–3 against `.agent/skills/spec-verification/references/rubric.md` (ship bar: 5–6/6 with no `0`s).
+3. Fix every **Blocking** and **High-Signal Non-Blocking** finding from the report, leave **Deferred / Skipped** items out of the PR, and re-run Stage 3.
 
 ## Stage 5: Ship & Close Issue
 1. Commit cleanly, push the branch, and open a PR against `main` via `gh pr create --base main` referencing `Closes #<issue>`.
