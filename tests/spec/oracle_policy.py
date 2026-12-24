@@ -397,6 +397,35 @@ class CalendarHomeSetAllpropMode(StrEnum):
     MAY_INCLUDE = "MAY_INCLUDE"
 
 
+class FreeBusyCoalesceMode(StrEnum):
+    """RFC 4791 §7.10 (SHOULD / SHOULD NOT): coalescing same-FBTYPE busy periods.
+
+    - `COALESCE`: Overlapping, adjacent, or duplicate busy periods of the same
+      `FBTYPE` MUST be coalesced into minimal disjoint intervals.
+    - `MAY_NOT_COALESCE`: Permits uncoalesced or duplicate same-`FBTYPE` periods
+      as long as the merged union of busy intervals per `FBTYPE` matches.
+    """
+
+    COALESCE = "COALESCE"
+    MAY_NOT_COALESCE = "MAY_NOT_COALESCE"
+
+
+class FreeBusyOpenTimeRangeMode(StrEnum):
+    """RFC 4791 §7.10 / §9.9: handling open-ended `<CALDAV:time-range>` in free-busy-query.
+
+    RFC 4791 §9.9 allows single-attribute open-ended ranges (`-infinity`/`+infinity`),
+    while `VFREEBUSY` is bounded and §7.10 postcondition permits rejecting unbounded
+    ranges (`403`/`409`/`507` with `DAV:number-of-matches-within-limits`).
+    - `MAY_REJECT_OPEN_ENDED`: Permits `400`, `403`/`409`/`507` (with
+      `DAV:number-of-matches-within-limits`), or `200` with a valid `VFREEBUSY`.
+    - `REJECT_UNBOUNDED_POSTCONDITION`: Requires `403`, `409`, or `507` with
+      `DAV:number-of-matches-within-limits`.
+    """
+
+    MAY_REJECT_OPEN_ENDED = "MAY_REJECT_OPEN_ENDED"
+    REJECT_UNBOUNDED_POSTCONDITION = "REJECT_UNBOUNDED_POSTCONDITION"
+
+
 @dataclass(frozen=True)
 class PolicyConfig:
     """Explicit policy configuration for CalDAV/WebDAV spec verification."""
@@ -469,6 +498,10 @@ class PolicyConfig:
     well_known_auth_mode: WellKnownAuthMode = WellKnownAuthMode.MAY_REQUIRE_AUTH
     calendar_home_set_allprop_mode: CalendarHomeSetAllpropMode = (
         CalendarHomeSetAllpropMode.EXCLUDE
+    )
+    free_busy_coalesce_mode: FreeBusyCoalesceMode = FreeBusyCoalesceMode.COALESCE
+    free_busy_open_time_range_mode: FreeBusyOpenTimeRangeMode = (
+        FreeBusyOpenTimeRangeMode.MAY_REJECT_OPEN_ENDED
     )
     caldav_precondition_statuses: frozenset[int] = frozenset({403, 409})
 

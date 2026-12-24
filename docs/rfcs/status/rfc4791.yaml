@@ -255,10 +255,10 @@ sections:
     requirements:
       - id: "REQ-4791-7.10-1"
         summary: "Must parse <CALDAV:free-busy-query> REPORT and calculate VFREEBUSY components."
-        status: "implemented"
-        maturity: "production_grade"
-        invariants: ["I-ACL-004"]
-        details: "parse_free_busy_query and evaluate_free_busy_query compute coalesced VFREEBUSY rollups from VEVENT/VFREEBUSY resources using collection calendar-timezone with §7.10 404 opacity on privilege denial; verified by unit and compliance tests."
+        status: "partially_implemented"
+        maturity: "prototype"
+        invariants: ["I-FREEBUSY-001", "I-ACL-004"]
+        details: "parse_free_busy_query and evaluate_free_busy_query compute coalesced VFREEBUSY rollups from VEVENT/VFREEBUSY resources using collection calendar-timezone with §7.10 404 opacity on calendar collections; regular MKCOL collections and root '/' currently return 403 instead of 200 empty/rolled-up VFREEBUSY, and unauthorized requests on existing calendar object resources leak 403 instead of 404 (#261)."
 
   - id: "9.8"
     covers: ["7.3"]
