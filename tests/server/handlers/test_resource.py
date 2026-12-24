@@ -11,6 +11,7 @@ from aiohttp.test_utils import TestClient, TestServer, make_mocked_request
 from icaldav.engine.acl import serialize_acl
 from icaldav.server.context import ServerContext
 from icaldav.server.handlers.resource import ResourceHandler
+from icaldav.server.http import DavHttpError
 from icaldav.server.router import create_app
 from icaldav.store.memory import MemoryStore
 from icaldav.store.principal import InMemoryPrincipalStore
@@ -497,13 +498,12 @@ async def test_put_error_precedence_and_zero_read_on_acl_denial(
         payload=unbounded_stream,
         match_info={"collection_id": "work", "resource_id": "e.ics"},
     )
-    direct_resp = await asyncio.wait_for(
-        ResourceHandler(ctx).handle_put(req), timeout=1.0
-    )
-    assert direct_resp.status == 403
-    assert isinstance(direct_resp.body, bytes)
+    with pytest.raises(DavHttpError) as exc_info:
+        await asyncio.wait_for(ResourceHandler(ctx).handle_put(req), timeout=1.0)
+    assert exc_info.value.status == 403
+    assert exc_info.value.body is not None
     assert (
-        ET.fromstring(direct_resp.body).find(f".//{qname(DAV, 'need-privileges')}")
+        ET.fromstring(exc_info.value.body).find(f".//{qname(DAV, 'need-privileges')}")
         is not None
     )
 
@@ -580,3 +580,25 @@ async def test_resource_get_preserves_weak_etag(
     resp = await client.get("/work/weak.ics")
     assert resp.status == 200
     assert resp.headers["ETag"] == 'W/"weak-1"'
+
+
+async def test_put_mid_upload_acl_revocation_beats_max_resource_size(
+    store: MemoryStore,
+    make_client: ClientFactory,
+    stalled_body: StalledBodyFactory,
+) -> None:
+    """Mid-upload ACL revocation takes precedence over deferred max-resource-size errors."""
+    await store.create_collection("/work")
+    client = await make_client(max_resource_size=32, client_max_size=128)
+    chunks, started, release = stalled_body(b"x" * 64)
+
+    slow_put = asyncio.create_task(client.put("/work/big.ics", data=chunks))
+    await asyncio.wait_for(started.wait(), timeout=2.0)
+    await store.set_acl("/work/", serialize_acl([]))
+    release.set()
+    resp = await asyncio.wait_for(slow_put, timeout=2.0)
+    assert resp.status == 403
+    assert (
+        ET.fromstring(await resp.read()).find(f".//{qname(DAV, 'need-privileges')}")
+        is not None
+    )

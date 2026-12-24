@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from urllib.parse import unquote, urlsplit
+from urllib.parse import unquote
 
 from aiohttp import web
 
@@ -17,10 +17,10 @@ from icaldav.engine.lock import (
 from icaldav.server.access import check_privileges, collection_href, current_user
 from icaldav.server.context import ServerContext
 from icaldav.server.http import (
+    DavHttpError,
     dav_error_response,
-    has_dot_or_encoded_slash,
     parse_depth_header,
-    same_origin,
+    resolve_same_origin_path,
     xml_response,
 )
 from icaldav.store.types import (
@@ -66,12 +66,12 @@ def _resolve_target(request: web.Request) -> _LockTarget:
             href=request.path,
             lock_key=coll,
         )
-    if request.path.startswith("/principals/"):
+    if request.path == "/principals" or request.path.startswith("/principals/"):
         norm = request.path.rstrip("/") or "/"
         return _LockTarget(
             kind="principal",
             norm_path=norm,
-            href=request.path,
+            href=f"{norm}/",
             lock_key=norm,
         )
     return _LockTarget(kind="root", norm_path="/", href="/", lock_key="/")
@@ -90,27 +90,8 @@ def _resolve_refresh_tag_path(request: web.Request, tag_uri: str | None) -> str 
     """Resolve an optional `If` Resource-Tag URI to a normalized same-origin path."""
     if tag_uri is None:
         return _resolve_target(request).norm_path
-    if "#" in tag_uri or any(ord(c) < 0x21 or ord(c) >= 0x7F for c in tag_uri):
-        return None
-    try:
-        parsed = urlsplit(tag_uri)
-    except ValueError:
-        return None
-    if (
-        parsed.query
-        or parsed.fragment
-        or parsed.username is not None
-        or parsed.password is not None
-    ):
-        return None
-    valid_origin = (
-        bool(parsed.netloc and parsed.hostname and same_origin(request, parsed))
-        if parsed.scheme
-        else (not parsed.netloc and parsed.path.startswith("/"))
-    )
-    if not valid_origin or has_dot_or_encoded_slash(parsed.path):
-        return None
-    return unquote(parsed.path).rstrip("/") or "/"
+    resolved = resolve_same_origin_path(request, tag_uri)
+    return None if resolved is None else (unquote(resolved).rstrip("/") or "/")
 
 
 def _with_no_cache(response: web.Response) -> web.Response:
@@ -145,28 +126,25 @@ class LockHandler:
 
     async def _check_create_state(
         self, request: web.Request, target: _LockTarget
-    ) -> web.Response | None:
+    ) -> None:
         """Validate target existence and RFC 3744 Appendix B privileges for LOCK create."""
         if target.kind == "resource":
             parent = ResourcePath(path=target.norm_path).collection_path
             if not await self.ctx.store.collection_exists(parent):
-                return web.Response(
-                    status=409, text="Conflict: Parent collection does not exist"
-                )
+                raise DavHttpError(409, "Conflict: Parent collection does not exist")
             if not await self._target_exists(target):
-                if denied := await check_privileges(
+                await check_privileges(
                     request,
                     self.ctx,
                     [(collection_href(parent), PropertyTag(DAV, DavPrivilege.BIND))],
-                ):
-                    return denied
-                return web.Response(
-                    status=403,
-                    text="Forbidden: Cannot lock unmapped URL in calendar collection",
+                )
+                raise DavHttpError(
+                    403,
+                    "Forbidden: Cannot lock unmapped URL in calendar collection",
                 )
         elif not await self._target_exists(target):
-            return web.Response(status=404, text="Target resource not found")
-        return await check_privileges(
+            raise DavHttpError(404, "Target resource not found")
+        await check_privileges(
             request,
             self.ctx,
             [(target.href, PropertyTag(DAV, DavPrivilege.WRITE_CONTENT))],
@@ -192,12 +170,11 @@ class LockHandler:
                 return dav_error_response(
                     DAV, "lock-token-matches-request-uri", status=412
                 )
-            if denied := await check_privileges(
+            await check_privileges(
                 request,
                 self.ctx,
                 [(target.href, PropertyTag(DAV, DavPrivilege.WRITE_CONTENT))],
-            ):
-                return denied
+            )
             lock = await self.ctx.store.get_lock(token)
             if (
                 lock is None
@@ -225,20 +202,14 @@ class LockHandler:
         self, request: web.Request, target: _LockTarget, body_bytes: bytes
     ) -> web.Response:
         """Create a new write lock from a `<DAV:lockinfo>` request body (§9.10.1)."""
-        try:
-            depth = parse_depth_header(
-                request, default="infinity", allowed=_LOCK_DEPTHS
-            )
-        except ValueError as err:
-            return web.Response(status=400, text=str(err))
+        depth = parse_depth_header(request, default="infinity", allowed=_LOCK_DEPTHS)
 
         timeout = parse_timeout_header(request.headers.getall("Timeout", []))
         effective_timeout = DEFAULT_LOCK_TIMEOUT_SECONDS if timeout is None else timeout
         caller = current_user(request)
 
         async with self.ctx.locks.lock(target.lock_key):
-            if err := await self._check_create_state(request, target):
-                return err
+            await self._check_create_state(request, target)
             try:
                 lock_req = parse_lock_request(body_bytes)
             except ValueError as err:
@@ -270,9 +241,15 @@ class LockHandler:
         """Handle WebDAV LOCK request to create or refresh a write lock (RFC 4918 §9.10)."""
         target = _resolve_target(request)
         body_bytes = await request.read()
-        if not body_bytes:
-            return _with_no_cache(await self._handle_refresh(request, target))
-        return _with_no_cache(await self._handle_create(request, target, body_bytes))
+        try:
+            resp = (
+                await self._handle_refresh(request, target)
+                if not body_bytes
+                else await self._handle_create(request, target, body_bytes)
+            )
+            return _with_no_cache(resp)
+        except DavHttpError as err:
+            raise err.with_header("Cache-Control", "no-cache") from err
 
     async def handle_unlock(self, request: web.Request) -> web.Response:
         """Handle WebDAV UNLOCK request removing the identified lock (RFC 4918 §9.11)."""
@@ -283,27 +260,29 @@ class LockHandler:
             return _with_no_cache(web.Response(status=400, text=str(err)))
 
         caller = current_user(request)
-        async with self.ctx.locks.lock(target.lock_key):
-            lock = await self.ctx.store.get_lock(token)
-            if lock is None or not _lock_covers_path(lock, target.norm_path):
-                return _with_no_cache(
-                    dav_error_response(
-                        DAV, "lock-token-matches-request-uri", status=409
+        try:
+            async with self.ctx.locks.lock(target.lock_key):
+                lock = await self.ctx.store.get_lock(token)
+                if lock is None or not _lock_covers_path(lock, target.norm_path):
+                    return _with_no_cache(
+                        dav_error_response(
+                            DAV, "lock-token-matches-request-uri", status=409
+                        )
                     )
-                )
-            # RFC 3744 §3.5: the lock creator may always UNLOCK their own lock;
-            # everyone else (and anonymous locks) must hold DAV:unlock privilege.
-            if lock.creator_user_id is None or caller != lock.creator_user_id:
-                if denied := await check_privileges(
-                    request,
-                    self.ctx,
-                    [(target.href, PropertyTag(DAV, DavPrivilege.UNLOCK))],
-                ):
-                    return _with_no_cache(denied)
-            if not await self.ctx.store.delete_lock(token, target.norm_path):
-                return _with_no_cache(
-                    dav_error_response(
-                        DAV, "lock-token-matches-request-uri", status=409
+                # RFC 3744 §3.5: the lock creator may always UNLOCK their own lock;
+                # everyone else (and anonymous locks) must hold DAV:unlock privilege.
+                if lock.creator_user_id is None or caller != lock.creator_user_id:
+                    await check_privileges(
+                        request,
+                        self.ctx,
+                        [(target.href, PropertyTag(DAV, DavPrivilege.UNLOCK))],
                     )
-                )
-            return web.Response(status=204, headers=_NO_CACHE)
+                if not await self.ctx.store.delete_lock(token, target.norm_path):
+                    return _with_no_cache(
+                        dav_error_response(
+                            DAV, "lock-token-matches-request-uri", status=409
+                        )
+                    )
+                return web.Response(status=204, headers=_NO_CACHE)
+        except DavHttpError as err:
+            raise err.with_header("Cache-Control", "no-cache") from err

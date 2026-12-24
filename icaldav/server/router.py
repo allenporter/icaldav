@@ -20,6 +20,7 @@ from icaldav.server.handlers.lock import LockHandler
 from icaldav.server.handlers.propfind import PropfindHandler
 from icaldav.server.handlers.report import ReportHandler
 from icaldav.server.handlers.resource import ResourceHandler
+from icaldav.server.http import create_error_middleware
 from icaldav.store.principal import InMemoryPrincipalStore, PrincipalStore
 from icaldav.store.types import LocalStore
 from icaldav.xml.namespaces import DEFAULT_MAX_RESOURCE_SIZE
@@ -129,7 +130,7 @@ class CalDavRouter:
         Returns:
             Configured aiohttp.web.Application ready to serve requests or be tested.
         """
-        middlewares = []
+        middlewares = [create_error_middleware()]
         if self.auth is not None:
             middlewares.append(create_auth_middleware(self.auth))
         elif self.default_user is not None:
@@ -144,15 +145,16 @@ class CalDavRouter:
         app.router.add_route(
             "MKCOL", "/{tail:.*}", self.collection_handler.handle_mkcol
         )
-        for path in ("/", "/principals/{tail:.*}"):
+        for path in ("/", "/principals", "/principals/{tail:.*}"):
             app.router.add_route("PROPFIND", path, self.propfind_handler.handle_root)
             app.router.add_route("REPORT", path, self.report_handler.handle_report)
             app.router.add_route("ACL", path, self.acl_handler.handle_acl)
             app.router.add_route("LOCK", path, self.lock_handler.handle_lock)
             app.router.add_route("UNLOCK", path, self.lock_handler.handle_unlock)
 
-        # Collections
-        for path in ("/{collection_id}", "/{collection_id}/"):
+        # Collections (exclude reserved /principals segment so unsupported methods return 405)
+        coll_base = r"/{collection_id:(?!principals(?:/|$))[^/]+}"
+        for path in (coll_base, f"{coll_base}/"):
             app.router.add_route("ACL", path, self.acl_handler.handle_acl)
             app.router.add_route("LOCK", path, self.lock_handler.handle_lock)
             app.router.add_route("UNLOCK", path, self.lock_handler.handle_unlock)
@@ -169,7 +171,7 @@ class CalDavRouter:
             app.router.add_route("REPORT", path, self.report_handler.handle_report)
 
         # Resources
-        res = "/{collection_id}/{resource_id}"
+        res = f"{coll_base}/{{resource_id}}"
         app.router.add_get(res, self.resource_handler.handle_get)
         app.router.add_route("ACL", res, self.acl_handler.handle_acl)
         app.router.add_route("REPORT", res, self.report_handler.handle_report)

@@ -5,13 +5,21 @@ from urllib.parse import urlsplit
 
 import pytest
 from aiohttp.test_utils import make_mocked_request
+from multidict import CIMultiDict
 
 from icaldav.server.http import (
+    DavHttpError,
     collection_path,
+    evaluate_collection_preconditions,
+    evaluate_preconditions,
     parse_depth_header,
+    resolve_same_origin_path,
     resource_path,
     same_origin,
+    validate_same_origin_url,
 )
+from icaldav.store.memory import MemoryStore
+from icaldav.store.types import CalendarResource, CollectionPath, ResourcePath
 
 
 @pytest.mark.parametrize(
@@ -45,6 +53,55 @@ def test_same_origin(req_url: str, target_url: str, expected: bool) -> None:
 
 
 @pytest.mark.parametrize(
+    ("href", "expected"),
+    [
+        ("/principals/user/", "/principals/user/"),
+        ("http://example.com/principals/user/", "/principals/user/"),
+        ("http://example.com:80/principals/user/", "/principals/user/"),
+        ("http://EXAMPLE.COM:80/principals/user/", "/principals/user/"),
+        ("/archive/e%3F1.ics", "/archive/e%3F1.ics"),
+        ("http://example.com:8080/principals/user/", None),
+        ("https://example.com/principals/user/", None),
+        ("http://evil.example/principals/user/", None),
+        ("//evil.example/principals/user/", None),
+        ("http://[::1/", None),
+        ("http://example.com:notaport/principals/user/", None),
+        ("http://user:pass@example.com/principals/user/", None),
+        ("/principals/user/?bogus=1", None),
+        ("/principals/user/?", None),
+        ("/principals/user/#frag", None),
+        ("/principals/../user/", None),
+        ("/principals/a%5Cb/", None),
+        ("/principals/%80/", None),
+        ("principals/user/", None),
+        ("http://example.com", None),
+    ],
+)
+def test_resolve_same_origin_path(href: str, expected: str | None) -> None:
+    """resolve_same_origin_path enforces same-origin, strict UTF-8, and safe path rules."""
+    req = make_mocked_request("ACL", "/cal/", headers={"Host": "example.com"})
+    assert resolve_same_origin_path(req, href) == expected
+
+
+@pytest.mark.parametrize(
+    ("uri", "expected_status"),
+    [
+        ("http://evil.example", 502),
+        ("http://user:pass@example.com/archive/e.ics", 400),
+        ("/archive/e.ics?x=1", 400),
+        ("/archive/a%5Cb.ics", 400),
+        ("/archive/%80.ics", 400),
+    ],
+)
+def test_validate_same_origin_url_status_codes(uri: str, expected_status: int) -> None:
+    """validate_same_origin_url returns 502 for cross-origin and 400 for invalid URIs."""
+    req = make_mocked_request("COPY", "/cal/e.ics", headers={"Host": "example.com"})
+    with pytest.raises(DavHttpError) as exc_info:
+        validate_same_origin_url(req, uri)
+    assert exc_info.value.status == expected_status
+
+
+@pytest.mark.parametrize(
     ("headers", "default", "expected"),
     [
         ({}, "0", "0"),
@@ -64,10 +121,11 @@ def test_parse_depth_header_valid(
 
 @pytest.mark.parametrize("bad_depth", ["garbage", "2", "-1", ""])
 def test_parse_depth_header_invalid(bad_depth: str) -> None:
-    """parse_depth_header rejects invalid Depth values with ValueError."""
+    """parse_depth_header rejects invalid Depth values with DavHttpError(400)."""
     request = make_mocked_request("PROPFIND", "/work/", headers={"Depth": bad_depth})
-    with pytest.raises(ValueError, match="Invalid Depth header"):
+    with pytest.raises(DavHttpError, match="Invalid Depth header") as exc_info:
         parse_depth_header(request)
+    assert exc_info.value.status == 400
 
 
 def test_parse_depth_header_duplicate_and_restricted_allowed() -> None:
@@ -75,12 +133,25 @@ def test_parse_depth_header_duplicate_and_restricted_allowed() -> None:
     dup_req = make_mocked_request(
         "PROPFIND", "/work/", headers=[("Depth", "0"), ("Depth", "1")]
     )
-    with pytest.raises(ValueError, match="Duplicate Depth headers"):
+    with pytest.raises(DavHttpError, match="Duplicate Depth headers") as dup_exc:
         parse_depth_header(dup_req)
+    assert dup_exc.value.status == 400
 
     sync_req = make_mocked_request("REPORT", "/work/", headers={"Depth": "1"})
-    with pytest.raises(ValueError, match="Invalid Depth header"):
+    with pytest.raises(DavHttpError, match="Invalid Depth header") as sync_exc:
         parse_depth_header(sync_req, allowed=frozenset({"0"}))
+    assert sync_exc.value.status == 400
+
+
+def test_dav_http_error_contract() -> None:
+    """DavHttpError rejects both body and text and copies headers cleanly."""
+    with pytest.raises(ValueError, match="both body and text"):
+        DavHttpError(400, "bad", body=b"bad")
+
+    err = DavHttpError(403, "Denied").with_header("Cache-Control", "no-store")
+    resp = err.to_response()
+    assert resp.status == 403
+    assert resp.headers["Cache-Control"] == "no-store"
 
 
 def test_path_extractors() -> None:
@@ -92,3 +163,77 @@ def test_path_extractors() -> None:
     )
     assert collection_path(req).canonical == "/work"
     assert resource_path(req).canonical == "/work/event.ics"
+
+
+def _make_resource(etag: str) -> CalendarResource:
+    return CalendarResource(
+        path=ResourcePath.parse("/work/e.ics"),
+        etag=etag,
+        ics_data="BEGIN:VCALENDAR\r\nVERSION:2.0\r\nEND:VCALENDAR\r\n",
+        uid="e",
+    )
+
+
+@pytest.mark.parametrize(
+    ("headers", "etag"),
+    [
+        ({"If-Match": '"a,b", "c"'}, '"a,b"'),
+        ({"If-Match": r'"a\", "x"'}, r'"a\"'),
+        ({"If-None-Match": '"a,b", , "c"'}, '""'),
+        ({"If-None-Match": '"*"'}, '"a,b"'),
+        (CIMultiDict([("If-Match", '"wrong"'), ("If-Match", '"a,b"')]), '"a,b"'),
+    ],
+)
+def test_evaluate_preconditions_passes_quoted_commas_and_multi_headers(
+    headers: dict[str, str] | CIMultiDict[str],
+    etag: str,
+) -> None:
+    """evaluate_preconditions accepts matching ETags with commas across header lines."""
+    req = make_mocked_request("PUT", "/work/e.ics", headers=headers)
+    evaluate_preconditions(req, _make_resource(etag))
+
+
+@pytest.mark.parametrize(
+    ("headers", "etag"),
+    [
+        ({"If-Match": '"a", "b,c"'}, '"a,b"'),
+        ({"If-Match": '"other", *'}, '"a,b"'),
+        ({"If-Match": '"*"'}, '"a,b"'),
+        ({"If-Match": ""}, '""'),
+        ({"If-Match": r'"a\"b", "x"'}, r'"a\"'),
+        ({"If-None-Match": '"a,b", "c"'}, '"a,b"'),
+        (
+            CIMultiDict([("If-None-Match", '"unclosed'), ("If-None-Match", '"a,b"')]),
+            '"a,b"',
+        ),
+    ],
+)
+def test_evaluate_preconditions_rejects_quoted_commas_and_multi_headers(
+    headers: dict[str, str] | CIMultiDict[str],
+    etag: str,
+) -> None:
+    """evaluate_preconditions rejects non-matching or malformed ETags with 412."""
+    req = make_mocked_request("PUT", "/work/e.ics", headers=headers)
+    with pytest.raises(DavHttpError) as exc_info:
+        evaluate_preconditions(req, _make_resource(etag))
+    assert exc_info.value.status == 412
+
+
+async def test_evaluate_collection_preconditions_quoted_comma_member_etag() -> None:
+    """Collection If-None-Match preserves commas inside quoted member ETags."""
+    store = MemoryStore()
+    coll = CollectionPath.parse("/work")
+    await store.create_collection(coll)
+    await store.save_resource(_make_resource('"a,b"'))
+
+    req_match = make_mocked_request(
+        "DELETE", "/work/", headers={"If-None-Match": '"a,b", "c"'}
+    )
+    with pytest.raises(DavHttpError) as exc_info:
+        await evaluate_collection_preconditions(req_match, store, coll, exists=True)
+    assert exc_info.value.status == 412
+
+    req_miss = make_mocked_request(
+        "DELETE", "/work/", headers={"If-None-Match": '"a", "b"'}
+    )
+    await evaluate_collection_preconditions(req_miss, store, coll, exists=True)

@@ -158,6 +158,31 @@ async def test_lock_routes_root_principal_and_missing_collection() -> None:
                 )
             ).status == 204
 
+            # Slashless /principals must not map onto the root "/" lock target
+            assert (
+                await client.request(
+                    "LOCK", "/principals", headers={"Depth": "0"}, data=_EXCLUSIVE_LOCK
+                )
+            ).status == 404
+            root_lock2 = await client.request(
+                "LOCK", "/", headers={"Depth": "0"}, data=_EXCLUSIVE_LOCK
+            )
+            assert root_lock2.status == 200
+            assert (
+                await client.request(
+                    "UNLOCK",
+                    "/principals",
+                    headers={"Lock-Token": root_lock2.headers["Lock-Token"]},
+                )
+            ).status == 409
+            assert (
+                await client.request(
+                    "UNLOCK",
+                    "/",
+                    headers={"Lock-Token": root_lock2.headers["Lock-Token"]},
+                )
+            ).status == 204
+
             p_lock = await client.request(
                 "LOCK",
                 "/principals/alice/",
