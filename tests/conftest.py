@@ -10,7 +10,7 @@ from hypothesis import settings
 def register_hypothesis_profile() -> None:
     """Register the deterministic CI Hypothesis profile and load it by default.
 
-    Respects an explicit ``HYPOTHESIS_PROFILE`` environment variable so callers
+    Respects an explicit `HYPOTHESIS_PROFILE` environment variable so callers
     can switch profiles without modifying test configuration.
     """
     max_examples = 500 if os.environ.get("ICALDAV_EXHAUSTIVE_SPEC") == "1" else 100
