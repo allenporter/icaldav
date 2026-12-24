@@ -48,6 +48,7 @@ from icaldav.store.types import (
     CollectionKind,
     CollectionPath,
     LocalStore,
+    LockRecord,
     PropertyTag,
     ResourcePath,
 )
@@ -70,6 +71,39 @@ type _PropertyResolver = Callable[[ResourceTarget], BasePropertyValue | None]
 
 MAX_EXPAND_PROPERTY_EXPANSIONS = 1024
 """Maximum total href expansion occurrences evaluated in a single DAV:expand-property REPORT."""
+
+RESERVED_TOP_LEVEL_SEGMENTS: frozenset[str] = frozenset({"principals", ".well-known"})
+PRINCIPALS_COLLECTION_PATH = CollectionPath(path="/principals")
+
+
+def is_direct_child_collection(coll: CollectionPath) -> bool:
+    """Return True when `coll` is a valid non-reserved direct child of `/`."""
+    canonical = coll.canonical
+    if not canonical.startswith("/") or canonical == "/":
+        return False
+    segments = canonical[1:].split("/")
+    if len(segments) != 1:
+        return False
+    seg = segments[0]
+    return (
+        bool(seg) and seg not in (".", "..") and seg not in RESERVED_TOP_LEVEL_SEGMENTS
+    )
+
+
+async def list_root_child_collections(store: LocalStore) -> list[CollectionPath]:
+    """Return sorted direct child collections of `/` plus the virtual `/principals` collection."""
+    return sorted(
+        [
+            *[
+                coll
+                for coll in await store.list_collections()
+                if is_direct_child_collection(coll)
+            ],
+            PRINCIPALS_COLLECTION_PATH,
+        ],
+        key=lambda c: c.canonical,
+    )
+
 
 _READ_PRIV = PropertyTag(DAV, DavPrivilege.READ)
 _READ_ACL_PRIV = PropertyTag(DAV, DavPrivilege.READ_ACL)
@@ -564,6 +598,36 @@ async def _safe_get_principal(
     return principal
 
 
+async def _build_collection_target(
+    store: LocalStore,
+    coll_path: CollectionPath,
+    display_href: str,
+    *,
+    coll_kind: CollectionKind | None,
+    caller: PrincipalInfo | None,
+    owner_href: str | None,
+    max_resource_size: int | None,
+    acl: tuple[AccessControlEntry, ...] | None,
+    active_locks: tuple[LockRecord, ...],
+) -> ResourceTarget:
+    """Load metadata for an existing single-segment collection."""
+    is_ordinary = coll_kind == CollectionKind.COLLECTION
+    custom_props = await store.get_properties(coll_path)
+    return ResourceTarget(
+        href=display_href,
+        kind=ResourceKind.COLLECTION if is_ordinary else ResourceKind.CALENDAR,
+        principal=caller,
+        sync_token=None if is_ordinary else await store.get_sync_token(coll_path),
+        displayname=custom_props.get(PropertyTag(DAV, DavProp.DISPLAYNAME))
+        or coll_path.path.strip("/"),
+        custom_properties=custom_props,
+        max_resource_size=None if is_ordinary else max_resource_size,
+        acl=acl,
+        owner_href=owner_href,
+        active_locks=active_locks,
+    )
+
+
 async def _load_resource_target(
     store: LocalStore,
     principal_store: PrincipalStore,
@@ -618,19 +682,15 @@ async def _load_resource_target(
         coll_kind = await store.get_collection_kind(coll_path)
         if require_existing_collection and coll_kind is None:
             return None
-        is_ordinary = coll_kind == CollectionKind.COLLECTION
-        custom_props = await store.get_properties(coll_path)
-        return ResourceTarget(
-            href=display_href,
-            kind=ResourceKind.COLLECTION if is_ordinary else ResourceKind.CALENDAR,
-            principal=caller,
-            sync_token=None if is_ordinary else await store.get_sync_token(coll_path),
-            displayname=custom_props.get(PropertyTag(DAV, DavProp.DISPLAYNAME))
-            or coll_path.path.strip("/"),
-            custom_properties=custom_props,
-            max_resource_size=None if is_ordinary else max_resource_size,
-            acl=acl,
+        return await _build_collection_target(
+            store,
+            coll_path,
+            display_href,
+            coll_kind=coll_kind,
+            caller=caller,
             owner_href=owner_href,
+            max_resource_size=max_resource_size,
+            acl=acl,
             active_locks=active_locks,
         )
     res_path = ResourcePath.parse(canonical_href)
@@ -686,6 +746,101 @@ async def _build_target_context(
     return target
 
 
+def _is_enumerable_root_collection(coll: CollectionPath) -> bool:
+    """Allow valid top-level collections plus the virtual `/principals` collection."""
+    return coll == PRINCIPALS_COLLECTION_PATH or is_direct_child_collection(coll)
+
+
+async def _load_root_child_target(
+    store: LocalStore,
+    coll: CollectionPath,
+    *,
+    principal: PrincipalInfo | None,
+    owner_href: str | None,
+    max_resource_size: int | None,
+    include_locks: bool,
+    include_acl: bool,
+) -> ResourceTarget | None:
+    """Load target metadata for one direct child collection of `/`."""
+    child_href = f"{coll.canonical}/"
+    if coll == PRINCIPALS_COLLECTION_PATH:
+        child_acl = _parse_acl(await store.get_acl(coll)) if include_acl else None
+        child_locks = (
+            tuple(await store.get_locks_in_scope(coll)) if include_locks else ()
+        )
+        return ResourceTarget(
+            href=child_href,
+            kind=ResourceKind.COLLECTION,
+            principal=principal,
+            acl=child_acl,
+            owner_href=owner_href,
+            active_locks=child_locks,
+        )
+    # Check existence before fetching ACL/locks so stale caller-supplied paths skip extra reads.
+    coll_kind = await store.get_collection_kind(coll)
+    if coll_kind is None:
+        return None
+    # Pass CollectionPath directly to avoid yarl.URL percent-decoding or `?` truncation.
+    child_acl = _parse_acl(await store.get_acl(coll)) if include_acl else None
+    child_locks = tuple(await store.get_locks_in_scope(coll)) if include_locks else ()
+    return await _build_collection_target(
+        store,
+        coll,
+        child_href,
+        coll_kind=coll_kind,
+        caller=principal,
+        owner_href=owner_href,
+        max_resource_size=max_resource_size,
+        acl=child_acl,
+        active_locks=child_locks,
+    )
+
+
+async def _evaluate_root_children(
+    store: LocalStore,
+    req: PropfindRequest,
+    *,
+    principal: PrincipalInfo | None,
+    caller_known: bool,
+    owner_href: str | None,
+    max_resource_size: int | None,
+    allowed_child_hrefs: Collection[str] | None,
+    collections: Sequence[CollectionPath] | None,
+    include_locks: bool,
+    include_acl: bool,
+) -> list[WebDavResourceStatus]:
+    """Evaluate direct child collections of `/`, deduplicating by canonical path."""
+    child_colls = (
+        await list_root_child_collections(store)
+        if collections is None
+        else [c for c in collections if _is_enumerable_root_collection(c)]
+    )
+
+    seen: set[str] = set()
+    results: list[WebDavResourceStatus] = []
+    for coll in child_colls:
+        if coll.canonical in seen:
+            continue
+        seen.add(coll.canonical)
+        if (
+            allowed_child_hrefs is not None
+            and f"{coll.canonical}/" not in allowed_child_hrefs
+        ):
+            continue
+        child_ctx = await _load_root_child_target(
+            store,
+            coll,
+            principal=principal,
+            owner_href=owner_href,
+            max_resource_size=max_resource_size,
+            include_locks=include_locks,
+            include_acl=include_acl,
+        )
+        if child_ctx is not None:
+            results.append(_evaluate_target(child_ctx, req, caller_known=caller_known))
+    return results
+
+
 async def evaluate_propfind(
     store: LocalStore,
     principal_store: PrincipalStore,
@@ -695,6 +850,7 @@ async def evaluate_propfind(
     max_resource_size: int | None = None,
     allowed_child_hrefs: Collection[str] | None = None,
     resources: Sequence[CalendarResource] | None = None,
+    collections: Sequence[CollectionPath] | None = None,
 ) -> WebDavMultiStatus:
     """Perform a logical WebDAV PROPFIND query against the storage layer."""
     caller_known, principal = await _resolve_caller_principal(
@@ -721,7 +877,22 @@ async def evaluate_propfind(
         _evaluate_target(ctx, req, caller_known=caller_known)
     ]
 
-    if query.depth > 0 and ctx.kind == ResourceKind.CALENDAR:
+    if query.depth > 0 and ctx.kind == ResourceKind.ROOT:
+        responses.extend(
+            await _evaluate_root_children(
+                store,
+                req,
+                principal=principal,
+                caller_known=caller_known,
+                owner_href=owner_href,
+                max_resource_size=max_resource_size,
+                allowed_child_hrefs=allowed_child_hrefs,
+                collections=collections,
+                include_locks=include_locks,
+                include_acl=include_acl,
+            )
+        )
+    elif query.depth > 0 and ctx.kind == ResourceKind.CALENDAR:
         child_list = (
             await store.get_resources(CollectionPath.parse(query.href))
             if resources is None

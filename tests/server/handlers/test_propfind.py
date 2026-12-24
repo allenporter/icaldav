@@ -5,7 +5,11 @@ import xml.etree.ElementTree as ET
 import pytest
 from aiohttp.test_utils import TestClient, TestServer
 
-from icaldav.engine.acl import AccessControlEntry, serialize_acl
+from icaldav.engine.acl import (
+    AccessControlEntry,
+    PrincipalMatchKind,
+    serialize_acl,
+)
 from icaldav.server.router import create_app
 from icaldav.store.memory import MemoryStore
 from icaldav.store.principal import InMemoryPrincipalStore, PrincipalInfo
@@ -445,3 +449,248 @@ async def test_propfind_allprop_include_acl_denied_on_target_returns_403() -> No
     async with TestClient(TestServer(app)) as client:
         resp = await client.request("PROPFIND", "/work/", data=body)
         assert resp.status == 403
+
+
+async def test_root_propfind_depth1_enumerates_collections_and_excludes_depth2() -> (
+    None
+):
+    """PROPFIND / Depth: 1 lists calendars, MKCOL collections, and /principals/; Depth: 0/omitted list '/' only."""
+    store = MemoryStore()
+    app = create_app(store, default_user="user")
+    ics = (
+        b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n"
+        b"BEGIN:VEVENT\r\nUID:r1\r\nDTSTART:20260715T100000Z\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+    )
+    body = (
+        b'<?xml version="1.0"?>'
+        b'<D:propfind xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">'
+        b"<D:prop><D:resourcetype/><D:sync-token/><C:max-resource-size/></D:prop>"
+        b"</D:propfind>"
+    )
+    async with TestClient(TestServer(app)) as client:
+        assert (await client.request("MKCALENDAR", "/work/")).status == 201
+        assert (await client.request("MKCOL", "/folder/")).status == 201
+        assert (await client.put("/work/ev.ics", data=ics)).status == 201
+
+        for headers in ({}, {"Depth": "0"}):
+            resp = await client.request("PROPFIND", "/", data=body, headers=headers)
+            assert resp.status == 207
+            root = ET.fromstring(await resp.read())
+            assert [
+                r.findtext(qname(DAV, "href"))
+                for r in root.findall(qname(DAV, "response"))
+            ] == ["/"]
+
+        resp_d1 = await client.request(
+            "PROPFIND", "/", data=body, headers={"Depth": "1"}
+        )
+        assert resp_d1.status == 207
+        root_d1 = ET.fromstring(await resp_d1.read())
+        responses = {
+            r.findtext(qname(DAV, "href")): r
+            for r in root_d1.findall(qname(DAV, "response"))
+        }
+        assert list(responses) == ["/", "/folder/", "/principals/", "/work/"]
+        work_rt = responses["/work/"].find(
+            f".//{qname(DAV, 'prop')}/{qname(DAV, DavProp.RESOURCETYPE)}"
+        )
+        assert work_rt is not None
+        assert [c.tag for c in work_rt] == [
+            qname(DAV, "collection"),
+            qname(CALDAV, "calendar"),
+        ]
+        assert (
+            responses["/work/"].find(
+                f".//{qname(DAV, 'prop')}/{qname(DAV, DavProp.SYNC_TOKEN)}"
+            )
+            is not None
+        )
+        assert (
+            responses["/work/"].find(
+                f".//{qname(DAV, 'prop')}/{qname(CALDAV, CalDavProp.MAX_RESOURCE_SIZE)}"
+            )
+            is not None
+        )
+        folder_rt = responses["/folder/"].find(
+            f".//{qname(DAV, 'prop')}/{qname(DAV, DavProp.RESOURCETYPE)}"
+        )
+        assert folder_rt is not None
+        assert [c.tag for c in folder_rt] == [qname(DAV, "collection")]
+        assert (
+            responses["/folder/"].find(
+                f".//{qname(DAV, 'propstat')}[{qname(DAV, 'status')}='HTTP/1.1 200 OK']"
+                f"/{qname(DAV, 'prop')}/{qname(DAV, DavProp.SYNC_TOKEN)}"
+            )
+            is None
+        )
+        principals_resp = await client.request(
+            "PROPFIND", "/principals/", data=body, headers={"Depth": "1"}
+        )
+        assert principals_resp.status == 207
+        principals_root = ET.fromstring(await principals_resp.read())
+        assert [
+            r.findtext(qname(DAV, "href"))
+            for r in principals_root.findall(qname(DAV, "response"))
+        ] == ["/principals/"]
+
+
+async def test_root_propfind_depth1_acl_filtering_and_modes() -> None:
+    """PROPFIND / Depth: 1 filters child collections per ACL across allprop, propname, include, and prop."""
+    store, p_store = await _setup_bob_work_store((PropertyTag(DAV, DavPrivilege.READ),))
+    await store.create_collection("/secret")
+    await store.create_collection("/empty_acl")
+    await store.set_acl("/empty_acl/", "[]")
+    await store.set_acl(
+        "/",
+        serialize_acl(
+            [
+                AccessControlEntry(
+                    principal_href="/principals/bob/",
+                    grant=(
+                        PropertyTag(DAV, DavPrivilege.READ),
+                        PropertyTag(DAV, DavPrivilege.READ_ACL),
+                    ),
+                )
+            ]
+        ),
+    )
+    app = create_app(
+        store,
+        principal_store=p_store,
+        owner_href="/principals/alice/",
+        default_user="bob",
+    )
+    async with TestClient(TestServer(app)) as client:
+        # allprop omits unreadable /secret/, /empty_acl/, and /principals/
+        r_all = await client.request(
+            "PROPFIND", "/", data=_ALLPROP_BODY, headers={"Depth": "1"}
+        )
+        assert r_all.status == 207
+        all_hrefs = [
+            r.findtext(qname(DAV, "href"))
+            for r in ET.fromstring(await r_all.read()).findall(qname(DAV, "response"))
+        ]
+        assert all_hrefs == ["/", "/work/"]
+
+        # propname keeps readable /work/ and omits DAV:acl on it
+        propname_body = b'<?xml version="1.0"?><D:propfind xmlns:D="DAV:"><D:propname/></D:propfind>'
+        r_pn = await client.request(
+            "PROPFIND", "/", data=propname_body, headers={"Depth": "1"}
+        )
+        assert r_pn.status == 207
+        pn_entries = {
+            r.findtext(qname(DAV, "href")): r
+            for r in ET.fromstring(await r_pn.read()).findall(qname(DAV, "response"))
+        }
+        assert list(pn_entries) == ["/", "/work/"]
+        assert pn_entries["/"].find(f".//{qname(DAV, DavProp.ACL)}") is not None
+        assert pn_entries["/work/"].find(f".//{qname(DAV, DavProp.ACL)}") is None
+
+        # allprop + include <D:acl/> returns 403 propstat on /work/ (missing read-acl)
+        inc_body = (
+            b'<?xml version="1.0"?>'
+            b'<D:propfind xmlns:D="DAV:"><D:allprop/><D:include><D:acl/></D:include></D:propfind>'
+        )
+        r_inc = await client.request(
+            "PROPFIND", "/", data=inc_body, headers={"Depth": "1"}
+        )
+        assert r_inc.status == 207
+        inc_entries = {
+            r.findtext(qname(DAV, "href")): r
+            for r in ET.fromstring(await r_inc.read()).findall(qname(DAV, "response"))
+        }
+        assert list(inc_entries) == ["/", "/work/"]
+        work_ps = inc_entries["/work/"].findall(qname(DAV, "propstat"))
+        assert [ps.findtext(qname(DAV, "status")) for ps in work_ps] == [
+            "HTTP/1.1 200 OK",
+            "HTTP/1.1 403 Forbidden",
+        ]
+        assert work_ps[1].find(f".//{qname(DAV, DavProp.ACL)}") is not None
+
+        # explicit prop requesting <D:acl/> omits /work/ because bob lacks read-acl on /work/
+        prop_acl_body = (
+            b'<?xml version="1.0"?>'
+            b'<D:propfind xmlns:D="DAV:"><D:prop><D:acl/></D:prop></D:propfind>'
+        )
+        r_prop = await client.request(
+            "PROPFIND", "/", data=prop_acl_body, headers={"Depth": "1"}
+        )
+        assert r_prop.status == 207
+        assert [
+            r.findtext(qname(DAV, "href"))
+            for r in ET.fromstring(await r_prop.read()).findall(qname(DAV, "response"))
+        ] == ["/"]
+
+
+async def test_root_propfind_depth1_reports_root_infinity_lock_on_children() -> None:
+    """PROPFIND / Depth: 1 exposes an active root Depth: infinity lock in DAV:lockdiscovery."""
+    store = MemoryStore()
+    app = create_app(store, default_user="user")
+    lock_body = (
+        b'<?xml version="1.0" encoding="utf-8"?>'
+        b'<D:lockinfo xmlns:D="DAV:">'
+        b"<D:lockscope><D:exclusive/></D:lockscope>"
+        b"<D:locktype><D:write/></D:locktype>"
+        b"</D:lockinfo>"
+    )
+    ld_body = (
+        b'<?xml version="1.0"?>'
+        b'<D:propfind xmlns:D="DAV:"><D:prop><D:lockdiscovery/></D:prop></D:propfind>'
+    )
+    async with TestClient(TestServer(app)) as client:
+        assert (await client.request("MKCALENDAR", "/work/")).status == 201
+        lock_resp = await client.request(
+            "LOCK", "/", data=lock_body, headers={"Depth": "infinity"}
+        )
+        assert lock_resp.status == 200
+        resp = await client.request(
+            "PROPFIND", "/", data=ld_body, headers={"Depth": "1"}
+        )
+        assert resp.status == 207
+        entries = {
+            r.findtext(qname(DAV, "href")): r
+            for r in ET.fromstring(await resp.read()).findall(qname(DAV, "response"))
+        }
+        assert list(entries) == ["/", "/principals/", "/work/"]
+        assert entries["/work/"].find(f".//{qname(DAV, 'activelock')}") is not None
+
+
+async def test_root_propfind_depth1_anonymous_and_denied_root() -> None:
+    """Anonymous callers see only unauthenticated-readable children; denied root returns 403."""
+    store = MemoryStore()
+    p_store = InMemoryPrincipalStore()
+    await store.create_collection("/public")
+    await store.create_collection("/private")
+    unauth_read = serialize_acl(
+        [
+            AccessControlEntry(
+                principal_kind=PrincipalMatchKind.UNAUTHENTICATED,
+                grant=(PropertyTag(DAV, DavPrivilege.READ),),
+            )
+        ]
+    )
+    app_denied = create_app(
+        store, principal_store=p_store, owner_href="/principals/user/"
+    )
+    async with TestClient(TestServer(app_denied)) as client:
+        assert (
+            await client.request(
+                "PROPFIND", "/", data=_ALLPROP_BODY, headers={"Depth": "1"}
+            )
+        ).status == 403
+
+    await store.set_acl("/", unauth_read)
+    await store.set_acl("/public/", unauth_read)
+    app_public = create_app(
+        store, principal_store=p_store, owner_href="/principals/user/"
+    )
+    async with TestClient(TestServer(app_public)) as client:
+        resp = await client.request(
+            "PROPFIND", "/", data=_ALLPROP_BODY, headers={"Depth": "1"}
+        )
+        assert resp.status == 207
+        hrefs = [
+            r.findtext(qname(DAV, "href"))
+            for r in ET.fromstring(await resp.read()).findall(qname(DAV, "response"))
+        ]
+        assert hrefs == ["/", "/public/"]

@@ -10,12 +10,14 @@ from aiohttp import web
 from icaldav.engine.models import PropfindMode, PropfindQuery
 from icaldav.engine.properties import (
     evaluate_propfind,
+    list_root_child_collections,
     required_privileges_for_propfind,
 )
 from icaldav.server.access import (
     canonical_target_href,
     check_privileges,
     current_user,
+    filter_collection_paths,
     filter_collection_resources,
     resolve_owner_href,
 )
@@ -26,6 +28,18 @@ from icaldav.xml.namespaces import DAV, DavPrivilege
 from icaldav.xml.propfind import build_propfind_response_xml, parse_propfind_request
 
 _READ_PRIV = PropertyTag(DAV, DavPrivilege.READ)
+
+
+async def _list_authorized_root_collections(
+    request: web.Request,
+    ctx: ServerContext,
+    child_privs: tuple[PropertyTag, ...],
+) -> list[CollectionPath]:
+    """List direct child collections of `/` (plus `/principals/`) permitted by `child_privs`."""
+    candidates = await list_root_child_collections(ctx.store)
+    return await filter_collection_paths(
+        request, ctx, candidates, child_privs, require_all=True
+    )
 
 
 class PropfindHandler:
@@ -52,10 +66,6 @@ class PropfindHandler:
 
         depth = 0 if depth_str == "0" else 1
         required_privs = required_privileges_for_propfind(propfind_req)
-        await check_privileges(
-            request, self.ctx, [(href, priv) for priv in required_privs]
-        )
-
         # For allprop/propname, include every readable member and let evaluation
         # omit or 403 restricted included properties per resource (RFC 4918 §9.1).
         child_privs = (
@@ -63,18 +73,6 @@ class PropfindHandler:
             if propfind_req.mode in (PropfindMode.ALLPROP, PropfindMode.PROPNAME)
             else required_privs
         )
-        child_resources = (
-            await filter_collection_resources(
-                request,
-                self.ctx,
-                CollectionPath.parse(href),
-                child_privs,
-                require_all=True,
-            )
-            if is_collection and depth > 0
-            else None
-        )
-
         query = PropfindQuery(
             href=href,
             depth=depth,
@@ -82,17 +80,40 @@ class PropfindHandler:
             user_id=current_user(request),
         )
         owner_href = await resolve_owner_href(self.ctx)
-        try:
-            multistatus = await evaluate_propfind(
-                self.ctx.store,
-                self.ctx.principal_store,
-                query,
-                owner_href=owner_href,
-                max_resource_size=self.ctx.max_resource_size,
-                resources=child_resources,
+        # Share one read transaction across ACL checks, listing, and evaluation so
+        # concurrent ACL revocations cannot expose member metadata or protected props.
+        async with self.ctx.store.transaction(write=False):
+            await check_privileges(
+                request, self.ctx, [(href, priv) for priv in required_privs]
             )
-        except FileNotFoundError as err:
-            return web.Response(status=404, text=str(err))
+            child_resources = (
+                await filter_collection_resources(
+                    request,
+                    self.ctx,
+                    CollectionPath.parse(href),
+                    child_privs,
+                    require_all=True,
+                )
+                if is_collection and depth > 0
+                else None
+            )
+            child_collections = (
+                await _list_authorized_root_collections(request, self.ctx, child_privs)
+                if href == "/" and depth > 0
+                else None
+            )
+            try:
+                multistatus = await evaluate_propfind(
+                    self.ctx.store,
+                    self.ctx.principal_store,
+                    query,
+                    owner_href=owner_href,
+                    max_resource_size=self.ctx.max_resource_size,
+                    resources=child_resources,
+                    collections=child_collections,
+                )
+            except FileNotFoundError as err:
+                return web.Response(status=404, text=str(err))
 
         return xml_response(build_propfind_response_xml(multistatus))
 
