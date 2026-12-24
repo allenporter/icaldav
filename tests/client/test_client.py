@@ -39,6 +39,7 @@ from icaldav.xml.report import build_report_response, parse_sync_collection
 async def test_client_context_manager() -> None:
     """Test CalDavClient lifecycle and operations using async context manager."""
     store = MemoryStore()
+    await store.create_collection("/work")
     app = create_app(store, default_user="user")
 
     async with (

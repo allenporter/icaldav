@@ -53,6 +53,7 @@ async def test_root_propfind_autodiscovery() -> None:
 async def test_propfind_collection_depths() -> None:
     """Test PROPFIND on collection with Depth 0 vs Depth 1."""
     store = MemoryStore()
+    await store.create_collection("/work")
     app = create_app(store, default_user="user")
     async with TestClient(TestServer(app)) as client:
         # Depth 0 returns collection node only
@@ -67,6 +68,7 @@ async def test_propfind_collection_depths() -> None:
 async def test_propfind_individual_resource() -> None:
     """Test PROPFIND query on an individual calendar object resource."""
     store = MemoryStore()
+    await store.create_collection("/work")
     app = create_app(store, default_user="user")
     async with TestClient(TestServer(app)) as client:
         # Non-existent resource returns 404
@@ -90,6 +92,7 @@ async def test_propfind_individual_resource() -> None:
 async def test_propfind_404_propstat_grouping() -> None:
     """Test PROPFIND with requested <d:prop> grouping 200 OK and 404 Not Found propstats."""
     store = MemoryStore()
+    await store.create_collection("/work")
     app = create_app(store, default_user="user")
     propfind_xml = b"""<?xml version="1.0"?>
 <d:propfind xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav">
@@ -694,3 +697,63 @@ async def test_root_propfind_depth1_anonymous_and_denied_root() -> None:
             for r in ET.fromstring(await resp.read()).findall(qname(DAV, "response"))
         ]
         assert hrefs == ["/", "/public/"]
+
+
+@pytest.mark.parametrize("target", ["/missing", "/missing/"])
+@pytest.mark.parametrize("depth", ["0", "1"])
+@pytest.mark.parametrize(
+    "body",
+    [
+        b"",
+        _ALLPROP_BODY,
+        b'<?xml version="1.0"?><D:propfind xmlns:D="DAV:"><D:propname/></D:propfind>',
+        (
+            b'<?xml version="1.0"?>'
+            b'<D:propfind xmlns:D="DAV:"><D:prop><D:resourcetype/><D:acl/></D:prop></D:propfind>'
+        ),
+    ],
+    ids=["empty", "allprop", "propname", "explicit-prop"],
+)
+async def test_propfind_nonexistent_collection_returns_404(
+    target: str, depth: str, body: bytes
+) -> None:
+    """PROPFIND on unmapped collections returns 404 without creating them."""
+    store = MemoryStore()
+    app = create_app(store, default_user="user")
+    async with TestClient(TestServer(app)) as client:
+        resp = await client.request(
+            "PROPFIND", target, data=body, headers={"Depth": depth}
+        )
+        assert resp.status == 404
+        assert await store.collection_exists("/missing") is False
+
+
+async def test_propfind_deleted_collection_and_acl_precedence() -> None:
+    """Deleted collections return 404 on PROPFIND; unauthorized callers still get 403 first."""
+    store = MemoryStore()
+    app = create_app(store, default_user="user")
+    async with TestClient(TestServer(app)) as client:
+        assert (await client.request("MKCALENDAR", "/gone/")).status == 201
+        assert (await client.delete("/gone/")).status == 204
+        resp = await client.request(
+            "PROPFIND", "/gone/", data=_ALLPROP_BODY, headers={"Depth": "1"}
+        )
+        assert resp.status == 404
+        assert (
+            await client.request("PROPFIND", "/principals/missing/", data=_ALLPROP_BODY)
+        ).status == 404
+
+    unauth_app = create_app(
+        store, principal_store=InMemoryPrincipalStore(), owner_href="/principals/user/"
+    )
+    async with TestClient(TestServer(unauth_app)) as client:
+        denied = await client.request(
+            "PROPFIND", "/missing/", data=_ALLPROP_BODY, headers={"Depth": "0"}
+        )
+        assert denied.status == 403
+        assert (
+            ET.fromstring(await denied.read()).find(
+                f".//{qname(DAV, 'need-privileges')}"
+            )
+            is not None
+        )

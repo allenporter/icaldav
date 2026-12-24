@@ -55,7 +55,7 @@ sections:
         summary: "Must expose ACL properties on ACL-controlled resources and must not expose them on null/unmapped resources."
         status: "partially_implemented"
         maturity: "prototype"
-        details: "ACL properties (§5.1–§5.8) are exposed on mapped resources; PROPFIND on unmapped top-level collection URLs (null resources) currently returns 207 with ACL properties instead of 404 (#168)."
+        details: "ACL properties (§5.1–§5.8) are exposed on mapped resources; PROPFIND on unmapped top-level collection URLs (null resources) returns 404 Not Found without exposing ACL properties."
 
   - id: "5.1"
     title: "DAV:owner Property"

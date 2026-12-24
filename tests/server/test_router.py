@@ -38,7 +38,7 @@ async def test_router_create_app() -> None:
         assert resp_slash.status == 200
 
         propfind_resp = await client.request("PROPFIND", "/work/")
-        assert propfind_resp.status == 207
+        assert propfind_resp.status == 404
 
         report_resp = await client.request("REPORT", "/work/", data=b"invalid body")
         assert report_resp.status == 400
@@ -123,6 +123,7 @@ async def test_router_unregistered_default_user_fails_closed() -> None:
 async def test_router_default_max_resource_size_alignment() -> None:
     """Router accepts payloads above the old 2 MiB cap up to DEFAULT_MAX_RESOURCE_SIZE."""
     store = MemoryStore()
+    await store.create_collection("/work")
     app = CalDavRouter(store, default_user="user").create_app()
 
     explicit_propfind = (
@@ -209,6 +210,7 @@ def test_router_rejects_invalid_max_multiget_hrefs(bad_limit: Any) -> None:
 async def test_router_head_on_resource_and_well_known() -> None:
     """HEAD returns 200 with ETag and empty body for resources, 404 when missing, 301 for .well-known."""
     store = MemoryStore()
+    await store.create_collection("/work")
     app = CalDavRouter(store, default_user="user").create_app()
     ics = (
         "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n"

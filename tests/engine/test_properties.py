@@ -309,6 +309,22 @@ async def test_evaluate_propfind_missing_resource() -> None:
         await evaluate_propfind(store, p_store, query)
 
 
+@pytest.mark.parametrize("depth", [0, 1])
+async def test_evaluate_propfind_missing_collection_raises(depth: int) -> None:
+    """PROPFIND on a nonexistent top-level collection raises FileNotFoundError."""
+    store = MemoryStore()
+    p_store = InMemoryPrincipalStore()
+
+    query = PropfindQuery(
+        href="/missing/",
+        depth=depth,
+        request=PropfindRequest(mode=PropfindMode.ALLPROP),
+        user_id="user",
+    )
+    with pytest.raises(FileNotFoundError):
+        await evaluate_propfind(store, p_store, query)
+
+
 async def test_evaluate_principal_search() -> None:
     """Test principal-property-search."""
     p_store = InMemoryPrincipalStore()

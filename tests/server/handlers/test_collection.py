@@ -381,7 +381,6 @@ async def test_mkcol_mapped_targets_return_405_with_allow(
     """MKCOL on /, /principals/, mapped principal, existing collections, resources, and .well-known/caldav returns 405."""
     assert (await client.request("MKCOL", "/plain")).status == 201
     assert (await client.request("MKCALENDAR", "/cal")).status == 201
-    assert (await client.put("/implicit/ev.ics", data=_SAMPLE_ICS)).status == 201
     assert (await client.put("/cal/ev.ics", data=_SAMPLE_ICS)).status == 201
 
     for mapped in (
@@ -392,7 +391,6 @@ async def test_mkcol_mapped_targets_return_405_with_allow(
         "/plain",
         "/plain/",
         "/cal",
-        "/implicit",
         "/cal/ev.ics",
     ):
         resp = await client.request("MKCOL", mapped)

@@ -16,6 +16,7 @@ from icaldav.store.memory import MemoryStore
 async def test_in_process_loopback_sync_flow() -> None:
     """Test full client-server interaction in-process with zero network I/O."""
     store = MemoryStore()
+    await store.create_collection("/work")
     app = create_app(store, default_user="user")
 
     server = TestServer(app)

@@ -9,6 +9,7 @@ from aiohttp.streams import StreamReader
 from aiohttp.test_utils import TestClient, TestServer, make_mocked_request
 
 from icaldav.engine.acl import serialize_acl
+from icaldav.server.access import USER_REQUEST_KEY
 from icaldav.server.context import ServerContext
 from icaldav.server.handlers.resource import ResourceHandler
 from icaldav.server.http import DavHttpError
@@ -24,6 +25,7 @@ from ..conftest import ClientFactory, ServerTestClient, StalledBodyFactory
 async def test_resource_get_put_delete_flow() -> None:
     """Test full HTTP GET, PUT, and DELETE flow on calendar resources."""
     store = MemoryStore()
+    await store.create_collection("/work")
     app = create_app(store, default_user="user")
     async with TestClient(TestServer(app)) as client:
         # GET non-existent returns 404
@@ -56,6 +58,7 @@ async def test_resource_get_put_delete_flow() -> None:
 async def test_resource_preconditions() -> None:
     """Test If-Match and If-None-Match HTTP conditional requests."""
     store = MemoryStore()
+    await store.create_collection("/work")
     app = create_app(store, default_user="user")
     ics_payload = (
         "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:123\r\nEND:VEVENT\r\nEND:VCALENDAR"
@@ -855,3 +858,97 @@ async def test_resource_get_and_propfind_omit_last_modified_when_null(
     propstat = root.find(f".//{qname(DAV, 'propstat')}")
     assert propstat is not None
     assert propstat.findtext(qname(DAV, "status")) == "HTTP/1.1 404 Not Found"
+
+
+@pytest.mark.parametrize(
+    ("headers", "body"),
+    [
+        (
+            {},
+            b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:m1\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n",
+        ),
+        ({}, b"not-valid-icalendar"),
+        ({}, b"x" * 128),
+        ({"If-Match": "*"}, b"not-valid-icalendar"),
+        ({"If-None-Match": "*"}, b"not-valid-icalendar"),
+        ({"If": '(["wrong"])'}, b"not-valid-icalendar"),
+    ],
+    ids=[
+        "valid-ics",
+        "invalid-ics",
+        "oversized",
+        "if-match-star",
+        "if-none-match-star",
+        "failing-if-header",
+    ],
+)
+async def test_put_nonexistent_collection_returns_409_without_creating(
+    store: MemoryStore,
+    make_client: ClientFactory,
+    headers: dict[str, str],
+    body: bytes,
+) -> None:
+    """PUT into an unmapped collection returns 409 before validation, size, and conditionals."""
+    client = await make_client(max_resource_size=32, client_max_size=64)
+    resp = await client.put("/missing/ev.ics", headers=headers, data=body)
+    assert resp.status == 409
+    assert await store.collection_exists("/missing") is False
+    assert (await client.get("/missing/ev.ics")).status == 404
+
+
+async def test_put_nonexistent_collection_beats_root_lock(
+    store: MemoryStore,
+    make_client: ClientFactory,
+) -> None:
+    """PUT 409 beats an active root Depth:infinity write lock."""
+    client = await make_client()
+    lock_body = (
+        b'<?xml version="1.0" encoding="utf-8"?>'
+        b'<D:lockinfo xmlns:D="DAV:">'
+        b"<D:lockscope><D:exclusive/></D:lockscope>"
+        b"<D:locktype><D:write/></D:locktype>"
+        b"</D:lockinfo>"
+    )
+    assert (
+        await client.request("LOCK", "/", data=lock_body, headers={"Depth": "infinity"})
+    ).status == 200
+    assert (await client.put("/missing/ev.ics", data=b"x")).status == 409
+    assert await store.collection_exists("/missing") is False
+
+
+async def test_put_nonexistent_collection_reads_zero_bytes(
+    store: MemoryStore,
+) -> None:
+    """PUT into an unmapped collection raises 409 before reading request body bytes."""
+    loop = asyncio.get_running_loop()
+    unbounded_stream = StreamReader(BaseProtocol(loop), limit=1024, loop=loop)
+    ctx = ServerContext(
+        store=store,
+        principal_store=InMemoryPrincipalStore(),
+        default_user="user",
+        max_resource_size=None,
+    )
+    req = make_mocked_request(
+        "PUT",
+        "/missing/ev.ics",
+        payload=unbounded_stream,
+        match_info={"collection_id": "missing", "resource_id": "ev.ics"},
+    )
+    req[USER_REQUEST_KEY] = "user"
+    with pytest.raises(DavHttpError) as exc_info:
+        await asyncio.wait_for(ResourceHandler(ctx).handle_put(req), timeout=1.0)
+    assert exc_info.value.status == 409
+    assert await store.collection_exists("/missing") is False
+
+
+async def test_put_nonexistent_collection_respects_acl_precedence(
+    make_client: ClientFactory,
+) -> None:
+    """Unauthenticated PUT into an unmapped collection returns 403 <D:need-privileges/>."""
+    unauth_client = await make_client(default_user=None)
+    denied = await unauth_client.put("/missing/ev.ics", data=b"x")
+    assert denied.status == 403
+    assert (
+        ET.fromstring(await denied.read()).find(f".//{qname(DAV, 'need-privileges')}")
+        is not None
+    )
