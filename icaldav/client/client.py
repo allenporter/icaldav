@@ -8,7 +8,7 @@ RFC References:
   - RFC 4791 Section 7.9: calendar-multiget REPORT.
   - RFC 7617: HTTP Basic Authentication.
   - RFC 6750: OAuth 2.0 Bearer Token Usage.
-  - RFC 7235 Section 4.1: WWW-Authenticate Header Field.
+  - RFC 9110 Section 11.6.1: WWW-Authenticate Header Field.
 """
 
 from collections.abc import AsyncGenerator

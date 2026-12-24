@@ -223,3 +223,32 @@ async def test_probe_bearer_missing_header_known_provider() -> None:
     assert methods[0].scheme == "oauth"
     assert methods[0].oauth_config is not None
     assert methods[0].oauth_config.auth_uri == "https://auth.example.com/authorize"
+
+
+async def test_probe_lowercase_and_quoted_comma_challenges() -> None:
+    """Test probe_auth handles lowercase schemes and commas/escapes inside quoted realms."""
+
+    async def handle_propfind(request: web.Request) -> web.Response:
+        return web.Response(
+            status=401,
+            headers={
+                "WWW-Authenticate": (
+                    'basic realm="Acme, \\"Inc\\"", bearer realm="OAuth, v2"'
+                ),
+            },
+        )
+
+    async def handle_not_found(request: web.Request) -> web.Response:
+        return web.Response(status=404)
+
+    app = web.Application()
+    app.router.add_route("PROPFIND", "/dav/", handle_propfind)
+    app.router.add_get("/.well-known/openid-configuration", handle_not_found)
+
+    async with TestServer(app) as server:
+        methods = await probe_auth(str(server.make_url("/dav/")))
+
+    assert [(m.scheme, m.realm) for m in methods] == [
+        ("basic", 'Acme, "Inc"'),
+        ("bearer", "OAuth, v2"),
+    ]

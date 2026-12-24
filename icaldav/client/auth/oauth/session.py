@@ -14,6 +14,7 @@ import aiohttp
 from aiohttp import web
 
 from icaldav.client.auth.oauth.config import OAuthConfig, validate_oauth_endpoint
+from icaldav.client.exceptions import CalDavAuthError
 
 
 @dataclass
@@ -45,19 +46,20 @@ class OAuthToken:
         return time.time() >= self.expires_at - 300
 
 
-def authorize_url(config: OAuthConfig, state: str | None = None) -> tuple[str, str]:
+def authorize_url(
+    config: OAuthConfig, state: str | None = None
+) -> tuple[str, str, str]:
     """Build an OAuth 2.0 authorization URL with PKCE challenge (RFC 7636).
 
-    Callers that validate the callback with ``fetch_code_from_callback`` should
-    generate a random ``state`` (e.g. ``secrets.token_urlsafe(32)``), pass it
-    here, and supply the same value as ``expected_state``.
+    Generates a random CSRF ``state`` token when omitted and returns it so
+    callers can pass the exact value to ``fetch_code_from_callback``.
 
     Args:
         config: OAuth configuration with endpoint URIs and client info.
         state: Optional opaque state value for CSRF protection.
 
     Returns:
-        Tuple of (authorization_url, code_verifier).
+        Tuple of (authorization_url, code_verifier, state).
     """
     validate_oauth_endpoint(config.auth_uri, "auth_uri")
     if state is not None and not state.strip():
@@ -85,7 +87,7 @@ def authorize_url(config: OAuthConfig, state: str | None = None) -> tuple[str, s
         params["scope"] = scope
     separator = "&" if "?" in config.auth_uri else "?"
     authorization_url = f"{config.auth_uri}{separator}{urllib.parse.urlencode(params)}"
-    return authorization_url, code_verifier
+    return authorization_url, code_verifier, state
 
 
 async def _request_token(
@@ -210,25 +212,32 @@ async def refresh_token(
     )
 
 
-def _validate_expected_state(expected_state: str | None) -> bytes | None:
+def _validate_expected_state(expected_state: str) -> bytes:
     """Validate and UTF-8 encode expected OAuth callback state before binding."""
-    if expected_state is None:
-        return None
     if not expected_state.strip():
         raise ValueError("expected_state must be a non-empty string")
     return expected_state.encode("utf-8")
 
 
-def _is_valid_callback_state(
-    request: web.Request, expected_state_bytes: bytes | None
-) -> bool:
+def _is_valid_callback_state(request: web.Request, expected_state_bytes: bytes) -> bool:
     """Verify a single callback state query parameter in constant time."""
-    if expected_state_bytes is None:
-        return True
     states = request.query.getall("state", [])
     if len(states) != 1:
         return False
     return secrets.compare_digest(states[0].encode("utf-8"), expected_state_bytes)
+
+
+def _callback_url(request: web.Request, port: int) -> str:
+    """Build the bound loopback callback URL without query parameters."""
+    sockname = (
+        request.transport.get_extra_info("sockname")
+        if request.transport is not None
+        else None
+    )
+    bound_port = (
+        sockname[1] if isinstance(sockname, tuple) and len(sockname) >= 2 else port
+    )
+    return f"http://localhost:{bound_port}/"
 
 
 def _extract_callback_result(
@@ -251,17 +260,23 @@ def _extract_callback_result(
 async def fetch_code_from_callback(
     port: int = 8088,
     timeout: float = 300.0,
-    expected_state: str | None = None,
+    *,
+    expected_state: str,
 ) -> str:
     """Start a temporary local HTTP server to receive the OAuth authorization code redirect.
 
     Args:
         port: Local TCP port for the callback server (default 8088).
         timeout: Maximum seconds to wait for redirect (default 300s).
-        expected_state: Optional CSRF state token that callback requests must match.
+        expected_state: Required CSRF state token that callback requests must match.
 
     Returns:
         Extracted authorization code string.
+
+    Raises:
+        ValueError: If ``expected_state`` is empty or whitespace-only.
+        CalDavAuthError: If the authorization server redirects with an ``error`` parameter.
+        TimeoutError: If no valid callback arrives before ``timeout``.
     """
     expected_state_bytes = _validate_expected_state(expected_state)
     code_future: asyncio.Future[str] = asyncio.get_running_loop().create_future()
@@ -283,7 +298,15 @@ async def fetch_code_from_callback(
         if failure is not None:
             return web.Response(text=failure, status=400, content_type="text/plain")
         if error is not None:
-            code_future.set_exception(Exception(f"OAuth error: {error}"))
+            # The redirect itself gets HTTP 200; synthesize 403/401 for CalDavAuthError.
+            status = 403 if error == "access_denied" else 401
+            code_future.set_exception(
+                CalDavAuthError(
+                    url=_callback_url(request, port),
+                    status=status,
+                    message=f"OAuth error: {error}",
+                )
+            )
             return web.Response(
                 text="Authorization failed. You can close this tab.",
                 content_type="text/plain",

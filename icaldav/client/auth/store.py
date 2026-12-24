@@ -47,10 +47,16 @@ def _default_auth_path() -> Path:
     return DEFAULT_AUTH_PATH
 
 
+def _normalize_netloc(netloc: str) -> str:
+    """Lowercase the host portion of a URL netloc while preserving userinfo case."""
+    userinfo, sep, hostport = netloc.rpartition("@")
+    return f"{userinfo}{sep}{hostport.lower()}"
+
+
 def _host_key(url: str) -> str:
     """Derive a normalized host lookup key from a server URL."""
     parsed = urlparse(url)
-    return parsed.netloc or url.strip("/").lower()
+    return _normalize_netloc(parsed.netloc) or url.strip("/").lower()
 
 
 def _same_origin(first_url: str, second_url: str) -> bool:
@@ -58,10 +64,9 @@ def _same_origin(first_url: str, second_url: str) -> bool:
     first = urlparse(first_url)
     second = urlparse(second_url)
     if first.netloc or second.netloc:
-        return (
-            first.scheme.lower() == second.scheme.lower()
-            and first.netloc == second.netloc
-        )
+        return first.scheme.lower() == second.scheme.lower() and _normalize_netloc(
+            first.netloc
+        ) == _normalize_netloc(second.netloc)
     return False
 
 
