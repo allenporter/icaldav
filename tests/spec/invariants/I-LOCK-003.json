@@ -6,6 +6,13 @@
   "citations": [
     {
       "rfc": 4918,
+      "section": "6.2",
+      "line_start": 1076,
+      "line_end": 1080,
+      "quote": "A successful request for a new shared lock MUST result in the generation of a unique lock associated with the requesting principal. Thus, if five principals have taken out shared write locks on the same resource, there will be five locks and five lock tokens, one for each principal."
+    },
+    {
+      "rfc": 4918,
       "section": "6.4",
       "line_start": 1100,
       "line_end": 1103,
@@ -27,10 +34,24 @@
     },
     {
       "rfc": 4918,
+      "section": "8.3",
+      "line_start": 1763,
+      "line_end": 1770,
+      "quote": "Simple-ref = absolute-URI | ( path-absolute [ \"?\" query ] ) The absolute-URI, path-absolute and query productions are defined in Sections 4.3, 3.3, and 3.4 of [RFC3986]. Within Simple-ref productions, senders MUST NOT: o use dot-segments (\".\" or \"..\"), or"
+    },
+    {
+      "rfc": 4918,
       "section": "10.4.1",
       "line_start": 3999,
       "line_end": 4018,
       "quote": "o The first purpose is to make a request conditional by supplying a series of state lists with conditions that match tokens and ETags to a specific resource. If this header is evaluated and all state lists fail, then the request MUST fail with a 412 (Precondition Failed) status. On the other hand, the request can succeed only if one of the described state lists succeeds. The success criteria for state lists and matching functions are defined in Sections 10.4.3 and 10.4.4. o Additionally, the mere fact that a state token appears in an If header means that it has been \"submitted\" with the request. In general, this is used to indicate that the client has knowledge of that state token. The semantics for submitting a state token depend on its type (for lock tokens, please refer to Section 6). Note that these two purposes need to be treated distinctly: a state token counts as being submitted independently of whether the server actually has evaluated the state list it appears in, and also independently of whether or not the condition it expressed was found to be true."
+    },
+    {
+      "rfc": 4918,
+      "section": "10.4.2",
+      "line_start": 4053,
+      "line_end": 4066,
+      "quote": "Note that the two list types cannot be mixed within an If header. This is not a functional restriction because the No-tag-list syntax is just a shorthand notation for a Tagged-list production with a Resource-Tag referring to the Request-URI. Each List consists of one or more Conditions. Each Condition is defined in terms of an entity-tag or state-token, potentially negated by the prefix \"Not\". Note that the If header syntax does not allow multiple instances of If headers in a single request. However, the HTTP header syntax allows extending single header values across multiple lines, by inserting a line break followed by whitespace (see [RFC2616], Section 4.2)."
     },
     {
       "rfc": 4918,
@@ -54,7 +75,7 @@
       "quote": "Name: lock-token-submitted (precondition) Use with: 423 Locked Purpose: The request could not succeed because a lock token should have been submitted. This element, if present, MUST contain at least one URL of a locked resource that prevented the request."
     }
   ],
-  "statement": "Mutating requests on write-locked resources MUST fail with 423 Locked (and <DAV:error><DAV:lock-token-submitted><DAV:href>+ per LockErrorConditionMode) if any affected locked resource's token is not submitted in an If header, and MUST fail with 403/423 if submitted by a non-creator principal. Read methods (GET, HEAD, PROPFIND, OPTIONS, REPORT) and COPY from a locked source MUST NOT be blocked. WebDAV If headers MUST be evaluated with conjunction inside each List and disjunction across Lists and Tagged-lists (using IfHeaderEtagComparisonMode for ETags and empty state for unmapped URLs), rejecting false headers with 412 Precondition Failed and malformed mixed headers with 400, while treating any appearing state token as submitted regardless of branch truth.",
+  "statement": "Mutating requests on write-locked resources MUST fail with 423 Locked (and <DAV:error><DAV:lock-token-submitted><DAV:href>+ per LockErrorConditionMode) if any affected locked resource's token is not submitted in an If header, and MUST fail with 403/423 if submitted by a non-creator principal. Shared locks generate distinct tokens per principal; nested collection/member shared-lock satisfaction follows NestedSharedLockMode. Read methods (GET, HEAD, PROPFIND, OPTIONS, REPORT) and COPY from a locked source MUST NOT be blocked. WebDAV If headers MUST be evaluated with conjunction inside each List and disjunction across Lists and Tagged-lists (using IfHeaderEtagComparisonMode for ETags, single percent-decoding for Resource-Tags, and empty state for unmapped URLs), rejecting false headers with 412 Precondition Failed and malformed, duplicate, mixed, dot-segment, or invalid Simple-ref headers with 400, while treating any appearing state token as submitted regardless of branch truth.",
   "rationale": "Write-lock enforcement and RFC 4918 If-header evaluation prevent concurrent lost updates and protect locked resources from unauthorized edits while preserving conditional ETag/token semantics.",
   "check": "lock_enforcement_and_if_header",
   "positive_examples": [
@@ -354,6 +375,332 @@
       "response": {
         "status": 400
       }
+    },
+    {
+      "name": "if-header-weak-etag-rejected-under-strong-mode",
+      "before": {
+        "resources": {
+          "/cal/ev.ics": {
+            "exists": true,
+            "etag": "\"e1\"",
+            "tokens": []
+          }
+        }
+      },
+      "operation": {
+        "kind": "if_header_eval",
+        "request_uri": "/cal/ev.ics",
+        "if_header": "([W/\"e1\"])"
+      },
+      "response": {
+        "status": 412
+      }
+    },
+    {
+      "name": "if-header-invalid-resource-tag-encoded-dot-segment-400",
+      "before": {
+        "resources": {}
+      },
+      "operation": {
+        "kind": "if_header_eval",
+        "request_uri": "/cal/ev.ics",
+        "if_header": "</cal/%2e%2e/ev.ics> ([\"e1\"])"
+      },
+      "response": {
+        "status": 400
+      }
+    },
+    {
+      "name": "if-header-invalid-resource-tag-quote-400",
+      "before": {
+        "resources": {}
+      },
+      "operation": {
+        "kind": "if_header_eval",
+        "request_uri": "/cal/ev.ics",
+        "if_header": "</cal/\"ev\".ics> ([\"e1\"])"
+      },
+      "response": {
+        "status": 400
+      }
+    },
+    {
+      "name": "if-header-duplicate-headers-400",
+      "before": {
+        "resources": {
+          "/cal/ev.ics": {
+            "exists": true,
+            "etag": "\"e1\"",
+            "tokens": []
+          }
+        }
+      },
+      "operation": {
+        "kind": "if_header_eval",
+        "request_uri": "/cal/ev.ics",
+        "if_headers": [
+          "([\"e1\"])",
+          "([\"e1\"])"
+        ]
+      },
+      "response": {
+        "status": 400
+      }
+    },
+    {
+      "name": "if-header-percent-encoded-resource-tag-matches",
+      "before": {
+        "resources": {
+          "/cal/my ev.ics": {
+            "exists": true,
+            "etag": "\"e1\"",
+            "tokens": []
+          }
+        }
+      },
+      "operation": {
+        "kind": "if_header_eval",
+        "request_uri": "/cal/other.ics",
+        "if_header": "</cal/my%20ev.ics> ([\"e1\"])"
+      },
+      "response": {
+        "status": 204
+      }
+    },
+    {
+      "name": "if-header-double-encoded-resource-tag-unmapped-412",
+      "before": {
+        "resources": {
+          "/cal/my ev.ics": {
+            "exists": true,
+            "etag": "\"e1\"",
+            "tokens": []
+          }
+        }
+      },
+      "operation": {
+        "kind": "if_header_eval",
+        "request_uri": "/cal/other.ics",
+        "if_header": "</cal/my%2520ev.ics> ([\"e1\"])"
+      },
+      "response": {
+        "status": 412
+      }
+    },
+    {
+      "name": "shared-lock-same-resource-alice-with-own-token",
+      "before": {
+        "locks": [
+          {
+            "root": "/cal/ev.ics",
+            "depth": "0",
+            "scope": "shared",
+            "token": "urn:uuid:aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+            "creator": "alice"
+          },
+          {
+            "root": "/cal/ev.ics",
+            "depth": "0",
+            "scope": "shared",
+            "token": "urn:uuid:bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
+            "creator": "bob"
+          }
+        ]
+      },
+      "operation": {
+        "kind": "write_lock_enforcement",
+        "method": "PUT",
+        "affected_locked_resources": [
+          "/cal/ev.ics"
+        ],
+        "principal": "alice",
+        "submitted_tokens": [
+          "urn:uuid:aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+        ]
+      },
+      "response": {
+        "status": 204
+      }
+    },
+    {
+      "name": "shared-lock-same-resource-bob-with-alice-token-rejected",
+      "before": {
+        "locks": [
+          {
+            "root": "/cal/ev.ics",
+            "depth": "0",
+            "scope": "shared",
+            "token": "urn:uuid:aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+            "creator": "alice"
+          },
+          {
+            "root": "/cal/ev.ics",
+            "depth": "0",
+            "scope": "shared",
+            "token": "urn:uuid:bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
+            "creator": "bob"
+          }
+        ]
+      },
+      "operation": {
+        "kind": "write_lock_enforcement",
+        "method": "PUT",
+        "affected_locked_resources": [
+          "/cal/ev.ics"
+        ],
+        "principal": "bob",
+        "submitted_tokens": [
+          "urn:uuid:aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+        ]
+      },
+      "response": {
+        "status": 403
+      }
+    },
+    {
+      "name": "shared-lock-nested-member-token-alone-missing-collection-lock",
+      "before": {
+        "locks": [
+          {
+            "root": "/cal/",
+            "depth": "infinity",
+            "scope": "shared",
+            "token": "urn:uuid:aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+            "creator": "alice"
+          },
+          {
+            "root": "/cal/ev.ics",
+            "depth": "0",
+            "scope": "shared",
+            "token": "urn:uuid:bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
+            "creator": "bob"
+          }
+        ]
+      },
+      "operation": {
+        "kind": "write_lock_enforcement",
+        "method": "PUT",
+        "affected_locked_resources": [
+          "/cal/ev.ics"
+        ],
+        "principal": "bob",
+        "submitted_tokens": [
+          "urn:uuid:bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
+        ]
+      },
+      "response": {
+        "status": 423,
+        "body_xml": "<D:error xmlns:D=\"DAV:\"><D:lock-token-submitted><D:href>/cal/</D:href></D:lock-token-submitted></D:error>"
+      }
+    },
+    {
+      "name": "shared-lock-nested-bob-with-both-tokens-rejected-non-creator",
+      "before": {
+        "locks": [
+          {
+            "root": "/cal/",
+            "depth": "infinity",
+            "scope": "shared",
+            "token": "urn:uuid:aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+            "creator": "alice"
+          },
+          {
+            "root": "/cal/ev.ics",
+            "depth": "0",
+            "scope": "shared",
+            "token": "urn:uuid:bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
+            "creator": "bob"
+          }
+        ]
+      },
+      "operation": {
+        "kind": "write_lock_enforcement",
+        "method": "PUT",
+        "affected_locked_resources": [
+          "/cal/ev.ics"
+        ],
+        "principal": "bob",
+        "submitted_tokens": [
+          "urn:uuid:aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+          "urn:uuid:bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
+        ]
+      },
+      "response": {
+        "status": 403
+      }
+    },
+    {
+      "name": "shared-lock-nested-alice-with-collection-token-succeeds",
+      "before": {
+        "locks": [
+          {
+            "root": "/cal/",
+            "depth": "infinity",
+            "scope": "shared",
+            "token": "urn:uuid:aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+            "creator": "alice"
+          },
+          {
+            "root": "/cal/ev.ics",
+            "depth": "0",
+            "scope": "shared",
+            "token": "urn:uuid:bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
+            "creator": "bob"
+          }
+        ]
+      },
+      "operation": {
+        "kind": "write_lock_enforcement",
+        "method": "PUT",
+        "affected_locked_resources": [
+          "/cal/ev.ics"
+        ],
+        "principal": "alice",
+        "submitted_tokens": [
+          "urn:uuid:aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+        ]
+      },
+      "response": {
+        "status": 204
+      }
+    },
+    {
+      "name": "shared-lock-nested-member-token-allowed-under-direct-shared-mode",
+      "policy_modes": {
+        "nested_shared_lock_mode": "MAY_USE_DIRECT_SHARED_LOCK"
+      },
+      "before": {
+        "locks": [
+          {
+            "root": "/cal/",
+            "depth": "infinity",
+            "scope": "shared",
+            "token": "urn:uuid:aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+            "creator": "alice"
+          },
+          {
+            "root": "/cal/ev.ics",
+            "depth": "0",
+            "scope": "shared",
+            "token": "urn:uuid:bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
+            "creator": "bob"
+          }
+        ]
+      },
+      "operation": {
+        "kind": "write_lock_enforcement",
+        "method": "PUT",
+        "affected_locked_resources": [
+          "/cal/ev.ics"
+        ],
+        "principal": "bob",
+        "submitted_tokens": [
+          "urn:uuid:bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
+        ]
+      },
+      "response": {
+        "status": 204
+      }
     }
   ],
   "negative_examples": [
@@ -512,6 +859,167 @@
       },
       "response": {
         "status": 200
+      }
+    },
+    {
+      "name": "if-header-encoded-dot-segment-allowed-204",
+      "before": {
+        "resources": {}
+      },
+      "operation": {
+        "kind": "if_header_eval",
+        "request_uri": "/cal/ev.ics",
+        "if_header": "</cal/%2e%2e/ev.ics> ([\"e1\"])"
+      },
+      "response": {
+        "status": 204
+      }
+    },
+    {
+      "name": "if-header-quote-in-resource-tag-allowed-204",
+      "before": {
+        "resources": {}
+      },
+      "operation": {
+        "kind": "if_header_eval",
+        "request_uri": "/cal/ev.ics",
+        "if_header": "</cal/\"ev\".ics> ([\"e1\"])"
+      },
+      "response": {
+        "status": 204
+      }
+    },
+    {
+      "name": "if-header-duplicate-headers-allowed-204",
+      "before": {
+        "resources": {
+          "/cal/ev.ics": {
+            "exists": true,
+            "etag": "\"e1\"",
+            "tokens": []
+          }
+        }
+      },
+      "operation": {
+        "kind": "if_header_eval",
+        "request_uri": "/cal/ev.ics",
+        "if_headers": [
+          "([\"e1\"])",
+          "([\"e1\"])"
+        ]
+      },
+      "response": {
+        "status": 204
+      }
+    },
+    {
+      "name": "if-header-double-encoded-resource-tag-matches-204",
+      "before": {
+        "resources": {
+          "/cal/my ev.ics": {
+            "exists": true,
+            "etag": "\"e1\"",
+            "tokens": []
+          }
+        }
+      },
+      "operation": {
+        "kind": "if_header_eval",
+        "request_uri": "/cal/other.ics",
+        "if_header": "</cal/my%2520ev.ics> ([\"e1\"])"
+      },
+      "response": {
+        "status": 204
+      }
+    },
+    {
+      "name": "if-header-percent-encoded-resource-tag-rejected-412",
+      "before": {
+        "resources": {
+          "/cal/my ev.ics": {
+            "exists": true,
+            "etag": "\"e1\"",
+            "tokens": []
+          }
+        }
+      },
+      "operation": {
+        "kind": "if_header_eval",
+        "request_uri": "/cal/other.ics",
+        "if_header": "</cal/my%20ev.ics> ([\"e1\"])"
+      },
+      "response": {
+        "status": 412
+      }
+    },
+    {
+      "name": "shared-lock-same-resource-bob-uses-alice-token-204",
+      "before": {
+        "locks": [
+          {
+            "root": "/cal/ev.ics",
+            "depth": "0",
+            "scope": "shared",
+            "token": "urn:uuid:aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+            "creator": "alice"
+          },
+          {
+            "root": "/cal/ev.ics",
+            "depth": "0",
+            "scope": "shared",
+            "token": "urn:uuid:bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
+            "creator": "bob"
+          }
+        ]
+      },
+      "operation": {
+        "kind": "write_lock_enforcement",
+        "method": "PUT",
+        "affected_locked_resources": [
+          "/cal/ev.ics"
+        ],
+        "principal": "bob",
+        "submitted_tokens": [
+          "urn:uuid:aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+        ]
+      },
+      "response": {
+        "status": 204
+      }
+    },
+    {
+      "name": "shared-lock-nested-member-token-alone-allowed-204",
+      "before": {
+        "locks": [
+          {
+            "root": "/cal/",
+            "depth": "infinity",
+            "scope": "shared",
+            "token": "urn:uuid:aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+            "creator": "alice"
+          },
+          {
+            "root": "/cal/ev.ics",
+            "depth": "0",
+            "scope": "shared",
+            "token": "urn:uuid:bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
+            "creator": "bob"
+          }
+        ]
+      },
+      "operation": {
+        "kind": "write_lock_enforcement",
+        "method": "PUT",
+        "affected_locked_resources": [
+          "/cal/ev.ics"
+        ],
+        "principal": "bob",
+        "submitted_tokens": [
+          "urn:uuid:bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
+        ]
+      },
+      "response": {
+        "status": 204
       }
     }
   ]

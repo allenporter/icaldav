@@ -7,14 +7,21 @@ the zero-fixup `CalDavWireBridge`.
 
 from __future__ import annotations
 
+import re
 import xml.etree.ElementTree as ET
+from typing import Any
+from urllib.parse import quote, unquote
+
+import pytest
 
 from .caldav_bridge import CalDavWireBridge, parse_multistatus_verbatim
 from .invariant_registry import evaluate_raw
+from .invariant_schema import InvariantExample, load_all_invariants
 from .oracle_policy import ICALDAV_SERVER_POLICY
 from .wire_helpers import (
     ICS_HEADERS,
     XML_HEADERS,
+    extract_dav_error_tag,
     extract_props_and_statuses,
     make_ics,
     require_http_status_code,
@@ -33,6 +40,221 @@ _DEAD_PROPPATCH = (
     b"</D:propertyupdate>"
 )
 
+_GRANT_BOB_WRITE_CONTENT_ACL = (
+    b'<?xml version="1.0" encoding="utf-8"?>'
+    b'<D:acl xmlns:D="DAV:">'
+    b"<D:ace><D:principal><D:href>/principals/alice/</D:href></D:principal>"
+    b"<D:grant><D:privilege><D:all/></D:privilege></D:grant></D:ace>"
+    b"<D:ace><D:principal><D:href>/principals/bob/</D:href></D:principal>"
+    b"<D:grant><D:privilege><D:write-content/></D:privilege></D:grant></D:ace>"
+    b"</D:acl>"
+)
+
+_XFAIL_IF_HEADER_EXAMPLES: dict[str, str] = {
+    "if-header-double-encoded-resource-tag-unmapped-412": (
+        "icaldav double-decodes Resource-Tag and request paths via yarl.URL "
+        "in _canonicalize_path / _norm_raw_tag_path"
+    ),
+}
+
+
+def _policy_compatible(policy_modes: dict[str, str]) -> bool:
+    return all(
+        getattr(ICALDAV_SERVER_POLICY, mode).value == opt
+        for mode, opt in policy_modes.items()
+    )
+
+
+def _i_lock_003_if_header_params() -> list[Any]:
+    inv = next(i for i in load_all_invariants() if i.id == "I-LOCK-003")
+    params: list[Any] = []
+    for ex in inv.positive_examples:
+        if (ex.operation or {}).get("kind") != "if_header_eval":
+            continue
+        if not _policy_compatible(ex.policy_modes):
+            continue
+        reason = _XFAIL_IF_HEADER_EXAMPLES.get(ex.name)
+        marks = (pytest.mark.xfail(strict=True, reason=reason),) if reason else ()
+        params.append(pytest.param(ex, id=ex.name, marks=marks))
+    return params
+
+
+def _substitute_placeholders(text: str, mapping: dict[str, str]) -> str:
+    if not mapping:
+        return text
+    pattern = re.compile(
+        "|".join(re.escape(key) for key in sorted(mapping, key=len, reverse=True))
+    )
+    return pattern.sub(lambda match: mapping[match.group(0)], text)
+
+
+def _parent_collection(path: str) -> str:
+    return "/" + path.lstrip("/").split("/", 1)[0] + "/"
+
+
+async def _provision_if_resources(
+    bridge: CalDavWireBridge,
+    spec_resources: dict[str, dict[str, Any]],
+) -> tuple[
+    set[str],
+    dict[str, str],
+    dict[str, str],
+    dict[str, dict[str, Any]],
+    dict[str, str],
+]:
+    created_colls: set[str] = set()
+    etag_map: dict[str, str] = {}
+    token_map: dict[str, str] = {}
+    real_resources: dict[str, dict[str, Any]] = {}
+    uids_by_path: dict[str, str] = {}
+
+    for idx, (path, spec) in enumerate(spec_resources.items()):
+        coll = _parent_collection(path)
+        if coll not in created_colls:
+            assert (await bridge.request("MKCALENDAR", coll)).status == 201
+            created_colls.add(coll)
+        if not spec.get("exists"):
+            real_resources[path] = {"exists": False}
+            continue
+        uid = f"if-json-{idx}"
+        wire_path = quote(path, safe="/")
+        put_resp = await bridge.request(
+            "PUT",
+            wire_path,
+            headers=ICS_HEADERS,
+            body=make_ics(uid, f"If JSON {idx}"),
+        )
+        assert put_resp.status == 201
+        real_etag = put_resp.header("ETag")
+        assert real_etag is not None
+        uids_by_path[path] = uid
+        if "etag" in spec:
+            placeholder_etag = spec["etag"]
+            assert placeholder_etag not in etag_map, (
+                f"Duplicate placeholder ETag {placeholder_etag!r} in before.resources"
+            )
+            etag_map[placeholder_etag] = real_etag
+        placeholder_tokens = list(spec.get("tokens") or [])
+        scope = "exclusive" if len(placeholder_tokens) == 1 else "shared"
+        real_tokens: list[str] = []
+        for placeholder_tok in placeholder_tokens:
+            lock_resp = await bridge.request(
+                "LOCK",
+                wire_path,
+                headers={**XML_HEADERS, "Depth": "0"},
+                body=_lock_body(scope),
+            )
+            assert lock_resp.status == 200
+            tok_hdr = lock_resp.header("Lock-Token")
+            assert tok_hdr is not None
+            real_tok = tok_hdr[1:-1]
+            assert placeholder_tok not in token_map, (
+                f"Duplicate placeholder lock token {placeholder_tok!r} in before.resources"
+            )
+            token_map[placeholder_tok] = real_tok
+            real_tokens.append(real_tok)
+        real_resources[path] = {
+            "exists": True,
+            "etag": real_etag,
+            "tokens": real_tokens,
+        }
+    return created_colls, etag_map, token_map, real_resources, uids_by_path
+
+
+async def _lock_path(
+    bridge: CalDavWireBridge,
+    path: str,
+    *,
+    scope: str,
+    depth: str,
+    user: str | None,
+) -> tuple[str, str]:
+    resp = await bridge.request(
+        "LOCK",
+        path,
+        headers={**user_headers(user, xml=True), "Depth": depth},
+        body=_lock_body(scope),
+    )
+    assert resp.status == 200
+    tok_hdr = resp.header("Lock-Token")
+    assert tok_hdr is not None
+    return tok_hdr, tok_hdr[1:-1]
+
+
+async def _setup_alice_bob_resource(
+    multi_user_bridge: CalDavWireBridge, uid: str
+) -> tuple[bytes, bytes]:
+    """Create `/cal/ev.ics` owned by `alice` and grant `bob` `DAV:write-content`."""
+    assert (
+        await multi_user_bridge.request(
+            "MKCALENDAR", "/cal/", headers=user_headers("alice")
+        )
+    ).status == 201
+    ics_v1 = make_ics(uid, "V1")
+    ics_v2 = make_ics(uid, "V2")
+    assert (
+        await multi_user_bridge.request(
+            "PUT",
+            "/cal/ev.ics",
+            headers={**ICS_HEADERS, **user_headers("alice")},
+            body=ics_v1,
+        )
+    ).status == 201
+    assert (
+        await multi_user_bridge.request(
+            "ACL",
+            "/cal/ev.ics",
+            headers=user_headers("alice", xml=True),
+            body=_GRANT_BOB_WRITE_CONTENT_ACL,
+        )
+    ).status in (200, 204)
+    return ics_v1, ics_v2
+
+
+async def _ensure_if_target(
+    bridge: CalDavWireBridge,
+    request_uri: str,
+    decoded_req_uri: str,
+    created_colls: set[str],
+    real_resources: dict[str, dict[str, Any]],
+    uids_by_path: dict[str, str],
+) -> str:
+    req_coll = _parent_collection(decoded_req_uri)
+    if req_coll not in created_colls:
+        assert (await bridge.request("MKCALENDAR", req_coll)).status == 201
+    if decoded_req_uri not in real_resources:
+        uid = "if-json-target"
+        assert (
+            await bridge.request(
+                "PUT",
+                request_uri,
+                headers=ICS_HEADERS,
+                body=make_ics(uid, "Target"),
+            )
+        ).status == 201
+        uids_by_path[decoded_req_uri] = uid
+    return uids_by_path.get(decoded_req_uri, "if-json-target")
+
+
+def _render_if_operation(
+    op: dict[str, Any], etag_map: dict[str, str], token_map: dict[str, str]
+) -> tuple[dict[str, Any], list[str]]:
+    replacements = {**token_map, **etag_map}
+    rendered_op = dict(op)
+    if "if_headers" in op:
+        rendered_headers = [
+            _substitute_placeholders(h, replacements) for h in op["if_headers"]
+        ]
+        rendered_op["if_headers"] = rendered_headers
+    else:
+        rendered_headers = [_substitute_placeholders(op["if_header"], replacements)]
+        rendered_op["if_header"] = rendered_headers[0]
+    if "expected_submitted_tokens" in op:
+        rendered_op["expected_submitted_tokens"] = [
+            token_map.get(tok, tok) for tok in op["expected_submitted_tokens"]
+        ]
+    return rendered_op, rendered_headers
+
 
 def _lock_body(scope: str = "exclusive") -> bytes:
     """Build a minimal RFC 4918 `<DAV:lockinfo>` XML payload."""
@@ -45,14 +267,12 @@ def _lock_body(scope: str = "exclusive") -> bytes:
     ).encode()
 
 
-async def _active_lock_tokens(
-    bridge: CalDavWireBridge, path: str, *, user: str | None = None
-) -> list[str]:
+async def _active_lock_tokens(bridge: CalDavWireBridge, path: str) -> list[str]:
     """Query `DAV:lockdiscovery` on `path` and return all `<DAV:locktoken><DAV:href>` URIs."""
     resp = await bridge.request(
         "PROPFIND",
         path,
-        headers={**user_headers(user, xml=True), "Depth": "0"},
+        headers={**XML_HEADERS, "Depth": "0"},
         body=_LOCKDISCOVERY_PROPFIND,
     )
     assert resp.status == 207
@@ -230,40 +450,31 @@ async def test_i_lock_003_put_proppatch_delete_blocked_without_token_and_allowed
 async def test_i_lock_003_non_creator_cannot_use_creators_lock_token(
     multi_user_bridge: CalDavWireBridge,
 ) -> None:
-    """I-LOCK-003: Non-creator submitting creator's lock token MUST still be rejected (§6.4)."""
-    assert (
-        await multi_user_bridge.request(
-            "MKCALENDAR", "/cal/", headers=user_headers("alice")
-        )
-    ).status == 201
-    ics_v1 = make_ics("lock-creator-1", "V1")
-    ics_v2 = make_ics("lock-creator-1", "V2")
+    """I-LOCK-003: Non-creator with DAV:write-content still cannot use creator's token (§6.4)."""
+    ics_v1, ics_v2 = await _setup_alice_bob_resource(
+        multi_user_bridge, "lock-creator-1"
+    )
+    # Confirm bob passes ACL write checks before locking so 403 below proves §6.4 creator enforcement.
     assert (
         await multi_user_bridge.request(
             "PUT",
             "/cal/ev.ics",
-            headers={**ICS_HEADERS, **user_headers("alice")},
-            body=ics_v1,
+            headers={**ICS_HEADERS, **user_headers("bob")},
+            body=ics_v2,
         )
-    ).status == 201
+    ).status == 204
 
-    lock_resp = await multi_user_bridge.request(
-        "LOCK",
-        "/cal/ev.ics",
-        headers={**user_headers("alice", xml=True), "Depth": "0"},
-        body=_lock_body("exclusive"),
+    tok_hdr, tok_uri = await _lock_path(
+        multi_user_bridge, "/cal/ev.ics", scope="exclusive", depth="0", user="alice"
     )
-    assert lock_resp.status == 200
-    tok_hdr = lock_resp.header("Lock-Token")
-    assert tok_hdr is not None
-    tok_uri = tok_hdr[1:-1]
 
     bob_put = await multi_user_bridge.request(
         "PUT",
         "/cal/ev.ics",
         headers={**ICS_HEADERS, **user_headers("bob"), "If": f"({tok_hdr})"},
-        body=ics_v2,
+        body=ics_v1,
     )
+    assert extract_dav_error_tag(bob_put.body) != "{DAV:}need-privileges"
     assert (
         evaluate_raw(
             "lock_enforcement_and_if_header",
@@ -280,6 +491,249 @@ async def test_i_lock_003_non_creator_cannot_use_creators_lock_token(
                 "submitted_tokens": [tok_uri],
             },
             response={"status": bob_put.status},
+        )
+        == []
+    )
+
+
+async def test_i_lock_003_shared_locks_same_resource_creator_enforcement(
+    multi_user_bridge: CalDavWireBridge,
+) -> None:
+    """I-LOCK-003: Distinct shared locks on one resource allow own token and reject peer's (§6.2/§6.4)."""
+    ics_v1, ics_v2 = await _setup_alice_bob_resource(
+        multi_user_bridge, "lock-shared-same-1"
+    )
+
+    a_hdr, a_tok = await _lock_path(
+        multi_user_bridge, "/cal/ev.ics", scope="shared", depth="0", user="alice"
+    )
+    b_hdr, b_tok = await _lock_path(
+        multi_user_bridge, "/cal/ev.ics", scope="shared", depth="0", user="bob"
+    )
+    assert a_tok != b_tok
+    before = {
+        "locks": [
+            {
+                "root": "/cal/ev.ics",
+                "depth": "0",
+                "scope": "shared",
+                "token": a_tok,
+                "creator": "alice",
+            },
+            {
+                "root": "/cal/ev.ics",
+                "depth": "0",
+                "scope": "shared",
+                "token": b_tok,
+                "creator": "bob",
+            },
+        ]
+    }
+
+    alice_ok = await multi_user_bridge.request(
+        "PUT",
+        "/cal/ev.ics",
+        headers={**ICS_HEADERS, **user_headers("alice"), "If": f"({a_hdr})"},
+        body=ics_v2,
+    )
+    bob_ok = await multi_user_bridge.request(
+        "PUT",
+        "/cal/ev.ics",
+        headers={**ICS_HEADERS, **user_headers("bob"), "If": f"({b_hdr})"},
+        body=ics_v1,
+    )
+    alice_with_bob = await multi_user_bridge.request(
+        "PUT",
+        "/cal/ev.ics",
+        headers={**ICS_HEADERS, **user_headers("alice"), "If": f"({b_hdr})"},
+        body=ics_v2,
+    )
+    bob_with_alice = await multi_user_bridge.request(
+        "PUT",
+        "/cal/ev.ics",
+        headers={**ICS_HEADERS, **user_headers("bob"), "If": f"({a_hdr})"},
+        body=ics_v2,
+    )
+    assert extract_dav_error_tag(alice_with_bob.body) != "{DAV:}need-privileges"
+    assert extract_dav_error_tag(bob_with_alice.body) != "{DAV:}need-privileges"
+
+    for principal, tok, status in (
+        ("alice", a_tok, alice_ok.status),
+        ("bob", b_tok, bob_ok.status),
+        ("alice", b_tok, alice_with_bob.status),
+        ("bob", a_tok, bob_with_alice.status),
+    ):
+        assert (
+            evaluate_raw(
+                "lock_enforcement_and_if_header",
+                policy=ICALDAV_SERVER_POLICY,
+                before=before,
+                operation={
+                    "kind": "write_lock_enforcement",
+                    "method": "PUT",
+                    "affected_locked_resources": ["/cal/ev.ics"],
+                    "principal": principal,
+                    "submitted_tokens": [tok],
+                },
+                response={"status": status},
+            )
+            == []
+        )
+
+
+async def test_i_lock_003_shared_locks_nested_collection_and_member_scopes(
+    multi_user_bridge: CalDavWireBridge,
+) -> None:
+    """I-LOCK-003: Nested shared locks require covering collection lock created by caller."""
+    ics_v1, ics_v2 = await _setup_alice_bob_resource(
+        multi_user_bridge, "lock-shared-nested-1"
+    )
+
+    a_hdr, a_tok = await _lock_path(
+        multi_user_bridge, "/cal/", scope="shared", depth="infinity", user="alice"
+    )
+    b_hdr, b_tok = await _lock_path(
+        multi_user_bridge, "/cal/ev.ics", scope="shared", depth="0", user="bob"
+    )
+    before = {
+        "locks": [
+            {
+                "root": "/cal/",
+                "depth": "infinity",
+                "scope": "shared",
+                "token": a_tok,
+                "creator": "alice",
+            },
+            {
+                "root": "/cal/ev.ics",
+                "depth": "0",
+                "scope": "shared",
+                "token": b_tok,
+                "creator": "bob",
+            },
+        ]
+    }
+
+    alice_ok = await multi_user_bridge.request(
+        "PUT",
+        "/cal/ev.ics",
+        headers={**ICS_HEADERS, **user_headers("alice"), "If": f"({a_hdr})"},
+        body=ics_v2,
+    )
+    assert (
+        evaluate_raw(
+            "lock_enforcement_and_if_header",
+            policy=ICALDAV_SERVER_POLICY,
+            before=before,
+            operation={
+                "kind": "write_lock_enforcement",
+                "method": "PUT",
+                "affected_locked_resources": ["/cal/ev.ics"],
+                "principal": "alice",
+                "submitted_tokens": [a_tok],
+            },
+            response={"status": alice_ok.status},
+        )
+        == []
+    )
+
+    bob_member_only = await multi_user_bridge.request(
+        "PUT",
+        "/cal/ev.ics",
+        headers={**ICS_HEADERS, **user_headers("bob"), "If": f"({b_hdr})"},
+        body=ics_v1,
+    )
+    assert (
+        evaluate_raw(
+            "lock_enforcement_and_if_header",
+            policy=ICALDAV_SERVER_POLICY,
+            before=before,
+            operation={
+                "kind": "write_lock_enforcement",
+                "method": "PUT",
+                "affected_locked_resources": ["/cal/ev.ics"],
+                "principal": "bob",
+                "submitted_tokens": [b_tok],
+            },
+            response={
+                "status": bob_member_only.status,
+                "body_xml": bob_member_only.body.decode("utf-8", errors="replace"),
+            },
+        )
+        == []
+    )
+
+    bob_both = await multi_user_bridge.request(
+        "PUT",
+        "/cal/ev.ics",
+        headers={**ICS_HEADERS, **user_headers("bob"), "If": f"({a_hdr}) ({b_hdr})"},
+        body=ics_v1,
+    )
+    assert extract_dav_error_tag(bob_both.body) != "{DAV:}need-privileges"
+    assert (
+        evaluate_raw(
+            "lock_enforcement_and_if_header",
+            policy=ICALDAV_SERVER_POLICY,
+            before=before,
+            operation={
+                "kind": "write_lock_enforcement",
+                "method": "PUT",
+                "affected_locked_resources": ["/cal/ev.ics"],
+                "principal": "bob",
+                "submitted_tokens": [a_tok, b_tok],
+            },
+            response={"status": bob_both.status},
+        )
+        == []
+    )
+
+
+@pytest.mark.parametrize("example", _i_lock_003_if_header_params())
+async def test_i_lock_003_if_header_eval_json_examples(
+    bridge: CalDavWireBridge,
+    example: InvariantExample,
+) -> None:
+    """I-LOCK-003: Execute every policy-compatible `if_header_eval` JSON example over HTTP."""
+    spec_resources = dict((example.before or {}).get("resources") or {})
+    (
+        created_colls,
+        etag_map,
+        token_map,
+        real_resources,
+        uids_by_path,
+    ) = await _provision_if_resources(bridge, spec_resources)
+    op = dict(example.operation or {})
+    request_uri = str(op["request_uri"])
+    decoded_req_uri = unquote(request_uri, errors="strict")
+    req_uid = await _ensure_if_target(
+        bridge,
+        request_uri,
+        decoded_req_uri,
+        created_colls,
+        real_resources,
+        uids_by_path,
+    )
+    rendered_op, rendered_headers = _render_if_operation(op, etag_map, token_map)
+    headers: list[tuple[str, str]] = [
+        *ICS_HEADERS.items(),
+        *[("If", hdr) for hdr in rendered_headers],
+    ]
+    resp = await bridge.request(
+        "PUT",
+        request_uri,
+        headers=headers,
+        body=make_ics(req_uid, "Updated"),
+    )
+    assert (
+        evaluate_raw(
+            "lock_enforcement_and_if_header",
+            policy=ICALDAV_SERVER_POLICY,
+            before={"resources": real_resources},
+            operation=rendered_op,
+            response={
+                "status": resp.status,
+                "body_xml": resp.body.decode("utf-8", errors="replace"),
+            },
         )
         == []
     )
@@ -632,6 +1086,496 @@ async def test_i_lock_004_copy_move_delete_lock_lifecycle(
                 "lock_still_active": (recreate_c.status == 423)
                 or (tok_c in c_tokens_after)
             },
+        )
+        == []
+    )
+
+
+async def test_i_lock_004_copy_and_move_into_depth_infinity_locked_collection(
+    bridge: CalDavWireBridge,
+) -> None:
+    """I-LOCK-004: COPY/MOVE into a Depth:infinity locked collection indirectly locks dest (§7.6)."""
+    assert (await bridge.request("MKCALENDAR", "/cal/")).status == 201
+    assert (await bridge.request("MKCALENDAR", "/cal2/")).status == 201
+    assert (
+        await bridge.request(
+            "PUT",
+            "/cal/copy-src.ics",
+            headers=ICS_HEADERS,
+            body=make_ics("lock-into-copy-1", "Copy Src"),
+        )
+    ).status == 201
+    assert (
+        await bridge.request(
+            "PUT",
+            "/cal/move-src.ics",
+            headers=ICS_HEADERS,
+            body=make_ics("lock-into-move-1", "Move Src"),
+        )
+    ).status == 201
+    _, copy_src_tok = await _lock_path(
+        bridge, "/cal/copy-src.ics", scope="exclusive", depth="0", user=None
+    )
+    move_src_hdr, move_src_tok = await _lock_path(
+        bridge, "/cal/move-src.ics", scope="exclusive", depth="0", user=None
+    )
+    dest_col_hdr, dest_col_tok = await _lock_path(
+        bridge, "/cal2/", scope="exclusive", depth="infinity", user=None
+    )
+
+    # COPY without dest collection token -> 423
+    copy_blocked = await bridge.request(
+        "COPY", "/cal/copy-src.ics", headers={"Destination": "/cal2/copied.ics"}
+    )
+    assert copy_blocked.status == 423
+    copy_ok = await bridge.request(
+        "COPY",
+        "/cal/copy-src.ics",
+        headers={
+            "Destination": "/cal2/copied.ics",
+            "If": f"</cal2/> ({dest_col_hdr})",
+        },
+    )
+    assert copy_ok.status == 201
+    copied_tokens = await _active_lock_tokens(bridge, "/cal2/copied.ics")
+    copy_dest_put = await bridge.request(
+        "PUT",
+        "/cal2/copied.ics",
+        headers=ICS_HEADERS,
+        body=make_ics("lock-into-copy-1", "Overwrite Attempt"),
+    )
+    assert (
+        evaluate_raw(
+            "lock_collection_depth_and_copymove_lifecycle",
+            policy=ICALDAV_SERVER_POLICY,
+            operation={
+                "kind": "delete_copy_move_lifecycle",
+                "method": "COPY",
+                "dest_in_depth_infinity_lock": True,
+            },
+            response={"status": copy_ok.status},
+            after={
+                "dest_has_source_lock": copy_src_tok in copied_tokens,
+                "dest_indirectly_locked_by_dest_col": (
+                    dest_col_tok in copied_tokens and copy_dest_put.status == 423
+                ),
+            },
+        )
+        == []
+    )
+
+    # MOVE missing source or dest token -> 423
+    assert (
+        await bridge.request(
+            "MOVE",
+            "/cal/move-src.ics",
+            headers={"Destination": "/cal2/moved.ics", "If": f"({move_src_hdr})"},
+        )
+    ).status == 423
+    assert (
+        await bridge.request(
+            "MOVE",
+            "/cal/move-src.ics",
+            headers={
+                "Destination": "/cal2/moved.ics",
+                "If": f"</cal2/> ({dest_col_hdr})",
+            },
+        )
+    ).status == 423
+
+    move_ok = await bridge.request(
+        "MOVE",
+        "/cal/move-src.ics",
+        headers={
+            "Destination": "/cal2/moved.ics",
+            "If": f"</cal/move-src.ics> ({move_src_hdr}) </cal2/> ({dest_col_hdr})",
+        },
+    )
+    moved_tokens = await _active_lock_tokens(bridge, "/cal2/moved.ics")
+    recreate_src = await bridge.request(
+        "PUT",
+        "/cal/move-src.ics",
+        headers=ICS_HEADERS,
+        body=make_ics("lock-into-move-2", "Recreated"),
+    )
+    src_tokens_after = (
+        await _active_lock_tokens(bridge, "/cal/move-src.ics")
+        if recreate_src.status in (200, 201, 204)
+        else [move_src_tok]
+    )
+    move_dest_put = await bridge.request(
+        "PUT",
+        "/cal2/moved.ics",
+        headers=ICS_HEADERS,
+        body=make_ics("lock-into-move-1", "Overwrite Attempt"),
+    )
+    assert (
+        evaluate_raw(
+            "lock_collection_depth_and_copymove_lifecycle",
+            policy=ICALDAV_SERVER_POLICY,
+            operation={
+                "kind": "delete_copy_move_lifecycle",
+                "method": "MOVE",
+                "dest_in_depth_infinity_lock": True,
+            },
+            response={"status": move_ok.status},
+            after={
+                "source_lock_still_active": (recreate_src.status == 423)
+                or (move_src_tok in src_tokens_after),
+                "dest_has_source_lock": move_src_tok in moved_tokens,
+                "dest_indirectly_locked_by_dest_col": (
+                    dest_col_tok in moved_tokens and move_dest_put.status == 423
+                ),
+            },
+        )
+        == []
+    )
+
+
+async def test_i_lock_004_move_out_of_depth_infinity_drops_indirect_lock(
+    bridge: CalDavWireBridge,
+) -> None:
+    """I-LOCK-004: MOVE out of a Depth:infinity locked collection drops indirect lock (§6.1 #4)."""
+    assert (await bridge.request("MKCALENDAR", "/cal/")).status == 201
+    assert (await bridge.request("MKCALENDAR", "/cal2/")).status == 201
+    assert (
+        await bridge.request(
+            "PUT",
+            "/cal/a.ics",
+            headers=ICS_HEADERS,
+            body=make_ics("lock-out-1", "Move Out"),
+        )
+    ).status == 201
+    col_hdr, col_tok = await _lock_path(
+        bridge, "/cal/", scope="exclusive", depth="infinity", user=None
+    )
+
+    assert (
+        await bridge.request(
+            "MOVE", "/cal/a.ics", headers={"Destination": "/cal2/b.ics"}
+        )
+    ).status == 423
+    move_ok = await bridge.request(
+        "MOVE",
+        "/cal/a.ics",
+        headers={"Destination": "/cal2/b.ics", "If": f"({col_hdr})"},
+    )
+    col_tokens_after = await _active_lock_tokens(bridge, "/cal/")
+    b_tokens = await _active_lock_tokens(bridge, "/cal2/b.ics")
+    put_b = await bridge.request(
+        "PUT",
+        "/cal2/b.ics",
+        headers=ICS_HEADERS,
+        body=make_ics("lock-out-1", "Unlocked After Move"),
+    )
+    assert col_tok in col_tokens_after
+    assert (
+        evaluate_raw(
+            "lock_collection_depth_and_copymove_lifecycle",
+            policy=ICALDAV_SERVER_POLICY,
+            operation={"kind": "delete_copy_move_lifecycle", "method": "MOVE"},
+            response={"status": move_ok.status},
+            after={
+                "source_lock_still_active": False,
+                "dest_has_source_lock": col_tok in b_tokens,
+                "dest_indirectly_locked_by_source_col": (
+                    (col_tok in b_tokens) or (put_b.status == 423)
+                ),
+            },
+        )
+        == []
+    )
+
+
+async def test_i_lock_004_move_overwrite_directly_locked_dest_preserves_dest_lock(
+    bridge: CalDavWireBridge,
+) -> None:
+    """I-LOCK-004: MOVE Overwrite:T drops source lock and preserves dest lock (§7.6)."""
+    assert (await bridge.request("MKCALENDAR", "/cal/")).status == 201
+    assert (await bridge.request("MKCALENDAR", "/cal2/")).status == 201
+    assert (
+        await bridge.request(
+            "PUT",
+            "/cal/src.ics",
+            headers=ICS_HEADERS,
+            body=make_ics("lock-ovw-1", "Source"),
+        )
+    ).status == 201
+    assert (
+        await bridge.request(
+            "PUT",
+            "/cal2/dst.ics",
+            headers=ICS_HEADERS,
+            body=make_ics("lock-ovw-1", "Dest"),
+        )
+    ).status == 201
+    src_hdr, src_tok = await _lock_path(
+        bridge, "/cal/src.ics", scope="exclusive", depth="0", user=None
+    )
+    dst_hdr, dst_tok = await _lock_path(
+        bridge, "/cal2/dst.ics", scope="exclusive", depth="0", user=None
+    )
+
+    assert (
+        await bridge.request(
+            "MOVE",
+            "/cal/src.ics",
+            headers={
+                "Destination": "/cal2/dst.ics",
+                "Overwrite": "T",
+                "If": f"({src_hdr})",
+            },
+        )
+    ).status == 423
+
+    move_ok = await bridge.request(
+        "MOVE",
+        "/cal/src.ics",
+        headers={
+            "Destination": "/cal2/dst.ics",
+            "Overwrite": "T",
+            "If": f"</cal/src.ics> ({src_hdr}) </cal2/dst.ics> ({dst_hdr})",
+        },
+    )
+    dst_tokens = await _active_lock_tokens(bridge, "/cal2/dst.ics")
+    recreate_src = await bridge.request(
+        "PUT",
+        "/cal/src.ics",
+        headers=ICS_HEADERS,
+        body=make_ics("lock-ovw-2", "Recreated Src"),
+    )
+    src_tokens_after = (
+        await _active_lock_tokens(bridge, "/cal/src.ics")
+        if recreate_src.status in (200, 201, 204)
+        else [src_tok]
+    )
+    put_dst_no_tok = await bridge.request(
+        "PUT",
+        "/cal2/dst.ics",
+        headers=ICS_HEADERS,
+        body=make_ics("lock-ovw-1", "Blocked Dest Write"),
+    )
+    assert (
+        evaluate_raw(
+            "lock_collection_depth_and_copymove_lifecycle",
+            policy=ICALDAV_SERVER_POLICY,
+            operation={
+                "kind": "delete_copy_move_lifecycle",
+                "method": "MOVE",
+                "dest_directly_locked": True,
+            },
+            response={"status": move_ok.status},
+            after={
+                "source_lock_still_active": (recreate_src.status == 423)
+                or (src_tok in src_tokens_after),
+                "dest_has_source_lock": src_tok in dst_tokens,
+                "dest_lock_preserved": (
+                    dst_tok in dst_tokens and put_dst_no_tok.status == 423
+                ),
+            },
+        )
+        == []
+    )
+
+
+async def test_i_lock_004_delete_collection_locked_descendant_and_root_lock(
+    bridge: CalDavWireBridge,
+) -> None:
+    """I-LOCK-004: DELETE collection respects locked descendant and Depth:0 root lock (§9.6.1)."""
+    assert (await bridge.request("MKCALENDAR", "/cal/")).status == 201
+    assert (
+        await bridge.request(
+            "PUT",
+            "/cal/ev.ics",
+            headers=ICS_HEADERS,
+            body=make_ics("lock-delcol-1", "Locked Child"),
+        )
+    ).status == 201
+    child_hdr, child_tok = await _lock_path(
+        bridge, "/cal/ev.ics", scope="exclusive", depth="0", user=None
+    )
+
+    del_blocked = await bridge.request("DELETE", "/cal/")
+    col_exists = (
+        await bridge.request("PROPFIND", "/cal/", headers={**XML_HEADERS, "Depth": "0"})
+    ).status == 207
+    child_still_locked = child_tok in await _active_lock_tokens(bridge, "/cal/ev.ics")
+    assert (
+        evaluate_raw(
+            "lock_collection_depth_and_copymove_lifecycle",
+            policy=ICALDAV_SERVER_POLICY,
+            operation={
+                "kind": "delete_copy_move_lifecycle",
+                "method": "DELETE",
+                "locked_descendant": "/cal/ev.ics",
+                "token_submitted": False,
+            },
+            response={
+                "status": del_blocked.status,
+                "body_xml": del_blocked.body.decode("utf-8", errors="replace"),
+            },
+            after={
+                "collection_still_exists": col_exists,
+                "lock_still_active": child_still_locked,
+            },
+        )
+        == []
+    )
+
+    del_ok = await bridge.request(
+        "DELETE", "/cal/", headers={"If": f"</cal/ev.ics> ({child_hdr})"}
+    )
+    assert del_ok.status == 204
+    assert (await bridge.request("MKCALENDAR", "/cal/")).status == 201
+    recreate_child = await bridge.request(
+        "PUT",
+        "/cal/ev.ics",
+        headers=ICS_HEADERS,
+        body=make_ics("lock-delcol-2", "Recreated Child"),
+    )
+    child_tokens_after = (
+        await _active_lock_tokens(bridge, "/cal/ev.ics")
+        if recreate_child.status in (200, 201, 204)
+        else [child_tok]
+    )
+    assert (
+        evaluate_raw(
+            "lock_collection_depth_and_copymove_lifecycle",
+            policy=ICALDAV_SERVER_POLICY,
+            operation={
+                "kind": "delete_copy_move_lifecycle",
+                "method": "DELETE",
+                "locked_descendant": "/cal/ev.ics",
+                "token_submitted": True,
+            },
+            response={"status": del_ok.status},
+            after={
+                "lock_still_active": (recreate_child.status == 423)
+                or (child_tok in child_tokens_after)
+            },
+        )
+        == []
+    )
+
+    root_hdr, _ = await _lock_path(bridge, "/", scope="exclusive", depth="0", user=None)
+    del_root_blocked = await bridge.request("DELETE", "/cal/")
+    assert (
+        evaluate_raw(
+            "lock_collection_depth_and_copymove_lifecycle",
+            policy=ICALDAV_SERVER_POLICY,
+            before={"collection_uri": "/", "collection_lock_depth": "0"},
+            operation={
+                "kind": "collection_depth_lock",
+                "action": "remove_member",
+                "collection_token_submitted": False,
+            },
+            response={
+                "status": del_root_blocked.status,
+                "body_xml": del_root_blocked.body.decode("utf-8", errors="replace"),
+            },
+        )
+        == []
+    )
+    del_root_ok = await bridge.request(
+        "DELETE", "/cal/", headers={"If": f"</> ({root_hdr})"}
+    )
+    assert del_root_ok.status == 204
+
+
+async def test_i_lock_004_proppatch_on_locked_collection(
+    bridge: CalDavWireBridge,
+) -> None:
+    """I-LOCK-004: PROPPATCH on a Depth:0 locked collection requires its lock token."""
+    assert (await bridge.request("MKCALENDAR", "/cal/")).status == 201
+    col_hdr, _ = await _lock_path(
+        bridge, "/cal/", scope="exclusive", depth="0", user=None
+    )
+
+    blocked = await bridge.request(
+        "PROPPATCH", "/cal/", headers=XML_HEADERS, body=_DEAD_PROPPATCH
+    )
+    assert (
+        evaluate_raw(
+            "lock_collection_depth_and_copymove_lifecycle",
+            policy=ICALDAV_SERVER_POLICY,
+            before={"collection_uri": "/cal/", "collection_lock_depth": "0"},
+            operation={
+                "kind": "collection_depth_lock",
+                "action": "proppatch_collection",
+                "collection_token_submitted": False,
+            },
+            response={
+                "status": blocked.status,
+                "body_xml": blocked.body.decode("utf-8", errors="replace"),
+            },
+        )
+        == []
+    )
+
+    allowed = await bridge.request(
+        "PROPPATCH",
+        "/cal/",
+        headers={**XML_HEADERS, "If": f"({col_hdr})"},
+        body=_DEAD_PROPPATCH,
+    )
+    assert (
+        evaluate_raw(
+            "lock_collection_depth_and_copymove_lifecycle",
+            policy=ICALDAV_SERVER_POLICY,
+            before={"collection_uri": "/cal/", "collection_lock_depth": "0"},
+            operation={
+                "kind": "collection_depth_lock",
+                "action": "proppatch_collection",
+                "collection_token_submitted": True,
+            },
+            response={"status": allowed.status},
+        )
+        == []
+    )
+
+
+@pytest.mark.parametrize(
+    ("method", "target"),
+    [("MKCOL", "/plain/"), ("MKCALENDAR", "/newcal/")],
+    ids=["mkcol", "mkcalendar"],
+)
+async def test_i_lock_004_mkcol_and_mkcalendar_under_locked_root(
+    bridge: CalDavWireBridge, method: str, target: str
+) -> None:
+    """I-LOCK-004: MKCOL and MKCALENDAR under a Depth:0 locked / require root lock token."""
+    root_hdr, _ = await _lock_path(bridge, "/", scope="exclusive", depth="0", user=None)
+
+    blocked = await bridge.request(method, target)
+    assert (
+        evaluate_raw(
+            "lock_collection_depth_and_copymove_lifecycle",
+            policy=ICALDAV_SERVER_POLICY,
+            before={"collection_uri": "/", "collection_lock_depth": "0"},
+            operation={
+                "kind": "collection_depth_lock",
+                "action": "add_member",
+                "collection_token_submitted": False,
+            },
+            response={
+                "status": blocked.status,
+                "body_xml": blocked.body.decode("utf-8", errors="replace"),
+            },
+        )
+        == []
+    )
+
+    allowed = await bridge.request(method, target, headers={"If": f"</> ({root_hdr})"})
+    assert (
+        evaluate_raw(
+            "lock_collection_depth_and_copymove_lifecycle",
+            policy=ICALDAV_SERVER_POLICY,
+            before={"collection_uri": "/", "collection_lock_depth": "0"},
+            operation={
+                "kind": "collection_depth_lock",
+                "action": "add_member",
+                "collection_token_submitted": True,
+            },
+            response={"status": allowed.status},
         )
         == []
     )

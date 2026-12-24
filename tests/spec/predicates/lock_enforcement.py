@@ -5,12 +5,16 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 from typing import Any
+from urllib.parse import unquote, urlsplit
 
 from ..invariant_schema import InvariantExample
 from ..oracle_policy import (
     CollectionLockConflictMode,
+    DeleteLockedDescendantMode,
     IfHeaderEtagComparisonMode,
     LockErrorConditionMode,
+    MoveOverwriteDestLockMode,
+    NestedSharedLockMode,
     PolicyConfig,
 )
 from .common import (
@@ -38,6 +42,7 @@ _VALID_COLLECTION_ACTIONS = frozenset(
     {"modify_member", "add_member", "remove_member", "proppatch_collection"}
 )
 _VALID_LIFECYCLE_METHODS = frozenset({"DELETE", "COPY", "MOVE"})
+_VALID_LOCK_SCOPES = frozenset({"exclusive", "shared"})
 
 _TOKEN_RE = re.compile(
     r"""
@@ -65,6 +70,17 @@ class _IfCondition:
 class _IfClause:
     resource_tag: str | None
     lists: tuple[tuple[_IfCondition, ...], ...]
+
+
+@dataclass(frozen=True)
+class _LockSpec:
+    root: str
+    norm_root: str
+    depth: str
+    scope: str
+    token: str
+    has_creator: bool
+    creator: str | None
 
 
 def _parse_single_condition(
@@ -196,6 +212,13 @@ def _eval_condition(
     return (not matched) if cond.negated else matched
 
 
+def _decode_tag_path(ref: str) -> str:
+    """Extract and single-percent-decode the path (preserving any query) of a URI ref."""
+    split = urlsplit(ref)
+    decoded_path = unquote(split.path, errors="strict")
+    return f"{decoded_path}?{split.query}" if split.query else decoded_path
+
+
 def _eval_if_clauses(
     clauses: list[_IfClause],
     request_uri: str,
@@ -204,7 +227,11 @@ def _eval_if_clauses(
 ) -> bool:
     """Evaluate parsed `If` clauses: AND inside List, OR across Lists and Clauses (§10.4.3)."""
     for clause in clauses:
-        target = clause.resource_tag or request_uri
+        target = (
+            _decode_tag_path(clause.resource_tag)
+            if clause.resource_tag is not None
+            else request_uri
+        )
         res_state = resources.get(target, {"exists": False})
         for cond_list in clause.lists:
             if all(_eval_condition(c, res_state, mode) for c in cond_list):
@@ -252,6 +279,162 @@ def _check_lock_token_submitted_error(
     return []
 
 
+def _norm_scope_path(path: str) -> str:
+    return path.rstrip("/") or "/"
+
+
+def _lock_covers(lock: _LockSpec, path: str) -> bool:
+    norm_path = _norm_scope_path(path)
+    if norm_path == lock.norm_root:
+        return True
+    if lock.depth != "infinity":
+        return False
+    return lock.norm_root == "/" or norm_path.startswith(f"{lock.norm_root}/")
+
+
+def _parse_single_lock_spec(raw: object) -> tuple[_LockSpec | None, str | None]:
+    if not isinstance(raw, dict):
+        return None, f"before.locks entries must be dicts, got {type(raw).__name__}"
+    root = raw.get("root")
+    token = raw.get("token")
+    scope = raw.get("scope")
+    depth = raw.get("depth")
+    if not isinstance(root, str) or not root or not isinstance(token, str) or not token:
+        return None, f"Invalid lock entry root/token: {raw!r}"
+    if scope not in _VALID_LOCK_SCOPES:
+        return None, f"Invalid lock scope: {scope!r}"
+    if depth not in _VALID_COLLECTION_DEPTHS:
+        return None, f"Invalid lock depth: {depth!r}"
+    has_creator = "creator" in raw
+    creator = raw.get("creator")
+    if has_creator and creator is not None and not isinstance(creator, str):
+        return None, f"Invalid lock creator: {creator!r}"
+    return (
+        _LockSpec(
+            root=root,
+            norm_root=_norm_scope_path(root),
+            depth=depth,
+            scope=scope,
+            token=token,
+            has_creator=has_creator,
+            creator=creator,
+        ),
+        None,
+    )
+
+
+def _normalize_locks(before: dict[str, Any]) -> tuple[list[_LockSpec], list[str]]:
+    has_locks = "locks" in before
+    has_legacy = "lock_tokens" in before or "lock_creators" in before
+    if has_locks and has_legacy:
+        return [], [
+            "Specify either before.locks or lock_tokens/lock_creators, not both"
+        ]
+    if has_locks:
+        raw_locks = before["locks"]
+        if not isinstance(raw_locks, list):
+            return [], ["before.locks must be a list"]
+        specs: list[_LockSpec] = []
+        for raw in raw_locks:
+            spec, err = _parse_single_lock_spec(raw)
+            if err is not None or spec is None:
+                return [], [err or "Invalid lock entry"]
+            specs.append(spec)
+        return specs, []
+    lock_tokens: dict[str, str] = dict(before.get("lock_tokens") or {})
+    lock_creators: dict[str, str] = dict(before.get("lock_creators") or {})
+    return (
+        [
+            _LockSpec(
+                root=root,
+                norm_root=_norm_scope_path(root),
+                depth="0",
+                scope="exclusive",
+                token=token,
+                has_creator=root in lock_creators,
+                creator=lock_creators.get(root),
+            )
+            for root, token in lock_tokens.items()
+        ],
+        [],
+    )
+
+
+def _creator_matches(lock: _LockSpec, principal: object) -> bool:
+    if not lock.has_creator:
+        return True
+    return lock.creator is not None and principal == lock.creator
+
+
+def _satisfied_shared_owners(
+    req: _LockSpec,
+    submitted_shared: list[_LockSpec],
+    affected: list[str],
+    policy: PolicyConfig,
+) -> list[_LockSpec]:
+    direct_ok = (
+        policy.nested_shared_lock_mode
+        == NestedSharedLockMode.MAY_USE_DIRECT_SHARED_LOCK
+    )
+    affected_norms = {_norm_scope_path(p) for p in affected}
+    # A shared lock satisfies `req` when it covers `req`'s root and depth, or (under
+    # MAY_USE_DIRECT_SHARED_LOCK) directly locks the target resource being modified.
+    return [
+        cand
+        for cand in submitted_shared
+        if (
+            _lock_covers(cand, req.norm_root)
+            and (cand.depth == "infinity" or req.depth == "0")
+        )
+        or (direct_ok and len(affected_norms) == 1 and cand.norm_root in affected_norms)
+    ]
+
+
+def _check_required_lock(
+    req: _LockSpec,
+    submitted_tokens: set[str],
+    submitted_shared: list[_LockSpec],
+    affected: list[str],
+    principal: object,
+    policy: PolicyConfig,
+) -> tuple[bool, bool]:
+    """Return `(is_missing_token, is_non_creator)` for a single covering lock."""
+    if req.scope == "exclusive":
+        if req.token not in submitted_tokens:
+            return True, False
+        return False, not _creator_matches(req, principal)
+    satisfiers = _satisfied_shared_owners(req, submitted_shared, affected, policy)
+    if not satisfiers:
+        return True, False
+    return False, not any(_creator_matches(cand, principal) for cand in satisfiers)
+
+
+def _evaluate_lock_specs(
+    all_locks: list[_LockSpec],
+    affected: list[str],
+    submitted: set[str],
+    principal: object,
+    policy: PolicyConfig,
+) -> tuple[list[str], bool]:
+    submitted_shared = [
+        lk for lk in all_locks if lk.scope == "shared" and lk.token in submitted
+    ]
+    missing: list[str] = []
+    seen_norm_roots: set[str] = set()
+    non_creator = False
+    for req in all_locks:
+        if not any(_lock_covers(req, path) for path in affected):
+            continue
+        is_missing, is_non_creator = _check_required_lock(
+            req, submitted, submitted_shared, affected, principal, policy
+        )
+        if is_missing and req.norm_root not in seen_norm_roots:
+            seen_norm_roots.add(req.norm_root)
+            missing.append(req.root)
+        non_creator = non_creator or is_non_creator
+    return missing, non_creator
+
+
 def _check_locked_mutation_access(
     before: dict[str, Any],
     op: dict[str, Any],
@@ -260,10 +443,14 @@ def _check_locked_mutation_access(
     policy: PolicyConfig,
 ) -> list[str]:
     """Verify token submission and creator principal on locked mutating requests."""
+    all_locks, lock_errs = _normalize_locks(before)
+    if lock_errs:
+        return lock_errs
     status = resp.get("status")
     submitted = set(op.get("submitted_tokens") or [])
-    lock_tokens: dict[str, str] = dict(before.get("lock_tokens") or {})
-    missing = [r for r in affected if lock_tokens.get(r) not in submitted]
+    missing, non_creator = _evaluate_lock_specs(
+        all_locks, affected, submitted, op.get("principal"), policy
+    )
     if missing:
         violations: list[str] = []
         if status != 423:
@@ -274,12 +461,7 @@ def _check_locked_mutation_access(
             _check_lock_token_submitted_error(resp.get("body_xml"), missing, policy)
         )
         return violations
-    lock_creators: dict[str, str] = dict(before.get("lock_creators") or {})
-    principal = op.get("principal")
-    unauthorized = [
-        r for r in affected if r in lock_creators and principal != lock_creators[r]
-    ]
-    if unauthorized:
+    if non_creator:
         return (
             []
             if status in (403, 423)
@@ -320,35 +502,37 @@ def _check_write_lock_enforcement(
     return _check_locked_mutation_access(before, op, resp, affected, policy)
 
 
-def _check_if_header_eval(
-    before: dict[str, Any],
-    op: dict[str, Any],
-    resp: dict[str, Any],
-    policy: PolicyConfig,
-) -> list[str]:
-    """I-LOCK-003 (if_header_eval): RFC 4918 §10.4.1–§10.4.4 clean-room If evaluator."""
-    header = op.get("if_header")
-    status = resp.get("status")
-    if not isinstance(header, str):
-        return ["if_header_eval requires string if_header"]
-    clauses, submitted = _parse_if_header(header)
-    if clauses is None:
+def _extract_if_header(op: dict[str, Any]) -> tuple[str | None, int, list[str]]:
+    """Extract a single `If` header string or detect duplicate `If` header values."""
+    has_single = "if_header" in op
+    has_many = "if_headers" in op
+    if has_single == has_many:
         return (
-            []
-            if status == 400
-            else [f"Malformed If header must return 400, got {status!r}"]
+            None,
+            0,
+            ["if_header_eval requires exactly one of if_header or if_headers"],
         )
-    expected_sub = op.get("expected_submitted_tokens")
-    if expected_sub is not None and set(expected_sub) != submitted:
-        return [
-            f"Submitted tokens mismatch: expected {set(expected_sub)!r}, parsed {submitted!r}"
-        ]
-    eval_true = _eval_if_clauses(
-        clauses,
-        str(op.get("request_uri", "/")),
-        dict(before.get("resources") or {}),
-        policy.if_header_etag_comparison_mode,
-    )
+    if has_many:
+        raw_list = op["if_headers"]
+        if (
+            not isinstance(raw_list, list)
+            or not raw_list
+            or not all(isinstance(h, str) for h in raw_list)
+        ):
+            return None, 0, ["if_headers must be a non-empty list of strings"]
+        if len(raw_list) > 1:
+            return None, len(raw_list), []
+        return raw_list[0], 1, []
+    header = op["if_header"]
+    if not isinstance(header, str):
+        return None, 0, ["if_header_eval requires string if_header"]
+    return header, 1, []
+
+
+def _check_if_eval_outcome(
+    eval_true: bool, op: dict[str, Any], resp: dict[str, Any], policy: PolicyConfig
+) -> list[str]:
+    status = resp.get("status")
     if not eval_true:
         return (
             []
@@ -368,6 +552,45 @@ def _check_if_header_eval(
     if not isinstance(status, int) or not (200 <= status < 300):
         return [f"True If header must not fail with {status!r} (expected 2xx)"]
     return []
+
+
+def _check_if_header_eval(
+    before: dict[str, Any],
+    op: dict[str, Any],
+    resp: dict[str, Any],
+    policy: PolicyConfig,
+) -> list[str]:
+    """I-LOCK-003 (if_header_eval): RFC 4918 §10.4.1–§10.4.4 clean-room If evaluator."""
+    status = resp.get("status")
+    header, count, errs = _extract_if_header(op)
+    if errs:
+        return errs
+    if count > 1:
+        return (
+            []
+            if status == 400
+            else [f"Duplicate If headers must return 400, got {status!r}"]
+        )
+    assert header is not None
+    clauses, submitted = _parse_if_header(header)
+    if clauses is None:
+        return (
+            []
+            if status == 400
+            else [f"Malformed If header must return 400, got {status!r}"]
+        )
+    expected_sub = op.get("expected_submitted_tokens")
+    if expected_sub is not None and set(expected_sub) != submitted:
+        return [
+            f"Submitted tokens mismatch: expected {set(expected_sub)!r}, parsed {submitted!r}"
+        ]
+    eval_true = _eval_if_clauses(
+        clauses,
+        _decode_tag_path(str(op.get("request_uri", "/"))),
+        dict(before.get("resources") or {}),
+        policy.if_header_etag_comparison_mode,
+    )
+    return _check_if_eval_outcome(eval_true, op, resp, policy)
 
 
 def _check_lock_enforcement_and_if_header(
@@ -488,8 +711,10 @@ def _check_collection_lock_conflict(
     return violations
 
 
-def _check_move_lifecycle(after: dict[str, Any]) -> list[str]:
-    """Verify MOVE drops direct source lock and source collection indirect lock."""
+def _check_move_lifecycle(
+    op: dict[str, Any], after: dict[str, Any], policy: PolicyConfig
+) -> list[str]:
+    """Verify MOVE drops direct/indirect source locks and handles destination locks."""
     violations: list[str] = []
     if (
         after.get("source_lock_still_active") is True
@@ -502,16 +727,101 @@ def _check_move_lifecycle(after: dict[str, Any]) -> list[str]:
         violations.append(
             "MOVE out of locked collection must drop source indirect lock (§6.1 #4)"
         )
+    if (
+        op.get("dest_directly_locked")
+        and policy.move_overwrite_dest_lock_mode
+        == MoveOverwriteDestLockMode.PRESERVE_DEST_LOCK
+        and after.get("dest_lock_preserved") is not True
+    ):
+        violations.append(
+            "MOVE overwriting directly locked destination must preserve destination lock (RFC 4918 §7.6)"
+        )
+    return violations
+
+
+def _check_delete_locked_rejection_response(
+    locked_descendant: str, resp: dict[str, Any], policy: PolicyConfig
+) -> list[str]:
+    status = resp.get("status")
+    if (
+        policy.delete_locked_descendant_mode
+        == DeleteLockedDescendantMode.MULTISTATUS_207
+    ):
+        if status != 207:
+            return [f"MULTISTATUS_207 mode expects 207 Multi-Status, got {status!r}"]
+        entries: dict[str, int] = {
+            normalize_href_path(k): v
+            for k, v in (resp.get("multistatus_entries") or {}).items()
+        }
+        desc_path = normalize_href_path(locked_descendant)
+        if entries.get(desc_path) != 423:
+            return [
+                f"207 Multi-Status must report locked descendant {locked_descendant!r} as 423, "
+                f"got {entries!r}"
+            ]
+        return []
+    violations: list[str] = []
+    if status != 423:
+        violations.append(
+            f"DIRECT_423 mode expects 423 Locked for locked descendant, got {status!r}"
+        )
+    violations.extend(
+        _check_lock_token_submitted_error(
+            resp.get("body_xml"), [locked_descendant], policy
+        )
+    )
+    return violations
+
+
+def _check_delete_locked_descendant(
+    locked_descendant: object,
+    op: dict[str, Any],
+    resp: dict[str, Any],
+    after: dict[str, Any],
+    policy: PolicyConfig,
+) -> list[str]:
+    """Verify atomic DELETE behavior for a collection containing a locked descendant (§9.6.1)."""
+    if not isinstance(locked_descendant, str) or not locked_descendant:
+        return [f"locked_descendant must be a non-empty str, got {locked_descendant!r}"]
+    status = resp.get("status")
+    if op.get("token_submitted"):
+        violations: list[str] = []
+        if not isinstance(status, int) or not (200 <= status < 300):
+            violations.append(
+                f"Expected successful 2xx DELETE with descendant token, got {status!r}"
+            )
+        if after.get("lock_still_active") is not False:
+            violations.append(
+                "DELETE of collection with locked descendant must delete descendant lock (§6.1 #8)"
+            )
+        return violations
+    violations = []
+    if after.get("collection_still_exists") is not True:
+        violations.append(
+            "DELETE of collection with locked descendant must not delete collection (§9.6.1)"
+        )
+    if after.get("lock_still_active") is not True:
+        violations.append("Rejected DELETE must keep descendant lock active (§9.6.1)")
+    violations.extend(
+        _check_delete_locked_rejection_response(locked_descendant, resp, policy)
+    )
     return violations
 
 
 def _check_delete_copy_move_lifecycle(
-    op: dict[str, Any], resp: dict[str, Any], after: dict[str, Any]
+    op: dict[str, Any],
+    resp: dict[str, Any],
+    after: dict[str, Any],
+    policy: PolicyConfig,
 ) -> list[str]:
-    """I-LOCK-004 (delete_copy_move_lifecycle): RFC 4918 §6.1 #8, §7.6."""
+    """I-LOCK-004 (delete_copy_move_lifecycle): RFC 4918 §6.1 #8, §7.6, §9.6.1."""
     method = str(op.get("method", "")).upper()
     if method not in _VALID_LIFECYCLE_METHODS:
         return [f"Invalid delete_copy_move_lifecycle method: {method!r}"]
+    if method == "DELETE" and "locked_descendant" in op:
+        return _check_delete_locked_descendant(
+            op["locked_descendant"], op, resp, after, policy
+        )
     status = resp.get("status")
     if not isinstance(status, int) or not (200 <= status < 300):
         return [f"Expected successful 2xx {method!r}, got {status!r}"]
@@ -521,7 +831,7 @@ def _check_delete_copy_move_lifecycle(
     elif method == "COPY" and after.get("dest_has_source_lock") is True:
         violations.append("COPY MUST NOT duplicate source write locks (RFC 4918 §7.6)")
     elif method == "MOVE":
-        violations.extend(_check_move_lifecycle(after))
+        violations.extend(_check_move_lifecycle(op, after, policy))
     if (
         op.get("dest_in_depth_infinity_lock")
         and after.get("dest_indirectly_locked_by_dest_col") is False
@@ -546,7 +856,7 @@ def _check_lock_collection_depth_and_copymove_lifecycle(
     if kind == "collection_lock_conflict":
         return _check_collection_lock_conflict(op, resp, after, policy)
     if kind == "delete_copy_move_lifecycle":
-        return _check_delete_copy_move_lifecycle(op, resp, after)
+        return _check_delete_copy_move_lifecycle(op, resp, after, policy)
     return [f"Unknown I-LOCK-004 operation kind: {kind!r}"]
 
 
