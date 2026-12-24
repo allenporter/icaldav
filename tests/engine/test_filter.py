@@ -1568,3 +1568,84 @@ def test_matches_comp_filter_handles_malformed_recurrence_without_crashing() -> 
         ],
     )
     assert matches_comp_filter(bad_rrule_ics, event_tr) is False
+
+
+@pytest.mark.parametrize(
+    ("comp_name", "prop_name", "ics_data"),
+    [
+        (
+            "VEVENT",
+            "DTEND",
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n"
+            "BEGIN:VEVENT\r\nUID:eff-dtend@example.com\r\n"
+            "DTSTART:20260715T100000Z\r\nDURATION:PT2H\r\n"
+            "END:VEVENT\r\nEND:VCALENDAR",
+        ),
+        (
+            "VTODO",
+            "DUE",
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n"
+            "BEGIN:VTODO\r\nUID:eff-due@example.com\r\n"
+            "DTSTART:20260715T100000Z\r\nDURATION:PT2H\r\n"
+            "END:VTODO\r\nEND:VCALENDAR",
+        ),
+    ],
+    ids=["vevent-effective-dtend", "vtodo-effective-due"],
+)
+def test_prop_filter_time_range_uses_effective_end_from_duration(
+    comp_name: str, prop_name: str, ics_data: str
+) -> None:
+    """RFC 4791 §9.9: DTEND/DUE prop-filter time-range uses DTSTART + DURATION when absent."""
+    hit = CompFilter(
+        name="VCALENDAR",
+        comp_filters=[
+            CompFilter(
+                name=comp_name,
+                prop_filters=[
+                    PropFilter(
+                        name=prop_name,
+                        time_range=TimeRange(
+                            start="20260715T120000Z", end="20260715T123000Z"
+                        ),
+                    )
+                ],
+            )
+        ],
+    )
+    miss = CompFilter(
+        name="VCALENDAR",
+        comp_filters=[
+            CompFilter(
+                name=comp_name,
+                prop_filters=[
+                    PropFilter(
+                        name=prop_name,
+                        time_range=TimeRange(
+                            start="20260715T100000Z", end="20260715T110000Z"
+                        ),
+                    )
+                ],
+            )
+        ],
+    )
+    assert matches_comp_filter(ics_data, hit) is True
+    assert matches_comp_filter(ics_data, miss) is False
+
+
+def test_prop_filter_time_range_does_not_match_absent_dtstamp() -> None:
+    """RFC 4791 §9.7.2: synthesized DTSTAMP on parsed models must not match when absent."""
+    dtstamp_filter = CompFilter(
+        name="VCALENDAR",
+        comp_filters=[
+            CompFilter(
+                name="VEVENT",
+                prop_filters=[
+                    PropFilter(
+                        name="DTSTAMP",
+                        time_range=TimeRange(start="20200101T000000Z"),
+                    )
+                ],
+            )
+        ],
+    )
+    assert matches_comp_filter(VEVENT_ICS, dtstamp_filter) is False
