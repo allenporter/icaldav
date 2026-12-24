@@ -43,7 +43,6 @@ async def cache(request: pytest.FixtureRequest) -> AsyncGenerator[SyncCache]:
         await backend.close()
 
 
-@pytest.mark.asyncio
 async def test_sync_token_lifecycle(cache: SyncCache) -> None:
     """Sync token stores opaque remote URIs and clears cleanly on None or blank input."""
     coll = CollectionPath.parse("/work/")
@@ -63,7 +62,6 @@ async def test_sync_token_lifecycle(cache: SyncCache) -> None:
     assert await cache.get_sync_token(CollectionPath.parse("/missing/")) is None
 
 
-@pytest.mark.asyncio
 async def test_resource_crud_and_token_isolation(cache: SyncCache) -> None:
     """Saving, updating, and deleting cached resources never synthesizes or clears sync tokens."""
     coll = CollectionPath.parse("/work/")
@@ -110,7 +108,6 @@ async def test_resource_crud_and_token_isolation(cache: SyncCache) -> None:
     assert await cache.get_etags(coll) == {"/work/event2.ics": "etag-3"}
 
 
-@pytest.mark.asyncio
 async def test_cache_allows_duplicate_uids_across_paths(cache: SyncCache) -> None:
     """Client cache tolerates remote collections containing duplicate UIDs at distinct hrefs."""
     coll = CollectionPath.parse("/work")
@@ -132,7 +129,6 @@ async def test_cache_allows_duplicate_uids_across_paths(cache: SyncCache) -> Non
     assert await cache.get_etags(coll) == {"/work/a.ics": "e1", "/work/b.ics": "e2"}
 
 
-@pytest.mark.asyncio
 async def test_sqlite_sync_cache_persistence_and_schema(tmp_path: Path) -> None:
     """SQLiteSyncCache persists across close/reopen and creates no server tombstone tables."""
     db_file = tmp_path / "sync_cache.db"
@@ -165,7 +161,6 @@ async def test_sqlite_sync_cache_persistence_and_schema(tmp_path: Path) -> None:
     assert tables == {"sync_tokens", "cached_resources"}
 
 
-@pytest.mark.asyncio
 async def test_sqlite_sync_cache_gc_closes_connection_without_warning(
     tmp_path: Path,
 ) -> None:
@@ -182,7 +177,6 @@ async def test_sqlite_sync_cache_gc_closes_connection_without_warning(
     assert resource_warnings == []
 
 
-@pytest.mark.asyncio
 async def test_sync_cache_transaction_commit_and_rollback(cache: SyncCache) -> None:
     """SyncCache.transaction(write=True) commits resource+token together and rolls back on error."""
     coll = CollectionPath.parse("/work")

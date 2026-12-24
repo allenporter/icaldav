@@ -43,7 +43,6 @@ END:VEVENT
 END:VCALENDAR"""
 
 
-@pytest.mark.asyncio
 async def test_sqlite_store_sync_token() -> None:
     """Test monotonic server-issued sync tokens in SQLiteStore."""
     store = SQLiteStore(":memory:")
@@ -69,7 +68,6 @@ async def test_sqlite_store_sync_token() -> None:
     await store.close()
 
 
-@pytest.mark.asyncio
 async def test_sqlite_store_resource_crud() -> None:
     """Test saving, retrieving, listing, and deleting resources in SQLiteStore."""
     store = SQLiteStore(":memory:")
@@ -109,7 +107,6 @@ async def test_sqlite_store_resource_crud() -> None:
     await store.close()
 
 
-@pytest.mark.asyncio
 async def test_sqlite_store_get_changes_since_and_tombstones() -> None:
     """Test delta sync changes and tombstone tracking."""
     store = SQLiteStore(":memory:")
@@ -163,7 +160,6 @@ async def test_sqlite_store_get_changes_since_and_tombstones() -> None:
     await store.close()
 
 
-@pytest.mark.asyncio
 async def test_sqlite_store_persistence(tmp_path: Path) -> None:
     """Test data persistence across SQLiteStore instances with disk database."""
     db_file = tmp_path / "test_calendar.db"
@@ -190,7 +186,6 @@ async def test_sqlite_store_persistence(tmp_path: Path) -> None:
     await store2.close()
 
 
-@pytest.mark.asyncio
 async def test_sqlite_store_transaction_rollback_on_failure() -> None:
     """Test that mid-operation failures roll back sync_token_counter."""
     store = SQLiteStore(":memory:")
@@ -223,7 +218,6 @@ async def test_sqlite_store_transaction_rollback_on_failure() -> None:
     await store.close()
 
 
-@pytest.mark.asyncio
 async def test_sqlite_store_reconnect_preserves_foreign_keys(tmp_path: Path) -> None:
     """Reconnecting SQLiteStore after close() re-enables PRAGMA foreign_keys."""
     db_file = tmp_path / "fk_reconnect.db"
@@ -240,7 +234,6 @@ async def test_sqlite_store_reconnect_preserves_foreign_keys(tmp_path: Path) -> 
     await store.close()
 
 
-@pytest.mark.asyncio
 async def test_sqlite_store_tombstone_upsert_single_row() -> None:
     """Repeated save/delete cycles upsert a single tombstone row per (collection, path)."""
     store = SQLiteStore(":memory:")
@@ -269,7 +262,6 @@ async def test_sqlite_store_tombstone_upsert_single_row() -> None:
     await store.close()
 
 
-@pytest.mark.asyncio
 async def test_sqlite_store_properties_trailing_slash_normalization() -> None:
     """get_properties and set_properties normalize trailing slashes consistently."""
     store = SQLiteStore(":memory:")
@@ -282,7 +274,6 @@ async def test_sqlite_store_properties_trailing_slash_normalization() -> None:
     await store.close()
 
 
-@pytest.mark.asyncio
 async def test_sqlite_store_self_move_semantics() -> None:
     """move_resource(p, p) raises FileNotFoundError if missing, and is a no-op if present."""
     store = SQLiteStore(":memory:")
@@ -311,7 +302,6 @@ async def test_sqlite_store_self_move_semantics() -> None:
     await store.close()
 
 
-@pytest.mark.asyncio
 async def test_sqlite_store_self_copy_semantics() -> None:
     """copy_resource(p, p) mirrors self-move semantics without wiping ACL, props, or bumping sync token."""
     store = SQLiteStore(":memory:")
@@ -344,7 +334,6 @@ async def test_sqlite_store_self_copy_semantics() -> None:
         await store.close()
 
 
-@pytest.mark.asyncio
 async def test_sqlite_store_move_clears_orphaned_destination_metadata() -> None:
     """move_resource clears orphaned dead properties and ACLs at dst even when dst resource is absent."""
     store = SQLiteStore(":memory:")
@@ -461,7 +450,6 @@ def test_sqlite_store_invalid_tombstone_retention_raises(
         )
 
 
-@pytest.mark.asyncio
 async def test_sqlite_store_count_pruning_advances_min_sync_token() -> None:
     """Count-based auto-pruning keeps newest tombstones and invalidates older tokens."""
     store = SQLiteStore(
@@ -507,7 +495,6 @@ async def test_sqlite_store_count_pruning_advances_min_sync_token() -> None:
     await store.close()
 
 
-@pytest.mark.asyncio
 async def test_sqlite_store_age_pruning_and_collection_scoping() -> None:
     """Explicit prune_tombstones removes aged rows and respects collection scope."""
     store = SQLiteStore(
@@ -593,7 +580,6 @@ async def test_sqlite_store_age_pruning_and_collection_scoping() -> None:
     ],
     ids=["count-stricter", "age-stricter", "clock-skew"],
 )
-@pytest.mark.asyncio
 async def test_sqlite_store_combined_age_and_count_limits_use_max_cutoff(
     max_per_collection: int | None,
     tombstones: list[tuple[str, int, str]],
@@ -628,7 +614,6 @@ async def test_sqlite_store_combined_age_and_count_limits_use_max_cutoff(
     await store.close()
 
 
-@pytest.mark.asyncio
 async def test_sqlite_store_disabled_tombstone_retention_keeps_all() -> None:
     """Passing None for both limits disables automatic and explicit pruning."""
     store = SQLiteStore(
@@ -652,7 +637,6 @@ async def test_sqlite_store_disabled_tombstone_retention_keeps_all() -> None:
     await store.close()
 
 
-@pytest.mark.asyncio
 async def test_sqlite_store_paginated_initial_sync_after_pruning() -> None:
     """Initial sync with limit paginates when safe and raises SyncLimitError when blocked by pruning."""
     store = SQLiteStore(
@@ -696,7 +680,6 @@ async def test_sqlite_store_paginated_initial_sync_after_pruning() -> None:
     await store.close()
 
 
-@pytest.mark.asyncio
 async def test_sqlite_store_shadowed_tombstones_cleared_on_write_and_move() -> None:
     """Recreate, copy, and same-collection move clear shadowed tombstones without advancing min_sync_token."""
     store = SQLiteStore(
@@ -739,7 +722,6 @@ async def test_sqlite_store_shadowed_tombstones_cleared_on_write_and_move() -> N
     await store.close()
 
 
-@pytest.mark.asyncio
 async def test_sqlite_store_upgrades_legacy_db_missing_min_sync_token(
     tmp_path: Path,
 ) -> None:
@@ -822,7 +804,6 @@ async def test_sqlite_store_delete_collection_persists_across_reconnect(
         await reopened.close()
 
 
-@pytest.mark.asyncio
 async def test_sqlite_store_memory_gc_closes_without_resource_warning() -> None:
     """Unclosed :memory: SQLiteStore stops its worker on GC without ResourceWarning."""
     store = SQLiteStore(":memory:")
@@ -839,7 +820,6 @@ async def test_sqlite_store_memory_gc_closes_without_resource_warning() -> None:
     assert resource_warnings == []
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("use_file", [False, True], ids=["memory", "file"])
 async def test_sqlite_store_transaction_commit_and_rollback(
     tmp_path: Path, use_file: bool
@@ -866,7 +846,6 @@ async def test_sqlite_store_transaction_commit_and_rollback(
         await store.close()
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("use_file", [False, True], ids=["memory", "file"])
 async def test_sqlite_store_transaction_rollback_on_cancellation(
     tmp_path: Path, use_file: bool
@@ -896,7 +875,6 @@ async def test_sqlite_store_transaction_rollback_on_cancellation(
         await store.close()
 
 
-@pytest.mark.asyncio
 async def test_sqlite_store_transaction_guards() -> None:
     """Reject write-in-read nesting, cross-task sharing, and close() inside a transaction."""
     store = SQLiteStore(":memory:")
@@ -920,7 +898,6 @@ async def test_sqlite_store_transaction_guards() -> None:
         await store.close()
 
 
-@pytest.mark.asyncio
 async def test_sqlite_store_concurrent_wal_read_during_active_write(
     tmp_path: Path,
 ) -> None:
@@ -957,7 +934,6 @@ async def test_sqlite_store_concurrent_wal_read_during_active_write(
         await store.close()
 
 
-@pytest.mark.asyncio
 async def test_sqlite_store_get_changes_since_snapshot_isolation(
     tmp_path: Path,
 ) -> None:
@@ -1011,7 +987,6 @@ async def test_sqlite_store_get_changes_since_snapshot_isolation(
         await plain.close()
 
 
-@pytest.mark.asyncio
 async def test_sqlite_store_write_transaction_acquires_begin_immediate(
     tmp_path: Path,
 ) -> None:
@@ -1032,7 +1007,6 @@ async def test_sqlite_store_write_transaction_acquires_begin_immediate(
         await store.close()
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("use_file", [False, True], ids=["memory", "file"])
 async def test_sqlite_store_failed_commit_rolls_back_cleanly(
     tmp_path: Path, use_file: bool
@@ -1058,7 +1032,6 @@ async def test_sqlite_store_failed_commit_rolls_back_cleanly(
         await store.close()
 
 
-@pytest.mark.asyncio
 async def test_sqlite_store_cancel_during_blocked_begin_immediate(
     tmp_path: Path,
 ) -> None:
@@ -1095,7 +1068,6 @@ async def test_sqlite_store_cancel_during_blocked_begin_immediate(
         await store.close()
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("use_file", [False, True], ids=["memory", "file"])
 async def test_sqlite_store_nested_write_savepoint_rollback(
     tmp_path: Path, use_file: bool
@@ -1136,7 +1108,6 @@ async def test_sqlite_store_nested_write_savepoint_rollback(
         await store.close()
 
 
-@pytest.mark.asyncio
 async def test_sqlite_store_file_pool_reuse_and_concurrent_close(
     tmp_path: Path,
 ) -> None:
@@ -1174,7 +1145,6 @@ async def test_sqlite_store_file_pool_reuse_and_concurrent_close(
         await store.close()
 
 
-@pytest.mark.asyncio
 async def test_sqlite_store_child_task_after_parent_exits_transaction() -> None:
     """A child task spawned inside transaction() runs cleanly once the parent exits."""
     store = SQLiteStore(":memory:")
@@ -1196,7 +1166,6 @@ async def test_sqlite_store_child_task_after_parent_exits_transaction() -> None:
         await store.close()
 
 
-@pytest.mark.asyncio
 async def test_sqlite_store_disabled_prune_skips_opening_connection() -> None:
     """prune_tombstones returns 0 without opening a connection when both limits are None."""
     store = SQLiteStore(
@@ -1208,7 +1177,6 @@ async def test_sqlite_store_disabled_prune_skips_opening_connection() -> None:
     assert store._mem_conn is None
 
 
-@pytest.mark.asyncio
 async def test_sqlite_store_upgrades_db_with_min_sync_token_missing_kind(
     tmp_path: Path,
 ) -> None:

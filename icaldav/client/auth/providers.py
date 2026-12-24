@@ -58,7 +58,7 @@ class OAuthAuth:
         profile: AuthProfile,
         store: AuthStore | None = None,
     ) -> None:
-        """Initialize an OAuth provider backed by ``profile`` and optional ``store``."""
+        """Initialize an OAuth provider backed by `profile` and optional `store`."""
         self.profile = profile
         self._store = store
         self._lock = asyncio.Lock()
@@ -69,7 +69,7 @@ class OAuthAuth:
         """Return a valid access token, refreshing and persisting rotated tokens if expired.
 
         Concurrent calls on this provider coalesce into a single refresh request
-        (RFC 6749 §6). When ``session`` is provided, only its connector is reused
+        (RFC 6749 §6). When `session` is provided, only its connector is reused
         in an isolated session so caller headers and cookies never leak to the
         token endpoint.
         """

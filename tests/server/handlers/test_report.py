@@ -15,7 +15,6 @@ from icaldav.xml.namespaces import CALDAV, DAV, qname
 from icaldav.xml.report import DEFAULT_MAX_MULTIGET_HREFS, build_calendar_multiget_xml
 
 
-@pytest.mark.asyncio
 async def test_report_error_paths() -> None:
     """Test router error responses for invalid REPORT requests."""
     store = MemoryStore()
@@ -36,7 +35,6 @@ async def test_report_error_paths() -> None:
         assert resp.status == 400
 
 
-@pytest.mark.asyncio
 async def test_report_calendar_multiget_collection_scoping() -> None:
     """Test calendar-multiget scopes hrefs to the target collection."""
     store = MemoryStore()
@@ -67,7 +65,6 @@ async def test_report_calendar_multiget_collection_scoping() -> None:
         assert "/personal/secret.ics" in xml_text
 
 
-@pytest.mark.asyncio
 async def test_report_principal_property_search() -> None:
     """Test principal-property-search REPORT filtering using CalDavClient."""
     p_alice = PrincipalInfo(
@@ -106,7 +103,6 @@ async def test_report_principal_property_search() -> None:
         assert len(results_none) == 0
 
 
-@pytest.mark.asyncio
 async def test_report_sync_collection() -> None:
     """Test sync-collection REPORT dispatching using CalDavClient."""
     store = MemoryStore()
@@ -125,7 +121,6 @@ async def test_report_sync_collection() -> None:
         assert delta == []
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("depth", "body"),
     [
@@ -205,7 +200,6 @@ async def test_report_sync_collection_invalid_marshalling_returns_400(
         assert resp.status == 400
 
 
-@pytest.mark.asyncio
 async def test_report_sync_collection_duplicate_depth_header_returns_400() -> None:
     """RFC 6578 §3.2: duplicate Depth headers (e.g. Depth: 0 and Depth: 1) return 400."""
     store = MemoryStore()
@@ -230,7 +224,6 @@ async def test_report_sync_collection_duplicate_depth_header_returns_400() -> No
         assert resp.status == 400
 
 
-@pytest.mark.asyncio
 async def test_report_calendar_query_invalid_depth_returns_400() -> None:
     """RFC 4791 §7.8: invalid or duplicate Depth headers on calendar-query return 400."""
     store = MemoryStore()
@@ -264,7 +257,6 @@ async def test_report_calendar_query_invalid_depth_returns_400() -> None:
         assert resp_dup_depth.status == 400
 
 
-@pytest.mark.asyncio
 async def test_report_calendar_query_unsupported_collation_returns_403() -> None:
     """RFC 4791 §7.5: unsupported text-match collation returns 403 <C:supported-collation/>."""
     store = MemoryStore()
@@ -292,7 +284,6 @@ async def test_report_calendar_query_unsupported_collation_returns_403() -> None
         assert root.find(qname(CALDAV, "supported-collation")) is not None
 
 
-@pytest.mark.asyncio
 async def test_report_malformed_principal_search_and_multiget_return_400() -> None:
     """Malformed XML in principal-property-search and calendar-multiget returns 400, not 500."""
     store = MemoryStore()
@@ -343,7 +334,6 @@ def _assert_changed_200_propstat(resp: ET.Element) -> None:
     )
 
 
-@pytest.mark.asyncio
 async def test_report_sync_collection_delta_pagination_emits_507_and_error() -> None:
     """RFC 6578 §3.6/§3.7: truncated delta page emits 200, 404, 507 + error condition, and intermediate token."""
     store = MemoryStore()
@@ -440,7 +430,6 @@ async def test_report_sync_collection_delta_pagination_emits_507_and_error() -> 
         assert _single_sync_token(done_root) == tok2
 
 
-@pytest.mark.asyncio
 async def test_report_calendar_multiget_enforces_configured_href_cap() -> None:
     """calendar-multiget enforces max_multiget_hrefs via create_app (exact=207, over=400)."""
     store = MemoryStore()
@@ -472,7 +461,6 @@ async def test_report_calendar_multiget_enforces_configured_href_cap() -> None:
         assert dup_resp.status == 400
 
 
-@pytest.mark.asyncio
 async def test_report_calendar_multiget_default_cap_and_unlimited_override() -> None:
     """Default cap rejects DEFAULT_MAX_MULTIGET_HREFS + 1 with 400 before ACL; None disables cap."""
     store = MemoryStore()
@@ -501,7 +489,6 @@ async def test_report_calendar_multiget_default_cap_and_unlimited_override() -> 
         )
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("body", "depth"),
     [
@@ -548,7 +535,6 @@ async def test_report_oversized_time_range_returns_507(body: bytes, depth: str) 
         assert root.find(qname(DAV, "number-of-matches-within-limits")) is not None
 
 
-@pytest.mark.asyncio
 async def test_report_free_busy_instance_limit_returns_507() -> None:
     """Excessive FREQ=SECONDLY expansion in a valid 1-day free-busy-query returns 507."""
     store = MemoryStore()
@@ -584,7 +570,6 @@ async def test_report_free_busy_instance_limit_returns_507() -> None:
         assert root.find(qname(DAV, "number-of-matches-within-limits")) is not None
 
 
-@pytest.mark.asyncio
 async def test_report_free_busy_oversized_range_preserves_acl_404_opacity() -> None:
     """Unauthorized caller sending oversized free-busy-query still receives 404, not 507."""
     store = MemoryStore()
@@ -652,7 +637,6 @@ async def test_report_free_busy_oversized_range_preserves_acl_404_opacity() -> N
         assert bob_resp.status == 404
 
 
-@pytest.mark.asyncio
 async def test_report_expand_property_targets_and_depth() -> None:
     """DAV:expand-property works on root, principal, calendar (Depth 0/1), and resource."""
     p_alice = PrincipalInfo(
@@ -732,7 +716,6 @@ async def test_report_expand_property_targets_and_depth() -> None:
         assert missing_resp.status == 404
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("depth", "body"),
     [
@@ -759,7 +742,6 @@ async def test_report_expand_property_invalid_requests_return_400(
         assert resp.status == 400
 
 
-@pytest.mark.asyncio
 async def test_report_expand_property_same_origin_vs_cross_origin_hrefs() -> None:
     """Same-origin absolute hrefs expand while cross-origin absolute hrefs stay raw DAV:href."""
     store = MemoryStore()
@@ -804,7 +786,6 @@ async def test_report_expand_property_same_origin_vs_cross_origin_hrefs() -> Non
         assert links[1].text == cross_origin_url
 
 
-@pytest.mark.asyncio
 async def test_report_expand_property_limit_returns_507() -> None:
     """Exceeding expansion budget in DAV:expand-property returns 507 with number-of-matches-within-limits."""
     store = MemoryStore()

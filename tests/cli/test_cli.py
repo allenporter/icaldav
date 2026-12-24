@@ -118,7 +118,6 @@ def test_cli_main_no_command_prints_help(capsys: pytest.CaptureFixture[str]) -> 
     assert "usage: icaldav" in captured.out
 
 
-@pytest.mark.asyncio
 async def test_cli_main_async_no_command_prints_help(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
@@ -153,7 +152,6 @@ def test_cli_main_sync_dispatches_async_command(
     assert "No saved authentication profiles found." in capsys.readouterr().out
 
 
-@pytest.mark.asyncio
 async def test_cli_auth_subcommands(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -201,7 +199,6 @@ async def test_cli_auth_subcommands(
         assert "No stored credentials found" in captured.out
 
 
-@pytest.mark.asyncio
 async def test_cli_auth_validation_errors(capsys: pytest.CaptureFixture[str]) -> None:
     """Test auth subcommand error handling for missing action or credentials."""
     assert await main_async(["auth"]) == 1
@@ -212,7 +209,6 @@ async def test_cli_auth_validation_errors(capsys: pytest.CaptureFixture[str]) ->
     assert "Specify either --username and --password OR --token" in err
 
 
-@pytest.mark.asyncio
 async def test_cli_auth_probe(capsys: pytest.CaptureFixture[str]) -> None:
     """Test auth probe output for Basic and OAuth methods and error handling."""
     oauth_cfg = OAuthConfig(
@@ -238,7 +234,6 @@ async def test_cli_auth_probe(capsys: pytest.CaptureFixture[str]) -> None:
     assert "Error probing" in capsys.readouterr().err
 
 
-@pytest.mark.asyncio
 async def test_cli_auth_oauth_flow(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -314,7 +309,6 @@ async def test_cli_auth_oauth_flow(
     assert "No OAuth endpoint discovered" in capsys.readouterr().err
 
 
-@pytest.mark.asyncio
 async def test_cli_client_commands_integration(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -376,7 +370,6 @@ async def test_cli_client_commands_integration(
         assert "(no matching resources)" in captured.out
 
 
-@pytest.mark.asyncio
 async def test_cli_client_error_paths(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -406,7 +399,6 @@ async def test_cli_client_error_paths(
     assert "WWW-Authenticate Challenges" in err
 
 
-@pytest.mark.asyncio
 async def test_cli_auth_oauth_errors(capsys: pytest.CaptureFixture[str]) -> None:
     """Test auth oauth error handling for callback timeout and exchange failure."""
     oauth_cfg = OAuthConfig(
@@ -458,7 +450,6 @@ async def test_cli_auth_oauth_errors(capsys: pytest.CaptureFixture[str]) -> None
     assert "Error exchanging code" in capsys.readouterr().err
 
 
-@pytest.mark.asyncio
 async def test_cli_client_credential_precedence(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -505,7 +496,6 @@ async def test_cli_client_credential_precedence(
     assert await env_auth.get_auth_header() == "Bearer env-token"
 
 
-@pytest.mark.asyncio
 async def test_cli_client_persists_rotated_oauth_refresh_token(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -633,7 +623,6 @@ def test_cli_parser_auth_oauth_defaults() -> None:
     assert args.scopes is None
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     (
         "auth_uri",
@@ -766,7 +755,6 @@ async def test_cli_auth_oauth_state_and_scopes(
     assert params.get("scope") == expected_scope_param
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("bad_scope", ["", "   ", "openid profile", "openid\n"])
 async def test_cli_auth_oauth_rejects_invalid_scope(
     capsys: pytest.CaptureFixture[str], bad_scope: str

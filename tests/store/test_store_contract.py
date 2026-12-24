@@ -51,7 +51,6 @@ async def store(request: pytest.FixtureRequest) -> AsyncGenerator[LocalStore]:
         await backend.close()
 
 
-@pytest.mark.asyncio
 async def test_store_collection_lifecycle(store: LocalStore) -> None:
     """Verify collection existence, kind classification, and creation across stores."""
     coll = CollectionPath.parse("/work")
@@ -72,7 +71,6 @@ async def test_store_collection_lifecycle(store: LocalStore) -> None:
     assert await store.get_collection_kind(plain) == CollectionKind.COLLECTION
 
 
-@pytest.mark.asyncio
 async def test_store_rejects_calendar_resources_in_ordinary_collection(
     store: LocalStore,
 ) -> None:
@@ -185,7 +183,6 @@ async def test_store_delete_collection_rejects_root(
     assert await store.get_acl(root) == '[{"root":true}]'
 
 
-@pytest.mark.asyncio
 async def test_store_sync_token_management(store: LocalStore) -> None:
     """Verify server-issued sync tokens advance monotonically across mutations."""
     coll = CollectionPath.parse("/work")
@@ -204,7 +201,6 @@ async def test_store_sync_token_management(store: LocalStore) -> None:
     assert await store.get_sync_token(coll) == SyncToken.for_collection(coll, 2).uri
 
 
-@pytest.mark.asyncio
 async def test_store_resource_crud(store: LocalStore) -> None:
     """Verify complete CRUD lifecycle across store implementations."""
     res_path = ResourcePath.parse("/work/event1.ics")
@@ -242,7 +238,6 @@ async def test_store_resource_crud(store: LocalStore) -> None:
     assert await store.delete_resource(res_path) is False
 
 
-@pytest.mark.asyncio
 async def test_store_get_changes_since_and_tombstones(store: LocalStore) -> None:
     """Verify initial sync, delta sync, tombstones, and limits across store implementations."""
     coll = CollectionPath.parse("/work")
@@ -300,7 +295,6 @@ async def test_store_get_changes_since_and_tombstones(store: LocalStore) -> None
     assert len(changes_3.deleted_hrefs) == 0
 
 
-@pytest.mark.asyncio
 async def test_store_multipage_sync_pagination(store: LocalStore) -> None:
     """RFC 6578 §3.7: Verify multi-page sync token iteration for initial and delta sync."""
     coll = CollectionPath.parse("/work")
@@ -377,7 +371,6 @@ async def test_store_multipage_sync_pagination(store: LocalStore) -> None:
     assert d_page3.has_more is False
 
 
-@pytest.mark.asyncio
 async def test_store_copy_resource(store: LocalStore) -> None:
     """Verify COPY method in LocalStore implementations."""
     coll_src = CollectionPath.parse("/work")
@@ -435,7 +428,6 @@ async def test_store_copy_resource(store: LocalStore) -> None:
     assert overwritten2 is True
 
 
-@pytest.mark.asyncio
 async def test_store_move_resource(store: LocalStore) -> None:
     """Verify MOVE method in LocalStore implementations."""
     coll_src = CollectionPath.parse("/work")
@@ -473,7 +465,6 @@ async def test_store_move_resource(store: LocalStore) -> None:
     assert props.get(PropertyTag("http://example.com/ns", "tag")) == "important"
 
 
-@pytest.mark.asyncio
 async def test_store_custom_properties(store: LocalStore) -> None:
     """Verify setting, getting, and removing custom dead properties."""
 
@@ -497,7 +488,6 @@ async def test_store_custom_properties(store: LocalStore) -> None:
     assert props2 == {tag1: "My Calendar"}
 
 
-@pytest.mark.asyncio
 async def test_store_tombstone_deduplication_and_recreation(store: LocalStore) -> None:
     """Verify recreating and re-deleting a resource does not duplicate tombstones."""
     coll = CollectionPath.parse("/work")

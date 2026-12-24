@@ -9,7 +9,7 @@ from icaldav.store.sqlite import SQLiteStore
 
 
 class MemoryStore(SQLiteStore):
-    """In-memory store backed by an inline SQLite ``:memory:`` database.
+    """In-memory store backed by an inline SQLite `:memory:` database.
 
     RFC Reference:
         - RFC 4918 / RFC 4791: Transient local storage implementation.

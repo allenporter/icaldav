@@ -30,7 +30,7 @@ class OAuthToken:
         access_token: The access token string.
         refresh_token: Optional refresh token for obtaining new access tokens.
         expires_at: Optional UNIX timestamp when the access token expires.
-        token_type: Token type, typically ``Bearer``.
+        token_type: Token type, typically `Bearer`.
     """
 
     access_token: str
@@ -51,8 +51,8 @@ def authorize_url(
 ) -> tuple[str, str, str]:
     """Build an OAuth 2.0 authorization URL with PKCE challenge (RFC 7636).
 
-    Generates a random CSRF ``state`` token when omitted and returns it so
-    callers can pass the exact value to ``fetch_code_from_callback``.
+    Generates a random CSRF `state` token when omitted and returns it so
+    callers can pass the exact value to `fetch_code_from_callback`.
 
     Args:
         config: OAuth configuration with endpoint URIs and client info.
@@ -274,9 +274,9 @@ async def fetch_code_from_callback(
         Extracted authorization code string.
 
     Raises:
-        ValueError: If ``expected_state`` is empty or whitespace-only.
-        CalDavAuthError: If the authorization server redirects with an ``error`` parameter.
-        TimeoutError: If no valid callback arrives before ``timeout``.
+        ValueError: If `expected_state` is empty or whitespace-only.
+        CalDavAuthError: If the authorization server redirects with an `error` parameter.
+        TimeoutError: If no valid callback arrives before `timeout`.
     """
     expected_state_bytes = _validate_expected_state(expected_state)
     code_future: asyncio.Future[str] = asyncio.get_running_loop().create_future()

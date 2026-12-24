@@ -71,7 +71,6 @@ async def client_and_base():
         yield client, base_url, server
 
 
-@pytest.mark.asyncio
 async def test_calendar_query_all_vevents(client_and_base) -> None:
     """calendar-query REPORT filtering for all VEVENTs returns both events."""
     client, base_url, _ = client_and_base
@@ -86,7 +85,6 @@ async def test_calendar_query_all_vevents(client_and_base) -> None:
         assert "BEGIN:VCALENDAR" in r.ics_data
 
 
-@pytest.mark.asyncio
 async def test_calendar_query_time_range(client_and_base) -> None:
     """calendar-query REPORT with time-range returns only July event."""
     client, base_url, _ = client_and_base
@@ -101,7 +99,6 @@ async def test_calendar_query_time_range(client_and_base) -> None:
     assert "July Meeting" in (resources[0].ics_data or "")
 
 
-@pytest.mark.asyncio
 async def test_calendar_query_vtodo(client_and_base) -> None:
     """calendar-query REPORT filtering for VTODO returns only todo."""
     client, base_url, _ = client_and_base
@@ -110,7 +107,6 @@ async def test_calendar_query_vtodo(client_and_base) -> None:
     assert resources[0].href == "/work/todo.ics"
 
 
-@pytest.mark.asyncio
 async def test_calendar_query_empty_result(client_and_base) -> None:
     """calendar-query REPORT for non-existent component returns empty list."""
     client, base_url, _ = client_and_base
@@ -118,7 +114,6 @@ async def test_calendar_query_empty_result(client_and_base) -> None:
     assert len(resources) == 0
 
 
-@pytest.mark.asyncio
 async def test_calendar_multiget(client_and_base) -> None:
     """calendar-multiget REPORT with multiple hrefs returns specified resources."""
     client, base_url, _ = client_and_base
@@ -132,7 +127,6 @@ async def test_calendar_multiget(client_and_base) -> None:
     assert "/work/august.ics" in hrefs
 
 
-@pytest.mark.asyncio
 async def test_calendar_multiget_missing_href(client_and_base) -> None:
     """calendar-multiget REPORT with a missing href only returns found resources."""
     client, base_url, _ = client_and_base
@@ -145,7 +139,6 @@ async def test_calendar_multiget_missing_href(client_and_base) -> None:
     assert resources[0].href == "/work/july.ics"
 
 
-@pytest.mark.asyncio
 async def test_mkcalendar() -> None:
     """MKCALENDAR creates a new collection that can be queried with PROPFIND."""
     store = MemoryStore()
@@ -163,7 +156,6 @@ async def test_mkcalendar() -> None:
             assert items[0].is_collection is True
 
 
-@pytest.mark.asyncio
 async def test_mkcalendar_duplicate() -> None:
     """MKCALENDAR on existing collection returns 405."""
     store = MemoryStore()
@@ -179,7 +171,6 @@ async def test_mkcalendar_duplicate() -> None:
         assert resp.status == 405
 
 
-@pytest.mark.asyncio
 async def test_well_known_caldav_redirect() -> None:
     """/.well-known/caldav returns 301 redirect to /."""
     store = MemoryStore()
@@ -191,7 +182,6 @@ async def test_well_known_caldav_redirect() -> None:
         assert resp.headers["Location"] == "/"
 
 
-@pytest.mark.asyncio
 async def test_sync_collection_delta_tombstones() -> None:
     """Test sync-collection loopback returns initial resources and deleted tombstones."""
     store = MemoryStore()

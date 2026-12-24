@@ -1,13 +1,11 @@
 """Unit tests for server discovery handlers."""
 
-import pytest
 from aiohttp.test_utils import TestClient, TestServer
 
 from icaldav.server.router import create_app
 from icaldav.store.memory import MemoryStore
 
 
-@pytest.mark.asyncio
 async def test_well_known_caldav_redirect() -> None:
     """/.well-known/caldav returns 301 redirect to /."""
     store = MemoryStore()
@@ -19,7 +17,6 @@ async def test_well_known_caldav_redirect() -> None:
         assert resp.headers["Location"] == "/"
 
 
-@pytest.mark.asyncio
 async def test_options_allow_advertises_mkcol() -> None:
     """OPTIONS Allow header advertises MKCOL."""
     store = MemoryStore()

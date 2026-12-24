@@ -11,7 +11,6 @@ from icaldav.xml.codec import MAX_XML_DEPTH
 from icaldav.xml.namespaces import CALDAV, DAV, CalDavReport, DavProp, DavReport, qname
 
 
-@pytest.mark.asyncio
 async def test_root_propfind_autodiscovery() -> None:
     """Test PROPFIND / root autodiscovery endpoint."""
     store = MemoryStore()
@@ -24,7 +23,6 @@ async def test_root_propfind_autodiscovery() -> None:
         assert "calendar-home-set" in xml_text
 
 
-@pytest.mark.asyncio
 async def test_propfind_collection_depths() -> None:
     """Test PROPFIND on collection with Depth 0 vs Depth 1."""
     store = MemoryStore()
@@ -39,7 +37,6 @@ async def test_propfind_collection_depths() -> None:
         assert resp_d1.status == 207
 
 
-@pytest.mark.asyncio
 async def test_propfind_individual_resource() -> None:
     """Test PROPFIND query on an individual calendar object resource."""
     store = MemoryStore()
@@ -63,7 +60,6 @@ async def test_propfind_individual_resource() -> None:
         assert "getetag" in xml_text
 
 
-@pytest.mark.asyncio
 async def test_propfind_404_propstat_grouping() -> None:
     """Test PROPFIND with requested <d:prop> grouping 200 OK and 404 Not Found propstats."""
     store = MemoryStore()
@@ -85,7 +81,6 @@ async def test_propfind_404_propstat_grouping() -> None:
         assert "unsupported_custom_property" in xml_text
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("target", ["/", "/work/", "/work/event.ics"])
 @pytest.mark.parametrize("bad_depth", ["garbage", "2"])
 async def test_propfind_invalid_depth_returns_400(target: str, bad_depth: str) -> None:
@@ -97,7 +92,6 @@ async def test_propfind_invalid_depth_returns_400(target: str, bad_depth: str) -
         assert resp.status == 400
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("bad_body", "expected_text"),
     [
@@ -131,7 +125,6 @@ _ALLPROP_BODY = (
 )
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "body",
     [_ALLPROP_BODY, b""],
@@ -157,7 +150,6 @@ async def test_propfind_allprop_returns_only_200_propstat(body: bytes) -> None:
         ]
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("target", "expected_reports"),
     [

@@ -20,7 +20,6 @@ from icaldav.xml.namespaces import DAV, qname
 from ..conftest import ClientFactory, ServerTestClient, StalledBodyFactory
 
 
-@pytest.mark.asyncio
 async def test_resource_get_put_delete_flow() -> None:
     """Test full HTTP GET, PUT, and DELETE flow on calendar resources."""
     store = MemoryStore()
@@ -53,7 +52,6 @@ async def test_resource_get_put_delete_flow() -> None:
         assert del_resp.status == 204
 
 
-@pytest.mark.asyncio
 async def test_resource_preconditions() -> None:
     """Test If-Match and If-None-Match HTTP conditional requests."""
     store = MemoryStore()
@@ -108,7 +106,6 @@ async def test_resource_preconditions() -> None:
         assert resp.status == 204
 
 
-@pytest.mark.asyncio
 async def test_resource_copy_and_move() -> None:
     """Test COPY and MOVE HTTP handlers on resources."""
     store = MemoryStore()
@@ -207,7 +204,6 @@ async def test_resource_copy_and_move() -> None:
         assert (await client.get("/archive/moved.ics")).status == 200
 
 
-@pytest.mark.asyncio
 async def test_resource_proppatch() -> None:
     """Test PROPPATCH HTTP handler on resources."""
     store = MemoryStore()
@@ -258,7 +254,6 @@ async def test_resource_proppatch() -> None:
         assert "424 Failed Dependency" in resp_text
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("dest", "expected"),
     [
@@ -313,7 +308,6 @@ async def test_resource_copy_destination_validation_edge_cases(
         assert resp.status == expected
 
 
-@pytest.mark.asyncio
 async def test_resource_copy_same_origin_absolute_destination_succeeds() -> None:
     """RFC 4918 §10.3: same-origin absolute Destination URI succeeds with 201."""
     store = MemoryStore()
@@ -568,7 +562,6 @@ async def test_resource_proppatch_error_precedence(
     assert root.find(f".//{qname(DAV, 'need-privileges')}") is not None
 
 
-@pytest.mark.asyncio
 async def test_resource_get_preserves_weak_etag(
     store: MemoryStore,
     make_client: ClientFactory,

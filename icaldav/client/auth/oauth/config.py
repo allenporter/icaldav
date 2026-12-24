@@ -48,8 +48,8 @@ def validate_oauth_endpoint(
 ) -> str:
     """Validate an OAuth/OIDC endpoint URL requires HTTPS (or loopback HTTP).
 
-    Rejects non-HTTPS schemes except ``http://`` targeting exact loopback hosts
-    (``localhost``, ``127.0.0.1``, ``::1``) when ``require_https`` is False.
+    Rejects non-HTTPS schemes except `http://` targeting exact loopback hosts
+    (`localhost`, `127.0.0.1`, `::1`) when `require_https` is False.
 
     Raises:
         ValueError: If the URL is malformed or violates transport policy.

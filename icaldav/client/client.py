@@ -44,7 +44,7 @@ _MAX_SYNC_PAGES = 10_000
 
 
 def _add_if_match(headers: dict[str, str], etag: str | None) -> None:
-    """Set an If-Match header, preserving ``*`` and valid weak or strong ETags."""
+    """Set an If-Match header, preserving `*` and valid weak or strong ETags."""
     if not etag:
         return
     cleaned = etag.strip()
@@ -74,10 +74,10 @@ class CalDavClient:
             session: Optional existing aiohttp.ClientSession. If None, an internal session
                 is created and owned by this client. Caller-owned sessions are never closed
                 or replaced by this client.
-            auth: Optional AuthProvider supplying per-request ``Authorization`` headers
-                (e.g., ``BasicAuth``, ``BearerAuth``, ``OAuthAuth``, or a custom provider).
-                Callers must not combine ``auth`` with ``ClientSession(auth=...)``,
-                ``trust_env=True`` ``.netrc`` credentials, or credentials embedded in URLs.
+            auth: Optional AuthProvider supplying per-request `Authorization` headers
+                (e.g., `BasicAuth`, `BearerAuth`, `OAuthAuth`, or a custom provider).
+                Callers must not combine `auth` with `ClientSession(auth=...)`,
+                `trust_env=True` `.netrc` credentials, or credentials embedded in URLs.
         """
         self._session = session
         self._owned_session = session is None
@@ -125,7 +125,7 @@ class CalDavClient:
         *,
         headers: dict[str, str] | None = None,
     ) -> tuple[bytes, str]:
-        """Send an XML request expecting 207 Multi-Status and return ``(body, final_url)``."""
+        """Send an XML request expecting 207 Multi-Status and return `(body, final_url)`."""
         req_headers = {
             **(headers or {}),
             "Content-Type": "application/xml; charset=utf-8",
@@ -220,7 +220,7 @@ class CalDavClient:
 
         Returns:
             Tuple of (ics_content_string, etag_string). Strong ETags are unquoted;
-            weak ETags retain their ``W/"..."`` form.
+            weak ETags retain their `W/"..."` form.
 
         Raises:
             CalDavAuthError: If authentication is required or rejected (HTTP 401/403).
@@ -249,10 +249,10 @@ class CalDavClient:
 
         Returns:
             The server-returned or assigned ETag string. Strong ETags are unquoted;
-            weak ETags retain their ``W/"..."`` form.
+            weak ETags retain their `W/"..."` form.
 
         Raises:
-            ValueError: If ``etag`` is whitespace-only or malformed.
+            ValueError: If `etag` is whitespace-only or malformed.
             CalDavAuthError: If authentication is required or rejected (HTTP 401/403).
             aiohttp.ClientResponseError: If the server rejects the request.
         """
@@ -275,7 +275,7 @@ class CalDavClient:
             etag: Optional ETag for conditional If-Match check.
 
         Raises:
-            ValueError: If ``etag`` is whitespace-only or malformed.
+            ValueError: If `etag` is whitespace-only or malformed.
             CalDavAuthError: If authentication is required or rejected (HTTP 401/403).
             aiohttp.ClientResponseError: If the deletion fails.
         """
@@ -324,7 +324,7 @@ class CalDavClient:
             HTTP status code (201 for Created, 204 for Overwrite).
 
         Raises:
-            ValueError: If ``etag`` is whitespace-only or malformed.
+            ValueError: If `etag` is whitespace-only or malformed.
             CalDavAuthError: If authentication is required or rejected (HTTP 401/403).
             aiohttp.ClientResponseError: If the server returns a 4xx/5xx error status.
         """
@@ -352,7 +352,7 @@ class CalDavClient:
             HTTP status code (201 for Created, 204 for Overwrite).
 
         Raises:
-            ValueError: If ``etag`` is whitespace-only or malformed.
+            ValueError: If `etag` is whitespace-only or malformed.
             CalDavAuthError: If authentication is required or rejected (HTTP 401/403).
             aiohttp.ClientResponseError: If the server returns a 4xx/5xx error status.
         """
@@ -380,7 +380,7 @@ class CalDavClient:
             Mapping of PropertyTag to HTTP status code for each property.
 
         Raises:
-            ValueError: If ``etag`` is whitespace-only or malformed.
+            ValueError: If `etag` is whitespace-only or malformed.
             CalDavAuthError: If authentication is required or rejected (HTTP 401/403).
             aiohttp.ClientResponseError: If the server returns a non-207 status code.
         """

@@ -6,7 +6,6 @@ RFC References:
   - RFC 4791 Section 5.2: Calendar Object Resources (GET / PUT).
 """
 
-import pytest
 from aiohttp.test_utils import TestClient, TestServer
 
 from icaldav.client.client import CalDavClient
@@ -14,7 +13,6 @@ from icaldav.server.router import create_app
 from icaldav.store.memory import MemoryStore
 
 
-@pytest.mark.asyncio
 async def test_in_process_loopback_sync_flow() -> None:
     """Test full client-server interaction in-process with zero network I/O."""
     store = MemoryStore()
