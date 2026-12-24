@@ -47,6 +47,7 @@ RFC References:
 from __future__ import annotations
 
 import logging
+from collections.abc import Sequence
 from dataclasses import dataclass
 from enum import Enum
 
@@ -63,6 +64,7 @@ from icaldav.store.types import (
     CollectionPath,
     ResourcePath,
 )
+from icaldav.xml.propfind import PropfindItem
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -96,6 +98,53 @@ class SyncResult:
     deleted: int
     unmodified: int
     sync_token: str | None
+
+
+def _partition_sync_items(
+    results: Sequence[ReportResource],
+    local_etags_norm: dict[str, str],
+) -> tuple[list[ReportResource], list[str]]:
+    """Split sync-collection items into inline payloads and raw hrefs needing multiget."""
+    # Deduplicate across 507-paginated responses (last entry wins for a canonical href).
+    latest = {item.normalized_href: item for item in results}
+    inline_items: list[ReportResource] = []
+    hrefs_to_fetch: list[str] = []
+
+    for norm_href, item in latest.items():
+        if item.ics_data:
+            inline_items.append(item)
+        elif local_etags_norm.get(norm_href) != item.normalized_etag:
+            # Preserve the server's raw href (e.g. percent-encoding) for calendar-multiget.
+            hrefs_to_fetch.append(item.href)
+
+    return inline_items, hrefs_to_fetch
+
+
+def _diff_propfind_items(
+    items: Sequence[PropfindItem],
+    local_etags_norm: dict[str, str],
+) -> tuple[list[str], list[ResourcePath], int]:
+    """Diff PROPFIND Depth 1 items against cached canonical ETags."""
+    remote_etags = {
+        item.normalized_href: (item.href, item.normalized_etag)
+        for item in items
+        if not item.is_collection and item.normalized_etag is not None
+    }
+    to_fetch: list[str] = []
+    unmodified = 0
+
+    for norm_href, (raw_href, r_etag) in remote_etags.items():
+        if local_etags_norm.get(norm_href) != r_etag:
+            to_fetch.append(raw_href)
+        else:
+            unmodified += 1
+
+    to_delete = [
+        ResourcePath(path=norm_key)
+        for norm_key in local_etags_norm
+        if norm_key not in remote_etags
+    ]
+    return to_fetch, to_delete, unmodified
 
 
 class CalDavSyncManager:
@@ -160,48 +209,20 @@ class CalDavSyncManager:
                 exc_info=True,
             )
 
-    async def _sync_via_sync_collection(self) -> SyncResult:
-        """Execute incremental sync using RFC 6578 WebDAV Collection Synchronization."""
-        stored_token = await self.store.get_sync_token(self.collection_path) or ""
-        results, server_token = await self.client.sync_collection(
-            self.collection_url, sync_token=stored_token, auto_paginate=True
-        )
-
+    async def _load_local_etags(self) -> dict[str, str]:
+        """Load cached ETags keyed by canonical resource path."""
         local_etags = await self.store.get_etags(self.collection_path)
-        local_etags_norm = {
-            ResourcePath.parse(k).canonical: v for k, v in local_etags.items()
-        }
+        return {ResourcePath.parse(k).canonical: v for k, v in local_etags.items()}
 
+    async def _save_resources(
+        self,
+        items_to_save: Sequence[ReportResource],
+        local_etags_norm: dict[str, str],
+    ) -> tuple[int, int, int]:
+        """Persist resources to the sync cache, clearing any stored token on write failure."""
         added = 0
         updated = 0
-        deleted = 0
-        unmodified = 0
-
-        # Process sync-collection response items: separate items with inline ics_data
-        # from items that only returned ETags (which require calendar-multiget fetch).
-        items_to_save: list[ReportResource] = []
-        hrefs_needing_content: list[str] = []
-
-        for item in results:
-            if item.ics_data:
-                items_to_save.append(item)
-            else:
-                if (
-                    item.normalized_href not in local_etags_norm
-                    or local_etags_norm[item.normalized_href] != item.normalized_etag
-                ):
-                    hrefs_needing_content.append(item.normalized_href)
-                else:
-                    unmodified += 1
-
-        if hrefs_needing_content:
-            multiget_results = await self.client.calendar_multiget(
-                self.collection_url, hrefs=hrefs_needing_content
-            )
-            for item in multiget_results:
-                if item.ics_data:
-                    items_to_save.append(item)
-
+        unchanged = 0
         try:
             # TODO: Support batch store operations (save_resources / delete_resources) in SyncCache
             for item in items_to_save:
@@ -211,18 +232,62 @@ class CalDavSyncManager:
                     ics_data=item.ics_data or "",
                     uid=item.extracted_uid,
                 )
-
-                if item.normalized_href not in local_etags_norm:
+                norm_href = item.normalized_href
+                if norm_href not in local_etags_norm:
                     added += 1
-                elif local_etags_norm[item.normalized_href] != item.normalized_etag:
+                elif local_etags_norm[norm_href] != item.normalized_etag:
                     updated += 1
-
+                else:
+                    unchanged += 1
                 await self.store.save_resource(resource)
         except BaseException:
             await self._clear_sync_token_best_effort()
             raise
+        return added, updated, unchanged
 
-        unmodified = max(0, len(local_etags_norm) - updated - deleted)
+    async def _fetch_and_save_resources(
+        self,
+        hrefs_to_fetch: list[str],
+        local_etags_norm: dict[str, str],
+        inline_items: Sequence[ReportResource],
+    ) -> tuple[int, int, int]:
+        """Batch-fetch missing payloads via calendar-multiget and save them with inline items."""
+        items_to_save = list(inline_items)
+        # Fetch before entering write error handling so pre-write failures keep the stored token.
+        if hrefs_to_fetch:
+            fetched = await self.client.calendar_multiget(
+                self.collection_url, hrefs=hrefs_to_fetch
+            )
+            items_to_save.extend(item for item in fetched if item.ics_data)
+        if not items_to_save:
+            return 0, 0, 0
+        return await self._save_resources(items_to_save, local_etags_norm)
+
+    async def _delete_resources(self, paths: Sequence[ResourcePath]) -> int:
+        """Delete removed resources from the sync cache, clearing any stored token on failure."""
+        deleted = 0
+        try:
+            for path_to_del in paths:
+                if await self.store.delete_resource(path_to_del):
+                    deleted += 1
+        except BaseException:
+            await self._clear_sync_token_best_effort()
+            raise
+        return deleted
+
+    async def _sync_via_sync_collection(self) -> SyncResult:
+        """Execute incremental sync using RFC 6578 WebDAV Collection Synchronization."""
+        stored_token = await self.store.get_sync_token(self.collection_path) or ""
+        results, server_token = await self.client.sync_collection(
+            self.collection_url, sync_token=stored_token, auto_paginate=True
+        )
+        local_etags_norm = await self._load_local_etags()
+        inline_items, hrefs_to_fetch = _partition_sync_items(results, local_etags_norm)
+        added, updated, _ = await self._fetch_and_save_resources(
+            hrefs_to_fetch, local_etags_norm, inline_items
+        )
+
+        unmodified = max(0, len(local_etags_norm) - updated)
         new_token = (server_token or "").strip() or None
         await self.store.set_sync_token(self.collection_path, new_token)
 
@@ -230,7 +295,7 @@ class CalDavSyncManager:
             path_used=SyncPath.RFC_6578,
             added=added,
             updated=updated,
-            deleted=deleted,
+            deleted=0,
             unmodified=unmodified,
             sync_token=new_token,
         )
@@ -240,68 +305,12 @@ class CalDavSyncManager:
         items = await self.client.propfind(
             self.collection_url, depth=1, props=["getetag", "resourcetype"]
         )
-
-        remote_etags: dict[str, str] = {
-            item.normalized_href: item.normalized_etag
-            for item in items
-            if not item.is_collection and item.normalized_etag is not None
-        }
-
-        local_etags = await self.store.get_etags(self.collection_path)
-        local_etags_norm = {
-            ResourcePath.parse(k).canonical: v for k, v in local_etags.items()
-        }
-
-        to_fetch: list[str] = []
-        to_delete: list[ResourcePath] = []
-        unmodified = 0
-
-        for norm_href, r_etag in remote_etags.items():
-            if (
-                norm_href not in local_etags_norm
-                or local_etags_norm[norm_href] != r_etag
-            ):
-                to_fetch.append(norm_href)
-            else:
-                unmodified += 1
-
-        for local_key in local_etags:
-            local_path = ResourcePath.parse(local_key)
-            if local_path.canonical not in remote_etags:
-                to_delete.append(local_path)
-
-        added = 0
-        updated = 0
-        deleted = 0
-        try:
-            if to_fetch:
-                fetched_resources = await self.client.calendar_multiget(
-                    self.collection_url, hrefs=to_fetch
-                )
-                # TODO: Support batch store operations (save_resources / delete_resources) in SyncCache
-                for item in fetched_resources:
-                    if not item.ics_data:
-                        continue
-
-                    if item.normalized_href not in local_etags_norm:
-                        added += 1
-                    else:
-                        updated += 1
-
-                    res = CalendarResource(
-                        path=item.resource_path,
-                        etag=item.normalized_etag,
-                        ics_data=item.ics_data,
-                        uid=item.extracted_uid,
-                    )
-                    await self.store.save_resource(res)
-
-            for path_to_del in to_delete:
-                if await self.store.delete_resource(path_to_del):
-                    deleted += 1
-        except BaseException:
-            await self._clear_sync_token_best_effort()
-            raise
+        local_etags_norm = await self._load_local_etags()
+        to_fetch, to_delete, unmodified = _diff_propfind_items(items, local_etags_norm)
+        added, updated, unchanged = await self._fetch_and_save_resources(
+            to_fetch, local_etags_norm, ()
+        )
+        deleted = await self._delete_resources(to_delete)
 
         # Clear any prior token so ETag diffing never leaves a stale token behind.
         await self.store.set_sync_token(self.collection_path, None)
@@ -311,7 +320,7 @@ class CalDavSyncManager:
             added=added,
             updated=updated,
             deleted=deleted,
-            unmodified=unmodified,
+            unmodified=unmodified + unchanged,
             sync_token=None,
         )
 

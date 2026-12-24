@@ -10,6 +10,5 @@ ignore = ["E501", "ASYNC109", "UP038"]
 max-complexity = 8
 
 [lint.per-file-ignores]
-"icaldav/client/sync.py" = ["C901"]
 "script/check-architecture" = ["C901"]
 "script/check-rfc-coverage" = ["C901"]
