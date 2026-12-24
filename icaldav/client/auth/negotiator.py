@@ -10,6 +10,8 @@ import aiohttp
 from icaldav.client.auth.models import AuthMethod, AuthScheme
 from icaldav.client.auth.oauth.config import discover_oauth_config
 from icaldav.client.exceptions import parse_www_authenticate
+from icaldav.store.types import PropertyTag
+from icaldav.xml.namespaces import DAV, DavProp
 from icaldav.xml.propfind import build_propfind_xml
 
 _LOGGER = logging.getLogger(__name__)
@@ -31,7 +33,7 @@ async def probe_auth(url: str) -> list[AuthMethod]:
     """Probe CalDAV URL with unauthenticated PROPFIND and return AuthMethods."""
     parsed_url = urlparse(url)
     hostname = parsed_url.hostname or ""
-    body = build_propfind_xml(["resourcetype"])
+    body = build_propfind_xml([PropertyTag(DAV, DavProp.RESOURCETYPE)])
     headers = {"Depth": "0", "Content-Type": "application/xml; charset=utf-8"}
 
     try:

@@ -56,7 +56,6 @@ from icaldav.xml.namespaces import (
     CALDAV,
     CALSERVER,
     DAV,
-    DEFAULT_SUPPORTED_COMPONENTS,
     CalDavProp,
     CalDavReport,
     CalServerProp,
@@ -78,8 +77,13 @@ _READ_CUPS_PRIV = PropertyTag(DAV, DavPrivilege.READ_CURRENT_USER_PRIVILEGE_SET)
 _SUPPORTED_COMPONENT_SET_TAG = PropertyTag(
     CALDAV, CalDavProp.SUPPORTED_CALENDAR_COMPONENT_SET
 )
+_DISPLAYNAME_TAG = PropertyTag(DAV, DavProp.DISPLAYNAME)
+_EMAIL_TAG = PropertyTag(DAV, "email")
+_CALENDAR_USER_ADDRESS_SET_TAG = PropertyTag(
+    CALDAV, CalDavProp.CALENDAR_USER_ADDRESS_SET
+)
 _SEARCHABLE_PRINCIPAL_PROPS = frozenset(
-    {DavProp.DISPLAYNAME, "email", CalDavProp.CALENDAR_USER_ADDRESS_SET}
+    {_DISPLAYNAME_TAG, _EMAIL_TAG, _CALENDAR_USER_ADDRESS_SET_TAG}
 )
 
 
@@ -97,6 +101,8 @@ class PropertySpec:
 class ExpandLimitError(ValueError):
     """Raised when a DAV:expand-property REPORT exceeds the expansion occurrence budget."""
 
+
+DEFAULT_SUPPORTED_COMPONENTS = ("VEVENT", "VTODO", "VJOURNAL")
 
 _RESOURCETYPE_BY_KIND: dict[ResourceKind, tuple[str, ...]] = {
     ResourceKind.PRINCIPAL: ("collection", "principal"),
@@ -741,11 +747,13 @@ async def evaluate_propfind(
     return WebDavMultiStatus(responses=responses)
 
 
-def _searchable_principal_value(principal: PrincipalInfo, prop_tag: str) -> str | None:
+def _searchable_principal_value(
+    principal: PrincipalInfo, prop_tag: PropertyTag
+) -> str | None:
     """Return the searchable text value for `prop_tag` on `principal`, or None if absent."""
-    if prop_tag == DavProp.DISPLAYNAME:
+    if prop_tag == _DISPLAYNAME_TAG:
         return principal.display_name
-    if prop_tag in ("email", CalDavProp.CALENDAR_USER_ADDRESS_SET):
+    if prop_tag in (_EMAIL_TAG, _CALENDAR_USER_ADDRESS_SET_TAG):
         return principal.email
     return None
 

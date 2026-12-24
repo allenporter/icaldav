@@ -285,3 +285,26 @@ def test_report_weak_etag_round_trip() -> None:
     assert len(parsed) == 1
     assert parsed[0].etag == 'W/"weak-1"'
     assert parsed[0].normalized_etag == 'W/"weak-1"'
+
+
+def test_parse_report_response_ignores_spoofed_namespaces() -> None:
+    """Spoofed multistatus root and non-DAV/CalDAV property namespaces are ignored."""
+    spoofed_root = (
+        b'<e:multistatus xmlns:e="urn:evil">'
+        b"<e:response><e:href>/a.ics</e:href></e:response></e:multistatus>"
+    )
+    assert parse_report_response(spoofed_root) == []
+
+    xml_bytes = (
+        b'<d:multistatus xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav" xmlns:e="urn:evil">'
+        b"<d:response><d:href>/a.ics</d:href><d:propstat><d:prop>"
+        b'<e:getetag>"spoof"</e:getetag>'
+        b"<e:calendar-data>SPOOF</e:calendar-data>"
+        b'<d:getetag>"real"</d:getetag>'
+        b"</d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>"
+        b"</d:multistatus>"
+    )
+    parsed = parse_report_response(xml_bytes)
+    assert len(parsed) == 1
+    assert parsed[0].etag == "real"
+    assert parsed[0].ics_data is None

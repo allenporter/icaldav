@@ -122,7 +122,7 @@ def test_parse_multistatus_xml_edge_cases() -> None:
     """
     items = parse_multistatus_xml(non_numeric_status_xml)
     assert len(items) == 1
-    assert items[0].propstats[0].status_code == 200
+    assert items[0].propstats[0].status_code == 0
 
 
 @pytest.mark.parametrize(
@@ -385,7 +385,7 @@ def test_parse_multistatus_empty_displayname_and_404_getetag() -> None:
     assert len(items) == 1
     assert items[0].displayname == ""
     assert items[0].propstats[1].status_code == 404
-    assert items[0].propstats[1].properties == {"getetag": ""}
+    assert items[0].propstats[1].properties == {PropertyTag(DAV, DavProp.GETETAG): ""}
 
 
 @pytest.mark.parametrize(
@@ -425,82 +425,82 @@ def test_build_propfind_response_malformed_infoset_strips_nul_prefix(
     [
         (
             "<d:current-user-principal>\n  <d:href> /principals/alice/ </d:href>\n</d:current-user-principal>",
-            "current-user-principal",
+            PropertyTag(DAV, "current-user-principal"),
             "/principals/alice/",
         ),
         (
             '<DAV:current-user-principal xmlns:DAV="DAV:"><DAV:href>/principals/bob/</DAV:href></DAV:current-user-principal>',
-            "current-user-principal",
+            PropertyTag(DAV, "current-user-principal"),
             "/principals/bob/",
         ),
         (
             '<n0:principal-URL xmlns:n0="DAV:"><n0:href>/principals/alice/</n0:href></n0:principal-URL>',
-            "principal-URL",
+            PropertyTag(DAV, "principal-URL"),
             "/principals/alice/",
         ),
         (
             '<owner xmlns="DAV:"><href>/principals/alice/</href></owner>',
-            "owner",
+            PropertyTag(DAV, "owner"),
             "/principals/alice/",
         ),
         (
             "<d:group><d:href>/principals/team/</d:href></d:group>",
-            "group",
+            PropertyTag(DAV, "group"),
             "/principals/team/",
         ),
         (
             "<d:current-user-principal><d:unauthenticated/></d:current-user-principal>",
-            "current-user-principal",
+            PropertyTag(DAV, "current-user-principal"),
             "",
         ),
         (
             "<d:current-user-principal/>",
-            "current-user-principal",
+            PropertyTag(DAV, "current-user-principal"),
             "",
         ),
         (
             "<d:current-user-principal>ignored<d:href>/principals/alice/</d:href></d:current-user-principal>",
-            "current-user-principal",
+            PropertyTag(DAV, "current-user-principal"),
             "/principals/alice/",
         ),
         (
             "<d:owner><d:href>/principals/first/</d:href><d:href>/principals/second/</d:href></d:owner>",
-            "owner",
+            PropertyTag(DAV, "owner"),
             "/principals/first/",
         ),
         (
             "<d:owner><d:href/><d:href>   </d:href><d:href>/principals/valid/</d:href></d:owner>",
-            "owner",
+            PropertyTag(DAV, "owner"),
             "/principals/valid/",
         ),
         (
             "<d:owner><d:href>/a<d:x/>/b</d:href></d:owner>",
-            "owner",
+            PropertyTag(DAV, "owner"),
             "",
         ),
         (
             '<d:owner><x:href xmlns:x="urn:example">/not-dav/</x:href></d:owner>',
-            "owner",
+            PropertyTag(DAV, "owner"),
             "",
         ),
         (
             '<x:owner xmlns:x="urn:example"><d:href>/spoof/</d:href></x:owner>',
-            "owner",
+            PropertyTag("urn:example", "owner"),
             "",
         ),
         (
             '<d:owner><href xmlns="">/unqualified/</href></d:owner>',
-            "owner",
+            PropertyTag(DAV, "owner"),
             "",
         ),
         (
             "<d:owner><d:wrapper><d:href>/nested/</d:href></d:wrapper></d:owner>",
-            "owner",
+            PropertyTag(DAV, "owner"),
             "",
         ),
         (
             '<d:owner><x:href xmlns:x="urn:example">/spoof/</x:href><d:href>/real/</d:href></d:owner>',
-            "owner",
+            PropertyTag(DAV, "owner"),
             "/real/",
         ),
     ],
@@ -525,7 +525,7 @@ def test_build_propfind_response_malformed_infoset_strips_nul_prefix(
 )
 def test_parse_multistatus_single_href_properties(
     prop_xml: str,
-    prop_key: str,
+    prop_key: PropertyTag,
     expected: str,
 ) -> None:
     """Single-href WebDAV properties preserve nested DAV:href strings across prefixes and edge cases."""
@@ -545,65 +545,65 @@ def test_parse_multistatus_single_href_properties(
 @pytest.mark.parametrize(
     ("prop_xml", "prop_key", "expected"),
     [
-        ("<c:calendar-home-set/>", "calendar-home-set", []),
+        ("<c:calendar-home-set/>", PropertyTag(CALDAV, "calendar-home-set"), []),
         (
             "<c:calendar-home-set><d:href>/calendars/alice/</d:href></c:calendar-home-set>",
-            "calendar-home-set",
+            PropertyTag(CALDAV, "calendar-home-set"),
             ["/calendars/alice/"],
         ),
         (
             "<c:calendar-home-set><d:href>/cal1/</d:href><d:href>/cal2/</d:href></c:calendar-home-set>",
-            "calendar-home-set",
+            PropertyTag(CALDAV, "calendar-home-set"),
             ["/cal1/", "/cal2/"],
         ),
         (
             "<c:calendar-home-set><d:href>  </d:href><d:href>/cal1/</d:href></c:calendar-home-set>",
-            "calendar-home-set",
+            PropertyTag(CALDAV, "calendar-home-set"),
             ["/cal1/"],
         ),
         (
             '<c:calendar-home-set><x:href xmlns:x="urn:example">/bad/</x:href></c:calendar-home-set>',
-            "calendar-home-set",
+            PropertyTag(CALDAV, "calendar-home-set"),
             [],
         ),
         (
             "<c:calendar-user-address-set><d:href>mailto:alice@example.com</d:href><d:href>/principals/alice/</d:href></c:calendar-user-address-set>",
-            "calendar-user-address-set",
+            PropertyTag(CALDAV, "calendar-user-address-set"),
             ["mailto:alice@example.com", "/principals/alice/"],
         ),
         (
             "<d:inherited-acl-set/>",
-            "inherited-acl-set",
+            PropertyTag(DAV, "inherited-acl-set"),
             [],
         ),
         (
             "<d:principal-collection-set><d:href>/principals/</d:href></d:principal-collection-set>",
-            "principal-collection-set",
+            PropertyTag(DAV, "principal-collection-set"),
             ["/principals/"],
         ),
         (
             "<d:alternate-URI-set><d:href>ldap://example.com/uid=alice</d:href></d:alternate-URI-set>",
-            "alternate-URI-set",
+            PropertyTag(DAV, "alternate-URI-set"),
             ["ldap://example.com/uid=alice"],
         ),
         (
             "<d:group-member-set><d:href>/principals/alice/</d:href></d:group-member-set>",
-            "group-member-set",
+            PropertyTag(DAV, "group-member-set"),
             ["/principals/alice/"],
         ),
         (
             "<d:group-membership><d:href>/principals/group1/</d:href></d:group-membership>",
-            "group-membership",
+            PropertyTag(DAV, "group-membership"),
             ["/principals/group1/"],
         ),
         (
             "<c:calendar-home-set><d:href>/cal1/</d:href><d:href>/cal1/</d:href></c:calendar-home-set>",
-            "calendar-home-set",
+            PropertyTag(CALDAV, "calendar-home-set"),
             ["/cal1/", "/cal1/"],
         ),
         (
             '<c:calendar-home-set><x:href xmlns:x="urn:example">/bad/</x:href><d:href>/cal1/</d:href></c:calendar-home-set>',
-            "calendar-home-set",
+            PropertyTag(CALDAV, "calendar-home-set"),
             ["/cal1/"],
         ),
     ],
@@ -625,7 +625,7 @@ def test_parse_multistatus_single_href_properties(
 )
 def test_parse_multistatus_href_set_properties(
     prop_xml: str,
-    prop_key: str,
+    prop_key: PropertyTag,
     expected: list[str],
 ) -> None:
     """RFC (href*) properties always parse as list[str] regardless of cardinality."""
@@ -685,8 +685,8 @@ def test_parse_multistatus_404_href_properties() -> None:
     assert len(items) == 1
     assert items[0].propstats[0].status_code == 404
     assert items[0].propstats[0].properties == {
-        "current-user-principal": "",
-        "calendar-home-set": [],
+        PropertyTag(DAV, DavProp.CURRENT_USER_PRINCIPAL): "",
+        PropertyTag(CALDAV, CalDavProp.CALENDAR_HOME_SET): [],
     }
 
 
@@ -741,13 +741,19 @@ def test_propfind_href_properties_round_trip(href_list: list[str]) -> None:
     items = parse_multistatus_xml(xml_bytes)
     assert len(items) == 1
     props = items[0].propstats[0].properties
-    assert props["current-user-principal"] == "/principals/alice/"
-    assert props["principal-URL"] == "/principals/alice/"
-    assert props["owner"] == "/principals/alice/"
-    assert props["inherited-acl-set"] == href_list
-    assert props["principal-collection-set"] == href_list
-    assert props["calendar-home-set"] == ["/calendars/alice/"]
-    assert props["calendar-user-address-set"] == ["mailto:alice@example.com"]
+    assert props[PropertyTag(DAV, DavProp.CURRENT_USER_PRINCIPAL)] == (
+        "/principals/alice/"
+    )
+    assert props[PropertyTag(DAV, DavProp.PRINCIPAL_URL)] == "/principals/alice/"
+    assert props[PropertyTag(DAV, DavProp.OWNER)] == "/principals/alice/"
+    assert props[PropertyTag(DAV, DavProp.INHERITED_ACL_SET)] == href_list
+    assert props[PropertyTag(DAV, DavProp.PRINCIPAL_COLLECTION_SET)] == href_list
+    assert props[PropertyTag(CALDAV, CalDavProp.CALENDAR_HOME_SET)] == [
+        "/calendars/alice/"
+    ]
+    assert props[PropertyTag(CALDAV, CalDavProp.CALENDAR_USER_ADDRESS_SET)] == [
+        "mailto:alice@example.com"
+    ]
 
     # Re-serializing parsed href-set properties must preserve list cardinality (no char iteration).
     rebuilt = WebDavMultiStatus(
@@ -759,10 +765,10 @@ def test_propfind_href_properties_round_trip(href_list: list[str]) -> None:
                         status_code=200,
                         properties={
                             PropertyTag(DAV, DavProp.INHERITED_ACL_SET): props[
-                                "inherited-acl-set"
+                                PropertyTag(DAV, DavProp.INHERITED_ACL_SET)
                             ],
                             PropertyTag(DAV, DavProp.PRINCIPAL_COLLECTION_SET): props[
-                                "principal-collection-set"
+                                PropertyTag(DAV, DavProp.PRINCIPAL_COLLECTION_SET)
                             ],
                         },
                     )
@@ -771,8 +777,16 @@ def test_propfind_href_properties_round_trip(href_list: list[str]) -> None:
         ]
     )
     reparsed = parse_multistatus_xml(build_propfind_response_xml(rebuilt))
-    assert reparsed[0].propstats[0].properties["inherited-acl-set"] == href_list
-    assert reparsed[0].propstats[0].properties["principal-collection-set"] == href_list
+    assert (
+        reparsed[0].propstats[0].properties[PropertyTag(DAV, DavProp.INHERITED_ACL_SET)]
+        == href_list
+    )
+    assert (
+        reparsed[0]
+        .propstats[0]
+        .properties[PropertyTag(DAV, DavProp.PRINCIPAL_COLLECTION_SET)]
+        == href_list
+    )
 
 
 def test_propfind_weak_etag_round_trip() -> None:
@@ -983,3 +997,30 @@ def test_build_propfind_response_name_only_emits_empty_elements() -> None:
         qname(CALDAV, CalDavProp.CALENDAR_DESCRIPTION),
     ]
     assert all(len(child) == 0 and child.text is None for child in prop)
+
+
+def test_parse_multistatus_preserves_distinct_namespaces_and_ignores_unqualified() -> (
+    None
+):
+    """Properties sharing a local name across namespaces do not collide, and unqualified tags cannot spoof DAV:."""
+    xml_bytes = (
+        b'<?xml version="1.0" encoding="utf-8"?>'
+        b'<d:multistatus xmlns:d="DAV:" xmlns:x="urn:custom">'
+        b"<d:response><d:href>/work/</d:href><d:propstat><d:prop>"
+        b"<d:displayname>Real</d:displayname>"
+        b"<x:displayname>Custom</x:displayname>"
+        b'<displayname xmlns="">Spoof</displayname>'
+        b'<d:resourcetype><x:collection/><collection xmlns=""/></d:resourcetype>'
+        b"</d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>"
+        b"</d:multistatus>"
+    )
+    items = parse_multistatus_xml(xml_bytes)
+    assert len(items) == 1
+    assert items[0].displayname == "Real"
+    assert items[0].is_collection is False
+    props = items[0].propstats[0].properties
+    assert props[PropertyTag(DAV, DavProp.DISPLAYNAME)] == "Real"
+    assert props[PropertyTag("urn:custom", "displayname")] == "Custom"
+    assert props[PropertyTag(DAV, DavProp.RESOURCETYPE)] == [
+        PropertyTag("urn:custom", "collection")
+    ]

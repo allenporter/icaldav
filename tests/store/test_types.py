@@ -5,9 +5,11 @@ import pytest
 from icaldav.store.types import (
     CalendarResource,
     CollectionPath,
+    PropertyTag,
     ResourcePath,
     SyncToken,
 )
+from icaldav.xml.namespaces import CALDAV, DAV, DavProp
 from icaldav.xml.propfind import PropfindItem, Propstat
 
 
@@ -44,12 +46,19 @@ def test_propfind_item_properties() -> None:
     assert item_empty.etag is None
 
     # Collection & Calendar item
+    rt_tag = PropertyTag(DAV, DavProp.RESOURCETYPE)
+    etag_tag = PropertyTag(DAV, DavProp.GETETAG)
     item_cal = PropfindItem(
         href="/work/",
         propstats=[
             Propstat(
                 status_code=200,
-                properties={"is_collection": True, "is_calendar": True},
+                properties={
+                    rt_tag: [
+                        PropertyTag(DAV, "collection"),
+                        PropertyTag(CALDAV, "calendar"),
+                    ]
+                },
             )
         ],
     )
@@ -63,7 +72,7 @@ def test_propfind_item_properties() -> None:
         propstats=[
             Propstat(
                 status_code=200,
-                properties={"getetag": '"etag-abc"'},
+                properties={etag_tag: '"etag-abc"'},
             )
         ],
     )
@@ -78,9 +87,11 @@ def test_propfind_item_properties() -> None:
             Propstat(
                 status_code=404,
                 properties={
-                    "is_collection": True,
-                    "is_calendar": True,
-                    "getetag": '"etag-xyz"',
+                    rt_tag: [
+                        PropertyTag(DAV, "collection"),
+                        PropertyTag(CALDAV, "calendar"),
+                    ],
+                    etag_tag: '"etag-xyz"',
                 },
             )
         ],
@@ -91,7 +102,7 @@ def test_propfind_item_properties() -> None:
 
     # Mutating href or propstats does not return stale cached values
     item_file.href = "/work/event2.ics/"
-    item_file.propstats[0].properties["getetag"] = '"etag-updated"'
+    item_file.propstats[0].properties[etag_tag] = '"etag-updated"'
     assert item_file.normalized_href == "/work/event2.ics"
     assert item_file.normalized_etag == "etag-updated"
 

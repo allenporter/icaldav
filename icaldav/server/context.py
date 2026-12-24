@@ -9,8 +9,9 @@ from dataclasses import dataclass, field
 from icaldav.engine.freebusy import MAX_FREE_BUSY_INSTANCES
 from icaldav.store.principal import PrincipalStore
 from icaldav.store.types import CollectionPath, LocalStore
-from icaldav.xml.namespaces import DEFAULT_MAX_RESOURCE_SIZE
 from icaldav.xml.report import DEFAULT_MAX_MULTIGET_HREFS
+
+DEFAULT_MAX_RESOURCE_SIZE = 10 * 1024 * 1024  # 10 MiB (RFC 4791 §5.2.5)
 
 
 class CollectionLockManager:

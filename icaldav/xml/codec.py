@@ -231,7 +231,10 @@ def parse_xml_tolerant(
     *,
     expected_root: str | None = None,
 ) -> ET.Element | None:
-    """Parse XML bytes tolerantly, returning None on empty, unsafe, invalid XML, or wrong root tag."""
+    """Parse XML bytes tolerantly, returning None on empty, unsafe, invalid XML, or wrong root tag.
+
+    `expected_root` is matched strictly in Clark notation (e.g. `"{DAV:}multistatus"`).
+    """
     if not xml_bytes or not xml_bytes.strip():
         return None
     try:
@@ -239,19 +242,19 @@ def parse_xml_tolerant(
     except ValueError:
         _LOGGER.debug("Failed to parse XML payload", exc_info=True)
         return None
-    if expected_root is not None and strip_ns(root.tag) != strip_ns(expected_root):
+    if expected_root is not None and root.tag != expected_root:
         return None
     return root
 
 
 def parse_root_tag(xml_bytes: bytes) -> str:
-    """Return the namespace-stripped root tag name of an XML payload, or empty string if invalid."""
+    """Return the Clark-notation root tag name of an XML payload, or empty string if invalid."""
     root = parse_xml_tolerant(xml_bytes)
-    return strip_ns(root.tag) if root is not None else ""
+    return root.tag if root is not None else ""
 
 
 def peek_root_tag(xml_bytes: bytes) -> str:
-    """Return the namespace-stripped root tag name via streaming expat without building a DOM.
+    """Return the Clark-notation root tag name via streaming expat without building a DOM.
 
     Rejects DTD/entity declarations and invalid namespaces encountered before the root
     start tag; callers must still run full XML parsing for body validation.
@@ -261,7 +264,7 @@ def peek_root_tag(xml_bytes: bytes) -> str:
     parser = _create_safe_expat_parser()
 
     def _on_start(name: str, _attrs: dict[str, str]) -> NoReturn:
-        raise _RootTagFound(strip_ns(_expat_to_clark(name)))
+        raise _RootTagFound(_expat_to_clark(name))
 
     parser.StartElementHandler = _on_start
     try:
@@ -335,6 +338,17 @@ def unquote_etag(etag: str) -> str:
     if _is_quoted_strong_etag(value):
         return value[1:-1]
     return value
+
+
+def append_prop_elements(
+    parent: ET.Element,
+    props: Sequence[PropertyTag],
+) -> ET.Element:
+    """Append a `<DAV:prop>` element containing empty child elements for `props`."""
+    prop_elem = ET.SubElement(parent, DAV_PROP)
+    for tag in props:
+        ET.SubElement(prop_elem, qname_tag(tag))
+    return prop_elem
 
 
 def append_propstat(

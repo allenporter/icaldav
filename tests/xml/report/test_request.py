@@ -18,9 +18,11 @@ from icaldav.xml.report import (
     MAX_EXPAND_PROPERTY_NODES,
     build_calendar_multiget_xml,
     build_calendar_query_xml,
+    build_principal_property_search_xml,
     parse_calendar_multiget,
     parse_calendar_query,
     parse_expand_property,
+    parse_free_busy_query,
     parse_principal_property_search,
     parse_sync_collection,
 )
@@ -28,20 +30,27 @@ from icaldav.xml.report import (
 
 def test_build_and_parse_calendar_query() -> None:
     """Test building and parsing a calendar-query REPORT XML body."""
+    custom_tag = PropertyTag("urn:custom", "marker")
     xml_bytes = build_calendar_query_xml(
         component="VEVENT",
         time_start="20260701T000000Z",
         time_end="20260801T000000Z",
-        props=["getetag", "calendar-data"],
+        props=[
+            PropertyTag(DAV, "getetag"),
+            PropertyTag(CALDAV, "calendar-data"),
+            custom_tag,
+        ],
     )
     assert b"calendar-query" in xml_bytes
     assert b"20260701T000000Z" in xml_bytes
 
     req = parse_calendar_query(xml_bytes)
     assert isinstance(req, CalendarQuery)
-    prop_names = [p.name for p in req.props]
-    assert "getetag" in prop_names
-    assert "calendar-data" in prop_names
+    assert req.props == [
+        PropertyTag(DAV, "getetag"),
+        PropertyTag(CALDAV, "calendar-data"),
+        custom_tag,
+    ]
     assert req.comp_filter.name == "VCALENDAR"
     assert len(req.comp_filter.comp_filters) == 1
     vevent_filter = req.comp_filter.comp_filters[0]
@@ -89,7 +98,7 @@ def test_parse_principal_property_search() -> None:
     """
     req = parse_principal_property_search(search_xml)
     assert len(req.criteria) == 1
-    assert req.criteria[0].prop_tag == "displayname"
+    assert req.criteria[0].prop_tag == PropertyTag(DAV, "displayname")
     assert req.criteria[0].match == "bernard"
 
     assert parse_principal_property_search(b"").criteria == []
@@ -402,3 +411,70 @@ def test_parse_expand_property_enforces_depth_and_node_caps() -> None:
     ).encode()
     with pytest.raises(ValueError, match="element count"):
         parse_expand_property(over_nodes_xml)
+
+
+@pytest.mark.parametrize(
+    ("parser", "spoofed_xml"),
+    [
+        (
+            parse_calendar_query,
+            b'<e:calendar-query xmlns:e="urn:evil"><e:filter/></e:calendar-query>',
+        ),
+        (
+            parse_calendar_multiget,
+            b'<e:calendar-multiget xmlns:e="urn:evil"/>',
+        ),
+        (
+            parse_expand_property,
+            b'<e:expand-property xmlns:e="urn:evil"/>',
+        ),
+        (
+            parse_free_busy_query,
+            b'<e:free-busy-query xmlns:e="urn:evil"/>',
+        ),
+        (
+            parse_principal_property_search,
+            b'<e:principal-property-search xmlns:e="urn:evil"/>',
+        ),
+        (
+            parse_sync_collection,
+            b'<e:sync-collection xmlns:e="urn:evil"/>',
+        ),
+    ],
+    ids=[
+        "calendar-query",
+        "calendar-multiget",
+        "expand-property",
+        "free-busy-query",
+        "principal-property-search",
+        "sync-collection",
+    ],
+)
+def test_report_parsers_reject_spoofed_root_namespace(
+    parser: Any,
+    spoofed_xml: bytes,
+) -> None:
+    """All REPORT request parsers enforce exact Clark-notation root tags."""
+    with pytest.raises(ValueError, match="Expected root tag"):
+        parser(spoofed_xml)
+
+
+def test_report_parsers_reject_unqualified_props() -> None:
+    """Unqualified property tags are rejected in REPORT requests."""
+    with pytest.raises(ValueError, match="namespace-qualified"):
+        parse_calendar_query(
+            b'<c:calendar-query xmlns:c="urn:ietf:params:xml:ns:caldav" xmlns:d="DAV:">'
+            b'<d:prop><calendar-data xmlns=""/></d:prop>'
+            b'<c:filter><c:comp-filter name="VCALENDAR"/></c:filter>'
+            b"</c:calendar-query>"
+        )
+
+
+def test_build_and_parse_principal_property_search_preserves_custom_namespace() -> None:
+    """principal-property-search request builder and parser preserve custom PropertyTag namespaces."""
+    custom_tag = PropertyTag("urn:custom", "alias")
+    search_xml = build_principal_property_search_xml("alice", prop_tag=custom_tag)
+    assert b"urn:custom" in search_xml
+    parsed = parse_principal_property_search(search_xml)
+    assert parsed.criteria[0].prop_tag == custom_tag
+    assert parsed.criteria[0].match == "alice"

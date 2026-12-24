@@ -10,6 +10,7 @@ from icaldav.store.types import PropertyTag
 from icaldav.xml.codec import (
     MAX_XML_DEPTH,
     _expat_to_clark,
+    append_prop_elements,
     append_propstat,
     assert_element_only,
     assert_empty_element,
@@ -58,7 +59,8 @@ def test_parse_xml_strict_and_tolerant() -> None:
     root = parse_xml(raw, expected_root=qname(DAV, "propfind"))
     assert root.tag == qname(DAV, "propfind")
     assert parse_xml(b"  ", allow_empty=True) is None
-    assert parse_root_tag(raw) == "propfind"
+    assert parse_root_tag(raw) == qname(DAV, "propfind")
+    assert parse_root_tag(b"<plain/>") == "plain"
     assert parse_root_tag(b"<bad") == ""
     assert parse_root_tag(b"") == ""
 
@@ -71,8 +73,10 @@ def test_parse_xml_strict_and_tolerant() -> None:
 
     assert parse_xml_tolerant(b"") is None
     assert parse_xml_tolerant(b"<bad") is None
-    assert parse_xml_tolerant(raw, expected_root="acl") is None
-    assert parse_xml_tolerant(raw, expected_root="propfind") is not None
+    assert parse_xml_tolerant(raw, expected_root=qname(DAV, "acl")) is None
+    assert parse_xml_tolerant(raw, expected_root="propfind") is None
+    assert parse_xml_tolerant(raw, expected_root=qname("urn:evil", "propfind")) is None
+    assert parse_xml_tolerant(raw, expected_root=qname(DAV, "propfind")) is not None
     assert serialize_xml(root).startswith(b"<?xml version='1.0' encoding='utf-8'?>")
 
 
@@ -170,6 +174,15 @@ def test_append_propstat_and_validators() -> None:
         )
         is not None
     )
+
+    prop_elem = append_prop_elements(
+        resp, [PropertyTag(DAV, "displayname"), PropertyTag("urn:x", "custom")]
+    )
+    assert prop_elem.tag == qname(DAV, "prop")
+    assert [child.tag for child in prop_elem] == [
+        qname(DAV, "displayname"),
+        qname("urn:x", "custom"),
+    ]
 
     parent = ET.fromstring("<root><a/><b/></root>")
     assert_element_only(parent, "root")
@@ -306,10 +319,9 @@ def test_peek_root_tag_streaming_and_safety() -> None:
     assert peek_root_tag(b"<plain/>") == "plain"
     assert peek_root_tag(b"\xef\xbb\xbf<plain/>") == "plain"
     assert peek_root_tag("<plain/>".encode("utf-16")) == "plain"
-    assert (
-        peek_root_tag(b'<c:calendar-multiget xmlns:c="urn:ietf:params:xml:ns:caldav">')
-        == "calendar-multiget"
-    )
+    assert peek_root_tag(
+        b'<c:calendar-multiget xmlns:c="urn:ietf:params:xml:ns:caldav">'
+    ) == qname("urn:ietf:params:xml:ns:caldav", "calendar-multiget")
     assert peek_root_tag(b"<r><broken") == "r"
     too_deep = (b"<a>" * (MAX_XML_DEPTH + 1)) + (b"</a>" * (MAX_XML_DEPTH + 1))
     assert peek_root_tag(too_deep) == "a"

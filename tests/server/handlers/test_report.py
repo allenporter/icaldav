@@ -34,6 +34,14 @@ async def test_report_error_paths() -> None:
         )
         assert resp.status == 400
 
+        # Spoofed namespace matching a valid local name returns 400
+        resp = await client.request(
+            "REPORT",
+            "/work",
+            data='<evil:calendar-query xmlns:evil="urn:evil"/>',
+        )
+        assert resp.status == 400
+
 
 async def test_report_calendar_multiget_collection_scoping() -> None:
     """Test calendar-multiget scopes hrefs to the target collection."""

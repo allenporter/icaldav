@@ -2,6 +2,8 @@
 
 import xml.etree.ElementTree as ET
 
+import pytest
+
 from icaldav.store.types import PropertyTag
 from icaldav.xml.namespaces import DAV, qname
 from icaldav.xml.proppatch import (
@@ -45,3 +47,49 @@ def test_build_and_parse_failed_proppatch_response() -> None:
         f".//{qname(DAV, 'error')}/{qname(DAV, 'cannot-modify-protected-property')}"
     )
     assert len(err_elems) == 1
+
+
+@pytest.mark.parametrize(
+    "xml_bytes",
+    [
+        b'<e:multistatus xmlns:e="urn:evil"><e:response><e:href>/a</e:href></e:response></e:multistatus>',
+        (
+            b'<d:multistatus xmlns:d="DAV:">'
+            b"<d:response><d:propstat><d:prop><d:displayname/></d:prop>"
+            b"<d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>"
+            b"</d:multistatus>"
+        ),
+        (
+            b'<d:multistatus xmlns:d="DAV:">'
+            b"<d:response><d:href>/a</d:href><d:propstat><d:prop><d:displayname/></d:prop>"
+            b"<d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>"
+            b"<d:response><d:href>/b</d:href><d:propstat><d:prop><d:displayname/></d:prop>"
+            b"<d:status>HTTP/1.1 403 Forbidden</d:status></d:propstat></d:response>"
+            b"</d:multistatus>"
+        ),
+    ],
+    ids=["spoofed-multistatus-ns", "missing-href", "multiple-responses"],
+)
+def test_parse_proppatch_response_rejects_spoofed_root_and_multi_response(
+    xml_bytes: bytes,
+) -> None:
+    """Spoofed root namespaces, missing href, and ambiguous multi-response bodies return empty dicts."""
+    assert parse_proppatch_response(xml_bytes) == {}
+
+
+def test_parse_proppatch_response_no_default_200_and_skips_unqualified() -> None:
+    """Missing/invalid/duplicate `<DAV:status>` yields 0 (not 200) and unqualified props are skipped."""
+    xml_bytes = (
+        b'<d:multistatus xmlns:d="DAV:">'
+        b"<d:response><d:href>/a</d:href>"
+        b'<d:propstat><d:prop><d:displayname/><foo xmlns=""/></d:prop></d:propstat>'
+        b"<d:propstat><d:prop><d:getetag/></d:prop><d:status>BAD</d:status></d:propstat>"
+        b"<d:propstat><d:prop><d:owner/></d:prop>"
+        b"<d:status>HTTP/1.1 200 OK</d:status><d:status/></d:propstat>"
+        b"</d:response></d:multistatus>"
+    )
+    assert parse_proppatch_response(xml_bytes) == {
+        PropertyTag(DAV, "displayname"): 0,
+        PropertyTag(DAV, "getetag"): 0,
+        PropertyTag(DAV, "owner"): 0,
+    }

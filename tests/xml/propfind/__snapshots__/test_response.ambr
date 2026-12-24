@@ -1,7 +1,7 @@
 # serializer version: 1
 # name: test_parse_multistatus_xml
   list([
-    PropfindItem(href='/calendars/work/', propstats=[Propstat(status_code=200, properties={'is_collection': True, 'is_calendar': True, 'displayname': 'Work Calendar'})]),
-    PropfindItem(href='/calendars/work/event1.ics', propstats=[Propstat(status_code=200, properties={'getetag': '"etag-123"'})]),
+    PropfindItem(href='/calendars/work/', propstats=[Propstat(status_code=200, properties={PropertyTag(namespace='DAV:', name='resourcetype'): [PropertyTag(namespace='DAV:', name='collection'), PropertyTag(namespace='urn:ietf:params:xml:ns:caldav', name='calendar')], PropertyTag(namespace='DAV:', name='displayname'): 'Work Calendar'})]),
+    PropfindItem(href='/calendars/work/event1.ics', propstats=[Propstat(status_code=200, properties={PropertyTag(namespace='DAV:', name='resourcetype'): [], PropertyTag(namespace='DAV:', name='getetag'): '"etag-123"'})]),
   ])
 # ---

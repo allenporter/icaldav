@@ -283,10 +283,6 @@ class CalDavPrivilege(StrEnum):
     """Controls CALDAV:free-busy-query access without implying DAV:read. RFC 4791 §6.1.1."""
 
 
-DEFAULT_SUPPORTED_COMPONENTS = ("VEVENT", "VTODO", "VJOURNAL")
-DEFAULT_MAX_RESOURCE_SIZE = 10 * 1024 * 1024  # 10 MiB (RFC 4791 §5.2.5)
-
-
 def qname(ns: str, tag: str) -> str:
     """Construct a Clark notation namespace-qualified tag name.
 
@@ -325,4 +321,11 @@ DAV_PROP = qname(DAV, DavTag.PROP)
 DAV_STATUS = qname(DAV, DavTag.STATUS)
 DAV_ERROR = qname(DAV, DavTag.ERROR)
 DAV_HREF = qname(DAV, DavTag.HREF)
+DAV_SYNC_TOKEN = qname(DAV, DavProp.SYNC_TOKEN)
+DAV_EXPAND_PROPERTY = qname(DAV, DavReport.EXPAND_PROPERTY)
+DAV_PRINCIPAL_PROPERTY_SEARCH = qname(DAV, DavReport.PRINCIPAL_PROPERTY_SEARCH)
+DAV_SYNC_COLLECTION = qname(DAV, DavReport.SYNC_COLLECTION)
+CALDAV_CALENDAR_QUERY = qname(CALDAV, CalDavReport.CALENDAR_QUERY)
+CALDAV_CALENDAR_MULTIGET = qname(CALDAV, CalDavReport.CALENDAR_MULTIGET)
+CALDAV_FREE_BUSY_QUERY = qname(CALDAV, CalDavReport.FREE_BUSY_QUERY)
 XML_LANG = qname(XML_NS, "lang")

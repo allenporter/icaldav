@@ -10,9 +10,9 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
+from icaldav.server.context import DEFAULT_MAX_RESOURCE_SIZE
 from icaldav.server.router import create_app
 from icaldav.store.memory import MemoryStore
-from icaldav.xml.namespaces import DEFAULT_MAX_RESOURCE_SIZE
 
 type ServerTestClient = TestClient[web.Request, web.Application]
 type ClientFactory = Callable[..., Awaitable[ServerTestClient]]

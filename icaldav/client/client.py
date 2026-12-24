@@ -14,7 +14,7 @@ RFC References:
   - RFC 9110 Section 11.6.1: WWW-Authenticate Header Field.
 """
 
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import Any, Self
@@ -28,14 +28,8 @@ from icaldav.client.exceptions import CalDavAuthError, CalDavError
 from icaldav.engine.models import ReportResource
 from icaldav.engine.properties import normalized_origin
 from icaldav.store.types import PropertyTag
-from icaldav.xml.codec import format_etag, unquote_etag
-from icaldav.xml.namespaces import (
-    CALDAV,
-    DAV,
-    CalDavProp,
-    DavProp,
-    qname,
-)
+from icaldav.xml.codec import format_etag, parse_clark_tag, unquote_etag
+from icaldav.xml.namespaces import CALDAV, DAV, CalDavProp, DavProp
 from icaldav.xml.propfind import (
     PropfindItem,
     build_propfind_xml,
@@ -62,6 +56,11 @@ _MAX_REDIRECTS = 10
 
 _REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
 _WELL_KNOWN_CALDAV_PATH = "/.well-known/caldav"
+_DEFAULT_PROPFIND_PROPS: tuple[PropertyTag, ...] = (
+    PropertyTag(DAV, DavProp.RESOURCETYPE),
+    PropertyTag(DAV, DavProp.GETETAG),
+    PropertyTag(DAV, DavProp.DISPLAYNAME),
+)
 
 
 type _Origin = tuple[str, str, int]
@@ -217,11 +216,11 @@ def _select_propfind_item(
     )
 
 
-def _get_ok_prop(item: PropfindItem, prop_name: str) -> Any:
-    """Return the first 200 OK value for `prop_name`, or None if absent."""
+def _get_ok_prop(item: PropfindItem, prop_tag: PropertyTag) -> Any:
+    """Return the first 200 OK value for `prop_tag`, or None if absent."""
     for ps in item.propstats:
-        if ps.status_code == 200 and prop_name in ps.properties:
-            return ps.properties[prop_name]
+        if ps.status_code == 200 and prop_tag in ps.properties:
+            return ps.properties[prop_tag]
     return None
 
 
@@ -328,7 +327,7 @@ class CalDavClient:
     async def _propfind_follow_redirects(
         self,
         target: _ValidatedUrl,
-        props: list[str],
+        props: Sequence[PropertyTag],
         *,
         depth: int,
         state: _DiscoveryState,
@@ -441,7 +440,8 @@ class CalDavClient:
     ) -> tuple[_ValidatedUrl, _DiscoveryState]:
         """Probe well-known/context path and return `(principal_target, updated_state)`."""
         initial, fallback = _discovery_targets(target_url)
-        props = [qname(DAV, DavProp.CURRENT_USER_PRINCIPAL)]
+        principal_tag = PropertyTag(DAV, DavProp.CURRENT_USER_PRINCIPAL)
+        props = [principal_tag]
         try:
             items, final_target, cur_state = await self._propfind_follow_redirects(
                 initial, props, depth=0, state=state
@@ -461,7 +461,7 @@ class CalDavClient:
                 fallback, props, depth=0, state=state
             )
         item = _select_propfind_item(items, final_target)
-        raw_principal = _get_ok_prop(item, DavProp.CURRENT_USER_PRINCIPAL)
+        raw_principal = _get_ok_prop(item, principal_tag)
         if raw_principal is None:
             raise CalDavError(
                 f"Server did not return DAV:current-user-principal at {final_target.url}"
@@ -515,14 +515,15 @@ class CalDavClient:
         state: _DiscoveryState,
     ) -> tuple[list[_ValidatedUrl], _DiscoveryState]:
         """Query `CALDAV:calendar-home-set` on `principal` and return deduplicated URLs."""
+        home_set_tag = PropertyTag(CALDAV, CalDavProp.CALENDAR_HOME_SET)
         items, final_target, cur_state = await self._propfind_follow_redirects(
             principal,
-            [qname(CALDAV, CalDavProp.CALENDAR_HOME_SET)],
+            [home_set_tag],
             depth=0,
             state=state,
         )
         item = _select_propfind_item(items, final_target)
-        raw_homes = _get_ok_prop(item, CalDavProp.CALENDAR_HOME_SET)
+        raw_homes = _get_ok_prop(item, home_set_tag)
         if not isinstance(raw_homes, list) or not raw_homes:
             raise CalDavError(
                 f"Server did not return CALDAV:calendar-home-set at {final_target.url}"
@@ -570,10 +571,11 @@ class CalDavClient:
         state: _DiscoveryState,
     ) -> tuple[list[tuple[_UrlKey, CalendarInfo]], _DiscoveryState]:
         """List deduplicated calendar collections at `calendar_home` via `Depth: 1` PROPFIND."""
+        desc_tag = PropertyTag(CALDAV, CalDavProp.CALENDAR_DESCRIPTION)
         props = [
-            qname(DAV, DavProp.RESOURCETYPE),
-            qname(DAV, DavProp.DISPLAYNAME),
-            qname(CALDAV, CalDavProp.CALENDAR_DESCRIPTION),
+            PropertyTag(DAV, DavProp.RESOURCETYPE),
+            PropertyTag(DAV, DavProp.DISPLAYNAME),
+            desc_tag,
         ]
         items, final_target, cur_state = await self._propfind_follow_redirects(
             calendar_home, props, depth=1, state=state
@@ -589,7 +591,7 @@ class CalDavClient:
             if cal_target.key in seen_keys:
                 continue
             seen_keys.add(cal_target.key)
-            raw_desc = _get_ok_prop(item, CalDavProp.CALENDAR_DESCRIPTION)
+            raw_desc = _get_ok_prop(item, desc_tag)
             calendars.append(
                 (
                     cal_target.key,
@@ -689,7 +691,7 @@ class CalDavClient:
         Args:
             url: Full or relative target URI path.
             depth: Depth header value (0 for target resource only, 1 for collection children).
-            props: Optional list of property names to request.
+            props: Optional list of property names (local `DAV:` names or Clark-notation `{ns}local` tags).
 
         Returns:
             List of parsed PropfindItem objects.
@@ -698,7 +700,12 @@ class CalDavClient:
             CalDavAuthError: If authentication is required or rejected (HTTP 401/403).
             aiohttp.ClientResponseError: If the server returns another non-207 status code.
         """
-        body = build_propfind_xml(props or ["resourcetype", "getetag", "displayname"])
+        prop_tags = (
+            [parse_clark_tag(p, default_ns=DAV) for p in props]
+            if props
+            else _DEFAULT_PROPFIND_PROPS
+        )
+        body = build_propfind_xml(prop_tags)
         content, _ = await self._xml_request(
             "PROPFIND", url, body, headers={"Depth": str(depth)}
         )
@@ -1016,7 +1023,7 @@ class CalDavClient:
         Args:
             url: Target principal collection URI path (default '/').
             match: Case-insensitive search string to match against principal properties.
-            prop_tag: Local property tag name to search (default 'displayname').
+            prop_tag: Property name to search (local `DAV:` name or Clark-notation `{ns}local` tag; default `'displayname'`).
 
         Returns:
             List of parsed PropfindItem objects representing matching principals.
@@ -1025,7 +1032,9 @@ class CalDavClient:
             CalDavAuthError: If authentication is required or rejected (HTTP 401/403).
             aiohttp.ClientResponseError: If the server returns a non-207 status code.
         """
-        body = build_principal_property_search_xml(match=match, prop_tag=prop_tag)
+        body = build_principal_property_search_xml(
+            match=match, prop_tag=parse_clark_tag(prop_tag, default_ns=DAV)
+        )
         content, _ = await self._xml_request(
             "REPORT", url, body, headers={"Depth": "0"}
         )

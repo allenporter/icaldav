@@ -13,7 +13,7 @@ from icaldav.server.auth import (
     create_auth_middleware,
     create_default_user_middleware,
 )
-from icaldav.server.context import ServerContext
+from icaldav.server.context import DEFAULT_MAX_RESOURCE_SIZE, ServerContext
 from icaldav.server.handlers.acl import AclHandler
 from icaldav.server.handlers.collection import CollectionHandler
 from icaldav.server.handlers.discovery import handle_options, handle_well_known
@@ -24,7 +24,6 @@ from icaldav.server.handlers.resource import ResourceHandler
 from icaldav.server.http import create_error_middleware
 from icaldav.store.principal import InMemoryPrincipalStore, PrincipalStore
 from icaldav.store.types import LocalStore
-from icaldav.xml.namespaces import DEFAULT_MAX_RESOURCE_SIZE
 from icaldav.xml.report import DEFAULT_MAX_MULTIGET_HREFS
 
 

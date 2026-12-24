@@ -64,11 +64,15 @@ from icaldav.store.types import (
 from icaldav.xml.codec import peek_root_tag
 from icaldav.xml.namespaces import (
     CALDAV,
+    CALDAV_CALENDAR_MULTIGET,
+    CALDAV_CALENDAR_QUERY,
+    CALDAV_FREE_BUSY_QUERY,
     DAV,
+    DAV_EXPAND_PROPERTY,
+    DAV_PRINCIPAL_PROPERTY_SEARCH,
+    DAV_SYNC_COLLECTION,
     CalDavPrivilege,
-    CalDavReport,
     DavPrivilege,
-    DavReport,
 )
 from icaldav.xml.propfind import build_propfind_response_xml
 from icaldav.xml.report import (
@@ -91,6 +95,14 @@ _READ_PRIV = PropertyTag(DAV, DavPrivilege.READ)
 _FREE_BUSY_PRIVS = (
     PropertyTag(CALDAV, CalDavPrivilege.READ_FREE_BUSY),
     _READ_PRIV,
+)
+_COLLECTION_REPORTS: frozenset[str] = frozenset(
+    {
+        CALDAV_CALENDAR_QUERY,
+        CALDAV_CALENDAR_MULTIGET,
+        DAV_PRINCIPAL_PROPERTY_SEARCH,
+        DAV_SYNC_COLLECTION,
+    }
 )
 
 
@@ -118,14 +130,16 @@ class ReportHandler:
         collection_id = request.match_info.get("collection_id", "")
         resource_id = request.match_info.get("resource_id", "")
 
-        if root_tag == CalDavReport.FREE_BUSY_QUERY:
+        if root_tag == CALDAV_FREE_BUSY_QUERY:
             return await self._handle_free_busy_query(
                 request, collection_id, resource_id, body_bytes
             )
-        if root_tag == DavReport.EXPAND_PROPERTY:
+        if root_tag == DAV_EXPAND_PROPERTY:
             return await self._handle_expand_property(
                 request, collection_id, resource_id, body_bytes
             )
+        if root_tag not in _COLLECTION_REPORTS:
+            return web.Response(status=400, text=f"Unsupported REPORT type: {root_tag}")
         if resource_id:
             return web.Response(
                 status=405, text="REPORT not supported on calendar object resources"
@@ -141,16 +155,16 @@ class ReportHandler:
         root_tag: str,
         body_bytes: bytes,
     ) -> web.Response:
-        """Dispatch a collection-scoped REPORT request by root element local name."""
-        if root_tag == CalDavReport.CALENDAR_QUERY:
+        """Dispatch a collection-scoped REPORT request by Clark-notation root element tag."""
+        if root_tag == CALDAV_CALENDAR_QUERY:
             return await self._handle_calendar_query(request, collection_id, body_bytes)
-        if root_tag == CalDavReport.CALENDAR_MULTIGET:
+        if root_tag == CALDAV_CALENDAR_MULTIGET:
             return await self._handle_calendar_multiget(
                 request, collection_id, body_bytes
             )
-        if root_tag == DavReport.PRINCIPAL_PROPERTY_SEARCH:
+        if root_tag == DAV_PRINCIPAL_PROPERTY_SEARCH:
             return await self._handle_principal_property_search(request, body_bytes)
-        if root_tag == DavReport.SYNC_COLLECTION:
+        if root_tag == DAV_SYNC_COLLECTION:
             return await self._handle_sync_collection(
                 request, collection_id, body_bytes
             )
