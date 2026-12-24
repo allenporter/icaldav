@@ -5,13 +5,40 @@ import pytest
 from icaldav.engine.lock import (
     MAX_LOCK_TIMEOUT_SECONDS,
     check_lock_compatibility,
+    check_write_locks,
     format_lock_timeout,
     is_valid_absolute_uri,
+    lock_covers_path,
     new_lock_token,
     parse_lock_token_header,
     parse_refresh_if_token,
     parse_timeout_header,
 )
+from icaldav.store.types import LockRecord
+
+
+def _make_lock(
+    token: str,
+    lock_root: str,
+    *,
+    href: str | None = None,
+    scope: str = "exclusive",
+    depth: str = "0",
+    creator: str | None = "alice",
+) -> LockRecord:
+    return LockRecord(
+        token=token,
+        lock_root=lock_root,
+        lock_root_href=href if href is not None else lock_root,
+        scope=scope,
+        lock_type="write",
+        depth=depth,
+        owner_xml=None,
+        creator_user_id=creator,
+        timeout_seconds=3600,
+        expires_at=None,
+        created_at=1.0,
+    )
 
 
 @pytest.mark.parametrize(
@@ -164,3 +191,90 @@ def test_new_lock_token_unique_valid_urn() -> None:
     assert t1 != t2
     assert t1.startswith("urn:uuid:")
     assert is_valid_absolute_uri(t1)
+
+
+@pytest.mark.parametrize(
+    ("lock_root", "depth", "target", "expected"),
+    [
+        ("/cal", "0", "/cal", True),
+        ("/cal", "0", "/cal/ev.ics", False),
+        ("/cal", "infinity", "/cal/ev.ics", True),
+        ("/cal", "infinity", "/cal2/ev.ics", False),
+        ("/", "infinity", "/cal/ev.ics", True),
+        ("/", "0", "/cal", False),
+    ],
+)
+def test_lock_covers_path(
+    lock_root: str, depth: str, target: str, expected: bool
+) -> None:
+    lock = _make_lock("urn:uuid:1", lock_root, depth=depth)
+    assert lock_covers_path(lock, target) is expected
+
+
+def test_check_write_locks_exclusive_and_missing_precedence() -> None:
+    col = _make_lock("urn:uuid:col", "/cal", href="/cal/", depth="infinity")
+    child = _make_lock("urn:uuid:child", "/cal/ev.ics", creator="alice")
+    assert check_write_locks([col, child], set(), "alice") == (
+        ["/cal/", "/cal/ev.ics"],
+        False,
+    )
+    assert check_write_locks([col, child], {"urn:uuid:col"}, "bob") == (
+        ["/cal/ev.ics"],
+        True,
+    )
+    assert check_write_locks(
+        [col, child], {"urn:uuid:col", "urn:uuid:child"}, "bob"
+    ) == (
+        [],
+        True,
+    )
+    assert check_write_locks(
+        [col, child], {"urn:uuid:col", "urn:uuid:child"}, "alice"
+    ) == ([], False)
+
+
+def test_check_write_locks_anonymous_exclusive_fails_closed() -> None:
+    anon = _make_lock("urn:uuid:anon", "/cal/ev.ics", creator=None)
+    assert check_write_locks([anon], {"urn:uuid:anon"}, None) == ([], True)
+    assert check_write_locks([anon], {"urn:uuid:anon"}, "alice") == ([], True)
+
+
+def test_check_write_locks_shared_nested_and_deduped_missing() -> None:
+    alice_col = _make_lock(
+        "urn:uuid:ac",
+        "/cal",
+        href="/cal/",
+        scope="shared",
+        depth="infinity",
+        creator="alice",
+    )
+    bob_col = _make_lock(
+        "urn:uuid:bc",
+        "/cal",
+        href="/cal/",
+        scope="shared",
+        depth="infinity",
+        creator="bob",
+    )
+    alice_child = _make_lock(
+        "urn:uuid:ae", "/cal/ev.ics", scope="shared", depth="0", creator="alice"
+    )
+    bob_child = _make_lock(
+        "urn:uuid:be", "/cal/ev.ics", scope="shared", depth="0", creator="bob"
+    )
+    # Missing hrefs are deduplicated across shared locks on the same root
+    assert check_write_locks([alice_col, bob_col], set(), "bob") == (["/cal/"], False)
+    # Bob's Depth:infinity shared lock satisfies both /cal/ and /cal/ev.ics
+    assert check_write_locks(
+        [alice_col, bob_col, alice_child], {"urn:uuid:bc"}, "bob"
+    ) == ([], False)
+    # Bob's Depth:0 child lock does NOT satisfy Alice's Depth:infinity collection lock
+    assert check_write_locks([alice_col, bob_child], {"urn:uuid:be"}, "bob") == (
+        ["/cal/"],
+        False,
+    )
+    # Submitting Alice's shared token as Bob triggers non-creator violation
+    assert check_write_locks([alice_col, bob_col], {"urn:uuid:ac"}, "bob") == (
+        [],
+        True,
+    )

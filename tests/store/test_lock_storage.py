@@ -7,7 +7,14 @@ import pytest
 
 from icaldav.store.memory import MemoryStore
 from icaldav.store.sqlite import SQLiteStore
-from icaldav.store.types import LocalStore, LockConflictError, NewLock
+from icaldav.store.types import (
+    CalendarResource,
+    CollectionPath,
+    LocalStore,
+    LockConflictError,
+    NewLock,
+    ResourcePath,
+)
 
 
 @pytest.fixture(params=["memory", "sqlite"])
@@ -143,3 +150,80 @@ async def test_lock_lazy_expiration_on_read_and_write() -> None:
         assert fresh.token == "urn:uuid:fresh"
     finally:
         await store.close()
+
+
+async def test_get_locks_in_subtree_root_isolation_and_expiry() -> None:
+    store = SQLiteStore(":memory:")
+    try:
+        r_lock = await store.create_lock(
+            NewLock("urn:uuid:r0", "/", "exclusive", "0", 60)
+        )
+        c1_lock = await store.create_lock(
+            NewLock("urn:uuid:c1", "/cal/ev.ics", "exclusive", "0", 60)
+        )
+        c2_lock = await store.create_lock(
+            NewLock("urn:uuid:c2", "/cal2/ev.ics", "exclusive", "0", 60)
+        )
+        await store.create_lock(
+            NewLock("urn:uuid:exp", "/cal/old.ics", "exclusive", "0", 10)
+        )
+        async with store._acquire(write=True) as conn:
+            await conn.execute(
+                "UPDATE locks SET expires_at = ? WHERE token = ?",
+                (time.time() - 5.0, "urn:uuid:exp"),
+            )
+
+        assert {lk.token for lk in await store.get_locks_in_subtree("/")} == {
+            r_lock.token,
+            c1_lock.token,
+            c2_lock.token,
+        }
+        assert [lk.token for lk in await store.get_locks_in_subtree("/cal")] == [
+            c1_lock.token
+        ]
+    finally:
+        await store.close()
+
+
+async def test_delete_copy_move_lock_cleanup(store: LocalStore) -> None:
+    cal = CollectionPath.parse("/cal")
+    cal2 = CollectionPath.parse("/cal2")
+    await store.create_collection(cal)
+    await store.create_collection(cal2)
+    a = ResourcePath.parse("/cal/a.ics")
+    b = ResourcePath.parse("/cal/b.ics")
+    c = ResourcePath.parse("/cal2/c.ics")
+    await store.save_resource(CalendarResource(a, "e1", "ics-a", "u1"))
+    await store.save_resource(CalendarResource(b, "e2", "ics-b", "u2"))
+    await store.save_resource(CalendarResource(c, "e3", "ics-c", "u3"))
+
+    await store.create_lock(NewLock("urn:uuid:col0", "/cal", "exclusive", "0", 60))
+    await store.create_lock(NewLock("urn:uuid:a", "/cal/a.ics", "exclusive", "0", 60))
+    await store.create_lock(NewLock("urn:uuid:b", "/cal/b.ics", "exclusive", "0", 60))
+    await store.create_lock(NewLock("urn:uuid:c", "/cal2/c.ics", "exclusive", "0", 60))
+    await store.create_lock(
+        NewLock("urn:uuid:other", "/cal2/other.ics", "exclusive", "0", 60)
+    )
+    await store.create_lock(NewLock("urn:uuid:root0", "/", "exclusive", "0", 60))
+
+    # COPY preserves destination lock and does not duplicate source lock
+    assert await store.copy_resource(a, c, overwrite=True) is True
+    assert [lk.token for lk in await store.get_locks_in_scope(c)] == ["urn:uuid:c"]
+
+    # MOVE drops source lock and preserves destination lock
+    assert await store.move_resource(a, c, overwrite=True) is True
+    assert await store.get_lock("urn:uuid:a") is None
+    assert [lk.token for lk in await store.get_locks_in_scope(c)] == ["urn:uuid:c"]
+
+    # Deleting resource removes its direct lock while keeping parent collection lock
+    assert await store.delete_resource(b) is True
+    assert await store.get_lock("urn:uuid:b") is None
+    assert await store.get_lock("urn:uuid:col0") is not None
+
+    # Deleting collection removes collection and descendant locks without touching / or /cal2
+    await store.create_lock(NewLock("urn:uuid:d", "/cal/d.ics", "exclusive", "0", 60))
+    assert await store.delete_collection(cal) is True
+    assert await store.get_lock("urn:uuid:col0") is None
+    assert await store.get_lock("urn:uuid:d") is None
+    assert await store.get_lock("urn:uuid:other") is not None
+    assert await store.get_lock("urn:uuid:root0") is not None

@@ -558,6 +558,12 @@ class LocalStore(Protocol):
         """Return all active direct and ancestor Depth:infinity locks covering `path`."""
         ...
 
+    async def get_locks_in_subtree(
+        self, path: CollectionPath | ResourcePath | str
+    ) -> list[LockRecord]:
+        """Return all active locks rooted at or strictly beneath `path`."""
+        ...
+
     async def refresh_lock(
         self,
         token: str,

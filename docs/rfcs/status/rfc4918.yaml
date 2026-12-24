@@ -69,7 +69,7 @@ sections:
         summary: "Must delete specified calendar resource or collection."
         status: "implemented"
         maturity: "production_grade"
-        details: "DELETE removes calendar object resources (with ETag preconditions) and calendar collections (with DAV:unbind on '/', Depth: infinity enforcement, If-Match/If-None-Match checks, and atomic cleanup of resources, tombstones, properties, and ACLs); verified by unit and compliance tests. Tracked follow-ups: 404 on subsequent PROPFIND of deleted collections (#168); WebDAV locking is out of scope (#137 / REQ-4918-9.10-1)."
+        details: "DELETE removes calendar object resources (with ETag preconditions) and calendar collections (with DAV:unbind on '/', Depth: infinity enforcement, If-Match/If-None-Match checks, write-lock enforcement, and atomic cleanup of resources, tombstones, properties, ACLs, and locks); verified by unit and compliance tests. Tracked follow-ups: 404 on subsequent PROPFIND of deleted collections (#168)."
 
   - id: "9.7"
     title: "PUT Method"
@@ -117,19 +117,20 @@ sections:
     requirements:
       - id: "REQ-4918-9.10-1"
         summary: "Must support WebDAV Level 2 resource locking."
-        status: "partially_implemented"
+        status: "implemented"
         maturity: "prototype"
         invariants: ["I-LOCK-001", "I-LOCK-002", "I-LOCK-003", "I-LOCK-004"]
-        details: "Part 1 implemented: SQLite locks table with transactional conflict checks and lazy expiry, engine/xml lock codecs, protected DAV:supportedlock and DAV:lockdiscovery properties, OPTIONS DAV: 1, 2, and LOCK/UNLOCK lifecycle handlers (I-LOCK-001, I-LOCK-002 passing). Part 2 pending (#138): full If header evaluation, write-lock enforcement on PUT/PROPPATCH/DELETE/COPY/MOVE, atomic 207 descendant conflicts, and DELETE/COPY/MOVE lock cleanup (I-LOCK-003, I-LOCK-004)."
+        details: "WebDAV Level 2 locking implemented: SQLite locks table with transactional conflict checks and lazy expiry, engine/xml lock codecs, protected DAV:supportedlock and DAV:lockdiscovery properties, OPTIONS DAV: 1, 2, LOCK/UNLOCK lifecycle handlers, write-lock enforcement on PUT/PROPPATCH/DELETE/COPY/MOVE/MKCOL/MKCALENDAR (423 + DAV:lock-token-submitted, creator check), atomic Depth: infinity 207 Multi-Status descendant conflict responses, and DELETE/COPY/MOVE lock cleanup (I-LOCK-001..004 passing). Calendar unmapped-URL LOCK remains intentionally rejected per RFC 4791 §4.2/§5.3.2; LOCK Depth: infinity descendant ACL 403 checks are not yet implemented."
 
   - id: "10.4"
     title: "If Header"
     requirements:
       - id: "REQ-4918-10.4-1"
         summary: "Must parse and evaluate WebDAV If conditional request header (state tokens and ETags)."
-        status: "not_implemented"
-        maturity: "not_implemented"
-        details: "HTTP If-Match/If-None-Match are enforced, but WebDAV If header (tagged/no-tag lists) is not yet implemented."
+        status: "partially_implemented"
+        maturity: "prototype"
+        invariants: ["I-LOCK-003"]
+        details: "RFC 4918 §10.4 If header parser/evaluator (icaldav/engine/if_header.py) and server enforcement (icaldav/server/locks.py) handle No-tag-list and Tagged-list clauses, conjunction/disjunction, strong ETag comparison, unmapped URLs, submitted-token collection, and DAV:read ACL checks on foreign Resource-Tags across GET, PUT, PROPPATCH, DELETE, COPY, MOVE, MKCOL, MKCALENDAR, and LOCK create (LOCK refresh continues using §9.10.2 single-token parsing). Omitted methods: PROPFIND, REPORT, ACL, OPTIONS, and UNLOCK do not yet evaluate If headers."
 
   - id: "15.2"
     title: "DAV:displayname Property"
