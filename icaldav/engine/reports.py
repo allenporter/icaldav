@@ -111,9 +111,20 @@ async def evaluate_calendar_query(
     depth: str,
     allowed_hrefs: Collection[str] | None = None,
     resources: Sequence[CalendarResource] | None = None,
+    default_tz: tzinfo | None = None,
 ) -> ReportMultiStatus:
     """Evaluate a calendar-query component filter tree against collection resources."""
     validate_comp_filter(query.comp_filter)
+    # Validate request-scoped <CALDAV:timezone> before the Depth: 0 early return (§7.8).
+    resolved_tz = (
+        default_tz
+        if default_tz is not None
+        else (
+            parse_calendar_timezone(query.timezone)
+            if query.timezone is not None
+            else None
+        )
+    )
     if depth == "0":
         return ReportMultiStatus(responses=[])
 
@@ -122,7 +133,8 @@ async def evaluate_calendar_query(
     )
     if allowed_hrefs is not None:
         all_resources = [r for r in all_resources if r.href in allowed_hrefs]
-    default_tz = await _resolve_collection_default_tz(store, collection)
+    if resolved_tz is None:
+        resolved_tz = await _resolve_collection_default_tz(store, collection)
 
     include_etag = (
         PropertyTag(DAV, DavProp.GETETAG) in query.props if query.props else True
@@ -135,7 +147,7 @@ async def evaluate_calendar_query(
             _match_calendar_resources,
             resource_snapshot,
             query.comp_filter,
-            default_tz,
+            resolved_tz,
             include_data,
         )
         if resource_snapshot

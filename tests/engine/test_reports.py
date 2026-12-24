@@ -20,6 +20,7 @@ from icaldav.engine.reports import (
     evaluate_free_busy_query,
     evaluate_sync_collection,
 )
+from icaldav.engine.validation import InvalidCalendarTimezoneError
 from icaldav.store.memory import MemoryStore
 from icaldav.store.types import (
     CalendarResource,
@@ -296,3 +297,88 @@ async def test_evaluate_free_busy_collections_per_tz_and_oversized_range(
             ),
         )
     get_props.assert_not_awaited()
+
+
+async def test_evaluate_calendar_query_timezone_override_and_validation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Request timezone overrides collection timezone (skipping get_properties) and rejects invalid payloads at Depth: 0."""
+    store = MemoryStore()
+    await store.create_collection("/tz")
+    await store.set_properties(
+        "/tz",
+        {
+            PropertyTag(CALDAV, "calendar-timezone"): (
+                "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n"
+                "BEGIN:VTIMEZONE\r\nTZID:America/New_York\r\n"
+                "BEGIN:STANDARD\r\nDTSTART:19701101T020000\r\n"
+                "TZOFFSETFROM:-0400\r\nTZOFFSETTO:-0500\r\nEND:STANDARD\r\n"
+                "END:VTIMEZONE\r\nEND:VCALENDAR\r\n"
+            )
+        },
+    )
+    tokyo_vtz = (
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n"
+        "BEGIN:VTIMEZONE\r\nTZID:Asia/Tokyo\r\n"
+        "BEGIN:STANDARD\r\nDTSTART:19700101T000000\r\n"
+        "TZOFFSETFROM:+0900\r\nTZOFFSETTO:+0900\r\nEND:STANDARD\r\n"
+        "END:VTIMEZONE\r\nEND:VCALENDAR\r\n"
+    )
+    floating_ics = (
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:fl-1\r\n"
+        "DTSTART:20260115T100000\r\nDTEND:20260115T110000\r\nEND:VEVENT\r\nEND:VCALENDAR"
+    )
+    await store.save_resource(
+        CalendarResource(
+            path=ResourcePath.parse("/tz/fl.ics"), etag="e1", ics_data=floating_ics
+        )
+    )
+    # 10:00–11:00 JST = 01:00–02:00Z; 10:00–11:00 EST = 15:00–16:00Z.
+    jst_filter = CompFilter(
+        name="VCALENDAR",
+        comp_filters=[
+            CompFilter(
+                name="VEVENT",
+                time_range=TimeRange(start="20260115T003000Z", end="20260115T023000Z"),
+            )
+        ],
+    )
+    est_filter = CompFilter(
+        name="VCALENDAR",
+        comp_filters=[
+            CompFilter(
+                name="VEVENT",
+                time_range=TimeRange(start="20260115T150000Z", end="20260115T153000Z"),
+            )
+        ],
+    )
+    fallback_miss = await evaluate_calendar_query(
+        store, CollectionPath("/tz"), CalendarQuery(comp_filter=jst_filter), depth="1"
+    )
+    assert fallback_miss.responses == []
+    fallback_hit = await evaluate_calendar_query(
+        store, CollectionPath("/tz"), CalendarQuery(comp_filter=est_filter), depth="1"
+    )
+    assert [r.href for r in fallback_hit.responses] == ["/tz/fl.ics"]
+
+    get_props = AsyncMock(return_value={})
+    monkeypatch.setattr(store, "get_properties", get_props)
+    override_res = await evaluate_calendar_query(
+        store,
+        CollectionPath("/tz"),
+        CalendarQuery(comp_filter=jst_filter, timezone=tokyo_vtz),
+        depth="1",
+    )
+    assert [r.href for r in override_res.responses] == ["/tz/fl.ics"]
+    get_props.assert_not_awaited()
+
+    get_resources = AsyncMock(return_value=[])
+    monkeypatch.setattr(store, "get_resources", get_resources)
+    with pytest.raises(InvalidCalendarTimezoneError):
+        await evaluate_calendar_query(
+            store,
+            CollectionPath("/tz"),
+            CalendarQuery(comp_filter=jst_filter, timezone="NOT-ICALENDAR"),
+            depth="0",
+        )
+    get_resources.assert_not_awaited()

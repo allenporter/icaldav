@@ -238,7 +238,7 @@ sections:
         summary: "Must parse <CALDAV:calendar-query> REPORT request XML body."
         status: "partially_implemented"
         maturity: "prototype"
-        details: "parse_calendar_query parses comp-filter, prop-filter, param-filter, is-not-defined, text-match, time-range, and DAV:prop; Clark-notation namespace matching (#208), <DAV:allprop/>/<DAV:propname/>, and <CALDAV:timezone> (#242) are not yet supported."
+        details: "parse_calendar_query parses comp-filter, prop-filter, param-filter, is-not-defined, text-match, time-range, CALDAV:timezone, and DAV:prop; Clark-notation namespace matching (#208) and <DAV:allprop/>/<DAV:propname/> are not yet supported."
 
       - id: "REQ-4791-7.8-2"
         summary: "Must evaluate component, property, parameter, text-match, is-not-defined, and UTC time-range filter conditions with CALDAV:valid-filter validation."
@@ -284,10 +284,11 @@ sections:
     title: "CALDAV:timezone XML Element (§7.3, §9.8)"
     requirements:
       - id: "REQ-4791-9.8-1"
-        summary: "Must support request-scoped <CALDAV:timezone> in calendar-query REPORT for floating/DATE time-range resolution."
-        status: "not_implemented"
-        maturity: "not_implemented"
-        details: "Collection CALDAV:calendar-timezone fallback is implemented; per-request <CALDAV:timezone> override is tracked in #242."
+        summary: "Must resolve floating DATE-TIME and DATE values via <CALDAV:timezone> (or CALDAV:calendar-timezone fallback) in calendar-query and via CALDAV:calendar-timezone in free-busy-query."
+        status: "implemented"
+        maturity: "production_grade"
+        invariants: ["I-QUERY-007", "I-FREEBUSY-001"]
+        details: "parse_calendar_query captures optional single #PCDATA <CALDAV:timezone> (400 on duplicate or child XML); ReportHandler and evaluate_calendar_query validate it via parse_calendar_timezone after ACL/collection checks (403 <C:valid-calendar-data/> on invalid payloads, including Depth: 0) and override CALDAV:calendar-timezone when present, falling back to CALDAV:calendar-timezone or UTC when omitted. free-busy-query resolves floating/DATE values using each collection's CALDAV:calendar-timezone."
 
   - id: "9.9"
     covers: ["7.4"]

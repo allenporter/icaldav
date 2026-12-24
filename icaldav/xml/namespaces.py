@@ -238,6 +238,9 @@ class CalDavFilterTag(StrEnum):
     TIME_RANGE = "time-range"
     """UTC half-open [start, end) temporal overlap constraint. RFC 4791 §9.9."""
 
+    TIMEZONE = "timezone"
+    """Request-scoped VTIMEZONE for floating/DATE resolution in calendar-query. RFC 4791 §9.8."""
+
 
 class DavPrivilege(StrEnum):
     """Standard WebDAV ACL privilege local tag names (RFC 3744 §3)."""

@@ -98,6 +98,7 @@ _CALDAV_TEXT_MATCH = qname(CALDAV, CalDavFilterTag.TEXT_MATCH)
 _CALDAV_PARAM_FILTER = qname(CALDAV, CalDavFilterTag.PARAM_FILTER)
 _CALDAV_PROP_FILTER = qname(CALDAV, CalDavFilterTag.PROP_FILTER)
 _CALDAV_COMP_FILTER = qname(CALDAV, CalDavFilterTag.COMP_FILTER)
+_CALDAV_TIMEZONE = qname(CALDAV, CalDavFilterTag.TIMEZONE)
 _CALDAV_CALENDAR_DATA = qname(CALDAV, CalDavProp.CALENDAR_DATA)
 
 _DAV_PROPERTY = qname(DAV, "property")
@@ -273,12 +274,19 @@ def parse_calendar_query(xml_bytes: bytes) -> CalendarQuery:
             if comp_filter_elem is not None:
                 comp_filter = _parse_comp_filter(comp_filter_elem)
 
+    tz_elem = optional_single_child(root, _CALDAV_TIMEZONE, "CALDAV:timezone")
+    timezone: str | None = None
+    if tz_elem is not None:
+        if len(tz_elem) != 0:
+            raise ValueError("CALDAV:timezone must contain only PCDATA")
+        timezone = tz_elem.text or ""
+
     if comp_filter is None:
         raise ValueError(
             "calendar-query REPORT missing required <C:filter>/<C:comp-filter>"
         )
 
-    return CalendarQuery(props=props, comp_filter=comp_filter)
+    return CalendarQuery(props=props, comp_filter=comp_filter, timezone=timezone)
 
 
 def parse_calendar_multiget(
