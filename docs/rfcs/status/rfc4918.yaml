@@ -13,8 +13,10 @@ non_applicable_sections:
     reason: "Server does not emit 3xx redirect entries inside Multi-Status; client handling is client-only."
   - id: "15.3"
     reason: "GET does not emit Content-Language, so DAV:getcontentlanguage MUST is not triggered."
-  - id: "25.2"
-    reason: "Informative references and client lock-null notes."
+  - id: "D"
+    reason: "Deprecated RFC 2518 lock-null resource model; MUST applies only to clients handling legacy servers."
+  - id: "E"
+    reason: "Client-side guidance for triggering authentication challenges (quotes RFC 2617 WWW-Authenticate requirement)."
 sections:
   - id: "4.1"
     covers: ["4.3", "8.2", "8.3", "13", "14.3", "14.5", "14.7", "14.17", "14.18", "14.22", "14.24", "16", "17", "19"]
@@ -166,8 +168,8 @@ sections:
         details: "Collection MOVE is not routed in CalDavRouter."
 
   - id: "9.10"
-    covers: ["6.1", "6.2", "6.4", "6.5", "6.6", "6.7", "6.8", "7", "7.3", "7.4", "7.5", "7.6", "7.7", "9.10.1", "9.10.2", "9.10.3", "9.10.4", "9.10.5", "9.10.6", "9.11", "10.5", "10.7", "15.8", "15.10"]
-    title: "LOCK and UNLOCK Methods (§6–§7, §9.10–§9.11, §10.5, §10.7, §15.8, §15.10)"
+    covers: ["6.1", "6.2", "6.4", "6.5", "6.6", "6.7", "6.8", "7", "7.3", "7.4", "7.5", "7.6", "7.7", "9.10.1", "9.10.2", "9.10.3", "9.10.4", "9.10.5", "9.10.6", "9.11", "10.5", "10.7", "15.8", "15.10", "C"]
+    title: "LOCK and UNLOCK Methods (§6–§7, §9.10–§9.11, §10.5, §10.7, §15.8, §15.10, Appendix C)"
     requirements:
       - id: "REQ-4918-9.10-1"
         summary: "Must support WebDAV Level 2 resource locking."

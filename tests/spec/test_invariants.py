@@ -25,7 +25,13 @@ from .invariant_registry import (
     is_weak_etag,
 )
 from .invariant_schema import InvariantExample, SpecInvariant, load_all_invariants
-from .oracle_policy import ICALDAV_SERVER_POLICY, PolicyConfig, policy_from_modes
+from .oracle_policy import (
+    ICALDAV_SERVER_POLICY,
+    PolicyConfig,
+    PutEtagMode,
+    policy_from_modes,
+    single_axis_policies,
+)
 
 ALL_INVARIANTS = load_all_invariants()
 
@@ -44,16 +50,65 @@ def test_invariants_loaded_and_bidirectionally_registered() -> None:
 
 
 def test_all_policy_config_modes_exercised_by_json_examples() -> None:
-    """Every StrEnum policy mode in PolicyConfig MUST be covered by at least one JSON example."""
-    all_modes = {f.name for f in fields(PolicyConfig) if isinstance(f.default, StrEnum)}
-    covered_modes = {
-        mode
-        for inv in ALL_INVARIANTS
-        for ex in (*inv.positive_examples, *inv.negative_examples)
-        for mode in ex.policy_modes
-    }
-    uncovered = sorted(all_modes - covered_modes)
-    assert not uncovered, f"Uncovered policy modes: {uncovered}"
+    """Every enum option of every `PolicyConfig` `StrEnum` mode MUST be exercised by JSON examples."""
+    invs_by_mode: dict[str, list[SpecInvariant]] = {}
+    for inv in ALL_INVARIANTS:
+        modes_used = {
+            mode
+            for ex in (*inv.positive_examples, *inv.negative_examples)
+            for mode in ex.policy_modes
+        }
+        for mode in modes_used:
+            invs_by_mode.setdefault(mode, []).append(inv)
+
+    uncovered: list[str] = []
+    for field in fields(PolicyConfig):
+        if not isinstance(field.default, StrEnum):
+            continue
+        enum_cls = type(field.default)
+        exercised: set[StrEnum] = set()
+        for inv in invs_by_mode.get(field.name, []):
+            for ex in (*inv.positive_examples, *inv.negative_examples):
+                policy = policy_from_modes(ex.policy_modes)
+                exercised.add(getattr(policy, field.name))
+        uncovered.extend(
+            f"{field.name}={option.value}"
+            for option in enum_cls
+            if option not in exercised
+        )
+    assert not uncovered, f"Uncovered policy mode options: {uncovered}"
+
+
+@pytest.mark.parametrize(
+    "base",
+    [
+        pytest.param(ICALDAV_SERVER_POLICY, id="default-base"),
+        pytest.param(
+            PolicyConfig(put_etag_mode=PutEtagMode.OMIT_ALLOWED), id="custom-base"
+        ),
+    ],
+)
+def test_single_axis_policies_cover_every_mode_option(base: PolicyConfig) -> None:
+    """`single_axis_policies` yields `base` plus one single-field flip per non-base option."""
+    str_enum_fields = [
+        f for f in fields(PolicyConfig) if isinstance(f.default, StrEnum)
+    ]
+    expected_count = 1 + sum(len(type(f.default)) - 1 for f in str_enum_fields)
+
+    policies = single_axis_policies(base)
+    assert policies[0] == base
+    assert len(policies) == expected_count
+    for variant in policies[1:]:
+        diffs = [
+            f.name
+            for f in fields(PolicyConfig)
+            if getattr(variant, f.name) != getattr(base, f.name)
+        ]
+        assert len(diffs) == 1
+    for field in str_enum_fields:
+        enum_cls = type(field.default)
+        seen = {getattr(policy, field.name) for policy in policies}
+        assert seen == set(enum_cls)
 
 
 def _positive_params() -> list[Any]:
