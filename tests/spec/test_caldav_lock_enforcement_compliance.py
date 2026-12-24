@@ -130,9 +130,7 @@ async def _provision_if_resources(
         uids_by_path[path] = uid
         if "etag" in spec:
             placeholder_etag = spec["etag"]
-            assert placeholder_etag not in etag_map, (
-                f"Duplicate placeholder ETag {placeholder_etag!r} in before.resources"
-            )
+            assert placeholder_etag not in etag_map, f"Duplicate {placeholder_etag!r}"
             etag_map[placeholder_etag] = real_etag
         placeholder_tokens = list(spec.get("tokens") or [])
         scope = "exclusive" if len(placeholder_tokens) == 1 else "shared"
@@ -148,9 +146,7 @@ async def _provision_if_resources(
             tok_hdr = lock_resp.header("Lock-Token")
             assert tok_hdr is not None
             real_tok = tok_hdr[1:-1]
-            assert placeholder_tok not in token_map, (
-                f"Duplicate placeholder lock token {placeholder_tok!r} in before.resources"
-            )
+            assert placeholder_tok not in token_map, f"Duplicate {placeholder_tok!r}"
             token_map[placeholder_tok] = real_tok
             real_tokens.append(real_tok)
         real_resources[path] = {
