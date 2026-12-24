@@ -11,7 +11,8 @@ from __future__ import annotations
 
 from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass, field
-from urllib.parse import SplitResult, unquote, urlsplit
+from typing import Literal
+from urllib.parse import SplitResult, unquote
 
 from icaldav.engine.acl import (
     DEFAULT_SUPPORTED_PRIVILEGES,
@@ -19,6 +20,8 @@ from icaldav.engine.acl import (
     default_owner_acl,
     deserialize_acl,
     evaluate_privileges,
+    normalized_origin,
+    parse_safe_href,
 )
 from icaldav.engine.lock import SUPPORTED_LOCKS
 from icaldav.engine.models import (
@@ -32,6 +35,8 @@ from icaldav.engine.models import (
     PropstatBlock,
     ResourceKind,
     ResourceTarget,
+    SearchCriteria,
+    SpecialPropertyValue,
     WebDavMultiStatus,
     WebDavResourceStatus,
 )
@@ -63,12 +68,25 @@ type _PropertyResolver = Callable[[ResourceTarget], BasePropertyValue | None]
 MAX_EXPAND_PROPERTY_EXPANSIONS = 1024
 """Maximum total href expansion occurrences evaluated in a single DAV:expand-property REPORT."""
 
-_DEFAULT_PORTS: dict[str, int] = {"http": 80, "https": 443}
 _ACL_TAG = PropertyTag(DAV, DavProp.ACL)
 _CUPS_TAG = PropertyTag(DAV, DavProp.CURRENT_USER_PRIVILEGE_SET)
 _READ_PRIV = PropertyTag(DAV, DavPrivilege.READ)
 _READ_ACL_PRIV = PropertyTag(DAV, DavPrivilege.READ_ACL)
 _READ_CUPS_PRIV = PropertyTag(DAV, DavPrivilege.READ_CURRENT_USER_PRIVILEGE_SET)
+_SEARCHABLE_PRINCIPAL_PROPS = frozenset(
+    {DavProp.DISPLAYNAME, "email", CalDavProp.CALENDAR_USER_ADDRESS_SET}
+)
+
+
+@dataclass(frozen=True)
+class PropertySpec:
+    """Metadata and optional live resolver for a WebDAV/CalDAV property."""
+
+    resolver: _PropertyResolver | None = None
+    include_in_allprop: bool = True
+    protected: bool = False
+    collection_only: bool = False
+    read_privilege: PropertyTag = _READ_PRIV
 
 
 class ExpandLimitError(ValueError):
@@ -105,21 +123,29 @@ def _principal_subject(ctx: ResourceTarget) -> PrincipalInfo | None:
     return ctx.principal
 
 
-def _resolve_owner(ctx: ResourceTarget) -> str:
-    return ctx.owner_href or ""
+def _parse_acl(raw: str | None) -> tuple[AccessControlEntry, ...] | None:
+    """Deserialize optional ACL JSON into an immutable tuple, preserving empty ACLs."""
+    return tuple(deserialize_acl(raw)) if raw is not None else None
+
+
+def _resolve_owner(
+    ctx: ResourceTarget,
+) -> str | Literal[SpecialPropertyValue.EMPTY_HREF]:
+    return ctx.owner_href if ctx.owner_href else SpecialPropertyValue.EMPTY_HREF
 
 
 def _resolve_acl(ctx: ResourceTarget) -> list[AccessControlEntry]:
-    if ctx.acl_json is not None:
-        return deserialize_acl(ctx.acl_json)
-    return default_owner_acl(_resolve_owner(ctx) or None)
+    if ctx.acl is not None:
+        return list(ctx.acl)
+    return default_owner_acl(ctx.owner_href or None)
 
 
 def _resolve_current_user_privilege_set(ctx: ResourceTarget) -> list[PropertyTag]:
+    aces = ctx.acl if ctx.acl is not None else default_owner_acl(ctx.owner_href or None)
     return evaluate_privileges(
-        _resolve_acl(ctx),
+        aces,
         current_principal_href=ctx.principal_path,
-        owner_href=_resolve_owner(ctx) or None,
+        owner_href=ctx.owner_href or None,
         resource_href=ctx.href,
     )
 
@@ -159,99 +185,148 @@ def _resolve_calendar_user_address_set(ctx: ResourceTarget) -> str | None:
     return subject.email if subject else None
 
 
-RESOLVER_REGISTRY: dict[PropertyTag, _PropertyResolver] = {
-    PropertyTag(DAV, DavProp.RESOURCETYPE): lambda ctx: list(
-        _RESOURCETYPE_BY_KIND.get(ctx.kind, ())
+PROPERTY_SPECS: dict[PropertyTag, PropertySpec] = {
+    PropertyTag(DAV, DavProp.RESOURCETYPE): PropertySpec(
+        resolver=lambda ctx: list(_RESOURCETYPE_BY_KIND.get(ctx.kind, ())),
+        protected=True,
     ),
-    PropertyTag(DAV, DavProp.GETETAG): lambda ctx: ctx.etag,
-    PropertyTag(DAV, DavProp.CURRENT_USER_PRINCIPAL): lambda ctx: (
-        ctx.current_user_principal
+    PropertyTag(DAV, DavProp.GETETAG): PropertySpec(
+        resolver=lambda ctx: ctx.etag,
+        protected=True,
     ),
-    PropertyTag(DAV, DavProp.PRINCIPAL_URL): _resolve_principal_url,
-    PropertyTag(DAV, DavProp.OWNER): _resolve_owner,
-    PropertyTag(DAV, DavProp.GROUP): lambda _ctx: "",
-    PropertyTag(DAV, DavProp.SUPPORTED_PRIVILEGE_SET): lambda _ctx: list(
-        DEFAULT_SUPPORTED_PRIVILEGES
+    PropertyTag(DAV, DavProp.CURRENT_USER_PRINCIPAL): PropertySpec(
+        resolver=lambda ctx: ctx.current_user_principal,
+        protected=True,
     ),
-    PropertyTag(
-        DAV, DavProp.CURRENT_USER_PRIVILEGE_SET
-    ): _resolve_current_user_privilege_set,
-    PropertyTag(DAV, DavProp.ACL): _resolve_acl,
-    PropertyTag(DAV, DavProp.ACL_RESTRICTIONS): lambda _ctx: [],
-    PropertyTag(DAV, DavProp.INHERITED_ACL_SET): lambda _ctx: [],
-    PropertyTag(DAV, DavProp.PRINCIPAL_COLLECTION_SET): lambda _ctx: ["/principals/"],
-    PropertyTag(DAV, DavProp.SUPPORTED_REPORT_SET): _resolve_supported_report_set,
-    PropertyTag(DAV, DavProp.SYNC_TOKEN): lambda ctx: ctx.sync_token,
-    PropertyTag(DAV, DavProp.SUPPORTEDLOCK): lambda _ctx: list(SUPPORTED_LOCKS),
-    PropertyTag(DAV, DavProp.LOCKDISCOVERY): lambda ctx: list(ctx.active_locks),
-    PropertyTag(DAV, DavProp.DISPLAYNAME): _resolve_displayname,
-    PropertyTag(CALDAV, CalDavProp.CALENDAR_HOME_SET): _resolve_calendar_home_set,
-    PropertyTag(
-        CALDAV, CalDavProp.CALENDAR_USER_ADDRESS_SET
-    ): _resolve_calendar_user_address_set,
-    PropertyTag(CALDAV, CalDavProp.SUPPORTED_CALENDAR_COMPONENT_SET): (
-        lambda ctx: (
+    PropertyTag(DAV, DavProp.PRINCIPAL_URL): PropertySpec(
+        resolver=_resolve_principal_url,
+        protected=True,
+    ),
+    PropertyTag(DAV, DavProp.OWNER): PropertySpec(
+        resolver=_resolve_owner,
+        include_in_allprop=False,
+        protected=True,
+    ),
+    PropertyTag(DAV, DavProp.GROUP): PropertySpec(
+        resolver=lambda _ctx: SpecialPropertyValue.EMPTY_HREF,
+        include_in_allprop=False,
+        protected=True,
+    ),
+    PropertyTag(DAV, DavProp.SUPPORTED_PRIVILEGE_SET): PropertySpec(
+        resolver=lambda _ctx: list(DEFAULT_SUPPORTED_PRIVILEGES),
+        include_in_allprop=False,
+        protected=True,
+    ),
+    PropertyTag(DAV, DavProp.CURRENT_USER_PRIVILEGE_SET): PropertySpec(
+        resolver=_resolve_current_user_privilege_set,
+        include_in_allprop=False,
+        protected=True,
+        read_privilege=_READ_CUPS_PRIV,
+    ),
+    PropertyTag(DAV, DavProp.ACL): PropertySpec(
+        resolver=_resolve_acl,
+        include_in_allprop=False,
+        protected=True,
+        read_privilege=_READ_ACL_PRIV,
+    ),
+    PropertyTag(DAV, DavProp.ACL_RESTRICTIONS): PropertySpec(
+        resolver=lambda _ctx: [],
+        include_in_allprop=False,
+        protected=True,
+    ),
+    PropertyTag(DAV, DavProp.INHERITED_ACL_SET): PropertySpec(
+        resolver=lambda _ctx: [],
+        include_in_allprop=False,
+        protected=True,
+    ),
+    PropertyTag(DAV, DavProp.PRINCIPAL_COLLECTION_SET): PropertySpec(
+        resolver=lambda _ctx: ["/principals/"],
+        include_in_allprop=False,
+        protected=True,
+    ),
+    PropertyTag(DAV, DavProp.SUPPORTED_REPORT_SET): PropertySpec(
+        resolver=_resolve_supported_report_set,
+        protected=True,
+    ),
+    PropertyTag(DAV, DavProp.SYNC_TOKEN): PropertySpec(
+        resolver=lambda ctx: ctx.sync_token,
+        protected=True,
+    ),
+    PropertyTag(DAV, DavProp.SUPPORTEDLOCK): PropertySpec(
+        resolver=lambda _ctx: list(SUPPORTED_LOCKS),
+        protected=True,
+    ),
+    PropertyTag(DAV, DavProp.LOCKDISCOVERY): PropertySpec(
+        resolver=lambda ctx: list(ctx.active_locks),
+        protected=True,
+    ),
+    PropertyTag(DAV, DavProp.DISPLAYNAME): PropertySpec(
+        resolver=_resolve_displayname,
+    ),
+    PropertyTag(CALDAV, CalDavProp.CALENDAR_HOME_SET): PropertySpec(
+        resolver=_resolve_calendar_home_set,
+        protected=True,
+    ),
+    PropertyTag(CALDAV, CalDavProp.CALENDAR_USER_ADDRESS_SET): PropertySpec(
+        resolver=_resolve_calendar_user_address_set,
+        protected=True,
+    ),
+    PropertyTag(CALDAV, CalDavProp.SUPPORTED_CALENDAR_COMPONENT_SET): PropertySpec(
+        resolver=lambda ctx: (
             list(DEFAULT_SUPPORTED_COMPONENTS)
             if ctx.kind == ResourceKind.CALENDAR
             else None
-        )
+        ),
+        protected=True,
     ),
-    PropertyTag(CALDAV, CalDavProp.MAX_RESOURCE_SIZE): (
-        lambda ctx: (
+    PropertyTag(CALDAV, CalDavProp.MAX_RESOURCE_SIZE): PropertySpec(
+        resolver=lambda ctx: (
             str(ctx.max_resource_size)
             if ctx.kind == ResourceKind.CALENDAR and ctx.max_resource_size is not None
             else None
-        )
+        ),
+        include_in_allprop=False,
+        protected=True,
     ),
-    PropertyTag(CALSERVER, CalServerProp.GETCTAG): (
-        lambda ctx: (
+    PropertyTag(CALSERVER, CalServerProp.GETCTAG): PropertySpec(
+        resolver=lambda ctx: (
             f'"ctag-{ctx.sync_token or "default"}"'
             if ctx.kind == ResourceKind.CALENDAR
             else None
-        )
+        ),
+        protected=True,
+    ),
+    PropertyTag(CALDAV, CalDavProp.CALENDAR_DESCRIPTION): PropertySpec(
+        include_in_allprop=False,
+        collection_only=True,
+    ),
+    PropertyTag(CALDAV, CalDavProp.CALENDAR_TIMEZONE): PropertySpec(
+        include_in_allprop=False,
+        collection_only=True,
     ),
 }
 
 
-_ALLPROP_EXCLUDED_PROPS = frozenset(
-    {
-        PropertyTag(DAV, DavProp.OWNER),
-        PropertyTag(DAV, DavProp.GROUP),
-        PropertyTag(DAV, DavProp.SUPPORTED_PRIVILEGE_SET),
-        PropertyTag(DAV, DavProp.CURRENT_USER_PRIVILEGE_SET),
-        PropertyTag(DAV, DavProp.ACL),
-        PropertyTag(DAV, DavProp.ACL_RESTRICTIONS),
-        PropertyTag(DAV, DavProp.INHERITED_ACL_SET),
-        PropertyTag(DAV, DavProp.PRINCIPAL_COLLECTION_SET),
-        PropertyTag(CALDAV, CalDavProp.CALENDAR_DESCRIPTION),
-        PropertyTag(CALDAV, CalDavProp.CALENDAR_TIMEZONE),
-        PropertyTag(CALDAV, CalDavProp.MAX_RESOURCE_SIZE),
-    }
-)
-
-
 def _resolve_all_props(ctx: ResourceTarget) -> dict[PropertyTag, PropertyValue]:
     ok_props: dict[PropertyTag, PropertyValue] = {}
-    for tag, resolver in RESOLVER_REGISTRY.items():
-        if tag in _ALLPROP_EXCLUDED_PROPS:
+    for tag, spec in PROPERTY_SPECS.items():
+        if not spec.include_in_allprop or spec.resolver is None:
             continue
-        val = resolver(ctx)
+        val = spec.resolver(ctx)
         if val is not None:
             ok_props[tag] = val
     if ctx.custom_properties:
         for tag, custom_val in ctx.custom_properties.items():
-            if tag not in ok_props and tag not in _ALLPROP_EXCLUDED_PROPS:
+            spec = PROPERTY_SPECS.get(tag)
+            if tag not in ok_props and (spec is None or spec.include_in_allprop):
                 ok_props[tag] = custom_val
     return ok_props
 
 
 def _required_privilege_for_prop(tag: PropertyTag) -> PropertyTag:
     """Return the RFC 3744 Appendix B privilege required to read `tag`."""
-    if tag == _ACL_TAG:
-        return _READ_ACL_PRIV
-    if tag == _CUPS_TAG:
-        return _READ_CUPS_PRIV
-    return _READ_PRIV
+    spec = PROPERTY_SPECS.get(tag)
+    return spec.read_privilege if spec is not None else _READ_PRIV
 
 
 def required_privileges_for_props(
@@ -272,9 +347,9 @@ def _resolve_single_prop(
     ctx: ResourceTarget, tag: PropertyTag
 ) -> BasePropertyValue | None:
     """Resolve one property tag against live resolvers or stored dead properties."""
-    resolver = RESOLVER_REGISTRY.get(tag)
-    if resolver is not None:
-        val = resolver(ctx)
+    spec = PROPERTY_SPECS.get(tag)
+    if spec is not None and spec.resolver is not None:
+        val = spec.resolver(ctx)
         if val is not None:
             return val
     if ctx.custom_properties and tag in ctx.custom_properties:
@@ -285,15 +360,15 @@ def _resolve_single_prop(
 def _resolve_explicit_props(
     ctx: ResourceTarget,
     requested_props: list[PropertyTag],
-) -> tuple[dict[PropertyTag, PropertyValue], dict[PropertyTag, PropertyValue]]:
+) -> tuple[dict[PropertyTag, PropertyValue], dict[PropertyTag, PropertyValue | None]]:
     ok_props: dict[PropertyTag, PropertyValue] = {}
-    err_props: dict[PropertyTag, PropertyValue] = {}
+    err_props: dict[PropertyTag, PropertyValue | None] = {}
     for tag in requested_props:
         val = _resolve_single_prop(ctx, tag)
         if val is not None:
             ok_props[tag] = val
         else:
-            err_props[tag] = ""
+            err_props[tag] = None
     return ok_props, err_props
 
 
@@ -304,7 +379,7 @@ def _evaluate_target(
     """Evaluate properties of a target resource context, returning a structured status block."""
     if requested_props is None:
         ok_props = _resolve_all_props(ctx)
-        err_props: dict[PropertyTag, PropertyValue] = {}
+        err_props: dict[PropertyTag, PropertyValue | None] = {}
     else:
         ok_props, err_props = _resolve_explicit_props(ctx, requested_props)
 
@@ -346,7 +421,7 @@ async def _load_resource_target(
     caller: PrincipalInfo | None,
     owner_href: str | None,
     max_resource_size: int | None,
-    acl_json: str | None,
+    acl: tuple[AccessControlEntry, ...] | None,
     require_existing_collection: bool,
     include_locks: bool,
 ) -> ResourceTarget | None:
@@ -359,7 +434,7 @@ async def _load_resource_target(
             href=display_href,
             kind=ResourceKind.ROOT,
             principal=caller,
-            acl_json=acl_json,
+            acl=acl,
             owner_href=owner_href,
             active_locks=active_locks,
         )
@@ -368,7 +443,7 @@ async def _load_resource_target(
             href=display_href,
             kind=ResourceKind.COLLECTION,
             principal=caller,
-            acl_json=acl_json,
+            acl=acl,
             owner_href=owner_href,
             active_locks=active_locks,
         )
@@ -381,7 +456,7 @@ async def _load_resource_target(
             kind=ResourceKind.PRINCIPAL,
             principal=caller,
             target_principal=target_p,
-            acl_json=acl_json,
+            acl=acl,
             owner_href=owner_href,
             active_locks=active_locks,
         )
@@ -402,7 +477,7 @@ async def _load_resource_target(
             or coll_path.path.strip("/"),
             custom_properties=custom_props,
             max_resource_size=None if is_ordinary else max_resource_size,
-            acl_json=acl_json,
+            acl=acl,
             owner_href=owner_href,
             active_locks=active_locks,
         )
@@ -416,7 +491,7 @@ async def _load_resource_target(
         principal=caller,
         etag=res.etag,
         custom_properties=await store.get_properties(res_path),
-        acl_json=acl_json,
+        acl=acl,
         owner_href=owner_href,
         active_locks=active_locks,
     )
@@ -434,12 +509,13 @@ async def _build_target_context(
     max_resource_size: int | None,
     *,
     include_locks: bool,
+    include_acl: bool,
 ) -> ResourceTarget:
     """Classify `href` and load its store metadata into a ResourceTarget."""
     canonical_href = _canonicalize_local_path(href)
     if canonical_href is None:
         raise FileNotFoundError(f"Resource not found: {href}")
-    acl_json = await store.get_acl(canonical_href)
+    acl = _parse_acl(await store.get_acl(canonical_href)) if include_acl else None
     target = await _load_resource_target(
         store,
         principal_store,
@@ -448,7 +524,7 @@ async def _build_target_context(
         caller=principal,
         owner_href=owner_href,
         max_resource_size=max_resource_size,
-        acl_json=acl_json,
+        acl=acl,
         require_existing_collection=False,
         include_locks=include_locks,
     )
@@ -473,6 +549,9 @@ async def evaluate_propfind(
     include_locks = (
         query.requested_props is None or _LOCKDISCOVERY_TAG in query.requested_props
     )
+    include_acl = query.requested_props is not None and (
+        _ACL_TAG in query.requested_props or _CUPS_TAG in query.requested_props
+    )
     ctx = await _build_target_context(
         store,
         principal_store,
@@ -481,6 +560,7 @@ async def evaluate_propfind(
         owner_href,
         max_resource_size,
         include_locks=include_locks,
+        include_acl=include_acl,
     )
     responses: list[WebDavResourceStatus] = [
         _evaluate_target(ctx, query.requested_props)
@@ -496,7 +576,9 @@ async def evaluate_propfind(
             if allowed_child_hrefs is not None and res.href not in allowed_child_hrefs:
                 continue
             child_props = await store.get_properties(res.path)
-            child_acl = await store.get_acl(res.path)
+            child_acl = (
+                _parse_acl(await store.get_acl(res.path)) if include_acl else None
+            )
             child_locks = (
                 tuple(await store.get_locks_in_scope(res.path)) if include_locks else ()
             )
@@ -506,7 +588,7 @@ async def evaluate_propfind(
                 principal=principal,
                 etag=res.etag,
                 custom_properties=child_props,
-                acl_json=child_acl,
+                acl=child_acl,
                 owner_href=owner_href,
                 active_locks=child_locks,
             )
@@ -515,24 +597,70 @@ async def evaluate_propfind(
     return WebDavMultiStatus(responses=responses)
 
 
+def _searchable_principal_value(principal: PrincipalInfo, prop_tag: str) -> str | None:
+    """Return the searchable text value for `prop_tag` on `principal`, or None if absent."""
+    if prop_tag == DavProp.DISPLAYNAME:
+        return principal.display_name
+    if prop_tag in ("email", CalDavProp.CALENDAR_USER_ADDRESS_SET):
+        return principal.email
+    return None
+
+
+def _parse_search_criteria(
+    criteria: Sequence[SearchCriteria],
+) -> list[SearchCriteria] | None:
+    """Validate and trim criteria, returning None if any prop is unsearchable or match is blank."""
+    active: list[SearchCriteria] = []
+    for criterion in criteria:
+        if criterion.prop_tag not in _SEARCHABLE_PRINCIPAL_PROPS:
+            return None
+        term = criterion.match.strip()
+        if not term:
+            return None
+        active.append(SearchCriteria(prop_tag=criterion.prop_tag, match=term))
+    return active
+
+
+def _matches_criterion(principal: PrincipalInfo, criterion: SearchCriteria) -> bool:
+    val = _searchable_principal_value(principal, criterion.prop_tag)
+    return val is not None and criterion.match.casefold() in val.casefold()
+
+
 async def evaluate_principal_search(
     principal_store: PrincipalStore,
     query: PrincipalSearchQuery,
     *,
     owner_href: str | None = None,
 ) -> WebDavMultiStatus:
-    """Search principals directory matching criteria, mapping to WebDavMultiStatus."""
+    """Search principals matching all criteria (RFC 3744 §9.4 logical AND)."""
     caller = await _safe_get_principal(principal_store, query.user_id)
     principals: list[PrincipalInfo] = []
-    match_terms = [c.match for c in query.criteria if c.match]
 
-    if match_terms:
-        for term in match_terms:
-            for found_p in await principal_store.search_principals(term):
-                if found_p not in principals:
-                    principals.append(found_p)
-    elif caller is not None:
-        principals.append(caller)
+    if not query.criteria:
+        if caller is not None:
+            principals.append(caller)
+    else:
+        active_criteria = _parse_search_criteria(query.criteria)
+        if active_criteria:
+            # SQLite search_principals uses ASCII-only COLLATE NOCASE, so non-ASCII
+            # case-folding depends on rows returned by the store query.
+            candidates: list[PrincipalInfo] | None = None
+            for criterion in active_criteria:
+                found = [
+                    p
+                    for p in await principal_store.search_principals(criterion.match)
+                    if _matches_criterion(p, criterion)
+                ]
+                if candidates is None:
+                    candidates = found
+                else:
+                    matched_paths = {p.principal_path for p in found}
+                    candidates = [
+                        p for p in candidates if p.principal_path in matched_paths
+                    ]
+                if not candidates:
+                    break
+            principals = candidates or []
 
     responses = [
         _evaluate_target(
@@ -550,29 +678,13 @@ async def evaluate_principal_search(
     return WebDavMultiStatus(responses=responses)
 
 
-def normalized_origin(
-    scheme: str, host: str | None, port: int | None
-) -> tuple[str, str, int] | None:
-    """Return normalized `(scheme, host, port)` applying default HTTP/HTTPS ports."""
-    norm_scheme = scheme.lower()
-    norm_host = (host or "").lower()
-    eff_port = port if port is not None else _DEFAULT_PORTS.get(norm_scheme)
-    if not norm_scheme or not norm_host or eff_port is None:
-        return None
-    return norm_scheme, norm_host, eff_port
-
-
 def _is_same_origin_url(
     parsed: SplitResult, origin: tuple[str, str, int] | None
 ) -> bool:
     """Return True when `parsed` matches `origin` with default HTTP/HTTPS port normalization."""
     if origin is None or not parsed.netloc or not parsed.hostname:
         return False
-    try:
-        parsed_port = parsed.port
-    except ValueError:
-        return False
-    return normalized_origin(parsed.scheme, parsed.hostname, parsed_port) == origin
+    return normalized_origin(parsed.scheme, parsed.hostname, parsed.port) == origin
 
 
 def _canonicalize_local_path(raw_path: str) -> str | None:
@@ -599,19 +711,8 @@ def _canonicalize_local_path(raw_path: str) -> str | None:
 
 def _resolve_local_href(raw: str, origin: tuple[str, str, int] | None) -> str | None:
     """Resolve a path-absolute or same-origin URL to a canonical local path, or None."""
-    if (
-        not raw
-        or "?" in raw
-        or "#" in raw
-        or "\\" in raw
-        or any(ord(c) < 0x21 or ord(c) >= 0x7F for c in raw)
-    ):
-        return None
-    try:
-        parsed = urlsplit(raw)
-    except ValueError:
-        return None
-    if parsed.username is not None or parsed.password is not None:
+    parsed = parse_safe_href(raw)
+    if parsed is None:
         return None
     if parsed.scheme:
         if not _is_same_origin_url(parsed, origin):
@@ -634,14 +735,20 @@ class _ExpandState:
     origin: tuple[str, str, int] | None
     include_locks: bool = False
     expansions: int = 0
-    acl_cache: dict[str, str | None] = field(default_factory=dict)
+    acl_cache: dict[str, tuple[AccessControlEntry, ...] | None] = field(
+        default_factory=dict
+    )
     priv_cache: dict[str, set[PropertyTag]] = field(default_factory=dict)
     target_cache: dict[str, ResourceTarget | None] = field(default_factory=dict)
 
-    async def get_acl_json(self, canonical_href: str) -> str | None:
-        """Return cached raw ACL JSON for `canonical_href`."""
+    async def get_acl(
+        self, canonical_href: str
+    ) -> tuple[AccessControlEntry, ...] | None:
+        """Return cached deserialized ACL entries for `canonical_href`."""
         if canonical_href not in self.acl_cache:
-            self.acl_cache[canonical_href] = await self.store.get_acl(canonical_href)
+            self.acl_cache[canonical_href] = _parse_acl(
+                await self.store.get_acl(canonical_href)
+            )
         return self.acl_cache[canonical_href]
 
     async def granted_privileges(self, canonical_href: str) -> set[PropertyTag]:
@@ -651,11 +758,9 @@ class _ExpandState:
         cached = self.priv_cache.get(canonical_href)
         if cached is not None:
             return cached
-        raw_acl = await self.get_acl_json(canonical_href)
+        parsed_acl = await self.get_acl(canonical_href)
         aces = (
-            deserialize_acl(raw_acl)
-            if raw_acl is not None
-            else default_owner_acl(self.owner_href)
+            parsed_acl if parsed_acl is not None else default_owner_acl(self.owner_href)
         )
         granted = set(
             evaluate_privileges(
@@ -674,7 +779,7 @@ class _ExpandState:
         """Load and cache target metadata for `canonical_href`, or None if unmapped."""
         if canonical_href in self.target_cache:
             return self.target_cache[canonical_href]
-        acl_json = await self.get_acl_json(canonical_href)
+        acl = await self.get_acl(canonical_href)
         target = await _load_resource_target(
             self.store,
             self.principal_store,
@@ -683,7 +788,7 @@ class _ExpandState:
             caller=self.caller,
             owner_href=self.owner_href,
             max_resource_size=self.max_resource_size,
-            acl_json=acl_json,
+            acl=acl,
             require_existing_collection=True,
             include_locks=self.include_locks,
         )
@@ -702,22 +807,22 @@ class _ExpandState:
 def _partition_specs_by_privilege(
     specs: Sequence[PropertyExpandSpec],
     granted: set[PropertyTag],
-) -> tuple[list[PropertyExpandSpec], dict[PropertyTag, PropertyValue]]:
+) -> tuple[list[PropertyExpandSpec], dict[PropertyTag, PropertyValue | None]]:
     """Split requested specs into permitted specs and 403-denied placeholder tags."""
     permitted: list[PropertyExpandSpec] = []
-    forbidden: dict[PropertyTag, PropertyValue] = {}
+    forbidden: dict[PropertyTag, PropertyValue | None] = {}
     for spec in specs:
         if _required_privilege_for_prop(spec.tag) in granted:
             permitted.append(spec)
         else:
-            forbidden[spec.tag] = ""
+            forbidden[spec.tag] = None
     return permitted, forbidden
 
 
 def _build_expand_propstats(
     ok_props: dict[PropertyTag, PropertyValue],
-    err_props: dict[PropertyTag, PropertyValue],
-    forbidden_props: dict[PropertyTag, PropertyValue],
+    err_props: dict[PropertyTag, PropertyValue | None],
+    forbidden_props: dict[PropertyTag, PropertyValue | None],
     specs: Sequence[PropertyExpandSpec],
 ) -> list[PropstatBlock]:
     """Assemble RFC 4918 propstat blocks, emitting an empty 200 propstat for empty requests."""
@@ -787,16 +892,16 @@ async def _evaluate_expand_target(
     canonical_href: str,
     target: ResourceTarget,
     permitted_specs: Sequence[PropertyExpandSpec],
-    forbidden_props: dict[PropertyTag, PropertyValue],
+    forbidden_props: dict[PropertyTag, PropertyValue | None],
     ancestors: frozenset[tuple[str, PropertyTag]],
 ) -> WebDavResourceStatus:
     """Resolve permitted property specs on `target` and package 200/403/404 propstats."""
     ok_props: dict[PropertyTag, PropertyValue] = {}
-    err_props: dict[PropertyTag, PropertyValue] = {}
+    err_props: dict[PropertyTag, PropertyValue | None] = {}
     for spec in permitted_specs:
         raw_val = _resolve_single_prop(target, spec.tag)
         if raw_val is None:
-            err_props[spec.tag] = ""
+            err_props[spec.tag] = None
             continue
         ok_props[spec.tag] = await _expand_property_value(
             state, canonical_href, spec, raw_val, ancestors
@@ -828,7 +933,7 @@ async def _evaluate_expand_member(
         principal=state.caller,
         etag=res.etag,
         custom_properties=await state.store.get_properties(res.path),
-        acl_json=await state.get_acl_json(res.href),
+        acl=await state.get_acl(res.href),
         owner_href=state.owner_href,
         active_locks=child_locks,
     )

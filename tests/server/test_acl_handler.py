@@ -264,3 +264,51 @@ async def test_acl_canonicalizes_collection_and_principal_hrefs(
         ),
     )
     assert ok.status == 200
+
+
+@pytest.mark.parametrize(
+    "bad_href",
+    [
+        "http://evil.example/principals/user/",
+        "/principals/user/?bogus=1",
+        "/principals/user/#frag",
+    ],
+)
+async def test_acl_handler_rejects_bad_href_mixed_with_valid_same_principal(
+    bad_href: str,
+) -> None:
+    """A valid same-origin href in another ACE must not mask a cross-origin/query/fragment href."""
+    app = create_app(store=MemoryStore(), default_user="user")
+    async with TestClient(TestServer(app)) as client:
+        assert (await client.request("MKCALENDAR", "/cal/")).status == 201
+        body = (
+            b'<D:acl xmlns:D="DAV:">'
+            b"<D:ace><D:principal><D:href>/principals/user/</D:href></D:principal>"
+            b"<D:grant><D:privilege><D:all/></D:privilege></D:grant></D:ace>"
+            b"<D:ace><D:principal><D:href>"
+            + bad_href.encode("utf-8")
+            + b"</D:href></D:principal>"
+            b"<D:grant><D:privilege><D:read/></D:privilege></D:grant></D:ace>"
+            b"</D:acl>"
+        )
+        resp = await client.request("ACL", "/cal/", headers=_XML_HEADERS, data=body)
+        assert resp.status == 403
+        root = ET.fromstring(await resp.read())
+        assert root.find(qname(DAV, "recognized-principal")) is not None
+
+
+async def test_acl_handler_rejects_unsupported_property_principal() -> None:
+    """Unsupported DAV:property (including wrapped in DAV:invert) returns 403 allowed-principal."""
+    app = create_app(store=MemoryStore(), default_user="user")
+    body = (
+        b'<D:acl xmlns:D="DAV:">'
+        b"<D:ace><D:invert><D:principal><D:property><D:group/></D:property></D:principal></D:invert>"
+        b"<D:grant><D:privilege><D:read/></D:privilege></D:grant></D:ace>"
+        b"</D:acl>"
+    )
+    async with TestClient(TestServer(app)) as client:
+        assert (await client.request("MKCALENDAR", "/cal/")).status == 201
+        resp = await client.request("ACL", "/cal/", headers=_XML_HEADERS, data=body)
+        assert resp.status == 403
+        root = ET.fromstring(await resp.read())
+        assert root.find(qname(DAV, "allowed-principal")) is not None

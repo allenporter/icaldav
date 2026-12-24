@@ -11,7 +11,7 @@ from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer, make_mocked_request
 from aiohttp.typedefs import Handler
 
-from icaldav.engine.models import PropfindQuery
+from icaldav.engine.models import PropfindQuery, SpecialPropertyValue
 from icaldav.engine.properties import evaluate_propfind
 from icaldav.server.access import (
     USER_REQUEST_KEY,
@@ -625,7 +625,9 @@ async def test_unregistered_bearer_user_rejected_with_403_and_blank_user_normali
         ),
     )
     assert ms.responses[0].propstats[0].properties == {
-        PropertyTag(DAV, DavProp.CURRENT_USER_PRINCIPAL): ""
+        PropertyTag(
+            DAV, DavProp.CURRENT_USER_PRINCIPAL
+        ): SpecialPropertyValue.UNAUTHENTICATED
     }
 
     # HTTP Bearer auth returning an unregistered user_id fails closed with 403 <D:need-privileges>

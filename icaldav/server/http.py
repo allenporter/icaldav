@@ -14,7 +14,7 @@ from urllib.parse import SplitResult, unquote, urlsplit
 from aiohttp import web
 from aiohttp.typedefs import Handler, Middleware
 
-from icaldav.engine.properties import normalized_origin
+from icaldav.engine.acl import normalized_origin
 from icaldav.store.types import (
     CalendarResource,
     CollectionPath,

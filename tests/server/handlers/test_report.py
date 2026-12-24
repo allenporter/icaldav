@@ -72,12 +72,14 @@ async def test_report_principal_property_search() -> None:
         principal_path="/principals/alice/",
         calendar_home_path="/calendars/alice/",
         email="mailto:alice@example.com",
+        display_name="Alice",
     )
     p_bob = PrincipalInfo(
         user_id="bob",
         principal_path="/principals/bob/",
         calendar_home_path="/calendars/bob/",
         email="mailto:bob@example.com",
+        display_name="Bob",
     )
     p_store = InMemoryPrincipalStore(principals=[p_alice, p_bob])
     store = MemoryStore()

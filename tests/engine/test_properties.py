@@ -12,13 +12,19 @@ from icaldav.engine.models import (
     PropertyExpandSpec,
     PropfindQuery,
     SearchCriteria,
+    SpecialPropertyValue,
 )
 from icaldav.engine.properties import (
     MAX_EXPAND_PROPERTY_EXPANSIONS,
+    PROPERTY_SPECS,
     ExpandLimitError,
     evaluate_expand_property,
     evaluate_principal_search,
     evaluate_propfind,
+)
+from icaldav.engine.proppatch import (
+    COLLECTION_ONLY_CALDAV_PROPERTIES,
+    PROTECTED_PROPERTIES,
 )
 from icaldav.store.memory import MemoryStore
 from icaldav.store.principal import InMemoryPrincipalStore, PrincipalInfo
@@ -774,9 +780,178 @@ async def test_evaluate_propfind_owner_requires_explicit_owner_href() -> None:
     )
 
     unowned = await evaluate_propfind(store, p_store, query)
-    assert unowned.responses[0].propstats[0].properties[owner_tag] == ""
+    assert (
+        unowned.responses[0].propstats[0].properties[owner_tag]
+        is SpecialPropertyValue.EMPTY_HREF
+    )
 
     owned = await evaluate_propfind(
         store, p_store, query, owner_href="/principals/alice/"
     )
     assert owned.responses[0].propstats[0].properties[owner_tag] == "/principals/alice/"
+
+
+async def test_evaluate_propfind_sentinels_and_empty_acl() -> None:
+    """Sentinels distinguish empty hrefs, unauthenticated, and 404 None; empty ACL fails closed."""
+    store = MemoryStore()
+    p_store = InMemoryPrincipalStore()
+    await store.create_collection("/work")
+    await store.set_acl("/work/", serialize_acl([]))
+
+    requested = [
+        PropertyTag(DAV, DavProp.OWNER),
+        PropertyTag(DAV, DavProp.GROUP),
+        PropertyTag(DAV, DavProp.CURRENT_USER_PRINCIPAL),
+        PropertyTag(DAV, DavProp.ACL),
+        PropertyTag(DAV, DavProp.CURRENT_USER_PRIVILEGE_SET),
+        PropertyTag(DAV, "missing-prop"),
+    ]
+    ms = await evaluate_propfind(
+        store,
+        p_store,
+        PropfindQuery(
+            href="/work/",
+            depth=0,
+            requested_props=requested,
+            user_id=None,
+        ),
+        owner_href="/principals/alice/",
+    )
+    ok_props = next(
+        ps for ps in ms.responses[0].propstats if ps.status_code == 200
+    ).properties
+    err_props = next(
+        ps for ps in ms.responses[0].propstats if ps.status_code == 404
+    ).properties
+    assert ok_props[PropertyTag(DAV, DavProp.OWNER)] == "/principals/alice/"
+    assert ok_props[PropertyTag(DAV, DavProp.GROUP)] is SpecialPropertyValue.EMPTY_HREF
+    assert (
+        ok_props[PropertyTag(DAV, DavProp.CURRENT_USER_PRINCIPAL)]
+        is SpecialPropertyValue.UNAUTHENTICATED
+    )
+    # Explicit empty ACL must fail closed rather than reverting to default owner ACL.
+    assert ok_props[PropertyTag(DAV, DavProp.ACL)] == []
+    assert ok_props[PropertyTag(DAV, DavProp.CURRENT_USER_PRIVILEGE_SET)] == []
+    assert err_props == {PropertyTag(DAV, "missing-prop"): None}
+
+
+def test_property_specs_drive_proppatch_registries() -> None:
+    """PROPPATCH protection sets derive from PROPERTY_SPECS and exclude collection-only tags from allprop."""
+    assert PropertyTag(DAV, DavProp.RESOURCETYPE) in PROTECTED_PROPERTIES
+    assert PropertyTag(DAV, DavProp.ACL) in PROTECTED_PROPERTIES
+    assert PropertyTag(DAV, DavProp.DISPLAYNAME) not in PROTECTED_PROPERTIES
+    assert (
+        PropertyTag(CALDAV, "calendar-description") in COLLECTION_ONLY_CALDAV_PROPERTIES
+    )
+    assert PropertyTag(CALDAV, "calendar-timezone") in COLLECTION_ONLY_CALDAV_PROPERTIES
+    for tag in COLLECTION_ONLY_CALDAV_PROPERTIES:
+        assert not PROPERTY_SPECS[tag].include_in_allprop
+
+
+@pytest.mark.parametrize(
+    ("criteria", "expected_hrefs"),
+    [
+        (
+            [
+                SearchCriteria(prop_tag="displayname", match="  alice  "),
+                SearchCriteria(prop_tag="email", match="alice@example.com"),
+            ],
+            ["/principals/alice/"],
+        ),
+        (
+            [
+                SearchCriteria(prop_tag="displayname", match="Alice"),
+                SearchCriteria(prop_tag="email", match="bob@example.com"),
+            ],
+            [],
+        ),
+        (
+            [SearchCriteria(prop_tag="displayname", match="example.com")],
+            [],
+        ),
+        (
+            [SearchCriteria(prop_tag="displayname", match="charlie")],
+            [],
+        ),
+        (
+            [SearchCriteria(prop_tag="calendar-user-address-set", match="bob@")],
+            ["/principals/bob/"],
+        ),
+        (
+            [SearchCriteria(prop_tag="bogus", match="alice")],
+            [],
+        ),
+        (
+            [SearchCriteria(prop_tag="bogus", match="")],
+            [],
+        ),
+        (
+            [
+                SearchCriteria(prop_tag="displayname", match="Alice"),
+                SearchCriteria(prop_tag="bogus", match=""),
+            ],
+            [],
+        ),
+        (
+            [SearchCriteria(prop_tag="displayname", match="   ")],
+            [],
+        ),
+        (
+            [
+                SearchCriteria(prop_tag="displayname", match="Alice"),
+                SearchCriteria(prop_tag="email", match="   "),
+            ],
+            [],
+        ),
+    ],
+    ids=[
+        "and-match-with-trim",
+        "and-mismatch",
+        "email-does-not-match-displayname",
+        "missing-displayname-does-not-match",
+        "calendar-user-address-set",
+        "unsearchable-prop",
+        "unsearchable-empty-match",
+        "mixed-valid-and-unsearchable-empty",
+        "whitespace-only-match",
+        "and-valid-with-whitespace-only",
+    ],
+)
+async def test_evaluate_principal_search_and_prop_scoping(
+    criteria: list[SearchCriteria],
+    expected_hrefs: list[str],
+) -> None:
+    """evaluate_principal_search applies logical AND scoped to each criterion's prop_tag."""
+    principals = [
+        PrincipalInfo(
+            user_id="alice",
+            principal_path="/principals/alice/",
+            calendar_home_path="/calendars/alice/",
+            email="mailto:alice@example.com",
+            display_name="Alice",
+        ),
+        PrincipalInfo(
+            user_id="bob",
+            principal_path="/principals/bob/",
+            calendar_home_path="/calendars/bob/",
+            email="mailto:bob@example.com",
+            display_name="Bob",
+        ),
+        PrincipalInfo(
+            user_id="charlie",
+            principal_path="/principals/charlie/",
+            calendar_home_path="/calendars/charlie/",
+            email="mailto:charlie@example.com",
+            display_name=None,
+        ),
+    ]
+    p_store = InMemoryPrincipalStore(principals=principals)
+    ms = await evaluate_principal_search(
+        p_store,
+        PrincipalSearchQuery(
+            criteria=criteria,
+            props=[PropertyTag(DAV, DavProp.DISPLAYNAME)],
+            user_id="alice",
+        ),
+    )
+    assert [r.href for r in ms.responses] == expected_hrefs

@@ -10,6 +10,7 @@ from aiohttp import web
 
 from icaldav.engine.acl import (
     AccessControlEntry,
+    AclPrecondition,
     AclPreconditionError,
     PrincipalMatchKind,
     deserialize_acl,
@@ -73,9 +74,13 @@ class AclHandler:
             if ace.principal_kind != PrincipalMatchKind.HREF or not ace.principal_href:
                 continue
             lookup_path = resolve_same_origin_path(request, ace.principal_href)
+            if lookup_path is None:
+                raise AclPreconditionError(
+                    AclPrecondition.RECOGNIZED_PRINCIPAL,
+                    f"Unrecognized principal URL: {ace.principal_href!r}",
+                )
             if (
-                lookup_path is not None
-                and await self.ctx.principal_store.get_principal_by_path(lookup_path)
+                await self.ctx.principal_store.get_principal_by_path(lookup_path)
                 is not None
             ):
                 known.add(ace.principal_href)
@@ -117,8 +122,8 @@ class AclHandler:
             except ValueError as err:
                 return web.Response(status=400, text=str(err))
 
-            known = await self._collect_known_principals(request, submitted)
             try:
+                known = await self._collect_known_principals(request, submitted)
                 validate_acl_aces(submitted, known_principal_hrefs=known)
             except AclPreconditionError as err:
                 return dav_error_response(DAV, err.condition)
