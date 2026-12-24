@@ -896,7 +896,7 @@ async def test_discover_loopback_against_icaldav_server() -> None:
         owner_href=alice.principal_path,
     )
     async with _client_for(app, auth=BasicAuth("alice", "secret")) as (client, base):
-        # CalDavRouter returns 405 on PROPFIND /.well-known/caldav -> falls back to /.
+        # CalDavRouter returns 404 on PROPFIND /.well-known/caldav -> falls back to /.
         principal_url = await client.discover_principal(base)
         assert principal_url == f"{base}/principals/alice/"
         homes = await client.discover_calendar_homes(principal_url)

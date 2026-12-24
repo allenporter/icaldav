@@ -1,0 +1,168 @@
+{
+  "id": "I-DISCOVERY-003",
+  "title": "CALDAV:calendar-home-set Grammar, DAV:allprop Exclusion, and Calendar DAV:resourcetype",
+  "scope": "COLLECTION",
+  "authority": "MUST",
+  "citations": [
+    {
+      "rfc": 4791,
+      "section": "4.2",
+      "line_start": 552,
+      "line_end": 554,
+      "quote": "A calendar collection MUST report the DAV: collection and CALDAV:calendar XML elements in the value of the DAV: resourcetype property."
+    },
+    {
+      "rfc": 4791,
+      "section": "6.2.1",
+      "line_start": 1660,
+      "line_end": 1663,
+      "quote": "Conformance:  This property SHOULD be defined on a principal resource.  If defined, it MAY be protected and SHOULD NOT be returned by a PROPFIND DAV:allprop request (as defined in Section 12.14.1 of [RFC2518])."
+    }
+  ],
+  "statement": "When returned on a principal resource, CALDAV:calendar-home-set MUST contain zero or more DAV:href elements with valid URIs and SHOULD NOT be returned by bare PROPFIND DAV:allprop (subject to CalendarHomeSetAllpropMode); calendar collections MUST report both DAV:collection and CALDAV:calendar in DAV:resourcetype.",
+  "rationale": "Malformed calendar-home-set elements, unexpected allprop exposure, or incomplete calendar resourcetypes prevent clients from reliably locating calendar collections.",
+  "check": "calendar_home_set_and_resourcetype",
+  "positive_examples": [
+    {
+      "name": "principal-home-set-single-href",
+      "operation": {"kind": "principal_home_set"},
+      "response": {
+        "status": 207,
+        "prop_status": 200,
+        "child_tags": ["{DAV:}href"],
+        "hrefs": ["/calendars/alice/"]
+      }
+    },
+    {
+      "name": "principal-home-set-empty-allowed",
+      "operation": {"kind": "principal_home_set"},
+      "response": {
+        "status": 207,
+        "prop_status": 200,
+        "child_tags": [],
+        "hrefs": []
+      }
+    },
+    {
+      "name": "allprop-omits-calendar-home-set-under-exclude",
+      "policy_modes": {"calendar_home_set_allprop_mode": "EXCLUDE"},
+      "operation": {"kind": "allprop_home_set"},
+      "response": {
+        "status": 207,
+        "returned_prop_tags": ["{DAV:}resourcetype", "{DAV:}displayname"]
+      }
+    },
+    {
+      "name": "allprop-may-include-calendar-home-set",
+      "policy_modes": {"calendar_home_set_allprop_mode": "MAY_INCLUDE"},
+      "operation": {"kind": "allprop_home_set"},
+      "response": {
+        "status": 207,
+        "returned_prop_tags": [
+          "{DAV:}resourcetype",
+          "{urn:ietf:params:xml:ns:caldav}calendar-home-set"
+        ]
+      }
+    },
+    {
+      "name": "calendar-collection-reports-collection-and-calendar",
+      "operation": {
+        "kind": "calendar_resourcetype",
+        "expect_calendar": true
+      },
+      "response": {
+        "status": 207,
+        "prop_status": 200,
+        "resourcetype": [
+          "{DAV:}collection",
+          "{urn:ietf:params:xml:ns:caldav}calendar"
+        ]
+      }
+    },
+    {
+      "name": "ordinary-collection-omits-calendar-resourcetype",
+      "operation": {
+        "kind": "calendar_resourcetype",
+        "expect_calendar": false
+      },
+      "response": {
+        "status": 207,
+        "prop_status": 200,
+        "resourcetype": ["{DAV:}collection"]
+      }
+    }
+  ],
+  "negative_examples": [
+    {
+      "name": "principal-home-set-contains-non-href-child",
+      "operation": {"kind": "principal_home_set"},
+      "response": {
+        "status": 207,
+        "prop_status": 200,
+        "child_tags": ["{urn:other}href"],
+        "hrefs": ["/calendars/alice/"]
+      }
+    },
+    {
+      "name": "principal-home-set-contains-empty-href",
+      "operation": {"kind": "principal_home_set"},
+      "response": {
+        "status": 207,
+        "prop_status": 200,
+        "child_tags": ["{DAV:}href"],
+        "hrefs": [""]
+      }
+    },
+    {
+      "name": "allprop-includes-calendar-home-set-under-exclude",
+      "policy_modes": {"calendar_home_set_allprop_mode": "EXCLUDE"},
+      "operation": {"kind": "allprop_home_set"},
+      "response": {
+        "status": 207,
+        "returned_prop_tags": [
+          "{DAV:}resourcetype",
+          "{urn:ietf:params:xml:ns:caldav}calendar-home-set"
+        ]
+      }
+    },
+    {
+      "name": "calendar-collection-missing-dav-collection",
+      "operation": {
+        "kind": "calendar_resourcetype",
+        "expect_calendar": true
+      },
+      "response": {
+        "status": 207,
+        "prop_status": 200,
+        "resourcetype": ["{urn:ietf:params:xml:ns:caldav}calendar"]
+      }
+    },
+    {
+      "name": "calendar-collection-missing-caldav-calendar",
+      "operation": {
+        "kind": "calendar_resourcetype",
+        "expect_calendar": true
+      },
+      "response": {
+        "status": 207,
+        "prop_status": 200,
+        "resourcetype": ["{DAV:}collection"]
+      }
+    },
+    {
+      "name": "ordinary-collection-reports-caldav-calendar",
+      "operation": {
+        "kind": "calendar_resourcetype",
+        "expect_calendar": false
+      },
+      "response": {
+        "status": 207,
+        "prop_status": 200,
+        "resourcetype": [
+          "{DAV:}collection",
+          "{urn:ietf:params:xml:ns:caldav}calendar"
+        ]
+      }
+    }
+  ]
+}

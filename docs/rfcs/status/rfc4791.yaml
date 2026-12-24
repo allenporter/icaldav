@@ -109,6 +109,7 @@ sections:
         summary: "Must advertise CALDAV:calendar-home-set property on principal resources."
         status: "implemented"
         maturity: "production_grade"
+        invariants: ["I-DISCOVERY-003"]
         details: "Returns calendar home URI path on PROPFIND of principal via PrincipalStore; verified by compliance tests."
 
   - id: "7.1"

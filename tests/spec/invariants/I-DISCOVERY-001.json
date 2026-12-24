@@ -1,0 +1,173 @@
+{
+  "id": "I-DISCOVERY-001",
+  "title": "Well-Known CalDAV URI Redirect Semantics and Client Redirect Handling",
+  "scope": "TRANSITION",
+  "authority": "MUST",
+  "citations": [
+    {
+      "rfc": 6764,
+      "section": "5",
+      "line_start": 211,
+      "line_end": 216,
+      "quote": "The server MUST redirect HTTP requests for that resource to the actual \"context path\" using one of the available mechanisms provided by HTTP (e.g., using a 301, 303, or 307 response).  Clients MUST handle HTTP redirects on the \".well-known\" URI.  Servers MUST NOT locate the actual CalDAV or CardDAV service endpoint at the \".well-known\" URI as per Section 1.1 of [RFC5785]."
+    },
+    {
+      "rfc": 6764,
+      "section": "5",
+      "line_start": 234,
+      "line_end": 239,
+      "quote": "To facilitate \"context paths\" that might differ from user to user, the server MAY require authentication when a client tries to access the \".well-known\" URI (i.e., the server would return a 401 status response to the unauthenticated request from the client, then return the redirect response only after a successful authentication by the client)."
+    },
+    {
+      "rfc": 6764,
+      "section": "6",
+      "line_start": 368,
+      "line_end": 373,
+      "quote": "The client does a \"PROPFIND\" [RFC4918] request with the request URI set to the initial \"context path\".  The body of the request SHOULD include the DAV:current-user-principal [RFC5397] property as one of the properties to return.  Note that clients MUST properly handle HTTP redirect responses for the request."
+    }
+  ],
+  "statement": "HTTP requests to /.well-known/caldav MUST redirect (301/302/303/307/308 with a non-empty Location outside /.well-known/caldav) rather than serving the CalDAV endpoint directly at /.well-known/caldav, MAY require authentication (401 with WWW-Authenticate) on unauthenticated requests subject to WellKnownAuthMode, and clients MUST follow HTTP redirects on /.well-known/caldav.",
+  "rationale": "Failing to redirect /.well-known/caldav, serving the CalDAV service directly at the well-known URI, or failing to follow redirects breaks RFC 6764 service discovery.",
+  "check": "well_known_caldav_redirect",
+  "positive_examples": [
+    {
+      "name": "unauthenticated-get-redirect-301",
+      "policy_modes": {"well_known_auth_mode": "ALLOW_UNAUTHENTICATED"},
+      "operation": {
+        "kind": "well_known_request",
+        "method": "GET",
+        "authenticated": false
+      },
+      "response": {
+        "status": 301,
+        "location": "/"
+      }
+    },
+    {
+      "name": "authenticated-propfind-redirect-307",
+      "policy_modes": {"well_known_auth_mode": "MAY_REQUIRE_AUTH"},
+      "operation": {
+        "kind": "well_known_request",
+        "method": "PROPFIND",
+        "authenticated": true
+      },
+      "response": {
+        "status": 307,
+        "location": "/dav/"
+      }
+    },
+    {
+      "name": "unauthenticated-propfind-401-when-auth-allowed",
+      "policy_modes": {"well_known_auth_mode": "MAY_REQUIRE_AUTH"},
+      "operation": {
+        "kind": "well_known_request",
+        "method": "PROPFIND",
+        "authenticated": false
+      },
+      "response": {
+        "status": 401,
+        "www_authenticate": "Basic realm=\"CalDAV\""
+      }
+    },
+    {
+      "name": "client-follows-303-redirect",
+      "operation": {
+        "kind": "client_redirect",
+        "redirect_status": 303,
+        "expected_target": "http://example.com/dav/"
+      },
+      "response": {
+        "followed_target": "http://example.com/dav/",
+        "succeeded": true
+      }
+    }
+  ],
+  "negative_examples": [
+    {
+      "name": "propfind-well-known-returns-405",
+      "policy_modes": {"well_known_auth_mode": "MAY_REQUIRE_AUTH"},
+      "operation": {
+        "kind": "well_known_request",
+        "method": "PROPFIND",
+        "authenticated": true
+      },
+      "response": {
+        "status": 405
+      }
+    },
+    {
+      "name": "well-known-serves-207-endpoint-directly",
+      "policy_modes": {"well_known_auth_mode": "ALLOW_UNAUTHENTICATED"},
+      "operation": {
+        "kind": "well_known_request",
+        "method": "PROPFIND",
+        "authenticated": false
+      },
+      "response": {
+        "status": 207
+      }
+    },
+    {
+      "name": "well-known-redirects-to-itself",
+      "policy_modes": {"well_known_auth_mode": "ALLOW_UNAUTHENTICATED"},
+      "operation": {
+        "kind": "well_known_request",
+        "method": "GET",
+        "authenticated": false
+      },
+      "response": {
+        "status": 301,
+        "location": "/.well-known/caldav"
+      }
+    },
+    {
+      "name": "well-known-redirect-missing-location",
+      "policy_modes": {"well_known_auth_mode": "ALLOW_UNAUTHENTICATED"},
+      "operation": {
+        "kind": "well_known_request",
+        "method": "GET",
+        "authenticated": false
+      },
+      "response": {
+        "status": 307
+      }
+    },
+    {
+      "name": "unauthenticated-401-disallowed-under-allow-unauthenticated",
+      "policy_modes": {"well_known_auth_mode": "ALLOW_UNAUTHENTICATED"},
+      "operation": {
+        "kind": "well_known_request",
+        "method": "GET",
+        "authenticated": false
+      },
+      "response": {
+        "status": 401,
+        "www_authenticate": "Basic realm=\"CalDAV\""
+      }
+    },
+    {
+      "name": "unauthenticated-401-missing-www-authenticate",
+      "policy_modes": {"well_known_auth_mode": "MAY_REQUIRE_AUTH"},
+      "operation": {
+        "kind": "well_known_request",
+        "method": "PROPFIND",
+        "authenticated": false
+      },
+      "response": {
+        "status": 401
+      }
+    },
+    {
+      "name": "client-fails-to-follow-redirect",
+      "operation": {
+        "kind": "client_redirect",
+        "redirect_status": 307,
+        "expected_target": "http://example.com/dav/"
+      },
+      "response": {
+        "followed_target": "http://example.com/.well-known/caldav",
+        "succeeded": false
+      }
+    }
+  ]
+}
