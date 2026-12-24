@@ -16,7 +16,6 @@ from icaldav.server.access import check_privileges, collection_href
 from icaldav.server.context import ServerContext
 from icaldav.server.handlers.proppatch import apply_proppatch
 from icaldav.server.http import (
-    ALLOW_ROOT_OR_PRINCIPAL,
     DavHttpError,
     collection_path,
     evaluate_collection_preconditions,
@@ -37,6 +36,7 @@ from icaldav.xml.proppatch import (
 
 _NO_CACHE = {"Cache-Control": "no-cache"}
 _DEPTH_INFINITY_ONLY: frozenset[str] = frozenset({"infinity"})
+_ALLOW_ROOT_OR_PRINCIPAL = "OPTIONS, PROPFIND, REPORT, ACL, LOCK, UNLOCK"
 _ALLOW_WELL_KNOWN = "OPTIONS, GET, HEAD"
 _ALLOW_COLLECTION = "OPTIONS, DELETE, PROPFIND, PROPPATCH, REPORT, ACL, LOCK, UNLOCK"
 _ALLOW_RESOURCE = "OPTIONS, GET, HEAD, PUT, DELETE, PROPFIND, PROPPATCH, COPY, MOVE, REPORT, ACL, LOCK, UNLOCK"
@@ -108,12 +108,12 @@ class CollectionHandler:
         await check_privileges(request, self.ctx, [("/", _BIND_PRIV)])
         if len(segments) == 1:
             return _method_not_allowed(
-                ALLOW_ROOT_OR_PRINCIPAL, "Collection already exists"
+                _ALLOW_ROOT_OR_PRINCIPAL, "Collection already exists"
             )
         target_path = f"/{'/'.join(segments)}/"
         if await self.ctx.principal_store.get_principal_by_path(target_path):
             return _method_not_allowed(
-                ALLOW_ROOT_OR_PRINCIPAL, "Principal resource already exists"
+                _ALLOW_ROOT_OR_PRINCIPAL, "Principal resource already exists"
             )
         if len(segments) == 2:
             return web.Response(
@@ -204,7 +204,7 @@ class CollectionHandler:
         if not segments:
             await check_privileges(request, self.ctx, [("/", _BIND_PRIV)])
             return _method_not_allowed(
-                ALLOW_ROOT_OR_PRINCIPAL, "Collection already exists"
+                _ALLOW_ROOT_OR_PRINCIPAL, "Collection already exists"
             )
         if segments[0] == "principals":
             return await self._handle_mkcol_principals(request, segments)
@@ -227,7 +227,7 @@ class CollectionHandler:
         """Raise 403 or 405 if MKCALENDAR cannot proceed."""
         await check_privileges(request, self.ctx, [("/", _BIND_PRIV)])
         if await self.ctx.store.collection_exists(coll):
-            raise DavHttpError(405, "Collection already exists", headers=_NO_CACHE)
+            raise DavHttpError(405, "Collection already exists")
 
     async def handle_mkcalendar(self, request: web.Request) -> web.Response:
         """Handle MKCALENDAR request (RFC 4791 §5.3.1) to create a new calendar collection."""

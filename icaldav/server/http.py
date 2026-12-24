@@ -24,8 +24,6 @@ from icaldav.store.types import (
 from icaldav.xml.error import build_dav_error_xml
 from icaldav.xml.namespaces import CALDAV, CalDavProp
 
-ALLOW_ROOT_OR_PRINCIPAL = "OPTIONS, PROPFIND, REPORT, ACL, LOCK, UNLOCK"
-
 _VALID_DEPTHS: frozenset[str] = frozenset({"0", "1", "infinity"})
 _READ_CHUNK_SIZE = 65536
 
@@ -85,7 +83,13 @@ class DavHttpError(Exception):
                 charset=self.charset,
                 headers=headers,
             )
-        return web.Response(status=self.status, text=self.text, headers=headers)
+        return web.Response(
+            status=self.status,
+            text=self.text,
+            content_type=self.content_type,
+            charset=self.charset,
+            headers=headers,
+        )
 
 
 def create_error_middleware() -> Middleware:

@@ -148,9 +148,13 @@ def test_dav_http_error_contract() -> None:
     with pytest.raises(ValueError, match="both body and text"):
         DavHttpError(400, "bad", body=b"bad")
 
-    err = DavHttpError(403, "Denied").with_header("Cache-Control", "no-store")
+    err = DavHttpError(
+        403, "Denied", content_type="text/html", charset="utf-8"
+    ).with_header("Cache-Control", "no-store")
     resp = err.to_response()
     assert resp.status == 403
+    assert resp.content_type == "text/html"
+    assert resp.charset == "utf-8"
     assert resp.headers["Cache-Control"] == "no-store"
 
 
