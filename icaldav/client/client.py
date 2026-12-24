@@ -24,11 +24,16 @@ import aiohttp
 from yarl import URL
 
 from icaldav.client.auth import AuthProvider
-from icaldav.client.exceptions import CalDavAuthError, CalDavError
+from icaldav.client.exceptions import (
+    CalDavAuthError,
+    CalDavError,
+    CalDavPreconditionError,
+)
 from icaldav.engine.models import ReportResource
 from icaldav.engine.properties import normalized_origin
 from icaldav.store.types import PropertyTag, ResourcePath
 from icaldav.xml.codec import format_etag, parse_clark_tag, unquote_etag
+from icaldav.xml.error import DAV_VALID_SYNC_TOKEN, parse_dav_error_conditions
 from icaldav.xml.namespaces import CALDAV, DAV, CalDavProp, DavProp
 from icaldav.xml.propfind import (
     PropfindItem,
@@ -53,6 +58,18 @@ _MAX_SYNC_PAGES = 10_000
 
 _MAX_REDIRECTS = 10
 """Upper bound on HTTP redirect hops followed during CalDAV discovery."""
+
+_MAX_ERROR_BODY_BYTES = 64 * 1024
+"""Upper bound on 403/409/412 error bodies inspected for `<DAV:error>` preconditions."""
+
+_ERROR_READ_CHUNK_SIZE = 8192
+_DAV_NEED_PRIVILEGES = PropertyTag(DAV, "need-privileges")
+_SYNC_PRECONDITION_TAGS = frozenset(
+    {
+        DAV_VALID_SYNC_TOKEN,
+        PropertyTag(DAV, "supported-report"),
+    }
+)
 
 _REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
 _WELL_KNOWN_CALDAV_PATH = "/.well-known/caldav"
@@ -254,6 +271,40 @@ def _merge_sync_page(
         deleted_by_path[key] = href
 
 
+async def _read_bounded_bytes(resp: aiohttp.ClientResponse, limit: int) -> bytes | None:
+    """Read up to `limit` bytes from `resp`, returning None on overflow or transport error."""
+    chunks: list[bytes] = []
+    total = 0
+    try:
+        while chunk := await resp.content.read(
+            min(_ERROR_READ_CHUNK_SIZE, limit + 1 - total)
+        ):
+            total += len(chunk)
+            if total > limit:
+                return None
+            chunks.append(chunk)
+    except aiohttp.ClientError:
+        return None
+    return b"".join(chunks)
+
+
+async def _check_sync_precondition(resp: aiohttp.ClientResponse) -> None:
+    """Raise CalDavPreconditionError for non-auth sync/report `<DAV:error>` bodies."""
+    # RFC 6750 insufficient_scope returns 403 with WWW-Authenticate; treat as auth.
+    if resp.status == 403 and "WWW-Authenticate" in resp.headers:
+        return
+    body = await _read_bounded_bytes(resp, _MAX_ERROR_BODY_BYTES)
+    if not body:
+        return
+    conditions = parse_dav_error_conditions(body)
+    if _DAV_NEED_PRIVILEGES not in conditions and any(
+        tag in _SYNC_PRECONDITION_TAGS for tag in conditions
+    ):
+        raise CalDavPreconditionError(
+            url=str(resp.url), status=resp.status, conditions=conditions
+        )
+
+
 class CalDavClient:
     """Asynchronous client for interacting with WebDAV / CalDAV servers using aiohttp.
 
@@ -303,6 +354,7 @@ class CalDavClient:
         expected_status: int | None = None,
         allow_redirects: bool = True,
         send_auth: bool = True,
+        check_sync_precondition: bool = False,
     ) -> AsyncGenerator[aiohttp.ClientResponse]:
         """Execute an HTTP request with per-request auth headers and status checks."""
         # Obtain session before asking auth for a header so a closed caller session
@@ -323,7 +375,11 @@ class CalDavClient:
             headers=req_headers,
             allow_redirects=allow_redirects,
         ) as resp:
-            self._check_response(resp, expected_status=expected_status)
+            await self._check_response(
+                resp,
+                expected_status=expected_status,
+                check_sync_precondition=check_sync_precondition,
+            )
             yield resp
 
     def _next_redirect_url(
@@ -381,7 +437,7 @@ class CalDavClient:
                     )
                     cur_state = cur_state.advance(current.origin)
                     continue
-                self._check_response(resp, expected_status=207)
+                await self._check_response(resp, expected_status=207)
                 content = await resp.read()
                 return _parse_strict_multistatus(content), current, cur_state
         raise CalDavError(
@@ -395,6 +451,7 @@ class CalDavClient:
         body: bytes,
         *,
         headers: dict[str, str] | None = None,
+        check_sync_precondition: bool = False,
     ) -> tuple[bytes, str]:
         """Send an XML request expecting 207 Multi-Status and return `(body, final_url)`."""
         req_headers = {
@@ -402,26 +459,40 @@ class CalDavClient:
             "Content-Type": "application/xml; charset=utf-8",
         }
         async with self._request(
-            method, url, data=body, headers=req_headers, expected_status=207
+            method,
+            url,
+            data=body,
+            headers=req_headers,
+            expected_status=207,
+            check_sync_precondition=check_sync_precondition,
         ) as resp:
             return await resp.read(), str(resp.url)
 
-    def _check_response(
+    async def _check_response(
         self,
         resp: aiohttp.ClientResponse,
         *,
         expected_status: int | None = None,
+        check_sync_precondition: bool = False,
     ) -> None:
-        """Inspect HTTP response status and raise CalDavAuthError on 401/403 with WWW-Authenticate.
+        """Inspect HTTP response status and classify auth and sync precondition errors.
 
         Args:
             resp: The aiohttp.ClientResponse object.
             expected_status: Optional exact HTTP status code required for success.
+            check_sync_precondition: When True, inspect 403/409/412 bodies for
+                `DAV:valid-sync-token` or `DAV:supported-report` preconditions.
 
         Raises:
-            CalDavAuthError: If HTTP status is 401 or 403.
+            CalDavPreconditionError: If `check_sync_precondition` is True and HTTP
+                403/409/412 carries a non-auth `DAV:valid-sync-token` or
+                `DAV:supported-report` `<DAV:error>` body (and no `WWW-Authenticate`
+                header on 403).
+            CalDavAuthError: If HTTP status is 401 or any other 403.
             aiohttp.ClientResponseError: For other 4xx/5xx or mismatched status codes.
         """
+        if check_sync_precondition and resp.status in (403, 409, 412):
+            await _check_sync_precondition(resp)
         if resp.status in (401, 403):
             challenges: list[str] = []
             if "WWW-Authenticate" in resp.headers:
@@ -1069,7 +1140,11 @@ class CalDavClient:
         """Fetch a single page of sync-collection REPORT results."""
         body = build_sync_collection_xml(sync_token=sync_token or "", limit=limit)
         content, final_url = await self._xml_request(
-            "REPORT", url, body, headers={"Depth": "0"}
+            "REPORT",
+            url,
+            body,
+            headers={"Depth": "0"},
+            check_sync_precondition=True,
         )
         return parse_sync_collection_page(content, collection_url=final_url)
 
@@ -1104,8 +1179,10 @@ class CalDavClient:
             the server sync_token (or None), and has_more.
 
         Raises:
+            CalDavPreconditionError: If the server returns a `DAV:valid-sync-token`
+                or `DAV:supported-report` `<DAV:error>` response (HTTP 403/409/412).
             CalDavAuthError: If authentication is required or rejected (HTTP 401/403).
-            aiohttp.ClientResponseError: If the server returns a non-207 status code.
+            aiohttp.ClientResponseError: If the server returns another non-207 status code.
             CalDavError: If auto_paginate is True and a 507-truncated page omits/repeats sync_token
                 or pagination exceeds the maximum page limit.
         """

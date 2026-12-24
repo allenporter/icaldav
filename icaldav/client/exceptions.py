@@ -12,6 +12,8 @@ import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 
+from icaldav.store.types import PropertyTag
+
 _TCHAR_RE = re.compile(r"[!#$%&'*+\-.^_`|~0-9A-Za-z]+")
 _TOKEN68_BODY_RE = re.compile(r"[0-9A-Za-z\-._~+/]+")
 
@@ -211,6 +213,25 @@ def parse_www_authenticate(headers: Sequence[str]) -> list[AuthChallenge]:
 
 class CalDavError(Exception):
     """Base exception class for all icaldav client errors."""
+
+
+class CalDavPreconditionError(CalDavError):
+    """Exception raised for WebDAV/CalDAV `<DAV:error>` precondition failures (RFC 4918 §16)."""
+
+    def __init__(
+        self,
+        url: str,
+        status: int,
+        conditions: Sequence[PropertyTag],
+    ) -> None:
+        """Initialize with target URL, HTTP status code, and parsed condition tags."""
+        self.url = url
+        self.status = status
+        self.conditions = tuple(conditions)
+        names = ", ".join(f"{{{tag.namespace}}}{tag.name}" for tag in self.conditions)
+        super().__init__(
+            f"CalDAV precondition failed for {url} (HTTP {status}): {names}"
+        )
 
 
 class CalDavAuthError(CalDavError):

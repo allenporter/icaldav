@@ -19,6 +19,7 @@ from aiohttp.test_utils import TestClient, TestServer
 from aiohttp.typedefs import Handler
 
 from icaldav.client.client import CalDavClient
+from icaldav.client.exceptions import CalDavAuthError
 from icaldav.client.sync import (
     CalDavSyncManager,
     SyncPath,
@@ -34,6 +35,7 @@ from icaldav.server.router import create_app
 from icaldav.store.cache import MemorySyncCache
 from icaldav.store.memory import MemoryStore
 from icaldav.store.types import CalendarResource, PropertyTag, ResourcePath
+from icaldav.xml.error import build_dav_error_xml
 from icaldav.xml.namespaces import DAV, DavProp
 from icaldav.xml.propfind import build_propfind_response_xml
 from icaldav.xml.report import (
@@ -1033,3 +1035,332 @@ async def test_etag_diff_preserves_token_on_multiget_failure() -> None:
             await sync_mgr.sync(force_full_sync=True)
 
     assert await local_store.get_sync_token("/work") == "https://example.com/sync/1"
+
+
+def _make_etag_diff_app(
+    handle_sync: Handler,
+    *,
+    propfind_status: int = 207,
+) -> web.Application:
+    """Build an aiohttp app routing sync-collection vs multiget REPORTs and PROPFIND."""
+
+    async def handle_propfind(_request: web.Request) -> web.Response:
+        if propfind_status != 207:
+            return web.Response(status=propfind_status, text="propfind error")
+        body = _propfind_xml(
+            collections=("/work/",),
+            resources=(("/work/event1.ics", "e1"),),
+        )
+        return web.Response(status=207, body=body, content_type="application/xml")
+
+    async def handle_report(request: web.Request) -> web.StreamResponse:
+        raw_body = await request.read()
+        if b"calendar-multiget" in raw_body:
+            ms = ReportMultiStatus(
+                responses=[
+                    ReportResource(
+                        href="/work/event1.ics", etag="e1", ics_data=SAMPLE_ICS_1
+                    )
+                ]
+            )
+            return web.Response(
+                status=207,
+                body=build_report_response(ms),
+                content_type="application/xml",
+            )
+        return await handle_sync(request)
+
+    app = web.Application()
+    app.router.add_route("PROPFIND", "/work/", handle_propfind)
+    app.router.add_route("REPORT", "/work/", handle_report)
+    return app
+
+
+@pytest.mark.parametrize("status", [400, 404, 405, 409, 412, 501])
+async def test_sync_falls_back_to_etag_diff_on_http_error(status: int) -> None:
+    """sync-collection HTTP 400/404/405/409/412/501 falls back to ETag diff and clears token."""
+
+    async def handle_sync(_request: web.Request) -> web.Response:
+        return web.Response(status=status, text="unsupported")
+
+    app = _make_etag_diff_app(handle_sync)
+    local_store = MemorySyncCache()
+    await local_store.set_sync_token("/work", "https://example.com/sync/1")
+
+    async with _serve_sync_manager(app, local_store) as sync_mgr:
+        result = await sync_mgr.sync()
+
+    assert result.path_used == SyncPath.ETAG_DIFF
+    assert result.added == 1
+    assert result.sync_token is None
+    assert await local_store.get_sync_token("/work") is None
+
+
+@pytest.mark.parametrize(
+    ("status", "condition"),
+    [
+        (403, "valid-sync-token"),
+        (409, "valid-sync-token"),
+        (412, "valid-sync-token"),
+        (403, "supported-report"),
+    ],
+)
+async def test_sync_falls_back_to_etag_diff_on_sync_precondition(
+    status: int,
+    condition: str,
+) -> None:
+    """RFC 6578 valid-sync-token (403/409/412) and supported-report (403) trigger ETag diff fallback."""
+
+    async def handle_sync(_request: web.Request) -> web.Response:
+        return web.Response(
+            status=status,
+            body=build_dav_error_xml(DAV, condition),
+            content_type="application/xml",
+        )
+
+    app = _make_etag_diff_app(handle_sync)
+    local_store = MemorySyncCache()
+    await local_store.set_sync_token("/work", "https://example.com/sync/expired")
+
+    async with _serve_sync_manager(app, local_store) as sync_mgr:
+        result = await sync_mgr.sync()
+
+    assert result.path_used == SyncPath.ETAG_DIFF
+    assert result.added == 1
+    assert result.sync_token is None
+    assert await local_store.get_sync_token("/work") is None
+
+
+async def test_sync_clears_token_on_valid_sync_token_even_if_propfind_fails() -> None:
+    """DAV:valid-sync-token clears the dead token even when the fallback PROPFIND fails."""
+
+    async def handle_sync(_request: web.Request) -> web.Response:
+        return web.Response(
+            status=403,
+            body=build_dav_error_xml(DAV, "valid-sync-token"),
+            content_type="application/xml",
+        )
+
+    app = _make_etag_diff_app(handle_sync, propfind_status=503)
+    local_store = MemorySyncCache()
+    await local_store.set_sync_token("/work", "https://example.com/sync/expired")
+
+    async with _serve_sync_manager(app, local_store) as sync_mgr:
+        with pytest.raises(aiohttp.ClientResponseError) as exc_info:
+            await sync_mgr.sync()
+
+    assert exc_info.value.status == 503
+    assert await local_store.get_sync_token("/work") is None
+
+
+async def test_sync_preserves_token_when_fallback_propfind_fails_on_404() -> None:
+    """A missing collection (404 on both sync-collection and PROPFIND) keeps cache and token intact."""
+
+    async def handle_sync(_request: web.Request) -> web.Response:
+        return web.Response(status=404, text="missing")
+
+    app = _make_etag_diff_app(handle_sync, propfind_status=404)
+    local_store = MemorySyncCache()
+    await local_store.save_resource(
+        CalendarResource(
+            path=ResourcePath.parse("/work/keep.ics"),
+            etag="k1",
+            ics_data=SAMPLE_ICS_1,
+        )
+    )
+    await local_store.set_sync_token("/work", "https://example.com/sync/1")
+
+    async with _serve_sync_manager(app, local_store) as sync_mgr:
+        with pytest.raises(aiohttp.ClientResponseError) as exc_info:
+            await sync_mgr.sync()
+
+    assert exc_info.value.status == 404
+    assert await local_store.get_sync_token("/work") == "https://example.com/sync/1"
+    assert await local_store.get_resource("/work/keep.ics") is not None
+
+
+async def test_sync_fallback_on_403_supported_report_preserves_token_if_propfind_fails() -> (
+    None
+):
+    """Non-token preconditions (supported-report) keep the stored token if fallback PROPFIND fails."""
+
+    async def handle_sync(_request: web.Request) -> web.Response:
+        return web.Response(
+            status=403,
+            body=build_dav_error_xml(DAV, "supported-report"),
+            content_type="application/xml",
+        )
+
+    app = _make_etag_diff_app(handle_sync, propfind_status=503)
+    local_store = MemorySyncCache()
+    await local_store.set_sync_token("/work", "https://example.com/sync/1")
+
+    async with _serve_sync_manager(app, local_store) as sync_mgr:
+        with pytest.raises(aiohttp.ClientResponseError) as exc_info:
+            await sync_mgr.sync()
+
+    assert exc_info.value.status == 503
+    assert await local_store.get_sync_token("/work") == "https://example.com/sync/1"
+
+
+@pytest.mark.parametrize(
+    ("status", "body", "content_type"),
+    [
+        (401, b"", "text/plain"),
+        (403, b"Forbidden", "text/plain"),
+        (403, build_dav_error_xml(DAV, "need-privileges"), "application/xml"),
+    ],
+)
+async def test_sync_propagates_auth_error_without_fallback_or_clearing_token(
+    status: int,
+    body: bytes,
+    content_type: str,
+) -> None:
+    """Auth/privilege errors propagate immediately without PROPFIND or token wipe."""
+    propfind_called = False
+
+    async def handle_propfind(_request: web.Request) -> web.Response:
+        nonlocal propfind_called
+        propfind_called = True
+        return web.Response(status=500)
+
+    async def handle_sync(_request: web.Request) -> web.Response:
+        return web.Response(status=status, body=body, content_type=content_type)
+
+    app = web.Application()
+    app.router.add_route("PROPFIND", "/work/", handle_propfind)
+    app.router.add_route("REPORT", "/work/", handle_sync)
+    local_store = MemorySyncCache()
+    await local_store.set_sync_token("/work", "https://example.com/sync/1")
+
+    async with _serve_sync_manager(app, local_store) as sync_mgr:
+        with pytest.raises(CalDavAuthError) as exc_info:
+            await sync_mgr.sync()
+
+    assert exc_info.value.status == status
+    assert propfind_called is False
+    assert await local_store.get_sync_token("/work") == "https://example.com/sync/1"
+
+
+@pytest.mark.parametrize("status", [200, 500, 503])
+async def test_sync_propagates_transient_and_non_207_errors_without_fallback(
+    status: int,
+) -> None:
+    """Non-fallback HTTP statuses (200 non-207, 500, 503) propagate without PROPFIND or token wipe."""
+    propfind_called = False
+
+    async def handle_propfind(_request: web.Request) -> web.Response:
+        nonlocal propfind_called
+        propfind_called = True
+        return web.Response(status=500)
+
+    async def handle_sync(_request: web.Request) -> web.Response:
+        return web.Response(status=status, text="error")
+
+    app = web.Application()
+    app.router.add_route("PROPFIND", "/work/", handle_propfind)
+    app.router.add_route("REPORT", "/work/", handle_sync)
+    local_store = MemorySyncCache()
+    await local_store.set_sync_token("/work", "https://example.com/sync/1")
+
+    async with _serve_sync_manager(app, local_store) as sync_mgr:
+        with pytest.raises(aiohttp.ClientResponseError) as exc_info:
+            await sync_mgr.sync()
+
+    assert exc_info.value.status == status
+    assert propfind_called is False
+    assert await local_store.get_sync_token("/work") == "https://example.com/sync/1"
+
+
+async def test_sync_collection_multiget_failure_does_not_fallback_or_clear_token() -> (
+    None
+):
+    """A calendar-multiget failure after sync-collection succeeds propagates without fallback."""
+    propfind_called = False
+
+    async def handle_propfind(_request: web.Request) -> web.Response:
+        nonlocal propfind_called
+        propfind_called = True
+        return web.Response(status=500)
+
+    async def handle_report(request: web.Request) -> web.Response:
+        if b"calendar-multiget" in await request.read():
+            return web.Response(status=501, text="multiget unsupported")
+        ms = ReportMultiStatus(
+            responses=[ReportResource(href="/work/event1.ics", etag="e1")],
+            sync_token="https://example.com/sync/2",
+        )
+        return web.Response(
+            status=207, body=build_report_response(ms), content_type="application/xml"
+        )
+
+    app = web.Application()
+    app.router.add_route("PROPFIND", "/work/", handle_propfind)
+    app.router.add_route("REPORT", "/work/", handle_report)
+    local_store = MemorySyncCache()
+    await local_store.set_sync_token("/work", "https://example.com/sync/1")
+
+    async with _serve_sync_manager(app, local_store) as sync_mgr:
+        with pytest.raises(aiohttp.ClientResponseError) as exc_info:
+            await sync_mgr.sync()
+
+    assert exc_info.value.status == 501
+    assert propfind_called is False
+    assert await local_store.get_sync_token("/work") == "https://example.com/sync/1"
+
+
+async def test_sync_falls_back_when_507_page2_returns_valid_sync_token_error() -> None:
+    """A 403 DAV:valid-sync-token on page 2 of 507 pagination falls back cleanly with no partial writes."""
+
+    async def handle_sync(request: web.Request) -> web.Response:
+        tok = parse_sync_collection(await request.read()).sync_token
+        if tok == "https://example.com/sync/1":
+            ms = ReportMultiStatus(
+                responses=[
+                    ReportResource(
+                        href="/work/partial.ics", etag="p1", ics_data=SAMPLE_ICS_2
+                    )
+                ],
+                sync_token="https://example.com/sync/2",
+                has_more=True,
+                collection_href="/work/",
+            )
+            return web.Response(
+                status=207,
+                body=build_report_response(ms),
+                content_type="application/xml",
+            )
+        return web.Response(
+            status=403,
+            body=build_dav_error_xml(DAV, "valid-sync-token"),
+            content_type="application/xml",
+        )
+
+    app = _make_etag_diff_app(handle_sync)
+    local_store = MemorySyncCache()
+    await local_store.set_sync_token("/work", "https://example.com/sync/1")
+
+    async with _serve_sync_manager(app, local_store) as sync_mgr:
+        result = await sync_mgr.sync()
+
+    assert result.path_used == SyncPath.ETAG_DIFF
+    assert result.added == 1
+    assert await local_store.get_resource("/work/event1.ics") is not None
+    assert await local_store.get_resource("/work/partial.ics") is None
+    assert await local_store.get_sync_token("/work") is None
+
+
+async def test_sync_recovers_from_invalid_sync_token_against_real_router(
+    harness: LoopbackHarness,
+) -> None:
+    """End-to-end loopback: bogus stored token hits real ReportHandler 403 and recovers via ETag diff."""
+    await harness.client.put_resource(f"{harness.base_url}event1.ics", SAMPLE_ICS_1)
+    await harness.local_store.set_sync_token("/work", "urn:invalid-token-999")
+
+    result = await harness.sync_manager.sync()
+
+    assert result.path_used == SyncPath.ETAG_DIFF
+    assert result.added == 1
+    assert result.sync_token is None
+    assert await harness.local_store.get_sync_token("/work") is None
+    assert await harness.local_store.get_resource("/work/event1.ics") is not None
