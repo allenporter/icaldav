@@ -1007,11 +1007,21 @@ async def test_sqlite_store_cancel_during_blocked_begin_immediate(
     store = SQLiteStore(db_file)
     try:
         await store.create_collection("/init")
+        assert len(store._idle_conns) == 1
+        pooled_conn = store._idle_conns[0]
+        loop = asyncio.get_running_loop()
+        begin_started = asyncio.Event()
+
+        def _on_sql(stmt: str) -> None:
+            if stmt.strip().upper().startswith("BEGIN IMMEDIATE"):
+                loop.call_soon_threadsafe(begin_started.set)
+
+        await pooled_conn.set_trace_callback(_on_sql)
         blocker = sqlite3.connect(db_file, autocommit=True)
         try:
             blocker.execute("BEGIN IMMEDIATE")
             blocked_task = asyncio.create_task(store.create_collection("/blocked"))
-            await asyncio.sleep(0.05)
+            await asyncio.wait_for(begin_started.wait(), timeout=2.0)
             blocked_task.cancel()
             blocker.execute("ROLLBACK")
             with pytest.raises(asyncio.CancelledError):
@@ -1022,6 +1032,107 @@ async def test_sqlite_store_cancel_during_blocked_begin_immediate(
         await store.create_collection("/after")
         assert await store.collection_exists("/after") is True
     finally:
+        await store.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("use_file", [False, True], ids=["memory", "file"])
+async def test_sqlite_store_nested_write_savepoint_rollback(
+    tmp_path: Path, use_file: bool
+) -> None:
+    """Caught failures in nested write transactions or multi-step writes roll back via SAVEPOINT."""
+    store = SQLiteStore(tmp_path / "savepoint.db" if use_file else ":memory:")
+    try:
+        await store.create_collection("/work")
+        await store.save_resource(_res("/work/src.ics", "uid-src", "e1"))
+        async with store._acquire(write=True) as conn:
+            await conn.execute(
+                """
+                CREATE TRIGGER fail_dst_insert
+                BEFORE INSERT ON resources
+                WHEN NEW.path = '/work/dst.ics'
+                BEGIN
+                    SELECT RAISE(ABORT, 'simulated move failure');
+                END;
+                """
+            )
+
+        async with store.transaction(write=True):
+            await store.create_collection("/outer-kept")
+            with pytest.raises(RuntimeError, match="inner-boom"):
+                async with store.transaction(write=True):
+                    await store.create_collection("/inner-rolled-back")
+                    raise RuntimeError("inner-boom")
+
+            # Caught multi-statement move failure must not lose /work/src.ics.
+            with pytest.raises(sqlite3.IntegrityError, match="simulated move failure"):
+                await store.move_resource("/work/src.ics", "/work/dst.ics")
+
+        assert await store.collection_exists("/outer-kept") is True
+        assert await store.collection_exists("/inner-rolled-back") is False
+        assert await store.get_resource("/work/src.ics") is not None
+        assert await store.get_resource("/work/dst.ics") is None
+    finally:
+        await store.close()
+
+
+@pytest.mark.asyncio
+async def test_sqlite_store_file_pool_reuse_and_concurrent_close(
+    tmp_path: Path,
+) -> None:
+    """File-backed store reuses idle connections and closes in-flight connections after close()."""
+    store = SQLiteStore(tmp_path / "pool.db")
+    tx_entered = asyncio.Event()
+    release_tx = asyncio.Event()
+
+    try:
+        await store.create_collection("/a")
+        assert len(store._idle_conns) == 1
+        first_conn = store._idle_conns[0]
+
+        assert await store.collection_exists("/a") is True
+        assert len(store._idle_conns) == 1
+        assert store._idle_conns[0] is first_conn
+
+        async def hold_tx() -> None:
+            async with store.transaction(write=True):
+                await store.create_collection("/in-flight")
+                tx_entered.set()
+                await release_tx.wait()
+
+        task = asyncio.create_task(hold_tx())
+        await tx_entered.wait()
+        await store.close()
+        release_tx.set()
+        await task
+
+        # Stale connection from before close() must be closed rather than re-pooled.
+        assert len(store._idle_conns) == 0
+        assert await store.collection_exists("/in-flight") is True
+    finally:
+        release_tx.set()
+        await store.close()
+
+
+@pytest.mark.asyncio
+async def test_sqlite_store_child_task_after_parent_exits_transaction() -> None:
+    """A child task spawned inside transaction() runs cleanly once the parent exits."""
+    store = SQLiteStore(":memory:")
+    parent_done = asyncio.Event()
+
+    async def child() -> bool:
+        await parent_done.wait()
+        return await store.collection_exists("/parent")
+
+    try:
+        async with store.transaction(write=True):
+            await store.create_collection("/parent")
+            child_task = asyncio.create_task(child())
+
+        parent_done.set()
+        assert await child_task is True
+    finally:
+        parent_done.set()
         await store.close()
 
 

@@ -410,3 +410,74 @@ async def test_sqlite_principal_store_reconnect_preserves_foreign_keys(
         assert row is not None
         assert row[0] == 1
     await store.close()
+
+
+@pytest.mark.asyncio
+async def test_sqlite_principal_store_nested_savepoint_preserves_default() -> None:
+    """Caught add_principal(is_default=True) failure inside transaction() preserves prior default."""
+    alice = PrincipalInfo(
+        user_id="alice",
+        principal_path="/principals/alice/",
+        calendar_home_path="/alice/",
+        email="mailto:alice@example.com",
+    )
+    bob = PrincipalInfo(
+        user_id="bob",
+        principal_path="/principals/bob/",
+        calendar_home_path="/bob/",
+        email="mailto:bob@example.com",
+    )
+    dup_path = PrincipalInfo(
+        user_id="charlie",
+        principal_path="/principals/alice/",
+        calendar_home_path="/charlie/",
+        email="mailto:charlie@example.com",
+    )
+    store = SQLitePrincipalStore(
+        ":memory:", default_user_id="alice", initial_principals=[alice]
+    )
+    try:
+        async with store.transaction(write=True):
+            await store.add_principal(bob, is_default=False)
+            with pytest.raises(sqlite3.IntegrityError):
+                await store.add_principal(dup_path, is_default=True)
+
+        assert (await store.get_principal("bob")).user_id == "bob"
+        assert (await store.get_principal()).user_id == "alice"
+    finally:
+        await store.close()
+
+
+@pytest.mark.asyncio
+async def test_sqlite_principal_store_db_default_precedence_and_empty_user_id(
+    tmp_path: Path,
+) -> None:
+    """Persisted is_default=1 takes precedence over constructor default_user_id; empty user_id raises."""
+    db_file = tmp_path / "default_precedence.db"
+    alice = PrincipalInfo(
+        user_id="alice",
+        principal_path="/principals/alice/",
+        calendar_home_path="/alice/",
+        email="mailto:alice@example.com",
+    )
+    bob = PrincipalInfo(
+        user_id="bob",
+        principal_path="/principals/bob/",
+        calendar_home_path="/bob/",
+        email="mailto:bob@example.com",
+    )
+
+    store1 = SQLitePrincipalStore(db_path=db_file)
+    try:
+        await store1.add_principal(alice, is_default=False)
+        await store1.add_principal(bob, is_default=True)
+    finally:
+        await store1.close()
+
+    store2 = SQLitePrincipalStore(db_path=db_file, default_user_id="alice")
+    try:
+        assert (await store2.get_principal()).user_id == "bob"
+        with pytest.raises(KeyError):
+            await store2.get_principal("")
+    finally:
+        await store2.close()

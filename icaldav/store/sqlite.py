@@ -14,6 +14,7 @@ import functools
 import importlib.resources
 import sqlite3
 import weakref
+from collections import deque
 from collections.abc import AsyncGenerator, Coroutine
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -22,7 +23,7 @@ from pathlib import Path
 from typing import Any
 
 import aiosqlite
-from aiosqlite.core import _STOP_RUNNING_SENTINEL
+import aiosqlite.core
 
 from icaldav.store.types import (
     CalendarResource,
@@ -38,6 +39,7 @@ from icaldav.store.types import (
 
 DEFAULT_TOMBSTONE_MAX_AGE = timedelta(days=90)
 DEFAULT_TOMBSTONE_MAX_PER_COLLECTION = 10_000
+_MAX_IDLE_CONNECTIONS = 8
 
 
 @functools.lru_cache(maxsize=1)
@@ -157,23 +159,62 @@ async def _rollback_quietly(conn: aiosqlite.Connection) -> None:
         await conn.execute("ROLLBACK")
 
 
+async def _rollback_savepoint_quietly(conn: aiosqlite.Connection, name: str) -> None:
+    """Best-effort ROLLBACK TO + RELEASE SAVEPOINT without masking the active error."""
+    with contextlib.suppress(sqlite3.Error, ValueError):
+        await conn.execute(f"ROLLBACK TO SAVEPOINT {name}")
+    with contextlib.suppress(sqlite3.Error, ValueError):
+        await conn.execute(f"RELEASE SAVEPOINT {name}")
+
+
+async def _close_all_quietly(conns: list[aiosqlite.Connection]) -> None:
+    """Best-effort close of every connection in `conns`."""
+    for conn in conns:
+        await _close_quietly(conn)
+
+
 async def _close_quietly(conn: aiosqlite.Connection) -> None:
     """Best-effort connection close without masking the active exception."""
     with contextlib.suppress(sqlite3.Error, ValueError):
         await conn.close()
 
 
-def _stop_memory_connection(conn: aiosqlite.Connection) -> None:
-    """Stop an unclosed :memory: aiosqlite worker during GC without touching a closing loop."""
+def _is_in_transaction(conn: aiosqlite.Connection) -> bool:
+    """Return True if conn is in a transaction or already closed/unusable."""
+    try:
+        return conn.in_transaction
+    except ValueError:
+        return True
+
+
+def _stop_connection_for_gc(conn: aiosqlite.Connection) -> None:
+    """Stop an unclosed aiosqlite worker during GC without touching a closing loop."""
+    sentinel = getattr(aiosqlite.core, "_STOP_RUNNING_SENTINEL", None)
+    tx_queue = getattr(conn, "_tx", None)
+    if sentinel is None or tx_queue is None or not hasattr(conn, "_connection"):
+        with contextlib.suppress(Exception):
+            conn.stop()
+        return
 
     def _close_and_stop() -> object:
-        if conn._connection is not None:
-            conn._connection.close()
+        raw = conn._connection
+        try:
+            if raw is not None:
+                raw.close()
+        except sqlite3.Error:
+            pass
+        finally:
             conn._connection = None
-        return _STOP_RUNNING_SENTINEL
+        return sentinel
 
     conn._running = False
-    conn._tx.put_nowait((None, _close_and_stop))
+    tx_queue.put_nowait((None, _close_and_stop))
+
+
+def _stop_pooled_connections(idle_conns: deque[aiosqlite.Connection]) -> None:
+    """Stop all idle pooled aiosqlite connections when a store is garbage-collected."""
+    while idle_conns:
+        _stop_connection_for_gc(idle_conns.popleft())
 
 
 @contextlib.asynccontextmanager
@@ -193,6 +234,20 @@ async def _transaction_scope(
         raise
 
 
+@contextlib.asynccontextmanager
+async def _savepoint_scope(
+    conn: aiosqlite.Connection, name: str
+) -> AsyncGenerator[None]:
+    """Run statements inside a SQLite SAVEPOINT within an outer write transaction."""
+    try:
+        await conn.execute(f"SAVEPOINT {name}")
+        yield
+        await conn.execute(f"RELEASE SAVEPOINT {name}")
+    except BaseException:
+        await _uninterruptible(_rollback_savepoint_quietly(conn, name))
+        raise
+
+
 @dataclass
 class _ActiveTx:
     """Per-task ambient transaction state stored in a ContextVar."""
@@ -201,6 +256,7 @@ class _ActiveTx:
     write: bool
     owner_task: asyncio.Task[Any] | None
     closed: bool = False
+    savepoint_seq: int = 0
 
 
 class _SQLiteBase:
@@ -212,6 +268,11 @@ class _SQLiteBase:
         self._is_memory = self._db_path == ":memory:"
         self._init_lock = asyncio.Lock()
         self._schema_initialized = False
+        self._pool_epoch = 0
+        self._idle_conns: deque[aiosqlite.Connection] = deque()
+        self._pool_finalizer = weakref.finalize(
+            self, _stop_pooled_connections, self._idle_conns
+        )
         self._mem_lock = asyncio.Lock()
         self._mem_conn: aiosqlite.Connection | None = None
         self._finalizer: weakref.finalize | None = None
@@ -231,13 +292,11 @@ class _SQLiteBase:
             self._finalizer.detach()
             self._finalizer = None
 
-    async def _open_connection(
-        self, *, enable_wal: bool, daemon: bool = False
-    ) -> aiosqlite.Connection:
+    async def _open_connection(self, *, enable_wal: bool) -> aiosqlite.Connection:
         conn = aiosqlite.connect(self._db_path, autocommit=True)
-        if daemon:
-            # Unclosed :memory: stores held in reference cycles must not hang process exit.
-            conn._thread.daemon = True
+        # Unclosed stores held in reference cycles must not hang process exit.
+        if (thread := getattr(conn, "_thread", None)) is not None:
+            thread.daemon = True
         await conn
         try:
             conn.row_factory = sqlite3.Row
@@ -260,13 +319,37 @@ class _SQLiteBase:
             try:
                 await conn.executescript(self._schema_sql())
                 await self._on_connect(conn)
-            finally:
+            except BaseException:
+                await _uninterruptible(_close_quietly(conn))
+                raise
+            if len(self._idle_conns) < _MAX_IDLE_CONNECTIONS:
+                self._idle_conns.append(conn)
+            else:
                 await _uninterruptible(_close_quietly(conn))
             self._schema_initialized = True
 
+    async def _checkout_file_connection(self) -> tuple[aiosqlite.Connection, int]:
+        await self._ensure_initialized()
+        epoch = self._pool_epoch
+        if self._idle_conns:
+            return self._idle_conns.popleft(), epoch
+        return await self._open_connection(enable_wal=False), epoch
+
+    async def _release_file_connection(
+        self, conn: aiosqlite.Connection, epoch: int
+    ) -> None:
+        if (
+            _is_in_transaction(conn)
+            or epoch != self._pool_epoch
+            or len(self._idle_conns) >= _MAX_IDLE_CONNECTIONS
+        ):
+            await _uninterruptible(_close_quietly(conn))
+        else:
+            self._idle_conns.append(conn)
+
     async def _get_memory_connection(self) -> aiosqlite.Connection:
         if self._mem_conn is None:
-            conn = await self._open_connection(enable_wal=False, daemon=True)
+            conn = await self._open_connection(enable_wal=False)
             try:
                 await conn.executescript(self._schema_sql())
                 await self._on_connect(conn)
@@ -274,7 +357,7 @@ class _SQLiteBase:
                 await _uninterruptible(_close_quietly(conn))
                 raise
             self._mem_conn = conn
-            self._finalizer = weakref.finalize(self, _stop_memory_connection, conn)
+            self._finalizer = weakref.finalize(self, _stop_connection_for_gc, conn)
         return self._mem_conn
 
     @contextlib.asynccontextmanager
@@ -289,15 +372,14 @@ class _SQLiteBase:
             finally:
                 tx.closed = True
                 self._tx_var.reset(token)
-                if conn.in_transaction:
+                if _is_in_transaction(conn):
                     self._detach_finalizer()
                     self._mem_conn = None
                     await _uninterruptible(_close_quietly(conn))
 
     @contextlib.asynccontextmanager
     async def _run_file_transaction(self, *, write: bool) -> AsyncGenerator[None]:
-        await self._ensure_initialized()
-        conn = await self._open_connection(enable_wal=False)
+        conn, epoch = await self._checkout_file_connection()
         tx = _ActiveTx(conn=conn, write=write, owner_task=asyncio.current_task())
         token = self._tx_var.set(tx)
         try:
@@ -306,7 +388,7 @@ class _SQLiteBase:
         finally:
             tx.closed = True
             self._tx_var.reset(token)
-            await _uninterruptible(_close_quietly(conn))
+            await self._release_file_connection(conn, epoch)
 
     @contextlib.asynccontextmanager
     async def transaction(self, *, write: bool = False) -> AsyncGenerator[None]:
@@ -321,7 +403,13 @@ class _SQLiteBase:
                 raise RuntimeError(
                     "Cannot start a write transaction inside a read-only transaction"
                 )
-            yield
+            if write:
+                active.savepoint_seq += 1
+                sp_name = f"icaldav_sp_{active.savepoint_seq}"
+                async with _savepoint_scope(active.conn, sp_name):
+                    yield
+            else:
+                yield
             return
 
         runner = (
@@ -357,7 +445,12 @@ class _SQLiteBase:
                     await _uninterruptible(_close_quietly(conn))
         else:
             async with self._init_lock:
+                self._pool_epoch += 1
                 self._schema_initialized = False
+                idle = list(self._idle_conns)
+                self._idle_conns.clear()
+            if idle:
+                await _uninterruptible(_close_all_quietly(idle))
 
 
 class SQLiteStore(_SQLiteBase):
