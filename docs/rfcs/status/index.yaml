@@ -29,3 +29,92 @@ groundtruth_rfcs:
     local_txt: "docs/rfcs/rfc6764.txt"
     rfc: 6764
     title: "Locating CalDAV and CardDAV Services"
+
+planned_rfcs:
+  - spec: "RFC 8620"
+    title: "The JSON Meta Application Protocol (JMAP)"
+    track: "jmap"
+    priority: "p1"
+    state: "ready"
+    spec_url: "https://datatracker.ietf.org/doc/html/rfc8620"
+    blocked_by: []
+    notes: "Transport/RPC foundation (/.well-known/jmap, Session, POST /jmap, stable IDs & account state in LocalStore); no ical dependency."
+
+  - spec: "RFC 8984"
+    title: "JSCalendar: A JSON Representation of Calendar Data"
+    track: "jmap"
+    priority: "p2"
+    state: "blocked"
+    spec_url: "https://datatracker.ietf.org/doc/html/rfc8984"
+    blocked_by:
+      - "ical: JSCalendar data model"
+    notes: "JSON calendar object format used by JMAP for Calendars."
+
+  - spec: "draft-ietf-calext-jscalendar-icalendar"
+    title: "JSCalendar: Converting from and to iCalendar"
+    track: "jmap"
+    priority: "p2"
+    state: "blocked"
+    spec_url: "https://datatracker.ietf.org/doc/draft-ietf-calext-jscalendar-icalendar/"
+    blocked_by:
+      - "ical: bidirectional iCalendar <-> JSCalendar conversion"
+    notes: "Enables CalDAV (.ics) and JMAP (JSCalendar) interop over a single canonical store."
+
+  - spec: "draft-ietf-jmap-calendars"
+    title: "JMAP for Calendars"
+    track: "jmap"
+    priority: "p2"
+    state: "blocked"
+    spec_url: "https://datatracker.ietf.org/doc/draft-ietf-jmap-calendars/"
+    blocked_by:
+      - "RFC 8620"
+      - "RFC 8984"
+      - "draft-ietf-calext-jscalendar-icalendar"
+    notes: "Calendar and CalendarEvent JMAP methods (/get, /changes, /set, /query) over RFC 8620."
+
+  - spec: "RFC 7265"
+    title: "jCal: The JSON Format for iCalendar"
+    track: "caldav"
+    priority: "p3"
+    state: "blocked"
+    spec_url: "https://datatracker.ietf.org/doc/html/rfc7265"
+    blocked_by:
+      - "ical: iCalendar <-> jCal codec"
+    notes: "Exposed over CalDAV via CALDAV:supported-calendar-data, Accept/Content-Type, and <C:calendar-data content-type>."
+
+  - spec: "RFC 6638"
+    title: "Scheduling Extensions to CalDAV"
+    track: "caldav"
+    priority: "out_of_scope"
+    state: "out_of_scope"
+    spec_url: "https://datatracker.ietf.org/doc/html/rfc6638"
+    blocked_by: []
+    notes: "Inbox/Outbox and iTIP invitation processing; out of scope for now."
+
+  - spec: "RFC 8607"
+    title: "Calendaring Extensions to WebDAV (CalDAV): Sharing"
+    track: "caldav"
+    priority: "out_of_scope"
+    state: "out_of_scope"
+    spec_url: "https://datatracker.ietf.org/doc/html/rfc8607"
+    blocked_by: []
+    notes: "Calendar sharing invitations and notifications; revisit if multi-user sharing becomes a priority."
+
+  - spec: "RFC 9670"
+    title: "JSON Meta Application Protocol (JMAP) Sharing"
+    track: "jmap"
+    priority: "out_of_scope"
+    state: "out_of_scope"
+    spec_url: "https://datatracker.ietf.org/doc/html/rfc9670"
+    blocked_by:
+      - "RFC 8620"
+    notes: "JMAP sharing/ACL mapping; revisit alongside RFC 8607 if multi-user sharing becomes a priority."
+
+  - spec: "RFC 7809"
+    title: "Calendaring Extensions to WebDAV (CalDAV): Time Zones by Reference"
+    track: "caldav"
+    priority: "out_of_scope"
+    state: "out_of_scope"
+    spec_url: "https://datatracker.ietf.org/doc/html/rfc7809"
+    blocked_by: []
+    notes: "Optional optimization allowing clients to omit VTIMEZONE definitions."
