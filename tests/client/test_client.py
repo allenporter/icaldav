@@ -187,8 +187,8 @@ async def test_client_auth_error_challenge_parsing() -> None:
             ],
         ),
         (
-            ['Basic realm="caf\xe9\t!"'],
-            [AuthChallenge("Basic", {"realm": "caf\xe9\t!"})],
+            ['Basic realm="a\xe9\t!"'],
+            [AuthChallenge("Basic", {"realm": "a\xe9\t!"})],
         ),
         (['Basic\trealm="a"'], []),
         (['Basic realm="a\x7fb"'], []),
