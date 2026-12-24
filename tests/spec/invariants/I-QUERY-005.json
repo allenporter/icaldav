@@ -1,0 +1,213 @@
+{
+  "id": "I-QUERY-005",
+  "title": "Mandatory DAV:expand-property REPORT Advertisement and Recursive Expansion",
+  "scope": "RESOURCE",
+  "authority": "MUST",
+  "citations": [
+    {
+      "rfc": 4791,
+      "section": "7.1",
+      "line_start": 1720,
+      "line_end": 1721,
+      "quote": "CalDAV servers MUST support the DAV:expand-property REPORT defined in Section 3.8 of [RFC3253]."
+    },
+    {
+      "rfc": 3744,
+      "section": "9.1",
+      "line_start": 2583,
+      "line_end": 2585,
+      "quote": "A server that supports the WebDAV Access Control Protocol MUST support the DAV:expand-property report (defined in Section 3.8 of [RFC3253])."
+    }
+  ],
+  "statement": "Servers supporting CalDAV or WebDAV ACL MUST advertise {DAV:}expand-property in DAV:supported-report-set, respond 207 Multi-Status replacing each expanded DAV:href with a nested DAV:response carrying 200 OK propstats for the requested child properties, enforce per-target ACL privileges without leaking denied properties, and reject malformed expand-property requests with 400 Bad Request.",
+  "rationale": "Consistent advertising, recursive href expansion, and per-target ACL enforcement avoid extra round-trips while preventing cross-resource metadata leaks.",
+  "check": "query_expand_property_report",
+  "positive_examples": [
+    {
+      "name": "supported-report-set-advertises-expand-property",
+      "operation": {
+        "kind": "supported_report_set"
+      },
+      "response": {
+        "status": 207,
+        "supported_reports": [
+          "{DAV:}expand-property",
+          "{DAV:}principal-property-search"
+        ]
+      }
+    },
+    {
+      "name": "expand-href-replaced-by-nested-response",
+      "operation": {
+        "kind": "expand_success",
+        "expected_expanded_hrefs": ["/principals/alice/"],
+        "expected_child_props": {
+          "/principals/alice/": ["{DAV:}displayname"]
+        }
+      },
+      "response": {
+        "status": 207,
+        "expanded_response_hrefs": ["/principals/alice/"],
+        "expanded_responses": [
+          {
+            "href": "/principals/alice/",
+            "status": 200,
+            "ok_props": ["{DAV:}displayname"]
+          }
+        ],
+        "remaining_hrefs": []
+      }
+    },
+    {
+      "name": "expand-denied-target-403-no-leak",
+      "operation": {
+        "kind": "expand_denied"
+      },
+      "response": {
+        "status": 207,
+        "target_status": 403,
+        "leaked_ok_props": []
+      }
+    },
+    {
+      "name": "expand-denied-target-404-under-hide-existence-policy",
+      "policy_modes": {
+        "acl_denied_existence_mode": "MAY_RETURN_404"
+      },
+      "operation": {
+        "kind": "expand_denied"
+      },
+      "response": {
+        "status": 207,
+        "target_status": 404,
+        "leaked_ok_props": []
+      }
+    },
+    {
+      "name": "invalid-expand-property-rejected-400",
+      "operation": {
+        "kind": "invalid_request"
+      },
+      "response": {
+        "status": 400
+      }
+    }
+  ],
+  "negative_examples": [
+    {
+      "name": "supported-report-set-omits-expand-property",
+      "operation": {
+        "kind": "supported_report_set"
+      },
+      "response": {
+        "status": 207,
+        "supported_reports": ["{DAV:}principal-property-search"]
+      }
+    },
+    {
+      "name": "expand-leaves-href-unexpanded",
+      "operation": {
+        "kind": "expand_success",
+        "expected_expanded_hrefs": ["/principals/alice/"],
+        "expected_child_props": {
+          "/principals/alice/": ["{DAV:}displayname"]
+        }
+      },
+      "response": {
+        "status": 207,
+        "expanded_response_hrefs": [],
+        "expanded_responses": [],
+        "remaining_hrefs": ["/principals/alice/"]
+      }
+    },
+    {
+      "name": "expand-response-non-200-status",
+      "operation": {
+        "kind": "expand_success",
+        "expected_expanded_hrefs": ["/principals/alice/"],
+        "expected_child_props": {
+          "/principals/alice/": ["{DAV:}displayname"]
+        }
+      },
+      "response": {
+        "status": 207,
+        "expanded_response_hrefs": ["/principals/alice/"],
+        "expanded_responses": [
+          {
+            "href": "/principals/alice/",
+            "status": 500,
+            "ok_props": []
+          }
+        ],
+        "remaining_hrefs": []
+      }
+    },
+    {
+      "name": "expand-response-missing-child-prop",
+      "operation": {
+        "kind": "expand_success",
+        "expected_expanded_hrefs": ["/principals/alice/"],
+        "expected_child_props": {
+          "/principals/alice/": ["{DAV:}displayname"]
+        }
+      },
+      "response": {
+        "status": 207,
+        "expanded_response_hrefs": ["/principals/alice/"],
+        "expanded_responses": [
+          {
+            "href": "/principals/alice/",
+            "status": 200,
+            "ok_props": []
+          }
+        ],
+        "remaining_hrefs": []
+      }
+    },
+    {
+      "name": "expand-denied-target-wrong-status",
+      "operation": {
+        "kind": "expand_denied"
+      },
+      "response": {
+        "status": 207,
+        "target_status": 200,
+        "leaked_ok_props": []
+      }
+    },
+    {
+      "name": "expand-denied-target-leaks-property-with-403",
+      "operation": {
+        "kind": "expand_denied"
+      },
+      "response": {
+        "status": 207,
+        "target_status": 403,
+        "leaked_ok_props": ["{DAV:}displayname"]
+      }
+    },
+    {
+      "name": "expand-denied-target-404-under-return-403-policy",
+      "policy_modes": {
+        "acl_denied_existence_mode": "RETURN_403"
+      },
+      "operation": {
+        "kind": "expand_denied"
+      },
+      "response": {
+        "status": 207,
+        "target_status": 404,
+        "leaked_ok_props": []
+      }
+    },
+    {
+      "name": "invalid-expand-property-accepted-207",
+      "operation": {
+        "kind": "invalid_request"
+      },
+      "response": {
+        "status": 207
+      }
+    }
+  ]
+}

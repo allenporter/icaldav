@@ -10,17 +10,22 @@ from __future__ import annotations
 
 import logging
 import xml.etree.ElementTree as ET
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
-from icaldav.engine.models import WebDavMultiStatus
+from icaldav.engine.models import (
+    ExpandedPropertyValue,
+    WebDavMultiStatus,
+    WebDavResourceStatus,
+)
 from icaldav.store.types import PropertyTag, ResourcePath
 from icaldav.xml.acl import build_dav_acl_property
 from icaldav.xml.codec import (
     append_propstat,
     decode_infoset,
     format_etag,
+    format_http_status,
     is_infoset_value,
     parse_clark_tag,
     parse_http_status,
@@ -40,6 +45,7 @@ from icaldav.xml.namespaces import (
     DAV_MULTISTATUS,
     DAV_PROP,
     DAV_RESPONSE,
+    DAV_STATUS,
     CalDavProp,
     CalServerProp,
     DavProp,
@@ -334,8 +340,94 @@ def _build_caldav_property(name: str, val: Any) -> ET.Element | None:
     return None
 
 
-def _build_resolved_property_element(tag: PropertyTag, val: Any) -> ET.Element:
-    """Construct an XML element for a given PropertyTag and its resolved value."""
+def _dedup_non_empty(hrefs: Sequence[str | None]) -> list[str]:
+    """Return unique stripped non-empty href strings preserving order."""
+    out: list[str] = []
+    seen: set[str] = set()
+    for raw in hrefs:
+        if raw and (cleaned := raw.strip()) and cleaned not in seen:
+            seen.add(cleaned)
+            out.append(cleaned)
+    return out
+
+
+def _collect_descendant_hrefs(
+    parent: ET.Element, out: list[str], seen: set[str]
+) -> None:
+    """Collect unique stripped text of leaf `<DAV:href>` descendants outside `<DAV:response>`."""
+    for child in parent:
+        if child.tag == DAV_RESPONSE:
+            continue
+        if child.tag == DAV_HREF and len(child) == 0:
+            href = (child.text or "").strip()
+            if href and href not in seen:
+                seen.add(href)
+                out.append(href)
+        else:
+            _collect_descendant_hrefs(child, out, seen)
+
+
+def _extract_href_set_values(q: str, val: Any) -> list[str]:
+    """Extract hrefs from an href-set property without iterating plain `str`/`bytes`."""
+    if isinstance(val, Sequence) and not isinstance(val, (str, bytes)):
+        return _dedup_non_empty(val)
+    if isinstance(val, str) and q in (
+        qname(CALDAV, CalDavProp.CALENDAR_HOME_SET),
+        qname(CALDAV, CalDavProp.CALENDAR_USER_ADDRESS_SET),
+    ):
+        return _dedup_non_empty([val])
+    return []
+
+
+def extract_property_hrefs(tag: PropertyTag, val: Any) -> list[str]:
+    """Extract unique non-empty leaf `<DAV:href>` URIs from a resolved property value.
+
+    Skips nested `<DAV:response>` subtrees so embedded multi-status payloads are not
+    rewritten into invalid nested responses (RFC 4918 §14.24).
+    """
+    if is_infoset_value(val):
+        try:
+            elem = decode_infoset(val)
+        except ValueError:
+            return []
+        hrefs: list[str] = []
+        _collect_descendant_hrefs(elem, hrefs, set())
+        return hrefs
+    q = qname_tag(tag)
+    if q == qname(DAV, DavProp.ACL):
+        raw_aces: list[str | None] = []
+        for ace in val:
+            raw_aces.append(ace.principal_href)
+            raw_aces.append(ace.inherited_href)
+        return _dedup_non_empty(raw_aces)
+    if q in _SINGLE_HREF_PROPS:
+        return _dedup_non_empty([val]) if isinstance(val, str) else []
+    if q in _HREF_SET_PROPS:
+        return _extract_href_set_values(q, val)
+    return []
+
+
+def _replace_hrefs_with_responses(
+    parent: ET.Element,
+    expanded_hrefs: Mapping[str, WebDavResourceStatus],
+) -> None:
+    """Replace leaf `<DAV:href>` descendants outside `<DAV:response>` in place."""
+    for idx, child in enumerate(parent):
+        if child.tag == DAV_RESPONSE:
+            continue
+        if child.tag == DAV_HREF and len(child) == 0:
+            href = (child.text or "").strip()
+            sub_status = expanded_hrefs.get(href)
+            if sub_status is not None:
+                resp_elem = _build_response_element(sub_status)
+                resp_elem.tail = child.tail
+                parent[idx] = resp_elem
+                continue
+        _replace_hrefs_with_responses(child, expanded_hrefs)
+
+
+def _build_base_property_element(tag: PropertyTag, val: Any) -> ET.Element:
+    """Construct an XML element for a non-expanded PropertyTag value."""
     if is_infoset_value(val):
         try:
             return decode_infoset(val)
@@ -359,22 +451,41 @@ def _build_resolved_property_element(tag: PropertyTag, val: Any) -> ET.Element:
     return elem
 
 
+def _build_resolved_property_element(tag: PropertyTag, val: Any) -> ET.Element:
+    """Construct an XML element for a given PropertyTag and its resolved value."""
+    if isinstance(val, ExpandedPropertyValue):
+        elem = _build_base_property_element(tag, val.raw_value)
+        _replace_hrefs_with_responses(elem, val.expanded_hrefs)
+        return elem
+    return _build_base_property_element(tag, val)
+
+
+def _build_response_element(response_ir: WebDavResourceStatus) -> ET.Element:
+    """Serialize a WebDavResourceStatus into a `<DAV:response>` element."""
+    resp = ET.Element(DAV_RESPONSE)
+    ET.SubElement(resp, DAV_HREF).text = response_ir.href
+    if response_ir.status_code is not None:
+        ET.SubElement(resp, DAV_STATUS).text = format_http_status(
+            response_ir.status_code
+        )
+        return resp
+
+    for block in response_ir.propstats:
+        elements = [
+            (
+                _build_resolved_property_element(tag, val)
+                if block.status_code == 200
+                else ET.Element(qname_tag(tag))
+            )
+            for tag, val in block.properties.items()
+        ]
+        append_propstat(resp, elements, block.status_code)
+    return resp
+
+
 def build_propfind_response_xml(multistatus: WebDavMultiStatus) -> bytes:
     """Build a WebDAV <DAV:multistatus> XML response body from a WebDavMultiStatus IR object."""
     root = ET.Element(DAV_MULTISTATUS)
     for response_ir in multistatus.responses:
-        resp = ET.SubElement(root, DAV_RESPONSE)
-        ET.SubElement(resp, DAV_HREF).text = response_ir.href
-
-        for block in response_ir.propstats:
-            elements = [
-                (
-                    _build_resolved_property_element(tag, val)
-                    if block.status_code == 200
-                    else ET.Element(qname_tag(tag))
-                )
-                for tag, val in block.properties.items()
-            ]
-            append_propstat(resp, elements, block.status_code)
-
+        root.append(_build_response_element(response_ir))
     return serialize_xml(root)

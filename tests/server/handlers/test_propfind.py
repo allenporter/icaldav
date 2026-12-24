@@ -161,10 +161,17 @@ async def test_propfind_allprop_returns_only_200_propstat(body: bytes) -> None:
 @pytest.mark.parametrize(
     ("target", "expected_reports"),
     [
-        ("/", [qname(DAV, DavReport.PRINCIPAL_PROPERTY_SEARCH)]),
+        (
+            "/",
+            [
+                qname(DAV, DavReport.EXPAND_PROPERTY),
+                qname(DAV, DavReport.PRINCIPAL_PROPERTY_SEARCH),
+            ],
+        ),
         (
             "/work/",
             [
+                qname(DAV, DavReport.EXPAND_PROPERTY),
                 qname(DAV, DavReport.PRINCIPAL_PROPERTY_SEARCH),
                 qname(DAV, DavReport.SYNC_COLLECTION),
                 qname(CALDAV, CalDavReport.CALENDAR_QUERY),
@@ -172,14 +179,15 @@ async def test_propfind_allprop_returns_only_200_propstat(body: bytes) -> None:
                 qname(CALDAV, CalDavReport.FREE_BUSY_QUERY),
             ],
         ),
+        ("/work/ev.ics", [qname(DAV, DavReport.EXPAND_PROPERTY)]),
     ],
-    ids=["root", "calendar"],
+    ids=["root", "calendar", "resource"],
 )
 async def test_propfind_supported_report_set_matches_implemented_reports(
     target: str,
     expected_reports: list[str],
 ) -> None:
-    """DAV:supported-report-set omits unimplemented expand-property and root/principal sync-collection."""
+    """DAV:supported-report-set advertises expand-property everywhere and sync-collection on calendars only."""
     store = MemoryStore()
     app = create_app(store, default_user="user")
     srs_body = (
@@ -190,8 +198,10 @@ async def test_propfind_supported_report_set_matches_implemented_reports(
         b'<?xml version="1.0"?>'
         b'<D:expand-property xmlns:D="DAV:"><D:property name="owner"/></D:expand-property>'
     )
+    ics = b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:srs-1\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
     async with TestClient(TestServer(app)) as client:
         assert (await client.request("MKCALENDAR", "/work/")).status == 201
+        assert (await client.put("/work/ev.ics", data=ics)).status == 201
 
         pf_resp = await client.request(
             "PROPFIND", target, data=srs_body, headers={"Depth": "0"}
@@ -219,4 +229,4 @@ async def test_propfind_supported_report_set_matches_implemented_reports(
         )
 
         expand_resp = await client.request("REPORT", target, data=expand_body)
-        assert expand_resp.status == 400
+        assert expand_resp.status == 207

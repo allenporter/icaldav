@@ -630,3 +630,191 @@ async def test_unregistered_bearer_user_rejected_with_403_and_blank_user_normali
             ET.fromstring(await resp.read()).find(qname(DAV, "need-privileges"))
             is not None
         )
+
+
+async def test_expand_property_enforces_per_target_acls_without_leaks() -> None:
+    """DAV:expand-property enforces top-level, Depth:1 child, and per-expanded-target ACLs."""
+    expand_owner = (
+        b'<D:expand-property xmlns:D="DAV:">'
+        b'<D:property name="owner">'
+        b'<D:property name="displayname"/>'
+        b'<D:property name="acl"/>'
+        b"</D:property></D:expand-property>"
+    )
+    expand_refs = (
+        b'<D:expand-property xmlns:D="DAV:">'
+        b'<D:property name="refs" namespace="urn:x">'
+        b'<D:property name="getetag"/>'
+        b"</D:property></D:expand-property>"
+    )
+    async with _multi_user_client() as client:
+        assert (
+            await client.request("MKCALENDAR", "/cal/", headers=_hdrs("alice"))
+        ).status == 201
+        assert (
+            await client.request(
+                "PUT", "/cal/public.ics", headers=_hdrs("alice"), data=_ICS_PUBLIC
+            )
+        ).status == 201
+        assert (
+            await client.request(
+                "PUT", "/cal/secret.ics", headers=_hdrs("alice"), data=_ICS_SECRET
+            )
+        ).status == 201
+        assert (
+            await client.request(
+                "ACL",
+                "/cal/",
+                headers=_hdrs("alice", xml=True),
+                data=_ALICE_AND_BOB_READ,
+            )
+        ).status == 200
+        assert (
+            await client.request(
+                "ACL",
+                "/cal/public.ics",
+                headers=_hdrs("alice", xml=True),
+                data=_ALICE_AND_BOB_READ,
+            )
+        ).status == 200
+        assert (
+            await client.request(
+                "ACL",
+                "/cal/secret.ics",
+                headers=_hdrs("alice", xml=True),
+                data=_ALICE_ONLY,
+            )
+        ).status == 200
+        refs_patch = (
+            b'<D:propertyupdate xmlns:D="DAV:" xmlns:X="urn:x">'
+            b"<D:set><D:prop><X:refs>"
+            b"<D:href>/cal/secret.ics</D:href><D:href>/cal/missing.ics</D:href>"
+            b"</X:refs></D:prop></D:set></D:propertyupdate>"
+        )
+        assert (
+            await client.request(
+                "PROPPATCH", "/cal/", headers=_hdrs("alice", xml=True), data=refs_patch
+            )
+        ).status == 207
+
+        # 1. Top-level ACL denial returns 403 <D:need-privileges>.
+        top_denied = await client.request(
+            "REPORT",
+            "/cal/",
+            headers=_hdrs("bob", xml=True),
+            data=b'<D:expand-property xmlns:D="DAV:"><D:property name="acl"/></D:expand-property>',
+        )
+        assert top_denied.status == 403
+        assert _has_dav_tag(await top_denied.read(), "need-privileges")
+
+        # 2. Bob lacks DAV:read on /principals/alice/: direct 403, no displayname leak; Depth:1 hides secret.ics.
+        denied_owner = await client.request(
+            "REPORT",
+            "/cal/",
+            headers=_hdrs("bob", xml=True, extra={"Depth": "1"}),
+            data=expand_owner,
+        )
+        assert denied_owner.status == 207
+        denied_bytes = await denied_owner.read()
+        assert b"Alice" not in denied_bytes
+        denied_root = ET.fromstring(denied_bytes)
+        assert _response_hrefs(denied_bytes) == {"/cal/", "/cal/public.ics"}
+        alice_sub = denied_root.find(
+            f".//{qname(DAV, 'owner')}/{qname(DAV, 'response')}"
+        )
+        assert alice_sub is not None
+        assert alice_sub.findtext(qname(DAV, "status")) == "HTTP/1.1 403 Forbidden"
+
+        # 3. Grant bob READ (not READ_ACL) on /principals/alice/: partial 200 (displayname) + 403 (acl).
+        assert (
+            await client.request(
+                "ACL",
+                "/principals/alice/",
+                headers=_hdrs("alice", xml=True),
+                data=_ALICE_AND_BOB_READ,
+            )
+        ).status == 200
+        partial = await client.request(
+            "REPORT",
+            "/cal/",
+            headers=_hdrs("bob", xml=True, extra={"Depth": "0"}),
+            data=expand_owner,
+        )
+        assert partial.status == 207
+        alice_partial = ET.fromstring(await partial.read()).find(
+            f".//{qname(DAV, 'owner')}/{qname(DAV, 'response')}"
+        )
+        assert alice_partial is not None
+        by_code = {
+            ps.findtext(qname(DAV, "status")): ps
+            for ps in alice_partial.findall(qname(DAV, "propstat"))
+        }
+        assert (
+            by_code["HTTP/1.1 200 OK"].findtext(f".//{qname(DAV, 'displayname')}")
+            == "Alice"
+        )
+        assert (
+            by_code["HTTP/1.1 403 Forbidden"].find(f".//{qname(DAV, 'acl')}")
+            is not None
+        )
+
+        # 4. Existing secret.ics and missing.ics both yield identical 403 for Bob (no existence oracle).
+        refs_resp = await client.request(
+            "REPORT",
+            "/cal/",
+            headers=_hdrs("bob", xml=True, extra={"Depth": "0"}),
+            data=expand_refs,
+        )
+        assert refs_resp.status == 207
+        refs_el = ET.fromstring(await refs_resp.read()).find(
+            f".//{qname('urn:x', 'refs')}"
+        )
+        assert refs_el is not None
+        assert [
+            (r.findtext(qname(DAV, "href")), r.findtext(qname(DAV, "status")))
+            for r in refs_el.findall(qname(DAV, "response"))
+        ] == [
+            ("/cal/secret.ics", "HTTP/1.1 403 Forbidden"),
+            ("/cal/missing.ics", "HTTP/1.1 403 Forbidden"),
+        ]
+
+
+async def test_expand_property_unauthenticated_principal_does_not_leak_caller() -> None:
+    """Unauthenticated expand-property on a readable principal emits <D:unauthenticated/>."""
+    unauth_read = (
+        b'<D:acl xmlns:D="DAV:">'
+        b"<D:ace><D:principal><D:href>/principals/alice/</D:href></D:principal>"
+        b"<D:grant><D:privilege><D:all/></D:privilege></D:grant></D:ace>"
+        b"<D:ace><D:principal><D:unauthenticated/></D:principal>"
+        b"<D:grant><D:privilege><D:read/></D:privilege></D:grant></D:ace>"
+        b"</D:acl>"
+    )
+    body = (
+        b'<D:expand-property xmlns:D="DAV:">'
+        b'<D:property name="principal-URL">'
+        b'<D:property name="displayname"/>'
+        b'<D:property name="current-user-principal"/>'
+        b"</D:property></D:expand-property>"
+    )
+    async with _multi_user_client() as client:
+        assert (
+            await client.request(
+                "ACL",
+                "/principals/alice/",
+                headers=_hdrs("alice", xml=True),
+                data=unauth_read,
+            )
+        ).status == 200
+        resp = await client.request(
+            "REPORT", "/principals/alice/", headers=_XML_HEADERS, data=body
+        )
+        assert resp.status == 207
+        sub = ET.fromstring(await resp.read()).find(
+            f".//{qname(DAV, 'principal-URL')}/{qname(DAV, 'response')}"
+        )
+        assert sub is not None
+        assert sub.findtext(f".//{qname(DAV, 'displayname')}") == "Alice"
+        cup = sub.find(f".//{qname(DAV, 'current-user-principal')}")
+        assert cup is not None
+        assert cup.find(qname(DAV, "unauthenticated")) is not None
+        assert cup.find(qname(DAV, "href")) is None
