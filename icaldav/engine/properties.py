@@ -296,6 +296,7 @@ PROPERTY_SPECS: dict[PropertyTag, PropertySpec] = {
     ),
     PropertyTag(CALDAV, CalDavProp.CALENDAR_HOME_SET): PropertySpec(
         resolver=_resolve_calendar_home_set,
+        include_in_allprop=False,
         protected=True,
     ),
     PropertyTag(CALDAV, CalDavProp.CALENDAR_USER_ADDRESS_SET): PropertySpec(

@@ -135,6 +135,17 @@ async def test_basic_auth_utf8_and_snapshot_isolation() -> None:
         ok = await client.request("PROPFIND", "/", headers={"Authorization": ok_hdr})
         assert ok.status == 207
 
+        # Authenticated OPTIONS/PROPFIND on /.well-known/caldav redirect to /
+        for method in ("OPTIONS", "PROPFIND"):
+            wk_auth = await client.request(
+                method,
+                "/.well-known/caldav",
+                headers={"Authorization": ok_hdr},
+                allow_redirects=False,
+            )
+            assert wk_auth.status == 301
+            assert wk_auth.headers["Location"] == "/"
+
 
 async def test_bearer_and_dual_scheme_challenges() -> None:
     """Dual Basic+Bearer auth emits separate WWW-Authenticate headers and RFC 6750 error="invalid_token" only on rejected Bearer."""

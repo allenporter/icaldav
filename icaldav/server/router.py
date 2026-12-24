@@ -150,6 +150,8 @@ class CalDavRouter:
 
         # Discovery & Autodiscovery (RFC 6764 §5, RFC 5397 §3)
         app.router.add_get("/.well-known/caldav", handle_well_known)
+        app.router.add_route("OPTIONS", "/.well-known/caldav", handle_well_known)
+        app.router.add_route("PROPFIND", "/.well-known/caldav", handle_well_known)
         app.router.add_route("OPTIONS", "/{tail:.*}", handle_options)
         app.router.add_route(
             "MKCOL", "/{tail:.*}", self.collection_handler.handle_mkcol
@@ -161,8 +163,8 @@ class CalDavRouter:
             app.router.add_route("LOCK", path, self.lock_handler.handle_lock)
             app.router.add_route("UNLOCK", path, self.lock_handler.handle_unlock)
 
-        # Collections (exclude reserved /principals segment so unsupported methods return 405)
-        coll_base = r"/{collection_id:(?!principals(?:/|$))[^/]+}"
+        # Collections (exclude reserved /principals and /.well-known segments so unsupported methods return 405)
+        coll_base = r"/{collection_id:(?!(?:principals|\.well-known)(?:/|$))[^/]+}"
         for path in (coll_base, f"{coll_base}/"):
             app.router.add_route("ACL", path, self.acl_handler.handle_acl)
             app.router.add_route("LOCK", path, self.lock_handler.handle_lock)
