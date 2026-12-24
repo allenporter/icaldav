@@ -32,6 +32,7 @@ from icaldav.store.types import (
     InvalidSyncTokenError,
     LockConflictError,
     LockRecord,
+    NewLock,
     PropertyTag,
     ResourcePath,
     SyncChanges,
@@ -1192,24 +1193,14 @@ class SQLiteStore(_SQLiteBase):
                 (path_key, acl_json),
             )
 
-    async def create_lock(
-        self,
-        *,
-        token: str,
-        lock_root: CollectionPath | ResourcePath | str,
-        lock_root_href: str,
-        scope: str,
-        lock_type: str,
-        depth: str,
-        timeout_seconds: int | None,
-        owner_xml: str | None = None,
-        creator_user_id: str | None = None,
-    ) -> LockRecord:
+    async def create_lock(self, lock: NewLock) -> LockRecord:
         """Persist a new lock after expiring stale rows and checking scope conflicts."""
-        norm_root = _normalize_path(lock_root)
-        href = lock_root_href or norm_root
+        norm_root = _normalize_path(lock.lock_root)
+        href = lock.lock_root_href or norm_root
         now = time.time()
-        expires_at = None if timeout_seconds is None else now + timeout_seconds
+        expires_at = (
+            None if lock.timeout_seconds is None else now + lock.timeout_seconds
+        )
         async with self._acquire(write=True) as conn:
             await _prune_expired_locks(conn, now)
             async with conn.execute(
@@ -1218,12 +1209,12 @@ class SQLiteStore(_SQLiteBase):
                     norm_root,
                     norm_root,
                     norm_root,
-                    depth,
+                    lock.depth,
                     norm_root,
                     norm_root,
                     norm_root,
                     norm_root,
-                    scope,
+                    lock.scope,
                 ),
             ) as cursor:
                 conflicts = list(await cursor.fetchall())
@@ -1233,15 +1224,15 @@ class SQLiteStore(_SQLiteBase):
                     conflicting_locks=tuple(_row_to_lock(r) for r in conflicts),
                 )
             stored = LockRecord(
-                token=token,
+                token=lock.token,
                 lock_root=norm_root,
                 lock_root_href=href,
-                scope=scope,
-                lock_type=lock_type,
-                depth=depth,
-                owner_xml=owner_xml,
-                creator_user_id=creator_user_id,
-                timeout_seconds=timeout_seconds,
+                scope=lock.scope,
+                lock_type=lock.lock_type,
+                depth=lock.depth,
+                owner_xml=lock.owner_xml,
+                creator_user_id=lock.creator_user_id,
+                timeout_seconds=lock.timeout_seconds,
                 expires_at=expires_at,
                 created_at=now,
             )

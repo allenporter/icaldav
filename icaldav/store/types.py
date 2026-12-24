@@ -90,6 +90,21 @@ class SyncLimitError(ValueError):
 
 
 @dataclass(frozen=True)
+class NewLock:
+    """Caller-supplied parameters for creating a WebDAV Level 2 write lock."""
+
+    token: str
+    lock_root: CollectionPath | ResourcePath | str
+    scope: str
+    depth: str
+    timeout_seconds: int | None
+    lock_root_href: str = ""
+    lock_type: str = "write"
+    owner_xml: str | None = None
+    creator_user_id: str | None = None
+
+
+@dataclass(frozen=True)
 class LockRecord:
     """Persistent WebDAV Level 2 write lock record (RFC 4918 §6, §14.1)."""
 
@@ -504,23 +519,11 @@ class LocalStore(Protocol):
         """Run one or more store operations inside an atomic transaction."""
         ...
 
-    async def create_lock(
-        self,
-        *,
-        token: str,
-        lock_root: CollectionPath | ResourcePath | str,
-        lock_root_href: str,
-        scope: str,
-        lock_type: str,
-        depth: str,
-        timeout_seconds: int | None,
-        owner_xml: str | None = None,
-        creator_user_id: str | None = None,
-    ) -> LockRecord:
+    async def create_lock(self, lock: NewLock) -> LockRecord:
         """Persist a new lock after expiring stale rows and checking scope conflicts.
 
         Raises:
-            LockConflictError: If an existing active lock conflicts with the request.
+            LockConflictError: If an existing active lock conflicts with `lock`.
         """
         ...
 

@@ -7,31 +7,7 @@ import pytest
 
 from icaldav.store.memory import MemoryStore
 from icaldav.store.sqlite import SQLiteStore
-from icaldav.store.types import LocalStore, LockConflictError, LockRecord
-
-
-async def _create(
-    store: LocalStore,
-    token: str,
-    lock_root: str,
-    *,
-    lock_root_href: str | None = None,
-    scope: str = "exclusive",
-    depth: str = "0",
-    timeout_seconds: int | None = 3600,
-    creator_user_id: str | None = "alice",
-) -> LockRecord:
-    return await store.create_lock(
-        token=token,
-        lock_root=lock_root,
-        lock_root_href=lock_root_href if lock_root_href is not None else lock_root,
-        scope=scope,
-        lock_type="write",
-        depth=depth,
-        owner_xml=None,
-        creator_user_id=creator_user_id,
-        timeout_seconds=timeout_seconds,
-    )
+from icaldav.store.types import LocalStore, LockConflictError, NewLock
 
 
 @pytest.fixture(params=["memory", "sqlite"])
@@ -46,8 +22,16 @@ async def store(request: pytest.FixtureRequest) -> AsyncGenerator[LocalStore]:
 
 
 async def test_lock_crud_and_trailing_slash_normalization(store: LocalStore) -> None:
-    created = await _create(
-        store, "urn:uuid:1", "/cal/", lock_root_href="/cal/", depth="infinity"
+    created = await store.create_lock(
+        NewLock(
+            token="urn:uuid:1",
+            lock_root="/cal/",
+            lock_root_href="/cal/",
+            scope="exclusive",
+            depth="infinity",
+            timeout_seconds=3600,
+            creator_user_id="alice",
+        )
     )
     assert created.lock_root == "/cal"
     assert created.lock_root_href == "/cal/"
@@ -64,41 +48,57 @@ async def test_lock_crud_and_trailing_slash_normalization(store: LocalStore) -> 
 
 async def test_lock_conflict_matrix_and_ancestor_descendant(store: LocalStore) -> None:
     # Shared locks coexist
-    s1 = await _create(store, "urn:uuid:s1", "/cal/a.ics", scope="shared")
-    s2 = await _create(store, "urn:uuid:s2", "/cal/a.ics", scope="shared")
+    s1 = await store.create_lock(
+        NewLock("urn:uuid:s1", "/cal/a.ics", "shared", "0", 3600)
+    )
+    s2 = await store.create_lock(
+        NewLock("urn:uuid:s2", "/cal/a.ics", "shared", "0", 3600)
+    )
     assert len(await store.get_locks_in_scope("/cal/a.ics")) == 2
 
     # Exclusive on same resource conflicts with shared locks
     with pytest.raises(LockConflictError) as exc_info:
-        await _create(store, "urn:uuid:e1", "/cal/a.ics", scope="exclusive")
+        await store.create_lock(
+            NewLock("urn:uuid:e1", "/cal/a.ics", "exclusive", "0", 3600)
+        )
     assert {lk.token for lk in exc_info.value.conflicting_locks} == {s1.token, s2.token}
 
     # Depth:infinity exclusive on parent conflicts with locked descendant
     with pytest.raises(LockConflictError) as exc_desc:
-        await _create(
-            store, "urn:uuid:col", "/cal/", scope="exclusive", depth="infinity"
+        await store.create_lock(
+            NewLock("urn:uuid:col", "/cal/", "exclusive", "infinity", 3600)
         )
     assert {lk.token for lk in exc_desc.value.conflicting_locks} == {s1.token, s2.token}
 
     # Depth:0 exclusive on / does NOT conflict with Depth:infinity exclusive on /cal2
-    await _create(store, "urn:uuid:root0", "/", depth="0")
-    await _create(store, "urn:uuid:c2", "/cal2/", depth="infinity")
+    await store.create_lock(NewLock("urn:uuid:root0", "/", "exclusive", "0", 3600))
+    await store.create_lock(
+        NewLock("urn:uuid:c2", "/cal2/", "exclusive", "infinity", 3600)
+    )
 
     # Sibling prefix /cal20 is isolated from /cal2 Depth:infinity lock
-    await _create(store, "urn:uuid:c20", "/cal20/ev.ics", depth="0")
+    await store.create_lock(
+        NewLock("urn:uuid:c20", "/cal20/ev.ics", "exclusive", "0", 3600)
+    )
 
 
 async def test_lock_root_infinity_covers_all_descendants(store: LocalStore) -> None:
-    root_lock = await _create(store, "urn:uuid:r", "/", depth="infinity")
+    root_lock = await store.create_lock(
+        NewLock("urn:uuid:r", "/", "exclusive", "infinity", 3600)
+    )
     assert await store.get_locks_in_scope("/cal/ev.ics") == [root_lock]
     with pytest.raises(LockConflictError):
-        await _create(store, "urn:uuid:child", "/cal/ev.ics")
+        await store.create_lock(
+            NewLock("urn:uuid:child", "/cal/ev.ics", "exclusive", "0", 3600)
+        )
 
 
 async def test_lock_percent_and_underscore_paths_match_literally(
     store: LocalStore,
 ) -> None:
-    await _create(store, "urn:uuid:lit", "/a_b/", depth="infinity")
+    await store.create_lock(
+        NewLock("urn:uuid:lit", "/a_b/", "exclusive", "infinity", 3600)
+    )
     assert await store.get_locks_in_scope("/axb/ev.ics") == []
     assert len(await store.get_locks_in_scope("/a_b/ev.ics")) == 1
 
@@ -106,7 +106,9 @@ async def test_lock_percent_and_underscore_paths_match_literally(
 async def test_lock_refresh_preserves_timeout_and_enforces_scope(
     store: LocalStore,
 ) -> None:
-    created = await _create(store, "urn:uuid:ref", "/cal/ev.ics", timeout_seconds=120)
+    created = await store.create_lock(
+        NewLock("urn:uuid:ref", "/cal/ev.ics", "exclusive", "0", 120)
+    )
     assert await store.refresh_lock("urn:uuid:ref", "/other/ev.ics", 600) is None
     kept = await store.refresh_lock("urn:uuid:ref", "/cal/ev.ics", None)
     assert kept is not None
@@ -122,7 +124,9 @@ async def test_lock_refresh_preserves_timeout_and_enforces_scope(
 async def test_lock_lazy_expiration_on_read_and_write() -> None:
     store = SQLiteStore(":memory:")
     try:
-        await _create(store, "urn:uuid:exp", "/cal/ev.ics", timeout_seconds=10)
+        await store.create_lock(
+            NewLock("urn:uuid:exp", "/cal/ev.ics", "exclusive", "0", 10)
+        )
         past = time.time() - 5.0
         async with store._acquire(write=True) as conn:
             await conn.execute(
@@ -133,8 +137,8 @@ async def test_lock_lazy_expiration_on_read_and_write() -> None:
         assert await store.get_lock("urn:uuid:exp") is None
         assert await store.get_locks_in_scope("/cal/ev.ics") == []
         # New exclusive lock succeeds and prunes expired row
-        fresh = await _create(
-            store, "urn:uuid:fresh", "/cal/ev.ics", timeout_seconds=60
+        fresh = await store.create_lock(
+            NewLock("urn:uuid:fresh", "/cal/ev.ics", "exclusive", "0", 60)
         )
         assert fresh.token == "urn:uuid:fresh"
     finally:

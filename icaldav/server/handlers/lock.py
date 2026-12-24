@@ -27,6 +27,7 @@ from icaldav.store.types import (
     CollectionPath,
     LockConflictError,
     LockRecord,
+    NewLock,
     PropertyTag,
     ResourcePath,
 )
@@ -244,15 +245,17 @@ class LockHandler:
                 return web.Response(status=400, text=str(err))
             try:
                 created = await self.ctx.store.create_lock(
-                    token=new_lock_token(),
-                    lock_root=target.norm_path,
-                    lock_root_href=target.href,
-                    scope=lock_req.scope,
-                    lock_type=lock_req.lock_type,
-                    depth=depth,
-                    owner_xml=lock_req.owner_xml,
-                    creator_user_id=caller,
-                    timeout_seconds=effective_timeout,
+                    NewLock(
+                        token=new_lock_token(),
+                        lock_root=target.norm_path,
+                        lock_root_href=target.href,
+                        scope=lock_req.scope,
+                        lock_type=lock_req.lock_type,
+                        depth=depth,
+                        timeout_seconds=effective_timeout,
+                        owner_xml=lock_req.owner_xml,
+                        creator_user_id=caller,
+                    )
                 )
             except LockConflictError:
                 return dav_error_response(DAV, "no-conflicting-lock", status=423)
