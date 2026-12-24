@@ -61,8 +61,8 @@ class _SQLitePrincipalStoreBase(_SQLiteBase):
     ) -> None:
         """Initialize SQLite principal store with database file path.
 
-        ``default_user_id`` selects which entry in ``initial_principals`` is
-        seeded with ``is_default = 1`` when initializing an empty database.
+        `default_user_id` selects which entry in `initial_principals` is
+        seeded as the default principal when initializing an empty database.
         """
         super().__init__(db_path)
         self._initial_principals = (
