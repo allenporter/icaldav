@@ -139,7 +139,20 @@ async def test_i_freebusy_001_transp_status_coalescing_clamping_and_non_event_ex
     bridge: CalDavWireBridge,
 ) -> None:
     """I-FREEBUSY-001: TRANSP/STATUS mapping, coalescing, clamping, VFREEBUSY, VTODO/VJOURNAL."""
-    assert (await bridge.request("MKCALENDAR", "/cal/")).status == 201
+    mk_all_comps = (
+        b'<?xml version="1.0" encoding="utf-8"?>'
+        b'<C:mkcalendar xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">'
+        b"<D:set><D:prop><C:supported-calendar-component-set>"
+        b'<C:comp name="VEVENT"/><C:comp name="VTODO"/>'
+        b'<C:comp name="VJOURNAL"/><C:comp name="VFREEBUSY"/>'
+        b"</C:supported-calendar-component-set></D:prop></D:set>"
+        b"</C:mkcalendar>"
+    )
+    assert (
+        await bridge.request(
+            "MKCALENDAR", "/cal/", headers=XML_HEADERS, body=mk_all_comps
+        )
+    ).status == 201
     resources: list[tuple[str, bytes]] = [
         # Overlaps query start -> clamped to 00:00Z..02:00Z (BUSY)
         (

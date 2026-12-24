@@ -13,6 +13,7 @@ import hashlib
 
 from aiohttp import web
 
+from icaldav.engine.properties import DEFAULT_SUPPORTED_COMPONENTS
 from icaldav.engine.validation import extract_calendar_uid, validate_calendar_object
 from icaldav.server.access import check_privileges, collection_href
 from icaldav.server.context import ServerContext
@@ -129,12 +130,12 @@ class ResourceHandler:
 
     async def _get_supported_components(
         self, coll_path: CollectionPath
-    ) -> tuple[str, ...] | None:
-        """Return persisted supported component types for `coll_path`, or None if unrestricted."""
+    ) -> tuple[str, ...]:
+        """Return persisted supported component types for `coll_path`, or the advertised default."""
         props = await self.ctx.store.get_properties(coll_path)
         raw = props.get(_SUPPORTED_COMPONENT_SET_TAG)
         if raw is None:
-            return None
+            return DEFAULT_SUPPORTED_COMPONENTS
         return parse_supported_calendar_component_set(raw)
 
     async def _check_uid_conflict(
@@ -242,7 +243,7 @@ class ResourceHandler:
                     )
 
                 allowed = await self._get_supported_components(path.collection_path)
-                if allowed is not None and validation.component_type not in allowed:
+                if validation.component_type not in allowed:
                     raise DavHttpError.from_dav_error(
                         CALDAV, "supported-calendar-component"
                     )
@@ -342,25 +343,19 @@ class ResourceHandler:
             and len(src_res.ics_data.encode("utf-8")) > self.ctx.max_resource_size
         ):
             raise max_resource_size_error()
-        src_uid = src_res.uid
+        validation = validate_calendar_object(src_res.ics_data)
+        if (
+            validation.error_condition is not None
+            or validation.component_type is None
+            or validation.uid is None
+        ):
+            raise DavHttpError.from_dav_error(
+                CALDAV, validation.error_condition or "valid-calendar-data"
+            )
         allowed = await self._get_supported_components(dest_path.collection_path)
-        if allowed is not None:
-            validation = validate_calendar_object(src_res.ics_data)
-            if (
-                validation.error_condition is not None
-                or validation.component_type is None
-            ):
-                raise DavHttpError.from_dav_error(
-                    CALDAV, validation.error_condition or "valid-calendar-data"
-                )
-            if validation.component_type not in allowed:
-                raise DavHttpError.from_dav_error(
-                    CALDAV, "supported-calendar-component"
-                )
-            src_uid = src_uid or validation.uid
-        src_uid = src_uid or extract_calendar_uid(src_res.ics_data)
-        if src_uid is None:
-            return
+        if validation.component_type not in allowed:
+            raise DavHttpError.from_dav_error(CALDAV, "supported-calendar-component")
+        src_uid = validation.uid
         exclude = (
             src_path
             if (is_move and src_path.collection_path == dest_path.collection_path)

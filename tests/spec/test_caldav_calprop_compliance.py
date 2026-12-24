@@ -1251,14 +1251,10 @@ async def test_i_calprop_002_supported_component_set_mkcalendar_protection_and_p
         )
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="RFC 4791 §5.2.3 SHOULD NOT: supported-calendar-component-set still has include_in_allprop=True",
-)
-async def test_i_calprop_002_xfail_bare_allprop_omits_supported_component_set(
+async def test_i_calprop_002_bare_allprop_omits_supported_component_set(
     bridge: CalDavWireBridge,
 ) -> None:
-    """I-CALPROP-002 (xfail): bare DAV:allprop should omit CALDAV:supported-calendar-component-set."""
+    """I-CALPROP-002: bare DAV:allprop omits CALDAV:supported-calendar-component-set."""
     assert (await bridge.request("MKCALENDAR", "/cal/")).status == 201
     bare_allprop = (
         b'<?xml version="1.0" encoding="utf-8"?>'
@@ -1285,14 +1281,10 @@ async def test_i_calprop_002_xfail_bare_allprop_omits_supported_component_set(
     )
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="RFC 4791 §5.2.3 MUST: default calendar advertises VEVENT/VTODO/VJOURNAL yet accepts VFREEBUSY",
-)
-async def test_i_calprop_002_xfail_default_calendar_enforces_advertised_component_set(
+async def test_i_calprop_002_default_calendar_enforces_advertised_component_set(
     bridge: CalDavWireBridge,
 ) -> None:
-    """I-CALPROP-002 (xfail): default calendar must reject component types absent from its advertised set."""
+    """I-CALPROP-002: default calendar rejects VFREEBUSY on PUT/COPY/MOVE per its advertised set."""
     assert (await bridge.request("MKCALENDAR", "/cal/")).status == 201
     _, entry = await _propfind_prop(
         bridge, "/cal/", "<C:supported-calendar-component-set/>"
@@ -1323,3 +1315,47 @@ async def test_i_calprop_002_xfail_default_calendar_enforces_advertised_componen
         )
         == []
     )
+
+    mk_fb = (
+        '<?xml version="1.0" encoding="utf-8"?>'
+        f'<C:mkcalendar xmlns:D="DAV:" xmlns:C="{_CALDAV_NS}">'
+        "<D:set><D:prop><C:supported-calendar-component-set>"
+        '<C:comp name="VFREEBUSY"/>'
+        "</C:supported-calendar-component-set></D:prop></D:set>"
+        "</C:mkcalendar>"
+    ).encode()
+    assert (
+        await bridge.request("MKCALENDAR", "/fb-src/", headers=XML_HEADERS, body=mk_fb)
+    ).status == 201
+    assert (
+        await bridge.request(
+            "PUT", "/fb-src/fb.ics", headers=ICS_HEADERS, body=_VFREEBUSY_ICS
+        )
+    ).status == 201
+    for method, dest in (
+        ("COPY", "/cal/copied-fb.ics"),
+        ("MOVE", "/cal/moved-fb.ics"),
+    ):
+        resp = await bridge.request(
+            method, "/fb-src/fb.ics", headers={"Destination": dest}
+        )
+        dest_probe = await bridge.request("GET", dest)
+        assert (
+            evaluate_raw(
+                "calprop_supported_component_set",
+                policy=ICALDAV_SERVER_POLICY,
+                operation={
+                    "kind": "write_precondition",
+                    "method": method,
+                    "should_succeed": False,
+                    "expected_precondition": _SUPPORTED_COMP_ERR,
+                },
+                response={
+                    "status": resp.status,
+                    "error_conditions": _extract_error_conditions(resp.body),
+                },
+                after={"dest_exists": dest_probe.status != 404},
+            )
+            == []
+        )
+    assert (await bridge.request("GET", "/fb-src/fb.ics")).status == 200
