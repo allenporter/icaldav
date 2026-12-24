@@ -49,8 +49,16 @@ sections:
         maturity: "production_grade"
         details: "PROPFIND responses return principal URI path (e.g. '/principals/alice/'); verified by compliance tests."
 
+  - id: "5"
+    title: "Access Control Properties (Null Resource Exclusion & Completeness)"
+    requirements:
+      - id: "REQ-3744-5-1"
+        summary: "Must expose ACL properties on ACL-controlled resources and must not expose them on null/unmapped resources."
+        status: "partially_implemented"
+        maturity: "prototype"
+        details: "ACL properties (§5.1–§5.8) are exposed on mapped resources; PROPFIND on unmapped top-level collection URLs (null resources) currently returns 207 with ACL properties instead of 404 (#168)."
+
   - id: "5.1"
-    covers: ["5"]
     title: "DAV:owner Property"
     requirements:
       - id: "REQ-3744-5.1-1"
@@ -164,9 +172,9 @@ sections:
 
       - id: "REQ-3744-9.4-2"
         summary: "Must search principal directory and return matching principal resources in 207 Multi-Status XML."
-        status: "implemented"
-        maturity: "production_grade"
-        details: "PrincipalStore.search_principals queries directory store; verified by compliance tests."
+        status: "partially_implemented"
+        maturity: "prototype"
+        details: "PrincipalStore.search_principals queries the principal directory and returns matching principals in 207 Multi-Status; Request-URI collection scoping, DAV:apply-to-principal-collection-set, Clark-notation search property matching (#208), and per-principal ACL read checks are not yet enforced."
 
       - id: "REQ-3744-9.4-3"
         summary: "Must provide high-level client library method for principal property search queries."
