@@ -1,10 +1,10 @@
-"""3-way lockstep differential tests (`ReferenceCalDavOracle` vs `MemoryStore` vs `SQLiteStore`).
+"""2-way lockstep differential tests (`ReferenceCalDavOracle` vs `icaldav`).
 
 Runs:
-1. Passing 3-way lockstep adversarial sequences (round-trip rename, failed-op
+1. Passing 2-way lockstep adversarial sequences (round-trip rename, failed-op
    world-state invariance, multiget, multi-step sync collapse).
-2. Passing 30-step deterministic randomized 3-way lockstep traces across
-   `Oracle == MemoryStore == SQLiteStore` at every step.
+2. Passing 30-step deterministic randomized 2-way lockstep traces across
+   `Oracle == icaldav` at every step.
 3. A shrinker canary proving `shrink_trace` automatically minimizes a noisy
    failing trace to a 1-minimal reproducer.
 4. Regression tests for the two real `icaldav` bugs discovered by this
@@ -67,7 +67,7 @@ def _fuzz_steps() -> int:
 
 
 async def test_differential_roundtrip_rename_and_failed_op_invariance() -> None:
-    """3-way lockstep: round-trip MOVE rename, sync collapse, and failed-op world-state invariance."""
+    """2-way lockstep: round-trip MOVE rename, sync collapse, and failed-op world-state invariance."""
     steps: list[Step] = [
         PutStep("/a/", "1.ics", 1, "uid-1"),
         PutStep("/b/", "1.ics", 1, "uid-1"),
@@ -100,7 +100,7 @@ async def test_differential_roundtrip_rename_and_failed_op_invariance() -> None:
 
 
 async def test_differential_delete_recreate_wipes_dead_props() -> None:
-    """3-way lockstep: DELETE then PUT at same URL MUST wipe dead properties (no ghost props)."""
+    """2-way lockstep: DELETE then PUT at same URL MUST wipe dead properties (no ghost props)."""
     steps: list[Step] = [
         PutStep("/a/", "1.ics", 1, "uid-1"),
         ProppatchStep("/a/", "1.ics", (("set", f"{{{NS_X}}}tag", "v1"),)),
@@ -113,7 +113,7 @@ async def test_differential_delete_recreate_wipes_dead_props() -> None:
 async def test_differential_ephemeral_create_delete_from_empty_collection_token() -> (
     None
 ):
-    """3-way lockstep: minimal 2-step reproducer auto-shrunk by shrink_trace."""
+    """2-way lockstep: minimal 2-step reproducer auto-shrunk by shrink_trace."""
     steps: list[Step] = [
         PutStep("/a/", "3.ics", 1, "uid-3"),
         DeleteStep("/a/", "3.ics"),
@@ -123,7 +123,7 @@ async def test_differential_ephemeral_create_delete_from_empty_collection_token(
 
 @pytest.mark.parametrize("seed", _fuzz_seeds())
 async def test_differential_3way_randomized_traces(seed: int) -> None:
-    """Randomized 3-way lockstep traces with automatic delta-debugging shrinking on failure."""
+    """Randomized 2-way lockstep traces with automatic delta-debugging shrinking on failure."""
     length = _fuzz_steps()
     steps = generate_random_trace(seed=seed, length=length)
     try:
@@ -145,7 +145,7 @@ async def test_differential_3way_randomized_traces(seed: int) -> None:
 
 
 async def test_differential_paginated_sync_and_foreign_token_across_copymove() -> None:
-    """3-way lockstep: limit=1 paginated sync converges identically across PUT, COPY, MOVE, DELETE."""
+    """2-way lockstep: limit=1 paginated sync converges identically across PUT, COPY, MOVE, DELETE."""
     steps: list[Step] = [
         PutStep("/a/", "1.ics", 1, "uid-1"),
         PutStep("/a/", "2.ics", 1, "uid-2"),
@@ -286,7 +286,7 @@ async def test_differential_harness_catches_injected_store_faults(
         with pytest.raises(DifferentialFailure, match=expected_match):
             await run_differential_trace(
                 steps,
-                memory_bridge_factory=lambda: CalDavWireBridge(app=app),
+                bridge_factory=lambda: CalDavWireBridge(app=app),
             )
     finally:
         await faulty_store.close()

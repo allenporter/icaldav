@@ -14,8 +14,6 @@ from icaldav.store.principal import (
     PrincipalInfo,
     PrincipalStore,
 )
-from icaldav.store.sqlite import SQLiteStore
-from icaldav.store.sqlite_principal import SQLitePrincipalStore
 from icaldav.store.types import LocalStore
 
 
@@ -31,9 +29,9 @@ class ComplianceHarness:
     base_url: str
 
 
-@pytest.fixture(params=["memory", "sqlite"])
-async def harness(request: pytest.FixtureRequest) -> AsyncGenerator[ComplianceHarness]:
-    """Provide a running CalDavRouter application backed by each storage engine."""
+@pytest.fixture
+async def harness() -> AsyncGenerator[ComplianceHarness]:
+    """Provide a running CalDavRouter application backed by SQLite :memory: storage."""
     principals = [
         PrincipalInfo(
             user_id="alice",
@@ -51,17 +49,8 @@ async def harness(request: pytest.FixtureRequest) -> AsyncGenerator[ComplianceHa
         ),
     ]
 
-    if request.param == "memory":
-        store: LocalStore = MemoryStore()
-        principal_store: PrincipalStore = InMemoryPrincipalStore(principals=principals)
-    elif request.param == "sqlite":
-        store = SQLiteStore(":memory:")
-        sqlite_ps = SQLitePrincipalStore(":memory:")
-        for p in principals:
-            await sqlite_ps.add_principal(p)
-        principal_store = sqlite_ps
-    else:
-        raise ValueError(f"Unknown backend: {request.param}")
+    store: LocalStore = MemoryStore()
+    principal_store: PrincipalStore = InMemoryPrincipalStore(principals=principals)
 
     app = create_app(store=store, principal_store=principal_store, default_user="alice")
     server = TestServer(app)

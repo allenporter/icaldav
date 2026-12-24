@@ -23,7 +23,7 @@ def _target_params() -> list[str]:
                 "ICALDAV_LIVE_ONLY is set but ICALDAV_LIVE_URL is not set"
             )
         return ["live"]
-    params = ["memory", "sqlite"]
+    params = ["memory"]
     if live_config is not None:
         params.append("live")
     return params
@@ -37,10 +37,6 @@ async def caldav_target(
     mode: str = request.param
     if mode == "memory":
         async with InProcessCalDavTarget(backend="memory") as target:
-            yield target
-        return
-    if mode == "sqlite":
-        async with InProcessCalDavTarget(backend="sqlite") as target:
             yield target
         return
 

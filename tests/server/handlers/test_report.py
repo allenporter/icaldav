@@ -540,7 +540,7 @@ async def test_report_oversized_time_range_returns_507(body: bytes, depth: str) 
 async def test_report_free_busy_instance_limit_returns_507() -> None:
     """Excessive FREQ=SECONDLY expansion in a valid 1-day free-busy-query returns 507."""
     store = MemoryStore()
-    app = create_app(store, default_user="user")
+    app = create_app(store, default_user="user", max_free_busy_instances=100)
     dos_ics = (
         "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n"
         "BEGIN:VEVENT\r\nUID:sec-dos\r\nDTSTAMP:20260101T000000Z\r\n"

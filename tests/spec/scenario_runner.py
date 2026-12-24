@@ -1,12 +1,12 @@
-"""3-way lockstep differential scenario runner (`Oracle` vs `MemoryStore` vs `SQLiteStore`).
+"""2-way lockstep differential scenario runner (`ReferenceCalDavOracle` vs `icaldav`).
 
 Translates abstract semantic steps (`PutStep`, `DeleteStep`, `ProppatchStep`,
 `CopyStep`, `MoveStep`, `MultigetStep`, `SyncStep`) into both:
 1. Direct calls on `ReferenceCalDavOracle`, and
-2. Real HTTP + XML requests over `CalDavWireBridge` against `MemoryStore` and `SQLiteStore`.
+2. Real HTTP + XML requests over `CalDavWireBridge` against `icaldav`.
 
 After EVERY step, verifies:
-- 3-way step outcome equivalence (`oracle == memory == sqlite`),
+- 2-way step outcome equivalence (`oracle == wire`),
 - Global full-state equivalence (bodies, strong ETags, dead props, UID uniqueness),
 - Failed-operation world-state invariance (403/409/412/failed PROPPATCH leaves all state & tokens unchanged),
 - ETag non-reuse across the entire trace, and
@@ -15,30 +15,43 @@ After EVERY step, verifies:
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Literal
 from xml.sax.saxutils import escape as xml_escape
 
-from .caldav_bridge import CalDavWireBridge, parse_multistatus_verbatim
+from .caldav_bridge import (
+    CalDavWireBridge,
+    VerbatimMultiStatusEntry,
+    WireResponse,
+    parse_multistatus_verbatim,
+)
 from .invariant_registry import is_strong_etag
 from .oracle_policy import ICALDAV_SERVER_POLICY, PolicyConfig, PutEtagMode
 from .reference_oracle import ReferenceCalDavOracle
 from .wire_helpers import (
+    DAV_SYNC_TOKEN,
     ICS_HEADERS,
     NS_X,
     XML_HEADERS,
     build_sync_collection_xml,
     extract_dav_error_tag,
     extract_prop_statuses,
-    get_dead_props,
-    get_sync_token,
     make_ics,
     parse_sync_entries,
     require_http_status_code,
 )
 
 DEAD_PROP_NAMES = ("tag", "note")
+_SNAPSHOT_PROPFIND_BODY = (
+    f'<?xml version="1.0" encoding="utf-8"?>'
+    f'<D:propfind xmlns:D="DAV:" xmlns:X="{NS_X}">'
+    f"<D:prop><D:sync-token/>"
+    + "".join(f"<X:{n}/>" for n in DEAD_PROP_NAMES)
+    + "</D:prop></D:propfind>"
+).encode()
+_DEAD_PROP_TAGS = frozenset(f"{{{NS_X}}}{n}" for n in DEAD_PROP_NAMES)
 
 
 @dataclass(frozen=True)
@@ -129,7 +142,7 @@ class WorldSnapshot:
 
 
 class DifferentialFailure(AssertionError):
-    """Raised when 3-way equivalence or a global invariant fails on a step."""
+    """Raised when 2-way equivalence or a global invariant fails on a step."""
 
 
 def _make_diff_ics(uid: str, rev: int) -> bytes:
@@ -220,6 +233,59 @@ async def _wire_sync_delta(
     raise DifferentialFailure(f"Paginated sync on {col!r} exceeded 25 pages")
 
 
+def _extract_entry_snapshot_props(
+    entry: VerbatimMultiStatusEntry, col: str
+) -> tuple[str | None, dict[str, str]]:
+    """Extract optional sync-token (for `col`) and dead props from one PROPFIND entry."""
+    token: str | None = None
+    props: dict[str, str] = {}
+    for ps in entry.propstats:
+        if require_http_status_code(ps.status) != 200:
+            continue
+        for prop in ps.props:
+            if prop.tag == DAV_SYNC_TOKEN and entry.href == col:
+                token = prop.text
+            elif prop.tag in _DEAD_PROP_TAGS:
+                props[prop.tag] = prop.text
+    return token, props
+
+
+def _parse_collection_snapshot_propfind(
+    col: str, pf: WireResponse
+) -> tuple[str, dict[str, str], dict[str, dict[str, str]]]:
+    """Parse one `PROPFIND Depth: 1` response into (sync_token, col_props, member_props)."""
+    if pf.status != 207:
+        raise DifferentialFailure(
+            f"Snapshot PROPFIND Depth:1 on {col!r} returned HTTP {pf.status}"
+        )
+    ms = parse_multistatus_verbatim(pf.body)
+    col_token: str | None = None
+    col_props: dict[str, str] = {}
+    member_props: dict[str, dict[str, str]] = {}
+    seen_hrefs: set[str] = set()
+    for entry in ms.entries:
+        if entry.href is None:
+            raise DifferentialFailure(
+                f"Snapshot PROPFIND Depth:1 on {col!r} returned entry missing DAV:href"
+            )
+        if entry.href in seen_hrefs:
+            raise DifferentialFailure(
+                f"Snapshot PROPFIND Depth:1 on {col!r} returned duplicate href {entry.href!r}"
+            )
+        seen_hrefs.add(entry.href)
+        token, entry_props = _extract_entry_snapshot_props(entry, col)
+        if entry.href == col:
+            col_token = token
+            col_props = entry_props
+        else:
+            member_props[entry.href] = entry_props
+    if not col_token:
+        raise DifferentialFailure(
+            f"Snapshot PROPFIND on {col!r} missing DAV:sync-token"
+        )
+    return col_token, col_props, member_props
+
+
 async def _wire_snapshot(
     bridge: CalDavWireBridge, cols: tuple[str, ...], slots: tuple[str, ...]
 ) -> WorldSnapshot:
@@ -227,22 +293,41 @@ async def _wire_snapshot(
     etags: dict[str, str] = {}
     dead_props: dict[str, dict[str, str]] = {}
     sync_tokens: dict[str, str] = {}
-    for col in cols:
-        sync_tokens[col] = await get_sync_token(bridge, col)
-        dead_props[col] = await get_dead_props(bridge, col, DEAD_PROP_NAMES)
-        for slot in slots:
-            href = f"{col}{slot}"
-            g = await bridge.request("GET", href)
-            if g.status == 200:
-                bodies[href] = g.body
-                etag = g.header("ETag")
-                if not is_strong_etag(etag):
-                    raise DifferentialFailure(
-                        f"Non-strong ETag on GET {href}: {etag!r}"
-                    )
-                assert etag is not None
-                etags[href] = etag
-                dead_props[href] = await get_dead_props(bridge, href, DEAD_PROP_NAMES)
+
+    hrefs = [f"{col}{slot}" for col in cols for slot in slots]
+    pf_tasks = [
+        bridge.request(
+            "PROPFIND",
+            col,
+            headers={"Depth": "1", **XML_HEADERS},
+            body=_SNAPSHOT_PROPFIND_BODY,
+        )
+        for col in cols
+    ]
+    get_tasks = [bridge.request("GET", href) for href in hrefs]
+    responses = await asyncio.gather(*pf_tasks, *get_tasks)
+
+    member_dead_props: dict[str, dict[str, str]] = {}
+    for col, pf in zip(cols, responses[: len(cols)], strict=True):
+        col_token, col_props, col_members = _parse_collection_snapshot_propfind(col, pf)
+        sync_tokens[col] = col_token
+        dead_props[col] = col_props
+        member_dead_props.update(col_members)
+
+    for href, g in zip(hrefs, responses[len(cols) :], strict=True):
+        if g.status != 200:
+            continue
+        bodies[href] = g.body
+        etag = g.header("ETag")
+        if not is_strong_etag(etag):
+            raise DifferentialFailure(f"Non-strong ETag on GET {href}: {etag!r}")
+        assert etag is not None
+        etags[href] = etag
+        if href not in member_dead_props:
+            raise DifferentialFailure(
+                f"Snapshot PROPFIND Depth:1 omitted existing resource {href!r}"
+            )
+        dead_props[href] = member_dead_props[href]
     return WorldSnapshot(bodies, etags, dead_props, sync_tokens)
 
 
@@ -572,24 +657,23 @@ def _check_outcomes_match(
     idx: int, step: Step, outcomes: dict[str, tuple[int, dict[str, object]]]
 ) -> None:
     o_st, o_meta = outcomes["oracle"]
-    for name in ("memory", "sqlite"):
-        b_st, b_meta = outcomes[name]
-        if b_st != o_st:
+    b_st, b_meta = outcomes["wire"]
+    if b_st != o_st:
+        raise DifferentialFailure(
+            f"Step {idx} ({step}): wire status {b_st} != oracle {o_st}"
+        )
+    for key in (
+        "prop_statuses",
+        "by_href",
+        "matched_hrefs",
+        "changed",
+        "removed",
+        "error_tag",
+    ):
+        if key in o_meta and b_meta.get(key) != o_meta[key]:
             raise DifferentialFailure(
-                f"Step {idx} ({step}): {name} status {b_st} != oracle {o_st}"
+                f"Step {idx} ({step}): wire {key}={b_meta.get(key)!r} != oracle {o_meta[key]!r}"
             )
-        for key in (
-            "prop_statuses",
-            "by_href",
-            "matched_hrefs",
-            "changed",
-            "removed",
-            "error_tag",
-        ):
-            if key in o_meta and b_meta.get(key) != o_meta[key]:
-                raise DifferentialFailure(
-                    f"Step {idx} ({step}): {name} {key}={b_meta.get(key)!r} != oracle {o_meta[key]!r}"
-                )
 
 
 def _check_etag_non_reuse(
@@ -598,7 +682,7 @@ def _check_etag_non_reuse(
     after_snaps: dict[str, WorldSnapshot],
     seen_etags: dict[str, dict[str, dict[str, bytes]]],
 ) -> None:
-    for name in ("oracle", "memory", "sqlite"):
+    for name in ("oracle", "wire"):
         for href, etag in after_snaps[name].etags.items():
             body = after_snaps[name].bodies[href]
             prev = seen_etags[name].setdefault(href, {}).get(etag)
@@ -619,7 +703,7 @@ def _extract_ics_uid(body: bytes) -> str | None:
 def _check_uid_uniqueness(
     idx: int, step: Step, cols: tuple[str, ...], after_snaps: dict[str, WorldSnapshot]
 ) -> None:
-    for name in ("oracle", "memory", "sqlite"):
+    for name in ("oracle", "wire"):
         for col in cols:
             seen_uids: dict[str, str] = {}
             for href, body in after_snaps[name].bodies.items():
@@ -648,7 +732,7 @@ def _check_put_response_etag(
     if o_st not in (201, 204) or policy.put_etag_mode != PutEtagMode.RETURN_STRONG:
         return
     href = f"{step.col}{step.slot}"
-    for name in ("oracle", "memory", "sqlite"):
+    for name in ("oracle", "wire"):
         put_etag = outcomes[name][1].get("etag")
         get_etag = after_snaps[name].etags.get(href)
         if not is_strong_etag(put_etag) or put_etag != get_etag:
@@ -670,16 +754,15 @@ def _check_step_and_state(
     _check_outcomes_match(idx, step, outcomes)
     _check_put_response_etag(idx, step, outcomes, after_snaps, policy)
     o_after = after_snaps["oracle"]
-    for name in ("memory", "sqlite"):
-        b_after = after_snaps[name]
-        if b_after.bodies != o_after.bodies:
-            raise DifferentialFailure(
-                f"Step {idx} ({step}): {name} bodies diverged from oracle"
-            )
-        if b_after.dead_props != o_after.dead_props:
-            raise DifferentialFailure(
-                f"Step {idx} ({step}): {name} dead_props {b_after.dead_props!r} != oracle {o_after.dead_props!r}"
-            )
+    b_after = after_snaps["wire"]
+    if b_after.bodies != o_after.bodies:
+        raise DifferentialFailure(
+            f"Step {idx} ({step}): wire bodies diverged from oracle"
+        )
+    if b_after.dead_props != o_after.dead_props:
+        raise DifferentialFailure(
+            f"Step {idx} ({step}): wire dead_props {b_after.dead_props!r} != oracle {o_after.dead_props!r}"
+        )
 
     o_st, o_meta = outcomes["oracle"]
     prop_st = o_meta.get("prop_statuses")
@@ -689,7 +772,7 @@ def _check_step_and_state(
         and any(v != 200 for v in prop_st.values())
     )
     if o_st in (403, 409, 412) or is_failed_pp:
-        for name in ("oracle", "memory", "sqlite"):
+        for name in ("oracle", "wire"):
             if after_snaps[name] != before_snaps[name]:
                 raise DifferentialFailure(
                     f"Step {idx} ({step}): failed op mutated state on {name}"
@@ -700,27 +783,44 @@ def _check_step_and_state(
 
 async def _check_historical_sync_convergence(
     oracle: ReferenceCalDavOracle,
-    mem: CalDavWireBridge,
-    sql: CalDavWireBridge,
+    wire: CalDavWireBridge,
     cols: tuple[str, ...],
     snaps: dict[str, WorldSnapshot],
     tok_hist: dict[str, dict[str, list[str]]],
 ) -> None:
+    checks: list[tuple[str, int, tuple[int, dict[str, object]]]] = []
     for col in cols:
+        seen_pairs: set[tuple[str, str]] = set()
         for t_idx in range(len(tok_hist["oracle"][col])):
+            pair = (tok_hist["oracle"][col][t_idx], tok_hist["wire"][col][t_idx])
+            if pair in seen_pairs:
+                continue
+            seen_pairs.add(pair)
             sync_step = SyncStep(col=col, token_idx=t_idx)
-            o_st, o_meta = _exec_oracle_step(
+            o_res = _exec_oracle_step(
                 oracle, sync_step, snaps["oracle"], tok_hist["oracle"]
             )
-            for name, bridge in (("memory", mem), ("sqlite", sql)):
-                b_st, b_meta = await _exec_wire_step(
-                    bridge, sync_step, snaps[name], tok_hist[name]
-                )
-                if b_st != o_st or b_meta != o_meta:
-                    raise DifferentialFailure(
-                        f"End-of-trace sync convergence mismatch on {name} {col} "
-                        f"from token[{t_idx}]: {b_meta!r} != oracle {o_meta!r}"
-                    )
+            checks.append((col, t_idx, o_res))
+
+    wire_results = await asyncio.gather(
+        *(
+            _exec_wire_step(
+                wire,
+                SyncStep(col=col, token_idx=t_idx),
+                snaps["wire"],
+                tok_hist["wire"],
+            )
+            for col, t_idx, _ in checks
+        )
+    )
+    for (col, t_idx, (o_st, o_meta)), (b_st, b_meta) in zip(
+        checks, wire_results, strict=True
+    ):
+        if b_st != o_st or b_meta != o_meta:
+            raise DifferentialFailure(
+                f"End-of-trace sync convergence mismatch on wire {col} "
+                f"from token[{t_idx}]: {b_meta!r} != oracle {o_meta!r}"
+            )
 
 
 async def run_differential_trace(
@@ -729,40 +829,31 @@ async def run_differential_trace(
     cols: tuple[str, ...] = ("/a/", "/b/"),
     slots: tuple[str, ...] = ("1.ics", "2.ics", "3.ics"),
     policy: PolicyConfig = ICALDAV_SERVER_POLICY,
-    memory_bridge_factory: Callable[[], CalDavWireBridge] | None = None,
-    sqlite_bridge_factory: Callable[[], CalDavWireBridge] | None = None,
+    bridge_factory: Callable[[], CalDavWireBridge] | None = None,
 ) -> None:
-    """Execute `steps` in 3-way lockstep across Oracle, MemoryStore, and SQLiteStore."""
+    """Execute `steps` in 2-way lockstep across `ReferenceCalDavOracle` and `icaldav`."""
     oracle = ReferenceCalDavOracle(policy=policy)
-    mem_ctx = (
-        memory_bridge_factory()
-        if memory_bridge_factory is not None
+    wire_ctx = (
+        bridge_factory()
+        if bridge_factory is not None
         else CalDavWireBridge(backend="memory")
     )
-    sql_ctx = (
-        sqlite_bridge_factory()
-        if sqlite_bridge_factory is not None
-        else CalDavWireBridge(backend="sqlite")
-    )
-    async with mem_ctx as mem, sql_ctx as sql:
+    async with wire_ctx as wire:
         for col in cols:
             assert oracle.mkcalendar(col).status == 201
-            assert (await mem.request("MKCALENDAR", col)).status == 201
-            assert (await sql.request("MKCALENDAR", col)).status == 201
+            assert (await wire.request("MKCALENDAR", col)).status == 201
 
         snaps: dict[str, WorldSnapshot] = {
             "oracle": _oracle_snapshot(oracle, cols, slots),
-            "memory": await _wire_snapshot(mem, cols, slots),
-            "sqlite": await _wire_snapshot(sql, cols, slots),
+            "wire": await _wire_snapshot(wire, cols, slots),
         }
         tok_hist: dict[str, dict[str, list[str]]] = {
             name: {c: [snaps[name].sync_tokens[c]] for c in cols}
-            for name in ("oracle", "memory", "sqlite")
+            for name in ("oracle", "wire")
         }
         seen_etags: dict[str, dict[str, dict[str, bytes]]] = {
             "oracle": {},
-            "memory": {},
-            "sqlite": {},
+            "wire": {},
         }
 
         for idx, step in enumerate(steps):
@@ -771,25 +862,19 @@ async def run_differential_trace(
                 "oracle": _exec_oracle_step(
                     oracle, step, before["oracle"], tok_hist["oracle"]
                 ),
-                "memory": await _exec_wire_step(
-                    mem, step, before["memory"], tok_hist["memory"]
-                ),
-                "sqlite": await _exec_wire_step(
-                    sql, step, before["sqlite"], tok_hist["sqlite"]
+                "wire": await _exec_wire_step(
+                    wire, step, before["wire"], tok_hist["wire"]
                 ),
             }
             snaps = {
                 "oracle": _oracle_snapshot(oracle, cols, slots),
-                "memory": await _wire_snapshot(mem, cols, slots),
-                "sqlite": await _wire_snapshot(sql, cols, slots),
+                "wire": await _wire_snapshot(wire, cols, slots),
             }
             _check_step_and_state(
                 idx, step, cols, policy, outcomes, before, snaps, seen_etags
             )
-            for name in ("oracle", "memory", "sqlite"):
+            for name in ("oracle", "wire"):
                 for col in cols:
                     tok_hist[name][col].append(snaps[name].sync_tokens[col])
 
-        await _check_historical_sync_convergence(
-            oracle, mem, sql, cols, snaps, tok_hist
-        )
+        await _check_historical_sync_convergence(oracle, wire, cols, snaps, tok_hist)

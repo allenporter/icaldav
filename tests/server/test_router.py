@@ -6,6 +6,7 @@ from typing import Any
 import pytest
 from aiohttp.test_utils import TestClient, TestServer
 
+from icaldav.engine.freebusy import MAX_FREE_BUSY_INSTANCES
 from icaldav.server.auth import HttpAuthConfig, dict_bearer_verifier
 from icaldav.server.router import CalDavRouter
 from icaldav.store.memory import MemoryStore
@@ -154,7 +155,12 @@ async def test_router_default_max_resource_size_alignment() -> None:
 async def test_router_shares_single_principal_store_and_context() -> None:
     """All handlers share one ServerContext and PrincipalStore."""
     store = MemoryStore()
-    router = CalDavRouter(store, max_resource_size=4096, max_multiget_hrefs=25)
+    router = CalDavRouter(
+        store,
+        max_resource_size=4096,
+        max_multiget_hrefs=25,
+        max_free_busy_instances=250,
+    )
 
     handlers = (
         router.propfind_handler,
@@ -171,7 +177,18 @@ async def test_router_shares_single_principal_store_and_context() -> None:
     assert router.ctx.max_resource_size == 4096
     assert router.max_multiget_hrefs == 25
     assert router.ctx.max_multiget_hrefs == 25
-    assert CalDavRouter(store).ctx.max_multiget_hrefs == DEFAULT_MAX_MULTIGET_HREFS
+    assert router.max_free_busy_instances == 250
+    assert router.ctx.max_free_busy_instances == 250
+    default_router = CalDavRouter(store)
+    assert default_router.ctx.max_multiget_hrefs == DEFAULT_MAX_MULTIGET_HREFS
+    assert default_router.ctx.max_free_busy_instances == MAX_FREE_BUSY_INSTANCES
+
+
+@pytest.mark.parametrize("bad_limit", [0, -1])
+def test_router_rejects_invalid_max_free_busy_instances(bad_limit: int) -> None:
+    """CalDavRouter rejects non-positive max_free_busy_instances values."""
+    with pytest.raises(ValueError, match="positive integer"):
+        CalDavRouter(MemoryStore(), max_free_busy_instances=bad_limit)
 
 
 @pytest.mark.parametrize(

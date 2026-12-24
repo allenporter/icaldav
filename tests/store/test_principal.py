@@ -152,9 +152,9 @@ async def test_sqlite_principal_store_disk_persistence(tmp_path: Path) -> None:
         await store3.close()
 
 
-@pytest.fixture(params=["memory", "sqlite"])
-async def principal_store(request: Any) -> Any:
-    """Fixture providing parameterized PrincipalStore implementations."""
+@pytest.fixture(params=["memory", "sqlite-file"])
+async def principal_store(request: Any, tmp_path: Path) -> Any:
+    """Fixture providing in-memory and file-backed PrincipalStore implementations."""
     principals = [
         PrincipalInfo(
             user_id="alice",
@@ -181,7 +181,7 @@ async def principal_store(request: Any) -> Any:
     if request.param == "memory":
         store: SQLitePrincipalStore = InMemoryPrincipalStore(principals=principals)
     else:
-        store = SQLitePrincipalStore(db_path=":memory:")
+        store = SQLitePrincipalStore(db_path=tmp_path / "principals.db")
         for p in principals:
             await store.add_principal(p)
     try:

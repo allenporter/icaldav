@@ -274,7 +274,12 @@ class ReportHandler:
                 )
             )
             ics_body = await evaluate_free_busy_query(
-                self.ctx.store, coll, query, depth=depth, resources=allowed_resources
+                self.ctx.store,
+                coll,
+                query,
+                depth=depth,
+                resources=allowed_resources,
+                max_instances=self.ctx.max_free_busy_instances,
             )
         except ExpansionLimitError:
             return _expansion_limit_response()
