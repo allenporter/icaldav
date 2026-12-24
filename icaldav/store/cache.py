@@ -183,7 +183,7 @@ class SQLiteSyncCache(_SQLiteBase):
 
 
 class MemorySyncCache(SQLiteSyncCache):
-    """In-memory client sync cache backed by SQLite ``:memory:``."""
+    """In-memory client sync cache backed by SQLite `:memory:`."""
 
     def __init__(self) -> None:
         """Initialize an empty in-memory sync cache."""

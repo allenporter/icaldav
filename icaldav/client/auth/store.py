@@ -143,21 +143,21 @@ class AuthStore:
     ) -> AuthProfile:
         """Save an AuthProfile atomically to auth.json with 0o600 permissions.
 
-        Replaces ``self.config_path`` via a same-directory temp file and
-        ``os.replace`` so existing files with looser permissions are tightened
-        to ``0o600`` and symlink paths are replaced rather than followed on
-        write. ``load_profiles`` still follows symlinks when reading prior
+        Replaces `self.config_path` via a same-directory temp file and
+        `os.replace` so existing files with looser permissions are tightened
+        to `0o600` and symlink paths are replaced rather than followed on
+        write. `load_profiles` still follows symlinks when reading prior
         entries.
 
-        Updates the ``"default"`` profile only when no default exists, when
-        ``set_default=True``, or when the existing default shares the same
-        origin (scheme and netloc). Note that because ``"default"`` shares the
+        Updates the `"default"` profile only when no default exists, when
+        `set_default=True`, or when the existing default shares the same
+        origin (scheme and netloc). Note that because `"default"` shares the
         host-key namespace, saving a profile whose resolved host key
-        (``_host_key(profile.server_url) or "default"``) is ``"default"``
-        (e.g. ``""``, ``"default"``, or ``"https://default"``) overwrites the
-        ``"default"`` slot even when ``set_default=False``, and passing
-        ``set_default=True`` for another host overwrites any entry stored under
-        ``"default"``.
+        (`_host_key(profile.server_url) or "default"`) is `"default"`
+        (e.g. `""`, `"default"`, or `"https://default"`) overwrites the
+        `"default"` slot even when `set_default=False`, and passing
+        `set_default=True` for another host overwrites any entry stored under
+        `"default"`.
         """
         self._ensure_dir()
         profiles = self.load_profiles()

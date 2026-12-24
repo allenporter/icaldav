@@ -23,7 +23,7 @@ class AuthChallenge:
     Attributes:
         scheme: Authentication scheme token as received on the wire.
         params: Lowercased authentication parameter names mapped to unquoted values.
-        token: Optional ``token68`` credential string when the challenge uses token syntax.
+        token: Optional `token68` credential string when the challenge uses token syntax.
     """
 
     scheme: str
@@ -34,7 +34,7 @@ class AuthChallenge:
 def _is_qdtext_or_escaped(ch: str) -> bool:
     """Return True for a character allowed in RFC 9110 §5.6.4 qdtext/quoted-pair.
 
-    Callers handle ``"`` and ``\\`` separately before invoking this check.
+    Callers handle `"` and `\\` separately before invoking this check.
     """
     code = ord(ch)
     return ch == "\t" or 0x20 <= code <= 0x7E or 0x80 <= code <= 0xFF
@@ -126,7 +126,7 @@ def _skip_empty_list_items(header: str, pos: int) -> int:
 
 
 def _starts_auth_param(header: str, pos: int) -> bool:
-    """Return True when pos begins ``token BWS "="`` (an auth-param, not a new scheme)."""
+    """Return True when pos begins `token BWS "="` (an auth-param, not a new scheme)."""
     match = _TCHAR_RE.match(header, pos)
     if match is None:
         return False
@@ -162,7 +162,7 @@ def _read_auth_params(header: str, pos: int) -> tuple[dict[str, str], int] | Non
 
 
 def _parse_single_challenge(header: str, pos: int) -> tuple[AuthChallenge | None, int]:
-    """Parse one challenge starting at pos, returning ``(challenge, next_pos)``."""
+    """Parse one challenge starting at pos, returning `(challenge, next_pos)`."""
     n = len(header)
     scheme_match = _TCHAR_RE.match(header, pos)
     if scheme_match is None:
@@ -188,7 +188,7 @@ def _parse_single_challenge(header: str, pos: int) -> tuple[AuthChallenge | None
 
 
 def parse_www_authenticate(headers: Sequence[str]) -> list[AuthChallenge]:
-    """Parse one or more ``WWW-Authenticate`` header values per RFC 9110 §11.6.1.
+    """Parse one or more `WWW-Authenticate` header values per RFC 9110 §11.6.1.
 
     Preserves challenge order and repeated schemes across combined and separate
     header lines. Parameter names are lowercased; duplicate parameter names keep

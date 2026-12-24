@@ -36,7 +36,6 @@ from icaldav.xml.namespaces import DAV
 from icaldav.xml.report import build_report_response, parse_sync_collection
 
 
-@pytest.mark.asyncio
 async def test_client_context_manager() -> None:
     """Test CalDavClient lifecycle and operations using async context manager."""
     store = MemoryStore()
@@ -53,7 +52,6 @@ async def test_client_context_manager() -> None:
         assert items[0].is_collection is True
 
 
-@pytest.mark.asyncio
 async def test_client_auth_error_challenge_parsing() -> None:
     """Test that 401 response with WWW-Authenticate header raises CalDavAuthError with parsed challenges."""
 
@@ -215,7 +213,6 @@ def test_caldav_auth_error_parse_schemes_deduplicates_title_case() -> None:
     ) == ["Basic", "Bearer", "Negotiate"]
 
 
-@pytest.mark.asyncio
 async def test_client_with_auth_providers() -> None:
     """Test CalDavClient accepts BasicAuth and BearerAuth providers."""
     basic_auth = BasicAuth("alice", "secretpassword")
@@ -261,7 +258,6 @@ def _sync_response(
     return web.Response(status=207, body=body, content_type="application/xml")
 
 
-@pytest.mark.asyncio
 async def test_sync_collection_stops_immediately_without_507() -> None:
     """auto_paginate=True issues only 1 request when no 507 truncation entry is returned."""
     seen_tokens: list[str] = []
@@ -283,7 +279,6 @@ async def test_sync_collection_stops_immediately_without_507() -> None:
     assert token == "https://example.com/sync/2"
 
 
-@pytest.mark.asyncio
 async def test_sync_collection_follows_507_with_base_url_and_empty_page() -> None:
     """auto_paginate=True matches 507 against str(resp.url) and continues past empty pages."""
     pages = [
@@ -322,7 +317,6 @@ async def test_sync_collection_follows_507_with_base_url_and_empty_page() -> Non
     assert token == "data:,3"
 
 
-@pytest.mark.asyncio
 async def test_sync_collection_no_507_missing_token_returns_none() -> None:
     """Non-truncated response omitting sync-token returns None instead of prior token."""
 
@@ -340,7 +334,6 @@ async def test_sync_collection_no_507_missing_token_returns_none() -> None:
     assert token is None
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("initial_token", "page_tokens"),
     [
@@ -373,7 +366,6 @@ async def test_sync_collection_507_without_advancing_token_raises(
     assert calls == len(page_tokens)
 
 
-@pytest.mark.asyncio
 async def test_sync_collection_matches_507_after_redirect() -> None:
     """507 truncation href is matched against the final redirected resp.url."""
     seen_tokens: list[str] = []
@@ -463,7 +455,7 @@ def _make_oauth_app(
 
 
 def _expired_oauth_profile(server: BaseTestServer) -> AuthProfile:
-    """Create an expired OAuth AuthProfile pointing at ``server``."""
+    """Create an expired OAuth AuthProfile pointing at `server`."""
     return AuthProfile(
         server_url=str(server.make_url("")),
         token="expired-token",
@@ -473,7 +465,6 @@ def _expired_oauth_profile(server: BaseTestServer) -> AuthProfile:
     )
 
 
-@pytest.mark.asyncio
 async def test_client_oauth_refresh_preserves_caller_owned_session() -> None:
     """Test OAuth token refresh never closes or replaces a caller-owned session."""
     app, seen_refresh_tokens, seen_auth = _make_oauth_app()
@@ -501,7 +492,6 @@ async def test_client_oauth_refresh_preserves_caller_owned_session() -> None:
     assert seen_auth == ["Bearer access-1", "Bearer access-2", None]
 
 
-@pytest.mark.asyncio
 async def test_client_owned_session_sends_refreshed_token() -> None:
     """Test an internally created session refreshes OAuth tokens and closes cleanly."""
     app, _, seen_auth = _make_oauth_app()
@@ -513,7 +503,6 @@ async def test_client_owned_session_sends_refreshed_token() -> None:
     assert seen_auth == ["Bearer access-1"]
 
 
-@pytest.mark.asyncio
 async def test_client_caller_closed_session_raises_without_refresh() -> None:
     """Test a closed caller-owned session fails fast without rotating refresh tokens."""
     app, seen_refresh_tokens, _ = _make_oauth_app()
@@ -530,7 +519,6 @@ async def test_client_caller_closed_session_raises_without_refresh() -> None:
     assert seen_refresh_tokens == []
 
 
-@pytest.mark.asyncio
 async def test_client_concurrent_oauth_refresh_single_flight() -> None:
     """Test concurrent requests refresh once and keep the shared session open."""
     entered_refresh = asyncio.Event()
@@ -558,7 +546,6 @@ async def test_client_concurrent_oauth_refresh_single_flight() -> None:
     assert seen_auth == ["Bearer access-1"] * 4
 
 
-@pytest.mark.asyncio
 async def test_client_per_request_auth_headers_and_override() -> None:
     """Test per-request Authorization headers override lowercase session defaults."""
     app, _, seen_auth = _make_oauth_app()
@@ -617,7 +604,6 @@ async def test_client_per_request_auth_headers_and_override() -> None:
     ]
 
 
-@pytest.mark.asyncio
 async def test_client_persists_rotated_refresh_token_to_auth_store(
     tmp_path: Path,
 ) -> None:
@@ -669,7 +655,6 @@ _MULTISTATUS_CALLS: list[
 ]
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("_name", "http_method", "call"),
     _MULTISTATUS_CALLS,
@@ -714,7 +699,6 @@ async def test_multistatus_methods_reject_non_207_status(
     assert e.value.status == bad_status
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("http_method", "call"),
     [
@@ -751,7 +735,6 @@ async def test_200_methods_reject_non_200_status(
     assert e.value.status == bad_status
 
 
-@pytest.mark.asyncio
 async def test_expected_status_preserves_401_and_404_errors() -> None:
     """401 still raises CalDavAuthError and 404 keeps aiohttp's status error."""
 
@@ -822,7 +805,6 @@ _IF_MATCH_CALLS: list[
 ]
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("_name", "http_method", "response_factory", "call"),
     _IF_MATCH_CALLS,
@@ -864,7 +846,6 @@ async def test_client_if_match_formatting(
     assert seen == [expected for _, expected in cases]
 
 
-@pytest.mark.asyncio
 async def test_client_rejects_whitespace_only_etag_in_if_match() -> None:
     """Whitespace-only etag fails loudly before creating or using a session."""
     client = CalDavClient()
@@ -874,7 +855,6 @@ async def test_client_rejects_whitespace_only_etag_in_if_match() -> None:
         await client.delete_resource("http://example.test/item.ics", etag="  \t ")
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("http_method", "call"),
     [
@@ -917,7 +897,6 @@ async def test_client_get_and_put_preserve_weak_etags(
     assert etag == expected
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("method", "call", "overwrite", "expected_overwrite"),
     [

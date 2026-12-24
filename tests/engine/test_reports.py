@@ -39,7 +39,6 @@ END:VEVENT
 END:VCALENDAR"""
 
 
-@pytest.mark.asyncio
 async def test_evaluate_sync_collection() -> None:
     """Test sync-collection evaluation returns active resources and tombstones."""
     store = MemoryStore()
@@ -78,7 +77,6 @@ async def test_evaluate_sync_collection() -> None:
     assert del_result.deleted_hrefs == ["/work/event1.ics"]
 
 
-@pytest.mark.asyncio
 async def test_evaluate_calendar_query() -> None:
     """Test calendar-query filtering."""
     store = MemoryStore()
@@ -118,7 +116,6 @@ async def test_evaluate_calendar_query() -> None:
     assert len(result_miss.responses) == 0
 
 
-@pytest.mark.asyncio
 async def test_evaluate_calendar_multiget() -> None:
     """Test calendar-multiget retrieval."""
     store = MemoryStore()
@@ -141,7 +138,6 @@ async def test_evaluate_calendar_multiget() -> None:
     assert result.missing_hrefs == ["/work/missing.ics"]
 
 
-@pytest.mark.asyncio
 async def test_evaluate_free_busy_query_and_prefetched_resources() -> None:
     """Free-busy query evaluates stored resources and respects pre-fetched resources=[]."""
     store = MemoryStore()
@@ -170,7 +166,6 @@ async def test_evaluate_free_busy_query_and_prefetched_resources() -> None:
     assert "FREEBUSY;" not in ics_empty and "FREEBUSY:" not in ics_empty
 
 
-@pytest.mark.asyncio
 async def test_evaluate_reports_offload_work_via_to_thread(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -213,7 +208,6 @@ async def test_evaluate_reports_offload_work_via_to_thread(
     assert all(tid != loop_thread for tid in engine_threads)
 
 
-@pytest.mark.asyncio
 async def test_evaluate_reports_reject_oversized_time_range_before_store_read(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

@@ -599,7 +599,7 @@ class SQLiteStore(_SQLiteBase):
         """Initialize SQLiteStore with optional tombstone retention limits.
 
         Args:
-            db_path: Path to the SQLite database file, or ``":memory:"``.
+            db_path: Path to the SQLite database file, or `":memory:"`.
             tombstone_max_age: Maximum age of retained deletion tombstones, or
                 None to disable age-based pruning.
             tombstone_max_per_collection: Maximum number of deletion tombstones

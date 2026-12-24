@@ -120,7 +120,6 @@ def test_extract_uid_and_normalize_href() -> None:
     assert ResourcePath.parse("/").canonical == "/"
 
 
-@pytest.mark.asyncio
 async def test_path1_initial_sync(harness: LoopbackHarness) -> None:
     """Real Path 1 (RFC 6578 sync-collection) initial synchronization."""
     await harness.client.put_resource(f"{harness.base_url}event1.ics", SAMPLE_ICS_1)
@@ -137,7 +136,6 @@ async def test_path1_initial_sync(harness: LoopbackHarness) -> None:
     assert len(resources) == 2
 
 
-@pytest.mark.asyncio
 async def test_path1_incremental_sync(harness: LoopbackHarness) -> None:
     """Real Path 1 incremental synchronization with updated resources."""
     await harness.client.put_resource(f"{harness.base_url}event1.ics", SAMPLE_ICS_1)
@@ -156,7 +154,6 @@ async def test_path1_incremental_sync(harness: LoopbackHarness) -> None:
     assert "Updated Work Meeting" in local_res.ics_data
 
 
-@pytest.mark.asyncio
 async def test_path2_etag_diff_fallback(harness: LoopbackHarness) -> None:
     """Real Path 2 (ETag diffing via PROPFIND Depth 1 + calendar-multiget) synchronization."""
     await harness.client.put_resource(f"{harness.base_url}event1.ics", SAMPLE_ICS_1)
@@ -174,7 +171,6 @@ async def test_path2_etag_diff_fallback(harness: LoopbackHarness) -> None:
     assert len(cal.events) == 2
 
 
-@pytest.mark.asyncio
 async def test_path2_etag_diff_deletion(harness: LoopbackHarness) -> None:
     """Real Path 2 ETag diff detection of remote deletions."""
     await harness.client.put_resource(f"{harness.base_url}event1.ics", SAMPLE_ICS_1)
@@ -192,7 +188,6 @@ async def test_path2_etag_diff_deletion(harness: LoopbackHarness) -> None:
     assert len(await harness.local_store.get_resources("/work")) == 1
 
 
-@pytest.mark.asyncio
 async def test_raw_ics_immutability(harness: LoopbackHarness) -> None:
     """Verify raw .ics payloads are saved verbatim through client-server loopback."""
     raw_ics = (
@@ -213,7 +208,6 @@ async def test_raw_ics_immutability(harness: LoopbackHarness) -> None:
     assert local_res.ics_data == raw_ics
 
 
-@pytest.mark.asyncio
 async def test_sync_convergence(harness: LoopbackHarness) -> None:
     """Verify consecutive sync calls with no remote changes yield 0 updates/additions."""
     await harness.client.put_resource(f"{harness.base_url}event1.ics", SAMPLE_ICS_1)
@@ -228,7 +222,6 @@ async def test_sync_convergence(harness: LoopbackHarness) -> None:
     assert res2.unmodified == 1
 
 
-@pytest.mark.asyncio
 async def test_empty_collection_sync(harness: LoopbackHarness) -> None:
     """Synchronize an empty calendar collection cleanly on both paths."""
     res1 = await harness.sync_manager.sync()
@@ -242,7 +235,6 @@ async def test_empty_collection_sync(harness: LoopbackHarness) -> None:
     assert res2.deleted == 0
 
 
-@pytest.mark.asyncio
 async def test_uri_trailing_slash_normalization(harness: LoopbackHarness) -> None:
     """Verify collection URLs and resource paths normalize correctly."""
     await harness.client.put_resource(f"{harness.base_url}event1.ics", SAMPLE_ICS_1)
@@ -253,7 +245,6 @@ async def test_uri_trailing_slash_normalization(harness: LoopbackHarness) -> Non
     assert res is not None
 
 
-@pytest.mark.asyncio
 async def test_recurrence_exceptions_and_multi_vevent_parse(
     harness: LoopbackHarness,
 ) -> None:
@@ -299,7 +290,6 @@ async def _recording_sync_manager(
         yield CalDavSyncManager(client, col_url, local_store), client, recorded
 
 
-@pytest.mark.asyncio
 async def test_path2_etag_diff_does_not_persist_fabricated_token(
     harness: LoopbackHarness,
 ) -> None:
@@ -326,7 +316,6 @@ async def test_path2_etag_diff_does_not_persist_fabricated_token(
     assert await harness.local_store.get_sync_token("/work") is None
 
 
-@pytest.mark.asyncio
 async def test_path1_missing_server_token_does_not_fabricate_token() -> None:
     """Missing server sync-token leaves store token None even after saving resources."""
     responses = [
@@ -375,7 +364,6 @@ async def test_path1_missing_server_token_does_not_fabricate_token() -> None:
     assert observed_tokens == ["", "", "https://example.com/sync/2"]
 
 
-@pytest.mark.asyncio
 async def test_collection_url_preserves_trailing_slash() -> None:
     """CalDavSyncManager preserves trailing slashes on collection URLs for PROPFIND and REPORT."""
     async with _recording_sync_manager("/work/") as (sync_mgr, client, recorded):
@@ -394,7 +382,6 @@ async def test_collection_url_preserves_trailing_slash() -> None:
     assert all(path == "/work/" for _method, path in recorded)
 
 
-@pytest.mark.asyncio
 async def test_root_collection_url_preserves_slash() -> None:
     """CalDavSyncManager does not strip a root collection URL '/' to ''."""
     async with _recording_sync_manager("/") as (sync_mgr, _client, recorded):
@@ -409,7 +396,6 @@ async def test_root_collection_url_preserves_slash() -> None:
     assert all(path == "/" for _method, path in recorded)
 
 
-@pytest.mark.asyncio
 async def test_sync_manager_handles_507_pagination() -> None:
     """CalDavSyncManager syncs all pages of a 507-truncated sync-collection response."""
     seen_tokens: list[str] = []

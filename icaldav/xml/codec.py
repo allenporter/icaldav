@@ -294,7 +294,7 @@ def parse_http_status(text: str | None, default: int = 200) -> int:
 
 
 def _is_quoted_strong_etag(value: str) -> bool:
-    """Return True if ``value`` is a double-quoted strong ETag with no inner quotes."""
+    """Return True if `value` is a double-quoted strong ETag with no inner quotes."""
     return (
         len(value) >= 2
         and value[0] == '"'
@@ -306,10 +306,10 @@ def _is_quoted_strong_etag(value: str) -> bool:
 def format_etag(etag: str) -> str:
     """Format an entity tag as a quoted HTTP ETag header value.
 
-    Preserves quoted strong ETags (``"abc"``) and weak ETags (``W/"abc"``)
-    without double-quoting, and wraps unquoted values (including ``""``) in
-    double quotes. Raises ``ValueError`` for embedded quotes or an unquoted
-    ``W/`` weak indicator.
+    Preserves quoted strong ETags (`"abc"`) and weak ETags (`W/"abc"`)
+    without double-quoting, and wraps unquoted values (including `""`) in
+    double quotes. Raises `ValueError` for embedded quotes or an unquoted
+    `W/` weak indicator.
     """
     value = etag.strip()
     if _is_quoted_strong_etag(value):
@@ -322,7 +322,7 @@ def format_etag(etag: str) -> str:
 
 
 def unquote_etag(etag: str) -> str:
-    """Remove surrounding quotes from a strong ETag while preserving weak ETags (``W/"..."``)."""
+    """Remove surrounding quotes from a strong ETag while preserving weak ETags (`W/"..."`)."""
     value = etag.strip()
     if _is_quoted_strong_etag(value):
         return value[1:-1]

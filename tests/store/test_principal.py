@@ -15,7 +15,6 @@ from icaldav.store.principal import (
 from icaldav.store.sqlite_principal import SQLitePrincipalStore
 
 
-@pytest.mark.asyncio
 async def test_in_memory_principal_store_default_and_empty() -> None:
     """InMemoryPrincipalStore seeds the default dev principal when None is passed, and stays empty for []."""
     store = InMemoryPrincipalStore()
@@ -38,7 +37,6 @@ async def test_in_memory_principal_store_default_and_empty() -> None:
         await empty_store.close()
 
 
-@pytest.mark.asyncio
 async def test_in_memory_principal_store_add_and_lookup() -> None:
     """Test adding multiple principals and looking up by user_id."""
     store = InMemoryPrincipalStore()
@@ -64,7 +62,6 @@ async def test_in_memory_principal_store_add_and_lookup() -> None:
         await store.close()
 
 
-@pytest.mark.asyncio
 async def test_sqlite_principal_store_in_memory() -> None:
     """SQLitePrincipalStore starts empty and provisions principals explicitly via add_principal."""
     store = SQLitePrincipalStore(":memory:")
@@ -97,7 +94,6 @@ async def test_sqlite_principal_store_in_memory() -> None:
         await store.close()
 
 
-@pytest.mark.asyncio
 async def test_sqlite_principal_store_disk_persistence(tmp_path: Path) -> None:
     """SQLitePrincipalStore persists provisioned principals and edits across restarts."""
     db_file = tmp_path / "principals.db"
@@ -194,7 +190,6 @@ async def principal_store(request: Any) -> Any:
         await store.close()
 
 
-@pytest.mark.asyncio
 async def test_principal_store_contract_get_principal(
     principal_store: PrincipalStore,
 ) -> None:
@@ -212,7 +207,6 @@ async def test_principal_store_contract_get_principal(
         await principal_store.get_principal("nonexistent")
 
 
-@pytest.mark.asyncio
 async def test_principal_store_contract_search_principals(
     principal_store: PrincipalStore,
 ) -> None:
@@ -232,7 +226,6 @@ async def test_principal_store_contract_search_principals(
     assert await principal_store.search_principals("xyz123notfound") == []
 
 
-@pytest.mark.asyncio
 async def test_principal_store_search_escapes_like_wildcards() -> None:
     """search_principals treats %, _, and backslash as literal characters."""
     p_plain = PrincipalInfo(
@@ -265,7 +258,6 @@ async def test_principal_store_search_escapes_like_wildcards() -> None:
         await store.close()
 
 
-@pytest.mark.asyncio
 async def test_sqlite_principal_store_reconnect_preserves_foreign_keys(
     tmp_path: Path,
 ) -> None:
@@ -292,7 +284,6 @@ async def test_sqlite_principal_store_reconnect_preserves_foreign_keys(
         await store.close()
 
 
-@pytest.mark.asyncio
 async def test_sqlite_principal_store_nested_savepoint_rollback() -> None:
     """Caught add_principal IntegrityError inside transaction() preserves earlier writes."""
     alice = PrincipalInfo(
@@ -327,7 +318,6 @@ async def test_sqlite_principal_store_nested_savepoint_rollback() -> None:
         await store.close()
 
 
-@pytest.mark.asyncio
 async def test_sqlite_principal_store_reads_and_writes_legacy_is_default_schema(
     tmp_path: Path,
 ) -> None:

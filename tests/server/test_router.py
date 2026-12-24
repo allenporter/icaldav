@@ -20,7 +20,6 @@ from icaldav.xml.namespaces import (
 from icaldav.xml.report import DEFAULT_MAX_MULTIGET_HREFS
 
 
-@pytest.mark.asyncio
 async def test_router_create_app() -> None:
     """Test CalDavRouter instantiation and create_app factory."""
     store = MemoryStore()
@@ -44,7 +43,6 @@ async def test_router_create_app() -> None:
         assert report_resp.status == 400
 
 
-@pytest.mark.asyncio
 async def test_router_with_custom_principal_store() -> None:
     """Test CalDavRouter with custom PrincipalStore integration."""
     store = MemoryStore()
@@ -76,7 +74,6 @@ def test_router_rejects_empty_owner_href(bad_owner: str) -> None:
         CalDavRouter(MemoryStore(), owner_href=bad_owner)
 
 
-@pytest.mark.asyncio
 async def test_router_owner_href_normalization_and_fail_closed() -> None:
     """Authenticated callers fail closed without owner_href and succeed once owner_href matches."""
     alice = PrincipalInfo(
@@ -105,7 +102,6 @@ async def test_router_owner_href_normalization_and_fail_closed() -> None:
         assert (await client.request("PROPFIND", "/", headers=hdrs)).status == 207
 
 
-@pytest.mark.asyncio
 async def test_router_unregistered_default_user_fails_closed() -> None:
     """An unregistered default_user returns 403 rather than crashing with KeyError."""
     app = CalDavRouter(
@@ -117,7 +113,6 @@ async def test_router_unregistered_default_user_fails_closed() -> None:
         assert (await client.request("PROPFIND", "/")).status == 403
 
 
-@pytest.mark.asyncio
 async def test_router_default_max_resource_size_alignment() -> None:
     """Router accepts payloads above the old 2 MiB cap up to DEFAULT_MAX_RESOURCE_SIZE."""
     store = MemoryStore()
@@ -156,7 +151,6 @@ async def test_router_default_max_resource_size_alignment() -> None:
         assert put_resp.status == 201
 
 
-@pytest.mark.asyncio
 async def test_router_shares_single_principal_store_and_context() -> None:
     """All handlers share one ServerContext and PrincipalStore."""
     store = MemoryStore()
@@ -189,7 +183,6 @@ def test_router_rejects_invalid_max_multiget_hrefs(bad_limit: Any) -> None:
         CalDavRouter(MemoryStore(), max_multiget_hrefs=bad_limit)
 
 
-@pytest.mark.asyncio
 async def test_router_head_on_resource_and_well_known() -> None:
     """HEAD returns 200 with ETag and empty body for resources, 404 when missing, 301 for .well-known."""
     store = MemoryStore()

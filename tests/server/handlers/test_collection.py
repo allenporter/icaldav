@@ -22,7 +22,6 @@ _SAMPLE_ICS = (
 )
 
 
-@pytest.mark.asyncio
 async def test_mkcalendar_create_collection() -> None:
     """Test MKCALENDAR handler creates a collection."""
     store = MemoryStore()
@@ -34,7 +33,6 @@ async def test_mkcalendar_create_collection() -> None:
         assert await store.collection_exists("newcal") is True
 
 
-@pytest.mark.asyncio
 async def test_mkcalendar_duplicate_collection() -> None:
     """Test MKCALENDAR returns 405 when collection already exists."""
     store = MemoryStore()
@@ -47,7 +45,6 @@ async def test_mkcalendar_duplicate_collection() -> None:
         assert resp_dup.status == 405
 
 
-@pytest.mark.asyncio
 async def test_collection_proppatch() -> None:
     """Test PROPPATCH on calendar collections."""
     store = MemoryStore()
