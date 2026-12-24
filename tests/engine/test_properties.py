@@ -33,6 +33,7 @@ from icaldav.store.memory import MemoryStore
 from icaldav.store.principal import InMemoryPrincipalStore, PrincipalInfo
 from icaldav.store.types import (
     CalendarResource,
+    CollectionKind,
     CollectionPath,
     PropertyTag,
     ResourcePath,
@@ -1318,3 +1319,94 @@ async def test_evaluate_principal_search_and_prop_scoping(
         ),
     )
     assert [r.href for r in ms.responses] == expected_hrefs
+
+
+async def test_evaluate_propfind_root_depth1_enumerates_and_filters_reserved() -> None:
+    """evaluate_propfind on '/' Depth: 1 lists direct collections plus /principals/ without duplicates."""
+    store = MemoryStore()
+    p_store = InMemoryPrincipalStore()
+    await store.create_collection(CollectionPath(path="/work"))
+    await store.create_collection(
+        CollectionPath(path="/folder"), kind=CollectionKind.COLLECTION
+    )
+    await store.create_collection(CollectionPath(path="/work/nested"))
+    await store.create_collection(CollectionPath(path="/.well-known"))
+    await store.create_collection(CollectionPath(path="/principals"))
+    await store.create_collection(CollectionPath(path="/"))
+    await store.create_collection(CollectionPath(path="/."))
+    await store.create_collection(CollectionPath(path="/.."))
+    await store.save_resource(
+        CalendarResource(
+            path=ResourcePath.parse("/work/ev.ics"),
+            etag='"e1"',
+            ics_data=SAMPLE_VEVENT,
+        )
+    )
+
+    ms = await evaluate_propfind(
+        store,
+        p_store,
+        PropfindQuery(
+            href="/",
+            depth=1,
+            request=PropfindRequest(mode=PropfindMode.ALLPROP),
+            user_id="user",
+        ),
+    )
+    assert [r.href for r in ms.responses] == ["/", "/folder/", "/principals/", "/work/"]
+    by_href = {
+        r.href: next(b for b in r.propstats if b.status_code == 200).properties
+        for r in ms.responses
+    }
+    assert by_href["/work/"][PropertyTag(DAV, DavProp.RESOURCETYPE)] == [
+        "collection",
+        "calendar",
+    ]
+    assert PropertyTag(DAV, DavProp.SYNC_TOKEN) in by_href["/work/"]
+    assert PropertyTag(CALSERVER, "getctag") in by_href["/work/"]
+    assert by_href["/folder/"][PropertyTag(DAV, DavProp.RESOURCETYPE)] == ["collection"]
+    assert PropertyTag(DAV, DavProp.SYNC_TOKEN) not in by_href["/folder/"]
+    assert PropertyTag(CALSERVER, "getctag") not in by_href["/folder/"]
+    assert by_href["/principals/"][PropertyTag(DAV, DavProp.RESOURCETYPE)] == [
+        "collection"
+    ]
+
+
+async def test_evaluate_propfind_root_depth1_explicit_collections_and_encoded_path(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Passing collections= skips list_collections(), preserves raw CollectionPath keys, and skips deleted rows."""
+    store = MemoryStore()
+    p_store = InMemoryPrincipalStore()
+    special = CollectionPath(path="/my%20cal?x")
+    deleted = CollectionPath(path="/gone")
+    await store.create_collection(special)
+    await store.create_collection(CollectionPath(path="/unlisted"))
+    await store.set_properties(
+        special, {PropertyTag(DAV, DavProp.DISPLAYNAME): "Special"}
+    )
+
+    async def fail_list() -> list[CollectionPath]:
+        raise AssertionError("list_collections must not be called")
+
+    monkeypatch.setattr(store, "list_collections", fail_list)
+
+    ms = await evaluate_propfind(
+        store,
+        p_store,
+        PropfindQuery(
+            href="/",
+            depth=1,
+            request=PropfindRequest(
+                mode=PropfindMode.PROP,
+                props=(PropertyTag(DAV, DavProp.DISPLAYNAME),),
+            ),
+            user_id="user",
+        ),
+        collections=[special, special, deleted, CollectionPath(path="/.well-known")],
+    )
+    assert [r.href for r in ms.responses] == ["/", "/my%20cal?x/"]
+    ok_props = next(
+        b for b in ms.responses[1].propstats if b.status_code == 200
+    ).properties
+    assert ok_props[PropertyTag(DAV, DavProp.DISPLAYNAME)] == "Special"

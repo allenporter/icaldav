@@ -19,6 +19,7 @@ from icaldav.store.types import (
     CollectionPath,
     LocalStore,
     PropertyTag,
+    ResourcePath,
 )
 from icaldav.xml.error import build_need_privileges_xml
 
@@ -92,7 +93,7 @@ async def _resolve_principal_hrefs(
 async def resolve_effective_privileges(
     store: LocalStore,
     principal_store: PrincipalStore,
-    resource_path: str,
+    resource_path: CollectionPath | ResourcePath | str,
     user_id: str | None,
     *,
     owner_href: str | None = None,
@@ -120,7 +121,11 @@ async def resolve_effective_privileges(
             aces,
             current_principal_href=caller_href,
             owner_href=resolved_owner_href,
-            resource_href=resource_path,
+            resource_href=(
+                resource_path
+                if isinstance(resource_path, str)
+                else resource_path.canonical
+            ),
         )
     )
 
@@ -179,28 +184,33 @@ async def has_any_privilege(
     return any(priv in granted for priv in privileges)
 
 
-async def filter_hrefs_by_privileges(
+async def _filter_targets_by_privileges[T: (CollectionPath, ResourcePath, str)](
     request: web.Request,
     ctx: ServerContext,
-    hrefs: Iterable[str],
+    targets: Iterable[T],
     privileges: Sequence[PropertyTag],
     *,
-    require_all: bool = False,
-) -> set[str]:
-    """Return subset of `hrefs` passing privilege checks, resolving principals once."""
+    require_all: bool,
+) -> list[T]:
+    """Filter unique `targets` satisfying `privileges`, preserving first-seen order."""
     user_id = current_user(request)
     owner_href = await resolve_owner_href(ctx)
     principal_hrefs = await _resolve_principal_hrefs(
         ctx.principal_store, user_id, owner_href=owner_href
     )
     if principal_hrefs is None:
-        return set()
-    allowed: set[str] = set()
-    for href in set(hrefs):
+        return []
+    seen: set[str] = set()
+    allowed: list[T] = []
+    for target in targets:
+        key = target if isinstance(target, str) else target.canonical
+        if key in seen:
+            continue
+        seen.add(key)
         granted = await resolve_effective_privileges(
             ctx.store,
             ctx.principal_store,
-            href,
+            target,
             user_id,
             principal_hrefs=principal_hrefs,
         )
@@ -210,8 +220,39 @@ async def filter_hrefs_by_privileges(
             else any(priv in granted for priv in privileges)
         )
         if ok:
-            allowed.add(href)
+            allowed.append(target)
     return allowed
+
+
+async def filter_hrefs_by_privileges(
+    request: web.Request,
+    ctx: ServerContext,
+    hrefs: Iterable[str],
+    privileges: Sequence[PropertyTag],
+    *,
+    require_all: bool = False,
+) -> set[str]:
+    """Return subset of `hrefs` passing privilege checks, resolving principals once."""
+    return set(
+        await _filter_targets_by_privileges(
+            request, ctx, hrefs, privileges, require_all=require_all
+        )
+    )
+
+
+async def filter_collection_paths(
+    request: web.Request,
+    ctx: ServerContext,
+    collections: Sequence[CollectionPath],
+    privileges: Sequence[PropertyTag],
+    *,
+    require_all: bool,
+) -> list[CollectionPath]:
+    """Return unique `collections` passing `privileges`, preserving order."""
+    # Pass CollectionPath objects directly to avoid yarl.URL percent-decoding or `?` truncation.
+    return await _filter_targets_by_privileges(
+        request, ctx, collections, privileges, require_all=require_all
+    )
 
 
 async def filter_collection_resources(

@@ -36,7 +36,7 @@ sections:
         summary: "Must maintain consistent collection URL namespaces and enumerate internal members on PROPFIND Depth: 1."
         status: "partially_implemented"
         maturity: "prototype"
-        details: "SQLite primary keys enforce unique segment names; PROPFIND Depth: 1 currently omits members of '/' and '/principals/' (#167) and unmapped collections return 207 instead of 404 (#168)."
+        details: "SQLite primary keys enforce unique segment names and PROPFIND / Depth: 1 enumerates direct child collections plus /principals/; deferred follow-ups: members of /principals/, Depth: infinity clamping to depth 1 (instead of 403 propfind-finite-depth), and unmapped collections returning 207 instead of 404 (#168)."
 
   - id: "8.1"
     covers: ["8.4", "8.5", "8.8", "10.1", "10.2", "12", "12.1", "18"]
@@ -56,7 +56,7 @@ sections:
         summary: "Must support PROPFIND requests for allprop and explicit prop elements with Depth 0 and 1."
         status: "partially_implemented"
         maturity: "prototype"
-        details: "PropfindHandler and evaluate_propfind parse Depth: 0 and Depth: 1, DAV:allprop, and explicit DAV:prop on calendar collections; Depth: 1 currently omits members of '/' and '/principals/' (#167) and unmapped collections return 207 instead of 404 (#168)."
+        details: "PropfindHandler and evaluate_propfind parse Depth: 0 and Depth: 1, DAV:allprop, and explicit DAV:prop on calendars, ordinary collections, leaf resources, and '/' (enumerating direct child collections plus /principals/); deferred follow-ups: members of /principals/, Depth: infinity clamping to depth 1 (instead of 403 propfind-finite-depth), and unmapped collections returning 207 instead of 404 (#168)."
 
       - id: "REQ-4918-9.1-2"
         summary: "Must return 207 Multi-Status response with 200 (Found) and 404 (Not Found) propstat blocks."

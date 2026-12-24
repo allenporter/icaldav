@@ -22,7 +22,7 @@ from icaldav.server.auth import HttpAuthConfig, dict_basic_verifier
 from icaldav.server.router import create_app
 from icaldav.store.memory import MemoryStore
 from icaldav.store.principal import InMemoryPrincipalStore
-from icaldav.store.types import PrincipalInfo
+from icaldav.store.types import CollectionKind, CollectionPath, PrincipalInfo
 from icaldav.xml.namespaces import DAV
 
 _MULTISTATUS_NS = 'xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav"'
@@ -889,8 +889,13 @@ async def test_discover_loopback_against_icaldav_server() -> None:
         email="mailto:alice@example.com",
         display_name="Alice",
     )
+    store = MemoryStore()
+    await store.create_collection(CollectionPath(path="/work"))
+    await store.create_collection(
+        CollectionPath(path="/folder"), kind=CollectionKind.COLLECTION
+    )
     app = create_app(
-        MemoryStore(),
+        store,
         principal_store=InMemoryPrincipalStore([alice]),
         auth=HttpAuthConfig(basic_verifier=dict_basic_verifier({"alice": "secret"})),
         owner_href=alice.principal_path,
@@ -901,8 +906,8 @@ async def test_discover_loopback_against_icaldav_server() -> None:
         assert principal_url == f"{base}/principals/alice/"
         homes = await client.discover_calendar_homes(principal_url)
         assert homes == [f"{base}/"]
-        # CalDavRouter does not yet enumerate child calendars on PROPFIND / Depth: 1 (#167).
-        assert await client.list_calendars(homes[0]) == []
+        calendars = await client.list_calendars(homes[0])
+        assert [cal.url for cal in calendars] == [f"{base}/work/"]
 
 
 def test_url_match_key_normalizes_origin_and_trailing_slash() -> None:
