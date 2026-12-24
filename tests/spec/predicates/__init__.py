@@ -11,6 +11,7 @@ from .lock import LOCK_PREDICATES
 from .lock_enforcement import LOCK_ENFORCEMENT_PREDICATES
 from .mkcol import MKCOL_PREDICATES
 from .precond import PRECOND_PREDICATES
+from .propfind import PROPFIND_PREDICATES
 from .proppatch import PROPPATCH_PREDICATES
 from .query import QUERY_PREDICATES
 from .sync import SYNC_PREDICATES
@@ -25,6 +26,7 @@ __all__ = [
     "LOCK_PREDICATES",
     "MKCOL_PREDICATES",
     "PRECOND_PREDICATES",
+    "PROPFIND_PREDICATES",
     "PROPPATCH_PREDICATES",
     "QUERY_PREDICATES",
     "SYNC_PREDICATES",

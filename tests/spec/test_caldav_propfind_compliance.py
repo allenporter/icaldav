@@ -1,0 +1,546 @@
+"""Live wire compliance suite for `I-PROPFIND-001` (RFC 4918 §9.1, §14.8, §14.20, §14.22, §15.2/§15.6/§15.9)."""
+
+from __future__ import annotations
+
+from typing import Any
+
+import pytest
+
+from .caldav_bridge import (
+    CalDavWireBridge,
+    VerbatimMultiStatusEntry,
+    parse_multistatus_verbatim,
+)
+from .invariant_registry import evaluate_raw
+from .oracle_policy import ICALDAV_SERVER_POLICY
+from .wire_helpers import (
+    ICS_HEADERS,
+    XML_HEADERS,
+    require_http_status_code,
+    user_headers,
+)
+
+_SAMPLE_ICS = (
+    b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Spec//EN\r\n"
+    b"BEGIN:VEVENT\r\nUID:pf-1@example.com\r\nDTSTAMP:20260715T000000Z\r\n"
+    b"DTSTART:20260715T100000Z\r\nDTEND:20260715T110000Z\r\nSUMMARY:Meet\r\n"
+    b"END:VEVENT\r\nEND:VCALENDAR\r\n"
+)
+
+
+def _entry_to_response(
+    status: int, content_type: str | None, entry: VerbatimMultiStatusEntry
+) -> dict[str, Any]:
+    return {
+        "status": status,
+        "content_type": content_type,
+        "href": entry.href,
+        "propstats": [
+            {
+                "status": require_http_status_code(ps.status),
+                "props": [
+                    {"tag": p.tag, "text": p.text, "child_tags": list(p.child_tags)}
+                    for p in ps.props
+                ],
+            }
+            for ps in entry.propstats
+        ],
+    }
+
+
+def _find_entry(
+    body: bytes, href: str, *, expected_count: int = 1
+) -> VerbatimMultiStatusEntry:
+    ms = parse_multistatus_verbatim(body)
+    assert (
+        len(ms.entries) == expected_count
+    ), f"Expected {expected_count} response(s), got {[e.href for e in ms.entries]!r}"
+    matches = [e for e in ms.entries if e.href == href]
+    assert (
+        len(matches) == 1
+    ), f"Expected 1 entry for {href!r}, got {[e.href for e in ms.entries]!r}"
+    return matches[0]
+
+
+async def test_i_propfind_001_explicit_prop_200_and_404_across_resource_kinds(
+    bridge: CalDavWireBridge,
+) -> None:
+    """I-PROPFIND-001: explicit PROPFIND groups found (200) and missing (404) without duplicates."""
+    assert (await bridge.request("MKCALENDAR", "/cal/")).status == 201
+    assert (await bridge.request("MKCOL", "/folder/")).status == 201
+    assert (
+        await bridge.request(
+            "PUT", "/cal/ev.ics", headers=ICS_HEADERS, body=_SAMPLE_ICS
+        )
+    ).status == 201
+
+    body = (
+        b'<?xml version="1.0" encoding="utf-8"?>'
+        b'<D:propfind xmlns:D="DAV:" xmlns:X="urn:example:ns">'
+        b"<D:prop><D:resourcetype/><D:resourcetype/><X:nonexistent/></D:prop>"
+        b"</D:propfind>"
+    )
+    for path in ("/", "/principals/user/", "/cal/", "/folder/", "/cal/ev.ics"):
+        resp = await bridge.request(
+            "PROPFIND", path, headers={"Depth": "0", **XML_HEADERS}, body=body
+        )
+        entry = _find_entry(resp.body, path)
+        assert (
+            evaluate_raw(
+                "propfind_multistatus_and_core_metadata",
+                policy=ICALDAV_SERVER_POLICY,
+                operation={
+                    "kind": "explicit_prop",
+                    "expected_href": path,
+                    "expected_found": ["{DAV:}resourcetype"],
+                    "expected_not_found": ["{urn:example:ns}nonexistent"],
+                },
+                response=_entry_to_response(
+                    resp.status, resp.header("Content-Type"), entry
+                ),
+            )
+            == []
+        )
+
+    assert (
+        await bridge.request(
+            "PROPFIND",
+            "/cal/missing.ics",
+            headers={"Depth": "0", **XML_HEADERS},
+            body=body,
+        )
+    ).status == 404
+    assert (
+        await bridge.request(
+            "PROPFIND",
+            "/principals/nobody/",
+            headers={"Depth": "0", **XML_HEADERS},
+            body=body,
+        )
+    ).status == 404
+
+
+async def test_i_propfind_001_empty_body_allprop_include_and_propname(
+    bridge: CalDavWireBridge,
+) -> None:
+    """I-PROPFIND-001: empty body == allprop, allprop+include (both orders), and propname."""
+    assert (await bridge.request("MKCALENDAR", "/cal/")).status == 201
+    patch_body = (
+        b'<?xml version="1.0" encoding="utf-8"?>'
+        b'<D:propertyupdate xmlns:D="DAV:" xmlns:X="urn:example:custom">'
+        b"<D:set><D:prop><X:tag>v1</X:tag></D:prop></D:set>"
+        b"</D:propertyupdate>"
+    )
+    assert (
+        await bridge.request("PROPPATCH", "/cal/", headers=XML_HEADERS, body=patch_body)
+    ).status == 207
+
+    # Empty body and bare <D:allprop/> both omit excluded props and emit zero 404 propstats.
+    allprop_body = (
+        b'<?xml version="1.0" encoding="utf-8"?>'
+        b'<D:propfind xmlns:D="DAV:"><D:allprop/></D:propfind>'
+    )
+    for req_body in (b"", allprop_body):
+        resp = await bridge.request(
+            "PROPFIND", "/cal/", headers={"Depth": "0", **XML_HEADERS}, body=req_body
+        )
+        entry = _find_entry(resp.body, "/cal/")
+        assert (
+            evaluate_raw(
+                "propfind_multistatus_and_core_metadata",
+                policy=ICALDAV_SERVER_POLICY,
+                operation={
+                    "kind": "allprop_and_include",
+                    "expected_href": "/cal/",
+                    "bare_allprop": True,
+                    "must_include_200": [
+                        "{DAV:}resourcetype",
+                        "{urn:example:custom}tag",
+                    ],
+                    "must_omit_200": [
+                        "{DAV:}owner",
+                        "{urn:ietf:params:xml:ns:caldav}max-resource-size",
+                    ],
+                },
+                response=_entry_to_response(
+                    resp.status, resp.header("Content-Type"), entry
+                ),
+            )
+            == []
+        )
+
+    # DAV:allprop + DAV:include (both element orders) merges excluded props and puts missing in 404.
+    inc_bodies = (
+        b'<?xml version="1.0" encoding="utf-8"?>'
+        b'<D:propfind xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav" xmlns:X="urn:example:custom">'
+        b"<D:allprop/><D:include><D:owner/><C:max-resource-size/><D:resourcetype/><X:absent/></D:include>"
+        b"</D:propfind>",
+        b'<?xml version="1.0" encoding="utf-8"?>'
+        b'<D:propfind xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav" xmlns:X="urn:example:custom">'
+        b"<D:include><D:owner/><C:max-resource-size/><X:absent/></D:include><D:allprop/>"
+        b"</D:propfind>",
+    )
+    for inc_body in inc_bodies:
+        resp = await bridge.request(
+            "PROPFIND", "/cal/", headers={"Depth": "0", **XML_HEADERS}, body=inc_body
+        )
+        entry = _find_entry(resp.body, "/cal/")
+        assert (
+            evaluate_raw(
+                "propfind_multistatus_and_core_metadata",
+                policy=ICALDAV_SERVER_POLICY,
+                operation={
+                    "kind": "allprop_and_include",
+                    "expected_href": "/cal/",
+                    "bare_allprop": False,
+                    "must_include_200": [
+                        "{DAV:}resourcetype",
+                        "{DAV:}owner",
+                        "{urn:ietf:params:xml:ns:caldav}max-resource-size",
+                        "{urn:example:custom}tag",
+                    ],
+                    "must_include_404": ["{urn:example:custom}absent"],
+                },
+                response=_entry_to_response(
+                    resp.status, resp.header("Content-Type"), entry
+                ),
+            )
+            == []
+        )
+
+    # DAV:propname returns empty property tags across calendar, ordinary collection, and leaf resource.
+    assert (await bridge.request("MKCOL", "/folder/")).status == 201
+    assert (
+        await bridge.request(
+            "PUT", "/cal/ev.ics", headers=ICS_HEADERS, body=_SAMPLE_ICS
+        )
+    ).status == 201
+    propname_body = (
+        b'<?xml version="1.0" encoding="utf-8"?>'
+        b'<D:propfind xmlns:D="DAV:"><D:propname/></D:propfind>'
+    )
+    for target, required in (
+        (
+            "/cal/",
+            ["{DAV:}resourcetype", "{DAV:}displayname", "{urn:example:custom}tag"],
+        ),
+        ("/folder/", ["{DAV:}resourcetype", "{DAV:}displayname"]),
+        ("/cal/ev.ics", ["{DAV:}resourcetype", "{DAV:}getetag"]),
+    ):
+        pn_resp = await bridge.request(
+            "PROPFIND",
+            target,
+            headers={"Depth": "0", "Content-Type": "text/xml; charset=utf-8"},
+            body=propname_body,
+        )
+        pn_entry = _find_entry(pn_resp.body, target)
+        assert (
+            evaluate_raw(
+                "propfind_multistatus_and_core_metadata",
+                policy=ICALDAV_SERVER_POLICY,
+                operation={
+                    "kind": "propname",
+                    "expected_href": target,
+                    "must_include": required,
+                },
+                response=_entry_to_response(
+                    pn_resp.status, pn_resp.header("Content-Type"), pn_entry
+                ),
+            )
+            == []
+        )
+
+
+async def test_i_propfind_001_core_live_metadata_and_displayname_roundtrip(
+    bridge: CalDavWireBridge,
+) -> None:
+    """I-PROPFIND-001: DAV:resourcetype, DAV:getetag, and DAV:displayname across resource kinds."""
+    assert (await bridge.request("MKCALENDAR", "/cal/")).status == 201
+    assert (await bridge.request("MKCOL", "/folder/")).status == 201
+    assert (
+        await bridge.request(
+            "PUT", "/cal/ev.ics", headers=ICS_HEADERS, body=_SAMPLE_ICS
+        )
+    ).status == 201
+
+    # Set DAV:displayname via PROPPATCH on calendar, ordinary collection, and leaf resource.
+    for path, name in (
+        ("/cal/", "Work Calendar"),
+        ("/folder/", "Docs"),
+        ("/cal/ev.ics", "Standup"),
+    ):
+        patch = (
+            '<?xml version="1.0" encoding="utf-8"?>'
+            '<D:propertyupdate xmlns:D="DAV:"><D:set><D:prop>'
+            f"<D:displayname>{name}</D:displayname>"
+            "</D:prop></D:set></D:propertyupdate>"
+        ).encode()
+        assert (
+            await bridge.request("PROPPATCH", path, headers=XML_HEADERS, body=patch)
+        ).status == 207
+
+    get_resp = await bridge.request("GET", "/cal/ev.ics")
+    assert get_resp.status == 200
+    meta_body = (
+        b'<?xml version="1.0" encoding="utf-8"?>'
+        b'<D:propfind xmlns:D="DAV:">'
+        b"<D:prop><D:resourcetype/><D:displayname/><D:getetag/></D:prop>"
+        b"</D:propfind>"
+    )
+    cases: list[tuple[str, list[str], bool, str | None, str | None]] = [
+        ("/", ["{DAV:}collection"], False, None, "root"),
+        (
+            "/principals/user/",
+            ["{DAV:}collection", "{DAV:}principal"],
+            False,
+            None,
+            None,
+        ),
+        (
+            "/cal/",
+            ["{DAV:}collection", "{urn:ietf:params:xml:ns:caldav}calendar"],
+            False,
+            None,
+            "Work Calendar",
+        ),
+        ("/folder/", ["{DAV:}collection"], False, None, "Docs"),
+        ("/cal/ev.ics", [], True, get_resp.header("ETag"), "Standup"),
+    ]
+    for path, exp_rt, exp_etag, get_etag, exp_dn in cases:
+        resp = await bridge.request(
+            "PROPFIND", path, headers={"Depth": "0", **XML_HEADERS}, body=meta_body
+        )
+        entry = _find_entry(resp.body, path)
+        op: dict[str, Any] = {
+            "kind": "core_metadata",
+            "expected_href": path,
+            "expected_resourcetype": exp_rt,
+            "expect_getetag": exp_etag,
+        }
+        if get_etag is not None:
+            op["get_etag"] = get_etag
+        if exp_dn is not None:
+            op["expected_displayname"] = exp_dn
+        assert (
+            evaluate_raw(
+                "propfind_multistatus_and_core_metadata",
+                policy=ICALDAV_SERVER_POLICY,
+                operation=op,
+                response=_entry_to_response(
+                    resp.status, resp.header("Content-Type"), entry
+                ),
+            )
+            == []
+        )
+
+
+async def test_i_propfind_001_acl_propname_omission_and_child_403_include(
+    multi_user_bridge: CalDavWireBridge,
+) -> None:
+    """I-PROPFIND-001: ACL roles on propname, allprop+include target 403, and Depth:1 child 403."""
+    alice = user_headers("alice")
+    bob = user_headers("bob")
+    assert (
+        await multi_user_bridge.request("MKCALENDAR", "/cal/", headers=alice)
+    ).status == 201
+    assert (
+        await multi_user_bridge.request(
+            "PUT", "/cal/ev.ics", headers={**ICS_HEADERS, **alice}, body=_SAMPLE_ICS
+        )
+    ).status == 201
+
+    propname_body = (
+        b'<?xml version="1.0" encoding="utf-8"?>'
+        b'<D:propfind xmlns:D="DAV:"><D:propname/></D:propfind>'
+    )
+    # Anonymous and ungranted bob are denied with 403 without leaking properties.
+    for caller in ({}, bob):
+        denied = await multi_user_bridge.request(
+            "PROPFIND",
+            "/cal/",
+            headers={"Depth": "0", **XML_HEADERS, **caller},
+            body=propname_body,
+        )
+        assert denied.status == 403
+
+    # Grant bob DAV:read (not DAV:read-acl) on /cal/ and /cal/ev.ics -> propname omits DAV:acl.
+    alice_ace = (
+        b"<D:ace><D:principal><D:href>/principals/alice/</D:href></D:principal>"
+        b"<D:grant><D:privilege><D:all/></D:privilege></D:grant></D:ace>"
+    )
+    bob_read = (
+        b'<?xml version="1.0" encoding="utf-8"?><D:acl xmlns:D="DAV:">'
+        + alice_ace
+        + b"<D:ace><D:principal><D:href>/principals/bob/</D:href></D:principal>"
+        b"<D:grant><D:privilege><D:read/></D:privilege></D:grant></D:ace></D:acl>"
+    )
+    for path in ("/cal/", "/cal/ev.ics"):
+        assert (
+            await multi_user_bridge.request(
+                "ACL", path, headers={**XML_HEADERS, **alice}, body=bob_read
+            )
+        ).status == 200
+
+    pn_bob = await multi_user_bridge.request(
+        "PROPFIND",
+        "/cal/",
+        headers={"Depth": "0", **XML_HEADERS, **bob},
+        body=propname_body,
+    )
+    assert (
+        evaluate_raw(
+            "propfind_multistatus_and_core_metadata",
+            policy=ICALDAV_SERVER_POLICY,
+            operation={
+                "kind": "propname",
+                "expected_href": "/cal/",
+                "must_include": ["{DAV:}resourcetype"],
+                "must_omit": ["{DAV:}acl", "{DAV:}current-user-privilege-set"],
+            },
+            response=_entry_to_response(
+                pn_bob.status,
+                pn_bob.header("Content-Type"),
+                _find_entry(pn_bob.body, "/cal/"),
+            ),
+        )
+        == []
+    )
+
+    # Add a second event where bob is explicitly denied DAV:read.
+    secret_ics = _SAMPLE_ICS.replace(b"pf-1@example.com", b"pf-secret@example.com")
+    assert (
+        await multi_user_bridge.request(
+            "PUT", "/cal/secret.ics", headers={**ICS_HEADERS, **alice}, body=secret_ics
+        )
+    ).status == 201
+    bob_deny = (
+        b'<?xml version="1.0" encoding="utf-8"?><D:acl xmlns:D="DAV:">'
+        + alice_ace
+        + b"<D:ace><D:principal><D:href>/principals/bob/</D:href></D:principal>"
+        b"<D:deny><D:privilege><D:read/></D:privilege></D:deny></D:ace></D:acl>"
+    )
+    assert (
+        await multi_user_bridge.request(
+            "ACL", "/cal/secret.ics", headers={**XML_HEADERS, **alice}, body=bob_deny
+        )
+    ).status == 200
+
+    inc_acl = (
+        b'<?xml version="1.0" encoding="utf-8"?>'
+        b'<D:propfind xmlns:D="DAV:"><D:allprop/><D:include><D:acl/></D:include></D:propfind>'
+    )
+    # Without DAV:read-acl on /cal/, target allprop+include <D:acl/> returns 403.
+    assert (
+        await multi_user_bridge.request(
+            "PROPFIND",
+            "/cal/",
+            headers={"Depth": "0", **XML_HEADERS, **bob},
+            body=inc_acl,
+        )
+    ).status == 403
+
+    # Grant bob DAV:read-acl on /cal/ only (still DAV:read-only on /cal/ev.ics, denied on /cal/secret.ics) ->
+    # Depth: 1 allprop+include <D:acl/> returns exactly 2 entries: 200 for /cal/ and 403 propstat on /cal/ev.ics.
+    bob_read_acl = (
+        b'<?xml version="1.0" encoding="utf-8"?><D:acl xmlns:D="DAV:">'
+        + alice_ace
+        + b"<D:ace><D:principal><D:href>/principals/bob/</D:href></D:principal>"
+        b"<D:grant><D:privilege><D:read/></D:privilege><D:privilege><D:read-acl/></D:privilege></D:grant></D:ace></D:acl>"
+    )
+    assert (
+        await multi_user_bridge.request(
+            "ACL", "/cal/", headers={**XML_HEADERS, **alice}, body=bob_read_acl
+        )
+    ).status == 200
+
+    d1_bob = await multi_user_bridge.request(
+        "PROPFIND", "/cal/", headers={"Depth": "1", **XML_HEADERS, **bob}, body=inc_acl
+    )
+    assert (
+        evaluate_raw(
+            "propfind_multistatus_and_core_metadata",
+            policy=ICALDAV_SERVER_POLICY,
+            operation={
+                "kind": "allprop_and_include",
+                "expected_href": "/cal/",
+                "bare_allprop": False,
+                "must_include_200": ["{DAV:}resourcetype", "{DAV:}acl"],
+            },
+            response=_entry_to_response(
+                d1_bob.status,
+                d1_bob.header("Content-Type"),
+                _find_entry(d1_bob.body, "/cal/", expected_count=2),
+            ),
+        )
+        == []
+    )
+    assert (
+        evaluate_raw(
+            "propfind_multistatus_and_core_metadata",
+            policy=ICALDAV_SERVER_POLICY,
+            operation={
+                "kind": "allprop_and_include",
+                "expected_href": "/cal/ev.ics",
+                "bare_allprop": False,
+                "must_include_200": ["{DAV:}resourcetype"],
+                "must_include_403": ["{DAV:}acl"],
+            },
+            response=_entry_to_response(
+                d1_bob.status,
+                d1_bob.header("Content-Type"),
+                _find_entry(d1_bob.body, "/cal/ev.ics", expected_count=2),
+            ),
+        )
+        == []
+    )
+
+
+@pytest.mark.parametrize(
+    ("body", "malformed_xml"),
+    [
+        pytest.param(b"<D:propfind>", True, id="malformed-xml"),
+        pytest.param(b'<D:propfind xmlns:D="DAV:"/>', False, id="empty-propfind"),
+        pytest.param(
+            b'<D:propfind xmlns:D="DAV:"><D:include><D:owner/></D:include></D:propfind>',
+            False,
+            id="include-without-allprop",
+        ),
+        pytest.param(
+            b'<D:propfind xmlns:D="DAV:"><D:propname/><D:allprop/></D:propfind>',
+            False,
+            id="propname-and-allprop",
+        ),
+        pytest.param(
+            b'<D:propfind xmlns:D="DAV:"><D:prop><D:displayname>val</D:displayname></D:prop></D:propfind>',
+            False,
+            id="prop-with-value",
+        ),
+        pytest.param(
+            b'<D:propfind xmlns:D="DAV:"><D:allprop/><D:include>text<D:owner/></D:include></D:propfind>',
+            False,
+            id="include-mixed-text",
+        ),
+        pytest.param(
+            b'<D:propfind xmlns:D="DAV:"><D:allprop>bad</D:allprop></D:propfind>',
+            False,
+            id="non-empty-allprop",
+        ),
+    ],
+)
+async def test_i_propfind_001_invalid_propfind_bodies_rejected_400(
+    bridge: CalDavWireBridge, body: bytes, malformed_xml: bool
+) -> None:
+    """I-PROPFIND-001: malformed XML returns 400 and invalid <DAV:propfind> grammar returns 400/422."""
+    assert (await bridge.request("MKCALENDAR", "/cal/")).status == 201
+    resp = await bridge.request(
+        "PROPFIND", "/cal/", headers={"Depth": "0", **XML_HEADERS}, body=body
+    )
+    assert (
+        evaluate_raw(
+            "propfind_multistatus_and_core_metadata",
+            policy=ICALDAV_SERVER_POLICY,
+            operation={"kind": "invalid_request", "malformed_xml": malformed_xml},
+            response={"status": resp.status},
+        )
+        == []
+    )
