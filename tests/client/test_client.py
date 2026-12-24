@@ -243,6 +243,7 @@ async def _report_client(
 def _sync_response(
     *,
     items: list[ReportResource] | None = None,
+    deleted_hrefs: list[str] | None = None,
     sync_token: str | None = None,
     truncated_href: str | None = None,
 ) -> web.Response:
@@ -250,6 +251,7 @@ def _sync_response(
     body = build_report_response(
         ReportMultiStatus(
             responses=items or [],
+            deleted_hrefs=deleted_hrefs or [],
             sync_token=sync_token,
             has_more=truncated_href is not None,
             collection_href=truncated_href,
@@ -270,13 +272,15 @@ async def test_sync_collection_stops_immediately_without_507() -> None:
         )
 
     async with _report_client(handle_report) as (client, url):
-        resources, token = await client.sync_collection(
+        page = await client.sync_collection(
             url, sync_token="https://example.com/sync/1", auto_paginate=True
         )
 
     assert seen_tokens == ["https://example.com/sync/1"]
-    assert [r.href for r in resources] == ["/work/a.ics"]
-    assert token == "https://example.com/sync/2"
+    assert [r.href for r in page.resources] == ["/work/a.ics"]
+    assert page.deleted_hrefs == []
+    assert page.sync_token == "https://example.com/sync/2"
+    assert page.has_more is False
 
 
 async def test_sync_collection_follows_507_with_base_url_and_empty_page() -> None:
@@ -308,13 +312,18 @@ async def test_sync_collection_follows_507_with_base_url_and_empty_page() -> Non
             aiohttp.ClientSession(base_url=base_url) as session,
             CalDavClient(session=session) as client,
         ):
-            resources, token = await client.sync_collection(
+            page = await client.sync_collection(
                 "work/", sync_token="", limit=None, auto_paginate=True
             )
 
     assert seen_tokens == ["", "data:,1", "data:,2"]
-    assert [r.href for r in resources] == ["/caldav/work/a.ics", "/caldav/work/b.ics"]
-    assert token == "data:,3"
+    assert [r.href for r in page.resources] == [
+        "/caldav/work/a.ics",
+        "/caldav/work/b.ics",
+    ]
+    assert page.deleted_hrefs == []
+    assert page.sync_token == "data:,3"
+    assert page.has_more is False
 
 
 async def test_sync_collection_no_507_missing_token_returns_none() -> None:
@@ -326,12 +335,14 @@ async def test_sync_collection_no_507_missing_token_returns_none() -> None:
         )
 
     async with _report_client(handle_report) as (client, url):
-        resources, token = await client.sync_collection(
+        page = await client.sync_collection(
             url, sync_token="data:,1", auto_paginate=True
         )
 
-    assert [r.href for r in resources] == ["/work/a.ics"]
-    assert token is None
+    assert [r.href for r in page.resources] == ["/work/a.ics"]
+    assert page.deleted_hrefs == []
+    assert page.sync_token is None
+    assert page.has_more is False
 
 
 @pytest.mark.parametrize(
@@ -396,13 +407,65 @@ async def test_sync_collection_matches_507_after_redirect() -> None:
         TestClient(server) as test_client,
         CalDavClient(session=test_client.session) as client,
     ):
-        resources, token = await client.sync_collection(
+        page = await client.sync_collection(
             str(server.make_url("/old/")), auto_paginate=True
         )
 
     assert seen_tokens == ["", "data:,1"]
-    assert [r.href for r in resources] == ["/real/work/a.ics", "/real/work/b.ics"]
-    assert token == "data:,2"
+    assert [r.href for r in page.resources] == [
+        "/real/work/a.ics",
+        "/real/work/b.ics",
+    ]
+    assert page.deleted_hrefs == []
+    assert page.sync_token == "data:,2"
+    assert page.has_more is False
+
+
+async def test_sync_collection_reconciles_paginated_changes_and_deletions() -> None:
+    """auto_paginate=True applies last-wins reconciliation across paginated changes and tombstones."""
+    pages = [
+        _sync_response(
+            items=[
+                ReportResource(href="/work/add-then-del.ics", etag="e1"),
+                ReportResource(href="/work/keep.ics", etag="k1"),
+                ReportResource(href="/work/same%20page.ics", etag="s1"),
+            ],
+            deleted_hrefs=[
+                "/work/del-then-add.ics",
+                "/work/removed.ics",
+                "/work/same page.ics",
+            ],
+            sync_token="data:,1",
+            truncated_href="/work/",
+        ),
+        _sync_response(
+            items=[ReportResource(href="/work/del-then-add.ics", etag="r2")],
+            deleted_hrefs=["/work/add-then-del.ics", "/work/removed.ics"],
+            sync_token="data:,2",
+        ),
+    ]
+    calls = 0
+
+    async def handle_report(_request: web.Request) -> web.Response:
+        nonlocal calls
+        resp = pages[calls]
+        calls += 1
+        return resp
+
+    async with _report_client(handle_report) as (client, url):
+        page = await client.sync_collection(url, sync_token="", auto_paginate=True)
+
+    assert [(r.href, r.etag) for r in page.resources] == [
+        ("/work/keep.ics", "k1"),
+        ("/work/del-then-add.ics", "r2"),
+    ]
+    assert page.deleted_hrefs == [
+        "/work/removed.ics",
+        "/work/same page.ics",
+        "/work/add-then-del.ics",
+    ]
+    assert page.sync_token == "data:,2"
+    assert page.has_more is False
 
 
 def _multistatus_response() -> web.Response:

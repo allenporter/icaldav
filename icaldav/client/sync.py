@@ -277,25 +277,47 @@ class CalDavSyncManager:
 
     async def _sync_via_sync_collection(self) -> SyncResult:
         """Execute incremental sync using RFC 6578 WebDAV Collection Synchronization."""
-        stored_token = await self.store.get_sync_token(self.collection_path) or ""
-        results, server_token = await self.client.sync_collection(
+        stored_token = (
+            await self.store.get_sync_token(self.collection_path) or ""
+        ).strip()
+        page = await self.client.sync_collection(
             self.collection_url, sync_token=stored_token, auto_paginate=True
         )
         local_etags_norm = await self._load_local_etags()
-        inline_items, hrefs_to_fetch = _partition_sync_items(results, local_etags_norm)
+        inline_items, hrefs_to_fetch = _partition_sync_items(
+            page.resources, local_etags_norm
+        )
+        # Parse and scope deletion paths before cache writes so invalid/foreign hrefs cannot mutate storage.
+        to_delete = [
+            path
+            for href in page.deleted_hrefs
+            if (path := ResourcePath.parse(href)).collection_path
+            == self.collection_path
+        ]
+        if not stored_token:
+            # Per RFC 6578 §3.4, an empty-token sync omits tombstones; prune stale
+            # cached entries absent from the returned full listing.
+            remote_paths = {item.normalized_href for item in page.resources}
+            seen_deletes = {path.canonical for path in to_delete}
+            to_delete.extend(
+                ResourcePath(path=norm_key)
+                for norm_key in local_etags_norm
+                if norm_key not in remote_paths and norm_key not in seen_deletes
+            )
         added, updated, _ = await self._fetch_and_save_resources(
             hrefs_to_fetch, local_etags_norm, inline_items
         )
+        deleted = await self._delete_resources(to_delete)
 
-        unmodified = max(0, len(local_etags_norm) - updated)
-        new_token = (server_token or "").strip() or None
+        unmodified = max(0, len(local_etags_norm) - updated - deleted)
+        new_token = (page.sync_token or "").strip() or None
         await self.store.set_sync_token(self.collection_path, new_token)
 
         return SyncResult(
             path_used=SyncPath.RFC_6578,
             added=added,
             updated=updated,
-            deleted=0,
+            deleted=deleted,
             unmodified=unmodified,
             sync_token=new_token,
         )

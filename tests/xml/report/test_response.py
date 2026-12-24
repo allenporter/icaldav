@@ -11,7 +11,6 @@ from icaldav.xml.report import (
     build_report_response,
     parse_report_response,
     parse_sync_collection_page,
-    parse_sync_collection_response,
 )
 
 
@@ -125,9 +124,11 @@ def test_build_report_response_direct_404_for_deleted_hrefs() -> None:
     assert tomb.findall(f"{{{DAV}}}propstat") == []
     assert tomb.findtext(f"{{{DAV}}}status") == "HTTP/1.1 404 Not Found"
 
-    parsed_res, parsed_tok = parse_sync_collection_response(xml_bytes)
-    assert [r.href for r in parsed_res] == ["/work/a.ics"]
-    assert parsed_tok == "data:,2"
+    page = parse_sync_collection_page(xml_bytes)
+    assert [r.href for r in page.resources] == ["/work/a.ics"]
+    assert page.deleted_hrefs == ["/work/del.ics"]
+    assert page.sync_token == "data:,2"
+    assert page.has_more is False
 
 
 def test_build_report_response_507_when_truncated() -> None:
@@ -153,9 +154,11 @@ def test_build_report_response_507_when_truncated() -> None:
         is not None
     )
 
-    parsed_res, parsed_tok = parse_sync_collection_response(xml_bytes)
-    assert [r.href for r in parsed_res] == ["/work/a.ics"]
-    assert parsed_tok == "data:,2"
+    page = parse_sync_collection_page(xml_bytes)
+    assert [r.href for r in page.resources] == ["/work/a.ics"]
+    assert page.deleted_hrefs == []
+    assert page.sync_token == "data:,2"
+    assert page.has_more is True
 
 
 def test_build_report_response_omits_507_when_not_truncated() -> None:
@@ -271,6 +274,210 @@ def test_parse_sync_collection_page_507_structure(
         parse_sync_collection_page(xml_bytes, collection_url=collection_url).has_more
         is expected_has_more
     )
+
+
+@pytest.mark.parametrize(
+    ("response_inner", "collection_url", "expected_deleted"),
+    [
+        (
+            "<d:href>/work/del.ics</d:href><d:status>HTTP/1.1 404 Not Found</d:status>",
+            "https://example.com/work/",
+            ["/work/del.ics"],
+        ),
+        (
+            "<d:href>https://example.com:443/work/del.ics</d:href>"
+            "<d:status>HTTP/1.0 404</d:status>",
+            "https://example.com/work/",
+            ["https://example.com:443/work/del.ics"],
+        ),
+        (
+            "<d:href>/work/a.ics</d:href><d:href>/work/b.ics</d:href>"
+            "<d:status>HTTP/1.1 404 Not Found</d:status>",
+            "https://example.com/work/",
+            ["/work/a.ics", "/work/b.ics"],
+        ),
+        (
+            "<d:href>/work/sub/del.ics</d:href><d:status>HTTP/1.1 404 Not Found</d:status>",
+            "https://example.com/work/",
+            ["/work/sub/del.ics"],
+        ),
+        (
+            "<d:href>/work/</d:href><d:status>HTTP/1.1 404 Not Found</d:status>",
+            "https://example.com/work/",
+            [],
+        ),
+        (
+            "<d:href>/personal/del.ics</d:href><d:status>HTTP/1.1 404 Not Found</d:status>",
+            "https://example.com/work/",
+            [],
+        ),
+        (
+            "<d:href>/workout/del.ics</d:href><d:status>HTTP/1.1 404 Not Found</d:status>",
+            "https://example.com/work/",
+            [],
+        ),
+        (
+            "<d:href>https://example.com/work/../personal/del.ics</d:href>"
+            "<d:status>HTTP/1.1 404 Not Found</d:status>",
+            "https://example.com/work/",
+            [],
+        ),
+        (
+            "<d:href>/work/%2e%2e/personal/del.ics</d:href>"
+            "<d:status>HTTP/1.1 404 Not Found</d:status>",
+            "https://example.com/work/",
+            [],
+        ),
+        (
+            "<d:href>/work/..%2Fpersonal/del.ics</d:href>"
+            "<d:status>HTTP/1.1 404 Not Found</d:status>",
+            "https://example.com/work/",
+            [],
+        ),
+        (
+            "<d:href>/work/a%2Fb.ics</d:href><d:status>HTTP/1.1 404 Not Found</d:status>",
+            "https://example.com/work/",
+            [],
+        ),
+        (
+            "<d:href>del.ics</d:href><d:status>HTTP/1.1 404 Not Found</d:status>",
+            "https://example.com/work/",
+            [],
+        ),
+        (
+            "<d:href>/work/del.ics?foo=bar</d:href><d:status>HTTP/1.1 404 Not Found</d:status>",
+            "https://example.com/work/",
+            [],
+        ),
+        (
+            "<d:href>/work/del.ics#frag</d:href><d:status>HTTP/1.1 404 Not Found</d:status>",
+            "https://example.com/work/",
+            [],
+        ),
+        (
+            "<d:href>https://evil.example/work/del.ics</d:href>"
+            "<d:status>HTTP/1.1 404 Not Found</d:status>",
+            "/work/",
+            [],
+        ),
+        (
+            "<d:href>file:///work/del.ics</d:href><d:status>HTTP/1.1 404 Not Found</d:status>",
+            "/work/",
+            [],
+        ),
+        (
+            "<d:href>//evil.example/work/del.ics</d:href>"
+            "<d:status>HTTP/1.1 404 Not Found</d:status>",
+            None,
+            [],
+        ),
+        (
+            "<d:href>https://evil.example/work/del.ics</d:href>"
+            "<d:status>HTTP/1.1 404 Not Found</d:status>",
+            "https://example.com/work/",
+            [],
+        ),
+        (
+            "<d:href>//work/del.ics</d:href><d:status>HTTP/1.1 404 Not Found</d:status>",
+            "/work/",
+            [],
+        ),
+        (
+            "<d:href>http://example.com:abc/work/del.ics</d:href>"
+            "<d:status>HTTP/1.1 404 Not Found</d:status>",
+            None,
+            [],
+        ),
+        (
+            "<d:href>http://[bad/work/del.ics</d:href>"
+            "<d:status>HTTP/1.1 404 Not Found</d:status>",
+            "http://example.com/work/",
+            [],
+        ),
+        (
+            "<d:href>/work/del.ics</d:href><d:status>HTTP/1.1 404 Not Found</d:status>",
+            "",
+            [],
+        ),
+        (
+            "<d:href>/work/live.ics</d:href><d:propstat><d:prop><d:getetag/></d:prop>"
+            "<d:status>HTTP/1.1 404 Not Found</d:status></d:propstat>",
+            "https://example.com/work/",
+            [],
+        ),
+        (
+            "<d:href>/work/bad.ics</d:href><d:status>HTTP/1.1 404 Not Found</d:status>"
+            "<d:status>HTTP/1.1 403 Forbidden</d:status>",
+            "https://example.com/work/",
+            [],
+        ),
+        (
+            "<d:href>/work/sub/</d:href><d:status>HTTP/1.1 403 Forbidden</d:status>",
+            "https://example.com/work/",
+            [],
+        ),
+        (
+            "<d:href>   </d:href><d:status>HTTP/1.1 404 Not Found</d:status>",
+            None,
+            [],
+        ),
+    ],
+)
+def test_parse_sync_collection_page_deleted_hrefs(
+    response_inner: str,
+    collection_url: str | None,
+    expected_deleted: list[str],
+) -> None:
+    """RFC 6578 §3.2: only direct 404 responses with valid compatible hrefs emit deleted_hrefs."""
+    xml_bytes = (
+        '<?xml version="1.0" encoding="utf-8"?>'
+        f'<d:multistatus xmlns:d="DAV:"><d:response>{response_inner}</d:response></d:multistatus>'
+    ).encode()
+    page = parse_sync_collection_page(xml_bytes, collection_url=collection_url)
+    assert page.deleted_hrefs == expected_deleted
+    assert page.resources == []
+    assert page.has_more is False
+
+
+def test_parse_sync_collection_page_mixed_200_and_404_propstat_not_deleted() -> None:
+    """RFC 6578 §3.9: a 200 propstat paired with a 404 propstat is a changed item, not deleted."""
+    xml_bytes = b"""<?xml version="1.0" encoding="utf-8"?>
+    <d:multistatus xmlns:d="DAV:" xmlns:r="urn:ns.example.com:boxschema">
+        <d:response>
+            <d:href>/work/event1.ics</d:href>
+            <d:propstat>
+                <d:prop><d:getetag>"e2"</d:getetag></d:prop>
+                <d:status>HTTP/1.1 200 OK</d:status>
+            </d:propstat>
+            <d:propstat>
+                <d:prop><r:bigbox/></d:prop>
+                <d:status>HTTP/1.1 404 Not Found</d:status>
+            </d:propstat>
+        </d:response>
+    </d:multistatus>"""
+    page = parse_sync_collection_page(xml_bytes, collection_url="/work/")
+    assert [r.href for r in page.resources] == ["/work/event1.ics"]
+    assert page.deleted_hrefs == []
+
+
+def test_parse_sync_collection_page_hybrid_200_propstat_and_direct_404_not_deleted() -> (
+    None
+):
+    """Malformed response combining a 200 propstat with a direct 404 status is not deleted."""
+    xml_bytes = b"""<?xml version="1.0" encoding="utf-8"?>
+    <d:multistatus xmlns:d="DAV:">
+        <d:response>
+            <d:href>/work/event1.ics</d:href>
+            <d:propstat>
+                <d:prop><d:getetag>"e2"</d:getetag></d:prop>
+                <d:status>HTTP/1.1 200 OK</d:status>
+            </d:propstat>
+            <d:status>HTTP/1.1 404 Not Found</d:status>
+        </d:response>
+    </d:multistatus>"""
+    page = parse_sync_collection_page(xml_bytes, collection_url="/work/")
+    assert [r.href for r in page.resources] == ["/work/event1.ics"]
+    assert page.deleted_hrefs == []
 
 
 def test_report_weak_etag_round_trip() -> None:
