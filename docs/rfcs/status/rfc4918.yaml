@@ -52,9 +52,9 @@ sections:
     requirements:
       - id: "REQ-4918-9.1-1"
         summary: "Must support PROPFIND requests for allprop and explicit prop elements with Depth 0 and 1."
-        status: "implemented"
-        maturity: "production_grade"
-        details: "PropfindHandler and evaluate_propfind parse Depth: 0 and Depth: 1 headers, DAV:allprop, and explicit DAV:prop lists; verified by compliance tests."
+        status: "partially_implemented"
+        maturity: "prototype"
+        details: "PropfindHandler and evaluate_propfind parse Depth: 0 and Depth: 1, DAV:allprop, and explicit DAV:prop on calendar collections; Depth: 1 currently omits members of '/' and '/principals/' (#167) and unmapped collections return 207 instead of 404 (#168)."
 
       - id: "REQ-4918-9.1-2"
         summary: "Must return 207 Multi-Status response with 200 (Found) and 404 (Not Found) propstat blocks."
@@ -114,9 +114,9 @@ sections:
     requirements:
       - id: "REQ-4918-9.6-1"
         summary: "Must delete specified calendar resource or collection."
-        status: "implemented"
-        maturity: "production_grade"
-        details: "DELETE removes calendar object resources (with ETag preconditions) and calendar collections (with DAV:unbind on '/', Depth: infinity enforcement, If-Match/If-None-Match checks, write-lock enforcement, and atomic cleanup of resources, tombstones, properties, ACLs, and locks); verified by unit and compliance tests. Tracked follow-ups: 404 on subsequent PROPFIND of deleted collections (#168)."
+        status: "partially_implemented"
+        maturity: "prototype"
+        details: "DELETE removes calendar object resources (with ETag preconditions) and calendar collections (with DAV:unbind on '/', Depth: infinity enforcement, If-Match/If-None-Match checks, write-lock enforcement, and atomic cleanup of resources, tombstones, properties, ACLs, and locks); subsequent PROPFIND on deleted collections currently returns 207 instead of 404 (#168)."
 
   - id: "9.7"
     covers: ["9.7.1"]
@@ -168,7 +168,7 @@ sections:
     requirements:
       - id: "REQ-4918-9.10-1"
         summary: "Must support WebDAV Level 2 resource locking."
-        status: "implemented"
+        status: "partially_implemented"
         maturity: "prototype"
         invariants: ["I-LOCK-001", "I-LOCK-002", "I-LOCK-003", "I-LOCK-004"]
         details: "WebDAV Level 2 locking implemented: SQLite locks table with transactional conflict checks and lazy expiry, engine/xml lock codecs, protected DAV:supportedlock and DAV:lockdiscovery properties, OPTIONS DAV: 1, 2, LOCK/UNLOCK lifecycle handlers, write-lock enforcement on PUT/PROPPATCH/DELETE/COPY/MOVE/MKCOL/MKCALENDAR (423 + DAV:lock-token-submitted, creator check), atomic Depth: infinity 207 Multi-Status descendant conflict responses, and DELETE/COPY/MOVE lock cleanup (I-LOCK-001..004 passing). Calendar unmapped-URL LOCK remains intentionally rejected per RFC 4791 §4.2/§5.3.2; LOCK Depth: infinity descendant ACL 403 checks are not yet implemented."

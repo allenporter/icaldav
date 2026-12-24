@@ -28,9 +28,9 @@ sections:
     requirements:
       - id: "REQ-4791-1.2-1"
         summary: "Must process CalDAV XML with qualified namespace URIs and return 403/409 <DAV:error> precondition bodies."
-        status: "implemented"
-        maturity: "production_grade"
-        details: "icaldav/xml/ uses qualified Clark-notation namespaces and dav_error_response emits structured 403/409 <DAV:error> bodies."
+        status: "partially_implemented"
+        maturity: "prototype"
+        details: "dav_error_response emits structured 403/409 <DAV:error> precondition bodies (§1.3) and core XML parsers use Clark notation; ReportHandler (peek_root_tag) and parse_calendar_query/parse_calendar_multiget still strip namespaces instead of enforcing qualified Clark-notation matching (#208)."
 
   - id: "4.1"
     title: "Calendar Object Resources"
@@ -55,9 +55,9 @@ sections:
     requirements:
       - id: "REQ-4791-5.1-1"
         summary: "Must advertise 'calendar-access' feature tag in OPTIONS DAV response header."
-        status: "implemented"
-        maturity: "production_grade"
-        details: "CalDavRouter responds with 'DAV: 1, calendar-access, access-control' header; verified by RFC 4791 compliance tests."
+        status: "partially_implemented"
+        maturity: "prototype"
+        details: "CalDavRouter responds with 'DAV: 1, 2, calendar-access, access-control' in OPTIONS; RFC 4791 §5.1 requires 'calendar-access' to be advertised only once all MUST-level RFC 4791 requirements are satisfied."
 
   - id: "5.2.1"
     title: "CALDAV:calendar-description Property"
@@ -125,8 +125,8 @@ sections:
         details: "Creates calendar collections with Cache-Control: no-cache, DAV:bind ACL checks, and calendar-timezone validation; missing <D:resource-must-be-null/> body on 405, CALDAV:calendar-collection-location-ok, and atomic rollback on set_properties failure (#247)."
 
   - id: "5.3.2"
-    covers: ["5.3.2.1", "5.3.3", "5.3.4"]
-    title: "Creating Calendar Object Resources with PUT (§5.3.2–§5.3.4)"
+    covers: ["5.3.3", "5.3.4"]
+    title: "Creating Calendar Object Resources with PUT (§5.3.2, §5.3.3, §5.3.4)"
     requirements:
       - id: "REQ-4791-5.3.2-1"
         summary: "Must validate iCalendar content, preserve non-standard properties, emit strong ETags, and evaluate ETag/If-Match preconditions."
@@ -137,6 +137,9 @@ sections:
           I-PRECOND-002: "RFC 4791 §2 builds on WebDAV (RFC 2518 / rfc2518bis, finalized as RFC 4918) and HTTP ETag requirements; ETag stability and non-reuse across representations are specified in RFC 4918 §8.6 and §8.8."
         details: "PUT validates iCalendar syntax, preserves raw non-standard components/properties/parameters (§5.3.3), emits strong SHA-256 ETags (§5.3.4), and verifies If-Match/If-None-Match preconditions."
 
+  - id: "5.3.2.1"
+    title: "Additional Preconditions for PUT, COPY, and MOVE"
+    requirements:
       - id: "REQ-4791-5.3.2.1-1"
         summary: "Must enforce RFC 4791 §5.3.2.1 preconditions on PUT, COPY, and MOVE."
         status: "partially_implemented"
@@ -144,8 +147,16 @@ sections:
         invariants: ["I-PRECOND-005", "I-COPYMOVE-003"]
         details: "Enforces valid-calendar-data, valid-calendar-object-resource (on PUT, and on COPY/MOVE into restricted collections), supported-calendar-component (when initialized via MKCALENDAR), no-uid-conflict, and max-resource-size; supported-calendar-data, unconditional COPY/MOVE validate_calendar_object (#246), and collection COPY/MOVE calendar-collection-location-ok remain."
 
+  - id: "6.1"
+    title: "Calendaring Privilege (WebDAV ACL Adherence)"
+    requirements:
+      - id: "REQ-4791-6.1-1"
+        summary: "Must support and adhere to WebDAV ACL (RFC 3744) requirements and the calendaring privilege."
+        status: "partially_implemented"
+        maturity: "prototype"
+        details: "CALDAV:read-free-busy is implemented (§6.1.1); remaining MUST-level WebDAV ACL requirements are tracked in docs/rfcs/status/rfc3744.yaml."
+
   - id: "6.1.1"
-    covers: ["6.1"]
     title: "CALDAV:read-free-busy Privilege"
     requirements:
       - id: "REQ-4791-6.1.1-1"
@@ -186,7 +197,6 @@ sections:
         details: "parse_expand_property, evaluate_expand_property, and ReportHandler implement recursive RFC 3253 §3.8 href expansion with depth/node/expansion bounds, cycle protection, and per-target ACL checks; advertised in DAV:supported-report-set and verified by unit, ACL, and I-QUERY-005 compliance tests."
 
   - id: "7.5"
-    covers: ["7.5.1"]
     title: "Searching Text: Collations"
     requirements:
       - id: "REQ-4791-7.5-1"
@@ -195,6 +205,9 @@ sections:
         maturity: "production_grade"
         details: "icaldav/engine/filter.py implements i;ascii-casemap, i;octet, and default collations with negate-condition and raises UnsupportedCollationError mapped to 403 <C:supported-collation/>."
 
+  - id: "7.5.1"
+    title: "CALDAV:supported-collation-set Property"
+    requirements:
       - id: "REQ-4791-7.5.1-1"
         summary: "Must advertise CALDAV:supported-collation-set property on calendar collections."
         status: "not_implemented"
@@ -217,9 +230,9 @@ sections:
     requirements:
       - id: "REQ-4791-7.8-1"
         summary: "Must parse <CALDAV:calendar-query> REPORT request XML body."
-        status: "implemented"
-        maturity: "production_grade"
-        details: "parse_calendar_query parses comp-filter, prop-filter, param-filter, is-not-defined, text-match, time-range, and property list; verified by RFC 4791 compliance tests."
+        status: "partially_implemented"
+        maturity: "prototype"
+        details: "parse_calendar_query parses comp-filter, prop-filter, param-filter, is-not-defined, text-match, time-range, and DAV:prop; Clark-notation namespace matching (#208), <DAV:allprop/>/<DAV:propname/>, and <CALDAV:timezone> (#242) are not yet supported."
 
       - id: "REQ-4791-7.8-2"
         summary: "Must evaluate component, property, parameter, text-match, is-not-defined, and UTC time-range filter conditions with CALDAV:valid-filter validation."
@@ -239,9 +252,9 @@ sections:
     requirements:
       - id: "REQ-4791-7.9-1"
         summary: "Must parse <CALDAV:calendar-multiget> REPORT containing explicit href elements."
-        status: "implemented"
-        maturity: "production_grade"
-        details: "parse_calendar_multiget extracts target href paths from request XML; verified by compliance tests."
+        status: "partially_implemented"
+        maturity: "prototype"
+        details: "parse_calendar_multiget extracts target href paths and DAV:prop; Clark-notation namespace matching (#208), <DAV:allprop/>/<DAV:propname/>, and rejecting empty <DAV:href> lists (DAV:href+) are not yet enforced."
 
       - id: "REQ-4791-7.9-2"
         summary: "Must batch-fetch requested calendar resources by href path (including non-collection target Request-URI)."
