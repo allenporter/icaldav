@@ -1,0 +1,177 @@
+{
+  "id": "I-CALPROP-002",
+  "title": "CALDAV:supported-calendar-component-set Advertisement, Protection, Allprop Exclusion, and Write Enforcement",
+  "scope": "COLLECTION",
+  "authority": "MUST",
+  "citations": [
+    {
+      "rfc": 4791,
+      "section": "5.2.3",
+      "line_start": 778,
+      "line_end": 781,
+      "quote": "Conformance:  This property MAY be defined on any calendar collection.  If defined, it MUST be protected and SHOULD NOT be returned by a PROPFIND DAV:allprop request (as defined in Section 12.14.1 of [RFC2518])."
+    },
+    {
+      "rfc": 4791,
+      "section": "5.2.3",
+      "line_start": 794,
+      "line_end": 801,
+      "quote": "Any attempt by the client to store calendar object resources with component types not listed in this property, if it exists, MUST result in an error, with the CALDAV:supported-calendar-component precondition (Section 5.3.2.1) being violated.  Since this property is protected, it cannot be changed by clients using a PROPPATCH request.  However, clients can initialize the value of this property when creating a new calendar collection with MKCALENDAR."
+    },
+    {
+      "rfc": 4791,
+      "section": "5.3.2.1",
+      "line_start": 1482,
+      "line_end": 1485,
+      "quote": "(CALDAV:supported-calendar-component): The resource submitted in the PUT request, or targeted by a COPY or MOVE request, MUST contain a type of calendar component that is supported in the targeted calendar collection;"
+    }
+  ],
+  "statement": "CALDAV:supported-calendar-component-set MUST only be advertised on calendar collections as one or more <CALDAV:comp name='...'/> elements, MUST be protected against PROPPATCH (403 <DAV:cannot-modify-protected-property/>), MUST follow CalPropAllpropMode for bare DAV:allprop vs explicit/allprop+include retrieval, MAY be initialized on MKCALENDAR, and whenever defined MUST reject PUT, COPY, and MOVE of any calendar object resource whose component type is not listed with 403/409 <CALDAV:supported-calendar-component/>.",
+  "rationale": "Clients rely on CALDAV:supported-calendar-component-set to know which component types a calendar accepts; silently accepting unlisted component types or allowing post-creation mutation violates the advertised collection contract.",
+  "check": "calprop_supported_component_set",
+  "positive_examples": [
+    {
+      "name": "component-set-advertised-on-calendar",
+      "operation": {
+        "kind": "component_set_prop",
+        "is_calendar": true,
+        "expected_components": ["VEVENT", "VTODO"]
+      },
+      "response": {
+        "status": 207,
+        "prop_status": 200,
+        "components": ["VEVENT", "VTODO"],
+        "non_comp_children": []
+      }
+    },
+    {
+      "name": "component-set-404-on-ordinary-collection",
+      "operation": {"kind": "component_set_prop", "is_calendar": false},
+      "response": {"status": 207, "prop_status": 404}
+    },
+    {
+      "name": "component-set-excluded-from-bare-allprop-under-exclude-mode",
+      "policy_modes": {"calprop_allprop_mode": "EXCLUDE"},
+      "operation": {
+        "kind": "allprop_exclusion",
+        "bare_allprop": true,
+        "calprops": ["{urn:ietf:params:xml:ns:caldav}supported-calendar-component-set"]
+      },
+      "response": {
+        "status": 207,
+        "returned_200_tags": ["{DAV:}resourcetype", "{DAV:}displayname"]
+      }
+    },
+    {
+      "name": "component-set-included-in-bare-allprop-under-may-include-mode",
+      "policy_modes": {"calprop_allprop_mode": "MAY_INCLUDE"},
+      "operation": {
+        "kind": "allprop_exclusion",
+        "bare_allprop": true,
+        "calprops": ["{urn:ietf:params:xml:ns:caldav}supported-calendar-component-set"]
+      },
+      "response": {
+        "status": 207,
+        "returned_200_tags": [
+          "{DAV:}resourcetype",
+          "{urn:ietf:params:xml:ns:caldav}supported-calendar-component-set"
+        ]
+      }
+    },
+    {
+      "name": "component-set-protected-against-proppatch",
+      "operation": {
+        "kind": "protected_property_rejection",
+        "property_tag": "{urn:ietf:params:xml:ns:caldav}supported-calendar-component-set"
+      },
+      "response": {
+        "status": 207,
+        "prop_status": 403,
+        "error_conditions": ["{DAV:}cannot-modify-protected-property"]
+      },
+      "after": {"unchanged": true}
+    },
+    {
+      "name": "write-precondition-allows-supported-component-put",
+      "operation": {"kind": "write_precondition", "method": "PUT", "should_succeed": true},
+      "response": {"status": 201}
+    },
+    {
+      "name": "write-precondition-rejects-unsupported-component-copy",
+      "operation": {
+        "kind": "write_precondition",
+        "method": "COPY",
+        "should_succeed": false,
+        "expected_precondition": "{urn:ietf:params:xml:ns:caldav}supported-calendar-component"
+      },
+      "response": {
+        "status": 403,
+        "error_conditions": ["{urn:ietf:params:xml:ns:caldav}supported-calendar-component"]
+      },
+      "after": {"dest_exists": false}
+    }
+  ],
+  "negative_examples": [
+    {
+      "name": "component-set-exposed-on-non-calendar-collection",
+      "operation": {"kind": "component_set_prop", "is_calendar": false},
+      "response": {"status": 207, "prop_status": 200, "components": ["VEVENT"]}
+    },
+    {
+      "name": "component-set-empty-on-calendar",
+      "operation": {
+        "kind": "component_set_prop",
+        "is_calendar": true,
+        "expected_components": ["VEVENT"]
+      },
+      "response": {"status": 207, "prop_status": 200, "components": []}
+    },
+    {
+      "name": "component-set-leaked-in-bare-allprop-under-exclude-mode",
+      "policy_modes": {"calprop_allprop_mode": "EXCLUDE"},
+      "operation": {
+        "kind": "allprop_exclusion",
+        "bare_allprop": true,
+        "calprops": ["{urn:ietf:params:xml:ns:caldav}supported-calendar-component-set"]
+      },
+      "response": {
+        "status": 207,
+        "returned_200_tags": [
+          "{DAV:}resourcetype",
+          "{urn:ietf:params:xml:ns:caldav}supported-calendar-component-set"
+        ]
+      }
+    },
+    {
+      "name": "component-set-proppatch-allows-mutation",
+      "operation": {
+        "kind": "protected_property_rejection",
+        "property_tag": "{urn:ietf:params:xml:ns:caldav}supported-calendar-component-set"
+      },
+      "response": {"status": 207, "prop_status": 200, "error_conditions": []},
+      "after": {"unchanged": false}
+    },
+    {
+      "name": "write-precondition-accepts-unlisted-component-type",
+      "operation": {
+        "kind": "write_precondition",
+        "method": "PUT",
+        "should_succeed": false,
+        "expected_precondition": "{urn:ietf:params:xml:ns:caldav}supported-calendar-component"
+      },
+      "response": {"status": 201, "error_conditions": []},
+      "after": {"dest_exists": true}
+    },
+    {
+      "name": "write-precondition-403-missing-supported-component-error-tag",
+      "operation": {
+        "kind": "write_precondition",
+        "method": "MOVE",
+        "should_succeed": false,
+        "expected_precondition": "{urn:ietf:params:xml:ns:caldav}supported-calendar-component"
+      },
+      "response": {"status": 403, "error_conditions": []},
+      "after": {"dest_exists": false}
+    }
+  ]
+}
