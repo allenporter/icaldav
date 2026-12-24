@@ -2,16 +2,25 @@
 rfc: 6764
 title: "Locating CalDAV and CardDAV Services"
 spec_url: "https://datatracker.ietf.org/doc/html/rfc6764"
+non_applicable_sections:
+  - id: "2"
+    reason: "RFC 2119 notational conventions boilerplate."
+  - id: "3"
+    reason: "DNS SRV record provisioning is deployment-level; optional client SRV discovery is tracked in #158."
+  - id: "4"
+    reason: "DNS TXT record provisioning is deployment-level; optional client TXT discovery is tracked in #158."
+  - id: "8"
+    reason: "TLS transport / SSL 2.0 prohibition is handled by deployment TLS termination and Python ssl."
 sections:
   - id: "5"
     title: "Well-Known URIs"
     requirements:
       - id: "REQ-6764-5-1"
         summary: "Must support /.well-known/caldav endpoint with HTTP 301 or 307 redirect."
-        status: "implemented"
-        maturity: "production_grade"
+        status: "partially_implemented"
+        maturity: "prototype"
         invariants: ["I-DISCOVERY-001"]
-        details: "CalDavRouter handles /.well-known/caldav route and redirects to root CalDAV endpoint; verified by compliance tests."
+        details: "CalDavRouter redirects GET/HEAD /.well-known/caldav with 301 to /; PROPFIND /.well-known/caldav currently falls through to 404 and OPTIONS returns 200 instead of redirecting."
 
       - id: "REQ-6764-5-2"
         summary: "Clients must handle HTTP redirects on /.well-known/caldav and discovery PROPFIND requests."
@@ -26,6 +35,18 @@ sections:
       - id: "REQ-6764-6-1"
         summary: "Must allow clients to bootstrap calendar discovery via PROPFIND of principal URL."
         status: "implemented"
-        maturity: "production_grade"
+        maturity: "prototype"
         invariants: ["I-DISCOVERY-002", "I-DISCOVERY-003"]
-        details: "Principal discovery properties allow clients to locate calendar collections; verified by compliance tests."
+        cross_rfc_invariants:
+          I-DISCOVERY-002: "RFC 6764 §6 bootstrapping locates the user principal via RFC 5397 DAV:current-user-principal."
+          I-DISCOVERY-003: "RFC 6764 §6 bootstrapping locates calendar collections via RFC 4791 §6.2.1 CALDAV:calendar-home-set."
+        details: "Principal discovery properties and CalDavClient HTTP autodiscovery allow clients to locate calendar collections; allprop omission of calendar-home-set is currently xfailed in I-DISCOVERY-003, and optional DNS SRV/TXT bootstrapping is tracked separately in #158."
+
+  - id: "7"
+    title: "Guidance for Service Providers"
+    requirements:
+      - id: "REQ-6764-7-1"
+        summary: "Must force authentication for PROPFIND requests that retrieve DAV:current-user-principal."
+        status: "partially_implemented"
+        maturity: "prototype"
+        details: "Enforced when HttpAuthConfig(allow_anonymous=False); when allow_anonymous=True or auth=None, PROPFIND for DAV:current-user-principal does not force 401 authentication."

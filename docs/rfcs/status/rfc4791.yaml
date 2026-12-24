@@ -2,7 +2,54 @@
 rfc: 4791
 title: "CalDAV: Calendaring Extensions to WebDAV"
 spec_url: "https://datatracker.ietf.org/doc/html/rfc4791"
+non_applicable_sections:
+  - id: "1.1"
+    reason: "RFC 2119 notational conventions boilerplate."
+  - id: "2"
+    reason: "High-level requirements overview; individual MUSTs are tracked in their defining sections."
+  - id: "3.1"
+    reason: "Client-side concurrency guidance."
+  - id: "5.3"
+    reason: "Introductory section; concrete requirements are tracked in §5.3.1–§5.3.4."
+  - id: "8.2"
+    reason: "Informational sync guidance referencing §5.3.4 ETags."
+  - id: "8.5.1"
+    reason: "Inline attachment guidance referencing §5.2.5 max-resource-size and verbatim iCalendar storage."
+  - id: "8.5.2"
+    reason: "Client-side external attachment download guidance and optional child collections."
+  - id: "8.6"
+    reason: "Client-side alarm synchronization guidance."
+  - id: "11"
+    reason: "Security considerations (TLS is deployment-level; recurrence DoS bounds are enforced in engine/filter.py and engine/freebusy.py)."
 sections:
+  - id: "1.2"
+    covers: ["1.3"]
+    title: "XML Processing & Precondition/Postcondition Error Format (§1.2, §1.3)"
+    requirements:
+      - id: "REQ-4791-1.2-1"
+        summary: "Must process CalDAV XML with qualified namespace URIs and return 403/409 <DAV:error> precondition bodies."
+        status: "implemented"
+        maturity: "production_grade"
+        details: "icaldav/xml/ uses qualified Clark-notation namespaces and dav_error_response emits structured 403/409 <DAV:error> bodies."
+
+  - id: "4.1"
+    title: "Calendar Object Resources"
+    requirements:
+      - id: "REQ-4791-4.1-1"
+        summary: "Must enforce single component type, no METHOD, collection-unique UID, and VTIMEZONE for each unique TZID."
+        status: "partially_implemented"
+        maturity: "prototype"
+        details: "validate_calendar_object enforces single component type, no METHOD, and uniform UID on PUT; VTIMEZONE-per-TZID validation and COPY/MOVE invocation are tracked in #246."
+
+  - id: "4.2"
+    title: "Calendar Collection"
+    requirements:
+      - id: "REQ-4791-4.2-1"
+        summary: "Must report DAV:collection and CALDAV:calendar resourcetype and disallow nested calendar collections."
+        status: "implemented"
+        maturity: "production_grade"
+        details: "Calendar collections report DAV:collection + CALDAV:calendar and flat single-level routing prevents nested calendar collections."
+
   - id: "5.1"
     title: "Calendar Access Support"
     requirements:
@@ -22,31 +69,32 @@ sections:
         details: "Supported via MKCALENDAR, PROPPATCH, and explicit PROPFIND (excluded from allprop) with full xml:lang persistence."
 
   - id: "5.2.2"
+    covers: ["5.2.10"]
     title: "CALDAV:calendar-timezone Property"
     requirements:
       - id: "REQ-4791-5.2.2-1"
         summary: "Must support VTIMEZONE component definition on calendar collections."
         status: "implemented"
         maturity: "production_grade"
-        details: "Validated single-VTIMEZONE VCALENDAR storage via MKCALENDAR/PROPPATCH, returned on explicit PROPFIND, and used as default timezone for floating/DATE calendar-query time-range resolution."
+        details: "Validated single-VTIMEZONE VCALENDAR storage via MKCALENDAR/PROPPATCH (with 403 <C:valid-calendar-data/> per §5.2.10), returned on explicit PROPFIND, and used as default timezone for floating/DATE calendar-query time-range resolution."
 
   - id: "5.2.3"
     title: "CALDAV:supported-calendar-component-set Property"
     requirements:
       - id: "REQ-4791-5.2.3-1"
-        summary: "Must advertise CALDAV:supported-calendar-component-set property."
-        status: "implemented"
-        maturity: "production_grade"
-        details: "Returns VEVENT, VTODO, and VJOURNAL component types inside PROPFIND propstat; verified by RFC 4791 compliance tests."
+        summary: "Must advertise CALDAV:supported-calendar-component-set property and enforce it on writes."
+        status: "partially_implemented"
+        maturity: "prototype"
+        details: "Advertises VEVENT, VTODO, and VJOURNAL on PROPFIND; MKCALENDAR initialization and PUT/COPY/MOVE CALDAV:supported-calendar-component enforcement are tracked in #169."
 
   - id: "5.2.4"
     title: "CALDAV:supported-calendar-data Property"
     requirements:
       - id: "REQ-4791-5.2.4-1"
-        summary: "May advertise supported calendar content types and versions via CALDAV:supported-calendar-data."
+        summary: "May advertise supported calendar content types and versions via CALDAV:supported-calendar-data and enforce text/calendar 2.0."
         status: "not_implemented"
         maturity: "not_implemented"
-        details: "CALDAV:supported-calendar-data is not yet defined in CalDavProp or PROPERTY_SPECS."
+        details: "CALDAV:supported-calendar-data advertisement and Content-Type/VERSION:2.0 enforcement are tracked in #246."
 
   - id: "5.2.5"
     title: "CALDAV:max-resource-size Property"
@@ -58,6 +106,7 @@ sections:
         details: "Advertises configurable CALDAV:max-resource-size (default 10 MiB, excluded from DAV:allprop) and enforces 403 <C:max-resource-size/> precondition on PUT/COPY/MOVE; verified by compliance tests."
 
   - id: "5.2.6"
+    covers: ["5.2.7", "5.2.8", "5.2.9"]
     title: "Optional Calendar Collection Constraint Properties (§5.2.6–§5.2.9)"
     requirements:
       - id: "REQ-4791-5.2.6-1"
@@ -71,30 +120,32 @@ sections:
     requirements:
       - id: "REQ-4791-5.3.1-1"
         summary: "Must support MKCALENDAR HTTP method to create calendar collections."
-        status: "implemented"
-        maturity: "production_grade"
-        details: "CalDavRouter creates collections in SQLiteStore and MemoryStore with atomic initial property validation; verified by compliance tests."
+        status: "partially_implemented"
+        maturity: "prototype"
+        details: "Creates calendar collections with Cache-Control: no-cache, DAV:bind ACL checks, and calendar-timezone validation; missing <D:resource-must-be-null/> body on 405, CALDAV:calendar-collection-location-ok, and atomic rollback on set_properties failure (#247)."
 
   - id: "5.3.2"
-    title: "Creating Calendar Object Resources with PUT"
+    covers: ["5.3.2.1", "5.3.3", "5.3.4"]
+    title: "Creating Calendar Object Resources with PUT (§5.3.2–§5.3.4)"
     requirements:
       - id: "REQ-4791-5.3.2-1"
-        summary: "Must validate iCalendar content and evaluate ETag and If-Match preconditions during resource modification."
+        summary: "Must validate iCalendar content, preserve non-standard properties, emit strong ETags, and evaluate ETag/If-Match preconditions."
         status: "implemented"
         maturity: "production_grade"
         invariants: ["I-PRECOND-001", "I-PRECOND-002", "I-PRECOND-003", "I-PRECOND-004", "I-PRECOND-005"]
         cross_rfc_invariants:
           I-PRECOND-002: "RFC 4791 §2 builds on WebDAV (RFC 2518 / rfc2518bis, finalized as RFC 4918) and HTTP ETag requirements; ETag stability and non-reuse across representations are specified in RFC 4918 §8.6 and §8.8."
-        details: "PUT checks iCalendar syntax and verifies If-Match ETags and If-None-Match preconditions; verified by compliance tests."
+        details: "PUT validates iCalendar syntax, preserves raw non-standard components/properties/parameters (§5.3.3), emits strong SHA-256 ETags (§5.3.4), and verifies If-Match/If-None-Match preconditions."
 
       - id: "REQ-4791-5.3.2.1-1"
-        summary: "Must enforce RFC 4791 §5.3.2.1 preconditions (valid-calendar-data, valid-calendar-object-resource, no-uid-conflict, max-resource-size) on PUT, COPY, and MOVE."
-        status: "implemented"
-        maturity: "production_grade"
+        summary: "Must enforce RFC 4791 §5.3.2.1 preconditions on PUT, COPY, and MOVE."
+        status: "partially_implemented"
+        maturity: "prototype"
         invariants: ["I-PRECOND-005", "I-COPYMOVE-003"]
-        details: "validate_calendar_object and _check_uid_conflict enforce single-component-type, no-METHOD, explicit-UID, collection-wide UID uniqueness, and max-resource-size preconditions with structured <DAV:error> responses."
+        details: "Enforces valid-calendar-data, valid-calendar-object-resource (on PUT), no-uid-conflict, and max-resource-size; supported-calendar-component (#169), supported-calendar-data, COPY/MOVE validate_calendar_object (#246), and collection COPY/MOVE calendar-collection-location-ok remain."
 
   - id: "6.1.1"
+    covers: ["6.1"]
     title: "CALDAV:read-free-busy Privilege"
     requirements:
       - id: "REQ-4791-6.1.1-1"
@@ -110,9 +161,19 @@ sections:
       - id: "REQ-4791-6.2.1-1"
         summary: "Must advertise CALDAV:calendar-home-set property on principal resources."
         status: "implemented"
-        maturity: "production_grade"
+        maturity: "prototype"
         invariants: ["I-DISCOVERY-003"]
-        details: "Returns calendar home URI path on PROPFIND of principal via PrincipalStore; verified by compliance tests."
+        details: "Returns calendar home URI path on PROPFIND of principal via PrincipalStore; allprop omission of calendar-home-set is currently xfailed in test_caldav_discovery_compliance.py."
+
+  - id: "7"
+    covers: ["7.2"]
+    title: "Calendaring Reports & Supported Report Set (§7, §7.2)"
+    requirements:
+      - id: "REQ-4791-7-1"
+        summary: "Must advertise calendaring reports on calendar collections and calendar object resources and handle ordinary collections properly."
+        status: "partially_implemented"
+        maturity: "prototype"
+        details: "Calendar collections advertise all calendaring reports and top-level ordinary collections reject them with 403 <D:supported-report/>; calendar object resources currently omit calendar-query/calendar-multiget from supported-report-set and root '/' is not rejected (#248)."
 
   - id: "7.1"
     title: "REPORT Method (DAV:expand-property)"
@@ -125,6 +186,7 @@ sections:
         details: "parse_expand_property, evaluate_expand_property, and ReportHandler implement recursive RFC 3253 §3.8 href expansion with depth/node/expansion bounds, cycle protection, and per-target ACL checks; advertised in DAV:supported-report-set and verified by unit, ACL, and I-QUERY-005 compliance tests."
 
   - id: "7.5"
+    covers: ["7.5.1"]
     title: "Searching Text: Collations"
     requirements:
       - id: "REQ-4791-7.5-1"
@@ -140,15 +202,17 @@ sections:
         details: "CALDAV:supported-collation-set (§7.5.1) is not yet exposed in CalDavProp or PROPERTY_SPECS."
 
   - id: "7.6"
+    covers: ["7.7", "9.6", "9.6.1", "9.6.4", "9.6.5", "9.6.6", "9.6.7"]
     title: "Partial Retrieval (CALDAV:calendar-data Subsetting & Expansion)"
     requirements:
       - id: "REQ-4791-7.6-1"
         summary: "Must support partial retrieval (<C:comp>, <C:prop>, <C:expand>, <C:limit-recurrence-set>, <C:limit-freebusy-set>) inside CALDAV:calendar-data (§7.6, §9.6)."
         status: "not_implemented"
         maturity: "not_implemented"
-        details: "calendar-query and calendar-multiget currently return the full stored iCalendar object when CALDAV:calendar-data is requested."
+        details: "calendar-query and calendar-multiget currently return the full stored iCalendar object when CALDAV:calendar-data is requested (supported-filter on X-* filters per §7.7 is enforced)."
 
   - id: "7.8"
+    covers: ["9.7.1", "9.7.2", "9.7.3", "9.7.5"]
     title: "CALDAV:calendar-query REPORT"
     requirements:
       - id: "REQ-4791-7.8-1"
@@ -158,17 +222,17 @@ sections:
         details: "parse_calendar_query parses comp-filter, prop-filter, param-filter, is-not-defined, text-match, time-range, and property list; verified by RFC 4791 compliance tests."
 
       - id: "REQ-4791-7.8-2"
-        summary: "Must evaluate component, property, parameter, text-match, is-not-defined, and UTC time-range filter conditions."
-        status: "implemented"
-        maturity: "production_grade"
+        summary: "Must evaluate component, property, parameter, text-match, is-not-defined, and UTC time-range filter conditions with CALDAV:valid-filter validation."
+        status: "partially_implemented"
+        maturity: "prototype"
         invariants: ["I-QUERY-003", "I-QUERY-004"]
-        details: "matches_comp_filter recursively evaluates comp-filter, prop-filter, param-filter, is-not-defined, text-match, and time-range (including recurrence expansion) and enforces supported-filter/valid-filter errors; verified by compliance tests."
+        details: "matches_comp_filter evaluates comp-filter, prop-filter, param-filter, is-not-defined, text-match, and time-range (including recurrence expansion); invalid component nesting and time-range on non-date properties are not yet rejected (#244)."
 
       - id: "REQ-4791-7.8-3"
-        summary: "Must return 207 Multi-Status XML response containing matching calendar resources."
-        status: "implemented"
-        maturity: "production_grade"
-        details: "build_report_response formats matching items with ETags and raw .ics payloads; verified by compliance tests."
+        summary: "Must return 207 Multi-Status XML response containing matching calendar resources and 404 propstats for missing requested properties."
+        status: "partially_implemented"
+        maturity: "prototype"
+        details: "build_report_response formats matching items with DAV:getetag and CALDAV:calendar-data; arbitrary requested WebDAV properties and 404 propstats are tracked in #244."
 
   - id: "7.9"
     title: "CALDAV:calendar-multiget REPORT"
@@ -180,11 +244,11 @@ sections:
         details: "parse_calendar_multiget extracts target href paths from request XML; verified by compliance tests."
 
       - id: "REQ-4791-7.9-2"
-        summary: "Must batch-fetch requested calendar resources by href path."
-        status: "implemented"
-        maturity: "production_grade"
+        summary: "Must batch-fetch requested calendar resources by href path (including non-collection target Request-URI)."
+        status: "partially_implemented"
+        maturity: "prototype"
         invariants: ["I-QUERY-001", "I-QUERY-002"]
-        details: "Returns requested resources in a single 207 Multi-Status response (with 404 entries for missing/unauthorized hrefs); verified by compliance tests."
+        details: "Batch-fetches collection resources in 207 Multi-Status with 404 entries for missing/unauthorized hrefs; non-collection Request-URI support is tracked in #248."
 
   - id: "7.10"
     title: "CALDAV:free-busy-query REPORT"
@@ -195,3 +259,23 @@ sections:
         maturity: "production_grade"
         invariants: ["I-ACL-004"]
         details: "parse_free_busy_query and evaluate_free_busy_query compute coalesced VFREEBUSY rollups from VEVENT/VFREEBUSY resources using collection calendar-timezone with §7.10 404 opacity on privilege denial; verified by unit and compliance tests."
+
+  - id: "9.8"
+    covers: ["7.3"]
+    title: "CALDAV:timezone XML Element (§7.3, §9.8)"
+    requirements:
+      - id: "REQ-4791-9.8-1"
+        summary: "Must support request-scoped <CALDAV:timezone> in calendar-query REPORT for floating/DATE time-range resolution."
+        status: "not_implemented"
+        maturity: "not_implemented"
+        details: "Collection CALDAV:calendar-timezone fallback is implemented; per-request <CALDAV:timezone> override is tracked in #242."
+
+  - id: "9.9"
+    covers: ["7.4"]
+    title: "CALDAV:time-range XML Element (§7.4, §9.9)"
+    requirements:
+      - id: "REQ-4791-9.9-1"
+        summary: "Must evaluate RFC 4791 §9.9 time-range overlap tables for VEVENT, VTODO, VJOURNAL, VFREEBUSY, and VALARM."
+        status: "partially_implemented"
+        maturity: "prototype"
+        details: "VEVENT, VTODO (all 8 rows), and VJOURNAL time-range overlap and recurrence expansion are implemented; VFREEBUSY and VALARM overlap tables are tracked in #245."

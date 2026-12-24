@@ -505,3 +505,124 @@ def test_rfc_number_mismatch_with_index_rejected(tmp_path: Path) -> None:
     res = _run(script)
     assert res.returncode == 1
     assert "does not match index.yaml (4918)" in res.stderr
+
+
+_SAMPLE_RFC_TXT = (
+    "1.  Conventions\n\n"
+    "The key words MUST and MUST NOT are defined in RFC 2119.\n\n"
+    "2.  Core Behavior\n\n"
+    "Servers MUST validate requests.\n\n"
+    "2.1.  Sub-Requirement\n\n"
+    "Servers MUST return 400 on malformed input.\n\n"
+    "3.  Informational Notes\n\n"
+    "This section has no normative keywords.\n"
+)
+
+
+def test_normative_sections_accounted_by_sections_covers_and_non_applicable(
+    tmp_path: Path,
+) -> None:
+    """Normative RFC sections pass when covered by `sections`, `covers`, and `non_applicable_sections`."""
+    script = _write_repo(
+        tmp_path,
+        rfcs=[
+            {
+                "rfc": 4918,
+                "non_applicable_sections": [
+                    {"id": "1", "reason": "RFC 2119 boilerplate."}
+                ],
+                "sections": [
+                    {
+                        "id": "2",
+                        "covers": ["2.1"],
+                        "requirements": [_req("REQ-4918-2-1")],
+                    }
+                ],
+            }
+        ],
+        invariants={},
+        compliance_files={},
+    )
+    (tmp_path / "docs" / "rfcs" / "rfc4918.txt").write_text(
+        _SAMPLE_RFC_TXT, encoding="utf-8"
+    )
+    res = _run(script)
+    assert res.returncode == 0, res.stderr
+
+
+def test_unaccounted_normative_section_fails(tmp_path: Path) -> None:
+    """A normative RFC section missing from both `sections`/`covers` and `non_applicable_sections` fails."""
+    script = _write_repo(
+        tmp_path,
+        rfcs=[
+            {
+                "rfc": 4918,
+                "non_applicable_sections": [
+                    {"id": "1", "reason": "RFC 2119 boilerplate."}
+                ],
+                "sections": [{"id": "2", "requirements": [_req("REQ-4918-2-1")]}],
+            }
+        ],
+        invariants={},
+        compliance_files={},
+    )
+    (tmp_path / "docs" / "rfcs" / "rfc4918.txt").write_text(
+        _SAMPLE_RFC_TXT, encoding="utf-8"
+    )
+    res = _run(script)
+    assert res.returncode == 1
+    assert "§2.1 (Sub-Requirement)" in res.stderr
+
+
+@pytest.mark.parametrize(
+    ("extra_rfc_fields", "extra_sec_fields", "expected_error"),
+    [
+        (
+            {"non_applicable_sections": [{"id": "2", "reason": "Duplicate."}]},
+            {"covers": ["2.1"]},
+            "appears in both 'sections' and 'non_applicable_sections'",
+        ),
+        (
+            {"non_applicable_sections": [{"id": "1", "reason": "   "}]},
+            {"covers": ["2.1"]},
+            "missing 'id' or 'reason'",
+        ),
+        (
+            {"non_applicable_sections": [{"id": "1", "reason": "Boilerplate."}]},
+            {"covers": "2.1"},
+            "'covers' must be a list",
+        ),
+    ],
+    ids=["duplicate-section", "empty-na-reason", "non-list-covers"],
+)
+def test_invalid_normative_section_metadata_rejected(
+    tmp_path: Path,
+    extra_rfc_fields: dict[str, Any],
+    extra_sec_fields: dict[str, Any],
+    expected_error: str,
+) -> None:
+    """Malformed or overlapping `covers` and `non_applicable_sections` entries fail loudly."""
+    script = _write_repo(
+        tmp_path,
+        rfcs=[
+            {
+                "rfc": 4918,
+                **extra_rfc_fields,
+                "sections": [
+                    {
+                        "id": "2",
+                        **extra_sec_fields,
+                        "requirements": [_req("REQ-4918-2-1")],
+                    }
+                ],
+            }
+        ],
+        invariants={},
+        compliance_files={},
+    )
+    (tmp_path / "docs" / "rfcs" / "rfc4918.txt").write_text(
+        _SAMPLE_RFC_TXT, encoding="utf-8"
+    )
+    res = _run(script)
+    assert res.returncode == 1
+    assert expected_error in res.stderr
