@@ -26,12 +26,14 @@ from icaldav.client.exceptions import (
     AuthChallenge,
     CalDavAuthError,
     CalDavError,
+    CalDavPreconditionError,
     parse_www_authenticate,
 )
 from icaldav.engine.models import ReportMultiStatus, ReportResource
 from icaldav.server.router import create_app
 from icaldav.store.memory import MemoryStore
 from icaldav.store.types import PropertyTag
+from icaldav.xml.error import build_dav_error_xml
 from icaldav.xml.namespaces import DAV
 from icaldav.xml.report import build_report_response, parse_sync_collection
 
@@ -467,6 +469,147 @@ async def test_sync_collection_reconciles_paginated_changes_and_deletions() -> N
     ]
     assert page.sync_token == "data:,2"
     assert page.has_more is False
+
+
+@pytest.mark.parametrize(
+    ("status", "condition", "content_type"),
+    [
+        (403, "valid-sync-token", "application/xml"),
+        (409, "valid-sync-token", "application/xml"),
+        (412, "valid-sync-token", "application/xml"),
+        (403, "supported-report", "application/xml"),
+        (403, "valid-sync-token", "text/plain"),
+    ],
+)
+async def test_sync_collection_raises_precondition_error(
+    status: int,
+    condition: str,
+    content_type: str,
+) -> None:
+    """403/409/412 `<DAV:error>` sync/report preconditions raise CalDavPreconditionError."""
+    body = build_dav_error_xml(DAV, condition)
+
+    async def handle_report(_request: web.Request) -> web.Response:
+        return web.Response(status=status, body=body, content_type=content_type)
+
+    async with _report_client(handle_report) as (client, url):
+        with pytest.raises(CalDavPreconditionError) as exc_info:
+            await client.sync_collection(url, sync_token="data:,expired")
+
+    err = exc_info.value
+    assert not isinstance(err, CalDavAuthError)
+    assert err.status == status
+    assert err.url == url
+    assert err.conditions == (PropertyTag(DAV, condition),)
+
+
+@pytest.mark.parametrize(
+    ("body", "headers", "content_type"),
+    [
+        (b"Forbidden", {}, "text/plain"),
+        (b"<html>403</html>", {}, "text/html"),
+        (build_dav_error_xml(DAV, "need-privileges"), {}, "application/xml"),
+        (
+            b'<d:error xmlns:d="DAV:"><d:valid-sync-token/><d:need-privileges/></d:error>',
+            {},
+            "application/xml",
+        ),
+        (
+            build_dav_error_xml(DAV, "valid-sync-token"),
+            {"WWW-Authenticate": 'Bearer error="insufficient_scope"'},
+            "application/xml",
+        ),
+        (
+            b'<d:error xmlns:d="DAV:" xmlns:x="urn:other"><x:valid-sync-token/></d:error>',
+            {},
+            "application/xml",
+        ),
+        (
+            b'<d:error xmlns:d="DAV:"><d:valid-sync-token/>'
+            + b" "
+            * (
+                64 * 1024
+                + 1
+                - len(b'<d:error xmlns:d="DAV:"><d:valid-sync-token/></d:error>')
+            )
+            + b"</d:error>",
+            {},
+            "application/xml",
+        ),
+        (
+            b"not-valid-gzip",
+            {"Content-Encoding": "gzip"},
+            "application/xml",
+        ),
+    ],
+)
+async def test_sync_collection_403_keeps_auth_error(
+    body: bytes,
+    headers: dict[str, str],
+    content_type: str,
+) -> None:
+    """Non-precondition, privilege, WWW-Authenticate, oversized, or unreadable 403s stay CalDavAuthError."""
+
+    async def handle_report(_request: web.Request) -> web.Response:
+        return web.Response(
+            status=403, body=body, headers=headers, content_type=content_type
+        )
+
+    async with _report_client(handle_report) as (client, url):
+        with pytest.raises(CalDavAuthError) as exc_info:
+            await client.sync_collection(url, sync_token="data:,1")
+
+    assert exc_info.value.status == 403
+
+
+@pytest.mark.parametrize("status", [409, 412])
+@pytest.mark.parametrize(
+    ("body", "headers"),
+    [
+        (b"Conflict", {}),
+        (build_dav_error_xml("urn:ietf:params:xml:ns:caldav", "no-uid-conflict"), {}),
+        (b"not-valid-gzip", {"Content-Encoding": "gzip"}),
+    ],
+)
+async def test_sync_collection_409_412_without_sync_precondition_keeps_response_error(
+    status: int,
+    body: bytes,
+    headers: dict[str, str],
+) -> None:
+    """409/412 responses without a sync precondition still raise aiohttp.ClientResponseError."""
+
+    async def handle_report(_request: web.Request) -> web.Response:
+        return web.Response(status=status, body=body, headers=headers)
+
+    async with _report_client(handle_report) as (client, url):
+        with pytest.raises(aiohttp.ClientResponseError) as exc_info:
+            await client.sync_collection(url, sync_token="data:,1")
+
+    assert exc_info.value.status == status
+
+
+async def test_non_sync_method_403_valid_sync_token_stays_auth_error() -> None:
+    """Non-sync_collection requests keep CalDavAuthError even on 403 `<DAV:valid-sync-token/>`."""
+
+    async def handle_propfind(_request: web.Request) -> web.Response:
+        return web.Response(
+            status=403,
+            body=build_dav_error_xml(DAV, "valid-sync-token"),
+            content_type="application/xml",
+        )
+
+    app = web.Application()
+    app.router.add_route("PROPFIND", "/work/", handle_propfind)
+
+    async with (
+        TestServer(app) as server,
+        TestClient(server) as test_client,
+        CalDavClient(session=test_client.session) as client,
+    ):
+        with pytest.raises(CalDavAuthError) as exc_info:
+            await client.propfind(str(server.make_url("/work/")))
+
+    assert exc_info.value.status == 403
 
 
 def _multistatus_response() -> web.Response:

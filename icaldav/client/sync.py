@@ -51,12 +51,17 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from enum import Enum
 
+import aiohttp
 from ical.calendar import Calendar
 from ical.calendar_stream import CalendarStream
 from ical.exceptions import CalendarError
 
 from icaldav.client.client import CalDavClient
-from icaldav.client.exceptions import CalDavError
+from icaldav.client.exceptions import (
+    CalDavAuthError,
+    CalDavError,
+    CalDavPreconditionError,
+)
 from icaldav.engine.models import ReportResource
 from icaldav.store.cache import SyncCache
 from icaldav.store.types import (
@@ -64,9 +69,12 @@ from icaldav.store.types import (
     CollectionPath,
     ResourcePath,
 )
+from icaldav.xml.error import DAV_VALID_SYNC_TOKEN
 from icaldav.xml.propfind import PropfindItem
+from icaldav.xml.report import SyncCollectionPage
 
 _LOGGER = logging.getLogger(__name__)
+_SYNC_FALLBACK_STATUSES = frozenset({400, 404, 405, 409, 412, 501})
 
 
 class SyncPath(Enum):
@@ -186,15 +194,12 @@ class CalDavSyncManager:
             SyncResult dataclass detailing changes applied to SyncCache.
         """
         if not force_full_sync:
-            try:
-                return await self._sync_via_sync_collection()
-            except CalDavError as err:
-                _LOGGER.debug(
-                    "RFC 6578 sync-collection failed or unsupported (%s); falling back to ETag diff",
-                    err,
-                )
-                # Clear invalid sync token on failure
-                await self.store.set_sync_token(self.collection_path, None)
+            stored_token = (
+                await self.store.get_sync_token(self.collection_path) or ""
+            ).strip()
+            page = await self._fetch_sync_collection(stored_token)
+            if page is not None:
+                return await self._apply_sync_collection(stored_token, page)
 
         return await self._sync_via_etag_diff()
 
@@ -275,14 +280,44 @@ class CalDavSyncManager:
             raise
         return deleted
 
-    async def _sync_via_sync_collection(self) -> SyncResult:
-        """Execute incremental sync using RFC 6578 WebDAV Collection Synchronization."""
-        stored_token = (
-            await self.store.get_sync_token(self.collection_path) or ""
-        ).strip()
-        page = await self.client.sync_collection(
-            self.collection_url, sync_token=stored_token, auto_paginate=True
-        )
+    async def _fetch_sync_collection(
+        self, stored_token: str
+    ) -> SyncCollectionPage | None:
+        """Fetch sync-collection changes, returning None when ETag-diff fallback applies."""
+        try:
+            return await self.client.sync_collection(
+                self.collection_url, sync_token=stored_token, auto_paginate=True
+            )
+        except CalDavAuthError:
+            raise
+        except CalDavPreconditionError as err:
+            _LOGGER.debug(
+                "RFC 6578 sync-collection precondition failed (%s); falling back to ETag diff",
+                err,
+            )
+            # Clear immediately only when the server confirmed the stored token is invalid.
+            if stored_token and DAV_VALID_SYNC_TOKEN in err.conditions:
+                await self.store.set_sync_token(self.collection_path, None)
+            return None
+        except CalDavError as err:
+            _LOGGER.debug(
+                "RFC 6578 sync-collection failed or unsupported (%s); falling back to ETag diff",
+                err,
+            )
+            return None
+        except aiohttp.ClientResponseError as err:
+            if err.status not in _SYNC_FALLBACK_STATUSES:
+                raise
+            _LOGGER.debug(
+                "RFC 6578 sync-collection returned HTTP %s; falling back to ETag diff",
+                err.status,
+            )
+            return None
+
+    async def _apply_sync_collection(
+        self, stored_token: str, page: SyncCollectionPage
+    ) -> SyncResult:
+        """Apply a fetched RFC 6578 sync-collection page to the local sync cache."""
         local_etags_norm = await self._load_local_etags()
         inline_items, hrefs_to_fetch = _partition_sync_items(
             page.resources, local_etags_norm
