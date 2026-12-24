@@ -16,10 +16,14 @@ import yaml
 
 VALID_STATUSES = frozenset({"implemented", "partially_implemented", "not_implemented"})
 VALID_MATURITIES = frozenset({"production_grade", "prototype", "not_implemented"})
+VALID_PLANNED_TRACKS = frozenset({"caldav", "jmap"})
+VALID_PLANNED_PRIORITIES = frozenset({"p0", "p1", "p2", "p3", "out_of_scope"})
+VALID_PLANNED_STATES = frozenset({"ready", "blocked", "out_of_scope"})
 _EVAL_FUNC_NAMES = frozenset({"evaluate_raw", "evaluate_invariant"})
 _SECTION_HEADING_RE = re.compile(r"^([0-9]+(?:\.[0-9]+)*)\.?\s{2,}(.+?)\s*$")
 _SEC1_HEADING_RE = re.compile(r"^1\.\s{2,}\S")
 _NORMATIVE_RE = re.compile(r"\b(MUST NOT|MUST|REQUIRED|SHALL NOT|SHALL)\b")
+_PLANNED_RFC_NUM_RE = re.compile(r"rfc\s*(\d+)", re.IGNORECASE)
 
 
 @dataclass(frozen=True)
@@ -73,6 +77,15 @@ class _UnbackedReq:
     status: str
     maturity: str
     summary: str
+
+
+@dataclass(frozen=True)
+class _PlannedRfc:
+    spec: str
+    track: str
+    priority: str
+    state: str
+    blocked_by: tuple[str, ...]
 
 
 @dataclass
@@ -885,6 +898,173 @@ def _print_report(all_stats: list[_RfcStats], overall: _RfcStats) -> None:
     print(bar)
 
 
+def _parse_planned_spec(
+    entry: dict[object, object],
+    idx: int,
+    active_rfcs: set[int],
+    seen_specs: set[str],
+    errors: list[str],
+) -> str | None:
+    raw_spec = entry.get("spec")
+    if not isinstance(raw_spec, str) or not raw_spec.strip():
+        errors.append(
+            f"Error in index.yaml: planned_rfcs[{idx}] missing non-empty 'spec'"
+        )
+        return None
+    spec = raw_spec.strip()
+    norm_key = re.sub(r"\s+", " ", spec).lower()
+    if norm_key in seen_specs:
+        errors.append(f"Error in index.yaml: duplicate planned_rfcs spec '{spec}'")
+        return None
+    match = _PLANNED_RFC_NUM_RE.fullmatch(spec)
+    if match and int(match.group(1)) in active_rfcs:
+        errors.append(
+            f"Error in index.yaml: planned_rfcs spec '{spec}' is already in groundtruth_rfcs"
+        )
+        return None
+    seen_specs.add(norm_key)
+    return spec
+
+
+def _parse_planned_blocked_by(
+    entry: dict[object, object],
+    idx: int,
+    spec: str,
+    state: str,
+    errors: list[str],
+) -> tuple[str, ...] | None:
+    raw_blocked = entry.get("blocked_by", [])
+    if not isinstance(raw_blocked, list) or not all(
+        isinstance(item, str) and item.strip() for item in raw_blocked
+    ):
+        errors.append(
+            f"Error in index.yaml: planned_rfcs[{idx}] 'blocked_by' must be a list of non-empty strings"
+        )
+        return None
+    blockers = tuple(item.strip() for item in raw_blocked)
+    if state == "blocked" and not blockers:
+        errors.append(
+            f"Error in index.yaml: planned_rfcs[{idx}] ({spec!r}) has state 'blocked' without 'blocked_by'"
+        )
+        return None
+    if state == "ready" and blockers:
+        errors.append(
+            f"Error in index.yaml: planned_rfcs[{idx}] ({spec!r}) has state 'ready' with non-empty 'blocked_by'"
+        )
+        return None
+    return blockers
+
+
+def _parse_planned_enum(
+    entry: dict[object, object],
+    idx: int,
+    field: str,
+    allowed: frozenset[str],
+    errors: list[str],
+) -> str | None:
+    val = entry.get(field)
+    if not isinstance(val, str) or val not in allowed:
+        errors.append(
+            f"Error in index.yaml: planned_rfcs[{idx}] invalid {field} {val!r}"
+        )
+        return None
+    return val
+
+
+def _parse_planned_rfc(
+    entry: object,
+    idx: int,
+    active_rfcs: set[int],
+    seen_specs: set[str],
+    errors: list[str],
+) -> _PlannedRfc | None:
+    if not isinstance(entry, dict):
+        errors.append(f"Error in index.yaml: planned_rfcs[{idx}] must be a mapping")
+        return None
+    spec = _parse_planned_spec(entry, idx, active_rfcs, seen_specs, errors)
+    title = entry.get("title")
+    if not isinstance(title, str) or not title.strip():
+        errors.append(
+            f"Error in index.yaml: planned_rfcs[{idx}] missing non-empty 'title'"
+        )
+        title = None
+    track = _parse_planned_enum(entry, idx, "track", VALID_PLANNED_TRACKS, errors)
+    priority = _parse_planned_enum(
+        entry, idx, "priority", VALID_PLANNED_PRIORITIES, errors
+    )
+    state = _parse_planned_enum(entry, idx, "state", VALID_PLANNED_STATES, errors)
+    if (
+        priority is not None
+        and state is not None
+        and (priority == "out_of_scope") != (state == "out_of_scope")
+    ):
+        errors.append(
+            f"Error in index.yaml: planned_rfcs[{idx}] priority {priority!r} conflicts with state {state!r}"
+        )
+        return None
+    if (
+        spec is None
+        or title is None
+        or track is None
+        or priority is None
+        or state is None
+    ):
+        return None
+    blockers = _parse_planned_blocked_by(entry, idx, spec, state, errors)
+    if blockers is None:
+        return None
+    return _PlannedRfc(
+        spec=spec,
+        track=track,
+        priority=priority,
+        state=state,
+        blocked_by=blockers,
+    )
+
+
+def _audit_planned_rfcs(
+    raw_planned: object,
+    active_rfcs: set[int],
+    errors: list[str],
+) -> list[_PlannedRfc]:
+    if raw_planned is None:
+        return []
+    if not isinstance(raw_planned, list):
+        errors.append("Error in index.yaml: 'planned_rfcs' must be a list of mappings")
+        return []
+
+    planned: list[_PlannedRfc] = []
+    seen_specs: set[str] = set()
+    for idx, entry in enumerate(raw_planned):
+        parsed = _parse_planned_rfc(entry, idx, active_rfcs, seen_specs, errors)
+        if parsed is not None:
+            planned.append(parsed)
+    return planned
+
+
+def _print_planned_report(planned: list[_PlannedRfc]) -> None:
+    if not planned:
+        return
+    bar = "=" * 97
+    sep = "-" * 97
+    print()
+    print(bar)
+    print(
+        "                          Planned / Blocked RFCs (Roadmap)                                       "
+    )
+    print(bar)
+    print(
+        f"{'Priority':<12} | {'Track':<6} | {'State':<12} | {'Spec':<38} | {'Blocked By'}"
+    )
+    print(sep)
+    for item in planned:
+        blockers = ", ".join(item.blocked_by) if item.blocked_by else "-"
+        print(
+            f"{item.priority:<12} | {item.track:<6} | {item.state:<12} | {item.spec:<38} | {blockers}"
+        )
+    print(bar)
+
+
 def _print_unbacked_details(unbacked: list[_UnbackedReq]) -> None:
     print(f"\nUnbacked implemented/production_grade requirements ({len(unbacked)}):")
     if not unbacked:
@@ -970,6 +1150,12 @@ def main(argv: list[str] | None = None) -> int:
         overall.backed += stats.backed
 
     _print_report(all_stats, overall)
+    planned = _audit_planned_rfcs(
+        index_data.get("planned_rfcs") if isinstance(index_data, dict) else None,
+        {stats.rfc for stats in all_stats},
+        ctx.errors,
+    )
+    _print_planned_report(planned)
     if args.details:
         _print_unbacked_details(ctx.unbacked)
     _check_invariant_coverage(ctx)

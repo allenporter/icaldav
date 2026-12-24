@@ -22,6 +22,7 @@ def _write_repo(
     rfcs: list[dict[str, Any]],
     invariants: dict[str, dict[str, Any]],
     compliance_files: dict[str, str],
+    planned_rfcs: Any = None,
 ) -> Path:
     script_copy = root / "script" / "check-rfc-coverage"
     script_copy.parent.mkdir(parents=True, exist_ok=True)
@@ -44,8 +45,11 @@ def _write_repo(
                 "title": f"RFC {rfc_num}",
             }
         )
+    index_payload: dict[str, Any] = {"groundtruth_rfcs": index_entries}
+    if planned_rfcs is not None:
+        index_payload["planned_rfcs"] = planned_rfcs
     (status_dir / "index.yaml").write_text(
-        yaml.safe_dump({"groundtruth_rfcs": index_entries}), encoding="utf-8"
+        yaml.safe_dump(index_payload), encoding="utf-8"
     )
 
     inv_dir = root / "tests" / "spec" / "invariants"
@@ -622,6 +626,159 @@ def test_invalid_normative_section_metadata_rejected(
     )
     (tmp_path / "docs" / "rfcs" / "rfc4918.txt").write_text(
         _SAMPLE_RFC_TXT, encoding="utf-8"
+    )
+    res = _run(script)
+    assert res.returncode == 1
+    assert expected_error in res.stderr
+
+
+def test_planned_rfcs_rendered_without_affecting_coverage(tmp_path: Path) -> None:
+    """Valid `planned_rfcs` entries print in the roadmap table without altering coverage math."""
+    script = _write_repo(
+        tmp_path,
+        rfcs=[_rfc(4918, [_req("REQ-4918-1-1", invariants=["I-A-001"])])],
+        invariants={"I-A-001": _inv("I-A-001", "check_a", [4918])},
+        compliance_files={
+            "test_caldav_a_compliance.py": 'def test_a(): evaluate_raw("check_a")\n'
+        },
+        planned_rfcs=[
+            {
+                "spec": "RFC 8620",
+                "title": "JMAP Core",
+                "track": "jmap",
+                "priority": "p1",
+                "state": "ready",
+                "blocked_by": [],
+            },
+            {
+                "spec": "RFC 7265",
+                "title": "jCal",
+                "track": "caldav",
+                "priority": "p3",
+                "state": "blocked",
+                "blocked_by": ["ical: jCal codec"],
+            },
+        ],
+    )
+    res = _run(script)
+    assert res.returncode == 0, res.stderr
+    assert "Planned / Blocked RFCs (Roadmap)" in res.stdout
+    assert "RFC 8620" in res.stdout
+    assert "ical: jCal codec" in res.stdout
+    assert (
+        "(1/1 implemented REQs backed by specs, 1/1 spec invariants linked)"
+        in res.stdout
+    )
+
+
+@pytest.mark.parametrize(
+    ("planned_rfcs", "expected_error"),
+    [
+        ("not-a-list", "'planned_rfcs' must be a list"),
+        (
+            [
+                {
+                    "spec": "rfc4918",
+                    "title": "Duplicate Active",
+                    "track": "caldav",
+                    "priority": "p1",
+                    "state": "ready",
+                }
+            ],
+            "already in groundtruth_rfcs",
+        ),
+        (
+            [
+                {
+                    "spec": "RFC 8620",
+                    "title": "JMAP Core",
+                    "track": "jmap",
+                    "priority": "p1",
+                    "state": "ready",
+                },
+                {
+                    "spec": "rfc 8620",
+                    "title": "JMAP Core Duplicate",
+                    "track": "jmap",
+                    "priority": "p1",
+                    "state": "ready",
+                },
+            ],
+            "duplicate planned_rfcs spec 'rfc 8620'",
+        ),
+        (
+            [
+                {
+                    "spec": "RFC 8984",
+                    "title": "JSCalendar",
+                    "track": "jmap",
+                    "priority": "p2",
+                    "state": "blocked",
+                    "blocked_by": [],
+                }
+            ],
+            "has state 'blocked' without 'blocked_by'",
+        ),
+        (
+            [
+                {
+                    "spec": "RFC 8620",
+                    "title": "JMAP Core",
+                    "track": "jmap",
+                    "priority": "p1",
+                    "state": "ready",
+                    "blocked_by": ["ical: something"],
+                }
+            ],
+            "has state 'ready' with non-empty 'blocked_by'",
+        ),
+        (
+            [
+                {
+                    "spec": "RFC 6638",
+                    "title": "CalDAV Scheduling",
+                    "track": "caldav",
+                    "priority": "p1",
+                    "state": "out_of_scope",
+                }
+            ],
+            "priority 'p1' conflicts with state 'out_of_scope'",
+        ),
+        (
+            [
+                {
+                    "spec": "RFC 8620",
+                    "title": "JMAP Core",
+                    "track": "smtp",
+                    "priority": "p1",
+                    "state": "ready",
+                }
+            ],
+            "invalid track 'smtp'",
+        ),
+    ],
+    ids=[
+        "non-list",
+        "overlaps-groundtruth",
+        "duplicate-spec",
+        "blocked-without-blockers",
+        "ready-with-blockers",
+        "out-of-scope-mismatch",
+        "invalid-track",
+    ],
+)
+def test_invalid_planned_rfcs_rejected(
+    tmp_path: Path,
+    planned_rfcs: Any,
+    expected_error: str,
+) -> None:
+    """Malformed, duplicate, or inconsistent `planned_rfcs` entries fail validation."""
+    script = _write_repo(
+        tmp_path,
+        rfcs=[_rfc(4918, [_req("REQ-4918-1-1")])],
+        invariants={},
+        compliance_files={},
+        planned_rfcs=planned_rfcs,
     )
     res = _run(script)
     assert res.returncode == 1
