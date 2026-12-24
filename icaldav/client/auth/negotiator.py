@@ -1,16 +1,15 @@
-"""Authentication negotiation for CalDAV server discovery (RFC 7235)."""
+"""Authentication negotiation for CalDAV server discovery (RFC 9110 §11.6.1)."""
 
 from __future__ import annotations
 
 import logging
-import re
 from urllib.parse import urlparse
 
 import aiohttp
-from multidict import CIMultiDictProxy
 
 from icaldav.client.auth.models import AuthMethod, AuthScheme
 from icaldav.client.auth.oauth.config import discover_oauth_config
+from icaldav.client.exceptions import parse_www_authenticate
 from icaldav.xml.propfind import build_propfind_xml
 
 _LOGGER = logging.getLogger(__name__)
@@ -26,8 +25,6 @@ KNOWN_OAUTH_ISSUERS: dict[str, str] = {
     "p02-caldav.icloud.com": "",
     "p03-caldav.icloud.com": "",
 }
-
-_REALM_RE = re.compile(r'realm="([^"]*)"', re.IGNORECASE)
 
 
 async def probe_auth(url: str) -> list[AuthMethod]:
@@ -48,7 +45,13 @@ async def probe_auth(url: str) -> list[AuthMethod]:
             if resp.status != 401:
                 return [AuthMethod(scheme=AuthScheme.UNKNOWN)]
 
-            challenges = _parse_challenges(resp.headers)
+            parsed_challenges = parse_www_authenticate(
+                resp.headers.getall("WWW-Authenticate", [])
+            )
+            challenges = [
+                (challenge.scheme, challenge.params.get("realm"))
+                for challenge in parsed_challenges
+            ]
             if not challenges and hostname in KNOWN_OAUTH_ISSUERS:
                 challenges = [("Bearer", None)]
 
@@ -62,22 +65,6 @@ async def probe_auth(url: str) -> list[AuthMethod]:
     except aiohttp.ClientError:
         _LOGGER.exception("Connection error probing %s", url)
         raise
-
-
-def _parse_challenges(
-    headers: CIMultiDictProxy[str],
-) -> list[tuple[str, str | None]]:
-    """Extract (scheme, realm) pairs from WWW-Authenticate headers."""
-    results: list[tuple[str, str | None]] = []
-    for raw in headers.getall("WWW-Authenticate", []):
-        for part in re.split(r",\s*(?=[A-Z])", raw):
-            part = part.strip()
-            if not part:
-                continue
-            scheme = part.split(None, 1)[0]
-            realm_match = _REALM_RE.search(part)
-            results.append((scheme, realm_match.group(1) if realm_match else None))
-    return results
 
 
 async def _resolve_scheme(

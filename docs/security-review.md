@@ -26,9 +26,9 @@ The implementation follows modern OAuth 2.0 security standards (**RFC 6749**, **
 ### 2.2 CSRF & State Parameter Validation
 - **Specification:** RFC 6749 §10.12 (Cross-Site Request Forgery).
 - **Finding:** **[PASS] Cryptographic State Generation & Callback Verification**.
-  - `authorize_url()` generates a 256-bit cryptographically random `state` parameter using `secrets.token_urlsafe(32)` when callers omit `state`.
-  - `fetch_code_from_callback()` accepts `expected_state: str | None = None`, requires a single UTF-8 `state` query parameter matching via `secrets.compare_digest` (rejecting mismatches or duplicates with HTTP 400 without aborting the pending flow), rejects duplicate/conflicting `code` and `error` parameters, and guards `code_future.done()` against duplicate callbacks (HTTP 409).
-  - `icaldav auth oauth` always generates a fresh random `state` and passes it to both `authorize_url(..., state=state)` and `fetch_code_from_callback(..., expected_state=state)`. Direct library callers that omit `expected_state` skip state verification for backwards compatibility.
+  - `authorize_url()` generates a 256-bit cryptographically random `state` parameter using `secrets.token_urlsafe(32)` when callers omit `state`, and returns `(authorization_url, code_verifier, state)` so callers always receive the state value to verify.
+  - `fetch_code_from_callback()` requires `expected_state: str` (keyword-only), enforces a single UTF-8 `state` query parameter matching via `secrets.compare_digest` (rejecting mismatches or duplicates with HTTP 400 without aborting the pending flow), rejects duplicate/conflicting `code` and `error` parameters, raises `CalDavAuthError` on OAuth callback errors, and guards `code_future.done()` against duplicate callbacks (HTTP 409).
+  - `icaldav auth oauth` passes the `state` returned by `authorize_url(config)` directly to `fetch_code_from_callback(..., expected_state=state)`.
 
 ### 2.3 Local Callback Server Isolation & Lifetime
 - **Specification:** OAuth 2.0 for Native Apps (RFC 8252 §7.3 - Loopback Interface Redirect).
@@ -55,7 +55,7 @@ The implementation follows modern OAuth 2.0 security standards (**RFC 6749**, **
 
 | Status | Component | Action |
 | :--- | :--- | :--- |
-| **Resolved (#58)** | `fetch_code_from_callback` / `cli.py` | Validate a single `state` parameter with `secrets.compare_digest`, reject duplicate/conflicting `code`/`error` params, and guard `code_future.done()` (optional `expected_state` for direct callers; always enforced by CLI). |
+| **Resolved (#58, #211)** | `authorize_url` / `fetch_code_from_callback` / `cli.py` | Return generated `state` from `authorize_url()`, require `expected_state` in `fetch_code_from_callback()` with `secrets.compare_digest`, reject duplicate/conflicting `code`/`error` params, raise `CalDavAuthError` on callback errors, and guard `code_future.done()`. |
 | **Resolved (#58)** | `OAuthConfig` / `discover_oauth_config` / token requests | Enforce `https://` (or exact loopback `http://` for local testing) on `issuer_url`, `auth_uri`, and `token_uri`, forbid `https` -> `http` downgrade, and disable redirects on discovery GET and token POST. |
 
 ---

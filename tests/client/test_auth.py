@@ -429,7 +429,9 @@ def test_auth_store_does_not_overwrite_legacy_default_entry(tmp_path: Path) -> N
     assert raw["caldav.example.com"]["username"] == "alice"
 
 
-@pytest.mark.parametrize("default_url", ["", "default", "https://default"])
+@pytest.mark.parametrize(
+    "default_url", ["", "default", "https://default", "https://DEFAULT"]
+)
 def test_auth_store_default_key_collision(tmp_path: Path, default_url: str) -> None:
     """Test host_key == 'default' shares the 'default' slot in the current schema."""
     config_file = tmp_path / "auth.json"
@@ -449,8 +451,82 @@ def test_auth_store_default_key_collision(tmp_path: Path, default_url: str) -> N
     )
     raw = json.loads(config_file.read_text(encoding="utf-8"))
     assert raw["default"]["username"] == "other"
-    if default_url == "https://default":
-        assert auth_store.get_profile("https://default/calendars") is None
+
+
+@pytest.mark.parametrize("default_url", ["https://default", "https://DEFAULT"])
+def test_auth_store_default_host_collision_cleared_on_override(
+    tmp_path: Path, default_url: str
+) -> None:
+    """Test overriding 'default' clears lookup for an earlier https://default profile."""
+    config_file = tmp_path / "auth.json"
+    auth_store = AuthStore(config_file)
+
+    auth_store.save_profile(AuthProfile(server_url=default_url, username="colliding"))
+    auth_store.save_profile(
+        AuthProfile(server_url="https://other.example.com", username="other"),
+        set_default=True,
+    )
+    assert auth_store.get_profile("https://default/calendars") is None
+
+
+@pytest.mark.parametrize(
+    ("saved_url", "expected_key", "lookup_url", "update_url"),
+    [
+        (
+            "https://CalDAV.Example.COM:8443/cal",
+            "caldav.example.com:8443",
+            "HTTPS://caldav.example.com:8443/other",
+            "HTTPS://caldav.example.com:8443/updated",
+        ),
+        (
+            "https://[2001:DB8::1]:8443/cal",
+            "[2001:db8::1]:8443",
+            "HTTPS://[2001:db8::1]:8443/other",
+            "HTTPS://[2001:db8::1]:8443/updated",
+        ),
+    ],
+)
+def test_auth_store_lowercases_host_key_and_same_origin(
+    tmp_path: Path,
+    saved_url: str,
+    expected_key: str,
+    lookup_url: str,
+    update_url: str,
+) -> None:
+    """Test AuthStore lowercases host keys and matches origins case-insensitively."""
+    config_file = tmp_path / "auth.json"
+    auth_store = AuthStore(config_file)
+
+    auth_store.save_profile(
+        AuthProfile(server_url=saved_url, username="alice", password="old")
+    )
+    raw = json.loads(config_file.read_text(encoding="utf-8"))
+    assert set(raw) == {expected_key, "default"}
+
+    matched = auth_store.get_profile(lookup_url)
+    assert matched is not None
+    assert matched.username == "alice"
+
+    auth_store.save_profile(
+        AuthProfile(server_url=update_url, username="alice", password="new")
+    )
+    raw = json.loads(config_file.read_text(encoding="utf-8"))
+    assert raw["default"]["password"] == "new"
+    assert raw[expected_key]["password"] == "new"
+
+
+def test_auth_store_preserves_userinfo_case_in_host_key(tmp_path: Path) -> None:
+    """Test host normalization lowercases only the host, preserving userinfo case."""
+    config_file = tmp_path / "auth.json"
+    auth_store = AuthStore(config_file)
+
+    auth_store.save_profile(
+        AuthProfile(server_url="https://Alice@CalDAV.Example.COM", username="alice")
+    )
+    raw = json.loads(config_file.read_text(encoding="utf-8"))
+    assert "Alice@caldav.example.com" in raw
+    assert auth_store.get_profile("https://Alice@caldav.example.com/cal") is not None
+    assert auth_store.get_profile("https://alice@caldav.example.com/cal") is None
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX mode semantics")

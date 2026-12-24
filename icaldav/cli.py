@@ -47,7 +47,6 @@ RFC References:
 import argparse
 import asyncio
 import os
-import secrets
 import sys
 import urllib.parse
 import webbrowser
@@ -371,8 +370,7 @@ async def _auth_oauth(args: argparse.Namespace) -> int:
     if config is None:
         return 1
 
-    state = secrets.token_urlsafe(32)
-    auth_url, code_verifier = authorize_url(config, state=state)
+    auth_url, code_verifier, state = authorize_url(config)
 
     print("\nOpening browser for authorization...")
     print(f"If the browser doesn't open, visit:\n  {auth_url}\n")

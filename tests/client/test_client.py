@@ -22,7 +22,12 @@ from icaldav.client.auth import (
     OAuthAuth,
 )
 from icaldav.client.client import CalDavClient
-from icaldav.client.exceptions import CalDavAuthError, CalDavError
+from icaldav.client.exceptions import (
+    AuthChallenge,
+    CalDavAuthError,
+    CalDavError,
+    parse_www_authenticate,
+)
 from icaldav.engine.models import ReportMultiStatus, ReportResource
 from icaldav.server.router import create_app
 from icaldav.store.memory import MemoryStore
@@ -74,7 +79,135 @@ async def test_client_auth_error_challenge_parsing() -> None:
         assert err.status == 401
         assert err.url == url
         assert len(err.challenges) > 0
-        assert "Basic" in err.parse_schemes(err.challenges)
+        assert err.parse_schemes(err.challenges) == ["Basic", "Bearer"]
+
+
+@pytest.mark.parametrize(
+    ("headers", "expected"),
+    [
+        (
+            ['basic realm="Acme, Inc", bearer realm="OAuth, v2"'],
+            [
+                AuthChallenge("basic", {"realm": "Acme, Inc"}),
+                AuthChallenge("bearer", {"realm": "OAuth, v2"}),
+            ],
+        ),
+        (
+            ['Basic realm="a\\"b\\\\c, Negotiate"'],
+            [AuthChallenge("Basic", {"realm": 'a"b\\c, Negotiate'})],
+        ),
+        (
+            ['Basic realm = Acme , Error = "bad", Stale=true'],
+            [
+                AuthChallenge(
+                    "Basic", {"realm": "Acme", "error": "bad", "stale": "true"}
+                )
+            ],
+        ),
+        (
+            ['Basic realm="first", REALM="second"'],
+            [AuthChallenge("Basic", {"realm": "first"})],
+        ),
+        (
+            ['Negotiate, Basic realm="a", Digest, Bearer realm="b"'],
+            [
+                AuthChallenge("Negotiate", {}),
+                AuthChallenge("Basic", {"realm": "a"}),
+                AuthChallenge("Digest", {}),
+                AuthChallenge("Bearer", {"realm": "b"}),
+            ],
+        ),
+        (
+            ['Bearer realm="one"', 'Bearer realm="two"'],
+            [
+                AuthChallenge("Bearer", {"realm": "one"}),
+                AuthChallenge("Bearer", {"realm": "two"}),
+            ],
+        ),
+        (
+            ["Basic YII="],
+            [AuthChallenge("Basic", {}, token="YII=")],
+        ),
+        (
+            ["Basic YII= , Negotiate"],
+            [
+                AuthChallenge("Basic", {}, token="YII="),
+                AuthChallenge("Negotiate", {}),
+            ],
+        ),
+        (
+            ['Basic realm="a", Bearer token68=='],
+            [
+                AuthChallenge("Basic", {"realm": "a"}),
+                AuthChallenge("Bearer", {}, token="token68=="),
+            ],
+        ),
+        (
+            ["Basic a=b"],
+            [AuthChallenge("Basic", {"a": "b"})],
+        ),
+        (
+            ["Negotiate abcdef"],
+            [AuthChallenge("Negotiate", {}, token="abcdef")],
+        ),
+        (
+            ["Negotiate, abcdef"],
+            [AuthChallenge("Negotiate", {}), AuthChallenge("abcdef", {})],
+        ),
+        (
+            [", ,", ' , Basic realm="a", , charset="UTF-8" , '],
+            [AuthChallenge("Basic", {"realm": "a", "charset": "UTF-8"})],
+        ),
+        (['Basic realm="unterminated'], []),
+        (['Basic realm="abc\\'], []),
+        # Per RFC 9110 §11.2, "realm=" is valid token68 syntax (unlike "realm =").
+        (["Basic realm="], [AuthChallenge("Basic", {}, token="realm=")]),
+        (["Basic realm ="], []),
+        (["Basic =bad"], []),
+        (['Basic realm="a" junk'], []),
+        (["Bearer token==extra"], []),
+        (['Basic realm="a\nb"'], []),
+        (
+            ['Basic realm="a", Basic realm="b"'],
+            [
+                AuthChallenge("Basic", {"realm": "a"}),
+                AuthChallenge("Basic", {"realm": "b"}),
+            ],
+        ),
+        (
+            [
+                'Newauth realm="apps", type=1, title="Login to \\"apps\\"", Basic realm="simple"'
+            ],
+            [
+                AuthChallenge(
+                    "Newauth",
+                    {"realm": "apps", "type": "1", "title": 'Login to "apps"'},
+                ),
+                AuthChallenge("Basic", {"realm": "simple"}),
+            ],
+        ),
+        (
+            ['Basic realm="caf\xe9\t!"'],
+            [AuthChallenge("Basic", {"realm": "caf\xe9\t!"})],
+        ),
+        (['Basic\trealm="a"'], []),
+        (['Basic realm="a\x7fb"'], []),
+        (['Basic realm="a\x00b"'], []),
+        (['Basic =bad, Bearer realm="ok"'], [AuthChallenge("Bearer", {"realm": "ok"})]),
+    ],
+)
+def test_parse_www_authenticate(
+    headers: list[str], expected: list[AuthChallenge]
+) -> None:
+    """Test RFC 9110 WWW-Authenticate challenge parsing across valid and malformed inputs."""
+    assert parse_www_authenticate(headers) == expected
+
+
+def test_caldav_auth_error_parse_schemes_deduplicates_title_case() -> None:
+    """Test parse_schemes deduplicates schemes in first-seen order using title case."""
+    assert CalDavAuthError.parse_schemes(
+        ['basic realm="a", BASIC realm="b", bearer realm="c", negotiate']
+    ) == ["Basic", "Bearer", "Negotiate"]
 
 
 @pytest.mark.asyncio

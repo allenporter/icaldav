@@ -76,7 +76,7 @@ Below is the verified behavioral matrix compiled from live protocol testing agai
 ### Quirk B: Multi-Challenge Header Formatting
 - **Affected Server:** Fastmail (`caldav.fastmail.com`).
 - **Behavior:** Sends multiple challenge schemes inside a single `WWW-Authenticate` header line (e.g. `WWW-Authenticate: Basic realm="caldav.fastmail.com", Bearer`).
-- **Handling in `icaldav`:** `AuthNegotiator._parse_challenges()` uses regex splitting on unquoted commas (`,\s*(?=[A-Z])`) to extract all schemes independently.
+- **Handling in `icaldav`:** `parse_www_authenticate()` (RFC 9110 §11.6.1) parses combined and separate `WWW-Authenticate` headers, respecting quoted strings, escapes, and case-insensitive schemes.
 
 ### Quirk C: Root URL vs Collection Path
 - **Affected Server:** Fastmail, Nextcloud.

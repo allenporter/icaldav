@@ -1,6 +1,7 @@
 """Unit tests for OAuth 2.0 authorization support."""
 
 import asyncio
+import inspect
 import socket
 import time
 import urllib.parse
@@ -28,6 +29,7 @@ from icaldav.client.auth.oauth import (
     refresh_token,
 )
 from icaldav.client.auth.oauth.config import validate_oauth_endpoint
+from icaldav.client.exceptions import CalDavAuthError
 
 
 def test_oauth_config_google() -> None:
@@ -90,7 +92,8 @@ def test_authorize_url_pkce() -> None:
         redirect_uri="http://localhost:8088",
         scopes=["calendar.read", "calendar.write"],
     )
-    url, code_verifier = authorize_url(config, state="test-state")
+    url, code_verifier, state = authorize_url(config, state="test-state")
+    assert state == "test-state"
 
     parsed = urllib.parse.urlparse(url)
     params = urllib.parse.parse_qs(parsed.query)
@@ -362,7 +365,8 @@ def test_authorize_url_edge_cases() -> None:
         token_uri="https://auth.example.com/token",
         scopes=[],
     )
-    url, _verifier = authorize_url(config, state="s1")
+    url, _verifier, state = authorize_url(config, state="s1")
+    assert state == "s1"
     parsed = urllib.parse.urlsplit(url)
     params = urllib.parse.parse_qs(parsed.query)
     assert "??" not in url
@@ -630,17 +634,55 @@ async def test_fetch_code_from_callback_duplicate_request_returns_409() -> None:
         assert await task == "first"
 
 
-async def test_fetch_code_from_callback_without_expected_state() -> None:
-    """Test omitting expected_state remains backwards compatible for direct callers."""
+def test_authorize_url_generates_and_returns_state() -> None:
+    """Test authorize_url() generates and returns a state matching the URL query."""
+    config = OAuthConfig(
+        client_id="cid",
+        client_secret="csecret",
+        auth_uri="https://auth.example.com/authorize",
+        token_uri="https://auth.example.com/token",
+    )
+    url, _verifier, state = authorize_url(config)
+    params = urllib.parse.parse_qs(urllib.parse.urlsplit(url).query)
+    assert state
+    assert params["state"] == [state]
+
+
+def test_fetch_code_from_callback_requires_expected_state() -> None:
+    """Test expected_state is a required keyword-only parameter."""
+    param = inspect.signature(fetch_code_from_callback).parameters["expected_state"]
+    assert param.kind is inspect.Parameter.KEYWORD_ONLY
+    assert param.default is inspect.Parameter.empty
+
+
+@pytest.mark.parametrize(
+    ("error", "expected_status"),
+    [
+        ("access_denied", 403),
+        ("server_error", 401),
+    ],
+)
+async def test_fetch_code_from_callback_error_raises_caldav_auth_error(
+    error: str, expected_status: int
+) -> None:
+    """Test OAuth callback error redirects raise CalDavAuthError without leaking state."""
     port = _unused_port()
-    task = asyncio.create_task(fetch_code_from_callback(port=port, timeout=5.0))
+    task = asyncio.create_task(
+        fetch_code_from_callback(port=port, timeout=5.0, expected_state="s1")
+    )
     await _wait_for_callback_server(port)
     async with (
         aiohttp.ClientSession() as client,
-        client.get(f"http://localhost:{port}/?code=compat-code") as resp,
+        client.get(f"http://localhost:{port}/?error={error}&state=s1") as resp,
     ):
         assert resp.status == 200
-    assert await task == "compat-code"
+    with pytest.raises(CalDavAuthError) as exc_info:
+        await task
+    err = exc_info.value
+    assert err.status == expected_status
+    assert err.url == f"http://localhost:{port}/"
+    assert str(err) == f"OAuth error: {error}"
+    assert err.challenges == []
 
 
 @pytest.mark.parametrize(
