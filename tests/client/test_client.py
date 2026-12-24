@@ -193,6 +193,11 @@ async def test_client_auth_error_challenge_parsing() -> None:
         (['Basic\trealm="a"'], []),
         (['Basic realm="a\x7fb"'], []),
         (['Basic realm="a\x00b"'], []),
+        (["Basic foo!bar"], []),
+        (
+            ['Basic realm="a", =bad'],
+            [AuthChallenge("Basic", {"realm": "a"})],
+        ),
         (['Basic =bad, Bearer realm="ok"'], [AuthChallenge("Bearer", {"realm": "ok"})]),
     ],
 )

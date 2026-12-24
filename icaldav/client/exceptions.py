@@ -138,7 +138,7 @@ def _read_auth_params(header: str, pos: int) -> tuple[dict[str, str], int] | Non
     """Parse one or more comma-separated auth-params until a new challenge or end."""
     params: dict[str, str] = {}
     n = len(header)
-    while pos < n:
+    while True:
         name_match = _TCHAR_RE.match(header, pos)
         if name_match is None:
             return None
@@ -159,7 +159,6 @@ def _read_auth_params(header: str, pos: int) -> tuple[dict[str, str], int] | Non
         pos = _skip_empty_list_items(header, pos)
         if pos >= n or not _starts_auth_param(header, pos):
             return (params, pos)
-    return (params, pos)
 
 
 def _parse_single_challenge(header: str, pos: int) -> tuple[AuthChallenge | None, int]:
