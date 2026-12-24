@@ -12,6 +12,7 @@ from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 
+import aiohttp
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
@@ -22,12 +23,24 @@ from icaldav.client.sync import (
     CalDavSyncManager,
     SyncPath,
 )
-from icaldav.engine.models import ReportMultiStatus, ReportResource
+from icaldav.engine.models import (
+    PropstatBlock,
+    ReportMultiStatus,
+    ReportResource,
+    WebDavMultiStatus,
+    WebDavResourceStatus,
+)
 from icaldav.server.router import create_app
 from icaldav.store.cache import MemorySyncCache
 from icaldav.store.memory import MemoryStore
-from icaldav.store.types import ResourcePath
-from icaldav.xml.report import build_report_response, parse_sync_collection
+from icaldav.store.types import CalendarResource, PropertyTag, ResourcePath
+from icaldav.xml.namespaces import DAV, DavProp
+from icaldav.xml.propfind import build_propfind_response_xml
+from icaldav.xml.report import (
+    build_report_response,
+    parse_calendar_multiget,
+    parse_sync_collection,
+)
 
 SAMPLE_ICS_1 = """BEGIN:VCALENDAR
 VERSION:2.0
@@ -449,3 +462,345 @@ async def test_sync_manager_handles_507_pagination() -> None:
     assert result.sync_token == "https://example.com/sync/2"
     assert await local_store.get_sync_token("/work") == "https://example.com/sync/2"
     assert len(await local_store.get_resources("/work")) == 2
+
+
+@asynccontextmanager
+async def _serve_sync_manager(
+    app: web.Application,
+    local_store: MemorySyncCache,
+) -> AsyncGenerator[CalDavSyncManager]:
+    """Mount an aiohttp app on an ephemeral TestServer and yield a bound CalDavSyncManager."""
+    async with (
+        TestServer(app) as server,
+        TestClient(server) as test_http_client,
+        CalDavClient(session=test_http_client.session) as client,
+    ):
+        yield CalDavSyncManager(client, str(server.make_url("/work/")), local_store)
+
+
+def _propfind_xml(
+    *,
+    collections: tuple[str, ...] = (),
+    resources: tuple[tuple[str, str], ...] = (),
+) -> bytes:
+    """Build a minimal 207 PROPFIND response for collection and ETag resource entries."""
+    responses = [
+        WebDavResourceStatus(
+            href=href,
+            propstats=[
+                PropstatBlock(
+                    status_code=200,
+                    properties={
+                        PropertyTag(DAV, DavProp.RESOURCETYPE): [
+                            "collection",
+                            "calendar",
+                        ]
+                    },
+                )
+            ],
+        )
+        for href in collections
+    ] + [
+        WebDavResourceStatus(
+            href=href,
+            propstats=[
+                PropstatBlock(
+                    status_code=200,
+                    properties={PropertyTag(DAV, DavProp.GETETAG): etag},
+                )
+            ],
+        )
+        for href, etag in resources
+    ]
+    return build_propfind_response_xml(WebDavMultiStatus(responses=responses))
+
+
+async def test_sync_collection_multiget_preserves_raw_href_and_skips_unmodified() -> (
+    None
+):
+    """ETag-only sync-collection entries forward raw hrefs to multiget and skip unchanged items."""
+    multiget_hrefs: list[list[str]] = []
+
+    async def handle_report(request: web.Request) -> web.Response:
+        raw_body = await request.read()
+        if b"calendar-multiget" in raw_body:
+            multiget_hrefs.append(parse_calendar_multiget(raw_body).hrefs)
+            ms = ReportMultiStatus(
+                responses=[
+                    ReportResource(
+                        href="/work/my%20event.ics", etag="e1", ics_data=SAMPLE_ICS_1
+                    )
+                ]
+            )
+        else:
+            ms = ReportMultiStatus(
+                responses=[
+                    ReportResource(href="/work/my%20event.ics", etag="e1"),
+                    ReportResource(href="/work/same.ics", etag="same"),
+                ],
+                sync_token="https://example.com/sync/1",
+            )
+        return web.Response(
+            status=207, body=build_report_response(ms), content_type="application/xml"
+        )
+
+    app = web.Application()
+    app.router.add_route("REPORT", "/work/", handle_report)
+    local_store = MemorySyncCache()
+    await local_store.save_resource(
+        CalendarResource(
+            path=ResourcePath.parse("/work/same.ics"),
+            etag="same",
+            ics_data=SAMPLE_ICS_2,
+        )
+    )
+
+    async with _serve_sync_manager(app, local_store) as sync_mgr:
+        result = await sync_mgr.sync()
+
+    assert multiget_hrefs == [["/work/my%20event.ics"]]
+    assert result.path_used == SyncPath.RFC_6578
+    assert result.added == 1
+    assert result.updated == 0
+    assert result.deleted == 0
+    assert result.unmodified == 1
+    stored = await local_store.get_resource("/work/my event.ics")
+    assert stored is not None
+    assert stored.etag == "e1"
+
+
+async def test_etag_diff_multiget_preserves_raw_href_and_skips_unmodified() -> None:
+    """ETag diff forwards raw PROPFIND hrefs to multiget, skips unchanged items, and deletes missing."""
+    multiget_hrefs: list[list[str]] = []
+
+    async def handle_propfind(_request: web.Request) -> web.Response:
+        body = _propfind_xml(
+            collections=("/work/",),
+            resources=(("/work/my%20event.ics", "e1"), ("/work/same.ics", "same")),
+        )
+        return web.Response(status=207, body=body, content_type="application/xml")
+
+    async def handle_report(request: web.Request) -> web.Response:
+        multiget_hrefs.append(parse_calendar_multiget(await request.read()).hrefs)
+        ms = ReportMultiStatus(
+            responses=[
+                ReportResource(
+                    href="/work/my%20event.ics", etag="e1", ics_data=SAMPLE_ICS_1
+                )
+            ]
+        )
+        return web.Response(
+            status=207, body=build_report_response(ms), content_type="application/xml"
+        )
+
+    app = web.Application()
+    app.router.add_route("PROPFIND", "/work/", handle_propfind)
+    app.router.add_route("REPORT", "/work/", handle_report)
+    local_store = MemorySyncCache()
+    await local_store.save_resource(
+        CalendarResource(
+            path=ResourcePath.parse("/work/same.ics"),
+            etag="same",
+            ics_data=SAMPLE_ICS_2,
+        )
+    )
+    await local_store.save_resource(
+        CalendarResource(
+            path=ResourcePath.parse("/work/deleted.ics"),
+            etag="old",
+            ics_data=SAMPLE_ICS_2,
+        )
+    )
+
+    async with _serve_sync_manager(app, local_store) as sync_mgr:
+        result = await sync_mgr.sync(force_full_sync=True)
+
+    assert multiget_hrefs == [["/work/my%20event.ics"]]
+    assert result.path_used == SyncPath.ETAG_DIFF
+    assert result.added == 1
+    assert result.updated == 0
+    assert result.deleted == 1
+    assert result.unmodified == 1
+    stored = await local_store.get_resource("/work/my event.ics")
+    assert stored is not None
+    assert stored.etag == "e1"
+    assert await local_store.get_resource("/work/deleted.ics") is None
+
+
+async def test_etag_diff_counts_reverted_etag_as_unmodified() -> None:
+    """When multiget returns the cached ETag after PROPFIND saw a new one, count unmodified."""
+
+    async def handle_propfind(_request: web.Request) -> web.Response:
+        body = _propfind_xml(resources=(("/work/e1.ics", "e2"),))
+        return web.Response(status=207, body=body, content_type="application/xml")
+
+    async def handle_report(_request: web.Request) -> web.Response:
+        ms = ReportMultiStatus(
+            responses=[
+                ReportResource(href="/work/e1.ics", etag="e1", ics_data=SAMPLE_ICS_1)
+            ]
+        )
+        return web.Response(
+            status=207, body=build_report_response(ms), content_type="application/xml"
+        )
+
+    app = web.Application()
+    app.router.add_route("PROPFIND", "/work/", handle_propfind)
+    app.router.add_route("REPORT", "/work/", handle_report)
+    local_store = MemorySyncCache()
+    await local_store.save_resource(
+        CalendarResource(
+            path=ResourcePath.parse("/work/e1.ics"), etag="e1", ics_data=SAMPLE_ICS_1
+        )
+    )
+
+    async with _serve_sync_manager(app, local_store) as sync_mgr:
+        result = await sync_mgr.sync(force_full_sync=True)
+
+    assert result.added == 0
+    assert result.updated == 0
+    assert result.deleted == 0
+    assert result.unmodified == 1
+
+
+async def test_sync_collection_deduplicates_paginated_hrefs() -> None:
+    """Duplicate canonical hrefs across 507 pages use last-wins and avoid redundant multiget."""
+    multiget_calls = 0
+
+    async def handle_report(request: web.Request) -> web.Response:
+        nonlocal multiget_calls
+        raw_body = await request.read()
+        if b"calendar-multiget" in raw_body:
+            multiget_calls += 1
+            return web.Response(status=500, text="unexpected multiget")
+
+        tok = parse_sync_collection(raw_body).sync_token
+        if tok == "":
+            ms = ReportMultiStatus(
+                responses=[ReportResource(href="/work/e1.ics", etag="e1")],
+                sync_token="https://example.com/sync/1",
+                has_more=True,
+                collection_href="/work/",
+            )
+        else:
+            ms = ReportMultiStatus(
+                responses=[
+                    ReportResource(
+                        href="/work/e1.ics", etag="e2", ics_data=SAMPLE_ICS_2
+                    )
+                ],
+                sync_token="https://example.com/sync/2",
+            )
+        return web.Response(
+            status=207, body=build_report_response(ms), content_type="application/xml"
+        )
+
+    app = web.Application()
+    app.router.add_route("REPORT", "/work/", handle_report)
+    local_store = MemorySyncCache()
+
+    async with _serve_sync_manager(app, local_store) as sync_mgr:
+        result = await sync_mgr.sync()
+
+    assert multiget_calls == 0
+    assert result.added == 1
+    assert result.updated == 0
+    assert result.unmodified == 0
+    stored = await local_store.get_resource("/work/e1.ics")
+    assert stored is not None
+    assert stored.etag == "e2"
+    assert stored.ics_data == SAMPLE_ICS_2
+
+
+class _FailingSyncCache(MemorySyncCache):
+    """SyncCache test double that fails a configured write operation."""
+
+    def __init__(self, *, fail_save: bool = False, fail_delete: bool = False) -> None:
+        super().__init__()
+        self._fail_save = fail_save
+        self._fail_delete = fail_delete
+
+    async def save_resource(self, resource: CalendarResource) -> None:
+        if self._fail_save:
+            raise RuntimeError("disk full")
+        await super().save_resource(resource)
+
+    async def delete_resource(self, path: ResourcePath | str) -> bool:
+        if self._fail_delete:
+            raise RuntimeError("disk full")
+        return await super().delete_resource(path)
+
+
+async def test_sync_collection_clears_token_on_save_failure() -> None:
+    """A save_resource failure clears the stored sync token and propagates the error."""
+
+    async def handle_report(_request: web.Request) -> web.Response:
+        ms = ReportMultiStatus(
+            responses=[
+                ReportResource(href="/work/e1.ics", etag="e1", ics_data=SAMPLE_ICS_1)
+            ],
+            sync_token="https://example.com/sync/2",
+        )
+        return web.Response(
+            status=207, body=build_report_response(ms), content_type="application/xml"
+        )
+
+    app = web.Application()
+    app.router.add_route("REPORT", "/work/", handle_report)
+    local_store = _FailingSyncCache(fail_save=True)
+    await local_store.set_sync_token("/work", "https://example.com/sync/1")
+
+    async with _serve_sync_manager(app, local_store) as sync_mgr:
+        with pytest.raises(RuntimeError, match="disk full"):
+            await sync_mgr.sync()
+
+    assert await local_store.get_sync_token("/work") is None
+
+
+async def test_etag_diff_clears_token_on_delete_failure() -> None:
+    """A delete_resource failure during ETag diff clears the stored sync token and propagates."""
+
+    async def handle_propfind(_request: web.Request) -> web.Response:
+        body = _propfind_xml(collections=("/work/",))
+        return web.Response(status=207, body=body, content_type="application/xml")
+
+    app = web.Application()
+    app.router.add_route("PROPFIND", "/work/", handle_propfind)
+    local_store = _FailingSyncCache(fail_delete=True)
+    await local_store.save_resource(
+        CalendarResource(
+            path=ResourcePath.parse("/work/stale.ics"),
+            etag="old",
+            ics_data=SAMPLE_ICS_1,
+        )
+    )
+    await local_store.set_sync_token("/work", "https://example.com/sync/1")
+
+    async with _serve_sync_manager(app, local_store) as sync_mgr:
+        with pytest.raises(RuntimeError, match="disk full"):
+            await sync_mgr.sync(force_full_sync=True)
+
+    assert await local_store.get_sync_token("/work") is None
+
+
+async def test_etag_diff_preserves_token_on_multiget_failure() -> None:
+    """A pre-write calendar-multiget failure leaves the stored sync token intact."""
+
+    async def handle_propfind(_request: web.Request) -> web.Response:
+        body = _propfind_xml(resources=(("/work/event1.ics", "e1"),))
+        return web.Response(status=207, body=body, content_type="application/xml")
+
+    async def handle_report(_request: web.Request) -> web.Response:
+        return web.Response(status=503, text="temporarily unavailable")
+
+    app = web.Application()
+    app.router.add_route("PROPFIND", "/work/", handle_propfind)
+    app.router.add_route("REPORT", "/work/", handle_report)
+    local_store = MemorySyncCache()
+    await local_store.set_sync_token("/work", "https://example.com/sync/1")
+
+    async with _serve_sync_manager(app, local_store) as sync_mgr:
+        with pytest.raises(aiohttp.ClientResponseError):
+            await sync_mgr.sync(force_full_sync=True)
+
+    assert await local_store.get_sync_token("/work") == "https://example.com/sync/1"
