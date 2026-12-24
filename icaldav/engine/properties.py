@@ -105,9 +105,7 @@ def _principal_subject(ctx: ResourceTarget) -> PrincipalInfo | None:
 
 
 def _resolve_owner(ctx: ResourceTarget) -> str:
-    if ctx.owner_href is not None:
-        return ctx.owner_href
-    return ctx.current_user_principal
+    return ctx.owner_href or ""
 
 
 def _resolve_acl(ctx: ResourceTarget) -> list[AccessControlEntry]:
@@ -345,7 +343,7 @@ async def _load_resource_target(
     canonical_href: str,
     *,
     caller: PrincipalInfo | None,
-    owner_href: str,
+    owner_href: str | None,
     max_resource_size: int | None,
     acl_json: str | None,
     require_existing_collection: bool,
@@ -429,7 +427,7 @@ async def _build_target_context(
     principal_store: PrincipalStore,
     href: str,
     principal: PrincipalInfo | None,
-    owner_href: str,
+    owner_href: str | None,
     max_resource_size: int | None,
     *,
     include_locks: bool,
@@ -461,14 +459,13 @@ async def evaluate_propfind(
     principal_store: PrincipalStore,
     query: PropfindQuery,
     *,
+    owner_href: str | None = None,
     max_resource_size: int | None = None,
     allowed_child_hrefs: Collection[str] | None = None,
     resources: Sequence[CalendarResource] | None = None,
 ) -> WebDavMultiStatus:
     """Perform a logical WebDAV PROPFIND query against the storage layer."""
     principal = await _safe_get_principal(principal_store, query.user_id)
-    default_principal = await principal_store.get_principal(None)
-    owner_href = default_principal.principal_path
 
     include_locks = (
         query.requested_props is None or _LOCKDISCOVERY_TAG in query.requested_props
@@ -518,10 +515,11 @@ async def evaluate_propfind(
 async def evaluate_principal_search(
     principal_store: PrincipalStore,
     query: PrincipalSearchQuery,
+    *,
+    owner_href: str | None = None,
 ) -> WebDavMultiStatus:
     """Search principals directory matching criteria, mapping to WebDavMultiStatus."""
     caller = await _safe_get_principal(principal_store, query.user_id)
-    owner_href = (await principal_store.get_principal(None)).principal_path
     principals: list[PrincipalInfo] = []
     match_terms = [c.match for c in query.criteria if c.match]
 
@@ -628,7 +626,7 @@ class _ExpandState:
     principal_store: PrincipalStore
     caller_known: bool
     caller: PrincipalInfo | None
-    owner_href: str
+    owner_href: str | None
     max_resource_size: int | None
     origin: tuple[str, str, int] | None
     include_locks: bool = False
@@ -849,6 +847,7 @@ async def evaluate_expand_property(
     principal_store: PrincipalStore,
     query: ExpandPropertyQuery,
     *,
+    owner_href: str | None = None,
     max_resource_size: int | None = None,
     origin: tuple[str, str, int] | None = None,
     resources: Sequence[CalendarResource] | None = None,
@@ -857,7 +856,6 @@ async def evaluate_expand_property(
     caller_known, caller = await _resolve_caller_principal(
         principal_store, query.user_id
     )
-    owner_href = (await principal_store.get_principal(None)).principal_path
     canonical_href = _canonicalize_local_path(query.href)
     if canonical_href is None:
         raise FileNotFoundError(f"Resource not found: {query.href}")

@@ -16,6 +16,7 @@ from icaldav.server.access import (
     check_privileges,
     current_user,
     filter_hrefs_by_privileges,
+    resolve_owner_href,
 )
 from icaldav.server.context import ServerContext
 from icaldav.server.http import parse_depth_header, resource_path, xml_response
@@ -70,11 +71,13 @@ class PropfindHandler:
             requested_props=requested_props,
             user_id=current_user(request),
         )
+        owner_href = await resolve_owner_href(self.ctx)
         try:
             multistatus = await evaluate_propfind(
                 self.ctx.store,
                 self.ctx.principal_store,
                 query,
+                owner_href=owner_href,
                 max_resource_size=self.ctx.max_resource_size,
                 resources=child_resources,
             )

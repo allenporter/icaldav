@@ -52,8 +52,8 @@ class PrincipalStore(Protocol):
         metadata lookup—resolving an authenticated `user_id` string into its corresponding PrincipalInfo.
     """
 
-    async def get_principal(self, user_id: str | None = None) -> PrincipalInfo:
-        """Resolve PrincipalInfo for a given user_id or return the default principal."""
+    async def get_principal(self, user_id: str) -> PrincipalInfo:
+        """Resolve PrincipalInfo for a given user_id."""
         ...
 
     async def search_principals(self, match_str: str) -> list[PrincipalInfo]:

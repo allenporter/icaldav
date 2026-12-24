@@ -297,7 +297,7 @@ async def test_report_malformed_principal_search_and_multiget_return_400() -> No
     """Malformed XML in principal-property-search and calendar-multiget returns 400, not 500."""
     store = MemoryStore()
     await store.create_collection("/work")
-    router = CalDavRouter(store)
+    router = CalDavRouter(store, default_user="user")
     req = make_mocked_request("REPORT", "/work/")
     req[USER_REQUEST_KEY] = "user"
 
@@ -607,7 +607,12 @@ async def test_report_free_busy_oversized_range_preserves_acl_404_opacity() -> N
     auth = HttpAuthConfig(
         bearer_verifier=dict_bearer_verifier({"tok-alice": "alice", "tok-bob": "bob"})
     )
-    app = create_app(store, principal_store=p_store, auth=auth)
+    app = create_app(
+        store,
+        principal_store=p_store,
+        auth=auth,
+        owner_href="/principals/alice/",
+    )
     fb_wide = (
         b'<C:free-busy-query xmlns:C="urn:ietf:params:xml:ns:caldav">'
         b'<C:time-range start="20200101T000000Z" end="20300101T000000Z"/>'

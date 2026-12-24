@@ -33,10 +33,26 @@ def collection_href(coll: CollectionPath) -> str:
     return f"{coll.canonical}/"
 
 
+async def resolve_owner_href(ctx: ServerContext) -> str | None:
+    """Return the configured owner principal path, falling back to `ctx.default_user`."""
+    if ctx.owner_href is not None:
+        return ctx.owner_href
+    if ctx.default_user is None:
+        return None
+    try:
+        return (
+            await ctx.principal_store.get_principal(ctx.default_user)
+        ).principal_path
+    except KeyError:
+        return None
+
+
 async def _resolve_principal_hrefs(
     principal_store: PrincipalStore,
     user_id: str | None,
-) -> tuple[str, str | None] | None:
+    *,
+    owner_href: str | None,
+) -> tuple[str | None, str | None] | None:
     """Resolve `(owner_href, caller_href)` once per request or listing.
 
     - Unauthenticated requests (`user_id is None` or blank) return
@@ -46,7 +62,6 @@ async def _resolve_principal_hrefs(
       `principal_store` return `None` so callers are rejected fail-closed
       instead of falling back to `DAV:unauthenticated`.
     """
-    owner_href = (await principal_store.get_principal(None)).principal_path
     if not user_id or not user_id.strip():
         return owner_href, None
     try:
@@ -62,28 +77,31 @@ async def resolve_effective_privileges(
     resource_path: str,
     user_id: str | None,
     *,
-    principal_hrefs: tuple[str, str | None] | None = None,
+    owner_href: str | None = None,
+    principal_hrefs: tuple[str | None, str | None] | None = None,
 ) -> set[PropertyTag]:
     """Evaluate effective non-abstract privileges for `user_id` on `resource_path`."""
     resolved = (
         principal_hrefs
         if principal_hrefs is not None
-        else await _resolve_principal_hrefs(principal_store, user_id)
+        else await _resolve_principal_hrefs(
+            principal_store, user_id, owner_href=owner_href
+        )
     )
     if resolved is None:
         return set()
-    owner_href, caller_href = resolved
+    resolved_owner_href, caller_href = resolved
     raw_acl = await store.get_acl(resource_path)
     aces = (
         deserialize_acl(raw_acl)
         if raw_acl is not None
-        else default_owner_acl(owner_href)
+        else default_owner_acl(resolved_owner_href)
     )
     return set(
         evaluate_privileges(
             aces,
             current_principal_href=caller_href,
-            owner_href=owner_href,
+            owner_href=resolved_owner_href,
             resource_href=resource_path,
         )
     )
@@ -96,7 +114,10 @@ async def check_privileges(
 ) -> web.Response | None:
     """Enforce required `(href, privilege)` pairs, returning 403 `<D:need-privileges>` on denial."""
     user_id = current_user(request)
-    principal_hrefs = await _resolve_principal_hrefs(ctx.principal_store, user_id)
+    owner_href = await resolve_owner_href(ctx)
+    principal_hrefs = await _resolve_principal_hrefs(
+        ctx.principal_store, user_id, owner_href=owner_href
+    )
     if principal_hrefs is None:
         if checks:
             return xml_response(build_need_privileges_xml([checks[0]]), status=403)
@@ -128,8 +149,9 @@ async def has_any_privilege(
 ) -> bool:
     """Return True iff the caller holds at least one of `privileges` on `href`."""
     user_id = current_user(request)
+    owner_href = await resolve_owner_href(ctx)
     granted = await resolve_effective_privileges(
-        ctx.store, ctx.principal_store, href, user_id
+        ctx.store, ctx.principal_store, href, user_id, owner_href=owner_href
     )
     return any(priv in granted for priv in privileges)
 
@@ -144,7 +166,10 @@ async def filter_hrefs_by_privileges(
 ) -> set[str]:
     """Return subset of `hrefs` passing privilege checks, resolving principals once."""
     user_id = current_user(request)
-    principal_hrefs = await _resolve_principal_hrefs(ctx.principal_store, user_id)
+    owner_href = await resolve_owner_href(ctx)
+    principal_hrefs = await _resolve_principal_hrefs(
+        ctx.principal_store, user_id, owner_href=owner_href
+    )
     if principal_hrefs is None:
         return set()
     allowed: set[str] = set()

@@ -57,4 +57,6 @@ class ServerContext:
     principal_store: PrincipalStore
     max_resource_size: int | None = DEFAULT_MAX_RESOURCE_SIZE
     max_multiget_hrefs: int | None = DEFAULT_MAX_MULTIGET_HREFS
+    owner_href: str | None = None
+    default_user: str | None = None
     locks: CollectionLockManager = field(default_factory=CollectionLockManager)

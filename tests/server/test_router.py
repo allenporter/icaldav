@@ -6,9 +6,10 @@ from typing import Any
 import pytest
 from aiohttp.test_utils import TestClient, TestServer
 
+from icaldav.server.auth import HttpAuthConfig, dict_bearer_verifier
 from icaldav.server.router import CalDavRouter
 from icaldav.store.memory import MemoryStore
-from icaldav.store.principal import InMemoryPrincipalStore
+from icaldav.store.principal import InMemoryPrincipalStore, PrincipalInfo
 from icaldav.xml.namespaces import (
     CALDAV,
     DAV,
@@ -47,11 +48,15 @@ async def test_router_create_app() -> None:
 async def test_router_with_custom_principal_store() -> None:
     """Test CalDavRouter with custom PrincipalStore integration."""
     store = MemoryStore()
-    p_store = InMemoryPrincipalStore.create_single_user(
-        user_id="custom",
-        principal_path="/principals/custom/",
-        calendar_home_path="/custom_home/",
-        email="mailto:custom@example.com",
+    p_store = InMemoryPrincipalStore(
+        principals=[
+            PrincipalInfo(
+                user_id="custom",
+                principal_path="/principals/custom/",
+                calendar_home_path="/custom_home/",
+                email="mailto:custom@example.com",
+            )
+        ]
     )
     router = CalDavRouter(store, principal_store=p_store, default_user="custom")
     app = router.create_app()
@@ -62,6 +67,54 @@ async def test_router_with_custom_principal_store() -> None:
         body = await resp.text()
         assert "/principals/custom/" in body
         assert "/custom_home/" in body
+
+
+@pytest.mark.parametrize("bad_owner", ["", "   ", "/"])
+def test_router_rejects_empty_owner_href(bad_owner: str) -> None:
+    """CalDavRouter rejects blank or root-only owner_href values."""
+    with pytest.raises(ValueError, match="owner_href"):
+        CalDavRouter(MemoryStore(), owner_href=bad_owner)
+
+
+@pytest.mark.asyncio
+async def test_router_owner_href_normalization_and_fail_closed() -> None:
+    """Authenticated callers fail closed without owner_href and succeed once owner_href matches."""
+    alice = PrincipalInfo(
+        user_id="alice",
+        principal_path="/principals/alice/",
+        calendar_home_path="/",
+        email="mailto:alice@example.com",
+    )
+    auth = HttpAuthConfig(bearer_verifier=dict_bearer_verifier({"tok": "alice"}))
+    hdrs = {"Authorization": "Bearer tok"}
+
+    app_unowned = CalDavRouter(
+        MemoryStore(), principal_store=InMemoryPrincipalStore([alice]), auth=auth
+    ).create_app()
+    async with TestClient(TestServer(app_unowned)) as client:
+        assert (await client.request("PROPFIND", "/", headers=hdrs)).status == 403
+
+    router_owned = CalDavRouter(
+        MemoryStore(),
+        principal_store=InMemoryPrincipalStore([alice]),
+        auth=auth,
+        owner_href="principals/alice",
+    )
+    assert router_owned.owner_href == "/principals/alice/"
+    async with TestClient(TestServer(router_owned.create_app())) as client:
+        assert (await client.request("PROPFIND", "/", headers=hdrs)).status == 207
+
+
+@pytest.mark.asyncio
+async def test_router_unregistered_default_user_fails_closed() -> None:
+    """An unregistered default_user returns 403 rather than crashing with KeyError."""
+    app = CalDavRouter(
+        MemoryStore(),
+        principal_store=InMemoryPrincipalStore([]),
+        default_user="ghost",
+    ).create_app()
+    async with TestClient(TestServer(app)) as client:
+        assert (await client.request("PROPFIND", "/")).status == 403
 
 
 @pytest.mark.asyncio

@@ -105,7 +105,9 @@ async def multi_user_bridge(
         MemoryStore() if backend == "memory" else SQLiteStore(":memory:")
     )
     principal_store = InMemoryPrincipalStore(principals=[_ALICE, _BOB])
-    app = create_app(store, principal_store=principal_store)
+    app = create_app(
+        store, principal_store=principal_store, owner_href=_ALICE.principal_path
+    )
     app.middlewares.append(_test_user_middleware)
     try:
         async with CalDavWireBridge(app=app) as wire_bridge:
