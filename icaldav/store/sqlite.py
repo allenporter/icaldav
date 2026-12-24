@@ -16,7 +16,7 @@ import sqlite3
 import time
 import weakref
 from collections import deque
-from collections.abc import AsyncGenerator, Coroutine
+from collections.abc import AsyncGenerator, Awaitable, Callable, Coroutine, Mapping
 from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -45,6 +45,9 @@ from icaldav.store.types import (
 DEFAULT_TOMBSTONE_MAX_AGE = timedelta(days=90)
 DEFAULT_TOMBSTONE_MAX_PER_COLLECTION = 10_000
 _MAX_IDLE_CONNECTIONS = 8
+_SCHEMA_VERSION = 1
+
+type _MigrationFn = Callable[[aiosqlite.Connection], Awaitable[None]]
 
 
 @functools.lru_cache(maxsize=1)
@@ -264,6 +267,90 @@ async def _collection_columns(conn: aiosqlite.Connection) -> set[str]:
         return {row["name"] for row in await cursor.fetchall()}
 
 
+async def _get_user_version(conn: aiosqlite.Connection) -> int:
+    """Read SQLite's `PRAGMA user_version` integer."""
+    async with conn.execute("PRAGMA user_version") as cursor:
+        row = await cursor.fetchone()
+    assert row is not None
+    return int(row[0])
+
+
+async def _set_user_version(conn: aiosqlite.Connection, version: int) -> None:
+    """Set SQLite's `PRAGMA user_version` integer inside the active transaction."""
+    await conn.execute(f"PRAGMA user_version = {version}")
+
+
+def _is_schema_current(current: int, target_version: int) -> bool:
+    """Return True when `current == target_version`; raise if negative or newer."""
+    if current == target_version:
+        return True
+    if current < 0:
+        raise RuntimeError(
+            f"Invalid SQLite schema version {current} (expected 0..{target_version})"
+        )
+    if current > target_version:
+        raise RuntimeError(
+            f"Unsupported SQLite schema version {current} "
+            f"(maximum supported is {target_version})"
+        )
+    return False
+
+
+async def _migrate_to_v1(conn: aiosqlite.Connection) -> None:
+    """Upgrade an empty or pre-versioned (v0) database to the frozen v1 schema."""
+    cols = await _collection_columns(conn)
+    if cols:
+        if "min_sync_token" not in cols:
+            await conn.execute(
+                "ALTER TABLE collections "
+                "ADD COLUMN min_sync_token INTEGER NOT NULL DEFAULT 0"
+            )
+        if "kind" not in cols:
+            await conn.execute(
+                "ALTER TABLE collections "
+                "ADD COLUMN kind TEXT NOT NULL DEFAULT 'calendar' "
+                "CHECK (kind IN ('calendar', 'collection'))"
+            )
+    await conn.executescript(_load_schema())
+
+
+_MIGRATIONS: dict[int, _MigrationFn] = {
+    1: _migrate_to_v1,
+}
+
+
+async def _migrate_schema(
+    conn: aiosqlite.Connection,
+    target_version: int,
+    migrations: Mapping[int, _MigrationFn],
+) -> None:
+    """Upgrade a SQLite database to `target_version` in one atomic transaction.
+
+    Note: `_open_connection` enables `PRAGMA foreign_keys = ON`, which cannot be
+    toggled inside a transaction; future migrations rebuilding referenced parent
+    tables must disable foreign keys before starting the transaction.
+    """
+    if _is_schema_current(await _get_user_version(conn), target_version):
+        return
+    async with _transaction_scope(conn, immediate=True):
+        current = await _get_user_version(conn)
+        if _is_schema_current(current, target_version):
+            return
+        for version in range(current + 1, target_version + 1):
+            migrate = migrations.get(version)
+            if migrate is None:
+                raise RuntimeError(
+                    f"Missing SQLite schema migration for version {version}"
+                )
+            await migrate(conn)
+        await _set_user_version(conn, target_version)
+
+
+async def _migrate_server_schema(conn: aiosqlite.Connection) -> None:
+    """Apply pending migrations for the shared LocalStore/PrincipalStore schema."""
+    await _migrate_schema(conn, _SCHEMA_VERSION, _MIGRATIONS)
+
+
 async def _uninterruptible(coro: Coroutine[Any, Any, None]) -> None:
     """Run async cleanup to completion even under repeated cancellation."""
     task = asyncio.ensure_future(coro)
@@ -407,9 +494,9 @@ class _SQLiteBase:
             f"icaldav_sqlite_tx_{id(self)}", default=None
         )
 
-    def _schema_sql(self) -> str:
-        """Return the SQL DDL script used to initialize a new connection."""
-        return _load_schema()
+    async def _initialize_schema(self, conn: aiosqlite.Connection) -> None:
+        """Initialize or migrate the database schema on initial open."""
+        raise NotImplementedError
 
     async def _on_connect(self, conn: aiosqlite.Connection) -> None:
         """Hook for subclasses to run post-schema setup on initial database open."""
@@ -419,7 +506,7 @@ class _SQLiteBase:
             self._finalizer.detach()
             self._finalizer = None
 
-    async def _open_connection(self, *, enable_wal: bool) -> aiosqlite.Connection:
+    async def _open_connection(self) -> aiosqlite.Connection:
         conn = aiosqlite.connect(self._db_path, autocommit=True)
         # Unclosed stores held in reference cycles must not hang process exit.
         if (thread := getattr(conn, "_thread", None)) is not None:
@@ -429,8 +516,6 @@ class _SQLiteBase:
             conn.row_factory = sqlite3.Row
             await conn.execute("PRAGMA busy_timeout = 5000;")
             await conn.execute("PRAGMA foreign_keys = ON;")
-            if enable_wal:
-                await conn.execute("PRAGMA journal_mode = WAL;")
         except BaseException:
             await _uninterruptible(_close_quietly(conn))
             raise
@@ -442,9 +527,10 @@ class _SQLiteBase:
         async with self._init_lock:
             if self._schema_initialized:
                 return
-            conn = await self._open_connection(enable_wal=True)
+            conn = await self._open_connection()
             try:
-                await conn.executescript(self._schema_sql())
+                await self._initialize_schema(conn)
+                await conn.execute("PRAGMA journal_mode = WAL;")
                 await self._on_connect(conn)
             except BaseException:
                 await _uninterruptible(_close_quietly(conn))
@@ -460,7 +546,7 @@ class _SQLiteBase:
         epoch = self._pool_epoch
         if self._idle_conns:
             return self._idle_conns.popleft(), epoch
-        return await self._open_connection(enable_wal=False), epoch
+        return await self._open_connection(), epoch
 
     async def _release_file_connection(
         self, conn: aiosqlite.Connection, epoch: int
@@ -476,9 +562,9 @@ class _SQLiteBase:
 
     async def _get_memory_connection(self) -> aiosqlite.Connection:
         if self._mem_conn is None:
-            conn = await self._open_connection(enable_wal=False)
+            conn = await self._open_connection()
             try:
-                await conn.executescript(self._schema_sql())
+                await self._initialize_schema(conn)
                 await self._on_connect(conn)
             except BaseException:
                 await _uninterruptible(_close_quietly(conn))
@@ -610,23 +696,8 @@ class SQLiteStore(_SQLiteBase):
         self._tombstone_max_age = tombstone_max_age
         self._tombstone_max_per_collection = tombstone_max_per_collection
 
-    async def _on_connect(self, conn: aiosqlite.Connection) -> None:
-        cols = await _collection_columns(conn)
-        if {"min_sync_token", "kind"} <= cols:
-            return
-        async with _transaction_scope(conn, immediate=True):
-            cols = await _collection_columns(conn)
-            if "min_sync_token" not in cols:
-                await conn.execute(
-                    "ALTER TABLE collections "
-                    "ADD COLUMN min_sync_token INTEGER NOT NULL DEFAULT 0"
-                )
-            if "kind" not in cols:
-                await conn.execute(
-                    "ALTER TABLE collections "
-                    "ADD COLUMN kind TEXT NOT NULL DEFAULT 'calendar' "
-                    "CHECK (kind IN ('calendar', 'collection'))"
-                )
+    async def _initialize_schema(self, conn: aiosqlite.Connection) -> None:
+        await _migrate_server_schema(conn)
 
     async def _prune_collection_tombstones(
         self, conn: aiosqlite.Connection, coll_str: str
