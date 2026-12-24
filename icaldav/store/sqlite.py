@@ -847,6 +847,8 @@ class SQLiteStore(_SQLiteBase):
         await conn.execute("DELETE FROM resources WHERE path = ?", (res_str,))
         await conn.execute("DELETE FROM properties WHERE path = ?", (res_str,))
         await conn.execute("DELETE FROM acls WHERE path = ?", (res_str,))
+        # RFC 4918 §6.1 #8: unmapping a lock-root deletes its lock.
+        await conn.execute("DELETE FROM locks WHERE lock_root = ?", (res_str,))
         await conn.execute(
             """
             INSERT INTO tombstones (collection_path, path, token_id)
@@ -976,6 +978,11 @@ class SQLiteStore(_SQLiteBase):
                 "DELETE FROM acls "
                 "WHERE path = ? OR path IN (SELECT path FROM resources WHERE collection_path = ?)",
                 (coll_str, coll_str),
+            )
+            await conn.execute(
+                "DELETE FROM locks "
+                "WHERE lock_root = ? OR substr(lock_root, 1, length(?) + 1) = ? || '/'",
+                (coll_str, coll_str, coll_str),
             )
             async with conn.execute(
                 "DELETE FROM collections WHERE path = ?", (coll_str,)
@@ -1229,7 +1236,8 @@ class SQLiteStore(_SQLiteBase):
                 (dst_coll_str, dst_str),
             )
             # Delete source first so UNIQUE(collection_path, uid) is never violated
-            # mid-move during same-collection renames.
+            # mid-move during same-collection renames; destination locks stay intact
+            # per RFC 4918 §7.6.
             await self._delete_resource_in_tx(conn, src_str)
             await conn.execute("DELETE FROM acls WHERE path = ?", (dst_str,))
             await conn.execute("DELETE FROM properties WHERE path = ?", (dst_str,))
@@ -1393,6 +1401,28 @@ class SQLiteStore(_SQLiteBase):
                 f"AND ({_LOCKS_COVERING_PATH_SQL}) "
                 f"ORDER BY created_at ASC, token ASC",
                 (now, target_str, target_str, target_str),
+            ) as cursor:
+                rows = await cursor.fetchall()
+            return [_row_to_lock(r) for r in rows]
+
+    async def get_locks_in_subtree(
+        self, path: CollectionPath | ResourcePath | str
+    ) -> list[LockRecord]:
+        """Return all active locks rooted at or strictly beneath `path`."""
+        target_str = _normalize_path(path)
+        now = time.time()
+        async with self._acquire(write=False) as conn:
+            async with conn.execute(
+                f"SELECT {_LOCK_COLUMNS} "
+                "FROM locks "
+                "WHERE (expires_at IS NULL OR expires_at > ?) "
+                "AND ("
+                "lock_root = ? "
+                "OR (? = '/' AND lock_root != '/') "
+                "OR (? != '/' AND substr(lock_root, 1, length(?) + 1) = ? || '/')"
+                ") "
+                "ORDER BY created_at ASC, token ASC",
+                (now, target_str, target_str, target_str, target_str, target_str),
             ) as cursor:
                 rows = await cursor.fetchall()
             return [_row_to_lock(r) for r in rows]

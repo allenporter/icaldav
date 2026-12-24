@@ -10,6 +10,7 @@ from icaldav.xml.codec import qname_tag, serialize_xml
 from icaldav.xml.namespaces import DAV, DAV_ERROR, DAV_HREF, qname
 
 _DAV_NEED_PRIVILEGES = qname(DAV, "need-privileges")
+_DAV_LOCK_TOKEN_SUBMITTED = qname(DAV, "lock-token-submitted")
 _DAV_RESOURCE = qname(DAV, "resource")
 _DAV_PRIVILEGE = qname(DAV, "privilege")
 
@@ -45,4 +46,15 @@ def build_need_privileges_xml(
         ET.SubElement(res_el, DAV_HREF).text = href
         priv_el = ET.SubElement(res_el, _DAV_PRIVILEGE)
         ET.SubElement(priv_el, qname_tag(priv))
+    return serialize_xml(root)
+
+
+def build_lock_token_submitted_xml(hrefs: Sequence[str]) -> bytes:
+    """Build an RFC 4918 §16 `<DAV:error><DAV:lock-token-submitted>` response body."""
+    if not hrefs:
+        raise ValueError("DAV:lock-token-submitted requires at least one href")
+    root = ET.Element(DAV_ERROR)
+    lts = ET.SubElement(root, _DAV_LOCK_TOKEN_SUBMITTED)
+    for href in hrefs:
+        ET.SubElement(lts, DAV_HREF).text = href
     return serialize_xml(root)

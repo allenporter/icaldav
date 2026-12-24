@@ -6,6 +6,9 @@ import math
 import re
 import uuid
 from collections.abc import Iterable, Sequence
+from collections.abc import Set as AbstractSet
+
+from icaldav.store.types import LockRecord
 
 DEFAULT_LOCK_TIMEOUT_SECONDS = 3600
 MAX_LOCK_TIMEOUT_SECONDS = 604800
@@ -43,6 +46,70 @@ def check_lock_compatibility(
     if not scopes:
         return True
     return requested_scope == "shared" and scopes == {"shared"}
+
+
+def lock_covers_path(lock: LockRecord, path: str) -> bool:
+    """Return True iff `path` is within `lock`'s direct or Depth:infinity scope."""
+    if path == lock.lock_root:
+        return True
+    if lock.depth != "infinity":
+        return False
+    return lock.lock_root == "/" or path.startswith(f"{lock.lock_root}/")
+
+
+def _add_missing_href(missing: list[str], seen: set[str], href: str) -> None:
+    if href not in seen:
+        seen.add(href)
+        missing.append(href)
+
+
+def _matching_shared_locks(
+    locks: Sequence[LockRecord],
+    required: LockRecord,
+    submitted_tokens: AbstractSet[str],
+) -> list[LockRecord]:
+    return [
+        candidate
+        for candidate in locks
+        if candidate.scope == "shared"
+        and candidate.token in submitted_tokens
+        and lock_covers_path(candidate, required.lock_root)
+        and (candidate.depth == "infinity" or required.depth == "0")
+    ]
+
+
+def _is_creator(lock: LockRecord, caller_user_id: str | None) -> bool:
+    return lock.creator_user_id is not None and caller_user_id == lock.creator_user_id
+
+
+def check_write_locks(
+    locks: Sequence[LockRecord],
+    submitted_tokens: AbstractSet[str],
+    caller_user_id: str | None,
+) -> tuple[list[str], bool]:
+    """Validate write-lock token submission and lock-creator identity (RFC 4918 §6.4, §7.5).
+
+    Returns `(missing_lock_root_hrefs, has_non_creator_violation)`. Each exclusive
+    lock must have its own token submitted by its creator. Each shared lock is
+    satisfied by any submitted shared lock whose scope covers the required lock's
+    root and depth, provided at least one such submitted lock belongs to `caller_user_id`.
+    """
+    missing: list[str] = []
+    seen_missing: set[str] = set()
+    non_creator = False
+    for required in locks:
+        if required.scope == "exclusive":
+            if required.token not in submitted_tokens:
+                _add_missing_href(missing, seen_missing, required.lock_root_href)
+            elif not _is_creator(required, caller_user_id):
+                non_creator = True
+            continue
+        matching = _matching_shared_locks(locks, required, submitted_tokens)
+        if not matching:
+            _add_missing_href(missing, seen_missing, required.lock_root_href)
+        elif not any(_is_creator(candidate, caller_user_id) for candidate in matching):
+            non_creator = True
+    return missing, non_creator
 
 
 def parse_timeout_header(raw_headers: Sequence[str]) -> int | None:

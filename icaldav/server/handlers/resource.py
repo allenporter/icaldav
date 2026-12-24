@@ -26,6 +26,11 @@ from icaldav.server.http import (
     read_bounded_body,
     resource_path,
 )
+from icaldav.server.locks import (
+    collect_locks_for_paths,
+    enforce_write_locks,
+    evaluate_if_header,
+)
 from icaldav.store.types import (
     CalendarResource,
     CollectionKind,
@@ -42,6 +47,34 @@ _WRITE_CONTENT_PRIV = PropertyTag(DAV, DavPrivilege.WRITE_CONTENT)
 _WRITE_PROPS_PRIV = PropertyTag(DAV, DavPrivilege.WRITE_PROPERTIES)
 
 
+def _copymove_lock_scopes(
+    src_path: ResourcePath,
+    dest_path: ResourcePath,
+    dst_res: CalendarResource | None,
+    *,
+    is_move: bool,
+) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """Return `(authorized_paths, lock_scope_paths)` for a COPY or MOVE request."""
+    src_coll = collection_href(src_path.collection_path)
+    dst_coll = collection_href(dest_path.collection_path)
+    if is_move:
+        return (
+            (src_path.canonical, src_coll, dest_path.canonical, dst_coll),
+            (
+                src_path.canonical,
+                src_path.collection_path.canonical,
+                dest_path.canonical,
+                dest_path.collection_path.canonical,
+            ),
+        )
+    if dst_res is not None:
+        return (src_path.canonical, dest_path.canonical), (dest_path.canonical,)
+    return (
+        (src_path.canonical, dest_path.canonical, dst_coll),
+        (dest_path.canonical, dest_path.collection_path.canonical),
+    )
+
+
 class ResourceHandler:
     """Handler for calendar resource CRUD and manipulation operations."""
 
@@ -53,6 +86,9 @@ class ResourceHandler:
         path = resource_path(request)
         # Check DAV:read before lookup so denied callers cannot probe existence.
         await check_privileges(request, self.ctx, [(path.canonical, _READ_PRIV)])
+        await evaluate_if_header(
+            request, self.ctx, path.canonical, authorized_paths=(path.canonical,)
+        )
         resource = await self.ctx.store.get_resource(path)
         if resource is None:
             return web.Response(status=404, text="Resource Not Found")
@@ -105,6 +141,17 @@ class ResourceHandler:
             else (collection_href(path.collection_path), _BIND_PRIV)
         )
         await check_privileges(request, self.ctx, [put_check])
+        put_auth = (
+            (path.canonical,)
+            if existing is not None
+            else (path.canonical, collection_href(path.collection_path))
+        )
+        parsed_if = await evaluate_if_header(
+            request,
+            self.ctx,
+            path.canonical,
+            authorized_paths=put_auth,
+        )
         if (
             existing is None
             and await self.ctx.store.get_collection_kind(path.collection_path)
@@ -112,11 +159,18 @@ class ResourceHandler:
         ):
             raise DavHttpError(403, "Forbidden: Target is not a calendar collection")
         evaluate_preconditions(request, existing)
+        scope_paths = (
+            (path.canonical,)
+            if existing is not None
+            else (path.canonical, path.collection_path.canonical)
+        )
+        required_locks = await collect_locks_for_paths(self.ctx.store, scope_paths)
+        enforce_write_locks(request, required_locks, parsed_if)
 
     async def handle_put(self, request: web.Request) -> web.Response:
         """Handle PUT request to create or replace an iCalendar object resource."""
         path = resource_path(request)
-        # Pre-check before buffering so 403/412 rejections read zero body bytes.
+        # Pre-check before buffering so 403/412/423 rejections read zero body bytes.
         await self._check_put_access(
             request, path, await self.ctx.store.get_resource(path)
         )
@@ -130,48 +184,61 @@ class ResourceHandler:
             body_error = err
 
         async with self.ctx.locks.lock(path.collection_path):
-            existing = await self.ctx.store.get_resource(path)
-            await self._check_put_access(request, path, existing)
-            if body_error is not None:
-                raise body_error
+            async with self.ctx.store.transaction(write=True):
+                existing = await self.ctx.store.get_resource(path)
+                await self._check_put_access(request, path, existing)
+                if body_error is not None:
+                    raise body_error
 
-            try:
-                ics_content = body.decode("utf-8")
-            except UnicodeDecodeError:
-                return dav_error_response(CALDAV, "valid-calendar-data")
+                try:
+                    ics_content = body.decode("utf-8")
+                except UnicodeDecodeError:
+                    return dav_error_response(CALDAV, "valid-calendar-data")
 
-            validation = validate_calendar_object(ics_content)
-            if validation.error_condition is not None or validation.uid is None:
-                return dav_error_response(
-                    CALDAV, validation.error_condition or "valid-calendar-data"
+                validation = validate_calendar_object(ics_content)
+                if validation.error_condition is not None or validation.uid is None:
+                    return dav_error_response(
+                        CALDAV, validation.error_condition or "valid-calendar-data"
+                    )
+
+                await self._check_uid_conflict(path, validation.uid, existing)
+
+                etag = hashlib.sha256(body).hexdigest()[:16]
+                resource = CalendarResource(
+                    path=path, etag=etag, ics_data=ics_content, uid=validation.uid
                 )
-
-            await self._check_uid_conflict(path, validation.uid, existing)
-
-            etag = hashlib.sha256(body).hexdigest()[:16]
-            resource = CalendarResource(
-                path=path, etag=etag, ics_data=ics_content, uid=validation.uid
-            )
-            await self.ctx.store.save_resource(resource)
-            return web.Response(
-                status=204 if existing else 201, headers={"ETag": f'"{etag}"'}
-            )
+                await self.ctx.store.save_resource(resource)
+                return web.Response(
+                    status=204 if existing else 201, headers={"ETag": f'"{etag}"'}
+                )
 
     async def handle_delete(self, request: web.Request) -> web.Response:
         """Handle DELETE request to remove a calendar object resource."""
         path = resource_path(request)
         async with self.ctx.locks.lock(path.collection_path):
-            await check_privileges(
-                request,
-                self.ctx,
-                [(collection_href(path.collection_path), _UNBIND_PRIV)],
-            )
-            existing = await self.ctx.store.get_resource(path)
-            evaluate_preconditions(request, existing)
+            async with self.ctx.store.transaction(write=True):
+                parent_href = collection_href(path.collection_path)
+                await check_privileges(
+                    request,
+                    self.ctx,
+                    [(parent_href, _UNBIND_PRIV)],
+                )
+                parsed_if = await evaluate_if_header(
+                    request,
+                    self.ctx,
+                    path.canonical,
+                    authorized_paths=(path.canonical, parent_href),
+                )
+                existing = await self.ctx.store.get_resource(path)
+                evaluate_preconditions(request, existing)
+                required_locks = await collect_locks_for_paths(
+                    self.ctx.store, (path.canonical, path.collection_path.canonical)
+                )
+                enforce_write_locks(request, required_locks, parsed_if)
 
-            if not await self.ctx.store.delete_resource(path):
-                return web.Response(status=404, text="Resource Not Found")
-            return web.Response(status=204)
+                if not await self.ctx.store.delete_resource(path):
+                    return web.Response(status=404, text="Resource Not Found")
+                return web.Response(status=204)
 
     async def _check_copymove_dest_privileges(
         self,
@@ -209,7 +276,6 @@ class ResourceHandler:
 
     async def _check_copymove_domain_rules(
         self,
-        request: web.Request,
         src_path: ResourcePath,
         src_res: CalendarResource,
         dest_path: ResourcePath,
@@ -217,7 +283,7 @@ class ResourceHandler:
         *,
         is_move: bool,
     ) -> None:
-        """Enforce calendar collection, ETag, size, and UID rules for COPY and MOVE."""
+        """Enforce calendar collection, size, and UID rules for COPY and MOVE."""
         if (
             await self.ctx.store.get_collection_kind(dest_path.collection_path)
             == CollectionKind.COLLECTION
@@ -225,7 +291,6 @@ class ResourceHandler:
             raise DavHttpError(
                 403, "Forbidden: Destination is not a calendar collection"
             )
-        evaluate_preconditions(request, src_res)
         if (
             self.ctx.max_resource_size is not None
             and len(src_res.ics_data.encode("utf-8")) > self.ctx.max_resource_size
@@ -252,7 +317,7 @@ class ResourceHandler:
         *,
         is_move: bool,
     ) -> None:
-        """Validate ACL privileges before existence, preconditions, and CalDAV rules."""
+        """Validate ACL privileges, preconditions, write locks, and CalDAV rules."""
         src_coll = collection_href(src_path.collection_path)
         dst_coll = collection_href(dest_path.collection_path)
         initial_checks = (
@@ -264,6 +329,12 @@ class ResourceHandler:
 
         src_res = await self.ctx.store.get_resource(src_path)
         if src_res is None:
+            src_auth = (
+                (src_path.canonical, src_coll) if is_move else (src_path.canonical,)
+            )
+            await evaluate_if_header(
+                request, self.ctx, src_path.canonical, authorized_paths=src_auth
+            )
             raise DavHttpError(404, "Source Resource Not Found")
         if src_path.canonical == dest_path.canonical:
             raise DavHttpError(403, "Forbidden: Source and destination are identical")
@@ -278,13 +349,22 @@ class ResourceHandler:
         await self._check_copymove_dest_privileges(
             request, dest_path, dst_res, is_move=is_move
         )
+        auth_paths, scope_paths = _copymove_lock_scopes(
+            src_path, dest_path, dst_res, is_move=is_move
+        )
+        parsed_if = await evaluate_if_header(
+            request, self.ctx, src_path.canonical, authorized_paths=auth_paths
+        )
         if dst_res is not None and not overwrite:
             raise DavHttpError(
                 412,
                 "Precondition Failed: Destination resource exists and Overwrite is F",
             )
+        evaluate_preconditions(request, src_res)
+        required_locks = await collect_locks_for_paths(self.ctx.store, scope_paths)
+        enforce_write_locks(request, required_locks, parsed_if)
         await self._check_copymove_domain_rules(
-            request, src_path, src_res, dest_path, dst_res, is_move=is_move
+            src_path, src_res, dest_path, dst_res, is_move=is_move
         )
 
     async def _handle_copymove(
@@ -296,16 +376,17 @@ class ResourceHandler:
         async with self.ctx.locks.lock(
             src_path.collection_path, dest_path.collection_path
         ):
-            await self._validate_copymove(
-                request, src_path, dest_path, overwrite, is_move=is_move
-            )
-            transfer = (
-                self.ctx.store.move_resource
-                if is_move
-                else self.ctx.store.copy_resource
-            )
-            overwritten = await transfer(src_path, dest_path, overwrite=overwrite)
-            return web.Response(status=204 if overwritten else 201)
+            async with self.ctx.store.transaction(write=True):
+                await self._validate_copymove(
+                    request, src_path, dest_path, overwrite, is_move=is_move
+                )
+                transfer = (
+                    self.ctx.store.move_resource
+                    if is_move
+                    else self.ctx.store.copy_resource
+                )
+                overwritten = await transfer(src_path, dest_path, overwrite=overwrite)
+                return web.Response(status=204 if overwritten else 201)
 
     async def handle_copy(self, request: web.Request) -> web.Response:
         """Handle COPY request (RFC 4918 §9.8) to duplicate a resource."""
@@ -318,12 +399,22 @@ class ResourceHandler:
     async def _check_proppatch_state(
         self, request: web.Request, path: ResourcePath
     ) -> None:
-        """Enforce WRITE_PROPERTIES before existence and precondition checks."""
+        """Enforce WRITE_PROPERTIES, preconditions, and write locks."""
         await check_privileges(request, self.ctx, [(path.canonical, _WRITE_PROPS_PRIV)])
+        parsed_if = await evaluate_if_header(
+            request,
+            self.ctx,
+            path.canonical,
+            authorized_paths=(path.canonical,),
+        )
         existing = await self.ctx.store.get_resource(path)
         if existing is None:
             raise DavHttpError(404, "Resource Not Found")
         evaluate_preconditions(request, existing)
+        required_locks = await collect_locks_for_paths(
+            self.ctx.store, (path.canonical,)
+        )
+        enforce_write_locks(request, required_locks, parsed_if)
 
     async def handle_proppatch(self, request: web.Request) -> web.Response:
         """Handle PROPPATCH request (RFC 4918 §9.2) to update resource properties."""
@@ -331,7 +422,8 @@ class ResourceHandler:
         await self._check_proppatch_state(request, path)
         body_bytes = await request.read()
         async with self.ctx.locks.lock(path.collection_path):
-            await self._check_proppatch_state(request, path)
-            return await apply_proppatch(
-                body_bytes, self.ctx.store, path, is_calendar_collection=False
-            )
+            async with self.ctx.store.transaction(write=True):
+                await self._check_proppatch_state(request, path)
+                return await apply_proppatch(
+                    body_bytes, self.ctx.store, path, is_calendar_collection=False
+                )

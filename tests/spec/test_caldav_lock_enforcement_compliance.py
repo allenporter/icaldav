@@ -9,8 +9,6 @@ from __future__ import annotations
 
 import xml.etree.ElementTree as ET
 
-import pytest
-
 from .caldav_bridge import CalDavWireBridge, parse_multistatus_verbatim
 from .invariant_registry import evaluate_raw
 from .oracle_policy import ICALDAV_SERVER_POLICY
@@ -21,11 +19,6 @@ from .wire_helpers import (
     make_ics,
     require_http_status_code,
     user_headers,
-)
-
-_LOCK_ENF_NOT_IMPL = pytest.mark.xfail(
-    strict=True,
-    reason="REQ-4918-9.10-1: WebDAV Level 2 write-lock enforcement and If header not yet implemented",
 )
 
 _LOCKDISCOVERY_PROPFIND = (
@@ -82,7 +75,6 @@ async def test_control_unlocked_put_and_copy_succeed(bridge: CalDavWireBridge) -
     assert copy_resp.status == 201
 
 
-@_LOCK_ENF_NOT_IMPL
 async def test_i_lock_003_put_proppatch_delete_blocked_without_token_and_allowed_with_token(
     bridge: CalDavWireBridge,
 ) -> None:
@@ -235,8 +227,6 @@ async def test_i_lock_003_put_proppatch_delete_blocked_without_token_and_allowed
     )
 
 
-# Currently passes via ACL 403 on bob's PUT; #138 still adds lock-creator enforcement
-# for non-creators who do hold DAV:write-content.
 async def test_i_lock_003_non_creator_cannot_use_creators_lock_token(
     multi_user_bridge: CalDavWireBridge,
 ) -> None:
@@ -295,7 +285,6 @@ async def test_i_lock_003_non_creator_cannot_use_creators_lock_token(
     )
 
 
-@_LOCK_ENF_NOT_IMPL
 async def test_i_lock_003_if_header_evaluation_and_precedence(
     bridge: CalDavWireBridge,
 ) -> None:
@@ -386,7 +375,6 @@ async def test_i_lock_003_if_header_evaluation_and_precedence(
     )
 
 
-@_LOCK_ENF_NOT_IMPL
 async def test_i_lock_004_collection_depth_0_vs_depth_infinity(
     bridge: CalDavWireBridge,
 ) -> None:
@@ -486,7 +474,6 @@ async def test_i_lock_004_collection_depth_0_vs_depth_infinity(
     )
 
 
-@_LOCK_ENF_NOT_IMPL
 async def test_i_lock_004_collection_depth_infinity_conflict_is_atomic(
     bridge: CalDavWireBridge,
 ) -> None:
@@ -537,7 +524,6 @@ async def test_i_lock_004_collection_depth_infinity_conflict_is_atomic(
     )
 
 
-@_LOCK_ENF_NOT_IMPL
 async def test_i_lock_004_copy_move_delete_lock_lifecycle(
     bridge: CalDavWireBridge,
 ) -> None:

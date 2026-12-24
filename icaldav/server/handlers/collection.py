@@ -22,6 +22,11 @@ from icaldav.server.http import (
     parse_depth_header,
     xml_response,
 )
+from icaldav.server.locks import (
+    collect_locks_for_paths,
+    enforce_write_locks,
+    evaluate_if_header,
+)
 from icaldav.store.types import (
     CollectionKind,
     CollectionPath,
@@ -93,19 +98,27 @@ class CollectionHandler:
     async def _check_mkcol_top_level(
         self, request: web.Request, coll: CollectionPath
     ) -> None:
-        """Raise 403 or 405 if top-level MKCOL cannot proceed."""
+        """Raise 403, 405, 412, or 423 if top-level MKCOL cannot proceed."""
         await check_privileges(request, self.ctx, [("/", _BIND_PRIV)])
+        parsed_if = await evaluate_if_header(
+            request, self.ctx, coll.canonical, authorized_paths=(coll.canonical, "/")
+        )
         if await self.ctx.store.collection_exists(coll):
             raise DavHttpError(
                 405,
                 "Collection already exists",
                 headers={"Allow": _ALLOW_COLLECTION},
             )
+        required_locks = await collect_locks_for_paths(self.ctx.store, ("/",))
+        enforce_write_locks(request, required_locks, parsed_if)
 
     async def _handle_mkcol_principals(
         self, request: web.Request, segments: list[str]
     ) -> web.Response:
         await check_privileges(request, self.ctx, [("/", _BIND_PRIV)])
+        await evaluate_if_header(
+            request, self.ctx, request.path, authorized_paths=(request.path,)
+        )
         if len(segments) == 1:
             return _method_not_allowed(
                 _ALLOW_ROOT_OR_PRINCIPAL, "Collection already exists"
@@ -132,6 +145,9 @@ class CollectionHandler:
         self, request: web.Request, segments: list[str]
     ) -> web.Response:
         await check_privileges(request, self.ctx, [("/", _BIND_PRIV)])
+        await evaluate_if_header(
+            request, self.ctx, request.path, authorized_paths=(request.path,)
+        )
         if segments == [".well-known", "caldav"]:
             return _method_not_allowed(_ALLOW_WELL_KNOWN, "Resource already exists")
         return web.Response(
@@ -143,8 +159,13 @@ class CollectionHandler:
     ) -> web.Response:
         # Check DAV:bind on the parent collection before probing child resources
         # so 403 <DAV:href> does not reveal whether a child resource exists.
-        await check_privileges(
-            request, self.ctx, [(collection_href(parent_coll), _BIND_PRIV)]
+        parent_href = collection_href(parent_coll)
+        await check_privileges(request, self.ctx, [(parent_href, _BIND_PRIV)])
+        await evaluate_if_header(
+            request,
+            self.ctx,
+            request.path,
+            authorized_paths=(request.path,),
         )
         if len(segments) == 2:
             res_path = ResourcePath(path=f"/{segments[0]}/{segments[1]}")
@@ -172,6 +193,9 @@ class CollectionHandler:
                 request, parent_coll, segments
             )
         await check_privileges(request, self.ctx, [("/", _BIND_PRIV)])
+        await evaluate_if_header(
+            request, self.ctx, request.path, authorized_paths=(request.path,)
+        )
         return web.Response(
             status=409, text="Conflict: Parent collection does not exist"
         )
@@ -189,13 +213,17 @@ class CollectionHandler:
             and request.content_length > 0
         ) or bool(await request.content.read(1))
         async with self.ctx.locks.lock(coll):
-            await self._check_mkcol_top_level(request, coll)
-            if has_body:
-                return web.Response(
-                    status=415, text="Unsupported Media Type: MKCOL body not supported"
+            async with self.ctx.store.transaction(write=True):
+                await self._check_mkcol_top_level(request, coll)
+                if has_body:
+                    return web.Response(
+                        status=415,
+                        text="Unsupported Media Type: MKCOL body not supported",
+                    )
+                await self.ctx.store.create_collection(
+                    coll, kind=CollectionKind.COLLECTION
                 )
-            await self.ctx.store.create_collection(coll, kind=CollectionKind.COLLECTION)
-            return web.Response(status=201)
+                return web.Response(status=201)
 
     async def _handle_mkcol_dispatch(self, request: web.Request) -> web.Response:
         segments = _parse_mkcol_segments(request.raw_path)
@@ -203,6 +231,7 @@ class CollectionHandler:
             return web.Response(status=400, text="Bad Request: Invalid MKCOL path")
         if not segments:
             await check_privileges(request, self.ctx, [("/", _BIND_PRIV)])
+            await evaluate_if_header(request, self.ctx, "/", authorized_paths=("/",))
             return _method_not_allowed(
                 _ALLOW_ROOT_OR_PRINCIPAL, "Collection already exists"
             )
@@ -224,10 +253,15 @@ class CollectionHandler:
     async def _check_mkcalendar_state(
         self, request: web.Request, coll: CollectionPath
     ) -> None:
-        """Raise 403 or 405 if MKCALENDAR cannot proceed."""
+        """Raise 403, 405, 412, or 423 if MKCALENDAR cannot proceed."""
         await check_privileges(request, self.ctx, [("/", _BIND_PRIV)])
+        parsed_if = await evaluate_if_header(
+            request, self.ctx, coll.canonical, authorized_paths=(coll.canonical, "/")
+        )
         if await self.ctx.store.collection_exists(coll):
             raise DavHttpError(405, "Collection already exists")
+        required_locks = await collect_locks_for_paths(self.ctx.store, ("/",))
+        enforce_write_locks(request, required_locks, parsed_if)
 
     async def handle_mkcalendar(self, request: web.Request) -> web.Response:
         """Handle MKCALENDAR request (RFC 4791 §5.3.1) to create a new calendar collection."""
@@ -236,50 +270,59 @@ class CollectionHandler:
             await self._check_mkcalendar_state(request, coll)
             body_bytes = await request.read()
             async with self.ctx.locks.lock(coll):
-                await self._check_mkcalendar_state(request, coll)
-                try:
-                    set_props = parse_mkcalendar_request(body_bytes)
-                except ValueError as err:
-                    raise DavHttpError(400, str(err)) from err
+                async with self.ctx.store.transaction(write=True):
+                    await self._check_mkcalendar_state(request, coll)
+                    try:
+                        set_props = parse_mkcalendar_request(body_bytes)
+                    except ValueError as err:
+                        raise DavHttpError(400, str(err)) from err
 
-                if set_props:
-                    ok_props, failed_props, error_conditions = (
-                        validate_calendar_collection_props(set_props, [])
-                    )
-                    if failed_props:
-                        return xml_response(
-                            build_proppatch_response_xml(
-                                coll.canonical,
-                                ok_props,
-                                failed_props,
-                                error_conditions,
-                            ),
-                            headers=_NO_CACHE,
+                    if set_props:
+                        ok_props, failed_props, error_conditions = (
+                            validate_calendar_collection_props(set_props, [])
                         )
+                        if failed_props:
+                            return xml_response(
+                                build_proppatch_response_xml(
+                                    coll.canonical,
+                                    ok_props,
+                                    failed_props,
+                                    error_conditions,
+                                ),
+                                headers=_NO_CACHE,
+                            )
 
-                await self.ctx.store.create_collection(coll)
-                if set_props:
-                    await self.ctx.store.set_properties(coll, set_props, [])
-                return web.Response(status=201, headers=_NO_CACHE)
+                    await self.ctx.store.create_collection(coll)
+                    if set_props:
+                        await self.ctx.store.set_properties(coll, set_props, [])
+                    return web.Response(status=201, headers=_NO_CACHE)
         except DavHttpError as err:
             raise err.with_header("Cache-Control", "no-cache") from err
 
     async def _check_proppatch_state(
         self, request: web.Request, coll: CollectionPath
     ) -> None:
-        """Enforce WRITE_PROPERTIES before checking existence so denied callers cannot probe."""
+        """Enforce WRITE_PROPERTIES, preconditions, and write locks."""
+        coll_href = collection_href(coll)
         await check_privileges(
             request,
             self.ctx,
             [
                 (
-                    collection_href(coll),
+                    coll_href,
                     PropertyTag(DAV, DavPrivilege.WRITE_PROPERTIES),
                 )
             ],
         )
+        parsed_if = await evaluate_if_header(
+            request, self.ctx, coll_href, authorized_paths=(coll_href,)
+        )
         if not await self.ctx.store.collection_exists(coll):
             raise DavHttpError(404, "Collection Not Found")
+        required_locks = await collect_locks_for_paths(
+            self.ctx.store, (coll.canonical,)
+        )
+        enforce_write_locks(request, required_locks, parsed_if)
 
     async def handle_proppatch(self, request: web.Request) -> web.Response:
         """Handle PROPPATCH request (RFC 4918 §9.2) on calendar and ordinary collections."""
@@ -287,14 +330,15 @@ class CollectionHandler:
         await self._check_proppatch_state(request, coll)
         body_bytes = await request.read()
         async with self.ctx.locks.lock(coll):
-            await self._check_proppatch_state(request, coll)
-            coll_kind = await self.ctx.store.get_collection_kind(coll)
-            return await apply_proppatch(
-                body_bytes,
-                self.ctx.store,
-                coll,
-                is_calendar_collection=coll_kind != CollectionKind.COLLECTION,
-            )
+            async with self.ctx.store.transaction(write=True):
+                await self._check_proppatch_state(request, coll)
+                coll_kind = await self.ctx.store.get_collection_kind(coll)
+                return await apply_proppatch(
+                    body_bytes,
+                    self.ctx.store,
+                    coll,
+                    is_calendar_collection=coll_kind != CollectionKind.COLLECTION,
+                )
 
     async def handle_delete(self, request: web.Request) -> web.Response:
         """Handle DELETE request (RFC 4918 §9.6.1) to remove a calendar collection."""
@@ -302,20 +346,31 @@ class CollectionHandler:
         if coll.canonical in ("/", ""):
             return web.Response(status=400, text="Bad Request: Invalid collection path")
         async with self.ctx.locks.lock(coll):
-            await check_privileges(
-                request,
-                self.ctx,
-                [("/", PropertyTag(DAV, DavPrivilege.UNBIND))],
-            )
-            parse_depth_header(
-                request, default="infinity", allowed=_DEPTH_INFINITY_ONLY
-            )
+            async with self.ctx.store.transaction(write=True):
+                await check_privileges(
+                    request,
+                    self.ctx,
+                    [("/", PropertyTag(DAV, DavPrivilege.UNBIND))],
+                )
+                parse_depth_header(
+                    request, default="infinity", allowed=_DEPTH_INFINITY_ONLY
+                )
+                coll_href = collection_href(coll)
+                parsed_if = await evaluate_if_header(
+                    request, self.ctx, coll_href, authorized_paths=(coll_href, "/")
+                )
 
-            exists = await self.ctx.store.collection_exists(coll)
-            await evaluate_collection_preconditions(
-                request, self.ctx.store, coll, exists=exists
-            )
+                exists = await self.ctx.store.collection_exists(coll)
+                await evaluate_collection_preconditions(
+                    request, self.ctx.store, coll, exists=exists
+                )
+                required_locks = await collect_locks_for_paths(
+                    self.ctx.store,
+                    ("/", coll.canonical),
+                    subtree_paths=(coll.canonical,),
+                )
+                enforce_write_locks(request, required_locks, parsed_if)
 
-            if not await self.ctx.store.delete_collection(coll):
-                return web.Response(status=404, text="Collection Not Found")
-            return web.Response(status=204)
+                if not await self.ctx.store.delete_collection(coll):
+                    return web.Response(status=404, text="Collection Not Found")
+                return web.Response(status=204)
