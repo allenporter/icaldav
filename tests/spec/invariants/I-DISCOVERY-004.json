@@ -1,0 +1,142 @@
+{
+  "id": "I-DISCOVERY-004",
+  "title": "Calendar Collection DAV:resourcetype and Prohibition of Nested Calendar Collections",
+  "scope": "COLLECTION",
+  "authority": "MUST",
+  "citations": [
+    {
+      "rfc": 4791,
+      "section": "4.2",
+      "line_start": 552,
+      "line_end": 554,
+      "quote": "A calendar collection MUST report the DAV: collection and CALDAV:calendar XML elements in the value of the DAV: resourcetype property."
+    },
+    {
+      "rfc": 4791,
+      "section": "4.2",
+      "line_start": 590,
+      "line_end": 593,
+      "quote": "b.  Collections contained in calendar collections MUST NOT contain calendar collections at any depth, i.e., \"nesting\" of calendar collections within other calendar collections at any depth is not allowed."
+    }
+  ],
+  "statement": "Calendar collections MUST report both DAV:collection and CALDAV:calendar in DAV:resourcetype, ordinary collections MUST report DAV:collection without CALDAV:calendar, leaf calendar object resources MUST omit both, and attempts to create a nested calendar collection inside an existing calendar collection MUST be rejected (4xx) without creating the child collection.",
+  "rationale": "Accurate resourcetype reporting and strict enforcement against nested calendar collections prevent clients from misclassifying collections or creating illegal recursive calendar hierarchies.",
+  "check": "calendar_collection_semantics",
+  "positive_examples": [
+    {
+      "name": "calendar-collection-resourcetype",
+      "operation": {"kind": "resourcetype", "resource_kind": "calendar"},
+      "response": {
+        "status": 207,
+        "prop_status": 200,
+        "resourcetype": [
+          "{DAV:}collection",
+          "{urn:ietf:params:xml:ns:caldav}calendar"
+        ]
+      }
+    },
+    {
+      "name": "ordinary-collection-resourcetype",
+      "operation": {"kind": "resourcetype", "resource_kind": "ordinary_collection"},
+      "response": {
+        "status": 207,
+        "prop_status": 200,
+        "resourcetype": ["{DAV:}collection"]
+      }
+    },
+    {
+      "name": "leaf-calendar-resource-empty-resourcetype",
+      "operation": {"kind": "resourcetype", "resource_kind": "resource"},
+      "response": {
+        "status": 207,
+        "prop_status": 200,
+        "resourcetype": []
+      }
+    },
+    {
+      "name": "nested-calendar-rejected-403",
+      "operation": {"kind": "nested_calendar_forbidden"},
+      "response": {"status": 403},
+      "after": {"exists": false}
+    },
+    {
+      "name": "nested-calendar-rejected-409",
+      "operation": {"kind": "nested_calendar_forbidden"},
+      "response": {"status": 409},
+      "after": {"exists": false}
+    }
+  ],
+  "negative_examples": [
+    {
+      "name": "calendar-missing-caldav-calendar",
+      "operation": {"kind": "resourcetype", "resource_kind": "calendar"},
+      "response": {
+        "status": 207,
+        "prop_status": 200,
+        "resourcetype": ["{DAV:}collection"]
+      }
+    },
+    {
+      "name": "calendar-missing-dav-collection",
+      "operation": {"kind": "resourcetype", "resource_kind": "calendar"},
+      "response": {
+        "status": 207,
+        "prop_status": 200,
+        "resourcetype": ["{urn:ietf:params:xml:ns:caldav}calendar"]
+      }
+    },
+    {
+      "name": "ordinary-collection-missing-dav-collection",
+      "operation": {"kind": "resourcetype", "resource_kind": "ordinary_collection"},
+      "response": {
+        "status": 207,
+        "prop_status": 200,
+        "resourcetype": []
+      }
+    },
+    {
+      "name": "ordinary-collection-reports-caldav-calendar",
+      "operation": {"kind": "resourcetype", "resource_kind": "ordinary_collection"},
+      "response": {
+        "status": 207,
+        "prop_status": 200,
+        "resourcetype": [
+          "{DAV:}collection",
+          "{urn:ietf:params:xml:ns:caldav}calendar"
+        ]
+      }
+    },
+    {
+      "name": "leaf-resource-reports-collection",
+      "operation": {"kind": "resourcetype", "resource_kind": "resource"},
+      "response": {
+        "status": 207,
+        "prop_status": 200,
+        "resourcetype": ["{DAV:}collection"]
+      }
+    },
+    {
+      "name": "nested-calendar-allowed-201",
+      "operation": {"kind": "nested_calendar_forbidden"},
+      "response": {"status": 201},
+      "after": {"exists": true}
+    },
+    {
+      "name": "nested-calendar-403-but-created",
+      "operation": {"kind": "nested_calendar_forbidden"},
+      "response": {"status": 403},
+      "after": {"exists": true}
+    },
+    {
+      "name": "nested-calendar-missing-after-exists",
+      "operation": {"kind": "nested_calendar_forbidden"},
+      "response": {"status": 403},
+      "after": {}
+    },
+    {
+      "name": "leaf-resource-missing-resourcetype-field",
+      "operation": {"kind": "resourcetype", "resource_kind": "resource"},
+      "response": {"status": 207, "prop_status": 200}
+    }
+  ]
+}

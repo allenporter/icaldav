@@ -17,7 +17,7 @@ from .caldav_bridge import (
 )
 from .invariant_registry import evaluate_raw
 from .oracle_policy import ICALDAV_SERVER_POLICY
-from .wire_helpers import ICS_HEADERS, XML_HEADERS
+from .wire_helpers import ICS_HEADERS, XML_HEADERS, user_headers
 from .wire_helpers import get_sync_token as _get_sync_token
 
 ICS_V1 = (
@@ -158,24 +158,166 @@ async def test_i_precond_001_strong_etag_and_getetag_consistency(
 
         get_resp = await bridge.request("GET", "/work/e1.ics")
         assert get_resp.status == 200
+        head_resp = await bridge.request("HEAD", "/work/e1.ics")
+        assert head_resp.status == 200
         for allprop in (False, True):
             pf_etag = await _get_propfind_etag(bridge, "/work/e1.ics", allprop=allprop)
             assert (
                 evaluate_raw(
                     "precond_strong_etag_and_getetag_consistency",
                     policy=ICALDAV_SERVER_POLICY,
+                    operation={"expected_body": body.decode("utf-8")},
                     response={
                         "get_etag": get_resp.header("ETag"),
+                        "head_etag": head_resp.header("ETag"),
+                        "head_body_len": len(head_resp.body),
+                        "get_content_type": get_resp.header("Content-Type"),
+                        "head_content_type": head_resp.header("Content-Type"),
+                        "get_body": get_resp.body.decode("utf-8"),
                         "propfind_getetag": pf_etag,
                     },
                 )
                 == []
             )
 
-    # Also exercise full collection snapshot helper
-    assert await _snapshot_collection_state(bridge, "/work/") == {
-        "/work/e1.ics": (get_resp.header("ETag"), get_resp.body)
-    }
+        # Also exercise full collection snapshot helper
+        assert await _snapshot_collection_state(bridge, "/work/") == {
+            "/work/e1.ics": (get_resp.header("ETag"), get_resp.body)
+        }
+
+
+async def test_i_precond_001_get_head_vtodo_vjournal_and_unmapped_404(
+    bridge: CalDavWireBridge,
+) -> None:
+    """I-PRECOND-001: GET/HEAD raw bytes & ETag parity for VTODO/VJOURNAL and 404 on unmapped."""
+    assert (await bridge.request("MKCALENDAR", "/work/")).status == 201
+    for path, payload in (
+        (
+            "/work/t1.ics",
+            (
+                "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Spec//EN\r\n"
+                "BEGIN:VTODO\r\nUID:todo-get-head@example.com\r\n"
+                "DTSTAMP:20260715T000000Z\r\nSUMMARY:Café Task\r\n"
+                "END:VTODO\r\nEND:VCALENDAR\r\n"
+            ).encode(),
+        ),
+        (
+            "/work/j1.ics",
+            b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Spec//EN\r\n"
+            b"BEGIN:VJOURNAL\r\nUID:journal-get-head@example.com\r\n"
+            b"DTSTAMP:20260715T000000Z\r\nSUMMARY:Note\r\nEND:VJOURNAL\r\nEND:VCALENDAR\r\n",
+        ),
+    ):
+        assert (
+            await bridge.request("PUT", path, headers=ICS_HEADERS, body=payload)
+        ).status == 201
+        g = await bridge.request("GET", path)
+        h = await bridge.request("HEAD", path)
+        assert g.status == 200
+        assert h.status == 200
+        assert (
+            evaluate_raw(
+                "precond_strong_etag_and_getetag_consistency",
+                policy=ICALDAV_SERVER_POLICY,
+                operation={"expected_body": payload.decode("utf-8")},
+                response={
+                    "get_etag": g.header("ETag"),
+                    "head_etag": h.header("ETag"),
+                    "head_body_len": len(h.body),
+                    "get_content_type": g.header("Content-Type"),
+                    "head_content_type": h.header("Content-Type"),
+                    "get_body": g.body.decode("utf-8"),
+                    "propfind_getetag": await _get_propfind_etag(bridge, path),
+                },
+            )
+            == []
+        )
+    assert (await bridge.request("GET", "/work/missing.ics")).status == 404
+    missing_head = await bridge.request("HEAD", "/work/missing.ics")
+    assert missing_head.status == 404
+    assert missing_head.body == b""
+
+    # RFC 4918 §9.4: HEAD on collections has no body and matches GET status.
+    assert (await bridge.request("MKCOL", "/folder/")).status == 201
+    for col_path in ("/work/", "/folder/"):
+        col_get = await bridge.request("GET", col_path)
+        col_head = await bridge.request("HEAD", col_path)
+        assert col_head.status == col_get.status
+        assert col_head.body == b""
+
+
+async def test_i_precond_001_get_head_acl_roles(
+    multi_user_bridge: CalDavWireBridge,
+) -> None:
+    """I-PRECOND-001: GET/HEAD enforce DAV:read across anonymous, owner, and non-owner."""
+    alice = user_headers("alice")
+    bob = user_headers("bob")
+    assert (
+        await multi_user_bridge.request("MKCALENDAR", "/work/", headers=alice)
+    ).status == 201
+    assert (
+        await multi_user_bridge.request(
+            "PUT", "/work/e1.ics", headers={**ICS_HEADERS, **alice}, body=ICS_V1
+        )
+    ).status == 201
+
+    # Anonymous and ungranted bob are denied with 403 and no body/ETag leak.
+    for caller in ({}, bob):
+        g = await multi_user_bridge.request("GET", "/work/e1.ics", headers=caller)
+        h = await multi_user_bridge.request("HEAD", "/work/e1.ics", headers=caller)
+        assert g.status == 403
+        assert h.status == 403
+        assert h.body == b""
+        assert b"BEGIN:VCALENDAR" not in g.body
+        assert g.header("ETag") is None
+        assert h.header("ETag") is None
+
+    # Grant bob DAV:read on /work/e1.ics -> GET/HEAD return 200 with matching strong ETag.
+    grant_xml = (
+        b'<?xml version="1.0" encoding="utf-8"?>'
+        b'<D:acl xmlns:D="DAV:">'
+        b"<D:ace><D:principal><D:href>/principals/alice/</D:href></D:principal>"
+        b"<D:grant><D:privilege><D:all/></D:privilege></D:grant></D:ace>"
+        b"<D:ace><D:principal><D:href>/principals/bob/</D:href></D:principal>"
+        b"<D:grant><D:privilege><D:read/></D:privilege></D:grant></D:ace>"
+        b"</D:acl>"
+    )
+    assert (
+        await multi_user_bridge.request(
+            "ACL", "/work/e1.ics", headers={**XML_HEADERS, **alice}, body=grant_xml
+        )
+    ).status == 200
+    g_bob = await multi_user_bridge.request("GET", "/work/e1.ics", headers=bob)
+    h_bob = await multi_user_bridge.request("HEAD", "/work/e1.ics", headers=bob)
+    assert g_bob.status == 200
+    assert h_bob.status == 200
+    pf_bob = await multi_user_bridge.request(
+        "PROPFIND",
+        "/work/e1.ics",
+        headers={"Depth": "0", **XML_HEADERS, **bob},
+        body=b'<?xml version="1.0" encoding="utf-8"?><D:propfind xmlns:D="DAV:"><D:prop><D:getetag/></D:prop></D:propfind>',
+    )
+    assert pf_bob.status == 207
+    pf_etag = _extract_200_prop(
+        parse_multistatus_verbatim(pf_bob.body).entries[0], "{DAV:}getetag"
+    )
+    assert (
+        evaluate_raw(
+            "precond_strong_etag_and_getetag_consistency",
+            policy=ICALDAV_SERVER_POLICY,
+            operation={"expected_body": ICS_V1.decode("utf-8")},
+            response={
+                "get_etag": g_bob.header("ETag"),
+                "head_etag": h_bob.header("ETag"),
+                "head_body_len": len(h_bob.body),
+                "get_content_type": g_bob.header("Content-Type"),
+                "head_content_type": h_bob.header("Content-Type"),
+                "get_body": g_bob.body.decode("utf-8"),
+                "propfind_getetag": pf_etag,
+            },
+        )
+        == []
+    )
 
 
 async def test_i_precond_002_etag_not_reused_on_update_or_recreate(

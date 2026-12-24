@@ -1,4 +1,4 @@
-"""CalDAV/WebDAV discovery invariant predicates (`I-DISCOVERY-001`..`I-DISCOVERY-003`)."""
+"""CalDAV/WebDAV discovery invariant predicates (`I-DISCOVERY-001`..`I-DISCOVERY-004`)."""
 
 from __future__ import annotations
 
@@ -254,8 +254,78 @@ def _check_calendar_home_set_and_resourcetype(
     return [f"Unknown I-DISCOVERY-003 operation kind: {kind!r}"]
 
 
+def _check_calendar_collection_resourcetype(
+    op: dict[str, Any], resp: dict[str, Any]
+) -> list[str]:
+    if resp.get("status") != 207 or resp.get("prop_status") != 200:
+        return [
+            f"RFC 4791 §4.2: DAV:resourcetype PROPFIND must return 207/200, got "
+            f"{resp.get('status')!r}/{resp.get('prop_status')!r}"
+        ]
+    rt = resp.get("resourcetype")
+    if not isinstance(rt, list):
+        return [f"RFC 4791 §4.2: resourcetype must be a list of Clark tags, got {rt!r}"]
+    rkind = op.get("resource_kind")
+    if rkind == "calendar":
+        missing = [t for t in (_DAV_COLLECTION, _CALDAV_CALENDAR) if t not in rt]
+        return (
+            [
+                f"RFC 4791 §4.2: calendar DAV:resourcetype missing {missing!r} (got {rt!r})"
+            ]
+            if missing
+            else []
+        )
+    if rkind == "ordinary_collection":
+        violations: list[str] = []
+        if _DAV_COLLECTION not in rt:
+            violations.append(
+                f"Ordinary collection DAV:resourcetype missing DAV:collection (got {rt!r})"
+            )
+        if _CALDAV_CALENDAR in rt:
+            violations.append(
+                f"Ordinary collection must not report CALDAV:calendar (got {rt!r})"
+            )
+        return violations
+    if rkind == "resource":
+        forbidden = [t for t in (_DAV_COLLECTION, _CALDAV_CALENDAR) if t in rt]
+        return (
+            [
+                f"Leaf resource must not report collection/calendar resourcetype: {forbidden!r}"
+            ]
+            if forbidden
+            else []
+        )
+    return [f"Unknown resource_kind: {rkind!r}"]
+
+
+def _check_calendar_collection_semantics(
+    ex: InvariantExample, _policy: PolicyConfig
+) -> list[str]:
+    """I-DISCOVERY-004: RFC 4791 §4.2 calendar resourcetype and nested calendar prohibition."""
+    op = ex.operation or {}
+    resp = ex.response or {}
+    after = ex.after or {}
+    kind = op.get("kind")
+    if kind == "resourcetype":
+        return _check_calendar_collection_resourcetype(op, resp)
+    if kind == "nested_calendar_forbidden":
+        violations: list[str] = []
+        status = resp.get("status")
+        if not isinstance(status, int) or not (400 <= status < 500):
+            violations.append(
+                f"RFC 4791 §4.2: nested calendar collection MUST be rejected with 4xx, got {status!r}"
+            )
+        if after.get("exists") is not False:
+            violations.append(
+                f"RFC 4791 §4.2: rejected nested MKCALENDAR must verify after.exists is False, got {after.get('exists')!r}"
+            )
+        return violations
+    return [f"Unknown I-DISCOVERY-004 operation kind: {kind!r}"]
+
+
 DISCOVERY_PREDICATES: dict[str, InvariantPredicate] = {
     "well_known_caldav_redirect": _check_well_known_caldav_redirect,
     "current_user_principal_semantics": _check_current_user_principal_semantics,
     "calendar_home_set_and_resourcetype": _check_calendar_home_set_and_resourcetype,
+    "calendar_collection_semantics": _check_calendar_collection_semantics,
 }

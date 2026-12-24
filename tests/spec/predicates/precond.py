@@ -19,12 +19,35 @@ from .common import (
 )
 
 
+def _check_get_head_parity(
+    op: dict[str, object], resp: dict[str, object], get_etag: object
+) -> list[str]:
+    violations: list[str] = []
+    if "head_etag" in resp and resp["head_etag"] != get_etag:
+        violations.append(
+            f"HEAD ETag {resp['head_etag']!r} does not match GET ETag {get_etag!r}"
+        )
+    if "head_body_len" in resp and resp["head_body_len"] != 0:
+        violations.append(
+            f"RFC 4918 §9.4: HEAD response MUST NOT return a body, got {resp['head_body_len']!r} bytes"
+        )
+    for key in ("get_content_type", "head_content_type"):
+        if key in resp:
+            media = str(resp[key] or "").split(";", 1)[0].strip().lower()
+            if media != "text/calendar":
+                violations.append(f"{key} must be text/calendar, got {resp[key]!r}")
+    if "expected_body" in op and resp.get("get_body") != op["expected_body"]:
+        violations.append("GET response bytes do not match stored calendar resource")
+    return violations
+
+
 def _check_precond_strong_etag_and_getetag_consistency(
     ex: InvariantExample, _policy: PolicyConfig
 ) -> list[str]:
-    """I-PRECOND-001: strong ETag on GET and identical DAV:getetag on PROPFIND (calendar object resources)."""
+    """I-PRECOND-001: strong ETag on GET/HEAD, raw bytes, and identical DAV:getetag on PROPFIND."""
     violations: list[str] = []
     resp = ex.response or {}
+    op = ex.operation or {}
     get_etag = resp.get("get_etag")
     propfind_getetag = resp.get("propfind_getetag")
 
@@ -40,6 +63,7 @@ def _check_precond_strong_etag_and_getetag_consistency(
         violations.append(
             f"GET ETag {get_etag!r} does not match DAV:getetag {propfind_getetag!r}"
         )
+    violations.extend(_check_get_head_parity(op, resp, get_etag))
     return violations
 
 
