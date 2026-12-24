@@ -67,6 +67,7 @@ sections:
         summary: "Must support human-readable description string property on calendar collections."
         status: "implemented"
         maturity: "production_grade"
+        invariants: ["I-CALPROP-001"]
         details: "Supported via MKCALENDAR, PROPPATCH, and explicit PROPFIND (excluded from allprop) with full xml:lang persistence."
 
   - id: "5.2.2"
@@ -77,6 +78,7 @@ sections:
         summary: "Must support VTIMEZONE component definition on calendar collections."
         status: "implemented"
         maturity: "production_grade"
+        invariants: ["I-CALPROP-001"]
         details: "Validated single-VTIMEZONE VCALENDAR storage via MKCALENDAR/PROPPATCH (with 403 <C:valid-calendar-data/> per §5.2.10), returned on explicit PROPFIND, and used as default timezone for floating/DATE calendar-query time-range resolution."
 
   - id: "5.2.3"
@@ -84,9 +86,10 @@ sections:
     requirements:
       - id: "REQ-4791-5.2.3-1"
         summary: "Must advertise CALDAV:supported-calendar-component-set property and enforce it on writes."
-        status: "implemented"
-        maturity: "production_grade"
-        details: "Supports initializing CALDAV:supported-calendar-component-set on MKCALENDAR (VEVENT, VTODO, VJOURNAL, VFREEBUSY; canonicalized and persisted in properties), protects it from PROPPATCH (403 cannot-modify-protected-property), returns the stored set on PROPFIND (defaulting to VEVENT/VTODO/VJOURNAL when omitted), and enforces CALDAV:supported-calendar-component on PUT/COPY/MOVE when set. Follow-ups: include_in_allprop is still True (RFC 4791 §5.2.3 SHOULD NOT), VTIMEZONE-only and X-* component declarations are rejected, and default calendars advertise VEVENT/VTODO/VJOURNAL while still accepting VFREEBUSY and X-*."
+        status: "partially_implemented"
+        maturity: "prototype"
+        invariants: ["I-CALPROP-002"]
+        details: "Supports initializing CALDAV:supported-calendar-component-set on MKCALENDAR (VEVENT, VTODO, VJOURNAL, VFREEBUSY; canonicalized and persisted in properties), protects it from PROPPATCH (403 cannot-modify-protected-property), returns the stored set on PROPFIND (defaulting to VEVENT/VTODO/VJOURNAL when omitted), and enforces CALDAV:supported-calendar-component on PUT/COPY/MOVE when initialized via MKCALENDAR. Remaining gaps (xfailed in test_caldav_calprop_compliance.py): bare DAV:allprop still includes supported-calendar-component-set (RFC 4791 §5.2.3 SHOULD NOT), and default calendars advertise VEVENT/VTODO/VJOURNAL while still accepting VFREEBUSY."
 
   - id: "5.2.4"
     title: "CALDAV:supported-calendar-data Property"
@@ -104,6 +107,7 @@ sections:
         summary: "Must advertise CALDAV:max-resource-size property."
         status: "implemented"
         maturity: "production_grade"
+        invariants: ["I-CALPROP-001"]
         details: "Advertises configurable CALDAV:max-resource-size (default 10 MiB, excluded from DAV:allprop) and enforces 403 <C:max-resource-size/> precondition on PUT/COPY/MOVE; verified by compliance tests."
 
   - id: "5.2.6"

@@ -441,6 +441,34 @@ class PropnameRestrictedPropMode(StrEnum):
     MAY_RETURN_403 = "MAY_RETURN_403"
 
 
+class CalPropAllpropMode(StrEnum):
+    """RFC 4791 §5.2.1/§5.2.2/§5.2.3/§5.2.5 (SHOULD NOT): §5.2 properties in bare `DAV:allprop`.
+
+    RFC 4791 §5.2.1, §5.2.2, §5.2.3, and §5.2.5 state that `CALDAV:calendar-description`,
+    `CALDAV:calendar-timezone`, `CALDAV:supported-calendar-component-set`, and
+    `CALDAV:max-resource-size` SHOULD NOT be returned by a bare `PROPFIND DAV:allprop`
+    request.
+    - `EXCLUDE`: Bare `PROPFIND DAV:allprop` MUST omit §5.2 calendar collection properties.
+    - `MAY_INCLUDE`: Bare `PROPFIND DAV:allprop` may include §5.2 calendar collection properties.
+    """
+
+    EXCLUDE = "EXCLUDE"
+    MAY_INCLUDE = "MAY_INCLUDE"
+
+
+class CalendarDescriptionProtectionMode(StrEnum):
+    """RFC 4791 §5.2.1 (MAY): whether `CALDAV:calendar-description` may be protected.
+
+    RFC 4791 §5.2.1 states that if defined, `CALDAV:calendar-description` MAY be protected.
+    - `WRITABLE`: `PROPPATCH` set/remove of `CALDAV:calendar-description` MUST succeed (`200`).
+    - `MAY_BE_PROTECTED`: `PROPPATCH` may succeed (`200`) or reject modification with
+      `403` and `<DAV:cannot-modify-protected-property/>`.
+    """
+
+    WRITABLE = "WRITABLE"
+    MAY_BE_PROTECTED = "MAY_BE_PROTECTED"
+
+
 @dataclass(frozen=True)
 class PolicyConfig:
     """Explicit policy configuration for CalDAV/WebDAV spec verification."""
@@ -520,6 +548,10 @@ class PolicyConfig:
     )
     propname_restricted_prop_mode: PropnameRestrictedPropMode = (
         PropnameRestrictedPropMode.OMIT_RESTRICTED
+    )
+    calprop_allprop_mode: CalPropAllpropMode = CalPropAllpropMode.EXCLUDE
+    calendar_description_protection_mode: CalendarDescriptionProtectionMode = (
+        CalendarDescriptionProtectionMode.WRITABLE
     )
     caldav_precondition_statuses: frozenset[int] = frozenset({403, 409})
 

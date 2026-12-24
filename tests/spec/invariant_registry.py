@@ -8,6 +8,7 @@ from .invariant_schema import InvariantExample
 from .oracle_policy import PolicyConfig
 from .predicates import (
     ACL_PREDICATES,
+    CALPROP_PREDICATES,
     COPYMOVE_PREDICATES,
     DISCOVERY_PREDICATES,
     FREEBUSY_PREDICATES,
@@ -48,6 +49,7 @@ INVARIANT_REGISTRY: dict[str, InvariantPredicate] = {
     **DISCOVERY_PREDICATES,
     **FREEBUSY_PREDICATES,
     **PROPFIND_PREDICATES,
+    **CALPROP_PREDICATES,
 }
 
 
