@@ -1,0 +1,476 @@
+{
+  "id": "I-PROPFIND-001",
+  "title": "PROPFIND 207 Multi-Status Propstat Grouping, propname, allprop+include, and Core Live Metadata",
+  "scope": "RESOURCE",
+  "authority": "MUST",
+  "citations": [
+    {
+      "rfc": 4918,
+      "section": "9.1",
+      "line_start": 1984,
+      "line_end": 1985,
+      "quote": "An empty PROPFIND request body MUST be treated as if it were an 'allprop' request."
+    },
+    {
+      "rfc": 4918,
+      "section": "9.1",
+      "line_start": 1996,
+      "line_end": 2005,
+      "quote": "All servers MUST support returning a response of content type text/ xml or application/xml that contains a multistatus XML element that describes the results of the attempts to retrieve the various properties.\n\nIf there is an error retrieving a property, then a proper error result MUST be included in the response.  A request to retrieve the value of a property that does not exist is an error and MUST be noted with a 'response' XML element that contains a 404 (Not Found) status value."
+    },
+    {
+      "rfc": 4918,
+      "section": "14.8",
+      "line_start": 4629,
+      "line_end": 4633,
+      "quote": "All elements inside an 'include' XML element MUST define properties related to the resource, although possible property names are in no way limited to those property names defined in this document or other standards.  This element MUST NOT contain text or mixed content."
+    },
+    {
+      "rfc": 4918,
+      "section": "14.20",
+      "line_start": 4825,
+      "line_end": 4827,
+      "quote": "If 'prop' is used inside 'propfind', it MUST NOT contain property values."
+    },
+    {
+      "rfc": 4918,
+      "section": "14.22",
+      "line_start": 4847,
+      "line_end": 4850,
+      "quote": "The propstat XML element MUST contain one prop XML element and one status XML element.  The contents of the prop XML element MUST only list the names of properties to which the result in the status element applies."
+    },
+    {
+      "rfc": 4918,
+      "section": "15.6",
+      "line_start": 5186,
+      "line_end": 5187,
+      "quote": "The getetag property MUST be defined on any DAV- compliant resource that returns the Etag header."
+    },
+    {
+      "rfc": 4918,
+      "section": "15.9",
+      "line_start": 5343,
+      "line_end": 5351,
+      "quote": "Description:   MUST be defined on all DAV-compliant resources.  Each child element identifies a specific type the resource belongs to, such as 'collection', which is the only resource type defined by this specification (see Section 14.3).  If the element contains the 'collection' child element plus additional unrecognized elements, it should generally be treated as a collection.  If the element contains no recognized child elements, it should be treated as a non-collection resource.  The default value is empty.  This element MUST NOT contain text or mixed content."
+    }
+  ],
+  "statement": "PROPFIND MUST return 207 Multi-Status XML grouping found (200), forbidden (403), and missing (404) properties without duplicates or leaked non-200 values, treat empty bodies as DAV:allprop, return empty property elements for DAV:propname (governing restricted properties via PropnameRestrictedPropMode), support DAV:allprop with DAV:include, reject malformed XML with 400 and invalid propfind grammar with 400/422, and expose DAV:resourcetype (no text/mixed content), DAV:getetag (matching GET ETag), and DAV:displayname.",
+  "rationale": "Clients depend on compliant Multi-Status propstat separation, propname/allprop+include semantics, and core live metadata properties to discover and synchronize WebDAV and CalDAV resources reliably.",
+  "check": "propfind_multistatus_and_core_metadata",
+  "positive_examples": [
+    {
+      "name": "explicit-prop-200-and-404-propstats",
+      "operation": {
+        "kind": "explicit_prop",
+        "expected_href": "/cal/",
+        "expected_found": ["{DAV:}resourcetype", "{DAV:}displayname"],
+        "expected_not_found": ["{urn:example}missing"]
+      },
+      "response": {
+        "status": 207,
+        "content_type": "application/xml; charset=utf-8",
+        "href": "/cal/",
+        "propstats": [
+          {
+            "status": 200,
+            "props": [
+              {"tag": "{DAV:}resourcetype", "text": null, "child_tags": ["{DAV:}collection", "{urn:ietf:params:xml:ns:caldav}calendar"]},
+              {"tag": "{DAV:}displayname", "text": "Work", "child_tags": []}
+            ]
+          },
+          {
+            "status": 404,
+            "props": [
+              {"tag": "{urn:example}missing", "text": null, "child_tags": []}
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "propname-empty-elements-and-omits-restricted",
+      "policy_modes": {"propname_restricted_prop_mode": "OMIT_RESTRICTED"},
+      "operation": {
+        "kind": "propname",
+        "expected_href": "/cal/",
+        "must_include": ["{DAV:}resourcetype", "{DAV:}displayname"],
+        "must_omit": ["{DAV:}acl"]
+      },
+      "response": {
+        "status": 207,
+        "content_type": "application/xml; charset=utf-8",
+        "href": "/cal/",
+        "propstats": [
+          {
+            "status": 200,
+            "props": [
+              {"tag": "{DAV:}resourcetype", "text": null, "child_tags": []},
+              {"tag": "{DAV:}displayname", "text": null, "child_tags": []}
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "propname-403-restricted-allowed-under-may-return-403",
+      "policy_modes": {"propname_restricted_prop_mode": "MAY_RETURN_403"},
+      "operation": {
+        "kind": "propname",
+        "expected_href": "/cal/",
+        "must_include": ["{DAV:}resourcetype"],
+        "must_omit": ["{DAV:}acl"]
+      },
+      "response": {
+        "status": 207,
+        "content_type": "application/xml; charset=utf-8",
+        "href": "/cal/",
+        "propstats": [
+          {
+            "status": 200,
+            "props": [{"tag": "{DAV:}resourcetype", "text": null, "child_tags": []}]
+          },
+          {
+            "status": 403,
+            "props": [{"tag": "{DAV:}acl", "text": null, "child_tags": []}]
+          }
+        ]
+      }
+    },
+    {
+      "name": "bare-allprop-no-404-propstat",
+      "operation": {
+        "kind": "allprop_and_include",
+        "expected_href": "/cal/",
+        "bare_allprop": true,
+        "must_include_200": ["{DAV:}resourcetype"],
+        "must_omit_200": ["{DAV:}owner"]
+      },
+      "response": {
+        "status": 207,
+        "content_type": "text/xml; charset=utf-8",
+        "href": "/cal/",
+        "propstats": [
+          {
+            "status": 200,
+            "props": [
+              {"tag": "{DAV:}resourcetype", "text": null, "child_tags": ["{DAV:}collection"]}
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "allprop-with-include-200-403-404",
+      "operation": {
+        "kind": "allprop_and_include",
+        "expected_href": "/cal/ev.ics",
+        "bare_allprop": false,
+        "must_include_200": ["{DAV:}resourcetype", "{DAV:}owner"],
+        "must_include_403": ["{DAV:}acl"],
+        "must_include_404": ["{urn:example}absent"]
+      },
+      "response": {
+        "status": 207,
+        "content_type": "application/xml; charset=utf-8",
+        "href": "/cal/ev.ics",
+        "propstats": [
+          {
+            "status": 200,
+            "props": [
+              {"tag": "{DAV:}resourcetype", "text": null, "child_tags": []},
+              {"tag": "{DAV:}owner", "text": null, "child_tags": ["{DAV:}href"]}
+            ]
+          },
+          {
+            "status": 403,
+            "props": [{"tag": "{DAV:}acl", "text": null, "child_tags": []}]
+          },
+          {
+            "status": 404,
+            "props": [{"tag": "{urn:example}absent", "text": null, "child_tags": []}]
+          }
+        ]
+      }
+    },
+    {
+      "name": "core-metadata-leaf-resource",
+      "operation": {
+        "kind": "core_metadata",
+        "expected_href": "/cal/ev.ics",
+        "expected_resourcetype": [],
+        "expect_getetag": true,
+        "get_etag": "\"abc123\"",
+        "expected_displayname": "Meeting"
+      },
+      "response": {
+        "status": 207,
+        "content_type": "application/xml; charset=utf-8",
+        "href": "/cal/ev.ics",
+        "propstats": [
+          {
+            "status": 200,
+            "props": [
+              {"tag": "{DAV:}resourcetype", "text": null, "child_tags": []},
+              {"tag": "{DAV:}getetag", "text": "\"abc123\"", "child_tags": []},
+              {"tag": "{DAV:}displayname", "text": "Meeting", "child_tags": []}
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "invalid-propfind-body-returns-400",
+      "operation": {"kind": "invalid_request"},
+      "response": {"status": 400}
+    }
+  ],
+  "negative_examples": [
+    {
+      "name": "duplicate-property-in-response",
+      "operation": {
+        "kind": "explicit_prop",
+        "expected_href": "/cal/",
+        "expected_found": ["{DAV:}displayname"]
+      },
+      "response": {
+        "status": 207,
+        "content_type": "application/xml",
+        "href": "/cal/",
+        "propstats": [
+          {
+            "status": 200,
+            "props": [
+              {"tag": "{DAV:}displayname", "text": "Work", "child_tags": []},
+              {"tag": "{DAV:}displayname", "text": "Work", "child_tags": []}
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "missing-404-for-nonexistent-explicit-prop",
+      "operation": {
+        "kind": "explicit_prop",
+        "expected_href": "/cal/",
+        "expected_found": ["{DAV:}resourcetype"],
+        "expected_not_found": ["{urn:example}missing"]
+      },
+      "response": {
+        "status": 207,
+        "content_type": "application/xml",
+        "href": "/cal/",
+        "propstats": [
+          {
+            "status": 200,
+            "props": [{"tag": "{DAV:}resourcetype", "text": null, "child_tags": ["{DAV:}collection"]}]
+          }
+        ]
+      }
+    },
+    {
+      "name": "propname-returns-non-empty-value",
+      "operation": {
+        "kind": "propname",
+        "expected_href": "/cal/",
+        "must_include": ["{DAV:}displayname"]
+      },
+      "response": {
+        "status": 207,
+        "content_type": "application/xml",
+        "href": "/cal/",
+        "propstats": [
+          {
+            "status": 200,
+            "props": [{"tag": "{DAV:}displayname", "text": "Leaked", "child_tags": []}]
+          }
+        ]
+      }
+    },
+    {
+      "name": "propname-leaks-restricted-acl",
+      "operation": {
+        "kind": "propname",
+        "expected_href": "/cal/",
+        "must_include": ["{DAV:}resourcetype"],
+        "must_omit": ["{DAV:}acl"]
+      },
+      "response": {
+        "status": 207,
+        "content_type": "application/xml",
+        "href": "/cal/",
+        "propstats": [
+          {
+            "status": 200,
+            "props": [
+              {"tag": "{DAV:}resourcetype", "text": null, "child_tags": []},
+              {"tag": "{DAV:}acl", "text": null, "child_tags": []}
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "bare-allprop-emits-404-propstat",
+      "operation": {
+        "kind": "allprop_and_include",
+        "expected_href": "/cal/",
+        "bare_allprop": true,
+        "must_include_200": ["{DAV:}resourcetype"]
+      },
+      "response": {
+        "status": 207,
+        "content_type": "application/xml",
+        "href": "/cal/",
+        "propstats": [
+          {
+            "status": 200,
+            "props": [{"tag": "{DAV:}resourcetype", "text": null, "child_tags": ["{DAV:}collection"]}]
+          },
+          {
+            "status": 404,
+            "props": [{"tag": "{DAV:}getetag", "text": null, "child_tags": []}]
+          }
+        ]
+      }
+    },
+    {
+      "name": "resourcetype-contains-text-content",
+      "operation": {
+        "kind": "core_metadata",
+        "expected_href": "/cal/",
+        "expected_resourcetype": ["{DAV:}collection"]
+      },
+      "response": {
+        "status": 207,
+        "content_type": "application/xml",
+        "href": "/cal/",
+        "propstats": [
+          {
+            "status": 200,
+            "props": [
+              {"tag": "{DAV:}resourcetype", "text": "calendar", "child_tags": ["{DAV:}collection"]}
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "core-metadata-missing-getetag-on-resource",
+      "operation": {
+        "kind": "core_metadata",
+        "expected_href": "/cal/ev.ics",
+        "expected_resourcetype": [],
+        "expect_getetag": true,
+        "get_etag": "\"abc123\""
+      },
+      "response": {
+        "status": 207,
+        "content_type": "application/xml",
+        "href": "/cal/ev.ics",
+        "propstats": [
+          {
+            "status": 200,
+            "props": [{"tag": "{DAV:}resourcetype", "text": null, "child_tags": []}]
+          }
+        ]
+      }
+    },
+    {
+      "name": "invalid-propfind-body-returns-207",
+      "operation": {"kind": "invalid_request"},
+      "response": {"status": 207}
+    },
+    {
+      "name": "malformed-xml-returns-422-instead-of-400",
+      "operation": {"kind": "invalid_request", "malformed_xml": true},
+      "response": {"status": 422}
+    },
+    {
+      "name": "non-xml-content-type-on-207",
+      "operation": {
+        "kind": "explicit_prop",
+        "expected_href": "/cal/",
+        "expected_found": ["{DAV:}resourcetype"]
+      },
+      "response": {
+        "status": 207,
+        "content_type": "text/plain",
+        "href": "/cal/",
+        "propstats": [
+          {
+            "status": 200,
+            "props": [{"tag": "{DAV:}resourcetype", "text": null, "child_tags": ["{DAV:}collection"]}]
+          }
+        ]
+      }
+    },
+    {
+      "name": "non-200-propstat-leaks-value",
+      "operation": {
+        "kind": "explicit_prop",
+        "expected_href": "/cal/",
+        "expected_forbidden": ["{DAV:}acl"]
+      },
+      "response": {
+        "status": 207,
+        "content_type": "application/xml",
+        "href": "/cal/",
+        "propstats": [
+          {
+            "status": 403,
+            "props": [{"tag": "{DAV:}acl", "text": "secret", "child_tags": []}]
+          }
+        ]
+      }
+    },
+    {
+      "name": "propname-leaks-restricted-via-403-under-omit-restricted",
+      "policy_modes": {"propname_restricted_prop_mode": "OMIT_RESTRICTED"},
+      "operation": {
+        "kind": "propname",
+        "expected_href": "/cal/",
+        "must_include": ["{DAV:}resourcetype"],
+        "must_omit": ["{DAV:}acl"]
+      },
+      "response": {
+        "status": 207,
+        "content_type": "application/xml",
+        "href": "/cal/",
+        "propstats": [
+          {
+            "status": 200,
+            "props": [{"tag": "{DAV:}resourcetype", "text": null, "child_tags": []}]
+          },
+          {
+            "status": 403,
+            "props": [{"tag": "{DAV:}acl", "text": null, "child_tags": []}]
+          }
+        ]
+      }
+    },
+    {
+      "name": "core-metadata-getetag-mismatch",
+      "operation": {
+        "kind": "core_metadata",
+        "expected_href": "/cal/ev.ics",
+        "expected_resourcetype": [],
+        "expect_getetag": true,
+        "get_etag": "\"abc123\""
+      },
+      "response": {
+        "status": 207,
+        "content_type": "application/xml",
+        "href": "/cal/ev.ics",
+        "propstats": [
+          {
+            "status": 200,
+            "props": [
+              {"tag": "{DAV:}resourcetype", "text": null, "child_tags": []},
+              {"tag": "{DAV:}getetag", "text": "\"different\"", "child_tags": []}
+            ]
+          }
+        ]
+      }
+    }
+  ]
+}

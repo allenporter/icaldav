@@ -60,13 +60,15 @@ sections:
         summary: "Must return 207 Multi-Status response with 200 (Found) and 404 (Not Found) propstat blocks."
         status: "implemented"
         maturity: "production_grade"
-        details: "_evaluate_target and build_propfind_response_xml group supported properties under status 200 and absent or unknown explicit properties under status 404 (omitting 404s for allprop); verified by unit and compliance tests."
+        invariants: ["I-PROPFIND-001"]
+        details: "_evaluate_target and build_propfind_response_xml group supported properties under status 200 and absent or unknown explicit properties under status 404 (omitting 404s for allprop); verified by unit and I-PROPFIND-001 compliance tests."
 
       - id: "REQ-4918-9.1-3"
         summary: "Must support DAV:propname and DAV:allprop with DAV:include in PROPFIND requests."
         status: "implemented"
         maturity: "production_grade"
-        details: "parse_propfind_request validates DAV:propname, DAV:allprop with optional DAV:include, and DAV:prop per RFC 4918 §14.20/§17/Appendix A; evaluate_propfind returns empty property names for propname (omitting restricted properties the caller lacks privilege for) and merges DAV:include into allprop responses with 403/404 propstats as appropriate; verified by unit and handler tests."
+        invariants: ["I-PROPFIND-001"]
+        details: "parse_propfind_request validates DAV:propname, DAV:allprop with optional DAV:include, and DAV:prop per RFC 4918 §14.20/§17/Appendix A; evaluate_propfind returns empty property names for propname (omitting restricted properties the caller lacks privilege for) and merges DAV:include into allprop responses with 403/404 propstats as appropriate; verified by unit, handler, and I-PROPFIND-001 compliance tests."
 
   - id: "9.2"
     covers: ["14.23", "14.26"]
@@ -193,7 +195,8 @@ sections:
         summary: "Must return DAV:displayname, DAV:getetag (§15.6), and DAV:resourcetype (§15.9) on resources."
         status: "implemented"
         maturity: "production_grade"
-        details: "DAV:displayname, protected DAV:getetag (matching GET ETag), and protected DAV:resourcetype are exposed across collections, principals, and resources; verified by compliance tests."
+        invariants: ["I-PROPFIND-001"]
+        details: "DAV:displayname, DAV:getetag (matching GET ETag), and DAV:resourcetype are exposed across collections, principals, and resources (verified by I-PROPFIND-001; write protection verified by I-PROPPATCH-001)."
 
   - id: "15.5"
     covers: ["15.4", "15.7"]

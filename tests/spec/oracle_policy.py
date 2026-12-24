@@ -426,6 +426,21 @@ class FreeBusyOpenTimeRangeMode(StrEnum):
     REJECT_UNBOUNDED_POSTCONDITION = "REJECT_UNBOUNDED_POSTCONDITION"
 
 
+class PropnameRestrictedPropMode(StrEnum):
+    """RFC 4918 §9.1 (MAY): handling restricted properties in `DAV:propname`.
+
+    RFC 4918 §9.1 states that in `allprop` and `propname` requests, if a principal
+    does not have the right to know whether a property exists, it MAY be silently
+    excluded from the response.
+    - `OMIT_RESTRICTED`: Restricted properties MUST be omitted from all propstats.
+    - `MAY_RETURN_403`: Restricted properties MUST NOT appear in `200`, and may be
+      omitted or returned in a `403` propstat with an empty element.
+    """
+
+    OMIT_RESTRICTED = "OMIT_RESTRICTED"
+    MAY_RETURN_403 = "MAY_RETURN_403"
+
+
 @dataclass(frozen=True)
 class PolicyConfig:
     """Explicit policy configuration for CalDAV/WebDAV spec verification."""
@@ -502,6 +517,9 @@ class PolicyConfig:
     free_busy_coalesce_mode: FreeBusyCoalesceMode = FreeBusyCoalesceMode.COALESCE
     free_busy_open_time_range_mode: FreeBusyOpenTimeRangeMode = (
         FreeBusyOpenTimeRangeMode.MAY_REJECT_OPEN_ENDED
+    )
+    propname_restricted_prop_mode: PropnameRestrictedPropMode = (
+        PropnameRestrictedPropMode.OMIT_RESTRICTED
     )
     caldav_precondition_statuses: frozenset[int] = frozenset({403, 409})
 
