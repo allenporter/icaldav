@@ -213,3 +213,58 @@ async def test_router_head_on_resource_and_well_known() -> None:
         assert wk_resp.status == 301
         assert wk_resp.headers["Location"] == "/"
         assert await wk_resp.read() == b""
+
+
+@pytest.mark.parametrize(
+    "method",
+    ["GET", "HEAD", "PUT", "DELETE", "PROPPATCH", "COPY", "MOVE", "MKCALENDAR"],
+)
+@pytest.mark.parametrize("path", ["/principals", "/principals/alice"])
+async def test_router_blocks_principals_fallthrough_with_405(
+    method: str, path: str
+) -> None:
+    """Principal paths reject resource/collection methods with 405 instead of falling through."""
+    store = MemoryStore()
+    app = CalDavRouter(store, default_user="user").create_app()
+    async with TestClient(TestServer(app)) as client:
+        resp = await client.request(
+            method, path, headers={"Destination": "/work/x.ics"}
+        )
+        assert resp.status == 405
+        assert await store.collection_exists("/principals") is False
+        assert await store.get_resource("/principals/alice") is None
+
+
+async def test_router_principals_allow_header_and_prefix_collection() -> None:
+    """Unregistered methods on /principals/ emit clean Allow; /principals2/ still routes normally."""
+    store = MemoryStore()
+    app = CalDavRouter(store, default_user="user").create_app()
+    async with TestClient(TestServer(app)) as client:
+        pf = await client.request("PROPFIND", "/principals")
+        assert pf.status == 207
+        assert "/principals/" in await pf.text()
+
+        post = await client.post("/principals/alice")
+        assert post.status == 405
+        allow = {
+            m.strip() for m in post.headers.get("Allow", "").split(",") if m.strip()
+        }
+        for forbidden in (
+            "GET",
+            "HEAD",
+            "PUT",
+            "DELETE",
+            "PROPPATCH",
+            "COPY",
+            "MOVE",
+            "MKCALENDAR",
+        ):
+            assert forbidden not in allow
+
+        assert (await client.request("MKCALENDAR", "/principals2/")).status == 201
+        ics = (
+            b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n"
+            b"BEGIN:VEVENT\r\nUID:p2\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+        )
+        assert (await client.put("/principals2/ev.ics", data=ics)).status == 201
+        assert (await client.get("/principals2/ev.ics")).status == 200

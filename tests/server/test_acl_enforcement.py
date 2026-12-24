@@ -6,6 +6,7 @@ import xml.etree.ElementTree as ET
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 
+import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer, make_mocked_request
 from aiohttp.typedefs import Handler
@@ -21,6 +22,7 @@ from icaldav.server.access import (
 )
 from icaldav.server.auth import HttpAuthConfig, dict_bearer_verifier
 from icaldav.server.context import ServerContext
+from icaldav.server.http import DavHttpError
 from icaldav.server.router import create_app
 from icaldav.store.memory import MemoryStore
 from icaldav.store.principal import InMemoryPrincipalStore, PrincipalInfo
@@ -607,9 +609,9 @@ async def test_unregistered_bearer_user_rejected_with_403_and_blank_user_normali
         )
         == set()
     )
-    empty_check_resp = await check_privileges(unreg_req, ctx, [])
-    assert empty_check_resp is not None
-    assert empty_check_resp.status == 403
+    with pytest.raises(DavHttpError) as exc_info:
+        await check_privileges(unreg_req, ctx, [])
+    assert exc_info.value.status == 403
 
     # evaluate_propfind with blank user_id must not leak owner principal
     ms = await evaluate_propfind(
@@ -641,6 +643,172 @@ async def test_unregistered_bearer_user_rejected_with_403_and_blank_user_normali
             ET.fromstring(await resp.read()).find(qname(DAV, "need-privileges"))
             is not None
         )
+
+
+@pytest.mark.parametrize(
+    ("method", "path", "extra_headers", "data"),
+    [
+        ("GET", "/cal/missing.ics", None, None),
+        ("GET", "/cal/secret.ics", None, None),
+        (
+            "PROPPATCH",
+            "/missing-col/",
+            None,
+            b'<D:propertyupdate xmlns:D="DAV:"/>',
+        ),
+        (
+            "PROPPATCH",
+            "/cal/missing.ics",
+            None,
+            b'<D:propertyupdate xmlns:D="DAV:"/>',
+        ),
+        (
+            "PROPPATCH",
+            "/cal/secret.ics",
+            {"If-Match": '"stale"'},
+            b'<D:propertyupdate xmlns:D="DAV:"/>',
+        ),
+        ("ACL", "/missing-col/", None, b'<D:acl xmlns:D="DAV:"/>'),
+        ("ACL", "/cal/missing.ics", None, b'<D:acl xmlns:D="DAV:"/>'),
+        ("ACL", "/principals/nobody/", None, b'<D:acl xmlns:D="DAV:"/>'),
+        ("COPY", "/cal/missing.ics", {"Destination": "/dst/x.ics"}, None),
+        ("COPY", "/cal/secret.ics", {"Destination": "/missing-dst/x.ics"}, None),
+        (
+            "COPY",
+            "/cal/secret.ics",
+            {"Destination": "/dst/existing.ics", "Overwrite": "F"},
+            None,
+        ),
+        ("MOVE", "/cal/missing.ics", {"Destination": "/dst/x.ics"}, None),
+        ("MOVE", "/cal/secret.ics", {"Destination": "/missing-dst/x.ics"}, None),
+        (
+            "MOVE",
+            "/cal/secret.ics",
+            {"Destination": "/dst/existing.ics", "Overwrite": "F"},
+            None,
+        ),
+    ],
+)
+async def test_acl_denied_beats_existence_and_precondition_checks(
+    method: str,
+    path: str,
+    extra_headers: dict[str, str] | None,
+    data: bytes | None,
+) -> None:
+    """Denied callers receive 403 need-privileges rather than 404/409/412 existence signals."""
+    async with _multi_user_client() as client:
+        assert (
+            await client.request("MKCALENDAR", "/cal/", headers=_hdrs("alice"))
+        ).status == 201
+        assert (
+            await client.request("MKCALENDAR", "/dst/", headers=_hdrs("alice"))
+        ).status == 201
+        assert (
+            await client.request(
+                "PUT", "/cal/secret.ics", headers=_hdrs("alice"), data=_ICS_SECRET
+            )
+        ).status == 201
+        assert (
+            await client.request(
+                "PUT", "/dst/existing.ics", headers=_hdrs("alice"), data=_ICS_PUBLIC
+            )
+        ).status == 201
+
+        resp = await client.request(
+            method,
+            path,
+            headers=_hdrs("bob", xml=data is not None, extra=extra_headers),
+            data=data,
+        )
+        assert resp.status == 403
+        assert _has_dav_tag(await resp.read(), "need-privileges")
+
+
+async def test_copy_destination_acl_hides_existence_without_bind_and_allows_direct_overwrite() -> (
+    None
+):
+    """COPY reports uniform BIND denial without BIND, yet permits Appendix B overwrite with write ACL."""
+    bob_write_acl = (
+        b'<D:acl xmlns:D="DAV:">'
+        b"<D:ace><D:principal><D:href>/principals/alice/</D:href></D:principal>"
+        b"<D:grant><D:privilege><D:all/></D:privilege></D:grant></D:ace>"
+        b"<D:ace><D:principal><D:href>/principals/bob/</D:href></D:principal>"
+        b"<D:grant><D:privilege><D:write-content/></D:privilege>"
+        b"<D:privilege><D:write-properties/></D:privilege></D:grant></D:ace>"
+        b"</D:acl>"
+    )
+    async with _multi_user_client() as client:
+        for coll in ("/src/", "/dst/"):
+            assert (
+                await client.request("MKCALENDAR", coll, headers=_hdrs("alice"))
+            ).status == 201
+        assert (
+            await client.request(
+                "PUT", "/src/a.ics", headers=_hdrs("alice"), data=_ICS_PUBLIC
+            )
+        ).status == 201
+        assert (
+            await client.request(
+                "PUT", "/dst/secret.ics", headers=_hdrs("alice"), data=_ICS_SECRET
+            )
+        ).status == 201
+        assert (
+            await client.request(
+                "PUT",
+                "/dst/shared.ics",
+                headers=_hdrs("alice"),
+                data=_ICS_PUBLIC,
+            )
+        ).status == 201
+        assert (
+            await client.request(
+                "ACL",
+                "/src/a.ics",
+                headers=_hdrs("alice", xml=True),
+                data=_ALICE_AND_BOB_READ,
+            )
+        ).status == 200
+        assert (
+            await client.request(
+                "ACL",
+                "/dst/shared.ics",
+                headers=_hdrs("alice", xml=True),
+                data=bob_write_acl,
+            )
+        ).status == 200
+
+        existing_resp = await client.request(
+            "COPY",
+            "/src/a.ics",
+            headers=_hdrs(
+                "bob", extra={"Destination": "/dst/secret.ics", "Overwrite": "F"}
+            ),
+        )
+        missing_resp = await client.request(
+            "COPY",
+            "/src/a.ics",
+            headers=_hdrs(
+                "bob", extra={"Destination": "/dst/missing.ics", "Overwrite": "F"}
+            ),
+        )
+        assert existing_resp.status == 403
+        assert missing_resp.status == 403
+        assert await existing_resp.read() == await missing_resp.read()
+
+        missing_coll_resp = await client.request(
+            "COPY",
+            "/src/a.ics",
+            headers=_hdrs("bob", extra={"Destination": "/missing-dst/x.ics"}),
+        )
+        assert missing_coll_resp.status == 403
+        assert _has_dav_tag(await missing_coll_resp.read(), "bind")
+
+        overwrite_ok = await client.request(
+            "COPY",
+            "/src/a.ics",
+            headers=_hdrs("bob", extra={"Destination": "/dst/shared.ics"}),
+        )
+        assert overwrite_ok.status == 204
 
 
 async def test_expand_property_enforces_per_target_acls_without_leaks() -> None:

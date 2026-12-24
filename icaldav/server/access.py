@@ -12,9 +12,14 @@ from icaldav.engine.acl import (
     evaluate_privileges,
 )
 from icaldav.server.context import ServerContext
-from icaldav.server.http import xml_response
+from icaldav.server.http import DavHttpError
 from icaldav.store.principal import PrincipalStore
-from icaldav.store.types import CollectionPath, LocalStore, PropertyTag
+from icaldav.store.types import (
+    CalendarResource,
+    CollectionPath,
+    LocalStore,
+    PropertyTag,
+)
 from icaldav.xml.error import build_need_privileges_xml
 
 USER_REQUEST_KEY: web.RequestKey[str] = web.RequestKey("user", str)
@@ -31,6 +36,19 @@ def collection_href(coll: CollectionPath) -> str:
     if coll.canonical == "/":
         return "/"
     return f"{coll.canonical}/"
+
+
+def canonical_target_href(request: web.Request) -> str:
+    """Return canonical href for the routed request target without `%3F` truncation."""
+    collection_id = request.match_info.get("collection_id", "")
+    resource_id = request.match_info.get("resource_id", "")
+    if resource_id:
+        return f"/{collection_id}/{resource_id}"
+    if collection_id:
+        return f"/{collection_id}/"
+    if request.path == "/principals" or request.path.startswith("/principals/"):
+        return f"{request.path.rstrip('/')}/"
+    return "/"
 
 
 async def resolve_owner_href(ctx: ServerContext) -> str | None:
@@ -111,8 +129,8 @@ async def check_privileges(
     request: web.Request,
     ctx: ServerContext,
     checks: Sequence[tuple[str, PropertyTag]],
-) -> web.Response | None:
-    """Enforce required `(href, privilege)` pairs, returning 403 `<D:need-privileges>` on denial."""
+) -> None:
+    """Enforce required `(href, privilege)` pairs, raising 403 `<D:need-privileges>` on denial."""
     user_id = current_user(request)
     owner_href = await resolve_owner_href(ctx)
     principal_hrefs = await _resolve_principal_hrefs(
@@ -120,8 +138,12 @@ async def check_privileges(
     )
     if principal_hrefs is None:
         if checks:
-            return xml_response(build_need_privileges_xml([checks[0]]), status=403)
-        return web.Response(status=403, text="Forbidden")
+            raise DavHttpError(
+                403,
+                body=build_need_privileges_xml([checks[0]]),
+                content_type="application/xml",
+            )
+        raise DavHttpError(403, "Forbidden")
     cache: dict[str, set[PropertyTag]] = {}
     for href, required_priv in checks:
         granted = cache.get(href)
@@ -135,10 +157,11 @@ async def check_privileges(
             )
             cache[href] = granted
         if required_priv not in granted:
-            return xml_response(
-                build_need_privileges_xml([(href, required_priv)]), status=403
+            raise DavHttpError(
+                403,
+                body=build_need_privileges_xml([(href, required_priv)]),
+                content_type="application/xml",
             )
-    return None
 
 
 async def has_any_privilege(
@@ -189,3 +212,23 @@ async def filter_hrefs_by_privileges(
         if ok:
             allowed.add(href)
     return allowed
+
+
+async def filter_collection_resources(
+    request: web.Request,
+    ctx: ServerContext,
+    coll: CollectionPath,
+    privileges: Sequence[PropertyTag],
+    *,
+    require_all: bool = False,
+) -> list[CalendarResource]:
+    """Return child resources in `coll` for which the caller satisfies `privileges`."""
+    resources = await ctx.store.get_resources(coll)
+    allowed = await filter_hrefs_by_privileges(
+        request,
+        ctx,
+        (res.href for res in resources),
+        privileges,
+        require_all=require_all,
+    )
+    return [res for res in resources if res.href in allowed]

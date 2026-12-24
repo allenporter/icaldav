@@ -37,9 +37,11 @@ from icaldav.engine.reports import (
     evaluate_sync_collection,
 )
 from icaldav.server.access import (
+    canonical_target_href,
     check_privileges,
     collection_href,
     current_user,
+    filter_collection_resources,
     filter_hrefs_by_privileges,
     has_any_privilege,
     resolve_owner_href,
@@ -49,11 +51,9 @@ from icaldav.server.http import (
     dav_error_response,
     parse_depth_header,
     request_origin,
-    resource_path,
     xml_response,
 )
 from icaldav.store.types import (
-    CalendarResource,
     CollectionKind,
     CollectionPath,
     InvalidSyncTokenError,
@@ -156,16 +156,6 @@ class ReportHandler:
             )
         return web.Response(status=400, text=f"Unsupported REPORT type: {root_tag}")
 
-    def _expand_target_href(
-        self, request: web.Request, collection_id: str, resource_id: str
-    ) -> str:
-        """Return canonical target href for a `DAV:expand-property` request."""
-        if resource_id:
-            return resource_path(request).canonical
-        if collection_id:
-            return f"/{collection_id}/"
-        return request.path
-
     async def _handle_expand_property(
         self,
         request: web.Request,
@@ -174,26 +164,25 @@ class ReportHandler:
         body_bytes: bytes,
     ) -> web.Response:
         """Evaluate an RFC 3253 §3.8 DAV:expand-property REPORT on any resource."""
+        depth_str = parse_depth_header(request, default="0")
         try:
-            depth_str = parse_depth_header(request, default="0")
             specs = parse_expand_property(body_bytes)
         except ValueError as err:
             return web.Response(status=400, text=str(err))
 
-        target_href = self._expand_target_href(request, collection_id, resource_id)
+        target_href = canonical_target_href(request)
         required_privs = required_privileges_for_props([spec.tag for spec in specs])
-        if denied := await check_privileges(
+        await check_privileges(
             request, self.ctx, [(target_href, priv) for priv in required_privs]
-        ):
-            return denied
+        )
 
         depth = 0 if depth_str == "0" else 1
         child_resources = (
-            await self._allowed_collection_resources(
+            await filter_collection_resources(
                 request,
+                self.ctx,
                 CollectionPath.parse(target_href),
                 required_privs,
-                depth=depth_str,
                 require_all=True,
             )
             if collection_id and not resource_id and depth > 0
@@ -223,28 +212,6 @@ class ReportHandler:
 
         return xml_response(build_propfind_response_xml(multistatus))
 
-    async def _allowed_collection_resources(
-        self,
-        request: web.Request,
-        coll: CollectionPath,
-        privileges: tuple[PropertyTag, ...],
-        *,
-        depth: str = "1",
-        require_all: bool = False,
-    ) -> list[CalendarResource] | None:
-        """Return child resources in `coll` matching `privileges`."""
-        if depth == "0":
-            return None
-        resources = await self.ctx.store.get_resources(coll)
-        allowed = await filter_hrefs_by_privileges(
-            request,
-            self.ctx,
-            (res.href for res in resources),
-            privileges,
-            require_all=require_all,
-        )
-        return [res for res in resources if res.href in allowed]
-
     async def _handle_free_busy_query(
         self,
         request: web.Request,
@@ -253,8 +220,8 @@ class ReportHandler:
         body_bytes: bytes,
     ) -> web.Response:
         """Evaluate a CALDAV:free-busy-query REPORT (RFC 4791 §7.10)."""
+        depth = parse_depth_header(request)
         try:
-            depth = parse_depth_header(request)
             query = parse_free_busy_query(body_bytes)
         except ValueError as err:
             return web.Response(status=400, text=str(err))
@@ -299,8 +266,12 @@ class ReportHandler:
             parse_time_range(
                 query.time_range, require_both=True, max_span=MAX_EXPANSION_RANGE
             )
-            allowed_resources = await self._allowed_collection_resources(
-                request, coll, _FREE_BUSY_PRIVS, depth=depth
+            allowed_resources = (
+                None
+                if depth == "0"
+                else await filter_collection_resources(
+                    request, self.ctx, coll, _FREE_BUSY_PRIVS
+                )
             )
             ics_body = await evaluate_free_busy_query(
                 self.ctx.store, coll, query, depth=depth, resources=allowed_resources
@@ -326,8 +297,8 @@ class ReportHandler:
         self, request: web.Request, collection_id: str, body_bytes: bytes
     ) -> web.Response:
         """Evaluate a sync-collection REPORT (RFC 6578)."""
+        parse_depth_header(request, default="0", allowed=_DEPTH_ZERO_ONLY)
         try:
-            parse_depth_header(request, default="0", allowed=_DEPTH_ZERO_ONLY)
             query = parse_sync_collection(body_bytes)
         except ValueError as err:
             return web.Response(status=400, text=str(err))
@@ -339,21 +310,14 @@ class ReportHandler:
             )
 
         coll = CollectionPath.parse(f"/{collection_id}" if collection_id else "/")
-        if denied := await check_privileges(
-            request, self.ctx, [(collection_href(coll), _READ_PRIV)]
-        ):
-            return denied
+        await check_privileges(request, self.ctx, [(collection_href(coll), _READ_PRIV)])
         if collection_id and (err := await self._reject_ordinary_collection(coll)):
             return err
 
-        allowed_resources = await self._allowed_collection_resources(
-            request, coll, (_READ_PRIV,)
+        allowed_resources = await filter_collection_resources(
+            request, self.ctx, coll, (_READ_PRIV,)
         )
-        allowed_hrefs = (
-            {res.href for res in allowed_resources}
-            if allowed_resources is not None
-            else None
-        )
+        allowed_hrefs = {res.href for res in allowed_resources}
         try:
             result = await evaluate_sync_collection(
                 self.ctx.store, coll, query, allowed_hrefs=allowed_hrefs
@@ -371,10 +335,9 @@ class ReportHandler:
         self, request: web.Request, body_bytes: bytes
     ) -> web.Response:
         """Evaluate a principal-property-search REPORT (RFC 3744 §9.4)."""
-        if denied := await check_privileges(
-            request, self.ctx, [(request.path, _READ_PRIV)]
-        ):
-            return denied
+        await check_privileges(
+            request, self.ctx, [(canonical_target_href(request), _READ_PRIV)]
+        )
 
         try:
             parsed = parse_principal_property_search(body_bytes)
@@ -396,24 +359,25 @@ class ReportHandler:
         self, request: web.Request, collection_id: str, body_bytes: bytes
     ) -> web.Response:
         """Evaluate a calendar-query REPORT against stored resources."""
+        depth = parse_depth_header(request)
         try:
-            depth = parse_depth_header(request)
             query = parse_calendar_query(body_bytes)
         except ValueError as err:
             return web.Response(status=400, text=str(err))
 
         coll = CollectionPath.parse(f"/{collection_id}" if collection_id else "/")
-        if denied := await check_privileges(
-            request, self.ctx, [(collection_href(coll), _READ_PRIV)]
-        ):
-            return denied
+        await check_privileges(request, self.ctx, [(collection_href(coll), _READ_PRIV)])
         if collection_id and (err := await self._reject_ordinary_collection(coll)):
             return err
 
         try:
             validate_comp_filter(query.comp_filter)
-            allowed_resources = await self._allowed_collection_resources(
-                request, coll, (_READ_PRIV,), depth=depth
+            allowed_resources = (
+                None
+                if depth == "0"
+                else await filter_collection_resources(
+                    request, self.ctx, coll, (_READ_PRIV,)
+                )
             )
             result = await evaluate_calendar_query(
                 self.ctx.store, coll, query, depth=depth, resources=allowed_resources
@@ -456,10 +420,7 @@ class ReportHandler:
 
         coll = CollectionPath.parse(f"/{collection_id}") if collection_id else None
         target_href = collection_href(coll) if coll is not None else "/"
-        if denied := await check_privileges(
-            request, self.ctx, [(target_href, _READ_PRIV)]
-        ):
-            return denied
+        await check_privileges(request, self.ctx, [(target_href, _READ_PRIV)])
         if coll is not None and (err := await self._reject_ordinary_collection(coll)):
             return err
 

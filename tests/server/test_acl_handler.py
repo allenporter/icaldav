@@ -4,7 +4,7 @@ import asyncio
 import xml.etree.ElementTree as ET
 
 import pytest
-from aiohttp.test_utils import TestClient, TestServer, make_mocked_request
+from aiohttp.test_utils import TestClient, TestServer
 
 from icaldav.engine.acl import (
     AccessControlEntry,
@@ -12,7 +12,6 @@ from icaldav.engine.acl import (
     deserialize_acl,
     serialize_acl,
 )
-from icaldav.server.handlers.acl import _resolve_principal_lookup_path
 from icaldav.server.router import create_app
 from icaldav.store.memory import MemoryStore
 from icaldav.store.types import PropertyTag
@@ -21,31 +20,6 @@ from icaldav.xml.namespaces import DAV, DavPrivilege, qname
 from .conftest import ClientFactory, ServerTestClient, StalledBodyFactory
 
 _XML_HEADERS = {"Content-Type": "application/xml; charset=utf-8"}
-
-
-@pytest.mark.parametrize(
-    ("href", "expected"),
-    [
-        ("/principals/user/", "/principals/user/"),
-        ("http://example.com/principals/user/", "/principals/user/"),
-        ("http://example.com:80/principals/user/", "/principals/user/"),
-        ("http://EXAMPLE.COM:80/principals/user/", "/principals/user/"),
-        ("http://example.com:8080/principals/user/", None),
-        ("https://example.com/principals/user/", None),
-        ("http://evil.example/principals/user/", None),
-        ("//evil.example/principals/user/", None),
-        ("http://[::1/", None),
-        ("http://example.com:notaport/principals/user/", None),
-        ("http://user:pass@example.com/principals/user/", None),
-        ("/principals/user/?bogus=1", None),
-        ("/principals/user/#frag", None),
-        ("principals/user/", None),
-    ],
-)
-def test_resolve_principal_lookup_path(href: str, expected: str | None) -> None:
-    """_resolve_principal_lookup_path enforces same-origin, no query/fragment/userinfo, and safe parsing."""
-    req = make_mocked_request("ACL", "/cal/", headers={"Host": "example.com"})
-    assert _resolve_principal_lookup_path(req, href) == expected
 
 
 @pytest.mark.parametrize(
@@ -256,3 +230,37 @@ async def test_acl_unauth_beats_body_errors(
     assert resp.status == 403
     root = ET.fromstring(await resp.read())
     assert root.find(f".//{qname(DAV, 'need-privileges')}") is not None
+
+
+async def test_acl_canonicalizes_collection_and_principal_hrefs(
+    store: MemoryStore,
+    make_client: ClientFactory,
+) -> None:
+    """ACL canonicalizes slashless collection/principal paths and treats /principals/ as existing."""
+    await store.create_collection("/cal")
+    unauth_client = await make_client(default_user=None)
+    for raw_path, expected_href in (
+        ("/cal", "/cal/"),
+        ("/principals/user", "/principals/user/"),
+        ("/principals", "/principals/"),
+    ):
+        denied = await unauth_client.request(
+            "ACL", raw_path, headers=_XML_HEADERS, data=b'<D:acl xmlns:D="DAV:"/>'
+        )
+        assert denied.status == 403
+        root = ET.fromstring(await denied.read())
+        assert root.findtext(f".//{qname(DAV, 'href')}") == expected_href
+
+    owner_client = await make_client()
+    ok = await owner_client.request(
+        "ACL",
+        "/principals/",
+        headers=_XML_HEADERS,
+        data=(
+            b'<D:acl xmlns:D="DAV:">'
+            b"<D:ace><D:principal><D:href>/principals/user/</D:href></D:principal>"
+            b"<D:grant><D:privilege><D:all/></D:privilege></D:grant></D:ace>"
+            b"</D:acl>"
+        ),
+    )
+    assert ok.status == 200
