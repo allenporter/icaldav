@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import ast
 import json
+import re
 import sys
 from collections.abc import Iterator
 from dataclasses import dataclass
@@ -16,6 +17,9 @@ import yaml
 VALID_STATUSES = frozenset({"implemented", "partially_implemented", "not_implemented"})
 VALID_MATURITIES = frozenset({"production_grade", "prototype", "not_implemented"})
 _EVAL_FUNC_NAMES = frozenset({"evaluate_raw", "evaluate_invariant"})
+_SECTION_HEADING_RE = re.compile(r"^([0-9]+(?:\.[0-9]+)*)\.?\s{2,}(.+?)\s*$")
+_SEC1_HEADING_RE = re.compile(r"^1\.\s{2,}\S")
+_NORMATIVE_RE = re.compile(r"\b(MUST NOT|MUST|REQUIRED|SHALL NOT|SHALL)\b")
 
 
 @dataclass(frozen=True)
@@ -696,6 +700,108 @@ def _audit_requirement(
         )
 
 
+def _extract_normative_sections(txt_path: Path) -> dict[str, str]:
+    """Return `{section_id: title}` for every section in `txt_path` with MUST/SHALL/REQUIRED."""
+    lines = txt_path.read_text(encoding="utf-8", errors="ignore").splitlines()
+    sec1_lines = [i for i, line in enumerate(lines) if _SEC1_HEADING_RE.match(line)]
+    start_idx = sec1_lines[-1] if sec1_lines else 0
+
+    normative: dict[str, str] = {}
+    cur_id: str | None = None
+    cur_title = ""
+    has_must = False
+
+    for line in lines[start_idx:]:
+        match = _SECTION_HEADING_RE.match(line)
+        if match and not line.rstrip()[-1:].isdigit():
+            if cur_id is not None and has_must:
+                normative[cur_id] = cur_title
+            cur_id = match.group(1)
+            cur_title = match.group(2).strip()
+            has_must = False
+        elif cur_id is not None and not has_must and _NORMATIVE_RE.search(line):
+            has_must = True
+
+    if cur_id is not None and has_must:
+        normative[cur_id] = cur_title
+    return normative
+
+
+def _collect_tracked_sections(
+    yaml_name: str,
+    sections: list[dict[object, object]],
+    errors: list[str],
+) -> set[str]:
+    tracked: set[str] = set()
+    for section in sections:
+        sec_id = str(section.get("id", "")).strip()
+        if sec_id:
+            tracked.add(sec_id)
+        covers = section.get("covers", [])
+        if not isinstance(covers, list) or not all(
+            isinstance(item, str) and item.strip() for item in covers
+        ):
+            errors.append(
+                f"Error in {yaml_name} Section {sec_id}: 'covers' must be a list of non-empty section IDs"
+            )
+            continue
+        tracked.update(item.strip() for item in covers)
+    return tracked
+
+
+def _collect_non_applicable_sections(
+    yaml_name: str,
+    raw_na: object,
+    tracked: set[str],
+    errors: list[str],
+) -> set[str]:
+    if not isinstance(raw_na, list):
+        errors.append(
+            f"Error in {yaml_name}: 'non_applicable_sections' must be a list of {{id, reason}} mappings"
+        )
+        return set()
+    na_ids: set[str] = set()
+    for entry in raw_na:
+        na_id = str(entry.get("id", "")).strip() if isinstance(entry, dict) else ""
+        reason = str(entry.get("reason", "")).strip() if isinstance(entry, dict) else ""
+        if not na_id or not reason:
+            errors.append(
+                f"Error in {yaml_name}: non_applicable_sections entry missing 'id' or 'reason': {entry}"
+            )
+            continue
+        if na_id in tracked:
+            errors.append(
+                f"Error in {yaml_name}: section '{na_id}' appears in both 'sections' and 'non_applicable_sections'"
+            )
+            continue
+        na_ids.add(na_id)
+    return na_ids
+
+
+def _check_normative_section_coverage(
+    yaml_name: str,
+    txt_path: Path,
+    sections: list[dict[object, object]],
+    raw_na: object,
+    errors: list[str],
+) -> None:
+    tracked = _collect_tracked_sections(yaml_name, sections, errors)
+    na_ids = _collect_non_applicable_sections(yaml_name, raw_na, tracked, errors)
+    accounted = tracked | na_ids
+    missing = [
+        f"§{sec_id} ({title})"
+        for sec_id, title in _extract_normative_sections(txt_path).items()
+        if sec_id not in accounted
+    ]
+    if missing:
+        suffix = f" (+{len(missing) - 10} more)" if len(missing) > 10 else ""
+        errors.append(
+            f"Error in {yaml_name}: {len(missing)} normative RFC section(s) unaccounted for: "
+            + ", ".join(missing[:10])
+            + suffix
+        )
+
+
 def _audit_rfc_entry(
     rfc_entry: dict[object, object], repo_root: Path, ctx: _AuditContext
 ) -> _RfcStats | None:
@@ -725,8 +831,18 @@ def _audit_rfc_entry(
             f"Error in {yaml_path.name}: top-level rfc ({data.get('rfc')!r}) does not match index.yaml ({rfc_num!r})"
         )
 
+    sections = data.get("sections", [])
+    if txt_path and txt_path.exists():
+        _check_normative_section_coverage(
+            yaml_path.name,
+            txt_path,
+            sections,
+            data.get("non_applicable_sections", []),
+            ctx.errors,
+        )
+
     stats = _RfcStats(rfc=rfc_num)
-    for section in data.get("sections", []):
+    for section in sections:
         sec_id = section.get("id")
         for req in section.get("requirements", []):
             _audit_requirement(req, yaml_path.name, sec_id, rfc_num, stats, ctx)

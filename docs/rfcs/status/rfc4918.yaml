@@ -2,8 +2,52 @@
 rfc: 4918
 title: "HTTP Extensions for Web Distributed Authoring and Versioning (WebDAV)"
 spec_url: "https://datatracker.ietf.org/doc/html/rfc4918"
+non_applicable_sections:
+  - id: "2"
+    reason: "RFC 2119 notational conventions boilerplate."
+  - id: "10.4.5"
+    reason: "Client-side proxy cache-control guidance for If headers."
+  - id: "11.5"
+    reason: "Client-side retry guidance for 507 Insufficient Storage."
+  - id: "13.2"
+    reason: "Server does not emit 3xx redirect entries inside Multi-Status; client handling is client-only."
+  - id: "15.3"
+    reason: "GET does not emit Content-Language, so DAV:getcontentlanguage MUST is not triggered."
+  - id: "25.2"
+    reason: "Informative references and client lock-null notes."
 sections:
+  - id: "4.1"
+    covers: ["4.3", "8.2", "8.3", "13", "14.3", "14.5", "14.7", "14.17", "14.18", "14.22", "14.24", "16", "17", "19"]
+    title: "Property Model, XML Processing & Multi-Status Formatting (§4.1–§4.3, §8.2–§8.3, §13–§14, §16–§17, §19)"
+    requirements:
+      - id: "REQ-4918-4.1-1"
+        summary: "Must preserve dead-property XML Infosets, process UTF-8 namespace-aware XML with extensibility ignore rules, and emit valid Multi-Status/error XML."
+        status: "partially_implemented"
+        maturity: "prototype"
+        details: "Infoset preservation, UTF-8/xml:lang handling, Multi-Status/propstat/error formatting, and DTD rejection are implemented; <DAV:lockinfo> currently rejects unknown extension children instead of ignoring them (§17) and <DAV:prop> request parsers do not reject mixed text content (§14.18)."
+
+  - id: "5"
+    covers: ["5.2"]
+    title: "Collections & URL Namespace Consistency (§5, §5.2)"
+    requirements:
+      - id: "REQ-4918-5-1"
+        summary: "Must maintain consistent collection URL namespaces and enumerate internal members on PROPFIND Depth: 1."
+        status: "partially_implemented"
+        maturity: "prototype"
+        details: "SQLite primary keys enforce unique segment names; PROPFIND Depth: 1 currently omits members of '/' and '/principals/' (#167) and unmapped collections return 207 instead of 404 (#168)."
+
+  - id: "8.1"
+    covers: ["8.4", "8.5", "8.8", "10.1", "10.2", "12", "12.1", "18"]
+    title: "HTTP/WebDAV Error Precedence, Headers, Status Codes & Compliance Classes (§8, §10.1–§10.2, §12, §18)"
+    requirements:
+      - id: "REQ-4918-8.1-1"
+        summary: "Must enforce auth/ACL precedence before existence checks, reject unexpected bodies with 415, ignore Depth on leaf resources, and accurately advertise DAV compliance classes."
+        status: "partially_implemented"
+        maturity: "prototype"
+        details: "Auth/conditional ordering, ETag recalculation, and 412/no-3xx-on-create are implemented; lock/collection existence checks currently run before check_privileges (§8.1), DELETE/COPY/MOVE/UNLOCK ignore unexpected bodies (§8.4), and Depth is validated rather than ignored on leaf resources (§10.2)."
+
   - id: "9.1"
+    covers: ["14.8", "14.20"]
     title: "PROPFIND Method"
     requirements:
       - id: "REQ-4918-9.1-1"
@@ -25,16 +69,18 @@ sections:
         details: "parse_propfind_request validates DAV:propname, DAV:allprop with optional DAV:include, and DAV:prop per RFC 4918 §14.20/§17/Appendix A; evaluate_propfind returns empty property names for propname (omitting restricted properties the caller lacks privilege for) and merges DAV:include into allprop responses with 403/404 propstats as appropriate; verified by unit and handler tests."
 
   - id: "9.2"
+    covers: ["14.23", "14.26"]
     title: "PROPPATCH Method"
     requirements:
       - id: "REQ-4918-9.2-1"
-        summary: "Must process <DAV:propertyupdate> requests to set or remove dead WebDAV properties."
-        status: "implemented"
-        maturity: "production_grade"
+        summary: "Must process <DAV:propertyupdate> requests to set or remove dead WebDAV properties with Cache-Control: no-cache."
+        status: "partially_implemented"
+        maturity: "prototype"
         invariants: ["I-PROPPATCH-001", "I-PROPPATCH-002"]
-        details: "PROPPATCH parses <DAV:propertyupdate> with <DAV:set> and <DAV:remove>, atomically updates dead custom properties, and rejects protected live properties with 403/424; verified by unit and compliance tests."
+        details: "PROPPATCH parses <DAV:propertyupdate> with <DAV:set> and <DAV:remove>, atomically updates dead custom properties, and rejects protected live properties with 403/424; Cache-Control: no-cache/no-store header is currently omitted on responses."
 
   - id: "9.3"
+    covers: ["9.3.1"]
     title: "MKCOL Method"
     requirements:
       - id: "REQ-4918-9.3-1"
@@ -63,6 +109,7 @@ sections:
         details: "POST endpoints (e.g., RFC 5995 add-member / RFC 6638 scheduling) are not yet routed in CalDavRouter."
 
   - id: "9.6"
+    covers: ["9.6.1"]
     title: "DELETE Method"
     requirements:
       - id: "REQ-4918-9.6-1"
@@ -72,23 +119,25 @@ sections:
         details: "DELETE removes calendar object resources (with ETag preconditions) and calendar collections (with DAV:unbind on '/', Depth: infinity enforcement, If-Match/If-None-Match checks, write-lock enforcement, and atomic cleanup of resources, tombstones, properties, ACLs, and locks); verified by unit and compliance tests. Tracked follow-ups: 404 on subsequent PROPFIND of deleted collections (#168)."
 
   - id: "9.7"
+    covers: ["9.7.1"]
     title: "PUT Method"
     requirements:
       - id: "REQ-4918-9.7-1"
-        summary: "Must create or update calendar resource with provided .ics payload."
-        status: "implemented"
-        maturity: "production_grade"
-        details: "PUT validates iCalendar payload and stores resource while evaluating If-Match and If-None-Match preconditions; verified by compliance tests."
+        summary: "Must create or update calendar resource with provided .ics payload and return 409 Conflict when parent collection does not exist."
+        status: "partially_implemented"
+        maturity: "prototype"
+        details: "PUT validates iCalendar payload and evaluates If-Match/If-None-Match/If/write-lock preconditions; missing parent collections are currently auto-created instead of returning 409 Conflict (#168)."
 
   - id: "9.8"
+    covers: ["9.8.3", "9.8.4", "9.8.5", "10.3", "10.6"]
     title: "COPY Method"
     requirements:
       - id: "REQ-4918-9.8-1"
         summary: "Must support copying non-collection resources between URI locations."
-        status: "implemented"
-        maturity: "production_grade"
+        status: "partially_implemented"
+        maturity: "prototype"
         invariants: ["I-COPYMOVE-001", "I-COPYMOVE-002"]
-        details: "COPY duplicates calendar object resources across collections with Destination and Overwrite header handling; verified by unit and compliance tests."
+        details: "COPY duplicates calendar object resources across collections with Destination, Overwrite, 409 missing-parent, and lock/If checks; Cache-Control: no-cache/no-store header is currently omitted on responses."
 
       - id: "REQ-4918-9.8-2"
         summary: "Must support copying collections (§9.8.3)."
@@ -97,14 +146,15 @@ sections:
         details: "Collection COPY is not routed in CalDavRouter."
 
   - id: "9.9"
+    covers: ["9.9.1", "9.9.2", "9.9.3", "9.9.4"]
     title: "MOVE Method"
     requirements:
       - id: "REQ-4918-9.9-1"
         summary: "Must support moving/renaming non-collection resources between URI locations."
-        status: "implemented"
-        maturity: "production_grade"
+        status: "partially_implemented"
+        maturity: "prototype"
         invariants: ["I-COPYMOVE-001", "I-COPYMOVE-002"]
-        details: "MOVE relocates calendar object resources across collections with Destination and Overwrite header handling; verified by unit and compliance tests."
+        details: "MOVE relocates calendar object resources and dead properties across collections with Destination, Overwrite, 409 missing-parent, and lock/If checks; Cache-Control: no-cache/no-store header is currently omitted on responses."
 
       - id: "REQ-4918-9.9-2"
         summary: "Must support moving/renaming collections (§9.9.2)."
@@ -113,7 +163,8 @@ sections:
         details: "Collection MOVE is not routed in CalDavRouter."
 
   - id: "9.10"
-    title: "LOCK and UNLOCK Methods"
+    covers: ["6.1", "6.2", "6.4", "6.5", "6.6", "6.7", "6.8", "7", "7.3", "7.4", "7.5", "7.6", "7.7", "9.10.1", "9.10.2", "9.10.3", "9.10.4", "9.10.5", "9.10.6", "9.11", "10.5", "10.7", "15.8", "15.10"]
+    title: "LOCK and UNLOCK Methods (§6–§7, §9.10–§9.11, §10.5, §10.7, §15.8, §15.10)"
     requirements:
       - id: "REQ-4918-9.10-1"
         summary: "Must support WebDAV Level 2 resource locking."
@@ -123,6 +174,7 @@ sections:
         details: "WebDAV Level 2 locking implemented: SQLite locks table with transactional conflict checks and lazy expiry, engine/xml lock codecs, protected DAV:supportedlock and DAV:lockdiscovery properties, OPTIONS DAV: 1, 2, LOCK/UNLOCK lifecycle handlers, write-lock enforcement on PUT/PROPPATCH/DELETE/COPY/MOVE/MKCOL/MKCALENDAR (423 + DAV:lock-token-submitted, creator check), atomic Depth: infinity 207 Multi-Status descendant conflict responses, and DELETE/COPY/MOVE lock cleanup (I-LOCK-001..004 passing). Calendar unmapped-URL LOCK remains intentionally rejected per RFC 4791 §4.2/§5.3.2; LOCK Depth: infinity descendant ACL 403 checks are not yet implemented."
 
   - id: "10.4"
+    covers: ["10.4.1", "10.4.3", "10.4.4", "10.4.10"]
     title: "If Header"
     requirements:
       - id: "REQ-4918-10.4-1"
@@ -133,15 +185,17 @@ sections:
         details: "RFC 4918 §10.4 If header parser/evaluator (icaldav/engine/if_header.py) and server enforcement (icaldav/server/locks.py) handle No-tag-list and Tagged-list clauses, conjunction/disjunction, strong ETag comparison, unmapped URLs, submitted-token collection, and DAV:read ACL checks on foreign Resource-Tags across GET, PUT, PROPPATCH, DELETE, COPY, MOVE, MKCOL, MKCALENDAR, and LOCK create (LOCK refresh continues using §9.10.2 single-token parsing). Omitted methods: PROPFIND, REPORT, ACL, OPTIONS, and UNLOCK do not yet evaluate If headers."
 
   - id: "15.2"
-    title: "DAV:displayname Property"
+    covers: ["15.6", "15.9"]
+    title: "Core Live Metadata Properties (displayname, getetag, resourcetype)"
     requirements:
       - id: "REQ-4918-15.2-1"
-        summary: "Must return DAV:displayname property on collection and principal resources."
+        summary: "Must return DAV:displayname, DAV:getetag (§15.6), and DAV:resourcetype (§15.9) on resources."
         status: "implemented"
         maturity: "production_grade"
-        details: "DAV:displayname is returned on collections/principals/root and can be updated persistently via PROPPATCH; verified by compliance tests."
+        details: "DAV:displayname, protected DAV:getetag (matching GET ETag), and protected DAV:resourcetype are exposed across collections, principals, and resources; verified by compliance tests."
 
   - id: "15.5"
+    covers: ["15.4", "15.7"]
     title: "Standard Live Metadata Properties (creationdate, getcontentlength, getcontenttype, getlastmodified)"
     requirements:
       - id: "REQ-4918-15.5-1"
@@ -149,3 +203,12 @@ sections:
         status: "not_implemented"
         maturity: "not_implemented"
         details: "DAV:resourcetype (§15.9) and DAV:getetag (§15.6) are implemented; creationdate, getcontentlength, getcontenttype, and getlastmodified are not yet exposed in PROPERTY_SPECS."
+
+  - id: "20.1"
+    title: "Authentication of Clients"
+    requirements:
+      - id: "REQ-4918-20.1-1"
+        summary: "Must support HTTP Digest auth or protect HTTP Basic auth over TLS."
+        status: "partially_implemented"
+        maturity: "prototype"
+        details: "Basic and Bearer auth are implemented in server/auth.py; HTTP Digest auth is not implemented and TLS gating for Basic auth is left to deployment reverse proxies."
