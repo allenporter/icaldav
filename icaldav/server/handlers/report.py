@@ -399,12 +399,30 @@ class ReportHandler:
 
         return _calendar_response(ics_body)
 
-    async def _reject_ordinary_collection(
-        self, coll: CollectionPath
+    async def _check_report_target(
+        self,
+        request: web.Request,
+        collection_id: str,
+        *,
+        allow_ordinary: bool,
     ) -> web.Response | None:
-        """Return 403 <D:supported-report/> when targeting an ordinary WebDAV collection."""
-        if await self.ctx.store.get_collection_kind(coll) == CollectionKind.COLLECTION:
-            return dav_error_response(DAV, "supported-report")
+        """Return 404 for missing collection/principal targets and 403 for unsupported ordinary collections."""
+        if collection_id:
+            coll = CollectionPath.parse(f"/{collection_id}")
+            coll_kind = await self.ctx.store.get_collection_kind(coll)
+            if coll_kind is None:
+                return web.Response(status=404, text="Collection not found")
+            if not allow_ordinary and coll_kind == CollectionKind.COLLECTION:
+                return dav_error_response(DAV, "supported-report")
+            return None
+        target_href = canonical_target_href(request)
+        if (
+            target_href.startswith("/principals/")
+            and target_href != "/principals/"
+            and await self.ctx.principal_store.get_principal_by_path(target_href)
+            is None
+        ):
+            return web.Response(status=404, text="Collection not found")
         return None
 
     async def _handle_sync_collection(
@@ -424,24 +442,29 @@ class ReportHandler:
             )
 
         coll = CollectionPath.parse(f"/{collection_id}" if collection_id else "/")
-        await check_privileges(request, self.ctx, [(collection_href(coll), _READ_PRIV)])
-        if collection_id and (err := await self._reject_ordinary_collection(coll)):
-            return err
+        target_href = canonical_target_href(request)
+        # Share one read transaction so concurrent DELETE cannot turn a 404 into a synthetic 207.
+        async with self.ctx.store.transaction(write=False):
+            await check_privileges(request, self.ctx, [(target_href, _READ_PRIV)])
+            if err := await self._check_report_target(
+                request, collection_id, allow_ordinary=False
+            ):
+                return err
 
-        allowed_resources = await filter_collection_resources(
-            request, self.ctx, coll, (_READ_PRIV,)
-        )
-        allowed_hrefs = {res.href for res in allowed_resources}
-        try:
-            result = await evaluate_sync_collection(
-                self.ctx.store, coll, query, allowed_hrefs=allowed_hrefs
+            allowed_resources = await filter_collection_resources(
+                request, self.ctx, coll, (_READ_PRIV,)
             )
-        except InvalidSyncTokenError:
-            return dav_error_response(DAV, "valid-sync-token")
-        except SyncLimitError:
-            return dav_error_response(
-                DAV, "number-of-matches-within-limits", status=507
-            )
+            allowed_hrefs = {res.href for res in allowed_resources}
+            try:
+                result = await evaluate_sync_collection(
+                    self.ctx.store, coll, query, allowed_hrefs=allowed_hrefs
+                )
+            except InvalidSyncTokenError:
+                return dav_error_response(DAV, "valid-sync-token")
+            except SyncLimitError:
+                return dav_error_response(
+                    DAV, "number-of-matches-within-limits", status=507
+                )
 
         return xml_response(build_report_response(result))
 
@@ -457,6 +480,13 @@ class ReportHandler:
             parsed = parse_principal_property_search(body_bytes)
         except ValueError as err:
             return web.Response(status=400, text=str(err))
+
+        if err := await self._check_report_target(
+            request,
+            request.match_info.get("collection_id", ""),
+            allow_ordinary=True,
+        ):
+            return err
 
         query = PrincipalSearchQuery(
             criteria=parsed.criteria,
@@ -480,12 +510,25 @@ class ReportHandler:
             return web.Response(status=400, text=str(err))
 
         coll = CollectionPath.parse(f"/{collection_id}" if collection_id else "/")
-        await check_privileges(request, self.ctx, [(collection_href(coll), _READ_PRIV)])
-        if collection_id and (err := await self._reject_ordinary_collection(coll)):
-            return err
-
-        try:
-            validate_comp_filter(query.comp_filter)
+        target_href = canonical_target_href(request)
+        # Snapshot ACLs, existence, and resources before releasing the read tx so
+        # concurrent DELETE cannot turn 404 into 207 and asyncio.to_thread runs unlocked.
+        async with self.ctx.store.transaction(write=False):
+            await check_privileges(request, self.ctx, [(target_href, _READ_PRIV)])
+            if err := await self._check_report_target(
+                request, collection_id, allow_ordinary=False
+            ):
+                return err
+            try:
+                validate_comp_filter(query.comp_filter)
+            except ExpansionLimitError:
+                return _expansion_limit_response()
+            except (
+                UnsupportedFilterError,
+                UnsupportedCollationError,
+                InvalidFilterError,
+            ) as err:
+                return dav_error_response(CALDAV, _FILTER_ERROR_CONDITIONS[type(err)])
             allowed_resources = (
                 None
                 if depth == "0"
@@ -493,8 +536,14 @@ class ReportHandler:
                     request, self.ctx, coll, (_READ_PRIV,)
                 )
             )
+
+        try:
             result = await evaluate_calendar_query(
-                self.ctx.store, coll, query, depth=depth, resources=allowed_resources
+                self.ctx.store,
+                coll,
+                query,
+                depth=depth,
+                resources=allowed_resources,
             )
         except ExpansionLimitError:
             return _expansion_limit_response()
@@ -533,13 +582,16 @@ class ReportHandler:
             return web.Response(status=400, text=str(err))
 
         coll = CollectionPath.parse(f"/{collection_id}") if collection_id else None
-        target_href = collection_href(coll) if coll is not None else "/"
-        await check_privileges(request, self.ctx, [(target_href, _READ_PRIV)])
-        if coll is not None and (err := await self._reject_ordinary_collection(coll)):
-            return err
+        target_href = canonical_target_href(request)
+        async with self.ctx.store.transaction(write=False):
+            await check_privileges(request, self.ctx, [(target_href, _READ_PRIV)])
+            if err := await self._check_report_target(
+                request, collection_id, allow_ordinary=False
+            ):
+                return err
 
-        allowed_hrefs = await self._allowed_multiget_hrefs(request, query.hrefs)
-        result = await evaluate_calendar_multiget(
-            self.ctx.store, query, coll, allowed_hrefs=allowed_hrefs
-        )
+            allowed_hrefs = await self._allowed_multiget_hrefs(request, query.hrefs)
+            result = await evaluate_calendar_multiget(
+                self.ctx.store, query, coll, allowed_hrefs=allowed_hrefs
+            )
         return xml_response(build_report_response(result))

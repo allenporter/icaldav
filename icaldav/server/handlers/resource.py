@@ -178,6 +178,11 @@ class ResourceHandler:
             else (collection_href(path.collection_path), _BIND_PRIV)
         )
         await check_privileges(request, self.ctx, [put_check])
+        coll_kind: CollectionKind | None = None
+        if existing is None:
+            coll_kind = await self.ctx.store.get_collection_kind(path.collection_path)
+            if coll_kind is None:
+                raise DavHttpError(409, "Conflict: Parent collection does not exist")
         put_auth = (
             (path.canonical,)
             if existing is not None
@@ -189,11 +194,7 @@ class ResourceHandler:
             path.canonical,
             authorized_paths=put_auth,
         )
-        if (
-            existing is None
-            and await self.ctx.store.get_collection_kind(path.collection_path)
-            == CollectionKind.COLLECTION
-        ):
+        if existing is None and coll_kind == CollectionKind.COLLECTION:
             raise DavHttpError(403, "Forbidden: Target is not a calendar collection")
         evaluate_preconditions(request, existing)
         scope_paths = (
@@ -207,7 +208,7 @@ class ResourceHandler:
     async def handle_put(self, request: web.Request) -> web.Response:
         """Handle PUT request to create or replace an iCalendar object resource."""
         path = resource_path(request)
-        # Pre-check before buffering so 403/412/423 rejections read zero body bytes.
+        # Pre-check before buffering so 403/409/412/423 rejections read zero body bytes.
         await self._check_put_access(
             request, path, await self.ctx.store.get_resource(path)
         )

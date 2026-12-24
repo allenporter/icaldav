@@ -49,6 +49,8 @@ async def test_report_error_paths() -> None:
 async def test_report_calendar_multiget_collection_scoping() -> None:
     """Test calendar-multiget scopes hrefs to the target collection."""
     store = MemoryStore()
+    await store.create_collection("/work")
+    await store.create_collection("/personal")
     app = create_app(store, default_user="user")
     ics_work = (
         "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:work-1\r\nEND:VEVENT\r\nEND:VCALENDAR"
@@ -351,6 +353,7 @@ def _assert_changed_200_propstat(resp: ET.Element) -> None:
 async def test_report_sync_collection_delta_pagination_emits_507_and_error() -> None:
     """RFC 6578 §3.6/§3.7: truncated delta page emits 200, 404, 507 + error condition, and intermediate token."""
     store = MemoryStore()
+    await store.create_collection("/work")
     app = create_app(store, default_user="user")
     headers_ics = {"Content-Type": "text/calendar"}
     headers_xml = {"Depth": "0", "Content-Type": "application/xml"}
@@ -552,6 +555,7 @@ async def test_report_oversized_time_range_returns_507(body: bytes, depth: str) 
 async def test_report_free_busy_instance_limit_returns_507() -> None:
     """Excessive FREQ=SECONDLY expansion in a valid 1-day free-busy-query returns 507."""
     store = MemoryStore()
+    await store.create_collection("/work")
     app = create_app(store, default_user="user", max_free_busy_instances=100)
     dos_ics = (
         "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n"
@@ -1018,3 +1022,169 @@ async def test_report_free_busy_root_oversized_range_skips_list_collections(
         )
         assert resp.status == 507
     list_collections.assert_not_awaited()
+
+
+_NONEXISTENT_REPORT_CASES = [
+    (
+        "calendar-query-d0",
+        "0",
+        b'<C:calendar-query xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">'
+        b'<D:prop><D:getetag/></D:prop><C:filter><C:comp-filter name="VCALENDAR"/></C:filter>'
+        b"</C:calendar-query>",
+    ),
+    (
+        "calendar-query-d1",
+        "1",
+        b'<C:calendar-query xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">'
+        b'<D:prop><D:getetag/></D:prop><C:filter><C:comp-filter name="VCALENDAR"/></C:filter>'
+        b"</C:calendar-query>",
+    ),
+    (
+        "calendar-multiget",
+        "1",
+        b'<C:calendar-multiget xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">'
+        b"<D:prop><D:getetag/></D:prop><D:href>/missing/ev.ics</D:href>"
+        b"</C:calendar-multiget>",
+    ),
+    (
+        "sync-collection-empty-token",
+        "0",
+        b'<D:sync-collection xmlns:D="DAV:">'
+        b"<D:sync-token/><D:sync-level>1</D:sync-level><D:prop><D:getetag/></D:prop>"
+        b"</D:sync-collection>",
+    ),
+    (
+        "sync-collection-bogus-token",
+        "0",
+        b'<D:sync-collection xmlns:D="DAV:">'
+        b"<D:sync-token>data:,bogus:1</D:sync-token><D:sync-level>1</D:sync-level>"
+        b"<D:prop><D:getetag/></D:prop></D:sync-collection>",
+    ),
+    (
+        "principal-property-search",
+        "0",
+        b'<D:principal-property-search xmlns:D="DAV:">'
+        b"<D:prop><D:displayname/></D:prop></D:principal-property-search>",
+    ),
+    (
+        "free-busy-query",
+        "1",
+        b'<C:free-busy-query xmlns:C="urn:ietf:params:xml:ns:caldav">'
+        b'<C:time-range start="20260101T000000Z" end="20260102T000000Z"/>'
+        b"</C:free-busy-query>",
+    ),
+    (
+        "expand-property",
+        "0",
+        b'<D:expand-property xmlns:D="DAV:"><D:property name="owner"/></D:expand-property>',
+    ),
+]
+
+
+@pytest.mark.parametrize("target", ["/missing", "/missing/", "/principals/missing/"])
+@pytest.mark.parametrize(
+    ("depth", "body"),
+    [(d, b) for _, d, b in _NONEXISTENT_REPORT_CASES],
+    ids=[name for name, _, _ in _NONEXISTENT_REPORT_CASES],
+)
+async def test_report_nonexistent_collection_or_principal_returns_404(
+    target: str, depth: str, body: bytes
+) -> None:
+    """All REPORT types return 404 on nonexistent collections and principals without creating them."""
+    store = MemoryStore()
+    app = create_app(store, default_user="user")
+    async with TestClient(TestServer(app)) as client:
+        resp = await client.request(
+            "REPORT",
+            target,
+            data=body,
+            headers={"Depth": depth, "Content-Type": "application/xml"},
+        )
+        assert resp.status == 404
+        assert await store.collection_exists("/missing") is False
+
+
+@pytest.mark.parametrize("target", ["/missing/", "/principals/missing/"])
+@pytest.mark.parametrize(
+    ("depth", "body"),
+    [(d, b) for name, d, b in _NONEXISTENT_REPORT_CASES if name != "free-busy-query"],
+    ids=[name for name, _, _ in _NONEXISTENT_REPORT_CASES if name != "free-busy-query"],
+)
+async def test_report_nonexistent_target_acl_precedence(
+    target: str, depth: str, body: bytes
+) -> None:
+    """Unauthorized callers get 403 <D:need-privileges/> before 404 on non-free-busy REPORTs."""
+    app = _create_alice_bob_app()
+    async with TestClient(TestServer(app)) as client:
+        resp = await client.request(
+            "REPORT",
+            target,
+            data=body,
+            headers={
+                "Authorization": "Bearer tok-bob",
+                "Depth": depth,
+                "Content-Type": "application/xml",
+            },
+        )
+        assert resp.status == 403
+        assert (
+            ET.fromstring(await resp.read()).find(f".//{qname(DAV, 'need-privileges')}")
+            is not None
+        )
+
+
+@pytest.mark.parametrize("target", ["/missing/", "/principals/missing/"])
+async def test_report_free_busy_nonexistent_target_unauthorized_404_opacity(
+    target: str,
+) -> None:
+    """Unauthorized callers still get 404 opacity on free-busy-query for missing targets."""
+    _, depth, body = next(
+        case for case in _NONEXISTENT_REPORT_CASES if case[0] == "free-busy-query"
+    )
+    app = _create_alice_bob_app()
+    async with TestClient(TestServer(app)) as client:
+        resp = await client.request(
+            "REPORT",
+            target,
+            data=body,
+            headers={
+                "Authorization": "Bearer tok-bob",
+                "Depth": depth,
+                "Content-Type": "application/xml",
+            },
+        )
+        assert resp.status == 404
+
+
+async def test_report_nonexistent_collection_404_beats_filter_and_pps_malformed_returns_400() -> (
+    None
+):
+    """404 beats unsupported collation on calendar-query; malformed principal-property-search returns 400."""
+    store = MemoryStore()
+    app = create_app(store, default_user="user")
+    bad_collation_body = (
+        b'<C:calendar-query xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">'
+        b"<D:prop><D:getetag/></D:prop>"
+        b'<C:filter><C:comp-filter name="VCALENDAR"><C:comp-filter name="VEVENT">'
+        b'<C:prop-filter name="SUMMARY"><C:text-match collation="i;bogus">x</C:text-match></C:prop-filter>'
+        b"</C:comp-filter></C:comp-filter></C:filter>"
+        b"</C:calendar-query>"
+    )
+    bad_pps_body = b'<D:principal-property-search xmlns:D="DAV:"><broken'
+    async with TestClient(TestServer(app)) as client:
+        assert (
+            await client.request(
+                "REPORT",
+                "/missing/",
+                data=bad_collation_body,
+                headers={"Depth": "1", "Content-Type": "application/xml"},
+            )
+        ).status == 404
+        assert (
+            await client.request(
+                "REPORT",
+                "/missing/",
+                data=bad_pps_body,
+                headers={"Depth": "0", "Content-Type": "application/xml"},
+            )
+        ).status == 400

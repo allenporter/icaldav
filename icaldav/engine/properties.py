@@ -603,7 +603,7 @@ async def _build_collection_target(
     coll_path: CollectionPath,
     display_href: str,
     *,
-    coll_kind: CollectionKind | None,
+    coll_kind: CollectionKind,
     caller: PrincipalInfo | None,
     owner_href: str | None,
     max_resource_size: int | None,
@@ -638,7 +638,6 @@ async def _load_resource_target(
     owner_href: str | None,
     max_resource_size: int | None,
     acl: tuple[AccessControlEntry, ...] | None,
-    require_existing_collection: bool,
     include_locks: bool,
 ) -> ResourceTarget | None:
     """Classify and load a target resource, returning None when unmapped."""
@@ -680,7 +679,7 @@ async def _load_resource_target(
     if len(segments) == 1:
         coll_path = CollectionPath.parse(canonical_href)
         coll_kind = await store.get_collection_kind(coll_path)
-        if require_existing_collection and coll_kind is None:
+        if coll_kind is None:
             return None
         return await _build_collection_target(
             store,
@@ -738,7 +737,6 @@ async def _build_target_context(
         owner_href=owner_href,
         max_resource_size=max_resource_size,
         acl=acl,
-        require_existing_collection=False,
         include_locks=include_locks,
     )
     if target is None:
@@ -1122,7 +1120,6 @@ class _ExpandState:
             owner_href=self.owner_href,
             max_resource_size=self.max_resource_size,
             acl=acl,
-            require_existing_collection=True,
             include_locks=self.include_locks,
         )
         self.target_cache[canonical_href] = target

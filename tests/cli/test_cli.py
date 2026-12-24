@@ -431,6 +431,7 @@ async def test_cli_client_commands_integration(
 ) -> None:
     """Test CLI client subcommands against in-process router."""
     store = MemoryStore()
+    await store.create_collection("/work")
     app = create_app(store, default_user="user")
 
     async with TestServer(app) as server, TestClient(server):

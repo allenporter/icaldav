@@ -57,6 +57,7 @@ VTODO_ICS = (
 async def client_and_base():
     """Create a test client connected to a CalDavRouter with sample data."""
     store = MemoryStore()
+    await store.create_collection("/work")
     app = create_app(store, default_user="user")
     server = TestServer(app)
     async with (
@@ -185,6 +186,7 @@ async def test_well_known_caldav_redirect() -> None:
 async def test_sync_collection_delta_tombstones() -> None:
     """Test sync-collection loopback returns initial resources and deleted tombstones."""
     store = MemoryStore()
+    await store.create_collection("/work")
     app = create_app(store, default_user="user")
     server = TestServer(app)
     async with (
