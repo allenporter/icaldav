@@ -307,6 +307,47 @@ class CollectionLockConflictMode(StrEnum):
     DIRECT_423 = "DIRECT_423"
 
 
+class DeleteLockedDescendantMode(StrEnum):
+    """RFC 4918 §9.6.1: response format for DELETE on a collection with a locked descendant.
+
+    In all modes, neither the collection nor the locked descendant may be deleted.
+    - `DIRECT_423`: Direct `423 Locked` with `<DAV:lock-token-submitted>`.
+    - `MULTISTATUS_207`: `207 Multi-Status` reporting the locked descendant with `423`.
+    """
+
+    DIRECT_423 = "DIRECT_423"
+    MULTISTATUS_207 = "MULTISTATUS_207"
+
+
+class NestedSharedLockMode(StrEnum):
+    """RFC 4918 §6.2/§7.5: nested collection/member shared-lock satisfaction on member edits.
+
+    When one principal holds a `Depth: infinity` shared lock on `/cal/` and another
+    holds a `Depth: 0` shared lock on `/cal/ev.ics`, RFC 4918 does not explicitly
+    state whether the member's own shared token alone satisfies an in-place content edit:
+    - `REQUIRE_COVERING_SCOPE`: Requires a caller-owned shared lock covering the
+      enclosing lock's root and depth.
+    - `MAY_USE_DIRECT_SHARED_LOCK`: Accepts either a covering caller-owned shared
+      lock or the caller's direct shared lock on the modified target resource.
+    """
+
+    REQUIRE_COVERING_SCOPE = "REQUIRE_COVERING_SCOPE"
+    MAY_USE_DIRECT_SHARED_LOCK = "MAY_USE_DIRECT_SHARED_LOCK"
+
+
+class MoveOverwriteDestLockMode(StrEnum):
+    """RFC 4918 §7.6 vs §9.9.3/§6.1 #8: destination direct lock on MOVE Overwrite:T.
+
+    - `PRESERVE_DEST_LOCK`: Preserves the destination lock and places the moved resource
+      in its scope (per §7.6).
+    - `MAY_DELETE_DEST_LOCK`: Permits either preserving the destination lock (§7.6) or
+      deleting it as part of the implicit destination DELETE (§9.9.3/§6.1 #8).
+    """
+
+    PRESERVE_DEST_LOCK = "PRESERVE_DEST_LOCK"
+    MAY_DELETE_DEST_LOCK = "MAY_DELETE_DEST_LOCK"
+
+
 class NestedCollectionMode(StrEnum):
     """RFC 4918 §9.3.1 / RFC 4791 §8.5.2 (MAY): MKCOL inside an existing collection.
 
@@ -413,6 +454,15 @@ class PolicyConfig:
     )
     collection_lock_conflict_mode: CollectionLockConflictMode = (
         CollectionLockConflictMode.MULTISTATUS_207_WITH_424
+    )
+    delete_locked_descendant_mode: DeleteLockedDescendantMode = (
+        DeleteLockedDescendantMode.DIRECT_423
+    )
+    nested_shared_lock_mode: NestedSharedLockMode = (
+        NestedSharedLockMode.REQUIRE_COVERING_SCOPE
+    )
+    move_overwrite_dest_lock_mode: MoveOverwriteDestLockMode = (
+        MoveOverwriteDestLockMode.PRESERVE_DEST_LOCK
     )
     nested_collection_mode: NestedCollectionMode = NestedCollectionMode.DISALLOWED_403
     mkcol_body_mode: MkcolBodyMode = MkcolBodyMode.REJECT_ALL_415

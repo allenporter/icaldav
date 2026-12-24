@@ -34,13 +34,34 @@
     },
     {
       "rfc": 4918,
+      "section": "9.6.1",
+      "line_start": 2705,
+      "line_end": 2724,
+      "quote": "If any resource identified by a member URL cannot be deleted, then all of the member's ancestors MUST NOT be deleted, so as to maintain URL namespace consistency. Any headers included with DELETE MUST be applied in processing every resource to be deleted. When the DELETE method has completed processing, it MUST result in a consistent URL namespace. If an error occurs deleting a member resource (a resource other than the resource identified in the Request-URI), then the response can be a 207 (Multi-Status). Multi-Status is used here to indicate which internal resources could NOT be deleted, including an error code, which should help the client understand which resources caused the failure. For example, the Multi-Status body could include a response with status 423 (Locked) if an internal resource was locked. The server MAY return a 4xx status response, rather than a 207, if the request failed completely."
+    },
+    {
+      "rfc": 4918,
+      "section": "9.9.3",
+      "line_start": 3237,
+      "line_end": 3240,
+      "quote": "If a resource exists at the destination and the Overwrite header is \"T\", then prior to performing the move, the server MUST perform a DELETE with \"Depth: infinity\" on the destination resource. If the Overwrite header is set to \"F\", then the operation will fail."
+    },
+    {
+      "rfc": 4918,
       "section": "9.10.3",
       "line_start": 3451,
       "line_end": 3466,
       "quote": "If the Depth header is set to infinity, then the resource specified in the Request-URI along with all its members, all the way down the hierarchy, are to be locked. A successful result MUST return a single lock token. Similarly, if an UNLOCK is successfully executed on this token, all associated resources are unlocked. Hence, partial success is not an option for LOCK or UNLOCK. Either the entire hierarchy is locked or no resources are locked. If the lock cannot be granted to all resources, the server MUST return a Multi-Status response with a 'response' element for at least one resource that prevented the lock from being granted, along with a suitable status code for that failure (e.g., 403 (Forbidden) or 423 (Locked)). Additionally, if the resource causing the failure was not the resource requested, then the server SHOULD include a 'response' element for the Request-URI as well, with a 'status' element containing 424 Failed Dependency."
+    },
+    {
+      "rfc": 4918,
+      "section": "16",
+      "line_start": 5551,
+      "line_end": 5565,
+      "quote": "Name: lock-token-submitted (precondition) Use with: 423 Locked Purpose: The request could not succeed because a lock token should have been submitted. This element, if present, MUST contain at least one URL of a locked resource that prevented the request. In cases of MOVE, COPY, and DELETE where collection locks are involved, it can be difficult for the client to find out which locked resource made the request fail -- but the server is only responsible for returning one such locked resource. The server MAY return every locked resource that prevented the request from succeeding if it knows them all. <!ELEMENT lock-token-submitted (href+) >"
     }
   ],
-  "statement": "A Depth:0 write lock on a collection protects collection properties and internal member URL additions/removals while allowing edits to existing members; a Depth:infinity write lock protects all descendants and automatically covers newly added members. A Depth:infinity LOCK on a collection with a conflicting locked descendant MUST fail atomically without creating partial locks (per CollectionLockConflictMode). DELETE of a lock-root MUST delete its lock; COPY MUST NOT duplicate locks; MOVE MUST NOT move direct locks or retain source collection indirect locks, and COPY/MOVE into a Depth:infinity locked collection MUST add the destination to that lock.",
+  "statement": "A Depth:0 write lock on a collection protects collection properties and internal member URL additions/removals while allowing edits to existing members; a Depth:infinity write lock protects all descendants and automatically covers newly added members. A Depth:infinity LOCK on a collection with a conflicting locked descendant MUST fail atomically without creating partial locks (per CollectionLockConflictMode). DELETE of a collection containing a locked descendant MUST fail atomically leaving the collection and lock intact (per DeleteLockedDescendantMode); DELETE of a lock-root MUST delete its lock; COPY MUST NOT duplicate locks; MOVE MUST NOT move direct locks or retain source collection indirect locks, MOVE Overwrite:T on a directly locked destination follows MoveOverwriteDestLockMode, and COPY/MOVE into a Depth:infinity locked collection MUST add the destination to that lock.",
   "rationale": "Collection-level lock scoping and atomic failure prevent inconsistent partial locks and orphaned or leaked locks across DELETE, COPY, and MOVE.",
   "check": "lock_collection_depth_and_copymove_lifecycle",
   "positive_examples": [
@@ -207,6 +228,158 @@
       "after": {
         "collection_locked": false
       }
+    },
+    {
+      "name": "copy-into-depth-infinity-locked-collection",
+      "operation": {
+        "kind": "delete_copy_move_lifecycle",
+        "method": "COPY",
+        "dest_in_depth_infinity_lock": true
+      },
+      "response": {
+        "status": 201
+      },
+      "after": {
+        "dest_has_source_lock": false,
+        "dest_indirectly_locked_by_dest_col": true
+      }
+    },
+    {
+      "name": "move-out-of-depth-infinity-drops-indirect-lock",
+      "operation": {
+        "kind": "delete_copy_move_lifecycle",
+        "method": "MOVE"
+      },
+      "response": {
+        "status": 201
+      },
+      "after": {
+        "source_lock_still_active": false,
+        "dest_has_source_lock": false,
+        "dest_indirectly_locked_by_source_col": false
+      }
+    },
+    {
+      "name": "move-overwrite-directly-locked-dest-preserves-dest-lock",
+      "operation": {
+        "kind": "delete_copy_move_lifecycle",
+        "method": "MOVE",
+        "dest_directly_locked": true
+      },
+      "response": {
+        "status": 204
+      },
+      "after": {
+        "source_lock_still_active": false,
+        "dest_has_source_lock": false,
+        "dest_lock_preserved": true
+      }
+    },
+    {
+      "name": "move-overwrite-dest-lock-may-delete-mode",
+      "policy_modes": {
+        "move_overwrite_dest_lock_mode": "MAY_DELETE_DEST_LOCK"
+      },
+      "operation": {
+        "kind": "delete_copy_move_lifecycle",
+        "method": "MOVE",
+        "dest_directly_locked": true
+      },
+      "response": {
+        "status": 204
+      },
+      "after": {
+        "source_lock_still_active": false,
+        "dest_has_source_lock": false,
+        "dest_lock_preserved": false
+      }
+    },
+    {
+      "name": "delete-collection-with-locked-descendant-423",
+      "operation": {
+        "kind": "delete_copy_move_lifecycle",
+        "method": "DELETE",
+        "locked_descendant": "/cal/ev.ics",
+        "token_submitted": false
+      },
+      "response": {
+        "status": 423,
+        "body_xml": "<D:error xmlns:D=\"DAV:\"><D:lock-token-submitted><D:href>/cal/ev.ics</D:href></D:lock-token-submitted></D:error>"
+      },
+      "after": {
+        "collection_still_exists": true,
+        "lock_still_active": true
+      }
+    },
+    {
+      "name": "delete-collection-with-locked-descendant-207-mode",
+      "policy_modes": {
+        "delete_locked_descendant_mode": "MULTISTATUS_207"
+      },
+      "operation": {
+        "kind": "delete_copy_move_lifecycle",
+        "method": "DELETE",
+        "locked_descendant": "/cal/ev.ics",
+        "token_submitted": false
+      },
+      "response": {
+        "status": 207,
+        "multistatus_entries": {
+          "/cal/ev.ics": 423
+        }
+      },
+      "after": {
+        "collection_still_exists": true,
+        "lock_still_active": true
+      }
+    },
+    {
+      "name": "delete-collection-under-depth-0-root-lock-blocked",
+      "before": {
+        "collection_uri": "/",
+        "collection_lock_depth": "0"
+      },
+      "operation": {
+        "kind": "collection_depth_lock",
+        "action": "remove_member",
+        "collection_token_submitted": false
+      },
+      "response": {
+        "status": 423,
+        "body_xml": "<D:error xmlns:D=\"DAV:\"><D:lock-token-submitted><D:href>/</D:href></D:lock-token-submitted></D:error>"
+      }
+    },
+    {
+      "name": "depth-0-blocks-proppatch-collection-without-col-token",
+      "before": {
+        "collection_uri": "/cal/",
+        "collection_lock_depth": "0"
+      },
+      "operation": {
+        "kind": "collection_depth_lock",
+        "action": "proppatch_collection",
+        "collection_token_submitted": false
+      },
+      "response": {
+        "status": 423,
+        "body_xml": "<D:error xmlns:D=\"DAV:\"><D:lock-token-submitted><D:href>/cal/</D:href></D:lock-token-submitted></D:error>"
+      }
+    },
+    {
+      "name": "depth-0-root-blocks-mkcol-without-root-token",
+      "before": {
+        "collection_uri": "/",
+        "collection_lock_depth": "0"
+      },
+      "operation": {
+        "kind": "collection_depth_lock",
+        "action": "add_member",
+        "collection_token_submitted": false
+      },
+      "response": {
+        "status": 423,
+        "body_xml": "<D:error xmlns:D=\"DAV:\"><D:lock-token-submitted><D:href>/</D:href></D:lock-token-submitted></D:error>"
+      }
     }
   ],
   "negative_examples": [
@@ -328,6 +501,122 @@
       },
       "after": {
         "collection_locked": false
+      }
+    },
+    {
+      "name": "copy-into-depth-infinity-dest-not-indirectly-locked",
+      "operation": {
+        "kind": "delete_copy_move_lifecycle",
+        "method": "COPY",
+        "dest_in_depth_infinity_lock": true
+      },
+      "response": {
+        "status": 201
+      },
+      "after": {
+        "dest_has_source_lock": false,
+        "dest_indirectly_locked_by_dest_col": false
+      }
+    },
+    {
+      "name": "move-out-of-depth-infinity-retains-indirect-lock",
+      "operation": {
+        "kind": "delete_copy_move_lifecycle",
+        "method": "MOVE"
+      },
+      "response": {
+        "status": 201
+      },
+      "after": {
+        "source_lock_still_active": false,
+        "dest_has_source_lock": false,
+        "dest_indirectly_locked_by_source_col": true
+      }
+    },
+    {
+      "name": "move-overwrite-directly-locked-dest-drops-dest-lock",
+      "operation": {
+        "kind": "delete_copy_move_lifecycle",
+        "method": "MOVE",
+        "dest_directly_locked": true
+      },
+      "response": {
+        "status": 204
+      },
+      "after": {
+        "source_lock_still_active": false,
+        "dest_has_source_lock": false,
+        "dest_lock_preserved": false
+      }
+    },
+    {
+      "name": "delete-collection-with-locked-descendant-succeeds-204",
+      "operation": {
+        "kind": "delete_copy_move_lifecycle",
+        "method": "DELETE",
+        "locked_descendant": "/cal/ev.ics",
+        "token_submitted": false
+      },
+      "response": {
+        "status": 204
+      },
+      "after": {
+        "collection_still_exists": false,
+        "lock_still_active": false
+      }
+    },
+    {
+      "name": "delete-collection-with-locked-descendant-207-under-direct-423-mode",
+      "operation": {
+        "kind": "delete_copy_move_lifecycle",
+        "method": "DELETE",
+        "locked_descendant": "/cal/ev.ics",
+        "token_submitted": false
+      },
+      "response": {
+        "status": 207,
+        "multistatus_entries": {
+          "/cal/ev.ics": 423
+        }
+      },
+      "after": {
+        "collection_still_exists": true,
+        "lock_still_active": true
+      }
+    },
+    {
+      "name": "delete-collection-with-locked-descendant-207-missing-entry",
+      "policy_modes": {
+        "delete_locked_descendant_mode": "MULTISTATUS_207"
+      },
+      "operation": {
+        "kind": "delete_copy_move_lifecycle",
+        "method": "DELETE",
+        "locked_descendant": "/cal/ev.ics",
+        "token_submitted": false
+      },
+      "response": {
+        "status": 207,
+        "multistatus_entries": {}
+      },
+      "after": {
+        "collection_still_exists": true,
+        "lock_still_active": true
+      }
+    },
+    {
+      "name": "depth-0-allows-proppatch-collection-without-col-token",
+      "before": {
+        "collection_uri": "/cal/",
+        "collection_lock_depth": "0"
+      },
+      "operation": {
+        "kind": "collection_depth_lock",
+        "action": "proppatch_collection",
+        "collection_token_submitted": false
+      },
+      "response": {
+        "status": 207
       }
     }
   ]

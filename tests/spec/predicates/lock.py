@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 import xml.etree.ElementTree as ET
 from typing import Any
+from urllib.parse import unquote, urlsplit
 
 from ..invariant_schema import InvariantExample
 from ..oracle_policy import (
@@ -52,6 +53,9 @@ _EXCLUSIVE_ONLY_REJECT_STATUSES = frozenset({400, 403, 409, 412, 422})
 _SCOPE_TAG_BY_NAME = {"exclusive": _DAV_EXCLUSIVE, "shared": _DAV_SHARED}
 _SECOND_TIMEOUT_RE = re.compile(r"^Second-([0-9]+)\Z")
 _MAX_TIMEOUT_SECONDS = (1 << 32) - 1
+_PATH_ABSOLUTE_RE = re.compile(
+    r"^/(?!/)(?:%[0-9A-Fa-f]{2}|[A-Za-z0-9\-._~:/?@!$&'()*+,;=])*\Z"
+)
 
 
 def _parse_coded_url(value: object) -> str | None:
@@ -84,16 +88,31 @@ def _is_pcdata_element(el: ET.Element) -> bool:
     return len(el) == 0
 
 
+def _has_invalid_simple_ref_path(path_part: str) -> bool:
+    """Return True if `path_part` has invalid UTF-8 percent-escapes or dot-segments."""
+    for seg in path_part.split("/"):
+        try:
+            decoded = unquote(seg, errors="strict")
+        except UnicodeDecodeError:
+            return True
+        if decoded in (".", ".."):
+            return True
+    return False
+
+
 def _is_simple_ref(value: str | None) -> bool:
     """Validate RFC 4918 §8.3/§14.7 Simple-ref (absolute-URI or path-absolute without dot-segments)."""
-    if not value or any(ch.isspace() for ch in value) or "#" in value:
+    if (
+        not value
+        or "#" in value
+        or any(ord(ch) < 0x21 or ord(ch) >= 0x7F for ch in value)
+    ):
         return False
     if is_valid_uri(value):
-        return True
-    if not value.startswith("/"):
+        return not _has_invalid_simple_ref_path(urlsplit(value).path)
+    if not _PATH_ABSOLUTE_RE.fullmatch(value):
         return False
-    path_part = value.split("?", 1)[0]
-    return all(seg not in (".", "..") for seg in path_part.split("/"))
+    return not _has_invalid_simple_ref_path(value.split("?", 1)[0])
 
 
 def _singleton_child(parent: ET.Element, tag: str) -> tuple[ET.Element | None, bool]:
