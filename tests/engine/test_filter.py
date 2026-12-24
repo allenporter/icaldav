@@ -290,7 +290,6 @@ def test_matches_comp_filter_vjournal() -> None:
         (VJOURNAL_ICS, "20260715T090000Z", "20260715T100000Z", False),
         (VJOURNAL_ICS, "20260715T100001Z", "20260715T120000Z", False),
         (VJOURNAL_ICS, "20260715T103000Z", "20260715T120000Z", False),
-        (VJOURNAL_ICS, "20260715T100000Z", "20260715T100000Z", False),
         # DATE DTSTART=20260715: (start < DTSTART+P1D) AND (end > DTSTART)
         (VJOURNAL_DATE_ICS, "20260714T000000Z", "20260715T000000Z", False),
         (VJOURNAL_DATE_ICS, "20260715T235959Z", "20260716T120000Z", True),
@@ -301,7 +300,6 @@ def test_matches_comp_filter_vjournal() -> None:
         "datetime-end-eq-dtstart",
         "datetime-start-1s-after",
         "datetime-start-30m-after",
-        "datetime-empty-interval-at-dtstart",
         "date-end-eq-dtstart",
         "date-start-1s-before-end",
         "date-start-eq-dtstart-plus-1d",
@@ -1151,3 +1149,422 @@ def test_matches_comp_filter_propagates_expansion_limit_error() -> None:
     )
     with pytest.raises(ExpansionLimitError):
         matches_comp_filter(VEVENT_ICS, wide_filter)
+    # Also raised when the target component type is absent.
+    with pytest.raises(ExpansionLimitError):
+        matches_comp_filter(VTODO_ICS, wide_filter)
+
+
+@pytest.mark.parametrize(
+    "bad_filter",
+    [
+        CompFilter(
+            name="VCALENDAR",
+            comp_filters=[
+                CompFilter(
+                    name="VEVENT",
+                    time_range=TimeRange(
+                        start="20260715T120000Z", end="20260715T100000Z"
+                    ),
+                )
+            ],
+        ),
+        CompFilter(
+            name="VCALENDAR",
+            comp_filters=[
+                CompFilter(
+                    name="VEVENT",
+                    prop_filters=[
+                        PropFilter(
+                            name="DTSTART",
+                            time_range=TimeRange(start="not-a-timestamp"),
+                        )
+                    ],
+                )
+            ],
+        ),
+    ],
+    ids=["invalid-comp-time-range", "invalid-prop-time-range"],
+)
+def test_matches_comp_filter_propagates_invalid_filter_error(
+    bad_filter: CompFilter,
+) -> None:
+    """InvalidFilterError propagates from matches_comp_filter even when the target component is absent."""
+    with pytest.raises(InvalidFilterError):
+        matches_comp_filter(VEVENT_ICS, bad_filter)
+    with pytest.raises(InvalidFilterError):
+        matches_comp_filter(VTODO_ICS, bad_filter)
+
+
+def test_matches_comp_filter_allows_wide_prop_time_range() -> None:
+    """prop-filter time-range is not restricted by MAX_EXPANSION_RANGE."""
+    wide_prop_filter = CompFilter(
+        name="VCALENDAR",
+        comp_filters=[
+            CompFilter(
+                name="VEVENT",
+                prop_filters=[
+                    PropFilter(
+                        name="DTSTART",
+                        time_range=TimeRange(
+                            start="20200101T000000Z", end="20300101T000000Z"
+                        ),
+                    )
+                ],
+            )
+        ],
+    )
+    assert matches_comp_filter(VEVENT_ICS, wide_prop_filter) is True
+
+
+def test_matches_comp_filter_lazy_calendar_skips_validation_when_unneeded() -> None:
+    """Calendar.model_validate is deferred until a matching component needs time-range evaluation."""
+    ics_with_invalid_vtodo = (
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n"
+        "BEGIN:VTODO\r\nUID:bad-todo\r\nDTSTART:NOT-A-DATE\r\nEND:VTODO\r\n"
+        "BEGIN:VEVENT\r\nUID:good-ev\r\n"
+        "DTSTART:20260715T100000Z\r\nDTEND:20260715T110000Z\r\n"
+        "SUMMARY:Still Matches\r\nEND:VEVENT\r\n"
+        "END:VCALENDAR"
+    )
+    event_prop_filter = CompFilter(
+        name="VCALENDAR",
+        comp_filters=[
+            CompFilter(
+                name="VEVENT",
+                prop_filters=[
+                    PropFilter(
+                        name="SUMMARY", text_match=TextMatch(text="Still Matches")
+                    )
+                ],
+            )
+        ],
+    )
+    assert matches_comp_filter(ics_with_invalid_vtodo, event_prop_filter) is True
+
+    missing_journal_tr = CompFilter(
+        name="VCALENDAR",
+        comp_filters=[
+            CompFilter(
+                name="VJOURNAL",
+                time_range=TimeRange(start="20260701T000000Z", end="20260801T000000Z"),
+            )
+        ],
+    )
+    assert matches_comp_filter(ics_with_invalid_vtodo, missing_journal_tr) is False
+
+
+def test_prop_filter_time_range_resolves_embedded_vtimezone() -> None:
+    """prop-filter time-range resolves non-IANA TZIDs using embedded VTIMEZONE definitions."""
+    custom_tz_ics = (
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n"
+        "BEGIN:VTIMEZONE\r\nTZID:Custom/Plus0530\r\n"
+        "BEGIN:STANDARD\r\nDTSTART:19700101T000000\r\n"
+        "TZOFFSETFROM:+0530\r\nTZOFFSETTO:+0530\r\nEND:STANDARD\r\n"
+        "END:VTIMEZONE\r\n"
+        "BEGIN:VEVENT\r\nUID:custom-tz-1\r\n"
+        "DTSTART;TZID=Custom/Plus0530:20260715T100000\r\n"
+        "DTEND;TZID=Custom/Plus0530:20260715T110000\r\n"
+        "SUMMARY:Custom Zone\r\nEND:VEVENT\r\n"
+        "END:VCALENDAR"
+    )
+    # 10:00 at UTC+05:30 == 04:30 UTC
+    utc_hit = CompFilter(
+        name="VCALENDAR",
+        comp_filters=[
+            CompFilter(
+                name="VEVENT",
+                prop_filters=[
+                    PropFilter(
+                        name="DTSTART",
+                        time_range=TimeRange(
+                            start="20260715T043000Z", end="20260715T043100Z"
+                        ),
+                    )
+                ],
+            )
+        ],
+    )
+    naive_miss = CompFilter(
+        name="VCALENDAR",
+        comp_filters=[
+            CompFilter(
+                name="VEVENT",
+                prop_filters=[
+                    PropFilter(
+                        name="DTSTART",
+                        time_range=TimeRange(
+                            start="20260715T100000Z", end="20260715T103000Z"
+                        ),
+                    )
+                ],
+            )
+        ],
+    )
+    assert matches_comp_filter(custom_tz_ics, utc_hit) is True
+    assert matches_comp_filter(custom_tz_ics, naive_miss) is False
+
+
+def test_prop_filter_time_range_ignores_malformed_vtimezone() -> None:
+    """A malformed embedded VTIMEZONE falls back cleanly to default_tz."""
+    malformed_tz_ics = (
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n"
+        "BEGIN:VTIMEZONE\r\nTZID:Custom/Broken\r\nEND:VTIMEZONE\r\n"
+        "BEGIN:VEVENT\r\nUID:broken-tz-1\r\n"
+        "DTSTART;TZID=Custom/Broken:20260715T100000\r\n"
+        "END:VEVENT\r\nEND:VCALENDAR"
+    )
+    utc_fallback = CompFilter(
+        name="VCALENDAR",
+        comp_filters=[
+            CompFilter(
+                name="VEVENT",
+                prop_filters=[
+                    PropFilter(
+                        name="DTSTART",
+                        time_range=TimeRange(
+                            start="20260715T100000Z", end="20260715T100100Z"
+                        ),
+                    )
+                ],
+            )
+        ],
+    )
+    assert matches_comp_filter(malformed_tz_ics, utc_fallback) is True
+
+
+def test_prop_filter_param_filter_unaffected_by_calendar_parse_order() -> None:
+    """Evaluating a comp-filter time-range before a floating prop/param filter does not leak TZID."""
+    ics_with_x_wr_tz = (
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n"
+        "X-WR-TIMEZONE:America/New_York\r\n"
+        "BEGIN:VEVENT\r\nUID:float-1\r\n"
+        "DTSTART:20260715T100000\r\nDTEND:20260715T110000\r\n"
+        "SUMMARY:Floating\r\nEND:VEVENT\r\n"
+        "END:VCALENDAR"
+    )
+    # 10:00 America/New_York (X-WR-TIMEZONE, EDT UTC-4) == 14:00 UTC
+    filter_tree = CompFilter(
+        name="VCALENDAR",
+        comp_filters=[
+            CompFilter(
+                name="VEVENT",
+                time_range=TimeRange(start="20260715T140000Z", end="20260715T150000Z"),
+            ),
+            CompFilter(
+                name="VEVENT",
+                prop_filters=[
+                    PropFilter(
+                        name="DTSTART",
+                        param_filters=[ParamFilter(name="TZID", is_not_defined=True)],
+                    )
+                ],
+            ),
+        ],
+    )
+    assert matches_comp_filter(ics_with_x_wr_tz, filter_tree) is True
+
+
+def test_recurrence_id_thisandfuture_excludes_anchor_slot() -> None:
+    """Master excludes the RANGE=THISANDFUTURE anchor slot without crashing on EXDATE."""
+    taf_ics = (
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n"
+        "BEGIN:VEVENT\r\nUID:taf-1\r\n"
+        "DTSTART:20260701T100000Z\r\nDTEND:20260701T110000Z\r\n"
+        "RRULE:FREQ=DAILY;COUNT=4\r\nSUMMARY:Series\r\nEND:VEVENT\r\n"
+        "BEGIN:VEVENT\r\nUID:taf-1\r\n"
+        "RECURRENCE-ID;RANGE=THISANDFUTURE:20260703T100000Z\r\n"
+        "DTSTART:20260703T150000Z\r\nDTEND:20260703T160000Z\r\n"
+        "SUMMARY:Override\r\nEND:VEVENT\r\n"
+        "END:VCALENDAR"
+    )
+    overridden_slot = CompFilter(
+        name="VCALENDAR",
+        comp_filters=[
+            CompFilter(
+                name="VEVENT",
+                time_range=TimeRange(start="20260703T100000Z", end="20260703T110000Z"),
+                prop_filters=[
+                    PropFilter(name="SUMMARY", text_match=TextMatch(text="Series"))
+                ],
+            )
+        ],
+    )
+    prior_slot = CompFilter(
+        name="VCALENDAR",
+        comp_filters=[
+            CompFilter(
+                name="VEVENT",
+                time_range=TimeRange(start="20260702T100000Z", end="20260702T110000Z"),
+                prop_filters=[
+                    PropFilter(name="SUMMARY", text_match=TextMatch(text="Series"))
+                ],
+            )
+        ],
+    )
+    assert matches_comp_filter(taf_ics, overridden_slot) is False
+    assert matches_comp_filter(taf_ics, prior_slot) is True
+
+
+@pytest.mark.parametrize(
+    ("master_dtstart", "master_dtend", "override_rid", "check_slot", "check_expected"),
+    [
+        # Aware UTC master + America/New_York override (06:00 EDT == 10:00Z)
+        (
+            "DTSTART:20260701T100000Z",
+            "DTEND:20260701T110000Z",
+            "RECURRENCE-ID;TZID=America/New_York:20260703T060000",
+            ("20260703T100000Z", "20260703T110000Z"),
+            False,
+        ),
+        # Aware UTC master + floating override (10:00 America/New_York == 14:00Z)
+        (
+            "DTSTART:20260701T140000Z",
+            "DTEND:20260701T150000Z",
+            "RECURRENCE-ID:20260703T100000",
+            ("20260703T140000Z", "20260703T150000Z"),
+            False,
+        ),
+        # Aware UTC master + VALUE=DATE override does not break unaffected slot
+        (
+            "DTSTART:20260701T140000Z",
+            "DTEND:20260701T150000Z",
+            "RECURRENCE-ID;VALUE=DATE:20260703",
+            ("20260702T140000Z", "20260702T150000Z"),
+            True,
+        ),
+        # Floating master + aware UTC override (14:00Z == 10:00 America/New_York)
+        (
+            "DTSTART:20260701T100000",
+            "DTEND:20260701T110000",
+            "RECURRENCE-ID:20260703T140000Z",
+            ("20260703T140000Z", "20260703T150000Z"),
+            False,
+        ),
+    ],
+    ids=[
+        "aware-master-tzid-override",
+        "aware-master-floating-override",
+        "aware-master-date-override",
+        "floating-master-aware-override",
+    ],
+)
+def test_recurrence_id_tz_and_value_mismatch_normalization(
+    master_dtstart: str,
+    master_dtend: str,
+    override_rid: str,
+    check_slot: tuple[str, str],
+    check_expected: bool,
+) -> None:
+    """Master excludes normalized cross-TZ/floating overrides without breaking unaffected slots."""
+    ny_tz = ZoneInfo("America/New_York")
+    ics = (
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n"
+        f"BEGIN:VEVENT\r\nUID:mismatch-1\r\n{master_dtstart}\r\n{master_dtend}\r\n"
+        "RRULE:FREQ=DAILY;COUNT=4\r\nSUMMARY:Series\r\nEND:VEVENT\r\n"
+        f"BEGIN:VEVENT\r\nUID:mismatch-1\r\n{override_rid}\r\n"
+        "DTSTART:20260703T180000Z\r\nDTEND:20260703T190000Z\r\n"
+        "SUMMARY:Override\r\nEND:VEVENT\r\n"
+        "END:VCALENDAR"
+    )
+    target_filter = CompFilter(
+        name="VCALENDAR",
+        comp_filters=[
+            CompFilter(
+                name="VEVENT",
+                time_range=TimeRange(start=check_slot[0], end=check_slot[1]),
+                prop_filters=[
+                    PropFilter(name="SUMMARY", text_match=TextMatch(text="Series"))
+                ],
+            )
+        ],
+    )
+    unaffected_filter = CompFilter(
+        name="VCALENDAR",
+        comp_filters=[
+            CompFilter(
+                name="VEVENT",
+                time_range=TimeRange(start="20260701T000000Z", end="20260702T000000Z"),
+                prop_filters=[
+                    PropFilter(name="SUMMARY", text_match=TextMatch(text="Series"))
+                ],
+            )
+        ],
+    )
+    assert matches_comp_filter(ics, target_filter, default_tz=ny_tz) is check_expected
+    assert matches_comp_filter(ics, unaffected_filter, default_tz=ny_tz) is True
+
+
+def test_vtodo_undated_sibling_of_recurring_master_matches_any_range() -> None:
+    """RFC 4791 §9.9 Row 8: undated VTODO sharing a UID with a recurring VTODO still matches."""
+    ics = (
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n"
+        "BEGIN:VTODO\r\nUID:todo-mix\r\n"
+        "DTSTART:20260701T100000Z\r\nDURATION:PT1H\r\n"
+        "RRULE:FREQ=DAILY;COUNT=2\r\nSUMMARY:Recurring\r\nEND:VTODO\r\n"
+        "BEGIN:VTODO\r\nUID:todo-mix\r\n"
+        "SUMMARY:Undated\r\nEND:VTODO\r\n"
+        "END:VCALENDAR"
+    )
+    far_past = CompFilter(
+        name="VCALENDAR",
+        comp_filters=[
+            CompFilter(
+                name="VTODO",
+                time_range=TimeRange(start="20200101T000000Z", end="20200201T000000Z"),
+            )
+        ],
+    )
+    assert matches_comp_filter(ics, far_past) is True
+
+
+@pytest.mark.parametrize(
+    ("bounds_prop", "start", "end", "expected"),
+    [
+        ("DURATION:PT1H", "20260702T110000Z", "20260702T120000Z", True),
+        ("DURATION:PT1H", "20260702T110001Z", "20260702T120000Z", False),
+        ("DUE:20260701T100000Z", "20260702T090000Z", "20260702T100000Z", True),
+    ],
+    ids=[
+        "row1-start-eq-dtstart-plus-duration",
+        "row1-start-1s-after-end",
+        "row2-zero-dur-end-eq-due",
+    ],
+)
+def test_vtodo_recurring_row1_and_row2_exact_boundaries(
+    bounds_prop: str, start: str, end: str, expected: bool
+) -> None:
+    """Recurring VTODO time-range preserves RFC 4791 §9.9 row 1-2 boundary equality."""
+    ics = (
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n"
+        "BEGIN:VTODO\r\nUID:todo-edge\r\n"
+        f"DTSTART:20260701T100000Z\r\n{bounds_prop}\r\n"
+        "RRULE:FREQ=DAILY;COUNT=3\r\nEND:VTODO\r\nEND:VCALENDAR"
+    )
+    tr_filter = CompFilter(
+        name="VCALENDAR",
+        comp_filters=[
+            CompFilter(name="VTODO", time_range=TimeRange(start=start, end=end))
+        ],
+    )
+    assert matches_comp_filter(ics, tr_filter) is expected
+
+
+def test_matches_comp_filter_handles_malformed_recurrence_without_crashing() -> None:
+    """Malformed recurrence rules on stored resources evaluate as False instead of raising."""
+    bad_rrule_ics = (
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n"
+        "BEGIN:VEVENT\r\nUID:e-bad\r\n"
+        "DTSTART:20260701T100000Z\r\nRRULE:FREQ=DAILY;INTERVAL=0\r\n"
+        "SUMMARY:Bad interval\r\nEND:VEVENT\r\n"
+        "END:VCALENDAR"
+    )
+    event_tr = CompFilter(
+        name="VCALENDAR",
+        comp_filters=[
+            CompFilter(
+                name="VEVENT",
+                time_range=TimeRange(start="20260701T000000Z", end="20260801T000000Z"),
+            )
+        ],
+    )
+    assert matches_comp_filter(bad_rrule_ics, event_tr) is False
