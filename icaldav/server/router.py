@@ -16,6 +16,7 @@ from icaldav.server.context import ServerContext
 from icaldav.server.handlers.acl import AclHandler
 from icaldav.server.handlers.collection import CollectionHandler
 from icaldav.server.handlers.discovery import handle_options, handle_well_known
+from icaldav.server.handlers.lock import LockHandler
 from icaldav.server.handlers.propfind import PropfindHandler
 from icaldav.server.handlers.report import ReportHandler
 from icaldav.server.handlers.resource import ResourceHandler
@@ -101,6 +102,7 @@ class CalDavRouter:
         self.resource_handler = ResourceHandler(self.ctx)
         self.collection_handler = CollectionHandler(self.ctx)
         self.acl_handler = AclHandler(self.ctx)
+        self.lock_handler = LockHandler(self.ctx)
 
     def create_app(self) -> web.Application:
         """Create and configure an aiohttp.web.Application with WebDAV routes.
@@ -124,10 +126,14 @@ class CalDavRouter:
             app.router.add_route("PROPFIND", path, self.propfind_handler.handle_root)
             app.router.add_route("REPORT", path, self.report_handler.handle_report)
             app.router.add_route("ACL", path, self.acl_handler.handle_acl)
+            app.router.add_route("LOCK", path, self.lock_handler.handle_lock)
+            app.router.add_route("UNLOCK", path, self.lock_handler.handle_unlock)
 
         # Collections
         for path in ("/{collection_id}", "/{collection_id}/"):
             app.router.add_route("ACL", path, self.acl_handler.handle_acl)
+            app.router.add_route("LOCK", path, self.lock_handler.handle_lock)
+            app.router.add_route("UNLOCK", path, self.lock_handler.handle_unlock)
             app.router.add_route(
                 "MKCALENDAR", path, self.collection_handler.handle_mkcalendar
             )
@@ -151,6 +157,8 @@ class CalDavRouter:
         app.router.add_route("DELETE", res, self.resource_handler.handle_delete)
         app.router.add_route("COPY", res, self.resource_handler.handle_copy)
         app.router.add_route("MOVE", res, self.resource_handler.handle_move)
+        app.router.add_route("LOCK", res, self.lock_handler.handle_lock)
+        app.router.add_route("UNLOCK", res, self.lock_handler.handle_unlock)
 
         return app
 

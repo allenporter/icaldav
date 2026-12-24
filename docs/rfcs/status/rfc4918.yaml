@@ -116,10 +116,10 @@ sections:
     requirements:
       - id: "REQ-4918-9.10-1"
         summary: "Must support WebDAV Level 2 resource locking."
-        status: "not_implemented"
-        maturity: "not_implemented"
+        status: "partially_implemented"
+        maturity: "prototype"
         invariants: ["I-LOCK-001", "I-LOCK-002", "I-LOCK-003", "I-LOCK-004"]
-        details: "WebDAV Level 2 locking is explicitly excluded from server scope (honest DAV header advertises DAV: 1)."
+        details: "Part 1 implemented: SQLite locks table with transactional conflict checks and lazy expiry, engine/xml lock codecs, protected DAV:supportedlock and DAV:lockdiscovery properties, OPTIONS DAV: 1, 2, and LOCK/UNLOCK lifecycle handlers (I-LOCK-001, I-LOCK-002 passing). Part 2 pending (#138): full If header evaluation, write-lock enforcement on PUT/PROPPATCH/DELETE/COPY/MOVE, atomic 207 descendant conflicts, and DELETE/COPY/MOVE lock cleanup (I-LOCK-003, I-LOCK-004)."
 
   - id: "10.4"
     title: "If Header"

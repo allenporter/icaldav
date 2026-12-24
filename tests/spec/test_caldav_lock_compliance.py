@@ -22,11 +22,6 @@ from .wire_helpers import (
     user_headers,
 )
 
-_LOCK_NOT_IMPL = pytest.mark.xfail(
-    strict=True,
-    reason="REQ-4918-9.10-1: WebDAV Level 2 LOCK/UNLOCK and live lock properties not yet implemented",
-)
-
 _LOCK_PROPS_PROPFIND = (
     b'<?xml version="1.0" encoding="utf-8"?>'
     b'<D:propfind xmlns:D="DAV:"><D:prop>'
@@ -92,7 +87,6 @@ async def test_control_baseline_put_and_get(bridge: CalDavWireBridge) -> None:
     assert resp.body == ics
 
 
-@_LOCK_NOT_IMPL
 async def test_i_lock_001_options_advertises_class_2(bridge: CalDavWireBridge) -> None:
     """I-LOCK-001: OPTIONS advertises DAV Class 2 and LOCK/UNLOCK in Allow."""
     assert (await bridge.request("MKCALENDAR", "/cal/")).status == 201
@@ -113,7 +107,6 @@ async def test_i_lock_001_options_advertises_class_2(bridge: CalDavWireBridge) -
     assert violations == []
 
 
-@_LOCK_NOT_IMPL
 async def test_i_lock_001_supportedlock_and_empty_lockdiscovery(
     bridge: CalDavWireBridge,
 ) -> None:
@@ -156,7 +149,6 @@ async def test_i_lock_001_supportedlock_and_empty_lockdiscovery(
     assert ld_violations == []
 
 
-@_LOCK_NOT_IMPL
 @pytest.mark.parametrize(
     "prop_xml",
     [b"<D:supportedlock/>", b"<D:lockdiscovery/>"],
@@ -191,7 +183,6 @@ async def test_i_lock_001_proppatch_lock_props_protected(
     assert violations == []
 
 
-@_LOCK_NOT_IMPL
 async def test_i_lock_002_lock_create_refresh_and_unlock(
     bridge: CalDavWireBridge,
 ) -> None:
@@ -310,7 +301,6 @@ async def test_i_lock_002_lock_create_refresh_and_unlock(
     )
 
 
-@_LOCK_NOT_IMPL
 async def test_i_lock_002_exclusive_conflict_returns_423(
     bridge: CalDavWireBridge,
 ) -> None:
@@ -357,7 +347,6 @@ async def test_i_lock_002_exclusive_conflict_returns_423(
     )
 
 
-@_LOCK_NOT_IMPL
 async def test_i_lock_002_shared_locks_grant_distinct_tokens(
     bridge: CalDavWireBridge,
 ) -> None:
@@ -405,7 +394,6 @@ async def test_i_lock_002_shared_locks_grant_distinct_tokens(
     )
 
 
-@_LOCK_NOT_IMPL
 async def test_i_lock_002_invalid_depth_and_missing_parent(
     bridge: CalDavWireBridge,
 ) -> None:
@@ -451,7 +439,6 @@ async def test_i_lock_002_invalid_depth_and_missing_parent(
     )
 
 
-@_LOCK_NOT_IMPL
 async def test_i_lock_002_lock_unmapped_in_calendar_collection(
     bridge: CalDavWireBridge,
 ) -> None:
@@ -478,7 +465,6 @@ async def test_i_lock_002_lock_unmapped_in_calendar_collection(
     )
 
 
-@_LOCK_NOT_IMPL
 async def test_i_lock_002_refresh_invalid_token_and_unlock_errors(
     bridge: CalDavWireBridge,
 ) -> None:
@@ -537,7 +523,6 @@ async def test_i_lock_002_refresh_invalid_token_and_unlock_errors(
     )
 
 
-@_LOCK_NOT_IMPL
 async def test_i_lock_002_unlock_unauthorized_non_creator_returns_403(
     multi_user_bridge: CalDavWireBridge,
 ) -> None:

@@ -85,6 +85,12 @@ class DavProp(StrEnum):
     SYNC_TOKEN = "sync-token"
     """Synchronization token URI representing collection modification state. RFC 6578 §6.1."""
 
+    SUPPORTEDLOCK = "supportedlock"
+    """Supported lock scope/type combinations on the resource. RFC 4918 §15.10."""
+
+    LOCKDISCOVERY = "lockdiscovery"
+    """Listing of active locks covering the resource. RFC 4918 §15.8."""
+
 
 class CalDavProp(StrEnum):
     """Standard CalDAV property local tag names (RFC 4791)."""

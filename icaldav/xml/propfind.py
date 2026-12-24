@@ -31,6 +31,7 @@ from icaldav.xml.codec import (
     strip_infoset_prefix,
     unquote_etag,
 )
+from icaldav.xml.lock import build_dav_lock_property
 from icaldav.xml.namespaces import (
     CALDAV,
     CALSERVER,
@@ -289,6 +290,9 @@ def _build_principal_ref_element(name: str, val: str) -> ET.Element:
 def _build_dav_property(name: str, val: Any) -> ET.Element | None:
     if (acl_elem := build_dav_acl_property(name, val)) is not None:
         return acl_elem
+
+    if (lock_elem := build_dav_lock_property(name, val)) is not None:
+        return lock_elem
 
     if name == DavProp.RESOURCETYPE:
         return _build_resourcetype_element(val)

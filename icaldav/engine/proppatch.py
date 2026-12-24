@@ -35,6 +35,8 @@ PROTECTED_PROPERTIES: frozenset[tuple[str, str]] = frozenset(
         (DAV, DavProp.PRINCIPAL_COLLECTION_SET),
         (DAV, DavProp.SUPPORTED_REPORT_SET),
         (DAV, DavProp.SYNC_TOKEN),
+        (DAV, DavProp.SUPPORTEDLOCK),
+        (DAV, DavProp.LOCKDISCOVERY),
         (CALDAV, CalDavProp.CALENDAR_HOME_SET),
         (CALDAV, CalDavProp.CALENDAR_USER_ADDRESS_SET),
         (CALDAV, CalDavProp.SUPPORTED_CALENDAR_COMPONENT_SET),

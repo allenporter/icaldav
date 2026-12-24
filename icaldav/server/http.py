@@ -251,6 +251,13 @@ def _parse_destination_url(request: web.Request) -> SplitResult | web.Response:
         return web.Response(status=400, text="Bad Request: Invalid Destination URI")
 
 
+def has_dot_or_encoded_slash(path: str) -> bool:
+    """Return True if any path segment decodes to '.', '..', or contains '/'."""
+    return any(
+        (dec := unquote(seg)) in (".", "..") or "/" in dec for seg in path.split("/")
+    )
+
+
 def parse_destination_path(request: web.Request) -> ResourcePath | web.Response:
     """Parse and validate the RFC 4918 §8.3/§10.3 Destination header into a ResourcePath."""
     parsed = _parse_destination_url(request)
@@ -266,10 +273,7 @@ def parse_destination_path(request: web.Request) -> ResourcePath | web.Response:
             text="Bad Request: Destination must be absolute-URI or path-absolute",
         )
 
-    if any(
-        (dec := unquote(seg)) in (".", "..") or "/" in dec
-        for seg in parsed.path.split("/")
-    ):
+    if has_dot_or_encoded_slash(parsed.path):
         return web.Response(
             status=400, text="Bad Request: Destination must not contain dot-segments"
         )

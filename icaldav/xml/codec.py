@@ -15,6 +15,7 @@ from icaldav.xml.namespaces import (
     DAV_PROP,
     DAV_PROPSTAT,
     DAV_STATUS,
+    XML_LANG,
     qname,
     strip_ns,
 )
@@ -384,6 +385,13 @@ def require_single_child(
         prefix = f"{parent_label} must" if parent_label else "Element must"
         raise ValueError(f"{prefix} contain exactly one {label} element")
     return matches[0]
+
+
+def effective_xml_lang(elem: ET.Element, inherited_lang: str | None) -> str | None:
+    """Resolve `xml:lang` on `elem`, respecting explicit `xml:lang=""` reset (XML 1.0 §2.12)."""
+    if XML_LANG in elem.attrib:
+        return elem.attrib[XML_LANG] or None
+    return inherited_lang
 
 
 def is_infoset_value(val: object) -> bool:

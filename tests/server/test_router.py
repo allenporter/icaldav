@@ -115,6 +115,7 @@ async def test_router_shares_single_principal_store_and_context() -> None:
         router.resource_handler,
         router.collection_handler,
         router.acl_handler,
+        router.lock_handler,
     )
     for handler in handlers:
         assert handler.ctx is router.ctx

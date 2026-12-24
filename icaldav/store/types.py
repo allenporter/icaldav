@@ -89,6 +89,51 @@ class SyncLimitError(ValueError):
     """Raised when a sync-collection result cannot be truncated within the requested limit (RFC 6578 §3.7)."""
 
 
+@dataclass(frozen=True)
+class NewLock:
+    """Caller-supplied parameters for creating a WebDAV Level 2 write lock."""
+
+    token: str
+    lock_root: CollectionPath | ResourcePath | str
+    scope: str
+    depth: str
+    timeout_seconds: int | None
+    lock_root_href: str = ""
+    lock_type: str = "write"
+    owner_xml: str | None = None
+    creator_user_id: str | None = None
+
+
+@dataclass(frozen=True)
+class LockRecord:
+    """Persistent WebDAV Level 2 write lock record (RFC 4918 §6, §14.1)."""
+
+    token: str
+    lock_root: str
+    lock_root_href: str
+    scope: str
+    lock_type: str
+    depth: str
+    owner_xml: str | None
+    creator_user_id: str | None
+    timeout_seconds: int | None
+    expires_at: float | None
+    created_at: float
+
+
+class LockConflictError(Exception):
+    """Raised when a LOCK request conflicts with one or more existing locks (RFC 4918 §6.1)."""
+
+    def __init__(
+        self,
+        message: str = "Resource is locked with a conflicting lock",
+        *,
+        conflicting_locks: tuple[LockRecord, ...] = (),
+    ) -> None:
+        super().__init__(message)
+        self.conflicting_locks = conflicting_locks
+
+
 _SCOPED_SYNC_TOKEN_RE = re.compile(r"^data:,([0-9a-f]{16}):(0|[1-9][0-9]*)\Z")
 
 
@@ -472,6 +517,42 @@ class LocalStore(Protocol):
 
     def transaction(self, *, write: bool = False) -> AbstractAsyncContextManager[None]:
         """Run one or more store operations inside an atomic transaction."""
+        ...
+
+    async def create_lock(self, lock: NewLock) -> LockRecord:
+        """Persist a new lock after expiring stale rows and checking scope conflicts.
+
+        Raises:
+            LockConflictError: If an existing active lock conflicts with `lock`.
+        """
+        ...
+
+    async def get_lock(self, token: str) -> LockRecord | None:
+        """Return the active (unexpired) lock matching `token`, or None."""
+        ...
+
+    async def get_locks_in_scope(
+        self, path: CollectionPath | ResourcePath | str
+    ) -> list[LockRecord]:
+        """Return all active direct and ancestor Depth:infinity locks covering `path`."""
+        ...
+
+    async def refresh_lock(
+        self,
+        token: str,
+        target: CollectionPath | ResourcePath | str,
+        timeout_seconds: int | None,
+    ) -> LockRecord | None:
+        """Restart the timeout for `token` if active and covering `target`, else return None.
+
+        Passing `timeout_seconds=None` preserves the lock's existing timeout duration.
+        """
+        ...
+
+    async def delete_lock(
+        self, token: str, target: CollectionPath | ResourcePath | str
+    ) -> bool:
+        """Delete `token` if active and covering `target`, returning True if removed."""
         ...
 
     async def close(self) -> None:

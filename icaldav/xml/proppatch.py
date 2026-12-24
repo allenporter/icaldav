@@ -16,6 +16,7 @@ from collections.abc import Sequence
 from icaldav.store.types import PropertyTag
 from icaldav.xml.codec import (
     append_propstat,
+    effective_xml_lang,
     encode_infoset,
     parse_clark_tag,
     parse_http_status,
@@ -66,16 +67,9 @@ def build_proppatch_xml(
     return serialize_xml(root)
 
 
-def _effective_xml_lang(elem: ET.Element, inherited_lang: str | None) -> str | None:
-    """Resolve `xml:lang` on `elem`, respecting explicit `xml:lang=""` reset (XML 1.0 §2.12)."""
-    if XML_LANG in elem.attrib:
-        return elem.attrib[XML_LANG] or None
-    return inherited_lang
-
-
 def _extract_property_value(elem: ET.Element, inherited_lang: str | None) -> str:
     """Extract a dead-property value, preserving full XML Infoset and `xml:lang` when needed."""
-    effective_lang = _effective_xml_lang(elem, inherited_lang)
+    effective_lang = effective_xml_lang(elem, inherited_lang)
     needs_infoset = len(elem) > 0 or bool(elem.attrib) or effective_lang is not None
     if not needs_infoset:
         return elem.text or ""
@@ -121,7 +115,7 @@ def _parse_property_update(
     if root is None:
         return {}, []
 
-    root_lang = _effective_xml_lang(root, None)
+    root_lang = effective_xml_lang(root, None)
     set_props: dict[PropertyTag, str] = {}
     remove_props: list[PropertyTag] = []
     for action in root:
@@ -129,11 +123,11 @@ def _parse_property_update(
             raise ValueError("CALDAV:mkcalendar does not permit DAV:remove")
         if action.tag not in (_DAV_SET, _DAV_REMOVE):
             continue
-        action_lang = _effective_xml_lang(action, root_lang)
+        action_lang = effective_xml_lang(action, root_lang)
         for prop_wrapper in action:
             if prop_wrapper.tag != DAV_PROP:
                 continue
-            wrapper_lang = _effective_xml_lang(prop_wrapper, action_lang)
+            wrapper_lang = effective_xml_lang(prop_wrapper, action_lang)
             for prop_elem in prop_wrapper:
                 _apply_prop_element(
                     action.tag, prop_elem, wrapper_lang, set_props, remove_props
