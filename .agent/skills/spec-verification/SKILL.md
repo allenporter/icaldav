@@ -9,9 +9,16 @@ description: >-
 
 # Clean-Room RFC Spec Verification Workflow
 
-Follow this procedure when adding a new RFC invariant group or policy mode in `tests/spec/`.
+Follow this closed-loop 4-phase pipeline when moving from mirrored RFC text to verified server/client compliance:
 
-## 1. Ground Requirements in Verbatim RFC Text
+1. **Phase 1 — RFC → Tracked Rules** (`docs/rfcs/status/rfc*.yaml`): mechanically enforced by `./script/check-rfc-coverage` (100% of normative `MUST`/`SHALL`/`REQUIRED` sections accounted for via `sections`, `covers`, or `non_applicable_sections`).
+2. **Phase 2 — Rules → Clean-Room JSON Invariants & Predicates** (`tests/spec/invariants/I-*.json`, `tests/spec/predicates/`): mechanically verified by `verify_citation()`, JSON example tests, and RFC-citation matching in `./script/check-rfc-coverage`.
+3. **Phase 3 — Invariants → Realistic Input Data & Live Drivers** (`tests/spec/test_caldav_*_compliance.py`): mechanically verified by AST live-call scanning and `xfail` gating in `./script/check-rfc-coverage`, plus `--runxfail` audits.
+4. **Phase 4 — `xfail` Burndown → Implementation** (`icaldav/`): executed via `pr-loop` and graded by `.agent/skills/code-review/references/rubric.md`; upgrade YAML `maturity` from `prototype` to `production_grade` only after all linked invariants pass without `xfail`.
+
+Semantic quality across Phases 1–3 is graded against [rubric.md](./references/rubric.md) (ship bar: **5–6/6 with no `0`s**).
+
+## 1. Ground Requirements in Verbatim RFC Text (Phase 1)
 - Delegate a read-only `research` subagent to read the mirrored RFCs (`docs/rfcs/rfc*.txt`) and separate:
   1. Verbatim normative `MUST` / `SHOULD` / `MAY` requirements (with section and line numbers).
   2. Genuine RFC-allowed variations (`SHOULD` / `SHOULD NOT` / `MAY`) and RFC-silent or ambiguous edge cases where a server must make a concrete behavior choice (candidate `PolicyConfig` modes).
@@ -40,13 +47,13 @@ Run:
 ```
 Confirm every `xfail` fails for the exact documented `icaldav` defect and **not** a bug in the test fixture, request XML, or assertion helper.
 
-## 5. Run a Hostile Adversarial Review Before Opening the PR
-Invoke a read-only `research` subagent against `git diff main` and new files to audit:
-- RFC accuracy of every citation, policy mode, and predicate branch.
-- Zero-fixup bridge rules (`tests/spec/AGENTS.md`) and clean-room JSON (no internal `icaldav` class names).
-- Passing controls and `--runxfail` failure reasons.
+## 5. Run a Hostile Adversarial Review Against the Rubric Before Opening the PR
+Invoke a fresh read-only `research` subagent against `git diff origin/main` and new files to grade Phases 1–3 using [rubric.md](./references/rubric.md) (**ship bar: 5–6/6 with no `0`s**), explicitly auditing:
+- **Phase 1 (Clause honesty)**: `covers:` does not hide unimplemented `MUST`s; `non_applicable_sections` reasons are strictly boilerplate/client-only/deployment; YAML `status`/`maturity` matches actual code.
+- **Phase 2 (Semantic fidelity)**: verbatim RFC citations, permissive `PolicyConfig` modes, clean-room JSON (no internal `icaldav` class names), and multi-branch positive + realistic failure negative examples.
+- **Phase 3 (Input matrix & wire fidelity)**: full relevant HTTP method, resource kind, auth/ACL role, and iCalendar payload matrix from [rubric.md](./references/rubric.md), zero-fixup bridge rules (`tests/spec/AGENTS.md`), passing controls, and `--runxfail` failure reasons.
 
-Fix all blocking findings and re-run the full verification command from `project_development` before committing.
+Fix all blocking findings and re-run `./script/check-rfc-coverage --details` and the verification checks from `project_development` before committing.
 
 ## 6. Keep PRs Small and Safe From Stacked Auto-Close
 - Split large spec groups into narrow, standalone PRs against `main`.
