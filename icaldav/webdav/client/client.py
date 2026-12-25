@@ -56,7 +56,7 @@ from icaldav.webdav.xml.sync import (
     parse_sync_collection_page,
 )
 
-__all__ = ["LockResult", "WebDavClient", "WebDavStreamResponse"]
+__all__ = ["LockResult", "OptionsResult", "WebDavClient", "WebDavStreamResponse"]
 
 _DEFAULT_PROPFIND_PROPS: tuple[PropertyTag, ...] = (
     PropertyTag(DAV, DavProp.RESOURCETYPE),
@@ -65,6 +65,52 @@ _DEFAULT_PROPFIND_PROPS: tuple[PropertyTag, ...] = (
 )
 _GET_OK_STATUSES = frozenset({200, 204})
 _GET_RANGE_STATUSES = frozenset({200, 206})
+_OPTIONS_OK_STATUSES = frozenset({200, 204})
+
+
+@dataclass(frozen=True)
+class OptionsResult:
+    """Parsed HTTP `OPTIONS` capability discovery response (RFC 9110 §9.3.7, RFC 4918 §10.1)."""
+
+    allow: frozenset[str]
+    dav: frozenset[str]
+    status: int
+
+
+def _split_dav_tokens(value: str) -> list[str]:
+    """Split a `DAV` header line on commas outside well-formed `<...>` Coded-URLs."""
+    parts: list[str] = []
+    idx = 0
+    start = 0
+    length = len(value)
+    while idx < length:
+        ch = value[idx]
+        if ch == "<":
+            close = value.find(">", idx + 1)
+            if close != -1 and not any(c in " \t<" for c in value[idx + 1 : close]):
+                idx = close + 1
+                continue
+        elif ch == ",":
+            parts.append(value[start:idx])
+            start = idx + 1
+        idx += 1
+    parts.append(value[start:])
+    return parts
+
+
+def _parse_header_tokens(
+    values: Sequence[str], *, allow_coded_urls: bool = False
+) -> frozenset[str]:
+    """Split comma-separated header values into case-preserved tokens.
+
+    When `allow_coded_urls` is True (RFC 4918 §10.1 `DAV` header), commas inside
+    well-formed `<...>` URIs (no whitespace or nested `<`) do not split tokens.
+    """
+    tokens: set[str] = set()
+    for value in values:
+        parts = _split_dav_tokens(value) if allow_coded_urls else value.split(",")
+        tokens.update(t for part in parts if (t := part.strip(" \t")))
+    return frozenset(tokens)
 
 
 @dataclass(frozen=True)
@@ -100,6 +146,19 @@ def _format_range_header(byte_range: tuple[int, int | None]) -> str | None:
 class WebDavClient(WebDavTransport):
     """Asynchronous WebDAV client supporting streaming I/O, locking, and RFC 6578 sync."""
 
+    async def options(self, url: str) -> OptionsResult:
+        """Query server-advertised HTTP methods and WebDAV compliance classes via OPTIONS."""
+        async with self.request(
+            HttpMethod.OPTIONS, url, expected_status=_OPTIONS_OK_STATUSES
+        ) as resp:
+            return OptionsResult(
+                allow=_parse_header_tokens(resp.headers.getall(HttpHeader.ALLOW, ())),
+                dav=_parse_header_tokens(
+                    resp.headers.getall(HttpHeader.DAV, ()), allow_coded_urls=True
+                ),
+                status=resp.status,
+            )
+
     async def propfind(
         self,
         url: str,
@@ -127,12 +186,15 @@ class WebDavClient(WebDavTransport):
         remove_props: Sequence[PropertyTag] | None = None,
         etag: str | None = None,
         *,
+        if_none_match: str | None = None,
         if_header: str | None = None,
     ) -> dict[PropertyTag, int]:
         """Update or remove properties on a resource or collection via PROPPATCH (RFC 4918 §9.2)."""
         body = build_proppatch_xml(set_props=set_props, remove_props=remove_props)
         headers: dict[str, str] = {}
-        apply_precondition_headers(headers, etag=etag, if_header=if_header)
+        apply_precondition_headers(
+            headers, etag=etag, if_none_match=if_none_match, if_header=if_header
+        )
         content, _ = await self.xml_request(
             HttpMethod.PROPPATCH, url, body, headers=headers
         )
@@ -222,13 +284,15 @@ class WebDavClient(WebDavTransport):
         content_type: str | None = None,
         content_length: int | None = None,
         etag: str | None = None,
+        if_none_match: str | None = None,
         if_header: str | None = None,
         headers: Mapping[str, str] | None = None,
     ) -> str:
         """Upload raw bytes or an async byte stream via HTTP PUT and return the ETag.
 
         When `content_type` is omitted and `headers` does not include `Content-Type`,
-        defaults to `application/octet-stream`.
+        defaults to `application/octet-stream`. Pass `if_none_match="*"` to require
+        creating a new resource without overwriting an existing one.
         """
         if content_length is not None:
             if content_length < 0:
@@ -246,7 +310,9 @@ class WebDavClient(WebDavTransport):
             req_headers[HttpHeader.CONTENT_TYPE] = MediaType.OCTET_STREAM
         if content_length is not None:
             req_headers[HttpHeader.CONTENT_LENGTH] = str(content_length)
-        apply_precondition_headers(req_headers, etag=etag, if_header=if_header)
+        apply_precondition_headers(
+            req_headers, etag=etag, if_none_match=if_none_match, if_header=if_header
+        )
 
         async with self.request(
             HttpMethod.PUT, url, data=data, headers=req_headers
@@ -258,11 +324,14 @@ class WebDavClient(WebDavTransport):
         url: str,
         etag: str | None = None,
         *,
+        if_none_match: str | None = None,
         if_header: str | None = None,
     ) -> None:
         """Delete a resource or collection via HTTP DELETE (RFC 4918 §9.6)."""
         headers: dict[str, str] = {}
-        apply_precondition_headers(headers, etag=etag, if_header=if_header)
+        apply_precondition_headers(
+            headers, etag=etag, if_none_match=if_none_match, if_header=if_header
+        )
         async with self.request(HttpMethod.DELETE, url, headers=headers):
             pass
 
@@ -273,13 +342,16 @@ class WebDavClient(WebDavTransport):
         destination: str,
         overwrite: bool,
         etag: str | None,
+        if_none_match: str | None,
         if_header: str | None,
     ) -> int:
         headers: dict[str, str] = {
             HttpHeader.DESTINATION: destination,
             HttpHeader.OVERWRITE: Overwrite.TRUE if overwrite else Overwrite.FALSE,
         }
-        apply_precondition_headers(headers, etag=etag, if_header=if_header)
+        apply_precondition_headers(
+            headers, etag=etag, if_none_match=if_none_match, if_header=if_header
+        )
         async with self.request(method, url, headers=headers) as resp:
             return resp.status
 
@@ -290,6 +362,7 @@ class WebDavClient(WebDavTransport):
         overwrite: bool = True,
         etag: str | None = None,
         *,
+        if_none_match: str | None = None,
         if_header: str | None = None,
     ) -> int:
         """Copy a resource to `destination` via COPY (RFC 4918 §9.8).
@@ -298,7 +371,7 @@ class WebDavClient(WebDavTransport):
         destination URI (`<destination> (<token>)`).
         """
         return await self._copy_or_move(
-            HttpMethod.COPY, url, destination, overwrite, etag, if_header
+            HttpMethod.COPY, url, destination, overwrite, etag, if_none_match, if_header
         )
 
     async def move_resource(
@@ -308,6 +381,7 @@ class WebDavClient(WebDavTransport):
         overwrite: bool = True,
         etag: str | None = None,
         *,
+        if_none_match: str | None = None,
         if_header: str | None = None,
     ) -> int:
         """Move a resource to `destination` via MOVE (RFC 4918 §9.9).
@@ -316,7 +390,7 @@ class WebDavClient(WebDavTransport):
         destination URI (`<destination> (<token>)`).
         """
         return await self._copy_or_move(
-            HttpMethod.MOVE, url, destination, overwrite, etag, if_header
+            HttpMethod.MOVE, url, destination, overwrite, etag, if_none_match, if_header
         )
 
     async def lock(

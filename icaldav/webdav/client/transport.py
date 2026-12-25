@@ -166,26 +166,58 @@ def _resolve_timeout(
     return aiohttp.ClientTimeout(total=float(timeout))
 
 
-def add_if_match(headers: dict[str, str], etag: str | None) -> None:
-    """Set an If-Match header, preserving `*` and valid weak or strong ETags."""
-    if not etag:
-        return
+def _format_if_etag_value(etag: str) -> str:
+    """Normalize `*` or a single strong/weak ETag for `If-Match`/`If-None-Match`."""
     cleaned = etag.strip()
     if not cleaned:
         raise ValueError("ETag must not be whitespace-only")
-    headers[HttpHeader.IF_MATCH] = "*" if cleaned == "*" else format_etag(cleaned)
+    return "*" if cleaned == "*" else format_etag(cleaned)
+
+
+def _set_header(headers: dict[str, str], name: str, value: str) -> None:
+    """Set `name` on `headers`, removing any existing case-insensitive duplicate."""
+    target = name.lower()
+    for existing in [key for key in headers if key.lower() == target]:
+        del headers[existing]
+    headers[name] = value
+
+
+def add_if_match(headers: dict[str, str], etag: str | None) -> None:
+    """Set `If-Match` for `*` or a single ETag (strong or weak preserved verbatim).
+
+    Weak ETags are never stripped to strong form so RFC 9110 §13.1.1 strong
+    comparison is not silently weakened (compliant servers reject weak ETags
+    in `If-Match` with HTTP 412).
+    """
+    if not etag:
+        return
+    _set_header(headers, HttpHeader.IF_MATCH, _format_if_etag_value(etag))
+
+
+def add_if_none_match(headers: dict[str, str], etag: str | None) -> None:
+    """Set `If-None-Match` for `*` or a single strong/weak ETag (RFC 9110 §13.1.2).
+
+    `If-None-Match` uses weak comparison, so both strong and weak ETags are valid.
+    Comma-separated entity-tag lists are not accepted by this helper; pass raw
+    `headers=` on `request`/`put_stream` if needed.
+    """
+    if not etag:
+        return
+    _set_header(headers, HttpHeader.IF_NONE_MATCH, _format_if_etag_value(etag))
 
 
 def apply_precondition_headers(
     headers: dict[str, str],
     *,
     etag: str | None = None,
+    if_none_match: str | None = None,
     if_header: str | None = None,
 ) -> None:
-    """Apply optional `If-Match` and `If` precondition headers."""
+    """Apply optional `If-Match`, `If-None-Match`, and `If` precondition headers."""
     add_if_match(headers, etag)
+    add_if_none_match(headers, if_none_match)
     if if_header is not None:
-        headers[HttpHeader.IF] = if_header
+        _set_header(headers, HttpHeader.IF, if_header)
 
 
 def _status_matches(status: int, expected: int | AbstractSet[int]) -> bool:

@@ -17,7 +17,7 @@ RFC References:
 from __future__ import annotations
 
 import ssl
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import Self
 
 import aiohttp
@@ -32,13 +32,13 @@ from icaldav.protocol import (
     ICalComponent,
 )
 from icaldav.webdav.client.auth import AuthProvider
-from icaldav.webdav.client.client import WebDavClient
+from icaldav.webdav.client.client import OptionsResult, WebDavClient
 from icaldav.webdav.client.transport import (
     DEFAULT_MAX_XML_RESPONSE_BYTES,
     RetryPolicy,
+    apply_precondition_headers,
 )
 from icaldav.webdav.protocol import (
-    DavProp,
     Depth,
     HttpHeader,
     HttpMethod,
@@ -46,9 +46,16 @@ from icaldav.webdav.protocol import (
 )
 from icaldav.webdav.store.types import PropertyTag
 from icaldav.webdav.xml.codec import unquote_etag
+from icaldav.webdav.xml.namespaces import DAV, DavProp
+from icaldav.xml.codec import normalize_component_name
 from icaldav.xml.namespaces import CALDAV, CalDavProp
 from icaldav.xml.propfind import CALDAV_HREF_SET_PROPS, PropfindItem
+from icaldav.xml.proppatch import (
+    build_mkcalendar_xml,
+    encode_supported_calendar_component_set,
+)
 from icaldav.xml.report import (
+    DEFAULT_MAX_MULTIGET_HREFS,
     SyncCollectionPage,
     build_calendar_multiget_xml,
     build_calendar_query_xml,
@@ -56,9 +63,59 @@ from icaldav.xml.report import (
     parse_report_response,
 )
 
-__all__ = ["CalDavClient", "CalendarInfo"]
+__all__ = ["CalDavClient", "CalendarInfo", "OptionsResult"]
 
 _CALDAV_CALENDAR_DATA_TAG = PropertyTag(CALDAV, CalDavProp.CALENDAR_DATA)
+_CALDAV_DESCRIPTION_TAG = PropertyTag(CALDAV, CalDavProp.CALENDAR_DESCRIPTION)
+_CALDAV_TIMEZONE_TAG = PropertyTag(CALDAV, CalDavProp.CALENDAR_TIMEZONE)
+_CALDAV_COMPONENT_SET_TAG = PropertyTag(
+    CALDAV, CalDavProp.SUPPORTED_CALENDAR_COMPONENT_SET
+)
+_DAV_DISPLAYNAME_TAG = PropertyTag(DAV, DavProp.DISPLAYNAME)
+
+
+def _normalize_supported_components(components: Sequence[str]) -> tuple[str, ...]:
+    """Validate and uppercase non-empty ASCII calendar component names preserving order."""
+    if isinstance(components, (str, bytes)):
+        raise TypeError(
+            "supported_components must be a sequence of strings, not str or bytes"
+        )
+    if not components:
+        raise ValueError("supported_components must contain at least one component")
+    return tuple(dict.fromkeys(normalize_component_name(raw) for raw in components))
+
+
+def _build_mkcalendar_props(
+    *,
+    displayname: str | None,
+    description: str | None,
+    supported_components: Sequence[str] | None,
+    timezone: str | None,
+    set_props: Mapping[PropertyTag, str] | None,
+) -> dict[PropertyTag, str]:
+    """Merge convenience MKCALENDAR properties with `set_props`, rejecting duplicates."""
+    convenience: dict[PropertyTag, str] = {}
+    if displayname is not None:
+        convenience[_DAV_DISPLAYNAME_TAG] = displayname
+    if description is not None:
+        convenience[_CALDAV_DESCRIPTION_TAG] = description
+    if supported_components is not None:
+        convenience[_CALDAV_COMPONENT_SET_TAG] = (
+            encode_supported_calendar_component_set(
+                _normalize_supported_components(supported_components)
+            )
+        )
+    if timezone is not None:
+        convenience[_CALDAV_TIMEZONE_TAG] = timezone
+    if set_props is None:
+        return convenience
+    overlap = convenience.keys() & set_props.keys()
+    if overlap:
+        tags = ", ".join(f"{{{t.namespace}}}{t.name}" for t in overlap)
+        raise ValueError(
+            f"Duplicate MKCALENDAR properties in kwargs and set_props: {tags}"
+        )
+    return {**convenience, **set_props}
 
 
 class CalDavClient:
@@ -118,6 +175,48 @@ class CalDavClient:
     async def __aexit__(self, exc_type, exc_val, exc_tb) -> None:
         await self.close()
 
+    async def options(self, url: str) -> OptionsResult:
+        """Query server-advertised HTTP methods and DAV capability tokens via OPTIONS (RFC 4791 §5.1)."""
+        return await self.webdav.options(url)
+
+    async def mkcalendar(
+        self,
+        url: str,
+        *,
+        displayname: str | None = None,
+        description: str | None = None,
+        supported_components: Sequence[str] | None = None,
+        timezone: str | None = None,
+        set_props: Mapping[PropertyTag, str] | None = None,
+        if_header: str | None = None,
+    ) -> int:
+        """Create a new calendar collection via MKCALENDAR (RFC 4791 §5.3.1), returning HTTP 201.
+
+        Omits the request body when no properties are provided. Expects HTTP 201 so
+        a `207 Multi-Status` failure response (collection not created) raises loudly.
+        """
+        props = _build_mkcalendar_props(
+            displayname=displayname,
+            description=description,
+            supported_components=supported_components,
+            timezone=timezone,
+            set_props=set_props,
+        )
+        headers: dict[str, str] = {}
+        body: bytes | None = None
+        if props:
+            body = build_mkcalendar_xml(props)
+            headers[HttpHeader.CONTENT_TYPE] = MediaType.XML_UTF8
+        apply_precondition_headers(headers, if_header=if_header)
+        async with self.webdav.request(
+            HttpMethod.MKCALENDAR,
+            url,
+            data=body,
+            headers=headers,
+            expected_status=201,
+        ) as resp:
+            return resp.status
+
     async def discover_principal(self, url: str) -> str:
         """Discover the authenticated user's principal URL (RFC 6764 §5–§6, RFC 5397 §3)."""
         return await _discovery.discover_principal(self.webdav, url)
@@ -163,14 +262,20 @@ class CalDavClient:
         ics_content: str,
         etag: str | None = None,
         *,
+        if_none_match: str | None = None,
         if_header: str | None = None,
     ) -> str:
-        """Create or update a calendar object resource via HTTP PUT."""
+        """Create or update a calendar object resource via HTTP PUT.
+
+        Pass `if_none_match="*"` when creating a new resource to avoid overwriting
+        an existing one (RFC 4791 §5.3.2).
+        """
         return await self.webdav.put_stream(
             url,
             ics_content.encode("utf-8"),
             content_type=DEFAULT_CALENDAR_CONTENT_TYPE,
             etag=etag,
+            if_none_match=if_none_match,
             if_header=if_header,
         )
 
@@ -179,10 +284,13 @@ class CalDavClient:
         url: str,
         etag: str | None = None,
         *,
+        if_none_match: str | None = None,
         if_header: str | None = None,
     ) -> None:
         """Delete a calendar resource via HTTP DELETE."""
-        await self.webdav.delete_resource(url, etag=etag, if_header=if_header)
+        await self.webdav.delete_resource(
+            url, etag=etag, if_none_match=if_none_match, if_header=if_header
+        )
 
     async def copy_resource(
         self,
@@ -191,11 +299,17 @@ class CalDavClient:
         overwrite: bool = True,
         etag: str | None = None,
         *,
+        if_none_match: str | None = None,
         if_header: str | None = None,
     ) -> int:
         """Copy a calendar resource to a destination URI via HTTP COPY."""
         return await self.webdav.copy_resource(
-            url, destination, overwrite=overwrite, etag=etag, if_header=if_header
+            url,
+            destination,
+            overwrite=overwrite,
+            etag=etag,
+            if_none_match=if_none_match,
+            if_header=if_header,
         )
 
     async def move_resource(
@@ -205,11 +319,17 @@ class CalDavClient:
         overwrite: bool = True,
         etag: str | None = None,
         *,
+        if_none_match: str | None = None,
         if_header: str | None = None,
     ) -> int:
         """Move a calendar resource to a destination URI via HTTP MOVE."""
         return await self.webdav.move_resource(
-            url, destination, overwrite=overwrite, etag=etag, if_header=if_header
+            url,
+            destination,
+            overwrite=overwrite,
+            etag=etag,
+            if_none_match=if_none_match,
+            if_header=if_header,
         )
 
     async def proppatch(
@@ -219,6 +339,7 @@ class CalDavClient:
         remove_props: Sequence[PropertyTag] | None = None,
         etag: str | None = None,
         *,
+        if_none_match: str | None = None,
         if_header: str | None = None,
     ) -> dict[PropertyTag, int]:
         """Update or remove custom properties on a resource or collection via PROPPATCH."""
@@ -227,6 +348,7 @@ class CalDavClient:
             set_props=set_props,
             remove_props=remove_props,
             etag=etag,
+            if_none_match=if_none_match,
             if_header=if_header,
         )
 
@@ -249,12 +371,35 @@ class CalDavClient:
     async def calendar_multiget(
         self,
         url: str,
-        hrefs: list[str],
+        hrefs: Sequence[str],
+        *,
+        batch_size: int | None = DEFAULT_MAX_MULTIGET_HREFS,
     ) -> list[ReportResource]:
-        """Perform a CalDAV calendar-multiget REPORT to batch-fetch resources by href."""
-        body = build_calendar_multiget_xml(hrefs=hrefs)
-        content, _ = await self.webdav.xml_request(HttpMethod.REPORT, url, body)
-        return parse_report_response(content)
+        """Perform one or more CalDAV calendar-multiget REPORTs to fetch resources by href.
+
+        Returns `[]` without sending an HTTP request when `hrefs` is empty (RFC 4791 §9.10
+        requires at least one `DAV:href`). When `batch_size` is set, splits `hrefs`
+        sequentially into chunks of at most `batch_size` and concatenates results.
+        """
+        if batch_size is not None and (
+            not isinstance(batch_size, int)
+            or isinstance(batch_size, bool)
+            or batch_size <= 0
+        ):
+            raise ValueError(
+                f"batch_size must be a positive integer or None, got {batch_size!r}"
+            )
+        if isinstance(hrefs, (str, bytes)):
+            raise TypeError("hrefs must be a sequence of strings, not str or bytes")
+        if not hrefs:
+            return []
+        step = len(hrefs) if batch_size is None else batch_size
+        results: list[ReportResource] = []
+        for start in range(0, len(hrefs), step):
+            body = build_calendar_multiget_xml(hrefs=hrefs[start : start + step])
+            content, _ = await self.webdav.xml_request(HttpMethod.REPORT, url, body)
+            results.extend(parse_report_response(content))
+        return results
 
     async def free_busy_query(
         self,

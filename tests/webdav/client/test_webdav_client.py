@@ -34,7 +34,7 @@ from icaldav.client.exceptions import (
 )
 from icaldav.server.router import create_app
 from icaldav.store.memory import MemoryStore
-from icaldav.webdav.client import RetryPolicy, WebDavClient
+from icaldav.webdav.client import OptionsResult, RetryPolicy, WebDavClient
 from icaldav.webdav.client.exceptions import (
     WebDavAuthError,
     WebDavError,
@@ -1307,3 +1307,89 @@ async def test_plain_text_400_keeps_client_response_error() -> None:
             await client.delete_resource(url)
 
     assert exc.value.status == 400
+
+
+@pytest.mark.parametrize(
+    ("status", "raw_headers", "expected_allow", "expected_dav"),
+    [
+        (
+            200,
+            [
+                ("Allow", "OPTIONS, GET, , PUT"),
+                ("Allow", "PROPFIND, MKCALENDAR, custom"),
+                ("DAV", "1, 2, calendar-access"),
+                ("DAV", "<http://example.com/a,b>, access-control"),
+            ],
+            frozenset({"OPTIONS", "GET", "PUT", "PROPFIND", "MKCALENDAR", "custom"}),
+            frozenset(
+                {
+                    "1",
+                    "2",
+                    "calendar-access",
+                    "<http://example.com/a,b>",
+                    "access-control",
+                }
+            ),
+        ),
+        (204, [], frozenset(), frozenset()),
+        (
+            200,
+            [
+                ("Allow", "OPTIONS, <bad, GET"),
+                ("DAV", "1, <http://example.com/broken, 2, calendar-access"),
+            ],
+            frozenset({"OPTIONS", "<bad", "GET"}),
+            frozenset({"1", "<http://example.com/broken", "2", "calendar-access"}),
+        ),
+    ],
+    ids=["multi-header-coded-url", "204-empty-headers", "unclosed-angle-bracket"],
+)
+async def test_webdav_options_parses_allow_and_dav_headers(
+    status: int,
+    raw_headers: list[tuple[str, str]],
+    expected_allow: frozenset[str],
+    expected_dav: frozenset[str],
+) -> None:
+    """options() accepts 200/204, combines repeated headers, and preserves case and URIs."""
+
+    async def handle(_request: web.Request) -> web.Response:
+        return web.Response(status=status, headers=raw_headers)
+
+    async with _webdav_client(handle, method="OPTIONS") as (client, url, _session):
+        result = await client.options(url)
+
+    assert result == OptionsResult(
+        allow=expected_allow, dav=expected_dav, status=status
+    )
+
+
+async def test_put_stream_if_none_match_replaces_case_insensitive_header() -> None:
+    """put_stream applies if_none_match without emitting duplicate mixed-case headers."""
+    seen: list[tuple[list[str], list[str]]] = []
+
+    async def handle(request: web.Request) -> web.Response:
+        seen.append(
+            (
+                list(request.headers.getall("If-None-Match", ())),
+                list(request.headers.getall("If-Match", ())),
+            )
+        )
+        return web.Response(status=201, headers={"ETag": 'W/"v1"'})
+
+    async with _webdav_client(handle, method="PUT") as (client, url, _session):
+        etag = await client.put_stream(
+            url,
+            b"data",
+            if_none_match="*",
+            headers={"if-none-match": '"stale"'},
+        )
+        await client.put_stream(
+            url,
+            b"data",
+            etag="e0",
+            headers={"if-match": '"old"'},
+        )
+        await client.put_stream(url, b"data", if_none_match='W/"v1"')
+
+    assert etag == 'W/"v1"'
+    assert seen == [(["*"], []), ([], ['"e0"']), (['W/"v1"'], [])]

@@ -24,6 +24,14 @@ _CALDAV_SUPPORTED_COMPONENT_SET = qname(
 )
 
 
+def normalize_component_name(raw_name: str) -> str:
+    """Validate and uppercase a non-blank, unpadded ASCII iCalendar component name."""
+    # Require ASCII before uppercasing so non-ASCII lookalikes (e.g. U+017F) do not fold.
+    if not raw_name or not raw_name.isascii() or raw_name != raw_name.strip():
+        raise ValueError(f"Invalid CALDAV:comp name attribute: {raw_name!r}")
+    return raw_name.upper()
+
+
 def _parse_comp_name(child: ET.Element) -> str:
     """Extract and validate a single empty `<CALDAV:comp name="..."/>` element."""
     if child.tag != _CALDAV_COMP:
@@ -33,11 +41,7 @@ def _parse_comp_name(child: ET.Element) -> str:
     assert_empty_element(child, "CALDAV:comp")
     if set(child.attrib) != {CalDavAttr.NAME}:
         raise ValueError("CALDAV:comp must specify only a name attribute")
-    raw_name = child.attrib[CalDavAttr.NAME]
-    # Require ASCII before uppercasing so non-ASCII lookalikes (e.g. U+017F) do not fold.
-    if not raw_name or not raw_name.isascii() or raw_name != raw_name.strip():
-        raise ValueError(f"Invalid CALDAV:comp name attribute: {raw_name!r}")
-    return raw_name.upper()
+    return normalize_component_name(child.attrib[CalDavAttr.NAME])
 
 
 def parse_supported_calendar_component_set(raw_value: str) -> tuple[str, ...]:

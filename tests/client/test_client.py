@@ -46,7 +46,12 @@ from icaldav.webdav.client.transport import RetryPolicy
 from icaldav.webdav.store.types import PropertyTag
 from icaldav.webdav.xml.error import build_dav_error_xml
 from icaldav.webdav.xml.namespaces import DAV
-from icaldav.xml.report import build_report_response, parse_sync_collection
+from icaldav.xml.proppatch import parse_supported_calendar_component_set
+from icaldav.xml.report import (
+    build_report_response,
+    parse_calendar_multiget,
+    parse_sync_collection,
+)
 
 
 async def test_client_context_manager() -> None:
@@ -1095,61 +1100,74 @@ async def test_expected_status_preserves_401_and_404_errors() -> None:
         assert nf_exc.value.status == 404
 
 
-_IF_MATCH_CALLS: list[
+_CONDITIONAL_CALLS: list[
     tuple[
         str,
         str,
         Callable[[], web.Response],
-        Callable[[CalDavClient, str, str | None], Awaitable[object]],
+        Callable[[CalDavClient, str, str | None, str | None], Awaitable[object]],
     ]
 ] = [
     (
         "put_resource",
         "PUT",
         lambda: web.Response(status=204),
-        lambda c, u, e: c.put_resource(u, "BEGIN:VCALENDAR", e),
+        lambda c, u, e, inm: c.put_resource(u, "BEGIN:VCALENDAR", e, if_none_match=inm),
     ),
     (
         "delete_resource",
         "DELETE",
         lambda: web.Response(status=204),
-        lambda c, u, e: c.delete_resource(u, e),
+        lambda c, u, e, inm: c.delete_resource(u, e, if_none_match=inm),
     ),
     (
         "copy_resource",
         "COPY",
         lambda: web.Response(status=204),
-        lambda c, u, e: c.copy_resource(u, "/dst.ics", etag=e),
+        lambda c, u, e, inm: c.copy_resource(u, "/dst.ics", etag=e, if_none_match=inm),
     ),
     (
         "move_resource",
         "MOVE",
         lambda: web.Response(status=204),
-        lambda c, u, e: c.move_resource(u, "/dst.ics", etag=e),
+        lambda c, u, e, inm: c.move_resource(u, "/dst.ics", etag=e, if_none_match=inm),
     ),
     (
         "proppatch",
         "PROPPATCH",
         _multistatus_response,
-        lambda c, u, e: c.proppatch(
-            u, set_props={PropertyTag(DAV, "displayname"): "x"}, etag=e
+        lambda c, u, e, inm: c.proppatch(
+            u,
+            set_props={PropertyTag(DAV, "displayname"): "x"},
+            etag=e,
+            if_none_match=inm,
         ),
     ),
 ]
 
 
 @pytest.mark.parametrize(
-    ("_name", "http_method", "response_factory", "call"),
-    _IF_MATCH_CALLS,
-    ids=[name for name, _, _, _ in _IF_MATCH_CALLS],
+    ("header_name", "to_args"),
+    [
+        ("If-Match", lambda v: (v, None)),
+        ("If-None-Match", lambda v: (None, v)),
+    ],
+    ids=["if-match", "if-none-match"],
 )
-async def test_client_if_match_formatting(
+@pytest.mark.parametrize(
+    ("_name", "http_method", "response_factory", "call"),
+    _CONDITIONAL_CALLS,
+    ids=[name for name, _, _, _ in _CONDITIONAL_CALLS],
+)
+async def test_client_if_etag_header_formatting(
+    header_name: str,
+    to_args: Callable[[str | None], tuple[str | None, str | None]],
     _name: str,
     http_method: str,
     response_factory: Callable[[], web.Response],
-    call: Callable[[CalDavClient, str, str | None], Awaitable[object]],
+    call: Callable[[CalDavClient, str, str | None, str | None], Awaitable[object]],
 ) -> None:
-    """All conditional client methods format If-Match consistently without corrupting weak ETags or '*'."""
+    """Conditional client methods format If-Match and If-None-Match without corrupting weak ETags or '*'."""
     cases: list[tuple[str | None, str | None]] = [
         (None, None),
         ("", None),
@@ -1161,7 +1179,7 @@ async def test_client_if_match_formatting(
     seen: list[str | None] = []
 
     async def handle(request: web.Request) -> web.Response:
-        seen.append(request.headers.get("If-Match"))
+        seen.append(request.headers.get(header_name))
         return response_factory()
 
     app = web.Application()
@@ -1174,16 +1192,21 @@ async def test_client_if_match_formatting(
     ):
         url = str(server.make_url("/item.ics"))
         for etag_arg, _ in cases:
-            await call(client, url, etag_arg)
+            etag, if_none_match = to_args(etag_arg)
+            await call(client, url, etag, if_none_match)
 
     assert seen == [expected for _, expected in cases]
 
 
 async def test_client_rejects_whitespace_only_etag_in_if_match() -> None:
-    """Whitespace-only etag fails loudly before creating or using a session."""
+    """Whitespace-only etag or if_none_match fails loudly before creating or using a session."""
     client = CalDavClient()
     with pytest.raises(ValueError, match="whitespace-only"):
         await client.put_resource("http://example.test/item.ics", "BEGIN", etag="   ")
+    with pytest.raises(ValueError, match="whitespace-only"):
+        await client.put_resource(
+            "http://example.test/item.ics", "BEGIN", if_none_match="   "
+        )
     with pytest.raises(ValueError, match="whitespace-only"):
         await client.delete_resource("http://example.test/item.ics", etag="  \t ")
 
@@ -1475,3 +1498,219 @@ async def test_oversized_error_body_preserves_http_error(
     ):
         with pytest.raises(exc_type):
             await client.sync_collection(str(server.make_url("/work/")))
+
+
+async def test_client_options_loopback() -> None:
+    """CalDavClient.options discovers Allow methods and DAV capability tags."""
+    app = create_app(MemoryStore(), default_user="user")
+    async with (
+        TestServer(app) as server,
+        TestClient(server) as test_client,
+        CalDavClient(session=test_client.session) as client,
+    ):
+        opts = await client.options(str(server.make_url("/")))
+
+    assert opts.status == 200
+    assert "calendar-access" in opts.dav
+    assert "MKCALENDAR" in opts.allow
+
+
+async def test_client_mkcalendar_bodyless_and_with_properties() -> None:
+    """mkcalendar supports bodyless creation and initializing CalDAV properties."""
+    # Use LF because XML 1.0 §2.11 normalizes unescaped CRLF to LF on parse.
+    sample_tz = (
+        "BEGIN:VCALENDAR\nVERSION:2.0\nPRODID:-//Test//Test//EN\n"
+        "BEGIN:VTIMEZONE\nTZID:UTC\nBEGIN:STANDARD\n"
+        "DTSTART:19700101T000000\nTZOFFSETFROM:+0000\nTZOFFSETTO:+0000\n"
+        "END:STANDARD\nEND:VTIMEZONE\nEND:VCALENDAR\n"
+    )
+    store = MemoryStore()
+    app = create_app(store, default_user="user")
+    async with (
+        TestServer(app) as server,
+        TestClient(server) as test_client,
+        CalDavClient(session=test_client.session) as client,
+    ):
+        plain_url = str(server.make_url("/plain/"))
+        props_url = str(server.make_url("/work/"))
+        assert await client.mkcalendar(plain_url) == 201
+        assert (
+            await client.mkcalendar(
+                props_url,
+                displayname="Work",
+                description="Work events",
+                supported_components=["vevent", "VEVENT", "VTODO"],
+                timezone=sample_tz,
+                set_props={PropertyTag("urn:example:ns", "color"): "#ff0000"},
+            )
+            == 201
+        )
+        items = await client.propfind(
+            props_url,
+            depth=0,
+            props=[
+                f"{{{DAV}}}resourcetype",
+                f"{{{DAV}}}displayname",
+                f"{{{CALDAV}}}calendar-description",
+                "{urn:example:ns}color",
+            ],
+        )
+
+    assert len(items) == 1
+    assert items[0].displayname == "Work"
+    props = items[0].propstats[0].properties
+    assert props[PropertyTag(CALDAV, "calendar-description")] == "Work events"
+    assert props[PropertyTag("urn:example:ns", "color")] == "#ff0000"
+    assert items[0].is_calendar
+    stored_props = await store.get_properties("/work")
+    assert parse_supported_calendar_component_set(
+        stored_props[PropertyTag(CALDAV, "supported-calendar-component-set")]
+    ) == ("VEVENT", "VTODO")
+    assert stored_props[PropertyTag(CALDAV, "calendar-timezone")] == sample_tz
+
+
+async def test_client_mkcalendar_omits_content_type_without_body_and_rejects_207() -> (
+    None
+):
+    """mkcalendar omits Content-Type when bodyless and raises on 207 failure responses."""
+    seen_content_types: list[str | None] = []
+
+    async def handle_plain(request: web.Request) -> web.Response:
+        seen_content_types.append(request.headers.get("Content-Type"))
+        return web.Response(status=201)
+
+    async def handle_207(_request: web.Request) -> web.Response:
+        return web.Response(
+            status=207,
+            content_type="application/xml",
+            body=(
+                b'<?xml version="1.0" encoding="utf-8"?>'
+                b'<d:multistatus xmlns:d="DAV:"><d:response><d:href>/bad/</d:href>'
+                b"<d:propstat><d:prop><d:displayname/></d:prop>"
+                b"<d:status>HTTP/1.1 403 Forbidden</d:status></d:propstat>"
+                b"</d:response></d:multistatus>"
+            ),
+        )
+
+    app = web.Application()
+    app.router.add_route("MKCALENDAR", "/plain/", handle_plain)
+    app.router.add_route("MKCALENDAR", "/bad/", handle_207)
+
+    async with (
+        TestServer(app) as server,
+        TestClient(server) as test_client,
+        CalDavClient(session=test_client.session) as client,
+    ):
+        assert await client.mkcalendar(str(server.make_url("/plain/"))) == 201
+        with pytest.raises(aiohttp.ClientResponseError) as exc:
+            await client.mkcalendar(
+                str(server.make_url("/bad/")), displayname="Rejected"
+            )
+
+    assert seen_content_types == [None]
+    assert exc.value.status == 207
+
+
+async def test_client_mkcalendar_validates_arguments() -> None:
+    """mkcalendar rejects duplicate properties and invalid supported_components."""
+    client = CalDavClient()
+    with pytest.raises(ValueError, match="Duplicate MKCALENDAR properties"):
+        await client.mkcalendar(
+            "http://example.test/cal/",
+            displayname="A",
+            set_props={PropertyTag(DAV, "displayname"): "B"},
+        )
+    with pytest.raises(TypeError, match="sequence of strings"):
+        await client.mkcalendar(
+            "http://example.test/cal/",
+            supported_components="VEVENT",
+        )
+    with pytest.raises(ValueError, match="at least one component"):
+        await client.mkcalendar("http://example.test/cal/", supported_components=[])
+    with pytest.raises(ValueError, match="Invalid CALDAV:comp name attribute"):
+        await client.mkcalendar(
+            "http://example.test/cal/", supported_components=[" VEVENT "]
+        )
+
+
+async def test_client_put_if_none_match_star_loopback() -> None:
+    """If-None-Match: * allows creating a new event once and fails with 412 on overwrite."""
+    ics = (
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//Test//EN\r\n"
+        "BEGIN:VEVENT\r\nUID:create-only-1\r\nDTSTAMP:20260101T000000Z\r\n"
+        "DTSTART:20260101T100000Z\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+    )
+    app = create_app(MemoryStore(), default_user="user")
+    async with (
+        TestServer(app) as server,
+        TestClient(server) as test_client,
+        CalDavClient(session=test_client.session) as client,
+    ):
+        cal_url = str(server.make_url("/cal/"))
+        await client.mkcalendar(cal_url)
+        item_url = str(server.make_url("/cal/ev.ics"))
+        assert await client.put_resource(item_url, ics, if_none_match="*")
+        with pytest.raises(aiohttp.ClientResponseError) as exc:
+            await client.put_resource(item_url, ics, if_none_match="*")
+
+    assert exc.value.status == 412
+
+
+async def test_calendar_multiget_batching_and_empty_short_circuit() -> None:
+    """calendar_multiget batches hrefs sequentially, omits Depth, and skips empty requests."""
+    requests_seen: list[tuple[list[str], str | None]] = []
+
+    async def handle(request: web.Request) -> web.Response:
+        hrefs = parse_calendar_multiget(await request.read()).hrefs
+        requests_seen.append((hrefs, request.headers.get("Depth")))
+        body = build_report_response(
+            ReportMultiStatus(
+                responses=[
+                    ReportResource(href=h, etag=f"e-{i}", ics_data=f"ICS:{h}")
+                    for i, h in enumerate(hrefs)
+                ]
+            )
+        )
+        return web.Response(status=207, body=body, content_type="application/xml")
+
+    app = web.Application()
+    app.router.add_route("REPORT", "/work/", handle)
+
+    hrefs = [f"/work/e{i}.ics" for i in range(5)]
+    async with (
+        TestServer(app) as server,
+        TestClient(server) as test_client,
+        CalDavClient(session=test_client.session) as client,
+    ):
+        url = str(server.make_url("/work/"))
+        assert await client.calendar_multiget(url, []) == []
+        batched = await client.calendar_multiget(url, tuple(hrefs), batch_size=2)
+        unbatched = await client.calendar_multiget(url, hrefs, batch_size=None)
+
+    assert requests_seen == [
+        (["/work/e0.ics", "/work/e1.ics"], None),
+        (["/work/e2.ics", "/work/e3.ics"], None),
+        (["/work/e4.ics"], None),
+        (hrefs, None),
+    ]
+    assert [r.href for r in batched] == hrefs
+    assert [r.href for r in unbatched] == hrefs
+
+
+@pytest.mark.parametrize("bad_batch_size", [0, -1, True])
+async def test_calendar_multiget_rejects_invalid_batch_size(
+    bad_batch_size: Any,
+) -> None:
+    """calendar_multiget rejects invalid batch_size even when hrefs is empty."""
+    client = CalDavClient()
+    with pytest.raises(ValueError, match="batch_size"):
+        await client.calendar_multiget(
+            "http://example.test/work/", [], batch_size=bad_batch_size
+        )
+
+
+async def test_calendar_multiget_rejects_bare_string_hrefs() -> None:
+    """calendar_multiget rejects bare str/bytes instead of iterating characters."""
+    client = CalDavClient()
+    with pytest.raises(TypeError, match="sequence of strings"):
+        await client.calendar_multiget("http://example.test/work/", "/work/e1.ics")
