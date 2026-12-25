@@ -156,6 +156,9 @@ class CalDavRouter:
         app.router.add_route(
             "MKCOL", "/{tail:.*}", self.collection_handler.handle_mkcol
         )
+        app.router.add_route(
+            "MKCALENDAR", "/{tail:.*}", self.collection_handler.handle_mkcalendar
+        )
         for path in ("/", "/principals", "/principals/{tail:.*}"):
             app.router.add_route("PROPFIND", path, self.propfind_handler.handle_root)
             app.router.add_route("REPORT", path, self.report_handler.handle_report)
@@ -169,9 +172,6 @@ class CalDavRouter:
             app.router.add_route("ACL", path, self.acl_handler.handle_acl)
             app.router.add_route("LOCK", path, self.lock_handler.handle_lock)
             app.router.add_route("UNLOCK", path, self.lock_handler.handle_unlock)
-            app.router.add_route(
-                "MKCALENDAR", path, self.collection_handler.handle_mkcalendar
-            )
             app.router.add_route(
                 "PROPFIND", path, self.propfind_handler.handle_collection
             )

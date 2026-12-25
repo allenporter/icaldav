@@ -3,14 +3,19 @@
 import asyncio
 import xml.etree.ElementTree as ET
 from collections.abc import AsyncIterator
+from pathlib import Path
 
 import pytest
 from aiohttp.test_utils import TestClient, TestServer
 from multidict import CIMultiDict
 
+from icaldav.engine.acl import AccessControlEntry, serialize_acl
 from icaldav.server.router import create_app
 from icaldav.store.memory import MemoryStore
-from icaldav.xml.namespaces import DAV, qname
+from icaldav.store.principal import InMemoryPrincipalStore, PrincipalInfo
+from icaldav.store.sqlite import SQLiteStore
+from icaldav.store.types import CollectionPath, PropertyTag, ResourcePath
+from icaldav.xml.namespaces import CALDAV, DAV, DavPrivilege, qname
 
 from ..conftest import ClientFactory, ServerTestClient, StalledBodyFactory
 
@@ -34,7 +39,7 @@ async def test_mkcalendar_create_collection() -> None:
 
 
 async def test_mkcalendar_duplicate_collection() -> None:
-    """Test MKCALENDAR returns 405 when collection already exists."""
+    """Test MKCALENDAR returns 405 with DAV:resource-must-be-null when collection already exists."""
     store = MemoryStore()
     app = create_app(store, default_user="user")
     server = TestServer(app)
@@ -43,6 +48,15 @@ async def test_mkcalendar_duplicate_collection() -> None:
         assert resp.status == 201
         resp_dup = await client.request("MKCALENDAR", "/work")
         assert resp_dup.status == 405
+        assert resp_dup.headers.get("Cache-Control") == "no-cache"
+        assert resp_dup.content_type == "application/xml"
+        allow = {
+            m.strip() for m in resp_dup.headers.get("Allow", "").split(",") if m.strip()
+        }
+        assert allow and "MKCALENDAR" not in allow
+        root = ET.fromstring(await resp_dup.read())
+        assert root.tag == qname(DAV, "error")
+        assert root.find(qname(DAV, "resource-must-be-null")) is not None
 
 
 async def test_collection_proppatch() -> None:
@@ -619,3 +633,311 @@ async def test_mkcol_ordinary_collection_rejects_calendar_operations(
     assert (
         pp_root.find(f".//{qname(DAV, 'cannot-modify-protected-property')}") is not None
     )
+
+
+async def test_mkcalendar_mapped_targets_return_405_resource_must_be_null(
+    client: ServerTestClient,
+) -> None:
+    """MKCALENDAR on mapped targets returns 405 with Allow, no-cache, and DAV:resource-must-be-null."""
+    assert (await client.request("MKCOL", "/plain")).status == 201
+    assert (await client.request("MKCALENDAR", "/cal")).status == 201
+    assert (await client.put("/cal/ev.ics", data=_SAMPLE_ICS)).status == 201
+
+    for mapped in (
+        "/",
+        "/principals",
+        "/principals/",
+        "/principals/user/",
+        "/.well-known/caldav",
+        "/plain",
+        "/plain/",
+        "/cal",
+        "/cal/",
+        "/cal/ev.ics",
+    ):
+        resp = await client.request("MKCALENDAR", mapped)
+        assert resp.status == 405, f"Expected 405 on {mapped}, got {resp.status}"
+        assert resp.headers.get("Cache-Control") == "no-cache"
+        assert resp.content_type == "application/xml"
+        allow = {
+            m.strip() for m in resp.headers.get("Allow", "").split(",") if m.strip()
+        }
+        assert allow and "MKCALENDAR" not in allow
+        root = ET.fromstring(await resp.read())
+        assert root.tag == qname(DAV, "error")
+        assert root.find(qname(DAV, "resource-must-be-null")) is not None
+
+
+async def test_mkcalendar_three_segment_registered_principal_returns_405() -> None:
+    """MKCALENDAR targeting a registered multi-segment principal returns 405 resource-must-be-null."""
+    principal_store = InMemoryPrincipalStore(
+        principals=[
+            PrincipalInfo(
+                user_id="alice",
+                principal_path="/principals/users/alice/",
+                calendar_home_path="/",
+                email="mailto:alice@example.com",
+            )
+        ]
+    )
+    store = MemoryStore()
+    app = create_app(store, principal_store=principal_store, default_user="alice")
+    try:
+        async with TestClient(TestServer(app)) as client:
+            resp = await client.request("MKCALENDAR", "/principals/users/alice/")
+            assert resp.status == 405
+            assert resp.headers.get("Cache-Control") == "no-cache"
+            assert resp.content_type == "application/xml"
+            allow = {
+                m.strip() for m in resp.headers.get("Allow", "").split(",") if m.strip()
+            }
+            assert allow and "MKCALENDAR" not in allow
+            root = ET.fromstring(await resp.read())
+            assert root.tag == qname(DAV, "error")
+            assert root.find(qname(DAV, "resource-must-be-null")) is not None
+    finally:
+        await principal_store.close()
+        await store.close()
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/cal/sub",
+        "/cal/sub/",
+        "/cal/sub/nested/",
+        "/plain/sub",
+        "/cal/ev.ics/sub",
+        "/missing/sub",
+        "/a/b/c/d/",
+        "/principals/nobody",
+        "/principals/user/sub",
+        "/principals/nobody/sub",
+        "/.well-known",
+        "/.well-known/other",
+    ],
+)
+async def test_mkcalendar_disallowed_locations_return_403_location_ok(
+    store: MemoryStore,
+    client: ServerTestClient,
+    path: str,
+) -> None:
+    """MKCALENDAR on disallowed locations returns 403 CALDAV:calendar-collection-location-ok."""
+    assert (await client.request("MKCALENDAR", "/cal")).status == 201
+    assert (await client.request("MKCOL", "/plain")).status == 201
+    assert (await client.put("/cal/ev.ics", data=_SAMPLE_ICS)).status == 201
+
+    resp = await client.request("MKCALENDAR", path)
+    assert resp.status == 403
+    assert resp.headers.get("Cache-Control") == "no-cache"
+    assert resp.content_type == "application/xml"
+    root = ET.fromstring(await resp.read())
+    assert root.tag == qname(DAV, "error")
+    assert root.find(qname(CALDAV, "calendar-collection-location-ok")) is not None
+    assert await store.collection_exists("/missing") is False
+    assert await store.collection_exists("/a") is False
+
+
+async def test_mkcalendar_location_ok_beats_body_errors(
+    make_client: ClientFactory,
+) -> None:
+    """Disallowed MKCALENDAR path returns 403 location-ok before parsing or size-limiting the body."""
+    client = await make_client(client_max_size=64)
+    assert (await client.request("MKCALENDAR", "/cal")).status == 201
+
+    for body in (b"<bad", b"x" * 128):
+        resp = await client.request("MKCALENDAR", "/cal/sub", data=body)
+        assert resp.status == 403
+        assert resp.headers.get("Cache-Control") == "no-cache"
+        assert (
+            ET.fromstring(await resp.read()).find(
+                qname(CALDAV, "calendar-collection-location-ok")
+            )
+            is not None
+        )
+
+
+@pytest.mark.parametrize(
+    "raw_path",
+    [
+        "/%2F",
+        "/a/../b",
+        "/a%2520b",
+        "/foo%80",
+        "/a%3Fb",
+    ],
+)
+async def test_mkcalendar_rejects_malformed_raw_paths(
+    client: ServerTestClient,
+    raw_path: str,
+) -> None:
+    """MKCALENDAR rejects malformed raw paths with 400 and Cache-Control: no-cache."""
+    reader, writer = await asyncio.open_connection(client.host, client.port)
+    try:
+        req = (
+            f"MKCALENDAR {raw_path} HTTP/1.1\r\n"
+            "Host: localhost\r\nConnection: close\r\n\r\n"
+        )
+        writer.write(req.encode("ascii"))
+        await writer.drain()
+        raw_resp = await reader.read()
+    finally:
+        writer.close()
+        await writer.wait_closed()
+    status_line = raw_resp.split(b"\r\n", 1)[0].decode("ascii")
+    assert " 400 " in status_line, f"{raw_path!r} got {status_line!r}"
+    assert b"cache-control: no-cache" in raw_resp.lower()
+
+
+@pytest.mark.parametrize(
+    "raw_path",
+    [
+        "/%70rincipals/user/",
+        "/%2e%77ell-known/caldav",
+    ],
+)
+async def test_mkcalendar_percent_encoded_reserved_paths_return_405(
+    client: ServerTestClient,
+    raw_path: str,
+) -> None:
+    """Percent-encoded unreserved chars cannot bypass /principals/ or /.well-known/ guards."""
+    reader, writer = await asyncio.open_connection(client.host, client.port)
+    try:
+        req = (
+            f"MKCALENDAR {raw_path} HTTP/1.1\r\n"
+            "Host: localhost\r\nConnection: close\r\n\r\n"
+        )
+        writer.write(req.encode("ascii"))
+        await writer.drain()
+        raw_resp = await reader.read()
+    finally:
+        writer.close()
+        await writer.wait_closed()
+    headers, _, body = raw_resp.partition(b"\r\n\r\n")
+    status_line = headers.split(b"\r\n", 1)[0].decode("ascii")
+    header_map = {
+        k.decode("ascii").lower(): v.decode("ascii").strip()
+        for line in headers.split(b"\r\n")[1:]
+        for k, _, v in [line.partition(b":")]
+    }
+    assert " 405 " in status_line, f"{raw_path!r} got {status_line!r}"
+    assert header_map.get("cache-control") == "no-cache"
+    assert header_map.get("content-type", "").startswith("application/xml")
+    allow = {m.strip() for m in header_map.get("allow", "").split(",") if m.strip()}
+    assert allow and "MKCALENDAR" not in allow
+    root = ET.fromstring(body)
+    assert root.tag == qname(DAV, "error")
+    assert root.find(qname(DAV, "resource-must-be-null")) is not None
+
+
+@pytest.mark.parametrize("path", ["/cal/sub", "/cal/ev.ics", "/missing/sub"])
+async def test_mkcalendar_unauth_nested_does_not_leak_collection_existence(
+    store: MemoryStore,
+    make_client: ClientFactory,
+    path: str,
+) -> None:
+    """Unauthenticated nested MKCALENDAR reports DAV:bind need-privileges on '/' uniformly."""
+    await store.create_collection("/cal")
+    unauth = await make_client(default_user=None)
+    resp = await unauth.request("MKCALENDAR", path)
+    assert resp.status == 403
+    assert resp.headers.get("Cache-Control") == "no-cache"
+    root = ET.fromstring(await resp.read())
+    assert root.find(f".//{qname(DAV, 'need-privileges')}") is not None
+    assert root.findtext(f".//{qname(DAV, 'href')}") == "/"
+
+
+async def test_mkcalendar_nested_if_header_authorizes_parent_without_read() -> None:
+    """Tagged-list If header referencing root or parent does not require DAV:read when caller has DAV:bind."""
+    store = MemoryStore()
+    principal_store = InMemoryPrincipalStore(
+        principals=[
+            PrincipalInfo(
+                user_id="alice",
+                principal_path="/principals/alice/",
+                calendar_home_path="/",
+                email="mailto:alice@example.com",
+            ),
+            PrincipalInfo(
+                user_id="bob",
+                principal_path="/principals/bob/",
+                calendar_home_path="/",
+                email="mailto:bob@example.com",
+            ),
+        ]
+    )
+    bind_acl = serialize_acl(
+        [
+            AccessControlEntry(
+                principal_href="/principals/bob/",
+                grant=(PropertyTag(DAV, DavPrivilege.BIND),),
+            )
+        ]
+    )
+    bob_app = create_app(
+        store,
+        principal_store=principal_store,
+        default_user="bob",
+        owner_href="/principals/alice/",
+    )
+    try:
+        await store.create_collection("/cal")
+        await store.set_acl("/", bind_acl)
+        await store.set_acl("/cal/", bind_acl)
+        async with TestClient(TestServer(bob_app)) as bob_client:
+            for path, tag in (
+                ("/cal/sub", "/cal/"),
+                ("/missing/sub", "/"),
+            ):
+                resp = await bob_client.request(
+                    "MKCALENDAR",
+                    path,
+                    headers={"If": f"<{tag}> (<urn:uuid:missing>)"},
+                )
+                assert resp.status == 412
+                assert resp.headers.get("Cache-Control") == "no-cache"
+    finally:
+        await principal_store.close()
+        await store.close()
+
+
+@pytest.mark.parametrize("backend", ["memory", "sqlite"])
+async def test_mkcalendar_rolls_back_collection_when_set_properties_fails(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    backend: str,
+) -> None:
+    """If set_properties fails after create_collection, MKCALENDAR leaves no collection or properties."""
+    store: SQLiteStore = (
+        MemoryStore() if backend == "memory" else SQLiteStore(tmp_path / "mkcal.db")
+    )
+    app = create_app(store, default_user="user")
+    orig_set_properties = store.set_properties
+
+    async def _fail_after_write(
+        path: CollectionPath | ResourcePath | str,
+        set_props: dict[PropertyTag, str],
+        remove_props: list[PropertyTag] | None = None,
+    ) -> None:
+        await orig_set_properties(path, set_props, remove_props)
+        raise RuntimeError("injected property write failure")
+
+    monkeypatch.setattr(store, "set_properties", _fail_after_write)
+    body = (
+        b'<C:mkcalendar xmlns:C="urn:ietf:params:xml:ns:caldav" xmlns:D="DAV:">'
+        b"<D:set><D:prop><D:displayname>Rollback Me</D:displayname></D:prop></D:set>"
+        b"</C:mkcalendar>"
+    )
+    try:
+        async with TestClient(TestServer(app)) as client:
+            resp = await client.request("MKCALENDAR", "/rollback", data=body)
+            assert resp.status == 500
+            assert await store.collection_exists("/rollback") is False
+            assert await store.get_properties(CollectionPath.parse("/rollback")) == {}
+
+            monkeypatch.setattr(store, "set_properties", orig_set_properties)
+            retry = await client.request("MKCALENDAR", "/rollback", data=body)
+            assert retry.status == 201
+            assert await store.collection_exists("/rollback") is True
+    finally:
+        await store.close()
