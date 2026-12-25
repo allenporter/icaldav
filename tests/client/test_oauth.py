@@ -762,6 +762,31 @@ async def test_oauth_auth_no_expiry_and_isolated_connector_reuse() -> None:
     assert token_auth_headers == [None]
 
 
+async def test_oauth_auth_token_refresh_inherits_session_timeout() -> None:
+    """OAuth token refresh reuses the caller session's timeout."""
+
+    async def handle_slow_refresh(_request: web.Request) -> web.Response:
+        await asyncio.sleep(0.3)
+        return web.json_response({"access_token": "fetched-token"})
+
+    app = web.Application()
+    app.router.add_post("/token", handle_slow_refresh)
+
+    async with (
+        TestServer(app) as server,
+        aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=0.05)) as s,
+    ):
+        profile = AuthProfile(
+            server_url="https://example.com",
+            token=None,
+            refresh_token="rt-1",
+            token_uri=str(server.make_url("/token")),
+        )
+        auth = OAuthAuth(profile)
+        with pytest.raises(TimeoutError):
+            await auth.get_access_token(session=s)
+
+
 def test_basic_auth_rejects_colon_in_username() -> None:
     """Test RFC 7617 §2 validation rejects ':' in Basic auth usernames."""
     with pytest.raises(ValueError, match=":"):

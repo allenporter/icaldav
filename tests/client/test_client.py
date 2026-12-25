@@ -28,15 +28,21 @@ from icaldav.client.client import CalDavClient
 from icaldav.client.exceptions import (
     AuthChallenge,
     CalDavAuthError,
+    CalDavConstraintError,
     CalDavError,
+    CalDavInvalidDataError,
     CalDavPreconditionError,
     CalDavResponseTooLargeError,
+    CalDavSyncTokenError,
+    CalDavUidConflictError,
     parse_www_authenticate,
 )
 from icaldav.engine.models import ReportMultiStatus, ReportResource
+from icaldav.protocol import CALDAV
 from icaldav.server.router import create_app
 from icaldav.store.memory import MemoryStore
 from icaldav.store.types import CollectionKind
+from icaldav.webdav.client.transport import RetryPolicy
 from icaldav.webdav.store.types import PropertyTag
 from icaldav.webdav.xml.error import build_dav_error_xml
 from icaldav.webdav.xml.namespaces import DAV
@@ -583,16 +589,15 @@ async def test_sync_collection_403_keeps_auth_error(
     ("body", "headers"),
     [
         (b"Conflict", {}),
-        (build_dav_error_xml("urn:ietf:params:xml:ns:caldav", "no-uid-conflict"), {}),
         (b"not-valid-gzip", {"Content-Encoding": "gzip"}),
     ],
 )
-async def test_sync_collection_409_412_without_sync_precondition_keeps_response_error(
+async def test_sync_collection_409_412_without_dav_error_keeps_response_error(
     status: int,
     body: bytes,
     headers: dict[str, str],
 ) -> None:
-    """409/412 responses without a sync precondition still raise aiohttp.ClientResponseError."""
+    """409/412 responses without a `<DAV:error>` body still raise aiohttp.ClientResponseError."""
 
     async def handle_report(_request: web.Request) -> web.Response:
         return web.Response(status=status, body=body, headers=headers)
@@ -604,8 +609,31 @@ async def test_sync_collection_409_412_without_sync_precondition_keeps_response_
     assert exc_info.value.status == status
 
 
-async def test_non_sync_method_403_valid_sync_token_stays_auth_error() -> None:
-    """Non-sync_collection requests keep CalDavAuthError even on 403 `<DAV:valid-sync-token/>`."""
+@pytest.mark.parametrize("status", [409, 412])
+async def test_sync_collection_409_412_no_uid_conflict_raises_typed_error(
+    status: int,
+) -> None:
+    """409/412 `<CALDAV:no-uid-conflict>` bodies classify as CalDavUidConflictError."""
+
+    async def handle_report(_request: web.Request) -> web.Response:
+        return web.Response(
+            status=status,
+            body=build_dav_error_xml(
+                CALDAV, "no-uid-conflict", href="/work/existing.ics"
+            ),
+            content_type="application/xml",
+        )
+
+    async with _report_client(handle_report) as (client, url):
+        with pytest.raises(CalDavUidConflictError) as exc_info:
+            await client.sync_collection(url, sync_token="data:,1")
+
+    assert exc_info.value.status == status
+    assert exc_info.value.hrefs == ("/work/existing.ics",)
+
+
+async def test_non_sync_method_403_valid_sync_token_raises_sync_token_error() -> None:
+    """Non-sync_collection requests classify 403 `<DAV:valid-sync-token/>` as CalDavSyncTokenError."""
 
     async def handle_propfind(_request: web.Request) -> web.Response:
         return web.Response(
@@ -622,10 +650,92 @@ async def test_non_sync_method_403_valid_sync_token_stays_auth_error() -> None:
         TestClient(server) as test_client,
         CalDavClient(session=test_client.session) as client,
     ):
-        with pytest.raises(CalDavAuthError) as exc_info:
+        with pytest.raises(CalDavSyncTokenError) as exc_info:
             await client.propfind(str(server.make_url("/work/")))
 
     assert exc_info.value.status == 403
+
+
+@pytest.mark.parametrize(
+    ("condition", "expected_cls"),
+    [
+        ("no-uid-conflict", CalDavUidConflictError),
+        ("supported-calendar-data", CalDavInvalidDataError),
+        ("valid-calendar-data", CalDavInvalidDataError),
+        ("valid-calendar-object-resource", CalDavInvalidDataError),
+        ("supported-calendar-component", CalDavInvalidDataError),
+        ("calendar-collection-location-ok", CalDavConstraintError),
+        ("max-resource-size", CalDavConstraintError),
+        ("min-date-time", CalDavConstraintError),
+        ("max-date-time", CalDavConstraintError),
+        ("max-instances", CalDavConstraintError),
+        ("max-attendees-per-instance", CalDavConstraintError),
+    ],
+)
+async def test_put_resource_classifies_caldav_preconditions(
+    condition: str, expected_cls: type[CalDavPreconditionError]
+) -> None:
+    """CalDavClient maps RFC 4791 §5.3.2.1 `<DAV:error>` conditions to typed exceptions."""
+
+    async def handle_put(_request: web.Request) -> web.Response:
+        return web.Response(
+            status=403,
+            body=build_dav_error_xml(CALDAV, condition, href="/work/other.ics"),
+            content_type="application/xml",
+        )
+
+    app = web.Application()
+    app.router.add_put("/work/new.ics", handle_put)
+
+    async with (
+        TestServer(app) as server,
+        TestClient(server) as test_client,
+        CalDavClient(session=test_client.session) as client,
+    ):
+        with pytest.raises(expected_cls) as exc_info:
+            await client.put_resource(
+                str(server.make_url("/work/new.ics")), "BEGIN:VCALENDAR"
+            )
+
+    assert exc_info.value.conditions == (PropertyTag(CALDAV, condition),)
+    assert exc_info.value.hrefs == ("/work/other.ics",)
+
+
+async def test_caldav_client_forwards_resilience_options() -> None:
+    """CalDavClient passes timeout, ssl, and retry_policy to its WebDavClient."""
+    policy = RetryPolicy(max_retries=1, backoff_factor=0.0, jitter=0.0)
+    calls = 0
+
+    async def handle_get(_request: web.Request) -> web.Response:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return web.Response(status=429, headers={"Retry-After": "0"})
+        return web.Response(
+            status=200, text="BEGIN:VCALENDAR", headers={"ETag": '"e1"'}
+        )
+
+    app = web.Application()
+    app.router.add_get("/work/a.ics", handle_get)
+
+    async with (
+        TestServer(app) as server,
+        TestClient(server) as test_client,
+        CalDavClient(
+            session=test_client.session,
+            timeout=5.0,
+            ssl=False,
+            retry_policy=policy,
+        ) as client,
+    ):
+        assert client.webdav.timeout == aiohttp.ClientTimeout(total=5.0)
+        assert client.webdav.ssl is False
+        assert client.webdav.retry_policy is policy
+        ics, etag = await client.get_resource(str(server.make_url("/work/a.ics")))
+
+    assert ics == "BEGIN:VCALENDAR"
+    assert etag == "e1"
+    assert calls == 2
 
 
 def _multistatus_response() -> web.Response:

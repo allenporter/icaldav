@@ -103,7 +103,9 @@ async def _request_token(
     # so default Authorization headers, BasicAuth, and cookies never leak to token_uri.
     if session is not None and session.connector is not None:
         token_session = aiohttp.ClientSession(
-            connector=session.connector, connector_owner=False
+            connector=session.connector,
+            connector_owner=False,
+            timeout=session.timeout,
         )
     else:
         token_session = aiohttp.ClientSession()

@@ -19,12 +19,20 @@ from aiohttp.test_utils import TestClient, TestServer
 from aiohttp.typedefs import Handler
 
 from icaldav.client.client import CalDavClient
-from icaldav.client.exceptions import CalDavAuthError, CalDavResponseTooLargeError
+from icaldav.client.exceptions import (
+    CalDavAuthError,
+    CalDavLockError,
+    CalDavPreconditionError,
+    CalDavPropfindDepthError,
+    CalDavResponseTooLargeError,
+    CalDavUidConflictError,
+)
 from icaldav.client.sync import (
     CalDavSyncManager,
     SyncPath,
 )
 from icaldav.engine.models import ReportMultiStatus, ReportResource
+from icaldav.protocol import CALDAV
 from icaldav.server.router import create_app
 from icaldav.store.cache import MemorySyncCache
 from icaldav.store.memory import MemoryStore
@@ -1239,6 +1247,62 @@ async def test_sync_propagates_auth_error_without_fallback_or_clearing_token(
 
     async with _serve_sync_manager(app, local_store) as sync_mgr:
         with pytest.raises(CalDavAuthError) as exc_info:
+            await sync_mgr.sync()
+
+    assert exc_info.value.status == status
+    assert propfind_called is False
+    assert await local_store.get_sync_token("/work") == "https://example.com/sync/1"
+
+
+@pytest.mark.parametrize(
+    ("status", "body", "exc_type"),
+    [
+        (
+            423,
+            build_dav_error_xml(DAV, "lock-token-submitted", href="/work/"),
+            CalDavLockError,
+        ),
+        (
+            403,
+            build_dav_error_xml(DAV, "propfind-finite-depth"),
+            CalDavPropfindDepthError,
+        ),
+        (
+            409,
+            build_dav_error_xml(CALDAV, "no-uid-conflict", href="/work/a.ics"),
+            CalDavUidConflictError,
+        ),
+        (
+            507,
+            build_dav_error_xml(DAV, "number-of-matches-within-limits"),
+            CalDavPreconditionError,
+        ),
+    ],
+)
+async def test_sync_propagates_non_sync_precondition_without_fallback(
+    status: int,
+    body: bytes,
+    exc_type: type[CalDavPreconditionError],
+) -> None:
+    """Non-sync `<DAV:error>` preconditions propagate without PROPFIND or token wipe."""
+    propfind_called = False
+
+    async def handle_propfind(_request: web.Request) -> web.Response:
+        nonlocal propfind_called
+        propfind_called = True
+        return web.Response(status=500)
+
+    async def handle_sync(_request: web.Request) -> web.Response:
+        return web.Response(status=status, body=body, content_type="application/xml")
+
+    app = web.Application()
+    app.router.add_route("PROPFIND", "/work/", handle_propfind)
+    app.router.add_route("REPORT", "/work/", handle_sync)
+    local_store = MemorySyncCache()
+    await local_store.set_sync_token("/work", "https://example.com/sync/1")
+
+    async with _serve_sync_manager(app, local_store) as sync_mgr:
+        with pytest.raises(exc_type) as exc_info:
             await sync_mgr.sync()
 
     assert exc_info.value.status == status

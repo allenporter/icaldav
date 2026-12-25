@@ -18,6 +18,7 @@ from icaldav.webdav.xml.codec import (
 from icaldav.webdav.xml.namespaces import (
     DAV,
     DAV_ERROR,
+    DAV_HREF,
     DAV_MULTISTATUS,
     DAV_RESPONSE,
     DAV_STATUS,
@@ -27,10 +28,24 @@ from icaldav.webdav.xml.namespaces import (
 DAV_VALID_SYNC_TOKEN = PropertyTag(DAV, "valid-sync-token")
 """RFC 6578 §3.2 precondition tag indicating an invalid or expired sync token."""
 
+DAV_SUPPORTED_REPORT = PropertyTag(DAV, "supported-report")
+"""RFC 3253 / RFC 6578 precondition tag indicating an unsupported REPORT type."""
+
+DAV_NEED_PRIVILEGES = PropertyTag(DAV, "need-privileges")
+"""RFC 3744 §7.1.1 precondition tag indicating insufficient ACL privileges."""
+
 _DAV_NEED_PRIVILEGES = qname(DAV, "need-privileges")
 _DAV_LOCK_TOKEN_SUBMITTED = qname(DAV, "lock-token-submitted")
 _DAV_RESOURCE = qname(DAV, "resource")
 _DAV_PRIVILEGE = qname(DAV, "privilege")
+
+
+@dataclass(frozen=True)
+class DavErrorCondition:
+    """Parsed direct child element of an RFC 4918 §16 `<DAV:error>` body."""
+
+    tag: PropertyTag
+    hrefs: tuple[str, ...] = ()
 
 
 def build_dav_error_xml(
@@ -122,8 +137,23 @@ def build_error_multistatus_xml(entries: Sequence[MultiStatusErrorEntry]) -> byt
     return serialize_xml(root)
 
 
-def parse_dav_error_conditions(xml_bytes: bytes) -> tuple[PropertyTag, ...]:
-    """Extract direct child Clark-notation condition tags from a `<DAV:error>` body.
+def _extract_condition_hrefs(elem: ET.Element, tag: PropertyTag) -> tuple[str, ...]:
+    """Extract non-empty `<DAV:href>` values directly inside `elem` or `<DAV:resource>`."""
+    candidates = [
+        nested
+        for child in elem
+        for nested in (
+            child
+            if tag == DAV_NEED_PRIVILEGES and child.tag == _DAV_RESOURCE
+            else (child,)
+        )
+        if nested.tag == DAV_HREF
+    ]
+    return tuple(text for el in candidates if (text := (el.text or "").strip()))
+
+
+def parse_dav_error(xml_bytes: bytes) -> tuple[DavErrorCondition, ...]:
+    """Parse direct child condition elements and associated `<DAV:href>` values from `<DAV:error>`.
 
     Returns an empty tuple if the payload is empty, non-XML, malformed, unsafe,
     or does not have a `{DAV:}error` root element. Unqualified child tags are skipped.
@@ -137,10 +167,22 @@ def parse_dav_error_conditions(xml_bytes: bytes) -> tuple[PropertyTag, ...]:
     root = parse_xml_tolerant(xml_bytes, expected_root=DAV_ERROR)
     if root is None:
         return ()
-    conditions: list[PropertyTag] = []
+    conditions: list[DavErrorCondition] = []
     for child in root:
         try:
-            conditions.append(parse_clark_tag(child.tag))
+            tag = parse_clark_tag(child.tag)
         except ValueError:
             continue
+        conditions.append(
+            DavErrorCondition(tag=tag, hrefs=_extract_condition_hrefs(child, tag))
+        )
     return tuple(conditions)
+
+
+def parse_dav_error_conditions(xml_bytes: bytes) -> tuple[PropertyTag, ...]:
+    """Extract direct child Clark-notation condition tags from a `<DAV:error>` body.
+
+    Returns an empty tuple if the payload is empty, non-XML, malformed, unsafe,
+    or does not have a `{DAV:}error` root element. Unqualified child tags are skipped.
+    """
+    return tuple(condition.tag for condition in parse_dav_error(xml_bytes))
