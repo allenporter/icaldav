@@ -103,14 +103,22 @@ def extract_prop_statuses(body: bytes) -> dict[str, int]:
     return statuses
 
 
-async def get_sync_token(bridge: CalDavWireBridge, collection: str) -> str:
+async def get_sync_token(
+    bridge: CalDavWireBridge,
+    collection: str,
+    *,
+    headers: dict[str, str] | None = None,
+) -> str:
     """PROPFIND `<DAV:sync-token>` on `collection` and return its non-empty string value."""
     body = (
         b'<?xml version="1.0" encoding="utf-8"?>'
         b'<D:propfind xmlns:D="DAV:"><D:prop><D:sync-token/></D:prop></D:propfind>'
     )
     resp = await bridge.request(
-        "PROPFIND", collection, headers={"Depth": "0", **XML_HEADERS}, body=body
+        "PROPFIND",
+        collection,
+        headers={"Depth": "0", **XML_HEADERS, **(headers or {})},
+        body=body,
     )
     if resp.status != 207:
         raise AssertionError(
@@ -136,6 +144,7 @@ async def get_dead_prop_statuses(
     names: Sequence[str],
     *,
     ns: str = NS_X,
+    headers: dict[str, str] | None = None,
 ) -> tuple[dict[str, str], dict[str, int]]:
     """PROPFIND named dead properties in `ns`; return `({tag: text} for 200 OK, {tag: status})`."""
     props_xml = "".join(f"<X:{name}/>" for name in names)
@@ -146,7 +155,10 @@ async def get_dead_prop_statuses(
         f"</D:propfind>"
     ).encode()
     resp = await bridge.request(
-        "PROPFIND", path, headers={"Depth": "0", **XML_HEADERS}, body=body
+        "PROPFIND",
+        path,
+        headers={"Depth": "0", **XML_HEADERS, **(headers or {})},
+        body=body,
     )
     if resp.status != 207:
         raise AssertionError(
@@ -174,9 +186,10 @@ async def get_dead_props(
     names: Sequence[str],
     *,
     ns: str = NS_X,
+    headers: dict[str, str] | None = None,
 ) -> dict[str, str]:
     """PROPFIND named dead properties in `ns` and return `{tag: text}` for 200 OK entries."""
-    found, _ = await get_dead_prop_statuses(bridge, path, names, ns=ns)
+    found, _ = await get_dead_prop_statuses(bridge, path, names, ns=ns, headers=headers)
     return found
 
 
@@ -252,11 +265,16 @@ async def sync_delta(
     bridge: CalDavWireBridge,
     collection: str,
     token: str,
+    *,
+    headers: dict[str, str] | None = None,
 ) -> tuple[list[str], list[str]]:
     """Run sync-collection from `token` and return `(changed_hrefs, removed_404_hrefs)`."""
     body = build_sync_collection_xml(token)
     resp = await bridge.request(
-        "REPORT", collection, headers={"Depth": "0", **XML_HEADERS}, body=body
+        "REPORT",
+        collection,
+        headers={"Depth": "0", **XML_HEADERS, **(headers or {})},
+        body=body,
     )
     if resp.status != 207:
         raise AssertionError(

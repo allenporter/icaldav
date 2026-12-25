@@ -146,9 +146,10 @@ sections:
 
       - id: "REQ-4918-9.8-2"
         summary: "Must support copying collections (§9.8.3)."
-        status: "not_implemented"
-        maturity: "not_implemented"
-        details: "Collection COPY is not routed in CalDavRouter."
+        status: "partially_implemented"
+        maturity: "prototype"
+        invariants: ["I-COPYMOVE-004"]
+        details: "Collection COPY is routed on top-level calendar and ordinary collections with Depth 0/infinity (default infinity), Overwrite T/F (no merging, clearing destination members on Depth:0 overwrite), dead property duplication, fresh default ACLs (RFC 3744 §7.4), non-duplication of source locks (RFC 4918 §7.6), descendant read/lock 207 Multi-Status checks with atomic rollback, Calendar location validation (CALDAV:calendar-collection-location-ok), and Cache-Control: no-store; verified by store, handler, and I-COPYMOVE-004 compliance tests. Remaining gaps: /, /principals/, /principals/<user>/, and /.well-known/caldav still return 405 instead of supporting COPY (§9.8); atomic rollback is used instead of partial completion (SHOULD); unexpected bodies remain tracked under REQ-4918-8.1-1; litmus/caldavtester and CalDavClient parity remain pending before production_grade per docs/rfcs/RUBRIC.md."
 
   - id: "9.9"
     covers: ["9.9.1", "9.9.2", "9.9.3", "9.9.4"]
@@ -163,9 +164,10 @@ sections:
 
       - id: "REQ-4918-9.9-2"
         summary: "Must support moving/renaming collections (§9.9.2)."
-        status: "not_implemented"
-        maturity: "not_implemented"
-        details: "Collection MOVE is not routed in CalDavRouter."
+        status: "partially_implemented"
+        maturity: "prototype"
+        invariants: ["I-COPYMOVE-005"]
+        details: "Collection MOVE is routed on top-level calendar and ordinary collections enforcing Depth: infinity, Overwrite T/F (clearing overwritten destination state and recording RFC 6578 tombstones / invalidating prior calendar sync tokens when overwritten by an ordinary collection), dead property and ACL transfer (RFC 3744 §7.3), non-movement of source locks while preserving destination collection locks (RFC 4918 §7.6), descendant lock 207 Multi-Status checks with atomic rollback, Calendar location validation (CALDAV:calendar-collection-location-ok), and Cache-Control: no-store; verified by store, handler, and I-COPYMOVE-005 compliance tests. Remaining gaps: /, /principals/, /principals/<user>/, and /.well-known/caldav still return 405 instead of supporting MOVE (§9.9); atomic rollback is used instead of partial completion (SHOULD); unexpected bodies remain tracked under REQ-4918-8.1-1; litmus/caldavtester and CalDavClient parity remain pending before production_grade per docs/rfcs/RUBRIC.md."
 
   - id: "9.10"
     covers: ["6.1", "6.2", "6.4", "6.5", "6.6", "6.7", "6.8", "7", "7.3", "7.4", "7.5", "7.6", "7.7", "9.10.1", "9.10.2", "9.10.3", "9.10.4", "9.10.5", "9.10.6", "9.11", "10.5", "10.7", "15.8", "15.10", "C"]

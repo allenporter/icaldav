@@ -294,13 +294,14 @@ async def evaluate_collection_preconditions(
     coll: CollectionPath,
     *,
     exists: bool,
+    check_member_etags: bool = True,
 ) -> None:
     """Evaluate HTTP If-Match and If-None-Match preconditions for a collection.
 
     Collections do not expose a collection-level ETag, so only a sole `If-Match: *`
     passes for an existing collection while specific or compound tags fail closed
-    with 412. `If-None-Match` rejects `*` on existing collections and any tag
-    matching a member resource ETag (RFC 4918 §9.6.1).
+    with 412. `If-None-Match` rejects `*` on existing collections and, when
+    `check_member_etags` is True, any tag matching a member resource ETag.
     """
     if_match_tags = _parse_header_tags(request, "If-Match")
     if if_match_tags is not None and (not exists or if_match_tags != ["*"]):
@@ -310,7 +311,7 @@ async def evaluate_collection_preconditions(
         return
     if if_none_match_tags == ["*"]:
         raise DavHttpError(412, "Precondition Failed: Collection already exists")
-    if "*" in if_none_match_tags:
+    if not check_member_etags or "*" in if_none_match_tags:
         return
     parsed_tags = {
         s for t in if_none_match_tags if (s := _parse_weak_etag(t)) is not None

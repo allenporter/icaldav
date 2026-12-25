@@ -1,11 +1,19 @@
-"""WebDAV COPY and MOVE invariant predicates (`I-COPYMOVE-001` .. `I-COPYMOVE-003`)."""
+"""WebDAV COPY and MOVE invariant predicates (`I-COPYMOVE-001` .. `I-COPYMOVE-005`)."""
 
 from __future__ import annotations
 
 from typing import Any
 
 from ..invariant_schema import InvariantExample
-from ..oracle_policy import CopyDeadPropertiesMode, PolicyConfig
+from ..oracle_policy import (
+    CollectionTransferErrorMode,
+    CollectionTransferLockedDescendantMode,
+    CollectionTransferMultiStatusMode,
+    CopyDeadPropertiesMode,
+    CopyDepthZeroOverwriteMode,
+    MoveOverwriteDestLockMode,
+    PolicyConfig,
+)
 from .common import InvariantPredicate, check_dav_error_body, is_strong_etag
 
 _CALDAV_NO_UID_CONFLICT_TAG = "{urn:ietf:params:xml:ns:caldav}no-uid-conflict"
@@ -213,8 +221,381 @@ def _check_copymove_caldav_uid_precondition(
     return violations
 
 
+def _check_non_cacheable(resp: dict[str, Any]) -> list[str]:
+    raw = str(resp.get("cache_control") or "")
+    # Bare tokens only: RFC 9111 §5.2.2.4 parameterized no-cache="field" still caches the body.
+    directives = {tok.strip().lower() for tok in raw.split(",") if tok.strip()}
+    if "no-store" in directives or "no-cache" in directives:
+        return []
+    return [
+        f"RFC 4918 §9.8/§9.9: response MUST NOT be cached, got Cache-Control={resp.get('cache_control')!r}"
+    ]
+
+
+def _check_expected_status(op: dict[str, Any], resp: dict[str, Any]) -> list[str]:
+    expected_statuses = op.get("expected_statuses")
+    status = resp.get("status")
+    if isinstance(expected_statuses, list) and expected_statuses:
+        if status not in expected_statuses:
+            return [f"Expected HTTP status in {expected_statuses!r}, got {status!r}"]
+        return []
+    expected_status = op.get("expected_status")
+    if status != expected_status:
+        return [f"Expected HTTP {expected_status!r}, got {status!r}"]
+    return []
+
+
+_EXPECTED_DESCENDANT_STATUS = {
+    "locked_descendant": 423,
+    "forbidden": 403,
+}
+
+
+def _check_descendant_207_body(
+    op: dict[str, Any], resp: dict[str, Any], policy: PolicyConfig
+) -> list[str]:
+    violations: list[str] = []
+    error_statuses: dict[str, int] = resp.get("error_statuses") or {}
+    error_href = op.get("error_href")
+    if error_href:
+        got_code = error_statuses.get(error_href)
+        expected_code = _EXPECTED_DESCENDANT_STATUS.get(str(op.get("error_kind")))
+        if got_code is None:
+            violations.append(
+                f"207 Multi-Status missing failing descendant href {error_href!r}: {error_statuses!r}"
+            )
+        elif got_code < 400 or (
+            expected_code is not None and got_code != expected_code
+        ):
+            violations.append(
+                f"207 Multi-Status entry {error_href!r} expected error status "
+                f"{expected_code or '>=400'}, got {got_code!r}"
+            )
+    if (
+        policy.collection_transfer_multistatus_mode
+        == CollectionTransferMultiStatusMode.OMIT_424_AND_201_204
+    ):
+        forbidden = {
+            href: code
+            for href, code in error_statuses.items()
+            if code in (424, 201, 204)
+        }
+        if forbidden:
+            violations.append(
+                f"207 Multi-Status SHOULD NOT contain 424/201/204 entries: {forbidden!r}"
+            )
+    return violations
+
+
+def _check_partial_descendant_state(
+    op: dict[str, Any],
+    after: dict[str, Any],
+    *,
+    is_move: bool,
+) -> list[str]:
+    error_href = op.get("error_href")
+    if not error_href:
+        return []
+    failing_name = str(error_href).rstrip("/").rsplit("/", 1)[-1]
+    error_side = op.get("error_side", "source")
+    dest_members = after.get("dest_members") or {}
+    if error_side == "destination":
+        if failing_name not in dest_members:
+            return [
+                f"Failing destination member {error_href!r} must remain at destination"
+            ]
+        return []
+    violations: list[str] = []
+    if failing_name in dest_members:
+        violations.append(
+            f"Failing source member {error_href!r} must not appear at destination"
+        )
+    if is_move:
+        if not after.get("src_exists"):
+            violations.append("Partial MOVE with failing source must keep source")
+        if failing_name not in (after.get("src_members") or {}):
+            violations.append(
+                f"Failing source member {error_href!r} must remain at source"
+            )
+    return violations
+
+
+def _check_descendant_state(
+    before: dict[str, Any],
+    op: dict[str, Any],
+    after: dict[str, Any],
+    policy: PolicyConfig,
+    *,
+    is_move: bool,
+) -> list[str]:
+    if (
+        policy.collection_transfer_error_mode
+        == CollectionTransferErrorMode.ATOMIC_ROLLBACK
+    ):
+        violations: list[str] = []
+        if after.get("dest_exists") != before.get("dest_exists") or after.get(
+            "dest_members"
+        ) != before.get("dest_members"):
+            violations.append("Atomic rollback must leave destination unchanged")
+        if not after.get("src_exists") or after.get("src_members") != before.get(
+            "src_members"
+        ):
+            violations.append("Atomic rollback must leave source unchanged")
+        return violations
+    return _check_partial_descendant_state(op, after, is_move=is_move)
+
+
+def _check_descendant_transfer_error(
+    before: dict[str, Any],
+    op: dict[str, Any],
+    resp: dict[str, Any],
+    after: dict[str, Any],
+    policy: PolicyConfig,
+    *,
+    is_move: bool,
+) -> list[str]:
+    allow_423 = (
+        op.get("error_kind") == "locked_descendant"
+        and policy.collection_transfer_locked_descendant_mode
+        == CollectionTransferLockedDescendantMode.MAY_DIRECT_423
+    )
+    allowed = (207, 423) if allow_423 else (207,)
+    status = resp.get("status")
+    violations: list[str] = []
+    if status not in allowed:
+        violations.append(
+            f"Descendant error expected status in {list(allowed)!r}, got {status!r}"
+        )
+    if status == 207:
+        violations.extend(_check_descendant_207_body(op, resp, policy))
+    violations.extend(
+        _check_descendant_state(before, op, after, policy, is_move=is_move)
+    )
+    return violations
+
+
+def _check_rejected_collection_transfer(
+    method: str,
+    before: dict[str, Any],
+    after: dict[str, Any],
+) -> list[str]:
+    violations: list[str] = []
+    if after.get("src_members") != before.get("src_members"):
+        violations.append(f"Rejected collection {method} must leave src unchanged")
+    if after.get("dest_members") != before.get("dest_members"):
+        violations.append(f"Rejected collection {method} must leave dest unchanged")
+    return violations
+
+
+def _check_copy_depth_zero_members(
+    before: dict[str, Any],
+    after: dict[str, Any],
+    *,
+    overwrote: bool,
+    policy: PolicyConfig,
+) -> list[str]:
+    dest_members = after.get("dest_members")
+    if not overwrote:
+        return (
+            []
+            if dest_members == {}
+            else [
+                f"COPY Depth:0 to unmapped URL must not copy members, got {dest_members!r}"
+            ]
+        )
+    if (
+        policy.copy_depth_zero_overwrite_mode
+        == CopyDepthZeroOverwriteMode.CLEAR_DEST_MEMBERS
+    ):
+        return (
+            []
+            if dest_members == {}
+            else [
+                f"CLEAR_DEST_MEMBERS expects empty dest on Depth:0 overwrite, got {dest_members!r}"
+            ]
+        )
+    if dest_members not in ({}, before.get("dest_members")):
+        return [
+            f"COPY Depth:0 overwrite must never merge members, got {dest_members!r}"
+        ]
+    return []
+
+
+def _check_copy_members_and_isolation(
+    before: dict[str, Any],
+    op: dict[str, Any],
+    after: dict[str, Any],
+    policy: PolicyConfig,
+) -> list[str]:
+    overwrote = bool(op.get("overwrote"))
+    depth = str(op.get("depth", "infinity"))
+    violations: list[str] = []
+    if not after.get("src_exists") or after.get("src_members") != before.get(
+        "src_members"
+    ):
+        violations.append("Collection COPY must preserve source collection intact")
+    if not after.get("dest_exists"):
+        violations.append("Collection COPY must create destination collection")
+    if after.get("dest_kind") != before.get("src_kind"):
+        violations.append(
+            f"Collection COPY kind mismatch: got {after.get('dest_kind')!r}, expected {before.get('src_kind')!r}"
+        )
+    if depth == "0":
+        violations.extend(
+            _check_copy_depth_zero_members(
+                before, after, overwrote=overwrote, policy=policy
+            )
+        )
+    elif after.get("dest_members") != before.get("src_members"):
+        violations.append(
+            f"RFC 4918 §9.8.3/§9.8.4: dest members {after.get('dest_members')!r} != src {before.get('src_members')!r}"
+        )
+    violations.extend(
+        _check_copymove_dead_props(
+            "COPY",
+            overwrote,
+            before.get("src_dead_props") or {},
+            after.get("dest_dead_props") or {},
+            policy,
+        )
+    )
+    if after.get("dest_acl_copied"):
+        violations.append("RFC 3744 §7.4: COPY must NOT copy source DAV:acl")
+    if after.get("dest_locks_duplicated"):
+        violations.append("RFC 4918 §7.6: COPY must NOT duplicate source write locks")
+    return violations
+
+
+def _check_collection_copy_semantics(
+    ex: InvariantExample, policy: PolicyConfig
+) -> list[str]:
+    """I-COPYMOVE-004: RFC 4918 §9.8.3/§9.8.4/§7.6 & RFC 3744 §7.4 collection COPY."""
+    before, op, resp, after = (
+        ex.before or {},
+        ex.operation or {},
+        ex.response or {},
+        ex.after or {},
+    )
+    violations = _check_non_cacheable(resp)
+    if op.get("descendant_error"):
+        return violations + _check_descendant_transfer_error(
+            before, op, resp, after, policy, is_move=False
+        )
+    violations.extend(_check_expected_status(op, resp))
+    if op.get("rejected"):
+        return violations + _check_rejected_collection_transfer("COPY", before, after)
+    return violations + _check_copy_members_and_isolation(before, op, after, policy)
+
+
+def _check_move_overwrite_sync(op: dict[str, Any], after: dict[str, Any]) -> list[str]:
+    changed = set(after.get("dest_sync_changed") or [])
+    removed = set(after.get("dest_sync_removed") or [])
+    expected_removed = set(op.get("expected_sync_removed") or [])
+    expected_changed = set(op.get("expected_sync_changed") or [])
+    violations: list[str] = []
+    if not expected_removed.issubset(removed):
+        violations.append(
+            f"RFC 6578 §3.5.2: missing removed hrefs {sorted(expected_removed - removed)!r}"
+        )
+    if not expected_changed.issubset(changed):
+        violations.append(
+            f"RFC 6578 §3.5.1: missing changed hrefs {sorted(expected_changed - changed)!r}"
+        )
+    if expected_changed & removed:
+        violations.append(
+            f"RFC 6578 §3.5.1: remapped hrefs must not appear in removed: {sorted(expected_changed & removed)!r}"
+        )
+    return violations
+
+
+def _check_move_locks_and_sync(
+    before: dict[str, Any],
+    op: dict[str, Any],
+    after: dict[str, Any],
+    policy: PolicyConfig,
+) -> list[str]:
+    violations: list[str] = []
+    if after.get("src_lock_moved"):
+        violations.append("RFC 4918 §7.6: MOVE must NOT move source write locks")
+    if (
+        before.get("dest_had_lock")
+        and policy.move_overwrite_dest_lock_mode
+        == MoveOverwriteDestLockMode.PRESERVE_DEST_LOCK
+        and not after.get("dest_lock_active")
+    ):
+        violations.append(
+            "MoveOverwriteDestLockMode.PRESERVE_DEST_LOCK: destination lock must remain active"
+        )
+    if (
+        op.get("overwrote")
+        and before.get("src_kind") == "calendar"
+        and before.get("dest_kind") == "calendar"
+    ):
+        violations.extend(_check_move_overwrite_sync(op, after))
+    return violations
+
+
+def _check_move_state_and_metadata(
+    before: dict[str, Any],
+    op: dict[str, Any],
+    after: dict[str, Any],
+    policy: PolicyConfig,
+) -> list[str]:
+    violations: list[str] = []
+    if after.get("src_exists"):
+        violations.append("Collection MOVE must remove source collection")
+    if not after.get("dest_exists"):
+        violations.append("Collection MOVE must create destination collection")
+    if after.get("dest_kind") != before.get("src_kind"):
+        violations.append(
+            f"Collection MOVE kind mismatch: got {after.get('dest_kind')!r}, expected {before.get('src_kind')!r}"
+        )
+    if after.get("dest_members") != before.get("src_members"):
+        violations.append(
+            f"RFC 4918 §9.9.2: dest members {after.get('dest_members')!r} != src {before.get('src_members')!r}"
+        )
+    violations.extend(
+        _check_copymove_dead_props(
+            "MOVE",
+            bool(op.get("overwrote")),
+            before.get("src_dead_props") or {},
+            after.get("dest_dead_props") or {},
+            policy,
+        )
+    )
+    if "src_acl" in before and after.get("dest_acl") != before.get("src_acl"):
+        violations.append(
+            f"RFC 3744 §7.3: MOVE altered DAV:acl: {after.get('dest_acl')!r} != {before.get('src_acl')!r}"
+        )
+    violations.extend(_check_move_locks_and_sync(before, op, after, policy))
+    return violations
+
+
+def _check_collection_move_semantics(
+    ex: InvariantExample, policy: PolicyConfig
+) -> list[str]:
+    """I-COPYMOVE-005: RFC 4918 §9.9.1–§9.9.3/§7.6 & RFC 3744 §7.3 collection MOVE."""
+    before, op, resp, after = (
+        ex.before or {},
+        ex.operation or {},
+        ex.response or {},
+        ex.after or {},
+    )
+    violations = _check_non_cacheable(resp)
+    if op.get("descendant_error"):
+        return violations + _check_descendant_transfer_error(
+            before, op, resp, after, policy, is_move=True
+        )
+    violations.extend(_check_expected_status(op, resp))
+    if op.get("rejected"):
+        return violations + _check_rejected_collection_transfer("MOVE", before, after)
+    return violations + _check_move_state_and_metadata(before, op, after, policy)
+
+
 COPYMOVE_PREDICATES: dict[str, InvariantPredicate] = {
     "copymove_destination_and_overwrite": _check_copymove_destination_and_overwrite,
     "copymove_state_props_and_sync": _check_copymove_state_props_and_sync,
     "copymove_caldav_uid_precondition": _check_copymove_caldav_uid_precondition,
+    "collection_copy_semantics": _check_collection_copy_semantics,
+    "collection_move_semantics": _check_collection_move_semantics,
 }

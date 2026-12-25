@@ -496,6 +496,42 @@ class LocalStore(Protocol):
         """
         ...
 
+    async def copy_collection(
+        self,
+        source: CollectionPath,
+        destination: CollectionPath,
+        *,
+        depth: str = "infinity",
+        overwrite: bool = True,
+    ) -> bool:
+        """Copy a top-level collection (and members when `depth == 'infinity'`).
+
+        Copies collection kind and dead properties while assigning fresh default ACLs
+        and never duplicating locks (RFC 4918 §9.8.3, §7.6; RFC 3744 §7.4).
+
+        Returns:
+            True if an existing destination collection was overwritten, False if created new.
+        """
+        ...
+
+    async def move_collection(
+        self,
+        source: CollectionPath,
+        destination: CollectionPath,
+        *,
+        overwrite: bool = True,
+    ) -> bool:
+        """Move or rename a top-level collection and all of its members.
+
+        Transfers dead properties and ACLs, never moves locks, and replaces any
+        existing destination collection when `overwrite` is True (RFC 4918 §9.9.2,
+        §9.9.3, §7.6; RFC 3744 §7.3).
+
+        Returns:
+            True if an existing destination collection was overwritten, False if created new.
+        """
+        ...
+
     async def get_properties(
         self, path: CollectionPath | ResourcePath
     ) -> dict[PropertyTag, str]:

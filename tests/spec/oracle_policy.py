@@ -127,6 +127,64 @@ class CopyDeadPropertiesMode(StrEnum):
     MAY_OMIT = "MAY_OMIT"
 
 
+class CollectionTransferErrorMode(StrEnum):
+    """RFC 4918 §9.8.3 / §9.9.2 vs §10.2: rollback vs partial completion on descendant error.
+
+    RFC 4918 §9.8.3 and §9.9.2 state servers SHOULD finish as much of the copy or
+    move as possible after a descendant error, while §10.2 explicitly grants no
+    atomicity guarantee. In both modes, subtree consistency and reporting failing
+    descendant URLs in `207 Multi-Status` remain required.
+    - `ATOMIC_ROLLBACK`: Leaves source and destination collections unchanged on any
+      descendant failure (the permitted atomic alternative).
+    - `MAY_PARTIAL_COMPLETE`: Allows either atomic rollback or partial transfer of
+      unrelated non-failing members while skipping every failing member/subtree.
+    """
+
+    ATOMIC_ROLLBACK = "ATOMIC_ROLLBACK"
+    MAY_PARTIAL_COMPLETE = "MAY_PARTIAL_COMPLETE"
+
+
+class CopyDepthZeroOverwriteMode(StrEnum):
+    """RFC 4918 §9.8.3 vs §9.8.4: destination membership on COPY Depth:0 Overwrite:T.
+
+    RFC 4918 §9.8.3 states Depth:0 copies only the collection and its properties
+    (not internal members), while §9.8.4 states overwriting a collection MUST leave
+    destination membership equal to source membership. Neither mode permits merging
+    source members into destination. Applies to membership only (dead properties
+    remain governed by `CopyDeadPropertiesMode`).
+    - `CLEAR_DEST_MEMBERS`: Clears existing destination members (destination ends empty).
+    - `MAY_KEEP_DEST_MEMBERS`: Permits either clearing existing destination members
+      or preserving the pre-existing destination members untouched.
+    """
+
+    CLEAR_DEST_MEMBERS = "CLEAR_DEST_MEMBERS"
+    MAY_KEEP_DEST_MEMBERS = "MAY_KEEP_DEST_MEMBERS"
+
+
+class CollectionTransferMultiStatusMode(StrEnum):
+    """RFC 4918 §9.8.3 / §9.9.2 (SHOULD NOT): omitting 424/201/204 in COPY/MOVE 207 bodies.
+
+    - `OMIT_424_AND_201_204`: `207 Multi-Status` responses MUST omit `424`, `201`, and `204`.
+    - `MAY_INCLUDE_424_OR_201_204`: Permits including `424`, `201`, or `204` entries.
+    """
+
+    OMIT_424_AND_201_204 = "OMIT_424_AND_201_204"
+    MAY_INCLUDE_424_OR_201_204 = "MAY_INCLUDE_424_OR_201_204"
+
+
+class CollectionTransferLockedDescendantMode(StrEnum):
+    """RFC 4918 §9.8.3/§9.9.2 vs §9.8.5/§9.9.4: locked descendant response code on COPY/MOVE.
+
+    RFC 4918 §9.8.3/§9.9.2 require `207 Multi-Status` for non-Request-URI errors,
+    while §9.8.5, §9.9.4, and §9.9.3+§9.6.1 permit direct `423 Locked`.
+    - `MULTISTATUS_207`: Reports locked descendants via `207 Multi-Status`.
+    - `MAY_DIRECT_423`: Permits either `207 Multi-Status` or direct `423 Locked`.
+    """
+
+    MULTISTATUS_207 = "MULTISTATUS_207"
+    MAY_DIRECT_423 = "MAY_DIRECT_423"
+
+
 class AclAllpropMode(StrEnum):
     """RFC 3744 §5 (SHOULD NOT): whether PROPFIND DAV:allprop omits ACL live properties.
 
@@ -526,6 +584,16 @@ class PolicyConfig:
         MemberProppatchEtagMode.PRESERVE
     )
     copy_dead_properties_mode: CopyDeadPropertiesMode = CopyDeadPropertiesMode.DUPLICATE
+    collection_transfer_error_mode: CollectionTransferErrorMode = (
+        CollectionTransferErrorMode.ATOMIC_ROLLBACK
+    )
+    copy_depth_zero_overwrite_mode: CopyDepthZeroOverwriteMode = (
+        CopyDepthZeroOverwriteMode.CLEAR_DEST_MEMBERS
+    )
+    collection_transfer_multistatus_mode: CollectionTransferMultiStatusMode = (
+        CollectionTransferMultiStatusMode.OMIT_424_AND_201_204
+    )
+    collection_transfer_locked_descendant_mode: CollectionTransferLockedDescendantMode = CollectionTransferLockedDescendantMode.MULTISTATUS_207
     acl_allprop_mode: AclAllpropMode = AclAllpropMode.EXCLUDE
     acl_deny_support_mode: AclDenySupportMode = AclDenySupportMode.FULL_GRANT_DENY
     acl_invert_support_mode: AclInvertSupportMode = AclInvertSupportMode.SUPPORT_INVERT

@@ -152,7 +152,7 @@ sections:
         status: "partially_implemented"
         maturity: "prototype"
         invariants: ["I-PRECOND-005", "I-COPYMOVE-003"]
-        details: "Enforces supported-calendar-data, valid-calendar-data, valid-calendar-object-resource (unconditionally on PUT, COPY, and MOVE, including VTIMEZONE-per-TZID), supported-calendar-component (against the persisted or default advertised set), no-uid-conflict, and max-resource-size; collection COPY/MOVE calendar-collection-location-ok remains."
+        details: "Enforces supported-calendar-data, valid-calendar-data, valid-calendar-object-resource (unconditionally on PUT, COPY, and MOVE, including VTIMEZONE-per-TZID), supported-calendar-component (against the persisted or default advertised set), no-uid-conflict, max-resource-size, and calendar-collection-location-ok on collection COPY/MOVE."
 
   - id: "6.1"
     title: "Calendaring Privilege (WebDAV ACL Adherence)"

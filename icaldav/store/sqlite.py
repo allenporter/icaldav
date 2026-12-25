@@ -274,6 +274,131 @@ async def _get_collection_kind(
     return CollectionKind(row["kind"])
 
 
+async def _delete_collection_in_tx(conn: aiosqlite.Connection, coll_str: str) -> bool:
+    """Delete a collection, its properties, ACLs, locks, resources, and tombstones."""
+    # Clear properties and ACLs before deleting the collection because neither
+    # table has a foreign key and ON DELETE CASCADE removes resource rows.
+    await conn.execute(
+        "DELETE FROM properties "
+        "WHERE path = ? OR path IN (SELECT path FROM resources WHERE collection_path = ?)",
+        (coll_str, coll_str),
+    )
+    await conn.execute(
+        "DELETE FROM acls "
+        "WHERE path = ? OR path IN (SELECT path FROM resources WHERE collection_path = ?)",
+        (coll_str, coll_str),
+    )
+    await conn.execute(
+        "DELETE FROM locks "
+        "WHERE lock_root = ? OR substr(lock_root, 1, length(?) + 1) = ? || '/'",
+        (coll_str, coll_str, coll_str),
+    )
+    async with conn.execute(
+        "DELETE FROM collections WHERE path = ?", (coll_str,)
+    ) as cursor:
+        return cursor.rowcount > 0
+
+
+async def _snapshot_collection_header(
+    conn: aiosqlite.Connection,
+    src_str: str,
+    *,
+    include_acl: bool,
+) -> tuple[list[sqlite3.Row], sqlite3.Row | None]:
+    """Snapshot collection-level dead properties and optional ACL row."""
+    async with conn.execute(
+        "SELECT namespace, name, value FROM properties WHERE path = ?",
+        (src_str,),
+    ) as cursor:
+        src_coll_props = list(await cursor.fetchall())
+    if not include_acl:
+        return src_coll_props, None
+    async with conn.execute(
+        "SELECT acl_json FROM acls WHERE path = ?", (src_str,)
+    ) as cursor:
+        return src_coll_props, await cursor.fetchone()
+
+
+async def _snapshot_collection_members(
+    conn: aiosqlite.Connection,
+    coll_str: str,
+    *,
+    include_acl: bool,
+) -> list[tuple[sqlite3.Row, list[sqlite3.Row], sqlite3.Row | None]]:
+    """Snapshot member rows, dead properties, and optional ACL rows in set-based queries."""
+    async with conn.execute(
+        "SELECT path, etag, ics_data, uid FROM resources "
+        "WHERE collection_path = ? ORDER BY path ASC",
+        (coll_str,),
+    ) as cursor:
+        rows = list(await cursor.fetchall())
+    if not rows:
+        return []
+    props_by_path: dict[str, list[sqlite3.Row]] = {}
+    async with conn.execute(
+        "SELECT path, namespace, name, value FROM properties "
+        "WHERE path IN (SELECT path FROM resources WHERE collection_path = ?)",
+        (coll_str,),
+    ) as cursor:
+        for prop_row in await cursor.fetchall():
+            props_by_path.setdefault(prop_row["path"], []).append(prop_row)
+    acls_by_path: dict[str, sqlite3.Row] = {}
+    if include_acl:
+        async with conn.execute(
+            "SELECT path, acl_json FROM acls "
+            "WHERE path IN (SELECT path FROM resources WHERE collection_path = ?)",
+            (coll_str,),
+        ) as cursor:
+            acls_by_path = {
+                acl_row["path"]: acl_row for acl_row in await cursor.fetchall()
+            }
+    return [
+        (row, props_by_path.get(row["path"], []), acls_by_path.get(row["path"]))
+        for row in rows
+    ]
+
+
+async def _record_removed_tombstones(
+    conn: aiosqlite.Connection,
+    dst_str: str,
+    removed_paths: list[str],
+) -> None:
+    """Record tombstones for removed calendar members before replacing the collection."""
+    for old_path in removed_paths:
+        new_counter = await _advance_counter(conn, dst_str)
+        await conn.execute(
+            """
+            INSERT INTO tombstones (collection_path, path, token_id)
+            VALUES (?, ?, ?)
+            ON CONFLICT(collection_path, path) DO UPDATE SET
+                token_id = excluded.token_id,
+                deleted_at = CURRENT_TIMESTAMP
+            """,
+            (dst_str, old_path, new_counter),
+        )
+
+
+def _validate_top_level_collection_pair(
+    source: CollectionPath | str,
+    destination: CollectionPath | str,
+    *,
+    depth: str,
+    is_move: bool,
+) -> tuple[str, str]:
+    """Validate and return canonical top-level `(src_str, dst_str)` collection paths."""
+    src_str = CollectionPath.parse(source).canonical
+    dst_str = CollectionPath.parse(destination).canonical
+    if src_str == "/" or dst_str == "/":
+        raise ValueError("Cannot copy or move root collection '/'")
+    if "/" in src_str[1:] or "/" in dst_str[1:]:
+        raise ValueError(
+            f"Only top-level collections are supported: {src_str!r} -> {dst_str!r}"
+        )
+    if not is_move and depth not in ("0", "infinity"):
+        raise ValueError(f"Invalid collection COPY depth: {depth!r}")
+    return src_str, dst_str
+
+
 async def _ensure_calendar_destination(
     conn: aiosqlite.Connection, dst_coll_str: str
 ) -> None:
@@ -994,27 +1119,7 @@ class SQLiteStore(_SQLiteBase):
         async with self._acquire(write=True) as conn:
             if not await self._collection_exists_in_tx(conn, coll_str):
                 return False
-            # Clear properties and ACLs before deleting the collection because neither
-            # table has a foreign key and ON DELETE CASCADE removes resource rows.
-            await conn.execute(
-                "DELETE FROM properties "
-                "WHERE path = ? OR path IN (SELECT path FROM resources WHERE collection_path = ?)",
-                (coll_str, coll_str),
-            )
-            await conn.execute(
-                "DELETE FROM acls "
-                "WHERE path = ? OR path IN (SELECT path FROM resources WHERE collection_path = ?)",
-                (coll_str, coll_str),
-            )
-            await conn.execute(
-                "DELETE FROM locks "
-                "WHERE lock_root = ? OR substr(lock_root, 1, length(?) + 1) = ? || '/'",
-                (coll_str, coll_str, coll_str),
-            )
-            async with conn.execute(
-                "DELETE FROM collections WHERE path = ?", (coll_str,)
-            ) as cursor:
-                return cursor.rowcount > 0
+            return await _delete_collection_in_tx(conn, coll_str)
 
     async def _fetch_sync_page(
         self,
@@ -1281,6 +1386,174 @@ class SQLiteStore(_SQLiteBase):
             )
             await _restore_resource_metadata(conn, dst_str, src_props, src_acl_row)
             return overwritten
+
+    async def _clear_overwritten_collection_dest(
+        self,
+        conn: aiosqlite.Connection,
+        dst_str: str,
+        src_kind: CollectionKind,
+        dst_kind: CollectionKind,
+        incoming_dst_paths: set[str],
+    ) -> None:
+        """Reset an overwritten destination collection while preserving locks rooted on it."""
+        await conn.execute(
+            "DELETE FROM properties "
+            "WHERE path = ? OR path IN (SELECT path FROM resources WHERE collection_path = ?)",
+            (dst_str, dst_str),
+        )
+        await conn.execute(
+            "DELETE FROM acls "
+            "WHERE path = ? OR path IN (SELECT path FROM resources WHERE collection_path = ?)",
+            (dst_str, dst_str),
+        )
+        await conn.execute(
+            "DELETE FROM locks WHERE substr(lock_root, 1, length(?) + 1) = ? || '/'",
+            (dst_str, dst_str),
+        )
+        async with conn.execute(
+            "SELECT path FROM resources WHERE collection_path = ? ORDER BY path ASC",
+            (dst_str,),
+        ) as cursor:
+            old_paths = [row["path"] for row in await cursor.fetchall()]
+        await conn.execute(
+            "DELETE FROM resources WHERE collection_path = ?", (dst_str,)
+        )
+        await conn.execute(
+            "UPDATE collections SET kind = ? WHERE path = ?", (src_kind.value, dst_str)
+        )
+        if src_kind == CollectionKind.COLLECTION:
+            await conn.execute(
+                "DELETE FROM tombstones WHERE collection_path = ?", (dst_str,)
+            )
+            if dst_kind == CollectionKind.CALENDAR:
+                # Advance counter past all prior calendar tokens so saved tokens fail
+                # with InvalidSyncTokenError instead of silently missing deletions.
+                new_counter = await _advance_counter(conn, dst_str)
+                await conn.execute(
+                    "UPDATE collections SET min_sync_token = ? WHERE path = ?",
+                    (new_counter, dst_str),
+                )
+            return
+        if dst_kind == CollectionKind.CALENDAR:
+            removed = [p for p in old_paths if p not in incoming_dst_paths]
+            await _record_removed_tombstones(conn, dst_str, removed)
+            if removed:
+                await self._prune_collection_tombstones(conn, dst_str)
+
+    async def _transfer_collection(
+        self,
+        source: CollectionPath | str,
+        destination: CollectionPath | str,
+        *,
+        depth: str,
+        overwrite: bool,
+        is_move: bool,
+    ) -> bool:
+        src_str, dst_str = _validate_top_level_collection_pair(
+            source, destination, depth=depth, is_move=is_move
+        )
+        copy_members = is_move or depth == "infinity"
+        async with self._acquire(write=True) as conn:
+            src_kind = await _get_collection_kind(conn, src_str)
+            if src_kind is None:
+                raise FileNotFoundError(f"Source collection not found: {src_str}")
+            if src_str == dst_str:
+                if not overwrite:
+                    raise FileExistsError(
+                        f"Destination collection already exists: {dst_str}"
+                    )
+                return True
+            dst_kind = await _get_collection_kind(conn, dst_str)
+            overwritten = dst_kind is not None
+            if overwritten and not overwrite:
+                raise FileExistsError(
+                    f"Destination collection already exists: {dst_str}"
+                )
+
+            src_coll_props, src_coll_acl = await _snapshot_collection_header(
+                conn, src_str, include_acl=is_move
+            )
+            members = (
+                await _snapshot_collection_members(conn, src_str, include_acl=is_move)
+                if copy_members
+                else []
+            )
+            incoming_dst_paths = {
+                f"{dst_str}/{ResourcePath(path=row['path']).filename}"
+                for row, _, _ in members
+            }
+
+            if dst_kind is None:
+                await conn.execute(
+                    "INSERT INTO collections (path, sync_token_counter, kind) "
+                    "VALUES (?, 0, ?)",
+                    (dst_str, src_kind.value),
+                )
+            else:
+                await self._clear_overwritten_collection_dest(
+                    conn, dst_str, src_kind, dst_kind, incoming_dst_paths
+                )
+
+            await _restore_resource_metadata(
+                conn, dst_str, src_coll_props, src_coll_acl
+            )
+            for row, props, acl_row in members:
+                dst_res_path = f"{dst_str}/{ResourcePath(path=row['path']).filename}"
+                await _upsert_resource(
+                    conn,
+                    dst_res_path,
+                    dst_str,
+                    row["etag"],
+                    row["ics_data"],
+                    row["uid"],
+                )
+                await _restore_resource_metadata(conn, dst_res_path, props, acl_row)
+            if is_move:
+                await _delete_collection_in_tx(conn, src_str)
+            return overwritten
+
+    async def copy_collection(
+        self,
+        source: CollectionPath | str,
+        destination: CollectionPath | str,
+        *,
+        depth: str = "infinity",
+        overwrite: bool = True,
+    ) -> bool:
+        """Copy a top-level collection (and members when `depth == 'infinity'`).
+
+        Returns:
+            True if an existing destination collection was overwritten, else False.
+
+        Raises:
+            ValueError: If either path is root/nested or `depth` is invalid.
+            FileNotFoundError: If `source` does not exist.
+            FileExistsError: If `destination` exists and `overwrite` is False.
+        """
+        return await self._transfer_collection(
+            source, destination, depth=depth, overwrite=overwrite, is_move=False
+        )
+
+    async def move_collection(
+        self,
+        source: CollectionPath | str,
+        destination: CollectionPath | str,
+        *,
+        overwrite: bool = True,
+    ) -> bool:
+        """Move or rename a top-level collection and all of its members.
+
+        Returns:
+            True if an existing destination collection was overwritten, else False.
+
+        Raises:
+            ValueError: If either path is root or nested.
+            FileNotFoundError: If `source` does not exist.
+            FileExistsError: If `destination` exists and `overwrite` is False.
+        """
+        return await self._transfer_collection(
+            source, destination, depth="infinity", overwrite=overwrite, is_move=True
+        )
 
     async def get_properties(
         self, path: CollectionPath | ResourcePath | str

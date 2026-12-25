@@ -1,0 +1,503 @@
+{
+  "id": "I-COPYMOVE-005",
+  "title": "Collection MOVE Depth, Overwrite, Namespace Consistency, ACL, and Lock Semantics",
+  "scope": "COLLECTION",
+  "authority": "MUST",
+  "citations": [
+    {
+      "rfc": 4918,
+      "section": "9.9",
+      "line_start": 3157,
+      "line_end": 3158,
+      "quote": "This method is idempotent, but not safe (see Section 9.1 of [RFC2616]).  Responses to this method MUST NOT be cached."
+    },
+    {
+      "rfc": 4918,
+      "section": "9.9.1",
+      "line_start": 3178,
+      "line_end": 3178,
+      "quote": "Dead properties MUST be moved along with the resource."
+    },
+    {
+      "rfc": 4918,
+      "section": "9.9.2",
+      "line_start": 3188,
+      "line_end": 3190,
+      "quote": "The MOVE method on a collection MUST act as if a \"Depth: infinity\" header was used on it.  A client MUST NOT submit a Depth header on a MOVE on a collection with any value but \"infinity\"."
+    },
+    {
+      "rfc": 4918,
+      "section": "9.9.2",
+      "line_start": 3204,
+      "line_end": 3206,
+      "quote": "When the MOVE method has completed processing, it MUST have created a consistent URL namespace at both the source and destination (see Section 5.1 for the definition of namespace consistency)."
+    },
+    {
+      "rfc": 4918,
+      "section": "9.9.2",
+      "line_start": 3210,
+      "line_end": 3214,
+      "quote": "In this case, after detecting the error, the move operation SHOULD try to finish as much of the original move as possible (i.e., the server should still attempt to move other subtrees and the resources identified by their members that are not descendants of an error-causing collection)."
+    },
+    {
+      "rfc": 4918,
+      "section": "9.9.2",
+      "line_start": 3222,
+      "line_end": 3224,
+      "quote": "If an error occurs with a resource other than the resource identified in the Request-URI, then the response MUST be a 207 (Multi-Status), and the errored resource's URL MUST appear with the specific error."
+    },
+    {
+      "rfc": 4918,
+      "section": "9.9.2",
+      "line_start": 3226,
+      "line_end": 3233,
+      "quote": "The 424 (Failed Dependency) status code SHOULD NOT be returned in the 207 (Multi-Status) response from a MOVE method.  These errors can be safely omitted because the client will know that the progeny of a resource could not be moved when the client receives an error for the parent.  Additionally, 201 (Created)/204 (No Content) responses SHOULD NOT be returned as values in 207 (Multi-Status) responses from a MOVE.  These responses can be safely omitted because they are the default success codes."
+    },
+    {
+      "rfc": 4918,
+      "section": "9.9.3",
+      "line_start": 3237,
+      "line_end": 3240,
+      "quote": "If a resource exists at the destination and the Overwrite header is \"T\", then prior to performing the move, the server MUST perform a DELETE with \"Depth: infinity\" on the destination resource.  If the Overwrite header is set to \"F\", then the operation will fail."
+    },
+    {
+      "rfc": 4918,
+      "section": "9.9.4",
+      "line_start": 3289,
+      "line_end": 3292,
+      "quote": "423 (Locked) - The source or the destination resource, the source or destination resource parent, or some resource within the source or destination collection, was locked.  This response SHOULD contain the 'lock-token-submitted' precondition element."
+    },
+    {
+      "rfc": 4918,
+      "section": "10.2",
+      "line_start": 3934,
+      "line_end": 3936,
+      "quote": "Clients MUST NOT rely upon methods executing on members of their hierarchies in any particular order or on the execution being atomic unless the particular method explicitly provides such guarantees."
+    },
+    {
+      "rfc": 4918,
+      "section": "7.6",
+      "line_start": 1638,
+      "line_end": 1641,
+      "quote": "A successful MOVE request on a write locked resource MUST NOT move the write lock with the resource.  However, if there is an existing lock at the destination, the server MUST add the moved resource to the destination lock scope."
+    },
+    {
+      "rfc": 3744,
+      "section": "7.3",
+      "line_start": 2155,
+      "line_end": 2158,
+      "quote": "When a resource is moved from one location to another due to a MOVE request, the non-inherited and non-protected ACEs in the DAV:acl property of the resource MUST NOT be modified, or the MOVE request fails."
+    },
+    {
+      "rfc": 6578,
+      "section": "3.5.1",
+      "line_start": 524,
+      "line_end": 529,
+      "quote": "A member URL MUST be reported as changed if it has been newly mapped as a member of the target collection since the request sync-token was generated (e.g., when a new resource has been created as a child of the collection). For example, this includes member URLs that have been newly mapped as the result of a COPY, MOVE, BIND [RFC5842], or REBIND [RFC5842] request."
+    },
+    {
+      "rfc": 6578,
+      "section": "3.5.2",
+      "line_start": 556,
+      "line_end": 558,
+      "quote": "A member MUST be reported as removed if its mapping under the target collection has been removed since the request sync-token was generated, and it has not been remapped since it was removed."
+    }
+  ],
+  "statement": "MOVE on a collection MUST emit a non-cacheable response, MUST act as Depth: infinity (rejecting non-infinity Depth values), MUST remove the source collection while transferring all members, dead properties, and non-inherited/non-protected ACL ACEs to the destination, MUST wipe stale overwritten destination state (including dead properties) and emit RFC 6578 sync deltas for replaced calendars, MUST NOT move source write locks (while obeying MoveOverwriteDestLockMode at destination), and MUST report non-Request-URI descendant errors with the failing URL and error status while obeying CollectionTransferErrorMode, CollectionTransferMultiStatusMode, and CollectionTransferLockedDescendantMode.",
+  "rationale": "Exact collection MOVE semantics prevent orphaned dead properties, altered ACLs, moved write locks, silent sync deletions, and inconsistent URL namespaces.",
+  "check": "collection_move_semantics",
+  "positive_examples": [
+    {
+      "name": "move-unmapped-transfers-members-props-acl-drops-src-lock",
+      "before": {
+        "src_kind": "calendar",
+        "src_members": {"e1.ics": "ICS-1"},
+        "src_dead_props": {"{urn:x}tag": "moved"},
+        "src_acl": [{"principal": "/principals/bob/", "grant": ["read"]}]
+      },
+      "operation": {"overwrote": false, "expected_status": 201},
+      "response": {"status": 201, "cache_control": "no-store"},
+      "after": {
+        "src_exists": false,
+        "dest_exists": true,
+        "dest_kind": "calendar",
+        "dest_members": {"e1.ics": "ICS-1"},
+        "dest_dead_props": {"{urn:x}tag": "moved"},
+        "dest_acl": [{"principal": "/principals/bob/", "grant": ["read"]}],
+        "src_lock_moved": false
+      }
+    },
+    {
+      "name": "move-overwrite-wipes-stale-props-preserves-dest-lock-and-syncs",
+      "before": {
+        "src_kind": "calendar",
+        "src_members": {"same.ics": "NEW"},
+        "src_dead_props": {},
+        "src_acl": [],
+        "dest_kind": "calendar",
+        "dest_had_lock": true
+      },
+      "operation": {
+        "overwrote": true,
+        "expected_status": 204,
+        "expected_sync_removed": ["/dst/old.ics"],
+        "expected_sync_changed": ["/dst/same.ics"]
+      },
+      "response": {"status": 204, "cache_control": "no-store"},
+      "after": {
+        "src_exists": false,
+        "dest_exists": true,
+        "dest_kind": "calendar",
+        "dest_members": {"same.ics": "NEW"},
+        "dest_dead_props": {},
+        "dest_acl": [],
+        "src_lock_moved": false,
+        "dest_lock_active": true,
+        "dest_sync_removed": ["/dst/old.ics"],
+        "dest_sync_changed": ["/dst/same.ics"]
+      }
+    },
+    {
+      "name": "move-overwrite-may-delete-dest-lock",
+      "policy_modes": {"move_overwrite_dest_lock_mode": "MAY_DELETE_DEST_LOCK"},
+      "before": {
+        "src_kind": "collection",
+        "src_members": {},
+        "src_dead_props": {},
+        "dest_kind": "calendar",
+        "dest_had_lock": true
+      },
+      "operation": {"overwrote": true, "expected_status": 204},
+      "response": {"status": 204, "cache_control": "no-store"},
+      "after": {
+        "src_exists": false,
+        "dest_exists": true,
+        "dest_kind": "collection",
+        "dest_members": {},
+        "dest_dead_props": {},
+        "src_lock_moved": false,
+        "dest_lock_active": false
+      }
+    },
+    {
+      "name": "move-rejects-depth-zero",
+      "before": {"src_members": {"e1.ics": "ICS-1"}, "dest_members": {}},
+      "operation": {"rejected": true, "expected_statuses": [400, 403]},
+      "response": {"status": 400, "cache_control": "no-store"},
+      "after": {"src_members": {"e1.ics": "ICS-1"}, "dest_members": {}}
+    },
+    {
+      "name": "move-descendant-lock-207-atomic-rollback",
+      "before": {
+        "src_exists": true,
+        "src_members": {"locked.ics": "L"},
+        "dest_exists": false,
+        "dest_members": {}
+      },
+      "operation": {
+        "descendant_error": true,
+        "error_kind": "locked_descendant",
+        "error_side": "source",
+        "error_href": "/src/locked.ics"
+      },
+      "response": {
+        "status": 207,
+        "cache_control": "no-store",
+        "error_statuses": {"/src/locked.ics": 423}
+      },
+      "after": {
+        "src_exists": true,
+        "src_members": {"locked.ics": "L"},
+        "dest_exists": false,
+        "dest_members": {}
+      }
+    },
+    {
+      "name": "move-descendant-lock-direct-423-allowed-under-may-direct-423",
+      "policy_modes": {"collection_transfer_locked_descendant_mode": "MAY_DIRECT_423"},
+      "before": {
+        "src_exists": true,
+        "src_members": {"locked.ics": "L"},
+        "dest_exists": false,
+        "dest_members": {}
+      },
+      "operation": {
+        "descendant_error": true,
+        "error_kind": "locked_descendant",
+        "error_side": "source",
+        "error_href": "/src/locked.ics"
+      },
+      "response": {"status": 423, "cache_control": "no-store"},
+      "after": {
+        "src_exists": true,
+        "src_members": {"locked.ics": "L"},
+        "dest_exists": false,
+        "dest_members": {}
+      }
+    },
+    {
+      "name": "move-partial-complete-and-201-424-allowed-under-permissive-modes",
+      "policy_modes": {
+        "collection_transfer_error_mode": "MAY_PARTIAL_COMPLETE",
+        "collection_transfer_multistatus_mode": "MAY_INCLUDE_424_OR_201_204"
+      },
+      "before": {
+        "src_exists": true,
+        "src_members": {"ok.ics": "OK", "locked.ics": "L"},
+        "dest_exists": false,
+        "dest_members": {}
+      },
+      "operation": {
+        "descendant_error": true,
+        "error_kind": "locked_descendant",
+        "error_side": "source",
+        "error_href": "/src/locked.ics"
+      },
+      "response": {
+        "status": 207,
+        "cache_control": "no-store",
+        "error_statuses": {"/src/locked.ics": 423, "/src/": 424, "/dst/ok.ics": 201}
+      },
+      "after": {
+        "src_exists": true,
+        "src_members": {"locked.ics": "L"},
+        "dest_exists": true,
+        "dest_members": {"ok.ics": "OK"}
+      }
+    }
+  ],
+  "negative_examples": [
+    {
+      "name": "move-leaves-source-collection-behind",
+      "before": {
+        "src_kind": "calendar",
+        "src_members": {"e1.ics": "ICS-1"},
+        "src_dead_props": {}
+      },
+      "operation": {"overwrote": false, "expected_status": 201},
+      "response": {"status": 201, "cache_control": "no-store"},
+      "after": {
+        "src_exists": true,
+        "dest_exists": true,
+        "dest_kind": "calendar",
+        "dest_members": {"e1.ics": "ICS-1"},
+        "dest_dead_props": {},
+        "src_lock_moved": false
+      }
+    },
+    {
+      "name": "move-missing-cache-control-no-store",
+      "before": {"src_kind": "collection", "src_members": {}, "src_dead_props": {}},
+      "operation": {"overwrote": false, "expected_status": 201},
+      "response": {"status": 201},
+      "after": {
+        "src_exists": false,
+        "dest_exists": true,
+        "dest_kind": "collection",
+        "dest_members": {},
+        "dest_dead_props": {},
+        "src_lock_moved": false
+      }
+    },
+    {
+      "name": "move-changes-collection-kind",
+      "before": {"src_kind": "calendar", "src_members": {}, "src_dead_props": {}},
+      "operation": {"overwrote": false, "expected_status": 201},
+      "response": {"status": 201, "cache_control": "no-store"},
+      "after": {
+        "src_exists": false,
+        "dest_exists": true,
+        "dest_kind": "collection",
+        "dest_members": {},
+        "dest_dead_props": {},
+        "src_lock_moved": false
+      }
+    },
+    {
+      "name": "move-accepts-depth-zero-and-mutates-src",
+      "before": {"src_members": {"e1.ics": "ICS-1"}, "dest_members": {}},
+      "operation": {"rejected": true, "expected_statuses": [400, 403]},
+      "response": {"status": 201, "cache_control": "no-store"},
+      "after": {"src_members": {}, "dest_members": {"e1.ics": "ICS-1"}}
+    },
+    {
+      "name": "move-drops-dead-props-and-alters-acl",
+      "before": {
+        "src_kind": "collection",
+        "src_members": {},
+        "src_dead_props": {"{urn:x}a": "1"},
+        "src_acl": [{"principal": "/principals/bob/", "grant": ["read"]}]
+      },
+      "operation": {"overwrote": false, "expected_status": 201},
+      "response": {"status": 201, "cache_control": "no-store"},
+      "after": {
+        "src_exists": false,
+        "dest_exists": true,
+        "dest_kind": "collection",
+        "dest_members": {},
+        "dest_dead_props": {},
+        "dest_acl": [],
+        "src_lock_moved": false
+      }
+    },
+    {
+      "name": "move-overwrite-leaks-stale-dest-dead-props",
+      "before": {
+        "src_kind": "collection",
+        "src_members": {},
+        "src_dead_props": {}
+      },
+      "operation": {"overwrote": true, "expected_status": 204},
+      "response": {"status": 204, "cache_control": "no-store"},
+      "after": {
+        "src_exists": false,
+        "dest_exists": true,
+        "dest_kind": "collection",
+        "dest_members": {},
+        "dest_dead_props": {"{urn:x}stale": "kept"},
+        "src_lock_moved": false
+      }
+    },
+    {
+      "name": "move-moves-source-lock",
+      "before": {"src_kind": "collection", "src_members": {}, "src_dead_props": {}},
+      "operation": {"overwrote": false, "expected_status": 201},
+      "response": {"status": 201, "cache_control": "no-store"},
+      "after": {
+        "src_exists": false,
+        "dest_exists": true,
+        "dest_kind": "collection",
+        "dest_members": {},
+        "dest_dead_props": {},
+        "src_lock_moved": true
+      }
+    },
+    {
+      "name": "move-overwrite-drops-dest-lock-under-preserve-mode",
+      "policy_modes": {"move_overwrite_dest_lock_mode": "PRESERVE_DEST_LOCK"},
+      "before": {
+        "src_kind": "collection",
+        "src_members": {},
+        "src_dead_props": {},
+        "dest_had_lock": true
+      },
+      "operation": {"overwrote": true, "expected_status": 204},
+      "response": {"status": 204, "cache_control": "no-store"},
+      "after": {
+        "src_exists": false,
+        "dest_exists": true,
+        "dest_kind": "collection",
+        "dest_members": {},
+        "dest_dead_props": {},
+        "src_lock_moved": false,
+        "dest_lock_active": false
+      }
+    },
+    {
+      "name": "move-overwrite-loses-dest-sync-tombstone-and-reports-remapped-removed",
+      "before": {
+        "src_kind": "calendar",
+        "src_members": {"same.ics": "NEW"},
+        "src_dead_props": {},
+        "dest_kind": "calendar"
+      },
+      "operation": {
+        "overwrote": true,
+        "expected_status": 204,
+        "expected_sync_removed": ["/dst/old.ics"],
+        "expected_sync_changed": ["/dst/same.ics"]
+      },
+      "response": {"status": 204, "cache_control": "no-store"},
+      "after": {
+        "src_exists": false,
+        "dest_exists": true,
+        "dest_kind": "calendar",
+        "dest_members": {"same.ics": "NEW"},
+        "dest_dead_props": {},
+        "src_lock_moved": false,
+        "dest_sync_removed": ["/dst/same.ics"],
+        "dest_sync_changed": []
+      }
+    },
+    {
+      "name": "move-descendant-error-missing-href-in-207",
+      "before": {
+        "src_exists": true,
+        "src_members": {"locked.ics": "L"},
+        "dest_exists": false,
+        "dest_members": {}
+      },
+      "operation": {
+        "descendant_error": true,
+        "error_kind": "locked_descendant",
+        "error_side": "source",
+        "error_href": "/src/locked.ics"
+      },
+      "response": {
+        "status": 207,
+        "cache_control": "no-store",
+        "error_statuses": {"/src/other.ics": 423}
+      },
+      "after": {
+        "src_exists": true,
+        "src_members": {"locked.ics": "L"},
+        "dest_exists": false,
+        "dest_members": {}
+      }
+    },
+    {
+      "name": "move-descendant-error-removes-source-under-atomic-rollback",
+      "policy_modes": {"collection_transfer_error_mode": "ATOMIC_ROLLBACK"},
+      "before": {
+        "src_exists": true,
+        "src_members": {"locked.ics": "L"},
+        "dest_exists": false,
+        "dest_members": {}
+      },
+      "operation": {
+        "descendant_error": true,
+        "error_kind": "locked_descendant",
+        "error_side": "source",
+        "error_href": "/src/locked.ics"
+      },
+      "response": {
+        "status": 207,
+        "cache_control": "no-store",
+        "error_statuses": {"/src/locked.ics": 423}
+      },
+      "after": {
+        "src_exists": false,
+        "src_members": {},
+        "dest_exists": true,
+        "dest_members": {"locked.ics": "L"}
+      }
+    },
+    {
+      "name": "move-partial-complete-moves-locked-source-member",
+      "policy_modes": {"collection_transfer_error_mode": "MAY_PARTIAL_COMPLETE"},
+      "before": {
+        "src_exists": true,
+        "src_members": {"ok.ics": "OK", "locked.ics": "L"},
+        "dest_exists": false,
+        "dest_members": {}
+      },
+      "operation": {
+        "descendant_error": true,
+        "error_kind": "locked_descendant",
+        "error_side": "source",
+        "error_href": "/src/locked.ics"
+      },
+      "response": {
+        "status": 207,
+        "cache_control": "no-store",
+        "error_statuses": {"/src/locked.ics": 423}
+      },
+      "after": {
+        "src_exists": true,
+        "src_members": {},
+        "dest_exists": true,
+        "dest_members": {"ok.ics": "OK", "locked.ics": "L"}
+      }
+    }
+  ]
+}
