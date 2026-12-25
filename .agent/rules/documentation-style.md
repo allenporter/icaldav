@@ -1,6 +1,6 @@
 ---
 trigger: glob
-globs: "**/guides/**, **/README.md, **/DESIGN.md, **/CONTRIBUTING.md, **/llms.txt, **/script/build_doc.py"
+globs: "**/guides/**, **/README.md, **/ARCHITECTURE.md, **/CONTRIBUTING.md, **/llms.txt, **/script/build_doc.py"
 description: Altitude model, voice, and grading rubric for user, technical article, and architecture documentation.
 ---
 
@@ -14,9 +14,9 @@ Every documentation file in `icaldav` serves a specific audience at a specific a
 | :--- | :--- | :--- | :--- | :--- |
 | **30,000 ft — Orientation** | `README.md` (~150–190 lines), `llms.txt` | First-time Python developer evaluating `icaldav` | Outcomes, install & runtime footprint (`aiohttp`, `aiosqlite`, `ical`, Python 3.13+), minimal quickstarts (client sync + embeddable server), links down to guides and API docs | Raw compliance dumps, internal XML/engine helpers, duplicated how-to guides, exhaustive API tables |
 | **10,000 ft — Library How-To Guides** | `guides/*.md` listed under **Using `icaldav`** in `guides/index.md` | Python developer integrating `icaldav` | Runnable <30s workflows: client auth and discovery, `CalDavSyncManager` sync + local `ical` timeline queries, embedding `CalDavRouter` in `aiohttp`, SQLite vs. memory stores, CLI usage | Deep RFC XML wire transcripts, compliance harness internals, contributor/CI setup |
-| **Deep Dives — Technical Articles** | `guides/*.md` listed under **Technical Articles** in `guides/index.md` | Calendar and protocol engineering community | In-depth essays explaining *why* CalDAV/WebDAV, RFC 6578 sync-collection vs. ETag fallback, ACL/lock/ETag preconditions, real-world server quirks, and spec verification work the way they do. Link up to How-Tos for quick usage and down to `DESIGN.md` for architecture maps | Stale code claims, raw module inventories copied from `DESIGN.md`, AI writing tells, unverified snippets |
+| **Deep Dives — Technical Articles** | `guides/*.md` listed under **Technical Articles** in `guides/index.md` | Calendar and protocol engineering community | In-depth essays explaining *why* CalDAV/WebDAV, RFC 6578 sync-collection vs. ETag fallback, ACL/lock/ETag preconditions, real-world server quirks, and spec verification work the way they do. Link up to How-Tos for quick usage and down to `ARCHITECTURE.md` for architecture maps | Stale code claims, raw module inventories copied from `ARCHITECTURE.md`, AI writing tells, unverified snippets |
 | **1,000 ft — API Reference** | `pdoc` output generated via `script/build_doc.py` from `icaldav/__init__.py` and submodule docstrings | Developer looking up exact contracts | Exact signatures, types, exceptions, and submodule contracts (`icaldav.client`, `icaldav.server`, `icaldav.store`, `icaldav.engine`, `icaldav.xml`, `icaldav.webdav`, `icaldav.cli`, `icaldav.protocol`) | Long narrative tutorials better suited to `guides/` |
-| **Ground Level — Architecture & Contributor** | `DESIGN.md`, `AGENTS.md`, `docs/*.md`, `tests/spec/AGENTS.md`, `tests/spec/README.md` | Maintainers and contributors | Layer boundaries (`server -> xml -> engine -> store`), store schemas, compliance baselines (`litmus`, `caldavtester`, `caldav-server-tester`), dev/test/lint/doc/spec-verification commands | End-user marketing pitch or introductory quickstarts |
+| **Ground Level — Architecture & Contributor** | `ARCHITECTURE.md`, `AGENTS.md`, `docs/*.md`, `tests/spec/AGENTS.md`, `tests/spec/README.md` | Maintainers and contributors | Layer boundaries (`server -> xml -> engine -> store`), store schemas, compliance baselines (`litmus`, `caldavtester`, `caldav-server-tester`), dev/test/lint/doc/spec-verification commands | End-user marketing pitch or introductory quickstarts |
 
 ## 2. Core Principles
 
@@ -56,7 +56,7 @@ Score each documentation change or page across five dimensions (0–2 points eac
 
 | Dimension | 0 (Needs Rework) | 1 (Acceptable, Gaps Remain) | 2 (Ship-Ready) |
 | :--- | :--- | :--- | :--- |
-| **1. Altitude Fit** | Mixes tiers freely (e.g., XML codec internals in `README.md` or marketing fluff in `DESIGN.md`) | Mostly on-tier with minor leaks or missing up/down links | Strictly matches its tier in the altitude table and links cleanly up/down |
+| **1. Altitude Fit** | Mixes tiers freely (e.g., XML codec internals in `README.md` or marketing fluff in `ARCHITECTURE.md`) | Mostly on-tier with minor leaks or missing up/down links | Strictly matches its tier in the altitude table and links cleanly up/down |
 | **2. Time-to-First-Answer** | Reader must hunt through narrative or multiple files for the primary task | Main answer is present but buried below long context or incomplete | Target reader gets a runnable or actionable answer within seconds |
 | **3. Optionality & Honest Tradeoffs** | Hides defaults, storage tradeoffs, or protocol limits; makes exaggerated claims | Mentions caveats but leaves defaults or alternatives vague | Clearly states defaults vs. opt-ins (sync path, auth/ACL, stores) and honest tradeoffs |
 | **4. Single Source of Truth** | Duplicates whole guides, flag tables, or command lists across pages | Small overlaps exist between sibling docs | One topic per page; cross-references canonical docs instead of duplicating |

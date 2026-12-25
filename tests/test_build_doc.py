@@ -16,7 +16,7 @@ from script.build_doc import (
 )
 
 GUIDE_NAMES = {
-    "design",
+    "architecture",
     "sync",
     "server",
 }
@@ -24,7 +24,6 @@ GUIDE_NAMES = {
 
 def test_guide_specs_exist() -> None:
     """Every registered guide spec points to an existing Markdown file."""
-    assert GUIDE_SPECS
     for spec in GUIDE_SPECS:
         assert spec.path.exists(), f"Missing guide file for {spec.slug}: {spec.path}"
         assert spec.modulename == f"icaldav.guides.{spec.slug}"
@@ -103,19 +102,19 @@ def test_guide_specs_exist() -> None:
             "[Sync](guides/sync.md#tokens)",
             False,
             "[Sync](sync.html#tokens)",
-            id="design-to-guides-subdir",
+            id="architecture-to-guides-subdir",
         ),
         pytest.param(
-            "[Design](../DESIGN.md#sync)",
+            "[Architecture](../ARCHITECTURE.md#sync)",
             False,
-            "[Design](design.html#sync)",
-            id="guide-parent-design",
+            "[Architecture](architecture.html#sync)",
+            id="guide-parent-architecture",
         ),
         pytest.param(
-            "[Design](../DESIGN.md)",
+            "[Architecture](../ARCHITECTURE.md)",
             True,
-            "[Design](guides/design.html)",
-            id="index-parent-design",
+            "[Architecture](guides/architecture.html)",
+            id="index-parent-architecture",
         ),
     ],
 )
@@ -250,14 +249,13 @@ def test_virtual_guide_modules(tmp_path: Path) -> None:
     assert index_mod.submodules == [guide_mod]
 
 
-def test_load_all_modules_includes_guides_and_subpackages() -> None:
-    """Loading all modules includes virtual guides and public API modules without guides in API nav."""
+def test_load_all_modules_includes_subpackages() -> None:
+    """Loading all modules includes public API modules and any registered guides without guides in API nav."""
     all_modules = load_all_modules()
     assert "icaldav" in all_modules
     assert "icaldav.client" in all_modules
     assert "icaldav.server" in all_modules
     assert "icaldav.store" in all_modules
-    assert "icaldav.guides" in all_modules
     for spec in GUIDE_SPECS:
         assert spec.modulename in all_modules
 
@@ -271,14 +269,14 @@ def test_load_all_modules_includes_guides_and_subpackages() -> None:
     ("text", "expected"),
     [
         pytest.param(
-            "[Design Document](DESIGN.md)",
-            "[Design Document](icaldav/guides/design.html)",
-            id="root-design-embedded",
+            "[Architecture](ARCHITECTURE.md)",
+            "[Architecture](icaldav/guides/architecture.html)",
+            id="root-architecture-embedded",
         ),
         pytest.param(
-            "[Design Document](DESIGN.md#sync)",
-            "[Design Document](icaldav/guides/design.html#sync)",
-            id="root-design-with-anchor",
+            "[Architecture](ARCHITECTURE.md#sync)",
+            "[Architecture](icaldav/guides/architecture.html#sync)",
+            id="root-architecture-with-anchor",
         ),
         pytest.param(
             "[Guides](guides/index.md)",
@@ -303,13 +301,9 @@ def test_rewrite_root_links(text: str, expected: str) -> None:
 
 
 def test_build_site_renders_html_and_search(tmp_path: Path) -> None:
-    """Building the site emits index, root, guide, API pages, and search index."""
+    """Building the site emits index, root, API pages, and search index."""
     build_site(tmp_path)
     assert (tmp_path / "index.html").exists()
     assert (tmp_path / "search.js").exists()
-    root_html = (tmp_path / "icaldav.html").read_text(encoding="utf-8")
-    assert 'href="icaldav/guides/design.html"' in root_html
-    assert 'href="DESIGN.md"' not in root_html
-    assert (tmp_path / "icaldav" / "guides.html").exists()
-    assert (tmp_path / "icaldav" / "guides" / "design.html").exists()
+    assert (tmp_path / "icaldav.html").exists()
     assert (tmp_path / "icaldav" / "client" / "sync.html").exists()

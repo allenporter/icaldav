@@ -45,13 +45,7 @@ class GuideSpec:
 
 
 GUIDE_SPECS: list[GuideSpec] = [
-    # Architecture
-    GuideSpec(
-        slug="design",
-        title="Design & Architecture",
-        section="Architecture",
-        path=ROOT_DIR / "DESIGN.md",
-    ),
+    # Add GuideSpec entries here as guides/*.md and ARCHITECTURE.md are authored.
 ]
 
 
@@ -68,8 +62,8 @@ def _rewrite_parent_target(
     is_index: bool,
 ) -> str:
     """Rewrite a parent-relative (`../...`) repo markdown link."""
-    if repo_rel == "DESIGN.md" and "design" in guide_names:
-        return _guide_href("design", anchor, is_index=is_index)
+    if repo_rel == "ARCHITECTURE.md" and "architecture" in guide_names:
+        return _guide_href("architecture", anchor, is_index=is_index)
     return f"{GITHUB_BLOB_BASE}/{repo_rel}{anchor}"
 
 
@@ -105,10 +99,10 @@ def _rewrite_sibling_target(
         return f"guides.html{anchor}" if is_index else f"../guides.html{anchor}"
     if stem in guide_names:
         return _guide_href(stem, anchor, is_index=is_index)
-    if normalized == "DESIGN.md":
-        if "design" in guide_names:
-            return _guide_href("design", anchor, is_index=is_index)
-        return f"{GITHUB_BLOB_BASE}/DESIGN.md{anchor}"
+    if normalized == "ARCHITECTURE.md":
+        if "architecture" in guide_names:
+            return _guide_href("architecture", anchor, is_index=is_index)
+        return f"{GITHUB_BLOB_BASE}/ARCHITECTURE.md{anchor}"
     return None
 
 
@@ -118,8 +112,8 @@ def _rewrite_root_target(
     guide_names: set[str],
 ) -> str:
     """Rewrite a repo-root relative `.md` link from `README.md` (`icaldav.html`)."""
-    if normalized == "DESIGN.md" and "design" in guide_names:
-        return f"{PACKAGE_NAME}/guides/design.html{anchor}"
+    if normalized == "ARCHITECTURE.md" and "architecture" in guide_names:
+        return f"{PACKAGE_NAME}/guides/architecture.html{anchor}"
     if normalized.startswith("guides/"):
         guide_target = normalized.removeprefix("guides/")
         stem = guide_target.removesuffix(".md")
@@ -155,9 +149,9 @@ def rewrite_guide_links(
     (output at ``<out>/icaldav/guides.html``) or to ``<name>.html`` from sibling
     guide pages (output at ``<out>/icaldav/guides/<name>.html``). Links to
     ``index.md`` from a sibling guide become ``../guides.html``. Parent-directory
-    repo-relative links (for example, ``../AGENTS.md`` or ``../DESIGN.md``) are
-    rewritten to GitHub blob URLs (or ``design.html`` when targeting the embedded
-    ``DESIGN.md`` page) so they do not 404 on GitHub Pages.
+    repo-relative links (for example, ``../AGENTS.md`` or ``../ARCHITECTURE.md``) are
+    rewritten to GitHub blob URLs (or ``architecture.html`` when targeting the embedded
+    ``ARCHITECTURE.md`` page) so they do not 404 on GitHub Pages.
     """
 
     def _replace(match: re.Match[str]) -> str:

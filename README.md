@@ -6,8 +6,6 @@
 
 An async Python [RFC 4791](https://datatracker.ietf.org/doc/html/rfc4791) CalDAV client, local-first sync engine, and embeddable `aiohttp` server built on [`ical`](https://github.com/allenporter/ical). It syncs raw `.ics` collections into local storage using RFC 6578 `sync-collection` (with ETag diff fallback) and delegates parsing, validation, and recurrence expansion to `ical`.
 
-For a detailed breakdown of the local-first synchronization model, dual-path sync engine, and server scope, see the [Design Document](DESIGN.md).
-
 ---
 
 ## Why `icaldav`?
