@@ -13,5 +13,4 @@ Key features and differentiators:
 
 ## Documentation Links
 
-- [Design Document](DESIGN.md): Detailed architectural document covering the sync engine, division of labor with `ical`, server quirks, and server scope boundaries.
 - [README](README.md): Project overview, installation instructions, and quickstart examples.

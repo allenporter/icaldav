@@ -1,4 +1,6 @@
-# Design Document: icaldav
+# Design Document: icaldav (Historical)
+
+> **Historical note:** This is an early internal design document from the initial prototyping phase of `icaldav`. It is preserved for historical context and is **not** a current plan of record. Several details here (such as ASGI/FastAPI framing, RFC 3744 ACL exclusion, and the original `LocalStore` sketch) have been superseded by the live implementation.
 
 This document codifies the core architectural decisions, design patterns, and scope boundaries for `icaldav`.
 

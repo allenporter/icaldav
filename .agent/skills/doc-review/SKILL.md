@@ -15,10 +15,10 @@ Use this workflow to audit existing docs or review a documentation PR in `icalda
    - **10,000 ft — Library How-To Guides**: `guides/*.md` under **Using `icaldav`** in `guides/index.md`
    - **Deep Dives — Technical Articles**: `guides/*.md` under **Technical Articles** in `guides/index.md`
    - **1,000 ft — API Reference**: `pdoc` docstrings across `icaldav/`
-   - **Ground Level — Architecture & Contributor**: `DESIGN.md`, `AGENTS.md`, `docs/*.md`, `tests/spec/AGENTS.md`, `tests/spec/README.md`
+   - **Ground Level — Architecture & Contributor**: `ARCHITECTURE.md`, `AGENTS.md`, `docs/*.md`, `tests/spec/AGENTS.md`, `tests/spec/README.md`
 3. Check for altitude violations:
    - Lower-altitude internals, raw compliance dumps, or duplicated guides leaking upward (especially into `README.md` or How-To guides).
-   - Missing up/down links (e.g., Technical Articles not linking up to How-Tos for quick usage or down to `DESIGN.md` for architecture maps).
+   - Missing up/down links (e.g., Technical Articles not linking up to How-Tos for quick usage or down to `ARCHITECTURE.md` for architecture maps).
    - Line-budget bloat in `README.md` (target ~150–190 lines).
 4. Flag AI writing tells and style issues:
    - SaaS and AI excess vocabulary (*"robust"*, *"seamlessly"*, *"effortlessly"*, *"delve"*, *"leverage"*, *"streamline"*, *"empower"*, *"cutting-edge"*, *"landscape"*, *"tapestry"*, *"just work"*, *"complete, modern solution"*, *"Performance Heroics"*).
