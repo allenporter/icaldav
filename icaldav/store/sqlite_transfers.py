@@ -12,7 +12,6 @@ from datetime import timedelta
 
 import aiosqlite
 
-from icaldav.store.sqlite_locks import UPSERT_PROPERTY_SQL
 from icaldav.store.sqlite_sync import (
     advance_counter,
     delete_resource_in_tx,
@@ -21,6 +20,7 @@ from icaldav.store.sqlite_sync import (
     upsert_resource,
 )
 from icaldav.store.types import CollectionKind, CollectionPath, ResourcePath
+from icaldav.webdav.store.sqlite_sidecars import UPSERT_PROPERTY_SQL
 
 
 async def get_collection_kind_in_tx(

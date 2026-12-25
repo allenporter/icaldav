@@ -21,9 +21,7 @@ from icaldav.store.types import (
     SyncLimitError,
     SyncToken,
 )
-
-DEFAULT_TOMBSTONE_MAX_AGE = timedelta(days=90)
-DEFAULT_TOMBSTONE_MAX_PER_COLLECTION = 10_000
+from icaldav.webdav.store.types import normalize_content_type
 
 _UPSERT_RESOURCE_SQL = """
 INSERT INTO resources (
@@ -49,22 +47,6 @@ ON CONFLICT(path) DO UPDATE SET
 """
 
 
-def validate_tombstone_retention(
-    max_age: timedelta | None,
-    max_per_collection: int | None,
-) -> None:
-    """Validate optional tombstone retention limits."""
-    if max_age is not None and max_age <= timedelta(0):
-        raise ValueError(
-            f"tombstone_max_age must be a positive timedelta or None, got {max_age!r}"
-        )
-    if max_per_collection is not None and max_per_collection <= 0:
-        raise ValueError(
-            "tombstone_max_per_collection must be a positive integer or None, "
-            f"got {max_per_collection!r}"
-        )
-
-
 async def advance_counter(conn: aiosqlite.Connection, coll_str: str) -> int:
     """Atomically increment and return the collection sync_token_counter."""
     async with conn.execute(
@@ -82,16 +64,6 @@ async def advance_counter(conn: aiosqlite.Connection, coll_str: str) -> int:
     return int(row["sync_token_counter"])
 
 
-def _normalize_content_type(content_type: str) -> str:
-    """Reject CR/LF/NUL bytes and strip HTTP LWS (spaces/tabs) per RFC 4918 §15."""
-    if "\r" in content_type or "\n" in content_type or "\x00" in content_type:
-        raise ValueError(f"Invalid Content-Type value: {content_type!r}")
-    normalized = content_type.strip(" \t")
-    if not normalized:
-        raise ValueError(f"Invalid Content-Type value: {content_type!r}")
-    return normalized
-
-
 async def upsert_resource(
     conn: aiosqlite.Connection,
     res_str: str,
@@ -102,7 +74,7 @@ async def upsert_resource(
     content_type: str,
 ) -> None:
     """Advance collection counter, upsert resource row, and clear its tombstone."""
-    normalized_type = _normalize_content_type(content_type)
+    normalized_type = normalize_content_type(content_type)
     content_length = len(ics_data.encode("utf-8"))
     new_counter = await advance_counter(conn, coll_str)
     await conn.execute(
@@ -164,8 +136,7 @@ async def prune_collection_tombstones(
     ) as cursor:
         deleted_count = int(cursor.rowcount)
     await conn.execute(
-        "UPDATE collections SET min_sync_token = MAX(min_sync_token, ?) "
-        "WHERE path = ?",
+        "UPDATE collections SET min_sync_token = MAX(min_sync_token, ?) WHERE path = ?",
         (prune_up_to, coll_str),
     )
     return deleted_count

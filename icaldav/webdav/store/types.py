@@ -10,8 +10,12 @@ from __future__ import annotations
 import hashlib
 import re
 from dataclasses import dataclass
+from datetime import datetime, timedelta
 
 from yarl import URL
+
+DEFAULT_TOMBSTONE_MAX_AGE = timedelta(days=90)
+DEFAULT_TOMBSTONE_MAX_PER_COLLECTION = 10_000
 
 
 def canonicalize_path(raw: str) -> str:
@@ -20,6 +24,63 @@ def canonicalize_path(raw: str) -> str:
     if not p.startswith("/"):
         p = "/" + p
     return p.rstrip("/") or "/"
+
+
+def normalize_path(path: CollectionPath | ResourcePath | str) -> str:
+    """Normalize a decoded collection or resource path without URL re-parsing."""
+    if isinstance(path, (CollectionPath, ResourcePath)):
+        return path.canonical
+    p = path.strip()
+    if not p.startswith("/"):
+        p = "/" + p
+    return p.rstrip("/") or "/"
+
+
+def normalize_content_type(content_type: str) -> str:
+    """Validate and trim HTTP LWS from a media type value (RFC 4918 §15.5)."""
+    if "\r" in content_type or "\n" in content_type or "\x00" in content_type:
+        raise ValueError(f"Invalid Content-Type value: {content_type!r}")
+    normalized = content_type.strip(" \t")
+    if not normalized:
+        raise ValueError(f"Invalid Content-Type value: {content_type!r}")
+    return normalized
+
+
+def validate_tombstone_retention(
+    max_age: timedelta | None,
+    max_per_collection: int | None,
+) -> None:
+    """Validate optional RFC 6578 tombstone retention limits."""
+    if max_age is not None and max_age <= timedelta(0):
+        raise ValueError(
+            f"tombstone_max_age must be a positive timedelta or None, got {max_age!r}"
+        )
+    if max_per_collection is not None and max_per_collection <= 0:
+        raise ValueError(
+            "tombstone_max_per_collection must be a positive integer or None, "
+            f"got {max_per_collection!r}"
+        )
+
+
+def validate_byte_range(start: int, end: int | None) -> None:
+    """Validate a half-open `[start, end)` byte range."""
+    if start < 0:
+        raise ValueError(f"Range start must be non-negative, got {start}")
+    if end is not None and end < start:
+        raise ValueError(f"Range end ({end}) must be >= start ({start})")
+
+
+def parent_collection(path: CollectionPath) -> CollectionPath:
+    """Return the parent collection of a non-root canonical `CollectionPath`."""
+    parent = path.canonical.rsplit("/", 1)[0]
+    return CollectionPath(path=parent or "/")
+
+
+def is_descendant_or_self(candidate: str, root: str) -> bool:
+    """Return `True` if canonical path `candidate` equals or lies beneath `root`."""
+    if root == "/":
+        return True
+    return candidate == root or candidate.startswith(f"{root}/")
 
 
 class InvalidSyncTokenError(ValueError):
@@ -240,3 +301,49 @@ class SyncToken:
 
     def __repr__(self) -> str:
         return f"SyncToken('{self.uri}', seq={self.sequence})"
+
+
+@dataclass(frozen=True)
+class ResourceMeta:
+    """Lightweight WebDAV resource metadata separated from payload bytes.
+
+    Used by `PROPFIND`, `HEAD`, and conditional request evaluation without
+    reading resource bodies.
+    """
+
+    path: ResourcePath
+    etag: str
+    content_type: str
+    content_length: int
+    created_at: datetime | None = None
+    last_modified: datetime | None = None
+
+    @property
+    def href(self) -> str:
+        """Return canonical no-trailing-slash path string."""
+        return self.path.canonical
+
+
+@dataclass(frozen=True)
+class CollectionMeta:
+    """Lightweight WebDAV collection metadata."""
+
+    path: CollectionPath
+    created_at: datetime | None = None
+    last_modified: datetime | None = None
+    etag: str | None = None
+
+    @property
+    def href(self) -> str:
+        """Return canonical no-trailing-slash path string."""
+        return self.path.canonical
+
+
+@dataclass(frozen=True)
+class SyncDelta:
+    """Metadata-free RFC 6578 delta synchronization result."""
+
+    sync_token: str
+    changed_paths: list[ResourcePath]
+    deleted_paths: list[ResourcePath]
+    has_more: bool = False

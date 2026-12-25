@@ -12,7 +12,7 @@ from typing import Protocol
 
 import aiosqlite
 
-from icaldav.store.sqlite_base import _SQLiteBase, row_to_resource
+from icaldav.store.sqlite_base import SQLiteBase, row_to_resource
 from icaldav.store.types import CalendarResource, CollectionPath, ResourcePath
 
 _CACHE_SCHEMA = """
@@ -76,7 +76,7 @@ class SyncCache(Protocol):
         ...
 
 
-class SQLiteSyncCache(_SQLiteBase):
+class SQLiteSyncCache(SQLiteBase):
     """Persistent client sync cache backed by an SQLite database."""
 
     async def _initialize_schema(self, conn: aiosqlite.Connection) -> None:
