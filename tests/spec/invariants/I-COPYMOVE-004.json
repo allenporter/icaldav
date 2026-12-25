@@ -1,0 +1,568 @@
+{
+  "id": "I-COPYMOVE-004",
+  "title": "Collection COPY Depth, Overwrite, Namespace Consistency, ACL, and Lock Semantics",
+  "scope": "COLLECTION",
+  "authority": "MUST",
+  "citations": [
+    {
+      "rfc": 4918,
+      "section": "9.8",
+      "line_start": 2838,
+      "line_end": 2839,
+      "quote": "This method is idempotent, but not safe (see Section 9.1 of [RFC2616]).  Responses to this method MUST NOT be cached."
+    },
+    {
+      "rfc": 4918,
+      "section": "9.8.2",
+      "line_start": 2865,
+      "line_end": 2866,
+      "quote": "After a successful COPY invocation, all dead properties on the source resource SHOULD be duplicated on the destination resource."
+    },
+    {
+      "rfc": 4918,
+      "section": "9.8.3",
+      "line_start": 2885,
+      "line_end": 2889,
+      "quote": "The COPY method on a collection without a Depth header MUST act as if a Depth header with value \"infinity\" was included.  A client may submit a Depth header on a COPY on a collection with a value of \"0\" or \"infinity\".  Servers MUST support the \"0\" and \"infinity\" Depth header behaviors on WebDAV-compliant resources."
+    },
+    {
+      "rfc": 4918,
+      "section": "9.8.3",
+      "line_start": 2899,
+      "line_end": 2901,
+      "quote": "A COPY of \"Depth: 0\" only instructs that the collection and its properties, but not resources identified by its internal member URLs, are to be copied."
+    },
+    {
+      "rfc": 4918,
+      "section": "9.8.3",
+      "line_start": 2923,
+      "line_end": 2925,
+      "quote": "When the COPY method has completed processing, it MUST have created a consistent URL namespace at the destination (see Section 5.1 for the definition of namespace consistency)."
+    },
+    {
+      "rfc": 4918,
+      "section": "9.8.3",
+      "line_start": 2929,
+      "line_end": 2932,
+      "quote": "After detecting an error, the COPY operation SHOULD try to finish as much of the original copy operation as possible (i.e., the server should still attempt to copy other subtrees and their members that are not descendants of an error-causing collection)."
+    },
+    {
+      "rfc": 4918,
+      "section": "9.8.3",
+      "line_start": 2942,
+      "line_end": 2945,
+      "quote": "If an error in executing the COPY method occurs with a resource other than the resource identified in the Request-URI, then the response MUST be a 207 (Multi-Status), and the URL of the resource causing the failure MUST appear with the specific error."
+    },
+    {
+      "rfc": 4918,
+      "section": "9.8.3",
+      "line_start": 2947,
+      "line_end": 2954,
+      "quote": "The 424 (Failed Dependency) status code SHOULD NOT be returned in the 207 (Multi-Status) response from a COPY method.  These responses can be safely omitted because the client will know that the progeny of a resource could not be copied when the client receives an error for the parent.  Additionally, 201 (Created)/204 (No Content) status codes SHOULD NOT be returned as values in 207 (Multi-Status) responses from COPY methods.  They, too, can be safely omitted because they are the default success codes."
+    },
+    {
+      "rfc": 4918,
+      "section": "9.8.4",
+      "line_start": 2979,
+      "line_end": 2983,
+      "quote": "When a collection is overwritten, the membership of the destination collection after the successful COPY request MUST be the same membership as the source collection immediately before the COPY.  Thus, merging the membership of the source and destination collections together in the destination is not a compliant behavior."
+    },
+    {
+      "rfc": 4918,
+      "section": "9.8.5",
+      "line_start": 3031,
+      "line_end": 3033,
+      "quote": "423 (Locked) - The destination resource, or resource within the destination collection, was locked.  This response SHOULD contain the 'lock-token-submitted' precondition element."
+    },
+    {
+      "rfc": 4918,
+      "section": "10.2",
+      "line_start": 3934,
+      "line_end": 3936,
+      "quote": "Clients MUST NOT rely upon methods executing on members of their hierarchies in any particular order or on the execution being atomic unless the particular method explicitly provides such guarantees."
+    },
+    {
+      "rfc": 4918,
+      "section": "7.6",
+      "line_start": 1633,
+      "line_end": 1634,
+      "quote": "A COPY method invocation MUST NOT duplicate any write locks active on the source."
+    },
+    {
+      "rfc": 3744,
+      "section": "7.4",
+      "line_start": 2164,
+      "line_end": 2166,
+      "quote": "The DAV:acl property on the resource at the destination of a COPY MUST be the same as if the resource was created by an individual resource creation request (e.g., MKCOL, PUT)."
+    }
+  ],
+  "statement": "COPY on a collection MUST emit a non-cacheable response, MUST support Depth: 0 (copying only the collection and its properties) and Depth: infinity (default when omitted), MUST obey CopyDeadPropertiesMode, MUST replace overwritten destination membership without merging (obeying CopyDepthZeroOverwriteMode for Depth: 0), MUST preserve the source collection intact, MUST NOT copy source ACLs or duplicate source write locks, and MUST report non-Request-URI descendant errors with the failing URL and error status while obeying CollectionTransferErrorMode, CollectionTransferMultiStatusMode, and CollectionTransferLockedDescendantMode.",
+  "rationale": "Exact collection COPY semantics prevent stale member merging, lock duplication, privilege escalation through copied ACLs, and inconsistent URL namespaces.",
+  "check": "collection_copy_semantics",
+  "positive_examples": [
+    {
+      "name": "depth-infinity-unmapped-copies-members-props-no-acl-no-locks",
+      "before": {
+        "src_kind": "calendar",
+        "src_members": {"e1.ics": "ICS-1"},
+        "src_dead_props": {"{urn:x}tag": "work"}
+      },
+      "operation": {"depth": "infinity", "overwrote": false, "expected_status": 201},
+      "response": {"status": 201, "cache_control": "no-store"},
+      "after": {
+        "src_exists": true,
+        "src_members": {"e1.ics": "ICS-1"},
+        "dest_exists": true,
+        "dest_kind": "calendar",
+        "dest_members": {"e1.ics": "ICS-1"},
+        "dest_dead_props": {"{urn:x}tag": "work"},
+        "dest_acl_copied": false,
+        "dest_locks_duplicated": false
+      }
+    },
+    {
+      "name": "ordinary-collection-depth-zero-unmapped-omits-members",
+      "before": {
+        "src_kind": "collection",
+        "src_members": {},
+        "src_dead_props": {"{urn:x}tag": "meta"}
+      },
+      "operation": {"depth": "0", "overwrote": false, "expected_status": 201},
+      "response": {"status": 201, "cache_control": "no-store"},
+      "after": {
+        "src_exists": true,
+        "src_members": {},
+        "dest_exists": true,
+        "dest_kind": "collection",
+        "dest_members": {},
+        "dest_dead_props": {"{urn:x}tag": "meta"},
+        "dest_acl_copied": false,
+        "dest_locks_duplicated": false
+      }
+    },
+    {
+      "name": "depth-zero-overwrite-clears-dest-members-under-clear-mode",
+      "policy_modes": {"copy_depth_zero_overwrite_mode": "CLEAR_DEST_MEMBERS"},
+      "before": {
+        "src_kind": "calendar",
+        "src_members": {"s.ics": "SRC"},
+        "src_dead_props": {},
+        "dest_members": {"d.ics": "DST"}
+      },
+      "operation": {"depth": "0", "overwrote": true, "expected_status": 204},
+      "response": {"status": 204, "cache_control": "no-store"},
+      "after": {
+        "src_exists": true,
+        "src_members": {"s.ics": "SRC"},
+        "dest_exists": true,
+        "dest_kind": "calendar",
+        "dest_members": {},
+        "dest_dead_props": {},
+        "dest_acl_copied": false,
+        "dest_locks_duplicated": false
+      }
+    },
+    {
+      "name": "depth-zero-overwrite-keeps-dest-members-under-may-keep",
+      "policy_modes": {
+        "copy_depth_zero_overwrite_mode": "MAY_KEEP_DEST_MEMBERS",
+        "copy_dead_properties_mode": "MAY_OMIT"
+      },
+      "before": {
+        "src_kind": "calendar",
+        "src_members": {"s.ics": "SRC"},
+        "src_dead_props": {"{urn:x}omitted": "ok"},
+        "dest_members": {"d.ics": "DST"}
+      },
+      "operation": {"depth": "0", "overwrote": true, "expected_status": 204},
+      "response": {"status": 204, "cache_control": "no-cache"},
+      "after": {
+        "src_exists": true,
+        "src_members": {"s.ics": "SRC"},
+        "dest_exists": true,
+        "dest_kind": "calendar",
+        "dest_members": {"d.ics": "DST"},
+        "dest_dead_props": {},
+        "dest_acl_copied": false,
+        "dest_locks_duplicated": false
+      }
+    },
+    {
+      "name": "descendant-lock-207-atomic-rollback-omits-424",
+      "before": {
+        "src_exists": true,
+        "src_members": {"a.ics": "A"},
+        "dest_exists": true,
+        "dest_members": {"locked.ics": "L"}
+      },
+      "operation": {
+        "descendant_error": true,
+        "error_kind": "locked_descendant",
+        "error_side": "destination",
+        "error_href": "/dst/locked.ics"
+      },
+      "response": {
+        "status": 207,
+        "cache_control": "no-store",
+        "error_statuses": {"/dst/locked.ics": 423}
+      },
+      "after": {
+        "src_exists": true,
+        "src_members": {"a.ics": "A"},
+        "dest_exists": true,
+        "dest_members": {"locked.ics": "L"}
+      }
+    },
+    {
+      "name": "descendant-lock-direct-423-allowed-under-may-direct-423",
+      "policy_modes": {"collection_transfer_locked_descendant_mode": "MAY_DIRECT_423"},
+      "before": {
+        "src_exists": true,
+        "src_members": {"a.ics": "A"},
+        "dest_exists": true,
+        "dest_members": {"locked.ics": "L"}
+      },
+      "operation": {
+        "descendant_error": true,
+        "error_kind": "locked_descendant",
+        "error_side": "destination",
+        "error_href": "/dst/locked.ics"
+      },
+      "response": {"status": 423, "cache_control": "no-store"},
+      "after": {
+        "src_exists": true,
+        "src_members": {"a.ics": "A"},
+        "dest_exists": true,
+        "dest_members": {"locked.ics": "L"}
+      }
+    },
+    {
+      "name": "partial-complete-and-201-424-allowed-under-permissive-modes",
+      "policy_modes": {
+        "collection_transfer_error_mode": "MAY_PARTIAL_COMPLETE",
+        "collection_transfer_multistatus_mode": "MAY_INCLUDE_424_OR_201_204"
+      },
+      "before": {
+        "src_exists": true,
+        "src_members": {"ok.ics": "OK", "secret.ics": "S"},
+        "dest_exists": false,
+        "dest_members": {}
+      },
+      "operation": {
+        "descendant_error": true,
+        "error_kind": "forbidden",
+        "error_side": "source",
+        "error_href": "/src/secret.ics"
+      },
+      "response": {
+        "status": 207,
+        "cache_control": "no-store",
+        "error_statuses": {"/src/secret.ics": 403, "/dst/": 424, "/dst/ok.ics": 201}
+      },
+      "after": {
+        "src_exists": true,
+        "src_members": {"ok.ics": "OK", "secret.ics": "S"},
+        "dest_exists": true,
+        "dest_members": {"ok.ics": "OK"}
+      }
+    },
+    {
+      "name": "partial-complete-dest-lock-preserves-locked-dest-member",
+      "policy_modes": {"collection_transfer_error_mode": "MAY_PARTIAL_COMPLETE"},
+      "before": {
+        "src_exists": true,
+        "src_members": {"ok.ics": "OK"},
+        "dest_exists": true,
+        "dest_members": {"locked.ics": "L"}
+      },
+      "operation": {
+        "descendant_error": true,
+        "error_kind": "locked_descendant",
+        "error_side": "destination",
+        "error_href": "/dst/locked.ics"
+      },
+      "response": {
+        "status": 207,
+        "cache_control": "no-store",
+        "error_statuses": {"/dst/locked.ics": 423}
+      },
+      "after": {
+        "src_exists": true,
+        "src_members": {"ok.ics": "OK"},
+        "dest_exists": true,
+        "dest_members": {"ok.ics": "OK", "locked.ics": "L"}
+      }
+    }
+  ],
+  "negative_examples": [
+    {
+      "name": "overwrite-merges-dest-and-src-members",
+      "before": {
+        "src_kind": "calendar",
+        "src_members": {"s.ics": "SRC"},
+        "src_dead_props": {},
+        "dest_members": {"old.ics": "OLD"}
+      },
+      "operation": {"depth": "infinity", "overwrote": true, "expected_status": 204},
+      "response": {"status": 204, "cache_control": "no-store"},
+      "after": {
+        "src_exists": true,
+        "src_members": {"s.ics": "SRC"},
+        "dest_exists": true,
+        "dest_kind": "calendar",
+        "dest_members": {"s.ics": "SRC", "old.ics": "OLD"},
+        "dest_dead_props": {},
+        "dest_acl_copied": false,
+        "dest_locks_duplicated": false
+      }
+    },
+    {
+      "name": "copy-changes-collection-kind",
+      "before": {"src_kind": "collection", "src_members": {}, "src_dead_props": {}},
+      "operation": {"depth": "0", "overwrote": false, "expected_status": 201},
+      "response": {"status": 201, "cache_control": "no-store"},
+      "after": {
+        "src_exists": true,
+        "src_members": {},
+        "dest_exists": true,
+        "dest_kind": "calendar",
+        "dest_members": {},
+        "dest_dead_props": {},
+        "dest_acl_copied": false,
+        "dest_locks_duplicated": false
+      }
+    },
+    {
+      "name": "depth-zero-overwrite-keeps-dest-members-under-clear-mode",
+      "policy_modes": {"copy_depth_zero_overwrite_mode": "CLEAR_DEST_MEMBERS"},
+      "before": {
+        "src_kind": "calendar",
+        "src_members": {"s.ics": "SRC"},
+        "src_dead_props": {},
+        "dest_members": {"d.ics": "DST"}
+      },
+      "operation": {"depth": "0", "overwrote": true, "expected_status": 204},
+      "response": {"status": 204, "cache_control": "no-store"},
+      "after": {
+        "src_exists": true,
+        "src_members": {"s.ics": "SRC"},
+        "dest_exists": true,
+        "dest_kind": "calendar",
+        "dest_members": {"d.ics": "DST"},
+        "dest_dead_props": {},
+        "dest_acl_copied": false,
+        "dest_locks_duplicated": false
+      }
+    },
+    {
+      "name": "depth-zero-overwrite-merges-src-members-even-under-may-keep",
+      "policy_modes": {"copy_depth_zero_overwrite_mode": "MAY_KEEP_DEST_MEMBERS"},
+      "before": {
+        "src_kind": "calendar",
+        "src_members": {"s.ics": "SRC"},
+        "src_dead_props": {},
+        "dest_members": {"d.ics": "DST"}
+      },
+      "operation": {"depth": "0", "overwrote": true, "expected_status": 204},
+      "response": {"status": 204, "cache_control": "no-store"},
+      "after": {
+        "src_exists": true,
+        "src_members": {"s.ics": "SRC"},
+        "dest_exists": true,
+        "dest_kind": "calendar",
+        "dest_members": {"s.ics": "SRC", "d.ics": "DST"},
+        "dest_dead_props": {},
+        "dest_acl_copied": false,
+        "dest_locks_duplicated": false
+      }
+    },
+    {
+      "name": "copy-duplicates-source-acl-and-lock",
+      "before": {"src_kind": "calendar", "src_members": {}, "src_dead_props": {}},
+      "operation": {"depth": "infinity", "overwrote": false, "expected_status": 201},
+      "response": {"status": 201, "cache_control": "no-store"},
+      "after": {
+        "src_exists": true,
+        "src_members": {},
+        "dest_exists": true,
+        "dest_kind": "calendar",
+        "dest_members": {},
+        "dest_dead_props": {},
+        "dest_acl_copied": true,
+        "dest_locks_duplicated": true
+      }
+    },
+    {
+      "name": "copy-missing-cache-control-no-store",
+      "before": {"src_kind": "collection", "src_members": {}, "src_dead_props": {}},
+      "operation": {"depth": "0", "overwrote": false, "expected_status": 201},
+      "response": {"status": 201},
+      "after": {
+        "src_exists": true,
+        "src_members": {},
+        "dest_exists": true,
+        "dest_kind": "collection",
+        "dest_members": {},
+        "dest_dead_props": {},
+        "dest_acl_copied": false,
+        "dest_locks_duplicated": false
+      }
+    },
+    {
+      "name": "descendant-error-includes-204-under-omit-mode",
+      "policy_modes": {"collection_transfer_multistatus_mode": "OMIT_424_AND_201_204"},
+      "before": {
+        "src_exists": true,
+        "src_members": {"a.ics": "A"},
+        "dest_exists": true,
+        "dest_members": {"locked.ics": "L"}
+      },
+      "operation": {
+        "descendant_error": true,
+        "error_kind": "locked_descendant",
+        "error_side": "destination",
+        "error_href": "/dst/locked.ics"
+      },
+      "response": {
+        "status": 207,
+        "cache_control": "no-store",
+        "error_statuses": {"/dst/locked.ics": 423, "/dst/a.ics": 204}
+      },
+      "after": {
+        "src_exists": true,
+        "src_members": {"a.ics": "A"},
+        "dest_exists": true,
+        "dest_members": {"locked.ics": "L"}
+      }
+    },
+    {
+      "name": "descendant-error-missing-href-in-207",
+      "before": {
+        "src_exists": true,
+        "src_members": {"a.ics": "A"},
+        "dest_exists": true,
+        "dest_members": {"locked.ics": "L"}
+      },
+      "operation": {
+        "descendant_error": true,
+        "error_kind": "locked_descendant",
+        "error_side": "destination",
+        "error_href": "/dst/locked.ics"
+      },
+      "response": {
+        "status": 207,
+        "cache_control": "no-store",
+        "error_statuses": {"/dst/other.ics": 423}
+      },
+      "after": {
+        "src_exists": true,
+        "src_members": {"a.ics": "A"},
+        "dest_exists": true,
+        "dest_members": {"locked.ics": "L"}
+      }
+    },
+    {
+      "name": "descendant-error-reports-200-instead-of-403",
+      "before": {
+        "src_exists": true,
+        "src_members": {"secret.ics": "S"},
+        "dest_exists": false,
+        "dest_members": {}
+      },
+      "operation": {
+        "descendant_error": true,
+        "error_kind": "forbidden",
+        "error_side": "source",
+        "error_href": "/src/secret.ics"
+      },
+      "response": {
+        "status": 207,
+        "cache_control": "no-store",
+        "error_statuses": {"/src/secret.ics": 200}
+      },
+      "after": {
+        "src_exists": true,
+        "src_members": {"secret.ics": "S"},
+        "dest_exists": false,
+        "dest_members": {}
+      }
+    },
+    {
+      "name": "descendant-lock-direct-423-rejected-under-multistatus-207",
+      "policy_modes": {"collection_transfer_locked_descendant_mode": "MULTISTATUS_207"},
+      "before": {
+        "src_exists": true,
+        "src_members": {"a.ics": "A"},
+        "dest_exists": true,
+        "dest_members": {"locked.ics": "L"}
+      },
+      "operation": {
+        "descendant_error": true,
+        "error_kind": "locked_descendant",
+        "error_side": "destination",
+        "error_href": "/dst/locked.ics"
+      },
+      "response": {"status": 423, "cache_control": "no-store"},
+      "after": {
+        "src_exists": true,
+        "src_members": {"a.ics": "A"},
+        "dest_exists": true,
+        "dest_members": {"locked.ics": "L"}
+      }
+    },
+    {
+      "name": "descendant-error-mutates-dest-under-atomic-rollback",
+      "policy_modes": {"collection_transfer_error_mode": "ATOMIC_ROLLBACK"},
+      "before": {
+        "src_exists": true,
+        "src_members": {"ok.ics": "OK", "secret.ics": "S"},
+        "dest_exists": false,
+        "dest_members": {}
+      },
+      "operation": {
+        "descendant_error": true,
+        "error_kind": "forbidden",
+        "error_side": "source",
+        "error_href": "/src/secret.ics"
+      },
+      "response": {
+        "status": 207,
+        "cache_control": "no-store",
+        "error_statuses": {"/src/secret.ics": 403}
+      },
+      "after": {
+        "src_exists": true,
+        "src_members": {"ok.ics": "OK", "secret.ics": "S"},
+        "dest_exists": true,
+        "dest_members": {"ok.ics": "OK"}
+      }
+    },
+    {
+      "name": "partial-complete-leaks-forbidden-source-member",
+      "policy_modes": {"collection_transfer_error_mode": "MAY_PARTIAL_COMPLETE"},
+      "before": {
+        "src_exists": true,
+        "src_members": {"ok.ics": "OK", "secret.ics": "S"},
+        "dest_exists": false,
+        "dest_members": {}
+      },
+      "operation": {
+        "descendant_error": true,
+        "error_kind": "forbidden",
+        "error_side": "source",
+        "error_href": "/src/secret.ics"
+      },
+      "response": {
+        "status": 207,
+        "cache_control": "no-store",
+        "error_statuses": {"/src/secret.ics": 403}
+      },
+      "after": {
+        "src_exists": true,
+        "src_members": {"ok.ics": "OK", "secret.ics": "S"},
+        "dest_exists": true,
+        "dest_members": {"ok.ics": "OK", "secret.ics": "S"}
+      }
+    }
+  ]
+}

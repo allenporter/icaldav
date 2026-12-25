@@ -13,6 +13,7 @@ from icaldav.store.types import (
     CollectionPath,
     InvalidSyncTokenError,
     LocalStore,
+    NewLock,
     PropertyTag,
     ResourcePath,
     SyncToken,
@@ -784,3 +785,161 @@ async def test_store_paginated_sync_orders_by_token_id_with_exact_tokens(
     assert delta_done.deleted_hrefs == []
     assert delta_done.has_more is False
     assert delta_done.sync_token == SyncToken.for_collection(coll, 6).uri
+
+
+async def test_store_copy_and_move_collection_validation(store: LocalStore) -> None:
+    """copy_collection/move_collection enforce top-level paths, depth, existence, and overwrite."""
+    src = CollectionPath.parse("/src")
+    dst = CollectionPath.parse("/dst")
+    await store.create_collection(src)
+    with pytest.raises(ValueError, match="root"):
+        await store.copy_collection(CollectionPath.parse("/"), dst)
+    with pytest.raises(ValueError, match="root"):
+        await store.move_collection(src, CollectionPath.parse("/"))
+    with pytest.raises(ValueError, match="top-level"):
+        await store.copy_collection(CollectionPath.parse("/a/b"), dst)
+    with pytest.raises(ValueError, match="depth"):
+        await store.copy_collection(src, dst, depth="1")
+    with pytest.raises(FileNotFoundError):
+        await store.copy_collection(CollectionPath.parse("/missing"), dst)
+    with pytest.raises(FileNotFoundError):
+        await store.move_collection(CollectionPath.parse("/missing"), dst)
+    with pytest.raises(FileExistsError):
+        await store.copy_collection(src, src, overwrite=False)
+    with pytest.raises(FileExistsError):
+        await store.move_collection(src, src, overwrite=False)
+    assert await store.copy_collection(src, src, overwrite=True) is True
+    assert await store.move_collection(src, src, overwrite=True) is True
+
+
+async def test_store_copy_collection_depth_metadata_acl_locks_and_overwrite(
+    store: LocalStore,
+) -> None:
+    """copy_collection duplicates kind/props, omits ACL/locks, and clears overwritten dest members."""
+    src = CollectionPath.parse("/src")
+    dst = CollectionPath.parse("/dst")
+    dst_shallow = CollectionPath.parse("/shallow")
+    tag = PropertyTag("urn:example:spec", "color")
+    stale_tag = PropertyTag("urn:example:spec", "stale")
+
+    await store.create_collection(src, kind=CollectionKind.CALENDAR)
+    await store.set_properties(src, {tag: "blue"})
+    await store.set_acl(src, '[{"principal":"all","grant":["read"]}]')
+    src_res = ResourcePath.parse("/src/one.ics")
+    await store.save_resource(
+        CalendarResource(path=src_res, etag="e1", ics_data=SAMPLE_ICS_1, uid="uid-1")
+    )
+    await store.set_properties(src_res, {tag: "item"})
+    await store.create_lock(
+        NewLock(
+            token="urn:uuid:src-lock",
+            lock_root=src,
+            scope="exclusive",
+            depth="0",
+            timeout_seconds=3600,
+        )
+    )
+
+    assert await store.copy_collection(src, dst_shallow, depth="0") is False
+    assert await store.get_collection_kind(dst_shallow) == CollectionKind.CALENDAR
+    assert await store.get_resources(dst_shallow) == []
+    assert await store.get_properties(dst_shallow) == {tag: "blue"}
+    assert await store.get_acl(dst_shallow) is None
+    assert await store.get_locks_in_scope(dst_shallow) == []
+
+    await store.create_collection(dst, kind=CollectionKind.CALENDAR)
+    await store.set_properties(dst, {stale_tag: "old"})
+    dst_old = ResourcePath.parse("/dst/old.ics")
+    await store.save_resource(
+        CalendarResource(path=dst_old, etag="e-old", ics_data=SAMPLE_ICS_2, uid="uid-2")
+    )
+    await store.create_lock(
+        NewLock(
+            token="urn:uuid:dst-lock",
+            lock_root=dst,
+            scope="exclusive",
+            depth="0",
+            timeout_seconds=3600,
+        )
+    )
+    tok_before = (await store.get_changes_since(dst, sync_token=None)).sync_token
+
+    assert (
+        await store.copy_collection(src, dst, depth="infinity", overwrite=True) is True
+    )
+    assert [r.href for r in await store.get_resources(dst)] == ["/dst/one.ics"]
+    assert await store.get_properties(dst) == {tag: "blue"}
+    assert await store.get_properties(ResourcePath.parse("/dst/one.ics")) == {
+        tag: "item"
+    }
+    assert await store.get_acl(dst) is None
+    assert [lk.token for lk in await store.get_locks_in_scope(dst)] == [
+        "urn:uuid:dst-lock"
+    ]
+    delta = await store.get_changes_since(dst, sync_token=tok_before)
+    assert [r.href for r in delta.changed] == ["/dst/one.ics"]
+    assert delta.deleted_hrefs == ["/dst/old.ics"]
+
+
+async def test_store_move_collection_and_ordinary_overwrite_invalidates_sync_token(
+    store: LocalStore,
+) -> None:
+    """Ordinary overwrite of a calendar invalidates prior sync tokens even after calendar restore."""
+    cal_src = CollectionPath.parse("/cal-src")
+    cal_dst = CollectionPath.parse("/cal-dst")
+    ordinary = CollectionPath.parse("/ord")
+    tag = PropertyTag("urn:example:spec", "note")
+
+    await store.create_collection(cal_dst, kind=CollectionKind.CALENDAR)
+    await store.save_resource(
+        CalendarResource(
+            path=ResourcePath.parse("/cal-dst/a.ics"),
+            etag="e1",
+            ics_data=SAMPLE_ICS_1,
+            uid="uid-a",
+        )
+    )
+    old_tok = (await store.get_changes_since(cal_dst, sync_token=None)).sync_token
+
+    await store.create_collection(ordinary, kind=CollectionKind.COLLECTION)
+    await store.set_properties(ordinary, {tag: "plain"})
+    await store.set_acl(ordinary, "[]")
+    await store.create_lock(
+        NewLock(
+            token="urn:uuid:ord-lock",
+            lock_root=ordinary,
+            scope="exclusive",
+            depth="0",
+            timeout_seconds=3600,
+        )
+    )
+
+    assert await store.move_collection(ordinary, cal_dst, overwrite=True) is True
+    assert await store.collection_exists(ordinary) is False
+    assert await store.get_collection_kind(cal_dst) == CollectionKind.COLLECTION
+    assert await store.get_properties(cal_dst) == {tag: "plain"}
+    assert await store.get_acl(cal_dst) == "[]"
+    assert await store.get_locks_in_scope(cal_dst) == []
+
+    await store.create_collection(cal_src, kind=CollectionKind.CALENDAR)
+    await store.save_resource(
+        CalendarResource(
+            path=ResourcePath.parse("/cal-src/b.ics"),
+            etag="e2",
+            ics_data=SAMPLE_ICS_2,
+            uid="uid-b",
+        )
+    )
+    assert await store.move_collection(cal_src, cal_dst, overwrite=True) is True
+    assert await store.get_collection_kind(cal_dst) == CollectionKind.CALENDAR
+    with pytest.raises(InvalidSyncTokenError):
+        await store.get_changes_since(cal_dst, sync_token=old_tok)
+
+    # Same sync-token invalidation invariant holds when COPY overwrites with an ordinary collection.
+    copy_tok = (await store.get_changes_since(cal_dst, sync_token=None)).sync_token
+    await store.create_collection(ordinary, kind=CollectionKind.COLLECTION)
+    await store.create_collection(cal_src, kind=CollectionKind.CALENDAR)
+    assert await store.copy_collection(ordinary, cal_dst, overwrite=True) is True
+    assert await store.copy_collection(cal_src, cal_dst, overwrite=True) is True
+    with pytest.raises(InvalidSyncTokenError):
+        await store.get_changes_since(cal_dst, sync_token=copy_tok)

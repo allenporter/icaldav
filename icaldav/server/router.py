@@ -179,6 +179,8 @@ class CalDavRouter:
                 "PROPPATCH", path, self.collection_handler.handle_proppatch
             )
             app.router.add_route("DELETE", path, self.collection_handler.handle_delete)
+            app.router.add_route("COPY", path, self.collection_handler.handle_copy)
+            app.router.add_route("MOVE", path, self.collection_handler.handle_move)
             app.router.add_route("REPORT", path, self.report_handler.handle_report)
 
         # Resources

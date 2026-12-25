@@ -958,3 +958,440 @@ async def test_mkcalendar_rolls_back_collection_when_set_properties_fails(
             assert await store.collection_exists("/rollback") is True
     finally:
         await store.close()
+
+
+@pytest.mark.parametrize("method", ["COPY", "MOVE"])
+@pytest.mark.parametrize(
+    ("headers", "expected_status"),
+    [
+        ({}, 400),
+        ({"Destination": "http://other.example/dst/"}, 502),
+        ({"Destination": "../dst/"}, 400),
+        ({"Destination": "/src/"}, 403),
+        ({"Destination": "/src/sub/"}, 403),
+        ({"Destination": "/dst/", "Overwrite": "MAYBE"}, 400),
+        ({"Destination": "/dst/%3Fbad/"}, 400),
+    ],
+)
+async def test_collection_copymove_header_and_destination_errors(
+    client: ServerTestClient,
+    method: str,
+    headers: dict[str, str],
+    expected_status: int,
+) -> None:
+    """Collection COPY/MOVE validate Destination, Overwrite, and self/descendant targets with no-store."""
+    assert (await client.request("MKCALENDAR", "/src/")).status == 201
+    resp = await client.request(method, "/src/", headers=headers)
+    assert resp.status == expected_status
+    assert resp.headers.get("Cache-Control") == "no-store"
+
+
+@pytest.mark.parametrize(
+    ("method", "src", "dest", "overwrite", "expected_status", "expect_location_ok"),
+    [
+        ("COPY", "/cal/", "/missing/sub/", "T", 403, True),
+        ("COPY", "/ord/", "/missing/sub/", "T", 409, False),
+        ("MOVE", "/ord/", "/other/sub/", "T", 403, False),
+        ("COPY", "/ord/", "/cal/ev.ics", "F", 412, False),
+    ],
+)
+async def test_collection_copymove_non_top_level_locations(
+    client: ServerTestClient,
+    method: str,
+    src: str,
+    dest: str,
+    overwrite: str,
+    expected_status: int,
+    expect_location_ok: bool,
+) -> None:
+    """Calendar destinations return location-ok; ordinary missing ancestors return 409; mapped leaf Overwrite:F returns 412."""
+    assert (await client.request("MKCALENDAR", "/cal/")).status == 201
+    assert (await client.request("MKCOL", "/ord/")).status == 201
+    assert (await client.request("MKCOL", "/other/")).status == 201
+    assert (
+        await client.put("/cal/ev.ics", data=_SAMPLE_ICS, headers=_ICS_HEADERS)
+    ).status == 201
+
+    resp = await client.request(
+        method, src, headers={"Destination": dest, "Overwrite": overwrite}
+    )
+    assert resp.status == expected_status
+    assert resp.headers.get("Cache-Control") == "no-store"
+    if expect_location_ok:
+        assert (
+            ET.fromstring(await resp.read()).find(
+                qname(CALDAV, "calendar-collection-location-ok")
+            )
+            is not None
+        )
+
+
+@pytest.mark.parametrize("method", ["COPY", "MOVE"])
+@pytest.mark.parametrize(
+    "dest", ["/", "/principals/", "/principals/user/", "/.well-known/caldav"]
+)
+@pytest.mark.parametrize(("overwrite", "expected_status"), [("F", 412), ("T", 403)])
+async def test_collection_copymove_reserved_destinations(
+    client: ServerTestClient,
+    method: str,
+    dest: str,
+    overwrite: str,
+    expected_status: int,
+) -> None:
+    """Reserved mapped destinations return 412 on Overwrite:F and 403 on Overwrite:T."""
+    assert (await client.request("MKCOL", "/ord/")).status == 201
+    resp = await client.request(
+        method, "/ord/", headers={"Destination": dest, "Overwrite": overwrite}
+    )
+    assert resp.status == expected_status
+    assert resp.headers.get("Cache-Control") == "no-store"
+
+
+async def test_collection_copymove_acl_existence_oracles_closed() -> None:
+    """Unauthorized callers cannot enumerate private collections via nested dest or MOVE source."""
+    store = MemoryStore()
+    principal_store = InMemoryPrincipalStore(
+        principals=[
+            PrincipalInfo(
+                user_id="alice",
+                principal_path="/principals/alice/",
+                calendar_home_path="/",
+                email="mailto:alice@example.com",
+            ),
+            PrincipalInfo(
+                user_id="bob",
+                principal_path="/principals/bob/",
+                calendar_home_path="/",
+                email="mailto:bob@example.com",
+            ),
+        ]
+    )
+    bob_app = create_app(
+        store,
+        principal_store=principal_store,
+        default_user="bob",
+        owner_href="/principals/alice/",
+    )
+    try:
+        await store.create_collection("/src")
+        await store.create_collection("/private")
+        await store.set_acl(
+            "/src/",
+            serialize_acl(
+                [
+                    AccessControlEntry(
+                        principal_href="/principals/bob/",
+                        grant=(PropertyTag(DAV, DavPrivilege.READ),),
+                    )
+                ]
+            ),
+        )
+        await store.set_acl(
+            "/",
+            serialize_acl(
+                [
+                    AccessControlEntry(
+                        principal_href="/principals/bob/",
+                        grant=(PropertyTag(DAV, DavPrivilege.UNBIND),),
+                    )
+                ]
+            ),
+        )
+        async with TestClient(TestServer(bob_app)) as bob:
+            # Without DAV:bind on '/', /private/sub/ and /missing/sub/ return identical 403 on '/'.
+            priv_resp = await bob.request(
+                "COPY", "/src/", headers={"Destination": "/private/sub/"}
+            )
+            miss_resp = await bob.request(
+                "COPY", "/src/", headers={"Destination": "/missing/sub/"}
+            )
+            priv_body = await priv_resp.read()
+            miss_body = await miss_resp.read()
+            assert priv_resp.status == miss_resp.status == 403
+            assert priv_body == miss_body
+            assert b"bind" in priv_body and b"/private/" not in priv_body
+
+            # Without DAV:bind on '/', MOVE /src/ and MOVE /missing/ return identical 403 on '/'.
+            move_src = await bob.request(
+                "MOVE", "/src/", headers={"Destination": "/moved/"}
+            )
+            move_miss = await bob.request(
+                "MOVE", "/missing/", headers={"Destination": "/moved/"}
+            )
+            move_src_body = await move_src.read()
+            move_miss_body = await move_miss.read()
+            assert move_src.status == move_miss.status == 403
+            assert move_src_body == move_miss_body
+            assert b"bind" in move_src_body
+    finally:
+        await principal_store.close()
+        await store.close()
+
+
+async def test_collection_move_nested_shared_locks_and_non_creator_root_lock() -> None:
+    """Nested shared locks follow covering-scope rules and non-creator root lock fails 403."""
+    store = MemoryStore()
+    principal_store = InMemoryPrincipalStore(
+        principals=[
+            PrincipalInfo(
+                user_id="alice",
+                principal_path="/principals/alice/",
+                calendar_home_path="/",
+                email="mailto:alice@example.com",
+            ),
+            PrincipalInfo(
+                user_id="bob",
+                principal_path="/principals/bob/",
+                calendar_home_path="/",
+                email="mailto:bob@example.com",
+            ),
+        ]
+    )
+    alice_app = create_app(
+        store,
+        principal_store=principal_store,
+        default_user="alice",
+        owner_href="/principals/alice/",
+    )
+    bob_app = create_app(
+        store,
+        principal_store=principal_store,
+        default_user="bob",
+        owner_href="/principals/alice/",
+    )
+    shared_lock_xml = (
+        b'<D:lockinfo xmlns:D="DAV:">'
+        b"<D:lockscope><D:shared/></D:lockscope>"
+        b"<D:locktype><D:write/></D:locktype>"
+        b"</D:lockinfo>"
+    )
+    try:
+        await store.create_collection("/src")
+        await store.set_acl(
+            "/",
+            serialize_acl(
+                [
+                    AccessControlEntry(
+                        principal_href="/principals/alice/",
+                        grant=(PropertyTag(DAV, DavPrivilege.ALL),),
+                    ),
+                    AccessControlEntry(
+                        principal_href="/principals/bob/",
+                        grant=(
+                            PropertyTag(DAV, DavPrivilege.BIND),
+                            PropertyTag(DAV, DavPrivilege.UNBIND),
+                        ),
+                    ),
+                ]
+            ),
+        )
+        await store.set_acl(
+            "/src/",
+            serialize_acl(
+                [
+                    AccessControlEntry(
+                        principal_href="/principals/alice/",
+                        grant=(PropertyTag(DAV, DavPrivilege.ALL),),
+                    ),
+                    AccessControlEntry(
+                        principal_href="/principals/bob/",
+                        grant=(PropertyTag(DAV, DavPrivilege.ALL),),
+                    ),
+                ]
+            ),
+        )
+        async with (
+            TestClient(TestServer(alice_app)) as alice,
+            TestClient(TestServer(bob_app)) as bob,
+        ):
+            assert (
+                await alice.put("/src/ev.ics", data=_SAMPLE_ICS, headers=_ICS_HEADERS)
+            ).status == 201
+            await store.set_acl(
+                "/src/ev.ics",
+                serialize_acl(
+                    [
+                        AccessControlEntry(
+                            principal_href="/principals/alice/",
+                            grant=(PropertyTag(DAV, DavPrivilege.ALL),),
+                        ),
+                        AccessControlEntry(
+                            principal_href="/principals/bob/",
+                            grant=(PropertyTag(DAV, DavPrivilege.ALL),),
+                        ),
+                    ]
+                ),
+            )
+            parent_lock = await alice.request(
+                "LOCK", "/src/", headers={"Depth": "infinity"}, data=shared_lock_xml
+            )
+            child_lock = await bob.request(
+                "LOCK", "/src/ev.ics", headers={"Depth": "0"}, data=shared_lock_xml
+            )
+            assert parent_lock.status == child_lock.status == 200
+            parent_tok = parent_lock.headers["Lock-Token"]
+            child_tok = child_lock.headers["Lock-Token"]
+
+            # Bob holding only his Depth:0 child token cannot satisfy /src/'s Depth:infinity lock.
+            bob_miss = await bob.request(
+                "MOVE",
+                "/src/",
+                headers={
+                    "Destination": "/moved/",
+                    "If": f"</src/ev.ics> ({child_tok})",
+                },
+            )
+            assert bob_miss.status == 423
+            assert bob_miss.headers.get("Cache-Control") == "no-store"
+
+            # Bob submitting Alice's /src/ lock token gets 403 non-creator.
+            bob_forged = await bob.request(
+                "MOVE",
+                "/src/",
+                headers={"Destination": "/moved/", "If": f"({parent_tok})"},
+            )
+            assert bob_forged.status == 403
+            assert bob_forged.headers.get("Cache-Control") == "no-store"
+
+            # Alice's Depth:infinity shared token covers Bob's Depth:0 child shared lock.
+            alice_ok = await alice.request(
+                "MOVE",
+                "/src/",
+                headers={"Destination": "/moved/", "If": f"({parent_tok})"},
+            )
+            assert alice_ok.status == 201
+            assert alice_ok.headers.get("Cache-Control") == "no-store"
+    finally:
+        await principal_store.close()
+        await store.close()
+
+
+async def test_collection_copy_depth_zero_ignores_member_etag_in_if_none_match(
+    client: ServerTestClient,
+) -> None:
+    """COPY Depth:0 ignores member ETags in If-None-Match; Depth:infinity rejects matching member ETag."""
+    assert (await client.request("MKCALENDAR", "/src/")).status == 201
+    put_resp = await client.put("/src/ev.ics", data=_SAMPLE_ICS, headers=_ICS_HEADERS)
+    assert put_resp.status == 201
+    etag = put_resp.headers["ETag"]
+
+    inf_resp = await client.request(
+        "COPY",
+        "/src/",
+        headers={"Destination": "/dst-inf/", "If-None-Match": etag},
+    )
+    assert inf_resp.status == 412
+    assert inf_resp.headers.get("Cache-Control") == "no-store"
+
+    zero_resp = await client.request(
+        "COPY",
+        "/src/",
+        headers={"Destination": "/dst-zero/", "Depth": "0", "If-None-Match": etag},
+    )
+    assert zero_resp.status == 201
+    assert zero_resp.headers.get("Cache-Control") == "no-store"
+
+
+async def test_collection_copymove_acl_enforcement() -> None:
+    """MOVE requires both DAV:unbind and DAV:bind on '/'; COPY overwrite hides existence without bind/write."""
+    store = MemoryStore()
+    principal_store = InMemoryPrincipalStore(
+        principals=[
+            PrincipalInfo(
+                user_id="alice",
+                principal_path="/principals/alice/",
+                calendar_home_path="/",
+                email="mailto:alice@example.com",
+            ),
+            PrincipalInfo(
+                user_id="bob",
+                principal_path="/principals/bob/",
+                calendar_home_path="/",
+                email="mailto:bob@example.com",
+            ),
+        ]
+    )
+    unbind_only = serialize_acl(
+        [
+            AccessControlEntry(
+                principal_href="/principals/bob/",
+                grant=(PropertyTag(DAV, DavPrivilege.UNBIND),),
+            )
+        ]
+    )
+    bob_app = create_app(
+        store,
+        principal_store=principal_store,
+        default_user="bob",
+        owner_href="/principals/alice/",
+    )
+    try:
+        await store.create_collection("/src")
+        await store.create_collection("/dst")
+        await store.set_acl("/", unbind_only)
+        async with TestClient(TestServer(bob_app)) as bob:
+            move_resp = await bob.request(
+                "MOVE", "/src/", headers={"Destination": "/moved/"}
+            )
+            assert move_resp.status == 403
+            assert move_resp.headers.get("Cache-Control") == "no-store"
+            move_root = ET.fromstring(await move_resp.read())
+            assert move_root.find(f".//{qname(DAV, 'bind')}") is not None
+
+            await store.set_acl(
+                "/src/",
+                serialize_acl(
+                    [
+                        AccessControlEntry(
+                            principal_href="/principals/bob/",
+                            grant=(PropertyTag(DAV, DavPrivilege.READ),),
+                        )
+                    ]
+                ),
+            )
+            copy_existing = await bob.request(
+                "COPY", "/src/", headers={"Destination": "/dst/"}
+            )
+            copy_missing = await bob.request(
+                "COPY", "/src/", headers={"Destination": "/missing/"}
+            )
+            assert copy_existing.status == copy_missing.status == 403
+            assert (
+                ET.fromstring(await copy_existing.read()).find(
+                    f".//{qname(DAV, 'bind')}"
+                )
+                is not None
+            )
+            assert (
+                ET.fromstring(await copy_missing.read()).find(
+                    f".//{qname(DAV, 'bind')}"
+                )
+                is not None
+            )
+    finally:
+        await principal_store.close()
+        await store.close()
+
+
+async def test_collection_copy_raw_path_rejects_encoded_question_mark(
+    client: ServerTestClient,
+) -> None:
+    """Raw COPY request-target containing %3F returns 400 with Cache-Control: no-store."""
+    assert (await client.request("MKCALENDAR", "/src/")).status == 201
+    reader, writer = await asyncio.open_connection(client.host, client.port)
+    try:
+        req = (
+            "COPY /src%3Ffoo HTTP/1.1\r\n"
+            "Host: localhost\r\n"
+            "Destination: /dst/\r\n"
+            "Connection: close\r\n\r\n"
+        )
+        writer.write(req.encode("ascii"))
+        await writer.drain()
+        raw_resp = await reader.read()
+    finally:
+        writer.close()
+        await writer.wait_closed()
+    status_line = raw_resp.split(b"\r\n", 1)[0].decode("ascii")
+    assert " 400 " in status_line, status_line
+    assert b"cache-control: no-store" in raw_resp.lower()
