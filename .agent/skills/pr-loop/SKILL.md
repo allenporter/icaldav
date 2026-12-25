@@ -23,14 +23,14 @@ Never skip a gate. Every defect caught at a gate should tighten the suite (test,
    - Layer boundaries & invariants (`server` → `xml` → `engine` → `store` acyclic DAG: `server/handlers/` no `xml`; `engine/` no `aiohttp`/`xml`/`icaldav.xml`; `store/` no `aiohttp`/`xml`/`icaldav.xml`)
    - Edge cases, concurrency/security implications, and exact tests to add.
 3. **Scope, abstraction & 90%-solution check (pause if needed):**
-   - If a multi-part issue spans several independent areas (risking a large multi-concern PR), propose splitting it into smaller sequential PRs.
+   - If a multi-part issue spans several independent areas — including batch issues like "burn down N xfails" across unrelated properties or features — split it into smaller sequential PRs (1 PR per logical behavior or shared root cause) *before* writing code rather than bundling them into one multi-concern PR.
    - **Monolith & duplication check**: if the change would append another distinct feature/report/evaluator onto a module already >600 lines or duplicate an existing handler routing tree or utility (e.g., origin/URL validation), plan a small targeted extraction into a cohesive submodule/helper rather than growing the monolith.
    - **Question flawed abstractions early**: if the fix would force sentinel fields, shared-role hacks, or awkward callback shims around an existing API flaw, propose a clean redesign (breaking changes are welcome pre-1.0) rather than layering workarounds.
    - **Multi-PR epic & end-state seam check**: if this issue is part of a multi-phase epic or introduces a new base abstraction/protocol, trace at least one concrete downstream consumer (the next phase) before coding:
      - Verify whether an existing sibling protocol (e.g., `LocalStore`, `PrincipalStore`) is being replaced, adapted, or duplicated — and confirm the end-state cutover plan so temporary shims do not harden into permanent parallel stacks.
      - Verify that existing invariants in `.agent/rules/caldav-architecture.md` (such as transaction atomicity, lock/precondition enforcement, and fail-closed ACLs) still hold *across* the new abstraction boundary, not only inside one side of it.
      - Check shared conventions (range inclusivity, path normalization, error types, composition vs inheritance) against sibling layers (`store`, `client`, `server`).
-   - Prefer the minimal 90% solution that satisfies real callers today: challenge speculative "nice-to-have" bullets in an issue (such as extra warning logs + `caplog` plumbing, or rich error-reporting APIs with no consumer yet) rather than implementing them by default.
+   - **Concrete-caller & 90%-solution check**: before introducing a new store backend, base class, or compatibility shim, name the real caller that needs it today (if only one concrete caller exists, keep it concrete rather than adding speculative hierarchy/shims). Challenge speculative "nice-to-have" bullets in an issue (such as extra warning logs + `caplog` plumbing, or rich error-reporting APIs with no consumer yet) rather than implementing them by default.
    - If unresolved API, scope, or behavioral tradeoffs remain, explain the options and their practical implications in plain English (`AGENTS.md` §6) and confirm with the user before writing code.
 4. For non-trivial design or protocol changes, run a quick read-only `research` subagent to hostile-review the plan before writing code.
 
@@ -44,17 +44,12 @@ Never skip a gate. Every defect caught at a gate should tighten the suite (test,
    - For RFC/protocol issues, follow `.agent/skills/spec-verification/SKILL.md`: burn down any `xfail(strict=True)` tests for the fixed defect (or add/extend a clean-room `I-*` invariant + Phase 3 live compliance test if the requirement is unbacked), and update `docs/rfcs/status/rfc*.yaml` (promoting `maturity` from `prototype` to `production_grade` once every normative `MUST` is verified in code with zero `xfail`s).
    - Reuse shared fixtures cleanly, and avoid `_assert_*` wrappers, `if/else` conditionals inside test bodies (split into separate focused tests instead), and `monkeypatch.setattr` on private helpers.
    - Keep test runtime proportional to bug-finding ROI (check wall-clock impact when adding sweep, matrix, or fuzz tests).
+   - During Stage 2 iteration, use a fast inner loop (`./script/test -q <touched_test_file>` and `uv run ruff check <files>`) before running the full Stage 3 gate.
 
 ## Stage 3: Automated Verification Gate
-Run all checks and fix every error before advancing:
+Run the standard verification scripts and fix every error before committing or advancing:
 ```bash
-export PATH="$HOME/.local/bin:$PATH"
-uv run ruff check .
-uv run ruff format --check .
-uv run ty check
-./script/check-architecture
-./script/check-rfc-coverage --details
-./script/test -q
+./script/lint && ./script/test -q
 ```
 If any `xfail(strict=True)` tests remain in a touched `tests/spec/` compliance file, audit them with `./script/test --runxfail --tb=line <file>` to confirm each fails for the exact documented defect. Ensure `uv.lock` is not dirtied (`git diff --name-only`).
 
@@ -64,7 +59,7 @@ If any `xfail(strict=True)` tests remain in a touched `tests/spec/` compliance f
 3. Fix every **Blocking** and **High-Signal Non-Blocking** finding from the report, leave **Deferred / Skipped** items out of the PR, and re-run Stage 3.
 
 ## Stage 5: Ship & Close Issue
-1. Commit cleanly, push the branch, and open a PR against `main` via `gh pr create --base main` referencing `Closes #<issue>`.
+1. Once Stage 3 and Stage 4 pass (ship bar met), proceed directly to committing cleanly, pushing the branch, and opening a PR against `main` via `gh pr create --base main` referencing `Closes #<issue>` — do not pause to ask whether to raise a PR.
 2. **Write a plain-English PR description** aimed at a human reviewer:
    - Lead with `Closes #<issue>`.
    - Under **What changed / What this fixes**, explain in plain English what was broken or missing before ("Previously, ...") and what the change does behaviorally — avoid file-by-file symbol dumps.

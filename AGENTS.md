@@ -22,6 +22,7 @@
 ## 4. Prefer Minimal, Idiomatic Changes
 - Keep diffs tight and avoid reformatting unrelated docstrings or comments.
 - **Fix flawed abstractions instead of layering workarounds**: pre-1.0, clean breaking API or schema redesigns are preferred over papering over shared-role hacks, sentinel fields, or callback inversion — surface the underlying flaw and propose the clean fix.
+- **Require a concrete caller today**: before introducing a new store backend, base class, or compatibility re-export shim, name the real caller that needs it now (not a hypothetical future backend). When only one concrete caller exists, prefer plain, explicit code over speculative inheritance or shims.
 - **Keep signatures, return types, and concurrency simple**:
   - Return a single cohesive type (raise a typed/HTTP exception on error paths rather than returning `Result | web.Response` unions).
   - Trust static types on internal/typed parameters rather than adding speculative `isinstance(..., bool)` runtime guards, and omit unnecessary default parameter values (especially on private helpers).
