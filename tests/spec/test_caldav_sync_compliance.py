@@ -217,7 +217,6 @@ async def test_i_sync_002_initial_sync_complete_unique_no_tombstones(
             policy=ICALDAV_SERVER_POLICY,
             before={
                 "live_hrefs": ["/work/a.ics", "/work/b.ics"],
-                "deleted_hrefs": ["/work/old.ics"],
             },
             response={
                 "status": rep.status,
@@ -499,7 +498,7 @@ async def test_i_sync_005_exact_limit_boundary_not_truncated(
         evaluate_raw(
             "sync_limit_truncation_and_convergence",
             policy=ICALDAV_SERVER_POLICY,
-            before={"collection_href": "/work/", "expected_hrefs": expected},
+            before={"expected_hrefs": expected},
             operation={"limit": 2},
             response={
                 "pages": [
@@ -548,7 +547,6 @@ async def test_i_sync_005_limit_truncation_507_and_convergence(
                     "sync_limit_truncation_and_convergence",
                     policy=ICALDAV_SERVER_POLICY,
                     before={
-                        "collection_href": "/work/",
                         "expected_hrefs": expected,
                     },
                     operation={"limit": 2},
@@ -590,7 +588,7 @@ async def test_i_sync_005_limit_truncation_507_and_convergence(
         evaluate_raw(
             "sync_limit_truncation_and_convergence",
             policy=ICALDAV_SERVER_POLICY,
-            before={"collection_href": "/work/", "expected_hrefs": expected},
+            before={"expected_hrefs": expected},
             operation={"limit": 2},
             response={"pages": pages},
         )
@@ -723,7 +721,7 @@ async def test_i_sync_005_delta_pagination_mixed_entries_non_alpha_order(
         evaluate_raw(
             "sync_limit_truncation_and_convergence",
             policy=ICALDAV_SERVER_POLICY,
-            before={"collection_href": "/work/", "expected_hrefs": expected},
+            before={"expected_hrefs": expected},
             operation={"limit": 2},
             response={"pages": pages},
         )
@@ -1956,7 +1954,7 @@ async def test_i_sync_007_apply_sync_scoping_and_foreign_tombstone() -> None:
         evaluate_raw(
             "sync_client_tombstone_handling",
             policy=ICALDAV_SERVER_POLICY,
-            before={"cached_hrefs": before_cached, "sync_token": "data:,1"},
+            before={"cached_hrefs": before_cached},
             operation={
                 "kind": "apply_sync",
                 "stored_token": "data:,1",
@@ -2048,7 +2046,6 @@ async def test_i_sync_007_apply_sync_empty_token_prunes_stale_entries(
             policy=ICALDAV_SERVER_POLICY,
             before={
                 "cached_hrefs": ["/work/live.ics", "/work/ghost.ics"],
-                "sync_token": None,
             },
             operation={
                 "kind": "apply_sync",
@@ -2117,7 +2114,7 @@ async def test_i_sync_007_apply_sync_delete_failure_clears_token() -> None:
         evaluate_raw(
             "sync_client_tombstone_handling",
             policy=ICALDAV_SERVER_POLICY,
-            before={"cached_hrefs": ["/work/del.ics"], "sync_token": "data:,1"},
+            before={"cached_hrefs": ["/work/del.ics"]},
             operation={
                 "kind": "apply_sync",
                 "stored_token": "data:,1",

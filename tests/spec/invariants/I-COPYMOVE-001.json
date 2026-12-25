@@ -40,16 +40,19 @@
     {
       "name": "overwrite-false-on-existing-returns-412-and-preserves-state",
       "before": {
+        "src_body": "SRC",
         "dest_body": "OLD"
       },
       "operation": {
         "expected_status": 412,
+        "preserve_src": true,
         "preserve_dest": true
       },
       "response": {
         "status": 412
       },
       "after": {
+        "src_body": "SRC",
         "dest_body": "OLD"
       }
     },
@@ -112,6 +115,25 @@
       },
       "after": {
         "dest_body": "NEW"
+      }
+    },
+    {
+      "name": "overwrite-false-returns-412-but-corrupts-src",
+      "before": {
+        "src_body": "SRC",
+        "dest_body": "OLD"
+      },
+      "operation": {
+        "expected_status": 412,
+        "preserve_src": true,
+        "preserve_dest": true
+      },
+      "response": {
+        "status": 412
+      },
+      "after": {
+        "src_body": "CORRUPTED",
+        "dest_body": "OLD"
       }
     },
     {

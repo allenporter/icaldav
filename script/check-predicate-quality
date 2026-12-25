@@ -26,7 +26,10 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from tests.spec.invariant_registry import INVARIANT_REGISTRY, evaluate_invariant  # noqa: E402
+from tests.spec.invariant_registry import (  # noqa: E402
+    INVARIANT_REGISTRY,
+    evaluate_invariant,
+)
 from tests.spec.invariant_schema import (  # noqa: E402
     InvariantExample,
     SpecInvariant,
@@ -46,8 +49,8 @@ _UNCOVERED_RATCHET: dict[str, int] = {
     "acl.py": 40,
     "acl_reports.py": 27,
     "calprop.py": 40,
-    "copymove.py": 20,
-    "discovery.py": 23,
+    "copymove.py": 19,
+    "discovery.py": 22,
     "freebusy.py": 11,
     "lock.py": 30,
     "lock_enforcement.py": 20,
@@ -62,12 +65,7 @@ _UNCOVERED_RATCHET: dict[str, int] = {
 
 # Per-file upper bound on literal dict keys passed to `evaluate_raw` that the
 # target predicate never reads; new compliance files default to 0.
-_UNUSED_LIVE_KEY_RATCHET: dict[str, int] = {
-    "test_caldav_copymove_compliance.py": 7,
-    "test_caldav_discovery_compliance.py": 10,
-    "test_caldav_query_compliance.py": 4,
-    "test_caldav_sync_compliance.py": 8,
-}
+_UNUSED_LIVE_KEY_RATCHET: dict[str, int] = {}
 
 
 @dataclass(frozen=True)

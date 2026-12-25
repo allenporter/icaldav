@@ -516,7 +516,6 @@ async def test_i_copymove_003_no_uid_conflict_rejected(
             "copymove_caldav_uid_precondition",
             policy=ICALDAV_SERVER_POLICY,
             before={"src_members": src_before, "dest_members": dest_before},
-            operation={"method": method},
             response={"status": res.status, "body": res.body},
             after={"src_members": src_after, "dest_members": dest_after},
         )
@@ -1049,7 +1048,6 @@ async def test_i_copymove_004_collection_copy_unreadable_member_207_rollback(
             "collection_copy_semantics",
             policy=ICALDAV_SERVER_POLICY,
             before={
-                "src_exists": True,
                 "src_members": {"pub.ics": pub_ev, "secret.ics": secret_ev},
                 "dest_exists": False,
                 "dest_members": {},
@@ -1110,7 +1108,6 @@ async def test_i_copymove_004_collection_copy_locked_dest_descendant_207(
             "collection_copy_semantics",
             policy=ICALDAV_SERVER_POLICY,
             before={
-                "src_exists": True,
                 "src_members": {"a.ics": src_ev},
                 "dest_exists": True,
                 "dest_members": {"locked.ics": dst_ev},
@@ -1452,7 +1449,6 @@ async def test_i_copymove_005_collection_move_locked_source_descendant_207(
             "collection_move_semantics",
             policy=ICALDAV_SERVER_POLICY,
             before={
-                "src_exists": True,
                 "src_members": {"l.ics": ev},
                 "dest_exists": False,
                 "dest_members": {},
@@ -1514,7 +1510,6 @@ async def test_i_copymove_005_collection_move_locked_source_descendant_207(
             "collection_move_semantics",
             policy=ICALDAV_SERVER_POLICY,
             before={
-                "src_exists": True,
                 "src_members": {"l.ics": ev},
                 "dest_exists": False,
                 "dest_members": {},

@@ -119,7 +119,6 @@ async def test_i_discovery_001_well_known_get_redirects(
             policy=policy,
             operation={
                 "kind": "well_known_request",
-                "method": "GET",
                 "authenticated": False,
             },
             response={
@@ -151,7 +150,6 @@ async def test_i_discovery_001_well_known_propfind_redirects(
             policy=ICALDAV_SERVER_POLICY,
             operation={
                 "kind": "well_known_request",
-                "method": "PROPFIND",
                 "authenticated": True,
             },
             response={
@@ -178,7 +176,6 @@ async def test_i_discovery_001_well_known_options_redirects(
             policy=ICALDAV_SERVER_POLICY,
             operation={
                 "kind": "well_known_request",
-                "method": "OPTIONS",
                 "authenticated": True,
             },
             response={
@@ -231,7 +228,6 @@ async def test_i_discovery_001_client_follows_well_known_redirects(
                 policy=ICALDAV_SERVER_POLICY,
                 operation={
                     "kind": "client_redirect",
-                    "redirect_status": status,
                     "expected_target": f"{base}/dav/",
                 },
                 response={
@@ -1153,7 +1149,6 @@ async def test_i_discovery_006_client_preserves_propfind_depth_and_auth_across_r
                 policy=ICALDAV_SERVER_POLICY,
                 operation={
                     "kind": "follow_discovery_redirects",
-                    "redirect_statuses": [status],
                     "expected_methods": ["PROPFIND"] * 6,
                     "expected_depths": ["0", "0", "0", "0", "1", "1"],
                     "expected_target": f"{base}/homes/alice/v2/",
@@ -1243,7 +1238,6 @@ async def test_i_discovery_006_cross_origin_a_to_b_to_a_strips_auth_permanently(
                     policy=ICALDAV_SERVER_POLICY,
                     operation={
                         "kind": "follow_discovery_redirects",
-                        "redirect_statuses": [301, 302],
                         "expected_methods": ["PROPFIND", "PROPFIND", "PROPFIND"],
                         "expected_depths": ["0", "0", "0"],
                         "expected_target": a_final_url,
@@ -1265,12 +1259,12 @@ async def test_i_discovery_006_cross_origin_a_to_b_to_a_strips_auth_permanently(
 
 @pytest.mark.spec_invariant("I-DISCOVERY-006")
 @pytest.mark.parametrize(
-    ("failure_reason", "location_headers"),
+    "location_headers",
     [
-        ("redirect_loop", ["/loop/"]),
-        ("missing_location", []),
-        ("duplicate_location", ["/a/", "/b/"]),
-        ("invalid_location", ["ftp://example.com/dav/"]),
+        ["/loop/"],
+        [],
+        ["/a/", "/b/"],
+        ["ftp://example.com/dav/"],
     ],
     ids=[
         "redirect-loop",
@@ -1280,7 +1274,6 @@ async def test_i_discovery_006_cross_origin_a_to_b_to_a_strips_auth_permanently(
     ],
 )
 async def test_i_discovery_006_rejects_unsafe_or_invalid_redirects(
-    failure_reason: str,
     location_headers: list[str],
 ) -> None:
     """I-DISCOVERY-006: client rejects redirect loops, missing/duplicate Locations, and invalid schemes."""
@@ -1312,10 +1305,7 @@ async def test_i_discovery_006_rejects_unsafe_or_invalid_redirects(
             evaluate_raw(
                 "client_discovery_redirect_semantics",
                 policy=ICALDAV_SERVER_POLICY,
-                operation={
-                    "kind": "reject_unsafe_or_invalid_redirect",
-                    "failure_reason": failure_reason,
-                },
+                operation={"kind": "reject_unsafe_or_invalid_redirect"},
                 response={
                     "rejected": raised,
                     "error_raised": raised,
@@ -1415,10 +1405,7 @@ async def test_i_discovery_006_rejects_https_downgrade(tmp_path: Path) -> None:
                     evaluate_raw(
                         "client_discovery_redirect_semantics",
                         policy=ICALDAV_SERVER_POLICY,
-                        operation={
-                            "kind": "reject_unsafe_or_invalid_redirect",
-                            "failure_reason": "https_downgrade",
-                        },
+                        operation={"kind": "reject_unsafe_or_invalid_redirect"},
                         response={
                             "rejected": raised,
                             "error_raised": raised,
