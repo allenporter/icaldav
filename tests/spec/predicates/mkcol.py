@@ -1,4 +1,4 @@
-"""WebDAV MKCOL invariant predicates (`I-MKCOL-001`)."""
+"""WebDAV MKCOL invariant predicates (`I-MKCOL-001`, `I-MKCOL-002`)."""
 
 from __future__ import annotations
 
@@ -130,8 +130,10 @@ def _check_mkcol_denied(resp: dict[str, Any], after: dict[str, Any]) -> list[str
     return violations
 
 
-def _check_mkcol_semantics(ex: InvariantExample, policy: PolicyConfig) -> list[str]:
-    """I-MKCOL-001: RFC 4918 §9.3 status codes, ACL check, and no-cache requirement."""
+def _check_mkcol_creation_and_access(
+    ex: InvariantExample, _policy: PolicyConfig
+) -> list[str]:
+    """I-MKCOL-001: RFC 4918 §9.3 creation, mapped-URL 405, ACL bind check, and no-cache."""
     op = ex.operation or {}
     resp = ex.response or {}
     after = ex.after or {}
@@ -146,17 +148,31 @@ def _check_mkcol_semantics(ex: InvariantExample, policy: PolicyConfig) -> list[s
                 f"MKCOL on mapped URL must return 405, got {resp.get('status')!r}"
             )
         return violations
+    if kind == "denied":
+        return [*violations, *_check_mkcol_denied(resp, after)]
+    return [f"Unknown I-MKCOL-001 operation kind: {kind!r}"]
+
+
+def _check_mkcol_ancestors_and_body_validation(
+    ex: InvariantExample, policy: PolicyConfig
+) -> list[str]:
+    """I-MKCOL-002: RFC 4918 §9.3 missing ancestor 409, nested collection, and body validation."""
+    op = ex.operation or {}
+    resp = ex.response or {}
+    after = ex.after or {}
+    kind = op.get("kind")
+
+    violations = _check_cache_control(resp)
     if kind == "missing_ancestor":
         return [*violations, *_check_mkcol_conflict(resp, after)]
     if kind == "nested_collection":
         return [*violations, *_check_mkcol_nested(resp, after, policy)]
     if kind == "non_empty_body":
         return [*violations, *_check_mkcol_body(resp, after, policy)]
-    if kind == "denied":
-        return [*violations, *_check_mkcol_denied(resp, after)]
-    return [f"Unknown I-MKCOL-001 operation kind: {kind!r}"]
+    return [f"Unknown I-MKCOL-002 operation kind: {kind!r}"]
 
 
 MKCOL_PREDICATES: dict[str, InvariantPredicate] = {
-    "mkcol_semantics": _check_mkcol_semantics,
+    "mkcol_creation_and_access": _check_mkcol_creation_and_access,
+    "mkcol_ancestors_and_body_validation": _check_mkcol_ancestors_and_body_validation,
 }

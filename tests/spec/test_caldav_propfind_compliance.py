@@ -1,4 +1,4 @@
-"""Live wire compliance suite for `I-PROPFIND-001` (RFC 4918 §9.1, §14.8, §14.20, §14.22, §15.2/§15.6/§15.9)."""
+"""Live wire compliance suite for `I-PROPFIND-001` .. `I-PROPFIND-003` (RFC 4918 §9.1, §14.8, §14.20, §14.22, §15.2/§15.6/§15.9)."""
 
 from __future__ import annotations
 
@@ -90,7 +90,7 @@ async def test_i_propfind_001_explicit_prop_200_and_404_across_resource_kinds(
         entry = _find_entry(resp.body, path)
         assert (
             evaluate_raw(
-                "propfind_multistatus_and_core_metadata",
+                "propfind_multistatus_and_grammar",
                 policy=ICALDAV_SERVER_POLICY,
                 operation={
                     "kind": "explicit_prop",
@@ -123,7 +123,7 @@ async def test_i_propfind_001_explicit_prop_200_and_404_across_resource_kinds(
     ).status == 404
 
 
-@pytest.mark.spec_invariant("I-PROPFIND-001")
+@pytest.mark.spec_invariant("I-PROPFIND-001", "I-PROPFIND-003")
 async def test_i_propfind_001_empty_body_allprop_include_and_propname(
     bridge: CalDavWireBridge,
 ) -> None:
@@ -151,7 +151,7 @@ async def test_i_propfind_001_empty_body_allprop_include_and_propname(
         entry = _find_entry(resp.body, "/cal/")
         assert (
             evaluate_raw(
-                "propfind_multistatus_and_core_metadata",
+                "propfind_multistatus_and_grammar",
                 policy=ICALDAV_SERVER_POLICY,
                 operation={
                     "kind": "allprop_and_include",
@@ -191,7 +191,7 @@ async def test_i_propfind_001_empty_body_allprop_include_and_propname(
         entry = _find_entry(resp.body, "/cal/")
         assert (
             evaluate_raw(
-                "propfind_multistatus_and_core_metadata",
+                "propfind_multistatus_and_grammar",
                 policy=ICALDAV_SERVER_POLICY,
                 operation={
                     "kind": "allprop_and_include",
@@ -240,7 +240,7 @@ async def test_i_propfind_001_empty_body_allprop_include_and_propname(
         pn_entry = _find_entry(pn_resp.body, target)
         assert (
             evaluate_raw(
-                "propfind_multistatus_and_core_metadata",
+                "propfind_propname_and_core_metadata",
                 policy=ICALDAV_SERVER_POLICY,
                 operation={
                     "kind": "propname",
@@ -255,11 +255,11 @@ async def test_i_propfind_001_empty_body_allprop_include_and_propname(
         )
 
 
-@pytest.mark.spec_invariant("I-PROPFIND-001")
-async def test_i_propfind_001_core_live_metadata_and_displayname_roundtrip(
+@pytest.mark.spec_invariant("I-PROPFIND-003")
+async def test_i_propfind_003_core_live_metadata_and_displayname_roundtrip(
     bridge: CalDavWireBridge,
 ) -> None:
-    """I-PROPFIND-001: DAV:resourcetype, DAV:getetag, and DAV:displayname across resource kinds."""
+    """I-PROPFIND-003: DAV:resourcetype, DAV:getetag, and DAV:displayname across resource kinds."""
     assert (await bridge.request("MKCALENDAR", "/cal/")).status == 201
     assert (await bridge.request("MKCOL", "/folder/")).status == 201
     assert (
@@ -328,7 +328,7 @@ async def test_i_propfind_001_core_live_metadata_and_displayname_roundtrip(
             op["expected_displayname"] = exp_dn
         assert (
             evaluate_raw(
-                "propfind_multistatus_and_core_metadata",
+                "propfind_propname_and_core_metadata",
                 policy=ICALDAV_SERVER_POLICY,
                 operation=op,
                 response=_entry_to_response(
@@ -339,7 +339,7 @@ async def test_i_propfind_001_core_live_metadata_and_displayname_roundtrip(
         )
 
 
-@pytest.mark.spec_invariant("I-PROPFIND-001")
+@pytest.mark.spec_invariant("I-PROPFIND-001", "I-PROPFIND-003")
 async def test_i_propfind_001_acl_propname_omission_and_child_403_include(
     multi_user_bridge: CalDavWireBridge,
 ) -> None:
@@ -395,7 +395,7 @@ async def test_i_propfind_001_acl_propname_omission_and_child_403_include(
     )
     assert (
         evaluate_raw(
-            "propfind_multistatus_and_core_metadata",
+            "propfind_propname_and_core_metadata",
             policy=ICALDAV_SERVER_POLICY,
             operation={
                 "kind": "propname",
@@ -464,7 +464,7 @@ async def test_i_propfind_001_acl_propname_omission_and_child_403_include(
     )
     assert (
         evaluate_raw(
-            "propfind_multistatus_and_core_metadata",
+            "propfind_multistatus_and_grammar",
             policy=ICALDAV_SERVER_POLICY,
             operation={
                 "kind": "allprop_and_include",
@@ -482,7 +482,7 @@ async def test_i_propfind_001_acl_propname_omission_and_child_403_include(
     )
     assert (
         evaluate_raw(
-            "propfind_multistatus_and_core_metadata",
+            "propfind_multistatus_and_grammar",
             policy=ICALDAV_SERVER_POLICY,
             operation={
                 "kind": "allprop_and_include",
@@ -544,7 +544,7 @@ async def test_i_propfind_001_invalid_propfind_bodies_rejected_400(
     )
     assert (
         evaluate_raw(
-            "propfind_multistatus_and_core_metadata",
+            "propfind_multistatus_and_grammar",
             policy=ICALDAV_SERVER_POLICY,
             operation={"kind": "invalid_request", "malformed_xml": malformed_xml},
             response={"status": resp.status},
@@ -617,7 +617,7 @@ async def test_i_propfind_002_standard_live_metadata_header_parity_and_protectio
     pn_entry = _find_entry(pn_resp.body, "/cal/ev.ics")
     assert (
         evaluate_raw(
-            "propfind_multistatus_and_core_metadata",
+            "propfind_propname_and_core_metadata",
             policy=ICALDAV_SERVER_POLICY,
             operation={
                 "kind": "propname",

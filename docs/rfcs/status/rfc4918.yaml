@@ -129,8 +129,8 @@ sections:
         summary: "Must support DAV:propname and DAV:allprop with DAV:include in PROPFIND requests."
         status: "implemented"
         maturity: "production_grade"
-        invariants: ["I-PROPFIND-001"]
-        details: "parse_propfind_request validates DAV:propname, DAV:allprop with optional DAV:include, and DAV:prop per RFC 4918 §14.20/§17/Appendix A; evaluate_propfind returns empty property names for propname (omitting restricted properties the caller lacks privilege for) and merges DAV:include into allprop responses with 403/404 propstats as appropriate; verified by unit, handler, and I-PROPFIND-001 compliance tests."
+        invariants: ["I-PROPFIND-001", "I-PROPFIND-003"]
+        details: "parse_propfind_request validates DAV:propname, DAV:allprop with optional DAV:include, and DAV:prop per RFC 4918 §14.20/§17/Appendix A; evaluate_propfind returns empty property names for propname (omitting restricted properties the caller lacks privilege for) and merges DAV:include into allprop responses with 403/404 propstats as appropriate; verified by unit, handler, and I-PROPFIND-001/I-PROPFIND-003 compliance tests."
 
   - id: "9.2"
     covers: ["14.23", "14.26"]
@@ -151,7 +151,7 @@ sections:
         summary: "Must support collection creation via MKCOL method."
         status: "implemented"
         maturity: "production_grade"
-        invariants: ["I-MKCOL-001"]
+        invariants: ["I-MKCOL-001", "I-MKCOL-002"]
         details: "MKCOL creates ordinary DAV:collection resources with 201 Created, rejects mapped URLs with 405, missing ancestors with 409, unsupported bodies with 415, nested collections with 403, enforces DAV:bind on the parent collection, validates raw path segments, and sends Cache-Control: no-store; verified by unit, store, ACL, and compliance tests."
 
   - id: "9.4"
@@ -371,8 +371,8 @@ sections:
         summary: "Must return DAV:displayname, DAV:getetag (§15.6), and DAV:resourcetype (§15.9) on resources."
         status: "implemented"
         maturity: "production_grade"
-        invariants: ["I-PROPFIND-001"]
-        details: "DAV:displayname, DAV:getetag (matching GET ETag), and DAV:resourcetype are exposed across collections, principals, and resources (verified by I-PROPFIND-001; write protection verified by I-PROPPATCH-001)."
+        invariants: ["I-PROPFIND-003"]
+        details: "DAV:displayname, DAV:getetag (matching GET ETag), and DAV:resourcetype are exposed across collections, principals, and resources (verified by I-PROPFIND-003; write protection verified by I-PROPPATCH-001)."
 
   - id: "15.5"
     covers: ["15.1", "15.4", "15.7"]

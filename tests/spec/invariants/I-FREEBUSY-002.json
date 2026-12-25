@@ -1,0 +1,74 @@
+{
+  "id": "I-FREEBUSY-002",
+  "title": "CALDAV:free-busy-query Target Restrictions, Access Opacity, and Request Validation",
+  "scope": "COLLECTION",
+  "authority": "MUST",
+  "citations": [
+    {
+      "rfc": 4791,
+      "section": "7.10",
+      "line_start": 3705,
+      "line_end": 3721,
+      "quote": "The request body MUST be a CALDAV:free-busy-query XML element (see Section 9.11), which MUST contain exactly one CALDAV:time-range XML element, as defined in Section 9.9.\n\nThe request MAY include a Depth header.  If no Depth header is included, Depth:0 is assumed.\n\nThe response body for a successful request MUST be an iCalendar object that contains exactly one VFREEBUSY component that describes the busy time intervals for the calendar object resources containing VEVENT, or VFREEBUSY components that satisfy the Depth value and for which the current user is at least granted the CALDAV:read-free-busy privilege.  If no calendar object resources are found to satisfy these conditions, a VFREEBUSY component with no FREEBUSY property MUST be returned.  This report only returns busy time information.  Free time information can be inferred from the returned busy time information."
+    },
+    {
+      "rfc": 4791,
+      "section": "7.10",
+      "line_start": 3723,
+      "line_end": 3733,
+      "quote": "If the current user is not granted the CALDAV:read-free-busy or DAV:read privileges on the Request-URI, the CALDAV:free-busy-query REPORT request MUST fail and return a 404 (Not Found) status value.  This restriction will prevent users from discovering URLs of resources for which they are only granted the CALDAV:read-free- busy privilege.\n\nThe CALDAV:free-busy-query REPORT request can only be run against a collection (either a regular collection or a calendar collection).  An attempt to run the report on a calendar object resource MUST fail and return a 403 (Forbidden) status value."
+    }
+  ],
+  "statement": "CALDAV:free-busy-query MUST reject non-collection calendar object resources with 403 Forbidden, MUST return 404 Not Found for unauthorized callers to preserve existence opacity, and MUST reject malformed request XML or invalid Depth headers with 400 Bad Request.",
+  "rationale": "Consistent target validation and 404 opacity prevent unauthorized existence disclosure and malformed report execution.",
+  "check": "free_busy_query_targets_and_errors",
+  "positive_examples": [
+    {
+      "name": "calendar-object-resource-returns-403",
+      "operation": {
+        "kind": "resource_forbidden"
+      },
+      "response": {
+        "status": 403
+      }
+    },
+    {
+      "name": "unauthorized-target-returns-404-opacity",
+      "operation": {
+        "kind": "denied_opacity"
+      },
+      "response": {
+        "status": 404
+      }
+    },
+    {
+      "name": "invalid-request-returns-400",
+      "operation": {
+        "kind": "invalid_request"
+      },
+      "response": {
+        "status": 400
+      }
+    }
+  ],
+  "negative_examples": [
+    {
+      "name": "unauthorized-leaks-403-instead-of-404",
+      "operation": {
+        "kind": "denied_opacity"
+      },
+      "response": {
+        "status": 403
+      }
+    },
+    {
+      "name": "resource-target-returns-200-instead-of-403",
+      "operation": {
+        "kind": "resource_forbidden"
+      },
+      "response": {
+        "status": 200
+      }
+    }
+  ]
+}
