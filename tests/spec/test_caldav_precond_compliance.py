@@ -604,17 +604,25 @@ async def test_i_precond_004_passing_precondition_complements(
 
 
 @pytest.mark.spec_invariant("I-PRECOND-004")
-@pytest.mark.parametrize("if_match", ['"any-etag"', "*"], ids=["specific-etag", "star"])
+@pytest.mark.parametrize(
+    ("header_name", "header_value"),
+    [
+        ("If-Match", '"any-etag"'),
+        ("If-Match", "*"),
+        ("If-None-Match", "*"),
+    ],
+    ids=["if-match-specific-etag", "if-match-star", "if-none-match-star"],
+)
 async def test_i_precond_004_delete_missing_with_if_match(
-    bridge: CalDavWireBridge, if_match: str
+    bridge: CalDavWireBridge, header_name: str, header_value: str
 ) -> None:
-    """Policy DeleteMissingIfMatchMode.RETURN_412: DELETE missing URL with If-Match -> 412."""
+    """RFC 9110 §13.2.1: DELETE missing URL with If-Match or If-None-Match returns 404."""
     assert (await bridge.request("MKCALENDAR", "/work/")).status == 201
     before_tok = await _get_sync_token(bridge, "/work/")
     resp = await bridge.request(
         "DELETE",
         "/work/missing.ics",
-        headers={"If-Match": if_match},
+        headers={header_name: header_value},
     )
     after_get = await bridge.request("GET", "/work/missing.ics")
     assert after_get.status in (200, 404)
@@ -629,7 +637,7 @@ async def test_i_precond_004_delete_missing_with_if_match(
                 "etag": None,
                 "sync_token": before_tok,
             },
-            operation={"method": "DELETE", "header": "If-Match"},
+            operation={"method": "DELETE", "header": header_name},
             response={"status": resp.status},
             after={
                 "exists": after_get.status == 200,
@@ -640,6 +648,20 @@ async def test_i_precond_004_delete_missing_with_if_match(
         )
         == []
     )
+
+
+@pytest.mark.spec_invariant("I-PRECOND-004")
+@pytest.mark.parametrize(
+    "path",
+    ["/missing/", "/no-parent/missing.ics"],
+    ids=["collection", "missing-parent"],
+)
+async def test_i_precond_004_delete_missing_collection_or_parent_with_if_match(
+    bridge: CalDavWireBridge, path: str
+) -> None:
+    """RFC 9110 §13.2.1: DELETE missing collection or resource under missing parent returns 404."""
+    resp = await bridge.request("DELETE", path, headers={"If-Match": "*"})
+    assert resp.status == 404
 
 
 @pytest.mark.spec_invariant("I-PRECOND-004")

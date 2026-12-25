@@ -31,13 +31,6 @@ class PutEtagMode(StrEnum):
     OMIT_ALLOWED = "OMIT_ALLOWED"
 
 
-class DeleteMissingIfMatchMode(StrEnum):
-    """DELETE on an unmapped URL with If-Match: strict RFC 9110 (412) vs 404."""
-
-    RETURN_412 = "RETURN_412"
-    RETURN_404 = "RETURN_404"
-
-
 class FailedMutationSyncTokenMode(StrEnum):
     """RFC 6578: whether rejected writes (412/403/409) must leave DAV:sync-token unchanged."""
 
@@ -663,9 +656,6 @@ class PolicyConfig:
 
     identical_put_etag_mode: IdenticalPutEtagMode = IdenticalPutEtagMode.STABLE
     put_etag_mode: PutEtagMode = PutEtagMode.RETURN_STRONG
-    delete_missing_if_match_mode: DeleteMissingIfMatchMode = (
-        DeleteMissingIfMatchMode.RETURN_412
-    )
     failed_mutation_sync_token_mode: FailedMutationSyncTokenMode = (
         FailedMutationSyncTokenMode.UNCHANGED
     )

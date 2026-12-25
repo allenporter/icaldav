@@ -122,6 +122,27 @@ async def test_resource_preconditions() -> None:
         assert resp.status == 204
 
 
+@pytest.mark.parametrize(
+    "headers",
+    [
+        {"If-Match": '"never-issued"'},
+        {"If-Match": "*"},
+        {"If-None-Match": "*"},
+    ],
+    ids=["if-match-etag", "if-match-star", "if-none-match-star"],
+)
+async def test_delete_missing_resource_ignores_conditional_headers(
+    headers: dict[str, str],
+) -> None:
+    """RFC 9110 §13.2.1: DELETE on a missing resource returns 404 even with If-Match or If-None-Match."""
+    store = MemoryStore()
+    await store.create_collection("/work", kind=CollectionKind.CALENDAR)
+    app = create_app(store, default_user="user")
+    async with TestClient(TestServer(app)) as client:
+        resp = await client.delete("/work/missing.ics", headers=headers)
+        assert resp.status == 404
+
+
 async def test_resource_copy_and_move() -> None:
     """Test COPY and MOVE HTTP handlers on resources."""
     store = MemoryStore()

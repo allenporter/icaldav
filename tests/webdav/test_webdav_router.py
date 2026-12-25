@@ -218,6 +218,20 @@ async def test_streaming_put_mid_stream_limit_preserves_existing(
     assert bad_range.status == 400
 
 
+@pytest.mark.parametrize("path", ["/missing.txt", "/missing/"])
+@pytest.mark.parametrize("if_match", ['"never-issued"', "*"])
+async def test_delete_missing_ignores_if_match(
+    aiohttp_client,
+    path: str,
+    if_match: str,
+) -> None:
+    """RFC 9110 §13.2.1: WebDavRouter returns 404 for DELETE + If-Match on missing targets."""
+    router = WebDavRouter(MemoryWebDavStore())
+    client: TestClient = await aiohttp_client(router.create_app())
+    resp = await client.delete(path, headers={"If-Match": if_match})
+    assert resp.status == 404
+
+
 async def test_mkcol_and_copy_move_fallback_with_sidecars(aiohttp_client) -> None:
     store = MemoryWebDavStore()
     props = MemoryPropertyStore()

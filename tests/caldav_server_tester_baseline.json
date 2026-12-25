@@ -49,7 +49,7 @@
       "support": "full"
     },
     "delete.missing.if-match": {
-      "support": "unsupported"
+      "support": "full"
     },
     "freebusy-query": {
       "support": "full"

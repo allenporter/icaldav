@@ -140,6 +140,9 @@ async def test_virtual_fs_streaming_range_nosniff_locks_and_policy() -> None:
         assert (await client.put("/Archive/old.pdf", data=b"%PDF")).status == 403
         assert (await client.request("MKCOL", "/Archive/sub")).status == 403
         assert (await client.delete("/Archive/old.pdf")).status == 403
+        assert (
+            await client.delete("/Archive/old.pdf", headers={"If-Match": '"stale"'})
+        ).status == 403
         assert (await client.put("/Note/script.sh", data=b"#!/bin/sh")).status == 415
 
         # Unmapped LOCK creates empty .note resource (201) and collection LOCK supports indirect refresh.

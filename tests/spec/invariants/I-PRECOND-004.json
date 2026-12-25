@@ -19,7 +19,7 @@
       "quote": "Note also that weak ETags have certain restrictions in HTTP, e.g., these cannot be used in If-Match headers."
     }
   ],
-  "statement": "When an HTTP conditional precondition header (If-Match or If-None-Match) evaluates to false on PUT or DELETE, the server MUST reject the request with 412 Precondition Failed (or 404 on DELETE of a missing URL with If-Match under RETURN_404 policy) and leave resource existence, body, ETag, and (per policy) DAV:sync-token unchanged.",
+  "statement": "When an HTTP conditional precondition header (If-Match or If-None-Match) evaluates to false on PUT or DELETE, the server MUST reject the request with 412 Precondition Failed (or 404 on DELETE of a missing URL per RFC 9110 §13.2.1) and leave resource existence, body, ETag, and (per policy) DAV:sync-token unchanged.",
   "rationale": "Optimistic concurrency control depends on atomic rejection of stale writes without partial side effects.",
   "check": "precond_failed_condition_returns_412_and_preserves_state",
   "positive_examples": [
@@ -46,10 +46,7 @@
       }
     },
     {
-      "name": "delete-missing-if-match-404-under-return-404",
-      "policy_modes": {
-        "delete_missing_if_match_mode": "RETURN_404"
-      },
+      "name": "delete-missing-if-match-404",
       "before": {
         "exists": false,
         "body": null,
@@ -58,6 +55,26 @@
       "operation": {
         "method": "DELETE",
         "header": "If-Match"
+      },
+      "response": {
+        "status": 404
+      },
+      "after": {
+        "exists": false,
+        "body": null,
+        "etag": null
+      }
+    },
+    {
+      "name": "delete-missing-if-none-match-404",
+      "before": {
+        "exists": false,
+        "body": null,
+        "etag": null
+      },
+      "operation": {
+        "method": "DELETE",
+        "header": "If-None-Match"
       },
       "response": {
         "status": 404
@@ -140,10 +157,7 @@
       }
     },
     {
-      "name": "delete-missing-if-match-404-rejected-under-return-412",
-      "policy_modes": {
-        "delete_missing_if_match_mode": "RETURN_412"
-      },
+      "name": "delete-missing-if-match-412-rejected",
       "before": {
         "exists": false,
         "body": null,
@@ -154,7 +168,7 @@
         "header": "If-Match"
       },
       "response": {
-        "status": 404
+        "status": 412
       },
       "after": {
         "exists": false,
@@ -163,10 +177,7 @@
       }
     },
     {
-      "name": "delete-missing-non-if-match-404-rejected-even-under-return-404",
-      "policy_modes": {
-        "delete_missing_if_match_mode": "RETURN_404"
-      },
+      "name": "delete-missing-non-if-match-404-rejected",
       "before": {
         "exists": false,
         "body": null,
@@ -229,7 +240,7 @@
     }
   ],
   "audit_notes": [
-    "HTTP/1.1 conditional header evaluation (RFC 9110 \u00a713.1.1-13.1.2) is referenced transitively; RFC 9110 is not mirrored under docs/rfcs/.",
+    "HTTP/1.1 conditional header evaluation and precondition precedence (RFC 9110 \u00a713.1.1-13.1.2, \u00a713.2.1) are referenced transitively; RFC 9110 is not mirrored under docs/rfcs/.",
     "WebDAV If header (RFC 4918 \u00a710.4) is intentionally excluded from this invariant and tracked separately."
   ]
 }

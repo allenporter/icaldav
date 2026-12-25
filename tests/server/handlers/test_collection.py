@@ -251,7 +251,11 @@ async def test_delete_collection_preconditions(
     store: MemoryStore,
 ) -> None:
     """Collection DELETE evaluates If-Match and If-None-Match preconditions atomically."""
-    assert (await client.delete("/missing/", headers={"If-Match": "*"})).status == 412
+    # RFC 9110 §13.2.1: ignore preconditions when unconditioned DELETE would return 404.
+    assert (await client.delete("/missing/", headers={"If-Match": "*"})).status == 404
+    assert (
+        await client.delete("/missing/", headers={"If-Match": '"never-issued"'})
+    ).status == 404
     assert (
         await client.delete("/missing/", headers={"If-None-Match": "*"})
     ).status == 404
@@ -298,6 +302,7 @@ async def test_delete_collection_rejects_encoded_slash_root(
     [
         ("/work/", {"Depth": "0"}),
         ("/missing/", {}),
+        ("/missing/", {"If-Match": '"stale"'}),
     ],
 )
 async def test_delete_collection_unauth_returns_403_unbind_before_depth_and_404(

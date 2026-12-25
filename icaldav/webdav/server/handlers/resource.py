@@ -395,7 +395,9 @@ class ResourceHandler:
                 authorized_paths=(path.canonical, parent_href),
             )
             existing = await self.ctx.store.get_resource_meta(path)
-            evaluate_preconditions(request, existing)
+            # RFC 9110 §13.2.1: ignore preconditions when unconditioned DELETE would return 404.
+            if existing is not None:
+                evaluate_preconditions(request, existing)
             required_locks = await collect_locks_for_paths(
                 self.ctx, (path.canonical, path.collection_path.canonical)
             )
