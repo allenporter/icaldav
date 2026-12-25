@@ -446,7 +446,7 @@ async def test_cli_client_commands_integration(
         # 2. put calendar resource file
         ics_file = tmp_path / "meeting.ics"
         ics_file.write_text(
-            "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:999\r\nSUMMARY:Team Sync\r\nEND:VEVENT\r\nEND:VCALENDAR",
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:999\r\nSUMMARY:Team Sync\r\nEND:VEVENT\r\nEND:VCALENDAR",
             encoding="utf-8",
         )
         event_url = f"{base_url}/meeting.ics"

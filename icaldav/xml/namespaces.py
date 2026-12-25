@@ -116,6 +116,9 @@ class CalDavProp(StrEnum):
     SUPPORTED_CALENDAR_COMPONENT_SET = "supported-calendar-component-set"
     """Supported iCalendar component types (VEVENT, VTODO, VJOURNAL) for calendar collections. RFC 4791 §5.2.3."""
 
+    SUPPORTED_CALENDAR_DATA = "supported-calendar-data"
+    """Supported media types and versions for calendar object resources. RFC 4791 §5.2.4."""
+
     MAX_RESOURCE_SIZE = "max-resource-size"
     """Maximum single resource payload size in bytes supported by calendar collection. RFC 4791 §5.2.5."""
 

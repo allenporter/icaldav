@@ -108,7 +108,11 @@ async def test_free_busy_query_defaults_to_depth_0_empty_vfreebusy(fb_client) ->
         "DTSTART:20260104T150000Z\r\nDTEND:20260104T160000Z\r\n"
         "END:VEVENT\r\nEND:VCALENDAR\r\n"
     )
-    assert (await client.put("/work/d0.ics", data=ev)).status == 201
+    assert (
+        await client.put(
+            "/work/d0.ics", data=ev, headers={"Content-Type": "text/calendar"}
+        )
+    ).status == 201
 
     xml_body = build_free_busy_query_xml("20260104T140000Z", "20260105T220000Z")
     resp = await client.request(
@@ -139,7 +143,11 @@ async def test_free_busy_query_uses_calendar_timezone_for_floating_events(
         "DTSTART:20260104T100000\r\nDTEND:20260104T110000\r\n"
         "END:VEVENT\r\nEND:VCALENDAR\r\n"
     )
-    assert (await client.put("/work/float.ics", data=ev)).status == 201
+    assert (
+        await client.put(
+            "/work/float.ics", data=ev, headers={"Content-Type": "text/calendar"}
+        )
+    ).status == 201
 
     xml_body = build_free_busy_query_xml("20260104T140000Z", "20260105T220000Z")
     resp = await client.request(
@@ -165,7 +173,11 @@ async def test_free_busy_query_on_resource_returns_403(fb_client) -> None:
         "DTSTART:20260104T150000Z\r\nDTEND:20260104T160000Z\r\n"
         "END:VEVENT\r\nEND:VCALENDAR\r\n"
     )
-    assert (await client.put("/work/ev.ics", data=ev)).status == 201
+    assert (
+        await client.put(
+            "/work/ev.ics", data=ev, headers={"Content-Type": "text/calendar"}
+        )
+    ).status == 201
 
     xml_body = build_free_busy_query_xml("20260104T140000Z", "20260105T220000Z")
     resp = await client.request(
@@ -250,7 +262,11 @@ async def test_free_busy_query_spoofed_namespace_on_resource_returns_400(
         "DTSTART:20260104T150000Z\r\nDTEND:20260104T160000Z\r\n"
         "END:VEVENT\r\nEND:VCALENDAR\r\n"
     )
-    assert (await client.put("/work/spoof.ics", data=ev)).status == 201
+    assert (
+        await client.put(
+            "/work/spoof.ics", data=ev, headers={"Content-Type": "text/calendar"}
+        )
+    ).status == 201
 
     spoofed = (
         b'<X:free-busy-query xmlns:X="urn:evil">'
@@ -275,7 +291,11 @@ async def test_free_busy_query_on_root_and_principal(fb_client) -> None:
         "DTSTART:20260104T150000Z\r\nDTEND:20260104T160000Z\r\n"
         "END:VEVENT\r\nEND:VCALENDAR\r\n"
     )
-    assert (await client.put("/work/root.ics", data=ev)).status == 201
+    assert (
+        await client.put(
+            "/work/root.ics", data=ev, headers={"Content-Type": "text/calendar"}
+        )
+    ).status == 201
     xml_body = build_free_busy_query_xml("20260104T140000Z", "20260105T220000Z")
 
     resp_d0 = await client.request(
@@ -340,7 +360,11 @@ async def test_free_busy_query_depth_infinity_scans_calendar(fb_client) -> None:
         "DTSTART:20260104T150000Z\r\nDTEND:20260104T160000Z\r\n"
         "END:VEVENT\r\nEND:VCALENDAR\r\n"
     )
-    assert (await client.put("/work/inf.ics", data=ev)).status == 201
+    assert (
+        await client.put(
+            "/work/inf.ics", data=ev, headers={"Content-Type": "text/calendar"}
+        )
+    ).status == 201
 
     xml_body = build_free_busy_query_xml("20260104T140000Z", "20260105T220000Z")
     resp = await client.request(
@@ -395,7 +419,11 @@ async def test_client_free_busy_query_round_trip(fb_client) -> None:
         "DTSTART:20260104T160000Z\r\nDTEND:20260104T170000Z\r\n"
         "END:VEVENT\r\nEND:VCALENDAR\r\n"
     )
-    assert (await client.put("/work/cli.ics", data=ev)).status == 201
+    assert (
+        await client.put(
+            "/work/cli.ics", data=ev, headers={"Content-Type": "text/calendar"}
+        )
+    ).status == 201
 
     dav_client = CalDavClient(session=client.session)
     url = str(client.make_url("/work/"))

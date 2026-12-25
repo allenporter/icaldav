@@ -1,4 +1,4 @@
-"""Clean-room CalDAV calendar collection property predicates (`I-CALPROP-001`, `I-CALPROP-002`)."""
+"""Clean-room CalDAV calendar collection property predicates (`I-CALPROP-001` .. `I-CALPROP-003`)."""
 
 from __future__ import annotations
 
@@ -350,29 +350,18 @@ def _check_max_resource_size_prop(
     return violations
 
 
-def _check_write_precondition(
+def _check_write_rejection(
+    method: str,
     op: dict[str, Any],
     resp: dict[str, Any],
     after: dict[str, Any],
     policy: PolicyConfig,
 ) -> list[str]:
-    method = op.get("method")
-    should_succeed = op.get("should_succeed")
-    if method not in _WRITE_METHODS or not isinstance(should_succeed, bool):
-        return [
-            f"Test specification must provide method in {sorted(_WRITE_METHODS)!r} and boolean 'should_succeed'"
-        ]
-    status = resp.get("status")
-    if should_succeed:
-        if status not in (200, 201, 204):
-            return [
-                f"RFC 4791 §5.3.2.1: compliant {method} must succeed (200/201/204), got {status!r}"
-            ]
-        return []
     expected_err = op.get("expected_precondition")
     if not isinstance(expected_err, str) or not expected_err:
         return ["Test specification missing 'expected_precondition' for failing write"]
     violations: list[str] = []
+    status = resp.get("status")
     if status not in policy.caldav_precondition_statuses:
         violations.append(
             f"RFC 4791 §5.3.2.1: {method} violating {expected_err} must return "
@@ -387,6 +376,100 @@ def _check_write_precondition(
         violations.append(
             f"RFC 4791 §5.3.2.1: rejected {method} must not create destination resource"
         )
+    if method == "MOVE" and after.get("src_exists") is False:
+        violations.append(
+            "RFC 4791 §5.3.2.1: rejected MOVE must preserve source resource"
+        )
+    return violations
+
+
+def _check_write_precondition(
+    op: dict[str, Any],
+    resp: dict[str, Any],
+    after: dict[str, Any],
+    policy: PolicyConfig,
+) -> list[str]:
+    method = op.get("method")
+    should_succeed = op.get("should_succeed")
+    if method not in _WRITE_METHODS or not isinstance(should_succeed, bool):
+        return [
+            f"Test specification must provide method in {sorted(_WRITE_METHODS)!r} and boolean 'should_succeed'"
+        ]
+    if should_succeed:
+        status = resp.get("status")
+        if status not in (200, 201, 204):
+            return [
+                f"RFC 4791 §5.3.2.1: compliant {method} must succeed (200/201/204), got {status!r}"
+            ]
+        return []
+    return _check_write_rejection(str(method), op, resp, after, policy)
+
+
+def _check_supported_data_entries(
+    op: dict[str, Any], resp: dict[str, Any]
+) -> list[str]:
+    violations: list[str] = []
+    if resp.get("prop_status") != 200:
+        violations.append(
+            f"RFC 4791 §5.2.4: supported-calendar-data on calendar must be 200, got {resp.get('prop_status')!r}"
+        )
+    if resp.get("invalid_children"):
+        violations.append(
+            f"RFC 4791 §5.2.4/§9.6: invalid calendar-data child elements {resp.get('invalid_children')!r}"
+        )
+    entries = resp.get("entries")
+    if not isinstance(entries, list) or not entries:
+        violations.append(
+            f"RFC 4791 §5.2.4: supported-calendar-data must list at least one calendar-data element, got {entries!r}"
+        )
+        return violations
+    pairs = [
+        (e.get("content-type"), e.get("version"))
+        for e in entries
+        if isinstance(e, dict)
+    ]
+    if len(pairs) != len(entries) or any(
+        not isinstance(ct, str) or not ct or not isinstance(ver, str) or not ver
+        for ct, ver in pairs
+    ):
+        violations.append(
+            f"RFC 4791 §5.2.4/§9.6: each calendar-data element must specify content-type and version, got {entries!r}"
+        )
+    elif len(pairs) != len(set(pairs)):
+        violations.append(
+            f"RFC 4791 §5.2.4: duplicate calendar-data entries {entries!r}"
+        )
+    expected = op.get("expected_entries")
+    if isinstance(expected, list):
+        exp_pairs = [(e.get("content-type"), e.get("version")) for e in expected]
+        if sorted(pairs) != sorted(exp_pairs):
+            violations.append(
+                f"RFC 4791 §5.2.4: advertised entries {entries!r} != expected {expected!r}"
+            )
+    return violations
+
+
+def _check_supported_data_prop(
+    op: dict[str, Any],
+    resp: dict[str, Any],
+    _after: dict[str, Any],
+    _policy: PolicyConfig,
+) -> list[str]:
+    is_cal = op.get("is_calendar")
+    if not isinstance(is_cal, bool):
+        return ["Test specification missing boolean 'is_calendar'"]
+    violations: list[str] = []
+    if resp.get("status") != 207:
+        violations.append(
+            f"RFC 4791 §5.2.4: PROPFIND must return 207 Multi-Status, got {resp.get('status')!r}"
+        )
+    if not is_cal:
+        if resp.get("prop_status") != 404:
+            violations.append(
+                f"RFC 4791 §5.2.4: supported-calendar-data on non-calendar must be 404, got {resp.get('prop_status')!r}"
+            )
+        return violations
+    violations.extend(_check_supported_data_entries(op, resp))
     return violations
 
 
@@ -407,6 +490,14 @@ _CALPROP_001_HANDLERS: dict[str, _KindHandler] = {
 
 _CALPROP_002_HANDLERS: dict[str, _KindHandler] = {
     "component_set_prop": _check_component_set_prop,
+    "allprop_exclusion": _check_allprop_exclusion,
+    "protected_property_rejection": _check_protected_property_rejection,
+    "write_precondition": _check_write_precondition,
+}
+
+
+_CALPROP_003_HANDLERS: dict[str, _KindHandler] = {
+    "supported_data_prop": _check_supported_data_prop,
     "allprop_exclusion": _check_allprop_exclusion,
     "protected_property_rejection": _check_protected_property_rejection,
     "write_precondition": _check_write_precondition,
@@ -441,7 +532,22 @@ def check_calprop_supported_component_set(
     return handler(op, resp, after, policy)
 
 
+def check_calprop_supported_calendar_data(
+    example: InvariantExample, policy: PolicyConfig
+) -> list[str]:
+    """I-CALPROP-003: RFC 4791 §5.2.4/§5.3.2.1 CALDAV:supported-calendar-data."""
+    op = example.operation or {}
+    resp = example.response or {}
+    after = example.after or {}
+    kind = str(op.get("kind", ""))
+    handler = _CALPROP_003_HANDLERS.get(kind)
+    if handler is None:
+        return [f"Unknown calprop_supported_calendar_data operation kind: {kind!r}"]
+    return handler(op, resp, after, policy)
+
+
 CALPROP_PREDICATES: dict[str, InvariantPredicate] = {
     "calprop_collection_properties": check_calprop_collection_properties,
     "calprop_supported_component_set": check_calprop_supported_component_set,
+    "calprop_supported_calendar_data": check_calprop_supported_calendar_data,
 }

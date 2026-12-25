@@ -21,6 +21,13 @@
     {
       "rfc": 4791,
       "section": "4.1",
+      "line_start": 459,
+      "line_end": 463,
+      "quote": "Calendar object resources contained in calendar collections MUST NOT contain more than one type of calendar component (e.g., VEVENT, VTODO, VJOURNAL, VFREEBUSY, etc.) with the exception of VTIMEZONE components, which MUST be specified for each unique TZID parameter value specified in the iCalendar object."
+    },
+    {
+      "rfc": 4791,
+      "section": "4.1",
       "line_start": 472,
       "line_end": 474,
       "quote": "The UID property value of the calendar components contained in a calendar object resource MUST be unique in the scope of the calendar collection in which they are stored."
@@ -31,9 +38,23 @@
       "line_start": 469,
       "line_end": 470,
       "quote": "Calendar object resources contained in calendar collections MUST NOT specify the iCalendar METHOD property."
+    },
+    {
+      "rfc": 4791,
+      "section": "5.2.4",
+      "line_start": 847,
+      "line_end": 852,
+      "quote": "resources with a media type not listed in this property MUST result in an error, with the CALDAV:supported-calendar-data precondition (Section 5.3.2.1) being violated.  In the absence of this property, the server MUST only accept data with the media type \"text/calendar\" and iCalendar version 2.0, and clients can assume that the server will only accept this data."
+    },
+    {
+      "rfc": 4791,
+      "section": "5.3.2.1",
+      "line_start": 1465,
+      "line_end": 1473,
+      "quote": "(CALDAV:supported-calendar-data): The resource submitted in the PUT request, or targeted by a COPY or MOVE request, MUST be a supported media type (i.e., iCalendar) for calendar object resources;\n\n(CALDAV:valid-calendar-data): The resource submitted in the PUT request, or targeted by a COPY or MOVE request, MUST be valid data for the media type being specified (i.e., MUST contain valid iCalendar data);"
     }
   ],
-  "statement": "A PUT request that violates CalDAV calendar object resource validity or UID uniqueness preconditions MUST be rejected with 403 or 409, include the appropriate precondition XML element under a top-level DAV:error element, and leave all resources (ETags and bodies) and DAV:sync-token in the target collection unchanged.",
+  "statement": "A PUT request that violates CalDAV calendar object resource validity (including single component type, no METHOD, matching VTIMEZONE for each unique TZID parameter, and valid iCalendar 2.0) or UID uniqueness preconditions MUST be rejected with 403 or 409, include the appropriate precondition XML element under a top-level DAV:error element, and leave all resources (ETags and bodies) and DAV:sync-token in the target collection unchanged.",
   "rationale": "Preserving UID uniqueness and calendar object validity prevents collection corruption and gives clients machine-readable precondition diagnostics.",
   "check": "precond_caldav_domain_rejection_preserves_collection",
   "positive_examples": [

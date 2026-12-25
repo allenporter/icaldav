@@ -155,7 +155,11 @@ async def test_router_default_max_resource_size_alignment() -> None:
         assert mrs_elem is not None
         assert mrs_elem.text == str(DEFAULT_MAX_RESOURCE_SIZE)
 
-        put_resp = await client.put("/work/large.ics", data=large_ics)
+        put_resp = await client.put(
+            "/work/large.ics",
+            data=large_ics,
+            headers={"Content-Type": "text/calendar"},
+        )
         assert put_resp.status == 201
 
 
@@ -223,7 +227,11 @@ async def test_router_head_on_resource_and_well_known() -> None:
         assert missing_resp.status == 404
         assert await missing_resp.read() == b""
 
-        put_resp = await client.put("/work/head.ics", data=ics.encode("utf-8"))
+        put_resp = await client.put(
+            "/work/head.ics",
+            data=ics.encode("utf-8"),
+            headers={"Content-Type": "text/calendar"},
+        )
         assert put_resp.status == 201
         expected_etag = put_resp.headers["ETag"]
 
@@ -324,5 +332,11 @@ async def test_router_principals_allow_header_and_prefix_collection() -> None:
             b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n"
             b"BEGIN:VEVENT\r\nUID:p2\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
         )
-        assert (await client.put("/principals2/ev.ics", data=ics)).status == 201
+        assert (
+            await client.put(
+                "/principals2/ev.ics",
+                data=ics,
+                headers={"Content-Type": "text/calendar"},
+            )
+        ).status == 201
         assert (await client.get("/principals2/ev.ics")).status == 200

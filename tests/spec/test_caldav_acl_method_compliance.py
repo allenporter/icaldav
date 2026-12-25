@@ -13,7 +13,7 @@ from icaldav.engine.acl import deserialize_acl
 from .caldav_bridge import CalDavWireBridge
 from .invariant_registry import evaluate_raw
 from .oracle_policy import ICALDAV_SERVER_POLICY
-from .wire_helpers import XML_HEADERS
+from .wire_helpers import ICS_HEADERS, XML_HEADERS
 from .wire_helpers import fetch_acl_aces as _fetch_acl_aces
 from .wire_helpers import parse_acl_aces as _parse_acl_aces
 
@@ -148,7 +148,9 @@ async def test_i_acl_003_empty_acl_clears_mutable_aces(
     )
     empty_acl = b'<?xml version="1.0" encoding="utf-8"?><D:acl xmlns:D="DAV:"/>'
     assert (await bridge.request("MKCALENDAR", "/cal/")).status == 201
-    assert (await bridge.request("PUT", "/cal/ev.ics", body=ics)).status == 201
+    assert (
+        await bridge.request("PUT", "/cal/ev.ics", headers=ICS_HEADERS, body=ics)
+    ).status == 201
     before, before_imm = await _fetch_acl_aces(bridge, "/cal/ev.ics")
     resp = await bridge.request(
         "ACL", "/cal/ev.ics", headers=XML_HEADERS, body=empty_acl

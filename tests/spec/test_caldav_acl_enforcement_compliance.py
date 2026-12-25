@@ -12,6 +12,7 @@ import pytest
 from .caldav_bridge import CalDavWireBridge
 from .invariant_registry import evaluate_raw
 from .oracle_policy import ICALDAV_SERVER_POLICY
+from .wire_helpers import ICS_HEADERS
 from .wire_helpers import fetch_acl_aces as _fetch_acl_aces
 from .wire_helpers import (
     parse_current_user_privileges as _parse_current_user_privileges,
@@ -80,7 +81,10 @@ async def test_i_acl_004_move_preserves_custom_aces(
     ).status == 201
     assert (
         await multi_user_bridge.request(
-            "PUT", "/cal/a.ics", headers=_user_headers("alice"), body=_SAMPLE_ICS
+            "PUT",
+            "/cal/a.ics",
+            headers={**_user_headers("alice"), **ICS_HEADERS},
+            body=_SAMPLE_ICS,
         )
     ).status == 201
     assert (
@@ -138,7 +142,10 @@ async def test_i_acl_004_copy_resets_destination_acl(
     ).status == 201
     assert (
         await multi_user_bridge.request(
-            "PUT", "/cal/a.ics", headers=_user_headers("alice"), body=_SAMPLE_ICS
+            "PUT",
+            "/cal/a.ics",
+            headers={**_user_headers("alice"), **ICS_HEADERS},
+            body=_SAMPLE_ICS,
         )
     ).status == 201
     default_aces, _ = await _fetch_acl_aces(
@@ -186,7 +193,10 @@ async def test_i_acl_004_free_busy_query_on_resource_returns_403(
     ).status == 201
     assert (
         await multi_user_bridge.request(
-            "PUT", "/cal/a.ics", headers=_user_headers("alice"), body=_SAMPLE_ICS
+            "PUT",
+            "/cal/a.ics",
+            headers={**_user_headers("alice"), **ICS_HEADERS},
+            body=_SAMPLE_ICS,
         )
     ).status == 201
     resp = await multi_user_bridge.request(
@@ -230,7 +240,10 @@ async def test_i_acl_004_get_denied_returns_403_need_privileges(
     ).status == 201
     assert (
         await multi_user_bridge.request(
-            "PUT", "/cal/a.ics", headers=_user_headers("alice"), body=_SAMPLE_ICS
+            "PUT",
+            "/cal/a.ics",
+            headers={**_user_headers("alice"), **ICS_HEADERS},
+            body=_SAMPLE_ICS,
         )
     ).status == 201
     assert (
@@ -309,7 +322,10 @@ async def test_i_acl_004_first_match_ace_ordering(
     ).status == 201
     assert (
         await multi_user_bridge.request(
-            "PUT", "/cal/a.ics", headers=_user_headers("alice"), body=_SAMPLE_ICS
+            "PUT",
+            "/cal/a.ics",
+            headers={**_user_headers("alice"), **ICS_HEADERS},
+            body=_SAMPLE_ICS,
         )
     ).status == 201
 
@@ -384,7 +400,10 @@ async def test_i_acl_004_invert_ace_denies_non_matching_principals(
     ).status == 201
     assert (
         await multi_user_bridge.request(
-            "PUT", "/cal/a.ics", headers=_user_headers("alice"), body=_SAMPLE_ICS
+            "PUT",
+            "/cal/a.ics",
+            headers={**_user_headers("alice"), **ICS_HEADERS},
+            body=_SAMPLE_ICS,
         )
     ).status == 201
     assert (
@@ -437,7 +456,10 @@ async def test_i_acl_004_write_delete_and_acl_method_privileges(
     ).status == 201
     assert (
         await multi_user_bridge.request(
-            "PUT", "/cal/a.ics", headers=_user_headers("alice"), body=_SAMPLE_ICS
+            "PUT",
+            "/cal/a.ics",
+            headers={**_user_headers("alice"), **ICS_HEADERS},
+            body=_SAMPLE_ICS,
         )
     ).status == 201
     assert (
@@ -543,7 +565,10 @@ async def test_i_acl_004_free_busy_query_privilege_and_404_denial(
     ).status == 201
     assert (
         await multi_user_bridge.request(
-            "PUT", "/cal/a.ics", headers=_user_headers("alice"), body=_SAMPLE_ICS
+            "PUT",
+            "/cal/a.ics",
+            headers={**_user_headers("alice"), **ICS_HEADERS},
+            body=_SAMPLE_ICS,
         )
     ).status == 201
     assert (

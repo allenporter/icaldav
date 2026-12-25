@@ -442,12 +442,12 @@ class PropnameRestrictedPropMode(StrEnum):
 
 
 class CalPropAllpropMode(StrEnum):
-    """RFC 4791 §5.2.1/§5.2.2/§5.2.3/§5.2.5 (SHOULD NOT): §5.2 properties in bare `DAV:allprop`.
+    """RFC 4791 §5.2.1/§5.2.2/§5.2.3/§5.2.4/§5.2.5 (SHOULD NOT): §5.2 properties in bare `DAV:allprop`.
 
-    RFC 4791 §5.2.1, §5.2.2, §5.2.3, and §5.2.5 state that `CALDAV:calendar-description`,
-    `CALDAV:calendar-timezone`, `CALDAV:supported-calendar-component-set`, and
-    `CALDAV:max-resource-size` SHOULD NOT be returned by a bare `PROPFIND DAV:allprop`
-    request.
+    RFC 4791 §5.2.1, §5.2.2, §5.2.3, §5.2.4, and §5.2.5 state that `CALDAV:calendar-description`,
+    `CALDAV:calendar-timezone`, `CALDAV:supported-calendar-component-set`,
+    `CALDAV:supported-calendar-data`, and `CALDAV:max-resource-size` SHOULD NOT be returned
+    by a bare `PROPFIND DAV:allprop` request.
     - `EXCLUDE`: Bare `PROPFIND DAV:allprop` MUST omit §5.2 calendar collection properties.
     - `MAY_INCLUDE`: Bare `PROPFIND DAV:allprop` may include §5.2 calendar collection properties.
     """

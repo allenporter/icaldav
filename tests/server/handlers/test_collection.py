@@ -19,6 +19,7 @@ from icaldav.xml.namespaces import CALDAV, DAV, DavPrivilege, qname
 
 from ..conftest import ClientFactory, ServerTestClient, StalledBodyFactory
 
+_ICS_HEADERS = {"Content-Type": "text/calendar"}
 _SAMPLE_ICS = (
     b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n"
     b"BEGIN:VEVENT\r\nUID:mkcol-ev\r\nDTSTAMP:20260101T000000Z\r\n"
@@ -134,7 +135,9 @@ async def test_collection_proppatch_slow_body_does_not_block_mutation(
     assert (await client.request("MKCALENDAR", "/work")).status == 201
     slow_task = asyncio.create_task(client.request("PROPPATCH", "/work", data=chunks))
     await asyncio.wait_for(started.wait(), timeout=2.0)
-    put_resp = await asyncio.wait_for(client.put("/work/e.ics", data=ics), timeout=2.0)
+    put_resp = await asyncio.wait_for(
+        client.put("/work/e.ics", data=ics, headers=_ICS_HEADERS), timeout=2.0
+    )
     assert put_resp.status == 201
     release.set()
     patch_resp = await asyncio.wait_for(slow_task, timeout=2.0)
@@ -198,7 +201,9 @@ async def test_delete_collection_removes_collection_and_members(
 ) -> None:
     """DELETE removes an existing collection and its members; repeat DELETE returns 404."""
     assert (await client.request("MKCALENDAR", "/work")).status == 201
-    assert (await client.put("/work/ev.ics", data=_SAMPLE_ICS)).status == 201
+    assert (
+        await client.put("/work/ev.ics", data=_SAMPLE_ICS, headers=_ICS_HEADERS)
+    ).status == 201
 
     resp = await client.delete(path)
     assert resp.status == 204
@@ -249,7 +254,7 @@ async def test_delete_collection_preconditions(
     ).status == 404
 
     assert (await client.request("MKCALENDAR", "/work")).status == 201
-    put_resp = await client.put("/work/ev.ics", data=_SAMPLE_ICS)
+    put_resp = await client.put("/work/ev.ics", data=_SAMPLE_ICS, headers=_ICS_HEADERS)
     assert put_resp.status == 201
     etag = put_resp.headers["ETag"]
 
@@ -395,7 +400,9 @@ async def test_mkcol_mapped_targets_return_405_with_allow(
     """MKCOL on /, /principals/, mapped principal, existing collections, resources, and .well-known/caldav returns 405."""
     assert (await client.request("MKCOL", "/plain")).status == 201
     assert (await client.request("MKCALENDAR", "/cal")).status == 201
-    assert (await client.put("/cal/ev.ics", data=_SAMPLE_ICS)).status == 201
+    assert (
+        await client.put("/cal/ev.ics", data=_SAMPLE_ICS, headers=_ICS_HEADERS)
+    ).status == 201
 
     for mapped in (
         "/",
@@ -443,7 +450,9 @@ async def test_mkcol_missing_ancestors_and_disallowed_locations(
     """MKCOL returns 409 on missing ancestors and 403 on disallowed locations without creating parents."""
     assert (await client.request("MKCALENDAR", "/cal")).status == 201
     assert (await client.request("MKCOL", "/plain")).status == 201
-    assert (await client.put("/cal/ev.ics", data=_SAMPLE_ICS)).status == 201
+    assert (
+        await client.put("/cal/ev.ics", data=_SAMPLE_ICS, headers=_ICS_HEADERS)
+    ).status == 201
 
     resp = await client.request("MKCOL", path)
     assert resp.status == expected_status
@@ -561,9 +570,13 @@ async def test_mkcol_ordinary_collection_rejects_calendar_operations(
     """Ordinary MKCOL collections reject PUT, COPY, MOVE, calendar REPORTs, and calendar-only PROPPATCH props."""
     assert (await client.request("MKCOL", "/plain")).status == 201
     assert (await client.request("MKCALENDAR", "/cal")).status == 201
-    assert (await client.put("/cal/ev.ics", data=_SAMPLE_ICS)).status == 201
+    assert (
+        await client.put("/cal/ev.ics", data=_SAMPLE_ICS, headers=_ICS_HEADERS)
+    ).status == 201
 
-    assert (await client.put("/plain/ev.ics", data=_SAMPLE_ICS)).status == 403
+    assert (
+        await client.put("/plain/ev.ics", data=_SAMPLE_ICS, headers=_ICS_HEADERS)
+    ).status == 403
     assert (
         await client.request(
             "COPY", "/cal/ev.ics", headers={"Destination": "/plain/ev.ics"}

@@ -12,6 +12,7 @@ from icaldav.store.memory import MemoryStore
 from icaldav.store.principal import InMemoryPrincipalStore, PrincipalInfo
 from icaldav.xml.namespaces import DAV, qname
 
+_ICS_HEADERS = {"Content-Type": "text/calendar"}
 _ICS = (
     b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n"
     b"BEGIN:VEVENT\r\nUID:lock-unit-1\r\nDTSTART:20260715T100000Z\r\n"
@@ -63,7 +64,9 @@ async def test_lock_collection_preserves_trailing_slash_and_child_propfind() -> 
     app = create_app(MemoryStore(), default_user="user")
     async with TestClient(TestServer(app)) as client:
         assert (await client.request("MKCALENDAR", "/cal/")).status == 201
-        assert (await client.put("/cal/ev.ics", data=_ICS)).status == 201
+        assert (
+            await client.put("/cal/ev.ics", data=_ICS, headers=_ICS_HEADERS)
+        ).status == 201
 
         lock_resp = await client.request(
             "LOCK", "/cal/", headers={"Depth": "infinity"}, data=_EXCLUSIVE_LOCK
@@ -96,7 +99,9 @@ async def test_lock_refresh_tagged_if_header_and_validation() -> None:
     app = create_app(MemoryStore(), default_user="user")
     async with TestClient(TestServer(app)) as client:
         assert (await client.request("MKCALENDAR", "/cal/")).status == 201
-        assert (await client.put("/cal/ev.ics", data=_ICS)).status == 201
+        assert (
+            await client.put("/cal/ev.ics", data=_ICS, headers=_ICS_HEADERS)
+        ).status == 201
 
         col_lock = await client.request(
             "LOCK", "/cal/", headers={"Depth": "infinity"}, data=_EXCLUSIVE_LOCK
@@ -233,7 +238,9 @@ async def test_unlock_and_refresh_acl_semantics() -> None:
                 await client.request("MKCALENDAR", "/cal/", headers=alice_hdr)
             ).status == 201
             assert (
-                await client.put("/cal/ev.ics", headers=alice_hdr, data=_ICS)
+                await client.put(
+                    "/cal/ev.ics", headers={**alice_hdr, **_ICS_HEADERS}, data=_ICS
+                )
             ).status == 201
 
             # Bob cannot probe unmapped URL or lock existing resource without privilege
@@ -300,7 +307,9 @@ async def test_creator_can_unlock_without_unlock_privilege_but_not_lock_without_
                 await client.request("MKCALENDAR", "/cal/", headers=alice_hdr)
             ).status == 201
             assert (
-                await client.put("/cal/ev.ics", headers=alice_hdr, data=_ICS)
+                await client.put(
+                    "/cal/ev.ics", headers={**alice_hdr, **_ICS_HEADERS}, data=_ICS
+                )
             ).status == 201
             assert (
                 await client.request(
@@ -350,7 +359,9 @@ async def test_lock_refresh_percent_encoded_tag_and_userinfo_rejected() -> None:
     app = create_app(MemoryStore(), default_user="user")
     async with TestClient(TestServer(app)) as client:
         assert (await client.request("MKCALENDAR", "/cal/")).status == 201
-        assert (await client.put("/cal/my%20event.ics", data=_ICS)).status == 201
+        assert (
+            await client.put("/cal/my%20event.ics", data=_ICS, headers=_ICS_HEADERS)
+        ).status == 201
 
         lock_resp = await client.request(
             "LOCK",
@@ -399,7 +410,9 @@ async def test_anonymous_lock_refresh_denied_and_authz_precedes_token_lookup() -
                 await client.request("MKCALENDAR", "/cal/", headers=alice_hdr)
             ).status == 201
             assert (
-                await client.put("/cal/ev.ics", headers=alice_hdr, data=_ICS)
+                await client.put(
+                    "/cal/ev.ics", headers={**alice_hdr, **_ICS_HEADERS}, data=_ICS
+                )
             ).status == 201
 
             # Bob without write-content gets 403 even on a bogus token (no token oracle)
@@ -495,7 +508,9 @@ async def test_non_creator_with_write_content_rejected_and_nested_shared_locks()
                 await client.request("MKCALENDAR", "/cal/", headers=alice_hdr)
             ).status == 201
             assert (
-                await client.put("/cal/ev.ics", headers=alice_hdr, data=_ICS)
+                await client.put(
+                    "/cal/ev.ics", headers={**alice_hdr, **_ICS_HEADERS}, data=_ICS
+                )
             ).status == 201
             assert (
                 await client.request(
@@ -517,7 +532,7 @@ async def test_non_creator_with_write_content_rejected_and_nested_shared_locks()
             ex_tok = ex_lock.headers["Lock-Token"]
             bob_put = await client.put(
                 "/cal/ev.ics",
-                headers={**bob_hdr, "If": f"({ex_tok})"},
+                headers={**bob_hdr, **_ICS_HEADERS, "If": f"({ex_tok})"},
                 data=_ICS,
             )
             assert bob_put.status == 403
@@ -546,7 +561,9 @@ async def test_non_creator_with_write_content_rejected_and_nested_shared_locks()
 
             # Bob submitting only his Depth:0 child token still misses /cal/ lock (423)
             miss_col = await client.put(
-                "/cal/ev.ics", headers={**bob_hdr, "If": f"({b_tok})"}, data=_ICS
+                "/cal/ev.ics",
+                headers={**bob_hdr, **_ICS_HEADERS, "If": f"({b_tok})"},
+                data=_ICS,
             )
             assert miss_col.status == 423
             assert _error_hrefs(await miss_col.read(), "lock-token-submitted") == [
@@ -556,7 +573,7 @@ async def test_non_creator_with_write_content_rejected_and_nested_shared_locks()
             # Bob submitting Alice's collection token fails non-creator check (403)
             wrong_creator = await client.put(
                 "/cal/ev.ics",
-                headers={**bob_hdr, "If": f"({a_tok}) ({b_tok})"},
+                headers={**bob_hdr, **_ICS_HEADERS, "If": f"({a_tok}) ({b_tok})"},
                 data=_ICS,
             )
             assert wrong_creator.status == 403
@@ -577,12 +594,16 @@ async def test_if_header_foreign_tag_acl_and_ancestor_oracle_blocked() -> None:
             assert (
                 await client.request("MKCALENDAR", "/cal/", headers=alice_hdr)
             ).status == 201
-            put_res = await client.put("/cal/ev.ics", headers=alice_hdr, data=_ICS)
+            put_res = await client.put(
+                "/cal/ev.ics", headers={**alice_hdr, **_ICS_HEADERS}, data=_ICS
+            )
             assert put_res.status == 201
             etag = put_res.headers["ETag"]
             assert (
                 await client.put(
-                    "/cal/secret.ics", headers=alice_hdr, data=_ics_with_uid("sec-1")
+                    "/cal/secret.ics",
+                    headers={**alice_hdr, **_ICS_HEADERS},
+                    data=_ics_with_uid("sec-1"),
                 )
             ).status == 201
             assert (
@@ -643,6 +664,7 @@ async def test_if_header_foreign_tag_acl_and_ancestor_oracle_blocked() -> None:
                 "/cal/ev.ics",
                 headers={
                     **bob_hdr,
+                    **_ICS_HEADERS,
                     "If": f"</cal/> ({col_lock.headers['Lock-Token']})",
                 },
                 data=_ICS,
@@ -657,10 +679,14 @@ async def test_if_header_percent_encoding_double_encoded_tag_and_bounds() -> Non
     app = create_app(MemoryStore(), default_user="user")
     async with TestClient(TestServer(app)) as client:
         assert (await client.request("MKCALENDAR", "/cal/")).status == 201
-        put_res = await client.put("/cal/my%20event.ics", data=_ICS)
+        put_res = await client.put(
+            "/cal/my%20event.ics", data=_ICS, headers=_ICS_HEADERS
+        )
         assert put_res.status == 201
         etag = put_res.headers["ETag"]
-        put_dbl = await client.put("/cal/a%2520b.ics", data=_ics_with_uid("dbl-1"))
+        put_dbl = await client.put(
+            "/cal/a%2520b.ics", data=_ics_with_uid("dbl-1"), headers=_ICS_HEADERS
+        )
         assert put_dbl.status == 201
         dbl_lock = await client.request(
             "LOCK", "/cal/a%2520b.ics", headers={"Depth": "0"}, data=_EXCLUSIVE_LOCK
@@ -708,7 +734,9 @@ async def test_delete_collection_respects_root_and_descendant_locks() -> None:
     app = create_app(MemoryStore(), default_user="user")
     async with TestClient(TestServer(app)) as client:
         assert (await client.request("MKCALENDAR", "/cal/")).status == 201
-        assert (await client.put("/cal/ev.ics", data=_ICS)).status == 201
+        assert (
+            await client.put("/cal/ev.ics", data=_ICS, headers=_ICS_HEADERS)
+        ).status == 201
 
         root_lock = await client.request(
             "LOCK", "/", headers={"Depth": "0"}, data=_EXCLUSIVE_LOCK
@@ -776,7 +804,9 @@ async def test_lock_conflict_order_and_if_header_behavior() -> None:
     app = create_app(MemoryStore(), default_user="user")
     async with TestClient(TestServer(app)) as client:
         assert (await client.request("MKCALENDAR", "/cal/")).status == 201
-        assert (await client.put("/cal/ev.ics", data=_ICS)).status == 201
+        assert (
+            await client.put("/cal/ev.ics", data=_ICS, headers=_ICS_HEADERS)
+        ).status == 201
         col_lock = await client.request(
             "LOCK", "/cal/", headers={"Depth": "0"}, data=_EXCLUSIVE_LOCK
         )
@@ -818,13 +848,19 @@ async def test_copymove_lock_enforcement_and_no_uid_oracle() -> None:
         assert (await client.request("MKCALENDAR", "/cal/")).status == 201
         assert (await client.request("MKCALENDAR", "/cal2/")).status == 201
         assert (
-            await client.put("/cal/a.ics", data=_ics_with_uid("uid-a"))
+            await client.put(
+                "/cal/a.ics", data=_ics_with_uid("uid-a"), headers=_ICS_HEADERS
+            )
         ).status == 201
         assert (
-            await client.put("/cal2/dup.ics", data=_ics_with_uid("uid-a"))
+            await client.put(
+                "/cal2/dup.ics", data=_ics_with_uid("uid-a"), headers=_ICS_HEADERS
+            )
         ).status == 201
         assert (
-            await client.put("/cal2/dst.ics", data=_ics_with_uid("uid-dst"))
+            await client.put(
+                "/cal2/dst.ics", data=_ics_with_uid("uid-dst"), headers=_ICS_HEADERS
+            )
         ).status == 201
 
         dst_lock = await client.request(
@@ -850,6 +886,7 @@ async def test_copymove_lock_enforcement_and_no_uid_oracle() -> None:
                 "PUT",
                 "/cal/b.ics",
                 data=_ics_with_uid("uid-dst"),
+                headers=_ICS_HEADERS,
             )
         ).status == 201
         b_lock = await client.request(
@@ -870,12 +907,14 @@ async def test_copymove_lock_enforcement_and_no_uid_oracle() -> None:
             await client.request("UNLOCK", "/cal/b.ics", headers={"Lock-Token": b_tok})
         ).status == 409
         assert (
-            await client.put("/cal2/dst.ics", data=_ics_with_uid("uid-dst"))
+            await client.put(
+                "/cal2/dst.ics", data=_ics_with_uid("uid-dst"), headers=_ICS_HEADERS
+            )
         ).status == 423
         assert (
             await client.put(
                 "/cal2/dst.ics",
-                headers={"If": f"({dst_tok})"},
+                headers={**_ICS_HEADERS, "If": f"({dst_tok})"},
                 data=_ics_with_uid("uid-dst"),
             )
         ).status == 204

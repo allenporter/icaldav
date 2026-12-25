@@ -45,7 +45,9 @@ async def test_rfc4918_get_and_put_etags(harness: ComplianceHarness) -> None:
 
     # PUT creates resource and returns ETag
     put_resp = await harness.test_client.put(
-        "/etag-test/event.ics", data=SAMPLE_RESOURCE
+        "/etag-test/event.ics",
+        data=SAMPLE_RESOURCE,
+        headers={"Content-Type": "text/calendar"},
     )
     assert put_resp.status == 201
     etag = put_resp.headers.get("ETag")
@@ -66,7 +68,7 @@ async def test_rfc4918_conditional_preconditions(harness: ComplianceHarness) -> 
     resp = await harness.test_client.put(
         "/precond-test/res.ics",
         data=SAMPLE_RESOURCE,
-        headers={"If-Match": "*"},
+        headers={"If-Match": "*", "Content-Type": "text/calendar"},
     )
     assert resp.status == 412
 
@@ -74,7 +76,7 @@ async def test_rfc4918_conditional_preconditions(harness: ComplianceHarness) -> 
     resp = await harness.test_client.put(
         "/precond-test/res.ics",
         data=SAMPLE_RESOURCE,
-        headers={"If-None-Match": "*"},
+        headers={"If-None-Match": "*", "Content-Type": "text/calendar"},
     )
     assert resp.status == 201
     etag = resp.headers.get("ETag")
@@ -84,7 +86,7 @@ async def test_rfc4918_conditional_preconditions(harness: ComplianceHarness) -> 
     resp = await harness.test_client.put(
         "/precond-test/res.ics",
         data=SAMPLE_RESOURCE,
-        headers={"If-None-Match": "*"},
+        headers={"If-None-Match": "*", "Content-Type": "text/calendar"},
     )
     assert resp.status == 412
 
@@ -92,7 +94,7 @@ async def test_rfc4918_conditional_preconditions(harness: ComplianceHarness) -> 
     resp = await harness.test_client.put(
         "/precond-test/res.ics",
         data=SAMPLE_RESOURCE,
-        headers={"If-Match": '"wrong-etag"'},
+        headers={"If-Match": '"wrong-etag"', "Content-Type": "text/calendar"},
     )
     assert resp.status == 412
 
@@ -100,7 +102,7 @@ async def test_rfc4918_conditional_preconditions(harness: ComplianceHarness) -> 
     resp = await harness.test_client.put(
         "/precond-test/res.ics",
         data=SAMPLE_RESOURCE,
-        headers={"If-Match": etag},
+        headers={"If-Match": etag, "Content-Type": "text/calendar"},
     )
     assert resp.status == 204
 
@@ -247,7 +249,9 @@ async def test_rfc4918_get_caching_and_getlastmodified(
     """RFC 4918 §9.4/§15.7: GET emits Cache-Control, Last-Modified matching getlastmodified, and 304."""
     await harness.test_client.request("MKCALENDAR", "/cache-cal")
     put_resp = await harness.test_client.put(
-        "/cache-cal/event.ics", data=SAMPLE_RESOURCE
+        "/cache-cal/event.ics",
+        data=SAMPLE_RESOURCE,
+        headers={"Content-Type": "text/calendar"},
     )
     assert put_resp.status == 201
     etag = put_resp.headers["ETag"]
