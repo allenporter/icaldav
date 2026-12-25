@@ -20,6 +20,7 @@ from aiohttp.typedefs import Handler, Middleware
 from multidict import CIMultiDict
 
 from icaldav.server.access import USER_REQUEST_KEY, current_user
+from icaldav.server.http import DavHttpError
 
 type BasicVerifier = Callable[[str, str], Awaitable[str | None]]
 type BearerVerifier = Callable[[str], Awaitable[str | None]]
@@ -119,10 +120,10 @@ class HttpAuthConfig:
         _validate_realm(self.realm)
 
 
-def _unauthorized_response(
+def _unauthorized_error(
     config: HttpAuthConfig, *, bearer_invalid_token: bool = False
-) -> web.Response:
-    """Build a 401 Unauthorized response with RFC-compliant WWW-Authenticate headers."""
+) -> DavHttpError:
+    """Build a 401 Unauthorized error with RFC-compliant WWW-Authenticate headers."""
     escaped_realm = _escape_quoted_string(config.realm)
     headers: CIMultiDict[str] = CIMultiDict()
     if config.basic_verifier is not None:
@@ -136,7 +137,7 @@ def _unauthorized_response(
             bearer_challenge += ', error="invalid_token"'
         headers.add("WWW-Authenticate", bearer_challenge)
     headers.add("Cache-Control", "no-store")
-    return web.Response(status=401, text="Unauthorized", headers=headers)
+    return DavHttpError(401, "Unauthorized", headers=headers)
 
 
 def _parse_authorization_header(header: str) -> tuple[str, str] | None:
@@ -177,26 +178,26 @@ async def _authenticate_bearer(config: HttpAuthConfig, credentials: str) -> str 
     return user_id if user_id and user_id.strip() else None
 
 
-async def _authenticate_header(
-    config: HttpAuthConfig, header: str
-) -> str | web.Response:
-    """Authenticate a single `Authorization` header, returning user_id or 401 response."""
+async def _authenticate_header(config: HttpAuthConfig, header: str) -> str:
+    """Authenticate a single `Authorization` header, returning user_id or raising 401."""
     parsed = _parse_authorization_header(header)
     if parsed is None:
-        return _unauthorized_response(config)
+        raise _unauthorized_error(config)
 
     scheme, credentials = parsed
     if scheme == "basic":
         user_id = await _authenticate_basic(config, credentials)
-        return user_id if user_id is not None else _unauthorized_response(config)
+        if user_id is not None:
+            return user_id
+        raise _unauthorized_error(config)
     if scheme == "bearer":
         user_id = await _authenticate_bearer(config, credentials)
         if user_id is not None:
             return user_id
-        return _unauthorized_response(
+        raise _unauthorized_error(
             config, bearer_invalid_token=config.bearer_verifier is not None
         )
-    return _unauthorized_response(config)
+    raise _unauthorized_error(config)
 
 
 def create_auth_middleware(config: HttpAuthConfig) -> Middleware:
@@ -213,14 +214,16 @@ def create_auth_middleware(config: HttpAuthConfig) -> Middleware:
         if not auth_headers:
             if config.allow_anonymous:
                 return await handler(request)
-            return _unauthorized_response(config)
+            return _unauthorized_error(config).to_response()
         if len(auth_headers) > 1:
-            return _unauthorized_response(config)
+            return _unauthorized_error(config).to_response()
 
-        result = await _authenticate_header(config, auth_headers[0])
-        if isinstance(result, web.Response):
-            return result
-        request[USER_REQUEST_KEY] = result
+        try:
+            request[USER_REQUEST_KEY] = await _authenticate_header(
+                config, auth_headers[0]
+            )
+        except DavHttpError as err:
+            return err.to_response()
         return await handler(request)
 
     return _auth_middleware
