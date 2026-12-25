@@ -7,7 +7,7 @@ from typing import Any
 import pytest
 
 from icaldav.store.types import PropertyTag
-from icaldav.webdav.xml.codec import _expat_to_clark
+from icaldav.webdav.xml.codec import _expat_to_clark, parse_property_tag
 from icaldav.xml.codec import (
     MAX_XML_DEPTH,
     append_prop_elements,
@@ -51,6 +51,21 @@ def test_clark_tag_round_trip_and_errors() -> None:
         parse_clark_tag("{}getetag")
     with pytest.raises(ValueError, match="Invalid Clark-notation"):
         parse_clark_tag(f"{{{DAV}}}")
+
+
+def test_parse_property_tag_and_qname_tag_null_namespace() -> None:
+    """parse_property_tag and qname_tag round-trip null-namespace tags without xmlns:ns=""."""
+    null_tag = PropertyTag("", "nonamespace")
+    assert parse_property_tag("nonamespace") == null_tag
+    assert parse_property_tag(f"{{{DAV}}}displayname") == PropertyTag(
+        DAV, "displayname"
+    )
+    assert qname_tag(null_tag) == "nonamespace"
+    assert qname_tag(PropertyTag(DAV, "displayname")) == f"{{{DAV}}}displayname"
+
+    for bad in ("", "{}foo", f"{{{DAV}}}", "{unclosed", "a}b", "foo{bar"):
+        with pytest.raises(ValueError):
+            parse_property_tag(bad)
 
 
 def test_parse_xml_strict_and_tolerant() -> None:

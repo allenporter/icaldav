@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Run the `litmus` WebDAV compliance suite against a local CalDavRouter instance.
+"""Run the `litmus` WebDAV compliance suite against a local WebDavRouter instance.
 
-Each suite runs against its own fresh in-process `CalDavRouter` (`MemoryStore`,
+Each suite runs against its own fresh in-process `WebDavRouter` (`MemoryWebDavStore`
+with `MemoryPropertyStore`, `MemoryLockStore`, `MemorySyncStore`, and
 `default_user="user"`) inside a temporary working directory so `debug.log` never
 pollutes the repository checkout.
 
@@ -33,8 +34,13 @@ from pathlib import Path
 
 from aiohttp import web
 
-from icaldav.server.router import create_app
-from icaldav.store.memory import MemoryStore
+from icaldav.webdav.server.router import create_app
+from icaldav.webdav.store.memory import MemoryWebDavStore
+from icaldav.webdav.store.memory_sidecars import (
+    MemoryLockStore,
+    MemoryPropertyStore,
+    MemorySyncStore,
+)
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_SUITES: tuple[str, ...] = ("basic", "copymove", "props", "locks", "http")
@@ -209,8 +215,14 @@ async def _kill_process_group(proc: asyncio.subprocess.Process) -> None:
 async def _run_suite_async(
     litmus_bin: str, suite: str, *, verbose: bool
 ) -> tuple[SuiteResult, str]:
-    """Run one `litmus` suite against a fresh in-process `CalDavRouter`."""
-    app = create_app(MemoryStore(), default_user="user")
+    """Run one `litmus` suite against a fresh in-process `WebDavRouter`."""
+    app = create_app(
+        MemoryWebDavStore(),
+        property_store=MemoryPropertyStore(),
+        lock_store=MemoryLockStore(),
+        sync_store=MemorySyncStore(),
+        default_user="user",
+    )
     runner = web.AppRunner(app)
     try:
         await runner.setup()
@@ -405,7 +417,7 @@ def _print_summary(results: dict[str, SuiteResult]) -> None:
 
 def _parse_args(argv: list[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Run litmus WebDAV compliance suites against CalDavRouter."
+        description="Run litmus WebDAV compliance suites against WebDavRouter."
     )
     parser.add_argument(
         "suites",

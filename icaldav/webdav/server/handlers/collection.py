@@ -8,12 +8,13 @@ from __future__ import annotations
 
 from aiohttp import web
 
-from icaldav.webdav.engine.lock import check_write_locks
 from icaldav.webdav.server.access import check_privileges, collection_href, current_user
 from icaldav.webdav.server.context import WebDavContext
 from icaldav.webdav.server.copymove_ops import (
     cleanup_collection_sidecars,
+    collect_descendant_lock_errors,
     copy_collection_with_sidecars,
+    delete_resource_for_overwrite,
     move_collection_with_sidecars,
 )
 from icaldav.webdav.server.handlers.proppatch import apply_proppatch
@@ -36,10 +37,11 @@ from icaldav.webdav.store.types import (
     CollectionMeta,
     CollectionPath,
     PropertyTag,
+    ResourceMeta,
     ResourcePath,
     is_descendant_or_self,
 )
-from icaldav.webdav.xml.error import MultiStatusErrorEntry, build_error_multistatus_xml
+from icaldav.webdav.xml.error import build_error_multistatus_xml
 from icaldav.webdav.xml.namespaces import DAV, DavPrivilege
 
 _NO_STORE = {"Cache-Control": "no-store"}
@@ -58,17 +60,18 @@ def _collection_copymove_scopes(
     src_parent: CollectionPath,
     dst_coll: CollectionPath,
     dst_parent: CollectionPath,
+    dst_href: str,
     *,
     dst_exists: bool,
+    cross_kind_overwrite: bool,
     is_move: bool,
 ) -> tuple[tuple[str, ...], tuple[str, ...]]:
     src_h = collection_href(src_coll)
     src_p_h = collection_href(src_parent)
-    dst_h = collection_href(dst_coll)
     dst_p_h = collection_href(dst_parent)
     if is_move:
         return (
-            (src_h, src_p_h, dst_h, dst_p_h),
+            (src_h, src_p_h, dst_href, dst_p_h),
             (
                 src_coll.canonical,
                 src_parent.canonical,
@@ -76,9 +79,10 @@ def _collection_copymove_scopes(
                 dst_parent.canonical,
             ),
         )
-    if dst_exists:
-        return (src_h, dst_h), (dst_coll.canonical,)
-    return (src_h, dst_h, dst_p_h), (dst_coll.canonical, dst_parent.canonical)
+    if dst_exists and not cross_kind_overwrite:
+        return (src_h, dst_href), (dst_coll.canonical,)
+    # New bindings and cross-kind COPY overwrites modify dst_parent membership (RFC 4918 §7, §7.4).
+    return (src_h, dst_href, dst_p_h), (dst_coll.canonical, dst_parent.canonical)
 
 
 class CollectionHandler:
@@ -251,63 +255,6 @@ class CollectionHandler:
             await check_privileges(request, self.ctx, [(dst_parent_h, _BIND_PRIV)])
             raise
 
-    async def _collect_descendant_lock_roots(
-        self,
-        src_coll: CollectionPath,
-        dst_coll: CollectionPath,
-        *,
-        dst_exists: bool,
-        is_move: bool,
-    ) -> dict[str, str]:
-        if self.ctx.lock_store is None:
-            return {}
-        sources = [src_coll] if is_move else []
-        if dst_exists:
-            sources.append(dst_coll)
-        excluded = (src_coll.canonical, dst_coll.canonical)
-        desc_roots: dict[str, str] = {}
-        for coll in sources:
-            for lock in await self.ctx.lock_store.get_locks_in_subtree(coll):
-                if lock.lock_root not in excluded:
-                    desc_roots[lock.lock_root] = lock.lock_root_href
-        return desc_roots
-
-    async def _descendant_lock_errors(
-        self,
-        request: web.Request,
-        src_coll: CollectionPath,
-        dst_coll: CollectionPath,
-        *,
-        dst_exists: bool,
-        is_move: bool,
-        submitted_tokens: frozenset[str],
-    ) -> list[MultiStatusErrorEntry]:
-        if self.ctx.lock_store is None:
-            return []
-        desc_roots = await self._collect_descendant_lock_roots(
-            src_coll, dst_coll, dst_exists=dst_exists, is_move=is_move
-        )
-        errors: list[MultiStatusErrorEntry] = []
-        caller = current_user(request)
-        allow_anon = self.ctx.acl_store is None
-        for lock_root, href in sorted(desc_roots.items()):
-            scope_locks = await self.ctx.lock_store.get_locks_in_scope(lock_root)
-            missing, non_creator = check_write_locks(
-                scope_locks,
-                submitted_tokens,
-                caller,
-                allow_anonymous_creator=allow_anon,
-            )
-            if missing:
-                errors.append(
-                    MultiStatusErrorEntry(
-                        href=href, status_code=423, lock_token_hrefs=tuple(missing)
-                    )
-                )
-            elif non_creator:
-                errors.append(MultiStatusErrorEntry(href=href, status_code=403))
-        return errors
-
     async def _validate_collection_copymove(
         self,
         request: web.Request,
@@ -317,11 +264,10 @@ class CollectionHandler:
         depth: str,
         overwrite: bool,
         is_move: bool,
-    ) -> tuple[CollectionMeta, CollectionMeta | None, frozenset[str]]:
+    ) -> tuple[CollectionMeta, CollectionMeta | ResourceMeta | None, frozenset[str]]:
         src_parent = collection_parent(src_coll)
         dst_parent = collection_parent(dst_coll)
         src_href = collection_href(src_coll)
-        dst_href = collection_href(dst_coll)
         initial_checks = (
             [(collection_href(src_parent), _UNBIND_PRIV)]
             if is_move
@@ -341,20 +287,23 @@ class CollectionHandler:
             raise DavHttpError(
                 403, "Forbidden: Cannot copy or move collection into overlapping path"
             )
-        if (
-            await self.ctx.store.get_resource_meta(
-                ResourcePath(path=dst_coll.canonical)
-            )
-            is not None
-        ):
-            raise DavHttpError(
-                403, "Forbidden: Cannot overwrite resource with collection"
-            )
         if await self.ctx.store.get_collection_meta(dst_parent) is None:
             raise DavHttpError(
                 409, "Conflict: Destination intermediate collection does not exist"
             )
-        dst_meta = await self.ctx.store.get_collection_meta(dst_coll)
+        dst_res_meta = await self.ctx.store.get_resource_meta(
+            ResourcePath(path=dst_coll.canonical)
+        )
+        dst_meta: CollectionMeta | ResourceMeta | None = (
+            dst_res_meta
+            if dst_res_meta is not None
+            else await self.ctx.store.get_collection_meta(dst_coll)
+        )
+        dst_href = (
+            dst_coll.canonical
+            if dst_res_meta is not None
+            else collection_href(dst_coll)
+        )
         await self._check_copymove_dest_privileges(
             request,
             dst_parent,
@@ -367,7 +316,9 @@ class CollectionHandler:
             src_parent,
             dst_coll,
             dst_parent,
+            dst_href,
             dst_exists=(dst_meta is not None),
+            cross_kind_overwrite=(dst_res_meta is not None),
             is_move=is_move,
         )
         parsed_if = await evaluate_if_header(
@@ -376,7 +327,7 @@ class CollectionHandler:
         if dst_meta is not None and not overwrite:
             raise DavHttpError(
                 412,
-                "Precondition Failed: Destination collection exists and Overwrite is F",
+                "Precondition Failed: Destination exists and Overwrite is F",
             )
         await evaluate_collection_preconditions(
             request,
@@ -434,13 +385,15 @@ class CollectionHandler:
                     src_meta=src_meta,
                     dst_meta=dst_meta,
                 )
-            desc_errors = await self._descendant_lock_errors(
-                request,
-                src_coll,
-                dst_coll,
-                dst_exists=(dst_meta is not None),
-                is_move=is_move,
-                submitted_tokens=submitted,
+            desc_sources = [src_coll] if is_move else []
+            if isinstance(dst_meta, CollectionMeta):
+                desc_sources.append(dst_coll)
+            desc_errors = await collect_descendant_lock_errors(
+                self.ctx,
+                current_user(request),
+                desc_sources,
+                (src_coll.canonical, dst_coll.canonical),
+                submitted,
             )
             if desc_errors:
                 return xml_response(
@@ -448,6 +401,9 @@ class CollectionHandler:
                     status=207,
                     headers=_NO_STORE,
                 )
+            # RFC 4918 §9.8.4/§9.9.3: no cross-store 2PC; policy & lock checks finish before delete.
+            if isinstance(dst_meta, ResourceMeta):
+                await delete_resource_for_overwrite(self.ctx, dst_meta.path)
             overwritten = (
                 await move_collection_with_sidecars(
                     self.ctx, src_coll, dst_coll, overwrite=overwrite
@@ -457,7 +413,8 @@ class CollectionHandler:
                     self.ctx, src_coll, dst_coll, depth=depth, overwrite=overwrite
                 )
             )
-            return web.Response(status=204 if overwritten else 201, headers=_NO_STORE)
+            status = 204 if (overwritten or dst_meta is not None) else 201
+            return web.Response(status=status, headers=_NO_STORE)
 
     async def handle_copy(self, request: web.Request) -> web.Response:
         """Handle `COPY` (RFC 4918 §9.8.3) for a collection."""

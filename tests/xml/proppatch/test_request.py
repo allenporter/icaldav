@@ -221,28 +221,22 @@ def test_parse_supported_calendar_component_set_rejects_non_infoset(
         parse_supported_calendar_component_set(raw_value)
 
 
-@pytest.mark.parametrize(
-    ("parser", "xml_bytes"),
-    [
-        (
-            parse_proppatch_request,
-            b'<D:propertyupdate xmlns:D="DAV:">'
-            b'<D:set><D:prop><displayname xmlns="">evil</displayname></D:prop></D:set>'
-            b"</D:propertyupdate>",
-        ),
-        (
-            parse_mkcalendar_request,
+def test_parse_proppatch_preserves_null_namespace() -> None:
+    """PROPPATCH keeps unqualified tags in the null namespace instead of DAV:."""
+    set_props, remove_props = parse_proppatch_request(
+        b'<D:propertyupdate xmlns:D="DAV:">'
+        b'<D:set><D:prop><displayname xmlns="">evil</displayname></D:prop></D:set>'
+        b"</D:propertyupdate>"
+    )
+    assert set_props == {PropertyTag("", "displayname"): "evil"}
+    assert remove_props == []
+
+
+def test_parse_mkcalendar_rejects_unqualified_property_tags() -> None:
+    """MKCALENDAR rejects unqualified property tags."""
+    with pytest.raises(ValueError, match="namespace-qualified"):
+        parse_mkcalendar_request(
             b'<C:mkcalendar xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">'
             b'<D:set><D:prop><displayname xmlns="">evil</displayname></D:prop></D:set>'
-            b"</C:mkcalendar>",
-        ),
-    ],
-    ids=["proppatch", "mkcalendar"],
-)
-def test_parse_property_update_rejects_unqualified_property_tags(
-    parser,
-    xml_bytes: bytes,
-) -> None:
-    """Unqualified property tags cannot spoof `DAV:` in PROPPATCH or MKCALENDAR requests."""
-    with pytest.raises(ValueError, match="namespace-qualified"):
-        parser(xml_bytes)
+            b"</C:mkcalendar>"
+        )
