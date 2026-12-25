@@ -1,0 +1,385 @@
+{
+  "caldav_server_tester_repo": "https://github.com/python-caldav/caldav-server-tester",
+  "caldav_server_tester_version": "1.8.0",
+  "caldav_version": "3.7.0",
+  "features": {
+    "auth.www-authenticate": {
+      "support": "full"
+    },
+    "auth.www-authenticate.usable-scheme": {
+      "support": "full"
+    },
+    "calendar-color": {
+      "support": "full"
+    },
+    "calendar-color.name": {
+      "support": "full"
+    },
+    "calendar-order": {
+      "support": "full"
+    },
+    "create-calendar": {
+      "support": "full"
+    },
+    "create-calendar.auto": {
+      "support": "unsupported"
+    },
+    "create-calendar.set-displayname": {
+      "support": "full"
+    },
+    "create-calendar.stable-url": {
+      "support": "full"
+    },
+    "create-calendar.with-supported-component-types": {
+      "support": "full"
+    },
+    "create-calendar.with-supported-component-types.multiple": {
+      "support": "full"
+    },
+    "delete-calendar": {
+      "support": "full"
+    },
+    "delete-calendar.free-namespace": {
+      "support": "full"
+    },
+    "delete.if-match": {
+      "support": "full"
+    },
+    "delete.missing": {
+      "support": "full"
+    },
+    "delete.missing.if-match": {
+      "support": "unsupported"
+    },
+    "freebusy-query": {
+      "support": "full"
+    },
+    "get-current-user-principal": {
+      "support": "full"
+    },
+    "get-current-user-principal.has-calendar": {
+      "value": true
+    },
+    "multiget.limit": {
+      "support": "unknown"
+    },
+    "multiget.missing-href": {
+      "support": "full"
+    },
+    "non-existing-raises-not-found.collection": {
+      "support": "full"
+    },
+    "non-existing-raises-not-found.object": {
+      "support": "full"
+    },
+    "principal-search": {
+      "support": "ungraceful"
+    },
+    "principal-search.by-name.self": {
+      "support": "ungraceful"
+    },
+    "principal-search.list-all": {
+      "support": "ungraceful"
+    },
+    "propfind": {
+      "support": "full"
+    },
+    "propfind.allprop": {
+      "support": "full"
+    },
+    "propfind.allprop.resourcetype": {
+      "support": "full"
+    },
+    "propfind.displayname": {
+      "support": "full"
+    },
+    "propfind.limit": {
+      "support": "unknown"
+    },
+    "propfind.principal-depth-1": {
+      "support": "full"
+    },
+    "save-load.event": {
+      "support": "full"
+    },
+    "save-load.event.floating": {
+      "support": "full"
+    },
+    "save-load.event.no-dtend": {
+      "support": "full"
+    },
+    "save-load.event.no-summary": {
+      "support": "full"
+    },
+    "save-load.event.recurrences": {
+      "support": "full"
+    },
+    "save-load.event.recurrences.count": {
+      "support": "full"
+    },
+    "save-load.event.recurrences.exception": {
+      "support": "full"
+    },
+    "save-load.event.recurrences.exception.cancelled": {
+      "support": "full"
+    },
+    "save-load.event.recurrences.exception.reschedule": {
+      "support": "full"
+    },
+    "save-load.event.timezone": {
+      "support": "unsupported"
+    },
+    "save-load.get-by-url": {
+      "support": "full"
+    },
+    "save-load.icalendar.attendee-params": {
+      "support": "full"
+    },
+    "save-load.icalendar.participant": {
+      "support": "full"
+    },
+    "save-load.icalendar.related-to": {
+      "support": "full"
+    },
+    "save-load.icalendar.unknown-property": {
+      "support": "full"
+    },
+    "save-load.icalendar.vtimezone": {
+      "support": "full"
+    },
+    "save-load.icalendar.x-property": {
+      "support": "full"
+    },
+    "save-load.journal": {
+      "support": "full"
+    },
+    "save-load.journal.mixed-calendar": {
+      "support": "full"
+    },
+    "save-load.mutable": {
+      "support": "full"
+    },
+    "save-load.mutable.attendee-partstat": {
+      "support": "full"
+    },
+    "save-load.mutable.if-match-optional": {
+      "support": "full"
+    },
+    "save-load.mutable.if-match-wildcard": {
+      "support": "full"
+    },
+    "save-load.stable-url": {
+      "support": "full"
+    },
+    "save-load.todo": {
+      "support": "full"
+    },
+    "save-load.todo.attendee": {
+      "support": "full"
+    },
+    "save-load.todo.completed-without-status": {
+      "support": "full"
+    },
+    "save-load.todo.mixed-calendar": {
+      "support": "full"
+    },
+    "save-load.todo.recurrences": {
+      "support": "full"
+    },
+    "save-load.todo.recurrences.count": {
+      "support": "full"
+    },
+    "save-load.todo.uncomplete": {
+      "support": "full"
+    },
+    "save.duplicate-event": {
+      "support": "full"
+    },
+    "save.duplicate-uid.cross-calendar": {
+      "support": "full"
+    },
+    "save.etag": {
+      "support": "full"
+    },
+    "save.etag.matches-stored": {
+      "support": "full"
+    },
+    "save.if-none-match": {
+      "support": "full"
+    },
+    "save.no-uid-conflict": {
+      "support": "full"
+    },
+    "save.no-uid-conflict.href-given": {
+      "support": "full"
+    },
+    "save.no-uid-conflict.if-none-match": {
+      "support": "full"
+    },
+    "scheduling": {
+      "support": "unsupported"
+    },
+    "search.combined-is-logical-and": {
+      "support": "full"
+    },
+    "search.comp-type": {
+      "support": "full"
+    },
+    "search.comp-type.optional": {
+      "support": "full"
+    },
+    "search.is-not-defined": {
+      "support": "full"
+    },
+    "search.is-not-defined.category": {
+      "support": "full"
+    },
+    "search.is-not-defined.class": {
+      "support": "full"
+    },
+    "search.is-not-defined.dtend": {
+      "support": "full"
+    },
+    "search.limit": {
+      "support": "unknown"
+    },
+    "search.recurrences.expanded.event": {
+      "support": "full"
+    },
+    "search.recurrences.expanded.exception": {
+      "support": "full"
+    },
+    "search.recurrences.expanded.todo": {
+      "support": "full"
+    },
+    "search.recurrences.includes-implicit.event": {
+      "support": "full"
+    },
+    "search.recurrences.includes-implicit.infinite-scope": {
+      "support": "full"
+    },
+    "search.recurrences.includes-implicit.todo": {
+      "support": "full"
+    },
+    "search.recurrences.includes-implicit.todo.pending": {
+      "support": "full"
+    },
+    "search.text.case-insensitive": {
+      "support": "full"
+    },
+    "search.text.case-sensitive": {
+      "support": "full"
+    },
+    "search.text.category": {
+      "support": "full"
+    },
+    "search.text.comp-type-optional": {
+      "support": "unsupported"
+    },
+    "search.text.substring": {
+      "support": "full"
+    },
+    "search.text.uid": {
+      "support": "full"
+    },
+    "search.time-range.alarm": {
+      "support": "unsupported"
+    },
+    "search.time-range.comp-type-optional": {
+      "support": "unsupported"
+    },
+    "search.time-range.event": {
+      "support": "full"
+    },
+    "search.time-range.event.old-dates": {
+      "support": "full"
+    },
+    "search.time-range.open.end": {
+      "support": "full"
+    },
+    "search.time-range.open.start": {
+      "support": "full"
+    },
+    "search.time-range.open.start.duration": {
+      "support": "full"
+    },
+    "search.time-range.todo": {
+      "support": "full"
+    },
+    "search.time-range.todo.no-dtstart": {
+      "support": "full"
+    },
+    "search.time-range.todo.no-dtstart.no-due": {
+      "support": "full"
+    },
+    "search.time-range.todo.old-dates": {
+      "support": "full"
+    },
+    "search.time-range.todo.strict": {
+      "support": "full"
+    },
+    "search.unlimited-time-range": {
+      "support": "full"
+    },
+    "supported-components.honoured": {
+      "support": "full"
+    },
+    "supported-components.property-exists": {
+      "support": "full"
+    },
+    "sync-token": {
+      "support": "full"
+    },
+    "sync-token.delete": {
+      "support": "full"
+    },
+    "sync-token.delete.created-and-deleted": {
+      "support": "full"
+    },
+    "sync-token.initial-sync": {
+      "support": "full"
+    },
+    "sync-token.invalid-token": {
+      "support": "full"
+    },
+    "sync-token.limit": {
+      "support": "full"
+    },
+    "sync-token.limit.initial-sync": {
+      "support": "full"
+    },
+    "sync-token.recreated": {
+      "support": "full"
+    },
+    "synchronous-write": {
+      "support": "full"
+    },
+    "synchronous-write.create-calendar": {
+      "support": "full"
+    },
+    "synchronous-write.delete-calendar": {
+      "support": "full"
+    },
+    "synchronous-write.proppatch": {
+      "support": "full"
+    },
+    "url.encode-at.encoded": {
+      "support": "full"
+    },
+    "url.encode-at.identity": {
+      "support": "unsupported"
+    },
+    "url.encode-at.literal.collection": {
+      "support": "full"
+    },
+    "url.encode-at.literal.object": {
+      "support": "full"
+    },
+    "url.encode-at.literal.principal": {
+      "support": "unknown"
+    },
+    "well-known": {
+      "support": "unknown"
+    }
+  }
+}
