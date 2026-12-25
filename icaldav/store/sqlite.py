@@ -45,7 +45,7 @@ from icaldav.store.types import (
 DEFAULT_TOMBSTONE_MAX_AGE = timedelta(days=90)
 DEFAULT_TOMBSTONE_MAX_PER_COLLECTION = 10_000
 _MAX_IDLE_CONNECTIONS = 8
-_SCHEMA_VERSION = 1
+_SCHEMA_VERSION = 2
 
 type _MigrationFn = Callable[[aiosqlite.Connection], Awaitable[None]]
 
@@ -466,8 +466,41 @@ async def _migrate_to_v1(conn: aiosqlite.Connection) -> None:
     await conn.executescript(_load_schema())
 
 
+async def _migrate_to_v2(conn: aiosqlite.Connection) -> None:
+    """Add normalized tables for RFC 3744 §4.1 alternate URIs and §4.3/§4.4 group membership."""
+    # Individual statements keep DDL atomic inside _transaction_scope (unlike executescript).
+    await conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS principal_alternate_uris (
+            user_id TEXT NOT NULL,
+            uri TEXT NOT NULL,
+            position INTEGER NOT NULL,
+            PRIMARY KEY (user_id, uri),
+            FOREIGN KEY(user_id) REFERENCES principals(user_id) ON DELETE CASCADE
+        )
+        """
+    )
+    await conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS principal_group_members (
+            group_user_id TEXT NOT NULL,
+            member_principal_path TEXT NOT NULL,
+            PRIMARY KEY (group_user_id, member_principal_path),
+            FOREIGN KEY(group_user_id) REFERENCES principals(user_id) ON DELETE CASCADE
+        )
+        """
+    )
+    await conn.execute(
+        """
+        CREATE INDEX IF NOT EXISTS idx_principal_group_members_member
+            ON principal_group_members(member_principal_path)
+        """
+    )
+
+
 _MIGRATIONS: dict[int, _MigrationFn] = {
     1: _migrate_to_v1,
+    2: _migrate_to_v2,
 }
 
 

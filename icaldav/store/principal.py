@@ -14,9 +14,8 @@ import aiosqlite
 
 from icaldav.store.sqlite import _transaction_scope
 from icaldav.store.sqlite_principal import (
-    _UPSERT_PRINCIPAL_SQL,
     SQLitePrincipalStore,
-    _normalize_principal_path,
+    _upsert_principal,
 )
 from icaldav.store.types import PrincipalInfo, PrincipalStore
 
@@ -44,16 +43,7 @@ class InMemoryPrincipalStore(SQLitePrincipalStore):
             return
         async with _transaction_scope(conn, immediate=True):
             for p in self._principals:
-                await conn.execute(
-                    _UPSERT_PRINCIPAL_SQL,
-                    (
-                        p.user_id,
-                        _normalize_principal_path(p.principal_path),
-                        p.calendar_home_path,
-                        p.email,
-                        p.display_name,
-                    ),
-                )
+                await _upsert_principal(conn, p)
 
 
 __all__ = ["InMemoryPrincipalStore", "PrincipalInfo", "PrincipalStore"]

@@ -38,7 +38,7 @@ from icaldav.engine.properties import (
     evaluate_resource_properties,
     load_calendar_resource_target,
     required_privilege_for_prop,
-    resolve_caller_principal,
+    resolve_caller_principal_and_groups,
 )
 from icaldav.engine.validation import parse_calendar_timezone
 from icaldav.store.types import (
@@ -193,8 +193,13 @@ async def evaluate_calendar_query(
     )
     needs_metadata = include_props or include_acl or include_locks
     caller = None
+    caller_groups: frozenset[str] = frozenset()
     if resource_targets is None and needs_metadata:
-        caller_known, caller = await resolve_caller_principal(principal_store, user_id)
+        (
+            caller_known,
+            caller,
+            caller_groups,
+        ) = await resolve_caller_principal_and_groups(principal_store, user_id)
         if not caller_known:
             raise PermissionError(f"Unknown principal: {user_id!r}")
     responses = []
@@ -210,6 +215,7 @@ async def evaluate_calendar_query(
                 include_props=include_props,
                 include_acl=include_acl,
                 include_locks=include_locks,
+                principal_groups=caller_groups,
             )
         )
         # Omit CALDAV:calendar-data from PROPERTY_SPECS to avoid allprop/propname exposure;

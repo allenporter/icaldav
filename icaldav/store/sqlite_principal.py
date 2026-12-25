@@ -27,10 +27,96 @@ ON CONFLICT(user_id) DO UPDATE SET
 """
 
 
+_RECURSIVE_GROUP_MEMBERSHIP_SQL = """
+WITH RECURSIVE groups(principal_path) AS (
+    SELECT g.principal_path
+    FROM principal_group_members m
+    JOIN principals g ON g.user_id = m.group_user_id
+    JOIN principals member_p ON member_p.principal_path = m.member_principal_path
+    WHERE m.member_principal_path = ?
+    UNION
+    SELECT g.principal_path
+    FROM groups cur
+    JOIN principal_group_members m ON m.member_principal_path = cur.principal_path
+    JOIN principals g ON g.user_id = m.group_user_id
+)
+SELECT principal_path FROM groups ORDER BY principal_path ASC
+"""
+
+
 def _normalize_principal_path(path: str) -> str:
     """Normalize a principal URL path to canonical leading- and trailing-slash form."""
-    stripped = path.strip("/")
+    stripped = path.strip().strip("/")
     return f"/{stripped}/" if stripped else "/"
+
+
+def _normalize_alternate_uris(uris: tuple[str, ...]) -> list[tuple[int, str]]:
+    """Strip, drop blanks, and deduplicate alternate URIs while preserving order."""
+    deduped = dict.fromkeys(cleaned for raw in uris if (cleaned := raw.strip()))
+    return list(enumerate(deduped))
+
+
+def _normalize_group_members(member_paths: tuple[str, ...]) -> list[str]:
+    """Normalize, drop blanks, and deduplicate direct member principal paths."""
+    return sorted(
+        {
+            _normalize_principal_path(cleaned)
+            for raw in member_paths
+            if (cleaned := raw.strip())
+        }
+    )
+
+
+async def _upsert_principal(
+    conn: aiosqlite.Connection, principal: PrincipalInfo
+) -> None:
+    """Upsert a principal row and replace its alternate URIs and direct group members atomically."""
+    new_path = _normalize_principal_path(principal.principal_path)
+    async with conn.execute(
+        "SELECT principal_path FROM principals WHERE user_id = ?",
+        (principal.user_id,),
+    ) as cursor:
+        existing = await cursor.fetchone()
+    if existing is not None and existing["principal_path"] != new_path:
+        # Clear old member_principal_path edges on rename so a later principal reusing
+        # the old path cannot silently inherit group memberships and ACL access.
+        await conn.execute(
+            "DELETE FROM principal_group_members WHERE member_principal_path = ?",
+            (existing["principal_path"],),
+        )
+    await conn.execute(
+        _UPSERT_PRINCIPAL_SQL,
+        (
+            principal.user_id,
+            new_path,
+            principal.calendar_home_path,
+            principal.email,
+            principal.display_name,
+        ),
+    )
+    # ON CONFLICT DO UPDATE does not trigger ON DELETE CASCADE, so replace child rows explicitly.
+    await conn.execute(
+        "DELETE FROM principal_alternate_uris WHERE user_id = ?",
+        (principal.user_id,),
+    )
+    alt_rows = _normalize_alternate_uris(principal.alternate_uris)
+    if alt_rows:
+        await conn.executemany(
+            "INSERT INTO principal_alternate_uris (user_id, uri, position) VALUES (?, ?, ?)",
+            [(principal.user_id, uri, pos) for pos, uri in alt_rows],
+        )
+    await conn.execute(
+        "DELETE FROM principal_group_members WHERE group_user_id = ?",
+        (principal.user_id,),
+    )
+    # Member paths have no FK to principals(principal_path) so forward references can be seeded in any order;
+    # reads join principals so unregistered URLs are excluded from DAV:group-member-set and ACL expansion.
+    member_paths = _normalize_group_members(principal.group_members)
+    if member_paths:
+        await conn.executemany(
+            "INSERT INTO principal_group_members (group_user_id, member_principal_path) VALUES (?, ?)",
+            [(principal.user_id, path) for path in member_paths],
+        )
 
 
 def _escape_like(value: str) -> str:
@@ -38,15 +124,54 @@ def _escape_like(value: str) -> str:
     return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
 
-def _row_to_principal(row: sqlite3.Row) -> PrincipalInfo:
-    """Hydrate a PrincipalInfo from a SQLite row."""
-    return PrincipalInfo(
-        user_id=row["user_id"],
-        principal_path=row["principal_path"],
-        calendar_home_path=row["calendar_home_path"],
-        email=row["email"],
-        display_name=row["display_name"],
-    )
+async def _hydrate_principals(
+    conn: aiosqlite.Connection, rows: list[sqlite3.Row]
+) -> list[PrincipalInfo]:
+    """Hydrate PrincipalInfo rows with batch-loaded alternate URIs and group members."""
+    if not rows:
+        return []
+    user_ids = [row["user_id"] for row in rows]
+    placeholders = ",".join("?" for _ in user_ids)
+    alt_by_user: dict[str, list[str]] = {}
+    async with conn.execute(
+        f"""
+        SELECT user_id, uri
+        FROM principal_alternate_uris
+        WHERE user_id IN ({placeholders})
+        ORDER BY user_id ASC, position ASC
+        """,
+        user_ids,
+    ) as cursor:
+        for alt_row in await cursor.fetchall():
+            alt_by_user.setdefault(alt_row["user_id"], []).append(alt_row["uri"])
+
+    members_by_user: dict[str, list[str]] = {}
+    async with conn.execute(
+        f"""
+        SELECT group_user_id, member_principal_path
+        FROM principal_group_members
+        WHERE group_user_id IN ({placeholders})
+        ORDER BY group_user_id ASC, member_principal_path ASC
+        """,
+        user_ids,
+    ) as cursor:
+        for mem_row in await cursor.fetchall():
+            members_by_user.setdefault(mem_row["group_user_id"], []).append(
+                mem_row["member_principal_path"]
+            )
+
+    return [
+        PrincipalInfo(
+            user_id=row["user_id"],
+            principal_path=row["principal_path"],
+            calendar_home_path=row["calendar_home_path"],
+            email=row["email"],
+            display_name=row["display_name"],
+            alternate_uris=tuple(alt_by_user.get(row["user_id"], ())),
+            group_members=tuple(members_by_user.get(row["user_id"], ())),
+        )
+        for row in rows
+    ]
 
 
 class SQLitePrincipalStore(_SQLiteBase):
@@ -54,7 +179,7 @@ class SQLitePrincipalStore(_SQLiteBase):
 
     Features:
         - Full persistence of user accounts, principal paths, calendar home paths,
-          emails, and display names across server restarts.
+          emails, display names, alternate URIs, and group memberships across restarts.
         - Case-insensitive search across user_id, email, and display_name.
     """
 
@@ -68,16 +193,7 @@ class SQLitePrincipalStore(_SQLiteBase):
     async def add_principal(self, principal: PrincipalInfo) -> None:
         """Register or update a PrincipalInfo entry in persistent SQLite storage."""
         async with self._acquire(write=True) as conn:
-            await conn.execute(
-                _UPSERT_PRINCIPAL_SQL,
-                (
-                    principal.user_id,
-                    _normalize_principal_path(principal.principal_path),
-                    principal.calendar_home_path,
-                    principal.email,
-                    principal.display_name,
-                ),
-            )
+            await _upsert_principal(conn, principal)
 
     async def get_principal(self, user_id: str) -> PrincipalInfo:
         """Resolve PrincipalInfo by user_id."""
@@ -92,7 +208,7 @@ class SQLitePrincipalStore(_SQLiteBase):
             ) as cursor:
                 row = await cursor.fetchone()
             if row is not None:
-                return _row_to_principal(row)
+                return (await _hydrate_principals(conn, [row]))[0]
             raise KeyError(f"Principal for user '{user_id}' not found")
 
     async def search_principals(self, match_str: str) -> list[PrincipalInfo]:
@@ -110,8 +226,8 @@ class SQLitePrincipalStore(_SQLiteBase):
                 """,
                 (pattern, pattern, pattern),
             ) as cursor:
-                rows = await cursor.fetchall()
-            return [_row_to_principal(row) for row in rows]
+                rows = list(await cursor.fetchall())
+            return await _hydrate_principals(conn, rows)
 
     async def get_principal_by_path(self, principal_path: str) -> PrincipalInfo | None:
         """Look up a registered principal by its canonical principal_path URL."""
@@ -126,4 +242,54 @@ class SQLitePrincipalStore(_SQLiteBase):
                 (target,),
             ) as cursor:
                 row = await cursor.fetchone()
-            return _row_to_principal(row) if row is not None else None
+            return (
+                (await _hydrate_principals(conn, [row]))[0] if row is not None else None
+            )
+
+    async def get_group_members(self, principal_path: str) -> list[str]:
+        """Return sorted canonical principal URLs of direct registered members (RFC 3744 §4.3)."""
+        target = _normalize_principal_path(principal_path)
+        async with self._acquire(write=False) as conn:
+            async with conn.execute(
+                """
+                SELECT member_p.principal_path
+                FROM principals g
+                JOIN principal_group_members m ON m.group_user_id = g.user_id
+                JOIN principals member_p ON member_p.principal_path = m.member_principal_path
+                WHERE g.principal_path = ?
+                ORDER BY member_p.principal_path ASC
+                """,
+                (target,),
+            ) as cursor:
+                rows = await cursor.fetchall()
+            return [row["principal_path"] for row in rows]
+
+    async def get_group_membership(self, principal_path: str) -> list[str]:
+        """Return sorted canonical principal URLs of direct groups containing this principal (RFC 3744 §4.4)."""
+        target = _normalize_principal_path(principal_path)
+        async with self._acquire(write=False) as conn:
+            async with conn.execute(
+                """
+                SELECT g.principal_path
+                FROM principal_group_members m
+                JOIN principals g ON g.user_id = m.group_user_id
+                JOIN principals member_p ON member_p.principal_path = m.member_principal_path
+                WHERE m.member_principal_path = ?
+                ORDER BY g.principal_path ASC
+                """,
+                (target,),
+            ) as cursor:
+                rows = await cursor.fetchall()
+            return [row["principal_path"] for row in rows]
+
+    async def get_recursive_group_membership(
+        self, principal_path: str
+    ) -> frozenset[str]:
+        """Return canonical principal URLs of all direct and indirect groups containing this principal."""
+        target = _normalize_principal_path(principal_path)
+        async with self._acquire(write=False) as conn:
+            async with conn.execute(
+                _RECURSIVE_GROUP_MEMBERSHIP_SQL, (target,)
+            ) as cursor:
+                rows = await cursor.fetchall()
+            return frozenset(row["principal_path"] for row in rows)

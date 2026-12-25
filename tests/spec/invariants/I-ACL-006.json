@@ -1,0 +1,536 @@
+{
+  "id": "I-ACL-006",
+  "title": "Principal DAV:alternate-URI-set, DAV:group-member-set, and DAV:group-membership Properties",
+  "scope": "RESOURCE",
+  "authority": "MUST",
+  "citations": [
+    {
+      "rfc": 3744,
+      "section": "4",
+      "line_start": 735,
+      "line_end": 739,
+      "quote": "This protocol defines the following additional properties for a principal.  Since it can be expensive for a server to retrieve access control information, the name and value of these properties SHOULD NOT be returned by a PROPFIND allprop request (as defined in Section 12.14.1 of [RFC2518])."
+    },
+    {
+      "rfc": 3744,
+      "section": "4.1",
+      "line_start": 743,
+      "line_end": 753,
+      "quote": "This protected property, if non-empty, contains the URIs of network resources with additional descriptive information about the principal.  This property identifies additional network resources (i.e., it contains one or more URIs) that may be consulted by a client to gain additional knowledge concerning a principal.  One expected use for this property is the storage of an LDAP [RFC2255] scheme URL.  A user-agent encountering an LDAP URL could use LDAP [RFC2251] to retrieve additional machine-readable directory information about the principal, and display that information in its user interface.  Support for this property is REQUIRED, and the value is empty if no alternate URI exists for the principal."
+    },
+    {
+      "rfc": 3744,
+      "section": "4.3",
+      "line_start": 769,
+      "line_end": 773,
+      "quote": "This property of a group principal identifies the principals that are direct members of this group.  Since a group may be a member of another group, a group may also have indirect members (i.e., the members of its direct members).  A URL in the DAV:group-member-set for a principal MUST be the DAV:principal-URL of that principal."
+    },
+    {
+      "rfc": 3744,
+      "section": "4.4",
+      "line_start": 779,
+      "line_end": 780,
+      "quote": "This protected property identifies the groups in which the principal is directly a member."
+    },
+    {
+      "rfc": 3744,
+      "section": "4.4",
+      "line_start": 791,
+      "line_end": 793,
+      "quote": "those other groups would need to be queried in order to determine the groups in which the principal is indirectly a member.  Support for this property is REQUIRED."
+    }
+  ],
+  "statement": "Every principal resource MUST expose protected DAV:alternate-URI-set (any valid URI scheme or path-absolute href, empty when unset) and protected DAV:group-membership (direct groups only, empty when unassigned); group principals expose DAV:group-member-set containing each direct member's canonical DAV:principal-URL (and matching DAV:group-membership bidirectionally); non-group principals obey NonGroupMemberSetMode; bare PROPFIND DAV:allprop obeys PrincipalGroupPropsAllpropMode; and non-principal resources do not define these properties.",
+  "rationale": "Clients and ACL tooling depend on canonical, direct-only bidirectional group links and valid alternate descriptor URIs without leaking expensive principal properties in allprop or exposing them on non-principal resources.",
+  "check": "acl_principal_group_and_alternate_uri_properties",
+  "positive_examples": [
+    {
+      "name": "group-principal-with-direct-members-and-alternate-uris",
+      "operation": {
+        "kind": "explicit_principal_props",
+        "is_group": true,
+        "expected_alternate_uris": ["ldap://dir.example.com/cn=eng", "mailto:eng@example.com"],
+        "expected_direct_members": ["/principals/alice/", "/principals/subteam/"],
+        "expected_direct_groups": ["/principals/all-staff/"],
+        "member_principal_urls": {
+          "/principals/alice/": "/principals/alice/",
+          "/principals/subteam/": "/principals/subteam/"
+        }
+      },
+      "response": {
+        "status": 207,
+        "prop_statuses": {
+          "{DAV:}alternate-URI-set": 200,
+          "{DAV:}group-member-set": 200,
+          "{DAV:}group-membership": 200
+        },
+        "prop_xml": {
+          "{DAV:}alternate-URI-set": "<D:alternate-URI-set xmlns:D=\"DAV:\"><D:href>ldap://dir.example.com/cn=eng</D:href><D:href>mailto:eng@example.com</D:href></D:alternate-URI-set>",
+          "{DAV:}group-member-set": "<D:group-member-set xmlns:D=\"DAV:\"><D:href>/principals/alice/</D:href><D:href>/principals/subteam/</D:href></D:group-member-set>",
+          "{DAV:}group-membership": "<D:group-membership xmlns:D=\"DAV:\"><D:href>/principals/all-staff/</D:href></D:group-membership>"
+        }
+      }
+    },
+    {
+      "name": "non-group-principal-empty-member-set-default-policy",
+      "policy_modes": {
+        "non_group_member_set_mode": "EMPTY_ON_NON_GROUP"
+      },
+      "operation": {
+        "kind": "explicit_principal_props",
+        "is_group": false,
+        "expected_alternate_uris": [],
+        "expected_direct_members": [],
+        "expected_direct_groups": ["/principals/subteam/"]
+      },
+      "response": {
+        "status": 207,
+        "prop_statuses": {
+          "{DAV:}alternate-URI-set": 200,
+          "{DAV:}group-member-set": 200,
+          "{DAV:}group-membership": 200
+        },
+        "prop_xml": {
+          "{DAV:}alternate-URI-set": "<D:alternate-URI-set xmlns:D=\"DAV:\"/>",
+          "{DAV:}group-member-set": "<D:group-member-set xmlns:D=\"DAV:\"/>",
+          "{DAV:}group-membership": "<D:group-membership xmlns:D=\"DAV:\"><D:href>/principals/subteam/</D:href></D:group-membership>"
+        }
+      }
+    },
+    {
+      "name": "non-group-principal-omitted-member-set-under-may-omit-policy",
+      "policy_modes": {
+        "non_group_member_set_mode": "MAY_OMIT_ON_NON_GROUP"
+      },
+      "operation": {
+        "kind": "explicit_principal_props",
+        "is_group": false,
+        "expected_alternate_uris": [],
+        "expected_direct_members": [],
+        "expected_direct_groups": []
+      },
+      "response": {
+        "status": 207,
+        "prop_statuses": {
+          "{DAV:}alternate-URI-set": 200,
+          "{DAV:}group-member-set": 404,
+          "{DAV:}group-membership": 200
+        },
+        "prop_xml": {
+          "{DAV:}alternate-URI-set": "<D:alternate-URI-set xmlns:D=\"DAV:\"/>",
+          "{DAV:}group-membership": "<D:group-membership xmlns:D=\"DAV:\"/>"
+        }
+      }
+    },
+    {
+      "name": "direct-bidirectionality-holds-across-nested-groups",
+      "operation": {
+        "kind": "direct_bidirectionality"
+      },
+      "response": {
+        "principals": {
+          "/principals/alice/": {"direct_members": [], "direct_groups": ["/principals/team/"]},
+          "/principals/team/": {"direct_members": ["/principals/alice/"], "direct_groups": ["/principals/org/"]},
+          "/principals/org/": {"direct_members": ["/principals/team/"], "direct_groups": []}
+        }
+      }
+    },
+    {
+      "name": "allprop-excludes-group-and-alternate-uri-props-under-exclude-policy",
+      "policy_modes": {
+        "principal_group_props_allprop_mode": "EXCLUDE"
+      },
+      "operation": {
+        "kind": "allprop"
+      },
+      "response": {
+        "status": 207,
+        "returned_props": ["{DAV:}resourcetype", "{DAV:}displayname"]
+      }
+    },
+    {
+      "name": "allprop-may-include-under-may-include-policy",
+      "policy_modes": {
+        "principal_group_props_allprop_mode": "MAY_INCLUDE"
+      },
+      "operation": {
+        "kind": "allprop"
+      },
+      "response": {
+        "status": 207,
+        "returned_props": ["{DAV:}resourcetype", "{DAV:}group-membership"]
+      }
+    },
+    {
+      "name": "proppatch-protected-alternate-uri-set-rejected-405-unchanged",
+      "before": {"hrefs": ["ldap://dir.example.com/cn=alice"]},
+      "operation": {"kind": "proppatch_protected", "property": "{DAV:}alternate-URI-set"},
+      "response": {"status": 405, "prop_status": null},
+      "after": {"hrefs": ["ldap://dir.example.com/cn=alice"]}
+    },
+    {
+      "name": "proppatch-protected-group-membership-rejected-207-403-unchanged",
+      "before": {"hrefs": ["/principals/team/"]},
+      "operation": {"kind": "proppatch_protected", "property": "{DAV:}group-membership"},
+      "response": {"status": 207, "prop_status": 403},
+      "after": {"hrefs": ["/principals/team/"]}
+    },
+    {
+      "name": "proppatch-group-member-set-rejected-405-unchanged",
+      "before": {"hrefs": ["/principals/alice/"]},
+      "operation": {"kind": "proppatch_group_member_set", "property": "{DAV:}group-member-set", "requested_hrefs": ["/principals/bob/"]},
+      "response": {"status": 405, "prop_status": null},
+      "after": {"hrefs": ["/principals/alice/"]}
+    },
+    {
+      "name": "proppatch-group-member-set-accepted-207-200-updated-unordered",
+      "before": {"hrefs": ["/principals/alice/"]},
+      "operation": {"kind": "proppatch_group_member_set", "property": "{DAV:}group-member-set", "requested_hrefs": ["/principals/bob/", "/principals/carol/"]},
+      "response": {"status": 207, "prop_status": 200},
+      "after": {"hrefs": ["/principals/carol/", "/principals/bob/"]}
+    },
+    {
+      "name": "non-principal-resource-returns-404-propstats",
+      "operation": {"kind": "non_principal_props"},
+      "response": {
+        "status": 207,
+        "prop_statuses": {
+          "{DAV:}alternate-URI-set": 404,
+          "{DAV:}group-member-set": 404,
+          "{DAV:}group-membership": 404
+        }
+      }
+    }
+  ],
+  "negative_examples": [
+    {
+      "name": "alternate-uri-set-missing-returns-404",
+      "operation": {
+        "kind": "explicit_principal_props",
+        "is_group": false,
+        "expected_alternate_uris": [],
+        "expected_direct_members": [],
+        "expected_direct_groups": []
+      },
+      "response": {
+        "status": 207,
+        "prop_statuses": {
+          "{DAV:}alternate-URI-set": 404,
+          "{DAV:}group-member-set": 200,
+          "{DAV:}group-membership": 200
+        },
+        "prop_xml": {
+          "{DAV:}group-member-set": "<D:group-member-set xmlns:D=\"DAV:\"/>",
+          "{DAV:}group-membership": "<D:group-membership xmlns:D=\"DAV:\"/>"
+        }
+      }
+    },
+    {
+      "name": "alternate-uri-set-invalid-whitespace-href",
+      "operation": {
+        "kind": "explicit_principal_props",
+        "is_group": false,
+        "expected_alternate_uris": ["ldap://dir.example.com/cn=alice"],
+        "expected_direct_members": [],
+        "expected_direct_groups": []
+      },
+      "response": {
+        "status": 207,
+        "prop_statuses": {
+          "{DAV:}alternate-URI-set": 200,
+          "{DAV:}group-member-set": 200,
+          "{DAV:}group-membership": 200
+        },
+        "prop_xml": {
+          "{DAV:}alternate-URI-set": "<D:alternate-URI-set xmlns:D=\"DAV:\"><D:href> ldap://dir.example.com/cn=alice </D:href></D:alternate-URI-set>",
+          "{DAV:}group-member-set": "<D:group-member-set xmlns:D=\"DAV:\"/>",
+          "{DAV:}group-membership": "<D:group-membership xmlns:D=\"DAV:\"/>"
+        }
+      }
+    },
+    {
+      "name": "alternate-uri-set-duplicate-uri",
+      "operation": {
+        "kind": "explicit_principal_props",
+        "is_group": false,
+        "expected_alternate_uris": ["ldap://dir.example.com/cn=alice"],
+        "expected_direct_members": [],
+        "expected_direct_groups": []
+      },
+      "response": {
+        "status": 207,
+        "prop_statuses": {
+          "{DAV:}alternate-URI-set": 200,
+          "{DAV:}group-member-set": 200,
+          "{DAV:}group-membership": 200
+        },
+        "prop_xml": {
+          "{DAV:}alternate-URI-set": "<D:alternate-URI-set xmlns:D=\"DAV:\"><D:href>ldap://dir.example.com/cn=alice</D:href><D:href>ldap://dir.example.com/cn=alice</D:href></D:alternate-URI-set>",
+          "{DAV:}group-member-set": "<D:group-member-set xmlns:D=\"DAV:\"/>",
+          "{DAV:}group-membership": "<D:group-membership xmlns:D=\"DAV:\"/>"
+        }
+      }
+    },
+    {
+      "name": "alternate-uri-set-relative-non-scheme-uri",
+      "operation": {
+        "kind": "explicit_principal_props",
+        "is_group": false,
+        "expected_alternate_uris": ["relative/path"],
+        "expected_direct_members": [],
+        "expected_direct_groups": []
+      },
+      "response": {
+        "status": 207,
+        "prop_statuses": {
+          "{DAV:}alternate-URI-set": 200,
+          "{DAV:}group-member-set": 200,
+          "{DAV:}group-membership": 200
+        },
+        "prop_xml": {
+          "{DAV:}alternate-URI-set": "<D:alternate-URI-set xmlns:D=\"DAV:\"><D:href>relative/path</D:href></D:alternate-URI-set>",
+          "{DAV:}group-member-set": "<D:group-member-set xmlns:D=\"DAV:\"/>",
+          "{DAV:}group-membership": "<D:group-membership xmlns:D=\"DAV:\"/>"
+        }
+      }
+    },
+    {
+      "name": "group-membership-missing-returns-404",
+      "operation": {
+        "kind": "explicit_principal_props",
+        "is_group": false,
+        "expected_alternate_uris": [],
+        "expected_direct_members": [],
+        "expected_direct_groups": []
+      },
+      "response": {
+        "status": 207,
+        "prop_statuses": {
+          "{DAV:}alternate-URI-set": 200,
+          "{DAV:}group-member-set": 200,
+          "{DAV:}group-membership": 404
+        },
+        "prop_xml": {
+          "{DAV:}alternate-URI-set": "<D:alternate-URI-set xmlns:D=\"DAV:\"/>",
+          "{DAV:}group-member-set": "<D:group-member-set xmlns:D=\"DAV:\"/>"
+        }
+      }
+    },
+    {
+      "name": "group-membership-leaks-indirect-group",
+      "operation": {
+        "kind": "explicit_principal_props",
+        "is_group": false,
+        "expected_alternate_uris": [],
+        "expected_direct_members": [],
+        "expected_direct_groups": ["/principals/team/"]
+      },
+      "response": {
+        "status": 207,
+        "prop_statuses": {
+          "{DAV:}alternate-URI-set": 200,
+          "{DAV:}group-member-set": 200,
+          "{DAV:}group-membership": 200
+        },
+        "prop_xml": {
+          "{DAV:}alternate-URI-set": "<D:alternate-URI-set xmlns:D=\"DAV:\"/>",
+          "{DAV:}group-member-set": "<D:group-member-set xmlns:D=\"DAV:\"/>",
+          "{DAV:}group-membership": "<D:group-membership xmlns:D=\"DAV:\"><D:href>/principals/team/</D:href><D:href>/principals/org/</D:href></D:group-membership>"
+        }
+      }
+    },
+    {
+      "name": "group-member-set-missing-on-group-returns-404",
+      "operation": {
+        "kind": "explicit_principal_props",
+        "is_group": true,
+        "expected_alternate_uris": [],
+        "expected_direct_members": ["/principals/alice/"],
+        "expected_direct_groups": []
+      },
+      "response": {
+        "status": 207,
+        "prop_statuses": {
+          "{DAV:}alternate-URI-set": 200,
+          "{DAV:}group-member-set": 404,
+          "{DAV:}group-membership": 200
+        },
+        "prop_xml": {
+          "{DAV:}alternate-URI-set": "<D:alternate-URI-set xmlns:D=\"DAV:\"/>",
+          "{DAV:}group-membership": "<D:group-membership xmlns:D=\"DAV:\"/>"
+        }
+      }
+    },
+    {
+      "name": "group-member-set-uses-non-canonical-member-url-isolated",
+      "operation": {
+        "kind": "explicit_principal_props",
+        "is_group": true,
+        "expected_alternate_uris": [],
+        "expected_direct_members": ["/aliases/alice/"],
+        "expected_direct_groups": [],
+        "member_principal_urls": {
+          "/aliases/alice/": "/principals/alice/"
+        }
+      },
+      "response": {
+        "status": 207,
+        "prop_statuses": {
+          "{DAV:}alternate-URI-set": 200,
+          "{DAV:}group-member-set": 200,
+          "{DAV:}group-membership": 200
+        },
+        "prop_xml": {
+          "{DAV:}alternate-URI-set": "<D:alternate-URI-set xmlns:D=\"DAV:\"/>",
+          "{DAV:}group-member-set": "<D:group-member-set xmlns:D=\"DAV:\"><D:href>/aliases/alice/</D:href></D:group-member-set>",
+          "{DAV:}group-membership": "<D:group-membership xmlns:D=\"DAV:\"/>"
+        }
+      }
+    },
+    {
+      "name": "group-member-set-contains-duplicate-href",
+      "operation": {
+        "kind": "explicit_principal_props",
+        "is_group": true,
+        "expected_alternate_uris": [],
+        "expected_direct_members": ["/principals/alice/"],
+        "expected_direct_groups": []
+      },
+      "response": {
+        "status": 207,
+        "prop_statuses": {
+          "{DAV:}alternate-URI-set": 200,
+          "{DAV:}group-member-set": 200,
+          "{DAV:}group-membership": 200
+        },
+        "prop_xml": {
+          "{DAV:}alternate-URI-set": "<D:alternate-URI-set xmlns:D=\"DAV:\"/>",
+          "{DAV:}group-member-set": "<D:group-member-set xmlns:D=\"DAV:\"><D:href>/principals/alice/</D:href><D:href>/principals/alice/</D:href></D:group-member-set>",
+          "{DAV:}group-membership": "<D:group-membership xmlns:D=\"DAV:\"/>"
+        }
+      }
+    },
+    {
+      "name": "non-group-member-set-non-empty",
+      "policy_modes": {
+        "non_group_member_set_mode": "EMPTY_ON_NON_GROUP"
+      },
+      "operation": {
+        "kind": "explicit_principal_props",
+        "is_group": false,
+        "expected_alternate_uris": [],
+        "expected_direct_members": [],
+        "expected_direct_groups": []
+      },
+      "response": {
+        "status": 207,
+        "prop_statuses": {
+          "{DAV:}alternate-URI-set": 200,
+          "{DAV:}group-member-set": 200,
+          "{DAV:}group-membership": 200
+        },
+        "prop_xml": {
+          "{DAV:}alternate-URI-set": "<D:alternate-URI-set xmlns:D=\"DAV:\"/>",
+          "{DAV:}group-member-set": "<D:group-member-set xmlns:D=\"DAV:\"><D:href>/principals/bob/</D:href></D:group-member-set>",
+          "{DAV:}group-membership": "<D:group-membership xmlns:D=\"DAV:\"/>"
+        }
+      }
+    },
+    {
+      "name": "non-group-member-set-404-fails-empty-policy",
+      "policy_modes": {
+        "non_group_member_set_mode": "EMPTY_ON_NON_GROUP"
+      },
+      "operation": {
+        "kind": "explicit_principal_props",
+        "is_group": false,
+        "expected_alternate_uris": [],
+        "expected_direct_members": [],
+        "expected_direct_groups": []
+      },
+      "response": {
+        "status": 207,
+        "prop_statuses": {
+          "{DAV:}alternate-URI-set": 200,
+          "{DAV:}group-member-set": 404,
+          "{DAV:}group-membership": 200
+        },
+        "prop_xml": {
+          "{DAV:}alternate-URI-set": "<D:alternate-URI-set xmlns:D=\"DAV:\"/>",
+          "{DAV:}group-membership": "<D:group-membership xmlns:D=\"DAV:\"/>"
+        }
+      }
+    },
+    {
+      "name": "direct-bidirectionality-missing-reverse-membership",
+      "operation": {"kind": "direct_bidirectionality"},
+      "response": {
+        "principals": {
+          "/principals/alice/": {"direct_members": [], "direct_groups": []},
+          "/principals/team/": {"direct_members": ["/principals/alice/"], "direct_groups": []}
+        }
+      }
+    },
+    {
+      "name": "direct-bidirectionality-missing-reverse-member-set",
+      "operation": {"kind": "direct_bidirectionality"},
+      "response": {
+        "principals": {
+          "/principals/alice/": {"direct_members": [], "direct_groups": ["/principals/team/"]},
+          "/principals/team/": {"direct_members": [], "direct_groups": []}
+        }
+      }
+    },
+    {
+      "name": "allprop-leaks-group-membership-under-exclude-policy",
+      "policy_modes": {
+        "principal_group_props_allprop_mode": "EXCLUDE"
+      },
+      "operation": {"kind": "allprop"},
+      "response": {
+        "status": 207,
+        "returned_props": ["{DAV:}resourcetype", "{DAV:}group-membership"]
+      }
+    },
+    {
+      "name": "proppatch-protected-alternate-uri-set-succeeds-207-200",
+      "before": {"hrefs": ["ldap://dir.example.com/cn=alice"]},
+      "operation": {"kind": "proppatch_protected", "property": "{DAV:}alternate-URI-set"},
+      "response": {"status": 207, "prop_status": 200},
+      "after": {"hrefs": ["ldap://dir.example.com/cn=hijack"]}
+    },
+    {
+      "name": "proppatch-group-member-set-rejected-but-mutated",
+      "before": {"hrefs": ["/principals/alice/"]},
+      "operation": {"kind": "proppatch_group_member_set", "property": "{DAV:}group-member-set", "requested_hrefs": ["/principals/bob/"]},
+      "response": {"status": 405, "prop_status": null},
+      "after": {"hrefs": ["/principals/bob/"]}
+    },
+    {
+      "name": "proppatch-group-member-set-accepted-without-persisting",
+      "before": {"hrefs": ["/principals/alice/"]},
+      "operation": {"kind": "proppatch_group_member_set", "property": "{DAV:}group-member-set", "requested_hrefs": ["/principals/bob/"]},
+      "response": {"status": 207, "prop_status": 200},
+      "after": {"hrefs": ["/principals/alice/"]}
+    },
+    {
+      "name": "proppatch-group-member-set-unexpected-200-status",
+      "before": {"hrefs": ["/principals/alice/"]},
+      "operation": {"kind": "proppatch_group_member_set", "property": "{DAV:}group-member-set", "requested_hrefs": ["/principals/bob/"]},
+      "response": {"status": 200, "prop_status": null},
+      "after": {"hrefs": ["/principals/bob/"]}
+    },
+    {
+      "name": "non-principal-resource-exposes-group-membership-200",
+      "operation": {"kind": "non_principal_props"},
+      "response": {
+        "status": 207,
+        "prop_statuses": {
+          "{DAV:}alternate-URI-set": 404,
+          "{DAV:}group-member-set": 404,
+          "{DAV:}group-membership": 200
+        }
+      }
+    }
+  ]
+}

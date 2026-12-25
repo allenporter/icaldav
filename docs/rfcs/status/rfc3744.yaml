@@ -33,10 +33,11 @@ sections:
     title: "Principal Group & Alternate URI Properties (§4.1, §4.3, §4.4)"
     requirements:
       - id: "REQ-3744-4.1-1"
-        summary: "Must expose DAV:alternate-URI-set (§4.1), DAV:group-member-set (§4.3), and DAV:group-membership (§4.4) on principal resources."
-        status: "not_implemented"
-        maturity: "not_implemented"
-        details: "Group principal membership expansion and alternate-URI-set properties are not yet implemented in PrincipalStore or PROPERTY_SPECS."
+        summary: "Must expose DAV:alternate-URI-set (§4.1), DAV:group-member-set (§4.3), and DAV:group-membership (§4.4) on principal resources and match group members recursively in ACL evaluation (§2, §5.5.1)."
+        status: "implemented"
+        maturity: "production_grade"
+        invariants: ["I-ACL-006", "I-ACL-007"]
+        details: "PrincipalInfo and SQLite schema v2 store alternate URIs and direct group member principal URLs; PrincipalStore resolves direct members, direct membership, and cycle-safe recursive membership. PROPERTY_SPECS exposes all three properties on principal resources (excluded from allprop, 404 on non-principals), and ACL evaluation matches direct and transitive group members for DAV:href, DAV:property (currently DAV:owner only; other properties fail closed), DAV:self, and DAV:invert; verified by I-ACL-006 and I-ACL-007."
 
   - id: "4.2"
     title: "DAV:principal-URL Property"
@@ -126,8 +127,8 @@ sections:
         summary: "Must evaluate ACEs in first-match order, enforce required privileges with 403 <DAV:need-privileges>, preserve ACLs on MOVE, reset ACLs on COPY, and advertise access-control in OPTIONS."
         status: "partially_implemented"
         maturity: "prototype"
-        invariants: ["I-ACL-004"]
-        details: "Fail-closed first-match evaluation, 403 <DAV:need-privileges>, MOVE ACL preservation (§7.3), and COPY ACL reset (§7.4) are implemented; OPTIONS omits DAV:read enforcement (§3.1) and DAV: access-control is advertised before all MUST-level RFC 3744 features are complete (§7.2)."
+        invariants: ["I-ACL-004", "I-ACL-007"]
+        details: "Fail-closed first-match evaluation with recursive group membership (§2, §5.5.1), 403 <DAV:need-privileges>, MOVE ACL preservation (§7.3), and COPY ACL reset (§7.4) are implemented; OPTIONS omits DAV:read enforcement (§3.1) and DAV: access-control is advertised before all MUST-level RFC 3744 features are complete (§7.2)."
 
   - id: "8.1"
     covers: ["8.1.1", "10"]

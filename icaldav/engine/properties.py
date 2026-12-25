@@ -206,6 +206,7 @@ def _resolve_current_user_privilege_set(ctx: ResourceTarget) -> list[PropertyTag
     return evaluate_privileges(
         aces,
         current_principal_href=ctx.principal_path,
+        principal_groups=ctx.principal_groups,
         owner_href=ctx.owner_href or None,
         resource_href=ctx.href,
     )
@@ -236,6 +237,24 @@ def _resolve_displayname(ctx: ResourceTarget) -> str | None:
 def _resolve_principal_url(ctx: ResourceTarget) -> str | None:
     subject = _principal_subject(ctx)
     return subject.principal_path if subject else None
+
+
+def _resolve_alternate_uri_set(ctx: ResourceTarget) -> list[str] | None:
+    if ctx.kind != ResourceKind.PRINCIPAL or ctx.target_principal is None:
+        return None
+    return list(ctx.target_principal.alternate_uris)
+
+
+def _resolve_group_member_set(ctx: ResourceTarget) -> list[str] | None:
+    if ctx.kind != ResourceKind.PRINCIPAL or ctx.target_principal is None:
+        return None
+    return list(ctx.target_group_members)
+
+
+def _resolve_group_membership(ctx: ResourceTarget) -> list[str] | None:
+    if ctx.kind != ResourceKind.PRINCIPAL or ctx.target_principal is None:
+        return None
+    return list(ctx.target_group_membership)
 
 
 def _resolve_calendar_home_set(ctx: ResourceTarget) -> str | None:
@@ -283,6 +302,21 @@ PROPERTY_SPECS: dict[PropertyTag, PropertySpec] = {
     ),
     PropertyTag(DAV, DavProp.PRINCIPAL_URL): PropertySpec(
         resolver=_resolve_principal_url,
+        protected=True,
+    ),
+    PropertyTag(DAV, DavProp.ALTERNATE_URI_SET): PropertySpec(
+        resolver=_resolve_alternate_uri_set,
+        include_in_allprop=False,
+        protected=True,
+    ),
+    PropertyTag(DAV, DavProp.GROUP_MEMBER_SET): PropertySpec(
+        resolver=_resolve_group_member_set,
+        include_in_allprop=False,
+        protected=True,
+    ),
+    PropertyTag(DAV, DavProp.GROUP_MEMBERSHIP): PropertySpec(
+        resolver=_resolve_group_membership,
+        include_in_allprop=False,
         protected=True,
     ),
     PropertyTag(DAV, DavProp.OWNER): PropertySpec(
@@ -417,6 +451,7 @@ def _granted_privileges_for_target(
         evaluate_privileges(
             aces,
             current_principal_href=ctx.principal_path,
+            principal_groups=ctx.principal_groups,
             owner_href=ctx.owner_href or None,
             resource_href=ctx.href,
         )
@@ -644,6 +679,7 @@ async def load_calendar_resource_target(
     include_props: bool,
     include_acl: bool,
     include_locks: bool,
+    principal_groups: frozenset[str] = frozenset(),
 ) -> ResourceTarget:
     """Load requested store metadata for a calendar object resource into a ResourceTarget."""
     custom_props = await store.get_properties(res.path) if include_props else None
@@ -661,27 +697,25 @@ async def load_calendar_resource_target(
         acl=acl,
         owner_href=owner_href,
         active_locks=active_locks,
+        principal_groups=principal_groups,
     )
 
 
-async def resolve_caller_principal(
+async def resolve_caller_principal_and_groups(
     principal_store: PrincipalStore, user_id: str | None
-) -> tuple[bool, PrincipalInfo | None]:
-    """Return `(is_known, principal)` without downgrading unregistered users to anonymous."""
+) -> tuple[bool, PrincipalInfo | None, frozenset[str]]:
+    """Return `(is_known, principal, recursive_group_hrefs)` from one read snapshot."""
     if not user_id or not user_id.strip():
-        return True, None
-    try:
-        return True, await principal_store.get_principal(user_id)
-    except KeyError:
-        return False, None
-
-
-async def _safe_get_principal(
-    principal_store: PrincipalStore, user_id: str | None
-) -> PrincipalInfo | None:
-    """Look up `user_id` in `principal_store`, returning None if unauthenticated or unregistered."""
-    _, principal = await resolve_caller_principal(principal_store, user_id)
-    return principal
+        return True, None, frozenset()
+    async with principal_store.transaction(write=False):
+        try:
+            principal = await principal_store.get_principal(user_id)
+        except KeyError:
+            return False, None, frozenset()
+        groups = await principal_store.get_recursive_group_membership(
+            principal.principal_path
+        )
+    return True, principal, groups
 
 
 async def _build_collection_target(
@@ -691,6 +725,7 @@ async def _build_collection_target(
     *,
     coll_kind: CollectionKind,
     caller: PrincipalInfo | None,
+    principal_groups: frozenset[str],
     owner_href: str | None,
     max_resource_size: int | None,
     acl: tuple[AccessControlEntry, ...] | None,
@@ -711,6 +746,7 @@ async def _build_collection_target(
         acl=acl,
         owner_href=owner_href,
         active_locks=active_locks,
+        principal_groups=principal_groups,
     )
 
 
@@ -721,10 +757,13 @@ async def _load_resource_target(
     canonical_href: str,
     *,
     caller: PrincipalInfo | None,
+    principal_groups: frozenset[str],
     owner_href: str | None,
     max_resource_size: int | None,
     acl: tuple[AccessControlEntry, ...] | None,
     include_locks: bool,
+    include_group_members: bool,
+    include_group_membership: bool,
 ) -> ResourceTarget | None:
     """Classify and load a target resource, returning None when unmapped."""
     active_locks = (
@@ -738,6 +777,7 @@ async def _load_resource_target(
             acl=acl,
             owner_href=owner_href,
             active_locks=active_locks,
+            principal_groups=principal_groups,
         )
     if canonical_href == "/principals/":
         return ResourceTarget(
@@ -747,11 +787,22 @@ async def _load_resource_target(
             acl=acl,
             owner_href=owner_href,
             active_locks=active_locks,
+            principal_groups=principal_groups,
         )
     if canonical_href.startswith("/principals/"):
         target_p = await principal_store.get_principal_by_path(canonical_href)
         if target_p is None:
             return None
+        group_members = (
+            tuple(await principal_store.get_group_members(target_p.principal_path))
+            if include_group_members
+            else ()
+        )
+        group_membership = (
+            tuple(await principal_store.get_group_membership(target_p.principal_path))
+            if include_group_membership
+            else ()
+        )
         return ResourceTarget(
             href=display_href,
             kind=ResourceKind.PRINCIPAL,
@@ -760,6 +811,9 @@ async def _load_resource_target(
             acl=acl,
             owner_href=owner_href,
             active_locks=active_locks,
+            principal_groups=principal_groups,
+            target_group_members=group_members,
+            target_group_membership=group_membership,
         )
     segments = [s for s in canonical_href.strip("/").split("/") if s]
     if len(segments) == 1:
@@ -773,6 +827,7 @@ async def _load_resource_target(
             display_href,
             coll_kind=coll_kind,
             caller=caller,
+            principal_groups=principal_groups,
             owner_href=owner_href,
             max_resource_size=max_resource_size,
             acl=acl,
@@ -792,10 +847,13 @@ async def _load_resource_target(
         acl=acl,
         owner_href=owner_href,
         active_locks=active_locks,
+        principal_groups=principal_groups,
     )
 
 
 _LOCKDISCOVERY_TAG = PropertyTag(DAV, DavProp.LOCKDISCOVERY)
+_GROUP_MEMBER_SET_TAG = PropertyTag(DAV, DavProp.GROUP_MEMBER_SET)
+_GROUP_MEMBERSHIP_TAG = PropertyTag(DAV, DavProp.GROUP_MEMBERSHIP)
 
 
 async def _build_target_context(
@@ -803,11 +861,14 @@ async def _build_target_context(
     principal_store: PrincipalStore,
     href: str,
     principal: PrincipalInfo | None,
+    principal_groups: frozenset[str],
     owner_href: str | None,
     max_resource_size: int | None,
     *,
     include_locks: bool,
     include_acl: bool,
+    include_group_members: bool,
+    include_group_membership: bool,
 ) -> ResourceTarget:
     """Classify `href` and load its store metadata into a ResourceTarget."""
     canonical_href = _canonicalize_local_path(href)
@@ -820,10 +881,13 @@ async def _build_target_context(
         href,
         canonical_href,
         caller=principal,
+        principal_groups=principal_groups,
         owner_href=owner_href,
         max_resource_size=max_resource_size,
         acl=acl,
         include_locks=include_locks,
+        include_group_members=include_group_members,
+        include_group_membership=include_group_membership,
     )
     if target is None:
         raise FileNotFoundError(f"Resource not found: {href}")
@@ -840,6 +904,7 @@ async def _load_root_child_target(
     coll: CollectionPath,
     *,
     principal: PrincipalInfo | None,
+    principal_groups: frozenset[str],
     owner_href: str | None,
     max_resource_size: int | None,
     include_locks: bool,
@@ -859,6 +924,7 @@ async def _load_root_child_target(
             acl=child_acl,
             owner_href=owner_href,
             active_locks=child_locks,
+            principal_groups=principal_groups,
         )
     # Check existence before fetching ACL/locks so stale caller-supplied paths skip extra reads.
     coll_kind = await store.get_collection_kind(coll)
@@ -873,6 +939,7 @@ async def _load_root_child_target(
         child_href,
         coll_kind=coll_kind,
         caller=principal,
+        principal_groups=principal_groups,
         owner_href=owner_href,
         max_resource_size=max_resource_size,
         acl=child_acl,
@@ -885,6 +952,7 @@ async def _evaluate_root_children(
     req: PropfindRequest,
     *,
     principal: PrincipalInfo | None,
+    principal_groups: frozenset[str],
     caller_known: bool,
     owner_href: str | None,
     max_resource_size: int | None,
@@ -915,6 +983,7 @@ async def _evaluate_root_children(
             store,
             coll,
             principal=principal,
+            principal_groups=principal_groups,
             owner_href=owner_href,
             max_resource_size=max_resource_size,
             include_locks=include_locks,
@@ -937,9 +1006,6 @@ async def evaluate_propfind(
     collections: Sequence[CollectionPath] | None = None,
 ) -> WebDavMultiStatus:
     """Perform a logical WebDAV PROPFIND query against the storage layer."""
-    caller_known, principal = await resolve_caller_principal(
-        principal_store, query.user_id
-    )
     req = query.request
     include_locks = req.mode == PropfindMode.ALLPROP or (
         req.mode == PropfindMode.PROP and _LOCKDISCOVERY_TAG in req.props
@@ -947,16 +1013,31 @@ async def evaluate_propfind(
     include_acl = req.mode == PropfindMode.PROPNAME or any(
         required_privilege_for_prop(tag) != _READ_PRIV for tag in req.props
     )
-    ctx = await _build_target_context(
-        store,
-        principal_store,
-        query.href,
-        principal,
-        owner_href,
-        max_resource_size,
-        include_locks=include_locks,
-        include_acl=include_acl,
-    )
+    include_group_members = _GROUP_MEMBER_SET_TAG in req.props
+    include_group_membership = _GROUP_MEMBERSHIP_TAG in req.props
+    # Lock order is always store -> principal_store to prevent AB-BA deadlocks with handlers.
+    async with store.transaction(write=False):
+        async with principal_store.transaction(write=False):
+            (
+                caller_known,
+                principal,
+                principal_groups,
+            ) = await resolve_caller_principal_and_groups(
+                principal_store, query.user_id
+            )
+            ctx = await _build_target_context(
+                store,
+                principal_store,
+                query.href,
+                principal,
+                principal_groups,
+                owner_href,
+                max_resource_size,
+                include_locks=include_locks,
+                include_acl=include_acl,
+                include_group_members=include_group_members,
+                include_group_membership=include_group_membership,
+            )
     responses: list[WebDavResourceStatus] = [
         _evaluate_target(ctx, req, caller_known=caller_known)
     ]
@@ -967,6 +1048,7 @@ async def evaluate_propfind(
                 store,
                 req,
                 principal=principal,
+                principal_groups=principal_groups,
                 caller_known=caller_known,
                 owner_href=owner_href,
                 max_resource_size=max_resource_size,
@@ -993,6 +1075,7 @@ async def evaluate_propfind(
                 include_props=True,
                 include_acl=include_acl,
                 include_locks=include_locks,
+                principal_groups=principal_groups,
             )
             responses.append(
                 _evaluate_target(child_ctx, req, caller_known=caller_known)
@@ -1039,50 +1122,70 @@ async def evaluate_principal_search(
     owner_href: str | None = None,
 ) -> WebDavMultiStatus:
     """Search principals matching all criteria (RFC 3744 §9.4 logical AND)."""
-    caller = await _safe_get_principal(principal_store, query.user_id)
     principals: list[PrincipalInfo] = []
-
-    if not query.criteria:
-        if caller is not None:
-            principals.append(caller)
-    else:
-        active_criteria = _parse_search_criteria(query.criteria)
-        if active_criteria:
-            # SQLite search_principals uses ASCII-only COLLATE NOCASE, so non-ASCII
-            # case-folding depends on rows returned by the store query.
-            candidates: list[PrincipalInfo] | None = None
-            for criterion in active_criteria:
-                found = [
-                    p
-                    for p in await principal_store.search_principals(criterion.match)
-                    if _matches_criterion(p, criterion)
-                ]
-                if candidates is None:
-                    candidates = found
-                else:
-                    matched_paths = {p.principal_path for p in found}
-                    candidates = [
-                        p for p in candidates if p.principal_path in matched_paths
-                    ]
-                if not candidates:
-                    break
-            principals = candidates or []
-
+    responses: list[WebDavResourceStatus] = []
     search_request = PropfindRequest(mode=PropfindMode.PROP, props=tuple(query.props))
-    responses = [
-        _evaluate_target(
-            ResourceTarget(
-                href=p.principal_path,
-                kind=ResourceKind.PRINCIPAL,
-                principal=caller,
-                target_principal=p,
-                owner_href=owner_href,
-            ),
-            search_request,
-            caller_known=True,
+    async with principal_store.transaction(write=False):
+        _, caller, caller_groups = await resolve_caller_principal_and_groups(
+            principal_store, query.user_id
         )
-        for p in principals
-    ]
+        if not query.criteria:
+            if caller is not None:
+                principals.append(caller)
+        else:
+            active_criteria = _parse_search_criteria(query.criteria)
+            if active_criteria:
+                # SQLite search_principals uses ASCII-only COLLATE NOCASE, so non-ASCII
+                # case-folding depends on rows returned by the store query.
+                candidates: list[PrincipalInfo] | None = None
+                for criterion in active_criteria:
+                    found = [
+                        p
+                        for p in await principal_store.search_principals(
+                            criterion.match
+                        )
+                        if _matches_criterion(p, criterion)
+                    ]
+                    if candidates is None:
+                        candidates = found
+                    else:
+                        matched_paths = {p.principal_path for p in found}
+                        candidates = [
+                            p for p in candidates if p.principal_path in matched_paths
+                        ]
+                    if not candidates:
+                        break
+                principals = candidates or []
+
+        include_group_members = _GROUP_MEMBER_SET_TAG in query.props
+        include_group_membership = _GROUP_MEMBERSHIP_TAG in query.props
+        for p in principals:
+            group_members = (
+                tuple(await principal_store.get_group_members(p.principal_path))
+                if include_group_members
+                else ()
+            )
+            group_membership = (
+                tuple(await principal_store.get_group_membership(p.principal_path))
+                if include_group_membership
+                else ()
+            )
+            responses.append(
+                _evaluate_target(
+                    ResourceTarget(
+                        href=p.principal_path,
+                        kind=ResourceKind.PRINCIPAL,
+                        principal=caller,
+                        target_principal=p,
+                        owner_href=owner_href,
+                        principal_groups=caller_groups,
+                        target_group_members=group_members,
+                        target_group_membership=group_membership,
+                    ),
+                    search_request,
+                    caller_known=True,
+                )
+            )
     return WebDavMultiStatus(responses=responses)
 
 
@@ -1138,10 +1241,13 @@ class _ExpandState:
     principal_store: PrincipalStore
     caller_known: bool
     caller: PrincipalInfo | None
+    caller_groups: frozenset[str]
     owner_href: str | None
     max_resource_size: int | None
     origin: tuple[str, str, int] | None
     include_locks: bool = False
+    include_group_members: bool = False
+    include_group_membership: bool = False
     expansions: int = 0
     acl_cache: dict[str, tuple[AccessControlEntry, ...] | None] = field(
         default_factory=dict
@@ -1176,6 +1282,7 @@ class _ExpandState:
                 current_principal_href=(
                     self.caller.principal_path if self.caller else None
                 ),
+                principal_groups=self.caller_groups,
                 owner_href=self.owner_href,
                 resource_href=canonical_href,
             )
@@ -1194,10 +1301,13 @@ class _ExpandState:
             canonical_href,
             canonical_href,
             caller=self.caller,
+            principal_groups=self.caller_groups,
             owner_href=self.owner_href,
             max_resource_size=self.max_resource_size,
             acl=acl,
             include_locks=self.include_locks,
+            include_group_members=self.include_group_members,
+            include_group_membership=self.include_group_membership,
         )
         self.target_cache[canonical_href] = target
         return target
@@ -1344,16 +1454,19 @@ async def _evaluate_expand_member(
         acl=await state.get_acl(res.href),
         owner_href=state.owner_href,
         active_locks=child_locks,
+        principal_groups=state.caller_groups,
     )
     return await _evaluate_expand_target(
         state, res.href, res.href, child_ctx, specs, {}, frozenset()
     )
 
 
-def _specs_request_lockdiscovery(specs: Sequence[PropertyExpandSpec]) -> bool:
-    """Return True if `DAV:lockdiscovery` appears anywhere in the expand-property tree."""
+def _specs_contain_tag(
+    specs: Sequence[PropertyExpandSpec], target_tag: PropertyTag
+) -> bool:
+    """Return True if `target_tag` appears anywhere in the expand-property tree."""
     return any(
-        spec.tag == _LOCKDISCOVERY_TAG or _specs_request_lockdiscovery(spec.children)
+        spec.tag == target_tag or _specs_contain_tag(spec.children, target_tag)
         for spec in specs
     )
 
@@ -1369,69 +1482,87 @@ async def evaluate_expand_property(
     resources: Sequence[CalendarResource] | None = None,
 ) -> WebDavMultiStatus:
     """Evaluate an RFC 3253 §3.8 `DAV:expand-property` REPORT with per-target ACL checks."""
-    caller_known, caller = await resolve_caller_principal(
-        principal_store, query.user_id
-    )
     canonical_href = _canonicalize_local_path(query.href)
     if canonical_href is None:
         raise FileNotFoundError(f"Resource not found: {query.href}")
 
-    state = _ExpandState(
-        store=store,
-        principal_store=principal_store,
-        caller_known=caller_known,
-        caller=caller,
-        owner_href=owner_href,
-        max_resource_size=max_resource_size,
-        origin=origin,
-        include_locks=_specs_request_lockdiscovery(query.properties),
-    )
-    top_granted = await state.granted_privileges(canonical_href)
-    if not query.properties and _READ_PRIV not in top_granted:
-        return WebDavMultiStatus(
-            responses=[WebDavResourceStatus(href=query.href, status_code=403)]
-        )
-    permitted, forbidden = _partition_specs_by_privilege(query.properties, top_granted)
-    if query.properties and not permitted:
-        return WebDavMultiStatus(
-            responses=[
-                WebDavResourceStatus(
-                    href=query.href,
-                    propstats=[PropstatBlock(status_code=403, properties=forbidden)],
+    # Lock order is always store -> principal_store to prevent AB-BA deadlocks with handlers.
+    async with store.transaction(write=False):
+        async with principal_store.transaction(write=False):
+            (
+                caller_known,
+                caller,
+                caller_groups,
+            ) = await resolve_caller_principal_and_groups(
+                principal_store, query.user_id
+            )
+            state = _ExpandState(
+                store=store,
+                principal_store=principal_store,
+                caller_known=caller_known,
+                caller=caller,
+                caller_groups=caller_groups,
+                owner_href=owner_href,
+                max_resource_size=max_resource_size,
+                origin=origin,
+                include_locks=_specs_contain_tag(query.properties, _LOCKDISCOVERY_TAG),
+                include_group_members=_specs_contain_tag(
+                    query.properties, _GROUP_MEMBER_SET_TAG
+                ),
+                include_group_membership=_specs_contain_tag(
+                    query.properties, _GROUP_MEMBERSHIP_TAG
+                ),
+            )
+            top_granted = await state.granted_privileges(canonical_href)
+            if not query.properties and _READ_PRIV not in top_granted:
+                return WebDavMultiStatus(
+                    responses=[WebDavResourceStatus(href=query.href, status_code=403)]
+                )
+            permitted, forbidden = _partition_specs_by_privilege(
+                query.properties, top_granted
+            )
+            if query.properties and not permitted:
+                return WebDavMultiStatus(
+                    responses=[
+                        WebDavResourceStatus(
+                            href=query.href,
+                            propstats=[
+                                PropstatBlock(status_code=403, properties=forbidden)
+                            ],
+                        )
+                    ]
+                )
+
+            target = await state.load_target(canonical_href)
+            if target is None:
+                raise FileNotFoundError(f"Resource not found: {query.href}")
+
+            responses = [
+                await _evaluate_expand_target(
+                    state,
+                    query.href,
+                    canonical_href,
+                    target,
+                    permitted,
+                    forbidden,
+                    frozenset(),
                 )
             ]
-        )
 
-    target = await state.load_target(canonical_href)
-    if target is None:
-        raise FileNotFoundError(f"Resource not found: {query.href}")
-
-    responses = [
-        await _evaluate_expand_target(
-            state,
-            query.href,
-            canonical_href,
-            target,
-            permitted,
-            forbidden,
-            frozenset(),
-        )
-    ]
-
-    if query.depth > 0 and target.kind == ResourceKind.CALENDAR:
-        child_list = (
-            await store.get_resources(CollectionPath.parse(canonical_href))
-            if resources is None
-            else resources
-        )
-        required_privs = required_privileges_for_props(
-            [s.tag for s in query.properties]
-        )
-        for res in child_list:
-            entry = await _evaluate_expand_member(
-                state, res, query.properties, required_privs
-            )
-            if entry is not None:
-                responses.append(entry)
+            if query.depth > 0 and target.kind == ResourceKind.CALENDAR:
+                child_list = (
+                    await store.get_resources(CollectionPath.parse(canonical_href))
+                    if resources is None
+                    else resources
+                )
+                required_privs = required_privileges_for_props(
+                    [s.tag for s in query.properties]
+                )
+                for res in child_list:
+                    entry = await _evaluate_expand_member(
+                        state, res, query.properties, required_privs
+                    )
+                    if entry is not None:
+                        responses.append(entry)
 
     return WebDavMultiStatus(responses=responses)

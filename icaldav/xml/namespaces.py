@@ -55,6 +55,15 @@ class DavProp(StrEnum):
     PRINCIPAL_URL = "principal-URL"
     """Canonical principal URL for WebDAV access control verification. RFC 3744 §4.2."""
 
+    ALTERNATE_URI_SET = "alternate-URI-set"
+    """Additional URIs describing a principal resource. RFC 3744 §4.1."""
+
+    GROUP_MEMBER_SET = "group-member-set"
+    """Direct member principal URLs of a group principal. RFC 3744 §4.3."""
+
+    GROUP_MEMBERSHIP = "group-membership"
+    """Direct group principal URLs containing a principal. RFC 3744 §4.4."""
+
     PRINCIPAL = "principal"
     """Identifies resource entity as a WebDAV Principal. RFC 3744 §4.1."""
 
