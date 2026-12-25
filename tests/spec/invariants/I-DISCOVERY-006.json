@@ -42,14 +42,16 @@
         "expected_methods": ["PROPFIND", "PROPFIND"],
         "expected_depths": ["0", "0"],
         "expected_target": "http://example.com/dav/",
-        "expected_auth_headers": ["Basic dXNlcjpwYXNz", "Basic dXNlcjpwYXNz"]
+        "expected_auth_headers": ["Basic dXNlcjpwYXNz", "Basic dXNlcjpwYXNz"],
+        "expected_result": "http://example.com/principals/alice/"
       },
       "response": {
         "succeeded": true,
         "observed_methods": ["PROPFIND", "PROPFIND"],
         "observed_depths": ["0", "0"],
         "followed_target": "http://example.com/dav/",
-        "observed_auth_headers": ["Basic dXNlcjpwYXNz", "Basic dXNlcjpwYXNz"]
+        "observed_auth_headers": ["Basic dXNlcjpwYXNz", "Basic dXNlcjpwYXNz"],
+        "result": "http://example.com/principals/alice/"
       }
     },
     {
@@ -230,6 +232,25 @@
         "observed_depths": ["0", "0", "0"],
         "followed_target": "http://a.example.com/dav/",
         "observed_auth_headers": ["Bearer secret", null, "Bearer secret"]
+      }
+    },
+    {
+      "name": "redirect-returns-wrong-discovery-result",
+      "operation": {
+        "kind": "follow_discovery_redirects",
+        "expected_methods": ["PROPFIND", "PROPFIND"],
+        "expected_depths": ["0", "0"],
+        "expected_target": "http://example.com/dav/",
+        "expected_auth_headers": [null, null],
+        "expected_result": "http://example.com/principals/alice/"
+      },
+      "response": {
+        "succeeded": true,
+        "observed_methods": ["PROPFIND", "PROPFIND"],
+        "observed_depths": ["0", "0"],
+        "followed_target": "http://example.com/dav/",
+        "observed_auth_headers": [null, null],
+        "result": "http://example.com/principals/bob/"
       }
     },
     {

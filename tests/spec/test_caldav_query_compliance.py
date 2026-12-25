@@ -1377,33 +1377,24 @@ async def test_i_query_006_param_filter_text_match_collations(
 
 @pytest.mark.spec_invariant("I-QUERY-006")
 @pytest.mark.parametrize(
-    ("collation", "prop_filter_xml"),
+    "prop_filter_xml",
     [
-        (
-            "i;unicode-casemap",
-            '<C:prop-filter name="SUMMARY">'
-            '<C:text-match collation="i;unicode-casemap">Test</C:text-match>'
-            "</C:prop-filter>",
-        ),
-        (
-            "i;*",
-            '<C:prop-filter name="SUMMARY">'
-            '<C:text-match collation="i;*">Test</C:text-match>'
-            "</C:prop-filter>",
-        ),
-        (
-            "i;bogus-collation",
-            '<C:prop-filter name="ATTENDEE">'
-            '<C:param-filter name="CN">'
-            '<C:text-match collation="i;bogus-collation">Alice</C:text-match>'
-            "</C:param-filter>"
-            "</C:prop-filter>",
-        ),
+        '<C:prop-filter name="SUMMARY">'
+        '<C:text-match collation="i;unicode-casemap">Test</C:text-match>'
+        "</C:prop-filter>",
+        '<C:prop-filter name="SUMMARY">'
+        '<C:text-match collation="i;*">Test</C:text-match>'
+        "</C:prop-filter>",
+        '<C:prop-filter name="ATTENDEE">'
+        '<C:param-filter name="CN">'
+        '<C:text-match collation="i;bogus-collation">Alice</C:text-match>'
+        "</C:param-filter>"
+        "</C:prop-filter>",
     ],
     ids=["prop-unicode-casemap", "prop-wildcard-forbidden", "param-bogus-collation"],
 )
 async def test_i_query_006_unsupported_collation_rejected(
-    bridge: CalDavWireBridge, collation: str, prop_filter_xml: str
+    bridge: CalDavWireBridge, prop_filter_xml: str
 ) -> None:
     """I-QUERY-006: unsupported or wildcard collations return 403/409 <DAV:error><CALDAV:supported-collation/>."""
     assert (await bridge.request("MKCALENDAR", "/work/")).status == 201
@@ -1427,7 +1418,7 @@ async def test_i_query_006_unsupported_collation_rejected(
         evaluate_raw(
             "query_text_match_collations",
             policy=ICALDAV_SERVER_POLICY,
-            operation={"kind": "unsupported_collation", "collation": collation},
+            operation={"kind": "unsupported_collation"},
             response={"status": rep.status, "body": rep.body},
         )
         == []
@@ -3876,8 +3867,6 @@ async def test_i_query_011_acl_and_text_match_consistency(
                 policy=ICALDAV_SERVER_POLICY,
                 operation={
                     "kind": "collation_match",
-                    "collation": collation,
-                    "negate_condition": False,
                     "expected_hrefs": ["/cal/ev.ics"],
                 },
                 response={
@@ -3902,10 +3891,7 @@ async def test_i_query_011_acl_and_text_match_consistency(
         evaluate_raw(
             "query_text_match_collations",
             policy=ICALDAV_SERVER_POLICY,
-            operation={
-                "kind": "unsupported_collation",
-                "collation": "i;unicode-casemap",
-            },
+            operation={"kind": "unsupported_collation"},
             response={"status": rep_bad.status, "body": rep_bad.body},
         )
         == []
