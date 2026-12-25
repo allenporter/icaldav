@@ -3351,6 +3351,7 @@ def _prop_200_tags(entry: VerbatimMultiStatusEntry) -> list[str]:
     ]
 
 
+@pytest.mark.spec_invariant("I-QUERY-011")
 @pytest.mark.parametrize(
     "target_path", ["/cal/", "/cal/ev.ics"], ids=["calendar", "resource"]
 )
@@ -3402,6 +3403,7 @@ async def test_i_query_011_supported_collation_set_advertised(
     assert collations == ["i;ascii-casemap", "i;octet"]
 
 
+@pytest.mark.spec_invariant("I-QUERY-011")
 @pytest.mark.parametrize(
     "target_path",
     ["/", "/principals/", "/principals/user/", "/ordinary/"],
@@ -3436,6 +3438,7 @@ async def test_i_query_011_non_text_match_resources(
     )
 
 
+@pytest.mark.spec_invariant("I-QUERY-011")
 async def test_i_query_011_depth_one_allprop_include_propname_and_report_prop(
     bridge: CalDavWireBridge,
 ) -> None:
@@ -3598,6 +3601,7 @@ async def test_i_query_011_depth_one_allprop_include_propname_and_report_prop(
     )
 
 
+@pytest.mark.spec_invariant("I-QUERY-011")
 @pytest.mark.parametrize(
     ("target", "expected_after_status"),
     [("/cal/", 200), ("/cal/ev.ics", 200), ("/ordinary/", 404)],
@@ -3675,6 +3679,7 @@ async def test_i_query_011_protected_against_proppatch(
         assert p_errs == [_CANNOT_MODIFY_PROTECTED_TAG]
 
 
+@pytest.mark.spec_invariant("I-QUERY-011")
 async def test_i_query_011_mkcalendar_rejects_supported_collation_set(
     bridge: CalDavWireBridge,
 ) -> None:
@@ -3714,6 +3719,7 @@ async def test_i_query_011_mkcalendar_rejects_supported_collation_set(
     assert mk_errs == [_CANNOT_MODIFY_PROTECTED_TAG]
 
 
+@pytest.mark.spec_invariant("I-QUERY-011")
 async def test_i_query_011_acl_and_text_match_consistency(
     multi_user_bridge: CalDavWireBridge,
 ) -> None:
