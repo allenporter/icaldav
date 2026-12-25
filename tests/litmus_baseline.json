@@ -1,25 +1,26 @@
 {
-  "litmus_version": "litmus 0.13",
+  "litmus_version": "litmus 0.17",
   "suites": {
     "basic": {
       "run": 14,
-      "passed": 12,
-      "failed": 2,
+      "passed": 11,
+      "failed": 3,
       "skipped": 2,
       "warnings": 0,
       "failed_tests": [
-        "3. put_get",
-        "4. put_get_utf8_segment"
+        "2. put_get",
+        "3. put_get_utf8_segment",
+        "5. put_location"
       ]
     },
     "copymove": {
-      "run": 10,
-      "passed": 5,
+      "run": 9,
+      "passed": 4,
       "failed": 5,
-      "skipped": 3,
+      "skipped": 4,
       "warnings": 0,
       "failed_tests": [
-        "2. copy_init",
+        "1. copy_init",
         "7. copy_coll",
         "8. copy_shallow",
         "9. move",
@@ -27,31 +28,31 @@
       ]
     },
     "props": {
-      "run": 12,
-      "passed": 9,
+      "run": 11,
+      "passed": 8,
       "failed": 3,
-      "skipped": 18,
+      "skipped": 22,
       "warnings": 0,
       "failed_tests": [
-        "5. propinit",
-        "25. propinit",
-        "26. propmanyns"
+        "4. propinit",
+        "27. propinit",
+        "29. propmanyns"
       ]
     },
     "locks": {
-      "run": 18,
-      "passed": 11,
+      "run": 17,
+      "passed": 10,
       "failed": 7,
       "skipped": 23,
       "warnings": 4,
       "failed_tests": [
-        "5. put",
-        "6. lock_excl",
-        "23. lock_shared",
-        "32. lock_collection",
-        "33. owner_modify",
-        "36. indirect_refresh",
-        "38. unmapped_lock"
+        "4. put",
+        "5. lock_excl",
+        "22. lock_shared",
+        "31. lock_collection",
+        "32. owner_modify",
+        "35. indirect_refresh",
+        "37. unmapped_lock"
       ]
     },
     "http": {
