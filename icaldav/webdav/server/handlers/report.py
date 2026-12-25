@@ -1,0 +1,340 @@
+"""Server REPORT handler with extension registry, RFC 6578 sync, and RFC 3744 principal reports."""
+
+from __future__ import annotations
+
+from aiohttp import web
+
+from icaldav.webdav.engine.models import (
+    AclPrincipalPropSetQuery,
+    PrincipalMatchQuery,
+    PrincipalSearchQuery,
+    WebDavMultiStatus,
+    WebDavResourceStatus,
+    WebDavSyncQuery,
+)
+from icaldav.webdav.engine.principal_reports import (
+    SEARCHABLE_PRINCIPAL_PROPERTY_DESCRIPTIONS,
+    UnsupportedReportError,
+    evaluate_acl_principal_prop_set,
+    evaluate_principal_match,
+    evaluate_principal_search,
+)
+from icaldav.webdav.engine.principals import resolve_caller_principal_and_groups
+from icaldav.webdav.engine.property_specs import evaluate_resource_properties
+from icaldav.webdav.engine.propfind import build_resource_target
+from icaldav.webdav.protocol import DAV, DavPrivilege
+from icaldav.webdav.server.access import (
+    canonical_target_href,
+    check_privileges,
+    current_user,
+    resolve_effective_privileges,
+    resolve_owner_href,
+    resolve_principal_tuple,
+)
+from icaldav.webdav.server.context import WebDavContext
+from icaldav.webdav.server.handlers.propfind import build_propfind_deps
+from icaldav.webdav.server.http import (
+    REQUEST_TARGET_KEY,
+    DavHttpError,
+    dav_error_response,
+    multistatus_response,
+    parse_depth_header,
+    xml_response,
+)
+from icaldav.webdav.server.locks import evaluate_if_header
+from icaldav.webdav.store.types import (
+    CollectionPath,
+    InvalidSyncTokenError,
+    PropertyTag,
+    SyncDelta,
+    SyncLimitError,
+)
+from icaldav.webdav.xml.codec import peek_root_tag
+from icaldav.webdav.xml.namespaces import (
+    DAV_ACL_PRINCIPAL_PROP_SET,
+    DAV_PRINCIPAL_MATCH,
+    DAV_PRINCIPAL_PROPERTY_SEARCH,
+    DAV_PRINCIPAL_SEARCH_PROPERTY_SET,
+    DAV_SYNC_COLLECTION,
+)
+from icaldav.webdav.xml.principal_report import (
+    build_principal_search_property_set_xml,
+    parse_acl_principal_prop_set,
+    parse_principal_match,
+    parse_principal_property_search,
+    parse_principal_search_property_set,
+)
+from icaldav.webdav.xml.sync import parse_sync_collection_request
+
+_DEPTH_ZERO_ONLY: frozenset[str] = frozenset({"0"})
+_READ_PRIV = PropertyTag(DAV, DavPrivilege.READ)
+_READ_ACL_PRIV = PropertyTag(DAV, DavPrivilege.READ_ACL)
+
+
+class ReportHandler:
+    """Handler for WebDAV `REPORT` requests with pluggable custom report dispatch."""
+
+    def __init__(self, ctx: WebDavContext) -> None:
+        self.ctx = ctx
+        self._builtin_handlers = {
+            DAV_SYNC_COLLECTION: self._handle_sync_collection,
+            DAV_ACL_PRINCIPAL_PROP_SET: self._handle_acl_principal_prop_set,
+            DAV_PRINCIPAL_MATCH: self._handle_principal_match,
+            DAV_PRINCIPAL_PROPERTY_SEARCH: self._handle_principal_property_search,
+            DAV_PRINCIPAL_SEARCH_PROPERTY_SET: self._handle_principal_search_property_set,
+        }
+
+    def _multistatus(self, ms: WebDavMultiStatus) -> web.Response:
+        return multistatus_response(
+            ms,
+            extra_property_builder=self.ctx.extensions.property_builder,
+            extra_resource_types=self.ctx.extensions.extra_resource_types or None,
+        )
+
+    async def handle_report(self, request: web.Request) -> web.Response:
+        """Dispatch `REPORT` to registered extensions, `sync-collection`, or principal reports."""
+        body_bytes = await request.read()
+        if not body_bytes:
+            return web.Response(status=400, text="REPORT requires XML body")
+        root_tag = peek_root_tag(body_bytes)
+        if not root_tag:
+            return web.Response(status=400, text="Invalid XML")
+        if (
+            ext_handler := self.ctx.extensions.report_handlers.get(root_tag)
+        ) is not None:
+            return await ext_handler(self.ctx, request, body_bytes)
+        if (builtin := self._builtin_handlers.get(root_tag)) is not None:
+            return await builtin(request, body_bytes)
+        return dav_error_response(DAV, "supported-report")
+
+    def _parse_sync_query(
+        self, request: web.Request, body_bytes: bytes
+    ) -> WebDavSyncQuery:
+        target = request.get(REQUEST_TARGET_KEY)
+        if target is not None and not target.is_collection and not target.is_principal:
+            raise DavHttpError(
+                405, "sync-collection REPORT requires a collection target"
+            )
+        if self.ctx.sync_store is None:
+            raise DavHttpError.from_dav_error(DAV, "supported-report")
+        parse_depth_header(request, default="0", allowed=_DEPTH_ZERO_ONLY)
+        try:
+            query = parse_sync_collection_request(body_bytes)
+        except ValueError as err:
+            raise DavHttpError(400, str(err)) from err
+        if query.sync_level == "infinite":
+            raise DavHttpError.from_dav_error(DAV, "sync-traversal-supported")
+        if query.sync_level != "1":
+            raise DavHttpError(
+                400,
+                "sync-collection REPORT requires DAV:sync-level of '1' or 'infinite'",
+            )
+        return query
+
+    async def _build_sync_responses(
+        self,
+        request: web.Request,
+        delta: SyncDelta,
+        query: WebDavSyncQuery,
+        target_href: str,
+    ) -> list[WebDavResourceStatus]:
+        user_id = current_user(request)
+        owner_href = await resolve_owner_href(self.ctx)
+        principal_tuple = (
+            await resolve_principal_tuple(self.ctx, user_id)
+            if self.ctx.acl_store is not None
+            else None
+        )
+        deps = build_propfind_deps(self.ctx, owner_href)
+        _known, caller, caller_groups = await resolve_caller_principal_and_groups(
+            self.ctx.principal_store, user_id
+        )
+        responses: list[WebDavResourceStatus] = []
+        for res_path in delta.changed_paths:
+            granted: set[PropertyTag] | None = None
+            if self.ctx.acl_store is not None:
+                if principal_tuple is None:
+                    continue
+                granted = await resolve_effective_privileges(
+                    self.ctx,
+                    res_path.canonical,
+                    user_id,
+                    principal_tuple=principal_tuple,
+                )
+                if _READ_PRIV not in granted:
+                    continue
+            meta = await self.ctx.store.get_resource_meta(res_path)
+            if meta is None:
+                continue
+            res_target = await build_resource_target(
+                deps, meta, caller=caller, caller_groups=caller_groups
+            )
+            responses.append(
+                evaluate_resource_properties(
+                    res_target, query.props, deps.specs, granted=granted
+                )
+            )
+        responses.extend(
+            WebDavResourceStatus(href=deleted_path.canonical, status_code=404)
+            for deleted_path in delta.deleted_paths
+        )
+        if delta.has_more:
+            responses.append(
+                WebDavResourceStatus(
+                    href=target_href,
+                    status_code=507,
+                    error_condition=(DAV, "number-of-matches-within-limits"),
+                )
+            )
+        return responses
+
+    async def _handle_sync_collection(
+        self, request: web.Request, body_bytes: bytes
+    ) -> web.Response:
+        query = self._parse_sync_query(request, body_bytes)
+        assert self.ctx.sync_store is not None
+        target_href = canonical_target_href(request)
+        coll = CollectionPath(path=target_href.rstrip("/") or "/")
+        await check_privileges(request, self.ctx, [(target_href, _READ_PRIV)])
+        await evaluate_if_header(
+            request, self.ctx, target_href, authorized_paths=(target_href,)
+        )
+        if await self.ctx.store.get_collection_meta(coll) is None:
+            raise DavHttpError(404, "Collection not found")
+        try:
+            delta = await self.ctx.sync_store.get_sync_changes(
+                coll,
+                sync_token=query.sync_token or None,
+                limit=query.limit,
+            )
+        except InvalidSyncTokenError:
+            return dav_error_response(DAV, "valid-sync-token")
+        except SyncLimitError:
+            return dav_error_response(
+                DAV, "number-of-matches-within-limits", status=507
+            )
+        responses = await self._build_sync_responses(request, delta, query, target_href)
+        return self._multistatus(
+            WebDavMultiStatus(responses=responses, sync_token=delta.sync_token)
+        )
+
+    def _require_principal_store(self) -> None:
+        if self.ctx.principal_store is None:
+            raise DavHttpError.from_dav_error(DAV, "supported-report")
+
+    async def _handle_acl_principal_prop_set(
+        self, request: web.Request, body_bytes: bytes
+    ) -> web.Response:
+        self._require_principal_store()
+        parse_depth_header(request, default="0", allowed=_DEPTH_ZERO_ONLY)
+        try:
+            props = parse_acl_principal_prop_set(body_bytes)
+        except ValueError as err:
+            return web.Response(status=400, text=str(err))
+        target_href = canonical_target_href(request)
+        await check_privileges(
+            request,
+            self.ctx,
+            [(target_href, _READ_PRIV), (target_href, _READ_ACL_PRIV)],
+        )
+        await evaluate_if_header(
+            request, self.ctx, target_href, authorized_paths=(target_href,)
+        )
+        owner_href = await resolve_owner_href(self.ctx)
+        deps = build_propfind_deps(self.ctx, owner_href)
+        query = AclPrincipalPropSetQuery(
+            href=target_href, props=props, user_id=current_user(request)
+        )
+        try:
+            result = await evaluate_acl_principal_prop_set(deps, query)
+        except FileNotFoundError as err:
+            return web.Response(status=404, text=str(err))
+        return self._multistatus(result)
+
+    async def _handle_principal_match(
+        self, request: web.Request, body_bytes: bytes
+    ) -> web.Response:
+        self._require_principal_store()
+        parse_depth_header(request, default="0", allowed=_DEPTH_ZERO_ONLY)
+        try:
+            spec = parse_principal_match(body_bytes)
+        except ValueError as err:
+            return web.Response(status=400, text=str(err))
+        target_href = canonical_target_href(request)
+        await check_privileges(request, self.ctx, [(target_href, _READ_PRIV)])
+        await evaluate_if_header(
+            request, self.ctx, target_href, authorized_paths=(target_href,)
+        )
+        owner_href = await resolve_owner_href(self.ctx)
+        deps = build_propfind_deps(self.ctx, owner_href)
+        query = PrincipalMatchQuery(
+            href=target_href,
+            self_match=spec.self_match,
+            principal_property=spec.principal_property,
+            props=spec.props,
+            user_id=current_user(request),
+        )
+        try:
+            result = await evaluate_principal_match(deps, query)
+        except UnsupportedReportError:
+            return dav_error_response(DAV, "supported-report")
+        except FileNotFoundError as err:
+            return web.Response(status=404, text=str(err))
+        return self._multistatus(result)
+
+    async def _handle_principal_property_search(
+        self, request: web.Request, body_bytes: bytes
+    ) -> web.Response:
+        self._require_principal_store()
+        parse_depth_header(request, default="0", allowed=_DEPTH_ZERO_ONLY)
+        try:
+            parsed = parse_principal_property_search(body_bytes)
+        except ValueError as err:
+            return web.Response(status=400, text=str(err))
+        target_href = canonical_target_href(request)
+        await check_privileges(request, self.ctx, [(target_href, _READ_PRIV)])
+        if (
+            parsed.apply_to_principal_collection_set
+            and self.ctx.principal_store is not None
+        ):
+            await check_privileges(request, self.ctx, [("/principals/", _READ_PRIV)])
+        await evaluate_if_header(
+            request, self.ctx, target_href, authorized_paths=(target_href,)
+        )
+        owner_href = await resolve_owner_href(self.ctx)
+        deps = build_propfind_deps(self.ctx, owner_href)
+        query = PrincipalSearchQuery(
+            criteria=parsed.criteria,
+            props=parsed.props,
+            user_id=current_user(request),
+            href=target_href,
+            apply_to_principal_collection_set=parsed.apply_to_principal_collection_set,
+        )
+        try:
+            result = await evaluate_principal_search(deps, query)
+        except UnsupportedReportError:
+            return dav_error_response(DAV, "supported-report")
+        except FileNotFoundError as err:
+            return web.Response(status=404, text=str(err))
+        return self._multistatus(result)
+
+    async def _handle_principal_search_property_set(
+        self, request: web.Request, body_bytes: bytes
+    ) -> web.Response:
+        self._require_principal_store()
+        parse_depth_header(request, default="0", allowed=_DEPTH_ZERO_ONLY)
+        try:
+            parse_principal_search_property_set(body_bytes)
+        except ValueError as err:
+            return web.Response(status=400, text=str(err))
+        target_href = canonical_target_href(request)
+        await check_privileges(request, self.ctx, [(target_href, _READ_PRIV)])
+        await evaluate_if_header(
+            request, self.ctx, target_href, authorized_paths=(target_href,)
+        )
+        return xml_response(
+            build_principal_search_property_set_xml(
+                SEARCHABLE_PRINCIPAL_PROPERTY_DESCRIPTIONS
+            ),
+            status=200,
+        )

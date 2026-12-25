@@ -350,7 +350,12 @@ def _build_principal_ref_element(
     return elem
 
 
-def _build_dav_property(name: str, val: Any) -> ET.Element | None:
+def _build_dav_property(
+    name: str,
+    val: Any,
+    *,
+    extra_resource_types: Mapping[str, str] | None = None,
+) -> ET.Element | None:
     if (acl_elem := build_dav_acl_property(name, val)) is not None:
         return acl_elem
 
@@ -358,7 +363,7 @@ def _build_dav_property(name: str, val: Any) -> ET.Element | None:
         return lock_elem
 
     if name == DavProp.RESOURCETYPE:
-        return build_resourcetype_element(val)
+        return build_resourcetype_element(val, extra_types=extra_resource_types)
 
     if name == DavProp.GETETAG:
         etag_elem = ET.Element(qname(DAV, DavProp.GETETAG))
@@ -391,6 +396,7 @@ def _replace_hrefs_with_responses(
     encoded_lookup: Mapping[str, WebDavResourceStatus] | None = None,
     *,
     extra_property_builder: PropertyBuilder | None = None,
+    extra_resource_types: Mapping[str, str] | None = None,
 ) -> None:
     """Replace leaf `<DAV:href>` descendants outside `<DAV:response>` in place."""
     if encoded_lookup is None:
@@ -403,7 +409,9 @@ def _replace_hrefs_with_responses(
             sub_status = expanded_hrefs.get(href) or encoded_lookup.get(href)
             if sub_status is not None:
                 resp_elem = _build_response_element(
-                    sub_status, extra_property_builder=extra_property_builder
+                    sub_status,
+                    extra_property_builder=extra_property_builder,
+                    extra_resource_types=extra_resource_types,
                 )
                 resp_elem.tail = child.tail
                 parent[idx] = resp_elem
@@ -413,6 +421,7 @@ def _replace_hrefs_with_responses(
             expanded_hrefs,
             encoded_lookup,
             extra_property_builder=extra_property_builder,
+            extra_resource_types=extra_resource_types,
         )
 
 
@@ -421,6 +430,7 @@ def _build_base_property_element(
     val: Any,
     *,
     extra_property_builder: PropertyBuilder | None = None,
+    extra_resource_types: Mapping[str, str] | None = None,
 ) -> ET.Element:
     """Construct an XML element for a non-expanded PropertyTag value."""
     if is_infoset_value(val):
@@ -435,7 +445,11 @@ def _build_base_property_element(
             return ext_elem
 
     if tag.namespace == DAV:
-        if (elem := _build_dav_property(tag.name, val)) is not None:
+        if (
+            elem := _build_dav_property(
+                tag.name, val, extra_resource_types=extra_resource_types
+            )
+        ) is not None:
             return elem
 
     elem = ET.Element(qname_tag(tag))
@@ -448,18 +462,28 @@ def build_resolved_property_element(
     val: Any,
     *,
     extra_property_builder: PropertyBuilder | None = None,
+    extra_resource_types: Mapping[str, str] | None = None,
 ) -> ET.Element:
     """Construct an XML element for a given PropertyTag and its resolved value."""
     if isinstance(val, ExpandedPropertyValue):
         elem = _build_base_property_element(
-            tag, val.raw_value, extra_property_builder=extra_property_builder
+            tag,
+            val.raw_value,
+            extra_property_builder=extra_property_builder,
+            extra_resource_types=extra_resource_types,
         )
         _replace_hrefs_with_responses(
-            elem, val.expanded_hrefs, extra_property_builder=extra_property_builder
+            elem,
+            val.expanded_hrefs,
+            extra_property_builder=extra_property_builder,
+            extra_resource_types=extra_resource_types,
         )
         return elem
     return _build_base_property_element(
-        tag, val, extra_property_builder=extra_property_builder
+        tag,
+        val,
+        extra_property_builder=extra_property_builder,
+        extra_resource_types=extra_resource_types,
     )
 
 
@@ -467,6 +491,7 @@ def _build_response_element(
     response_ir: WebDavResourceStatus,
     *,
     extra_property_builder: PropertyBuilder | None = None,
+    extra_resource_types: Mapping[str, str] | None = None,
 ) -> ET.Element:
     """Serialize a WebDavResourceStatus into a `<DAV:response>` element."""
     resp = ET.Element(DAV_RESPONSE)
@@ -484,7 +509,10 @@ def _build_response_element(
         elements = [
             (
                 build_resolved_property_element(
-                    tag, val, extra_property_builder=extra_property_builder
+                    tag,
+                    val,
+                    extra_property_builder=extra_property_builder,
+                    extra_resource_types=extra_resource_types,
                 )
                 if block.status_code == 200
                 and val is not SpecialPropertyValue.NAME_ONLY
@@ -500,13 +528,16 @@ def build_propfind_response_xml(
     multistatus: WebDavMultiStatus,
     *,
     extra_property_builder: PropertyBuilder | None = None,
+    extra_resource_types: Mapping[str, str] | None = None,
 ) -> bytes:
     """Build a WebDAV <DAV:multistatus> XML response body from a WebDavMultiStatus IR object."""
     root = ET.Element(DAV_MULTISTATUS)
     for response_ir in multistatus.responses:
         root.append(
             _build_response_element(
-                response_ir, extra_property_builder=extra_property_builder
+                response_ir,
+                extra_property_builder=extra_property_builder,
+                extra_resource_types=extra_resource_types,
             )
         )
     if multistatus.sync_token is not None:

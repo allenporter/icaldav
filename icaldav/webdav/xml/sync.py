@@ -10,17 +10,24 @@ from urllib.parse import unquote, urlsplit
 
 from yarl import URL
 
+from icaldav.webdav.engine.models import WebDavSyncQuery
 from icaldav.webdav.store.types import PropertyTag, ResourcePath
 from icaldav.webdav.xml.codec import (
     append_prop_elements,
+    assert_element_only,
+    optional_single_child,
     parse_clark_tag,
     parse_http_status,
+    parse_prop_tag_list,
+    parse_xml,
+    require_single_child,
     serialize_xml,
     unquote_etag,
 )
 from icaldav.webdav.xml.multistatus import RawMultiStatusResponse, parse_multistatus
 from icaldav.webdav.xml.namespaces import (
     DAV,
+    DAV_PROP,
     DAV_SYNC_COLLECTION,
     DAV_SYNC_TOKEN,
     DavProp,
@@ -89,6 +96,51 @@ def build_sync_collection_xml(
         ET.SubElement(limit_elem, _DAV_NRESULTS).text = str(limit)
     append_prop_elements(root, (_DAV_GETETAG_TAG,) if props is None else props)
     return serialize_xml(root)
+
+
+def _parse_sync_limit(limit_elem: ET.Element) -> int:
+    """Parse `<DAV:limit><DAV:nresults>` into a positive ASCII integer (RFC 5323 §5.17)."""
+    assert_element_only(limit_elem, "DAV:limit")
+    nresults_elem = require_single_child(
+        limit_elem, _DAV_NRESULTS, "DAV:nresults", parent_label="DAV:limit"
+    )
+    if len(nresults_elem) != 0:
+        raise ValueError("DAV:nresults must contain only character data")
+    raw = (nresults_elem.text or "").strip()
+    if not raw or not raw.isascii() or not raw.isdigit():
+        raise ValueError(f"Invalid DAV:nresults value: {raw!r}")
+    value = int(raw)
+    if value <= 0:
+        raise ValueError(f"DAV:nresults must be positive, got {value}")
+    return value
+
+
+def parse_sync_collection_request(xml_bytes: bytes) -> WebDavSyncQuery:
+    """Parse a generic RFC 6578 `<DAV:sync-collection>` REPORT request body."""
+    root = parse_xml(xml_bytes, expected_root=DAV_SYNC_COLLECTION)
+    assert_element_only(root, "DAV:sync-collection")
+    token_elem = require_single_child(
+        root, DAV_SYNC_TOKEN, "DAV:sync-token", parent_label="DAV:sync-collection"
+    )
+    if len(token_elem) != 0:
+        raise ValueError("DAV:sync-token must contain only character data")
+    level_elem = require_single_child(
+        root, _DAV_SYNC_LEVEL, "DAV:sync-level", parent_label="DAV:sync-collection"
+    )
+    if len(level_elem) != 0:
+        raise ValueError("DAV:sync-level must contain only character data")
+    prop_elem = require_single_child(
+        root, DAV_PROP, "DAV:prop", parent_label="DAV:sync-collection"
+    )
+    props = parse_prop_tag_list(prop_elem, "DAV:prop")
+    limit_elem = optional_single_child(root, _DAV_LIMIT, "DAV:limit")
+    limit = _parse_sync_limit(limit_elem) if limit_elem is not None else None
+    return WebDavSyncQuery(
+        sync_token=(token_elem.text or "").strip(),
+        sync_level=(level_elem.text or "").strip(),
+        props=props,
+        limit=limit,
+    )
 
 
 class HrefTarget(NamedTuple):

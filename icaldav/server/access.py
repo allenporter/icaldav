@@ -26,15 +26,13 @@ from icaldav.store.types import (
     PropertyTag,
     ResourcePath,
 )
+from icaldav.webdav.server.access import (
+    USER_REQUEST_KEY as USER_REQUEST_KEY,
+)
+from icaldav.webdav.server.access import (
+    current_user as current_user,
+)
 from icaldav.xml.error import build_need_privileges_xml
-
-USER_REQUEST_KEY: web.RequestKey[str] = web.RequestKey("user", str)
-
-
-def current_user(request: web.Request) -> str | None:
-    """Return the authenticated user id attached to `request`, or None."""
-    raw = request.get(USER_REQUEST_KEY)
-    return raw if isinstance(raw, str) and raw.strip() else None
 
 
 def collection_href(coll: CollectionPath) -> str:

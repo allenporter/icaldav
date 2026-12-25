@@ -1,0 +1,169 @@
+"""Server handler for RFC 3744 §8.1 WebDAV `ACL` HTTP method."""
+
+from __future__ import annotations
+
+from dataclasses import replace
+from urllib.parse import unquote
+
+from aiohttp import web
+
+from icaldav.webdav.engine.acl import (
+    AccessControlEntry,
+    AclPrecondition,
+    AclPreconditionError,
+    PrincipalMatchKind,
+    deserialize_acl,
+    serialize_acl,
+    validate_acl_aces,
+)
+from icaldav.webdav.protocol import DAV, DavPrivilege
+from icaldav.webdav.server.access import canonical_target_href, check_privileges
+from icaldav.webdav.server.context import WebDavContext
+from icaldav.webdav.server.http import (
+    REQUEST_TARGET_KEY,
+    DavHttpError,
+    RequestTarget,
+    dav_error_response,
+    resolve_same_origin_path,
+)
+from icaldav.webdav.server.locks import (
+    collect_locks_for_paths,
+    enforce_write_locks,
+    evaluate_if_header,
+)
+from icaldav.webdav.store.protocols import AclStore
+from icaldav.webdav.store.types import CollectionPath, PropertyTag, ResourcePath
+from icaldav.webdav.xml.acl import parse_acl_request
+
+_WRITE_ACL_PRIV = PropertyTag(DAV, DavPrivilege.WRITE_ACL)
+
+
+def _extract_immutable_aces(existing_raw: str | None) -> list[AccessControlEntry]:
+    if existing_raw is None:
+        return []
+    return [
+        ace
+        for ace in deserialize_acl(existing_raw)
+        if ace.protected or ace.inherited_href is not None
+    ]
+
+
+def _normalize_principal_local_path(raw_path: str) -> str:
+    decoded = unquote(raw_path).strip().strip("/")
+    return f"/{decoded}/" if decoded else "/"
+
+
+class AclHandler:
+    """Handler for WebDAV `ACL` method requests (RFC 3744 §8.1)."""
+
+    def __init__(self, ctx: WebDavContext) -> None:
+        self.ctx = ctx
+
+    def _require_acl_store(self) -> AclStore:
+        if self.ctx.acl_store is None:
+            raise DavHttpError(
+                501, "Not Implemented: ACL is not enabled on this server"
+            )
+        return self.ctx.acl_store
+
+    async def _target_exists(
+        self, target_href: str, target: RequestTarget | None
+    ) -> bool:
+        if target is not None and not target.is_principal:
+            if not target.segments:
+                return True
+            if target.is_collection:
+                return (
+                    await self.ctx.store.get_collection_meta(target.collection_path)
+                    is not None
+                )
+            return (
+                await self.ctx.store.get_resource_meta(target.resource_path) is not None
+            )
+        if target_href in ("/", "/principals/"):
+            return True
+        if self.ctx.principal_store is not None and target_href.startswith(
+            "/principals/"
+        ):
+            return (
+                await self.ctx.principal_store.get_principal_by_path(target_href)
+                is not None
+            )
+        return False
+
+    async def _resolve_submitted_aces(
+        self, request: web.Request, submitted: list[AccessControlEntry]
+    ) -> tuple[list[AccessControlEntry], set[str]]:
+        normalized: list[AccessControlEntry] = []
+        known: set[str] = set()
+        for ace in submitted:
+            if ace.principal_kind != PrincipalMatchKind.HREF or not ace.principal_href:
+                normalized.append(ace)
+                continue
+            lookup_raw = resolve_same_origin_path(request, ace.principal_href)
+            if lookup_raw is None:
+                raise AclPreconditionError(
+                    AclPrecondition.RECOGNIZED_PRINCIPAL,
+                    f"Unrecognized principal URL: {ace.principal_href!r}",
+                )
+            lookup_path = _normalize_principal_local_path(lookup_raw)
+            if (
+                self.ctx.principal_store is not None
+                and await self.ctx.principal_store.get_principal_by_path(lookup_path)
+                is not None
+            ):
+                known.add(ace.principal_href)
+            normalized.append(replace(ace, principal_href=lookup_path))
+        return normalized, known
+
+    async def _check_acl_state(
+        self,
+        request: web.Request,
+        target_href: str,
+        target: RequestTarget | None,
+    ) -> None:
+        await check_privileges(request, self.ctx, [(target_href, _WRITE_ACL_PRIV)])
+        parsed_if = await evaluate_if_header(
+            request, self.ctx, target_href, authorized_paths=()
+        )
+        if not await self._target_exists(target_href, target):
+            raise DavHttpError(404, "Target resource not found")
+        scope_path = target_href.rstrip("/") or "/"
+        required_locks = await collect_locks_for_paths(self.ctx, (scope_path,))
+        enforce_write_locks(request, self.ctx, required_locks, parsed_if)
+
+    async def handle_acl(self, request: web.Request) -> web.Response:
+        """Atomically replace mutable ACEs on the target resource (RFC 3744 §8.1)."""
+        acl_store = self._require_acl_store()
+        target = request.get(REQUEST_TARGET_KEY)
+        target_href = canonical_target_href(request)
+        if target is not None and not target.is_principal:
+            if not target.segments:
+                store_key: CollectionPath | ResourcePath | str = CollectionPath(
+                    path="/"
+                )
+            elif target.is_collection:
+                store_key = target.collection_path
+            else:
+                store_key = target.resource_path
+        else:
+            store_key = target_href
+        await self._check_acl_state(request, target_href, target)
+        body_bytes = await request.read()
+        async with self.ctx.write_lock:
+            await self._check_acl_state(request, target_href, target)
+            try:
+                submitted = parse_acl_request(body_bytes)
+            except ValueError as err:
+                return web.Response(status=400, text=str(err))
+            try:
+                normalized, known = await self._resolve_submitted_aces(
+                    request, submitted
+                )
+                validate_acl_aces(submitted, known_principal_hrefs=known)
+            except AclPreconditionError as err:
+                return dav_error_response(DAV, err.condition)
+            immutable = _extract_immutable_aces(await acl_store.get_acl(store_key))
+            # RFC 3744 §5.5.3 / §6: protected and inherited ACEs precede mutable ACEs.
+            await acl_store.set_acl(store_key, serialize_acl([*immutable, *normalized]))
+            return web.Response(status=200)

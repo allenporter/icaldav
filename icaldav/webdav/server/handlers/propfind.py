@@ -1,0 +1,157 @@
+"""Server PROPFIND handlers for root, collection, principal, and resource endpoints."""
+
+from __future__ import annotations
+
+from aiohttp import web
+
+from icaldav.webdav.engine.models import PropfindMode, PropfindQuery
+from icaldav.webdav.engine.property_specs import required_privileges_for_propfind
+from icaldav.webdav.engine.propfind import PropfindDeps, evaluate_webdav_propfind
+from icaldav.webdav.protocol import DAV, DavPrivilege
+from icaldav.webdav.server.access import (
+    canonical_target_href,
+    check_privileges,
+    current_user,
+    resolve_effective_privileges,
+    resolve_owner_href,
+    resolve_principal_tuple,
+)
+from icaldav.webdav.server.context import WebDavContext
+from icaldav.webdav.server.http import (
+    DavHttpError,
+    multistatus_response,
+    parse_depth_header,
+)
+from icaldav.webdav.server.locks import evaluate_if_header
+from icaldav.webdav.store.types import PropertyTag
+from icaldav.webdav.xml.codec import parse_clark_tag
+from icaldav.webdav.xml.propfind import parse_propfind_request
+
+_READ_PRIV = PropertyTag(DAV, DavPrivilege.READ)
+
+
+def _extra_report_tags(ctx: WebDavContext) -> tuple[PropertyTag, ...]:
+    tags: list[PropertyTag] = []
+    for clark in ctx.extensions.report_handlers:
+        try:
+            tags.append(parse_clark_tag(clark))
+        except ValueError:
+            continue
+    return tuple(tags)
+
+
+def build_propfind_deps(
+    ctx: WebDavContext,
+    owner_href: str | None,
+) -> PropfindDeps:
+    """Construct `PropfindDeps` from `WebDavContext` for PROPFIND and principal REPORTs."""
+    return PropfindDeps(
+        store=ctx.store,
+        specs=ctx.property_specs,
+        property_store=ctx.property_store,
+        lock_store=ctx.lock_store,
+        acl_store=ctx.acl_store,
+        sync_store=ctx.sync_store,
+        principal_store=ctx.principal_store,
+        owner_href=owner_href,
+        extra_reports=_extra_report_tags(ctx),
+        collection_classifier=ctx.extensions.collection_classifier,
+    )
+
+
+class PropfindHandler:
+    """Handler for WebDAV `PROPFIND` requests (RFC 4918 §9.1)."""
+
+    def __init__(self, ctx: WebDavContext) -> None:
+        self.ctx = ctx
+
+    async def _execute_propfind(
+        self,
+        request: web.Request,
+        href: str,
+        *,
+        default_depth: str,
+    ) -> web.Response:
+        body_bytes = await request.read()
+        try:
+            propfind_req = parse_propfind_request(body_bytes)
+        except ValueError as err:
+            return web.Response(status=400, text=str(err))
+        depth_str = parse_depth_header(request, default=default_depth)
+        if depth_str == "infinity" and not self.ctx.policy.allow_propfind_infinity:
+            raise DavHttpError.from_dav_error(DAV, "propfind-finite-depth", status=403)
+        depth = 0 if depth_str == "0" else 1
+        required_privs = required_privileges_for_propfind(
+            propfind_req, self.ctx.property_specs
+        )
+        child_privs = (
+            (_READ_PRIV,)
+            if propfind_req.mode in (PropfindMode.ALLPROP, PropfindMode.PROPNAME)
+            else required_privs
+        )
+        await check_privileges(
+            request, self.ctx, [(href, priv) for priv in required_privs]
+        )
+        await evaluate_if_header(
+            request,
+            self.ctx,
+            href,
+            authorized_paths=(href,) if _READ_PRIV in required_privs else (),
+        )
+        owner_href = await resolve_owner_href(self.ctx)
+        principal_tuple = (
+            await resolve_principal_tuple(self.ctx, current_user(request))
+            if self.ctx.acl_store is not None
+            else None
+        )
+        deps = build_propfind_deps(self.ctx, owner_href)
+        query = PropfindQuery(
+            href=href,
+            depth=depth,
+            request=propfind_req,
+            user_id=current_user(request),
+        )
+
+        async def _allow_member(member_href: str) -> bool:
+            if principal_tuple is None:
+                return False
+            granted = await resolve_effective_privileges(
+                self.ctx,
+                member_href,
+                query.user_id,
+                principal_tuple=principal_tuple,
+            )
+            return all(priv in granted for priv in child_privs)
+
+        try:
+            multistatus = await evaluate_webdav_propfind(
+                deps,
+                query,
+                filter_href=_allow_member if self.ctx.acl_store is not None else None,
+            )
+        except FileNotFoundError as err:
+            return web.Response(status=404, text=str(err))
+
+        return multistatus_response(
+            multistatus,
+            extra_property_builder=self.ctx.extensions.property_builder,
+            extra_resource_types=self.ctx.extensions.extra_resource_types or None,
+        )
+
+    async def handle_root(self, request: web.Request) -> web.Response:
+        """Handle `PROPFIND` for `'/'` and principal endpoints (default `Depth: 0`)."""
+        return await self._execute_propfind(
+            request, canonical_target_href(request), default_depth="0"
+        )
+
+    async def handle_collection(self, request: web.Request) -> web.Response:
+        """Handle `PROPFIND` for a collection (default `Depth: 1`)."""
+        return await self._execute_propfind(
+            request, canonical_target_href(request), default_depth="1"
+        )
+
+    async def handle_resource(self, request: web.Request) -> web.Response:
+        """Handle `PROPFIND` for a single resource (default `Depth: 0`)."""
+        return await self._execute_propfind(
+            request, canonical_target_href(request), default_depth="0"
+        )
