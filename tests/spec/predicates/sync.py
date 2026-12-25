@@ -1,4 +1,4 @@
-"""RFC 6578 sync-collection invariant predicates (`I-SYNC-001` .. `I-SYNC-005`)."""
+"""RFC 6578 sync-collection invariant predicates (`I-SYNC-001` .. `I-SYNC-006`)."""
 
 from __future__ import annotations
 
@@ -13,9 +13,16 @@ from ..oracle_policy import (
 from .common import (
     InvariantPredicate,
     check_dav_error_body,
+    check_sync_token_unchanged,
     is_http_status_code,
     is_valid_http_status,
     is_valid_uri,
+)
+from .lock_enforcement import (
+    decode_tag_path,
+    eval_if_clauses,
+    extract_if_header,
+    parse_if_header,
 )
 
 _DAV_VALID_SYNC_TOKEN_TAG = "{DAV:}valid-sync-token"
@@ -376,10 +383,111 @@ def _check_sync_limit_truncation_and_convergence(
     return _check_sync_limit_pages(pages, limit, expected_hrefs)
 
 
+def _merge_sync_if_resources(
+    raw_resources: dict[str, Any],
+) -> dict[str, dict[str, Any]]:
+    """Combine each resource's `tokens` and optional `sync_token` for If evaluation."""
+    merged: dict[str, dict[str, Any]] = {}
+    for path, state in raw_resources.items():
+        if not isinstance(state, dict):
+            continue
+        tokens = list(state.get("tokens") or [])
+        sync_tok = state.get("sync_token")
+        if isinstance(sync_tok, str) and sync_tok:
+            tokens.append(sync_tok)
+        merged[path] = {
+            "exists": bool(state.get("exists")),
+            "etag": state.get("etag"),
+            "tokens": tokens,
+        }
+    return merged
+
+
+def _check_sync_if_outcome(
+    eval_true: bool,
+    before: dict[str, Any],
+    op: dict[str, Any],
+    resp: dict[str, Any],
+    after: dict[str, Any],
+    policy: PolicyConfig,
+) -> list[str]:
+    """Validate HTTP status and post-412 sync-token preservation for I-SYNC-006."""
+    status = resp.get("status")
+    if not eval_true:
+        violations: list[str] = []
+        if status != 412:
+            violations.append(
+                f"False sync-token If header must return 412, got {status!r}"
+            )
+        violations.extend(
+            check_sync_token_unchanged(before, after, policy, "False If header")
+        )
+        return violations
+    if status == 412:
+        return ["True sync-token If header must not fail with 412"]
+    expected = op.get("expected_statuses")
+    if isinstance(expected, list):
+        if status not in expected:
+            return [f"Expected status in {expected!r} when If passes, got {status!r}"]
+        return []
+    if not isinstance(status, int) or not (200 <= status < 300):
+        return [f"True sync-token If header must return 2xx, got {status!r}"]
+    return []
+
+
+def _check_sync_token_in_if_header(
+    ex: InvariantExample, policy: PolicyConfig
+) -> list[str]:
+    """I-SYNC-006: DAV:sync-token state token evaluation inside WebDAV If headers."""
+    before = ex.before or {}
+    op = ex.operation or {}
+    resp = ex.response or {}
+    after = ex.after or {}
+    status = resp.get("status")
+
+    header, count, errs = extract_if_header(op)
+    if errs:
+        return errs
+    if count > 1:
+        return (
+            []
+            if status == 400
+            else [f"Duplicate If headers must return 400, got {status!r}"]
+        )
+    assert header is not None
+    clauses, submitted = parse_if_header(header)
+    if clauses is None:
+        return (
+            []
+            if status == 400
+            else [f"Malformed If header must return 400, got {status!r}"]
+        )
+    expected_sub = op.get("expected_submitted_tokens")
+    if expected_sub is not None and set(expected_sub) != submitted:
+        return [
+            f"Submitted tokens mismatch: expected {set(expected_sub)!r}, parsed {submitted!r}"
+        ]
+    try:
+        eval_true = eval_if_clauses(
+            clauses,
+            decode_tag_path(str(op.get("request_uri", "/"))),
+            _merge_sync_if_resources(dict(before.get("resources") or {})),
+            policy.if_header_etag_comparison_mode,
+        )
+    except UnicodeDecodeError:
+        return (
+            []
+            if status == 400
+            else [f"Invalid UTF-8 Resource-Tag must return 400, got {status!r}"]
+        )
+    return _check_sync_if_outcome(eval_true, before, op, resp, after, policy)
+
+
 SYNC_PREDICATES: dict[str, InvariantPredicate] = {
     "sync_token_uri_and_property_consistency": _check_sync_token_uri_and_property_consistency,
     "sync_initial_complete_unique_no_tombstones": _check_sync_initial_complete_unique_no_tombstones,
     "sync_incremental_delta_wire_shape_and_collapse": _check_sync_incremental_delta_wire_shape_and_collapse,
     "sync_token_validity_and_marshalling": _check_sync_token_validity_and_marshalling,
     "sync_limit_truncation_and_convergence": _check_sync_limit_truncation_and_convergence,
+    "sync_token_in_if_header": _check_sync_token_in_if_header,
 }

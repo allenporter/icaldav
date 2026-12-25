@@ -14,10 +14,11 @@ from icaldav.engine.if_header import (
 )
 from icaldav.engine.if_header import evaluate_if_header as _evaluate_parsed_if
 from icaldav.engine.lock import check_write_locks
-from icaldav.server.access import check_privileges, current_user
+from icaldav.server.access import check_privileges, current_user, has_any_privilege
 from icaldav.server.context import ServerContext
 from icaldav.server.http import DavHttpError, validate_same_origin_url
 from icaldav.store.types import (
+    CollectionKind,
     CollectionPath,
     LocalStore,
     LockRecord,
@@ -74,33 +75,76 @@ def _resolve_tag_paths(request: web.Request, parsed: ParsedIfHeader) -> dict[str
     return tag_paths
 
 
-async def _load_resource_state(ctx: ServerContext, norm_path: str) -> ResourceState:
-    exists = False
-    etag: str | None = None
+async def _load_collection_metadata(
+    request: web.Request,
+    ctx: ServerContext,
+    norm_path: str,
+    *,
+    read_authorized: frozenset[str],
+) -> tuple[bool, str | None]:
+    """Return `(exists, sync_token)` for a single-segment collection path."""
+    coll = CollectionPath(path=norm_path)
+    kind = await ctx.store.get_collection_kind(coll)
+    if kind is None:
+        return False, None
+    # Only calendar collections define DAV:sync-token (RFC 6578 §4);
+    # gate lookup on DAV:read so untagged writes cannot oracle it.
+    if kind != CollectionKind.CALENDAR:
+        return True, None
+    can_read = norm_path in read_authorized or await has_any_privilege(
+        request, ctx, _acl_href(norm_path), (_READ_PRIV,)
+    )
+    return True, (await ctx.store.get_sync_token(coll) if can_read else None)
+
+
+async def _resolve_target_state(
+    request: web.Request,
+    ctx: ServerContext,
+    norm_path: str,
+    *,
+    read_authorized: frozenset[str],
+) -> tuple[bool, str | None, str | None]:
+    """Return `(exists, etag, sync_token)` for `norm_path`."""
     if norm_path == "/":
-        exists = True
-    elif norm_path == "/principals":
-        exists = False
-    elif norm_path.startswith("/principals/"):
-        exists = (
-            await ctx.principal_store.get_principal_by_path(f"{norm_path}/") is not None
+        return True, None, None
+    if norm_path.startswith("/principals/"):
+        principal = await ctx.principal_store.get_principal_by_path(f"{norm_path}/")
+        return principal is not None, None, None
+    if norm_path == "/principals":
+        return False, None, None
+    parts = norm_path.lstrip("/").split("/")
+    if len(parts) == 1:
+        exists, sync_token = await _load_collection_metadata(
+            request, ctx, norm_path, read_authorized=read_authorized
         )
-    else:
-        parts = norm_path.lstrip("/").split("/")
-        if len(parts) == 1:
-            exists = await ctx.store.collection_exists(CollectionPath(path=norm_path))
-        elif len(parts) == 2:
-            res = await ctx.store.get_resource(ResourcePath(path=norm_path))
-            if res is not None:
-                exists = True
-                etag = format_etag(res.etag)
+        return exists, None, sync_token
+    if len(parts) == 2:
+        res = await ctx.store.get_resource(ResourcePath(path=norm_path))
+        if res is not None:
+            return True, format_etag(res.etag), None
+    return False, None, None
+
+
+async def _load_resource_state(
+    request: web.Request,
+    ctx: ServerContext,
+    norm_path: str,
+    *,
+    read_authorized: frozenset[str],
+) -> ResourceState:
+    exists, etag, sync_token = await _resolve_target_state(
+        request, ctx, norm_path, read_authorized=read_authorized
+    )
     if not exists:
-        return ResourceState(exists=False, etag=None, lock_tokens=frozenset())
+        return ResourceState(exists=False, etag=None, state_tokens=frozenset())
     locks = await ctx.store.get_locks_in_scope(norm_path)
+    state_tokens = {lock.token for lock in locks}
+    if sync_token is not None:
+        state_tokens.add(sync_token)
     return ResourceState(
         exists=True,
         etag=etag,
-        lock_tokens=frozenset(lock.token for lock in locks),
+        state_tokens=frozenset(state_tokens),
     )
 
 
@@ -128,18 +172,28 @@ async def evaluate_if_header(
     auth_norms = {_norm_decoded_path(path) for path in authorized_paths}
     tag_paths = _resolve_tag_paths(request, parsed)
 
-    foreign_checks = [
-        (_acl_href(tag_norm), _READ_PRIV)
-        for tag_norm in dict.fromkeys(tag_paths.values())
-        if tag_norm not in auth_norms
-    ]
-    if foreign_checks:
-        await check_privileges(request, ctx, foreign_checks)
+    foreign_norms = list(
+        dict.fromkeys(
+            tag_norm for tag_norm in tag_paths.values() if tag_norm not in auth_norms
+        )
+    )
+    if foreign_norms:
+        await check_privileges(
+            request,
+            ctx,
+            [(_acl_href(tag_norm), _READ_PRIV) for tag_norm in foreign_norms],
+        )
+    read_authorized = frozenset(foreign_norms)
 
     referenced: set[str] = set(tag_paths.values())
     if any(clause.resource_tag is None for clause in parsed.clauses):
         referenced.add(request_norm)
-    states = {path: await _load_resource_state(ctx, path) for path in referenced}
+    states = {
+        path: await _load_resource_state(
+            request, ctx, path, read_authorized=read_authorized
+        )
+        for path in referenced
+    }
 
     if not _evaluate_parsed_if(parsed, request_norm, tag_paths, states):
         raise DavHttpError(412, "Precondition Failed: If header condition not met")

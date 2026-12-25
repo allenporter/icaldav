@@ -39,3 +39,6 @@ disable_warnings = ["no-sysmon"]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 addopts = "-p no:homeassistant"
+markers = [
+    "spec_invariant(id): Link a compliance test to a clean-room spec invariant ID.",
+]

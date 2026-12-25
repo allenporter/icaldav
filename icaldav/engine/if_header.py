@@ -49,11 +49,11 @@ class ParsedIfHeader:
 
 @dataclass(frozen=True)
 class ResourceState:
-    """Observed existence, HTTP ETag, and active lock tokens for one resource URI."""
+    """Observed existence, HTTP ETag, and active state tokens for one resource URI."""
 
     exists: bool
     etag: str | None
-    lock_tokens: frozenset[str]
+    state_tokens: frozenset[str]
 
 
 def _is_etagc(ch: str) -> bool:
@@ -191,7 +191,7 @@ def _eval_condition(cond: IfCondition, state: ResourceState) -> bool:
         # Unmapped URLs behave as existing resources with neither ETags nor state tokens.
         matched = False
     elif cond.kind == "token":
-        matched = cond.value in state.lock_tokens
+        matched = cond.value in state.state_tokens
     else:
         matched = (
             state.etag is not None
@@ -209,7 +209,7 @@ def evaluate_if_header(
     states: Mapping[str, ResourceState],
 ) -> bool:
     """Evaluate a parsed `If` header (AND inside each list, OR across lists/clauses)."""
-    unmapped = ResourceState(exists=False, etag=None, lock_tokens=frozenset())
+    unmapped = ResourceState(exists=False, etag=None, state_tokens=frozenset())
     for clause in parsed.clauses:
         target = (
             tag_paths[clause.resource_tag]
