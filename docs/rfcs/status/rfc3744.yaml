@@ -167,15 +167,17 @@ sections:
     requirements:
       - id: "REQ-3744-9.4-1"
         summary: "Must parse <DAV:principal-property-search> REPORT request XML body and enforce Depth: 0."
-        status: "partially_implemented"
-        maturity: "prototype"
-        details: "parse_principal_property_search extracts property search criteria; missing Depth: 0 rejection, empty-body rejection, and multi-property <DAV:property-search> retention."
+        status: "implemented"
+        maturity: "production_grade"
+        invariants: ["I-ACL-012"]
+        details: "parse_principal_property_search enforces the RFC 3744 §9.4 DTD ((property-search+), prop?, apply-to-principal-collection-set?), rejects empty/malformed/out-of-order XML while ignoring foreign extension elements (§10), retains multi-property <DAV:property-search> criteria, and handle_principal_property_search enforces Depth: 0; verified by I-ACL-012."
 
       - id: "REQ-3744-9.4-2"
         summary: "Must search principal directory and return matching principal resources in 207 Multi-Status XML."
-        status: "partially_implemented"
-        maturity: "prototype"
-        details: "PrincipalStore.search_principals queries the principal directory and returns matching principals in 207 Multi-Status; Request-URI collection scoping, DAV:apply-to-principal-collection-set, Clark-notation search property matching (#208), and per-principal ACL read checks are not yet enforced."
+        status: "implemented"
+        maturity: "production_grade"
+        invariants: ["I-ACL-012"]
+        details: "evaluate_principal_search and handle_principal_property_search enforce Request-URI collection scoping, DAV:apply-to-principal-collection-set (with PCS DAV:read checks), logical-AND Unicode caseless substring matching, per-principal and per-property ACL enforcement, DAV:number-of-matches-within-limits (507), and 200/403/404 propstats (or direct 200 status when DAV:prop is omitted); verified by I-ACL-012."
 
       - id: "REQ-3744-9.4-3"
         summary: "Must provide high-level client library method for principal property search queries."

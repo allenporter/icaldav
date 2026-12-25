@@ -301,8 +301,10 @@ class PrincipalSearchQuery:
     """
 
     criteria: list[SearchCriteria]
-    props: list[PropertyTag]
+    props: Sequence[PropertyTag] | None = None
     user_id: str | None = None
+    href: str = "/"
+    apply_to_principal_collection_set: bool = False
 
 
 @dataclass(frozen=True)

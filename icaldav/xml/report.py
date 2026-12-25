@@ -27,11 +27,9 @@ from icaldav.engine.models import (
     CalendarMultigetQuery,
     CalendarQuery,
     FreeBusyQuery,
-    PrincipalSearchQuery,
     PropertyExpandSpec,
     ReportMultiStatus,
     ReportResource,
-    SearchCriteria,
 )
 from icaldav.store.types import PropertyTag
 from icaldav.xml.calendar_data import (
@@ -51,7 +49,6 @@ from icaldav.xml.codec import (
     format_etag,
     format_http_status,
     optional_single_child,
-    parse_clark_tag,
     parse_xml,
     serialize_xml,
 )
@@ -66,7 +63,6 @@ from icaldav.xml.namespaces import (
     DAV_EXPAND_PROPERTY,
     DAV_HREF,
     DAV_MULTISTATUS,
-    DAV_PRINCIPAL_PROPERTY_SEARCH,
     DAV_PROP,
     DAV_RESPONSE,
     DAV_STATUS,
@@ -76,6 +72,12 @@ from icaldav.xml.namespaces import (
     DavProp,
     DavTag,
     qname,
+)
+from icaldav.xml.principal_report import (
+    build_principal_property_search_xml as build_principal_property_search_xml,
+)
+from icaldav.xml.principal_report import (
+    parse_principal_property_search as parse_principal_property_search,
 )
 from icaldav.xml.sync import (
     SyncCollectionPage as SyncCollectionPage,
@@ -116,10 +118,7 @@ _CALDAV_CALENDAR_DATA = qname(CALDAV, CalDavProp.CALENDAR_DATA)
 
 _DAV_PROPERTY = qname(DAV, "property")
 _DAV_GETETAG = qname(DAV, DavProp.GETETAG)
-_DAV_PROPERTY_SEARCH = qname(DAV, DavTag.PROPERTY_SEARCH)
-_DAV_MATCH = qname(DAV, DavTag.MATCH)
 
-_DAV_DISPLAYNAME_TAG = PropertyTag(DAV, DavProp.DISPLAYNAME)
 _DAV_GETETAG_TAG = PropertyTag(DAV, DavProp.GETETAG)
 _DEFAULT_REPORT_PROPS: tuple[PropertyTag, ...] = (
     _DAV_GETETAG_TAG,
@@ -426,32 +425,6 @@ def build_calendar_multiget_xml(
     return serialize_xml(root)
 
 
-def build_principal_property_search_xml(
-    match: str,
-    prop_tag: PropertyTag = _DAV_DISPLAYNAME_TAG,
-) -> bytes:
-    """Build a <DAV:principal-property-search> REPORT request XML body (RFC 3744 §9.4)."""
-    root = ET.Element(DAV_PRINCIPAL_PROPERTY_SEARCH)
-    ps_elem = ET.SubElement(root, _DAV_PROPERTY_SEARCH)
-    append_prop_elements(ps_elem, (prop_tag,))
-    ET.SubElement(ps_elem, _DAV_MATCH).text = match
-    return serialize_xml(root)
-
-
-def _parse_search_criterion(criterion_elem: ET.Element) -> SearchCriteria | None:
-    prop_tag: PropertyTag | None = None
-    match_str = ""
-    for child in criterion_elem:
-        if child.tag == DAV_PROP:
-            for p in child:
-                prop_tag = parse_clark_tag(p.tag)
-        elif child.tag == _DAV_MATCH and child.text:
-            match_str = child.text.strip()
-    if prop_tag is not None and match_str:
-        return SearchCriteria(prop_tag=prop_tag, match=match_str)
-    return None
-
-
 def _parse_expand_property_tag(elem: ET.Element) -> PropertyTag:
     """Validate `name` and optional `namespace` attributes on a `<DAV:property>` element."""
     name = elem.get("name")
@@ -526,29 +499,6 @@ def parse_expand_property(xml_bytes: bytes) -> tuple[PropertyExpandSpec, ...]:
     root = parse_xml(xml_bytes, expected_root=DAV_EXPAND_PROPERTY)
     assert_element_only(root, "DAV:expand-property")
     return _parse_expand_property_children(root, depth=1, node_count=[0])
-
-
-def parse_principal_property_search(xml_bytes: bytes) -> PrincipalSearchQuery:
-    """Parse a <DAV:principal-property-search> REPORT request XML body."""
-    root = parse_xml(
-        xml_bytes,
-        expected_root=DAV_PRINCIPAL_PROPERTY_SEARCH,
-        allow_empty=True,
-    )
-    if root is None:
-        return PrincipalSearchQuery(criteria=[], props=[])
-
-    criteria: list[SearchCriteria] = []
-    props: list[PropertyTag] = []
-    for child in root:
-        if child.tag == DAV_PROP:
-            props = [parse_clark_tag(p.tag) for p in child]
-        elif child.tag == _DAV_PROPERTY_SEARCH:
-            crit = _parse_search_criterion(child)
-            if crit is not None:
-                criteria.append(crit)
-
-    return PrincipalSearchQuery(criteria=criteria, props=props)
 
 
 def build_report_response(multistatus: ReportMultiStatus) -> bytes:

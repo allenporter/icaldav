@@ -223,6 +223,9 @@ class DavTag(StrEnum):
     MATCH = "match"
     """Substring match value inside property-search. RFC 3744 §9.4."""
 
+    APPLY_TO_PRINCIPAL_COLLECTION_SET = "apply-to-principal-collection-set"
+    """Directs principal-property-search to DAV:principal-collection-set. RFC 3744 §9.4."""
+
     PRINCIPAL_PROPERTY = "principal-property"
     """Identifies a principal-valued property to match in principal-match. RFC 3744 §9.3."""
 

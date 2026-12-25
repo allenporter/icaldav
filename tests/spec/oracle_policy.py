@@ -642,6 +642,21 @@ class AclPrincipalPropSetPropertyPrincipalMode(StrEnum):
     MAY_EXCLUDE_PROPERTY_PRINCIPALS = "MAY_EXCLUDE_PROPERTY_PRINCIPALS"
 
 
+class PrincipalSearchMatchingMode(StrEnum):
+    """RFC 3744 §9.4: server `DAV:principal-property-search` string matching semantics.
+
+    RFC 3744 §9.4 leaves exact vs substring vs prefix matching and case-sensitivity
+    to the server implementation, noting caseless substring matching as the preferred
+    default when unconstrained by an underlying user management repository.
+    - `CASELESS_SUBSTRING`: Case-insensitive Unicode substring matching is required.
+    - `MAY_USE_CUSTOM_MATCHING`: Exact case-sensitive full matches still succeed, while
+      substring or different-case queries may match or return empty.
+    """
+
+    CASELESS_SUBSTRING = "CASELESS_SUBSTRING"
+    MAY_USE_CUSTOM_MATCHING = "MAY_USE_CUSTOM_MATCHING"
+
+
 @dataclass(frozen=True)
 class PolicyConfig:
     """Explicit policy configuration for CalDAV/WebDAV spec verification."""
@@ -754,6 +769,9 @@ class PolicyConfig:
         AclPrincipalPropSetPrivilegeMode.REQUIRE_READ_ACL
     )
     acl_principal_prop_set_property_principal_mode: AclPrincipalPropSetPropertyPrincipalMode = AclPrincipalPropSetPropertyPrincipalMode.INCLUDE_PROPERTY_PRINCIPALS
+    principal_search_matching_mode: PrincipalSearchMatchingMode = (
+        PrincipalSearchMatchingMode.CASELESS_SUBSTRING
+    )
     caldav_precondition_statuses: frozenset[int] = frozenset({403, 409})
 
 

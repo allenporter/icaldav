@@ -344,6 +344,7 @@ async def test_evaluate_propfind_missing_collection_raises(depth: int) -> None:
 
 async def test_evaluate_principal_search() -> None:
     """Test principal-property-search."""
+    store = MemoryStore()
     p_store = InMemoryPrincipalStore()
 
     dummy = PrincipalInfo(
@@ -361,18 +362,27 @@ async def test_evaluate_principal_search() -> None:
         props=[PropertyTag(DAV, "displayname")],
         user_id="testuser",
     )
-    result_search = await evaluate_principal_search(p_store, query_search)
+    result_search = await evaluate_principal_search(
+        store,
+        p_store,
+        query_search,
+        owner_href="/principals/testuser/",
+    )
     assert len(result_search.responses) == 1
     assert result_search.responses[0].href == "/principals/testuser/"
 
-    query_default = PrincipalSearchQuery(
+    query_empty = PrincipalSearchQuery(
         criteria=[],
         props=[PropertyTag(DAV, "displayname")],
         user_id="testuser",
     )
-    result_default = await evaluate_principal_search(p_store, query_default)
-    assert len(result_default.responses) == 1
-    assert result_default.responses[0].href == "/principals/testuser/"
+    result_empty = await evaluate_principal_search(
+        store,
+        p_store,
+        query_empty,
+        owner_href="/principals/testuser/",
+    )
+    assert result_empty.responses == []
 
 
 async def test_engine_supported_calendar_component_set_includes_vjournal() -> None:
@@ -975,8 +985,10 @@ async def test_evaluate_principal_search_preserves_caller_and_owner() -> None:
         email="mailto:bob@example.com",
         display_name="Bob",
     )
+    store = MemoryStore()
     p_store = InMemoryPrincipalStore(principals=[alice, bob])
     ms = await evaluate_principal_search(
+        store,
         p_store,
         PrincipalSearchQuery(
             criteria=[
@@ -1456,14 +1468,17 @@ async def test_evaluate_principal_search_and_prop_scoping(
             display_name=None,
         ),
     ]
+    store = MemoryStore()
     p_store = InMemoryPrincipalStore(principals=principals)
     ms = await evaluate_principal_search(
+        store,
         p_store,
         PrincipalSearchQuery(
             criteria=criteria,
             props=[PropertyTag(DAV, DavProp.DISPLAYNAME)],
             user_id="alice",
         ),
+        owner_href="/principals/alice/",
     )
     assert [r.href for r in ms.responses] == expected_hrefs
 

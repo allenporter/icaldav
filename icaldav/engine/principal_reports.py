@@ -91,7 +91,7 @@ _NON_PRINCIPAL_MATCH_PROPS = frozenset(
 )
 
 
-def _evaluate_privileged_props(
+def evaluate_privileged_props(
     target: ResourceTarget,
     props: Sequence[PropertyTag] | None,
     granted: set[PropertyTag],
@@ -176,7 +176,7 @@ async def _evaluate_acl_principal_entry(
     target = await state.load_target(local_href)
     if target is None or target.kind != ResourceKind.PRINCIPAL:
         return WebDavResourceStatus(href=display_href, status_code=404)
-    return _evaluate_privileged_props(target, props, granted)
+    return evaluate_privileged_props(target, props, granted)
 
 
 async def evaluate_acl_principal_prop_set(
@@ -315,7 +315,7 @@ async def _evaluate_match_self(
     target = cand_target or await state.load_target(cand_href)
     if target is None or target.kind != ResourceKind.PRINCIPAL:
         return None
-    return _evaluate_privileged_props(target, query.props, granted)
+    return evaluate_privileged_props(target, query.props, granted)
 
 
 async def _evaluate_match_candidate(
@@ -345,7 +345,7 @@ async def _evaluate_match_candidate(
         target, query.principal_property, norm_caller, norm_groups, state.origin
     ):
         return None
-    return _evaluate_privileged_props(target, query.props, granted)
+    return evaluate_privileged_props(target, query.props, granted)
 
 
 async def _evaluate_match_principals(

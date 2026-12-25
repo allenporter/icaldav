@@ -1,4 +1,4 @@
-"""Live wire compliance suite for `I-ACL-009`, `I-ACL-010`, and `I-ACL-011` (RFC 3744 §9.2, §9.3, §9.5).
+"""Live wire compliance suite for `I-ACL-009` .. `I-ACL-012` (RFC 3744 §9.2–§9.5).
 
 Runs clean-room principal REPORT invariants against `CalDavRouter` over real HTTP
 via the zero-fixup `CalDavWireBridge` across both `memory` and `sqlite` store backends.
@@ -212,7 +212,7 @@ async def _fetch_supported_reports(bridge: CalDavWireBridge, target: str) -> lis
     ]
 
 
-@pytest.mark.spec_invariant("I-ACL-009", "I-ACL-010", "I-ACL-011")
+@pytest.mark.spec_invariant("I-ACL-009", "I-ACL-010", "I-ACL-011", "I-ACL-012")
 @pytest.mark.parametrize(
     ("target", "expect_match_and_search"),
     [
@@ -228,7 +228,7 @@ async def _fetch_supported_reports(bridge: CalDavWireBridge, target: str) -> lis
 async def test_supported_report_set_advertises_principal_reports(
     report_bridge: CalDavWireBridge, target: str, expect_match_and_search: bool
 ) -> None:
-    """I-ACL-009/010/011: DAV:supported-report-set advertises §9.2 everywhere and §9.3/§9.5 on collections."""
+    """I-ACL-009/010/011/012: DAV:supported-report-set advertises §9.2–§9.5 per resource kind."""
     assert (
         await report_bridge.request(
             "MKCALENDAR", "/cal/", headers=user_headers("alice")
@@ -277,6 +277,18 @@ async def test_supported_report_set_advertises_principal_reports(
             operation={
                 "kind": "supported_report_set",
                 "expected_present": expect_match_and_search,
+            },
+            response=resp_payload,
+        )
+        == []
+    )
+    assert (
+        evaluate_raw(
+            "principal_property_search_report",
+            policy=ICALDAV_SERVER_POLICY,
+            operation={
+                "kind": "supported_report_set",
+                "expected_present": target != "/cal/ev.ics",
             },
             response=resp_payload,
         )
@@ -1144,3 +1156,450 @@ async def test_i_acl_011_access_control_unsupported_and_invalid_requests(
             )
             == []
         )
+
+
+@pytest.mark.spec_invariant("I-ACL-012")
+@pytest.mark.parametrize(
+    ("target", "apply_pcs", "expected_hrefs"),
+    [
+        ("/", False, ["/principals/alice/"]),
+        ("/principals/", False, ["/principals/alice/"]),
+        ("/cal/", False, []),
+        ("/ord/", False, []),
+        ("/principals/alice/", False, []),
+        ("/cal/", True, ["/principals/alice/"]),
+        ("/ord/", True, ["/principals/alice/"]),
+        ("/principals/alice/", True, ["/principals/alice/"]),
+    ],
+    ids=[
+        "root-scoped",
+        "principals-scoped",
+        "cal-scoped-empty",
+        "ord-scoped-empty",
+        "principal-scoped-empty",
+        "cal-apply-pcs",
+        "ord-apply-pcs",
+        "principal-apply-pcs",
+    ],
+)
+async def test_i_acl_012_search_scoping_and_apply_to_pcs(
+    report_bridge: CalDavWireBridge,
+    target: str,
+    apply_pcs: bool,
+    expected_hrefs: list[str],
+) -> None:
+    """I-ACL-012: Enforces Request-URI collection scoping and DAV:apply-to-principal-collection-set."""
+    assert (
+        await report_bridge.request(
+            "MKCALENDAR", "/cal/", headers=user_headers("alice")
+        )
+    ).status == 201
+    assert (
+        await report_bridge.request("MKCOL", "/ord/", headers=user_headers("alice"))
+    ).status == 201
+
+    pcs_elem = "<D:apply-to-principal-collection-set/>" if apply_pcs else ""
+    body = (
+        f'<?xml version="1.0" encoding="utf-8"?>'
+        f'<D:principal-property-search xmlns:D="DAV:">'
+        f"<D:property-search><D:prop><D:displayname/></D:prop><D:match>ali</D:match></D:property-search>"
+        f"{pcs_elem}"
+        f"</D:principal-property-search>"
+    ).encode()
+    resp = await report_bridge.request(
+        "REPORT",
+        target,
+        headers={**XML_HEADERS, **user_headers("alice")},
+        body=body,
+    )
+    assert (
+        evaluate_raw(
+            "principal_property_search_report",
+            policy=ICALDAV_SERVER_POLICY,
+            operation={"kind": "search_query", "expected_hrefs": expected_hrefs},
+            response={
+                "status": resp.status,
+                "entries": _summarize_multistatus(resp.body),
+            },
+        )
+        == []
+    )
+
+
+@pytest.mark.spec_invariant("I-ACL-012")
+@pytest.mark.parametrize("backend", ["memory", "sqlite"])
+async def test_i_acl_012_matching_unicode_logical_and_prop_projection(
+    backend: StoreBackend,
+) -> None:
+    """I-ACL-012: Caseless Unicode matching, logical-AND criteria, RFC 3744 §10 ignore, and 200/403/404 propstats."""
+    elodie = PrincipalInfo(
+        user_id="elodie",
+        principal_path="/principals/elodie/",
+        calendar_home_path="/",
+        email="mailto:elodie@example.com",
+        display_name="Élodie Martin",
+    )
+    store: LocalStore = (
+        MemoryStore() if backend == "memory" else SQLiteStore(":memory:")
+    )
+    principal_store = InMemoryPrincipalStore(principals=[*_ALL_PRINCIPALS, elodie])
+    app = create_app(
+        store, principal_store=principal_store, owner_href=_ALICE.principal_path
+    )
+    app.middlewares.append(_user_middleware)
+    try:
+        async with CalDavWireBridge(app=app) as bridge:
+            # Grant Carol DAV:read on /principals/ and /principals/alice/ (no read-acl on /principals/alice/).
+            read_only_acl = (
+                b'<D:acl xmlns:D="DAV:">'
+                b"<D:ace><D:principal><D:href>/principals/alice/</D:href></D:principal>"
+                b"<D:grant><D:privilege><D:all/></D:privilege></D:grant></D:ace>"
+                b"<D:ace><D:principal><D:href>/principals/carol/</D:href></D:principal>"
+                b"<D:grant><D:privilege><D:read/></D:privilege></D:grant></D:ace>"
+                b"</D:acl>"
+            )
+            await _set_acl(bridge, "/principals/", read_only_acl)
+            await _set_acl(bridge, "/principals/alice/", read_only_acl)
+
+            # 1. Non-ASCII Unicode caseless match + foreign extension element (§10) + 200/403/404 propstats.
+            unicode_body = (
+                b'<?xml version="1.0" encoding="utf-8"?>'
+                b'<D:principal-property-search xmlns:D="DAV:" xmlns:X="urn:example">'
+                b"<X:hint>ignored</X:hint>"
+                b"<D:property-search><D:prop><D:displayname/></D:prop><D:match>\xc3\xa9lodie</D:match></D:property-search>"
+                b"<D:prop><D:displayname/></D:prop>"
+                b"</D:principal-property-search>"
+            )
+            u_resp = await bridge.request(
+                "REPORT",
+                "/principals/",
+                headers={**XML_HEADERS, "Depth": "0", **user_headers("alice")},
+                body=unicode_body,
+            )
+            assert (
+                evaluate_raw(
+                    "principal_property_search_report",
+                    policy=ICALDAV_SERVER_POLICY,
+                    operation={
+                        "kind": "search_query",
+                        "expected_hrefs": ["/principals/elodie/"],
+                        "prop_requested": True,
+                        "expected_props_by_href": {
+                            "/principals/elodie/": {
+                                "ok_props": {"{DAV:}displayname": "Élodie Martin"},
+                                "forbidden_props": [],
+                                "missing_props": [],
+                            }
+                        },
+                    },
+                    response={
+                        "status": u_resp.status,
+                        "entries": _summarize_multistatus(u_resp.body),
+                    },
+                )
+                == []
+            )
+
+            # 2. Multi-property <D:property-search> + multiple <D:property-search> logical AND + 200/403/404 propstats.
+            and_body = (
+                b'<?xml version="1.0" encoding="utf-8"?>'
+                b'<D:principal-property-search xmlns:D="DAV:" '
+                b'xmlns:C="urn:ietf:params:xml:ns:caldav" xmlns:X="urn:example">'
+                b"<D:property-search>"
+                b"<D:prop><D:displayname/><C:calendar-user-address-set/></D:prop>"
+                b"<D:match>alice</D:match>"
+                b"</D:property-search>"
+                b"<D:property-search>"
+                b"<D:prop><C:calendar-user-address-set/></D:prop>"
+                b"<D:match>EXAMPLE.COM</D:match>"
+                b"</D:property-search>"
+                b"<D:prop><D:displayname/><D:acl/><X:missing/></D:prop>"
+                b"</D:principal-property-search>"
+            )
+            carol_resp = await bridge.request(
+                "REPORT",
+                "/principals/",
+                headers={**XML_HEADERS, **user_headers("carol")},
+                body=and_body,
+            )
+            assert (
+                evaluate_raw(
+                    "principal_property_search_report",
+                    policy=ICALDAV_SERVER_POLICY,
+                    operation={
+                        "kind": "search_query",
+                        "expected_hrefs": ["/principals/alice/"],
+                        "prop_requested": True,
+                        "expected_props_by_href": {
+                            "/principals/alice/": {
+                                "ok_props": {"{DAV:}displayname": "Alice"},
+                                "forbidden_props": ["{DAV:}acl"],
+                                "missing_props": ["{urn:example}missing"],
+                            }
+                        },
+                    },
+                    response={
+                        "status": carol_resp.status,
+                        "entries": _summarize_multistatus(carol_resp.body),
+                    },
+                )
+                == []
+            )
+
+            # 3. Unsearchable property never matches.
+            unsearchable_body = (
+                b'<?xml version="1.0" encoding="utf-8"?>'
+                b'<D:principal-property-search xmlns:D="DAV:">'
+                b"<D:property-search><D:prop><D:resourcetype/></D:prop><D:match>principal</D:match></D:property-search>"
+                b"</D:principal-property-search>"
+            )
+            uns_resp = await bridge.request(
+                "REPORT",
+                "/principals/",
+                headers={**XML_HEADERS, **user_headers("alice")},
+                body=unsearchable_body,
+            )
+            assert (
+                evaluate_raw(
+                    "principal_property_search_report",
+                    policy=ICALDAV_SERVER_POLICY,
+                    operation={"kind": "search_query", "expected_hrefs": []},
+                    response={
+                        "status": uns_resp.status,
+                        "entries": _summarize_multistatus(uns_resp.body),
+                    },
+                )
+                == []
+            )
+    finally:
+        await principal_store.close()
+        await store.close()
+
+
+@pytest.mark.spec_invariant("I-ACL-012")
+async def test_i_acl_012_acl_enforcement_and_pcs_denial(
+    report_bridge: CalDavWireBridge,
+) -> None:
+    """I-ACL-012: Enforces DAV:read on target, PCS href on apply-to-pcs denial, and hides unreadable principals."""
+    assert (
+        await report_bridge.request(
+            "MKCALENDAR", "/cal/", headers=user_headers("alice")
+        )
+    ).status == 201
+    grant_carol_read = (
+        b'<D:acl xmlns:D="DAV:">'
+        b"<D:ace><D:principal><D:href>/principals/alice/</D:href></D:principal>"
+        b"<D:grant><D:privilege><D:all/></D:privilege></D:grant></D:ace>"
+        b"<D:ace><D:principal><D:href>/principals/carol/</D:href></D:principal>"
+        b"<D:grant><D:privilege><D:read/></D:privilege></D:grant></D:ace>"
+        b"</D:acl>"
+    )
+    await _set_acl(report_bridge, "/cal/", grant_carol_read)
+
+    # 1. Anonymous caller denied on /principals/.
+    search_alice = (
+        b'<?xml version="1.0" encoding="utf-8"?>'
+        b'<D:principal-property-search xmlns:D="DAV:">'
+        b"<D:property-search><D:prop><D:displayname/></D:prop><D:match>Alice</D:match></D:property-search>"
+        b"</D:principal-property-search>"
+    )
+    anon_resp = await report_bridge.request(
+        "REPORT", "/principals/", headers=XML_HEADERS, body=search_alice
+    )
+    assert (
+        evaluate_raw(
+            "principal_property_search_report",
+            policy=ICALDAV_SERVER_POLICY,
+            operation={
+                "kind": "denied_target",
+                "authenticated": False,
+                "expected_denied_href": "/principals/",
+            },
+            response={
+                "status": anon_resp.status,
+                "body": anon_resp.body.decode("utf-8"),
+            },
+        )
+        == []
+    )
+
+    # 2. Carol can read /cal/ but NOT /principals/: apply-to-pcs fails with 403 naming /principals/.
+    pcs_body = (
+        b'<?xml version="1.0" encoding="utf-8"?>'
+        b'<D:principal-property-search xmlns:D="DAV:">'
+        b"<D:property-search><D:prop><D:displayname/></D:prop><D:match>Alice</D:match></D:property-search>"
+        b"<D:apply-to-principal-collection-set/>"
+        b"</D:principal-property-search>"
+    )
+    pcs_denied = await report_bridge.request(
+        "REPORT",
+        "/cal/",
+        headers={**XML_HEADERS, **user_headers("carol")},
+        body=pcs_body,
+    )
+    assert (
+        evaluate_raw(
+            "principal_property_search_report",
+            policy=ICALDAV_SERVER_POLICY,
+            operation={
+                "kind": "denied_target",
+                "authenticated": True,
+                "expected_denied_href": "/principals/",
+            },
+            response={
+                "status": pcs_denied.status,
+                "body": pcs_denied.body.decode("utf-8"),
+            },
+        )
+        == []
+    )
+
+    # 3. Grant Carol DAV:read on /principals/ and /principals/carol/ only -> /principals/alice/ is hidden.
+    await _set_acl(report_bridge, "/principals/", grant_carol_read)
+    await _set_acl(report_bridge, "/principals/carol/", grant_carol_read)
+    search_example = (
+        b'<?xml version="1.0" encoding="utf-8"?>'
+        b'<D:principal-property-search xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">'
+        b"<D:property-search><D:prop><C:calendar-user-address-set/></D:prop><D:match>example.com</D:match></D:property-search>"
+        b"</D:principal-property-search>"
+    )
+    carol_resp = await report_bridge.request(
+        "REPORT",
+        "/principals/",
+        headers={**XML_HEADERS, **user_headers("carol")},
+        body=search_example,
+    )
+    assert (
+        evaluate_raw(
+            "principal_property_search_report",
+            policy=ICALDAV_SERVER_POLICY,
+            operation={
+                "kind": "search_query",
+                "expected_hrefs": ["/principals/carol/"],
+            },
+            response={
+                "status": carol_resp.status,
+                "entries": _summarize_multistatus(carol_resp.body),
+            },
+        )
+        == []
+    )
+
+
+@pytest.mark.spec_invariant("I-ACL-012")
+async def test_i_acl_012_unsupported_missing_invalid_and_limit_exceeded(
+    report_bridge: CalDavWireBridge,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """I-ACL-012: Leaf 403 supported-report, missing 404, invalid Depth/XML 400, and 507 match limit."""
+    assert (
+        await report_bridge.request(
+            "MKCALENDAR", "/cal/", headers=user_headers("alice")
+        )
+    ).status == 201
+    assert (
+        await report_bridge.request(
+            "PUT",
+            "/cal/ev.ics",
+            headers={**ICS_HEADERS, **user_headers("alice")},
+            body=make_ics("pps-1", "PPS"),
+        )
+    ).status == 201
+
+    valid_body = (
+        b'<?xml version="1.0" encoding="utf-8"?>'
+        b'<D:principal-property-search xmlns:D="DAV:">'
+        b"<D:property-search><D:prop><D:displayname/></D:prop><D:match>e</D:match></D:property-search>"
+        b"</D:principal-property-search>"
+    )
+
+    leaf_resp = await report_bridge.request(
+        "REPORT",
+        "/cal/ev.ics",
+        headers={**XML_HEADERS, **user_headers("alice")},
+        body=valid_body,
+    )
+    assert (
+        evaluate_raw(
+            "principal_property_search_report",
+            policy=ICALDAV_SERVER_POLICY,
+            operation={"kind": "unsupported_target"},
+            response={
+                "status": leaf_resp.status,
+                "body": leaf_resp.body.decode("utf-8"),
+            },
+        )
+        == []
+    )
+
+    for missing in ("/missing/", "/principals/missing/", "/cal/missing.ics"):
+        miss_resp = await report_bridge.request(
+            "REPORT",
+            missing,
+            headers={**XML_HEADERS, **user_headers("alice")},
+            body=valid_body,
+        )
+        assert (
+            evaluate_raw(
+                "principal_property_search_report",
+                policy=ICALDAV_SERVER_POLICY,
+                operation={"kind": "missing_target"},
+                response={"status": miss_resp.status},
+            )
+            == []
+        )
+
+    invalid_cases: tuple[tuple[dict[str, str], bytes], ...] = (
+        ({"Depth": "1"}, valid_body),
+        ({"Depth": "infinity"}, valid_body),
+        ({}, b""),
+        ({}, b'<D:principal-property-search xmlns:D="DAV:"/>'),
+        (
+            {},
+            b'<D:principal-property-search xmlns:D="DAV:"><D:prop><D:displayname/></D:prop><D:property-search><D:prop><D:displayname/></D:prop><D:match>a</D:match></D:property-search></D:principal-property-search>',
+        ),
+        (
+            {},
+            b'<D:principal-property-search xmlns:D="DAV:"><D:property-search><D:prop><D:displayname/></D:prop><D:match>a</D:match></D:property-search><D:apply-to-principal-collection-set/><D:prop/></D:principal-property-search>',
+        ),
+        (
+            {},
+            b'<D:principal-property-search xmlns:D="DAV:"><D:property-search><D:prop><D:displayname/></D:prop><D:match><D:bad/>a</D:match></D:property-search></D:principal-property-search>',
+        ),
+    )
+    for extra_hdrs, body in invalid_cases:
+        bad = await report_bridge.request(
+            "REPORT",
+            "/principals/",
+            headers={**XML_HEADERS, **user_headers("alice"), **extra_hdrs},
+            body=body,
+        )
+        assert (
+            evaluate_raw(
+                "principal_property_search_report",
+                policy=ICALDAV_SERVER_POLICY,
+                operation={"kind": "invalid_request"},
+                response={"status": bad.status},
+            )
+            == []
+        )
+
+    monkeypatch.setattr("icaldav.engine.expand.MAX_EXPAND_PROPERTY_EXPANSIONS", 1)
+    limit_resp = await report_bridge.request(
+        "REPORT",
+        "/principals/",
+        headers={**XML_HEADERS, **user_headers("alice")},
+        body=valid_body,
+    )
+    assert (
+        evaluate_raw(
+            "principal_property_search_report",
+            policy=ICALDAV_SERVER_POLICY,
+            operation={"kind": "limit_exceeded"},
+            response={
+                "status": limit_resp.status,
+                "body": limit_resp.body.decode("utf-8"),
+            },
+        )
+        == []
+    )

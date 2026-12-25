@@ -109,8 +109,69 @@ def test_parse_principal_property_search() -> None:
     assert len(req.criteria) == 1
     assert req.criteria[0].prop_tag == PropertyTag(DAV, "displayname")
     assert req.criteria[0].match == "bernard"
+    assert req.props is None
+    assert req.apply_to_principal_collection_set is False
 
-    assert parse_principal_property_search(b"").criteria == []
+    with pytest.raises(ValueError, match="Empty XML payload"):
+        parse_principal_property_search(b"")
+
+
+def test_parse_principal_property_search_multi_prop_and_apply_to_pcs() -> None:
+    """Multi-property <DAV:property-search>, optional <DAV:prop>, and apply-to-principal-collection-set."""
+    search_xml = (
+        b'<d:principal-property-search xmlns:d="DAV:" '
+        b'xmlns:c="urn:ietf:params:xml:ns:caldav" xmlns:x="urn:ext">'
+        b"<x:custom-hint>ignored</x:custom-hint>"
+        b"<d:property-search>"
+        b"<d:prop><d:displayname/><c:calendar-user-address-set/></d:prop>"
+        b"<d:match>alice</d:match>"
+        b"</d:property-search>"
+        b"<d:prop><d:displayname/></d:prop>"
+        b"<d:apply-to-principal-collection-set/>"
+        b"</d:principal-property-search>"
+    )
+    req = parse_principal_property_search(search_xml)
+    assert [(c.prop_tag, c.match) for c in req.criteria] == [
+        (PropertyTag(DAV, "displayname"), "alice"),
+        (PropertyTag(CALDAV, "calendar-user-address-set"), "alice"),
+    ]
+    assert req.props == (PropertyTag(DAV, "displayname"),)
+    assert req.apply_to_principal_collection_set is True
+
+
+@pytest.mark.parametrize(
+    "bad_xml",
+    [
+        b'<d:principal-property-search xmlns:d="DAV:"/>',
+        b'<d:principal-property-search xmlns:d="DAV:"><d:prop><d:displayname/></d:prop></d:principal-property-search>',
+        b'<d:principal-property-search xmlns:d="DAV:">text<d:property-search><d:prop><d:displayname/></d:prop><d:match>a</d:match></d:property-search></d:principal-property-search>',
+        b'<d:principal-property-search xmlns:d="DAV:"><d:prop><d:displayname/></d:prop><d:property-search><d:prop><d:displayname/></d:prop><d:match>a</d:match></d:property-search></d:principal-property-search>',
+        b'<d:principal-property-search xmlns:d="DAV:"><d:property-search><d:prop><d:displayname/></d:prop><d:match>a</d:match></d:property-search><d:prop/><d:prop/></d:principal-property-search>',
+        b'<d:principal-property-search xmlns:d="DAV:"><d:property-search><d:prop><d:displayname/></d:prop><d:match>a</d:match></d:property-search><d:apply-to-principal-collection-set/><d:prop/></d:principal-property-search>',
+        b'<d:principal-property-search xmlns:d="DAV:"><d:property-search><d:prop><d:displayname/></d:prop><d:match>a</d:match></d:property-search><d:apply-to-principal-collection-set>x</d:apply-to-principal-collection-set></d:principal-property-search>',
+        b'<d:principal-property-search xmlns:d="DAV:"><d:property-search><d:prop><d:displayname/></d:prop><d:match>a</d:match></d:property-search><d:bogus/></d:principal-property-search>',
+        b'<d:principal-property-search xmlns:d="DAV:"><d:property-search><d:match>a</d:match><d:prop><d:displayname/></d:prop></d:property-search></d:principal-property-search>',
+        b'<d:principal-property-search xmlns:d="DAV:"><d:property-search><d:prop/><d:match>a</d:match></d:property-search></d:principal-property-search>',
+        b'<d:principal-property-search xmlns:d="DAV:"><d:property-search><d:prop><d:displayname/></d:prop><d:match><d:bad/>a</d:match></d:property-search></d:principal-property-search>',
+    ],
+    ids=[
+        "empty-root",
+        "missing-property-search",
+        "text-in-root",
+        "prop-before-property-search",
+        "duplicate-prop",
+        "prop-after-apply-pcs",
+        "non-empty-apply-pcs",
+        "unexpected-dav-child",
+        "match-before-prop",
+        "empty-search-prop",
+        "element-inside-match",
+    ],
+)
+def test_parse_principal_property_search_rejects_invalid_dtd(bad_xml: bytes) -> None:
+    """RFC 3744 §9.4: invalid element order, cardinality, or #PCDATA violations raise ValueError."""
+    with pytest.raises(ValueError):
+        parse_principal_property_search(bad_xml)
 
 
 def test_parse_calendar_query_prop_and_param_filters() -> None:

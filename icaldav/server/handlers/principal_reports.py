@@ -1,4 +1,4 @@
-"""HTTP handlers for RFC 3744 §9.2, §9.3, and §9.5 principal REPORTs."""
+"""HTTP handlers for RFC 3744 §9.2–§9.5 principal REPORTs."""
 
 from __future__ import annotations
 
@@ -7,12 +7,20 @@ from collections.abc import Awaitable, Callable
 from aiohttp import web
 
 from icaldav.engine.expand import ExpandLimitError
-from icaldav.engine.models import AclPrincipalPropSetQuery, PrincipalMatchQuery
+from icaldav.engine.models import (
+    AclPrincipalPropSetQuery,
+    PrincipalMatchQuery,
+    PrincipalSearchQuery,
+)
 from icaldav.engine.principal_reports import (
     SEARCHABLE_PRINCIPAL_PROPERTY_DESCRIPTIONS,
     UnsupportedReportError,
     evaluate_acl_principal_prop_set,
     evaluate_principal_match,
+)
+from icaldav.engine.principal_search import (
+    PrincipalCollectionPrivilegeError,
+    evaluate_principal_search,
 )
 from icaldav.server.access import (
     canonical_target_href,
@@ -36,10 +44,12 @@ from icaldav.store.types import (
     PropertyTag,
     ResourcePath,
 )
+from icaldav.xml.error import build_need_privileges_xml
 from icaldav.xml.namespaces import (
     DAV,
     DAV_ACL_PRINCIPAL_PROP_SET,
     DAV_PRINCIPAL_MATCH,
+    DAV_PRINCIPAL_PROPERTY_SEARCH,
     DAV_PRINCIPAL_SEARCH_PROPERTY_SET,
     DavPrivilege,
 )
@@ -47,6 +57,7 @@ from icaldav.xml.principal_report import (
     build_principal_search_property_set_xml,
     parse_acl_principal_prop_set,
     parse_principal_match,
+    parse_principal_property_search,
     parse_principal_search_property_set,
 )
 
@@ -205,6 +216,61 @@ async def ensure_report_target(
     )
 
 
+async def handle_principal_property_search(
+    ctx: ServerContext,
+    request: web.Request,
+    collection_id: str,
+    resource_id: str,
+    body_bytes: bytes,
+) -> web.Response:
+    """Evaluate an RFC 3744 §9.4 `DAV:principal-property-search` REPORT."""
+    del collection_id, resource_id
+    parse_depth_header(request, default="0", allowed=_DEPTH_ZERO_ONLY)
+    try:
+        parsed = parse_principal_property_search(body_bytes)
+    except ValueError as err:
+        return web.Response(status=400, text=str(err))
+
+    target_href = canonical_target_href(request)
+    query = PrincipalSearchQuery(
+        criteria=parsed.criteria,
+        props=parsed.props,
+        user_id=current_user(request),
+        href=target_href,
+        apply_to_principal_collection_set=parsed.apply_to_principal_collection_set,
+    )
+    owner_href = await resolve_owner_href(ctx)
+    async with ctx.store.transaction(write=False):
+        await check_privileges(request, ctx, [(target_href, _READ_PRIV)])
+        await evaluate_if_header(
+            request, ctx, target_href, authorized_paths=(target_href,)
+        )
+        try:
+            multistatus = await evaluate_principal_search(
+                ctx.store,
+                ctx.principal_store,
+                query,
+                owner_href=owner_href,
+                max_resource_size=ctx.max_resource_size,
+                origin=request_origin(request),
+            )
+        except PrincipalCollectionPrivilegeError as err:
+            return xml_response(
+                build_need_privileges_xml([(err.href, _READ_PRIV)]),
+                status=403,
+            )
+        except UnsupportedReportError:
+            return dav_error_response(DAV, "supported-report")
+        except ExpandLimitError:
+            return dav_error_response(
+                DAV, "number-of-matches-within-limits", status=507
+            )
+        except FileNotFoundError as err:
+            return web.Response(status=404, text=str(err))
+
+    return multistatus_response(multistatus)
+
+
 async def handle_principal_search_property_set(
     ctx: ServerContext,
     request: web.Request,
@@ -238,5 +304,6 @@ async def handle_principal_search_property_set(
 PRINCIPAL_REPORT_HANDLERS: dict[str, PrincipalReportHandler] = {
     DAV_ACL_PRINCIPAL_PROP_SET: handle_acl_principal_prop_set,
     DAV_PRINCIPAL_MATCH: handle_principal_match,
+    DAV_PRINCIPAL_PROPERTY_SEARCH: handle_principal_property_search,
     DAV_PRINCIPAL_SEARCH_PROPERTY_SET: handle_principal_search_property_set,
 }

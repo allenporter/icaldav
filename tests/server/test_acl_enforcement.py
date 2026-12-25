@@ -508,12 +508,25 @@ async def test_unauthenticated_requests_fail_closed_and_evaluate_unauthenticated
             for ps in err_propstats
         )
 
-        # Unauthenticated principal-property-search with empty criteria must NOT leak owner principal
-        pps = await client.request(
+        # Empty principal-property-search (missing <D:property-search>) returns 400 per RFC 3744 §9.4
+        bad_pps = await client.request(
             "REPORT",
             "/",
             headers=_XML_HEADERS,
             data=b'<D:principal-property-search xmlns:D="DAV:"><D:prop><D:displayname/></D:prop></D:principal-property-search>',
+        )
+        assert bad_pps.status == 400
+
+        # Unauthenticated principal-property-search must NOT leak owner principal
+        pps = await client.request(
+            "REPORT",
+            "/",
+            headers=_XML_HEADERS,
+            data=(
+                b'<D:principal-property-search xmlns:D="DAV:">'
+                b"<D:property-search><D:prop><D:displayname/></D:prop><D:match>Alice</D:match></D:property-search>"
+                b"<D:prop><D:displayname/></D:prop></D:principal-property-search>"
+            ),
         )
         assert pps.status == 207
         assert _response_hrefs(await pps.read()) == set()

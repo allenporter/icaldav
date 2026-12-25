@@ -25,13 +25,11 @@ from icaldav.engine.models import (
     CalendarMultigetQuery,
     CalendarQuery,
     ExpandPropertyQuery,
-    PrincipalSearchQuery,
     ResourceTarget,
 )
 from icaldav.engine.properties import (
     ExpandLimitError,
     evaluate_expand_property,
-    evaluate_principal_search,
     load_calendar_resource_target,
     required_privileges_for_props,
     resolve_caller_principal_and_groups,
@@ -90,7 +88,6 @@ from icaldav.xml.namespaces import (
     CALDAV_FREE_BUSY_QUERY,
     DAV,
     DAV_EXPAND_PROPERTY,
-    DAV_PRINCIPAL_PROPERTY_SEARCH,
     DAV_SYNC_COLLECTION,
     DavPrivilege,
 )
@@ -99,7 +96,6 @@ from icaldav.xml.report import (
     parse_calendar_query,
     parse_expand_property,
     parse_leaf_calendar_multiget,
-    parse_principal_property_search,
 )
 
 _FILTER_ERROR_CONDITIONS: dict[type[Exception], str] = {
@@ -112,7 +108,6 @@ _COLLECTION_REPORTS: frozenset[str] = frozenset(
     {
         CALDAV_CALENDAR_QUERY,
         CALDAV_CALENDAR_MULTIGET,
-        DAV_PRINCIPAL_PROPERTY_SEARCH,
         DAV_SYNC_COLLECTION,
     }
 )
@@ -194,7 +189,7 @@ class ReportHandler:
         root_tag: str,
         body_bytes: bytes,
     ) -> web.Response:
-        """Dispatch calendar-query, calendar-multiget, sync-collection, and principal-property-search."""
+        """Dispatch calendar-query, calendar-multiget, and sync-collection."""
         if root_tag not in _COLLECTION_REPORTS:
             return web.Response(status=400, text=f"Unsupported REPORT type: {root_tag}")
         if root_tag == CALDAV_CALENDAR_QUERY:
@@ -209,8 +204,6 @@ class ReportHandler:
             return web.Response(
                 status=405, text="REPORT not supported on calendar object resources"
             )
-        if root_tag == DAV_PRINCIPAL_PROPERTY_SEARCH:
-            return await self._handle_principal_property_search(request, body_bytes)
         return await handle_sync_collection(
             self.ctx, request, collection_id, body_bytes
         )
@@ -306,39 +299,6 @@ class ReportHandler:
             raise DavHttpError(404, "Collection not found")
         if not allow_ordinary:
             raise DavHttpError.from_dav_error(DAV, "supported-report")
-
-    async def _handle_principal_property_search(
-        self, request: web.Request, body_bytes: bytes
-    ) -> web.Response:
-        """Evaluate a principal-property-search REPORT (RFC 3744 §9.4)."""
-        target_href = canonical_target_href(request)
-        await check_privileges(request, self.ctx, [(target_href, _READ_PRIV)])
-        await evaluate_if_header(
-            request, self.ctx, target_href, authorized_paths=(target_href,)
-        )
-
-        try:
-            parsed = parse_principal_property_search(body_bytes)
-        except ValueError as err:
-            return web.Response(status=400, text=str(err))
-
-        target = request.get(REQUEST_TARGET_KEY)
-        await self._check_report_target(
-            request,
-            target.collection_id if target is not None else "",
-            allow_ordinary=True,
-        )
-
-        query = PrincipalSearchQuery(
-            criteria=parsed.criteria,
-            props=parsed.props,
-            user_id=current_user(request),
-        )
-        owner_href = await resolve_owner_href(self.ctx)
-        multistatus = await evaluate_principal_search(
-            self.ctx.principal_store, query, owner_href=owner_href
-        )
-        return multistatus_response(multistatus)
 
     async def _snapshot_calendar_query_targets(
         self,

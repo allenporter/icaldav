@@ -32,6 +32,9 @@ from icaldav.engine.models import (
     WebDavMultiStatus,
     WebDavResourceStatus,
 )
+from icaldav.engine.principal_search import (
+    evaluate_principal_search as evaluate_principal_search,
+)
 from icaldav.engine.property_specs import (
     DEFAULT_SUPPORTED_CALENDAR_DATA as DEFAULT_SUPPORTED_CALENDAR_DATA,
 )
@@ -61,9 +64,6 @@ from icaldav.engine.property_specs import (
 )
 from icaldav.engine.property_specs import (
     required_privileges_for_props as required_privileges_for_props,
-)
-from icaldav.engine.reports import (
-    evaluate_principal_search as evaluate_principal_search,
 )
 from icaldav.engine.target_loader import (
     PRINCIPALS_COLLECTION_PATH as PRINCIPALS_COLLECTION_PATH,

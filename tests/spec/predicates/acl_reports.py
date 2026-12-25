@@ -1,4 +1,4 @@
-"""RFC 3744 §9.2, §9.3, §9.5 principal REPORT invariant predicates (`I-ACL-009` .. `I-ACL-011`)."""
+"""RFC 3744 §9.2–§9.5 principal REPORT invariant predicates (`I-ACL-009` .. `I-ACL-012`)."""
 
 from __future__ import annotations
 
@@ -11,6 +11,7 @@ from ..oracle_policy import (
     AclPrincipalPropSetPrivilegeMode,
     AclPrincipalPropSetPropertyPrincipalMode,
     PolicyConfig,
+    PrincipalSearchMatchingMode,
     UnauthenticatedDeniedMode,
 )
 from .common import (
@@ -21,9 +22,11 @@ from .common import (
 
 _DAV_ACL_PRINCIPAL_PROP_SET_TAG = "{DAV:}acl-principal-prop-set"
 _DAV_PRINCIPAL_MATCH_TAG = "{DAV:}principal-match"
+_DAV_PRINCIPAL_PROPERTY_SEARCH_TAG = "{DAV:}principal-property-search"
 _DAV_PRINCIPAL_SEARCH_PROPERTY_SET_TAG = "{DAV:}principal-search-property-set"
 _DAV_NEED_PRIVILEGES_TAG = "{DAV:}need-privileges"
 _DAV_SUPPORTED_REPORT_TAG = "{DAV:}supported-report"
+_DAV_MATCHES_WITHIN_LIMITS_TAG = "{DAV:}number-of-matches-within-limits"
 _XML_LANG_ATTR = "{http://www.w3.org/XML/1998/namespace}lang"
 
 
@@ -452,8 +455,147 @@ def _check_principal_search_property_set_report(
     return [f"Unknown I-ACL-011 operation kind: {kind!r}"]
 
 
+def _check_principal_search_entry_props(
+    by_href: dict[str, dict[str, Any]], op: dict[str, Any]
+) -> list[str]:
+    """Validate propstat vs direct-200 status shapes for matched principal entries."""
+    violations: list[str] = []
+    prop_requested = bool(op.get("prop_requested", False))
+    expected_props = op.get("expected_props_by_href") or {}
+    for href, entry in by_href.items():
+        if not prop_requested:
+            if entry.get("direct_statuses") != [200] or entry.get("has_propstats"):
+                violations.append(
+                    f"RFC 3744 §9.4: entry {href!r} without DAV:prop must have direct status [200] and no propstats"
+                )
+        else:
+            spec = expected_props.get(href, {})
+            violations.extend(
+                _check_entry_propstats(
+                    href,
+                    entry,
+                    spec.get("ok_props", {}),
+                    spec.get("forbidden_props", []),
+                    spec.get("missing_props", []),
+                )
+            )
+    return violations
+
+
+def _check_principal_search_query(
+    op: dict[str, Any], resp: dict[str, Any], policy: PolicyConfig
+) -> list[str]:
+    """Verify 207 response hrefs, matching policy, and propstat vs direct-200 status."""
+    violations: list[str] = []
+    if resp.get("status") != 207:
+        violations.append(f"Expected HTTP 207 Multi-Status, got {resp.get('status')!r}")
+    by_href, index_errs = _index_multistatus_entries(resp.get("entries"))
+    violations.extend(index_errs)
+
+    expected_hrefs = op.get("expected_hrefs")
+    if not isinstance(expected_hrefs, list) or not all(
+        isinstance(h, str) for h in expected_hrefs
+    ):
+        return [*violations, "operation.expected_hrefs must be list[str]"]
+
+    got_hrefs = set(by_href)
+    allowed_hrefs = set(expected_hrefs)
+    if (
+        policy.principal_search_matching_mode
+        == PrincipalSearchMatchingMode.CASELESS_SUBSTRING
+    ):
+        if got_hrefs != allowed_hrefs:
+            violations.append(
+                f"Matched hrefs {sorted(got_hrefs)!r} != expected {sorted(allowed_hrefs)!r}"
+            )
+    else:
+        exact_hrefs = set(op.get("exact_case_hrefs") or [])
+        if missing := sorted(exact_hrefs - got_hrefs):
+            violations.append(f"Missing exact-match principal hrefs {missing!r}")
+        if unexpected := sorted(got_hrefs - allowed_hrefs):
+            violations.append(f"Unexpected principal hrefs {unexpected!r}")
+
+    violations.extend(_check_principal_search_entry_props(by_href, op))
+    return violations
+
+
+def _check_principal_search_denied(
+    op: dict[str, Any], resp: dict[str, Any], policy: PolicyConfig
+) -> list[str]:
+    """Verify denied access response and optional <DAV:need-privileges> target href."""
+    violations = _check_denied_access_response(op, resp, policy)
+    expected_href = op.get("expected_denied_href")
+    if violations or resp.get("status") != 403 or not expected_href:
+        return violations
+    root, errs = parse_xml_root(resp.get("body"), "{DAV:}error")
+    if root is None:
+        return errs
+    hrefs = [
+        (el.text or "").strip()
+        for el in root.findall(".//{DAV:}need-privileges/{DAV:}resource/{DAV:}href")
+    ]
+    if expected_href not in hrefs:
+        return [
+            f"RFC 3744 §7.1.1: <DAV:need-privileges> must identify {expected_href!r}, got {hrefs!r}"
+        ]
+    return []
+
+
+def _check_principal_search_error_kind(
+    kind: object, resp: dict[str, Any]
+) -> list[str] | None:
+    """Validate status/error conditions for non-query `I-ACL-012` operation kinds."""
+    if kind == "unsupported_target":
+        return _check_principal_match_unsupported(resp)
+    if kind == "missing_target":
+        return (
+            []
+            if resp.get("status") == 404
+            else [
+                f"Missing target for DAV:principal-property-search must return 404, got {resp.get('status')!r}"
+            ]
+        )
+    if kind == "invalid_request":
+        return (
+            []
+            if resp.get("status") == 400
+            else [
+                f"RFC 3744 §9.4: invalid request / non-0 Depth must return 400, got {resp.get('status')!r}"
+            ]
+        )
+    if kind == "limit_exceeded":
+        if resp.get("status") not in (403, 409, 507):
+            return [
+                f"RFC 3744 §9.4: limit exceeded must return 403/409/507, got {resp.get('status')!r}"
+            ]
+        return check_dav_error_body(resp.get("body"), _DAV_MATCHES_WITHIN_LIMITS_TAG)
+    return None
+
+
+def _check_principal_property_search_report(
+    ex: InvariantExample, policy: PolicyConfig
+) -> list[str]:
+    """I-ACL-012: RFC 3744 §9.4 DAV:principal-property-search REPORT."""
+    op = ex.operation or {}
+    resp = ex.response or {}
+    kind = op.get("kind")
+
+    if kind == "supported_report_set":
+        return _check_supported_report_presence(
+            op, resp, _DAV_PRINCIPAL_PROPERTY_SEARCH_TAG
+        )
+    if kind == "search_query":
+        return _check_principal_search_query(op, resp, policy)
+    if kind == "denied_target":
+        return _check_principal_search_denied(op, resp, policy)
+    if (err_result := _check_principal_search_error_kind(kind, resp)) is not None:
+        return err_result
+    return [f"Unknown I-ACL-012 operation kind: {kind!r}"]
+
+
 ACL_REPORT_PREDICATES: dict[str, InvariantPredicate] = {
     "acl_principal_prop_set_report": _check_acl_principal_prop_set_report,
     "principal_match_report": _check_principal_match_report,
     "principal_search_property_set_report": _check_principal_search_property_set_report,
+    "principal_property_search_report": _check_principal_property_search_report,
 }
