@@ -90,6 +90,12 @@ diff to check:
    public APIs, or convention mismatches across sibling layers (e.g., half-open
    vs inclusive ranges, URL re-parsing vs raw path normalization, or wrappers
    that bypass the base client they compose).
+4. **Diff minimalism & scope-split check**: explicitly answer: *(a) What
+   20–30% of this diff can be deleted or simplified (e.g., collapsing repeated
+   boilerplate, table-driving repetitive branches, or removing wrappers/shims
+   with no real caller) without losing required behavior?* and *(b) Does this
+   diff bundle distinct logical changes (such as unrelated xfail burndowns)
+   that should be split into separate PRs?*
 
 ## Step 3: Audit Docstrings, PR Description & Test Proportionality
 
