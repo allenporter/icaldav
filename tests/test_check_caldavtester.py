@@ -12,7 +12,10 @@ from pathlib import Path
 from typing import Any, Protocol, cast
 from unittest.mock import patch
 
+import aiohttp
 import pytest
+from aiohttp import web
+from aiohttp.test_utils import TestClient, TestServer
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SCRIPT_PATH = REPO_ROOT / "script" / "check-caldavtester"
@@ -31,6 +34,7 @@ class _RunnerModule(Protocol):
     def compare_baseline(
         self, results: dict[str, Any], baseline: dict[str, Any]
     ) -> tuple[list[str], list[str]]: ...
+    async def create_seeded_app(self) -> web.Application: ...
     def main(self, argv: list[str] | None = None) -> int: ...
 
 
@@ -221,15 +225,53 @@ def test_apply_py3_patches_missing_target_fails_loudly(tmp_path: Path) -> None:
 
 
 def test_render_serverinfo_adapts_features_and_paths() -> None:
-    """Render flat-route `serverinfo.xml` without `Extended MKCOL`."""
+    """Render nested-home `serverinfo.xml` without `Extended MKCOL`."""
     rendered = RUNNER.render_serverinfo(_FAKE_SERVERINFO_TEMPLATE, port=8765)
     assert "<nonsslport>8765</nonsslport>" in rendered
     assert "<sslport>8765</sslport>" in rendered
     assert "<authtype>basic</authtype>" in rendered
     assert "Extended MKCOL" not in rendered
     assert "<feature>caldav</feature>" in rendered
-    assert "<value></value>" in rendered
+    assert "<value>$calendars_users:$userid%d:</value>" in rendered
     assert "<value>$principals_users:$userid%d:/</value>" in rendered
+
+
+async def test_create_seeded_app_provisions_isolated_nested_homes() -> None:
+    """Seed per-user nested homes with owner ACLs that isolate users and allow MKCALENDAR."""
+    app = await RUNNER.create_seeded_app()
+    users = ("user01", "user02", "testadmin")
+    propfind_hdr = {"Depth": "0", "Content-Type": "application/xml"}
+    propfind_body = (
+        b'<D:propfind xmlns:D="DAV:"><D:prop><D:resourcetype/></D:prop></D:propfind>'
+    )
+    async with TestClient(TestServer(app)) as client:
+        for user in users:
+            auth_hdr = {"Authorization": aiohttp.encode_basic_auth(user, user)}
+            other = users[(users.index(user) + 1) % len(users)]
+            own_home = f"/calendars/users/{user}/"
+            other_home = f"/calendars/users/{other}/"
+            for path, expected in (
+                (own_home, 207),
+                (f"{own_home}calendar/", 207),
+                (f"{own_home}tasks/", 207),
+                (other_home, 403),
+                (f"{other_home}calendar/", 403),
+                (f"{other_home}tasks/", 403),
+            ):
+                resp = await client.request(
+                    "PROPFIND",
+                    path,
+                    headers={**auth_hdr, **propfind_hdr},
+                    data=propfind_body,
+                )
+                assert resp.status == expected, f"{user} PROPFIND {path}"
+        user02_hdr = {"Authorization": aiohttp.encode_basic_auth("user02", "user02")}
+        mkcal_resp = await client.request(
+            "MKCALENDAR",
+            "/calendars/users/user02/visibletouser01/",
+            headers=user02_hdr,
+        )
+        assert mkcal_resp.status == 201
 
 
 def test_parse_jsondump_results_collects_file_errors_and_ignores_bools() -> None:
@@ -263,7 +305,7 @@ def test_parse_jsondump_results_rejects_invalid_output(raw_stdout: str) -> None:
     ("suite", "delta", "expected_msg"),
     [
         ("CalDAV/options.xml", {"ok": -1, "failed": 1}, "ok dropped 4 -> 3"),
-        ("CalDAV/propfind.xml", {"ignored": -1, "failed": 1}, "failed rose 13 -> 14"),
+        ("CalDAV/propfind.xml", {"ignored": -1, "failed": 1}, "failed rose 12 -> 13"),
         ("CalDAV/delete.xml", {"error": 1}, "error rose 0 -> 1"),
     ],
 )

@@ -43,6 +43,7 @@ from icaldav.server.router import create_app
 from icaldav.store.memory import MemoryStore
 from icaldav.store.principal import InMemoryPrincipalStore
 from icaldav.store.types import CollectionKind, PrincipalInfo
+from icaldav.webdav.engine.acl import default_owner_acl, serialize_acl
 from icaldav.webdav.store.types import CollectionPath
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -108,21 +109,21 @@ _PRINCIPALS: tuple[PrincipalInfo, ...] = (
     PrincipalInfo(
         user_id="user01",
         principal_path="/principals/users/user01/",
-        calendar_home_path="/",
+        calendar_home_path="/calendars/users/user01/",
         email="mailto:user01@example.com",
         display_name="User 01",
     ),
     PrincipalInfo(
         user_id="user02",
         principal_path="/principals/users/user02/",
-        calendar_home_path="/",
+        calendar_home_path="/calendars/users/user02/",
         email="mailto:user02@example.com",
         display_name="User 02",
     ),
     PrincipalInfo(
         user_id="testadmin",
         principal_path="/principals/users/testadmin/",
-        calendar_home_path="/",
+        calendar_home_path="/calendars/users/testadmin/",
         email="mailto:testadmin@example.com",
         display_name="Admin",
     ),
@@ -393,7 +394,7 @@ def _ensure_caldavtester_checkout(caldavtester_dir: Path | None) -> Path:
 
 
 def render_serverinfo(template: str, *, port: int) -> str:
-    """Render CalDAVTester's `serverinfo.xml` for a local flat-route CalDavRouter."""
+    """Render CalDAVTester's `serverinfo.xml` for a local CalDavRouter."""
     cfg = _replace_required(template, "{hostname}", "127.0.0.1", label="serverinfo")
     cfg = _replace_required(cfg, "{nonsslport}", str(port), label="serverinfo")
     cfg = _replace_required(cfg, "{sslport}", str(port), label="serverinfo")
@@ -422,12 +423,12 @@ def render_serverinfo(template: str, *, port: int) -> str:
     if n_features != 1:
         raise RuntimeError("Expected single <features> block in serverinfo template")
 
-    # Map calendar homes to root so single-segment paths like `/calendar` and
-    # `/caltest1/` work until multi-segment collection homes (#170) exist.
+    # Map calendar homes to nested `/calendars/users/<userid>` paths matching
+    # CalDAVTester's `$calendarhomealt%d:` layout and our seeded store hierarchy.
     cfg = _replace_required(
         cfg,
         "<value>$calendars_uids:$userguid%d:</value>",
-        "<value></value>",
+        "<value>$calendars_users:$userid%d:</value>",
         label="serverinfo ($calendarhome)",
     )
     cfg = _replace_required(
@@ -483,26 +484,26 @@ def parse_jsondump_results(raw_stdout: str, *, requested_suite: str) -> SuiteRes
     )
 
 
-async def _serve_router(
-    sock: socket.socket,
-    ready: threading.Event,
-    loop_holder: list[asyncio.AbstractEventLoop],
-    stop_holder: list[asyncio.Event],
-    errors: list[BaseException],
-) -> None:
-    stop_event = asyncio.Event()
-    loop_holder.append(asyncio.get_running_loop())
-    stop_holder.append(stop_event)
+async def create_seeded_app() -> web.Application:
+    """Create a `CalDavRouter` app seeded with per-user nested homes and owner ACLs."""
     store = MemoryStore()
     principal_store = InMemoryPrincipalStore(_PRINCIPALS)
-    runner: web.AppRunner | None = None
     try:
         await store.create_collection(
-            CollectionPath.parse("/calendar"), kind=CollectionKind.CALENDAR
+            CollectionPath.parse("/calendars"), kind=CollectionKind.COLLECTION
         )
         await store.create_collection(
-            CollectionPath.parse("/tasks"), kind=CollectionKind.CALENDAR
+            CollectionPath.parse("/calendars/users"), kind=CollectionKind.COLLECTION
         )
+        for principal in _PRINCIPALS:
+            home = CollectionPath.parse(principal.calendar_home_path)
+            owner_acl = serialize_acl(default_owner_acl(principal.principal_path))
+            await store.create_collection(home, kind=CollectionKind.COLLECTION)
+            await store.set_acl(home, owner_acl)
+            for name in ("calendar", "tasks"):
+                coll = CollectionPath.parse(f"{home.canonical}/{name}")
+                await store.create_collection(coll, kind=CollectionKind.CALENDAR)
+                await store.set_acl(coll, owner_acl)
         auth = HttpAuthConfig(
             basic_verifier=dict_basic_verifier(_USERS),
             allow_anonymous=False,
@@ -513,6 +514,32 @@ async def _serve_router(
             auth=auth,
             owner_href=OWNER_HREF,
         )
+    except BaseException:
+        await store.close()
+        await principal_store.close()
+        raise
+
+    async def _cleanup(_app: web.Application) -> None:
+        await store.close()
+        await principal_store.close()
+
+    app.on_cleanup.append(_cleanup)
+    return app
+
+
+async def _serve_router(
+    sock: socket.socket,
+    ready: threading.Event,
+    loop_holder: list[asyncio.AbstractEventLoop],
+    stop_holder: list[asyncio.Event],
+    errors: list[BaseException],
+) -> None:
+    stop_event = asyncio.Event()
+    loop_holder.append(asyncio.get_running_loop())
+    stop_holder.append(stop_event)
+    runner: web.AppRunner | None = None
+    try:
+        app = await create_seeded_app()
         runner = web.AppRunner(app)
         await runner.setup()
         site = web.SockSite(runner, sock)
@@ -525,8 +552,6 @@ async def _serve_router(
     finally:
         if runner is not None:
             await runner.cleanup()
-        await store.close()
-        await principal_store.close()
 
 
 def _stop_server_thread(
