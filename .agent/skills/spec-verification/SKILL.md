@@ -32,7 +32,8 @@ Semantic quality across Phases 1–3 is graded against [rubric.md](./references/
   - Keep policy-independent `MUST` rules (e.g., RFC 6578 §3.5.1 ETag change -> sync-collection report) unconditional.
 
 ## 3. Author Invariants, Predicates, and Live Compliance Tests
-- Add JSON specs in `tests/spec/invariants/I-<GROUP>-NNN.json` with positive and negative examples covering every predicate branch.
+- Add focused JSON specs in `tests/spec/invariants/I-<GROUP>-NNN.json` (one cohesive protocol rule per invariant; avoid bundling unrelated properties or sharing one invariant across mixed `production_grade` and `prototype` `REQ-*`s) with positive and negative examples covering every predicate branch.
+- Ensure every `operation["kind"]` defined in `I-*.json` is exercised by at least one live compliance test in `tests/spec/test_caldav_*_compliance.py` (not only offline JSON examples).
 - **RFC citation gotcha:** Every citation requires 1-based `line_start` / `line_end` and the exact enclosing `section` in `docs/rfcs/rfc*.txt`. Mirrored RFC texts also have line-wrap hyphens (e.g., `Multi- Status`, `CALDAV:is-not- defined`); copy quotes verbatim from that exact line span so `verify_citation()` passes.
 - **Bridge gotchas:**
   - `VerbatimPropstat.errors` contains serialized `<error>` XML strings — parse with `ET.fromstring` to inspect child precondition tags.
@@ -49,9 +50,9 @@ Confirm every `xfail` fails for the exact documented `icaldav` defect and **not*
 
 ## 5. Run a Hostile Adversarial Review Against the Rubric Before Opening the PR
 Invoke a fresh read-only `research` subagent against `git diff origin/main` and new files to grade Phases 1–3 using [rubric.md](./references/rubric.md) (**ship bar: 5–6/6 with no `0`s**), explicitly auditing:
-- **Phase 1 (Clause honesty)**: `covers:` does not hide unimplemented `MUST`s; `non_applicable_sections` reasons are strictly boilerplate/client-only/deployment; YAML `status`/`maturity` matches actual code.
-- **Phase 2 (Semantic fidelity)**: verbatim RFC citations, permissive `PolicyConfig` modes, clean-room JSON (no internal `icaldav` class names), and multi-branch positive + realistic failure negative examples.
-- **Phase 3 (Input matrix & wire fidelity)**: full relevant HTTP method, resource kind, auth/ACL role, and iCalendar payload matrix from [rubric.md](./references/rubric.md), zero-fixup bridge rules (`tests/spec/AGENTS.md`), passing controls, and `--runxfail` failure reasons.
+- **Phase 1 (Clause honesty & granularity)**: `covers:` is narrow/cohesive (no mega-umbrella buckets) and does not hide unimplemented `MUST`s; `non_applicable_sections` reasons are strictly boilerplate/client-only/deployment; YAML `status`/`maturity` matches actual code.
+- **Phase 2 (Semantic fidelity & scope)**: verbatim RFC citations, permissive `PolicyConfig` modes, clean-room JSON (no internal `icaldav` class names), narrow per-rule invariant scope (no mixed `production_grade`/`prototype` sharing or unrelated property bundles), and multi-branch positive + realistic failure negative examples.
+- **Phase 3 (Input matrix & wire fidelity)**: every `operation["kind"]` in `I-*.json` is exercised live (not only in offline JSON examples), full relevant HTTP method, resource kind, auth/ACL role, and iCalendar payload matrix from [rubric.md](./references/rubric.md), zero-fixup bridge rules (`tests/spec/AGENTS.md`), passing controls, and `--runxfail` failure reasons.
 
 Fix all blocking findings and re-run `./script/check-rfc-coverage --details` and the verification checks from `project_development` before committing.
 
