@@ -17,7 +17,6 @@ from typing import Literal
 from .invariant_registry import is_strong_etag
 from .oracle_policy import (
     CopyDeadPropertiesMode,
-    DeleteMissingIfMatchMode,
     IdenticalPutEtagMode,
     MemberProppatchEtagMode,
     MultigetOutOfScopeMode,
@@ -429,12 +428,6 @@ class ReferenceCalDavOracle:
         c = self._collections.get(self._norm_col(col))
         existing = c.live_resources().get(href) if c is not None else None
         if c is None or existing is None:
-            if (
-                if_match is not None
-                and self.policy.delete_missing_if_match_mode
-                == DeleteMissingIfMatchMode.RETURN_412
-            ):
-                return OracleResponse(status=412)
             return OracleResponse(status=404)
         if if_match is not None and if_match != "*":
             if not is_strong_etag(if_match) or if_match != existing.etag:

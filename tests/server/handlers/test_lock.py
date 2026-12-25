@@ -804,6 +804,9 @@ async def test_delete_unmapped_and_collection_proppatch_respect_locks() -> None:
 
         assert (await client.delete("/cal/missing.ics")).status == 423
         assert (
+            await client.delete("/cal/missing.ics", headers={"If-Match": '"stale"'})
+        ).status == 423
+        assert (
             await client.delete(
                 "/cal/missing.ics", headers={"If": f"</cal/> ({col_tok})"}
             )

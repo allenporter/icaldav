@@ -249,9 +249,11 @@ class CollectionHandler:
                 authorized_paths=(coll_href, parent_href),
             )
             meta = await self.ctx.store.get_collection_meta(coll)
-            await evaluate_collection_preconditions(
-                request, self.ctx.store, coll, meta=meta
-            )
+            # RFC 9110 §13.2.1: ignore preconditions when unconditioned DELETE would return 404.
+            if meta is not None:
+                await evaluate_collection_preconditions(
+                    request, self.ctx.store, coll, meta=meta
+                )
             required_locks = await collect_locks_for_paths(
                 self.ctx,
                 (parent.canonical, coll.canonical),

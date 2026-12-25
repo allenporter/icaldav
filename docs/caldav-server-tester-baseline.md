@@ -34,8 +34,8 @@ The machine-readable baseline lives in [`tests/caldav_server_tester_baseline.jso
 
 | Level | Count |
 | --- | ---: |
-| `full` | 109 |
-| `unsupported` | 8 |
+| `full` | 110 |
+| `unsupported` | 7 |
 | `ungraceful` | 3 |
 | `unknown` | 5 |
 | Observation (`get-current-user-principal.has-calendar: true`) | 1 |
@@ -43,11 +43,7 @@ The machine-readable baseline lives in [`tests/caldav_server_tester_baseline.jso
 
 ## Breakdown of Non-`full` Features
 
-### 1. Real Protocol Bug in `CalDavRouter`
-
-- **`delete.missing.if-match` (`unsupported`) — tracked in #359**: `DELETE` with `If-Match` targeting a missing resource returns `412 Precondition Failed: Resource does not exist` instead of `404 Not Found`. Per RFC 9110 §13.2.1, conditional request preconditions are ignored when the request would fail without them (unlike `PUT`, where a missing target would otherwise be created).
-
-### 2. RFC-Compliant Rejections & Upstream Expectations
+### 1. RFC-Compliant Rejections & Upstream Expectations
 
 - **`search.time-range.alarm` (`unsupported`)**: `caldav 3.7.0` constructs `BEGIN:VALARM` with `ACTION:DISPLAY` and `TRIGGER:-PT15M` but omits `DESCRIPTION`, which RFC 5545 §3.6.6 requires once on display alarms. `CalDavRouter` rejects the `PUT` with `403 <c:valid-calendar-data/>`.
 - **`save-load.event.timezone` (`unsupported`)**: The probe submits `DTSTART;TZID=America/Los_Angeles:...` without a `VTIMEZONE` component. Per RFC 4791 §4.1, a `VTIMEZONE` component MUST be specified for each unique `TZID` parameter value in a calendar object resource, so `403 <c:valid-calendar-object-resource/>` is compliant.
@@ -55,13 +51,13 @@ The machine-readable baseline lives in [`tests/caldav_server_tester_baseline.jso
 - **`search.time-range.comp-type-optional` (`unsupported`)**: Rejects a `time-range` filter without an enclosing component type (compliant with RFC 4791 §9.9, as the semantic of `CALDAV:time-range` is undefined outside supported components).
 - **`search.text.comp-type-optional` (`unsupported`)**: A `prop-filter` directly under `VCALENDAR` matches no component property (compliant with RFC 4791 §9.7.2).
 
-### 3. Policy Decisions & Out-of-Scope Extensions
+### 2. Policy Decisions & Out-of-Scope Extensions
 
 - **`url.encode-at.identity` (`unsupported`)**: `CalDavRouter` normalizes/aliases literal `@` and `%40` in paths rather than treating them as distinct resources under RFC 3986 §2.2 (matching `caldav-server-tester`'s default; see also #323 for percent-encoding follow-up).
 - **`scheduling` (`unsupported`)**: RFC 6638 scheduling is out of scope.
 - **`create-calendar.auto` (`unsupported`)**: `CalDavRouter` intentionally does not auto-create calendars on lookup.
 
-### 4. Not Probed / Harness Limitations
+### 3. Not Probed / Harness Limitations
 
 - **`well-known` (`unknown`)**: `caldav-server-tester` skips RFC 6764 `/.well-known/caldav` checks when targeting `127.0.0.1` / `localhost`.
 - **`url.encode-at.literal.principal` (`unknown`)**: The seeded `user01` principal path does not contain `@`.

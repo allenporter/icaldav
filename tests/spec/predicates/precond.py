@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from ..invariant_schema import InvariantExample
 from ..oracle_policy import (
-    DeleteMissingIfMatchMode,
     IdenticalPutEtagMode,
     PolicyConfig,
     PutEtagMode,
@@ -177,7 +176,7 @@ def _check_precond_put_etag_octet_equality(
 def _check_precond_failed_condition_returns_412_and_preserves_state(
     ex: InvariantExample, policy: PolicyConfig
 ) -> list[str]:
-    """I-PRECOND-004: failed HTTP conditional precondition returns 412 (or 404 per policy) and preserves state."""
+    """I-PRECOND-004: failed HTTP precondition returns 412 (404 on missing DELETE) and preserves state."""
     violations: list[str] = []
     before = ex.before or {}
     op = ex.operation or {}
@@ -185,11 +184,11 @@ def _check_precond_failed_condition_returns_412_and_preserves_state(
     after = ex.after or {}
 
     expected_status = 412
+    # RFC 9110 §13.2.1: ignore preconditions when unconditioned DELETE would return 404.
     if (
         op.get("method") == "DELETE"
-        and op.get("header") == "If-Match"
+        and op.get("header") in ("If-Match", "If-None-Match")
         and before.get("exists") is False
-        and policy.delete_missing_if_match_mode == DeleteMissingIfMatchMode.RETURN_404
     ):
         expected_status = 404
 

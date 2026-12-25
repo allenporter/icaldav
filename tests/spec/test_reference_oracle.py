@@ -14,7 +14,6 @@ import pytest
 from .invariant_registry import evaluate_raw
 from .oracle_policy import (
     CopyDeadPropertiesMode,
-    DeleteMissingIfMatchMode,
     IdenticalPutEtagMode,
     MemberProppatchEtagMode,
     MultigetOutOfScopeMode,
@@ -81,7 +80,6 @@ def test_oracle_satisfies_all_precond_invariants_across_policies() -> None:
             {
                 "identical_put_etag_mode": IdenticalPutEtagMode.MAY_ROTATE.value,
                 "put_etag_mode": PutEtagMode.OMIT_ALLOWED.value,
-                "delete_missing_if_match_mode": DeleteMissingIfMatchMode.RETURN_404.value,
             }
         ),
     ]:
