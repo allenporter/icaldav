@@ -11,7 +11,8 @@ from pathlib import Path
 import aiosqlite
 import pytest
 
-from icaldav.store.sqlite import SQLiteStore, _migrate_schema
+from icaldav.store.sqlite import SQLiteStore
+from icaldav.store.sqlite_base import migrate_schema
 from icaldav.store.sqlite_principal import SQLitePrincipalStore
 from icaldav.store.types import (
     CalendarResource,
@@ -1288,7 +1289,7 @@ async def test_migrate_schema_runs_multistep_upgrades_in_order() -> None:
         await conn.execute("INSERT INTO items (id, label) VALUES (1, 'ok')")
 
     async with aiosqlite.connect(":memory:", autocommit=True) as conn:
-        await _migrate_schema(conn, 2, {2: migrate_v2, 1: migrate_v1})
+        await migrate_schema(conn, 2, {2: migrate_v2, 1: migrate_v1})
         async with conn.execute("PRAGMA user_version") as cursor:
             assert (await cursor.fetchone()) == (2,)
         async with conn.execute("SELECT id, label FROM items") as cursor:
@@ -1307,7 +1308,7 @@ async def test_migrate_schema_missing_step_rolls_back() -> None:
 
     async with aiosqlite.connect(":memory:", autocommit=True) as conn:
         with pytest.raises(RuntimeError, match="version 2"):
-            await _migrate_schema(conn, 3, {1: migrate_v1, 3: migrate_v3})
+            await migrate_schema(conn, 3, {1: migrate_v1, 3: migrate_v3})
         async with conn.execute("PRAGMA user_version") as cursor:
             assert (await cursor.fetchone()) == (0,)
         async with conn.execute(
@@ -1334,7 +1335,7 @@ async def test_migrate_schema_failure_rolls_back_executescript_and_version(
     async with aiosqlite.connect(db_file, autocommit=True) as conn:
         await conn.execute("PRAGMA journal_mode = WAL")
         with pytest.raises(RuntimeError, match="step 2 boom"):
-            await _migrate_schema(conn, 2, {1: migrate_v1, 2: migrate_v2})
+            await migrate_schema(conn, 2, {1: migrate_v1, 2: migrate_v2})
 
     with contextlib.closing(sqlite3.connect(db_file)) as check:
         assert check.execute("PRAGMA user_version").fetchone()[0] == 0

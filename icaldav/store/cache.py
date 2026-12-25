@@ -12,7 +12,7 @@ from typing import Protocol
 
 import aiosqlite
 
-from icaldav.store.sqlite import _row_to_resource, _SQLiteBase
+from icaldav.store.sqlite_base import _SQLiteBase, row_to_resource
 from icaldav.store.types import CalendarResource, CollectionPath, ResourcePath
 
 _CACHE_SCHEMA = """
@@ -136,7 +136,7 @@ class SQLiteSyncCache(_SQLiteBase):
                 (res_str,),
             ) as cursor:
                 row = await cursor.fetchone()
-            return _row_to_resource(row) if row is not None else None
+            return row_to_resource(row) if row is not None else None
 
     async def get_resources(
         self, collection: CollectionPath | str
@@ -149,7 +149,7 @@ class SQLiteSyncCache(_SQLiteBase):
                 (coll_str,),
             ) as cursor:
                 rows = await cursor.fetchall()
-            return [_row_to_resource(row) for row in rows]
+            return [row_to_resource(row) for row in rows]
 
     async def save_resource(self, resource: CalendarResource) -> None:
         """Save or overwrite a cached calendar resource."""

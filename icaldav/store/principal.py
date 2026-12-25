@@ -12,7 +12,7 @@ from collections.abc import Sequence
 
 import aiosqlite
 
-from icaldav.store.sqlite import _transaction_scope
+from icaldav.store.sqlite_base import transaction_scope
 from icaldav.store.sqlite_principal import (
     SQLitePrincipalStore,
     _upsert_principal,
@@ -41,7 +41,7 @@ class InMemoryPrincipalStore(SQLitePrincipalStore):
     async def _on_connect(self, conn: aiosqlite.Connection) -> None:
         if not self._principals:
             return
-        async with _transaction_scope(conn, immediate=True):
+        async with transaction_scope(conn, immediate=True):
             for p in self._principals:
                 await _upsert_principal(conn, p)
 
