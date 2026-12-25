@@ -7,6 +7,7 @@ import sqlite3
 import warnings
 from datetime import timedelta
 from pathlib import Path
+from unittest.mock import patch
 
 import aiosqlite
 import pytest
@@ -948,7 +949,6 @@ async def test_sqlite_store_concurrent_wal_read_during_active_write(
 
 async def test_sqlite_store_get_changes_since_snapshot_isolation(
     tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """get_changes_since reads collections and resources from one WAL snapshot."""
     db_file = tmp_path / "wal_snapshot.db"
@@ -979,14 +979,11 @@ async def test_sqlite_store_get_changes_since_snapshot_isolation(
         await store.create_collection("/work", kind=CollectionKind.CALENDAR)
         await store.save_resource(_res("/work/e1.ics", "uid-1", "e1"))
 
-        monkeypatch.setattr(
-            sqlite_mod, "initial_sync_changes", _concurrent_initial_sync
-        )
-        changes = await store.get_changes_since("/work", sync_token=None)
+        with patch.object(sqlite_mod, "initial_sync_changes", _concurrent_initial_sync):
+            changes = await store.get_changes_since("/work", sync_token=None)
         assert changes.sync_token == SyncToken.for_collection("/work", 1).uri
         assert [r.path.canonical for r in changes.changed] == ["/work/e1.ics"]
     finally:
-        monkeypatch.undo()
         await store.close()
 
     plain = SQLiteStore(db_file)
