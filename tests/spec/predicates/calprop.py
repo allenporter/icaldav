@@ -1,4 +1,4 @@
-"""Clean-room CalDAV calendar collection property predicates (`I-CALPROP-001` .. `I-CALPROP-003`)."""
+"""Clean-room CalDAV calendar collection property predicates (`I-CALPROP-001` .. `I-CALPROP-005`)."""
 
 from __future__ import annotations
 
@@ -480,12 +480,8 @@ _KindHandler = Callable[
 _CALPROP_001_HANDLERS: dict[str, _KindHandler] = {
     "description_roundtrip": _check_description_roundtrip,
     "description_proppatch": _check_description_proppatch,
-    "timezone_write": _check_timezone_write,
-    "timezone_query_resolution": _check_timezone_query_resolution,
     "allprop_exclusion": _check_allprop_exclusion,
     "protected_property_rejection": _check_protected_property_rejection,
-    "max_resource_size_prop": _check_max_resource_size_prop,
-    "write_precondition": _check_write_precondition,
 }
 
 _CALPROP_002_HANDLERS: dict[str, _KindHandler] = {
@@ -495,7 +491,6 @@ _CALPROP_002_HANDLERS: dict[str, _KindHandler] = {
     "write_precondition": _check_write_precondition,
 }
 
-
 _CALPROP_003_HANDLERS: dict[str, _KindHandler] = {
     "supported_data_prop": _check_supported_data_prop,
     "allprop_exclusion": _check_allprop_exclusion,
@@ -503,51 +498,86 @@ _CALPROP_003_HANDLERS: dict[str, _KindHandler] = {
     "write_precondition": _check_write_precondition,
 }
 
+_CALPROP_004_HANDLERS: dict[str, _KindHandler] = {
+    "timezone_write": _check_timezone_write,
+    "timezone_query_resolution": _check_timezone_query_resolution,
+    "allprop_exclusion": _check_allprop_exclusion,
+    "protected_property_rejection": _check_protected_property_rejection,
+}
 
-def check_calprop_collection_properties(
-    example: InvariantExample, policy: PolicyConfig
+_CALPROP_005_HANDLERS: dict[str, _KindHandler] = {
+    "max_resource_size_prop": _check_max_resource_size_prop,
+    "allprop_exclusion": _check_allprop_exclusion,
+    "protected_property_rejection": _check_protected_property_rejection,
+    "write_precondition": _check_write_precondition,
+}
+
+
+def _dispatch_calprop(
+    check_name: str,
+    handlers: dict[str, _KindHandler],
+    example: InvariantExample,
+    policy: PolicyConfig,
 ) -> list[str]:
-    """I-CALPROP-001: RFC 4791 §5.2.1/§5.2.2/§5.2.5/§5.2.10/§5.3.2.1 calendar properties."""
     op = example.operation or {}
     resp = example.response or {}
     after = example.after or {}
     kind = str(op.get("kind", ""))
-    handler = _CALPROP_001_HANDLERS.get(kind)
+    handler = handlers.get(kind)
     if handler is None:
-        return [f"Unknown calprop_collection_properties operation kind: {kind!r}"]
+        return [f"Unknown {check_name} operation kind: {kind!r}"]
     return handler(op, resp, after, policy)
+
+
+def check_calprop_calendar_description(
+    example: InvariantExample, policy: PolicyConfig
+) -> list[str]:
+    """I-CALPROP-001: RFC 4791 §5.2.1 CALDAV:calendar-description."""
+    return _dispatch_calprop(
+        "calprop_calendar_description", _CALPROP_001_HANDLERS, example, policy
+    )
 
 
 def check_calprop_supported_component_set(
     example: InvariantExample, policy: PolicyConfig
 ) -> list[str]:
     """I-CALPROP-002: RFC 4791 §5.2.3/§5.3.2.1 CALDAV:supported-calendar-component-set."""
-    op = example.operation or {}
-    resp = example.response or {}
-    after = example.after or {}
-    kind = str(op.get("kind", ""))
-    handler = _CALPROP_002_HANDLERS.get(kind)
-    if handler is None:
-        return [f"Unknown calprop_supported_component_set operation kind: {kind!r}"]
-    return handler(op, resp, after, policy)
+    return _dispatch_calprop(
+        "calprop_supported_component_set", _CALPROP_002_HANDLERS, example, policy
+    )
 
 
 def check_calprop_supported_calendar_data(
     example: InvariantExample, policy: PolicyConfig
 ) -> list[str]:
     """I-CALPROP-003: RFC 4791 §5.2.4/§5.3.2.1 CALDAV:supported-calendar-data."""
-    op = example.operation or {}
-    resp = example.response or {}
-    after = example.after or {}
-    kind = str(op.get("kind", ""))
-    handler = _CALPROP_003_HANDLERS.get(kind)
-    if handler is None:
-        return [f"Unknown calprop_supported_calendar_data operation kind: {kind!r}"]
-    return handler(op, resp, after, policy)
+    return _dispatch_calprop(
+        "calprop_supported_calendar_data", _CALPROP_003_HANDLERS, example, policy
+    )
+
+
+def check_calprop_calendar_timezone(
+    example: InvariantExample, policy: PolicyConfig
+) -> list[str]:
+    """I-CALPROP-004: RFC 4791 §5.2.2/§5.2.10 CALDAV:calendar-timezone."""
+    return _dispatch_calprop(
+        "calprop_calendar_timezone", _CALPROP_004_HANDLERS, example, policy
+    )
+
+
+def check_calprop_max_resource_size(
+    example: InvariantExample, policy: PolicyConfig
+) -> list[str]:
+    """I-CALPROP-005: RFC 4791 §5.2.5/§5.3.2.1 CALDAV:max-resource-size."""
+    return _dispatch_calprop(
+        "calprop_max_resource_size", _CALPROP_005_HANDLERS, example, policy
+    )
 
 
 CALPROP_PREDICATES: dict[str, InvariantPredicate] = {
-    "calprop_collection_properties": check_calprop_collection_properties,
+    "calprop_calendar_description": check_calprop_calendar_description,
     "calprop_supported_component_set": check_calprop_supported_component_set,
     "calprop_supported_calendar_data": check_calprop_supported_calendar_data,
+    "calprop_calendar_timezone": check_calprop_calendar_timezone,
+    "calprop_max_resource_size": check_calprop_max_resource_size,
 }

@@ -1,6 +1,6 @@
 {
   "id": "I-CALPROP-001",
-  "title": "CalDAV Calendar Collection Properties (calendar-description, calendar-timezone, max-resource-size)",
+  "title": "CALDAV:calendar-description Roundtrip, xml:lang Preservation, Protection Mode, and Allprop Exclusion",
   "scope": "COLLECTION",
   "authority": "MUST",
   "citations": [
@@ -10,39 +10,11 @@
       "line_start": 658,
       "line_end": 664,
       "quote": "Conformance:  This property MAY be defined on any calendar collection.  If defined, it MAY be protected and SHOULD NOT be returned by a PROPFIND DAV:allprop request (as defined in Section 12.14.1 of [RFC2518]).  An xml:lang attribute indicating the human language of the description SHOULD be set for this property by clients or through server provisioning.  Servers MUST return any xml:lang attribute if set for the property."
-    },
-    {
-      "rfc": 4791,
-      "section": "5.2.2",
-      "line_start": 698,
-      "line_end": 708,
-      "quote": "Conformance:  This property SHOULD be defined on all calendar collections.  If defined, it SHOULD NOT be returned by a PROPFIND DAV:allprop request (as defined in Section 12.14.1 of [RFC2518]).\n\nDescription:  The CALDAV:calendar-timezone property is used to specify the time zone the server should rely on to resolve \"date\" values and \"date with local time\" values (i.e., floating time) to \"date with UTC time\" values.  The server will require this information to determine if a calendar component scheduled with \"date\" values or \"date with local time\" values overlaps a CALDAV: time-range specified in a CALDAV:calendar-query REPORT."
-    },
-    {
-      "rfc": 4791,
-      "section": "5.2.10",
-      "line_start": 1101,
-      "line_end": 1103,
-      "quote": "(CALDAV:valid-calendar-data): The time zone specified in CALDAV: calendar-timezone property MUST be a valid iCalendar object containing a single valid VTIMEZONE component."
-    },
-    {
-      "rfc": 4791,
-      "section": "5.2.5",
-      "line_start": 875,
-      "line_end": 886,
-      "quote": "Conformance:  This property MAY be defined on any calendar collection.  If defined, it MUST be protected and SHOULD NOT be returned by a PROPFIND DAV:allprop request (as defined in Section 12.14.1 of [RFC2518]).\n\nDescription:  The CALDAV:max-resource-size is used to specify a numeric value that represents the maximum size in octets that the server is willing to accept when a calendar object resource is stored in a calendar collection.  Any attempt to store a calendar object resource exceeding this size MUST result in an error, with the CALDAV:max-resource-size precondition (Section 5.3.2.1) being violated."
-    },
-    {
-      "rfc": 4791,
-      "section": "5.3.2.1",
-      "line_start": 1502,
-      "line_end": 1506,
-      "quote": "(CALDAV:max-resource-size): The resource submitted in the PUT request, or targeted by a COPY or MOVE request, MUST have an octet size less than or equal to the value of the CALDAV:max-resource- size property value (Section 5.2.5) on the calendar collection where the resource will be stored;"
     }
   ],
-  "statement": "Calendar collection properties defined in RFC 4791 §5.2.1 (CALDAV:calendar-description with xml:lang preservation and CalendarDescriptionProtectionMode), §5.2.2/§5.2.10 (CALDAV:calendar-timezone single-VTIMEZONE validation with CALDAV:valid-calendar-data and floating/DATE calendar-query resolution), and §5.2.5/§5.3.2.1 (protected positive-integer CALDAV:max-resource-size enforced via CALDAV:max-resource-size on PUT/COPY/MOVE) MUST only be exposed on calendar collections, MUST follow CalPropAllpropMode for bare DAV:allprop vs explicit/allprop+include retrieval, and MUST reject protected mutations with 403 <DAV:cannot-modify-protected-property/>.",
-  "rationale": "CalDAV clients rely on calendar collection properties to display localized descriptions, resolve floating/DATE queries against collection timezones, and respect resource size limits without silent data corruption or misleading allprop responses.",
-  "check": "calprop_collection_properties",
+  "statement": "CALDAV:calendar-description (RFC 4791 §5.2.1) MUST preserve text and any xml:lang attribute on calendar collections, MUST follow CalendarDescriptionProtectionMode on PROPPATCH and CalPropAllpropMode on bare DAV:allprop vs explicit/allprop+include retrieval, and MUST reject PROPPATCH on non-calendar resources with 403 <DAV:cannot-modify-protected-property/>.",
+  "rationale": "CalDAV clients rely on localized calendar descriptions with intact xml:lang attributes and predictable allprop/PROPPATCH semantics.",
+  "check": "calprop_calendar_description",
   "positive_examples": [
     {
       "name": "description-roundtrip-preserves-text-and-xml-lang",
@@ -87,52 +59,12 @@
       }
     },
     {
-      "name": "timezone-write-valid-single-vtimezone",
-      "operation": {
-        "kind": "timezone_write",
-        "valid": true,
-        "expected_tzid": "America/New_York"
-      },
-      "response": {
-        "status": 207,
-        "prop_status": 200,
-        "returned_tzid": "America/New_York",
-        "vtimezone_count": 1
-      }
-    },
-    {
-      "name": "timezone-write-invalid-rejects-with-valid-calendar-data",
-      "operation": {"kind": "timezone_write", "valid": false},
-      "response": {
-        "status": 207,
-        "prop_status": 403,
-        "error_conditions": ["{urn:ietf:params:xml:ns:caldav}valid-calendar-data"]
-      },
-      "after": {"persisted": false}
-    },
-    {
-      "name": "timezone-query-resolves-floating-and-date-values",
-      "operation": {
-        "kind": "timezone_query_resolution",
-        "expected_matched_hrefs": ["/cal/floating-in.ics", "/cal/allday-in.ics"],
-        "expected_excluded_hrefs": ["/cal/floating-out.ics"]
-      },
-      "response": {
-        "status": 207,
-        "matched_hrefs": ["/cal/floating-in.ics", "/cal/allday-in.ics"]
-      }
-    },
-    {
-      "name": "allprop-excludes-calprops-under-exclude-mode",
+      "name": "allprop-excludes-description-under-exclude-mode",
       "policy_modes": {"calprop_allprop_mode": "EXCLUDE"},
       "operation": {
         "kind": "allprop_exclusion",
         "bare_allprop": true,
-        "calprops": [
-          "{urn:ietf:params:xml:ns:caldav}calendar-description",
-          "{urn:ietf:params:xml:ns:caldav}calendar-timezone",
-          "{urn:ietf:params:xml:ns:caldav}max-resource-size"
-        ]
+        "calprops": ["{urn:ietf:params:xml:ns:caldav}calendar-description"]
       },
       "response": {
         "status": 207,
@@ -140,46 +72,42 @@
       }
     },
     {
-      "name": "allprop-may-include-calprop-under-may-include-mode",
+      "name": "allprop-may-include-description-under-may-include-mode",
       "policy_modes": {"calprop_allprop_mode": "MAY_INCLUDE"},
       "operation": {
         "kind": "allprop_exclusion",
         "bare_allprop": true,
-        "calprops": ["{urn:ietf:params:xml:ns:caldav}max-resource-size"]
+        "calprops": ["{urn:ietf:params:xml:ns:caldav}calendar-description"]
       },
       "response": {
         "status": 207,
         "returned_200_tags": [
           "{DAV:}resourcetype",
-          "{urn:ietf:params:xml:ns:caldav}max-resource-size"
+          "{urn:ietf:params:xml:ns:caldav}calendar-description"
         ]
       }
     },
     {
-      "name": "allprop-with-include-returns-calprops",
+      "name": "allprop-with-include-returns-description",
       "policy_modes": {"calprop_allprop_mode": "EXCLUDE"},
       "operation": {
         "kind": "allprop_exclusion",
         "bare_allprop": false,
-        "calprops": [
-          "{urn:ietf:params:xml:ns:caldav}calendar-description",
-          "{urn:ietf:params:xml:ns:caldav}max-resource-size"
-        ]
+        "calprops": ["{urn:ietf:params:xml:ns:caldav}calendar-description"]
       },
       "response": {
         "status": 207,
         "returned_200_tags": [
           "{DAV:}resourcetype",
-          "{urn:ietf:params:xml:ns:caldav}calendar-description",
-          "{urn:ietf:params:xml:ns:caldav}max-resource-size"
+          "{urn:ietf:params:xml:ns:caldav}calendar-description"
         ]
       }
     },
     {
-      "name": "protected-max-resource-size-proppatch-rejected-403",
+      "name": "non-calendar-description-proppatch-rejected-403",
       "operation": {
         "kind": "protected_property_rejection",
-        "property_tag": "{urn:ietf:params:xml:ns:caldav}max-resource-size"
+        "property_tag": "{urn:ietf:params:xml:ns:caldav}calendar-description"
       },
       "response": {
         "status": 207,
@@ -187,43 +115,6 @@
         "error_conditions": ["{DAV:}cannot-modify-protected-property"]
       },
       "after": {"unchanged": true}
-    },
-    {
-      "name": "max-resource-size-positive-int-on-calendar",
-      "operation": {
-        "kind": "max_resource_size_prop",
-        "is_calendar": true,
-        "expected_size": 102400
-      },
-      "response": {
-        "status": 207,
-        "prop_status": 200,
-        "raw_value": "102400"
-      }
-    },
-    {
-      "name": "max-resource-size-404-on-leaf-resource",
-      "operation": {"kind": "max_resource_size_prop", "is_calendar": false},
-      "response": {"status": 207, "prop_status": 404}
-    },
-    {
-      "name": "write-precondition-allows-within-size-put",
-      "operation": {"kind": "write_precondition", "method": "PUT", "should_succeed": true},
-      "response": {"status": 201}
-    },
-    {
-      "name": "write-precondition-rejects-oversized-move",
-      "operation": {
-        "kind": "write_precondition",
-        "method": "MOVE",
-        "should_succeed": false,
-        "expected_precondition": "{urn:ietf:params:xml:ns:caldav}max-resource-size"
-      },
-      "response": {
-        "status": 403,
-        "error_conditions": ["{urn:ietf:params:xml:ns:caldav}max-resource-size"]
-      },
-      "after": {"dest_exists": false}
     }
   ],
   "negative_examples": [
@@ -253,39 +144,7 @@
       }
     },
     {
-      "name": "timezone-write-invalid-missing-valid-calendar-data-tag",
-      "operation": {"kind": "timezone_write", "valid": false},
-      "response": {
-        "status": 207,
-        "prop_status": 403,
-        "error_conditions": []
-      },
-      "after": {"persisted": false}
-    },
-    {
-      "name": "timezone-write-invalid-persists-despite-403",
-      "operation": {"kind": "timezone_write", "valid": false},
-      "response": {
-        "status": 207,
-        "prop_status": 403,
-        "error_conditions": ["{urn:ietf:params:xml:ns:caldav}valid-calendar-data"]
-      },
-      "after": {"persisted": true}
-    },
-    {
-      "name": "timezone-query-ignores-collection-timezone-for-floating-event",
-      "operation": {
-        "kind": "timezone_query_resolution",
-        "expected_matched_hrefs": ["/cal/floating-in.ics"],
-        "expected_excluded_hrefs": ["/cal/floating-out.ics"]
-      },
-      "response": {
-        "status": 207,
-        "matched_hrefs": ["/cal/floating-out.ics"]
-      }
-    },
-    {
-      "name": "allprop-leaks-calprop-under-exclude-mode",
+      "name": "allprop-leaks-description-under-exclude-mode",
       "policy_modes": {"calprop_allprop_mode": "EXCLUDE"},
       "operation": {
         "kind": "allprop_exclusion",
@@ -301,23 +160,10 @@
       }
     },
     {
-      "name": "allprop-with-include-omits-requested-calprop",
-      "policy_modes": {"calprop_allprop_mode": "EXCLUDE"},
-      "operation": {
-        "kind": "allprop_exclusion",
-        "bare_allprop": false,
-        "calprops": ["{urn:ietf:params:xml:ns:caldav}max-resource-size"]
-      },
-      "response": {
-        "status": 207,
-        "returned_200_tags": ["{DAV:}resourcetype"]
-      }
-    },
-    {
-      "name": "protected-max-resource-size-proppatch-allows-overwrite-200",
+      "name": "non-calendar-description-proppatch-allows-200",
       "operation": {
         "kind": "protected_property_rejection",
-        "property_tag": "{urn:ietf:params:xml:ns:caldav}max-resource-size"
+        "property_tag": "{urn:ietf:params:xml:ns:caldav}calendar-description"
       },
       "response": {
         "status": 207,
@@ -325,22 +171,6 @@
         "error_conditions": []
       },
       "after": {"unchanged": false}
-    },
-    {
-      "name": "max-resource-size-non-positive-or-non-numeric",
-      "operation": {"kind": "max_resource_size_prop", "is_calendar": true},
-      "response": {"status": 207, "prop_status": 200, "raw_value": "0"}
-    },
-    {
-      "name": "write-precondition-403-missing-max-resource-size-error-tag",
-      "operation": {
-        "kind": "write_precondition",
-        "method": "PUT",
-        "should_succeed": false,
-        "expected_precondition": "{urn:ietf:params:xml:ns:caldav}max-resource-size"
-      },
-      "response": {"status": 403, "error_conditions": []},
-      "after": {"dest_exists": false}
     }
   ]
 }
