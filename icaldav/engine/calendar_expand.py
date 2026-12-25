@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta, tzinfo
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -42,7 +42,7 @@ MAX_EXPAND_INSTANCES = 50_000
 class ExpansionBudget:
     """Shared remaining recurrence-instance budget across one REPORT request."""
 
-    remaining: int = MAX_EXPAND_INSTANCES
+    remaining: int = field(default_factory=lambda: MAX_EXPAND_INSTANCES)
 
     def consume(self) -> None:
         """Decrement the remaining instance budget or raise `ExpansionLimitError`."""

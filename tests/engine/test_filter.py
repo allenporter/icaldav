@@ -5,6 +5,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
+from icaldav.engine import alarm_filter
 from icaldav.engine.filter import (
     CompFilter,
     ExpansionLimitError,
@@ -2508,8 +2509,11 @@ def test_valarm_unanchored_recurring_todo_returns_false() -> None:
     )
 
 
-def test_valarm_expansion_limit_guard_raises() -> None:
+def test_valarm_expansion_limit_guard_raises(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """Runaway alarm repeat expansion raises ExpansionLimitError at MAX_ALARM_INSTANCES."""
+    monkeypatch.setattr(alarm_filter, "MAX_ALARM_INSTANCES", 50)
     runaway_repeat = (
         "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n"
         "BEGIN:VEVENT\r\nUID:dos-alarm\r\n"

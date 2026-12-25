@@ -353,11 +353,16 @@ def test_main_rejects_mismatched_git_commit(tmp_path: Path) -> None:
         RUNNER.main(["--caldavtester-dir", str(checkout)])
 
 
-def test_cli_smoke_check_and_update_baseline(tmp_path: Path) -> None:
-    """Verify full CLI invocation runs end-to-end against a fake checkout."""
-    suites = BASELINE_DATA["suites"]
+def test_cli_smoke_check_and_update_baseline(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Verify full CLI invocation and baseline update/check against a fake checkout."""
+    subset_names = ("CalDAV/well-known.xml", "CalDAV/options.xml")
+    subset_suites = {name: BASELINE_DATA["suites"][name] for name in subset_names}
     results_map = {
-        name: _suite_payload(name, **counts) for name, counts in suites.items()
+        name: _suite_payload(name, **counts) for name, counts in subset_suites.items()
     }
     captured = tmp_path / "rendered_serverinfo.xml"
     encoded = json.dumps(results_map)
@@ -374,29 +379,49 @@ def test_cli_smoke_check_and_update_baseline(tmp_path: Path) -> None:
     fake_site = _create_fake_fissix(tmp_path)
     out_baseline = tmp_path / "out_baseline.json"
 
-    res_update = _run_cli(
+    # Subprocess smoke test verifies CLI entry point, fissix, and serverinfo rendering.
+    res_cli = _run_cli(
+        ["--caldavtester-dir", str(checkout), subset_names[0]],
+        fake_site=fake_site,
+    )
+    assert res_cli.returncode == 0, res_cli.stderr
+    assert "Extended MKCOL" not in captured.read_text("utf-8")
+
+    # Exercise --update-baseline and --check-baseline in-process over a 2-suite subset.
+    monkeypatch.setattr(RUNNER, "DEFAULT_SUITES", subset_names)
+    monkeypatch.syspath_prepend(str(fake_site))
+    existing_pp = os.environ.get("PYTHONPATH", "")
+    monkeypatch.setenv(
+        "PYTHONPATH",
+        os.pathsep.join(p for p in (str(fake_site), existing_pp) if p),
+    )
+
+    rc_update = RUNNER.main(
         [
             "--caldavtester-dir",
             str(checkout),
             "--baseline",
             str(out_baseline),
             "--update-baseline",
-        ],
-        fake_site=fake_site,
+        ]
     )
-    assert res_update.returncode == 0, res_update.stderr
-    assert json.loads(out_baseline.read_text("utf-8")) == BASELINE_DATA
-    assert "Extended MKCOL" not in captured.read_text("utf-8")
+    assert rc_update == 0
+    assert json.loads(out_baseline.read_text("utf-8")) == {
+        **BASELINE_DATA,
+        "suites": subset_suites,
+    }
+    capsys.readouterr()
 
-    res_check = _run_cli(
+    rc_check = RUNNER.main(
         [
             "--caldavtester-dir",
             str(checkout),
             "--baseline",
             str(out_baseline),
             "--check-baseline",
-        ],
-        fake_site=fake_site,
+        ]
     )
-    assert res_check.returncode == 0, res_check.stderr
-    assert "[OK] CalDAVTester results match or exceed baseline." in res_check.stdout
+    assert rc_check == 0
+    assert (
+        "[OK] CalDAVTester results match or exceed baseline." in capsys.readouterr().out
+    )

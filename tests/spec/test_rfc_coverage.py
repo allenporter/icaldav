@@ -360,7 +360,7 @@ def test_live_compliance_exercises_every_invariant_op_kind(
     request: pytest.FixtureRequest,
 ) -> None:
     """Every `operation['kind']` defined in `I-*.json` is exercised by live tests."""
-    if _is_filtered_run(request.config):
+    if is_filtered_run(request.config):
         raise pytest.skip.Exception(
             "Filtered test run (-k/-m/--deselect/nodeid): run tests/spec/ or ./script/test to verify live operation-kind coverage."
         )
@@ -376,13 +376,19 @@ def test_live_compliance_exercises_every_invariant_op_kind(
             "run tests/spec/ or ./script/test to verify live operation-kind coverage."
         )
 
+    # Under pytest-xdist each worker only runs a slice of compliance tests; the
+    # controller validates the merged union across all workers in pytest_sessionfinish.
+    if hasattr(request.config, "workerinput"):
+        return
+
     expected = load_expected_invariant_op_kinds(INVARIANTS_DIR)
     assert expected, "Expected at least one invariant with operation['kind'] branches"
     violations = find_missing_live_op_kinds(expected, get_live_evaluated_op_kinds())
     assert not violations, "\n".join(violations)
 
 
-def _is_filtered_run(config: pytest.Config) -> bool:
+def is_filtered_run(config: pytest.Config) -> bool:
+    """Return True when pytest was invoked with a test-selection filter."""
     return bool(
         config.option.keyword
         or config.option.markexpr
@@ -396,7 +402,7 @@ def test_registered_rfc_invariants_have_live_tests(
 ) -> None:
     """Every in-scope RFC invariant has live tests and no production_grade xfails."""
     # Raise pytest.skip.Exception directly; ty 0.0.99 mis-infers pytest 8.4.1's _WithException on pytest.skip.
-    if _is_filtered_run(request.config):
+    if is_filtered_run(request.config):
         raise pytest.skip.Exception(
             "Filtered test run (-k/-m/--deselect/nodeid): run tests/spec/ or ./script/test to verify live invariant collection."
         )
