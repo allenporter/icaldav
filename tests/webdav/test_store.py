@@ -114,6 +114,23 @@ async def sync_store(request: pytest.FixtureRequest) -> AsyncGenerator[SyncStore
         await store.close()
 
 
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("/docs/a#b.txt", "/docs/a#b.txt"),
+        ("/docs/a?b=1.txt", "/docs/a?b=1.txt"),
+        ("/docs/100%25.txt", "/docs/100%.txt"),
+        ("/work/my%20event.ics", "/work/my event.ics"),
+        ("docs/sub/", "/docs/sub"),
+        ("https://example.com/dav/my%20file.txt?v=1#top", "/dav/my file.txt"),
+    ],
+)
+def test_resource_path_parse_preserves_special_chars_and_handles_urls(
+    raw: str, expected: str
+) -> None:
+    assert ResourcePath.parse(raw).canonical == expected
+
+
 async def test_root_invariants(dav_store: WebDavStore) -> None:
     assert isinstance(dav_store, WebDavStore)
     root = CollectionPath.parse("/")

@@ -61,7 +61,7 @@ _CALDAV_HOME_SET_TAG = PropertyTag(CALDAV, CalDavProp.CALENDAR_HOME_SET)
 _CALDAV_DESCRIPTION_TAG = PropertyTag(CALDAV, CalDavProp.CALENDAR_DESCRIPTION)
 _CALDAV_SUPPORTED_COLLATION = qname(CALDAV, "supported-collation")
 _CALDAV_CALENDAR = qname(CALDAV, "calendar")
-_CALDAV_HREF_SET_PROPS = frozenset(
+CALDAV_HREF_SET_PROPS = frozenset(
     {
         qname(CALDAV, CalDavProp.CALENDAR_HOME_SET),
         qname(CALDAV, CalDavProp.CALENDAR_USER_ADDRESS_SET),
@@ -86,7 +86,7 @@ class PropfindItem(WebDavPropfindItem):
 def parse_multistatus_xml(xml_bytes: bytes) -> list[PropfindItem]:
     """Parse a WebDAV `<DAV:multistatus>` XML response body into CalDAV `PropfindItem` instances."""
     items = _parse_webdav_multistatus_xml(
-        xml_bytes, extra_href_set_props=_CALDAV_HREF_SET_PROPS
+        xml_bytes, extra_href_set_props=CALDAV_HREF_SET_PROPS
     )
     return [PropfindItem(href=item.href, propstats=item.propstats) for item in items]
 

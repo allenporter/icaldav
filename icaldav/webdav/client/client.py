@@ -16,6 +16,7 @@ from collections.abc import (
     Mapping,
     Sequence,
 )
+from collections.abc import Set as AbstractSet
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 
@@ -72,18 +73,20 @@ class WebDavStreamResponse:
 
 
 def _format_range_header(byte_range: tuple[int, int | None]) -> str | None:
-    """Validate and format an inclusive RFC 9110 §14.1.2 `Range` header value.
+    """Validate a half-open `[start, end)` byte range and format an HTTP `Range` header.
 
+    Translates half-open `[start, end)` (matching `WebDavStore.open_read`) to the
+    inclusive `Range: bytes=start-(end-1)` header syntax (RFC 9110 §14.1.2).
     Returns `None` for `(0, None)` so zero-byte resources do not trigger HTTP 416.
     """
     start, end = byte_range
     if start < 0:
         raise ValueError(f"Range start must be non-negative, got {start}")
-    if end is not None and end < start:
-        raise ValueError(f"Range end ({end}) must be >= start ({start})")
+    if end is not None and end <= start:
+        raise ValueError(f"Range end ({end}) must be > start ({start})")
     if start == 0 and end is None:
         return None
-    return f"bytes={start}-" if end is None else f"bytes={start}-{end}"
+    return f"bytes={start}-" if end is None else f"bytes={start}-{end - 1}"
 
 
 class WebDavClient(WebDavTransport):
@@ -94,6 +97,8 @@ class WebDavClient(WebDavTransport):
         url: str,
         depth: int = 1,
         props: Sequence[str] | None = None,
+        *,
+        extra_href_set_props: AbstractSet[str] = frozenset(),
     ) -> list[PropfindItem]:
         """Query collection or resource properties via PROPFIND (RFC 4918 §9.1)."""
         prop_tags = (
@@ -105,7 +110,7 @@ class WebDavClient(WebDavTransport):
         content, _ = await self.xml_request(
             "PROPFIND", url, body, headers={"Depth": str(depth)}
         )
-        return parse_multistatus_xml(content)
+        return parse_multistatus_xml(content, extra_href_set_props=extra_href_set_props)
 
     async def proppatch(
         self,
@@ -157,13 +162,14 @@ class WebDavClient(WebDavTransport):
         byte_range: tuple[int, int | None] | None = None,
         headers: Mapping[str, str] | None = None,
     ) -> AsyncGenerator[WebDavStreamResponse]:
-        """Open a streaming HTTP GET response with optional inclusive `byte_range`.
+        """Open a streaming HTTP GET response with optional half-open `byte_range`.
 
-        When `byte_range=(start, end)` is provided, `end` is an inclusive byte offset
-        matching HTTP `Range: bytes=start-end` (RFC 9110 §14.1.2). Passing `(0, None)`
-        omits the `Range` header so zero-byte resources return 200/204 instead of 416.
-        Accepts 200 or 206 whenever a `Range` header is sent (via `byte_range` or
-        `headers`), and 200 or 204 otherwise (RFC 4918 §9.10.4).
+        When `byte_range=(start, end)` is provided, it uses Python half-open
+        `[start, end)` semantics (matching `WebDavStore.open_read`) and translates
+        `end` to inclusive `Range: bytes=start-(end-1)` on the wire (RFC 9110 §14.1.2).
+        Passing `(0, None)` omits the `Range` header so zero-byte resources return
+        200/204 instead of 416. Accepts 200 or 206 whenever a `Range` header is sent
+        (via `byte_range` or `headers`), and 200 or 204 otherwise (RFC 4918 §9.10.4).
         """
         req_headers = dict(headers) if headers else {}
         range_header = (
@@ -337,13 +343,15 @@ class WebDavClient(WebDavTransport):
         url: str = "/",
         match: str = "",
         prop_tag: str = "displayname",
+        *,
+        extra_href_set_props: AbstractSet[str] = frozenset(),
     ) -> list[PropfindItem]:
         """Run a WebDAV principal-property-search REPORT (RFC 3744 §9.4)."""
         body = build_principal_property_search_xml(
             match=match, prop_tag=parse_clark_tag(prop_tag, default_ns=DAV)
         )
         content, _ = await self.xml_request("REPORT", url, body, headers={"Depth": "0"})
-        return parse_multistatus_xml(content)
+        return parse_multistatus_xml(content, extra_href_set_props=extra_href_set_props)
 
     async def _sync_collection_page(
         self,

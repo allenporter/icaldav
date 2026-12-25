@@ -11,19 +11,27 @@ import hashlib
 import re
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-
-from yarl import URL
+from urllib.parse import unquote, urlsplit
 
 DEFAULT_TOMBSTONE_MAX_AGE = timedelta(days=90)
 DEFAULT_TOMBSTONE_MAX_PER_COLLECTION = 10_000
+_URL_SCHEME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*://")
 
 
 def canonicalize_path(raw: str) -> str:
-    """Normalize a raw path or URL string to a canonical leading-slash path."""
-    p = URL(str(raw)).path.strip()
-    if not p.startswith("/"):
-        p = "/" + p
-    return p.rstrip("/") or "/"
+    """Normalize a raw URI path or full URL string to a canonical leading-slash path.
+
+    Full URLs (with `scheme://`) extract their path component before percent-decoding;
+    plain paths are percent-decoded directly without stripping `#` or `?` so
+    filenames containing those characters are not truncated.
+    """
+    text = str(raw).strip()
+    if _URL_SCHEME_RE.match(text):
+        text = urlsplit(text).path
+    text = unquote(text).strip()
+    if not text.startswith("/"):
+        text = "/" + text
+    return text.rstrip("/") or "/"
 
 
 def normalize_path(path: CollectionPath | ResourcePath | str) -> str:

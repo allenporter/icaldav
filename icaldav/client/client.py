@@ -27,33 +27,21 @@ from icaldav.engine.models import ReportResource
 from icaldav.store.types import PropertyTag
 from icaldav.webdav.client.auth import AuthProvider
 from icaldav.webdav.client.client import WebDavClient
-from icaldav.webdav.client.sync import paginate_sync_collection
 from icaldav.webdav.client.transport import DEFAULT_MAX_XML_RESPONSE_BYTES
-from icaldav.xml.codec import parse_clark_tag, unquote_etag
-from icaldav.xml.namespaces import DAV, DavProp
-from icaldav.xml.propfind import (
-    PropfindItem,
-    build_propfind_xml,
-    parse_multistatus_xml,
-)
+from icaldav.xml.codec import unquote_etag
+from icaldav.xml.namespaces import CALDAV, CalDavProp
+from icaldav.xml.propfind import CALDAV_HREF_SET_PROPS, PropfindItem
 from icaldav.xml.report import (
     SyncCollectionPage,
     build_calendar_multiget_xml,
     build_calendar_query_xml,
     build_free_busy_query_xml,
-    build_principal_property_search_xml,
-    build_sync_collection_xml,
     parse_report_response,
-    parse_sync_collection_page,
 )
 
 __all__ = ["CalDavClient", "CalendarInfo"]
 
-_DEFAULT_PROPFIND_PROPS: tuple[PropertyTag, ...] = (
-    PropertyTag(DAV, DavProp.RESOURCETYPE),
-    PropertyTag(DAV, DavProp.GETETAG),
-    PropertyTag(DAV, DavProp.DISPLAYNAME),
-)
+_CALDAV_CALENDAR_DATA_TAG = PropertyTag(CALDAV, CalDavProp.CALENDAR_DATA)
 
 
 class CalDavClient:
@@ -117,16 +105,13 @@ class CalDavClient:
         self, url: str, depth: int = 1, props: list[str] | None = None
     ) -> list[PropfindItem]:
         """Perform a WebDAV PROPFIND request returning CalDAV-aware `PropfindItem` entries."""
-        prop_tags = (
-            [parse_clark_tag(p, default_ns=DAV) for p in props]
-            if props
-            else _DEFAULT_PROPFIND_PROPS
+        items = await self.webdav.propfind(
+            url,
+            depth=depth,
+            props=props,
+            extra_href_set_props=CALDAV_HREF_SET_PROPS,
         )
-        body = build_propfind_xml(prop_tags)
-        content, _ = await self.webdav.xml_request(
-            "PROPFIND", url, body, headers={"Depth": str(depth)}
-        )
-        return parse_multistatus_xml(content)
+        return [PropfindItem(href=i.href, propstats=i.propstats) for i in items]
 
     async def get_resource(self, url: str) -> tuple[str, str]:
         """Fetch raw iCalendar content and ETag from a calendar resource URL via HTTP GET."""
@@ -138,7 +123,12 @@ class CalDavClient:
             return ics_text, unquote_etag(resp.headers.get("ETag", ""))
 
     async def put_resource(
-        self, url: str, ics_content: str, etag: str | None = None
+        self,
+        url: str,
+        ics_content: str,
+        etag: str | None = None,
+        *,
+        if_header: str | None = None,
     ) -> str:
         """Create or update a calendar object resource via HTTP PUT."""
         return await self.webdav.put_stream(
@@ -146,11 +136,18 @@ class CalDavClient:
             ics_content.encode("utf-8"),
             content_type="text/calendar; charset=utf-8",
             etag=etag,
+            if_header=if_header,
         )
 
-    async def delete_resource(self, url: str, etag: str | None = None) -> None:
+    async def delete_resource(
+        self,
+        url: str,
+        etag: str | None = None,
+        *,
+        if_header: str | None = None,
+    ) -> None:
         """Delete a calendar resource via HTTP DELETE."""
-        await self.webdav.delete_resource(url, etag=etag)
+        await self.webdav.delete_resource(url, etag=etag, if_header=if_header)
 
     async def copy_resource(
         self,
@@ -158,10 +155,12 @@ class CalDavClient:
         destination: str,
         overwrite: bool = True,
         etag: str | None = None,
+        *,
+        if_header: str | None = None,
     ) -> int:
         """Copy a calendar resource to a destination URI via HTTP COPY."""
         return await self.webdav.copy_resource(
-            url, destination, overwrite=overwrite, etag=etag
+            url, destination, overwrite=overwrite, etag=etag, if_header=if_header
         )
 
     async def move_resource(
@@ -170,10 +169,12 @@ class CalDavClient:
         destination: str,
         overwrite: bool = True,
         etag: str | None = None,
+        *,
+        if_header: str | None = None,
     ) -> int:
         """Move a calendar resource to a destination URI via HTTP MOVE."""
         return await self.webdav.move_resource(
-            url, destination, overwrite=overwrite, etag=etag
+            url, destination, overwrite=overwrite, etag=etag, if_header=if_header
         )
 
     async def proppatch(
@@ -182,10 +183,16 @@ class CalDavClient:
         set_props: dict[PropertyTag, str] | None = None,
         remove_props: Sequence[PropertyTag] | None = None,
         etag: str | None = None,
+        *,
+        if_header: str | None = None,
     ) -> dict[PropertyTag, int]:
         """Update or remove custom properties on a resource or collection via PROPPATCH."""
         return await self.webdav.proppatch(
-            url, set_props=set_props, remove_props=remove_props, etag=etag
+            url,
+            set_props=set_props,
+            remove_props=remove_props,
+            etag=etag,
+            if_header=if_header,
         )
 
     async def calendar_query(
@@ -240,30 +247,13 @@ class CalDavClient:
         prop_tag: str = "displayname",
     ) -> list[PropfindItem]:
         """Perform a WebDAV principal-property-search REPORT returning CalDAV `PropfindItem` entries."""
-        body = build_principal_property_search_xml(
-            match=match, prop_tag=parse_clark_tag(prop_tag, default_ns=DAV)
+        items = await self.webdav.principal_property_search(
+            url=url,
+            match=match,
+            prop_tag=prop_tag,
+            extra_href_set_props=CALDAV_HREF_SET_PROPS,
         )
-        content, _ = await self.webdav.xml_request(
-            "REPORT", url, body, headers={"Depth": "0"}
-        )
-        return parse_multistatus_xml(content)
-
-    async def _sync_collection_page(
-        self,
-        url: str,
-        sync_token: str | None = "",
-        limit: int | None = None,
-    ) -> SyncCollectionPage:
-        """Fetch a single page of CalDAV sync-collection REPORT results."""
-        body = build_sync_collection_xml(sync_token=sync_token or "", limit=limit)
-        content, final_url = await self.webdav.xml_request(
-            "REPORT",
-            url,
-            body,
-            headers={"Depth": "0"},
-            check_sync_precondition=True,
-        )
-        return parse_sync_collection_page(content, collection_url=final_url)
+        return [PropfindItem(href=i.href, propstats=i.propstats) for i in items]
 
     async def sync_collection(
         self,
@@ -273,15 +263,22 @@ class CalDavClient:
         auto_paginate: bool = False,
     ) -> SyncCollectionPage:
         """Perform a WebDAV sync-collection REPORT (RFC 6578), returning `ReportResource` entries."""
-        if not auto_paginate:
-            return await self._sync_collection_page(url, sync_token, limit)
-        resources, final_token, deleted_hrefs = await paginate_sync_collection(
-            lambda token: self._sync_collection_page(url, token, limit),
-            sync_token,
+        page = await self.webdav.sync_collection(
+            url,
+            sync_token=sync_token,
+            limit=limit,
+            auto_paginate=auto_paginate,
         )
         return SyncCollectionPage(
-            resources=resources,
-            sync_token=final_token,
-            has_more=False,
-            deleted_hrefs=deleted_hrefs,
+            resources=[
+                ReportResource(
+                    href=item.href,
+                    etag=item.etag,
+                    ics_data=item.properties.get(_CALDAV_CALENDAR_DATA_TAG),
+                )
+                for item in page.resources
+            ],
+            sync_token=page.sync_token,
+            has_more=page.has_more,
+            deleted_hrefs=page.deleted_hrefs,
         )
