@@ -8,17 +8,79 @@ import sys
 import tokenize
 from pathlib import Path
 
-# Strict acyclic dependency DAG across top-level packages/modules in `icaldav/`.
-# Every `icaldav.<target>` import from `icaldav.<source>` must appear here.
+# Strict acyclic dependency DAG across top-level layers and `icaldav.webdav.*` sublayers.
+# Every `icaldav.<target>` or `icaldav.webdav.<target>` import must appear here.
 ALLOWED_LAYER_IMPORTS: dict[str, frozenset[str]] = {
     "__init__": frozenset(),
-    "protocol": frozenset(),
-    "store": frozenset({"protocol"}),
-    "engine": frozenset({"protocol", "store"}),
-    "xml": frozenset({"protocol", "store", "engine"}),
-    "client": frozenset({"protocol", "store", "engine", "xml"}),
-    "server": frozenset({"protocol", "store", "engine", "xml"}),
-    "cli": frozenset({"protocol", "store", "engine", "xml", "client", "server"}),
+    "protocol": frozenset({"webdav.protocol"}),
+    "store": frozenset({"protocol", "webdav.protocol", "webdav.store"}),
+    "engine": frozenset(
+        {"protocol", "store", "webdav.protocol", "webdav.store", "webdav.engine"}
+    ),
+    "xml": frozenset(
+        {
+            "protocol",
+            "store",
+            "engine",
+            "webdav.protocol",
+            "webdav.store",
+            "webdav.engine",
+            "webdav.xml",
+        }
+    ),
+    "client": frozenset(
+        {
+            "protocol",
+            "store",
+            "engine",
+            "xml",
+            "webdav.protocol",
+            "webdav.store",
+            "webdav.engine",
+            "webdav.xml",
+            "webdav.client",
+        }
+    ),
+    "server": frozenset(
+        {
+            "protocol",
+            "store",
+            "engine",
+            "xml",
+            "webdav.protocol",
+            "webdav.store",
+            "webdav.engine",
+            "webdav.xml",
+            "webdav.server",
+        }
+    ),
+    "cli": frozenset(
+        {
+            "protocol",
+            "store",
+            "engine",
+            "xml",
+            "client",
+            "server",
+            "webdav.protocol",
+            "webdav.store",
+            "webdav.engine",
+            "webdav.xml",
+            "webdav.client",
+            "webdav.server",
+        }
+    ),
+    "webdav.__init__": frozenset(),
+    "webdav.protocol": frozenset(),
+    "webdav.store": frozenset({"webdav.protocol"}),
+    "webdav.engine": frozenset({"webdav.protocol", "webdav.store"}),
+    "webdav.xml": frozenset({"webdav.protocol", "webdav.store", "webdav.engine"}),
+    "webdav.client": frozenset(
+        {"webdav.protocol", "webdav.store", "webdav.engine", "webdav.xml"}
+    ),
+    "webdav.server": frozenset(
+        {"webdav.protocol", "webdav.store", "webdav.engine", "webdav.xml"}
+    ),
 }
 
 # Forbidden third-party / stdlib imports per layer (zero exceptions).
@@ -26,32 +88,122 @@ FORBIDDEN_EXTERNAL_IMPORTS: dict[str, tuple[str, ...]] = {
     "protocol": ("aiohttp", "xml", "defusedxml", "ical", "aiosqlite", "sqlite3"),
     "store": ("aiohttp", "xml", "defusedxml"),
     "engine": ("aiohttp", "xml", "defusedxml"),
+    "webdav.__init__": ("aiohttp", "xml", "defusedxml", "ical", "aiosqlite", "sqlite3"),
+    "webdav.protocol": (
+        "aiohttp",
+        "xml",
+        "defusedxml",
+        "ical",
+        "aiosqlite",
+        "sqlite3",
+        "yarl",
+    ),
+    "webdav.store": ("aiohttp", "xml", "defusedxml", "ical"),
+    "webdav.engine": ("aiohttp", "xml", "defusedxml", "ical"),
+    "webdav.xml": ("aiohttp", "ical", "aiosqlite", "sqlite3"),
+    "webdav.client": ("ical",),
+    "webdav.server": ("ical",),
 }
 
 MAX_MODULE_LINES = 650
 
 # Remaining modules above MAX_MODULE_LINES are frozen at their current line count
 # so new features extract cohesive submodules rather than growing monoliths.
-KNOWN_LARGE_MODULES: dict[str, int] = {
-    "icaldav/store/types.py": 744,
-}
+KNOWN_LARGE_MODULES: dict[str, int] = {}
 
 _SUPPRESSION_RE = re.compile(r"#\s*(type:\s*ignore|noqa)\b")
 _UNSAFE_XML_CALLS = frozenset(
     {"fromstring", "fromstringlist", "parse", "iterparse", "XML"}
 )
+_ROOT_PACKAGES = frozenset({"icaldav", "icaldav.webdav"})
 
 
-def _iter_imported_modules(tree: ast.AST) -> list[tuple[int, str]]:
-    """Return (lineno, module_name) pairs for all Import and ImportFrom nodes."""
-    imports: list[tuple[int, str]] = []
+def _resolve_import_from_module(
+    node: ast.ImportFrom, py_file: Path, pkg_root: Path
+) -> str:
+    """Resolve an `ast.ImportFrom` node (including relative imports) to a dotted module name."""
+    if node.level == 0:
+        return node.module or ""
+    rel = py_file.relative_to(pkg_root)
+    pkg_parts = rel.parts[:-1]
+    trim = node.level - 1
+    if trim > len(pkg_parts):
+        return "<escaped-package>"
+    prefix = ("icaldav", *pkg_parts[: len(pkg_parts) - trim])
+    suffix = tuple(node.module.split(".")) if node.module else ()
+    return ".".join((*prefix, *suffix))
+
+
+def _iter_import_refs(
+    tree: ast.AST, py_file: Path, pkg_root: Path
+) -> list[tuple[int, str, str]]:
+    """Return `(lineno, module_name, imported_symbol)` tuples for all static imports."""
+    refs: list[tuple[int, str, str]] = []
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             for alias in node.names:
-                imports.append((node.lineno, alias.name))
-        elif isinstance(node, ast.ImportFrom) and node.module:
-            imports.append((node.lineno, node.module))
-    return imports
+                refs.append((node.lineno, alias.name, ""))
+        elif isinstance(node, ast.ImportFrom):
+            base_mod = _resolve_import_from_module(node, py_file, pkg_root)
+            if base_mod in _ROOT_PACKAGES:
+                for alias in node.names:
+                    refs.append((node.lineno, f"{base_mod}.{alias.name}", alias.name))
+            else:
+                for alias in node.names:
+                    refs.append((node.lineno, base_mod, alias.name))
+    return refs
+
+
+def _extract_call_str_arg(node: ast.Call, pos: int, kw_name: str) -> str | None:
+    """Return a string-literal positional or keyword argument value from `node`."""
+    raw = node.args[pos] if len(node.args) > pos else None
+    if raw is None:
+        for kw in node.keywords:
+            if kw.arg == kw_name:
+                raw = kw.value
+                break
+    if isinstance(raw, ast.Constant) and isinstance(raw.value, str):
+        return raw.value
+    return None
+
+
+def _resolve_dynamic_relative_module(mod_name: str, package: str | None) -> str:
+    """Resolve a leading-dot `import_module` target against its literal `package` arg."""
+    if not package:
+        return "<escaped-package>"
+    dots = len(mod_name) - len(mod_name.lstrip("."))
+    pkg_parts = package.split(".")
+    trim = dots - 1
+    if trim > len(pkg_parts):
+        return "<escaped-package>"
+    suffix = tuple(mod_name[dots:].split(".")) if mod_name[dots:] else ()
+    return ".".join((*pkg_parts[: len(pkg_parts) - trim], *suffix))
+
+
+def _iter_dynamic_import_modules(tree: ast.AST) -> list[tuple[int, str]]:
+    """Return `(lineno, literal_module_name)` pairs for static `import_module` / `__import__` calls."""
+    hits: list[tuple[int, str]] = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        func = node.func
+        func_name = (
+            func.id
+            if isinstance(func, ast.Name)
+            else func.attr
+            if isinstance(func, ast.Attribute)
+            else None
+        )
+        if func_name not in {"__import__", "import_module"}:
+            continue
+        mod_name = _extract_call_str_arg(node, 0, "name")
+        if mod_name is None:
+            continue
+        if mod_name.startswith("."):
+            pkg = _extract_call_str_arg(node, 1, "package")
+            mod_name = _resolve_dynamic_relative_module(mod_name, pkg)
+        hits.append((node.lineno, mod_name))
+    return hits
 
 
 def _matches_forbidden(module_name: str, prefixes: tuple[str, ...]) -> bool:
@@ -63,13 +215,54 @@ def _matches_forbidden(module_name: str, prefixes: tuple[str, ...]) -> bool:
 
 
 def _layer_for_path(pkg_root: Path, py_file: Path) -> str:
-    """Return the top-level layer name for a Python module under `icaldav/`."""
+    """Return the layer key for a Python module under `icaldav/` (granular for `icaldav/webdav/`)."""
     rel = py_file.relative_to(pkg_root)
     if rel.name == "__init__.py" and len(rel.parts) == 1:
         return "__init__"
     if len(rel.parts) == 1:
         return rel.stem
+    if rel.parts[0] == "webdav":
+        if len(rel.parts) == 2:
+            return f"webdav.{rel.stem}"
+        return f"webdav.{rel.parts[1]}"
     return rel.parts[0]
+
+
+def _target_layer_for_module(module_name: str) -> str | None:
+    """Map an imported `icaldav` module path to its layer key, or None for external modules."""
+    if module_name == "icaldav":
+        return "__init__"
+    if module_name == "icaldav.webdav":
+        return "webdav.__init__"
+    if module_name.startswith("icaldav.webdav."):
+        return f"webdav.{module_name.split('.')[2]}"
+    if module_name.startswith("icaldav."):
+        return module_name.split(".")[1]
+    return None
+
+
+def _validate_module_import(
+    rel_path: Path,
+    lineno: int,
+    layer: str,
+    mod: str,
+    allowed_targets: frozenset[str],
+    forbidden_ext: tuple[str, ...],
+) -> str | None:
+    """Return a violation message if importing `mod` from `layer` breaks DAG or external bans."""
+    if mod == "<escaped-package>":
+        return f"{rel_path}:{lineno}: Relative import escapes the 'icaldav' package."
+    target = _target_layer_for_module(mod)
+    if target is not None:
+        if target != layer and target not in allowed_targets:
+            return (
+                f"{rel_path}:{lineno}: Layer '{layer}' MUST NOT import from "
+                f"'{target}' ('{mod}')."
+            )
+        return None
+    if forbidden_ext and _matches_forbidden(mod, forbidden_ext):
+        return f"{rel_path}:{lineno}: Layer '{layer}' MUST NOT import '{mod}'."
+    return None
 
 
 def check_layer_dag(repo_root: Path) -> list[str]:
@@ -84,31 +277,40 @@ def check_layer_dag(repo_root: Path) -> list[str]:
         layer = _layer_for_path(pkg_root, py_file)
         if layer not in ALLOWED_LAYER_IMPORTS:
             violations.append(
-                f"{rel_path}: Top-level layer '{layer}' is not registered in ALLOWED_LAYER_IMPORTS."
+                f"{rel_path}: Layer '{layer}' is not registered in ALLOWED_LAYER_IMPORTS."
             )
             continue
 
         allowed_targets = ALLOWED_LAYER_IMPORTS[layer]
         forbidden_ext = FORBIDDEN_EXTERNAL_IMPORTS.get(layer, ())
         tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
+        seen: set[tuple[int, str]] = set()
 
-        for lineno, mod in _iter_imported_modules(tree):
-            if mod.startswith("icaldav."):
-                target = mod.split(".")[1]
-                if target != layer and target not in allowed_targets:
-                    violations.append(
-                        f"{rel_path}:{lineno}: Layer '{layer}' MUST NOT import from '{target}' ('{mod}')."
-                    )
-            elif forbidden_ext and _matches_forbidden(mod, forbidden_ext):
-                violations.append(
-                    f"{rel_path}:{lineno}: Layer '{layer}' MUST NOT import '{mod}'."
-                )
+        candidates = [
+            (lineno, mod)
+            for lineno, mod, _sym in _iter_import_refs(tree, py_file, pkg_root)
+        ] + _iter_dynamic_import_modules(tree)
+
+        for lineno, mod in candidates:
+            if (lineno, mod) in seen:
+                continue
+            seen.add((lineno, mod))
+            err = _validate_module_import(
+                rel_path, lineno, layer, mod, allowed_targets, forbidden_ext
+            )
+            if err is not None:
+                violations.append(err)
 
     return violations
 
 
+def _is_private_name(name: str) -> bool:
+    """Return True for single-underscore private names, excluding dunder names."""
+    return name.startswith("_") and not (name.startswith("__") and name.endswith("__"))
+
+
 def check_cross_layer_private_imports(repo_root: Path) -> list[str]:
-    """Forbid importing private (`_name`) symbols across different top-level layers."""
+    """Forbid importing private (`_name`) symbols or modules across layers or `webdav` sublayers."""
     violations: list[str] = []
     pkg_root = repo_root / "icaldav"
     if not pkg_root.exists():
@@ -118,71 +320,97 @@ def check_cross_layer_private_imports(repo_root: Path) -> list[str]:
         rel_path = py_file.relative_to(repo_root)
         source_layer = _layer_for_path(pkg_root, py_file)
         tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
-        for node in ast.walk(tree):
-            if (
-                isinstance(node, ast.ImportFrom)
-                and node.module
-                and node.module.startswith("icaldav.")
-            ):
-                target_layer = node.module.split(".")[1]
-                if target_layer == source_layer:
-                    continue
-                for alias in node.names:
-                    if alias.name.startswith("_") and not (
-                        alias.name.startswith("__") and alias.name.endswith("__")
-                    ):
-                        violations.append(
-                            f"{rel_path}:{node.lineno}: Layer '{source_layer}' MUST NOT import private symbol "
-                            f"'{alias.name}' from '{node.module}'."
-                        )
+        for lineno, mod, sym in _iter_import_refs(tree, py_file, pkg_root):
+            target_layer = _target_layer_for_module(mod)
+            if target_layer is None or target_layer == source_layer:
+                continue
+            if sym and _is_private_name(sym):
+                violations.append(
+                    f"{rel_path}:{lineno}: Layer '{source_layer}' MUST NOT import private symbol "
+                    f"'{sym}' from '{mod}'."
+                )
+            elif any(_is_private_name(part) for part in mod.split(".")):
+                violations.append(
+                    f"{rel_path}:{lineno}: Layer '{source_layer}' MUST NOT import private module "
+                    f"'{mod}'."
+                )
     return violations
 
 
 def check_handler_xml_imports(repo_root: Path) -> list[str]:
     """Check that server handlers never import xml or defusedxml directly."""
     violations: list[str] = []
-    handlers_dir = repo_root / "icaldav" / "server" / "handlers"
-    if not handlers_dir.exists():
-        return violations
-
     forbidden = ("xml", "defusedxml")
-    for py_file in sorted(handlers_dir.glob("*.py")):
-        rel_path = py_file.relative_to(repo_root)
-        tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
-        for lineno, mod in _iter_imported_modules(tree):
-            if _matches_forbidden(mod, forbidden):
-                violations.append(
-                    f"{rel_path}:{lineno}: Handlers MUST NOT import '{mod}' directly. Use decoders/encoders."
-                )
+    for rel_dir in ("icaldav/server/handlers", "icaldav/webdav/server/handlers"):
+        handlers_dir = repo_root / rel_dir
+        if not handlers_dir.exists():
+            continue
+        for py_file in sorted(handlers_dir.glob("*.py")):
+            rel_path = py_file.relative_to(repo_root)
+            tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
+            for lineno, mod, _sym in _iter_import_refs(
+                tree, py_file, repo_root / "icaldav"
+            ):
+                if _matches_forbidden(mod, forbidden):
+                    violations.append(
+                        f"{rel_path}:{lineno}: Handlers MUST NOT import '{mod}' directly. Use decoders/encoders."
+                    )
     return violations
 
 
 def check_server_response_unions(repo_root: Path) -> list[str]:
     """Check that server helpers raise DavHttpError instead of returning Result | web.Response."""
     violations: list[str] = []
-    server_dir = repo_root / "icaldav" / "server"
-    if not server_dir.exists():
-        return violations
-
-    for py_file in sorted(server_dir.rglob("*.py")):
-        rel_path = py_file.relative_to(repo_root)
-        tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
-        for node in ast.walk(tree):
-            if (
-                isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
-                and node.returns
-            ):
-                ret = ast.unparse(node.returns)
-                if "Response" in ret and "|" in ret:
-                    violations.append(
-                        f"{rel_path}:{node.lineno}: '{node.name}' returns '{ret}'. "
-                        "Raise DavHttpError instead of returning a web.Response union."
-                    )
+    for rel_dir in ("icaldav/server", "icaldav/webdav/server"):
+        server_dir = repo_root / rel_dir
+        if not server_dir.exists():
+            continue
+        for py_file in sorted(server_dir.rglob("*.py")):
+            rel_path = py_file.relative_to(repo_root)
+            tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
+            for node in ast.walk(tree):
+                if (
+                    isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+                    and node.returns
+                ):
+                    ret = ast.unparse(node.returns)
+                    if "Response" in ret and "|" in ret:
+                        violations.append(
+                            f"{rel_path}:{node.lineno}: '{node.name}' returns '{ret}'. "
+                            "Raise DavHttpError instead of returning a web.Response union."
+                        )
     return violations
 
 
+def _collect_et_aliases(tree: ast.AST, rel_path: str) -> tuple[set[str], list[str]]:
+    """Collect imported xml.etree module names/aliases and reject direct unsafe imports."""
+    et_aliases: set[str] = set()
+    violations: list[str] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name.startswith("xml.etree"):
+                    et_aliases.add(alias.asname or alias.name)
+        elif (
+            isinstance(node, ast.ImportFrom)
+            and node.module
+            and node.module.startswith("xml.etree")
+        ):
+            for alias in node.names:
+                if node.module == "xml.etree" and alias.name in {
+                    "ElementTree",
+                    "cElementTree",
+                }:
+                    et_aliases.add(alias.asname or alias.name)
+                elif alias.name in _UNSAFE_XML_CALLS:
+                    violations.append(
+                        f"{rel_path}:{node.lineno}: Route XML parsing through icaldav/webdav/xml/codec.py instead of importing '{alias.name}'."
+                    )
+    return et_aliases, violations
+
+
 def check_safe_xml_parsing(repo_root: Path) -> list[str]:
-    """Check that raw xml.etree parsing APIs are never called outside icaldav/xml/codec.py."""
+    """Check that raw xml.etree parsing APIs are never called outside icaldav/webdav/xml/codec.py."""
     violations: list[str] = []
     pkg_root = repo_root / "icaldav"
     if not pkg_root.exists():
@@ -190,25 +418,11 @@ def check_safe_xml_parsing(repo_root: Path) -> list[str]:
 
     for py_file in sorted(pkg_root.rglob("*.py")):
         rel_path = str(py_file.relative_to(repo_root))
-        if rel_path == "icaldav/xml/codec.py":
+        if rel_path == "icaldav/webdav/xml/codec.py":
             continue
         tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
-        et_aliases: set[str] = set()
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Import):
-                for alias in node.names:
-                    if alias.name.startswith("xml.etree"):
-                        et_aliases.add(alias.asname or alias.name)
-            elif (
-                isinstance(node, ast.ImportFrom)
-                and node.module
-                and node.module.startswith("xml.etree")
-            ):
-                for alias in node.names:
-                    if alias.name in _UNSAFE_XML_CALLS:
-                        violations.append(
-                            f"{rel_path}:{node.lineno}: Route XML parsing through icaldav/xml/codec.py instead of importing '{alias.name}'."
-                        )
+        et_aliases, import_violations = _collect_et_aliases(tree, rel_path)
+        violations.extend(import_violations)
         if not et_aliases:
             continue
         for node in ast.walk(tree):
@@ -216,12 +430,12 @@ def check_safe_xml_parsing(repo_root: Path) -> list[str]:
                 isinstance(node, ast.Call)
                 and isinstance(node.func, ast.Attribute)
                 and node.func.attr in _UNSAFE_XML_CALLS
-                and isinstance(node.func.value, ast.Name)
-                and node.func.value.id in et_aliases
             ):
-                violations.append(
-                    f"{rel_path}:{node.lineno}: Route XML parsing through icaldav/xml/codec.py instead of '{node.func.value.id}.{node.func.attr}()'."
-                )
+                target_expr = ast.unparse(node.func.value)
+                if target_expr in et_aliases:
+                    violations.append(
+                        f"{rel_path}:{node.lineno}: Route XML parsing through icaldav/webdav/xml/codec.py instead of '{target_expr}.{node.func.attr}()'."
+                    )
     return violations
 
 

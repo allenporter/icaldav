@@ -7,9 +7,9 @@ from typing import Any
 import pytest
 
 from icaldav.store.types import PropertyTag
+from icaldav.webdav.xml.codec import _expat_to_clark
 from icaldav.xml.codec import (
     MAX_XML_DEPTH,
-    _expat_to_clark,
     append_prop_elements,
     append_propstat,
     assert_element_only,
