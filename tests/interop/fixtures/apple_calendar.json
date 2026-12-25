@@ -1,0 +1,382 @@
+{
+  "client": "apple-calendar",
+  "description": "Curated HTTP/WebDAV wire transcript modeled after macOS/iOS CalendarAgent (CoreDAV).",
+  "source_note": "Synthetic transcript modeled on RFC 6764/4918/4791/6578 and documented Apple Calendar/CalendarServer conventions (A/B/C/D and x0/x1/x2 prefixes, calendar-color, calendar-order, quoted charset on initial PUT vs unquoted on update); not packet-captured from a live device. Sends Depth: 0 on calendar-multiget to verify RFC 4791 §7.9 server MUST ignore (client SHOULD NOT). proppatch_apple_calendar_metadata expects '/work' pending the server RFC 4918 §5.2 trailing-slash fix pinned by test_collection_proppatch_emits_trailing_slash_href.",
+  "default_headers": {
+    "User-Agent": "iOS/18.0 (22A3350) CalendarAgent/1085"
+  },
+  "interactions": [
+    {
+      "name": "well_known_discovery",
+      "request": {
+        "method": "PROPFIND",
+        "path": "/.well-known/caldav",
+        "headers": {
+          "Depth": "0",
+          "Content-Type": "application/xml; charset=utf-8"
+        },
+        "body": "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<A:propfind xmlns:A=\"DAV:\">\n  <A:prop>\n    <A:current-user-principal/>\n  </A:prop>\n</A:propfind>"
+      },
+      "expect": {
+        "status": 301,
+        "headers": {
+          "Location": "/"
+        }
+      }
+    },
+    {
+      "name": "principal_discovery",
+      "request": {
+        "method": "PROPFIND",
+        "path": "/",
+        "headers": {
+          "Depth": "0",
+          "Content-Type": "application/xml; charset=utf-8"
+        },
+        "body": "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<A:propfind xmlns:A=\"DAV:\">\n  <A:prop>\n    <A:current-user-principal/>\n    <A:principal-URL/>\n  </A:prop>\n</A:propfind>"
+      },
+      "expect": {
+        "status": 207,
+        "xml_response_count": 1,
+        "xml_responses": {
+          "/": {
+            "ok_prop_hrefs": {
+              "{DAV:}current-user-principal": [
+                "/principals/user/"
+              ],
+              "{DAV:}principal-URL": [
+                "/principals/user/"
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "principal_home_set_discovery",
+      "request": {
+        "method": "PROPFIND",
+        "path": "/principals/user/",
+        "headers": {
+          "Depth": "0",
+          "Content-Type": "application/xml; charset=utf-8"
+        },
+        "body": "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<x0:propfind xmlns:x0=\"DAV:\" xmlns:x1=\"urn:ietf:params:xml:ns:caldav\" xmlns:x2=\"http://calendarserver.org/ns/\">\n  <x0:prop>\n    <x1:calendar-home-set/>\n    <x1:calendar-user-address-set/>\n    <x2:dropbox-home-URL/>\n    <x2:notifications-URL/>\n    <x0:displayname/>\n  </x0:prop>\n</x0:propfind>"
+      },
+      "expect": {
+        "status": 207,
+        "xml_response_count": 1,
+        "xml_responses": {
+          "/principals/user/": {
+            "ok_prop_hrefs": {
+              "{urn:ietf:params:xml:ns:caldav}calendar-home-set": [
+                "/"
+              ],
+              "{urn:ietf:params:xml:ns:caldav}calendar-user-address-set": [
+                "mailto:user@localhost"
+              ]
+            },
+            "missing_props": [
+              "{http://calendarserver.org/ns/}dropbox-home-URL",
+              "{http://calendarserver.org/ns/}notifications-URL",
+              "{DAV:}displayname"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "name": "options_capabilities",
+      "request": {
+        "method": "OPTIONS",
+        "path": "/"
+      },
+      "expect": {
+        "status": 200,
+        "headers_contain_tokens": {
+          "DAV": [
+            "1",
+            "calendar-access"
+          ]
+        }
+      }
+    },
+    {
+      "name": "list_calendars",
+      "request": {
+        "method": "PROPFIND",
+        "path": "/",
+        "headers": {
+          "Depth": "1",
+          "Content-Type": "application/xml; charset=utf-8"
+        },
+        "body": "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<A:propfind xmlns:A=\"DAV:\" xmlns:B=\"urn:ietf:params:xml:ns:caldav\" xmlns:C=\"http://calendarserver.org/ns/\" xmlns:D=\"http://apple.com/ns/ical/\">\n  <A:prop>\n    <A:displayname/>\n    <A:resourcetype/>\n    <A:current-user-privilege-set/>\n    <B:supported-calendar-component-set/>\n    <C:getctag/>\n    <A:sync-token/>\n    <D:calendar-color/>\n    <D:calendar-order/>\n  </A:prop>\n</A:propfind>"
+      },
+      "expect": {
+        "status": 207,
+        "xml_response_count": 3,
+        "xml_responses": {
+          "/": {
+            "resourcetype_contains": [
+              "{DAV:}collection"
+            ],
+            "missing_props": [
+              "{http://calendarserver.org/ns/}getctag",
+              "{http://apple.com/ns/ical/}calendar-color"
+            ]
+          },
+          "/principals/": {
+            "resourcetype_contains": [
+              "{DAV:}collection"
+            ],
+            "missing_props": [
+              "{http://calendarserver.org/ns/}getctag"
+            ]
+          },
+          "/work/": {
+            "resourcetype_contains": [
+              "{DAV:}collection",
+              "{urn:ietf:params:xml:ns:caldav}calendar"
+            ],
+            "ok_props": [
+              "{DAV:}displayname",
+              "{DAV:}current-user-privilege-set",
+              "{urn:ietf:params:xml:ns:caldav}supported-calendar-component-set",
+              "{http://calendarserver.org/ns/}getctag",
+              "{DAV:}sync-token"
+            ],
+            "missing_props": [
+              "{http://apple.com/ns/ical/}calendar-color",
+              "{http://apple.com/ns/ical/}calendar-order"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "name": "proppatch_apple_calendar_metadata",
+      "request": {
+        "method": "PROPPATCH",
+        "path": "/work/",
+        "headers": {
+          "Content-Type": "application/xml; charset=utf-8"
+        },
+        "body": "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<A:propertyupdate xmlns:A=\"DAV:\" xmlns:D=\"http://apple.com/ns/ical/\">\n  <A:set>\n    <A:prop>\n      <D:calendar-color>#FF9500FF</D:calendar-color>\n      <D:calendar-order>1</D:calendar-order>\n    </A:prop>\n  </A:set>\n</A:propertyupdate>"
+      },
+      "expect": {
+        "status": 207,
+        "headers": {
+          "Cache-Control": "no-cache"
+        },
+        "xml_response_count": 1,
+        "xml_responses": {
+          "/work": {
+            "ok_props": [
+              "{http://apple.com/ns/ical/}calendar-color",
+              "{http://apple.com/ns/ical/}calendar-order"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "name": "propfind_persisted_apple_metadata",
+      "request": {
+        "method": "PROPFIND",
+        "path": "/work/",
+        "headers": {
+          "Depth": "0",
+          "Content-Type": "application/xml; charset=utf-8"
+        },
+        "body": "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<A:propfind xmlns:A=\"DAV:\" xmlns:D=\"http://apple.com/ns/ical/\">\n  <A:prop>\n    <D:calendar-color/>\n    <D:calendar-order/>\n  </A:prop>\n</A:propfind>"
+      },
+      "expect": {
+        "status": 207,
+        "xml_response_count": 1,
+        "xml_responses": {
+          "/work/": {
+            "ok_prop_texts": {
+              "{http://apple.com/ns/ical/}calendar-color": "#FF9500FF",
+              "{http://apple.com/ns/ical/}calendar-order": "1"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "initial_sync_collection",
+      "request": {
+        "method": "REPORT",
+        "path": "/work/",
+        "headers": {
+          "Depth": "0",
+          "Content-Type": "application/xml; charset=utf-8"
+        },
+        "body": "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<A:sync-collection xmlns:A=\"DAV:\">\n  <A:sync-token/>\n  <A:sync-level>1</A:sync-level>\n  <A:prop>\n    <A:getetag/>\n  </A:prop>\n</A:sync-collection>"
+      },
+      "capture": {
+        "sync_token": {
+          "xml_text": "{DAV:}sync-token"
+        }
+      },
+      "expect": {
+        "status": 207,
+        "xml_response_count": 0
+      }
+    },
+    {
+      "name": "put_event_with_vtimezone_and_valarm",
+      "request": {
+        "method": "PUT",
+        "path": "/work/apple-event.ics",
+        "headers": {
+          "Content-Type": "text/calendar; charset=\"utf-8\"",
+          "If-None-Match": "*"
+        },
+        "body": "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Apple Inc.//iOS 18.0//EN\r\nCALSCALE:GREGORIAN\r\nBEGIN:VTIMEZONE\r\nTZID:America/New_York\r\nBEGIN:DAYLIGHT\r\nTZOFFSETFROM:-0500\r\nTZOFFSETTO:-0400\r\nTZNAME:EDT\r\nDTSTART:19700308T020000\r\nRRULE:FREQ=YEARLY;BYMONTH=3;BYDAY=2SU\r\nEND:DAYLIGHT\r\nBEGIN:STANDARD\r\nTZOFFSETFROM:-0400\r\nTZOFFSETTO:-0500\r\nTZNAME:EST\r\nDTSTART:19701101T020000\r\nRRULE:FREQ=YEARLY;BYMONTH=11;BYDAY=1SU\r\nEND:STANDARD\r\nEND:VTIMEZONE\r\nBEGIN:VEVENT\r\nUID:APPLE-EVENT-001\r\nDTSTAMP:20260701T120000Z\r\nDTSTART;TZID=America/New_York:20260715T090000\r\nDTEND;TZID=America/New_York:20260715T100000\r\nSUMMARY:Design Review\r\nX-APPLE-CREATOR-IDENTITY:com.apple.mobilecal\r\nBEGIN:VALARM\r\nACTION:DISPLAY\r\nDESCRIPTION:Design Review\r\nTRIGGER:-PT15M\r\nEND:VALARM\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+      },
+      "capture": {
+        "etag": {
+          "header": "ETag"
+        }
+      },
+      "expect": {
+        "status": 201
+      }
+    },
+    {
+      "name": "incremental_sync_after_put",
+      "request": {
+        "method": "REPORT",
+        "path": "/work/",
+        "headers": {
+          "Depth": "0",
+          "Content-Type": "application/xml; charset=utf-8"
+        },
+        "body": "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<A:sync-collection xmlns:A=\"DAV:\">\n  <A:sync-token>{{sync_token}}</A:sync-token>\n  <A:sync-level>1</A:sync-level>\n  <A:prop>\n    <A:getetag/>\n  </A:prop>\n</A:sync-collection>"
+      },
+      "capture": {
+        "sync_token": {
+          "xml_text": "{DAV:}sync-token"
+        }
+      },
+      "expect": {
+        "status": 207,
+        "xml_response_count": 1,
+        "xml_responses": {
+          "/work/apple-event.ics": {
+            "ok_prop_texts": {
+              "{DAV:}getetag": "{{etag}}"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "calendar_multiget_event",
+      "request": {
+        "method": "REPORT",
+        "path": "/work/",
+        "headers": {
+          "Depth": "0",
+          "Content-Type": "application/xml; charset=utf-8"
+        },
+        "body": "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<B:calendar-multiget xmlns:A=\"DAV:\" xmlns:B=\"urn:ietf:params:xml:ns:caldav\">\n  <A:prop>\n    <A:getetag/>\n    <B:calendar-data/>\n  </A:prop>\n  <A:href>/work/apple-event.ics</A:href>\n</B:calendar-multiget>"
+      },
+      "expect": {
+        "status": 207,
+        "xml_response_count": 1,
+        "xml_responses": {
+          "/work/apple-event.ics": {
+            "ok_prop_texts": {
+              "{DAV:}getetag": "{{etag}}"
+            },
+            "calendar_data_contains": [
+              "UID:APPLE-EVENT-001",
+              "SUMMARY:Design Review",
+              "TZID:America/New_York",
+              "X-APPLE-CREATOR-IDENTITY:com.apple.mobilecal",
+              "BEGIN:VALARM"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "name": "update_event_with_if_match",
+      "request": {
+        "method": "PUT",
+        "path": "/work/apple-event.ics",
+        "headers": {
+          "Content-Type": "text/calendar; charset=utf-8",
+          "If-Match": "{{etag}}"
+        },
+        "body": "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Apple Inc.//iOS 18.0//EN\r\nCALSCALE:GREGORIAN\r\nBEGIN:VTIMEZONE\r\nTZID:America/New_York\r\nBEGIN:DAYLIGHT\r\nTZOFFSETFROM:-0500\r\nTZOFFSETTO:-0400\r\nTZNAME:EDT\r\nDTSTART:19700308T020000\r\nRRULE:FREQ=YEARLY;BYMONTH=3;BYDAY=2SU\r\nEND:DAYLIGHT\r\nBEGIN:STANDARD\r\nTZOFFSETFROM:-0400\r\nTZOFFSETTO:-0500\r\nTZNAME:EST\r\nDTSTART:19701101T020000\r\nRRULE:FREQ=YEARLY;BYMONTH=11;BYDAY=1SU\r\nEND:STANDARD\r\nEND:VTIMEZONE\r\nBEGIN:VEVENT\r\nUID:APPLE-EVENT-001\r\nDTSTAMP:20260702T120000Z\r\nDTSTART;TZID=America/New_York:20260715T093000\r\nDTEND;TZID=America/New_York:20260715T103000\r\nSUMMARY:Design Review (Moved)\r\nX-APPLE-CREATOR-IDENTITY:com.apple.mobilecal\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+      },
+      "capture": {
+        "etag": {
+          "header": "ETag"
+        }
+      },
+      "expect": {
+        "status": 204
+      }
+    },
+    {
+      "name": "get_updated_event",
+      "request": {
+        "method": "GET",
+        "path": "/work/apple-event.ics"
+      },
+      "expect": {
+        "status": 200,
+        "headers": {
+          "ETag": "{{etag}}"
+        },
+        "body_contains": [
+          "UID:APPLE-EVENT-001",
+          "SUMMARY:Design Review (Moved)"
+        ]
+      }
+    },
+    {
+      "name": "delete_event_with_if_match",
+      "request": {
+        "method": "DELETE",
+        "path": "/work/apple-event.ics",
+        "headers": {
+          "If-Match": "{{etag}}"
+        }
+      },
+      "expect": {
+        "status": 204
+      }
+    },
+    {
+      "name": "incremental_sync_tombstone_after_delete",
+      "request": {
+        "method": "REPORT",
+        "path": "/work/",
+        "headers": {
+          "Depth": "0",
+          "Content-Type": "application/xml; charset=utf-8"
+        },
+        "body": "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<A:sync-collection xmlns:A=\"DAV:\">\n  <A:sync-token>{{sync_token}}</A:sync-token>\n  <A:sync-level>1</A:sync-level>\n  <A:prop>\n    <A:getetag/>\n  </A:prop>\n</A:sync-collection>"
+      },
+      "capture": {
+        "sync_token": {
+          "xml_text": "{DAV:}sync-token"
+        }
+      },
+      "expect": {
+        "status": 207,
+        "xml_response_count": 1,
+        "xml_responses": {
+          "/work/apple-event.ics": {
+            "status": "HTTP/1.1 404 Not Found"
+          }
+        }
+      }
+    }
+  ]
+}

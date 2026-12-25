@@ -1,0 +1,313 @@
+{
+  "client": "thunderbird",
+  "description": "Curated HTTP/WebDAV wire transcript modeled after Mozilla Thunderbird (Lightning).",
+  "source_note": "Synthetic transcript modeled on RFC 6764/4918/4791 and documented Thunderbird CalDAV conventions (D/CS/C prefixes, X-MOZ-GENERATION); not packet-captured from a live device. Sends Depth: 1 on calendar-multiget to verify RFC 4791 §7.9 server MUST ignore (client SHOULD NOT), and legacy pre-RFC 7240 'Prefer: return-minimal' (standardized as 'return=minimal') to verify the server ignores it without error (icaldav does not emit Preference-Applied).",
+  "default_headers": {
+    "User-Agent": "Mozilla/5.0 (X11; Linux x86_64; rv:128.0) Gecko/20100101 Thunderbird/128.5.0"
+  },
+  "interactions": [
+    {
+      "name": "well_known_discovery",
+      "request": {
+        "method": "PROPFIND",
+        "path": "/.well-known/caldav",
+        "headers": {
+          "Accept": "text/xml",
+          "Depth": "0",
+          "Content-Type": "application/xml; charset=utf-8"
+        },
+        "body": "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<D:propfind xmlns:D=\"DAV:\">\n  <D:prop>\n    <D:current-user-principal/>\n  </D:prop>\n</D:propfind>"
+      },
+      "expect": {
+        "status": 301,
+        "headers": {
+          "Location": "/"
+        }
+      }
+    },
+    {
+      "name": "principal_discovery",
+      "request": {
+        "method": "PROPFIND",
+        "path": "/",
+        "headers": {
+          "Accept": "text/xml",
+          "Depth": "0",
+          "Content-Type": "application/xml; charset=utf-8"
+        },
+        "body": "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<D:propfind xmlns:D=\"DAV:\">\n  <D:prop>\n    <D:current-user-principal/>\n  </D:prop>\n</D:propfind>"
+      },
+      "expect": {
+        "status": 207,
+        "xml_response_count": 1,
+        "xml_responses": {
+          "/": {
+            "ok_prop_hrefs": {
+              "{DAV:}current-user-principal": [
+                "/principals/user/"
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "principal_home_set_discovery",
+      "request": {
+        "method": "PROPFIND",
+        "path": "/principals/user/",
+        "headers": {
+          "Accept": "text/xml",
+          "Depth": "0",
+          "Content-Type": "application/xml; charset=utf-8"
+        },
+        "body": "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<D:propfind xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\">\n  <D:prop>\n    <C:calendar-home-set/>\n    <C:calendar-user-address-set/>\n    <D:displayname/>\n    <D:principal-URL/>\n  </D:prop>\n</D:propfind>"
+      },
+      "expect": {
+        "status": 207,
+        "xml_response_count": 1,
+        "xml_responses": {
+          "/principals/user/": {
+            "ok_prop_hrefs": {
+              "{urn:ietf:params:xml:ns:caldav}calendar-home-set": [
+                "/"
+              ],
+              "{urn:ietf:params:xml:ns:caldav}calendar-user-address-set": [
+                "mailto:user@localhost"
+              ],
+              "{DAV:}principal-URL": [
+                "/principals/user/"
+              ]
+            },
+            "missing_props": [
+              "{DAV:}displayname"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "name": "options_calendar",
+      "request": {
+        "method": "OPTIONS",
+        "path": "/work/"
+      },
+      "expect": {
+        "status": 200,
+        "headers_contain_tokens": {
+          "DAV": [
+            "1",
+            "calendar-access"
+          ]
+        }
+      }
+    },
+    {
+      "name": "propfind_calendar_metadata",
+      "request": {
+        "method": "PROPFIND",
+        "path": "/work/",
+        "headers": {
+          "Accept": "text/xml",
+          "Depth": "0",
+          "Content-Type": "application/xml; charset=utf-8"
+        },
+        "body": "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<D:propfind xmlns:D=\"DAV:\" xmlns:CS=\"http://calendarserver.org/ns/\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\">\n  <D:prop>\n    <D:resourcetype/>\n    <D:owner/>\n    <D:current-user-privilege-set/>\n    <D:supported-report-set/>\n    <C:supported-calendar-component-set/>\n    <CS:getctag/>\n    <D:sync-token/>\n    <D:displayname/>\n  </D:prop>\n</D:propfind>"
+      },
+      "expect": {
+        "status": 207,
+        "xml_response_count": 1,
+        "xml_responses": {
+          "/work/": {
+            "resourcetype_contains": [
+              "{DAV:}collection",
+              "{urn:ietf:params:xml:ns:caldav}calendar"
+            ],
+            "ok_props": [
+              "{DAV:}owner",
+              "{DAV:}current-user-privilege-set",
+              "{DAV:}supported-report-set",
+              "{urn:ietf:params:xml:ns:caldav}supported-calendar-component-set",
+              "{http://calendarserver.org/ns/}getctag",
+              "{DAV:}sync-token",
+              "{DAV:}displayname"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "name": "put_mozilla_event",
+      "request": {
+        "method": "PUT",
+        "path": "/work/tb-meeting.ics",
+        "headers": {
+          "Content-Type": "text/calendar; charset=utf-8",
+          "If-None-Match": "*"
+        },
+        "body": "BEGIN:VCALENDAR\r\nPRODID:-//Mozilla.org/NONSGML Mozilla Calendar V1.1//EN\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nCREATED:20260701T100000Z\r\nLAST-MODIFIED:20260701T100000Z\r\nDTSTAMP:20260701T100000Z\r\nUID:tb-meeting-001@example.com\r\nSUMMARY:Release Triage\r\nDTSTART:20260720T150000Z\r\nDTEND:20260720T160000Z\r\nX-MOZ-GENERATION:1\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+      },
+      "capture": {
+        "etag": {
+          "header": "ETag"
+        }
+      },
+      "expect": {
+        "status": 201
+      }
+    },
+    {
+      "name": "propfind_depth1_etag_listing",
+      "request": {
+        "method": "PROPFIND",
+        "path": "/work/",
+        "headers": {
+          "Accept": "text/xml",
+          "Depth": "1",
+          "Content-Type": "application/xml; charset=utf-8"
+        },
+        "body": "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<D:propfind xmlns:D=\"DAV:\">\n  <D:prop>\n    <D:getcontenttype/>\n    <D:resourcetype/>\n    <D:getetag/>\n  </D:prop>\n</D:propfind>"
+      },
+      "expect": {
+        "status": 207,
+        "xml_response_count": 2,
+        "xml_responses": {
+          "/work/": {
+            "resourcetype_contains": [
+              "{DAV:}collection",
+              "{urn:ietf:params:xml:ns:caldav}calendar"
+            ]
+          },
+          "/work/tb-meeting.ics": {
+            "ok_prop_texts": {
+              "{DAV:}getetag": "{{etag}}",
+              "{DAV:}getcontenttype": "text/calendar; charset=utf-8"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "calendar_query_vevent_etags",
+      "request": {
+        "method": "REPORT",
+        "path": "/work/",
+        "headers": {
+          "Depth": "1",
+          "Prefer": "return-minimal",
+          "Content-Type": "application/xml; charset=utf-8"
+        },
+        "body": "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<c:calendar-query xmlns:d=\"DAV:\" xmlns:c=\"urn:ietf:params:xml:ns:caldav\">\n  <d:prop>\n    <d:getetag/>\n  </d:prop>\n  <c:filter>\n    <c:comp-filter name=\"VCALENDAR\">\n      <c:comp-filter name=\"VEVENT\"/>\n    </c:comp-filter>\n  </c:filter>\n</c:calendar-query>"
+      },
+      "expect": {
+        "status": 207,
+        "xml_response_count": 1,
+        "xml_responses": {
+          "/work/tb-meeting.ics": {
+            "ok_prop_texts": {
+              "{DAV:}getetag": "{{etag}}"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "calendar_multiget_depth1",
+      "request": {
+        "method": "REPORT",
+        "path": "/work/",
+        "headers": {
+          "Depth": "1",
+          "Prefer": "return-minimal",
+          "Content-Type": "application/xml; charset=utf-8"
+        },
+        "body": "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<c:calendar-multiget xmlns:d=\"DAV:\" xmlns:c=\"urn:ietf:params:xml:ns:caldav\">\n  <d:prop>\n    <d:getetag/>\n    <c:calendar-data/>\n  </d:prop>\n  <d:href>/work/tb-meeting.ics</d:href>\n</c:calendar-multiget>"
+      },
+      "expect": {
+        "status": 207,
+        "xml_response_count": 1,
+        "xml_responses": {
+          "/work/tb-meeting.ics": {
+            "ok_prop_texts": {
+              "{DAV:}getetag": "{{etag}}"
+            },
+            "calendar_data_contains": [
+              "UID:tb-meeting-001@example.com",
+              "X-MOZ-GENERATION:1"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "name": "update_mozilla_event",
+      "request": {
+        "method": "PUT",
+        "path": "/work/tb-meeting.ics",
+        "headers": {
+          "Content-Type": "text/calendar; charset=utf-8",
+          "If-Match": "{{etag}}"
+        },
+        "body": "BEGIN:VCALENDAR\r\nPRODID:-//Mozilla.org/NONSGML Mozilla Calendar V1.1//EN\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nCREATED:20260701T100000Z\r\nLAST-MODIFIED:20260702T100000Z\r\nDTSTAMP:20260702T100000Z\r\nUID:tb-meeting-001@example.com\r\nSUMMARY:Release Triage (Extended)\r\nDTSTART:20260720T150000Z\r\nDTEND:20260720T163000Z\r\nX-MOZ-GENERATION:2\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+      },
+      "capture": {
+        "etag": {
+          "header": "ETag"
+        }
+      },
+      "expect": {
+        "status": 204
+      }
+    },
+    {
+      "name": "get_updated_mozilla_event",
+      "request": {
+        "method": "GET",
+        "path": "/work/tb-meeting.ics"
+      },
+      "expect": {
+        "status": 200,
+        "headers": {
+          "ETag": "{{etag}}"
+        },
+        "body_contains": [
+          "SUMMARY:Release Triage (Extended)",
+          "X-MOZ-GENERATION:2"
+        ]
+      }
+    },
+    {
+      "name": "delete_mozilla_event",
+      "request": {
+        "method": "DELETE",
+        "path": "/work/tb-meeting.ics",
+        "headers": {
+          "If-Match": "{{etag}}"
+        }
+      },
+      "expect": {
+        "status": 204
+      }
+    },
+    {
+      "name": "propfind_depth1_after_delete",
+      "request": {
+        "method": "PROPFIND",
+        "path": "/work/",
+        "headers": {
+          "Accept": "text/xml",
+          "Depth": "1",
+          "Content-Type": "application/xml; charset=utf-8"
+        },
+        "body": "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<D:propfind xmlns:D=\"DAV:\">\n  <D:prop>\n    <D:getetag/>\n  </D:prop>\n</D:propfind>"
+      },
+      "expect": {
+        "status": 207,
+        "xml_response_count": 1,
+        "xml_responses": {
+          "/work/": {}
+        }
+      }
+    }
+  ]
+}

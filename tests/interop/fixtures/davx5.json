@@ -1,0 +1,380 @@
+{
+  "client": "davx5",
+  "description": "Curated HTTP/WebDAV wire transcript modeled after DAVx5 (dav4jvm).",
+  "source_note": "Synthetic transcript modeled on RFC 6764/4918/4791/6578 and documented DAVx5/dav4jvm conventions (default DAV: namespace, sync-collection, separate VEVENT/VTODO queries, recurring override); not packet-captured from a live device. Sends Depth: 1 on calendar-multiget to verify RFC 4791 §7.9 server MUST ignore (client SHOULD NOT).",
+  "default_headers": {
+    "User-Agent": "DAVx5/4.4.0-ose (okhttp/4.12.0)"
+  },
+  "interactions": [
+    {
+      "name": "well_known_discovery",
+      "request": {
+        "method": "PROPFIND",
+        "path": "/.well-known/caldav",
+        "headers": {
+          "Depth": "0",
+          "Content-Type": "application/xml; charset=utf-8"
+        },
+        "body": "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<propfind xmlns=\"DAV:\">\n  <prop>\n    <current-user-principal/>\n  </prop>\n</propfind>"
+      },
+      "expect": {
+        "status": 301,
+        "headers": {
+          "Location": "/"
+        }
+      }
+    },
+    {
+      "name": "principal_discovery",
+      "request": {
+        "method": "PROPFIND",
+        "path": "/",
+        "headers": {
+          "Depth": "0",
+          "Content-Type": "application/xml; charset=utf-8"
+        },
+        "body": "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<propfind xmlns=\"DAV:\">\n  <prop>\n    <current-user-principal/>\n  </prop>\n</propfind>"
+      },
+      "expect": {
+        "status": 207,
+        "xml_response_count": 1,
+        "xml_responses": {
+          "/": {
+            "ok_prop_hrefs": {
+              "{DAV:}current-user-principal": [
+                "/principals/user/"
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "options_principal",
+      "request": {
+        "method": "OPTIONS",
+        "path": "/principals/user/"
+      },
+      "expect": {
+        "status": 200,
+        "headers_contain_tokens": {
+          "DAV": [
+            "1",
+            "calendar-access"
+          ]
+        }
+      }
+    },
+    {
+      "name": "principal_home_set_discovery",
+      "request": {
+        "method": "PROPFIND",
+        "path": "/principals/user/",
+        "headers": {
+          "Depth": "0",
+          "Content-Type": "application/xml; charset=utf-8"
+        },
+        "body": "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<propfind xmlns=\"DAV:\" xmlns:c=\"urn:ietf:params:xml:ns:caldav\">\n  <prop>\n    <c:calendar-home-set/>\n    <c:calendar-user-address-set/>\n    <displayname/>\n    <group-membership/>\n  </prop>\n</propfind>"
+      },
+      "expect": {
+        "status": 207,
+        "xml_response_count": 1,
+        "xml_responses": {
+          "/principals/user/": {
+            "ok_prop_hrefs": {
+              "{urn:ietf:params:xml:ns:caldav}calendar-home-set": [
+                "/"
+              ],
+              "{urn:ietf:params:xml:ns:caldav}calendar-user-address-set": [
+                "mailto:user@localhost"
+              ]
+            },
+            "missing_props": [
+              "{DAV:}displayname"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "name": "list_calendars",
+      "request": {
+        "method": "PROPFIND",
+        "path": "/",
+        "headers": {
+          "Depth": "1",
+          "Content-Type": "application/xml; charset=utf-8"
+        },
+        "body": "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<propfind xmlns=\"DAV:\" xmlns:cal=\"urn:ietf:params:xml:ns:caldav\" xmlns:cs=\"http://calendarserver.org/ns/\" xmlns:ical=\"http://apple.com/ns/ical/\">\n  <prop>\n    <resourcetype/>\n    <displayname/>\n    <cal:supported-calendar-component-set/>\n    <supported-report-set/>\n    <current-user-privilege-set/>\n    <cs:getctag/>\n    <sync-token/>\n    <ical:calendar-color/>\n  </prop>\n</propfind>"
+      },
+      "expect": {
+        "status": 207,
+        "xml_response_count": 3,
+        "xml_responses": {
+          "/": {
+            "resourcetype_contains": [
+              "{DAV:}collection"
+            ]
+          },
+          "/principals/": {
+            "resourcetype_contains": [
+              "{DAV:}collection"
+            ]
+          },
+          "/work/": {
+            "resourcetype_contains": [
+              "{DAV:}collection",
+              "{urn:ietf:params:xml:ns:caldav}calendar"
+            ],
+            "ok_props": [
+              "{DAV:}displayname",
+              "{urn:ietf:params:xml:ns:caldav}supported-calendar-component-set",
+              "{DAV:}supported-report-set",
+              "{DAV:}current-user-privilege-set",
+              "{http://calendarserver.org/ns/}getctag",
+              "{DAV:}sync-token"
+            ],
+            "missing_props": [
+              "{http://apple.com/ns/ical/}calendar-color"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "name": "initial_sync_collection",
+      "request": {
+        "method": "REPORT",
+        "path": "/work/",
+        "headers": {
+          "Depth": "0",
+          "Content-Type": "application/xml; charset=utf-8"
+        },
+        "body": "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<sync-collection xmlns=\"DAV:\">\n  <sync-token/>\n  <sync-level>1</sync-level>\n  <prop>\n    <getetag/>\n  </prop>\n</sync-collection>"
+      },
+      "capture": {
+        "sync_token": {
+          "xml_text": "{DAV:}sync-token"
+        }
+      },
+      "expect": {
+        "status": 207,
+        "xml_response_count": 0
+      }
+    },
+    {
+      "name": "put_recurring_event_with_override",
+      "request": {
+        "method": "PUT",
+        "path": "/work/davx5-recurring.ics",
+        "headers": {
+          "Content-Type": "text/calendar; charset=utf-8",
+          "If-None-Match": "*"
+        },
+        "body": "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:+//IDN bitfire.at//DAVx5/4.4.0-ose ical4j/3.2.14\r\nBEGIN:VEVENT\r\nUID:davx5-standup-001\r\nDTSTAMP:20260701T080000Z\r\nDTSTART:20260706T090000Z\r\nDTEND:20260706T093000Z\r\nRRULE:FREQ=DAILY;COUNT=5\r\nEXDATE:20260708T090000Z\r\nSUMMARY:Daily Standup\r\nEND:VEVENT\r\nBEGIN:VEVENT\r\nUID:davx5-standup-001\r\nRECURRENCE-ID:20260709T090000Z\r\nDTSTAMP:20260701T080500Z\r\nDTSTART:20260709T100000Z\r\nDTEND:20260709T103000Z\r\nSUMMARY:Daily Standup (Shifted)\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+      },
+      "capture": {
+        "event_etag": {
+          "header": "ETag"
+        }
+      },
+      "expect": {
+        "status": 201
+      }
+    },
+    {
+      "name": "put_vtodo_task",
+      "request": {
+        "method": "PUT",
+        "path": "/work/davx5-task.ics",
+        "headers": {
+          "Content-Type": "text/calendar; charset=utf-8",
+          "If-None-Match": "*"
+        },
+        "body": "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:+//IDN bitfire.at//DAVx5/4.4.0-ose ical4j/3.2.14\r\nBEGIN:VTODO\r\nUID:davx5-task-001\r\nDTSTAMP:20260701T081000Z\r\nDUE:20260710T170000Z\r\nPRIORITY:5\r\nSTATUS:NEEDS-ACTION\r\nSUMMARY:Renew TLS certificate\r\nEND:VTODO\r\nEND:VCALENDAR\r\n"
+      },
+      "capture": {
+        "todo_etag": {
+          "header": "ETag"
+        }
+      },
+      "expect": {
+        "status": 201
+      }
+    },
+    {
+      "name": "calendar_query_vtodo_only",
+      "request": {
+        "method": "REPORT",
+        "path": "/work/",
+        "headers": {
+          "Depth": "1",
+          "Content-Type": "application/xml; charset=utf-8"
+        },
+        "body": "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<cal:calendar-query xmlns=\"DAV:\" xmlns:cal=\"urn:ietf:params:xml:ns:caldav\">\n  <prop>\n    <getetag/>\n  </prop>\n  <cal:filter>\n    <cal:comp-filter name=\"VCALENDAR\">\n      <cal:comp-filter name=\"VTODO\"/>\n    </cal:comp-filter>\n  </cal:filter>\n</cal:calendar-query>"
+      },
+      "expect": {
+        "status": 207,
+        "xml_response_count": 1,
+        "xml_responses": {
+          "/work/davx5-task.ics": {
+            "ok_prop_texts": {
+              "{DAV:}getetag": "{{todo_etag}}"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "calendar_query_vevent_time_range",
+      "request": {
+        "method": "REPORT",
+        "path": "/work/",
+        "headers": {
+          "Depth": "1",
+          "Content-Type": "application/xml; charset=utf-8"
+        },
+        "body": "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<cal:calendar-query xmlns=\"DAV:\" xmlns:cal=\"urn:ietf:params:xml:ns:caldav\">\n  <prop>\n    <getetag/>\n  </prop>\n  <cal:filter>\n    <cal:comp-filter name=\"VCALENDAR\">\n      <cal:comp-filter name=\"VEVENT\">\n        <cal:time-range start=\"20260705T000000Z\" end=\"20260712T000000Z\"/>\n      </cal:comp-filter>\n    </cal:comp-filter>\n  </cal:filter>\n</cal:calendar-query>"
+      },
+      "expect": {
+        "status": 207,
+        "xml_response_count": 1,
+        "xml_responses": {
+          "/work/davx5-recurring.ics": {
+            "ok_prop_texts": {
+              "{DAV:}getetag": "{{event_etag}}"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "calendar_multiget_batch",
+      "request": {
+        "method": "REPORT",
+        "path": "/work/",
+        "headers": {
+          "Depth": "1",
+          "Content-Type": "application/xml; charset=utf-8"
+        },
+        "body": "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<cal:calendar-multiget xmlns=\"DAV:\" xmlns:cal=\"urn:ietf:params:xml:ns:caldav\">\n  <prop>\n    <getetag/>\n    <cal:calendar-data/>\n  </prop>\n  <href>/work/davx5-recurring.ics</href>\n  <href>/work/davx5-task.ics</href>\n</cal:calendar-multiget>"
+      },
+      "expect": {
+        "status": 207,
+        "xml_response_count": 2,
+        "xml_responses": {
+          "/work/davx5-recurring.ics": {
+            "ok_prop_texts": {
+              "{DAV:}getetag": "{{event_etag}}"
+            },
+            "calendar_data_contains": [
+              "UID:davx5-standup-001",
+              "RECURRENCE-ID:20260709T090000Z"
+            ]
+          },
+          "/work/davx5-task.ics": {
+            "ok_prop_texts": {
+              "{DAV:}getetag": "{{todo_etag}}"
+            },
+            "calendar_data_contains": [
+              "UID:davx5-task-001",
+              "SUMMARY:Renew TLS certificate"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "name": "incremental_sync_after_adds",
+      "request": {
+        "method": "REPORT",
+        "path": "/work/",
+        "headers": {
+          "Depth": "0",
+          "Content-Type": "application/xml; charset=utf-8"
+        },
+        "body": "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<sync-collection xmlns=\"DAV:\">\n  <sync-token>{{sync_token}}</sync-token>\n  <sync-level>1</sync-level>\n  <prop>\n    <getetag/>\n  </prop>\n</sync-collection>"
+      },
+      "capture": {
+        "sync_token": {
+          "xml_text": "{DAV:}sync-token"
+        }
+      },
+      "expect": {
+        "status": 207,
+        "xml_response_count": 2,
+        "xml_responses": {
+          "/work/davx5-recurring.ics": {
+            "ok_prop_texts": {
+              "{DAV:}getetag": "{{event_etag}}"
+            }
+          },
+          "/work/davx5-task.ics": {
+            "ok_prop_texts": {
+              "{DAV:}getetag": "{{todo_etag}}"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "update_task_completed",
+      "request": {
+        "method": "PUT",
+        "path": "/work/davx5-task.ics",
+        "headers": {
+          "Content-Type": "text/calendar; charset=utf-8",
+          "If-Match": "{{todo_etag}}"
+        },
+        "body": "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:+//IDN bitfire.at//DAVx5/4.4.0-ose ical4j/3.2.14\r\nBEGIN:VTODO\r\nUID:davx5-task-001\r\nDTSTAMP:20260702T090000Z\r\nDUE:20260710T170000Z\r\nCOMPLETED:20260702T090000Z\r\nPRIORITY:5\r\nSTATUS:COMPLETED\r\nSUMMARY:Renew TLS certificate\r\nEND:VTODO\r\nEND:VCALENDAR\r\n"
+      },
+      "capture": {
+        "todo_etag": {
+          "header": "ETag"
+        }
+      },
+      "expect": {
+        "status": 204
+      }
+    },
+    {
+      "name": "delete_task_with_if_match",
+      "request": {
+        "method": "DELETE",
+        "path": "/work/davx5-task.ics",
+        "headers": {
+          "If-Match": "{{todo_etag}}"
+        }
+      },
+      "expect": {
+        "status": 204
+      }
+    },
+    {
+      "name": "incremental_sync_after_delete",
+      "request": {
+        "method": "REPORT",
+        "path": "/work/",
+        "headers": {
+          "Depth": "0",
+          "Content-Type": "application/xml; charset=utf-8"
+        },
+        "body": "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<sync-collection xmlns=\"DAV:\">\n  <sync-token>{{sync_token}}</sync-token>\n  <sync-level>1</sync-level>\n  <prop>\n    <getetag/>\n  </prop>\n</sync-collection>"
+      },
+      "capture": {
+        "sync_token": {
+          "xml_text": "{DAV:}sync-token"
+        }
+      },
+      "expect": {
+        "status": 207,
+        "xml_response_count": 1,
+        "xml_responses": {
+          "/work/davx5-task.ics": {
+            "status": "HTTP/1.1 404 Not Found"
+          }
+        }
+      }
+    }
+  ]
+}
