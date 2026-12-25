@@ -340,6 +340,87 @@ async def test_allow_anonymous_passes_options_and_evaluates_unauthenticated_acl(
         assert ok.status == 207
 
 
+async def test_allow_anonymous_forces_401_on_current_user_principal_propfind() -> None:
+    """RFC 6764 §7: allow_anonymous=True still returns 401 for PROPFIND requesting DAV:current-user-principal."""
+    auth = HttpAuthConfig(
+        basic_verifier=dict_basic_verifier({"alice": "secret"}),
+        allow_anonymous=True,
+    )
+    store = MemoryStore()
+    await store.create_collection("/public")
+    ps = InMemoryPrincipalStore(principals=[_ALICE])
+    app = create_app(
+        store,
+        principal_store=ps,
+        auth=auth,
+        owner_href=_ALICE.principal_path,
+    )
+    alice_hdrs = {"Authorization": _basic_header("alice", "secret")}
+    unauth_acl = (
+        b'<?xml version="1.0" encoding="utf-8"?>'
+        b'<D:acl xmlns:D="DAV:">'
+        b"<D:ace><D:principal><D:href>/principals/alice/</D:href></D:principal>"
+        b"<D:grant><D:privilege><D:all/></D:privilege></D:grant></D:ace>"
+        b"<D:ace><D:principal><D:unauthenticated/></D:principal>"
+        b"<D:grant><D:privilege><D:read/></D:privilege></D:grant></D:ace>"
+        b"</D:acl>"
+    )
+    async with TestClient(TestServer(app)) as client:
+        assert (
+            await client.request(
+                "ACL",
+                "/public/",
+                headers={**alice_hdrs, "Content-Type": "application/xml"},
+                data=unauth_acl,
+            )
+        ).status == 200
+
+        for body in (
+            b'<D:propfind xmlns:D="DAV:"><D:prop><D:current-user-principal/></D:prop></D:propfind>',
+            b'<D:propfind xmlns:D="DAV:"><D:allprop/><D:include><D:current-user-principal/></D:include></D:propfind>',
+        ):
+            for path in ("/", "/public/", "/.well-known/caldav"):
+                resp = await client.request("PROPFIND", path, data=body)
+                assert resp.status == 401
+                assert resp.headers.getall("WWW-Authenticate")
+
+        # Public non-principal PROPFIND and propname still proceed anonymously with cached body.
+        pub_rt = await client.request(
+            "PROPFIND",
+            "/public/",
+            headers={"Depth": "0", "Content-Type": "application/xml"},
+            data=b'<D:propfind xmlns:D="DAV:"><D:prop><D:resourcetype/></D:prop></D:propfind>',
+        )
+        assert pub_rt.status == 207
+        assert "current-user-principal" not in await pub_rt.text()
+
+        pub_allprop = await client.request(
+            "PROPFIND",
+            "/public/",
+            headers={"Depth": "0", "Content-Type": "application/xml"},
+            data=b'<D:propfind xmlns:D="DAV:"><D:allprop/></D:propfind>',
+        )
+        assert pub_allprop.status == 207
+        assert "current-user-principal" not in await pub_allprop.text()
+
+        pub_propname = await client.request(
+            "PROPFIND",
+            "/public/",
+            headers={"Depth": "0", "Content-Type": "application/xml"},
+            data=b'<D:propfind xmlns:D="DAV:"><D:propname/></D:propfind>',
+        )
+        assert pub_propname.status == 207
+
+        # Malformed XML PROPFIND still reaches PropfindHandler and returns 400.
+        bad_xml = await client.request(
+            "PROPFIND",
+            "/public/",
+            headers={"Depth": "0", "Content-Type": "application/xml"},
+            data=b"<not-valid-xml",
+        )
+        assert bad_xml.status == 400
+
+
 async def test_default_user_middleware_preserves_upstream_legacy_user() -> None:
     """default_user middleware does not overwrite an upstream USER_REQUEST_KEY."""
     ps = InMemoryPrincipalStore(

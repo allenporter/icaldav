@@ -19,13 +19,18 @@ from aiohttp import web
 from aiohttp.typedefs import Handler, Middleware
 from multidict import CIMultiDict
 
+from icaldav.engine.models import PropfindMode
 from icaldav.server.access import USER_REQUEST_KEY, current_user
 from icaldav.server.http import DavHttpError
+from icaldav.store.types import PropertyTag
+from icaldav.xml.namespaces import DAV, DavProp
+from icaldav.xml.propfind import parse_propfind_request
 
 type BasicVerifier = Callable[[str, str], Awaitable[str | None]]
 type BearerVerifier = Callable[[str], Awaitable[str | None]]
 
 _DUMMY_DIGEST = hashlib.sha256(b"").digest()
+_CURRENT_USER_PRINCIPAL_TAG = PropertyTag(DAV, DavProp.CURRENT_USER_PRINCIPAL)
 
 
 def _digest(value: str) -> bytes:
@@ -100,8 +105,10 @@ class HttpAuthConfig:
     proceed unauthenticated (`current_user(request) is None`) and are evaluated
     fail-closed against resource ACLs (returning 403 `<DAV:need-privileges>`
     without `WWW-Authenticate` on denial, so interactive clients will not be
-    prompted for credentials). Present but invalid `Authorization` headers
-    always return 401 Unauthorized.
+    prompted for credentials), except that unauthenticated `PROPFIND` requests
+    retrieving `DAV:current-user-principal` still return 401 Unauthorized per
+    RFC 6764 §7. Present but invalid `Authorization` headers always return 401
+    Unauthorized.
     """
 
     basic_verifier: BasicVerifier | None = None
@@ -200,6 +207,21 @@ async def _authenticate_header(config: HttpAuthConfig, header: str) -> str:
     raise _unauthorized_error(config)
 
 
+async def _requires_auth_for_anonymous_propfind(request: web.Request) -> bool:
+    """Return True when an unauthenticated PROPFIND retrieves DAV:current-user-principal."""
+    if request.method != "PROPFIND":
+        return False
+    body_bytes = await request.read()
+    try:
+        propfind_req = parse_propfind_request(body_bytes)
+    except ValueError:
+        return False
+    return (
+        propfind_req.mode in (PropfindMode.PROP, PropfindMode.ALLPROP)
+        and _CURRENT_USER_PRINCIPAL_TAG in propfind_req.props
+    )
+
+
 def create_auth_middleware(config: HttpAuthConfig) -> Middleware:
     """Create an aiohttp middleware enforcing HTTP Basic/Bearer authentication."""
 
@@ -212,7 +234,10 @@ def create_auth_middleware(config: HttpAuthConfig) -> Middleware:
 
         auth_headers = request.headers.getall("Authorization", [])
         if not auth_headers:
-            if config.allow_anonymous:
+            if (
+                config.allow_anonymous
+                and not await _requires_auth_for_anonymous_propfind(request)
+            ):
                 return await handler(request)
             return _unauthorized_error(config).to_response()
         if len(auth_headers) > 1:

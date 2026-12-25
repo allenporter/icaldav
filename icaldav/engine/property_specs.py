@@ -224,6 +224,7 @@ PROPERTY_SPECS: dict[PropertyTag, PropertySpec] = {
     ),
     PropertyTag(DAV, DavProp.CURRENT_USER_PRINCIPAL): PropertySpec(
         resolver=lambda ctx: ctx.current_user_principal,
+        include_in_allprop=False,
         protected=True,
     ),
     PropertyTag(DAV, DavProp.PRINCIPAL_URL): PropertySpec(

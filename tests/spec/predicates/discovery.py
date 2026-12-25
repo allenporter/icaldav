@@ -1,4 +1,4 @@
-"""CalDAV/WebDAV discovery invariant predicates (`I-DISCOVERY-001`..`I-DISCOVERY-004`)."""
+"""CalDAV/WebDAV discovery invariant predicates (`I-DISCOVERY-001`..`I-DISCOVERY-006`)."""
 
 from __future__ import annotations
 
@@ -323,9 +323,208 @@ def _check_calendar_collection_semantics(
     return [f"Unknown I-DISCOVERY-004 operation kind: {kind!r}"]
 
 
+def _has_www_authenticate(resp: dict[str, Any]) -> bool:
+    www_auth = resp.get("www_authenticate")
+    return isinstance(www_auth, str) and bool(www_auth.strip())
+
+
+def _check_401_with_challenge(resp: dict[str, Any], context: str) -> list[str]:
+    status = resp.get("status")
+    if status != 401:
+        return [f"RFC 6764 §7: {context} MUST return 401 Unauthorized, got {status!r}"]
+    if not _has_www_authenticate(resp):
+        return [
+            f"RFC 6764 §7 / RFC 9110 §15.5.2: {context} 401 response missing WWW-Authenticate"
+        ]
+    return []
+
+
+def _check_non_cup_unauthenticated_propfind(
+    op: dict[str, Any], resp: dict[str, Any], policy: PolicyConfig
+) -> list[str]:
+    status = resp.get("status")
+    if op.get("target_kind") == "well_known":
+        return _check_well_known_server(
+            {"method": "PROPFIND", "authenticated": False}, resp, policy
+        )
+    if status == 401:
+        return (
+            []
+            if _has_www_authenticate(resp)
+            else ["RFC 9110 §15.5.2: 401 missing WWW-Authenticate"]
+        )
+    if status == 403:
+        return []
+    if status == 207:
+        if op.get("propname"):
+            if resp.get("cup_child_tags") or resp.get("cup_text"):
+                return [
+                    "RFC 4918 §9.1 / RFC 6764 §7: DAV:propname MUST NOT return DAV:current-user-principal value"
+                ]
+            return []
+        returned = resp.get("returned_prop_tags") or []
+        if "{DAV:}current-user-principal" in returned:
+            return [
+                "RFC 6764 §7: unauthenticated 207 PROPFIND MUST NOT expose DAV:current-user-principal"
+            ]
+        return []
+    return [
+        f"Unauthenticated non-principal PROPFIND must return 401, 403, or 207 without DAV:current-user-principal, got {status!r}"
+    ]
+
+
+def _check_authenticated_cup_endpoint(
+    op: dict[str, Any], resp: dict[str, Any], after: dict[str, Any]
+) -> list[str]:
+    if op.get("acl_allows_read", True):
+        return _check_authenticated_principal(resp, after)
+    status = resp.get("status")
+    return (
+        []
+        if status == 403
+        else [f"Expected 403 when ACL denies authenticated read, got {status!r}"]
+    )
+
+
+def _check_unauthenticated_cup_propfind(
+    op: dict[str, Any], resp: dict[str, Any], policy: PolicyConfig
+) -> list[str]:
+    target_kind = op.get("target_kind")
+    if not op.get("requests_current_user_principal", False):
+        return _check_non_cup_unauthenticated_propfind(op, resp, policy)
+    if target_kind == "well_known":
+        return _check_well_known_server(
+            {"method": "PROPFIND", "authenticated": False}, resp, policy
+        )
+    if target_kind == "endpoint":
+        return _check_401_with_challenge(
+            resp, "unauthenticated PROPFIND retrieving DAV:current-user-principal"
+        )
+    return [f"Unknown target_kind: {target_kind!r}"]
+
+
+def _check_current_user_principal_auth_enforcement(
+    ex: InvariantExample, policy: PolicyConfig
+) -> list[str]:
+    """I-DISCOVERY-005: RFC 6764 §7 server auth enforcement for DAV:current-user-principal PROPFIND."""
+    op = ex.operation or {}
+    resp = ex.response or {}
+    after = ex.after or {}
+    if op.get("kind") != "propfind_with_auth":
+        return [f"Unknown I-DISCOVERY-005 operation kind: {op.get('kind')!r}"]
+
+    auth_state = op.get("auth_state")
+    if auth_state == "invalid_credentials":
+        return _check_401_with_challenge(resp, "invalid credentials on PROPFIND")
+    if auth_state == "unauthenticated":
+        return _check_unauthenticated_cup_propfind(op, resp, policy)
+    if auth_state == "authenticated":
+        target_kind = op.get("target_kind")
+        if target_kind == "well_known":
+            return _check_well_known_server(
+                {"method": "PROPFIND", "authenticated": True}, resp, policy
+            )
+        if target_kind == "endpoint":
+            return _check_authenticated_cup_endpoint(op, resp, after)
+        return [f"Unknown target_kind: {target_kind!r}"]
+    return [f"Unknown auth_state: {auth_state!r}"]
+
+
+def _check_follow_discovery_redirects(
+    op: dict[str, Any], resp: dict[str, Any]
+) -> list[str]:
+    violations: list[str] = []
+    if resp.get("succeeded") is not True:
+        violations.append(
+            "RFC 6764 §5/§6: client discovery PROPFIND redirect sequence did not succeed"
+        )
+    for field_op, field_resp, label in (
+        ("expected_methods", "observed_methods", "HTTP methods"),
+        ("expected_depths", "observed_depths", "Depth headers"),
+        ("expected_auth_headers", "observed_auth_headers", "Authorization headers"),
+    ):
+        expected = op.get(field_op)
+        observed = resp.get(field_resp)
+        if expected is not None and observed != expected:
+            violations.append(
+                f"RFC 6764 §5/§6: {label} mismatch: got {observed!r}, expected {expected!r}"
+            )
+    expected_target = op.get("expected_target")
+    followed_target = resp.get("followed_target")
+    if expected_target is not None and followed_target != expected_target:
+        violations.append(
+            f"RFC 6764 §5/§6: followed target {followed_target!r} != expected {expected_target!r}"
+        )
+    if "expected_result" in op and resp.get("result") != op["expected_result"]:
+        violations.append(
+            f"Discovery result {resp.get('result')!r} != expected {op['expected_result']!r}"
+        )
+    return violations
+
+
+def _check_reject_unsafe_redirect(resp: dict[str, Any]) -> list[str]:
+    violations: list[str] = []
+    if resp.get("rejected") is not True or resp.get("error_raised") is not True:
+        violations.append(
+            "RFC 6764 §5/§6/§8: unsafe or invalid redirect MUST be rejected with an error"
+        )
+    if resp.get("auth_sent_on_downgrade_or_cross_origin") is True:
+        violations.append(
+            "Client MUST NOT send Authorization across HTTPS downgrade or cross-origin redirect"
+        )
+    return violations
+
+
+def _check_well_known_fallback(op: dict[str, Any], resp: dict[str, Any]) -> list[str]:
+    violations: list[str] = []
+    probed = resp.get("probed_paths") or []
+    initial_status = op.get("initial_status")
+    redirected = bool(op.get("redirected_before_error", False))
+    expected_fallback = initial_status in (404, 405) and not redirected
+    if expected_fallback:
+        if probed != [_WELL_KNOWN_PATH, "/"]:
+            violations.append(
+                f"RFC 6764 §6: expected initial well-known fallback ['/.well-known/caldav', '/'], got {probed!r}"
+            )
+        if resp.get("succeeded") is not True:
+            violations.append("RFC 6764 §6: fallback discovery to '/' did not succeed")
+        return violations
+
+    if "/" in probed[1:]:
+        violations.append(
+            f"RFC 6764 §6: client MUST NOT fall back to '/' on 401 or post-redirect error, probed {probed!r}"
+        )
+    if resp.get("succeeded") is not False:
+        violations.append("Non-fallback error case must not report succeeded=True")
+    expected_err = "auth" if initial_status in (401, 403) else "http"
+    if resp.get("error_kind") != expected_err:
+        violations.append(
+            f"Expected error_kind={expected_err!r} for status {initial_status!r}, got {resp.get('error_kind')!r}"
+        )
+    return violations
+
+
+def _check_client_discovery_redirect_semantics(
+    ex: InvariantExample, _policy: PolicyConfig
+) -> list[str]:
+    """I-DISCOVERY-006: RFC 6764 §5/§6 client redirect, method/Depth preservation, and auth/HTTPS safety."""
+    op = ex.operation or {}
+    resp = ex.response or {}
+    kind = op.get("kind")
+    if kind == "follow_discovery_redirects":
+        return _check_follow_discovery_redirects(op, resp)
+    if kind == "reject_unsafe_or_invalid_redirect":
+        return _check_reject_unsafe_redirect(resp)
+    if kind == "well_known_fallback":
+        return _check_well_known_fallback(op, resp)
+    return [f"Unknown I-DISCOVERY-006 operation kind: {kind!r}"]
+
+
 DISCOVERY_PREDICATES: dict[str, InvariantPredicate] = {
     "well_known_caldav_redirect": _check_well_known_caldav_redirect,
     "current_user_principal_semantics": _check_current_user_principal_semantics,
     "calendar_home_set_and_resourcetype": _check_calendar_home_set_and_resourcetype,
     "calendar_collection_semantics": _check_calendar_collection_semantics,
+    "current_user_principal_auth_enforcement": _check_current_user_principal_auth_enforcement,
+    "client_discovery_redirect_semantics": _check_client_discovery_redirect_semantics,
 }
