@@ -31,18 +31,8 @@ ALL_INVARIANT_IDS: frozenset[str] = frozenset(
 MAX_SECTION_COVERS = 3
 MAX_INVARIANT_OP_KINDS = 4
 
-# TODO(#313): Decompose legacy umbrella `covers:` buckets and remove entries as they shrink.
-LEGACY_OVERSIZED_COVERS: Mapping[str, int] = {
-    "RFC 3744 §6": 5,
-    "RFC 4791 §7.6": 9,
-    "RFC 4791 §7.8": 4,
-    "RFC 4918 §4.1": 13,
-    "RFC 4918 §8.1": 8,
-    "RFC 4918 §9.8": 5,
-    "RFC 4918 §9.9": 4,
-    "RFC 4918 §9.10": 25,
-    "RFC 4918 §10.4": 4,
-}
+# Zero legacy oversized `covers:` buckets remain (#313).
+LEGACY_OVERSIZED_COVERS: Mapping[str, int] = {}
 
 # TODO(#314): Split invariants shared across mixed production_grade/prototype REQs.
 LEGACY_MIXED_MATURITY_INVARIANTS: frozenset[str] = frozenset(
@@ -65,6 +55,7 @@ LEGACY_HIGH_FANOUT_INVARIANTS: Mapping[str, int] = {
     "I-ACL-009": 5,
     "I-ACL-010": 5,
     "I-ACL-011": 5,
+    "I-ACL-012": 7,
     "I-CALPROP-001": 8,
     "I-FREEBUSY-001": 6,
     "I-MKCOL-001": 6,
