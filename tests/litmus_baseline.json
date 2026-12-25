@@ -1,0 +1,66 @@
+{
+  "litmus_version": "litmus 0.13",
+  "suites": {
+    "basic": {
+      "run": 14,
+      "passed": 12,
+      "failed": 2,
+      "skipped": 2,
+      "warnings": 0,
+      "failed_tests": [
+        "3. put_get",
+        "4. put_get_utf8_segment"
+      ]
+    },
+    "copymove": {
+      "run": 10,
+      "passed": 5,
+      "failed": 5,
+      "skipped": 3,
+      "warnings": 0,
+      "failed_tests": [
+        "2. copy_init",
+        "7. copy_coll",
+        "8. copy_shallow",
+        "9. move",
+        "10. move_coll"
+      ]
+    },
+    "props": {
+      "run": 12,
+      "passed": 9,
+      "failed": 3,
+      "skipped": 18,
+      "warnings": 0,
+      "failed_tests": [
+        "5. propinit",
+        "25. propinit",
+        "26. propmanyns"
+      ]
+    },
+    "locks": {
+      "run": 18,
+      "passed": 11,
+      "failed": 7,
+      "skipped": 23,
+      "warnings": 4,
+      "failed_tests": [
+        "5. put",
+        "6. lock_excl",
+        "23. lock_shared",
+        "32. lock_collection",
+        "33. owner_modify",
+        "36. indirect_refresh",
+        "38. unmapped_lock"
+      ]
+    },
+    "http": {
+      "run": 4,
+      "passed": 4,
+      "failed": 0,
+      "skipped": 0,
+      "warnings": 0,
+      "failed_tests": []
+    }
+  }
+}

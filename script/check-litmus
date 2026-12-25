@@ -1,0 +1,525 @@
+#!/usr/bin/env python3
+"""Run the `litmus` WebDAV compliance suite against a local CalDavRouter instance.
+
+Each suite runs against its own fresh in-process `CalDavRouter` (`MemoryStore`,
+`default_user="user"`) inside a temporary working directory so `debug.log` never
+pollutes the repository checkout.
+
+Examples:
+    # Run all 5 litmus suites and enforce the recorded baseline:
+    uv run ./script/check-litmus --check-baseline
+
+    # Refresh the recorded baseline after an intentional improvement:
+    uv run ./script/check-litmus --update-baseline
+
+    # Run a single suite with full litmus output:
+    uv run ./script/check-litmus --verbose locks
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import json
+import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+from dataclasses import asdict, dataclass
+from pathlib import Path
+
+from aiohttp import web
+
+from icaldav.server.router import create_app
+from icaldav.store.memory import MemoryStore
+
+_REPO_ROOT = Path(__file__).resolve().parent.parent
+DEFAULT_SUITES: tuple[str, ...] = ("basic", "copymove", "props", "locks", "http")
+DEFAULT_BASELINE_PATH = _REPO_ROOT / "tests" / "litmus_baseline.json"
+_SUITE_TIMEOUT_SECONDS = 30.0
+
+_SUMMARY_RE = re.compile(
+    r"^<- summary for `(?P<suite>[^']+)': "
+    r"of (?P<run>\d+) tests run: (?P<passed>\d+) passed, (?P<failed>\d+) failed\."
+)
+_SKIPPED_RE = re.compile(r"^-> (?P<count>\d+) tests? (?:was|were) skipped\.$")
+_WARNINGS_RE = re.compile(r"^-> (?P<count>\d+) warnings? (?:was|were) issued\.$")
+_TEST_START_RE = re.compile(
+    r"^\s*(?P<num>\d+)\.\s+(?P<name>\S+?)(?:\.+\s+|\s+)(?P<rest>.*)$"
+)
+_STATUS_RE = re.compile(r"^(?P<status>pass|FAIL|SKIPPED)\b")
+_CONT_STATUS_RE = re.compile(r"^\s*\.+\s+(?P<status>pass|FAIL|SKIPPED)\b")
+
+
+class LitmusError(RuntimeError):
+    """Raised when `litmus` is missing, crashes, or emits unparsable output."""
+
+
+@dataclass(frozen=True)
+class SuiteResult:
+    """Parsed summary counts and failing test identifiers for one litmus suite."""
+
+    run: int
+    passed: int
+    failed: int
+    skipped: int
+    warnings: int
+    failed_tests: list[str]
+
+
+def _parse_test_line(
+    line: str,
+    pending_test: str | None,
+    failed_tests: list[str],
+) -> str | None:
+    """Update `failed_tests` from one normalized line and return any pending test id."""
+    start = _TEST_START_RE.match(line)
+    if start is not None:
+        test_id = f"{start.group('num')}. {start.group('name')}"
+        rest = start.group("rest")
+        status_match = _STATUS_RE.match(rest)
+        if status_match is not None:
+            if status_match.group("status") == "FAIL":
+                failed_tests.append(test_id)
+            return None
+        if rest.startswith("WARNING:"):
+            return test_id
+        return None
+    if pending_test is not None:
+        cont = _CONT_STATUS_RE.match(line)
+        if cont is not None:
+            if cont.group("status") == "FAIL":
+                failed_tests.append(pending_test)
+            return None
+    return pending_test
+
+
+def _build_suite_result(
+    expected_suite: str,
+    summary_match: re.Match[str] | None,
+    skipped: int,
+    warnings: int,
+    failed_tests: list[str],
+) -> SuiteResult:
+    """Validate summary metadata and construct a `SuiteResult`."""
+    if summary_match is None:
+        raise LitmusError(f"Suite `{expected_suite}` produced no summary line.")
+    if summary_match.group("suite") != expected_suite:
+        raise LitmusError(
+            f"Expected summary for `{expected_suite}`, "
+            f"got `{summary_match.group('suite')}`."
+        )
+    run = int(summary_match.group("run"))
+    passed = int(summary_match.group("passed"))
+    failed = int(summary_match.group("failed"))
+    if passed + failed != run or len(failed_tests) != failed:
+        raise LitmusError(
+            f"Inconsistent output for `{expected_suite}`: "
+            f"run={run}, passed={passed}, failed={failed}, "
+            f"parsed_failed={failed_tests}."
+        )
+    return SuiteResult(
+        run=run,
+        passed=passed,
+        failed=failed,
+        skipped=skipped,
+        warnings=warnings,
+        failed_tests=failed_tests,
+    )
+
+
+def parse_suite_output(expected_suite: str, output: str) -> SuiteResult:
+    """Parse stdout/stderr from a single `litmus` suite run into a `SuiteResult`."""
+    summary_match: re.Match[str] | None = None
+    skipped = 0
+    warnings = 0
+    failed_tests: list[str] = []
+    pending_test: str | None = None
+
+    for line in output.replace("\r\n", "\n").replace("\r", "\n").split("\n"):
+        pending_test = _parse_test_line(line, pending_test, failed_tests)
+        if (match := _SUMMARY_RE.match(line)) is not None:
+            if summary_match is not None:
+                raise LitmusError(
+                    f"Suite `{expected_suite}` emitted duplicate summaries."
+                )
+            summary_match = match
+        elif (match := _SKIPPED_RE.match(line)) is not None:
+            skipped = int(match.group("count"))
+        elif (match := _WARNINGS_RE.match(line)) is not None:
+            warnings = int(match.group("count"))
+
+    return _build_suite_result(
+        expected_suite, summary_match, skipped, warnings, failed_tests
+    )
+
+
+def validate_exit_code(suite: str, returncode: int, result: SuiteResult) -> None:
+    """Raise `LitmusError` if a suite exited unexpectedly relative to its summary."""
+    if returncode not in (0, 1):
+        raise LitmusError(f"Suite `{suite}` exited with unexpected code {returncode}.")
+    if returncode == 0 and result.failed != 0:
+        raise LitmusError(
+            f"Suite `{suite}` exited 0 despite reporting {result.failed} failure(s)."
+        )
+    if returncode == 1 and result.failed == 0:
+        raise LitmusError(f"Suite `{suite}` exited 1 despite reporting 0 failures.")
+
+
+def detect_litmus_version(litmus_bin: str) -> str:
+    """Return the normalized `litmus --version` string (e.g. `'litmus 0.13'`)."""
+    try:
+        proc = subprocess.run(
+            [litmus_bin, "--version"],
+            capture_output=True,
+            check=False,
+            timeout=10.0,
+        )
+    except (OSError, subprocess.TimeoutExpired) as err:
+        raise LitmusError(f"`litmus --version` failed to run: {err}") from err
+    if proc.returncode != 0:
+        stderr = proc.stderr.decode("utf-8", errors="replace").strip()
+        raise LitmusError(f"`litmus --version` failed ({proc.returncode}): {stderr}")
+    version = proc.stdout.decode("utf-8", errors="replace").strip()
+    if not version:
+        raise LitmusError("`litmus --version` returned empty output.")
+    return version
+
+
+def _format_output(output: str) -> str:
+    """Collapse carriage-return progress redraws for readable console diagnostics."""
+    lines = [line.rstrip("\r").rsplit("\r", 1)[-1] for line in output.split("\n")]
+    return "\n".join(line for line in lines if line.strip())
+
+
+async def _kill_process_group(proc: asyncio.subprocess.Process) -> None:
+    """Terminate a spawned `litmus` wrapper and its child test binary."""
+    if proc.returncode is not None:
+        return
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    await proc.wait()
+
+
+async def _run_suite_async(
+    litmus_bin: str, suite: str, *, verbose: bool
+) -> tuple[SuiteResult, str]:
+    """Run one `litmus` suite against a fresh in-process `CalDavRouter`."""
+    app = create_app(MemoryStore(), default_user="user")
+    runner = web.AppRunner(app)
+    try:
+        await runner.setup()
+        site = web.TCPSite(runner, "127.0.0.1", 0)
+        await site.start()
+        port = runner.addresses[0][1]
+        env = os.environ.copy()
+        env["TESTS"] = suite
+        with tempfile.TemporaryDirectory(prefix=f"icaldav-litmus-{suite}-") as tmp:
+            try:
+                proc = await asyncio.create_subprocess_exec(
+                    litmus_bin,
+                    f"http://127.0.0.1:{port}/",
+                    cwd=tmp,
+                    env=env,
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.STDOUT,
+                    start_new_session=True,
+                )
+            except OSError as err:
+                raise LitmusError(
+                    f"Failed to start `litmus` for `{suite}`: {err}"
+                ) from err
+            try:
+                stdout_bytes, _ = await asyncio.wait_for(
+                    proc.communicate(), timeout=_SUITE_TIMEOUT_SECONDS
+                )
+            except TimeoutError as err:
+                await _kill_process_group(proc)
+                raise LitmusError(
+                    f"Suite `{suite}` timed out after {_SUITE_TIMEOUT_SECONDS:.0f}s."
+                ) from err
+            except BaseException:
+                await _kill_process_group(proc)
+                raise
+    finally:
+        await runner.cleanup()
+
+    output = stdout_bytes.decode("utf-8", errors="replace")
+    if verbose:
+        print(_format_output(output))
+    if proc.returncode is None:
+        raise LitmusError(f"Suite `{suite}` terminated without an exit code.")
+    try:
+        result = parse_suite_output(suite, output)
+        validate_exit_code(suite, proc.returncode, result)
+    except LitmusError:
+        print(_format_output(output), file=sys.stderr)
+        raise
+    return result, output
+
+
+async def _run_suites_async(
+    litmus_bin: str, suites: tuple[str, ...], *, verbose: bool
+) -> tuple[dict[str, SuiteResult], dict[str, str]]:
+    """Run all requested suites sequentially against isolated routers."""
+    results: dict[str, SuiteResult] = {}
+    outputs: dict[str, str] = {}
+    for suite in suites:
+        result, output = await _run_suite_async(litmus_bin, suite, verbose=verbose)
+        results[suite] = result
+        outputs[suite] = output
+    return results, outputs
+
+
+def _require_int(suite: str, field: str, raw: object) -> int:
+    if isinstance(raw, bool) or not isinstance(raw, int) or raw < 0:
+        raise LitmusError(f"Baseline `{suite}.{field}` must be a non-negative integer.")
+    return raw
+
+
+def _parse_baseline_entry(suite: str, raw: object) -> SuiteResult:
+    """Validate and convert one raw baseline JSON entry into a `SuiteResult`."""
+    if not isinstance(raw, dict):
+        raise LitmusError(f"Baseline entry for `{suite}` must be an object.")
+    raw_failed_tests = raw.get("failed_tests")
+    if not isinstance(raw_failed_tests, list) or not all(
+        isinstance(item, str) for item in raw_failed_tests
+    ):
+        raise LitmusError(f"Baseline `{suite}.failed_tests` must be a list of strings.")
+    entry = SuiteResult(
+        run=_require_int(suite, "run", raw.get("run")),
+        passed=_require_int(suite, "passed", raw.get("passed")),
+        failed=_require_int(suite, "failed", raw.get("failed")),
+        skipped=_require_int(suite, "skipped", raw.get("skipped")),
+        warnings=_require_int(suite, "warnings", raw.get("warnings")),
+        failed_tests=list(raw_failed_tests),
+    )
+    if (
+        entry.passed + entry.failed != entry.run
+        or len(entry.failed_tests) != entry.failed
+    ):
+        raise LitmusError(
+            f"Baseline entry for `{suite}` has inconsistent counts: {entry}."
+        )
+    return entry
+
+
+def _compare_suite(
+    suite: str, expected: SuiteResult, actual: SuiteResult
+) -> tuple[list[str], bool]:
+    """Compare one suite result against its baseline entry."""
+    errors: list[str] = []
+    if actual.passed < expected.passed:
+        errors.append(
+            f"{suite}: passed decreased ({actual.passed} < {expected.passed})"
+        )
+    if actual.failed > expected.failed:
+        errors.append(
+            f"{suite}: failed increased ({actual.failed} > {expected.failed})"
+        )
+    if actual.skipped > expected.skipped:
+        errors.append(
+            f"{suite}: skipped increased ({actual.skipped} > {expected.skipped})"
+        )
+    new_failures = sorted(set(actual.failed_tests) - set(expected.failed_tests))
+    if new_failures:
+        errors.append(f"{suite}: new failure(s): {', '.join(new_failures)}")
+    if (
+        actual.warnings > expected.warnings
+        and actual.passed == expected.passed
+        and actual.failed == expected.failed
+    ):
+        errors.append(
+            f"{suite}: warnings increased ({actual.warnings} > {expected.warnings})"
+        )
+    improved = (
+        actual.passed > expected.passed
+        or actual.failed < expected.failed
+        or actual.skipped < expected.skipped
+        or actual.warnings < expected.warnings
+        or set(actual.failed_tests) < set(expected.failed_tests)
+    )
+    return errors, improved
+
+
+def compare_with_baseline(
+    baseline: object,
+    results: dict[str, SuiteResult],
+    litmus_version: str,
+    *,
+    require_all_suites: bool,
+) -> tuple[list[str], list[str]]:
+    """Compare run results against a loaded baseline and return `(errors, improved_suites)`."""
+    if not isinstance(baseline, dict):
+        return ["baseline JSON must be an object"], []
+    errors: list[str] = []
+    improved: list[str] = []
+    exp_version = baseline.get("litmus_version")
+    if exp_version != litmus_version:
+        errors.append(
+            f"litmus version mismatch: expected {exp_version!r}, got {litmus_version!r}"
+        )
+    exp_suites = baseline.get("suites")
+    if not isinstance(exp_suites, dict):
+        return [*errors, "baseline JSON is missing a valid 'suites' mapping"], improved
+
+    suites_to_check = exp_suites.keys() if require_all_suites else results.keys()
+    for suite in suites_to_check:
+        if suite not in exp_suites:
+            errors.append(f"{suite}: missing from baseline")
+            continue
+        if suite not in results:
+            errors.append(f"{suite}: missing from current run")
+            continue
+        expected = _parse_baseline_entry(suite, exp_suites[suite])
+        suite_errors, suite_improved = _compare_suite(suite, expected, results[suite])
+        errors.extend(suite_errors)
+        if suite_improved:
+            improved.append(suite)
+    return errors, improved
+
+
+def build_baseline_payload(
+    litmus_version: str, results: dict[str, SuiteResult]
+) -> dict[str, object]:
+    """Serialize run results into the JSON structure saved in `litmus_baseline.json`."""
+    return {
+        "litmus_version": litmus_version,
+        "suites": {suite: asdict(results[suite]) for suite in results},
+    }
+
+
+def _print_summary(results: dict[str, SuiteResult]) -> None:
+    """Print a compact summary table for all executed suites."""
+    for suite, res in results.items():
+        print(
+            f"  {suite:<10} run={res.run:<2} passed={res.passed:<2} "
+            f"failed={res.failed:<2} skipped={res.skipped:<2} warnings={res.warnings}"
+        )
+
+
+def _parse_args(argv: list[str]) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        description="Run litmus WebDAV compliance suites against CalDavRouter."
+    )
+    parser.add_argument(
+        "suites",
+        nargs="*",
+        help=f"Optional subset of suites to run (default: {' '.join(DEFAULT_SUITES)}).",
+    )
+    parser.add_argument(
+        "--baseline",
+        type=Path,
+        default=DEFAULT_BASELINE_PATH,
+        help=f"Path to baseline JSON (default: {DEFAULT_BASELINE_PATH}).",
+    )
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument(
+        "--check-baseline",
+        action="store_true",
+        help="Fail if results regress relative to the recorded baseline.",
+    )
+    mode.add_argument(
+        "--update-baseline",
+        action="store_true",
+        help="Overwrite the baseline JSON with results from a full suite run.",
+    )
+    parser.add_argument(
+        "--verbose",
+        action="store_true",
+        help="Print full litmus output for each suite.",
+    )
+    args = parser.parse_args(argv)
+    unknown = [suite for suite in args.suites if suite not in DEFAULT_SUITES]
+    if unknown:
+        parser.error(
+            f"Unknown litmus suite(s): {', '.join(unknown)}. "
+            f"Valid suites: {', '.join(DEFAULT_SUITES)}."
+        )
+    if args.update_baseline and args.suites:
+        parser.error("--update-baseline requires running all default suites.")
+    return args
+
+
+def _check_baseline_run(
+    args: argparse.Namespace,
+    litmus_version: str,
+    results: dict[str, SuiteResult],
+    outputs: dict[str, str],
+) -> int:
+    """Compare run results against the baseline JSON and report regressions or improvements."""
+    try:
+        baseline = json.loads(args.baseline.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as err:
+        raise LitmusError(f"Failed to load baseline `{args.baseline}`: {err}") from err
+    errors, improved = compare_with_baseline(
+        baseline,
+        results,
+        litmus_version,
+        require_all_suites=not args.suites,
+    )
+    if errors:
+        print("Litmus baseline regression detected:", file=sys.stderr)
+        for error in errors:
+            print(f"  - {error}", file=sys.stderr)
+        for suite in results:
+            if any(err.startswith(f"{suite}:") for err in errors):
+                print(f"\n--- {suite} output ---", file=sys.stderr)
+                print(_format_output(outputs[suite]), file=sys.stderr)
+        return 1
+    if improved:
+        print(
+            f"Litmus improved for: {', '.join(improved)}. "
+            "Consider running `uv run ./script/check-litmus --update-baseline`."
+        )
+    return 0
+
+
+def _evaluate_run(
+    args: argparse.Namespace,
+    litmus_version: str,
+    results: dict[str, SuiteResult],
+    outputs: dict[str, str],
+) -> int:
+    """Apply baseline update, baseline check, or strict pass/fail evaluation."""
+    if args.update_baseline:
+        payload = build_baseline_payload(litmus_version, results)
+        args.baseline.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+        print(f"Updated baseline: {args.baseline}")
+        return 0
+    if args.check_baseline:
+        return _check_baseline_run(args, litmus_version, results, outputs)
+    return 0 if all(res.failed == 0 for res in results.values()) else 1
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = _parse_args(sys.argv[1:] if argv is None else argv)
+    litmus_bin = shutil.which("litmus")
+    if litmus_bin is None:
+        print(
+            "Error: `litmus` binary not found on PATH. Install it (e.g. `apt-get install litmus`).",
+            file=sys.stderr,
+        )
+        return 2
+
+    suites = tuple(args.suites) if args.suites else DEFAULT_SUITES
+    try:
+        litmus_version = detect_litmus_version(litmus_bin)
+        results, outputs = asyncio.run(
+            _run_suites_async(litmus_bin, suites, verbose=args.verbose)
+        )
+        print(f"litmus results ({litmus_version}):")
+        _print_summary(results)
+        return _evaluate_run(args, litmus_version, results, outputs)
+    except LitmusError as err:
+        print(f"Error: {err}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
