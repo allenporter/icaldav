@@ -120,15 +120,34 @@ sections:
         details: "PROPERTY_SPECS and build_dav_acl_property expose DAV:acl-restrictions, DAV:inherited-acl-set, and DAV:principal-collection-set (pointing to /principals/), all excluded from allprop; verified by I-ACL-002."
 
   - id: "6"
-    covers: ["7.1.1", "7.2", "7.3", "7.4", "B"]
-    title: "ACL Evaluation and Method Privilege Enforcement (§6, §7.1.1–§7.4, Appendix B)"
+    covers: ["7.1.1", "B"]
+    title: "ACL Evaluation & Method Privilege Enforcement (§6, §7.1.1, Appendix B)"
     requirements:
       - id: "REQ-3744-6-1"
-        summary: "Must evaluate ACEs in first-match order, enforce required privileges with 403 <DAV:need-privileges>, preserve ACLs on MOVE, reset ACLs on COPY, and advertise access-control in OPTIONS."
+        summary: "Must evaluate ACEs in first-match order and enforce required method privileges with 403 <DAV:need-privileges>."
         status: "partially_implemented"
         maturity: "prototype"
         invariants: ["I-ACL-004", "I-ACL-007"]
-        details: "Fail-closed first-match evaluation with recursive group membership (§2, §5.5.1), 403 <DAV:need-privileges>, MOVE ACL preservation (§7.3), and COPY ACL reset (§7.4) are implemented; OPTIONS omits DAV:read enforcement (§3.1) and DAV: access-control is advertised before all MUST-level RFC 3744 features are complete (§7.2)."
+        details: "Fail-closed first-match evaluation with recursive group membership (§2, §5.5.1) and 403 <DAV:need-privileges> (§7.1.1) are implemented; OPTIONS omits DAV:read enforcement (§3.1 / Appendix B)."
+
+  - id: "7.2"
+    title: "OPTIONS Access-Control Advertisement (§7.2)"
+    requirements:
+      - id: "REQ-3744-7.2-1"
+        summary: "Must advertise access-control in the DAV response header on OPTIONS only when all RFC 3744 MUST requirements are supported."
+        status: "partially_implemented"
+        maturity: "prototype"
+        details: "OPTIONS advertises DAV: access-control, but remains prototype until all MUST-level RFC 3744 requirements (such as §8.1.1 DAV:no-protected-ace-conflict and §3.1 OPTIONS DAV:read) are complete."
+
+  - id: "7.3"
+    covers: ["7.4"]
+    title: "ACL Handling on MOVE and COPY (§7.3–§7.4)"
+    requirements:
+      - id: "REQ-3744-7.3-1"
+        summary: "Must preserve resource ACLs on MOVE (§7.3) and initialize default ACLs on COPY (§7.4)."
+        status: "partially_implemented"
+        maturity: "prototype"
+        details: "MOVE transfers ACLs (§7.3) and COPY resets destination ACLs to fresh defaults (§7.4) on top-level calendar and ordinary collections (verified by I-COPYMOVE-004 and I-COPYMOVE-005); COPY/MOVE on '/', '/principals/', and '/.well-known/caldav' remain pending."
 
   - id: "8.1"
     covers: ["8.1.1", "10"]
