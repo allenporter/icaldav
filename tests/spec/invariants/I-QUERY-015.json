@@ -1,0 +1,289 @@
+{
+  "id": "I-QUERY-015",
+  "title": "CALDAV:calendar-data <C:limit-recurrence-set> and <C:limit-freebusy-set> Filtering",
+  "scope": "COLLECTION",
+  "authority": "MUST",
+  "citations": [
+    {
+      "rfc": 4791,
+      "section": "9.6",
+      "line_start": 4446,
+      "line_end": 4448,
+      "quote": "<!ELEMENT calendar-data (comp?,\n                         (expand | limit-recurrence-set)?,\n                         limit-freebusy-set?)>"
+    },
+    {
+      "rfc": 4791,
+      "section": "9.6.6",
+      "line_start": 4655,
+      "line_end": 4676,
+      "quote": "times -- the ones that would have been used if the instance were\nnot overridden -- overlap the time range.\n\nThe \"start\" attribute specifies the inclusive start of the time\nrange, and the \"end\" attribute specifies the non-inclusive end of\nthe time range.  Both attributes are specified as date with UTC\ntime value.  The value of the \"end\" attribute MUST be greater than\nthe value of the \"start\" attribute.\n\nThe server MUST use the same logic as defined for CALDAV:time-\nrange to determine if the current or original scheduled time of an\n\"overridden\" recurrence instance intersects the specified time\nrange.\n\nOverridden components that have a RANGE parameter on their\nRECURRENCE-ID property may specify one or more instances in the\nrecurrence set, and some of those instances may fall within the\nspecified time range or may have originally fallen within the\nspecified time range prior to being overridden.  If that is the\ncase, the overridden component MUST be included in the results, as\nit has a direct impact on the interpretation of instances within\nthe specified time range."
+    },
+    {
+      "rfc": 4791,
+      "section": "9.6.7",
+      "line_start": 4696,
+      "line_end": 4702,
+      "quote": "Description:  The CALDAV:limit-freebusy-set XML element specifies\nthat for a given calendaring REPORT request, the server MUST only\nreturn the FREEBUSY property values of a VFREEBUSY component that\nintersects a specified time range.\n\nThe \"start\" attribute specifies the inclusive start of the time\nrange, and the \"end\" attribute specifies the non-inclusive end of"
+    },
+    {
+      "rfc": 4791,
+      "section": "9.6.7",
+      "line_start": 4711,
+      "line_end": 4717,
+      "quote": "the time range.  Both attributes are specified as \"date with UTC\ntime\" value.  The value of the \"end\" attribute MUST be greater\nthan the value of the \"start\" attribute.\n\nThe server MUST use the same logic as defined for CALDAV:time-\nrange to determine if a FREEBUSY property value intersects the\nspecified time range."
+    }
+  ],
+  "statement": "CALDAV:calendar-data <C:limit-recurrence-set> MUST return the master component plus only recurrence overrides impacting [start, end), and <C:limit-freebusy-set> MUST filter FREEBUSY periods to [start, end) without emitting empty FREEBUSY properties.",
+  "rationale": "Clients fetching bounded recurrence or free-busy subsets rely on accurate override retention and period-level filtering.",
+  "check": "query_calendar_data_limit_sets",
+  "positive_examples": [
+    {
+      "name": "limit-recurrence-set-keeps-master-and-impacting-override",
+      "operation": {
+        "kind": "limit_recurrence_set",
+        "expect_vtimezone": true,
+        "expected_masters": [
+          "Event #2"
+        ],
+        "expected_overrides": [
+          {
+            "comp": "VEVENT",
+            "recurrence_id": "20060104T120000",
+            "summary": "Event #2 bis"
+          }
+        ]
+      },
+      "response": {
+        "status": 207,
+        "has_vtimezone": true,
+        "masters": [
+          "Event #2"
+        ],
+        "overrides": [
+          {
+            "comp": "VEVENT",
+            "recurrence_id": "20060104T120000",
+            "summary": "Event #2 bis"
+          }
+        ]
+      }
+    },
+    {
+      "name": "limit-freebusy-set-keeps-only-overlapping-periods",
+      "operation": {
+        "kind": "limit_freebusy_set",
+        "expected_other_props": [
+          [
+            "DTSTART",
+            "20060101T100000Z"
+          ],
+          [
+            "DTEND",
+            "20060108T100000Z"
+          ]
+        ],
+        "expected_freebusy": [
+          [
+            "BUSY-TENTATIVE",
+            [
+              "20060102T100000Z/20060102T120000Z"
+            ]
+          ]
+        ]
+      },
+      "response": {
+        "status": 207,
+        "other_props": [
+          [
+            "DTSTART",
+            "20060101T100000Z"
+          ],
+          [
+            "DTEND",
+            "20060108T100000Z"
+          ]
+        ],
+        "freebusy": [
+          [
+            "BUSY-TENTATIVE",
+            [
+              "20060102T100000Z/20060102T120000Z"
+            ]
+          ]
+        ]
+      }
+    }
+  ],
+  "negative_examples": [
+    {
+      "name": "limit-recurrence-set-includes-unrelated-override",
+      "operation": {
+        "kind": "limit_recurrence_set",
+        "expect_vtimezone": true,
+        "expected_masters": [
+          "Event #2"
+        ],
+        "expected_overrides": [
+          {
+            "comp": "VEVENT",
+            "recurrence_id": "20060104T120000",
+            "summary": "Event #2 bis"
+          }
+        ]
+      },
+      "response": {
+        "status": 207,
+        "has_vtimezone": true,
+        "masters": [
+          "Event #2"
+        ],
+        "overrides": [
+          {
+            "comp": "VEVENT",
+            "recurrence_id": "20060104T120000",
+            "summary": "Event #2 bis"
+          },
+          {
+            "comp": "VEVENT",
+            "recurrence_id": "20060106T120000",
+            "summary": "Event #2 bis bis"
+          }
+        ]
+      }
+    },
+    {
+      "name": "limit-recurrence-set-drops-impacting-override",
+      "operation": {
+        "kind": "limit_recurrence_set",
+        "expect_vtimezone": true,
+        "expected_masters": [
+          "Event #2"
+        ],
+        "expected_overrides": [
+          {
+            "comp": "VEVENT",
+            "recurrence_id": "20060104T120000",
+            "summary": "Event #2 bis"
+          }
+        ]
+      },
+      "response": {
+        "status": 207,
+        "has_vtimezone": true,
+        "masters": [
+          "Event #2"
+        ],
+        "overrides": []
+      }
+    },
+    {
+      "name": "limit-recurrence-set-drops-vtimezone",
+      "operation": {
+        "kind": "limit_recurrence_set",
+        "expect_vtimezone": true,
+        "expected_masters": [
+          "Event #2"
+        ],
+        "expected_overrides": []
+      },
+      "response": {
+        "status": 207,
+        "has_vtimezone": false,
+        "masters": [
+          "Event #2"
+        ],
+        "overrides": []
+      }
+    },
+    {
+      "name": "limit-recurrence-set-drops-master",
+      "operation": {
+        "kind": "limit_recurrence_set",
+        "expect_vtimezone": true,
+        "expected_masters": [
+          "Event #2"
+        ],
+        "expected_overrides": []
+      },
+      "response": {
+        "status": 207,
+        "has_vtimezone": true,
+        "masters": [],
+        "overrides": []
+      }
+    },
+    {
+      "name": "limit-freebusy-set-emits-empty-freebusy-line",
+      "operation": {
+        "kind": "limit_freebusy_set",
+        "expected_other_props": [],
+        "expected_freebusy": []
+      },
+      "response": {
+        "status": 207,
+        "other_props": [],
+        "freebusy": [
+          [
+            "BUSY",
+            []
+          ]
+        ]
+      }
+    },
+    {
+      "name": "limit-freebusy-set-alters-non-freebusy-props",
+      "operation": {
+        "kind": "limit_freebusy_set",
+        "expected_other_props": [
+          [
+            "DTSTART",
+            "20060101T100000Z"
+          ],
+          [
+            "DTEND",
+            "20060108T100000Z"
+          ]
+        ],
+        "expected_freebusy": []
+      },
+      "response": {
+        "status": 207,
+        "other_props": [
+          [
+            "DTSTART",
+            "20060102T000000Z"
+          ]
+        ],
+        "freebusy": []
+      }
+    },
+    {
+      "name": "limit-freebusy-set-keeps-out-of-range-period",
+      "operation": {
+        "kind": "limit_freebusy_set",
+        "expected_other_props": [],
+        "expected_freebusy": [
+          [
+            "BUSY",
+            [
+              "20060102T100000Z/20060102T120000Z"
+            ]
+          ]
+        ]
+      },
+      "response": {
+        "status": 207,
+        "other_props": [],
+        "freebusy": [
+          [
+            "BUSY",
+            [
+              "20060101T100000Z/20060101T120000Z",
+              "20060102T100000Z/20060102T120000Z"
+            ]
+          ]
+        ]
+      }
+    }
+  ]
+}
