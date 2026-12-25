@@ -23,6 +23,7 @@ from icaldav.engine.acl import (
     normalized_origin,
     parse_safe_href,
 )
+from icaldav.engine.filter import Collation
 from icaldav.engine.lock import SUPPORTED_LOCKS
 from icaldav.engine.models import (
     BasePropertyValue,
@@ -140,6 +141,8 @@ DEFAULT_SUPPORTED_COMPONENTS = ("VEVENT", "VTODO", "VJOURNAL")
 DEFAULT_SUPPORTED_CALENDAR_DATA: tuple[tuple[str, str], ...] = (
     ("text/calendar", "2.0"),
 )
+# RFC 4791 §7.5: "default" is a client alias for i;ascii-casemap, not an advertised collation.
+SUPPORTED_COLLATIONS: tuple[str, ...] = (Collation.ASCII_CASEMAP, Collation.OCTET)
 
 _RESOURCETYPE_BY_KIND: dict[ResourceKind, tuple[str, ...]] = {
     ResourceKind.PRINCIPAL: ("collection", "principal"),
@@ -370,6 +373,15 @@ PROPERTY_SPECS: dict[PropertyTag, PropertySpec] = {
         resolver=lambda ctx: (
             str(ctx.max_resource_size)
             if ctx.kind == ResourceKind.CALENDAR and ctx.max_resource_size is not None
+            else None
+        ),
+        include_in_allprop=False,
+        protected=True,
+    ),
+    PropertyTag(CALDAV, CalDavProp.SUPPORTED_COLLATION_SET): PropertySpec(
+        resolver=lambda ctx: (
+            list(SUPPORTED_COLLATIONS)
+            if ctx.kind in (ResourceKind.CALENDAR, ResourceKind.RESOURCE)
             else None
         ),
         include_in_allprop=False,

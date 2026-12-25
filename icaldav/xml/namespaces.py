@@ -122,6 +122,9 @@ class CalDavProp(StrEnum):
     MAX_RESOURCE_SIZE = "max-resource-size"
     """Maximum single resource payload size in bytes supported by calendar collection. RFC 4791 §5.2.5."""
 
+    SUPPORTED_COLLATION_SET = "supported-collation-set"
+    """Supported text-match collations for calendaring reports. RFC 4791 §7.5.1."""
+
 
 class CalServerProp(StrEnum):
     """Apple CalendarServer extension property local tag names."""

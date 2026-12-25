@@ -76,6 +76,7 @@ _CALDAV_CALENDAR_TAG = PropertyTag(CALDAV, "calendar")
 _DAV_CURRENT_USER_PRINCIPAL_TAG = PropertyTag(DAV, DavProp.CURRENT_USER_PRINCIPAL)
 _CALDAV_HOME_SET_TAG = PropertyTag(CALDAV, CalDavProp.CALENDAR_HOME_SET)
 _CALDAV_DESCRIPTION_TAG = PropertyTag(CALDAV, CalDavProp.CALENDAR_DESCRIPTION)
+_CALDAV_SUPPORTED_COLLATION = qname(CALDAV, "supported-collation")
 _SINGLE_HREF_PROPS = frozenset(
     {
         qname(DAV, DavProp.CURRENT_USER_PRINCIPAL),
@@ -405,6 +406,12 @@ def _build_caldav_property(name: str, val: Any) -> ET.Element | None:
         mrs = ET.Element(qname(CALDAV, CalDavProp.MAX_RESOURCE_SIZE))
         mrs.text = str(val)
         return mrs
+
+    if name == CalDavProp.SUPPORTED_COLLATION_SET:
+        scs = ET.Element(qname(CALDAV, CalDavProp.SUPPORTED_COLLATION_SET))
+        for collation in val:
+            ET.SubElement(scs, _CALDAV_SUPPORTED_COLLATION).text = collation
+        return scs
     return None
 
 
