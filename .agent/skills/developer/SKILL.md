@@ -17,6 +17,7 @@ Standardized commands for developing and verifying `icaldav` using the `script/`
 | `./script/lint` | Run formatting, linting, type checks, architecture, RFC coverage, and predicate quality (`--fix` auto-formats first). |
 | `./script/check-architecture` | Verify layer isolation (0 handler XML / store aiohttp-XML violations). |
 | `./script/check-rfc-coverage` | Verify groundtruth RFC requirement tracking in `docs/rfcs/status/*.yaml`. |
+| `uv run python script/build_doc.py` | Build the `pdoc` documentation site (API reference + embedded Markdown guides) into `site/`. |
 | `./script/update` | Sync dependencies when the repo is updated. |
 
 ## Standard Verification Flow
