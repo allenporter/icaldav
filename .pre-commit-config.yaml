@@ -34,7 +34,7 @@ repos:
     rev: v2.2.6
     hooks:
       - id: codespell
-        exclude: '^docs/rfcs/.*'
+        exclude: '^(docs/rfcs/.*|tests/caldav_server_tester_baseline\.json)$'
   - repo: https://github.com/adrienverge/yamllint.git
     rev: v1.37.1
     hooks:

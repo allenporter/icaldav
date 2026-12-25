@@ -1,0 +1,458 @@
+#!/usr/bin/env python3
+"""Run `python-caldav/caldav-server-tester` against a local CalDavRouter instance.
+
+Invokes the pinned `caldav-server-tester` CLI strictly as an external subprocess
+via `uvx` (it is AGPL-3.0-or-later and never imported or vendored), targeting a
+fresh in-process `CalDavRouter` backed by `MemoryStore` and `InMemoryPrincipalStore`.
+
+Examples:
+    # Run the compliance probes and print a summary:
+    uv run ./script/check-caldav-server-tester
+
+    # Enforce the recorded baseline (used by GitHub Actions CI):
+    uv run ./script/check-caldav-server-tester --check-baseline
+
+    # Print raw tester output and diagnostics:
+    uv run ./script/check-caldav-server-tester --verbose
+
+    # Refresh tests/caldav_server_tester_baseline.json after an intentional improvement:
+    uv run ./script/check-caldav-server-tester --update-baseline
+"""
+
+from __future__ import annotations
+
+import argparse
+import ast
+import asyncio
+import json
+import os
+import shutil
+import signal
+import sys
+from collections import Counter
+from pathlib import Path
+from typing import cast
+
+from aiohttp import web
+
+from icaldav.server.auth import HttpAuthConfig, dict_basic_verifier
+from icaldav.server.router import create_app
+from icaldav.store.memory import MemoryStore
+from icaldav.store.principal import InMemoryPrincipalStore
+from icaldav.store.types import CollectionPath, PrincipalInfo
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+
+TESTER_REPO = "https://github.com/python-caldav/caldav-server-tester"
+PINNED_TESTER_VERSION = "1.8.0"
+PINNED_CALDAV_VERSION = "3.7.0"
+DEFAULT_BASELINE_PATH = REPO_ROOT / "tests" / "caldav_server_tester_baseline.json"
+OWNER_HREF = "/principals/users/user01/"
+RUN_TIMEOUT_SECONDS = 120.0
+
+_USERNAME = "user01"
+_PASSWORD = "user01"
+_PRINCIPALS: tuple[PrincipalInfo, ...] = (
+    PrincipalInfo(
+        user_id=_USERNAME,
+        principal_path=OWNER_HREF,
+        calendar_home_path="/",
+        email="mailto:user01@example.com",
+        display_name="User 01",
+    ),
+)
+
+# Lower rank is better; `unknown` ranks worst so losing a previously measurable
+# verdict always fails the baseline check.
+_SUPPORT_RANK: dict[str, int] = {
+    "full": 0,
+    "quirk": 1,
+    "fragile": 2,
+    "unsupported": 3,
+    "ungraceful": 4,
+    "broken": 5,
+    "unknown": 6,
+}
+
+FeatureRecord = dict[str, object]
+
+
+class TesterError(RuntimeError):
+    """Raised when `caldav-server-tester` fails to run or produces invalid output."""
+
+
+def parse_hints_output(raw_stdout: str) -> dict[str, dict[str, object]]:
+    """Safely parse `--format hints` output into a feature-to-metadata mapping."""
+    stripped = raw_stdout.strip()
+    if not stripped:
+        raise TesterError("caldav-server-tester produced empty output.")
+    try:
+        parsed = ast.literal_eval(stripped)
+    except (SyntaxError, ValueError) as err:
+        raise TesterError(f"Failed to parse hints output: {err}") from err
+    if not isinstance(parsed, dict) or not parsed:
+        raise TesterError("Expected a non-empty dict literal from --format hints.")
+    features: dict[str, dict[str, object]] = {}
+    for key, value in parsed.items():
+        if not isinstance(key, str) or not isinstance(value, dict):
+            raise TesterError(f"Malformed hints entry for {key!r}: {value!r}")
+        if not all(isinstance(k, str) for k in value):
+            raise TesterError(f"Non-string metadata key in feature {key!r}.")
+        features[key] = cast(dict[str, object], value)
+    return features
+
+
+def _normalize_entry(feature: str, info: object) -> FeatureRecord:
+    """Validate and strip volatile metadata (e.g. timestamps) from one feature entry."""
+    if not isinstance(info, dict):
+        raise TesterError(f"Feature {feature!r} entry must be an object.")
+    if "support" in info:
+        support = info["support"]
+        if not isinstance(support, str) or support not in _SUPPORT_RANK:
+            raise TesterError(
+                f"Feature {feature!r} has unknown support level: {support!r}"
+            )
+        return {"support": support}
+    if "value" in info:
+        value = info["value"]
+        if value is not None and not isinstance(value, (str, int, float)):
+            raise TesterError(
+                f"Feature {feature!r} observation value must be a scalar, got {value!r}"
+            )
+        return {"value": value}
+    raise TesterError(f"Feature {feature!r} is missing both 'support' and 'value'.")
+
+
+def normalize_features(
+    raw_features: dict[str, dict[str, object]],
+) -> dict[str, FeatureRecord]:
+    """Convert raw parsed feature dicts into sorted, deterministic baseline records."""
+    return {
+        feature: _normalize_entry(feature, raw_features[feature])
+        for feature in sorted(raw_features)
+    }
+
+
+def build_baseline_payload(
+    features: dict[str, FeatureRecord],
+) -> dict[str, object]:
+    """Serialize normalized feature records into the baseline JSON schema."""
+    return {
+        "caldav_server_tester_repo": TESTER_REPO,
+        "caldav_server_tester_version": PINNED_TESTER_VERSION,
+        "caldav_version": PINNED_CALDAV_VERSION,
+        "features": dict(sorted(features.items())),
+    }
+
+
+def _compare_feature(
+    feature: str, expected: FeatureRecord, actual: FeatureRecord
+) -> tuple[str | None, str | None]:
+    """Return `(regression, improvement)` messages for one feature present in both runs."""
+    if "support" in expected:
+        exp_support = cast(str, expected["support"])
+        if "support" not in actual:
+            return f"{feature}: expected support {exp_support!r}, got {actual!r}", None
+        act_support = cast(str, actual["support"])
+        if _SUPPORT_RANK[act_support] > _SUPPORT_RANK[exp_support]:
+            return (
+                f"{feature}: support regressed {exp_support} -> {act_support}",
+                None,
+            )
+        if _SUPPORT_RANK[act_support] < _SUPPORT_RANK[exp_support]:
+            return (
+                None,
+                f"{feature}: support improved {exp_support} -> {act_support}",
+            )
+        return None, None
+
+    exp_value = expected["value"]
+    if (
+        "value" not in actual
+        or type(actual["value"]) is not type(exp_value)
+        or actual["value"] != exp_value
+    ):
+        return f"{feature}: observation changed {exp_value!r} -> {actual!r}", None
+    return None, None
+
+
+def _load_expected_features(
+    baseline: object,
+) -> tuple[dict[str, FeatureRecord] | None, list[str]]:
+    """Validate baseline metadata and return normalized expected features or errors."""
+    if not isinstance(baseline, dict):
+        return None, ["baseline JSON must be an object"]
+
+    errors: list[str] = []
+    exp_tester_version = baseline.get("caldav_server_tester_version")
+    if exp_tester_version != PINNED_TESTER_VERSION:
+        errors.append(
+            f"caldav-server-tester version mismatch: "
+            f"baseline={exp_tester_version!r}, runner={PINNED_TESTER_VERSION!r}"
+        )
+    exp_caldav_version = baseline.get("caldav_version")
+    if exp_caldav_version != PINNED_CALDAV_VERSION:
+        errors.append(
+            f"caldav version mismatch: "
+            f"baseline={exp_caldav_version!r}, runner={PINNED_CALDAV_VERSION!r}"
+        )
+    if errors:
+        return None, errors
+
+    raw_expected = baseline.get("features")
+    if not isinstance(raw_expected, dict) or not raw_expected:
+        return None, ["baseline JSON is missing a valid 'features' mapping"]
+    if not all(isinstance(key, str) for key in raw_expected):
+        return None, ["baseline JSON 'features' mapping contains non-string keys"]
+    try:
+        return normalize_features(raw_expected), []
+    except TesterError as err:
+        return None, [str(err)]
+
+
+def compare_baseline(
+    observed: dict[str, FeatureRecord], baseline: object
+) -> tuple[list[str], list[str]]:
+    """Compare normalized observed features against a loaded baseline JSON object."""
+    expected_features, errors = _load_expected_features(baseline)
+    if expected_features is None:
+        return errors, []
+
+    regressions: list[str] = []
+    improvements: list[str] = []
+    for feature, expected in expected_features.items():
+        actual = observed.get(feature)
+        if actual is None:
+            regressions.append(f"{feature}: missing from run")
+            continue
+        reg, imp = _compare_feature(feature, expected, actual)
+        if reg is not None:
+            regressions.append(reg)
+        if imp is not None:
+            improvements.append(imp)
+
+    for feature in sorted(set(observed) - set(expected_features)):
+        improvements.append(f"{feature}: newly observed ({observed[feature]!r})")
+
+    return regressions, improvements
+
+
+async def _kill_process_group(proc: asyncio.subprocess.Process) -> None:
+    if proc.returncode is not None:
+        return
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    await proc.wait()
+
+
+def _build_tester_cmd(uvx_bin: str, port: int) -> list[str]:
+    return [
+        uvx_bin,
+        "--from",
+        f"caldav-server-tester=={PINNED_TESTER_VERSION}",
+        "--with",
+        f"caldav=={PINNED_CALDAV_VERSION}",
+        "caldav-server-tester",
+        "--caldav-url",
+        f"http://127.0.0.1:{port}/",
+        "--caldav-username",
+        _USERNAME,
+        "--caldav-password",
+        _PASSWORD,
+        "--format",
+        "hints",
+        "--verbose",
+    ]
+
+
+async def _run_subprocess(cmd: list[str]) -> tuple[int, str, str]:
+    env = os.environ.copy()
+    env["TZ"] = "UTC"
+    env["NO_PROXY"] = "127.0.0.1,localhost"
+    env["no_proxy"] = "127.0.0.1,localhost"
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            *cmd,
+            env=env,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+            start_new_session=True,
+        )
+    except OSError as err:
+        raise TesterError(f"Failed to start caldav-server-tester: {err}") from err
+    try:
+        stdout_bytes, stderr_bytes = await asyncio.wait_for(
+            proc.communicate(), timeout=RUN_TIMEOUT_SECONDS
+        )
+    except TimeoutError as err:
+        await _kill_process_group(proc)
+        raise TesterError(
+            f"caldav-server-tester timed out after {RUN_TIMEOUT_SECONDS:.0f}s."
+        ) from err
+    except BaseException:
+        await _kill_process_group(proc)
+        raise
+    if proc.returncode is None:
+        raise TesterError("caldav-server-tester terminated without an exit code.")
+    return (
+        proc.returncode,
+        stdout_bytes.decode("utf-8", errors="replace"),
+        stderr_bytes.decode("utf-8", errors="replace"),
+    )
+
+
+async def _run_tester_async(uvx_bin: str, *, verbose: bool) -> str:
+    """Boot a fresh in-process CalDavRouter and run `caldav-server-tester` against it."""
+    store = MemoryStore()
+    principal_store = InMemoryPrincipalStore(_PRINCIPALS)
+    runner: web.AppRunner | None = None
+    try:
+        await store.create_collection(CollectionPath.parse("/calendar"))
+        auth = HttpAuthConfig(
+            basic_verifier=dict_basic_verifier({_USERNAME: _PASSWORD}),
+            allow_anonymous=False,
+        )
+        app = create_app(
+            store,
+            principal_store=principal_store,
+            auth=auth,
+            owner_href=OWNER_HREF,
+        )
+        runner = web.AppRunner(app)
+        await runner.setup()
+        site = web.TCPSite(runner, "127.0.0.1", 0)
+        await site.start()
+        returncode, stdout, stderr = await _run_subprocess(
+            _build_tester_cmd(uvx_bin, runner.addresses[0][1])
+        )
+    finally:
+        if runner is not None:
+            await runner.cleanup()
+        await store.close()
+        await principal_store.close()
+
+    if verbose:
+        if stdout:
+            print(stdout, end="" if stdout.endswith("\n") else "\n")
+        if stderr:
+            print(stderr, file=sys.stderr, end="" if stderr.endswith("\n") else "\n")
+    if returncode != 0:
+        if not verbose and (diag := stderr or stdout):
+            print(diag, file=sys.stderr, end="" if diag.endswith("\n") else "\n")
+        raise TesterError(f"caldav-server-tester exited with code {returncode}.")
+    return stdout
+
+
+def _print_summary(features: dict[str, FeatureRecord]) -> None:
+    counts: Counter[str] = Counter()
+    deviations: list[tuple[str, str]] = []
+    for feature, entry in sorted(features.items()):
+        if "support" in entry:
+            level = cast(str, entry["support"])
+            counts[level] += 1
+            if level != "full":
+                deviations.append((feature, level))
+        else:
+            counts["observation"] += 1
+
+    parts = [
+        f"{level}={counts[level]}"
+        for level in (*_SUPPORT_RANK, "observation")
+        if counts[level]
+    ]
+    print(
+        f"caldav-server-tester results "
+        f"({PINNED_TESTER_VERSION}, caldav {PINNED_CALDAV_VERSION}):"
+    )
+    print(f"  {', '.join(parts)} (total={len(features)})")
+    if deviations:
+        print("  Non-full features:")
+        for feature, level in deviations:
+            print(f"    {level:<12} {feature}")
+
+
+def _parse_args(argv: list[str]) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        description="Run pinned caldav-server-tester probes against CalDavRouter."
+    )
+    parser.add_argument(
+        "--baseline",
+        type=Path,
+        default=DEFAULT_BASELINE_PATH,
+        help=f"Baseline JSON path (default: {DEFAULT_BASELINE_PATH.relative_to(REPO_ROOT)}).",
+    )
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument(
+        "--check-baseline",
+        action="store_true",
+        help="Fail if any feature regresses relative to the recorded baseline.",
+    )
+    mode.add_argument(
+        "--update-baseline",
+        action="store_true",
+        help="Overwrite the baseline JSON with results from the current run.",
+    )
+    parser.add_argument(
+        "--verbose",
+        action="store_true",
+        help="Print full hints output and tester stderr logs.",
+    )
+    return parser.parse_args(argv)
+
+
+def _handle_baseline(
+    args: argparse.Namespace, features: dict[str, FeatureRecord]
+) -> int:
+    if args.update_baseline:
+        payload = build_baseline_payload(features)
+        args.baseline.parent.mkdir(parents=True, exist_ok=True)
+        args.baseline.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+        print(f"Updated baseline: {args.baseline}")
+        return 0
+    if not args.check_baseline:
+        return 0
+    try:
+        baseline = json.loads(args.baseline.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as err:
+        raise TesterError(f"Failed to load baseline `{args.baseline}`: {err}") from err
+    regressions, improvements = compare_baseline(features, baseline)
+    for line in improvements:
+        print(f"[IMPROVED] {line}")
+    if regressions:
+        print("caldav-server-tester baseline regression detected:", file=sys.stderr)
+        for line in regressions:
+            print(f"  - {line}", file=sys.stderr)
+        return 1
+    if improvements:
+        print(
+            "Consider running `uv run ./script/check-caldav-server-tester --update-baseline`."
+        )
+    print("[OK] caldav-server-tester results match or exceed baseline.")
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = _parse_args(sys.argv[1:] if argv is None else argv)
+    uvx_bin = shutil.which("uvx")
+    if uvx_bin is None:
+        print(
+            "Error: `uvx` binary not found on PATH. Install uv to run caldav-server-tester.",
+            file=sys.stderr,
+        )
+        return 2
+
+    try:
+        stdout = asyncio.run(_run_tester_async(uvx_bin, verbose=args.verbose))
+        raw_features = parse_hints_output(stdout)
+        features = normalize_features(raw_features)
+        _print_summary(features)
+        return _handle_baseline(args, features)
+    except TesterError as err:
+        print(f"Error: {err}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

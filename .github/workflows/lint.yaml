@@ -21,7 +21,7 @@ jobs:
       - uses: codespell-project/actions-codespell@v2.1
         with:
           check_hidden: false
-          skip: ./.git,./docs/rfcs
+          skip: ./.git,./docs/rfcs,./tests/caldav_server_tester_baseline.json
 
       - name: Run yamllint
         uses: ibiqlik/action-yamllint@v3
