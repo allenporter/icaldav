@@ -248,7 +248,7 @@ sections:
         status: "partially_implemented"
         maturity: "prototype"
         invariants: ["I-QUERY-003", "I-QUERY-004", "I-QUERY-008"]
-        details: "matches_comp_filter evaluates comp-filter, prop-filter, param-filter, is-not-defined, text-match, and VEVENT/VTODO/VJOURNAL time-range (including recurrence expansion), and validate_comp_filter enforces RFC 5545 component hierarchy, VCALENDAR root, and RFC 4791 §9.9 time-range targets with 403 <C:valid-filter/>; VFREEBUSY and VALARM time-range evaluation remain tracked in REQ-4791-9.9-1 (#245)."
+        details: "matches_comp_filter evaluates comp-filter, prop-filter, param-filter, is-not-defined, text-match, and VEVENT/VTODO/VJOURNAL/VFREEBUSY/VALARM time-range (including recurrence expansion), and validate_comp_filter enforces RFC 5545 component hierarchy, VCALENDAR root, and RFC 4791 §9.9 time-range targets with 403 <C:valid-filter/>."
 
       - id: "REQ-4791-7.8-3"
         summary: "Must return 207 Multi-Status XML response containing matching calendar resources and 404 propstats for missing requested properties."
@@ -300,6 +300,7 @@ sections:
     requirements:
       - id: "REQ-4791-9.9-1"
         summary: "Must evaluate RFC 4791 §9.9 time-range overlap tables for VEVENT, VTODO, VJOURNAL, VFREEBUSY, and VALARM."
-        status: "partially_implemented"
-        maturity: "prototype"
-        details: "VEVENT, VTODO (all 8 rows), and VJOURNAL time-range overlap and recurrence expansion are implemented; VFREEBUSY and VALARM overlap tables are tracked in #245."
+        status: "implemented"
+        maturity: "production_grade"
+        invariants: ["I-QUERY-004"]
+        details: "VEVENT, VTODO (all 8 rows), VJOURNAL, VFREEBUSY (all 3 rows, DTSTART/DTEND precedence, DURATION ignored, all standard FBTYPEs including FREE), and VALARM (relative START/END, absolute DATE-TIME, REPEAT/DURATION with O(1) microsecond overlap math, recurrence expansion capped at MAX_ALARM_INSTANCES) time-range evaluation are implemented and verified by I-QUERY-004 compliance tests. Known ical-layer caveats (tracked separately from #245): floating absolute TRIGGER values (disallowed by RFC 5545 §3.8.6.3) bind to host timezone, FBTYPE=X-CUSTOM is rejected by ical, VFREEBUSY VALUE=DATE is accepted by ical, and RECURRENCE-ID;RANGE=THISANDFUTURE currently excludes only the anchor slot across all components."
