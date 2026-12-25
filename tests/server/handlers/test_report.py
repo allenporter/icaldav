@@ -11,6 +11,7 @@ from icaldav.client.client import CalDavClient
 from icaldav.engine.freebusy import MAX_FREE_BUSY_INSTANCES
 from icaldav.server.access import USER_REQUEST_KEY
 from icaldav.server.auth import HttpAuthConfig, dict_bearer_verifier
+from icaldav.server.handlers.principal_reports import handle_principal_property_search
 from icaldav.server.router import CalDavRouter, create_app
 from icaldav.store.memory import MemoryStore
 from icaldav.store.principal import InMemoryPrincipalStore, PrincipalInfo
@@ -314,8 +315,12 @@ async def test_report_malformed_principal_search_and_multiget_return_400() -> No
     req = make_mocked_request("REPORT", "/work/")
     req[USER_REQUEST_KEY] = "user"
 
-    resp_pps = await router.report_handler._handle_principal_property_search(
-        req, b"<D:principal-property-search xmlns:D='DAV:'><broken"
+    resp_pps = await handle_principal_property_search(
+        router.ctx,
+        req,
+        "work",
+        "",
+        b"<D:principal-property-search xmlns:D='DAV:'><broken",
     )
     assert resp_pps.status == 400
 
@@ -1080,6 +1085,7 @@ _NONEXISTENT_REPORT_CASES = [
         "principal-property-search",
         "0",
         b'<D:principal-property-search xmlns:D="DAV:">'
+        b"<D:property-search><D:prop><D:displayname/></D:prop><D:match>alice</D:match></D:property-search>"
         b"<D:prop><D:displayname/></D:prop></D:principal-property-search>",
     ),
     (
@@ -1657,12 +1663,27 @@ async def test_report_leaf_calendar_query_tz_fallback_and_acl() -> None:
             is not None
         )
 
-        # sync-collection and principal-property-search remain 405 on leaf resources.
+        # sync-collection returns 405 and principal-property-search returns 403 supported-report on leaf resources.
         assert (
             await client.request(
                 "REPORT", "/tz/fl.ics", data=sync_body, headers=alice_hdrs
             )
         ).status == 405
+        pps_leaf = await client.request(
+            "REPORT",
+            "/tz/fl.ics",
+            data=(
+                b'<D:principal-property-search xmlns:D="DAV:">'
+                b"<D:property-search><D:prop><D:displayname/></D:prop><D:match>alice</D:match></D:property-search>"
+                b"</D:principal-property-search>"
+            ),
+            headers=alice_hdrs,
+        )
+        assert pps_leaf.status == 403
+        assert (
+            ET.fromstring(await pps_leaf.read()).find(qname(DAV, "supported-report"))
+            is not None
+        )
 
         alice_acl_q = await client.request(
             "REPORT", "/tz/fl.ics", data=acl_prop_query, headers=alice_hdrs

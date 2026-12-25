@@ -91,6 +91,27 @@
       }
     },
     {
+      "name": "omitted-prop-direct-200-status",
+      "operation": {
+        "method": "REPORT",
+        "depth": "0",
+        "expected_prop_tag": "{DAV:}displayname",
+        "expected_match": "alice",
+        "request_body": "<D:principal-property-search xmlns:D=\"DAV:\"><D:property-search><D:prop><D:displayname/></D:prop><D:match>alice</D:match></D:property-search></D:principal-property-search>"
+      },
+      "response": {
+        "server_status": 207,
+        "error_kind": null,
+        "server_response_xml": "<D:multistatus xmlns:D=\"DAV:\"><D:response><D:href>/principals/alice/</D:href><D:status>HTTP/1.1 200 OK</D:status></D:response></D:multistatus>",
+        "returned_entries": [
+          {
+            "href": "/principals/alice/",
+            "ok_props": {}
+          }
+        ]
+      }
+    },
+    {
       "name": "empty-multistatus-returns-empty-list",
       "operation": {
         "method": "REPORT",
@@ -436,6 +457,24 @@
         "server_response_xml": "<D:multistatus xmlns:D=\"DAV:\"/>",
         "returned_entries": [
           {"href": "/principals/ghost/", "ok_props": {}}
+        ]
+      }
+    },
+    {
+      "name": "207-mixes-propstat-and-direct-status",
+      "operation": {
+        "method": "REPORT",
+        "depth": "0",
+        "expected_prop_tag": "{DAV:}displayname",
+        "expected_match": "alice",
+        "request_body": "<D:principal-property-search xmlns:D=\"DAV:\"><D:property-search><D:prop><D:displayname/></D:prop><D:match>alice</D:match></D:property-search></D:principal-property-search>"
+      },
+      "response": {
+        "server_status": 207,
+        "error_kind": null,
+        "server_response_xml": "<D:multistatus xmlns:D=\"DAV:\"><D:response><D:href>/principals/alice/</D:href><D:status>HTTP/1.1 200 OK</D:status><D:propstat><D:prop><D:displayname>Alice</D:displayname></D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response></D:multistatus>",
+        "returned_entries": [
+          {"href": "/principals/alice/", "ok_props": {"{DAV:}displayname": "Alice"}}
         ]
       }
     }

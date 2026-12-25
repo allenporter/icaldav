@@ -1,0 +1,263 @@
+{
+  "id": "I-ACL-012",
+  "title": "DAV:principal-property-search REPORT Scoping, Matching, Prop Projection, Depth, and ACLs",
+  "scope": "COLLECTION",
+  "authority": "MUST",
+  "citations": [
+    {
+      "rfc": 3744,
+      "section": "9.4",
+      "line_start": 2841,
+      "line_end": 2854,
+      "quote": "The actual search method (exact matching vs. substring matching vs, prefix-matching, case-sensitivity) deliberately is left to the server implementation to allow implementation on a wide set of possible user management systems.  In cases where the implementation of DAV:principal-property-search is not constrained by the semantics of an underlying user management repository, preferred default semantics are caseless substring matches.  For implementation efficiency, servers do not typically support searching on all properties.  A search requesting properties that are not searchable for a particular principal will not match that principal.  Support for the DAV:principal-property-search report is REQUIRED."
+    },
+    {
+      "rfc": 3744,
+      "section": "9.4",
+      "line_start": 2885,
+      "line_end": 2899,
+      "quote": "The request body MUST be a DAV:principal-property-search XML element containing a search specification and an optional list of properties.  For every principal that matches the search specification, the response will contain the value of the requested properties on that principal.  <!ELEMENT principal-property-search ((property-search+), prop?, apply-to-principal-collection-set?) >  By default, the report searches all members (at any depth) of the collection identified by the Request-URI.  If DAV:apply-to- principal-collection-set is specified in the request body, the request is applied instead to each collection identified by the DAV:principal-collection-set property of the resource identified by the Request-URI."
+    },
+    {
+      "rfc": 3744,
+      "section": "9.4",
+      "line_start": 2919,
+      "line_end": 2940,
+      "quote": "Multiple property-search elements or multiple elements within a DAV:prop element will be interpreted with a logical AND.  This report is only defined when the Depth header has value \"0\"; other values result in a 400 (Bad Request) error response.  Note that [RFC3253], Section 3.6, states that if the Depth header is not present, it defaults to a value of \"0\".  The response body for a successful request MUST be a DAV:multistatus XML element.  In the case where there are no response elements, the returned multistatus XML element is empty.  multistatus: see RFC 2518, Section 12.9  The response body for a successful DAV:principal-property-search REPORT request MUST contain  a DAV:response element for each principal whose property values satisfy the search specification given in DAV:principal-property-search.  If DAV:prop is specified in the request body, the properties specified in the DAV:prop element MUST be reported in the DAV:response elements."
+    },
+    {
+      "rfc": 3744,
+      "section": "9.4",
+      "line_start": 2948,
+      "line_end": 2952,
+      "quote": "(DAV:number-of-matches-within-limits): The number of matching principals must fall within server-specific, predefined limits.  For example, this condition might be triggered if a search specification would cause the return of an extremely large number of responses."
+    }
+  ],
+  "statement": "Servers MUST advertise and support DAV:principal-property-search, enforce Depth: 0 and the ((property-search+), prop?, apply-to-principal-collection-set?) XML grammar (rejecting empty/malformed bodies, invalid DTD order/children, or Depth != 0 with 400), scope searches to members of the Request-URI collection (or DAV:principal-collection-set collections when DAV:apply-to-principal-collection-set is present), evaluate multiple property-search elements and multiple properties within a property-search/DAV:prop with logical AND (not matching unsearchable properties), return 207 Multi-Status reporting requested properties in 200/403/404 propstats (or direct 200 status when DAV:prop is omitted), enforce DAV:read on target/principal-collection-set/matched principals without leaking unreadable principals or restricted properties, and signal DAV:number-of-matches-within-limits when server limits are exceeded.",
+  "rationale": "Principal discovery clients rely on strict DTD validation, logical-AND criteria evaluation, Request-URI and apply-to-principal-collection-set scoping, and fail-closed ACL filtering to find authorized users without disclosing protected principal records or restricted attributes.",
+  "check": "principal_property_search_report",
+  "positive_examples": [
+    {
+      "name": "collection-and-principal-advertise-search-and-leaf-omits",
+      "operation": {"kind": "supported_report_set", "expected_present": true},
+      "response": {
+        "status": 207,
+        "supported_reports": [
+          "{DAV:}expand-property",
+          "{DAV:}principal-property-search"
+        ]
+      }
+    },
+    {
+      "name": "leaf-omits-principal-property-search-in-supported-report-set",
+      "operation": {"kind": "supported_report_set", "expected_present": false},
+      "response": {
+        "status": 207,
+        "supported_reports": ["{DAV:}expand-property", "{DAV:}acl-principal-prop-set"]
+      }
+    },
+    {
+      "name": "caseless-substring-match-with-200-403-404-propstats",
+      "operation": {
+        "kind": "search_query",
+        "expected_hrefs": ["/principals/alice/"],
+        "exact_case_hrefs": [],
+        "prop_requested": true,
+        "expected_props_by_href": {
+          "/principals/alice/": {
+            "ok_props": {"{DAV:}displayname": "Alice"},
+            "forbidden_props": ["{DAV:}acl"],
+            "missing_props": ["{urn:example}missing"]
+          }
+        }
+      },
+      "response": {
+        "status": 207,
+        "entries": [
+          {
+            "href": "/principals/alice/",
+            "direct_statuses": [],
+            "has_propstats": true,
+            "ok_props": {"{DAV:}displayname": "Alice"},
+            "forbidden_props": ["{DAV:}acl"],
+            "missing_props": ["{urn:example}missing"]
+          }
+        ]
+      }
+    },
+    {
+      "name": "exact-match-succeeds-under-custom-matching-policy",
+      "policy_modes": {"principal_search_matching_mode": "MAY_USE_CUSTOM_MATCHING"},
+      "operation": {
+        "kind": "search_query",
+        "expected_hrefs": ["/principals/alice/", "/principals/alicia/"],
+        "exact_case_hrefs": ["/principals/alice/"],
+        "prop_requested": false
+      },
+      "response": {
+        "status": 207,
+        "entries": [
+          {"href": "/principals/alice/", "direct_statuses": [200], "has_propstats": false}
+        ]
+      }
+    },
+    {
+      "name": "omitted-prop-returns-direct-200-status",
+      "operation": {
+        "kind": "search_query",
+        "expected_hrefs": ["/principals/alice/"],
+        "prop_requested": false
+      },
+      "response": {
+        "status": 207,
+        "entries": [
+          {"href": "/principals/alice/", "direct_statuses": [200], "has_propstats": false}
+        ]
+      }
+    },
+    {
+      "name": "scoped-non-principal-collection-without-apply-pcs-returns-empty-207",
+      "operation": {
+        "kind": "search_query",
+        "expected_hrefs": [],
+        "prop_requested": false
+      },
+      "response": {"status": 207, "entries": []}
+    },
+    {
+      "name": "apply-to-pcs-denied-names-principal-collection-href",
+      "operation": {
+        "kind": "denied_target",
+        "authenticated": true,
+        "expected_denied_href": "/principals/"
+      },
+      "response": {
+        "status": 403,
+        "body": "<D:error xmlns:D=\"DAV:\"><D:need-privileges><D:resource><D:href>/principals/</D:href><D:privilege><D:read/></D:privilege></D:resource></D:need-privileges></D:error>"
+      }
+    },
+    {
+      "name": "leaf-target-rejected-with-supported-report",
+      "operation": {"kind": "unsupported_target"},
+      "response": {
+        "status": 403,
+        "body": "<D:error xmlns:D=\"DAV:\"><D:supported-report/></D:error>"
+      }
+    },
+    {
+      "name": "missing-target-returns-404",
+      "operation": {"kind": "missing_target"},
+      "response": {"status": 404}
+    },
+    {
+      "name": "invalid-depth-or-body-rejected-400",
+      "operation": {"kind": "invalid_request"},
+      "response": {"status": 400}
+    },
+    {
+      "name": "match-limit-exceeded-signals-number-of-matches-within-limits",
+      "operation": {"kind": "limit_exceeded"},
+      "response": {
+        "status": 507,
+        "body": "<D:error xmlns:D=\"DAV:\"><D:number-of-matches-within-limits/></D:error>"
+      }
+    }
+  ],
+  "negative_examples": [
+    {
+      "name": "collection-omits-principal-property-search",
+      "operation": {"kind": "supported_report_set", "expected_present": true},
+      "response": {"status": 207, "supported_reports": ["{DAV:}expand-property"]}
+    },
+    {
+      "name": "drops-matching-principal-under-caseless-substring-policy",
+      "operation": {
+        "kind": "search_query",
+        "expected_hrefs": ["/principals/alice/", "/principals/elodie/"],
+        "prop_requested": false
+      },
+      "response": {
+        "status": 207,
+        "entries": [
+          {"href": "/principals/alice/", "direct_statuses": [200], "has_propstats": false}
+        ]
+      }
+    },
+    {
+      "name": "leaks-unreadable-or-non-matching-principal",
+      "operation": {
+        "kind": "search_query",
+        "expected_hrefs": ["/principals/alice/"],
+        "prop_requested": false
+      },
+      "response": {
+        "status": 207,
+        "entries": [
+          {"href": "/principals/alice/", "direct_statuses": [200], "has_propstats": false},
+          {"href": "/principals/bob/", "direct_statuses": [200], "has_propstats": false}
+        ]
+      }
+    },
+    {
+      "name": "drops-exact-match-under-custom-matching-policy",
+      "policy_modes": {"principal_search_matching_mode": "MAY_USE_CUSTOM_MATCHING"},
+      "operation": {
+        "kind": "search_query",
+        "expected_hrefs": ["/principals/alice/"],
+        "exact_case_hrefs": ["/principals/alice/"],
+        "prop_requested": false
+      },
+      "response": {"status": 207, "entries": []}
+    },
+    {
+      "name": "returns-200-instead-of-403-for-forbidden-prop",
+      "operation": {
+        "kind": "search_query",
+        "expected_hrefs": ["/principals/alice/"],
+        "prop_requested": true,
+        "expected_props_by_href": {
+          "/principals/alice/": {
+            "ok_props": {"{DAV:}displayname": "Alice"},
+            "forbidden_props": ["{DAV:}acl"],
+            "missing_props": []
+          }
+        }
+      },
+      "response": {
+        "status": 207,
+        "entries": [
+          {
+            "href": "/principals/alice/",
+            "direct_statuses": [],
+            "has_propstats": true,
+            "ok_props": {"{DAV:}displayname": "Alice", "{DAV:}acl": ""},
+            "forbidden_props": [],
+            "missing_props": []
+          }
+        ]
+      }
+    },
+    {
+      "name": "need-privileges-names-wrong-href-on-apply-to-pcs-denial",
+      "operation": {
+        "kind": "denied_target",
+        "authenticated": true,
+        "expected_denied_href": "/principals/"
+      },
+      "response": {
+        "status": 403,
+        "body": "<D:error xmlns:D=\"DAV:\"><D:need-privileges><D:resource><D:href>/cal/</D:href><D:privilege><D:read/></D:privilege></D:resource></D:need-privileges></D:error>"
+      }
+    },
+    {
+      "name": "invalid-depth-1-returns-207-instead-of-400",
+      "operation": {"kind": "invalid_request"},
+      "response": {"status": 207}
+    },
+    {
+      "name": "limit-exceeded-omits-error-tag",
+      "operation": {"kind": "limit_exceeded"},
+      "response": {"status": 507, "body": "too many results"}
+    }
+  ]
+}

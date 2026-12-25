@@ -1385,6 +1385,37 @@ def _extract_ok_props_from_propstat(
     return ok_props, violations
 
 
+def _parse_single_principal_search_response(
+    resp: ET.Element,
+) -> tuple[dict[str, Any] | None, list[str]]:
+    """Parse one `<DAV:response>` element from a 207 principal search body."""
+    href_els = [el for el in resp if el.tag == DAV_HREF_TAG]
+    if len(href_els) != 1 or list(href_els[0]) or not (href_els[0].text or "").strip():
+        return None, [
+            "DAV:response in principal search must have one non-empty DAV:href"
+        ]
+    propstats = resp.findall(DAV_PROPSTAT_TAG)
+    direct_statuses = [el for el in resp if el.tag == DAV_STATUS_TAG]
+    if propstats and direct_statuses:
+        return None, ["DAV:response cannot combine DAV:propstat and direct DAV:status"]
+    if not propstats:
+        if (
+            len(direct_statuses) != 1
+            or list(direct_statuses[0])
+            or parse_http_status_code(direct_statuses[0].text) != 200
+        ):
+            return None, [
+                "DAV:response without DAV:propstat must have one HTTP 200 DAV:status"
+            ]
+    ok_props: dict[str, str] = {}
+    violations: list[str] = []
+    for ps in propstats:
+        ps_props, ps_errs = _extract_ok_props_from_propstat(ps)
+        violations.extend(ps_errs)
+        ok_props.update(ps_props)
+    return {"href": (href_els[0].text or "").strip(), "ok_props": ok_props}, violations
+
+
 def _extract_expected_principal_entries(
     xml_data: object,
 ) -> tuple[list[dict[str, Any]], list[str]]:
@@ -1395,28 +1426,10 @@ def _extract_expected_principal_entries(
     entries: list[dict[str, Any]] = []
     violations: list[str] = []
     for resp in root.findall(DAV_RESPONSE_TAG):
-        href_els = [el for el in resp if el.tag == DAV_HREF_TAG]
-        if (
-            len(href_els) != 1
-            or list(href_els[0])
-            or not (href_els[0].text or "").strip()
-        ):
-            violations.append(
-                "DAV:response in principal search must have one non-empty DAV:href"
-            )
-            continue
-        direct_statuses = [el for el in resp if el.tag == DAV_STATUS_TAG]
-        if direct_statuses:
-            violations.append(
-                "Unexpected direct DAV:status in principal search DAV:response"
-            )
-            continue
-        ok_props: dict[str, str] = {}
-        for ps in resp.findall(DAV_PROPSTAT_TAG):
-            ps_props, ps_errs = _extract_ok_props_from_propstat(ps)
-            violations.extend(ps_errs)
-            ok_props.update(ps_props)
-        entries.append({"href": (href_els[0].text or "").strip(), "ok_props": ok_props})
+        entry, resp_errors = _parse_single_principal_search_response(resp)
+        violations.extend(resp_errors)
+        if entry is not None:
+            entries.append(entry)
     return entries, violations
 
 
