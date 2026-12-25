@@ -10,7 +10,7 @@ RFC References:
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Sequence
 from contextlib import AbstractAsyncContextManager
 from typing import Protocol, runtime_checkable
 
@@ -251,6 +251,15 @@ class PropertyStore(Protocol):
         """Return custom dead properties stored on `path`."""
         ...
 
+    async def get_properties_batch(
+        self, paths: Sequence[CollectionPath | ResourcePath | str]
+    ) -> dict[str, dict[PropertyTag, str]]:
+        """Return custom dead properties keyed by normalized canonical path.
+
+        Paths without stored dead properties are omitted from the returned mapping.
+        """
+        ...
+
     async def set_properties(
         self,
         path: CollectionPath | ResourcePath | str,
@@ -293,6 +302,16 @@ class LockStore(Protocol):
         """Return active direct and ancestor `Depth: infinity` locks covering `path`."""
         ...
 
+    async def get_locks_in_scope_batch(
+        self, paths: Sequence[CollectionPath | ResourcePath | str]
+    ) -> dict[str, list[LockRecord]]:
+        """Return active covering locks keyed by normalized canonical path.
+
+        Each value is ordered by `(created_at, token)`. Paths with no covering
+        active locks are omitted from the returned mapping.
+        """
+        ...
+
     async def get_locks_in_subtree(
         self, path: CollectionPath | ResourcePath | str
     ) -> list[LockRecord]:
@@ -330,6 +349,15 @@ class AclStore(Protocol):
 
     async def get_acl(self, path: CollectionPath | ResourcePath | str) -> str | None:
         """Return serialized ACL JSON for `path`, or `None` if using the default ACL."""
+        ...
+
+    async def get_acls_batch(
+        self, paths: Sequence[CollectionPath | ResourcePath | str]
+    ) -> dict[str, str]:
+        """Return serialized ACL JSON keyed by normalized canonical path.
+
+        Paths using the default ACL (no stored row) are omitted from the returned mapping.
+        """
         ...
 
     async def set_acl(

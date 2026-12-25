@@ -9,11 +9,10 @@ from pathlib import Path
 import aiosqlite
 
 from icaldav.store.sqlite_base import (
-    SQLiteBase,
     migrate_server_schema,
-    normalize_path,
     row_to_stored_resource,
 )
+from icaldav.store.sqlite_sidecars import SQLiteSidecarOps
 from icaldav.store.sqlite_sync import (
     delete_resource_in_tx,
     delta_sync_changes,
@@ -52,30 +51,12 @@ from icaldav.store.sqlite_webdav import (
 )
 from icaldav.store.types import CalendarResource, CollectionKind, SyncChanges
 from icaldav.webdav.protocol import Depth
-from icaldav.webdav.store.sqlite_sidecars import (
-    create_lock_in_tx,
-    delete_acl_in_tx,
-    delete_lock_in_tx,
-    delete_locks_in_subtree_in_tx,
-    delete_properties_in_tx,
-    get_acl_in_tx,
-    get_lock_in_tx,
-    get_locks_in_scope_in_tx,
-    get_locks_in_subtree_in_tx,
-    get_properties_in_tx,
-    refresh_lock_in_tx,
-    set_acl_in_tx,
-    set_properties_in_tx,
-)
 from icaldav.webdav.store.types import (
     DEFAULT_TOMBSTONE_MAX_AGE,
     DEFAULT_TOMBSTONE_MAX_PER_COLLECTION,
     CollectionMeta,
     CollectionPath,
     InvalidSyncTokenError,
-    LockRecord,
-    NewLock,
-    PropertyTag,
     ResourceMeta,
     ResourcePath,
     SyncDelta,
@@ -86,7 +67,7 @@ from icaldav.webdav.store.types import (
 )
 
 
-class SQLiteStore(SQLiteBase):
+class SQLiteStore(SQLiteSidecarOps):
     """Persistent CalDAV/WebDAV store implementing `WebDavStore` and all sidecars directly."""
 
     def __init__(
@@ -540,106 +521,3 @@ class SQLiteStore(SQLiteBase):
                 max_age=self._tombstone_max_age,
                 max_per_collection=self._tombstone_max_per_collection,
             )
-
-    async def get_properties(
-        self, path: CollectionPath | ResourcePath | str
-    ) -> dict[PropertyTag, str]:
-        """Retrieve custom dead properties for a collection or resource path."""
-        async with self._acquire(write=False) as conn:
-            return await get_properties_in_tx(conn, normalize_path(path))
-
-    async def set_properties(
-        self,
-        path: CollectionPath | ResourcePath | str,
-        set_props: dict[PropertyTag, str],
-        remove_props: list[PropertyTag] | None = None,
-    ) -> None:
-        """Set or remove custom dead properties on a collection or resource path."""
-        async with self._acquire(write=True) as conn:
-            await set_properties_in_tx(
-                conn, normalize_path(path), set_props, remove_props
-            )
-
-    async def delete_properties(
-        self,
-        path: CollectionPath | ResourcePath | str,
-        *,
-        recursive: bool = False,
-    ) -> None:
-        """Delete custom dead properties on `path` (and descendants if `recursive`)."""
-        async with self._acquire(write=True) as conn:
-            await delete_properties_in_tx(
-                conn, normalize_path(path), recursive=recursive
-            )
-
-    async def get_acl(self, path: CollectionPath | ResourcePath | str) -> str | None:
-        """Retrieve serialized ACL JSON for `path`, or None if using default ACL."""
-        async with self._acquire(write=False) as conn:
-            return await get_acl_in_tx(conn, normalize_path(path))
-
-    async def set_acl(
-        self, path: CollectionPath | ResourcePath | str, acl_json: str
-    ) -> None:
-        """Persist serialized ACL JSON for `path`."""
-        async with self._acquire(write=True) as conn:
-            await set_acl_in_tx(conn, normalize_path(path), acl_json)
-
-    async def delete_acl(
-        self,
-        path: CollectionPath | ResourcePath | str,
-        *,
-        recursive: bool = False,
-    ) -> None:
-        """Delete stored ACL on `path` (and descendants if `recursive`)."""
-        async with self._acquire(write=True) as conn:
-            await delete_acl_in_tx(conn, normalize_path(path), recursive=recursive)
-
-    async def create_lock(self, lock: NewLock) -> LockRecord:
-        """Persist a new lock after expiring stale rows and checking scope conflicts."""
-        async with self._acquire(write=True) as conn:
-            return await create_lock_in_tx(conn, lock)
-
-    async def get_lock(self, token: str) -> LockRecord | None:
-        """Return the active (unexpired) lock matching `token`, or None."""
-        async with self._acquire(write=False) as conn:
-            return await get_lock_in_tx(conn, token)
-
-    async def get_locks_in_scope(
-        self, path: CollectionPath | ResourcePath | str
-    ) -> list[LockRecord]:
-        """Return all active direct and ancestor Depth:infinity locks covering `path`."""
-        async with self._acquire(write=False) as conn:
-            return await get_locks_in_scope_in_tx(conn, normalize_path(path))
-
-    async def get_locks_in_subtree(
-        self, path: CollectionPath | ResourcePath | str
-    ) -> list[LockRecord]:
-        """Return all active locks rooted at or strictly beneath `path`."""
-        async with self._acquire(write=False) as conn:
-            return await get_locks_in_subtree_in_tx(conn, normalize_path(path))
-
-    async def refresh_lock(
-        self,
-        token: str,
-        target: CollectionPath | ResourcePath | str,
-        timeout_seconds: int | None,
-    ) -> LockRecord | None:
-        """Restart the timeout for `token` if active and covering `target`, else return None."""
-        async with self._acquire(write=True) as conn:
-            return await refresh_lock_in_tx(
-                conn, token, normalize_path(target), timeout_seconds
-            )
-
-    async def delete_lock(
-        self, token: str, target: CollectionPath | ResourcePath | str
-    ) -> bool:
-        """Delete `token` if active and covering `target`, returning True if removed."""
-        async with self._acquire(write=True) as conn:
-            return await delete_lock_in_tx(conn, token, normalize_path(target))
-
-    async def delete_locks_in_subtree(
-        self, path: CollectionPath | ResourcePath | str
-    ) -> int:
-        """Atomically delete all locks rooted at or beneath `path`."""
-        async with self._acquire(write=True) as conn:
-            return await delete_locks_in_subtree_in_tx(conn, normalize_path(path))

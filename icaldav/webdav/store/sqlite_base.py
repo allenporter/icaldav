@@ -20,11 +20,14 @@ import aiosqlite.core
 from icaldav.webdav.store.types import normalize_path as normalize_path
 
 _MAX_IDLE_CONNECTIONS = 8
+# Headroom below SQLite's historical 999 bound-parameter limit when combined with extra params.
+SQLITE_IN_CHUNK_SIZE = 900
 
 DESCENDANT_OR_SELF_SQL = (
     "{col} = ? OR (? = '/' AND {col} != '/') "
     "OR (? != '/' AND substr({col}, 1, length(?) + 1) = ? || '/')"
 )
+
 
 type MigrationFn = Callable[[aiosqlite.Connection], Awaitable[None]]
 

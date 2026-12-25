@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from urllib.parse import unquote, urlsplit
@@ -91,6 +92,48 @@ def is_descendant_or_self(candidate: str, root: str) -> bool:
     if root == "/":
         return True
     return candidate == root or candidate.startswith(f"{root}/")
+
+
+def strict_ancestors(path: str) -> list[str]:
+    """Return strict ancestor paths for a canonical normalized path (no duplicate slashes)."""
+    if path == "/":
+        return []
+    ancestors = ["/"]
+    idx = path.find("/", 1)
+    while idx != -1:
+        ancestors.append(path[:idx])
+        idx = path.find("/", idx + 1)
+    return ancestors
+
+
+def match_locks_to_paths(
+    records: Sequence[LockRecord],
+    paths: Sequence[CollectionPath | ResourcePath | str],
+) -> dict[str, list[LockRecord]]:
+    """Index active `records` against `paths`, applying ancestor `depth='infinity'` locks.
+
+    Keys in the returned mapping are normalized canonical paths, values are sorted
+    by `(created_at, token)`, and paths with no covering locks are omitted.
+    """
+    keys = list(dict.fromkeys(normalize_path(p) for p in paths))
+    if not keys or not records:
+        return {}
+    direct: dict[str, list[LockRecord]] = {}
+    inf_by_root: dict[str, list[LockRecord]] = {}
+    for rec in records:
+        direct.setdefault(rec.lock_root, []).append(rec)
+        if rec.depth == Depth.INFINITY:
+            inf_by_root.setdefault(rec.lock_root, []).append(rec)
+    result: dict[str, list[LockRecord]] = {}
+    for key in keys:
+        matched = list(direct.get(key, ()))
+        for anc in strict_ancestors(key):
+            if anc in inf_by_root:
+                matched.extend(inf_by_root[anc])
+        if matched:
+            matched.sort(key=lambda r: (r.created_at, r.token))
+            result[key] = matched
+    return result
 
 
 class InvalidSyncTokenError(ValueError):
