@@ -1,0 +1,145 @@
+{
+  "id": "I-ACL-011",
+  "title": "DAV:principal-search-property-set REPORT Discovery, XML Schema, Search Consistency, and Depth",
+  "scope": "COLLECTION",
+  "authority": "MUST",
+  "citations": [
+    {
+      "rfc": 3744,
+      "section": "9.5",
+      "line_start": 3128,
+      "line_end": 3130,
+      "quote": "Servers MUST support the DAV:principal-search-property-set REPORT on all collections identified in the value of a DAV:principal- collection-set property."
+    },
+    {
+      "rfc": 3744,
+      "section": "9.5",
+      "line_start": 3159,
+      "line_end": 3165,
+      "quote": "The request body MUST be an empty DAV:principal-search-property- set XML element. This report is only defined when the Depth header has value \"0\"; other values result in a 400 (Bad Request) error response.  Note that [RFC3253], Section 3.6, states that if the Depth header is not present, it defaults to a value of \"0\"."
+    },
+    {
+      "rfc": 3744,
+      "section": "9.5",
+      "line_start": 3167,
+      "line_end": 3172,
+      "quote": "The response body MUST be a DAV:principal-search-property-set XML element, containing a DAV:principal-search-property XML element for each property that may be searched with the DAV:principal- property-search REPORT. A server MAY limit its response to just a subset of the searchable properties, such as those likely to be useful to an interactive access control client."
+    },
+    {
+      "rfc": 3744,
+      "section": "9.5",
+      "line_start": 3199,
+      "line_end": 3203,
+      "quote": "The description element is a human-readable description of what information this property represents.  Servers MUST indicate the human language of the description using the xml:lang attribute and SHOULD consider the HTTP Accept-Language request header when selecting one of multiple available languages."
+    }
+  ],
+  "statement": "Servers MUST advertise and support DAV:principal-search-property-set on every collection in DAV:principal-collection-set, enforce Depth: 0 and an empty DAV:principal-search-property-set request body (rejecting invalid Depth or non-empty/malformed bodies with 400), return HTTP 200 OK with <DAV:principal-search-property-set> containing <DAV:principal-search-property> entries each pairing one searchable property in <DAV:prop> with a non-empty <DAV:description xml:lang=\"...\"> that is searchable via DAV:principal-property-search, and enforce DAV:read access.",
+  "rationale": "Interactive ACL user agents query DAV:principal-search-property-set to build localized principal search forms whose fields actually succeed in DAV:principal-property-search.",
+  "check": "principal_search_property_set_report",
+  "positive_examples": [
+    {
+      "name": "principal-collection-advertises-search-property-set",
+      "operation": {"kind": "supported_report_set", "expected_present": true},
+      "response": {
+        "status": 207,
+        "supported_reports": [
+          "{DAV:}expand-property",
+          "{DAV:}principal-search-property-set"
+        ]
+      }
+    },
+    {
+      "name": "returns-200-with-xml-lang-descriptions",
+      "operation": {
+        "kind": "search_property_set",
+        "expected_properties": [
+          "{DAV:}displayname",
+          "{urn:ietf:params:xml:ns:caldav}calendar-user-address-set"
+        ]
+      },
+      "response": {
+        "status": 200,
+        "body": "<D:principal-search-property-set xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\"><D:principal-search-property><D:prop><D:displayname/></D:prop><D:description xml:lang=\"en\">Display name</D:description></D:principal-search-property><D:principal-search-property><D:prop><C:calendar-user-address-set/></D:prop><D:description xml:lang=\"en\">Calendar user address</D:description></D:principal-search-property></D:principal-search-property-set>"
+      }
+    },
+    {
+      "name": "advertised-property-succeeds-in-principal-property-search",
+      "operation": {
+        "kind": "searchable_consistency",
+        "property": "{DAV:}displayname",
+        "expected_hrefs": ["/principals/alice/"]
+      },
+      "response": {
+        "status": 207,
+        "matched_hrefs": ["/principals/alice/"]
+      }
+    },
+    {
+      "name": "denied-caller-rejected-403-need-privileges",
+      "operation": {"kind": "denied_target", "authenticated": true},
+      "response": {
+        "status": 403,
+        "body": "<D:error xmlns:D=\"DAV:\"><D:need-privileges><D:resource><D:href>/principals/</D:href><D:privilege><D:read/></D:privilege></D:resource></D:need-privileges></D:error>"
+      }
+    },
+    {
+      "name": "non-empty-body-or-bad-depth-rejected-400",
+      "operation": {"kind": "invalid_request"},
+      "response": {"status": 400}
+    }
+  ],
+  "negative_examples": [
+    {
+      "name": "principal-collection-omits-search-property-set",
+      "operation": {"kind": "supported_report_set", "expected_present": true},
+      "response": {"status": 207, "supported_reports": ["{DAV:}expand-property"]}
+    },
+    {
+      "name": "wrong-status-207-instead-of-200",
+      "operation": {
+        "kind": "search_property_set",
+        "expected_properties": ["{DAV:}displayname"]
+      },
+      "response": {
+        "status": 207,
+        "body": "<D:principal-search-property-set xmlns:D=\"DAV:\"/>"
+      }
+    },
+    {
+      "name": "missing-xml-lang-on-description",
+      "operation": {
+        "kind": "search_property_set",
+        "expected_properties": ["{DAV:}displayname"]
+      },
+      "response": {
+        "status": 200,
+        "body": "<D:principal-search-property-set xmlns:D=\"DAV:\"><D:principal-search-property><D:prop><D:displayname/></D:prop><D:description>Display name</D:description></D:principal-search-property></D:principal-search-property-set>"
+      }
+    },
+    {
+      "name": "duplicate-searchable-property",
+      "operation": {
+        "kind": "search_property_set",
+        "expected_properties": ["{DAV:}displayname"]
+      },
+      "response": {
+        "status": 200,
+        "body": "<D:principal-search-property-set xmlns:D=\"DAV:\"><D:principal-search-property><D:prop><D:displayname/></D:prop><D:description xml:lang=\"en\">Name 1</D:description></D:principal-search-property><D:principal-search-property><D:prop><D:displayname/></D:prop><D:description xml:lang=\"en\">Name 2</D:description></D:principal-search-property></D:principal-search-property-set>"
+      }
+    },
+    {
+      "name": "advertised-property-fails-search",
+      "operation": {
+        "kind": "searchable_consistency",
+        "property": "{DAV:}displayname",
+        "expected_hrefs": ["/principals/alice/"]
+      },
+      "response": {"status": 207, "matched_hrefs": []}
+    },
+    {
+      "name": "non-empty-request-accepted-200",
+      "operation": {"kind": "invalid_request"},
+      "response": {"status": 200}
+    }
+  ]
+}

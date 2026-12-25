@@ -1793,3 +1793,36 @@ async def test_report_partial_calendar_data_validation_and_depth_zero() -> None:
             )
             is not None
         )
+
+
+async def test_report_acl_principal_prop_set_limit_returns_507(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """RFC 3744 §9.2: exceeding match limit returns 507 <D:number-of-matches-within-limits/>."""
+    app = _create_alice_bob_app()
+    alice_hdrs = {"Authorization": "Bearer tok-alice"}
+    acl_xml = (
+        b'<D:acl xmlns:D="DAV:">'
+        b"<D:ace><D:principal><D:href>/principals/alice/</D:href></D:principal>"
+        b"<D:grant><D:privilege><D:all/></D:privilege></D:grant></D:ace>"
+        b"<D:ace><D:principal><D:href>/principals/bob/</D:href></D:principal>"
+        b"<D:grant><D:privilege><D:read/></D:privilege></D:grant></D:ace>"
+        b"</D:acl>"
+    )
+    rep_xml = (
+        b'<D:acl-principal-prop-set xmlns:D="DAV:">'
+        b"<D:prop><D:displayname/></D:prop>"
+        b"</D:acl-principal-prop-set>"
+    )
+    monkeypatch.setattr("icaldav.engine.expand.MAX_EXPAND_PROPERTY_EXPANSIONS", 1)
+    async with TestClient(TestServer(app)) as client:
+        assert (
+            await client.request("MKCALENDAR", "/tz/", headers=alice_hdrs)
+        ).status == 201
+        assert (
+            await client.request("ACL", "/tz/", data=acl_xml, headers=alice_hdrs)
+        ).status == 200
+        resp = await client.request("REPORT", "/tz/", data=rep_xml, headers=alice_hdrs)
+        assert resp.status == 507
+        root = ET.fromstring(await resp.read())
+        assert root.find(qname(DAV, "number-of-matches-within-limits")) is not None

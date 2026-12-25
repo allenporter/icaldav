@@ -291,6 +291,26 @@ class PrincipalSearchQuery:
 
 
 @dataclass(frozen=True)
+class AclPrincipalPropSetQuery:
+    """Parsed representation of an RFC 3744 §9.2 `DAV:acl-principal-prop-set` REPORT."""
+
+    href: str
+    props: tuple[PropertyTag, ...] | None
+    user_id: str | None
+
+
+@dataclass(frozen=True)
+class PrincipalMatchQuery:
+    """Parsed representation of an RFC 3744 §9.3 `DAV:principal-match` REPORT."""
+
+    href: str
+    self_match: bool
+    principal_property: PropertyTag | None
+    props: tuple[PropertyTag, ...] | None
+    user_id: str | None
+
+
+@dataclass(frozen=True)
 class PropertyExpandSpec:
     """Single `<DAV:property>` node inside a `DAV:expand-property` request (RFC 3253 §3.8)."""
 

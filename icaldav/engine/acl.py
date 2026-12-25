@@ -242,7 +242,7 @@ _SUPPORTED_PRINCIPAL_PROPERTIES: frozenset[PropertyTag] = frozenset(
 )
 
 
-def _normalize_principal_href(href: str) -> str:
+def normalize_principal_href(href: str) -> str:
     """Normalize absolute or path-only principal URLs to a canonical path without trailing slash."""
     try:
         path = urlsplit(href).path or href
@@ -305,7 +305,7 @@ def _normalize_validation_href(href: str) -> str | None:
     return norm_path
 
 
-def _principal_matches(
+def principal_matches(
     candidate: str | None,
     norm_principal: str | None,
     norm_groups: frozenset[str],
@@ -333,18 +333,18 @@ def _ace_matches_principal(
     elif kind == PrincipalMatchKind.UNAUTHENTICATED:
         matched = norm_principal is None
     elif kind == PrincipalMatchKind.HREF:
-        matched = ace.principal_href is not None and _principal_matches(
-            _normalize_principal_href(ace.principal_href),
+        matched = ace.principal_href is not None and principal_matches(
+            normalize_principal_href(ace.principal_href),
             norm_principal,
             norm_groups,
         )
     elif kind == PrincipalMatchKind.SELF:
-        matched = _principal_matches(norm_resource, norm_principal, norm_groups)
+        matched = principal_matches(norm_resource, norm_principal, norm_groups)
     elif kind == PrincipalMatchKind.PROPERTY:
         # Fail closed (even under DAV:invert) for unsupported principal properties.
         if ace.principal_property not in _SUPPORTED_PRINCIPAL_PROPERTIES:
             return False
-        matched = _principal_matches(norm_owner, norm_principal, norm_groups)
+        matched = principal_matches(norm_owner, norm_principal, norm_groups)
     else:
         matched = False
     return not matched if ace.invert else matched
@@ -396,13 +396,13 @@ def evaluate_privileges(
         else flatten_non_abstract_privileges(supported_privileges)
     )
     norm_principal = (
-        _normalize_principal_href(current_principal_href)
+        normalize_principal_href(current_principal_href)
         if current_principal_href is not None
         else None
     )
     norm_groups = (
         frozenset(
-            _normalize_principal_href(cleaned)
+            normalize_principal_href(cleaned)
             for g in principal_groups
             if (cleaned := g.strip())
         )
@@ -410,10 +410,10 @@ def evaluate_privileges(
         else frozenset()
     )
     norm_owner = (
-        _normalize_principal_href(owner_href) if owner_href is not None else None
+        normalize_principal_href(owner_href) if owner_href is not None else None
     )
     norm_resource = (
-        _normalize_principal_href(resource_href) if resource_href is not None else None
+        normalize_principal_href(resource_href) if resource_href is not None else None
     )
     granted: set[PropertyTag] = set()
     denied: set[PropertyTag] = set()

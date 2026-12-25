@@ -36,6 +36,7 @@ from icaldav.xml.codec import (
     is_infoset_value,
     parse_clark_tag,
     parse_http_status,
+    parse_prop_tag_list,
     parse_xml,
     qname_tag,
     serialize_xml,
@@ -183,17 +184,6 @@ def build_propfind_xml(props: Sequence[PropertyTag] | None = None) -> bytes:
     return serialize_xml(root)
 
 
-def _parse_prop_tag_list(elem: ET.Element, label: str) -> tuple[PropertyTag, ...]:
-    """Parse empty namespace-qualified property names from `<DAV:prop>` or `<DAV:include>`."""
-    assert_element_only(elem, label)
-    tags: list[PropertyTag] = []
-    for child in elem:
-        assert_empty_element(child, child.tag)
-        tags.append(parse_clark_tag(child.tag))
-    # RFC 4918 §9.1: a property may appear only once in a PROPFIND response.
-    return tuple(dict.fromkeys(tags))
-
-
 def _parse_single_propfind_child(child: ET.Element) -> PropfindRequest:
     """Parse a single recognized `<DAV:propfind>` child element."""
     if child.tag == _DAV_PROPNAME:
@@ -205,7 +195,7 @@ def _parse_single_propfind_child(child: ET.Element) -> PropfindRequest:
     if child.tag == DAV_PROP:
         return PropfindRequest(
             mode=PropfindMode.PROP,
-            props=_parse_prop_tag_list(child, "DAV:prop"),
+            props=parse_prop_tag_list(child, "DAV:prop"),
         )
     raise ValueError(f"Unexpected element in DAV:propfind: {child.tag!r}")
 
@@ -239,7 +229,7 @@ def parse_propfind_request(xml_bytes: bytes) -> PropfindRequest:
         assert_empty_element(by_tag[_DAV_ALLPROP], "DAV:allprop")
         return PropfindRequest(
             mode=PropfindMode.ALLPROP,
-            props=_parse_prop_tag_list(by_tag[_DAV_INCLUDE], "DAV:include"),
+            props=parse_prop_tag_list(by_tag[_DAV_INCLUDE], "DAV:include"),
         )
     raise ValueError(
         "DAV:propfind must contain propname, allprop (with optional include), or prop"

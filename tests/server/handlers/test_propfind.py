@@ -191,7 +191,10 @@ async def test_propfind_allprop_returns_only_200_propstat(body: bytes) -> None:
             "/",
             [
                 qname(DAV, DavReport.EXPAND_PROPERTY),
+                qname(DAV, DavReport.ACL_PRINCIPAL_PROP_SET),
                 qname(DAV, DavReport.PRINCIPAL_PROPERTY_SEARCH),
+                qname(DAV, DavReport.PRINCIPAL_MATCH),
+                qname(DAV, DavReport.PRINCIPAL_SEARCH_PROPERTY_SET),
                 qname(CALDAV, CalDavReport.FREE_BUSY_QUERY),
             ],
         ),
@@ -199,7 +202,10 @@ async def test_propfind_allprop_returns_only_200_propstat(body: bytes) -> None:
             "/principals/",
             [
                 qname(DAV, DavReport.EXPAND_PROPERTY),
+                qname(DAV, DavReport.ACL_PRINCIPAL_PROP_SET),
                 qname(DAV, DavReport.PRINCIPAL_PROPERTY_SEARCH),
+                qname(DAV, DavReport.PRINCIPAL_MATCH),
+                qname(DAV, DavReport.PRINCIPAL_SEARCH_PROPERTY_SET),
                 qname(CALDAV, CalDavReport.FREE_BUSY_QUERY),
             ],
         ),
@@ -207,7 +213,10 @@ async def test_propfind_allprop_returns_only_200_propstat(body: bytes) -> None:
             "/work/",
             [
                 qname(DAV, DavReport.EXPAND_PROPERTY),
+                qname(DAV, DavReport.ACL_PRINCIPAL_PROP_SET),
                 qname(DAV, DavReport.PRINCIPAL_PROPERTY_SEARCH),
+                qname(DAV, DavReport.PRINCIPAL_MATCH),
+                qname(DAV, DavReport.PRINCIPAL_SEARCH_PROPERTY_SET),
                 qname(DAV, DavReport.SYNC_COLLECTION),
                 qname(CALDAV, CalDavReport.CALENDAR_QUERY),
                 qname(CALDAV, CalDavReport.CALENDAR_MULTIGET),
@@ -218,6 +227,7 @@ async def test_propfind_allprop_returns_only_200_propstat(body: bytes) -> None:
             "/work/ev.ics",
             [
                 qname(DAV, DavReport.EXPAND_PROPERTY),
+                qname(DAV, DavReport.ACL_PRINCIPAL_PROP_SET),
                 qname(CALDAV, CalDavReport.CALENDAR_QUERY),
                 qname(CALDAV, CalDavReport.CALENDAR_MULTIGET),
             ],

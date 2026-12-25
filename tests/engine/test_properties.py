@@ -6,8 +6,10 @@ import pytest
 
 from icaldav.engine.acl import AccessControlEntry, PrincipalMatchKind, serialize_acl
 from icaldav.engine.models import (
+    AclPrincipalPropSetQuery,
     ExpandedPropertyValue,
     ExpandPropertyQuery,
+    PrincipalMatchQuery,
     PrincipalSearchQuery,
     PropertyExpandSpec,
     PropfindMode,
@@ -15,6 +17,11 @@ from icaldav.engine.models import (
     PropfindRequest,
     SearchCriteria,
     SpecialPropertyValue,
+)
+from icaldav.engine.principal_reports import (
+    UnsupportedReportError,
+    evaluate_acl_principal_prop_set,
+    evaluate_principal_match,
 )
 from icaldav.engine.properties import (
     MAX_EXPAND_PROPERTY_EXPANSIONS,
@@ -450,7 +457,10 @@ async def test_evaluate_propfind_max_resource_size_and_prefetched_resources() ->
             200,
             [
                 PropertyTag(DAV, DavReport.EXPAND_PROPERTY),
+                PropertyTag(DAV, DavReport.ACL_PRINCIPAL_PROP_SET),
                 PropertyTag(DAV, DavReport.PRINCIPAL_PROPERTY_SEARCH),
+                PropertyTag(DAV, DavReport.PRINCIPAL_MATCH),
+                PropertyTag(DAV, DavReport.PRINCIPAL_SEARCH_PROPERTY_SET),
                 PropertyTag(CALDAV, CalDavReport.FREE_BUSY_QUERY),
             ],
         ),
@@ -459,7 +469,10 @@ async def test_evaluate_propfind_max_resource_size_and_prefetched_resources() ->
             200,
             [
                 PropertyTag(DAV, DavReport.EXPAND_PROPERTY),
+                PropertyTag(DAV, DavReport.ACL_PRINCIPAL_PROP_SET),
                 PropertyTag(DAV, DavReport.PRINCIPAL_PROPERTY_SEARCH),
+                PropertyTag(DAV, DavReport.PRINCIPAL_MATCH),
+                PropertyTag(DAV, DavReport.PRINCIPAL_SEARCH_PROPERTY_SET),
                 PropertyTag(CALDAV, CalDavReport.FREE_BUSY_QUERY),
             ],
         ),
@@ -468,6 +481,7 @@ async def test_evaluate_propfind_max_resource_size_and_prefetched_resources() ->
             200,
             [
                 PropertyTag(DAV, DavReport.EXPAND_PROPERTY),
+                PropertyTag(DAV, DavReport.ACL_PRINCIPAL_PROP_SET),
                 PropertyTag(DAV, DavReport.PRINCIPAL_PROPERTY_SEARCH),
             ],
         ),
@@ -476,7 +490,10 @@ async def test_evaluate_propfind_max_resource_size_and_prefetched_resources() ->
             200,
             [
                 PropertyTag(DAV, DavReport.EXPAND_PROPERTY),
+                PropertyTag(DAV, DavReport.ACL_PRINCIPAL_PROP_SET),
                 PropertyTag(DAV, DavReport.PRINCIPAL_PROPERTY_SEARCH),
+                PropertyTag(DAV, DavReport.PRINCIPAL_MATCH),
+                PropertyTag(DAV, DavReport.PRINCIPAL_SEARCH_PROPERTY_SET),
                 PropertyTag(CALDAV, CalDavReport.FREE_BUSY_QUERY),
                 PropertyTag(DAV, DavReport.SYNC_COLLECTION),
                 PropertyTag(CALDAV, CalDavReport.CALENDAR_QUERY),
@@ -488,6 +505,7 @@ async def test_evaluate_propfind_max_resource_size_and_prefetched_resources() ->
             200,
             [
                 PropertyTag(DAV, DavReport.EXPAND_PROPERTY),
+                PropertyTag(DAV, DavReport.ACL_PRINCIPAL_PROP_SET),
                 PropertyTag(CALDAV, CalDavReport.CALENDAR_QUERY),
                 PropertyTag(CALDAV, CalDavReport.CALENDAR_MULTIGET),
             ],
@@ -1448,6 +1466,165 @@ async def test_evaluate_propfind_root_depth1_enumerates_and_filters_reserved() -
     assert by_href["/principals/"][PropertyTag(DAV, DavProp.RESOURCETYPE)] == [
         "collection"
     ]
+
+
+async def test_evaluate_acl_principal_prop_set_non_principal_and_dedup() -> None:
+    """acl-principal-prop-set deduplicates canonical hrefs and returns 404 for non-principals."""
+    store = MemoryStore()
+    alice = PrincipalInfo(
+        user_id="alice",
+        principal_path="/principals/alice/",
+        calendar_home_path="/",
+        email="mailto:alice@example.com",
+        display_name="Alice",
+    )
+    p_store = InMemoryPrincipalStore([alice])
+    await store.create_collection("/cal")
+    await store.set_acl(
+        "/cal",
+        serialize_acl(
+            [
+                AccessControlEntry(
+                    principal_href="http://localhost/principals/alice",
+                    grant=(PropertyTag(DAV, DavPrivilege.READ),),
+                ),
+                AccessControlEntry(
+                    principal_kind=PrincipalMatchKind.PROPERTY,
+                    principal_property=PropertyTag(DAV, DavProp.OWNER),
+                    grant=(PropertyTag(DAV, DavPrivilege.READ_ACL),),
+                ),
+                AccessControlEntry(
+                    principal_href="/work/",
+                    grant=(PropertyTag(DAV, DavPrivilege.READ),),
+                ),
+            ]
+        ),
+    )
+
+    ms = await evaluate_acl_principal_prop_set(
+        store,
+        p_store,
+        AclPrincipalPropSetQuery(
+            href="/cal/",
+            props=(PropertyTag(DAV, DavProp.DISPLAYNAME),),
+            user_id="alice",
+        ),
+        owner_href="/principals/alice/",
+        origin=("http", "localhost", 80),
+    )
+    assert [(r.href, r.status_code) for r in ms.responses] == [
+        ("/principals/alice/", None),
+        ("/work/", 404),
+    ]
+    assert ms.responses[0].propstats[0].properties == {
+        PropertyTag(DAV, DavProp.DISPLAYNAME): "Alice"
+    }
+
+
+async def test_evaluate_principal_match_skips_caller_fallback_and_acl_props() -> None:
+    """principal-match never matches DAV:principal-URL on non-principals or DAV:acl, and matches dead hrefs."""
+    store = MemoryStore()
+    alice = PrincipalInfo(
+        user_id="alice",
+        principal_path="/principals/alice/",
+        calendar_home_path="/",
+        email="mailto:alice@example.com",
+        display_name="Alice",
+    )
+    bob = PrincipalInfo(
+        user_id="bob",
+        principal_path="/principals/bob/",
+        calendar_home_path="/",
+        email="mailto:bob@example.com",
+        display_name="Bob",
+    )
+    p_store = InMemoryPrincipalStore([alice, bob])
+    await store.create_collection("/cal")
+    await store.save_resource(
+        CalendarResource(
+            path=ResourcePath.parse("/cal/ev.ics"),
+            etag="e1",
+            ics_data=SAMPLE_VEVENT,
+        )
+    )
+    assignee_el = ET.Element("{urn:example}assignee")
+    ET.SubElement(assignee_el, "{DAV:}href").text = "/principals/alice/"
+    custom_tag = PropertyTag("urn:example", "assignee")
+    await store.set_properties(
+        ResourcePath.parse("/cal/ev.ics"), {custom_tag: encode_infoset(assignee_el)}
+    )
+    await store.set_acl(
+        "/cal/ev.ics",
+        serialize_acl(
+            [
+                AccessControlEntry(
+                    principal_href="/principals/alice/",
+                    grant=(PropertyTag(DAV, DavPrivilege.READ),),
+                )
+            ]
+        ),
+    )
+
+    # DAV:principal-URL on non-principal /cal/ev.ics must NOT match caller Alice.
+    ms_purl = await evaluate_principal_match(
+        store,
+        p_store,
+        PrincipalMatchQuery(
+            href="/cal/",
+            self_match=False,
+            principal_property=PropertyTag(DAV, DavProp.PRINCIPAL_URL),
+            props=None,
+            user_id="alice",
+        ),
+        owner_href="/principals/bob/",
+    )
+    assert ms_purl.responses == []
+
+    # DAV:acl must NOT match even when Alice holds DAV:read-acl.
+    ms_acl = await evaluate_principal_match(
+        store,
+        p_store,
+        PrincipalMatchQuery(
+            href="/cal/",
+            self_match=False,
+            principal_property=PropertyTag(DAV, DavProp.ACL),
+            props=None,
+            user_id="alice",
+        ),
+        owner_href="/principals/alice/",
+    )
+    assert ms_acl.responses == []
+
+    # Dead XML Infoset <DAV:href> property matches Alice.
+    ms_dead = await evaluate_principal_match(
+        store,
+        p_store,
+        PrincipalMatchQuery(
+            href="/cal/",
+            self_match=False,
+            principal_property=custom_tag,
+            props=None,
+            user_id="alice",
+        ),
+        owner_href="/principals/bob/",
+    )
+    assert [(r.href, r.status_code) for r in ms_dead.responses] == [
+        ("/cal/ev.ics", 200)
+    ]
+
+    with pytest.raises(UnsupportedReportError):
+        await evaluate_principal_match(
+            store,
+            p_store,
+            PrincipalMatchQuery(
+                href="/cal/ev.ics",
+                self_match=True,
+                principal_property=None,
+                props=None,
+                user_id="alice",
+            ),
+            owner_href="/principals/alice/",
+        )
 
 
 async def test_evaluate_propfind_root_depth1_explicit_collections_and_encoded_path(

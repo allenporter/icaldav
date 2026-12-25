@@ -1,0 +1,204 @@
+{
+  "id": "I-ACL-010",
+  "title": "DAV:principal-match REPORT Collection Matching, Group Recursion, Prop Projection, and Depth",
+  "scope": "RESOURCE",
+  "authority": "MUST",
+  "citations": [
+    {
+      "rfc": 3744,
+      "section": "9.3",
+      "line_start": 2725,
+      "line_end": 2736,
+      "quote": "The DAV:principal-match REPORT is used to identify all members (at any depth) of the collection identified by the Request-URI that are principals and that match the current user.  In particular, if the collection contains principals, the report can be used to identify all members of the collection that match the current user.  Alternatively, if the collection contains resources that have a property that identifies a principal (e.g., DAV:owner), the report can be used to identify all members of the collection whose property identifies a principal that matches the current user.  For example, this report can return all of the resources in a collection hierarchy that are owned by the current user.  Support for this report is REQUIRED."
+    },
+    {
+      "rfc": 3744,
+      "section": "9.3",
+      "line_start": 2757,
+      "line_end": 2763,
+      "quote": "This report is only defined when the Depth header has value \"0\"; other values result in a 400 (Bad Request) error response.  Note that [RFC3253], Section 3.6, states that if the Depth header is not present, it defaults to a value of \"0\".  The response body for a successful request MUST be a DAV:multistatus XML element.  In the case where there are no response elements, the returned multistatus XML element is empty."
+    },
+    {
+      "rfc": 3744,
+      "section": "9.3",
+      "line_start": 2767,
+      "line_end": 2776,
+      "quote": "The response body for a successful DAV:principal-match REPORT request MUST contain a DAV:response element for each member of the collection that matches the current user.  When the DAV:principal-property element is used, a match occurs if the current user is matched by the principal identified by the URI found in the DAV:href element of the property identified by the DAV:principal-property element.  When the DAV:self element is used in a DAV:principal-match report issued against a group, it matches the group if a member identifies the same principal as the current user."
+    },
+    {
+      "rfc": 3744,
+      "section": "9.3",
+      "line_start": 2778,
+      "line_end": 2780,
+      "quote": "If DAV:prop is specified in the request body, the properties specified in the DAV:prop element MUST be reported in the DAV:response elements."
+    }
+  ],
+  "statement": "Collections MUST advertise and support DAV:principal-match, enforce Depth: 0 (rejecting other values or invalid XML with 400), return 207 Multi-Status matching all readable members at any depth whose principal identity (for DAV:self, including recursive group membership) or named property href (for DAV:principal-property, including group-owned resources) matches the current user, emit direct 200 status responses when DAV:prop is omitted and 200/403/404 propstats when DAV:prop is present, and never leak unreadable members or forbidden properties.",
+  "rationale": "Clients use DAV:principal-match to discover the user's matching principals/groups and owned resources across collection hierarchies without leaking protected metadata or unauthorized members.",
+  "check": "principal_match_report",
+  "positive_examples": [
+    {
+      "name": "collection-advertises-and-leaf-omits-principal-match",
+      "operation": {"kind": "supported_report_set", "expected_present": true},
+      "response": {
+        "status": 207,
+        "supported_reports": ["{DAV:}expand-property", "{DAV:}principal-match"]
+      }
+    },
+    {
+      "name": "leaf-omits-principal-match-in-supported-report-set",
+      "operation": {"kind": "supported_report_set", "expected_present": false},
+      "response": {
+        "status": 207,
+        "supported_reports": ["{DAV:}expand-property", "{DAV:}acl-principal-prop-set"]
+      }
+    },
+    {
+      "name": "self-match-without-prop-returns-direct-200-statuses",
+      "operation": {
+        "kind": "match_query",
+        "expected_hrefs": ["/principals/alice/", "/principals/subteam/", "/principals/team/"],
+        "prop_requested": false
+      },
+      "response": {
+        "status": 207,
+        "entries": [
+          {"href": "/principals/alice/", "direct_statuses": [200], "has_propstats": false},
+          {"href": "/principals/subteam/", "direct_statuses": [200], "has_propstats": false},
+          {"href": "/principals/team/", "direct_statuses": [200], "has_propstats": false}
+        ]
+      }
+    },
+    {
+      "name": "principal-property-match-with-prop-returns-propstats",
+      "operation": {
+        "kind": "match_query",
+        "expected_hrefs": ["/team/ev1.ics"],
+        "prop_requested": true,
+        "expected_props_by_href": {
+          "/team/ev1.ics": {
+            "ok_props": {"{DAV:}displayname": ""},
+            "forbidden_props": ["{DAV:}acl"],
+            "missing_props": ["{urn:example}missing"]
+          }
+        }
+      },
+      "response": {
+        "status": 207,
+        "entries": [
+          {
+            "href": "/team/ev1.ics",
+            "direct_statuses": [],
+            "has_propstats": true,
+            "ok_props": {"{DAV:}displayname": ""},
+            "forbidden_props": ["{DAV:}acl"],
+            "missing_props": ["{urn:example}missing"]
+          }
+        ]
+      }
+    },
+    {
+      "name": "empty-multistatus-when-no-members-match",
+      "operation": {
+        "kind": "match_query",
+        "expected_hrefs": [],
+        "prop_requested": false
+      },
+      "response": {"status": 207, "entries": []}
+    },
+    {
+      "name": "leaf-target-rejected-with-supported-report",
+      "operation": {"kind": "unsupported_target"},
+      "response": {
+        "status": 403,
+        "body": "<D:error xmlns:D=\"DAV:\"><D:supported-report/></D:error>"
+      }
+    },
+    {
+      "name": "denied-target-rejected-403-need-privileges",
+      "operation": {"kind": "denied_target", "authenticated": true},
+      "response": {
+        "status": 403,
+        "body": "<D:error xmlns:D=\"DAV:\"><D:need-privileges><D:resource><D:href>/cal/</D:href><D:privilege><D:read/></D:privilege></D:resource></D:need-privileges></D:error>"
+      }
+    },
+    {
+      "name": "invalid-depth-or-body-rejected-400",
+      "operation": {"kind": "invalid_request"},
+      "response": {"status": 400}
+    }
+  ],
+  "negative_examples": [
+    {
+      "name": "collection-omits-principal-match",
+      "operation": {"kind": "supported_report_set", "expected_present": true},
+      "response": {"status": 207, "supported_reports": ["{DAV:}expand-property"]}
+    },
+    {
+      "name": "self-match-misses-transitive-group",
+      "operation": {
+        "kind": "match_query",
+        "expected_hrefs": ["/principals/alice/", "/principals/team/"],
+        "prop_requested": false
+      },
+      "response": {
+        "status": 207,
+        "entries": [
+          {"href": "/principals/alice/", "direct_statuses": [200], "has_propstats": false}
+        ]
+      }
+    },
+    {
+      "name": "omitted-prop-wrongly-emits-propstat",
+      "operation": {
+        "kind": "match_query",
+        "expected_hrefs": ["/principals/alice/"],
+        "prop_requested": false
+      },
+      "response": {
+        "status": 207,
+        "entries": [
+          {"href": "/principals/alice/", "direct_statuses": [], "has_propstats": true, "ok_props": {}, "forbidden_props": [], "missing_props": []}
+        ]
+      }
+    },
+    {
+      "name": "principal-property-leaks-forbidden-acl-in-200",
+      "operation": {
+        "kind": "match_query",
+        "expected_hrefs": ["/team/ev1.ics"],
+        "prop_requested": true,
+        "expected_props_by_href": {
+          "/team/ev1.ics": {
+            "ok_props": {},
+            "forbidden_props": ["{DAV:}acl"],
+            "missing_props": []
+          }
+        }
+      },
+      "response": {
+        "status": 207,
+        "entries": [
+          {
+            "href": "/team/ev1.ics",
+            "direct_statuses": [],
+            "has_propstats": true,
+            "ok_props": {"{DAV:}acl": "<D:acl/>"},
+            "forbidden_props": [],
+            "missing_props": []
+          }
+        ]
+      }
+    },
+    {
+      "name": "leaf-target-accepted-207",
+      "operation": {"kind": "unsupported_target"},
+      "response": {"status": 207}
+    },
+    {
+      "name": "non-zero-depth-accepted-207",
+      "operation": {"kind": "invalid_request"},
+      "response": {"status": 207}
+    }
+  ]
+}
