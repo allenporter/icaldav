@@ -4,12 +4,19 @@ from __future__ import annotations
 
 import gzip
 import xml.etree.ElementTree as ET
-from collections.abc import AsyncGenerator, AsyncIterator, Sequence
+from collections.abc import (
+    AsyncGenerator,
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Sequence,
+)
+from contextlib import AsyncExitStack
 from pathlib import Path
 
 import pytest
 from aiohttp import web
-from aiohttp.test_utils import TestClient
+from aiohttp.test_utils import TestClient, TestServer
 
 from icaldav.webdav.engine.acl import AccessControlEntry, serialize_acl
 from icaldav.webdav.engine.principals import WebDavPrincipal
@@ -98,6 +105,20 @@ class _ClosingTrackStore(MemoryWebDavStore):
         finally:
             self.closed_reads += 1
             await inner.aclose()
+
+
+@pytest.fixture
+async def aiohttp_client() -> AsyncGenerator[
+    Callable[[web.Application], Awaitable[TestClient]]
+]:
+    """Local `TestServer`/`TestClient` factory without requiring `pytest-aiohttp`."""
+    async with AsyncExitStack() as stack:
+
+        async def _factory(app: web.Application) -> TestClient:
+            server = await stack.enter_async_context(TestServer(app))
+            return await stack.enter_async_context(TestClient(server))
+
+        yield _factory
 
 
 def test_router_rejects_acl_store_without_principal_store() -> None:
