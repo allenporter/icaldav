@@ -13,17 +13,8 @@ from __future__ import annotations
 import re
 import xml.etree.ElementTree as ET
 from collections.abc import Sequence
-from dataclasses import dataclass, field
-from typing import NamedTuple
-from urllib.parse import unquote, urlsplit
 
-from yarl import URL
-
-from icaldav.engine.calendar_data import (
-    CalendarCompSpec,
-    CalendarDataSpec,
-    CalendarPropSpec,
-)
+from icaldav.engine.calendar_data import CalendarDataSpec
 from icaldav.engine.filter import (
     Collation,
     CompFilter,
@@ -41,9 +32,17 @@ from icaldav.engine.models import (
     ReportMultiStatus,
     ReportResource,
     SearchCriteria,
-    SyncCollectionQuery,
 )
 from icaldav.store.types import PropertyTag
+from icaldav.xml.calendar_data import (
+    MAX_CALENDAR_DATA_NODES as MAX_CALENDAR_DATA_NODES,
+)
+from icaldav.xml.calendar_data import (
+    MAX_COMP_FILTER_DEPTH as MAX_COMP_FILTER_DEPTH,
+)
+from icaldav.xml.calendar_data import (
+    parse_report_props,
+)
 from icaldav.xml.codec import (
     append_href,
     append_prop_elements,
@@ -53,13 +52,10 @@ from icaldav.xml.codec import (
     format_http_status,
     optional_single_child,
     parse_clark_tag,
-    parse_http_status,
     parse_xml,
-    require_single_child,
     serialize_xml,
-    unquote_etag,
 )
-from icaldav.xml.multistatus import RawMultiStatusResponse, parse_multistatus
+from icaldav.xml.multistatus import parse_multistatus
 from icaldav.xml.namespaces import (
     CALDAV,
     CALDAV_CALENDAR_MULTIGET,
@@ -74,27 +70,34 @@ from icaldav.xml.namespaces import (
     DAV_PROP,
     DAV_RESPONSE,
     DAV_STATUS,
-    DAV_SYNC_COLLECTION,
     DAV_SYNC_TOKEN,
-    CalDavDataTag,
     CalDavFilterTag,
     CalDavProp,
     DavProp,
     DavTag,
     qname,
 )
-
-MAX_COMP_FILTER_DEPTH = 8
-"""Maximum allowed nesting depth for recursive `<C:comp-filter>` elements."""
+from icaldav.xml.sync import (
+    SyncCollectionPage as SyncCollectionPage,
+)
+from icaldav.xml.sync import (
+    build_sync_collection_xml as build_sync_collection_xml,
+)
+from icaldav.xml.sync import (
+    parse_report_resource,
+)
+from icaldav.xml.sync import (
+    parse_sync_collection as parse_sync_collection,
+)
+from icaldav.xml.sync import (
+    parse_sync_collection_page as parse_sync_collection_page,
+)
 
 MAX_EXPAND_PROPERTY_DEPTH = 8
 """Maximum allowed nesting depth for recursive `<D:property>` elements in expand-property."""
 
 MAX_EXPAND_PROPERTY_NODES = 256
 """Maximum total `<D:property>` elements allowed in a single expand-property REPORT request."""
-
-MAX_CALENDAR_DATA_NODES = 256
-"""Maximum total `<C:comp>`/`<C:prop>`/`<C:allcomp>`/`<C:allprop>` nodes inside `<C:calendar-data>`."""
 
 DEFAULT_MAX_MULTIGET_HREFS = 1000
 """Default maximum number of direct href elements (any namespace) allowed in a calendar-multiget REPORT."""
@@ -110,21 +113,11 @@ _CALDAV_PROP_FILTER = qname(CALDAV, CalDavFilterTag.PROP_FILTER)
 _CALDAV_COMP_FILTER = qname(CALDAV, CalDavFilterTag.COMP_FILTER)
 _CALDAV_TIMEZONE = qname(CALDAV, CalDavFilterTag.TIMEZONE)
 _CALDAV_CALENDAR_DATA = qname(CALDAV, CalDavProp.CALENDAR_DATA)
-_CALDAV_DATA_COMP = qname(CALDAV, CalDavDataTag.COMP)
-_CALDAV_DATA_ALLCOMP = qname(CALDAV, CalDavDataTag.ALLCOMP)
-_CALDAV_DATA_ALLPROP = qname(CALDAV, CalDavDataTag.ALLPROP)
-_CALDAV_DATA_PROP = qname(CALDAV, CalDavDataTag.PROP)
-_CALDAV_DATA_EXPAND = qname(CALDAV, CalDavDataTag.EXPAND)
-_CALDAV_DATA_LIMIT_RECURRENCE_SET = qname(CALDAV, CalDavDataTag.LIMIT_RECURRENCE_SET)
-_CALDAV_DATA_LIMIT_FREEBUSY_SET = qname(CALDAV, CalDavDataTag.LIMIT_FREEBUSY_SET)
 
 _DAV_PROPERTY = qname(DAV, "property")
 _DAV_GETETAG = qname(DAV, DavProp.GETETAG)
 _DAV_PROPERTY_SEARCH = qname(DAV, DavTag.PROPERTY_SEARCH)
 _DAV_MATCH = qname(DAV, DavTag.MATCH)
-_DAV_SYNC_LEVEL = qname(DAV, DavTag.SYNC_LEVEL)
-_DAV_LIMIT = qname(DAV, DavTag.LIMIT)
-_DAV_NRESULTS = qname(DAV, DavTag.NRESULTS)
 
 _DAV_DISPLAYNAME_TAG = PropertyTag(DAV, DavProp.DISPLAYNAME)
 _DAV_GETETAG_TAG = PropertyTag(DAV, DavProp.GETETAG)
@@ -132,25 +125,6 @@ _DEFAULT_REPORT_PROPS: tuple[PropertyTag, ...] = (
     _DAV_GETETAG_TAG,
     PropertyTag(CALDAV, CalDavProp.CALENDAR_DATA),
 )
-
-
-@dataclass(frozen=True)
-class SyncCollectionPage:
-    """Parsed page of an RFC 6578 sync-collection 207 Multi-Status response.
-
-    Attributes:
-        resources: Changed resources returned with a 200 propstat status.
-        sync_token: Server-returned DAV:sync-token URI, or None if absent/empty.
-        has_more: True when the response includes a 507 Insufficient Storage
-            truncation entry for the collection request-URI (RFC 6578 §3.6).
-        deleted_hrefs: Removed member hrefs returned with a direct 404 status
-            and no propstat element (RFC 6578 §3.2).
-    """
-
-    resources: list[ReportResource]
-    sync_token: str | None
-    has_more: bool
-    deleted_hrefs: list[str] = field(default_factory=list)
 
 
 def _parse_text_match(elem: ET.Element) -> TextMatch:
@@ -199,12 +173,12 @@ def _parse_prop_filter(elem: ET.Element) -> PropFilter:
         is not None
     )
     tr_elem = optional_single_child(elem, _CALDAV_TIME_RANGE, "CALDAV:time-range")
-    tm_elem = optional_single_child(elem, _CALDAV_TEXT_MATCH, "CALDAV:text-match")
     time_range = (
         TimeRange(start=tr_elem.get("start"), end=tr_elem.get("end"))
         if tr_elem is not None
         else None
     )
+    tm_elem = optional_single_child(elem, _CALDAV_TEXT_MATCH, "CALDAV:text-match")
     text_match = _parse_text_match(tm_elem) if tm_elem is not None else None
     param_filters = [
         _parse_param_filter(child)
@@ -228,7 +202,7 @@ def _parse_prop_filter(elem: ET.Element) -> PropFilter:
 
 
 def _parse_comp_filter(elem: ET.Element, *, _depth: int = 1) -> CompFilter:
-    """Recursively parse a <C:comp-filter> element into a CompFilter dataclass."""
+    """Parse a <C:comp-filter> element recursively into a CompFilter dataclass."""
     if _depth > MAX_COMP_FILTER_DEPTH:
         raise ValueError(
             f"CALDAV:comp-filter nesting depth exceeds limit of {MAX_COMP_FILTER_DEPTH}"
@@ -269,275 +243,6 @@ def _parse_comp_filter(elem: ET.Element, *, _depth: int = 1) -> CompFilter:
     )
 
 
-def _assert_empty_data_elem(elem: ET.Element, label: str) -> None:
-    if len(elem) != 0 or (elem.text and elem.text.strip()):
-        raise ValueError(f"{label} must be empty")
-
-
-def _parse_required_data_range(elem: ET.Element, label: str) -> TimeRange:
-    _assert_empty_data_elem(elem, label)
-    start = (elem.get("start") or "").strip()
-    end = (elem.get("end") or "").strip()
-    if not start or not end:
-        raise ValueError(f"{label} requires non-empty 'start' and 'end' attributes")
-    return TimeRange(start=start, end=end)
-
-
-def _parse_calendar_prop_spec(elem: ET.Element) -> CalendarPropSpec:
-    _assert_empty_data_elem(elem, "CALDAV:prop")
-    name = (elem.get("name") or "").strip()
-    if not name:
-        raise ValueError("CALDAV:prop missing required 'name' attribute")
-    novalue_raw = elem.get("novalue", "no")
-    if novalue_raw not in ("yes", "no"):
-        raise ValueError(
-            f"CALDAV:prop novalue must be 'yes' or 'no', got {novalue_raw!r}"
-        )
-    return CalendarPropSpec(name=name, novalue=(novalue_raw == "yes"))
-
-
-@dataclass
-class _CompSpecBuilder:
-    """Mutable O(N) accumulator for merging duplicate `<CALDAV:comp>` elements."""
-
-    name: str
-    is_empty: bool = True
-    all_prop: bool = False
-    props: dict[str, CalendarPropSpec] = field(default_factory=dict)
-    all_comp: bool = False
-    comps: dict[str, _CompSpecBuilder] = field(default_factory=dict)
-
-    def freeze(self) -> CalendarCompSpec:
-        if self.is_empty:
-            return CalendarCompSpec(name=self.name)
-        return CalendarCompSpec(
-            name=self.name,
-            all_prop=self.all_prop,
-            props=tuple(self.props.values()),
-            all_comp=self.all_comp,
-            comps=tuple(child.freeze() for child in self.comps.values()),
-        )
-
-    def merge(self, other: _CompSpecBuilder) -> None:
-        if self.is_empty or other.is_empty:
-            self.is_empty = True
-            self.all_prop = False
-            self.props.clear()
-            self.all_comp = False
-            self.comps.clear()
-            return
-        if (self.all_prop and other.props) or (other.all_prop and self.props):
-            raise ValueError(
-                f"CALDAV:comp {other.name!r} cannot combine allprop with prop"
-            )
-        if (self.all_comp and other.comps) or (other.all_comp and self.comps):
-            raise ValueError(
-                f"CALDAV:comp {other.name!r} cannot combine allcomp with comp"
-            )
-        self.all_prop = self.all_prop or other.all_prop
-        for key, prop in other.props.items():
-            prev = self.props.get(key)
-            # If any duplicate requests full value, return the value.
-            self.props[key] = (
-                CalendarPropSpec(
-                    name=prev.name, novalue=(prev.novalue and prop.novalue)
-                )
-                if prev is not None
-                else prop
-            )
-        self.all_comp = self.all_comp or other.all_comp
-        for key, child in other.comps.items():
-            if key in self.comps:
-                self.comps[key].merge(child)
-            else:
-                self.comps[key] = child
-
-
-def _count_data_node(node_count: list[int]) -> None:
-    node_count[0] += 1
-    if node_count[0] > MAX_CALENDAR_DATA_NODES:
-        raise ValueError(
-            f"CALDAV:calendar-data element count exceeds limit of {MAX_CALENDAR_DATA_NODES}"
-        )
-
-
-def _add_prop_to_builder(
-    builder: _CompSpecBuilder, child: ET.Element, node_count: list[int]
-) -> None:
-    _count_data_node(node_count)
-    spec = _parse_calendar_prop_spec(child)
-    if builder.all_prop:
-        raise ValueError("CALDAV:comp cannot combine allprop with prop")
-    builder.is_empty = False
-    key = spec.name.upper()
-    prev = builder.props.get(key)
-    builder.props[key] = (
-        CalendarPropSpec(name=prev.name, novalue=(prev.novalue and spec.novalue))
-        if prev is not None
-        else spec
-    )
-
-
-def _set_builder_wildcard(
-    builder: _CompSpecBuilder,
-    child: ET.Element,
-    label: str,
-    node_count: list[int],
-    *,
-    is_prop: bool,
-) -> None:
-    _count_data_node(node_count)
-    _assert_empty_data_elem(child, f"CALDAV:{label}")
-    if is_prop:
-        if builder.all_prop:
-            raise ValueError("CALDAV:comp allows at most one allprop element")
-        if builder.props:
-            raise ValueError("CALDAV:comp cannot combine allprop with prop")
-        builder.all_prop = True
-    else:
-        if builder.all_comp:
-            raise ValueError("CALDAV:comp allows at most one allcomp element")
-        if builder.comps:
-            raise ValueError("CALDAV:comp cannot combine allcomp with comp")
-        builder.all_comp = True
-    builder.is_empty = False
-
-
-def _add_nested_comp_to_builder(
-    builder: _CompSpecBuilder,
-    child: ET.Element,
-    depth: int,
-    node_count: list[int],
-) -> None:
-    if builder.all_comp:
-        raise ValueError("CALDAV:comp cannot combine allcomp with comp")
-    builder.is_empty = False
-    nested = _parse_calendar_comp_builder(child, depth + 1, node_count)
-    key = nested.name.upper()
-    if key in builder.comps:
-        builder.comps[key].merge(nested)
-    else:
-        builder.comps[key] = nested
-
-
-def _add_comp_child_to_builder(
-    builder: _CompSpecBuilder,
-    child: ET.Element,
-    depth: int,
-    node_count: list[int],
-) -> None:
-    if child.tag == _CALDAV_DATA_ALLPROP:
-        _set_builder_wildcard(builder, child, "allprop", node_count, is_prop=True)
-    elif child.tag == _CALDAV_DATA_ALLCOMP:
-        _set_builder_wildcard(builder, child, "allcomp", node_count, is_prop=False)
-    elif child.tag == _CALDAV_DATA_PROP:
-        _add_prop_to_builder(builder, child, node_count)
-    elif child.tag == _CALDAV_DATA_COMP:
-        _add_nested_comp_to_builder(builder, child, depth, node_count)
-    else:
-        raise ValueError(f"Unexpected child element inside CALDAV:comp: {child.tag!r}")
-
-
-def _parse_calendar_comp_builder(
-    elem: ET.Element, depth: int, node_count: list[int]
-) -> _CompSpecBuilder:
-    if depth > MAX_COMP_FILTER_DEPTH:
-        raise ValueError(
-            f"CALDAV:comp nesting depth exceeds limit of {MAX_COMP_FILTER_DEPTH}"
-        )
-    _count_data_node(node_count)
-    assert_element_only(elem, "CALDAV:comp")
-    name = (elem.get("name") or "").strip()
-    if not name:
-        raise ValueError("CALDAV:comp missing required 'name' attribute")
-    builder = _CompSpecBuilder(name=name)
-    for child in elem:
-        _add_comp_child_to_builder(builder, child, depth, node_count)
-    return builder
-
-
-def _parse_calendar_comp_spec(elem: ET.Element) -> CalendarCompSpec:
-    return _parse_calendar_comp_builder(elem, 1, [0]).freeze()
-
-
-def _set_unique_data_child[T](current: T | None, value: T, label: str) -> T:
-    if current is not None:
-        raise ValueError(f"CALDAV:calendar-data allows at most one {label} element")
-    return value
-
-
-def _parse_calendar_data_spec(elem: ET.Element) -> CalendarDataSpec:
-    """Parse partial-retrieval directives inside `<CALDAV:calendar-data>` (RFC 4791 §9.6)."""
-    assert_element_only(elem, "CALDAV:calendar-data")
-    comp: CalendarCompSpec | None = None
-    expand: TimeRange | None = None
-    limit_recur: TimeRange | None = None
-    limit_fb: TimeRange | None = None
-
-    for child in elem:
-        if child.tag == _CALDAV_DATA_COMP:
-            comp = _set_unique_data_child(
-                comp, _parse_calendar_comp_spec(child), "comp"
-            )
-        elif child.tag == _CALDAV_DATA_EXPAND:
-            expand = _set_unique_data_child(
-                expand, _parse_required_data_range(child, "CALDAV:expand"), "expand"
-            )
-        elif child.tag == _CALDAV_DATA_LIMIT_RECURRENCE_SET:
-            limit_recur = _set_unique_data_child(
-                limit_recur,
-                _parse_required_data_range(child, "CALDAV:limit-recurrence-set"),
-                "limit-recurrence-set",
-            )
-        elif child.tag == _CALDAV_DATA_LIMIT_FREEBUSY_SET:
-            limit_fb = _set_unique_data_child(
-                limit_fb,
-                _parse_required_data_range(child, "CALDAV:limit-freebusy-set"),
-                "limit-freebusy-set",
-            )
-        else:
-            raise ValueError(
-                f"Unexpected child element inside CALDAV:calendar-data: {child.tag!r}"
-            )
-
-    if expand is not None and limit_recur is not None:
-        raise ValueError(
-            "CALDAV:calendar-data cannot combine expand with limit-recurrence-set"
-        )
-    return CalendarDataSpec(
-        comp=comp,
-        expand=expand,
-        limit_recurrence_set=limit_recur,
-        limit_freebusy_set=limit_fb,
-    )
-
-
-def _parse_report_props(
-    prop_elem: ET.Element,
-) -> tuple[list[PropertyTag], CalendarDataSpec | None]:
-    """Extract property tags and optional `<CALDAV:calendar-data>` spec from `<DAV:prop>`."""
-    tags: list[PropertyTag] = []
-    cal_data_spec: CalendarDataSpec | None = None
-    seen_cal_data = False
-    for child in prop_elem:
-        tags.append(parse_clark_tag(child.tag))
-        if child.tag == _CALDAV_CALENDAR_DATA:
-            if seen_cal_data:
-                raise ValueError(
-                    "DAV:prop allows at most one CALDAV:calendar-data element"
-                )
-            seen_cal_data = True
-            spec = _parse_calendar_data_spec(child)
-            if not spec.is_empty:
-                cal_data_spec = spec
-    return tags, cal_data_spec
-
-
-def _parse_props(prop_elem: ET.Element) -> list[PropertyTag]:
-    """Extract namespace-qualified PropertyTag items from a `<DAV:prop>` element."""
-    return [parse_clark_tag(child.tag) for child in prop_elem]
-
-
 def parse_calendar_query(xml_bytes: bytes) -> CalendarQuery:
     """Parse a <C:calendar-query> REPORT request XML body into a CalendarQuery IR object."""
     root = parse_xml(xml_bytes, expected_root=CALDAV_CALENDAR_QUERY)
@@ -546,7 +251,7 @@ def parse_calendar_query(xml_bytes: bytes) -> CalendarQuery:
     props: list[PropertyTag] = []
     cal_data_spec: CalendarDataSpec | None = None
     if prop_elem is not None:
-        props, cal_data_spec = _parse_report_props(prop_elem)
+        props, cal_data_spec = parse_report_props(prop_elem)
 
     comp_filter: CompFilter | None = None
     filter_elem = optional_single_child(root, _CALDAV_FILTER, "CALDAV:filter")
@@ -602,7 +307,7 @@ def _parse_calendar_multiget_elements(
     props: list[PropertyTag] = []
     cal_data_spec: CalendarDataSpec | None = None
     if prop_elem is not None:
-        props, cal_data_spec = _parse_report_props(prop_elem)
+        props, cal_data_spec = parse_report_props(prop_elem)
 
     hrefs: list[str] = []
     href_count = 0
@@ -733,22 +438,6 @@ def build_principal_property_search_xml(
     return serialize_xml(root)
 
 
-def build_sync_collection_xml(
-    sync_token: str = "",
-    limit: int | None = None,
-    sync_level: str = "1",
-) -> bytes:
-    """Build a <DAV:sync-collection> REPORT request XML body (RFC 6578 §3)."""
-    root = ET.Element(DAV_SYNC_COLLECTION)
-    ET.SubElement(root, DAV_SYNC_TOKEN).text = sync_token
-    ET.SubElement(root, _DAV_SYNC_LEVEL).text = sync_level
-    if limit is not None:
-        limit_elem = ET.SubElement(root, _DAV_LIMIT)
-        ET.SubElement(limit_elem, _DAV_NRESULTS).text = str(limit)
-    append_prop_elements(root, (_DAV_GETETAG_TAG,))
-    return serialize_xml(root)
-
-
 def _parse_search_criterion(criterion_elem: ET.Element) -> SearchCriteria | None:
     prop_tag: PropertyTag | None = None
     match_str = ""
@@ -853,47 +542,13 @@ def parse_principal_property_search(xml_bytes: bytes) -> PrincipalSearchQuery:
     props: list[PropertyTag] = []
     for child in root:
         if child.tag == DAV_PROP:
-            props = _parse_props(child)
+            props = [parse_clark_tag(p.tag) for p in child]
         elif child.tag == _DAV_PROPERTY_SEARCH:
             crit = _parse_search_criterion(child)
             if crit is not None:
                 criteria.append(crit)
 
     return PrincipalSearchQuery(criteria=criteria, props=props)
-
-
-def _parse_sync_limit(limit_elem: ET.Element) -> int:
-    """Parse <DAV:limit><DAV:nresults> into a positive ASCII integer (RFC 5323 §5.17)."""
-    nresults_elem = require_single_child(
-        limit_elem, _DAV_NRESULTS, "DAV:nresults", parent_label="DAV:limit"
-    )
-    raw = (nresults_elem.text or "").strip()
-    if not raw or not raw.isascii() or not raw.isdigit():
-        raise ValueError(f"Invalid DAV:nresults value: {raw!r}")
-    value = int(raw)
-    if value <= 0:
-        raise ValueError(f"DAV:nresults must be positive, got {value}")
-    return value
-
-
-def parse_sync_collection(xml_bytes: bytes) -> SyncCollectionQuery:
-    """Parse a <DAV:sync-collection> REPORT request XML body into a SyncCollectionQuery IR object."""
-    root = parse_xml(xml_bytes, expected_root=DAV_SYNC_COLLECTION)
-    token_elem = require_single_child(
-        root, DAV_SYNC_TOKEN, "DAV:sync-token", parent_label="DAV:sync-collection"
-    )
-    level_elem = require_single_child(
-        root, _DAV_SYNC_LEVEL, "DAV:sync-level", parent_label="DAV:sync-collection"
-    )
-    require_single_child(root, DAV_PROP, "DAV:prop", parent_label="DAV:sync-collection")
-    limit_elem = optional_single_child(root, _DAV_LIMIT, "DAV:limit")
-    limit = _parse_sync_limit(limit_elem) if limit_elem is not None else None
-
-    return SyncCollectionQuery(
-        sync_token=(token_elem.text or "").strip(),
-        sync_level=(level_elem.text or "").strip(),
-        limit=limit,
-    )
 
 
 def build_report_response(multistatus: ReportMultiStatus) -> bytes:
@@ -932,216 +587,11 @@ def build_report_response(multistatus: ReportMultiStatus) -> bytes:
     return serialize_xml(root)
 
 
-def _extract_report_props(
-    ps_prop: ET.Element,
-    etag: str,
-    ics_data: str | None,
-) -> tuple[str, str | None]:
-    """Extract `DAV:getetag` and `CALDAV:calendar-data` values from a 200 `<DAV:prop>` element."""
-    for prop_child in ps_prop:
-        if prop_child.tag == _DAV_GETETAG and prop_child.text:
-            etag = unquote_etag(prop_child.text)
-        elif prop_child.tag == _CALDAV_CALENDAR_DATA:
-            ics_data = prop_child.text or ""
-    return etag, ics_data
-
-
-def _parse_report_resource(resp: RawMultiStatusResponse) -> ReportResource | None:
-    """Adapt a `RawMultiStatusResponse` into a `ReportResource` if it has a 200 propstat."""
-    href = resp.href
-    if not href:
-        return None
-    etag = ""
-    ics_data: str | None = None
-    is_ok = False
-    for ps in resp.propstats:
-        if ps.status_code(default=0) == 200:
-            is_ok = True
-            for prop_elem in ps.props:
-                etag, ics_data = _extract_report_props(prop_elem, etag, ics_data)
-    return ReportResource(href=href, etag=etag, ics_data=ics_data) if is_ok else None
-
-
 def parse_report_response(xml_bytes: bytes) -> list[ReportResource]:
     """Parse a 207 Multi-Status XML response from a REPORT request."""
     multistatus = parse_multistatus(xml_bytes)
     return [
         resource
         for resp in multistatus.responses
-        if (resource := _parse_report_resource(resp)) is not None
+        if (resource := parse_report_resource(resp)) is not None
     ]
-
-
-class _HrefTarget(NamedTuple):
-    scheme: str | None
-    host: str | None
-    port: int | None
-    path: str
-
-
-def _parse_href_target(raw: str) -> _HrefTarget | None:
-    """Parse an href or URL into a canonical `_HrefTarget`, or None if empty/invalid."""
-    cleaned = raw.strip()
-    if not cleaned:
-        return None
-    try:
-        parsed = URL(cleaned)
-    except ValueError:
-        return None
-    has_origin = bool(parsed.scheme or parsed.host)
-    path = parsed.raw_path
-    if not path.startswith("/"):
-        path = f"/{path}"
-    return _HrefTarget(
-        scheme=parsed.scheme if has_origin else None,
-        host=(parsed.host or "") if has_origin else None,
-        port=parsed.port if has_origin else None,
-        path=path.rstrip("/") or "/",
-    )
-
-
-def _origin_matches(href: _HrefTarget, expected: _HrefTarget) -> bool:
-    """Return True when `href` has an origin compatible with `expected`."""
-    href_has_origin = href.scheme is not None or href.host is not None
-    exp_has_origin = expected.scheme is not None or expected.host is not None
-    if href_has_origin and exp_has_origin:
-        return (href.scheme, href.host, href.port) == (
-            expected.scheme,
-            expected.host,
-            expected.port,
-        )
-    # Reject scheme-relative authority hrefs like `//work/` against a path-only target.
-    return not (href_has_origin and href.scheme == "")
-
-
-def _href_matches_target(href: _HrefTarget, expected: _HrefTarget) -> bool:
-    """Return True when `href` matches `expected` path and compatible origin."""
-    return href.path == expected.path and _origin_matches(href, expected)
-
-
-def _matches_truncation_hrefs(
-    hrefs: Sequence[str], expected_target: _HrefTarget | None
-) -> bool:
-    """Return True if any non-empty href in a 507 response matches `expected_target`."""
-    parsed = [t for h in hrefs if (t := _parse_href_target(h)) is not None]
-    if not parsed:
-        return False
-    if expected_target is None:
-        return True
-    return any(_href_matches_target(t, expected_target) for t in parsed)
-
-
-def _is_valid_tombstone_path(cleaned: str) -> bool:
-    """Return True if `cleaned` has a rooted, traversal-free, query/fragment-free path."""
-    if any(ord(c) < 0x20 or ord(c) == 0x7F or c in "\\?#" for c in cleaned):
-        return False
-    try:
-        raw_path = urlsplit(cleaned).path
-    except ValueError:
-        return False
-    if not raw_path.startswith("/"):
-        return False
-    trimmed = raw_path.rstrip("/")
-    if not trimmed:
-        return True
-    for raw_seg in trimmed.split("/")[1:]:
-        seg = unquote(raw_seg)
-        if seg in ("", ".", "..") or "/" in seg or "\\" in seg:
-            return False
-    return True
-
-
-def _is_deleted_href_allowed(href: str, expected_target: _HrefTarget | None) -> bool:
-    """Return True if a direct 404 tombstone `href` is safe and scoped to `expected_target`."""
-    cleaned = href.strip()
-    if not _is_valid_tombstone_path(cleaned):
-        return False
-    target = _parse_href_target(cleaned)
-    if target is None or target.scheme == "":
-        return False
-    if expected_target is None:
-        return True
-    exp_has_origin = (
-        expected_target.scheme is not None or expected_target.host is not None
-    )
-    target_has_origin = target.scheme is not None or target.host is not None
-    if not exp_has_origin and target_has_origin:
-        return False
-    if not _origin_matches(target, expected_target):
-        return False
-    prefix = "/" if expected_target.path == "/" else f"{expected_target.path}/"
-    return target.path.startswith(prefix) and target.path != expected_target.path
-
-
-def _parse_deleted_hrefs(
-    resp: RawMultiStatusResponse,
-    expected_target: _HrefTarget | None,
-) -> list[str]:
-    """Return valid scoped hrefs if `resp` is a direct 404 tombstone entry (RFC 6578 §3.2)."""
-    if resp.propstats or [
-        parse_http_status(t, default=0) for t in resp.status_texts
-    ] != [404]:
-        return []
-    return [
-        href for href in resp.hrefs if _is_deleted_href_allowed(href, expected_target)
-    ]
-
-
-def _is_truncated_response(
-    resp: RawMultiStatusResponse,
-    expected_target: _HrefTarget | None,
-) -> bool:
-    """Return True if `resp` is a direct 507 truncation entry matching `expected_target`."""
-    return (
-        not resp.propstats
-        and [parse_http_status(t, default=0) for t in resp.status_texts] == [507]
-        and _matches_truncation_hrefs(resp.hrefs, expected_target)
-    )
-
-
-def parse_sync_collection_page(
-    xml_bytes: bytes,
-    *,
-    collection_url: str | None = None,
-) -> SyncCollectionPage:
-    """Parse a 207 Multi-Status XML page from an RFC 6578 sync-collection REPORT.
-
-    Direct 404 `<DAV:response>` entries without `<DAV:propstat>` are collected
-    in `deleted_hrefs`; `<DAV:propstat>` 404s indicate missing properties and
-    are never treated as deletions (RFC 6578 §3.2).
-
-    When `collection_url` is provided, direct 507 entries must match its path
-    and compatible origin, and direct 404 tombstones must be rooted,
-    traversal-free paths strictly beneath `collection_url` with a compatible
-    origin. When omitted, any rooted, traversal-free direct 404 (excluding
-    scheme-relative authority URLs) or parseable direct 507 entry is accepted.
-    """
-    multistatus = parse_multistatus(xml_bytes)
-    expected_target = (
-        _parse_href_target(collection_url) if collection_url is not None else None
-    )
-    can_match_collection = collection_url is None or expected_target is not None
-    resources: list[ReportResource] = []
-    deleted_hrefs: list[str] = []
-    has_more = False
-
-    for resp in multistatus.responses:
-        if (resource := _parse_report_resource(resp)) is not None:
-            resources.append(resource)
-        elif can_match_collection and (
-            tombstones := _parse_deleted_hrefs(resp, expected_target)
-        ):
-            deleted_hrefs.extend(tombstones)
-        elif (
-            can_match_collection
-            and not has_more
-            and _is_truncated_response(resp, expected_target)
-        ):
-            has_more = True
-
-    return SyncCollectionPage(
-        resources=resources,
-        sync_token=multistatus.sync_token,
-        has_more=has_more,
-        deleted_hrefs=deleted_hrefs,
-    )

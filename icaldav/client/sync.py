@@ -197,9 +197,10 @@ class CalDavSyncManager:
             stored_token = (
                 await self.store.get_sync_token(self.collection_path) or ""
             ).strip()
-            page = await self._fetch_sync_collection(stored_token)
-            if page is not None:
-                return await self._apply_sync_collection(stored_token, page)
+            fetched = await self._fetch_sync_collection(stored_token)
+            if fetched is not None:
+                effective_token, page = fetched
+                return await self._apply_sync_collection(effective_token, page)
 
         return await self._sync_via_etag_diff()
 
@@ -280,31 +281,28 @@ class CalDavSyncManager:
             raise
         return deleted
 
-    async def _fetch_sync_collection(
-        self, stored_token: str
-    ) -> SyncCollectionPage | None:
-        """Fetch sync-collection changes, returning None when ETag-diff fallback applies."""
+    async def _try_sync_collection(
+        self, sync_token: str
+    ) -> tuple[SyncCollectionPage | None, CalDavPreconditionError | None]:
+        """Attempt one sync-collection call, returning `(page, precondition_err)` or `(None, None)` on fallback."""
         try:
-            return await self.client.sync_collection(
-                self.collection_url, sync_token=stored_token, auto_paginate=True
+            page = await self.client.sync_collection(
+                self.collection_url, sync_token=sync_token, auto_paginate=True
             )
         except CalDavAuthError:
             raise
         except CalDavPreconditionError as err:
             _LOGGER.debug(
-                "RFC 6578 sync-collection precondition failed (%s); falling back to ETag diff",
+                "RFC 6578 sync-collection precondition failed (%s)",
                 err,
             )
-            # Clear immediately only when the server confirmed the stored token is invalid.
-            if stored_token and DAV_VALID_SYNC_TOKEN in err.conditions:
-                await self.store.set_sync_token(self.collection_path, None)
-            return None
+            return None, err
         except CalDavError as err:
             _LOGGER.debug(
                 "RFC 6578 sync-collection failed or unsupported (%s); falling back to ETag diff",
                 err,
             )
-            return None
+            return None, None
         except aiohttp.ClientResponseError as err:
             if err.status not in _SYNC_FALLBACK_STATUSES:
                 raise
@@ -312,7 +310,23 @@ class CalDavSyncManager:
                 "RFC 6578 sync-collection returned HTTP %s; falling back to ETag diff",
                 err.status,
             )
-            return None
+            return None, None
+        return page, None
+
+    async def _fetch_sync_collection(
+        self, stored_token: str
+    ) -> tuple[str, SyncCollectionPage] | None:
+        """Fetch sync-collection changes, retrying with empty token on DAV:valid-sync-token."""
+        page, err = await self._try_sync_collection(stored_token)
+        if page is not None:
+            return stored_token, page
+        if stored_token and err is not None and DAV_VALID_SYNC_TOKEN in err.conditions:
+            # RFC 6578 §3.1/§3.2: clear invalidated token and retry full sync with empty token.
+            await self.store.set_sync_token(self.collection_path, None)
+            retry_page, _ = await self._try_sync_collection("")
+            if retry_page is not None:
+                return "", retry_page
+        return None
 
     async def _apply_sync_collection(
         self, stored_token: str, page: SyncCollectionPage

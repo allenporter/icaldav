@@ -321,19 +321,24 @@ class LockHandler:
         try:
             async with self.ctx.locks.lock(target.lock_key):
                 lock = await self.ctx.store.get_lock(token)
+                # RFC 3744 §3.5: the lock creator may always UNLOCK their own lock;
+                # everyone else (and anonymous locks) must hold DAV:unlock privilege.
+                if lock is not None and (
+                    lock.creator_user_id is None or caller != lock.creator_user_id
+                ):
+                    await check_privileges(
+                        request,
+                        self.ctx,
+                        [(target.href, PropertyTag(DAV, DavPrivilege.UNLOCK))],
+                    )
+                await evaluate_if_header(
+                    request, self.ctx, target.href, authorized_paths=()
+                )
                 if lock is None or not lock_covers_path(lock, target.norm_path):
                     return _with_no_cache(
                         dav_error_response(
                             DAV, "lock-token-matches-request-uri", status=409
                         )
-                    )
-                # RFC 3744 §3.5: the lock creator may always UNLOCK their own lock;
-                # everyone else (and anonymous locks) must hold DAV:unlock privilege.
-                if lock.creator_user_id is None or caller != lock.creator_user_id:
-                    await check_privileges(
-                        request,
-                        self.ctx,
-                        [(target.href, PropertyTag(DAV, DavPrivilege.UNLOCK))],
                     )
                 if not await self.ctx.store.delete_lock(token, target.norm_path):
                     return _with_no_cache(

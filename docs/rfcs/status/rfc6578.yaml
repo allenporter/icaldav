@@ -12,10 +12,10 @@ sections:
     requirements:
       - id: "REQ-6578-3.2-1"
         summary: "Must parse <DAV:sync-collection> REPORT request containing <DAV:sync-token>, <DAV:sync-level>, and <DAV:prop>, and enforce Depth:0 and valid sync tokens."
-        status: "partially_implemented"
-        maturity: "prototype"
-        invariants: ["I-SYNC-004", "I-QUERY-010"]
-        details: "parse_sync_collection validates required elements and optional limit and ReportHandler enforces Depth:0, sync-level '1'/'infinite', 404 on missing collections/principals, 403 <D:supported-report/> on root '/', '/principals/', mapped principal URLs, and ordinary collections, and collection-scoped valid-sync-token errors; however <DAV:prop> requested property selection is currently ignored (always emitting getetag + calendar-data)."
+        status: "implemented"
+        maturity: "production_grade"
+        invariants: ["I-SYNC-004", "I-SYNC-009", "I-QUERY-010"]
+        details: "parse_sync_collection validates required elements, element-only/PCDATA rules, optional limit, and requested <DAV:prop>/<CALDAV:calendar-data> directives; handle_sync_collection and evaluate_sync_collection enforce Depth:0, sync-level '1'/'infinite', 404 on missing collections/principals, 403 <D:supported-report/> on root '/', '/principals/', mapped principal URLs, and ordinary collections, collection-scoped valid-sync-token errors, and full per-member requested <DAV:prop> evaluation (200 matching props, partial <CALDAV:calendar-data> projection, per-property 403/404 propstat blocks, and single 200 empty <D:prop/> for empty property lists); verified by I-SYNC-004, I-SYNC-009, and I-QUERY-010."
 
       - id: "REQ-6578-3.2-2"
         summary: "Must return 207 Multi-Status XML response containing updated resource ETags and a valid URI sync-token."
@@ -40,9 +40,10 @@ sections:
 
       - id: "REQ-6578-3.2-5"
         summary: "Client distinguishes DAV:valid-sync-token / DAV:supported-report errors from auth failures and falls back cleanly on unsupported sync-collection responses."
-        status: "partially_implemented"
-        maturity: "prototype"
-        details: "CalDavClient inspects bounded 403/409/412 <DAV:error> bodies on sync-collection responses (skipping 403 with WWW-Authenticate or DAV:need-privileges) and raises CalDavPreconditionError for DAV:valid-sync-token (RFC 6578 §3.2) and top-level DAV:supported-report (RFC 3253 §3.6); CalDavSyncManager._fetch_sync_collection propagates CalDavAuthError and transient HTTP errors, clears a non-empty stored token immediately only on DAV:valid-sync-token, and falls back to ETag diffing on CalDavError or HTTP 400/404/405/409/412/501. Empty-token sync-collection retry on DAV:valid-sync-token (§3.1/§3.2) is deferred (no tracking issue yet)."
+        status: "implemented"
+        maturity: "production_grade"
+        invariants: ["I-SYNC-010"]
+        details: "CalDavClient inspects bounded 403/409/412 <DAV:error> bodies on sync-collection responses (skipping 403 with WWW-Authenticate or DAV:need-privileges) and raises CalDavPreconditionError for DAV:valid-sync-token (RFC 6578 §3.2) and top-level DAV:supported-report (RFC 3253 §3.6); CalDavSyncManager._fetch_sync_collection propagates CalDavAuthError and transient HTTP errors, clears a non-empty stored token and performs a bounded one-shot empty-token sync-collection retry on DAV:valid-sync-token (passing effective token '' to _apply_sync_collection so RFC 6578 §3.4 stale-entry pruning runs while skipping unchanged cached ETags), and falls back cleanly to ETag diffing if the retry also fails or on DAV:supported-report / HTTP 400/404/405/409/412/501; verified by I-SYNC-010."
 
   - id: "3.3"
     title: "Depth Behavior"
@@ -107,7 +108,7 @@ sections:
     requirements:
       - id: "REQ-6578-5-1"
         summary: "Must support DAV:sync-token state token evaluation inside WebDAV If conditional headers."
-        status: "partially_implemented"
-        maturity: "prototype"
+        status: "implemented"
+        maturity: "production_grade"
         invariants: ["I-SYNC-006"]
-        details: "If header evaluation (icaldav/engine/if_header.py and icaldav/server/locks.py) loads DAV:sync-token into state_tokens for calendar collections (gated on DAV:read to prevent token oracles via BIND/UNBIND/WRITE_* without READ, excluding ordinary MKCOL collections, root, principals, and leaf resources) across GET, HEAD, PUT, DELETE, COPY, MOVE, PROPPATCH, MKCOL, MKCALENDAR, and LOCK create; verified by I-SYNC-006. Omitted methods (PROPFIND, REPORT, ACL, OPTIONS, UNLOCK, and LOCK refresh) remain tracked under REQ-4918-10.4-1 (no tracking issue yet)."
+        details: "If header evaluation (icaldav/engine/if_header.py and icaldav/server/locks.py) loads DAV:sync-token into state_tokens for calendar collections (gated on DAV:read to prevent token oracles via BIND/UNBIND/WRITE_*/ACL without READ, excluding ordinary MKCOL collections, root, principals, and leaf resources) across GET, HEAD, PUT, DELETE, COPY, MOVE, PROPPATCH, MKCOL, MKCALENDAR, LOCK create, PROPFIND, all REPORT variants, ACL, and UNLOCK. LOCK refresh stays scoped to RFC 4918 §9.10.2 single lock-token If selectors (412 lock-token-matches-request-uri / 400 multi-condition) and OPTIONS stays stateless capability discovery (RFC 4918 §10.1, RFC 9110 §9.3.7/§13.2.2); verified by I-SYNC-006."

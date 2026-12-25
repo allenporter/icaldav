@@ -1012,6 +1012,253 @@ def _check_sync_client_truncation_handling(
     return violations
 
 
+def _check_sync_props_entry_sets(
+    href: str, spec: dict[str, Any], entry: dict[str, Any]
+) -> list[str]:
+    """Check 200/403/404 property sets on a changed sync-collection entry."""
+    violations: list[str] = []
+    if entry.get("ok_props") != spec.get("expected_200_props"):
+        violations.append(
+            f"200 OK props mismatch on {href!r}: expected {spec.get('expected_200_props')!r}, got {entry.get('ok_props')!r}"
+        )
+    for status_label, entry_key, spec_key in (
+        ("403", "forbidden_props", "expected_403_props"),
+        ("404", "not_found_props", "expected_404_props"),
+    ):
+        raw_got = entry.get(entry_key) or []
+        if len(raw_got) != len(set(raw_got)):
+            violations.append(
+                f"Duplicate {status_label} props on {href!r}: {raw_got!r}"
+            )
+        if set(raw_got) != set(spec.get(spec_key) or []):
+            violations.append(
+                f"{status_label} props mismatch on {href!r}: expected {spec.get(spec_key)!r}, got {entry.get(entry_key)!r}"
+            )
+    return violations
+
+
+def _check_sync_props_changed_entry(spec: dict[str, Any], entry: object) -> list[str]:
+    """Validate one changed sync-collection entry against requested prop expectations."""
+    href = spec.get("href")
+    if not isinstance(entry, dict) or not isinstance(href, str):
+        return [f"Expected changed entry dict for {href!r}, got {entry!r}"]
+    violations: list[str] = []
+    if entry.get("direct_statuses"):
+        violations.append(
+            f"Changed member {href!r} MUST NOT have direct DAV:status: {entry.get('direct_statuses')!r}"
+        )
+    ps_count = entry.get("propstat_count", 0)
+    if type(ps_count) is not int or ps_count < 1:
+        violations.append(
+            f"Changed member {href!r} MUST contain at least one DAV:propstat, got {ps_count!r}"
+        )
+    for key, label in (
+        ("other_propstat_statuses", "Unexpected propstat statuses"),
+        ("duplicate_ok_props", "Duplicate 200 props"),
+    ):
+        val = entry.get(key)
+        if val:
+            violations.append(f"{label} on {href!r}: {val!r}")
+    violations.extend(_check_sync_props_entry_sets(href, spec, entry))
+    return violations
+
+
+def _check_sync_props_removed_entry(del_href: str, entry: dict[str, Any]) -> list[str]:
+    """Validate one removed (404) sync-collection entry shape."""
+    violations: list[str] = []
+    if entry.get("propstat_count", 0) != 0:
+        violations.append(
+            f"Removed member {del_href!r} MUST NOT have propstats, got {entry.get('propstat_count')!r}"
+        )
+    direct = entry.get("direct_statuses") or []
+    if len(direct) != 1 or not is_http_status_code(direct[0], "404"):
+        violations.append(
+            f"Removed member {del_href!r} MUST have single 404 status, got {direct!r}"
+        )
+    return violations
+
+
+def _check_sync_props_entries(
+    expected_changed: list[dict[str, Any]],
+    expected_removed: list[str],
+    entries: list[Any],
+) -> list[str]:
+    """Validate href coverage and per-member rules across all Multi-Status entries."""
+    by_href = {e.get("href"): e for e in entries if isinstance(e, dict)}
+    violations: list[str] = []
+    if len(by_href) != len(entries):
+        violations.append(f"Duplicate or non-dict response entries: {entries!r}")
+    expected_hrefs = {s["href"] for s in expected_changed} | set(expected_removed)
+    if set(by_href) != expected_hrefs:
+        violations.append(
+            f"Response hrefs {sorted(str(k) for k in by_href)!r} != expected {sorted(expected_hrefs)!r}"
+        )
+    for spec in expected_changed:
+        entry = by_href.get(spec["href"])
+        if entry is not None:
+            violations.extend(_check_sync_props_changed_entry(spec, entry))
+    for del_href in expected_removed:
+        entry = by_href.get(del_href)
+        if entry is not None:
+            violations.extend(_check_sync_props_removed_entry(del_href, entry))
+    return violations
+
+
+def _check_sync_collection_requested_props(
+    ex: InvariantExample, _policy: PolicyConfig
+) -> list[str]:
+    """I-SYNC-009: DAV:sync-collection honors requested <DAV:prop> selection."""
+    op = ex.operation or {}
+    resp = ex.response or {}
+    expected_changed = op.get("expected_changed")
+    expected_removed = op.get("expected_removed")
+    entries = resp.get("entries")
+    if (
+        not isinstance(expected_changed, list)
+        or not isinstance(expected_removed, list)
+        or not isinstance(entries, list)
+    ):
+        return [
+            "operation.expected_changed, operation.expected_removed, and response.entries must be lists"
+        ]
+
+    violations: list[str] = []
+    if resp.get("status") != 207:
+        violations.append(f"Expected HTTP 207 Multi-Status, got {resp.get('status')!r}")
+    if not is_valid_uri(resp.get("sync_token")):
+        violations.append(f"Invalid response sync_token: {resp.get('sync_token')!r}")
+    violations.extend(
+        _check_sync_props_entries(expected_changed, expected_removed, entries)
+    )
+    return violations
+
+
+_PROPAGATING_STATUSES = frozenset({401, 500, 503})
+_FALLBACK_STATUSES = frozenset({400, 403, 404, 405, 409, 412, 501})
+
+
+def _simulate_valid_token_retry(
+    stored_token: str,
+    cached_etags: dict[str, str],
+    outcomes: list[dict[str, Any]],
+) -> tuple[list[str], dict[str, Any], str | None]:
+    """Compute expected client sync attempts, fetched hrefs, fallback, and final cache."""
+    sent = [stored_token]
+    first = outcomes[0]
+    status1 = first.get("status")
+    cond1 = first.get("condition")
+    is_valid_tok = status1 in (403, 409, 412) and cond1 == "valid-sync-token"
+    active = first
+    cleared_token = False
+
+    if stored_token and is_valid_tok and len(outcomes) >= 2:
+        cleared_token = True
+        sent.append("")
+        active = outcomes[1]
+
+    status = active.get("status")
+    cond = active.get("condition")
+    is_auth = status == 401 or (status == 403 and cond == "need-privileges")
+    if is_auth or status in _PROPAGATING_STATUSES:
+        return (
+            sent,
+            {"raised": True, "fallback_propfind": False},
+            None if cleared_token else (stored_token or None),
+        )
+    if status == 207:
+        resources = active.get("resources") or []
+        fetched = {
+            r["href"] for r in resources if cached_etags.get(r["href"]) != r["etag"]
+        }
+        after_hrefs = {r["href"] for r in resources}
+        return (
+            sent,
+            {
+                "raised": False,
+                "fallback_propfind": False,
+                "path_used": "rfc_6578",
+                "fetched_hrefs": fetched,
+                "after_hrefs": after_hrefs,
+            },
+            active.get("sync_token"),
+        )
+    if status in _FALLBACK_STATUSES:
+        return (
+            sent,
+            {
+                "raised": False,
+                "fallback_propfind": True,
+                "path_used": "etag_diff",
+            },
+            None,
+        )
+    return sent, {"raised": True, "fallback_propfind": False}, stored_token or None
+
+
+def _check_sync_client_set_mismatch(
+    label: str, expected: set[str] | None, got: object
+) -> list[str]:
+    """Compare an optional expected href set against an observed sequence."""
+    if expected is None:
+        return []
+    got_set = set(got) if isinstance(got, list | tuple | set | frozenset) else set()
+    if got_set != expected:
+        return [
+            f"{label} mismatch: expected {sorted(expected)!r}, got {sorted(got_set)!r}"
+        ]
+    return []
+
+
+def _check_sync_client_valid_token_retry(
+    ex: InvariantExample, _policy: PolicyConfig
+) -> list[str]:
+    """I-SYNC-010: Client empty-token retry on DAV:valid-sync-token."""
+    before = ex.before or {}
+    op = ex.operation or {}
+    resp = ex.response or {}
+    after = ex.after or {}
+    outcomes = op.get("outcomes")
+    if not isinstance(outcomes, list) or not outcomes:
+        return ["operation.outcomes must be a non-empty list"]
+
+    exp_sent, exp_outcome, exp_tok = _simulate_valid_token_retry(
+        str(before.get("stored_token") or ""),
+        dict(before.get("cached_etags") or {}),
+        outcomes,
+    )
+    violations: list[str] = []
+    if resp.get("sent_sync_tokens") != exp_sent:
+        violations.append(
+            f"sent_sync_tokens mismatch: expected {exp_sent!r}, got {resp.get('sent_sync_tokens')!r}"
+        )
+    for key in ("raised", "fallback_propfind"):
+        if resp.get(key) is not exp_outcome[key]:
+            violations.append(
+                f"{key} mismatch: expected {exp_outcome[key]!r}, got {resp.get(key)!r}"
+            )
+    if "path_used" in exp_outcome and resp.get("path_used") != exp_outcome["path_used"]:
+        violations.append(
+            f"path_used mismatch: expected {exp_outcome['path_used']!r}, got {resp.get('path_used')!r}"
+        )
+    violations.extend(
+        _check_sync_client_set_mismatch(
+            "fetched_hrefs", exp_outcome.get("fetched_hrefs"), resp.get("fetched_hrefs")
+        )
+    )
+    violations.extend(
+        _check_sync_client_set_mismatch(
+            "after.cached_hrefs",
+            exp_outcome.get("after_hrefs"),
+            after.get("cached_hrefs"),
+        )
+    )
+    if after.get("sync_token") != exp_tok:
+        violations.append(
+            f"after.sync_token mismatch: expected {exp_tok!r}, got {after.get('sync_token')!r}"
+        )
+    return violations
+
+
 SYNC_PREDICATES: dict[str, InvariantPredicate] = {
     "sync_token_uri_and_property_consistency": _check_sync_token_uri_and_property_consistency,
     "sync_initial_complete_unique_no_tombstones": _check_sync_initial_complete_unique_no_tombstones,
@@ -1021,4 +1268,6 @@ SYNC_PREDICATES: dict[str, InvariantPredicate] = {
     "sync_token_in_if_header": _check_sync_token_in_if_header,
     "sync_client_tombstone_handling": _check_sync_client_tombstone_handling,
     "sync_client_truncation_handling": _check_sync_client_truncation_handling,
+    "sync_collection_requested_props": _check_sync_collection_requested_props,
+    "sync_client_valid_token_retry": _check_sync_client_valid_token_retry,
 }

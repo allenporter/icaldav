@@ -1,4 +1,4 @@
-"""Live wire compliance suite for `I-SYNC-001` .. `I-SYNC-008` (RFC 6578).
+"""Live wire compliance suite for `I-SYNC-001` .. `I-SYNC-010` (RFC 6578).
 
 Runs clean-room RFC 6578 invariants against `CalDavRouter` over real HTTP via
 the zero-fixup `CalDavWireBridge` on both `memory` and `sqlite` backends.
@@ -7,19 +7,25 @@ the zero-fixup `CalDavWireBridge` on both `memory` and `sqlite` backends.
 from __future__ import annotations
 
 import pytest
-from aiohttp import web
+from aiohttp import ClientResponseError, web
 from aiohttp.test_utils import TestClient, TestServer
 from aiohttp.typedefs import Handler
 
 from icaldav.client.client import CalDavClient
-from icaldav.client.exceptions import CalDavError
-from icaldav.client.sync import CalDavSyncManager
+from icaldav.client.exceptions import CalDavAuthError, CalDavError
+from icaldav.client.sync import CalDavSyncManager, SyncPath
 from icaldav.server.router import create_app
 from icaldav.store.cache import MemorySyncCache
 from icaldav.store.memory import MemoryStore
 from icaldav.store.sqlite import SQLiteStore
 from icaldav.store.types import CalendarResource, LocalStore, ResourcePath
-from icaldav.xml.report import parse_sync_collection, parse_sync_collection_page
+from icaldav.xml.error import build_dav_error_xml
+from icaldav.xml.namespaces import DAV
+from icaldav.xml.report import (
+    parse_calendar_multiget,
+    parse_sync_collection,
+    parse_sync_collection_page,
+)
 
 from .caldav_bridge import (
     CalDavWireBridge,
@@ -73,6 +79,7 @@ def _build_sync_body(
     *,
     sync_level: str | None = "1",
     limit: int | None = None,
+    props_xml: str = "<D:getetag/>",
 ) -> bytes:
     token_xml = (
         f"<D:sync-token>{sync_token}</D:sync-token>"
@@ -89,9 +96,10 @@ def _build_sync_body(
     )
     return (
         '<?xml version="1.0" encoding="utf-8"?>'
-        '<D:sync-collection xmlns:D="DAV:">'
+        '<D:sync-collection xmlns:D="DAV:" '
+        'xmlns:C="urn:ietf:params:xml:ns:caldav" xmlns:X="urn:example">'
         f"{token_xml}{level_xml}{limit_xml}"
-        "<D:prop><D:getetag/></D:prop>"
+        f"<D:prop>{props_xml}</D:prop>"
         "</D:sync-collection>"
     ).encode()
 
@@ -1746,8 +1754,11 @@ async def test_i_sync_007_parse_live_router_tombstones(backend: str) -> None:
     async def capture_wire(
         request: web.Request, handler: Handler
     ) -> web.StreamResponse:
+        is_sync = (
+            request.method == "REPORT" and b"sync-collection" in await request.read()
+        )
         resp = await handler(request)
-        if request.method == "REPORT":
+        if is_sync:
             assert isinstance(resp, web.Response) and isinstance(resp.body, bytes)
             captured_xml.append(resp.body)
         return resp
@@ -1995,8 +2006,11 @@ async def test_i_sync_007_apply_sync_empty_token_prunes_stale_entries(
     async def capture_wire(
         request: web.Request, handler: Handler
     ) -> web.StreamResponse:
+        is_sync = (
+            request.method == "REPORT" and b"sync-collection" in await request.read()
+        )
         resp = await handler(request)
-        if request.method == "REPORT":
+        if is_sync:
             assert isinstance(resp, web.Response) and isinstance(resp.body, bytes)
             captured_xml.append(resp.body)
         return resp
@@ -2473,6 +2487,1033 @@ async def test_i_sync_008_auto_paginate_raises_on_omitted_or_repeated_token(
                 "sent_tokens": sent_tokens,
                 "raised": True,
             },
+        )
+        == []
+    )
+
+
+def _sync_propstat_entries(body: bytes) -> list[dict[str, object]]:
+    ms = parse_multistatus_verbatim(body)
+    entries: list[dict[str, object]] = []
+    for entry in ms.entries:
+        ok_props: dict[str, str] = {}
+        duplicate_ok_props: list[str] = []
+        forbidden_props: list[str] = []
+        not_found_props: list[str] = []
+        other_statuses: list[int | None] = []
+        for ps in entry.propstats:
+            code = parse_http_status_code(ps.status)
+            if code == 200:
+                for prop in ps.props:
+                    if prop.tag in ok_props:
+                        duplicate_ok_props.append(prop.tag)
+                    else:
+                        ok_props[prop.tag] = prop.text
+            elif code == 403:
+                forbidden_props.extend(prop.tag for prop in ps.props)
+            elif code == 404:
+                not_found_props.extend(prop.tag for prop in ps.props)
+            else:
+                other_statuses.append(code)
+        entries.append(
+            {
+                "href": entry.href,
+                "propstat_count": len(entry.propstats),
+                "ok_props": ok_props,
+                "duplicate_ok_props": duplicate_ok_props,
+                "forbidden_props": forbidden_props,
+                "not_found_props": not_found_props,
+                "other_propstat_statuses": other_statuses,
+                "direct_statuses": list(entry.statuses),
+            }
+        )
+    return entries
+
+
+@pytest.mark.spec_invariant("I-SYNC-006")
+@pytest.mark.parametrize(
+    ("method", "path", "headers", "body", "expected_status"),
+    [
+        (
+            "PROPFIND",
+            "/work/",
+            {**XML_HEADERS, "Depth": "0"},
+            b'<D:propfind xmlns:D="DAV:"><D:prop><D:displayname/></D:prop></D:propfind>',
+            207,
+        ),
+        (
+            "PROPFIND",
+            "/work/a.ics",
+            {**XML_HEADERS, "Depth": "0"},
+            b'<D:propfind xmlns:D="DAV:"><D:prop><D:getetag/></D:prop></D:propfind>',
+            207,
+        ),
+        (
+            "REPORT",
+            "/work/",
+            {**XML_HEADERS, "Depth": "0"},
+            _build_sync_body(),
+            207,
+        ),
+        (
+            "REPORT",
+            "/work/",
+            {**XML_HEADERS, "Depth": "1"},
+            (
+                b'<C:calendar-query xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">'
+                b"<D:prop><D:getetag/></D:prop>"
+                b'<C:filter><C:comp-filter name="VCALENDAR"><C:comp-filter name="VEVENT"/>'
+                b"</C:comp-filter></C:filter></C:calendar-query>"
+            ),
+            207,
+        ),
+        (
+            "REPORT",
+            "/work/",
+            XML_HEADERS,
+            (
+                b'<C:calendar-multiget xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">'
+                b"<D:prop><D:getetag/></D:prop><D:href>/work/a.ics</D:href>"
+                b"</C:calendar-multiget>"
+            ),
+            207,
+        ),
+        (
+            "REPORT",
+            "/work/",
+            {**XML_HEADERS, "Depth": "1"},
+            (
+                b'<C:free-busy-query xmlns:C="urn:ietf:params:xml:ns:caldav">'
+                b'<C:time-range start="20260801T000000Z" end="20260901T000000Z"/>'
+                b"</C:free-busy-query>"
+            ),
+            200,
+        ),
+        (
+            "REPORT",
+            "/work/",
+            {**XML_HEADERS, "Depth": "0"},
+            b'<D:expand-property xmlns:D="DAV:"><D:property name="owner"/></D:expand-property>',
+            207,
+        ),
+        (
+            "REPORT",
+            "/work/",
+            {**XML_HEADERS, "Depth": "0"},
+            b'<D:principal-match xmlns:D="DAV:"><D:self/><D:prop><D:displayname/></D:prop></D:principal-match>',
+            207,
+        ),
+        (
+            "REPORT",
+            "/work/",
+            {**XML_HEADERS, "Depth": "0"},
+            b'<D:acl-principal-prop-set xmlns:D="DAV:"><D:prop><D:displayname/></D:prop></D:acl-principal-prop-set>',
+            207,
+        ),
+        (
+            "REPORT",
+            "/work/",
+            {**XML_HEADERS, "Depth": "0"},
+            b'<D:principal-search-property-set xmlns:D="DAV:"/>',
+            200,
+        ),
+        (
+            "ACL",
+            "/work/",
+            XML_HEADERS,
+            b'<D:acl xmlns:D="DAV:"/>',
+            200,
+        ),
+    ],
+    ids=[
+        "propfind-collection",
+        "propfind-resource",
+        "report-sync-collection",
+        "report-calendar-query",
+        "report-calendar-multiget",
+        "report-free-busy-query",
+        "report-expand-property",
+        "report-principal-match",
+        "report-acl-principal-prop-set",
+        "report-principal-search-property-set",
+        "acl-collection",
+    ],
+)
+async def test_i_sync_006_read_report_and_acl_if_header(
+    bridge: CalDavWireBridge,
+    method: str,
+    path: str,
+    headers: dict[str, str],
+    body: bytes,
+    expected_status: int,
+) -> None:
+    """I-SYNC-006: DAV:sync-token preconditions govern PROPFIND, REPORT variants, and ACL."""
+    assert (await bridge.request("MKCALENDAR", "/work/")).status == 201
+    assert (
+        await bridge.request(
+            "PUT", "/work/a.ics", headers=ICS_HEADERS, body=_make_ics("u-a", "A")
+        )
+    ).status == 201
+    cur_tok = await _propfind_sync_token(bridge, "/work/")
+    stale_tok = "data:,0000000000000000:0"
+    resources = {"/work/": {"exists": True, "sync_token": cur_tok}}
+
+    stale_resp = await bridge.request(
+        method,
+        path,
+        headers={**headers, "If": f"</work/> (<{stale_tok}>)"},
+        body=body,
+    )
+    assert (
+        evaluate_raw(
+            "sync_token_in_if_header",
+            policy=ICALDAV_SERVER_POLICY,
+            before={"sync_token": cur_tok, "resources": resources},
+            operation={
+                "request_uri": path,
+                "if_header": f"</work/> (<{stale_tok}>)",
+            },
+            response={"status": stale_resp.status},
+            after={"sync_token": await _propfind_sync_token(bridge, "/work/")},
+        )
+        == []
+    )
+
+    ok_resp = await bridge.request(
+        method,
+        path,
+        headers={**headers, "If": f"</work/> (<{cur_tok}>)"},
+        body=body,
+    )
+    assert (
+        evaluate_raw(
+            "sync_token_in_if_header",
+            policy=ICALDAV_SERVER_POLICY,
+            before={"resources": resources},
+            operation={
+                "request_uri": path,
+                "if_header": f"</work/> (<{cur_tok}>)",
+                "expected_statuses": [expected_status],
+            },
+            response={"status": ok_resp.status},
+        )
+        == []
+    )
+
+
+@pytest.mark.spec_invariant("I-SYNC-006")
+async def test_i_sync_006_unlock_and_lock_refresh_scope(
+    bridge: CalDavWireBridge,
+) -> None:
+    """I-SYNC-006: UNLOCK evaluates DAV:sync-token If headers; LOCK refresh enforces §9.10.2 single token."""
+    assert (await bridge.request("MKCALENDAR", "/work/")).status == 201
+    assert (
+        await bridge.request(
+            "PUT", "/work/a.ics", headers=ICS_HEADERS, body=_make_ics("u-a", "A")
+        )
+    ).status == 201
+    cur_tok = await _propfind_sync_token(bridge, "/work/")
+    stale_tok = "data:,0000000000000000:0"
+
+    lock_resp = await bridge.request(
+        "LOCK",
+        "/work/a.ics",
+        headers={**XML_HEADERS, "Depth": "0"},
+        body=_EXCLUSIVE_LOCK_XML,
+    )
+    assert lock_resp.status == 200
+    lock_hdr = lock_resp.header("Lock-Token")
+    assert lock_hdr is not None
+
+    # RFC 4918 §9.10.2: LOCK refresh restricts If to a single lock token (not sync-token).
+    refresh_sync = await bridge.request(
+        "LOCK", "/work/a.ics", headers={"If": f"</work/> (<{cur_tok}>)"}
+    )
+    assert refresh_sync.status == 412
+    assert (
+        extract_dav_error_tag(refresh_sync.body)
+        == "{DAV:}lock-token-matches-request-uri"
+    )
+    refresh_combo = await bridge.request(
+        "LOCK",
+        "/work/a.ics",
+        headers={"If": f"({lock_hdr} <{cur_tok}>)"},
+    )
+    assert refresh_combo.status == 400
+
+    # RFC 4918 §10.1 / RFC 9110 §13.1: OPTIONS discovery succeeds regardless of If.
+    opts = await bridge.request(
+        "OPTIONS", "/work/", headers={"If": f"</work/> (<{stale_tok}>)"}
+    )
+    assert opts.status == 200
+
+    resources = {"/work/": {"exists": True, "sync_token": cur_tok}}
+    unlock_stale = await bridge.request(
+        "UNLOCK",
+        "/work/a.ics",
+        headers={"Lock-Token": lock_hdr, "If": f"</work/> (<{stale_tok}>)"},
+    )
+    assert (
+        evaluate_raw(
+            "sync_token_in_if_header",
+            policy=ICALDAV_SERVER_POLICY,
+            before={"sync_token": cur_tok, "resources": resources},
+            operation={
+                "request_uri": "/work/a.ics",
+                "if_header": f"</work/> (<{stale_tok}>)",
+            },
+            response={"status": unlock_stale.status},
+            after={"sync_token": await _propfind_sync_token(bridge, "/work/")},
+        )
+        == []
+    )
+    unlock_ok = await bridge.request(
+        "UNLOCK",
+        "/work/a.ics",
+        headers={"Lock-Token": lock_hdr, "If": f"</work/> (<{cur_tok}>)"},
+    )
+    assert (
+        evaluate_raw(
+            "sync_token_in_if_header",
+            policy=ICALDAV_SERVER_POLICY,
+            before={"resources": resources},
+            operation={
+                "request_uri": "/work/a.ics",
+                "if_header": f"</work/> (<{cur_tok}>)",
+                "expected_statuses": [204],
+            },
+            response={"status": unlock_ok.status},
+        )
+        == []
+    )
+
+
+@pytest.mark.spec_invariant("I-SYNC-006")
+async def test_i_sync_006_acl_no_oracle_on_propfind_acl_and_freebusy(
+    multi_user_bridge: CalDavWireBridge,
+) -> None:
+    """I-SYNC-006: PROPFIND DAV:acl, free-busy-query, ACL, and UNLOCK never leak tokens without DAV:read."""
+    alice_hdr = user_headers("alice")
+    bob_hdr = user_headers("bob")
+    assert (
+        await multi_user_bridge.request("MKCALENDAR", "/work/", headers=alice_hdr)
+    ).status == 201
+    assert (
+        await multi_user_bridge.request(
+            "PUT",
+            "/work/a.ics",
+            headers={**alice_hdr, **ICS_HEADERS},
+            body=_make_ics("u-a", "A"),
+        )
+    ).status == 201
+    pf = await multi_user_bridge.request(
+        "PROPFIND",
+        "/work/",
+        headers={**alice_hdr, **XML_HEADERS, "Depth": "0"},
+        body=b'<D:propfind xmlns:D="DAV:"><D:prop><D:sync-token/></D:prop></D:propfind>',
+    )
+    cur_tok = parse_multistatus_verbatim(pf.body).entries[0].propstats[0].props[0].text
+    assert cur_tok
+    stale_tok = "data:,0000000000000000:0"
+
+    # Bob has read-acl + write-acl + read-free-busy + unlock, WITHOUT DAV:read.
+    assert (
+        await multi_user_bridge.request(
+            "ACL",
+            "/work/",
+            headers=alice_hdr,
+            body=(
+                b'<?xml version="1.0" encoding="utf-8"?>'
+                b'<D:acl xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">'
+                b"<D:ace><D:principal><D:href>/principals/alice/</D:href></D:principal>"
+                b"<D:grant><D:privilege><D:all/></D:privilege></D:grant></D:ace>"
+                b"<D:ace><D:principal><D:href>/principals/bob/</D:href></D:principal>"
+                b"<D:grant><D:privilege><D:read-acl/></D:privilege>"
+                b"<D:privilege><D:write-acl/></D:privilege>"
+                b"<D:privilege><C:read-free-busy/></D:privilege>"
+                b"<D:privilege><D:unlock/></D:privilege></D:grant></D:ace>"
+                b"</D:acl>"
+            ),
+        )
+    ).status == 200
+
+    # Untagged If on PROPFIND <D:acl/>, ACL, and free-busy-query MUST deny with 403 <D:need-privileges/>.
+    for method, headers, body in (
+        (
+            "PROPFIND",
+            {**bob_hdr, **XML_HEADERS, "Depth": "0"},
+            b'<D:propfind xmlns:D="DAV:"><D:prop><D:acl/></D:prop></D:propfind>',
+        ),
+        ("ACL", {**bob_hdr, **XML_HEADERS}, _grant_bob_acl("read-acl")),
+        (
+            "REPORT",
+            {**bob_hdr, **XML_HEADERS, "Depth": "1"},
+            b'<C:free-busy-query xmlns:C="urn:ietf:params:xml:ns:caldav"><C:time-range start="20260801T000000Z" end="20260901T000000Z"/></C:free-busy-query>',
+        ),
+    ):
+        for tok in (cur_tok, stale_tok):
+            resp = await multi_user_bridge.request(
+                method, "/work/", headers={**headers, "If": f"(<{tok}>)"}, body=body
+            )
+            assert resp.status == 403
+            assert extract_dav_error_tag(resp.body) == "{DAV:}need-privileges"
+
+    # Anonymous free-busy-query with If preserves RFC 4791 §7.10 404 opacity.
+    fb_anon = await multi_user_bridge.request(
+        "REPORT",
+        "/work/",
+        headers={**XML_HEADERS, "Depth": "1", "If": f"(<{cur_tok}>)"},
+        body=b'<C:free-busy-query xmlns:C="urn:ietf:params:xml:ns:caldav"><C:time-range start="20260801T000000Z" end="20260901T000000Z"/></C:free-busy-query>',
+    )
+    assert fb_anon.status == 404
+
+    # Non-creator Bob lacking DAV:unlock gets 403 need-privileges before If on Alice's lock.
+    alice_lock = await multi_user_bridge.request(
+        "LOCK",
+        "/work/a.ics",
+        headers={**alice_hdr, **XML_HEADERS, "Depth": "0"},
+        body=_EXCLUSIVE_LOCK_XML,
+    )
+    assert alice_lock.status == 200
+    lock_hdr = alice_lock.header("Lock-Token")
+    assert lock_hdr is not None
+    assert (
+        await multi_user_bridge.request(
+            "ACL",
+            "/work/a.ics",
+            headers=alice_hdr,
+            body=_grant_bob_acl("read"),
+        )
+    ).status == 200
+    unlock_denied = await multi_user_bridge.request(
+        "UNLOCK",
+        "/work/a.ics",
+        headers={**bob_hdr, "Lock-Token": lock_hdr, "If": f"</work/> (<{stale_tok}>)"},
+    )
+    assert unlock_denied.status == 403
+    assert extract_dav_error_tag(unlock_denied.body) == "{DAV:}need-privileges"
+
+
+@pytest.mark.spec_invariant("I-SYNC-009")
+async def test_i_sync_009_requested_props_selection_live_dead_missing_and_empty(
+    bridge: CalDavWireBridge,
+) -> None:
+    """I-SYNC-009: sync-collection honors requested props, 404 propstats, partial calendar-data, and empty prop."""
+    assert (await bridge.request("MKCALENDAR", "/work/")).status == 201
+    ev_ics = _make_ics("u-ev", "EventProp")
+    del_ics = _make_ics("u-del", "GoneProp")
+    assert (
+        await bridge.request("PUT", "/work/ev.ics", headers=ICS_HEADERS, body=ev_ics)
+    ).status == 201
+    assert (
+        await bridge.request("PUT", "/work/del.ics", headers=ICS_HEADERS, body=del_ics)
+    ).status == 201
+    get_ev = await bridge.request("GET", "/work/ev.ics")
+    assert get_ev.status == 200
+    ev_etag = get_ev.header("ETag")
+    assert ev_etag is not None
+    assert (
+        await bridge.request(
+            "PROPPATCH",
+            "/work/ev.ics",
+            headers=XML_HEADERS,
+            body=(
+                b'<?xml version="1.0" encoding="utf-8"?>'
+                b'<D:propertyupdate xmlns:D="DAV:" xmlns:X="urn:example">'
+                b"<D:set><D:prop><X:note>blue</X:note></D:prop></D:set>"
+                b"</D:propertyupdate>"
+            ),
+        )
+    ).status == 207
+
+    # 1. DAV:getetag only -> MUST NOT emit unsolicited CALDAV:calendar-data
+    etag_only = await bridge.request(
+        "REPORT",
+        "/work/",
+        headers={**XML_HEADERS, "Depth": "0"},
+        body=_build_sync_body(props_xml="<D:getetag/>"),
+    )
+    assert etag_only.status == 207
+    tok1 = parse_multistatus_verbatim(etag_only.body).sync_token
+    assert tok1 is not None
+    assert (
+        evaluate_raw(
+            "sync_collection_requested_props",
+            policy=ICALDAV_SERVER_POLICY,
+            operation={
+                "expected_changed": [
+                    {
+                        "href": "/work/ev.ics",
+                        "expected_200_props": {"{DAV:}getetag": ev_etag},
+                        "expected_403_props": [],
+                        "expected_404_props": [],
+                    },
+                    {
+                        "href": "/work/del.ics",
+                        "expected_200_props": {
+                            "{DAV:}getetag": (
+                                await bridge.request("GET", "/work/del.ics")
+                            ).header("ETag")
+                        },
+                        "expected_403_props": [],
+                        "expected_404_props": [],
+                    },
+                ],
+                "expected_removed": [],
+            },
+            response={
+                "status": etag_only.status,
+                "sync_token": tok1,
+                "entries": _sync_propstat_entries(etag_only.body),
+            },
+        )
+        == []
+    )
+
+    assert (await bridge.request("DELETE", "/work/del.ics")).status in (200, 204)
+
+    # 2. CALDAV:calendar-data only (with partial retrieval) -> MUST NOT emit DAV:getetag
+    cal_only = await bridge.request(
+        "REPORT",
+        "/work/",
+        headers={**XML_HEADERS, "Depth": "0"},
+        body=_build_sync_body(
+            props_xml=(
+                '<C:calendar-data><C:comp name="VCALENDAR">'
+                '<C:comp name="VEVENT"><C:prop name="UID"/></C:comp>'
+                "</C:comp></C:calendar-data>"
+            )
+        ),
+    )
+    assert cal_only.status == 207
+    cal_entries = _sync_propstat_entries(cal_only.body)
+    assert len(cal_entries) == 1
+    cal_ok = cal_entries[0]["ok_props"]
+    assert isinstance(cal_ok, dict)
+    cal_text = cal_ok.get("{urn:ietf:params:xml:ns:caldav}calendar-data", "")
+    assert "UID:u-ev" in cal_text and "SUMMARY:" not in cal_text
+    assert (
+        evaluate_raw(
+            "sync_collection_requested_props",
+            policy=ICALDAV_SERVER_POLICY,
+            operation={
+                "expected_changed": [
+                    {
+                        "href": "/work/ev.ics",
+                        "expected_200_props": {
+                            "{urn:ietf:params:xml:ns:caldav}calendar-data": cal_text
+                        },
+                        "expected_403_props": [],
+                        "expected_404_props": [],
+                    }
+                ],
+                "expected_removed": [],
+            },
+            response={
+                "status": cal_only.status,
+                "sync_token": parse_multistatus_verbatim(cal_only.body).sync_token,
+                "entries": cal_entries,
+            },
+        )
+        == []
+    )
+
+    # 3. Delta sync with duplicate + dead + missing props alongside direct 404 tombstone
+    assert (
+        await bridge.request(
+            "PUT",
+            "/work/ev.ics",
+            headers=ICS_HEADERS,
+            body=_make_ics("u-ev", "EventPropV2"),
+        )
+    ).status in (200, 204)
+    ev2_etag = (await bridge.request("GET", "/work/ev.ics")).header("ETag")
+    assert ev2_etag is not None
+    mixed_delta = await bridge.request(
+        "REPORT",
+        "/work/",
+        headers={**XML_HEADERS, "Depth": "0"},
+        body=_build_sync_body(
+            tok1,
+            props_xml="<D:getetag/><D:getetag/><X:note/><D:displayname/><X:missing/>",
+        ),
+    )
+    assert mixed_delta.status == 207
+    assert (
+        evaluate_raw(
+            "sync_collection_requested_props",
+            policy=ICALDAV_SERVER_POLICY,
+            operation={
+                "expected_changed": [
+                    {
+                        "href": "/work/ev.ics",
+                        "expected_200_props": {
+                            "{DAV:}getetag": ev2_etag,
+                            "{urn:example}note": "blue",
+                        },
+                        "expected_403_props": [],
+                        "expected_404_props": [
+                            "{DAV:}displayname",
+                            "{urn:example}missing",
+                        ],
+                    }
+                ],
+                "expected_removed": ["/work/del.ics"],
+            },
+            response={
+                "status": mixed_delta.status,
+                "sync_token": parse_multistatus_verbatim(mixed_delta.body).sync_token,
+                "entries": _sync_propstat_entries(mixed_delta.body),
+            },
+        )
+        == []
+    )
+
+    # 4. Missing-only props and empty <D:prop/> both emit >=1 propstat and zero unsolicited props
+    missing_only = await bridge.request(
+        "REPORT",
+        "/work/",
+        headers={**XML_HEADERS, "Depth": "0"},
+        body=_build_sync_body(props_xml="<X:missing/>"),
+    )
+    empty_prop = await bridge.request(
+        "REPORT",
+        "/work/",
+        headers={**XML_HEADERS, "Depth": "0"},
+        body=_build_sync_body(props_xml=""),
+    )
+    assert (
+        evaluate_raw(
+            "sync_collection_requested_props",
+            policy=ICALDAV_SERVER_POLICY,
+            operation={
+                "expected_changed": [
+                    {
+                        "href": "/work/ev.ics",
+                        "expected_200_props": {},
+                        "expected_403_props": [],
+                        "expected_404_props": ["{urn:example}missing"],
+                    }
+                ],
+                "expected_removed": [],
+            },
+            response={
+                "status": missing_only.status,
+                "sync_token": parse_multistatus_verbatim(missing_only.body).sync_token,
+                "entries": _sync_propstat_entries(missing_only.body),
+            },
+        )
+        == []
+    )
+    assert (
+        evaluate_raw(
+            "sync_collection_requested_props",
+            policy=ICALDAV_SERVER_POLICY,
+            operation={
+                "expected_changed": [
+                    {
+                        "href": "/work/ev.ics",
+                        "expected_200_props": {},
+                        "expected_403_props": [],
+                        "expected_404_props": [],
+                    }
+                ],
+                "expected_removed": [],
+            },
+            response={
+                "status": empty_prop.status,
+                "sync_token": parse_multistatus_verbatim(empty_prop.body).sync_token,
+                "entries": _sync_propstat_entries(empty_prop.body),
+            },
+        )
+        == []
+    )
+
+
+@pytest.mark.spec_invariant("I-SYNC-009")
+async def test_i_sync_009_restricted_prop_403_propstat_and_malformed_prop_400(
+    multi_user_bridge: CalDavWireBridge,
+) -> None:
+    """I-SYNC-009: unauthorized DAV:acl emits 403 propstat without hiding member sync; invalid prop returns 400."""
+    alice_hdr = user_headers("alice")
+    bob_hdr = user_headers("bob")
+    assert (
+        await multi_user_bridge.request("MKCALENDAR", "/work/", headers=alice_hdr)
+    ).status == 201
+    for href, uid in (("/work/pub.ics", "u-pub"), ("/work/priv.ics", "u-priv")):
+        assert (
+            await multi_user_bridge.request(
+                "PUT",
+                href,
+                headers={**alice_hdr, **ICS_HEADERS},
+                body=_make_ics(uid, uid),
+            )
+        ).status == 201
+    assert (
+        await multi_user_bridge.request(
+            "ACL", "/work/", headers=alice_hdr, body=_grant_bob_acl("read", "read-acl")
+        )
+    ).status == 200
+    assert (
+        await multi_user_bridge.request(
+            "ACL",
+            "/work/pub.ics",
+            headers=alice_hdr,
+            body=_grant_bob_acl("read", "read-acl"),
+        )
+    ).status == 200
+    assert (
+        await multi_user_bridge.request(
+            "ACL", "/work/priv.ics", headers=alice_hdr, body=_grant_bob_acl("read")
+        )
+    ).status == 200
+
+    rep = await multi_user_bridge.request(
+        "REPORT",
+        "/work/",
+        headers={**bob_hdr, **XML_HEADERS, "Depth": "0"},
+        body=_build_sync_body(props_xml="<D:getetag/><D:acl/>"),
+    )
+    assert rep.status == 207
+    entries = _sync_propstat_entries(rep.body)
+    by_href = {e["href"]: e for e in entries}
+    pub_acl = by_href["/work/pub.ics"]["ok_props"]
+    assert isinstance(pub_acl, dict) and "{DAV:}acl" in pub_acl
+    pub_etag = (
+        await multi_user_bridge.request("GET", "/work/pub.ics", headers=bob_hdr)
+    ).header("ETag")
+    priv_etag = (
+        await multi_user_bridge.request("GET", "/work/priv.ics", headers=bob_hdr)
+    ).header("ETag")
+    assert (
+        evaluate_raw(
+            "sync_collection_requested_props",
+            policy=ICALDAV_SERVER_POLICY,
+            operation={
+                "expected_changed": [
+                    {
+                        "href": "/work/pub.ics",
+                        "expected_200_props": {
+                            "{DAV:}getetag": pub_etag,
+                            "{DAV:}acl": pub_acl["{DAV:}acl"],
+                        },
+                        "expected_403_props": [],
+                        "expected_404_props": [],
+                    },
+                    {
+                        "href": "/work/priv.ics",
+                        "expected_200_props": {"{DAV:}getetag": priv_etag},
+                        "expected_403_props": ["{DAV:}acl"],
+                        "expected_404_props": [],
+                    },
+                ],
+                "expected_removed": [],
+            },
+            response={
+                "status": rep.status,
+                "sync_token": parse_multistatus_verbatim(rep.body).sync_token,
+                "entries": entries,
+            },
+        )
+        == []
+    )
+
+    for bad_props in ("text<D:getetag/>", "<D:getetag>unexpected</D:getetag>"):
+        bad_rep = await multi_user_bridge.request(
+            "REPORT",
+            "/work/",
+            headers={**alice_hdr, **XML_HEADERS, "Depth": "0"},
+            body=_build_sync_body(props_xml=bad_props),
+        )
+        assert bad_rep.status == 400
+
+
+@pytest.mark.spec_invariant("I-SYNC-010")
+@pytest.mark.parametrize("backend", BACKENDS)
+async def test_i_sync_010_live_empty_token_retry_on_pruned_or_expired_token(
+    backend: str,
+) -> None:
+    """I-SYNC-010: expired stored token retries with empty token, skips unchanged cache, and prunes offline deletes."""
+    store: LocalStore = (
+        MemoryStore() if backend == "memory" else SQLiteStore(":memory:")
+    )
+    await store.create_collection("/work")
+    sent_tokens: list[str] = []
+    multiget_hrefs: list[str] = []
+
+    @web.middleware
+    async def capture_wire(
+        request: web.Request, handler: Handler
+    ) -> web.StreamResponse:
+        if request.method == "REPORT":
+            raw = await request.read()
+            if b"sync-collection" in raw:
+                sent_tokens.append(parse_sync_collection(raw).sync_token)
+            elif b"calendar-multiget" in raw:
+                multiget_hrefs.extend(parse_calendar_multiget(raw).hrefs)
+        return await handler(request)
+
+    app = create_app(store, default_user="user")
+    app.middlewares.append(capture_wire)
+    cache = MemorySyncCache()
+    try:
+        async with (
+            TestServer(app) as server,
+            TestClient(server) as test_client,
+            CalDavClient(session=test_client.session) as client,
+        ):
+            for name, uid in (
+                ("keep.ics", "u-keep"),
+                ("mod.ics", "u-mod"),
+                ("gone.ics", "u-gone"),
+            ):
+                await client.put_resource(
+                    str(server.make_url(f"/work/{name}")),
+                    _make_ics(uid, name).decode(),
+                )
+            manager = CalDavSyncManager(client, str(server.make_url("/work/")), cache)
+            init = await manager.sync()
+            assert init.sync_token is not None
+
+            await client.put_resource(
+                str(server.make_url("/work/mod.ics")),
+                _make_ics("u-mod", "Modified").decode(),
+            )
+            await client.put_resource(
+                str(server.make_url("/work/new.ics")),
+                _make_ics("u-new", "New").decode(),
+            )
+            await client.delete_resource(str(server.make_url("/work/gone.ics")))
+
+            cached_before = await cache.get_etags("/work")
+            # Simulate an expired/out-of-date token stored locally.
+            stale_tok = "data:,expired:0"
+            await cache.set_sync_token("/work", stale_tok)
+
+            sent_tokens.clear()
+            multiget_hrefs.clear()
+            recovered = await manager.sync()
+            observed_tokens = list(sent_tokens)
+            observed_multiget = list(multiget_hrefs)
+            fresh_page = await client.sync_collection(
+                str(server.make_url("/work/")), sync_token=""
+            )
+    finally:
+        await store.close()
+
+    after_cached = [r.path.canonical for r in await cache.get_resources("/work")]
+    assert recovered.sync_token == fresh_page.sync_token
+    assert (
+        evaluate_raw(
+            "sync_client_valid_token_retry",
+            policy=ICALDAV_SERVER_POLICY,
+            before={
+                "stored_token": stale_tok,
+                "cached_etags": cached_before,
+            },
+            operation={
+                "outcomes": [
+                    {"status": 403, "condition": "valid-sync-token"},
+                    {
+                        "status": 207,
+                        "sync_token": fresh_page.sync_token,
+                        "resources": [
+                            {"href": r.href, "etag": r.normalized_etag}
+                            for r in fresh_page.resources
+                        ],
+                    },
+                ]
+            },
+            response={
+                "sent_sync_tokens": observed_tokens,
+                "fetched_hrefs": observed_multiget,
+                "fallback_propfind": False,
+                "path_used": recovered.path_used.value,
+                "raised": False,
+            },
+            after={
+                "cached_hrefs": after_cached,
+                "sync_token": await cache.get_sync_token("/work"),
+            },
+        )
+        == []
+    )
+
+
+@pytest.mark.spec_invariant("I-SYNC-010")
+@pytest.mark.parametrize(
+    ("outcomes", "expected_status"),
+    [
+        (
+            [
+                (403, build_dav_error_xml(DAV, "valid-sync-token")),
+                (403, build_dav_error_xml(DAV, "valid-sync-token")),
+            ],
+            "etag_diff",
+        ),
+        (
+            [(403, build_dav_error_xml(DAV, "supported-report"))],
+            "etag_diff",
+        ),
+    ],
+    ids=["retry-also-valid-sync-token-falls-back", "supported-report-skips-retry"],
+)
+async def test_i_sync_010_fallback_branches_and_no_infinite_retry(
+    outcomes: list[tuple[int, bytes]],
+    expected_status: str,
+) -> None:
+    """I-SYNC-010: double valid-sync-token and supported-report fall back to ETag diff without looping."""
+    sent_tokens: list[str] = []
+    propfind_called = False
+    new_ics = _make_ics("u-a", "A").decode()
+
+    async def handle_propfind(_request: web.Request) -> web.Response:
+        nonlocal propfind_called
+        propfind_called = True
+        xml = (
+            '<?xml version="1.0" encoding="utf-8"?>'
+            '<D:multistatus xmlns:D="DAV:">'
+            "<D:response><D:href>/work/a.ics</D:href>"
+            '<D:propstat><D:prop><D:getetag>"e1"</D:getetag></D:prop>'
+            "<D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>"
+            "</D:multistatus>"
+        )
+        return web.Response(status=207, text=xml, content_type="application/xml")
+
+    async def handle_report(request: web.Request) -> web.Response:
+        raw = await request.read()
+        if b"calendar-multiget" in raw:
+            xml = (
+                '<?xml version="1.0" encoding="utf-8"?>'
+                '<D:multistatus xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">'
+                "<D:response><D:href>/work/a.ics</D:href>"
+                '<D:propstat><D:prop><D:getetag>"e1"</D:getetag>'
+                f"<C:calendar-data>{new_ics}</C:calendar-data></D:prop>"
+                "<D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>"
+                "</D:multistatus>"
+            )
+            return web.Response(status=207, text=xml, content_type="application/xml")
+        sent_tokens.append(parse_sync_collection(raw).sync_token)
+        status, body = outcomes[len(sent_tokens) - 1]
+        return web.Response(status=status, body=body, content_type="application/xml")
+
+    app = web.Application()
+    app.router.add_route("PROPFIND", "/work/", handle_propfind)
+    app.router.add_route("REPORT", "/work/", handle_report)
+    cache = MemorySyncCache()
+    await cache.set_sync_token("/work", "data:,old")
+
+    async with (
+        TestServer(app) as server,
+        TestClient(server) as test_client,
+        CalDavClient(session=test_client.session) as client,
+    ):
+        manager = CalDavSyncManager(client, str(server.make_url("/work/")), cache)
+        result = await manager.sync()
+
+    assert result.path_used == SyncPath(expected_status)
+    assert (
+        evaluate_raw(
+            "sync_client_valid_token_retry",
+            policy=ICALDAV_SERVER_POLICY,
+            before={"stored_token": "data:,old", "cached_etags": {}},
+            operation={
+                "outcomes": [
+                    {
+                        "status": st,
+                        "condition": (
+                            "valid-sync-token"
+                            if b"valid-sync-token" in body
+                            else "supported-report"
+                        ),
+                    }
+                    for st, body in outcomes
+                ]
+            },
+            response={
+                "sent_sync_tokens": sent_tokens,
+                "fallback_propfind": propfind_called,
+                "path_used": result.path_used.value,
+                "raised": False,
+            },
+            after={"sync_token": await cache.get_sync_token("/work")},
+        )
+        == []
+    )
+
+
+@pytest.mark.spec_invariant("I-SYNC-010")
+@pytest.mark.parametrize(
+    ("outcomes", "expected_exc"),
+    [
+        ([(401, b"")], CalDavAuthError),
+        (
+            [
+                (403, build_dav_error_xml(DAV, "valid-sync-token")),
+                (503, b"unavailable"),
+            ],
+            ClientResponseError,
+        ),
+    ],
+    ids=["auth-401-propagates", "retry-503-propagates-after-clearing-token"],
+)
+async def test_i_sync_010_auth_and_transient_errors_propagate(
+    outcomes: list[tuple[int, bytes]],
+    expected_exc: type[Exception],
+) -> None:
+    """I-SYNC-010: auth and transient errors propagate without ETag-diff fallback."""
+    sent_tokens: list[str] = []
+    propfind_called = False
+
+    async def handle_propfind(_request: web.Request) -> web.Response:
+        nonlocal propfind_called
+        propfind_called = True
+        return web.Response(status=500)
+
+    async def handle_report(request: web.Request) -> web.Response:
+        sent_tokens.append(parse_sync_collection(await request.read()).sync_token)
+        status, body = outcomes[len(sent_tokens) - 1]
+        return web.Response(status=status, body=body, content_type="application/xml")
+
+    app = web.Application()
+    app.router.add_route("PROPFIND", "/work/", handle_propfind)
+    app.router.add_route("REPORT", "/work/", handle_report)
+    cache = MemorySyncCache()
+    await cache.set_sync_token("/work", "data:,old")
+
+    async with (
+        TestServer(app) as server,
+        TestClient(server) as test_client,
+        CalDavClient(session=test_client.session) as client,
+    ):
+        manager = CalDavSyncManager(client, str(server.make_url("/work/")), cache)
+        with pytest.raises(expected_exc):
+            await manager.sync()
+
+    assert (
+        evaluate_raw(
+            "sync_client_valid_token_retry",
+            policy=ICALDAV_SERVER_POLICY,
+            before={"stored_token": "data:,old", "cached_etags": {}},
+            operation={
+                "outcomes": [
+                    {
+                        "status": st,
+                        **(
+                            {"condition": "valid-sync-token"}
+                            if b"valid-sync-token" in body
+                            else {}
+                        ),
+                    }
+                    for st, body in outcomes
+                ]
+            },
+            response={
+                "sent_sync_tokens": sent_tokens,
+                "fallback_propfind": propfind_called,
+                "raised": True,
+            },
+            after={"sync_token": await cache.get_sync_token("/work")},
         )
         == []
     )

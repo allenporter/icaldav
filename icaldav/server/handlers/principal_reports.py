@@ -29,6 +29,7 @@ from icaldav.server.http import (
     request_origin,
     xml_response,
 )
+from icaldav.server.locks import evaluate_if_header
 from icaldav.store.types import (
     CollectionKind,
     CollectionPath,
@@ -85,6 +86,9 @@ async def handle_acl_principal_prop_set(
             ctx,
             [(target_href, _READ_PRIV), (target_href, _READ_ACL_PRIV)],
         )
+        await evaluate_if_header(
+            request, ctx, target_href, authorized_paths=(target_href,)
+        )
         try:
             multistatus = await evaluate_acl_principal_prop_set(
                 ctx.store,
@@ -130,6 +134,9 @@ async def handle_principal_match(
     owner_href = await resolve_owner_href(ctx)
     async with ctx.store.transaction(write=False):
         await check_privileges(request, ctx, [(target_href, _READ_PRIV)])
+        await evaluate_if_header(
+            request, ctx, target_href, authorized_paths=(target_href,)
+        )
         try:
             multistatus = await evaluate_principal_match(
                 ctx.store,
@@ -215,6 +222,9 @@ async def handle_principal_search_property_set(
     target_href = canonical_target_href(request)
     async with ctx.store.transaction(write=False):
         await check_privileges(request, ctx, [(target_href, _READ_PRIV)])
+        await evaluate_if_header(
+            request, ctx, target_href, authorized_paths=(target_href,)
+        )
         await ensure_report_target(ctx, target_href, collection_id, resource_id)
 
     return xml_response(

@@ -23,6 +23,7 @@ from icaldav.server.access import (
 from icaldav.server.collections import collect_calendar_resources_under
 from icaldav.server.context import ServerContext
 from icaldav.server.http import dav_error_response, parse_depth_header
+from icaldav.server.locks import evaluate_if_header
 from icaldav.store.types import (
     CollectionKind,
     CollectionPath,
@@ -59,6 +60,7 @@ async def _handle_leaf_free_busy(
         return web.Response(status=404, text="Resource not found")
     if not await has_any_privilege(request, ctx, res_path.canonical, _FREE_BUSY_PRIVS):
         return web.Response(status=404, text="Resource not found")
+    await evaluate_if_header(request, ctx, res_path.canonical, authorized_paths=())
     return web.Response(
         status=403,
         text="CALDAV:free-busy-query REPORT cannot be run on a calendar object resource",
@@ -132,6 +134,7 @@ async def _handle_root_or_principal_free_busy(
         return web.Response(status=404, text="Collection not found")
     if not await has_any_privilege(request, ctx, target_href, _FREE_BUSY_PRIVS):
         return web.Response(status=404, text="Collection not found")
+    await evaluate_if_header(request, ctx, target_href, authorized_paths=())
     if is_principal:
         return dav_error_response(DAV, "supported-report")
     effective_depth = "0" if target_href == "/principals/" else depth
@@ -167,10 +170,10 @@ async def handle_free_busy_query(
 
     # RFC 4791 §7.10 opacity: return 404 rather than 403 when the caller
     # lacks read-free-busy / read privilege on the target collection.
-    if not await has_any_privilege(
-        request, ctx, collection_href(coll), _FREE_BUSY_PRIVS
-    ):
+    target_href = collection_href(coll)
+    if not await has_any_privilege(request, ctx, target_href, _FREE_BUSY_PRIVS):
         return web.Response(status=404, text="Collection not found")
+    await evaluate_if_header(request, ctx, target_href, authorized_paths=())
 
     return await _evaluate_free_busy_response(
         ctx,

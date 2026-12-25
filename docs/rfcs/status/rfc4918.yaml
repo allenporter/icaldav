@@ -199,7 +199,7 @@ sections:
         status: "partially_implemented"
         maturity: "prototype"
         invariants: ["I-LOCK-003"]
-        details: "RFC 4918 §10.4 If header parser/evaluator (icaldav/engine/if_header.py) and server enforcement (icaldav/server/locks.py) handle No-tag-list and Tagged-list clauses, conjunction/disjunction, strong ETag comparison, unmapped URLs, submitted-token collection, and DAV:read ACL checks on foreign Resource-Tags across GET, PUT, PROPPATCH, DELETE, COPY, MOVE, MKCOL, MKCALENDAR, and LOCK create (LOCK refresh continues using §9.10.2 single-token parsing). Omitted methods: PROPFIND, REPORT, ACL, OPTIONS, and UNLOCK do not yet evaluate If headers."
+        details: "RFC 4918 §10.4 If header parser/evaluator (icaldav/engine/if_header.py) and server enforcement (icaldav/server/locks.py) handle No-tag-list and Tagged-list clauses, conjunction/disjunction, strong ETag comparison, unmapped URLs, submitted-token collection, and DAV:read ACL checks on foreign Resource-Tags across GET, HEAD, PUT, PROPPATCH, DELETE, COPY, MOVE, MKCOL, MKCALENDAR, LOCK create, PROPFIND, all REPORT variants, ACL, and UNLOCK (LOCK refresh stays scoped to §9.10.2 single-token If selectors and OPTIONS remains stateless capability discovery per RFC 4918 §10.1 / RFC 9110 §13.2.2)."
 
   - id: "15.2"
     covers: ["15.6", "15.9"]

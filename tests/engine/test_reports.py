@@ -22,9 +22,9 @@ from icaldav.engine.reports import (
     evaluate_calendar_query,
     evaluate_free_busy_collections,
     evaluate_free_busy_query,
-    evaluate_sync_collection,
     resolve_collection_default_tz,
 )
+from icaldav.engine.sync import evaluate_sync_collection
 from icaldav.engine.validation import InvalidCalendarTimezoneError
 from icaldav.store.memory import MemoryStore
 from icaldav.store.principal import InMemoryPrincipalStore
@@ -48,12 +48,19 @@ END:VCALENDAR"""
 
 
 async def test_evaluate_sync_collection() -> None:
-    """Test sync-collection evaluation returns active resources and tombstones."""
+    """Test sync-collection evaluation honors requested props and tombstones."""
     store = MemoryStore()
+    p_store = InMemoryPrincipalStore()
     await store.create_collection("/work")
 
     init_res = await evaluate_sync_collection(
-        store, CollectionPath("/work"), SyncCollectionQuery(sync_token="")
+        store,
+        CollectionPath("/work"),
+        SyncCollectionQuery(
+            sync_token="",
+            props=[PropertyTag(DAV, "getetag")],
+        ),
+        principal_store=p_store,
     )
     assert len(init_res.responses) == 0
     token_0 = init_res.sync_token
@@ -66,23 +73,41 @@ async def test_evaluate_sync_collection() -> None:
     )
     await store.save_resource(res)
 
-    query = SyncCollectionQuery(sync_token=token_0, limit=5)
-    result = await evaluate_sync_collection(store, CollectionPath("/work"), query)
+    query = SyncCollectionQuery(
+        sync_token=token_0,
+        limit=5,
+        props=[PropertyTag(DAV, "getetag"), PropertyTag(CALDAV, "calendar-data")],
+    )
+    result = await evaluate_sync_collection(
+        store, CollectionPath("/work"), query, principal_store=p_store
+    )
     assert len(result.responses) == 1
     assert result.responses[0].href == "/work/event1.ics"
-    assert result.responses[0].etag == "etag-123"
-    assert result.responses[0].ics_data == SAMPLE_VEVENT
-    assert result.deleted_hrefs == []
+    assert result.responses[0].propstats[0].status_code == 200
+    assert (
+        result.responses[0].propstats[0].properties[PropertyTag(DAV, "getetag")]
+        == "etag-123"
+    )
+    assert (
+        result.responses[0]
+        .propstats[0]
+        .properties[PropertyTag(CALDAV, "calendar-data")]
+        == SAMPLE_VEVENT
+    )
     token_1 = result.sync_token
     assert token_1 is not None
 
     await store.delete_resource("/work/event1.ics")
 
     del_result = await evaluate_sync_collection(
-        store, CollectionPath("/work"), SyncCollectionQuery(sync_token=token_1)
+        store,
+        CollectionPath("/work"),
+        SyncCollectionQuery(sync_token=token_1, props=[PropertyTag(DAV, "getetag")]),
+        principal_store=p_store,
     )
-    assert len(del_result.responses) == 0
-    assert del_result.deleted_hrefs == ["/work/event1.ics"]
+    assert len(del_result.responses) == 1
+    assert del_result.responses[0].href == "/work/event1.ics"
+    assert del_result.responses[0].status_code == 404
 
 
 async def test_evaluate_calendar_query() -> None:

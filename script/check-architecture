@@ -34,7 +34,6 @@ MAX_MODULE_LINES = 650
 # so new features extract cohesive submodules rather than growing monoliths.
 KNOWN_LARGE_MODULES: dict[str, int] = {
     "icaldav/store/types.py": 744,
-    "icaldav/xml/report.py": 1147,
 }
 
 _SUPPRESSION_RE = re.compile(r"#\s*(type:\s*ignore|noqa)\b")

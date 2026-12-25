@@ -234,6 +234,12 @@ class SyncCollectionQuery:
     limit: int | None = None
     """Optional positive maximum number of member responses per page from `<DAV:limit><DAV:nresults>` (RFC 6578 §3.7)."""
 
+    props: list[PropertyTag] = field(default_factory=list)
+    """Requested WebDAV/CalDAV properties from `<DAV:prop>` (RFC 6578 §3.2, §6.1)."""
+
+    calendar_data_spec: CalendarDataSpec | None = None
+    """Optional partial-retrieval directives from `<CALDAV:calendar-data>` (RFC 4791 §9.6)."""
+
 
 @dataclass(frozen=True)
 class CalendarQuery:
@@ -360,11 +366,16 @@ class WebDavResourceStatus:
     href: str
     propstats: list[PropstatBlock] = field(default_factory=list)
     status_code: int | None = None
+    error_condition: tuple[str, str] | None = None
 
     def __post_init__(self) -> None:
         if self.status_code is not None and self.propstats:
             raise ValueError(
                 "WebDavResourceStatus cannot combine direct status_code with propstats"
+            )
+        if self.error_condition is not None and self.status_code is None:
+            raise ValueError(
+                "WebDavResourceStatus error_condition requires a direct status_code"
             )
 
 
@@ -374,9 +385,11 @@ class WebDavMultiStatus:
 
     RFC Reference:
         - RFC 4918 Section 13: Multi-Status Response.
+        - RFC 6578 Section 6.4: Optional trailing DAV:sync-token.
     """
 
     responses: list[WebDavResourceStatus] = field(default_factory=list)
+    sync_token: str | None = None
 
 
 @dataclass(frozen=True)

@@ -23,6 +23,7 @@ from icaldav.server.access import (
 )
 from icaldav.server.context import ServerContext
 from icaldav.server.http import multistatus_response, parse_depth_header
+from icaldav.server.locks import evaluate_if_header
 from icaldav.store.types import CollectionKind, CollectionPath, PropertyTag
 from icaldav.xml.namespaces import DAV, DavPrivilege
 from icaldav.xml.propfind import parse_propfind_request
@@ -86,6 +87,12 @@ class PropfindHandler:
         async with self.ctx.store.transaction(write=False):
             await check_privileges(
                 request, self.ctx, [(href, priv) for priv in required_privs]
+            )
+            await evaluate_if_header(
+                request,
+                self.ctx,
+                href,
+                authorized_paths=(href,) if _READ_PRIV in required_privs else (),
             )
             parent_coll = CollectionPath(path=href.rstrip("/") or "/")
             coll_kind = (

@@ -47,7 +47,6 @@ from icaldav.engine.models import (
     ResourceKind,
     ResourceTarget,
     SearchCriteria,
-    SyncCollectionQuery,
     WebDavMultiStatus,
     WebDavResourceStatus,
 )
@@ -127,34 +126,6 @@ async def resolve_collection_default_tz(
     return UTC
 
 
-async def evaluate_sync_collection(
-    store: LocalStore,
-    collection: CollectionPath,
-    query: SyncCollectionQuery,
-    *,
-    allowed_hrefs: Collection[str] | None = None,
-) -> ReportMultiStatus:
-    """Evaluate collection sync query mapping active resources and tombstones."""
-    changes = await store.get_changes_since(
-        collection=collection,
-        sync_token=query.sync_token,
-        limit=query.limit,
-    )
-    matched = [
-        ReportResource(href=res.href, etag=res.etag, ics_data=res.ics_data)
-        for res in changes.changed
-        if allowed_hrefs is None or res.href in allowed_hrefs
-    ]
-    coll_href = f"{collection.canonical.rstrip('/')}/"
-    return ReportMultiStatus(
-        responses=matched,
-        deleted_hrefs=changes.deleted_hrefs,
-        sync_token=changes.sync_token,
-        has_more=changes.has_more,
-        collection_href=coll_href,
-    )
-
-
 def _match_calendar_resources(
     resources: Sequence[CalendarResource],
     comp_filter: CompFilter,
@@ -181,11 +152,12 @@ def _project_ics_batch(
     ]
 
 
-async def _project_query_data(
+async def project_query_data(
     matched: Sequence[CalendarResource],
     spec: CalendarDataSpec | None,
     resolved_tz: tzinfo,
 ) -> list[str]:
+    """Apply optional `CALDAV:calendar-data` partial retrieval to `matched`."""
     if spec is not None and not spec.is_empty:
         return await asyncio.to_thread(
             _project_ics_batch, [res.ics_data for res in matched], spec, resolved_tz
@@ -266,7 +238,7 @@ async def evaluate_calendar_query(
         if not caller_known:
             raise PermissionError(f"Unknown principal: {user_id!r}")
     projected_data = (
-        await _project_query_data(matched, query.calendar_data_spec, resolved_tz)
+        await project_query_data(matched, query.calendar_data_spec, resolved_tz)
         if include_data
         else None
     )
