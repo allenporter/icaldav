@@ -2,7 +2,7 @@
 
 Tables are created with `CREATE TABLE IF NOT EXISTS` without modifying
 `PRAGMA user_version`, so sidecars can safely share a database file or a
-`SQLiteBase` instance with other stores (e.g. `SQLiteWebDavStore`).
+`SQLiteBase` instance with other stores (e.g. `SQLiteStore`).
 
 RFC References:
     - RFC 3744 §8.1: WebDAV Access Control storage.
