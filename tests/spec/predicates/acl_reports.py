@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import xml.etree.ElementTree as ET
+from collections.abc import Callable
 from typing import Any
 
 from ..invariant_schema import InvariantExample
@@ -234,21 +235,50 @@ def _check_acl_prop_set_denied_principal(
     return violations
 
 
-def _check_acl_principal_prop_set_report(
+def _dispatch_report_kind(
+    inv_id: str,
+    handlers: dict[str, Callable[[], list[str]]],
+    kind: object,
+) -> list[str]:
+    handler = handlers.get(kind) if isinstance(kind, str) else None
+    if handler is None:
+        return [f"Unknown {inv_id} operation kind: {kind!r}"]
+    return handler()
+
+
+def _check_acl_principal_prop_set_query(
     ex: InvariantExample, policy: PolicyConfig
 ) -> list[str]:
-    """I-ACL-009: RFC 3744 §9.2 DAV:acl-principal-prop-set REPORT."""
+    """I-ACL-009: RFC 3744 §9.2 DAV:acl-principal-prop-set advertisement, query, and validation."""
     op = ex.operation or {}
     resp = ex.response or {}
-    kind = op.get("kind")
+    return _dispatch_report_kind(
+        "I-ACL-009",
+        {
+            "supported_report_set": lambda: _check_supported_report_presence(
+                op, resp, _DAV_ACL_PRINCIPAL_PROP_SET_TAG
+            ),
+            "prop_set_query": lambda: _check_acl_prop_set_query(op, resp, policy),
+            "invalid_request": lambda: (
+                []
+                if resp.get("status") == 400
+                else [
+                    f"RFC 3744 §9.2: invalid request / non-0 Depth must return 400, got {resp.get('status')!r}"
+                ]
+            ),
+        },
+        op.get("kind"),
+    )
 
-    if kind == "supported_report_set":
-        return _check_supported_report_presence(
-            op, resp, _DAV_ACL_PRINCIPAL_PROP_SET_TAG
-        )
-    if kind == "prop_set_query":
-        return _check_acl_prop_set_query(op, resp, policy)
-    if kind == "denied_target":
+
+def _check_acl_principal_prop_set_access(
+    ex: InvariantExample, policy: PolicyConfig
+) -> list[str]:
+    """I-ACL-015: RFC 3744 §9.2 DAV:acl-principal-prop-set target and referenced-principal ACL."""
+    op = ex.operation or {}
+    resp = ex.response or {}
+
+    def _denied_target() -> list[str]:
         if (
             op.get("requires_privilege") == "{DAV:}read-acl"
             and policy.acl_principal_prop_set_privilege_mode
@@ -257,15 +287,17 @@ def _check_acl_principal_prop_set_report(
         ):
             return []
         return _check_denied_access_response(op, resp, policy)
-    if kind == "denied_referenced_principal":
-        return _check_acl_prop_set_denied_principal(op, resp, policy)
-    if kind == "invalid_request":
-        if resp.get("status") != 400:
-            return [
-                f"RFC 3744 §9.2: invalid request / non-0 Depth must return 400, got {resp.get('status')!r}"
-            ]
-        return []
-    return [f"Unknown I-ACL-009 operation kind: {kind!r}"]
+
+    return _dispatch_report_kind(
+        "I-ACL-015",
+        {
+            "denied_target": _denied_target,
+            "denied_referenced_principal": lambda: _check_acl_prop_set_denied_principal(
+                op, resp, policy
+            ),
+        },
+        op.get("kind"),
+    )
 
 
 def _check_principal_match_query(op: dict[str, Any], resp: dict[str, Any]) -> list[str]:
@@ -320,29 +352,45 @@ def _check_principal_match_unsupported(resp: dict[str, Any]) -> list[str]:
     ]
 
 
-def _check_principal_match_report(
-    ex: InvariantExample, policy: PolicyConfig
+def _check_principal_match_query_report(
+    ex: InvariantExample, _policy: PolicyConfig
 ) -> list[str]:
-    """I-ACL-010: RFC 3744 §9.3 DAV:principal-match REPORT."""
+    """I-ACL-010: RFC 3744 §9.3 DAV:principal-match advertisement, query, and validation."""
     op = ex.operation or {}
     resp = ex.response or {}
-    kind = op.get("kind")
+    return _dispatch_report_kind(
+        "I-ACL-010",
+        {
+            "supported_report_set": lambda: _check_supported_report_presence(
+                op, resp, _DAV_PRINCIPAL_MATCH_TAG
+            ),
+            "match_query": lambda: _check_principal_match_query(op, resp),
+            "invalid_request": lambda: (
+                []
+                if resp.get("status") == 400
+                else [
+                    f"RFC 3744 §9.3: invalid request / non-0 Depth must return 400, got {resp.get('status')!r}"
+                ]
+            ),
+        },
+        op.get("kind"),
+    )
 
-    if kind == "supported_report_set":
-        return _check_supported_report_presence(op, resp, _DAV_PRINCIPAL_MATCH_TAG)
-    if kind == "match_query":
-        return _check_principal_match_query(op, resp)
-    if kind == "unsupported_target":
-        return _check_principal_match_unsupported(resp)
-    if kind == "denied_target":
-        return _check_denied_access_response(op, resp, policy)
-    if kind == "invalid_request":
-        if resp.get("status") != 400:
-            return [
-                f"RFC 3744 §9.3: invalid request / non-0 Depth must return 400, got {resp.get('status')!r}"
-            ]
-        return []
-    return [f"Unknown I-ACL-010 operation kind: {kind!r}"]
+
+def _check_principal_match_targets_and_access(
+    ex: InvariantExample, policy: PolicyConfig
+) -> list[str]:
+    """I-ACL-016: RFC 3744 §9.3 DAV:principal-match target restrictions and access control."""
+    op = ex.operation or {}
+    resp = ex.response or {}
+    return _dispatch_report_kind(
+        "I-ACL-016",
+        {
+            "unsupported_target": lambda: _check_principal_match_unsupported(resp),
+            "denied_target": lambda: _check_denied_access_response(op, resp, policy),
+        },
+        op.get("kind"),
+    )
 
 
 def _validate_search_property_item(
@@ -428,31 +476,47 @@ def _check_searchable_consistency(
     return []
 
 
-def _check_principal_search_property_set_report(
-    ex: InvariantExample, policy: PolicyConfig
+def _check_principal_search_property_set_query(
+    ex: InvariantExample, _policy: PolicyConfig
 ) -> list[str]:
-    """I-ACL-011: RFC 3744 §9.5 DAV:principal-search-property-set REPORT."""
+    """I-ACL-011: RFC 3744 §9.5 DAV:principal-search-property-set advertisement and structure."""
     op = ex.operation or {}
     resp = ex.response or {}
-    kind = op.get("kind")
+    return _dispatch_report_kind(
+        "I-ACL-011",
+        {
+            "supported_report_set": lambda: _check_supported_report_presence(
+                op, resp, _DAV_PRINCIPAL_SEARCH_PROPERTY_SET_TAG
+            ),
+            "search_property_set": lambda: _check_search_property_set_response(
+                op, resp
+            ),
+            "searchable_consistency": lambda: _check_searchable_consistency(op, resp),
+        },
+        op.get("kind"),
+    )
 
-    if kind == "supported_report_set":
-        return _check_supported_report_presence(
-            op, resp, _DAV_PRINCIPAL_SEARCH_PROPERTY_SET_TAG
-        )
-    if kind == "search_property_set":
-        return _check_search_property_set_response(op, resp)
-    if kind == "searchable_consistency":
-        return _check_searchable_consistency(op, resp)
-    if kind == "denied_target":
-        return _check_denied_access_response(op, resp, policy)
-    if kind == "invalid_request":
-        if resp.get("status") != 400:
-            return [
-                f"RFC 3744 §9.5: invalid request / non-0 Depth must return 400, got {resp.get('status')!r}"
-            ]
-        return []
-    return [f"Unknown I-ACL-011 operation kind: {kind!r}"]
+
+def _check_principal_search_property_set_errors(
+    ex: InvariantExample, policy: PolicyConfig
+) -> list[str]:
+    """I-ACL-017: RFC 3744 §9.5 DAV:principal-search-property-set access and validation."""
+    op = ex.operation or {}
+    resp = ex.response or {}
+    return _dispatch_report_kind(
+        "I-ACL-017",
+        {
+            "denied_target": lambda: _check_denied_access_response(op, resp, policy),
+            "invalid_request": lambda: (
+                []
+                if resp.get("status") == 400
+                else [
+                    f"RFC 3744 §9.5: invalid request / non-0 Depth must return 400, got {resp.get('status')!r}"
+                ]
+            ),
+        },
+        op.get("kind"),
+    )
 
 
 def _check_principal_search_entry_props(
@@ -541,61 +605,70 @@ def _check_principal_search_denied(
     return []
 
 
-def _check_principal_search_error_kind(
-    kind: object, resp: dict[str, Any]
-) -> list[str] | None:
-    """Validate status/error conditions for non-query `I-ACL-012` operation kinds."""
-    if kind == "unsupported_target":
-        return _check_principal_match_unsupported(resp)
-    if kind == "missing_target":
-        return (
-            []
-            if resp.get("status") == 404
-            else [
-                f"Missing target for DAV:principal-property-search must return 404, got {resp.get('status')!r}"
-            ]
-        )
-    if kind == "invalid_request":
-        return (
-            []
-            if resp.get("status") == 400
-            else [
-                f"RFC 3744 §9.4: invalid request / non-0 Depth must return 400, got {resp.get('status')!r}"
-            ]
-        )
-    if kind == "limit_exceeded":
+def _check_principal_property_search_query(
+    ex: InvariantExample, policy: PolicyConfig
+) -> list[str]:
+    """I-ACL-012: RFC 3744 §9.4 DAV:principal-property-search advertisement, query, and limits."""
+    op = ex.operation or {}
+    resp = ex.response or {}
+
+    def _limit() -> list[str]:
         if resp.get("status") not in (403, 409, 507):
             return [
                 f"RFC 3744 §9.4: limit exceeded must return 403/409/507, got {resp.get('status')!r}"
             ]
         return check_dav_error_body(resp.get("body"), _DAV_MATCHES_WITHIN_LIMITS_TAG)
-    return None
+
+    return _dispatch_report_kind(
+        "I-ACL-012",
+        {
+            "supported_report_set": lambda: _check_supported_report_presence(
+                op, resp, _DAV_PRINCIPAL_PROPERTY_SEARCH_TAG
+            ),
+            "search_query": lambda: _check_principal_search_query(op, resp, policy),
+            "invalid_request": lambda: (
+                []
+                if resp.get("status") == 400
+                else [
+                    f"RFC 3744 §9.4: invalid request / non-0 Depth must return 400, got {resp.get('status')!r}"
+                ]
+            ),
+            "limit_exceeded": _limit,
+        },
+        op.get("kind"),
+    )
 
 
-def _check_principal_property_search_report(
+def _check_principal_property_search_targets_and_access(
     ex: InvariantExample, policy: PolicyConfig
 ) -> list[str]:
-    """I-ACL-012: RFC 3744 §9.4 DAV:principal-property-search REPORT."""
+    """I-ACL-018: RFC 3744 §9.4 DAV:principal-property-search targets and access control."""
     op = ex.operation or {}
     resp = ex.response or {}
-    kind = op.get("kind")
-
-    if kind == "supported_report_set":
-        return _check_supported_report_presence(
-            op, resp, _DAV_PRINCIPAL_PROPERTY_SEARCH_TAG
-        )
-    if kind == "search_query":
-        return _check_principal_search_query(op, resp, policy)
-    if kind == "denied_target":
-        return _check_principal_search_denied(op, resp, policy)
-    if (err_result := _check_principal_search_error_kind(kind, resp)) is not None:
-        return err_result
-    return [f"Unknown I-ACL-012 operation kind: {kind!r}"]
+    return _dispatch_report_kind(
+        "I-ACL-018",
+        {
+            "denied_target": lambda: _check_principal_search_denied(op, resp, policy),
+            "unsupported_target": lambda: _check_principal_match_unsupported(resp),
+            "missing_target": lambda: (
+                []
+                if resp.get("status") == 404
+                else [
+                    f"Missing target for DAV:principal-property-search must return 404, got {resp.get('status')!r}"
+                ]
+            ),
+        },
+        op.get("kind"),
+    )
 
 
 ACL_REPORT_PREDICATES: dict[str, InvariantPredicate] = {
-    "acl_principal_prop_set_report": _check_acl_principal_prop_set_report,
-    "principal_match_report": _check_principal_match_report,
-    "principal_search_property_set_report": _check_principal_search_property_set_report,
-    "principal_property_search_report": _check_principal_property_search_report,
+    "acl_principal_prop_set_query": _check_acl_principal_prop_set_query,
+    "acl_principal_prop_set_access": _check_acl_principal_prop_set_access,
+    "principal_match_query": _check_principal_match_query_report,
+    "principal_match_targets_and_access": _check_principal_match_targets_and_access,
+    "principal_search_property_set_query": _check_principal_search_property_set_query,
+    "principal_search_property_set_errors": _check_principal_search_property_set_errors,
+    "principal_property_search_query": _check_principal_property_search_query,
+    "principal_property_search_targets_and_access": _check_principal_property_search_targets_and_access,
 }

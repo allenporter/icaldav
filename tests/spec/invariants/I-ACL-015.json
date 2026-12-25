@@ -1,0 +1,158 @@
+{
+  "id": "I-ACL-015",
+  "title": "DAV:acl-principal-prop-set REPORT Target and Referenced-Principal Access Control (\u00a79.2, \u00a77.1.1)",
+  "scope": "RESOURCE",
+  "authority": "MUST",
+  "citations": [
+    {
+      "rfc": 3744,
+      "section": "9.2",
+      "line_start": 2589,
+      "line_end": 2595,
+      "quote": "The DAV:acl-principal-prop-set report returns, for all principals in the DAV:acl property (of the Request-URI) that are identified by http(s) URLs or by a DAV:property principal, the value of the properties specified in the REPORT request body.  In the case where a principal URL appears multiple times, the DAV:acl-principal-prop-set report MUST return the properties for that principal only once.  Support for this report is REQUIRED."
+    },
+    {
+      "rfc": 3744,
+      "section": "9.2",
+      "line_start": 2624,
+      "line_end": 2628,
+      "quote": "The response body for a successful DAV:acl-principal-prop-set REPORT request MUST contain a DAV:response element for each principal identified by an http(s) URL listed in a DAV:principal XML element of an ACE within the DAV:acl property of the resource identified by the Request-URI."
+    },
+    {
+      "rfc": 3744,
+      "section": "7.1.1",
+      "line_start": 2065,
+      "line_end": 2079,
+      "quote": "The WebDAV ACL mechanism requires the usage of HTTP method \"preconditions\" as described in section 1.6 of RFC3253 for ALL HTTP methods. All HTTP methods have an additional precondition called DAV:need-privileges. If an HTTP method fails due to insufficient privileges, the response body to the \"403 Forbidden\" error MUST contain the <DAV:error> element, which in turn contains the <DAV:need-privileges> element"
+    }
+  ],
+  "statement": "DAV:acl-principal-prop-set MUST enforce target privilege checks per AclPrincipalPropSetPrivilegeMode and enforce read access on each referenced principal without leaking restricted properties.",
+  "rationale": "Access checks on both the target resource and referenced principals prevent ACL/principal metadata disclosure.",
+  "check": "acl_principal_prop_set_access",
+  "positive_examples": [
+    {
+      "name": "read-acl-required-rejects-read-only-caller",
+      "policy_modes": {
+        "acl_principal_prop_set_privilege_mode": "REQUIRE_READ_ACL"
+      },
+      "operation": {
+        "kind": "denied_target",
+        "authenticated": true,
+        "requires_privilege": "{DAV:}read-acl"
+      },
+      "response": {
+        "status": 403,
+        "body": "<D:error xmlns:D=\"DAV:\"><D:need-privileges><D:resource><D:href>/cal/</D:href><D:privilege><D:read-acl/></D:privilege></D:resource></D:need-privileges></D:error>"
+      }
+    },
+    {
+      "name": "may-allow-read-only-accepts-207",
+      "policy_modes": {
+        "acl_principal_prop_set_privilege_mode": "MAY_ALLOW_READ_ONLY"
+      },
+      "operation": {
+        "kind": "denied_target",
+        "authenticated": true,
+        "requires_privilege": "{DAV:}read-acl"
+      },
+      "response": {
+        "status": 207,
+        "entries": []
+      }
+    },
+    {
+      "name": "unauthenticated-denied-challenged-401",
+      "policy_modes": {
+        "unauthenticated_denied_mode": "CHALLENGE_401"
+      },
+      "operation": {
+        "kind": "denied_target",
+        "authenticated": false,
+        "requires_privilege": "{DAV:}read"
+      },
+      "response": {
+        "status": 401
+      }
+    },
+    {
+      "name": "denied-referenced-principal-403-no-leak",
+      "operation": {
+        "kind": "denied_referenced_principal",
+        "principal_href": "/principals/bob/"
+      },
+      "response": {
+        "status": 207,
+        "entries": [
+          {
+            "href": "/principals/bob/",
+            "direct_statuses": [
+              403
+            ],
+            "ok_props": {},
+            "forbidden_props": []
+          }
+        ]
+      }
+    },
+    {
+      "name": "denied-referenced-principal-404-under-hide-existence",
+      "policy_modes": {
+        "acl_denied_existence_mode": "MAY_RETURN_404"
+      },
+      "operation": {
+        "kind": "denied_referenced_principal",
+        "principal_href": "/principals/bob/"
+      },
+      "response": {
+        "status": 207,
+        "entries": [
+          {
+            "href": "/principals/bob/",
+            "direct_statuses": [
+              404
+            ],
+            "ok_props": {},
+            "forbidden_props": []
+          }
+        ]
+      }
+    }
+  ],
+  "negative_examples": [
+    {
+      "name": "read-only-allowed-under-require-read-acl",
+      "policy_modes": {
+        "acl_principal_prop_set_privilege_mode": "REQUIRE_READ_ACL"
+      },
+      "operation": {
+        "kind": "denied_target",
+        "authenticated": true,
+        "requires_privilege": "{DAV:}read-acl"
+      },
+      "response": {
+        "status": 207,
+        "entries": []
+      }
+    },
+    {
+      "name": "denied-referenced-principal-leaks-displayname",
+      "operation": {
+        "kind": "denied_referenced_principal",
+        "principal_href": "/principals/bob/"
+      },
+      "response": {
+        "status": 207,
+        "entries": [
+          {
+            "href": "/principals/bob/",
+            "direct_statuses": [],
+            "ok_props": {
+              "{DAV:}displayname": "Bob"
+            },
+            "forbidden_props": []
+          }
+        ]
+      }
+    }
+  ]
+}

@@ -1,0 +1,59 @@
+{
+  "id": "I-ACL-016",
+  "title": "DAV:principal-match REPORT Target Restrictions and Access Control (\u00a79.3)",
+  "scope": "RESOURCE",
+  "authority": "MUST",
+  "citations": [
+    {
+      "rfc": 3744,
+      "section": "9.3",
+      "line_start": 2725,
+      "line_end": 2736,
+      "quote": "The DAV:principal-match REPORT is used to identify all members (at any depth) of the collection identified by the Request-URI that are principals and that match the current user.  In particular, if the collection contains principals, the report can be used to identify all members of the collection that match the current user.  Alternatively, if the collection contains resources that have a property that identifies a principal (e.g., DAV:owner), the report can be used to identify all members of the collection whose property identifies a principal that matches the current user.  For example, this report can return all of the resources in a collection hierarchy that are owned by the current user.  Support for this report is REQUIRED."
+    },
+    {
+      "rfc": 3744,
+      "section": "9.3",
+      "line_start": 2767,
+      "line_end": 2776,
+      "quote": "The response body for a successful DAV:principal-match REPORT request MUST contain a DAV:response element for each member of the collection that matches the current user.  When the DAV:principal-property element is used, a match occurs if the current user is matched by the principal identified by the URI found in the DAV:href element of the property identified by the DAV:principal-property element.  When the DAV:self element is used in a DAV:principal-match report issued against a group, it matches the group if a member identifies the same principal as the current user."
+    }
+  ],
+  "statement": "DAV:principal-match MUST reject unsupported non-collection targets with 403 <DAV:supported-report/> (or 400/405) and enforce target access control per policy.",
+  "rationale": "Target validation and fail-closed access checks prevent unauthorized collection enumeration.",
+  "check": "principal_match_targets_and_access",
+  "positive_examples": [
+    {
+      "name": "leaf-target-rejected-with-supported-report",
+      "operation": {
+        "kind": "unsupported_target"
+      },
+      "response": {
+        "status": 403,
+        "body": "<D:error xmlns:D=\"DAV:\"><D:supported-report/></D:error>"
+      }
+    },
+    {
+      "name": "denied-target-rejected-403-need-privileges",
+      "operation": {
+        "kind": "denied_target",
+        "authenticated": true
+      },
+      "response": {
+        "status": 403,
+        "body": "<D:error xmlns:D=\"DAV:\"><D:need-privileges><D:resource><D:href>/cal/</D:href><D:privilege><D:read/></D:privilege></D:resource></D:need-privileges></D:error>"
+      }
+    }
+  ],
+  "negative_examples": [
+    {
+      "name": "leaf-target-accepted-207",
+      "operation": {
+        "kind": "unsupported_target"
+      },
+      "response": {
+        "status": 207
+      }
+    }
+  ]
+}

@@ -1,0 +1,263 @@
+{
+  "id": "I-ACL-014",
+  "title": "Principal Group & Alternate-URI Properties Protection, Mutation, and Non-Principal Omission (\u00a74.1, \u00a74.3\u2013\u00a74.4)",
+  "scope": "RESOURCE",
+  "authority": "MUST",
+  "citations": [
+    {
+      "rfc": 3744,
+      "section": "4",
+      "line_start": 735,
+      "line_end": 739,
+      "quote": "This protocol defines the following additional properties for a principal.  Since it can be expensive for a server to retrieve access control information, the name and value of these properties SHOULD NOT be returned by a PROPFIND allprop request (as defined in Section 12.14.1 of [RFC2518])."
+    },
+    {
+      "rfc": 3744,
+      "section": "4.1",
+      "line_start": 743,
+      "line_end": 753,
+      "quote": "This protected property, if non-empty, contains the URIs of network resources with additional descriptive information about the principal.  This property identifies additional network resources (i.e., it contains one or more URIs) that may be consulted by a client to gain additional knowledge concerning a principal.  One expected use for this property is the storage of an LDAP [RFC2255] scheme URL.  A user-agent encountering an LDAP URL could use LDAP [RFC2251] to retrieve additional machine-readable directory information about the principal, and display that information in its user interface.  Support for this property is REQUIRED, and the value is empty if no alternate URI exists for the principal."
+    },
+    {
+      "rfc": 3744,
+      "section": "4.3",
+      "line_start": 769,
+      "line_end": 773,
+      "quote": "This property of a group principal identifies the principals that are direct members of this group.  Since a group may be a member of another group, a group may also have indirect members (i.e., the members of its direct members).  A URL in the DAV:group-member-set for a principal MUST be the DAV:principal-URL of that principal."
+    },
+    {
+      "rfc": 3744,
+      "section": "4.4",
+      "line_start": 779,
+      "line_end": 780,
+      "quote": "This protected property identifies the groups in which the principal is directly a member."
+    },
+    {
+      "rfc": 3744,
+      "section": "4.4",
+      "line_start": 791,
+      "line_end": 793,
+      "quote": "those other groups would need to be queried in order to determine the groups in which the principal is indirectly a member.  Support for this property is REQUIRED."
+    }
+  ],
+  "statement": "Servers MUST reject PROPPATCH on protected principal properties (DAV:alternate-URI-set, DAV:group-membership) with 403 <DAV:cannot-modify-protected-property/>, handle DAV:group-member-set PROPPATCH atomically, and omit principal-only properties (404) on non-principal resources.",
+  "rationale": "Strict write protection and resource-type scoping prevent clients from corrupting server-managed principal metadata.",
+  "check": "acl_principal_group_properties_write",
+  "positive_examples": [
+    {
+      "name": "proppatch-protected-alternate-uri-set-rejected-405-unchanged",
+      "before": {
+        "hrefs": [
+          "ldap://dir.example.com/cn=alice"
+        ]
+      },
+      "operation": {
+        "kind": "proppatch_protected",
+        "property": "{DAV:}alternate-URI-set"
+      },
+      "response": {
+        "status": 405,
+        "prop_status": null
+      },
+      "after": {
+        "hrefs": [
+          "ldap://dir.example.com/cn=alice"
+        ]
+      }
+    },
+    {
+      "name": "proppatch-protected-group-membership-rejected-207-403-unchanged",
+      "before": {
+        "hrefs": [
+          "/principals/team/"
+        ]
+      },
+      "operation": {
+        "kind": "proppatch_protected",
+        "property": "{DAV:}group-membership"
+      },
+      "response": {
+        "status": 207,
+        "prop_status": 403
+      },
+      "after": {
+        "hrefs": [
+          "/principals/team/"
+        ]
+      }
+    },
+    {
+      "name": "proppatch-group-member-set-rejected-405-unchanged",
+      "before": {
+        "hrefs": [
+          "/principals/alice/"
+        ]
+      },
+      "operation": {
+        "kind": "proppatch_group_member_set",
+        "property": "{DAV:}group-member-set",
+        "requested_hrefs": [
+          "/principals/bob/"
+        ]
+      },
+      "response": {
+        "status": 405,
+        "prop_status": null
+      },
+      "after": {
+        "hrefs": [
+          "/principals/alice/"
+        ]
+      }
+    },
+    {
+      "name": "proppatch-group-member-set-accepted-207-200-updated-unordered",
+      "before": {
+        "hrefs": [
+          "/principals/alice/"
+        ]
+      },
+      "operation": {
+        "kind": "proppatch_group_member_set",
+        "property": "{DAV:}group-member-set",
+        "requested_hrefs": [
+          "/principals/bob/",
+          "/principals/carol/"
+        ]
+      },
+      "response": {
+        "status": 207,
+        "prop_status": 200
+      },
+      "after": {
+        "hrefs": [
+          "/principals/carol/",
+          "/principals/bob/"
+        ]
+      }
+    },
+    {
+      "name": "non-principal-resource-returns-404-propstats",
+      "operation": {
+        "kind": "non_principal_props"
+      },
+      "response": {
+        "status": 207,
+        "prop_statuses": {
+          "{DAV:}alternate-URI-set": 404,
+          "{DAV:}group-member-set": 404,
+          "{DAV:}group-membership": 404
+        }
+      }
+    }
+  ],
+  "negative_examples": [
+    {
+      "name": "proppatch-protected-alternate-uri-set-succeeds-207-200",
+      "before": {
+        "hrefs": [
+          "ldap://dir.example.com/cn=alice"
+        ]
+      },
+      "operation": {
+        "kind": "proppatch_protected",
+        "property": "{DAV:}alternate-URI-set"
+      },
+      "response": {
+        "status": 207,
+        "prop_status": 200
+      },
+      "after": {
+        "hrefs": [
+          "ldap://dir.example.com/cn=hijack"
+        ]
+      }
+    },
+    {
+      "name": "proppatch-group-member-set-rejected-but-mutated",
+      "before": {
+        "hrefs": [
+          "/principals/alice/"
+        ]
+      },
+      "operation": {
+        "kind": "proppatch_group_member_set",
+        "property": "{DAV:}group-member-set",
+        "requested_hrefs": [
+          "/principals/bob/"
+        ]
+      },
+      "response": {
+        "status": 405,
+        "prop_status": null
+      },
+      "after": {
+        "hrefs": [
+          "/principals/bob/"
+        ]
+      }
+    },
+    {
+      "name": "proppatch-group-member-set-accepted-without-persisting",
+      "before": {
+        "hrefs": [
+          "/principals/alice/"
+        ]
+      },
+      "operation": {
+        "kind": "proppatch_group_member_set",
+        "property": "{DAV:}group-member-set",
+        "requested_hrefs": [
+          "/principals/bob/"
+        ]
+      },
+      "response": {
+        "status": 207,
+        "prop_status": 200
+      },
+      "after": {
+        "hrefs": [
+          "/principals/alice/"
+        ]
+      }
+    },
+    {
+      "name": "proppatch-group-member-set-unexpected-200-status",
+      "before": {
+        "hrefs": [
+          "/principals/alice/"
+        ]
+      },
+      "operation": {
+        "kind": "proppatch_group_member_set",
+        "property": "{DAV:}group-member-set",
+        "requested_hrefs": [
+          "/principals/bob/"
+        ]
+      },
+      "response": {
+        "status": 200,
+        "prop_status": null
+      },
+      "after": {
+        "hrefs": [
+          "/principals/bob/"
+        ]
+      }
+    },
+    {
+      "name": "non-principal-resource-exposes-group-membership-200",
+      "operation": {
+        "kind": "non_principal_props"
+      },
+      "response": {
+        "status": 207,
+        "prop_statuses": {
+          "{DAV:}alternate-URI-set": 404,
+          "{DAV:}group-member-set": 404,
+          "{DAV:}group-membership": 200
+        }
+      }
+    }
+  ]
+}
