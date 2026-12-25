@@ -45,6 +45,14 @@ async def test_report_error_paths() -> None:
         )
         assert resp.status == 400
 
+        # DOCTYPE/entity declarations are rejected before dispatching
+        resp = await client.request(
+            "REPORT",
+            "/work",
+            data='<!DOCTYPE c:calendar-query [<!ENTITY x "y">]><c:calendar-query xmlns:c="urn:ietf:params:xml:ns:caldav"/>',
+        )
+        assert resp.status == 400
+
 
 async def test_report_calendar_multiget_collection_scoping() -> None:
     """Test calendar-multiget scopes hrefs to the target collection."""

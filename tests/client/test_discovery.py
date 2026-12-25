@@ -16,7 +16,11 @@ from icaldav.client.discovery import (
     _parse_http_url,
     _resolve_discovery_url,
 )
-from icaldav.client.exceptions import CalDavAuthError, CalDavError
+from icaldav.client.exceptions import (
+    CalDavAuthError,
+    CalDavError,
+    CalDavResponseTooLargeError,
+)
 from icaldav.server.auth import HttpAuthConfig, dict_basic_verifier
 from icaldav.server.router import create_app
 from icaldav.store.memory import MemoryStore
@@ -951,3 +955,16 @@ def test_resolve_discovery_url_rejects_https_downgrade_and_strips_fragment() -> 
         "https://example.com/dav/", "/cal/#frag", require_https=True
     )
     assert resolved.url == "https://example.com/cal/"
+
+
+async def test_discovery_rejects_oversized_xml_response() -> None:
+    """Discovery PROPFIND enforces CalDavClient max_xml_response_bytes."""
+    app, _ = _make_full_discovery_app()
+
+    async with (
+        TestServer(app) as server,
+        TestClient(server) as test_client,
+        CalDavClient(session=test_client.session, max_xml_response_bytes=32) as client,
+    ):
+        with pytest.raises(CalDavResponseTooLargeError, match="maximum allowed size"):
+            await client.discover_principal(str(server.make_url("")).rstrip("/"))

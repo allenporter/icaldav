@@ -61,6 +61,7 @@ from icaldav.client.exceptions import (
     CalDavAuthError,
     CalDavError,
     CalDavPreconditionError,
+    CalDavResponseTooLargeError,
 )
 from icaldav.engine.models import ReportResource
 from icaldav.store.cache import SyncCache
@@ -289,7 +290,7 @@ class CalDavSyncManager:
             page = await self.client.sync_collection(
                 self.collection_url, sync_token=sync_token, auto_paginate=True
             )
-        except CalDavAuthError:
+        except (CalDavAuthError, CalDavResponseTooLargeError):
             raise
         except CalDavPreconditionError as err:
             _LOGGER.debug(

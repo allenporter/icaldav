@@ -262,7 +262,7 @@ class _DiscoverySession:
                     cur_state = cur_state.advance(current.origin)
                     continue
                 await self._transport._check_response(resp, expected_status=207)
-                content = await resp.read()
+                content = await self._transport._read_xml_body(resp)
                 self._state = cur_state
                 return _parse_strict_multistatus(content), current
         raise CalDavError(

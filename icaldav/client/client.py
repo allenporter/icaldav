@@ -104,8 +104,8 @@ class CalDavClient(_HttpTransport):
             ValueError: If `url` is malformed, non-HTTP(S), non-ASCII, includes userinfo,
                 or has a fragment.
             CalDavAuthError: If authentication is required or rejected (HTTP 401/403).
-            CalDavError: If redirects are invalid/excessive, XML is malformed, or the server
-                returns no authenticated `DAV:current-user-principal`.
+            CalDavError: If redirects are invalid/excessive, XML is malformed or exceeds
+                `max_xml_response_bytes`, or no authenticated `DAV:current-user-principal` is returned.
             aiohttp.ClientResponseError: For other non-207 HTTP responses.
         """
         return await _discovery.discover_principal(self, url)
@@ -123,8 +123,8 @@ class CalDavClient(_HttpTransport):
             ValueError: If `principal_url` is malformed, non-HTTP(S), non-ASCII, includes
                 userinfo, or has a fragment.
             CalDavAuthError: If authentication is required or rejected (HTTP 401/403).
-            CalDavError: If redirects or `<DAV:href>` values are invalid, XML is malformed,
-                or `CALDAV:calendar-home-set` is missing/empty.
+            CalDavError: If redirects or `<DAV:href>` values are invalid, XML is malformed
+                or exceeds `max_xml_response_bytes`, or `CALDAV:calendar-home-set` is missing/empty.
             aiohttp.ClientResponseError: For other non-207 HTTP responses.
         """
         return await _discovery.discover_calendar_homes(self, principal_url)
@@ -147,7 +147,8 @@ class CalDavClient(_HttpTransport):
             ValueError: If `calendar_home_url` is malformed, non-HTTP(S), non-ASCII,
                 includes userinfo, or has a fragment.
             CalDavAuthError: If authentication is required or rejected (HTTP 401/403).
-            CalDavError: If redirects or `<DAV:href>` values are invalid or XML is malformed.
+            CalDavError: If redirects or `<DAV:href>` values are invalid or XML is malformed
+                or exceeds `max_xml_response_bytes`.
             aiohttp.ClientResponseError: For other non-207 HTTP responses.
         """
         return await _discovery.list_calendars(self, calendar_home_url)
@@ -175,8 +176,8 @@ class CalDavClient(_HttpTransport):
             ValueError: If `url` is malformed, non-HTTP(S), non-ASCII, includes userinfo,
                 or has a fragment.
             CalDavAuthError: If authentication is required or rejected (HTTP 401/403).
-            CalDavError: If discovery fails due to invalid redirects/hrefs, malformed XML,
-                or missing principal/calendar-home-set properties.
+            CalDavError: If discovery fails due to invalid redirects/hrefs, XML that is malformed
+                or exceeds `max_xml_response_bytes`, or missing principal/calendar-home-set properties.
             aiohttp.ClientResponseError: For other non-207 HTTP responses.
         """
         return await _discovery.discover_calendars(self, url)
@@ -200,6 +201,7 @@ class CalDavClient(_HttpTransport):
 
         Raises:
             CalDavAuthError: If authentication is required or rejected (HTTP 401/403).
+            CalDavResponseTooLargeError: If the XML response exceeds `max_xml_response_bytes`.
             aiohttp.ClientResponseError: If the server returns another non-207 status code.
         """
         prop_tags = (
@@ -386,6 +388,7 @@ class CalDavClient(_HttpTransport):
         Raises:
             ValueError: If `etag` is whitespace-only or malformed.
             CalDavAuthError: If authentication is required or rejected (HTTP 401/403).
+            CalDavResponseTooLargeError: If the XML response exceeds `max_xml_response_bytes`.
             aiohttp.ClientResponseError: If the server returns a non-207 status code.
         """
         body = build_proppatch_xml(set_props=set_props, remove_props=remove_props)
@@ -423,6 +426,7 @@ class CalDavClient(_HttpTransport):
 
         Raises:
             CalDavAuthError: If authentication is required or rejected (HTTP 401/403).
+            CalDavResponseTooLargeError: If the XML response exceeds `max_xml_response_bytes`.
             aiohttp.ClientResponseError: If the server returns a non-207 status code.
         """
         body = build_calendar_query_xml(
@@ -457,6 +461,7 @@ class CalDavClient(_HttpTransport):
 
         Raises:
             CalDavAuthError: If authentication is required or rejected (HTTP 401/403).
+            CalDavResponseTooLargeError: If the XML response exceeds `max_xml_response_bytes`.
             aiohttp.ClientResponseError: If the server returns a non-207 status code.
         """
         body = build_calendar_multiget_xml(hrefs=hrefs)
@@ -532,6 +537,7 @@ class CalDavClient(_HttpTransport):
 
         Raises:
             CalDavAuthError: If authentication is required or rejected (HTTP 401/403).
+            CalDavResponseTooLargeError: If the XML response exceeds `max_xml_response_bytes`.
             aiohttp.ClientResponseError: If the server returns a non-207 status code.
         """
         body = build_principal_property_search_xml(
@@ -594,6 +600,7 @@ class CalDavClient(_HttpTransport):
                 or `DAV:supported-report` `<DAV:error>` response (HTTP 403/409/412).
             CalDavAuthError: If authentication is required or rejected (HTTP 401/403).
             aiohttp.ClientResponseError: If the server returns another non-207 status code.
+            CalDavResponseTooLargeError: If an XML response exceeds `max_xml_response_bytes`.
             CalDavError: If auto_paginate is True and a 507-truncated page omits/repeats sync_token
                 or pagination exceeds the maximum page limit.
         """
