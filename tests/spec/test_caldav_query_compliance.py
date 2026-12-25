@@ -1,4 +1,4 @@
-"""Live wire compliance suite for `I-QUERY-001` .. `I-QUERY-010` (RFC 4791 §2, §7, §7.1–§7.3, §7.5, §7.8–§7.10, §9.5, §9.7–§9.9; RFC 3744 §9.1).
+"""Live wire compliance suite for `I-QUERY-001` .. `I-QUERY-011` (RFC 4791 §2, §7, §7.1–§7.3, §7.5, §7.5.1, §7.8–§7.10, §9.4–§9.5, §9.7–§9.9; RFC 3744 §9.1).
 
 Runs clean-room RFC 4791 invariants against `CalDavRouter` over real HTTP via
 the zero-fixup `CalDavWireBridge` on both `memory` and `sqlite` backends.
@@ -18,7 +18,13 @@ from .caldav_bridge import (
 )
 from .invariant_registry import evaluate_raw
 from .oracle_policy import ICALDAV_SERVER_POLICY
-from .wire_helpers import DAV_GETETAG, ICS_HEADERS, user_headers
+from .wire_helpers import (
+    DAV_GETETAG,
+    ICS_HEADERS,
+    XML_HEADERS,
+    extract_dav_error_tag,
+    user_headers,
+)
 from .wire_helpers import make_ics as _make_ics
 
 CALDAV_DATA = "{urn:ietf:params:xml:ns:caldav}calendar-data"
@@ -3243,3 +3249,602 @@ async def test_i_query_004_valarm_time_range_semantics(
             )
             == []
         )
+
+
+_SUPPORTED_COLLATION_SET_TAG = "{urn:ietf:params:xml:ns:caldav}supported-collation-set"
+_SUPPORTED_COLLATION_TAG = "{urn:ietf:params:xml:ns:caldav}supported-collation"
+_CANNOT_MODIFY_PROTECTED_TAG = "{DAV:}cannot-modify-protected-property"
+_NEED_PRIVILEGES_TAG = "{DAV:}need-privileges"
+_SCS_PROPFIND_BODY = (
+    b'<?xml version="1.0" encoding="utf-8"?>'
+    b'<D:propfind xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">'
+    b"<D:prop><C:supported-collation-set/></D:prop></D:propfind>"
+)
+
+
+def _parse_supported_collation_set(
+    prop_xml: str,
+) -> tuple[list[str], list[str], dict[str, str]]:
+    """Extract raw `<C:supported-collation>` texts without stripping whitespace."""
+    root = ET.fromstring(prop_xml)
+    collations: list[str] = []
+    invalid: list[str] = []
+    if root.text and root.text.strip():
+        invalid.append("#text")
+    for child in root:
+        if child.tag != _SUPPORTED_COLLATION_TAG or len(child) > 0 or child.attrib:
+            invalid.append(child.tag)
+        else:
+            collations.append(child.text if child.text is not None else "")
+        if child.tail and child.tail.strip():
+            invalid.append("#tail")
+    return collations, invalid, dict(root.attrib)
+
+
+def _extract_prop_entry(
+    entry: VerbatimMultiStatusEntry, clark_tag: str
+) -> tuple[int, str, list[str]]:
+    found: list[tuple[int, str, list[str]]] = []
+    for ps in entry.propstats:
+        code = parse_http_status_code(ps.status)
+        assert code is not None
+        matches = ps.props_by_tag(clark_tag)
+        errors = [
+            child.tag for err_xml in ps.errors for child in ET.fromstring(err_xml)
+        ]
+        found.extend((code, prop.xml, errors) for prop in matches)
+    assert len(found) == 1, f"Expected exactly 1 {clark_tag!r} entry, got {len(found)}"
+    return found[0]
+
+
+def _prop_200_tags(entry: VerbatimMultiStatusEntry) -> list[str]:
+    return [
+        prop.tag
+        for ps in entry.propstats
+        if parse_http_status_code(ps.status) == 200
+        for prop in ps.props
+    ]
+
+
+@pytest.mark.parametrize(
+    "target_path", ["/cal/", "/cal/ev.ics"], ids=["calendar", "resource"]
+)
+async def test_i_query_011_supported_collation_set_advertised(
+    bridge: CalDavWireBridge, target_path: str
+) -> None:
+    """I-QUERY-011: calendars and calendar object resources advertise i;ascii-casemap and i;octet."""
+    assert (await bridge.request("MKCALENDAR", "/cal/")).status == 201
+    assert (
+        await bridge.request(
+            "PUT",
+            "/cal/ev.ics",
+            headers=ICS_HEADERS,
+            body=_make_ics("coll-ev@example.com", "CollationEvent"),
+        )
+    ).status == 201
+
+    resp = await bridge.request(
+        "PROPFIND",
+        target_path,
+        headers={"Depth": "0", **XML_HEADERS},
+        body=_SCS_PROPFIND_BODY,
+    )
+    entries = parse_multistatus_verbatim(resp.body).entries
+    assert len(entries) == 1
+    prop_status, prop_xml, _ = _extract_prop_entry(
+        entries[0], _SUPPORTED_COLLATION_SET_TAG
+    )
+    collations, invalid, root_attrs = _parse_supported_collation_set(prop_xml)
+    assert (
+        evaluate_raw(
+            "query_supported_collation_set",
+            policy=ICALDAV_SERVER_POLICY,
+            operation={
+                "kind": "collation_set_prop",
+                "supports_text_match_report": True,
+            },
+            response={
+                "status": resp.status,
+                "prop_status": prop_status,
+                "collations": collations,
+                "invalid_children": invalid,
+                "root_attrs": root_attrs,
+            },
+        )
+        == []
+    )
+    # RFC 4791 §7.5.1 defines a set; this pins icaldav's deterministic ordering.
+    assert collations == ["i;ascii-casemap", "i;octet"]
+
+
+@pytest.mark.parametrize(
+    "target_path",
+    ["/", "/principals/", "/principals/user/", "/ordinary/"],
+    ids=["root", "principals", "principal", "ordinary"],
+)
+async def test_i_query_011_non_text_match_resources(
+    bridge: CalDavWireBridge, target_path: str
+) -> None:
+    """I-QUERY-011: non-text-matching resources omit supported-collation-set (404)."""
+    assert (await bridge.request("MKCOL", "/ordinary/")).status == 201
+
+    resp = await bridge.request(
+        "PROPFIND",
+        target_path,
+        headers={"Depth": "0", **XML_HEADERS},
+        body=_SCS_PROPFIND_BODY,
+    )
+    entries = parse_multistatus_verbatim(resp.body).entries
+    assert len(entries) == 1
+    prop_status, _, _ = _extract_prop_entry(entries[0], _SUPPORTED_COLLATION_SET_TAG)
+    assert (
+        evaluate_raw(
+            "query_supported_collation_set",
+            policy=ICALDAV_SERVER_POLICY,
+            operation={
+                "kind": "collation_set_prop",
+                "supports_text_match_report": False,
+            },
+            response={"status": resp.status, "prop_status": prop_status},
+        )
+        == []
+    )
+
+
+async def test_i_query_011_depth_one_allprop_include_propname_and_report_prop(
+    bridge: CalDavWireBridge,
+) -> None:
+    """I-QUERY-011: Depth:1, unmapped 404, bare/empty allprop exclusion, allprop+include, propname, and calendar-query prop."""
+    assert (await bridge.request("MKCALENDAR", "/cal/")).status == 201
+    assert (
+        await bridge.request(
+            "PUT",
+            "/cal/ev.ics",
+            headers=ICS_HEADERS,
+            body=_make_ics("coll-d1@example.com", "DepthOne"),
+        )
+    ).status == 201
+    missing = await bridge.request(
+        "PROPFIND",
+        "/missing/",
+        headers={"Depth": "0", **XML_HEADERS},
+        body=_SCS_PROPFIND_BODY,
+    )
+    assert missing.status == 404
+
+    d1_resp = await bridge.request(
+        "PROPFIND",
+        "/cal/",
+        headers={"Depth": "1", **XML_HEADERS},
+        body=_SCS_PROPFIND_BODY,
+    )
+    d1_by_href = {e.href: e for e in parse_multistatus_verbatim(d1_resp.body).entries}
+    assert set(d1_by_href) == {"/cal/", "/cal/ev.ics"}
+    for href in ("/cal/", "/cal/ev.ics"):
+        p_st, p_xml, _ = _extract_prop_entry(
+            d1_by_href[href], _SUPPORTED_COLLATION_SET_TAG
+        )
+        collations, invalid, root_attrs = _parse_supported_collation_set(p_xml)
+        assert (
+            evaluate_raw(
+                "query_supported_collation_set",
+                policy=ICALDAV_SERVER_POLICY,
+                operation={
+                    "kind": "collation_set_prop",
+                    "supports_text_match_report": True,
+                },
+                response={
+                    "status": d1_resp.status,
+                    "prop_status": p_st,
+                    "collations": collations,
+                    "invalid_children": invalid,
+                    "root_attrs": root_attrs,
+                },
+            )
+            == []
+        )
+
+    bare_allprop = (
+        b'<?xml version="1.0" encoding="utf-8"?>'
+        b'<D:propfind xmlns:D="DAV:"><D:allprop/></D:propfind>'
+    )
+    inc_allprop = (
+        b'<?xml version="1.0" encoding="utf-8"?>'
+        b'<D:propfind xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">'
+        b"<D:allprop/><D:include><C:supported-collation-set/></D:include>"
+        b"</D:propfind>"
+    )
+    propname_body = (
+        b'<?xml version="1.0" encoding="utf-8"?>'
+        b'<D:propfind xmlns:D="DAV:"><D:propname/></D:propfind>'
+    )
+    for target in ("/cal/", "/cal/ev.ics"):
+        for req_body in (b"", bare_allprop):
+            r = await bridge.request(
+                "PROPFIND",
+                target,
+                headers={"Depth": "0", **XML_HEADERS},
+                body=req_body,
+            )
+            tags = _prop_200_tags(parse_multistatus_verbatim(r.body).entries[0])
+            assert (
+                evaluate_raw(
+                    "query_supported_collation_set",
+                    policy=ICALDAV_SERVER_POLICY,
+                    operation={
+                        "kind": "allprop_exclusion",
+                        "bare_allprop": True,
+                        "prop_tag": _SUPPORTED_COLLATION_SET_TAG,
+                    },
+                    response={"status": r.status, "returned_200_tags": tags},
+                )
+                == []
+            )
+        inc_r = await bridge.request(
+            "PROPFIND", target, headers={"Depth": "0", **XML_HEADERS}, body=inc_allprop
+        )
+        inc_tags = _prop_200_tags(parse_multistatus_verbatim(inc_r.body).entries[0])
+        assert (
+            evaluate_raw(
+                "query_supported_collation_set",
+                policy=ICALDAV_SERVER_POLICY,
+                operation={
+                    "kind": "allprop_exclusion",
+                    "bare_allprop": False,
+                    "prop_tag": _SUPPORTED_COLLATION_SET_TAG,
+                },
+                response={"status": inc_r.status, "returned_200_tags": inc_tags},
+            )
+            == []
+        )
+        pn_r = await bridge.request(
+            "PROPFIND",
+            target,
+            headers={"Depth": "0", **XML_HEADERS},
+            body=propname_body,
+        )
+        pn_tags = _prop_200_tags(parse_multistatus_verbatim(pn_r.body).entries[0])
+        assert (
+            evaluate_raw(
+                "query_supported_collation_set",
+                policy=ICALDAV_SERVER_POLICY,
+                operation={
+                    "kind": "propname",
+                    "supports_text_match_report": True,
+                    "prop_tag": _SUPPORTED_COLLATION_SET_TAG,
+                },
+                response={"status": pn_r.status, "returned_200_tags": pn_tags},
+            )
+            == []
+        )
+
+    # calendar-query requesting <C:supported-collation-set/> returns the same valid set on matched leaf.
+    q_body = (
+        b'<?xml version="1.0" encoding="utf-8"?>'
+        b'<C:calendar-query xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">'
+        b"<D:prop><C:supported-collation-set/></D:prop>"
+        b'<C:filter><C:comp-filter name="VCALENDAR"><C:comp-filter name="VEVENT"/>'
+        b"</C:comp-filter></C:filter></C:calendar-query>"
+    )
+    q_resp = await bridge.request(
+        "REPORT", "/cal/", headers={"Depth": "1", **XML_HEADERS}, body=q_body
+    )
+    q_entries = parse_multistatus_verbatim(q_resp.body).entries
+    assert len(q_entries) == 1
+    q_st, q_xml, _ = _extract_prop_entry(q_entries[0], _SUPPORTED_COLLATION_SET_TAG)
+    q_collations, q_invalid, q_attrs = _parse_supported_collation_set(q_xml)
+    assert (
+        evaluate_raw(
+            "query_supported_collation_set",
+            policy=ICALDAV_SERVER_POLICY,
+            operation={
+                "kind": "collation_set_prop",
+                "supports_text_match_report": True,
+            },
+            response={
+                "status": q_resp.status,
+                "prop_status": q_st,
+                "collations": q_collations,
+                "invalid_children": q_invalid,
+                "root_attrs": q_attrs,
+            },
+        )
+        == []
+    )
+
+
+@pytest.mark.parametrize(
+    ("target", "expected_after_status"),
+    [("/cal/", 200), ("/cal/ev.ics", 200), ("/ordinary/", 404)],
+    ids=["calendar", "resource", "ordinary"],
+)
+async def test_i_query_011_protected_against_proppatch(
+    bridge: CalDavWireBridge, target: str, expected_after_status: int
+) -> None:
+    """I-QUERY-011: protected against PROPPATCH set/remove across calendar, resource, and ordinary collections."""
+    assert (await bridge.request("MKCALENDAR", "/cal/")).status == 201
+    assert (await bridge.request("MKCOL", "/ordinary/")).status == 201
+    assert (
+        await bridge.request(
+            "PUT",
+            "/cal/ev.ics",
+            headers=ICS_HEADERS,
+            body=_make_ics("coll-prot@example.com", "Protected"),
+        )
+    ).status == 201
+
+    set_xml = (
+        b'<?xml version="1.0" encoding="utf-8"?>'
+        b'<D:propertyupdate xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">'
+        b"<D:set><D:prop><C:supported-collation-set>"
+        b"<C:supported-collation>i;custom</C:supported-collation>"
+        b"</C:supported-collation-set></D:prop></D:set></D:propertyupdate>"
+    )
+    rm_xml = (
+        b'<?xml version="1.0" encoding="utf-8"?>'
+        b'<D:propertyupdate xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">'
+        b"<D:remove><D:prop><C:supported-collation-set/></D:prop></D:remove>"
+        b"</D:propertyupdate>"
+    )
+    for patch_body in (set_xml, rm_xml):
+        patch_resp = await bridge.request(
+            "PROPPATCH", target, headers=XML_HEADERS, body=patch_body
+        )
+        p_status, _, p_errs = _extract_prop_entry(
+            parse_multistatus_verbatim(patch_resp.body).entries[0],
+            _SUPPORTED_COLLATION_SET_TAG,
+        )
+        after_resp = await bridge.request(
+            "PROPFIND",
+            target,
+            headers={"Depth": "0", **XML_HEADERS},
+            body=_SCS_PROPFIND_BODY,
+        )
+        after_status, after_xml, _ = _extract_prop_entry(
+            parse_multistatus_verbatim(after_resp.body).entries[0],
+            _SUPPORTED_COLLATION_SET_TAG,
+        )
+        unchanged = after_status == expected_after_status and (
+            after_status == 404
+            or _parse_supported_collation_set(after_xml)[0]
+            == ["i;ascii-casemap", "i;octet"]
+        )
+        assert (
+            evaluate_raw(
+                "query_supported_collation_set",
+                policy=ICALDAV_SERVER_POLICY,
+                operation={
+                    "kind": "protected_property_rejection",
+                    "property_tag": _SUPPORTED_COLLATION_SET_TAG,
+                },
+                response={
+                    "status": patch_resp.status,
+                    "prop_status": p_status,
+                    "error_conditions": p_errs,
+                },
+                after={"unchanged": unchanged},
+            )
+            == []
+        )
+        # Pin icaldav's exact RFC 4918 §9.2.1 SHOULD precondition code.
+        assert p_errs == [_CANNOT_MODIFY_PROTECTED_TAG]
+
+
+async def test_i_query_011_mkcalendar_rejects_supported_collation_set(
+    bridge: CalDavWireBridge,
+) -> None:
+    """I-QUERY-011: MKCALENDAR rejects setting protected supported-collation-set without creating collection."""
+    mk_body = (
+        b'<?xml version="1.0" encoding="utf-8"?>'
+        b'<C:mkcalendar xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">'
+        b"<D:set><D:prop><C:supported-collation-set>"
+        b"<C:supported-collation>i;ascii-casemap</C:supported-collation>"
+        b"</C:supported-collation-set></D:prop></D:set></C:mkcalendar>"
+    )
+    mk_resp = await bridge.request(
+        "MKCALENDAR", "/blocked/", headers=XML_HEADERS, body=mk_body
+    )
+    mk_status, _, mk_errs = _extract_prop_entry(
+        parse_multistatus_verbatim(mk_resp.body).entries[0],
+        _SUPPORTED_COLLATION_SET_TAG,
+    )
+    probe = await bridge.request("PROPFIND", "/blocked/", headers={"Depth": "0"})
+    assert (
+        evaluate_raw(
+            "query_supported_collation_set",
+            policy=ICALDAV_SERVER_POLICY,
+            operation={
+                "kind": "protected_property_rejection",
+                "property_tag": _SUPPORTED_COLLATION_SET_TAG,
+            },
+            response={
+                "status": mk_resp.status,
+                "prop_status": mk_status,
+                "error_conditions": mk_errs,
+            },
+            after={"unchanged": probe.status == 404},
+        )
+        == []
+    )
+    assert mk_errs == [_CANNOT_MODIFY_PROTECTED_TAG]
+
+
+async def test_i_query_011_acl_and_text_match_consistency(
+    multi_user_bridge: CalDavWireBridge,
+) -> None:
+    """I-QUERY-011: enforces DAV:read/write-properties ACL roles and matches text-match collations."""
+    assert (
+        await multi_user_bridge.request(
+            "MKCALENDAR", "/cal/", headers=user_headers("alice")
+        )
+    ).status == 201
+    assert (
+        await multi_user_bridge.request(
+            "PUT",
+            "/cal/ev.ics",
+            headers={**user_headers("alice"), **ICS_HEADERS},
+            body=_make_ics("coll-acl@example.com", "Alpha"),
+        )
+    ).status == 201
+
+    # Anonymous and ungranted non-owner are denied on both collection and resource.
+    for target in ("/cal/", "/cal/ev.ics"):
+        for headers in ({}, user_headers("bob")):
+            denied = await multi_user_bridge.request(
+                "PROPFIND",
+                target,
+                headers={"Depth": "0", **XML_HEADERS, **headers},
+                body=_SCS_PROPFIND_BODY,
+            )
+            assert denied.status == 403
+            assert extract_dav_error_tag(denied.body) == _NEED_PRIVILEGES_TAG
+
+    acl_read = (
+        b'<?xml version="1.0" encoding="utf-8"?>'
+        b'<D:acl xmlns:D="DAV:">'
+        b"<D:ace><D:principal><D:href>/principals/alice/</D:href></D:principal>"
+        b"<D:grant><D:privilege><D:all/></D:privilege></D:grant></D:ace>"
+        b"<D:ace><D:principal><D:href>/principals/bob/</D:href></D:principal>"
+        b"<D:grant><D:privilege><D:read/></D:privilege></D:grant></D:ace>"
+        b"</D:acl>"
+    )
+    for target in ("/cal/", "/cal/ev.ics"):
+        assert (
+            await multi_user_bridge.request(
+                "ACL",
+                target,
+                headers={**user_headers("alice"), **XML_HEADERS},
+                body=acl_read,
+            )
+        ).status == 200
+
+    # Owner alice and DAV:read-granted bob can read both targets; bob cannot PROPPATCH /cal/.
+    collations: list[str] = []
+    for target in ("/cal/", "/cal/ev.ics"):
+        for user in ("alice", "bob"):
+            pf = await multi_user_bridge.request(
+                "PROPFIND",
+                target,
+                headers={"Depth": "0", **XML_HEADERS, **user_headers(user)},
+                body=_SCS_PROPFIND_BODY,
+            )
+            p_st, p_xml, _ = _extract_prop_entry(
+                parse_multistatus_verbatim(pf.body).entries[0],
+                _SUPPORTED_COLLATION_SET_TAG,
+            )
+            collations, invalid, root_attrs = _parse_supported_collation_set(p_xml)
+            assert (
+                evaluate_raw(
+                    "query_supported_collation_set",
+                    policy=ICALDAV_SERVER_POLICY,
+                    operation={
+                        "kind": "collation_set_prop",
+                        "supports_text_match_report": True,
+                    },
+                    response={
+                        "status": pf.status,
+                        "prop_status": p_st,
+                        "collations": collations,
+                        "invalid_children": invalid,
+                        "root_attrs": root_attrs,
+                    },
+                )
+                == []
+            )
+
+    denied_patch = await multi_user_bridge.request(
+        "PROPPATCH",
+        "/cal/",
+        headers={**XML_HEADERS, **user_headers("bob")},
+        body=(
+            b'<?xml version="1.0" encoding="utf-8"?>'
+            b'<D:propertyupdate xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">'
+            b"<D:remove><D:prop><C:supported-collation-set/></D:prop></D:remove>"
+            b"</D:propertyupdate>"
+        ),
+    )
+    assert denied_patch.status == 403
+    assert extract_dav_error_tag(denied_patch.body) == _NEED_PRIVILEGES_TAG
+
+    # Explicit deny ACE blocks bob even when followed by a grant ACE.
+    acl_deny = (
+        b'<?xml version="1.0" encoding="utf-8"?>'
+        b'<D:acl xmlns:D="DAV:">'
+        b"<D:ace><D:principal><D:href>/principals/alice/</D:href></D:principal>"
+        b"<D:grant><D:privilege><D:all/></D:privilege></D:grant></D:ace>"
+        b"<D:ace><D:principal><D:href>/principals/bob/</D:href></D:principal>"
+        b"<D:deny><D:privilege><D:read/></D:privilege></D:deny></D:ace>"
+        b"<D:ace><D:principal><D:href>/principals/bob/</D:href></D:principal>"
+        b"<D:grant><D:privilege><D:read/></D:privilege></D:grant></D:ace>"
+        b"</D:acl>"
+    )
+    assert (
+        await multi_user_bridge.request(
+            "ACL",
+            "/cal/",
+            headers={**user_headers("alice"), **XML_HEADERS},
+            body=acl_deny,
+        )
+    ).status == 200
+    bob_denied = await multi_user_bridge.request(
+        "PROPFIND",
+        "/cal/",
+        headers={"Depth": "0", **XML_HEADERS, **user_headers("bob")},
+        body=_SCS_PROPFIND_BODY,
+    )
+    assert bob_denied.status == 403
+    assert extract_dav_error_tag(bob_denied.body) == _NEED_PRIVILEGES_TAG
+
+    for collation in collations:
+        q_ok = _build_calendar_query_body(
+            '<C:comp-filter name="VCALENDAR"><C:comp-filter name="VEVENT">'
+            f'<C:prop-filter name="SUMMARY"><C:text-match collation="{collation}">Alpha</C:text-match></C:prop-filter>'
+            "</C:comp-filter></C:comp-filter>"
+        )
+        rep_ok = await multi_user_bridge.request(
+            "REPORT",
+            "/cal/",
+            headers={"Depth": "1", **XML_HEADERS, **user_headers("alice")},
+            body=q_ok,
+        )
+        assert rep_ok.status == 207
+        assert (
+            evaluate_raw(
+                "query_text_match_collations",
+                policy=ICALDAV_SERVER_POLICY,
+                operation={
+                    "kind": "collation_match",
+                    "collation": collation,
+                    "negate_condition": False,
+                    "expected_hrefs": ["/cal/ev.ics"],
+                },
+                response={
+                    "status": rep_ok.status,
+                    "matched_hrefs": _extract_matched_hrefs(rep_ok.body),
+                },
+            )
+            == []
+        )
+    q_bad = _build_calendar_query_body(
+        '<C:comp-filter name="VCALENDAR"><C:comp-filter name="VEVENT">'
+        '<C:prop-filter name="SUMMARY"><C:text-match collation="i;unicode-casemap">Alpha</C:text-match></C:prop-filter>'
+        "</C:comp-filter></C:comp-filter>"
+    )
+    rep_bad = await multi_user_bridge.request(
+        "REPORT",
+        "/cal/",
+        headers={"Depth": "1", **XML_HEADERS, **user_headers("alice")},
+        body=q_bad,
+    )
+    assert (
+        evaluate_raw(
+            "query_text_match_collations",
+            policy=ICALDAV_SERVER_POLICY,
+            operation={
+                "kind": "unsupported_collation",
+                "collation": "i;unicode-casemap",
+            },
+            response={"status": rep_bad.status, "body": rep_bad.body},
+        )
+        == []
+    )

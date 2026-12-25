@@ -43,6 +43,7 @@ from icaldav.xml.namespaces import (
     CALDAV,
     CALSERVER,
     DAV,
+    CalDavProp,
     CalDavReport,
     DavPrivilege,
     DavProp,
@@ -522,6 +523,54 @@ async def test_evaluate_propfind_supported_report_set_by_kind(
     block = result.responses[0].propstats[0]
     assert block.status_code == expected_status
     assert block.properties[srs_tag] == expected_value
+
+
+@pytest.mark.parametrize(
+    ("href", "expected_status", "expected_value"),
+    [
+        ("/", 404, None),
+        ("/principals/", 404, None),
+        ("/principals/user/", 404, None),
+        ("/ordinary/", 404, None),
+        ("/work/", 200, ["i;ascii-casemap", "i;octet"]),
+        ("/work/event1.ics", 200, ["i;ascii-casemap", "i;octet"]),
+    ],
+    ids=["root", "principals", "principal", "ordinary", "calendar", "resource"],
+)
+async def test_evaluate_propfind_supported_collation_set_by_kind(
+    href: str,
+    expected_status: int,
+    expected_value: list[str] | None,
+) -> None:
+    """icaldav exposes supported-collation-set only on calendar collections and calendar object resources."""
+    store = MemoryStore()
+    p_store = InMemoryPrincipalStore()
+    await store.create_collection("/work")
+    await store.create_collection("/ordinary", kind=CollectionKind.COLLECTION)
+    await store.save_resource(
+        CalendarResource(
+            path=ResourcePath.parse("/work/event1.ics"),
+            etag="etag-123",
+            ics_data=SAMPLE_VEVENT,
+        )
+    )
+
+    scs_tag = PropertyTag(CALDAV, CalDavProp.SUPPORTED_COLLATION_SET)
+    assert scs_tag in PROTECTED_PROPERTIES
+    assert not PROPERTY_SPECS[scs_tag].include_in_allprop
+    result = await evaluate_propfind(
+        store,
+        p_store,
+        PropfindQuery(
+            href=href,
+            depth=0,
+            request=PropfindRequest(mode=PropfindMode.PROP, props=(scs_tag,)),
+            user_id=None,
+        ),
+    )
+    block = result.responses[0].propstats[0]
+    assert block.status_code == expected_status
+    assert block.properties[scs_tag] == expected_value
 
 
 @pytest.mark.parametrize(

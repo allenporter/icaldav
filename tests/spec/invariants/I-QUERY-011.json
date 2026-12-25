@@ -1,0 +1,440 @@
+{
+  "id": "I-QUERY-011",
+  "title": "CALDAV:supported-collation-set Advertisement, Protection, Allprop Exclusion, and Propname Visibility",
+  "scope": "RESOURCE",
+  "authority": "MUST",
+  "citations": [
+    {
+      "rfc": 4791,
+      "section": "7.5",
+      "line_start": 1823,
+      "line_end": 1829,
+      "quote": "CalDAV servers are REQUIRED to support the \"i;ascii-casemap\" and \"i;octet\" collations, as described in [RFC4790], and MAY support other collations.\n\nServers MUST advertise the set of collations that they support via the CALDAV:supported-collation-set property defined on any resource that supports reports that use collations."
+    },
+    {
+      "rfc": 4791,
+      "section": "7.5",
+      "line_start": 1834,
+      "line_end": 1840,
+      "quote": "In the absence of a collation explicitly specified by the client, or if the client specifies the \"default\" collation identifier (as defined in [RFC4790], Section 3.1), the server MUST default to using \"i;ascii-casemap\" as the collation.\n\nWildcards (as defined in [RFC4790], Section 3.2) MUST NOT be used in the collation identifier."
+    },
+    {
+      "rfc": 4791,
+      "section": "7.5.1",
+      "line_start": 1864,
+      "line_end": 1878,
+      "quote": "Conformance:  This property MUST be defined on any resource that supports a report that does text matching.  If defined, it MUST be protected and SHOULD NOT be returned by a PROPFIND DAV:allprop request (as defined in Section 12.14.1 of [RFC2518]).\n\nDescription:  The CALDAV:supported-collation-set property contains zero or more CALDAV:supported-collation elements, which specify the collection identifiers of the collations supported by the server.\n\nDefinition:\n\n      <!ELEMENT supported-collation-set (supported-collation*)>\n\n      <!ELEMENT supported-collation (#PCDATA)>"
+    },
+    {
+      "rfc": 4918,
+      "section": "9.2.1",
+      "line_start": 2478,
+      "line_end": 2481,
+      "quote": "403 (Forbidden): The client has attempted to set a protected property, such as DAV:getetag.  If returning this error, the server SHOULD use the precondition code 'cannot-modify-protected-property' inside the response body."
+    }
+  ],
+  "statement": "Any resource supporting a report that performs text matching (such as CALDAV:calendar-query on calendar collections and calendar object resources) MUST define CALDAV:supported-collation-set containing unique, unpadded, non-wildcard, non-'default' <CALDAV:supported-collation> identifiers including at least 'i;ascii-casemap' and 'i;octet' (with no unexpected attributes or child elements), and MUST list it in DAV:propname. Resources without text-matching reports MAY omit the property (404) or expose a valid value. Whenever defined, the property MUST be protected against PROPPATCH/MKCALENDAR modification (403, SHOULD include <DAV:cannot-modify-protected-property/> if emitting an error body) and follow CalPropAllpropMode for bare DAV:allprop while returning it for DAV:allprop+DAV:include.",
+  "rationale": "Advertising exact supported collations on every resource that executes text-matching reports prevents clients from guessing unsupported identifiers, while protecting the property and honoring allprop exclusion avoids spurious payload overhead and mutation bugs.",
+  "check": "query_supported_collation_set",
+  "positive_examples": [
+    {
+      "name": "collation-set-on-calendar-required-pair",
+      "operation": {
+        "kind": "collation_set_prop",
+        "supports_text_match_report": true
+      },
+      "response": {
+        "status": 207,
+        "prop_status": 200,
+        "collations": ["i;ascii-casemap", "i;octet"],
+        "invalid_children": [],
+        "root_attrs": {}
+      }
+    },
+    {
+      "name": "collation-set-on-resource-with-extra-collation",
+      "operation": {
+        "kind": "collation_set_prop",
+        "supports_text_match_report": true
+      },
+      "response": {
+        "status": 207,
+        "prop_status": 200,
+        "collations": ["i;ascii-casemap", "i;octet", "i;unicode-casemap"],
+        "invalid_children": [],
+        "root_attrs": {}
+      }
+    },
+    {
+      "name": "collation-set-404-on-non-text-match-resource",
+      "operation": {
+        "kind": "collation_set_prop",
+        "supports_text_match_report": false
+      },
+      "response": {
+        "status": 207,
+        "prop_status": 404
+      }
+    },
+    {
+      "name": "collation-set-valid-200-on-non-text-match-resource",
+      "operation": {
+        "kind": "collation_set_prop",
+        "supports_text_match_report": false
+      },
+      "response": {
+        "status": 207,
+        "prop_status": 200,
+        "collations": ["i;ascii-casemap", "i;octet"],
+        "invalid_children": [],
+        "root_attrs": {}
+      }
+    },
+    {
+      "name": "allprop-excludes-collation-set-under-exclude-mode",
+      "policy_modes": {"calprop_allprop_mode": "EXCLUDE"},
+      "operation": {
+        "kind": "allprop_exclusion",
+        "bare_allprop": true,
+        "prop_tag": "{urn:ietf:params:xml:ns:caldav}supported-collation-set"
+      },
+      "response": {
+        "status": 207,
+        "returned_200_tags": ["{DAV:}resourcetype", "{DAV:}displayname"]
+      }
+    },
+    {
+      "name": "allprop-allows-collation-set-under-may-include-mode",
+      "policy_modes": {"calprop_allprop_mode": "MAY_INCLUDE"},
+      "operation": {
+        "kind": "allprop_exclusion",
+        "bare_allprop": true,
+        "prop_tag": "{urn:ietf:params:xml:ns:caldav}supported-collation-set"
+      },
+      "response": {
+        "status": 207,
+        "returned_200_tags": [
+          "{DAV:}resourcetype",
+          "{urn:ietf:params:xml:ns:caldav}supported-collation-set"
+        ]
+      }
+    },
+    {
+      "name": "allprop-include-returns-collation-set",
+      "policy_modes": {"calprop_allprop_mode": "EXCLUDE"},
+      "operation": {
+        "kind": "allprop_exclusion",
+        "bare_allprop": false,
+        "prop_tag": "{urn:ietf:params:xml:ns:caldav}supported-collation-set"
+      },
+      "response": {
+        "status": 207,
+        "returned_200_tags": [
+          "{DAV:}resourcetype",
+          "{urn:ietf:params:xml:ns:caldav}supported-collation-set"
+        ]
+      }
+    },
+    {
+      "name": "propname-lists-collation-set-on-calendar",
+      "operation": {
+        "kind": "propname",
+        "supports_text_match_report": true,
+        "prop_tag": "{urn:ietf:params:xml:ns:caldav}supported-collation-set"
+      },
+      "response": {
+        "status": 207,
+        "returned_200_tags": [
+          "{DAV:}resourcetype",
+          "{urn:ietf:params:xml:ns:caldav}supported-collation-set"
+        ]
+      }
+    },
+    {
+      "name": "propname-allows-omission-on-ordinary-collection",
+      "operation": {
+        "kind": "propname",
+        "supports_text_match_report": false,
+        "prop_tag": "{urn:ietf:params:xml:ns:caldav}supported-collation-set"
+      },
+      "response": {
+        "status": 207,
+        "returned_200_tags": ["{DAV:}resourcetype"]
+      }
+    },
+    {
+      "name": "protected-proppatch-403-with-cannot-modify",
+      "operation": {
+        "kind": "protected_property_rejection",
+        "property_tag": "{urn:ietf:params:xml:ns:caldav}supported-collation-set"
+      },
+      "response": {
+        "status": 207,
+        "prop_status": 403,
+        "error_conditions": ["{DAV:}cannot-modify-protected-property"]
+      },
+      "after": {"unchanged": true}
+    },
+    {
+      "name": "protected-proppatch-403-without-error-body",
+      "operation": {
+        "kind": "protected_property_rejection",
+        "property_tag": "{urn:ietf:params:xml:ns:caldav}supported-collation-set"
+      },
+      "response": {
+        "status": 207,
+        "prop_status": 403,
+        "error_conditions": []
+      },
+      "after": {"unchanged": true}
+    }
+  ],
+  "negative_examples": [
+    {
+      "name": "collation-set-404-on-calendar",
+      "operation": {
+        "kind": "collation_set_prop",
+        "supports_text_match_report": true
+      },
+      "response": {
+        "status": 207,
+        "prop_status": 404
+      }
+    },
+    {
+      "name": "collation-set-empty",
+      "operation": {
+        "kind": "collation_set_prop",
+        "supports_text_match_report": true
+      },
+      "response": {
+        "status": 207,
+        "prop_status": 200,
+        "collations": [],
+        "invalid_children": [],
+        "root_attrs": {}
+      }
+    },
+    {
+      "name": "collation-set-missing-octet",
+      "operation": {
+        "kind": "collation_set_prop",
+        "supports_text_match_report": true
+      },
+      "response": {
+        "status": 207,
+        "prop_status": 200,
+        "collations": ["i;ascii-casemap"],
+        "invalid_children": [],
+        "root_attrs": {}
+      }
+    },
+    {
+      "name": "collation-set-missing-ascii-casemap",
+      "operation": {
+        "kind": "collation_set_prop",
+        "supports_text_match_report": true
+      },
+      "response": {
+        "status": 207,
+        "prop_status": 200,
+        "collations": ["i;octet"],
+        "invalid_children": [],
+        "root_attrs": {}
+      }
+    },
+    {
+      "name": "collation-set-includes-default-alias",
+      "operation": {
+        "kind": "collation_set_prop",
+        "supports_text_match_report": true
+      },
+      "response": {
+        "status": 207,
+        "prop_status": 200,
+        "collations": ["i;ascii-casemap", "i;octet", "default"],
+        "invalid_children": [],
+        "root_attrs": {}
+      }
+    },
+    {
+      "name": "collation-set-includes-wildcard",
+      "operation": {
+        "kind": "collation_set_prop",
+        "supports_text_match_report": true
+      },
+      "response": {
+        "status": 207,
+        "prop_status": 200,
+        "collations": ["i;ascii-casemap", "i;octet", "i;*"],
+        "invalid_children": [],
+        "root_attrs": {}
+      }
+    },
+    {
+      "name": "collation-set-duplicate-entry",
+      "operation": {
+        "kind": "collation_set_prop",
+        "supports_text_match_report": true
+      },
+      "response": {
+        "status": 207,
+        "prop_status": 200,
+        "collations": ["i;ascii-casemap", "i;octet", "i;octet"],
+        "invalid_children": [],
+        "root_attrs": {}
+      }
+    },
+    {
+      "name": "collation-set-whitespace-padded-value",
+      "operation": {
+        "kind": "collation_set_prop",
+        "supports_text_match_report": true
+      },
+      "response": {
+        "status": 207,
+        "prop_status": 200,
+        "collations": ["i;ascii-casemap", " i;octet "],
+        "invalid_children": [],
+        "root_attrs": {}
+      }
+    },
+    {
+      "name": "collation-set-unexpected-child-element",
+      "operation": {
+        "kind": "collation_set_prop",
+        "supports_text_match_report": true
+      },
+      "response": {
+        "status": 207,
+        "prop_status": 200,
+        "collations": ["i;ascii-casemap", "i;octet"],
+        "invalid_children": ["{urn:ietf:params:xml:ns:caldav}comp"],
+        "root_attrs": {}
+      }
+    },
+    {
+      "name": "collation-set-unexpected-root-attr",
+      "operation": {
+        "kind": "collation_set_prop",
+        "supports_text_match_report": true
+      },
+      "response": {
+        "status": 207,
+        "prop_status": 200,
+        "collations": ["i;ascii-casemap", "i;octet"],
+        "invalid_children": [],
+        "root_attrs": {"version": "2.0"}
+      }
+    },
+    {
+      "name": "collation-set-invalid-200-on-non-text-match-resource",
+      "operation": {
+        "kind": "collation_set_prop",
+        "supports_text_match_report": false
+      },
+      "response": {
+        "status": 207,
+        "prop_status": 200,
+        "collations": ["i;octet"],
+        "invalid_children": [],
+        "root_attrs": {}
+      }
+    },
+    {
+      "name": "allprop-leaks-collation-set-under-exclude-mode",
+      "policy_modes": {"calprop_allprop_mode": "EXCLUDE"},
+      "operation": {
+        "kind": "allprop_exclusion",
+        "bare_allprop": true,
+        "prop_tag": "{urn:ietf:params:xml:ns:caldav}supported-collation-set"
+      },
+      "response": {
+        "status": 207,
+        "returned_200_tags": [
+          "{DAV:}resourcetype",
+          "{urn:ietf:params:xml:ns:caldav}supported-collation-set"
+        ]
+      }
+    },
+    {
+      "name": "allprop-include-omits-collation-set",
+      "policy_modes": {"calprop_allprop_mode": "EXCLUDE"},
+      "operation": {
+        "kind": "allprop_exclusion",
+        "bare_allprop": false,
+        "prop_tag": "{urn:ietf:params:xml:ns:caldav}supported-collation-set"
+      },
+      "response": {
+        "status": 207,
+        "returned_200_tags": ["{DAV:}resourcetype"]
+      }
+    },
+    {
+      "name": "propname-omits-collation-set-on-calendar",
+      "operation": {
+        "kind": "propname",
+        "supports_text_match_report": true,
+        "prop_tag": "{urn:ietf:params:xml:ns:caldav}supported-collation-set"
+      },
+      "response": {
+        "status": 207,
+        "returned_200_tags": ["{DAV:}resourcetype"]
+      }
+    },
+    {
+      "name": "propname-duplicate-collation-set-on-ordinary-collection",
+      "operation": {
+        "kind": "propname",
+        "supports_text_match_report": false,
+        "prop_tag": "{urn:ietf:params:xml:ns:caldav}supported-collation-set"
+      },
+      "response": {
+        "status": 207,
+        "returned_200_tags": [
+          "{urn:ietf:params:xml:ns:caldav}supported-collation-set",
+          "{urn:ietf:params:xml:ns:caldav}supported-collation-set"
+        ]
+      }
+    },
+    {
+      "name": "protected-proppatch-allows-mutation",
+      "operation": {
+        "kind": "protected_property_rejection",
+        "property_tag": "{urn:ietf:params:xml:ns:caldav}supported-collation-set"
+      },
+      "response": {
+        "status": 207,
+        "prop_status": 200,
+        "error_conditions": []
+      },
+      "after": {"unchanged": false}
+    },
+    {
+      "name": "protected-proppatch-wrong-error-tag",
+      "operation": {
+        "kind": "protected_property_rejection",
+        "property_tag": "{urn:ietf:params:xml:ns:caldav}supported-collation-set"
+      },
+      "response": {
+        "status": 207,
+        "prop_status": 403,
+        "error_conditions": ["{DAV:}need-privileges"]
+      },
+      "after": {"unchanged": true}
+    },
+    {
+      "name": "protected-proppatch-mutated-state",
+      "operation": {
+        "kind": "protected_property_rejection",
+        "property_tag": "{urn:ietf:params:xml:ns:caldav}supported-collation-set"
+      },
+      "response": {
+        "status": 207,
+        "prop_status": 403,
+        "error_conditions": ["{DAV:}cannot-modify-protected-property"]
+      },
+      "after": {"unchanged": false}
+    }
+  ]
+}

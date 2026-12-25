@@ -1024,3 +1024,32 @@ def test_parse_multistatus_preserves_distinct_namespaces_and_ignores_unqualified
     assert props[PropertyTag(DAV, DavProp.RESOURCETYPE)] == [
         PropertyTag("urn:custom", "collection")
     ]
+
+
+def test_build_propfind_response_supported_collation_set() -> None:
+    """Serialize CALDAV:supported-collation-set with CALDAV:supported-collation children."""
+    ms = WebDavMultiStatus(
+        responses=[
+            WebDavResourceStatus(
+                href="/work/",
+                propstats=[
+                    PropstatBlock(
+                        status_code=200,
+                        properties={
+                            PropertyTag(CALDAV, CalDavProp.SUPPORTED_COLLATION_SET): [
+                                "i;ascii-casemap",
+                                "i;octet",
+                            ]
+                        },
+                    )
+                ],
+            )
+        ]
+    )
+    root = ET.fromstring(build_propfind_response_xml(ms))
+    scs = root.find(f".//{qname(CALDAV, CalDavProp.SUPPORTED_COLLATION_SET)}")
+    assert scs is not None
+    assert scs.attrib == {}
+    assert [child.tag for child in scs] == [qname(CALDAV, "supported-collation")] * 2
+    assert [child.text for child in scs] == ["i;ascii-casemap", "i;octet"]
+    assert all(len(child) == 0 and not child.attrib for child in scs)

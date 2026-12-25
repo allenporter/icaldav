@@ -1,4 +1,4 @@
-"""CalDAV query and multiget invariant predicates (`I-QUERY-001` .. `I-QUERY-010`)."""
+"""CalDAV query and multiget invariant predicates (`I-QUERY-001` .. `I-QUERY-011`)."""
 
 from __future__ import annotations
 
@@ -7,6 +7,7 @@ from typing import Any
 from ..invariant_schema import InvariantExample
 from ..oracle_policy import (
     AclDeniedExistenceMode,
+    CalPropAllpropMode,
     MultigetOutOfScopeMode,
     NonStandardFilterSupportMode,
     OrdinaryCollectionReportMode,
@@ -25,6 +26,8 @@ _DAV_SYNC_COLLECTION_TAG = "{DAV:}sync-collection"
 _DAV_PRINCIPAL_SEARCH_TAG = "{DAV:}principal-property-search"
 _DAV_EXPAND_PROPERTY_TAG = "{DAV:}expand-property"
 _DAV_SUPPORTED_REPORT_TAG = "{DAV:}supported-report"
+_DAV_CANNOT_MODIFY_PROTECTED_TAG = "{DAV:}cannot-modify-protected-property"
+_REQUIRED_COLLATIONS = frozenset({"i;ascii-casemap", "i;octet"})
 _CALDAV_QUERY_TAG = "{urn:ietf:params:xml:ns:caldav}calendar-query"
 _CALDAV_MULTIGET_TAG = "{urn:ietf:params:xml:ns:caldav}calendar-multiget"
 _CALDAV_FREE_BUSY_TAG = "{urn:ietf:params:xml:ns:caldav}free-busy-query"
@@ -788,6 +791,174 @@ def _check_query_report_targets(
     return [f"Unknown I-QUERY-010 operation kind: {kind!r}"]
 
 
+def _validate_collation_entries(collations: object) -> list[str]:
+    if not isinstance(collations, list) or not collations:
+        return [
+            f"RFC 4791 §7.5/§7.5.1: supported-collation-set must be a non-empty list, got {collations!r}"
+        ]
+    if not all(isinstance(c, str) and c and c == c.strip() for c in collations):
+        return [
+            f"RFC 4791 §7.5.1: each collation identifier must be non-empty unpadded text, got {collations!r}"
+        ]
+    violations: list[str] = []
+    if len(collations) != len(set(collations)):
+        violations.append(
+            f"RFC 4791 §7.5.1: duplicate collation entries {collations!r}"
+        )
+    if "default" in collations:
+        violations.append(
+            "RFC 4791 §7.5: 'default' alias must not be advertised in supported-collation-set"
+        )
+    wildcards = [c for c in collations if "*" in c]
+    if wildcards:
+        violations.append(
+            f"RFC 4791 §7.5: wildcard collations must not be advertised: {wildcards!r}"
+        )
+    missing = sorted(_REQUIRED_COLLATIONS - set(collations))
+    if missing:
+        violations.append(
+            f"RFC 4791 §7.5: supported-collation-set missing required collations {missing!r}"
+        )
+    return violations
+
+
+def _check_collation_set_prop(op: dict[str, Any], resp: dict[str, Any]) -> list[str]:
+    supports = op.get("supports_text_match_report")
+    if not isinstance(supports, bool):
+        return ["operation.supports_text_match_report must be bool"]
+    if resp.get("status") != 207:
+        return [
+            f"RFC 4791 §7.5.1: PROPFIND must return 207 Multi-Status, got {resp.get('status')!r}"
+        ]
+    prop_status = resp.get("prop_status")
+    if not supports and prop_status == 404:
+        return []
+    violations: list[str] = []
+    if prop_status != 200:
+        return [
+            f"RFC 4791 §7.5.1: expected supported-collation-set propstat 200, got {prop_status!r}"
+        ]
+    if resp.get("root_attrs"):
+        violations.append(
+            f"RFC 4791 §7.5.1: unexpected attributes on supported-collation-set: {resp.get('root_attrs')!r}"
+        )
+    if resp.get("invalid_children"):
+        violations.append(
+            f"RFC 4791 §7.5.1: invalid child elements in supported-collation-set: {resp.get('invalid_children')!r}"
+        )
+    violations.extend(_validate_collation_entries(resp.get("collations")))
+    return violations
+
+
+def _check_collation_set_allprop(
+    op: dict[str, Any], resp: dict[str, Any], policy: PolicyConfig
+) -> list[str]:
+    bare = op.get("bare_allprop")
+    prop_tag = op.get("prop_tag")
+    returned = resp.get("returned_200_tags")
+    if (
+        not isinstance(bare, bool)
+        or not isinstance(prop_tag, str)
+        or not isinstance(returned, list)
+    ):
+        return [
+            "operation.bare_allprop (bool), operation.prop_tag (str), and response.returned_200_tags (list) are required"
+        ]
+    if resp.get("status") != 207:
+        return [
+            f"RFC 4791 §7.5.1: PROPFIND must return 207 Multi-Status, got {resp.get('status')!r}"
+        ]
+    if bare:
+        if (
+            policy.calprop_allprop_mode == CalPropAllpropMode.EXCLUDE
+            and prop_tag in returned
+        ):
+            return [f"RFC 4791 §7.5.1 (EXCLUDE): bare DAV:allprop leaked {prop_tag!r}"]
+        return []
+    if returned.count(prop_tag) != 1:
+        return [
+            f"RFC 4791 §7.5.1: DAV:allprop+DAV:include must return {prop_tag!r} once, got {returned!r}"
+        ]
+    return []
+
+
+def _check_collation_set_propname(
+    op: dict[str, Any], resp: dict[str, Any]
+) -> list[str]:
+    supports = op.get("supports_text_match_report")
+    prop_tag = op.get("prop_tag")
+    returned = resp.get("returned_200_tags")
+    if (
+        not isinstance(supports, bool)
+        or not isinstance(prop_tag, str)
+        or not isinstance(returned, list)
+    ):
+        return [
+            "operation.supports_text_match_report (bool), operation.prop_tag (str), and response.returned_200_tags (list) are required"
+        ]
+    if resp.get("status") != 207:
+        return [
+            f"RFC 4791 §7.5.1: PROPFIND DAV:propname must return 207, got {resp.get('status')!r}"
+        ]
+    count = returned.count(prop_tag)
+    if supports and count != 1:
+        return [
+            f"RFC 4791 §7.5.1: DAV:propname must list {prop_tag!r} once on text-match-capable resources, got count={count}"
+        ]
+    if count > 1:
+        return [
+            f"RFC 4791 §7.5.1: DAV:propname listed duplicate {prop_tag!r} (count={count})"
+        ]
+    return []
+
+
+def _check_collation_set_protected(
+    op: dict[str, Any], resp: dict[str, Any], after: dict[str, Any]
+) -> list[str]:
+    prop_tag = op.get("property_tag")
+    if not isinstance(prop_tag, str) or not prop_tag:
+        return ["operation.property_tag must be a non-empty str"]
+    errors = resp.get("error_conditions")
+    if not isinstance(errors, list):
+        return ["response.error_conditions must be a list"]
+    status = resp.get("status")
+    effective = resp.get("prop_status") if status == 207 else status
+    violations: list[str] = []
+    if effective != 403:
+        violations.append(
+            f"RFC 4791 §7.5.1: modifying protected {prop_tag!r} must fail with 403, got status={status!r}, prop_status={resp.get('prop_status')!r}"
+        )
+    # RFC 4918 §9.2.1 says SHOULD include cannot-modify-protected-property; reject mismatched tags if present.
+    if errors and _DAV_CANNOT_MODIFY_PROTECTED_TAG not in errors:
+        violations.append(
+            f"RFC 4918 §9.2.1: unexpected error condition(s) for protected {prop_tag!r}: {errors!r}"
+        )
+    if after.get("unchanged") is not True:
+        violations.append(
+            f"RFC 4791 §7.5.1: protected {prop_tag!r} state changed after rejected write"
+        )
+    return violations
+
+
+def _check_query_supported_collation_set(
+    ex: InvariantExample, policy: PolicyConfig
+) -> list[str]:
+    """I-QUERY-011: CALDAV:supported-collation-set advertisement, allprop exclusion, propname, and protection."""
+    op = ex.operation or {}
+    resp = ex.response or {}
+    after = ex.after or {}
+    kind = op.get("kind")
+    if kind == "collation_set_prop":
+        return _check_collation_set_prop(op, resp)
+    if kind == "allprop_exclusion":
+        return _check_collation_set_allprop(op, resp, policy)
+    if kind == "propname":
+        return _check_collation_set_propname(op, resp)
+    if kind == "protected_property_rejection":
+        return _check_collation_set_protected(op, resp, after)
+    return [f"Unknown I-QUERY-011 operation kind: {kind!r}"]
+
+
 QUERY_PREDICATES: dict[str, InvariantPredicate] = {
     "query_multiget_depth_and_prop_projection": _check_query_multiget_depth_and_prop_projection,
     "query_multiget_scoping_and_error_format": _check_query_multiget_scoping_and_error_format,
@@ -799,4 +970,5 @@ QUERY_PREDICATES: dict[str, InvariantPredicate] = {
     "query_calendar_valid_filter_rules": _check_query_calendar_valid_filter_rules,
     "query_calendar_requested_props": _check_query_calendar_requested_props,
     "query_report_targets": _check_query_report_targets,
+    "query_supported_collation_set": _check_query_supported_collation_set,
 }
