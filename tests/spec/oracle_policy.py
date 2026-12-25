@@ -499,6 +499,31 @@ class PropnameRestrictedPropMode(StrEnum):
     MAY_RETURN_403 = "MAY_RETURN_403"
 
 
+class CopyCreationdateMode(StrEnum):
+    """RFC 4918 §15.1: whether unmapped COPY (201) re-initializes `DAV:creationdate`.
+
+    RFC 4918 §15.1 states `DAV:creationdate` is normally re-initialized when a
+    resource is created with a COPY (scoped to unmapped 201 because §9.8.4 permits
+    either delete-then-create or in-place overwrite on `Overwrite: T`).
+    - `REINITIALIZE`: Destination `DAV:creationdate` MUST be strictly newer than source.
+    - `MAY_PRESERVE_SOURCE`: Permits either re-initializing or copying source `DAV:creationdate`.
+    """
+
+    REINITIALIZE = "REINITIALIZE"
+    MAY_PRESERVE_SOURCE = "MAY_PRESERVE_SOURCE"
+
+
+class MoveCreationdateMode(StrEnum):
+    """RFC 4918 §15.1 (SHOULD): whether MOVE keeps `DAV:creationdate`.
+
+    - `PRESERVE`: Destination `DAV:creationdate` MUST match source's prior value.
+    - `MAY_CHANGE`: Permits either preserving or changing `DAV:creationdate` on MOVE.
+    """
+
+    PRESERVE = "PRESERVE"
+    MAY_CHANGE = "MAY_CHANGE"
+
+
 class CalPropAllpropMode(StrEnum):
     """RFC 4791 §5.2.1–§5.2.5 & §7.5.1 (SHOULD NOT): CalDAV live properties in bare `DAV:allprop`.
 
@@ -707,6 +732,8 @@ class PolicyConfig:
     propname_restricted_prop_mode: PropnameRestrictedPropMode = (
         PropnameRestrictedPropMode.OMIT_RESTRICTED
     )
+    copy_creationdate_mode: CopyCreationdateMode = CopyCreationdateMode.REINITIALIZE
+    move_creationdate_mode: MoveCreationdateMode = MoveCreationdateMode.PRESERVE
     calprop_allprop_mode: CalPropAllpropMode = CalPropAllpropMode.EXCLUDE
     calendar_description_protection_mode: CalendarDescriptionProtectionMode = (
         CalendarDescriptionProtectionMode.WRITABLE

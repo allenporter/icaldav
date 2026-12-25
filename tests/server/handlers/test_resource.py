@@ -954,6 +954,146 @@ async def test_resource_get_and_propfind_omit_last_modified_when_null(
     assert propstat.findtext(qname(DAV, "status")) == "HTTP/1.1 404 Not Found"
 
 
+async def test_resource_live_metadata_headers_propfind_parity_and_multibyte_length(
+    store: MemoryStore,
+    client: ServerTestClient,
+) -> None:
+    """PROPFIND exposes creationdate/getcontentlength/getcontenttype/getlastmodified matching GET."""
+    await store.create_collection("/work")
+    ics = (
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n"
+        "BEGIN:VEVENT\r\nUID:live-meta-1\r\nSUMMARY:Café 📅\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+    )
+    raw = ics.encode("utf-8")
+    assert len(raw) > len(ics)
+    assert (
+        await client.put(
+            "/work/meta.ics",
+            data=raw,
+            headers={"Content-Type": "text/calendar; charset=utf-8"},
+        )
+    ).status == 201
+
+    get_resp = await client.get("/work/meta.ics")
+    assert get_resp.status == 200
+    assert await get_resp.read() == raw
+    expected_ct = get_resp.headers["Content-Type"]
+    expected_cl = get_resp.headers["Content-Length"]
+    expected_lm = get_resp.headers["Last-Modified"]
+    assert expected_ct == "text/calendar; charset=utf-8"
+    assert expected_cl == str(len(raw))
+
+    pf_body = (
+        b'<D:propfind xmlns:D="DAV:"><D:prop>'
+        b"<D:creationdate/><D:getcontentlength/><D:getcontenttype/><D:getlastmodified/>"
+        b"</D:prop></D:propfind>"
+    )
+    pf_resp = await client.request("PROPFIND", "/work/meta.ics", data=pf_body)
+    assert pf_resp.status == 207
+    root = ET.fromstring(await pf_resp.read())
+    assert root.findtext(f".//{qname(DAV, DavProp.GETCONTENTTYPE)}") == expected_ct
+    assert root.findtext(f".//{qname(DAV, DavProp.GETCONTENTLENGTH)}") == expected_cl
+    assert root.findtext(f".//{qname(DAV, DavProp.GETLASTMODIFIED)}") == expected_lm
+    created_text = root.findtext(f".//{qname(DAV, DavProp.CREATIONDATE)}")
+    assert created_text is not None and created_text.endswith("Z")
+
+    # Depth: 1 expand-property also exposes the metadata properties on collection members.
+    exp_body = (
+        b'<D:expand-property xmlns:D="DAV:">'
+        b'<D:property name="getcontentlength"/>'
+        b'<D:property name="getcontenttype"/>'
+        b'<D:property name="creationdate"/>'
+        b"</D:expand-property>"
+    )
+    exp_resp = await client.request(
+        "REPORT", "/work/", headers={"Depth": "1"}, data=exp_body
+    )
+    assert exp_resp.status == 207
+    exp_root = ET.fromstring(await exp_resp.read())
+    member_responses = [
+        r
+        for r in exp_root.findall(qname(DAV, "response"))
+        if r.findtext(qname(DAV, "href")) == "/work/meta.ics"
+    ]
+    assert len(member_responses) == 1
+    assert (
+        member_responses[0].findtext(f".//{qname(DAV, DavProp.GETCONTENTLENGTH)}")
+        == expected_cl
+    )
+    assert (
+        member_responses[0].findtext(f".//{qname(DAV, DavProp.GETCONTENTTYPE)}")
+        == expected_ct
+    )
+    assert (
+        member_responses[0].findtext(f".//{qname(DAV, DavProp.CREATIONDATE)}")
+        == created_text
+    )
+
+    # NULL created_at is omitted as 404 while other metadata properties remain 200.
+    async with store._acquire(write=True) as conn:
+        await conn.execute(
+            "UPDATE resources SET created_at = NULL WHERE path = '/work/meta.ics'"
+        )
+    null_pf = await client.request("PROPFIND", "/work/meta.ics", data=pf_body)
+    assert null_pf.status == 207
+    null_root = ET.fromstring(await null_pf.read())
+    propstats: dict[str | None, set[str]] = {}
+    for ps in null_root.findall(f".//{qname(DAV, 'propstat')}"):
+        prop_el = ps.find(qname(DAV, "prop"))
+        assert prop_el is not None
+        propstats[ps.findtext(qname(DAV, "status"))] = {el.tag for el in prop_el}
+    assert propstats["HTTP/1.1 404 Not Found"] == {qname(DAV, DavProp.CREATIONDATE)}
+    assert qname(DAV, DavProp.GETCONTENTLENGTH) in propstats["HTTP/1.1 200 OK"]
+    assert qname(DAV, DavProp.GETCONTENTTYPE) in propstats["HTTP/1.1 200 OK"]
+
+
+@pytest.mark.parametrize(
+    ("prop_name", "value"),
+    [
+        ("creationdate", "2020-01-01T00:00:00Z"),
+        ("getcontentlength", "1"),
+        ("getcontenttype", "text/plain"),
+        ("getlastmodified", "Fri, 03 Jan 2020 00:00:00 GMT"),
+    ],
+)
+async def test_resource_live_metadata_properties_protected_on_proppatch(
+    store: MemoryStore,
+    client: ServerTestClient,
+    prop_name: str,
+    value: str,
+) -> None:
+    """All four standard live metadata properties reject PROPPATCH with 403 and roll back siblings."""
+    await store.create_collection("/work")
+    ics = (
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n"
+        "BEGIN:VEVENT\r\nUID:prot-meta-1\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+    )
+    assert (
+        await client.put(
+            "/work/prot.ics", data=ics, headers={"Content-Type": "text/calendar"}
+        )
+    ).status == 201
+
+    body = (
+        f'<D:propertyupdate xmlns:D="DAV:" xmlns:X="urn:example:ns">'
+        f"<D:set><D:prop><D:{prop_name}>{value}</D:{prop_name}>"
+        f"<X:note>rollback</X:note></D:prop></D:set></D:propertyupdate>"
+    ).encode()
+    resp = await client.request("PROPPATCH", "/work/prot.ics", data=body)
+    assert resp.status == 207
+    root = ET.fromstring(await resp.read())
+    by_prop: dict[str, str | None] = {}
+    for ps in root.findall(f".//{qname(DAV, 'propstat')}"):
+        prop_el = ps.find(qname(DAV, "prop"))
+        assert prop_el is not None
+        status_text = ps.findtext(qname(DAV, "status"))
+        for el in prop_el:
+            by_prop[el.tag] = status_text
+    assert by_prop[qname(DAV, prop_name)] == "HTTP/1.1 403 Forbidden"
+    assert by_prop[qname("urn:example:ns", "note")] == "HTTP/1.1 424 Failed Dependency"
+    assert await store.get_properties(ResourcePath.parse("/work/prot.ics")) == {}
+
+
 @pytest.mark.parametrize(
     ("headers", "body"),
     [

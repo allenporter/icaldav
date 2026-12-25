@@ -26,16 +26,22 @@ DEFAULT_TOMBSTONE_MAX_AGE = timedelta(days=90)
 DEFAULT_TOMBSTONE_MAX_PER_COLLECTION = 10_000
 
 _UPSERT_RESOURCE_SQL = """
-INSERT INTO resources (path, collection_path, etag, ics_data, uid, token_id)
-VALUES (?, ?, ?, ?, ?, ?)
+INSERT INTO resources (
+    path, collection_path, etag, ics_data, uid, content_type, content_length, token_id, created_at
+)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
 ON CONFLICT(path) DO UPDATE SET
     etag = excluded.etag,
     ics_data = excluded.ics_data,
     uid = excluded.uid,
+    content_type = excluded.content_type,
+    content_length = excluded.content_length,
     token_id = excluded.token_id,
     updated_at = CASE
         WHEN etag = excluded.etag
          AND ics_data = excluded.ics_data
+         AND content_type = excluded.content_type
+         AND content_length = excluded.content_length
          AND updated_at IS NOT NULL
         THEN updated_at
         ELSE CURRENT_TIMESTAMP
@@ -76,6 +82,16 @@ async def advance_counter(conn: aiosqlite.Connection, coll_str: str) -> int:
     return int(row["sync_token_counter"])
 
 
+def _normalize_content_type(content_type: str) -> str:
+    """Reject CR/LF/NUL bytes and strip HTTP LWS (spaces/tabs) per RFC 4918 §15."""
+    if "\r" in content_type or "\n" in content_type or "\x00" in content_type:
+        raise ValueError(f"Invalid Content-Type value: {content_type!r}")
+    normalized = content_type.strip(" \t")
+    if not normalized:
+        raise ValueError(f"Invalid Content-Type value: {content_type!r}")
+    return normalized
+
+
 async def upsert_resource(
     conn: aiosqlite.Connection,
     res_str: str,
@@ -83,12 +99,24 @@ async def upsert_resource(
     etag: str,
     ics_data: str,
     uid: str | None,
+    content_type: str,
 ) -> None:
     """Advance collection counter, upsert resource row, and clear its tombstone."""
+    normalized_type = _normalize_content_type(content_type)
+    content_length = len(ics_data.encode("utf-8"))
     new_counter = await advance_counter(conn, coll_str)
     await conn.execute(
         _UPSERT_RESOURCE_SQL,
-        (res_str, coll_str, etag, ics_data, uid, new_counter),
+        (
+            res_str,
+            coll_str,
+            etag,
+            ics_data,
+            uid,
+            normalized_type,
+            content_length,
+            new_counter,
+        ),
     )
     await conn.execute(
         "DELETE FROM tombstones WHERE collection_path = ? AND path = ?",
@@ -259,7 +287,8 @@ async def initial_sync_changes(
     min_sync_token: int,
 ) -> SyncChanges:
     base_query = (
-        "SELECT path, etag, ics_data, uid, token_id, updated_at FROM resources "
+        "SELECT path, etag, ics_data, uid, content_type, content_length, "
+        "token_id, created_at, updated_at FROM resources "
         "WHERE collection_path = ? ORDER BY token_id ASC, path ASC"
     )
     selected, page_token, has_more = await _fetch_sync_page(
@@ -287,11 +316,11 @@ async def delta_sync_changes(
     limit: int | None,
 ) -> SyncChanges:
     base_query = """
-        SELECT 'changed' AS kind, path, etag, ics_data, uid, token_id, updated_at
+        SELECT 'changed' AS kind, path, etag, ics_data, uid, content_type, content_length, token_id, created_at, updated_at
         FROM resources
         WHERE collection_path = ? AND token_id > ?
         UNION ALL
-        SELECT 'deleted' AS kind, t.path, NULL AS etag, NULL AS ics_data, NULL AS uid, t.token_id, NULL AS updated_at
+        SELECT 'deleted' AS kind, t.path, NULL AS etag, NULL AS ics_data, NULL AS uid, NULL AS content_type, NULL AS content_length, t.token_id, NULL AS created_at, NULL AS updated_at
         FROM tombstones t
         WHERE t.collection_path = ? AND t.token_id > ?
           AND NOT EXISTS (

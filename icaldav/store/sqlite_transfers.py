@@ -111,7 +111,7 @@ async def _snapshot_collection_members(
 ) -> list[tuple[sqlite3.Row, list[sqlite3.Row], sqlite3.Row | None]]:
     """Snapshot member rows, dead properties, and optional ACL rows in set-based queries."""
     async with conn.execute(
-        "SELECT path, etag, ics_data, uid FROM resources "
+        "SELECT path, etag, ics_data, uid, content_type, created_at FROM resources "
         "WHERE collection_path = ? ORDER BY path ASC",
         (coll_str,),
     ) as cursor:
@@ -249,7 +249,7 @@ async def _validate_resource_transfer(
     overwrite: bool,
 ) -> tuple[sqlite3.Row, bool]:
     async with conn.execute(
-        "SELECT etag, ics_data, uid FROM resources WHERE path = ?",
+        "SELECT etag, ics_data, uid, content_type, created_at FROM resources WHERE path = ?",
         (src_str,),
     ) as cursor:
         s_row = await cursor.fetchone()
@@ -293,6 +293,7 @@ async def copy_resource_in_tx(
         s_row["etag"],
         s_row["ics_data"],
         s_row["uid"],
+        s_row["content_type"],
     )
     await conn.execute("DELETE FROM properties WHERE path = ?", (dst_str,))
     await conn.execute(
@@ -362,6 +363,12 @@ async def move_resource_in_tx(
         s_row["etag"],
         s_row["ics_data"],
         s_row["uid"],
+        s_row["content_type"],
+    )
+    # RFC 4918 §15.1: MOVE preserves source creationdate (including NULL on legacy rows).
+    await conn.execute(
+        "UPDATE resources SET created_at = ? WHERE path = ?",
+        (s_row["created_at"], dst_str),
     )
     await _restore_resource_metadata(conn, dst_str, src_props, src_acl_row)
     return overwritten
@@ -484,7 +491,13 @@ async def transfer_collection_in_tx(
             row["etag"],
             row["ics_data"],
             row["uid"],
+            row["content_type"],
         )
+        if is_move:
+            await conn.execute(
+                "UPDATE resources SET created_at = ? WHERE path = ?",
+                (row["created_at"], dst_res_path),
+            )
         await _restore_resource_metadata(conn, dst_res_path, props, acl_row)
     if is_move:
         await delete_collection_in_tx(conn, src_str)

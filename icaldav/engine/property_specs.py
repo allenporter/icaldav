@@ -43,6 +43,7 @@ from icaldav.protocol import (
     DavReport,
     decode_supported_calendar_component_set,
     format_http_date,
+    format_rfc3339,
 )
 from icaldav.store.principal import PrincipalInfo
 from icaldav.store.types import PropertyTag
@@ -224,6 +225,22 @@ PROPERTY_SPECS: dict[PropertyTag, PropertySpec] = {
             if ctx.last_modified is not None
             else None
         ),
+        protected=True,
+    ),
+    PropertyTag(DAV, DavProp.CREATIONDATE): PropertySpec(
+        resolver=lambda ctx: (
+            format_rfc3339(ctx.created_at) if ctx.created_at is not None else None
+        ),
+        protected=True,
+    ),
+    PropertyTag(DAV, DavProp.GETCONTENTLENGTH): PropertySpec(
+        resolver=lambda ctx: (
+            str(ctx.content_length) if ctx.content_length is not None else None
+        ),
+        protected=True,
+    ),
+    PropertyTag(DAV, DavProp.GETCONTENTTYPE): PropertySpec(
+        resolver=lambda ctx: ctx.content_type or None,
         protected=True,
     ),
     PropertyTag(DAV, DavProp.CURRENT_USER_PRINCIPAL): PropertySpec(
