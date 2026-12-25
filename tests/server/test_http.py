@@ -109,6 +109,8 @@ def test_resolve_same_origin_path(href: str, expected: str | None) -> None:
         ("/archive/e.ics?x=1", 400),
         ("/archive/a%5Cb.ics", 400),
         ("/archive/%80.ics", 400),
+        ("/calendar 2/2_2 a.ics", 400),
+        ("http://example.com/calendar 2/2_2 a.ics", 400),
     ],
 )
 def test_validate_same_origin_url_status_codes(uri: str, expected_status: int) -> None:
