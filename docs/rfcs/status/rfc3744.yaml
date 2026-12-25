@@ -36,8 +36,8 @@ sections:
         summary: "Must expose DAV:alternate-URI-set (§4.1), DAV:group-member-set (§4.3), and DAV:group-membership (§4.4) on principal resources and match group members recursively in ACL evaluation (§2, §5.5.1)."
         status: "implemented"
         maturity: "production_grade"
-        invariants: ["I-ACL-006", "I-ACL-014", "I-ACL-007"]
-        details: "PrincipalInfo and SQLite schema v2 store alternate URIs and direct group member principal URLs; PrincipalStore resolves direct members, direct membership, and cycle-safe recursive membership. PROPERTY_SPECS exposes all three properties on principal resources (excluded from allprop, 404 on non-principals), and ACL evaluation matches direct and transitive group members for DAV:href, DAV:property (currently DAV:owner only; other properties fail closed), DAV:self, and DAV:invert; verified by I-ACL-006 and I-ACL-007."
+        invariants: ["I-ACL-006", "I-ACL-014"]
+        details: "PrincipalInfo and SQLite schema v2 store alternate URIs and direct group member principal URLs; PrincipalStore resolves direct members, direct membership, and cycle-safe recursive membership. PROPERTY_SPECS exposes all three properties on principal resources (excluded from allprop, 404 on non-principals), and ACL evaluation matches direct and transitive group members for DAV:href, DAV:property (currently DAV:owner only; other properties fail closed), DAV:self, and DAV:invert; verified by I-ACL-006 and I-ACL-014."
 
   - id: "4.2"
     title: "DAV:principal-URL Property"
@@ -95,8 +95,8 @@ sections:
         summary: "Must advertise DAV:current-user-privilege-set property on resources."
         status: "implemented"
         maturity: "production_grade"
-        invariants: ["I-ACL-001", "I-ACL-004"]
-        details: "PROPFIND responses dynamically evaluate per-resource ACLs for the current user and emit single-child <DAV:privilege> elements; verified by I-ACL-001 and I-ACL-004 compliance suites."
+        invariants: ["I-ACL-001"]
+        details: "PROPFIND responses dynamically evaluate per-resource ACLs for the current user and emit single-child <DAV:privilege> elements; verified by I-ACL-001."
 
   - id: "5.5"
     covers: ["5.5.2", "5.5.3"]
@@ -106,7 +106,7 @@ sections:
         summary: "Must support per-resource DAV:acl storage with ordered ACEs (principal, invert, grant/deny, protected, inherited)."
         status: "partially_implemented"
         maturity: "prototype"
-        invariants: ["I-ACL-001", "I-ACL-002", "I-ACL-004"]
+        invariants: ["I-ACL-004"]
         details: "Stores and serializes ordered ACEs in SQLiteStore/MemoryStore with principal href/all/authenticated/unauthenticated/property/self, invert, grant/deny, protected, and inherited support; AclHandler currently appends protected ACEs after submitted ACEs, allowing submitted deny ACEs to shadow protected grants (§5.5.3)."
 
   - id: "5.6"
@@ -157,7 +157,7 @@ sections:
         summary: "Must support ACL HTTP method for modifying access control lists with §8.1.1 preconditions and §8.1.5/§10 XML handling."
         status: "partially_implemented"
         maturity: "prototype"
-        invariants: ["I-ACL-002", "I-ACL-003", "I-ACL-013"]
+        invariants: ["I-ACL-003", "I-ACL-013"]
         details: "Atomically replaces non-inherited/non-protected ACEs with recognized-principal, allowed-principal, not-supported-privilege, and no-abstract checks; DAV:no-protected-ace-conflict (§8.1.1) is not yet enforced and _parse_ace rejects unknown extension children (§10)."
 
   - id: "9.1"

@@ -781,20 +781,32 @@ def _check_acl_copy_move(
 def _check_acl_evaluation_and_enforcement(
     ex: InvariantExample, policy: PolicyConfig
 ) -> list[str]:
-    """I-ACL-004: RFC 3744 §6/§7 & RFC 4791 §6.1/§7.10 ACL evaluation and method enforcement."""
+    """I-ACL-004: RFC 3744 §6/§7 ACL evaluation, method enforcement, and COPY/MOVE ACL."""
     before = ex.before or {}
     op = ex.operation or {}
     resp = ex.response or {}
     after = ex.after or {}
-    kind = op.get("kind")
+    return _dispatch_acl_kind(
+        "I-ACL-004",
+        {
+            "method_access": lambda: _check_acl_method_access(op, resp, policy),
+            "copy_move_acl": lambda: _check_acl_copy_move(before, op, resp, after),
+        },
+        op.get("kind"),
+    )
 
-    if kind == "method_access":
-        return _check_acl_method_access(op, resp, policy)
-    if kind == "free_busy_query_access":
-        return _check_acl_free_busy_access(op, resp)
-    if kind == "copy_move_acl":
-        return _check_acl_copy_move(before, op, resp, after)
-    return [f"Unknown I-ACL-004 operation kind: {kind!r}"]
+
+def _check_acl_free_busy_query_access(
+    ex: InvariantExample, _policy: PolicyConfig
+) -> list[str]:
+    """I-ACL-019: RFC 4791 §6.1.1/§7.10 CALDAV:read-free-busy and free-busy-query access."""
+    op = ex.operation or {}
+    resp = ex.response or {}
+    return _dispatch_acl_kind(
+        "I-ACL-019",
+        {"free_busy_query_access": lambda: _check_acl_free_busy_access(op, resp)},
+        op.get("kind"),
+    )
 
 
 _DAV_PRINCIPAL_URL = "{DAV:}principal-URL"
@@ -1554,6 +1566,7 @@ ACL_PREDICATES: dict[str, InvariantPredicate] = {
     "acl_method_replace_and_preconditions": _check_acl_method_replace_and_preconditions,
     "acl_method_deny_and_invert_policies": _check_acl_method_deny_and_invert_policies,
     "acl_evaluation_and_enforcement": _check_acl_evaluation_and_enforcement,
+    "acl_free_busy_query_access": _check_acl_free_busy_query_access,
     "acl_principal_url_property": _check_acl_principal_url_property,
     "acl_principal_group_properties_read": _check_acl_principal_group_properties_read,
     "acl_principal_group_properties_write": _check_acl_principal_group_properties_write,
