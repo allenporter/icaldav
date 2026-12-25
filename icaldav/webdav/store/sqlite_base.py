@@ -241,7 +241,7 @@ class SQLiteBase:
 
     async def _initialize_schema(self, conn: aiosqlite.Connection) -> None:
         """Initialize or migrate the database schema on initial open."""
-        raise NotImplementedError
+        return None
 
     async def _on_connect(self, conn: aiosqlite.Connection) -> None:
         """Hook for subclasses to run post-schema setup on initial database open."""

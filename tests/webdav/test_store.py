@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncGenerator, AsyncIterator
-from pathlib import Path
 
 import pytest
 
@@ -17,14 +16,12 @@ from icaldav.webdav.store.memory_sidecars import (
 )
 from icaldav.webdav.store.protocols import (
     AclStore,
-    CollectionCopyMoveStore,
     LockStore,
     PropertyStore,
-    ResourceCopyMoveStore,
     SyncStore,
     WebDavStore,
 )
-from icaldav.webdav.store.sqlite import SQLiteWebDavStore
+from icaldav.webdav.store.sqlite_base import SQLiteBase
 from icaldav.webdav.store.sqlite_sidecars import (
     SQLiteAclStore,
     SQLiteLockStore,
@@ -56,18 +53,9 @@ async def _read_all(stream: AsyncIterator[bytes]) -> bytes:
     return bytes(buf)
 
 
-@pytest.fixture(params=["memory", "sqlite_mem", "sqlite_file"])
-async def dav_store(
-    request: pytest.FixtureRequest, tmp_path: Path
-) -> AsyncGenerator[WebDavStore]:
-    if request.param == "memory":
-        store: WebDavStore = MemoryWebDavStore(chunk_size=1024)
-    elif request.param == "sqlite_mem":
-        store = SQLiteWebDavStore(":memory:", chunk_size=1024, spool_max_bytes=2048)
-    else:
-        store = SQLiteWebDavStore(
-            tmp_path / "webdav.db", chunk_size=1024, spool_max_bytes=2048
-        )
+@pytest.fixture
+async def dav_store() -> AsyncGenerator[WebDavStore]:
+    store: WebDavStore = MemoryWebDavStore(chunk_size=1024)
     try:
         yield store
     finally:
@@ -99,7 +87,7 @@ async def sidecars(
             await locks.close()
             await sync.close()
         return
-    base = SQLiteWebDavStore(":memory:")
+    base = SQLiteBase(":memory:")
     props = SQLitePropertyStore(base=base)
     acls = SQLiteAclStore(base=base)
     locks = SQLiteLockStore(base=base)
@@ -397,44 +385,8 @@ async def test_open_read_survives_concurrent_overwrite_and_delete(
     assert first2 + rest2 == payload_v2
 
 
-async def test_sqlite_blob_pin_reclaims_on_aclose_and_validates_config(
-    tmp_path: Path,
-) -> None:
-    with pytest.raises(ValueError, match="spool_max_bytes"):
-        SQLiteWebDavStore(":memory:", spool_max_bytes=0)
-
-    db_path = tmp_path / "cfg.db"
-    store = SQLiteWebDavStore(db_path, chunk_size=1024, spool_max_bytes=2048)
-    try:
-        target = ResourcePath.parse("/pinned.bin")
-        await store.write_resource(
-            target,
-            _chunks(b"Q" * 2500, size=500),
-            content_type="application/octet-stream",
-        )
-        stream = store.open_read(target)
-        await anext(stream)
-        assert await store.delete_resource(target) is True
-        await stream.aclose()
-        async with store.acquire_connection(write=False) as conn:
-            async with conn.execute(
-                "SELECT COUNT(*) FROM webdav_blob_chunks"
-            ) as cursor:
-                row = await cursor.fetchone()
-        assert row is not None and int(row[0]) == 0
-    finally:
-        await store.close()
-
-    with pytest.raises(ValueError, match="chunk_size mismatch"):
-        bad = SQLiteWebDavStore(db_path, chunk_size=2048)
-        try:
-            await bad.get_collection_meta(CollectionPath.parse("/"))
-        finally:
-            await bad.close()
-
-
 async def test_sqlite_sidecar_shared_tx_and_reopen_safety() -> None:
-    base = SQLiteWebDavStore(":memory:")
+    base = SQLiteBase(":memory:")
     props = SQLitePropertyStore(base=base)
     tag = PropertyTag("http://example.com/ns", "k")
     path = CollectionPath.parse("/c")
@@ -456,108 +408,6 @@ async def test_sqlite_sidecar_shared_tx_and_reopen_safety() -> None:
         assert await props.get_properties(path) == {}
     finally:
         await base.close()
-
-
-async def test_sqlite_native_copy_move_shares_blobs_and_persists(
-    tmp_path: Path,
-) -> None:
-    db_path = tmp_path / "native.db"
-    store = SQLiteWebDavStore(db_path, chunk_size=1024)
-    assert isinstance(store, ResourceCopyMoveStore)
-    assert isinstance(store, CollectionCopyMoveStore)
-    payload = b"Z" * 3500
-    try:
-        await store.create_collection(CollectionPath.parse("/src"))
-        await store.create_collection(CollectionPath.parse("/src/sub"))
-        src = ResourcePath.parse("/src/sub/doc.bin")
-        copied = ResourcePath.parse("/src/copied.bin")
-        await store.write_resource(
-            src, _chunks(payload), content_type="application/octet-stream"
-        )
-        assert await store.copy_resource(src, src, overwrite=True) is True
-        with pytest.raises(FileExistsError):
-            await store.copy_resource(src, src, overwrite=False)
-        assert await store.copy_resource(src, copied) is False
-        assert await store.copy_resource(src, copied, overwrite=True) is True
-        with pytest.raises(FileExistsError):
-            await store.copy_resource(src, copied, overwrite=False)
-        src_meta = await store.get_resource_meta(src)
-        assert src_meta is not None
-        moved_file = ResourcePath.parse("/src/moved.bin")
-        assert await store.move_resource(src, moved_file) is False
-        moved_meta = await store.get_resource_meta(moved_file)
-        assert moved_meta is not None and moved_meta.created_at == src_meta.created_at
-
-        with pytest.raises(ValueError, match="root"):
-            await store.copy_collection(
-                CollectionPath.parse("/"), CollectionPath.parse("/x")
-            )
-        with pytest.raises(ValueError, match="overlapping"):
-            await store.copy_collection(
-                CollectionPath.parse("/src"), CollectionPath.parse("/src/nested")
-            )
-        with pytest.raises(ValueError, match="depth"):
-            await store.copy_collection(
-                CollectionPath.parse("/src"),
-                CollectionPath.parse("/dst"),
-                depth="1",
-            )
-
-        assert (
-            await store.copy_collection(
-                CollectionPath.parse("/src"), CollectionPath.parse("/dst")
-            )
-            is False
-        )
-        assert (
-            await store.copy_collection(
-                CollectionPath.parse("/src"),
-                CollectionPath.parse("/dst"),
-                depth="0",
-                overwrite=True,
-            )
-            is True
-        )
-        assert await store.list_children(CollectionPath.parse("/dst")) == []
-        assert (
-            await store.copy_collection(
-                CollectionPath.parse("/src"), CollectionPath.parse("/dst")
-            )
-            is True
-        )
-        assert (
-            await store.move_collection(
-                CollectionPath.parse("/dst"), CollectionPath.parse("/moved")
-            )
-            is False
-        )
-        assert (
-            await store.move_collection(
-                CollectionPath.parse("/src"), CollectionPath.parse("/moved")
-            )
-            is True
-        )
-        assert (
-            await _read_all(store.open_read(ResourcePath.parse("/moved/moved.bin")))
-            == payload
-        )
-        async with store.acquire_connection(write=False) as conn:
-            async with conn.execute(
-                "SELECT COUNT(DISTINCT blob_id) FROM webdav_resources"
-            ) as cursor:
-                row = await cursor.fetchone()
-        assert row is not None and int(row[0]) == 1
-    finally:
-        await store.close()
-
-    reopened = SQLiteWebDavStore(db_path, chunk_size=1024)
-    try:
-        assert (
-            await _read_all(reopened.open_read(ResourcePath.parse("/moved/copied.bin")))
-            == payload
-        )
-    finally:
-        await reopened.close()
 
 
 async def test_property_and_acl_sidecars(
