@@ -81,7 +81,7 @@ async def _evaluate_free_busy_response(
     request: web.Request,
     coll: CollectionPath | None,
     query: FreeBusyQuery,
-    depth: str,
+    depth: Depth,
     *,
     is_rollup: bool = False,
 ) -> web.Response:
@@ -135,7 +135,7 @@ async def _handle_root_or_principal_free_busy(
     webdav_ctx: WebDavContext,
     request: web.Request,
     query: FreeBusyQuery,
-    depth: str,
+    depth: Depth,
 ) -> web.Response:
     """Handle free-busy-query on root `/`, `/principals/`, and principal resources."""
     target_href = canonical_target_href(request)

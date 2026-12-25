@@ -94,7 +94,7 @@ from icaldav.xml.report import (
     parse_leaf_calendar_multiget,
 )
 
-_FILTER_ERROR_CONDITIONS: dict[type[Exception], str] = {
+_FILTER_ERROR_CONDITIONS: dict[type[Exception], CalDavError] = {
     UnsupportedFilterError: CalDavError.SUPPORTED_FILTER,
     UnsupportedCollationError: CalDavError.SUPPORTED_COLLATION,
     InvalidFilterError: CalDavError.VALID_FILTER,
@@ -368,7 +368,7 @@ class ReportHandler:
         coll: CollectionPath,
         query: CalendarQuery,
         *,
-        depth: str,
+        depth: Depth,
         user_id: str | None,
         owner_href: str | None,
         resources: Sequence[CalendarResource] | None,
@@ -407,7 +407,7 @@ class ReportHandler:
         coll: CollectionPath,
         target_href: str,
         required_privs: tuple[PropertyTag, ...],
-        depth: str,
+        depth: Depth,
         *,
         is_leaf: bool,
     ) -> list[CalendarResource] | None:

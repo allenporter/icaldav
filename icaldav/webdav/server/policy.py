@@ -13,7 +13,7 @@ from icaldav.webdav.engine.property_specs import (
     validate_webdav_proppatch,
 )
 from icaldav.webdav.engine.propfind import SupportedReportsResolver
-from icaldav.webdav.protocol import HttpHeader
+from icaldav.webdav.protocol import Depth, HttpHeader
 from icaldav.webdav.server.context import WebDavContext
 from icaldav.webdav.server.http import DavHttpError
 from icaldav.webdav.store.types import (
@@ -105,7 +105,7 @@ class WebDavPolicy:
         dst_path: CollectionPath | ResourcePath,
         *,
         is_collection: bool,
-        depth: str,
+        depth: Depth,
         overwrite: bool,
         src_meta: ResourceMeta | CollectionMeta,
         dst_meta: ResourceMeta | CollectionMeta | None,

@@ -55,8 +55,8 @@ from icaldav.webdav.xml.namespaces import DAV, DavPrivilege
 
 _NO_STORE: dict[str, str] = {HttpHeader.CACHE_CONTROL: "no-store"}
 _NO_CACHE: dict[str, str] = {HttpHeader.CACHE_CONTROL: "no-cache"}
-_DEPTH_INFINITY_ONLY: frozenset[str] = frozenset({Depth.INFINITY})
-_DEPTH_COPY_ALLOWED: frozenset[str] = frozenset({Depth.ZERO, Depth.INFINITY})
+_DEPTH_INFINITY_ONLY: frozenset[Depth] = frozenset({Depth.INFINITY})
+_DEPTH_COPY_ALLOWED: frozenset[Depth] = frozenset({Depth.ZERO, Depth.INFINITY})
 _BIND_PRIV = PropertyTag(DAV, DavPrivilege.BIND)
 _UNBIND_PRIV = PropertyTag(DAV, DavPrivilege.UNBIND)
 _READ_PRIV = PropertyTag(DAV, DavPrivilege.READ)
@@ -325,7 +325,7 @@ class CollectionHandler:
         src_coll: CollectionPath,
         dst_coll: CollectionPath,
         *,
-        depth: str,
+        depth: Depth,
         overwrite: bool,
         is_move: bool,
         src_meta: CollectionMeta,
@@ -359,7 +359,7 @@ class CollectionHandler:
         src_coll: CollectionPath,
         dst_coll: CollectionPath,
         *,
-        depth: str,
+        depth: Depth,
         overwrite: bool,
         is_move: bool,
     ) -> tuple[CollectionMeta, CollectionMeta | ResourceMeta | None, frozenset[str]]:
@@ -470,7 +470,7 @@ class CollectionHandler:
         src_coll: CollectionPath,
         dest_segments: list[str],
         *,
-        depth: str,
+        depth: Depth,
         overwrite: bool,
         is_move: bool,
     ) -> None:

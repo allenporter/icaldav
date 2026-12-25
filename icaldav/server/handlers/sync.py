@@ -49,7 +49,7 @@ from icaldav.webdav.store.types import (
 from icaldav.webdav.xml.namespaces import DAV, DavPrivilege
 from icaldav.xml.sync import parse_sync_collection
 
-_DEPTH_ZERO_ONLY: frozenset[str] = frozenset({Depth.ZERO})
+_DEPTH_ZERO_ONLY: frozenset[Depth] = frozenset({Depth.ZERO})
 _READ_PRIV = PropertyTag(DAV, DavPrivilege.READ)
 
 

@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 
+from icaldav.webdav.protocol import Depth, LockScope
 from icaldav.webdav.store.memory_sidecars import (
     MemoryAclStore,
     MemoryPropertyStore,
@@ -206,7 +207,7 @@ async def test_minimal_virtual_fs_multi_mb_streaming_range_and_sidecars(
         await props.set_properties(note, {tag: "12"})
         await acls.set_acl(notes, "[]")
         lock = await locks.create_lock(
-            NewLock("urn:uuid:note-1", note, "exclusive", "0", 300)
+            NewLock("urn:uuid:note-1", note, LockScope.EXCLUSIVE, Depth.ZERO, 300)
         )
         await sync.record_change(notes, note, deleted=False)
 

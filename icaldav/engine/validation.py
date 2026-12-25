@@ -28,7 +28,7 @@ class CalendarValidationResult:
 
     uid: str | None = None
     component_type: str | None = None  # Uppercase non-VTIMEZONE component name
-    error_condition: str | None = None  # CALDAV local-name on failure
+    error_condition: CalDavError | None = None  # CALDAV local-name on failure
 
 
 def _parse_single_vcalendar(ics_data: str) -> ParsedComponent | None:
@@ -66,7 +66,7 @@ def _extract_raw_uids(vcal: ParsedComponent) -> tuple[set[str], list[str | None]
     return comp_types, uids
 
 
-def _validate_version(vcal: ParsedComponent) -> str | None:
+def _validate_version(vcal: ParsedComponent) -> CalDavError | None:
     """Return a CALDAV error condition if VCALENDAR lacks a single VERSION:2.0."""
     # Check raw properties because ical silently defaults missing VERSION to "2.0"
     # and accepts non-2.0 values such as "1.0" or "3.0".
@@ -108,7 +108,9 @@ def _collect_referenced_tzids(comp: ParsedComponent) -> tuple[set[str], bool]:
     return tzids, False
 
 
-def _validate_timezones(vcal: ParsedComponent, vcal_dict: dict[str, Any]) -> str | None:
+def _validate_timezones(
+    vcal: ParsedComponent, vcal_dict: dict[str, Any]
+) -> CalDavError | None:
     """Validate top-level VTIMEZONEs and verify every TZID parameter matches one."""
     # Validate top-level VTIMEZONEs BEFORE Calendar.model_validate so unescaped
     # TZIDs (e.g. TZID:A\,B -> 'A,B') match and unknown TZIDs report

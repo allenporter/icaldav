@@ -69,7 +69,7 @@ from icaldav.webdav.xml.principal_report import (
 )
 from icaldav.webdav.xml.sync import parse_sync_collection_request
 
-_DEPTH_ZERO_ONLY: frozenset[str] = frozenset({Depth.ZERO})
+_DEPTH_ZERO_ONLY: frozenset[Depth] = frozenset({Depth.ZERO})
 _READ_PRIV = PropertyTag(DAV, DavPrivilege.READ)
 _READ_ACL_PRIV = PropertyTag(DAV, DavPrivilege.READ_ACL)
 
