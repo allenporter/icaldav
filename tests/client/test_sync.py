@@ -1354,14 +1354,92 @@ async def test_sync_falls_back_when_507_page2_returns_valid_sync_token_error() -
 async def test_sync_recovers_from_invalid_sync_token_against_real_router(
     harness: LoopbackHarness,
 ) -> None:
-    """End-to-end loopback: bogus stored token hits real ReportHandler 403 and recovers via ETag diff."""
+    """End-to-end loopback: bogus stored token hits real ReportHandler 403 and recovers via empty-token retry."""
     await harness.client.put_resource(f"{harness.base_url}event1.ics", SAMPLE_ICS_1)
     await harness.local_store.set_sync_token("/work", "urn:invalid-token-999")
 
     result = await harness.sync_manager.sync()
 
-    assert result.path_used == SyncPath.ETAG_DIFF
+    assert result.path_used == SyncPath.RFC_6578
     assert result.added == 1
-    assert result.sync_token is None
-    assert await harness.local_store.get_sync_token("/work") is None
+    assert result.sync_token is not None
+    assert await harness.local_store.get_sync_token("/work") == result.sync_token
     assert await harness.local_store.get_resource("/work/event1.ics") is not None
+
+
+async def test_sync_retries_empty_token_on_valid_sync_token_skips_cached_and_prunes() -> (
+    None
+):
+    """DAV:valid-sync-token retries sync-collection with empty token, prunes deleted, and skips unchanged."""
+    sent_tokens: list[str] = []
+    multiget_hrefs: list[list[str]] = []
+
+    async def handle_report(request: web.Request) -> web.Response:
+        raw_body = await request.read()
+        if b"calendar-multiget" in raw_body:
+            hrefs = parse_calendar_multiget(raw_body).hrefs
+            multiget_hrefs.append(hrefs)
+            ms = ReportMultiStatus(
+                responses=[
+                    ReportResource(
+                        href="/work/added.ics", etag="a1", ics_data=SAMPLE_ICS_2
+                    )
+                ]
+            )
+            return web.Response(
+                status=207,
+                body=build_report_response(ms),
+                content_type="application/xml",
+            )
+        tok = parse_sync_collection(raw_body).sync_token
+        sent_tokens.append(tok)
+        if tok == "https://example.com/sync/expired":
+            return web.Response(
+                status=403,
+                body=build_dav_error_xml(DAV, "valid-sync-token"),
+                content_type="application/xml",
+            )
+        ms = ReportMultiStatus(
+            responses=[
+                ReportResource(href="/work/unchanged.ics", etag="u1"),
+                ReportResource(href="/work/added.ics", etag="a1"),
+            ],
+            sync_token="https://example.com/sync/fresh",
+        )
+        return web.Response(
+            status=207, body=build_report_response(ms), content_type="application/xml"
+        )
+
+    app = web.Application()
+    app.router.add_route("REPORT", "/work/", handle_report)
+    local_store = MemorySyncCache()
+    await local_store.save_resource(
+        CalendarResource(
+            path=ResourcePath.parse("/work/unchanged.ics"),
+            etag="u1",
+            ics_data=SAMPLE_ICS_1,
+        )
+    )
+    await local_store.save_resource(
+        CalendarResource(
+            path=ResourcePath.parse("/work/gone.ics"),
+            etag="g1",
+            ics_data=SAMPLE_ICS_1,
+        )
+    )
+    await local_store.set_sync_token("/work", "https://example.com/sync/expired")
+
+    async with _serve_sync_manager(app, local_store) as sync_mgr:
+        result = await sync_mgr.sync()
+
+    assert sent_tokens == ["https://example.com/sync/expired", ""]
+    assert multiget_hrefs == [["/work/added.ics"]]
+    assert result.path_used == SyncPath.RFC_6578
+    assert result.added == 1
+    assert result.deleted == 1
+    assert result.unmodified == 1
+    assert result.sync_token == "https://example.com/sync/fresh"
+    assert await local_store.get_sync_token("/work") == "https://example.com/sync/fresh"
+    assert await local_store.get_resource("/work/gone.ics") is None
+    assert await local_store.get_resource("/work/unchanged.ics") is not None
+    assert await local_store.get_resource("/work/added.ics") is not None

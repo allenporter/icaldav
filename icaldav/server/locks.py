@@ -185,13 +185,22 @@ async def evaluate_if_header(
             tag_norm for tag_norm in tag_paths.values() if tag_norm not in auth_norms
         )
     )
-    if foreign_norms:
-        await check_privileges(
-            request,
-            ctx,
-            [(tag_acl_hrefs[tag_norm], _READ_PRIV) for tag_norm in foreign_norms],
+    has_untagged = any(clause.resource_tag is None for clause in parsed.clauses)
+    priv_checks = [(tag_acl_hrefs[tag_norm], _READ_PRIV) for tag_norm in foreign_norms]
+    checked_read = set(foreign_norms)
+    if (
+        has_untagged
+        and request_norm not in auth_norms
+        and request_norm not in checked_read
+    ):
+        req_acl_href = _acl_href(
+            request_norm, trailing_slash=request_path.endswith("/")
         )
-    read_authorized = frozenset(foreign_norms)
+        priv_checks.append((req_acl_href, _READ_PRIV))
+        checked_read.add(request_norm)
+    if priv_checks:
+        await check_privileges(request, ctx, priv_checks)
+    read_authorized = frozenset(checked_read)
 
     referenced: set[str] = set(tag_paths.values())
     if any(clause.resource_tag is None for clause in parsed.clauses):

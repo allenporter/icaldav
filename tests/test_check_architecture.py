@@ -135,6 +135,7 @@ def test_check_no_lint_suppressions_ignores_strings_and_catches_comments(
 
 def test_check_module_size_ratchet_enforces_cap_and_rejects_stale_entries(
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Modules over MAX_MODULE_LINES fail and shrunk allowlisted files must be removed."""
     _write(
@@ -143,9 +144,10 @@ def test_check_module_size_ratchet_enforces_cap_and_rejects_stale_entries(
         "\n".join(["x = 1"] * (_CHECKER.MAX_MODULE_LINES + 1)) + "\n",
     )
     _write(tmp_path, "icaldav/store/types.py", "x = 1\n")
+    monkeypatch.setitem(_CHECKER.KNOWN_LARGE_MODULES, "icaldav/xml/stale.py", 700)
     violations = _CHECKER.check_module_size_ratchet(tmp_path)
     assert any("too_big.py" in v for v in violations)
     assert any("icaldav/store/types.py" in v and "remove it" in v for v in violations)
     assert any(
-        "icaldav/xml/report.py" in v and "no longer exists" in v for v in violations
+        "icaldav/xml/stale.py" in v and "no longer exists" in v for v in violations
     )

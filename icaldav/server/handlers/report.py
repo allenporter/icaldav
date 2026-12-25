@@ -13,10 +13,7 @@ from datetime import UTC, tzinfo
 
 from aiohttp import web
 
-from icaldav.engine.calendar_data import (
-    CalendarDataSpec,
-    validate_calendar_data_spec,
-)
+from icaldav.engine.calendar_data import CalendarDataSpec
 from icaldav.engine.filter import (
     ExpansionLimitError,
     InvalidFilterError,
@@ -43,7 +40,6 @@ from icaldav.engine.reports import (
     calendar_query_metadata_flags,
     calendar_query_props,
     evaluate_calendar_query,
-    evaluate_sync_collection,
     fetch_multiget_resources,
     project_multiget_resources,
     resolve_collection_default_tz,
@@ -65,6 +61,10 @@ from icaldav.server.collections import load_expand_depth_targets
 from icaldav.server.context import ServerContext
 from icaldav.server.handlers.freebusy import handle_free_busy_query
 from icaldav.server.handlers.principal_reports import PRINCIPAL_REPORT_HANDLERS
+from icaldav.server.handlers.sync import (
+    handle_sync_collection,
+    validate_calendar_data_spec_http,
+)
 from icaldav.server.http import (
     REQUEST_TARGET_KEY,
     DavHttpError,
@@ -74,14 +74,13 @@ from icaldav.server.http import (
     report_response,
     request_origin,
 )
+from icaldav.server.locks import evaluate_if_header
 from icaldav.store.types import (
     CalendarResource,
     CollectionKind,
     CollectionPath,
-    InvalidSyncTokenError,
     PropertyTag,
     ResourcePath,
-    SyncLimitError,
 )
 from icaldav.xml.codec import peek_root_tag
 from icaldav.xml.namespaces import (
@@ -101,10 +100,8 @@ from icaldav.xml.report import (
     parse_expand_property,
     parse_leaf_calendar_multiget,
     parse_principal_property_search,
-    parse_sync_collection,
 )
 
-_DEPTH_ZERO_ONLY: frozenset[str] = frozenset({"0"})
 _FILTER_ERROR_CONDITIONS: dict[type[Exception], str] = {
     UnsupportedFilterError: "supported-filter",
     UnsupportedCollationError: "supported-collation",
@@ -124,18 +121,6 @@ _COLLECTION_REPORTS: frozenset[str] = frozenset(
 def _expansion_limit_response() -> web.Response:
     """Return 507 Insufficient Storage with `<D:error><D:number-of-matches-within-limits/></D:error>`."""
     return dav_error_response(DAV, "number-of-matches-within-limits", status=507)
-
-
-def _validate_calendar_data_spec_http(spec: CalendarDataSpec | None) -> None:
-    """Validate partial-retrieval bounds, mapping limit breaches to 507 and bad ranges to 400."""
-    try:
-        validate_calendar_data_spec(spec)
-    except ExpansionLimitError as err:
-        raise DavHttpError.from_dav_error(
-            DAV, "number-of-matches-within-limits", status=507
-        ) from err
-    except ValueError as err:
-        raise DavHttpError(status=400, text=str(err)) from err
 
 
 def _validate_calendar_query_filters(query: CalendarQuery) -> tzinfo | None:
@@ -161,7 +146,7 @@ def _validate_calendar_query_filters(query: CalendarQuery) -> tzinfo | None:
         raise DavHttpError.from_dav_error(
             CALDAV, _FILTER_ERROR_CONDITIONS[type(err)]
         ) from err
-    _validate_calendar_data_spec_http(query.calendar_data_spec)
+    validate_calendar_data_spec_http(query.calendar_data_spec)
     return tz
 
 
@@ -226,7 +211,9 @@ class ReportHandler:
             )
         if root_tag == DAV_PRINCIPAL_PROPERTY_SEARCH:
             return await self._handle_principal_property_search(request, body_bytes)
-        return await self._handle_sync_collection(request, collection_id, body_bytes)
+        return await handle_sync_collection(
+            self.ctx, request, collection_id, body_bytes
+        )
 
     async def _handle_expand_property(
         self,
@@ -257,6 +244,14 @@ class ReportHandler:
         async with self.ctx.store.transaction(write=False):
             await check_privileges(
                 request, self.ctx, [(target_href, priv) for priv in required_privs]
+            )
+            await evaluate_if_header(
+                request,
+                self.ctx,
+                target_href,
+                authorized_paths=(
+                    (target_href,) if _READ_PRIV in required_privs else ()
+                ),
             )
             child_resources, child_collections = await load_expand_depth_targets(
                 request,
@@ -312,54 +307,14 @@ class ReportHandler:
         if not allow_ordinary:
             raise DavHttpError.from_dav_error(DAV, "supported-report")
 
-    async def _handle_sync_collection(
-        self, request: web.Request, collection_id: str, body_bytes: bytes
-    ) -> web.Response:
-        """Evaluate a sync-collection REPORT (RFC 6578)."""
-        parse_depth_header(request, default="0", allowed=_DEPTH_ZERO_ONLY)
-        try:
-            query = parse_sync_collection(body_bytes)
-        except ValueError as err:
-            return web.Response(status=400, text=str(err))
-
-        if query.sync_level not in ("1", "infinite"):
-            return web.Response(
-                status=400,
-                text="sync-collection REPORT requires DAV:sync-level of '1' or 'infinite'",
-            )
-
-        coll = CollectionPath(path=f"/{collection_id}" if collection_id else "/")
-        target_href = canonical_target_href(request)
-        # Share one read transaction so concurrent DELETE cannot turn a 404 into a synthetic 207.
-        async with self.ctx.store.transaction(write=False):
-            await check_privileges(request, self.ctx, [(target_href, _READ_PRIV)])
-            await self._check_report_target(
-                request, collection_id, allow_ordinary=False
-            )
-
-            allowed_resources = await filter_collection_resources(
-                request, self.ctx, coll, (_READ_PRIV,)
-            )
-            allowed_hrefs = {res.href for res in allowed_resources}
-            try:
-                result = await evaluate_sync_collection(
-                    self.ctx.store, coll, query, allowed_hrefs=allowed_hrefs
-                )
-            except InvalidSyncTokenError:
-                return dav_error_response(DAV, "valid-sync-token")
-            except SyncLimitError:
-                return dav_error_response(
-                    DAV, "number-of-matches-within-limits", status=507
-                )
-
-        return report_response(result)
-
     async def _handle_principal_property_search(
         self, request: web.Request, body_bytes: bytes
     ) -> web.Response:
         """Evaluate a principal-property-search REPORT (RFC 3744 §9.4)."""
-        await check_privileges(
-            request, self.ctx, [(canonical_target_href(request), _READ_PRIV)]
+        target_href = canonical_target_href(request)
+        await check_privileges(request, self.ctx, [(target_href, _READ_PRIV)])
+        await evaluate_if_header(
+            request, self.ctx, target_href, authorized_paths=(target_href,)
         )
 
         try:
@@ -528,6 +483,9 @@ class ReportHandler:
             await check_privileges(
                 request, self.ctx, [(target_href, priv) for priv in required_privs]
             )
+            await evaluate_if_header(
+                request, self.ctx, target_href, authorized_paths=(target_href,)
+            )
             allowed_resources = await self._load_calendar_query_resources(
                 request,
                 collection_id,
@@ -586,11 +544,11 @@ class ReportHandler:
                     400,
                     "calendar-multiget on a non-collection resource requires a single DAV:href matching the Request-URI",
                 )
-            _validate_calendar_data_spec_http(query.calendar_data_spec)
+            validate_calendar_data_spec_http(query.calendar_data_spec)
             return [res], [], res_path.collection_path
 
         await self._check_report_target(request, collection_id, allow_ordinary=False)
-        _validate_calendar_data_spec_http(query.calendar_data_spec)
+        validate_calendar_data_spec_http(query.calendar_data_spec)
         coll = CollectionPath(path=f"/{collection_id}") if collection_id else None
         canonical_hrefs = [
             p.canonical
@@ -630,6 +588,9 @@ class ReportHandler:
         target_href = canonical_target_href(request)
         async with self.ctx.store.transaction(write=False):
             await check_privileges(request, self.ctx, [(target_href, _READ_PRIV)])
+            await evaluate_if_header(
+                request, self.ctx, target_href, authorized_paths=(target_href,)
+            )
             found, missing, coll = await self._load_multiget_resources(
                 request, collection_id, target_href, query, is_leaf=is_leaf
             )

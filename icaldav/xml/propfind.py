@@ -51,12 +51,14 @@ from icaldav.xml.namespaces import (
     CALDAV,
     CALSERVER,
     DAV,
+    DAV_ERROR,
     DAV_HREF,
     DAV_MULTISTATUS,
     DAV_PROP,
     DAV_PROPSTAT,
     DAV_RESPONSE,
     DAV_STATUS,
+    DAV_SYNC_TOKEN,
     CalDavProp,
     CalServerProp,
     DavProp,
@@ -479,6 +481,9 @@ def _build_response_element(response_ir: WebDavResourceStatus) -> ET.Element:
         ET.SubElement(resp, DAV_STATUS).text = format_http_status(
             response_ir.status_code
         )
+        if response_ir.error_condition is not None:
+            err_elem = ET.SubElement(resp, DAV_ERROR)
+            ET.SubElement(err_elem, qname(*response_ir.error_condition))
         return resp
 
     for block in response_ir.propstats:
@@ -500,6 +505,8 @@ def build_propfind_response_xml(multistatus: WebDavMultiStatus) -> bytes:
     root = ET.Element(DAV_MULTISTATUS)
     for response_ir in multistatus.responses:
         root.append(_build_response_element(response_ir))
+    if multistatus.sync_token is not None:
+        ET.SubElement(root, DAV_SYNC_TOKEN).text = multistatus.sync_token
     return serialize_xml(root)
 
 

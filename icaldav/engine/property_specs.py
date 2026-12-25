@@ -580,15 +580,26 @@ def evaluate_target(
     else:
         ok_props, err_props = _resolve_explicit_props(ctx, request.props)
 
-    blocks = []
+    return WebDavResourceStatus(
+        href=ctx.href,
+        propstats=_build_propstat_blocks(ok_props, forbidden_props, err_props),
+    )
+
+
+def _build_propstat_blocks(
+    ok_props: Mapping[PropertyTag, PropertyValue | None],
+    forbidden_props: Mapping[PropertyTag, PropertyValue | None],
+    err_props: Mapping[PropertyTag, PropertyValue | None],
+) -> list[PropstatBlock]:
+    """Pack evaluated 200/403/404 property maps into non-empty `PropstatBlock`s."""
+    blocks: list[PropstatBlock] = []
     if ok_props:
         blocks.append(PropstatBlock(status_code=200, properties=ok_props))
     if forbidden_props:
         blocks.append(PropstatBlock(status_code=403, properties=forbidden_props))
     if err_props:
         blocks.append(PropstatBlock(status_code=404, properties=err_props))
-
-    return WebDavResourceStatus(href=ctx.href, propstats=blocks)
+    return blocks
 
 
 def evaluate_resource_properties(
@@ -596,23 +607,37 @@ def evaluate_resource_properties(
     requested_props: Sequence[PropertyTag],
     *,
     overrides: Mapping[PropertyTag, PropertyValue] | None = None,
+    caller_known: bool | None = None,
 ) -> WebDavResourceStatus:
-    """Evaluate deduplicated explicit properties on `ctx`, preferring `overrides` over live/dead lookups."""
+    """Evaluate deduplicated explicit properties on `ctx`, preferring `overrides` over live/dead lookups.
+
+    When `caller_known` is provided, properties whose `read_privilege` exceeds `DAV:read`
+    are checked against the caller's privileges on `ctx` and placed in a `403 Forbidden`
+    `PropstatBlock` if unauthorized.
+    """
     ok_props: dict[PropertyTag, PropertyValue] = {}
+    forbidden_props: dict[PropertyTag, PropertyValue | None] = {}
     err_props: dict[PropertyTag, PropertyValue | None] = {}
+    granted: set[PropertyTag] | None = None
     for tag in dict.fromkeys(requested_props):
-        if overrides is not None and tag in overrides:
-            ok_props[tag] = overrides[tag]
-            continue
-        val = resolve_single_prop(ctx, tag)
+        if caller_known is not None:
+            allowed, granted = _is_restricted_prop_permitted(
+                PROPERTY_SPECS.get(tag), granted, ctx, caller_known=caller_known
+            )
+            if not allowed:
+                forbidden_props[tag] = None
+                continue
+        val = (
+            overrides[tag]
+            if overrides is not None and tag in overrides
+            else resolve_single_prop(ctx, tag)
+        )
         if val is not None:
             ok_props[tag] = val
         else:
             err_props[tag] = None
 
-    blocks: list[PropstatBlock] = []
-    if ok_props:
-        blocks.append(PropstatBlock(status_code=200, properties=ok_props))
-    if err_props:
-        blocks.append(PropstatBlock(status_code=404, properties=err_props))
-    return WebDavResourceStatus(href=ctx.href, propstats=blocks)
+    return WebDavResourceStatus(
+        href=ctx.href,
+        propstats=_build_propstat_blocks(ok_props, forbidden_props, err_props),
+    )

@@ -29,6 +29,7 @@ from icaldav.server.http import (
     dav_error_response,
     resolve_same_origin_path,
 )
+from icaldav.server.locks import evaluate_if_header
 from icaldav.store.types import CollectionPath, PropertyTag, ResourcePath
 from icaldav.xml.acl import parse_acl_request
 from icaldav.xml.namespaces import DAV, DavPrivilege
@@ -111,6 +112,7 @@ class AclHandler:
             self.ctx,
             [(target_href, PropertyTag(DAV, DavPrivilege.WRITE_ACL))],
         )
+        await evaluate_if_header(request, self.ctx, target_href, authorized_paths=())
         if not await self._target_exists(target_href, target):
             raise DavHttpError(404, "Target resource not found")
 

@@ -1,0 +1,356 @@
+{
+  "id": "I-SYNC-010",
+  "title": "Client Empty-Token sync-collection Retry on DAV:valid-sync-token",
+  "scope": "TRANSITION",
+  "authority": "MUST",
+  "citations": [
+    {
+      "rfc": 6578,
+      "section": "3.1",
+      "line_start": 291,
+      "line_end": 296,
+      "quote": "In some cases, a server might only wish to maintain a limited amount of history about changes to a collection. In that situation, it will return an error to the client when the client presents a token that is \"out of date\". At that point, the client has to fall back to synchronizing the entire collection by re-running the report request using an empty token value."
+    },
+    {
+      "rfc": 6578,
+      "section": "3.2",
+      "line_start": 404,
+      "line_end": 410,
+      "quote": "(DAV:valid-sync-token): The DAV:sync-token element value MUST be a valid token previously returned by the server for the collection targeted by the request-URI. Servers might need to invalidate tokens previously returned to clients. Doing so will cause the clients to fall back to doing full synchronization using the report, though that will not require clients to download resources that are already cached and have not changed."
+    }
+  ],
+  "statement": "When a client presents a non-empty DAV:sync-token and the server rejects it with 403/409/412 <DAV:error><DAV:valid-sync-token/></DAV:error>, the client MUST clear the invalidated token, re-run DAV:sync-collection once with an empty DAV:sync-token, skip re-downloading already-cached resources whose entity tags are unchanged, prune cached entries absent from the full listing, and persist the new sync token; if the empty-token retry also fails with an unsupported/precondition error (or if DAV:supported-report was returned), the client falls back cleanly without looping, while auth and transient 5xx errors propagate without ETag-diff fallback.",
+  "rationale": "Retrying with an empty sync-token keeps clients on the RFC 6578 synchronization path after token expiration, avoids redundant full-collection PROPFIND/GET downloads for unchanged cached items, and ensures offline deletions are pruned.",
+  "check": "sync_client_valid_token_retry",
+  "positive_examples": [
+    {
+      "name": "stale-token-403-retries-empty-token-skips-unchanged-prunes-gone",
+      "before": {
+        "stored_token": "data:,old",
+        "cached_etags": {
+          "/work/keep.ics": "k1",
+          "/work/gone.ics": "g1"
+        }
+      },
+      "operation": {
+        "outcomes": [
+          {"status": 403, "condition": "valid-sync-token"},
+          {
+            "status": 207,
+            "sync_token": "data:,fresh",
+            "resources": [
+              {"href": "/work/keep.ics", "etag": "k1"},
+              {"href": "/work/new.ics", "etag": "n1"}
+            ]
+          }
+        ]
+      },
+      "response": {
+        "sent_sync_tokens": ["data:,old", ""],
+        "fetched_hrefs": ["/work/new.ics"],
+        "fallback_propfind": false,
+        "path_used": "rfc_6578",
+        "raised": false
+      },
+      "after": {
+        "cached_hrefs": ["/work/keep.ics", "/work/new.ics"],
+        "sync_token": "data:,fresh"
+      }
+    },
+    {
+      "name": "stale-token-409-retries-empty-token-and-updates-changed-etag",
+      "before": {
+        "stored_token": "data:,old",
+        "cached_etags": {
+          "/work/mod.ics": "m1"
+        }
+      },
+      "operation": {
+        "outcomes": [
+          {"status": 409, "condition": "valid-sync-token"},
+          {
+            "status": 207,
+            "sync_token": "data:,v2",
+            "resources": [
+              {"href": "/work/mod.ics", "etag": "m2"}
+            ]
+          }
+        ]
+      },
+      "response": {
+        "sent_sync_tokens": ["data:,old", ""],
+        "fetched_hrefs": ["/work/mod.ics"],
+        "fallback_propfind": false,
+        "path_used": "rfc_6578",
+        "raised": false
+      },
+      "after": {
+        "cached_hrefs": ["/work/mod.ics"],
+        "sync_token": "data:,v2"
+      }
+    },
+    {
+      "name": "retry-also-fails-valid-sync-token-falls-back-without-loop",
+      "before": {
+        "stored_token": "data:,old",
+        "cached_etags": {}
+      },
+      "operation": {
+        "outcomes": [
+          {"status": 403, "condition": "valid-sync-token"},
+          {"status": 403, "condition": "valid-sync-token"}
+        ]
+      },
+      "response": {
+        "sent_sync_tokens": ["data:,old", ""],
+        "fallback_propfind": true,
+        "path_used": "etag_diff",
+        "raised": false
+      },
+      "after": {
+        "sync_token": null
+      }
+    },
+    {
+      "name": "supported-report-403-skips-retry-and-falls-back",
+      "before": {
+        "stored_token": "data:,old",
+        "cached_etags": {}
+      },
+      "operation": {
+        "outcomes": [
+          {"status": 403, "condition": "supported-report"}
+        ]
+      },
+      "response": {
+        "sent_sync_tokens": ["data:,old"],
+        "fallback_propfind": true,
+        "path_used": "etag_diff",
+        "raised": false
+      },
+      "after": {
+        "sync_token": null
+      }
+    },
+    {
+      "name": "empty-initial-token-valid-sync-token-falls-back-once",
+      "before": {
+        "stored_token": "",
+        "cached_etags": {}
+      },
+      "operation": {
+        "outcomes": [
+          {"status": 403, "condition": "valid-sync-token"}
+        ]
+      },
+      "response": {
+        "sent_sync_tokens": [""],
+        "fallback_propfind": true,
+        "path_used": "etag_diff",
+        "raised": false
+      },
+      "after": {
+        "sync_token": null
+      }
+    },
+    {
+      "name": "auth-error-401-propagates-without-fallback",
+      "before": {
+        "stored_token": "data:,old",
+        "cached_etags": {}
+      },
+      "operation": {
+        "outcomes": [
+          {"status": 401}
+        ]
+      },
+      "response": {
+        "sent_sync_tokens": ["data:,old"],
+        "fallback_propfind": false,
+        "raised": true
+      },
+      "after": {
+        "sync_token": "data:,old"
+      }
+    },
+    {
+      "name": "retry-503-propagates-after-clearing-invalid-token",
+      "before": {
+        "stored_token": "data:,old",
+        "cached_etags": {}
+      },
+      "operation": {
+        "outcomes": [
+          {"status": 403, "condition": "valid-sync-token"},
+          {"status": 503}
+        ]
+      },
+      "response": {
+        "sent_sync_tokens": ["data:,old", ""],
+        "fallback_propfind": false,
+        "raised": true
+      },
+      "after": {
+        "sync_token": null
+      }
+    }
+  ],
+  "negative_examples": [
+    {
+      "name": "stale-token-skips-empty-retry-and-uses-etag-diff",
+      "before": {
+        "stored_token": "data:,old",
+        "cached_etags": {}
+      },
+      "operation": {
+        "outcomes": [
+          {"status": 403, "condition": "valid-sync-token"},
+          {
+            "status": 207,
+            "sync_token": "data:,fresh",
+            "resources": [{"href": "/work/new.ics", "etag": "n1"}]
+          }
+        ]
+      },
+      "response": {
+        "sent_sync_tokens": ["data:,old"],
+        "fallback_propfind": true,
+        "path_used": "etag_diff",
+        "raised": false
+      },
+      "after": {
+        "cached_hrefs": ["/work/new.ics"],
+        "sync_token": null
+      }
+    },
+    {
+      "name": "empty-token-retry-redownloads-unchanged-cached-resource",
+      "before": {
+        "stored_token": "data:,old",
+        "cached_etags": {
+          "/work/keep.ics": "k1"
+        }
+      },
+      "operation": {
+        "outcomes": [
+          {"status": 403, "condition": "valid-sync-token"},
+          {
+            "status": 207,
+            "sync_token": "data:,fresh",
+            "resources": [
+              {"href": "/work/keep.ics", "etag": "k1"},
+              {"href": "/work/new.ics", "etag": "n1"}
+            ]
+          }
+        ]
+      },
+      "response": {
+        "sent_sync_tokens": ["data:,old", ""],
+        "fetched_hrefs": ["/work/keep.ics", "/work/new.ics"],
+        "fallback_propfind": false,
+        "path_used": "rfc_6578",
+        "raised": false
+      },
+      "after": {
+        "cached_hrefs": ["/work/keep.ics", "/work/new.ics"],
+        "sync_token": "data:,fresh"
+      }
+    },
+    {
+      "name": "empty-token-retry-leaves-stale-offline-deleted-ghost",
+      "before": {
+        "stored_token": "data:,old",
+        "cached_etags": {
+          "/work/keep.ics": "k1",
+          "/work/gone.ics": "g1"
+        }
+      },
+      "operation": {
+        "outcomes": [
+          {"status": 403, "condition": "valid-sync-token"},
+          {
+            "status": 207,
+            "sync_token": "data:,fresh",
+            "resources": [
+              {"href": "/work/keep.ics", "etag": "k1"}
+            ]
+          }
+        ]
+      },
+      "response": {
+        "sent_sync_tokens": ["data:,old", ""],
+        "fetched_hrefs": [],
+        "fallback_propfind": false,
+        "path_used": "rfc_6578",
+        "raised": false
+      },
+      "after": {
+        "cached_hrefs": ["/work/keep.ics", "/work/gone.ics"],
+        "sync_token": "data:,fresh"
+      }
+    },
+    {
+      "name": "empty-token-retry-loops-more-than-once",
+      "before": {
+        "stored_token": "data:,old",
+        "cached_etags": {}
+      },
+      "operation": {
+        "outcomes": [
+          {"status": 403, "condition": "valid-sync-token"},
+          {"status": 403, "condition": "valid-sync-token"}
+        ]
+      },
+      "response": {
+        "sent_sync_tokens": ["data:,old", "", ""],
+        "fallback_propfind": true,
+        "path_used": "etag_diff",
+        "raised": false
+      },
+      "after": {
+        "sync_token": null
+      }
+    },
+    {
+      "name": "supported-report-triggers-spurious-empty-retry",
+      "before": {
+        "stored_token": "data:,old",
+        "cached_etags": {}
+      },
+      "operation": {
+        "outcomes": [
+          {"status": 403, "condition": "supported-report"}
+        ]
+      },
+      "response": {
+        "sent_sync_tokens": ["data:,old", ""],
+        "fallback_propfind": true,
+        "path_used": "etag_diff",
+        "raised": false
+      },
+      "after": {
+        "sync_token": null
+      }
+    },
+    {
+      "name": "auth-401-falls-back-to-etag-diff",
+      "before": {
+        "stored_token": "data:,old",
+        "cached_etags": {}
+      },
+      "operation": {
+        "outcomes": [
+          {"status": 401}
+        ]
+      },
+      "response": {
+        "sent_sync_tokens": ["data:,old"],
+        "fallback_propfind": true,
+        "raised": false
+      },
+      "after": {
+        "sync_token": null
+      }
+    }
+  ]
+}

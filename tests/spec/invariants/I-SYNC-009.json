@@ -1,0 +1,440 @@
+{
+  "id": "I-SYNC-009",
+  "title": "Requested DAV:prop Selection in DAV:sync-collection REPORT Responses",
+  "scope": "COLLECTION",
+  "authority": "MUST",
+  "citations": [
+    {
+      "rfc": 6578,
+      "section": "3.2",
+      "line_start": 351,
+      "line_end": 355,
+      "quote": "The request body MUST be a DAV:sync-collection XML element (see Section 6.1), which MUST contain one DAV:sync-token XML element, one DAV:sync-level element, and one DAV:prop XML element, and MAY contain a DAV:limit XML element."
+    },
+    {
+      "rfc": 6578,
+      "section": "3.2",
+      "line_start": 376,
+      "line_end": 379,
+      "quote": "For members that have changed (i.e., are new or have had their mapped resource modified), the DAV:response MUST contain at least one DAV:propstat element and MUST NOT contain any DAV:status element."
+    },
+    {
+      "rfc": 6578,
+      "section": "3.2",
+      "line_start": 381,
+      "line_end": 383,
+      "quote": "For members that have been removed, the DAV:response MUST contain one DAV:status with a value set to '404 Not Found' and MUST NOT contain any DAV:propstat element."
+    },
+    {
+      "rfc": 4918,
+      "section": "9.1",
+      "line_start": 2001,
+      "line_end": 2005,
+      "quote": "If there is an error retrieving a property, then a proper error result MUST be included in the response. A request to retrieve the value of a property that does not exist is an error and MUST be noted with a 'response' XML element that contains a 404 (Not Found) status value."
+    }
+  ],
+  "statement": "For changed members in a DAV:sync-collection 207 Multi-Status response, servers MUST evaluate the requested <DAV:prop> selection, returning every permitted found live or dead property in a 200 OK <DAV:propstat>, unauthorized restricted properties in a 403 Forbidden <DAV:propstat>, and missing properties in a 404 Not Found <DAV:propstat>, without duplicate properties, unsolicited properties, or direct DAV:status elements (while emitting an empty 200 OK <DAV:propstat> when <DAV:prop/> is empty and direct 404 responses without propstat for removed members).",
+  "rationale": "Clients request specific properties such as DAV:getetag to avoid transferring full calendar bodies on every sync, or request CALDAV:calendar-data and dead properties inline; ignoring <DAV:prop> wastes bandwidth or drops client-requested data.",
+  "check": "sync_collection_requested_props",
+  "positive_examples": [
+    {
+      "name": "getetag-only-omits-calendar-data",
+      "operation": {
+        "expected_changed": [
+          {
+            "href": "/work/ev.ics",
+            "expected_200_props": {
+              "{DAV:}getetag": "\"e1\""
+            },
+            "expected_403_props": [],
+            "expected_404_props": []
+          }
+        ],
+        "expected_removed": []
+      },
+      "response": {
+        "status": 207,
+        "sync_token": "data:,1",
+        "entries": [
+          {
+            "href": "/work/ev.ics",
+            "propstat_count": 1,
+            "ok_props": {
+              "{DAV:}getetag": "\"e1\""
+            },
+            "duplicate_ok_props": [],
+            "forbidden_props": [],
+            "not_found_props": [],
+            "other_propstat_statuses": [],
+            "direct_statuses": []
+          }
+        ]
+      }
+    },
+    {
+      "name": "calendar-data-only-omits-getetag",
+      "operation": {
+        "expected_changed": [
+          {
+            "href": "/work/ev.ics",
+            "expected_200_props": {
+              "{urn:ietf:params:xml:ns:caldav}calendar-data": "BEGIN:VCALENDAR\nEND:VCALENDAR\n"
+            },
+            "expected_403_props": [],
+            "expected_404_props": []
+          }
+        ],
+        "expected_removed": []
+      },
+      "response": {
+        "status": 207,
+        "sync_token": "data:,2",
+        "entries": [
+          {
+            "href": "/work/ev.ics",
+            "propstat_count": 1,
+            "ok_props": {
+              "{urn:ietf:params:xml:ns:caldav}calendar-data": "BEGIN:VCALENDAR\nEND:VCALENDAR\n"
+            },
+            "duplicate_ok_props": [],
+            "forbidden_props": [],
+            "not_found_props": [],
+            "other_propstat_statuses": [],
+            "direct_statuses": []
+          }
+        ]
+      }
+    },
+    {
+      "name": "mixed-live-dead-forbidden-missing-and-tombstone",
+      "operation": {
+        "expected_changed": [
+          {
+            "href": "/work/ev.ics",
+            "expected_200_props": {
+              "{DAV:}getetag": "\"e2\"",
+              "{urn:example}note": "blue"
+            },
+            "expected_403_props": ["{DAV:}acl"],
+            "expected_404_props": ["{urn:example}missing"]
+          }
+        ],
+        "expected_removed": ["/work/del.ics"]
+      },
+      "response": {
+        "status": 207,
+        "sync_token": "data:,3",
+        "entries": [
+          {
+            "href": "/work/ev.ics",
+            "propstat_count": 3,
+            "ok_props": {
+              "{DAV:}getetag": "\"e2\"",
+              "{urn:example}note": "blue"
+            },
+            "duplicate_ok_props": [],
+            "forbidden_props": ["{DAV:}acl"],
+            "not_found_props": ["{urn:example}missing"],
+            "other_propstat_statuses": [],
+            "direct_statuses": []
+          },
+          {
+            "href": "/work/del.ics",
+            "propstat_count": 0,
+            "ok_props": {},
+            "duplicate_ok_props": [],
+            "forbidden_props": [],
+            "not_found_props": [],
+            "other_propstat_statuses": [],
+            "direct_statuses": ["HTTP/1.1 404 Not Found"]
+          }
+        ]
+      }
+    },
+    {
+      "name": "only-missing-props-returns-404-propstat",
+      "operation": {
+        "expected_changed": [
+          {
+            "href": "/work/ev.ics",
+            "expected_200_props": {},
+            "expected_403_props": [],
+            "expected_404_props": ["{urn:example}missing"]
+          }
+        ],
+        "expected_removed": []
+      },
+      "response": {
+        "status": 207,
+        "sync_token": "data:,4",
+        "entries": [
+          {
+            "href": "/work/ev.ics",
+            "propstat_count": 1,
+            "ok_props": {},
+            "duplicate_ok_props": [],
+            "forbidden_props": [],
+            "not_found_props": ["{urn:example}missing"],
+            "other_propstat_statuses": [],
+            "direct_statuses": []
+          }
+        ]
+      }
+    },
+    {
+      "name": "empty-prop-element-emits-empty-200-propstat",
+      "operation": {
+        "expected_changed": [
+          {
+            "href": "/work/ev.ics",
+            "expected_200_props": {},
+            "expected_403_props": [],
+            "expected_404_props": []
+          }
+        ],
+        "expected_removed": []
+      },
+      "response": {
+        "status": 207,
+        "sync_token": "data:,5",
+        "entries": [
+          {
+            "href": "/work/ev.ics",
+            "propstat_count": 1,
+            "ok_props": {},
+            "duplicate_ok_props": [],
+            "forbidden_props": [],
+            "not_found_props": [],
+            "other_propstat_statuses": [],
+            "direct_statuses": []
+          }
+        ]
+      }
+    }
+  ],
+  "negative_examples": [
+    {
+      "name": "unsolicited-calendar-data-when-only-getetag-requested",
+      "operation": {
+        "expected_changed": [
+          {
+            "href": "/work/ev.ics",
+            "expected_200_props": {
+              "{DAV:}getetag": "\"e1\""
+            },
+            "expected_403_props": [],
+            "expected_404_props": []
+          }
+        ],
+        "expected_removed": []
+      },
+      "response": {
+        "status": 207,
+        "sync_token": "data:,1",
+        "entries": [
+          {
+            "href": "/work/ev.ics",
+            "propstat_count": 1,
+            "ok_props": {
+              "{DAV:}getetag": "\"e1\"",
+              "{urn:ietf:params:xml:ns:caldav}calendar-data": "BEGIN:VCALENDAR\nEND:VCALENDAR\n"
+            },
+            "duplicate_ok_props": [],
+            "forbidden_props": [],
+            "not_found_props": [],
+            "other_propstat_statuses": [],
+            "direct_statuses": []
+          }
+        ]
+      }
+    },
+    {
+      "name": "unsolicited-getetag-when-only-calendar-data-requested",
+      "operation": {
+        "expected_changed": [
+          {
+            "href": "/work/ev.ics",
+            "expected_200_props": {
+              "{urn:ietf:params:xml:ns:caldav}calendar-data": "BEGIN:VCALENDAR\nEND:VCALENDAR\n"
+            },
+            "expected_403_props": [],
+            "expected_404_props": []
+          }
+        ],
+        "expected_removed": []
+      },
+      "response": {
+        "status": 207,
+        "sync_token": "data:,2",
+        "entries": [
+          {
+            "href": "/work/ev.ics",
+            "propstat_count": 1,
+            "ok_props": {
+              "{DAV:}getetag": "\"e1\"",
+              "{urn:ietf:params:xml:ns:caldav}calendar-data": "BEGIN:VCALENDAR\nEND:VCALENDAR\n"
+            },
+            "duplicate_ok_props": [],
+            "forbidden_props": [],
+            "not_found_props": [],
+            "other_propstat_statuses": [],
+            "direct_statuses": []
+          }
+        ]
+      }
+    },
+    {
+      "name": "missing-prop-silently-dropped",
+      "operation": {
+        "expected_changed": [
+          {
+            "href": "/work/ev.ics",
+            "expected_200_props": {
+              "{DAV:}getetag": "\"e1\""
+            },
+            "expected_403_props": [],
+            "expected_404_props": ["{urn:example}missing"]
+          }
+        ],
+        "expected_removed": []
+      },
+      "response": {
+        "status": 207,
+        "sync_token": "data:,2",
+        "entries": [
+          {
+            "href": "/work/ev.ics",
+            "propstat_count": 1,
+            "ok_props": {
+              "{DAV:}getetag": "\"e1\""
+            },
+            "duplicate_ok_props": [],
+            "forbidden_props": [],
+            "not_found_props": [],
+            "other_propstat_statuses": [],
+            "direct_statuses": []
+          }
+        ]
+      }
+    },
+    {
+      "name": "empty-prop-element-returns-zero-propstats",
+      "operation": {
+        "expected_changed": [
+          {
+            "href": "/work/ev.ics",
+            "expected_200_props": {},
+            "expected_403_props": [],
+            "expected_404_props": []
+          }
+        ],
+        "expected_removed": []
+      },
+      "response": {
+        "status": 207,
+        "sync_token": "data:,5",
+        "entries": [
+          {
+            "href": "/work/ev.ics",
+            "propstat_count": 0,
+            "ok_props": {},
+            "duplicate_ok_props": [],
+            "forbidden_props": [],
+            "not_found_props": [],
+            "other_propstat_statuses": [],
+            "direct_statuses": []
+          }
+        ]
+      }
+    },
+    {
+      "name": "forbidden-acl-leaked-in-200-propstat",
+      "operation": {
+        "expected_changed": [
+          {
+            "href": "/work/ev.ics",
+            "expected_200_props": {},
+            "expected_403_props": ["{DAV:}acl"],
+            "expected_404_props": []
+          }
+        ],
+        "expected_removed": []
+      },
+      "response": {
+        "status": 207,
+        "sync_token": "data:,3",
+        "entries": [
+          {
+            "href": "/work/ev.ics",
+            "propstat_count": 1,
+            "ok_props": {
+              "{DAV:}acl": ""
+            },
+            "duplicate_ok_props": [],
+            "forbidden_props": [],
+            "not_found_props": [],
+            "other_propstat_statuses": [],
+            "direct_statuses": []
+          }
+        ]
+      }
+    },
+    {
+      "name": "changed-member-has-direct-status",
+      "operation": {
+        "expected_changed": [
+          {
+            "href": "/work/ev.ics",
+            "expected_200_props": {
+              "{DAV:}getetag": "\"e1\""
+            },
+            "expected_403_props": [],
+            "expected_404_props": []
+          }
+        ],
+        "expected_removed": []
+      },
+      "response": {
+        "status": 207,
+        "sync_token": "data:,1",
+        "entries": [
+          {
+            "href": "/work/ev.ics",
+            "propstat_count": 1,
+            "ok_props": {
+              "{DAV:}getetag": "\"e1\""
+            },
+            "duplicate_ok_props": [],
+            "forbidden_props": [],
+            "not_found_props": [],
+            "other_propstat_statuses": [],
+            "direct_statuses": ["HTTP/1.1 200 OK"]
+          }
+        ]
+      }
+    },
+    {
+      "name": "removed-member-has-propstat-instead-of-direct-404",
+      "operation": {
+        "expected_changed": [],
+        "expected_removed": ["/work/del.ics"]
+      },
+      "response": {
+        "status": 207,
+        "sync_token": "data:,3",
+        "entries": [
+          {
+            "href": "/work/del.ics",
+            "propstat_count": 1,
+            "ok_props": {},
+            "duplicate_ok_props": [],
+            "forbidden_props": [],
+            "not_found_props": ["{DAV:}getetag"],
+            "other_propstat_statuses": [],
+            "direct_statuses": []
+          }
+        ]
+      }
+    }
+  ]
+}

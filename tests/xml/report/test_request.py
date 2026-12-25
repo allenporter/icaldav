@@ -26,6 +26,7 @@ from icaldav.xml.report import (
     build_calendar_multiget_xml,
     build_calendar_query_xml,
     build_principal_property_search_xml,
+    build_sync_collection_xml,
     parse_calendar_multiget,
     parse_calendar_query,
     parse_expand_property,
@@ -843,3 +844,67 @@ def test_principal_search_property_set_parse_and_build() -> None:
     assert b'lang="en"' in xml_bytes
     assert b"Display name" in xml_bytes
     assert b"calendar-user-address-set" in xml_bytes
+
+
+def test_build_and_parse_sync_collection_props_and_calendar_data() -> None:
+    """RFC 6578 §3.2: build/parse DAV:sync-collection honors DAV:prop and CALDAV:calendar-data."""
+    xml_bytes = build_sync_collection_xml(
+        sync_token="data:,tok:1",
+        sync_level="1",
+        limit=50,
+        props=[
+            PropertyTag(DAV, "displayname"),
+            PropertyTag(CALDAV, "calendar-data"),
+        ],
+    )
+    parsed = parse_sync_collection(xml_bytes)
+    assert parsed.sync_token == "data:,tok:1"
+    assert parsed.sync_level == "1"
+    assert parsed.limit == 50
+    assert parsed.props == [
+        PropertyTag(DAV, "displayname"),
+        PropertyTag(CALDAV, "calendar-data"),
+    ]
+
+    partial = parse_sync_collection(
+        b'<D:sync-collection xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">'
+        b"<D:sync-token/><D:sync-level>1</D:sync-level>"
+        b'<D:prop><D:getetag/><C:calendar-data><C:comp name="VCALENDAR"><C:prop name="PRODID"/></C:comp></C:calendar-data></D:prop>'
+        b"</D:sync-collection>"
+    )
+    assert partial.props == [
+        PropertyTag(DAV, "getetag"),
+        PropertyTag(CALDAV, "calendar-data"),
+    ]
+    assert partial.calendar_data_spec is not None
+    assert partial.calendar_data_spec.comp is not None
+
+    empty_props = parse_sync_collection(build_sync_collection_xml(props=()))
+    assert empty_props.props == []
+
+
+@pytest.mark.parametrize(
+    "bad_xml",
+    [
+        b'<D:sync-collection xmlns:D="DAV:">stray<D:sync-token/><D:sync-level>1</D:sync-level><D:prop/></D:sync-collection>',
+        b'<D:sync-collection xmlns:D="DAV:"><D:sync-token><D:x/></D:sync-token><D:sync-level>1</D:sync-level><D:prop/></D:sync-collection>',
+        b'<D:sync-collection xmlns:D="DAV:"><D:sync-token/><D:sync-level><D:x/></D:sync-level><D:prop/></D:sync-collection>',
+        b'<D:sync-collection xmlns:D="DAV:"><D:sync-token/><D:sync-level>1</D:sync-level><D:limit>stray<D:nresults>10</D:nresults></D:limit><D:prop/></D:sync-collection>',
+        b'<D:sync-collection xmlns:D="DAV:"><D:sync-token/><D:sync-level>1</D:sync-level><D:limit><D:nresults><D:x/></D:nresults></D:limit><D:prop/></D:sync-collection>',
+        b'<D:sync-collection xmlns:D="DAV:"><D:sync-token/><D:sync-level>1</D:sync-level><D:prop>stray<D:getetag/></D:prop></D:sync-collection>',
+        b'<D:sync-collection xmlns:D="DAV:"><D:sync-token/><D:sync-level>1</D:sync-level><D:prop><D:getetag>bad</D:getetag></D:prop></D:sync-collection>',
+    ],
+    ids=[
+        "root-pcdata",
+        "child-in-sync-token",
+        "child-in-sync-level",
+        "limit-pcdata",
+        "child-in-nresults",
+        "prop-pcdata",
+        "non-empty-getetag-in-prop",
+    ],
+)
+def test_parse_sync_collection_rejects_malformed_elements(bad_xml: bytes) -> None:
+    """Reject stray character data, nested child tags, and non-empty non-calendar-data props."""
+    with pytest.raises(ValueError):
+        parse_sync_collection(bad_xml)

@@ -1053,3 +1053,40 @@ def test_build_propfind_response_supported_collation_set() -> None:
     assert [child.tag for child in scs] == [qname(CALDAV, "supported-collation")] * 2
     assert [child.text for child in scs] == ["i;ascii-casemap", "i;octet"]
     assert all(len(child) == 0 and not child.attrib for child in scs)
+
+
+def test_build_propfind_response_sync_token_and_direct_error_condition() -> None:
+    """Multi-Status emits trailing DAV:sync-token and direct-status DAV:error when provided."""
+    with pytest.raises(ValueError, match="error_condition"):
+        WebDavResourceStatus(
+            href="/work/",
+            propstats=[PropstatBlock(status_code=200, properties={})],
+            error_condition=(DAV, "valid-sync-token"),
+        )
+
+    ms = WebDavMultiStatus(
+        responses=[
+            WebDavResourceStatus(
+                href="/work/gone.ics",
+                status_code=404,
+            ),
+            WebDavResourceStatus(
+                href="/work/sub/",
+                status_code=403,
+                error_condition=(DAV, "valid-sync-token"),
+            ),
+        ],
+        sync_token="data:,next:2",
+    )
+    root = ET.fromstring(build_propfind_response_xml(ms))
+    sync_tok = root.find(qname(DAV, "sync-token"))
+    assert sync_tok is not None and sync_tok.text == "data:,next:2"
+    responses = root.findall(qname(DAV, "response"))
+    assert [r.findtext(qname(DAV, "href")) for r in responses] == [
+        "/work/gone.ics",
+        "/work/sub/",
+    ]
+    assert (
+        responses[1].find(f"{qname(DAV, 'error')}/{qname(DAV, 'valid-sync-token')}")
+        is not None
+    )
