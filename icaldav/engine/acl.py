@@ -17,8 +17,8 @@ from dataclasses import dataclass
 from enum import StrEnum
 from urllib.parse import SplitResult, urlsplit
 
+from icaldav.protocol import CALDAV, DAV, CalDavPrivilege, DavPrivilege, DavProp
 from icaldav.store.types import PropertyTag
-from icaldav.xml.namespaces import CALDAV, DAV, CalDavPrivilege, DavPrivilege, DavProp
 
 
 class PrincipalMatchKind(StrEnum):

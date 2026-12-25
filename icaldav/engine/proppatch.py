@@ -7,12 +7,15 @@ RFC Reference:
     - RFC 4791 Section 5.3.1: Creating Calendar Collections (MKCALENDAR).
 """
 
-from icaldav.engine.properties import DEFAULT_SUPPORTED_COMPONENTS, PROPERTY_SPECS
+from icaldav.engine.property_specs import DEFAULT_SUPPORTED_COMPONENTS, PROPERTY_SPECS
 from icaldav.engine.validation import validate_calendar_timezone
+from icaldav.protocol import (
+    CALDAV,
+    CalDavProp,
+    decode_plain_text_property_value,
+    decode_supported_calendar_component_set,
+)
 from icaldav.store.types import PropertyTag
-from icaldav.xml.codec import extract_plain_text_property_value
-from icaldav.xml.namespaces import CALDAV, CalDavProp
-from icaldav.xml.proppatch import parse_supported_calendar_component_set
 
 PROTECTED_PROPERTIES: frozenset[PropertyTag] = frozenset(
     tag for tag, spec in PROPERTY_SPECS.items() if spec.protected
@@ -60,7 +63,7 @@ def validate_proppatch_properties(
 def _is_valid_calendar_description(raw_value: str) -> bool:
     """Return True iff raw property payload is valid plain text for calendar-description."""
     try:
-        extract_plain_text_property_value(raw_value)
+        decode_plain_text_property_value(raw_value)
     except ValueError:
         return False
     return True
@@ -69,7 +72,7 @@ def _is_valid_calendar_description(raw_value: str) -> bool:
 def _is_valid_calendar_timezone(raw_value: str) -> bool:
     """Return True iff raw property payload is a valid VTIMEZONE calendar-timezone."""
     try:
-        tz_text = extract_plain_text_property_value(raw_value)
+        tz_text = decode_plain_text_property_value(raw_value)
     except ValueError:
         return False
     return validate_calendar_timezone(tz_text) is None
@@ -78,7 +81,7 @@ def _is_valid_calendar_timezone(raw_value: str) -> bool:
 def _is_valid_supported_component_set(raw_value: str) -> bool:
     """Return True iff raw property payload declares only supported component types."""
     try:
-        comps = parse_supported_calendar_component_set(raw_value)
+        comps = decode_supported_calendar_component_set(raw_value)
     except ValueError:
         return False
     return all(comp in SUPPORTED_CALENDAR_COMPONENTS for comp in comps)

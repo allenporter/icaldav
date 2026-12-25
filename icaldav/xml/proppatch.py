@@ -17,16 +17,15 @@ from icaldav.store.types import PropertyTag
 from icaldav.xml.codec import (
     append_prop_elements,
     append_propstat,
-    assert_element_only,
-    assert_empty_element,
-    decode_infoset,
     effective_xml_lang,
     encode_infoset,
-    is_infoset_value,
     parse_clark_tag,
     parse_xml,
     qname_tag,
     serialize_xml,
+)
+from icaldav.xml.codec import (
+    parse_supported_calendar_component_set as parse_supported_calendar_component_set,
 )
 from icaldav.xml.multistatus import parse_multistatus
 from icaldav.xml.namespaces import (
@@ -170,49 +169,6 @@ def build_supported_calendar_component_set_element(
 def encode_supported_calendar_component_set(components: Sequence[str]) -> str:
     """Encode component names as a canonical XML Infoset property value."""
     return encode_infoset(build_supported_calendar_component_set_element(components))
-
-
-def _parse_comp_name(child: ET.Element) -> str:
-    """Extract and validate a single empty `<CALDAV:comp name="..."/>` element."""
-    if child.tag != _CALDAV_COMP:
-        raise ValueError(
-            f"Expected {_CALDAV_COMP} inside CALDAV:supported-calendar-component-set, got {child.tag!r}"
-        )
-    assert_empty_element(child, "CALDAV:comp")
-    if set(child.attrib) != {"name"}:
-        raise ValueError("CALDAV:comp must specify only a name attribute")
-    raw_name = child.attrib["name"]
-    # Require ASCII before uppercasing so non-ASCII lookalikes (e.g. U+017F) do not fold.
-    if not raw_name or not raw_name.isascii() or raw_name != raw_name.strip():
-        raise ValueError(f"Invalid CALDAV:comp name attribute: {raw_name!r}")
-    return raw_name.upper()
-
-
-def parse_supported_calendar_component_set(raw_value: str) -> tuple[str, ...]:
-    """Parse an incoming or stored RFC 4791 §5.2.3 `<CALDAV:supported-calendar-component-set>` Infoset value.
-
-    Allows inherited `xml:lang` on the root element and returns uppercased,
-    deduplicated component names in document order.
-    """
-    if not is_infoset_value(raw_value):
-        raise ValueError(
-            "CALDAV:supported-calendar-component-set must contain at least one CALDAV:comp element"
-        )
-    elem = decode_infoset(raw_value)
-    if elem.tag != _CALDAV_SUPPORTED_COMPONENT_SET:
-        raise ValueError(
-            f"Expected {_CALDAV_SUPPORTED_COMPONENT_SET}, got {elem.tag!r}"
-        )
-    if set(elem.attrib) - {XML_LANG}:
-        raise ValueError(
-            "CALDAV:supported-calendar-component-set contains unexpected attributes"
-        )
-    assert_element_only(elem, "CALDAV:supported-calendar-component-set")
-    if len(elem) == 0:
-        raise ValueError(
-            "CALDAV:supported-calendar-component-set must contain at least one CALDAV:comp element"
-        )
-    return tuple(dict.fromkeys(_parse_comp_name(child) for child in elem))
 
 
 def build_proppatch_response_xml(

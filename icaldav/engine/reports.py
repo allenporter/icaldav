@@ -33,34 +33,60 @@ from icaldav.engine.models import (
     CalendarMultigetQuery,
     CalendarQuery,
     FreeBusyQuery,
+    PrincipalSearchQuery,
     PropertyValue,
+    PropfindMode,
+    PropfindRequest,
     ReportMultiStatus,
     ReportResource,
+    ResourceKind,
     ResourceTarget,
+    SearchCriteria,
     SyncCollectionQuery,
     WebDavMultiStatus,
+    WebDavResourceStatus,
 )
-from icaldav.engine.properties import (
+from icaldav.engine.property_specs import (
     evaluate_resource_properties,
-    load_calendar_resource_target,
+    evaluate_target,
     required_privilege_for_prop,
+)
+from icaldav.engine.target_loader import (
+    load_calendar_resource_target,
     resolve_caller_principal_and_groups,
 )
 from icaldav.engine.validation import parse_calendar_timezone
+from icaldav.protocol import (
+    CALDAV,
+    DAV,
+    CalDavProp,
+    DavPrivilege,
+    DavProp,
+    decode_plain_text_property_value,
+)
 from icaldav.store.types import (
     CalendarResource,
     CollectionPath,
     LocalStore,
+    PrincipalInfo,
     PrincipalStore,
     PropertyTag,
     ResourcePath,
 )
-from icaldav.xml.codec import extract_plain_text_property_value
-from icaldav.xml.namespaces import CALDAV, DAV, CalDavProp, DavPrivilege, DavProp
 
 _GETETAG_TAG = PropertyTag(DAV, DavProp.GETETAG)
 _CALENDAR_DATA_TAG = PropertyTag(CALDAV, CalDavProp.CALENDAR_DATA)
 _LOCKDISCOVERY_TAG = PropertyTag(DAV, DavProp.LOCKDISCOVERY)
+_GROUP_MEMBER_SET_TAG = PropertyTag(DAV, DavProp.GROUP_MEMBER_SET)
+_GROUP_MEMBERSHIP_TAG = PropertyTag(DAV, DavProp.GROUP_MEMBERSHIP)
+_DISPLAYNAME_TAG = PropertyTag(DAV, DavProp.DISPLAYNAME)
+_EMAIL_TAG = PropertyTag(DAV, "email")
+_CALENDAR_USER_ADDRESS_SET_TAG = PropertyTag(
+    CALDAV, CalDavProp.CALENDAR_USER_ADDRESS_SET
+)
+_SEARCHABLE_PRINCIPAL_PROPS = frozenset(
+    {_DISPLAYNAME_TAG, _EMAIL_TAG, _CALENDAR_USER_ADDRESS_SET_TAG}
+)
 _READ_PRIV = PropertyTag(DAV, DavPrivilege.READ)
 _FAST_REPORT_PROPS = frozenset({_GETETAG_TAG, _CALENDAR_DATA_TAG})
 
@@ -90,7 +116,7 @@ async def resolve_collection_default_tz(
     raw_tz = coll_props.get(PropertyTag(CALDAV, CalDavProp.CALENDAR_TIMEZONE))
     if raw_tz:
         try:
-            return parse_calendar_timezone(extract_plain_text_property_value(raw_tz))
+            return parse_calendar_timezone(decode_plain_text_property_value(raw_tz))
         except ValueError:
             return UTC
     return UTC
@@ -456,3 +482,112 @@ async def evaluate_calendar_multiget(
     return await project_multiget_resources(
         found_resources, missing, query, default_tz=resolved_tz
     )
+
+
+def _searchable_principal_value(
+    principal: PrincipalInfo, prop_tag: PropertyTag
+) -> str | None:
+    """Return the searchable text value for `prop_tag` on `principal`, or None if absent."""
+    if prop_tag == _DISPLAYNAME_TAG:
+        return principal.display_name
+    if prop_tag in (_EMAIL_TAG, _CALENDAR_USER_ADDRESS_SET_TAG):
+        return principal.email
+    return None
+
+
+def _parse_search_criteria(
+    criteria: Sequence[SearchCriteria],
+) -> list[SearchCriteria] | None:
+    """Validate and trim criteria, returning None if any prop is unsearchable or match is blank."""
+    active: list[SearchCriteria] = []
+    for criterion in criteria:
+        if criterion.prop_tag not in _SEARCHABLE_PRINCIPAL_PROPS:
+            return None
+        term = criterion.match.strip()
+        if not term:
+            return None
+        active.append(SearchCriteria(prop_tag=criterion.prop_tag, match=term))
+    return active
+
+
+def _matches_criterion(principal: PrincipalInfo, criterion: SearchCriteria) -> bool:
+    val = _searchable_principal_value(principal, criterion.prop_tag)
+    return val is not None and criterion.match.casefold() in val.casefold()
+
+
+async def _find_matching_principals(
+    principal_store: PrincipalStore,
+    criteria: Sequence[SearchCriteria],
+    caller: PrincipalInfo | None,
+) -> list[PrincipalInfo]:
+    """Resolve principals matching all `criteria` (RFC 3744 §9.4 logical AND)."""
+    if not criteria:
+        return [caller] if caller is not None else []
+    active_criteria = _parse_search_criteria(criteria)
+    if not active_criteria:
+        return []
+    # SQLite search_principals uses ASCII-only COLLATE NOCASE, so non-ASCII
+    # case-folding depends on rows returned by the store query.
+    candidates: list[PrincipalInfo] | None = None
+    for criterion in active_criteria:
+        found = [
+            p
+            for p in await principal_store.search_principals(criterion.match)
+            if _matches_criterion(p, criterion)
+        ]
+        if candidates is None:
+            candidates = found
+        else:
+            matched_paths = {p.principal_path for p in found}
+            candidates = [p for p in candidates if p.principal_path in matched_paths]
+        if not candidates:
+            return []
+    return candidates or []
+
+
+async def evaluate_principal_search(
+    principal_store: PrincipalStore,
+    query: PrincipalSearchQuery,
+    *,
+    owner_href: str | None = None,
+) -> WebDavMultiStatus:
+    """Search principals matching all criteria (RFC 3744 §9.4 logical AND)."""
+    responses: list[WebDavResourceStatus] = []
+    search_request = PropfindRequest(mode=PropfindMode.PROP, props=tuple(query.props))
+    include_group_members = _GROUP_MEMBER_SET_TAG in query.props
+    include_group_membership = _GROUP_MEMBERSHIP_TAG in query.props
+    async with principal_store.transaction(write=False):
+        _, caller, caller_groups = await resolve_caller_principal_and_groups(
+            principal_store, query.user_id
+        )
+        principals = await _find_matching_principals(
+            principal_store, query.criteria, caller
+        )
+        for p in principals:
+            group_members = (
+                tuple(await principal_store.get_group_members(p.principal_path))
+                if include_group_members
+                else ()
+            )
+            group_membership = (
+                tuple(await principal_store.get_group_membership(p.principal_path))
+                if include_group_membership
+                else ()
+            )
+            responses.append(
+                evaluate_target(
+                    ResourceTarget(
+                        href=p.principal_path,
+                        kind=ResourceKind.PRINCIPAL,
+                        principal=caller,
+                        target_principal=p,
+                        owner_href=owner_href,
+                        principal_groups=caller_groups,
+                        target_group_members=group_members,
+                        target_group_membership=group_membership,
+                    ),
+                    search_request,
+                    caller_known=True,
+                )
+            )
+    return WebDavMultiStatus(responses=responses)
