@@ -424,7 +424,7 @@ def build_calendar_query_xml(
 
 
 def build_calendar_multiget_xml(
-    hrefs: list[str],
+    hrefs: Sequence[str],
     props: Sequence[PropertyTag] | None = None,
 ) -> bytes:
     """Build a <C:calendar-multiget> REPORT request XML body."""

@@ -15,6 +15,7 @@ from icaldav.webdav.xml.namespaces import DAV, XML_NS, qname
 from icaldav.webdav.xml.proppatch import build_proppatch_xml, parse_proppatch_request
 from icaldav.xml.propfind import _build_resolved_property_element
 from icaldav.xml.proppatch import (
+    build_mkcalendar_xml,
     encode_supported_calendar_component_set,
     parse_mkcalendar_request,
     parse_supported_calendar_component_set,
@@ -238,4 +239,40 @@ def test_parse_mkcalendar_rejects_unqualified_property_tags() -> None:
             b'<C:mkcalendar xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">'
             b'<D:set><D:prop><displayname xmlns="">evil</displayname></D:prop></D:set>'
             b"</C:mkcalendar>"
+        )
+
+
+def test_build_mkcalendar_xml_round_trips_text_and_infoset() -> None:
+    """build_mkcalendar_xml serializes plain text and Infoset values cleanly."""
+    caldav_ns = "urn:ietf:params:xml:ns:caldav"
+    display_tag = PropertyTag(DAV, "displayname")
+    comp_tag = PropertyTag(caldav_ns, "supported-calendar-component-set")
+    xml_bytes = build_mkcalendar_xml(
+        {
+            display_tag: "Work",
+            comp_tag: encode_supported_calendar_component_set(["VEVENT", "VTODO"]),
+        }
+    )
+    parsed = parse_mkcalendar_request(xml_bytes)
+    assert parsed[display_tag] == "Work"
+    assert parse_supported_calendar_component_set(parsed[comp_tag]) == (
+        "VEVENT",
+        "VTODO",
+    )
+
+
+def test_build_mkcalendar_xml_rejects_invalid_inputs() -> None:
+    """build_mkcalendar_xml rejects empty props, null namespaces, and tag mismatches."""
+    caldav_ns = "urn:ietf:params:xml:ns:caldav"
+    with pytest.raises(ValueError, match="at least one property"):
+        build_mkcalendar_xml({})
+    with pytest.raises(ValueError, match="must have a namespace"):
+        build_mkcalendar_xml({PropertyTag("", "displayname"): "bad"})
+    with pytest.raises(ValueError, match="does not match"):
+        build_mkcalendar_xml(
+            {
+                PropertyTag(caldav_ns, "calendar-description"): (
+                    encode_supported_calendar_component_set(["VEVENT"])
+                )
+            }
         )
