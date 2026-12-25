@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Run CalDAV client interop and/or RFC spec suites against a live CalDAV server.
 
-Intended for regular manual / developer interoperability checks (not run in CI).
+CI runs `--suite interop` in `.github/workflows/live-interop.yaml`; `--suite spec`
+remains manual.
 
 Examples:
     # Auto-start Radicale via uvx and run client interop tests:
@@ -31,6 +32,8 @@ import time
 import urllib.error
 import urllib.request
 from pathlib import Path
+
+_RADICALE_VERSION = "3.9.4"
 
 _SPEC_LIVE_SUITES = [
     "tests/spec/test_caldav_precond_compliance.py",
@@ -69,9 +72,11 @@ def _wait_for_http(
 
 
 def _pytest_command(targets: list[str], extra_args: list[str]) -> list[str]:
-    if shutil.which("uv"):
-        return ["uv", "run", "pytest", *targets, *extra_args]
-    return [sys.executable, "-m", "pytest", *targets, *extra_args]
+    # Reuse the active virtualenv in CI / uv run so pytest uses the installed deps
+    # instead of spinning up a separate uv project environment.
+    if sys.prefix != sys.base_prefix or not shutil.which("uv"):
+        return [sys.executable, "-m", "pytest", *targets, *extra_args]
+    return ["uv", "run", "pytest", *targets, *extra_args]
 
 
 def _parse_args(argv: list[str]) -> tuple[argparse.Namespace, list[str]]:
@@ -182,6 +187,8 @@ def _start_radicale(
         return subprocess.Popen(
             [
                 uvx,
+                "--from",
+                f"radicale=={_RADICALE_VERSION}",
                 "radicale",
                 "--server-hosts",
                 f"127.0.0.1:{port}",
@@ -221,6 +228,7 @@ def main(argv: list[str] | None = None) -> int:
 
     proc: subprocess.Popen[bytes] | None = None
     temp_dir: tempfile.TemporaryDirectory[str] | None = None
+    log_path: Path | None = None
 
     try:
         if args.url:
@@ -260,6 +268,9 @@ def main(argv: list[str] | None = None) -> int:
             "=========================================================================="
         )
         res = subprocess.run(cmd, cwd=repo_root, env=env, check=False)
+        if res.returncode != 0 and log_path is not None and log_path.exists():
+            print(f"==> {server_label} log:", file=sys.stderr)
+            print(log_path.read_text(errors="replace"), file=sys.stderr)
         return res.returncode
     finally:
         _stop_process(proc)

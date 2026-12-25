@@ -1,6 +1,6 @@
-# Integration Testing with Radicale
+# Integration Testing with Live CalDAV Servers
 
-Local integration tests against a real CalDAV server ([Radicale](https://radicale.org/)) running in Docker. These are manual developer tests, not run in CI.
+Local integration tests against real CalDAV servers such as [Radicale](https://radicale.org/) or [Baïkal](https://sabre.io/baikal/). GitHub Actions runs `--suite interop` against `uvx`-launched Radicale and Dockerized Baïkal in `.github/workflows/live-interop.yaml`; `--suite spec` remains manual pending per-server policy profiles (#152).
 
 ## Prerequisites
 
@@ -24,7 +24,7 @@ curl -s -u testuser:testpass -X MKCALENDAR http://localhost:5232/testuser/work/
 
 ## Automated Interop & RFC Spec Harness
 
-Use [`script/check-live-server`](../../script/check-live-server) (manual developer harness, not run in CI) to run either the client interoperability suite (`tests/integration/test_caldav_interop.py`) or the raw HTTP/XML RFC compliance suites (`tests/spec/test_caldav_*_compliance.py`) against a live CalDAV server:
+Use [`script/check-live-server`](../../script/check-live-server) to run either the client interoperability suite (`tests/integration/test_caldav_interop.py`) or the raw HTTP/XML RFC compliance suites (`tests/spec/test_caldav_*_compliance.py`) against a live CalDAV server:
 
 ```bash
 # Auto-launch Radicale via uvx (no Docker required) and run client interop tests:
@@ -38,6 +38,9 @@ Use [`script/check-live-server`](../../script/check-live-server) (manual develop
 
 # Point at an already-running Docker container (or any remote CalDAV server):
 ./script/check-live-server --url http://localhost:5232 --username testuser --password testpass --suite all
+
+# Point at an already-running Baïkal container (see .github/workflows/live-interop.yaml for headless Basic-auth setup):
+./script/check-live-server --url http://127.0.0.1:8080/dav.php --username testuser --password testpass --home-path /calendars/testuser/
 
 # Pass extra pytest flags (e.g. filter to sync tests):
 ./script/check-live-server --suite spec -- -k sync -v
