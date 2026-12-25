@@ -654,7 +654,9 @@ async def test_mkcalendar_mapped_targets_return_405_resource_must_be_null(
     """MKCALENDAR on mapped targets returns 405 with Allow, no-cache, and DAV:resource-must-be-null."""
     assert (await client.request("MKCOL", "/plain")).status == 201
     assert (await client.request("MKCALENDAR", "/cal")).status == 201
-    assert (await client.put("/cal/ev.ics", data=_SAMPLE_ICS)).status == 201
+    assert (
+        await client.put("/cal/ev.ics", data=_SAMPLE_ICS, headers=_ICS_HEADERS)
+    ).status == 201
 
     for mapped in (
         "/",
@@ -738,7 +740,9 @@ async def test_mkcalendar_disallowed_locations_return_403_location_ok(
     """MKCALENDAR on disallowed locations returns 403 CALDAV:calendar-collection-location-ok."""
     assert (await client.request("MKCALENDAR", "/cal")).status == 201
     assert (await client.request("MKCOL", "/plain")).status == 201
-    assert (await client.put("/cal/ev.ics", data=_SAMPLE_ICS)).status == 201
+    assert (
+        await client.put("/cal/ev.ics", data=_SAMPLE_ICS, headers=_ICS_HEADERS)
+    ).status == 201
 
     resp = await client.request("MKCALENDAR", path)
     assert resp.status == 403

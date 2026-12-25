@@ -189,9 +189,10 @@ sections:
     requirements:
       - id: "REQ-4791-7-1"
         summary: "Must advertise calendaring reports on calendar collections and calendar object resources and handle ordinary collections properly."
-        status: "partially_implemented"
-        maturity: "prototype"
-        details: "Calendar collections advertise all calendaring reports and top-level ordinary collections reject them with 403 <D:supported-report/>; calendar object resources currently omit calendar-query/calendar-multiget from supported-report-set and root '/' is not rejected (#248)."
+        status: "implemented"
+        maturity: "production_grade"
+        invariants: ["I-QUERY-010"]
+        details: "Calendar collections advertise all calendaring reports; calendar object resources advertise DAV:expand-property, CALDAV:calendar-query, and CALDAV:calendar-multiget (omitting free-busy-query, sync-collection, and principal-property-search); root '/', '/principals/', mapped principal resources, and ordinary MKCOL collections reject calendar-query, calendar-multiget, and sync-collection with 403 <D:supported-report/> (missing principals return 404). Verified on both calendar collections and leaf resources by I-QUERY-010; pre-existing ResourcePath.parse truncation/double-unquoting on %3F/%23/%2520 is shared across PUT/GET/PROPFIND/REPORT."
 
   - id: "7.1"
     title: "REPORT Method (DAV:expand-property)"
@@ -269,8 +270,8 @@ sections:
         summary: "Must batch-fetch requested calendar resources by href path (including non-collection target Request-URI)."
         status: "partially_implemented"
         maturity: "prototype"
-        invariants: ["I-QUERY-001", "I-QUERY-002"]
-        details: "Batch-fetches collection resources in 207 Multi-Status with 404 entries for missing/unauthorized hrefs; non-collection Request-URI support is tracked in #248."
+        invariants: ["I-QUERY-001", "I-QUERY-002", "I-QUERY-010"]
+        details: "Batch-fetches collection resources in 207 Multi-Status with 404 entries for missing/unauthorized hrefs and supports non-collection calendar object Request-URIs requiring a single matching DAV:href (rejecting zero, empty, duplicate, or mismatched hrefs with 400 and ignoring Depth); CALDAV:calendar-data content-type/version precondition validation remains tracked alongside #246."
 
   - id: "7.10"
     title: "CALDAV:free-busy-query REPORT"

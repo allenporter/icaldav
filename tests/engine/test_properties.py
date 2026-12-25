@@ -477,7 +477,15 @@ async def test_evaluate_propfind_max_resource_size_and_prefetched_resources() ->
                 PropertyTag(CALDAV, CalDavReport.CALENDAR_MULTIGET),
             ],
         ),
-        ("/work/event1.ics", 200, [PropertyTag(DAV, DavReport.EXPAND_PROPERTY)]),
+        (
+            "/work/event1.ics",
+            200,
+            [
+                PropertyTag(DAV, DavReport.EXPAND_PROPERTY),
+                PropertyTag(CALDAV, CalDavReport.CALENDAR_QUERY),
+                PropertyTag(CALDAV, CalDavReport.CALENDAR_MULTIGET),
+            ],
+        ),
     ],
     ids=["root", "collection", "principal", "calendar", "resource"],
 )

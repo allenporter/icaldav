@@ -289,17 +289,12 @@ def parse_calendar_query(xml_bytes: bytes) -> CalendarQuery:
     return CalendarQuery(props=props, comp_filter=comp_filter, timezone=timezone)
 
 
-def parse_calendar_multiget(
+def _parse_calendar_multiget_elements(
     xml_bytes: bytes,
     *,
-    max_hrefs: int | None = DEFAULT_MAX_MULTIGET_HREFS,
-) -> CalendarMultigetQuery:
-    """Parse a <C:calendar-multiget> REPORT request XML body into a CalendarMultigetQuery IR object.
-
-    Raises:
-        ValueError: If `max_hrefs` is not a positive integer or None, if the XML is
-            malformed/unsafe, or if direct `href` child elements exceed `max_hrefs`.
-    """
+    max_hrefs: int | None,
+) -> tuple[list[PropertyTag], list[str], int]:
+    """Parse a `<C:calendar-multiget>` body returning `(props, non_empty_hrefs, raw_href_count)`."""
     if max_hrefs is not None and (
         not isinstance(max_hrefs, int) or isinstance(max_hrefs, bool) or max_hrefs <= 0
     ):
@@ -317,13 +312,52 @@ def parse_calendar_multiget(
 
     props: list[PropertyTag] = []
     hrefs: list[str] = []
+    href_count = 0
 
     for child in root:
         if child.tag == DAV_PROP:
             props = _parse_props(child)
-        elif child.tag == DAV_HREF and child.text:
-            hrefs.append(child.text.strip())
+        elif child.tag == DAV_HREF:
+            href_count += 1
+            if child.text:
+                hrefs.append(child.text.strip())
 
+    return props, hrefs, href_count
+
+
+def parse_calendar_multiget(
+    xml_bytes: bytes,
+    *,
+    max_hrefs: int | None = DEFAULT_MAX_MULTIGET_HREFS,
+) -> CalendarMultigetQuery:
+    """Parse a <C:calendar-multiget> REPORT request XML body into a CalendarMultigetQuery IR object.
+
+    Raises:
+        ValueError: If `max_hrefs` is not a positive integer or None, if the XML is
+            malformed/unsafe, or if direct `href` child elements exceed `max_hrefs`.
+    """
+    props, hrefs, _ = _parse_calendar_multiget_elements(xml_bytes, max_hrefs=max_hrefs)
+    return CalendarMultigetQuery(props=props, hrefs=hrefs)
+
+
+def parse_leaf_calendar_multiget(
+    xml_bytes: bytes,
+    *,
+    max_hrefs: int | None = DEFAULT_MAX_MULTIGET_HREFS,
+) -> CalendarMultigetQuery:
+    """Parse a `<C:calendar-multiget>` body targeting a non-collection resource (RFC 4791 §7.9).
+
+    Raises:
+        ValueError: If the XML is malformed/unsafe, exceeds `max_hrefs`, or does not
+            contain exactly one non-empty `<DAV:href>` element.
+    """
+    props, hrefs, href_count = _parse_calendar_multiget_elements(
+        xml_bytes, max_hrefs=max_hrefs
+    )
+    if href_count != 1 or len(hrefs) != 1 or not hrefs[0]:
+        raise ValueError(
+            "calendar-multiget on a non-collection resource requires exactly one DAV:href"
+        )
     return CalendarMultigetQuery(props=props, hrefs=hrefs)
 
 

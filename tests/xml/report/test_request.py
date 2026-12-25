@@ -23,6 +23,7 @@ from icaldav.xml.report import (
     parse_calendar_query,
     parse_expand_property,
     parse_free_busy_query,
+    parse_leaf_calendar_multiget,
     parse_principal_property_search,
     parse_sync_collection,
 )
@@ -301,6 +302,44 @@ def test_parse_calendar_multiget_counts_duplicates_empty_foreign_ns_and_aborts_e
     )
     with pytest.raises(ValueError, match="href element count exceeds limit of 2"):
         parse_calendar_multiget(trailing_broken, max_hrefs=2)
+
+
+@pytest.mark.parametrize(
+    "href_xml",
+    [
+        "",
+        "<d:href/>",
+        "<d:href>   </d:href>",
+        "<d:href>/work/a.ics</d:href><d:href/>",
+        "<d:href>/work/a.ics</d:href><d:href>   </d:href>",
+        "<d:href>/work/a.ics</d:href><d:href>/work/a.ics</d:href>",
+        "<d:href>/work/a.ics</d:href><d:href>/work/b.ics</d:href>",
+    ],
+    ids=[
+        "zero",
+        "empty",
+        "whitespace",
+        "valid-plus-empty",
+        "valid-plus-whitespace",
+        "duplicate",
+        "two-hrefs",
+    ],
+)
+def test_parse_leaf_calendar_multiget_requires_single_non_empty_href(
+    href_xml: str,
+) -> None:
+    """parse_leaf_calendar_multiget rejects zero, empty, duplicate, and multiple href elements."""
+    with pytest.raises(ValueError, match="exactly one DAV:href"):
+        parse_leaf_calendar_multiget(_multiget_xml_raw(href_xml))
+
+
+def test_parse_leaf_calendar_multiget_accepts_single_href() -> None:
+    """parse_leaf_calendar_multiget returns the single href and requested props."""
+    query = parse_leaf_calendar_multiget(
+        _multiget_xml_raw("<d:prop><d:getetag/></d:prop><d:href>/work/a.ics</d:href>")
+    )
+    assert query.hrefs == ["/work/a.ics"]
+    assert query.props == [PropertyTag("DAV:", "getetag")]
 
 
 @pytest.mark.parametrize(

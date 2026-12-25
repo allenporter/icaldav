@@ -76,7 +76,7 @@ def calendar_query_metadata_flags(
     return include_props, include_acl, include_locks
 
 
-async def _resolve_collection_default_tz(
+async def resolve_collection_default_tz(
     store: LocalStore, collection: CollectionPath
 ) -> tzinfo:
     """Resolve a collection's CALDAV:calendar-timezone property, defaulting to UTC."""
@@ -170,7 +170,7 @@ async def evaluate_calendar_query(
     if allowed_hrefs is not None:
         all_resources = [r for r in all_resources if r.href in allowed_hrefs]
     if resolved_tz is None:
-        resolved_tz = await _resolve_collection_default_tz(store, collection)
+        resolved_tz = await resolve_collection_default_tz(store, collection)
 
     resource_snapshot = list(all_resources)
     matched = (
@@ -245,7 +245,7 @@ async def evaluate_free_busy_query(
         target_resources = [
             res for res in target_resources if res.href in allowed_hrefs
         ]
-    default_tz = await _resolve_collection_default_tz(store, collection)
+    default_tz = await resolve_collection_default_tz(store, collection)
     ics_items = [res.ics_data for res in target_resources]
     return await asyncio.to_thread(
         build_free_busy_calendar,
@@ -269,7 +269,7 @@ async def evaluate_free_busy_collections(
     for collection, resources in collections:
         if not resources:
             continue
-        default_tz = await _resolve_collection_default_tz(store, collection)
+        default_tz = await resolve_collection_default_tz(store, collection)
         groups.append(([res.ics_data for res in resources], default_tz))
     if not groups:
         return build_free_busy_calendar((), query.time_range)
@@ -281,6 +281,31 @@ async def evaluate_free_busy_collections(
     )
 
 
+def _multiget_projection(props: Sequence[PropertyTag]) -> tuple[bool, bool]:
+    """Return `(include_etag, include_data)` for requested multiget properties."""
+    include_etag = PropertyTag(DAV, DavProp.GETETAG) in props if props else True
+    include_data = PropertyTag(CALDAV, CalDavProp.CALENDAR_DATA) in props
+    return include_etag, include_data
+
+
+def build_multiget_resource_result(
+    resource: CalendarResource,
+    props: Sequence[PropertyTag],
+) -> ReportMultiStatus:
+    """Build a single-resource calendar-multiget result without re-parsing its path."""
+    include_etag, include_data = _multiget_projection(props)
+    return ReportMultiStatus(
+        responses=[
+            ReportResource(
+                href=resource.href,
+                etag=resource.etag,
+                ics_data=resource.ics_data if include_data else None,
+            )
+        ],
+        include_etag=include_etag,
+    )
+
+
 async def evaluate_calendar_multiget(
     store: LocalStore,
     query: CalendarMultigetQuery,
@@ -289,10 +314,7 @@ async def evaluate_calendar_multiget(
     allowed_hrefs: Collection[str] | None = None,
 ) -> ReportMultiStatus:
     """Resolve specific resource paths for calendar-multiget."""
-    include_etag = (
-        PropertyTag(DAV, DavProp.GETETAG) in query.props if query.props else True
-    )
-    include_data = PropertyTag(CALDAV, CalDavProp.CALENDAR_DATA) in query.props
+    include_etag, include_data = _multiget_projection(query.props)
 
     found: list[ReportResource] = []
     missing: list[str] = []

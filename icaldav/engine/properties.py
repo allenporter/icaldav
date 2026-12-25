@@ -160,6 +160,12 @@ _REGULAR_COLLECTION_REPORTS: tuple[PropertyTag, ...] = (
     PropertyTag(CALDAV, CalDavReport.FREE_BUSY_QUERY),
 )
 
+_RESOURCE_REPORTS: tuple[PropertyTag, ...] = (
+    PropertyTag(DAV, DavReport.EXPAND_PROPERTY),
+    PropertyTag(CALDAV, CalDavReport.CALENDAR_QUERY),
+    PropertyTag(CALDAV, CalDavReport.CALENDAR_MULTIGET),
+)
+
 _CALENDAR_REPORTS: tuple[PropertyTag, ...] = (
     *_REGULAR_COLLECTION_REPORTS,
     PropertyTag(DAV, DavReport.SYNC_COLLECTION),
@@ -210,7 +216,7 @@ def _resolve_supported_report_set(ctx: ResourceTarget) -> list[PropertyTag] | No
     if ctx.kind == ResourceKind.PRINCIPAL:
         return list(_BASE_REPORTS)
     if ctx.kind == ResourceKind.RESOURCE:
-        return [PropertyTag(DAV, DavReport.EXPAND_PROPERTY)]
+        return list(_RESOURCE_REPORTS)
     return None
 
 

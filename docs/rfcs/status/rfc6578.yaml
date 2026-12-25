@@ -14,8 +14,8 @@ sections:
         summary: "Must parse <DAV:sync-collection> REPORT request containing <DAV:sync-token>, <DAV:sync-level>, and <DAV:prop>, and enforce Depth:0 and valid sync tokens."
         status: "partially_implemented"
         maturity: "prototype"
-        invariants: ["I-SYNC-004"]
-        details: "parse_sync_collection validates required elements and optional limit and ReportHandler enforces Depth:0, sync-level '1'/'infinite', 404 on missing collections, and collection-scoped valid-sync-token errors; however <DAV:prop> requested property selection is currently ignored (always emitting getetag + calendar-data), and root '/', '/principals/', and mapped principal URLs are not rejected with 403/404 (#248)."
+        invariants: ["I-SYNC-004", "I-QUERY-010"]
+        details: "parse_sync_collection validates required elements and optional limit and ReportHandler enforces Depth:0, sync-level '1'/'infinite', 404 on missing collections/principals, 403 <D:supported-report/> on root '/', '/principals/', mapped principal URLs, and ordinary collections, and collection-scoped valid-sync-token errors; however <DAV:prop> requested property selection is currently ignored (always emitting getetag + calendar-data)."
 
       - id: "REQ-6578-3.2-2"
         summary: "Must return 207 Multi-Status XML response containing updated resource ETags and a valid URI sync-token."

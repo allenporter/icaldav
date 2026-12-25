@@ -1,0 +1,345 @@
+{
+  "id": "I-QUERY-010",
+  "title": "Calendar Collection & Object Resource REPORT Support, Single-Href Leaf Multiget, and Ordinary Collection Rejection",
+  "scope": "RESOURCE",
+  "authority": "MUST",
+  "citations": [
+    {
+      "rfc": 4791,
+      "section": "2",
+      "line_start": 346,
+      "line_end": 349,
+      "quote": "MUST advertise support on all calendar collections and calendar object resources for the calendaring reports in the DAV:supported- report-set property, as defined in Versioning Extensions to WebDAV [RFC3253]."
+    },
+    {
+      "rfc": 4791,
+      "section": "7",
+      "line_start": 1699,
+      "line_end": 1703,
+      "quote": "CalDAV servers MUST advertise support for these reports on all calendar collections and calendar object resources with the DAV: supported-report-set property, defined in Section 3.1.5 of [RFC3253]. CalDAV servers MAY also advertise support for these reports on ordinary collections."
+    },
+    {
+      "rfc": 4791,
+      "section": "7.2",
+      "line_start": 1725,
+      "line_end": 1731,
+      "quote": "Servers MAY support the reports defined in this document on ordinary collections (collections that are not calendar collections), in addition to calendar collections or calendar object resources. In computing responses to the reports on ordinary collections, servers MUST only consider calendar object resources contained in calendar collections that are targeted by the REPORT request, based on the value of the Depth request header."
+    },
+    {
+      "rfc": 4791,
+      "section": "7.9",
+      "line_start": 3500,
+      "line_end": 3502,
+      "quote": "If the Request-URI refers to a non-collection resource, then there MUST be a single DAV:href element that is equivalent to the Request-URI."
+    },
+    {
+      "rfc": 4791,
+      "section": "7.10",
+      "line_start": 3730,
+      "line_end": 3733,
+      "quote": "The CALDAV:free-busy-query REPORT request can only be run against a collection (either a regular collection or a calendar collection). An attempt to run the report on a calendar object resource MUST fail and return a 403 (Forbidden) status value."
+    },
+    {
+      "rfc": 6578,
+      "section": "3.2",
+      "line_start": 313,
+      "line_end": 316,
+      "quote": "If the DAV:sync-collection report is implemented by a WebDAV server, then the server MUST list the report in the \"DAV:supported-report-set\" property on any collection that supports synchronization."
+    }
+  ],
+  "statement": "Calendar collections MUST advertise CALDAV:calendar-query, CALDAV:calendar-multiget, CALDAV:free-busy-query, and DAV:sync-collection (when supported) in DAV:supported-report-set without duplicates; calendar object resources MUST advertise CALDAV:calendar-query and CALDAV:calendar-multiget without duplicates and MUST NOT advertise CALDAV:free-busy-query (forbidden on leaves per §7.10), DAV:sync-collection, or DAV:principal-property-search. Calendar object resources MUST evaluate CALDAV:calendar-query against the resource across Depth 0/1/infinity/omitted, MUST accept CALDAV:calendar-multiget with a single equivalent DAV:href (and reject zero, multiple, empty, or mismatched hrefs with 400/403/409). Ordinary collections (including root, /principals/, and mapped principals) MUST reject unsupported calendaring/sync reports with 403 <DAV:error><DAV:supported-report/></DAV:error> under REJECT_UNSUPPORTED, or return Depth-scoped 207 / 403 <DAV:supported-report/> under MAY_SUPPORT_ORDINARY.",
+  "rationale": "Consistent report advertisement and target validation let clients query or fetch individual calendar object resources directly while preventing unadvertised or unscoped reports on ordinary collections and root.",
+  "check": "query_report_targets",
+  "positive_examples": [
+    {
+      "name": "calendar-collection-supported-report-set",
+      "operation": {
+        "kind": "supported_report_set_collection"
+      },
+      "response": {
+        "status": 207,
+        "supported_reports": [
+          "{DAV:}expand-property",
+          "{DAV:}principal-property-search",
+          "{DAV:}sync-collection",
+          "{urn:ietf:params:xml:ns:caldav}calendar-query",
+          "{urn:ietf:params:xml:ns:caldav}calendar-multiget",
+          "{urn:ietf:params:xml:ns:caldav}free-busy-query"
+        ]
+      }
+    },
+    {
+      "name": "resource-supported-report-set-advertises-query-and-multiget",
+      "operation": {
+        "kind": "supported_report_set_resource"
+      },
+      "response": {
+        "status": 207,
+        "supported_reports": [
+          "{DAV:}expand-property",
+          "{urn:ietf:params:xml:ns:caldav}calendar-query",
+          "{urn:ietf:params:xml:ns:caldav}calendar-multiget"
+        ]
+      }
+    },
+    {
+      "name": "leaf-calendar-query-matches",
+      "operation": {
+        "kind": "leaf_calendar_query",
+        "expected_hrefs": ["/work/ev.ics"]
+      },
+      "response": {
+        "status": 207,
+        "matched_hrefs": ["/work/ev.ics"]
+      }
+    },
+    {
+      "name": "leaf-calendar-query-non-matching-empty",
+      "operation": {
+        "kind": "leaf_calendar_query",
+        "expected_hrefs": []
+      },
+      "response": {
+        "status": 207,
+        "matched_hrefs": []
+      }
+    },
+    {
+      "name": "leaf-calendar-multiget-single-matching-href",
+      "operation": {
+        "kind": "leaf_calendar_multiget_valid",
+        "expected_hrefs": ["/work/ev.ics"]
+      },
+      "response": {
+        "status": 207,
+        "matched_hrefs": ["/work/ev.ics"]
+      }
+    },
+    {
+      "name": "leaf-calendar-multiget-invalid-href-400",
+      "operation": {
+        "kind": "leaf_calendar_multiget_invalid_href"
+      },
+      "response": {
+        "status": 400
+      }
+    },
+    {
+      "name": "leaf-calendar-multiget-invalid-href-403",
+      "operation": {
+        "kind": "leaf_calendar_multiget_invalid_href"
+      },
+      "response": {
+        "status": 403
+      }
+    },
+    {
+      "name": "ordinary-collection-rejected-403-supported-report",
+      "policy_modes": {
+        "ordinary_collection_report_mode": "REJECT_UNSUPPORTED"
+      },
+      "operation": {
+        "kind": "ordinary_collection_report"
+      },
+      "response": {
+        "status": 403,
+        "body": "<D:error xmlns:D=\"DAV:\"><D:supported-report/></D:error>"
+      }
+    },
+    {
+      "name": "ordinary-collection-allowed-depth-scoped-207-under-may-support",
+      "policy_modes": {
+        "ordinary_collection_report_mode": "MAY_SUPPORT_ORDINARY"
+      },
+      "operation": {
+        "kind": "ordinary_collection_report",
+        "expected_hrefs": ["/cal/ev.ics"]
+      },
+      "response": {
+        "status": 207,
+        "matched_hrefs": ["/cal/ev.ics"]
+      }
+    }
+  ],
+  "negative_examples": [
+    {
+      "name": "calendar-collection-supported-report-set-omits-free-busy",
+      "operation": {
+        "kind": "supported_report_set_collection"
+      },
+      "response": {
+        "status": 207,
+        "supported_reports": [
+          "{DAV:}expand-property",
+          "{DAV:}sync-collection",
+          "{urn:ietf:params:xml:ns:caldav}calendar-query",
+          "{urn:ietf:params:xml:ns:caldav}calendar-multiget"
+        ]
+      }
+    },
+    {
+      "name": "resource-supported-report-set-omits-calendar-query",
+      "operation": {
+        "kind": "supported_report_set_resource"
+      },
+      "response": {
+        "status": 207,
+        "supported_reports": [
+          "{DAV:}expand-property",
+          "{urn:ietf:params:xml:ns:caldav}calendar-multiget"
+        ]
+      }
+    },
+    {
+      "name": "resource-supported-report-set-omits-calendar-multiget",
+      "operation": {
+        "kind": "supported_report_set_resource"
+      },
+      "response": {
+        "status": 207,
+        "supported_reports": [
+          "{DAV:}expand-property",
+          "{urn:ietf:params:xml:ns:caldav}calendar-query"
+        ]
+      }
+    },
+    {
+      "name": "resource-supported-report-set-advertises-free-busy-query",
+      "operation": {
+        "kind": "supported_report_set_resource"
+      },
+      "response": {
+        "status": 207,
+        "supported_reports": [
+          "{DAV:}expand-property",
+          "{urn:ietf:params:xml:ns:caldav}calendar-query",
+          "{urn:ietf:params:xml:ns:caldav}calendar-multiget",
+          "{urn:ietf:params:xml:ns:caldav}free-busy-query"
+        ]
+      }
+    },
+    {
+      "name": "resource-supported-report-set-advertises-sync-collection",
+      "operation": {
+        "kind": "supported_report_set_resource"
+      },
+      "response": {
+        "status": 207,
+        "supported_reports": [
+          "{DAV:}expand-property",
+          "{DAV:}sync-collection",
+          "{urn:ietf:params:xml:ns:caldav}calendar-query",
+          "{urn:ietf:params:xml:ns:caldav}calendar-multiget"
+        ]
+      }
+    },
+    {
+      "name": "resource-supported-report-set-duplicate-entry",
+      "operation": {
+        "kind": "supported_report_set_resource"
+      },
+      "response": {
+        "status": 207,
+        "supported_reports": [
+          "{DAV:}expand-property",
+          "{urn:ietf:params:xml:ns:caldav}calendar-query",
+          "{urn:ietf:params:xml:ns:caldav}calendar-query",
+          "{urn:ietf:params:xml:ns:caldav}calendar-multiget"
+        ]
+      }
+    },
+    {
+      "name": "leaf-calendar-query-returns-405",
+      "operation": {
+        "kind": "leaf_calendar_query",
+        "expected_hrefs": ["/work/ev.ics"]
+      },
+      "response": {
+        "status": 405,
+        "matched_hrefs": []
+      }
+    },
+    {
+      "name": "leaf-calendar-query-drops-matching-resource-at-depth-zero",
+      "operation": {
+        "kind": "leaf_calendar_query",
+        "expected_hrefs": ["/work/ev.ics"]
+      },
+      "response": {
+        "status": 207,
+        "matched_hrefs": []
+      }
+    },
+    {
+      "name": "leaf-calendar-multiget-valid-returns-405",
+      "operation": {
+        "kind": "leaf_calendar_multiget_valid",
+        "expected_hrefs": ["/work/ev.ics"]
+      },
+      "response": {
+        "status": 405,
+        "matched_hrefs": []
+      }
+    },
+    {
+      "name": "leaf-calendar-multiget-accepts-invalid-href",
+      "operation": {
+        "kind": "leaf_calendar_multiget_invalid_href"
+      },
+      "response": {
+        "status": 207
+      }
+    },
+    {
+      "name": "ordinary-collection-returns-207-under-reject-unsupported",
+      "policy_modes": {
+        "ordinary_collection_report_mode": "REJECT_UNSUPPORTED"
+      },
+      "operation": {
+        "kind": "ordinary_collection_report"
+      },
+      "response": {
+        "status": 207
+      }
+    },
+    {
+      "name": "ordinary-collection-403-missing-supported-report-error",
+      "policy_modes": {
+        "ordinary_collection_report_mode": "REJECT_UNSUPPORTED"
+      },
+      "operation": {
+        "kind": "ordinary_collection_report"
+      },
+      "response": {
+        "status": 403,
+        "body": "<D:error xmlns:D=\"DAV:\"><D:valid-filter/></D:error>"
+      }
+    },
+    {
+      "name": "ordinary-collection-207-out-of-scope-under-may-support",
+      "policy_modes": {
+        "ordinary_collection_report_mode": "MAY_SUPPORT_ORDINARY"
+      },
+      "operation": {
+        "kind": "ordinary_collection_report",
+        "expected_hrefs": []
+      },
+      "response": {
+        "status": 207,
+        "matched_hrefs": ["/other/ev.ics"]
+      }
+    },
+    {
+      "name": "ordinary-collection-500-under-may-support",
+      "policy_modes": {
+        "ordinary_collection_report_mode": "MAY_SUPPORT_ORDINARY"
+      },
+      "operation": {
+        "kind": "ordinary_collection_report"
+      },
+      "response": {
+        "status": 500
+      }
+    }
+  ]
+}

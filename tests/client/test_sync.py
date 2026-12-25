@@ -576,7 +576,8 @@ async def test_root_collection_url_preserves_slash() -> None:
         res2 = await sync_mgr.sync()
 
     assert res1.path_used == SyncPath.ETAG_DIFF
-    assert res2.path_used == SyncPath.RFC_6578
+    # Root '/' rejects sync-collection with 403 <D:supported-report/>, so sync falls back to ETag diff.
+    assert res2.path_used == SyncPath.ETAG_DIFF
     assert ("PROPFIND", "/") in recorded
     assert ("REPORT", "/") in recorded
     assert all(path == "/" for _method, path in recorded)
