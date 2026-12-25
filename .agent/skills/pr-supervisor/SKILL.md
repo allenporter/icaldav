@@ -30,6 +30,10 @@ For any worker whose PR is `MERGED`:
 3. Refresh `git fetch origin main` before creating new worktrees.
 
 ## 3. Refill Open Slots (Up to Target Concurrency `N`)
+Before dispatching issues belonging to a multi-phase architecture epic:
+- Do not dispatch phases in parallel if they co-define shared API contracts or conventions (e.g., store streaming/range semantics and client streaming/range semantics) unless those contracts are already pinned in an approved design doc or parent issue.
+- Require the first phase (or parent epic) to resolve cross-phase seams (storage cutover, transaction/atomicity boundaries, shared dependencies like principals) before fanning out implementation workers.
+
 Skip any issue that already has an open PR or an active `issue-<N>` conversation. Prefer `scope: focused` issues touching disjoint areas of the codebase to avoid merge conflicts.
 
 For each new slot:

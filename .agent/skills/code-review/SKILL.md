@@ -42,8 +42,10 @@ than duplicating their rules here.
      policy embedded in `icaldav/xml/`.
    - Keep `icaldav/__init__.py` minimal (prefer canonical submodule imports).
    - **Extend existing data models over parallel structures**: question new
-     parallel types or pipelines when extending existing domain, XML, or store
-     objects would solve the problem directly.
+     parallel types, stores, or pipelines when extending existing domain, XML,
+     or store objects would solve the problem directly. For multi-phase epics,
+     flag abstractions that leave a required dependency stranded across a layer
+     boundary or defer an unresolved incompatibility to a later phase.
    - **Public API cohesion & clean signatures**: verify a new capability uses
      one idiomatic, consistent pattern across sibling entry points rather than
      mixing competing styles, mutating out-parameters, returning weird
@@ -72,7 +74,9 @@ diff to check:
    (`.agent/rules/caldav-architecture.md`)**:
    untrusted-input bounds (XML depth/DTD/XXE, Clark-notation tag matching,
    request/href limits, recurrence bounds), fail-closed auth and ACL evaluation,
-   ETag/sync-token/tombstone transaction atomicity, lock/`If`-header enforcement,
+   ETag/sync-token/tombstone transaction atomicity, cross-component atomicity
+   when mutations span a base store and optional sidecars (no TOCTOU gaps
+   between lock/precondition checks and writes), lock/`If`-header enforcement,
    atomic file writes and permissions, race/TOCTOU risks, leaked sessions/file
    descriptors, and hot-path regressions in `icaldav/xml/` or `icaldav/engine/`
    (e.g., redundant full-DOM parses or per-line regexes where a single boundary
@@ -82,8 +86,10 @@ diff to check:
    over-engineered locking/state machines (prefer a single `asyncio.Lock`),
    speculative `isinstance(..., bool)` runtime type guards, hand-rolled
    helpers where `aiohttp`/`ical`/stdlib already provides one, widened `Any`
-   signatures / sentinel keys, mutable state in read-only contexts, or
-   competing public APIs.
+   signatures / sentinel keys, mutable state in read-only contexts, competing
+   public APIs, or convention mismatches across sibling layers (e.g., half-open
+   vs inclusive ranges, URL re-parsing vs raw path normalization, or wrappers
+   that bypass the base client they compose).
 
 ## Step 3: Audit Docstrings, PR Description & Test Proportionality
 
