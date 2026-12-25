@@ -75,7 +75,7 @@ class PropfindHandler:
         request: web.Request,
         href: str,
         *,
-        default_depth: str,
+        default_depth: Depth,
     ) -> web.Response:
         body_bytes = await request.read()
         try:

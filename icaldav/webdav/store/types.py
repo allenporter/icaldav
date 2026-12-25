@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from urllib.parse import unquote, urlsplit
 
-from icaldav.webdav.protocol import LockType
+from icaldav.webdav.protocol import Depth, LockScope, LockType
 
 DEFAULT_TOMBSTONE_MAX_AGE = timedelta(days=90)
 DEFAULT_TOMBSTONE_MAX_PER_COLLECTION = 10_000
@@ -107,11 +107,11 @@ class NewLock:
 
     token: str
     lock_root: CollectionPath | ResourcePath | str
-    scope: str
-    depth: str
+    scope: LockScope
+    depth: Depth
     timeout_seconds: int | None
     lock_root_href: str = ""
-    lock_type: str = LockType.WRITE
+    lock_type: LockType = LockType.WRITE
     owner_xml: str | None = None
     creator_user_id: str | None = None
 

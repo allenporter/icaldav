@@ -18,7 +18,7 @@ from icaldav.protocol import CALDAV, CALENDAR_CONTENT_TYPE, CalDavError, CalDavP
 from icaldav.server.collections import has_calendar_ancestor, has_child_collections
 from icaldav.store.types import CalDavCollectionMeta, CollectionKind, LocalStore
 from icaldav.webdav.engine.property_specs import PropertySpec
-from icaldav.webdav.protocol import HttpHeader
+from icaldav.webdav.protocol import Depth, HttpHeader
 from icaldav.webdav.server.http import DavHttpError
 from icaldav.webdav.server.policy import ProppatchResult, WebDavPolicy
 from icaldav.webdav.store.types import (
@@ -353,7 +353,7 @@ class CalDavPolicy(WebDavPolicy):
         dst_path: CollectionPath | ResourcePath,
         *,
         is_collection: bool,
-        depth: str,
+        depth: Depth,
         overwrite: bool,
         src_meta: ResourceMeta | CollectionMeta,
         dst_meta: ResourceMeta | CollectionMeta | None,

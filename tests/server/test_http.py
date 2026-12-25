@@ -24,6 +24,7 @@ from icaldav.webdav.engine.models import (
     WebDavMultiStatus,
     WebDavResourceStatus,
 )
+from icaldav.webdav.protocol import Depth
 from icaldav.webdav.server.http import (
     evaluate_collection_preconditions,
     evaluate_preconditions,
@@ -122,15 +123,15 @@ def test_validate_same_origin_url_status_codes(uri: str, expected_status: int) -
 @pytest.mark.parametrize(
     ("headers", "default", "expected"),
     [
-        ({}, "0", "0"),
-        ({}, "1", "1"),
-        ({"Depth": "0"}, "1", "0"),
-        ({"Depth": "1"}, "0", "1"),
-        ({"Depth": "INFINITY"}, "0", "infinity"),
+        ({}, Depth.ZERO, Depth.ZERO),
+        ({}, Depth.ONE, Depth.ONE),
+        ({"Depth": "0"}, Depth.ONE, Depth.ZERO),
+        ({"Depth": "1"}, Depth.ZERO, Depth.ONE),
+        ({"Depth": "INFINITY"}, Depth.ZERO, Depth.INFINITY),
     ],
 )
 def test_parse_depth_header_valid(
-    headers: dict[str, str], default: str, expected: str
+    headers: dict[str, str], default: Depth, expected: Depth
 ) -> None:
     """parse_depth_header accepts 0, 1, infinity (case-insensitive) and defaults."""
     request = make_mocked_request("PROPFIND", "/work/", headers=headers)
@@ -157,7 +158,7 @@ def test_parse_depth_header_duplicate_and_restricted_allowed() -> None:
 
     sync_req = make_mocked_request("REPORT", "/work/", headers={"Depth": "1"})
     with pytest.raises(DavHttpError, match="Invalid Depth header") as sync_exc:
-        parse_depth_header(sync_req, allowed=frozenset({"0"}))
+        parse_depth_header(sync_req, allowed=frozenset({Depth.ZERO}))
     assert sync_exc.value.status == 400
 
 

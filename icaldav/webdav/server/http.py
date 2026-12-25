@@ -42,7 +42,7 @@ from icaldav.webdav.store.types import (
 from icaldav.webdav.xml.error import build_dav_error_xml
 from icaldav.webdav.xml.propfind import PropertyBuilder, build_propfind_response_xml
 
-_VALID_DEPTHS: frozenset[str] = frozenset({Depth.ZERO, Depth.ONE, Depth.INFINITY})
+_VALID_DEPTHS: frozenset[Depth] = frozenset({Depth.ZERO, Depth.ONE, Depth.INFINITY})
 STREAM_CHUNK_SIZE = 65536
 
 
@@ -271,17 +271,17 @@ def create_path_validation_middleware() -> Middleware:
 def parse_depth_header(
     request: web.Request,
     *,
-    default: str = Depth.ZERO,
-    allowed: frozenset[str] = _VALID_DEPTHS,
-) -> str:
+    default: Depth = Depth.ZERO,
+    allowed: frozenset[Depth] = _VALID_DEPTHS,
+) -> Depth:
     """Parse and validate an optional HTTP `Depth` header."""
     depths = request.headers.getall(HttpHeader.DEPTH, [])
     if len(depths) > 1:
         raise DavHttpError(400, "Duplicate Depth headers")
-    depth = depths[0].strip().lower() if depths else default
-    if depth not in allowed:
-        raise DavHttpError(400, f"Invalid Depth header: {depth!r}")
-    return depth
+    raw_depth = depths[0].strip().lower() if depths else default
+    if raw_depth not in allowed:
+        raise DavHttpError(400, f"Invalid Depth header: {raw_depth!r}")
+    return Depth(raw_depth)
 
 
 def request_origin(request: web.Request) -> tuple[str, str, int] | None:

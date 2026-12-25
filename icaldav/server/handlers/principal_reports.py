@@ -64,7 +64,7 @@ type PrincipalReportHandler = Callable[
     Awaitable[web.Response],
 ]
 
-_DEPTH_ZERO_ONLY = frozenset({Depth.ZERO})
+_DEPTH_ZERO_ONLY: frozenset[Depth] = frozenset({Depth.ZERO})
 _READ_PRIV = PropertyTag(DAV, DavPrivilege.READ)
 _READ_ACL_PRIV = PropertyTag(DAV, DavPrivilege.READ_ACL)
 
