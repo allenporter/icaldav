@@ -2656,7 +2656,7 @@ async def test_i_query_010_supported_report_set_by_target(
     ]
     assert (
         evaluate_raw(
-            "query_report_targets",
+            "query_report_advertisement_and_ordinary_collections",
             policy=ICALDAV_SERVER_POLICY,
             operation={"kind": op_kind},
             response={"status": rep.status, "supported_reports": reports},
@@ -2665,16 +2665,16 @@ async def test_i_query_010_supported_report_set_by_target(
     )
 
 
-@pytest.mark.spec_invariant("I-QUERY-010")
+@pytest.mark.spec_invariant("I-QUERY-014")
 @pytest.mark.parametrize(
     "depth_headers",
     [{}, {"Depth": "0"}, {"Depth": "1"}, {"Depth": "infinity"}],
     ids=["omitted", "depth-0", "depth-1", "depth-infinity"],
 )
-async def test_i_query_010_leaf_calendar_query_depth_and_filter(
+async def test_i_query_014_leaf_calendar_query_depth_and_filter(
     bridge: CalDavWireBridge, depth_headers: dict[str, str]
 ) -> None:
-    """I-QUERY-010: calendar-query on a leaf resource evaluates matching and non-matching filters at all Depths."""
+    """I-QUERY-014: calendar-query on a leaf resource evaluates matching and non-matching filters at all Depths."""
     assert (await bridge.request("MKCALENDAR", "/lcq/")).status == 201
     assert (
         await bridge.request(
@@ -2692,7 +2692,7 @@ async def test_i_query_010_leaf_calendar_query_depth_and_filter(
         rep = await bridge.request("REPORT", "/lcq/ev.ics", headers=headers, body=body)
         assert (
             evaluate_raw(
-                "query_report_targets",
+                "query_leaf_resource_reports",
                 policy=ICALDAV_SERVER_POLICY,
                 operation={"kind": "leaf_calendar_query", "expected_hrefs": expected},
                 response=_tz_query_resp(rep),
@@ -2712,16 +2712,16 @@ async def test_i_query_010_leaf_calendar_query_depth_and_filter(
     assert bad_depth.status == 400
 
 
-@pytest.mark.spec_invariant("I-QUERY-001", "I-QUERY-010")
+@pytest.mark.spec_invariant("I-QUERY-001", "I-QUERY-014")
 @pytest.mark.parametrize(
     "depth_headers",
     [{}, {"Depth": "0"}, {"Depth": "1"}, {"Depth": "infinity"}, {"Depth": "bogus"}],
     ids=["omitted", "depth-0", "depth-1", "depth-infinity", "bogus-ignored"],
 )
-async def test_i_query_010_leaf_calendar_multiget_valid_ignores_depth(
+async def test_i_query_014_leaf_calendar_multiget_valid_ignores_depth(
     bridge: CalDavWireBridge, depth_headers: dict[str, str]
 ) -> None:
-    """I-QUERY-010: leaf calendar-multiget with one matching href ignores Depth and returns exact values."""
+    """I-QUERY-014: leaf calendar-multiget with one matching href ignores Depth and returns exact values."""
     assert (await bridge.request("MKCALENDAR", "/lmg/")).status == 201
     ics = _make_ics("u-lmg", "LeafMG")
     put_rep = await bridge.request("PUT", "/lmg/ev.ics", headers=ICS_HEADERS, body=ics)
@@ -2738,7 +2738,7 @@ async def test_i_query_010_leaf_calendar_multiget_valid_ignores_depth(
     )
     assert (
         evaluate_raw(
-            "query_report_targets",
+            "query_leaf_resource_reports",
             policy=ICALDAV_SERVER_POLICY,
             operation={
                 "kind": "leaf_calendar_multiget_valid",
@@ -2772,7 +2772,7 @@ async def test_i_query_010_leaf_calendar_multiget_valid_ignores_depth(
     )
 
 
-@pytest.mark.spec_invariant("I-QUERY-010")
+@pytest.mark.spec_invariant("I-QUERY-014")
 @pytest.mark.parametrize(
     "raw_hrefs_xml",
     [
@@ -2806,10 +2806,10 @@ async def test_i_query_010_leaf_calendar_multiget_valid_ignores_depth(
         "invalid-utf8",
     ],
 )
-async def test_i_query_010_leaf_calendar_multiget_rejects_invalid_hrefs(
+async def test_i_query_014_leaf_calendar_multiget_rejects_invalid_hrefs(
     bridge: CalDavWireBridge, raw_hrefs_xml: str
 ) -> None:
-    """I-QUERY-010: leaf calendar-multiget rejects zero, empty, duplicate, and non-equivalent hrefs."""
+    """I-QUERY-014: leaf calendar-multiget rejects zero, empty, duplicate, and non-equivalent hrefs."""
     assert (await bridge.request("MKCALENDAR", "/lmgbad/")).status == 201
     assert (
         await bridge.request(
@@ -2829,7 +2829,7 @@ async def test_i_query_010_leaf_calendar_multiget_rejects_invalid_hrefs(
     )
     assert (
         evaluate_raw(
-            "query_report_targets",
+            "query_leaf_resource_reports",
             policy=ICALDAV_SERVER_POLICY,
             operation={"kind": "leaf_calendar_multiget_invalid_href"},
             response={"status": rep.status},
@@ -2909,7 +2909,7 @@ async def test_i_query_010_ordinary_and_root_reject_calendar_reports(
     )
     assert (
         evaluate_raw(
-            "query_report_targets",
+            "query_report_advertisement_and_ordinary_collections",
             policy=ICALDAV_SERVER_POLICY,
             operation={"kind": "ordinary_collection_report"},
             response={"status": rep.status, "body": rep.body},

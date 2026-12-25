@@ -53,7 +53,6 @@ LEGACY_MIXED_MATURITY_INVARIANTS: frozenset[str] = frozenset(
         "I-PRECOND-005",
         "I-QUERY-003",
         "I-QUERY-004",
-        "I-QUERY-010",
     }
 )
 
@@ -68,7 +67,6 @@ LEGACY_HIGH_FANOUT_INVARIANTS: Mapping[str, int] = {
     "I-FREEBUSY-001": 6,
     "I-MKCOL-001": 6,
     "I-PROPFIND-001": 5,
-    "I-QUERY-010": 6,
     "I-QUERY-013": 5,
 }
 

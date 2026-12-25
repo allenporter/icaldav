@@ -740,10 +740,10 @@ def _check_ordinary_collection_report(
     return check_dav_error_body(resp.get("body"), _DAV_SUPPORTED_REPORT_TAG)
 
 
-def _check_query_report_targets(
+def _check_query_report_advertisement_and_ordinary_collections(
     ex: InvariantExample, policy: PolicyConfig
 ) -> list[str]:
-    """I-QUERY-010: collection/leaf REPORT support, single-href multiget, and ordinary collection rejection."""
+    """I-QUERY-010: collection/leaf DAV:supported-report-set and ordinary collection policy."""
     op = ex.operation or {}
     resp = ex.response or {}
     kind = op.get("kind")
@@ -773,6 +773,19 @@ def _check_query_report_targets(
             ),
             label="Calendar object resource",
         )
+    if kind == "ordinary_collection_report":
+        return _check_ordinary_collection_report(op, resp, policy)
+    return [f"Unknown I-QUERY-010 operation kind: {kind!r}"]
+
+
+def _check_query_leaf_resource_reports(
+    ex: InvariantExample, _policy: PolicyConfig
+) -> list[str]:
+    """I-QUERY-014: leaf calendar-query evaluation and single-href calendar-multiget rules."""
+    op = ex.operation or {}
+    resp = ex.response or {}
+    kind = op.get("kind")
+
     if kind in ("leaf_calendar_query", "leaf_calendar_multiget_valid"):
         expected = op.get("expected_hrefs")
         if not isinstance(expected, list) or not all(
@@ -787,9 +800,7 @@ def _check_query_report_targets(
                 f"Leaf calendar-multiget invalid href must return 400/403/409, got {status!r}"
             ]
         return []
-    if kind == "ordinary_collection_report":
-        return _check_ordinary_collection_report(op, resp, policy)
-    return [f"Unknown I-QUERY-010 operation kind: {kind!r}"]
+    return [f"Unknown I-QUERY-014 operation kind: {kind!r}"]
 
 
 def _validate_collation_entries(collations: object) -> list[str]:
@@ -1275,7 +1286,8 @@ QUERY_PREDICATES: dict[str, InvariantPredicate] = {
     "query_calendar_timezone_override": _check_query_calendar_timezone_override,
     "query_calendar_valid_filter_rules": _check_query_calendar_valid_filter_rules,
     "query_calendar_requested_props": _check_query_calendar_requested_props,
-    "query_report_targets": _check_query_report_targets,
+    "query_report_advertisement_and_ordinary_collections": _check_query_report_advertisement_and_ordinary_collections,
+    "query_leaf_resource_reports": _check_query_leaf_resource_reports,
     "query_supported_collation_set": _check_query_supported_collation_set,
     "query_calendar_data_subsetting": _check_query_calendar_data_subsetting,
     "query_calendar_data_temporal": _check_query_calendar_data_temporal,

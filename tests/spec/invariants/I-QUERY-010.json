@@ -1,6 +1,6 @@
 {
   "id": "I-QUERY-010",
-  "title": "Calendar Collection & Object Resource REPORT Support, Single-Href Leaf Multiget, and Ordinary Collection Rejection",
+  "title": "Calendar Collection & Resource DAV:supported-report-set and Ordinary Collection REPORT Policy",
   "scope": "RESOURCE",
   "authority": "MUST",
   "citations": [
@@ -27,13 +27,6 @@
     },
     {
       "rfc": 4791,
-      "section": "7.9",
-      "line_start": 3500,
-      "line_end": 3502,
-      "quote": "If the Request-URI refers to a non-collection resource, then there MUST be a single DAV:href element that is equivalent to the Request-URI."
-    },
-    {
-      "rfc": 4791,
       "section": "7.10",
       "line_start": 3730,
       "line_end": 3733,
@@ -47,9 +40,9 @@
       "quote": "If the DAV:sync-collection report is implemented by a WebDAV server, then the server MUST list the report in the \"DAV:supported-report-set\" property on any collection that supports synchronization."
     }
   ],
-  "statement": "Calendar collections MUST advertise CALDAV:calendar-query, CALDAV:calendar-multiget, CALDAV:free-busy-query, and DAV:sync-collection (when supported) in DAV:supported-report-set without duplicates; calendar object resources MUST advertise CALDAV:calendar-query and CALDAV:calendar-multiget without duplicates and MUST NOT advertise CALDAV:free-busy-query (forbidden on leaves per §7.10), DAV:sync-collection, or DAV:principal-property-search. Calendar object resources MUST evaluate CALDAV:calendar-query against the resource across Depth 0/1/infinity/omitted, MUST accept CALDAV:calendar-multiget with a single equivalent DAV:href (and reject zero, multiple, empty, or mismatched hrefs with 400/403/409). Ordinary collections (including root, /principals/, and mapped principals) MUST reject unsupported calendaring/sync reports with 403 <DAV:error><DAV:supported-report/></DAV:error> under REJECT_UNSUPPORTED, or return Depth-scoped 207 / 403 <DAV:supported-report/> under MAY_SUPPORT_ORDINARY.",
-  "rationale": "Consistent report advertisement and target validation let clients query or fetch individual calendar object resources directly while preventing unadvertised or unscoped reports on ordinary collections and root.",
-  "check": "query_report_targets",
+  "statement": "Calendar collections MUST advertise CALDAV:calendar-query, CALDAV:calendar-multiget, CALDAV:free-busy-query, and DAV:sync-collection (when supported) in DAV:supported-report-set without duplicates; calendar object resources MUST advertise CALDAV:calendar-query and CALDAV:calendar-multiget without duplicates and MUST NOT advertise CALDAV:free-busy-query (forbidden on leaves per §7.10), DAV:sync-collection, or DAV:principal-property-search. Ordinary collections (including root, /principals/, and mapped principals) MUST reject unsupported calendaring/sync reports with 403 <DAV:error><DAV:supported-report/></DAV:error> under REJECT_UNSUPPORTED, or return Depth-scoped 207 / 403 <DAV:supported-report/> under MAY_SUPPORT_ORDINARY.",
+  "rationale": "Consistent report advertisement and ordinary-collection policy enforcement let clients discover supported reports accurately while preventing unadvertised or unscoped reports on ordinary collections and root.",
+  "check": "query_report_advertisement_and_ordinary_collections",
   "positive_examples": [
     {
       "name": "calendar-collection-supported-report-set",
@@ -80,57 +73,6 @@
           "{urn:ietf:params:xml:ns:caldav}calendar-query",
           "{urn:ietf:params:xml:ns:caldav}calendar-multiget"
         ]
-      }
-    },
-    {
-      "name": "leaf-calendar-query-matches",
-      "operation": {
-        "kind": "leaf_calendar_query",
-        "expected_hrefs": ["/work/ev.ics"]
-      },
-      "response": {
-        "status": 207,
-        "matched_hrefs": ["/work/ev.ics"]
-      }
-    },
-    {
-      "name": "leaf-calendar-query-non-matching-empty",
-      "operation": {
-        "kind": "leaf_calendar_query",
-        "expected_hrefs": []
-      },
-      "response": {
-        "status": 207,
-        "matched_hrefs": []
-      }
-    },
-    {
-      "name": "leaf-calendar-multiget-single-matching-href",
-      "operation": {
-        "kind": "leaf_calendar_multiget_valid",
-        "expected_hrefs": ["/work/ev.ics"]
-      },
-      "response": {
-        "status": 207,
-        "matched_hrefs": ["/work/ev.ics"]
-      }
-    },
-    {
-      "name": "leaf-calendar-multiget-invalid-href-400",
-      "operation": {
-        "kind": "leaf_calendar_multiget_invalid_href"
-      },
-      "response": {
-        "status": 400
-      }
-    },
-    {
-      "name": "leaf-calendar-multiget-invalid-href-403",
-      "operation": {
-        "kind": "leaf_calendar_multiget_invalid_href"
-      },
-      "response": {
-        "status": 403
       }
     },
     {
@@ -246,48 +188,6 @@
           "{urn:ietf:params:xml:ns:caldav}calendar-query",
           "{urn:ietf:params:xml:ns:caldav}calendar-multiget"
         ]
-      }
-    },
-    {
-      "name": "leaf-calendar-query-returns-405",
-      "operation": {
-        "kind": "leaf_calendar_query",
-        "expected_hrefs": ["/work/ev.ics"]
-      },
-      "response": {
-        "status": 405,
-        "matched_hrefs": []
-      }
-    },
-    {
-      "name": "leaf-calendar-query-drops-matching-resource-at-depth-zero",
-      "operation": {
-        "kind": "leaf_calendar_query",
-        "expected_hrefs": ["/work/ev.ics"]
-      },
-      "response": {
-        "status": 207,
-        "matched_hrefs": []
-      }
-    },
-    {
-      "name": "leaf-calendar-multiget-valid-returns-405",
-      "operation": {
-        "kind": "leaf_calendar_multiget_valid",
-        "expected_hrefs": ["/work/ev.ics"]
-      },
-      "response": {
-        "status": 405,
-        "matched_hrefs": []
-      }
-    },
-    {
-      "name": "leaf-calendar-multiget-accepts-invalid-href",
-      "operation": {
-        "kind": "leaf_calendar_multiget_invalid_href"
-      },
-      "response": {
-        "status": 207
       }
     },
     {
