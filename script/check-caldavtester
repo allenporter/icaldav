@@ -1,0 +1,801 @@
+#!/usr/bin/env python3
+"""Run Apple/Cyrus CalDAVTester against a local CalDavRouter instance.
+
+Upstream `cyrusimap/CalDAVTester` is Python 2.7 only. This runner prepares an
+isolated temporary working copy from a pinned commit, converts it with `fissix`
+plus minimal Python 3 compatibility patches, boots a fresh in-process
+`CalDavRouter` per suite, and optionally enforces a non-regression baseline.
+
+Examples:
+    # Run core CalDAV suites (auto-cloning the pinned commit into ~/.cache):
+    uv run ./script/check-caldavtester
+
+    # Run against an existing CalDAVTester checkout and enforce the baseline:
+    uv run ./script/check-caldavtester --caldavtester-dir .caldavtester --check-baseline
+
+    # Run a single suite with HTTP request/response details on failure:
+    uv run ./script/check-caldavtester --print-details-onfail CalDAV/options.xml
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import importlib.util
+import json
+import os
+import re
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from dataclasses import asdict, dataclass
+from pathlib import Path
+from typing import Any
+
+from aiohttp import web
+
+from icaldav.server.auth import HttpAuthConfig, dict_basic_verifier
+from icaldav.server.router import create_app
+from icaldav.store.memory import MemoryStore
+from icaldav.store.principal import InMemoryPrincipalStore
+from icaldav.store.types import CollectionPath, PrincipalInfo
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+
+CALDAVTESTER_REPO = "https://github.com/cyrusimap/CalDAVTester.git"
+PINNED_COMMIT = "f051e7663a6d378fd2bf0f063bcb0f22485ced2f"
+FISSIX_VERSION = "26.10.29"
+DEFAULT_CACHE_DIR = (
+    Path.home() / ".cache" / "icaldav" / f"caldavtester-{PINNED_COMMIT[:12]}"
+)
+DEFAULT_BASELINE_PATH = REPO_ROOT / "tests" / "caldavtester_baseline.json"
+OWNER_HREF = "/principals/users/user01/"
+SUITE_TIMEOUT_SECONDS = 30
+
+# Excludes `CalDAV/bad-ical.xml` because upstream `cyrusimap/CalDAVTester` omits
+# the `Resource/CalDAV/bad-ical/` fixture directory referenced by that suite.
+DEFAULT_SUITES: tuple[str, ...] = (
+    "CalDAV/well-known.xml",
+    "CalDAV/options.xml",
+    "CalDAV/current-user-principal.xml",
+    "CalDAV/propfind.xml",
+    "CalDAV/proppatch.xml",
+    "CalDAV/mkcalendar.xml",
+    "CalDAV/put.xml",
+    "CalDAV/get.xml",
+    "CalDAV/delete.xml",
+    "CalDAV/copymove.xml",
+    "CalDAV/conditional.xml",
+    "CalDAV/reports.xml",
+    "CalDAV/sync-report.xml",
+    "CalDAV/acl.xml",
+    "CalDAV/aclreports.xml",
+    "CalDAV/ctag.xml",
+    "CalDAV/errors.xml",
+    "CalDAV/vtodos.xml",
+    "CalDAV/ical-client.xml",
+    "CalDAV/encodedURIs.xml",
+    "CalDAV/nonascii.xml",
+)
+
+# Only features advertised/implemented by CalDavRouter today; notably excludes
+# `Extended MKCOL` (RFC 5689) and scheduling/sharing extensions.
+ENABLED_FEATURES: tuple[str, ...] = (
+    "COPY Method",
+    "MOVE Method",
+    "ACL Method",
+    "principal-property-search REPORT",
+    "ctag",
+    "current-user-principal",
+    "sync-report",
+    "sync-report-limit",
+    "well-known",
+    "caldav",
+)
+
+_USERS: dict[str, str] = {
+    "user01": "user01",
+    "user02": "user02",
+    "testadmin": "testadmin",
+}
+
+_PRINCIPALS: tuple[PrincipalInfo, ...] = (
+    PrincipalInfo(
+        user_id="user01",
+        principal_path="/principals/users/user01/",
+        calendar_home_path="/",
+        email="mailto:user01@example.com",
+        display_name="User 01",
+    ),
+    PrincipalInfo(
+        user_id="user02",
+        principal_path="/principals/users/user02/",
+        calendar_home_path="/",
+        email="mailto:user02@example.com",
+        display_name="User 02",
+    ),
+    PrincipalInfo(
+        user_id="testadmin",
+        principal_path="/principals/users/testadmin/",
+        calendar_home_path="/",
+        email="mailto:testadmin@example.com",
+        display_name="Admin",
+    ),
+)
+
+_COPY_ENTRIES: tuple[str, ...] = (
+    "testcaldav.py",
+    "src",
+    "verifiers",
+    "scripts",
+    "Resource",
+)
+
+_REQUIRED_FILE_PATCHES: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = (
+    (
+        "src/manager.py",
+        (
+            (
+                '__import__("observers." + observer_name',
+                '__import__("src.observers." + observer_name',
+            ),
+        ),
+    ),
+    (
+        "src/httpshandler.py",
+        (
+            (
+                'for attrname in ("PROTOCOL_TLSv1", "PROTOCOL_SSLv3", "PROTOCOL_SSLv23"):',
+                'for attrname in ("PROTOCOL_TLS_CLIENT", "PROTOCOL_TLSv1", "PROTOCOL_SSLv3", "PROTOCOL_SSLv23"):',
+            ),
+        ),
+    ),
+    (
+        "src/caldavtest.py",
+        (
+            ("import rfc822", "import email.utils as rfc822"),
+            (
+                "    self.requestData += str\n",
+                '    self.requestData += str.decode("utf-8", errors="replace") '
+                "if isinstance(str, (bytes, bytearray)) else str\n",
+            ),
+            (
+                "http.request(method, quri, data, headers)",
+                'http.request(method, quri, data.encode("utf-8", errors="surrogateescape") '
+                "if isinstance(data, str) else data, headers)",
+            ),
+            (
+                "respdata = response.read()",
+                'respdata = response.read().decode("utf-8", errors="replace")',
+            ),
+        ),
+    ),
+    (
+        "src/request.py",
+        (
+            (
+                "base64.encodestring(basicauth)",
+                'base64.encodebytes(basicauth.encode("utf-8")).decode("ascii")',
+            ),
+            (
+                'fd = open(self.data.nextpath if hasattr(self.data, "nextpath") else self.getFilePath(), "r")',
+                'fd = open(self.data.nextpath if hasattr(self.data, "nextpath") else self.getFilePath(), "r", encoding="utf-8", errors="surrogateescape")',
+            ),
+        ),
+    ),
+    (
+        "src/serverinfo.py",
+        (("if key and value:", "if key and value is not None:"),),
+    ),
+    (
+        "verifiers/propfindItems.py",
+        (
+            ("temp = tostring(p)", 'temp = tostring(p, encoding="unicode")'),
+            (
+                "value += temp",
+                'value += temp.decode("utf-8", "replace") if isinstance(temp, bytes) else temp',
+            ),
+        ),
+    ),
+)
+
+_GET_ALL_RE = re.compile(r"\.msg\.getheaders\(([^)]+)\)")
+
+
+@dataclass(frozen=True)
+class SuiteResult:
+    """Aggregated outcome counts for a single CalDAVTester XML suite."""
+
+    ok: int
+    failed: int
+    error: int
+    ignored: int
+    details: str = ""
+
+
+def _replace_required(text: str, old: str, new: str, *, label: str) -> str:
+    """Replace `old` with `new`, raising `RuntimeError` if `old` is absent."""
+    if old not in text:
+        raise RuntimeError(f"Expected patch target missing in {label}: {old!r}")
+    return text.replace(old, new)
+
+
+def _apply_common_py3_transforms(text: str) -> str:
+    """Apply mechanical Python 2 to Python 3 API fixes across CalDAVTester."""
+    updated = text.replace("response.status / 100", "response.status // 100")
+    updated = _GET_ALL_RE.sub(r".msg.get_all(\1, [])", updated)
+    updated = updated.replace('.encode("utf-8")', "")
+    updated = updated.replace(".getchildren()", "")
+    return updated.replace(".getiterator(", ".iter(")
+
+
+def apply_py3_patches(cdt_dir: Path) -> None:
+    """Patch a fissix-converted CalDAVTester copy for Python 3.13+ execution."""
+    for subdir in ("src", "verifiers"):
+        for py_file in sorted((cdt_dir / subdir).rglob("*.py")):
+            text = py_file.read_text(encoding="utf-8")
+            updated = _apply_common_py3_transforms(text)
+            if updated != text:
+                py_file.write_text(updated, encoding="utf-8")
+
+    for rel_path, replacements in _REQUIRED_FILE_PATCHES:
+        target = cdt_dir / rel_path
+        text = target.read_text(encoding="utf-8")
+        for old, new in replacements:
+            text = _replace_required(text, old, new, label=rel_path)
+        target.write_text(text, encoding="utf-8")
+
+
+def _fissix_command(targets: list[str]) -> list[str]:
+    if importlib.util.find_spec("fissix") is not None:
+        return [sys.executable, "-m", "fissix", "-w", "-n", "--no-diffs", *targets]
+    uvx = shutil.which("uvx")
+    if uvx is None:
+        raise FileNotFoundError(
+            "`fissix` or `uvx` is required to convert CalDAVTester to Python 3."
+        )
+    return [
+        uvx,
+        "--from",
+        f"fissix=={FISSIX_VERSION}",
+        "python",
+        "-m",
+        "fissix",
+        "-w",
+        "-n",
+        "--no-diffs",
+        *targets,
+    ]
+
+
+def _prepare_caldavtester(source_dir: Path, work_dir: Path) -> None:
+    work_dir.mkdir(parents=True, exist_ok=True)
+    for entry in _COPY_ENTRIES:
+        src = source_dir / entry
+        dst = work_dir / entry
+        if not src.exists():
+            raise FileNotFoundError(f"CalDAVTester checkout missing {src}")
+        if src.is_dir():
+            shutil.copytree(src, dst)
+        else:
+            shutil.copy2(src, dst)
+
+    targets = [
+        str(work_dir / "testcaldav.py"),
+        str(work_dir / "src"),
+        str(work_dir / "verifiers"),
+    ]
+    res = subprocess.run(
+        _fissix_command(targets),
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    if res.returncode != 0:
+        raise RuntimeError(f"fissix failed ({res.returncode}): {res.stderr.strip()}")
+    apply_py3_patches(work_dir)
+
+
+_GIT_LOCAL_TIMEOUT_SECONDS = 15
+_GIT_FETCH_TIMEOUT_SECONDS = 60
+
+
+def _git_head_sha(repo_dir: Path) -> str | None:
+    if not (repo_dir / ".git").exists():
+        return None
+    res = subprocess.run(
+        ["git", "-C", str(repo_dir), "rev-parse", "HEAD"],
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=_GIT_LOCAL_TIMEOUT_SECONDS,
+    )
+    if res.returncode != 0:
+        raise RuntimeError(
+            f"Failed to read git HEAD from {repo_dir}: {res.stderr.strip()}"
+        )
+    return res.stdout.strip()
+
+
+def _clone_pinned_commit(dest: Path) -> None:
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=dest.parent, prefix=f".{dest.name}-") as tmp:
+        staged = Path(tmp) / "repo"
+        subprocess.run(
+            ["git", "init", str(staged)],
+            check=True,
+            capture_output=True,
+            text=True,
+            timeout=_GIT_LOCAL_TIMEOUT_SECONDS,
+        )
+        subprocess.run(
+            ["git", "-C", str(staged), "remote", "add", "origin", CALDAVTESTER_REPO],
+            check=True,
+            capture_output=True,
+            text=True,
+            timeout=_GIT_LOCAL_TIMEOUT_SECONDS,
+        )
+        subprocess.run(
+            [
+                "git",
+                "-C",
+                str(staged),
+                "fetch",
+                "--depth",
+                "1",
+                "origin",
+                PINNED_COMMIT,
+            ],
+            check=True,
+            capture_output=True,
+            text=True,
+            timeout=_GIT_FETCH_TIMEOUT_SECONDS,
+        )
+        subprocess.run(
+            ["git", "-C", str(staged), "checkout", "--detach", "FETCH_HEAD"],
+            check=True,
+            capture_output=True,
+            text=True,
+            timeout=_GIT_LOCAL_TIMEOUT_SECONDS,
+        )
+        if dest.exists():
+            shutil.rmtree(dest)
+        os.replace(staged, dest)
+
+
+def _ensure_caldavtester_checkout(caldavtester_dir: Path | None) -> Path:
+    if caldavtester_dir is not None:
+        resolved = caldavtester_dir.resolve()
+        if not resolved.is_dir():
+            raise FileNotFoundError(f"CalDAVTester directory not found: {resolved}")
+        head = _git_head_sha(resolved)
+        if head is not None and head != PINNED_COMMIT:
+            raise RuntimeError(
+                f"CalDAVTester checkout at {resolved} is at {head}, "
+                f"expected pinned commit {PINNED_COMMIT}"
+            )
+        return resolved
+
+    try:
+        if _git_head_sha(DEFAULT_CACHE_DIR) == PINNED_COMMIT:
+            return DEFAULT_CACHE_DIR
+    except RuntimeError:
+        pass
+
+    _clone_pinned_commit(DEFAULT_CACHE_DIR)
+    return DEFAULT_CACHE_DIR
+
+
+def render_serverinfo(template: str, *, port: int) -> str:
+    """Render CalDAVTester's `serverinfo.xml` for a local flat-route CalDavRouter."""
+    cfg = _replace_required(template, "{hostname}", "127.0.0.1", label="serverinfo")
+    cfg = _replace_required(cfg, "{nonsslport}", str(port), label="serverinfo")
+    cfg = _replace_required(cfg, "{sslport}", str(port), label="serverinfo")
+    cfg = _replace_required(cfg, "{authtype}", "basic", label="serverinfo")
+
+    cfg, n_waitcount = re.subn(
+        r"<waitcount>\d+</waitcount>", "<waitcount>5</waitcount>", cfg
+    )
+    cfg, n_waitdelay = re.subn(
+        r"<waitdelay>[^<]+</waitdelay>", "<waitdelay>0.1</waitdelay>", cfg
+    )
+    cfg, n_waitsuccess = re.subn(
+        r"<waitsuccess>\d+</waitsuccess>", "<waitsuccess>2</waitsuccess>", cfg
+    )
+    if (n_waitcount, n_waitdelay, n_waitsuccess) != (1, 1, 1):
+        raise RuntimeError("Unexpected wait element count in serverinfo template")
+
+    features_xml = (
+        "<features>\n"
+        + "\n".join(f"\t\t<feature>{name}</feature>" for name in ENABLED_FEATURES)
+        + "\n\t</features>"
+    )
+    cfg, n_features = re.subn(
+        r"<features>.*?</features>", features_xml, cfg, flags=re.DOTALL
+    )
+    if n_features != 1:
+        raise RuntimeError("Expected single <features> block in serverinfo template")
+
+    # Map calendar homes to root so single-segment paths like `/calendar` and
+    # `/caltest1/` work until multi-segment collection homes (#170) exist.
+    cfg = _replace_required(
+        cfg,
+        "<value>$calendars_uids:$userguid%d:</value>",
+        "<value></value>",
+        label="serverinfo ($calendarhome)",
+    )
+    cfg = _replace_required(
+        cfg,
+        "<value>$principals_uids:$userguid%d:/</value>",
+        "<value>$principals_users:$userid%d:/</value>",
+        label="serverinfo ($principaluri)",
+    )
+    return cfg
+
+
+def _tally_result(counts: list[int], entry: dict[str, Any]) -> int | None:
+    result = entry.get("result")
+    if isinstance(result, int) and not isinstance(result, bool) and 0 <= result < 4:
+        counts[result] += 1
+        return result
+    return None
+
+
+def _tally_file_entry(
+    file_entry: dict[str, Any], counts: list[int], details: list[str]
+) -> None:
+    file_result = _tally_result(counts, file_entry)
+    if file_result in (1, 2) and file_entry.get("details"):
+        details.append(str(file_entry["details"]).strip())
+    for suite_entry in file_entry.get("tests", []):
+        _tally_result(counts, suite_entry)
+        for test_entry in suite_entry.get("tests", []):
+            _tally_result(counts, test_entry)
+
+
+def parse_jsondump_results(raw_stdout: str, *, requested_suite: str) -> SuiteResult:
+    """Parse `testcaldav.py --observer jsondump` output into exact suite counts."""
+    stripped = raw_stdout.strip()
+    if not stripped:
+        raise ValueError(f"Empty JSON output from CalDAVTester for {requested_suite}")
+    payload = json.loads(stripped)
+    if not isinstance(payload, list) or not payload:
+        raise ValueError(
+            f"Unexpected JSON payload for {requested_suite}: {type(payload)}"
+        )
+
+    counts = [0, 0, 0, 0]
+    details: list[str] = []
+    for file_entry in payload:
+        _tally_file_entry(file_entry, counts, details)
+    return SuiteResult(
+        ok=counts[0],
+        failed=counts[1],
+        error=counts[2],
+        ignored=counts[3],
+        details="; ".join(details),
+    )
+
+
+async def _serve_router(
+    sock: socket.socket,
+    ready: threading.Event,
+    loop_holder: list[asyncio.AbstractEventLoop],
+    stop_holder: list[asyncio.Event],
+    errors: list[BaseException],
+) -> None:
+    stop_event = asyncio.Event()
+    loop_holder.append(asyncio.get_running_loop())
+    stop_holder.append(stop_event)
+    store = MemoryStore()
+    principal_store = InMemoryPrincipalStore(_PRINCIPALS)
+    runner: web.AppRunner | None = None
+    try:
+        await store.create_collection(CollectionPath.parse("/calendar"))
+        await store.create_collection(CollectionPath.parse("/tasks"))
+        auth = HttpAuthConfig(
+            basic_verifier=dict_basic_verifier(_USERS),
+            allow_anonymous=False,
+        )
+        app = create_app(
+            store,
+            principal_store=principal_store,
+            auth=auth,
+            owner_href=OWNER_HREF,
+        )
+        runner = web.AppRunner(app)
+        await runner.setup()
+        site = web.SockSite(runner, sock)
+        await site.start()
+        ready.set()
+        await stop_event.wait()
+    except BaseException as err:
+        errors.append(err)
+        ready.set()
+    finally:
+        if runner is not None:
+            await runner.cleanup()
+        await store.close()
+        await principal_store.close()
+
+
+def _stop_server_thread(
+    loop_holder: list[asyncio.AbstractEventLoop],
+    stop_holder: list[asyncio.Event],
+    thread: threading.Thread,
+    sock: socket.socket,
+) -> None:
+    if loop_holder and stop_holder and not loop_holder[0].is_closed():
+        try:
+            loop_holder[0].call_soon_threadsafe(stop_holder[0].set)
+        except RuntimeError:
+            pass
+    thread.join(timeout=5)
+    sock.close()
+
+
+def _run_suite(
+    work_dir: Path,
+    template: str,
+    suite: str,
+    *,
+    print_details_onfail: bool,
+) -> tuple[SuiteResult, float]:
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    ready = threading.Event()
+    loop_holder: list[asyncio.AbstractEventLoop] = []
+    stop_holder: list[asyncio.Event] = []
+    errors: list[BaseException] = []
+    thread: threading.Thread | None = None
+    try:
+        sock.bind(("127.0.0.1", 0))
+        port = int(sock.getsockname()[1])
+        serverinfo_path = work_dir / "serverinfo-icaldav.xml"
+        serverinfo_path.write_text(
+            render_serverinfo(template, port=port), encoding="utf-8"
+        )
+
+        thread = threading.Thread(
+            target=lambda: asyncio.run(
+                _serve_router(sock, ready, loop_holder, stop_holder, errors)
+            ),
+            daemon=True,
+        )
+        thread.start()
+        if not ready.wait(timeout=10):
+            raise RuntimeError(f"Local CalDavRouter failed to start for {suite}")
+        if errors:
+            raise RuntimeError(
+                f"Local CalDavRouter startup error: {errors[0]}"
+            ) from errors[0]
+
+        cmd = [
+            sys.executable,
+            "-W",
+            "ignore::SyntaxWarning",
+            str(work_dir / "testcaldav.py"),
+            "-s",
+            str(serverinfo_path),
+            "-x",
+            str(work_dir / "scripts" / "tests"),
+            "--observer",
+            "jsondump",
+        ]
+        if print_details_onfail:
+            cmd.append("--print-details-onfail")
+        cmd.append(suite)
+
+        env = os.environ.copy()
+        env["TZ"] = "UTC"
+        env["NO_PROXY"] = "127.0.0.1,localhost"
+        env["no_proxy"] = "127.0.0.1,localhost"
+
+        start = time.monotonic()
+        proc = subprocess.run(
+            cmd,
+            cwd=work_dir,
+            env=env,
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=SUITE_TIMEOUT_SECONDS,
+        )
+        elapsed = time.monotonic() - start
+        if not proc.stdout.strip():
+            raise RuntimeError(
+                f"CalDAVTester produced no JSON output for {suite} "
+                f"(exit={proc.returncode}): {proc.stderr.strip()}"
+            )
+        try:
+            result = parse_jsondump_results(proc.stdout, requested_suite=suite)
+        except (ValueError, json.JSONDecodeError) as err:
+            raise RuntimeError(
+                f"Invalid JSON output from CalDAVTester for {suite} "
+                f"(exit={proc.returncode}): {proc.stderr.strip()}"
+            ) from err
+        return result, elapsed
+    finally:
+        if thread is not None:
+            _stop_server_thread(loop_holder, stop_holder, thread, sock)
+        else:
+            sock.close()
+
+
+def compare_baseline(
+    results: dict[str, SuiteResult], baseline: dict[str, Any]
+) -> tuple[list[str], list[str]]:
+    """Compare suite results against a baseline dict, returning regressions and improvements."""
+    regressions: list[str] = []
+    improvements: list[str] = []
+    base_commit = baseline.get("caldavtester_commit")
+    if base_commit != PINNED_COMMIT:
+        regressions.append(
+            f"baseline commit mismatch: baseline={base_commit!r}, runner={PINNED_COMMIT!r}"
+        )
+        return regressions, improvements
+
+    expected_suites: dict[str, dict[str, Any]] = baseline.get("suites", {})
+    for suite, exp in sorted(expected_suites.items()):
+        actual = results.get(suite)
+        if actual is None:
+            regressions.append(f"{suite}: missing from run")
+            continue
+        if actual.ok < exp["ok"]:
+            regressions.append(f"{suite}: ok dropped {exp['ok']} -> {actual.ok}")
+        if actual.failed > exp["failed"]:
+            regressions.append(
+                f"{suite}: failed rose {exp['failed']} -> {actual.failed}"
+            )
+        if actual.error > exp["error"]:
+            regressions.append(f"{suite}: error rose {exp['error']} -> {actual.error}")
+        if (
+            actual.ok > exp["ok"]
+            or actual.failed < exp["failed"]
+            or actual.error < exp["error"]
+        ):
+            improvements.append(
+                f"{suite}: ok {exp['ok']}->{actual.ok}, "
+                f"failed {exp['failed']}->{actual.failed}, "
+                f"error {exp['error']}->{actual.error}"
+            )
+    return regressions, improvements
+
+
+def _build_baseline_payload(results: dict[str, SuiteResult]) -> dict[str, Any]:
+    return {
+        "caldavtester_repo": CALDAVTESTER_REPO,
+        "caldavtester_commit": PINNED_COMMIT,
+        "fissix_version": FISSIX_VERSION,
+        "suites": {
+            suite: {
+                key: value for key, value in asdict(res).items() if key != "details"
+            }
+            for suite, res in sorted(results.items())
+        },
+    }
+
+
+def _parse_args(argv: list[str]) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        description="Run pinned Apple/Cyrus CalDAVTester suites against CalDavRouter."
+    )
+    parser.add_argument(
+        "--caldavtester-dir",
+        type=Path,
+        default=None,
+        help="Path to an existing cyrusimap/CalDAVTester checkout at the pinned commit.",
+    )
+    parser.add_argument(
+        "--baseline",
+        type=Path,
+        default=DEFAULT_BASELINE_PATH,
+        help=f"Baseline JSON path (default: {DEFAULT_BASELINE_PATH.relative_to(REPO_ROOT)}).",
+    )
+    parser.add_argument(
+        "--check-baseline",
+        action="store_true",
+        help="Fail if any suite regresses below the recorded baseline counts.",
+    )
+    parser.add_argument(
+        "--update-baseline",
+        action="store_true",
+        help="Write the current full-suite counts to the baseline JSON file.",
+    )
+    parser.add_argument(
+        "--print-details-onfail",
+        action="store_true",
+        help="Forward --print-details-onfail to testcaldav.py.",
+    )
+    parser.add_argument(
+        "suites",
+        nargs="*",
+        help="Optional CalDAVTester XML suite paths (defaults to core CalDAV suites).",
+    )
+    return parser.parse_args(argv)
+
+
+def _print_summary(results: dict[str, SuiteResult], timings: dict[str, float]) -> None:
+    tot_ok = tot_fail = tot_err = tot_ign = 0
+    for suite, res in results.items():
+        tot_ok += res.ok
+        tot_fail += res.failed
+        tot_err += res.error
+        tot_ign += res.ignored
+        suffix = f"  [{res.details}]" if res.details else ""
+        print(
+            f"{suite:38s} ok={res.ok:3d} fail={res.failed:3d} "
+            f"err={res.error:3d} ign={res.ignored:3d}  {timings[suite]:.2f}s{suffix}"
+        )
+    print(
+        f"{'TOTAL':38s} ok={tot_ok:3d} fail={tot_fail:3d} "
+        f"err={tot_err:3d} ign={tot_ign:3d}"
+    )
+
+
+def _handle_baseline(args: argparse.Namespace, results: dict[str, SuiteResult]) -> int:
+    if args.update_baseline:
+        payload = _build_baseline_payload(results)
+        args.baseline.parent.mkdir(parents=True, exist_ok=True)
+        args.baseline.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+        print(f"Updated baseline at {args.baseline}")
+        return 0
+    if not args.check_baseline:
+        return 0
+    baseline = json.loads(args.baseline.read_text(encoding="utf-8"))
+    regressions, improvements = compare_baseline(results, baseline)
+    for line in improvements:
+        print(f"[IMPROVED] {line}")
+    if regressions:
+        for line in regressions:
+            print(f"[REGRESSION] {line}", file=sys.stderr)
+        return 1
+    if improvements:
+        print("Hint: run with --update-baseline to ratchet the baseline upward.")
+    print("[OK] CalDAVTester results match or exceed baseline.")
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = _parse_args(sys.argv[1:] if argv is None else argv)
+    if args.check_baseline and args.update_baseline:
+        print("Cannot combine --check-baseline and --update-baseline", file=sys.stderr)
+        return 2
+    if args.suites and (args.check_baseline or args.update_baseline):
+        print(
+            "--check-baseline and --update-baseline require the full default suite set",
+            file=sys.stderr,
+        )
+        return 2
+
+    suites = tuple(args.suites) if args.suites else DEFAULT_SUITES
+    source_dir = _ensure_caldavtester_checkout(args.caldavtester_dir)
+    template = (
+        source_dir / "scripts" / "server" / "serverinfo-template.xml"
+    ).read_text(encoding="utf-8")
+
+    results: dict[str, SuiteResult] = {}
+    timings: dict[str, float] = {}
+    with tempfile.TemporaryDirectory(prefix="icaldav-caldavtester-") as tmp:
+        work_dir = Path(tmp) / "CalDAVTester"
+        _prepare_caldavtester(source_dir, work_dir)
+        for suite in suites:
+            res, elapsed = _run_suite(
+                work_dir,
+                template,
+                suite,
+                print_details_onfail=args.print_details_onfail,
+            )
+            results[suite] = res
+            timings[suite] = elapsed
+
+    _print_summary(results, timings)
+    return _handle_baseline(args, results)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
