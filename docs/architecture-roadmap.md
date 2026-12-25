@@ -23,7 +23,7 @@ Progress tracking and task breakdown for decoupling WebDAV handlers from XML ser
 - [x] **Create Core Engine Models (`icaldav/engine/models.py`)**:
   - Define `PropfindQuery`, `SyncCollectionQuery`, `CalendarQuery`, `CalendarMultigetQuery`, and `PrincipalSearchQuery` request dataclasses.
   - Define `WebDavMultiStatus`, `WebDavResourceStatus`, and `PropstatBlock` response dataclasses.
-- [x] **Create Core WebDAV Engine (`icaldav/engine/core.py`)**:
+- [x] **Create Core WebDAV Engine (`icaldav/engine/properties.py`, `icaldav/engine/reports.py`)**:
   - Implement `evaluate_propfind()`, `evaluate_calendar_query()`, `evaluate_calendar_multiget()`, `evaluate_sync_collection()`, and `evaluate_principal_search()`.
   - Ensure methods operate purely on dataclasses and `LocalStore`/`PrincipalStore` interfaces.
 - [x] **Pure Engine Unit Tests (`tests/engine/`)**:
@@ -31,10 +31,10 @@ Progress tracking and task breakdown for decoupling WebDAV handlers from XML ser
 
 ### Phase 3: Protocol Decoders & Encoders Refactoring (`icaldav/xml/`) (Completed)
 - [x] **Decouple XML Root Tag Inspection**:
-  - Create `parse_report_root_tag(xml_bytes)` in `icaldav/xml/report/request.py`.
-  - Create `parse_propfind_root_tag(xml_bytes)` in `icaldav/xml/propfind/request.py`.
+  - Parse REPORT requests in `icaldav/xml/report.py`.
+  - Parse PROPFIND requests in `icaldav/xml/propfind.py`.
 - [x] **Encapsulate XML Response Formatting**:
-  - Move XML multi-status element generation entirely into `icaldav/xml/propfind/response.py` and `icaldav/xml/report/response.py`.
+  - Move XML multi-status element generation entirely into `icaldav/xml/propfind.py` and `icaldav/xml/report.py`.
 
 ### Phase 4: Handler Refactoring & Violation Elimination (Completed)
 - [x] **Refactor `PropfindHandler` (`icaldav/server/handlers/propfind.py`)**:
