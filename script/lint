@@ -4,11 +4,21 @@
 set -e
 
 export PATH="$HOME/.local/bin:$PATH"
+export UV_LINK_MODE="${UV_LINK_MODE:-copy}"
 cd "$(dirname "$0")/.."
 
 echo "==> Running linters..."
 
 if command -v uv >/dev/null 2>&1; then
+  if [ ! -x ".venv/bin/pytest" ]; then
+    echo "==> Syncing dev environment..."
+    uv sync --quiet
+    uv pip install --quiet -r requirements_dev.txt
+  fi
+  if [ "${1:-}" = "--fix" ]; then
+    uv run ruff check --fix --quiet .
+    uv run ruff format --quiet .
+  fi
   uv run pre-commit run --all-files
   echo ""
   uv run --no-project ./script/check-architecture
@@ -17,6 +27,10 @@ if command -v uv >/dev/null 2>&1; then
   echo ""
   uv run --no-project ./script/check-predicate-quality --ratchet
 else
+  if [ "${1:-}" = "--fix" ]; then
+    ruff check --fix --quiet .
+    ruff format --quiet .
+  fi
   pre-commit run --all-files
   echo ""
   ./script/check-architecture
