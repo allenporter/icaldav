@@ -24,7 +24,7 @@ from icaldav.webdav.engine.principal_reports import (
 from icaldav.webdav.engine.principals import resolve_caller_principal_and_groups
 from icaldav.webdav.engine.property_specs import evaluate_resource_properties
 from icaldav.webdav.engine.propfind import build_resource_target
-from icaldav.webdav.protocol import DAV, DavPrivilege
+from icaldav.webdav.protocol import DAV, DavError, DavPrivilege, Depth, SyncLevel
 from icaldav.webdav.server.access import (
     canonical_target_href,
     check_privileges,
@@ -69,7 +69,7 @@ from icaldav.webdav.xml.principal_report import (
 )
 from icaldav.webdav.xml.sync import parse_sync_collection_request
 
-_DEPTH_ZERO_ONLY: frozenset[str] = frozenset({"0"})
+_DEPTH_ZERO_ONLY: frozenset[str] = frozenset({Depth.ZERO})
 _READ_PRIV = PropertyTag(DAV, DavPrivilege.READ)
 _READ_ACL_PRIV = PropertyTag(DAV, DavPrivilege.READ_ACL)
 
@@ -114,7 +114,7 @@ class ReportHandler:
         if (builtin := self._builtin_handlers.get(root_tag)) is not None:
             async with tx:
                 return await builtin(request, body_bytes)
-        return dav_error_response(DAV, "supported-report")
+        return dav_error_response(DAV, DavError.SUPPORTED_REPORT)
 
     def _parse_sync_query(
         self, request: web.Request, body_bytes: bytes
@@ -125,15 +125,15 @@ class ReportHandler:
                 405, "sync-collection REPORT requires a collection target"
             )
         if self.ctx.sync_store is None:
-            raise DavHttpError.from_dav_error(DAV, "supported-report")
-        parse_depth_header(request, default="0", allowed=_DEPTH_ZERO_ONLY)
+            raise DavHttpError.from_dav_error(DAV, DavError.SUPPORTED_REPORT)
+        parse_depth_header(request, default=Depth.ZERO, allowed=_DEPTH_ZERO_ONLY)
         try:
             query = parse_sync_collection_request(body_bytes)
         except ValueError as err:
             raise DavHttpError(400, str(err)) from err
-        if query.sync_level == "infinite":
-            raise DavHttpError.from_dav_error(DAV, "sync-traversal-supported")
-        if query.sync_level != "1":
+        if query.sync_level == SyncLevel.INFINITE:
+            raise DavHttpError.from_dav_error(DAV, DavError.SYNC_TRAVERSAL_SUPPORTED)
+        if query.sync_level != SyncLevel.ONE:
             raise DavHttpError(
                 400,
                 "sync-collection REPORT requires DAV:sync-level of '1' or 'infinite'",
@@ -192,7 +192,7 @@ class ReportHandler:
                 WebDavResourceStatus(
                     href=target_href,
                     status_code=507,
-                    error_condition=(DAV, "number-of-matches-within-limits"),
+                    error_condition=(DAV, DavError.NUMBER_OF_MATCHES_WITHIN_LIMITS),
                 )
             )
         return responses
@@ -217,10 +217,10 @@ class ReportHandler:
                 limit=query.limit,
             )
         except InvalidSyncTokenError:
-            return dav_error_response(DAV, "valid-sync-token")
+            return dav_error_response(DAV, DavError.VALID_SYNC_TOKEN)
         except SyncLimitError:
             return dav_error_response(
-                DAV, "number-of-matches-within-limits", status=507
+                DAV, DavError.NUMBER_OF_MATCHES_WITHIN_LIMITS, status=507
             )
         responses = await self._build_sync_responses(request, delta, query, target_href)
         return self._multistatus(
@@ -229,13 +229,13 @@ class ReportHandler:
 
     def _require_principal_store(self) -> None:
         if self.ctx.principal_store is None:
-            raise DavHttpError.from_dav_error(DAV, "supported-report")
+            raise DavHttpError.from_dav_error(DAV, DavError.SUPPORTED_REPORT)
 
     async def _handle_acl_principal_prop_set(
         self, request: web.Request, body_bytes: bytes
     ) -> web.Response:
         self._require_principal_store()
-        parse_depth_header(request, default="0", allowed=_DEPTH_ZERO_ONLY)
+        parse_depth_header(request, default=Depth.ZERO, allowed=_DEPTH_ZERO_ONLY)
         try:
             props = parse_acl_principal_prop_set(body_bytes)
         except ValueError as err:
@@ -264,7 +264,7 @@ class ReportHandler:
         self, request: web.Request, body_bytes: bytes
     ) -> web.Response:
         self._require_principal_store()
-        parse_depth_header(request, default="0", allowed=_DEPTH_ZERO_ONLY)
+        parse_depth_header(request, default=Depth.ZERO, allowed=_DEPTH_ZERO_ONLY)
         try:
             spec = parse_principal_match(body_bytes)
         except ValueError as err:
@@ -286,7 +286,7 @@ class ReportHandler:
         try:
             result = await evaluate_principal_match(deps, query)
         except UnsupportedReportError:
-            return dav_error_response(DAV, "supported-report")
+            return dav_error_response(DAV, DavError.SUPPORTED_REPORT)
         except FileNotFoundError as err:
             return web.Response(status=404, text=str(err))
         return self._multistatus(result)
@@ -295,7 +295,7 @@ class ReportHandler:
         self, request: web.Request, body_bytes: bytes
     ) -> web.Response:
         self._require_principal_store()
-        parse_depth_header(request, default="0", allowed=_DEPTH_ZERO_ONLY)
+        parse_depth_header(request, default=Depth.ZERO, allowed=_DEPTH_ZERO_ONLY)
         try:
             parsed = parse_principal_property_search(body_bytes)
         except ValueError as err:
@@ -322,7 +322,7 @@ class ReportHandler:
         try:
             result = await evaluate_principal_search(deps, query)
         except UnsupportedReportError:
-            return dav_error_response(DAV, "supported-report")
+            return dav_error_response(DAV, DavError.SUPPORTED_REPORT)
         except FileNotFoundError as err:
             return web.Response(status=404, text=str(err))
         return self._multistatus(result)
@@ -331,7 +331,7 @@ class ReportHandler:
         self, request: web.Request, body_bytes: bytes
     ) -> web.Response:
         self._require_principal_store()
-        parse_depth_header(request, default="0", allowed=_DEPTH_ZERO_ONLY)
+        parse_depth_header(request, default=Depth.ZERO, allowed=_DEPTH_ZERO_ONLY)
         try:
             parse_principal_search_property_set(body_bytes)
         except ValueError as err:

@@ -17,10 +17,14 @@ from icaldav.engine.filter import Collation
 from icaldav.engine.models import ResourceKind, ResourceTarget
 from icaldav.protocol import (
     CALDAV,
+    CALENDAR_CONTENT_TYPE,
     CALSERVER,
+    ICAL_VERSION,
     CalDavProp,
     CalDavReport,
+    CalDavTag,
     CalServerProp,
+    ICalComponent,
     decode_supported_calendar_component_set,
 )
 from icaldav.store.principal import PrincipalInfo
@@ -40,6 +44,7 @@ from icaldav.webdav.protocol import (
     DavPrivilege,
     DavProp,
     DavReport,
+    DavTag,
     format_http_date,
     format_rfc3339,
 )
@@ -66,18 +71,22 @@ class PropertySpec:
     read_privilege: PropertyTag = _READ_PRIV
 
 
-DEFAULT_SUPPORTED_COMPONENTS = ("VEVENT", "VTODO", "VJOURNAL")
+DEFAULT_SUPPORTED_COMPONENTS = (
+    ICalComponent.VEVENT,
+    ICalComponent.VTODO,
+    ICalComponent.VJOURNAL,
+)
 DEFAULT_SUPPORTED_CALENDAR_DATA: tuple[tuple[str, str], ...] = (
-    ("text/calendar", "2.0"),
+    (CALENDAR_CONTENT_TYPE, ICAL_VERSION),
 )
 # RFC 4791 §7.5: "default" is a client alias for i;ascii-casemap, not an advertised collation.
 SUPPORTED_COLLATIONS: tuple[str, ...] = (Collation.ASCII_CASEMAP, Collation.OCTET)
 
 _RESOURCETYPE_BY_KIND: dict[ResourceKind, tuple[str, ...]] = {
-    ResourceKind.PRINCIPAL: ("collection", "principal"),
-    ResourceKind.COLLECTION: ("collection",),
-    ResourceKind.ROOT: ("collection",),
-    ResourceKind.CALENDAR: ("collection", "calendar"),
+    ResourceKind.PRINCIPAL: (DavTag.COLLECTION, DavProp.PRINCIPAL),
+    ResourceKind.COLLECTION: (DavTag.COLLECTION,),
+    ResourceKind.ROOT: (DavTag.COLLECTION,),
+    ResourceKind.CALENDAR: (DavTag.COLLECTION, CalDavTag.CALENDAR),
 }
 
 # DAV:sync-collection is advertised only on calendars because root/principal targets

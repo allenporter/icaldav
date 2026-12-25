@@ -45,6 +45,7 @@ from icaldav.webdav.protocol import (
     DavPrivilege,
     DavProp,
     DavReport,
+    DavTag,
     format_http_date,
     format_rfc3339,
 )
@@ -109,9 +110,9 @@ class PropertySpec:
 
 
 _BASE_RESOURCETYPES: dict[WebDavResourceKind, tuple[str, ...]] = {
-    WebDavResourceKind.ROOT: ("collection",),
-    WebDavResourceKind.COLLECTION: ("collection",),
-    WebDavResourceKind.PRINCIPAL: ("collection", "principal"),
+    WebDavResourceKind.ROOT: (DavTag.COLLECTION,),
+    WebDavResourceKind.COLLECTION: (DavTag.COLLECTION,),
+    WebDavResourceKind.PRINCIPAL: (DavTag.COLLECTION, DavProp.PRINCIPAL),
     WebDavResourceKind.RESOURCE: (),
 }
 

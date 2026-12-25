@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from icaldav.protocol import WELL_KNOWN_CALDAV
 from icaldav.webdav.server.auth import (
     BasicVerifier as BasicVerifier,
 )
@@ -37,5 +38,5 @@ class HttpAuthConfig(WebDavHttpAuthConfig):
 
     realm: str = "CalDAV"
     exempt_paths: frozenset[str] = frozenset(
-        {"/.well-known/caldav", "/.well-known/caldav/"}
+        {WELL_KNOWN_CALDAV, f"{WELL_KNOWN_CALDAV}/"}
     )

@@ -202,6 +202,232 @@ class DavTag(StrEnum):
     NRESULTS = "nresults"
     """Maximum number of results inside DAV:limit. RFC 5323 §5.17."""
 
+    COLLECTION = "collection"
+    """Identifies a resource as a WebDAV collection inside DAV:resourcetype. RFC 4918 §14.3."""
+
+    SUPPORTED_REPORT = "supported-report"
+    """Container for a single supported report inside DAV:supported-report-set. RFC 3253 §3.1.5."""
+
+    REPORT = "report"
+    """Wraps a report root element inside DAV:supported-report. RFC 3253 §3.1.5."""
+
+    PROPERTY = "property"
+    """Identifies a property inside DAV:expand-property or DAV:principal. RFC 3253 §3.8, RFC 3744 §5.5.1."""
+
+    RESOURCE = "resource"
+    """Resource entry inside DAV:need-privileges error body. RFC 3744 §7.1.1."""
+
+    LOCKINFO = "lockinfo"
+    """LOCK request root element describing lock scope, type, and owner. RFC 4918 §14.11."""
+
+    LOCKSCOPE = "lockscope"
+    """Specifies whether a lock is exclusive or shared. RFC 4918 §14.13."""
+
+    LOCKTYPE = "locktype"
+    """Specifies the access type of a lock (e.g. write). RFC 4918 §14.15."""
+
+    DEPTH = "depth"
+    """Lock depth element inside DAV:activelock. RFC 4918 §14.4."""
+
+    TIMEOUT = "timeout"
+    """Lock timeout element inside DAV:activelock. RFC 4918 §14.29."""
+
+    LOCKTOKEN = "locktoken"
+    """Lock token container inside DAV:activelock. RFC 4918 §14.14."""
+
+    LOCKROOT = "lockroot"
+    """Root URL of a lock inside DAV:activelock. RFC 4918 §14.12."""
+
+    LOCKENTRY = "lockentry"
+    """Supported lock scope/type pair inside DAV:supportedlock. RFC 4918 §14.10."""
+
+    ACTIVELOCK = "activelock"
+    """Describes an active lock inside DAV:lockdiscovery. RFC 4918 §14.1."""
+
+    ACE = "ace"
+    """Access Control Entry inside DAV:acl. RFC 3744 §5.5."""
+
+    INVERT = "invert"
+    """Negates a principal match inside an ACE. RFC 3744 §5.5.1."""
+
+    GRANT = "grant"
+    """Grants a set of privileges inside an ACE. RFC 3744 §5.5.2."""
+
+    DENY = "deny"
+    """Denies a set of privileges inside an ACE. RFC 3744 §5.5.2."""
+
+    PRIVILEGE = "privilege"
+    """Wraps a privilege tag inside grant/deny/supported-privilege/need-privileges. RFC 3744 §5.3."""
+
+    UNAUTHENTICATED = "unauthenticated"
+    """Matches unauthenticated requests inside DAV:principal or DAV:current-user-principal. RFC 3744 §5.5.1, RFC 5397 §3."""
+
+    SUPPORTED_PRIVILEGE = "supported-privilege"
+    """Node in the DAV:supported-privilege-set hierarchy. RFC 3744 §5.3."""
+
+    ABSTRACT = "abstract"
+    """Marks a privilege as abstract (cannot be directly granted/denied). RFC 3744 §5.3."""
+
+    PROTECTED = "protected"
+    """Marks an ACE as server-protected. RFC 3744 §5.5.3."""
+
+    INHERITED = "inherited"
+    """Indicates the ancestor URL from which an ACE is inherited. RFC 3744 §5.5.4."""
+
+
+class DavError(StrEnum):
+    """Standard WebDAV precondition/postcondition error element names (RFC 4918 §16, RFC 3253, RFC 3744, RFC 6578)."""
+
+    NEED_PRIVILEGES = "need-privileges"
+    """Caller lacks required ACL privilege on the target resource. RFC 3744 §7.1.1."""
+
+    LOCK_TOKEN_SUBMITTED = "lock-token-submitted"
+    """Request modified a locked resource without submitting its lock token. RFC 4918 §16."""
+
+    CANNOT_MODIFY_PROTECTED_PROPERTY = "cannot-modify-protected-property"
+    """PROPPATCH attempted to modify a protected live property. RFC 4918 §16."""
+
+    NO_CONFLICTING_LOCK = "no-conflicting-lock"
+    """LOCK request conflicts with an existing lock. RFC 4918 §16."""
+
+    LOCK_TOKEN_MATCHES_REQUEST_URI = "lock-token-matches-request-uri"
+    """UNLOCK or lock refresh token does not match the Request-URI. RFC 4918 §16."""
+
+    PROPFIND_FINITE_DEPTH = "propfind-finite-depth"
+    """Server refused Depth: infinity PROPFIND on a collection. RFC 4918 §16."""
+
+    SUPPORTED_REPORT = "supported-report"
+    """Requested REPORT type is not supported on this resource. RFC 3253 §3.6."""
+
+    VALID_SYNC_TOKEN = "valid-sync-token"
+    """Submitted sync-token is invalid or expired. RFC 6578 §3.2."""
+
+    SYNC_TRAVERSAL_SUPPORTED = "sync-traversal-supported"
+    """Server does not support the requested sync-level traversal. RFC 6578 §3.2."""
+
+    NUMBER_OF_MATCHES_WITHIN_LIMITS = "number-of-matches-within-limits"
+    """Result set exceeded server or client limit. RFC 3253 §3.8, RFC 6578 §3.7."""
+
+    RESOURCE_MUST_BE_NULL = "resource-must-be-null"
+    """MKCOL/MKCALENDAR target URI already maps to a resource. RFC 4791 §5.3.1.1, RFC 5689 §3.1."""
+
+
+class DavAttr(StrEnum):
+    """Standard WebDAV XML attribute names (RFC 3253 §3.8)."""
+
+    NAME = "name"
+    NAMESPACE = "namespace"
+
+
+class Depth(StrEnum):
+    """WebDAV Depth header values (RFC 4918 §10.2)."""
+
+    ZERO = "0"
+    ONE = "1"
+    INFINITY = "infinity"
+
+
+class SyncLevel(StrEnum):
+    """WebDAV sync-collection DAV:sync-level values (RFC 6578 §6.3)."""
+
+    ONE = "1"
+    INFINITE = "infinite"
+
+
+class Overwrite(StrEnum):
+    """WebDAV Overwrite header values (RFC 4918 §10.6)."""
+
+    TRUE = "T"
+    FALSE = "F"
+
+
+class LockScope(StrEnum):
+    """WebDAV lock scope element local names (RFC 4918 §14.6, §14.27)."""
+
+    EXCLUSIVE = "exclusive"
+    SHARED = "shared"
+
+
+class LockType(StrEnum):
+    """WebDAV lock type element local names (RFC 4918 §14.30)."""
+
+    WRITE = "write"
+
+
+LOCK_TIMEOUT_INFINITE = "Infinite"
+"""RFC 4918 §10.7 Timeout header/element token for an infinite lock timeout."""
+
+LOCK_TIMEOUT_SECOND_PREFIX = "Second-"
+"""RFC 4918 §10.7 Timeout header/element prefix for duration in seconds."""
+
+
+class DavCompliance(StrEnum):
+    """WebDAV DAV response header compliance class tokens (RFC 4918 §18.1–§18.2, RFC 3744 §7.2)."""
+
+    CLASS_1 = "1"
+    CLASS_2 = "2"
+    ACCESS_CONTROL = "access-control"
+
+
+class HttpMethod(StrEnum):
+    """HTTP, WebDAV, and CalDAV request method names (RFC 9110, RFC 4918, RFC 3253, RFC 3744, RFC 4791)."""
+
+    OPTIONS = "OPTIONS"
+    GET = "GET"
+    HEAD = "HEAD"
+    PUT = "PUT"
+    DELETE = "DELETE"
+    PROPFIND = "PROPFIND"
+    PROPPATCH = "PROPPATCH"
+    MKCOL = "MKCOL"
+    MKCALENDAR = "MKCALENDAR"
+    COPY = "COPY"
+    MOVE = "MOVE"
+    LOCK = "LOCK"
+    UNLOCK = "UNLOCK"
+    REPORT = "REPORT"
+    ACL = "ACL"
+
+
+class HttpHeader(StrEnum):
+    """Standard HTTP and WebDAV header field names (RFC 9110/9111/9112, RFC 4918 §10)."""
+
+    ACCEPT = "Accept"
+    ACCEPT_RANGES = "Accept-Ranges"
+    ALLOW = "Allow"
+    AUTHORIZATION = "Authorization"
+    CACHE_CONTROL = "Cache-Control"
+    CONTENT_ENCODING = "Content-Encoding"
+    CONTENT_LENGTH = "Content-Length"
+    CONTENT_RANGE = "Content-Range"
+    CONTENT_TYPE = "Content-Type"
+    DAV = "DAV"
+    DEPTH = "Depth"
+    DESTINATION = "Destination"
+    ETAG = "ETag"
+    IF = "If"
+    IF_MATCH = "If-Match"
+    IF_NONE_MATCH = "If-None-Match"
+    IF_RANGE = "If-Range"
+    LAST_MODIFIED = "Last-Modified"
+    LOCATION = "Location"
+    LOCK_TOKEN = "Lock-Token"
+    OVERWRITE = "Overwrite"
+    RANGE = "Range"
+    TIMEOUT = "Timeout"
+    TRANSFER_ENCODING = "Transfer-Encoding"
+    WWW_AUTHENTICATE = "WWW-Authenticate"
+    X_CONTENT_TYPE_OPTIONS = "X-Content-Type-Options"
+
+
+class MediaType(StrEnum):
+    """Standard HTTP/WebDAV media types (RFC 7303, RFC 2046)."""
+
+    XML = "application/xml"
+    XML_UTF8 = "application/xml; charset=utf-8"
+    OCTET_STREAM = "application/octet-stream"
+    TEXT_PLAIN = "text/plain"
+
 
 class DavPrivilege(StrEnum):
     """Standard WebDAV ACL privilege local tag names (RFC 3744 §3)."""

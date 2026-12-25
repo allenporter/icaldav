@@ -13,6 +13,8 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from urllib.parse import unquote, urlsplit
 
+from icaldav.webdav.protocol import LockType
+
 DEFAULT_TOMBSTONE_MAX_AGE = timedelta(days=90)
 DEFAULT_TOMBSTONE_MAX_PER_COLLECTION = 10_000
 _URL_SCHEME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*://")
@@ -109,7 +111,7 @@ class NewLock:
     depth: str
     timeout_seconds: int | None
     lock_root_href: str = ""
-    lock_type: str = "write"
+    lock_type: str = LockType.WRITE
     owner_xml: str | None = None
     creator_user_id: str | None = None
 

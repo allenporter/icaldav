@@ -4,33 +4,34 @@ from __future__ import annotations
 
 from aiohttp import web
 
+from icaldav.webdav.protocol import DavCompliance, HttpHeader, HttpMethod
 from icaldav.webdav.server.context import WebDavContext
 
 
 def build_allow_methods(ctx: WebDavContext) -> str:
     """Build the comma-separated HTTP `Allow` header matching enabled capabilities."""
-    methods = [
-        "OPTIONS",
-        "GET",
-        "HEAD",
-        "PUT",
-        "DELETE",
-        "PROPFIND",
-        "PROPPATCH",
-        "COPY",
-        "MOVE",
-        "MKCOL",
+    methods: list[str] = [
+        HttpMethod.OPTIONS,
+        HttpMethod.GET,
+        HttpMethod.HEAD,
+        HttpMethod.PUT,
+        HttpMethod.DELETE,
+        HttpMethod.PROPFIND,
+        HttpMethod.PROPPATCH,
+        HttpMethod.COPY,
+        HttpMethod.MOVE,
+        HttpMethod.MKCOL,
     ]
     if (
         ctx.sync_store is not None
         or ctx.principal_store is not None
         or ctx.extensions.report_handlers
     ):
-        methods.append("REPORT")
+        methods.append(HttpMethod.REPORT)
     if ctx.acl_store is not None:
-        methods.append("ACL")
+        methods.append(HttpMethod.ACL)
     if ctx.lock_store is not None:
-        methods.extend(("LOCK", "UNLOCK"))
+        methods.extend((HttpMethod.LOCK, HttpMethod.UNLOCK))
     for extra in ctx.extensions.extra_allow_methods:
         if extra not in methods:
             methods.append(extra)
@@ -39,11 +40,11 @@ def build_allow_methods(ctx: WebDavContext) -> str:
 
 def build_dav_header(ctx: WebDavContext) -> str:
     """Build the `DAV:` compliance class header (RFC 4918 §18.1)."""
-    caps = ["1"]
+    caps: list[str] = [DavCompliance.CLASS_1]
     if ctx.lock_store is not None:
-        caps.append("2")
+        caps.append(DavCompliance.CLASS_2)
     if ctx.acl_store is not None:
-        caps.append("access-control")
+        caps.append(DavCompliance.ACCESS_CONTROL)
     for extra in ctx.extensions.dav_capabilities:
         if extra not in caps:
             caps.append(extra)
@@ -56,7 +57,7 @@ async def handle_options(ctx: WebDavContext, request: web.Request) -> web.Respon
     return web.Response(
         status=200,
         headers={
-            "Allow": build_allow_methods(ctx),
-            "DAV": build_dav_header(ctx),
+            HttpHeader.ALLOW: build_allow_methods(ctx),
+            HttpHeader.DAV: build_dav_header(ctx),
         },
     )

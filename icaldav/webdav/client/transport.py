@@ -25,6 +25,7 @@ from icaldav.webdav.client.exceptions import (
     WebDavResponseTooLargeError,
     classify_dav_error,
 )
+from icaldav.webdav.protocol import HttpHeader, HttpMethod, MediaType
 from icaldav.webdav.store.types import PropertyTag
 from icaldav.webdav.xml.codec import format_etag
 from icaldav.webdav.xml.error import parse_dav_error
@@ -39,7 +40,15 @@ DEFAULT_RETRY_STATUSES: frozenset[int] = frozenset({429, 502, 503, 504})
 """HTTP statuses eligible for retry when `RetryPolicy.max_retries > 0`."""
 
 DEFAULT_RETRY_METHODS: frozenset[str] = frozenset(
-    {"GET", "HEAD", "OPTIONS", "PROPFIND", "REPORT", "PUT", "DELETE"}
+    {
+        HttpMethod.GET,
+        HttpMethod.HEAD,
+        HttpMethod.OPTIONS,
+        HttpMethod.PROPFIND,
+        HttpMethod.REPORT,
+        HttpMethod.PUT,
+        HttpMethod.DELETE,
+    }
 )
 """HTTP methods eligible for retries on transient statuses and connection/timeout errors."""
 
@@ -164,7 +173,7 @@ def add_if_match(headers: dict[str, str], etag: str | None) -> None:
     cleaned = etag.strip()
     if not cleaned:
         raise ValueError("ETag must not be whitespace-only")
-    headers["If-Match"] = "*" if cleaned == "*" else format_etag(cleaned)
+    headers[HttpHeader.IF_MATCH] = "*" if cleaned == "*" else format_etag(cleaned)
 
 
 def apply_precondition_headers(
@@ -176,7 +185,7 @@ def apply_precondition_headers(
     """Apply optional `If-Match` and `If` precondition headers."""
     add_if_match(headers, etag)
     if if_header is not None:
-        headers["If"] = if_header
+        headers[HttpHeader.IF] = if_header
 
 
 def _status_matches(status: int, expected: int | AbstractSet[int]) -> bool:
@@ -193,7 +202,7 @@ def _format_expected_status(expected: int | AbstractSet[int]) -> str:
 
 async def read_bounded_body(resp: aiohttp.ClientResponse, limit: int) -> bytes:
     """Read up to `limit` bytes from `resp`, raising `WebDavResponseTooLargeError` if exceeded."""
-    content_encoding = resp.headers.get("Content-Encoding", "").strip().lower()
+    content_encoding = resp.headers.get(HttpHeader.CONTENT_ENCODING, "").strip().lower()
     # Skip Content-Length when compressed so gzip/deflate bodies are checked after decoding.
     if (
         content_encoding in ("", "identity")
@@ -221,7 +230,7 @@ async def _check_precondition_error(
 ) -> None:
     """Raise a typed WebDAV/CalDAV exception when `resp` carries a `<DAV:error>` body."""
     # RFC 6750 insufficient_scope returns 403 with WWW-Authenticate; treat as auth.
-    if resp.status == 403 and "WWW-Authenticate" in resp.headers:
+    if resp.status == 403 and HttpHeader.WWW_AUTHENTICATE in resp.headers:
         return
     try:
         body = await read_bounded_body(resp, _MAX_ERROR_BODY_BYTES)
@@ -379,7 +388,7 @@ class WebDavTransport:
                 else None
             )
             if auth_header:
-                req_headers["Authorization"] = auth_header
+                req_headers[HttpHeader.AUTHORIZATION] = auth_header
             attempt_stack = AsyncExitStack()
             try:
                 resp = await attempt_stack.enter_async_context(
@@ -450,7 +459,7 @@ class WebDavTransport:
         """Send an XML request expecting 207 Multi-Status and return `(body, final_url)`."""
         req_headers = {
             **(headers or {}),
-            "Content-Type": "application/xml; charset=utf-8",
+            HttpHeader.CONTENT_TYPE: MediaType.XML_UTF8,
         }
         async with self.request(
             method,
@@ -481,8 +490,8 @@ class WebDavTransport:
             await _check_precondition_error(resp, self._error_classes)
         if resp.status in (401, 403):
             challenges: list[str] = []
-            if "WWW-Authenticate" in resp.headers:
-                challenges = resp.headers.getall("WWW-Authenticate")
+            if HttpHeader.WWW_AUTHENTICATE in resp.headers:
+                challenges = resp.headers.getall(HttpHeader.WWW_AUTHENTICATE)
             raise WebDavAuthError(
                 url=str(resp.url),
                 status=resp.status,

@@ -9,7 +9,13 @@ RFC Reference:
 
 from icaldav.engine.property_specs import DEFAULT_SUPPORTED_COMPONENTS, PROPERTY_SPECS
 from icaldav.engine.validation import validate_calendar_timezone
-from icaldav.protocol import CALDAV, CalDavProp, decode_supported_calendar_component_set
+from icaldav.protocol import (
+    CALDAV,
+    CalDavError,
+    CalDavProp,
+    ICalComponent,
+    decode_supported_calendar_component_set,
+)
 from icaldav.webdav.protocol import decode_plain_text_property_value
 from icaldav.webdav.store.types import PropertyTag
 
@@ -22,7 +28,7 @@ COLLECTION_ONLY_CALDAV_PROPERTIES: frozenset[PropertyTag] = frozenset(
 )
 
 SUPPORTED_CALENDAR_COMPONENTS: frozenset[str] = frozenset(
-    (*DEFAULT_SUPPORTED_COMPONENTS, "VFREEBUSY")
+    (*DEFAULT_SUPPORTED_COMPONENTS, ICalComponent.VFREEBUSY)
 )
 
 _CALENDAR_DESCRIPTION_TAG = PropertyTag(CALDAV, CalDavProp.CALENDAR_DESCRIPTION)
@@ -119,6 +125,6 @@ def validate_calendar_collection_props(
         ):
             ok_props = [p for p in ok_props if p != tag]
             failed_props[tag] = 403
-            error_conditions[tag] = (CALDAV, "valid-calendar-data")
+            error_conditions[tag] = (CALDAV, CalDavError.VALID_CALENDAR_DATA)
 
     return ok_props, failed_props, error_conditions

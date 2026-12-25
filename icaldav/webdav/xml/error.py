@@ -6,6 +6,7 @@ import xml.etree.ElementTree as ET
 from collections.abc import Sequence
 from dataclasses import dataclass
 
+from icaldav.webdav.protocol import DavError, DavTag
 from icaldav.webdav.store.types import PropertyTag
 from icaldav.webdav.xml.codec import (
     append_href,
@@ -25,19 +26,19 @@ from icaldav.webdav.xml.namespaces import (
     qname,
 )
 
-DAV_VALID_SYNC_TOKEN = PropertyTag(DAV, "valid-sync-token")
+DAV_VALID_SYNC_TOKEN = PropertyTag(DAV, DavError.VALID_SYNC_TOKEN)
 """RFC 6578 §3.2 precondition tag indicating an invalid or expired sync token."""
 
-DAV_SUPPORTED_REPORT = PropertyTag(DAV, "supported-report")
+DAV_SUPPORTED_REPORT = PropertyTag(DAV, DavError.SUPPORTED_REPORT)
 """RFC 3253 / RFC 6578 precondition tag indicating an unsupported REPORT type."""
 
-DAV_NEED_PRIVILEGES = PropertyTag(DAV, "need-privileges")
+DAV_NEED_PRIVILEGES = PropertyTag(DAV, DavError.NEED_PRIVILEGES)
 """RFC 3744 §7.1.1 precondition tag indicating insufficient ACL privileges."""
 
-_DAV_NEED_PRIVILEGES = qname(DAV, "need-privileges")
-_DAV_LOCK_TOKEN_SUBMITTED = qname(DAV, "lock-token-submitted")
-_DAV_RESOURCE = qname(DAV, "resource")
-_DAV_PRIVILEGE = qname(DAV, "privilege")
+_DAV_NEED_PRIVILEGES = qname(DAV, DavError.NEED_PRIVILEGES)
+_DAV_LOCK_TOKEN_SUBMITTED = qname(DAV, DavError.LOCK_TOKEN_SUBMITTED)
+_DAV_RESOURCE = qname(DAV, DavTag.RESOURCE)
+_DAV_PRIVILEGE = qname(DAV, DavTag.PRIVILEGE)
 
 
 @dataclass(frozen=True)

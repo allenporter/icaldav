@@ -12,6 +12,7 @@ import copy
 import xml.etree.ElementTree as ET
 from collections.abc import Sequence
 
+from icaldav.webdav.protocol import DavError
 from icaldav.webdav.store.types import PropertyTag
 from icaldav.webdav.xml.codec import (
     append_href,
@@ -172,7 +173,7 @@ def build_proppatch_response_xml(
         for tag, status_code in failed_props.items():
             err_cond = (
                 (error_conditions or {}).get(
-                    tag, (DAV, "cannot-modify-protected-property")
+                    tag, (DAV, DavError.CANNOT_MODIFY_PROTECTED_PROPERTY)
                 )
                 if status_code == 403
                 else None

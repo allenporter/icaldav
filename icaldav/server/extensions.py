@@ -10,9 +10,11 @@ from icaldav.engine.property_specs import (
 )
 from icaldav.protocol import (
     CALDAV,
+    CALDAV_COMPLIANCE_CLASS,
     CALSERVER,
     CalDavProp,
     CalDavReport,
+    CalDavTag,
     CalServerProp,
     decode_supported_calendar_component_set,
 )
@@ -25,7 +27,7 @@ from icaldav.webdav.engine.property_specs import (
     WebDavResourceKind,
     WebDavResourceTarget,
 )
-from icaldav.webdav.protocol import DAV, DavProp, DavReport, qname
+from icaldav.webdav.protocol import DAV, DavProp, DavReport, HttpMethod, qname
 from icaldav.webdav.server.policy import WebDavExtensions
 from icaldav.webdav.store.types import CollectionMeta, PropertyTag
 from icaldav.webdav.xml.namespaces import (
@@ -94,7 +96,7 @@ def _resolve_caldav_displayname(ctx: WebDavResourceTarget) -> str | None:
 def _resolve_caldav_supported_components(
     ctx: WebDavResourceTarget,
 ) -> list[str] | None:
-    if ctx.collection_kind != "calendar":
+    if ctx.collection_kind != CalDavTag.CALENDAR:
         return None
     if ctx.custom_properties and _SUPPORTED_COMPONENT_SET_TAG in ctx.custom_properties:
         return list(
@@ -110,7 +112,7 @@ def _resolve_caldav_supported_reports(
     collection_kind: str | None,
     _default_reports: tuple[PropertyTag, ...],
 ) -> tuple[PropertyTag, ...]:
-    if collection_kind == "calendar":
+    if collection_kind == CalDavTag.CALENDAR:
         return _CALDAV_CALENDAR_REPORTS
     if kind in (WebDavResourceKind.ROOT, WebDavResourceKind.COLLECTION):
         return _CALDAV_REGULAR_COLLECTION_REPORTS
@@ -123,7 +125,7 @@ def _resolve_caldav_supported_reports(
 
 def _classify_caldav_collection(meta: CollectionMeta) -> str | None:
     if isinstance(meta, CalDavCollectionMeta) and meta.kind == CollectionKind.CALENDAR:
-        return "calendar"
+        return CalDavTag.CALENDAR
     return None
 
 
@@ -136,7 +138,7 @@ def _build_caldav_property_specs(
         ),
         PropertyTag(DAV, DavProp.SYNC_TOKEN): PropertySpec(
             resolver=lambda ctx: (
-                ctx.sync_token if ctx.collection_kind == "calendar" else None
+                ctx.sync_token if ctx.collection_kind == CalDavTag.CALENDAR else None
             ),
             protected=True,
         ),
@@ -159,7 +161,7 @@ def _build_caldav_property_specs(
         PropertyTag(CALDAV, CalDavProp.SUPPORTED_CALENDAR_DATA): PropertySpec(
             resolver=lambda ctx: (
                 list(DEFAULT_SUPPORTED_CALENDAR_DATA)
-                if ctx.collection_kind == "calendar"
+                if ctx.collection_kind == CalDavTag.CALENDAR
                 else None
             ),
             include_in_allprop=False,
@@ -168,7 +170,8 @@ def _build_caldav_property_specs(
         PropertyTag(CALDAV, CalDavProp.MAX_RESOURCE_SIZE): PropertySpec(
             resolver=lambda ctx: (
                 str(max_resource_size)
-                if ctx.collection_kind == "calendar" and max_resource_size is not None
+                if ctx.collection_kind == CalDavTag.CALENDAR
+                and max_resource_size is not None
                 else None
             ),
             include_in_allprop=False,
@@ -177,7 +180,7 @@ def _build_caldav_property_specs(
         PropertyTag(CALDAV, CalDavProp.SUPPORTED_COLLATION_SET): PropertySpec(
             resolver=lambda ctx: (
                 list(SUPPORTED_COLLATIONS)
-                if ctx.collection_kind == "calendar"
+                if ctx.collection_kind == CalDavTag.CALENDAR
                 or ctx.kind == WebDavResourceKind.RESOURCE
                 else None
             ),
@@ -187,7 +190,7 @@ def _build_caldav_property_specs(
         PropertyTag(CALSERVER, CalServerProp.GETCTAG): PropertySpec(
             resolver=lambda ctx: (
                 f'"ctag-{ctx.sync_token or "default"}"'
-                if ctx.collection_kind == "calendar"
+                if ctx.collection_kind == CalDavTag.CALENDAR
                 else None
             ),
             protected=True,
@@ -223,10 +226,10 @@ def build_caldav_extensions(
     return WebDavExtensions(
         property_specs=_build_caldav_property_specs(server_ctx.max_resource_size),
         property_builder=build_caldav_extension_property,
-        extra_resource_types={"calendar": qname(CALDAV, "calendar")},
+        extra_resource_types={CalDavTag.CALENDAR: qname(CALDAV, CalDavTag.CALENDAR)},
         report_handlers={tag: adapter for tag in report_tags},
-        dav_capabilities=("calendar-access",),
-        extra_allow_methods=("MKCALENDAR",),
+        dav_capabilities=(CALDAV_COMPLIANCE_CLASS,),
+        extra_allow_methods=(HttpMethod.MKCALENDAR,),
         collection_classifier=_classify_caldav_collection,
         supported_privileges=DEFAULT_SUPPORTED_PRIVILEGES,
         supported_reports_resolver=_resolve_caldav_supported_reports,

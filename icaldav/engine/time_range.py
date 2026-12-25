@@ -23,6 +23,8 @@ from ical.todo import Todo
 from ical.types.period import Period
 from ical.types.recur import RecurrenceId
 
+from icaldav.protocol import ICalComponent
+
 MIN_DT = datetime(1, 1, 1, tzinfo=UTC)
 MAX_DT = datetime(9999, 12, 31, 23, 59, 59, tzinfo=UTC)
 MAX_EXPANSION_RANGE = timedelta(days=366 * 5)
@@ -471,16 +473,16 @@ def matches_comp_time_range(
 ) -> bool:
     """Evaluate a component-level CALDAV:time-range using parsed ical.Calendar timelines."""
     try:
-        if target == "VEVENT":
+        if target == ICalComponent.VEVENT:
             dated_e = [e for e in calendar.events if e.dtstart is not None]
             return bool(dated_e) and any(
                 generic_timeline(dated_e, default_tz).overlapping(start_dt, end_dt)
             )
-        if target == "VTODO":
+        if target == ICalComponent.VTODO:
             return bool(calendar.todos) and _matches_vtodo_time_range(
                 calendar.todos, start_dt, end_dt, default_tz
             )
-        if target == "VJOURNAL":
+        if target == ICalComponent.VJOURNAL:
             dated_j = [j for j in calendar.journal if j.dtstart is not None]
             return bool(dated_j) and any(
                 journal_overlaps(j, start_dt, end_dt, default_tz)
@@ -488,7 +490,7 @@ def matches_comp_time_range(
                     start_dt, end_dt
                 )
             )
-        if target == "VFREEBUSY":
+        if target == ICalComponent.VFREEBUSY:
             return bool(calendar.freebusy) and any(
                 _freebusy_overlaps(fb, start_dt, end_dt, default_tz)
                 for fb in calendar.freebusy
@@ -509,19 +511,19 @@ def matches_single_comp_time_range(
 ) -> bool:
     """Evaluate `[start_dt, end_dt)` scoped strictly to the candidate at `candidate_idx`."""
     try:
-        if target == "VEVENT":
+        if target == ICalComponent.VEVENT:
             return len(calendar.events) == expected_count and _event_item_overlaps(
                 calendar.events, candidate_idx, start_dt, end_dt, default_tz
             )
-        if target == "VTODO":
+        if target == ICalComponent.VTODO:
             return len(calendar.todos) == expected_count and _todo_item_overlaps(
                 calendar.todos, candidate_idx, start_dt, end_dt, default_tz
             )
-        if target == "VJOURNAL":
+        if target == ICalComponent.VJOURNAL:
             return len(calendar.journal) == expected_count and _journal_item_overlaps(
                 calendar.journal, candidate_idx, start_dt, end_dt, default_tz
             )
-        if target == "VFREEBUSY":
+        if target == ICalComponent.VFREEBUSY:
             return len(calendar.freebusy) == expected_count and _freebusy_overlaps(
                 calendar.freebusy[candidate_idx], start_dt, end_dt, default_tz
             )

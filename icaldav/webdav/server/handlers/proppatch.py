@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from aiohttp import web
 
-from icaldav.webdav.protocol import DAV
+from icaldav.webdav.protocol import DAV, DavError, HttpHeader
 from icaldav.webdav.server.context import WebDavContext
 from icaldav.webdav.server.http import DavHttpError, xml_response
 from icaldav.webdav.store.types import CollectionPath, PropertyTag, ResourcePath
@@ -13,7 +13,7 @@ from icaldav.webdav.xml.proppatch import (
     parse_proppatch_request,
 )
 
-_NO_CACHE = {"Cache-Control": "no-cache"}
+_NO_CACHE: dict[str, str] = {HttpHeader.CACHE_CONTROL: "no-cache"}
 
 
 def _no_property_store_response(
@@ -28,7 +28,7 @@ def _no_property_store_response(
     for tag in list(set_props.keys()) + remove_props:
         failed[tag] = 403
         if tag in protected:
-            error_conditions[tag] = (DAV, "cannot-modify-protected-property")
+            error_conditions[tag] = (DAV, DavError.CANNOT_MODIFY_PROTECTED_PROPERTY)
     return xml_response(
         build_proppatch_response_xml(target.canonical, [], failed, error_conditions),
         headers=_NO_CACHE,

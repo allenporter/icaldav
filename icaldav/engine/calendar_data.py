@@ -24,6 +24,7 @@ from icaldav.engine.time_range import (
     to_micros,
     to_utc,
 )
+from icaldav.protocol import ICalComponent, ICalProp
 
 __all__ = [
     "CalendarCompSpec",
@@ -138,7 +139,7 @@ def _raw_period_overlaps(
     if rhs.upper().startswith(("P", "+P", "-P")):
         try:
             duration = DurationEncoder.__parse_property_value__(
-                ParsedProperty(name="DURATION", value=rhs)
+                ParsedProperty(name=ICalProp.DURATION, value=rhs)
             )
         except ValueError:
             return False
@@ -153,7 +154,7 @@ def _filter_freebusy_component(
 ) -> ParsedComponent:
     props: list[ParsedProperty] = []
     for prop in comp.properties:
-        if prop.name.upper() != "FREEBUSY":
+        if prop.name.upper() != ICalProp.FREEBUSY:
             props.append(prop)
             continue
         kept = [
@@ -176,7 +177,7 @@ def _apply_limit_freebusy_set(
     start_dt, end_dt = parse_time_range(time_range, require_both=True)
     components = [
         _filter_freebusy_component(comp, start_dt, end_dt, default_tz)
-        if comp.name.upper() == "VFREEBUSY"
+        if comp.name.upper() == ICalComponent.VFREEBUSY
         else comp
         for comp in root_comp.components
     ]

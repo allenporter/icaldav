@@ -21,6 +21,10 @@ from icaldav.webdav.engine.range import (
 from icaldav.webdav.protocol import (
     DAV,
     DavPrivilege,
+    Depth,
+    HttpHeader,
+    HttpMethod,
+    MediaType,
     format_etag,
     format_http_date,
 )
@@ -68,9 +72,9 @@ _UNBIND_PRIV = PropertyTag(DAV, DavPrivilege.UNBIND)
 _READ_PRIV = PropertyTag(DAV, DavPrivilege.READ)
 _WRITE_CONTENT_PRIV = PropertyTag(DAV, DavPrivilege.WRITE_CONTENT)
 _WRITE_PROPS_PRIV = PropertyTag(DAV, DavPrivilege.WRITE_PROPERTIES)
-_NO_CACHE = {"Cache-Control": "no-cache"}
-_NO_STORE = {"Cache-Control": "no-store"}
-_DEFAULT_PUT_CONTENT_TYPE = "application/octet-stream"
+_NO_CACHE: dict[str, str] = {HttpHeader.CACHE_CONTROL: "no-cache"}
+_NO_STORE: dict[str, str] = {HttpHeader.CACHE_CONTROL: "no-store"}
+_DEFAULT_PUT_CONTENT_TYPE = MediaType.OCTET_STREAM
 
 
 def _resource_headers(
@@ -79,18 +83,18 @@ def _resource_headers(
     meta: ResourceMeta,
 ) -> dict[str, str]:
     headers = dict(ctx.policy.get_response_headers(request, meta))
-    headers["ETag"] = format_etag(meta.etag)
-    headers["Accept-Ranges"] = "bytes"
-    headers["X-Content-Type-Options"] = "nosniff"
+    headers[HttpHeader.ETAG] = format_etag(meta.etag)
+    headers[HttpHeader.ACCEPT_RANGES] = "bytes"
+    headers[HttpHeader.X_CONTENT_TYPE_OPTIONS] = "nosniff"
     # Assign via headers mapping because aiohttp rejects '; charset=...' in content_type=.
-    headers["Content-Type"] = meta.content_type
+    headers[HttpHeader.CONTENT_TYPE] = meta.content_type
     if meta.last_modified is not None:
-        headers["Last-Modified"] = format_http_date(meta.last_modified)
+        headers[HttpHeader.LAST_MODIFIED] = format_http_date(meta.last_modified)
     return headers
 
 
 def _resolve_put_content_type(request: web.Request) -> str:
-    raw = request.headers.get("Content-Type")
+    raw = request.headers.get(HttpHeader.CONTENT_TYPE)
     if raw is None:
         return _DEFAULT_PUT_CONTENT_TYPE
     try:
@@ -106,23 +110,29 @@ def _resolve_byte_range(
 ) -> tuple[int, int, int, int]:
     """Return `(status, first, last, content_length)` for a `GET` request."""
     total = meta.content_length
-    if request.method == "HEAD":
+    if request.method == HttpMethod.HEAD:
         return 200, 0, total - 1, total
-    range_hdr = request.headers.get("Range")
+    range_hdr = request.headers.get(HttpHeader.RANGE)
     if range_hdr is None or not evaluate_if_range(
-        request.headers.get("If-Range"), meta.etag, meta.last_modified
+        request.headers.get(HttpHeader.IF_RANGE), meta.etag, meta.last_modified
     ):
         return 200, 0, total - 1, total
     try:
         parsed = parse_byte_range(range_hdr, total)
     except RangeNotSatisfiableError as err:
-        err_headers = {k: v for k, v in headers.items() if k.lower() != "content-type"}
-        err_headers["Content-Range"] = format_unsatisfiable_content_range(total)
+        err_headers = {
+            k: v
+            for k, v in headers.items()
+            if k.lower() != HttpHeader.CONTENT_TYPE.lower()
+        }
+        err_headers[HttpHeader.CONTENT_RANGE] = format_unsatisfiable_content_range(
+            total
+        )
         raise DavHttpError(416, "Range Not Satisfiable", headers=err_headers) from err
     if parsed is None:
         return 200, 0, total - 1, total
     first, last = parsed
-    headers["Content-Range"] = format_content_range(first, last, total)
+    headers[HttpHeader.CONTENT_RANGE] = format_content_range(first, last, total)
     return 206, first, last, last - first + 1
 
 
@@ -130,7 +140,9 @@ def _resolve_upload_length(
     request: web.Request,
 ) -> int | None:
     """Validate identity encoding and return declared upload length without buffering."""
-    content_encoding = request.headers.get("Content-Encoding", "").strip().lower()
+    content_encoding = (
+        request.headers.get(HttpHeader.CONTENT_ENCODING, "").strip().lower()
+    )
     if content_encoding not in ("", "identity"):
         # aiohttp auto-decompresses requests; reject encoded PUTs rather than losing encoding.
         raise DavHttpError(
@@ -193,14 +205,18 @@ class ResourceHandler:
             not_modified_headers = {
                 k: v
                 for k, v in headers.items()
-                if k.lower() not in ("content-type", "content-length")
+                if k.lower()
+                not in (
+                    HttpHeader.CONTENT_TYPE.lower(),
+                    HttpHeader.CONTENT_LENGTH.lower(),
+                )
             }
             return web.Response(status=304, headers=not_modified_headers)
 
         status, first, last, length = _resolve_byte_range(request, meta, headers)
         resp = web.StreamResponse(status=status, headers=headers)
         resp.content_length = length
-        if request.method == "HEAD" or length == 0:
+        if request.method == HttpMethod.HEAD or length == 0:
             await resp.prepare(request)
             await resp.write_eof()
             return resp
@@ -345,12 +361,12 @@ class ResourceHandler:
                     )
                 return web.Response(
                     status=204 if existing is not None else 201,
-                    headers={"ETag": format_etag(meta.etag)},
+                    headers={HttpHeader.ETAG: format_etag(meta.etag)},
                 )
 
     async def handle_put(self, request: web.Request) -> web.Response:
         """Stream a `PUT` upload with mid-stream `max_resource_size` enforcement."""
-        if "Content-Range" in request.headers:
+        if HttpHeader.CONTENT_RANGE in request.headers:
             raise DavHttpError(
                 400, "Bad Request: Content-Range is not supported on PUT"
             )
@@ -549,7 +565,7 @@ class ResourceHandler:
                     src_path,
                     dst_path,
                     is_collection=False,
-                    depth="0",
+                    depth=Depth.ZERO,
                     overwrite=overwrite,
                     src_meta=src_res,
                     dst_meta=dst_meta,
@@ -587,14 +603,14 @@ class ResourceHandler:
         try:
             return await self._handle_copymove(request, is_move=False)
         except DavHttpError as err:
-            raise err.with_header("Cache-Control", "no-store") from err
+            raise err.with_header(HttpHeader.CACHE_CONTROL, "no-store") from err
 
     async def handle_move(self, request: web.Request) -> web.Response:
         """Handle `MOVE` (RFC 4918 §9.9) for a single resource."""
         try:
             return await self._handle_copymove(request, is_move=True)
         except DavHttpError as err:
-            raise err.with_header("Cache-Control", "no-store") from err
+            raise err.with_header(HttpHeader.CACHE_CONTROL, "no-store") from err
 
     async def _check_proppatch_state(
         self, request: web.Request, path: ResourcePath
@@ -622,4 +638,4 @@ class ResourceHandler:
                     self.ctx, request, body_bytes, path, is_collection=False
                 )
         except DavHttpError as err:
-            raise err.with_header("Cache-Control", "no-cache") from err
+            raise err.with_header(HttpHeader.CACHE_CONTROL, "no-cache") from err

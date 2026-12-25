@@ -6,6 +6,7 @@ from aiohttp import web
 from aiohttp.typedefs import Handler, Middleware
 
 from icaldav.engine.freebusy import MAX_FREE_BUSY_INSTANCES
+from icaldav.protocol import WELL_KNOWN_CALDAV
 from icaldav.server.auth import HttpAuthConfig
 from icaldav.server.context import DEFAULT_MAX_RESOURCE_SIZE, ServerContext
 from icaldav.server.extensions import build_caldav_extensions
@@ -17,6 +18,7 @@ from icaldav.server.policy import CalDavPolicy
 from icaldav.store.principal import InMemoryPrincipalStore
 from icaldav.store.principal_types import PrincipalStore
 from icaldav.store.types import LocalStore
+from icaldav.webdav.protocol import HttpHeader, HttpMethod
 from icaldav.webdav.server.http import (
     DavHttpError,
     get_request_segments,
@@ -32,7 +34,10 @@ from icaldav.webdav.store.protocols import (
 )
 from icaldav.xml.report import DEFAULT_MAX_MULTIGET_HREFS
 
-_ALLOW_WELL_KNOWN = "OPTIONS, GET, HEAD, PROPFIND"
+_ALLOW_WELL_KNOWN = ", ".join(
+    (HttpMethod.OPTIONS, HttpMethod.GET, HttpMethod.HEAD, HttpMethod.PROPFIND)
+)
+_WELL_KNOWN_CALDAV_PATHS = (WELL_KNOWN_CALDAV, f"{WELL_KNOWN_CALDAV}/")
 
 
 def _normalize_owner_href(owner_href: str | None) -> str | None:
@@ -45,15 +50,15 @@ def _normalize_owner_href(owner_href: str | None) -> str | None:
 
 
 _INVALID_COLLECTION_CACHE_CONTROL: dict[str, str] = {
-    "MKCOL": "no-store",
-    "MKCALENDAR": "no-cache",
-    "COPY": "no-store",
-    "MOVE": "no-store",
+    HttpMethod.MKCOL: "no-store",
+    HttpMethod.MKCALENDAR: "no-cache",
+    HttpMethod.COPY: "no-store",
+    HttpMethod.MOVE: "no-store",
 }
 
 
 def _check_destination_segments(request: web.Request) -> None:
-    if request.method not in ("COPY", "MOVE"):
+    if request.method not in (HttpMethod.COPY, HttpMethod.MOVE):
         return
     try:
         dest_segments, _ = parse_destination_and_overwrite(request)
@@ -61,7 +66,7 @@ def _check_destination_segments(request: web.Request) -> None:
         return
     if not dest_segments:
         return
-    raw_dest = request.headers.get("Destination", "").strip()
+    raw_dest = request.headers.get(HttpHeader.DESTINATION, "").strip()
     dest_coll_segments = (
         dest_segments
         if (raw_dest.endswith("/") or len(dest_segments) == 1)
@@ -71,7 +76,7 @@ def _check_destination_segments(request: web.Request) -> None:
         raise DavHttpError(
             400,
             "Bad Request: Invalid destination collection path",
-            headers={"Cache-Control": "no-store"},
+            headers={HttpHeader.CACHE_CONTROL: "no-store"},
         )
 
 
@@ -84,7 +89,9 @@ def _validate_request_collection_segments(
     )
     if not all(is_valid_collection_segment(seg) for seg in coll_segments):
         cache_control = _INVALID_COLLECTION_CACHE_CONTROL.get(request.method)
-        headers = {"Cache-Control": cache_control} if cache_control else None
+        headers: dict[str, str] | None = (
+            {HttpHeader.CACHE_CONTROL: cache_control} if cache_control else None
+        )
         raise DavHttpError(400, "Bad Request: Invalid collection path", headers=headers)
     _check_destination_segments(request)
 
@@ -95,29 +102,29 @@ async def _handle_well_known_middleware_request(
     handler: Handler,
     segments: tuple[str, ...],
 ) -> web.StreamResponse:
-    if request.method == "MKCALENDAR":
+    if request.method == HttpMethod.MKCALENDAR:
         return await handler(request)
-    if request.method == "MKCOL":
+    if request.method == HttpMethod.MKCOL:
         try:
             await collection_handler.reject_well_known_create(
                 request, list(segments), is_calendar=False
             )
         except DavHttpError as err:
-            updated = err.with_header("Cache-Control", "no-store")
+            updated = err.with_header(HttpHeader.CACHE_CONTROL, "no-store")
             if err.status == 405:
-                updated = updated.with_header("Allow", _ALLOW_WELL_KNOWN)
+                updated = updated.with_header(HttpHeader.ALLOW, _ALLOW_WELL_KNOWN)
             raise updated from err
     if segments == (".well-known", "caldav") and request.method in (
-        "GET",
-        "HEAD",
-        "OPTIONS",
-        "PROPFIND",
+        HttpMethod.GET,
+        HttpMethod.HEAD,
+        HttpMethod.OPTIONS,
+        HttpMethod.PROPFIND,
     ):
         return await handle_well_known(request)
     return web.Response(
         status=405,
         text="Method Not Allowed",
-        headers={"Allow": _ALLOW_WELL_KNOWN},
+        headers={HttpHeader.ALLOW: _ALLOW_WELL_KNOWN},
     )
 
 
@@ -129,13 +136,14 @@ def _create_caldav_path_middleware(collection_handler: CollectionHandler) -> Mid
         request: web.Request, handler: Handler
     ) -> web.StreamResponse:
         if isinstance(request.match_info.http_exception, web.HTTPException):
-            if isinstance(
-                request.match_info.http_exception, web.HTTPMethodNotAllowed
-            ) and request.path in ("/.well-known/caldav", "/.well-known/caldav/"):
+            if (
+                isinstance(request.match_info.http_exception, web.HTTPMethodNotAllowed)
+                and request.path in _WELL_KNOWN_CALDAV_PATHS
+            ):
                 return web.Response(
                     status=405,
                     text="Method Not Allowed",
-                    headers={"Allow": _ALLOW_WELL_KNOWN},
+                    headers={HttpHeader.ALLOW: _ALLOW_WELL_KNOWN},
                 )
             return await handler(request)
         segments = get_request_segments(request)
@@ -247,11 +255,13 @@ class CalDavRouter:
         # Run after WebDavRouter's error, auth, and path-validation middlewares.
         app.middlewares.append(_create_caldav_path_middleware(self.collection_handler))
         app.router.add_route(
-            "MKCALENDAR", "/{tail:.*}", self.collection_handler.handle_mkcalendar
+            HttpMethod.MKCALENDAR,
+            "/{tail:.*}",
+            self.collection_handler.handle_mkcalendar,
         )
-        for wk_path in ("/.well-known/caldav", "/.well-known/caldav/"):
+        for wk_path in _WELL_KNOWN_CALDAV_PATHS:
             app.router.add_get(wk_path, handle_well_known)
-            app.router.add_route("PROPFIND", wk_path, handle_well_known)
+            app.router.add_route(HttpMethod.PROPFIND, wk_path, handle_well_known)
         return app
 
 

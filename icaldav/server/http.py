@@ -5,7 +5,7 @@ from __future__ import annotations
 from aiohttp import web
 
 from icaldav.engine.models import ReportMultiStatus
-from icaldav.protocol import CALDAV, CalDavProp
+from icaldav.protocol import CALDAV, CalDavError
 from icaldav.webdav.engine.models import WebDavMultiStatus
 from icaldav.webdav.protocol import decode_wire_path_segments
 from icaldav.webdav.server.http import (
@@ -81,7 +81,7 @@ def parse_collection_segments(raw_path: str) -> list[str] | None:
 
 def max_resource_size_error() -> DavHttpError:
     """Return RFC 4791 §5.3.2.1 403 `<D:error><C:max-resource-size/></D:error>`."""
-    return DavHttpError.from_dav_error(CALDAV, CalDavProp.MAX_RESOURCE_SIZE)
+    return DavHttpError.from_dav_error(CALDAV, CalDavError.MAX_RESOURCE_SIZE)
 
 
 __all__ = [

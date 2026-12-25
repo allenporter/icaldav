@@ -9,7 +9,7 @@ from aiohttp import web
 from icaldav.webdav.engine.models import PropfindMode, PropfindQuery
 from icaldav.webdav.engine.property_specs import required_privileges_for_propfind
 from icaldav.webdav.engine.propfind import PropfindDeps, evaluate_webdav_propfind
-from icaldav.webdav.protocol import DAV, DavPrivilege
+from icaldav.webdav.protocol import DAV, DavError, DavPrivilege, Depth
 from icaldav.webdav.server.access import (
     canonical_target_href,
     check_privileges,
@@ -83,9 +83,11 @@ class PropfindHandler:
         except ValueError as err:
             return web.Response(status=400, text=str(err))
         depth_str = parse_depth_header(request, default=default_depth)
-        if depth_str == "infinity" and not self.ctx.policy.allow_propfind_infinity:
-            raise DavHttpError.from_dav_error(DAV, "propfind-finite-depth", status=403)
-        depth = 0 if depth_str == "0" else 1
+        if depth_str == Depth.INFINITY and not self.ctx.policy.allow_propfind_infinity:
+            raise DavHttpError.from_dav_error(
+                DAV, DavError.PROPFIND_FINITE_DEPTH, status=403
+            )
+        depth = 0 if depth_str == Depth.ZERO else 1
         required_privs = required_privileges_for_propfind(
             propfind_req, self.ctx.property_specs
         )
@@ -154,17 +156,17 @@ class PropfindHandler:
     async def handle_root(self, request: web.Request) -> web.Response:
         """Handle `PROPFIND` for `'/'` and principal endpoints (default `Depth: 0`)."""
         return await self._execute_propfind(
-            request, canonical_target_href(request), default_depth="0"
+            request, canonical_target_href(request), default_depth=Depth.ZERO
         )
 
     async def handle_collection(self, request: web.Request) -> web.Response:
         """Handle `PROPFIND` for a collection (default `Depth: 1`)."""
         return await self._execute_propfind(
-            request, canonical_target_href(request), default_depth="1"
+            request, canonical_target_href(request), default_depth=Depth.ONE
         )
 
     async def handle_resource(self, request: web.Request) -> web.Response:
         """Handle `PROPFIND` for a single resource (default `Depth: 0`)."""
         return await self._execute_propfind(
-            request, canonical_target_href(request), default_depth="0"
+            request, canonical_target_href(request), default_depth=Depth.ZERO
         )

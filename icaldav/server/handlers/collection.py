@@ -7,7 +7,7 @@ from typing import NoReturn
 from aiohttp import web
 
 from icaldav.engine.proppatch import validate_calendar_collection_props
-from icaldav.protocol import CALDAV, CalDavProp
+from icaldav.protocol import CALDAV, CalDavError, CalDavProp
 from icaldav.server.access import check_privileges
 from icaldav.server.collections import (
     check_bind_on_parent,
@@ -22,7 +22,7 @@ from icaldav.server.http import (
     xml_response,
 )
 from icaldav.store.types import CollectionKind
-from icaldav.webdav.protocol import DAV, DavPrivilege
+from icaldav.webdav.protocol import DAV, DavError, DavPrivilege, HttpHeader, HttpMethod
 from icaldav.webdav.server.context import WebDavContext
 from icaldav.webdav.server.locks import (
     collect_locks_for_paths,
@@ -37,13 +37,51 @@ from icaldav.xml.proppatch import (
     parse_supported_calendar_component_set,
 )
 
-_NO_CACHE = {"Cache-Control": "no-cache"}
-_ALLOW_ROOT_OR_PRINCIPAL = "OPTIONS, PROPFIND, REPORT, ACL, LOCK, UNLOCK"
-_ALLOW_WELL_KNOWN = "OPTIONS, GET, HEAD, PROPFIND"
-_ALLOW_COLLECTION = (
-    "OPTIONS, DELETE, PROPFIND, PROPPATCH, COPY, MOVE, REPORT, ACL, LOCK, UNLOCK"
+_NO_CACHE: dict[str, str] = {HttpHeader.CACHE_CONTROL: "no-cache"}
+_ALLOW_ROOT_OR_PRINCIPAL = ", ".join(
+    (
+        HttpMethod.OPTIONS,
+        HttpMethod.PROPFIND,
+        HttpMethod.REPORT,
+        HttpMethod.ACL,
+        HttpMethod.LOCK,
+        HttpMethod.UNLOCK,
+    )
 )
-_ALLOW_RESOURCE = "OPTIONS, GET, HEAD, PUT, DELETE, PROPFIND, PROPPATCH, COPY, MOVE, REPORT, ACL, LOCK, UNLOCK"
+_ALLOW_WELL_KNOWN = ", ".join(
+    (HttpMethod.OPTIONS, HttpMethod.GET, HttpMethod.HEAD, HttpMethod.PROPFIND)
+)
+_ALLOW_COLLECTION = ", ".join(
+    (
+        HttpMethod.OPTIONS,
+        HttpMethod.DELETE,
+        HttpMethod.PROPFIND,
+        HttpMethod.PROPPATCH,
+        HttpMethod.COPY,
+        HttpMethod.MOVE,
+        HttpMethod.REPORT,
+        HttpMethod.ACL,
+        HttpMethod.LOCK,
+        HttpMethod.UNLOCK,
+    )
+)
+_ALLOW_RESOURCE = ", ".join(
+    (
+        HttpMethod.OPTIONS,
+        HttpMethod.GET,
+        HttpMethod.HEAD,
+        HttpMethod.PUT,
+        HttpMethod.DELETE,
+        HttpMethod.PROPFIND,
+        HttpMethod.PROPPATCH,
+        HttpMethod.COPY,
+        HttpMethod.MOVE,
+        HttpMethod.REPORT,
+        HttpMethod.ACL,
+        HttpMethod.LOCK,
+        HttpMethod.UNLOCK,
+    )
+)
 _BIND_PRIV = PropertyTag(DAV, DavPrivilege.BIND)
 _SUPPORTED_COMPONENT_SET_TAG = PropertyTag(
     CALDAV, CalDavProp.SUPPORTED_CALENDAR_COMPONENT_SET
@@ -52,19 +90,19 @@ _SUPPORTED_COMPONENT_SET_TAG = PropertyTag(
 
 def _resource_must_be_null_error(allow: str) -> DavHttpError:
     return DavHttpError.from_dav_error(
-        DAV, "resource-must-be-null", status=405
-    ).with_header("Allow", allow)
+        DAV, DavError.RESOURCE_MUST_BE_NULL, status=405
+    ).with_header(HttpHeader.ALLOW, allow)
 
 
 def _mapped_target_error(allow: str, text: str, *, is_calendar: bool) -> DavHttpError:
     if is_calendar:
         return _resource_must_be_null_error(allow)
-    return DavHttpError(405, text, headers={"Allow": allow})
+    return DavHttpError(405, text, headers={HttpHeader.ALLOW: allow})
 
 
 def _calendar_location_not_ok_error() -> DavHttpError:
     return DavHttpError.from_dav_error(
-        CALDAV, "calendar-collection-location-ok", status=403
+        CALDAV, CalDavError.CALENDAR_COLLECTION_LOCATION_OK, status=403
     )
 
 
@@ -215,4 +253,4 @@ class CollectionHandler:
                         await self.ctx.store.set_properties(coll, set_props, [])
                     return web.Response(status=201, headers=_NO_CACHE)
         except DavHttpError as err:
-            raise err.with_header("Cache-Control", "no-cache") from err
+            raise err.with_header(HttpHeader.CACHE_CONTROL, "no-cache") from err

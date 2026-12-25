@@ -14,7 +14,13 @@ from icaldav.webdav.engine.if_header import (
 )
 from icaldav.webdav.engine.if_header import evaluate_if_header as _evaluate_parsed_if
 from icaldav.webdav.engine.lock import check_write_locks
-from icaldav.webdav.protocol import DAV, DavPrivilege, format_etag
+from icaldav.webdav.protocol import (
+    DAV,
+    DavPrivilege,
+    HttpHeader,
+    MediaType,
+    format_etag,
+)
 from icaldav.webdav.server.access import (
     check_privileges,
     current_user,
@@ -142,7 +148,7 @@ async def evaluate_if_header(
 ) -> ParsedIfHeader | None:
     """Parse and evaluate an optional RFC 4918 §10.4 `If` request header."""
     try:
-        parsed = parse_if_header(request.headers.getall("If", []))
+        parsed = parse_if_header(request.headers.getall(HttpHeader.IF, []))
     except ValueError as err:
         raise DavHttpError(400, f"Bad Request: {err}") from err
     if parsed is None:
@@ -229,7 +235,7 @@ def enforce_write_locks(
         raise DavHttpError(
             423,
             body=build_lock_token_submitted_xml(missing),
-            content_type="application/xml",
+            content_type=MediaType.XML,
         )
     if non_creator:
         raise DavHttpError(403, "Forbidden: Only the lock creator may use this lock")

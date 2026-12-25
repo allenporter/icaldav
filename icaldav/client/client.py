@@ -26,11 +26,23 @@ from icaldav.client import discovery as _discovery
 from icaldav.client.discovery import CalendarInfo
 from icaldav.client.exceptions import CALDAV_ERROR_CLASSES
 from icaldav.engine.models import ReportResource
+from icaldav.protocol import (
+    CALENDAR_CONTENT_TYPE,
+    DEFAULT_CALENDAR_CONTENT_TYPE,
+    ICalComponent,
+)
 from icaldav.webdav.client.auth import AuthProvider
 from icaldav.webdav.client.client import WebDavClient
 from icaldav.webdav.client.transport import (
     DEFAULT_MAX_XML_RESPONSE_BYTES,
     RetryPolicy,
+)
+from icaldav.webdav.protocol import (
+    DavProp,
+    Depth,
+    HttpHeader,
+    HttpMethod,
+    MediaType,
 )
 from icaldav.webdav.store.types import PropertyTag
 from icaldav.webdav.xml.codec import unquote_etag
@@ -136,12 +148,14 @@ class CalDavClient:
 
     async def get_resource(self, url: str) -> tuple[str, str]:
         """Fetch raw iCalendar content and ETag from a calendar resource URL via HTTP GET."""
-        headers = {"Accept": "text/calendar, text/plain, */*"}
+        headers: dict[str, str] = {
+            HttpHeader.ACCEPT: f"{CALENDAR_CONTENT_TYPE}, {MediaType.TEXT_PLAIN}, */*"
+        }
         async with self.webdav.request(
-            "GET", url, headers=headers, expected_status=200
+            HttpMethod.GET, url, headers=headers, expected_status=200
         ) as resp:
             ics_text = await resp.text()
-            return ics_text, unquote_etag(resp.headers.get("ETag", ""))
+            return ics_text, unquote_etag(resp.headers.get(HttpHeader.ETAG, ""))
 
     async def put_resource(
         self,
@@ -155,7 +169,7 @@ class CalDavClient:
         return await self.webdav.put_stream(
             url,
             ics_content.encode("utf-8"),
-            content_type="text/calendar; charset=utf-8",
+            content_type=DEFAULT_CALENDAR_CONTENT_TYPE,
             etag=etag,
             if_header=if_header,
         )
@@ -219,7 +233,7 @@ class CalDavClient:
     async def calendar_query(
         self,
         url: str,
-        component: str = "VEVENT",
+        component: str = ICalComponent.VEVENT,
         time_start: str | None = None,
         time_end: str | None = None,
     ) -> list[ReportResource]:
@@ -228,7 +242,7 @@ class CalDavClient:
             component=component, time_start=time_start, time_end=time_end
         )
         content, _ = await self.webdav.xml_request(
-            "REPORT", url, body, headers={"Depth": "1"}
+            HttpMethod.REPORT, url, body, headers={HttpHeader.DEPTH: Depth.ONE}
         )
         return parse_report_response(content)
 
@@ -239,7 +253,7 @@ class CalDavClient:
     ) -> list[ReportResource]:
         """Perform a CalDAV calendar-multiget REPORT to batch-fetch resources by href."""
         body = build_calendar_multiget_xml(hrefs=hrefs)
-        content, _ = await self.webdav.xml_request("REPORT", url, body)
+        content, _ = await self.webdav.xml_request(HttpMethod.REPORT, url, body)
         return parse_report_response(content)
 
     async def free_busy_query(
@@ -248,16 +262,16 @@ class CalDavClient:
         time_start: str,
         time_end: str,
         *,
-        depth: str = "1",
+        depth: str = Depth.ONE,
     ) -> str:
         """Perform a CalDAV free-busy-query REPORT to retrieve VFREEBUSY data over a time range."""
         body = build_free_busy_query_xml(time_start=time_start, time_end=time_end)
-        headers = {
-            "Content-Type": "application/xml; charset=utf-8",
-            "Depth": depth,
+        headers: dict[str, str] = {
+            HttpHeader.CONTENT_TYPE: MediaType.XML_UTF8,
+            HttpHeader.DEPTH: depth,
         }
         async with self.webdav.request(
-            "REPORT", url, data=body, headers=headers, expected_status=200
+            HttpMethod.REPORT, url, data=body, headers=headers, expected_status=200
         ) as resp:
             return await resp.text()
 
@@ -265,7 +279,7 @@ class CalDavClient:
         self,
         url: str = "/",
         match: str = "",
-        prop_tag: str = "displayname",
+        prop_tag: str = DavProp.DISPLAYNAME,
     ) -> list[PropfindItem]:
         """Perform a WebDAV principal-property-search REPORT returning CalDAV `PropfindItem` entries."""
         items = await self.webdav.principal_property_search(

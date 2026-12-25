@@ -32,6 +32,14 @@ from icaldav.webdav.client.transport import (
     WebDavTransport,
     apply_precondition_headers,
 )
+from icaldav.webdav.protocol import (
+    Depth,
+    HttpHeader,
+    HttpMethod,
+    LockScope,
+    MediaType,
+    Overwrite,
+)
 from icaldav.webdav.store.types import PropertyTag
 from icaldav.webdav.xml.codec import parse_clark_tag, unquote_etag
 from icaldav.webdav.xml.namespaces import DAV, DavProp
@@ -108,7 +116,7 @@ class WebDavClient(WebDavTransport):
         )
         body = build_propfind_xml(prop_tags)
         content, _ = await self.xml_request(
-            "PROPFIND", url, body, headers={"Depth": str(depth)}
+            HttpMethod.PROPFIND, url, body, headers={HttpHeader.DEPTH: str(depth)}
         )
         return parse_multistatus_xml(content, extra_href_set_props=extra_href_set_props)
 
@@ -125,7 +133,9 @@ class WebDavClient(WebDavTransport):
         body = build_proppatch_xml(set_props=set_props, remove_props=remove_props)
         headers: dict[str, str] = {}
         apply_precondition_headers(headers, etag=etag, if_header=if_header)
-        content, _ = await self.xml_request("PROPPATCH", url, body, headers=headers)
+        content, _ = await self.xml_request(
+            HttpMethod.PROPPATCH, url, body, headers=headers
+        )
         return parse_proppatch_response(content)
 
     async def mkcol(
@@ -143,10 +153,10 @@ class WebDavClient(WebDavTransport):
         """
         headers: dict[str, str] = {}
         if content_type is not None:
-            headers["Content-Type"] = content_type
+            headers[HttpHeader.CONTENT_TYPE] = content_type
         apply_precondition_headers(headers, if_header=if_header)
         async with self.request(
-            "MKCOL",
+            HttpMethod.MKCOL,
             url,
             data=body,
             headers=headers,
@@ -176,26 +186,30 @@ class WebDavClient(WebDavTransport):
             _format_range_header(byte_range) if byte_range is not None else None
         )
         if range_header is not None:
-            req_headers = {k: v for k, v in req_headers.items() if k.lower() != "range"}
-            req_headers["Range"] = range_header
+            req_headers = {
+                k: v
+                for k, v in req_headers.items()
+                if k.lower() != HttpHeader.RANGE.lower()
+            }
+            req_headers[HttpHeader.RANGE] = range_header
             expected = _GET_RANGE_STATUSES
-        elif any(k.lower() == "range" for k in req_headers):
+        elif any(k.lower() == HttpHeader.RANGE.lower() for k in req_headers):
             expected = _GET_RANGE_STATUSES
         else:
             expected = _GET_OK_STATUSES
 
         async with self.request(
-            "GET",
+            HttpMethod.GET,
             url,
             headers=req_headers,
             expected_status=expected,
         ) as resp:
             yield WebDavStreamResponse(
                 status=resp.status,
-                etag=unquote_etag(resp.headers.get("ETag", "")),
+                etag=unquote_etag(resp.headers.get(HttpHeader.ETAG, "")),
                 content_type=resp.content_type,
                 content_length=resp.content_length,
-                content_range=resp.headers.get("Content-Range"),
+                content_range=resp.headers.get(HttpHeader.CONTENT_RANGE),
                 charset=resp.charset,
                 stream=resp.content.iter_chunked(READ_CHUNK_SIZE),
             )
@@ -227,15 +241,17 @@ class WebDavClient(WebDavTransport):
                 )
         req_headers = dict(headers) if headers else {}
         if content_type is not None:
-            req_headers["Content-Type"] = content_type
-        elif not any(k.lower() == "content-type" for k in req_headers):
-            req_headers["Content-Type"] = "application/octet-stream"
+            req_headers[HttpHeader.CONTENT_TYPE] = content_type
+        elif not any(k.lower() == HttpHeader.CONTENT_TYPE.lower() for k in req_headers):
+            req_headers[HttpHeader.CONTENT_TYPE] = MediaType.OCTET_STREAM
         if content_length is not None:
-            req_headers["Content-Length"] = str(content_length)
+            req_headers[HttpHeader.CONTENT_LENGTH] = str(content_length)
         apply_precondition_headers(req_headers, etag=etag, if_header=if_header)
 
-        async with self.request("PUT", url, data=data, headers=req_headers) as resp:
-            return unquote_etag(resp.headers.get("ETag", ""))
+        async with self.request(
+            HttpMethod.PUT, url, data=data, headers=req_headers
+        ) as resp:
+            return unquote_etag(resp.headers.get(HttpHeader.ETAG, ""))
 
     async def delete_resource(
         self,
@@ -247,7 +263,7 @@ class WebDavClient(WebDavTransport):
         """Delete a resource or collection via HTTP DELETE (RFC 4918 §9.6)."""
         headers: dict[str, str] = {}
         apply_precondition_headers(headers, etag=etag, if_header=if_header)
-        async with self.request("DELETE", url, headers=headers):
+        async with self.request(HttpMethod.DELETE, url, headers=headers):
             pass
 
     async def _copy_or_move(
@@ -259,9 +275,9 @@ class WebDavClient(WebDavTransport):
         etag: str | None,
         if_header: str | None,
     ) -> int:
-        headers = {
-            "Destination": destination,
-            "Overwrite": "T" if overwrite else "F",
+        headers: dict[str, str] = {
+            HttpHeader.DESTINATION: destination,
+            HttpHeader.OVERWRITE: Overwrite.TRUE if overwrite else Overwrite.FALSE,
         }
         apply_precondition_headers(headers, etag=etag, if_header=if_header)
         async with self.request(method, url, headers=headers) as resp:
@@ -282,7 +298,7 @@ class WebDavClient(WebDavTransport):
         destination URI (`<destination> (<token>)`).
         """
         return await self._copy_or_move(
-            "COPY", url, destination, overwrite, etag, if_header
+            HttpMethod.COPY, url, destination, overwrite, etag, if_header
         )
 
     async def move_resource(
@@ -300,15 +316,15 @@ class WebDavClient(WebDavTransport):
         destination URI (`<destination> (<token>)`).
         """
         return await self._copy_or_move(
-            "MOVE", url, destination, overwrite, etag, if_header
+            HttpMethod.MOVE, url, destination, overwrite, etag, if_header
         )
 
     async def lock(
         self,
         url: str,
         *,
-        scope: str = "exclusive",
-        depth: str = "infinity",
+        scope: str = LockScope.EXCLUSIVE,
+        depth: str = Depth.INFINITY,
         timeout: str | None = None,
         owner: str | None = None,
         if_header: str | None = None,
@@ -342,7 +358,7 @@ class WebDavClient(WebDavTransport):
         self,
         url: str = "/",
         match: str = "",
-        prop_tag: str = "displayname",
+        prop_tag: str = DavProp.DISPLAYNAME,
         *,
         extra_href_set_props: AbstractSet[str] = frozenset(),
     ) -> list[PropfindItem]:
@@ -350,7 +366,9 @@ class WebDavClient(WebDavTransport):
         body = build_principal_property_search_xml(
             match=match, prop_tag=parse_clark_tag(prop_tag, default_ns=DAV)
         )
-        content, _ = await self.xml_request("REPORT", url, body, headers={"Depth": "0"})
+        content, _ = await self.xml_request(
+            HttpMethod.REPORT, url, body, headers={HttpHeader.DEPTH: Depth.ZERO}
+        )
         return parse_multistatus_xml(content, extra_href_set_props=extra_href_set_props)
 
     async def _sync_collection_page(
@@ -366,10 +384,10 @@ class WebDavClient(WebDavTransport):
             sync_token=sync_token or "", limit=limit, props=props
         )
         content, final_url = await self.xml_request(
-            "REPORT",
+            HttpMethod.REPORT,
             url,
             body,
-            headers={"Depth": "0"},
+            headers={HttpHeader.DEPTH: Depth.ZERO},
         )
         return parse_sync_collection_page(content, collection_url=final_url)
 

@@ -10,6 +10,7 @@ import aiohttp
 from icaldav.webdav.client.auth.models import AuthMethod, AuthScheme
 from icaldav.webdav.client.auth.oauth.config import discover_oauth_config
 from icaldav.webdav.client.exceptions import parse_www_authenticate
+from icaldav.webdav.protocol import Depth, HttpHeader, HttpMethod, MediaType
 from icaldav.webdav.store.types import PropertyTag
 from icaldav.webdav.xml.namespaces import DAV, DavProp
 from icaldav.webdav.xml.propfind import build_propfind_xml
@@ -34,12 +35,17 @@ async def probe_auth(url: str) -> list[AuthMethod]:
     parsed_url = urlparse(url)
     hostname = parsed_url.hostname or ""
     body = build_propfind_xml([PropertyTag(DAV, DavProp.RESOURCETYPE)])
-    headers = {"Depth": "0", "Content-Type": "application/xml; charset=utf-8"}
+    headers: dict[str, str] = {
+        HttpHeader.DEPTH: Depth.ZERO,
+        HttpHeader.CONTENT_TYPE: MediaType.XML_UTF8,
+    }
 
     try:
         async with (
             aiohttp.ClientSession() as session,
-            session.request("PROPFIND", url, data=body, headers=headers) as resp,
+            session.request(
+                HttpMethod.PROPFIND, url, data=body, headers=headers
+            ) as resp,
         ):
             if 200 <= resp.status < 300:
                 return [AuthMethod(scheme=AuthScheme.NONE)]
@@ -48,7 +54,7 @@ async def probe_auth(url: str) -> list[AuthMethod]:
                 return [AuthMethod(scheme=AuthScheme.UNKNOWN)]
 
             parsed_challenges = parse_www_authenticate(
-                resp.headers.getall("WWW-Authenticate", [])
+                resp.headers.getall(HttpHeader.WWW_AUTHENTICATE, [])
             )
             challenges = [
                 (challenge.scheme, challenge.params.get("realm"))

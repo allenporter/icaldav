@@ -10,6 +10,7 @@ import aiohttp
 
 from icaldav.client.auth import (
     AuthProfile,
+    AuthScheme,
     AuthStore,
     OAuthConfig,
     authorize_url,
@@ -195,7 +196,7 @@ async def _discover_oauth_config(args: argparse.Namespace) -> OAuthConfig | None
         return None
 
     oauth_method = next(
-        (m for m in methods if m.scheme == "oauth" and m.oauth_config), None
+        (m for m in methods if m.scheme == AuthScheme.OAUTH and m.oauth_config), None
     )
     if not oauth_method or not oauth_method.oauth_config:
         discovered = ", ".join(m.scheme for m in methods)

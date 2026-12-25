@@ -58,6 +58,7 @@ from icaldav.webdav.protocol import (
     DAV,
     DavPrivilege,
     DavProp,
+    Depth,
     decode_plain_text_property_value,
 )
 from icaldav.webdav.store.types import CollectionPath, PropertyTag, ResourcePath
@@ -170,7 +171,7 @@ async def evaluate_calendar_query(
             else None
         )
     )
-    if depth == "0":
+    if depth == Depth.ZERO:
         return WebDavMultiStatus(responses=[])
 
     all_resources = (
@@ -257,7 +258,7 @@ async def evaluate_free_busy_query(
 ) -> str:
     """Evaluate a CALDAV:free-busy-query REPORT against a collection (RFC 4791 §7.10)."""
     parse_time_range(query.time_range, require_both=True, max_span=MAX_EXPANSION_RANGE)
-    if depth == "0":
+    if depth == Depth.ZERO:
         return build_free_busy_calendar((), query.time_range)
 
     target_resources = (

@@ -11,6 +11,7 @@ from icaldav.engine.calendar_data import (
     CalendarPropSpec,
 )
 from icaldav.engine.filter import TimeRange
+from icaldav.protocol import CalDavAttr, CalDavBool
 from icaldav.webdav.store.types import PropertyTag
 from icaldav.webdav.xml.codec import (
     assert_element_only,
@@ -43,8 +44,8 @@ def _assert_empty_data_elem(elem: ET.Element, label: str) -> None:
 
 def _parse_required_data_range(elem: ET.Element, label: str) -> TimeRange:
     _assert_empty_data_elem(elem, label)
-    start = (elem.get("start") or "").strip()
-    end = (elem.get("end") or "").strip()
+    start = (elem.get(CalDavAttr.START) or "").strip()
+    end = (elem.get(CalDavAttr.END) or "").strip()
     if not start or not end:
         raise ValueError(f"{label} requires non-empty 'start' and 'end' attributes")
     return TimeRange(start=start, end=end)
@@ -52,15 +53,15 @@ def _parse_required_data_range(elem: ET.Element, label: str) -> TimeRange:
 
 def _parse_calendar_prop_spec(elem: ET.Element) -> CalendarPropSpec:
     _assert_empty_data_elem(elem, "CALDAV:prop")
-    name = (elem.get("name") or "").strip()
+    name = (elem.get(CalDavAttr.NAME) or "").strip()
     if not name:
         raise ValueError("CALDAV:prop missing required 'name' attribute")
-    novalue_raw = elem.get("novalue", "no")
-    if novalue_raw not in ("yes", "no"):
+    novalue_raw = elem.get(CalDavAttr.NOVALUE, CalDavBool.NO)
+    if novalue_raw not in (CalDavBool.YES, CalDavBool.NO):
         raise ValueError(
             f"CALDAV:prop novalue must be 'yes' or 'no', got {novalue_raw!r}"
         )
-    return CalendarPropSpec(name=name, novalue=(novalue_raw == "yes"))
+    return CalendarPropSpec(name=name, novalue=(novalue_raw == CalDavBool.YES))
 
 
 @dataclass
@@ -214,7 +215,7 @@ def _parse_calendar_comp_builder(
         )
     _count_data_node(node_count)
     assert_element_only(elem, "CALDAV:comp")
-    name = (elem.get("name") or "").strip()
+    name = (elem.get(CalDavAttr.NAME) or "").strip()
     if not name:
         raise ValueError("CALDAV:comp missing required 'name' attribute")
     builder = _CompSpecBuilder(name=name)

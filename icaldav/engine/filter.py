@@ -64,6 +64,7 @@ from icaldav.engine.time_range import (
     snapshot_component,
     to_utc,
 )
+from icaldav.protocol import ICalComponent, ICalParam, ICalProp
 
 __all__ = [
     "Collation",
@@ -86,13 +87,20 @@ __all__ = [
 ]
 
 # Direct VCALENDAR children with component-level time-range tables; VALARM is nested under VEVENT/VTODO.
-_TIME_RANGE_COMPONENTS = frozenset({"VEVENT", "VTODO", "VJOURNAL", "VFREEBUSY"})
+_TIME_RANGE_COMPONENTS = frozenset(
+    {
+        ICalComponent.VEVENT,
+        ICalComponent.VTODO,
+        ICalComponent.VJOURNAL,
+        ICalComponent.VFREEBUSY,
+    }
+)
 _CALENDAR_COMP_ATTRS: dict[str, str] = {
-    "VEVENT": "events",
-    "VTODO": "todos",
-    "VJOURNAL": "journal",
-    "VFREEBUSY": "freebusy",
-    "VTIMEZONE": "timezones",
+    ICalComponent.VEVENT: "events",
+    ICalComponent.VTODO: "todos",
+    ICalComponent.VJOURNAL: "journal",
+    ICalComponent.VFREEBUSY: "freebusy",
+    ICalComponent.VTIMEZONE: "timezones",
 }
 _ASCII_LOWER = str.maketrans(
     string.ascii_uppercase,
@@ -185,7 +193,7 @@ class _EvalContext:
 def _prop_effective_tz(prop: ParsedProperty, ctx: _EvalContext) -> tzinfo:
     """Resolve a property's timezone from TZID (ZoneInfo, then embedded VTIMEZONE) or `default_tz`."""
     for param in prop.params or []:
-        if param.name.upper() == "TZID" and param.values:
+        if param.name.upper() == ICalParam.TZID and param.values:
             tzid = str(param.values[0])
             # Match ical's native-TZID precedence so prop-filter and comp-filter agree.
             try:
@@ -245,14 +253,14 @@ def _effective_end_time(
 ) -> date | datetime | None:
     """Return RFC 4791 §9.9 effective DTEND/DUE (`DTSTART + DURATION`) when absent."""
     if (
-        prop_name == "DTEND"
+        prop_name == ICalProp.DTEND
         and isinstance(model, Event)
         and model.dtstart is not None
         and model.duration is not None
     ):
         return model.dtstart + model.duration
     if (
-        prop_name == "DUE"
+        prop_name == ICalProp.DUE
         and isinstance(model, Todo)
         and model.dtstart is not None
         and model.duration is not None
@@ -360,7 +368,7 @@ def _matches_child_time_range(
     """Evaluate a child CompFilter's time-range across VALARM or direct VCALENDAR children."""
     assert comp_filter.time_range is not None
     start_dt, end_dt = ctx.comp_ranges[comp_filter.time_range]
-    if target == "VALARM":
+    if target == ICalComponent.VALARM:
         if parent_comp is None:
             return False
         return matches_valarm_time_range(
@@ -419,7 +427,8 @@ def _matches_comp_candidate(
     target = comp_filter.name.upper()
     child_parent_comp = (
         (target, candidate_idx, expected_count)
-        if parent is ctx.root_comp and target in {"VEVENT", "VTODO"}
+        if parent is ctx.root_comp
+        and target in {ICalComponent.VEVENT, ICalComponent.VTODO}
         else None
     )
     if not all(
@@ -506,7 +515,10 @@ def matches_comp_filter(
         InvalidFilterError: If any `time-range` in `comp_filter` violates RFC 4791 §9.9.
         ExpansionLimitError: If any bounded `comp-filter` `time-range` exceeds `MAX_EXPANSION_RANGE`.
     """
-    if comp_filter.name.upper() != "VCALENDAR" or comp_filter.is_not_defined:
+    if (
+        comp_filter.name.upper() != ICalComponent.VCALENDAR
+        or comp_filter.is_not_defined
+    ):
         return False
 
     comp_ranges: dict[TimeRange, tuple[datetime, datetime]] = {}
@@ -517,7 +529,7 @@ def matches_comp_filter(
         parsed = parse_content(ics_data)
     except (CalendarError, ValueError):
         return False
-    if not parsed or parsed[0].name.upper() != "VCALENDAR":
+    if not parsed or parsed[0].name.upper() != ICalComponent.VCALENDAR:
         return False
 
     ctx = _EvalContext(

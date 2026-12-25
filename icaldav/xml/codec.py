@@ -5,6 +5,8 @@ from __future__ import annotations
 import xml.etree.ElementTree as ET
 
 from icaldav.protocol import (
+    CalDavAttr,
+    CalDavDataTag,
     register_supported_calendar_component_set_decoder,
 )
 from icaldav.webdav.xml.codec import (
@@ -16,7 +18,7 @@ from icaldav.webdav.xml.codec import (
 from icaldav.webdav.xml.namespaces import XML_LANG, qname
 from icaldav.xml.namespaces import CALDAV, CalDavProp
 
-_CALDAV_COMP = qname(CALDAV, "comp")
+_CALDAV_COMP = qname(CALDAV, CalDavDataTag.COMP)
 _CALDAV_SUPPORTED_COMPONENT_SET = qname(
     CALDAV, CalDavProp.SUPPORTED_CALENDAR_COMPONENT_SET
 )
@@ -29,9 +31,9 @@ def _parse_comp_name(child: ET.Element) -> str:
             f"Expected {_CALDAV_COMP} inside CALDAV:supported-calendar-component-set, got {child.tag!r}"
         )
     assert_empty_element(child, "CALDAV:comp")
-    if set(child.attrib) != {"name"}:
+    if set(child.attrib) != {CalDavAttr.NAME}:
         raise ValueError("CALDAV:comp must specify only a name attribute")
-    raw_name = child.attrib["name"]
+    raw_name = child.attrib[CalDavAttr.NAME]
     # Require ASCII before uppercasing so non-ASCII lookalikes (e.g. U+017F) do not fold.
     if not raw_name or not raw_name.isascii() or raw_name != raw_name.strip():
         raise ValueError(f"Invalid CALDAV:comp name attribute: {raw_name!r}")

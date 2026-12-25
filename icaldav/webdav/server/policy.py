@@ -13,6 +13,7 @@ from icaldav.webdav.engine.property_specs import (
     validate_webdav_proppatch,
 )
 from icaldav.webdav.engine.propfind import SupportedReportsResolver
+from icaldav.webdav.protocol import HttpHeader
 from icaldav.webdav.server.context import WebDavContext
 from icaldav.webdav.server.http import DavHttpError
 from icaldav.webdav.store.types import (
@@ -168,7 +169,7 @@ class WebDavPolicy:
     ) -> dict[str, str]:
         """Return extra response headers applied to `GET`/`HEAD` responses."""
         del request, meta
-        return {"Cache-Control": "private, no-cache"}
+        return {HttpHeader.CACHE_CONTROL: "private, no-cache"}
 
 
 class DefaultWebDavPolicy(WebDavPolicy):

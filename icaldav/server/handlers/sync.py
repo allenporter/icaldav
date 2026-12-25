@@ -37,6 +37,7 @@ from icaldav.server.http import (
     parse_depth_header,
 )
 from icaldav.store.types import CalendarResource
+from icaldav.webdav.protocol import DavError, Depth, SyncLevel
 from icaldav.webdav.server.context import WebDavContext
 from icaldav.webdav.server.locks import evaluate_if_header
 from icaldav.webdav.store.types import (
@@ -48,7 +49,7 @@ from icaldav.webdav.store.types import (
 from icaldav.webdav.xml.namespaces import DAV, DavPrivilege
 from icaldav.xml.sync import parse_sync_collection
 
-_DEPTH_ZERO_ONLY: frozenset[str] = frozenset({"0"})
+_DEPTH_ZERO_ONLY: frozenset[str] = frozenset({Depth.ZERO})
 _READ_PRIV = PropertyTag(DAV, DavPrivilege.READ)
 
 
@@ -58,7 +59,7 @@ def validate_calendar_data_spec_http(spec: CalendarDataSpec | None) -> None:
         validate_calendar_data_spec(spec)
     except ExpansionLimitError as err:
         raise DavHttpError.from_dav_error(
-            DAV, "number-of-matches-within-limits", status=507
+            DAV, DavError.NUMBER_OF_MATCHES_WITHIN_LIMITS, status=507
         ) from err
     except ValueError as err:
         raise DavHttpError(status=400, text=str(err)) from err
@@ -105,13 +106,13 @@ async def handle_sync_collection(
     body_bytes: bytes,
 ) -> web.Response:
     """Evaluate a `<DAV:sync-collection>` REPORT (RFC 6578)."""
-    parse_depth_header(request, default="0", allowed=_DEPTH_ZERO_ONLY)
+    parse_depth_header(request, default=Depth.ZERO, allowed=_DEPTH_ZERO_ONLY)
     try:
         query = parse_sync_collection(body_bytes)
     except ValueError as err:
         return web.Response(status=400, text=str(err))
 
-    if query.sync_level not in ("1", "infinite"):
+    if query.sync_level not in (SyncLevel.ONE, SyncLevel.INFINITE):
         return web.Response(
             status=400,
             text="sync-collection REPORT requires DAV:sync-level of '1' or 'infinite'",
@@ -144,10 +145,10 @@ async def handle_sync_collection(
                 limit=query.limit,
             )
         except InvalidSyncTokenError:
-            return dav_error_response(DAV, "valid-sync-token")
+            return dav_error_response(DAV, DavError.VALID_SYNC_TOKEN)
         except SyncLimitError:
             return dav_error_response(
-                DAV, "number-of-matches-within-limits", status=507
+                DAV, DavError.NUMBER_OF_MATCHES_WITHIN_LIMITS, status=507
             )
 
         matched = [res for res in changes.changed if res.href in allowed_hrefs]
@@ -176,6 +177,8 @@ async def handle_sync_collection(
             caller_known=caller_known,
         )
     except ExpansionLimitError:
-        return dav_error_response(DAV, "number-of-matches-within-limits", status=507)
+        return dav_error_response(
+            DAV, DavError.NUMBER_OF_MATCHES_WITHIN_LIMITS, status=507
+        )
 
     return multistatus_response(result)

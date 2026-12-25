@@ -14,6 +14,7 @@ from icaldav.engine.reports import (
     evaluate_free_busy_collections,
     evaluate_free_busy_query,
 )
+from icaldav.protocol import CALENDAR_CONTENT_TYPE
 from icaldav.server.access import (
     canonical_target_href,
     collection_href,
@@ -24,6 +25,7 @@ from icaldav.server.collections import collect_calendar_resources_under
 from icaldav.server.context import ServerContext
 from icaldav.server.http import dav_error_response, parse_depth_header
 from icaldav.store.types import CollectionKind
+from icaldav.webdav.protocol import DavError, Depth
 from icaldav.webdav.server.context import WebDavContext
 from icaldav.webdav.server.locks import evaluate_if_header
 from icaldav.webdav.store.types import CollectionPath, PropertyTag, ResourcePath
@@ -39,13 +41,16 @@ _FREE_BUSY_PRIVS = (
 
 def _expansion_limit_response() -> web.Response:
     """Return 507 Insufficient Storage with `<D:error><D:number-of-matches-within-limits/></D:error>`."""
-    return dav_error_response(DAV, "number-of-matches-within-limits", status=507)
+    return dav_error_response(DAV, DavError.NUMBER_OF_MATCHES_WITHIN_LIMITS, status=507)
 
 
 def _calendar_response(ics_body: str) -> web.Response:
     """Return a 200 OK `text/calendar` response."""
     return web.Response(
-        status=200, text=ics_body, content_type="text/calendar", charset="utf-8"
+        status=200,
+        text=ics_body,
+        content_type=CALENDAR_CONTENT_TYPE,
+        charset="utf-8",
     )
 
 
@@ -92,7 +97,7 @@ async def _evaluate_free_busy_response(
                 await collect_calendar_resources_under(
                     request, ctx, coll, _FREE_BUSY_PRIVS
                 )
-                if depth == "infinity"
+                if depth == Depth.INFINITY
                 else ()
             )
             ics_body = await evaluate_free_busy_collections(
@@ -104,7 +109,7 @@ async def _evaluate_free_busy_response(
         else:
             allowed_resources = (
                 None
-                if depth == "0"
+                if depth == Depth.ZERO
                 else await filter_collection_resources(
                     request, ctx, coll, _FREE_BUSY_PRIVS
                 )
@@ -144,8 +149,8 @@ async def _handle_root_or_principal_free_busy(
         return web.Response(status=404, text="Collection not found")
     await evaluate_if_header(request, webdav_ctx, target_href, authorized_paths=())
     if is_principal:
-        return dav_error_response(DAV, "supported-report")
-    effective_depth = "0" if target_href == "/principals/" else depth
+        return dav_error_response(DAV, DavError.SUPPORTED_REPORT)
+    effective_depth = Depth.ZERO if target_href == "/principals/" else depth
     return await _evaluate_free_busy_response(
         ctx, request, None, query, effective_depth
     )

@@ -22,7 +22,15 @@ from multidict import CIMultiDict, MultiMapping
 
 from icaldav.webdav.engine.acl import normalized_origin
 from icaldav.webdav.engine.models import WebDavMultiStatus
-from icaldav.webdav.protocol import decode_wire_path_segments, format_etag
+from icaldav.webdav.protocol import (
+    Depth,
+    HttpHeader,
+    HttpMethod,
+    MediaType,
+    Overwrite,
+    decode_wire_path_segments,
+    format_etag,
+)
 from icaldav.webdav.store.protocols import WebDavStore
 from icaldav.webdav.store.types import (
     CollectionMeta,
@@ -34,7 +42,7 @@ from icaldav.webdav.store.types import (
 from icaldav.webdav.xml.error import build_dav_error_xml
 from icaldav.webdav.xml.propfind import PropertyBuilder, build_propfind_response_xml
 
-_VALID_DEPTHS: frozenset[str] = frozenset({"0", "1", "infinity"})
+_VALID_DEPTHS: frozenset[str] = frozenset({Depth.ZERO, Depth.ONE, Depth.INFINITY})
 STREAM_CHUNK_SIZE = 65536
 
 
@@ -47,7 +55,7 @@ class DavHttpError(Exception):
         text: str | None = None,
         *,
         body: bytes | None = None,
-        content_type: str = "text/plain",
+        content_type: str = MediaType.TEXT_PLAIN,
         charset: str = "utf-8",
         headers: Mapping[str, str] | MultiMapping[str] | None = None,
     ) -> None:
@@ -76,7 +84,7 @@ class DavHttpError(Exception):
         return cls(
             status,
             body=build_dav_error_xml(ns, condition, href=href),
-            content_type="application/xml",
+            content_type=MediaType.XML,
         )
 
     def with_header(self, name: str, value: str) -> DavHttpError:
@@ -129,7 +137,7 @@ def xml_response(
     return web.Response(
         status=status,
         body=body,
-        content_type="application/xml",
+        content_type=MediaType.XML,
         charset="utf-8",
         headers=headers,
     )
@@ -225,13 +233,13 @@ def get_request_segments(request: web.Request) -> tuple[str, ...]:
 
 
 _INVALID_PATH_CACHE_CONTROL: dict[str, str] = {
-    "MKCOL": "no-store",
-    "MKCALENDAR": "no-cache",
-    "COPY": "no-store",
-    "MOVE": "no-store",
-    "LOCK": "no-cache",
-    "UNLOCK": "no-cache",
-    "PROPPATCH": "no-cache",
+    HttpMethod.MKCOL: "no-store",
+    HttpMethod.MKCALENDAR: "no-cache",
+    HttpMethod.COPY: "no-store",
+    HttpMethod.MOVE: "no-store",
+    HttpMethod.LOCK: "no-cache",
+    HttpMethod.UNLOCK: "no-cache",
+    HttpMethod.PROPPATCH: "no-cache",
 }
 
 
@@ -244,13 +252,15 @@ def create_path_validation_middleware() -> Middleware:
     ) -> web.StreamResponse:
         if isinstance(request.match_info.http_exception, web.HTTPException):
             return await handler(request)
-        if request.method == "OPTIONS" and request.raw_path == "*":
+        if request.method == HttpMethod.OPTIONS and request.raw_path == "*":
             request[REQUEST_SEGMENTS_KEY] = ()
             return await handler(request)
         segments = decode_wire_path_segments(request.raw_path)
         if segments is None:
             cache_control = _INVALID_PATH_CACHE_CONTROL.get(request.method)
-            headers = {"Cache-Control": cache_control} if cache_control else None
+            headers: dict[str, str] | None = (
+                {HttpHeader.CACHE_CONTROL: cache_control} if cache_control else None
+            )
             raise DavHttpError(400, "Bad Request: Invalid path", headers=headers)
         request[REQUEST_SEGMENTS_KEY] = tuple(segments)
         return await handler(request)
@@ -261,11 +271,11 @@ def create_path_validation_middleware() -> Middleware:
 def parse_depth_header(
     request: web.Request,
     *,
-    default: str = "0",
+    default: str = Depth.ZERO,
     allowed: frozenset[str] = _VALID_DEPTHS,
 ) -> str:
     """Parse and validate an optional HTTP `Depth` header."""
-    depths = request.headers.getall("Depth", [])
+    depths = request.headers.getall(HttpHeader.DEPTH, [])
     if len(depths) > 1:
         raise DavHttpError(400, "Duplicate Depth headers")
     depth = depths[0].strip().lower() if depths else default
@@ -344,7 +354,7 @@ def resolve_same_origin_path(request: web.Request, raw_uri: str) -> str | None:
 
 def parse_destination_segments(request: web.Request) -> list[str]:
     """Parse and validate the RFC 4918 §10.3 `Destination` header into decoded segments."""
-    dest_headers = request.headers.getall("Destination", [])
+    dest_headers = request.headers.getall(HttpHeader.DESTINATION, [])
     if len(dest_headers) != 1 or not (raw_dest := dest_headers[0].strip()):
         raise DavHttpError(400, "Bad Request: Missing or duplicate Destination header")
     parsed = validate_same_origin_url(request, raw_dest)
@@ -356,13 +366,13 @@ def parse_destination_segments(request: web.Request) -> list[str]:
 
 def parse_overwrite_header(request: web.Request) -> bool:
     """Parse RFC 4918 §10.6 `Overwrite` header (default `True`)."""
-    headers = request.headers.getall("Overwrite", [])
+    headers = request.headers.getall(HttpHeader.OVERWRITE, [])
     if len(headers) > 1:
         raise DavHttpError(400, "Bad Request: Duplicate Overwrite header")
-    value = headers[0].strip().upper() if headers else "T"
-    if value == "T":
+    value = headers[0].strip().upper() if headers else Overwrite.TRUE
+    if value == Overwrite.TRUE:
         return True
-    if value == "F":
+    if value == Overwrite.FALSE:
         return False
     raise DavHttpError(400, "Bad Request: Invalid Overwrite header value")
 
@@ -438,7 +448,7 @@ def evaluate_if_match(
     existing: ResourceMeta | CollectionMeta | None,
 ) -> None:
     """Evaluate HTTP `If-Match` precondition against lightweight metadata (RFC 9110 §13.1.1)."""
-    tags = _parse_header_tags(request, "If-Match")
+    tags = _parse_header_tags(request, HttpHeader.IF_MATCH)
     if tags is None:
         return
     if existing is None:
@@ -451,7 +461,7 @@ def if_none_match_matches(
     existing: ResourceMeta | CollectionMeta,
 ) -> bool:
     """Return `True` iff HTTP `If-None-Match` matches `existing` (RFC 9110 §13.1.2)."""
-    tags = _parse_header_tags(request, "If-None-Match")
+    tags = _parse_header_tags(request, HttpHeader.IF_NONE_MATCH)
     return tags is not None and _etag_matches_weak(tags, existing.etag)
 
 
@@ -461,7 +471,7 @@ def evaluate_preconditions(
 ) -> None:
     """Evaluate HTTP `If-Match` and `If-None-Match` preconditions (RFC 9110 §13.1)."""
     evaluate_if_match(request, existing)
-    tags = _parse_header_tags(request, "If-None-Match")
+    tags = _parse_header_tags(request, HttpHeader.IF_NONE_MATCH)
     if tags is None or existing is None:
         return
     if not _etag_matches_weak(tags, existing.etag):
@@ -495,7 +505,7 @@ async def _check_collection_if_none_match(
     *,
     check_member_etags: bool,
 ) -> None:
-    if_none_match_tags = _parse_header_tags(request, "If-None-Match")
+    if_none_match_tags = _parse_header_tags(request, HttpHeader.IF_NONE_MATCH)
     if if_none_match_tags is None:
         return
     if if_none_match_tags == ["*"]:
@@ -522,7 +532,7 @@ async def evaluate_collection_preconditions(
     check_member_etags: bool = True,
 ) -> None:
     """Evaluate `If-Match` and `If-None-Match` on a collection using lightweight metadata."""
-    if_match_tags = _parse_header_tags(request, "If-Match")
+    if_match_tags = _parse_header_tags(request, HttpHeader.IF_MATCH)
     if if_match_tags is not None:
         if meta is None:
             raise DavHttpError(412, "Precondition Failed: Collection does not exist")

@@ -21,11 +21,28 @@ from icaldav.server.access import (
 from icaldav.server.context import ServerContext
 from icaldav.server.http import DavHttpError, collection_ancestors, parent_collection
 from icaldav.store.types import CalendarResource, CollectionKind, LocalStore
+from icaldav.webdav.protocol import HttpHeader, HttpMethod
 from icaldav.webdav.store.types import CollectionPath, PropertyTag, ResourcePath
 from icaldav.webdav.xml.namespaces import DAV, DavPrivilege
 
 _BIND_PRIV = PropertyTag(DAV, DavPrivilege.BIND)
-_ALLOW_RESOURCE = "OPTIONS, GET, HEAD, PUT, DELETE, PROPFIND, PROPPATCH, COPY, MOVE, REPORT, ACL, LOCK, UNLOCK"
+_ALLOW_RESOURCE = ", ".join(
+    (
+        HttpMethod.OPTIONS,
+        HttpMethod.GET,
+        HttpMethod.HEAD,
+        HttpMethod.PUT,
+        HttpMethod.DELETE,
+        HttpMethod.PROPFIND,
+        HttpMethod.PROPPATCH,
+        HttpMethod.COPY,
+        HttpMethod.MOVE,
+        HttpMethod.REPORT,
+        HttpMethod.ACL,
+        HttpMethod.LOCK,
+        HttpMethod.UNLOCK,
+    )
+)
 
 
 async def raise_mkcol_parent_error(
@@ -64,7 +81,7 @@ async def raise_mkcol_parent_error(
         and await ctx.store.get_resource(ResourcePath(path=coll.canonical)) is not None
     ):
         raise DavHttpError(
-            405, "Resource already exists", headers={"Allow": _ALLOW_RESOURCE}
+            405, "Resource already exists", headers={HttpHeader.ALLOW: _ALLOW_RESOURCE}
         )
     raise DavHttpError(403, "Parent collection cannot accept collection members")
 

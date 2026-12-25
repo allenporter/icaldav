@@ -14,10 +14,11 @@ from icaldav.engine.proppatch import (
     validate_proppatch_properties,
 )
 from icaldav.engine.validation import extract_calendar_uid, validate_calendar_object
-from icaldav.protocol import CALDAV, CalDavProp
+from icaldav.protocol import CALDAV, CALENDAR_CONTENT_TYPE, CalDavError, CalDavProp
 from icaldav.server.collections import has_calendar_ancestor, has_child_collections
 from icaldav.store.types import CalDavCollectionMeta, CollectionKind, LocalStore
 from icaldav.webdav.engine.property_specs import PropertySpec
+from icaldav.webdav.protocol import HttpHeader
 from icaldav.webdav.server.http import DavHttpError
 from icaldav.webdav.server.policy import ProppatchResult, WebDavPolicy
 from icaldav.webdav.store.types import (
@@ -58,11 +59,11 @@ def _extract_content_type_charsets(params_text: str) -> list[str] | None:
 
 def parse_calendar_content_type(request: web.Request) -> str | None:
     """Return the validated charset for a single `text/calendar` Content-Type, or `None`."""
-    headers = request.headers.getall("Content-Type", [])
+    headers = request.headers.getall(HttpHeader.CONTENT_TYPE, [])
     if len(headers) != 1:
         return None
     match = _MEDIA_TYPE_RE.match(headers[0].strip())
-    if match is None or match.group(1).lower() != "text/calendar":
+    if match is None or match.group(1).lower() != CALENDAR_CONTENT_TYPE:
         return None
     charsets = _extract_content_type_charsets(match.group(2))
     if charsets is None:
@@ -76,7 +77,7 @@ def parse_calendar_content_type(request: web.Request) -> str | None:
 
 def _calendar_location_not_ok_error() -> DavHttpError:
     return DavHttpError.from_dav_error(
-        CALDAV, "calendar-collection-location-ok", status=403
+        CALDAV, CalDavError.CALENDAR_COLLECTION_LOCATION_OK, status=403
     )
 
 
@@ -122,7 +123,7 @@ class CalDavPolicy(WebDavPolicy):
                 )
                 if existing_uid is not None and existing_uid != uid:
                     raise DavHttpError.from_dav_error(
-                        CALDAV, "no-uid-conflict", href=target_path.canonical
+                        CALDAV, CalDavError.NO_UID_CONFLICT, href=target_path.canonical
                     )
         conflict_path = await self._store.find_resource_by_uid(
             target_path.collection_path,
@@ -131,7 +132,7 @@ class CalDavPolicy(WebDavPolicy):
         )
         if conflict_path is not None:
             raise DavHttpError.from_dav_error(
-                CALDAV, "no-uid-conflict", href=conflict_path.canonical
+                CALDAV, CalDavError.NO_UID_CONFLICT, href=conflict_path.canonical
             )
 
     async def check_put(
@@ -153,7 +154,7 @@ class CalDavPolicy(WebDavPolicy):
                 )
         if parse_calendar_content_type(request) is None:
             raise DavHttpError.from_dav_error(
-                CALDAV, CalDavProp.SUPPORTED_CALENDAR_DATA
+                CALDAV, CalDavError.SUPPORTED_CALENDAR_DATA
             )
 
     def wrap_put_stream(
@@ -173,7 +174,7 @@ class CalDavPolicy(WebDavPolicy):
         async def _validate() -> AsyncGenerator[bytes]:
             if charset is None:
                 raise DavHttpError.from_dav_error(
-                    CALDAV, CalDavProp.SUPPORTED_CALENDAR_DATA
+                    CALDAV, CalDavError.SUPPORTED_CALENDAR_DATA
                 )
             buf = bytearray()
             async for chunk in stream:
@@ -184,7 +185,7 @@ class CalDavPolicy(WebDavPolicy):
                 ics_content = body.decode(charset)
             except UnicodeDecodeError as err:
                 raise DavHttpError.from_dav_error(
-                    CALDAV, "valid-calendar-data"
+                    CALDAV, CalDavError.VALID_CALENDAR_DATA
                 ) from err
             validation = validate_calendar_object(ics_content)
             if (
@@ -193,12 +194,13 @@ class CalDavPolicy(WebDavPolicy):
                 or validation.component_type is None
             ):
                 raise DavHttpError.from_dav_error(
-                    CALDAV, validation.error_condition or "valid-calendar-data"
+                    CALDAV,
+                    validation.error_condition or CalDavError.VALID_CALENDAR_DATA,
                 )
             allowed = await self._get_supported_components(path.collection_path)
             if validation.component_type not in allowed:
                 raise DavHttpError.from_dav_error(
-                    CALDAV, "supported-calendar-component"
+                    CALDAV, CalDavError.SUPPORTED_CALENDAR_COMPONENT
                 )
             await self._check_uid_conflict(
                 path,
@@ -317,7 +319,7 @@ class CalDavPolicy(WebDavPolicy):
             self._max_resource_size is not None
             and len(src_res.ics_data.encode("utf-8")) > self._max_resource_size
         ):
-            raise DavHttpError.from_dav_error(CALDAV, CalDavProp.MAX_RESOURCE_SIZE)
+            raise DavHttpError.from_dav_error(CALDAV, CalDavError.MAX_RESOURCE_SIZE)
         validation = validate_calendar_object(src_res.ics_data)
         if (
             validation.error_condition is not None
@@ -325,11 +327,13 @@ class CalDavPolicy(WebDavPolicy):
             or validation.uid is None
         ):
             raise DavHttpError.from_dav_error(
-                CALDAV, validation.error_condition or "valid-calendar-data"
+                CALDAV, validation.error_condition or CalDavError.VALID_CALENDAR_DATA
             )
         allowed = await self._get_supported_components(dst_path.collection_path)
         if validation.component_type not in allowed:
-            raise DavHttpError.from_dav_error(CALDAV, "supported-calendar-component")
+            raise DavHttpError.from_dav_error(
+                CALDAV, CalDavError.SUPPORTED_CALENDAR_COMPONENT
+            )
         exclude = (
             src_path
             if (is_move and src_path.collection_path == dst_path.collection_path)
@@ -441,4 +445,4 @@ class CalDavPolicy(WebDavPolicy):
     ) -> DavHttpError:
         """Return RFC 4791 §5.3.2.1 `403 <C:max-resource-size/>`."""
         del request, path, max_size
-        return DavHttpError.from_dav_error(CALDAV, CalDavProp.MAX_RESOURCE_SIZE)
+        return DavHttpError.from_dav_error(CALDAV, CalDavError.MAX_RESOURCE_SIZE)

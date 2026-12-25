@@ -12,6 +12,14 @@ from icaldav.webdav.engine.lock import (
     is_valid_absolute_uri,
     parse_lock_token_header,
 )
+from icaldav.webdav.protocol import (
+    LOCK_TIMEOUT_INFINITE,
+    Depth,
+    HttpHeader,
+    HttpMethod,
+    LockScope,
+    MediaType,
+)
 from icaldav.webdav.xml.lock import (
     ActiveLock,
     build_lock_request_xml,
@@ -19,7 +27,7 @@ from icaldav.webdav.xml.lock import (
 )
 
 _LOCK_SUCCESS_STATUSES = frozenset({200, 201})
-_VALID_LOCK_DEPTHS = frozenset({"0", "infinity"})
+_VALID_LOCK_DEPTHS = frozenset({Depth.ZERO, Depth.INFINITY})
 _SECOND_TIMEOUT_RE = re.compile(r"^Second-([1-9][0-9]{0,9})\Z")
 
 
@@ -53,7 +61,7 @@ def validate_lock_timeout(timeout: str) -> str:
     if not parts or any(not part for part in parts):
         raise ValueError(f"Invalid Timeout header value: {timeout!r}")
     for part in parts:
-        if part == "Infinite":
+        if part == LOCK_TIMEOUT_INFINITE:
             continue
         match = _SECOND_TIMEOUT_RE.fullmatch(part)
         if match is None or int(match.group(1)) > MAX_RFC4918_TIMEOUT_SECONDS:
@@ -76,8 +84,8 @@ async def lock_resource(
     transport: WebDavTransport,
     url: str,
     *,
-    scope: str = "exclusive",
-    depth: str = "infinity",
+    scope: str = LockScope.EXCLUSIVE,
+    depth: str = Depth.INFINITY,
     timeout: str | None = None,
     owner: str | None = None,
     if_header: str | None = None,
@@ -87,23 +95,25 @@ async def lock_resource(
         raise ValueError(f"LOCK Depth must be '0' or 'infinity', got {depth!r}")
     body = build_lock_request_xml(scope=scope, owner=owner)
     headers: dict[str, str] = {
-        "Content-Type": "application/xml; charset=utf-8",
-        "Depth": depth,
+        HttpHeader.CONTENT_TYPE: MediaType.XML_UTF8,
+        HttpHeader.DEPTH: depth,
     }
     if timeout is not None:
-        headers["Timeout"] = validate_lock_timeout(timeout)
+        headers[HttpHeader.TIMEOUT] = validate_lock_timeout(timeout)
     if if_header is not None:
-        headers["If"] = if_header
+        headers[HttpHeader.IF] = if_header
 
     async with transport.request(
-        "LOCK",
+        HttpMethod.LOCK,
         url,
         data=body,
         headers=headers,
         expected_status=_LOCK_SUCCESS_STATUSES,
     ) as resp:
         try:
-            token = parse_lock_token_header(resp.headers.getall("Lock-Token", []))
+            token = parse_lock_token_header(
+                resp.headers.getall(HttpHeader.LOCK_TOKEN, [])
+            )
         except ValueError as err:
             raise WebDavError(
                 f"LOCK response missing valid Lock-Token header: {err}"
@@ -126,12 +136,12 @@ async def refresh_lock_resource(
     """Refresh an existing WebDAV write lock via bodyless RFC 4918 §9.10.2 `LOCK`."""
     token = validate_lock_token(lock_token)
     # RFC 4918 §9.10.2: refresh sends no body and omits Depth.
-    headers: dict[str, str] = {"If": f"(<{token}>)"}
+    headers: dict[str, str] = {HttpHeader.IF: f"(<{token}>)"}
     if timeout is not None:
-        headers["Timeout"] = validate_lock_timeout(timeout)
+        headers[HttpHeader.TIMEOUT] = validate_lock_timeout(timeout)
 
     async with transport.request(
-        "LOCK",
+        HttpMethod.LOCK,
         url,
         headers=headers,
         expected_status=200,
@@ -152,9 +162,9 @@ async def unlock_resource(
     """Release an existing WebDAV lock via RFC 4918 §9.11 `UNLOCK`."""
     token = validate_lock_token(lock_token)
     async with transport.request(
-        "UNLOCK",
+        HttpMethod.UNLOCK,
         url,
-        headers={"Lock-Token": f"<{token}>"},
+        headers={HttpHeader.LOCK_TOKEN: f"<{token}>"},
         expected_status=204,
     ):
         pass

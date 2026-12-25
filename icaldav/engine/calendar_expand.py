@@ -33,6 +33,12 @@ from icaldav.engine.time_range import (
     todo_overlaps,
     with_override_exdates,
 )
+from icaldav.protocol import (
+    ICAL_RANGE_THISANDFUTURE,
+    ICalComponent,
+    ICalParam,
+    ICalProp,
+)
 
 MAX_EXPAND_INSTANCES = 50_000
 """Maximum total recurrence instances expanded across a single REPORT request."""
@@ -53,23 +59,25 @@ class ExpansionBudget:
             )
 
 
-_RECURRENCE_PROPS = frozenset({"RRULE", "RDATE", "EXDATE", "EXRULE"})
+_RECURRENCE_PROPS = frozenset(
+    {ICalProp.RRULE, ICalProp.RDATE, ICalProp.EXDATE, ICalProp.EXRULE}
+)
 _UTC_CONVERT_PROPS = frozenset(
     {
-        "DTSTART",
-        "DTEND",
-        "DUE",
-        "RECURRENCE-ID",
-        "COMPLETED",
-        "CREATED",
-        "DTSTAMP",
-        "LAST-MODIFIED",
+        ICalProp.DTSTART,
+        ICalProp.DTEND,
+        ICalProp.DUE,
+        ICalProp.RECURRENCE_ID,
+        ICalProp.COMPLETED,
+        ICalProp.CREATED,
+        ICalProp.DTSTAMP,
+        ICalProp.LAST_MODIFIED,
     }
 )
 COMP_LIST_ATTRS: dict[str, str] = {
-    "VEVENT": "events",
-    "VTODO": "todos",
-    "VJOURNAL": "journal",
+    ICalComponent.VEVENT: "events",
+    ICalComponent.VTODO: "todos",
+    ICalComponent.VJOURNAL: "journal",
 }
 type RecurringItem = Event | Todo | Journal
 
@@ -175,11 +183,11 @@ def padded_window(start_dt: datetime, end_dt: datetime) -> tuple[datetime, datet
 def has_range_this_and_future(raw_comp: ParsedComponent) -> bool:
     """Return True if `raw_comp` has a `RECURRENCE-ID;RANGE=THISANDFUTURE` parameter."""
     for prop in raw_comp.properties:
-        if prop.name.upper() != "RECURRENCE-ID":
+        if prop.name.upper() != ICalProp.RECURRENCE_ID:
             continue
         for param in prop.params or ():
-            if param.name.upper() == "RANGE" and any(
-                v.upper() == "THISANDFUTURE" for v in param.values
+            if param.name.upper() == ICalParam.RANGE and any(
+                v.upper() == ICAL_RANGE_THISANDFUTURE for v in param.values
             ):
                 return True
     return False
@@ -189,7 +197,7 @@ def _prop_tz(
     prop: ParsedProperty, vtimezones: dict[str, tzinfo], default_tz: tzinfo
 ) -> tzinfo:
     for param in prop.params or ():
-        if param.name.upper() == "TZID" and param.values:
+        if param.name.upper() == ICalParam.TZID and param.values:
             tzid = str(param.values[0])
             # Match filter.py / ical native-TZID precedence so filter and expand agree.
             try:
@@ -218,9 +226,9 @@ def _convert_prop_to_utc(
 ) -> ParsedProperty:
     pname = prop.name.upper()
     drop_base = (
-        frozenset({"TZID", "VALUE", "RANGE"})
-        if strip_range and pname == "RECURRENCE-ID"
-        else frozenset({"TZID", "VALUE"})
+        frozenset({ICalParam.TZID, ICalParam.VALUE, ICalParam.RANGE})
+        if strip_range and pname == ICalProp.RECURRENCE_ID
+        else frozenset({ICalParam.TZID, ICalParam.VALUE})
     )
     if model_val is not None:
         return ParsedProperty(
@@ -228,7 +236,7 @@ def _convert_prop_to_utc(
             value=_format_utc(to_utc_clamped(model_val, default_tz)),
             params=_filter_params(prop.params, drop_base),
         )
-    has_tzid = any(p.name.upper() == "TZID" for p in (prop.params or ()))
+    has_tzid = any(p.name.upper() == ICalParam.TZID for p in (prop.params or ()))
     if pname not in _UTC_CONVERT_PROPS and not has_tzid:
         return prop
     tz = _prop_tz(prop, vtimezones, default_tz)
@@ -237,7 +245,7 @@ def _convert_prop_to_utc(
         return ParsedProperty(
             name=prop.name,
             value=prop.value,
-            params=_filter_params(prop.params, frozenset({"TZID"})),
+            params=_filter_params(prop.params, frozenset({ICalParam.TZID})),
         )
     return ParsedProperty(
         name=prop.name,
@@ -252,21 +260,21 @@ def _model_temporal_map(
     if item is None:
         return {}
     mapping: dict[str, date | datetime | None] = {
-        "DTSTART": item.dtstart,
-        "DTSTAMP": item.dtstamp,
-        "CREATED": item.created,
-        "LAST-MODIFIED": item.last_modified,
+        ICalProp.DTSTART: item.dtstart,
+        ICalProp.DTSTAMP: item.dtstamp,
+        ICalProp.CREATED: item.created,
+        ICalProp.LAST_MODIFIED: item.last_modified,
     }
     if item.recurrence_id is not None:
         try:
-            mapping["RECURRENCE-ID"] = RecurrenceId.to_value(item.recurrence_id)
+            mapping[ICalProp.RECURRENCE_ID] = RecurrenceId.to_value(item.recurrence_id)
         except ValueError:
-            mapping["RECURRENCE-ID"] = None
+            mapping[ICalProp.RECURRENCE_ID] = None
     if isinstance(item, Event):
-        mapping["DTEND"] = item.dtend
+        mapping[ICalProp.DTEND] = item.dtend
     elif isinstance(item, Todo):
-        mapping["DUE"] = item.due
-        mapping["COMPLETED"] = item.completed
+        mapping[ICalProp.DUE] = item.due
+        mapping[ICalProp.COMPLETED] = item.completed
     return mapping
 
 
@@ -300,11 +308,13 @@ def _normalize_expanded_component(
         and item.duration is None
     ):
         _, day_end_utc = _date_day_bounds_utc(item.dtstart, default_tz)
-        props.append(ParsedProperty(name="DTEND", value=_format_utc(day_end_utc)))
+        props.append(
+            ParsedProperty(name=ICalProp.DTEND, value=_format_utc(day_end_utc))
+        )
     sub_comps = [
         _normalize_expanded_component(sub, None, vtimezones, default_tz)
         for sub in comp.components
-        if sub.name.upper() != "VTIMEZONE"
+        if sub.name.upper() != ICalComponent.VTIMEZONE
     ]
     return ParsedComponent(name=comp.name, properties=props, components=sub_comps)
 
@@ -538,7 +548,7 @@ def _collect_expanded_components(
     emitted_types: set[str] = set()
     for comp in root_comp.components:
         cname = comp.name.upper()
-        if cname == "VTIMEZONE":
+        if cname == ICalComponent.VTIMEZONE:
             continue
         if cname in COMP_LIST_ATTRS:
             if cname in emitted_types:
@@ -550,7 +560,7 @@ def _collect_expanded_components(
                         cname, group, start_dt, end_dt, vtimezones, default_tz, budget
                     )
                 )
-        elif cname == "VFREEBUSY":
+        elif cname == ICalComponent.VFREEBUSY:
             new_components.append(comp)
         else:
             new_components.append(

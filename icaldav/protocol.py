@@ -18,8 +18,23 @@ from icaldav.webdav.protocol import is_infoset_value
 CALDAV = "urn:ietf:params:xml:ns:caldav"
 CALSERVER = "http://calendarserver.org/ns/"
 
+CALENDAR_CONTENT_TYPE = "text/calendar"
+"""IANA media type for iCalendar object resources (RFC 5545 §8.1)."""
+
 DEFAULT_CALENDAR_CONTENT_TYPE = "text/calendar; charset=utf-8"
 """Default HTTP Content-Type emitted for stored iCalendar object resources."""
+
+WELL_KNOWN_CALDAV = "/.well-known/caldav"
+"""Well-known URI path for CalDAV service discovery (RFC 6764 §5)."""
+
+CALDAV_COMPLIANCE_CLASS = "calendar-access"
+"""DAV response header compliance class token for CalDAV (RFC 4791 §5.1)."""
+
+ICAL_VERSION = "2.0"
+"""iCalendar specification version value (RFC 5545 §3.7.4)."""
+
+ICAL_RANGE_THISANDFUTURE = "THISANDFUTURE"
+"""iCalendar RECURRENCE-ID RANGE parameter value (RFC 5545 §3.2.13)."""
 
 
 class CalDavProp(StrEnum):
@@ -131,6 +146,123 @@ class CalDavPrivilege(StrEnum):
 
     READ_FREE_BUSY = "read-free-busy"
     """Controls CALDAV:free-busy-query access without implying DAV:read. RFC 4791 §6.1.1."""
+
+
+class CalDavTag(StrEnum):
+    """Standard CalDAV structural XML element local tag names (RFC 4791)."""
+
+    CALENDAR = "calendar"
+    """Identifies a collection as a calendar collection inside DAV:resourcetype. RFC 4791 §4.2, §9.1."""
+
+    MKCALENDAR = "mkcalendar"
+    """MKCALENDAR request root element. RFC 4791 §9.2."""
+
+    SUPPORTED_COLLATION = "supported-collation"
+    """Collation identifier element inside CALDAV:supported-collation-set. RFC 4791 §7.5.1."""
+
+
+class CalDavAttr(StrEnum):
+    """Standard CalDAV XML attribute names (RFC 4791 §5.2, §9.6–§9.9)."""
+
+    NAME = "name"
+    START = "start"
+    END = "end"
+    NOVALUE = "novalue"
+    COLLATION = "collation"
+    NEGATE_CONDITION = "negate-condition"
+    CONTENT_TYPE = "content-type"
+    VERSION = "version"
+
+
+class CalDavBool(StrEnum):
+    """Standard CalDAV XML boolean attribute values (`yes` / `no`, RFC 4791 §9.6.4, §9.7.5)."""
+
+    YES = "yes"
+    NO = "no"
+
+
+class CalDavError(StrEnum):
+    """Standard CalDAV precondition/postcondition error element names (RFC 4791 §5.3, §7.5, §7.8)."""
+
+    SUPPORTED_CALENDAR_DATA = "supported-calendar-data"
+    """Calendar data media type or version is not supported. RFC 4791 §5.3.2.1."""
+
+    VALID_CALENDAR_DATA = "valid-calendar-data"
+    """Calendar data is not valid iCalendar syntax or violates VTIMEZONE rules. RFC 4791 §5.3.2.1."""
+
+    VALID_CALENDAR_OBJECT_RESOURCE = "valid-calendar-object-resource"
+    """Calendar data violates RFC 4791 §4.1 calendar object resource rules. RFC 4791 §5.3.2.1."""
+
+    SUPPORTED_CALENDAR_COMPONENT = "supported-calendar-component"
+    """Calendar component type is not allowed in the target collection. RFC 4791 §5.3.2.1."""
+
+    NO_UID_CONFLICT = "no-uid-conflict"
+    """Calendar object UID already exists at another URI in the collection. RFC 4791 §5.3.2.1."""
+
+    CALENDAR_COLLECTION_LOCATION_OK = "calendar-collection-location-ok"
+    """Calendar collection cannot be created at the requested URI. RFC 4791 §5.3.1."""
+
+    MAX_RESOURCE_SIZE = "max-resource-size"
+    """Calendar object resource exceeds collection max-resource-size. RFC 4791 §5.3.2.1."""
+
+    SUPPORTED_FILTER = "supported-filter"
+    """Filter targets an unsupported component, property, or parameter. RFC 4791 §7.8."""
+
+    SUPPORTED_COLLATION = "supported-collation"
+    """Text-match specifies an unsupported collation. RFC 4791 §7.5, §7.8."""
+
+    VALID_FILTER = "valid-filter"
+    """Filter violates RFC 4791 §9.7 syntax or nesting rules. RFC 4791 §7.8."""
+
+
+class ICalComponent(StrEnum):
+    """Standard iCalendar component names (RFC 5545 §3.4, §3.6)."""
+
+    VCALENDAR = "VCALENDAR"
+    VEVENT = "VEVENT"
+    VTODO = "VTODO"
+    VJOURNAL = "VJOURNAL"
+    VFREEBUSY = "VFREEBUSY"
+    VTIMEZONE = "VTIMEZONE"
+    VALARM = "VALARM"
+    STANDARD = "STANDARD"
+    DAYLIGHT = "DAYLIGHT"
+
+
+class ICalProp(StrEnum):
+    """Standard iCalendar property names referenced by CalDAV engine/validation (RFC 5545 §3.7–§3.8)."""
+
+    UID = "UID"
+    VERSION = "VERSION"
+    DTSTART = "DTSTART"
+    DTEND = "DTEND"
+    DURATION = "DURATION"
+    DUE = "DUE"
+    COMPLETED = "COMPLETED"
+    CREATED = "CREATED"
+    DTSTAMP = "DTSTAMP"
+    LAST_MODIFIED = "LAST-MODIFIED"
+    RECURRENCE_ID = "RECURRENCE-ID"
+    RRULE = "RRULE"
+    RDATE = "RDATE"
+    EXDATE = "EXDATE"
+    EXRULE = "EXRULE"
+    FREEBUSY = "FREEBUSY"
+
+
+class ICalParam(StrEnum):
+    """Standard iCalendar property parameter names (RFC 5545 §3.2)."""
+
+    TZID = "TZID"
+    VALUE = "VALUE"
+    RANGE = "RANGE"
+
+
+class ICalTransp(StrEnum):
+    """Standard iCalendar TRANSP property values (RFC 5545 §3.8.2.7)."""
+
+    OPAQUE = "OPAQUE"
+    TRANSPARENT = "TRANSPARENT"
 
 
 type ComponentSetDecoder = Callable[[str], tuple[str, ...]]

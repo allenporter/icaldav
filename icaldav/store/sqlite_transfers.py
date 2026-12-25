@@ -20,6 +20,7 @@ from icaldav.store.sqlite_sync import (
     upsert_resource,
 )
 from icaldav.store.types import CollectionKind
+from icaldav.webdav.protocol import Depth
 from icaldav.webdav.store.sqlite_sidecars import UPSERT_PROPERTY_SQL
 from icaldav.webdav.store.types import CollectionPath, ResourcePath
 
@@ -202,7 +203,7 @@ def validate_collection_pair(
             "Cannot copy or move collection across ancestor/descendant boundary: "
             f"{src_str!r} -> {dst_str!r}"
         )
-    if not is_move and depth not in ("0", "infinity"):
+    if not is_move and depth not in (Depth.ZERO, Depth.INFINITY):
         raise ValueError(f"Invalid collection COPY depth: {depth!r}")
     return src_str, dst_str
 
