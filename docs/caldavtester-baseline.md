@@ -11,17 +11,17 @@ Baseline results for Apple/Cyrus [`CalDAVTester`](https://github.com/cyrusimap/C
   - `src/httpshandler.py`: include `ssl.PROTOCOL_TLS_CLIENT` in protocol discovery.
   - `src/caldavtest.py`: replace `rfc822` with `email.utils`, decode HTTP request/response bytes for logging and XML parsing, and encode outgoing `str` bodies with `utf-8`/`surrogateescape` so raw invalid UTF-8 test fixtures stay intact on the wire.
   - `src/request.py`: encode Basic auth credentials as UTF-8 bytes before `base64.encodebytes` and read fixture files with `utf-8`/`surrogateescape`.
-  - `src/serverinfo.py`: allow empty `<value></value>` substitutions so flat root calendar homes expand cleanly (`$calendarhome1:` -> `""`).
+  - `src/serverinfo.py`: allow empty `<value></value>` substitutions when parsing `serverinfo.xml`.
   - `verifiers/propfindItems.py`: serialize XML elements with `encoding="unicode"` and safely handle `bytes`.
   - Common transforms across `src/` and `verifiers/`: integer status division (`// 100`), `response.msg.get_all(..., [])`, removing Python 2 `.encode("utf-8")` calls that produced `bytes`, and replacing removed `Element.getchildren()` / `Element.getiterator()`.
 - **Server fixture**: Each suite runs against a fresh in-process `CalDavRouter` bound to an ephemeral `127.0.0.1` port with:
-  - `MemoryStore` pre-seeded with `/calendar` and `/tasks`.
+  - `MemoryStore` pre-seeded with `/calendars`, `/calendars/users` (no explicit ACL, so they fall back to `owner_href="/principals/users/user01/"`), and per-user home collections `/calendars/users/<id>/` containing `calendar` and `tasks` child collections, each with an explicit owner ACL (`default_owner_acl(principal.principal_path)`).
   - `InMemoryPrincipalStore` seeded with `user01`, `user02`, and `testadmin` under `/principals/users/<id>/`.
   - `HttpAuthConfig` using HTTP Basic Auth with `allow_anonymous=False` and `owner_href="/principals/users/user01/"`.
 - **`serverinfo.xml` adaptation**: Rendered dynamically from upstream `scripts/server/serverinfo-template.xml`:
   - Enabled features: `COPY Method`, `MOVE Method`, `ACL Method`, `principal-property-search REPORT`, `ctag`, `current-user-principal`, `sync-report`, `sync-report-limit`, `well-known`, `caldav`.
   - Disabled unsupported features including `Extended MKCOL` (RFC 5689), `sync-report-home`, scheduling, and sharing.
-  - Substitutions: `$calendarhome%d:` is mapped to `""` and `$principaluri%d:` is mapped to `$principals_users:$userid%d:/` to fit flat single-segment collection routes until nested calendar homes (`#170`) land.
+  - Substitutions: `$calendarhome%d:` is mapped to `$calendars_users:$userid%d:` (matching `$calendarhomealt%d:`) and `$principaluri%d:` is mapped to `$principals_users:$userid%d:/`.
   - Wait tuning: `waitcount=5`, `waitdelay=0.1`, `waitsuccess=2`.
 - **Excluded suite**: `CalDAV/bad-ical.xml` is excluded because upstream `cyrusimap/CalDAVTester` does not include the `Resource/CalDAV/bad-ical/` fixture directory referenced by that file.
 
@@ -51,24 +51,24 @@ The machine-readable baseline lives in [`tests/caldavtester_baseline.json`](../t
 | `CalDAV/delete.xml` | 3 | 0 | 0 | 0 | Clean pass. |
 | `CalDAV/ical-client.xml` | 6 | 0 | 0 | 0 | Clean pass with `allow_anonymous=False`. |
 | `CalDAV/proppatch.xml` | 7 | 1 | 0 | 0 | `xml:lang` attribute serialization check mismatch. |
-| `CalDAV/copymove.xml` | 14 | 2 | 0 | 1 | Duplicate UID / property edge cases. |
+| `CalDAV/copymove.xml` | 15 | 1 | 0 | 1 | `MOVE` conflict status edge case. |
 | `CalDAV/ctag.xml` | 18 | 5 | 0 | 0 | Cross-user/scheduling CTag checks. |
-| `CalDAV/mkcalendar.xml` | 11 | 8 | 0 | 2 | Nested paths (`#170`), `read-free-busy`, component-set error cases. |
-| `CalDAV/propfind.xml` | 13 | 13 | 0 | 1 | `Depth: infinity` handling, `getcontentlength` on collections. |
-| `CalDAV/errors.xml` | 29 | 17 | 0 | 29 | Validation error bodies, `calendar-data`, and `valid-filter` cases. |
+| `CalDAV/mkcalendar.xml` | 12 | 7 | 0 | 2 | Duplicate-collection `405` checks, `read-free-busy`, component-set error cases. |
+| `CalDAV/propfind.xml` | 14 | 12 | 0 | 1 | `Depth: infinity` handling, `getcontentlength` on collections, missing `/calendars/__uids__/`. |
+| `CalDAV/errors.xml` | 31 | 15 | 0 | 29 | Validation error bodies, `calendar-data`, and `valid-filter` cases. |
 | `CalDAV/put.xml` | 12 | 25 | 0 | 7 | Missing `pycalendar`, `getcontenttype` format, strict iCalendar rejection. |
 | `CalDAV/conditional.xml` | 1 | 2 | 0 | 0 | Missing `Last-Modified` header on `PROPFIND`; `If-Modified-Since` / `If-Unmodified-Since` not implemented. |
 | `CalDAV/current-user-principal.xml` | 1 | 2 | 0 | 1 | `/principals/` collection handling and unauthenticated discovery. |
-| `CalDAV/encodedURIs.xml` | 6 | 14 | 0 | 1 | Percent-encoded and double-encoded path/href handling. |
+| `CalDAV/encodedURIs.xml` | 7 | 13 | 0 | 1 | Percent-encoded and double-encoded path/href handling. |
 | `CalDAV/nonascii.xml` | 2 | 10 | 0 | 4 | Non-UTF-8 and UTF-8 fixture handling (raw bytes preserved). |
 | `CalDAV/sync-report.xml` | 6 | 25 | 0 | 32 | Pre-RFC-6578 `Depth: 1` requests and collection href expectations. |
-| `CalDAV/aclreports.xml` | 0 | 8 | 0 | 5 | `/principals/` ACL/search paths and unimplemented ACL report names. |
+| `CalDAV/aclreports.xml` | 3 | 5 | 0 | 5 | `testadmin` gets `403` on `REPORT` tests 3–6; `user01` gets `404` on `PROPFIND /principals/users/`. |
 | `CalDAV/get.xml` | 0 | 1 | 0 | 3 | Fails in `calendarDataMatch` (`pycalendar` absent). |
 | `CalDAV/vtodos.xml` | 0 | 1 | 0 | 0 | `VTODO` fixture rejected with `403`. |
 | `CalDAV/well-known.xml` | 0 | 10 | 0 | 0 | Trailing slash `/.well-known/caldav/` returns `405`. |
-| `CalDAV/acl.xml` | 0 | 0 | 1 | 0 | Start aborted: `user02` lacks home (`#170` / single `owner_href`). |
-| `CalDAV/reports.xml` | 0 | 0 | 1 | 0 | Start aborted: `PUT /calendar/15.ics` (`VFREEBUSY`) returns `403`. |
-| **TOTAL** | **133** | **144** | **2** | **86** | **All 21 suites execute cleanly (~4–6s total).** |
+| `CalDAV/acl.xml` | 0 | 0 | 1 | 0 | Start aborted on `ACL /calendars/users/user02/visibletouser01/` (`403`): newly created collections lack parent home ACL/owner inheritance. |
+| `CalDAV/reports.xml` | 0 | 0 | 1 | 0 | Start aborted: `PUT /calendars/users/user01/calendar/15.ics` (`VFREEBUSY`) returns `403`. |
+| **TOTAL** | **142** | **135** | **2** | **86** | **All 21 suites run end-to-end (2 abort in `<start>`; ~15s locally).** |
 
 ## Failure Breakdown
 
@@ -77,18 +77,19 @@ The machine-readable baseline lives in [`tests/caldavtester_baseline.json`](../t
 - **Trailing slash on well-known route (`well-known.xml`)**: `GET` and `PROPFIND` on `/.well-known/caldav/` return `405` instead of `301`, because `CalDavRouter` only registers `/.well-known/caldav` without a trailing slash.
 - **Missing `Last-Modified` on `PROPFIND`/`PUT` and conditional date headers (`conditional.xml`)**: `GET`/`HEAD` emit `Last-Modified`, but `PROPFIND` (used by `conditional.xml` test 1) and `PUT` omit it, and `If-Modified-Since` / `If-Unmodified-Since` are not implemented.
 - **Percent-encoded and double-encoded URIs (`encodedURIs.xml`)**: Requests with `%20` and `%2520` in collection/resource names or `Destination` headers return `400`/`404` or mismatched `DAV:href` values.
-- **`VFREEBUSY` PUT rejected (`reports.xml`)**: Start item #15 (`PUT /calendar/15.ics`) fails with `403 <C:supported-calendar-component/>`, preventing all 115 tests in `reports.xml` from running.
-- **`getcontentlength` on collections (`propfind.xml`)**: Returned as unexpected/missing relative to `CalDAVTester`'s expectations on `/` and `/calendar/`.
+- **`VFREEBUSY` PUT rejected (`reports.xml`)**: Start item #15 (`PUT /calendars/users/user01/calendar/15.ics`) fails with `403 <C:supported-calendar-component/>`, preventing all 115 tests in `reports.xml` from running.
+- **`getcontentlength` on collections (`propfind.xml`)**: Returned as missing (`404` propstat) relative to `CalDAVTester`'s expectations on `/calendars/users/user01/` and `/calendars/users/user01/calendar/`.
 - **Validation & precondition errors (`errors.xml`, `put.xml`, `vtodos.xml`, `proppatch.xml`, `copymove.xml`)**:
   - `errors.xml`: several invalid payloads (`PUT` 13/16/17) are accepted with `201`, `REPORT/calendar-data` 1–4 return `207`, and `REPORT/filter` 8 returns a different error element than `<C:valid-filter>`.
   - `put.xml` & `vtodos.xml`: several legacy Apple `VEVENT`/`VTODO` fixtures are rejected with `403`, and `getcontenttype` formatting differs on parameterized `Content-Type` (`text/calendar;charset=utf-8`).
   - `proppatch.xml`: attribute serialization differs from `"details xml:lang='en'"`.
-  - `copymove.xml`: `MOVE` edge case returns `204` where the test expects a conflict status, and a collection/nested operation returns `405`.
-- **`/principals/` discovery & `principal-property-search` (`current-user-principal.xml`, `aclreports.xml`)**: Queries against `/principals/` return `404`/`403` for the expected principal collection semantics, and `supported-report-set` does not advertise `acl-principal-prop-set` (not implemented).
+  - `copymove.xml`: `MOVE` edge case returns `204` where the test expects a conflict status.
+- **`/principals/` discovery & `principal-property-search` (`current-user-principal.xml`, `aclreports.xml`)**: In `aclreports.xml`, `PROPFIND /principals/users/` as `user01` passes the ACL check and returns `404` (causing `supported-report-set` test 2 to fail before inspecting the XML body, even though `CalDavRouter` already registers those reports). Meanwhile, `principal-property-search` tests 3–6 run as `testadmin` and receive `403 <D:need-privileges>` for `DAV:read` on `/principals/users/` and `/calendars/users/user01/calendar/` because `CalDavRouter` has no admin role override.
 
 ### 2. Known Roadmap Gaps & Out-of-Scope Extensions
 
-- **Multi-segment collection paths & per-user calendar homes (`#170`)**: `acl.xml` aborts in `<start>` because `user02` cannot `MKCALENDAR /visibletouser01/` under a single flat root owned by `user01`. Nested paths in `mkcalendar.xml` (e.g., `/caltest1/caltest2/`) and `ctag.xml` cross-user/inbox checks also depend on `#170`.
+- **Per-home ownership & ACL inheritance on newly created collections (`acl.xml`)**: Multi-segment collection paths (`#302`) are now enabled in the harness with seeded `/calendars/users/<id>/` homes and per-home owner ACLs, unlocking `MKCALENDAR /calendars/users/user02/visibletouser01/` (`201`). However, `CalDAV/acl.xml` still aborts in `<start>` on the immediately following `ACL /calendars/users/user02/visibletouser01/` (`403 <D:need-privileges>` for `DAV:write-acl`) because newly created collections do not inherit their parent home's owner/ACL and instead fall back to the single router-wide `owner_href` (`/principals/users/user01/`). Later `acl.xml` fixtures also reference `$principaluri3:` (`user03`) and `$principaluri_admin:` (`testadmin`), which can be added/mapped once collection creation preserves per-home ownership.
+- **Deferred `#301` ACL report feature flags**: `acl-principal-prop-set REPORT`, `principal-match REPORT`, and `principal-search-property-set REPORT` remain disabled in `ENABLED_FEATURES` for a separate follow-up PR.
 - **Scheduling (RFC 6638) & Calendar Sharing**: Explicitly out of scope; inbox/outbox tests in `ctag.xml`, `sync-report.xml`, and `errors.xml` fail or are ignored accordingly.
 - **Extended MKCOL (RFC 5689)**: Disabled in `serverinfo.xml` because `CalDavRouter` rejects non-empty `MKCOL` bodies with `415`.
 
