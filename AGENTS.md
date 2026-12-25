@@ -36,7 +36,7 @@
 ## 5. Write Focused, Self-Contained Tests
 - Match tests to the module under test (e.g., `foo.py` -> `test_foo.py`).
 - Keep each test focused on a single behavior; avoid `if/else` conditionals inside test bodies (split into separate focused tests instead), and use `@pytest.mark.parametrize` for input matrices.
-- Keep test diffs proportional to the change: extend existing tests and reuse shared fixtures rather than duplicating setup boilerplate, avoid `_assert_*` helper wrappers, avoid `monkeypatch.setattr` on private helpers in fixtures, and avoid synthetic stub subclasses for contrived edge cases unless guarding a real failure mode.
+- Keep test diffs proportional to the change: extend existing tests and reuse shared fixtures rather than duplicating setup boilerplate, avoid `_assert_*` helper wrappers, never use pytest `monkeypatch` (use stdlib `unittest.mock.patch` / `patch.object` / `patch.dict` instead, and avoid patching private helpers in fixtures), and avoid synthetic stub subclasses for contrived edge cases unless guarding a real failure mode.
 - Never silently normalize away broken wire output in test helpers; assert exact protocol behavior so regressions fail loudly.
 
 ## 6. Communicate Tradeoffs in Plain English

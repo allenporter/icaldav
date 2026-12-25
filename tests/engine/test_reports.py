@@ -3,7 +3,7 @@
 import asyncio
 import threading
 from datetime import UTC
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
 import pytest
 
@@ -156,9 +156,7 @@ async def test_evaluate_calendar_query() -> None:
     assert len(result_miss.responses) == 0
 
 
-async def test_evaluate_calendar_query_projects_live_dead_and_missing_props(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+async def test_evaluate_calendar_query_projects_live_dead_and_missing_props() -> None:
     """calendar-query returns live/dead props, 404 propstats, deduped tags, and prefers live calendar-data."""
     store = MemoryStore()
     p_store = InMemoryPrincipalStore()
@@ -212,26 +210,26 @@ async def test_evaluate_calendar_query_projects_live_dead_and_missing_props(
     assert [ps.status_code for ps in only_missing.responses[0].propstats] == [404]
 
     get_props = AsyncMock(return_value={})
-    monkeypatch.setattr(store, "get_properties", get_props)
     snapshot_target = ResourceTarget(
         href=res.href,
         kind=ResourceKind.RESOURCE,
         etag="snap-etag",
         custom_properties={custom_tag: "green"},
     )
-    snap_res = await evaluate_calendar_query(
-        store,
-        p_store,
-        CollectionPath("/work"),
-        CalendarQuery(
-            comp_filter=mixed_query.comp_filter,
-            props=[etag_tag, custom_tag],
-        ),
-        depth="1",
-        resources=[res],
-        resource_targets={res.href: snapshot_target},
-        default_tz=UTC,
-    )
+    with patch.object(store, "get_properties", get_props):
+        snap_res = await evaluate_calendar_query(
+            store,
+            p_store,
+            CollectionPath("/work"),
+            CalendarQuery(
+                comp_filter=mixed_query.comp_filter,
+                props=[etag_tag, custom_tag],
+            ),
+            depth="1",
+            resources=[res],
+            resource_targets={res.href: snapshot_target},
+            default_tz=UTC,
+        )
     assert snap_res.responses[0].propstats[0].properties == {
         etag_tag: "snap-etag",
         custom_tag: "green",
@@ -349,9 +347,7 @@ async def test_evaluate_free_busy_query_and_prefetched_resources() -> None:
     assert "FREEBUSY;" not in ics_empty and "FREEBUSY:" not in ics_empty
 
 
-async def test_evaluate_reports_offload_work_via_to_thread(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+async def test_evaluate_reports_offload_work_via_to_thread() -> None:
     """evaluate_calendar_query and evaluate_free_busy_query offload CPU work via asyncio.to_thread."""
     store = MemoryStore()
     await store.create_collection("/work")
@@ -374,61 +370,68 @@ async def test_evaluate_reports_offload_work_via_to_thread(
 
         return await real_to_thread(record_and_run)
 
-    monkeypatch.setattr(asyncio, "to_thread", spy_to_thread)
-
     cal_query = CalendarQuery(
         comp_filter=CompFilter(
             name="VCALENDAR", comp_filters=[CompFilter(name="VEVENT")]
         )
     )
-    await evaluate_calendar_query(
-        store, InMemoryPrincipalStore(), CollectionPath("/work"), cal_query, depth="1"
-    )
     fb_query = FreeBusyQuery(
         time_range=TimeRange(start="20260810T000000Z", end="20260811T000000Z")
     )
-    await evaluate_free_busy_query(store, CollectionPath("/work"), fb_query, depth="1")
+    with patch.object(asyncio, "to_thread", spy_to_thread):
+        await evaluate_calendar_query(
+            store,
+            InMemoryPrincipalStore(),
+            CollectionPath("/work"),
+            cal_query,
+            depth="1",
+        )
+        await evaluate_free_busy_query(
+            store, CollectionPath("/work"), fb_query, depth="1"
+        )
 
     assert len(engine_threads) == 2
     assert all(tid != loop_thread for tid in engine_threads)
 
 
-async def test_evaluate_reports_reject_oversized_time_range_before_store_read(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+async def test_evaluate_reports_reject_oversized_time_range_before_store_read() -> None:
     """Oversized time-range raises ExpansionLimitError before store.get_resources (including depth=0)."""
     store = MemoryStore()
     get_resources = AsyncMock(return_value=[])
-    monkeypatch.setattr(store, "get_resources", get_resources)
     wide_tr = TimeRange(start="20200101T000000Z", end="20300101T000000Z")
 
-    with pytest.raises(ExpansionLimitError):
-        await evaluate_calendar_query(
-            store,
-            InMemoryPrincipalStore(),
-            CollectionPath("/work"),
-            CalendarQuery(
-                comp_filter=CompFilter(
-                    name="VCALENDAR",
-                    comp_filters=[CompFilter(name="VEVENT", time_range=wide_tr)],
-                )
-            ),
-            depth="1",
-        )
-    with pytest.raises(ExpansionLimitError):
-        await evaluate_free_busy_query(
-            store, CollectionPath("/work"), FreeBusyQuery(time_range=wide_tr), depth="1"
-        )
-    with pytest.raises(ExpansionLimitError):
-        await evaluate_free_busy_query(
-            store, CollectionPath("/work"), FreeBusyQuery(time_range=wide_tr), depth="0"
-        )
+    with patch.object(store, "get_resources", get_resources):
+        with pytest.raises(ExpansionLimitError):
+            await evaluate_calendar_query(
+                store,
+                InMemoryPrincipalStore(),
+                CollectionPath("/work"),
+                CalendarQuery(
+                    comp_filter=CompFilter(
+                        name="VCALENDAR",
+                        comp_filters=[CompFilter(name="VEVENT", time_range=wide_tr)],
+                    )
+                ),
+                depth="1",
+            )
+        with pytest.raises(ExpansionLimitError):
+            await evaluate_free_busy_query(
+                store,
+                CollectionPath("/work"),
+                FreeBusyQuery(time_range=wide_tr),
+                depth="1",
+            )
+        with pytest.raises(ExpansionLimitError):
+            await evaluate_free_busy_query(
+                store,
+                CollectionPath("/work"),
+                FreeBusyQuery(time_range=wide_tr),
+                depth="0",
+            )
     get_resources.assert_not_awaited()
 
 
-async def test_evaluate_free_busy_collections_per_tz_and_oversized_range(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+async def test_evaluate_free_busy_collections_per_tz_and_oversized_range() -> None:
     """Collection rollup uses each collection's timezone and validates range before reads."""
     store = MemoryStore()
     await store.create_collection("/est")
@@ -471,8 +474,10 @@ async def test_evaluate_free_busy_collections_per_tz_and_oversized_range(
     assert "20260104T150000Z/20260104T163000Z" in ics_out
 
     get_props = AsyncMock(return_value={})
-    monkeypatch.setattr(store, "get_properties", get_props)
-    with pytest.raises(ExpansionLimitError):
+    with (
+        patch.object(store, "get_properties", get_props),
+        pytest.raises(ExpansionLimitError),
+    ):
         await evaluate_free_busy_collections(
             store,
             [(CollectionPath("/est"), [est_res])],
@@ -483,9 +488,7 @@ async def test_evaluate_free_busy_collections_per_tz_and_oversized_range(
     get_props.assert_not_awaited()
 
 
-async def test_evaluate_calendar_query_timezone_override_and_validation(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+async def test_evaluate_calendar_query_timezone_override_and_validation() -> None:
     """Request timezone overrides collection timezone (skipping get_properties) and rejects invalid payloads at Depth: 0."""
     store = MemoryStore()
     await store.create_collection("/tz")
@@ -555,20 +558,22 @@ async def test_evaluate_calendar_query_timezone_override_and_validation(
     assert [r.href for r in fallback_hit.responses] == ["/tz/fl.ics"]
 
     get_props = AsyncMock(return_value={})
-    monkeypatch.setattr(store, "get_properties", get_props)
-    override_res = await evaluate_calendar_query(
-        store,
-        p_store,
-        CollectionPath("/tz"),
-        CalendarQuery(comp_filter=jst_filter, timezone=tokyo_vtz),
-        depth="1",
-    )
+    with patch.object(store, "get_properties", get_props):
+        override_res = await evaluate_calendar_query(
+            store,
+            p_store,
+            CollectionPath("/tz"),
+            CalendarQuery(comp_filter=jst_filter, timezone=tokyo_vtz),
+            depth="1",
+        )
     assert [r.href for r in override_res.responses] == ["/tz/fl.ics"]
     get_props.assert_not_awaited()
 
     get_resources = AsyncMock(return_value=[])
-    monkeypatch.setattr(store, "get_resources", get_resources)
-    with pytest.raises(InvalidCalendarTimezoneError):
+    with (
+        patch.object(store, "get_resources", get_resources),
+        pytest.raises(InvalidCalendarTimezoneError),
+    ):
         await evaluate_calendar_query(
             store,
             p_store,

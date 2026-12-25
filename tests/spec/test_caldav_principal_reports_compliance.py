@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import xml.etree.ElementTree as ET
 from collections.abc import AsyncGenerator
+from unittest.mock import patch
 
 import pytest
 from aiohttp import web
@@ -1489,7 +1490,6 @@ async def test_i_acl_012_acl_enforcement_and_pcs_denial(
 @pytest.mark.spec_invariant("I-ACL-012", "I-ACL-018")
 async def test_i_acl_012_unsupported_missing_invalid_and_limit_exceeded(
     report_bridge: CalDavWireBridge,
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """I-ACL-012: Leaf 403 supported-report, missing 404, invalid Depth/XML 400, and 507 match limit."""
     assert (
@@ -1584,13 +1584,13 @@ async def test_i_acl_012_unsupported_missing_invalid_and_limit_exceeded(
             == []
         )
 
-    monkeypatch.setattr("icaldav.engine.expand.MAX_EXPAND_PROPERTY_EXPANSIONS", 1)
-    limit_resp = await report_bridge.request(
-        "REPORT",
-        "/principals/",
-        headers={**XML_HEADERS, **user_headers("alice")},
-        body=valid_body,
-    )
+    with patch("icaldav.engine.expand.MAX_EXPAND_PROPERTY_EXPANSIONS", 1):
+        limit_resp = await report_bridge.request(
+            "REPORT",
+            "/principals/",
+            headers={**XML_HEADERS, **user_headers("alice")},
+            body=valid_body,
+        )
     assert (
         evaluate_raw(
             "principal_property_search_query",

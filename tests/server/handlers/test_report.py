@@ -1,7 +1,7 @@
 """Unit tests for server REPORT handlers."""
 
 import xml.etree.ElementTree as ET
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
 import pytest
 from aiohttp import web
@@ -1029,27 +1029,25 @@ async def test_report_free_busy_leaf_acl_opacity() -> None:
         ).status == 403
 
 
-async def test_report_free_busy_root_oversized_range_skips_list_collections(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+async def test_report_free_busy_root_oversized_range_skips_list_collections() -> None:
     """Authorized oversized root free-busy-query returns 507 before store.list_collections."""
     store = MemoryStore()
     list_collections = AsyncMock(return_value=[])
-    monkeypatch.setattr(store, "list_collections", list_collections)
     app = create_app(store, default_user="user")
     fb_wide = (
         b'<C:free-busy-query xmlns:C="urn:ietf:params:xml:ns:caldav">'
         b'<C:time-range start="20200101T000000Z" end="20300101T000000Z"/>'
         b"</C:free-busy-query>"
     )
-    async with TestClient(TestServer(app)) as client:
-        resp = await client.request(
-            "REPORT",
-            "/",
-            data=fb_wide,
-            headers={"Depth": "infinity", "Content-Type": "application/xml"},
-        )
-        assert resp.status == 507
+    with patch.object(store, "list_collections", list_collections):
+        async with TestClient(TestServer(app)) as client:
+            resp = await client.request(
+                "REPORT",
+                "/",
+                data=fb_wide,
+                headers={"Depth": "infinity", "Content-Type": "application/xml"},
+            )
+            assert resp.status == 507
     list_collections.assert_not_awaited()
 
 
@@ -1824,9 +1822,7 @@ async def test_report_partial_calendar_data_validation_and_depth_zero() -> None:
         )
 
 
-async def test_report_acl_principal_prop_set_limit_returns_507(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+async def test_report_acl_principal_prop_set_limit_returns_507() -> None:
     """RFC 3744 §9.2: exceeding match limit returns 507 <D:number-of-matches-within-limits/>."""
     app = _create_alice_bob_app()
     alice_hdrs = {"Authorization": "Bearer tok-alice"}
@@ -1843,18 +1839,20 @@ async def test_report_acl_principal_prop_set_limit_returns_507(
         b"<D:prop><D:displayname/></D:prop>"
         b"</D:acl-principal-prop-set>"
     )
-    monkeypatch.setattr("icaldav.engine.expand.MAX_EXPAND_PROPERTY_EXPANSIONS", 1)
-    async with TestClient(TestServer(app)) as client:
-        assert (
-            await client.request("MKCALENDAR", "/tz/", headers=alice_hdrs)
-        ).status == 201
-        assert (
-            await client.request("ACL", "/tz/", data=acl_xml, headers=alice_hdrs)
-        ).status == 200
-        resp = await client.request("REPORT", "/tz/", data=rep_xml, headers=alice_hdrs)
-        assert resp.status == 507
-        root = ET.fromstring(await resp.read())
-        assert root.find(qname(DAV, "number-of-matches-within-limits")) is not None
+    with patch("icaldav.engine.expand.MAX_EXPAND_PROPERTY_EXPANSIONS", 1):
+        async with TestClient(TestServer(app)) as client:
+            assert (
+                await client.request("MKCALENDAR", "/tz/", headers=alice_hdrs)
+            ).status == 201
+            assert (
+                await client.request("ACL", "/tz/", data=acl_xml, headers=alice_hdrs)
+            ).status == 200
+            resp = await client.request(
+                "REPORT", "/tz/", data=rep_xml, headers=alice_hdrs
+            )
+            assert resp.status == 507
+            root = ET.fromstring(await resp.read())
+            assert root.find(qname(DAV, "number-of-matches-within-limits")) is not None
 
 
 async def test_nested_home_free_busy_rollup_and_expand_property_depth1() -> None:

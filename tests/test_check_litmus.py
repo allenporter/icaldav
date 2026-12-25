@@ -7,6 +7,7 @@ import importlib.util
 import sys
 from pathlib import Path
 from types import ModuleType
+from unittest.mock import patch
 
 import pytest
 
@@ -393,9 +394,7 @@ def test_parse_args_rejects_invalid_combinations(argv: list[str]) -> None:
         _CHECKER._parse_args(argv)
 
 
-def test_main_missing_litmus_binary(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    monkeypatch.setattr(_CHECKER.shutil, "which", lambda _name: None)
-    assert _CHECKER.main([]) == 2
+def test_main_missing_litmus_binary(capsys: pytest.CaptureFixture[str]) -> None:
+    with patch.object(_CHECKER.shutil, "which", return_value=None):
+        assert _CHECKER.main([]) == 2
     assert "not found on PATH" in capsys.readouterr().err

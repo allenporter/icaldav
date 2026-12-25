@@ -8,6 +8,8 @@ CalDAV server.
 
 from __future__ import annotations
 
+import os
+from unittest.mock import patch
 from urllib.parse import urlparse
 
 import pytest
@@ -334,22 +336,20 @@ async def test_external_target_over_real_http() -> None:
     ],
 )
 def test_load_live_server_config_home_path_normalization(
-    monkeypatch: pytest.MonkeyPatch,
     env: dict[str, str],
     expected_home: str,
 ) -> None:
     """`load_live_server_config` normalizes root and nested home paths cleanly."""
-    for key in (
-        "ICALDAV_LIVE_URL",
-        "ICALDAV_LIVE_USERNAME",
-        "ICALDAV_LIVE_PASSWORD",
-        "ICALDAV_LIVE_HOME_PATH",
-    ):
-        monkeypatch.delenv(key, raising=False)
-    for key, val in env.items():
-        monkeypatch.setenv(key, val)
-
-    cfg = load_live_server_config()
+    with patch.dict(os.environ):
+        for key in (
+            "ICALDAV_LIVE_URL",
+            "ICALDAV_LIVE_USERNAME",
+            "ICALDAV_LIVE_PASSWORD",
+            "ICALDAV_LIVE_HOME_PATH",
+        ):
+            os.environ.pop(key, None)
+        os.environ.update(env)
+        cfg = load_live_server_config()
     assert cfg is not None
     assert cfg.base_url == "http://localhost:5232"
     assert cfg.home_path == expected_home

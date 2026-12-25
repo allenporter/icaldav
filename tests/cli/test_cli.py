@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import os
 import time
 import urllib.parse
 from pathlib import Path
@@ -749,14 +750,9 @@ async def test_cli_auth_oauth_errors(capsys: pytest.CaptureFixture[str]) -> None
     assert "Error exchanging code" in capsys.readouterr().err
 
 
-async def test_cli_client_credential_precedence(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
+async def test_cli_client_credential_precedence(tmp_path: Path) -> None:
     """Test CLI flags override env vars and env vars override AuthStore."""
     config_file = tmp_path / "auth.json"
-    monkeypatch.setenv("ICALDAV_TOKEN", "env-token")
-    monkeypatch.delenv("ICALDAV_USERNAME", raising=False)
-    monkeypatch.delenv("ICALDAV_PASSWORD", raising=False)
 
     captured_auths: list[AuthProvider | None] = []
 
@@ -769,6 +765,7 @@ async def test_cli_client_credential_precedence(
         return client
 
     with (
+        patch.dict(os.environ, {"ICALDAV_TOKEN": "env-token"}),
         patch.object(
             AuthStore,
             "__init__",
@@ -778,6 +775,8 @@ async def test_cli_client_credential_precedence(
         ),
         patch("icaldav.cli.client.CalDavClient", side_effect=fake_client),
     ):
+        os.environ.pop("ICALDAV_USERNAME", None)
+        os.environ.pop("ICALDAV_PASSWORD", None)
         # CLI basic auth must not be overridden by ICALDAV_TOKEN env var
         code = await main_async(
             ["client", "delete", "http://localhost/work/a.ics", "-u", "cli", "-p", "pw"]
@@ -808,13 +807,14 @@ async def test_cli_client_credential_precedence(
     ],
 )
 async def test_cli_client_rejects_partial_or_conflicting_flags(
-    monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
     bad_flags: list[str],
 ) -> None:
     """Test invalid CLI credential flags fail instead of falling through."""
-    monkeypatch.setenv("ICALDAV_TOKEN", "env-token")
-    with patch("icaldav.cli.client.CalDavClient") as mock_client:
+    with (
+        patch.dict(os.environ, {"ICALDAV_TOKEN": "env-token"}),
+        patch("icaldav.cli.client.CalDavClient") as mock_client,
+    ):
         code = await main_async(
             ["client", "delete", "http://localhost/work/a.ics", *bad_flags]
         )
@@ -824,13 +824,15 @@ async def test_cli_client_rejects_partial_or_conflicting_flags(
 
 
 async def test_cli_client_rejects_partial_env_credentials(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     """Test partial Basic env vars fail instead of falling through to AuthStore."""
-    monkeypatch.delenv("ICALDAV_TOKEN", raising=False)
-    monkeypatch.setenv("ICALDAV_USERNAME", "alice")
-    monkeypatch.delenv("ICALDAV_PASSWORD", raising=False)
-    with patch("icaldav.cli.client.CalDavClient") as mock_client:
+    with (
+        patch.dict(os.environ, {"ICALDAV_USERNAME": "alice"}),
+        patch("icaldav.cli.client.CalDavClient") as mock_client,
+    ):
+        os.environ.pop("ICALDAV_TOKEN", None)
+        os.environ.pop("ICALDAV_PASSWORD", None)
         code = await main_async(["client", "delete", "http://localhost/work/a.ics"])
     assert code == 1
     mock_client.assert_not_called()
@@ -838,24 +840,23 @@ async def test_cli_client_rejects_partial_env_credentials(
 
 
 async def test_cli_client_rejects_whitespace_env_token(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     """Test whitespace-only ICALDAV_TOKEN fails instead of sending blank auth."""
-    monkeypatch.setenv("ICALDAV_TOKEN", "   ")
-    monkeypatch.delenv("ICALDAV_USERNAME", raising=False)
-    monkeypatch.delenv("ICALDAV_PASSWORD", raising=False)
-    with patch("icaldav.cli.client.CalDavClient") as mock_client:
+    with (
+        patch.dict(os.environ, {"ICALDAV_TOKEN": "   "}),
+        patch("icaldav.cli.client.CalDavClient") as mock_client,
+    ):
+        os.environ.pop("ICALDAV_USERNAME", None)
+        os.environ.pop("ICALDAV_PASSWORD", None)
         code = await main_async(["client", "delete", "http://localhost/work/a.ics"])
     assert code == 1
     mock_client.assert_not_called()
     assert "ICALDAV_TOKEN" in capsys.readouterr().err
 
 
-async def test_cli_client_allows_empty_password_with_username(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+async def test_cli_client_allows_empty_password_with_username() -> None:
     """Test explicit -u alice -p '' constructs BasicAuth rather than falling through."""
-    monkeypatch.setenv("ICALDAV_TOKEN", "env-token")
     captured_auths: list[AuthProvider | None] = []
 
     def fake_client(auth: AuthProvider | None = None) -> MagicMock:
@@ -866,7 +867,10 @@ async def test_cli_client_allows_empty_password_with_username(
         client.delete_resource = AsyncMock(return_value=None)
         return client
 
-    with patch("icaldav.cli.client.CalDavClient", side_effect=fake_client):
+    with (
+        patch.dict(os.environ, {"ICALDAV_TOKEN": "env-token"}),
+        patch("icaldav.cli.client.CalDavClient", side_effect=fake_client),
+    ):
         code = await main_async(
             ["client", "delete", "http://localhost/work/a.ics", "-u", "alice", "-p", ""]
         )
@@ -876,15 +880,9 @@ async def test_cli_client_allows_empty_password_with_username(
     assert await captured_auths[0].get_auth_header() == "Basic YWxpY2U6"
 
 
-async def test_cli_client_persists_rotated_oauth_refresh_token(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_cli_client_persists_rotated_oauth_refresh_token(tmp_path: Path) -> None:
     """Test CLI client refreshes an expired AuthStore OAuth profile and persists rotation."""
     config_file = tmp_path / "icaldav" / "auth.json"
-    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
-    monkeypatch.delenv("ICALDAV_TOKEN", raising=False)
-    monkeypatch.delenv("ICALDAV_USERNAME", raising=False)
-    monkeypatch.delenv("ICALDAV_PASSWORD", raising=False)
 
     seen_refresh_tokens: list[str] = []
     seen_auth_headers: list[str | None] = []
@@ -918,21 +916,25 @@ async def test_cli_client_persists_rotated_oauth_refresh_token(
     app.router.add_post("/token", handle_refresh)
     app.router.add_route("PROPFIND", "/work", handle_propfind)
 
-    async with TestServer(app) as server:
-        server_url = str(server.make_url(""))
-        work_url = str(server.make_url("/work"))
-        AuthStore().save_profile(
-            AuthProfile(
-                server_url=server_url,
-                token="cli-expired-access",
-                client_id="cid",
-                client_secret="csecret",
-                refresh_token="cli-initial-rt",
-                token_uri=str(server.make_url("/token")),
-                token_expires_at=0.0,
+    with patch.dict(os.environ, {"XDG_CONFIG_HOME": str(tmp_path)}):
+        os.environ.pop("ICALDAV_TOKEN", None)
+        os.environ.pop("ICALDAV_USERNAME", None)
+        os.environ.pop("ICALDAV_PASSWORD", None)
+        async with TestServer(app) as server:
+            server_url = str(server.make_url(""))
+            work_url = str(server.make_url("/work"))
+            AuthStore().save_profile(
+                AuthProfile(
+                    server_url=server_url,
+                    token="cli-expired-access",
+                    client_id="cid",
+                    client_secret="csecret",
+                    refresh_token="cli-initial-rt",
+                    token_uri=str(server.make_url("/token")),
+                    token_expires_at=0.0,
+                )
             )
-        )
-        code = await main_async(["client", "propfind", work_url])
+            code = await main_async(["client", "propfind", work_url])
 
     assert code == 0
     assert seen_refresh_tokens == ["cli-initial-rt"]

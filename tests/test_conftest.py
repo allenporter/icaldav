@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import os
 from collections.abc import Generator
+from unittest.mock import patch
 
 import pytest
 from hypothesis import given, settings
@@ -30,13 +32,13 @@ def test_ci_profile_active_by_default() -> None:
 
 
 def test_ci_profile_default_max_examples(
-    monkeypatch: pytest.MonkeyPatch,
     restore_hypothesis_profile: None,
 ) -> None:
     """The CI profile defaults to 100 examples when exhaustive mode is unset."""
-    monkeypatch.delenv("ICALDAV_EXHAUSTIVE_SPEC", raising=False)
-    monkeypatch.delenv("HYPOTHESIS_PROFILE", raising=False)
-    register_hypothesis_profile()
+    with patch.dict(os.environ):
+        os.environ.pop("ICALDAV_EXHAUSTIVE_SPEC", None)
+        os.environ.pop("HYPOTHESIS_PROFILE", None)
+        register_hypothesis_profile()
     active = settings()
     assert settings.get_current_profile_name() == "ci"
     assert active.derandomize is True
@@ -45,13 +47,12 @@ def test_ci_profile_default_max_examples(
 
 
 def test_ci_profile_exhaustive_max_examples(
-    monkeypatch: pytest.MonkeyPatch,
     restore_hypothesis_profile: None,
 ) -> None:
     """The CI profile uses 500 examples when ICALDAV_EXHAUSTIVE_SPEC=1."""
-    monkeypatch.setenv("ICALDAV_EXHAUSTIVE_SPEC", "1")
-    monkeypatch.delenv("HYPOTHESIS_PROFILE", raising=False)
-    register_hypothesis_profile()
+    with patch.dict(os.environ, {"ICALDAV_EXHAUSTIVE_SPEC": "1"}):
+        os.environ.pop("HYPOTHESIS_PROFILE", None)
+        register_hypothesis_profile()
     active = settings()
     assert settings.get_current_profile_name() == "ci"
     assert active.derandomize is True
@@ -60,12 +61,11 @@ def test_ci_profile_exhaustive_max_examples(
 
 
 def test_hypothesis_profile_env_override(
-    monkeypatch: pytest.MonkeyPatch,
     restore_hypothesis_profile: None,
 ) -> None:
     """HYPOTHESIS_PROFILE overrides the default 'ci' profile."""
-    monkeypatch.setenv("HYPOTHESIS_PROFILE", "default")
-    register_hypothesis_profile()
+    with patch.dict(os.environ, {"HYPOTHESIS_PROFILE": "default"}):
+        register_hypothesis_profile()
     assert settings.get_current_profile_name() == "default"
 
 
