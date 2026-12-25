@@ -18,8 +18,8 @@ from icaldav.engine.acl import AccessControlEntry, SupportedPrivilege
 from icaldav.engine.calendar_data import CalendarDataSpec
 from icaldav.engine.filter import CompFilter, TimeRange
 from icaldav.engine.validation import extract_calendar_uid
+from icaldav.protocol import unquote_etag
 from icaldav.store.types import LockRecord, PrincipalInfo, PropertyTag, ResourcePath
-from icaldav.xml.codec import unquote_etag
 
 
 class SpecialPropertyValue(Enum):

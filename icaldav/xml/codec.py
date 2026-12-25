@@ -7,17 +7,41 @@ import logging
 import xml.etree.ElementTree as ET
 import xml.parsers.expat as expat
 from collections.abc import Callable, Mapping, Sequence
-from datetime import UTC, datetime
-from email.utils import format_datetime
 from typing import Literal, NoReturn, overload
 
+from icaldav.protocol import (
+    XML_INFOSET_PREFIX as _XML_INFOSET_PREFIX,
+)
+from icaldav.protocol import (
+    InfosetCodec,
+    register_infoset_codec,
+)
+from icaldav.protocol import (
+    format_etag as format_etag,
+)
+from icaldav.protocol import (
+    format_http_date as format_http_date,
+)
+from icaldav.protocol import (
+    is_infoset_value as is_infoset_value,
+)
+from icaldav.protocol import (
+    strip_infoset_prefix as strip_infoset_prefix,
+)
+from icaldav.protocol import (
+    unquote_etag as unquote_etag,
+)
 from icaldav.store.types import PropertyTag
 from icaldav.xml.namespaces import (
+    CALDAV,
     DAV_ERROR,
+    DAV_HREF,
     DAV_PROP,
     DAV_PROPSTAT,
+    DAV_RESPONSE,
     DAV_STATUS,
     XML_LANG,
+    CalDavProp,
     qname,
     strip_ns,
 )
@@ -26,8 +50,10 @@ MAX_XML_DEPTH = 64
 """Maximum allowed XML element nesting depth (root element is depth 1)."""
 
 _LOGGER = logging.getLogger(__name__)
-_XML_INFOSET_PREFIX = "\x00xml:"
-"""Internal sentinel prefix for stored XML Infoset dead-property payloads (U+0000 is illegal in XML 1.0 text)."""
+_CALDAV_COMP = qname(CALDAV, "comp")
+_CALDAV_SUPPORTED_COMPONENT_SET = qname(
+    CALDAV, CalDavProp.SUPPORTED_CALENDAR_COMPONENT_SET
+)
 
 
 def _expat_to_clark(name: str) -> str:
@@ -282,12 +308,6 @@ def serialize_xml(root: ET.Element) -> bytes:
     return ET.tostring(root, encoding="utf-8", xml_declaration=True)
 
 
-def format_http_date(dt: datetime) -> str:
-    """Format a datetime as an IMF-fixdate HTTP-date string in GMT (RFC 9110 §5.6.7)."""
-    utc = dt.replace(tzinfo=UTC) if dt.tzinfo is None else dt.astimezone(UTC)
-    return format_datetime(utc, usegmt=True)
-
-
 def format_http_status(code: int) -> str:
     """Format an HTTP/1.1 status-line string using standard reason phrases."""
     phrase = http.client.responses.get(code, "Error")
@@ -302,42 +322,6 @@ def parse_http_status(text: str | None, default: int = 200) -> int:
     if len(parts) >= 2 and parts[1].isascii() and parts[1].isdigit():
         return int(parts[1])
     return default
-
-
-def _is_quoted_strong_etag(value: str) -> bool:
-    """Return True if `value` is a double-quoted strong ETag with no inner quotes."""
-    return (
-        len(value) >= 2
-        and value[0] == '"'
-        and value[-1] == '"'
-        and '"' not in value[1:-1]
-    )
-
-
-def format_etag(etag: str) -> str:
-    """Format an entity tag as a quoted HTTP ETag header value.
-
-    Preserves quoted strong ETags (`"abc"`) and weak ETags (`W/"abc"`)
-    without double-quoting, and wraps unquoted values (including `""`) in
-    double quotes. Raises `ValueError` for embedded quotes or an unquoted
-    `W/` weak indicator.
-    """
-    value = etag.strip()
-    if _is_quoted_strong_etag(value):
-        return value
-    if value.startswith("W/") and _is_quoted_strong_etag(value[2:]):
-        return value
-    if '"' in value or value.startswith("W/"):
-        raise ValueError(f"Invalid ETag value: {etag!r}")
-    return f'"{value}"'
-
-
-def unquote_etag(etag: str) -> str:
-    """Remove surrounding quotes from a strong ETag while preserving weak ETags (`W/"..."`)."""
-    value = etag.strip()
-    if _is_quoted_strong_etag(value):
-        return value[1:-1]
-    return value
 
 
 def append_prop_elements(
@@ -416,19 +400,9 @@ def effective_xml_lang(elem: ET.Element, inherited_lang: str | None) -> str | No
     return inherited_lang
 
 
-def is_infoset_value(val: object) -> bool:
-    """Return True if `val` is an encoded XML Infoset dead-property payload."""
-    return isinstance(val, str) and val.startswith(_XML_INFOSET_PREFIX)
-
-
 def encode_infoset(elem: ET.Element) -> str:
     """Encode an XML element as an Infoset dead-property string."""
     return f"{_XML_INFOSET_PREFIX}{ET.tostring(elem, encoding='unicode')}"
-
-
-def strip_infoset_prefix(stored_value: str) -> str:
-    """Strip the internal XML Infoset prefix from a stored dead-property string."""
-    return stored_value.removeprefix(_XML_INFOSET_PREFIX)
 
 
 def decode_infoset(stored_value: str) -> ET.Element:
@@ -458,3 +432,84 @@ def extract_plain_text_property_value(stored_value: str) -> str:
             "Expected PCDATA-only property value, found child XML elements"
         )
     return elem.text or ""
+
+
+def _parse_comp_name(child: ET.Element) -> str:
+    """Extract and validate a single empty `<CALDAV:comp name="..."/>` element."""
+    if child.tag != _CALDAV_COMP:
+        raise ValueError(
+            f"Expected {_CALDAV_COMP} inside CALDAV:supported-calendar-component-set, got {child.tag!r}"
+        )
+    assert_empty_element(child, "CALDAV:comp")
+    if set(child.attrib) != {"name"}:
+        raise ValueError("CALDAV:comp must specify only a name attribute")
+    raw_name = child.attrib["name"]
+    # Require ASCII before uppercasing so non-ASCII lookalikes (e.g. U+017F) do not fold.
+    if not raw_name or not raw_name.isascii() or raw_name != raw_name.strip():
+        raise ValueError(f"Invalid CALDAV:comp name attribute: {raw_name!r}")
+    return raw_name.upper()
+
+
+def parse_supported_calendar_component_set(raw_value: str) -> tuple[str, ...]:
+    """Parse an incoming or stored RFC 4791 §5.2.3 `<CALDAV:supported-calendar-component-set>` Infoset value.
+
+    Allows inherited `xml:lang` on the root element and returns uppercased,
+    deduplicated component names in document order.
+    """
+    if not is_infoset_value(raw_value):
+        raise ValueError(
+            "CALDAV:supported-calendar-component-set must contain at least one CALDAV:comp element"
+        )
+    elem = decode_infoset(raw_value)
+    if elem.tag != _CALDAV_SUPPORTED_COMPONENT_SET:
+        raise ValueError(
+            f"Expected {_CALDAV_SUPPORTED_COMPONENT_SET}, got {elem.tag!r}"
+        )
+    if set(elem.attrib) - {XML_LANG}:
+        raise ValueError(
+            "CALDAV:supported-calendar-component-set contains unexpected attributes"
+        )
+    assert_element_only(elem, "CALDAV:supported-calendar-component-set")
+    if len(elem) == 0:
+        raise ValueError(
+            "CALDAV:supported-calendar-component-set must contain at least one CALDAV:comp element"
+        )
+    return tuple(dict.fromkeys(_parse_comp_name(child) for child in elem))
+
+
+def _collect_descendant_hrefs(
+    parent: ET.Element, out: list[str], seen: set[str]
+) -> None:
+    """Collect unique stripped text of leaf `<DAV:href>` descendants outside `<DAV:response>`."""
+    for child in parent:
+        if child.tag == DAV_RESPONSE:
+            continue
+        if child.tag == DAV_HREF and len(child) == 0:
+            href = (child.text or "").strip()
+            if href and href not in seen:
+                seen.add(href)
+                out.append(href)
+        else:
+            _collect_descendant_hrefs(child, out, seen)
+
+
+def extract_infoset_hrefs(stored_value: str) -> list[str]:
+    """Extract unique non-empty leaf `<DAV:href>` URIs from an XML Infoset dead property."""
+    if not is_infoset_value(stored_value):
+        return []
+    try:
+        elem = decode_infoset(stored_value)
+    except ValueError:
+        return []
+    hrefs: list[str] = []
+    _collect_descendant_hrefs(elem, hrefs, set())
+    return hrefs
+
+
+register_infoset_codec(
+    InfosetCodec(
+        extract_plain_text=extract_plain_text_property_value,
+        parse_supported_calendar_component_set=parse_supported_calendar_component_set,
+        extract_hrefs=extract_infoset_hrefs,
+    )
+)

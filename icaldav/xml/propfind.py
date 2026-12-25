@@ -14,6 +14,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
+from icaldav.engine.expand import extract_property_hrefs as extract_property_hrefs
 from icaldav.engine.models import (
     ExpandedPropertyValue,
     PropfindMode,
@@ -413,73 +414,6 @@ def _build_caldav_property(name: str, val: Any) -> ET.Element | None:
             ET.SubElement(scs, _CALDAV_SUPPORTED_COLLATION).text = collation
         return scs
     return None
-
-
-def _dedup_non_empty(hrefs: Sequence[str | None]) -> list[str]:
-    """Return unique stripped non-empty href strings preserving order."""
-    out: list[str] = []
-    seen: set[str] = set()
-    for raw in hrefs:
-        if raw and (cleaned := raw.strip()) and cleaned not in seen:
-            seen.add(cleaned)
-            out.append(cleaned)
-    return out
-
-
-def _collect_descendant_hrefs(
-    parent: ET.Element, out: list[str], seen: set[str]
-) -> None:
-    """Collect unique stripped text of leaf `<DAV:href>` descendants outside `<DAV:response>`."""
-    for child in parent:
-        if child.tag == DAV_RESPONSE:
-            continue
-        if child.tag == DAV_HREF and len(child) == 0:
-            href = (child.text or "").strip()
-            if href and href not in seen:
-                seen.add(href)
-                out.append(href)
-        else:
-            _collect_descendant_hrefs(child, out, seen)
-
-
-def _extract_href_set_values(q: str, val: Any) -> list[str]:
-    """Extract hrefs from an href-set property without iterating plain `str`/`bytes`."""
-    if isinstance(val, Sequence) and not isinstance(val, (str, bytes)):
-        return _dedup_non_empty(val)
-    if isinstance(val, str) and q in (
-        qname(CALDAV, CalDavProp.CALENDAR_HOME_SET),
-        qname(CALDAV, CalDavProp.CALENDAR_USER_ADDRESS_SET),
-    ):
-        return _dedup_non_empty([val])
-    return []
-
-
-def extract_property_hrefs(tag: PropertyTag, val: Any) -> list[str]:
-    """Extract unique non-empty leaf `<DAV:href>` URIs from a resolved property value.
-
-    Skips nested `<DAV:response>` subtrees so embedded multi-status payloads are not
-    rewritten into invalid nested responses (RFC 4918 §14.24).
-    """
-    if is_infoset_value(val):
-        try:
-            elem = decode_infoset(val)
-        except ValueError:
-            return []
-        hrefs: list[str] = []
-        _collect_descendant_hrefs(elem, hrefs, set())
-        return hrefs
-    q = qname_tag(tag)
-    if q == qname(DAV, DavProp.ACL):
-        raw_aces: list[str | None] = []
-        for ace in val:
-            raw_aces.append(ace.principal_href)
-            raw_aces.append(ace.inherited_href)
-        return _dedup_non_empty(raw_aces)
-    if q in _SINGLE_HREF_PROPS:
-        return _dedup_non_empty([val]) if isinstance(val, str) else []
-    if q in _HREF_SET_PROPS:
-        return _extract_href_set_values(q, val)
-    return []
 
 
 def _replace_hrefs_with_responses(
