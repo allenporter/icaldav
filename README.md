@@ -4,9 +4,7 @@
 [![PyPI version](https://img.shields.io/pypi/v/icaldav.svg)](https://pypi.org/project/icaldav/)
 [![Documentation](https://img.shields.io/badge/docs-allenporter.github.io%2Ficaldav-blue)](https://allenporter.github.io/icaldav/)
 
-A modern, local-first CalDAV client engine and embeddable `aiohttp` server for Python, powered by [`ical`](https://github.com/allenporter/ical).
-
-`icaldav` transforms CalDAV from a notoriously brittle network protocol into a fast, reliable local synchronization pipeline. By pairing `ical`'s type-safe data processing and recurrence engine with an `asyncio`-native sync engine and embeddable server router, `icaldav` completes the Python calendar ecosystem.
+An async Python [RFC 4791](https://datatracker.ietf.org/doc/html/rfc4791) CalDAV client, local-first sync engine, and embeddable `aiohttp` server built on [`ical`](https://github.com/allenporter/ical). It syncs raw `.ics` collections into local storage using RFC 6578 `sync-collection` (with ETag diff fallback) and delegates parsing, validation, and recurrence expansion to `ical`.
 
 For a detailed breakdown of the local-first synchronization model, dual-path sync engine, and server scope, see the [Design Document](DESIGN.md).
 

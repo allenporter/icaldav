@@ -37,14 +37,15 @@ jobs:
       - name: Install dependencies
         run: |
           uv pip install -r requirements_dev.txt
-      - run: pdoc ./icaldav -o docs/
+      - run: |
+          python script/build_doc.py -o site
+          cp llms.txt site/llms.txt
       - name: Setup Pages
         uses: actions/configure-pages@v5
       - name: Upload artifact
         uses: actions/upload-pages-artifact@v3
         with:
-          # Upload entire repository
-          path: 'docs/'
+          path: 'site/'
       - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v4
