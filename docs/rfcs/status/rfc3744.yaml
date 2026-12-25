@@ -157,9 +157,10 @@ sections:
     requirements:
       - id: "REQ-3744-9.2-1"
         summary: "Must support DAV:acl-principal-prop-set (§9.2), DAV:principal-match (§9.3), and DAV:principal-search-property-set (§9.5) REPORTs."
-        status: "not_implemented"
-        maturity: "not_implemented"
-        details: "Only DAV:principal-property-search (§9.4) is currently dispatched in ReportHandler."
+        status: "implemented"
+        maturity: "production_grade"
+        invariants: ["I-ACL-009", "I-ACL-010", "I-ACL-011"]
+        details: "parse_acl_principal_prop_set, parse_principal_match, parse_principal_search_property_set, build_principal_search_property_set_xml, evaluate_acl_principal_prop_set, evaluate_principal_match, and ReportHandler implement all three RFC 3744 REPORTs with Depth: 0 enforcement, DAV:supported-report-set advertisement, per-target/per-property ACL checks, and recursive group matching; verified by I-ACL-009, I-ACL-010, and I-ACL-011."
 
   - id: "9.4"
     title: "DAV:principal-property-search REPORT"

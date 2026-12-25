@@ -1,0 +1,307 @@
+{
+  "id": "I-ACL-009",
+  "title": "DAV:acl-principal-prop-set REPORT Semantics, Deduplication, Depth, and ACL Safety",
+  "scope": "RESOURCE",
+  "authority": "MUST",
+  "citations": [
+    {
+      "rfc": 3744,
+      "section": "9.2",
+      "line_start": 2589,
+      "line_end": 2595,
+      "quote": "The DAV:acl-principal-prop-set report returns, for all principals in the DAV:acl property (of the Request-URI) that are identified by http(s) URLs or by a DAV:property principal, the value of the properties specified in the REPORT request body.  In the case where a principal URL appears multiple times, the DAV:acl-principal-prop-set report MUST return the properties for that principal only once.  Support for this report is REQUIRED."
+    },
+    {
+      "rfc": 3744,
+      "section": "9.2",
+      "line_start": 2611,
+      "line_end": 2614,
+      "quote": "This report is only defined when the Depth header has value \"0\"; other values result in a 400 (Bad Request) error response.  Note that [RFC3253], Section 3.6, states that if the Depth header is not present, it defaults to a value of \"0\"."
+    },
+    {
+      "rfc": 3744,
+      "section": "9.2",
+      "line_start": 2616,
+      "line_end": 2620,
+      "quote": "The response body for a successful request MUST be a DAV:multistatus XML element (i.e., the response uses the same format as the response for PROPFIND).  In the case where there are no response elements, the returned multistatus XML element is empty."
+    },
+    {
+      "rfc": 3744,
+      "section": "9.2",
+      "line_start": 2624,
+      "line_end": 2628,
+      "quote": "The response body for a successful DAV:acl-principal-prop-set REPORT request MUST contain a DAV:response element for each principal identified by an http(s) URL listed in a DAV:principal XML element of an ACE within the DAV:acl property of the resource identified by the Request-URI."
+    },
+    {
+      "rfc": 3744,
+      "section": "7.1.1",
+      "line_start": 2065,
+      "line_end": 2079,
+      "quote": "The WebDAV ACL mechanism requires the usage of HTTP method \"preconditions\" as described in section 1.6 of RFC3253 for ALL HTTP methods. All HTTP methods have an additional precondition called DAV:need-privileges. If an HTTP method fails due to insufficient privileges, the response body to the \"403 Forbidden\" error MUST contain the <DAV:error> element, which in turn contains the <DAV:need-privileges> element"
+    }
+  ],
+  "statement": "Servers MUST support and advertise DAV:acl-principal-prop-set on ACL-controlled resources, enforce Depth: 0 (defaulting omitted Depth to 0 and rejecting other values or malformed bodies with 400), return 207 Multi-Status containing each http(s) ACE principal at most once (excluding pseudo-principals such as DAV:all and honoring AclPrincipalPropSetPropertyPrincipalMode for DAV:property ACEs), enforce target read privileges (honoring AclPrincipalPropSetPrivilegeMode for DAV:read-acl), and never leak 200 OK properties of referenced principals on which access is denied.",
+  "rationale": "Clients rely on DAV:acl-principal-prop-set to resolve human-readable ACE principal metadata in one round trip without duplicates, stale depth traversal, or privilege bypasses.",
+  "check": "acl_principal_prop_set_report",
+  "positive_examples": [
+    {
+      "name": "supported-report-set-advertises-acl-principal-prop-set",
+      "operation": {
+        "kind": "supported_report_set",
+        "expected_present": true
+      },
+      "response": {
+        "status": 207,
+        "supported_reports": [
+          "{DAV:}expand-property",
+          "{DAV:}acl-principal-prop-set"
+        ]
+      }
+    },
+    {
+      "name": "dedup-href-and-property-principals-excludes-pseudo",
+      "policy_modes": {
+        "acl_principal_prop_set_property_principal_mode": "INCLUDE_PROPERTY_PRINCIPALS"
+      },
+      "operation": {
+        "kind": "prop_set_query",
+        "expected_href_principals": ["/principals/alice/", "/principals/team/"],
+        "expected_property_principals": ["/principals/bob/"],
+        "excluded_pseudo_principals": ["all", "authenticated"],
+        "expected_props_by_href": {
+          "/principals/alice/": {
+            "ok_props": {"{DAV:}displayname": "Alice"},
+            "forbidden_props": [],
+            "missing_props": ["{urn:example}missing"]
+          },
+          "/principals/team/": {
+            "ok_props": {"{DAV:}displayname": "Team"},
+            "forbidden_props": [],
+            "missing_props": ["{urn:example}missing"]
+          },
+          "/principals/bob/": {
+            "ok_props": {"{DAV:}displayname": "Bob"},
+            "forbidden_props": [],
+            "missing_props": ["{urn:example}missing"]
+          }
+        }
+      },
+      "response": {
+        "status": 207,
+        "entries": [
+          {
+            "href": "/principals/alice/",
+            "ok_props": {"{DAV:}displayname": "Alice"},
+            "forbidden_props": [],
+            "missing_props": ["{urn:example}missing"]
+          },
+          {
+            "href": "/principals/team/",
+            "ok_props": {"{DAV:}displayname": "Team"},
+            "forbidden_props": [],
+            "missing_props": ["{urn:example}missing"]
+          },
+          {
+            "href": "/principals/bob/",
+            "ok_props": {"{DAV:}displayname": "Bob"},
+            "forbidden_props": [],
+            "missing_props": ["{urn:example}missing"]
+          }
+        ]
+      }
+    },
+    {
+      "name": "may-exclude-property-principals-policy",
+      "policy_modes": {
+        "acl_principal_prop_set_property_principal_mode": "MAY_EXCLUDE_PROPERTY_PRINCIPALS"
+      },
+      "operation": {
+        "kind": "prop_set_query",
+        "expected_href_principals": ["/principals/alice/"],
+        "expected_property_principals": ["/principals/bob/"],
+        "excluded_pseudo_principals": ["all"]
+      },
+      "response": {
+        "status": 207,
+        "entries": [
+          {"href": "/principals/alice/", "ok_props": {}, "forbidden_props": [], "missing_props": []}
+        ]
+      }
+    },
+    {
+      "name": "empty-multistatus-when-only-pseudo-principals",
+      "operation": {
+        "kind": "prop_set_query",
+        "expected_href_principals": [],
+        "expected_property_principals": [],
+        "excluded_pseudo_principals": ["all", "authenticated", "unauthenticated"]
+      },
+      "response": {
+        "status": 207,
+        "entries": []
+      }
+    },
+    {
+      "name": "read-acl-required-rejects-read-only-caller",
+      "policy_modes": {
+        "acl_principal_prop_set_privilege_mode": "REQUIRE_READ_ACL"
+      },
+      "operation": {
+        "kind": "denied_target",
+        "authenticated": true,
+        "requires_privilege": "{DAV:}read-acl"
+      },
+      "response": {
+        "status": 403,
+        "body": "<D:error xmlns:D=\"DAV:\"><D:need-privileges><D:resource><D:href>/cal/</D:href><D:privilege><D:read-acl/></D:privilege></D:resource></D:need-privileges></D:error>"
+      }
+    },
+    {
+      "name": "may-allow-read-only-accepts-207",
+      "policy_modes": {
+        "acl_principal_prop_set_privilege_mode": "MAY_ALLOW_READ_ONLY"
+      },
+      "operation": {
+        "kind": "denied_target",
+        "authenticated": true,
+        "requires_privilege": "{DAV:}read-acl"
+      },
+      "response": {
+        "status": 207,
+        "entries": []
+      }
+    },
+    {
+      "name": "unauthenticated-denied-challenged-401",
+      "policy_modes": {
+        "unauthenticated_denied_mode": "CHALLENGE_401"
+      },
+      "operation": {
+        "kind": "denied_target",
+        "authenticated": false,
+        "requires_privilege": "{DAV:}read"
+      },
+      "response": {"status": 401}
+    },
+    {
+      "name": "denied-referenced-principal-403-no-leak",
+      "operation": {
+        "kind": "denied_referenced_principal",
+        "principal_href": "/principals/bob/"
+      },
+      "response": {
+        "status": 207,
+        "entries": [
+          {"href": "/principals/bob/", "direct_statuses": [403], "ok_props": {}, "forbidden_props": []}
+        ]
+      }
+    },
+    {
+      "name": "denied-referenced-principal-404-under-hide-existence",
+      "policy_modes": {
+        "acl_denied_existence_mode": "MAY_RETURN_404"
+      },
+      "operation": {
+        "kind": "denied_referenced_principal",
+        "principal_href": "/principals/bob/"
+      },
+      "response": {
+        "status": 207,
+        "entries": [
+          {"href": "/principals/bob/", "direct_statuses": [404], "ok_props": {}, "forbidden_props": []}
+        ]
+      }
+    },
+    {
+      "name": "invalid-depth-or-body-rejected-400",
+      "operation": {"kind": "invalid_request"},
+      "response": {"status": 400}
+    }
+  ],
+  "negative_examples": [
+    {
+      "name": "supported-report-set-omits-acl-principal-prop-set",
+      "operation": {"kind": "supported_report_set", "expected_present": true},
+      "response": {"status": 207, "supported_reports": ["{DAV:}expand-property"]}
+    },
+    {
+      "name": "duplicate-principal-response-violates-must",
+      "operation": {
+        "kind": "prop_set_query",
+        "expected_href_principals": ["/principals/alice/"],
+        "expected_property_principals": [],
+        "excluded_pseudo_principals": []
+      },
+      "response": {
+        "status": 207,
+        "entries": [
+          {"href": "/principals/alice/", "ok_props": {}, "forbidden_props": [], "missing_props": []},
+          {"href": "/principals/alice/", "ok_props": {}, "forbidden_props": [], "missing_props": []}
+        ]
+      }
+    },
+    {
+      "name": "missing-property-principal-under-include-mode",
+      "policy_modes": {
+        "acl_principal_prop_set_property_principal_mode": "INCLUDE_PROPERTY_PRINCIPALS"
+      },
+      "operation": {
+        "kind": "prop_set_query",
+        "expected_href_principals": ["/principals/alice/"],
+        "expected_property_principals": ["/principals/bob/"],
+        "excluded_pseudo_principals": []
+      },
+      "response": {
+        "status": 207,
+        "entries": [
+          {"href": "/principals/alice/", "ok_props": {}, "forbidden_props": [], "missing_props": []}
+        ]
+      }
+    },
+    {
+      "name": "pseudo-principal-leaked-in-response",
+      "operation": {
+        "kind": "prop_set_query",
+        "expected_href_principals": [],
+        "expected_property_principals": [],
+        "excluded_pseudo_principals": ["all"]
+      },
+      "response": {
+        "status": 207,
+        "entries": [
+          {"href": "all", "ok_props": {}, "forbidden_props": [], "missing_props": []}
+        ]
+      }
+    },
+    {
+      "name": "read-only-allowed-under-require-read-acl",
+      "policy_modes": {
+        "acl_principal_prop_set_privilege_mode": "REQUIRE_READ_ACL"
+      },
+      "operation": {
+        "kind": "denied_target",
+        "authenticated": true,
+        "requires_privilege": "{DAV:}read-acl"
+      },
+      "response": {"status": 207, "entries": []}
+    },
+    {
+      "name": "denied-referenced-principal-leaks-displayname",
+      "operation": {
+        "kind": "denied_referenced_principal",
+        "principal_href": "/principals/bob/"
+      },
+      "response": {
+        "status": 207,
+        "entries": [
+          {"href": "/principals/bob/", "direct_statuses": [], "ok_props": {"{DAV:}displayname": "Bob"}, "forbidden_props": []}
+        ]
+      }
+    },
+    {
+      "name": "non-zero-depth-accepted-207",
+      "operation": {"kind": "invalid_request"},
+      "response": {"status": 207}
+    }
+  ]
+}

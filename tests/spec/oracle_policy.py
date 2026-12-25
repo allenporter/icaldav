@@ -587,6 +587,36 @@ class NonGroupMemberSetMode(StrEnum):
     MAY_OMIT_ON_NON_GROUP = "MAY_OMIT_ON_NON_GROUP"
 
 
+class AclPrincipalPropSetPrivilegeMode(StrEnum):
+    """RFC 3744 §3.6 & Appendix B vs §12.2: `DAV:read-acl` gating on `DAV:acl-principal-prop-set`.
+
+    Appendix B specifies `<DAV:read>` for `REPORT` (while §3.6 mentions `PROPFIND`
+    for `DAV:read-acl`), whereas `DAV:acl-principal-prop-set` discloses principal URLs
+    present in `DAV:acl`.
+    - `REQUIRE_READ_ACL`: Request-URI requires both `DAV:read` and `DAV:read-acl`.
+    - `MAY_ALLOW_READ_ONLY`: Permits either requiring `DAV:read-acl` (`403`) or
+      allowing `DAV:read` without `DAV:read-acl` (`207`).
+    """
+
+    REQUIRE_READ_ACL = "REQUIRE_READ_ACL"
+    MAY_ALLOW_READ_ONLY = "MAY_ALLOW_READ_ONLY"
+
+
+class AclPrincipalPropSetPropertyPrincipalMode(StrEnum):
+    """RFC 3744 §9.2: whether `DAV:acl-principal-prop-set` includes `DAV:property` ACEs.
+
+    RFC 3744 §9.2 prose states the report returns principals identified by http(s)
+    URLs or by a `DAV:property` principal, whereas its Marshalling MUST mentions
+    http(s) URLs listed in `DAV:principal`.
+    - `INCLUDE_PROPERTY_PRINCIPALS`: Includes resolved `DAV:property` ACE principals.
+    - `MAY_EXCLUDE_PROPERTY_PRINCIPALS`: Permits either including or omitting
+      `DAV:property` ACE principals while still requiring `DAV:href` ACE principals.
+    """
+
+    INCLUDE_PROPERTY_PRINCIPALS = "INCLUDE_PROPERTY_PRINCIPALS"
+    MAY_EXCLUDE_PROPERTY_PRINCIPALS = "MAY_EXCLUDE_PROPERTY_PRINCIPALS"
+
+
 @dataclass(frozen=True)
 class PolicyConfig:
     """Explicit policy configuration for CalDAV/WebDAV spec verification."""
@@ -693,6 +723,10 @@ class PolicyConfig:
     non_group_member_set_mode: NonGroupMemberSetMode = (
         NonGroupMemberSetMode.EMPTY_ON_NON_GROUP
     )
+    acl_principal_prop_set_privilege_mode: AclPrincipalPropSetPrivilegeMode = (
+        AclPrincipalPropSetPrivilegeMode.REQUIRE_READ_ACL
+    )
+    acl_principal_prop_set_property_principal_mode: AclPrincipalPropSetPropertyPrincipalMode = AclPrincipalPropSetPropertyPrincipalMode.INCLUDE_PROPERTY_PRINCIPALS
     caldav_precondition_statuses: frozenset[int] = frozenset({403, 409})
 
 

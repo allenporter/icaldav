@@ -11,6 +11,13 @@ from icaldav.engine.models import (
 )
 from icaldav.store.types import PropertyTag
 from icaldav.xml.namespaces import CALDAV, DAV
+from icaldav.xml.principal_report import (
+    PrincipalMatchSpec,
+    build_principal_search_property_set_xml,
+    parse_acl_principal_prop_set,
+    parse_principal_match,
+    parse_principal_search_property_set,
+)
 from icaldav.xml.report import (
     DEFAULT_MAX_MULTIGET_HREFS,
     MAX_COMP_FILTER_DEPTH,
@@ -705,3 +712,134 @@ def test_parse_calendar_data_spec_enforces_node_cap() -> None:
     ).encode()
     with pytest.raises(ValueError, match="element count exceeds limit"):
         parse_calendar_multiget(xml_bytes)
+
+
+def test_parse_acl_principal_prop_set_valid_variants() -> None:
+    """parse_acl_principal_prop_set handles DAV:prop, deduplication, and non-DAV extensions."""
+    req = (
+        b'<D:acl-principal-prop-set xmlns:D="DAV:" xmlns:X="urn:ext">'
+        b"<X:custom/>"
+        b"<D:prop><D:displayname/><D:displayname/><D:principal-URL/></D:prop>"
+        b"</D:acl-principal-prop-set>"
+    )
+    assert parse_acl_principal_prop_set(req) == (
+        PropertyTag(DAV, "displayname"),
+        PropertyTag(DAV, "principal-URL"),
+    )
+
+    empty_prop = (
+        b'<D:acl-principal-prop-set xmlns:D="DAV:"><D:prop/></D:acl-principal-prop-set>'
+    )
+    assert parse_acl_principal_prop_set(empty_prop) == ()
+
+    ext_only = b'<D:acl-principal-prop-set xmlns:D="DAV:" xmlns:X="urn:ext"><X:custom/></D:acl-principal-prop-set>'
+    assert parse_acl_principal_prop_set(ext_only) is None
+
+
+@pytest.mark.parametrize(
+    "bad_xml",
+    [
+        b"",
+        b'<D:wrong xmlns:D="DAV:"><D:prop/></D:wrong>',
+        b'<D:acl-principal-prop-set xmlns:D="DAV:"/>',
+        b'<D:acl-principal-prop-set xmlns:D="DAV:">text<D:prop/></D:acl-principal-prop-set>',
+        b'<D:acl-principal-prop-set xmlns:D="DAV:"><D:prop/><D:prop/></D:acl-principal-prop-set>',
+        b'<D:acl-principal-prop-set xmlns:D="DAV:"><D:unknown/></D:acl-principal-prop-set>',
+        b'<D:acl-principal-prop-set xmlns:D="DAV:"><D:prop><D:displayname>x</D:displayname></D:prop></D:acl-principal-prop-set>',
+    ],
+    ids=[
+        "empty",
+        "wrong-root",
+        "no-children",
+        "pcdata",
+        "duplicate-prop",
+        "unexpected-dav-child",
+        "non-empty-prop-tag",
+    ],
+)
+def test_parse_acl_principal_prop_set_rejects_invalid(bad_xml: bytes) -> None:
+    """RFC 3744 §9.2: invalid acl-principal-prop-set bodies raise ValueError."""
+    with pytest.raises(ValueError):
+        parse_acl_principal_prop_set(bad_xml)
+
+
+def test_parse_principal_match_valid_variants() -> None:
+    """parse_principal_match handles DAV:self, DAV:principal-property, element order, and DAV:prop."""
+    self_no_prop = b'<D:principal-match xmlns:D="DAV:"><D:self/></D:principal-match>'
+    assert parse_principal_match(self_no_prop) == PrincipalMatchSpec(
+        self_match=True, principal_property=None, props=None
+    )
+
+    prop_first = (
+        b'<D:principal-match xmlns:D="DAV:" xmlns:X="urn:ext">'
+        b"<X:ignored/>"
+        b"<D:prop><D:displayname/></D:prop>"
+        b"<D:principal-property><D:owner/></D:principal-property>"
+        b"</D:principal-match>"
+    )
+    assert parse_principal_match(prop_first) == PrincipalMatchSpec(
+        self_match=False,
+        principal_property=PropertyTag(DAV, "owner"),
+        props=(PropertyTag(DAV, "displayname"),),
+    )
+
+    empty_prop = (
+        b'<D:principal-match xmlns:D="DAV:"><D:self/><D:prop/></D:principal-match>'
+    )
+    assert parse_principal_match(empty_prop).props == ()
+
+
+@pytest.mark.parametrize(
+    "bad_xml",
+    [
+        b"",
+        b'<D:principal-match xmlns:D="DAV:"/>',
+        b'<D:principal-match xmlns:D="DAV:"><D:self/><D:principal-property><D:owner/></D:principal-property></D:principal-match>',
+        b'<D:principal-match xmlns:D="DAV:"><D:self/><D:self/></D:principal-match>',
+        b'<D:principal-match xmlns:D="DAV:"><D:self>bad</D:self></D:principal-match>',
+        b'<D:principal-match xmlns:D="DAV:"><D:principal-property/></D:principal-match>',
+        b'<D:principal-match xmlns:D="DAV:"><D:principal-property><D:owner/><D:group/></D:principal-property></D:principal-match>',
+        b'<D:principal-match xmlns:D="DAV:"><D:self/><D:prop/><D:prop/></D:principal-match>',
+        b'<D:principal-match xmlns:D="DAV:"><D:self/><D:other/></D:principal-match>',
+    ],
+    ids=[
+        "empty",
+        "no-matcher",
+        "both-self-and-prop",
+        "duplicate-self",
+        "non-empty-self",
+        "empty-principal-property",
+        "two-principal-properties",
+        "duplicate-prop",
+        "unexpected-dav-child",
+    ],
+)
+def test_parse_principal_match_rejects_invalid(bad_xml: bytes) -> None:
+    """RFC 3744 §9.3: invalid principal-match bodies raise ValueError."""
+    with pytest.raises(ValueError):
+        parse_principal_match(bad_xml)
+
+
+def test_principal_search_property_set_parse_and_build() -> None:
+    """RFC 3744 §9.5: empty request parses cleanly, non-empty rejects, and response serializes xml:lang."""
+    parse_principal_search_property_set(
+        b'<D:principal-search-property-set xmlns:D="DAV:"/>'
+    )
+    for bad in (
+        b"",
+        b'<D:principal-search-property-set xmlns:D="DAV:"><D:prop/></D:principal-search-property-set>',
+        b'<D:principal-search-property-set xmlns:D="DAV:">text</D:principal-search-property-set>',
+    ):
+        with pytest.raises(ValueError):
+            parse_principal_search_property_set(bad)
+
+    xml_bytes = build_principal_search_property_set_xml(
+        [
+            (PropertyTag(DAV, "displayname"), "Display name"),
+            (PropertyTag(CALDAV, "calendar-user-address-set"), "Calendar user address"),
+        ]
+    )
+    assert b"principal-search-property-set" in xml_bytes
+    assert b'lang="en"' in xml_bytes
+    assert b"Display name" in xml_bytes
+    assert b"calendar-user-address-set" in xml_bytes

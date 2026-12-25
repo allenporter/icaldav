@@ -143,8 +143,17 @@ class DavReport(StrEnum):
     EXPAND_PROPERTY = "expand-property"
     """Expands href-valued properties in a single request. RFC 3253 §3.8."""
 
+    ACL_PRINCIPAL_PROP_SET = "acl-principal-prop-set"
+    """Returns properties for all principals listed in a resource's ACL. RFC 3744 §9.2."""
+
+    PRINCIPAL_MATCH = "principal-match"
+    """Finds members matching the current user principal. RFC 3744 §9.3."""
+
     PRINCIPAL_PROPERTY_SEARCH = "principal-property-search"
     """Searches principal resources by property criteria. RFC 3744 §9.4."""
+
+    PRINCIPAL_SEARCH_PROPERTY_SET = "principal-search-property-set"
+    """Lists searchable principal properties on a collection. RFC 3744 §9.5."""
 
     SYNC_COLLECTION = "sync-collection"
     """Incremental collection synchronization report. RFC 6578 §3.2."""
@@ -200,6 +209,18 @@ class DavTag(StrEnum):
 
     MATCH = "match"
     """Substring match value inside property-search. RFC 3744 §9.4."""
+
+    PRINCIPAL_PROPERTY = "principal-property"
+    """Identifies a principal-valued property to match in principal-match. RFC 3744 §9.3."""
+
+    SELF = "self"
+    """Matches the current user principal or its groups in principal-match. RFC 3744 §9.3."""
+
+    PRINCIPAL_SEARCH_PROPERTY = "principal-search-property"
+    """Entry advertising a searchable principal property. RFC 3744 §9.5.1."""
+
+    DESCRIPTION = "description"
+    """Human-readable description of a searchable principal property. RFC 3744 §9.5.2."""
 
     SYNC_LEVEL = "sync-level"
     """Synchronization depth scope ('1' or 'infinite') inside sync-collection. RFC 6578 §6.3."""

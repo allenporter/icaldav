@@ -366,6 +366,17 @@ def assert_empty_element(elem: ET.Element, label: str) -> None:
         raise ValueError(f"{label} must be an empty element")
 
 
+def parse_prop_tag_list(elem: ET.Element, label: str) -> tuple[PropertyTag, ...]:
+    """Parse empty namespace-qualified property names from `<DAV:prop>` or `<DAV:include>`."""
+    assert_element_only(elem, label)
+    tags: list[PropertyTag] = []
+    for child in elem:
+        assert_empty_element(child, child.tag)
+        tags.append(parse_clark_tag(child.tag))
+    # RFC 4918 §9.1: a property may appear only once in a response.
+    return tuple(dict.fromkeys(tags))
+
+
 def optional_single_child(
     elem: ET.Element,
     tag: str,

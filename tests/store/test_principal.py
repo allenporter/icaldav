@@ -595,3 +595,45 @@ async def test_sqlite_principal_store_rename_clears_stale_group_membership() -> 
         )
     finally:
         await store.close()
+
+
+async def test_sqlite_principal_store_list_principals_ordered_and_hydrated() -> None:
+    """list_principals returns all principals ordered by canonical principal_path with full hydration."""
+    store = SQLitePrincipalStore(":memory:")
+    try:
+        bob = PrincipalInfo(
+            user_id="bob",
+            principal_path="/principals/bob/",
+            calendar_home_path="/",
+            email="mailto:bob@example.com",
+            display_name="Bob",
+            alternate_uris=("ldap://dir.example.com/bob",),
+        )
+        alice = PrincipalInfo(
+            user_id="alice",
+            principal_path="/principals/alice/",
+            calendar_home_path="/",
+            email="mailto:alice@example.com",
+            display_name="Alice",
+        )
+        team = PrincipalInfo(
+            user_id="team",
+            principal_path="/principals/team/",
+            calendar_home_path="/",
+            email="mailto:team@example.com",
+            group_members=("/principals/alice/",),
+        )
+        await store.add_principal(team)
+        await store.add_principal(bob)
+        await store.add_principal(alice)
+
+        listed = await store.list_principals()
+        assert [p.principal_path for p in listed] == [
+            "/principals/alice/",
+            "/principals/bob/",
+            "/principals/team/",
+        ]
+        assert listed[1].alternate_uris == ("ldap://dir.example.com/bob",)
+        assert listed[2].group_members == ("/principals/alice/",)
+    finally:
+        await store.close()

@@ -1,4 +1,4 @@
-"""Server REPORT handlers for expand-property, calendar-query, calendar-multiget, free-busy-query, sync-collection, and principal-property-search.
+"""Server REPORT handlers for WebDAV/CalDAV queries, expand-property, sync-collection, and RFC 3744 ACL/principal reports.
 
 RFC Reference:
     - RFC 3253 Section 3.6: REPORT Method.
@@ -63,6 +63,7 @@ from icaldav.server.access import (
 )
 from icaldav.server.context import ServerContext
 from icaldav.server.handlers.freebusy import handle_free_busy_query
+from icaldav.server.handlers.principal_reports import PRINCIPAL_REPORT_HANDLERS
 from icaldav.server.http import (
     DavHttpError,
     dav_error_response,
@@ -190,6 +191,10 @@ class ReportHandler:
         if root_tag == DAV_EXPAND_PROPERTY:
             return await self._handle_expand_property(
                 request, collection_id, resource_id, body_bytes
+            )
+        if (principal_handler := PRINCIPAL_REPORT_HANDLERS.get(root_tag)) is not None:
+            return await principal_handler(
+                self.ctx, request, collection_id, resource_id, body_bytes
             )
         return await self._dispatch_collection_or_leaf_report(
             request, collection_id, resource_id, root_tag, body_bytes

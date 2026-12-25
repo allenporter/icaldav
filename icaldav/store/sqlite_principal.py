@@ -246,6 +246,19 @@ class SQLitePrincipalStore(_SQLiteBase):
                 (await _hydrate_principals(conn, [row]))[0] if row is not None else None
             )
 
+    async def list_principals(self) -> list[PrincipalInfo]:
+        """Return all registered principals ordered by canonical principal_path."""
+        async with self._acquire(write=False) as conn:
+            async with conn.execute(
+                """
+                SELECT user_id, principal_path, calendar_home_path, email, display_name
+                FROM principals
+                ORDER BY principal_path ASC
+                """
+            ) as cursor:
+                rows = list(await cursor.fetchall())
+            return await _hydrate_principals(conn, rows)
+
     async def get_group_members(self, principal_path: str) -> list[str]:
         """Return sorted canonical principal URLs of direct registered members (RFC 3744 §4.3)."""
         target = _normalize_principal_path(principal_path)

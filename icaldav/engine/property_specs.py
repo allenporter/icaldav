@@ -86,16 +86,20 @@ _RESOURCETYPE_BY_KIND: dict[ResourceKind, tuple[str, ...]] = {
 # do not define DAV:sync-token (RFC 6578 §4).
 _BASE_REPORTS: tuple[PropertyTag, ...] = (
     PropertyTag(DAV, DavReport.EXPAND_PROPERTY),
+    PropertyTag(DAV, DavReport.ACL_PRINCIPAL_PROP_SET),
     PropertyTag(DAV, DavReport.PRINCIPAL_PROPERTY_SEARCH),
 )
 
 _REGULAR_COLLECTION_REPORTS: tuple[PropertyTag, ...] = (
     *_BASE_REPORTS,
+    PropertyTag(DAV, DavReport.PRINCIPAL_MATCH),
+    PropertyTag(DAV, DavReport.PRINCIPAL_SEARCH_PROPERTY_SET),
     PropertyTag(CALDAV, CalDavReport.FREE_BUSY_QUERY),
 )
 
 _RESOURCE_REPORTS: tuple[PropertyTag, ...] = (
     PropertyTag(DAV, DavReport.EXPAND_PROPERTY),
+    PropertyTag(DAV, DavReport.ACL_PRINCIPAL_PROP_SET),
     PropertyTag(CALDAV, CalDavReport.CALENDAR_QUERY),
     PropertyTag(CALDAV, CalDavReport.CALENDAR_MULTIGET),
 )
