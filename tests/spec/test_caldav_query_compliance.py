@@ -1,4 +1,4 @@
-"""Live wire compliance suite for `I-QUERY-001` .. `I-QUERY-009` (RFC 4791 §7.1, §7.3, §7.5, §7.8–§7.9, §9.5, §9.7–§9.9; RFC 3744 §9.1).
+"""Live wire compliance suite for `I-QUERY-001` .. `I-QUERY-010` (RFC 4791 §2, §7, §7.1–§7.3, §7.5, §7.8–§7.10, §9.5, §9.7–§9.9; RFC 3744 §9.1).
 
 Runs clean-room RFC 4791 invariants against `CalDavRouter` over real HTTP via
 the zero-fixup `CalDavWireBridge` on both `memory` and `sqlite` backends.
@@ -1768,14 +1768,25 @@ async def test_i_query_007_timezone_overrides_collection_tz_for_components_and_p
             == []
         )
 
-    # Leaf calendar object resource rejects calendar-query with 405 per handler contract.
+    # Leaf calendar object resource evaluates calendar-query against itself (RFC 4791 §7.8).
     leaf_rep = await bridge.request(
         "REPORT",
         "/tzcal/ev-float.ics",
         headers={"Depth": "0", "Content-Type": "application/xml"},
         body=_build_tz_query_body(vevent_jst, tokyo_tz_xml),
     )
-    assert leaf_rep.status == 405
+    assert (
+        evaluate_raw(
+            "query_calendar_timezone_override",
+            policy=ICALDAV_SERVER_POLICY,
+            operation={
+                "kind": "timezone_query_resolution",
+                "expected_hrefs": ["/tzcal/ev-float.ics"],
+            },
+            response=_tz_query_resp(leaf_rep),
+        )
+        == []
+    )
 
 
 async def test_i_query_007_dst_transition_entity_encoding_and_whitespace(
@@ -2556,3 +2567,437 @@ async def test_i_query_009_acl_denied_and_mixed_child_allow(
     allowed_ok = allowed_entries[0]["ok_props"]
     assert isinstance(allowed_ok, dict)
     assert list(allowed_ok) == ["{DAV:}acl"]
+
+
+@pytest.mark.parametrize(
+    ("target", "op_kind"),
+    [
+        ("/srs/", "supported_report_set_collection"),
+        ("/srs/ev.ics", "supported_report_set_resource"),
+    ],
+    ids=["calendar-collection", "calendar-object-resource"],
+)
+async def test_i_query_010_supported_report_set_by_target(
+    bridge: CalDavWireBridge, target: str, op_kind: str
+) -> None:
+    """I-QUERY-010: calendar collections and leaf resources advertise exact supported reports without duplicates."""
+    assert (await bridge.request("MKCALENDAR", "/srs/")).status == 201
+    assert (
+        await bridge.request(
+            "PUT", "/srs/ev.ics", headers=ICS_HEADERS, body=_make_ics("u-srs", "SRS")
+        )
+    ).status == 201
+    rep = await bridge.request(
+        "PROPFIND",
+        target,
+        headers={"Depth": "0", "Content-Type": "application/xml"},
+        body=(
+            b'<?xml version="1.0" encoding="utf-8"?>'
+            b'<D:propfind xmlns:D="DAV:"><D:prop><D:supported-report-set/></D:prop></D:propfind>'
+        ),
+    )
+    assert rep.status == 207
+    ms = parse_multistatus_verbatim(rep.body)
+    assert len(ms.entries) == 1
+    assert len(ms.entries[0].propstats) == 1
+    assert parse_http_status_code(ms.entries[0].propstats[0].status) == 200
+    srs_props = ms.entries[0].propstats[0].props_by_tag("{DAV:}supported-report-set")
+    assert len(srs_props) == 1
+    srs_el = ET.fromstring(srs_props[0].xml)
+    reports = [
+        rep_child.tag
+        for sr in srs_el.findall("{DAV:}supported-report")
+        for rep_el in sr.findall("{DAV:}report")
+        for rep_child in rep_el
+    ]
+    assert (
+        evaluate_raw(
+            "query_report_targets",
+            policy=ICALDAV_SERVER_POLICY,
+            operation={"kind": op_kind},
+            response={"status": rep.status, "supported_reports": reports},
+        )
+        == []
+    )
+
+
+@pytest.mark.parametrize(
+    "depth_headers",
+    [{}, {"Depth": "0"}, {"Depth": "1"}, {"Depth": "infinity"}],
+    ids=["omitted", "depth-0", "depth-1", "depth-infinity"],
+)
+async def test_i_query_010_leaf_calendar_query_depth_and_filter(
+    bridge: CalDavWireBridge, depth_headers: dict[str, str]
+) -> None:
+    """I-QUERY-010: calendar-query on a leaf resource evaluates matching and non-matching filters at all Depths."""
+    assert (await bridge.request("MKCALENDAR", "/lcq/")).status == 201
+    assert (
+        await bridge.request(
+            "PUT", "/lcq/ev.ics", headers=ICS_HEADERS, body=_make_ics("u-lcq", "Leaf")
+        )
+    ).status == 201
+    headers = {"Content-Type": "application/xml", **depth_headers}
+    for comp, expected in (("VEVENT", ["/lcq/ev.ics"]), ("VTODO", [])):
+        body = (
+            '<C:calendar-query xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">'
+            "<D:prop><D:getetag/></D:prop>"
+            f'<C:filter><C:comp-filter name="VCALENDAR"><C:comp-filter name="{comp}"/></C:comp-filter></C:filter>'
+            "</C:calendar-query>"
+        ).encode()
+        rep = await bridge.request("REPORT", "/lcq/ev.ics", headers=headers, body=body)
+        assert (
+            evaluate_raw(
+                "query_report_targets",
+                policy=ICALDAV_SERVER_POLICY,
+                operation={"kind": "leaf_calendar_query", "expected_hrefs": expected},
+                response=_tz_query_resp(rep),
+            )
+            == []
+        )
+    bad_depth = await bridge.request(
+        "REPORT",
+        "/lcq/ev.ics",
+        headers={"Content-Type": "application/xml", "Depth": "bogus"},
+        body=(
+            b'<C:calendar-query xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">'
+            b'<D:prop><D:getetag/></D:prop><C:filter><C:comp-filter name="VCALENDAR"/></C:filter>'
+            b"</C:calendar-query>"
+        ),
+    )
+    assert bad_depth.status == 400
+
+
+@pytest.mark.parametrize(
+    "depth_headers",
+    [{}, {"Depth": "0"}, {"Depth": "1"}, {"Depth": "infinity"}, {"Depth": "bogus"}],
+    ids=["omitted", "depth-0", "depth-1", "depth-infinity", "bogus-ignored"],
+)
+async def test_i_query_010_leaf_calendar_multiget_valid_ignores_depth(
+    bridge: CalDavWireBridge, depth_headers: dict[str, str]
+) -> None:
+    """I-QUERY-010: leaf calendar-multiget with one matching href ignores Depth and returns exact values."""
+    assert (await bridge.request("MKCALENDAR", "/lmg/")).status == 201
+    ics = _make_ics("u-lmg", "LeafMG")
+    put_rep = await bridge.request("PUT", "/lmg/ev.ics", headers=ICS_HEADERS, body=ics)
+    assert put_rep.status == 201
+    etag = put_rep.header("ETag")
+    assert etag is not None
+    rep = await bridge.request(
+        "REPORT",
+        "/lmg/ev.ics",
+        headers={"Content-Type": "application/xml", **depth_headers},
+        body=_build_multiget_body(
+            ["/lmg/ev.ics"], props=["<D:getetag/>", "<C:calendar-data/>"]
+        ),
+    )
+    assert (
+        evaluate_raw(
+            "query_report_targets",
+            policy=ICALDAV_SERVER_POLICY,
+            operation={
+                "kind": "leaf_calendar_multiget_valid",
+                "expected_hrefs": ["/lmg/ev.ics"],
+            },
+            response=_tz_query_resp(rep),
+        )
+        == []
+    )
+    ms = parse_multistatus_verbatim(rep.body)
+    assert (
+        evaluate_raw(
+            "query_multiget_depth_and_prop_projection",
+            policy=ICALDAV_SERVER_POLICY,
+            operation={
+                "requested_hrefs": ["/lmg/ev.ics"],
+                "requested_props": [DAV_GETETAG, CALDAV_DATA],
+                "expected_values": {
+                    "/lmg/ev.ics": {
+                        DAV_GETETAG: etag,
+                        CALDAV_DATA: ics.decode("utf-8").replace("\r\n", "\n"),
+                    }
+                },
+            },
+            response={
+                "status": rep.status,
+                "entries": [_multiget_ok_entry_dict(e) for e in ms.entries],
+            },
+        )
+        == []
+    )
+
+
+@pytest.mark.parametrize(
+    "raw_hrefs_xml",
+    [
+        "",
+        "<D:href/>",
+        "<D:href>   </D:href>",
+        "<D:href>/lmgbad/ev.ics</D:href><D:href/>",
+        "<D:href>/lmgbad/ev.ics</D:href><D:href>/lmgbad/ev.ics</D:href>",
+        "<D:href>/lmgbad/ev.ics</D:href><D:href>/lmgbad/other.ics</D:href>",
+        "<D:href>/lmgbad/other.ics</D:href>",
+        "<D:href>/lmgbad/ev.ics/</D:href>",
+        "<D:href>https://evil.example/lmgbad/ev.ics</D:href>",
+        "<D:href>//evil.example/lmgbad/ev.ics</D:href>",
+        "<D:href>/lmgbad/ev.ics?x=1</D:href>",
+        "<D:href>/lmgbad/../lmgbad/ev.ics</D:href>",
+        "<D:href>/lmgbad/ev%FF.ics</D:href>",
+    ],
+    ids=[
+        "zero",
+        "empty",
+        "whitespace",
+        "valid-plus-empty",
+        "duplicate",
+        "two-hrefs",
+        "wrong-href",
+        "trailing-slash",
+        "cross-origin",
+        "scheme-relative",
+        "query-string",
+        "dot-segment",
+        "invalid-utf8",
+    ],
+)
+async def test_i_query_010_leaf_calendar_multiget_rejects_invalid_hrefs(
+    bridge: CalDavWireBridge, raw_hrefs_xml: str
+) -> None:
+    """I-QUERY-010: leaf calendar-multiget rejects zero, empty, duplicate, and non-equivalent hrefs."""
+    assert (await bridge.request("MKCALENDAR", "/lmgbad/")).status == 201
+    assert (
+        await bridge.request(
+            "PUT", "/lmgbad/ev.ics", headers=ICS_HEADERS, body=_make_ics("u-b", "B")
+        )
+    ).status == 201
+    body = (
+        '<?xml version="1.0" encoding="utf-8"?>'
+        '<C:calendar-multiget xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">'
+        f"<D:prop><D:getetag/></D:prop>{raw_hrefs_xml}</C:calendar-multiget>"
+    ).encode()
+    rep = await bridge.request(
+        "REPORT",
+        "/lmgbad/ev.ics",
+        headers={"Content-Type": "application/xml"},
+        body=body,
+    )
+    assert (
+        evaluate_raw(
+            "query_report_targets",
+            policy=ICALDAV_SERVER_POLICY,
+            operation={"kind": "leaf_calendar_multiget_invalid_href"},
+            response={"status": rep.status},
+        )
+        == []
+    )
+
+
+@pytest.mark.parametrize(
+    "target",
+    [
+        "/",
+        "/principals",
+        "/principals/",
+        "/principals/user",
+        "/principals/user/",
+        "/plain",
+        "/plain/",
+    ],
+    ids=[
+        "root",
+        "principals-noslash",
+        "principals",
+        "principal-user-noslash",
+        "principal-user",
+        "ordinary-noslash",
+        "ordinary-mkcol",
+    ],
+)
+@pytest.mark.parametrize(
+    ("report_kind", "depth"),
+    [
+        ("calendar-query", "0"),
+        ("calendar-query", "1"),
+        ("calendar-query", "infinity"),
+        ("calendar-multiget", "0"),
+        ("calendar-multiget", "1"),
+        ("calendar-multiget", "infinity"),
+        ("sync-collection", "0"),
+    ],
+)
+async def test_i_query_010_ordinary_and_root_reject_calendar_reports(
+    bridge: CalDavWireBridge, target: str, report_kind: str, depth: str
+) -> None:
+    """I-QUERY-010: root, /principals/, mapped principals, and ordinary collections return 403 supported-report."""
+    assert (await bridge.request("MKCOL", "/plain/")).status == 201
+    assert (await bridge.request("MKCALENDAR", "/secret/")).status == 201
+    assert (
+        await bridge.request(
+            "PUT",
+            "/secret/ev.ics",
+            headers=ICS_HEADERS,
+            body=_make_ics("u-sec", "Secret"),
+        )
+    ).status == 201
+    bodies = {
+        "calendar-query": (
+            b'<C:calendar-query xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">'
+            b'<D:prop><D:getetag/></D:prop><C:filter><C:comp-filter name="VCALENDAR"/></C:filter>'
+            b"</C:calendar-query>"
+        ),
+        "calendar-multiget": _build_multiget_body(
+            ["/secret/ev.ics"], props=["<D:getetag/>", "<C:calendar-data/>"]
+        ),
+        "sync-collection": (
+            b'<D:sync-collection xmlns:D="DAV:">'
+            b"<D:sync-token/><D:sync-level>1</D:sync-level><D:prop><D:getetag/></D:prop>"
+            b"</D:sync-collection>"
+        ),
+    }
+    rep = await bridge.request(
+        "REPORT",
+        target,
+        headers={"Depth": depth, "Content-Type": "application/xml"},
+        body=bodies[report_kind],
+    )
+    assert (
+        evaluate_raw(
+            "query_report_targets",
+            policy=ICALDAV_SERVER_POLICY,
+            operation={"kind": "ordinary_collection_report"},
+            response={"status": rep.status, "body": rep.body},
+        )
+        == []
+    )
+    assert b"Secret" not in rep.body
+
+
+async def test_i_query_010_unmapped_targets_and_acl_roles(
+    multi_user_bridge: CalDavWireBridge,
+) -> None:
+    """I-QUERY-010: unmapped targets return 404 for owners; ACL denials and partial grants enforce privileges."""
+    alice_hdrs = user_headers("alice")
+    bob_hdrs = user_headers("bob")
+    assert (
+        await multi_user_bridge.request("MKCALENDAR", "/aclrep/", headers=alice_hdrs)
+    ).status == 201
+    assert (
+        await multi_user_bridge.request(
+            "PUT",
+            "/aclrep/ev.ics",
+            headers={**ICS_HEADERS, **alice_hdrs},
+            body=_make_ics("u-aclrep", "Private"),
+        )
+    ).status == 201
+    cq_body = (
+        b'<C:calendar-query xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">'
+        b'<D:prop><D:getetag/></D:prop><C:filter><C:comp-filter name="VCALENDAR"/></C:filter>'
+        b"</C:calendar-query>"
+    )
+    cq_acl_body = (
+        b'<C:calendar-query xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">'
+        b'<D:prop><D:getetag/><D:acl/></D:prop><C:filter><C:comp-filter name="VCALENDAR"/></C:filter>'
+        b"</C:calendar-query>"
+    )
+    mg_body = _build_multiget_body(
+        ["/aclrep/ev.ics"], props=["<D:getetag/>", "<C:calendar-data/>"]
+    )
+    for missing in ("/missing/ev.ics", "/principals/missing/"):
+        assert (
+            await multi_user_bridge.request(
+                "REPORT",
+                missing,
+                headers={"Content-Type": "application/xml", **alice_hdrs},
+                body=cq_body,
+            )
+        ).status == 404
+
+    for target, body in (
+        ("/aclrep/ev.ics", cq_body),
+        ("/aclrep/ev.ics", mg_body),
+        ("/", cq_body),
+        ("/", mg_body),
+    ):
+        for hdrs in ({}, bob_hdrs):
+            denied = await multi_user_bridge.request(
+                "REPORT",
+                target,
+                headers={"Content-Type": "application/xml", **hdrs},
+                body=body,
+            )
+            assert denied.status == 403
+            root = ET.fromstring(denied.body)
+            assert root.find("{DAV:}need-privileges") is not None
+            assert root.find("{DAV:}supported-report") is None
+            assert b"Private" not in denied.body
+
+    def _acl_xml(priv: str) -> bytes:
+        return (
+            '<D:acl xmlns:D="DAV:">'
+            "<D:ace><D:principal><D:href>/principals/alice/</D:href></D:principal>"
+            "<D:grant><D:privilege><D:all/></D:privilege></D:grant></D:ace>"
+            "<D:ace><D:principal><D:href>/principals/bob/</D:href></D:principal>"
+            f"<D:grant><D:privilege><D:{priv}/></D:privilege></D:grant></D:ace>"
+            "</D:acl>"
+        ).encode()
+
+    # Grant Bob DAV:read on '/' -> still 403 supported-report (not need-privileges).
+    assert (
+        await multi_user_bridge.request(
+            "ACL",
+            "/",
+            headers={"Content-Type": "application/xml", **alice_hdrs},
+            body=_acl_xml("read"),
+        )
+    ).status == 200
+    bob_root = await multi_user_bridge.request(
+        "REPORT",
+        "/",
+        headers={"Content-Type": "application/xml", **bob_hdrs},
+        body=cq_body,
+    )
+    assert bob_root.status == 403
+    assert ET.fromstring(bob_root.body).find("{DAV:}supported-report") is not None
+
+    # Grant Bob DAV:read only on leaf -> 207 for getetag, 403 need-privileges for DAV:acl.
+    assert (
+        await multi_user_bridge.request(
+            "ACL",
+            "/aclrep/ev.ics",
+            headers={"Content-Type": "application/xml", **alice_hdrs},
+            body=_acl_xml("read"),
+        )
+    ).status == 200
+    assert (
+        await multi_user_bridge.request(
+            "REPORT",
+            "/aclrep/ev.ics",
+            headers={"Content-Type": "application/xml", **bob_hdrs},
+            body=cq_body,
+        )
+    ).status == 207
+    bob_read_acl = await multi_user_bridge.request(
+        "REPORT",
+        "/aclrep/ev.ics",
+        headers={"Content-Type": "application/xml", **bob_hdrs},
+        body=cq_acl_body,
+    )
+    assert bob_read_acl.status == 403
+    assert ET.fromstring(bob_read_acl.body).find("{DAV:}need-privileges") is not None
+
+    # Grant Bob DAV:read-acl only on leaf -> 403 need-privileges (DAV:read still required).
+    assert (
+        await multi_user_bridge.request(
+            "ACL",
+            "/aclrep/ev.ics",
+            headers={"Content-Type": "application/xml", **alice_hdrs},
+            body=_acl_xml("read-acl"),
+        )
+    ).status == 200
+    bob_acl_only = await multi_user_bridge.request(
+        "REPORT",
+        "/aclrep/ev.ics",
+        headers={"Content-Type": "application/xml", **bob_hdrs},
+        body=cq_acl_body,
+    )
+    assert bob_acl_only.status == 403
+    assert ET.fromstring(bob_acl_only.body).find("{DAV:}need-privileges") is not None

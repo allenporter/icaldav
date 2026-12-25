@@ -17,11 +17,13 @@ from icaldav.engine.models import (
     SyncCollectionQuery,
 )
 from icaldav.engine.reports import (
+    build_multiget_resource_result,
     evaluate_calendar_multiget,
     evaluate_calendar_query,
     evaluate_free_busy_collections,
     evaluate_free_busy_query,
     evaluate_sync_collection,
+    resolve_collection_default_tz,
 )
 from icaldav.engine.validation import InvalidCalendarTimezoneError
 from icaldav.store.memory import MemoryStore
@@ -262,6 +264,36 @@ async def test_evaluate_calendar_multiget() -> None:
     assert result.responses[0].href == "/work/event1.ics"
     assert result.responses[0].ics_data == SAMPLE_VEVENT
     assert result.missing_hrefs == ["/work/missing.ics"]
+
+
+def test_build_multiget_resource_result_projection() -> None:
+    """build_multiget_resource_result projects requested properties without re-reading storage."""
+    res = CalendarResource(
+        path=ResourcePath.parse("/work/ev.ics"),
+        etag="etag-1",
+        ics_data=SAMPLE_VEVENT,
+    )
+    etag_only = build_multiget_resource_result(res, [PropertyTag("DAV:", "getetag")])
+    assert etag_only.include_etag is True
+    assert [(r.href, r.etag, r.ics_data) for r in etag_only.responses] == [
+        ("/work/ev.ics", "etag-1", None)
+    ]
+
+    data_only = build_multiget_resource_result(
+        res, [PropertyTag(CALDAV, "calendar-data")]
+    )
+    assert data_only.include_etag is False
+    assert data_only.responses[0].ics_data == SAMPLE_VEVENT
+
+
+async def test_resolve_collection_default_tz_defaults_to_utc() -> None:
+    """resolve_collection_default_tz falls back to UTC when calendar-timezone is absent."""
+    store = MemoryStore()
+    await store.create_collection("/plain-tz")
+    tz = await resolve_collection_default_tz(store, CollectionPath("/plain-tz"))
+    offset = tz.utcoffset(None)
+    assert offset is not None
+    assert offset.total_seconds() == 0
 
 
 async def test_evaluate_free_busy_query_and_prefetched_resources() -> None:

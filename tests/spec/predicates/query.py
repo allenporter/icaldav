@@ -1,4 +1,4 @@
-"""CalDAV query and multiget invariant predicates (`I-QUERY-001` .. `I-QUERY-009`)."""
+"""CalDAV query and multiget invariant predicates (`I-QUERY-001` .. `I-QUERY-010`)."""
 
 from __future__ import annotations
 
@@ -9,6 +9,7 @@ from ..oracle_policy import (
     AclDeniedExistenceMode,
     MultigetOutOfScopeMode,
     NonStandardFilterSupportMode,
+    OrdinaryCollectionReportMode,
     PolicyConfig,
 )
 from .common import (
@@ -20,6 +21,13 @@ from .common import (
 
 _DAV_GETETAG_TAG = "{DAV:}getetag"
 _CALDAV_DATA_TAG = "{urn:ietf:params:xml:ns:caldav}calendar-data"
+_DAV_SYNC_COLLECTION_TAG = "{DAV:}sync-collection"
+_DAV_PRINCIPAL_SEARCH_TAG = "{DAV:}principal-property-search"
+_DAV_EXPAND_PROPERTY_TAG = "{DAV:}expand-property"
+_DAV_SUPPORTED_REPORT_TAG = "{DAV:}supported-report"
+_CALDAV_QUERY_TAG = "{urn:ietf:params:xml:ns:caldav}calendar-query"
+_CALDAV_MULTIGET_TAG = "{urn:ietf:params:xml:ns:caldav}calendar-multiget"
+_CALDAV_FREE_BUSY_TAG = "{urn:ietf:params:xml:ns:caldav}free-busy-query"
 _CALDAV_SUPPORTED_FILTER_TAG = "{urn:ietf:params:xml:ns:caldav}supported-filter"
 _CALDAV_VALID_FILTER_TAG = "{urn:ietf:params:xml:ns:caldav}valid-filter"
 _CALDAV_SUPPORTED_COLLATION_TAG = "{urn:ietf:params:xml:ns:caldav}supported-collation"
@@ -674,6 +682,112 @@ def _check_query_calendar_requested_props(
     )
 
 
+def _check_supported_report_set_common(
+    resp: dict[str, Any],
+    required: tuple[str, ...],
+    forbidden: tuple[str, ...],
+    label: str,
+) -> list[str]:
+    violations: list[str] = []
+    if resp.get("status") != 207:
+        violations.append(f"Expected HTTP 207 Multi-Status, got {resp.get('status')!r}")
+    reports = resp.get("supported_reports")
+    if not isinstance(reports, list) or not all(isinstance(r, str) for r in reports):
+        return violations + ["response.supported_reports must be list[str]"]
+    if len(reports) != len(set(reports)):
+        violations.append(
+            f"{label} DAV:supported-report-set contains duplicates: {reports!r}"
+        )
+    report_set = set(reports)
+    for tag in required:
+        if tag not in report_set:
+            violations.append(
+                f"{label} DAV:supported-report-set missing {tag!r}: {reports!r}"
+            )
+    for tag in forbidden:
+        if tag in report_set:
+            violations.append(
+                f"{label} DAV:supported-report-set must not advertise {tag!r}"
+            )
+    return violations
+
+
+def _check_ordinary_collection_report(
+    op: dict[str, Any], resp: dict[str, Any], policy: PolicyConfig
+) -> list[str]:
+    status = resp.get("status")
+    if (
+        policy.ordinary_collection_report_mode
+        == OrdinaryCollectionReportMode.MAY_SUPPORT_ORDINARY
+        and status == 207
+    ):
+        expected = op.get("expected_hrefs")
+        if expected is not None:
+            if not isinstance(expected, list) or not all(
+                isinstance(h, str) for h in expected
+            ):
+                return ["operation.expected_hrefs must be list[str]"]
+            return _check_207_href_set(resp, expected, "ordinary_collection_report")
+        return []
+    if status != 403:
+        return [
+            f"Ordinary collection report expected 403 <DAV:supported-report/>, got {status!r}"
+        ]
+    return check_dav_error_body(resp.get("body"), _DAV_SUPPORTED_REPORT_TAG)
+
+
+def _check_query_report_targets(
+    ex: InvariantExample, policy: PolicyConfig
+) -> list[str]:
+    """I-QUERY-010: collection/leaf REPORT support, single-href multiget, and ordinary collection rejection."""
+    op = ex.operation or {}
+    resp = ex.response or {}
+    kind = op.get("kind")
+
+    if kind == "supported_report_set_collection":
+        return _check_supported_report_set_common(
+            resp,
+            required=(
+                _DAV_EXPAND_PROPERTY_TAG,
+                _DAV_PRINCIPAL_SEARCH_TAG,
+                _DAV_SYNC_COLLECTION_TAG,
+                _CALDAV_QUERY_TAG,
+                _CALDAV_MULTIGET_TAG,
+                _CALDAV_FREE_BUSY_TAG,
+            ),
+            forbidden=(),
+            label="Calendar collection",
+        )
+    if kind == "supported_report_set_resource":
+        return _check_supported_report_set_common(
+            resp,
+            required=(_CALDAV_QUERY_TAG, _CALDAV_MULTIGET_TAG),
+            forbidden=(
+                _CALDAV_FREE_BUSY_TAG,
+                _DAV_SYNC_COLLECTION_TAG,
+                _DAV_PRINCIPAL_SEARCH_TAG,
+            ),
+            label="Calendar object resource",
+        )
+    if kind in ("leaf_calendar_query", "leaf_calendar_multiget_valid"):
+        expected = op.get("expected_hrefs")
+        if not isinstance(expected, list) or not all(
+            isinstance(h, str) for h in expected
+        ):
+            return ["operation.expected_hrefs must be list[str]"]
+        return _check_207_href_set(resp, expected, kind)
+    if kind == "leaf_calendar_multiget_invalid_href":
+        status = resp.get("status")
+        if status not in (400, 403, 409):
+            return [
+                f"Leaf calendar-multiget invalid href must return 400/403/409, got {status!r}"
+            ]
+        return []
+    if kind == "ordinary_collection_report":
+        return _check_ordinary_collection_report(op, resp, policy)
+    return [f"Unknown I-QUERY-010 operation kind: {kind!r}"]
+
+
 QUERY_PREDICATES: dict[str, InvariantPredicate] = {
     "query_multiget_depth_and_prop_projection": _check_query_multiget_depth_and_prop_projection,
     "query_multiget_scoping_and_error_format": _check_query_multiget_scoping_and_error_format,
@@ -684,4 +798,5 @@ QUERY_PREDICATES: dict[str, InvariantPredicate] = {
     "query_calendar_timezone_override": _check_query_calendar_timezone_override,
     "query_calendar_valid_filter_rules": _check_query_calendar_valid_filter_rules,
     "query_calendar_requested_props": _check_query_calendar_requested_props,
+    "query_report_targets": _check_query_report_targets,
 }

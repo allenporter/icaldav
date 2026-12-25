@@ -469,6 +469,22 @@ class CalendarDescriptionProtectionMode(StrEnum):
     MAY_BE_PROTECTED = "MAY_BE_PROTECTED"
 
 
+class OrdinaryCollectionReportMode(StrEnum):
+    """RFC 4791 §7.2 (MAY) & RFC 6578 §3.2: whether calendaring/sync reports run on ordinary collections.
+
+    - `REJECT_UNSUPPORTED`: Ordinary collections (including root `/`, `/principals/`,
+      and mapped principal resources) reject `CALDAV:calendar-query`,
+      `CALDAV:calendar-multiget`, and `DAV:sync-collection` with `403` and
+      `<DAV:error><DAV:supported-report/></DAV:error>`.
+    - `MAY_SUPPORT_ORDINARY`: Permits either `207 Multi-Status` (considering only
+      calendar object resources in targeted calendar collections per §7.2) or `403`
+      with `<DAV:error><DAV:supported-report/></DAV:error>`.
+    """
+
+    REJECT_UNSUPPORTED = "REJECT_UNSUPPORTED"
+    MAY_SUPPORT_ORDINARY = "MAY_SUPPORT_ORDINARY"
+
+
 class PrincipalPropsAllpropMode(StrEnum):
     """RFC 3744 §4 (SHOULD NOT): whether bare `PROPFIND DAV:allprop` omits principal properties.
 
@@ -566,6 +582,9 @@ class PolicyConfig:
     calprop_allprop_mode: CalPropAllpropMode = CalPropAllpropMode.EXCLUDE
     calendar_description_protection_mode: CalendarDescriptionProtectionMode = (
         CalendarDescriptionProtectionMode.WRITABLE
+    )
+    ordinary_collection_report_mode: OrdinaryCollectionReportMode = (
+        OrdinaryCollectionReportMode.REJECT_UNSUPPORTED
     )
     principal_props_allprop_mode: PrincipalPropsAllpropMode = (
         PrincipalPropsAllpropMode.MAY_INCLUDE

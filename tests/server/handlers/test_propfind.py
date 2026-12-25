@@ -214,7 +214,14 @@ async def test_propfind_allprop_returns_only_200_propstat(body: bytes) -> None:
                 qname(CALDAV, CalDavReport.FREE_BUSY_QUERY),
             ],
         ),
-        ("/work/ev.ics", [qname(DAV, DavReport.EXPAND_PROPERTY)]),
+        (
+            "/work/ev.ics",
+            [
+                qname(DAV, DavReport.EXPAND_PROPERTY),
+                qname(CALDAV, CalDavReport.CALENDAR_QUERY),
+                qname(CALDAV, CalDavReport.CALENDAR_MULTIGET),
+            ],
+        ),
     ],
     ids=["root", "collection", "calendar", "resource"],
 )

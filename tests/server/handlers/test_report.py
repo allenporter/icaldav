@@ -1520,3 +1520,212 @@ async def test_report_calendar_query_prop_privilege_enforcement() -> None:
             )
         ]
         assert hrefs == ["/cal/pub.ics"]
+
+
+async def test_report_leaf_calendar_multiget_same_origin_and_percent_encoding() -> None:
+    """Leaf calendar-multiget accepts same-origin absolute and percent-encoded matching hrefs."""
+    store = MemoryStore()
+    app = create_app(store, default_user="user")
+    ics = (
+        b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:leaf-mg-1\r\n"
+        b"END:VEVENT\r\nEND:VCALENDAR\r\n"
+    )
+    async with TestClient(TestServer(app)) as client:
+        assert (await client.request("MKCALENDAR", "/work/")).status == 201
+        assert (
+            await client.put(
+                "/work/my%20event.ics",
+                data=ics,
+                headers={"Content-Type": "text/calendar"},
+            )
+        ).status == 201
+
+        same_origin_href = str(client.make_url("/work/my%20event.ics"))
+        for href, depth in (
+            ("/work/my%20event.ics", "0"),
+            (same_origin_href, "invalid"),
+        ):
+            resp = await client.request(
+                "REPORT",
+                "/work/my%20event.ics",
+                data=build_calendar_multiget_xml(hrefs=[href]),
+                headers={"Depth": depth, "Content-Type": "application/xml"},
+            )
+            assert resp.status == 207
+            xml_text = await resp.text()
+            assert "/work/my event.ics" in xml_text
+            assert "UID:leaf-mg-1" in xml_text
+
+        for bad_href in (
+            "https://evil.example/work/my%20event.ics",
+            "//evil.example/work/my%20event.ics",
+            "/work/my%20event.ics/",
+            "/work/my%20event.ics?x=1",
+            "/work/other.ics",
+        ):
+            bad_resp = await client.request(
+                "REPORT",
+                "/work/my%20event.ics",
+                data=build_calendar_multiget_xml(hrefs=[bad_href]),
+                headers={"Content-Type": "application/xml"},
+            )
+            assert bad_resp.status == 400
+
+
+async def test_report_leaf_calendar_query_tz_fallback_and_acl() -> None:
+    """Leaf calendar-query uses parent timezone fallback, enforces DAV:read-acl, and returns 404 propstats."""
+    app = _create_alice_bob_app()
+    alice_hdrs = {"Authorization": "Bearer tok-alice"}
+    bob_hdrs = {"Authorization": "Bearer tok-bob"}
+    tokyo_vtz = (
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n"
+        "BEGIN:VTIMEZONE\r\nTZID:Asia/Tokyo\r\n"
+        "BEGIN:STANDARD\r\nDTSTART:19700101T000000\r\n"
+        "TZOFFSETFROM:+0900\r\nTZOFFSETTO:+0900\r\nEND:STANDARD\r\n"
+        "END:VTIMEZONE\r\nEND:VCALENDAR\r\n"
+    )
+    mkcal_body = (
+        '<C:mkcalendar xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">'
+        "<D:set><D:prop>"
+        f"<C:calendar-timezone>{tokyo_vtz}</C:calendar-timezone>"
+        "</D:prop></D:set></C:mkcalendar>"
+    ).encode()
+    floating_ics = (
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:leaf-cq\r\n"
+        "DTSTART:20260115T100000\r\nDTEND:20260115T110000\r\nEND:VEVENT\r\nEND:VCALENDAR"
+    )
+    jst_query = (
+        b'<C:calendar-query xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">'
+        b"<D:prop><D:getetag/></D:prop>"
+        b'<C:filter><C:comp-filter name="VCALENDAR"><C:comp-filter name="VEVENT">'
+        b'<C:time-range start="20260115T003000Z" end="20260115T023000Z"/>'
+        b"</C:comp-filter></C:comp-filter></C:filter>"
+        b"</C:calendar-query>"
+    )
+    acl_prop_query = (
+        b'<C:calendar-query xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav" xmlns:X="urn:example">'
+        b"<D:prop><D:getetag/><D:acl/><X:missing/></D:prop>"
+        b'<C:filter><C:comp-filter name="VCALENDAR"/></C:filter>'
+        b"</C:calendar-query>"
+    )
+    grant_bob_read = (
+        b'<D:acl xmlns:D="DAV:">'
+        b"<D:ace><D:principal><D:href>/principals/alice/</D:href></D:principal>"
+        b"<D:grant><D:privilege><D:all/></D:privilege></D:grant></D:ace>"
+        b"<D:ace><D:principal><D:href>/principals/bob/</D:href></D:principal>"
+        b"<D:grant><D:privilege><D:read/></D:privilege></D:grant></D:ace>"
+        b"</D:acl>"
+    )
+    sync_body = (
+        b'<D:sync-collection xmlns:D="DAV:">'
+        b"<D:sync-token/><D:sync-level>1</D:sync-level><D:prop><D:getetag/></D:prop>"
+        b"</D:sync-collection>"
+    )
+
+    async with TestClient(TestServer(app)) as client:
+        assert (
+            await client.request(
+                "MKCALENDAR", "/tz/", data=mkcal_body, headers=alice_hdrs
+            )
+        ).status == 201
+        assert (
+            await client.put(
+                "/tz/fl.ics",
+                data=floating_ics,
+                headers={**alice_hdrs, "Content-Type": "text/calendar"},
+            )
+        ).status == 201
+
+        hit = await client.request(
+            "REPORT", "/tz/fl.ics", data=jst_query, headers=alice_hdrs
+        )
+        assert hit.status == 207
+        assert "/tz/fl.ics" in await hit.text()
+
+        assert (
+            await client.request(
+                "REPORT", "/tz/missing.ics", data=jst_query, headers=alice_hdrs
+            )
+        ).status == 404
+
+        denied = await client.request(
+            "REPORT", "/tz/fl.ics", data=jst_query, headers=bob_hdrs
+        )
+        assert denied.status == 403
+        assert (
+            ET.fromstring(await denied.read()).find(qname(DAV, "need-privileges"))
+            is not None
+        )
+
+        # sync-collection and principal-property-search remain 405 on leaf resources.
+        assert (
+            await client.request(
+                "REPORT", "/tz/fl.ics", data=sync_body, headers=alice_hdrs
+            )
+        ).status == 405
+
+        alice_acl_q = await client.request(
+            "REPORT", "/tz/fl.ics", data=acl_prop_query, headers=alice_hdrs
+        )
+        assert alice_acl_q.status == 207
+        propstats = ET.fromstring(await alice_acl_q.read()).findall(
+            f".//{qname(DAV, 'propstat')}"
+        )
+        by_status = {ps.findtext(qname(DAV, "status")): ps for ps in propstats}
+        assert set(by_status) == {"HTTP/1.1 200 OK", "HTTP/1.1 404 Not Found"}
+        assert by_status["HTTP/1.1 200 OK"].find(f".//{qname(DAV, 'acl')}") is not None
+        assert (
+            by_status["HTTP/1.1 404 Not Found"].find(
+                f".//{qname('urn:example', 'missing')}"
+            )
+            is not None
+        )
+
+        assert (
+            await client.request(
+                "ACL", "/tz/fl.ics", data=grant_bob_read, headers=alice_hdrs
+            )
+        ).status == 200
+        bob_acl_denied = await client.request(
+            "REPORT", "/tz/fl.ics", data=acl_prop_query, headers=bob_hdrs
+        )
+        assert bob_acl_denied.status == 403
+        assert (
+            ET.fromstring(await bob_acl_denied.read()).find(
+                qname(DAV, "need-privileges")
+            )
+            is not None
+        )
+
+
+async def test_report_root_and_principals_reject_calendar_reports() -> None:
+    """Root `/`, `/principals/`, and mapped principals reject calendar REPORTs with 403 supported-report."""
+    app = _create_alice_bob_app()
+    alice_hdrs = {"Authorization": "Bearer tok-alice"}
+    cq_body = (
+        b'<C:calendar-query xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">'
+        b'<D:prop><D:getetag/></D:prop><C:filter><C:comp-filter name="VCALENDAR"/></C:filter>'
+        b"</C:calendar-query>"
+    )
+    mg_body = build_calendar_multiget_xml(hrefs=["/tz/fl.ics"])
+    sync_body = (
+        b'<D:sync-collection xmlns:D="DAV:">'
+        b"<D:sync-token/><D:sync-level>1</D:sync-level><D:prop><D:getetag/></D:prop>"
+        b"</D:sync-collection>"
+    )
+    async with TestClient(TestServer(app)) as client:
+        for target in ("/", "/principals/", "/principals/alice/"):
+            for body in (cq_body, mg_body, sync_body):
+                resp = await client.request(
+                    "REPORT", target, data=body, headers=alice_hdrs
+                )
+                assert resp.status == 403
+                root = ET.fromstring(await resp.read())
+                assert root.tag == qname(DAV, "error")
+                assert root.find(qname(DAV, "supported-report")) is not None
+
+        assert (
+            await client.request(
+                "REPORT", "/principals/missing/", data=cq_body, headers=alice_hdrs
+            )
+        ).status == 404
