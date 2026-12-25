@@ -5,31 +5,24 @@ import xml.etree.ElementTree as ET
 import pytest
 from syrupy.assertion import SnapshotAssertion
 
-from icaldav.engine.acl import (
-    ALL_NON_ABSTRACT_PRIVILEGES,
-    AccessControlEntry,
-    SupportedPrivilege,
-)
-from icaldav.engine.models import (
+from icaldav.engine.acl import ALL_NON_ABSTRACT_PRIVILEGES
+from icaldav.webdav.engine.acl import AccessControlEntry, SupportedPrivilege
+from icaldav.webdav.engine.models import (
     ExpandedPropertyValue,
     PropstatBlock,
     SpecialPropertyValue,
     WebDavMultiStatus,
     WebDavResourceStatus,
 )
-from icaldav.store.types import PropertyTag
-from icaldav.xml.codec import MAX_XML_DEPTH, encode_infoset
+from icaldav.webdav.store.types import PropertyTag
+from icaldav.webdav.xml.codec import MAX_XML_DEPTH, encode_infoset
+from icaldav.webdav.xml.namespaces import DAV, DavPrivilege, DavProp, qname, strip_ns
 from icaldav.xml.namespaces import (
     CALDAV,
     CALSERVER,
-    DAV,
     CalDavProp,
     CalDavReport,
     CalServerProp,
-    DavPrivilege,
-    DavProp,
-    qname,
-    strip_ns,
 )
 from icaldav.xml.propfind import (
     build_propfind_response_xml,

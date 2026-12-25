@@ -7,8 +7,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
-from icaldav.webdav.engine.principals import WebDavPrincipalStore
 from icaldav.webdav.engine.property_specs import PropertySpec
+from icaldav.webdav.store.principals import WebDavPrincipalStore
 from icaldav.webdav.store.protocols import (
     AclStore,
     LockStore,
@@ -53,4 +53,25 @@ class WebDavContext:
     max_resource_size: int | None = DEFAULT_MAX_RESOURCE_SIZE
     owner_href: str | None = None
     default_user: str | None = None
+    reserved_prefixes: tuple[str, ...] = ()
     write_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+
+    @property
+    def external_property_store(self) -> PropertyStore | None:
+        """Return `property_store` only when it is separate from `store`."""
+        return None if self.property_store is self.store else self.property_store
+
+    @property
+    def external_acl_store(self) -> AclStore | None:
+        """Return `acl_store` only when it is separate from `store`."""
+        return None if self.acl_store is self.store else self.acl_store
+
+    @property
+    def external_lock_store(self) -> LockStore | None:
+        """Return `lock_store` only when it is separate from `store`."""
+        return None if self.lock_store is self.store else self.lock_store
+
+    @property
+    def external_sync_store(self) -> SyncStore | None:
+        """Return `sync_store` only when it is separate from `store`."""
+        return None if self.sync_store is self.store else self.sync_store

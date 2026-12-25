@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import re
+
 from aiohttp import web
 
-from icaldav.webdav.engine.principals import WebDavPrincipalStore
 from icaldav.webdav.engine.property_specs import merge_property_specs
 from icaldav.webdav.protocol import DAV, DavPrivilege
 from icaldav.webdav.server.access import check_privileges
@@ -29,11 +30,13 @@ from icaldav.webdav.server.http import (
     create_path_validation_middleware,
     get_request_segments,
 )
+from icaldav.webdav.server.locks import evaluate_if_header
 from icaldav.webdav.server.policy import (
     DefaultWebDavPolicy,
     WebDavExtensions,
     WebDavPolicy,
 )
+from icaldav.webdav.store.principals import WebDavPrincipalStore
 from icaldav.webdav.store.protocols import (
     AclStore,
     LockStore,
@@ -79,6 +82,8 @@ class WebDavRouter:
         auth: HttpAuthConfig | None = None,
         default_user: str | None = None,
         owner_href: str | None = None,
+        reserved_prefixes: tuple[str, ...] = (),
+        allow_root_resources: bool = True,
     ) -> None:
         """Initialize the router with a `WebDavStore`, optional sidecars, auth, policy, and extensions."""
         if max_resource_size is not None and max_resource_size <= 0:
@@ -112,8 +117,11 @@ class WebDavRouter:
             max_resource_size=max_resource_size,
             owner_href=_normalize_owner_href(owner_href),
             default_user=default_user,
+            reserved_prefixes=reserved_prefixes,
         )
         self.client_max_size = client_max_size
+        self._reserved_prefixes = reserved_prefixes
+        self._allow_root_resources = allow_root_resources
         self.propfind_handler = PropfindHandler(self.ctx)
         self.report_handler = ReportHandler(self.ctx)
         self.resource_handler = ResourceHandler(self.ctx)
@@ -152,6 +160,13 @@ class WebDavRouter:
             and segments
             and segments[0] == "principals"
         ):
+            await check_privileges(
+                request, self.ctx, [("/", PropertyTag(DAV, DavPrivilege.BIND))]
+            )
+            p_path = f"/{'/'.join(segments)}/"
+            await evaluate_if_header(
+                request, self.ctx, p_path, authorized_paths=(p_path, "/")
+            )
             if len(segments) == 1:
                 raise DavHttpError(
                     405,
@@ -161,7 +176,6 @@ class WebDavRouter:
                         "Cache-Control": "no-store",
                     },
                 )
-            p_path = f"/{'/'.join(segments)}/"
             if await self.ctx.principal_store.get_principal_by_path(p_path) is not None:
                 raise DavHttpError(
                     405,
@@ -171,6 +185,17 @@ class WebDavRouter:
                         "Cache-Control": "no-store",
                     },
                 )
+            if len(segments) >= 3:
+                parent_path = f"/{'/'.join(segments[:-1])}/"
+                if (
+                    await self.ctx.principal_store.get_principal_by_path(parent_path)
+                    is None
+                ):
+                    raise DavHttpError(
+                        409,
+                        "Conflict: Parent collection does not exist",
+                        headers={"Cache-Control": "no-store"},
+                    )
             raise DavHttpError(
                 403,
                 "Forbidden: Cannot create collections under /principals/",
@@ -215,7 +240,11 @@ class WebDavRouter:
         )
         target = RequestTarget(
             segments=segments,
-            is_collection=(coll_meta is not None or has_trailing_slash),
+            is_collection=(
+                coll_meta is not None
+                or has_trailing_slash
+                or (not self._allow_root_resources and len(segments) == 1)
+            ),
             has_trailing_slash=has_trailing_slash,
         )
         request[REQUEST_TARGET_KEY] = target
@@ -286,6 +315,22 @@ class WebDavRouter:
             headers={"Allow": self._allow_header(_ALLOW_PRINCIPAL)},
         )
 
+    def _register_principal_routes(self, app: web.Application) -> None:
+        for p_path in ("/principals", "/principals/{tail:.*}"):
+            for method in ("PROPFIND", "REPORT", "ACL", "LOCK", "UNLOCK"):
+                app.router.add_route(method, p_path, self._dispatch)
+
+    def _path_pattern(self) -> str:
+        excluded = (
+            ("principals", *self._reserved_prefixes)
+            if self.ctx.principal_store is not None
+            else self._reserved_prefixes
+        )
+        if not excluded:
+            return r"/{path:.+}"
+        alt = "|".join(re.escape(p) for p in excluded)
+        return rf"/{{path:(?!(?:{alt})(?:/|%2[fF]|$)).+}}"
+
     def create_app(self) -> web.Application:
         """Create and configure an `aiohttp.web.Application` serving WebDAV routes."""
         middlewares = [create_error_middleware()]
@@ -313,7 +358,9 @@ class WebDavRouter:
             "DELETE",
         ):
             app.router.add_route(method, "/", self._dispatch_root)
-        path_pattern = r"/{path:.+}"
+        if self.ctx.principal_store is not None:
+            self._register_principal_routes(app)
+        path_pattern = self._path_pattern()
         app.router.add_get(path_pattern, self._dispatch)
         for method in (
             "PUT",

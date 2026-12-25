@@ -19,8 +19,9 @@ from icaldav.store.sqlite_sync import (
     record_removed_tombstones,
     upsert_resource,
 )
-from icaldav.store.types import CollectionKind, CollectionPath, ResourcePath
+from icaldav.store.types import CollectionKind
 from icaldav.webdav.store.sqlite_sidecars import UPSERT_PROPERTY_SQL
+from icaldav.webdav.store.types import CollectionPath, ResourcePath
 
 
 async def get_collection_kind_in_tx(
@@ -37,7 +38,12 @@ async def get_collection_kind_in_tx(
     return CollectionKind(row["kind"])
 
 
-async def delete_collection_in_tx(conn: aiosqlite.Connection, coll_str: str) -> bool:
+async def delete_collection_in_tx(
+    conn: aiosqlite.Connection,
+    coll_str: str,
+    *,
+    preserve_root_lock: bool = False,
+) -> bool:
     """Delete a collection subtree and its properties, ACLs, locks, resources, and tombstones."""
     # Clear properties and ACLs before deleting collections because neither table
     # has a foreign key and ON DELETE CASCADE removes descendant resources/tombstones.
@@ -50,11 +56,17 @@ async def delete_collection_in_tx(conn: aiosqlite.Connection, coll_str: str) -> 
         "DELETE FROM acls WHERE path = ? OR substr(path, 1, length(?) + 1) = ? || '/'",
         (coll_str, coll_str, coll_str),
     )
-    await conn.execute(
-        "DELETE FROM locks "
-        "WHERE lock_root = ? OR substr(lock_root, 1, length(?) + 1) = ? || '/'",
-        (coll_str, coll_str, coll_str),
-    )
+    if preserve_root_lock:
+        await conn.execute(
+            "DELETE FROM locks WHERE substr(lock_root, 1, length(?) + 1) = ? || '/'",
+            (coll_str, coll_str),
+        )
+    else:
+        await conn.execute(
+            "DELETE FROM locks "
+            "WHERE lock_root = ? OR substr(lock_root, 1, length(?) + 1) = ? || '/'",
+            (coll_str, coll_str, coll_str),
+        )
     async with conn.execute(
         "DELETE FROM collections "
         "WHERE path = ? OR substr(path, 1, length(?) + 1) = ? || '/'",

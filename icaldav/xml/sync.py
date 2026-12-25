@@ -6,6 +6,23 @@ import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
 
 from icaldav.engine.models import ReportResource, SyncCollectionQuery
+from icaldav.webdav.xml.codec import (
+    assert_element_only,
+    optional_single_child,
+    parse_xml,
+    require_single_child,
+    unquote_etag,
+)
+from icaldav.webdav.xml.multistatus import RawMultiStatusResponse, parse_multistatus
+from icaldav.webdav.xml.namespaces import (
+    DAV,
+    DAV_PROP,
+    DAV_SYNC_COLLECTION,
+    DAV_SYNC_TOKEN,
+    DavProp,
+    DavTag,
+    qname,
+)
 from icaldav.webdav.xml.sync import (
     build_sync_collection_xml as build_sync_collection_xml,
 )
@@ -15,25 +32,7 @@ from icaldav.webdav.xml.sync import (
     parse_href_target,
 )
 from icaldav.xml.calendar_data import parse_report_props
-from icaldav.xml.codec import (
-    assert_element_only,
-    optional_single_child,
-    parse_xml,
-    require_single_child,
-    unquote_etag,
-)
-from icaldav.xml.multistatus import RawMultiStatusResponse, parse_multistatus
-from icaldav.xml.namespaces import (
-    CALDAV,
-    DAV,
-    DAV_PROP,
-    DAV_SYNC_COLLECTION,
-    DAV_SYNC_TOKEN,
-    CalDavProp,
-    DavProp,
-    DavTag,
-    qname,
-)
+from icaldav.xml.namespaces import CALDAV, CalDavProp
 
 _DAV_SYNC_LEVEL = qname(DAV, DavTag.SYNC_LEVEL)
 _DAV_LIMIT = qname(DAV, DavTag.LIMIT)

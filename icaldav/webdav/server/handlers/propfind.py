@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from contextlib import nullcontext
+
 from aiohttp import web
 
 from icaldav.webdav.engine.models import PropfindMode, PropfindQuery
@@ -23,6 +25,7 @@ from icaldav.webdav.server.http import (
     parse_depth_header,
 )
 from icaldav.webdav.server.locks import evaluate_if_header
+from icaldav.webdav.store.protocols import TransactionalStore
 from icaldav.webdav.store.types import PropertyTag
 from icaldav.webdav.xml.codec import parse_clark_tag
 from icaldav.webdav.xml.propfind import parse_propfind_request
@@ -56,6 +59,8 @@ def build_propfind_deps(
         owner_href=owner_href,
         extra_reports=_extra_report_tags(ctx),
         collection_classifier=ctx.extensions.collection_classifier,
+        supported_privileges=ctx.extensions.supported_privileges,
+        supported_reports_resolver=ctx.extensions.supported_reports_resolver,
     )
 
 
@@ -89,48 +94,56 @@ class PropfindHandler:
             if propfind_req.mode in (PropfindMode.ALLPROP, PropfindMode.PROPNAME)
             else required_privs
         )
-        await check_privileges(
-            request, self.ctx, [(href, priv) for priv in required_privs]
+        tx = (
+            self.ctx.store.transaction(write=False)
+            if isinstance(self.ctx.store, TransactionalStore)
+            else nullcontext()
         )
-        await evaluate_if_header(
-            request,
-            self.ctx,
-            href,
-            authorized_paths=(href,) if _READ_PRIV in required_privs else (),
-        )
-        owner_href = await resolve_owner_href(self.ctx)
-        principal_tuple = (
-            await resolve_principal_tuple(self.ctx, current_user(request))
-            if self.ctx.acl_store is not None
-            else None
-        )
-        deps = build_propfind_deps(self.ctx, owner_href)
-        query = PropfindQuery(
-            href=href,
-            depth=depth,
-            request=propfind_req,
-            user_id=current_user(request),
-        )
-
-        async def _allow_member(member_href: str) -> bool:
-            if principal_tuple is None:
-                return False
-            granted = await resolve_effective_privileges(
+        async with tx:
+            await check_privileges(
+                request, self.ctx, [(href, priv) for priv in required_privs]
+            )
+            await evaluate_if_header(
+                request,
                 self.ctx,
-                member_href,
-                query.user_id,
-                principal_tuple=principal_tuple,
+                href,
+                authorized_paths=(href,) if _READ_PRIV in required_privs else (),
             )
-            return all(priv in granted for priv in child_privs)
+            owner_href = await resolve_owner_href(self.ctx)
+            principal_tuple = (
+                await resolve_principal_tuple(self.ctx, current_user(request))
+                if self.ctx.acl_store is not None
+                else None
+            )
+            deps = build_propfind_deps(self.ctx, owner_href)
+            query = PropfindQuery(
+                href=href,
+                depth=depth,
+                request=propfind_req,
+                user_id=current_user(request),
+            )
 
-        try:
-            multistatus = await evaluate_webdav_propfind(
-                deps,
-                query,
-                filter_href=_allow_member if self.ctx.acl_store is not None else None,
-            )
-        except FileNotFoundError as err:
-            return web.Response(status=404, text=str(err))
+            async def _allow_member(member_href: str) -> bool:
+                if principal_tuple is None:
+                    return False
+                granted = await resolve_effective_privileges(
+                    self.ctx,
+                    member_href,
+                    query.user_id,
+                    principal_tuple=principal_tuple,
+                )
+                return all(priv in granted for priv in child_privs)
+
+            try:
+                multistatus = await evaluate_webdav_propfind(
+                    deps,
+                    query,
+                    filter_href=_allow_member
+                    if self.ctx.acl_store is not None
+                    else None,
+                )
+            except FileNotFoundError as err:
+                return web.Response(status=404, text=str(err))
 
         return multistatus_response(
             multistatus,

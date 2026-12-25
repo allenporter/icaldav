@@ -7,10 +7,9 @@ import pytest
 
 from icaldav.store.memory import MemoryStore
 from icaldav.store.sqlite import SQLiteStore
-from icaldav.store.types import (
-    CalendarResource,
+from icaldav.store.types import CalendarResource, CollectionKind, LocalStore
+from icaldav.webdav.store.types import (
     CollectionPath,
-    LocalStore,
     LockConflictError,
     NewLock,
     ResourcePath,
@@ -188,8 +187,8 @@ async def test_get_locks_in_subtree_root_isolation_and_expiry() -> None:
 async def test_delete_copy_move_lock_cleanup(store: LocalStore) -> None:
     cal = CollectionPath.parse("/cal")
     cal2 = CollectionPath.parse("/cal2")
-    await store.create_collection(cal)
-    await store.create_collection(cal2)
+    await store.create_collection(cal, kind=CollectionKind.CALENDAR)
+    await store.create_collection(cal2, kind=CollectionKind.CALENDAR)
     a = ResourcePath.parse("/cal/a.ics")
     b = ResourcePath.parse("/cal/b.ics")
     c = ResourcePath.parse("/cal2/c.ics")

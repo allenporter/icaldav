@@ -11,6 +11,7 @@ RFC References:
 from __future__ import annotations
 
 from collections.abc import AsyncIterator
+from contextlib import AbstractAsyncContextManager
 from typing import Protocol, runtime_checkable
 
 from icaldav.webdav.store.types import (
@@ -393,4 +394,26 @@ class SyncStore(Protocol):
 
     async def delete_collection_sync(self, collection: CollectionPath) -> None:
         """Remove sync state and tombstones for `collection` and all descendants."""
+        ...
+
+
+@runtime_checkable
+class OverwriteDeleteStore(Protocol):
+    """Optional capability for unified stores to preserve direct root locks on overwrite."""
+
+    async def delete_resource_for_overwrite(self, path: ResourcePath) -> bool:
+        """Delete a resource while preserving its direct root lock (RFC 4918 §7.6)."""
+        ...
+
+    async def delete_collection_for_overwrite(self, path: CollectionPath) -> bool:
+        """Delete a collection while preserving its direct root lock (RFC 4918 §7.6)."""
+        ...
+
+
+@runtime_checkable
+class TransactionalStore(Protocol):
+    """Optional capability for stores supporting atomic read/write transactions."""
+
+    def transaction(self, *, write: bool = False) -> AbstractAsyncContextManager[None]:
+        """Run one or more store operations inside an atomic transaction."""
         ...

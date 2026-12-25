@@ -4,31 +4,11 @@ from __future__ import annotations
 
 from collections.abc import Collection, Sequence
 
-from icaldav.protocol import CALDAV, DAV, CalDavPrivilege, DavPrivilege
-from icaldav.store.types import PropertyTag
+from icaldav.protocol import CALDAV, CalDavPrivilege
 from icaldav.webdav.engine.acl import (
-    WEBDAV_SUPPORTED_PRIVILEGES as WEBDAV_SUPPORTED_PRIVILEGES,
-)
-from icaldav.webdav.engine.acl import (
-    AccessControlEntry as AccessControlEntry,
-)
-from icaldav.webdav.engine.acl import (
-    AclPrecondition as AclPrecondition,
-)
-from icaldav.webdav.engine.acl import (
-    AclPreconditionError as AclPreconditionError,
-)
-from icaldav.webdav.engine.acl import (
-    PrincipalMatchKind as PrincipalMatchKind,
-)
-from icaldav.webdav.engine.acl import (
-    SupportedPrivilege as SupportedPrivilege,
-)
-from icaldav.webdav.engine.acl import (
-    default_owner_acl as default_owner_acl,
-)
-from icaldav.webdav.engine.acl import (
-    deserialize_acl as deserialize_acl,
+    WEBDAV_SUPPORTED_PRIVILEGES,
+    AccessControlEntry,
+    SupportedPrivilege,
 )
 from icaldav.webdav.engine.acl import (
     evaluate_privileges as _webdav_evaluate_privileges,
@@ -37,23 +17,10 @@ from icaldav.webdav.engine.acl import (
     flatten_non_abstract_privileges as _webdav_flatten_non_abstract_privileges,
 )
 from icaldav.webdav.engine.acl import (
-    normalize_principal_href as normalize_principal_href,
-)
-from icaldav.webdav.engine.acl import (
-    normalized_origin as normalized_origin,
-)
-from icaldav.webdav.engine.acl import (
-    parse_safe_href as parse_safe_href,
-)
-from icaldav.webdav.engine.acl import (
-    principal_matches as principal_matches,
-)
-from icaldav.webdav.engine.acl import (
-    serialize_acl as serialize_acl,
-)
-from icaldav.webdav.engine.acl import (
     validate_acl_aces as _webdav_validate_acl_aces,
 )
+from icaldav.webdav.protocol import DAV, DavPrivilege
+from icaldav.webdav.store.types import PropertyTag
 
 # Extend the RFC 3744 privilege tree by nesting CALDAV:read-free-busy under DAV:read (RFC 4791 §6.1.1).
 _WEBDAV_ROOT = WEBDAV_SUPPORTED_PRIVILEGES[0]

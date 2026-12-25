@@ -6,22 +6,7 @@ from unittest.mock import patch
 
 import pytest
 
-from icaldav.engine.acl import AccessControlEntry, PrincipalMatchKind, serialize_acl
-from icaldav.engine.models import (
-    AclPrincipalPropSetQuery,
-    ExpandedPropertyValue,
-    ExpandPropertyQuery,
-    PrincipalMatchQuery,
-    PrincipalSearchQuery,
-    PropertyExpandSpec,
-    PropfindMode,
-    PropfindQuery,
-    PropfindRequest,
-    ResourceKind,
-    ResourceTarget,
-    SearchCriteria,
-    SpecialPropertyValue,
-)
+from icaldav.engine.models import ResourceKind, ResourceTarget
 from icaldav.engine.principal_reports import (
     UnsupportedReportError,
     evaluate_acl_principal_prop_set,
@@ -43,24 +28,29 @@ from icaldav.engine.proppatch import (
 )
 from icaldav.store.memory import MemoryStore
 from icaldav.store.principal import InMemoryPrincipalStore, PrincipalInfo
-from icaldav.store.types import (
-    CalendarResource,
-    CollectionKind,
-    CollectionPath,
-    PropertyTag,
-    ResourcePath,
+from icaldav.store.types import CalendarResource, CollectionKind
+from icaldav.webdav.engine.acl import (
+    AccessControlEntry,
+    PrincipalMatchKind,
+    serialize_acl,
 )
-from icaldav.xml.codec import encode_infoset
-from icaldav.xml.namespaces import (
-    CALDAV,
-    CALSERVER,
-    DAV,
-    CalDavProp,
-    CalDavReport,
-    DavPrivilege,
-    DavProp,
-    DavReport,
+from icaldav.webdav.engine.models import (
+    AclPrincipalPropSetQuery,
+    ExpandedPropertyValue,
+    ExpandPropertyQuery,
+    PrincipalMatchQuery,
+    PrincipalSearchQuery,
+    PropertyExpandSpec,
+    PropfindMode,
+    PropfindQuery,
+    PropfindRequest,
+    SearchCriteria,
+    SpecialPropertyValue,
 )
+from icaldav.webdav.store.types import CollectionPath, PropertyTag, ResourcePath
+from icaldav.webdav.xml.codec import encode_infoset
+from icaldav.webdav.xml.namespaces import DAV, DavPrivilege, DavProp, DavReport
+from icaldav.xml.namespaces import CALDAV, CALSERVER, CalDavProp, CalDavReport
 from icaldav.xml.proppatch import encode_supported_calendar_component_set
 
 SAMPLE_VEVENT = """BEGIN:VCALENDAR
@@ -239,7 +229,7 @@ async def test_evaluate_propfind_calendar_collection() -> None:
     store = MemoryStore()
     p_store = InMemoryPrincipalStore()
 
-    await store.create_collection("/work")
+    await store.create_collection("/work", kind=CollectionKind.CALENDAR)
 
     res = CalendarResource(
         path=ResourcePath.parse("/work/event1.ics"),
@@ -290,7 +280,7 @@ async def test_evaluate_propfind_resource() -> None:
     store = MemoryStore()
     p_store = InMemoryPrincipalStore()
 
-    await store.create_collection("/work")
+    await store.create_collection("/work", kind=CollectionKind.CALENDAR)
     res = CalendarResource(
         path=ResourcePath.parse("/work/event1.ics"),
         etag="etag-123",
@@ -390,7 +380,7 @@ async def test_engine_supported_calendar_component_set_includes_vjournal() -> No
     """Calendar collections advertise VEVENT, VTODO, and VJOURNAL."""
     store = MemoryStore()
     p_store = InMemoryPrincipalStore()
-    await store.create_collection("/work")
+    await store.create_collection("/work", kind=CollectionKind.CALENDAR)
 
     comp_tag = PropertyTag(CALDAV, "supported-calendar-component-set")
     result = await evaluate_propfind(
@@ -414,7 +404,7 @@ async def test_engine_supported_calendar_component_set_uses_stored_value() -> No
     """Persisted supported-calendar-component-set overrides the default advertisement."""
     store = MemoryStore()
     p_store = InMemoryPrincipalStore()
-    await store.create_collection("/tasks")
+    await store.create_collection("/tasks", kind=CollectionKind.CALENDAR)
     comp_tag = PropertyTag(CALDAV, "supported-calendar-component-set")
     await store.set_properties(
         CollectionPath.parse("/tasks/"),
@@ -438,7 +428,7 @@ async def test_evaluate_propfind_max_resource_size_and_prefetched_resources() ->
     """Explicit max_resource_size is exposed and pre-fetched resources=[] skips extra store reads."""
     store = MemoryStore()
     p_store = InMemoryPrincipalStore()
-    await store.create_collection("/work")
+    await store.create_collection("/work", kind=CollectionKind.CALENDAR)
     await store.save_resource(
         CalendarResource(
             path=ResourcePath.parse("/work/event1.ics"),
@@ -536,7 +526,7 @@ async def test_evaluate_propfind_supported_report_set_by_kind(
     """DAV:supported-report-set advertises only reports supported on each target kind."""
     store = MemoryStore()
     p_store = InMemoryPrincipalStore()
-    await store.create_collection("/work")
+    await store.create_collection("/work", kind=CollectionKind.CALENDAR)
     await store.save_resource(
         CalendarResource(
             path=ResourcePath.parse("/work/event1.ics"),
@@ -583,7 +573,7 @@ async def test_evaluate_propfind_supported_collation_set_by_kind(
     """icaldav exposes supported-collation-set only on calendar collections and calendar object resources."""
     store = MemoryStore()
     p_store = InMemoryPrincipalStore()
-    await store.create_collection("/work")
+    await store.create_collection("/work", kind=CollectionKind.CALENDAR)
     await store.create_collection("/ordinary", kind=CollectionKind.COLLECTION)
     await store.save_resource(
         CalendarResource(
@@ -628,7 +618,7 @@ async def test_evaluate_propfind_allprop_omits_404_propstat(
     """allprop emits only a 200 propstat and omits undefined properties without 404 blocks."""
     store = MemoryStore()
     p_store = InMemoryPrincipalStore()
-    await store.create_collection("/work")
+    await store.create_collection("/work", kind=CollectionKind.CALENDAR)
     await store.save_resource(
         CalendarResource(
             path=ResourcePath.parse("/work/event1.ics"),
@@ -673,7 +663,9 @@ async def test_evaluate_expand_property_multi_hop_and_target_principal_isolation
     )
     store = MemoryStore()
     p_store = InMemoryPrincipalStore(principals=[alice, bob])
-    await store.create_collection(CollectionPath.parse("/work/"))
+    await store.create_collection(
+        CollectionPath.parse("/work/"), kind=CollectionKind.CALENDAR
+    )
     read_acl = serialize_acl(
         [
             AccessControlEntry(
@@ -743,7 +735,9 @@ async def test_evaluate_expand_property_handles_empty_cycles_external_missing_an
     )
     store = MemoryStore()
     p_store = InMemoryPrincipalStore(principals=[alice])
-    await store.create_collection(CollectionPath.parse("/work/"))
+    await store.create_collection(
+        CollectionPath.parse("/work/"), kind=CollectionKind.CALENDAR
+    )
     await store.set_properties(
         CollectionPath.parse("/work/"),
         {
@@ -877,7 +871,9 @@ async def test_evaluate_expand_property_enforces_expansion_budget() -> None:
     """Repeated hrefs chaining past MAX_EXPAND_PROPERTY_EXPANSIONS raise ExpandLimitError."""
     store = MemoryStore()
     p_store = InMemoryPrincipalStore()
-    await store.create_collection(CollectionPath.parse("/work/"))
+    await store.create_collection(
+        CollectionPath.parse("/work/"), kind=CollectionKind.CALENDAR
+    )
     refs = "".join(f"<d:href>/work/e{i}.ics</d:href>" for i in range(33))
     for i in range(33):
         res_path = ResourcePath.parse(f"/work/e{i}.ics")
@@ -1042,7 +1038,7 @@ async def test_evaluate_propfind_sentinels_and_empty_acl() -> None:
     """Sentinels distinguish empty hrefs, unauthenticated, and 404 None; empty ACL fails closed."""
     store = MemoryStore()
     p_store = InMemoryPrincipalStore()
-    await store.create_collection("/work")
+    await store.create_collection("/work", kind=CollectionKind.CALENDAR)
     await store.set_acl("/work/", serialize_acl([]))
 
     requested = [
@@ -1162,7 +1158,7 @@ async def _make_work_calendar_with_principals(
     )
     store = MemoryStore()
     p_store = InMemoryPrincipalStore(principals=[alice, bob])
-    await store.create_collection("/work")
+    await store.create_collection("/work", kind=CollectionKind.CALENDAR)
     if work_props is not None:
         await store.set_properties(CollectionPath.parse("/work/"), work_props)
     if work_acl is not None:
@@ -1488,16 +1484,21 @@ async def test_evaluate_propfind_root_depth1_enumerates_and_filters_reserved() -
     """evaluate_propfind on '/' Depth: 1 lists direct collections plus /principals/ without duplicates."""
     store = MemoryStore()
     p_store = InMemoryPrincipalStore()
-    await store.create_collection(CollectionPath(path="/work"))
+    await store.create_collection(
+        CollectionPath(path="/work"), kind=CollectionKind.CALENDAR
+    )
     await store.create_collection(
         CollectionPath(path="/folder"), kind=CollectionKind.COLLECTION
     )
-    await store.create_collection(CollectionPath(path="/work/nested"))
-    await store.create_collection(CollectionPath(path="/.well-known"))
-    await store.create_collection(CollectionPath(path="/principals"))
-    await store.create_collection(CollectionPath(path="/"))
-    await store.create_collection(CollectionPath(path="/."))
-    await store.create_collection(CollectionPath(path="/.."))
+    await store.create_collection(
+        CollectionPath(path="/work/nested"), kind=CollectionKind.CALENDAR
+    )
+    await store.create_collection(
+        CollectionPath(path="/.well-known"), kind=CollectionKind.COLLECTION
+    )
+    await store.create_collection(
+        CollectionPath(path="/principals"), kind=CollectionKind.COLLECTION
+    )
     await store.save_resource(
         CalendarResource(
             path=ResourcePath.parse("/work/ev.ics"),
@@ -1546,7 +1547,7 @@ async def test_evaluate_acl_principal_prop_set_non_principal_and_dedup() -> None
         display_name="Alice",
     )
     p_store = InMemoryPrincipalStore([alice])
-    await store.create_collection("/cal")
+    await store.create_collection("/cal", kind=CollectionKind.CALENDAR)
     await store.set_acl(
         "/cal",
         serialize_acl(
@@ -1606,7 +1607,7 @@ async def test_evaluate_principal_match_skips_caller_fallback_and_acl_props() ->
         display_name="Bob",
     )
     p_store = InMemoryPrincipalStore([alice, bob])
-    await store.create_collection("/cal")
+    await store.create_collection("/cal", kind=CollectionKind.CALENDAR)
     await store.save_resource(
         CalendarResource(
             path=ResourcePath.parse("/cal/ev.ics"),
@@ -1702,8 +1703,10 @@ async def test_evaluate_propfind_root_depth1_explicit_collections_and_encoded_pa
     p_store = InMemoryPrincipalStore()
     special = CollectionPath(path="/my%20cal?x")
     deleted = CollectionPath(path="/gone")
-    await store.create_collection(special)
-    await store.create_collection(CollectionPath(path="/unlisted"))
+    await store.create_collection(special, kind=CollectionKind.CALENDAR)
+    await store.create_collection(
+        CollectionPath(path="/unlisted"), kind=CollectionKind.CALENDAR
+    )
     await store.set_properties(
         special, {PropertyTag(DAV, DavProp.DISPLAYNAME): "Special"}
     )

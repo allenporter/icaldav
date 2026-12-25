@@ -2,15 +2,17 @@
 
 import pytest
 
-from icaldav.store.types import (
-    CalendarResource,
+from icaldav.store.types import CalendarResource
+from icaldav.webdav.store.types import (
     CollectionPath,
     PropertyTag,
     ResourcePath,
     SyncToken,
 )
-from icaldav.xml.namespaces import CALDAV, DAV, DavProp
-from icaldav.xml.propfind import PropfindItem, Propstat
+from icaldav.webdav.xml.namespaces import DAV, DavProp
+from icaldav.webdav.xml.propfind import Propstat
+from icaldav.xml.namespaces import CALDAV
+from icaldav.xml.propfind import PropfindItem
 
 
 def test_calendar_resource_creation() -> None:

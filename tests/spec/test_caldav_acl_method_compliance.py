@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import pytest
 
-from icaldav.engine.acl import deserialize_acl
+from icaldav.webdav.engine.acl import deserialize_acl
 
 from .caldav_bridge import CalDavWireBridge
 from .invariant_registry import evaluate_raw

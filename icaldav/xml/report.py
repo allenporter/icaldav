@@ -27,21 +27,12 @@ from icaldav.engine.models import (
     CalendarMultigetQuery,
     CalendarQuery,
     FreeBusyQuery,
-    PropertyExpandSpec,
     ReportMultiStatus,
     ReportResource,
 )
-from icaldav.store.types import PropertyTag
-from icaldav.xml.calendar_data import (
-    MAX_CALENDAR_DATA_NODES as MAX_CALENDAR_DATA_NODES,
-)
-from icaldav.xml.calendar_data import (
-    MAX_COMP_FILTER_DEPTH as MAX_COMP_FILTER_DEPTH,
-)
-from icaldav.xml.calendar_data import (
-    parse_report_props,
-)
-from icaldav.xml.codec import (
+from icaldav.webdav.engine.models import PropertyExpandSpec
+from icaldav.webdav.store.types import PropertyTag
+from icaldav.webdav.xml.codec import (
     append_href,
     append_prop_elements,
     append_propstat,
@@ -52,12 +43,8 @@ from icaldav.xml.codec import (
     parse_xml,
     serialize_xml,
 )
-from icaldav.xml.multistatus import parse_multistatus
-from icaldav.xml.namespaces import (
-    CALDAV,
-    CALDAV_CALENDAR_MULTIGET,
-    CALDAV_CALENDAR_QUERY,
-    CALDAV_FREE_BUSY_QUERY,
+from icaldav.webdav.xml.multistatus import parse_multistatus
+from icaldav.webdav.xml.namespaces import (
     DAV,
     DAV_ERROR,
     DAV_EXPAND_PROPERTY,
@@ -67,17 +54,32 @@ from icaldav.xml.namespaces import (
     DAV_RESPONSE,
     DAV_STATUS,
     DAV_SYNC_TOKEN,
-    CalDavFilterTag,
-    CalDavProp,
     DavProp,
     DavTag,
     qname,
 )
-from icaldav.xml.principal_report import (
+from icaldav.webdav.xml.principal_report import (
     build_principal_property_search_xml as build_principal_property_search_xml,
 )
-from icaldav.xml.principal_report import (
+from icaldav.webdav.xml.principal_report import (
     parse_principal_property_search as parse_principal_property_search,
+)
+from icaldav.xml.calendar_data import (
+    MAX_CALENDAR_DATA_NODES as MAX_CALENDAR_DATA_NODES,
+)
+from icaldav.xml.calendar_data import (
+    MAX_COMP_FILTER_DEPTH as MAX_COMP_FILTER_DEPTH,
+)
+from icaldav.xml.calendar_data import (
+    parse_report_props,
+)
+from icaldav.xml.namespaces import (
+    CALDAV,
+    CALDAV_CALENDAR_MULTIGET,
+    CALDAV_CALENDAR_QUERY,
+    CALDAV_FREE_BUSY_QUERY,
+    CalDavFilterTag,
+    CalDavProp,
 )
 from icaldav.xml.sync import (
     SyncCollectionPage as SyncCollectionPage,

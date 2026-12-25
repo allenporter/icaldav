@@ -17,7 +17,6 @@ from icaldav.client.exceptions import (
 )
 from icaldav.server.router import create_app
 from icaldav.store.memory import MemoryStore
-from icaldav.store.types import PropertyTag
 from icaldav.webdav.client import WebDavClient
 from icaldav.webdav.client.exceptions import (
     WebDavAuthError,
@@ -26,6 +25,7 @@ from icaldav.webdav.client.exceptions import (
     WebDavResponseTooLargeError,
 )
 from icaldav.webdav.client.lock import LockResult, validate_lock_timeout
+from icaldav.webdav.store.types import PropertyTag
 from icaldav.webdav.xml.error import build_dav_error_xml
 from icaldav.webdav.xml.lock import build_lock_request_xml, parse_lock_response_xml
 from icaldav.webdav.xml.namespaces import DAV

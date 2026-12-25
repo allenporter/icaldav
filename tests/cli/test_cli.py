@@ -30,6 +30,7 @@ from icaldav.client.auth import (
 from icaldav.client.exceptions import CalDavAuthError, CalDavError
 from icaldav.server.router import create_app
 from icaldav.store.memory import MemoryStore
+from icaldav.store.types import CollectionKind
 
 
 def test_cli_parser_help(capsys: pytest.CaptureFixture[str]) -> None:
@@ -432,7 +433,7 @@ async def test_cli_client_commands_integration(
 ) -> None:
     """Test CLI client subcommands against in-process router."""
     store = MemoryStore()
-    await store.create_collection("/work")
+    await store.create_collection("/work", kind=CollectionKind.CALENDAR)
     app = create_app(store, default_user="user")
 
     async with TestServer(app) as server, TestClient(server):

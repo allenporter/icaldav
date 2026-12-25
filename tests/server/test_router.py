@@ -7,21 +7,17 @@ from typing import Any
 import pytest
 from aiohttp.test_utils import TestClient, TestServer
 
-from icaldav.engine.acl import AccessControlEntry, serialize_acl
 from icaldav.engine.freebusy import MAX_FREE_BUSY_INSTANCES
 from icaldav.server.auth import HttpAuthConfig, dict_bearer_verifier
 from icaldav.server.context import DEFAULT_MAX_RESOURCE_SIZE
 from icaldav.server.router import CalDavRouter
 from icaldav.store.memory import MemoryStore
 from icaldav.store.principal import InMemoryPrincipalStore, PrincipalInfo
-from icaldav.store.types import PropertyTag
-from icaldav.xml.namespaces import (
-    CALDAV,
-    DAV,
-    CalDavProp,
-    DavPrivilege,
-    qname,
-)
+from icaldav.store.types import CollectionKind
+from icaldav.webdav.engine.acl import AccessControlEntry, serialize_acl
+from icaldav.webdav.store.types import PropertyTag
+from icaldav.webdav.xml.namespaces import DAV, DavPrivilege, qname
+from icaldav.xml.namespaces import CALDAV, CalDavProp
 from icaldav.xml.report import DEFAULT_MAX_MULTIGET_HREFS
 
 
@@ -127,7 +123,7 @@ async def test_router_unregistered_default_user_fails_closed() -> None:
 async def test_router_default_max_resource_size_alignment() -> None:
     """Router accepts payloads above the old 2 MiB cap up to DEFAULT_MAX_RESOURCE_SIZE."""
     store = MemoryStore()
-    await store.create_collection("/work")
+    await store.create_collection("/work", kind=CollectionKind.CALENDAR)
     app = CalDavRouter(store, default_user="user").create_app()
 
     explicit_propfind = (
@@ -168,7 +164,7 @@ async def test_router_default_max_resource_size_alignment() -> None:
 
 
 async def test_router_shares_single_principal_store_and_context() -> None:
-    """All handlers share one ServerContext and PrincipalStore."""
+    """All handlers share one ServerContext, WebDavContext, and PrincipalStore."""
     store = MemoryStore()
     router = CalDavRouter(
         store,
@@ -177,19 +173,24 @@ async def test_router_shares_single_principal_store_and_context() -> None:
         max_free_busy_instances=250,
     )
 
-    handlers = (
-        router.propfind_handler,
-        router.report_handler,
-        router.resource_handler,
-        router.collection_handler,
-        router.acl_handler,
-        router.lock_handler,
-    )
-    for handler in handlers:
-        assert handler.ctx is router.ctx
+    wd_router = router.webdav_router
+    for handler in (
+        wd_router.propfind_handler,
+        wd_router.report_handler,
+        wd_router.resource_handler,
+        wd_router.collection_handler,
+        wd_router.acl_handler,
+        wd_router.lock_handler,
+    ):
+        assert handler.ctx is wd_router.ctx
         assert handler.ctx.principal_store is router.principal_store
 
+    assert router.report_handler.ctx is router.ctx
+    assert router.collection_handler.ctx is router.ctx
+    assert router.collection_handler.webdav_ctx is wd_router.ctx
+    assert router.ctx.principal_store is router.principal_store
     assert router.ctx.max_resource_size == 4096
+    assert wd_router.ctx.max_resource_size == 4096
     assert router.max_multiget_hrefs == 25
     assert router.ctx.max_multiget_hrefs == 25
     assert router.max_free_busy_instances == 250
@@ -218,7 +219,7 @@ def test_router_rejects_invalid_max_multiget_hrefs(bad_limit: Any) -> None:
 async def test_router_head_on_resource_and_well_known() -> None:
     """HEAD returns 200 with ETag and empty body for resources, 404 when missing, 301 for .well-known."""
     store = MemoryStore()
-    await store.create_collection("/work")
+    await store.create_collection("/work", kind=CollectionKind.CALENDAR)
     app = CalDavRouter(store, default_user="user").create_app()
     ics = (
         "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n"
@@ -516,7 +517,9 @@ async def test_router_collection_methods_and_missing_trailing_slash(
 ) -> None:
     """GET/HEAD/PUT return 405 on collections; GET/HEAD return 404 on unmapped trailing-slash URLs."""
     store = MemoryStore()
-    await store.create_collection("/calendars/alice/work")
+    await store.create_collection("/calendars", kind=CollectionKind.COLLECTION)
+    await store.create_collection("/calendars/alice", kind=CollectionKind.COLLECTION)
+    await store.create_collection("/calendars/alice/work", kind=CollectionKind.CALENDAR)
     app = CalDavRouter(store, default_user="user").create_app()
     async with TestClient(TestServer(app)) as client:
         resp = await client.request(method, path)
@@ -569,7 +572,7 @@ async def test_router_unauth_collection_get_put_do_not_leak_existence(
 ) -> None:
     """Unauthenticated GET/PUT return 403 <D:need-privileges> for both existing and missing collections."""
     store = MemoryStore()
-    await store.create_collection("/private")
+    await store.create_collection("/private", kind=CollectionKind.CALENDAR)
     app = CalDavRouter(store, owner_href="/principals/alice/").create_app()
     async with TestClient(TestServer(app)) as client:
         for path in ("/private", "/missing"):
@@ -584,7 +587,7 @@ async def test_router_unauth_collection_get_put_do_not_leak_existence(
 async def test_router_unauth_collection_head_does_not_leak_existence() -> None:
     """Unauthenticated HEAD returns 403 for both existing and missing collections."""
     store = MemoryStore()
-    await store.create_collection("/private")
+    await store.create_collection("/private", kind=CollectionKind.CALENDAR)
     app = CalDavRouter(store, owner_href="/principals/alice/").create_app()
     async with TestClient(TestServer(app)) as client:
         existing = await client.head("/private")

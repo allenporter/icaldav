@@ -19,10 +19,7 @@ from icaldav.webdav.engine.models import (
     WebDavMultiStatus,
     WebDavResourceStatus,
 )
-from icaldav.webdav.engine.principals import (
-    WebDavPrincipal,
-    resolve_caller_principal_and_groups,
-)
+from icaldav.webdav.engine.principals import resolve_caller_principal_and_groups
 from icaldav.webdav.engine.property_specs import (
     WebDavResourceKind,
     WebDavResourceTarget,
@@ -38,6 +35,7 @@ from icaldav.webdav.engine.propfind import (
     load_target_by_href,
 )
 from icaldav.webdav.protocol import DAV, DavPrivilege, DavProp
+from icaldav.webdav.store.principals import WebDavPrincipal
 from icaldav.webdav.store.types import CollectionMeta, CollectionPath, PropertyTag
 
 _READ_PRIV = PropertyTag(DAV, DavPrivilege.READ)
@@ -78,6 +76,7 @@ def _granted_on_target(
             principal_groups=target.caller_groups,
             owner_href=target.owner_href,
             resource_href=target.href,
+            supported_privileges=target.supported_privileges,
         )
     )
 

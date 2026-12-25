@@ -13,60 +13,14 @@ from datetime import datetime
 from enum import StrEnum
 from typing import Literal
 
-from icaldav.engine.acl import AccessControlEntry
 from icaldav.engine.calendar_data import CalendarDataSpec
 from icaldav.engine.filter import CompFilter, TimeRange
 from icaldav.engine.validation import extract_calendar_uid
-from icaldav.protocol import unquote_etag
-from icaldav.store.types import LockRecord, PrincipalInfo, PropertyTag, ResourcePath
-from icaldav.webdav.engine.models import (
-    AclPrincipalPropSetQuery as AclPrincipalPropSetQuery,
-)
-from icaldav.webdav.engine.models import (
-    BasePropertyValue as BasePropertyValue,
-)
-from icaldav.webdav.engine.models import (
-    ExpandedPropertyValue as ExpandedPropertyValue,
-)
-from icaldav.webdav.engine.models import (
-    ExpandPropertyQuery as ExpandPropertyQuery,
-)
-from icaldav.webdav.engine.models import (
-    PrincipalMatchQuery as PrincipalMatchQuery,
-)
-from icaldav.webdav.engine.models import (
-    PrincipalSearchQuery as PrincipalSearchQuery,
-)
-from icaldav.webdav.engine.models import (
-    PropertyExpandSpec as PropertyExpandSpec,
-)
-from icaldav.webdav.engine.models import (
-    PropertyValue as PropertyValue,
-)
-from icaldav.webdav.engine.models import (
-    PropfindMode as PropfindMode,
-)
-from icaldav.webdav.engine.models import (
-    PropfindQuery as PropfindQuery,
-)
-from icaldav.webdav.engine.models import (
-    PropfindRequest as PropfindRequest,
-)
-from icaldav.webdav.engine.models import (
-    PropstatBlock as PropstatBlock,
-)
-from icaldav.webdav.engine.models import (
-    SearchCriteria as SearchCriteria,
-)
-from icaldav.webdav.engine.models import (
-    SpecialPropertyValue as SpecialPropertyValue,
-)
-from icaldav.webdav.engine.models import (
-    WebDavMultiStatus as WebDavMultiStatus,
-)
-from icaldav.webdav.engine.models import (
-    WebDavResourceStatus as WebDavResourceStatus,
-)
+from icaldav.store.types import PrincipalInfo
+from icaldav.webdav.engine.acl import AccessControlEntry
+from icaldav.webdav.engine.models import SpecialPropertyValue
+from icaldav.webdav.protocol import unquote_etag
+from icaldav.webdav.store.types import LockRecord, PropertyTag, ResourcePath
 
 
 class ResourceKind(StrEnum):

@@ -106,6 +106,7 @@ async def resolve_effective_privileges(
             resource_href=(
                 target_path if isinstance(target_path, str) else target_path.canonical
             ),
+            supported_privileges=ctx.extensions.supported_privileges,
         )
     )
 

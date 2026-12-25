@@ -13,7 +13,7 @@ import sqlite3
 import aiosqlite
 
 from icaldav.protocol import DEFAULT_CALENDAR_CONTENT_TYPE
-from icaldav.store.types import CalendarResource, ResourcePath
+from icaldav.store.types import CalendarResource
 from icaldav.webdav.store.sqlite_base import (
     MigrationFn as MigrationFn,
 )
@@ -32,6 +32,7 @@ from icaldav.webdav.store.sqlite_base import (
 from icaldav.webdav.store.sqlite_base import (
     transaction_scope as transaction_scope,
 )
+from icaldav.webdav.store.types import ResourcePath
 
 _SCHEMA_VERSION = 3
 

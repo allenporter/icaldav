@@ -4,14 +4,14 @@ import xml.etree.ElementTree as ET
 
 import pytest
 
-from icaldav.store.types import LockRecord
-from icaldav.xml.lock import (
+from icaldav.webdav.store.types import LockRecord
+from icaldav.webdav.xml.lock import (
     build_lock_prop_response_xml,
     build_lockdiscovery_element,
     build_supportedlock_element,
     parse_lock_request,
 )
-from icaldav.xml.namespaces import DAV, XML_LANG, qname
+from icaldav.webdav.xml.namespaces import DAV, XML_LANG, qname
 
 
 def test_parse_lock_request_exclusive_and_shared() -> None:

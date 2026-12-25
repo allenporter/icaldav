@@ -12,41 +12,38 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Literal
 
-from icaldav.engine.acl import (
-    DEFAULT_SUPPORTED_PRIVILEGES,
-    AccessControlEntry,
-    default_owner_acl,
-    evaluate_privileges,
-)
+from icaldav.engine.acl import DEFAULT_SUPPORTED_PRIVILEGES, evaluate_privileges
 from icaldav.engine.filter import Collation
-from icaldav.engine.lock import SUPPORTED_LOCKS
-from icaldav.engine.models import (
+from icaldav.engine.models import ResourceKind, ResourceTarget
+from icaldav.protocol import (
+    CALDAV,
+    CALSERVER,
+    CalDavProp,
+    CalDavReport,
+    CalServerProp,
+    decode_supported_calendar_component_set,
+)
+from icaldav.store.principal import PrincipalInfo
+from icaldav.webdav.engine.acl import AccessControlEntry, default_owner_acl
+from icaldav.webdav.engine.lock import SUPPORTED_LOCKS
+from icaldav.webdav.engine.models import (
     BasePropertyValue,
     PropertyValue,
     PropfindMode,
     PropfindRequest,
     PropstatBlock,
-    ResourceKind,
-    ResourceTarget,
     SpecialPropertyValue,
     WebDavResourceStatus,
 )
-from icaldav.protocol import (
-    CALDAV,
-    CALSERVER,
+from icaldav.webdav.protocol import (
     DAV,
-    CalDavProp,
-    CalDavReport,
-    CalServerProp,
     DavPrivilege,
     DavProp,
     DavReport,
-    decode_supported_calendar_component_set,
     format_http_date,
     format_rfc3339,
 )
-from icaldav.store.principal import PrincipalInfo
-from icaldav.store.types import PropertyTag
+from icaldav.webdav.store.types import PropertyTag
 
 type _PropertyResolver = Callable[[ResourceTarget], BasePropertyValue | None]
 

@@ -6,15 +6,7 @@ from collections.abc import Collection, Mapping, Sequence
 from datetime import UTC, tzinfo
 
 from icaldav.engine.calendar_data import validate_calendar_data_spec
-from icaldav.engine.models import (
-    PropertyValue,
-    PropstatBlock,
-    ResourceKind,
-    ResourceTarget,
-    SyncCollectionQuery,
-    WebDavMultiStatus,
-    WebDavResourceStatus,
-)
+from icaldav.engine.models import ResourceKind, ResourceTarget, SyncCollectionQuery
 from icaldav.engine.property_specs import evaluate_resource_properties
 from icaldav.engine.reports import (
     calendar_query_metadata_flags,
@@ -25,15 +17,21 @@ from icaldav.engine.target_loader import (
     load_calendar_resource_target,
     resolve_caller_principal_and_groups,
 )
-from icaldav.protocol import CALDAV, DAV, CalDavProp
+from icaldav.protocol import CALDAV, CalDavProp
 from icaldav.store.types import (
     CalendarResource,
-    CollectionPath,
     LocalStore,
     PrincipalStore,
-    PropertyTag,
     SyncChanges,
 )
+from icaldav.webdav.engine.models import (
+    PropertyValue,
+    PropstatBlock,
+    WebDavMultiStatus,
+    WebDavResourceStatus,
+)
+from icaldav.webdav.protocol import DAV
+from icaldav.webdav.store.types import CollectionPath, PropertyTag
 
 _CALENDAR_DATA_TAG = PropertyTag(CALDAV, CalDavProp.CALENDAR_DATA)
 

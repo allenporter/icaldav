@@ -1100,10 +1100,10 @@ async def test_i_query_005_expand_property_denies_unauthorized_target(
 @pytest.mark.parametrize(
     "bad_body",
     [
-        b'<X:expand-property xmlns:X="urn:wrong"/>',
+        b'<D:expand-property xmlns:D="DAV:">unexpected-text</D:expand-property>',
         b'<D:expand-property xmlns:D="DAV:"><D:property/></D:expand-property>',
     ],
-    ids=["wrong-root-ns", "missing-name"],
+    ids=["unexpected-text", "missing-name"],
 )
 async def test_i_query_005_malformed_expand_property_returns_400(
     bridge: CalDavWireBridge, bad_body: bytes
@@ -1125,6 +1125,14 @@ async def test_i_query_005_malformed_expand_property_returns_400(
         )
         == []
     )
+    unknown = await bridge.request(
+        "REPORT",
+        "/work/",
+        headers={"Depth": "0", "Content-Type": "application/xml"},
+        body=b'<X:expand-property xmlns:X="urn:wrong"/>',
+    )
+    assert unknown.status == 403
+    assert extract_dav_error_tag(unknown.body) == "{DAV:}supported-report"
 
 
 def _make_component_ics(

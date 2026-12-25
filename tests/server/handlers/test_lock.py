@@ -6,13 +6,14 @@ from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 from aiohttp.typedefs import Handler
 
-from icaldav.engine.acl import AccessControlEntry, serialize_acl
 from icaldav.server.access import USER_REQUEST_KEY
 from icaldav.server.router import create_app
 from icaldav.store.memory import MemoryStore
 from icaldav.store.principal import InMemoryPrincipalStore, PrincipalInfo
-from icaldav.store.types import CollectionPath, PropertyTag
-from icaldav.xml.namespaces import DAV, DavPrivilege, qname
+from icaldav.store.types import CollectionKind
+from icaldav.webdav.engine.acl import AccessControlEntry, serialize_acl
+from icaldav.webdav.store.types import CollectionPath, PropertyTag
+from icaldav.webdav.xml.namespaces import DAV, DavPrivilege, qname
 
 _ICS_HEADERS = {"Content-Type": "text/calendar"}
 _ICS = (
@@ -262,12 +263,13 @@ async def test_unlock_and_refresh_acl_semantics() -> None:
             assert lock_resp.status == 200
             tok = lock_resp.headers["Lock-Token"]
 
-            # Grant Bob write-content only: Bob still cannot refresh Alice's lock (non-creator)
+            # Grant Bob write-content only (passing Alice's lock token per RFC 3744 §7.5):
+            # Bob still cannot refresh Alice's lock (non-creator)
             assert (
                 await client.request(
                     "ACL",
                     "/cal/ev.ics",
-                    headers=alice_hdr,
+                    headers={**alice_hdr, "If": f"({tok})"},
                     data=_grant_bob_acl("write-content"),
                 )
             ).status == 200
@@ -281,7 +283,7 @@ async def test_unlock_and_refresh_acl_semantics() -> None:
                 await client.request(
                     "ACL",
                     "/cal/ev.ics",
-                    headers=alice_hdr,
+                    headers={**alice_hdr, "If": f"({tok})"},
                     data=_grant_bob_acl("unlock"),
                 )
             ).status == 200
@@ -313,6 +315,7 @@ async def test_creator_can_unlock_without_unlock_privilege_but_not_lock_without_
                     "/cal/ev.ics", headers={**alice_hdr, **_ICS_HEADERS}, data=_ICS
                 )
             ).status == 201
+            # Grant Bob write-content (NOT unlock) on /cal/ev.ics.
             assert (
                 await client.request(
                     "ACL",
@@ -332,7 +335,24 @@ async def test_creator_can_unlock_without_unlock_privilege_but_not_lock_without_
             assert bob_lock.status == 200
             tok = bob_lock.headers["Lock-Token"]
 
-            # Revoke Bob's write-content: Bob cannot refresh without write-content (§6.4)
+            # Direct ACL on locked /cal/ev.ics without Bob's token fails 423 (RFC 3744 §7.5).
+            assert (
+                await client.request(
+                    "ACL",
+                    "/cal/ev.ics",
+                    headers=alice_hdr,
+                    data=_grant_bob_acl("read"),
+                )
+            ).status == 423
+
+            # Bob can STILL UNLOCK his own lock without DAV:unlock (§3.5)
+            assert (
+                await client.request(
+                    "UNLOCK", "/cal/ev.ics", headers={**bob_hdr, "Lock-Token": tok}
+                )
+            ).status == 204
+
+            # After revoking Bob's write-content, Bob cannot LOCK again.
             assert (
                 await client.request(
                     "ACL",
@@ -343,16 +363,12 @@ async def test_creator_can_unlock_without_unlock_privilege_but_not_lock_without_
             ).status == 200
             assert (
                 await client.request(
-                    "LOCK", "/cal/ev.ics", headers={**bob_hdr, "If": f"({tok})"}
+                    "LOCK",
+                    "/cal/ev.ics",
+                    headers={**bob_hdr, "Depth": "0"},
+                    data=_EXCLUSIVE_LOCK,
                 )
             ).status == 403
-
-            # Bob can STILL UNLOCK his own lock without DAV:unlock or write-content (§3.5)
-            assert (
-                await client.request(
-                    "UNLOCK", "/cal/ev.ics", headers={**bob_hdr, "Lock-Token": tok}
-                )
-            ).status == 204
     finally:
         await p_store.close()
 
@@ -1034,7 +1050,9 @@ async def test_if_header_on_nested_collection_and_resource() -> None:
         default_user="bob",
         owner_href="/principals/alice/",
     )
-    await store.create_collection("/calendars/alice/secret")
+    await store.create_collection(
+        "/calendars/alice/secret", kind=CollectionKind.CALENDAR
+    )
     await store.set_acl(
         "/calendars/alice/work/ev2.ics",
         serialize_acl(

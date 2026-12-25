@@ -1,7 +1,8 @@
 """Unit tests for MemoryStore."""
 
 from icaldav.store.memory import MemoryStore
-from icaldav.store.types import CalendarResource, ResourcePath, SyncToken
+from icaldav.store.types import CalendarResource, CollectionKind
+from icaldav.webdav.store.types import ResourcePath, SyncToken
 
 SAMPLE_ICS_DATA = """BEGIN:VCALENDAR
 VERSION:2.0
@@ -19,7 +20,7 @@ async def test_memory_store_sync_token() -> None:
 
     assert await store.get_sync_token("/work") is None
 
-    await store.create_collection("/work")
+    await store.create_collection("/work", kind=CollectionKind.CALENDAR)
     assert (
         await store.get_sync_token("/work") == SyncToken.for_collection("/work", 0).uri
     )

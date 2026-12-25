@@ -10,7 +10,8 @@ from pathlib import Path
 import pytest
 
 from icaldav.store.cache import MemorySyncCache, SQLiteSyncCache, SyncCache
-from icaldav.store.types import CalendarResource, CollectionPath, ResourcePath
+from icaldav.store.types import CalendarResource
+from icaldav.webdav.store.types import CollectionPath, ResourcePath
 
 SAMPLE_ICS_1 = """BEGIN:VCALENDAR
 VERSION:2.0

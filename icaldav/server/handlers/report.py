@@ -21,12 +21,7 @@ from icaldav.engine.filter import (
     UnsupportedFilterError,
     validate_comp_filter,
 )
-from icaldav.engine.models import (
-    CalendarMultigetQuery,
-    CalendarQuery,
-    ExpandPropertyQuery,
-    ResourceTarget,
-)
+from icaldav.engine.models import CalendarMultigetQuery, CalendarQuery, ResourceTarget
 from icaldav.engine.properties import (
     ExpandLimitError,
     evaluate_expand_property,
@@ -72,24 +67,23 @@ from icaldav.server.http import (
     report_response,
     request_origin,
 )
-from icaldav.server.locks import evaluate_if_header
-from icaldav.store.types import (
-    CalendarResource,
-    CollectionKind,
-    CollectionPath,
-    PropertyTag,
-    ResourcePath,
+from icaldav.store.types import CalendarResource, CollectionKind
+from icaldav.webdav.engine.models import ExpandPropertyQuery
+from icaldav.webdav.server.context import WebDavContext
+from icaldav.webdav.server.locks import evaluate_if_header
+from icaldav.webdav.store.types import CollectionPath, PropertyTag, ResourcePath
+from icaldav.webdav.xml.codec import peek_root_tag
+from icaldav.webdav.xml.namespaces import (
+    DAV,
+    DAV_EXPAND_PROPERTY,
+    DAV_SYNC_COLLECTION,
+    DavPrivilege,
 )
-from icaldav.xml.codec import peek_root_tag
 from icaldav.xml.namespaces import (
     CALDAV,
     CALDAV_CALENDAR_MULTIGET,
     CALDAV_CALENDAR_QUERY,
     CALDAV_FREE_BUSY_QUERY,
-    DAV,
-    DAV_EXPAND_PROPERTY,
-    DAV_SYNC_COLLECTION,
-    DavPrivilege,
 )
 from icaldav.xml.report import (
     parse_calendar_multiget,
@@ -151,38 +145,44 @@ class ReportHandler:
     def __init__(self, ctx: ServerContext) -> None:
         self.ctx = ctx
 
-    async def handle_report(self, request: web.Request) -> web.Response:
-        """Handle REPORT request dispatching to supported WebDAV/CalDAV report types."""
-        body_bytes = await request.read()
-        if not body_bytes:
-            return web.Response(status=400, text="REPORT requires XML body")
-
+    async def handle_report_body(
+        self, webdav_ctx: WebDavContext, request: web.Request, body_bytes: bytes
+    ) -> web.Response:
+        """Dispatch an already-read REPORT body against `WebDavRouter`'s `RequestTarget`."""
         root_tag = peek_root_tag(body_bytes)
         if not root_tag:
             return web.Response(status=400, text="Invalid XML")
 
         target = request.get(REQUEST_TARGET_KEY)
-        collection_id = target.collection_id if target is not None else ""
-        resource_id = target.resource_id if target is not None else ""
+        if target is None or target.is_principal or not target.segments:
+            collection_id, resource_id = "", ""
+        elif target.is_collection:
+            collection_id, resource_id = "/".join(target.segments), ""
+        else:
+            collection_id, resource_id = (
+                "/".join(target.segments[:-1]),
+                target.segments[-1],
+            )
 
         if root_tag == CALDAV_FREE_BUSY_QUERY:
             return await handle_free_busy_query(
-                self.ctx, request, collection_id, resource_id, body_bytes
+                self.ctx, webdav_ctx, request, collection_id, resource_id, body_bytes
             )
         if root_tag == DAV_EXPAND_PROPERTY:
             return await self._handle_expand_property(
-                request, collection_id, resource_id, body_bytes
+                webdav_ctx, request, collection_id, resource_id, body_bytes
             )
         if (principal_handler := PRINCIPAL_REPORT_HANDLERS.get(root_tag)) is not None:
             return await principal_handler(
-                self.ctx, request, collection_id, resource_id, body_bytes
+                self.ctx, webdav_ctx, request, collection_id, resource_id, body_bytes
             )
         return await self._dispatch_collection_or_leaf_report(
-            request, collection_id, resource_id, root_tag, body_bytes
+            webdav_ctx, request, collection_id, resource_id, root_tag, body_bytes
         )
 
     async def _dispatch_collection_or_leaf_report(
         self,
+        webdav_ctx: WebDavContext,
         request: web.Request,
         collection_id: str,
         resource_id: str,
@@ -191,25 +191,34 @@ class ReportHandler:
     ) -> web.Response:
         """Dispatch calendar-query, calendar-multiget, and sync-collection."""
         if root_tag not in _COLLECTION_REPORTS:
-            return web.Response(status=400, text=f"Unsupported REPORT type: {root_tag}")
+            return dav_error_response(DAV, "supported-report")
         if root_tag == CALDAV_CALENDAR_QUERY:
             return await self._handle_calendar_query(
-                request, collection_id, body_bytes, is_leaf=bool(resource_id)
+                webdav_ctx,
+                request,
+                collection_id,
+                body_bytes,
+                is_leaf=bool(resource_id),
             )
         if root_tag == CALDAV_CALENDAR_MULTIGET:
             return await self._handle_calendar_multiget(
-                request, collection_id, body_bytes, is_leaf=bool(resource_id)
+                webdav_ctx,
+                request,
+                collection_id,
+                body_bytes,
+                is_leaf=bool(resource_id),
             )
         if resource_id:
             return web.Response(
                 status=405, text="REPORT not supported on calendar object resources"
             )
         return await handle_sync_collection(
-            self.ctx, request, collection_id, body_bytes
+            self.ctx, webdav_ctx, request, collection_id, body_bytes
         )
 
     async def _handle_expand_property(
         self,
+        webdav_ctx: WebDavContext,
         request: web.Request,
         collection_id: str,
         resource_id: str,
@@ -240,7 +249,7 @@ class ReportHandler:
             )
             await evaluate_if_header(
                 request,
-                self.ctx,
+                webdav_ctx,
                 target_href,
                 authorized_paths=(
                     (target_href,) if _READ_PRIV in required_privs else ()
@@ -413,6 +422,7 @@ class ReportHandler:
 
     async def _handle_calendar_query(
         self,
+        webdav_ctx: WebDavContext,
         request: web.Request,
         collection_id: str,
         body_bytes: bytes,
@@ -444,7 +454,7 @@ class ReportHandler:
                 request, self.ctx, [(target_href, priv) for priv in required_privs]
             )
             await evaluate_if_header(
-                request, self.ctx, target_href, authorized_paths=(target_href,)
+                request, webdav_ctx, target_href, authorized_paths=(target_href,)
             )
             allowed_resources = await self._load_calendar_query_resources(
                 request,
@@ -532,6 +542,7 @@ class ReportHandler:
 
     async def _handle_calendar_multiget(
         self,
+        webdav_ctx: WebDavContext,
         request: web.Request,
         collection_id: str,
         body_bytes: bytes,
@@ -549,7 +560,7 @@ class ReportHandler:
         async with self.ctx.store.transaction(write=False):
             await check_privileges(request, self.ctx, [(target_href, _READ_PRIV)])
             await evaluate_if_header(
-                request, self.ctx, target_href, authorized_paths=(target_href,)
+                request, webdav_ctx, target_href, authorized_paths=(target_href,)
             )
             found, missing, coll = await self._load_multiget_resources(
                 request, collection_id, target_href, query, is_leaf=is_leaf

@@ -2,13 +2,14 @@
 
 import pytest
 
-from icaldav.store.types import PropertyTag
-from icaldav.xml.error import (
+from icaldav.webdav.store.types import PropertyTag
+from icaldav.webdav.xml.error import (
     DAV_VALID_SYNC_TOKEN,
     build_dav_error_xml,
     parse_dav_error_conditions,
 )
-from icaldav.xml.namespaces import CALDAV, DAV
+from icaldav.webdav.xml.namespaces import DAV
+from icaldav.xml.namespaces import CALDAV
 
 
 @pytest.mark.parametrize(

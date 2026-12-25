@@ -6,16 +6,17 @@ import xml.etree.ElementTree as ET
 import pytest
 from aiohttp.test_utils import TestClient, TestServer
 
-from icaldav.engine.acl import (
+from icaldav.server.router import create_app
+from icaldav.store.memory import MemoryStore
+from icaldav.store.types import CollectionKind
+from icaldav.webdav.engine.acl import (
     AccessControlEntry,
     PrincipalMatchKind,
     deserialize_acl,
     serialize_acl,
 )
-from icaldav.server.router import create_app
-from icaldav.store.memory import MemoryStore
-from icaldav.store.types import PropertyTag
-from icaldav.xml.namespaces import DAV, DavPrivilege, qname
+from icaldav.webdav.store.types import PropertyTag
+from icaldav.webdav.xml.namespaces import DAV, DavPrivilege, qname
 
 from .conftest import ClientFactory, ServerTestClient, StalledBodyFactory
 
@@ -234,7 +235,7 @@ async def test_acl_unauth_beats_body_errors(
     body: bytes,
 ) -> None:
     """Unauthenticated ACL returns 403 need-privileges over malformed XML and 413."""
-    await store.create_collection("/cal")
+    await store.create_collection("/cal", kind=CollectionKind.CALENDAR)
     unauth_client = await make_client(default_user=None, client_max_size=64)
     resp = await unauth_client.request("ACL", "/cal/", headers=_XML_HEADERS, data=body)
     assert resp.status == 403
@@ -247,7 +248,7 @@ async def test_acl_canonicalizes_collection_and_principal_hrefs(
     make_client: ClientFactory,
 ) -> None:
     """ACL canonicalizes slashless collection/principal paths and treats /principals/ as existing."""
-    await store.create_collection("/cal")
+    await store.create_collection("/cal", kind=CollectionKind.CALENDAR)
     unauth_client = await make_client(default_user=None)
     for raw_path, expected_href in (
         ("/cal", "/cal/"),

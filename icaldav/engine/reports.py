@@ -38,11 +38,9 @@ from icaldav.engine.models import (
     CalendarMultigetQuery,
     CalendarQuery,
     FreeBusyQuery,
-    PropertyValue,
     ReportMultiStatus,
     ReportResource,
     ResourceTarget,
-    WebDavMultiStatus,
 )
 from icaldav.engine.property_specs import (
     evaluate_resource_properties,
@@ -53,22 +51,16 @@ from icaldav.engine.target_loader import (
     resolve_caller_principal_and_groups,
 )
 from icaldav.engine.validation import parse_calendar_timezone
-from icaldav.protocol import (
-    CALDAV,
+from icaldav.protocol import CALDAV, CalDavProp
+from icaldav.store.types import CalendarResource, LocalStore, PrincipalStore
+from icaldav.webdav.engine.models import PropertyValue, WebDavMultiStatus
+from icaldav.webdav.protocol import (
     DAV,
-    CalDavProp,
     DavPrivilege,
     DavProp,
     decode_plain_text_property_value,
 )
-from icaldav.store.types import (
-    CalendarResource,
-    CollectionPath,
-    LocalStore,
-    PrincipalStore,
-    PropertyTag,
-    ResourcePath,
-)
+from icaldav.webdav.store.types import CollectionPath, PropertyTag, ResourcePath
 
 _GETETAG_TAG = PropertyTag(DAV, DavProp.GETETAG)
 _CALENDAR_DATA_TAG = PropertyTag(CALDAV, CalDavProp.CALENDAR_DATA)

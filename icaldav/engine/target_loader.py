@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from icaldav.engine.acl import AccessControlEntry, deserialize_acl
 from icaldav.engine.collections import (
     PRINCIPALS_COLLECTION_PATH as PRINCIPALS_COLLECTION_PATH,
 )
@@ -28,13 +27,12 @@ from icaldav.engine.collections import (
     resolve_local_href as resolve_local_href,
 )
 from icaldav.engine.models import ResourceKind, ResourceTarget
-from icaldav.protocol import DAV, DavProp
 from icaldav.store.principal import PrincipalInfo, PrincipalStore
-from icaldav.store.types import (
-    CalendarResource,
-    CollectionKind,
+from icaldav.store.types import CalendarResource, CollectionKind, LocalStore
+from icaldav.webdav.engine.acl import AccessControlEntry, deserialize_acl
+from icaldav.webdav.protocol import DAV, DavProp
+from icaldav.webdav.store.types import (
     CollectionPath,
-    LocalStore,
     LockRecord,
     PropertyTag,
     ResourcePath,

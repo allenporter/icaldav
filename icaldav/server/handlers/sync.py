@@ -36,15 +36,16 @@ from icaldav.server.http import (
     multistatus_response,
     parse_depth_header,
 )
-from icaldav.server.locks import evaluate_if_header
-from icaldav.store.types import (
-    CalendarResource,
+from icaldav.store.types import CalendarResource
+from icaldav.webdav.server.context import WebDavContext
+from icaldav.webdav.server.locks import evaluate_if_header
+from icaldav.webdav.store.types import (
     CollectionPath,
     InvalidSyncTokenError,
     PropertyTag,
     SyncLimitError,
 )
-from icaldav.xml.namespaces import DAV, DavPrivilege
+from icaldav.webdav.xml.namespaces import DAV, DavPrivilege
 from icaldav.xml.sync import parse_sync_collection
 
 _DEPTH_ZERO_ONLY: frozenset[str] = frozenset({"0"})
@@ -98,6 +99,7 @@ async def _snapshot_sync_targets(
 
 async def handle_sync_collection(
     ctx: ServerContext,
+    webdav_ctx: WebDavContext,
     request: web.Request,
     collection_id: str,
     body_bytes: bytes,
@@ -124,7 +126,7 @@ async def handle_sync_collection(
     async with ctx.store.transaction(write=False):
         await check_privileges(request, ctx, [(target_href, _READ_PRIV)])
         await evaluate_if_header(
-            request, ctx, target_href, authorized_paths=(target_href,)
+            request, webdav_ctx, target_href, authorized_paths=(target_href,)
         )
         await ensure_report_target(
             ctx, target_href, collection_id, allow_ordinary=False

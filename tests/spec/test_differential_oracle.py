@@ -16,17 +16,14 @@ from __future__ import annotations
 
 import dataclasses
 import os
+from collections.abc import AsyncIterator
 
 import pytest
 
 from icaldav.server.router import create_app
 from icaldav.store.memory import MemoryStore
-from icaldav.store.types import (
-    CalendarResource,
-    CollectionPath,
-    ResourcePath,
-    SyncChanges,
-)
+from icaldav.store.types import SyncChanges
+from icaldav.webdav.store.types import CollectionPath, ResourceMeta, ResourcePath
 
 from .caldav_bridge import CalDavWireBridge
 from .reference_oracle import OracleAce, ReferenceCalDavOracle
@@ -214,11 +211,30 @@ async def test_shrink_trace_reduces_failing_trace_to_1_minimal_reproducer() -> N
 class _FaultyEtagReuseStore(MemoryStore):
     """Fault-injection canary: reuses the previous ETag when updating a resource."""
 
-    async def save_resource(self, resource: CalendarResource) -> None:
-        existing = await self.get_resource(resource.path)
+    async def write_resource(
+        self,
+        path: ResourcePath | str,
+        stream: AsyncIterator[bytes],
+        *,
+        content_type: str,
+        expected_length: int | None = None,
+    ) -> ResourceMeta:
+        res_path = ResourcePath.parse(path)
+        existing = await self.get_resource(res_path)
+        meta = await super().write_resource(
+            res_path,
+            stream,
+            content_type=content_type,
+            expected_length=expected_length,
+        )
         if existing is not None:
-            resource = dataclasses.replace(resource, etag=existing.etag)
-        await super().save_resource(resource)
+            async with self._acquire(write=True) as conn:
+                await conn.execute(
+                    "UPDATE resources SET etag = ? WHERE path = ?",
+                    (existing.etag, res_path.canonical),
+                )
+            return dataclasses.replace(meta, etag=existing.etag)
+        return meta
 
 
 class _FaultyDropMoveDeadPropsStore(MemoryStore):
@@ -265,7 +281,7 @@ class _FaultyOmitTombstoneStore(MemoryStore):
                 PutStep("/a/", "1.ics", 1, "uid-1"),
                 PutStep("/a/", "1.ics", 2, "uid-1"),
             ],
-            "PUT ETag",
+            "reused ETag",
         ),
         (
             _FaultyDropMoveDeadPropsStore,

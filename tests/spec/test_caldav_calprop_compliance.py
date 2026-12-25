@@ -10,12 +10,8 @@ import pytest
 from icaldav.server.router import create_app
 from icaldav.store.memory import MemoryStore
 from icaldav.store.sqlite import SQLiteStore
-from icaldav.store.types import (
-    CalendarResource,
-    CollectionPath,
-    LocalStore,
-    ResourcePath,
-)
+from icaldav.store.types import CalendarResource, CollectionKind, LocalStore
+from icaldav.webdav.store.types import CollectionPath, ResourcePath
 
 from .caldav_bridge import (
     CalDavWireBridge,
@@ -199,7 +195,7 @@ async def small_limit_bridge(
         MemoryStore() if backend == "memory" else SQLiteStore(":memory:")
     )
     src_coll = CollectionPath("/src")
-    await store.create_collection(src_coll)
+    await store.create_collection(src_coll, kind=CollectionKind.CALENDAR)
     oversized_ics = make_ics("big-copy@example.com", "X" * 600).decode("utf-8")
     assert len(oversized_ics.encode("utf-8")) > 512
     await store.save_resource(
@@ -1889,8 +1885,8 @@ async def test_i_calprop_003_copymove_rejects_seeded_non_2_0_payload(
     store: LocalStore = (
         MemoryStore() if backend == "memory" else SQLiteStore(":memory:")
     )
-    await store.create_collection(CollectionPath("/src"))
-    await store.create_collection(CollectionPath("/dst"))
+    await store.create_collection(CollectionPath("/src"), kind=CollectionKind.CALENDAR)
+    await store.create_collection(CollectionPath("/dst"), kind=CollectionKind.CALENDAR)
     bad_ics_bytes = make_ics(f"seeded-v{version}@example.com", "Legacy").replace(
         b"VERSION:2.0", f"VERSION:{version}".encode("ascii")
     )

@@ -9,7 +9,8 @@ from icaldav.client.sync import CalDavSyncManager
 from icaldav.server.router import create_app
 from icaldav.store.cache import SQLiteSyncCache
 from icaldav.store.sqlite import SQLiteStore
-from icaldav.store.types import CalendarResource, CollectionPath, ResourcePath
+from icaldav.store.types import CalendarResource
+from icaldav.webdav.store.types import CollectionPath, ResourcePath
 
 
 def test_import() -> None:

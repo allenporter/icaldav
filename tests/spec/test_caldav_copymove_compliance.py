@@ -1500,7 +1500,7 @@ async def test_i_copymove_005_collection_move_locked_source_descendant_207(
             ("/principals/alice/", "grant", ("all",)),
             ("/principals/bob/", "grant", ("read",)),
         ],
-        headers=alice,
+        headers={**alice, "If": f"({child_tok})"},
     )
     bob_res = await multi_user_bridge.request(
         "MOVE",

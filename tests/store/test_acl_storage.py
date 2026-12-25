@@ -7,12 +7,8 @@ import pytest
 from icaldav.store.memory import MemoryStore
 from icaldav.store.principal import InMemoryPrincipalStore, PrincipalInfo
 from icaldav.store.sqlite_principal import SQLitePrincipalStore
-from icaldav.store.types import (
-    CalendarResource,
-    CollectionPath,
-    LocalStore,
-    ResourcePath,
-)
+from icaldav.store.types import CalendarResource, CollectionKind, LocalStore
+from icaldav.webdav.store.types import CollectionPath, ResourcePath
 
 
 @pytest.fixture
@@ -32,8 +28,12 @@ async def test_acl_get_set_and_trailing_slash_normalization(store: LocalStore) -
 
 async def test_acl_delete_copy_and_move_semantics(store: LocalStore) -> None:
     """DELETE clears ACL, COPY resets destination ACL (RFC 3744 §7.4), MOVE preserves ACL (§7.3)."""
-    await store.create_collection(CollectionPath.parse("/cal"))
-    await store.create_collection(CollectionPath.parse("/dst"))
+    await store.create_collection(
+        CollectionPath.parse("/cal"), kind=CollectionKind.CALENDAR
+    )
+    await store.create_collection(
+        CollectionPath.parse("/dst"), kind=CollectionKind.CALENDAR
+    )
     src = ResourcePath.parse("/cal/src.ics")
     copied = ResourcePath.parse("/dst/copied.ics")
     moved = ResourcePath.parse("/cal/moved.ics")
@@ -62,7 +62,9 @@ async def test_acl_move_without_source_acl_clears_destination_acl(
     store: LocalStore,
 ) -> None:
     """MOVE overwriting a resource with a custom ACL clears it when source has no custom ACL."""
-    await store.create_collection(CollectionPath.parse("/cal"))
+    await store.create_collection(
+        CollectionPath.parse("/cal"), kind=CollectionKind.CALENDAR
+    )
     src = ResourcePath.parse("/cal/src.ics")
     dst = ResourcePath.parse("/cal/dst.ics")
     await store.save_resource(

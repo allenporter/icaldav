@@ -4,6 +4,11 @@ import pytest
 
 from icaldav.engine.acl import (
     ALL_NON_ABSTRACT_PRIVILEGES,
+    evaluate_privileges,
+    flatten_non_abstract_privileges,
+    validate_acl_aces,
+)
+from icaldav.webdav.engine.acl import (
     AccessControlEntry,
     AclPrecondition,
     AclPreconditionError,
@@ -11,13 +16,11 @@ from icaldav.engine.acl import (
     SupportedPrivilege,
     default_owner_acl,
     deserialize_acl,
-    evaluate_privileges,
-    flatten_non_abstract_privileges,
     serialize_acl,
-    validate_acl_aces,
 )
-from icaldav.store.types import PropertyTag
-from icaldav.xml.namespaces import CALDAV, DAV, CalDavPrivilege, DavPrivilege, DavProp
+from icaldav.webdav.store.types import PropertyTag
+from icaldav.webdav.xml.namespaces import DAV, DavPrivilege, DavProp
+from icaldav.xml.namespaces import CALDAV, CalDavPrivilege
 
 
 def test_flatten_non_abstract_privileges_skips_abstract_nodes() -> None:

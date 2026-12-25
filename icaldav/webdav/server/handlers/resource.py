@@ -7,6 +7,8 @@ RFC References:
 
 from __future__ import annotations
 
+from contextlib import nullcontext
+
 from aiohttp import web
 
 from icaldav.webdav.engine.range import (
@@ -25,15 +27,16 @@ from icaldav.webdav.protocol import (
 from icaldav.webdav.server.access import check_privileges, collection_href, current_user
 from icaldav.webdav.server.context import WebDavContext
 from icaldav.webdav.server.copymove_ops import (
-    cleanup_collection_sidecars,
     cleanup_resource_sidecars,
     collect_descendant_lock_errors,
     copy_resource_with_sidecars,
+    delete_collection_for_overwrite,
     move_resource_with_sidecars,
 )
 from icaldav.webdav.server.handlers.proppatch import apply_proppatch
 from icaldav.webdav.server.http import (
     DavHttpError,
+    StagedUpload,
     bounded_upload_stream,
     evaluate_if_match,
     evaluate_preconditions,
@@ -48,6 +51,7 @@ from icaldav.webdav.server.locks import (
     enforce_write_locks,
     evaluate_if_header,
 )
+from icaldav.webdav.store.protocols import TransactionalStore
 from icaldav.webdav.store.types import (
     CollectionMeta,
     CollectionPath,
@@ -123,11 +127,9 @@ def _resolve_byte_range(
 
 
 def _resolve_upload_length(
-    ctx: WebDavContext,
     request: web.Request,
-    path: ResourcePath,
 ) -> int | None:
-    """Validate identity encoding and declared upload length without buffering."""
+    """Validate identity encoding and return declared upload length without buffering."""
     content_encoding = request.headers.get("Content-Encoding", "").strip().lower()
     if content_encoding not in ("", "identity"):
         # aiohttp auto-decompresses requests; reject encoded PUTs rather than losing encoding.
@@ -135,13 +137,6 @@ def _resolve_upload_length(
             415,
             f"Unsupported Media Type: Content-Encoding {content_encoding!r} is not supported",
         )
-    if request.content_length is None:
-        return None
-    if (
-        ctx.max_resource_size is not None
-        and request.content_length > ctx.max_resource_size
-    ):
-        raise ctx.policy.max_resource_size_error(request, path, ctx.max_resource_size)
     return request.content_length
 
 
@@ -195,7 +190,12 @@ class ResourceHandler:
         evaluate_if_match(request, meta)
         headers = _resource_headers(self.ctx, request, meta)
         if if_none_match_matches(request, meta):
-            return web.Response(status=304, headers=headers)
+            not_modified_headers = {
+                k: v
+                for k, v in headers.items()
+                if k.lower() not in ("content-type", "content-length")
+            }
+            return web.Response(status=304, headers=not_modified_headers)
 
         status, first, last, length = _resolve_byte_range(request, meta, headers)
         resp = web.StreamResponse(status=status, headers=headers)
@@ -259,6 +259,95 @@ class ResourceHandler:
             existing=existing,
         )
 
+    async def _stage_upload_body(
+        self,
+        request: web.Request,
+        path: ResourcePath,
+        content_type: str,
+        declared_length: int | None,
+        staged: StagedUpload,
+    ) -> None:
+        raw_stream = bounded_upload_stream(
+            request,
+            self.ctx.max_resource_size,
+            on_exceeded=lambda: self.ctx.policy.max_resource_size_error(
+                request, path, self.ctx.max_resource_size or 0
+            ),
+        )
+        try:
+            async for chunk in raw_stream:
+                if chunk:
+                    await staged.write(chunk)
+        except DavHttpError as err:
+            if err.status in (403, 413):
+                async with self.ctx.write_lock:
+                    latest = await self.ctx.store.get_resource_meta(path)
+                    await self._check_put_access(
+                        request, path, latest, content_type, declared_length
+                    )
+            raise
+        finally:
+            await raw_stream.aclose()
+
+    async def _commit_staged_put(
+        self,
+        request: web.Request,
+        path: ResourcePath,
+        content_type: str,
+        declared_length: int | None,
+        staged: StagedUpload,
+    ) -> web.Response:
+        # Re-verify ACL, preconditions, locks, and size under write_lock (and one tx if supported).
+        async with self.ctx.write_lock:
+            tx = (
+                self.ctx.store.transaction(write=True)
+                if isinstance(self.ctx.store, TransactionalStore)
+                else nullcontext()
+            )
+            async with tx:
+                existing = await self.ctx.store.get_resource_meta(path)
+                await self._check_put_access(
+                    request, path, existing, content_type, declared_length
+                )
+                staged_iter = staged.iter_chunks()
+                upload_stream = self.ctx.policy.wrap_put_stream(
+                    request,
+                    path,
+                    staged_iter,
+                    content_type=content_type,
+                    content_length=declared_length,
+                    existing=existing,
+                )
+                try:
+                    meta = await self.ctx.store.write_resource(
+                        path,
+                        upload_stream,
+                        content_type=content_type,
+                        expected_length=declared_length,
+                    )
+                except FileNotFoundError as err:
+                    raise DavHttpError(
+                        409, "Conflict: Parent collection does not exist"
+                    ) from err
+                except IsADirectoryError as err:
+                    raise DavHttpError(
+                        405, "Method Not Allowed: Target is a collection"
+                    ) from err
+                except ValueError as err:
+                    raise DavHttpError(400, f"Bad Request: {err}") from err
+                finally:
+                    if upload_stream is not staged_iter:
+                        await maybe_aclose(upload_stream)
+                    await staged_iter.aclose()
+                if self.ctx.external_sync_store is not None:
+                    await self.ctx.external_sync_store.record_change(
+                        path.collection_path, path, deleted=False
+                    )
+                return web.Response(
+                    status=204 if existing is not None else 201,
+                    headers={"ETag": format_etag(meta.etag)},
+                )
+
     async def handle_put(self, request: web.Request) -> web.Response:
         """Stream a `PUT` upload with mid-stream `max_resource_size` enforcement."""
         if "Content-Range" in request.headers:
@@ -267,59 +356,31 @@ class ResourceHandler:
             )
         path = get_request_target(request).resource_path
         content_type = _resolve_put_content_type(request)
-        declared_length = _resolve_upload_length(self.ctx, request, path)
+        declared_length = _resolve_upload_length(request)
 
-        # Serialize mutations via router write_lock without buffering; reads stay concurrent.
-        async with self.ctx.write_lock:
-            existing = await self.ctx.store.get_resource_meta(path)
-            await self._check_put_access(
-                request, path, existing, content_type, declared_length
+        # Validate access and stage body outside write_lock so slow uploads never stall other writers.
+        initial_existing = await self.ctx.store.get_resource_meta(path)
+        await self._check_put_access(
+            request, path, initial_existing, content_type, declared_length
+        )
+        if (
+            declared_length is not None
+            and self.ctx.max_resource_size is not None
+            and declared_length > self.ctx.max_resource_size
+        ):
+            raise self.ctx.policy.max_resource_size_error(
+                request, path, self.ctx.max_resource_size
             )
-            raw_stream = bounded_upload_stream(
-                request,
-                self.ctx.max_resource_size,
-                on_exceeded=lambda: self.ctx.policy.max_resource_size_error(
-                    request, path, self.ctx.max_resource_size or 0
-                ),
+        staged = StagedUpload()
+        try:
+            await self._stage_upload_body(
+                request, path, content_type, declared_length, staged
             )
-            upload_stream = self.ctx.policy.wrap_put_stream(
-                request,
-                path,
-                raw_stream,
-                content_type=content_type,
-                content_length=declared_length,
-                existing=existing,
+            return await self._commit_staged_put(
+                request, path, content_type, declared_length, staged
             )
-            try:
-                meta = await self.ctx.store.write_resource(
-                    path,
-                    upload_stream,
-                    content_type=content_type,
-                    expected_length=declared_length,
-                )
-            except FileNotFoundError as err:
-                raise DavHttpError(
-                    409, "Conflict: Parent collection does not exist"
-                ) from err
-            except IsADirectoryError as err:
-                raise DavHttpError(
-                    405, "Method Not Allowed: Target is a collection"
-                ) from err
-            except ValueError as err:
-                raise DavHttpError(400, f"Bad Request: {err}") from err
-            finally:
-                if upload_stream is not raw_stream:
-                    await maybe_aclose(upload_stream)
-                await raw_stream.aclose()
-
-            if self.ctx.sync_store is not None:
-                await self.ctx.sync_store.record_change(
-                    path.collection_path, path, deleted=False
-                )
-            return web.Response(
-                status=204 if existing is not None else 201,
-                headers={"ETag": format_etag(meta.etag)},
-            )
+        finally:
+            await staged.aclose()
 
     async def handle_delete(self, request: web.Request) -> web.Response:
         """Delete a resource, clearing its sidecar properties, ACL, and locks."""
@@ -506,10 +567,7 @@ class ResourceHandler:
                         headers=_NO_STORE,
                     )
                 # RFC 4918 §9.8.4/§9.9.3: no cross-store 2PC; policy & lock checks finish before delete.
-                if await self.ctx.store.delete_collection(dst_meta.path):
-                    await cleanup_collection_sidecars(
-                        self.ctx, dst_meta.path, delete_locks=False
-                    )
+                await delete_collection_for_overwrite(self.ctx, dst_meta.path)
             overwritten = (
                 await move_resource_with_sidecars(
                     self.ctx, src_path, dst_path, overwrite=overwrite

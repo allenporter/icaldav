@@ -4,20 +4,19 @@ import xml.etree.ElementTree as ET
 
 import pytest
 
-from icaldav.store.types import PropertyTag
-from icaldav.xml.codec import (
+from icaldav.webdav.store.types import PropertyTag
+from icaldav.webdav.xml.codec import (
     decode_infoset,
     encode_infoset,
     extract_plain_text_property_value,
     is_infoset_value,
 )
-from icaldav.xml.namespaces import DAV, XML_NS, qname
+from icaldav.webdav.xml.namespaces import DAV, XML_NS, qname
+from icaldav.webdav.xml.proppatch import build_proppatch_xml, parse_proppatch_request
 from icaldav.xml.propfind import _build_resolved_property_element
 from icaldav.xml.proppatch import (
-    build_proppatch_xml,
     encode_supported_calendar_component_set,
     parse_mkcalendar_request,
-    parse_proppatch_request,
     parse_supported_calendar_component_set,
 )
 

@@ -160,7 +160,11 @@ class AclHandler:
                 normalized, known = await self._resolve_submitted_aces(
                     request, submitted
                 )
-                validate_acl_aces(submitted, known_principal_hrefs=known)
+                validate_acl_aces(
+                    submitted,
+                    known_principal_hrefs=known,
+                    supported_privileges=self.ctx.extensions.supported_privileges,
+                )
             except AclPreconditionError as err:
                 return dav_error_response(DAV, err.condition)
             immutable = _extract_immutable_aces(await acl_store.get_acl(store_key))

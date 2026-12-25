@@ -5,32 +5,19 @@ import xml.etree.ElementTree as ET
 import pytest
 from aiohttp.test_utils import TestClient, TestServer
 
-from icaldav.engine.acl import (
+from icaldav.server.router import create_app
+from icaldav.store.memory import MemoryStore
+from icaldav.store.principal import InMemoryPrincipalStore, PrincipalInfo
+from icaldav.store.types import CalendarResource, CollectionKind
+from icaldav.webdav.engine.acl import (
     AccessControlEntry,
     PrincipalMatchKind,
     serialize_acl,
 )
-from icaldav.server.router import create_app
-from icaldav.store.memory import MemoryStore
-from icaldav.store.principal import InMemoryPrincipalStore, PrincipalInfo
-from icaldav.store.types import (
-    CalendarResource,
-    CollectionKind,
-    CollectionPath,
-    PropertyTag,
-    ResourcePath,
-)
-from icaldav.xml.codec import MAX_XML_DEPTH
-from icaldav.xml.namespaces import (
-    CALDAV,
-    DAV,
-    CalDavProp,
-    CalDavReport,
-    DavPrivilege,
-    DavProp,
-    DavReport,
-    qname,
-)
+from icaldav.webdav.store.types import CollectionPath, PropertyTag, ResourcePath
+from icaldav.webdav.xml.codec import MAX_XML_DEPTH
+from icaldav.webdav.xml.namespaces import DAV, DavPrivilege, DavProp, DavReport, qname
+from icaldav.xml.namespaces import CALDAV, CalDavProp, CalDavReport
 
 
 async def test_root_propfind_autodiscovery() -> None:
@@ -54,7 +41,7 @@ async def test_root_propfind_autodiscovery() -> None:
 async def test_propfind_collection_depths() -> None:
     """Test PROPFIND on collection with Depth 0 vs Depth 1."""
     store = MemoryStore()
-    await store.create_collection("/work")
+    await store.create_collection("/work", kind=CollectionKind.CALENDAR)
     app = create_app(store, default_user="user")
     async with TestClient(TestServer(app)) as client:
         # Depth 0 returns collection node only
@@ -69,7 +56,7 @@ async def test_propfind_collection_depths() -> None:
 async def test_propfind_individual_resource() -> None:
     """Test PROPFIND query on an individual calendar object resource."""
     store = MemoryStore()
-    await store.create_collection("/work")
+    await store.create_collection("/work", kind=CollectionKind.CALENDAR)
     app = create_app(store, default_user="user")
     async with TestClient(TestServer(app)) as client:
         # Non-existent resource returns 404
@@ -97,7 +84,7 @@ async def test_propfind_individual_resource() -> None:
 async def test_propfind_404_propstat_grouping() -> None:
     """Test PROPFIND with requested <d:prop> grouping 200 OK and 404 Not Found propstats."""
     store = MemoryStore()
-    await store.create_collection("/work")
+    await store.create_collection("/work", kind=CollectionKind.CALENDAR)
     app = create_app(store, default_user="user")
     propfind_xml = b"""<?xml version="1.0"?>
 <d:propfind xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav">
@@ -312,7 +299,7 @@ async def _setup_bob_work_store(
             ),
         ]
     )
-    await store.create_collection("/work")
+    await store.create_collection("/work", kind=CollectionKind.CALENDAR)
     if with_description:
         await store.set_properties(
             CollectionPath.parse("/work/"),
@@ -570,8 +557,8 @@ async def test_root_propfind_depth1_enumerates_collections_and_excludes_depth2()
 async def test_root_propfind_depth1_acl_filtering_and_modes() -> None:
     """PROPFIND / Depth: 1 filters child collections per ACL across allprop, propname, include, and prop."""
     store, p_store = await _setup_bob_work_store((PropertyTag(DAV, DavPrivilege.READ),))
-    await store.create_collection("/secret")
-    await store.create_collection("/empty_acl")
+    await store.create_collection("/secret", kind=CollectionKind.CALENDAR)
+    await store.create_collection("/empty_acl", kind=CollectionKind.CALENDAR)
     await store.set_acl("/empty_acl/", "[]")
     await store.set_acl(
         "/",
@@ -692,8 +679,8 @@ async def test_root_propfind_depth1_anonymous_and_denied_root() -> None:
     """Anonymous callers see only unauthenticated-readable children; denied root returns 403."""
     store = MemoryStore()
     p_store = InMemoryPrincipalStore()
-    await store.create_collection("/public")
-    await store.create_collection("/private")
+    await store.create_collection("/public", kind=CollectionKind.CALENDAR)
+    await store.create_collection("/private", kind=CollectionKind.CALENDAR)
     unauth_read = serialize_acl(
         [
             AccessControlEntry(
@@ -810,13 +797,17 @@ async def test_propfind_nested_ordinary_home_lists_direct_authorized_children() 
     )
     await store.create_collection("/calendars", kind=CollectionKind.COLLECTION)
     await store.create_collection("/calendars/alice", kind=CollectionKind.COLLECTION)
-    await store.create_collection("/calendars/alice/work")
-    await store.create_collection("/calendars/alice/secret")
+    await store.create_collection("/calendars/alice/work", kind=CollectionKind.CALENDAR)
+    await store.create_collection(
+        "/calendars/alice/secret", kind=CollectionKind.CALENDAR
+    )
     await store.create_collection(
         "/calendars/alice/folders", kind=CollectionKind.COLLECTION
     )
-    await store.create_collection("/calendars/alice/folders/sub")
-    await store.create_collection("/calendars/bob")
+    await store.create_collection(
+        "/calendars/alice/folders/sub", kind=CollectionKind.CALENDAR
+    )
+    await store.create_collection("/calendars/bob", kind=CollectionKind.CALENDAR)
     read_acl = serialize_acl(
         [
             AccessControlEntry(

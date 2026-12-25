@@ -11,16 +11,14 @@ import pytest
 
 import icaldav.protocol as protocol
 import icaldav.webdav.protocol as webdav_protocol
-from icaldav.protocol import (
-    CALDAV,
+from icaldav.protocol import CALDAV, CalDavProp, decode_supported_calendar_component_set
+from icaldav.webdav.protocol import (
     DAV,
     XML_INFOSET_PREFIX,
-    CalDavProp,
     DavProp,
     InfosetCodec,
     decode_infoset_hrefs,
     decode_plain_text_property_value,
-    decode_supported_calendar_component_set,
     format_etag,
     format_http_date,
     is_infoset_value,

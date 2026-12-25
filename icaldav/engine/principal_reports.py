@@ -4,26 +4,12 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 
-from icaldav.engine.acl import (
-    PrincipalMatchKind,
-    normalize_principal_href,
-    principal_matches,
-)
 from icaldav.engine.collections import (
     normalize_decoded_local_path,
     resolve_internal_href,
 )
 from icaldav.engine.expand import _ExpandState, extract_property_hrefs
-from icaldav.engine.models import (
-    AclPrincipalPropSetQuery,
-    PrincipalMatchQuery,
-    PropertyValue,
-    PropstatBlock,
-    ResourceKind,
-    ResourceTarget,
-    WebDavMultiStatus,
-    WebDavResourceStatus,
-)
+from icaldav.engine.models import ResourceKind, ResourceTarget
 from icaldav.engine.property_specs import (
     _resolve_acl,
     _resolve_explicit_props,
@@ -38,20 +24,23 @@ from icaldav.engine.target_loader import (
     resolve_caller_principal_and_groups,
     resolve_local_href,
 )
-from icaldav.protocol import (
-    CALDAV,
-    DAV,
-    CalDavProp,
-    DavPrivilege,
-    DavProp,
-    is_infoset_value,
+from icaldav.protocol import CALDAV, CalDavProp
+from icaldav.store.types import LocalStore, PrincipalStore
+from icaldav.webdav.engine.acl import (
+    PrincipalMatchKind,
+    normalize_principal_href,
+    principal_matches,
 )
-from icaldav.store.types import (
-    CollectionPath,
-    LocalStore,
-    PrincipalStore,
-    PropertyTag,
+from icaldav.webdav.engine.models import (
+    AclPrincipalPropSetQuery,
+    PrincipalMatchQuery,
+    PropertyValue,
+    PropstatBlock,
+    WebDavMultiStatus,
+    WebDavResourceStatus,
 )
+from icaldav.webdav.protocol import DAV, DavPrivilege, DavProp, is_infoset_value
+from icaldav.webdav.store.types import CollectionPath, PropertyTag
 
 _READ_PRIV = PropertyTag(DAV, DavPrivilege.READ)
 _DISPLAYNAME_TAG = PropertyTag(DAV, DavProp.DISPLAYNAME)

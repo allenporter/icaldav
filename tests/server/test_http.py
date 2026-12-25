@@ -7,35 +7,35 @@ import pytest
 from aiohttp.test_utils import make_mocked_request
 from multidict import CIMultiDict
 
-from icaldav.engine.models import (
-    ExpandedPropertyValue,
-    PropstatBlock,
-    ReportMultiStatus,
-    ReportResource,
-    WebDavMultiStatus,
-    WebDavResourceStatus,
-)
+from icaldav.engine.models import ReportMultiStatus, ReportResource
 from icaldav.server.http import (
     REQUEST_TARGET_KEY,
     DavHttpError,
     RequestTarget,
-    collection_path,
-    evaluate_collection_preconditions,
-    evaluate_preconditions,
-    if_none_match_matches,
     multistatus_response,
     parse_depth_header,
     report_response,
+)
+from icaldav.store.memory import MemoryStore
+from icaldav.store.types import CalendarResource, CollectionKind
+from icaldav.webdav.engine.models import (
+    ExpandedPropertyValue,
+    PropstatBlock,
+    WebDavMultiStatus,
+    WebDavResourceStatus,
+)
+from icaldav.webdav.server.http import (
+    evaluate_collection_preconditions,
+    evaluate_preconditions,
+    if_none_match_matches,
     resolve_same_origin_path,
-    resource_path,
     same_origin,
     validate_same_origin_url,
 )
-from icaldav.store.memory import MemoryStore
-from icaldav.store.types import (
-    CalendarResource,
+from icaldav.webdav.store.types import (
     CollectionPath,
     PropertyTag,
+    ResourceMeta,
     ResourcePath,
 )
 
@@ -177,21 +177,25 @@ def test_dav_http_error_contract() -> None:
 
 
 def test_path_extractors() -> None:
-    """collection_path and resource_path parse RequestTarget into typed paths."""
-    req = make_mocked_request("GET", "/calendars/alice/work/event.ics")
-    req[REQUEST_TARGET_KEY] = RequestTarget(
-        collection_id="calendars/alice/work", resource_id="event.ics"
+    """RequestTarget exposes typed collection_path and resource_path properties."""
+    target = RequestTarget(
+        segments=("calendars", "alice", "work", "event.ics"), is_collection=False
     )
-    assert collection_path(req).canonical == "/calendars/alice/work"
-    assert resource_path(req).canonical == "/calendars/alice/work/event.ics"
+    req = make_mocked_request("GET", "/calendars/alice/work/event.ics")
+    req[REQUEST_TARGET_KEY] = target
+    assert req[REQUEST_TARGET_KEY].collection_path.canonical == "/calendars/alice/work"
+    assert (
+        req[REQUEST_TARGET_KEY].resource_path.canonical
+        == "/calendars/alice/work/event.ics"
+    )
 
 
-def _make_resource(etag: str) -> CalendarResource:
-    return CalendarResource(
+def _make_resource(etag: str) -> ResourceMeta:
+    return ResourceMeta(
         path=ResourcePath.parse("/work/e.ics"),
         etag=etag,
-        ics_data="BEGIN:VCALENDAR\r\nVERSION:2.0\r\nEND:VCALENDAR\r\n",
-        uid="e",
+        content_type="text/calendar; charset=utf-8",
+        content_length=45,
     )
 
 
@@ -244,20 +248,28 @@ async def test_evaluate_collection_preconditions_quoted_comma_member_etag() -> N
     """Collection If-None-Match preserves commas inside quoted member ETags."""
     store = MemoryStore()
     coll = CollectionPath.parse("/work")
-    await store.create_collection(coll)
-    await store.save_resource(_make_resource('"a,b"'))
+    await store.create_collection(coll, kind=CollectionKind.CALENDAR)
+    await store.save_resource(
+        CalendarResource(
+            path=ResourcePath.parse("/work/e.ics"),
+            etag='"a,b"',
+            ics_data="BEGIN:VCALENDAR\r\nVERSION:2.0\r\nEND:VCALENDAR\r\n",
+            uid="e",
+        )
+    )
 
+    meta = await store.get_collection_meta(coll)
     req_match = make_mocked_request(
         "DELETE", "/work/", headers={"If-None-Match": '"a,b", "c"'}
     )
     with pytest.raises(DavHttpError) as exc_info:
-        await evaluate_collection_preconditions(req_match, store, coll, exists=True)
+        await evaluate_collection_preconditions(req_match, store, coll, meta=meta)
     assert exc_info.value.status == 412
 
     req_miss = make_mocked_request(
         "DELETE", "/work/", headers={"If-None-Match": '"a", "b"'}
     )
-    await evaluate_collection_preconditions(req_miss, store, coll, exists=True)
+    await evaluate_collection_preconditions(req_miss, store, coll, meta=meta)
 
 
 @pytest.mark.parametrize(

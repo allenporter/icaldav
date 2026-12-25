@@ -13,15 +13,14 @@ from datetime import UTC, datetime, timedelta
 import aiosqlite
 
 from icaldav.store.sqlite_base import row_to_stored_resource
-from icaldav.store.types import (
-    CalendarResource,
+from icaldav.store.types import CalendarResource, SyncChanges
+from icaldav.webdav.store.types import (
     InvalidSyncTokenError,
     ResourcePath,
-    SyncChanges,
     SyncLimitError,
     SyncToken,
+    normalize_content_type,
 )
-from icaldav.webdav.store.types import normalize_content_type
 
 _UPSERT_RESOURCE_SQL = """
 INSERT INTO resources (
@@ -49,15 +48,16 @@ ON CONFLICT(path) DO UPDATE SET
 
 async def advance_counter(conn: aiosqlite.Connection, coll_str: str) -> int:
     """Atomically increment and return the collection sync_token_counter."""
+    kind = "collection" if coll_str == "/" else "calendar"
     async with conn.execute(
         """
-        INSERT INTO collections (path, sync_token_counter)
-        VALUES (?, 1)
+        INSERT INTO collections (path, sync_token_counter, kind)
+        VALUES (?, 1, ?)
         ON CONFLICT(path) DO UPDATE SET
             sync_token_counter = sync_token_counter + 1
         RETURNING sync_token_counter
         """,
-        (coll_str,),
+        (coll_str, kind),
     ) as cursor:
         row = await cursor.fetchone()
     assert row is not None
@@ -168,6 +168,7 @@ async def delete_resource_in_tx(
     *,
     max_age: timedelta | None,
     max_per_collection: int | None,
+    preserve_root_lock: bool = False,
 ) -> bool:
     """Delete a calendar resource, clear its metadata/lock, and record a tombstone."""
     coll_str = ResourcePath(path=res_str).collection_path.canonical
@@ -183,8 +184,9 @@ async def delete_resource_in_tx(
     await conn.execute("DELETE FROM resources WHERE path = ?", (res_str,))
     await conn.execute("DELETE FROM properties WHERE path = ?", (res_str,))
     await conn.execute("DELETE FROM acls WHERE path = ?", (res_str,))
-    # RFC 4918 §6.1 #8: unmapping a lock-root deletes its lock.
-    await conn.execute("DELETE FROM locks WHERE lock_root = ?", (res_str,))
+    # RFC 4918 §6.1 #8: unmapping a lock-root deletes its lock (except cross-kind overwrite, §7.6).
+    if not preserve_root_lock:
+        await conn.execute("DELETE FROM locks WHERE lock_root = ?", (res_str,))
     await conn.execute(
         """
         INSERT INTO tombstones (collection_path, path, token_id)
@@ -219,7 +221,7 @@ def resolve_sync_sequence(
     return seq
 
 
-async def _fetch_sync_page(
+async def fetch_sync_page(
     conn: aiosqlite.Connection,
     base_query: str,
     params: tuple[str | int, ...],
@@ -262,7 +264,7 @@ async def initial_sync_changes(
         "token_id, created_at, updated_at FROM resources "
         "WHERE collection_path = ? ORDER BY token_id ASC, path ASC"
     )
-    selected, page_token, has_more = await _fetch_sync_page(
+    selected, page_token, has_more = await fetch_sync_page(
         conn,
         base_query,
         (coll_str,),
@@ -299,7 +301,7 @@ async def delta_sync_changes(
           )
         ORDER BY token_id ASC, path ASC
     """
-    selected, page_token, has_more = await _fetch_sync_page(
+    selected, page_token, has_more = await fetch_sync_page(
         conn,
         base_query,
         (coll_str, token_num, coll_str, token_num),

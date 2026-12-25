@@ -11,18 +11,14 @@ from icaldav.engine.calendar_data import (
     CalendarPropSpec,
 )
 from icaldav.engine.filter import TimeRange
-from icaldav.store.types import PropertyTag
-from icaldav.xml.codec import (
+from icaldav.webdav.store.types import PropertyTag
+from icaldav.webdav.xml.codec import (
     assert_element_only,
     assert_empty_element,
     parse_clark_tag,
 )
-from icaldav.xml.namespaces import (
-    CALDAV,
-    CalDavDataTag,
-    CalDavProp,
-    qname,
-)
+from icaldav.webdav.xml.namespaces import qname
+from icaldav.xml.namespaces import CALDAV, CalDavDataTag, CalDavProp
 
 MAX_COMP_FILTER_DEPTH = 8
 """Maximum allowed nesting depth for recursive `<C:comp-filter>` elements."""

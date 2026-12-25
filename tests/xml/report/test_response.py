@@ -5,7 +5,7 @@ import xml.etree.ElementTree as ET
 import pytest
 
 from icaldav.engine.models import ReportMultiStatus, ReportResource
-from icaldav.xml.namespaces import DAV
+from icaldav.webdav.xml.namespaces import DAV
 from icaldav.xml.report import (
     SyncCollectionPage,
     build_report_response,

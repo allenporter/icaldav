@@ -3,10 +3,11 @@
 import pytest
 from syrupy.assertion import SnapshotAssertion
 
-from icaldav.engine.models import PropfindMode, PropfindRequest
-from icaldav.store.types import PropertyTag
-from icaldav.xml.namespaces import CALDAV, DAV
-from icaldav.xml.propfind import build_propfind_xml, parse_propfind_request
+from icaldav.webdav.engine.models import PropfindMode, PropfindRequest
+from icaldav.webdav.store.types import PropertyTag
+from icaldav.webdav.xml.namespaces import DAV
+from icaldav.webdav.xml.propfind import build_propfind_xml, parse_propfind_request
+from icaldav.xml.namespaces import CALDAV
 
 
 def test_build_propfind_xml(snapshot: SnapshotAssertion) -> None:

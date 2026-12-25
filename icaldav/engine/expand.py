@@ -6,28 +6,13 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
-from icaldav.engine.acl import (
-    AccessControlEntry,
-    default_owner_acl,
-    evaluate_privileges,
-)
+from icaldav.engine.acl import evaluate_privileges
 from icaldav.engine.collections import (
     normalize_decoded_local_path,
     resolve_internal_href,
     select_child_collections,
 )
-from icaldav.engine.models import (
-    BasePropertyValue,
-    ExpandedPropertyValue,
-    ExpandPropertyQuery,
-    PropertyExpandSpec,
-    PropertyValue,
-    PropstatBlock,
-    ResourceKind,
-    ResourceTarget,
-    WebDavMultiStatus,
-    WebDavResourceStatus,
-)
+from icaldav.engine.models import ResourceKind, ResourceTarget
 from icaldav.engine.property_specs import (
     required_privilege_for_prop,
     required_privileges_for_props,
@@ -39,22 +24,28 @@ from icaldav.engine.target_loader import (
     resolve_caller_principal_and_groups,
     resolve_local_href,
 )
-from icaldav.protocol import (
-    CALDAV,
+from icaldav.protocol import CALDAV, CalDavProp
+from icaldav.store.principal import PrincipalInfo, PrincipalStore
+from icaldav.store.types import CalendarResource, LocalStore
+from icaldav.webdav.engine.acl import AccessControlEntry, default_owner_acl
+from icaldav.webdav.engine.models import (
+    BasePropertyValue,
+    ExpandedPropertyValue,
+    ExpandPropertyQuery,
+    PropertyExpandSpec,
+    PropertyValue,
+    PropstatBlock,
+    WebDavMultiStatus,
+    WebDavResourceStatus,
+)
+from icaldav.webdav.protocol import (
     DAV,
-    CalDavProp,
     DavPrivilege,
     DavProp,
     decode_infoset_hrefs,
     is_infoset_value,
 )
-from icaldav.store.principal import PrincipalInfo, PrincipalStore
-from icaldav.store.types import (
-    CalendarResource,
-    CollectionPath,
-    LocalStore,
-    PropertyTag,
-)
+from icaldav.webdav.store.types import CollectionPath, PropertyTag
 
 MAX_EXPAND_PROPERTY_EXPANSIONS = 1024
 """Maximum total href expansion occurrences evaluated in a single DAV:expand-property REPORT."""
