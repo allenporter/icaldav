@@ -9,13 +9,23 @@ cd "$(dirname "$0")/.."
 
 echo "==> Running tests..."
 
+xdist_args=(-n auto)
+for arg in "$@"; do
+  case "$arg" in
+    -n|-n*|--numprocesses|--numprocesses=*|--pdb|--trace|--collect-only|--co)
+      xdist_args=()
+      break
+      ;;
+  esac
+done
+
 if command -v uv >/dev/null 2>&1; then
   if [ ! -x ".venv/bin/pytest" ]; then
     echo "==> Syncing dev environment..."
     uv sync --quiet
     uv pip install --quiet -r requirements_dev.txt
   fi
-  uv run pytest "$@"
+  uv run pytest "${xdist_args[@]}" "$@"
 else
-  pytest "$@"
+  pytest "${xdist_args[@]}" "$@"
 fi

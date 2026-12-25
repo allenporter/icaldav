@@ -1336,10 +1336,10 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
-def main(argv: list[str] | None = None) -> int:
+def main(argv: list[str] | None = None, *, repo_root: Path | None = None) -> int:
     args = _parse_args(argv)
-    repo_root = Path(__file__).resolve().parent.parent
-    index_file = repo_root / "docs" / "rfcs" / "status" / "index.yaml"
+    resolved_root = repo_root or Path(__file__).resolve().parent.parent
+    index_file = resolved_root / "docs" / "rfcs" / "status" / "index.yaml"
     if not index_file.exists():
         print(f"Error: Index file not found: {index_file}", file=sys.stderr)
         return 1
@@ -1353,9 +1353,9 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     invariants, inv_errors = _load_invariants(
-        repo_root / "tests" / "spec" / "invariants"
+        resolved_root / "tests" / "spec" / "invariants"
     )
-    scan = _scan_compliance_suite(repo_root)
+    scan = _scan_compliance_suite(resolved_root)
     ctx = _AuditContext(
         invariants=invariants,
         scan=scan,
@@ -1369,7 +1369,7 @@ def main(argv: list[str] | None = None) -> int:
     all_stats: list[_RfcStats] = []
     overall = _RfcStats(rfc=0)
     for rfc_entry in rfcs:
-        stats = _audit_rfc_entry(rfc_entry, repo_root, ctx)
+        stats = _audit_rfc_entry(rfc_entry, resolved_root, ctx)
         if stats is None:
             continue
         all_stats.append(stats)
