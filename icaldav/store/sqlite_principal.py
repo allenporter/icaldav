@@ -13,7 +13,7 @@ from pathlib import Path
 
 import aiosqlite
 
-from icaldav.store.sqlite_base import _SQLiteBase, migrate_server_schema
+from icaldav.store.sqlite_base import SQLiteBase, migrate_server_schema
 from icaldav.store.types import PrincipalInfo
 
 _UPSERT_PRINCIPAL_SQL = """
@@ -174,7 +174,7 @@ async def _hydrate_principals(
     ]
 
 
-class SQLitePrincipalStore(_SQLiteBase):
+class SQLitePrincipalStore(SQLiteBase):
     """Persistent multi-user principal directory store backed by SQLite.
 
     Features:

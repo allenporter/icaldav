@@ -14,33 +14,18 @@ from pathlib import Path
 import aiosqlite
 
 from icaldav.store.sqlite_base import (
-    _SQLiteBase,
+    SQLiteBase,
     migrate_server_schema,
     normalize_path,
     row_to_stored_resource,
 )
-from icaldav.store.sqlite_locks import (
-    create_lock_in_tx,
-    delete_lock_in_tx,
-    get_acl_in_tx,
-    get_lock_in_tx,
-    get_locks_in_scope_in_tx,
-    get_locks_in_subtree_in_tx,
-    get_properties_in_tx,
-    refresh_lock_in_tx,
-    set_acl_in_tx,
-    set_properties_in_tx,
-)
 from icaldav.store.sqlite_sync import (
-    DEFAULT_TOMBSTONE_MAX_AGE,
-    DEFAULT_TOMBSTONE_MAX_PER_COLLECTION,
     delete_resource_in_tx,
     delta_sync_changes,
     initial_sync_changes,
     prune_collection_tombstones,
     resolve_sync_sequence,
     upsert_resource,
-    validate_tombstone_retention,
 )
 from icaldav.store.sqlite_transfers import (
     copy_resource_in_tx,
@@ -62,9 +47,26 @@ from icaldav.store.types import (
     SyncChanges,
     SyncToken,
 )
+from icaldav.webdav.store.sqlite_sidecars import (
+    create_lock_in_tx,
+    delete_lock_in_tx,
+    get_acl_in_tx,
+    get_lock_in_tx,
+    get_locks_in_scope_in_tx,
+    get_locks_in_subtree_in_tx,
+    get_properties_in_tx,
+    refresh_lock_in_tx,
+    set_acl_in_tx,
+    set_properties_in_tx,
+)
+from icaldav.webdav.store.types import (
+    DEFAULT_TOMBSTONE_MAX_AGE,
+    DEFAULT_TOMBSTONE_MAX_PER_COLLECTION,
+    validate_tombstone_retention,
+)
 
 
-class SQLiteStore(_SQLiteBase):
+class SQLiteStore(SQLiteBase):
     """Persistent server-side calendar storage backed by an SQLite database.
 
     Features:
