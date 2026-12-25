@@ -1,0 +1,148 @@
+---
+name: Live Interop
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  radicale:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install uv
+        uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.14"
+          enable-cache: true
+          cache-dependency-glob: "requirements_dev.txt"
+          activate-environment: true
+      - name: Install dependencies
+        run: |
+          uv pip install -r requirements_dev.txt
+      - name: Run client interop tests against Radicale
+        run: |
+          python script/check-live-server --server radicale --suite interop
+
+  baikal:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      BAIKAL_IMAGE: ckulka/baikal:0.10.1-nginx
+      BAIKAL_USER: testuser
+      BAIKAL_PASS: testpass
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install uv
+        uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.14"
+          enable-cache: true
+          cache-dependency-glob: "requirements_dev.txt"
+          activate-environment: true
+      - name: Install dependencies
+        run: |
+          uv pip install -r requirements_dev.txt
+      - name: Start and provision Baikal
+        run: |
+          BAIKAL_DIR="$(mktemp -d)"
+          echo "BAIKAL_DIR=${BAIKAL_DIR}" >> "${GITHUB_ENV}"
+          mkdir -p "${BAIKAL_DIR}/config" "${BAIKAL_DIR}/Specific/db"
+          BAIKAL_VERSION="$(docker run --rm --entrypoint php "${BAIKAL_IMAGE}" -r "include '/var/www/baikal/Core/Distrib.php'; echo BAIKAL_VERSION;")"
+          ENCRYPTION_KEY="$(openssl rand -hex 16)"
+          ADMIN_HASH="$(openssl rand -hex 16)"
+          cat <<EOF > "${BAIKAL_DIR}/config/baikal.yaml"
+          system:
+            configured_version: '${BAIKAL_VERSION}'
+            timezone: 'UTC'
+            card_enabled: false
+            cal_enabled: true
+            invite_from: 'noreply@localhost'
+            dav_auth_type: 'Basic'
+            admin_passwordhash: '${ADMIN_HASH}'
+            failed_access_message: 'user %u authentication failure for Baikal'
+            auth_realm: 'BaikalDAV'
+            base_uri: ''
+          database:
+            encryption_key: '${ENCRYPTION_KEY}'
+            backend: 'sqlite'
+            sqlite_file: '/var/www/baikal/Specific/db/db.sqlite'
+            mysql_host: ''
+            mysql_dbname: ''
+            mysql_username: ''
+            mysql_password: ''
+          EOF
+          docker run --rm \
+            --entrypoint php \
+            -v "${BAIKAL_DIR}/Specific:/var/www/baikal/Specific" \
+            -e BAIKAL_USER \
+            -e BAIKAL_PASS \
+            "${BAIKAL_IMAGE}" \
+            -r '
+              $user = getenv("BAIKAL_USER");
+              $pass = getenv("BAIKAL_PASS");
+              $db = new PDO("sqlite:/var/www/baikal/Specific/db/db.sqlite");
+              $db->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
+              $db->exec(file_get_contents("/var/www/baikal/Core/Resources/Db/SQLite/db.sql"));
+              $hash = md5($user . ":BaikalDAV:" . $pass);
+              $stmt = $db->prepare("INSERT INTO users (username, digesta1) VALUES (?, ?)");
+              $stmt->execute([$user, $hash]);
+              $stmt = $db->prepare("INSERT INTO principals (uri, email, displayname) VALUES (?, ?, ?)");
+              $stmt->execute(["principals/" . $user, $user . "@example.com", $user]);
+              $stmt->execute(["principals/" . $user . "/calendar-proxy-read", null, null]);
+              $stmt->execute(["principals/" . $user . "/calendar-proxy-write", null, null]);
+            '
+          docker run -d \
+            --name baikal-ci \
+            -p 127.0.0.1:8080:80 \
+            -v "${BAIKAL_DIR}/config:/var/www/baikal/config" \
+            -v "${BAIKAL_DIR}/Specific:/var/www/baikal/Specific" \
+            "${BAIKAL_IMAGE}"
+          # Expect HTTP 401 with a Basic challenge from /dav.php/ to verify
+          # Baikal bypassed the install wizard and loaded dav_auth_type: 'Basic'.
+          last_response=""
+          for _ in $(seq 1 30); do
+            if [ "$(docker inspect -f '{{.State.Running}}' baikal-ci 2>/dev/null || true)" != "true" ]; then
+              echo "Baikal container exited unexpectedly." >&2
+              exit 1
+            fi
+            last_response="$(curl -si http://127.0.0.1:8080/dav.php/ || true)"
+            status_line="$(printf '%s\n' "${last_response}" | head -n1)"
+            if printf '%s\n' "${status_line}" | grep -qE '^HTTP/[0-9.]+ 401([^0-9]|$)' \
+              && printf '%s\n' "${last_response}" | grep -qiE '^www-authenticate:[[:space:]]*basic'; then
+              echo "Baikal is ready (HTTP 401 Basic challenge on /dav.php/)."
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "Baikal did not return HTTP 401 Basic challenge." >&2
+          printf '%s\n' "${last_response}" >&2
+          exit 1
+      - name: Run client interop tests against Baikal
+        run: |
+          python script/check-live-server \
+            --url http://127.0.0.1:8080/dav.php \
+            --username "${BAIKAL_USER}" \
+            --password "${BAIKAL_PASS}" \
+            --home-path "/calendars/${BAIKAL_USER}/" \
+            --suite interop
+      - name: Dump Baikal logs on failure
+        if: failure()
+        run: |
+          docker logs baikal-ci || true
+      - name: Clean up Baikal container and temp directory
+        if: always()
+        run: |
+          docker rm -f baikal-ci 2>/dev/null || true
+          if [ -n "${BAIKAL_DIR:-}" ]; then
+            sudo rm -rf "${BAIKAL_DIR}"
+          fi
