@@ -19,6 +19,7 @@ from icaldav.engine.models import WebDavMultiStatus, WebDavResourceStatus
 from icaldav.server.access import check_privileges, collection_href, current_user
 from icaldav.server.context import ServerContext
 from icaldav.server.http import (
+    REQUEST_TARGET_KEY,
     DavHttpError,
     dav_error_response,
     parse_depth_header,
@@ -52,18 +53,17 @@ class _LockTarget:
 
 def _resolve_target(request: web.Request) -> _LockTarget:
     """Classify the request target path and preserve its addressed href."""
-    collection_id = request.match_info.get("collection_id", "")
-    resource_id = request.match_info.get("resource_id", "")
-    if resource_id:
-        res_path = ResourcePath.parse(f"/{collection_id}/{resource_id}")
+    target = request.get(REQUEST_TARGET_KEY)
+    if target is not None and target.resource_id:
+        res_path = ResourcePath(path=f"/{target.collection_id}/{target.resource_id}")
         return _LockTarget(
             kind="resource",
             norm_path=res_path.canonical,
             href=res_path.canonical,
             lock_key=res_path.collection_path,
         )
-    if collection_id:
-        coll = CollectionPath.parse(f"/{collection_id}")
+    if target is not None and target.collection_id:
+        coll = CollectionPath(path=f"/{target.collection_id}")
         return _LockTarget(
             kind="collection",
             norm_path=coll.canonical,

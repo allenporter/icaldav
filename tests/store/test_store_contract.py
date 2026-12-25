@@ -788,16 +788,28 @@ async def test_store_paginated_sync_orders_by_token_id_with_exact_tokens(
 
 
 async def test_store_copy_and_move_collection_validation(store: LocalStore) -> None:
-    """copy_collection/move_collection enforce top-level paths, depth, existence, and overwrite."""
+    """copy_collection/move_collection enforce overlap, leaf, depth, existence, and overwrite."""
     src = CollectionPath.parse("/src")
     dst = CollectionPath.parse("/dst")
+    cal_parent = CollectionPath.parse("/cal_parent")
+    home = CollectionPath.parse("/home")
+    nested = CollectionPath.parse("/home/child")
     await store.create_collection(src)
+    await store.create_collection(cal_parent)
+    await store.create_collection(home, kind=CollectionKind.COLLECTION)
+    await store.create_collection(nested, kind=CollectionKind.COLLECTION)
     with pytest.raises(ValueError, match="root"):
         await store.copy_collection(CollectionPath.parse("/"), dst)
     with pytest.raises(ValueError, match="root"):
         await store.move_collection(src, CollectionPath.parse("/"))
-    with pytest.raises(ValueError, match="top-level"):
-        await store.copy_collection(CollectionPath.parse("/a/b"), dst)
+    with pytest.raises(ValueError, match="ancestor/descendant"):
+        await store.copy_collection(home, nested)
+    with pytest.raises(ValueError, match="child collections"):
+        await store.copy_collection(home, dst)
+    with pytest.raises(FileNotFoundError):
+        await store.copy_collection(src, CollectionPath.parse("/missing/sub"))
+    with pytest.raises(PermissionError):
+        await store.copy_collection(src, CollectionPath.parse("/cal_parent/sub"))
     with pytest.raises(ValueError, match="depth"):
         await store.copy_collection(src, dst, depth="1")
     with pytest.raises(FileNotFoundError):
@@ -943,3 +955,84 @@ async def test_store_move_collection_and_ordinary_overwrite_invalidates_sync_tok
     assert await store.copy_collection(cal_src, cal_dst, overwrite=True) is True
     with pytest.raises(InvalidSyncTokenError):
         await store.get_changes_since(cal_dst, sync_token=copy_tok)
+
+
+async def test_store_delete_collection_cascades_nested_subtree(
+    store: LocalStore,
+) -> None:
+    """delete_collection removes nested descendant collections and metadata without touching prefix siblings."""
+    home = CollectionPath.parse("/calendars")
+    user_home = CollectionPath.parse("/calendars/alice")
+    bob_home = CollectionPath.parse("/calendars/bob")
+    work = CollectionPath.parse("/calendars/alice/work")
+    sibling = CollectionPath.parse("/calendars2")
+    res = ResourcePath.parse("/calendars/alice/work/ev.ics")
+    prop_tag = PropertyTag("DAV:", "displayname")
+
+    await store.create_collection(home, kind=CollectionKind.COLLECTION)
+    await store.create_collection(user_home, kind=CollectionKind.COLLECTION)
+    await store.create_collection(bob_home, kind=CollectionKind.COLLECTION)
+    await store.create_collection(work, kind=CollectionKind.CALENDAR)
+    await store.create_collection(sibling, kind=CollectionKind.COLLECTION)
+    await store.save_resource(
+        CalendarResource(path=res, etag="e1", ics_data=SAMPLE_ICS_1, uid="uid-1")
+    )
+    await store.set_properties(work, {prop_tag: "Work"})
+    await store.set_properties(res, {prop_tag: "Event"})
+    await store.set_acl(work, "[]")
+    await store.set_acl(res, "[]")
+    await store.create_lock(
+        NewLock(
+            token="urn:uuid:nested-lock",
+            lock_root=res,
+            scope="exclusive",
+            depth="0",
+            timeout_seconds=None,
+        )
+    )
+    await store.set_properties(sibling, {prop_tag: "Keep"})
+
+    assert await store.delete_collection(user_home) is True
+    assert await store.collection_exists(user_home) is False
+    assert await store.collection_exists(work) is False
+    assert await store.get_resource(res) is None
+    assert await store.get_properties(work) == {}
+    assert await store.get_properties(res) == {}
+    assert await store.get_acl(work) is None
+    assert await store.get_acl(res) is None
+    assert await store.get_lock("urn:uuid:nested-lock") is None
+    assert await store.collection_exists(home) is True
+    assert await store.collection_exists(bob_home) is True
+
+    assert await store.delete_collection(home) is True
+    assert await store.collection_exists(home) is False
+    assert await store.collection_exists(bob_home) is False
+    assert await store.collection_exists(sibling) is True
+    assert await store.get_properties(sibling) == {prop_tag: "Keep"}
+
+
+async def test_store_copy_and_move_nested_leaf_collection(store: LocalStore) -> None:
+    """copy_collection and move_collection support nested leaf collections under ordinary parents."""
+    home = CollectionPath.parse("/home")
+    src = CollectionPath.parse("/home/src")
+    copied = CollectionPath.parse("/home/copied")
+    moved = CollectionPath.parse("/home/moved")
+    await store.create_collection(home, kind=CollectionKind.COLLECTION)
+    await store.create_collection(src, kind=CollectionKind.CALENDAR)
+    await store.save_resource(
+        CalendarResource(
+            path=ResourcePath.parse("/home/src/ev.ics"),
+            etag="e1",
+            ics_data=SAMPLE_ICS_1,
+            uid="uid-1",
+        )
+    )
+    assert await store.copy_collection(src, copied) is False
+    assert (
+        await store.get_resource(ResourcePath.parse("/home/copied/ev.ics")) is not None
+    )
+    assert await store.move_collection(copied, moved) is False
+    assert await store.collection_exists(copied) is False
+    assert (
+        await store.get_resource(ResourcePath.parse("/home/moved/ev.ics")) is not None
+    )

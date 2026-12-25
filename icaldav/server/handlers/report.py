@@ -61,10 +61,12 @@ from icaldav.server.access import (
     filter_hrefs_by_privileges,
     resolve_owner_href,
 )
+from icaldav.server.collections import load_expand_depth_targets
 from icaldav.server.context import ServerContext
 from icaldav.server.handlers.freebusy import handle_free_busy_query
 from icaldav.server.handlers.principal_reports import PRINCIPAL_REPORT_HANDLERS
 from icaldav.server.http import (
+    REQUEST_TARGET_KEY,
     DavHttpError,
     dav_error_response,
     parse_depth_header,
@@ -181,8 +183,9 @@ class ReportHandler:
         if not root_tag:
             return web.Response(status=400, text="Invalid XML")
 
-        collection_id = request.match_info.get("collection_id", "")
-        resource_id = request.match_info.get("resource_id", "")
+        target = request.get(REQUEST_TARGET_KEY)
+        collection_id = target.collection_id if target is not None else ""
+        resource_id = target.resource_id if target is not None else ""
 
         if root_tag == CALDAV_FREE_BUSY_QUERY:
             return await handle_free_busy_query(
@@ -257,16 +260,14 @@ class ReportHandler:
             await check_privileges(
                 request, self.ctx, [(target_href, priv) for priv in required_privs]
             )
-            child_resources = (
-                await filter_collection_resources(
-                    request,
-                    self.ctx,
-                    CollectionPath.parse(target_href),
-                    required_privs,
-                    require_all=True,
-                )
-                if collection_id and not resource_id and depth > 0
-                else None
+            child_resources, child_collections = await load_expand_depth_targets(
+                request,
+                self.ctx,
+                target_href,
+                required_privs,
+                is_collection_depth1=bool(
+                    collection_id and not resource_id and depth > 0
+                ),
             )
             try:
                 multistatus = await evaluate_expand_property(
@@ -277,6 +278,7 @@ class ReportHandler:
                     max_resource_size=self.ctx.max_resource_size,
                     origin=request_origin(request),
                     resources=child_resources,
+                    collections=child_collections,
                 )
             except ExpandLimitError:
                 return _expansion_limit_response()
@@ -294,7 +296,7 @@ class ReportHandler:
     ) -> None:
         """Raise 404 for missing collection/principal targets and 403 for unsupported ordinary collections."""
         if collection_id:
-            coll = CollectionPath.parse(f"/{collection_id}")
+            coll = CollectionPath(path=f"/{collection_id}")
             coll_kind = await self.ctx.store.get_collection_kind(coll)
             if coll_kind is None:
                 raise DavHttpError(404, "Collection not found")
@@ -328,7 +330,7 @@ class ReportHandler:
                 text="sync-collection REPORT requires DAV:sync-level of '1' or 'infinite'",
             )
 
-        coll = CollectionPath.parse(f"/{collection_id}" if collection_id else "/")
+        coll = CollectionPath(path=f"/{collection_id}" if collection_id else "/")
         target_href = canonical_target_href(request)
         # Share one read transaction so concurrent DELETE cannot turn a 404 into a synthetic 207.
         async with self.ctx.store.transaction(write=False):
@@ -367,9 +369,10 @@ class ReportHandler:
         except ValueError as err:
             return web.Response(status=400, text=str(err))
 
+        target = request.get(REQUEST_TARGET_KEY)
         await self._check_report_target(
             request,
-            request.match_info.get("collection_id", ""),
+            target.collection_id if target is not None else "",
             allow_ordinary=True,
         )
 
@@ -484,7 +487,7 @@ class ReportHandler:
     ) -> list[CalendarResource] | None:
         """Validate target existence and return authorized resources for calendar-query."""
         if is_leaf:
-            res = await self.ctx.store.get_resource(ResourcePath.parse(target_href))
+            res = await self.ctx.store.get_resource(ResourcePath(path=target_href))
             if res is None:
                 raise DavHttpError(404, "Resource not found")
             return [res]
@@ -512,7 +515,7 @@ class ReportHandler:
 
         # Pass depth="1" for leaf targets so Depth:0/omitted evaluates the target resource.
         effective_depth = "1" if is_leaf else depth
-        coll = CollectionPath.parse(f"/{collection_id}" if collection_id else "/")
+        coll = CollectionPath(path=f"/{collection_id}" if collection_id else "/")
         target_href = canonical_target_href(request)
         (
             user_id,
@@ -589,7 +592,7 @@ class ReportHandler:
     ) -> tuple[list[CalendarResource], list[str], CollectionPath | None]:
         """Validate target and load authorized multiget resources inside a read transaction."""
         if is_leaf:
-            res_path = ResourcePath.parse(target_href)
+            res_path = ResourcePath(path=target_href)
             res = await self.ctx.store.get_resource(res_path)
             if res is None:
                 raise DavHttpError(404, "Resource not found")
@@ -604,7 +607,7 @@ class ReportHandler:
 
         await self._check_report_target(request, collection_id, allow_ordinary=False)
         _validate_calendar_data_spec_http(query.calendar_data_spec)
-        coll = CollectionPath.parse(f"/{collection_id}") if collection_id else None
+        coll = CollectionPath(path=f"/{collection_id}") if collection_id else None
         allowed_hrefs = await self._allowed_multiget_hrefs(request, query.hrefs)
         found, missing = await fetch_multiget_resources(
             self.ctx.store, query.hrefs, coll, allowed_hrefs=allowed_hrefs

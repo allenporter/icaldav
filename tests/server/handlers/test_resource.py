@@ -12,7 +12,7 @@ from icaldav.engine.acl import serialize_acl
 from icaldav.server.access import USER_REQUEST_KEY
 from icaldav.server.context import ServerContext
 from icaldav.server.handlers.resource import ResourceHandler
-from icaldav.server.http import DavHttpError
+from icaldav.server.http import REQUEST_TARGET_KEY, DavHttpError, RequestTarget
 from icaldav.server.router import create_app
 from icaldav.store.memory import MemoryStore
 from icaldav.store.principal import InMemoryPrincipalStore
@@ -563,8 +563,8 @@ async def test_put_error_precedence_and_zero_read_on_acl_denial(
         "PUT",
         "/work/e.ics",
         payload=unbounded_stream,
-        match_info={"collection_id": "work", "resource_id": "e.ics"},
     )
+    req[REQUEST_TARGET_KEY] = RequestTarget(collection_id="work", resource_id="e.ics")
     with pytest.raises(DavHttpError) as exc_info:
         await asyncio.wait_for(ResourceHandler(ctx).handle_put(req), timeout=1.0)
     assert exc_info.value.status == 403
@@ -1026,7 +1026,9 @@ async def test_put_nonexistent_collection_reads_zero_bytes(
         "PUT",
         "/missing/ev.ics",
         payload=unbounded_stream,
-        match_info={"collection_id": "missing", "resource_id": "ev.ics"},
+    )
+    req[REQUEST_TARGET_KEY] = RequestTarget(
+        collection_id="missing", resource_id="ev.ics"
     )
     req[USER_REQUEST_KEY] = "user"
     with pytest.raises(DavHttpError) as exc_info:
@@ -1205,8 +1207,8 @@ async def test_put_unsupported_content_type_reads_zero_bytes_and_preserves_prece
         "/work/img.ics",
         headers={"Content-Type": "image/jpeg"},
         payload=unbounded_stream,
-        match_info={"collection_id": "work", "resource_id": "img.ics"},
     )
+    req[REQUEST_TARGET_KEY] = RequestTarget(collection_id="work", resource_id="img.ics")
     req[USER_REQUEST_KEY] = "user"
     with pytest.raises(DavHttpError) as exc_info:
         await asyncio.wait_for(ResourceHandler(ctx).handle_put(req), timeout=1.0)

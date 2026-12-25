@@ -12,6 +12,9 @@ from __future__ import annotations
 from collections.abc import Collection, Sequence
 
 from icaldav.engine.acl import normalized_origin as normalized_origin
+from icaldav.engine.collections import (
+    select_child_collections,
+)
 from icaldav.engine.expand import (
     MAX_EXPAND_PROPERTY_EXPANSIONS as MAX_EXPAND_PROPERTY_EXPANSIONS,
 )
@@ -70,7 +73,6 @@ from icaldav.engine.target_loader import (
 )
 from icaldav.engine.target_loader import (
     build_target_context,
-    is_enumerable_root_collection,
     load_root_child_target,
 )
 from icaldav.engine.target_loader import (
@@ -100,8 +102,9 @@ _GROUP_MEMBER_SET_TAG = PropertyTag(DAV, DavProp.GROUP_MEMBER_SET)
 _GROUP_MEMBERSHIP_TAG = PropertyTag(DAV, DavProp.GROUP_MEMBERSHIP)
 
 
-async def _evaluate_root_children(
+async def _evaluate_child_collections(
     store: LocalStore,
+    parent: CollectionPath,
     req: PropfindRequest,
     *,
     principal: PrincipalInfo | None,
@@ -114,24 +117,12 @@ async def _evaluate_root_children(
     include_locks: bool,
     include_acl: bool,
 ) -> list[WebDavResourceStatus]:
-    """Evaluate direct child collections of `/`, deduplicating by canonical path."""
-    child_colls = (
-        await list_root_child_collections(store)
-        if collections is None
-        else [c for c in collections if is_enumerable_root_collection(c)]
+    """Evaluate direct child collections of `parent`, deduplicating by canonical path."""
+    child_colls = await select_child_collections(
+        store, parent, collections, allowed_child_hrefs
     )
-
-    seen: set[str] = set()
     results: list[WebDavResourceStatus] = []
     for coll in child_colls:
-        if coll.canonical in seen:
-            continue
-        seen.add(coll.canonical)
-        if (
-            allowed_child_hrefs is not None
-            and f"{coll.canonical}/" not in allowed_child_hrefs
-        ):
-            continue
         child_ctx = await load_root_child_target(
             store,
             coll,
@@ -195,10 +186,16 @@ async def evaluate_propfind(
         evaluate_target(ctx, req, caller_known=caller_known)
     ]
 
-    if query.depth > 0 and ctx.kind == ResourceKind.ROOT:
+    parent_coll = CollectionPath(path=query.href.rstrip("/") or "/")
+    if (
+        query.depth > 0
+        and ctx.kind in (ResourceKind.ROOT, ResourceKind.COLLECTION)
+        and parent_coll.canonical != "/principals"
+    ):
         responses.extend(
-            await _evaluate_root_children(
+            await _evaluate_child_collections(
                 store,
+                parent_coll,
                 req,
                 principal=principal,
                 principal_groups=principal_groups,
@@ -213,9 +210,7 @@ async def evaluate_propfind(
         )
     elif query.depth > 0 and ctx.kind == ResourceKind.CALENDAR:
         child_list = (
-            await store.get_resources(CollectionPath.parse(query.href))
-            if resources is None
-            else resources
+            await store.get_resources(parent_coll) if resources is None else resources
         )
         for res in child_list:
             if allowed_child_hrefs is not None and res.href not in allowed_child_hrefs:

@@ -9,6 +9,7 @@ and path extraction.
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from urllib.parse import SplitResult, unquote, urlsplit
 
 from aiohttp import web
@@ -16,8 +17,10 @@ from aiohttp.typedefs import Handler, Middleware
 from multidict import CIMultiDict, MultiMapping
 
 from icaldav.engine.acl import normalized_origin
+from icaldav.engine.collections import list_descendant_collections
 from icaldav.store.types import (
     CalendarResource,
+    CollectionKind,
     CollectionPath,
     LocalStore,
     ResourcePath,
@@ -140,16 +143,101 @@ def dav_error_response(
     ).to_response()
 
 
+@dataclass(frozen=True)
+class RequestTarget:
+    """Classified WebDAV target extracted from a routed request path."""
+
+    collection_id: str
+    resource_id: str = ""
+    is_collection: bool = False
+    collection_kind: CollectionKind | None = None
+
+
+REQUEST_TARGET_KEY: web.RequestKey[RequestTarget] = web.RequestKey(
+    "request_target", RequestTarget
+)
+
+
+def get_request_target(request: web.Request) -> RequestTarget:
+    """Return the classified `RequestTarget` attached to `request` by `CalDavRouter`."""
+    return request[REQUEST_TARGET_KEY]
+
+
+def parent_collection(coll: CollectionPath) -> CollectionPath:
+    """Return the immediate parent `CollectionPath` of `coll` (returning `/` for top-level)."""
+    parent_str = coll.canonical.rsplit("/", 1)[0]
+    return CollectionPath(path=parent_str or "/")
+
+
+def collection_ancestors(coll: CollectionPath) -> list[CollectionPath]:
+    """Return non-root ancestor collections of `coll` from shallowest to deepest."""
+    if coll.canonical == "/":
+        return []
+    parts = coll.canonical.lstrip("/").split("/")[:-1]
+    ancestors: list[CollectionPath] = []
+    prefix = ""
+    for part in parts:
+        prefix = f"{prefix}/{part}"
+        ancestors.append(CollectionPath(path=prefix))
+    return ancestors
+
+
+def parse_request_segments(raw_path: str) -> list[str] | None:
+    """Validate and single-decode raw URL path segments for general router dispatch.
+
+    Rejects empty interior segments (`//`), dot-segments (`.`/`..`, raw or
+    percent-encoded), invalid UTF-8 escapes, decoded `/` or `\\`, and control
+    characters while preserving `?` and `%` for resource filenames.
+    """
+    path_part = raw_path.split("?", 1)[0]
+    if not path_part.startswith("/"):
+        return None
+    if path_part == "/":
+        return []
+    trimmed = path_part[1:-1] if path_part.endswith("/") else path_part[1:]
+    segments: list[str] = []
+    for raw_seg in trimmed.split("/"):
+        try:
+            decoded = unquote(raw_seg, errors="strict")
+        except UnicodeDecodeError:
+            return None
+        if (
+            not decoded
+            or decoded in (".", "..")
+            or any(ch in "/\\" or ord(ch) < 0x20 or ord(ch) == 0x7F for ch in decoded)
+        ):
+            return None
+        segments.append(decoded)
+    return segments
+
+
+def is_valid_collection_segment(decoded: str) -> bool:
+    """Return True iff a decoded segment is valid as a collection path segment."""
+    return decoded == decoded.strip() and not any(ch in "#?%" for ch in decoded)
+
+
+def parse_collection_segments(raw_path: str) -> list[str] | None:
+    """Validate and decode raw collection path segments before normalization.
+
+    Rejects empty interior segments (`//`), dot-segments (`.`/`..`, raw or
+    percent-encoded), invalid UTF-8 escapes, literal or encoded `/`, `\\`, `#`,
+    `?`, `%`, control chars, and segments with leading/trailing whitespace.
+    """
+    segments = parse_request_segments(raw_path)
+    if segments is None or not all(is_valid_collection_segment(s) for s in segments):
+        return None
+    return segments
+
+
 def collection_path(request: web.Request) -> CollectionPath:
-    """Extract and parse `collection_id` from `request.match_info`."""
-    return CollectionPath.parse(f"/{request.match_info['collection_id']}")
+    """Extract `collection_id` from the routed `RequestTarget` without double-decoding."""
+    return CollectionPath(path=f"/{get_request_target(request).collection_id}")
 
 
 def resource_path(request: web.Request) -> ResourcePath:
-    """Extract and parse `collection_id`/`resource_id` from `request.match_info`."""
-    return ResourcePath.parse(
-        f"/{request.match_info['collection_id']}/{request.match_info['resource_id']}"
-    )
+    """Extract `collection_id`/`resource_id` from the routed `RequestTarget` without double-decoding."""
+    target = get_request_target(request)
+    return ResourcePath(path=f"/{target.collection_id}/{target.resource_id}")
 
 
 def parse_depth_header(
@@ -321,9 +409,14 @@ async def evaluate_collection_preconditions(
     }
     if not parsed_tags:
         return
-    member_etags = (await store.get_etags(coll)).values()
-    if any(_parse_weak_etag(format_etag(etag)) in parsed_tags for etag in member_etags):
-        raise DavHttpError(412, "Precondition Failed: Member ETag match")
+    # RFC 4918 §9.6.1: apply DELETE preconditions to every resource in the subtree.
+    subtree_colls = [coll, *(await list_descendant_collections(store, coll))]
+    for target_coll in subtree_colls:
+        member_etags = (await store.get_etags(target_coll)).values()
+        if any(
+            _parse_weak_etag(format_etag(etag)) in parsed_tags for etag in member_etags
+        ):
+            raise DavHttpError(412, "Precondition Failed: Member ETag match")
 
 
 def has_dot_or_encoded_slash(path: str) -> bool:
@@ -336,36 +429,6 @@ def has_dot_or_encoded_slash(path: str) -> bool:
         if decoded in (".", "..") or "/" in decoded or "\\" in decoded:
             return True
     return False
-
-
-def parse_collection_segments(raw_path: str) -> list[str] | None:
-    """Validate and decode raw collection path segments before normalization.
-
-    Rejects empty interior segments (`//`), dot-segments (`.`/`..`, raw or
-    percent-encoded), invalid UTF-8 escapes, literal or encoded `/`, `#`, `?`,
-    `%`, control chars, and segments with leading/trailing whitespace.
-    """
-    path_part = raw_path.split("?", 1)[0]
-    if not path_part.startswith("/"):
-        return None
-    if path_part == "/":
-        return []
-    trimmed = path_part[1:-1] if path_part.endswith("/") else path_part[1:]
-    segments: list[str] = []
-    for raw_seg in trimmed.split("/"):
-        try:
-            decoded = unquote(raw_seg, errors="strict")
-        except UnicodeDecodeError:
-            return None
-        if (
-            not decoded
-            or decoded in (".", "..")
-            or decoded != decoded.strip()
-            or any(ch in "/#?%" or ord(ch) < 0x20 or ord(ch) == 0x7F for ch in decoded)
-        ):
-            return None
-        segments.append(decoded)
-    return segments
 
 
 def _validate_absolute_origin(request: web.Request, parsed: SplitResult) -> None:
@@ -429,13 +492,12 @@ def parse_destination_path(request: web.Request) -> ResourcePath:
     if len(dest_headers) != 1 or not (raw_dest := dest_headers[0].strip()):
         raise DavHttpError(400, "Bad Request: Missing or duplicate Destination header")
     parsed = validate_same_origin_url(request, raw_dest)
-    try:
-        dest_path = ResourcePath.parse(parsed.path)
-    except ValueError as err:
-        raise DavHttpError(400, "Bad Request: Invalid Destination path") from err
-    if dest_path.canonical == "/":
+    segments = parse_request_segments(parsed.path)
+    if not segments:
         raise DavHttpError(400, "Bad Request: Destination cannot be root collection")
-    return dest_path
+    if not all(is_valid_collection_segment(seg) for seg in segments[:-1]):
+        raise DavHttpError(400, "Bad Request: Invalid Destination path")
+    return ResourcePath(path=f"/{'/'.join(segments)}")
 
 
 def parse_overwrite_header(request: web.Request) -> bool:

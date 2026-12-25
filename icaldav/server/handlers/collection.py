@@ -15,6 +15,12 @@ from aiohttp import web
 
 from icaldav.engine.proppatch import validate_calendar_collection_props
 from icaldav.server.access import check_privileges, collection_href
+from icaldav.server.collections import (
+    check_bind_on_parent,
+    has_calendar_ancestor,
+    mkcol_if_auth_paths,
+    raise_mkcol_parent_error,
+)
 from icaldav.server.context import ServerContext
 from icaldav.server.handlers.copymove import handle_collection_copymove
 from icaldav.server.handlers.proppatch import apply_proppatch
@@ -22,6 +28,7 @@ from icaldav.server.http import (
     DavHttpError,
     collection_path,
     evaluate_collection_preconditions,
+    parent_collection,
     parse_collection_segments,
     parse_depth_header,
     xml_response,
@@ -54,6 +61,7 @@ _ALLOW_COLLECTION = (
 )
 _ALLOW_RESOURCE = "OPTIONS, GET, HEAD, PUT, DELETE, PROPFIND, PROPPATCH, COPY, MOVE, REPORT, ACL, LOCK, UNLOCK"
 _BIND_PRIV = PropertyTag(DAV, DavPrivilege.BIND)
+_UNBIND_PRIV = PropertyTag(DAV, DavPrivilege.UNBIND)
 _SUPPORTED_COMPONENT_SET_TAG = PropertyTag(
     CALDAV, CalDavProp.SUPPORTED_CALENDAR_COMPONENT_SET
 )
@@ -102,18 +110,47 @@ class CollectionHandler:
         self.ctx = ctx
 
     async def _check_create_collection_state(
-        self, request: web.Request, coll: CollectionPath, *, is_calendar: bool
+        self,
+        request: web.Request,
+        coll: CollectionPath,
+        parent: CollectionPath,
+        segments: list[str],
+        *,
+        is_calendar: bool,
     ) -> None:
-        """Raise 403, 405, 412, or 423 if top-level MKCOL/MKCALENDAR cannot proceed."""
-        await check_privileges(request, self.ctx, [("/", _BIND_PRIV)])
+        """Raise 403, 405, 409, 412, or 423 if MKCOL/MKCALENDAR cannot proceed."""
+        parent_kind = await check_bind_on_parent(request, self.ctx, parent)
         parsed_if = await evaluate_if_header(
-            request, self.ctx, coll.canonical, authorized_paths=(coll.canonical, "/")
+            request,
+            self.ctx,
+            coll.canonical,
+            authorized_paths=mkcol_if_auth_paths(coll.canonical, parent, parent_kind),
         )
+        cal_ancestor = parent.canonical != "/" and await has_calendar_ancestor(
+            self.ctx.store, parent
+        )
+        if not is_calendar:
+            if parent_kind is None or cal_ancestor:
+                await raise_mkcol_parent_error(
+                    request, self.ctx, coll, parent, parent_kind, segments
+                )
+        elif parent_kind is None:
+            raise _calendar_location_not_ok_error()
+        elif cal_ancestor:
+            if (
+                parent_kind == CollectionKind.CALENDAR
+                and await self.ctx.store.get_resource(ResourcePath(path=coll.canonical))
+                is not None
+            ):
+                raise _resource_must_be_null_error(_ALLOW_RESOURCE)
+            raise _calendar_location_not_ok_error()
         if await self.ctx.store.collection_exists(coll):
             raise _mapped_target_error(
                 _ALLOW_COLLECTION, "Collection already exists", is_calendar=is_calendar
             )
-        required_locks = await collect_locks_for_paths(self.ctx.store, ("/",))
+        required_locks = await collect_locks_for_paths(
+            self.ctx.store, (parent.canonical,)
+        )
         enforce_write_locks(request, required_locks, parsed_if)
 
     async def _reject_create_principals(
@@ -166,77 +203,10 @@ class CollectionHandler:
             raise _calendar_location_not_ok_error()
         raise DavHttpError(403, "Cannot create collections under /.well-known/")
 
-    async def _reject_create_under_existing_parent(
-        self,
-        request: web.Request,
-        parent_coll: CollectionPath,
-        segments: list[str],
-        *,
-        is_calendar: bool,
-    ) -> NoReturn:
-        # Check DAV:bind on the parent collection before probing child resources
-        # so 403 <DAV:href> does not reveal whether a child resource exists.
-        parent_href = collection_href(parent_coll)
-        await check_privileges(request, self.ctx, [(parent_href, _BIND_PRIV)])
-        await evaluate_if_header(
-            request,
-            self.ctx,
-            request.path,
-            authorized_paths=_create_if_auth_paths(
-                request, is_calendar=is_calendar, parent_href=parent_href
-            ),
-        )
-        if len(segments) == 2:
-            res_path = ResourcePath(path=f"/{segments[0]}/{segments[1]}")
-            if await self.ctx.store.get_resource(res_path) is not None:
-                raise _mapped_target_error(
-                    _ALLOW_RESOURCE, "Resource already exists", is_calendar=is_calendar
-                )
-            if is_calendar:
-                raise _calendar_location_not_ok_error()
-            raise DavHttpError(
-                403, "Parent collection cannot accept collection members"
-            )
-        if is_calendar:
-            raise _calendar_location_not_ok_error()
-        if len(segments) == 3:
-            parent_res = ResourcePath(path=f"/{segments[0]}/{segments[1]}")
-            if await self.ctx.store.get_resource(parent_res) is not None:
-                raise DavHttpError(
-                    403, "Parent resource cannot accept collection members"
-                )
-        raise DavHttpError(409, "Conflict: Parent collection does not exist")
-
-    async def _reject_create_nested(
-        self, request: web.Request, segments: list[str], *, is_calendar: bool
-    ) -> NoReturn:
-        if is_calendar:
-            # Check DAV:bind on '/' before probing parent_coll so unauthorized callers
-            # cannot distinguish existing top-level collections from missing ones.
-            await check_privileges(request, self.ctx, [("/", _BIND_PRIV)])
-        parent_coll = CollectionPath(path=f"/{segments[0]}")
-        if await self.ctx.store.collection_exists(parent_coll):
-            await self._reject_create_under_existing_parent(
-                request, parent_coll, segments, is_calendar=is_calendar
-            )
-        if not is_calendar:
-            await check_privileges(request, self.ctx, [("/", _BIND_PRIV)])
-        await evaluate_if_header(
-            request,
-            self.ctx,
-            request.path,
-            authorized_paths=_create_if_auth_paths(request, is_calendar=is_calendar),
-        )
-        if is_calendar:
-            # Return 403 rather than MKCOL's 409 because icaldav only permits top-level
-            # calendar collections, so creating intermediate collections still fails.
-            raise _calendar_location_not_ok_error()
-        raise DavHttpError(409, "Conflict: Parent collection does not exist")
-
     async def _resolve_create_target(
         self, request: web.Request, *, is_calendar: bool
-    ) -> CollectionPath:
-        """Validate MKCOL/MKCALENDAR target path and return the top-level CollectionPath."""
+    ) -> tuple[CollectionPath, list[str]]:
+        """Validate MKCOL/MKCALENDAR target path and return `(coll, segments)`."""
         method = "MKCALENDAR" if is_calendar else "MKCOL"
         segments = parse_collection_segments(request.raw_path)
         if segments is None:
@@ -257,14 +227,15 @@ class CollectionHandler:
             await self._reject_create_well_known(
                 request, segments, is_calendar=is_calendar
             )
-        if len(segments) >= 2:
-            await self._reject_create_nested(request, segments, is_calendar=is_calendar)
-        return CollectionPath(path=f"/{segments[0]}")
+        return CollectionPath(path=f"/{'/'.join(segments)}"), segments
 
     async def _create_ordinary_collection(
-        self, request: web.Request, coll: CollectionPath
+        self, request: web.Request, coll: CollectionPath, segments: list[str]
     ) -> web.Response:
-        await self._check_create_collection_state(request, coll, is_calendar=False)
+        parent = parent_collection(coll)
+        await self._check_create_collection_state(
+            request, coll, parent, segments, is_calendar=False
+        )
         # Check Content-Length first (when not chunked) so declared non-empty bodies
         # return 415 immediately without stalling or hitting aiohttp's 413 limit.
         has_body = (
@@ -272,10 +243,10 @@ class CollectionHandler:
             and request.content_length is not None
             and request.content_length > 0
         ) or bool(await request.content.read(1))
-        async with self.ctx.locks.lock(coll):
+        async with self.ctx.locks.lock(parent, coll):
             async with self.ctx.store.transaction(write=True):
                 await self._check_create_collection_state(
-                    request, coll, is_calendar=False
+                    request, coll, parent, segments, is_calendar=False
                 )
                 if has_body:
                     return web.Response(
@@ -288,14 +259,17 @@ class CollectionHandler:
                 return web.Response(status=201)
 
     async def _create_calendar_collection(
-        self, request: web.Request, coll: CollectionPath
+        self, request: web.Request, coll: CollectionPath, segments: list[str]
     ) -> web.Response:
-        await self._check_create_collection_state(request, coll, is_calendar=True)
+        parent = parent_collection(coll)
+        await self._check_create_collection_state(
+            request, coll, parent, segments, is_calendar=True
+        )
         body_bytes = await request.read()
-        async with self.ctx.locks.lock(coll):
+        async with self.ctx.locks.lock(parent, coll):
             async with self.ctx.store.transaction(write=True):
                 await self._check_create_collection_state(
-                    request, coll, is_calendar=True
+                    request, coll, parent, segments, is_calendar=True
                 )
                 try:
                     set_props = parse_mkcalendar_request(body_bytes)
@@ -334,16 +308,22 @@ class CollectionHandler:
     async def handle_mkcol(self, request: web.Request) -> web.Response:
         """Handle MKCOL request (RFC 4918 §9.3) to create an ordinary WebDAV collection."""
         try:
-            coll = await self._resolve_create_target(request, is_calendar=False)
-            return _with_no_store(await self._create_ordinary_collection(request, coll))
+            coll, segments = await self._resolve_create_target(
+                request, is_calendar=False
+            )
+            return _with_no_store(
+                await self._create_ordinary_collection(request, coll, segments)
+            )
         except DavHttpError as err:
             raise err.with_header("Cache-Control", "no-store") from err
 
     async def handle_mkcalendar(self, request: web.Request) -> web.Response:
         """Handle MKCALENDAR request (RFC 4791 §5.3.1) to create a new calendar collection."""
         try:
-            coll = await self._resolve_create_target(request, is_calendar=True)
-            return await self._create_calendar_collection(request, coll)
+            coll, segments = await self._resolve_create_target(
+                request, is_calendar=True
+            )
+            return await self._create_calendar_collection(request, coll, segments)
         except DavHttpError as err:
             raise err.with_header("Cache-Control", "no-cache") from err
 
@@ -389,23 +369,29 @@ class CollectionHandler:
                 )
 
     async def handle_delete(self, request: web.Request) -> web.Response:
-        """Handle DELETE request (RFC 4918 §9.6.1) to remove a calendar collection."""
-        coll = collection_path(request)
-        if coll.canonical in ("/", ""):
+        """Handle DELETE request (RFC 4918 §9.6.1) to remove a collection subtree."""
+        segments = parse_collection_segments(request.raw_path)
+        if not segments:
             return web.Response(status=400, text="Bad Request: Invalid collection path")
-        async with self.ctx.locks.lock(coll):
+        coll = CollectionPath(path=f"/{'/'.join(segments)}")
+        parent = parent_collection(coll)
+        parent_href = collection_href(parent)
+        async with self.ctx.locks.lock(parent, coll):
             async with self.ctx.store.transaction(write=True):
                 await check_privileges(
                     request,
                     self.ctx,
-                    [("/", PropertyTag(DAV, DavPrivilege.UNBIND))],
+                    [(parent_href, _UNBIND_PRIV)],
                 )
                 parse_depth_header(
                     request, default="infinity", allowed=_DEPTH_INFINITY_ONLY
                 )
                 coll_href = collection_href(coll)
                 parsed_if = await evaluate_if_header(
-                    request, self.ctx, coll_href, authorized_paths=(coll_href, "/")
+                    request,
+                    self.ctx,
+                    coll_href,
+                    authorized_paths=(coll_href, parent_href),
                 )
 
                 exists = await self.ctx.store.collection_exists(coll)
@@ -414,7 +400,7 @@ class CollectionHandler:
                 )
                 required_locks = await collect_locks_for_paths(
                     self.ctx.store,
-                    ("/", coll.canonical),
+                    (parent.canonical, coll.canonical),
                     subtree_paths=(coll.canonical,),
                 )
                 enforce_write_locks(request, required_locks, parsed_if)

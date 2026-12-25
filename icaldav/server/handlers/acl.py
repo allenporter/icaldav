@@ -20,7 +20,9 @@ from icaldav.engine.acl import (
 from icaldav.server.access import canonical_target_href, check_privileges
 from icaldav.server.context import ServerContext
 from icaldav.server.http import (
+    REQUEST_TARGET_KEY,
     DavHttpError,
+    RequestTarget,
     dav_error_response,
     resolve_same_origin_path,
 )
@@ -47,14 +49,16 @@ class AclHandler:
         self.ctx = ctx
 
     async def _target_exists(
-        self, target_href: str, collection_id: str, resource_id: str
+        self, target_href: str, target: RequestTarget | None
     ) -> bool:
-        """Return True iff the ACL target resource exists."""
-        if resource_id:
-            res_path = ResourcePath.parse(f"/{collection_id}/{resource_id}")
+        """Return True iff the addressed ACL target resource exists."""
+        if target is not None and target.resource_id:
+            res_path = ResourcePath(
+                path=f"/{target.collection_id}/{target.resource_id}"
+            )
             return await self.ctx.store.get_resource(res_path) is not None
-        if collection_id:
-            coll = CollectionPath.parse(f"/{collection_id}")
+        if target is not None and target.collection_id:
+            coll = CollectionPath(path=f"/{target.collection_id}")
             return await self.ctx.store.collection_exists(coll)
         if target_href in ("/", "/principals/"):
             return True
@@ -90,8 +94,7 @@ class AclHandler:
         self,
         request: web.Request,
         target_href: str,
-        collection_id: str,
-        resource_id: str,
+        target: RequestTarget | None,
     ) -> None:
         """Enforce WRITE_ACL before checking existence so denied callers cannot probe."""
         await check_privileges(
@@ -99,24 +102,30 @@ class AclHandler:
             self.ctx,
             [(target_href, PropertyTag(DAV, DavPrivilege.WRITE_ACL))],
         )
-        if not await self._target_exists(target_href, collection_id, resource_id):
+        if not await self._target_exists(target_href, target):
             raise DavHttpError(404, "Target resource not found")
 
     async def handle_acl(self, request: web.Request) -> web.Response:
         """Handle RFC 3744 §8.1 ACL request to atomically replace mutable ACEs."""
-        collection_id = request.match_info.get("collection_id", "")
-        resource_id = request.match_info.get("resource_id", "")
+        target = request.get(REQUEST_TARGET_KEY)
         target_href = canonical_target_href(request)
-        lock_target: CollectionPath | str = (
-            CollectionPath.parse(f"/{collection_id}") if collection_id else target_href
-        )
+        if target is not None and target.resource_id:
+            store_key: CollectionPath | ResourcePath | str = ResourcePath(
+                path=f"/{target.collection_id}/{target.resource_id}"
+            )
+            lock_target: CollectionPath | str = store_key.collection_path
+        elif target is not None and target.collection_id:
+            coll = CollectionPath(path=f"/{target.collection_id}")
+            store_key = coll
+            lock_target = coll
+        else:
+            store_key = target_href
+            lock_target = target_href
         # Pre-check before buffering so 403/404 rejections read zero body bytes.
-        await self._check_acl_state(request, target_href, collection_id, resource_id)
+        await self._check_acl_state(request, target_href, target)
         body_bytes = await request.read()
         async with self.ctx.locks.lock(lock_target):
-            await self._check_acl_state(
-                request, target_href, collection_id, resource_id
-            )
+            await self._check_acl_state(request, target_href, target)
             try:
                 submitted = parse_acl_request(body_bytes)
             except ValueError as err:
@@ -128,10 +137,8 @@ class AclHandler:
             except AclPreconditionError as err:
                 return dav_error_response(DAV, err.condition)
 
-            immutable = _extract_immutable_aces(
-                await self.ctx.store.get_acl(target_href)
-            )
+            immutable = _extract_immutable_aces(await self.ctx.store.get_acl(store_key))
             await self.ctx.store.set_acl(
-                target_href, serialize_acl([*submitted, *immutable])
+                store_key, serialize_acl([*submitted, *immutable])
             )
             return web.Response(status=200)

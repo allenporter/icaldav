@@ -14,10 +14,17 @@ from icaldav.server.access import (
     current_user,
     filter_hrefs_by_privileges,
 )
+from icaldav.server.collections import (
+    check_bind_on_parent,
+    copymove_auth_and_lock_scopes,
+    has_child_collections,
+    is_valid_copymove_dest,
+)
 from icaldav.server.context import ServerContext
 from icaldav.server.http import (
     DavHttpError,
     evaluate_collection_preconditions,
+    parent_collection,
     parse_collection_segments,
     parse_depth_header,
     parse_overwrite_header,
@@ -75,15 +82,22 @@ def _parse_copymove_destination(request: web.Request) -> tuple[list[str], bool]:
 async def _check_copymove_dest_privileges(
     ctx: ServerContext,
     request: web.Request,
+    dst_parent: CollectionPath,
     dst_href: str,
     *,
     exists: bool,
     is_move: bool,
-) -> None:
-    """Enforce RFC 3744 Appendix B destination privileges on top-level/mapped targets."""
-    if is_move or not exists:
-        await check_privileges(request, ctx, [("/", _BIND_PRIV)])
-        return
+) -> CollectionKind | None:
+    """Enforce RFC 3744 Appendix B destination privileges for COPY and MOVE."""
+    if is_move:
+        parent_kind = await check_bind_on_parent(request, ctx, dst_parent)
+        if exists:
+            await check_privileges(
+                request, ctx, [(collection_href(dst_parent), _UNBIND_PRIV)]
+            )
+        return parent_kind
+    if not exists:
+        return await check_bind_on_parent(request, ctx, dst_parent)
     try:
         await check_privileges(
             request,
@@ -93,10 +107,11 @@ async def _check_copymove_dest_privileges(
                 (dst_href, _WRITE_PROPS_PRIV),
             ],
         )
+        return await ctx.store.get_collection_kind(dst_parent)
     except DavHttpError:
         # Report BIND denial when lacking both BIND and write so callers cannot
         # distinguish an existing destination collection from an unmapped URL.
-        await check_privileges(request, ctx, [("/", _BIND_PRIV)])
+        await check_bind_on_parent(request, ctx, dst_parent)
         raise
 
 
@@ -114,6 +129,7 @@ async def _is_reserved_target_mapped(
 async def _reject_reserved_destination(
     ctx: ServerContext,
     request: web.Request,
+    src_parent: CollectionPath,
     src_href: str,
     src_kind: CollectionKind,
     dest_segments: list[str],
@@ -128,9 +144,19 @@ async def _reject_reserved_destination(
         else f"/{'/'.join(dest_segments)}/"
     )
     await _check_copymove_dest_privileges(
-        ctx, request, target_href, exists=mapped, is_move=is_move
+        ctx,
+        request,
+        CollectionPath(path="/"),
+        target_href,
+        exists=mapped,
+        is_move=is_move,
     )
-    await evaluate_if_header(request, ctx, src_href, authorized_paths=(src_href, "/"))
+    await evaluate_if_header(
+        request,
+        ctx,
+        src_href,
+        authorized_paths=(src_href, collection_href(src_parent)),
+    )
     if mapped and not overwrite:
         raise DavHttpError(
             412,
@@ -147,83 +173,29 @@ async def _reject_reserved_destination(
     )
 
 
-async def _reject_nested_under_collection(
+async def _reject_invalid_destination(
     ctx: ServerContext,
     request: web.Request,
     src_coll: CollectionPath,
+    src_parent: CollectionPath,
     src_kind: CollectionKind,
+    src_segments: list[str],
     dest_segments: list[str],
     overwrite: bool,
     *,
     is_move: bool,
 ) -> NoReturn:
     src_href = collection_href(src_coll)
-    # Check DAV:bind on '/' before probing parent_coll so unauthorized callers
-    # cannot distinguish existing private top-level collections from missing ones.
-    await check_privileges(request, ctx, [("/", _BIND_PRIV)])
-    parent_coll = CollectionPath(path=f"/{dest_segments[0]}")
-    if not await ctx.store.collection_exists(parent_coll):
-        await evaluate_if_header(
-            request, ctx, src_href, authorized_paths=(src_href, "/")
-        )
-        if src_kind == CollectionKind.CALENDAR:
-            raise _calendar_location_not_ok_error()
-        raise DavHttpError(
-            409, "Conflict: Destination intermediate collection does not exist"
-        )
-    parent_href = collection_href(parent_coll)
-    await check_privileges(request, ctx, [(parent_href, _BIND_PRIV)])
-    auth_paths = (src_href, parent_href, "/") if is_move else (src_href, parent_href)
-    await evaluate_if_header(request, ctx, src_href, authorized_paths=auth_paths)
-    if dest_segments[0] == src_coll.canonical.lstrip("/"):
-        raise _collection_location_error(
-            src_kind, "Forbidden: Cannot copy or move collection into descendant"
-        )
-    if (
-        len(dest_segments) == 2
-        and await ctx.store.get_resource(
-            ResourcePath(path=f"/{dest_segments[0]}/{dest_segments[1]}")
-        )
-        is not None
-        and not overwrite
-    ):
-        raise DavHttpError(
-            412,
-            "Precondition Failed: Destination already exists and Overwrite is F",
-        )
-    if (
-        len(dest_segments) >= 3
-        and src_kind == CollectionKind.COLLECTION
-        and await ctx.store.get_resource(
-            ResourcePath(path=f"/{dest_segments[0]}/{dest_segments[1]}")
-        )
-        is None
-    ):
-        raise DavHttpError(
-            409, "Conflict: Destination intermediate collection does not exist"
-        )
-    raise _collection_location_error(
-        src_kind, "Forbidden: Parent collection cannot accept collection members"
-    )
-
-
-async def _reject_non_top_level_destination(
-    ctx: ServerContext,
-    request: web.Request,
-    src_coll: CollectionPath,
-    src_kind: CollectionKind,
-    dest_segments: list[str],
-    overwrite: bool,
-    *,
-    is_move: bool,
-) -> NoReturn:
-    src_href = collection_href(src_coll)
+    src_parent_href = collection_href(src_parent)
     if not dest_segments:
         await _check_copymove_dest_privileges(
-            ctx, request, "/", exists=True, is_move=is_move
+            ctx, request, CollectionPath(path="/"), "/", exists=True, is_move=is_move
         )
         await evaluate_if_header(
-            request, ctx, src_href, authorized_paths=(src_href, "/")
+            request,
+            ctx,
+            src_href,
+            authorized_paths=(src_href, src_parent_href),
         )
         if not overwrite:
             raise DavHttpError(
@@ -235,10 +207,46 @@ async def _reject_non_top_level_destination(
         )
     if dest_segments[0] in ("principals", ".well-known"):
         await _reject_reserved_destination(
-            ctx, request, src_href, src_kind, dest_segments, overwrite, is_move=is_move
+            ctx,
+            request,
+            src_parent,
+            src_href,
+            src_kind,
+            dest_segments,
+            overwrite,
+            is_move=is_move,
         )
-    await _reject_nested_under_collection(
-        ctx, request, src_coll, src_kind, dest_segments, overwrite, is_move=is_move
+    dst_coll = CollectionPath(path=f"/{'/'.join(dest_segments)}")
+    dst_parent = parent_collection(dst_coll)
+    parent_kind = await check_bind_on_parent(request, ctx, dst_parent)
+    auth_paths = (
+        (src_href, collection_href(dst_parent), src_parent_href)
+        if parent_kind is not None
+        else (src_href, src_parent_href)
+    )
+    await evaluate_if_header(request, ctx, src_href, authorized_paths=auth_paths)
+    if dest_segments[: len(src_segments)] == src_segments:
+        raise _collection_location_error(
+            src_kind, "Forbidden: Cannot copy or move collection into descendant"
+        )
+    if parent_kind is None:
+        if src_kind == CollectionKind.CALENDAR:
+            raise _calendar_location_not_ok_error()
+        raise DavHttpError(
+            409, "Conflict: Destination intermediate collection does not exist"
+        )
+    if (
+        parent_kind == CollectionKind.CALENDAR
+        and await ctx.store.get_resource(ResourcePath(path=dst_coll.canonical))
+        is not None
+        and not overwrite
+    ):
+        raise DavHttpError(
+            412,
+            "Precondition Failed: Destination already exists and Overwrite is F",
+        )
+    raise _collection_location_error(
+        src_kind, "Forbidden: Parent collection cannot accept collection members"
     )
 
 
@@ -326,11 +334,13 @@ async def _collect_descendant_errors(
     return list(errors.values())
 
 
-async def _execute_copymove_top_level(
+async def _execute_copymove_leaf(
     ctx: ServerContext,
     request: web.Request,
     src_coll: CollectionPath,
+    src_parent: CollectionPath,
     dst_coll: CollectionPath,
+    dst_parent: CollectionPath,
     *,
     depth: str,
     overwrite: bool,
@@ -340,12 +350,15 @@ async def _execute_copymove_top_level(
     dst_href = collection_href(dst_coll)
     dst_exists = await ctx.store.collection_exists(dst_coll)
     await _check_copymove_dest_privileges(
-        ctx, request, dst_href, exists=dst_exists, is_move=is_move
+        ctx, request, dst_parent, dst_href, exists=dst_exists, is_move=is_move
     )
-    auth_paths = (
-        (src_href, dst_href, "/")
-        if (is_move or not dst_exists)
-        else (src_href, dst_href)
+    auth_paths, scope_paths = copymove_auth_and_lock_scopes(
+        src_coll,
+        src_parent,
+        dst_coll,
+        dst_parent,
+        dst_exists=dst_exists,
+        is_move=is_move,
     )
     parsed_if = await evaluate_if_header(
         request, ctx, src_href, authorized_paths=auth_paths
@@ -355,6 +368,16 @@ async def _execute_copymove_top_level(
             412,
             "Precondition Failed: Destination collection exists and Overwrite is F",
         )
+    if await has_child_collections(ctx.store, src_coll):
+        raise DavHttpError(
+            403,
+            "Forbidden: Cannot copy or move collection with child collections",
+        )
+    if dst_exists and await has_child_collections(ctx.store, dst_coll):
+        raise DavHttpError(
+            403,
+            "Forbidden: Cannot overwrite collection with child collections",
+        )
     await evaluate_collection_preconditions(
         request,
         ctx.store,
@@ -362,12 +385,6 @@ async def _execute_copymove_top_level(
         exists=True,
         check_member_etags=(is_move or depth == "infinity"),
     )
-    if is_move:
-        scope_paths: tuple[str, ...] = ("/", src_coll.canonical, dst_coll.canonical)
-    elif dst_exists:
-        scope_paths = (dst_coll.canonical,)
-    else:
-        scope_paths = ("/", dst_coll.canonical)
     required_locks = await collect_locks_for_paths(ctx.store, scope_paths)
     enforce_write_locks(request, required_locks, parsed_if)
 
@@ -395,39 +412,58 @@ async def _execute_copymove_top_level(
     return web.Response(status=204 if overwritten else 201)
 
 
+def _initial_copymove_checks(
+    src_href: str,
+    src_parent: CollectionPath,
+    dest_segments: list[str],
+    *,
+    is_move: bool,
+) -> list[tuple[str, PropertyTag]]:
+    if not is_move:
+        return [(src_href, _READ_PRIV)]
+    src_parent_href = collection_href(src_parent)
+    if dest_segments and dest_segments[0] not in ("principals", ".well-known"):
+        dst_parent = parent_collection(
+            CollectionPath(path=f"/{'/'.join(dest_segments)}")
+        )
+        if dst_parent == src_parent:
+            return [(src_parent_href, _UNBIND_PRIV), (src_parent_href, _BIND_PRIV)]
+    return [(src_parent_href, _UNBIND_PRIV)]
+
+
 async def handle_collection_copymove(
     ctx: ServerContext, request: web.Request, *, is_move: bool
 ) -> web.Response:
     """Execute a collection COPY or MOVE request with locking, ACL, and precondition checks."""
     src_segments = parse_collection_segments(request.raw_path)
-    if src_segments is None or len(src_segments) != 1:
+    if not src_segments or src_segments[0] in ("principals", ".well-known"):
         raise DavHttpError(400, "Bad Request: Invalid collection path")
-    src_coll = CollectionPath(path=f"/{src_segments[0]}")
+    src_coll = CollectionPath(path=f"/{'/'.join(src_segments)}")
+    src_parent = parent_collection(src_coll)
     src_href = collection_href(src_coll)
-    initial_checks = (
-        [("/", _UNBIND_PRIV), ("/", _BIND_PRIV)]
-        if is_move
-        else [(src_href, _READ_PRIV)]
-    )
-    await check_privileges(request, ctx, initial_checks)
-
     allowed_depths = _DEPTH_INFINITY_ONLY if is_move else _DEPTH_COPY_ALLOWED
     depth = parse_depth_header(request, default="infinity", allowed=allowed_depths)
     dest_segments, overwrite = _parse_copymove_destination(request)
+    initial_checks = _initial_copymove_checks(
+        src_href, src_parent, dest_segments, is_move=is_move
+    )
+    await check_privileges(request, ctx, initial_checks)
 
-    lock_targets = [src_coll]
-    if len(dest_segments) == 1 and dest_segments[0] not in (
-        "principals",
-        ".well-known",
-    ):
-        lock_targets.append(CollectionPath(path=f"/{dest_segments[0]}"))
+    dest_pair: tuple[CollectionPath, CollectionPath] | None = None
+    lock_targets = [src_parent, src_coll]
+    if dest_segments and dest_segments[0] not in ("principals", ".well-known"):
+        candidate_dst = CollectionPath(path=f"/{'/'.join(dest_segments)}")
+        candidate_parent = parent_collection(candidate_dst)
+        dest_pair = (candidate_dst, candidate_parent)
+        lock_targets.extend([candidate_parent, candidate_dst])
 
     async with ctx.locks.lock(*lock_targets):
         async with ctx.store.transaction(write=True):
             await check_privileges(request, ctx, initial_checks)
             src_kind = await ctx.store.get_collection_kind(src_coll)
             if src_kind is None:
-                src_auth = (src_href, "/") if is_move else (src_href,)
+                src_parent_href = collection_href(src_parent)
+                src_auth = (src_href, src_parent_href) if is_move else (src_href,)
                 await evaluate_if_header(
                     request, ctx, src_href, authorized_paths=src_auth
                 )
@@ -436,25 +472,28 @@ async def handle_collection_copymove(
                 raise DavHttpError(
                     403, "Forbidden: Source and destination are identical"
                 )
-            if len(dest_segments) != 1 or dest_segments[0] in (
-                "principals",
-                ".well-known",
+            if dest_pair is None or not await is_valid_copymove_dest(
+                ctx.store, src_segments, dest_segments, dest_pair[1]
             ):
-                await _reject_non_top_level_destination(
+                await _reject_invalid_destination(
                     ctx,
                     request,
                     src_coll,
+                    src_parent,
                     src_kind,
+                    src_segments,
                     dest_segments,
                     overwrite,
                     is_move=is_move,
                 )
-            dst_coll = CollectionPath(path=f"/{dest_segments[0]}")
-            return await _execute_copymove_top_level(
+            dst_coll, dst_parent = dest_pair
+            return await _execute_copymove_leaf(
                 ctx,
                 request,
                 src_coll,
+                src_parent,
                 dst_coll,
+                dst_parent,
                 depth=depth,
                 overwrite=overwrite,
                 is_move=is_move,

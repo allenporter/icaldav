@@ -14,7 +14,12 @@ from icaldav.server.router import create_app
 from icaldav.store.memory import MemoryStore
 from icaldav.store.principal import InMemoryPrincipalStore, PrincipalInfo
 from icaldav.store.sqlite import SQLiteStore
-from icaldav.store.types import CollectionPath, PropertyTag, ResourcePath
+from icaldav.store.types import (
+    CollectionKind,
+    CollectionPath,
+    PropertyTag,
+    ResourcePath,
+)
 from icaldav.xml.namespaces import CALDAV, DAV, DavPrivilege, qname
 
 from ..conftest import ClientFactory, ServerTestClient, StalledBodyFactory
@@ -433,7 +438,6 @@ async def test_mkcol_mapped_targets_return_405_with_allow(
         ("/a/b/c/d/", 409),
         ("/principals/nobody/sub", 409),
         ("/cal/sub", 403),
-        ("/plain/sub", 403),
         ("/cal/ev.ics/sub", 403),
         ("/principals/nobody", 403),
         ("/principals/user/sub", 403),
@@ -721,7 +725,6 @@ async def test_mkcalendar_three_segment_registered_principal_returns_405() -> No
         "/cal/sub",
         "/cal/sub/",
         "/cal/sub/nested/",
-        "/plain/sub",
         "/cal/ev.ics/sub",
         "/missing/sub",
         "/a/b/c/d/",
@@ -991,7 +994,7 @@ async def test_collection_copymove_header_and_destination_errors(
     [
         ("COPY", "/cal/", "/missing/sub/", "T", 403, True),
         ("COPY", "/ord/", "/missing/sub/", "T", 409, False),
-        ("MOVE", "/ord/", "/other/sub/", "T", 403, False),
+        ("MOVE", "/cal/", "/other_cal/sub/", "T", 403, True),
         ("COPY", "/ord/", "/cal/ev.ics", "F", 412, False),
     ],
 )
@@ -1006,8 +1009,8 @@ async def test_collection_copymove_non_top_level_locations(
 ) -> None:
     """Calendar destinations return location-ok; ordinary missing ancestors return 409; mapped leaf Overwrite:F returns 412."""
     assert (await client.request("MKCALENDAR", "/cal/")).status == 201
+    assert (await client.request("MKCALENDAR", "/other_cal/")).status == 201
     assert (await client.request("MKCOL", "/ord/")).status == 201
-    assert (await client.request("MKCOL", "/other/")).status == 201
     assert (
         await client.put("/cal/ev.ics", data=_SAMPLE_ICS, headers=_ICS_HEADERS)
     ).status == 201
@@ -1395,3 +1398,261 @@ async def test_collection_copy_raw_path_rejects_encoded_question_mark(
     status_line = raw_resp.split(b"\r\n", 1)[0].decode("ascii")
     assert " 400 " in status_line, status_line
     assert b"cache-control: no-store" in raw_resp.lower()
+
+
+async def test_mkcol_and_mkcalendar_nested_under_ordinary_collections(
+    client: ServerTestClient,
+) -> None:
+    """Ordinary collections allow nested MKCOL/MKCALENDAR; calendar ancestors reject nesting at any depth."""
+    assert (await client.request("MKCOL", "/calendars/")).status == 201
+    assert (await client.request("MKCOL", "/calendars/alice/")).status == 201
+    assert (await client.request("MKCALENDAR", "/calendars/alice/work/")).status == 201
+    assert (await client.request("MKCOL", "/ord/")).status == 201
+    assert (await client.request("MKCALENDAR", "/ord/cal/")).status == 201
+
+    assert (await client.request("MKCOL", "/ord/cal/sub/")).status == 403
+    mkcal_under_cal = await client.request("MKCALENDAR", "/ord/cal/sub/")
+    assert mkcal_under_cal.status == 403
+    assert (
+        ET.fromstring(await mkcal_under_cal.read()).find(
+            qname(CALDAV, "calendar-collection-location-ok")
+        )
+        is not None
+    )
+    assert (await client.request("MKCOL", "/ord/cal/sub/nested/")).status == 409
+    assert (await client.request("MKCALENDAR", "/ord/cal/sub/nested/")).status == 403
+
+
+async def test_delegated_bind_and_unbind_on_nested_calendar_homes() -> None:
+    """Bob with BIND/UNBIND only on /calendars/bob/ manages his home without leaking /calendars/alice/."""
+    store = MemoryStore()
+    p_store = InMemoryPrincipalStore(
+        principals=[
+            PrincipalInfo(
+                user_id="alice",
+                principal_path="/principals/alice/",
+                calendar_home_path="/calendars/alice/",
+                email="mailto:alice@example.com",
+            ),
+            PrincipalInfo(
+                user_id="bob",
+                principal_path="/principals/bob/",
+                calendar_home_path="/calendars/bob/",
+                email="mailto:bob@example.com",
+            ),
+        ]
+    )
+    await store.create_collection("/calendars", kind=CollectionKind.COLLECTION)
+    await store.create_collection("/calendars/alice", kind=CollectionKind.COLLECTION)
+    await store.create_collection("/calendars/alice/dst")
+    await store.create_collection("/calendars/bob", kind=CollectionKind.COLLECTION)
+    bob_bind_unbind = serialize_acl(
+        [
+            AccessControlEntry(
+                principal_href="/principals/bob/",
+                grant=(
+                    PropertyTag(DAV, DavPrivilege.BIND),
+                    PropertyTag(DAV, DavPrivilege.UNBIND),
+                ),
+            )
+        ]
+    )
+    bob_bind_only = serialize_acl(
+        [
+            AccessControlEntry(
+                principal_href="/principals/bob/",
+                grant=(PropertyTag(DAV, DavPrivilege.BIND),),
+            )
+        ]
+    )
+    await store.set_acl("/calendars/bob/", bob_bind_unbind)
+    bob_app = create_app(
+        store,
+        principal_store=p_store,
+        default_user="bob",
+        owner_href="/principals/alice/",
+    )
+    try:
+        async with TestClient(TestServer(bob_app)) as bob:
+            assert (await bob.request("MKCOL", "/calendars/bob/proj/")).status == 201
+            assert (
+                await bob.request("MKCALENDAR", "/calendars/bob/work/")
+            ).status == 201
+            assert (
+                await bob.request("MKCALENDAR", "/calendars/bob/src/")
+            ).status == 201
+
+            # Denied probes on /calendars/alice/ and /calendars/missing/ match byte-for-byte.
+            alice_probe = await bob.request("MKCALENDAR", "/calendars/alice/x/")
+            miss_probe = await bob.request("MKCALENDAR", "/calendars/missing/x/")
+            alice_body = await alice_probe.read()
+            miss_body = await miss_probe.read()
+            assert alice_probe.status == miss_probe.status == 403
+            assert alice_body == miss_body
+            assert ET.fromstring(alice_body).findtext(f".//{qname(DAV, 'href')}") == "/"
+
+            # Granting BIND without UNBIND on /calendars/alice/ must still block MOVE overwrite.
+            await store.set_acl("/calendars/alice/", bob_bind_only)
+            denied_move = await bob.request(
+                "MOVE",
+                "/calendars/bob/src/",
+                headers={"Destination": "/calendars/alice/dst/", "Overwrite": "T"},
+            )
+            assert denied_move.status == 403
+            denied_body = await denied_move.read()
+            assert (
+                ET.fromstring(denied_body).find(f".//{qname(DAV, 'unbind')}")
+                is not None
+            )
+            assert await store.collection_exists("/calendars/bob/src") is True
+            assert await store.collection_exists("/calendars/alice/dst") is True
+
+            assert (await bob.delete("/calendars/bob/work/")).status == 204
+            assert await store.collection_exists("/calendars/bob/work") is False
+    finally:
+        await p_store.close()
+        await store.close()
+
+
+async def test_nested_mkcol_under_resource_does_not_leak_resource_existence() -> None:
+    """Caller with BIND on '/' only cannot probe resources in /calendars/alice/work/ via MKCOL."""
+    store = MemoryStore()
+    p_store = InMemoryPrincipalStore(
+        principals=[
+            PrincipalInfo(
+                user_id="alice",
+                principal_path="/principals/alice/",
+                calendar_home_path="/calendars/alice/",
+                email="mailto:alice@example.com",
+            ),
+            PrincipalInfo(
+                user_id="bob",
+                principal_path="/principals/bob/",
+                calendar_home_path="/calendars/bob/",
+                email="mailto:bob@example.com",
+            ),
+        ]
+    )
+    await store.create_collection("/calendars", kind=CollectionKind.COLLECTION)
+    await store.create_collection("/calendars/alice", kind=CollectionKind.COLLECTION)
+    await store.create_collection("/calendars/alice/work")
+    await store.set_acl(
+        "/",
+        serialize_acl(
+            [
+                AccessControlEntry(
+                    principal_href="/principals/bob/",
+                    grant=(PropertyTag(DAV, DavPrivilege.BIND),),
+                )
+            ]
+        ),
+    )
+    alice_app = create_app(
+        store,
+        principal_store=p_store,
+        default_user="alice",
+        owner_href="/principals/alice/",
+    )
+    bob_app = create_app(
+        store,
+        principal_store=p_store,
+        default_user="bob",
+        owner_href="/principals/alice/",
+    )
+    try:
+        async with TestClient(TestServer(alice_app)) as alice:
+            assert (
+                await alice.put(
+                    "/calendars/alice/work/ev.ics",
+                    data=_SAMPLE_ICS,
+                    headers=_ICS_HEADERS,
+                )
+            ).status == 201
+        async with TestClient(TestServer(bob_app)) as bob:
+            existing_res = await bob.request(
+                "MKCOL", "/calendars/alice/work/ev.ics/sub"
+            )
+            missing_res = await bob.request(
+                "MKCOL", "/calendars/alice/work/missing/sub"
+            )
+            existing_body = await existing_res.read()
+            missing_body = await missing_res.read()
+            assert existing_res.status == missing_res.status == 403
+            assert existing_body == missing_body
+            assert (
+                ET.fromstring(existing_body).findtext(f".//{qname(DAV, 'href')}")
+                == "/calendars/alice/work/"
+            )
+    finally:
+        await p_store.close()
+        await store.close()
+
+
+async def test_nested_collection_delete_cascade_and_descendant_etag_precondition(
+    store: MemoryStore,
+    client: ServerTestClient,
+) -> None:
+    """DELETE /calendars/ enforces descendant member ETags and cascades across nested subtrees."""
+    assert (await client.request("MKCOL", "/calendars/")).status == 201
+    assert (await client.request("MKCOL", "/calendars/alice/")).status == 201
+    assert (await client.request("MKCALENDAR", "/calendars/alice/work/")).status == 201
+    put_resp = await client.put(
+        "/calendars/alice/work/ev.ics", data=_SAMPLE_ICS, headers=_ICS_HEADERS
+    )
+    assert put_resp.status == 201
+    ev_etag = put_resp.headers["ETag"]
+
+    blocked = await client.delete("/calendars/", headers={"If-None-Match": ev_etag})
+    assert blocked.status == 412
+    assert await store.collection_exists("/calendars/alice/work") is True
+
+    assert (await client.delete("/calendars/")).status == 204
+    assert await store.collection_exists("/calendars") is False
+    assert await store.collection_exists("/calendars/alice") is False
+    assert await store.collection_exists("/calendars/alice/work") is False
+    assert await store.get_resource("/calendars/alice/work/ev.ics") is None
+
+
+async def test_nested_collection_copymove_leaf_and_non_leaf_errors(
+    client: ServerTestClient,
+) -> None:
+    """Leaf nested collections COPY/MOVE cleanly; non-leaf and ancestor/descendant transfers return 403."""
+    assert (await client.request("MKCOL", "/ord/")).status == 201
+    assert (await client.request("MKCOL", "/other/")).status == 201
+    assert (
+        await client.request("MOVE", "/ord/", headers={"Destination": "/other/sub/"})
+    ).status == 201
+
+    assert (await client.request("MKCOL", "/calendars/")).status == 201
+    assert (await client.request("MKCOL", "/calendars/alice/")).status == 201
+    assert (await client.request("MKCALENDAR", "/calendars/alice/work/")).status == 201
+    assert (
+        await client.request(
+            "COPY",
+            "/calendars/alice/work/",
+            headers={"Destination": "/calendars/alice/backup/"},
+        )
+    ).status == 201
+    assert (
+        await client.request(
+            "MOVE",
+            "/calendars/alice/backup/",
+            headers={"Destination": "/calendars/alice/archive/"},
+        )
+    ).status == 201
+
+    assert (
+        await client.request(
+            "COPY", "/calendars/alice/", headers={"Destination": "/flat-copy/"}
+        )
+    ).status == 403
+    assert (
+        await client.request(
+            "MOVE", "/other/sub/", headers={"Destination": "/calendars/alice/"}
+        )
+    ).status == 403
+    assert (
+        await client.request(
+            "MOVE", "/other/", headers={"Destination": "/other/nested/"}
+        )
+    ).status == 403
