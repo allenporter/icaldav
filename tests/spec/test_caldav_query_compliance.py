@@ -1,4 +1,4 @@
-"""Live wire compliance suite for `I-QUERY-001` .. `I-QUERY-007` (RFC 4791 §7.1, §7.3, §7.5, §7.8–§7.9, §9.5, §9.7–§9.9; RFC 3744 §9.1).
+"""Live wire compliance suite for `I-QUERY-001` .. `I-QUERY-009` (RFC 4791 §7.1, §7.3, §7.5, §7.8–§7.9, §9.5, §9.7–§9.9; RFC 3744 §9.1).
 
 Runs clean-room RFC 4791 invariants against `CalDavRouter` over real HTTP via
 the zero-fixup `CalDavWireBridge` on both `memory` and `sqlite` backends.
@@ -2046,3 +2046,513 @@ async def test_i_query_007_timezone_query_acl_ordering_and_isolation(
         )
         == []
     )
+
+
+@pytest.mark.parametrize(
+    "filter_xml",
+    [
+        '<C:comp-filter name="VEVENT"/>',
+        '<C:comp-filter name="VCALENDAR"><C:comp-filter name="VCALENDAR"/></C:comp-filter>',
+        '<C:comp-filter name="VCALENDAR"><C:comp-filter name="VTODO"><C:comp-filter name="VEVENT"/></C:comp-filter></C:comp-filter>',
+        '<C:comp-filter name="VCALENDAR"><C:comp-filter name="VTODO"><C:comp-filter name="VEVENT"><C:is-not-defined/></C:comp-filter></C:comp-filter></C:comp-filter>',
+        '<C:comp-filter name="VCALENDAR"><C:comp-filter name="VALARM"/></C:comp-filter>',
+        '<C:comp-filter name="VCALENDAR"><C:comp-filter name="VJOURNAL"><C:comp-filter name="VALARM"/></C:comp-filter></C:comp-filter>',
+        '<C:comp-filter name="VCALENDAR"><C:comp-filter name="VEVENT"><C:comp-filter name="VFOO"><C:comp-filter name="VTODO"/></C:comp-filter></C:comp-filter></C:comp-filter>',
+        '<C:comp-filter name="VCALENDAR"><C:comp-filter name="VEVENT"><C:prop-filter name="SUMMARY"><C:time-range start="20260701T000000Z" end="20260801T000000Z"/></C:prop-filter></C:comp-filter></C:comp-filter>',
+        '<C:comp-filter name="VCALENDAR"><C:time-range start="20260701T000000Z" end="20260801T000000Z"/></C:comp-filter>',
+        '<C:comp-filter name="VCALENDAR"><C:comp-filter name="VTIMEZONE"><C:time-range start="20260701T000000Z" end="20260801T000000Z"/></C:comp-filter></C:comp-filter>',
+        '<C:comp-filter name="VCALENDAR"><C:comp-filter name="VTIMEZONE"><C:comp-filter name="STANDARD"><C:time-range start="20260701T000000Z" end="20260801T000000Z"/></C:comp-filter></C:comp-filter></C:comp-filter>',
+        '<C:comp-filter name="VCALENDAR"><C:comp-filter name="VTIMEZONE"><C:comp-filter name="DAYLIGHT"><C:time-range start="20260701T000000Z" end="20260801T000000Z"/></C:comp-filter></C:comp-filter></C:comp-filter>',
+    ],
+    ids=[
+        "non-vcalendar-root",
+        "nested-vcalendar",
+        "vevent-in-vtodo",
+        "vevent-is-not-defined-in-vtodo",
+        "valarm-in-vcalendar",
+        "valarm-in-vjournal",
+        "unknown-wrapper-nesting",
+        "time-range-on-summary",
+        "time-range-on-vcalendar",
+        "time-range-on-vtimezone",
+        "time-range-on-standard",
+        "time-range-on-daylight",
+    ],
+)
+async def test_i_query_008_invalid_filter_rejected_with_valid_filter(
+    bridge: CalDavWireBridge, filter_xml: str
+) -> None:
+    """I-QUERY-008: invalid component nesting, non-VCALENDAR roots, and invalid time-range targets return 403/409 <C:valid-filter/>."""
+    assert (await bridge.request("MKCALENDAR", "/work/")).status == 201
+    rep = await bridge.request(
+        "REPORT",
+        "/work/",
+        headers={"Depth": "1", "Content-Type": "application/xml"},
+        body=_build_calendar_query_body(filter_xml),
+    )
+    assert (
+        evaluate_raw(
+            "query_calendar_valid_filter_rules",
+            policy=ICALDAV_SERVER_POLICY,
+            operation={"kind": "invalid_filter"},
+            response={"status": rep.status, "body": rep.body},
+        )
+        == []
+    )
+
+
+async def test_i_query_008_depth_zero_precedence_and_x_supported_filter(
+    bridge: CalDavWireBridge,
+) -> None:
+    """I-QUERY-008: Depth:0 still validates filters; 404/ordinary-collection and X-* precedence hold."""
+    assert (await bridge.request("MKCALENDAR", "/work/")).status == 201
+    assert (await bridge.request("MKCOL", "/ordinary/")).status == 201
+    invalid_body = _build_calendar_query_body(
+        '<C:comp-filter name="VCALENDAR"><C:comp-filter name="VTODO">'
+        '<C:comp-filter name="VEVENT"/></C:comp-filter></C:comp-filter>'
+    )
+    depth0_rep = await bridge.request(
+        "REPORT",
+        "/work/",
+        headers={"Depth": "0", "Content-Type": "application/xml"},
+        body=invalid_body,
+    )
+    assert (
+        evaluate_raw(
+            "query_calendar_valid_filter_rules",
+            policy=ICALDAV_SERVER_POLICY,
+            operation={"kind": "invalid_filter"},
+            response={"status": depth0_rep.status, "body": depth0_rep.body},
+        )
+        == []
+    )
+    assert (
+        await bridge.request(
+            "REPORT",
+            "/missing/",
+            headers={"Depth": "1", "Content-Type": "application/xml"},
+            body=invalid_body,
+        )
+    ).status == 404
+    ordinary_rep = await bridge.request(
+        "REPORT",
+        "/ordinary/",
+        headers={"Depth": "1", "Content-Type": "application/xml"},
+        body=invalid_body,
+    )
+    assert ordinary_rep.status == 403
+    assert ET.fromstring(ordinary_rep.body).find("{DAV:}supported-report") is not None
+
+    for x_filter in (
+        '<C:comp-filter name="X-CUSTOM"/>',
+        '<C:comp-filter name="VCALENDAR"><C:comp-filter name="VEVENT">'
+        '<C:prop-filter name="X-DATE">'
+        '<C:time-range start="20260701T000000Z" end="20260801T000000Z"/>'
+        "</C:prop-filter></C:comp-filter></C:comp-filter>",
+    ):
+        x_rep = await bridge.request(
+            "REPORT",
+            "/work/",
+            headers={"Depth": "1", "Content-Type": "application/xml"},
+            body=_build_calendar_query_body(x_filter),
+        )
+        assert x_rep.status == 403
+        assert (
+            ET.fromstring(x_rep.body).find(
+                "{urn:ietf:params:xml:ns:caldav}supported-filter"
+            )
+            is not None
+        )
+
+
+async def test_i_query_008_valid_hierarchy_passing_control(
+    bridge: CalDavWireBridge,
+) -> None:
+    """I-QUERY-008 (passing control): valid VEVENT/VTODO/VJOURNAL/VFREEBUSY/VTIMEZONE hierarchies return 207."""
+    ev_with_alarm = (
+        b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Spec//EN\r\n"
+        b"BEGIN:VTIMEZONE\r\nTZID:UTC-Mock\r\n"
+        b"BEGIN:STANDARD\r\nDTSTART:19700101T000000\r\n"
+        b"TZOFFSETFROM:+0000\r\nTZOFFSETTO:+0000\r\nEND:STANDARD\r\n"
+        b"END:VTIMEZONE\r\n"
+        b"BEGIN:VEVENT\r\nUID:u-alarm\r\n"
+        b"DTSTART:20260715T100000Z\r\nDTEND:20260715T110000Z\r\n"
+        b"SUMMARY:Alarmed\r\n"
+        b"BEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER:-PT10M\r\nDESCRIPTION:Go\r\nEND:VALARM\r\n"
+        b"END:VEVENT\r\nEND:VCALENDAR\r\n"
+    )
+    todo_with_alarm = (
+        b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Spec//EN\r\n"
+        b"BEGIN:VTODO\r\nUID:u-todo-a\r\nSUMMARY:TodoAlarm\r\n"
+        b"BEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER:-PT5M\r\nDESCRIPTION:Do\r\nEND:VALARM\r\n"
+        b"END:VTODO\r\nEND:VCALENDAR\r\n"
+    )
+    assert (await bridge.request("MKCALENDAR", "/work/")).status == 201
+    assert (
+        await bridge.request(
+            "PUT", "/work/ev.ics", headers=ICS_HEADERS, body=ev_with_alarm
+        )
+    ).status == 201
+    assert (
+        await bridge.request(
+            "PUT", "/work/todo.ics", headers=ICS_HEADERS, body=todo_with_alarm
+        )
+    ).status == 201
+    for filter_xml, expected in (
+        (
+            '<C:comp-filter name="VCALENDAR"><C:comp-filter name="VEVENT">'
+            '<C:prop-filter name="DTSTART">'
+            '<C:time-range start="20260715T090000Z" end="20260715T110000Z"/>'
+            "</C:prop-filter>"
+            '<C:comp-filter name="VALARM"/>'
+            "</C:comp-filter></C:comp-filter>",
+            ["/work/ev.ics"],
+        ),
+        (
+            '<C:comp-filter name="VCALENDAR"><C:comp-filter name="VTODO">'
+            '<C:comp-filter name="VALARM"/></C:comp-filter></C:comp-filter>',
+            ["/work/todo.ics"],
+        ),
+        (
+            '<C:comp-filter name="VCALENDAR"><C:comp-filter name="VTIMEZONE">'
+            '<C:comp-filter name="STANDARD"/></C:comp-filter></C:comp-filter>',
+            ["/work/ev.ics"],
+        ),
+        (
+            '<C:comp-filter name="VCALENDAR"><C:comp-filter name="VFREEBUSY">'
+            '<C:time-range start="20260715T090000Z" end="20260715T110000Z"/>'
+            "</C:comp-filter></C:comp-filter>",
+            [],
+        ),
+    ):
+        rep = await bridge.request(
+            "REPORT",
+            "/work/",
+            headers={"Depth": "1", "Content-Type": "application/xml"},
+            body=_build_calendar_query_body(filter_xml),
+        )
+        assert (
+            evaluate_raw(
+                "query_calendar_valid_filter_rules",
+                policy=ICALDAV_SERVER_POLICY,
+                operation={"kind": "valid_filter", "expected_hrefs": expected},
+                response={
+                    "status": rep.status,
+                    "matched_hrefs": _extract_matched_hrefs(rep.body)
+                    if rep.status == 207
+                    else [],
+                },
+            )
+            == []
+        )
+
+
+def _calendar_query_propstat_entries(body: bytes) -> list[dict[str, object]]:
+    ms = parse_multistatus_verbatim(body)
+    entries: list[dict[str, object]] = []
+    for entry in ms.entries:
+        ok_props: dict[str, str] = {}
+        duplicate_ok_props: list[str] = []
+        not_found_props: list[str] = []
+        other_statuses: list[int | None] = []
+        for ps in entry.propstats:
+            code = parse_http_status_code(ps.status)
+            if code == 200:
+                for prop in ps.props:
+                    if prop.tag in ok_props:
+                        duplicate_ok_props.append(prop.tag)
+                    else:
+                        ok_props[prop.tag] = prop.text
+            elif code == 404:
+                for prop in ps.props:
+                    not_found_props.append(prop.tag)
+            else:
+                other_statuses.append(code)
+        entries.append(
+            {
+                "href": entry.href,
+                "ok_props": ok_props,
+                "duplicate_ok_props": duplicate_ok_props,
+                "not_found_props": not_found_props,
+                "other_propstat_statuses": other_statuses,
+                "direct_statuses": list(entry.statuses),
+            }
+        )
+    return entries
+
+
+def _build_props_query_body(props_xml: str, *, comp_name: str = "VEVENT") -> bytes:
+    return (
+        '<?xml version="1.0" encoding="utf-8"?>'
+        '<C:calendar-query xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav" '
+        'xmlns:X="urn:example">'
+        f"<D:prop>{props_xml}</D:prop>"
+        f'<C:filter><C:comp-filter name="VCALENDAR"><C:comp-filter name="{comp_name}"/>'
+        "</C:comp-filter></C:filter>"
+        "</C:calendar-query>"
+    ).encode()
+
+
+async def test_i_query_009_requested_live_dead_and_missing_props(
+    bridge: CalDavWireBridge,
+) -> None:
+    """I-QUERY-009: calendar-query returns live/dead props (200), missing props (404), and deduped tags."""
+    assert (await bridge.request("MKCALENDAR", "/work/")).status == 201
+    vtodo_ics = _make_component_ics("VTODO", "u-todo-p", "TodoProps")
+    vjournal_ics = _make_component_ics("VJOURNAL", "u-jour-p", "JournalProps")
+    for href, body in (
+        ("/work/ev.ics", _make_ics("u-prop", "Props")),
+        ("/work/todo.ics", vtodo_ics),
+        ("/work/journal.ics", vjournal_ics),
+    ):
+        assert (
+            await bridge.request("PUT", href, headers=ICS_HEADERS, body=body)
+        ).status == 201
+    get = await bridge.request("GET", "/work/ev.ics")
+    assert get.status == 200
+    etag = get.header("ETag")
+    assert etag is not None
+    patch = await bridge.request(
+        "PROPPATCH",
+        "/work/ev.ics",
+        headers={"Content-Type": "application/xml"},
+        body=(
+            b'<?xml version="1.0" encoding="utf-8"?>'
+            b'<D:propertyupdate xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav" '
+            b'xmlns:X="urn:example">'
+            b"<D:set><D:prop><X:color>blue</X:color>"
+            b"<C:calendar-data>SHADOWED</C:calendar-data></D:prop></D:set>"
+            b"</D:propertyupdate>"
+        ),
+    )
+    assert patch.status == 207
+
+    mixed_rep = await bridge.request(
+        "REPORT",
+        "/work/",
+        headers={"Depth": "1", "Content-Type": "application/xml"},
+        body=_build_props_query_body(
+            "<D:getetag/><D:getetag/><C:calendar-data/><X:color/>"
+            "<D:displayname/><X:missing/><X:missing/>"
+        ),
+    )
+    assert (
+        evaluate_raw(
+            "query_calendar_requested_props",
+            policy=ICALDAV_SERVER_POLICY,
+            operation={
+                "expected_href": "/work/ev.ics",
+                "expected_200_props": {
+                    DAV_GETETAG: etag,
+                    CALDAV_DATA: get.body.decode("utf-8").replace("\r\n", "\n"),
+                    "{urn:example}color": "blue",
+                },
+                "expected_404_props": ["{DAV:}displayname", "{urn:example}missing"],
+            },
+            response={
+                "status": mixed_rep.status,
+                "entries": _calendar_query_propstat_entries(mixed_rep.body)
+                if mixed_rep.status == 207
+                else [],
+            },
+        )
+        == []
+    )
+
+    missing_only_rep = await bridge.request(
+        "REPORT",
+        "/work/",
+        headers={"Depth": "1", "Content-Type": "application/xml"},
+        body=_build_props_query_body("<X:missing/>"),
+    )
+    assert (
+        evaluate_raw(
+            "query_calendar_requested_props",
+            policy=ICALDAV_SERVER_POLICY,
+            operation={
+                "expected_href": "/work/ev.ics",
+                "expected_200_props": {},
+                "expected_404_props": ["{urn:example}missing"],
+            },
+            response={
+                "status": missing_only_rep.status,
+                "entries": _calendar_query_propstat_entries(missing_only_rep.body)
+                if missing_only_rep.status == 207
+                else [],
+            },
+        )
+        == []
+    )
+
+    for comp_name, href in (
+        ("VTODO", "/work/todo.ics"),
+        ("VJOURNAL", "/work/journal.ics"),
+    ):
+        comp_get = await bridge.request("GET", href)
+        comp_etag = comp_get.header("ETag")
+        assert comp_get.status == 200 and comp_etag is not None
+        comp_rep = await bridge.request(
+            "REPORT",
+            "/work/",
+            headers={"Depth": "1", "Content-Type": "application/xml"},
+            body=_build_props_query_body(
+                "<D:getetag/><X:missing/>", comp_name=comp_name
+            ),
+        )
+        assert (
+            evaluate_raw(
+                "query_calendar_requested_props",
+                policy=ICALDAV_SERVER_POLICY,
+                operation={
+                    "expected_href": href,
+                    "expected_200_props": {DAV_GETETAG: comp_etag},
+                    "expected_404_props": ["{urn:example}missing"],
+                },
+                response={
+                    "status": comp_rep.status,
+                    "entries": _calendar_query_propstat_entries(comp_rep.body)
+                    if comp_rep.status == 207
+                    else [],
+                },
+            )
+            == []
+        )
+
+    live_rep = await bridge.request(
+        "REPORT",
+        "/work/",
+        headers={"Depth": "1", "Content-Type": "application/xml"},
+        body=_build_props_query_body(
+            "<D:getlastmodified/><D:resourcetype/><D:supported-report-set/>"
+            "<D:lockdiscovery/><D:owner/><D:current-user-privilege-set/>"
+        ),
+    )
+    assert live_rep.status == 207
+    live_entries = _calendar_query_propstat_entries(live_rep.body)
+    assert len(live_entries) == 1
+    assert live_entries[0]["not_found_props"] == []
+    live_ok = live_entries[0]["ok_props"]
+    assert isinstance(live_ok, dict)
+    assert set(live_ok) == {
+        "{DAV:}getlastmodified",
+        "{DAV:}resourcetype",
+        "{DAV:}supported-report-set",
+        "{DAV:}lockdiscovery",
+        "{DAV:}owner",
+        "{DAV:}current-user-privilege-set",
+    }
+
+
+async def test_i_query_009_acl_denied_and_mixed_child_allow(
+    multi_user_bridge: CalDavWireBridge,
+) -> None:
+    """I-QUERY-009 (security guard): DAV:acl denies anon/read-only/read-acl-only and filters mixed children."""
+    assert (
+        await multi_user_bridge.request(
+            "MKCALENDAR", "/aclq/", headers=user_headers("alice")
+        )
+    ).status == 201
+    for href, uid, summary in (
+        ("/aclq/pub.ics", "u-pub", "Public"),
+        ("/aclq/priv.ics", "u-priv", "Private"),
+    ):
+        assert (
+            await multi_user_bridge.request(
+                "PUT",
+                href,
+                headers={**ICS_HEADERS, **user_headers("alice")},
+                body=_make_ics(uid, summary),
+            )
+        ).status == 201
+    acl_query = _build_props_query_body("<D:acl/>")
+    anon_denied = await multi_user_bridge.request(
+        "REPORT",
+        "/aclq/",
+        headers={"Depth": "1", "Content-Type": "application/xml"},
+        body=acl_query,
+    )
+    assert anon_denied.status == 403
+    assert ET.fromstring(anon_denied.body).find("{DAV:}need-privileges") is not None
+
+    for privs in (("<D:read/>",), ("<D:read-acl/>",)):
+        grant = "".join(f"<D:privilege>{p}</D:privilege>" for p in privs)
+        acl_body = (
+            b'<?xml version="1.0" encoding="utf-8"?>'
+            b'<D:acl xmlns:D="DAV:">'
+            b"<D:ace><D:principal><D:href>/principals/alice/</D:href></D:principal>"
+            b"<D:grant><D:privilege><D:all/></D:privilege></D:grant></D:ace>"
+            b"<D:ace><D:principal><D:href>/principals/bob/</D:href></D:principal>"
+            + f"<D:grant>{grant}</D:grant></D:ace></D:acl>".encode()
+        )
+        assert (
+            await multi_user_bridge.request(
+                "ACL",
+                "/aclq/",
+                headers={"Content-Type": "application/xml", **user_headers("alice")},
+                body=acl_body,
+            )
+        ).status == 200
+        denied = await multi_user_bridge.request(
+            "REPORT",
+            "/aclq/",
+            headers={
+                "Depth": "1",
+                "Content-Type": "application/xml",
+                **user_headers("bob"),
+            },
+            body=acl_query,
+        )
+        assert denied.status == 403
+        assert ET.fromstring(denied.body).find("{DAV:}need-privileges") is not None
+        assert b"Private" not in denied.body
+        assert b"/aclq/priv.ics" not in denied.body
+
+    acl_both = (
+        b'<?xml version="1.0" encoding="utf-8"?>'
+        b'<D:acl xmlns:D="DAV:">'
+        b"<D:ace><D:principal><D:href>/principals/alice/</D:href></D:principal>"
+        b"<D:grant><D:privilege><D:all/></D:privilege></D:grant></D:ace>"
+        b"<D:ace><D:principal><D:href>/principals/bob/</D:href></D:principal>"
+        b"<D:grant><D:privilege><D:read/></D:privilege>"
+        b"<D:privilege><D:read-acl/></D:privilege></D:grant></D:ace></D:acl>"
+    )
+    acl_read_only = (
+        b'<?xml version="1.0" encoding="utf-8"?>'
+        b'<D:acl xmlns:D="DAV:">'
+        b"<D:ace><D:principal><D:href>/principals/alice/</D:href></D:principal>"
+        b"<D:grant><D:privilege><D:all/></D:privilege></D:grant></D:ace>"
+        b"<D:ace><D:principal><D:href>/principals/bob/</D:href></D:principal>"
+        b"<D:grant><D:privilege><D:read/></D:privilege></D:grant></D:ace></D:acl>"
+    )
+    for target, body in (
+        ("/aclq/", acl_both),
+        ("/aclq/pub.ics", acl_both),
+        ("/aclq/priv.ics", acl_read_only),
+    ):
+        assert (
+            await multi_user_bridge.request(
+                "ACL",
+                target,
+                headers={"Content-Type": "application/xml", **user_headers("alice")},
+                body=body,
+            )
+        ).status == 200
+    allowed = await multi_user_bridge.request(
+        "REPORT",
+        "/aclq/",
+        headers={
+            "Depth": "1",
+            "Content-Type": "application/xml",
+            **user_headers("bob"),
+        },
+        body=acl_query,
+    )
+    assert allowed.status == 207
+    assert b"Private" not in allowed.body
+    assert b"/aclq/priv.ics" not in allowed.body
+    allowed_entries = _calendar_query_propstat_entries(allowed.body)
+    assert [e["href"] for e in allowed_entries] == ["/aclq/pub.ics"]
+    assert allowed_entries[0]["not_found_props"] == []
+    allowed_ok = allowed_entries[0]["ok_props"]
+    assert isinstance(allowed_ok, dict)
+    assert list(allowed_ok) == ["{DAV:}acl"]

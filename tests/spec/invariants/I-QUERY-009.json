@@ -1,0 +1,306 @@
+{
+  "id": "I-QUERY-009",
+  "title": "calendar-query Requested WebDAV Properties and 404 Propstats",
+  "scope": "COLLECTION",
+  "authority": "MUST",
+  "citations": [
+    {
+      "rfc": 4791,
+      "section": "7.8",
+      "line_start": 1970,
+      "line_end": 1972,
+      "quote": "The response of this report will contain all the WebDAV properties and calendar object resource data specified in the request."
+    },
+    {
+      "rfc": 4791,
+      "section": "7.8",
+      "line_start": 1977,
+      "line_end": 1986,
+      "quote": "The format of this report is modeled on the PROPFIND method.  The request and response bodies of the CALDAV:calendar-query REPORT use XML elements that are also used by PROPFIND.  In particular, the request can include XML elements to request WebDAV properties to be returned.  When that occurs, the response should follow the same behavior as PROPFIND with respect to the DAV:multistatus response elements used to return specific property results.  For instance, a request to retrieve the value of a property that does not exist is an error and MUST be noted with a response XML element that contains a 404 (Not Found) status value."
+    },
+    {
+      "rfc": 4791,
+      "section": "7.8",
+      "line_start": 2004,
+      "line_end": 2008,
+      "quote": "The response body for a successful CALDAV:calendar-query REPORT request MUST contain a DAV:response element for each iCalendar object that matched the search filter.  Calendar data is being returned in the CALDAV:calendar-data XML element inside the DAV: propstat XML element."
+    }
+  ],
+  "statement": "For each matching calendar object resource, a CALDAV:calendar-query REPORT MUST return every requested live or dead WebDAV property (and CALDAV:calendar-data when requested) in a 200 OK <DAV:propstat>, MUST report every missing requested property in a 404 Not Found <DAV:propstat>, and MUST NOT emit unsolicited properties or duplicate property entries.",
+  "rationale": "Silently dropping requested properties or omitting 404 propstats breaks PROPFIND-compatible property discovery and leaves clients unable to distinguish unset properties from unsupported responses.",
+  "check": "query_calendar_requested_props",
+  "positive_examples": [
+    {
+      "name": "mixed-found-and-missing-props",
+      "operation": {
+        "expected_href": "/work/ev.ics",
+        "expected_200_props": {
+          "{DAV:}getetag": "\"abc\"",
+          "{urn:example}color": "blue"
+        },
+        "expected_404_props": ["{DAV:}displayname", "{urn:example}missing"]
+      },
+      "response": {
+        "status": 207,
+        "entries": [
+          {
+            "href": "/work/ev.ics",
+            "ok_props": {
+              "{DAV:}getetag": "\"abc\"",
+              "{urn:example}color": "blue"
+            },
+            "not_found_props": ["{DAV:}displayname", "{urn:example}missing"],
+            "other_propstat_statuses": [],
+            "direct_statuses": []
+          }
+        ]
+      }
+    },
+    {
+      "name": "only-missing-props-returns-404-propstat",
+      "operation": {
+        "expected_href": "/work/ev.ics",
+        "expected_200_props": {},
+        "expected_404_props": ["{urn:example}missing"]
+      },
+      "response": {
+        "status": 207,
+        "entries": [
+          {
+            "href": "/work/ev.ics",
+            "ok_props": {},
+            "not_found_props": ["{urn:example}missing"],
+            "other_propstat_statuses": [],
+            "direct_statuses": []
+          }
+        ]
+      }
+    },
+    {
+      "name": "found-props-only-omits-404-propstat",
+      "operation": {
+        "expected_href": "/work/ev.ics",
+        "expected_200_props": {
+          "{urn:ietf:params:xml:ns:caldav}calendar-data": "BEGIN:VCALENDAR\nEND:VCALENDAR\n"
+        },
+        "expected_404_props": []
+      },
+      "response": {
+        "status": 207,
+        "entries": [
+          {
+            "href": "/work/ev.ics",
+            "ok_props": {
+              "{urn:ietf:params:xml:ns:caldav}calendar-data": "BEGIN:VCALENDAR\nEND:VCALENDAR\n"
+            },
+            "not_found_props": [],
+            "other_propstat_statuses": [],
+            "direct_statuses": []
+          }
+        ]
+      }
+    }
+  ],
+  "negative_examples": [
+    {
+      "name": "missing-prop-silently-dropped",
+      "operation": {
+        "expected_href": "/work/ev.ics",
+        "expected_200_props": {
+          "{DAV:}getetag": "\"abc\""
+        },
+        "expected_404_props": ["{urn:example}missing"]
+      },
+      "response": {
+        "status": 207,
+        "entries": [
+          {
+            "href": "/work/ev.ics",
+            "ok_props": {
+              "{DAV:}getetag": "\"abc\""
+            },
+            "not_found_props": [],
+            "other_propstat_statuses": [],
+            "direct_statuses": []
+          }
+        ]
+      }
+    },
+    {
+      "name": "dead-prop-wrong-value",
+      "operation": {
+        "expected_href": "/work/ev.ics",
+        "expected_200_props": {
+          "{urn:example}color": "blue"
+        },
+        "expected_404_props": []
+      },
+      "response": {
+        "status": 207,
+        "entries": [
+          {
+            "href": "/work/ev.ics",
+            "ok_props": {
+              "{urn:example}color": "red"
+            },
+            "not_found_props": [],
+            "other_propstat_statuses": [],
+            "direct_statuses": []
+          }
+        ]
+      }
+    },
+    {
+      "name": "unsolicited-getetag-included",
+      "operation": {
+        "expected_href": "/work/ev.ics",
+        "expected_200_props": {
+          "{urn:example}color": "blue"
+        },
+        "expected_404_props": []
+      },
+      "response": {
+        "status": 207,
+        "entries": [
+          {
+            "href": "/work/ev.ics",
+            "ok_props": {
+              "{DAV:}getetag": "\"abc\"",
+              "{urn:example}color": "blue"
+            },
+            "not_found_props": [],
+            "other_propstat_statuses": [],
+            "direct_statuses": []
+          }
+        ]
+      }
+    },
+    {
+      "name": "missing-prop-reported-as-200",
+      "operation": {
+        "expected_href": "/work/ev.ics",
+        "expected_200_props": {},
+        "expected_404_props": ["{urn:example}missing"]
+      },
+      "response": {
+        "status": 207,
+        "entries": [
+          {
+            "href": "/work/ev.ics",
+            "ok_props": {
+              "{urn:example}missing": ""
+            },
+            "not_found_props": [],
+            "other_propstat_statuses": [],
+            "direct_statuses": []
+          }
+        ]
+      }
+    },
+    {
+      "name": "unexpected-direct-status",
+      "operation": {
+        "expected_href": "/work/ev.ics",
+        "expected_200_props": {},
+        "expected_404_props": ["{urn:example}missing"]
+      },
+      "response": {
+        "status": 207,
+        "entries": [
+          {
+            "href": "/work/ev.ics",
+            "ok_props": {},
+            "not_found_props": [],
+            "other_propstat_statuses": [],
+            "direct_statuses": ["HTTP/1.1 404 Not Found"]
+          }
+        ]
+      }
+    },
+    {
+      "name": "duplicate-200-prop",
+      "operation": {
+        "expected_href": "/work/ev.ics",
+        "expected_200_props": {
+          "{DAV:}getetag": "\"abc\""
+        },
+        "expected_404_props": []
+      },
+      "response": {
+        "status": 207,
+        "entries": [
+          {
+            "href": "/work/ev.ics",
+            "ok_props": {
+              "{DAV:}getetag": "\"abc\""
+            },
+            "duplicate_ok_props": ["{DAV:}getetag"],
+            "not_found_props": [],
+            "other_propstat_statuses": [],
+            "direct_statuses": []
+          }
+        ]
+      }
+    },
+    {
+      "name": "duplicate-404-prop",
+      "operation": {
+        "expected_href": "/work/ev.ics",
+        "expected_200_props": {},
+        "expected_404_props": ["{urn:example}missing"]
+      },
+      "response": {
+        "status": 207,
+        "entries": [
+          {
+            "href": "/work/ev.ics",
+            "ok_props": {},
+            "not_found_props": ["{urn:example}missing", "{urn:example}missing"],
+            "other_propstat_statuses": [],
+            "direct_statuses": []
+          }
+        ]
+      }
+    },
+    {
+      "name": "non-200-404-propstat-status",
+      "operation": {
+        "expected_href": "/work/ev.ics",
+        "expected_200_props": {},
+        "expected_404_props": []
+      },
+      "response": {
+        "status": 207,
+        "entries": [
+          {
+            "href": "/work/ev.ics",
+            "ok_props": {},
+            "not_found_props": [],
+            "other_propstat_statuses": [403],
+            "direct_statuses": []
+          }
+        ]
+      }
+    },
+    {
+      "name": "wrong-response-href",
+      "operation": {
+        "expected_href": "/work/ev.ics",
+        "expected_200_props": {},
+        "expected_404_props": []
+      },
+      "response": {
+        "status": 207,
+        "entries": [
+          {
+            "href": "/work/other.ics",
+            "ok_props": {},
+            "not_found_props": [],
+            "other_propstat_statuses": [],
+            "direct_statuses": []
+          }
+        ]
+      }
+    }
+  ]
+}

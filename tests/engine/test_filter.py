@@ -1649,3 +1649,234 @@ def test_prop_filter_time_range_does_not_match_absent_dtstamp() -> None:
         ],
     )
     assert matches_comp_filter(VEVENT_ICS, dtstamp_filter) is False
+
+
+@pytest.mark.parametrize(
+    "bad_filter",
+    [
+        CompFilter(name="VEVENT"),
+        CompFilter(name="VTODO", is_not_defined=True),
+        CompFilter(name="VUNKNOWN"),
+        CompFilter(name="VCALENDAR", comp_filters=[CompFilter(name="VCALENDAR")]),
+        CompFilter(
+            name="VCALENDAR",
+            comp_filters=[
+                CompFilter(name="VTODO", comp_filters=[CompFilter(name="VEVENT")])
+            ],
+        ),
+        CompFilter(
+            name="VCALENDAR",
+            comp_filters=[
+                CompFilter(
+                    name="VTODO",
+                    comp_filters=[CompFilter(name="VEVENT", is_not_defined=True)],
+                )
+            ],
+        ),
+        CompFilter(
+            name="VCALENDAR",
+            comp_filters=[
+                CompFilter(name="VEVENT", comp_filters=[CompFilter(name="VEVENT")])
+            ],
+        ),
+        CompFilter(name="VCALENDAR", comp_filters=[CompFilter(name="VALARM")]),
+        CompFilter(name="VCALENDAR", comp_filters=[CompFilter(name="STANDARD")]),
+        CompFilter(name="VCALENDAR", comp_filters=[CompFilter(name="DAYLIGHT")]),
+        CompFilter(
+            name="VCALENDAR",
+            comp_filters=[
+                CompFilter(name="VJOURNAL", comp_filters=[CompFilter(name="VALARM")])
+            ],
+        ),
+        CompFilter(
+            name="VCALENDAR",
+            comp_filters=[
+                CompFilter(name="VEVENT", comp_filters=[CompFilter(name="VTIMEZONE")])
+            ],
+        ),
+        CompFilter(
+            name="VCALENDAR",
+            comp_filters=[
+                CompFilter(
+                    name="VEVENT",
+                    comp_filters=[
+                        CompFilter(name="VFOO", comp_filters=[CompFilter(name="VTODO")])
+                    ],
+                )
+            ],
+        ),
+        CompFilter(name="VCALENDAR", comp_filters=[CompFilter(name="VFOO")]),
+    ],
+    ids=[
+        "root-vevent",
+        "root-vtodo-is-not-defined",
+        "root-unknown",
+        "vcalendar-in-vcalendar",
+        "vevent-in-vtodo",
+        "vevent-is-not-defined-in-vtodo",
+        "vevent-in-vevent",
+        "valarm-in-vcalendar",
+        "standard-in-vcalendar",
+        "daylight-in-vcalendar",
+        "valarm-in-vjournal",
+        "vtimezone-in-vevent",
+        "unknown-wrapper-in-vevent",
+        "unknown-in-vcalendar",
+    ],
+)
+def test_validate_comp_filter_rejects_invalid_nesting_and_root(
+    bad_filter: CompFilter,
+) -> None:
+    """RFC 4791 §7.8 / §9.7.1: invalid component nesting and non-VCALENDAR roots raise InvalidFilterError."""
+    with pytest.raises(InvalidFilterError):
+        validate_comp_filter(bad_filter)
+
+
+def test_validate_comp_filter_allows_valid_hierarchy_and_x_precedence() -> None:
+    """Valid RFC 5545 nesting and VCALENDAR is-not-defined pass; X-* still raises UnsupportedFilterError."""
+    tr = TimeRange(start="20260701T000000Z", end="20260801T000000Z")
+    validate_comp_filter(CompFilter(name="vcalendar", is_not_defined=True))
+    validate_comp_filter(
+        CompFilter(
+            name="VCALENDAR",
+            comp_filters=[
+                CompFilter(
+                    name="VEVENT",
+                    time_range=tr,
+                    comp_filters=[CompFilter(name="VALARM", time_range=tr)],
+                ),
+                CompFilter(
+                    name="VTODO",
+                    time_range=tr,
+                    comp_filters=[CompFilter(name="VALARM")],
+                ),
+                CompFilter(name="VJOURNAL", time_range=tr),
+                CompFilter(name="VFREEBUSY", time_range=tr),
+                CompFilter(
+                    name="VTIMEZONE",
+                    comp_filters=[
+                        CompFilter(name="STANDARD"),
+                        CompFilter(name="DAYLIGHT"),
+                    ],
+                ),
+            ],
+        )
+    )
+    with pytest.raises(UnsupportedFilterError):
+        validate_comp_filter(CompFilter(name="X-CUSTOM"))
+    with pytest.raises(UnsupportedFilterError):
+        validate_comp_filter(
+            CompFilter(
+                name="VCALENDAR",
+                comp_filters=[
+                    CompFilter(name="VJOURNAL", comp_filters=[CompFilter(name="X-SUB")])
+                ],
+            )
+        )
+    with pytest.raises(UnsupportedFilterError):
+        validate_comp_filter(
+            CompFilter(
+                name="VCALENDAR",
+                comp_filters=[
+                    CompFilter(
+                        name="VEVENT",
+                        prop_filters=[PropFilter(name="X-DATE", time_range=tr)],
+                    )
+                ],
+            )
+        )
+
+
+@pytest.mark.parametrize(
+    "prop_name", ["SUMMARY", "UID", "DESCRIPTION", "LOCATION", "STATUS", "DURATION"]
+)
+def test_validate_comp_filter_rejects_time_range_on_non_date_prop(
+    prop_name: str,
+) -> None:
+    """RFC 4791 §7.8 / §9.9: time-range on non-date properties raises InvalidFilterError."""
+    tr = TimeRange(start="20260701T000000Z", end="20260801T000000Z")
+    with pytest.raises(InvalidFilterError):
+        validate_comp_filter(
+            CompFilter(
+                name="VCALENDAR",
+                comp_filters=[
+                    CompFilter(
+                        name="VEVENT",
+                        prop_filters=[PropFilter(name=prop_name, time_range=tr)],
+                    )
+                ],
+            )
+        )
+
+
+@pytest.mark.parametrize(
+    "bad_filter",
+    [
+        CompFilter(
+            name="VCALENDAR",
+            time_range=TimeRange(start="20260701T000000Z", end="20260801T000000Z"),
+        ),
+        CompFilter(
+            name="VCALENDAR",
+            comp_filters=[
+                CompFilter(
+                    name="VTIMEZONE",
+                    time_range=TimeRange(
+                        start="20260701T000000Z", end="20260801T000000Z"
+                    ),
+                )
+            ],
+        ),
+        CompFilter(
+            name="VCALENDAR",
+            comp_filters=[
+                CompFilter(
+                    name="VTIMEZONE",
+                    comp_filters=[
+                        CompFilter(
+                            name="STANDARD",
+                            time_range=TimeRange(
+                                start="20260701T000000Z", end="20260801T000000Z"
+                            ),
+                        )
+                    ],
+                )
+            ],
+        ),
+    ],
+    ids=["vcalendar", "vtimezone", "standard"],
+)
+def test_validate_comp_filter_rejects_time_range_on_non_time_components(
+    bad_filter: CompFilter,
+) -> None:
+    """RFC 4791 §9.9: time-range on components without defined semantics raises InvalidFilterError."""
+    with pytest.raises(InvalidFilterError):
+        validate_comp_filter(bad_filter)
+
+
+@pytest.mark.parametrize(
+    "prop_name",
+    ["COMPLETED", "CREATED", "DTEND", "DTSTAMP", "DTSTART", "DUE", "LAST-MODIFIED"],
+)
+def test_validate_comp_filter_allows_time_range_on_rfc4791_props(
+    prop_name: str,
+) -> None:
+    """All seven RFC 4791 §9.9 date/date-time properties accept time-range."""
+    validate_comp_filter(
+        CompFilter(
+            name="VCALENDAR",
+            comp_filters=[
+                CompFilter(
+                    name="VEVENT",
+                    prop_filters=[
+                        PropFilter(
+                            name=prop_name,
+                            time_range=TimeRange(
+                                start="20260701T000000Z", end="20260801T000000Z"
+                            ),
+                        )
+                    ],
+                )
+            ],
+        )
+    )

@@ -1,0 +1,147 @@
+{
+  "id": "I-QUERY-008",
+  "title": "CALDAV:valid-filter Component Nesting, Root Scope, and time-range Target Validation",
+  "scope": "COLLECTION",
+  "authority": "MUST",
+  "citations": [
+    {
+      "rfc": 4791,
+      "section": "7.8",
+      "line_start": 2026,
+      "line_end": 2031,
+      "quote": "(CALDAV:valid-filter): The CALDAV:filter XML element (see Section 9.7) specified in the REPORT request MUST be valid.  For instance, a CALDAV:filter cannot nest a <C:comp name=\"VEVENT\"> element in a <C:comp name=\"VTODO\"> element, and a CALDAV:filter cannot nest a <C:time-range start=\"...\" end=\"...\"> element in a <C:prop name=\"SUMMARY\"> element."
+    },
+    {
+      "rfc": 4791,
+      "section": "9.7.1",
+      "line_start": 4753,
+      "line_end": 4757,
+      "quote": "The CALDAV:comp-filter XML element specifies a query targeted at the calendar object (i.e., VCALENDAR) or at a specific calendar component type (e.g., VEVENT).  The scope of the CALDAV:comp-filter XML element is the calendar object when used as a child of the CALDAV:filter XML element."
+    },
+    {
+      "rfc": 4791,
+      "section": "9.9",
+      "line_start": 5219,
+      "line_end": 5223,
+      "quote": "The calendar properties COMPLETED, CREATED, DTEND, DTSTAMP, DTSTART, DUE, and LAST-MODIFIED overlap a given time range if the following condition holds:\n\n    (start <= date-time) AND (end > date-time)"
+    },
+    {
+      "rfc": 4791,
+      "section": "9.9",
+      "line_start": 5231,
+      "line_end": 5232,
+      "quote": "The semantic of CALDAV:time-range is not defined for any other calendar components and properties."
+    }
+  ],
+  "statement": "A CALDAV:calendar-query REPORT MUST reject filters that violate CALDAV:valid-filter — including non-VCALENDAR top-level comp-filter elements, invalid nesting of standard RFC 5545 components (such as VEVENT inside VTODO, VALARM directly inside VCALENDAR, or arbitrary elements nested inside standard parents), or CALDAV:time-range applied to properties outside COMPLETED/CREATED/DTEND/DTSTAMP/DTSTART/DUE/LAST-MODIFIED or components outside VEVENT/VTODO/VJOURNAL/VFREEBUSY/VALARM — with HTTP 403 or 409 containing <DAV:error><CALDAV:valid-filter/></DAV:error>, while non-standard X-* targets remain governed by CALDAV:supported-filter precedence and valid hierarchies return 207 Multi-Status.",
+  "rationale": "Silent acceptance of structurally invalid filter trees masks client query bugs and yields misleading empty results instead of actionable precondition errors.",
+  "check": "query_calendar_valid_filter_rules",
+  "positive_examples": [
+    {
+      "name": "invalid-nesting-rejected-403-valid-filter",
+      "operation": {
+        "kind": "invalid_filter"
+      },
+      "response": {
+        "status": 403,
+        "body": "<D:error xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\"><C:valid-filter/></D:error>"
+      }
+    },
+    {
+      "name": "invalid-prop-time-range-rejected-409-valid-filter",
+      "operation": {
+        "kind": "invalid_filter"
+      },
+      "response": {
+        "status": 409,
+        "body": "<D:error xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\"><C:valid-filter/></D:error>"
+      }
+    },
+    {
+      "name": "valid-hierarchy-accepted-207",
+      "operation": {
+        "kind": "valid_filter",
+        "expected_hrefs": ["/work/ev.ics"]
+      },
+      "response": {
+        "status": 207,
+        "matched_hrefs": ["/work/ev.ics"]
+      }
+    }
+  ],
+  "negative_examples": [
+    {
+      "name": "invalid-nesting-accepted-207-empty",
+      "operation": {
+        "kind": "invalid_filter"
+      },
+      "response": {
+        "status": 207,
+        "matched_hrefs": []
+      }
+    },
+    {
+      "name": "invalid-filter-returns-400-instead-of-precondition",
+      "operation": {
+        "kind": "invalid_filter"
+      },
+      "response": {
+        "status": 400,
+        "body": "invalid filter"
+      }
+    },
+    {
+      "name": "invalid-filter-403-wrong-precondition-tag",
+      "operation": {
+        "kind": "invalid_filter"
+      },
+      "response": {
+        "status": 403,
+        "body": "<D:error xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\"><C:supported-filter/></D:error>"
+      }
+    },
+    {
+      "name": "valid-filter-wrong-href-set",
+      "operation": {
+        "kind": "valid_filter",
+        "expected_hrefs": ["/work/ev.ics"]
+      },
+      "response": {
+        "status": 207,
+        "matched_hrefs": []
+      }
+    },
+    {
+      "name": "invalid-filter-403-missing-error-wrapper",
+      "operation": {
+        "kind": "invalid_filter"
+      },
+      "response": {
+        "status": 403,
+        "body": ""
+      }
+    },
+    {
+      "name": "valid-filter-duplicate-href",
+      "operation": {
+        "kind": "valid_filter",
+        "expected_hrefs": ["/work/ev.ics"]
+      },
+      "response": {
+        "status": 207,
+        "matched_hrefs": ["/work/ev.ics", "/work/ev.ics"]
+      }
+    },
+    {
+      "name": "valid-filter-non-207-status",
+      "operation": {
+        "kind": "valid_filter",
+        "expected_hrefs": ["/work/ev.ics"]
+      },
+      "response": {
+        "status": 200,
+        "matched_hrefs": ["/work/ev.ics"]
+      }
+    }
+  ]
+}

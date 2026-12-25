@@ -8,6 +8,8 @@ RFC Reference:
     - RFC 4791 Section 7.10: free-busy-query REPORT.
 """
 
+from collections.abc import Sequence
+
 from aiohttp import web
 
 from icaldav.engine.filter import (
@@ -23,14 +25,19 @@ from icaldav.engine.models import (
     ExpandPropertyQuery,
     FreeBusyQuery,
     PrincipalSearchQuery,
+    ResourceTarget,
 )
 from icaldav.engine.properties import (
     ExpandLimitError,
     evaluate_expand_property,
     evaluate_principal_search,
+    load_calendar_resource_target,
     required_privileges_for_props,
+    resolve_caller_principal,
 )
 from icaldav.engine.reports import (
+    calendar_query_metadata_flags,
+    calendar_query_props,
     evaluate_calendar_multiget,
     evaluate_calendar_query,
     evaluate_free_busy_collections,
@@ -503,6 +510,33 @@ class ReportHandler:
         )
         return xml_response(build_propfind_response_xml(multistatus))
 
+    async def _snapshot_calendar_query_targets(
+        self,
+        resources: Sequence[CalendarResource] | None,
+        requested_props: Sequence[PropertyTag],
+        user_id: str | None,
+        owner_href: str | None,
+    ) -> dict[str, ResourceTarget] | None:
+        """Snapshot per-resource metadata inside the active read transaction when needed."""
+        include_props, include_acl, include_locks = calendar_query_metadata_flags(
+            requested_props
+        )
+        if resources is None or not (include_props or include_acl or include_locks):
+            return None
+        _, caller = await resolve_caller_principal(self.ctx.principal_store, user_id)
+        return {
+            res.href: await load_calendar_resource_target(
+                self.ctx.store,
+                res,
+                caller=caller,
+                owner_href=owner_href,
+                include_props=include_props,
+                include_acl=include_acl,
+                include_locks=include_locks,
+            )
+            for res in resources
+        }
+
     async def _handle_calendar_query(
         self, request: web.Request, collection_id: str, body_bytes: bytes
     ) -> web.Response:
@@ -515,10 +549,25 @@ class ReportHandler:
 
         coll = CollectionPath.parse(f"/{collection_id}" if collection_id else "/")
         target_href = canonical_target_href(request)
-        # Snapshot ACLs, existence, and resources before releasing the read tx so
-        # concurrent DELETE cannot turn 404 into 207 and asyncio.to_thread runs unlocked.
+        user_id = current_user(request)
+        requested_props = calendar_query_props(query.props)
+        # Always require DAV:read so filters cannot act as an oracle on read-acl-only grants.
+        required_privs = (
+            _READ_PRIV,
+            *(
+                priv
+                for priv in required_privileges_for_props(requested_props)
+                if priv != _READ_PRIV
+            ),
+        )
+        owner_href = await resolve_owner_href(self.ctx)
+        # Snapshot ACLs, existence, resources, and requested property metadata before
+        # releasing the read tx so concurrent writes cannot cause TOCTOU leaks and
+        # asyncio.to_thread runs unlocked.
         async with self.ctx.store.transaction(write=False):
-            await check_privileges(request, self.ctx, [(target_href, _READ_PRIV)])
+            await check_privileges(
+                request, self.ctx, [(target_href, priv) for priv in required_privs]
+            )
             if err := await self._check_report_target(
                 request, collection_id, allow_ordinary=False
             ):
@@ -545,17 +594,24 @@ class ReportHandler:
                 None
                 if depth == "0"
                 else await filter_collection_resources(
-                    request, self.ctx, coll, (_READ_PRIV,)
+                    request, self.ctx, coll, required_privs, require_all=True
                 )
+            )
+            resource_targets = await self._snapshot_calendar_query_targets(
+                allowed_resources, requested_props, user_id, owner_href
             )
 
         try:
             result = await evaluate_calendar_query(
                 self.ctx.store,
+                self.ctx.principal_store,
                 coll,
                 query,
                 depth=depth,
+                user_id=user_id,
+                owner_href=owner_href,
                 resources=allowed_resources,
+                resource_targets=resource_targets,
                 default_tz=default_tz,
             )
         except ExpansionLimitError:
@@ -567,7 +623,7 @@ class ReportHandler:
         ) as err:
             return dav_error_response(CALDAV, _FILTER_ERROR_CONDITIONS[type(err)])
 
-        return xml_response(build_report_response(result))
+        return xml_response(build_propfind_response_xml(result))
 
     async def _allowed_multiget_hrefs(
         self, request: web.Request, hrefs: list[str]
