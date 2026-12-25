@@ -19,6 +19,11 @@ from urllib.parse import unquote, urlsplit
 
 from yarl import URL
 
+from icaldav.engine.calendar_data import (
+    CalendarCompSpec,
+    CalendarDataSpec,
+    CalendarPropSpec,
+)
 from icaldav.engine.filter import (
     Collation,
     CompFilter,
@@ -70,6 +75,7 @@ from icaldav.xml.namespaces import (
     DAV_STATUS,
     DAV_SYNC_COLLECTION,
     DAV_SYNC_TOKEN,
+    CalDavDataTag,
     CalDavFilterTag,
     CalDavProp,
     DavProp,
@@ -86,6 +92,9 @@ MAX_EXPAND_PROPERTY_DEPTH = 8
 MAX_EXPAND_PROPERTY_NODES = 256
 """Maximum total `<D:property>` elements allowed in a single expand-property REPORT request."""
 
+MAX_CALENDAR_DATA_NODES = 256
+"""Maximum total `<C:comp>`/`<C:prop>`/`<C:allcomp>`/`<C:allprop>` nodes inside `<C:calendar-data>`."""
+
 DEFAULT_MAX_MULTIGET_HREFS = 1000
 """Default maximum number of direct href elements (any namespace) allowed in a calendar-multiget REPORT."""
 
@@ -100,6 +109,13 @@ _CALDAV_PROP_FILTER = qname(CALDAV, CalDavFilterTag.PROP_FILTER)
 _CALDAV_COMP_FILTER = qname(CALDAV, CalDavFilterTag.COMP_FILTER)
 _CALDAV_TIMEZONE = qname(CALDAV, CalDavFilterTag.TIMEZONE)
 _CALDAV_CALENDAR_DATA = qname(CALDAV, CalDavProp.CALENDAR_DATA)
+_CALDAV_DATA_COMP = qname(CALDAV, CalDavDataTag.COMP)
+_CALDAV_DATA_ALLCOMP = qname(CALDAV, CalDavDataTag.ALLCOMP)
+_CALDAV_DATA_ALLPROP = qname(CALDAV, CalDavDataTag.ALLPROP)
+_CALDAV_DATA_PROP = qname(CALDAV, CalDavDataTag.PROP)
+_CALDAV_DATA_EXPAND = qname(CALDAV, CalDavDataTag.EXPAND)
+_CALDAV_DATA_LIMIT_RECURRENCE_SET = qname(CALDAV, CalDavDataTag.LIMIT_RECURRENCE_SET)
+_CALDAV_DATA_LIMIT_FREEBUSY_SET = qname(CALDAV, CalDavDataTag.LIMIT_FREEBUSY_SET)
 
 _DAV_PROPERTY = qname(DAV, "property")
 _DAV_GETETAG = qname(DAV, DavProp.GETETAG)
@@ -252,6 +268,270 @@ def _parse_comp_filter(elem: ET.Element, *, _depth: int = 1) -> CompFilter:
     )
 
 
+def _assert_empty_data_elem(elem: ET.Element, label: str) -> None:
+    if len(elem) != 0 or (elem.text and elem.text.strip()):
+        raise ValueError(f"{label} must be empty")
+
+
+def _parse_required_data_range(elem: ET.Element, label: str) -> TimeRange:
+    _assert_empty_data_elem(elem, label)
+    start = (elem.get("start") or "").strip()
+    end = (elem.get("end") or "").strip()
+    if not start or not end:
+        raise ValueError(f"{label} requires non-empty 'start' and 'end' attributes")
+    return TimeRange(start=start, end=end)
+
+
+def _parse_calendar_prop_spec(elem: ET.Element) -> CalendarPropSpec:
+    _assert_empty_data_elem(elem, "CALDAV:prop")
+    name = (elem.get("name") or "").strip()
+    if not name:
+        raise ValueError("CALDAV:prop missing required 'name' attribute")
+    novalue_raw = elem.get("novalue", "no")
+    if novalue_raw not in ("yes", "no"):
+        raise ValueError(
+            f"CALDAV:prop novalue must be 'yes' or 'no', got {novalue_raw!r}"
+        )
+    return CalendarPropSpec(name=name, novalue=(novalue_raw == "yes"))
+
+
+@dataclass
+class _CompSpecBuilder:
+    """Mutable O(N) accumulator for merging duplicate `<CALDAV:comp>` elements."""
+
+    name: str
+    is_empty: bool = True
+    all_prop: bool = False
+    props: dict[str, CalendarPropSpec] = field(default_factory=dict)
+    all_comp: bool = False
+    comps: dict[str, _CompSpecBuilder] = field(default_factory=dict)
+
+    def freeze(self) -> CalendarCompSpec:
+        if self.is_empty:
+            return CalendarCompSpec(name=self.name)
+        return CalendarCompSpec(
+            name=self.name,
+            all_prop=self.all_prop,
+            props=tuple(self.props.values()),
+            all_comp=self.all_comp,
+            comps=tuple(child.freeze() for child in self.comps.values()),
+        )
+
+    def merge(self, other: _CompSpecBuilder) -> None:
+        if self.is_empty or other.is_empty:
+            self.is_empty = True
+            self.all_prop = False
+            self.props.clear()
+            self.all_comp = False
+            self.comps.clear()
+            return
+        if (self.all_prop and other.props) or (other.all_prop and self.props):
+            raise ValueError(
+                f"CALDAV:comp {other.name!r} cannot combine allprop with prop"
+            )
+        if (self.all_comp and other.comps) or (other.all_comp and self.comps):
+            raise ValueError(
+                f"CALDAV:comp {other.name!r} cannot combine allcomp with comp"
+            )
+        self.all_prop = self.all_prop or other.all_prop
+        for key, prop in other.props.items():
+            prev = self.props.get(key)
+            # If any duplicate requests full value, return the value.
+            self.props[key] = (
+                CalendarPropSpec(
+                    name=prev.name, novalue=(prev.novalue and prop.novalue)
+                )
+                if prev is not None
+                else prop
+            )
+        self.all_comp = self.all_comp or other.all_comp
+        for key, child in other.comps.items():
+            if key in self.comps:
+                self.comps[key].merge(child)
+            else:
+                self.comps[key] = child
+
+
+def _count_data_node(node_count: list[int]) -> None:
+    node_count[0] += 1
+    if node_count[0] > MAX_CALENDAR_DATA_NODES:
+        raise ValueError(
+            f"CALDAV:calendar-data element count exceeds limit of {MAX_CALENDAR_DATA_NODES}"
+        )
+
+
+def _add_prop_to_builder(
+    builder: _CompSpecBuilder, child: ET.Element, node_count: list[int]
+) -> None:
+    _count_data_node(node_count)
+    spec = _parse_calendar_prop_spec(child)
+    if builder.all_prop:
+        raise ValueError("CALDAV:comp cannot combine allprop with prop")
+    builder.is_empty = False
+    key = spec.name.upper()
+    prev = builder.props.get(key)
+    builder.props[key] = (
+        CalendarPropSpec(name=prev.name, novalue=(prev.novalue and spec.novalue))
+        if prev is not None
+        else spec
+    )
+
+
+def _set_builder_wildcard(
+    builder: _CompSpecBuilder,
+    child: ET.Element,
+    label: str,
+    node_count: list[int],
+    *,
+    is_prop: bool,
+) -> None:
+    _count_data_node(node_count)
+    _assert_empty_data_elem(child, f"CALDAV:{label}")
+    if is_prop:
+        if builder.all_prop:
+            raise ValueError("CALDAV:comp allows at most one allprop element")
+        if builder.props:
+            raise ValueError("CALDAV:comp cannot combine allprop with prop")
+        builder.all_prop = True
+    else:
+        if builder.all_comp:
+            raise ValueError("CALDAV:comp allows at most one allcomp element")
+        if builder.comps:
+            raise ValueError("CALDAV:comp cannot combine allcomp with comp")
+        builder.all_comp = True
+    builder.is_empty = False
+
+
+def _add_nested_comp_to_builder(
+    builder: _CompSpecBuilder,
+    child: ET.Element,
+    depth: int,
+    node_count: list[int],
+) -> None:
+    if builder.all_comp:
+        raise ValueError("CALDAV:comp cannot combine allcomp with comp")
+    builder.is_empty = False
+    nested = _parse_calendar_comp_builder(child, depth + 1, node_count)
+    key = nested.name.upper()
+    if key in builder.comps:
+        builder.comps[key].merge(nested)
+    else:
+        builder.comps[key] = nested
+
+
+def _add_comp_child_to_builder(
+    builder: _CompSpecBuilder,
+    child: ET.Element,
+    depth: int,
+    node_count: list[int],
+) -> None:
+    if child.tag == _CALDAV_DATA_ALLPROP:
+        _set_builder_wildcard(builder, child, "allprop", node_count, is_prop=True)
+    elif child.tag == _CALDAV_DATA_ALLCOMP:
+        _set_builder_wildcard(builder, child, "allcomp", node_count, is_prop=False)
+    elif child.tag == _CALDAV_DATA_PROP:
+        _add_prop_to_builder(builder, child, node_count)
+    elif child.tag == _CALDAV_DATA_COMP:
+        _add_nested_comp_to_builder(builder, child, depth, node_count)
+    else:
+        raise ValueError(f"Unexpected child element inside CALDAV:comp: {child.tag!r}")
+
+
+def _parse_calendar_comp_builder(
+    elem: ET.Element, depth: int, node_count: list[int]
+) -> _CompSpecBuilder:
+    if depth > MAX_COMP_FILTER_DEPTH:
+        raise ValueError(
+            f"CALDAV:comp nesting depth exceeds limit of {MAX_COMP_FILTER_DEPTH}"
+        )
+    _count_data_node(node_count)
+    assert_element_only(elem, "CALDAV:comp")
+    name = (elem.get("name") or "").strip()
+    if not name:
+        raise ValueError("CALDAV:comp missing required 'name' attribute")
+    builder = _CompSpecBuilder(name=name)
+    for child in elem:
+        _add_comp_child_to_builder(builder, child, depth, node_count)
+    return builder
+
+
+def _parse_calendar_comp_spec(elem: ET.Element) -> CalendarCompSpec:
+    return _parse_calendar_comp_builder(elem, 1, [0]).freeze()
+
+
+def _set_unique_data_child[T](current: T | None, value: T, label: str) -> T:
+    if current is not None:
+        raise ValueError(f"CALDAV:calendar-data allows at most one {label} element")
+    return value
+
+
+def _parse_calendar_data_spec(elem: ET.Element) -> CalendarDataSpec:
+    """Parse partial-retrieval directives inside `<CALDAV:calendar-data>` (RFC 4791 §9.6)."""
+    assert_element_only(elem, "CALDAV:calendar-data")
+    comp: CalendarCompSpec | None = None
+    expand: TimeRange | None = None
+    limit_recur: TimeRange | None = None
+    limit_fb: TimeRange | None = None
+
+    for child in elem:
+        if child.tag == _CALDAV_DATA_COMP:
+            comp = _set_unique_data_child(
+                comp, _parse_calendar_comp_spec(child), "comp"
+            )
+        elif child.tag == _CALDAV_DATA_EXPAND:
+            expand = _set_unique_data_child(
+                expand, _parse_required_data_range(child, "CALDAV:expand"), "expand"
+            )
+        elif child.tag == _CALDAV_DATA_LIMIT_RECURRENCE_SET:
+            limit_recur = _set_unique_data_child(
+                limit_recur,
+                _parse_required_data_range(child, "CALDAV:limit-recurrence-set"),
+                "limit-recurrence-set",
+            )
+        elif child.tag == _CALDAV_DATA_LIMIT_FREEBUSY_SET:
+            limit_fb = _set_unique_data_child(
+                limit_fb,
+                _parse_required_data_range(child, "CALDAV:limit-freebusy-set"),
+                "limit-freebusy-set",
+            )
+        else:
+            raise ValueError(
+                f"Unexpected child element inside CALDAV:calendar-data: {child.tag!r}"
+            )
+
+    if expand is not None and limit_recur is not None:
+        raise ValueError(
+            "CALDAV:calendar-data cannot combine expand with limit-recurrence-set"
+        )
+    return CalendarDataSpec(
+        comp=comp,
+        expand=expand,
+        limit_recurrence_set=limit_recur,
+        limit_freebusy_set=limit_fb,
+    )
+
+
+def _parse_report_props(
+    prop_elem: ET.Element,
+) -> tuple[list[PropertyTag], CalendarDataSpec | None]:
+    """Extract property tags and optional `<CALDAV:calendar-data>` spec from `<DAV:prop>`."""
+    tags: list[PropertyTag] = []
+    cal_data_spec: CalendarDataSpec | None = None
+    seen_cal_data = False
+    for child in prop_elem:
+        tags.append(parse_clark_tag(child.tag))
+        if child.tag == _CALDAV_CALENDAR_DATA:
+            if seen_cal_data:
+                raise ValueError(
+                    "DAV:prop allows at most one CALDAV:calendar-data element"
+                )
+            seen_cal_data = True
+            spec = _parse_calendar_data_spec(child)
+            if not spec.is_empty:
+                cal_data_spec = spec
+    return tags, cal_data_spec
+
+
 def _parse_props(prop_elem: ET.Element) -> list[PropertyTag]:
     """Extract namespace-qualified PropertyTag items from a `<DAV:prop>` element."""
     return [parse_clark_tag(child.tag) for child in prop_elem]
@@ -261,18 +541,20 @@ def parse_calendar_query(xml_bytes: bytes) -> CalendarQuery:
     """Parse a <C:calendar-query> REPORT request XML body into a CalendarQuery IR object."""
     root = parse_xml(xml_bytes, expected_root=CALDAV_CALENDAR_QUERY)
 
+    prop_elem = optional_single_child(root, DAV_PROP, "DAV:prop")
     props: list[PropertyTag] = []
-    comp_filter: CompFilter | None = None
+    cal_data_spec: CalendarDataSpec | None = None
+    if prop_elem is not None:
+        props, cal_data_spec = _parse_report_props(prop_elem)
 
-    for child in root:
-        if child.tag == DAV_PROP:
-            props = _parse_props(child)
-        elif child.tag == _CALDAV_FILTER:
-            comp_filter_elem = optional_single_child(
-                child, _CALDAV_COMP_FILTER, "CALDAV:comp-filter"
-            )
-            if comp_filter_elem is not None:
-                comp_filter = _parse_comp_filter(comp_filter_elem)
+    comp_filter: CompFilter | None = None
+    filter_elem = optional_single_child(root, _CALDAV_FILTER, "CALDAV:filter")
+    if filter_elem is not None:
+        comp_filter_elem = optional_single_child(
+            filter_elem, _CALDAV_COMP_FILTER, "CALDAV:comp-filter"
+        )
+        if comp_filter_elem is not None:
+            comp_filter = _parse_comp_filter(comp_filter_elem)
 
     tz_elem = optional_single_child(root, _CALDAV_TIMEZONE, "CALDAV:timezone")
     timezone: str | None = None
@@ -286,15 +568,20 @@ def parse_calendar_query(xml_bytes: bytes) -> CalendarQuery:
             "calendar-query REPORT missing required <C:filter>/<C:comp-filter>"
         )
 
-    return CalendarQuery(props=props, comp_filter=comp_filter, timezone=timezone)
+    return CalendarQuery(
+        props=props,
+        comp_filter=comp_filter,
+        timezone=timezone,
+        calendar_data_spec=cal_data_spec,
+    )
 
 
 def _parse_calendar_multiget_elements(
     xml_bytes: bytes,
     *,
     max_hrefs: int | None,
-) -> tuple[list[PropertyTag], list[str], int]:
-    """Parse a `<C:calendar-multiget>` body returning `(props, non_empty_hrefs, raw_href_count)`."""
+) -> tuple[list[PropertyTag], CalendarDataSpec | None, list[str], int]:
+    """Parse a `<C:calendar-multiget>` body returning `(props, spec, non_empty_hrefs, raw_href_count)`."""
     if max_hrefs is not None and (
         not isinstance(max_hrefs, int) or isinstance(max_hrefs, bool) or max_hrefs <= 0
     ):
@@ -310,19 +597,21 @@ def _parse_calendar_multiget_elements(
         direct_child_limits=direct_child_limits,
     )
 
+    prop_elem = optional_single_child(root, DAV_PROP, "DAV:prop")
     props: list[PropertyTag] = []
+    cal_data_spec: CalendarDataSpec | None = None
+    if prop_elem is not None:
+        props, cal_data_spec = _parse_report_props(prop_elem)
+
     hrefs: list[str] = []
     href_count = 0
-
     for child in root:
-        if child.tag == DAV_PROP:
-            props = _parse_props(child)
-        elif child.tag == DAV_HREF:
+        if child.tag == DAV_HREF:
             href_count += 1
             if child.text:
                 hrefs.append(child.text.strip())
 
-    return props, hrefs, href_count
+    return props, cal_data_spec, hrefs, href_count
 
 
 def parse_calendar_multiget(
@@ -336,8 +625,12 @@ def parse_calendar_multiget(
         ValueError: If `max_hrefs` is not a positive integer or None, if the XML is
             malformed/unsafe, or if direct `href` child elements exceed `max_hrefs`.
     """
-    props, hrefs, _ = _parse_calendar_multiget_elements(xml_bytes, max_hrefs=max_hrefs)
-    return CalendarMultigetQuery(props=props, hrefs=hrefs)
+    props, cal_data_spec, hrefs, _ = _parse_calendar_multiget_elements(
+        xml_bytes, max_hrefs=max_hrefs
+    )
+    return CalendarMultigetQuery(
+        props=props, hrefs=hrefs, calendar_data_spec=cal_data_spec
+    )
 
 
 def parse_leaf_calendar_multiget(
@@ -351,14 +644,16 @@ def parse_leaf_calendar_multiget(
         ValueError: If the XML is malformed/unsafe, exceeds `max_hrefs`, or does not
             contain exactly one non-empty `<DAV:href>` element.
     """
-    props, hrefs, href_count = _parse_calendar_multiget_elements(
+    props, cal_data_spec, hrefs, href_count = _parse_calendar_multiget_elements(
         xml_bytes, max_hrefs=max_hrefs
     )
     if href_count != 1 or len(hrefs) != 1 or not hrefs[0]:
         raise ValueError(
             "calendar-multiget on a non-collection resource requires exactly one DAV:href"
         )
-    return CalendarMultigetQuery(props=props, hrefs=hrefs)
+    return CalendarMultigetQuery(
+        props=props, hrefs=hrefs, calendar_data_spec=cal_data_spec
+    )
 
 
 def parse_free_busy_query(xml_bytes: bytes) -> FreeBusyQuery:
@@ -646,8 +941,8 @@ def _extract_report_props(
     for prop_child in ps_prop:
         if prop_child.tag == _DAV_GETETAG and prop_child.text:
             etag = unquote_etag(prop_child.text)
-        elif prop_child.tag == _CALDAV_CALENDAR_DATA and prop_child.text:
-            ics_data = prop_child.text
+        elif prop_child.tag == _CALDAV_CALENDAR_DATA:
+            ics_data = prop_child.text or ""
     return etag, ics_data
 
 

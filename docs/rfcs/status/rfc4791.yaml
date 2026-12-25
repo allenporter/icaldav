@@ -20,7 +20,7 @@ non_applicable_sections:
   - id: "8.6"
     reason: "Client-side alarm synchronization guidance."
   - id: "11"
-    reason: "Security considerations (TLS is deployment-level; recurrence DoS bounds are enforced in engine/filter.py and engine/freebusy.py)."
+    reason: "Security considerations (TLS is deployment-level; recurrence DoS bounds are enforced in engine/filter.py, engine/freebusy.py, and engine/calendar_data.py)."
 sections:
   - id: "1.2"
     covers: ["1.3"]
@@ -226,14 +226,15 @@ sections:
         details: "Exposes protected CALDAV:supported-collation-set containing i;ascii-casemap and i;octet (omitting the 'default' alias) on calendar collections and calendar object resources, excludes it from bare DAV:allprop, returns it on explicit PROPFIND, DAV:allprop+DAV:include, DAV:propname, and calendar-query, omits it (404) on root/principals/ordinary collections, and rejects PROPPATCH/MKCALENDAR mutation with 403 <DAV:cannot-modify-protected-property/>."
 
   - id: "7.6"
-    covers: ["7.7", "9.6", "9.6.1", "9.6.4", "9.6.5", "9.6.6", "9.6.7"]
+    covers: ["7.7", "9.6", "9.6.1", "9.6.2", "9.6.3", "9.6.4", "9.6.5", "9.6.6", "9.6.7"]
     title: "Partial Retrieval (CALDAV:calendar-data Subsetting & Expansion)"
     requirements:
       - id: "REQ-4791-7.6-1"
         summary: "Must support partial retrieval (<C:comp>, <C:prop>, <C:expand>, <C:limit-recurrence-set>, <C:limit-freebusy-set>) inside CALDAV:calendar-data (§7.6, §9.6)."
-        status: "not_implemented"
-        maturity: "not_implemented"
-        details: "calendar-query and calendar-multiget currently return the full stored iCalendar object when CALDAV:calendar-data is requested (supported-filter on X-* filters per §7.7 is enforced)."
+        status: "implemented"
+        maturity: "production_grade"
+        invariants: ["I-QUERY-003", "I-QUERY-012", "I-QUERY-013"]
+        details: "Supports <C:comp>, <C:allcomp/>, <C:allprop/>, <C:prop novalue='yes|no'/>, non-standard X-* components/properties/parameters (§7.7, with unsupported X-* filter targets rejected per I-QUERY-003), <C:expand> (UTC conversion, VTIMEZONE and recurrence property stripping, RANGE removal, global instance budget), <C:limit-recurrence-set> (master + current/original/RANGE=THISANDFUTURE impacting overrides), and <C:limit-freebusy-set> (period-level filtering) in both calendar-query and calendar-multiget (collection and leaf Request-URIs); verified by I-QUERY-012 and I-QUERY-013 compliance tests. REPORT <C:calendar-data> content-type/version precondition validation is tracked on REQ-4791-7.8-3 and REQ-4791-7.9-2 (#246); FBTYPE=X-CUSTOM is unit-tested but rejected on PUT by ical."
 
   - id: "7.8"
     covers: ["9.7.1", "9.7.2", "9.7.3", "9.7.5"]
@@ -254,10 +255,10 @@ sections:
 
       - id: "REQ-4791-7.8-3"
         summary: "Must return 207 Multi-Status XML response containing matching calendar resources and 404 propstats for missing requested properties."
-        status: "implemented"
-        maturity: "production_grade"
+        status: "partially_implemented"
+        maturity: "prototype"
         invariants: ["I-QUERY-009"]
-        details: "evaluate_calendar_query returns WebDavMultiStatus serialized via build_propfind_response_xml, resolving requested live/dead WebDAV properties (with DAV:read plus per-property ACL enforcement and snapshot consistency), live CALDAV:calendar-data (never shadowed by dead properties), and 404 Not Found propstats for missing properties; DAV:allprop/DAV:propname remain in REQ-4791-7.8-1, partial CALDAV:calendar-data subsetting/expansion in REQ-4791-7.6-1, and content-type/version attributes in REQ-4791-5.2.4-1 (#246)."
+        details: "evaluate_calendar_query returns WebDavMultiStatus serialized via build_propfind_response_xml, resolving requested live/dead WebDAV properties (with DAV:read plus per-property ACL enforcement and snapshot consistency), live CALDAV:calendar-data (never shadowed by dead properties, with §7.6/§9.6 partial retrieval), and 404 Not Found propstats for missing properties; DAV:allprop/DAV:propname remain in REQ-4791-7.8-1 and REPORT <C:calendar-data> content-type/version attribute precondition validation remains tracked with #246 alongside REQ-4791-7.9-2."
 
   - id: "7.9"
     title: "CALDAV:calendar-multiget REPORT"

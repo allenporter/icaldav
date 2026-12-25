@@ -1,0 +1,728 @@
+{
+  "id": "I-QUERY-012",
+  "title": "Partial CALDAV:calendar-data Component, Property, novalue, and Non-Standard X-* Projection",
+  "scope": "COLLECTION",
+  "authority": "MUST",
+  "citations": [
+    {
+      "rfc": 4791,
+      "section": "7.7",
+      "line_start": 1942,
+      "line_end": 1946,
+      "quote": "Servers MUST support the use of non-standard component, property, or\nparameter names in the CALDAV:calendar-data XML element in\ncalendaring REPORT requests to allow clients to request that non-\nstandard components, properties, and parameters be returned in the\ncalendar data provided in the response."
+    },
+    {
+      "rfc": 4791,
+      "section": "9.6",
+      "line_start": 4396,
+      "line_end": 4400,
+      "quote": "When used in a calendaring REPORT request, the CALDAV:calendar-\ndata XML element specifies which parts of calendar object\nresources need to be returned in the response.  If the CALDAV:\ncalendar-data XML element doesn't contain any CALDAV:comp element,\ncalendar object resources will be returned in their entirety."
+    },
+    {
+      "rfc": 4791,
+      "section": "9.6",
+      "line_start": 4409,
+      "line_end": 4414,
+      "quote": "Furthermore, calendar object resources specified in the CALDAV:\ncalendar-data XML element MAY be invalid per their media type\nspecification if the CALDAV:calendar-data XML element part of the\ncalendaring REPORT request did not specify required properties\n(e.g., UID, DTSTAMP, etc.), or specified a CALDAV:prop XML element\nwith the \"novalue\" attribute set to \"yes\"."
+    },
+    {
+      "rfc": 4791,
+      "section": "9.6",
+      "line_start": 4446,
+      "line_end": 4448,
+      "quote": "<!ELEMENT calendar-data (comp?,\n                         (expand | limit-recurrence-set)?,\n                         limit-freebusy-set?)>"
+    },
+    {
+      "rfc": 4791,
+      "section": "9.6.1",
+      "line_start": 4492,
+      "line_end": 4495,
+      "quote": "<!ELEMENT comp ((allprop | prop*), (allcomp | comp*))>\n\n<!ATTLIST comp name CDATA #REQUIRED>\nname value: a calendar component name"
+    },
+    {
+      "rfc": 4791,
+      "section": "9.6.2",
+      "line_start": 4517,
+      "line_end": 4517,
+      "quote": "<!ELEMENT allcomp EMPTY>"
+    },
+    {
+      "rfc": 4791,
+      "section": "9.6.3",
+      "line_start": 4533,
+      "line_end": 4533,
+      "quote": "<!ELEMENT allprop EMPTY>"
+    },
+    {
+      "rfc": 4791,
+      "section": "9.6.4",
+      "line_start": 4556,
+      "line_end": 4562,
+      "quote": "Description:  The \"name\" attribute specifies the name of the calendar\nproperty to return (e.g., ATTENDEE).  The \"novalue\" attribute can\nbe used by clients to request that the actual value of the\nproperty not be returned (if the \"novalue\" attribute is set to\n\"yes\").  In that case, the server will return just the iCalendar\nproperty name and any iCalendar parameters and a trailing \":\"\nwithout the subsequent value data."
+    }
+  ],
+  "statement": "In CALDAV:calendar-query and CALDAV:calendar-multiget REPORT requests, an empty <CALDAV:calendar-data/> (or one without <CALDAV:comp> and temporal limiters) MUST return the stored calendar object resource verbatim. When <CALDAV:comp> is specified, servers MUST return only the requested components and properties (order-independently, with no unsolicited properties or sub-components), MUST return the full subtree for an empty <CALDAV:comp>, MUST honor <CALDAV:allcomp/> and <CALDAV:allprop/>, MUST omit property values while retaining property name, parameters, and trailing colon when novalue='yes' (and retain values when novalue='no'), MUST support non-standard X-* component, property, and parameter names, MUST allow incomplete iCalendar subsets, and MUST reject malformed <CALDAV:comp>/<CALDAV:prop> syntax with 400 Bad Request.",
+  "rationale": "Clients fetch minimal calendar projections to reduce bandwidth and inspect property/parameter existence without downloading full payloads or losing non-standard extensions.",
+  "check": "query_calendar_data_subsetting",
+  "positive_examples": [
+    {
+      "name": "empty-calendar-data-returns-full-object",
+      "operation": {
+        "kind": "full_object",
+        "expected_ics": "BEGIN:VCALENDAR\nVERSION:2.0\nPRODID:-//Ex//EN\nBEGIN:VEVENT\nUID:u1\nEND:VEVENT\nEND:VCALENDAR\n"
+      },
+      "response": {
+        "status": 207,
+        "ics": "BEGIN:VCALENDAR\nVERSION:2.0\nPRODID:-//Ex//EN\nBEGIN:VEVENT\nUID:u1\nEND:VEVENT\nEND:VCALENDAR\n"
+      }
+    },
+    {
+      "name": "comp-and-prop-projection-order-independent-with-empty-vtimezone",
+      "operation": {
+        "kind": "subset",
+        "expected_tree": {
+          "name": "VCALENDAR",
+          "properties": [["VERSION", {}, "2.0"]],
+          "components": [
+            {
+              "name": "VTIMEZONE",
+              "properties": [["TZID", {}, "US/Eastern"]],
+              "components": []
+            },
+            {
+              "name": "VEVENT",
+              "properties": [
+                ["UID", {}, "u1"],
+                ["SUMMARY", {}, "Standup"]
+              ],
+              "components": []
+            }
+          ]
+        }
+      },
+      "response": {
+        "status": 207,
+        "missing_colon_props": [],
+        "tree": {
+          "name": "VCALENDAR",
+          "properties": [["VERSION", {}, "2.0"]],
+          "components": [
+            {
+              "name": "VEVENT",
+              "properties": [
+                ["SUMMARY", {}, "Standup"],
+                ["UID", {}, "u1"]
+              ],
+              "components": []
+            },
+            {
+              "name": "VTIMEZONE",
+              "properties": [["TZID", {}, "US/Eastern"]],
+              "components": []
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "allprop-and-allcomp-and-novalue-no-preserve-full-values",
+      "operation": {
+        "kind": "subset",
+        "expected_tree": {
+          "name": "VCALENDAR",
+          "properties": [
+            ["VERSION", {}, "2.0"],
+            ["PRODID", {}, "-//Ex//EN"]
+          ],
+          "components": [
+            {
+              "name": "VEVENT",
+              "properties": [
+                ["UID", {}, "u1"],
+                ["SUMMARY", {}, "Standup"]
+              ],
+              "components": [
+                {
+                  "name": "VALARM",
+                  "properties": [["ACTION", {}, "DISPLAY"]],
+                  "components": []
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "response": {
+        "status": 207,
+        "missing_colon_props": [],
+        "tree": {
+          "name": "VCALENDAR",
+          "properties": [
+            ["VERSION", {}, "2.0"],
+            ["PRODID", {}, "-//Ex//EN"]
+          ],
+          "components": [
+            {
+              "name": "VEVENT",
+              "properties": [
+                ["UID", {}, "u1"],
+                ["SUMMARY", {}, "Standup"]
+              ],
+              "components": [
+                {
+                  "name": "VALARM",
+                  "properties": [["ACTION", {}, "DISPLAY"]],
+                  "components": []
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "empty-non-vtimezone-comp-returns-full-subtree",
+      "operation": {
+        "kind": "subset",
+        "expected_tree": {
+          "name": "VCALENDAR",
+          "properties": [],
+          "components": [
+            {
+              "name": "VEVENT",
+              "properties": [["UID", {}, "u1"], ["SUMMARY", {}, "Full"]],
+              "components": [
+                {
+                  "name": "VALARM",
+                  "properties": [["ACTION", {}, "DISPLAY"]],
+                  "components": []
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "response": {
+        "status": 207,
+        "missing_colon_props": [],
+        "tree": {
+          "name": "VCALENDAR",
+          "properties": [],
+          "components": [
+            {
+              "name": "VEVENT",
+              "properties": [["UID", {}, "u1"], ["SUMMARY", {}, "Full"]],
+              "components": [
+                {
+                  "name": "VALARM",
+                  "properties": [["ACTION", {}, "DISPLAY"]],
+                  "components": []
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "novalue-yes-preserves-params-trailing-colon-and-empty-value",
+      "operation": {
+        "kind": "subset",
+        "expected_tree": {
+          "name": "VCALENDAR",
+          "properties": [],
+          "components": [
+            {
+              "name": "VEVENT",
+              "properties": [
+                ["ATTENDEE", {"CN": ["Alice"], "PARTSTAT": ["ACCEPTED"]}, ""]
+              ],
+              "components": []
+            }
+          ]
+        }
+      },
+      "response": {
+        "status": 207,
+        "missing_colon_props": [],
+        "tree": {
+          "name": "VCALENDAR",
+          "properties": [],
+          "components": [
+            {
+              "name": "VEVENT",
+              "properties": [
+                ["ATTENDEE", {"CN": ["Alice"], "PARTSTAT": ["ACCEPTED"]}, ""]
+              ],
+              "components": []
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "x-component-property-and-parameter-preserved",
+      "operation": {
+        "kind": "subset",
+        "expected_tree": {
+          "name": "VCALENDAR",
+          "properties": [],
+          "components": [
+            {
+              "name": "VEVENT",
+              "properties": [
+                ["X-CUSTOM-ID", {"X-TAG": ["alpha"]}, "42"]
+              ],
+              "components": [
+                {
+                  "name": "X-SUB",
+                  "properties": [["X-NOTE", {}, "hi"]],
+                  "components": []
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "response": {
+        "status": 207,
+        "missing_colon_props": [],
+        "tree": {
+          "name": "VCALENDAR",
+          "properties": [],
+          "components": [
+            {
+              "name": "VEVENT",
+              "properties": [
+                ["X-CUSTOM-ID", {"X-TAG": ["alpha"]}, "42"]
+              ],
+              "components": [
+                {
+                  "name": "X-SUB",
+                  "properties": [["X-NOTE", {}, "hi"]],
+                  "components": []
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "unmatched-root-comp-returns-empty-calendar-data",
+      "operation": {
+        "kind": "subset",
+        "expected_tree": null
+      },
+      "response": {
+        "status": 207,
+        "missing_colon_props": [],
+        "tree": null
+      }
+    },
+    {
+      "name": "invalid-subset-xml-returns-400",
+      "operation": {
+        "kind": "invalid_subset"
+      },
+      "response": {
+        "status": 400
+      }
+    }
+  ],
+  "negative_examples": [
+    {
+      "name": "empty-calendar-data-alters-payload",
+      "operation": {
+        "kind": "full_object",
+        "expected_ics": "BEGIN:VCALENDAR\nVERSION:2.0\nPRODID:-//Ex//EN\nEND:VCALENDAR\n"
+      },
+      "response": {
+        "status": 207,
+        "ics": "BEGIN:VCALENDAR\nVERSION:2.0\nEND:VCALENDAR\n"
+      }
+    },
+    {
+      "name": "unsolicited-prodid-leaked-in-subset",
+      "operation": {
+        "kind": "subset",
+        "expected_tree": {
+          "name": "VCALENDAR",
+          "properties": [["VERSION", {}, "2.0"]],
+          "components": []
+        }
+      },
+      "response": {
+        "status": 207,
+        "missing_colon_props": [],
+        "tree": {
+          "name": "VCALENDAR",
+          "properties": [
+            ["VERSION", {}, "2.0"],
+            ["PRODID", {}, "-//Ex//EN"]
+          ],
+          "components": []
+        }
+      }
+    },
+    {
+      "name": "allprop-omits-calendar-property",
+      "operation": {
+        "kind": "subset",
+        "expected_tree": {
+          "name": "VCALENDAR",
+          "properties": [["VERSION", {}, "2.0"], ["PRODID", {}, "-//Ex//EN"]],
+          "components": []
+        }
+      },
+      "response": {
+        "status": 207,
+        "missing_colon_props": [],
+        "tree": {
+          "name": "VCALENDAR",
+          "properties": [["VERSION", {}, "2.0"]],
+          "components": []
+        }
+      }
+    },
+    {
+      "name": "allcomp-omits-subcomponent",
+      "operation": {
+        "kind": "subset",
+        "expected_tree": {
+          "name": "VCALENDAR",
+          "properties": [],
+          "components": [
+            {
+              "name": "VEVENT",
+              "properties": [["SUMMARY", {}, "Standup"]],
+              "components": [
+                {"name": "VALARM", "properties": [["ACTION", {}, "DISPLAY"]], "components": []}
+              ]
+            }
+          ]
+        }
+      },
+      "response": {
+        "status": 207,
+        "missing_colon_props": [],
+        "tree": {
+          "name": "VCALENDAR",
+          "properties": [],
+          "components": [
+            {
+              "name": "VEVENT",
+              "properties": [["SUMMARY", {}, "Standup"]],
+              "components": []
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "unsolicited-valarm-subcomponent-leaked",
+      "operation": {
+        "kind": "subset",
+        "expected_tree": {
+          "name": "VCALENDAR",
+          "properties": [],
+          "components": [
+            {
+              "name": "VEVENT",
+              "properties": [["SUMMARY", {}, "Standup"]],
+              "components": []
+            }
+          ]
+        }
+      },
+      "response": {
+        "status": 207,
+        "missing_colon_props": [],
+        "tree": {
+          "name": "VCALENDAR",
+          "properties": [],
+          "components": [
+            {
+              "name": "VEVENT",
+              "properties": [["SUMMARY", {}, "Standup"]],
+              "components": [
+                {
+                  "name": "VALARM",
+                  "properties": [["ACTION", {}, "DISPLAY"]],
+                  "components": []
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "novalue-yes-leaks-property-value",
+      "operation": {
+        "kind": "subset",
+        "expected_tree": {
+          "name": "VCALENDAR",
+          "properties": [],
+          "components": [
+            {
+              "name": "VEVENT",
+              "properties": [
+                ["ATTENDEE", {"CN": ["Alice"]}, ""]
+              ],
+              "components": []
+            }
+          ]
+        }
+      },
+      "response": {
+        "status": 207,
+        "missing_colon_props": [],
+        "tree": {
+          "name": "VCALENDAR",
+          "properties": [],
+          "components": [
+            {
+              "name": "VEVENT",
+              "properties": [
+                ["ATTENDEE", {"CN": ["Alice"]}, "mailto:alice@example.com"]
+              ],
+              "components": []
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "novalue-yes-drops-trailing-colon",
+      "operation": {
+        "kind": "subset",
+        "expected_tree": {
+          "name": "VCALENDAR",
+          "properties": [],
+          "components": [
+            {
+              "name": "VEVENT",
+              "properties": [
+                ["ATTENDEE", {"CN": ["Alice"]}, ""]
+              ],
+              "components": []
+            }
+          ]
+        }
+      },
+      "response": {
+        "status": 207,
+        "missing_colon_props": ["ATTENDEE;CN=\"Alice\""],
+        "tree": {
+          "name": "VCALENDAR",
+          "properties": [],
+          "components": [
+            {
+              "name": "VEVENT",
+              "properties": [
+                ["ATTENDEE", {"CN": ["Alice"]}, ""]
+              ],
+              "components": []
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "novalue-yes-drops-property-params",
+      "operation": {
+        "kind": "subset",
+        "expected_tree": {
+          "name": "VCALENDAR",
+          "properties": [],
+          "components": [
+            {
+              "name": "VEVENT",
+              "properties": [
+                ["ATTENDEE", {"CN": ["Alice"]}, ""]
+              ],
+              "components": []
+            }
+          ]
+        }
+      },
+      "response": {
+        "status": 207,
+        "missing_colon_props": [],
+        "tree": {
+          "name": "VCALENDAR",
+          "properties": [],
+          "components": [
+            {
+              "name": "VEVENT",
+              "properties": [
+                ["ATTENDEE", {}, ""]
+              ],
+              "components": []
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "novalue-no-strips-property-value",
+      "operation": {
+        "kind": "subset",
+        "expected_tree": {
+          "name": "VCALENDAR",
+          "properties": [],
+          "components": [
+            {
+              "name": "VEVENT",
+              "properties": [
+                ["ATTENDEE", {"CN": ["Alice"]}, "mailto:alice@example.com"]
+              ],
+              "components": []
+            }
+          ]
+        }
+      },
+      "response": {
+        "status": 207,
+        "missing_colon_props": [],
+        "tree": {
+          "name": "VCALENDAR",
+          "properties": [],
+          "components": [
+            {
+              "name": "VEVENT",
+              "properties": [
+                ["ATTENDEE", {"CN": ["Alice"]}, ""]
+              ],
+              "components": []
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "x-property-dropped-in-subset",
+      "operation": {
+        "kind": "subset",
+        "expected_tree": {
+          "name": "VCALENDAR",
+          "properties": [],
+          "components": [
+            {
+              "name": "VEVENT",
+              "properties": [["X-CUSTOM-ID", {"X-TAG": ["alpha"]}, "42"]],
+              "components": []
+            }
+          ]
+        }
+      },
+      "response": {
+        "status": 207,
+        "missing_colon_props": [],
+        "tree": {
+          "name": "VCALENDAR",
+          "properties": [],
+          "components": [
+            {
+              "name": "VEVENT",
+              "properties": [],
+              "components": []
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "x-parameter-dropped-in-subset",
+      "operation": {
+        "kind": "subset",
+        "expected_tree": {
+          "name": "VCALENDAR",
+          "properties": [],
+          "components": [
+            {
+              "name": "VEVENT",
+              "properties": [["X-CUSTOM-ID", {"X-TAG": ["alpha"]}, "42"]],
+              "components": []
+            }
+          ]
+        }
+      },
+      "response": {
+        "status": 207,
+        "missing_colon_props": [],
+        "tree": {
+          "name": "VCALENDAR",
+          "properties": [],
+          "components": [
+            {
+              "name": "VEVENT",
+              "properties": [["X-CUSTOM-ID", {}, "42"]],
+              "components": []
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "x-component-dropped-in-subset",
+      "operation": {
+        "kind": "subset",
+        "expected_tree": {
+          "name": "VCALENDAR",
+          "properties": [],
+          "components": [
+            {
+              "name": "VEVENT",
+              "properties": [],
+              "components": [
+                {"name": "X-SUB", "properties": [["X-NOTE", {}, "hi"]], "components": []}
+              ]
+            }
+          ]
+        }
+      },
+      "response": {
+        "status": 207,
+        "missing_colon_props": [],
+        "tree": {
+          "name": "VCALENDAR",
+          "properties": [],
+          "components": [
+            {
+              "name": "VEVENT",
+              "properties": [],
+              "components": []
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "unmatched-root-returns-full-calendar",
+      "operation": {
+        "kind": "subset",
+        "expected_tree": null
+      },
+      "response": {
+        "status": 207,
+        "missing_colon_props": [],
+        "tree": {
+          "name": "VCALENDAR",
+          "properties": [["VERSION", {}, "2.0"]],
+          "components": []
+        }
+      }
+    },
+    {
+      "name": "invalid-subset-xml-accepted-as-207",
+      "operation": {
+        "kind": "invalid_subset"
+      },
+      "response": {
+        "status": 207
+      }
+    }
+  ]
+}

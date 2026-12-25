@@ -1729,3 +1729,67 @@ async def test_report_root_and_principals_reject_calendar_reports() -> None:
                 "REPORT", "/principals/missing/", data=cq_body, headers=alice_hdrs
             )
         ).status == 404
+
+
+async def test_report_partial_calendar_data_validation_and_depth_zero() -> None:
+    """Validate <C:calendar-data> bounds (400 vs 507) after ACL checks and before Depth: 0."""
+    app = _create_alice_bob_app()
+    alice_hdrs = {"Authorization": "Bearer tok-alice"}
+    bob_hdrs = {"Authorization": "Bearer tok-bob"}
+    bad_range = (
+        b'<C:calendar-query xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">'
+        b'<D:prop><C:calendar-data><C:expand start="20260102T000000Z" end="20260101T000000Z"/>'
+        b"</C:calendar-data></D:prop>"
+        b'<C:filter><C:comp-filter name="VCALENDAR"/></C:filter>'
+        b"</C:calendar-query>"
+    )
+    huge_span = (
+        b'<C:calendar-query xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">'
+        b'<D:prop><C:calendar-data><C:expand start="20200101T000000Z" end="20300101T000000Z"/>'
+        b"</C:calendar-data></D:prop>"
+        b'<C:filter><C:comp-filter name="VCALENDAR"/></C:filter>'
+        b"</C:calendar-query>"
+    )
+    huge_mg = (
+        b'<C:calendar-multiget xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">'
+        b'<D:prop><C:calendar-data><C:expand start="20200101T000000Z" end="20300101T000000Z"/>'
+        b"</C:calendar-data></D:prop>"
+        b"<D:href>/tz/fl.ics</D:href>"
+        b"</C:calendar-multiget>"
+    )
+    async with TestClient(TestServer(app)) as client:
+        assert (
+            await client.request("MKCALENDAR", "/tz/", headers=alice_hdrs)
+        ).status == 201
+        # Unauthorized caller gets 403 rather than probing validation errors.
+        assert (
+            await client.request(
+                "REPORT", "/tz/", data=bad_range, headers={"Depth": "0", **bob_hdrs}
+            )
+        ).status == 403
+        # Depth: 0 still validates invalid expand bounds (400) and excessive span (507).
+        assert (
+            await client.request(
+                "REPORT", "/tz/", data=bad_range, headers={"Depth": "0", **alice_hdrs}
+            )
+        ).status == 400
+        too_big = await client.request(
+            "REPORT", "/tz/", data=huge_span, headers={"Depth": "0", **alice_hdrs}
+        )
+        assert too_big.status == 507
+        assert (
+            ET.fromstring(await too_big.read()).find(
+                qname(DAV, "number-of-matches-within-limits")
+            )
+            is not None
+        )
+        mg_big = await client.request(
+            "REPORT", "/tz/", data=huge_mg, headers=alice_hdrs
+        )
+        assert mg_big.status == 507
+        assert (
+            ET.fromstring(await mg_big.read()).find(
+                qname(DAV, "number-of-matches-within-limits")
+            )
+            is not None
+        )
