@@ -43,15 +43,8 @@ MAX_INVARIANT_OP_KINDS = 4
 # Zero legacy oversized `covers:` buckets remain (#313).
 LEGACY_OVERSIZED_COVERS: Mapping[str, int] = {}
 
-# TODO(#314): Split invariants shared across mixed production_grade/prototype REQs.
-LEGACY_MIXED_MATURITY_INVARIANTS: frozenset[str] = frozenset(
-    {
-        "I-ACL-001",
-        "I-ACL-002",
-        "I-ACL-004",
-        "I-ACL-007",
-    }
-)
+# Zero legacy mixed-maturity shared invariants remain (#314).
+LEGACY_MIXED_MATURITY_INVARIANTS: frozenset[str] = frozenset()
 
 # Zero legacy high-fanout invariants remain (#314).
 LEGACY_HIGH_FANOUT_INVARIANTS: Mapping[str, int] = {}

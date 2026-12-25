@@ -1,0 +1,105 @@
+{
+  "id": "I-ACL-019",
+  "title": "CALDAV:read-free-busy Privilege Enforcement and free-busy-query Access Opacity (\u00a76.1.1, \u00a77.10)",
+  "scope": "RESOURCE",
+  "authority": "MUST",
+  "citations": [
+    {
+      "rfc": 4791,
+      "section": "6.1.1",
+      "line_start": 1637,
+      "line_end": 1639,
+      "quote": "The CALDAV:read-free-busy privilege MUST be aggregated in the DAV: read privilege. Servers MUST allow the CALDAV:read-free-busy to be granted without the DAV:read privilege being granted."
+    },
+    {
+      "rfc": 4791,
+      "section": "7.10",
+      "line_start": 3723,
+      "line_end": 3726,
+      "quote": "If the current user is not granted the CALDAV:read-free-busy or DAV:read privileges on the Request-URI, the CALDAV:free-busy-query REPORT request MUST fail and return a 404 (Not Found) status value."
+    },
+    {
+      "rfc": 4791,
+      "section": "7.10",
+      "line_start": 3730,
+      "line_end": 3733,
+      "quote": "The CALDAV:free-busy-query REPORT request can only be run against a collection (either a regular collection or a calendar collection). An attempt to run the report on a calendar object resource MUST fail and return a 403 (Forbidden) status value."
+    }
+  ],
+  "statement": "CALDAV:read-free-busy MUST authorize CALDAV:free-busy-query on collections without implying DAV:read, unauthorized free-busy-query MUST return 404 Not Found for existence opacity, and free-busy-query targeting a calendar object resource MUST return 403 Forbidden.",
+  "rationale": "Separating free-busy availability access from full event read access allows safe calendar scheduling without disclosing private event details.",
+  "check": "acl_free_busy_query_access",
+  "positive_examples": [
+    {
+      "name": "free-busy-query-denied-returns-404",
+      "operation": {
+        "kind": "free_busy_query_access",
+        "target_is_collection": true,
+        "expected_allowed": false
+      },
+      "response": {
+        "status": 404
+      }
+    },
+    {
+      "name": "free-busy-query-on-resource-returns-403",
+      "operation": {
+        "kind": "free_busy_query_access",
+        "target_is_collection": false,
+        "expected_allowed": false
+      },
+      "response": {
+        "status": 403
+      }
+    },
+    {
+      "name": "free-busy-query-authorized-returns-vfreebusy",
+      "operation": {
+        "kind": "free_busy_query_access",
+        "target_is_collection": true,
+        "expected_allowed": true,
+        "expected_busy_count": 1
+      },
+      "response": {
+        "status": 200,
+        "has_vfreebusy": true,
+        "freebusy_prop_count": 1
+      }
+    }
+  ],
+  "negative_examples": [
+    {
+      "name": "free-busy-query-authorized-missing-vfreebusy",
+      "operation": {
+        "kind": "free_busy_query_access",
+        "target_is_collection": true,
+        "expected_allowed": true
+      },
+      "response": {
+        "status": 200
+      }
+    },
+    {
+      "name": "free-busy-query-denied-returning-403-instead-of-404",
+      "operation": {
+        "kind": "free_busy_query_access",
+        "target_is_collection": true,
+        "expected_allowed": false
+      },
+      "response": {
+        "status": 403
+      }
+    },
+    {
+      "name": "free-busy-query-on-resource-returning-404-instead-of-403",
+      "operation": {
+        "kind": "free_busy_query_access",
+        "target_is_collection": false,
+        "expected_allowed": false
+      },
+      "response": {
+        "status": 404
+      }
+    }
+  ]
+}

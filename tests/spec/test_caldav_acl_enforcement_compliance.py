@@ -1,4 +1,4 @@
-"""Live wire compliance suite for `I-ACL-004` (RFC 3744 §6/§7 & RFC 4791 §6.1/§7.10).
+"""Live wire compliance suite for `I-ACL-004` and `I-ACL-019` (RFC 3744 §6/§7 & RFC 4791 §6.1/§7.10).
 
 Tests ordered ACE evaluation, method privilege enforcement, `<DAV:need-privileges>`,
 `CALDAV:free-busy-query` 404/403 access control, and `MOVE`/`COPY` ACL preservation/reset
@@ -184,11 +184,11 @@ async def test_i_acl_004_copy_resets_destination_acl(
     assert violations == []
 
 
-@pytest.mark.spec_invariant("I-ACL-004")
-async def test_i_acl_004_free_busy_query_on_resource_returns_403(
+@pytest.mark.spec_invariant("I-ACL-019")
+async def test_i_acl_019_free_busy_query_on_resource_returns_403(
     multi_user_bridge: CalDavWireBridge,
 ) -> None:
-    """I-ACL-004 (control): RFC 4791 §7.10 free-busy-query on a calendar object resource MUST return 403."""
+    """I-ACL-019 (control): RFC 4791 §7.10 free-busy-query on a calendar object resource MUST return 403."""
     assert (
         await multi_user_bridge.request(
             "MKCALENDAR", "/cal/", headers=_user_headers("alice")
@@ -209,7 +209,7 @@ async def test_i_acl_004_free_busy_query_on_resource_returns_403(
         body=_FREE_BUSY_QUERY,
     )
     violations = evaluate_raw(
-        "acl_evaluation_and_enforcement",
+        "acl_free_busy_query_access",
         policy=ICALDAV_SERVER_POLICY,
         operation={
             "kind": "free_busy_query_access",
@@ -547,11 +547,11 @@ async def test_i_acl_004_write_delete_and_acl_method_privileges(
     )
 
 
-@pytest.mark.spec_invariant("I-ACL-004")
-async def test_i_acl_004_free_busy_query_privilege_and_404_denial(
+@pytest.mark.spec_invariant("I-ACL-004", "I-ACL-019")
+async def test_i_acl_019_free_busy_query_privilege_and_404_denial(
     multi_user_bridge: CalDavWireBridge,
 ) -> None:
-    """I-ACL-004: CALDAV:read-free-busy allows free-busy-query without GET; lacking it returns 404."""
+    """I-ACL-019: CALDAV:read-free-busy allows free-busy-query without GET; lacking it returns 404."""
     free_busy_only_for_bob = (
         b'<D:acl xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">'
         b"<D:ace><D:principal><D:href>/principals/alice/</D:href></D:principal>"
@@ -606,7 +606,7 @@ async def test_i_acl_004_free_busy_query_privilege_and_404_denial(
     fb_text = fb_ok.body.decode("utf-8", errors="replace")
     assert (
         evaluate_raw(
-            "acl_evaluation_and_enforcement",
+            "acl_free_busy_query_access",
             policy=ICALDAV_SERVER_POLICY,
             operation={
                 "kind": "free_busy_query_access",
@@ -661,7 +661,7 @@ async def test_i_acl_004_free_busy_query_privilege_and_404_denial(
     )
     assert (
         evaluate_raw(
-            "acl_evaluation_and_enforcement",
+            "acl_free_busy_query_access",
             policy=ICALDAV_SERVER_POLICY,
             operation={
                 "kind": "free_busy_query_access",
