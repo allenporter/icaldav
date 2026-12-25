@@ -32,8 +32,14 @@ than duplicating their rules here.
    - Server handlers (`icaldav/server/handlers/`) MUST NOT import `xml.etree`
      directly; XML parsing/serialization belongs in `icaldav/xml/` and domain
      evaluation belongs in `icaldav/engine/`.
+   - Core engine (`icaldav/engine/`) MUST NOT import `aiohttp`, `xml`, or
+     `icaldav.xml` (no `engine` ↔ `xml` cycles).
    - Storage implementations (`icaldav/store/`) MUST NOT import `aiohttp` or
-     `xml.etree`.
+     `xml` / `icaldav.xml` / `icaldav.server`.
+   - **Monolith & duplication guard**: flag new features appended onto
+     already-large modules (>600 lines) when a cohesive submodule/helper fits
+     better, duplicated handler routing/precondition trees, or client domain
+     policy embedded in `icaldav/xml/`.
    - Keep `icaldav/__init__.py` minimal (prefer canonical submodule imports).
    - **Extend existing data models over parallel structures**: question new
      parallel types or pipelines when extending existing domain, XML, or store

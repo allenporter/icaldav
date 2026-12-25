@@ -10,7 +10,10 @@ Apply these invariants whenever authoring or modifying modules under `icaldav/`.
 
 ## 1. Layer Boundaries & Pure Domain Isolation
 - **Keep XML out of server handlers**: Modules under `icaldav/server/handlers/` MUST NOT import `xml.etree` directly; route XML parsing and serialization through `icaldav/xml/` and domain evaluation through `icaldav/engine/`.
-- **Keep HTTP and XML out of storage**: Modules under `icaldav/store/` MUST NOT import `aiohttp` or `xml.etree`.
+- **Keep the 3-layer DAG acyclic (`server` → `xml` → `engine` → `store`)**: Modules under `icaldav/engine/` MUST NOT import `aiohttp`, `xml`, `icaldav.xml`, or `icaldav.server`; shared protocol constants/tags belong in a zero-dependency vocabulary module, and XML-encoded property payloads should be decoded at the `icaldav/xml/` boundary.
+- **Keep HTTP, XML, and server code out of storage**: Modules under `icaldav/store/` MUST NOT import `aiohttp`, `xml`, `icaldav.xml`, or `icaldav.server`.
+- **Keep `icaldav/xml/` focused on wire codecs**: Avoid embedding client-side URL/origin or sync policy inside `icaldav/xml/`; reuse shared URL/origin helpers rather than duplicating validation across layers.
+- **Prevent monolith accretion and handler duplication**: Keep handlers thin adapters (like `PropfindHandler`). When adding a new method, report, or evaluator to a module already over ~600 lines—or when a flow mirrors an existing handler branch—extract a cohesive helper or submodule rather than duplicating routing trees or appending to a monolith.
 - **Keep `icaldav/__init__.py` minimal**: Prefer canonical submodule imports over top-level re-export sprawl.
 - **Return one cohesive type**: Raise `DavHttpError` on HTTP/WebDAV error paths rather than returning `Result | web.Response` unions or smuggling error state through sentinel fields.
 

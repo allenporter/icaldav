@@ -20,10 +20,11 @@ Never skip a gate. Every defect caught at a gate should tighten the suite (test,
 1. Read all affected production, spec, and test files (and verbatim RFC sections in `docs/rfcs/rfc*.txt` if protocol behavior is touched). If the issue touches RFC/protocol behavior, also check the affected `REQ-*` entries in `docs/rfcs/status/rfc*.yaml` and any linked `I-*` invariants or `xfail` markers in `tests/spec/`.
 2. Formulate a concise implementation plan listing:
    - Exact files to modify/create
-   - Layer boundaries & invariants (`icaldav/server/` no `xml.etree`; `icaldav/store/` no `aiohttp`/`xml.etree`)
+   - Layer boundaries & invariants (`server` → `xml` → `engine` → `store` acyclic DAG: `server/handlers/` no `xml`; `engine/` no `aiohttp`/`xml`/`icaldav.xml`; `store/` no `aiohttp`/`xml`/`icaldav.xml`)
    - Edge cases, concurrency/security implications, and exact tests to add.
 3. **Scope, abstraction & 90%-solution check (pause if needed):**
    - If a multi-part issue spans several independent areas (risking a large multi-concern PR), propose splitting it into smaller sequential PRs.
+   - **Monolith & duplication check**: if the change would append another distinct feature/report/evaluator onto a module already >600 lines or duplicate an existing handler routing tree or utility (e.g., origin/URL validation), plan a small targeted extraction into a cohesive submodule/helper rather than growing the monolith.
    - **Question flawed abstractions early**: if the fix would force sentinel fields, shared-role hacks, or awkward callback shims around an existing API flaw, propose a clean redesign (breaking changes are welcome pre-1.0) rather than layering workarounds.
    - Prefer the minimal 90% solution that satisfies real callers today: challenge speculative "nice-to-have" bullets in an issue (such as extra warning logs + `caplog` plumbing, or rich error-reporting APIs with no consumer yet) rather than implementing them by default.
    - If unresolved API, scope, or behavioral tradeoffs remain, explain the options and their practical implications in plain English (`AGENTS.md` §6) and confirm with the user before writing code.
