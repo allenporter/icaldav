@@ -1,0 +1,222 @@
+"""Low-level HTTP transport, auth header injection, and response checks for CalDavClient."""
+
+from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager
+from typing import Self
+
+import aiohttp
+from yarl import URL
+
+from icaldav.client.auth import AuthProvider
+from icaldav.client.exceptions import CalDavAuthError, CalDavPreconditionError
+from icaldav.store.types import PropertyTag
+from icaldav.xml.codec import format_etag
+from icaldav.xml.error import DAV_VALID_SYNC_TOKEN, parse_dav_error_conditions
+from icaldav.xml.namespaces import DAV
+
+_MAX_ERROR_BODY_BYTES = 64 * 1024
+"""Upper bound on 403/409/412 error bodies inspected for `<DAV:error>` preconditions."""
+
+_ERROR_READ_CHUNK_SIZE = 8192
+_DAV_NEED_PRIVILEGES = PropertyTag(DAV, "need-privileges")
+_SYNC_PRECONDITION_TAGS = frozenset(
+    {
+        DAV_VALID_SYNC_TOKEN,
+        PropertyTag(DAV, "supported-report"),
+    }
+)
+
+
+def _add_if_match(headers: dict[str, str], etag: str | None) -> None:
+    """Set an If-Match header, preserving `*` and valid weak or strong ETags."""
+    if not etag:
+        return
+    cleaned = etag.strip()
+    if not cleaned:
+        raise ValueError("ETag must not be whitespace-only")
+    headers["If-Match"] = "*" if cleaned == "*" else format_etag(cleaned)
+
+
+async def _read_bounded_bytes(resp: aiohttp.ClientResponse, limit: int) -> bytes | None:
+    """Read up to `limit` bytes from `resp`, returning None on overflow or transport error."""
+    chunks: list[bytes] = []
+    total = 0
+    try:
+        while chunk := await resp.content.read(
+            min(_ERROR_READ_CHUNK_SIZE, limit + 1 - total)
+        ):
+            total += len(chunk)
+            if total > limit:
+                return None
+            chunks.append(chunk)
+    except aiohttp.ClientError:
+        return None
+    return b"".join(chunks)
+
+
+async def _check_sync_precondition(resp: aiohttp.ClientResponse) -> None:
+    """Raise CalDavPreconditionError for non-auth sync/report `<DAV:error>` bodies."""
+    # RFC 6750 insufficient_scope returns 403 with WWW-Authenticate; treat as auth.
+    if resp.status == 403 and "WWW-Authenticate" in resp.headers:
+        return
+    body = await _read_bounded_bytes(resp, _MAX_ERROR_BODY_BYTES)
+    if not body:
+        return
+    conditions = parse_dav_error_conditions(body)
+    if _DAV_NEED_PRIVILEGES not in conditions and any(
+        tag in _SYNC_PRECONDITION_TAGS for tag in conditions
+    ):
+        raise CalDavPreconditionError(
+            url=str(resp.url), status=resp.status, conditions=conditions
+        )
+
+
+class _HttpTransport:
+    """Base aiohttp session lifecycle, auth injection, and WebDAV response validation."""
+
+    def __init__(
+        self,
+        session: aiohttp.ClientSession | None = None,
+        auth: AuthProvider | None = None,
+    ) -> None:
+        """Initialize transport with optional session and auth provider.
+
+        Args:
+            session: Optional existing aiohttp.ClientSession. If None, an internal session
+                is created and owned by this client. Caller-owned sessions are never closed
+                or replaced by this client.
+            auth: Optional AuthProvider supplying per-request `Authorization` headers
+                (e.g., `BasicAuth`, `BearerAuth`, `OAuthAuth`, or a custom provider).
+                Callers must not combine `auth` with `ClientSession(auth=...)`,
+                `trust_env=True` `.netrc` credentials, or credentials embedded in URLs.
+        """
+        self._session = session
+        self._owned_session = session is None
+        self.auth = auth
+
+    async def _get_session(self) -> aiohttp.ClientSession:
+        """Retrieve the active ClientSession without closing or replacing caller-owned sessions."""
+        if self._session is None or self._session.closed:
+            if not self._owned_session:
+                raise RuntimeError("Client session is closed.")
+            self._session = aiohttp.ClientSession()
+        return self._session
+
+    @asynccontextmanager
+    async def _request(
+        self,
+        method: str,
+        url: str | URL,
+        *,
+        headers: dict[str, str] | None = None,
+        data: bytes | str | None = None,
+        expected_status: int | None = None,
+        allow_redirects: bool = True,
+        send_auth: bool = True,
+        check_sync_precondition: bool = False,
+    ) -> AsyncGenerator[aiohttp.ClientResponse]:
+        """Execute an HTTP request with per-request auth headers and status checks."""
+        # Obtain session before asking auth for a header so a closed caller session
+        # fails fast without spending a refresh token, and so OAuth can reuse its connector.
+        session = await self._get_session()
+        req_headers = dict(headers) if headers else {}
+        auth_header = (
+            await self.auth.get_auth_header(session=session)
+            if send_auth and self.auth is not None
+            else None
+        )
+        if auth_header:
+            req_headers["Authorization"] = auth_header
+        async with session.request(
+            method,
+            url,
+            data=data,
+            headers=req_headers,
+            allow_redirects=allow_redirects,
+        ) as resp:
+            await self._check_response(
+                resp,
+                expected_status=expected_status,
+                check_sync_precondition=check_sync_precondition,
+            )
+            yield resp
+
+    async def _xml_request(
+        self,
+        method: str,
+        url: str,
+        body: bytes,
+        *,
+        headers: dict[str, str] | None = None,
+        check_sync_precondition: bool = False,
+    ) -> tuple[bytes, str]:
+        """Send an XML request expecting 207 Multi-Status and return `(body, final_url)`."""
+        req_headers = {
+            **(headers or {}),
+            "Content-Type": "application/xml; charset=utf-8",
+        }
+        async with self._request(
+            method,
+            url,
+            data=body,
+            headers=req_headers,
+            expected_status=207,
+            check_sync_precondition=check_sync_precondition,
+        ) as resp:
+            return await resp.read(), str(resp.url)
+
+    async def _check_response(
+        self,
+        resp: aiohttp.ClientResponse,
+        *,
+        expected_status: int | None = None,
+        check_sync_precondition: bool = False,
+    ) -> None:
+        """Inspect HTTP response status and classify auth and sync precondition errors.
+
+        Args:
+            resp: The aiohttp.ClientResponse object.
+            expected_status: Optional exact HTTP status code required for success.
+            check_sync_precondition: When True, inspect 403/409/412 bodies for
+                `DAV:valid-sync-token` or `DAV:supported-report` preconditions.
+
+        Raises:
+            CalDavPreconditionError: If `check_sync_precondition` is True and HTTP
+                403/409/412 carries a non-auth `DAV:valid-sync-token` or
+                `DAV:supported-report` `<DAV:error>` body (and no `WWW-Authenticate`
+                header on 403).
+            CalDavAuthError: If HTTP status is 401 or any other 403.
+            aiohttp.ClientResponseError: For other 4xx/5xx or mismatched status codes.
+        """
+        if check_sync_precondition and resp.status in (403, 409, 412):
+            await _check_sync_precondition(resp)
+        if resp.status in (401, 403):
+            challenges: list[str] = []
+            if "WWW-Authenticate" in resp.headers:
+                challenges = resp.headers.getall("WWW-Authenticate")
+            raise CalDavAuthError(
+                url=str(resp.url),
+                status=resp.status,
+                challenges=challenges,
+            )
+        resp.raise_for_status()
+        if expected_status is not None and resp.status != expected_status:
+            raise aiohttp.ClientResponseError(
+                resp.request_info,
+                resp.history,
+                status=resp.status,
+                message=f"Expected HTTP {expected_status}, got {resp.status}",
+                headers=resp.headers,
+            )
+
+    async def close(self) -> None:
+        """Close the underlying ClientSession if owned by this client instance."""
+        if self._owned_session and self._session and not self._session.closed:
+            await self._session.close()
+            self._session = None
+
+    async def __aenter__(self) -> Self:
+        return self
+
+    async def __aexit__(self, exc_type, exc_val, exc_tb) -> None:
+        await self.close()
