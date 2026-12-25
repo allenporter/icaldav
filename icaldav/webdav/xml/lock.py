@@ -9,6 +9,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 
 from icaldav.webdav.engine.lock import format_lock_timeout
+from icaldav.webdav.protocol import DavTag, LockScope, LockType
 from icaldav.webdav.store.types import LockRecord
 from icaldav.webdav.xml.codec import (
     append_href,
@@ -31,23 +32,26 @@ from icaldav.webdav.xml.namespaces import (
     qname,
 )
 
-_DAV_LOCKINFO = qname(DAV, "lockinfo")
-_DAV_LOCKSCOPE = qname(DAV, "lockscope")
-_DAV_LOCKTYPE = qname(DAV, "locktype")
-_DAV_EXCLUSIVE = qname(DAV, "exclusive")
-_DAV_SHARED = qname(DAV, "shared")
-_DAV_WRITE = qname(DAV, "write")
-_DAV_OWNER = qname(DAV, "owner")
-_DAV_DEPTH = qname(DAV, "depth")
-_DAV_TIMEOUT = qname(DAV, "timeout")
-_DAV_LOCKTOKEN = qname(DAV, "locktoken")
-_DAV_LOCKROOT = qname(DAV, "lockroot")
-_DAV_LOCKENTRY = qname(DAV, "lockentry")
-_DAV_ACTIVELOCK = qname(DAV, "activelock")
+_DAV_LOCKINFO = qname(DAV, DavTag.LOCKINFO)
+_DAV_LOCKSCOPE = qname(DAV, DavTag.LOCKSCOPE)
+_DAV_LOCKTYPE = qname(DAV, DavTag.LOCKTYPE)
+_DAV_EXCLUSIVE = qname(DAV, LockScope.EXCLUSIVE)
+_DAV_SHARED = qname(DAV, LockScope.SHARED)
+_DAV_WRITE = qname(DAV, LockType.WRITE)
+_DAV_OWNER = qname(DAV, DavProp.OWNER)
+_DAV_DEPTH = qname(DAV, DavTag.DEPTH)
+_DAV_TIMEOUT = qname(DAV, DavTag.TIMEOUT)
+_DAV_LOCKTOKEN = qname(DAV, DavTag.LOCKTOKEN)
+_DAV_LOCKROOT = qname(DAV, DavTag.LOCKROOT)
+_DAV_LOCKENTRY = qname(DAV, DavTag.LOCKENTRY)
+_DAV_ACTIVELOCK = qname(DAV, DavTag.ACTIVELOCK)
 _DAV_SUPPORTEDLOCK = qname(DAV, DavProp.SUPPORTEDLOCK)
 _DAV_LOCKDISCOVERY = qname(DAV, DavProp.LOCKDISCOVERY)
 
-_SCOPE_NAMES: dict[str, str] = {_DAV_EXCLUSIVE: "exclusive", _DAV_SHARED: "shared"}
+_SCOPE_NAMES: dict[str, str] = {
+    _DAV_EXCLUSIVE: LockScope.EXCLUSIVE,
+    _DAV_SHARED: LockScope.SHARED,
+}
 
 
 @dataclass(frozen=True)
@@ -74,7 +78,7 @@ def _parse_locktype(elem: ET.Element) -> str:
     if len(elem) != 1 or elem[0].tag != _DAV_WRITE:
         raise ValueError("DAV:locktype must contain exactly one empty DAV:write")
     assert_empty_element(elem[0], elem[0].tag)
-    return "write"
+    return LockType.WRITE
 
 
 def _normalize_owner_element(
@@ -205,14 +209,14 @@ class ActiveLock:
 
 
 def build_lock_request_xml(
-    scope: str = "exclusive",
-    lock_type: str = "write",
+    scope: str = LockScope.EXCLUSIVE,
+    lock_type: str = LockType.WRITE,
     owner: str | None = None,
 ) -> bytes:
     """Build an RFC 4918 §14.11 `<DAV:lockinfo>` XML request body."""
-    if scope not in ("exclusive", "shared"):
+    if scope not in (LockScope.EXCLUSIVE, LockScope.SHARED):
         raise ValueError(f"Unsupported lock scope: {scope!r}")
-    if lock_type != "write":
+    if lock_type != LockType.WRITE:
         raise ValueError(f"Unsupported lock type: {lock_type!r}")
     root = ET.Element(_DAV_LOCKINFO)
     scope_el = ET.SubElement(root, _DAV_LOCKSCOPE)

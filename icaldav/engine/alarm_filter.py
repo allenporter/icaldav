@@ -21,6 +21,7 @@ from icaldav.engine.time_range import (
     to_utc,
     with_override_exdates,
 )
+from icaldav.protocol import ICalComponent
 
 MAX_ALARM_INSTANCES = 50_000
 """Maximum recurrence instances inspected while evaluating a single VALARM time-range."""
@@ -221,7 +222,10 @@ def matches_valarm_time_range(
         return False
     parent_name, parent_idx, parent_expected_count = parent_comp
     try:
-        if parent_name == "VEVENT" and len(calendar.events) == parent_expected_count:
+        if (
+            parent_name == ICalComponent.VEVENT
+            and len(calendar.events) == parent_expected_count
+        ):
             return _eval_parent_alarms(
                 calendar.events,
                 parent_idx,
@@ -232,7 +236,10 @@ def matches_valarm_time_range(
                 end_dt,
                 default_tz,
             )
-        if parent_name == "VTODO" and len(calendar.todos) == parent_expected_count:
+        if (
+            parent_name == ICalComponent.VTODO
+            and len(calendar.todos) == parent_expected_count
+        ):
             return _eval_parent_alarms(
                 calendar.todos,
                 parent_idx,

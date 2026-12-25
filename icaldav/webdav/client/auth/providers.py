@@ -7,7 +7,7 @@ from typing import Protocol
 
 import aiohttp
 
-from icaldav.webdav.client.auth.models import AuthProfile
+from icaldav.webdav.client.auth.models import AuthProfile, AuthScheme
 from icaldav.webdav.client.auth.oauth.session import _refresh_access_token
 from icaldav.webdav.client.auth.store import AuthStore
 
@@ -109,9 +109,9 @@ def auth_from_profile(
     store: AuthStore | None = None,
 ) -> AuthProvider | None:
     """Construct an AuthProvider from a stored AuthProfile, or None if no credentials."""
-    if profile.auth_type == "oauth":
+    if profile.auth_type == AuthScheme.OAUTH:
         return OAuthAuth(profile, store=store)
-    if profile.auth_type == "bearer" and profile.token:
+    if profile.auth_type == AuthScheme.BEARER and profile.token:
         return BearerAuth(profile.token)
     if profile.username and profile.password:
         return BasicAuth(profile.username, profile.password)

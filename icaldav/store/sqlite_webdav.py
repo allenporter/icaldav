@@ -11,7 +11,12 @@ import aiosqlite
 from ical.exceptions import CalendarError
 from ical.parsing.component import parse_content
 
-from icaldav.protocol import DEFAULT_CALENDAR_CONTENT_TYPE
+from icaldav.protocol import (
+    CALENDAR_CONTENT_TYPE,
+    DEFAULT_CALENDAR_CONTENT_TYPE,
+    ICalComponent,
+    ICalProp,
+)
 from icaldav.store.sqlite_base import parse_sqlite_timestamp
 from icaldav.store.sqlite_sync import (
     advance_counter,
@@ -58,16 +63,16 @@ def extract_calendar_uid_raw(ics_data: str) -> str | None:
         parsed = parse_content(ics_data)
     except (CalendarError, ValueError):
         return None
-    if len(parsed) != 1 or parsed[0].name.lower() != "vcalendar":
+    if len(parsed) != 1 or parsed[0].name.upper() != ICalComponent.VCALENDAR:
         return None
     uids: list[str | None] = []
     for comp in parsed[0].components:
-        if comp.name.lower() == "vtimezone":
+        if comp.name.upper() == ICalComponent.VTIMEZONE:
             continue
         vals = [
             p.value.strip()
             for p in comp.properties
-            if p.name.lower() == "uid" and p.value and p.value.strip()
+            if p.name.upper() == ICalProp.UID and p.value and p.value.strip()
         ]
         uids.append(vals[0] if len(vals) == 1 else None)
     if not uids or any(u is None for u in uids) or len(set(uids)) != 1:
@@ -80,7 +85,7 @@ def normalize_calendar_content_type(
 ) -> str:
     """Normalize `text/calendar` uploads in calendar collections to UTF-8."""
     if coll_kind == CollectionKind.CALENDAR and (
-        normalized_type.split(";", 1)[0].strip().lower() == "text/calendar"
+        normalized_type.split(";", 1)[0].strip().lower() == CALENDAR_CONTENT_TYPE
     ):
         return DEFAULT_CALENDAR_CONTENT_TYPE
     return normalized_type

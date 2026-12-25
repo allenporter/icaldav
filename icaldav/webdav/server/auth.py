@@ -20,7 +20,7 @@ from aiohttp.typedefs import Handler, Middleware
 from multidict import CIMultiDict
 
 from icaldav.webdav.engine.models import PropfindMode
-from icaldav.webdav.protocol import DAV, DavProp
+from icaldav.webdav.protocol import DAV, DavProp, HttpHeader, HttpMethod
 from icaldav.webdav.server.access import USER_REQUEST_KEY, current_user
 from icaldav.webdav.server.http import DavHttpError
 from icaldav.webdav.store.types import PropertyTag
@@ -130,15 +130,15 @@ def _unauthorized_error(
     headers: CIMultiDict[str] = CIMultiDict()
     if config.basic_verifier is not None:
         headers.add(
-            "WWW-Authenticate",
+            HttpHeader.WWW_AUTHENTICATE,
             f'Basic realm="{escaped_realm}", charset="UTF-8"',
         )
     if config.bearer_verifier is not None:
         bearer_challenge = f'Bearer realm="{escaped_realm}"'
         if bearer_invalid_token:
             bearer_challenge += ', error="invalid_token"'
-        headers.add("WWW-Authenticate", bearer_challenge)
-    headers.add("Cache-Control", "no-store")
+        headers.add(HttpHeader.WWW_AUTHENTICATE, bearer_challenge)
+    headers.add(HttpHeader.CACHE_CONTROL, "no-store")
     return DavHttpError(401, "Unauthorized", headers=headers)
 
 
@@ -204,7 +204,7 @@ async def _authenticate_header(config: HttpAuthConfig, header: str) -> str:
 
 async def _requires_auth_for_anonymous_propfind(request: web.Request) -> bool:
     """Return True when an unauthenticated PROPFIND retrieves DAV:current-user-principal."""
-    if request.method != "PROPFIND":
+    if request.method != HttpMethod.PROPFIND:
         return False
     body_bytes = await request.read()
     try:
@@ -224,10 +224,13 @@ def create_auth_middleware(config: HttpAuthConfig) -> Middleware:
     async def _auth_middleware(
         request: web.Request, handler: Handler
     ) -> web.StreamResponse:
-        if request.path in config.exempt_paths and request.method in ("GET", "HEAD"):
+        if request.path in config.exempt_paths and request.method in (
+            HttpMethod.GET,
+            HttpMethod.HEAD,
+        ):
             return await handler(request)
 
-        auth_headers = request.headers.getall("Authorization", [])
+        auth_headers = request.headers.getall(HttpHeader.AUTHORIZATION, [])
         if not auth_headers:
             if (
                 config.allow_anonymous

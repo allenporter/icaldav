@@ -72,7 +72,7 @@ _DAV_RESOURCETYPE = qname(DAV, DavProp.RESOURCETYPE)
 _DAV_RESOURCETYPE_TAG = PropertyTag(DAV, DavProp.RESOURCETYPE)
 _DAV_DISPLAYNAME_TAG = PropertyTag(DAV, DavProp.DISPLAYNAME)
 _DAV_GETETAG_TAG = PropertyTag(DAV, DavProp.GETETAG)
-_DAV_COLLECTION_TAG = PropertyTag(DAV, "collection")
+_DAV_COLLECTION_TAG = PropertyTag(DAV, DavTag.COLLECTION)
 _SINGLE_HREF_PROPS = frozenset(
     {
         qname(DAV, DavProp.CURRENT_USER_PRINCIPAL),
@@ -315,10 +315,10 @@ def build_resourcetype_element(
 ) -> ET.Element:
     """Serialize `<DAV:resourcetype>` from resource type tokens and optional extension mappings."""
     rt = ET.Element(qname(DAV, DavProp.RESOURCETYPE))
-    if "collection" in val:
-        ET.SubElement(rt, qname(DAV, "collection"))
-    if "principal" in val:
-        ET.SubElement(rt, qname(DAV, "principal"))
+    if DavTag.COLLECTION in val:
+        ET.SubElement(rt, qname(DAV, DavTag.COLLECTION))
+    if DavProp.PRINCIPAL in val:
+        ET.SubElement(rt, qname(DAV, DavProp.PRINCIPAL))
     if extra_types:
         for token, qualified_tag in extra_types.items():
             if token in val:
@@ -330,8 +330,8 @@ def _build_supported_report_set_element(val: Sequence[PropertyTag]) -> ET.Elemen
     """Serialize `<DAV:supported-report-set>` from report PropertyTags."""
     srs = ET.Element(qname(DAV, DavProp.SUPPORTED_REPORT_SET))
     for r_tag in val:
-        sr = ET.SubElement(srs, qname(DAV, "supported-report"))
-        rep = ET.SubElement(sr, qname(DAV, "report"))
+        sr = ET.SubElement(srs, qname(DAV, DavTag.SUPPORTED_REPORT))
+        rep = ET.SubElement(sr, qname(DAV, DavTag.REPORT))
         ET.SubElement(rep, qname_tag(r_tag))
     return srs
 
@@ -344,7 +344,7 @@ def _build_principal_ref_element(
     if val is SpecialPropertyValue.UNAUTHENTICATED:
         if name != DavProp.CURRENT_USER_PRINCIPAL:
             raise ValueError(f"{name} cannot use SpecialPropertyValue.UNAUTHENTICATED")
-        ET.SubElement(elem, qname(DAV, "unauthenticated"))
+        ET.SubElement(elem, qname(DAV, DavTag.UNAUTHENTICATED))
         return elem
     if not isinstance(val, str) or not val:
         raise ValueError(f"{name} requires a non-empty href string, got {val!r}")

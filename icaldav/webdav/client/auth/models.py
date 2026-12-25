@@ -56,13 +56,13 @@ class AuthProfile:
     token_expires_at: float | None = None
 
     @property
-    def auth_type(self) -> str:
+    def auth_type(self) -> AuthScheme:
         """Dynamically computed authentication scheme type ('oauth', 'bearer', or 'basic')."""
         if self.refresh_token:
-            return "oauth"
+            return AuthScheme.OAUTH
         if self.token:
-            return "bearer"
-        return "basic"
+            return AuthScheme.BEARER
+        return AuthScheme.BASIC
 
     @property
     def is_token_expired(self) -> bool:

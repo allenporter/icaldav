@@ -20,6 +20,7 @@ from icaldav.client.auth import (
 )
 from icaldav.client.client import CalDavClient
 from icaldav.client.exceptions import CalDavAuthError, CalDavError
+from icaldav.protocol import ICalComponent
 from icaldav.webdav.xml.codec import format_etag
 
 
@@ -63,7 +64,7 @@ def configure_client_parser(client_parser: argparse.ArgumentParser) -> None:
     query_parser.add_argument("url", help="Target collection URL")
     query_parser.add_argument(
         "--component",
-        default="VEVENT",
+        default=ICalComponent.VEVENT,
         help="Component type filter (default: VEVENT)",
     )
     query_parser.add_argument("--start", help="UTC start time (e.g. 20260701T000000Z)")
@@ -138,9 +139,9 @@ def _extract_summary(ics_data: str, component: str) -> str | None:
     except (CalendarError, ValueError):
         return None
     components = {
-        "VEVENT": calendar.events,
-        "VTODO": calendar.todos,
-        "VJOURNAL": calendar.journal,
+        ICalComponent.VEVENT: calendar.events,
+        ICalComponent.VTODO: calendar.todos,
+        ICalComponent.VJOURNAL: calendar.journal,
     }.get(component.upper(), ())
     for item in components:
         if item.summary:

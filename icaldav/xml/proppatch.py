@@ -5,6 +5,7 @@ from __future__ import annotations
 import xml.etree.ElementTree as ET
 from collections.abc import Sequence
 
+from icaldav.protocol import CalDavAttr, CalDavDataTag, CalDavTag
 from icaldav.webdav.store.types import PropertyTag
 from icaldav.webdav.xml.codec import encode_infoset
 from icaldav.webdav.xml.namespaces import qname
@@ -16,8 +17,8 @@ from icaldav.xml.codec import (
 )
 from icaldav.xml.namespaces import CALDAV, CalDavProp
 
-_CALDAV_MKCALENDAR = qname(CALDAV, "mkcalendar")
-_CALDAV_COMP = qname(CALDAV, "comp")
+_CALDAV_MKCALENDAR = qname(CALDAV, CalDavTag.MKCALENDAR)
+_CALDAV_COMP = qname(CALDAV, CalDavDataTag.COMP)
 _CALDAV_SUPPORTED_COMPONENT_SET = qname(
     CALDAV, CalDavProp.SUPPORTED_CALENDAR_COMPONENT_SET
 )
@@ -40,7 +41,7 @@ def build_supported_calendar_component_set_element(
     """Build a `<CALDAV:supported-calendar-component-set>` XML element."""
     sccs = ET.Element(_CALDAV_SUPPORTED_COMPONENT_SET)
     for comp in components:
-        ET.SubElement(sccs, _CALDAV_COMP, attrib={"name": comp})
+        ET.SubElement(sccs, _CALDAV_COMP, attrib={CalDavAttr.NAME: comp})
     return sccs
 
 

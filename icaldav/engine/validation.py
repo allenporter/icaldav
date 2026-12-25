@@ -13,6 +13,14 @@ from ical.parsing.component import ParsedComponent, parse_content
 from ical.parsing.property import ParsedPropertyParameter
 from ical.timezone import IcsTimezoneInfo, Timezone
 
+from icaldav.protocol import (
+    ICAL_VERSION,
+    CalDavError,
+    ICalComponent,
+    ICalParam,
+    ICalProp,
+)
+
 
 @dataclass(frozen=True)
 class CalendarValidationResult:
@@ -33,7 +41,7 @@ def _parse_single_vcalendar(ics_data: str) -> ParsedComponent | None:
         parsed = parse_content(ics_data)
     except (CalendarError, ValueError):
         return None
-    if len(parsed) != 1 or parsed[0].name.lower() != "vcalendar":
+    if len(parsed) != 1 or parsed[0].name.upper() != ICalComponent.VCALENDAR:
         return None
     return parsed[0]
 
@@ -45,14 +53,14 @@ def _extract_raw_uids(vcal: ParsedComponent) -> tuple[set[str], list[str | None]
     comp_types: set[str] = set()
     uids: list[str | None] = []
     for comp in vcal.components:
-        cname = comp.name.lower()
-        if cname == "vtimezone":
+        cname = comp.name.upper()
+        if cname == ICalComponent.VTIMEZONE:
             continue
         comp_types.add(cname)
         uid_vals = [
             p.value.strip()
             for p in comp.properties
-            if p.name.lower() == "uid" and p.value and p.value.strip()
+            if p.name.upper() == ICalProp.UID and p.value and p.value.strip()
         ]
         uids.append(uid_vals[0] if len(uid_vals) == 1 else None)
     return comp_types, uids
@@ -62,11 +70,11 @@ def _validate_version(vcal: ParsedComponent) -> str | None:
     """Return a CALDAV error condition if VCALENDAR lacks a single VERSION:2.0."""
     # Check raw properties because ical silently defaults missing VERSION to "2.0"
     # and accepts non-2.0 values such as "1.0" or "3.0".
-    versions = [p.value for p in vcal.properties if p.name.lower() == "version"]
+    versions = [p.value for p in vcal.properties if p.name.upper() == ICalProp.VERSION]
     if len(versions) != 1 or not versions[0] or not versions[0].strip():
-        return "valid-calendar-data"
-    if versions[0] != "2.0":
-        return "supported-calendar-data"
+        return CalDavError.VALID_CALENDAR_DATA
+    if versions[0] != ICAL_VERSION:
+        return CalDavError.SUPPORTED_CALENDAR_DATA
     return None
 
 
@@ -76,7 +84,7 @@ def _collect_property_tzids(
     """Collect TZID parameter values from a property's params; return `(tzids, has_empty)`."""
     tzids: set[str] = set()
     for param in prop_params:
-        if param.name.upper() != "TZID":
+        if param.name.upper() != ICalParam.TZID:
             continue
         if not param.values or any(not v or not v.strip() for v in param.values):
             return tzids, True
@@ -108,19 +116,19 @@ def _validate_timezones(vcal: ParsedComponent, vcal_dict: dict[str, Any]) -> str
     # valid-calendar-data (tradeoff: missing VTIMEZONE takes precedence over
     # malformed sibling components).
     defined_tzids: set[str] = set()
-    for raw_tz in vcal_dict.get("vtimezone", ()):
+    for raw_tz in vcal_dict.get(ICalComponent.VTIMEZONE.lower(), ()):
         try:
             tz = Timezone.model_validate(raw_tz)
         except (CalendarError, ValueError):
-            return "valid-calendar-data"
+            return CalDavError.VALID_CALENDAR_DATA
         if not tz.tz_id or not tz.tz_id.strip():
-            return "valid-calendar-data"
+            return CalDavError.VALID_CALENDAR_DATA
         defined_tzids.add(tz.tz_id)
     referenced_tzids, has_empty = _collect_referenced_tzids(vcal)
     if has_empty:
-        return "valid-calendar-data"
+        return CalDavError.VALID_CALENDAR_DATA
     if not referenced_tzids.issubset(defined_tzids):
-        return "valid-calendar-object-resource"
+        return CalDavError.VALID_CALENDAR_OBJECT_RESOURCE
     return None
 
 
@@ -141,7 +149,7 @@ def validate_calendar_object(ics_data: str) -> CalendarValidationResult:
     """
     vcal = _parse_single_vcalendar(ics_data)
     if vcal is None:
-        return CalendarValidationResult(error_condition="valid-calendar-data")
+        return CalendarValidationResult(error_condition=CalDavError.VALID_CALENDAR_DATA)
 
     version_err = _validate_version(vcal)
     if version_err is not None:
@@ -157,27 +165,25 @@ def validate_calendar_object(ics_data: str) -> CalendarValidationResult:
     try:
         cal = Calendar.model_validate(vcal_dict)
     except (CalendarError, ValueError):
-        return CalendarValidationResult(error_condition="valid-calendar-data")
+        return CalendarValidationResult(error_condition=CalDavError.VALID_CALENDAR_DATA)
 
     if cal.method is not None:
         return CalendarValidationResult(
-            error_condition="valid-calendar-object-resource"
+            error_condition=CalDavError.VALID_CALENDAR_OBJECT_RESOURCE
         )
 
     comp_types, uids = _extract_raw_uids(vcal)
     if len(comp_types) != 1 or not uids:
         return CalendarValidationResult(
-            error_condition="valid-calendar-object-resource"
+            error_condition=CalDavError.VALID_CALENDAR_OBJECT_RESOURCE
         )
 
     if any(u is None for u in uids) or len(set(uids)) != 1:
         return CalendarValidationResult(
-            error_condition="valid-calendar-object-resource"
+            error_condition=CalDavError.VALID_CALENDAR_OBJECT_RESOURCE
         )
 
-    return CalendarValidationResult(
-        uid=uids[0], component_type=next(iter(comp_types)).upper()
-    )
+    return CalendarValidationResult(uid=uids[0], component_type=next(iter(comp_types)))
 
 
 def extract_calendar_uid(ics_data: str) -> str | None:
@@ -214,8 +220,8 @@ def parse_calendar_timezone(ics_data: str) -> tzinfo:
             "Calendar timezone must be a single VCALENDAR object"
         )
 
-    comp_names = [c.name.lower() for c in vcal.components]
-    if comp_names != ["vtimezone"]:
+    comp_names = [c.name.upper() for c in vcal.components]
+    if comp_names != [ICalComponent.VTIMEZONE]:
         raise InvalidCalendarTimezoneError(
             "Calendar timezone must contain exactly one VTIMEZONE component"
         )

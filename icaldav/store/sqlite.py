@@ -51,6 +51,7 @@ from icaldav.store.sqlite_webdav import (
     validate_write_target_in_tx,
 )
 from icaldav.store.types import CalendarResource, CollectionKind, SyncChanges
+from icaldav.webdav.protocol import Depth
 from icaldav.webdav.store.sqlite_sidecars import (
     create_lock_in_tx,
     delete_acl_in_tx,
@@ -496,7 +497,7 @@ class SQLiteStore(SQLiteBase):
         source: CollectionPath | str,
         destination: CollectionPath | str,
         *,
-        depth: str = "infinity",
+        depth: str = Depth.INFINITY,
         overwrite: bool = True,
     ) -> bool:
         """Copy a collection (and members when `depth == 'infinity'`)."""
@@ -509,7 +510,7 @@ class SQLiteStore(SQLiteBase):
                 conn,
                 src_str,
                 dst_str,
-                copy_members=(depth == "infinity"),
+                copy_members=(depth == Depth.INFINITY),
                 overwrite=overwrite,
                 is_move=False,
                 max_age=self._tombstone_max_age,
@@ -525,7 +526,7 @@ class SQLiteStore(SQLiteBase):
     ) -> bool:
         """Move or rename a collection and all of its members."""
         src_str, dst_str = validate_collection_pair(
-            source, destination, depth="infinity", is_move=True
+            source, destination, depth=Depth.INFINITY, is_move=True
         )
         async with self._acquire(write=True) as conn:
             await ensure_non_resource_pair_in_tx(conn, src_str, dst_str)

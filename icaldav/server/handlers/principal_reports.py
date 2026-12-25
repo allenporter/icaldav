@@ -38,6 +38,7 @@ from icaldav.webdav.engine.models import (
     PrincipalMatchQuery,
     PrincipalSearchQuery,
 )
+from icaldav.webdav.protocol import DavError, Depth
 from icaldav.webdav.server.context import WebDavContext
 from icaldav.webdav.server.locks import evaluate_if_header
 from icaldav.webdav.store.types import CollectionPath, PropertyTag, ResourcePath
@@ -63,7 +64,7 @@ type PrincipalReportHandler = Callable[
     Awaitable[web.Response],
 ]
 
-_DEPTH_ZERO_ONLY = frozenset({"0"})
+_DEPTH_ZERO_ONLY = frozenset({Depth.ZERO})
 _READ_PRIV = PropertyTag(DAV, DavPrivilege.READ)
 _READ_ACL_PRIV = PropertyTag(DAV, DavPrivilege.READ_ACL)
 
@@ -78,7 +79,7 @@ async def handle_acl_principal_prop_set(
 ) -> web.Response:
     """Evaluate an RFC 3744 §9.2 `DAV:acl-principal-prop-set` REPORT."""
     del collection_id, resource_id
-    parse_depth_header(request, default="0", allowed=_DEPTH_ZERO_ONLY)
+    parse_depth_header(request, default=Depth.ZERO, allowed=_DEPTH_ZERO_ONLY)
     try:
         props = parse_acl_principal_prop_set(body_bytes)
     except ValueError as err:
@@ -110,7 +111,7 @@ async def handle_acl_principal_prop_set(
             )
         except ExpandLimitError:
             return dav_error_response(
-                DAV, "number-of-matches-within-limits", status=507
+                DAV, DavError.NUMBER_OF_MATCHES_WITHIN_LIMITS, status=507
             )
         except FileNotFoundError as err:
             return web.Response(status=404, text=str(err))
@@ -128,7 +129,7 @@ async def handle_principal_match(
 ) -> web.Response:
     """Evaluate an RFC 3744 §9.3 `DAV:principal-match` REPORT."""
     del collection_id, resource_id
-    parse_depth_header(request, default="0", allowed=_DEPTH_ZERO_ONLY)
+    parse_depth_header(request, default=Depth.ZERO, allowed=_DEPTH_ZERO_ONLY)
     try:
         spec = parse_principal_match(body_bytes)
     except ValueError as err:
@@ -158,7 +159,7 @@ async def handle_principal_match(
                 origin=request_origin(request),
             )
         except UnsupportedReportError:
-            return dav_error_response(DAV, "supported-report")
+            return dav_error_response(DAV, DavError.SUPPORTED_REPORT)
         except FileNotFoundError as err:
             return web.Response(status=404, text=str(err))
 
@@ -177,10 +178,10 @@ async def _ensure_root_or_principal_target(
         if await ctx.principal_store.get_principal_by_path(target_href) is None:
             raise DavHttpError(404, "Collection not found")
         if not allow_principal:
-            raise DavHttpError.from_dav_error(DAV, "supported-report")
+            raise DavHttpError.from_dav_error(DAV, DavError.SUPPORTED_REPORT)
         return
     if not allow_ordinary:
-        raise DavHttpError.from_dav_error(DAV, "supported-report")
+        raise DavHttpError.from_dav_error(DAV, DavError.SUPPORTED_REPORT)
     if target_href not in ("/", "/principals/"):
         raise DavHttpError(404, "Collection not found")
 
@@ -199,14 +200,14 @@ async def ensure_report_target(
         res_path = ResourcePath(path=f"/{collection_id}/{resource_id}")
         if await ctx.store.get_resource(res_path) is None:
             raise DavHttpError(404, "Resource not found")
-        raise DavHttpError.from_dav_error(DAV, "supported-report")
+        raise DavHttpError.from_dav_error(DAV, DavError.SUPPORTED_REPORT)
     if collection_id:
         coll = CollectionPath(path=f"/{collection_id}")
         coll_kind = await ctx.store.get_collection_kind(coll)
         if coll_kind is None:
             raise DavHttpError(404, "Collection not found")
         if not allow_ordinary and coll_kind == CollectionKind.COLLECTION:
-            raise DavHttpError.from_dav_error(DAV, "supported-report")
+            raise DavHttpError.from_dav_error(DAV, DavError.SUPPORTED_REPORT)
         return
     await _ensure_root_or_principal_target(
         ctx,
@@ -226,7 +227,7 @@ async def handle_principal_property_search(
 ) -> web.Response:
     """Evaluate an RFC 3744 §9.4 `DAV:principal-property-search` REPORT."""
     del collection_id, resource_id
-    parse_depth_header(request, default="0", allowed=_DEPTH_ZERO_ONLY)
+    parse_depth_header(request, default=Depth.ZERO, allowed=_DEPTH_ZERO_ONLY)
     try:
         parsed = parse_principal_property_search(body_bytes)
     except ValueError as err:
@@ -261,10 +262,10 @@ async def handle_principal_property_search(
                 status=403,
             )
         except UnsupportedReportError:
-            return dav_error_response(DAV, "supported-report")
+            return dav_error_response(DAV, DavError.SUPPORTED_REPORT)
         except ExpandLimitError:
             return dav_error_response(
-                DAV, "number-of-matches-within-limits", status=507
+                DAV, DavError.NUMBER_OF_MATCHES_WITHIN_LIMITS, status=507
             )
         except FileNotFoundError as err:
             return web.Response(status=404, text=str(err))
@@ -281,7 +282,7 @@ async def handle_principal_search_property_set(
     body_bytes: bytes,
 ) -> web.Response:
     """Evaluate an RFC 3744 §9.5 `DAV:principal-search-property-set` REPORT."""
-    parse_depth_header(request, default="0", allowed=_DEPTH_ZERO_ONLY)
+    parse_depth_header(request, default=Depth.ZERO, allowed=_DEPTH_ZERO_ONLY)
     try:
         parse_principal_search_property_set(body_bytes)
     except ValueError as err:

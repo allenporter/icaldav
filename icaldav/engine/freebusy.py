@@ -25,6 +25,7 @@ from icaldav.engine.filter import (
     parse_time_range,
     to_utc,
 )
+from icaldav.protocol import ICalTransp
 
 _FREEBUSY_PRODID = "-//icaldav//CalDAV Server//EN"
 MAX_FREE_BUSY_INSTANCES = 50_000
@@ -33,8 +34,8 @@ MAX_FREE_BUSY_INSTANCES = 50_000
 
 def _event_fbtype(event: Event) -> FreeBusyType | None:
     """Map a VEVENT's TRANSP and STATUS to an RFC 4791 §7.10 FBTYPE, or None if FREE."""
-    transp = (event.transparency or "OPAQUE").upper()
-    if transp == "TRANSPARENT":
+    transp = (event.transparency or ICalTransp.OPAQUE).upper()
+    if transp == ICalTransp.TRANSPARENT:
         return None
     if event.status == EventStatus.CANCELLED:
         return None

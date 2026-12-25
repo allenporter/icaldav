@@ -12,6 +12,7 @@ from icaldav.webdav.engine.acl import (
     evaluate_privileges,
 )
 from icaldav.webdav.engine.principals import resolve_caller_principal_and_groups
+from icaldav.webdav.protocol import MediaType
 from icaldav.webdav.server.context import WebDavContext
 from icaldav.webdav.server.http import (
     REQUEST_TARGET_KEY,
@@ -126,7 +127,7 @@ async def check_privileges(
             raise DavHttpError(
                 403,
                 body=build_need_privileges_xml([checks[0]]),
-                content_type="application/xml",
+                content_type=MediaType.XML,
             )
         raise DavHttpError(403, "Forbidden")
     cache: dict[str, set[PropertyTag]] = {}
@@ -141,7 +142,7 @@ async def check_privileges(
             raise DavHttpError(
                 403,
                 body=build_need_privileges_xml([(href, required_priv)]),
-                content_type="application/xml",
+                content_type=MediaType.XML,
             )
 
 

@@ -16,7 +16,15 @@ from icaldav.webdav.engine.lock import (
     parse_timeout_header,
 )
 from icaldav.webdav.engine.models import WebDavMultiStatus, WebDavResourceStatus
-from icaldav.webdav.protocol import DAV, DavPrivilege
+from icaldav.webdav.protocol import (
+    DAV,
+    DavError,
+    DavPrivilege,
+    Depth,
+    HttpHeader,
+    LockScope,
+    MediaType,
+)
 from icaldav.webdav.server.access import (
     canonical_target_href,
     check_privileges,
@@ -47,8 +55,8 @@ from icaldav.webdav.store.types import (
 from icaldav.webdav.xml.lock import build_lock_prop_response_xml, parse_lock_request
 from icaldav.webdav.xml.propfind import build_propfind_response_xml
 
-_LOCK_DEPTHS = frozenset({"0", "infinity"})
-_NO_CACHE = {"Cache-Control": "no-cache"}
+_LOCK_DEPTHS = frozenset({Depth.ZERO, Depth.INFINITY})
+_NO_CACHE: dict[str, str] = {HttpHeader.CACHE_CONTROL: "no-cache"}
 _BIND_PRIV = PropertyTag(DAV, DavPrivilege.BIND)
 _WRITE_CONTENT_PRIV = PropertyTag(DAV, DavPrivilege.WRITE_CONTENT)
 _UNLOCK_PRIV = PropertyTag(DAV, DavPrivilege.UNLOCK)
@@ -92,10 +100,10 @@ def _is_strict_descendant(lock_root: str, target_root: str) -> bool:
 
 
 def _locks_conflict(existing: LockRecord, root: str, depth: str, scope: str) -> bool:
-    if existing.scope != "exclusive" and scope != "exclusive":
+    if existing.scope != LockScope.EXCLUSIVE and scope != LockScope.EXCLUSIVE:
         return False
     return lock_covers_path(existing, root) or (
-        depth == "infinity" and _is_strict_descendant(existing.lock_root, root)
+        depth == Depth.INFINITY and _is_strict_descendant(existing.lock_root, root)
     )
 
 
@@ -109,7 +117,7 @@ def _build_lock_conflict_response(
         for lk in conflicting_locks
         if not _is_strict_descendant(lk.lock_root, target.norm_path)
     ]
-    if direct_or_ancestor or depth != "infinity":
+    if direct_or_ancestor or depth != Depth.INFINITY:
         chosen = min(
             direct_or_ancestor or conflicting_locks,
             key=lambda lk: (
@@ -120,7 +128,7 @@ def _build_lock_conflict_response(
         )
         return dav_error_response(
             DAV,
-            "no-conflicting-lock",
+            DavError.NO_CONFLICTING_LOCK,
             status=423,
             href=chosen.lock_root_href,
         )
@@ -143,7 +151,7 @@ def _resolve_refresh_tag_path(request: web.Request, tag_uri: str | None) -> str 
 
 
 def _with_no_cache(response: web.Response) -> web.Response:
-    response.headers["Cache-Control"] = "no-cache"
+    response.headers[HttpHeader.CACHE_CONTROL] = "no-cache"
     return response
 
 
@@ -218,18 +226,22 @@ class LockHandler:
     ) -> web.Response:
         # RFC 4918 §9.10.2: refresh MUST ignore Depth and omit Lock-Token header.
         try:
-            tag_uri, token = parse_refresh_if_token(request.headers.getall("If", []))
+            tag_uri, token = parse_refresh_if_token(
+                request.headers.getall(HttpHeader.IF, [])
+            )
         except ValueError as err:
             return web.Response(status=400, text=str(err))
         tag_path = _resolve_refresh_tag_path(request, tag_uri)
         if tag_path is None:
-            return dav_error_response(DAV, "lock-token-matches-request-uri", status=412)
-        timeout = parse_timeout_header(request.headers.getall("Timeout", []))
+            return dav_error_response(
+                DAV, DavError.LOCK_TOKEN_MATCHES_REQUEST_URI, status=412
+            )
+        timeout = parse_timeout_header(request.headers.getall(HttpHeader.TIMEOUT, []))
         caller = current_user(request)
         async with self.ctx.write_lock:
             if not await self._target_exists(target):
                 return dav_error_response(
-                    DAV, "lock-token-matches-request-uri", status=412
+                    DAV, DavError.LOCK_TOKEN_MATCHES_REQUEST_URI, status=412
                 )
             await check_privileges(
                 request, self.ctx, [(target.href, _WRITE_CONTENT_PRIV)]
@@ -241,7 +253,7 @@ class LockHandler:
                 or not lock_covers_path(lock, tag_path)
             ):
                 return dav_error_response(
-                    DAV, "lock-token-matches-request-uri", status=412
+                    DAV, DavError.LOCK_TOKEN_MATCHES_REQUEST_URI, status=412
                 )
             if not _creator_matches(self.ctx, lock, caller):
                 return web.Response(
@@ -250,7 +262,7 @@ class LockHandler:
             refreshed = await lock_store.refresh_lock(token, target.norm_path, timeout)
             if refreshed is None:
                 return dav_error_response(
-                    DAV, "lock-token-matches-request-uri", status=412
+                    DAV, DavError.LOCK_TOKEN_MATCHES_REQUEST_URI, status=412
                 )
             active_locks = await lock_store.get_locks_in_scope(target.norm_path)
             return xml_response(build_lock_prop_response_xml(active_locks), status=200)
@@ -274,7 +286,7 @@ class LockHandler:
         await self.ctx.store.write_resource(
             res_path,
             empty_byte_stream(),
-            content_type="application/octet-stream",
+            content_type=MediaType.OCTET_STREAM,
             expected_length=0,
         )
         try:
@@ -293,7 +305,7 @@ class LockHandler:
         return xml_response(
             build_lock_prop_response_xml(active_locks),
             status=201,
-            headers={"Lock-Token": f"<{created.token}>"},
+            headers={HttpHeader.LOCK_TOKEN: f"<{created.token}>"},
         )
 
     async def _handle_create(
@@ -303,8 +315,10 @@ class LockHandler:
         target: _LockTarget,
         body_bytes: bytes,
     ) -> web.Response:
-        depth = parse_depth_header(request, default="infinity", allowed=_LOCK_DEPTHS)
-        timeout = parse_timeout_header(request.headers.getall("Timeout", []))
+        depth = parse_depth_header(
+            request, default=Depth.INFINITY, allowed=_LOCK_DEPTHS
+        )
+        timeout = parse_timeout_header(request.headers.getall(HttpHeader.TIMEOUT, []))
         effective_timeout = DEFAULT_LOCK_TIMEOUT_SECONDS if timeout is None else timeout
         caller = current_user(request)
         async with self.ctx.write_lock:
@@ -351,7 +365,7 @@ class LockHandler:
             return xml_response(
                 build_lock_prop_response_xml(active_locks),
                 status=200,
-                headers={"Lock-Token": f"<{created.token}>"},
+                headers={HttpHeader.LOCK_TOKEN: f"<{created.token}>"},
             )
 
     async def handle_lock(self, request: web.Request) -> web.Response:
@@ -367,7 +381,7 @@ class LockHandler:
             )
             return _with_no_cache(resp)
         except DavHttpError as err:
-            raise err.with_header("Cache-Control", "no-cache") from err
+            raise err.with_header(HttpHeader.CACHE_CONTROL, "no-cache") from err
 
     async def handle_unlock(self, request: web.Request) -> web.Response:
         """Handle WebDAV `UNLOCK` request removing the identified lock."""
@@ -376,7 +390,7 @@ class LockHandler:
             target = _resolve_target(request)
             try:
                 token = parse_lock_token_header(
-                    request.headers.getall("Lock-Token", [])
+                    request.headers.getall(HttpHeader.LOCK_TOKEN, [])
                 )
             except ValueError as err:
                 return _with_no_cache(web.Response(status=400, text=str(err)))
@@ -398,15 +412,15 @@ class LockHandler:
                 if lock is None or not lock_covers_path(lock, target.norm_path):
                     return _with_no_cache(
                         dav_error_response(
-                            DAV, "lock-token-matches-request-uri", status=409
+                            DAV, DavError.LOCK_TOKEN_MATCHES_REQUEST_URI, status=409
                         )
                     )
                 if not await lock_store.delete_lock(token, target.norm_path):
                     return _with_no_cache(
                         dav_error_response(
-                            DAV, "lock-token-matches-request-uri", status=409
+                            DAV, DavError.LOCK_TOKEN_MATCHES_REQUEST_URI, status=409
                         )
                     )
                 return web.Response(status=204, headers=_NO_CACHE)
         except DavHttpError as err:
-            raise err.with_header("Cache-Control", "no-cache") from err
+            raise err.with_header(HttpHeader.CACHE_CONTROL, "no-cache") from err

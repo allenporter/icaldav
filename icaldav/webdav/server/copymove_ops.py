@@ -6,6 +6,7 @@ from aiohttp import web
 
 from icaldav.webdav.engine.acl import deserialize_acl, serialize_acl
 from icaldav.webdav.engine.lock import check_write_locks
+from icaldav.webdav.protocol import Depth
 from icaldav.webdav.server.access import (
     collection_href,
     filter_hrefs_by_privileges,
@@ -429,14 +430,18 @@ async def _copy_collection_tree_fallback(
     await _copy_properties(ctx, src, dst)
     if migrate_acls:
         await _migrate_acl(ctx, src, dst)
-    if depth == "0":
+    if depth == Depth.ZERO:
         return
     for child in await ctx.store.list_children(src):
         if isinstance(child, CollectionMeta):
             name = child.path.canonical.rsplit("/", 1)[-1]
             dst_child = CollectionPath(path=f"{dst.canonical}/{name}")
             await _copy_collection_tree_fallback(
-                ctx, child.path, dst_child, depth="infinity", migrate_acls=migrate_acls
+                ctx,
+                child.path,
+                dst_child,
+                depth=Depth.INFINITY,
+                migrate_acls=migrate_acls,
             )
         else:
             dst_res = ResourcePath(path=f"{dst.canonical}/{child.path.filename}")
@@ -468,13 +473,15 @@ async def _copy_subtree_sidecars(
     await _copy_properties(ctx, src, dst)
     if ctx.external_sync_store is not None:
         await ctx.external_sync_store.init_collection(dst)
-    if depth == "0":
+    if depth == Depth.ZERO:
         return
     for child in await ctx.store.list_children(src):
         if isinstance(child, CollectionMeta):
             name = child.path.canonical.rsplit("/", 1)[-1]
             dst_child = CollectionPath(path=f"{dst.canonical}/{name}")
-            await _copy_subtree_sidecars(ctx, child.path, dst_child, depth="infinity")
+            await _copy_subtree_sidecars(
+                ctx, child.path, dst_child, depth=Depth.INFINITY
+            )
         else:
             dst_res = ResourcePath(path=f"{dst.canonical}/{child.path.filename}")
             await _copy_properties(ctx, child.path, dst_res)
@@ -534,7 +541,7 @@ async def move_collection_with_sidecars(
             await ctx.store.delete_collection(dst)
             await cleanup_collection_sidecars(ctx, dst, delete_locks=False)
         await _copy_collection_tree_fallback(
-            ctx, src, dst, depth="infinity", migrate_acls=True
+            ctx, src, dst, depth=Depth.INFINITY, migrate_acls=True
         )
         await ctx.store.delete_collection(src)
     await cleanup_collection_sidecars(ctx, src, delete_locks=True)

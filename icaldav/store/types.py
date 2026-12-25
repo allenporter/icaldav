@@ -16,6 +16,7 @@ from typing import Protocol
 from icaldav.protocol import DEFAULT_CALENDAR_CONTENT_TYPE
 from icaldav.store.principal_types import PrincipalInfo as PrincipalInfo
 from icaldav.store.principal_types import PrincipalStore as PrincipalStore
+from icaldav.webdav.protocol import Depth
 from icaldav.webdav.store.types import (
     CollectionMeta,
     CollectionPath,
@@ -311,7 +312,7 @@ class LocalStore(Protocol):
         source: CollectionPath,
         destination: CollectionPath,
         *,
-        depth: str = "infinity",
+        depth: str = Depth.INFINITY,
         overwrite: bool = True,
     ) -> bool:
         """Copy a collection (and members when `depth == 'infinity'`).

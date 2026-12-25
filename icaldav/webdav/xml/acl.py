@@ -28,22 +28,29 @@ from icaldav.webdav.xml.codec import (
     parse_xml,
     qname_tag,
 )
-from icaldav.webdav.xml.namespaces import DAV, DAV_HREF, XML_LANG, DavProp, qname
+from icaldav.webdav.xml.namespaces import (
+    DAV,
+    DAV_HREF,
+    XML_LANG,
+    DavProp,
+    DavTag,
+    qname,
+)
 
 _DAV_ACL = qname(DAV, DavProp.ACL)
-_DAV_ACE = qname(DAV, "ace")
-_DAV_PRINCIPAL = qname(DAV, "principal")
-_DAV_INVERT = qname(DAV, "invert")
-_DAV_GRANT = qname(DAV, "grant")
-_DAV_DENY = qname(DAV, "deny")
-_DAV_PRIVILEGE = qname(DAV, "privilege")
-_DAV_PROPERTY = qname(DAV, "property")
+_DAV_ACE = qname(DAV, DavTag.ACE)
+_DAV_PRINCIPAL = qname(DAV, DavProp.PRINCIPAL)
+_DAV_INVERT = qname(DAV, DavTag.INVERT)
+_DAV_GRANT = qname(DAV, DavTag.GRANT)
+_DAV_DENY = qname(DAV, DavTag.DENY)
+_DAV_PRIVILEGE = qname(DAV, DavTag.PRIVILEGE)
+_DAV_PROPERTY = qname(DAV, DavTag.PROPERTY)
 
 _EMPTY_PRINCIPAL_MAP: dict[str, PrincipalMatchKind] = {
-    qname(DAV, "all"): PrincipalMatchKind.ALL,
-    qname(DAV, "authenticated"): PrincipalMatchKind.AUTHENTICATED,
-    qname(DAV, "unauthenticated"): PrincipalMatchKind.UNAUTHENTICATED,
-    qname(DAV, "self"): PrincipalMatchKind.SELF,
+    qname(DAV, PrincipalMatchKind.ALL): PrincipalMatchKind.ALL,
+    qname(DAV, PrincipalMatchKind.AUTHENTICATED): PrincipalMatchKind.AUTHENTICATED,
+    qname(DAV, PrincipalMatchKind.UNAUTHENTICATED): PrincipalMatchKind.UNAUTHENTICATED,
+    qname(DAV, PrincipalMatchKind.SELF): PrincipalMatchKind.SELF,
 }
 
 _ALLOWED_CLIENT_ACE_CHILDREN = frozenset(
@@ -165,12 +172,12 @@ def parse_acl_request(xml_bytes: bytes) -> list[AccessControlEntry]:
 
 def _append_supported_privilege(parent: ET.Element, node: SupportedPrivilege) -> None:
     """Recursively serialize a SupportedPrivilege node (RFC 3744 §5.3)."""
-    sp = ET.SubElement(parent, qname(DAV, "supported-privilege"))
+    sp = ET.SubElement(parent, qname(DAV, DavTag.SUPPORTED_PRIVILEGE))
     priv = ET.SubElement(sp, _DAV_PRIVILEGE)
     ET.SubElement(priv, qname_tag(node.tag))
     if node.abstract:
-        ET.SubElement(sp, qname(DAV, "abstract"))
-    desc = ET.SubElement(sp, qname(DAV, "description"), attrib={XML_LANG: "en"})
+        ET.SubElement(sp, qname(DAV, DavTag.ABSTRACT))
+    desc = ET.SubElement(sp, qname(DAV, DavTag.DESCRIPTION), attrib={XML_LANG: "en"})
     desc.text = node.description
     for child in node.children:
         _append_supported_privilege(sp, child)
@@ -236,9 +243,9 @@ def _build_acl_element(aces: Sequence[AccessControlEntry]) -> ET.Element:
             priv = ET.SubElement(action_elem, _DAV_PRIVILEGE)
             ET.SubElement(priv, qname_tag(p_tag))
         if ace.protected:
-            ET.SubElement(ace_elem, qname(DAV, "protected"))
+            ET.SubElement(ace_elem, qname(DAV, DavTag.PROTECTED))
         if ace.inherited_href:
-            inherited_elem = ET.SubElement(ace_elem, qname(DAV, "inherited"))
+            inherited_elem = ET.SubElement(ace_elem, qname(DAV, DavTag.INHERITED))
             append_href(inherited_elem, ace.inherited_href)
     return acl
 

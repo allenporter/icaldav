@@ -30,7 +30,9 @@ from icaldav.engine.models import (
     ReportMultiStatus,
     ReportResource,
 )
+from icaldav.protocol import CalDavAttr, CalDavBool, ICalComponent
 from icaldav.webdav.engine.models import PropertyExpandSpec
+from icaldav.webdav.protocol import DavAttr, DavError
 from icaldav.webdav.store.types import PropertyTag
 from icaldav.webdav.xml.codec import (
     append_href,
@@ -118,7 +120,7 @@ _CALDAV_COMP_FILTER = qname(CALDAV, CalDavFilterTag.COMP_FILTER)
 _CALDAV_TIMEZONE = qname(CALDAV, CalDavFilterTag.TIMEZONE)
 _CALDAV_CALENDAR_DATA = qname(CALDAV, CalDavProp.CALENDAR_DATA)
 
-_DAV_PROPERTY = qname(DAV, "property")
+_DAV_PROPERTY = qname(DAV, DavTag.PROPERTY)
 _DAV_GETETAG = qname(DAV, DavProp.GETETAG)
 
 _DAV_GETETAG_TAG = PropertyTag(DAV, DavProp.GETETAG)
@@ -130,22 +132,22 @@ _DEFAULT_REPORT_PROPS: tuple[PropertyTag, ...] = (
 
 def _parse_text_match(elem: ET.Element) -> TextMatch:
     """Parse a <C:text-match> element into a TextMatch dataclass (RFC 4791 §9.7.5)."""
-    collation = elem.get("collation", Collation.ASCII_CASEMAP)
-    negate_raw = elem.get("negate-condition", "no")
-    if negate_raw not in ("yes", "no"):
+    collation = elem.get(CalDavAttr.COLLATION, Collation.ASCII_CASEMAP)
+    negate_raw = elem.get(CalDavAttr.NEGATE_CONDITION, CalDavBool.NO)
+    if negate_raw not in (CalDavBool.YES, CalDavBool.NO):
         raise ValueError(
             f"CALDAV:text-match negate-condition must be 'yes' or 'no', got {negate_raw!r}"
         )
     return TextMatch(
         text=elem.text or "",
         collation=collation,
-        negate_condition=(negate_raw == "yes"),
+        negate_condition=(negate_raw == CalDavBool.YES),
     )
 
 
 def _parse_param_filter(elem: ET.Element) -> ParamFilter:
     """Parse a <C:param-filter> element into a ParamFilter dataclass (RFC 4791 §9.7.3)."""
-    name = (elem.get("name") or "").strip()
+    name = (elem.get(CalDavAttr.NAME) or "").strip()
     if not name:
         raise ValueError("CALDAV:param-filter missing required 'name' attribute")
 
@@ -165,7 +167,7 @@ def _parse_param_filter(elem: ET.Element) -> ParamFilter:
 
 def _parse_prop_filter(elem: ET.Element) -> PropFilter:
     """Parse a <C:prop-filter> element into a PropFilter dataclass (RFC 4791 §9.7.2)."""
-    name = (elem.get("name") or "").strip()
+    name = (elem.get(CalDavAttr.NAME) or "").strip()
     if not name:
         raise ValueError("CALDAV:prop-filter missing required 'name' attribute")
 
@@ -175,7 +177,7 @@ def _parse_prop_filter(elem: ET.Element) -> PropFilter:
     )
     tr_elem = optional_single_child(elem, _CALDAV_TIME_RANGE, "CALDAV:time-range")
     time_range = (
-        TimeRange(start=tr_elem.get("start"), end=tr_elem.get("end"))
+        TimeRange(start=tr_elem.get(CalDavAttr.START), end=tr_elem.get(CalDavAttr.END))
         if tr_elem is not None
         else None
     )
@@ -208,7 +210,7 @@ def _parse_comp_filter(elem: ET.Element, *, _depth: int = 1) -> CompFilter:
         raise ValueError(
             f"CALDAV:comp-filter nesting depth exceeds limit of {MAX_COMP_FILTER_DEPTH}"
         )
-    name = (elem.get("name") or "").strip()
+    name = (elem.get(CalDavAttr.NAME) or "").strip()
     if not name:
         raise ValueError("CALDAV:comp-filter missing required 'name' attribute")
 
@@ -218,7 +220,7 @@ def _parse_comp_filter(elem: ET.Element, *, _depth: int = 1) -> CompFilter:
     )
     tr_elem = optional_single_child(elem, _CALDAV_TIME_RANGE, "CALDAV:time-range")
     time_range = (
-        TimeRange(start=tr_elem.get("start"), end=tr_elem.get("end"))
+        TimeRange(start=tr_elem.get(CalDavAttr.START), end=tr_elem.get(CalDavAttr.END))
         if tr_elem is not None
         else None
     )
@@ -373,7 +375,9 @@ def parse_free_busy_query(xml_bytes: bytes) -> FreeBusyQuery:
         )
     tr_elem = children[0]
     return FreeBusyQuery(
-        time_range=TimeRange(start=tr_elem.get("start"), end=tr_elem.get("end"))
+        time_range=TimeRange(
+            start=tr_elem.get(CalDavAttr.START), end=tr_elem.get(CalDavAttr.END)
+        )
     )
 
 
@@ -381,13 +385,15 @@ def build_free_busy_query_xml(time_start: str, time_end: str) -> bytes:
     """Build a <C:free-busy-query> REPORT request XML body (RFC 4791 §7.10)."""
     root = ET.Element(CALDAV_FREE_BUSY_QUERY)
     ET.SubElement(
-        root, _CALDAV_TIME_RANGE, attrib={"start": time_start, "end": time_end}
+        root,
+        _CALDAV_TIME_RANGE,
+        attrib={CalDavAttr.START: time_start, CalDavAttr.END: time_end},
     )
     return serialize_xml(root)
 
 
 def build_calendar_query_xml(
-    component: str = "VEVENT",
+    component: str = ICalComponent.VEVENT,
     time_start: str | None = None,
     time_end: str | None = None,
     props: Sequence[PropertyTag] | None = None,
@@ -398,18 +404,20 @@ def build_calendar_query_xml(
 
     filter_elem = ET.SubElement(root, _CALDAV_FILTER)
     vcal_filter = ET.SubElement(
-        filter_elem, _CALDAV_COMP_FILTER, attrib={"name": "VCALENDAR"}
+        filter_elem,
+        _CALDAV_COMP_FILTER,
+        attrib={CalDavAttr.NAME: ICalComponent.VCALENDAR},
     )
     comp_elem = ET.SubElement(
-        vcal_filter, _CALDAV_COMP_FILTER, attrib={"name": component}
+        vcal_filter, _CALDAV_COMP_FILTER, attrib={CalDavAttr.NAME: component}
     )
 
     if time_start or time_end:
         tr_attrib: dict[str, str] = {}
         if time_start:
-            tr_attrib["start"] = time_start
+            tr_attrib[CalDavAttr.START] = time_start
         if time_end:
-            tr_attrib["end"] = time_end
+            tr_attrib[CalDavAttr.END] = time_end
         ET.SubElement(comp_elem, _CALDAV_TIME_RANGE, attrib=tr_attrib)
 
     return serialize_xml(root)
@@ -429,14 +437,14 @@ def build_calendar_multiget_xml(
 
 def _parse_expand_property_tag(elem: ET.Element) -> PropertyTag:
     """Validate `name` and optional `namespace` attributes on a `<DAV:property>` element."""
-    name = elem.get("name")
+    name = elem.get(DavAttr.NAME)
     if name is None or not _PROPERTY_NAME_RE.fullmatch(name):
         raise ValueError(
             f"DAV:property requires a valid 'name' attribute, got {name!r}"
         )
-    if "namespace" not in elem.attrib:
+    if DavAttr.NAMESPACE not in elem.attrib:
         return PropertyTag(DAV, name)
-    namespace = elem.attrib["namespace"]
+    namespace = elem.attrib[DavAttr.NAMESPACE]
     if not namespace or any(
         ord(c) < 0x21 or ord(c) >= 0x7F or c in "{}" for c in namespace
     ):
@@ -531,7 +539,7 @@ def build_report_response(multistatus: ReportMultiStatus) -> bytes:
         append_href(trunc_resp, multistatus.collection_href)
         ET.SubElement(trunc_resp, DAV_STATUS).text = format_http_status(507)
         trunc_err = ET.SubElement(trunc_resp, DAV_ERROR)
-        ET.SubElement(trunc_err, qname(DAV, "number-of-matches-within-limits"))
+        ET.SubElement(trunc_err, qname(DAV, DavError.NUMBER_OF_MATCHES_WITHIN_LIMITS))
 
     if multistatus.sync_token is not None:
         ET.SubElement(root, DAV_SYNC_TOKEN).text = multistatus.sync_token

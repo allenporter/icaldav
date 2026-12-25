@@ -9,8 +9,10 @@ import aiohttp
 from yarl import URL
 
 from icaldav.client.exceptions import CalDavError
+from icaldav.protocol import WELL_KNOWN_CALDAV
 from icaldav.webdav.client.transport import WebDavTransport
 from icaldav.webdav.engine.acl import normalized_origin
+from icaldav.webdav.protocol import HttpHeader, HttpMethod, MediaType
 from icaldav.webdav.store.types import PropertyTag
 from icaldav.webdav.xml.namespaces import DAV, DavProp
 from icaldav.webdav.xml.propfind import build_propfind_xml
@@ -21,7 +23,7 @@ _MAX_REDIRECTS = 10
 """Upper bound on HTTP redirect hops followed during CalDAV discovery."""
 
 _REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
-_WELL_KNOWN_CALDAV_PATH = "/.well-known/caldav"
+_WELL_KNOWN_CALDAV_PATH = WELL_KNOWN_CALDAV
 
 type _Origin = tuple[str, str, int]
 type _UrlKey = tuple[_Origin, str, str]
@@ -196,7 +198,7 @@ def _next_redirect_url(
     require_https: bool,
 ) -> _ValidatedUrl:
     """Validate a discovery redirect response and return its resolved target."""
-    locations = resp.headers.getall("Location", [])
+    locations = resp.headers.getall(HttpHeader.LOCATION, [])
     if len(locations) != 1:
         raise CalDavError(
             f"Redirect response ({resp.status}) from {current_url} must include a single Location header"
@@ -236,13 +238,13 @@ class _DiscoverySession:
         current = target
         cur_state = self._state.advance(current.origin)
         body = build_propfind_xml(props)
-        headers = {
-            "Depth": str(depth),
-            "Content-Type": "application/xml; charset=utf-8",
+        headers: dict[str, str] = {
+            HttpHeader.DEPTH: str(depth),
+            HttpHeader.CONTENT_TYPE: MediaType.XML_UTF8,
         }
         for hop in range(_MAX_REDIRECTS + 1):
             async with self._transport.request(
-                "PROPFIND",
+                HttpMethod.PROPFIND,
                 URL(current.url, encoded=True),
                 data=body,
                 headers=headers,

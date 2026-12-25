@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from icaldav.engine.expand import extract_property_hrefs as extract_property_hrefs
+from icaldav.protocol import CalDavAttr, CalDavTag
 from icaldav.webdav.engine.models import WebDavMultiStatus
 from icaldav.webdav.store.types import PropertyTag
 from icaldav.webdav.xml.codec import append_href, parse_http_status, parse_xml
@@ -19,6 +20,7 @@ from icaldav.webdav.xml.namespaces import (
     DAV_RESPONSE,
     DAV_STATUS,
     DavProp,
+    DavTag,
     qname,
 )
 from icaldav.webdav.xml.propfind import (
@@ -43,13 +45,13 @@ from icaldav.xml.proppatch import build_supported_calendar_component_set_element
 
 _DAV_RESOURCETYPE_TAG = PropertyTag(DAV, DavProp.RESOURCETYPE)
 _DAV_DISPLAYNAME_TAG = PropertyTag(DAV, DavProp.DISPLAYNAME)
-_DAV_COLLECTION_TAG = PropertyTag(DAV, "collection")
-_CALDAV_CALENDAR_TAG = PropertyTag(CALDAV, "calendar")
+_DAV_COLLECTION_TAG = PropertyTag(DAV, DavTag.COLLECTION)
+_CALDAV_CALENDAR_TAG = PropertyTag(CALDAV, CalDavTag.CALENDAR)
 _DAV_CURRENT_USER_PRINCIPAL_TAG = PropertyTag(DAV, DavProp.CURRENT_USER_PRINCIPAL)
 _CALDAV_HOME_SET_TAG = PropertyTag(CALDAV, CalDavProp.CALENDAR_HOME_SET)
 _CALDAV_DESCRIPTION_TAG = PropertyTag(CALDAV, CalDavProp.CALENDAR_DESCRIPTION)
-_CALDAV_SUPPORTED_COLLATION = qname(CALDAV, "supported-collation")
-_CALDAV_CALENDAR = qname(CALDAV, "calendar")
+_CALDAV_SUPPORTED_COLLATION = qname(CALDAV, CalDavTag.SUPPORTED_COLLATION)
+_CALDAV_CALENDAR = qname(CALDAV, CalDavTag.CALENDAR)
 CALDAV_HREF_SET_PROPS = frozenset(
     {
         qname(CALDAV, CalDavProp.CALENDAR_HOME_SET),
@@ -95,7 +97,10 @@ def _build_caldav_property(name: str, val: Any) -> ET.Element | None:
             ET.SubElement(
                 scd,
                 qname(CALDAV, CalDavProp.CALENDAR_DATA),
-                attrib={"content-type": content_type, "version": version},
+                attrib={
+                    CalDavAttr.CONTENT_TYPE: content_type,
+                    CalDavAttr.VERSION: version,
+                },
             )
         return scd
 
@@ -116,7 +121,7 @@ def build_caldav_extension_property(tag: PropertyTag, val: Any) -> ET.Element | 
     """Build XML elements for `CALDAV:` and `CALSERVER:` properties (and calendar resourcetype)."""
     if tag == _DAV_RESOURCETYPE_TAG:
         return build_resourcetype_element(
-            val, extra_types={"calendar": _CALDAV_CALENDAR}
+            val, extra_types={CalDavTag.CALENDAR: _CALDAV_CALENDAR}
         )
     if tag.namespace == CALDAV:
         return _build_caldav_property(tag.name, val)
@@ -142,9 +147,9 @@ def build_propfind_response_xml(multistatus: WebDavMultiStatus) -> bytes:
 
 
 _DAV_RESOURCETYPE = qname(DAV, DavProp.RESOURCETYPE)
-_DAV_COLLECTION = qname(DAV, "collection")
+_DAV_COLLECTION = qname(DAV, DavTag.COLLECTION)
 _DAV_CURRENT_USER_PRINCIPAL = qname(DAV, DavProp.CURRENT_USER_PRINCIPAL)
-_DAV_UNAUTHENTICATED = qname(DAV, "unauthenticated")
+_DAV_UNAUTHENTICATED = qname(DAV, DavTag.UNAUTHENTICATED)
 _DAV_DISPLAYNAME = qname(DAV, DavProp.DISPLAYNAME)
 _CALDAV_HOME_SET = qname(CALDAV, CalDavProp.CALENDAR_HOME_SET)
 _CALDAV_DESCRIPTION = qname(CALDAV, CalDavProp.CALENDAR_DESCRIPTION)

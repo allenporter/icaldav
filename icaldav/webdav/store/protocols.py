@@ -14,6 +14,7 @@ from collections.abc import AsyncIterator
 from contextlib import AbstractAsyncContextManager
 from typing import Protocol, runtime_checkable
 
+from icaldav.webdav.protocol import Depth
 from icaldav.webdav.store.types import (
     CollectionMeta,
     CollectionPath,
@@ -202,7 +203,7 @@ class CollectionCopyMoveStore(Protocol):
         source: CollectionPath,
         destination: CollectionPath,
         *,
-        depth: str = "infinity",
+        depth: str = Depth.INFINITY,
         overwrite: bool = True,
     ) -> bool:
         """Copy a collection (`depth` in `{'0', 'infinity'}`), returning whether overwritten.

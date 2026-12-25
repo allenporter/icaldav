@@ -12,6 +12,7 @@ from icaldav.server.context import ServerContext
 from icaldav.store.principal_types import PrincipalStore
 from icaldav.store.types import CalendarResource, LocalStore
 from icaldav.webdav.engine.acl import default_owner_acl, deserialize_acl
+from icaldav.webdav.protocol import MediaType
 from icaldav.webdav.server.access import (
     USER_REQUEST_KEY as USER_REQUEST_KEY,
 )
@@ -115,7 +116,7 @@ async def check_privileges(
             raise DavHttpError(
                 403,
                 body=build_need_privileges_xml([checks[0]]),
-                content_type="application/xml",
+                content_type=MediaType.XML,
             )
         raise DavHttpError(403, "Forbidden")
     cache: dict[str, set[PropertyTag]] = {}
@@ -134,7 +135,7 @@ async def check_privileges(
             raise DavHttpError(
                 403,
                 body=build_need_privileges_xml([(href, required_priv)]),
-                content_type="application/xml",
+                content_type=MediaType.XML,
             )
 
 

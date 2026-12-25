@@ -5,9 +5,10 @@ from __future__ import annotations
 import re
 
 from aiohttp import web
+from aiohttp.typedefs import Handler
 
 from icaldav.webdav.engine.property_specs import merge_property_specs
-from icaldav.webdav.protocol import DAV, DavPrivilege
+from icaldav.webdav.protocol import DAV, DavPrivilege, HttpHeader, HttpMethod
 from icaldav.webdav.server.access import check_privileges
 from icaldav.webdav.server.auth import (
     HttpAuthConfig,
@@ -46,10 +47,30 @@ from icaldav.webdav.store.protocols import (
 )
 from icaldav.webdav.store.types import CollectionPath, PropertyTag
 
-_ALLOW_COLLECTION = (
-    "OPTIONS, DELETE, PROPFIND, PROPPATCH, COPY, MOVE, REPORT, ACL, LOCK, UNLOCK"
+_ALLOW_COLLECTION = ", ".join(
+    (
+        HttpMethod.OPTIONS,
+        HttpMethod.DELETE,
+        HttpMethod.PROPFIND,
+        HttpMethod.PROPPATCH,
+        HttpMethod.COPY,
+        HttpMethod.MOVE,
+        HttpMethod.REPORT,
+        HttpMethod.ACL,
+        HttpMethod.LOCK,
+        HttpMethod.UNLOCK,
+    )
 )
-_ALLOW_PRINCIPAL = "OPTIONS, PROPFIND, REPORT, ACL, LOCK, UNLOCK"
+_ALLOW_PRINCIPAL = ", ".join(
+    (
+        HttpMethod.OPTIONS,
+        HttpMethod.PROPFIND,
+        HttpMethod.REPORT,
+        HttpMethod.ACL,
+        HttpMethod.LOCK,
+        HttpMethod.UNLOCK,
+    )
+)
 _READ_PRIV = PropertyTag(DAV, DavPrivilege.READ)
 _WRITE_CONTENT_PRIV = PropertyTag(DAV, DavPrivilege.WRITE_CONTENT)
 
@@ -128,25 +149,25 @@ class WebDavRouter:
         self.collection_handler = CollectionHandler(self.ctx)
         self.acl_handler = AclHandler(self.ctx)
         self.lock_handler = LockHandler(self.ctx)
-        self._dispatch_map = {
-            ("DELETE", True): self.collection_handler.handle_delete,
-            ("DELETE", False): self.resource_handler.handle_delete,
-            ("PROPFIND", True): self.propfind_handler.handle_collection,
-            ("PROPFIND", False): self.propfind_handler.handle_resource,
-            ("PROPPATCH", True): self.collection_handler.handle_proppatch,
-            ("PROPPATCH", False): self.resource_handler.handle_proppatch,
-            ("COPY", True): self.collection_handler.handle_copy,
-            ("COPY", False): self.resource_handler.handle_copy,
-            ("MOVE", True): self.collection_handler.handle_move,
-            ("MOVE", False): self.resource_handler.handle_move,
-            ("REPORT", True): self.report_handler.handle_report,
-            ("REPORT", False): self.report_handler.handle_report,
-            ("ACL", True): self.acl_handler.handle_acl,
-            ("ACL", False): self.acl_handler.handle_acl,
-            ("LOCK", True): self.lock_handler.handle_lock,
-            ("LOCK", False): self.lock_handler.handle_lock,
-            ("UNLOCK", True): self.lock_handler.handle_unlock,
-            ("UNLOCK", False): self.lock_handler.handle_unlock,
+        self._dispatch_map: dict[tuple[str, bool], Handler] = {
+            (HttpMethod.DELETE, True): self.collection_handler.handle_delete,
+            (HttpMethod.DELETE, False): self.resource_handler.handle_delete,
+            (HttpMethod.PROPFIND, True): self.propfind_handler.handle_collection,
+            (HttpMethod.PROPFIND, False): self.propfind_handler.handle_resource,
+            (HttpMethod.PROPPATCH, True): self.collection_handler.handle_proppatch,
+            (HttpMethod.PROPPATCH, False): self.resource_handler.handle_proppatch,
+            (HttpMethod.COPY, True): self.collection_handler.handle_copy,
+            (HttpMethod.COPY, False): self.resource_handler.handle_copy,
+            (HttpMethod.MOVE, True): self.collection_handler.handle_move,
+            (HttpMethod.MOVE, False): self.resource_handler.handle_move,
+            (HttpMethod.REPORT, True): self.report_handler.handle_report,
+            (HttpMethod.REPORT, False): self.report_handler.handle_report,
+            (HttpMethod.ACL, True): self.acl_handler.handle_acl,
+            (HttpMethod.ACL, False): self.acl_handler.handle_acl,
+            (HttpMethod.LOCK, True): self.lock_handler.handle_lock,
+            (HttpMethod.LOCK, False): self.lock_handler.handle_lock,
+            (HttpMethod.UNLOCK, True): self.lock_handler.handle_unlock,
+            (HttpMethod.UNLOCK, False): self.lock_handler.handle_unlock,
         }
 
     def _allow_header(self, base: str) -> str:
@@ -172,8 +193,8 @@ class WebDavRouter:
                     405,
                     "Method Not Allowed: Collection already exists",
                     headers={
-                        "Allow": self._allow_header(_ALLOW_PRINCIPAL),
-                        "Cache-Control": "no-store",
+                        HttpHeader.ALLOW: self._allow_header(_ALLOW_PRINCIPAL),
+                        HttpHeader.CACHE_CONTROL: "no-store",
                     },
                 )
             if await self.ctx.principal_store.get_principal_by_path(p_path) is not None:
@@ -181,8 +202,8 @@ class WebDavRouter:
                     405,
                     "Method Not Allowed: Principal already exists",
                     headers={
-                        "Allow": self._allow_header(_ALLOW_PRINCIPAL),
-                        "Cache-Control": "no-store",
+                        HttpHeader.ALLOW: self._allow_header(_ALLOW_PRINCIPAL),
+                        HttpHeader.CACHE_CONTROL: "no-store",
                     },
                 )
             if len(segments) >= 3:
@@ -194,12 +215,12 @@ class WebDavRouter:
                     raise DavHttpError(
                         409,
                         "Conflict: Parent collection does not exist",
-                        headers={"Cache-Control": "no-store"},
+                        headers={HttpHeader.CACHE_CONTROL: "no-store"},
                     )
             raise DavHttpError(
                 403,
                 "Forbidden: Cannot create collections under /principals/",
-                headers={"Cache-Control": "no-store"},
+                headers={HttpHeader.CACHE_CONTROL: "no-store"},
             )
         return await self.collection_handler.handle_mkcol(request)
 
@@ -216,18 +237,18 @@ class WebDavRouter:
             is_principal=True,
         )
         handler = {
-            "PROPFIND": self.propfind_handler.handle_root,
-            "REPORT": self.report_handler.handle_report,
-            "ACL": self.acl_handler.handle_acl,
-            "LOCK": self.lock_handler.handle_lock,
-            "UNLOCK": self.lock_handler.handle_unlock,
+            HttpMethod.PROPFIND: self.propfind_handler.handle_root,
+            HttpMethod.REPORT: self.report_handler.handle_report,
+            HttpMethod.ACL: self.acl_handler.handle_acl,
+            HttpMethod.LOCK: self.lock_handler.handle_lock,
+            HttpMethod.UNLOCK: self.lock_handler.handle_unlock,
         }.get(request.method)
         if handler is not None:
             return await handler(request)
         return web.Response(
             status=405,
             text="Method Not Allowed",
-            headers={"Allow": self._allow_header(_ALLOW_PRINCIPAL)},
+            headers={HttpHeader.ALLOW: self._allow_header(_ALLOW_PRINCIPAL)},
         )
 
     async def _classify_target(
@@ -262,7 +283,7 @@ class WebDavRouter:
                 return web.Response(
                     status=405,
                     text="Method Not Allowed",
-                    headers={"Allow": self._allow_header(_ALLOW_COLLECTION)},
+                    headers={HttpHeader.ALLOW: self._allow_header(_ALLOW_COLLECTION)},
                 )
             return web.Response(status=404, text="Not Found")
         return await self.resource_handler.handle_get(request)
@@ -277,7 +298,7 @@ class WebDavRouter:
             return web.Response(
                 status=405,
                 text="Method Not Allowed",
-                headers={"Allow": self._allow_header(_ALLOW_COLLECTION)},
+                headers={HttpHeader.ALLOW: self._allow_header(_ALLOW_COLLECTION)},
             )
         return await self.resource_handler.handle_put(request)
 
@@ -288,10 +309,10 @@ class WebDavRouter:
         if self.ctx.principal_store is not None and segments[0] == "principals":
             return await self._dispatch_principal(request, segments)
         target = await self._classify_target(request, segments)
-        method = "GET" if request.method == "HEAD" else request.method
-        if method == "GET":
+        method = HttpMethod.GET if request.method == HttpMethod.HEAD else request.method
+        if method == HttpMethod.GET:
             return await self._dispatch_get(request, target)
-        if method == "PUT":
+        if method == HttpMethod.PUT:
             return await self._dispatch_put(request, target)
         return await self._dispatch_map[(method, target.is_collection)](request)
 
@@ -300,24 +321,30 @@ class WebDavRouter:
             segments=(), is_collection=True, has_trailing_slash=True
         )
         handler = {
-            "PROPFIND": self.propfind_handler.handle_root,
-            "REPORT": self.report_handler.handle_report,
-            "ACL": self.acl_handler.handle_acl,
-            "LOCK": self.lock_handler.handle_lock,
-            "UNLOCK": self.lock_handler.handle_unlock,
-            "DELETE": self.collection_handler.handle_delete,
+            HttpMethod.PROPFIND: self.propfind_handler.handle_root,
+            HttpMethod.REPORT: self.report_handler.handle_report,
+            HttpMethod.ACL: self.acl_handler.handle_acl,
+            HttpMethod.LOCK: self.lock_handler.handle_lock,
+            HttpMethod.UNLOCK: self.lock_handler.handle_unlock,
+            HttpMethod.DELETE: self.collection_handler.handle_delete,
         }.get(request.method)
         if handler is not None:
             return await handler(request)
         return web.Response(
             status=405,
             text="Method Not Allowed",
-            headers={"Allow": self._allow_header(_ALLOW_PRINCIPAL)},
+            headers={HttpHeader.ALLOW: self._allow_header(_ALLOW_PRINCIPAL)},
         )
 
     def _register_principal_routes(self, app: web.Application) -> None:
         for p_path in ("/principals", "/principals/{tail:.*}"):
-            for method in ("PROPFIND", "REPORT", "ACL", "LOCK", "UNLOCK"):
+            for method in (
+                HttpMethod.PROPFIND,
+                HttpMethod.REPORT,
+                HttpMethod.ACL,
+                HttpMethod.LOCK,
+                HttpMethod.UNLOCK,
+            ):
                 app.router.add_route(method, p_path, self._dispatch)
 
     def _path_pattern(self) -> str:
@@ -342,20 +369,20 @@ class WebDavRouter:
         app = web.Application(
             client_max_size=self.client_max_size, middlewares=middlewares
         )
-        app.router.add_route("OPTIONS", "/{tail:.*}", self._handle_options)
-        app.router.add_route("MKCOL", "/{tail:.*}", self._handle_mkcol)
+        app.router.add_route(HttpMethod.OPTIONS, "/{tail:.*}", self._handle_options)
+        app.router.add_route(HttpMethod.MKCOL, "/{tail:.*}", self._handle_mkcol)
         app.router.add_get("/", self._dispatch_root)
         for method in (
-            "PUT",
-            "PROPFIND",
-            "PROPPATCH",
-            "COPY",
-            "MOVE",
-            "REPORT",
-            "ACL",
-            "LOCK",
-            "UNLOCK",
-            "DELETE",
+            HttpMethod.PUT,
+            HttpMethod.PROPFIND,
+            HttpMethod.PROPPATCH,
+            HttpMethod.COPY,
+            HttpMethod.MOVE,
+            HttpMethod.REPORT,
+            HttpMethod.ACL,
+            HttpMethod.LOCK,
+            HttpMethod.UNLOCK,
+            HttpMethod.DELETE,
         ):
             app.router.add_route(method, "/", self._dispatch_root)
         if self.ctx.principal_store is not None:
@@ -363,16 +390,16 @@ class WebDavRouter:
         path_pattern = self._path_pattern()
         app.router.add_get(path_pattern, self._dispatch)
         for method in (
-            "PUT",
-            "DELETE",
-            "PROPFIND",
-            "PROPPATCH",
-            "COPY",
-            "MOVE",
-            "REPORT",
-            "ACL",
-            "LOCK",
-            "UNLOCK",
+            HttpMethod.PUT,
+            HttpMethod.DELETE,
+            HttpMethod.PROPFIND,
+            HttpMethod.PROPPATCH,
+            HttpMethod.COPY,
+            HttpMethod.MOVE,
+            HttpMethod.REPORT,
+            HttpMethod.ACL,
+            HttpMethod.LOCK,
+            HttpMethod.UNLOCK,
         ):
             app.router.add_route(method, path_pattern, self._dispatch)
         return app

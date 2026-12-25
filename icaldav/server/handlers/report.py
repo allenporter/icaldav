@@ -42,6 +42,7 @@ from icaldav.engine.validation import (
     InvalidCalendarTimezoneError,
     parse_calendar_timezone,
 )
+from icaldav.protocol import CalDavError
 from icaldav.server.access import (
     canonical_target_href,
     check_privileges,
@@ -69,6 +70,7 @@ from icaldav.server.http import (
 )
 from icaldav.store.types import CalendarResource, CollectionKind
 from icaldav.webdav.engine.models import ExpandPropertyQuery
+from icaldav.webdav.protocol import DavError, Depth
 from icaldav.webdav.server.context import WebDavContext
 from icaldav.webdav.server.locks import evaluate_if_header
 from icaldav.webdav.store.types import CollectionPath, PropertyTag, ResourcePath
@@ -93,9 +95,9 @@ from icaldav.xml.report import (
 )
 
 _FILTER_ERROR_CONDITIONS: dict[type[Exception], str] = {
-    UnsupportedFilterError: "supported-filter",
-    UnsupportedCollationError: "supported-collation",
-    InvalidFilterError: "valid-filter",
+    UnsupportedFilterError: CalDavError.SUPPORTED_FILTER,
+    UnsupportedCollationError: CalDavError.SUPPORTED_COLLATION,
+    InvalidFilterError: CalDavError.VALID_FILTER,
 }
 _READ_PRIV = PropertyTag(DAV, DavPrivilege.READ)
 _COLLECTION_REPORTS: frozenset[str] = frozenset(
@@ -109,7 +111,7 @@ _COLLECTION_REPORTS: frozenset[str] = frozenset(
 
 def _expansion_limit_response() -> web.Response:
     """Return 507 Insufficient Storage with `<D:error><D:number-of-matches-within-limits/></D:error>`."""
-    return dav_error_response(DAV, "number-of-matches-within-limits", status=507)
+    return dav_error_response(DAV, DavError.NUMBER_OF_MATCHES_WITHIN_LIMITS, status=507)
 
 
 def _validate_calendar_query_filters(query: CalendarQuery) -> tzinfo | None:
@@ -122,10 +124,12 @@ def _validate_calendar_query_filters(query: CalendarQuery) -> tzinfo | None:
             else None
         )
     except InvalidCalendarTimezoneError as err:
-        raise DavHttpError.from_dav_error(CALDAV, "valid-calendar-data") from err
+        raise DavHttpError.from_dav_error(
+            CALDAV, CalDavError.VALID_CALENDAR_DATA
+        ) from err
     except ExpansionLimitError as err:
         raise DavHttpError.from_dav_error(
-            DAV, "number-of-matches-within-limits", status=507
+            DAV, DavError.NUMBER_OF_MATCHES_WITHIN_LIMITS, status=507
         ) from err
     except (
         UnsupportedFilterError,
@@ -191,7 +195,7 @@ class ReportHandler:
     ) -> web.Response:
         """Dispatch calendar-query, calendar-multiget, and sync-collection."""
         if root_tag not in _COLLECTION_REPORTS:
-            return dav_error_response(DAV, "supported-report")
+            return dav_error_response(DAV, DavError.SUPPORTED_REPORT)
         if root_tag == CALDAV_CALENDAR_QUERY:
             return await self._handle_calendar_query(
                 webdav_ctx,
@@ -225,7 +229,7 @@ class ReportHandler:
         body_bytes: bytes,
     ) -> web.Response:
         """Evaluate an RFC 3253 §3.8 DAV:expand-property REPORT on any resource."""
-        depth_str = parse_depth_header(request, default="0")
+        depth_str = parse_depth_header(request, default=Depth.ZERO)
         try:
             specs = parse_expand_property(body_bytes)
         except ValueError as err:
@@ -233,7 +237,7 @@ class ReportHandler:
 
         target_href = canonical_target_href(request)
         required_privs = required_privileges_for_props([spec.tag for spec in specs])
-        depth = 0 if depth_str == "0" else 1
+        depth = 0 if depth_str == Depth.ZERO else 1
         query = ExpandPropertyQuery(
             href=target_href,
             depth=depth,
@@ -296,7 +300,7 @@ class ReportHandler:
             if coll_kind is None:
                 raise DavHttpError(404, "Collection not found")
             if not allow_ordinary and coll_kind == CollectionKind.COLLECTION:
-                raise DavHttpError.from_dav_error(DAV, "supported-report")
+                raise DavHttpError.from_dav_error(DAV, DavError.SUPPORTED_REPORT)
             return
         target_href = canonical_target_href(request)
         if (
@@ -307,7 +311,7 @@ class ReportHandler:
         ):
             raise DavHttpError(404, "Collection not found")
         if not allow_ordinary:
-            raise DavHttpError.from_dav_error(DAV, "supported-report")
+            raise DavHttpError.from_dav_error(DAV, DavError.SUPPORTED_REPORT)
 
     async def _snapshot_calendar_query_targets(
         self,
@@ -414,7 +418,7 @@ class ReportHandler:
                 raise DavHttpError(404, "Resource not found")
             return [res]
         await self._check_report_target(request, collection_id, allow_ordinary=False)
-        if depth == "0":
+        if depth == Depth.ZERO:
             return None
         return await filter_collection_resources(
             request, self.ctx, coll, required_privs, require_all=True
@@ -437,7 +441,7 @@ class ReportHandler:
             return web.Response(status=400, text=str(err))
 
         # Pass depth="1" for leaf targets so Depth:0/omitted evaluates the target resource.
-        effective_depth = "1" if is_leaf else depth
+        effective_depth = Depth.ONE if is_leaf else depth
         coll = CollectionPath(path=f"/{collection_id}" if collection_id else "/")
         target_href = canonical_target_href(request)
         (
@@ -466,7 +470,7 @@ class ReportHandler:
                 is_leaf=is_leaf,
             )
             default_tz = _validate_calendar_query_filters(query)
-            if default_tz is None and effective_depth != "0":
+            if default_tz is None and effective_depth != Depth.ZERO:
                 default_tz = await resolve_collection_default_tz(self.ctx.store, coll)
             resource_targets = await self._snapshot_calendar_query_targets(
                 allowed_resources, requested_props, user_id, owner_href

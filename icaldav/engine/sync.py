@@ -30,7 +30,7 @@ from icaldav.webdav.engine.models import (
     WebDavMultiStatus,
     WebDavResourceStatus,
 )
-from icaldav.webdav.protocol import DAV
+from icaldav.webdav.protocol import DAV, DavError
 from icaldav.webdav.store.types import CollectionPath, PropertyTag
 
 _CALENDAR_DATA_TAG = PropertyTag(CALDAV, CalDavProp.CALENDAR_DATA)
@@ -218,7 +218,7 @@ async def evaluate_sync_collection(
             WebDavResourceStatus(
                 href=coll_href,
                 status_code=507,
-                error_condition=(DAV, "number-of-matches-within-limits"),
+                error_condition=(DAV, DavError.NUMBER_OF_MATCHES_WITHIN_LIMITS),
             )
         )
     return WebDavMultiStatus(

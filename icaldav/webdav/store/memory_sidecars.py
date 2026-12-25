@@ -7,6 +7,7 @@ import time
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 
+from icaldav.webdav.protocol import Depth, LockScope
 from icaldav.webdav.store.types import (
     DEFAULT_TOMBSTONE_MAX_AGE,
     DEFAULT_TOMBSTONE_MAX_PER_COLLECTION,
@@ -35,14 +36,16 @@ def _is_strict_descendant(candidate: str, root: str) -> bool:
 def _lock_covers_path(lock: LockRecord, target: str) -> bool:
     if lock.lock_root == target:
         return True
-    return lock.depth == "infinity" and _is_strict_descendant(target, lock.lock_root)
+    return lock.depth == Depth.INFINITY and _is_strict_descendant(
+        target, lock.lock_root
+    )
 
 
 def _locks_conflict(existing: LockRecord, root: str, depth: str, scope: str) -> bool:
-    if existing.scope != "exclusive" and scope != "exclusive":
+    if existing.scope != LockScope.EXCLUSIVE and scope != LockScope.EXCLUSIVE:
         return False
     return _lock_covers_path(existing, root) or (
-        depth == "infinity" and _is_strict_descendant(existing.lock_root, root)
+        depth == Depth.INFINITY and _is_strict_descendant(existing.lock_root, root)
     )
 
 

@@ -11,6 +11,7 @@ from urllib.parse import unquote, urlsplit
 from yarl import URL
 
 from icaldav.webdav.engine.models import WebDavSyncQuery
+from icaldav.webdav.protocol import SyncLevel
 from icaldav.webdav.store.types import PropertyTag, ResourcePath
 from icaldav.webdav.xml.codec import (
     append_prop_elements,
@@ -84,7 +85,7 @@ class WebDavSyncPage:
 def build_sync_collection_xml(
     sync_token: str = "",
     limit: int | None = None,
-    sync_level: str = "1",
+    sync_level: str = SyncLevel.ONE,
     props: Sequence[PropertyTag] | None = None,
 ) -> bytes:
     """Build a <DAV:sync-collection> REPORT request XML body (RFC 6578 §3)."""

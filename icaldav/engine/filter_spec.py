@@ -12,29 +12,46 @@ from icaldav.engine.time_range import (
     TimeRange,
     parse_time_range,
 )
+from icaldav.protocol import ICalComponent, ICalProp
 
 TIME_RANGE_PROP_FIELDS: dict[str, str] = {
-    "COMPLETED": "completed",
-    "CREATED": "created",
-    "DTEND": "dtend",
-    "DTSTAMP": "dtstamp",
-    "DTSTART": "dtstart",
-    "DUE": "due",
-    "LAST-MODIFIED": "last_modified",
+    ICalProp.COMPLETED: "completed",
+    ICalProp.CREATED: "created",
+    ICalProp.DTEND: "dtend",
+    ICalProp.DTSTAMP: "dtstamp",
+    ICalProp.DTSTART: "dtstart",
+    ICalProp.DUE: "due",
+    ICalProp.LAST_MODIFIED: "last_modified",
 }
 _TIME_RANGE_VALID_COMPONENTS = frozenset(
-    {"VEVENT", "VTODO", "VJOURNAL", "VFREEBUSY", "VALARM"}
+    {
+        ICalComponent.VEVENT,
+        ICalComponent.VTODO,
+        ICalComponent.VJOURNAL,
+        ICalComponent.VFREEBUSY,
+        ICalComponent.VALARM,
+    }
 )
 _ALLOWED_SUBCOMPONENTS: dict[str, frozenset[str]] = {
-    "VCALENDAR": frozenset({"VEVENT", "VTODO", "VJOURNAL", "VFREEBUSY", "VTIMEZONE"}),
-    "VEVENT": frozenset({"VALARM"}),
-    "VTODO": frozenset({"VALARM"}),
-    "VJOURNAL": frozenset(),
-    "VFREEBUSY": frozenset(),
-    "VTIMEZONE": frozenset({"STANDARD", "DAYLIGHT"}),
-    "VALARM": frozenset(),
-    "STANDARD": frozenset(),
-    "DAYLIGHT": frozenset(),
+    ICalComponent.VCALENDAR: frozenset(
+        {
+            ICalComponent.VEVENT,
+            ICalComponent.VTODO,
+            ICalComponent.VJOURNAL,
+            ICalComponent.VFREEBUSY,
+            ICalComponent.VTIMEZONE,
+        }
+    ),
+    ICalComponent.VEVENT: frozenset({ICalComponent.VALARM}),
+    ICalComponent.VTODO: frozenset({ICalComponent.VALARM}),
+    ICalComponent.VJOURNAL: frozenset(),
+    ICalComponent.VFREEBUSY: frozenset(),
+    ICalComponent.VTIMEZONE: frozenset(
+        {ICalComponent.STANDARD, ICalComponent.DAYLIGHT}
+    ),
+    ICalComponent.VALARM: frozenset(),
+    ICalComponent.STANDARD: frozenset(),
+    ICalComponent.DAYLIGHT: frozenset(),
 }
 
 

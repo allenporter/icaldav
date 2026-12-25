@@ -66,6 +66,7 @@ from icaldav.client.exceptions import (
 from icaldav.engine.models import ReportResource
 from icaldav.store.cache import SyncCache
 from icaldav.store.types import CalendarResource
+from icaldav.webdav.protocol import DavProp
 from icaldav.webdav.store.types import CollectionPath, ResourcePath
 from icaldav.webdav.xml.error import DAV_SUPPORTED_REPORT, DAV_VALID_SYNC_TOKEN
 from icaldav.xml.propfind import PropfindItem
@@ -487,7 +488,9 @@ class CalDavSyncManager:
     async def _sync_via_etag_diff(self) -> SyncResult:
         """Execute full sync via PROPFIND Depth 1 ETag diffing + calendar-multiget fallback."""
         items = await self.client.propfind(
-            self.collection_url, depth=1, props=["getetag", "resourcetype"]
+            self.collection_url,
+            depth=1,
+            props=[DavProp.GETETAG, DavProp.RESOURCETYPE],
         )
         local_etags_norm = await self._load_local_etags()
         to_fetch, to_delete, unmodified, cleared_failed = _diff_propfind_items(
