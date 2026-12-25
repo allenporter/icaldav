@@ -10,9 +10,8 @@ from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
 from icaldav.client.auth import AuthProvider, BasicAuth
-from icaldav.client.client import (
-    CalDavClient,
-    CalendarInfo,
+from icaldav.client.client import CalDavClient, CalendarInfo
+from icaldav.client.discovery import (
     _discovery_targets,
     _parse_http_url,
     _resolve_discovery_url,

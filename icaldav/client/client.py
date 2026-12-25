@@ -14,31 +14,17 @@ RFC References:
   - RFC 9110 Section 11.6.1: WWW-Authenticate Header Field.
 """
 
-from collections.abc import AsyncGenerator, Sequence
-from contextlib import asynccontextmanager
-from dataclasses import dataclass
-from typing import Any, Self
-from urllib.parse import urljoin, urlsplit, urlunsplit
-
-import aiohttp
-from yarl import URL
-
-from icaldav.client.auth import AuthProvider
-from icaldav.client.exceptions import (
-    CalDavAuthError,
-    CalDavError,
-    CalDavPreconditionError,
-)
+from icaldav.client import discovery as _discovery
+from icaldav.client.discovery import CalendarInfo
+from icaldav.client.exceptions import CalDavError
+from icaldav.client.transport import _add_if_match, _HttpTransport
 from icaldav.engine.models import ReportResource
-from icaldav.engine.properties import normalized_origin
 from icaldav.store.types import PropertyTag, ResourcePath
-from icaldav.xml.codec import format_etag, parse_clark_tag, unquote_etag
-from icaldav.xml.error import DAV_VALID_SYNC_TOKEN, parse_dav_error_conditions
-from icaldav.xml.namespaces import CALDAV, DAV, CalDavProp, DavProp
+from icaldav.xml.codec import parse_clark_tag, unquote_etag
+from icaldav.xml.namespaces import DAV, DavProp
 from icaldav.xml.propfind import (
     PropfindItem,
     build_propfind_xml,
-    parse_discovery_multistatus_xml,
     parse_multistatus_xml,
 )
 from icaldav.xml.proppatch import build_proppatch_xml, parse_proppatch_response
@@ -53,207 +39,16 @@ from icaldav.xml.report import (
     parse_sync_collection_page,
 )
 
+__all__ = ["CalDavClient", "CalendarInfo"]
+
 _MAX_SYNC_PAGES = 10_000
 """Upper bound on 507-paginated sync-collection requests in auto_paginate mode."""
 
-_MAX_REDIRECTS = 10
-"""Upper bound on HTTP redirect hops followed during CalDAV discovery."""
-
-_MAX_ERROR_BODY_BYTES = 64 * 1024
-"""Upper bound on 403/409/412 error bodies inspected for `<DAV:error>` preconditions."""
-
-_ERROR_READ_CHUNK_SIZE = 8192
-_DAV_NEED_PRIVILEGES = PropertyTag(DAV, "need-privileges")
-_SYNC_PRECONDITION_TAGS = frozenset(
-    {
-        DAV_VALID_SYNC_TOKEN,
-        PropertyTag(DAV, "supported-report"),
-    }
-)
-
-_REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
-_WELL_KNOWN_CALDAV_PATH = "/.well-known/caldav"
 _DEFAULT_PROPFIND_PROPS: tuple[PropertyTag, ...] = (
     PropertyTag(DAV, DavProp.RESOURCETYPE),
     PropertyTag(DAV, DavProp.GETETAG),
     PropertyTag(DAV, DavProp.DISPLAYNAME),
 )
-
-
-type _Origin = tuple[str, str, int]
-type _UrlKey = tuple[_Origin, str, str]
-
-
-@dataclass(frozen=True)
-class CalendarInfo:
-    """Metadata for a discovered CalDAV calendar collection.
-
-    Attributes:
-        url: Resolved absolute HTTP(S) URL of the calendar collection.
-        displayname: Non-empty `DAV:displayname` value, or None if absent/empty.
-        description: Non-empty `CALDAV:calendar-description` value, or None if absent/empty.
-    """
-
-    url: str
-    displayname: str | None = None
-    description: str | None = None
-
-
-@dataclass(frozen=True)
-class _ValidatedUrl:
-    """Validated absolute HTTP(S) URL with precomputed origin and comparison key."""
-
-    url: str
-    origin: _Origin
-    path: str
-    query: str
-
-    @property
-    def key(self) -> _UrlKey:
-        """Return a canonical `(origin, path_without_trailing_slash, query)` key."""
-        return self.origin, self.path.rstrip("/") or "/", self.query
-
-
-@dataclass(frozen=True)
-class _DiscoveryState:
-    """Security state carried across redirects and steps of a discovery flow."""
-
-    auth_origin: _Origin
-    require_https: bool
-    auth_allowed: bool = True
-
-    def advance(self, next_origin: _Origin) -> Self:
-        """Return updated state after moving to `next_origin` (sticky HTTPS & auth drop)."""
-        return type(self)(
-            auth_origin=self.auth_origin,
-            require_https=self.require_https or next_origin[0] == "https",
-            auth_allowed=self.auth_allowed and next_origin == self.auth_origin,
-        )
-
-
-def _validate_raw_url_chars(raw: str, exc_type: type[Exception]) -> None:
-    """Reject empty URLs, backslashes, whitespace, control chars, and non-ASCII chars."""
-    if not raw or "\\" in raw:
-        raise exc_type(f"Invalid URL: {raw!r}")
-    # RFC 4918 §14.7 requires ASCII URIs / relative references (0x21..0x7E).
-    if any(ord(ch) < 0x21 or ord(ch) >= 0x7F for ch in raw):
-        raise exc_type(f"URL contains disallowed characters: {raw!r}")
-
-
-def _parse_http_url(
-    url: str, *, exc_type: type[Exception], allow_fragment: bool
-) -> _ValidatedUrl:
-    """Validate an absolute HTTP(S) URL and return its normalized metadata."""
-    _validate_raw_url_chars(url, exc_type)
-    try:
-        parsed = urlsplit(url)
-        port = parsed.port
-    except ValueError as err:
-        raise exc_type(f"Invalid URL {url!r}: {err}") from err
-    if not allow_fragment and (parsed.fragment or "#" in url):
-        raise exc_type(f"URL must not include a fragment: {url!r}")
-    if (
-        parsed.username is not None
-        or parsed.password is not None
-        or "@" in parsed.netloc
-    ):
-        raise exc_type(f"URL must not include userinfo: {url!r}")
-    origin = normalized_origin(parsed.scheme, parsed.hostname, port)
-    if origin is None or origin[0] not in ("http", "https"):
-        raise exc_type(f"URL must use http:// or https:// with a host: {url!r}")
-    clean_url = urlunsplit(
-        (parsed.scheme.lower(), parsed.netloc, parsed.path, parsed.query, "")
-    )
-    return _ValidatedUrl(
-        url=clean_url, origin=origin, path=parsed.path, query=parsed.query
-    )
-
-
-def _format_origin_url(origin: _Origin, path: str) -> _ValidatedUrl:
-    """Build an origin-rooted `_ValidatedUrl`, bracketing IPv6 and omitting default ports."""
-    scheme, host, port = origin
-    host_part = f"[{host}]" if ":" in host else host
-    default_port = 443 if scheme == "https" else 80
-    netloc = host_part if port == default_port else f"{host_part}:{port}"
-    return _ValidatedUrl(
-        url=f"{scheme}://{netloc}{path}", origin=origin, path=path, query=""
-    )
-
-
-def _resolve_discovery_url(
-    base_url: str, raw_ref: str, *, require_https: bool
-) -> _ValidatedUrl:
-    """Resolve a server-supplied redirect or `DAV:href` against `base_url` safely."""
-    _validate_raw_url_chars(raw_ref, CalDavError)
-    joined = urljoin(base_url, raw_ref)
-    resolved = _parse_http_url(joined, exc_type=CalDavError, allow_fragment=True)
-    if require_https and resolved.origin[0] != "https":
-        raise CalDavError(f"Disallowed HTTPS downgrade to {joined!r}")
-    return resolved
-
-
-def _discovery_targets(
-    target: _ValidatedUrl,
-) -> tuple[_ValidatedUrl, _ValidatedUrl | None]:
-    """Return `(initial_target, fallback_root_target)` for principal discovery."""
-    if not target.query and target.path in (
-        "",
-        "/",
-        _WELL_KNOWN_CALDAV_PATH,
-        f"{_WELL_KNOWN_CALDAV_PATH}/",
-    ):
-        return (
-            _format_origin_url(target.origin, _WELL_KNOWN_CALDAV_PATH),
-            _format_origin_url(target.origin, "/"),
-        )
-    return target, None
-
-
-def _parse_strict_multistatus(content: bytes) -> list[PropfindItem]:
-    """Strictly parse a discovery `<DAV:multistatus>` response in a single pass."""
-    try:
-        return parse_discovery_multistatus_xml(content)
-    except ValueError as err:
-        raise CalDavError(f"Invalid Multi-Status XML response: {err}") from err
-
-
-def _select_propfind_item(
-    items: list[PropfindItem], final_target: _ValidatedUrl
-) -> PropfindItem:
-    """Select the response entry matching `final_target`, or the sole entry if unique."""
-    target_key = final_target.key
-    for item in items:
-        try:
-            resolved = _resolve_discovery_url(
-                final_target.url, item.href, require_https=False
-            )
-        except CalDavError:
-            continue
-        if resolved.key == target_key:
-            return item
-    if len(items) == 1:
-        return items[0]
-    raise CalDavError(
-        f"PROPFIND response did not include target resource {final_target.url}"
-    )
-
-
-def _get_ok_prop(item: PropfindItem, prop_tag: PropertyTag) -> Any:
-    """Return the first 200 OK value for `prop_tag`, or None if absent."""
-    for ps in item.propstats:
-        if ps.status_code == 200 and prop_tag in ps.properties:
-            return ps.properties[prop_tag]
-    return None
-
-
-def _add_if_match(headers: dict[str, str], etag: str | None) -> None:
-    """Set an If-Match header, preserving `*` and valid weak or strong ETags."""
-    if not etag:
-        return
-    cleaned = etag.strip()
-    if not cleaned:
-        raise ValueError("ETag must not be whitespace-only")
-    headers["If-Match"] = "*" if cleaned == "*" else format_etag(cleaned)
 
 
 def _merge_sync_page(
@@ -276,41 +71,7 @@ def _merge_sync_page(
         deleted_by_path[key] = href
 
 
-async def _read_bounded_bytes(resp: aiohttp.ClientResponse, limit: int) -> bytes | None:
-    """Read up to `limit` bytes from `resp`, returning None on overflow or transport error."""
-    chunks: list[bytes] = []
-    total = 0
-    try:
-        while chunk := await resp.content.read(
-            min(_ERROR_READ_CHUNK_SIZE, limit + 1 - total)
-        ):
-            total += len(chunk)
-            if total > limit:
-                return None
-            chunks.append(chunk)
-    except aiohttp.ClientError:
-        return None
-    return b"".join(chunks)
-
-
-async def _check_sync_precondition(resp: aiohttp.ClientResponse) -> None:
-    """Raise CalDavPreconditionError for non-auth sync/report `<DAV:error>` bodies."""
-    # RFC 6750 insufficient_scope returns 403 with WWW-Authenticate; treat as auth.
-    if resp.status == 403 and "WWW-Authenticate" in resp.headers:
-        return
-    body = await _read_bounded_bytes(resp, _MAX_ERROR_BODY_BYTES)
-    if not body:
-        return
-    conditions = parse_dav_error_conditions(body)
-    if _DAV_NEED_PRIVILEGES not in conditions and any(
-        tag in _SYNC_PRECONDITION_TAGS for tag in conditions
-    ):
-        raise CalDavPreconditionError(
-            url=str(resp.url), status=resp.status, conditions=conditions
-        )
-
-
-class CalDavClient:
+class CalDavClient(_HttpTransport):
     """Asynchronous client for interacting with WebDAV / CalDAV servers using aiohttp.
 
     RFC References:
@@ -319,257 +80,6 @@ class CalDavClient:
         - RFC 7617: HTTP Basic Authentication.
         - RFC 6750: Bearer Tokens.
     """
-
-    def __init__(
-        self,
-        session: aiohttp.ClientSession | None = None,
-        auth: AuthProvider | None = None,
-    ) -> None:
-        """Initialize CalDavClient with optional session and auth provider.
-
-        Args:
-            session: Optional existing aiohttp.ClientSession. If None, an internal session
-                is created and owned by this client. Caller-owned sessions are never closed
-                or replaced by this client.
-            auth: Optional AuthProvider supplying per-request `Authorization` headers
-                (e.g., `BasicAuth`, `BearerAuth`, `OAuthAuth`, or a custom provider).
-                Callers must not combine `auth` with `ClientSession(auth=...)`,
-                `trust_env=True` `.netrc` credentials, or credentials embedded in URLs.
-        """
-        self._session = session
-        self._owned_session = session is None
-        self.auth = auth
-
-    async def _get_session(self) -> aiohttp.ClientSession:
-        """Retrieve the active ClientSession without closing or replacing caller-owned sessions."""
-        if self._session is None or self._session.closed:
-            if not self._owned_session:
-                raise RuntimeError("Client session is closed.")
-            self._session = aiohttp.ClientSession()
-        return self._session
-
-    @asynccontextmanager
-    async def _request(
-        self,
-        method: str,
-        url: str | URL,
-        *,
-        headers: dict[str, str] | None = None,
-        data: bytes | str | None = None,
-        expected_status: int | None = None,
-        allow_redirects: bool = True,
-        send_auth: bool = True,
-        check_sync_precondition: bool = False,
-    ) -> AsyncGenerator[aiohttp.ClientResponse]:
-        """Execute an HTTP request with per-request auth headers and status checks."""
-        # Obtain session before asking auth for a header so a closed caller session
-        # fails fast without spending a refresh token, and so OAuth can reuse its connector.
-        session = await self._get_session()
-        req_headers = dict(headers) if headers else {}
-        auth_header = (
-            await self.auth.get_auth_header(session=session)
-            if send_auth and self.auth is not None
-            else None
-        )
-        if auth_header:
-            req_headers["Authorization"] = auth_header
-        async with session.request(
-            method,
-            url,
-            data=data,
-            headers=req_headers,
-            allow_redirects=allow_redirects,
-        ) as resp:
-            await self._check_response(
-                resp,
-                expected_status=expected_status,
-                check_sync_precondition=check_sync_precondition,
-            )
-            yield resp
-
-    def _next_redirect_url(
-        self,
-        resp: aiohttp.ClientResponse,
-        current_url: str,
-        *,
-        require_https: bool,
-    ) -> _ValidatedUrl:
-        """Validate a discovery redirect response and return its resolved target."""
-        locations = resp.headers.getall("Location", [])
-        if len(locations) != 1:
-            raise CalDavError(
-                f"Redirect response ({resp.status}) from {current_url} must include a single Location header"
-            )
-        # Strip only HTTP OWS (SP/HTAB) so CR/LF or non-ASCII characters fail validation.
-        return _resolve_discovery_url(
-            current_url, locations[0].strip(" \t"), require_https=require_https
-        )
-
-    async def _propfind_follow_redirects(
-        self,
-        target: _ValidatedUrl,
-        props: Sequence[PropertyTag],
-        *,
-        depth: int,
-        state: _DiscoveryState,
-    ) -> tuple[list[PropfindItem], _ValidatedUrl, _DiscoveryState]:
-        """Send a discovery PROPFIND, preserving method across 301/302/303/307/308 redirects."""
-        if state.require_https and target.origin[0] != "https":
-            raise CalDavError(f"Disallowed HTTPS downgrade to {target.url!r}")
-        current = target
-        cur_state = state.advance(current.origin)
-        body = build_propfind_xml(props)
-        headers = {
-            "Depth": str(depth),
-            "Content-Type": "application/xml; charset=utf-8",
-        }
-        for hop in range(_MAX_REDIRECTS + 1):
-            async with self._request(
-                "PROPFIND",
-                URL(current.url, encoded=True),
-                data=body,
-                headers=headers,
-                allow_redirects=False,
-                send_auth=cur_state.auth_allowed,
-            ) as resp:
-                # RFC 6764 §5 lists 301, 303, and 307 for /.well-known/caldav, so
-                # preserve PROPFIND on 303 rather than downgrading to GET as aiohttp does.
-                if resp.status in _REDIRECT_STATUSES:
-                    if hop == _MAX_REDIRECTS:
-                        break
-                    current = self._next_redirect_url(
-                        resp, current.url, require_https=cur_state.require_https
-                    )
-                    cur_state = cur_state.advance(current.origin)
-                    continue
-                await self._check_response(resp, expected_status=207)
-                content = await resp.read()
-                return _parse_strict_multistatus(content), current, cur_state
-        raise CalDavError(
-            f"Discovery PROPFIND exceeded max redirects ({_MAX_REDIRECTS})"
-        )
-
-    async def _xml_request(
-        self,
-        method: str,
-        url: str,
-        body: bytes,
-        *,
-        headers: dict[str, str] | None = None,
-        check_sync_precondition: bool = False,
-    ) -> tuple[bytes, str]:
-        """Send an XML request expecting 207 Multi-Status and return `(body, final_url)`."""
-        req_headers = {
-            **(headers or {}),
-            "Content-Type": "application/xml; charset=utf-8",
-        }
-        async with self._request(
-            method,
-            url,
-            data=body,
-            headers=req_headers,
-            expected_status=207,
-            check_sync_precondition=check_sync_precondition,
-        ) as resp:
-            return await resp.read(), str(resp.url)
-
-    async def _check_response(
-        self,
-        resp: aiohttp.ClientResponse,
-        *,
-        expected_status: int | None = None,
-        check_sync_precondition: bool = False,
-    ) -> None:
-        """Inspect HTTP response status and classify auth and sync precondition errors.
-
-        Args:
-            resp: The aiohttp.ClientResponse object.
-            expected_status: Optional exact HTTP status code required for success.
-            check_sync_precondition: When True, inspect 403/409/412 bodies for
-                `DAV:valid-sync-token` or `DAV:supported-report` preconditions.
-
-        Raises:
-            CalDavPreconditionError: If `check_sync_precondition` is True and HTTP
-                403/409/412 carries a non-auth `DAV:valid-sync-token` or
-                `DAV:supported-report` `<DAV:error>` body (and no `WWW-Authenticate`
-                header on 403).
-            CalDavAuthError: If HTTP status is 401 or any other 403.
-            aiohttp.ClientResponseError: For other 4xx/5xx or mismatched status codes.
-        """
-        if check_sync_precondition and resp.status in (403, 409, 412):
-            await _check_sync_precondition(resp)
-        if resp.status in (401, 403):
-            challenges: list[str] = []
-            if "WWW-Authenticate" in resp.headers:
-                challenges = resp.headers.getall("WWW-Authenticate")
-            raise CalDavAuthError(
-                url=str(resp.url),
-                status=resp.status,
-                challenges=challenges,
-            )
-        resp.raise_for_status()
-        if expected_status is not None and resp.status != expected_status:
-            raise aiohttp.ClientResponseError(
-                resp.request_info,
-                resp.history,
-                status=resp.status,
-                message=f"Expected HTTP {expected_status}, got {resp.status}",
-                headers=resp.headers,
-            )
-
-    async def close(self) -> None:
-        """Close the underlying ClientSession if owned by this client instance."""
-        if self._owned_session and self._session and not self._session.closed:
-            await self._session.close()
-            self._session = None
-
-    async def __aenter__(self) -> Self:
-        return self
-
-    async def __aexit__(self, exc_type, exc_val, exc_tb) -> None:
-        await self.close()
-
-    async def _discover_principal(
-        self,
-        target_url: _ValidatedUrl,
-        state: _DiscoveryState,
-    ) -> tuple[_ValidatedUrl, _DiscoveryState]:
-        """Probe well-known/context path and return `(principal_target, updated_state)`."""
-        initial, fallback = _discovery_targets(target_url)
-        principal_tag = PropertyTag(DAV, DavProp.CURRENT_USER_PRINCIPAL)
-        props = [principal_tag]
-        try:
-            items, final_target, cur_state = await self._propfind_follow_redirects(
-                initial, props, depth=0, state=state
-            )
-        except aiohttp.ClientResponseError as err:
-            if fallback is None or err.status not in (404, 405):
-                raise
-            failed = _parse_http_url(
-                str(err.request_info.real_url),
-                exc_type=CalDavError,
-                allow_fragment=True,
-            )
-            # Only retry root when /.well-known/caldav itself failed on the initial origin.
-            if failed.key != initial.key:
-                raise
-            items, final_target, cur_state = await self._propfind_follow_redirects(
-                fallback, props, depth=0, state=state
-            )
-        item = _select_propfind_item(items, final_target)
-        raw_principal = _get_ok_prop(item, principal_tag)
-        if raw_principal is None:
-            raise CalDavError(
-                f"Server did not return DAV:current-user-principal at {final_target.url}"
-            )
-        if not isinstance(raw_principal, str) or not raw_principal:
-            raise CalDavError(
-                f"Server returned an unauthenticated or empty DAV:current-user-principal at {final_target.url}"
-            )
-        principal = _resolve_discovery_url(
-            final_target.url, raw_principal, require_https=cur_state.require_https
-        )
-        return principal, cur_state.advance(principal.origin)
 
     async def discover_principal(self, url: str) -> str:
         """Discover the authenticated user's principal URL (RFC 6764 §5–§6, RFC 5397 §3).
@@ -598,42 +108,7 @@ class CalDavClient:
                 returns no authenticated `DAV:current-user-principal`.
             aiohttp.ClientResponseError: For other non-207 HTTP responses.
         """
-        target = _parse_http_url(url, exc_type=ValueError, allow_fragment=False)
-        state = _DiscoveryState(
-            auth_origin=target.origin, require_https=target.origin[0] == "https"
-        )
-        principal, _ = await self._discover_principal(target, state)
-        return principal.url
-
-    async def _discover_calendar_homes(
-        self,
-        principal: _ValidatedUrl,
-        state: _DiscoveryState,
-    ) -> tuple[list[_ValidatedUrl], _DiscoveryState]:
-        """Query `CALDAV:calendar-home-set` on `principal` and return deduplicated URLs."""
-        home_set_tag = PropertyTag(CALDAV, CalDavProp.CALENDAR_HOME_SET)
-        items, final_target, cur_state = await self._propfind_follow_redirects(
-            principal,
-            [home_set_tag],
-            depth=0,
-            state=state,
-        )
-        item = _select_propfind_item(items, final_target)
-        raw_homes = _get_ok_prop(item, home_set_tag)
-        if not isinstance(raw_homes, list) or not raw_homes:
-            raise CalDavError(
-                f"Server did not return CALDAV:calendar-home-set at {final_target.url}"
-            )
-        homes: list[_ValidatedUrl] = []
-        seen_keys: set[_UrlKey] = set()
-        for raw_href in raw_homes:
-            home = _resolve_discovery_url(
-                final_target.url, raw_href, require_https=cur_state.require_https
-            )
-            if home.key not in seen_keys:
-                seen_keys.add(home.key)
-                homes.append(home)
-        return homes, cur_state
+        return await _discovery.discover_principal(self, url)
 
     async def discover_calendar_homes(self, principal_url: str) -> list[str]:
         """Discover a principal's calendar home collection URLs (RFC 4791 §6.2.1).
@@ -652,55 +127,7 @@ class CalDavClient:
                 or `CALDAV:calendar-home-set` is missing/empty.
             aiohttp.ClientResponseError: For other non-207 HTTP responses.
         """
-        principal = _parse_http_url(
-            principal_url, exc_type=ValueError, allow_fragment=False
-        )
-        state = _DiscoveryState(
-            auth_origin=principal.origin, require_https=principal.origin[0] == "https"
-        )
-        homes, _ = await self._discover_calendar_homes(principal, state)
-        return [home.url for home in homes]
-
-    async def _list_calendars(
-        self,
-        calendar_home: _ValidatedUrl,
-        state: _DiscoveryState,
-    ) -> tuple[list[tuple[_UrlKey, CalendarInfo]], _DiscoveryState]:
-        """List deduplicated calendar collections at `calendar_home` via `Depth: 1` PROPFIND."""
-        desc_tag = PropertyTag(CALDAV, CalDavProp.CALENDAR_DESCRIPTION)
-        props = [
-            PropertyTag(DAV, DavProp.RESOURCETYPE),
-            PropertyTag(DAV, DavProp.DISPLAYNAME),
-            desc_tag,
-        ]
-        items, final_target, cur_state = await self._propfind_follow_redirects(
-            calendar_home, props, depth=1, state=state
-        )
-        calendars: list[tuple[_UrlKey, CalendarInfo]] = []
-        seen_keys: set[_UrlKey] = set()
-        for item in items:
-            if not (item.is_collection and item.is_calendar):
-                continue
-            cal_target = _resolve_discovery_url(
-                final_target.url, item.href, require_https=cur_state.require_https
-            )
-            if cal_target.key in seen_keys:
-                continue
-            seen_keys.add(cal_target.key)
-            raw_desc = _get_ok_prop(item, desc_tag)
-            calendars.append(
-                (
-                    cal_target.key,
-                    CalendarInfo(
-                        url=cal_target.url,
-                        displayname=item.displayname or None,
-                        description=(
-                            raw_desc if isinstance(raw_desc, str) and raw_desc else None
-                        ),
-                    ),
-                )
-            )
-        return calendars, cur_state
+        return await _discovery.discover_calendar_homes(self, principal_url)
 
     async def list_calendars(self, calendar_home_url: str) -> list[CalendarInfo]:
         """List calendar collections inside a calendar home collection (RFC 4791 §4.2, §6.2.1).
@@ -723,14 +150,7 @@ class CalDavClient:
             CalDavError: If redirects or `<DAV:href>` values are invalid or XML is malformed.
             aiohttp.ClientResponseError: For other non-207 HTTP responses.
         """
-        home = _parse_http_url(
-            calendar_home_url, exc_type=ValueError, allow_fragment=False
-        )
-        state = _DiscoveryState(
-            auth_origin=home.origin, require_https=home.origin[0] == "https"
-        )
-        calendars, _ = await self._list_calendars(home, state)
-        return [cal for _, cal in calendars]
+        return await _discovery.list_calendars(self, calendar_home_url)
 
     async def discover_calendars(self, url: str) -> list[CalendarInfo]:
         """Run full HTTP CalDAV autodiscovery from a server URL to calendar listings.
@@ -759,21 +179,7 @@ class CalDavClient:
                 or missing principal/calendar-home-set properties.
             aiohttp.ClientResponseError: For other non-207 HTTP responses.
         """
-        target = _parse_http_url(url, exc_type=ValueError, allow_fragment=False)
-        state = _DiscoveryState(
-            auth_origin=target.origin, require_https=target.origin[0] == "https"
-        )
-        principal, state = await self._discover_principal(target, state)
-        homes, state = await self._discover_calendar_homes(principal, state)
-        calendars: list[CalendarInfo] = []
-        seen_keys: set[_UrlKey] = set()
-        for home in homes:
-            found, state = await self._list_calendars(home, state)
-            for key, cal in found:
-                if key not in seen_keys:
-                    seen_keys.add(key)
-                    calendars.append(cal)
-        return calendars
+        return await _discovery.discover_calendars(self, url)
 
     async def propfind(
         self, url: str, depth: int = 1, props: list[str] | None = None
