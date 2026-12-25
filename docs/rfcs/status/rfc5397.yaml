@@ -14,6 +14,7 @@ sections:
         status: "implemented"
         maturity: "production_grade"
         invariants: ["I-DISCOVERY-002"]
+        diff_pbt_not_applicable: "Static principal-discovery property advertisement; deterministic compliance matrix suffices."
         details: "PROPFIND responses return current-user-principal href via PrincipalStore; verified by compliance tests."
 
       - id: "REQ-5397-3-2"
@@ -21,4 +22,5 @@ sections:
         status: "implemented"
         maturity: "production_grade"
         invariants: ["I-DISCOVERY-002"]
+        diff_pbt_not_applicable: "Static anonymous-principal element; deterministic compliance matrix suffices."
         details: "PROPFIND returns unauthenticated principal tag if user session is anonymous; verified by compliance tests."
