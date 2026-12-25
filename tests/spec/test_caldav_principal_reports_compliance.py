@@ -251,7 +251,7 @@ async def test_supported_report_set_advertises_principal_reports(
 
     assert (
         evaluate_raw(
-            "acl_principal_prop_set_report",
+            "acl_principal_prop_set_query",
             policy=ICALDAV_SERVER_POLICY,
             operation={"kind": "supported_report_set", "expected_present": True},
             response=resp_payload,
@@ -260,7 +260,7 @@ async def test_supported_report_set_advertises_principal_reports(
     )
     assert (
         evaluate_raw(
-            "principal_match_report",
+            "principal_match_query",
             policy=ICALDAV_SERVER_POLICY,
             operation={
                 "kind": "supported_report_set",
@@ -272,7 +272,7 @@ async def test_supported_report_set_advertises_principal_reports(
     )
     assert (
         evaluate_raw(
-            "principal_search_property_set_report",
+            "principal_search_property_set_query",
             policy=ICALDAV_SERVER_POLICY,
             operation={
                 "kind": "supported_report_set",
@@ -284,7 +284,7 @@ async def test_supported_report_set_advertises_principal_reports(
     )
     assert (
         evaluate_raw(
-            "principal_property_search_report",
+            "principal_property_search_query",
             policy=ICALDAV_SERVER_POLICY,
             operation={
                 "kind": "supported_report_set",
@@ -383,7 +383,7 @@ async def test_i_acl_009_dedup_href_property_and_pseudo_exclusion(
     }
     assert (
         evaluate_raw(
-            "acl_principal_prop_set_report",
+            "acl_principal_prop_set_query",
             policy=ICALDAV_SERVER_POLICY,
             operation={
                 "kind": "prop_set_query",
@@ -428,7 +428,7 @@ async def test_i_acl_009_pseudo_only_acl_returns_empty_multistatus(
     )
     assert (
         evaluate_raw(
-            "acl_principal_prop_set_report",
+            "acl_principal_prop_set_query",
             policy=ICALDAV_SERVER_POLICY,
             operation={
                 "kind": "prop_set_query",
@@ -445,7 +445,7 @@ async def test_i_acl_009_pseudo_only_acl_returns_empty_multistatus(
     )
 
 
-@pytest.mark.spec_invariant("I-ACL-009")
+@pytest.mark.spec_invariant("I-ACL-015")
 async def test_i_acl_009_access_control_and_referenced_principal_non_leak(
     report_bridge: CalDavWireBridge,
 ) -> None:
@@ -474,7 +474,7 @@ async def test_i_acl_009_access_control_and_referenced_principal_non_leak(
     )
     assert (
         evaluate_raw(
-            "acl_principal_prop_set_report",
+            "acl_principal_prop_set_access",
             policy=ICALDAV_SERVER_POLICY,
             operation={
                 "kind": "denied_target",
@@ -495,7 +495,7 @@ async def test_i_acl_009_access_control_and_referenced_principal_non_leak(
     )
     assert (
         evaluate_raw(
-            "acl_principal_prop_set_report",
+            "acl_principal_prop_set_access",
             policy=ICALDAV_SERVER_POLICY,
             operation={
                 "kind": "denied_target",
@@ -527,7 +527,7 @@ async def test_i_acl_009_access_control_and_referenced_principal_non_leak(
     )
     assert (
         evaluate_raw(
-            "acl_principal_prop_set_report",
+            "acl_principal_prop_set_access",
             policy=ICALDAV_SERVER_POLICY,
             operation={
                 "kind": "denied_referenced_principal",
@@ -598,7 +598,7 @@ async def test_i_acl_009_invalid_depth_or_body_returns_400(
     )
     assert (
         evaluate_raw(
-            "acl_principal_prop_set_report",
+            "acl_principal_prop_set_query",
             policy=ICALDAV_SERVER_POLICY,
             operation={"kind": "invalid_request"},
             response={"status": resp.status},
@@ -630,7 +630,7 @@ async def test_i_acl_010_self_match_on_principals_and_root_with_groups(
     )
     assert (
         evaluate_raw(
-            "principal_match_report",
+            "principal_match_query",
             policy=ICALDAV_SERVER_POLICY,
             operation={
                 "kind": "match_query",
@@ -669,7 +669,7 @@ async def test_i_acl_010_self_match_on_principals_and_root_with_groups(
     )
     assert (
         evaluate_raw(
-            "principal_match_report",
+            "principal_match_query",
             policy=ICALDAV_SERVER_POLICY,
             operation={
                 "kind": "match_query",
@@ -723,7 +723,7 @@ async def test_i_acl_010_self_match_on_principals_and_root_with_groups(
     )
     assert (
         evaluate_raw(
-            "principal_match_report",
+            "principal_match_query",
             policy=ICALDAV_SERVER_POLICY,
             operation={
                 "kind": "match_query",
@@ -795,7 +795,7 @@ async def test_i_acl_010_principal_property_owner_matches_group_and_hides_unread
     )
     assert (
         evaluate_raw(
-            "principal_match_report",
+            "principal_match_query",
             policy=ICALDAV_SERVER_POLICY,
             operation={
                 "kind": "match_query",
@@ -826,7 +826,7 @@ async def test_i_acl_010_principal_property_owner_matches_group_and_hides_unread
     entries = _summarize_multistatus(resp_with_prop.body)
     assert (
         evaluate_raw(
-            "principal_match_report",
+            "principal_match_query",
             policy=ICALDAV_SERVER_POLICY,
             operation={
                 "kind": "match_query",
@@ -864,7 +864,7 @@ async def test_i_acl_010_principal_property_owner_matches_group_and_hides_unread
     )
     assert (
         evaluate_raw(
-            "principal_match_report",
+            "principal_match_query",
             policy=ICALDAV_SERVER_POLICY,
             operation={
                 "kind": "match_query",
@@ -933,7 +933,7 @@ async def test_i_acl_010_root_traversal_respects_intermediate_collection_acl(
     assert "/priv/ev.ics" not in hrefs
 
 
-@pytest.mark.spec_invariant("I-ACL-010")
+@pytest.mark.spec_invariant("I-ACL-010", "I-ACL-016")
 async def test_i_acl_010_unsupported_targets_denied_and_invalid_requests(
     report_bridge: CalDavWireBridge,
 ) -> None:
@@ -959,7 +959,7 @@ async def test_i_acl_010_unsupported_targets_denied_and_invalid_requests(
         )
         assert (
             evaluate_raw(
-                "principal_match_report",
+                "principal_match_targets_and_access",
                 policy=ICALDAV_SERVER_POLICY,
                 operation={"kind": "unsupported_target"},
                 response={
@@ -978,7 +978,7 @@ async def test_i_acl_010_unsupported_targets_denied_and_invalid_requests(
     )
     assert (
         evaluate_raw(
-            "principal_match_report",
+            "principal_match_targets_and_access",
             policy=ICALDAV_SERVER_POLICY,
             operation={"kind": "denied_target", "authenticated": True},
             response={"status": denied.status, "body": denied.body.decode("utf-8")},
@@ -1003,7 +1003,7 @@ async def test_i_acl_010_unsupported_targets_denied_and_invalid_requests(
         )
         assert (
             evaluate_raw(
-                "principal_match_report",
+                "principal_match_query",
                 policy=ICALDAV_SERVER_POLICY,
                 operation={"kind": "invalid_request"},
                 response={"status": bad.status},
@@ -1025,7 +1025,7 @@ async def test_i_acl_011_principal_search_property_set_and_consistency(
     )
     assert (
         evaluate_raw(
-            "principal_search_property_set_report",
+            "principal_search_property_set_query",
             policy=ICALDAV_SERVER_POLICY,
             operation={
                 "kind": "search_property_set",
@@ -1064,7 +1064,7 @@ async def test_i_acl_011_principal_search_property_set_and_consistency(
         matched = [e["href"] for e in _summarize_multistatus(search_resp.body)]
         assert (
             evaluate_raw(
-                "principal_search_property_set_report",
+                "principal_search_property_set_query",
                 policy=ICALDAV_SERVER_POLICY,
                 operation={
                     "kind": "searchable_consistency",
@@ -1077,7 +1077,7 @@ async def test_i_acl_011_principal_search_property_set_and_consistency(
         )
 
 
-@pytest.mark.spec_invariant("I-ACL-011")
+@pytest.mark.spec_invariant("I-ACL-017")
 async def test_i_acl_011_access_control_unsupported_and_invalid_requests(
     report_bridge: CalDavWireBridge,
 ) -> None:
@@ -1090,7 +1090,7 @@ async def test_i_acl_011_access_control_unsupported_and_invalid_requests(
     )
     assert (
         evaluate_raw(
-            "principal_search_property_set_report",
+            "principal_search_property_set_errors",
             policy=ICALDAV_SERVER_POLICY,
             operation={"kind": "denied_target", "authenticated": True},
             response={"status": denied.status, "body": denied.body.decode("utf-8")},
@@ -1149,7 +1149,7 @@ async def test_i_acl_011_access_control_unsupported_and_invalid_requests(
         )
         assert (
             evaluate_raw(
-                "principal_search_property_set_report",
+                "principal_search_property_set_errors",
                 policy=ICALDAV_SERVER_POLICY,
                 operation={"kind": "invalid_request"},
                 response={"status": bad.status},
@@ -1214,7 +1214,7 @@ async def test_i_acl_012_search_scoping_and_apply_to_pcs(
     )
     assert (
         evaluate_raw(
-            "principal_property_search_report",
+            "principal_property_search_query",
             policy=ICALDAV_SERVER_POLICY,
             operation={"kind": "search_query", "expected_hrefs": expected_hrefs},
             response={
@@ -1278,7 +1278,7 @@ async def test_i_acl_012_matching_unicode_logical_and_prop_projection(
             )
             assert (
                 evaluate_raw(
-                    "principal_property_search_report",
+                    "principal_property_search_query",
                     policy=ICALDAV_SERVER_POLICY,
                     operation={
                         "kind": "search_query",
@@ -1324,7 +1324,7 @@ async def test_i_acl_012_matching_unicode_logical_and_prop_projection(
             )
             assert (
                 evaluate_raw(
-                    "principal_property_search_report",
+                    "principal_property_search_query",
                     policy=ICALDAV_SERVER_POLICY,
                     operation={
                         "kind": "search_query",
@@ -1361,7 +1361,7 @@ async def test_i_acl_012_matching_unicode_logical_and_prop_projection(
             )
             assert (
                 evaluate_raw(
-                    "principal_property_search_report",
+                    "principal_property_search_query",
                     policy=ICALDAV_SERVER_POLICY,
                     operation={"kind": "search_query", "expected_hrefs": []},
                     response={
@@ -1376,7 +1376,7 @@ async def test_i_acl_012_matching_unicode_logical_and_prop_projection(
         await store.close()
 
 
-@pytest.mark.spec_invariant("I-ACL-012")
+@pytest.mark.spec_invariant("I-ACL-012", "I-ACL-018")
 async def test_i_acl_012_acl_enforcement_and_pcs_denial(
     report_bridge: CalDavWireBridge,
 ) -> None:
@@ -1408,7 +1408,7 @@ async def test_i_acl_012_acl_enforcement_and_pcs_denial(
     )
     assert (
         evaluate_raw(
-            "principal_property_search_report",
+            "principal_property_search_targets_and_access",
             policy=ICALDAV_SERVER_POLICY,
             operation={
                 "kind": "denied_target",
@@ -1439,7 +1439,7 @@ async def test_i_acl_012_acl_enforcement_and_pcs_denial(
     )
     assert (
         evaluate_raw(
-            "principal_property_search_report",
+            "principal_property_search_targets_and_access",
             policy=ICALDAV_SERVER_POLICY,
             operation={
                 "kind": "denied_target",
@@ -1471,7 +1471,7 @@ async def test_i_acl_012_acl_enforcement_and_pcs_denial(
     )
     assert (
         evaluate_raw(
-            "principal_property_search_report",
+            "principal_property_search_query",
             policy=ICALDAV_SERVER_POLICY,
             operation={
                 "kind": "search_query",
@@ -1486,7 +1486,7 @@ async def test_i_acl_012_acl_enforcement_and_pcs_denial(
     )
 
 
-@pytest.mark.spec_invariant("I-ACL-012")
+@pytest.mark.spec_invariant("I-ACL-012", "I-ACL-018")
 async def test_i_acl_012_unsupported_missing_invalid_and_limit_exceeded(
     report_bridge: CalDavWireBridge,
     monkeypatch: pytest.MonkeyPatch,
@@ -1521,7 +1521,7 @@ async def test_i_acl_012_unsupported_missing_invalid_and_limit_exceeded(
     )
     assert (
         evaluate_raw(
-            "principal_property_search_report",
+            "principal_property_search_targets_and_access",
             policy=ICALDAV_SERVER_POLICY,
             operation={"kind": "unsupported_target"},
             response={
@@ -1541,7 +1541,7 @@ async def test_i_acl_012_unsupported_missing_invalid_and_limit_exceeded(
         )
         assert (
             evaluate_raw(
-                "principal_property_search_report",
+                "principal_property_search_targets_and_access",
                 policy=ICALDAV_SERVER_POLICY,
                 operation={"kind": "missing_target"},
                 response={"status": miss_resp.status},
@@ -1576,7 +1576,7 @@ async def test_i_acl_012_unsupported_missing_invalid_and_limit_exceeded(
         )
         assert (
             evaluate_raw(
-                "principal_property_search_report",
+                "principal_property_search_query",
                 policy=ICALDAV_SERVER_POLICY,
                 operation={"kind": "invalid_request"},
                 response={"status": bad.status},
@@ -1593,7 +1593,7 @@ async def test_i_acl_012_unsupported_missing_invalid_and_limit_exceeded(
     )
     assert (
         evaluate_raw(
-            "principal_property_search_report",
+            "principal_property_search_query",
             policy=ICALDAV_SERVER_POLICY,
             operation={"kind": "limit_exceeded"},
             response={

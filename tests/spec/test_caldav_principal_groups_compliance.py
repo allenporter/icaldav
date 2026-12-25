@@ -252,7 +252,7 @@ async def test_i_acl_006_explicit_principal_group_and_alternate_uri_props(
             member_xml["{DAV:}principal-URL"]
         )[0]
     violations = evaluate_raw(
-        "acl_principal_group_and_alternate_uri_properties",
+        "acl_principal_group_properties_read",
         policy=ICALDAV_SERVER_POLICY,
         operation={
             "kind": "explicit_principal_props",
@@ -314,7 +314,7 @@ async def test_i_acl_006_non_owner_with_read_grant_reads_group_props(
     statuses, xml_by_tag = _extract_props_and_statuses(allowed.body)
     assert (
         evaluate_raw(
-            "acl_principal_group_and_alternate_uri_properties",
+            "acl_principal_group_properties_read",
             policy=ICALDAV_SERVER_POLICY,
             operation={
                 "kind": "explicit_principal_props",
@@ -359,7 +359,7 @@ async def test_i_acl_006_direct_bidirectionality_across_all_principals(
             "direct_groups": _extract_href_texts(xml_by_tag["{DAV:}group-membership"]),
         }
     violations = evaluate_raw(
-        "acl_principal_group_and_alternate_uri_properties",
+        "acl_principal_group_properties_read",
         policy=ICALDAV_SERVER_POLICY,
         operation={"kind": "direct_bidirectionality"},
         response={"principals": principals},
@@ -384,7 +384,7 @@ async def test_i_acl_006_allprop_excludes_group_and_alternate_uri_props(
     statuses, _ = _extract_props_and_statuses(resp.body)
     assert (
         evaluate_raw(
-            "acl_principal_group_and_alternate_uri_properties",
+            "acl_principal_group_properties_read",
             policy=ICALDAV_SERVER_POLICY,
             operation={"kind": "allprop"},
             response={"status": resp.status, "returned_props": list(statuses.keys())},
@@ -393,7 +393,7 @@ async def test_i_acl_006_allprop_excludes_group_and_alternate_uri_props(
     )
 
 
-@pytest.mark.spec_invariant("I-ACL-006")
+@pytest.mark.spec_invariant("I-ACL-014")
 @pytest.mark.parametrize(
     ("prop_tag", "op_kind", "target", "patch_body", "requested_hrefs"),
     [
@@ -497,7 +497,7 @@ async def test_i_acl_006_proppatch_on_principal_returns_405_unchanged(
     after_hrefs = _extract_href_texts(after_xml[prop_tag])
     assert (
         evaluate_raw(
-            "acl_principal_group_and_alternate_uri_properties",
+            "acl_principal_group_properties_write",
             policy=ICALDAV_SERVER_POLICY,
             before={"hrefs": before_hrefs},
             operation={
@@ -512,7 +512,7 @@ async def test_i_acl_006_proppatch_on_principal_returns_405_unchanged(
     )
 
 
-@pytest.mark.spec_invariant("I-ACL-006")
+@pytest.mark.spec_invariant("I-ACL-014")
 @pytest.mark.parametrize(
     ("prop_tag", "op_kind", "inner_xml", "requested_hrefs"),
     [
@@ -564,7 +564,7 @@ async def test_i_acl_006_proppatch_on_calendar_rejects_protected_207_403(
     assert statuses.get(prop_tag) == 403
     assert (
         evaluate_raw(
-            "acl_principal_group_and_alternate_uri_properties",
+            "acl_principal_group_properties_write",
             policy=ICALDAV_SERVER_POLICY,
             before={"hrefs": []},
             operation={
@@ -582,7 +582,7 @@ async def test_i_acl_006_proppatch_on_calendar_rejects_protected_207_403(
     )
 
 
-@pytest.mark.spec_invariant("I-ACL-006")
+@pytest.mark.spec_invariant("I-ACL-014")
 @pytest.mark.parametrize("target", ["/", "/principals/"])
 async def test_i_acl_006_root_and_principals_collection_return_404(
     group_bridge: CalDavWireBridge, target: str
@@ -597,7 +597,7 @@ async def test_i_acl_006_root_and_principals_collection_return_404(
     statuses, _ = _extract_props_and_statuses(resp.body)
     assert (
         evaluate_raw(
-            "acl_principal_group_and_alternate_uri_properties",
+            "acl_principal_group_properties_write",
             policy=ICALDAV_SERVER_POLICY,
             operation={"kind": "non_principal_props"},
             response={"status": resp.status, "prop_statuses": statuses},
@@ -606,7 +606,7 @@ async def test_i_acl_006_root_and_principals_collection_return_404(
     )
 
 
-@pytest.mark.spec_invariant("I-ACL-006")
+@pytest.mark.spec_invariant("I-ACL-014")
 async def test_i_acl_006_calendar_and_leaf_resource_return_404(
     group_bridge: CalDavWireBridge,
 ) -> None:
@@ -632,7 +632,7 @@ async def test_i_acl_006_calendar_and_leaf_resource_return_404(
         statuses, _ = _extract_props_and_statuses(resp.body)
         assert (
             evaluate_raw(
-                "acl_principal_group_and_alternate_uri_properties",
+                "acl_principal_group_properties_write",
                 policy=ICALDAV_SERVER_POLICY,
                 operation={"kind": "non_principal_props"},
                 response={"status": resp.status, "prop_statuses": statuses},
@@ -641,7 +641,7 @@ async def test_i_acl_006_calendar_and_leaf_resource_return_404(
         )
 
 
-@pytest.mark.spec_invariant("I-ACL-006")
+@pytest.mark.spec_invariant("I-ACL-014")
 async def test_i_acl_006_ordinary_collection_returns_404(
     group_bridge: CalDavWireBridge,
 ) -> None:
@@ -658,7 +658,7 @@ async def test_i_acl_006_ordinary_collection_returns_404(
     statuses, _ = _extract_props_and_statuses(resp.body)
     assert (
         evaluate_raw(
-            "acl_principal_group_and_alternate_uri_properties",
+            "acl_principal_group_properties_write",
             policy=ICALDAV_SERVER_POLICY,
             operation={"kind": "non_principal_props"},
             response={"status": resp.status, "prop_statuses": statuses},
@@ -791,7 +791,7 @@ async def test_i_acl_006_principal_property_search_returns_group_and_alt_uri_pro
     )
     assert (
         evaluate_raw(
-            "acl_principal_group_and_alternate_uri_properties",
+            "acl_principal_group_properties_read",
             policy=ICALDAV_SERVER_POLICY,
             operation={
                 "kind": "explicit_principal_props",

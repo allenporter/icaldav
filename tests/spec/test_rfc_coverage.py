@@ -53,15 +53,8 @@ LEGACY_MIXED_MATURITY_INVARIANTS: frozenset[str] = frozenset(
     }
 )
 
-# TODO(#314): Split multi-purpose invariants multiplexing >4 operation["kind"] branches.
-LEGACY_HIGH_FANOUT_INVARIANTS: Mapping[str, int] = {
-    "I-ACL-003": 5,
-    "I-ACL-006": 6,
-    "I-ACL-009": 5,
-    "I-ACL-010": 5,
-    "I-ACL-011": 5,
-    "I-ACL-012": 7,
-}
+# Zero legacy high-fanout invariants remain (#314).
+LEGACY_HIGH_FANOUT_INVARIANTS: Mapping[str, int] = {}
 
 
 class _MarkLike(Protocol):

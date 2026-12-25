@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import xml.etree.ElementTree as ET
+from collections.abc import Callable
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -541,7 +542,18 @@ def _violated_acl_policy_errors(aces: object, policy: PolicyConfig) -> tuple[str
     return tuple(errors)
 
 
-def _check_acl_method_semantics_and_preconditions(
+def _dispatch_acl_kind(
+    inv_id: str,
+    handlers: dict[str, Callable[[], list[str]]],
+    kind: object,
+) -> list[str]:
+    handler = handlers.get(kind) if isinstance(kind, str) else None
+    if handler is None:
+        return [f"Unknown {inv_id} operation kind: {kind!r}"]
+    return handler()
+
+
+def _check_acl_method_replace_and_preconditions(
     ex: InvariantExample, policy: PolicyConfig
 ) -> list[str]:
     """I-ACL-003: RFC 3744 §8.1 ACL replacement, atomicity, syntax, and preconditions."""
@@ -549,22 +561,50 @@ def _check_acl_method_semantics_and_preconditions(
     op = ex.operation or {}
     resp = ex.response or {}
     after = ex.after or {}
-    kind = op.get("kind")
 
-    if kind in ("replace_aces", "deny_ace", "invert_ace"):
+    def _replace() -> list[str]:
         policy_errors = _violated_acl_policy_errors(op.get("requested_aces"), policy)
         if policy_errors:
             return _check_acl_precondition_rejection(
                 policy_errors, before, resp, after, policy
             )
         return _check_acl_replace_success(before, op, resp, after)
-    if kind == "syntax_error":
-        return _check_acl_syntax_error(before, resp, after)
-    if kind == "precondition_failure":
-        return _check_acl_precondition_rejection(
-            (str(op.get("expected_error") or ""),), before, resp, after, policy
-        )
-    return [f"Unknown I-ACL-003 operation kind: {kind!r}"]
+
+    return _dispatch_acl_kind(
+        "I-ACL-003",
+        {
+            "replace_aces": _replace,
+            "syntax_error": lambda: _check_acl_syntax_error(before, resp, after),
+            "precondition_failure": lambda: _check_acl_precondition_rejection(
+                (str(op.get("expected_error") or ""),), before, resp, after, policy
+            ),
+        },
+        op.get("kind"),
+    )
+
+
+def _check_acl_method_deny_and_invert_policies(
+    ex: InvariantExample, policy: PolicyConfig
+) -> list[str]:
+    """I-ACL-013: RFC 3744 §8.1.1 ACL deny and invert ACE policy enforcement."""
+    before = ex.before or {}
+    op = ex.operation or {}
+    resp = ex.response or {}
+    after = ex.after or {}
+
+    def _apply() -> list[str]:
+        policy_errors = _violated_acl_policy_errors(op.get("requested_aces"), policy)
+        if policy_errors:
+            return _check_acl_precondition_rejection(
+                policy_errors, before, resp, after, policy
+            )
+        return _check_acl_replace_success(before, op, resp, after)
+
+    return _dispatch_acl_kind(
+        "I-ACL-013",
+        {"deny_ace": _apply, "invert_ace": _apply},
+        op.get("kind"),
+    )
 
 
 def _parse_need_privileges_resource(
@@ -1194,33 +1234,46 @@ def _check_non_principal_group_props(resp: dict[str, Any]) -> list[str]:
     )
 
 
-def _check_acl_principal_group_and_alternate_uri_properties(
+def _check_acl_principal_group_properties_read(
     ex: InvariantExample, policy: PolicyConfig
 ) -> list[str]:
-    """I-ACL-006: RFC 3744 §4/§4.1/§4.3/§4.4 alternate-URI-set, group-member-set, group-membership."""
+    """I-ACL-006: RFC 3744 §4.1/§4.3/§4.4 read semantics and bidirectionality."""
+    op = ex.operation or {}
+    resp = ex.response or {}
+    return _dispatch_acl_kind(
+        "I-ACL-006",
+        {
+            "explicit_principal_props": lambda: _check_explicit_principal_group_props(
+                op, resp, policy
+            ),
+            "direct_bidirectionality": lambda: _check_direct_bidirectionality(resp),
+            "allprop": lambda: _check_principal_group_allprop(resp, policy),
+        },
+        op.get("kind"),
+    )
+
+
+def _check_acl_principal_group_properties_write(
+    ex: InvariantExample, _policy: PolicyConfig
+) -> list[str]:
+    """I-ACL-014: RFC 3744 §4.1/§4.3/§4.4 protection, PROPPATCH, and non-principal omission."""
     before = ex.before or {}
     op = ex.operation or {}
     resp = ex.response or {}
     after = ex.after or {}
-    kind = op.get("kind")
-
-    if kind == "explicit_principal_props":
-        return _check_explicit_principal_group_props(op, resp, policy)
-    if kind == "direct_bidirectionality":
-        return _check_direct_bidirectionality(resp)
-    if kind == "allprop":
-        return _check_principal_group_allprop(resp, policy)
-    if kind == "proppatch_protected":
-        return _check_principal_group_proppatch(
-            before, op, resp, after, must_reject=True
-        )
-    if kind == "proppatch_group_member_set":
-        return _check_principal_group_proppatch(
-            before, op, resp, after, must_reject=False
-        )
-    if kind == "non_principal_props":
-        return _check_non_principal_group_props(resp)
-    return [f"Unknown I-ACL-006 operation kind: {kind!r}"]
+    return _dispatch_acl_kind(
+        "I-ACL-014",
+        {
+            "proppatch_protected": lambda: _check_principal_group_proppatch(
+                before, op, resp, after, must_reject=True
+            ),
+            "proppatch_group_member_set": lambda: _check_principal_group_proppatch(
+                before, op, resp, after, must_reject=False
+            ),
+            "non_principal_props": lambda: _check_non_principal_group_props(resp),
+        },
+        op.get("kind"),
+    )
 
 
 def _check_group_cups(op: dict[str, Any], resp: dict[str, Any]) -> list[str]:
@@ -1498,10 +1551,12 @@ def _check_acl_client_principal_property_search(
 ACL_PREDICATES: dict[str, InvariantPredicate] = {
     "acl_privilege_tree_and_current_user_set": _check_acl_privilege_tree_and_current_user_set,
     "acl_live_properties_and_discovery": _check_acl_live_properties_and_discovery,
-    "acl_method_semantics_and_preconditions": _check_acl_method_semantics_and_preconditions,
+    "acl_method_replace_and_preconditions": _check_acl_method_replace_and_preconditions,
+    "acl_method_deny_and_invert_policies": _check_acl_method_deny_and_invert_policies,
     "acl_evaluation_and_enforcement": _check_acl_evaluation_and_enforcement,
     "acl_principal_url_property": _check_acl_principal_url_property,
-    "acl_principal_group_and_alternate_uri_properties": _check_acl_principal_group_and_alternate_uri_properties,
+    "acl_principal_group_properties_read": _check_acl_principal_group_properties_read,
+    "acl_principal_group_properties_write": _check_acl_principal_group_properties_write,
     "acl_group_membership_evaluation": _check_acl_group_membership_evaluation,
     "acl_client_principal_property_search": _check_acl_client_principal_property_search,
 }

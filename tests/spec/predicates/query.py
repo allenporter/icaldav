@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
 
@@ -288,24 +289,40 @@ def _check_207_href_set(
     return violations
 
 
+def _dispatch_query_kind(
+    inv_id: str,
+    handlers: dict[str, Callable[[], list[str]]],
+    kind: object,
+) -> list[str]:
+    handler = handlers.get(kind) if isinstance(kind, str) else None
+    if handler is None:
+        return [f"Unknown {inv_id} operation kind: {kind!r}"]
+    return handler()
+
+
 def _check_query_calendar_depth_and_filters(
     ex: InvariantExample, _policy: PolicyConfig
 ) -> list[str]:
     """I-QUERY-003: calendar-query Depth:0 collection scoping, comp-filter, and prop-filter."""
     op = ex.operation or {}
     resp = ex.response or {}
-    kind = op.get("kind")
 
-    if kind == "depth_zero_collection":
-        return _check_207_href_set(resp, [], "Depth:0 collection calendar-query")
-
-    if kind == "filter_match":
+    def _filter_match() -> list[str]:
         expected = op.get("expected_hrefs")
         if not isinstance(expected, list):
             return ["operation.expected_hrefs must be a list"]
         return _check_207_href_set(resp, expected, "filter calendar-query")
 
-    return [f"Unknown I-QUERY-003 operation kind: {kind!r}"]
+    return _dispatch_query_kind(
+        "I-QUERY-003",
+        {
+            "depth_zero_collection": lambda: _check_207_href_set(
+                resp, [], "Depth:0 collection calendar-query"
+            ),
+            "filter_match": _filter_match,
+        },
+        op.get("kind"),
+    )
 
 
 def _check_query_non_standard_filter_policy(
@@ -314,26 +331,29 @@ def _check_query_non_standard_filter_policy(
     """I-QUERY-016: RFC 4791 §7.7 non-standard X-* filter target policy."""
     op = ex.operation or {}
     resp = ex.response or {}
-    kind = op.get("kind")
-    if kind != "non_standard_filter":
-        return [f"Unknown I-QUERY-016 operation kind: {kind!r}"]
-    if (
-        policy.non_standard_filter_support_mode
-        == NonStandardFilterSupportMode.REJECT_UNSUPPORTED
-    ):
-        violations: list[str] = []
-        if resp.get("status") not in policy.caldav_precondition_statuses:
-            violations.append(
-                f"Expected status in {sorted(policy.caldav_precondition_statuses)}, got {resp.get('status')!r}"
+
+    def _non_standard() -> list[str]:
+        if (
+            policy.non_standard_filter_support_mode
+            == NonStandardFilterSupportMode.REJECT_UNSUPPORTED
+        ):
+            violations: list[str] = []
+            if resp.get("status") not in policy.caldav_precondition_statuses:
+                violations.append(
+                    f"Expected status in {sorted(policy.caldav_precondition_statuses)}, got {resp.get('status')!r}"
+                )
+            violations.extend(
+                check_dav_error_body(resp.get("body"), _CALDAV_SUPPORTED_FILTER_TAG)
             )
-        violations.extend(
-            check_dav_error_body(resp.get("body"), _CALDAV_SUPPORTED_FILTER_TAG)
-        )
-        return violations
-    expected = op.get("expected_hrefs")
-    if not isinstance(expected, list):
-        return ["operation.expected_hrefs must be a list"]
-    return _check_207_href_set(resp, expected, "non-standard filter calendar-query")
+            return violations
+        expected = op.get("expected_hrefs")
+        if not isinstance(expected, list):
+            return ["operation.expected_hrefs must be a list"]
+        return _check_207_href_set(resp, expected, "non-standard filter calendar-query")
+
+    return _dispatch_query_kind(
+        "I-QUERY-016", {"non_standard_filter": _non_standard}, op.get("kind")
+    )
 
 
 def _check_query_calendar_time_range_semantics(
@@ -1271,14 +1291,15 @@ def _check_query_calendar_data_expand(
     """I-QUERY-013: CALDAV:expand, temporal bound validation, and instance count limits."""
     op = ex.operation or {}
     resp = ex.response or {}
-    kind = op.get("kind")
-    if kind == "expand":
-        return _check_temporal_expand(op, resp)
-    if kind == "invalid_temporal":
-        return _check_temporal_invalid(resp)
-    if kind == "expansion_limit":
-        return _check_temporal_expansion_limit(resp)
-    return [f"Unknown I-QUERY-013 operation kind: {kind!r}"]
+    return _dispatch_query_kind(
+        "I-QUERY-013",
+        {
+            "expand": lambda: _check_temporal_expand(op, resp),
+            "invalid_temporal": lambda: _check_temporal_invalid(resp),
+            "expansion_limit": lambda: _check_temporal_expansion_limit(resp),
+        },
+        op.get("kind"),
+    )
 
 
 def _check_query_calendar_data_limit_sets(
@@ -1287,12 +1308,14 @@ def _check_query_calendar_data_limit_sets(
     """I-QUERY-015: CALDAV:limit-recurrence-set and CALDAV:limit-freebusy-set filtering."""
     op = ex.operation or {}
     resp = ex.response or {}
-    kind = op.get("kind")
-    if kind == "limit_recurrence_set":
-        return _check_temporal_limit_recurrence(op, resp)
-    if kind == "limit_freebusy_set":
-        return _check_temporal_limit_freebusy(op, resp)
-    return [f"Unknown I-QUERY-015 operation kind: {kind!r}"]
+    return _dispatch_query_kind(
+        "I-QUERY-015",
+        {
+            "limit_recurrence_set": lambda: _check_temporal_limit_recurrence(op, resp),
+            "limit_freebusy_set": lambda: _check_temporal_limit_freebusy(op, resp),
+        },
+        op.get("kind"),
+    )
 
 
 QUERY_PREDICATES: dict[str, InvariantPredicate] = {

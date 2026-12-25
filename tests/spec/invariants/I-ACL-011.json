@@ -1,6 +1,6 @@
 {
   "id": "I-ACL-011",
-  "title": "DAV:principal-search-property-set REPORT Discovery, XML Schema, Search Consistency, and Depth",
+  "title": "DAV:principal-search-property-set REPORT Advertisement, Structure, and Searchability (\u00a79.5)",
   "scope": "COLLECTION",
   "authority": "MUST",
   "citations": [
@@ -33,13 +33,16 @@
       "quote": "The description element is a human-readable description of what information this property represents.  Servers MUST indicate the human language of the description using the xml:lang attribute and SHOULD consider the HTTP Accept-Language request header when selecting one of multiple available languages."
     }
   ],
-  "statement": "Servers MUST advertise and support DAV:principal-search-property-set on every collection in DAV:principal-collection-set, enforce Depth: 0 and an empty DAV:principal-search-property-set request body (rejecting invalid Depth or non-empty/malformed bodies with 400), return HTTP 200 OK with <DAV:principal-search-property-set> containing <DAV:principal-search-property> entries each pairing one searchable property in <DAV:prop> with a non-empty <DAV:description xml:lang=\"...\"> that is searchable via DAV:principal-property-search, and enforce DAV:read access.",
-  "rationale": "Interactive ACL user agents query DAV:principal-search-property-set to build localized principal search forms whose fields actually succeed in DAV:principal-property-search.",
-  "check": "principal_search_property_set_report",
+  "statement": "Servers MUST advertise DAV:principal-search-property-set in DAV:supported-report-set, return 200 OK XML listing distinct searchable properties with non-empty xml:lang descriptions, and support searching every advertised property in \u00a79.4.",
+  "rationale": "Clients discover searchable principal properties via \u00a79.5 and expect every advertised property to work in \u00a79.4 queries.",
+  "check": "principal_search_property_set_query",
   "positive_examples": [
     {
       "name": "principal-collection-advertises-search-property-set",
-      "operation": {"kind": "supported_report_set", "expected_present": true},
+      "operation": {
+        "kind": "supported_report_set",
+        "expected_present": true
+      },
       "response": {
         "status": 207,
         "supported_reports": [
@@ -67,38 +70,39 @@
       "operation": {
         "kind": "searchable_consistency",
         "property": "{DAV:}displayname",
-        "expected_hrefs": ["/principals/alice/"]
+        "expected_hrefs": [
+          "/principals/alice/"
+        ]
       },
       "response": {
         "status": 207,
-        "matched_hrefs": ["/principals/alice/"]
+        "matched_hrefs": [
+          "/principals/alice/"
+        ]
       }
-    },
-    {
-      "name": "denied-caller-rejected-403-need-privileges",
-      "operation": {"kind": "denied_target", "authenticated": true},
-      "response": {
-        "status": 403,
-        "body": "<D:error xmlns:D=\"DAV:\"><D:need-privileges><D:resource><D:href>/principals/</D:href><D:privilege><D:read/></D:privilege></D:resource></D:need-privileges></D:error>"
-      }
-    },
-    {
-      "name": "non-empty-body-or-bad-depth-rejected-400",
-      "operation": {"kind": "invalid_request"},
-      "response": {"status": 400}
     }
   ],
   "negative_examples": [
     {
       "name": "principal-collection-omits-search-property-set",
-      "operation": {"kind": "supported_report_set", "expected_present": true},
-      "response": {"status": 207, "supported_reports": ["{DAV:}expand-property"]}
+      "operation": {
+        "kind": "supported_report_set",
+        "expected_present": true
+      },
+      "response": {
+        "status": 207,
+        "supported_reports": [
+          "{DAV:}expand-property"
+        ]
+      }
     },
     {
       "name": "wrong-status-207-instead-of-200",
       "operation": {
         "kind": "search_property_set",
-        "expected_properties": ["{DAV:}displayname"]
+        "expected_properties": [
+          "{DAV:}displayname"
+        ]
       },
       "response": {
         "status": 207,
@@ -109,7 +113,9 @@
       "name": "missing-xml-lang-on-description",
       "operation": {
         "kind": "search_property_set",
-        "expected_properties": ["{DAV:}displayname"]
+        "expected_properties": [
+          "{DAV:}displayname"
+        ]
       },
       "response": {
         "status": 200,
@@ -120,7 +126,9 @@
       "name": "duplicate-searchable-property",
       "operation": {
         "kind": "search_property_set",
-        "expected_properties": ["{DAV:}displayname"]
+        "expected_properties": [
+          "{DAV:}displayname"
+        ]
       },
       "response": {
         "status": 200,
@@ -132,14 +140,14 @@
       "operation": {
         "kind": "searchable_consistency",
         "property": "{DAV:}displayname",
-        "expected_hrefs": ["/principals/alice/"]
+        "expected_hrefs": [
+          "/principals/alice/"
+        ]
       },
-      "response": {"status": 207, "matched_hrefs": []}
-    },
-    {
-      "name": "non-empty-request-accepted-200",
-      "operation": {"kind": "invalid_request"},
-      "response": {"status": 200}
+      "response": {
+        "status": 207,
+        "matched_hrefs": []
+      }
     }
   ]
 }

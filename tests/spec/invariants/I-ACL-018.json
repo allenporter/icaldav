@@ -1,0 +1,72 @@
+{
+  "id": "I-ACL-018",
+  "title": "DAV:principal-property-search REPORT Target Restrictions, Missing Targets, and Access Control (\u00a79.4)",
+  "scope": "COLLECTION",
+  "authority": "MUST",
+  "citations": [
+    {
+      "rfc": 3744,
+      "section": "9.4",
+      "line_start": 2841,
+      "line_end": 2854,
+      "quote": "The actual search method (exact matching vs. substring matching vs, prefix-matching, case-sensitivity) deliberately is left to the server implementation to allow implementation on a wide set of possible user management systems.  In cases where the implementation of DAV:principal-property-search is not constrained by the semantics of an underlying user management repository, preferred default semantics are caseless substring matches.  For implementation efficiency, servers do not typically support searching on all properties.  A search requesting properties that are not searchable for a particular principal will not match that principal.  Support for the DAV:principal-property-search report is REQUIRED."
+    },
+    {
+      "rfc": 3744,
+      "section": "9.4",
+      "line_start": 2885,
+      "line_end": 2899,
+      "quote": "The request body MUST be a DAV:principal-property-search XML element containing a search specification and an optional list of properties.  For every principal that matches the search specification, the response will contain the value of the requested properties on that principal.  <!ELEMENT principal-property-search ((property-search+), prop?, apply-to-principal-collection-set?) >  By default, the report searches all members (at any depth) of the collection identified by the Request-URI.  If DAV:apply-to- principal-collection-set is specified in the request body, the request is applied instead to each collection identified by the DAV:principal-collection-set property of the resource identified by the Request-URI."
+    }
+  ],
+  "statement": "DAV:principal-property-search MUST enforce target access control (emitting <DAV:need-privileges> with the denied target href on 403), reject unsupported non-collection targets, and return 404 for missing targets.",
+  "rationale": "Strict target and privilege enforcement prevents unauthorized principal directory enumeration.",
+  "check": "principal_property_search_targets_and_access",
+  "positive_examples": [
+    {
+      "name": "apply-to-pcs-denied-names-principal-collection-href",
+      "operation": {
+        "kind": "denied_target",
+        "authenticated": true,
+        "expected_denied_href": "/principals/"
+      },
+      "response": {
+        "status": 403,
+        "body": "<D:error xmlns:D=\"DAV:\"><D:need-privileges><D:resource><D:href>/principals/</D:href><D:privilege><D:read/></D:privilege></D:resource></D:need-privileges></D:error>"
+      }
+    },
+    {
+      "name": "leaf-target-rejected-with-supported-report",
+      "operation": {
+        "kind": "unsupported_target"
+      },
+      "response": {
+        "status": 403,
+        "body": "<D:error xmlns:D=\"DAV:\"><D:supported-report/></D:error>"
+      }
+    },
+    {
+      "name": "missing-target-returns-404",
+      "operation": {
+        "kind": "missing_target"
+      },
+      "response": {
+        "status": 404
+      }
+    }
+  ],
+  "negative_examples": [
+    {
+      "name": "need-privileges-names-wrong-href-on-apply-to-pcs-denial",
+      "operation": {
+        "kind": "denied_target",
+        "authenticated": true,
+        "expected_denied_href": "/principals/"
+      },
+      "response": {
+        "status": 403,
+        "body": "<D:error xmlns:D=\"DAV:\"><D:need-privileges><D:resource><D:href>/cal/</D:href><D:privilege><D:read/></D:privilege></D:resource></D:need-privileges></D:error>"
+      }
+    }
+  ]
+}

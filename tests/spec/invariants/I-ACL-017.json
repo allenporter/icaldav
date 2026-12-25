@@ -1,0 +1,58 @@
+{
+  "id": "I-ACL-017",
+  "title": "DAV:principal-search-property-set REPORT Access Control and Request Validation (\u00a79.5)",
+  "scope": "COLLECTION",
+  "authority": "MUST",
+  "citations": [
+    {
+      "rfc": 3744,
+      "section": "9.5",
+      "line_start": 3128,
+      "line_end": 3130,
+      "quote": "Servers MUST support the DAV:principal-search-property-set REPORT on all collections identified in the value of a DAV:principal- collection-set property."
+    },
+    {
+      "rfc": 3744,
+      "section": "9.5",
+      "line_start": 3159,
+      "line_end": 3165,
+      "quote": "The request body MUST be an empty DAV:principal-search-property- set XML element. This report is only defined when the Depth header has value \"0\"; other values result in a 400 (Bad Request) error response.  Note that [RFC3253], Section 3.6, states that if the Depth header is not present, it defaults to a value of \"0\"."
+    }
+  ],
+  "statement": "DAV:principal-search-property-set MUST enforce target access control and reject malformed bodies or non-0 Depth with 400.",
+  "rationale": "Consistent access checks and request validation prevent unauthorized discovery and malformed REPORT execution.",
+  "check": "principal_search_property_set_errors",
+  "positive_examples": [
+    {
+      "name": "denied-caller-rejected-403-need-privileges",
+      "operation": {
+        "kind": "denied_target",
+        "authenticated": true
+      },
+      "response": {
+        "status": 403,
+        "body": "<D:error xmlns:D=\"DAV:\"><D:need-privileges><D:resource><D:href>/principals/</D:href><D:privilege><D:read/></D:privilege></D:resource></D:need-privileges></D:error>"
+      }
+    },
+    {
+      "name": "non-empty-body-or-bad-depth-rejected-400",
+      "operation": {
+        "kind": "invalid_request"
+      },
+      "response": {
+        "status": 400
+      }
+    }
+  ],
+  "negative_examples": [
+    {
+      "name": "non-empty-request-accepted-200",
+      "operation": {
+        "kind": "invalid_request"
+      },
+      "response": {
+        "status": 200
+      }
+    }
+  ]
+}

@@ -1,6 +1,6 @@
 {
   "id": "I-ACL-010",
-  "title": "DAV:principal-match REPORT Collection Matching, Group Recursion, Prop Projection, and Depth",
+  "title": "DAV:principal-match REPORT Advertisement, Query Matching, and Request Validation (\u00a79.3)",
   "scope": "RESOURCE",
   "authority": "MUST",
   "citations": [
@@ -33,39 +33,73 @@
       "quote": "If DAV:prop is specified in the request body, the properties specified in the DAV:prop element MUST be reported in the DAV:response elements."
     }
   ],
-  "statement": "Collections MUST advertise and support DAV:principal-match, enforce Depth: 0 (rejecting other values or invalid XML with 400), return 207 Multi-Status matching all readable members at any depth whose principal identity (for DAV:self, including recursive group membership) or named property href (for DAV:principal-property, including group-owned resources) matches the current user, emit direct 200 status responses when DAV:prop is omitted and 200/403/404 propstats when DAV:prop is present, and never leak unreadable members or forbidden properties.",
-  "rationale": "Clients use DAV:principal-match to discover the user's matching principals/groups and owned resources across collection hierarchies without leaking protected metadata or unauthorized members.",
-  "check": "principal_match_report",
+  "statement": "Servers MUST advertise DAV:principal-match in DAV:supported-report-set, return matching collection members (direct 200 status when DAV:prop is omitted, or propstats when requested), and reject malformed bodies or non-0 Depth with 400.",
+  "rationale": "Clients use DAV:principal-match to locate resources owned by or matching the current principal.",
+  "check": "principal_match_query",
   "positive_examples": [
     {
       "name": "collection-advertises-and-leaf-omits-principal-match",
-      "operation": {"kind": "supported_report_set", "expected_present": true},
+      "operation": {
+        "kind": "supported_report_set",
+        "expected_present": true
+      },
       "response": {
         "status": 207,
-        "supported_reports": ["{DAV:}expand-property", "{DAV:}principal-match"]
+        "supported_reports": [
+          "{DAV:}expand-property",
+          "{DAV:}principal-match"
+        ]
       }
     },
     {
       "name": "leaf-omits-principal-match-in-supported-report-set",
-      "operation": {"kind": "supported_report_set", "expected_present": false},
+      "operation": {
+        "kind": "supported_report_set",
+        "expected_present": false
+      },
       "response": {
         "status": 207,
-        "supported_reports": ["{DAV:}expand-property", "{DAV:}acl-principal-prop-set"]
+        "supported_reports": [
+          "{DAV:}expand-property",
+          "{DAV:}acl-principal-prop-set"
+        ]
       }
     },
     {
       "name": "self-match-without-prop-returns-direct-200-statuses",
       "operation": {
         "kind": "match_query",
-        "expected_hrefs": ["/principals/alice/", "/principals/subteam/", "/principals/team/"],
+        "expected_hrefs": [
+          "/principals/alice/",
+          "/principals/subteam/",
+          "/principals/team/"
+        ],
         "prop_requested": false
       },
       "response": {
         "status": 207,
         "entries": [
-          {"href": "/principals/alice/", "direct_statuses": [200], "has_propstats": false},
-          {"href": "/principals/subteam/", "direct_statuses": [200], "has_propstats": false},
-          {"href": "/principals/team/", "direct_statuses": [200], "has_propstats": false}
+          {
+            "href": "/principals/alice/",
+            "direct_statuses": [
+              200
+            ],
+            "has_propstats": false
+          },
+          {
+            "href": "/principals/subteam/",
+            "direct_statuses": [
+              200
+            ],
+            "has_propstats": false
+          },
+          {
+            "href": "/principals/team/",
+            "direct_statuses": [
+              200
+            ],
+            "has_propstats": false
+          }
         ]
       }
     },
@@ -73,13 +107,21 @@
       "name": "principal-property-match-with-prop-returns-propstats",
       "operation": {
         "kind": "match_query",
-        "expected_hrefs": ["/team/ev1.ics"],
+        "expected_hrefs": [
+          "/team/ev1.ics"
+        ],
         "prop_requested": true,
         "expected_props_by_href": {
           "/team/ev1.ics": {
-            "ok_props": {"{DAV:}displayname": ""},
-            "forbidden_props": ["{DAV:}acl"],
-            "missing_props": ["{urn:example}missing"]
+            "ok_props": {
+              "{DAV:}displayname": ""
+            },
+            "forbidden_props": [
+              "{DAV:}acl"
+            ],
+            "missing_props": [
+              "{urn:example}missing"
+            ]
           }
         }
       },
@@ -90,9 +132,15 @@
             "href": "/team/ev1.ics",
             "direct_statuses": [],
             "has_propstats": true,
-            "ok_props": {"{DAV:}displayname": ""},
-            "forbidden_props": ["{DAV:}acl"],
-            "missing_props": ["{urn:example}missing"]
+            "ok_props": {
+              "{DAV:}displayname": ""
+            },
+            "forbidden_props": [
+              "{DAV:}acl"
+            ],
+            "missing_props": [
+              "{urn:example}missing"
+            ]
           }
         ]
       }
@@ -104,47 +152,55 @@
         "expected_hrefs": [],
         "prop_requested": false
       },
-      "response": {"status": 207, "entries": []}
-    },
-    {
-      "name": "leaf-target-rejected-with-supported-report",
-      "operation": {"kind": "unsupported_target"},
       "response": {
-        "status": 403,
-        "body": "<D:error xmlns:D=\"DAV:\"><D:supported-report/></D:error>"
-      }
-    },
-    {
-      "name": "denied-target-rejected-403-need-privileges",
-      "operation": {"kind": "denied_target", "authenticated": true},
-      "response": {
-        "status": 403,
-        "body": "<D:error xmlns:D=\"DAV:\"><D:need-privileges><D:resource><D:href>/cal/</D:href><D:privilege><D:read/></D:privilege></D:resource></D:need-privileges></D:error>"
+        "status": 207,
+        "entries": []
       }
     },
     {
       "name": "invalid-depth-or-body-rejected-400",
-      "operation": {"kind": "invalid_request"},
-      "response": {"status": 400}
+      "operation": {
+        "kind": "invalid_request"
+      },
+      "response": {
+        "status": 400
+      }
     }
   ],
   "negative_examples": [
     {
       "name": "collection-omits-principal-match",
-      "operation": {"kind": "supported_report_set", "expected_present": true},
-      "response": {"status": 207, "supported_reports": ["{DAV:}expand-property"]}
+      "operation": {
+        "kind": "supported_report_set",
+        "expected_present": true
+      },
+      "response": {
+        "status": 207,
+        "supported_reports": [
+          "{DAV:}expand-property"
+        ]
+      }
     },
     {
       "name": "self-match-misses-transitive-group",
       "operation": {
         "kind": "match_query",
-        "expected_hrefs": ["/principals/alice/", "/principals/team/"],
+        "expected_hrefs": [
+          "/principals/alice/",
+          "/principals/team/"
+        ],
         "prop_requested": false
       },
       "response": {
         "status": 207,
         "entries": [
-          {"href": "/principals/alice/", "direct_statuses": [200], "has_propstats": false}
+          {
+            "href": "/principals/alice/",
+            "direct_statuses": [
+              200
+            ],
+            "has_propstats": false
+          }
         ]
       }
     },
@@ -152,13 +208,22 @@
       "name": "omitted-prop-wrongly-emits-propstat",
       "operation": {
         "kind": "match_query",
-        "expected_hrefs": ["/principals/alice/"],
+        "expected_hrefs": [
+          "/principals/alice/"
+        ],
         "prop_requested": false
       },
       "response": {
         "status": 207,
         "entries": [
-          {"href": "/principals/alice/", "direct_statuses": [], "has_propstats": true, "ok_props": {}, "forbidden_props": [], "missing_props": []}
+          {
+            "href": "/principals/alice/",
+            "direct_statuses": [],
+            "has_propstats": true,
+            "ok_props": {},
+            "forbidden_props": [],
+            "missing_props": []
+          }
         ]
       }
     },
@@ -166,12 +231,16 @@
       "name": "principal-property-leaks-forbidden-acl-in-200",
       "operation": {
         "kind": "match_query",
-        "expected_hrefs": ["/team/ev1.ics"],
+        "expected_hrefs": [
+          "/team/ev1.ics"
+        ],
         "prop_requested": true,
         "expected_props_by_href": {
           "/team/ev1.ics": {
             "ok_props": {},
-            "forbidden_props": ["{DAV:}acl"],
+            "forbidden_props": [
+              "{DAV:}acl"
+            ],
             "missing_props": []
           }
         }
@@ -183,7 +252,9 @@
             "href": "/team/ev1.ics",
             "direct_statuses": [],
             "has_propstats": true,
-            "ok_props": {"{DAV:}acl": "<D:acl/>"},
+            "ok_props": {
+              "{DAV:}acl": "<D:acl/>"
+            },
             "forbidden_props": [],
             "missing_props": []
           }
@@ -191,14 +262,13 @@
       }
     },
     {
-      "name": "leaf-target-accepted-207",
-      "operation": {"kind": "unsupported_target"},
-      "response": {"status": 207}
-    },
-    {
       "name": "non-zero-depth-accepted-207",
-      "operation": {"kind": "invalid_request"},
-      "response": {"status": 207}
+      "operation": {
+        "kind": "invalid_request"
+      },
+      "response": {
+        "status": 207
+      }
     }
   ]
 }

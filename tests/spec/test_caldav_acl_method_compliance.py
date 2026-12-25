@@ -127,7 +127,7 @@ async def test_i_acl_003_replace_aces_exact_order(bridge: CalDavWireBridge) -> N
     resp = await bridge.request("ACL", "/cal/", headers=XML_HEADERS, body=acl_body)
     after, after_imm = await _fetch_acl_aces(bridge, "/cal/")
     violations = evaluate_raw(
-        "acl_method_semantics_and_preconditions",
+        "acl_method_replace_and_preconditions",
         policy=ICALDAV_SERVER_POLICY,
         before={"acl_aces": before, "immutable_aces": before_imm},
         operation={"kind": "replace_aces", "requested_aces": expected},
@@ -178,7 +178,7 @@ async def test_i_acl_003_empty_acl_clears_mutable_aces(
         ace for ace in stored_aces if ace.protected or ace.inherited_href is not None
     ]
     violations = evaluate_raw(
-        "acl_method_semantics_and_preconditions",
+        "acl_method_replace_and_preconditions",
         policy=ICALDAV_SERVER_POLICY,
         before={"acl_aces": before, "immutable_aces": before_imm},
         operation={"kind": "replace_aces", "requested_aces": []},
@@ -217,7 +217,7 @@ async def test_i_acl_003_malformed_ace_returns_400_and_preserves_acl(
     resp = await bridge.request("ACL", "/cal/", headers=XML_HEADERS, body=bad_acl)
     after, after_imm = await _fetch_acl_aces(bridge, "/cal/")
     violations = evaluate_raw(
-        "acl_method_semantics_and_preconditions",
+        "acl_method_replace_and_preconditions",
         policy=ICALDAV_SERVER_POLICY,
         before={"acl_aces": before, "immutable_aces": before_imm},
         operation={"kind": "syntax_error"},
@@ -244,7 +244,7 @@ async def test_i_acl_003_unsupported_privilege_returns_precondition_error(
     resp = await bridge.request("ACL", "/cal/", headers=XML_HEADERS, body=bad_priv_acl)
     after, after_imm = await _fetch_acl_aces(bridge, "/cal/")
     violations = evaluate_raw(
-        "acl_method_semantics_and_preconditions",
+        "acl_method_replace_and_preconditions",
         policy=ICALDAV_SERVER_POLICY,
         before={"acl_aces": before, "immutable_aces": before_imm},
         operation={
@@ -276,7 +276,7 @@ async def test_i_acl_003_unrecognized_principal_returns_precondition_error(
     )
     after, after_imm = await _fetch_acl_aces(bridge, "/cal/")
     violations = evaluate_raw(
-        "acl_method_semantics_and_preconditions",
+        "acl_method_replace_and_preconditions",
         policy=ICALDAV_SERVER_POLICY,
         before={"acl_aces": before, "immutable_aces": before_imm},
         operation={
@@ -289,11 +289,11 @@ async def test_i_acl_003_unrecognized_principal_returns_precondition_error(
     assert violations == []
 
 
-@pytest.mark.spec_invariant("I-ACL-003")
-async def test_i_acl_003_deny_ace_accepted_under_policy(
+@pytest.mark.spec_invariant("I-ACL-013")
+async def test_i_acl_013_deny_ace_accepted_under_policy(
     bridge: CalDavWireBridge,
 ) -> None:
-    """I-ACL-003: ACL accepts grant+deny ACEs under full grant/deny server policy."""
+    """I-ACL-013: ACL accepts grant+deny ACEs under full grant/deny server policy."""
     acl_body = (
         b'<?xml version="1.0" encoding="utf-8"?>'
         b'<D:acl xmlns:D="DAV:">'
@@ -322,7 +322,7 @@ async def test_i_acl_003_deny_ace_accepted_under_policy(
     resp = await bridge.request("ACL", "/cal/", headers=XML_HEADERS, body=acl_body)
     after, after_imm = await _fetch_acl_aces(bridge, "/cal/")
     violations = evaluate_raw(
-        "acl_method_semantics_and_preconditions",
+        "acl_method_deny_and_invert_policies",
         policy=ICALDAV_SERVER_POLICY,
         before={"acl_aces": before, "immutable_aces": before_imm},
         operation={"kind": "deny_ace", "requested_aces": expected},
@@ -332,11 +332,11 @@ async def test_i_acl_003_deny_ace_accepted_under_policy(
     assert violations == []
 
 
-@pytest.mark.spec_invariant("I-ACL-003")
-async def test_i_acl_003_invert_ace_accepted_under_policy(
+@pytest.mark.spec_invariant("I-ACL-013")
+async def test_i_acl_013_invert_ace_accepted_under_policy(
     bridge: CalDavWireBridge,
 ) -> None:
-    """I-ACL-003: ACL accepts <DAV:invert> ACEs under invert-supporting server policy."""
+    """I-ACL-013: ACL accepts <DAV:invert> ACEs under invert-supporting server policy."""
     acl_body = (
         b'<?xml version="1.0" encoding="utf-8"?>'
         b'<D:acl xmlns:D="DAV:">'
@@ -365,7 +365,7 @@ async def test_i_acl_003_invert_ace_accepted_under_policy(
     resp = await bridge.request("ACL", "/cal/", headers=XML_HEADERS, body=acl_body)
     after, after_imm = await _fetch_acl_aces(bridge, "/cal/")
     violations = evaluate_raw(
-        "acl_method_semantics_and_preconditions",
+        "acl_method_deny_and_invert_policies",
         policy=ICALDAV_SERVER_POLICY,
         before={"acl_aces": before, "immutable_aces": before_imm},
         operation={"kind": "invert_ace", "requested_aces": expected},
