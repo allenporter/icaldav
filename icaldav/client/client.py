@@ -196,7 +196,12 @@ def _discovery_targets(
     target: _ValidatedUrl,
 ) -> tuple[_ValidatedUrl, _ValidatedUrl | None]:
     """Return `(initial_target, fallback_root_target)` for principal discovery."""
-    if not target.query and target.path in ("", "/", _WELL_KNOWN_CALDAV_PATH):
+    if not target.query and target.path in (
+        "",
+        "/",
+        _WELL_KNOWN_CALDAV_PATH,
+        f"{_WELL_KNOWN_CALDAV_PATH}/",
+    ):
         return (
             _format_origin_url(target.origin, _WELL_KNOWN_CALDAV_PATH),
             _format_origin_url(target.origin, "/"),
@@ -570,9 +575,9 @@ class CalDavClient:
         """Discover the authenticated user's principal URL (RFC 6764 §5–§6, RFC 5397 §3).
 
         When `url` points to a bare origin (`/` or empty path) or `/.well-known/caldav`
-        with no query string, probes `/.well-known/caldav` and falls back to `/` on
-        HTTP 404 or 405 directly from `/.well-known/caldav` on the initial origin.
-        Non-root paths are probed directly.
+        (with or without a trailing slash) with no query string, probes
+        `/.well-known/caldav` and falls back to `/` on HTTP 404 or 405 directly from
+        `/.well-known/caldav` on the initial origin. Non-root paths are probed directly.
 
         RFC 6764 §6.5 specifies fallback on 404; 405 is also handled for servers that
         only route `GET`/`HEAD` on `/.well-known/caldav`. Redirects across origins strip

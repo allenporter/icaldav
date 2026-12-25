@@ -302,8 +302,12 @@ async def test_discover_principal_explicit_context_path_no_well_known() -> None:
         assert seen == ["/custom/dav/"]
 
 
+@pytest.mark.parametrize(
+    "input_suffix", ["", "/", "/.well-known/caldav", "/.well-known/caldav/"]
+)
 @pytest.mark.parametrize("wk_status", [404, 405])
 async def test_discover_principal_falls_back_to_root_on_404_or_405(
+    input_suffix: str,
     wk_status: int,
 ) -> None:
     """When /.well-known/caldav returns 404 or 405, discovery falls back to /."""
@@ -327,7 +331,7 @@ async def test_discover_principal_falls_back_to_root_on_404_or_405(
     app.router.add_route("PROPFIND", "/", handle_root)
 
     async with _client_for(app) as (client, base):
-        assert await client.discover_principal(f"{base}/") == (
+        assert await client.discover_principal(f"{base}{input_suffix}") == (
             f"{base}/principals/alice/"
         )
         assert seen == ["/.well-known/caldav", "/"]
