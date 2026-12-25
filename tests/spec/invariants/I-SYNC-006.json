@@ -1,0 +1,746 @@
+{
+  "id": "I-SYNC-006",
+  "title": "DAV:sync-token State Token Evaluation in WebDAV If Conditional Headers",
+  "scope": "COLLECTION",
+  "authority": "MUST",
+  "citations": [
+    {
+      "rfc": 6578,
+      "section": "5",
+      "line_start": 1216,
+      "line_end": 1223,
+      "quote": "WebDAV provides an If precondition header that allows for \"state tokens\" to be used as preconditions on HTTP requests (as defined in Section 10.4 of [RFC4918]). This specification allows the DAV:sync-token value to be used as one such token in an If header. By using this, clients can ensure requests only complete when there have been no changes to the content of a collection, by virtue of an unchanged DAV:sync-token value. Servers MUST support use of DAV:sync-token values in If request headers."
+    },
+    {
+      "rfc": 4918,
+      "section": "10.4.1",
+      "line_start": 4014,
+      "line_end": 4018,
+      "quote": "Note that these two purposes need to be treated distinctly: a state token counts as being submitted independently of whether the server actually has evaluated the state list it appears in, and also independently of whether or not the condition it expressed was found to be true."
+    },
+    {
+      "rfc": 4918,
+      "section": "10.4.2",
+      "line_start": 4062,
+      "line_end": 4063,
+      "quote": "Note that the If header syntax does not allow multiple instances of If headers in a single request."
+    },
+    {
+      "rfc": 4918,
+      "section": "10.4.3",
+      "line_start": 4095,
+      "line_end": 4099,
+      "quote": "Finally, the whole If header evaluates to true if and only if at least one of the No-tag-list or Tagged-list productions evaluates to true. If the header evaluates to false, the server MUST reject the request with a 412 (Precondition Failed) status. Otherwise, execution of the request can proceed as if the header wasn't present."
+    },
+    {
+      "rfc": 4918,
+      "section": "10.4.4",
+      "line_start": 4115,
+      "line_end": 4122,
+      "quote": "Matching state token: Where there is an exact match between the state token in the If header and any state token on the identified resource. A lock state token is considered to match if the resource is anywhere in the scope of the lock. Handling unmapped URLs: For both ETags and state tokens, treat as if the URL identified a resource that exists but does not have the specified state."
+    }
+  ],
+  "statement": "Servers MUST evaluate DAV:sync-token values as WebDAV state tokens inside If precondition headers using exact URI matching against the identified resource (tagged Resource-Tag or untagged Request-URI). Matching tokens allow the request to proceed; stale, foreign-collection, untagged-on-member, unmapped-URL, or missing-token (e.g., resources that do not support DAV:sync-collection) conditions evaluate false and MUST fail with 412 Precondition Failed (leaving DAV:sync-token unchanged under UNCHANGED policy), while malformed or duplicate If headers MUST fail with 400 Bad Request and any appearing state token remains submitted regardless of branch truth.",
+  "rationale": "Conditional writes against a collection's DAV:sync-token prevent lost updates and conflicting concurrent edits between collection synchronization and mutation requests.",
+  "check": "sync_token_in_if_header",
+  "positive_examples": [
+    {
+      "name": "put-create-tagged-matching-sync-token-201",
+      "before": {
+        "resources": {
+          "/work/": {
+            "exists": true,
+            "sync_token": "data:,work:1"
+          }
+        }
+      },
+      "operation": {
+        "request_uri": "/work/new.ics",
+        "if_header": "</work/> (<data:,work:1>)"
+      },
+      "response": {
+        "status": 201
+      }
+    },
+    {
+      "name": "put-create-tagged-stale-sync-token-412-unchanged",
+      "policy_modes": {
+        "failed_mutation_sync_token_mode": "UNCHANGED"
+      },
+      "before": {
+        "sync_token": "data:,work:2",
+        "resources": {
+          "/work/": {
+            "exists": true,
+            "sync_token": "data:,work:2"
+          }
+        }
+      },
+      "operation": {
+        "request_uri": "/work/new.ics",
+        "if_header": "</work/> (<data:,work:1>)"
+      },
+      "response": {
+        "status": 412
+      },
+      "after": {
+        "sync_token": "data:,work:2"
+      }
+    },
+    {
+      "name": "put-create-tagged-stale-sync-token-412-may-advance",
+      "policy_modes": {
+        "failed_mutation_sync_token_mode": "MAY_ADVANCE"
+      },
+      "before": {
+        "sync_token": "data:,work:2",
+        "resources": {
+          "/work/": {
+            "exists": true,
+            "sync_token": "data:,work:2"
+          }
+        }
+      },
+      "operation": {
+        "request_uri": "/work/new.ics",
+        "if_header": "</work/> (<data:,work:1>)"
+      },
+      "response": {
+        "status": 412
+      },
+      "after": {
+        "sync_token": "data:,work:3"
+      }
+    },
+    {
+      "name": "put-create-untagged-collection-sync-token-412",
+      "before": {
+        "resources": {
+          "/work/": {
+            "exists": true,
+            "sync_token": "data:,work:1"
+          },
+          "/work/new.ics": {
+            "exists": false
+          }
+        }
+      },
+      "operation": {
+        "request_uri": "/work/new.ics",
+        "if_header": "(<data:,work:1>)"
+      },
+      "response": {
+        "status": 412
+      }
+    },
+    {
+      "name": "mkcol-child-tagged-stale-sync-token-412",
+      "before": {
+        "resources": {
+          "/work/": {
+            "exists": true,
+            "sync_token": "data:,work:2"
+          }
+        }
+      },
+      "operation": {
+        "request_uri": "/work/child/",
+        "if_header": "</work/> (<data:,work:1>)"
+      },
+      "response": {
+        "status": 412
+      }
+    },
+    {
+      "name": "mkcol-child-tagged-matching-sync-token-passes-if-403",
+      "before": {
+        "resources": {
+          "/work/": {
+            "exists": true,
+            "sync_token": "data:,work:2"
+          }
+        }
+      },
+      "operation": {
+        "request_uri": "/work/child/",
+        "if_header": "</work/> (<data:,work:2>)",
+        "expected_statuses": [403]
+      },
+      "response": {
+        "status": 403
+      }
+    },
+    {
+      "name": "proppatch-collection-untagged-matching-sync-token-200",
+      "before": {
+        "resources": {
+          "/work/": {
+            "exists": true,
+            "sync_token": "data:,work:2"
+          }
+        }
+      },
+      "operation": {
+        "request_uri": "/work/",
+        "if_header": "(<data:,work:2>)"
+      },
+      "response": {
+        "status": 200
+      }
+    },
+    {
+      "name": "tagged-negated-stale-sync-token-true-204",
+      "before": {
+        "resources": {
+          "/work/": {
+            "exists": true,
+            "sync_token": "data:,work:2"
+          }
+        }
+      },
+      "operation": {
+        "request_uri": "/work/a.ics",
+        "if_header": "</work/> (Not <data:,work:1>)"
+      },
+      "response": {
+        "status": 204
+      }
+    },
+    {
+      "name": "tagged-negated-current-sync-token-false-412",
+      "before": {
+        "sync_token": "data:,work:2",
+        "resources": {
+          "/work/": {
+            "exists": true,
+            "sync_token": "data:,work:2"
+          }
+        }
+      },
+      "operation": {
+        "request_uri": "/work/a.ics",
+        "if_header": "</work/> (Not <data:,work:2>)"
+      },
+      "response": {
+        "status": 412
+      },
+      "after": {
+        "sync_token": "data:,work:2"
+      }
+    },
+    {
+      "name": "disjunction-submits-lock-token-from-false-sync-branch-204",
+      "before": {
+        "resources": {
+          "/work/": {
+            "exists": true,
+            "sync_token": "data:,work:2",
+            "tokens": ["urn:uuid:11111111-1111-1111-1111-111111111111"]
+          }
+        }
+      },
+      "operation": {
+        "request_uri": "/work/a.ics",
+        "if_header": "</work/> (<urn:uuid:11111111-1111-1111-1111-111111111111> <data:,work:1>) (<data:,work:2>)",
+        "expected_submitted_tokens": [
+          "urn:uuid:11111111-1111-1111-1111-111111111111",
+          "data:,work:1",
+          "data:,work:2"
+        ]
+      },
+      "response": {
+        "status": 204
+      }
+    },
+    {
+      "name": "conjunction-lock-token-and-current-sync-token-204",
+      "before": {
+        "resources": {
+          "/work/": {
+            "exists": true,
+            "sync_token": "data:,work:2",
+            "tokens": ["urn:uuid:11111111-1111-1111-1111-111111111111"]
+          }
+        }
+      },
+      "operation": {
+        "request_uri": "/work/a.ics",
+        "if_header": "</work/> (<urn:uuid:11111111-1111-1111-1111-111111111111> <data:,work:2>)"
+      },
+      "response": {
+        "status": 204
+      }
+    },
+    {
+      "name": "conjunction-lock-token-and-stale-sync-token-412",
+      "before": {
+        "sync_token": "data:,work:2",
+        "resources": {
+          "/work/": {
+            "exists": true,
+            "sync_token": "data:,work:2",
+            "tokens": ["urn:uuid:11111111-1111-1111-1111-111111111111"]
+          }
+        }
+      },
+      "operation": {
+        "request_uri": "/work/a.ics",
+        "if_header": "</work/> (<urn:uuid:11111111-1111-1111-1111-111111111111> <data:,work:1>)"
+      },
+      "response": {
+        "status": 412
+      },
+      "after": {
+        "sync_token": "data:,work:2"
+      }
+    },
+    {
+      "name": "foreign-collection-tag-matching-other-token-204",
+      "before": {
+        "resources": {
+          "/work/": {
+            "exists": true,
+            "sync_token": "data:,work:2"
+          },
+          "/other/": {
+            "exists": true,
+            "sync_token": "data:,other:5"
+          }
+        }
+      },
+      "operation": {
+        "request_uri": "/work/a.ics",
+        "if_header": "</other/> (<data:,other:5>)"
+      },
+      "response": {
+        "status": 204
+      }
+    },
+    {
+      "name": "foreign-collection-token-against-work-tag-412",
+      "before": {
+        "sync_token": "data:,work:2",
+        "resources": {
+          "/work/": {
+            "exists": true,
+            "sync_token": "data:,work:2"
+          },
+          "/other/": {
+            "exists": true,
+            "sync_token": "data:,other:5"
+          }
+        }
+      },
+      "operation": {
+        "request_uri": "/work/a.ics",
+        "if_header": "</work/> (<data:,other:5>)"
+      },
+      "response": {
+        "status": 412
+      },
+      "after": {
+        "sync_token": "data:,work:2"
+      }
+    },
+    {
+      "name": "case-mismatch-sync-token-412",
+      "before": {
+        "sync_token": "data:,work:2",
+        "resources": {
+          "/work/": {
+            "exists": true,
+            "sync_token": "data:,work:2"
+          }
+        }
+      },
+      "operation": {
+        "request_uri": "/work/a.ics",
+        "if_header": "</work/> (<data:,WORK:2>)"
+      },
+      "response": {
+        "status": 412
+      },
+      "after": {
+        "sync_token": "data:,work:2"
+      }
+    },
+    {
+      "name": "ordinary-collection-has-no-sync-token-412",
+      "before": {
+        "resources": {
+          "/plain/": {
+            "exists": true
+          }
+        }
+      },
+      "operation": {
+        "request_uri": "/plain/",
+        "if_header": "(<data:,plain:0>)"
+      },
+      "response": {
+        "status": 412
+      }
+    },
+    {
+      "name": "ordinary-collection-negated-token-200",
+      "before": {
+        "resources": {
+          "/plain/": {
+            "exists": true
+          }
+        }
+      },
+      "operation": {
+        "request_uri": "/plain/",
+        "if_header": "(Not <data:,plain:0>)"
+      },
+      "response": {
+        "status": 200
+      }
+    },
+    {
+      "name": "unmapped-collection-sync-token-412",
+      "before": {
+        "resources": {
+          "/missing/": {
+            "exists": false
+          }
+        }
+      },
+      "operation": {
+        "request_uri": "/work/a.ics",
+        "if_header": "</missing/> (<data:,missing:0>)"
+      },
+      "response": {
+        "status": 412
+      }
+    },
+    {
+      "name": "unmapped-collection-negated-token-201",
+      "before": {
+        "resources": {
+          "/missing/": {
+            "exists": false
+          }
+        }
+      },
+      "operation": {
+        "request_uri": "/work/a.ics",
+        "if_header": "</missing/> (Not <data:,missing:0>)"
+      },
+      "response": {
+        "status": 201
+      }
+    },
+    {
+      "name": "malformed-sync-token-uri-400",
+      "before": {
+        "resources": {}
+      },
+      "operation": {
+        "request_uri": "/work/a.ics",
+        "if_header": "</work/> (<not-a-uri>)"
+      },
+      "response": {
+        "status": 400
+      }
+    },
+    {
+      "name": "invalid-utf8-resource-tag-400",
+      "before": {
+        "resources": {}
+      },
+      "operation": {
+        "request_uri": "/work/a.ics",
+        "if_header": "</work/%ff/> (<data:,work:1>)"
+      },
+      "response": {
+        "status": 400
+      }
+    },
+    {
+      "name": "duplicate-if-headers-400",
+      "before": {
+        "resources": {
+          "/work/": {
+            "exists": true,
+            "sync_token": "data:,work:1"
+          }
+        }
+      },
+      "operation": {
+        "request_uri": "/work/a.ics",
+        "if_headers": [
+          "</work/> (<data:,work:1>)",
+          "</work/> (<data:,work:1>)"
+        ]
+      },
+      "response": {
+        "status": 400
+      }
+    }
+  ],
+  "negative_examples": [
+    {
+      "name": "stale-sync-token-allowed-201",
+      "before": {
+        "resources": {
+          "/work/": {
+            "exists": true,
+            "sync_token": "data:,work:2"
+          }
+        }
+      },
+      "operation": {
+        "request_uri": "/work/new.ics",
+        "if_header": "</work/> (<data:,work:1>)"
+      },
+      "response": {
+        "status": 201
+      }
+    },
+    {
+      "name": "matching-sync-token-rejected-412",
+      "before": {
+        "resources": {
+          "/work/": {
+            "exists": true,
+            "sync_token": "data:,work:2"
+          }
+        }
+      },
+      "operation": {
+        "request_uri": "/work/new.ics",
+        "if_header": "</work/> (<data:,work:2>)"
+      },
+      "response": {
+        "status": 412
+      }
+    },
+    {
+      "name": "foreign-collection-token-accepted-204",
+      "before": {
+        "resources": {
+          "/work/": {
+            "exists": true,
+            "sync_token": "data:,work:2"
+          },
+          "/other/": {
+            "exists": true,
+            "sync_token": "data:,other:5"
+          }
+        }
+      },
+      "operation": {
+        "request_uri": "/work/a.ics",
+        "if_header": "</work/> (<data:,other:5>)"
+      },
+      "response": {
+        "status": 204
+      }
+    },
+    {
+      "name": "untagged-leaf-matches-collection-token-201",
+      "before": {
+        "resources": {
+          "/work/": {
+            "exists": true,
+            "sync_token": "data:,work:1"
+          },
+          "/work/new.ics": {
+            "exists": false
+          }
+        }
+      },
+      "operation": {
+        "request_uri": "/work/new.ics",
+        "if_header": "(<data:,work:1>)"
+      },
+      "response": {
+        "status": 201
+      }
+    },
+    {
+      "name": "stale-412-advances-sync-token-under-unchanged",
+      "policy_modes": {
+        "failed_mutation_sync_token_mode": "UNCHANGED"
+      },
+      "before": {
+        "sync_token": "data:,work:2",
+        "resources": {
+          "/work/": {
+            "exists": true,
+            "sync_token": "data:,work:2"
+          }
+        }
+      },
+      "operation": {
+        "request_uri": "/work/new.ics",
+        "if_header": "</work/> (<data:,work:1>)"
+      },
+      "response": {
+        "status": 412
+      },
+      "after": {
+        "sync_token": "data:,work:3"
+      }
+    },
+    {
+      "name": "malformed-sync-token-uri-returns-412-instead-of-400",
+      "before": {
+        "resources": {}
+      },
+      "operation": {
+        "request_uri": "/work/a.ics",
+        "if_header": "</work/> (<not-a-uri>)"
+      },
+      "response": {
+        "status": 412
+      }
+    },
+    {
+      "name": "invalid-utf8-resource-tag-returns-412",
+      "before": {
+        "resources": {}
+      },
+      "operation": {
+        "request_uri": "/work/a.ics",
+        "if_header": "</work/%ff/> (<data:,work:1>)"
+      },
+      "response": {
+        "status": 412
+      }
+    },
+    {
+      "name": "duplicate-if-headers-returns-412",
+      "before": {
+        "resources": {
+          "/work/": {
+            "exists": true,
+            "sync_token": "data:,work:1"
+          }
+        }
+      },
+      "operation": {
+        "request_uri": "/work/a.ics",
+        "if_headers": [
+          "</work/> (<data:,work:1>)",
+          "</work/> (<data:,work:1>)"
+        ]
+      },
+      "response": {
+        "status": 412
+      }
+    },
+    {
+      "name": "ordinary-collection-matches-fabricated-token-200",
+      "before": {
+        "resources": {
+          "/plain/": {
+            "exists": true
+          }
+        }
+      },
+      "operation": {
+        "request_uri": "/plain/",
+        "if_header": "(<data:,plain:0>)"
+      },
+      "response": {
+        "status": 200
+      }
+    },
+    {
+      "name": "negated-current-token-allowed-204",
+      "before": {
+        "resources": {
+          "/work/": {
+            "exists": true,
+            "sync_token": "data:,work:2"
+          }
+        }
+      },
+      "operation": {
+        "request_uri": "/work/a.ics",
+        "if_header": "</work/> (Not <data:,work:2>)"
+      },
+      "response": {
+        "status": 204
+      }
+    },
+    {
+      "name": "conjunction-ignores-stale-sync-token-when-lock-matches-204",
+      "before": {
+        "resources": {
+          "/work/": {
+            "exists": true,
+            "sync_token": "data:,work:2",
+            "tokens": ["urn:uuid:11111111-1111-1111-1111-111111111111"]
+          }
+        }
+      },
+      "operation": {
+        "request_uri": "/work/a.ics",
+        "if_header": "</work/> (<urn:uuid:11111111-1111-1111-1111-111111111111> <data:,work:1>)"
+      },
+      "response": {
+        "status": 204
+      }
+    },
+    {
+      "name": "disjunction-missing-submitted-token-from-false-branch",
+      "before": {
+        "resources": {
+          "/work/": {
+            "exists": true,
+            "sync_token": "data:,work:2",
+            "tokens": ["urn:uuid:11111111-1111-1111-1111-111111111111"]
+          }
+        }
+      },
+      "operation": {
+        "request_uri": "/work/a.ics",
+        "if_header": "</work/> (<urn:uuid:11111111-1111-1111-1111-111111111111> <data:,work:1>) (<data:,work:2>)",
+        "expected_submitted_tokens": ["data:,work:2"]
+      },
+      "response": {
+        "status": 204
+      }
+    },
+    {
+      "name": "unmapped-collection-matches-token-201",
+      "before": {
+        "resources": {
+          "/missing/": {
+            "exists": false
+          }
+        }
+      },
+      "operation": {
+        "request_uri": "/work/a.ics",
+        "if_header": "</missing/> (<data:,missing:0>)"
+      },
+      "response": {
+        "status": 201
+      }
+    },
+    {
+      "name": "true-if-with-expected-403-returns-412",
+      "before": {
+        "resources": {
+          "/work/": {
+            "exists": true,
+            "sync_token": "data:,work:2"
+          }
+        }
+      },
+      "operation": {
+        "request_uri": "/work/child/",
+        "if_header": "</work/> (<data:,work:2>)",
+        "expected_statuses": [403]
+      },
+      "response": {
+        "status": 412
+      }
+    }
+  ]
+}

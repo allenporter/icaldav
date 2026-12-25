@@ -60,16 +60,16 @@ _TOKEN_RE = re.compile(
 
 
 @dataclass(frozen=True)
-class _IfCondition:
+class IfCondition:
     negated: bool
     kind: str  # "token" | "etag"
     value: str
 
 
 @dataclass(frozen=True)
-class _IfClause:
+class IfClause:
     resource_tag: str | None
-    lists: tuple[tuple[_IfCondition, ...], ...]
+    lists: tuple[tuple[IfCondition, ...], ...]
 
 
 @dataclass(frozen=True)
@@ -85,7 +85,7 @@ class _LockSpec:
 
 def _parse_single_condition(
     tokens: list[tuple[str, str]], pos: int
-) -> tuple[_IfCondition | None, int]:
+) -> tuple[IfCondition | None, int]:
     """Parse `Condition = ["Not"] (State-token | "[" entity-tag "]")`."""
     negated = False
     if tokens[pos][0] == "not":
@@ -96,20 +96,20 @@ def _parse_single_condition(
     kind, raw = tokens[pos]
     inner = raw[1:-1]
     if kind == "tag" and is_valid_uri(inner):
-        return _IfCondition(negated, "token", inner), pos + 1
+        return IfCondition(negated, "token", inner), pos + 1
     if kind == "etag" and (is_strong_etag(inner) or is_weak_etag(inner)):
-        return _IfCondition(negated, "etag", inner), pos + 1
+        return IfCondition(negated, "etag", inner), pos + 1
     return None, pos
 
 
 def _parse_if_list(
     tokens: list[tuple[str, str]], pos: int
-) -> tuple[tuple[_IfCondition, ...] | None, int]:
+) -> tuple[tuple[IfCondition, ...] | None, int]:
     """Parse `List = "(" 1*Condition ")"` starting at `pos` (pointing at `(`)."""
     if pos >= len(tokens) or tokens[pos][0] != "lparen":
         return None, pos
     pos += 1
-    conditions: list[_IfCondition] = []
+    conditions: list[IfCondition] = []
     while pos < len(tokens) and tokens[pos][0] != "rparen":
         cond, pos = _parse_single_condition(tokens, pos)
         if cond is None:
@@ -134,12 +134,12 @@ def _parse_resource_tag(
 
 def _parse_if_clause(
     tokens: list[tuple[str, str]], pos: int, *, tagged: bool
-) -> tuple[_IfClause | None, set[str], int]:
+) -> tuple[IfClause | None, set[str], int]:
     """Parse one `Tagged-list` or `No-tag-list` clause starting at `pos`."""
     res_tag, pos, ok = _parse_resource_tag(tokens, pos, tagged=tagged)
     if not ok:
         return None, set(), pos
-    lists: list[tuple[_IfCondition, ...]] = []
+    lists: list[tuple[IfCondition, ...]] = []
     submitted: set[str] = set()
     while pos < len(tokens) and tokens[pos][0] == "lparen":
         parsed, pos = _parse_if_list(tokens, pos)
@@ -151,10 +151,10 @@ def _parse_if_clause(
             break
     if not lists:
         return None, set(), pos
-    return _IfClause(res_tag, tuple(lists)), submitted, pos
+    return IfClause(res_tag, tuple(lists)), submitted, pos
 
 
-def _parse_if_header(header: str) -> tuple[list[_IfClause] | None, set[str]]:
+def parse_if_header(header: str) -> tuple[list[IfClause] | None, set[str]]:
     """Parse RFC 4918 §10.4.2 `If` header into clauses and all submitted state tokens."""
     tokens = [
         (m.lastgroup or "bad", m.group(m.lastgroup or "bad"))
@@ -163,7 +163,7 @@ def _parse_if_header(header: str) -> tuple[list[_IfClause] | None, set[str]]:
     if not tokens or any(k == "bad" for k, _ in tokens):
         return None, set()
     tagged = tokens[0][0] == "tag"
-    clauses: list[_IfClause] = []
+    clauses: list[IfClause] = []
     submitted: set[str] = set()
     pos = 0
     while pos < len(tokens):
@@ -197,7 +197,7 @@ def _etag_matches(
 
 
 def _eval_condition(
-    cond: _IfCondition,
+    cond: IfCondition,
     res_state: dict[str, Any],
     mode: IfHeaderEtagComparisonMode,
 ) -> bool:
@@ -212,15 +212,15 @@ def _eval_condition(
     return (not matched) if cond.negated else matched
 
 
-def _decode_tag_path(ref: str) -> str:
+def decode_tag_path(ref: str) -> str:
     """Extract and single-percent-decode the path (preserving any query) of a URI ref."""
     split = urlsplit(ref)
     decoded_path = unquote(split.path, errors="strict")
     return f"{decoded_path}?{split.query}" if split.query else decoded_path
 
 
-def _eval_if_clauses(
-    clauses: list[_IfClause],
+def eval_if_clauses(
+    clauses: list[IfClause],
     request_uri: str,
     resources: dict[str, dict[str, Any]],
     mode: IfHeaderEtagComparisonMode,
@@ -228,7 +228,7 @@ def _eval_if_clauses(
     """Evaluate parsed `If` clauses: AND inside List, OR across Lists and Clauses (§10.4.3)."""
     for clause in clauses:
         target = (
-            _decode_tag_path(clause.resource_tag)
+            decode_tag_path(clause.resource_tag)
             if clause.resource_tag is not None
             else request_uri
         )
@@ -502,7 +502,7 @@ def _check_write_lock_enforcement(
     return _check_locked_mutation_access(before, op, resp, affected, policy)
 
 
-def _extract_if_header(op: dict[str, Any]) -> tuple[str | None, int, list[str]]:
+def extract_if_header(op: dict[str, Any]) -> tuple[str | None, int, list[str]]:
     """Extract a single `If` header string or detect duplicate `If` header values."""
     has_single = "if_header" in op
     has_many = "if_headers" in op
@@ -510,7 +510,7 @@ def _extract_if_header(op: dict[str, Any]) -> tuple[str | None, int, list[str]]:
         return (
             None,
             0,
-            ["if_header_eval requires exactly one of if_header or if_headers"],
+            ["If header check requires exactly one of if_header or if_headers"],
         )
     if has_many:
         raw_list = op["if_headers"]
@@ -562,7 +562,7 @@ def _check_if_header_eval(
 ) -> list[str]:
     """I-LOCK-003 (if_header_eval): RFC 4918 §10.4.1–§10.4.4 clean-room If evaluator."""
     status = resp.get("status")
-    header, count, errs = _extract_if_header(op)
+    header, count, errs = extract_if_header(op)
     if errs:
         return errs
     if count > 1:
@@ -572,7 +572,7 @@ def _check_if_header_eval(
             else [f"Duplicate If headers must return 400, got {status!r}"]
         )
     assert header is not None
-    clauses, submitted = _parse_if_header(header)
+    clauses, submitted = parse_if_header(header)
     if clauses is None:
         return (
             []
@@ -584,9 +584,9 @@ def _check_if_header_eval(
         return [
             f"Submitted tokens mismatch: expected {set(expected_sub)!r}, parsed {submitted!r}"
         ]
-    eval_true = _eval_if_clauses(
+    eval_true = eval_if_clauses(
         clauses,
-        _decode_tag_path(str(op.get("request_uri", "/"))),
+        decode_tag_path(str(op.get("request_uri", "/"))),
         dict(before.get("resources") or {}),
         policy.if_header_etag_comparison_mode,
     )

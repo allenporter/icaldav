@@ -105,6 +105,7 @@ sections:
     requirements:
       - id: "REQ-6578-5-1"
         summary: "Must support DAV:sync-token state token evaluation inside WebDAV If conditional headers."
-        status: "not_implemented"
-        maturity: "not_implemented"
-        details: "WebDAV If header evaluation (RFC 4918 §10.4) is not yet implemented."
+        status: "partially_implemented"
+        maturity: "prototype"
+        invariants: ["I-SYNC-006"]
+        details: "If header evaluation (icaldav/engine/if_header.py and icaldav/server/locks.py) loads DAV:sync-token into state_tokens for calendar collections (gated on DAV:read to prevent token oracles via BIND/UNBIND/WRITE_* without READ, excluding ordinary MKCOL collections, root, principals, and leaf resources) across GET, HEAD, PUT, DELETE, COPY, MOVE, PROPPATCH, MKCOL, MKCALENDAR, and LOCK create; verified by I-SYNC-006. Omitted methods (PROPFIND, REPORT, ACL, OPTIONS, UNLOCK, and LOCK refresh) remain tracked under REQ-4918-10.4-1 (no tracking issue yet)."

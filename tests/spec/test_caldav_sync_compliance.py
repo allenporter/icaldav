@@ -1,4 +1,4 @@
-"""Live wire compliance suite for `I-SYNC-001` .. `I-SYNC-005` (RFC 6578).
+"""Live wire compliance suite for `I-SYNC-001` .. `I-SYNC-006` (RFC 6578).
 
 Runs clean-room RFC 6578 invariants against `CalDavRouter` over real HTTP via
 the zero-fixup `CalDavWireBridge` on both `memory` and `sqlite` backends.
@@ -16,9 +16,42 @@ from .caldav_bridge import (
 )
 from .invariant_registry import evaluate_raw
 from .oracle_policy import ICALDAV_SERVER_POLICY
-from .wire_helpers import ICS_HEADERS
+from .wire_helpers import (
+    ICS_HEADERS,
+    XML_HEADERS,
+    extract_dav_error_tag,
+    user_headers,
+)
 from .wire_helpers import get_sync_token as _propfind_sync_token
 from .wire_helpers import make_ics as _make_ics
+
+_DEAD_PROPPATCH_XML = (
+    b'<?xml version="1.0" encoding="utf-8"?>'
+    b'<D:propertyupdate xmlns:D="DAV:" xmlns:X="urn:example:spec">'
+    b"<D:set><D:prop><X:note>ok</X:note></D:prop></D:set>"
+    b"</D:propertyupdate>"
+)
+_EXCLUSIVE_LOCK_XML = (
+    b'<?xml version="1.0" encoding="utf-8"?>'
+    b'<D:lockinfo xmlns:D="DAV:">'
+    b"<D:lockscope><D:exclusive/></D:lockscope>"
+    b"<D:locktype><D:write/></D:locktype>"
+    b"<D:owner><D:href>mailto:alice@example.com</D:href></D:owner>"
+    b"</D:lockinfo>"
+)
+
+
+def _grant_bob_acl(*priv_names: str) -> bytes:
+    priv_xml = "".join(f"<D:privilege><D:{p}/></D:privilege>" for p in priv_names)
+    return (
+        '<?xml version="1.0" encoding="utf-8"?>'
+        '<D:acl xmlns:D="DAV:">'
+        "<D:ace><D:principal><D:href>/principals/alice/</D:href></D:principal>"
+        "<D:grant><D:privilege><D:all/></D:privilege></D:grant></D:ace>"
+        "<D:ace><D:principal><D:href>/principals/bob/</D:href></D:principal>"
+        f"<D:grant>{priv_xml}</D:grant></D:ace>"
+        "</D:acl>"
+    ).encode()
 
 
 def _build_sync_body(
@@ -665,3 +698,1011 @@ async def test_i_sync_005_delta_pagination_mixed_entries_non_alpha_order(
     )
     assert set(all_changed) == {"/work/z.ics", "/work/b.ics"}
     assert set(all_removed) == {"/work/m.ics"}
+
+
+@pytest.mark.spec_invariant("I-SYNC-006")
+async def test_i_sync_006_put_create_update_get_copymove_delete(
+    bridge: CalDavWireBridge,
+) -> None:
+    """I-SYNC-006: tagged DAV:sync-token preconditions govern PUT, GET, COPY, MOVE, and DELETE."""
+    assert (await bridge.request("MKCALENDAR", "/work/")).status == 201
+    assert (await bridge.request("MKCALENDAR", "/other/")).status == 201
+    assert (
+        await bridge.request(
+            "PUT", "/work/seed.ics", headers=ICS_HEADERS, body=_make_ics("u-s", "Seed")
+        )
+    ).status == 201
+    stale_tok = await _propfind_sync_token(bridge, "/work/")
+    assert (
+        await bridge.request(
+            "PUT", "/work/a.ics", headers=ICS_HEADERS, body=_make_ics("u-a", "A1")
+        )
+    ).status == 201
+    cur_tok = await _propfind_sync_token(bridge, "/work/")
+    assert cur_tok != stale_tok
+    resources = {"/work/": {"exists": True, "sync_token": cur_tok}}
+
+    # Untagged sync-token on unmapped and mapped leaf URLs returns 412 without advancing sync_token.
+    for target, exists, uid in (
+        ("/work/new.ics", False, "u-n"),
+        ("/work/seed.ics", True, "u-s"),
+    ):
+        untagged = await bridge.request(
+            "PUT",
+            target,
+            headers={**ICS_HEADERS, "If": f"(<{cur_tok}>)"},
+            body=_make_ics(uid, "Leaf"),
+        )
+        assert (
+            evaluate_raw(
+                "sync_token_in_if_header",
+                policy=ICALDAV_SERVER_POLICY,
+                before={
+                    "sync_token": cur_tok,
+                    "resources": {**resources, target: {"exists": exists}},
+                },
+                operation={"request_uri": target, "if_header": f"(<{cur_tok}>)"},
+                response={"status": untagged.status},
+                after={"sync_token": await _propfind_sync_token(bridge, "/work/")},
+            )
+            == []
+        )
+
+    # Stale tagged PUT create -> 412 with sync_token unchanged.
+    stale_put = await bridge.request(
+        "PUT",
+        "/work/new.ics",
+        headers={**ICS_HEADERS, "If": f"</work/> (<{stale_tok}>)"},
+        body=_make_ics("u-n", "New"),
+    )
+    assert (
+        evaluate_raw(
+            "sync_token_in_if_header",
+            policy=ICALDAV_SERVER_POLICY,
+            before={"sync_token": cur_tok, "resources": resources},
+            operation={
+                "request_uri": "/work/new.ics",
+                "if_header": f"</work/> (<{stale_tok}>)",
+            },
+            response={"status": stale_put.status},
+            after={"sync_token": await _propfind_sync_token(bridge, "/work/")},
+        )
+        == []
+    )
+
+    # Matching tagged PUT create (RFC 6578 §5.1) -> 201 and advances sync_token.
+    ok_put = await bridge.request(
+        "PUT",
+        "/work/new.ics",
+        headers={**ICS_HEADERS, "If": f"</work/> (<{cur_tok}>)"},
+        body=_make_ics("u-n", "New"),
+    )
+    assert (
+        evaluate_raw(
+            "sync_token_in_if_header",
+            policy=ICALDAV_SERVER_POLICY,
+            before={"resources": resources},
+            operation={
+                "request_uri": "/work/new.ics",
+                "if_header": f"</work/> (<{cur_tok}>)",
+            },
+            response={"status": ok_put.status},
+        )
+        == []
+    )
+    tok2 = await _propfind_sync_token(bridge, "/work/")
+    assert tok2 != cur_tok
+    resources2 = {"/work/": {"exists": True, "sync_token": tok2}}
+
+    # Same-origin absolute Resource-Tag URI also matches on PUT update.
+    abs_hdr = f"<http://example.test/work/> (<{tok2}>)"
+    abs_put = await bridge.request(
+        "PUT",
+        "/work/new.ics",
+        headers={**ICS_HEADERS, "Host": "example.test", "If": abs_hdr},
+        body=_make_ics("u-n", "New2"),
+    )
+    assert (
+        evaluate_raw(
+            "sync_token_in_if_header",
+            policy=ICALDAV_SERVER_POLICY,
+            before={"resources": resources2},
+            operation={"request_uri": "/work/new.ics", "if_header": abs_hdr},
+            response={"status": abs_put.status},
+        )
+        == []
+    )
+    tok3 = await _propfind_sync_token(bridge, "/work/")
+    resources3 = {"/work/": {"exists": True, "sync_token": tok3}}
+
+    # GET and HEAD leaf with stale / matching tagged collection sync-token.
+    for method in ("GET", "HEAD"):
+        stale_read = await bridge.request(
+            method, "/work/new.ics", headers={"If": f"</work/> (<{tok2}>)"}
+        )
+        ok_read = await bridge.request(
+            method, "/work/new.ics", headers={"If": f"</work/> (<{tok3}>)"}
+        )
+        assert (
+            evaluate_raw(
+                "sync_token_in_if_header",
+                policy=ICALDAV_SERVER_POLICY,
+                before={"sync_token": tok3, "resources": resources3},
+                operation={
+                    "request_uri": "/work/new.ics",
+                    "if_header": f"</work/> (<{tok2}>)",
+                },
+                response={"status": stale_read.status},
+                after={"sync_token": await _propfind_sync_token(bridge, "/work/")},
+            )
+            == []
+        )
+        assert (
+            evaluate_raw(
+                "sync_token_in_if_header",
+                policy=ICALDAV_SERVER_POLICY,
+                before={"resources": resources3},
+                operation={
+                    "request_uri": "/work/new.ics",
+                    "if_header": f"</work/> (<{tok3}>)",
+                },
+                response={"status": ok_read.status},
+            )
+            == []
+        )
+
+    # COPY into /other/ gated by /other/ sync-token (stale -> 412, matching -> 201).
+    other_tok = await _propfind_sync_token(bridge, "/other/")
+    other_res = {"/other/": {"exists": True, "sync_token": other_tok}}
+    copy_stale = await bridge.request(
+        "COPY",
+        "/work/new.ics",
+        headers={
+            "Destination": "/other/copied.ics",
+            "If": f"</other/> (<{tok3}>)",
+        },
+    )
+    assert (
+        evaluate_raw(
+            "sync_token_in_if_header",
+            policy=ICALDAV_SERVER_POLICY,
+            before={"sync_token": other_tok, "resources": other_res},
+            operation={
+                "request_uri": "/work/new.ics",
+                "if_header": f"</other/> (<{tok3}>)",
+            },
+            response={"status": copy_stale.status},
+            after={"sync_token": await _propfind_sync_token(bridge, "/other/")},
+        )
+        == []
+    )
+    copy_ok = await bridge.request(
+        "COPY",
+        "/work/new.ics",
+        headers={
+            "Destination": "/other/copied.ics",
+            "If": f"</other/> (<{other_tok}>)",
+        },
+    )
+    assert (
+        evaluate_raw(
+            "sync_token_in_if_header",
+            policy=ICALDAV_SERVER_POLICY,
+            before={"resources": other_res},
+            operation={
+                "request_uri": "/work/new.ics",
+                "if_header": f"</other/> (<{other_tok}>)",
+            },
+            response={"status": copy_ok.status},
+        )
+        == []
+    )
+
+    # MOVE and DELETE gated by /work/ sync-token.
+    move_stale = await bridge.request(
+        "MOVE",
+        "/work/new.ics",
+        headers={
+            "Destination": "/work/moved.ics",
+            "If": f"</work/> (<{tok2}>)",
+        },
+    )
+    assert (
+        evaluate_raw(
+            "sync_token_in_if_header",
+            policy=ICALDAV_SERVER_POLICY,
+            before={"sync_token": tok3, "resources": resources3},
+            operation={
+                "request_uri": "/work/new.ics",
+                "if_header": f"</work/> (<{tok2}>)",
+            },
+            response={"status": move_stale.status},
+            after={"sync_token": await _propfind_sync_token(bridge, "/work/")},
+        )
+        == []
+    )
+    move_ok = await bridge.request(
+        "MOVE",
+        "/work/new.ics",
+        headers={
+            "Destination": "/work/moved.ics",
+            "If": f"</work/> (<{tok3}>)",
+        },
+    )
+    assert (
+        evaluate_raw(
+            "sync_token_in_if_header",
+            policy=ICALDAV_SERVER_POLICY,
+            before={"resources": resources3},
+            operation={
+                "request_uri": "/work/new.ics",
+                "if_header": f"</work/> (<{tok3}>)",
+            },
+            response={"status": move_ok.status},
+        )
+        == []
+    )
+    tok4 = await _propfind_sync_token(bridge, "/work/")
+    resources4 = {"/work/": {"exists": True, "sync_token": tok4}}
+    del_stale = await bridge.request(
+        "DELETE", "/work/moved.ics", headers={"If": f"</work/> (<{tok3}>)"}
+    )
+    assert (
+        evaluate_raw(
+            "sync_token_in_if_header",
+            policy=ICALDAV_SERVER_POLICY,
+            before={"sync_token": tok4, "resources": resources4},
+            operation={
+                "request_uri": "/work/moved.ics",
+                "if_header": f"</work/> (<{tok3}>)",
+            },
+            response={"status": del_stale.status},
+            after={"sync_token": await _propfind_sync_token(bridge, "/work/")},
+        )
+        == []
+    )
+    del_ok = await bridge.request(
+        "DELETE", "/work/moved.ics", headers={"If": f"</work/> (<{tok4}>)"}
+    )
+    assert (
+        evaluate_raw(
+            "sync_token_in_if_header",
+            policy=ICALDAV_SERVER_POLICY,
+            before={"resources": resources4},
+            operation={
+                "request_uri": "/work/moved.ics",
+                "if_header": f"</work/> (<{tok4}>)",
+            },
+            response={"status": del_ok.status},
+        )
+        == []
+    )
+
+
+@pytest.mark.spec_invariant("I-SYNC-006")
+async def test_i_sync_006_mkcol_and_untagged_collection_methods(
+    bridge: CalDavWireBridge,
+) -> None:
+    """I-SYNC-006: MKCOL child (§5.2) and untagged PROPPATCH, LOCK, and DELETE on a collection."""
+    assert (await bridge.request("MKCALENDAR", "/work/")).status == 201
+    stale_tok = await _propfind_sync_token(bridge, "/work/")
+    assert (
+        await bridge.request(
+            "PUT", "/work/a.ics", headers=ICS_HEADERS, body=_make_ics("u-a", "A")
+        )
+    ).status == 201
+    cur_tok = await _propfind_sync_token(bridge, "/work/")
+    resources = {"/work/": {"exists": True, "sync_token": cur_tok}}
+
+    mkcol_stale = await bridge.request(
+        "MKCOL", "/work/child/", headers={"If": f"</work/> (<{stale_tok}>)"}
+    )
+    mkcol_cur = await bridge.request(
+        "MKCOL", "/work/child/", headers={"If": f"</work/> (<{cur_tok}>)"}
+    )
+    assert (
+        evaluate_raw(
+            "sync_token_in_if_header",
+            policy=ICALDAV_SERVER_POLICY,
+            before={"sync_token": cur_tok, "resources": resources},
+            operation={
+                "request_uri": "/work/child/",
+                "if_header": f"</work/> (<{stale_tok}>)",
+            },
+            response={"status": mkcol_stale.status},
+            after={"sync_token": await _propfind_sync_token(bridge, "/work/")},
+        )
+        == []
+    )
+    assert (
+        evaluate_raw(
+            "sync_token_in_if_header",
+            policy=ICALDAV_SERVER_POLICY,
+            before={"resources": resources},
+            operation={
+                "request_uri": "/work/child/",
+                "if_header": f"</work/> (<{cur_tok}>)",
+                "expected_statuses": [403],
+            },
+            response={"status": mkcol_cur.status},
+        )
+        == []
+    )
+
+    for hdr in (
+        f"(<{stale_tok}>)",
+        f"(Not <{cur_tok}>)",
+        f"(<{cur_tok}>)",
+        f"(Not <{stale_tok}>)",
+    ):
+        pp = await bridge.request(
+            "PROPPATCH",
+            "/work/",
+            headers={**XML_HEADERS, "If": hdr},
+            body=_DEAD_PROPPATCH_XML,
+        )
+        assert (
+            evaluate_raw(
+                "sync_token_in_if_header",
+                policy=ICALDAV_SERVER_POLICY,
+                before={"sync_token": cur_tok, "resources": resources},
+                operation={"request_uri": "/work/", "if_header": hdr},
+                response={"status": pp.status},
+                after={"sync_token": await _propfind_sync_token(bridge, "/work/")},
+            )
+            == []
+        )
+
+    lock_stale = await bridge.request(
+        "LOCK",
+        "/work/",
+        headers={**XML_HEADERS, "Depth": "0", "If": f"(<{stale_tok}>)"},
+        body=_EXCLUSIVE_LOCK_XML,
+    )
+    assert (
+        evaluate_raw(
+            "sync_token_in_if_header",
+            policy=ICALDAV_SERVER_POLICY,
+            before={"sync_token": cur_tok, "resources": resources},
+            operation={"request_uri": "/work/", "if_header": f"(<{stale_tok}>)"},
+            response={"status": lock_stale.status},
+            after={"sync_token": await _propfind_sync_token(bridge, "/work/")},
+        )
+        == []
+    )
+    lock_ok = await bridge.request(
+        "LOCK",
+        "/work/",
+        headers={**XML_HEADERS, "Depth": "0", "If": f"(<{cur_tok}>)"},
+        body=_EXCLUSIVE_LOCK_XML,
+    )
+    assert (
+        evaluate_raw(
+            "sync_token_in_if_header",
+            policy=ICALDAV_SERVER_POLICY,
+            before={"resources": resources},
+            operation={"request_uri": "/work/", "if_header": f"(<{cur_tok}>)"},
+            response={"status": lock_ok.status},
+        )
+        == []
+    )
+    lock_tok = lock_ok.header("Lock-Token")
+    assert lock_tok is not None
+    assert (
+        await bridge.request("UNLOCK", "/work/", headers={"Lock-Token": lock_tok})
+    ).status == 204
+
+    del_stale = await bridge.request(
+        "DELETE", "/work/", headers={"If": f"(<{stale_tok}>)"}
+    )
+    assert (
+        evaluate_raw(
+            "sync_token_in_if_header",
+            policy=ICALDAV_SERVER_POLICY,
+            before={"sync_token": cur_tok, "resources": resources},
+            operation={"request_uri": "/work/", "if_header": f"(<{stale_tok}>)"},
+            response={"status": del_stale.status},
+            after={"sync_token": await _propfind_sync_token(bridge, "/work/")},
+        )
+        == []
+    )
+    del_ok = await bridge.request("DELETE", "/work/", headers={"If": f"(<{cur_tok}>)"})
+    assert (
+        evaluate_raw(
+            "sync_token_in_if_header",
+            policy=ICALDAV_SERVER_POLICY,
+            before={"resources": resources},
+            operation={"request_uri": "/work/", "if_header": f"(<{cur_tok}>)"},
+            response={"status": del_ok.status},
+        )
+        == []
+    )
+
+
+@pytest.mark.spec_invariant("I-SYNC-006")
+async def test_i_sync_006_foreign_exact_match_malformed_and_resource_kinds(
+    bridge: CalDavWireBridge,
+) -> None:
+    """I-SYNC-006: foreign tokens return 412, matching is exact, malformed returns 400, non-calendars have no sync-token."""
+    assert (await bridge.request("MKCALENDAR", "/work/")).status == 201
+    assert (await bridge.request("MKCALENDAR", "/other/")).status == 201
+    assert (await bridge.request("MKCOL", "/plain/")).status == 201
+    work_tok = await _propfind_sync_token(bridge, "/work/")
+    other_tok = await _propfind_sync_token(bridge, "/other/")
+    resources = {
+        "/work/": {"exists": True, "sync_token": work_tok},
+        "/other/": {"exists": True, "sync_token": other_tok},
+        "/plain/": {"exists": True},
+        "/": {"exists": True},
+        "/missing/": {"exists": False},
+    }
+
+    # Foreign token against /work/ -> 412 (never 403 valid-sync-token); against /other/ -> 201.
+    foreign_412 = await bridge.request(
+        "PUT",
+        "/work/f.ics",
+        headers={**ICS_HEADERS, "If": f"</work/> (<{other_tok}>)"},
+        body=_make_ics("u-f", "F"),
+    )
+    assert foreign_412.status == 412
+    assert extract_dav_error_tag(foreign_412.body) is None
+    assert (
+        evaluate_raw(
+            "sync_token_in_if_header",
+            policy=ICALDAV_SERVER_POLICY,
+            before={"sync_token": work_tok, "resources": resources},
+            operation={
+                "request_uri": "/work/f.ics",
+                "if_header": f"</work/> (<{other_tok}>)",
+            },
+            response={"status": foreign_412.status},
+            after={"sync_token": await _propfind_sync_token(bridge, "/work/")},
+        )
+        == []
+    )
+    foreign_ok = await bridge.request(
+        "PUT",
+        "/work/f.ics",
+        headers={**ICS_HEADERS, "If": f"</other/> (<{other_tok}>)"},
+        body=_make_ics("u-f", "F"),
+    )
+    assert (
+        evaluate_raw(
+            "sync_token_in_if_header",
+            policy=ICALDAV_SERVER_POLICY,
+            before={"resources": resources},
+            operation={
+                "request_uri": "/work/f.ics",
+                "if_header": f"</other/> (<{other_tok}>)",
+            },
+            response={"status": foreign_ok.status},
+        )
+        == []
+    )
+    work_tok = await _propfind_sync_token(bridge, "/work/")
+    resources["/work/"] = {"exists": True, "sync_token": work_tok}
+
+    # Exact case-sensitive URI matching and malformed/duplicate If -> 400.
+    upper_tok = work_tok.upper()
+    upper_resp = await bridge.request(
+        "PUT",
+        "/work/u.ics",
+        headers={**ICS_HEADERS, "If": f"</work/> (<{upper_tok}>)"},
+        body=_make_ics("u-u", "U"),
+    )
+    assert (
+        evaluate_raw(
+            "sync_token_in_if_header",
+            policy=ICALDAV_SERVER_POLICY,
+            before={"sync_token": work_tok, "resources": resources},
+            operation={
+                "request_uri": "/work/u.ics",
+                "if_header": f"</work/> (<{upper_tok}>)",
+            },
+            response={"status": upper_resp.status},
+            after={"sync_token": await _propfind_sync_token(bridge, "/work/")},
+        )
+        == []
+    )
+    bad_utf8 = await bridge.request(
+        "PUT",
+        "/work/u.ics",
+        headers={**ICS_HEADERS, "If": f"</work/%ff/> (<{work_tok}>)"},
+        body=_make_ics("u-u", "U"),
+    )
+    assert (
+        evaluate_raw(
+            "sync_token_in_if_header",
+            policy=ICALDAV_SERVER_POLICY,
+            before={"resources": resources},
+            operation={
+                "request_uri": "/work/u.ics",
+                "if_header": f"</work/%ff/> (<{work_tok}>)",
+            },
+            response={"status": bad_utf8.status},
+        )
+        == []
+    )
+    bad_uri = await bridge.request(
+        "PUT",
+        "/work/u.ics",
+        headers={**ICS_HEADERS, "If": "</work/> (<not-a-uri>)"},
+        body=_make_ics("u-u", "U"),
+    )
+    dup_hdr = await bridge.request(
+        "PUT",
+        "/work/u.ics",
+        headers=[
+            *ICS_HEADERS.items(),
+            ("If", f"</work/> (<{work_tok}>)"),
+            ("If", f"</work/> (<{work_tok}>)"),
+        ],
+        body=_make_ics("u-u", "U"),
+    )
+    assert (
+        evaluate_raw(
+            "sync_token_in_if_header",
+            policy=ICALDAV_SERVER_POLICY,
+            before={"resources": resources},
+            operation={
+                "request_uri": "/work/u.ics",
+                "if_header": "</work/> (<not-a-uri>)",
+            },
+            response={"status": bad_uri.status},
+        )
+        == []
+    )
+    assert (
+        evaluate_raw(
+            "sync_token_in_if_header",
+            policy=ICALDAV_SERVER_POLICY,
+            before={"resources": resources},
+            operation={
+                "request_uri": "/work/u.ics",
+                "if_headers": [
+                    f"</work/> (<{work_tok}>)",
+                    f"</work/> (<{work_tok}>)",
+                ],
+            },
+            response={"status": dup_hdr.status},
+        )
+        == []
+    )
+
+    # Ordinary collection, root /, and unmapped collection expose no sync-token.
+    plain_pos = await bridge.request(
+        "PROPPATCH",
+        "/plain/",
+        headers={**XML_HEADERS, "If": f"(<{work_tok}>)"},
+        body=_DEAD_PROPPATCH_XML,
+    )
+    plain_neg = await bridge.request(
+        "PROPPATCH",
+        "/plain/",
+        headers={**XML_HEADERS, "If": f"(Not <{work_tok}>)"},
+        body=_DEAD_PROPPATCH_XML,
+    )
+    root_pos = await bridge.request(
+        "PUT",
+        "/work/r.ics",
+        headers={**ICS_HEADERS, "If": f"</> (<{work_tok}>)"},
+        body=_make_ics("u-r", "R"),
+    )
+    miss_pos = await bridge.request(
+        "PUT",
+        "/work/m.ics",
+        headers={**ICS_HEADERS, "If": f"</missing/> (<{work_tok}>)"},
+        body=_make_ics("u-m", "M"),
+    )
+    miss_neg = await bridge.request(
+        "PUT",
+        "/work/m.ics",
+        headers={**ICS_HEADERS, "If": f"</missing/> (Not <{work_tok}>)"},
+        body=_make_ics("u-m", "M"),
+    )
+    for req_uri, hdr, resp in (
+        ("/plain/", f"(<{work_tok}>)", plain_pos),
+        ("/plain/", f"(Not <{work_tok}>)", plain_neg),
+        ("/work/r.ics", f"</> (<{work_tok}>)", root_pos),
+        ("/work/m.ics", f"</missing/> (<{work_tok}>)", miss_pos),
+        ("/work/m.ics", f"</missing/> (Not <{work_tok}>)", miss_neg),
+    ):
+        assert (
+            evaluate_raw(
+                "sync_token_in_if_header",
+                policy=ICALDAV_SERVER_POLICY,
+                before={"resources": resources},
+                operation={"request_uri": req_uri, "if_header": hdr},
+                response={"status": resp.status},
+            )
+            == []
+        )
+
+
+@pytest.mark.spec_invariant("I-SYNC-006")
+async def test_i_sync_006_lock_token_conjunction_and_false_branch_submission(
+    bridge: CalDavWireBridge,
+) -> None:
+    """I-SYNC-006: lock+sync conjunction returns 412 before 423 and false branch still submits lock token."""
+    assert (await bridge.request("MKCALENDAR", "/work/")).status == 201
+    stale_tok = await _propfind_sync_token(bridge, "/work/")
+    assert (
+        await bridge.request(
+            "PUT", "/work/seed.ics", headers=ICS_HEADERS, body=_make_ics("u-s", "Seed")
+        )
+    ).status == 201
+    cur_tok = await _propfind_sync_token(bridge, "/work/")
+    lock_resp = await bridge.request(
+        "LOCK",
+        "/work/",
+        headers={**XML_HEADERS, "Depth": "infinity"},
+        body=_EXCLUSIVE_LOCK_XML,
+    )
+    assert lock_resp.status == 200
+    lock_hdr = lock_resp.header("Lock-Token")
+    assert lock_hdr is not None
+    lock_uri = lock_hdr[1:-1]
+    resources = {
+        "/work/": {"exists": True, "sync_token": cur_tok, "tokens": [lock_uri]}
+    }
+
+    conj_stale = await bridge.request(
+        "PUT",
+        "/work/a.ics",
+        headers={**ICS_HEADERS, "If": f"</work/> ({lock_hdr} <{stale_tok}>)"},
+        body=_make_ics("u-a", "A"),
+    )
+    assert (
+        evaluate_raw(
+            "sync_token_in_if_header",
+            policy=ICALDAV_SERVER_POLICY,
+            before={"sync_token": cur_tok, "resources": resources},
+            operation={
+                "request_uri": "/work/a.ics",
+                "if_header": f"</work/> ({lock_hdr} <{stale_tok}>)",
+            },
+            response={"status": conj_stale.status},
+            after={"sync_token": await _propfind_sync_token(bridge, "/work/")},
+        )
+        == []
+    )
+    conj_ok = await bridge.request(
+        "PUT",
+        "/work/a.ics",
+        headers={**ICS_HEADERS, "If": f"</work/> ({lock_hdr} <{cur_tok}>)"},
+        body=_make_ics("u-a", "A"),
+    )
+    assert (
+        evaluate_raw(
+            "sync_token_in_if_header",
+            policy=ICALDAV_SERVER_POLICY,
+            before={"resources": resources},
+            operation={
+                "request_uri": "/work/a.ics",
+                "if_header": f"</work/> ({lock_hdr} <{cur_tok}>)",
+            },
+            response={"status": conj_ok.status},
+        )
+        == []
+    )
+    tok2 = await _propfind_sync_token(bridge, "/work/")
+    disj_hdr = f"</work/> ({lock_hdr} <{stale_tok}>) (<{tok2}>)"
+    disj_ok = await bridge.request(
+        "PUT",
+        "/work/b.ics",
+        headers={**ICS_HEADERS, "If": disj_hdr},
+        body=_make_ics("u-b", "B"),
+    )
+    assert (
+        evaluate_raw(
+            "sync_token_in_if_header",
+            policy=ICALDAV_SERVER_POLICY,
+            before={
+                "resources": {
+                    "/work/": {
+                        "exists": True,
+                        "sync_token": tok2,
+                        "tokens": [lock_uri],
+                    }
+                }
+            },
+            operation={
+                "request_uri": "/work/b.ics",
+                "if_header": disj_hdr,
+                "expected_submitted_tokens": [lock_uri, stale_tok, tok2],
+            },
+            response={"status": disj_ok.status},
+        )
+        == []
+    )
+
+
+@pytest.mark.spec_invariant("I-SYNC-006")
+async def test_i_sync_006_acl_no_oracle_and_principal_resource(
+    multi_user_bridge: CalDavWireBridge,
+) -> None:
+    """I-SYNC-006: callers without DAV:read cannot oracle DAV:sync-token; principals have no sync-token."""
+    alice_hdr = user_headers("alice")
+    bob_hdr = user_headers("bob")
+    assert (
+        await multi_user_bridge.request("MKCALENDAR", "/work/", headers=alice_hdr)
+    ).status == 201
+    assert (
+        await multi_user_bridge.request(
+            "PUT",
+            "/work/seed.ics",
+            headers={**alice_hdr, **ICS_HEADERS},
+            body=_make_ics("u-s", "Seed"),
+        )
+    ).status == 201
+    pf = await multi_user_bridge.request(
+        "PROPFIND",
+        "/work/",
+        headers={**alice_hdr, **XML_HEADERS, "Depth": "0"},
+        body=b'<D:propfind xmlns:D="DAV:"><D:prop><D:sync-token/></D:prop></D:propfind>',
+    )
+    assert pf.status == 207
+    ms = parse_multistatus_verbatim(pf.body)
+    assert parse_http_status_code(ms.entries[0].propstats[0].status) == 200
+    assert ms.entries[0].propstats[0].props[0].tag == "{DAV:}sync-token"
+    cur_tok = ms.entries[0].propstats[0].props[0].text
+    assert cur_tok
+    stale_tok = "data:,0000000000000000:0"
+
+    # Principal resource has no sync-token.
+    princ_pos = await multi_user_bridge.request(
+        "PUT",
+        "/work/p.ics",
+        headers={
+            **alice_hdr,
+            **ICS_HEADERS,
+            "If": f"</principals/alice/> (<{cur_tok}>)",
+        },
+        body=_make_ics("u-p", "P"),
+    )
+    assert (
+        evaluate_raw(
+            "sync_token_in_if_header",
+            policy=ICALDAV_SERVER_POLICY,
+            before={
+                "resources": {
+                    "/principals/alice/": {"exists": True},
+                    "/work/": {"exists": True, "sync_token": cur_tok},
+                }
+            },
+            operation={
+                "request_uri": "/work/p.ics",
+                "if_header": f"</principals/alice/> (<{cur_tok}>)",
+            },
+            response={"status": princ_pos.status},
+        )
+        == []
+    )
+
+    # Grant bob bind/unbind/write-properties/write-content WITHOUT read: no oracle via tagged or untagged If.
+    assert (
+        await multi_user_bridge.request(
+            "ACL",
+            "/",
+            headers=alice_hdr,
+            body=_grant_bob_acl("bind", "unbind"),
+        )
+    ).status == 200
+    assert (
+        await multi_user_bridge.request(
+            "ACL",
+            "/work/",
+            headers=alice_hdr,
+            body=_grant_bob_acl("bind", "unbind", "write-properties", "write-content"),
+        )
+    ).status == 200
+
+    anon = await multi_user_bridge.request(
+        "PUT",
+        "/work/anon.ics",
+        headers={**ICS_HEADERS, "If": f"</work/> (<{cur_tok}>)"},
+        body=_make_ics("u-anon", "Anon"),
+    )
+    assert anon.status == 403
+    assert extract_dav_error_tag(anon.body) == "{DAV:}need-privileges"
+
+    assert (
+        await multi_user_bridge.request("MKCALENDAR", "/other/", headers=alice_hdr)
+    ).status == 201
+    assert (
+        await multi_user_bridge.request(
+            "ACL",
+            "/other/",
+            headers=alice_hdr,
+            body=_grant_bob_acl("bind"),
+        )
+    ).status == 200
+    assert (
+        await multi_user_bridge.request(
+            "PUT",
+            "/other/src.ics",
+            headers={**alice_hdr, **ICS_HEADERS},
+            body=_make_ics("u-src", "Src"),
+        )
+    ).status == 201
+    assert (
+        await multi_user_bridge.request(
+            "ACL",
+            "/other/src.ics",
+            headers=alice_hdr,
+            body=_grant_bob_acl("read"),
+        )
+    ).status == 200
+    foreign_probe = await multi_user_bridge.request(
+        "PUT",
+        "/other/probe.ics",
+        headers={**bob_hdr, **ICS_HEADERS, "If": f"</work/> (<{cur_tok}>)"},
+        body=_make_ics("u-fp", "FP"),
+    )
+    assert foreign_probe.status == 403
+    assert extract_dav_error_tag(foreign_probe.body) == "{DAV:}need-privileges"
+
+    # Without DAV:read, even authorized parent/target requests leak zero bits about DAV:sync-token.
+    for method, target, headers, body in (
+        ("PUT", "/work/drop.ics", ICS_HEADERS, _make_ics("u-d", "Drop")),
+        ("MKCALENDAR", "/work/sub/", {}, b""),
+        ("DELETE", "/work/missing.ics", {}, b""),
+        ("DELETE", "/work/", {}, b""),
+        ("MOVE", "/work/missing.ics", {"Destination": "/work/moved.ics"}, b""),
+        ("COPY", "/other/src.ics", {"Destination": "/work/copied.ics"}, b""),
+        ("PROPPATCH", "/work/", XML_HEADERS, _DEAD_PROPPATCH_XML),
+        ("LOCK", "/work/", {**XML_HEADERS, "Depth": "0"}, _EXCLUSIVE_LOCK_XML),
+    ):
+        guess_cur = await multi_user_bridge.request(
+            method,
+            target,
+            headers={**bob_hdr, **headers, "If": f"</work/> (<{cur_tok}>)"},
+            body=body,
+        )
+        guess_stale = await multi_user_bridge.request(
+            method,
+            target,
+            headers={**bob_hdr, **headers, "If": f"</work/> (<{stale_tok}>)"},
+            body=body,
+        )
+        assert (
+            guess_cur.status == guess_stale.status == 412
+        ), f"{method} {target} leaked {guess_cur.status} vs {guess_stale.status}"
+
+    # Negated tagged guesses on PUT/MKCALENDAR/DELETE also return identical statuses without DAV:read.
+    for (
+        method,
+        target_cur,
+        target_stale,
+        headers,
+        body_cur,
+        body_stale,
+        expected_status,
+    ) in (
+        (
+            "PUT",
+            "/work/neg1.ics",
+            "/work/neg2.ics",
+            ICS_HEADERS,
+            _make_ics("u-neg1", "Neg1"),
+            _make_ics("u-neg2", "Neg2"),
+            201,
+        ),
+        ("MKCALENDAR", "/work/negsub1/", "/work/negsub2/", {}, b"", b"", 403),
+        ("DELETE", "/work/missing1.ics", "/work/missing2.ics", {}, b"", b"", 404),
+    ):
+        neg_cur = await multi_user_bridge.request(
+            method,
+            target_cur,
+            headers={**bob_hdr, **headers, "If": f"</work/> (Not <{cur_tok}>)"},
+            body=body_cur,
+        )
+        neg_stale = await multi_user_bridge.request(
+            method,
+            target_stale,
+            headers={**bob_hdr, **headers, "If": f"</work/> (Not <{stale_tok}>)"},
+            body=body_stale,
+        )
+        assert neg_cur.status == neg_stale.status == expected_status
+    # Re-read cur_tok after neg1.ics/neg2.ics advanced /work/.
+    pf2 = await multi_user_bridge.request(
+        "PROPFIND",
+        "/work/",
+        headers={**alice_hdr, **XML_HEADERS, "Depth": "0"},
+        body=b'<D:propfind xmlns:D="DAV:"><D:prop><D:sync-token/></D:prop></D:propfind>',
+    )
+    assert pf2.status == 207
+    ms2 = parse_multistatus_verbatim(pf2.body)
+    assert parse_http_status_code(ms2.entries[0].propstats[0].status) == 200
+    assert ms2.entries[0].propstats[0].props[0].tag == "{DAV:}sync-token"
+    cur_tok = ms2.entries[0].propstats[0].props[0].text
+    assert cur_tok
+
+    # Untagged PROPPATCH /work/ without DAV:read leaks zero bits for positive and negated guesses.
+    pp_cur = await multi_user_bridge.request(
+        "PROPPATCH",
+        "/work/",
+        headers={**bob_hdr, **XML_HEADERS, "If": f"(<{cur_tok}>)"},
+        body=_DEAD_PROPPATCH_XML,
+    )
+    pp_wrong = await multi_user_bridge.request(
+        "PROPPATCH",
+        "/work/",
+        headers={**bob_hdr, **XML_HEADERS, "If": f"(<{stale_tok}>)"},
+        body=_DEAD_PROPPATCH_XML,
+    )
+    pp_not_cur = await multi_user_bridge.request(
+        "PROPPATCH",
+        "/work/",
+        headers={**bob_hdr, **XML_HEADERS, "If": f"(Not <{cur_tok}>)"},
+        body=_DEAD_PROPPATCH_XML,
+    )
+    pp_not_wrong = await multi_user_bridge.request(
+        "PROPPATCH",
+        "/work/",
+        headers={**bob_hdr, **XML_HEADERS, "If": f"(Not <{stale_tok}>)"},
+        body=_DEAD_PROPPATCH_XML,
+    )
+    assert pp_cur.status == pp_wrong.status == 412
+    assert pp_not_cur.status == pp_not_wrong.status == 207
+
+    # Once bob is granted DAV:read alongside DAV:bind, tagged sync-token preconditions work.
+    assert (
+        await multi_user_bridge.request(
+            "ACL",
+            "/work/",
+            headers=alice_hdr,
+            body=_grant_bob_acl("bind", "read"),
+        )
+    ).status == 200
+    resources = {"/work/": {"exists": True, "sync_token": cur_tok}}
+    bob_stale = await multi_user_bridge.request(
+        "PUT",
+        "/work/bob.ics",
+        headers={**bob_hdr, **ICS_HEADERS, "If": f"</work/> (<{stale_tok}>)"},
+        body=_make_ics("u-bob", "Bob"),
+    )
+    pf3 = await multi_user_bridge.request(
+        "PROPFIND",
+        "/work/",
+        headers={**alice_hdr, **XML_HEADERS, "Depth": "0"},
+        body=b'<D:propfind xmlns:D="DAV:"><D:prop><D:sync-token/></D:prop></D:propfind>',
+    )
+    assert pf3.status == 207
+    ms3 = parse_multistatus_verbatim(pf3.body)
+    assert parse_http_status_code(ms3.entries[0].propstats[0].status) == 200
+    assert ms3.entries[0].propstats[0].props[0].tag == "{DAV:}sync-token"
+    after_bob_tok = ms3.entries[0].propstats[0].props[0].text
+    assert (
+        evaluate_raw(
+            "sync_token_in_if_header",
+            policy=ICALDAV_SERVER_POLICY,
+            before={"sync_token": cur_tok, "resources": resources},
+            operation={
+                "request_uri": "/work/bob.ics",
+                "if_header": f"</work/> (<{stale_tok}>)",
+            },
+            response={"status": bob_stale.status},
+            after={"sync_token": after_bob_tok},
+        )
+        == []
+    )
+    bob_ok = await multi_user_bridge.request(
+        "PUT",
+        "/work/bob.ics",
+        headers={**bob_hdr, **ICS_HEADERS, "If": f"</work/> (<{cur_tok}>)"},
+        body=_make_ics("u-bob", "Bob"),
+    )
+    assert (
+        evaluate_raw(
+            "sync_token_in_if_header",
+            policy=ICALDAV_SERVER_POLICY,
+            before={"resources": resources},
+            operation={
+                "request_uri": "/work/bob.ics",
+                "if_header": f"</work/> (<{cur_tok}>)",
+            },
+            response={"status": bob_ok.status},
+        )
+        == []
+    )
