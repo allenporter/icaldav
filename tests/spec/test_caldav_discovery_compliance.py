@@ -79,11 +79,13 @@ def _extract_direct_href_texts(prop: VerbatimProperty) -> list[str]:
 
 
 @pytest.mark.spec_invariant("I-DISCOVERY-001")
+@pytest.mark.parametrize("path", ["/.well-known/caldav", "/.well-known/caldav/"])
 async def test_i_discovery_001_well_known_get_redirects(
     bridge: CalDavWireBridge,
+    path: str,
 ) -> None:
-    """I-DISCOVERY-001: GET /.well-known/caldav returns a 3xx redirect to the service root."""
-    resp = await bridge.request("GET", "/.well-known/caldav")
+    """I-DISCOVERY-001: GET /.well-known/caldav (with or without trailing slash) returns a 3xx redirect."""
+    resp = await bridge.request("GET", path)
     policy = PolicyConfig(well_known_auth_mode=WellKnownAuthMode.ALLOW_UNAUTHENTICATED)
     assert (
         evaluate_raw(
@@ -105,13 +107,15 @@ async def test_i_discovery_001_well_known_get_redirects(
 
 
 @pytest.mark.spec_invariant("I-DISCOVERY-001")
+@pytest.mark.parametrize("path", ["/.well-known/caldav", "/.well-known/caldav/"])
 async def test_i_discovery_001_well_known_propfind_redirects(
     bridge: CalDavWireBridge,
+    path: str,
 ) -> None:
-    """I-DISCOVERY-001: PROPFIND /.well-known/caldav redirects rather than returning 404."""
+    """I-DISCOVERY-001: PROPFIND /.well-known/caldav (with or without trailing slash) redirects."""
     resp = await bridge.request(
         "PROPFIND",
-        "/.well-known/caldav",
+        path,
         headers={"Depth": "0", **XML_HEADERS},
         body=_CURRENT_PRINCIPAL_PROPFIND,
     )
@@ -135,11 +139,13 @@ async def test_i_discovery_001_well_known_propfind_redirects(
 
 
 @pytest.mark.spec_invariant("I-DISCOVERY-001")
+@pytest.mark.parametrize("path", ["/.well-known/caldav", "/.well-known/caldav/"])
 async def test_i_discovery_001_well_known_options_redirects(
     bridge: CalDavWireBridge,
+    path: str,
 ) -> None:
-    """I-DISCOVERY-001: OPTIONS /.well-known/caldav redirects to the service root."""
-    resp = await bridge.request("OPTIONS", "/.well-known/caldav")
+    """I-DISCOVERY-001: OPTIONS /.well-known/caldav (with or without trailing slash) redirects."""
+    resp = await bridge.request("OPTIONS", path)
     assert (
         evaluate_raw(
             "well_known_caldav_redirect",

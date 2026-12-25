@@ -103,14 +103,15 @@ async def test_basic_auth_utf8_and_snapshot_isolation() -> None:
         opt = await client.options("/")
         assert opt.status == 401
 
-        # Exempt path /.well-known/caldav passes through ONLY for GET/HEAD
-        wk_get = await client.get("/.well-known/caldav", allow_redirects=False)
-        assert wk_get.status == 301
-        wk_head = await client.head("/.well-known/caldav", allow_redirects=False)
-        assert wk_head.status == 301
-        for method in ("OPTIONS", "PROPFIND", "PUT", "DELETE", "ACL"):
-            wk_blocked = await client.request(method, "/.well-known/caldav")
-            assert wk_blocked.status == 401
+        # Exempt paths /.well-known/caldav and /.well-known/caldav/ pass through ONLY for GET/HEAD
+        for wk_path in ("/.well-known/caldav", "/.well-known/caldav/"):
+            wk_get = await client.get(wk_path, allow_redirects=False)
+            assert wk_get.status == 301
+            wk_head = await client.head(wk_path, allow_redirects=False)
+            assert wk_head.status == 301
+            for method in ("OPTIONS", "PROPFIND", "PUT", "DELETE", "ACL"):
+                wk_blocked = await client.request(method, wk_path)
+                assert wk_blocked.status == 401
 
         # Wrong password -> 401
         bad = await client.request(
@@ -135,16 +136,17 @@ async def test_basic_auth_utf8_and_snapshot_isolation() -> None:
         ok = await client.request("PROPFIND", "/", headers={"Authorization": ok_hdr})
         assert ok.status == 207
 
-        # Authenticated OPTIONS/PROPFIND on /.well-known/caldav redirect to /
-        for method in ("OPTIONS", "PROPFIND"):
-            wk_auth = await client.request(
-                method,
-                "/.well-known/caldav",
-                headers={"Authorization": ok_hdr},
-                allow_redirects=False,
-            )
-            assert wk_auth.status == 301
-            assert wk_auth.headers["Location"] == "/"
+        # Authenticated OPTIONS/PROPFIND on /.well-known/caldav (with or without trailing slash) redirect to /
+        for wk_path in ("/.well-known/caldav", "/.well-known/caldav/"):
+            for method in ("OPTIONS", "PROPFIND"):
+                wk_auth = await client.request(
+                    method,
+                    wk_path,
+                    headers={"Authorization": ok_hdr},
+                    allow_redirects=False,
+                )
+                assert wk_auth.status == 301
+                assert wk_auth.headers["Location"] == "/"
 
 
 async def test_bearer_and_dual_scheme_challenges() -> None:

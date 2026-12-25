@@ -107,7 +107,9 @@ class HttpAuthConfig:
     bearer_verifier: BearerVerifier | None = None
     realm: str = "CalDAV"
     allow_anonymous: bool = False
-    exempt_paths: frozenset[str] = frozenset({"/.well-known/caldav"})
+    exempt_paths: frozenset[str] = frozenset(
+        {"/.well-known/caldav", "/.well-known/caldav/"}
+    )
 
     def __post_init__(self) -> None:
         if self.basic_verifier is None and self.bearer_verifier is None:

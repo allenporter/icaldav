@@ -242,10 +242,11 @@ async def test_router_head_on_resource_and_well_known() -> None:
         assert int(head_resp.headers["Content-Length"]) == len(ics.encode("utf-8"))
         assert await head_resp.read() == b""
 
-        wk_resp = await client.head("/.well-known/caldav", allow_redirects=False)
-        assert wk_resp.status == 301
-        assert wk_resp.headers["Location"] == "/"
-        assert await wk_resp.read() == b""
+        for wk_path in ("/.well-known/caldav", "/.well-known/caldav/"):
+            wk_resp = await client.head(wk_path, allow_redirects=False)
+            assert wk_resp.status == 301
+            assert wk_resp.headers["Location"] == "/"
+            assert await wk_resp.read() == b""
 
 
 @pytest.mark.parametrize(
