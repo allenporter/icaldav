@@ -64,9 +64,6 @@ LEGACY_HIGH_FANOUT_INVARIANTS: Mapping[str, int] = {
     "I-ACL-010": 5,
     "I-ACL-011": 5,
     "I-ACL-012": 7,
-    "I-FREEBUSY-001": 6,
-    "I-MKCOL-001": 6,
-    "I-PROPFIND-001": 5,
     "I-QUERY-013": 5,
 }
 
@@ -823,19 +820,19 @@ def test_record_live_op_kinds_ignores_calls_outside_context() -> None:
     """Only `evaluate_raw` calls inside `record_live_op_kinds()` are recorded."""
     recorded: set[tuple[str, str]] = set()
     evaluate_raw(
-        "mkcol_semantics",
+        "mkcol_creation_and_access",
         policy=ICALDAV_SERVER_POLICY,
         operation={"kind": "create"},
         response={"status": 201, "headers": {"cache-control": "no-store"}},
         after={"created": True},
     )
-    assert ("mkcol_semantics", "create") not in recorded
+    assert ("mkcol_creation_and_access", "create") not in recorded
     with record_live_op_kinds(sink=recorded):
         evaluate_raw(
-            "mkcol_semantics",
+            "mkcol_creation_and_access",
             policy=ICALDAV_SERVER_POLICY,
             operation={"kind": "create"},
             response={"status": 201, "headers": {"cache-control": "no-store"}},
             after={"created": True},
         )
-    assert ("mkcol_semantics", "create") in recorded
+    assert ("mkcol_creation_and_access", "create") in recorded

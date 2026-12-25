@@ -1,10 +1,8 @@
 {
   "id": "I-FREEBUSY-001",
-  "title": "CALDAV:free-busy-query REPORT calculation, marshalling, coalescing, and access opacity",
+  "title": "CALDAV:free-busy-query VFREEBUSY Rollup, Time-Range Bounds, and Match Limits",
   "scope": "COLLECTION",
   "authority": "MUST",
-  "statement": "A CALDAV:free-busy-query REPORT MUST accept exactly one CALDAV:time-range, default to Depth: 0, resolve floating DATE-TIME and DATE values using CALDAV:calendar-timezone when defined, return 200 text/calendar with exactly one VFREEBUSY component containing only busy periods (never FBTYPE=FREE) clamped to the query range (or zero FREEBUSY properties when empty), return 403 on authorized calendar object resources, return 404 when the caller lacks CALDAV:read-free-busy or DAV:read, return 400 on malformed requests, and return 403/409/507 with DAV:number-of-matches-within-limits when server limits are exceeded.",
-  "rationale": "Free-busy rollups allow scheduling without exposing full event details. Enforcing exact VFREEBUSY framing, TRANSP/STATUS FBTYPE derivation, coalescing policy, UTC/timezone resolution, and 404 opacity prevents both scheduling corruption and resource-existence leaks.",
   "citations": [
     {
       "rfc": 4791,
@@ -37,13 +35,6 @@
     {
       "rfc": 4791,
       "section": "7.10",
-      "line_start": 3723,
-      "line_end": 3733,
-      "quote": "If the current user is not granted the CALDAV:read-free-busy or DAV:read privileges on the Request-URI, the CALDAV:free-busy-query REPORT request MUST fail and return a 404 (Not Found) status value.  This restriction will prevent users from discovering URLs of resources for which they are only granted the CALDAV:read-free- busy privilege.\n\nThe CALDAV:free-busy-query REPORT request can only be run against a collection (either a regular collection or a calendar collection).  An attempt to run the report on a calendar object resource MUST fail and return a 403 (Forbidden) status value."
-    },
-    {
-      "rfc": 4791,
-      "section": "7.10",
       "line_start": 3741,
       "line_end": 3746,
       "quote": "(DAV:number-of-matches-within-limits): The number of matching calendar object resources must fall within server-specific, predefined limits.  For example, this postcondition might fail if the specified CALDAV:time-range would cause an extremely large number of calendar object resources to be considered in computing the response."
@@ -56,7 +47,9 @@
       "quote": "The \"start\" attribute specifies the inclusive start of the time range, and the \"end\" attribute specifies the non-inclusive end of the time range.  Both attributes MUST be specified as \"date with UTC time\" value.  Time ranges open at one end can be specified by including only one attribute; however, at least one attribute MUST always be present in the CALDAV:time-range element.  If either the \"start\" or \"end\" attribute is not specified in the CALDAV:time- range XML element, assume \"-infinity\" and \"+infinity\" as their value, respectively.  If both \"start\" and \"end\" are present, the value of the \"end\" attribute MUST be greater than the value of the \"start\" attribute."
     }
   ],
-  "check": "free_busy_query_semantics",
+  "statement": "CALDAV:free-busy-query MUST compute VFREEBUSY periods from opaque VEVENTs and VFREEBUSY components (coalescing/clamping per policy), enforce FreeBusyOpenTimeRangeMode on open-ended time-ranges, and emit 507 <DAV:number-of-matches-within-limits/> when server span/match limits are exceeded.",
+  "rationale": "Clients scheduling meetings rely on accurate free-busy rollups, predictable open-ended range handling, and bounded server computation.",
+  "check": "free_busy_query_rollup_and_bounds",
   "positive_examples": [
     {
       "name": "coalesced-busy-and-overlapping-tentative",
@@ -65,8 +58,16 @@
         "query_start": "20260601T000000Z",
         "query_end": "20260602T000000Z",
         "expected_busy": [
-          {"fbtype": "BUSY", "start": "20260601T090000Z", "end": "20260601T110000Z"},
-          {"fbtype": "BUSY-TENTATIVE", "start": "20260601T100000Z", "end": "20260601T120000Z"}
+          {
+            "fbtype": "BUSY",
+            "start": "20260601T090000Z",
+            "end": "20260601T110000Z"
+          },
+          {
+            "fbtype": "BUSY-TENTATIVE",
+            "start": "20260601T100000Z",
+            "end": "20260601T120000Z"
+          }
         ]
       },
       "response": {
@@ -82,8 +83,16 @@
         "query_start": "20260601T000000Z",
         "query_end": "20260602T000000Z",
         "expected_busy": [
-          {"fbtype": "BUSY", "start": "20260601T090000Z", "end": "20260601T103000Z"},
-          {"fbtype": "BUSY-UNAVAILABLE", "start": "20260601T140000Z", "end": "20260601T150000Z"}
+          {
+            "fbtype": "BUSY",
+            "start": "20260601T090000Z",
+            "end": "20260601T103000Z"
+          },
+          {
+            "fbtype": "BUSY-UNAVAILABLE",
+            "start": "20260601T140000Z",
+            "end": "20260601T150000Z"
+          }
         ]
       },
       "response": {
@@ -108,13 +117,19 @@
     },
     {
       "name": "uncoalesced-allowed-under-may-not-coalesce",
-      "policy_modes": {"free_busy_coalesce_mode": "MAY_NOT_COALESCE"},
+      "policy_modes": {
+        "free_busy_coalesce_mode": "MAY_NOT_COALESCE"
+      },
       "operation": {
         "kind": "rollup",
         "query_start": "20260601T000000Z",
         "query_end": "20260602T000000Z",
         "expected_busy": [
-          {"fbtype": "BUSY", "start": "20260601T090000Z", "end": "20260601T110000Z"}
+          {
+            "fbtype": "BUSY",
+            "start": "20260601T090000Z",
+            "end": "20260601T110000Z"
+          }
         ]
       },
       "response": {
@@ -124,30 +139,26 @@
       }
     },
     {
-      "name": "calendar-object-resource-returns-403",
-      "operation": {"kind": "resource_forbidden"},
-      "response": {"status": 403}
-    },
-    {
-      "name": "unauthorized-target-returns-404-opacity",
-      "operation": {"kind": "denied_opacity"},
-      "response": {"status": 404}
-    },
-    {
-      "name": "invalid-request-returns-400",
-      "operation": {"kind": "invalid_request"},
-      "response": {"status": 400}
-    },
-    {
       "name": "open-time-range-400-under-may-reject",
-      "policy_modes": {"free_busy_open_time_range_mode": "MAY_REJECT_OPEN_ENDED"},
-      "operation": {"kind": "open_time_range"},
-      "response": {"status": 400}
+      "policy_modes": {
+        "free_busy_open_time_range_mode": "MAY_REJECT_OPEN_ENDED"
+      },
+      "operation": {
+        "kind": "open_time_range"
+      },
+      "response": {
+        "status": 400
+      }
     },
     {
       "name": "open-time-range-200-under-may-reject",
-      "policy_modes": {"free_busy_open_time_range_mode": "MAY_REJECT_OPEN_ENDED"},
-      "operation": {"kind": "open_time_range", "expected_busy": []},
+      "policy_modes": {
+        "free_busy_open_time_range_mode": "MAY_REJECT_OPEN_ENDED"
+      },
+      "operation": {
+        "kind": "open_time_range",
+        "expected_busy": []
+      },
       "response": {
         "status": 200,
         "content_type": "text/calendar",
@@ -156,8 +167,12 @@
     },
     {
       "name": "open-time-range-507-under-reject-unbounded-postcondition",
-      "policy_modes": {"free_busy_open_time_range_mode": "REJECT_UNBOUNDED_POSTCONDITION"},
-      "operation": {"kind": "open_time_range"},
+      "policy_modes": {
+        "free_busy_open_time_range_mode": "REJECT_UNBOUNDED_POSTCONDITION"
+      },
+      "operation": {
+        "kind": "open_time_range"
+      },
       "response": {
         "status": 507,
         "error_tag": "{DAV:}number-of-matches-within-limits"
@@ -165,7 +180,9 @@
     },
     {
       "name": "limit-exceeded-403-with-postcondition",
-      "operation": {"kind": "limit_exceeded"},
+      "operation": {
+        "kind": "limit_exceeded"
+      },
       "response": {
         "status": 403,
         "error_tag": "{DAV:}number-of-matches-within-limits"
@@ -173,7 +190,9 @@
     },
     {
       "name": "limit-exceeded-507-with-postcondition",
-      "operation": {"kind": "limit_exceeded"},
+      "operation": {
+        "kind": "limit_exceeded"
+      },
       "response": {
         "status": 507,
         "error_tag": "{DAV:}number-of-matches-within-limits"
@@ -225,13 +244,19 @@
     },
     {
       "name": "adjacent-same-fbtype-not-coalesced-under-coalesce",
-      "policy_modes": {"free_busy_coalesce_mode": "COALESCE"},
+      "policy_modes": {
+        "free_busy_coalesce_mode": "COALESCE"
+      },
       "operation": {
         "kind": "rollup",
         "query_start": "20260601T000000Z",
         "query_end": "20260602T000000Z",
         "expected_busy": [
-          {"fbtype": "BUSY", "start": "20260601T090000Z", "end": "20260601T110000Z"}
+          {
+            "fbtype": "BUSY",
+            "start": "20260601T090000Z",
+            "end": "20260601T110000Z"
+          }
         ]
       },
       "response": {
@@ -247,7 +272,11 @@
         "query_start": "20260601T000000Z",
         "query_end": "20260602T000000Z",
         "expected_busy": [
-          {"fbtype": "BUSY", "start": "20260601T230000Z", "end": "20260602T000000Z"}
+          {
+            "fbtype": "BUSY",
+            "start": "20260601T230000Z",
+            "end": "20260602T000000Z"
+          }
         ]
       },
       "response": {
@@ -263,7 +292,11 @@
         "query_start": "20260601T000000Z",
         "query_end": "20260602T000000Z",
         "expected_busy": [
-          {"fbtype": "BUSY", "start": "20260601T090000Z", "end": "20260601T100000Z"}
+          {
+            "fbtype": "BUSY",
+            "start": "20260601T090000Z",
+            "end": "20260601T100000Z"
+          }
         ]
       },
       "response": {
@@ -273,31 +306,39 @@
       }
     },
     {
-      "name": "unauthorized-leaks-403-instead-of-404",
-      "operation": {"kind": "denied_opacity"},
-      "response": {"status": 403}
-    },
-    {
-      "name": "resource-target-returns-200-instead-of-403",
-      "operation": {"kind": "resource_forbidden"},
-      "response": {"status": 200}
-    },
-    {
       "name": "open-time-range-400-rejected-under-postcondition-policy",
-      "policy_modes": {"free_busy_open_time_range_mode": "REJECT_UNBOUNDED_POSTCONDITION"},
-      "operation": {"kind": "open_time_range"},
-      "response": {"status": 400}
+      "policy_modes": {
+        "free_busy_open_time_range_mode": "REJECT_UNBOUNDED_POSTCONDITION"
+      },
+      "operation": {
+        "kind": "open_time_range"
+      },
+      "response": {
+        "status": 400
+      }
     },
     {
       "name": "open-time-range-507-missing-error-tag",
-      "policy_modes": {"free_busy_open_time_range_mode": "MAY_REJECT_OPEN_ENDED"},
-      "operation": {"kind": "open_time_range"},
-      "response": {"status": 507, "error_tag": null}
+      "policy_modes": {
+        "free_busy_open_time_range_mode": "MAY_REJECT_OPEN_ENDED"
+      },
+      "operation": {
+        "kind": "open_time_range"
+      },
+      "response": {
+        "status": 507,
+        "error_tag": null
+      }
     },
     {
       "name": "limit-exceeded-507-missing-error-tag",
-      "operation": {"kind": "limit_exceeded"},
-      "response": {"status": 507, "error_tag": null}
+      "operation": {
+        "kind": "limit_exceeded"
+      },
+      "response": {
+        "status": 507,
+        "error_tag": null
+      }
     }
   ]
 }

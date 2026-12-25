@@ -1,4 +1,4 @@
-"""Clean-room WebDAV PROPFIND and live metadata predicates (`I-PROPFIND-001`, `I-PROPFIND-002`)."""
+"""Clean-room WebDAV PROPFIND and live metadata predicates (`I-PROPFIND-001` .. `I-PROPFIND-003`)."""
 
 from __future__ import annotations
 
@@ -263,24 +263,34 @@ def _check_invalid_request(op: dict[str, Any], resp: dict[str, Any]) -> list[str
     return []
 
 
-def check_propfind_multistatus_and_core_metadata(
-    example: InvariantExample, policy: PolicyConfig
+def check_propfind_multistatus_and_grammar(
+    example: InvariantExample, _policy: PolicyConfig
 ) -> list[str]:
-    """I-PROPFIND-001: RFC 4918 §9.1/§14.8/§14.20/§14.22/§15.2/§15.6/§15.9 PROPFIND semantics."""
+    """I-PROPFIND-001: RFC 4918 §9.1/§14.8/§14.20/§14.22 explicit prop, allprop+include, grammar."""
     op = example.operation or {}
     resp = example.response or {}
     kind = str(op.get("kind", ""))
     if kind == "explicit_prop":
         return _check_explicit_prop(op, resp)
-    if kind == "propname":
-        return _check_propname(op, resp, policy)
     if kind == "allprop_and_include":
         return _check_allprop_and_include(op, resp)
-    if kind == "core_metadata":
-        return _check_core_metadata(op, resp)
     if kind == "invalid_request":
         return _check_invalid_request(op, resp)
-    return [f"Unknown propfind_multistatus_and_core_metadata operation kind: {kind!r}"]
+    return [f"Unknown propfind_multistatus_and_grammar operation kind: {kind!r}"]
+
+
+def check_propfind_propname_and_core_metadata(
+    example: InvariantExample, policy: PolicyConfig
+) -> list[str]:
+    """I-PROPFIND-003: RFC 4918 §9.1/§15.2/§15.6/§15.9 DAV:propname and core live metadata."""
+    op = example.operation or {}
+    resp = example.response or {}
+    kind = str(op.get("kind", ""))
+    if kind == "propname":
+        return _check_propname(op, resp, policy)
+    if kind == "core_metadata":
+        return _check_core_metadata(op, resp)
+    return [f"Unknown propfind_propname_and_core_metadata operation kind: {kind!r}"]
 
 
 def _check_get_header_prop(
@@ -468,6 +478,7 @@ def check_standard_live_metadata(
 
 
 PROPFIND_PREDICATES: dict[str, InvariantPredicate] = {
-    "propfind_multistatus_and_core_metadata": check_propfind_multistatus_and_core_metadata,
+    "propfind_multistatus_and_grammar": check_propfind_multistatus_and_grammar,
     "standard_live_metadata": check_standard_live_metadata,
+    "propfind_propname_and_core_metadata": check_propfind_propname_and_core_metadata,
 }

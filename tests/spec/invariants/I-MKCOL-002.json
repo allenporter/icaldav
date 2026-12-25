@@ -1,0 +1,188 @@
+{
+  "id": "I-MKCOL-002",
+  "title": "MKCOL Missing Ancestor 409, Nested Collection Policy, and Non-Empty Body 415",
+  "scope": "COLLECTION",
+  "authority": "MUST",
+  "citations": [
+    {
+      "rfc": 4918,
+      "section": "9.3",
+      "line_start": 2567,
+      "line_end": 2569,
+      "quote": "When the MKCOL operation creates a new collection resource, all ancestors MUST already exist, or the method MUST fail with a 409 (Conflict) status code."
+    },
+    {
+      "rfc": 4918,
+      "section": "9.3",
+      "line_start": 2586,
+      "line_end": 2589,
+      "quote": "If the server receives a MKCOL request entity type it does not support or understand, it MUST respond with a 415 (Unsupported Media Type) status code."
+    },
+    {
+      "rfc": 4918,
+      "section": "9.3",
+      "line_start": 2594,
+      "line_end": 2594,
+      "quote": "Responses to this method MUST NOT be cached."
+    },
+    {
+      "rfc": 4918,
+      "section": "9.3.1",
+      "line_start": 2603,
+      "line_end": 2606,
+      "quote": "403 (Forbidden) - This indicates at least one of two conditions: 1) the server does not allow the creation of collections at the given location in its URL namespace, or 2) the parent collection of the Request-URI exists but cannot accept members."
+    },
+    {
+      "rfc": 4918,
+      "section": "9.3.1",
+      "line_start": 2611,
+      "line_end": 2613,
+      "quote": "409 (Conflict) - A collection cannot be made at the Request-URI until one or more intermediate collections have been created.  The server MUST NOT create those intermediate collections automatically."
+    }
+  ],
+  "statement": "MKCOL MUST return 409 Conflict when intermediate ancestors do not exist (without auto-creating them), MUST follow MkcolNestedCollectionMode for nested collections and MkcolNonEmptyBodyMode for unsupported request bodies, and MUST mark all responses non-cacheable.",
+  "rationale": "Strict ancestor and body validation prevents accidental hierarchy creation or silently ignoring unsupported MKCOL payloads.",
+  "check": "mkcol_ancestors_and_body_validation",
+  "positive_examples": [
+    {
+      "name": "missing-ancestor-409",
+      "operation": {
+        "kind": "missing_ancestor"
+      },
+      "response": {
+        "status": 409,
+        "cache_control": "no-store"
+      },
+      "after": {
+        "exists": false,
+        "ancestor_created": false
+      }
+    },
+    {
+      "name": "nested-collection-disallowed-403",
+      "policy_modes": {
+        "nested_collection_mode": "DISALLOWED_403"
+      },
+      "operation": {
+        "kind": "nested_collection"
+      },
+      "response": {
+        "status": 403,
+        "cache_control": "no-store"
+      },
+      "after": {
+        "exists": false
+      }
+    },
+    {
+      "name": "nested-collection-may-allow-201",
+      "policy_modes": {
+        "nested_collection_mode": "MAY_ALLOW_201"
+      },
+      "operation": {
+        "kind": "nested_collection"
+      },
+      "response": {
+        "status": 201,
+        "cache_control": "no-store"
+      },
+      "after": {
+        "exists": true
+      }
+    },
+    {
+      "name": "unsupported-body-415",
+      "policy_modes": {
+        "mkcol_body_mode": "REJECT_ALL_415"
+      },
+      "operation": {
+        "kind": "non_empty_body"
+      },
+      "response": {
+        "status": 415,
+        "cache_control": "no-store"
+      },
+      "after": {
+        "exists": false
+      }
+    },
+    {
+      "name": "body-may-support-201",
+      "policy_modes": {
+        "mkcol_body_mode": "MAY_SUPPORT_BODY"
+      },
+      "operation": {
+        "kind": "non_empty_body"
+      },
+      "response": {
+        "status": 201,
+        "cache_control": "no-store"
+      },
+      "after": {
+        "exists": true
+      }
+    }
+  ],
+  "negative_examples": [
+    {
+      "name": "missing-ancestor-auto-created",
+      "operation": {
+        "kind": "missing_ancestor"
+      },
+      "response": {
+        "status": 409,
+        "cache_control": "no-store"
+      },
+      "after": {
+        "exists": false,
+        "ancestor_created": true
+      }
+    },
+    {
+      "name": "missing-ancestor-returns-404",
+      "operation": {
+        "kind": "missing_ancestor"
+      },
+      "response": {
+        "status": 404,
+        "cache_control": "no-store"
+      },
+      "after": {
+        "exists": false,
+        "ancestor_created": false
+      }
+    },
+    {
+      "name": "nested-collection-returns-201-under-disallow-policy",
+      "policy_modes": {
+        "nested_collection_mode": "DISALLOWED_403"
+      },
+      "operation": {
+        "kind": "nested_collection"
+      },
+      "response": {
+        "status": 201,
+        "cache_control": "no-store"
+      },
+      "after": {
+        "exists": true
+      }
+    },
+    {
+      "name": "body-returns-400-instead-of-415",
+      "policy_modes": {
+        "mkcol_body_mode": "REJECT_ALL_415"
+      },
+      "operation": {
+        "kind": "non_empty_body"
+      },
+      "response": {
+        "status": 400,
+        "cache_control": "no-store"
+      },
+      "after": {
+        "exists": false
+      }
+    }
+  ]
+}

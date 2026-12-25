@@ -1,4 +1,4 @@
-"""Live wire compliance suite for `I-MKCOL-001` (RFC 4918 §9.3, RFC 3744 §3.9/§7.1.1)."""
+"""Live wire compliance suite for `I-MKCOL-001` and `I-MKCOL-002` (RFC 4918 §9.3, RFC 3744 §3.9/§7.1.1)."""
 
 from __future__ import annotations
 
@@ -48,7 +48,7 @@ async def test_i_mkcol_001_create_and_already_mapped(bridge: CalDavWireBridge) -
     resourcetype, members = await _propfind_resourcetype(bridge, "/folder/")
     assert (
         evaluate_raw(
-            "mkcol_semantics",
+            "mkcol_creation_and_access",
             policy=ICALDAV_SERVER_POLICY,
             operation={"kind": "create", "expect_ordinary_collection": True},
             response={
@@ -67,7 +67,7 @@ async def test_i_mkcol_001_create_and_already_mapped(bridge: CalDavWireBridge) -
     dup = await bridge.request("MKCOL", "/folder/")
     assert (
         evaluate_raw(
-            "mkcol_semantics",
+            "mkcol_creation_and_access",
             policy=ICALDAV_SERVER_POLICY,
             operation={"kind": "already_mapped"},
             response={
@@ -79,11 +79,11 @@ async def test_i_mkcol_001_create_and_already_mapped(bridge: CalDavWireBridge) -
     )
 
 
-@pytest.mark.spec_invariant("I-MKCOL-001")
-async def test_i_mkcol_001_missing_ancestor_nested_and_body(
+@pytest.mark.spec_invariant("I-MKCOL-002")
+async def test_i_mkcol_002_missing_ancestor_nested_and_body(
     bridge: CalDavWireBridge,
 ) -> None:
-    """I-MKCOL-001: missing ancestor -> 409, nested -> 403, non-empty body -> 415."""
+    """I-MKCOL-002: missing ancestor -> 409, nested -> 403, non-empty body -> 415."""
     conflict = await bridge.request("MKCOL", "/missing/child/")
     # Probe without trailing slash because resource PROPFIND is routed without one.
     child_probe = await bridge.request(
@@ -96,7 +96,7 @@ async def test_i_mkcol_001_missing_ancestor_nested_and_body(
     ancestor_after = await bridge.request("MKCOL", "/missing/")
     assert (
         evaluate_raw(
-            "mkcol_semantics",
+            "mkcol_ancestors_and_body_validation",
             policy=ICALDAV_SERVER_POLICY,
             operation={"kind": "missing_ancestor"},
             response={
@@ -122,7 +122,7 @@ async def test_i_mkcol_001_missing_ancestor_nested_and_body(
     _, cal_members = await _propfind_resourcetype(bridge, "/cal/")
     assert (
         evaluate_raw(
-            "mkcol_semantics",
+            "mkcol_ancestors_and_body_validation",
             policy=ICALDAV_SERVER_POLICY,
             operation={"kind": "nested_collection"},
             response={
@@ -143,7 +143,7 @@ async def test_i_mkcol_001_missing_ancestor_nested_and_body(
     body_after = await bridge.request("MKCOL", "/with-body/")
     assert (
         evaluate_raw(
-            "mkcol_semantics",
+            "mkcol_ancestors_and_body_validation",
             policy=ICALDAV_SERVER_POLICY,
             operation={"kind": "non_empty_body"},
             response={
@@ -169,7 +169,7 @@ async def test_i_mkcol_001_requires_bind_privilege(
     )
     assert (
         evaluate_raw(
-            "mkcol_semantics",
+            "mkcol_creation_and_access",
             policy=ICALDAV_SERVER_POLICY,
             operation={"kind": "denied"},
             response={

@@ -315,7 +315,7 @@ sections:
         summary: "Must parse <CALDAV:free-busy-query> REPORT and calculate VFREEBUSY components."
         status: "implemented"
         maturity: "production_grade"
-        invariants: ["I-FREEBUSY-001", "I-ACL-004"]
+        invariants: ["I-FREEBUSY-001", "I-FREEBUSY-002", "I-ACL-004"]
         details: "parse_free_busy_query, evaluate_free_busy_query, and evaluate_free_busy_collections compute coalesced VFREEBUSY rollups from VEVENT/VFREEBUSY resources using per-collection calendar-timezone across calendar collections, ordinary MKCOL collections, `/principals/`, and root `/` (Depth:infinity rollup), with §7.10 404 opacity on collections, principals, and calendar object resources (403 on authorized leaf resources, 403 <D:supported-report/> on authorized principal resources)."
 
   - id: "9.8"

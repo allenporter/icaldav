@@ -1,4 +1,4 @@
-"""Live wire compliance suite for `I-FREEBUSY-001` (RFC 4791 §7.10, §9.9, §9.11, §5.2.2)."""
+"""Live wire compliance suite for `I-FREEBUSY-001` and `I-FREEBUSY-002` (RFC 4791 §7.10, §9.9, §9.11, §5.2.2)."""
 
 from __future__ import annotations
 
@@ -92,7 +92,7 @@ def _eval_rollup(
     query_end: str = _Q_END,
 ) -> list[str]:
     return evaluate_raw(
-        "free_busy_query_semantics",
+        "free_busy_query_rollup_and_bounds",
         policy=ICALDAV_SERVER_POLICY,
         operation={
             "kind": "rollup",
@@ -384,11 +384,11 @@ async def test_i_freebusy_001_floating_date_embedded_vtimezone_and_dst(
     )
 
 
-@pytest.mark.spec_invariant("I-FREEBUSY-001")
-async def test_i_freebusy_001_resource_403_principal_and_unmapped_404(
+@pytest.mark.spec_invariant("I-FREEBUSY-002")
+async def test_i_freebusy_002_resource_403_principal_and_unmapped_404(
     bridge: CalDavWireBridge,
 ) -> None:
-    """I-FREEBUSY-001: authorized leaf .ics returns 403; principal is rejected; unmapped URLs return 404."""
+    """I-FREEBUSY-002: authorized leaf .ics returns 403; principal is rejected; unmapped URLs return 404."""
     assert (await bridge.request("MKCALENDAR", "/cal/")).status == 201
     ev = (
         b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Spec//EN\r\nBEGIN:VEVENT\r\n"
@@ -400,7 +400,7 @@ async def test_i_freebusy_001_resource_403_principal_and_unmapped_404(
     leaf_resp = await _run_fb(bridge, "/cal/ev.ics", depth="0")
     assert (
         evaluate_raw(
-            "free_busy_query_semantics",
+            "free_busy_query_targets_and_errors",
             policy=ICALDAV_SERVER_POLICY,
             operation={"kind": "resource_forbidden"},
             response={"status": leaf_resp.status},
@@ -417,7 +417,7 @@ async def test_i_freebusy_001_resource_403_principal_and_unmapped_404(
     assert missing_col.status == 404
 
 
-@pytest.mark.spec_invariant("I-FREEBUSY-001")
+@pytest.mark.spec_invariant("I-FREEBUSY-002")
 @pytest.mark.parametrize(
     ("body", "depth"),
     [
@@ -464,12 +464,12 @@ async def test_i_freebusy_001_resource_403_principal_and_unmapped_404(
 async def test_i_freebusy_001_invalid_requests_rejected_400(
     bridge: CalDavWireBridge, body: bytes, depth: str
 ) -> None:
-    """I-FREEBUSY-001: malformed free-busy-query bodies and invalid Depth return 400."""
+    """I-FREEBUSY-002: malformed free-busy-query bodies and invalid Depth return 400."""
     assert (await bridge.request("MKCALENDAR", "/cal/")).status == 201
     resp = await _run_fb(bridge, "/cal/", depth=depth, body=body)
     assert (
         evaluate_raw(
-            "free_busy_query_semantics",
+            "free_busy_query_targets_and_errors",
             policy=ICALDAV_SERVER_POLICY,
             operation={"kind": "invalid_request"},
             response={"status": resp.status},
@@ -494,7 +494,7 @@ async def test_i_freebusy_001_open_ended_time_range(
     resp = await _run_fb(bridge, "/cal/", depth="1", body=_fb_query_xml(start, end))
     assert (
         evaluate_raw(
-            "free_busy_query_semantics",
+            "free_busy_query_rollup_and_bounds",
             policy=ICALDAV_SERVER_POLICY,
             operation={"kind": "open_time_range"},
             response={
@@ -522,7 +522,7 @@ async def test_i_freebusy_001_excessive_range_returns_507(
     )
     assert (
         evaluate_raw(
-            "free_busy_query_semantics",
+            "free_busy_query_rollup_and_bounds",
             policy=ICALDAV_SERVER_POLICY,
             operation={"kind": "limit_exceeded"},
             response={
@@ -534,7 +534,7 @@ async def test_i_freebusy_001_excessive_range_returns_507(
     )
 
 
-@pytest.mark.spec_invariant("I-FREEBUSY-001")
+@pytest.mark.spec_invariant("I-FREEBUSY-001", "I-FREEBUSY-002")
 async def test_i_freebusy_001_acl_roles_and_member_filtering(
     multi_user_bridge: CalDavWireBridge,
 ) -> None:
@@ -563,7 +563,7 @@ async def test_i_freebusy_001_acl_roles_and_member_filtering(
         denied = await _run_fb(multi_user_bridge, "/cal/", depth="1", headers=caller)
         assert (
             evaluate_raw(
-                "free_busy_query_semantics",
+                "free_busy_query_targets_and_errors",
                 policy=ICALDAV_SERVER_POLICY,
                 operation={"kind": "denied_opacity"},
                 response={"status": denied.status},
@@ -659,7 +659,7 @@ async def test_i_freebusy_001_root_collection_returns_empty_vfreebusy_at_depth_0
     assert _eval_rollup(await _run_fb(bridge, "/", depth="0"), []) == []
 
 
-@pytest.mark.spec_invariant("I-FREEBUSY-001")
+@pytest.mark.spec_invariant("I-FREEBUSY-001", "I-FREEBUSY-002")
 async def test_i_freebusy_001_root_depth_infinity_rollup_and_acl_opacity(
     multi_user_bridge: CalDavWireBridge,
 ) -> None:
@@ -715,7 +715,7 @@ async def test_i_freebusy_001_root_depth_infinity_rollup_and_acl_opacity(
         denied = await _run_fb(multi_user_bridge, path, depth="infinity", headers=bob)
         assert (
             evaluate_raw(
-                "free_busy_query_semantics",
+                "free_busy_query_targets_and_errors",
                 policy=ICALDAV_SERVER_POLICY,
                 operation={"kind": "denied_opacity"},
                 response={"status": denied.status},
@@ -790,8 +790,8 @@ async def test_i_freebusy_001_root_depth_infinity_rollup_and_acl_opacity(
     )
 
 
-@pytest.mark.spec_invariant("I-FREEBUSY-001")
-async def test_i_freebusy_001_unauthorized_leaf_resource_returns_404_opacity(
+@pytest.mark.spec_invariant("I-FREEBUSY-002")
+async def test_i_freebusy_002_unauthorized_leaf_resource_returns_404_opacity(
     multi_user_bridge: CalDavWireBridge,
 ) -> None:
     """I-FREEBUSY-001: unauthorized free-busy-query on existing leaf .ics MUST return 404, not 403."""
@@ -810,7 +810,7 @@ async def test_i_freebusy_001_unauthorized_leaf_resource_returns_404_opacity(
     resp = await _run_fb(multi_user_bridge, "/cal/secret.ics", depth="0", headers=bob)
     assert (
         evaluate_raw(
-            "free_busy_query_semantics",
+            "free_busy_query_targets_and_errors",
             policy=ICALDAV_SERVER_POLICY,
             operation={"kind": "denied_opacity"},
             response={"status": resp.status},

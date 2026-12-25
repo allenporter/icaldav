@@ -1,4 +1,4 @@
-"""Clean-room CalDAV `CALDAV:free-busy-query` REPORT predicates (`I-FREEBUSY-001`)."""
+"""Clean-room CalDAV `CALDAV:free-busy-query` REPORT predicates (`I-FREEBUSY-001`, `I-FREEBUSY-002`)."""
 
 from __future__ import annotations
 
@@ -360,15 +360,13 @@ def _check_error_kind(kind: str, resp: dict[str, Any]) -> list[str]:
                 f"RFC 4791 §7.10/§9.9: invalid free-busy-query request must return 400, got {status!r}"
             ]
         )
-    if kind == "limit_exceeded":
-        return _check_limit_postcondition(resp, "RFC 4791 §7.10 limit-exceeded")
-    return [f"Unknown free_busy_query_semantics operation kind: {kind!r}"]
+    return [f"Unknown free_busy_query_targets_and_errors operation kind: {kind!r}"]
 
 
-def check_free_busy_query_semantics(
+def check_free_busy_query_rollup_and_bounds(
     example: InvariantExample, policy: PolicyConfig
 ) -> list[str]:
-    """I-FREEBUSY-001: RFC 4791 §7.10/§9.9/§9.11/§5.2.2 free-busy-query semantics."""
+    """I-FREEBUSY-001: RFC 4791 §7.10/§9.9/§9.11/§5.2.2 VFREEBUSY rollup and bounds."""
     op = example.operation or {}
     resp = example.response or {}
     kind = str(op.get("kind", ""))
@@ -376,9 +374,21 @@ def check_free_busy_query_semantics(
         return _check_rollup(resp, op, policy)
     if kind == "open_time_range":
         return _check_open_time_range(resp, op, policy)
-    return _check_error_kind(kind, resp)
+    if kind == "limit_exceeded":
+        return _check_limit_postcondition(resp, "RFC 4791 §7.10 limit-exceeded")
+    return [f"Unknown free_busy_query_rollup_and_bounds operation kind: {kind!r}"]
+
+
+def check_free_busy_query_targets_and_errors(
+    example: InvariantExample, _policy: PolicyConfig
+) -> list[str]:
+    """I-FREEBUSY-002: RFC 4791 §7.10 target restrictions, opacity, and request validation."""
+    op = example.operation or {}
+    resp = example.response or {}
+    return _check_error_kind(str(op.get("kind", "")), resp)
 
 
 FREEBUSY_PREDICATES: dict[str, InvariantPredicate] = {
-    "free_busy_query_semantics": check_free_busy_query_semantics,
+    "free_busy_query_rollup_and_bounds": check_free_busy_query_rollup_and_bounds,
+    "free_busy_query_targets_and_errors": check_free_busy_query_targets_and_errors,
 }
