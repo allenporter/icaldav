@@ -8,7 +8,7 @@ RFC References:
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Collection, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from datetime import UTC, tzinfo
 
 from icaldav.engine.filter import (
@@ -27,20 +27,53 @@ from icaldav.engine.models import (
     CalendarMultigetQuery,
     CalendarQuery,
     FreeBusyQuery,
+    PropertyValue,
     ReportMultiStatus,
     ReportResource,
+    ResourceTarget,
     SyncCollectionQuery,
+    WebDavMultiStatus,
+)
+from icaldav.engine.properties import (
+    evaluate_resource_properties,
+    load_calendar_resource_target,
+    required_privilege_for_prop,
+    resolve_caller_principal,
 )
 from icaldav.engine.validation import parse_calendar_timezone
 from icaldav.store.types import (
     CalendarResource,
     CollectionPath,
     LocalStore,
+    PrincipalStore,
     PropertyTag,
     ResourcePath,
 )
 from icaldav.xml.codec import extract_plain_text_property_value
-from icaldav.xml.namespaces import CALDAV, DAV, CalDavProp, DavProp
+from icaldav.xml.namespaces import CALDAV, DAV, CalDavProp, DavPrivilege, DavProp
+
+_GETETAG_TAG = PropertyTag(DAV, DavProp.GETETAG)
+_CALENDAR_DATA_TAG = PropertyTag(CALDAV, CalDavProp.CALENDAR_DATA)
+_LOCKDISCOVERY_TAG = PropertyTag(DAV, DavProp.LOCKDISCOVERY)
+_READ_PRIV = PropertyTag(DAV, DavPrivilege.READ)
+_FAST_REPORT_PROPS = frozenset({_GETETAG_TAG, _CALENDAR_DATA_TAG})
+
+
+def calendar_query_props(props: Sequence[PropertyTag]) -> tuple[PropertyTag, ...]:
+    """Return deduplicated requested properties, defaulting to `DAV:getetag` when omitted."""
+    return tuple(dict.fromkeys(props)) if props else (_GETETAG_TAG,)
+
+
+def calendar_query_metadata_flags(
+    requested_props: Sequence[PropertyTag],
+) -> tuple[bool, bool, bool]:
+    """Return `(include_props, include_acl, include_locks)` store reads needed for `requested_props`."""
+    include_props = any(tag not in _FAST_REPORT_PROPS for tag in requested_props)
+    include_acl = any(
+        required_privilege_for_prop(tag) != _READ_PRIV for tag in requested_props
+    )
+    include_locks = _LOCKDISCOVERY_TAG in requested_props
+    return include_props, include_acl, include_locks
 
 
 async def _resolve_collection_default_tz(
@@ -89,15 +122,10 @@ def _match_calendar_resources(
     resources: Sequence[CalendarResource],
     comp_filter: CompFilter,
     default_tz: tzinfo,
-    include_data: bool,
-) -> list[ReportResource]:
+) -> list[CalendarResource]:
     """Filter calendar resources synchronously for offloading to a worker thread."""
     return [
-        ReportResource(
-            href=resource.href,
-            etag=resource.etag,
-            ics_data=resource.ics_data if include_data else None,
-        )
+        resource
         for resource in resources
         if matches_comp_filter(resource.ics_data, comp_filter, default_tz=default_tz)
     ]
@@ -105,15 +133,23 @@ def _match_calendar_resources(
 
 async def evaluate_calendar_query(
     store: LocalStore,
+    principal_store: PrincipalStore,
     collection: CollectionPath,
     query: CalendarQuery,
     *,
     depth: str,
+    user_id: str | None = None,
+    owner_href: str | None = None,
     allowed_hrefs: Collection[str] | None = None,
     resources: Sequence[CalendarResource] | None = None,
+    resource_targets: Mapping[str, ResourceTarget] | None = None,
     default_tz: tzinfo | None = None,
-) -> ReportMultiStatus:
-    """Evaluate a calendar-query component filter tree against collection resources."""
+) -> WebDavMultiStatus:
+    """Evaluate a calendar-query component filter tree and project requested WebDAV properties.
+
+    When `resource_targets` is provided, it must contain an entry for every matched
+    resource's `href` and is used authoritatively without extra store metadata reads.
+    """
     validate_comp_filter(query.comp_filter)
     # Validate request-scoped <CALDAV:timezone> before the Depth: 0 early return (§7.8).
     resolved_tz = (
@@ -126,7 +162,7 @@ async def evaluate_calendar_query(
         )
     )
     if depth == "0":
-        return ReportMultiStatus(responses=[])
+        return WebDavMultiStatus(responses=[])
 
     all_resources = (
         await store.get_resources(collection) if resources is None else resources
@@ -136,11 +172,6 @@ async def evaluate_calendar_query(
     if resolved_tz is None:
         resolved_tz = await _resolve_collection_default_tz(store, collection)
 
-    include_etag = (
-        PropertyTag(DAV, DavProp.GETETAG) in query.props if query.props else True
-    )
-    include_data = PropertyTag(CALDAV, CalDavProp.CALENDAR_DATA) in query.props
-
     resource_snapshot = list(all_resources)
     matched = (
         await asyncio.to_thread(
@@ -148,12 +179,48 @@ async def evaluate_calendar_query(
             resource_snapshot,
             query.comp_filter,
             resolved_tz,
-            include_data,
         )
         if resource_snapshot
         else []
     )
-    return ReportMultiStatus(responses=matched, include_etag=include_etag)
+    if not matched:
+        return WebDavMultiStatus(responses=[])
+
+    requested_props = calendar_query_props(query.props)
+    include_data = _CALENDAR_DATA_TAG in requested_props
+    include_props, include_acl, include_locks = calendar_query_metadata_flags(
+        requested_props
+    )
+    needs_metadata = include_props or include_acl or include_locks
+    caller = None
+    if resource_targets is None and needs_metadata:
+        caller_known, caller = await resolve_caller_principal(principal_store, user_id)
+        if not caller_known:
+            raise PermissionError(f"Unknown principal: {user_id!r}")
+    responses = []
+    for res in matched:
+        target = (
+            resource_targets[res.href]
+            if resource_targets is not None
+            else await load_calendar_resource_target(
+                store,
+                res,
+                caller=caller,
+                owner_href=owner_href,
+                include_props=include_props,
+                include_acl=include_acl,
+                include_locks=include_locks,
+            )
+        )
+        # Omit CALDAV:calendar-data from PROPERTY_SPECS to avoid allprop/propname exposure;
+        # override here so dead properties cannot shadow it in calendar-query.
+        overrides: dict[PropertyTag, PropertyValue] | None = (
+            {_CALENDAR_DATA_TAG: res.ics_data} if include_data else None
+        )
+        responses.append(
+            evaluate_resource_properties(target, requested_props, overrides=overrides)
+        )
+    return WebDavMultiStatus(responses=responses)
 
 
 async def evaluate_free_busy_query(

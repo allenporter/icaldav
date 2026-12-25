@@ -482,7 +482,7 @@ def _resolve_all_props(
     return ok_props, forbidden_props, err_props
 
 
-def _required_privilege_for_prop(tag: PropertyTag) -> PropertyTag:
+def required_privilege_for_prop(tag: PropertyTag) -> PropertyTag:
     """Return the RFC 3744 Appendix B privilege required to read `tag`."""
     spec = PROPERTY_SPECS.get(tag)
     return spec.read_privilege if spec is not None else _READ_PRIV
@@ -496,7 +496,7 @@ def required_privileges_for_props(
         return (_READ_PRIV,)
     required: list[PropertyTag] = []
     for tag in requested_props:
-        priv = _required_privilege_for_prop(tag)
+        priv = required_privilege_for_prop(tag)
         if priv not in required:
             required.append(priv)
     return tuple(required)
@@ -578,7 +578,63 @@ def _evaluate_target(
     return WebDavResourceStatus(href=ctx.href, propstats=blocks)
 
 
-async def _resolve_caller_principal(
+def evaluate_resource_properties(
+    ctx: ResourceTarget,
+    requested_props: Sequence[PropertyTag],
+    *,
+    overrides: Mapping[PropertyTag, PropertyValue] | None = None,
+) -> WebDavResourceStatus:
+    """Evaluate deduplicated explicit properties on `ctx`, preferring `overrides` over live/dead lookups."""
+    ok_props: dict[PropertyTag, PropertyValue] = {}
+    err_props: dict[PropertyTag, PropertyValue | None] = {}
+    for tag in dict.fromkeys(requested_props):
+        if overrides is not None and tag in overrides:
+            ok_props[tag] = overrides[tag]
+            continue
+        val = _resolve_single_prop(ctx, tag)
+        if val is not None:
+            ok_props[tag] = val
+        else:
+            err_props[tag] = None
+
+    blocks: list[PropstatBlock] = []
+    if ok_props:
+        blocks.append(PropstatBlock(status_code=200, properties=ok_props))
+    if err_props:
+        blocks.append(PropstatBlock(status_code=404, properties=err_props))
+    return WebDavResourceStatus(href=ctx.href, propstats=blocks)
+
+
+async def load_calendar_resource_target(
+    store: LocalStore,
+    res: CalendarResource,
+    *,
+    caller: PrincipalInfo | None,
+    owner_href: str | None,
+    include_props: bool,
+    include_acl: bool,
+    include_locks: bool,
+) -> ResourceTarget:
+    """Load requested store metadata for a calendar object resource into a ResourceTarget."""
+    custom_props = await store.get_properties(res.path) if include_props else None
+    acl = _parse_acl(await store.get_acl(res.path)) if include_acl else None
+    active_locks = (
+        tuple(await store.get_locks_in_scope(res.path)) if include_locks else ()
+    )
+    return ResourceTarget(
+        href=res.href,
+        kind=ResourceKind.RESOURCE,
+        principal=caller,
+        etag=res.etag,
+        last_modified=res.last_modified,
+        custom_properties=custom_props,
+        acl=acl,
+        owner_href=owner_href,
+        active_locks=active_locks,
+    )
+
+
+async def resolve_caller_principal(
     principal_store: PrincipalStore, user_id: str | None
 ) -> tuple[bool, PrincipalInfo | None]:
     """Return `(is_known, principal)` without downgrading unregistered users to anonymous."""
@@ -594,7 +650,7 @@ async def _safe_get_principal(
     principal_store: PrincipalStore, user_id: str | None
 ) -> PrincipalInfo | None:
     """Look up `user_id` in `principal_store`, returning None if unauthenticated or unregistered."""
-    _, principal = await _resolve_caller_principal(principal_store, user_id)
+    _, principal = await resolve_caller_principal(principal_store, user_id)
     return principal
 
 
@@ -851,7 +907,7 @@ async def evaluate_propfind(
     collections: Sequence[CollectionPath] | None = None,
 ) -> WebDavMultiStatus:
     """Perform a logical WebDAV PROPFIND query against the storage layer."""
-    caller_known, principal = await _resolve_caller_principal(
+    caller_known, principal = await resolve_caller_principal(
         principal_store, query.user_id
     )
     req = query.request
@@ -859,7 +915,7 @@ async def evaluate_propfind(
         req.mode == PropfindMode.PROP and _LOCKDISCOVERY_TAG in req.props
     )
     include_acl = req.mode == PropfindMode.PROPNAME or any(
-        _required_privilege_for_prop(tag) != _READ_PRIV for tag in req.props
+        required_privilege_for_prop(tag) != _READ_PRIV for tag in req.props
     )
     ctx = await _build_target_context(
         store,
@@ -899,23 +955,14 @@ async def evaluate_propfind(
         for res in child_list:
             if allowed_child_hrefs is not None and res.href not in allowed_child_hrefs:
                 continue
-            child_props = await store.get_properties(res.path)
-            child_acl = (
-                _parse_acl(await store.get_acl(res.path)) if include_acl else None
-            )
-            child_locks = (
-                tuple(await store.get_locks_in_scope(res.path)) if include_locks else ()
-            )
-            child_ctx = ResourceTarget(
-                href=res.href,
-                kind=ResourceKind.RESOURCE,
-                principal=principal,
-                etag=res.etag,
-                last_modified=res.last_modified,
-                custom_properties=child_props,
-                acl=child_acl,
+            child_ctx = await load_calendar_resource_target(
+                store,
+                res,
+                caller=principal,
                 owner_href=owner_href,
-                active_locks=child_locks,
+                include_props=True,
+                include_acl=include_acl,
+                include_locks=include_locks,
             )
             responses.append(
                 _evaluate_target(child_ctx, req, caller_known=caller_known)
@@ -1142,7 +1189,7 @@ def _partition_specs_by_privilege(
     permitted: list[PropertyExpandSpec] = []
     forbidden: dict[PropertyTag, PropertyValue | None] = {}
     for spec in specs:
-        if _required_privilege_for_prop(spec.tag) in granted:
+        if required_privilege_for_prop(spec.tag) in granted:
             permitted.append(spec)
         else:
             forbidden[spec.tag] = None
@@ -1292,7 +1339,7 @@ async def evaluate_expand_property(
     resources: Sequence[CalendarResource] | None = None,
 ) -> WebDavMultiStatus:
     """Evaluate an RFC 3253 §3.8 `DAV:expand-property` REPORT with per-target ACL checks."""
-    caller_known, caller = await _resolve_caller_principal(
+    caller_known, caller = await resolve_caller_principal(
         principal_store, query.user_id
     )
     canonical_href = _canonicalize_local_path(query.href)

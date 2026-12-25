@@ -1276,3 +1276,231 @@ async def test_report_calendar_query_timezone_override_and_errors() -> None:
         bob_root = ET.fromstring(await bob_resp.read())
         assert bob_root.find(qname(DAV, "need-privileges")) is not None
         assert bob_root.find(qname(CALDAV, "valid-calendar-data")) is None
+
+
+async def test_report_calendar_query_props_and_404_propstat() -> None:
+    """calendar-query evaluates arbitrary live/dead WebDAV properties and emits 404 propstats."""
+    store = MemoryStore()
+    app = create_app(store, default_user="user")
+    ics = (
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:p-1\r\n"
+        "DTSTART:20260715T100000Z\r\nDTEND:20260715T110000Z\r\n"
+        "SUMMARY:Props Event\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+    )
+    proppatch = (
+        b'<D:propertyupdate xmlns:D="DAV:" xmlns:X="urn:example">'
+        b"<D:set><D:prop><X:custom>hello</X:custom></D:prop></D:set>"
+        b"</D:propertyupdate>"
+    )
+    query_mixed = (
+        b'<C:calendar-query xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav" xmlns:X="urn:example">'
+        b"<D:prop><D:getetag/><C:calendar-data/><D:getlastmodified/><D:resourcetype/>"
+        b"<X:custom/><D:displayname/><X:missing/></D:prop>"
+        b'<C:filter><C:comp-filter name="VCALENDAR"><C:comp-filter name="VEVENT"/></C:comp-filter></C:filter>'
+        b"</C:calendar-query>"
+    )
+    query_only_missing = (
+        b'<C:calendar-query xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav" xmlns:X="urn:example">'
+        b"<D:prop><X:missing/></D:prop>"
+        b'<C:filter><C:comp-filter name="VCALENDAR"><C:comp-filter name="VEVENT"/></C:comp-filter></C:filter>'
+        b"</C:calendar-query>"
+    )
+    async with TestClient(TestServer(app)) as client:
+        assert (await client.request("MKCALENDAR", "/props/")).status == 201
+        assert (
+            await client.put(
+                "/props/ev.ics", data=ics, headers={"Content-Type": "text/calendar"}
+            )
+        ).status == 201
+        assert (
+            await client.request("PROPPATCH", "/props/ev.ics", data=proppatch)
+        ).status == 207
+
+        resp = await client.request(
+            "REPORT", "/props/", data=query_mixed, headers={"Depth": "1"}
+        )
+        assert resp.status == 207
+        root = ET.fromstring(await resp.read())
+        by_status: dict[str | None, dict[str, str]] = {}
+        for ps in root.findall(f".//{qname(DAV, 'propstat')}"):
+            status = ps.findtext(qname(DAV, "status"))
+            assert status not in by_status, f"Duplicate propstat status {status!r}"
+            props_map: dict[str, str] = {}
+            for el in ps.findall(f"{qname(DAV, 'prop')}/*"):
+                assert el.tag not in props_map, f"Duplicate prop {el.tag!r}"
+                props_map[el.tag] = el.text or ""
+            by_status[status] = props_map
+        assert set(by_status) == {"HTTP/1.1 200 OK", "HTTP/1.1 404 Not Found"}
+        assert by_status["HTTP/1.1 200 OK"]["{urn:example}custom"] == "hello"
+        assert "UID:p-1" in by_status["HTTP/1.1 200 OK"][qname(CALDAV, "calendar-data")]
+        assert qname(DAV, "getetag") in by_status["HTTP/1.1 200 OK"]
+        assert by_status["HTTP/1.1 200 OK"][qname(DAV, "getlastmodified")]
+        assert qname(DAV, "resourcetype") in by_status["HTTP/1.1 200 OK"]
+        assert set(by_status["HTTP/1.1 404 Not Found"]) == {
+            qname(DAV, "displayname"),
+            "{urn:example}missing",
+        }
+
+        missing_resp = await client.request(
+            "REPORT", "/props/", data=query_only_missing, headers={"Depth": "1"}
+        )
+        assert missing_resp.status == 207
+        missing_root = ET.fromstring(await missing_resp.read())
+        statuses = [
+            ps.findtext(qname(DAV, "status"))
+            for ps in missing_root.findall(f".//{qname(DAV, 'propstat')}")
+        ]
+        assert statuses == ["HTTP/1.1 404 Not Found"]
+
+
+@pytest.mark.parametrize(
+    "filter_xml",
+    [
+        b'<C:comp-filter name="VEVENT"/>',
+        b'<C:comp-filter name="VCALENDAR"><C:comp-filter name="VTODO"><C:comp-filter name="VEVENT"/></C:comp-filter></C:comp-filter>',
+        b'<C:comp-filter name="VCALENDAR"><C:comp-filter name="VEVENT"><C:prop-filter name="SUMMARY"><C:time-range start="20260701T000000Z" end="20260801T000000Z"/></C:prop-filter></C:comp-filter></C:comp-filter>',
+    ],
+    ids=["non-vcalendar-root", "vevent-in-vtodo", "time-range-on-summary"],
+)
+async def test_report_calendar_query_valid_filter_errors_and_404_precedence(
+    filter_xml: bytes,
+) -> None:
+    """Invalid nesting, non-VCALENDAR roots, and non-date time-ranges return 403 <C:valid-filter/> after 404."""
+    store = MemoryStore()
+    await store.create_collection("/work")
+    app = create_app(store, default_user="user")
+    body = (
+        b'<C:calendar-query xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">'
+        b"<D:prop><D:getetag/></D:prop>"
+        b"<C:filter>" + filter_xml + b"</C:filter></C:calendar-query>"
+    )
+    async with TestClient(TestServer(app)) as client:
+        resp = await client.request(
+            "REPORT", "/work/", data=body, headers={"Depth": "1"}
+        )
+        assert resp.status == 403
+        root = ET.fromstring(await resp.read())
+        assert root.tag == qname(DAV, "error")
+        assert root.find(qname(CALDAV, "valid-filter")) is not None
+
+        missing = await client.request(
+            "REPORT", "/missing/", data=body, headers={"Depth": "1"}
+        )
+        assert missing.status == 404
+
+
+async def test_report_calendar_query_prop_privilege_enforcement() -> None:
+    """Requesting DAV:acl requires both DAV:read and DAV:read-acl on collection and children."""
+    app = _create_alice_bob_app()
+    alice = {"Authorization": "Bearer tok-alice"}
+    bob = {"Authorization": "Bearer tok-bob", "Depth": "1"}
+    ics_pub = (
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:pub\r\n"
+        "SUMMARY:Public\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+    )
+    ics_priv = (
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:priv\r\n"
+        "SUMMARY:Secret\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+    )
+    acl_read_only = (
+        b'<D:acl xmlns:D="DAV:">'
+        b"<D:ace><D:principal><D:href>/principals/alice/</D:href></D:principal><D:grant><D:privilege><D:all/></D:privilege></D:grant></D:ace>"
+        b"<D:ace><D:principal><D:href>/principals/bob/</D:href></D:principal><D:grant><D:privilege><D:read/></D:privilege></D:grant></D:ace>"
+        b"</D:acl>"
+    )
+    acl_read_acl_only = (
+        b'<D:acl xmlns:D="DAV:">'
+        b"<D:ace><D:principal><D:href>/principals/alice/</D:href></D:principal><D:grant><D:privilege><D:all/></D:privilege></D:grant></D:ace>"
+        b"<D:ace><D:principal><D:href>/principals/bob/</D:href></D:principal><D:grant><D:privilege><D:read-acl/></D:privilege></D:grant></D:ace>"
+        b"</D:acl>"
+    )
+    acl_both = (
+        b'<D:acl xmlns:D="DAV:">'
+        b"<D:ace><D:principal><D:href>/principals/alice/</D:href></D:principal><D:grant><D:privilege><D:all/></D:privilege></D:grant></D:ace>"
+        b"<D:ace><D:principal><D:href>/principals/bob/</D:href></D:principal><D:grant><D:privilege><D:read/></D:privilege><D:privilege><D:read-acl/></D:privilege></D:grant></D:ace>"
+        b"</D:acl>"
+    )
+    query_acl = (
+        b'<C:calendar-query xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">'
+        b"<D:prop><D:acl/></D:prop>"
+        b'<C:filter><C:comp-filter name="VCALENDAR"><C:comp-filter name="VEVENT">'
+        b'<C:prop-filter name="SUMMARY"><C:text-match>Secret</C:text-match></C:prop-filter>'
+        b"</C:comp-filter></C:comp-filter></C:filter></C:calendar-query>"
+    )
+    query_all_acl = (
+        b'<C:calendar-query xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">'
+        b"<D:prop><D:acl/></D:prop>"
+        b'<C:filter><C:comp-filter name="VCALENDAR"/></C:filter></C:calendar-query>'
+    )
+    async with TestClient(TestServer(app)) as client:
+        assert (
+            await client.request("MKCALENDAR", "/cal/", headers=alice)
+        ).status == 201
+        assert (
+            await client.put(
+                "/cal/pub.ics",
+                data=ics_pub,
+                headers={**alice, "Content-Type": "text/calendar"},
+            )
+        ).status == 201
+        assert (
+            await client.put(
+                "/cal/priv.ics",
+                data=ics_priv,
+                headers={**alice, "Content-Type": "text/calendar"},
+            )
+        ).status == 201
+
+        # read-only cannot read DAV:acl
+        assert (
+            await client.request("ACL", "/cal/", data=acl_read_only, headers=alice)
+        ).status == 200
+        denied_read = await client.request(
+            "REPORT", "/cal/", data=query_all_acl, headers=bob
+        )
+        assert denied_read.status == 403
+        assert (
+            ET.fromstring(await denied_read.read()).find(
+                f".//{qname(DAV, 'need-privileges')}"
+            )
+            is not None
+        )
+
+        # read-acl without read cannot probe SUMMARY via filter oracle
+        assert (
+            await client.request("ACL", "/cal/", data=acl_read_acl_only, headers=alice)
+        ).status == 200
+        denied_oracle = await client.request(
+            "REPORT", "/cal/", data=query_acl, headers=bob
+        )
+        assert denied_oracle.status == 403
+        assert (
+            ET.fromstring(await denied_oracle.read()).find(
+                f".//{qname(DAV, 'need-privileges')}"
+            )
+            is not None
+        )
+
+        # With both on /cal/ and /cal/pub.ics (but read-only on /cal/priv.ics), only pub.ics is returned
+        assert (
+            await client.request("ACL", "/cal/", data=acl_both, headers=alice)
+        ).status == 200
+        assert (
+            await client.request("ACL", "/cal/pub.ics", data=acl_both, headers=alice)
+        ).status == 200
+        assert (
+            await client.request(
+                "ACL", "/cal/priv.ics", data=acl_read_only, headers=alice
+            )
+        ).status == 200
+        ok_resp = await client.request(
+            "REPORT", "/cal/", data=query_all_acl, headers=bob
+        )
+        assert ok_resp.status == 207
+        hrefs = [
+            el.findtext(qname(DAV, "href"))
+            for el in ET.fromstring(await ok_resp.read()).findall(
+                qname(DAV, "response")
+            )
+        ]
+        assert hrefs == ["/cal/pub.ics"]

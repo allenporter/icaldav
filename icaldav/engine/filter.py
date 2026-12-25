@@ -48,6 +48,20 @@ _MAX_DT = datetime(9999, 12, 31, 23, 59, 59, tzinfo=UTC)
 MAX_EXPANSION_RANGE = timedelta(days=366 * 5)
 """Maximum explicit `[start, end)` span allowed for recurrence expansion."""
 _TIME_RANGE_COMPONENTS = frozenset({"VEVENT", "VTODO", "VJOURNAL"})
+_TIME_RANGE_VALID_COMPONENTS = frozenset(
+    {"VEVENT", "VTODO", "VJOURNAL", "VFREEBUSY", "VALARM"}
+)
+_ALLOWED_SUBCOMPONENTS: dict[str, frozenset[str]] = {
+    "VCALENDAR": frozenset({"VEVENT", "VTODO", "VJOURNAL", "VFREEBUSY", "VTIMEZONE"}),
+    "VEVENT": frozenset({"VALARM"}),
+    "VTODO": frozenset({"VALARM"}),
+    "VJOURNAL": frozenset(),
+    "VFREEBUSY": frozenset(),
+    "VTIMEZONE": frozenset({"STANDARD", "DAYLIGHT"}),
+    "VALARM": frozenset(),
+    "STANDARD": frozenset(),
+    "DAYLIGHT": frozenset(),
+}
 _TIME_RANGE_PROP_FIELDS: dict[str, str] = {
     "COMPLETED": "completed",
     "CREATED": "created",
@@ -374,12 +388,17 @@ def _validate_text_match(tm: TextMatch | None) -> None:
 
 
 def _validate_prop_filter(pf: PropFilter) -> None:
-    """Validate that a PropFilter and its nested ParamFilters use supported targets and collations."""
-    if pf.name.upper().startswith("X-"):
+    """Validate that a PropFilter and its nested ParamFilters use supported targets, valid time-range props, and collations."""
+    prop_name = pf.name.upper()
+    if prop_name.startswith("X-"):
         raise UnsupportedFilterError(
             f"Unsupported non-standard property filter: {pf.name!r}"
         )
     if pf.time_range is not None:
+        if prop_name not in _TIME_RANGE_PROP_FIELDS:
+            raise InvalidFilterError(
+                f"CALDAV:time-range is not valid on property {pf.name!r}"
+            )
         parse_time_range(pf.time_range)
     _validate_text_match(pf.text_match)
     for param_f in pf.param_filters:
@@ -390,31 +409,63 @@ def _validate_prop_filter(pf: PropFilter) -> None:
         _validate_text_match(param_f.text_match)
 
 
+def _validate_comp_position(
+    raw_name: str, comp_name: str, parent_name: str | None
+) -> None:
+    """Validate RFC 4791 §7.7/§7.8/§9.7.1 component name and parent-child nesting."""
+    # Check X-* before hierarchy/time-range rules to preserve RFC 4791 §7.7 precedence.
+    if comp_name.startswith("X-"):
+        raise UnsupportedFilterError(
+            f"Unsupported non-standard component filter: {raw_name!r}"
+        )
+    if parent_name is None:
+        if comp_name != "VCALENDAR":
+            raise InvalidFilterError(
+                f"Top-level CALDAV:comp-filter must target 'VCALENDAR', got {raw_name!r}"
+            )
+    elif comp_name not in _ALLOWED_SUBCOMPONENTS[parent_name]:
+        raise InvalidFilterError(
+            f"CALDAV:comp-filter {raw_name!r} is not allowed inside {parent_name!r}"
+        )
+
+
+def _validate_comp_filter_node(
+    comp_filter: CompFilter,
+    parent_name: str | None,
+    max_span: timedelta | None,
+) -> None:
+    """Recursively validate component hierarchy, targets, collations, and time-ranges."""
+    comp_name = comp_filter.name.upper()
+    _validate_comp_position(comp_filter.name, comp_name, parent_name)
+    if comp_filter.time_range is not None:
+        if comp_name not in _TIME_RANGE_VALID_COMPONENTS:
+            raise InvalidFilterError(
+                f"CALDAV:time-range is not valid on component {comp_filter.name!r}"
+            )
+        parse_time_range(comp_filter.time_range, max_span=max_span)
+    for pf in comp_filter.prop_filters:
+        _validate_prop_filter(pf)
+    for sub in comp_filter.comp_filters:
+        _validate_comp_filter_node(sub, comp_name, max_span)
+
+
 def validate_comp_filter(
     comp_filter: CompFilter,
     *,
     max_span: timedelta | None = MAX_EXPANSION_RANGE,
 ) -> None:
-    """Validate that a CompFilter tree contains no unsupported targets, collations, or invalid/oversized time-ranges.
+    """Validate that a CompFilter tree satisfies RFC 4791 filter validity and support rules.
 
     Raises:
         UnsupportedFilterError: If any component, property, or parameter filter
             references a non-standard `X-*` name (RFC 4791 §7.7).
         UnsupportedCollationError: If any `text-match` specifies an unsupported
             collation (RFC 4791 §7.5).
-        InvalidFilterError: If any `time-range` violates RFC 4791 §9.9.
+        InvalidFilterError: If component nesting, root target, or `time-range`
+            usage/bounds violate RFC 4791 §7.8 / §9.7 / §9.9.
         ExpansionLimitError: If any bounded `comp-filter` `time-range` exceeds `max_span`.
     """
-    if comp_filter.name.upper().startswith("X-"):
-        raise UnsupportedFilterError(
-            f"Unsupported non-standard component filter: {comp_filter.name!r}"
-        )
-    if comp_filter.time_range is not None:
-        parse_time_range(comp_filter.time_range, max_span=max_span)
-    for pf in comp_filter.prop_filters:
-        _validate_prop_filter(pf)
-    for sub in comp_filter.comp_filters:
-        validate_comp_filter(sub, max_span=max_span)
+    _validate_comp_filter_node(comp_filter, None, max_span)
 
 
 def _text_matches(value: str, tm: TextMatch) -> bool:

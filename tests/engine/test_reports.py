@@ -2,6 +2,7 @@
 
 import asyncio
 import threading
+from datetime import UTC
 from unittest.mock import AsyncMock
 
 import pytest
@@ -11,6 +12,8 @@ from icaldav.engine.models import (
     CalendarMultigetQuery,
     CalendarQuery,
     FreeBusyQuery,
+    ResourceKind,
+    ResourceTarget,
     SyncCollectionQuery,
 )
 from icaldav.engine.reports import (
@@ -22,13 +25,14 @@ from icaldav.engine.reports import (
 )
 from icaldav.engine.validation import InvalidCalendarTimezoneError
 from icaldav.store.memory import MemoryStore
+from icaldav.store.principal import InMemoryPrincipalStore
 from icaldav.store.types import (
     CalendarResource,
     CollectionPath,
     PropertyTag,
     ResourcePath,
 )
-from icaldav.xml.namespaces import CALDAV
+from icaldav.xml.namespaces import CALDAV, DAV
 
 SAMPLE_VEVENT = """BEGIN:VCALENDAR
 VERSION:2.0
@@ -82,6 +86,7 @@ async def test_evaluate_sync_collection() -> None:
 async def test_evaluate_calendar_query() -> None:
     """Test calendar-query filtering."""
     store = MemoryStore()
+    p_store = InMemoryPrincipalStore()
     await store.create_collection("/work")
     res = CalendarResource(
         path=ResourcePath.parse("/work/event1.ics"),
@@ -99,10 +104,16 @@ async def test_evaluate_calendar_query() -> None:
         props=[PropertyTag(CALDAV, "calendar-data")],
     )
     result_match = await evaluate_calendar_query(
-        store, CollectionPath("/work"), query_match, depth="1"
+        store, p_store, CollectionPath("/work"), query_match, depth="1"
     )
     assert len(result_match.responses) == 1
-    assert result_match.responses[0].ics_data == SAMPLE_VEVENT
+    assert result_match.responses[0].propstats[0].status_code == 200
+    assert (
+        result_match.responses[0]
+        .propstats[0]
+        .properties[PropertyTag(CALDAV, "calendar-data")]
+        == SAMPLE_VEVENT
+    )
 
     filter_miss = CompFilter(
         name="VCALENDAR",
@@ -113,9 +124,122 @@ async def test_evaluate_calendar_query() -> None:
         props=[PropertyTag(CALDAV, "calendar-data")],
     )
     result_miss = await evaluate_calendar_query(
-        store, CollectionPath("/work"), query_miss, depth="1"
+        store, p_store, CollectionPath("/work"), query_miss, depth="1"
     )
     assert len(result_miss.responses) == 0
+
+
+async def test_evaluate_calendar_query_projects_live_dead_and_missing_props(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """calendar-query returns live/dead props, 404 propstats, deduped tags, and prefers live calendar-data."""
+    store = MemoryStore()
+    p_store = InMemoryPrincipalStore()
+    await store.create_collection("/work")
+    path = ResourcePath.parse("/work/event1.ics")
+    res = CalendarResource(path=path, etag="etag-123", ics_data=SAMPLE_VEVENT)
+    await store.save_resource(res)
+    custom_tag = PropertyTag("urn:example", "color")
+    missing_tag = PropertyTag("urn:example", "missing")
+    cal_data_tag = PropertyTag(CALDAV, "calendar-data")
+    etag_tag = PropertyTag(DAV, "getetag")
+    displayname_tag = PropertyTag(DAV, "displayname")
+    await store.set_properties(
+        path,
+        {custom_tag: "blue", cal_data_tag: "SHADOWED-DEAD-VALUE"},
+    )
+
+    mixed_query = CalendarQuery(
+        comp_filter=CompFilter(
+            name="VCALENDAR", comp_filters=[CompFilter(name="VEVENT")]
+        ),
+        props=[
+            etag_tag,
+            etag_tag,
+            cal_data_tag,
+            custom_tag,
+            displayname_tag,
+            missing_tag,
+            missing_tag,
+        ],
+    )
+    mixed = await evaluate_calendar_query(
+        store, p_store, CollectionPath("/work"), mixed_query, depth="1"
+    )
+    assert len(mixed.responses) == 1
+    blocks = {ps.status_code: ps.properties for ps in mixed.responses[0].propstats}
+    assert list(blocks) == [200, 404]
+    assert list(blocks[200]) == [etag_tag, cal_data_tag, custom_tag]
+    assert blocks[200][etag_tag] == "etag-123"
+    assert blocks[200][cal_data_tag] == SAMPLE_VEVENT
+    assert blocks[200][custom_tag] == "blue"
+    assert list(blocks[404]) == [displayname_tag, missing_tag]
+
+    only_missing = await evaluate_calendar_query(
+        store,
+        p_store,
+        CollectionPath("/work"),
+        CalendarQuery(comp_filter=mixed_query.comp_filter, props=[missing_tag]),
+        depth="1",
+    )
+    assert [ps.status_code for ps in only_missing.responses[0].propstats] == [404]
+
+    get_props = AsyncMock(return_value={})
+    monkeypatch.setattr(store, "get_properties", get_props)
+    snapshot_target = ResourceTarget(
+        href=res.href,
+        kind=ResourceKind.RESOURCE,
+        etag="snap-etag",
+        custom_properties={custom_tag: "green"},
+    )
+    snap_res = await evaluate_calendar_query(
+        store,
+        p_store,
+        CollectionPath("/work"),
+        CalendarQuery(
+            comp_filter=mixed_query.comp_filter,
+            props=[etag_tag, custom_tag],
+        ),
+        depth="1",
+        resources=[res],
+        resource_targets={res.href: snapshot_target},
+        default_tz=UTC,
+    )
+    assert snap_res.responses[0].propstats[0].properties == {
+        etag_tag: "snap-etag",
+        custom_tag: "green",
+    }
+    get_props.assert_not_awaited()
+
+
+async def test_evaluate_calendar_query_rejects_unregistered_principal() -> None:
+    """Direct engine callers passing an unknown user_id fail loudly instead of downgrading to anonymous."""
+    store = MemoryStore()
+    p_store = InMemoryPrincipalStore()
+    await store.create_collection("/work")
+    await store.save_resource(
+        CalendarResource(
+            path=ResourcePath.parse("/work/ev.ics"),
+            etag="e1",
+            ics_data=SAMPLE_VEVENT,
+        )
+    )
+    query = CalendarQuery(
+        comp_filter=CompFilter(
+            name="VCALENDAR", comp_filters=[CompFilter(name="VEVENT")]
+        ),
+        props=[PropertyTag(DAV, "current-user-privilege-set")],
+    )
+    with pytest.raises(PermissionError, match="Unknown principal"):
+        await evaluate_calendar_query(
+            store,
+            p_store,
+            CollectionPath("/work"),
+            query,
+            depth="1",
+            user_id="ghost",
+            default_tz=UTC,
+        )
 
 
 async def test_evaluate_calendar_multiget() -> None:
@@ -200,7 +324,9 @@ async def test_evaluate_reports_offload_work_via_to_thread(
             name="VCALENDAR", comp_filters=[CompFilter(name="VEVENT")]
         )
     )
-    await evaluate_calendar_query(store, CollectionPath("/work"), cal_query, depth="1")
+    await evaluate_calendar_query(
+        store, InMemoryPrincipalStore(), CollectionPath("/work"), cal_query, depth="1"
+    )
     fb_query = FreeBusyQuery(
         time_range=TimeRange(start="20260810T000000Z", end="20260811T000000Z")
     )
@@ -222,6 +348,7 @@ async def test_evaluate_reports_reject_oversized_time_range_before_store_read(
     with pytest.raises(ExpansionLimitError):
         await evaluate_calendar_query(
             store,
+            InMemoryPrincipalStore(),
             CollectionPath("/work"),
             CalendarQuery(
                 comp_filter=CompFilter(
@@ -352,12 +479,21 @@ async def test_evaluate_calendar_query_timezone_override_and_validation(
             )
         ],
     )
+    p_store = InMemoryPrincipalStore()
     fallback_miss = await evaluate_calendar_query(
-        store, CollectionPath("/tz"), CalendarQuery(comp_filter=jst_filter), depth="1"
+        store,
+        p_store,
+        CollectionPath("/tz"),
+        CalendarQuery(comp_filter=jst_filter),
+        depth="1",
     )
     assert fallback_miss.responses == []
     fallback_hit = await evaluate_calendar_query(
-        store, CollectionPath("/tz"), CalendarQuery(comp_filter=est_filter), depth="1"
+        store,
+        p_store,
+        CollectionPath("/tz"),
+        CalendarQuery(comp_filter=est_filter),
+        depth="1",
     )
     assert [r.href for r in fallback_hit.responses] == ["/tz/fl.ics"]
 
@@ -365,6 +501,7 @@ async def test_evaluate_calendar_query_timezone_override_and_validation(
     monkeypatch.setattr(store, "get_properties", get_props)
     override_res = await evaluate_calendar_query(
         store,
+        p_store,
         CollectionPath("/tz"),
         CalendarQuery(comp_filter=jst_filter, timezone=tokyo_vtz),
         depth="1",
@@ -377,6 +514,7 @@ async def test_evaluate_calendar_query_timezone_override_and_validation(
     with pytest.raises(InvalidCalendarTimezoneError):
         await evaluate_calendar_query(
             store,
+            p_store,
             CollectionPath("/tz"),
             CalendarQuery(comp_filter=jst_filter, timezone="NOT-ICALENDAR"),
             depth="0",

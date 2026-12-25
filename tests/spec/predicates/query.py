@@ -1,4 +1,4 @@
-"""CalDAV query and multiget invariant predicates (`I-QUERY-001` .. `I-QUERY-007`)."""
+"""CalDAV query and multiget invariant predicates (`I-QUERY-001` .. `I-QUERY-009`)."""
 
 from __future__ import annotations
 
@@ -560,6 +560,120 @@ def _check_query_calendar_timezone_override(
     return [f"Unknown I-QUERY-007 operation kind: {kind!r}"]
 
 
+def _check_query_calendar_valid_filter_rules(
+    ex: InvariantExample, policy: PolicyConfig
+) -> list[str]:
+    """I-QUERY-008: CALDAV:valid-filter rejects invalid nesting/roots/time-range targets."""
+    op = ex.operation or {}
+    resp = ex.response or {}
+    kind = op.get("kind")
+
+    if kind == "invalid_filter":
+        violations: list[str] = []
+        if resp.get("status") not in policy.caldav_precondition_statuses:
+            violations.append(
+                f"RFC 4791 §7.8: invalid filter must return status in "
+                f"{sorted(policy.caldav_precondition_statuses)}, got {resp.get('status')!r}"
+            )
+        violations.extend(
+            check_dav_error_body(resp.get("body"), _CALDAV_VALID_FILTER_TAG)
+        )
+        return violations
+
+    if kind == "valid_filter":
+        expected = op.get("expected_hrefs")
+        if not isinstance(expected, list) or not all(
+            isinstance(h, str) for h in expected
+        ):
+            return ["operation.expected_hrefs must be list[str]"]
+        return _check_207_href_set(resp, expected, "valid-filter calendar-query")
+
+    return [f"Unknown I-QUERY-008 operation kind: {kind!r}"]
+
+
+def _validate_propstat_maps(
+    entry: dict[str, Any],
+    expected_200: dict[str, Any],
+    expected_404: list[str],
+) -> list[str]:
+    ok_props = entry.get("ok_props")
+    not_found_props = entry.get("not_found_props")
+    if (
+        not isinstance(ok_props, dict)
+        or not isinstance(not_found_props, list)
+        or not all(isinstance(p, str) for p in not_found_props)
+    ):
+        return ["Entry ok_props (dict) and not_found_props (list[str]) required"]
+    violations: list[str] = []
+    duplicate_ok_props = entry.get("duplicate_ok_props", [])
+    if not isinstance(duplicate_ok_props, list) or duplicate_ok_props:
+        violations.append(f"Duplicate 200 props: {duplicate_ok_props!r}")
+    if ok_props != expected_200:
+        violations.append(f"200 OK props {ok_props!r} != expected {expected_200!r}")
+    if len(not_found_props) != len(set(not_found_props)):
+        violations.append(f"Duplicate 404 props: {not_found_props!r}")
+    if set(not_found_props) != set(expected_404):
+        violations.append(
+            f"404 props {sorted(set(not_found_props))!r} != expected {sorted(set(expected_404))!r}"
+        )
+    return violations
+
+
+def _validate_requested_props_entry(
+    entry: object,
+    expected_href: str,
+    expected_200: dict[str, Any],
+    expected_404: list[str],
+) -> list[str]:
+    if not isinstance(entry, dict):
+        return [f"Expected dict entry for {expected_href!r}, got {entry!r}"]
+    violations: list[str] = []
+    if entry.get("href") != expected_href:
+        violations.append(f"Expected href {expected_href!r}, got {entry.get('href')!r}")
+    if entry.get("direct_statuses"):
+        violations.append(
+            f"Unexpected direct DAV:status on matched entry: {entry.get('direct_statuses')!r}"
+        )
+    if entry.get("other_propstat_statuses"):
+        violations.append(
+            f"Unexpected non-200/404 propstat statuses: {entry.get('other_propstat_statuses')!r}"
+        )
+    return violations + _validate_propstat_maps(entry, expected_200, expected_404)
+
+
+def _check_query_calendar_requested_props(
+    ex: InvariantExample, _policy: PolicyConfig
+) -> list[str]:
+    """I-QUERY-009: calendar-query returns requested live/dead props (200) and missing props (404)."""
+    op = ex.operation or {}
+    resp = ex.response or {}
+    expected_href = op.get("expected_href")
+    expected_200 = op.get("expected_200_props")
+    expected_404 = op.get("expected_404_props")
+    entries = resp.get("entries")
+    if (
+        not isinstance(expected_href, str)
+        or not isinstance(expected_200, dict)
+        or not isinstance(expected_404, list)
+        or not all(isinstance(p, str) for p in expected_404)
+        or not isinstance(entries, list)
+    ):
+        return [
+            "operation.expected_href (str), expected_200_props (dict), expected_404_props (list[str]), and response.entries (list) are required"
+        ]
+
+    violations: list[str] = []
+    if resp.get("status") != 207:
+        violations.append(f"Expected HTTP 207 Multi-Status, got {resp.get('status')!r}")
+    if len(entries) != 1:
+        return violations + [
+            f"Expected exactly 1 calendar-query entry for {expected_href!r}, got {entries!r}"
+        ]
+    return violations + _validate_requested_props_entry(
+        entries[0], expected_href, expected_200, expected_404
+    )
+
+
 QUERY_PREDICATES: dict[str, InvariantPredicate] = {
     "query_multiget_depth_and_prop_projection": _check_query_multiget_depth_and_prop_projection,
     "query_multiget_scoping_and_error_format": _check_query_multiget_scoping_and_error_format,
@@ -568,4 +682,6 @@ QUERY_PREDICATES: dict[str, InvariantPredicate] = {
     "query_expand_property_report": _check_query_expand_property_report,
     "query_text_match_collations": _check_query_text_match_collations,
     "query_calendar_timezone_override": _check_query_calendar_timezone_override,
+    "query_calendar_valid_filter_rules": _check_query_calendar_valid_filter_rules,
+    "query_calendar_requested_props": _check_query_calendar_requested_props,
 }
