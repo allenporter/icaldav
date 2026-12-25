@@ -9,9 +9,9 @@ import aiohttp
 from yarl import URL
 
 from icaldav.client.exceptions import CalDavError
-from icaldav.client.transport import _HttpTransport
 from icaldav.engine.properties import normalized_origin
 from icaldav.store.types import PropertyTag
+from icaldav.webdav.client.transport import WebDavTransport
 from icaldav.xml.namespaces import CALDAV, DAV, CalDavProp, DavProp
 from icaldav.xml.propfind import (
     PropfindItem,
@@ -210,14 +210,14 @@ def _next_redirect_url(
 
 
 class _DiscoverySession:
-    """Stateful runner for a single CalDAV discovery flow over an `_HttpTransport`."""
+    """Stateful runner for a single CalDAV discovery flow over a `WebDavTransport`."""
 
-    def __init__(self, transport: _HttpTransport, state: _DiscoveryState) -> None:
+    def __init__(self, transport: WebDavTransport, state: _DiscoveryState) -> None:
         self._transport = transport
         self._state = state
 
     @classmethod
-    def start(cls, transport: _HttpTransport, url: str) -> tuple[_ValidatedUrl, Self]:
+    def start(cls, transport: WebDavTransport, url: str) -> tuple[_ValidatedUrl, Self]:
         """Validate `url` and initialize a discovery session anchored at its origin."""
         target = _parse_http_url(url, exc_type=ValueError, allow_fragment=False)
         state = _DiscoveryState(
@@ -243,7 +243,7 @@ class _DiscoverySession:
             "Content-Type": "application/xml; charset=utf-8",
         }
         for hop in range(_MAX_REDIRECTS + 1):
-            async with self._transport._request(
+            async with self._transport.request(
                 "PROPFIND",
                 URL(current.url, encoded=True),
                 data=body,
@@ -261,8 +261,8 @@ class _DiscoverySession:
                     )
                     cur_state = cur_state.advance(current.origin)
                     continue
-                await self._transport._check_response(resp, expected_status=207)
-                content = await self._transport._read_xml_body(resp)
+                await self._transport.check_response(resp, expected_status=207)
+                content = await self._transport.read_xml_body(resp)
                 self._state = cur_state
                 return _parse_strict_multistatus(content), current
         raise CalDavError(
@@ -373,7 +373,7 @@ class _DiscoverySession:
         return calendars
 
 
-async def discover_principal(transport: _HttpTransport, url: str) -> str:
+async def discover_principal(transport: WebDavTransport, url: str) -> str:
     """Discover the authenticated user's principal URL (RFC 6764 §5–§6, RFC 5397 §3)."""
     target, session = _DiscoverySession.start(transport, url)
     principal = await session.discover_principal(target)
@@ -381,7 +381,7 @@ async def discover_principal(transport: _HttpTransport, url: str) -> str:
 
 
 async def discover_calendar_homes(
-    transport: _HttpTransport, principal_url: str
+    transport: WebDavTransport, principal_url: str
 ) -> list[str]:
     """Discover a principal's calendar home collection URLs (RFC 4791 §6.2.1)."""
     principal, session = _DiscoverySession.start(transport, principal_url)
@@ -390,7 +390,7 @@ async def discover_calendar_homes(
 
 
 async def list_calendars(
-    transport: _HttpTransport, calendar_home_url: str
+    transport: WebDavTransport, calendar_home_url: str
 ) -> list[CalendarInfo]:
     """List calendar collections inside a calendar home collection (RFC 4791 §4.2, §6.2.1)."""
     home, session = _DiscoverySession.start(transport, calendar_home_url)
@@ -398,7 +398,9 @@ async def list_calendars(
     return [cal for _, cal in calendars]
 
 
-async def discover_calendars(transport: _HttpTransport, url: str) -> list[CalendarInfo]:
+async def discover_calendars(
+    transport: WebDavTransport, url: str
+) -> list[CalendarInfo]:
     """Run full HTTP CalDAV autodiscovery from a server URL to calendar listings."""
     target, session = _DiscoverySession.start(transport, url)
     principal = await session.discover_principal(target)

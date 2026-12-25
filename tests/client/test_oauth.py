@@ -471,7 +471,8 @@ async def test_discover_oauth_config_forbids_https_issuer_loopback_downgrade() -
     session.get.return_value = resp
 
     with patch(
-        "icaldav.client.auth.oauth.config.aiohttp.ClientSession", return_value=session
+        "icaldav.webdav.client.auth.oauth.config.aiohttp.ClientSession",
+        return_value=session,
     ):
         with pytest.raises(ValueError, match="https://"):
             await discover_oauth_config("https://issuer.example.com")

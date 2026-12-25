@@ -1,26 +1,25 @@
-"""RFC 6578 `<DAV:sync-collection>` REPORT XML request/response codecs."""
+"""CalDAV / WebDAV RFC 6578 `<DAV:sync-collection>` REPORT XML codecs."""
 
 from __future__ import annotations
 
 import xml.etree.ElementTree as ET
-from collections.abc import Sequence
 from dataclasses import dataclass, field
-from typing import NamedTuple
-from urllib.parse import unquote, urlsplit
-
-from yarl import URL
 
 from icaldav.engine.models import ReportResource, SyncCollectionQuery
-from icaldav.store.types import PropertyTag
+from icaldav.webdav.xml.sync import (
+    build_sync_collection_xml as build_sync_collection_xml,
+)
+from icaldav.webdav.xml.sync import (
+    is_truncated_response,
+    parse_deleted_hrefs,
+    parse_href_target,
+)
 from icaldav.xml.calendar_data import parse_report_props
 from icaldav.xml.codec import (
-    append_prop_elements,
     assert_element_only,
     optional_single_child,
-    parse_http_status,
     parse_xml,
     require_single_child,
-    serialize_xml,
     unquote_etag,
 )
 from icaldav.xml.multistatus import RawMultiStatusResponse, parse_multistatus
@@ -41,7 +40,6 @@ _DAV_LIMIT = qname(DAV, DavTag.LIMIT)
 _DAV_NRESULTS = qname(DAV, DavTag.NRESULTS)
 _DAV_GETETAG = qname(DAV, DavProp.GETETAG)
 _CALDAV_CALENDAR_DATA = qname(CALDAV, CalDavProp.CALENDAR_DATA)
-_DAV_GETETAG_TAG = PropertyTag(DAV, DavProp.GETETAG)
 
 
 @dataclass(frozen=True)
@@ -61,23 +59,6 @@ class SyncCollectionPage:
     sync_token: str | None
     has_more: bool
     deleted_hrefs: list[str] = field(default_factory=list)
-
-
-def build_sync_collection_xml(
-    sync_token: str = "",
-    limit: int | None = None,
-    sync_level: str = "1",
-    props: Sequence[PropertyTag] | None = None,
-) -> bytes:
-    """Build a <DAV:sync-collection> REPORT request XML body (RFC 6578 §3)."""
-    root = ET.Element(DAV_SYNC_COLLECTION)
-    ET.SubElement(root, DAV_SYNC_TOKEN).text = sync_token
-    ET.SubElement(root, _DAV_SYNC_LEVEL).text = sync_level
-    if limit is not None:
-        limit_elem = ET.SubElement(root, _DAV_LIMIT)
-        ET.SubElement(limit_elem, _DAV_NRESULTS).text = str(limit)
-    append_prop_elements(root, (_DAV_GETETAG_TAG,) if props is None else props)
-    return serialize_xml(root)
 
 
 def _parse_sync_limit(limit_elem: ET.Element) -> int:
@@ -124,133 +105,6 @@ def parse_sync_collection(xml_bytes: bytes) -> SyncCollectionQuery:
         limit=limit,
         props=props,
         calendar_data_spec=cal_data_spec,
-    )
-
-
-class _HrefTarget(NamedTuple):
-    scheme: str | None
-    host: str | None
-    port: int | None
-    path: str
-
-
-def _parse_href_target(raw: str) -> _HrefTarget | None:
-    """Parse an href or URL into a canonical `_HrefTarget`, or None if empty/invalid."""
-    cleaned = raw.strip()
-    if not cleaned:
-        return None
-    try:
-        parsed = URL(cleaned)
-    except ValueError:
-        return None
-    has_origin = bool(parsed.scheme or parsed.host)
-    path = parsed.raw_path
-    if not path.startswith("/"):
-        path = f"/{path}"
-    return _HrefTarget(
-        scheme=parsed.scheme if has_origin else None,
-        host=(parsed.host or "") if has_origin else None,
-        port=parsed.port if has_origin else None,
-        path=path.rstrip("/") or "/",
-    )
-
-
-def _origin_matches(href: _HrefTarget, expected: _HrefTarget) -> bool:
-    """Return True when `href` has an origin compatible with `expected`."""
-    href_has_origin = href.scheme is not None or href.host is not None
-    exp_has_origin = expected.scheme is not None or expected.host is not None
-    if href_has_origin and exp_has_origin:
-        return (href.scheme, href.host, href.port) == (
-            expected.scheme,
-            expected.host,
-            expected.port,
-        )
-    # Reject scheme-relative authority hrefs like `//work/` against a path-only target.
-    return not (href_has_origin and href.scheme == "")
-
-
-def _href_matches_target(href: _HrefTarget, expected: _HrefTarget) -> bool:
-    """Return True when `href` matches `expected` path and compatible origin."""
-    return href.path == expected.path and _origin_matches(href, expected)
-
-
-def _matches_truncation_hrefs(
-    hrefs: Sequence[str], expected_target: _HrefTarget | None
-) -> bool:
-    """Return True if any non-empty href in a 507 response matches `expected_target`."""
-    parsed = [t for h in hrefs if (t := _parse_href_target(h)) is not None]
-    if not parsed:
-        return False
-    if expected_target is None:
-        return True
-    return any(_href_matches_target(t, expected_target) for t in parsed)
-
-
-def _is_valid_tombstone_path(cleaned: str) -> bool:
-    """Return True if `cleaned` has a rooted, traversal-free, query/fragment-free path."""
-    if any(ord(c) < 0x20 or ord(c) == 0x7F or c in "\\?#" for c in cleaned):
-        return False
-    try:
-        raw_path = urlsplit(cleaned).path
-    except ValueError:
-        return False
-    if not raw_path.startswith("/"):
-        return False
-    trimmed = raw_path.rstrip("/")
-    if not trimmed:
-        return True
-    for raw_seg in trimmed.split("/")[1:]:
-        seg = unquote(raw_seg)
-        if seg in ("", ".", "..") or "/" in seg or "\\" in seg:
-            return False
-    return True
-
-
-def _is_deleted_href_allowed(href: str, expected_target: _HrefTarget | None) -> bool:
-    """Return True if a direct 404 tombstone `href` is safe and scoped to `expected_target`."""
-    cleaned = href.strip()
-    if not _is_valid_tombstone_path(cleaned):
-        return False
-    target = _parse_href_target(cleaned)
-    if target is None or target.scheme == "":
-        return False
-    if expected_target is None:
-        return True
-    exp_has_origin = (
-        expected_target.scheme is not None or expected_target.host is not None
-    )
-    target_has_origin = target.scheme is not None or target.host is not None
-    if not exp_has_origin and target_has_origin:
-        return False
-    if not _origin_matches(target, expected_target):
-        return False
-    prefix = "/" if expected_target.path == "/" else f"{expected_target.path}/"
-    return target.path.startswith(prefix) and target.path != expected_target.path
-
-
-def _parse_deleted_hrefs(
-    resp: RawMultiStatusResponse,
-    expected_target: _HrefTarget | None,
-) -> list[str]:
-    """Return valid scoped hrefs if `resp` is a direct 404 tombstone entry (RFC 6578 §3.2)."""
-    if resp.propstats or [
-        parse_http_status(t, default=0) for t in resp.status_texts
-    ] != [404]:
-        return []
-    return [
-        href for href in resp.hrefs if _is_deleted_href_allowed(href, expected_target)
-    ]
-
-
-def _is_truncated_response(
-    resp: RawMultiStatusResponse,
-    expected_target: _HrefTarget | None,
-) -> bool:
-    """Return True if `resp` is a direct 507 truncation entry matching `expected_target`."""
-    return (
-        not resp.propstats
-        and [parse_http_status(t, default=0) for t in resp.status_texts] == [507]
-        and _matches_truncation_hrefs(resp.hrefs, expected_target)
     )
 
 
@@ -303,7 +157,7 @@ def parse_sync_collection_page(
     """
     multistatus = parse_multistatus(xml_bytes)
     expected_target = (
-        _parse_href_target(collection_url) if collection_url is not None else None
+        parse_href_target(collection_url) if collection_url is not None else None
     )
     can_match_collection = collection_url is None or expected_target is not None
     resources: list[ReportResource] = []
@@ -314,13 +168,13 @@ def parse_sync_collection_page(
         if (resource := parse_report_resource(resp)) is not None:
             resources.append(resource)
         elif can_match_collection and (
-            tombstones := _parse_deleted_hrefs(resp, expected_target)
+            tombstones := parse_deleted_hrefs(resp, expected_target)
         ):
             deleted_hrefs.extend(tombstones)
         elif (
             can_match_collection
             and not has_more
-            and _is_truncated_response(resp, expected_target)
+            and is_truncated_response(resp, expected_target)
         ):
             has_more = True
 
