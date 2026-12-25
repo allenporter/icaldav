@@ -1,0 +1,122 @@
+{
+  "id": "I-QUERY-014",
+  "title": "Calendar Object Resource (Leaf) calendar-query and Single-Href calendar-multiget Semantics",
+  "scope": "RESOURCE",
+  "authority": "MUST",
+  "citations": [
+    {
+      "rfc": 4791,
+      "section": "7",
+      "line_start": 1699,
+      "line_end": 1703,
+      "quote": "CalDAV servers MUST advertise support for these reports on all calendar collections and calendar object resources with the DAV: supported-report-set property, defined in Section 3.1.5 of [RFC3253]. CalDAV servers MAY also advertise support for these reports on ordinary collections."
+    },
+    {
+      "rfc": 4791,
+      "section": "7.9",
+      "line_start": 3500,
+      "line_end": 3502,
+      "quote": "If the Request-URI refers to a non-collection resource, then there MUST be a single DAV:href element that is equivalent to the Request-URI."
+    }
+  ],
+  "statement": "Calendar object resources MUST evaluate CALDAV:calendar-query against the target resource across Depth 0/1/infinity/omitted, MUST accept CALDAV:calendar-multiget with a single equivalent DAV:href (ignoring Depth), and MUST reject zero, multiple, empty, or mismatched DAV:href elements on a non-collection target with 400/403/409.",
+  "rationale": "Clients querying or fetching individual calendar object resources directly rely on predictable leaf-target REPORT evaluation and strict single-href validation.",
+  "check": "query_leaf_resource_reports",
+  "positive_examples": [
+    {
+      "name": "leaf-calendar-query-matches",
+      "operation": {
+        "kind": "leaf_calendar_query",
+        "expected_hrefs": ["/work/ev.ics"]
+      },
+      "response": {
+        "status": 207,
+        "matched_hrefs": ["/work/ev.ics"]
+      }
+    },
+    {
+      "name": "leaf-calendar-query-non-matching-empty",
+      "operation": {
+        "kind": "leaf_calendar_query",
+        "expected_hrefs": []
+      },
+      "response": {
+        "status": 207,
+        "matched_hrefs": []
+      }
+    },
+    {
+      "name": "leaf-calendar-multiget-single-matching-href",
+      "operation": {
+        "kind": "leaf_calendar_multiget_valid",
+        "expected_hrefs": ["/work/ev.ics"]
+      },
+      "response": {
+        "status": 207,
+        "matched_hrefs": ["/work/ev.ics"]
+      }
+    },
+    {
+      "name": "leaf-calendar-multiget-invalid-href-400",
+      "operation": {
+        "kind": "leaf_calendar_multiget_invalid_href"
+      },
+      "response": {
+        "status": 400
+      }
+    },
+    {
+      "name": "leaf-calendar-multiget-invalid-href-403",
+      "operation": {
+        "kind": "leaf_calendar_multiget_invalid_href"
+      },
+      "response": {
+        "status": 403
+      }
+    }
+  ],
+  "negative_examples": [
+    {
+      "name": "leaf-calendar-query-returns-405",
+      "operation": {
+        "kind": "leaf_calendar_query",
+        "expected_hrefs": ["/work/ev.ics"]
+      },
+      "response": {
+        "status": 405,
+        "matched_hrefs": []
+      }
+    },
+    {
+      "name": "leaf-calendar-query-drops-matching-resource-at-depth-zero",
+      "operation": {
+        "kind": "leaf_calendar_query",
+        "expected_hrefs": ["/work/ev.ics"]
+      },
+      "response": {
+        "status": 207,
+        "matched_hrefs": []
+      }
+    },
+    {
+      "name": "leaf-calendar-multiget-valid-returns-405",
+      "operation": {
+        "kind": "leaf_calendar_multiget_valid",
+        "expected_hrefs": ["/work/ev.ics"]
+      },
+      "response": {
+        "status": 405,
+        "matched_hrefs": []
+      }
+    },
+    {
+      "name": "leaf-calendar-multiget-accepts-invalid-href",
+      "operation": {
+        "kind": "leaf_calendar_multiget_invalid_href"
+      },
+      "response": {
+        "status": 207
+      }
+    }
+  ]
+}

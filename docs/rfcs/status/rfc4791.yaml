@@ -305,7 +305,7 @@ sections:
         summary: "Must batch-fetch requested calendar resources by href path (including non-collection target Request-URI)."
         status: "partially_implemented"
         maturity: "prototype"
-        invariants: ["I-QUERY-001", "I-QUERY-002", "I-QUERY-010"]
+        invariants: ["I-QUERY-001", "I-QUERY-002", "I-QUERY-014"]
         details: "Batch-fetches collection resources in 207 Multi-Status with 404 entries for missing/unauthorized hrefs and supports non-collection calendar object Request-URIs requiring a single matching DAV:href (rejecting zero, empty, duplicate, or mismatched hrefs with 400 and ignoring Depth); CALDAV:calendar-data content-type/version precondition validation remains tracked alongside #246."
 
   - id: "7.10"
