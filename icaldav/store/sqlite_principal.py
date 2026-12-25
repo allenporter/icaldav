@@ -13,7 +13,7 @@ from pathlib import Path
 
 import aiosqlite
 
-from icaldav.store.sqlite import _migrate_server_schema, _SQLiteBase
+from icaldav.store.sqlite_base import _SQLiteBase, migrate_server_schema
 from icaldav.store.types import PrincipalInfo
 
 _UPSERT_PRINCIPAL_SQL = """
@@ -188,7 +188,7 @@ class SQLitePrincipalStore(_SQLiteBase):
         super().__init__(db_path)
 
     async def _initialize_schema(self, conn: aiosqlite.Connection) -> None:
-        await _migrate_server_schema(conn)
+        await migrate_server_schema(conn)
 
     async def add_principal(self, principal: PrincipalInfo) -> None:
         """Register or update a PrincipalInfo entry in persistent SQLite storage."""
