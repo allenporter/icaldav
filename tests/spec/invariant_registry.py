@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import importlib
 import pkgutil
+from collections.abc import Generator
+from contextlib import contextmanager
 from typing import Any
 
 from . import predicates
@@ -21,10 +23,40 @@ __all__ = [
     "InvariantPredicate",
     "evaluate_invariant",
     "evaluate_raw",
+    "get_live_evaluated_op_kinds",
     "is_strong_etag",
     "is_valid_uri",
     "is_weak_etag",
+    "record_live_op_kinds",
+    "reset_live_evaluated_op_kinds",
 ]
+
+_active_op_kind_sink: set[tuple[str, str]] | None = None
+_session_live_op_kinds: set[tuple[str, str]] = set()
+
+
+@contextmanager
+def record_live_op_kinds(
+    sink: set[tuple[str, str]] | None = None,
+) -> Generator[None]:
+    """Record `(check_name, operation['kind'])` pairs evaluated within this context."""
+    global _active_op_kind_sink
+    previous = _active_op_kind_sink
+    _active_op_kind_sink = _session_live_op_kinds if sink is None else sink
+    try:
+        yield
+    finally:
+        _active_op_kind_sink = previous
+
+
+def get_live_evaluated_op_kinds() -> frozenset[tuple[str, str]]:
+    """Return all `(check_name, operation['kind'])` pairs recorded during live tests."""
+    return frozenset(_session_live_op_kinds)
+
+
+def reset_live_evaluated_op_kinds() -> None:
+    """Clear recorded live `(check_name, operation['kind'])` pairs."""
+    _session_live_op_kinds.clear()
 
 
 def _merge_module_predicates(
@@ -75,7 +107,12 @@ def evaluate_invariant(
     predicate = INVARIANT_REGISTRY.get(check_name)
     if predicate is None:
         raise KeyError(f"Unknown invariant check: {check_name!r}")
-    return predicate(example, policy)
+    violations = predicate(example, policy)
+    if _active_op_kind_sink is not None and isinstance(example.operation, dict):
+        kind = example.operation.get("kind")
+        if kind:
+            _active_op_kind_sink.add((check_name, str(kind)))
+    return violations
 
 
 def evaluate_raw(
