@@ -149,10 +149,19 @@ class MultigetEntry:
 
 
 @dataclass(frozen=True)
+class OraclePrincipal:
+    """Clean-room RFC 3744 principal resource and direct group members."""
+
+    principal_path: str
+    display_name: str
+    group_members: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
 class OracleAce:
     """Clean-room RFC 3744 Access Control Entry."""
 
-    principal: str  # principal href, "all", "authenticated", or "unauthenticated"
+    principal: str  # principal href, "all", "authenticated", "unauthenticated", "self", or "property:{DAV:}owner"
     action: Literal["grant", "deny"]
     privileges: tuple[str, ...]
     invert: bool = False
@@ -191,15 +200,47 @@ def _expand_privileges(privs: tuple[str, ...]) -> frozenset[str]:
     return frozenset(expanded)
 
 
-def _ace_matches_principal(ace: OracleAce, caller: str | None) -> bool:
+def _norm_principal(href: str) -> str:
+    return href.rstrip("/") or "/"
+
+
+def _ace_matches_principal(
+    ace: OracleAce,
+    caller: str | None,
+    *,
+    caller_groups: frozenset[str] = frozenset(),
+    owner_href: str | None = None,
+    resource_href: str | None = None,
+) -> bool:
+    norm_caller = _norm_principal(caller) if caller is not None else None
     if ace.principal == "all":
         matched = True
     elif ace.principal == "authenticated":
-        matched = caller is not None
+        matched = norm_caller is not None
     elif ace.principal == "unauthenticated":
-        matched = caller is None
+        matched = norm_caller is None
+    elif ace.principal == "self":
+        norm_res = _norm_principal(resource_href) if resource_href is not None else None
+        matched = (
+            norm_caller is not None
+            and norm_res is not None
+            and (norm_res == norm_caller or norm_res in caller_groups)
+        )
+    elif ace.principal == "property:{DAV:}owner":
+        norm_own = _norm_principal(owner_href) if owner_href is not None else None
+        matched = (
+            norm_caller is not None
+            and norm_own is not None
+            and (norm_own == norm_caller or norm_own in caller_groups)
+        )
+    elif ace.principal.startswith("property:"):
+        # Fail closed (even under DAV:invert) for unsupported principal properties.
+        return False
     else:
-        matched = caller == ace.principal
+        norm_target = _norm_principal(ace.principal)
+        matched = norm_caller is not None and (
+            norm_target == norm_caller or norm_target in caller_groups
+        )
     return (not matched) if ace.invert else matched
 
 
@@ -299,6 +340,8 @@ class ReferenceCalDavOracle:
         self._etag_seq: int = 0
         self._acls: dict[str, tuple[OracleAce, ...]] = {}
         self._owner: str = "/principals/alice/"
+        self._principals: dict[str, OraclePrincipal] = {}
+        self._group_members: dict[str, tuple[str, ...]] = {}
 
     def _next_etag(self) -> str:
         self._etag_seq += 1
@@ -725,13 +768,64 @@ class ReferenceCalDavOracle:
             )
         ]
 
+    def set_principals(self, principals: tuple[OraclePrincipal, ...]) -> None:
+        """Register principal resources and their direct group-member edges."""
+        self._principals = {
+            f"{_norm_principal(p.principal_path)}/": p for p in principals
+        }
+        self._group_members = {
+            _norm_principal(p.principal_path): tuple(
+                _norm_principal(m) for m in p.group_members
+            )
+            for p in principals
+        }
+
+    def principal_display_name(self, principal_href: str) -> str | None:
+        """Return registered display name for `principal_href`, if known."""
+        p = self._principals.get(f"{_norm_principal(principal_href)}/")
+        return p.display_name if p is not None else None
+
+    def set_owner(self, owner_href: str) -> None:
+        """Set the default owner principal href used by ACL and owner-match evaluation."""
+        self._owner = owner_href
+
+    def _group_closure(self, caller: str) -> frozenset[str]:
+        """Compute transitive enclosing groups via cycle-safe BFS (excluding `caller`)."""
+        norm_caller = _norm_principal(caller)
+        reverse_edges: dict[str, list[str]] = {}
+        for group, members in self._group_members.items():
+            for member in members:
+                reverse_edges.setdefault(member, []).append(group)
+        visited: set[str] = set()
+        queue = list(reverse_edges.get(norm_caller, ()))
+        while queue:
+            current = queue.pop(0)
+            if current in visited:
+                continue
+            visited.add(current)
+            queue.extend(reverse_edges.get(current, ()))
+        return frozenset(visited)
+
+    def direct_group_members(self, group_href: str) -> set[str]:
+        """Return direct `DAV:group-member-set` hrefs for `group_href`."""
+        p = self._principals.get(group_href)
+        return set(p.group_members) if p is not None else set()
+
+    def direct_group_membership(self, principal_href: str) -> set[str]:
+        """Return direct `DAV:group-membership` hrefs containing `principal_href`."""
+        norm = _norm_principal(principal_href)
+        return {
+            p.principal_path
+            for p in self._principals.values()
+            if norm in {_norm_principal(m) for m in p.group_members}
+        }
+
     def set_acl(self, target: str, aces: tuple[OracleAce, ...]) -> None:
         """Replace mutable ACEs on a collection or resource href."""
         self._acls[target] = aces
 
-    def effective_privileges(self, target: str, caller: str | None) -> frozenset[str]:
-        """Evaluate RFC 3744 §6 first-match-wins effective privileges for `caller` on `target`."""
-        aces: tuple[OracleAce, ...] = self._acls.get(
+    def _effective_aces(self, target: str) -> tuple[OracleAce, ...]:
+        return self._acls.get(
             target,
             (
                 OracleAce(
@@ -741,10 +835,26 @@ class ReferenceCalDavOracle:
                 ),
             ),
         )
+
+    def effective_privileges(
+        self, target: str, caller: str | None, *, owner_href: str | None = None
+    ) -> frozenset[str]:
+        """Evaluate RFC 3744 §6 first-match-wins effective privileges for `caller` on `target`."""
+        aces = self._effective_aces(target)
+        caller_groups = (
+            self._group_closure(caller) if caller is not None else frozenset()
+        )
+        eff_owner = owner_href if owner_href is not None else self._owner
         granted: set[str] = set()
         denied: set[str] = set()
         for ace in aces:
-            if not _ace_matches_principal(ace, caller):
+            if not _ace_matches_principal(
+                ace,
+                caller,
+                caller_groups=caller_groups,
+                owner_href=eff_owner,
+                resource_href=target,
+            ):
                 continue
             # Evaluate non-pure-aggregate privileges first-match-wins per RFC 3744 §6
             for priv in _expand_privileges(ace.privileges):
@@ -759,3 +869,125 @@ class ReferenceCalDavOracle:
     def has_privilege(self, target: str, caller: str | None, privilege: str) -> bool:
         """Return True iff `caller` holds `privilege` on `target`."""
         return privilege in self.effective_privileges(target, caller)
+
+    def _ace_principal_href(self, ace: OracleAce) -> str | None:
+        if ace.principal in ("all", "authenticated", "unauthenticated", "self"):
+            return None
+        if ace.principal == "property:{DAV:}owner":
+            raw_href = self._owner
+        elif ace.principal.startswith("property:"):
+            return None
+        else:
+            raw_href = ace.principal
+        return f"{_norm_principal(raw_href)}/"
+
+    def acl_principal_prop_set(
+        self, target: str, caller: str | None
+    ) -> tuple[int, dict[str, int]]:
+        """Evaluate RFC 3744 §9.2 `DAV:acl-principal-prop-set` `{principal_href: 200|403|404}`."""
+        if not self.has_privilege(target, caller, "{DAV:}read") or not (
+            self.has_privilege(target, caller, "{DAV:}read-acl")
+        ):
+            return 403, {}
+        results: dict[str, int] = {}
+        for ace in self._effective_aces(target):
+            p_href = self._ace_principal_href(ace)
+            if p_href is None or p_href in results:
+                continue
+            if not self.has_privilege(p_href, caller, "{DAV:}read"):
+                results[p_href] = 403
+            elif p_href not in self._principals:
+                results[p_href] = 404
+            else:
+                results[p_href] = 200
+        return 207, results
+
+    def _principal_match_owner(
+        self, norm_root: str, caller: str, store_hrefs: tuple[str, ...]
+    ) -> tuple[str, ...]:
+        caller_groups = self._group_closure(caller)
+        norm_owner = _norm_principal(self._owner)
+        if norm_owner != _norm_principal(caller) and norm_owner not in caller_groups:
+            return ()
+        prefix = "/" if norm_root == "/" else f"{norm_root}/"
+        matched: list[str] = []
+        if norm_root in ("/", "/principals"):
+            matched.extend(
+                p_href
+                for p_href in sorted(self._principals)
+                if _norm_principal(p_href).startswith(prefix)
+                and self.has_privilege(p_href, caller, "{DAV:}read")
+            )
+        if norm_root != "/principals" and not norm_root.startswith("/principals/"):
+            matched.extend(
+                href
+                for href in sorted(store_hrefs)
+                if href.startswith(prefix)
+                and self.has_privilege(href, caller, "{DAV:}read")
+            )
+        return tuple(matched)
+
+    def principal_match(
+        self,
+        root: str,
+        *,
+        self_match: bool,
+        caller: str | None,
+        store_hrefs: tuple[str, ...] = (),
+    ) -> tuple[int, tuple[str, ...]]:
+        """Evaluate RFC 3744 §9.3 `DAV:principal-match` (`self` or `DAV:owner`) hrefs."""
+        if not self.has_privilege(root, caller, "{DAV:}read"):
+            return 403, ()
+        if caller is None:
+            return 207, ()
+        norm_root = _norm_principal(root)
+        if not self_match:
+            return 207, self._principal_match_owner(norm_root, caller, store_hrefs)
+        caller_groups = self._group_closure(caller)
+        norm_caller = _norm_principal(caller)
+        prefix = "/" if norm_root == "/" else f"{norm_root}/"
+        return (
+            207,
+            tuple(
+                p_href
+                for p_href in sorted(self._principals)
+                if _norm_principal(p_href).startswith(prefix)
+                and (
+                    _norm_principal(p_href) == norm_caller
+                    or _norm_principal(p_href) in caller_groups
+                )
+                and self.has_privilege(p_href, caller, "{DAV:}read")
+            ),
+        )
+
+    def principal_property_search(
+        self,
+        root: str,
+        displayname_terms: tuple[str, ...],
+        *,
+        apply_to_pcs: bool,
+        caller: str | None,
+    ) -> tuple[int, tuple[str, ...]]:
+        """Evaluate RFC 3744 §9.4 `DAV:principal-property-search` on `DAV:displayname`."""
+        if not self.has_privilege(root, caller, "{DAV:}read"):
+            return 403, ()
+        if apply_to_pcs and not self.has_privilege(
+            "/principals/", caller, "{DAV:}read"
+        ):
+            return 403, ()
+        terms = [t.strip().casefold() for t in displayname_terms]
+        if not terms or any(not t for t in terms):
+            return 207, ()
+        scope = "/principals/" if apply_to_pcs else root
+        norm_scope = _norm_principal(scope)
+        prefix = "/" if norm_scope == "/" else f"{norm_scope}/"
+        matched: list[str] = []
+        for p_href, principal in sorted(self._principals.items()):
+            if not _norm_principal(p_href).startswith(prefix):
+                continue
+            folded = principal.display_name.casefold()
+            if all(term in folded for term in terms) and self.has_privilege(
+                p_href, caller, "{DAV:}read"
+            ):
+                matched.append(p_href)
+        return 207, tuple(matched)
