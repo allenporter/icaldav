@@ -362,6 +362,49 @@ async def test_i_uri_001_copy_move_and_reports_preserve_encoding(
         == []
     )
 
+    # Leaf calendar-multiget preserves %20 and %2520 hrefs without double-decoding.
+    for member_href in expected_members:
+        leaf_mg = await bridge.request(
+            "REPORT",
+            member_href,
+            headers=XML_HEADERS,
+            body=_multiget_xml([member_href]),
+        )
+        leaf_mg_ms = parse_multistatus_verbatim(leaf_mg.body)
+        assert (
+            evaluate_raw(
+                "uri_percent_encoding_roundtrip",
+                policy=ICALDAV_SERVER_POLICY,
+                operation={
+                    "expected_status": 207,
+                    "expected_hrefs": [member_href],
+                    "expected_prefix": "/calendar%202/",
+                },
+                response={
+                    "status": leaf_mg.status,
+                    "hrefs": [e.href or "" for e in leaf_mg_ms.entries],
+                },
+            )
+            == []
+        )
+        assert len(leaf_mg_ms.entries) == 1
+        assert not leaf_mg_ms.entries[0].statuses
+        assert any(
+            ps.status == "HTTP/1.1 200 OK" for ps in leaf_mg_ms.entries[0].propstats
+        )
+
+    # Same-origin absolute Destination with raw spaces fails 400 (RFC 3986 / §10.3).
+    raw_abs_dest = (
+        f"http://{bridge._client.host}:{bridge._client.port}/calendar 2/2_2 a.ics"
+    )
+    assert (
+        await bridge.request(
+            "COPY",
+            "/calendar%202/2_2%20a.ics",
+            headers={"Destination": raw_abs_dest},
+        )
+    ).status == 400
+
     # Same-origin absolute Destination with %20 and %2520 decodes properly.
     abs_dest = str(bridge._client.make_url("/calendar%202/abs%20copy%25201.ics"))
     copy_conflict = await bridge.request(
@@ -520,13 +563,21 @@ async def test_i_uri_001_multiget_rejects_invalid_hrefs_with_400(
         "/calendar%202/a%2Fb.ics",
         "/calendar%202/bad%80.ics",
         "/calendar%202/%2e%2e/other.ics",
+        "/calendar 2/2_2 a.ics",
     ],
-    ids=["encoded-nul", "encoded-del", "encoded-slash", "bad-utf8", "encoded-dot-dot"],
+    ids=[
+        "encoded-nul",
+        "encoded-del",
+        "encoded-slash",
+        "bad-utf8",
+        "encoded-dot-dot",
+        "raw-space",
+    ],
 )
 async def test_i_uri_001_destination_rejects_encoded_control_and_traversal(
     bridge: CalDavWireBridge, bad_dest: str
 ) -> None:
-    """I-URI-001: COPY Destination rejects percent-encoded control chars, slashes, and traversal."""
+    """I-URI-001: COPY Destination rejects raw spaces, percent-encoded control chars, slashes, and traversal."""
     assert (await bridge.request("MKCALENDAR", "/calendar%202/")).status == 201
     assert (
         await bridge.request(

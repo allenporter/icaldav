@@ -59,7 +59,7 @@ The machine-readable baseline lives in [`tests/caldavtester_baseline.json`](../t
 | `CalDAV/put.xml` | 12 | 25 | 0 | 7 | Missing `pycalendar`, `getcontenttype` format, strict iCalendar rejection. |
 | `CalDAV/conditional.xml` | 1 | 2 | 0 | 0 | Missing `Last-Modified` header on `PROPFIND`; `If-Modified-Since` / `If-Unmodified-Since` not implemented. |
 | `CalDAV/current-user-principal.xml` | 1 | 2 | 0 | 1 | `/principals/` collection handling and unauthenticated discovery. |
-| `CalDAV/encodedURIs.xml` | 7 | 13 | 0 | 1 | Percent-encoded and double-encoded path/href handling. |
+| `CalDAV/encodedURIs.xml` | 7 | 13 | 0 | 1 | Raw-space `Destination` / `Location`, cascading `MOVE`, omitted `Depth`, and home-collection `calendar-multiget` policy. |
 | `CalDAV/nonascii.xml` | 2 | 10 | 0 | 4 | Non-UTF-8 and UTF-8 fixture handling (raw bytes preserved). |
 | `CalDAV/sync-report.xml` | 6 | 25 | 0 | 32 | Pre-RFC-6578 `Depth: 1` requests and collection href expectations. |
 | `CalDAV/aclreports.xml` | 3 | 5 | 0 | 5 | `testadmin` gets `403` on `REPORT` tests 3–6; `user01` gets `404` on `PROPFIND /principals/users/`. |
@@ -76,7 +76,6 @@ The machine-readable baseline lives in [`tests/caldavtester_baseline.json`](../t
 
 - **Trailing slash on well-known route (`well-known.xml`)**: `GET` and `PROPFIND` on `/.well-known/caldav/` return `405` instead of `301`, because `CalDavRouter` only registers `/.well-known/caldav` without a trailing slash.
 - **Missing `Last-Modified` on `PROPFIND`/`PUT` and conditional date headers (`conditional.xml`)**: `GET`/`HEAD` emit `Last-Modified`, but `PROPFIND` (used by `conditional.xml` test 1) and `PUT` omit it, and `If-Modified-Since` / `If-Unmodified-Since` are not implemented.
-- **Percent-encoded and double-encoded URIs (`encodedURIs.xml`)**: Requests with `%20` and `%2520` in collection/resource names or `Destination` headers return `400`/`404` or mismatched `DAV:href` values.
 - **`VFREEBUSY` PUT rejected (`reports.xml`)**: Start item #15 (`PUT /calendars/users/user01/calendar/15.ics`) fails with `403 <C:supported-calendar-component/>`, preventing all 115 tests in `reports.xml` from running.
 - **`getcontentlength` on collections (`propfind.xml`)**: Returned as missing (`404` propstat) relative to `CalDAVTester`'s expectations on `/calendars/users/user01/` and `/calendars/users/user01/calendar/`.
 - **Validation & precondition errors (`errors.xml`, `put.xml`, `vtodos.xml`, `proppatch.xml`, `copymove.xml`)**:
@@ -95,6 +94,11 @@ The machine-readable baseline lives in [`tests/caldavtester_baseline.json`](../t
 
 ### 3. Harness, Policy & Upstream Suite Differences
 
+- **Raw spaces in `Destination`, Apple `Location`, omitted `Depth`, and ordinary-collection `calendar-multiget` (`encodedURIs.xml`)**: All 13 remaining failures are harness, policy, or upstream suite expectations rather than RFC 4918 §8.3 / §10.3 bugs:
+  - Tests `4` and `5` in both suites (4 failures): `CalDAVTester` quotes `<ruri>` but sends literal unencoded spaces (`0x20`) in `Destination` headers (forbidden by RFC 3986 and RFC 4918 §8.3.1/§10.3, so `400 Bad Request` is compliant) and expects Apple CalendarServer's non-normative `Location` header containing raw spaces on `COPY`/`MOVE` (not required by RFC 4918 §9.8/§9.9).
+  - Tests `6`, `7`, `9` in both suites plus `double-encoded/2` (7 failures): cascade from the rejected `MOVE` in test `5` leaving `2 a.ics` in `/calendar/` and never populating `/calendar 3/`. With percent-encoded `Destination` headers (`%20` and `%2520`), `COPY`, `MOVE`, `PROPFIND`, collection `calendar-multiget`, and leaf `calendar-multiget` all return `201`/`207` with exact canonical `<d:href>` values.
+  - Test `9` in both suites: `calendar-query` also omits the `Depth` header; RFC 4791 §7.8 mandates assuming `Depth: 0` when omitted, so an empty `207` is compliant (sending `Depth: 1` returns both `2_3%20a.ics` and `3_3%2520a.ics`).
+  - Test `8` in both suites (2 failures): `calendar-multiget` against the calendar home ordinary collection `/calendars/users/user01/` returns `403 <d:supported-report />`; RFC 4791 §7.2 makes ordinary-collection reports `MAY`, and `CalDavRouter` enforces `OrdinaryCollectionReportMode.REJECT_UNSUPPORTED`.
 - **`PROPFIND Depth: infinity` policy difference (`propfind.xml`)**: RFC 4918 §9.1.1 permits servers either to accept `Depth: infinity` or reject it with `403 <DAV:propfind-finite-depth/>`. `CalDavRouter` currently clamps `Depth: infinity` to `depth = 1` and returns `207`, rather than recursing or rejecting.
 
 - **Missing optional `pycalendar` dependency (`put.xml`, `get.xml`)**: `verifiers/calendarDataMatch.py` requires Apple's legacy Python 2 `pycalendar` package and fails with `name 'Calendar' is not defined`. We leave the upstream verifier unmodified rather than masking wire mismatches with a custom comparator.
