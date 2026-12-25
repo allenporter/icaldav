@@ -1485,3 +1485,546 @@ async def test_sync_collection_oversized_response_does_not_fallback_to_propfind(
             await sync_mgr.sync()
 
     assert propfind_called is False
+
+
+def _report_pages_app(*pages: ReportMultiStatus) -> web.Application:
+    """Build an aiohttp app serving a scripted sequence of REPORT responses on `/work/`."""
+    page_iter = iter(pages)
+
+    async def handle_report(_request: web.Request) -> web.Response:
+        ms = next(page_iter)
+        return web.Response(
+            status=207, body=build_report_response(ms), content_type="application/xml"
+        )
+
+    app = web.Application()
+    app.router.add_route("REPORT", "/work/", handle_report)
+    return app
+
+
+@pytest.mark.parametrize(
+    "bad_ics",
+    [
+        "",
+        "NOT VALID ICS",
+        "   \n  ",
+        "BEGIN:VCARD\nVERSION:3.0\nFN:Alice\nEND:VCARD",
+        (
+            "BEGIN:VCALENDAR\nVERSION:2.0\nPRODID:-//Test//EN\n"
+            "BEGIN:VEVENT\nUID:bad-dt\nDTSTART:notadate\nEND:VEVENT\nEND:VCALENDAR"
+        ),
+        (
+            "BEGIN:VCALENDAR\nVERSION:2.0\nPRODID:-//Test//EN\n"
+            "BEGIN:VEVENT\nUID:bad-range\n"
+            "DTSTART:20260810T100000Z\nDTEND:20260810T090000Z\n"
+            "END:VEVENT\nEND:VCALENDAR"
+        ),
+    ],
+)
+async def test_sync_collection_isolates_malformed_inline_ics(bad_ics: str) -> None:
+    """Malformed inline .ics payloads (including empty 0-byte bodies) are skipped and reported."""
+    app = _report_pages_app(
+        ReportMultiStatus(
+            responses=[
+                ReportResource(href="/work/bad.ics", etag="b1", ics_data=bad_ics),
+                ReportResource(href="/work/good.ics", etag="g1", ics_data=SAMPLE_ICS_1),
+            ],
+            sync_token="https://example.com/sync/1",
+        )
+    )
+    local_store = MemorySyncCache()
+
+    async with _serve_sync_manager(app, local_store) as sync_mgr:
+        result = await sync_mgr.sync()
+
+    assert result.path_used == SyncPath.RFC_6578
+    assert result.added == 1
+    assert result.updated == 0
+    assert result.deleted == 0
+    assert result.unmodified == 0
+    assert result.sync_token == "https://example.com/sync/1"
+    assert len(result.errors) == 1
+    assert result.errors[0].href == "/work/bad.ics"
+    assert result.errors[0].etag == "b1"
+    assert result.errors[0].reason
+    assert await local_store.get_resource("/work/bad.ics") is None
+    assert await local_store.get_resource("/work/good.ics") is not None
+    assert await local_store.get_sync_token("/work") == "https://example.com/sync/1"
+
+
+async def test_sync_collection_skips_unchanged_failed_inline_and_retries_on_etag_change() -> (
+    None
+):
+    """Unchanged failed inline items are skipped on resync and retried when ETag changes."""
+    app = _report_pages_app(
+        ReportMultiStatus(
+            responses=[
+                ReportResource(
+                    href="/work/bad.ics", etag="b1", ics_data="NOT VALID ICS"
+                ),
+                ReportResource(href="/work/good.ics", etag="g1", ics_data=SAMPLE_ICS_1),
+            ],
+            sync_token=None,
+        ),
+        ReportMultiStatus(
+            responses=[
+                ReportResource(
+                    href="/work/bad.ics", etag="b1", ics_data="NOT VALID ICS"
+                ),
+                ReportResource(href="/work/good.ics", etag="g1", ics_data=SAMPLE_ICS_1),
+            ],
+            sync_token=None,
+        ),
+        ReportMultiStatus(
+            responses=[
+                ReportResource(href="/work/bad.ics", etag="b2", ics_data=SAMPLE_ICS_2),
+                ReportResource(href="/work/good.ics", etag="g1"),
+            ],
+            sync_token="https://example.com/sync/2",
+        ),
+    )
+    local_store = MemorySyncCache()
+
+    async with _serve_sync_manager(app, local_store) as sync_mgr:
+        res1 = await sync_mgr.sync()
+        res2 = await sync_mgr.sync()
+        res3 = await sync_mgr.sync()
+        cal = await sync_mgr.get_calendar()
+
+    assert res1.added == 1
+    assert len(res1.errors) == 1
+    assert res2.added == 0
+    assert res2.unmodified == 1
+    assert res2.errors == ()
+    assert res3.added == 1
+    assert res3.errors == ()
+    assert {e.summary for e in cal.events} == {"Work Meeting", "Standup Sync"}
+
+
+async def test_sync_collection_does_not_suppress_retry_when_etag_is_empty() -> None:
+    """Malformed resources without a DAV:getetag are retried on later syncs once fixed."""
+    app = _report_pages_app(
+        ReportMultiStatus(
+            responses=[
+                ReportResource(href="/work/noetag.ics", etag="", ics_data="BROKEN")
+            ],
+            sync_token=None,
+        ),
+        ReportMultiStatus(
+            responses=[
+                ReportResource(href="/work/noetag.ics", etag="", ics_data=SAMPLE_ICS_1)
+            ],
+            sync_token="https://example.com/sync/1",
+        ),
+    )
+    local_store = MemorySyncCache()
+
+    async with _serve_sync_manager(app, local_store) as sync_mgr:
+        res1 = await sync_mgr.sync()
+        res2 = await sync_mgr.sync()
+
+    assert len(res1.errors) == 1
+    assert res1.errors[0].etag == ""
+    assert res2.added == 1
+    assert res2.errors == ()
+    assert await local_store.get_resource("/work/noetag.ics") is not None
+
+
+async def test_etag_diff_tracks_failed_etag_and_retries_on_change() -> None:
+    """ETag diff skips unchanged failed items, updates error on new bad ETag, and saves once fixed."""
+    multiget_hrefs: list[list[str]] = []
+    remote_state = {"etag": "b1", "ics": "NOT VALID ICS"}
+
+    async def handle_propfind(_request: web.Request) -> web.Response:
+        body = _propfind_xml(
+            collections=("/work/",),
+            resources=(
+                ("/work/bad.ics", remote_state["etag"]),
+                ("/work/good.ics", "g1"),
+            ),
+        )
+        return web.Response(status=207, body=body, content_type="application/xml")
+
+    async def handle_report(request: web.Request) -> web.Response:
+        hrefs = parse_calendar_multiget(await request.read()).hrefs
+        multiget_hrefs.append(hrefs)
+        catalog = {
+            "/work/bad.ics": ReportResource(
+                href="/work/bad.ics",
+                etag=remote_state["etag"],
+                ics_data=remote_state["ics"],
+            ),
+            "/work/good.ics": ReportResource(
+                href="/work/good.ics", etag="g1", ics_data=SAMPLE_ICS_1
+            ),
+        }
+        return web.Response(
+            status=207,
+            body=build_report_response(
+                ReportMultiStatus(responses=[catalog[h] for h in hrefs])
+            ),
+            content_type="application/xml",
+        )
+
+    app = web.Application()
+    app.router.add_route("PROPFIND", "/work/", handle_propfind)
+    app.router.add_route("REPORT", "/work/", handle_report)
+    local_store = MemorySyncCache()
+
+    async with _serve_sync_manager(app, local_store) as sync_mgr:
+        res1 = await sync_mgr.sync(force_full_sync=True)
+        res2 = await sync_mgr.sync(force_full_sync=True)
+
+        remote_state["etag"] = "b2"
+        remote_state["ics"] = "STILL INVALID"
+        res3 = await sync_mgr.sync(force_full_sync=True)
+
+        remote_state["etag"] = "b3"
+        remote_state["ics"] = SAMPLE_ICS_2
+        res4 = await sync_mgr.sync(force_full_sync=True)
+
+    assert multiget_hrefs == [
+        ["/work/bad.ics", "/work/good.ics"],
+        ["/work/bad.ics"],
+        ["/work/bad.ics"],
+    ]
+    assert res1.added == 1
+    assert len(res1.errors) == 1
+    assert res1.errors[0].href == "/work/bad.ics"
+    assert res1.errors[0].etag == "b1"
+    assert res2.added == 0
+    assert res2.unmodified == 1
+    assert res2.errors == ()
+    assert res3.added == 0
+    assert len(res3.errors) == 1
+    assert res3.errors[0].etag == "b2"
+    assert res4.added == 1
+    assert res4.errors == ()
+    assert await local_store.get_resource("/work/bad.ics") is not None
+
+
+async def test_etag_diff_clears_failed_etag_on_revert_and_delete() -> None:
+    """ETag diff preserves cached valid items on corrupt update and clears failure state on revert/delete."""
+    remote_resources: list[tuple[str, str]] = [("/work/e1.ics", "v2")]
+    multiget_payloads = {"/work/e1.ics": ("v2", "CORRUPT")}
+    multiget_calls = 0
+
+    async def handle_propfind(_request: web.Request) -> web.Response:
+        body = _propfind_xml(collections=("/work/",), resources=tuple(remote_resources))
+        return web.Response(status=207, body=body, content_type="application/xml")
+
+    async def handle_report(request: web.Request) -> web.Response:
+        nonlocal multiget_calls
+        multiget_calls += 1
+        hrefs = parse_calendar_multiget(await request.read()).hrefs
+        responses = [
+            ReportResource(
+                href=h,
+                etag=multiget_payloads[h][0],
+                ics_data=multiget_payloads[h][1],
+            )
+            for h in hrefs
+        ]
+        return web.Response(
+            status=207,
+            body=build_report_response(ReportMultiStatus(responses=responses)),
+            content_type="application/xml",
+        )
+
+    app = web.Application()
+    app.router.add_route("PROPFIND", "/work/", handle_propfind)
+    app.router.add_route("REPORT", "/work/", handle_report)
+    local_store = MemorySyncCache()
+    await local_store.save_resource(
+        CalendarResource(
+            path=ResourcePath.parse("/work/e1.ics"), etag="v1", ics_data=SAMPLE_ICS_1
+        )
+    )
+
+    async with _serve_sync_manager(app, local_store) as sync_mgr:
+        res_fail = await sync_mgr.sync(force_full_sync=True)
+        res_skip = await sync_mgr.sync(force_full_sync=True)
+
+        remote_resources[:] = [("/work/e1.ics", "v1")]
+        res_revert = await sync_mgr.sync(force_full_sync=True)
+
+        remote_resources[:] = [("/work/e1.ics", "v2")]
+        res_retry_after_revert = await sync_mgr.sync(force_full_sync=True)
+
+        remote_resources.clear()
+        res_delete = await sync_mgr.sync(force_full_sync=True)
+
+        remote_resources[:] = [("/work/e1.ics", "v2")]
+        multiget_payloads["/work/e1.ics"] = ("v2", SAMPLE_ICS_2)
+        res_recreate = await sync_mgr.sync(force_full_sync=True)
+
+    assert multiget_calls == 3
+    assert len(res_fail.errors) == 1
+    assert res_fail.unmodified == 1
+    assert res_skip.errors == ()
+    assert res_skip.unmodified == 1
+    assert res_revert.errors == ()
+    assert res_revert.unmodified == 1
+    assert len(res_retry_after_revert.errors) == 1
+    assert res_delete.deleted == 1
+    assert res_recreate.added == 1
+    assert res_recreate.errors == ()
+
+
+async def test_sync_collection_etag_only_skips_unchanged_failed_multiget_and_handles_empty_body() -> (
+    None
+):
+    """RFC 6578 ETag-only resync isolates empty 0-byte multiget payloads and skips unchanged failed ETags."""
+    multiget_hrefs: list[list[str]] = []
+
+    async def handle_report(request: web.Request) -> web.Response:
+        raw_body = await request.read()
+        if b"calendar-multiget" in raw_body:
+            multiget_hrefs.append(parse_calendar_multiget(raw_body).hrefs)
+            ms = ReportMultiStatus(
+                responses=[ReportResource(href="/work/bad.ics", etag="b1", ics_data="")]
+            )
+        else:
+            ms = ReportMultiStatus(
+                responses=[ReportResource(href="/work/bad.ics", etag="b1")],
+                sync_token=None,
+            )
+        return web.Response(
+            status=207, body=build_report_response(ms), content_type="application/xml"
+        )
+
+    app = web.Application()
+    app.router.add_route("REPORT", "/work/", handle_report)
+    local_store = MemorySyncCache()
+
+    async with _serve_sync_manager(app, local_store) as sync_mgr:
+        res1 = await sync_mgr.sync()
+        res2 = await sync_mgr.sync()
+
+    assert multiget_hrefs == [["/work/bad.ics"]]
+    assert len(res1.errors) == 1
+    assert res1.errors[0].href == "/work/bad.ics"
+    assert res2.errors == ()
+
+
+async def test_sync_collection_multiget_deduplicates_duplicate_hrefs_last_wins() -> (
+    None
+):
+    """Duplicate canonical hrefs in calendar-multiget use last-wins without leaving a stale error."""
+
+    async def handle_report(request: web.Request) -> web.Response:
+        if b"calendar-multiget" in await request.read():
+            ms = ReportMultiStatus(
+                responses=[
+                    ReportResource(href="/work/e1.ics", etag="e1", ics_data="BROKEN"),
+                    ReportResource(
+                        href="/work/e1.ics", etag="e1", ics_data=SAMPLE_ICS_1
+                    ),
+                ]
+            )
+        else:
+            ms = ReportMultiStatus(
+                responses=[ReportResource(href="/work/e1.ics", etag="e1")],
+                sync_token="https://example.com/sync/1",
+            )
+        return web.Response(
+            status=207, body=build_report_response(ms), content_type="application/xml"
+        )
+
+    app = web.Application()
+    app.router.add_route("REPORT", "/work/", handle_report)
+    local_store = MemorySyncCache()
+
+    async with _serve_sync_manager(app, local_store) as sync_mgr:
+        result = await sync_mgr.sync()
+
+    assert result.added == 1
+    assert result.errors == ()
+    assert await local_store.get_resource("/work/e1.ics") is not None
+
+
+async def test_malformed_remote_update_preserves_cached_resource_and_clears_on_revert() -> (
+    None
+):
+    """A corrupt remote update keeps the cached valid copy and clears failure state when reverted."""
+    app = _report_pages_app(
+        ReportMultiStatus(
+            responses=[
+                ReportResource(href="/work/e1.ics", etag="v2", ics_data="CORRUPT")
+            ],
+            sync_token="https://example.com/sync/2",
+        ),
+        ReportMultiStatus(
+            responses=[ReportResource(href="/work/e1.ics", etag="v1")],
+            sync_token="https://example.com/sync/3",
+        ),
+        ReportMultiStatus(
+            responses=[
+                ReportResource(href="/work/e1.ics", etag="v2", ics_data="CORRUPT")
+            ],
+            sync_token="https://example.com/sync/4",
+        ),
+    )
+    local_store = MemorySyncCache()
+    await local_store.save_resource(
+        CalendarResource(
+            path=ResourcePath.parse("/work/e1.ics"), etag="v1", ics_data=SAMPLE_ICS_1
+        )
+    )
+    await local_store.set_sync_token("/work", "https://example.com/sync/1")
+
+    async with _serve_sync_manager(app, local_store) as sync_mgr:
+        res1 = await sync_mgr.sync()
+        res2 = await sync_mgr.sync()
+        res3 = await sync_mgr.sync()
+
+    assert len(res1.errors) == 1
+    assert res1.errors[0].etag == "v2"
+    assert res1.unmodified == 1
+    cached = await local_store.get_resource("/work/e1.ics")
+    assert cached is not None
+    assert cached.etag == "v1"
+    assert cached.ics_data == SAMPLE_ICS_1
+    assert res2.errors == ()
+    assert res2.unmodified == 1
+    assert len(res3.errors) == 1
+    assert res3.errors[0].etag == "v2"
+
+
+async def test_delete_and_empty_token_absence_clear_failed_etag_tracking() -> None:
+    """Tombstones and empty-token absence clear failure state so recreated items retry with the same ETag."""
+    app = _report_pages_app(
+        ReportMultiStatus(
+            responses=[
+                ReportResource(href="/work/e1.ics", etag="b1", ics_data="BROKEN")
+            ],
+            sync_token="https://example.com/sync/1",
+        ),
+        ReportMultiStatus(
+            deleted_hrefs=["/work/e1.ics"],
+            sync_token="https://example.com/sync/2",
+        ),
+        ReportMultiStatus(
+            responses=[
+                ReportResource(href="/work/e1.ics", etag="b1", ics_data=SAMPLE_ICS_1)
+            ],
+            sync_token=None,
+        ),
+        ReportMultiStatus(
+            responses=[
+                ReportResource(href="/work/e2.ics", etag="b2", ics_data="BROKEN")
+            ],
+            sync_token=None,
+        ),
+        ReportMultiStatus(
+            responses=[],
+            sync_token=None,
+        ),
+        ReportMultiStatus(
+            responses=[
+                ReportResource(href="/work/e2.ics", etag="b2", ics_data=SAMPLE_ICS_2)
+            ],
+            sync_token="https://example.com/sync/3",
+        ),
+    )
+    local_store = MemorySyncCache()
+
+    async with _serve_sync_manager(app, local_store) as sync_mgr:
+        res1 = await sync_mgr.sync()
+        res2 = await sync_mgr.sync()
+        res3 = await sync_mgr.sync()
+        res4 = await sync_mgr.sync()
+        res5 = await sync_mgr.sync()
+        res6 = await sync_mgr.sync()
+
+    assert len(res1.errors) == 1
+    assert res2.deleted == 0
+    assert res2.errors == ()
+    assert res3.added == 1
+    assert res3.errors == ()
+    assert len(res4.errors) == 1
+    assert res5.deleted == 0
+    assert res5.errors == ()
+    assert res6.added == 1
+    assert res6.errors == ()
+    assert await local_store.get_resource("/work/e2.ics") is not None
+
+
+async def test_sync_accepts_iana_tzid_and_x_subcomponent() -> None:
+    """Real-world ICS with IANA TZID (no VTIMEZONE) and X- subcomponents syncs without error."""
+    ics_with_extensions = (
+        "BEGIN:VCALENDAR\n"
+        "VERSION:2.0\n"
+        "PRODID:-//Test//EN\n"
+        "X-WR-CALNAME:Work\n"
+        "BEGIN:VEVENT\n"
+        "UID:ext-1@example.com\n"
+        "SUMMARY:TZ Event\n"
+        "DTSTART;TZID=America/New_York:20260810T090000\n"
+        "BEGIN:X-CUSTOM\n"
+        "FOO:bar\n"
+        "END:X-CUSTOM\n"
+        "END:VEVENT\n"
+        "END:VCALENDAR"
+    )
+    app = _report_pages_app(
+        ReportMultiStatus(
+            responses=[
+                ReportResource(
+                    href="/work/ext.ics", etag="e1", ics_data=ics_with_extensions
+                )
+            ],
+            sync_token="https://example.com/sync/1",
+        )
+    )
+    local_store = MemorySyncCache()
+
+    async with _serve_sync_manager(app, local_store) as sync_mgr:
+        result = await sync_mgr.sync()
+        cal = await sync_mgr.get_calendar()
+
+    assert result.added == 1
+    assert result.errors == ()
+    assert [e.summary for e in cal.events] == ["TZ Event"]
+
+
+async def test_get_calendar_isolates_malformed_and_vcard_cached_resources(
+    harness: LoopbackHarness,
+) -> None:
+    """get_calendar() skips malformed and non-VCALENDAR cached entries while returning valid events."""
+    await harness.local_store.save_resource(
+        CalendarResource(
+            path=ResourcePath.parse("/work/good.ics"),
+            etag="g1",
+            ics_data=SAMPLE_ICS_1,
+        )
+    )
+    await harness.local_store.save_resource(
+        CalendarResource(
+            path=ResourcePath.parse("/work/garbage.ics"),
+            etag="b1",
+            ics_data="NOT VALID ICS",
+        )
+    )
+    await harness.local_store.save_resource(
+        CalendarResource(
+            path=ResourcePath.parse("/work/vcard.ics"),
+            etag="b2",
+            ics_data="BEGIN:VCARD\nVERSION:3.0\nFN:Alice\nEND:VCARD",
+        )
+    )
+    await harness.local_store.save_resource(
+        CalendarResource(
+            path=ResourcePath.parse("/work/bad-dt.ics"),
+            etag="b3",
+            ics_data=(
+                "BEGIN:VCALENDAR\nVERSION:2.0\nPRODID:-//Test//EN\n"
+                "BEGIN:VEVENT\nUID:bad-dt\nDTSTART:notadate\nEND:VEVENT\nEND:VCALENDAR"
+            ),
+        )
+    )
+
+    cal = await harness.sync_manager.get_calendar()
+
+    assert [e.summary for e in cal.events] == ["Work Meeting"]
+    assert [e.summary for e in cal.timeline] == ["Work Meeting"]

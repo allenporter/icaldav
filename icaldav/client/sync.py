@@ -47,8 +47,8 @@ RFC References:
 from __future__ import annotations
 
 import logging
-from collections.abc import Sequence
-from dataclasses import dataclass
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
 from enum import Enum
 
 import aiohttp
@@ -86,6 +86,21 @@ class SyncPath(Enum):
 
 
 @dataclass(frozen=True)
+class SyncItemError:
+    """Structured error recorded when a remote resource fails parsing during sync.
+
+    Attributes:
+        href: Canonical resource path of the failing item.
+        etag: Normalized entity tag of the failing resource version.
+        reason: Human-readable parse or validation failure message.
+    """
+
+    href: str
+    etag: str
+    reason: str
+
+
+@dataclass(frozen=True)
 class SyncResult:
     """Summary metrics of a completed calendar synchronization run.
 
@@ -96,6 +111,7 @@ class SyncResult:
         deleted: Count of removed resources deleted from SyncCache.
         unmodified: Count of unchanged resources skipped during sync.
         sync_token: The active DAV:sync-token stored after sync completion, or None if unavailable.
+        errors: Per-item parse or validation failures isolated during this sync run.
     """
 
     path_used: SyncPath
@@ -104,33 +120,106 @@ class SyncResult:
     deleted: int
     unmodified: int
     sync_token: str | None
+    errors: tuple[SyncItemError, ...] = ()
+
+
+@dataclass
+class _SaveOutcome:
+    """Counts and per-item outcomes from validating and saving a sync batch."""
+
+    added: int = 0
+    updated: int = 0
+    unchanged: int = 0
+    errors: list[SyncItemError] = field(default_factory=list)
+    saved_hrefs: set[str] = field(default_factory=set)
+    failed_etags: dict[str, str] = field(default_factory=dict)
+
+
+def _parse_calendar_stream(ics_data: str) -> CalendarStream:
+    """Parse raw iCalendar text and require at least one VCALENDAR component."""
+    stream = CalendarStream.from_ics(ics_data)
+    if not stream.calendars:
+        raise ValueError("Payload contains no VCALENDAR component")
+    return stream
+
+
+def _validate_sync_items(
+    items: Sequence[ReportResource],
+) -> tuple[list[tuple[str, CalendarResource]], _SaveOutcome]:
+    """Parse deduplicated candidate resources, isolating malformed payloads from valid ones."""
+    latest = {item.normalized_href: item for item in items}
+    valid_items: list[tuple[str, CalendarResource]] = []
+    outcome = _SaveOutcome()
+
+    for norm_href, item in latest.items():
+        etag = item.normalized_etag
+        ics_data = item.ics_data or ""
+        try:
+            _parse_calendar_stream(ics_data)
+        except (CalendarError, ValueError) as err:
+            reason = str(err)
+            _LOGGER.warning(
+                "Skipping malformed calendar resource %s (etag=%s): %s",
+                norm_href,
+                etag,
+                reason,
+            )
+            outcome.errors.append(
+                SyncItemError(href=norm_href, etag=etag, reason=reason)
+            )
+            if etag:
+                outcome.failed_etags[norm_href] = etag
+            continue
+        valid_items.append(
+            (
+                norm_href,
+                CalendarResource(
+                    path=item.resource_path,
+                    etag=etag,
+                    ics_data=ics_data,
+                    uid=item.extracted_uid,
+                ),
+            )
+        )
+
+    return valid_items, outcome
 
 
 def _partition_sync_items(
     results: Sequence[ReportResource],
     local_etags_norm: dict[str, str],
-) -> tuple[list[ReportResource], list[str]]:
-    """Split sync-collection items into inline payloads and raw hrefs needing multiget."""
+    failed_etags: Mapping[str, str],
+) -> tuple[list[ReportResource], list[str], set[str]]:
+    """Split sync-collection items into inline payloads, raw hrefs to fetch, and reverted failed hrefs."""
     # Deduplicate across 507-paginated responses (last entry wins for a canonical href).
     latest = {item.normalized_href: item for item in results}
     inline_items: list[ReportResource] = []
     hrefs_to_fetch: list[str] = []
+    cleared_failed: set[str] = set()
 
     for norm_href, item in latest.items():
-        if item.ics_data:
+        etag = item.normalized_etag
+        if norm_href in failed_etags and local_etags_norm.get(norm_href) == etag:
+            # Remote reverted to the already-cached valid version.
+            cleared_failed.add(norm_href)
+            continue
+        if etag and failed_etags.get(norm_href) == etag:
+            continue
+        if item.ics_data is not None:
             inline_items.append(item)
-        elif local_etags_norm.get(norm_href) != item.normalized_etag:
+        elif local_etags_norm.get(norm_href) != etag:
             # Preserve the server's raw href (e.g. percent-encoding) for calendar-multiget.
             hrefs_to_fetch.append(item.href)
 
-    return inline_items, hrefs_to_fetch
+    return inline_items, hrefs_to_fetch, cleared_failed
 
 
 def _diff_propfind_items(
     items: Sequence[PropfindItem],
     local_etags_norm: dict[str, str],
-) -> tuple[list[str], list[ResourcePath], int]:
-    """Diff PROPFIND Depth 1 items against cached canonical ETags."""
+    failed_etags: Mapping[str, str],
+) -> tuple[list[str], list[ResourcePath], int, set[str]]:
+    """Diff PROPFIND Depth 1 items against cached and previously failed canonical ETags."""
     remote_etags = {
         item.normalized_href: (item.href, item.normalized_etag)
         for item in items
@@ -138,19 +227,22 @@ def _diff_propfind_items(
     }
     to_fetch: list[str] = []
     unmodified = 0
+    cleared_failed = set(failed_etags.keys() - remote_etags.keys())
 
     for norm_href, (raw_href, r_etag) in remote_etags.items():
-        if local_etags_norm.get(norm_href) != r_etag:
-            to_fetch.append(raw_href)
-        else:
+        if local_etags_norm.get(norm_href) == r_etag:
             unmodified += 1
+            cleared_failed.add(norm_href)
+        elif r_etag and failed_etags.get(norm_href) == r_etag:
+            unmodified += int(norm_href in local_etags_norm)
+        else:
+            to_fetch.append(raw_href)
 
     to_delete = [
         ResourcePath(path=norm_key)
-        for norm_key in local_etags_norm
-        if norm_key not in remote_etags
+        for norm_key in local_etags_norm.keys() - remote_etags.keys()
     ]
-    return to_fetch, to_delete, unmodified
+    return to_fetch, to_delete, unmodified, cleared_failed
 
 
 class CalDavSyncManager:
@@ -177,6 +269,9 @@ class CalDavSyncManager:
         self.collection_url = collection_url
         self.store = store
         self.collection_path = CollectionPath.parse(collection_url)
+        # In-memory map of canonical href -> ETag for malformed resources skipped during sync.
+        # Avoids re-fetching unchanged broken items on ETag diff / empty-token resyncs.
+        self._failed_etags: dict[str, str] = {}
 
     async def sync(self, force_full_sync: bool = False) -> SyncResult:
         """Synchronize the local collection store with the remote CalDAV collection.
@@ -185,11 +280,18 @@ class CalDavSyncManager:
         Falls back to ETag diffing via PROPFIND Depth 1 + calendar-multiget
         if RFC 6578 fails or is forced.
 
+        Malformed or non-VCALENDAR payloads are isolated and reported on
+        `SyncResult.errors` without aborting valid items or blocking RFC 6578
+        sync-token advancement. Failed items with non-empty ETags are tracked in
+        memory on this manager instance so unchanged broken resources are skipped
+        until their remote ETag changes, reverts, or is deleted (re-evaluated on
+        a new manager instance / process restart).
+
         Args:
             force_full_sync: If True, ignores stored sync token and forces ETag diffing.
 
         Returns:
-            SyncResult dataclass detailing changes applied to SyncCache.
+            SyncResult dataclass detailing changes applied to SyncCache and per-item errors.
         """
         if not force_full_sync:
             stored_token = (
@@ -218,43 +320,49 @@ class CalDavSyncManager:
         local_etags = await self.store.get_etags(self.collection_path)
         return {ResourcePath.parse(k).canonical: v for k, v in local_etags.items()}
 
+    def _update_failed_etags(
+        self,
+        cleared_hrefs: set[str],
+        outcome: _SaveOutcome,
+    ) -> None:
+        """Apply tracked ETag failure updates after cache writes succeed."""
+        for href in cleared_hrefs | outcome.saved_hrefs:
+            self._failed_etags.pop(href, None)
+        self._failed_etags.update(outcome.failed_etags)
+
     async def _save_resources(
         self,
         items_to_save: Sequence[ReportResource],
         local_etags_norm: dict[str, str],
-    ) -> tuple[int, int, int]:
-        """Persist resources to the sync cache, clearing any stored token on write failure."""
-        added = 0
-        updated = 0
-        unchanged = 0
+    ) -> _SaveOutcome:
+        """Validate items, persist valid resources, and clear any stored token on write failure."""
+        valid_items, outcome = _validate_sync_items(items_to_save)
+        # Keep existing cached valid copies counted as unmodified when an update fails validation.
+        outcome.unchanged += sum(
+            1 for err in outcome.errors if err.href in local_etags_norm
+        )
         try:
             # TODO: Support batch store operations (save_resources / delete_resources) in SyncCache
-            for item in items_to_save:
-                resource = CalendarResource(
-                    path=item.resource_path,
-                    etag=item.normalized_etag,
-                    ics_data=item.ics_data or "",
-                    uid=item.extracted_uid,
-                )
-                norm_href = item.normalized_href
+            for norm_href, resource in valid_items:
                 if norm_href not in local_etags_norm:
-                    added += 1
-                elif local_etags_norm[norm_href] != item.normalized_etag:
-                    updated += 1
+                    outcome.added += 1
+                elif local_etags_norm[norm_href] != resource.etag:
+                    outcome.updated += 1
                 else:
-                    unchanged += 1
+                    outcome.unchanged += 1
                 await self.store.save_resource(resource)
+                outcome.saved_hrefs.add(norm_href)
         except BaseException:
             await self._clear_sync_token_best_effort()
             raise
-        return added, updated, unchanged
+        return outcome
 
     async def _fetch_and_save_resources(
         self,
         hrefs_to_fetch: list[str],
         local_etags_norm: dict[str, str],
         inline_items: Sequence[ReportResource],
-    ) -> tuple[int, int, int]:
+    ) -> _SaveOutcome:
         """Batch-fetch missing payloads via calendar-multiget and save them with inline items."""
         items_to_save = list(inline_items)
         # Fetch before entering write error handling so pre-write failures keep the stored token.
@@ -262,9 +370,9 @@ class CalDavSyncManager:
             fetched = await self.client.calendar_multiget(
                 self.collection_url, hrefs=hrefs_to_fetch
             )
-            items_to_save.extend(item for item in fetched if item.ics_data)
+            items_to_save.extend(item for item in fetched if item.ics_data is not None)
         if not items_to_save:
-            return 0, 0, 0
+            return _SaveOutcome()
         return await self._save_resources(items_to_save, local_etags_norm)
 
     async def _delete_resources(self, paths: Sequence[ResourcePath]) -> int:
@@ -331,8 +439,8 @@ class CalDavSyncManager:
     ) -> SyncResult:
         """Apply a fetched RFC 6578 sync-collection page to the local sync cache."""
         local_etags_norm = await self._load_local_etags()
-        inline_items, hrefs_to_fetch = _partition_sync_items(
-            page.resources, local_etags_norm
+        inline_items, hrefs_to_fetch, cleared_failed = _partition_sync_items(
+            page.resources, local_etags_norm, self._failed_etags
         )
         # Parse and scope deletion paths before cache writes so invalid/foreign hrefs cannot mutate storage.
         to_delete = [
@@ -341,6 +449,7 @@ class CalDavSyncManager:
             if (path := ResourcePath.parse(href)).collection_path
             == self.collection_path
         ]
+        cleared_failed.update(path.canonical for path in to_delete)
         if not stored_token:
             # Per RFC 6578 §3.4, an empty-token sync omits tombstones; prune stale
             # cached entries absent from the returned full listing.
@@ -351,22 +460,25 @@ class CalDavSyncManager:
                 for norm_key in local_etags_norm
                 if norm_key not in remote_paths and norm_key not in seen_deletes
             )
-        added, updated, _ = await self._fetch_and_save_resources(
+            cleared_failed.update(self._failed_etags.keys() - remote_paths)
+        outcome = await self._fetch_and_save_resources(
             hrefs_to_fetch, local_etags_norm, inline_items
         )
         deleted = await self._delete_resources(to_delete)
 
-        unmodified = max(0, len(local_etags_norm) - updated - deleted)
+        unmodified = max(0, len(local_etags_norm) - outcome.updated - deleted)
         new_token = (page.sync_token or "").strip() or None
         await self.store.set_sync_token(self.collection_path, new_token)
+        self._update_failed_etags(cleared_failed, outcome)
 
         return SyncResult(
             path_used=SyncPath.RFC_6578,
-            added=added,
-            updated=updated,
+            added=outcome.added,
+            updated=outcome.updated,
             deleted=deleted,
             unmodified=unmodified,
             sync_token=new_token,
+            errors=tuple(outcome.errors),
         )
 
     async def _sync_via_etag_diff(self) -> SyncResult:
@@ -375,26 +487,33 @@ class CalDavSyncManager:
             self.collection_url, depth=1, props=["getetag", "resourcetype"]
         )
         local_etags_norm = await self._load_local_etags()
-        to_fetch, to_delete, unmodified = _diff_propfind_items(items, local_etags_norm)
-        added, updated, unchanged = await self._fetch_and_save_resources(
-            to_fetch, local_etags_norm, ()
+        to_fetch, to_delete, unmodified, cleared_failed = _diff_propfind_items(
+            items, local_etags_norm, self._failed_etags
         )
+        outcome = await self._fetch_and_save_resources(to_fetch, local_etags_norm, ())
         deleted = await self._delete_resources(to_delete)
 
         # Clear any prior token so ETag diffing never leaves a stale token behind.
         await self.store.set_sync_token(self.collection_path, None)
+        self._update_failed_etags(cleared_failed, outcome)
 
         return SyncResult(
             path_used=SyncPath.ETAG_DIFF,
-            added=added,
-            updated=updated,
+            added=outcome.added,
+            updated=outcome.updated,
             deleted=deleted,
-            unmodified=unmodified + unchanged,
+            unmodified=unmodified + outcome.unchanged,
             sync_token=None,
+            errors=tuple(outcome.errors),
         )
 
     async def get_calendar(self) -> Calendar:
         """Parse and aggregate all stored resources into a unified ical.calendar.Calendar.
+
+        Malformed or non-VCALENDAR cached resources are logged and skipped so
+        valid items remain accessible. Parsed `VEVENT`s missing `DTSTART` are
+        retained on `events` (matching `ical` parsing) and may raise
+        `AttributeError` if callers iterate `timeline`.
 
         Returns:
             An ical.calendar.Calendar containing all parsed events, tasks, and journals.
@@ -405,18 +524,17 @@ class CalDavSyncManager:
             if not res.ics_data:
                 continue
             try:
-                stream = CalendarStream.from_ics(res.ics_data)
-                for parsed_cal in stream.calendars:
-                    for event in parsed_cal.events:
-                        merged_cal.events.append(event)
-                    for todo in parsed_cal.todos:
-                        merged_cal.todos.append(todo)
-                    for journal in parsed_cal.journal:
-                        merged_cal.journal.append(journal)
-            except (CalendarError, ValueError):
+                stream = _parse_calendar_stream(res.ics_data)
+            except (CalendarError, ValueError) as err:
                 _LOGGER.warning(
-                    "Failed to parse resource %s into Calendar",
+                    "Failed to parse resource %s into Calendar: %s",
                     res.href,
+                    err,
                 )
+                continue
+            for parsed_cal in stream.calendars:
+                merged_cal.events.extend(parsed_cal.events)
+                merged_cal.todos.extend(parsed_cal.todos)
+                merged_cal.journal.extend(parsed_cal.journal)
 
         return merged_cal
