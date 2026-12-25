@@ -16,12 +16,18 @@ from icaldav.engine.lock import (
     parse_timeout_header,
 )
 from icaldav.engine.models import WebDavMultiStatus, WebDavResourceStatus
-from icaldav.server.access import check_privileges, collection_href, current_user
+from icaldav.server.access import (
+    canonical_target_href,
+    check_privileges,
+    collection_href,
+    current_user,
+)
 from icaldav.server.context import ServerContext
 from icaldav.server.http import (
     REQUEST_TARGET_KEY,
     DavHttpError,
     dav_error_response,
+    get_request_segments,
     parse_depth_header,
     resolve_same_origin_path,
     xml_response,
@@ -52,7 +58,7 @@ class _LockTarget:
 
 
 def _resolve_target(request: web.Request) -> _LockTarget:
-    """Classify the request target path and preserve its addressed href."""
+    """Classify the request target path using single-decoded canonical hrefs."""
     target = request.get(REQUEST_TARGET_KEY)
     if target is not None and target.resource_id:
         res_path = ResourcePath(path=f"/{target.collection_id}/{target.resource_id}")
@@ -67,18 +73,25 @@ def _resolve_target(request: web.Request) -> _LockTarget:
         return _LockTarget(
             kind="collection",
             norm_path=coll.canonical,
-            href=request.path,
+            href=collection_href(coll),
             lock_key=coll,
         )
-    if request.path == "/principals" or request.path.startswith("/principals/"):
-        norm = request.path.rstrip("/") or "/"
+    segments = get_request_segments(request)
+    if segments and segments[0] == "principals":
+        href = canonical_target_href(request)
+        norm = href.rstrip("/") or "/"
         return _LockTarget(
             kind="principal",
             norm_path=norm,
-            href=f"{norm}/",
+            href=href,
             lock_key=norm,
         )
-    return _LockTarget(kind="root", norm_path="/", href="/", lock_key="/")
+    return _LockTarget(
+        kind="root",
+        norm_path="/",
+        href="/",
+        lock_key="/",
+    )
 
 
 def _is_strict_descendant(lock_root: str, target_root: str) -> bool:

@@ -10,7 +10,6 @@ RFC Reference:
 
 from collections.abc import Sequence
 from datetime import UTC, tzinfo
-from urllib.parse import unquote
 
 from aiohttp import web
 
@@ -48,6 +47,7 @@ from icaldav.engine.reports import (
     fetch_multiget_resources,
     project_multiget_resources,
     resolve_collection_default_tz,
+    resolve_multiget_resource_path,
 )
 from icaldav.engine.validation import (
     InvalidCalendarTimezoneError,
@@ -69,10 +69,10 @@ from icaldav.server.http import (
     REQUEST_TARGET_KEY,
     DavHttpError,
     dav_error_response,
+    multistatus_response,
     parse_depth_header,
+    report_response,
     request_origin,
-    resolve_same_origin_path,
-    xml_response,
 )
 from icaldav.store.types import (
     CalendarResource,
@@ -95,9 +95,7 @@ from icaldav.xml.namespaces import (
     DAV_SYNC_COLLECTION,
     DavPrivilege,
 )
-from icaldav.xml.propfind import build_propfind_response_xml
 from icaldav.xml.report import (
-    build_report_response,
     parse_calendar_multiget,
     parse_calendar_query,
     parse_expand_property,
@@ -285,7 +283,7 @@ class ReportHandler:
             except FileNotFoundError as err:
                 return web.Response(status=404, text=str(err))
 
-        return xml_response(build_propfind_response_xml(multistatus))
+        return multistatus_response(multistatus)
 
     async def _check_report_target(
         self,
@@ -354,7 +352,7 @@ class ReportHandler:
                     DAV, "number-of-matches-within-limits", status=507
                 )
 
-        return xml_response(build_report_response(result))
+        return report_response(result)
 
     async def _handle_principal_property_search(
         self, request: web.Request, body_bytes: bytes
@@ -385,7 +383,7 @@ class ReportHandler:
         multistatus = await evaluate_principal_search(
             self.ctx.principal_store, query, owner_href=owner_href
         )
-        return xml_response(build_propfind_response_xml(multistatus))
+        return multistatus_response(multistatus)
 
     async def _snapshot_calendar_query_targets(
         self,
@@ -472,7 +470,7 @@ class ReportHandler:
         ) as err:
             return dav_error_response(CALDAV, _FILTER_ERROR_CONDITIONS[type(err)])
 
-        return xml_response(build_propfind_response_xml(result))
+        return multistatus_response(result)
 
     async def _load_calendar_query_resources(
         self,
@@ -567,20 +565,6 @@ class ReportHandler:
             return UTC
         return await resolve_collection_default_tz(self.ctx.store, coll) or UTC
 
-    async def _allowed_multiget_hrefs(
-        self, request: web.Request, hrefs: list[str]
-    ) -> set[str]:
-        """Return canonical hrefs from `hrefs` on which the caller holds DAV:read."""
-        canonical_hrefs: list[str] = []
-        for href in hrefs:
-            try:
-                canonical_hrefs.append(ResourcePath.parse(href).canonical)
-            except ValueError:
-                continue
-        return await filter_hrefs_by_privileges(
-            request, self.ctx, canonical_hrefs, (_READ_PRIV,)
-        )
-
     async def _load_multiget_resources(
         self,
         request: web.Request,
@@ -591,13 +575,13 @@ class ReportHandler:
         is_leaf: bool,
     ) -> tuple[list[CalendarResource], list[str], CollectionPath | None]:
         """Validate target and load authorized multiget resources inside a read transaction."""
+        origin = request_origin(request)
         if is_leaf:
             res_path = ResourcePath(path=target_href)
             res = await self.ctx.store.get_resource(res_path)
             if res is None:
                 raise DavHttpError(404, "Resource not found")
-            resolved = resolve_same_origin_path(request, query.hrefs[0])
-            if resolved is None or unquote(resolved) != target_href:
+            if resolve_multiget_resource_path(query.hrefs[0], origin) != res_path:
                 raise DavHttpError(
                     400,
                     "calendar-multiget on a non-collection resource requires a single DAV:href matching the Request-URI",
@@ -608,10 +592,24 @@ class ReportHandler:
         await self._check_report_target(request, collection_id, allow_ordinary=False)
         _validate_calendar_data_spec_http(query.calendar_data_spec)
         coll = CollectionPath(path=f"/{collection_id}") if collection_id else None
-        allowed_hrefs = await self._allowed_multiget_hrefs(request, query.hrefs)
-        found, missing = await fetch_multiget_resources(
-            self.ctx.store, query.hrefs, coll, allowed_hrefs=allowed_hrefs
+        canonical_hrefs = [
+            p.canonical
+            for href in query.hrefs
+            if (p := resolve_multiget_resource_path(href, origin)) is not None
+        ]
+        allowed_hrefs = await filter_hrefs_by_privileges(
+            request, self.ctx, canonical_hrefs, (_READ_PRIV,)
         )
+        try:
+            found, missing = await fetch_multiget_resources(
+                self.ctx.store,
+                query.hrefs,
+                coll,
+                allowed_hrefs=allowed_hrefs,
+                origin=origin,
+            )
+        except ValueError as err:
+            raise DavHttpError(400, str(err)) from err
         return found, missing, coll
 
     async def _handle_calendar_multiget(
@@ -646,4 +644,4 @@ class ReportHandler:
             )
         except ExpansionLimitError:
             return _expansion_limit_response()
-        return xml_response(build_report_response(result))
+        return report_response(result)

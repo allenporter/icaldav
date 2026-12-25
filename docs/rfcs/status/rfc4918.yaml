@@ -19,8 +19,8 @@ non_applicable_sections:
     reason: "Client-side guidance for triggering authentication challenges (quotes RFC 2617 WWW-Authenticate requirement)."
 sections:
   - id: "4.1"
-    covers: ["4.3", "8.2", "8.3", "13", "14.3", "14.5", "14.7", "14.17", "14.18", "14.22", "14.24", "16", "17", "19"]
-    title: "Property Model, XML Processing & Multi-Status Formatting (§4.1–§4.3, §8.2–§8.3, §13–§14, §16–§17, §19)"
+    covers: ["4.3", "8.2", "13", "14.3", "14.5", "14.7", "14.17", "14.18", "14.22", "14.24", "16", "17", "19"]
+    title: "Property Model, XML Processing & Multi-Status Formatting (§4.1–§4.3, §8.2, §13–§14, §16–§17, §19)"
     requirements:
       - id: "REQ-4918-4.1-1"
         summary: "Must preserve dead-property XML Infosets, process UTF-8 namespace-aware XML with extensibility ignore rules, and emit valid Multi-Status/error XML."
@@ -47,6 +47,16 @@ sections:
         status: "partially_implemented"
         maturity: "prototype"
         details: "Auth/conditional ordering, ETag recalculation, and 412/no-3xx-on-create are implemented; lock/collection existence checks currently run before check_privileges (§8.1), DELETE/COPY/MOVE/UNLOCK ignore unexpected bodies (§8.4), and Depth is validated rather than ignored on leaf resources (§10.2)."
+
+  - id: "8.3"
+    title: "URL Handling & Percent-Encoding"
+    requirements:
+      - id: "REQ-4918-8.3-1"
+        summary: "Must decode percent-encoded path segments exactly once and emit canonical percent-encoded <DAV:href> values without dot-segments or mixed Multi-Status formats."
+        status: "partially_implemented"
+        maturity: "prototype"
+        invariants: ["I-URI-001"]
+        details: "Shared wire-path decoding (decode_wire_path_segments) and router path-validation middleware single-decode and validate request/Destination/If/REPORT/ACL/principals ingress once via strict UTF-8 unquoting (rejecting %2F, .., %80, and %00-%1F/%7F, including encoded /%70rincipals/... prefixes); SQLiteStore normalize_path operates on decoded logical paths without yarl.URL re-decoding or ?/# truncation; collection calendar-multiget rejects malformed/cross-origin hrefs with 400 and emits uniform canonical relative percent-encoded 207 hrefs; and XML serialization (append_href) centrally percent-encodes all server-emitted local <DAV:href> values including nested property-body hrefs (DAV:current-user-principal, DAV:principal-URL, DAV:owner, CALDAV:calendar-home-set, DAV:acl, DAV:lockroot) while preserving external URIs (verified by I-URI-001). Remaining follow-ups: acl-principal-prop-set preserves raw cross-origin 404 hrefs for seeded non-origin ACEs, and CalDAVTester encodedURIs.xml baseline ratchet remains pending PR #293."
 
   - id: "9.1"
     covers: ["14.8", "14.20"]

@@ -17,6 +17,11 @@ from icaldav.engine.calendar_data import (
     apply_calendar_data_spec,
     validate_calendar_data_spec,
 )
+from icaldav.engine.collections import (
+    canonicalize_local_path,
+    resolve_local_href,
+    resolve_same_origin_split,
+)
 from icaldav.engine.filter import (
     MAX_EXPANSION_RANGE,
     CompFilter,
@@ -424,33 +429,57 @@ async def project_multiget_resources(
     )
 
 
+def resolve_multiget_resource_path(
+    href: str, origin: tuple[str, str, int] | None
+) -> ResourcePath | None:
+    """Resolve a wire `<DAV:href>` to a non-collection `ResourcePath`, or None if invalid."""
+    parsed = resolve_same_origin_split(href, origin)
+    if parsed is None or parsed.path.endswith("/"):
+        return None
+    local_path = canonicalize_local_path(parsed.path)
+    if local_path is None or local_path.endswith("/"):
+        return None
+    return ResourcePath(path=local_path)
+
+
 async def fetch_multiget_resources(
     store: LocalStore,
     hrefs: Sequence[str],
     collection: CollectionPath | None,
     *,
     allowed_hrefs: Collection[str] | None = None,
+    origin: tuple[str, str, int] | None = None,
 ) -> tuple[list[CalendarResource], list[str]]:
-    """Fetch authorized calendar resources matching `hrefs` scoped to `collection`."""
+    """Fetch authorized calendar resources matching `hrefs` scoped to `collection`.
+
+    Raises:
+        ValueError: If any href is malformed, cross-origin, has dot-segments,
+            query/fragment, encoded slashes, or invalid UTF-8 escapes.
+    """
     found_resources: list[CalendarResource] = []
     missing: list[str] = []
     for href in hrefs:
-        try:
-            res_path = ResourcePath.parse(href)
-        except ValueError:
-            missing.append(href)
+        local_href = resolve_local_href(href, origin)
+        if local_href is None:
+            raise ValueError(f"Invalid calendar-multiget DAV:href: {href!r}")
+        if href.rstrip("/") != href and not local_href.endswith("/"):
+            missing.append(f"{local_href}/")
             continue
+        if local_href.endswith("/"):
+            missing.append(local_href)
+            continue
+        res_path = ResourcePath(path=local_href)
         if collection is not None and res_path.collection_path != collection:
-            missing.append(href)
+            missing.append(local_href)
             continue
         if allowed_hrefs is not None and res_path.canonical not in allowed_hrefs:
-            missing.append(href)
+            missing.append(local_href)
             continue
         resource = await store.get_resource(res_path)
         if resource:
             found_resources.append(resource)
         else:
-            missing.append(href)
+            missing.append(local_href)
     return found_resources, missing
 
 

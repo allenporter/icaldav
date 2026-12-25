@@ -19,6 +19,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from email.utils import format_datetime
 from enum import StrEnum
+from urllib.parse import quote, unquote
 
 DAV = "DAV:"
 CALDAV = "urn:ietf:params:xml:ns:caldav"
@@ -376,6 +377,61 @@ def format_rfc3339(dt: datetime) -> str:
     """Format a datetime as an RFC 3339 UTC timestamp string (RFC 4918 §15.1)."""
     utc = dt.replace(tzinfo=UTC) if dt.tzinfo is None else dt.astimezone(UTC)
     return utc.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def is_valid_path_segment(decoded: str) -> bool:
+    """Return True iff a decoded path segment has no traversal, separators, or control chars."""
+    return (
+        bool(decoded)
+        and decoded not in (".", "..")
+        and "/" not in decoded
+        and "\\" not in decoded
+        and not any(ord(c) < 0x20 or ord(c) == 0x7F for c in decoded)
+    )
+
+
+def decode_wire_path_segments(
+    raw_path: str, *, allow_empty: bool = False
+) -> list[str] | None:
+    """Validate and single-decode wire URL path segments strictly (UTF-8).
+
+    Rejects dot-segments (`.`/`..`, raw or percent-encoded), invalid UTF-8
+    escapes, decoded `/` or `\\`, control characters (`< 0x20`, `0x7F`), and
+    (when `allow_empty` is False) non-leading-slash paths or empty interior
+    segments (`//`).
+    """
+    path_part = raw_path.split("?", 1)[0]
+    if not allow_empty:
+        if not path_part.startswith("/"):
+            return None
+        if path_part == "/":
+            return []
+        trimmed = path_part[1:-1] if path_part.endswith("/") else path_part[1:]
+        raw_segments = trimmed.split("/")
+    else:
+        raw_segments = [seg for seg in path_part.split("/") if seg]
+    segments: list[str] = []
+    for raw_seg in raw_segments:
+        try:
+            decoded = unquote(raw_seg, errors="strict")
+        except UnicodeDecodeError:
+            return None
+        if not is_valid_path_segment(decoded):
+            return None
+        segments.append(decoded)
+    return segments
+
+
+def encode_href_path(decoded_path: str) -> str:
+    """Percent-encode a decoded local URI path for RFC 4918 §8.3 `<DAV:href>` output."""
+    return quote(decoded_path, safe="/")
+
+
+def encode_wire_href(href: str) -> str:
+    """Percent-encode a local path for `<DAV:href>`, leaving external/scheme-relative URIs intact."""
+    if href.startswith("/") and not href.startswith("//"):
+        return encode_href_path(href)
+    return href
 
 
 def _is_quoted_strong_etag(value: str) -> bool:

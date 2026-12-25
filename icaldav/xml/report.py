@@ -45,6 +45,7 @@ from icaldav.engine.models import (
 )
 from icaldav.store.types import PropertyTag
 from icaldav.xml.codec import (
+    append_href,
     append_prop_elements,
     append_propstat,
     assert_element_only,
@@ -898,10 +899,9 @@ def parse_sync_collection(xml_bytes: bytes) -> SyncCollectionQuery:
 def build_report_response(multistatus: ReportMultiStatus) -> bytes:
     """Build a 207 Multi-Status XML response body for a REPORT result."""
     root = ET.Element(DAV_MULTISTATUS)
-
     for resource in multistatus.responses:
         resp = ET.SubElement(root, DAV_RESPONSE)
-        ET.SubElement(resp, DAV_HREF).text = resource.href
+        append_href(resp, resource.href)
 
         prop_elems: list[ET.Element] = []
         if multistatus.include_etag:
@@ -916,12 +916,12 @@ def build_report_response(multistatus: ReportMultiStatus) -> bytes:
 
     for href in (*multistatus.missing_hrefs, *multistatus.deleted_hrefs):
         resp = ET.SubElement(root, DAV_RESPONSE)
-        ET.SubElement(resp, DAV_HREF).text = href
+        append_href(resp, href)
         ET.SubElement(resp, DAV_STATUS).text = format_http_status(404)
 
     if multistatus.has_more and multistatus.collection_href:
         trunc_resp = ET.SubElement(root, DAV_RESPONSE)
-        ET.SubElement(trunc_resp, DAV_HREF).text = multistatus.collection_href
+        append_href(trunc_resp, multistatus.collection_href)
         ET.SubElement(trunc_resp, DAV_STATUS).text = format_http_status(507)
         trunc_err = ET.SubElement(trunc_resp, DAV_ERROR)
         ET.SubElement(trunc_err, qname(DAV, "number-of-matches-within-limits"))

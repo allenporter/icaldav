@@ -14,6 +14,7 @@ from icaldav.protocol import (
 )
 from icaldav.protocol import (
     InfosetCodec,
+    encode_wire_href,
     register_infoset_codec,
 )
 from icaldav.protocol import (
@@ -301,6 +302,13 @@ def peek_root_tag(xml_bytes: bytes) -> str:
         _LOGGER.debug("Failed to peek XML root tag", exc_info=True)
         return ""
     return ""
+
+
+def append_href(parent: ET.Element, href: str) -> ET.Element:
+    """Append a `<DAV:href>` child with canonical RFC 4918 §8.3 encoding for local paths."""
+    elem = ET.SubElement(parent, DAV_HREF)
+    elem.text = encode_wire_href(href)
+    return elem
 
 
 def serialize_xml(root: ET.Element) -> bytes:

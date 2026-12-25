@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from urllib.parse import SplitResult, unquote, urlsplit
+from urllib.parse import SplitResult, urlsplit
 
 from aiohttp import web
 from aiohttp.typedefs import Handler, Middleware
@@ -18,6 +18,8 @@ from multidict import CIMultiDict, MultiMapping
 
 from icaldav.engine.acl import normalized_origin
 from icaldav.engine.collections import list_descendant_collections
+from icaldav.engine.models import ReportMultiStatus, WebDavMultiStatus
+from icaldav.protocol import decode_wire_path_segments
 from icaldav.store.types import (
     CalendarResource,
     CollectionKind,
@@ -28,6 +30,8 @@ from icaldav.store.types import (
 from icaldav.xml.codec import format_etag
 from icaldav.xml.error import build_dav_error_xml
 from icaldav.xml.namespaces import CALDAV, CalDavProp
+from icaldav.xml.propfind import build_propfind_response_xml
+from icaldav.xml.report import build_report_response
 
 _VALID_DEPTHS: frozenset[str] = frozenset({"0", "1", "infinity"})
 _READ_CHUNK_SIZE = 65536
@@ -130,6 +134,16 @@ def xml_response(
     )
 
 
+def multistatus_response(ms: WebDavMultiStatus) -> web.Response:
+    """Serialize a `WebDavMultiStatus` into a 207 application/xml response."""
+    return xml_response(build_propfind_response_xml(ms))
+
+
+def report_response(ms: ReportMultiStatus) -> web.Response:
+    """Serialize a `ReportMultiStatus` into a 207 application/xml response."""
+    return xml_response(build_report_response(ms))
+
+
 def dav_error_response(
     ns: str,
     condition: str,
@@ -156,11 +170,58 @@ class RequestTarget:
 REQUEST_TARGET_KEY: web.RequestKey[RequestTarget] = web.RequestKey(
     "request_target", RequestTarget
 )
+REQUEST_SEGMENTS_KEY: web.RequestKey[tuple[str, ...]] = web.RequestKey(
+    "request_segments", tuple
+)
 
 
 def get_request_target(request: web.Request) -> RequestTarget:
     """Return the classified `RequestTarget` attached to `request` by `CalDavRouter`."""
     return request[REQUEST_TARGET_KEY]
+
+
+def get_request_segments(request: web.Request) -> tuple[str, ...]:
+    """Return validated, single-decoded path segments attached by path middleware."""
+    segments = request.get(REQUEST_SEGMENTS_KEY)
+    if segments is not None:
+        return segments
+    parsed = parse_request_segments(request.raw_path)
+    if parsed is None:
+        raise DavHttpError(400, "Bad Request: Invalid path")
+    return tuple(parsed)
+
+
+_INVALID_PATH_CACHE_CONTROL: dict[str, str] = {
+    "MKCOL": "no-store",
+    "COPY": "no-store",
+    "MOVE": "no-store",
+    "MKCALENDAR": "no-cache",
+    "LOCK": "no-cache",
+    "UNLOCK": "no-cache",
+}
+
+
+def create_path_validation_middleware() -> Middleware:
+    """Validate and single-decode `request.raw_path` once before any matched handler runs."""
+
+    @web.middleware
+    async def _path_middleware(
+        request: web.Request, handler: Handler
+    ) -> web.StreamResponse:
+        if isinstance(request.match_info.http_exception, web.HTTPException):
+            return await handler(request)
+        if request.method == "OPTIONS" and request.raw_path == "*":
+            request[REQUEST_SEGMENTS_KEY] = ()
+            return await handler(request)
+        segments = parse_request_segments(request.raw_path)
+        if segments is None:
+            cache_control = _INVALID_PATH_CACHE_CONTROL.get(request.method)
+            headers = {"Cache-Control": cache_control} if cache_control else None
+            raise DavHttpError(400, "Bad Request: Invalid path", headers=headers)
+        request[REQUEST_SEGMENTS_KEY] = tuple(segments)
+        return await handler(request)
+
+    return _path_middleware
 
 
 def parent_collection(coll: CollectionPath) -> CollectionPath:
@@ -189,26 +250,7 @@ def parse_request_segments(raw_path: str) -> list[str] | None:
     percent-encoded), invalid UTF-8 escapes, decoded `/` or `\\`, and control
     characters while preserving `?` and `%` for resource filenames.
     """
-    path_part = raw_path.split("?", 1)[0]
-    if not path_part.startswith("/"):
-        return None
-    if path_part == "/":
-        return []
-    trimmed = path_part[1:-1] if path_part.endswith("/") else path_part[1:]
-    segments: list[str] = []
-    for raw_seg in trimmed.split("/"):
-        try:
-            decoded = unquote(raw_seg, errors="strict")
-        except UnicodeDecodeError:
-            return None
-        if (
-            not decoded
-            or decoded in (".", "..")
-            or any(ch in "/\\" or ord(ch) < 0x20 or ord(ch) == 0x7F for ch in decoded)
-        ):
-            return None
-        segments.append(decoded)
-    return segments
+    return decode_wire_path_segments(raw_path)
 
 
 def is_valid_collection_segment(decoded: str) -> bool:
@@ -420,15 +462,8 @@ async def evaluate_collection_preconditions(
 
 
 def has_dot_or_encoded_slash(path: str) -> bool:
-    """Return True if any path segment is invalid UTF-8, '.', '..', or contains '/' or '\\'."""
-    for seg in path.split("/"):
-        try:
-            decoded = unquote(seg, errors="strict")
-        except UnicodeDecodeError:
-            return True
-        if decoded in (".", "..") or "/" in decoded or "\\" in decoded:
-            return True
-    return False
+    """Return True if any segment is invalid UTF-8, '.', '..', or contains '/', '\\', or control chars."""
+    return decode_wire_path_segments(path, allow_empty=True) is None
 
 
 def _validate_absolute_origin(request: web.Request, parsed: SplitResult) -> None:

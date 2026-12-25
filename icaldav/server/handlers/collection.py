@@ -97,10 +97,10 @@ def _calendar_location_not_ok_error() -> DavHttpError:
 
 
 def _create_if_auth_paths(
-    request: web.Request, *, is_calendar: bool, parent_href: str = "/"
+    target_href: str, *, is_calendar: bool, parent_href: str = "/"
 ) -> tuple[str, ...]:
     """Return paths authorized for `If`-header lock tokens during MKCOL/MKCALENDAR."""
-    return (request.path, parent_href) if is_calendar else (request.path,)
+    return (target_href, parent_href) if is_calendar else (target_href,)
 
 
 class CollectionHandler:
@@ -157,11 +157,14 @@ class CollectionHandler:
         self, request: web.Request, segments: list[str], *, is_calendar: bool
     ) -> NoReturn:
         await check_privileges(request, self.ctx, [("/", _BIND_PRIV)])
+        target_path = f"/{'/'.join(segments)}/"
         await evaluate_if_header(
             request,
             self.ctx,
-            request.path,
-            authorized_paths=_create_if_auth_paths(request, is_calendar=is_calendar),
+            target_path,
+            authorized_paths=_create_if_auth_paths(
+                target_path, is_calendar=is_calendar
+            ),
         )
         if len(segments) == 1:
             raise _mapped_target_error(
@@ -169,7 +172,6 @@ class CollectionHandler:
                 "Collection already exists",
                 is_calendar=is_calendar,
             )
-        target_path = f"/{'/'.join(segments)}/"
         if await self.ctx.principal_store.get_principal_by_path(target_path):
             raise _mapped_target_error(
                 _ALLOW_ROOT_OR_PRINCIPAL,
@@ -189,11 +191,14 @@ class CollectionHandler:
         self, request: web.Request, segments: list[str], *, is_calendar: bool
     ) -> NoReturn:
         await check_privileges(request, self.ctx, [("/", _BIND_PRIV)])
+        target_path = f"/{'/'.join(segments)}/"
         await evaluate_if_header(
             request,
             self.ctx,
-            request.path,
-            authorized_paths=_create_if_auth_paths(request, is_calendar=is_calendar),
+            target_path,
+            authorized_paths=_create_if_auth_paths(
+                target_path, is_calendar=is_calendar
+            ),
         )
         if segments == [".well-known", "caldav"]:
             raise _mapped_target_error(

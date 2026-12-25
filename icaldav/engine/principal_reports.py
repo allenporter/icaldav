@@ -9,6 +9,10 @@ from icaldav.engine.acl import (
     normalize_principal_href,
     principal_matches,
 )
+from icaldav.engine.collections import (
+    normalize_decoded_local_path,
+    resolve_internal_href,
+)
 from icaldav.engine.expand import _ExpandState, extract_property_hrefs
 from icaldav.engine.models import (
     AclPrincipalPropSetQuery,
@@ -28,14 +32,20 @@ from icaldav.engine.property_specs import (
 )
 from icaldav.engine.target_loader import (
     PRINCIPALS_COLLECTION_PATH,
-    canonicalize_local_path,
     list_root_child_collections,
     load_calendar_resource_target,
     load_resource_target,
     resolve_caller_principal_and_groups,
     resolve_local_href,
 )
-from icaldav.protocol import CALDAV, DAV, CalDavProp, DavPrivilege, DavProp
+from icaldav.protocol import (
+    CALDAV,
+    DAV,
+    CalDavProp,
+    DavPrivilege,
+    DavProp,
+    is_infoset_value,
+)
 from icaldav.store.types import (
     CollectionPath,
     LocalStore,
@@ -141,7 +151,7 @@ def _collect_acl_principal_refs(
             raw_href = _extract_property_ace_href(target, ace.principal_property)
         if not raw_href:
             continue
-        local_href = resolve_local_href(raw_href, origin)
+        local_href = resolve_internal_href(raw_href, origin)
         dedup_key = local_href if local_href is not None else raw_href
         if dedup_key in seen:
             continue
@@ -179,7 +189,7 @@ async def evaluate_acl_principal_prop_set(
     origin: tuple[str, str, int] | None = None,
 ) -> WebDavMultiStatus:
     """Evaluate an RFC 3744 §9.2 `DAV:acl-principal-prop-set` REPORT."""
-    canonical_href = canonicalize_local_path(query.href)
+    canonical_href = normalize_decoded_local_path(query.href)
     if canonical_href is None:
         raise FileNotFoundError(f"Resource not found: {query.href}")
 
@@ -264,8 +274,13 @@ def _target_matches_principal_property(
     raw_val = resolve_single_prop(target, prop_tag)
     if raw_val is None:
         return False
+    is_dead_xml = is_infoset_value(raw_val)
     for raw_href in extract_property_hrefs(prop_tag, raw_val):
-        local_href = resolve_local_href(raw_href, origin)
+        local_href = (
+            resolve_local_href(raw_href, origin)
+            if is_dead_xml
+            else resolve_internal_href(raw_href, origin)
+        )
         if local_href is None:
             continue
         if principal_matches(
@@ -453,7 +468,7 @@ async def evaluate_principal_match(
     origin: tuple[str, str, int] | None = None,
 ) -> WebDavMultiStatus:
     """Evaluate an RFC 3744 §9.3 `DAV:principal-match` REPORT."""
-    canonical_href = canonicalize_local_path(query.href)
+    canonical_href = normalize_decoded_local_path(query.href)
     if canonical_href is None:
         raise FileNotFoundError(f"Resource not found: {query.href}")
 
@@ -511,7 +526,7 @@ async def evaluate_principal_match(
             else:
                 responses = await _evaluate_match_collection_resources(
                     state,
-                    CollectionPath.parse(canonical_href),
+                    CollectionPath(path=canonical_href.rstrip("/") or "/"),
                     query,
                     norm_caller,
                     norm_groups,

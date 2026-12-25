@@ -22,10 +22,10 @@ from icaldav.server.access import (
     resolve_owner_href,
 )
 from icaldav.server.context import ServerContext
-from icaldav.server.http import parse_depth_header, xml_response
+from icaldav.server.http import multistatus_response, parse_depth_header
 from icaldav.store.types import CollectionKind, CollectionPath, PropertyTag
 from icaldav.xml.namespaces import DAV, DavPrivilege
-from icaldav.xml.propfind import build_propfind_response_xml, parse_propfind_request
+from icaldav.xml.propfind import parse_propfind_request
 
 _READ_PRIV = PropertyTag(DAV, DavPrivilege.READ)
 
@@ -131,7 +131,7 @@ class PropfindHandler:
             except FileNotFoundError as err:
                 return web.Response(status=404, text=str(err))
 
-        return xml_response(build_propfind_response_xml(multistatus))
+        return multistatus_response(multistatus)
 
     async def handle_root(self, request: web.Request) -> web.Response:
         """Handle PROPFIND request for root '/' autodiscovery and principal endpoints."""

@@ -426,21 +426,32 @@ async def test_sync_collection_matches_507_after_redirect() -> None:
 
 async def test_sync_collection_reconciles_paginated_changes_and_deletions() -> None:
     """auto_paginate=True applies last-wins reconciliation across paginated changes and tombstones."""
+    page1_xml = (
+        b'<?xml version="1.0" encoding="utf-8"?>'
+        b'<d:multistatus xmlns:d="DAV:">'
+        b"<d:response><d:href>/work/add-then-del.ics</d:href>"
+        b"<d:propstat><d:prop><d:getetag>&quot;e1&quot;</d:getetag></d:prop>"
+        b"<d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>"
+        b"<d:response><d:href>/work/keep.ics</d:href>"
+        b"<d:propstat><d:prop><d:getetag>&quot;k1&quot;</d:getetag></d:prop>"
+        b"<d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>"
+        b"<d:response><d:href>/work/same%20page.ics</d:href>"
+        b"<d:propstat><d:prop><d:getetag>&quot;s1&quot;</d:getetag></d:prop>"
+        b"<d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>"
+        b"<d:response><d:href>/work/del-then-add.ics</d:href>"
+        b"<d:status>HTTP/1.1 404 Not Found</d:status></d:response>"
+        b"<d:response><d:href>/work/removed.ics</d:href>"
+        b"<d:status>HTTP/1.1 404 Not Found</d:status></d:response>"
+        b"<d:response><d:href>/work/same page.ics</d:href>"
+        b"<d:status>HTTP/1.1 404 Not Found</d:status></d:response>"
+        b"<d:response><d:href>/work/</d:href>"
+        b"<d:status>HTTP/1.1 507 Insufficient Storage</d:status>"
+        b"<d:error><d:number-of-matches-within-limits/></d:error></d:response>"
+        b"<d:sync-token>data:,1</d:sync-token>"
+        b"</d:multistatus>"
+    )
     pages = [
-        _sync_response(
-            items=[
-                ReportResource(href="/work/add-then-del.ics", etag="e1"),
-                ReportResource(href="/work/keep.ics", etag="k1"),
-                ReportResource(href="/work/same%20page.ics", etag="s1"),
-            ],
-            deleted_hrefs=[
-                "/work/del-then-add.ics",
-                "/work/removed.ics",
-                "/work/same page.ics",
-            ],
-            sync_token="data:,1",
-            truncated_href="/work/",
-        ),
+        web.Response(status=207, body=page1_xml, content_type="application/xml"),
         _sync_response(
             items=[ReportResource(href="/work/del-then-add.ics", etag="r2")],
             deleted_hrefs=["/work/add-then-del.ics", "/work/removed.ics"],

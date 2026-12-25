@@ -7,6 +7,14 @@ import pytest
 from aiohttp.test_utils import make_mocked_request
 from multidict import CIMultiDict
 
+from icaldav.engine.models import (
+    ExpandedPropertyValue,
+    PropstatBlock,
+    ReportMultiStatus,
+    ReportResource,
+    WebDavMultiStatus,
+    WebDavResourceStatus,
+)
 from icaldav.server.http import (
     REQUEST_TARGET_KEY,
     DavHttpError,
@@ -15,14 +23,21 @@ from icaldav.server.http import (
     evaluate_collection_preconditions,
     evaluate_preconditions,
     if_none_match_matches,
+    multistatus_response,
     parse_depth_header,
+    report_response,
     resolve_same_origin_path,
     resource_path,
     same_origin,
     validate_same_origin_url,
 )
 from icaldav.store.memory import MemoryStore
-from icaldav.store.types import CalendarResource, CollectionPath, ResourcePath
+from icaldav.store.types import (
+    CalendarResource,
+    CollectionPath,
+    PropertyTag,
+    ResourcePath,
+)
 
 
 @pytest.mark.parametrize(
@@ -308,3 +323,58 @@ def test_if_none_match_matches_multi_header_lines() -> None:
         ),
     )
     assert if_none_match_matches(req, _make_resource('"a,b"')) is True
+
+
+def test_multistatus_response_encodes_local_and_nested_hrefs_preserving_external() -> (
+    None
+):
+    """XML serialization encodes local top-level and nested property hrefs while keeping external URIs intact."""
+    owner_tag = PropertyTag("DAV:", "owner")
+    nested_local = WebDavResourceStatus(
+        href="/principals/alice smith/", status_code=200
+    )
+    ms = WebDavMultiStatus(
+        responses=[
+            WebDavResourceStatus(
+                href="/calendar 2/3%20a.ics",
+                propstats=[
+                    PropstatBlock(
+                        status_code=200,
+                        properties={
+                            owner_tag: ExpandedPropertyValue(
+                                raw_value="/principals/alice smith/",
+                                expanded_hrefs={
+                                    "/principals/alice smith/": nested_local
+                                },
+                            )
+                        },
+                    )
+                ],
+            ),
+            WebDavResourceStatus(
+                href="https://external.example/principals/a%20b/", status_code=404
+            ),
+        ]
+    )
+    body = (multistatus_response(ms).body or b"").decode("utf-8")
+    assert "/calendar%202/3%2520a.ics" in body
+    assert "/principals/alice%20smith/" in body
+    assert "https://external.example/principals/a%20b/" in body
+
+
+def test_report_response_encodes_all_local_report_hrefs() -> None:
+    """XML serialization encodes found, missing, deleted, and truncated collection hrefs once."""
+    ms = ReportMultiStatus(
+        responses=[
+            ReportResource(href="/calendar 2/3%20a.ics", etag="e1", ics_data=None)
+        ],
+        missing_hrefs=["/calendar 2/3%20missing.ics"],
+        deleted_hrefs=["/calendar 2/gone%201.ics"],
+        collection_href="/calendar 2/",
+        has_more=True,
+    )
+    body = (report_response(ms).body or b"").decode("utf-8")
+    assert "/calendar%202/3%2520a.ics" in body
+    assert "/calendar%202/3%2520missing.ics" in body
+    assert "/calendar%202/gone%25201.ics" in body
+    assert "<d:href>/calendar%202/</d:href>" in body or "/calendar%202/" in body

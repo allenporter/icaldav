@@ -23,9 +23,11 @@ from icaldav.engine.models import (
     WebDavMultiStatus,
     WebDavResourceStatus,
 )
+from icaldav.protocol import encode_wire_href
 from icaldav.store.types import PropertyTag, ResourcePath
 from icaldav.xml.acl import build_dav_acl_property
 from icaldav.xml.codec import (
+    append_href,
     append_prop_elements,
     append_propstat,
     assert_element_only,
@@ -342,7 +344,7 @@ def _build_principal_ref_element(
         return elem
     if not isinstance(val, str) or not val:
         raise ValueError(f"{name} requires a non-empty href string, got {val!r}")
-    ET.SubElement(elem, DAV_HREF).text = val
+    append_href(elem, val)
     return elem
 
 
@@ -384,7 +386,7 @@ def _build_dav_property(name: str, val: Any) -> ET.Element | None:
 def _build_caldav_property(name: str, val: Any) -> ET.Element | None:
     if name in (CalDavProp.CALENDAR_HOME_SET, CalDavProp.CALENDAR_USER_ADDRESS_SET):
         elem = ET.Element(qname(CALDAV, name))
-        ET.SubElement(elem, DAV_HREF).text = val
+        append_href(elem, val)
         return elem
 
     if name == CalDavProp.SUPPORTED_CALENDAR_COMPONENT_SET:
@@ -416,20 +418,23 @@ def _build_caldav_property(name: str, val: Any) -> ET.Element | None:
 def _replace_hrefs_with_responses(
     parent: ET.Element,
     expanded_hrefs: Mapping[str, WebDavResourceStatus],
+    encoded_lookup: Mapping[str, WebDavResourceStatus] | None = None,
 ) -> None:
     """Replace leaf `<DAV:href>` descendants outside `<DAV:response>` in place."""
+    if encoded_lookup is None:
+        encoded_lookup = {encode_wire_href(k): v for k, v in expanded_hrefs.items()}
     for idx, child in enumerate(parent):
         if child.tag == DAV_RESPONSE:
             continue
         if child.tag == DAV_HREF and len(child) == 0:
             href = (child.text or "").strip()
-            sub_status = expanded_hrefs.get(href)
+            sub_status = expanded_hrefs.get(href) or encoded_lookup.get(href)
             if sub_status is not None:
                 resp_elem = _build_response_element(sub_status)
                 resp_elem.tail = child.tail
                 parent[idx] = resp_elem
                 continue
-        _replace_hrefs_with_responses(child, expanded_hrefs)
+        _replace_hrefs_with_responses(child, expanded_hrefs, encoded_lookup)
 
 
 def _build_base_property_element(tag: PropertyTag, val: Any) -> ET.Element:
@@ -469,7 +474,7 @@ def _build_resolved_property_element(tag: PropertyTag, val: Any) -> ET.Element:
 def _build_response_element(response_ir: WebDavResourceStatus) -> ET.Element:
     """Serialize a WebDavResourceStatus into a `<DAV:response>` element."""
     resp = ET.Element(DAV_RESPONSE)
-    ET.SubElement(resp, DAV_HREF).text = response_ir.href
+    append_href(resp, response_ir.href)
     if response_ir.status_code is not None:
         ET.SubElement(resp, DAV_STATUS).text = format_http_status(
             response_ir.status_code

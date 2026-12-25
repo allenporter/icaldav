@@ -6,6 +6,8 @@ RFC Reference:
     - RFC 3744 Section 8.1.5: Malformed ACE syntax (400 Bad Request).
 """
 
+from dataclasses import replace
+
 from aiohttp import web
 
 from icaldav.engine.acl import (
@@ -17,6 +19,7 @@ from icaldav.engine.acl import (
     serialize_acl,
     validate_acl_aces,
 )
+from icaldav.engine.collections import canonicalize_local_path
 from icaldav.server.access import canonical_target_href, check_privileges
 from icaldav.server.context import ServerContext
 from icaldav.server.http import (
@@ -69,15 +72,20 @@ class AclHandler:
             )
         return False
 
-    async def _collect_known_principals(
+    async def _resolve_submitted_aces(
         self, request: web.Request, submitted: list[AccessControlEntry]
-    ) -> set[str]:
-        """Resolve which submitted HREF principal URLs exist in `principal_store`."""
+    ) -> tuple[list[AccessControlEntry], set[str]]:
+        """Normalize submitted HREF principals to decoded canonical paths and collect known ones."""
+        normalized: list[AccessControlEntry] = []
         known: set[str] = set()
         for ace in submitted:
             if ace.principal_kind != PrincipalMatchKind.HREF or not ace.principal_href:
+                normalized.append(ace)
                 continue
-            lookup_path = resolve_same_origin_path(request, ace.principal_href)
+            lookup_raw = resolve_same_origin_path(request, ace.principal_href)
+            lookup_path = (
+                canonicalize_local_path(lookup_raw) if lookup_raw is not None else None
+            )
             if lookup_path is None:
                 raise AclPreconditionError(
                     AclPrecondition.RECOGNIZED_PRINCIPAL,
@@ -88,7 +96,8 @@ class AclHandler:
                 is not None
             ):
                 known.add(ace.principal_href)
-        return known
+            normalized.append(replace(ace, principal_href=lookup_path))
+        return normalized, known
 
     async def _check_acl_state(
         self,
@@ -132,13 +141,15 @@ class AclHandler:
                 return web.Response(status=400, text=str(err))
 
             try:
-                known = await self._collect_known_principals(request, submitted)
+                normalized, known = await self._resolve_submitted_aces(
+                    request, submitted
+                )
                 validate_acl_aces(submitted, known_principal_hrefs=known)
             except AclPreconditionError as err:
                 return dav_error_response(DAV, err.condition)
 
             immutable = _extract_immutable_aces(await self.ctx.store.get_acl(store_key))
             await self.ctx.store.set_acl(
-                store_key, serialize_acl([*submitted, *immutable])
+                store_key, serialize_acl([*normalized, *immutable])
             )
             return web.Response(status=200)

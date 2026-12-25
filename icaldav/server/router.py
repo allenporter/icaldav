@@ -27,8 +27,9 @@ from icaldav.server.http import (
     DavHttpError,
     RequestTarget,
     create_error_middleware,
+    create_path_validation_middleware,
+    get_request_segments,
     is_valid_collection_segment,
-    parse_request_segments,
 )
 from icaldav.store.principal import InMemoryPrincipalStore, PrincipalStore
 from icaldav.store.types import CollectionPath, LocalStore, PropertyTag
@@ -267,7 +268,7 @@ class CalDavRouter:
 
     async def _dispatch(self, request: web.Request) -> web.Response:
         """Classify a non-root request once and dispatch to the matching handler."""
-        segments = parse_request_segments(request.raw_path)
+        segments = list(get_request_segments(request))
         if not segments:
             raise DavHttpError(400, "Bad Request: Invalid path")
         if segments[0] in ("principals", ".well-known"):
@@ -291,6 +292,7 @@ class CalDavRouter:
             middlewares.append(create_auth_middleware(self.auth))
         elif self.default_user is not None:
             middlewares.append(create_default_user_middleware(self.default_user))
+        middlewares.append(create_path_validation_middleware())
         app = web.Application(
             client_max_size=self.client_max_size, middlewares=middlewares
         )

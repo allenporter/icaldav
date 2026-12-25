@@ -13,7 +13,11 @@ from icaldav.engine.acl import (
 )
 from icaldav.engine.properties import resolve_caller_principal_and_groups
 from icaldav.server.context import ServerContext
-from icaldav.server.http import REQUEST_TARGET_KEY, DavHttpError
+from icaldav.server.http import (
+    REQUEST_TARGET_KEY,
+    DavHttpError,
+    get_request_segments,
+)
 from icaldav.store.principal import PrincipalStore
 from icaldav.store.types import (
     CalendarResource,
@@ -41,16 +45,15 @@ def collection_href(coll: CollectionPath) -> str:
 
 
 def canonical_target_href(request: web.Request) -> str:
-    """Return canonical href for the routed request target without `%3F` truncation."""
+    """Return canonical decoded href for the routed request target."""
     target = request.get(REQUEST_TARGET_KEY)
     if target is not None:
         if target.resource_id:
             return f"/{target.collection_id}/{target.resource_id}"
         if target.collection_id:
             return f"/{target.collection_id}/"
-    if request.path == "/principals" or request.path.startswith("/principals/"):
-        return f"{request.path.rstrip('/')}/"
-    return "/"
+    segments = get_request_segments(request)
+    return f"/{'/'.join(segments)}/" if segments else "/"
 
 
 async def resolve_owner_href(ctx: ServerContext) -> str | None:
@@ -91,14 +94,6 @@ async def _resolve_principal_hrefs(
     return owner_href, caller_href, caller_groups
 
 
-def _store_path_key(href: str) -> CollectionPath | ResourcePath:
-    """Convert an already-decoded href string to a typed path without `yarl.URL` mangling."""
-    stripped = href.rstrip("/") or "/"
-    if href.endswith("/"):
-        return CollectionPath(path=stripped)
-    return ResourcePath(path=stripped)
-
-
 async def resolve_effective_privileges(
     store: LocalStore,
     principal_store: PrincipalStore,
@@ -119,12 +114,7 @@ async def resolve_effective_privileges(
     if resolved is None:
         return set()
     resolved_owner_href, caller_href, caller_groups = resolved
-    store_key = (
-        _store_path_key(resource_path)
-        if isinstance(resource_path, str)
-        else resource_path
-    )
-    raw_acl = await store.get_acl(store_key)
+    raw_acl = await store.get_acl(resource_path)
     aces = (
         deserialize_acl(raw_acl)
         if raw_acl is not None

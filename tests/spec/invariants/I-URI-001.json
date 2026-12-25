@@ -1,0 +1,257 @@
+{
+  "id": "I-URI-001",
+  "title": "RFC 4918 §8.3 Percent-Encoded and Double-Encoded URI Handling",
+  "scope": "COLLECTION",
+  "authority": "MUST",
+  "citations": [
+    {
+      "rfc": 4918,
+      "section": "8.3",
+      "line_start": 1755,
+      "line_end": 1758,
+      "quote": "The sender has a choice between two approaches: using a relative reference, which is resolved against the Request-URI, or a full URI. A server MUST ensure that every 'href' value within a Multi-Status response uses the same format."
+    },
+    {
+      "rfc": 4918,
+      "section": "8.3",
+      "line_start": 1768,
+      "line_end": 1775,
+      "quote": "Within Simple-ref productions, senders MUST NOT:\n\n   o  use dot-segments (\".\" or \"..\"), or\n\n   o  have prefixes that do not match the Request-URI (using the comparison rules defined in Section 3.2.3 of [RFC2616]).\n\n   Identifiers for collections SHOULD end in a '/' character."
+    },
+    {
+      "rfc": 4918,
+      "section": "8.3.1",
+      "line_start": 1807,
+      "line_end": 1811,
+      "quote": "Note that even though the server may be storing the member resource internally as 'a test', it has to be percent-encoded when used inside a URI reference (see Section 2.1 of [RFC3986]). Also note that a legal URI may still contain characters that need to be escaped within XML character data, such as the ampersand character."
+    }
+  ],
+  "statement": "Servers MUST decode percent-encoded request-target, Destination, If, and REPORT href path segments exactly once (so %2520 represents a literal %20 rather than a space), MUST percent-encode returned <DAV:href> values per RFC 3986 (escaping spaces, literal %, ?, #, and non-ASCII UTF-8 bytes without emitting raw spaces or double-encoding; query components are forbidden on CalDAV resource paths so literal '?' must be %3F), MUST NOT include dot-segments or mismatched Request-URI prefixes in Simple-ref hrefs, and MUST use one consistent relative or absolute format across every <DAV:href> within a single Multi-Status response.",
+  "rationale": "Single-pass decoding and canonical percent-encoding on egress prevent resource aliasing, broken round-trips for filenames containing spaces or percent signs, and interoperable client URI resolution across WebDAV and CalDAV methods.",
+  "check": "uri_percent_encoding_roundtrip",
+  "positive_examples": [
+    {
+      "name": "encoded-space-roundtrip",
+      "operation": {
+        "expected_status": 207,
+        "expected_href": "/calendar%202/2_2%20a.ics",
+        "expected_decoded": "/calendar 2/2_2 a.ics",
+        "expected_prefix": "/calendar%202/"
+      },
+      "response": {
+        "status": 207,
+        "href": "/calendar%202/2_2%20a.ics"
+      }
+    },
+    {
+      "name": "double-encoded-percent-preserved",
+      "operation": {
+        "expected_status": 207,
+        "expected_href": "/calendar/3%2520a.ics",
+        "expected_decoded": "/calendar/3%20a.ics",
+        "expected_prefix": "/calendar/"
+      },
+      "response": {
+        "status": 207,
+        "href": "/calendar/3%2520a.ics"
+      }
+    },
+    {
+      "name": "encoded-question-hash-and-utf8",
+      "operation": {
+        "expected_status": 207,
+        "expected_hrefs": [
+          "/calendar%202/q%3F1.ics",
+          "/calendar%202/h%231.ics",
+          "/calendar%202/item-%C3%A9.ics"
+        ],
+        "expected_prefix": "/calendar%202/"
+      },
+      "response": {
+        "status": 207,
+        "hrefs": [
+          "/calendar%202/q%3F1.ics",
+          "/calendar%202/h%231.ics",
+          "/calendar%202/item-%C3%A9.ics"
+        ]
+      }
+    },
+    {
+      "name": "multistatus-consistent-relative-hrefs",
+      "operation": {
+        "expected_status": 207,
+        "expected_hrefs": [
+          "/calendar%202/",
+          "/calendar%202/2_2%20a.ics",
+          "/calendar%202/3%2520a.ics"
+        ]
+      },
+      "response": {
+        "status": 207,
+        "hrefs": [
+          "/calendar%202/",
+          "/calendar%202/2_2%20a.ics",
+          "/calendar%202/3%2520a.ics"
+        ]
+      }
+    },
+    {
+      "name": "multistatus-consistent-absolute-hrefs",
+      "operation": {
+        "expected_status": 207,
+        "expected_hrefs": [
+          "http://example.com/calendar%202/",
+          "http://example.com/calendar%202/2_2%20a.ics"
+        ],
+        "expected_prefix": "/calendar%202/"
+      },
+      "response": {
+        "status": 207,
+        "hrefs": [
+          "http://example.com/calendar%202/",
+          "http://example.com/calendar%202/2_2%20a.ics"
+        ]
+      }
+    }
+  ],
+  "negative_examples": [
+    {
+      "name": "raw-space-in-href",
+      "operation": {
+        "expected_status": 207,
+        "expected_href": "/calendar%202/2_2%20a.ics"
+      },
+      "response": {
+        "status": 207,
+        "href": "/calendar 2/2_2 a.ics"
+      }
+    },
+    {
+      "name": "double-decoded-percent-href",
+      "operation": {
+        "expected_status": 207,
+        "expected_href": "/calendar/3%2520a.ics",
+        "expected_decoded": "/calendar/3%20a.ics"
+      },
+      "response": {
+        "status": 207,
+        "href": "/calendar/3%20a.ics"
+      }
+    },
+    {
+      "name": "mixed-relative-and-absolute-multistatus",
+      "operation": {
+        "expected_status": 207
+      },
+      "response": {
+        "status": 207,
+        "hrefs": [
+          "/calendar%202/",
+          "http://example.com/calendar%202/a%20b.ics"
+        ]
+      }
+    },
+    {
+      "name": "dot-segment-in-href",
+      "operation": {
+        "expected_status": 207
+      },
+      "response": {
+        "status": 207,
+        "href": "/calendar%202/../other/a.ics"
+      }
+    },
+    {
+      "name": "encoded-dot-segment-in-href",
+      "operation": {
+        "expected_status": 207
+      },
+      "response": {
+        "status": 207,
+        "href": "/calendar%202/%2e%2e/other/a.ics"
+      }
+    },
+    {
+      "name": "raw-question-mark-in-href",
+      "operation": {
+        "expected_status": 207
+      },
+      "response": {
+        "status": 207,
+        "href": "/calendar/q?1.ics"
+      }
+    },
+    {
+      "name": "raw-hash-in-href",
+      "operation": {
+        "expected_status": 207
+      },
+      "response": {
+        "status": 207,
+        "href": "/calendar/h#1.ics"
+      }
+    },
+    {
+      "name": "raw-percent-in-href",
+      "operation": {
+        "expected_status": 207
+      },
+      "response": {
+        "status": 207,
+        "href": "/calendar/100%.ics"
+      }
+    },
+    {
+      "name": "invalid-utf8-escape-in-href",
+      "operation": {
+        "expected_status": 207
+      },
+      "response": {
+        "status": 207,
+        "href": "/calendar/bad%80.ics"
+      }
+    },
+    {
+      "name": "raw-non-ascii-utf8-in-href",
+      "operation": {
+        "expected_status": 207
+      },
+      "response": {
+        "status": 207,
+        "href": "/calendar/café.ics"
+      }
+    },
+    {
+      "name": "request-uri-prefix-mismatch",
+      "operation": {
+        "expected_status": 207,
+        "expected_prefix": "/calendar%202/"
+      },
+      "response": {
+        "status": 207,
+        "href": "/other/a.ics"
+      }
+    },
+    {
+      "name": "status-code-mismatch",
+      "operation": {
+        "expected_status": 207,
+        "expected_href": "/calendar/a.ics"
+      },
+      "response": {
+        "status": 404,
+        "href": "/calendar/a.ics"
+      }
+    },
+    {
+      "name": "space-in-absolute-authority",
+      "operation": {
+        "expected_status": 207
+      },
+      "response": {
+        "status": 207,
+        "href": "http://evil example/calendar/a.ics"
+      }
+    }
+  ]
+}
