@@ -109,7 +109,7 @@ async def test_open_get_streams_full_and_204_empty_response() -> None:
 
 
 async def test_open_get_byte_range_behavior() -> None:
-    """open_get sends inclusive Range headers, omits (0, None), and accepts 200 or 206."""
+    """open_get translates half-open [start, end) to inclusive HTTP Range headers."""
     seen_ranges: list[str | None] = []
 
     async def handle_get(request: web.Request) -> web.Response:
@@ -138,7 +138,7 @@ async def test_open_get_byte_range_behavior() -> None:
             assert b"".join([c async for c in res0.stream]) == b"0123456789"
 
         async with client.open_get(
-            str(server.make_url("/partial")), byte_range=(2, 5)
+            str(server.make_url("/partial")), byte_range=(2, 6)
         ) as res_part:
             assert res_part.status == 206
             assert res_part.content_range == "bytes 2-5/10"
@@ -176,11 +176,11 @@ async def test_open_get_accepts_206_when_range_passed_in_headers() -> None:
             assert b"".join([c async for c in res.stream]) == b"cd"
 
 
-@pytest.mark.parametrize("bad_range", [(-1, 5), (5, 2), (-1, None)])
+@pytest.mark.parametrize("bad_range", [(-1, 5), (5, 2), (2, 2), (-1, None)])
 async def test_open_get_rejects_invalid_byte_range(
     bad_range: tuple[int, int | None],
 ) -> None:
-    """open_get rejects negative starts or ends preceding start."""
+    """open_get rejects negative starts or empty/inverted half-open ranges."""
     async with WebDavClient() as client:
         with pytest.raises(ValueError):
             async with client.open_get("http://example.com/file", byte_range=bad_range):

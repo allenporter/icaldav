@@ -35,7 +35,7 @@ from icaldav.webdav.store.memory_sidecars import (
     MemoryPropertyStore,
     MemorySyncStore,
 )
-from icaldav.webdav.store.sqlite import SQLiteWebDavStore
+from icaldav.webdav.store.sqlite_sidecars import SQLitePropertyStore
 from icaldav.webdav.store.types import CollectionPath, PropertyTag, ResourcePath
 from icaldav.webdav.xml.codec import parse_xml
 from icaldav.webdav.xml.lock import build_lock_request_xml, parse_lock_response_xml
@@ -278,11 +278,11 @@ async def test_mkcol_and_copy_move_fallback_with_sidecars(aiohttp_client) -> Non
     assert await locks.get_lock(token) is None
 
 
-async def test_native_sqlite_collection_move_preserves_dead_props(
+async def test_collection_move_preserves_sqlite_dead_props(
     aiohttp_client, tmp_path: Path
 ) -> None:
-    store = SQLiteWebDavStore(tmp_path / "webdav.db")
-    props = MemoryPropertyStore()
+    store = MemoryWebDavStore()
+    props = SQLitePropertyStore(tmp_path / "props.db")
     router = WebDavRouter(store, property_store=props)
     try:
         client: TestClient = await aiohttp_client(router.create_app())
@@ -304,6 +304,7 @@ async def test_native_sqlite_collection_move_preserves_dead_props(
         }
         assert await props.get_properties(ResourcePath(path="/src/f.txt")) == {}
     finally:
+        await props.close()
         await store.close()
 
 
