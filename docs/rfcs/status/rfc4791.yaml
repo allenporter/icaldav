@@ -50,6 +50,7 @@ sections:
         status: "implemented"
         maturity: "production_grade"
         invariants: ["I-DISCOVERY-004"]
+        diff_pbt_not_applicable: "Static resourcetype advertisement and single-step nested MKCALENDAR rejection; deterministic compliance matrix suffices."
         details: "Calendar collections report DAV:collection + CALDAV:calendar, ordinary collections omit CALDAV:calendar, leaf resources omit both, and nested MKCALENDAR is rejected without creating a child collection; verified by I-DISCOVERY-004 compliance tests."
 
   - id: "5.1"
@@ -69,6 +70,7 @@ sections:
         status: "implemented"
         maturity: "production_grade"
         invariants: ["I-CALPROP-001"]
+        diff_pbt_not_applicable: "Single-property storage and PROPFIND/PROPPATCH round-trip; deterministic compliance matrix suffices."
         details: "Supported via MKCALENDAR, PROPPATCH, and explicit PROPFIND (excluded from allprop) with full xml:lang persistence."
 
   - id: "5.2.2"
@@ -80,6 +82,7 @@ sections:
         status: "implemented"
         maturity: "production_grade"
         invariants: ["I-CALPROP-004"]
+        diff_pbt_not_applicable: "Single-property VTIMEZONE storage/validation; deterministic compliance matrix suffices."
         details: "Validated single-VTIMEZONE VCALENDAR storage via MKCALENDAR/PROPPATCH (with 403 <C:valid-calendar-data/> per §5.2.10), returned on explicit PROPFIND, and used as default timezone for floating/DATE calendar-query time-range resolution."
 
   - id: "5.2.3"
@@ -90,6 +93,7 @@ sections:
         status: "implemented"
         maturity: "production_grade"
         invariants: ["I-CALPROP-002"]
+        diff_pbt_not_applicable: "Static component-set advertisement and single-step write rejection; deterministic compliance matrix suffices."
         details: "Supports initializing CALDAV:supported-calendar-component-set on MKCALENDAR (VEVENT, VTODO, VJOURNAL, VFREEBUSY; canonicalized and persisted in properties), protects it from PROPPATCH (403 cannot-modify-protected-property), excludes it from bare DAV:allprop (RFC 4791 §5.2.3 SHOULD NOT), returns the stored set on explicit PROPFIND or allprop+include (defaulting to VEVENT/VTODO/VJOURNAL when omitted), and enforces CALDAV:supported-calendar-component against the advertised set on PUT/COPY/MOVE."
 
   - id: "5.2.4"
@@ -100,6 +104,7 @@ sections:
         status: "implemented"
         maturity: "production_grade"
         invariants: ["I-CALPROP-003"]
+        diff_pbt_not_applicable: "Static media-type advertisement and version check; deterministic compliance matrix suffices."
         details: "Advertises protected CALDAV:supported-calendar-data (text/calendar, version 2.0) on calendar collections only (excluded from bare DAV:allprop, returned on explicit PROPFIND, allprop+include, and DAV:propname), rejects PROPPATCH/MKCALENDAR mutation with 403 cannot-modify-protected-property, rejects non-text/calendar, unsupported/malformed/conflicting charset, or missing Content-Type on PUT with 403 <C:supported-calendar-data/> (duplicate Content-Type headers are rejected with 400 by aiohttp's HTTP parser), and rejects non-2.0 VERSION payloads on PUT/COPY/MOVE with 403 <C:supported-calendar-data/>."
 
   - id: "5.2.5"
@@ -110,6 +115,7 @@ sections:
         status: "implemented"
         maturity: "production_grade"
         invariants: ["I-CALPROP-005"]
+        diff_pbt_not_applicable: "Static size-limit property advertisement and boundary check; deterministic compliance matrix suffices."
         details: "Advertises configurable CALDAV:max-resource-size (default 10 MiB, excluded from DAV:allprop) and enforces 403 <C:max-resource-size/> precondition on PUT/COPY/MOVE; verified by compliance tests."
 
   - id: "5.2.6"
@@ -181,6 +187,7 @@ sections:
         status: "implemented"
         maturity: "production_grade"
         invariants: ["I-DISCOVERY-003"]
+        diff_pbt_not_applicable: "Static principal property advertisement; deterministic compliance matrix suffices."
         details: "Returns calendar home URI path on explicit PROPFIND (and allprop+include) of principal via PrincipalStore and omits it from bare DAV:allprop (include_in_allprop=False); verified by I-DISCOVERY-003 compliance tests."
 
   - id: "7"
@@ -192,6 +199,7 @@ sections:
         status: "implemented"
         maturity: "production_grade"
         invariants: ["I-QUERY-010"]
+        diff_pbt_not_applicable: "Static DAV:supported-report-set advertisement; deterministic compliance matrix suffices."
         details: "Calendar collections advertise all calendaring reports; calendar object resources advertise DAV:expand-property, CALDAV:calendar-query, and CALDAV:calendar-multiget (omitting free-busy-query, sync-collection, and principal-property-search); root '/', '/principals/', mapped principal resources, and ordinary MKCOL collections reject calendar-query, calendar-multiget, and sync-collection with 403 <D:supported-report/> (missing principals return 404). Verified on both calendar collections and leaf resources by I-QUERY-010; pre-existing ResourcePath.parse truncation/double-unquoting on %3F/%23/%2520 is shared across PUT/GET/PROPFIND/REPORT."
 
   - id: "7.1"
@@ -202,6 +210,7 @@ sections:
         status: "implemented"
         maturity: "production_grade"
         invariants: ["I-QUERY-005"]
+        diff_pbt_not_applicable: "Static property-reference dereferencing REPORT; deterministic compliance matrix suffices."
         details: "parse_expand_property, evaluate_expand_property, and ReportHandler implement recursive RFC 3253 §3.8 href expansion with depth/node/expansion bounds, cycle protection, and per-target ACL checks; advertised in DAV:supported-report-set and verified by unit, ACL, and I-QUERY-005 compliance tests."
 
   - id: "7.5"
@@ -223,6 +232,7 @@ sections:
         status: "implemented"
         maturity: "production_grade"
         invariants: ["I-QUERY-011"]
+        diff_pbt_not_applicable: "Static protected collation-set advertisement; deterministic compliance matrix suffices."
         details: "Exposes protected CALDAV:supported-collation-set containing i;ascii-casemap and i;octet (omitting the 'default' alias) on calendar collections and calendar object resources, excludes it from bare DAV:allprop, returns it on explicit PROPFIND, DAV:allprop+DAV:include, DAV:propname, and calendar-query, omits it (404) on root/principals/ordinary collections, and rejects PROPPATCH/MKCALENDAR mutation with 403 <DAV:cannot-modify-protected-property/>."
 
   - id: "7.6"

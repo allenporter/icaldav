@@ -43,8 +43,8 @@ SPEC_DIR = REPO_ROOT / "tests" / "spec"
 # Per-module upper bound on uncovered violation sites; new modules default to 0.
 # Tighten entries downward whenever uncovered sites are burned down.
 _UNCOVERED_RATCHET: dict[str, int] = {
-    "acl.py": 42,
-    "acl_reports.py": 30,
+    "acl.py": 40,
+    "acl_reports.py": 27,
     "calprop.py": 40,
     "copymove.py": 20,
     "discovery.py": 23,
@@ -55,7 +55,7 @@ _UNCOVERED_RATCHET: dict[str, int] = {
     "precond.py": 5,
     "propfind.py": 22,
     "proppatch.py": 9,
-    "query.py": 54,
+    "query.py": 53,
     "sync.py": 37,
     "uri.py": 2,
 }

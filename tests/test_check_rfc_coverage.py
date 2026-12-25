@@ -1115,3 +1115,76 @@ def test_normative_sections_accounted_count_printed(tmp_path: Path) -> None:
     res = _run(script)
     assert res.returncode == 0, res.stderr
     assert "Normative sections accounted: 3/3" in res.stdout
+
+
+def test_diff_pbt_not_applicable_excludes_static_req_from_denominator(
+    tmp_path: Path,
+) -> None:
+    """`diff_pbt_not_applicable` removes static REQs from the Diff/PBT denominator and --details."""
+    req = _req("REQ-4918-1-1", invariants=["I-TEST-001"])
+    req["diff_pbt_not_applicable"] = "Static header advertisement."
+    script = _write_repo(
+        tmp_path,
+        rfcs=[{"rfc": 4918, "sections": [{"id": "1", "requirements": [req]}]}],
+        invariants={"I-TEST-001": _inv("I-TEST-001", "test_check", [4918])},
+        compliance_files={
+            "test_caldav_t_compliance.py": (
+                "def test_live():\n    evaluate_raw('test_check')\n"
+            )
+        },
+    )
+    res = _run(script, "--details")
+    assert res.returncode == 0, res.stderr
+    assert "0/0 with Diff/PBT" in res.stdout
+    assert "without Diff/PBT coverage (0):" in res.stdout
+
+
+@pytest.mark.parametrize("bad_value", ["", "   ", True, 42])
+def test_diff_pbt_not_applicable_rejects_empty_or_non_string(
+    tmp_path: Path, bad_value: object
+) -> None:
+    """`diff_pbt_not_applicable` must be a non-empty reason string."""
+    req = _req("REQ-4918-1-1", invariants=["I-TEST-001"])
+    req["diff_pbt_not_applicable"] = bad_value
+    script = _write_repo(
+        tmp_path,
+        rfcs=[{"rfc": 4918, "sections": [{"id": "1", "requirements": [req]}]}],
+        invariants={"I-TEST-001": _inv("I-TEST-001", "test_check", [4918])},
+        compliance_files={
+            "test_caldav_t_compliance.py": (
+                "def test_live():\n    evaluate_raw('test_check')\n"
+            )
+        },
+    )
+    res = _run(script)
+    assert res.returncode == 1
+    assert "'diff_pbt_not_applicable' must be a non-empty reason string" in res.stderr
+
+
+def test_diff_pbt_not_applicable_rejects_req_with_existing_pbt_coverage(
+    tmp_path: Path,
+) -> None:
+    """Marking a REQ `diff_pbt_not_applicable` fails if it already has Diff/PBT coverage."""
+    req = _req("REQ-4918-1-1", invariants=["I-TEST-001"])
+    req["diff_pbt_not_applicable"] = "Claimed static."
+    script = _write_repo(
+        tmp_path,
+        rfcs=[{"rfc": 4918, "sections": [{"id": "1", "requirements": [req]}]}],
+        invariants={"I-TEST-001": _inv("I-TEST-001", "test_check", [4918])},
+        compliance_files={
+            "test_caldav_t_compliance.py": (
+                "def test_live():\n    evaluate_raw('test_check')\n"
+            ),
+            "test_hypothesis_pbt.py": (
+                "import pytest\n"
+                "@pytest.mark.spec_invariant('I-TEST-001')\n"
+                "def test_pbt():\n    pass\n"
+            ),
+        },
+    )
+    res = _run(script)
+    assert res.returncode == 1
+    assert (
+        "marked 'diff_pbt_not_applicable' but already has Diff/PBT coverage"
+        in res.stderr
+    )

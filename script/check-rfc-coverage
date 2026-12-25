@@ -79,6 +79,7 @@ class _RfcStats:
     impl: int = 0
     backed: int = 0
     diff_pbt: int = 0
+    diff_pbt_applicable: int = 0
     covered_normative: int = 0
     total_normative: int = 0
 
@@ -752,6 +753,7 @@ def _record_req_stats(
     maturity: str,
     backed: bool,
     has_diff_pbt: bool,
+    diff_pbt_applicable: bool,
 ) -> None:
     stats.total += 1
     if maturity == "production_grade":
@@ -764,8 +766,34 @@ def _record_req_stats(
         stats.impl += 1
         if backed:
             stats.backed += 1
-            if has_diff_pbt:
-                stats.diff_pbt += 1
+            if diff_pbt_applicable:
+                stats.diff_pbt_applicable += 1
+                if has_diff_pbt:
+                    stats.diff_pbt += 1
+
+
+def _parse_diff_pbt_applicable(
+    req: dict[object, object],
+    yaml_name: str,
+    req_id: str,
+    has_diff_pbt: bool,
+    errors: list[str],
+) -> bool:
+    if "diff_pbt_not_applicable" not in req:
+        return True
+    reason = req.get("diff_pbt_not_applicable")
+    if not isinstance(reason, str) or not reason.strip():
+        errors.append(
+            f"Error in {yaml_name} {req_id}: 'diff_pbt_not_applicable' must be a non-empty reason string"
+        )
+        return True
+    if has_diff_pbt:
+        errors.append(
+            f"Error in {yaml_name} {req_id}: marked 'diff_pbt_not_applicable' "
+            "but already has Diff/PBT coverage"
+        )
+        return True
+    return False
 
 
 def _audit_requirement(
@@ -821,15 +849,30 @@ def _audit_requirement(
         req, yaml_name, rfc_num, req_id, maturity_str, ctx
     )
     has_diff_pbt = bool(set(valid_invs) & ctx.scan.diff_pbt_invariants)
+    diff_pbt_applicable = _parse_diff_pbt_applicable(
+        req, yaml_name, req_id, has_diff_pbt, ctx.errors
+    )
     if metadata_valid:
-        _record_req_stats(stats, status, maturity_str, bool(valid_invs), has_diff_pbt)
+        _record_req_stats(
+            stats,
+            status,
+            maturity_str,
+            bool(valid_invs),
+            has_diff_pbt,
+            diff_pbt_applicable,
+        )
     if (
         status == "implemented" or maturity_str == "production_grade"
     ) and not valid_invs:
         ctx.unbacked.append(
             _UnbackedReq(rfc_num, req_id, status, maturity_str, summary)
         )
-    elif status == "implemented" and valid_invs and not has_diff_pbt:
+    elif (
+        status == "implemented"
+        and valid_invs
+        and diff_pbt_applicable
+        and not has_diff_pbt
+    ):
         ctx.no_diff_pbt.append(
             _UnbackedReq(rfc_num, req_id, status, maturity_str, summary)
         )
@@ -1018,12 +1061,18 @@ def _format_pct(num: int, den: int) -> str:
     return f"{num / den * 100:>6.1f}%"
 
 
+def _format_diff_ratio(stats: _RfcStats) -> str:
+    if stats.diff_pbt_applicable <= 0:
+        return "N/A"
+    return f"{stats.diff_pbt}/{stats.diff_pbt_applicable}"
+
+
 def _print_row(label: str, stats: _RfcStats, spec_width: int, diff_width: int) -> None:
     prod_pct = _format_pct(stats.prod, stats.total)
     cov_pct = _format_pct(stats.prod + stats.proto, stats.total)
     spec_ratio = f"{stats.backed}/{stats.impl}"
     spec_pct = _format_pct(stats.backed, stats.impl)
-    diff_ratio = f"{stats.diff_pbt}/{stats.backed}"
+    diff_ratio = _format_diff_ratio(stats)
     print(
         f"{label:<10} | {stats.total:<6} | {stats.prod:<11} | {stats.proto:<10} "
         f"| {stats.pending:<8} | {prod_pct:<8} | {cov_pct:<8} "
@@ -1039,7 +1088,7 @@ def _print_report(all_stats: list[_RfcStats], overall: _RfcStats) -> None:
     )
     diff_width = max(
         len("Diff/PBT"),
-        *(len(f"{row.diff_pbt}/{row.backed}") for row in all_rows),
+        *(len(_format_diff_ratio(row)) for row in all_rows),
     )
     header = (
         f"{'RFC':<10} | {'Total':<6} | {'Production':<11} | {'Prototype':<10} "
@@ -1331,6 +1380,7 @@ def main(argv: list[str] | None = None) -> int:
         overall.impl += stats.impl
         overall.backed += stats.backed
         overall.diff_pbt += stats.diff_pbt
+        overall.diff_pbt_applicable += stats.diff_pbt_applicable
         overall.covered_normative += stats.covered_normative
         overall.total_normative += stats.total_normative
 
@@ -1355,7 +1405,7 @@ def main(argv: list[str] | None = None) -> int:
     print(
         f"\n[SUCCESS] Groundtruth RFC requirements and maturity verified across {len(rfcs)} RFCs "
         f"({overall.backed}/{overall.impl} implemented REQs backed by specs, "
-        f"{overall.diff_pbt}/{overall.backed} with Diff/PBT, "
+        f"{overall.diff_pbt}/{overall.diff_pbt_applicable} with Diff/PBT, "
         f"{len(ctx.linked_invariants)}/{len(invariants)} spec invariants linked)."
     )
     return 0

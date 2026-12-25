@@ -20,6 +20,7 @@ sections:
         status: "implemented"
         maturity: "production_grade"
         invariants: ["I-DISCOVERY-001"]
+        diff_pbt_not_applicable: "Static well-known redirect endpoint; deterministic compliance matrix suffices."
         details: "CalDavRouter redirects GET/HEAD/PROPFIND/OPTIONS /.well-known/caldav with 301 to / and excludes .well-known from collection/resource routes (unauthenticated GET/HEAD are exempt from auth middleware, while OPTIONS/PROPFIND may require 401 when allow_anonymous=False as permitted by RFC 6764 §5); verified by I-DISCOVERY-001 compliance tests."
 
       - id: "REQ-6764-5-2"
@@ -27,6 +28,7 @@ sections:
         status: "implemented"
         maturity: "production_grade"
         invariants: ["I-DISCOVERY-001", "I-DISCOVERY-006"]
+        diff_pbt_not_applicable: "Client-side HTTP redirect handling; deterministic compliance matrix suffices."
         details: "CalDavClient.discover_principal, discover_calendar_homes, list_calendars, and discover_calendars follow 301/302/303/307/308 redirects preserving PROPFIND and Depth, strip Authorization cross-origin (sticky across hops), reject HTTPS downgrades and malformed/looping redirects, and fall back to / only on initial-origin 404/405 from /.well-known/caldav; verified by I-DISCOVERY-001 and I-DISCOVERY-006 compliance tests."
 
   - id: "6"
@@ -37,6 +39,7 @@ sections:
         status: "implemented"
         maturity: "production_grade"
         invariants: ["I-DISCOVERY-002", "I-DISCOVERY-003"]
+        diff_pbt_not_applicable: "Static discovery bootstrap flow; deterministic compliance matrix suffices."
         cross_rfc_invariants:
           I-DISCOVERY-002: "RFC 6764 §6 bootstrapping locates the user principal via RFC 5397 DAV:current-user-principal."
           I-DISCOVERY-003: "RFC 6764 §6 bootstrapping locates calendar collections via RFC 4791 §6.2.1 CALDAV:calendar-home-set."
@@ -50,4 +53,5 @@ sections:
         status: "implemented"
         maturity: "production_grade"
         invariants: ["I-DISCOVERY-005"]
+        diff_pbt_not_applicable: "Static 401 auth challenge rule; deterministic compliance matrix suffices."
         details: "Enforced across HttpAuthConfig(allow_anonymous=False) and HttpAuthConfig(allow_anonymous=True): unauthenticated PROPFIND requests requesting DAV:current-user-principal (via DAV:prop or DAV:allprop+DAV:include) receive 401 Unauthorized with WWW-Authenticate, and DAV:current-user-principal is excluded from bare DAV:allprop so anonymous allprop does not expose it (when auth=None, no HTTP auth scheme/realm is configured and RFC 5397 DAV:unauthenticated applies); verified by I-DISCOVERY-005 compliance tests."
