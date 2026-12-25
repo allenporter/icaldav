@@ -203,14 +203,15 @@ sections:
         details: "DAV:displayname, DAV:getetag (matching GET ETag), and DAV:resourcetype are exposed across collections, principals, and resources (verified by I-PROPFIND-001; write protection verified by I-PROPPATCH-001)."
 
   - id: "15.5"
-    covers: ["15.4", "15.7"]
+    covers: ["15.1", "15.4", "15.7"]
     title: "Standard Live Metadata Properties (creationdate, getcontentlength, getcontenttype, getlastmodified)"
     requirements:
       - id: "REQ-4918-15.5-1"
         summary: "Must expose DAV:getcontenttype (§15.5) and DAV:getcontentlength (§15.4) on resources returning those GET headers, must expose DAV:getlastmodified (§15.7) when Last-Modified is returned on GET, and should expose DAV:creationdate (§15.1)."
-        status: "partially_implemented"
+        status: "implemented"
         maturity: "prototype"
-        details: "DAV:resourcetype (§15.9), DAV:getetag (§15.6), and protected DAV:getlastmodified (§15.7, matching GET Last-Modified) are implemented in PROPERTY_SPECS; creationdate, getcontentlength, and getcontenttype are not yet exposed."
+        invariants: ["I-PROPFIND-002"]
+        details: "SQLiteStore/MemoryStore persist content_type, UTF-8 content_length, created_at, and updated_at (schema v3; migrated pre-v3 rows backfill content_type/content_length and leave created_at NULL). PROPERTY_SPECS exposes protected DAV:creationdate (RFC 3339 UTC, preserved on overwrite/MOVE, re-initialized on unmapped COPY), DAV:getcontentlength (matching GET Content-Length), DAV:getcontenttype (matching GET Content-Type), and DAV:getlastmodified (matching GET Last-Modified); verified by store, engine, handler, and I-PROPFIND-002 compliance tests. Automated litmus/caldavtester parity remains pending before production_grade per docs/rfcs/RUBRIC.md."
 
   - id: "20.1"
     title: "Authentication of Clients"

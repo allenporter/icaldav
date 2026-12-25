@@ -362,13 +362,13 @@ async def test_sqlite_principal_store_reads_and_writes_legacy_is_default_schema(
     finally:
         await store.close()
     with contextlib.closing(sqlite3.connect(db_file)) as check:
-        assert check.execute("PRAGMA user_version").fetchone()[0] == 2
+        assert check.execute("PRAGMA user_version").fetchone()[0] == 3
 
 
 async def test_sqlite_principal_store_initializes_schema_user_version(
     tmp_path: Path,
 ) -> None:
-    """Fresh SQLitePrincipalStore databases initialize PRAGMA user_version to 2."""
+    """Fresh SQLitePrincipalStore databases initialize PRAGMA user_version to 3."""
     db_file = tmp_path / "principals_version.db"
     store = SQLitePrincipalStore(db_path=db_file)
     try:
@@ -377,7 +377,7 @@ async def test_sqlite_principal_store_initializes_schema_user_version(
     finally:
         await store.close()
     with contextlib.closing(sqlite3.connect(db_file)) as check:
-        assert check.execute("PRAGMA user_version").fetchone()[0] == 2
+        assert check.execute("PRAGMA user_version").fetchone()[0] == 3
 
 
 async def test_sqlite_principal_store_rejects_future_user_version(
@@ -503,8 +503,8 @@ async def test_principal_store_alternate_uris_and_group_memberships(
         await reopened.close()
 
 
-async def test_sqlite_principal_store_migrates_v1_to_v2(tmp_path: Path) -> None:
-    """Opening a v1 database upgrades user_version to 2 and adds group/alternate-URI tables."""
+async def test_sqlite_principal_store_migrates_v1_to_v3(tmp_path: Path) -> None:
+    """Opening a v1 database upgrades user_version to 3 and adds group/alternate-URI tables."""
     db_file = tmp_path / "v1_upgrade.db"
     with contextlib.closing(sqlite3.connect(db_file)) as raw, raw:
         raw.execute(
@@ -515,6 +515,30 @@ async def test_sqlite_principal_store_migrates_v1_to_v2(tmp_path: Path) -> None:
                 calendar_home_path TEXT NOT NULL,
                 email TEXT NOT NULL,
                 display_name TEXT
+            )
+            """
+        )
+        raw.execute(
+            """
+            CREATE TABLE collections (
+                path TEXT PRIMARY KEY,
+                sync_token_counter INTEGER NOT NULL DEFAULT 0,
+                min_sync_token INTEGER NOT NULL DEFAULT 0,
+                kind TEXT NOT NULL DEFAULT 'calendar' CHECK (kind IN ('calendar', 'collection'))
+            )
+            """
+        )
+        raw.execute(
+            """
+            CREATE TABLE resources (
+                path TEXT PRIMARY KEY,
+                collection_path TEXT NOT NULL,
+                etag TEXT NOT NULL,
+                ics_data TEXT NOT NULL,
+                uid TEXT,
+                token_id INTEGER NOT NULL DEFAULT 1,
+                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                FOREIGN KEY(collection_path) REFERENCES collections(path) ON DELETE CASCADE
             )
             """
         )
@@ -545,7 +569,7 @@ async def test_sqlite_principal_store_migrates_v1_to_v2(tmp_path: Path) -> None:
         await store.close()
 
     with contextlib.closing(sqlite3.connect(db_file)) as check:
-        assert check.execute("PRAGMA user_version").fetchone()[0] == 2
+        assert check.execute("PRAGMA user_version").fetchone()[0] == 3
 
 
 async def test_sqlite_principal_store_rename_clears_stale_group_membership() -> None:

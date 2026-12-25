@@ -1,0 +1,590 @@
+{
+  "id": "I-PROPFIND-002",
+  "title": "Standard WebDAV Live Metadata Properties (creationdate, getcontentlength, getcontenttype, getlastmodified)",
+  "scope": "RESOURCE",
+  "authority": "MUST",
+  "citations": [
+    {
+      "rfc": 4918,
+      "section": "15.1",
+      "line_start": 5025,
+      "line_end": 5026,
+      "quote": "Value:   date-time (defined in [RFC3339], see the ABNF in Section\n      5.6.)"
+    },
+    {
+      "rfc": 4918,
+      "section": "15.1",
+      "line_start": 5034,
+      "line_end": 5036,
+      "quote": "COPY/MOVE behavior:   This property value SHOULD be kept during a\n      MOVE operation, but is normally re-initialized when a resource is\n      created with a COPY.  It should not be set in a COPY."
+    },
+    {
+      "rfc": 4918,
+      "section": "15.1",
+      "line_start": 5047,
+      "line_end": 5051,
+      "quote": "Description:   The DAV:creationdate property SHOULD be defined on all\n      DAV compliant resources.  If present, it contains a timestamp of\n      the moment when the resource was created.  Servers that are\n      incapable of persistently recording the creation date SHOULD\n      instead leave it undefined (i.e. report \"Not Found\")."
+    },
+    {
+      "rfc": 4918,
+      "section": "15.4",
+      "line_start": 5125,
+      "line_end": 5129,
+      "quote": "Protected:   This property is computed, therefore protected.\n\n   Description:   The DAV:getcontentlength property MUST be defined on\n      any DAV-compliant resource that returns the Content-Length header\n      in response to a GET."
+    },
+    {
+      "rfc": 4918,
+      "section": "15.5",
+      "line_start": 5162,
+      "line_end": 5164,
+      "quote": "Description:   This property MUST be defined on any DAV-compliant\n      resource that returns the Content-Type header in response to a\n      GET."
+    },
+    {
+      "rfc": 4918,
+      "section": "15.7",
+      "line_start": 5230,
+      "line_end": 5233,
+      "quote": "The DAV:\n      getlastmodified property MUST be defined on any DAV-compliant\n      resource that returns the Last-Modified header in response to a\n      GET."
+    }
+  ],
+  "statement": "When GET returns Content-Length, Content-Type, or Last-Modified, PROPFIND MUST expose matching #PCDATA-only DAV:getcontentlength (digits, protected against PROPPATCH with 403 and sibling 424), DAV:getcontenttype, and DAV:getlastmodified (IMF-fixdate in GMT). When DAV:creationdate is defined, it MUST be a valid RFC 3339 date-time (omission/404 is allowed when unknown), and its unmapped COPY (201) and MOVE semantics are governed by CopyCreationdateMode and MoveCreationdateMode.",
+  "rationale": "WebDAV and CalDAV clients rely on live metadata properties matching GET headers, RFC 3339 creation timestamps, and computed-property write protection to display and manage resources accurately.",
+  "check": "standard_live_metadata",
+  "positive_examples": [
+    {
+      "name": "all-four-live-props-match-get-headers",
+      "operation": {
+        "kind": "header_parity",
+        "expected_href": "/cal/ev.ics",
+        "get_content_length": "142",
+        "get_content_type": "text/calendar; charset=utf-8",
+        "get_last_modified": "Fri, 25 Dec 2026 08:00:00 GMT"
+      },
+      "response": {
+        "status": 207,
+        "content_type": "application/xml; charset=utf-8",
+        "href": "/cal/ev.ics",
+        "propstats": [
+          {
+            "status": 200,
+            "props": [
+              {"tag": "{DAV:}creationdate", "text": "2026-12-25T08:00:00Z", "child_tags": []},
+              {"tag": "{DAV:}getcontentlength", "text": "142", "child_tags": []},
+              {"tag": "{DAV:}getcontenttype", "text": "text/calendar; charset=utf-8", "child_tags": []},
+              {"tag": "{DAV:}getlastmodified", "text": "Fri, 25 Dec 2026 08:00:00 GMT", "child_tags": []}
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "creationdate-optional-404-on-collection-or-unknown",
+      "operation": {
+        "kind": "header_parity",
+        "expected_href": "/cal/",
+        "creationdate_optional": true,
+        "require_creationdate_tag": true,
+        "expected_not_found": [
+          "{DAV:}getcontentlength",
+          "{DAV:}getcontenttype",
+          "{DAV:}getlastmodified"
+        ]
+      },
+      "response": {
+        "status": 207,
+        "content_type": "application/xml; charset=utf-8",
+        "href": "/cal/",
+        "propstats": [
+          {
+            "status": 404,
+            "props": [
+              {"tag": "{DAV:}creationdate", "text": null, "child_tags": []},
+              {"tag": "{DAV:}getcontentlength", "text": null, "child_tags": []},
+              {"tag": "{DAV:}getcontenttype", "text": null, "child_tags": []},
+              {"tag": "{DAV:}getlastmodified", "text": null, "child_tags": []}
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "creationdate-rfc3339-lowercase-offset-and-frac",
+      "operation": {
+        "kind": "header_parity",
+        "expected_href": "/cal/ev.ics"
+      },
+      "response": {
+        "status": 207,
+        "content_type": "application/xml; charset=utf-8",
+        "href": "/cal/ev.ics",
+        "propstats": [
+          {
+            "status": 200,
+            "props": [
+              {"tag": "{DAV:}creationdate", "text": "2026-12-25t10:00:00.250+02:00", "child_tags": []}
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "creationdate-rfc3339-valid-offset-leap-second",
+      "operation": {
+        "kind": "header_parity",
+        "expected_href": "/cal/ev.ics"
+      },
+      "response": {
+        "status": 207,
+        "content_type": "application/xml; charset=utf-8",
+        "href": "/cal/ev.ics",
+        "propstats": [
+          {
+            "status": 200,
+            "props": [
+              {"tag": "{DAV:}creationdate", "text": "2026-12-25T01:59:60+02:00", "child_tags": []}
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "getcontentlength-protected-403-sibling-424",
+      "operation": {
+        "kind": "getcontentlength_protected",
+        "sibling_props": ["{urn:example}note"]
+      },
+      "response": {
+        "status": 207,
+        "prop_statuses": {
+          "{DAV:}getcontentlength": 403,
+          "{urn:example}note": 424
+        }
+      }
+    },
+    {
+      "name": "unmapped-copy-reinitializes-creationdate-submicrosecond-lowercase",
+      "policy_modes": {"copy_creationdate_mode": "REINITIALIZE"},
+      "operation": {
+        "kind": "copy_new_creationdate",
+        "source_creationdate": "2026-12-25t08:00:00.0000001z"
+      },
+      "response": {
+        "dest_creationdate": "2026-12-25t08:00:00.0000002z"
+      }
+    },
+    {
+      "name": "unmapped-copy-may-preserve-source-creationdate",
+      "policy_modes": {"copy_creationdate_mode": "MAY_PRESERVE_SOURCE"},
+      "operation": {
+        "kind": "copy_new_creationdate",
+        "source_creationdate": "2026-12-25T08:00:00Z"
+      },
+      "response": {
+        "dest_creationdate": "2026-12-25T08:00:00Z"
+      }
+    },
+    {
+      "name": "move-preserves-creationdate-across-offset-and-leap-second",
+      "policy_modes": {"move_creationdate_mode": "PRESERVE"},
+      "operation": {
+        "kind": "move_creationdate",
+        "source_creationdate": "2026-12-24T23:59:60Z"
+      },
+      "response": {
+        "dest_creationdate": "2026-12-25t01:59:60+02:00"
+      }
+    },
+    {
+      "name": "move-may-change-creationdate",
+      "policy_modes": {"move_creationdate_mode": "MAY_CHANGE"},
+      "operation": {
+        "kind": "move_creationdate",
+        "source_creationdate": "2026-12-25T08:00:00Z"
+      },
+      "response": {
+        "dest_creationdate": "2026-12-25T08:00:05Z"
+      }
+    }
+  ],
+  "negative_examples": [
+    {
+      "name": "missing-getcontentlength-when-get-returned-header",
+      "operation": {
+        "kind": "header_parity",
+        "expected_href": "/cal/ev.ics",
+        "get_content_length": "142",
+        "creationdate_optional": true
+      },
+      "response": {
+        "status": 207,
+        "content_type": "application/xml; charset=utf-8",
+        "href": "/cal/ev.ics",
+        "propstats": [
+          {
+            "status": 200,
+            "props": [
+              {"tag": "{DAV:}getcontenttype", "text": "text/calendar; charset=utf-8", "child_tags": []}
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "getcontentlength-mismatch-with-get-header",
+      "operation": {
+        "kind": "header_parity",
+        "expected_href": "/cal/ev.ics",
+        "get_content_length": "142",
+        "creationdate_optional": true
+      },
+      "response": {
+        "status": 207,
+        "content_type": "application/xml; charset=utf-8",
+        "href": "/cal/ev.ics",
+        "propstats": [
+          {
+            "status": 200,
+            "props": [
+              {"tag": "{DAV:}getcontentlength", "text": "138", "child_tags": []}
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "getcontentlength-non-digit-value",
+      "operation": {
+        "kind": "header_parity",
+        "expected_href": "/cal/ev.ics",
+        "get_content_length": "142.0",
+        "creationdate_optional": true
+      },
+      "response": {
+        "status": 207,
+        "content_type": "application/xml; charset=utf-8",
+        "href": "/cal/ev.ics",
+        "propstats": [
+          {
+            "status": 200,
+            "props": [
+              {"tag": "{DAV:}getcontentlength", "text": "142.0", "child_tags": []}
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "missing-getcontenttype-when-get-returned-header",
+      "operation": {
+        "kind": "header_parity",
+        "expected_href": "/cal/ev.ics",
+        "get_content_type": "text/calendar; charset=utf-8",
+        "creationdate_optional": true
+      },
+      "response": {
+        "status": 207,
+        "content_type": "application/xml; charset=utf-8",
+        "href": "/cal/ev.ics",
+        "propstats": [
+          {
+            "status": 200,
+            "props": [
+              {"tag": "{DAV:}getcontentlength", "text": "142", "child_tags": []}
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "getcontenttype-mismatch-with-get-header",
+      "operation": {
+        "kind": "header_parity",
+        "expected_href": "/cal/ev.ics",
+        "get_content_type": "text/calendar; charset=utf-8",
+        "creationdate_optional": true
+      },
+      "response": {
+        "status": 207,
+        "content_type": "application/xml; charset=utf-8",
+        "href": "/cal/ev.ics",
+        "propstats": [
+          {
+            "status": 200,
+            "props": [
+              {"tag": "{DAV:}getcontenttype", "text": "text/calendar", "child_tags": []}
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "missing-getlastmodified-when-get-returned-header",
+      "operation": {
+        "kind": "header_parity",
+        "expected_href": "/cal/ev.ics",
+        "get_last_modified": "Fri, 25 Dec 2026 08:00:00 GMT",
+        "creationdate_optional": true
+      },
+      "response": {
+        "status": 207,
+        "content_type": "application/xml; charset=utf-8",
+        "href": "/cal/ev.ics",
+        "propstats": [
+          {
+            "status": 200,
+            "props": [
+              {"tag": "{DAV:}getcontenttype", "text": "text/calendar; charset=utf-8", "child_tags": []}
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "getlastmodified-invalid-weekday-imf-fixdate",
+      "operation": {
+        "kind": "header_parity",
+        "expected_href": "/cal/ev.ics",
+        "get_last_modified": "Mon, 25 Dec 2026 08:00:00 GMT",
+        "creationdate_optional": true
+      },
+      "response": {
+        "status": 207,
+        "content_type": "application/xml; charset=utf-8",
+        "href": "/cal/ev.ics",
+        "propstats": [
+          {
+            "status": 200,
+            "props": [
+              {"tag": "{DAV:}getlastmodified", "text": "Mon, 25 Dec 2026 08:00:00 GMT", "child_tags": []}
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "metadata-prop-contains-child-element",
+      "operation": {
+        "kind": "header_parity",
+        "expected_href": "/cal/ev.ics",
+        "get_content_length": "142",
+        "creationdate_optional": true
+      },
+      "response": {
+        "status": 207,
+        "content_type": "application/xml; charset=utf-8",
+        "href": "/cal/ev.ics",
+        "propstats": [
+          {
+            "status": 200,
+            "props": [
+              {"tag": "{DAV:}getcontentlength", "text": "142", "child_tags": ["{DAV:}href"]}
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "missing-required-creationdate",
+      "operation": {
+        "kind": "header_parity",
+        "expected_href": "/cal/ev.ics",
+        "get_content_length": "142"
+      },
+      "response": {
+        "status": 207,
+        "content_type": "application/xml; charset=utf-8",
+        "href": "/cal/ev.ics",
+        "propstats": [
+          {
+            "status": 200,
+            "props": [
+              {"tag": "{DAV:}getcontentlength", "text": "142", "child_tags": []}
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "explicit-creationdate-silently-omitted-on-collection",
+      "operation": {
+        "kind": "header_parity",
+        "expected_href": "/cal/",
+        "creationdate_optional": true,
+        "require_creationdate_tag": true,
+        "expected_not_found": ["{DAV:}getcontentlength"]
+      },
+      "response": {
+        "status": 207,
+        "content_type": "application/xml; charset=utf-8",
+        "href": "/cal/",
+        "propstats": [
+          {
+            "status": 404,
+            "props": [
+              {"tag": "{DAV:}getcontentlength", "text": null, "child_tags": []}
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "collection-returns-200-instead-of-404-for-expected-not-found",
+      "operation": {
+        "kind": "header_parity",
+        "expected_href": "/cal/",
+        "creationdate_optional": true,
+        "require_creationdate_tag": true,
+        "expected_not_found": ["{DAV:}getcontentlength"]
+      },
+      "response": {
+        "status": 207,
+        "content_type": "application/xml; charset=utf-8",
+        "href": "/cal/",
+        "propstats": [
+          {
+            "status": 200,
+            "props": [
+              {"tag": "{DAV:}getcontentlength", "text": "0", "child_tags": []}
+            ]
+          },
+          {
+            "status": 404,
+            "props": [
+              {"tag": "{DAV:}creationdate", "text": null, "child_tags": []}
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "creationdate-missing-timezone-offset",
+      "operation": {
+        "kind": "header_parity",
+        "expected_href": "/cal/ev.ics"
+      },
+      "response": {
+        "status": 207,
+        "content_type": "application/xml; charset=utf-8",
+        "href": "/cal/ev.ics",
+        "propstats": [
+          {
+            "status": 200,
+            "props": [
+              {"tag": "{DAV:}creationdate", "text": "2026-12-25T08:00:00", "child_tags": []}
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "creationdate-impossible-calendar-date",
+      "operation": {
+        "kind": "header_parity",
+        "expected_href": "/cal/ev.ics"
+      },
+      "response": {
+        "status": 207,
+        "content_type": "application/xml; charset=utf-8",
+        "href": "/cal/ev.ics",
+        "propstats": [
+          {
+            "status": 200,
+            "props": [
+              {"tag": "{DAV:}creationdate", "text": "2026-02-29T08:00:00Z", "child_tags": []}
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "creationdate-illegal-leap-second-midday",
+      "operation": {
+        "kind": "header_parity",
+        "expected_href": "/cal/ev.ics"
+      },
+      "response": {
+        "status": 207,
+        "content_type": "application/xml; charset=utf-8",
+        "href": "/cal/ev.ics",
+        "propstats": [
+          {
+            "status": 200,
+            "props": [
+              {"tag": "{DAV:}creationdate", "text": "2026-12-25T12:00:60Z", "child_tags": []}
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "creationdate-illegal-offset-leap-second",
+      "operation": {
+        "kind": "header_parity",
+        "expected_href": "/cal/ev.ics"
+      },
+      "response": {
+        "status": 207,
+        "content_type": "application/xml; charset=utf-8",
+        "href": "/cal/ev.ics",
+        "propstats": [
+          {
+            "status": 200,
+            "props": [
+              {"tag": "{DAV:}creationdate", "text": "2026-12-25T23:59:60+02:00", "child_tags": []}
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "getcontentlength-writable-200-instead-of-403",
+      "operation": {
+        "kind": "getcontentlength_protected",
+        "sibling_props": ["{urn:example}note"]
+      },
+      "response": {
+        "status": 207,
+        "prop_statuses": {
+          "{DAV:}getcontentlength": 200,
+          "{urn:example}note": 200
+        }
+      }
+    },
+    {
+      "name": "getcontentlength-protected-sibling-got-200-instead-of-424",
+      "operation": {
+        "kind": "getcontentlength_protected",
+        "sibling_props": ["{urn:example}note"]
+      },
+      "response": {
+        "status": 207,
+        "prop_statuses": {
+          "{DAV:}getcontentlength": 403,
+          "{urn:example}note": 200
+        }
+      }
+    },
+    {
+      "name": "unmapped-copy-keeps-old-creationdate-under-reinitialize",
+      "policy_modes": {"copy_creationdate_mode": "REINITIALIZE"},
+      "operation": {
+        "kind": "copy_new_creationdate",
+        "source_creationdate": "2026-12-25T08:00:00Z"
+      },
+      "response": {
+        "dest_creationdate": "2026-12-25T08:00:00Z"
+      }
+    },
+    {
+      "name": "move-changes-creationdate-under-preserve",
+      "policy_modes": {"move_creationdate_mode": "PRESERVE"},
+      "operation": {
+        "kind": "move_creationdate",
+        "source_creationdate": "2026-12-25T08:00:00Z"
+      },
+      "response": {
+        "dest_creationdate": "2026-12-25T08:00:05Z"
+      }
+    }
+  ]
+}

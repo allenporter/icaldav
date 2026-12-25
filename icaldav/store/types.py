@@ -17,6 +17,7 @@ from typing import Protocol
 
 from yarl import URL
 
+from icaldav.protocol import DEFAULT_CALENDAR_CONTENT_TYPE
 from icaldav.store.principal_types import PrincipalInfo as PrincipalInfo
 from icaldav.store.principal_types import PrincipalStore as PrincipalStore
 
@@ -201,6 +202,15 @@ class CalendarResource:
 
     uid: str | None = None
     """The optional VEVENT/VTODO UID extracted from the iCalendar content."""
+
+    content_type: str = DEFAULT_CALENDAR_CONTENT_TYPE
+    """HTTP Content-Type media type served on GET and DAV:getcontenttype (RFC 4918 §15.5)."""
+
+    content_length: int | None = None
+    """Store-managed UTF-8 byte length of `ics_data`, ignored on `save_resource`."""
+
+    created_at: datetime | None = None
+    """Store-managed UTC creation timestamp, preserved on overwrite and ignored on `save_resource`."""
 
     last_modified: datetime | None = None
     """Store-managed UTC timestamp of the last body change, ignored on `save_resource`."""

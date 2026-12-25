@@ -167,7 +167,8 @@ class SQLiteStore(_SQLiteBase):
         res_str = ResourcePath.parse(path).canonical
         async with self._acquire(write=False) as conn:
             async with conn.execute(
-                "SELECT path, etag, ics_data, uid, updated_at FROM resources WHERE path = ?",
+                "SELECT path, etag, ics_data, uid, content_type, content_length, "
+                "created_at, updated_at FROM resources WHERE path = ?",
                 (res_str,),
             ) as cursor:
                 row = await cursor.fetchone()
@@ -192,6 +193,7 @@ class SQLiteStore(_SQLiteBase):
                 resource.etag,
                 resource.ics_data,
                 resource.uid,
+                resource.content_type,
             )
 
     async def delete_resource(self, path: ResourcePath | str) -> bool:
@@ -212,7 +214,8 @@ class SQLiteStore(_SQLiteBase):
         coll_str = CollectionPath.parse(collection).canonical
         async with self._acquire(write=False) as conn:
             async with conn.execute(
-                "SELECT path, etag, ics_data, uid, updated_at FROM resources WHERE collection_path = ?",
+                "SELECT path, etag, ics_data, uid, content_type, content_length, "
+                "created_at, updated_at FROM resources WHERE collection_path = ?",
                 (coll_str,),
             ) as cursor:
                 rows = await cursor.fetchall()

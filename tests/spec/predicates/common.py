@@ -5,6 +5,8 @@ from __future__ import annotations
 import re
 import xml.etree.ElementTree as ET
 from collections.abc import Callable
+from datetime import UTC, datetime, timedelta
+from email.utils import format_datetime
 from typing import Any
 from urllib.parse import urlparse
 
@@ -92,6 +94,94 @@ def is_http_status_code(status: object, code: str) -> bool:
 def is_valid_http_status(status: object) -> bool:
     """Return True iff `status` is a valid HTTP status line with a 3-digit status code."""
     return isinstance(status, str) and parse_http_status_code(status) is not None
+
+
+_RFC3339_RE = re.compile(
+    r"^(\d{4})-(\d{2})-(\d{2})[Tt](\d{2}):(\d{2}):(\d{2})(?:\.(\d+))?(?:[Zz]|([+-])(\d{2}):(\d{2}))\Z"
+)
+_IMF_FIXDATE_RE = re.compile(
+    r"^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun), "
+    r"(\d{2}) (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) (\d{4}) "
+    r"(\d{2}):(\d{2}):(\d{2}) GMT\Z"
+)
+_HTTP_MONTHS = {
+    "Jan": 1,
+    "Feb": 2,
+    "Mar": 3,
+    "Apr": 4,
+    "May": 5,
+    "Jun": 6,
+    "Jul": 7,
+    "Aug": 8,
+    "Sep": 9,
+    "Oct": 10,
+    "Nov": 11,
+    "Dec": 12,
+}
+
+
+def parse_rfc3339_timestamp(value: object) -> tuple[datetime, bool, str] | None:
+    """Parse an RFC 3339 §5.6 date-time into a sortable UTC key, or return None.
+
+    Returns `(utc_whole_second, is_leap_second, trimmed_secfrac)` so lowercase
+    `t`/`z`, valid UTC `23:59:60` leap seconds (including offset-adjusted times),
+    and arbitrary-precision fractional seconds compare accurately without truncation.
+    """
+    if not isinstance(value, str):
+        return None
+    match = _RFC3339_RE.fullmatch(value)
+    if match is None:
+        return None
+    year, month, day, hour, minute, second = (int(g) for g in match.groups()[:6])
+    tz_sign, tz_hour_s, tz_min_s = match.group(8), match.group(9), match.group(10)
+    offset = timedelta(0)
+    if tz_sign is not None:
+        tz_hour, tz_min = int(tz_hour_s), int(tz_min_s)
+        if tz_hour > 23 or tz_min > 59:
+            return None
+        delta = timedelta(hours=tz_hour, minutes=tz_min)
+        offset = delta if tz_sign == "+" else -delta
+
+    is_leap = second == 60
+    try:
+        local_dt = datetime(
+            year, month, day, hour, minute, 59 if is_leap else second, tzinfo=UTC
+        )
+    except ValueError:
+        return None
+    utc_dt = local_dt - offset
+    if is_leap and (utc_dt.hour != 23 or utc_dt.minute != 59):
+        return None
+    frac = (match.group(7) or "").rstrip("0")
+    return (utc_dt, is_leap, frac)
+
+
+def is_valid_rfc3339_datetime(value: object) -> bool:
+    """Return True iff `value` is a valid RFC 3339 §5.6 date-time string."""
+    return parse_rfc3339_timestamp(value) is not None
+
+
+def is_valid_http_date(value: object) -> bool:
+    """Return True iff `value` is a valid RFC 9110 §5.6.7 IMF-fixdate in GMT."""
+    if not isinstance(value, str):
+        return False
+    match = _IMF_FIXDATE_RE.fullmatch(value)
+    if match is None:
+        return False
+    day, month_s, year, hour, minute, second = match.groups()
+    try:
+        dt = datetime(
+            int(year),
+            _HTTP_MONTHS[month_s],
+            int(day),
+            int(hour),
+            int(minute),
+            int(second),
+            tzinfo=UTC,
+        )
+    except ValueError:
+        return False
+    return format_datetime(dt, usegmt=True) == value
 
 
 def parse_xml_root(

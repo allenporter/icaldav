@@ -1,6 +1,7 @@
 """Unit tests for WebDAV/CalDAV property resolution, PROPFIND, and principal search."""
 
 import xml.etree.ElementTree as ET
+from datetime import UTC, datetime
 
 import pytest
 
@@ -15,6 +16,8 @@ from icaldav.engine.models import (
     PropfindMode,
     PropfindQuery,
     PropfindRequest,
+    ResourceKind,
+    ResourceTarget,
     SearchCriteria,
     SpecialPropertyValue,
 )
@@ -30,6 +33,7 @@ from icaldav.engine.properties import (
     evaluate_expand_property,
     evaluate_principal_search,
     evaluate_propfind,
+    evaluate_resource_properties,
     required_privileges_for_propfind,
 )
 from icaldav.engine.proppatch import (
@@ -1065,11 +1069,58 @@ async def test_evaluate_propfind_sentinels_and_empty_acl() -> None:
     assert err_props == {PropertyTag(DAV, "missing-prop"): None}
 
 
+def test_evaluate_resource_standard_live_metadata_and_null_omission() -> None:
+    """Standard live metadata formats RFC 3339/bytes/media-type and returns 404 when unset."""
+    created = datetime(2026, 3, 4, 5, 6, 7, tzinfo=UTC)
+    modified = datetime(2026, 3, 5, 6, 7, 8, tzinfo=UTC)
+    tags = (
+        PropertyTag(DAV, DavProp.CREATIONDATE),
+        PropertyTag(DAV, DavProp.GETCONTENTLENGTH),
+        PropertyTag(DAV, DavProp.GETCONTENTTYPE),
+        PropertyTag(DAV, DavProp.GETLASTMODIFIED),
+    )
+    populated = ResourceTarget(
+        href="/work/ev.ics",
+        kind=ResourceKind.RESOURCE,
+        content_type="text/calendar; charset=utf-8",
+        content_length=128,
+        created_at=created,
+        last_modified=modified,
+    )
+    status = evaluate_resource_properties(populated, tags)
+    assert [b.status_code for b in status.propstats] == [200]
+    props = status.propstats[0].properties
+    assert props[PropertyTag(DAV, DavProp.CREATIONDATE)] == "2026-03-04T05:06:07Z"
+    assert props[PropertyTag(DAV, DavProp.GETCONTENTLENGTH)] == "128"
+    assert (
+        props[PropertyTag(DAV, DavProp.GETCONTENTTYPE)]
+        == "text/calendar; charset=utf-8"
+    )
+    assert (
+        props[PropertyTag(DAV, DavProp.GETLASTMODIFIED)]
+        == "Thu, 05 Mar 2026 06:07:08 GMT"
+    )
+
+    unset = ResourceTarget(href="/work/", kind=ResourceKind.CALENDAR)
+    unset_status = evaluate_resource_properties(unset, tags)
+    assert [b.status_code for b in unset_status.propstats] == [404]
+    assert set(unset_status.propstats[0].properties) == set(tags)
+
+
 def test_property_specs_drive_proppatch_registries() -> None:
     """PROPPATCH protection sets derive from PROPERTY_SPECS and exclude collection-only tags from allprop."""
     assert PropertyTag(DAV, DavProp.RESOURCETYPE) in PROTECTED_PROPERTIES
     assert PropertyTag(DAV, DavProp.ACL) in PROTECTED_PROPERTIES
     assert PropertyTag(DAV, DavProp.DISPLAYNAME) not in PROTECTED_PROPERTIES
+    for prop in (
+        DavProp.CREATIONDATE,
+        DavProp.GETCONTENTLENGTH,
+        DavProp.GETCONTENTTYPE,
+        DavProp.GETLASTMODIFIED,
+    ):
+        tag = PropertyTag(DAV, prop)
+        assert tag in PROTECTED_PROPERTIES
+        assert PROPERTY_SPECS[tag].include_in_allprop
     assert (
         PropertyTag(CALDAV, "calendar-description") in COLLECTION_ONLY_CALDAV_PROPERTIES
     )

@@ -16,6 +16,7 @@ from aiohttp import web
 
 from icaldav.engine.properties import DEFAULT_SUPPORTED_COMPONENTS
 from icaldav.engine.validation import extract_calendar_uid, validate_calendar_object
+from icaldav.protocol import DEFAULT_CALENDAR_CONTENT_TYPE
 from icaldav.server.access import check_privileges, collection_href
 from icaldav.server.context import ServerContext
 from icaldav.server.handlers.proppatch import apply_proppatch
@@ -164,11 +165,10 @@ class ResourceHandler:
         if if_none_match_matches(request, resource):
             return web.Response(status=304, headers=headers)
 
+        headers["Content-Type"] = resource.content_type
         return web.Response(
             status=200,
-            text=resource.ics_data,
-            content_type="text/calendar",
-            charset="utf-8",
+            body=resource.ics_data.encode("utf-8"),
             headers=headers,
         )
 
@@ -302,7 +302,11 @@ class ResourceHandler:
 
                 etag = hashlib.sha256(body).hexdigest()[:16]
                 resource = CalendarResource(
-                    path=path, etag=etag, ics_data=ics_content, uid=validation.uid
+                    path=path,
+                    etag=etag,
+                    ics_data=ics_content,
+                    uid=validation.uid,
+                    content_type=DEFAULT_CALENDAR_CONTENT_TYPE,
                 )
                 await self.ctx.store.save_resource(resource)
                 return web.Response(

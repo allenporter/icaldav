@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 import pytest
@@ -13,6 +14,7 @@ from .caldav_bridge import (
 )
 from .invariant_registry import evaluate_raw
 from .oracle_policy import ICALDAV_SERVER_POLICY
+from .predicates.common import parse_rfc3339_timestamp
 from .wire_helpers import (
     ICS_HEADERS,
     XML_HEADERS,
@@ -549,3 +551,277 @@ async def test_i_propfind_001_invalid_propfind_bodies_rejected_400(
         )
         == []
     )
+
+
+@pytest.mark.spec_invariant("I-PROPFIND-002")
+async def test_i_propfind_002_standard_live_metadata_header_parity_and_protection(
+    bridge: CalDavWireBridge,
+) -> None:
+    """I-PROPFIND-002: GET/HEAD parity (multibyte UTF-8), propname, collection 404s, and getcontentlength 403."""
+    assert (await bridge.request("MKCALENDAR", "/cal/")).status == 201
+    assert (await bridge.request("MKCOL", "/folder/")).status == 201
+    utf8_ics = _SAMPLE_ICS.replace(b"SUMMARY:Meet", "SUMMARY:Café 📅".encode())
+    assert (
+        await bridge.request("PUT", "/cal/ev.ics", headers=ICS_HEADERS, body=utf8_ics)
+    ).status == 201
+
+    get_resp = await bridge.request("GET", "/cal/ev.ics")
+    assert get_resp.status == 200
+    assert get_resp.body == utf8_ics
+    head_resp = await bridge.request("HEAD", "/cal/ev.ics")
+    assert head_resp.status == 200
+    assert head_resp.body == b""
+    assert head_resp.header("Content-Type") == get_resp.header("Content-Type")
+    assert head_resp.header("Content-Length") == get_resp.header("Content-Length")
+    assert head_resp.header("Last-Modified") == get_resp.header("Last-Modified")
+
+    meta_body = (
+        b'<?xml version="1.0" encoding="utf-8"?>'
+        b'<D:propfind xmlns:D="DAV:"><D:prop>'
+        b"<D:creationdate/><D:getcontentlength/><D:getcontenttype/><D:getlastmodified/>"
+        b"</D:prop></D:propfind>"
+    )
+    allprop_resp = await bridge.request(
+        "PROPFIND", "/cal/ev.ics", headers={"Depth": "0", **XML_HEADERS}, body=b""
+    )
+    pf_resp = await bridge.request(
+        "PROPFIND", "/cal/ev.ics", headers={"Depth": "0", **XML_HEADERS}, body=meta_body
+    )
+    for resp in (pf_resp, allprop_resp):
+        entry = _find_entry(resp.body, "/cal/ev.ics")
+        assert (
+            evaluate_raw(
+                "standard_live_metadata",
+                policy=ICALDAV_SERVER_POLICY,
+                operation={
+                    "kind": "header_parity",
+                    "expected_href": "/cal/ev.ics",
+                    "get_content_length": get_resp.header("Content-Length"),
+                    "get_content_type": get_resp.header("Content-Type"),
+                    "get_last_modified": get_resp.header("Last-Modified"),
+                },
+                response=_entry_to_response(
+                    resp.status, resp.header("Content-Type"), entry
+                ),
+            )
+            == []
+        )
+
+    # DAV:propname lists all four live metadata properties as empty elements.
+    pn_resp = await bridge.request(
+        "PROPFIND",
+        "/cal/ev.ics",
+        headers={"Depth": "0", **XML_HEADERS},
+        body=b'<D:propfind xmlns:D="DAV:"><D:propname/></D:propfind>',
+    )
+    pn_entry = _find_entry(pn_resp.body, "/cal/ev.ics")
+    assert (
+        evaluate_raw(
+            "propfind_multistatus_and_core_metadata",
+            policy=ICALDAV_SERVER_POLICY,
+            operation={
+                "kind": "propname",
+                "expected_href": "/cal/ev.ics",
+                "must_include": [
+                    "{DAV:}creationdate",
+                    "{DAV:}getcontentlength",
+                    "{DAV:}getcontenttype",
+                    "{DAV:}getlastmodified",
+                ],
+            },
+            response=_entry_to_response(
+                pn_resp.status, pn_resp.header("Content-Type"), pn_entry
+            ),
+        )
+        == []
+    )
+
+    # Collections report explicit 404 for leaf-only metadata (never None text or silent omission).
+    for coll_path in ("/", "/principals/user/", "/cal/", "/folder/"):
+        c_resp = await bridge.request(
+            "PROPFIND",
+            coll_path,
+            headers={"Depth": "0", **XML_HEADERS},
+            body=meta_body,
+        )
+        c_entry = _find_entry(c_resp.body, coll_path)
+        assert (
+            evaluate_raw(
+                "standard_live_metadata",
+                policy=ICALDAV_SERVER_POLICY,
+                operation={
+                    "kind": "header_parity",
+                    "expected_href": coll_path,
+                    "creationdate_optional": True,
+                    "require_creationdate_tag": True,
+                    "expected_not_found": [
+                        "{DAV:}getcontentlength",
+                        "{DAV:}getcontenttype",
+                        "{DAV:}getlastmodified",
+                    ],
+                },
+                response=_entry_to_response(
+                    c_resp.status, c_resp.header("Content-Type"), c_entry
+                ),
+            )
+            == []
+        )
+
+    # DAV:getcontentlength is computed and unconditionally protected (403 + sibling 424).
+    patch_body = (
+        b'<?xml version="1.0" encoding="utf-8"?>'
+        b'<D:propertyupdate xmlns:D="DAV:" xmlns:X="urn:example:ns">'
+        b"<D:set><D:prop><D:getcontentlength>1</D:getcontentlength><X:note>no</X:note></D:prop></D:set>"
+        b"</D:propertyupdate>"
+    )
+    patch_resp = await bridge.request(
+        "PROPPATCH", "/cal/ev.ics", headers=XML_HEADERS, body=patch_body
+    )
+    patch_entry = _find_entry(patch_resp.body, "/cal/ev.ics")
+    prop_statuses: dict[str, int] = {}
+    for ps in patch_entry.propstats:
+        code = require_http_status_code(ps.status)
+        for p in ps.props:
+            assert p.tag not in prop_statuses, f"Duplicate tag {p.tag!r} in PROPPATCH"
+            prop_statuses[p.tag] = code
+    assert (
+        evaluate_raw(
+            "standard_live_metadata",
+            policy=ICALDAV_SERVER_POLICY,
+            operation={
+                "kind": "getcontentlength_protected",
+                "sibling_props": ["{urn:example:ns}note"],
+            },
+            response={"status": patch_resp.status, "prop_statuses": prop_statuses},
+        )
+        == []
+    )
+
+
+@pytest.mark.spec_invariant("I-PROPFIND-002")
+async def test_i_propfind_002_metadata_denied_for_anonymous_and_ungranted_caller(
+    multi_user_bridge: CalDavWireBridge,
+) -> None:
+    """I-PROPFIND-002 (security guard): denied callers get 403 without leaking metadata."""
+    alice = user_headers("alice")
+    bob = user_headers("bob")
+    assert (
+        await multi_user_bridge.request("MKCALENDAR", "/cal/", headers=alice)
+    ).status == 201
+    assert (
+        await multi_user_bridge.request(
+            "PUT", "/cal/ev.ics", headers={**ICS_HEADERS, **alice}, body=_SAMPLE_ICS
+        )
+    ).status == 201
+    meta_body = (
+        b'<?xml version="1.0" encoding="utf-8"?>'
+        b'<D:propfind xmlns:D="DAV:"><D:prop>'
+        b"<D:creationdate/><D:getcontentlength/><D:getcontenttype/><D:getlastmodified/>"
+        b"</D:prop></D:propfind>"
+    )
+    for caller in ({}, bob):
+        denied = await multi_user_bridge.request(
+            "PROPFIND",
+            "/cal/ev.ics",
+            headers={"Depth": "0", **XML_HEADERS, **caller},
+            body=meta_body,
+        )
+        assert denied.status == 403
+        assert b"getcontentlength" not in denied.body
+        assert b"creationdate" not in denied.body
+
+
+@pytest.mark.spec_invariant("I-PROPFIND-002")
+async def test_i_propfind_002_creationdate_and_contenttype_copy_move_delete_lifecycle(
+    bridge: CalDavWireBridge,
+) -> None:
+    """I-PROPFIND-002: COPY re-initializes creationdate, MOVE preserves it, DELETE+PUT resets it."""
+    assert (await bridge.request("MKCALENDAR", "/cal/")).status == 201
+    assert (await bridge.request("MKCALENDAR", "/archive/")).status == 201
+    assert (
+        await bridge.request(
+            "PUT", "/cal/ev.ics", headers=ICS_HEADERS, body=_SAMPLE_ICS
+        )
+    ).status == 201
+    meta_body = (
+        b'<?xml version="1.0" encoding="utf-8"?>'
+        b'<D:propfind xmlns:D="DAV:"><D:prop>'
+        b"<D:creationdate/><D:getcontenttype/><D:getcontentlength/><D:getlastmodified/>"
+        b"</D:prop></D:propfind>"
+    )
+
+    async def _fetch_metadata(path: str) -> dict[str, str | None]:
+        resp = await bridge.request(
+            "PROPFIND", path, headers={"Depth": "0", **XML_HEADERS}, body=meta_body
+        )
+        assert resp.status == 207
+        ct = (resp.header("Content-Type") or "").split(";", 1)[0].strip().lower()
+        assert ct in ("application/xml", "text/xml")
+        entry = _find_entry(resp.body, path)
+        values: dict[str, str | None] = {}
+        seen: set[str] = set()
+        for ps in entry.propstats:
+            code = require_http_status_code(ps.status)
+            for prop in ps.props:
+                assert prop.tag not in seen, f"Duplicate tag {prop.tag!r} for {path}"
+                seen.add(prop.tag)
+                if code == 200:
+                    values[prop.tag] = prop.text
+        return values
+
+    src_meta = await _fetch_metadata("/cal/ev.ics")
+    src_cd = src_meta["{DAV:}creationdate"]
+    src_ct = src_meta["{DAV:}getcontenttype"]
+    assert src_cd is not None and src_ct is not None
+
+    # Advance past SQLite CURRENT_TIMESTAMP 1-second resolution before COPY, MOVE, and re-PUT.
+    await asyncio.sleep(1.1)
+
+    copy_resp = await bridge.request(
+        "COPY",
+        "/cal/ev.ics",
+        headers={"Destination": "/archive/copied.ics", "Overwrite": "F"},
+    )
+    assert copy_resp.status == 201
+    copied_meta = await _fetch_metadata("/archive/copied.ics")
+    assert copied_meta["{DAV:}getcontenttype"] == src_ct
+    assert (
+        evaluate_raw(
+            "standard_live_metadata",
+            policy=ICALDAV_SERVER_POLICY,
+            operation={"kind": "copy_new_creationdate", "source_creationdate": src_cd},
+            response={"dest_creationdate": copied_meta["{DAV:}creationdate"]},
+        )
+        == []
+    )
+
+    move_resp = await bridge.request(
+        "MOVE",
+        "/cal/ev.ics",
+        headers={"Destination": "/cal/moved.ics", "Overwrite": "F"},
+    )
+    assert move_resp.status == 201
+    moved_meta = await _fetch_metadata("/cal/moved.ics")
+    assert moved_meta["{DAV:}getcontenttype"] == src_ct
+    assert (
+        evaluate_raw(
+            "standard_live_metadata",
+            policy=ICALDAV_SERVER_POLICY,
+            operation={"kind": "move_creationdate", "source_creationdate": src_cd},
+            response={"dest_creationdate": moved_meta["{DAV:}creationdate"]},
+        )
+        == []
+    )
+
+    # DELETE followed by re-PUT creates a new resource with a fresh creationdate.
+    assert (await bridge.request("DELETE", "/cal/moved.ics")).status == 204
+    assert (
+        await bridge.request(
+            "PUT", "/cal/moved.ics", headers=ICS_HEADERS, body=_SAMPLE_ICS
+        )
+    ).status == 201
+    recreated_meta = await _fetch_metadata("/cal/moved.ics")
+    src_ts = parse_rfc3339_timestamp(src_cd)
+    recreated_ts = parse_rfc3339_timestamp(recreated_meta["{DAV:}creationdate"])
+    assert src_ts is not None and recreated_ts is not None
+    assert recreated_ts > src_ts

@@ -86,6 +86,15 @@ class ResourceTarget:
     kind: ResourceKind
     displayname: str | None = None
     etag: str | None = None
+    content_type: str | None = None
+    """Optional HTTP Content-Type media type returned by GET (RFC 4918 §15.5)."""
+
+    content_length: int | None = None
+    """Optional HTTP Content-Length byte count returned by GET (RFC 4918 §15.4)."""
+
+    created_at: datetime | None = None
+    """Optional UTC creation timestamp (RFC 4918 §15.1)."""
+
     last_modified: datetime | None = None
     """Optional UTC timestamp of the last body change (RFC 4918 §15.7)."""
 

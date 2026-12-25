@@ -23,6 +23,7 @@ from typing import Any
 import aiosqlite
 import aiosqlite.core
 
+from icaldav.protocol import DEFAULT_CALENDAR_CONTENT_TYPE
 from icaldav.store.types import (
     CalendarResource,
     CollectionPath,
@@ -31,7 +32,7 @@ from icaldav.store.types import (
 )
 
 _MAX_IDLE_CONNECTIONS = 8
-_SCHEMA_VERSION = 2
+_SCHEMA_VERSION = 3
 
 type MigrationFn = Callable[[aiosqlite.Connection], Awaitable[None]]
 
@@ -74,12 +75,15 @@ def row_to_resource(row: sqlite3.Row) -> CalendarResource:
 
 
 def row_to_stored_resource(row: sqlite3.Row) -> CalendarResource:
-    """Hydrate a CalendarResource including `updated_at` from a `resources` table row."""
+    """Hydrate a CalendarResource including persisted WebDAV metadata from a `resources` row."""
     return CalendarResource(
         path=ResourcePath(path=row["path"]),
         etag=row["etag"],
         ics_data=row["ics_data"],
         uid=row["uid"],
+        content_type=row["content_type"],
+        content_length=row["content_length"],
+        created_at=parse_sqlite_timestamp(row["created_at"]),
         last_modified=parse_sqlite_timestamp(row["updated_at"]),
     )
 
@@ -168,9 +172,26 @@ async def _migrate_to_v2(conn: aiosqlite.Connection) -> None:
     )
 
 
+async def _migrate_to_v3(conn: aiosqlite.Connection) -> None:
+    """Add RFC 4918 §15.1/§15.4/§15.5 metadata columns to `resources`."""
+    # SQLite forbids non-constant defaults on ALTER TABLE ADD COLUMN, so leave
+    # created_at NULL on pre-v3 rows (reported as 404 per RFC 4918 §15.1).
+    await conn.execute(
+        "ALTER TABLE resources "
+        f"ADD COLUMN content_type TEXT NOT NULL DEFAULT '{DEFAULT_CALENDAR_CONTENT_TYPE}'"
+    )
+    await conn.execute("ALTER TABLE resources ADD COLUMN content_length INTEGER")
+    await conn.execute("ALTER TABLE resources ADD COLUMN created_at TIMESTAMP")
+    await conn.execute(
+        "UPDATE resources SET content_length = length(CAST(ics_data AS BLOB)) "
+        "WHERE content_length IS NULL"
+    )
+
+
 _MIGRATIONS: dict[int, MigrationFn] = {
     1: _migrate_to_v1,
     2: _migrate_to_v2,
+    3: _migrate_to_v3,
 }
 
 

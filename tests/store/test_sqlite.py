@@ -417,7 +417,7 @@ async def test_sqlite_store_opens_legacy_db_with_custom_sync_token_column(
     finally:
         await store.close()
     with contextlib.closing(sqlite3.connect(db_file)) as check:
-        assert check.execute("PRAGMA user_version").fetchone()[0] == 2
+        assert check.execute("PRAGMA user_version").fetchone()[0] == 3
 
 
 def _res(path: str, uid: str, etag: str = "etag-1") -> CalendarResource:
@@ -773,7 +773,7 @@ async def test_sqlite_store_upgrades_legacy_db_missing_min_sync_token(
     assert store._tx_var.get() is None
     await store.close()
     with contextlib.closing(sqlite3.connect(db_file)) as check:
-        assert check.execute("PRAGMA user_version").fetchone()[0] == 2
+        assert check.execute("PRAGMA user_version").fetchone()[0] == 3
 
 
 async def test_sqlite_store_delete_collection_persists_across_reconnect(
@@ -1209,21 +1209,21 @@ async def test_sqlite_store_upgrades_db_with_min_sync_token_missing_kind(
     assert await store.get_collection_kind("/plain") == CollectionKind.COLLECTION
     await store.close()
     with contextlib.closing(sqlite3.connect(db_file)) as check:
-        assert check.execute("PRAGMA user_version").fetchone()[0] == 2
+        assert check.execute("PRAGMA user_version").fetchone()[0] == 3
 
 
 @pytest.mark.parametrize("use_file", [False, True], ids=["memory", "file"])
 async def test_sqlite_store_initializes_schema_user_version(
     tmp_path: Path, use_file: bool
 ) -> None:
-    """Fresh SQLiteStore databases initialize PRAGMA user_version to 2."""
+    """Fresh SQLiteStore databases initialize PRAGMA user_version to 3."""
     store = SQLiteStore(tmp_path / "fresh.db" if use_file else ":memory:")
     try:
         async with store._acquire(write=False) as conn:
             async with conn.execute("PRAGMA user_version") as cursor:
                 row = await cursor.fetchone()
             assert row is not None
-            assert row[0] == 2
+            assert row[0] == 3
     finally:
         await store.close()
 
@@ -1249,7 +1249,7 @@ async def test_sqlite_store_reopen_at_current_version_skips_write_lock(
     await reopened.close()
 
 
-@pytest.mark.parametrize("version", [-1, 3, 99])
+@pytest.mark.parametrize("version", [-1, 4, 99])
 async def test_sqlite_store_rejects_invalid_or_future_user_version(
     tmp_path: Path, version: int
 ) -> None:
@@ -1382,7 +1382,7 @@ async def test_sqlite_store_and_principal_store_concurrent_shared_upgrade(
         await principal_store.close()
 
     with contextlib.closing(sqlite3.connect(db_file)) as check:
-        assert check.execute("PRAGMA user_version").fetchone()[0] == 2
+        assert check.execute("PRAGMA user_version").fetchone()[0] == 3
 
 
 async def test_principal_store_first_upgrades_legacy_collections_db(
@@ -1407,7 +1407,7 @@ async def test_principal_store_first_upgrades_legacy_collections_db(
         await principal_store.close()
 
     with contextlib.closing(sqlite3.connect(db_file)) as check:
-        assert check.execute("PRAGMA user_version").fetchone()[0] == 2
+        assert check.execute("PRAGMA user_version").fetchone()[0] == 3
 
     cal_store = SQLiteStore(db_file)
     try:
@@ -1534,5 +1534,289 @@ async def test_sqlite_last_modified_populated_and_preserved_semantics() -> None:
         assert recreated is not None
         assert recreated.last_modified is not None
         assert recreated.last_modified > old_dt
+    finally:
+        await store.close()
+
+
+async def test_sqlite_store_migrates_v2_to_v3_backfills_resource_metadata(
+    tmp_path: Path,
+) -> None:
+    """Upgrading a v2 DB backfills content_type and UTF-8 content_length, leaving created_at NULL."""
+    db_file = tmp_path / "v2_upgrade.db"
+    multibyte_ics = (
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n"
+        "BEGIN:VEVENT\r\nUID:v2-1\r\nSUMMARY:Café 📅\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+    )
+    old_ts = "2022-05-01 08:30:00"
+    with contextlib.closing(sqlite3.connect(db_file)) as raw, raw:
+        raw.execute(
+            """
+            CREATE TABLE collections (
+                path TEXT PRIMARY KEY,
+                sync_token_counter INTEGER NOT NULL DEFAULT 0,
+                min_sync_token INTEGER NOT NULL DEFAULT 0,
+                kind TEXT NOT NULL DEFAULT 'calendar' CHECK (kind IN ('calendar', 'collection'))
+            )
+            """
+        )
+        raw.execute(
+            """
+            CREATE TABLE resources (
+                path TEXT PRIMARY KEY,
+                collection_path TEXT NOT NULL,
+                etag TEXT NOT NULL,
+                ics_data TEXT NOT NULL,
+                uid TEXT,
+                token_id INTEGER NOT NULL DEFAULT 1,
+                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                FOREIGN KEY(collection_path) REFERENCES collections(path) ON DELETE CASCADE
+            )
+            """
+        )
+        raw.execute(
+            "INSERT INTO collections (path, sync_token_counter, kind) VALUES ('/work', 1, 'calendar')"
+        )
+        raw.execute(
+            "INSERT INTO resources (path, collection_path, etag, ics_data, uid, token_id, updated_at) "
+            "VALUES ('/work/ev.ics', '/work', 'e1', ?, 'v2-1', 1, ?)",
+            (multibyte_ics, old_ts),
+        )
+        raw.execute("PRAGMA user_version = 2")
+
+    store = SQLiteStore(db_file)
+    try:
+        res = await store.get_resource("/work/ev.ics")
+        assert res is not None
+        assert res.content_type == "text/calendar; charset=utf-8"
+        assert res.content_length == len(multibyte_ics.encode("utf-8"))
+        assert res.created_at is None
+        assert res.last_modified is not None
+        assert res.last_modified.strftime("%Y-%m-%d %H:%M:%S") == old_ts
+    finally:
+        await store.close()
+
+    with contextlib.closing(sqlite3.connect(db_file)) as check:
+        assert check.execute("PRAGMA user_version").fetchone()[0] == 3
+
+
+@pytest.mark.parametrize(
+    "bad_ct",
+    [
+        "",
+        " \t ",
+        "\r\ntext/calendar",
+        "text/calendar\r\n",
+        "text/calendar\r\nX-Injected: 1",
+        "text/calendar\nfoo",
+        "text/calendar\x00",
+    ],
+)
+async def test_sqlite_resource_metadata_rejects_invalid_content_type(
+    bad_ct: str,
+) -> None:
+    """save_resource rejects empty, CR/LF, or NUL Content-Type values before mutating storage."""
+    store = SQLiteStore(":memory:")
+    try:
+        coll = CollectionPath.parse("/work")
+        src = ResourcePath.parse("/work/ev.ics")
+        await store.create_collection(coll)
+        with pytest.raises(ValueError, match="Invalid Content-Type"):
+            await store.save_resource(
+                CalendarResource(
+                    path=src,
+                    etag="bad",
+                    ics_data="BEGIN:VCALENDAR\r\nUID:bad-ct\r\nEND:VCALENDAR\r\n",
+                    uid="bad-ct",
+                    content_type=bad_ct,
+                )
+            )
+    finally:
+        await store.close()
+
+
+async def test_sqlite_resource_metadata_overwrite_retype_sync_and_recreate() -> None:
+    """Metadata strips LWS, preserves created_at on overwrite, refreshes updated_at on retype, and resets on recreate."""
+    store = SQLiteStore(":memory:")
+    try:
+        coll = CollectionPath.parse("/work")
+        src = ResourcePath.parse("/work/ev.ics")
+        await store.create_collection(coll)
+        ics_v1 = "BEGIN:VCALENDAR\r\nUID:meta-1\r\nSUMMARY:Café\r\nEND:VCALENDAR\r\n"
+        ics_v2 = (
+            "BEGIN:VCALENDAR\r\nUID:meta-1\r\nSUMMARY:Café updated\r\nEND:VCALENDAR\r\n"
+        )
+        old_created = "2020-01-02 03:04:05"
+
+        await store.save_resource(
+            CalendarResource(
+                path=src,
+                etag="e1",
+                ics_data=ics_v1,
+                uid="meta-1",
+                content_type=" \ttext/calendar; charset=utf-8\t ",
+                content_length=999999,
+            )
+        )
+        initial = await store.get_resource(src)
+        assert initial is not None
+        assert initial.content_type == "text/calendar; charset=utf-8"
+        assert initial.content_length == len(ics_v1.encode("utf-8"))
+        assert initial.created_at is not None
+
+        async with store._acquire(write=True) as conn:
+            await conn.execute(
+                "UPDATE resources SET created_at = ?, updated_at = ? WHERE path = ?",
+                (old_created, old_created, src.canonical),
+            )
+        src_res = await store.get_resource(src)
+        assert src_res is not None
+        old_dt = src_res.created_at
+        assert old_dt is not None
+
+        await store.save_resource(
+            CalendarResource(
+                path=src,
+                etag="e2",
+                ics_data=ics_v2,
+                uid="meta-1",
+                content_type="text/calendar; charset=utf-8",
+            )
+        )
+        overwritten = await store.get_resource(src)
+        assert overwritten is not None
+        assert overwritten.created_at == old_dt
+        assert overwritten.content_length == len(ics_v2.encode("utf-8"))
+        assert overwritten.last_modified is not None
+        assert overwritten.last_modified > old_dt
+
+        async with store._acquire(write=True) as conn:
+            await conn.execute(
+                "UPDATE resources SET updated_at = ? WHERE path = ?",
+                (old_created, src.canonical),
+            )
+        await store.save_resource(
+            CalendarResource(
+                path=src,
+                etag="e2",
+                ics_data=ics_v2,
+                uid="meta-1",
+                content_type="text/calendar",
+            )
+        )
+        retyped = await store.get_resource(src)
+        assert retyped is not None
+        assert retyped.content_type == "text/calendar"
+        assert retyped.created_at == old_dt
+        assert retyped.last_modified is not None
+        assert retyped.last_modified > old_dt
+
+        sync = await store.get_changes_since(coll, sync_token=None)
+        assert sync.changed[0].content_type == "text/calendar"
+        assert sync.changed[0].content_length == len(ics_v2.encode("utf-8"))
+        assert sync.changed[0].created_at == old_dt
+
+        assert await store.delete_resource(src) is True
+        await store.save_resource(
+            CalendarResource(
+                path=src,
+                etag="e2",
+                ics_data=ics_v2,
+                uid="meta-1",
+                content_type="text/calendar",
+            )
+        )
+        recreated = await store.get_resource(src)
+        assert recreated is not None
+        assert recreated.created_at is not None
+        assert recreated.created_at > old_dt
+    finally:
+        await store.close()
+
+
+async def test_sqlite_resource_metadata_copy_and_move() -> None:
+    """COPY re-initializes created_at (except single-resource Overwrite:T); MOVE preserves source created_at."""
+    store = SQLiteStore(":memory:")
+    try:
+        coll = CollectionPath.parse("/work")
+        archive = CollectionPath.parse("/archive")
+        src = ResourcePath.parse("/work/ev.ics")
+        dst = ResourcePath.parse("/archive/ev.ics")
+        moved = ResourcePath.parse("/work/moved.ics")
+        await store.create_collection(coll)
+        await store.create_collection(archive)
+        ics = "BEGIN:VCALENDAR\r\nUID:meta-cm\r\nSUMMARY:Café updated\r\nEND:VCALENDAR\r\n"
+        old_created = "2020-01-02 03:04:05"
+        dst_created = "2021-06-07 08:09:10"
+
+        await store.save_resource(
+            CalendarResource(
+                path=src,
+                etag="e1",
+                ics_data=ics,
+                uid="meta-cm",
+                content_type="text/calendar",
+            )
+        )
+        async with store._acquire(write=True) as conn:
+            await conn.execute(
+                "UPDATE resources SET created_at = ? WHERE path = ?",
+                (old_created, src.canonical),
+            )
+        src_res = await store.get_resource(src)
+        assert src_res is not None
+        old_dt = src_res.created_at
+        assert old_dt is not None
+
+        await store.copy_resource(src, dst, overwrite=False)
+        copied = await store.get_resource(dst)
+        assert copied is not None
+        assert copied.content_type == "text/calendar"
+        assert copied.content_length == len(ics.encode("utf-8"))
+        assert copied.created_at is not None
+        assert copied.created_at > old_dt
+
+        async with store._acquire(write=True) as conn:
+            await conn.execute(
+                "UPDATE resources SET created_at = ? WHERE path = ?",
+                (dst_created, dst.canonical),
+            )
+        await store.copy_resource(src, dst, overwrite=True)
+        copied_over = await store.get_resource(dst)
+        assert copied_over is not None
+        assert copied_over.created_at is not None
+        assert copied_over.created_at.strftime("%Y-%m-%d %H:%M:%S") == dst_created
+
+        await store.move_resource(src, dst, overwrite=True)
+        moved_over = await store.get_resource(dst)
+        assert moved_over is not None
+        assert moved_over.content_type == "text/calendar"
+        assert moved_over.created_at == old_dt
+
+        copy_coll = CollectionPath.parse("/copy-cal")
+        move_coll = CollectionPath.parse("/move-cal")
+        await store.copy_collection(
+            archive, copy_coll, depth="infinity", overwrite=False
+        )
+        copied_member = await store.get_resource("/copy-cal/ev.ics")
+        assert copied_member is not None
+        assert copied_member.created_at is not None
+        assert copied_member.created_at > old_dt
+        assert copied_member.content_type == "text/calendar"
+
+        await store.move_collection(archive, move_coll, overwrite=False)
+        moved_member = await store.get_resource("/move-cal/ev.ics")
+        assert moved_member is not None
+        assert moved_member.created_at == old_dt
+        assert moved_member.content_type == "text/calendar"
+
+        async with store._acquire(write=True) as conn:
+            await conn.execute(
+                "UPDATE resources SET created_at = NULL WHERE path = ?",
+                (moved_member.path.canonical,),
+            )
+        await store.move_resource(moved_member.path, moved, overwrite=False)
+        moved_null = await store.get_resource(moved)
+        assert moved_null is not None
+        assert moved_null.created_at is None
     finally:
         await store.close()

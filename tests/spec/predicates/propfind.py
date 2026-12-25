@@ -1,17 +1,33 @@
-"""Clean-room WebDAV PROPFIND and core live metadata predicates (`I-PROPFIND-001`)."""
+"""Clean-room WebDAV PROPFIND and live metadata predicates (`I-PROPFIND-001`, `I-PROPFIND-002`)."""
 
 from __future__ import annotations
 
 from typing import Any
 
 from ..invariant_schema import InvariantExample
-from ..oracle_policy import PolicyConfig, PropnameRestrictedPropMode
-from .common import InvariantPredicate, is_strong_etag, is_weak_etag
+from ..oracle_policy import (
+    CopyCreationdateMode,
+    MoveCreationdateMode,
+    PolicyConfig,
+    PropnameRestrictedPropMode,
+)
+from .common import (
+    InvariantPredicate,
+    is_strong_etag,
+    is_valid_http_date,
+    is_valid_rfc3339_datetime,
+    is_weak_etag,
+    parse_rfc3339_timestamp,
+)
 
 _XML_MEDIA_TYPES = frozenset({"application/xml", "text/xml"})
 _DAV_RESOURCETYPE = "{DAV:}resourcetype"
 _DAV_GETETAG = "{DAV:}getetag"
 _DAV_DISPLAYNAME = "{DAV:}displayname"
+_DAV_CREATIONDATE = "{DAV:}creationdate"
+_DAV_GETCONTENTLENGTH = "{DAV:}getcontentlength"
+_DAV_GETCONTENTTYPE = "{DAV:}getcontenttype"
+_DAV_GETLASTMODIFIED = "{DAV:}getlastmodified"
 
 
 def _check_xml_207_envelope(resp: dict[str, Any], op: dict[str, Any]) -> list[str]:
@@ -267,6 +283,191 @@ def check_propfind_multistatus_and_core_metadata(
     return [f"Unknown propfind_multistatus_and_core_metadata operation kind: {kind!r}"]
 
 
+def _check_get_header_prop(
+    ok_props: dict[str, dict[str, Any]],
+    tag: str,
+    header_val: object,
+    section: str,
+    *,
+    require_digits: bool = False,
+    require_http_date: bool = False,
+) -> list[str]:
+    if header_val is None:
+        return []
+    prop = ok_props.get(tag)
+    if prop is None:
+        return [
+            f"RFC 4918 {section}: {tag} MUST be defined when GET returns the header"
+        ]
+    violations: list[str] = []
+    if prop.get("child_tags") or []:
+        violations.append(f"RFC 4918 {section}: {tag} must be #PCDATA-only")
+    text = prop.get("text")
+    if not isinstance(text, str):
+        return [
+            *violations,
+            f"RFC 4918 {section}: {tag} must be string text, got {text!r}",
+        ]
+    if text != str(header_val).strip():
+        violations.append(
+            f"RFC 4918 {section}: {tag} {text!r} != GET header {str(header_val).strip()!r}"
+        )
+    if require_digits and not (text.isascii() and text.isdigit()):
+        violations.append(
+            f"RFC 4918 {section}: {tag} must be non-negative ASCII digits, got {text!r}"
+        )
+    if require_http_date and not is_valid_http_date(text):
+        violations.append(
+            f"RFC 4918 {section}: {tag} must be an HTTP-date in GMT, got {text!r}"
+        )
+    return violations
+
+
+def _check_creationdate_prop(
+    ok_props: dict[str, dict[str, Any]],
+    by_status: dict[int, dict[str, dict[str, Any]]],
+    op: dict[str, Any],
+) -> list[str]:
+    prop = ok_props.get(_DAV_CREATIONDATE)
+    if prop is None:
+        if op.get("creationdate_optional"):
+            if op.get("require_creationdate_tag") and _DAV_CREATIONDATE not in (
+                by_status.get(404, {})
+            ):
+                return [
+                    "RFC 4918 §15.1: explicit DAV:creationdate request must report 200 or 404"
+                ]
+            return []
+        return [
+            "RFC 4918 §15.1: DAV:creationdate expected in 200 propstat for this case"
+        ]
+    violations: list[str] = []
+    if prop.get("child_tags") or []:
+        violations.append("RFC 4918 §15.1: DAV:creationdate must be #PCDATA-only")
+    text = prop.get("text")
+    if not is_valid_rfc3339_datetime(text):
+        violations.append(
+            f"RFC 4918 §15.1: DAV:creationdate must be valid RFC 3339 date-time, got {text!r}"
+        )
+    return violations
+
+
+def _check_live_metadata_parity(op: dict[str, Any], resp: dict[str, Any]) -> list[str]:
+    violations = _check_xml_207_envelope(resp, op)
+    by_status, ps_violations = _index_propstats(resp)
+    violations.extend(ps_violations)
+    violations.extend(_check_error_props_empty(by_status))
+    ok_props = by_status.get(200, {})
+    not_found_props = by_status.get(404, {})
+    for tag in op.get("expected_not_found", ()):
+        if tag not in not_found_props:
+            violations.append(
+                f"Expected metadata property {tag!r} in 404 propstat; got {sorted(not_found_props)!r}"
+            )
+    violations.extend(
+        _check_get_header_prop(
+            ok_props,
+            _DAV_GETCONTENTLENGTH,
+            op.get("get_content_length"),
+            "§15.4",
+            require_digits=True,
+        )
+    )
+    violations.extend(
+        _check_get_header_prop(
+            ok_props,
+            _DAV_GETCONTENTTYPE,
+            op.get("get_content_type"),
+            "§15.5",
+        )
+    )
+    violations.extend(
+        _check_get_header_prop(
+            ok_props,
+            _DAV_GETLASTMODIFIED,
+            op.get("get_last_modified"),
+            "§15.7",
+            require_http_date=True,
+        )
+    )
+    violations.extend(_check_creationdate_prop(ok_props, by_status, op))
+    return violations
+
+
+def _check_getcontentlength_protected(
+    op: dict[str, Any], resp: dict[str, Any]
+) -> list[str]:
+    violations: list[str] = []
+    if resp.get("status") != 207:
+        violations.append(
+            f"RFC 4918 §15.4/§9.2: PROPPATCH on DAV:getcontentlength must return 207, got {resp.get('status')!r}"
+        )
+    prop_statuses = resp.get("prop_statuses") or {}
+    if prop_statuses.get(_DAV_GETCONTENTLENGTH) != 403:
+        violations.append(
+            f"RFC 4918 §15.4: computed DAV:getcontentlength MUST be protected (403), "
+            f"got {prop_statuses.get(_DAV_GETCONTENTLENGTH)!r}"
+        )
+    for sibling in op.get("sibling_props", ()):
+        if prop_statuses.get(sibling) != 424:
+            violations.append(
+                f"RFC 4918 §9.2: sibling property {sibling!r} must return 424, "
+                f"got {prop_statuses.get(sibling)!r}"
+            )
+    return violations
+
+
+def _check_creationdate_transfer(
+    op: dict[str, Any], resp: dict[str, Any], policy: PolicyConfig
+) -> list[str]:
+    kind = op.get("kind")
+    src_raw = op.get("source_creationdate")
+    dst_raw = resp.get("dest_creationdate")
+    src_key = parse_rfc3339_timestamp(src_raw)
+    dst_key = parse_rfc3339_timestamp(dst_raw)
+    if src_key is None or dst_key is None:
+        return [
+            f"RFC 4918 §15.1: source ({src_raw!r}) and destination ({dst_raw!r}) "
+            "DAV:creationdate must be valid RFC 3339 date-time values"
+        ]
+    if kind == "copy_new_creationdate":
+        if (
+            policy.copy_creationdate_mode == CopyCreationdateMode.REINITIALIZE
+            and dst_key <= src_key
+        ):
+            return [
+                f"RFC 4918 §15.1: unmapped COPY (201) must re-initialize DAV:creationdate "
+                f"(src={src_raw!r}, dst={dst_raw!r})"
+            ]
+        return []
+    if (
+        policy.move_creationdate_mode == MoveCreationdateMode.PRESERVE
+        and dst_key != src_key
+    ):
+        return [
+            f"RFC 4918 §15.1: MOVE must preserve DAV:creationdate "
+            f"(src={src_raw!r}, dst={dst_raw!r})"
+        ]
+    return []
+
+
+def check_standard_live_metadata(
+    example: InvariantExample, policy: PolicyConfig
+) -> list[str]:
+    """I-PROPFIND-002: RFC 4918 §15.1/§15.4/§15.5/§15.7 live metadata parity and lifecycle."""
+    op = example.operation or {}
+    resp = example.response or {}
+    kind = str(op.get("kind", ""))
+    if kind == "header_parity":
+        return _check_live_metadata_parity(op, resp)
+    if kind == "getcontentlength_protected":
+        return _check_getcontentlength_protected(op, resp)
+    if kind in ("copy_new_creationdate", "move_creationdate"):
+        return _check_creationdate_transfer(op, resp, policy)
+    return [f"Unknown standard_live_metadata operation kind: {kind!r}"]
+
+
 PROPFIND_PREDICATES: dict[str, InvariantPredicate] = {
     "propfind_multistatus_and_core_metadata": check_propfind_multistatus_and_core_metadata,
+    "standard_live_metadata": check_standard_live_metadata,
 }

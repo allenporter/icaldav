@@ -28,6 +28,9 @@ XML_NS = "http://www.w3.org/XML/1998/namespace"
 XML_INFOSET_PREFIX = "\x00xml:"
 """Internal sentinel prefix for stored XML Infoset dead-property payloads (U+0000 is illegal in XML 1.0 text)."""
 
+DEFAULT_CALENDAR_CONTENT_TYPE = "text/calendar; charset=utf-8"
+"""Default HTTP Content-Type emitted for stored iCalendar object resources."""
+
 
 class DavProp(StrEnum):
     """Standard WebDAV property local tag names (RFC 4918, RFC 5397, RFC 3744)."""
@@ -40,6 +43,15 @@ class DavProp(StrEnum):
 
     GETLASTMODIFIED = "getlastmodified"
     """HTTP Last-Modified timestamp formatted as an RFC 1123 GMT date. RFC 4918 §15.7."""
+
+    CREATIONDATE = "creationdate"
+    """Resource creation timestamp formatted as an RFC 3339 date-time. RFC 4918 §15.1."""
+
+    GETCONTENTLENGTH = "getcontentlength"
+    """HTTP Content-Length byte count returned by GET. RFC 4918 §15.4."""
+
+    GETCONTENTTYPE = "getcontenttype"
+    """HTTP Content-Type media type returned by GET. RFC 4918 §15.5."""
 
     DISPLAYNAME = "displayname"
     """Human-readable display name of a collection or resource. RFC 4918 §14.11."""
@@ -358,6 +370,12 @@ def format_http_date(dt: datetime) -> str:
     """Format a datetime as an IMF-fixdate HTTP-date string in GMT (RFC 9110 §5.6.7)."""
     utc = dt.replace(tzinfo=UTC) if dt.tzinfo is None else dt.astimezone(UTC)
     return format_datetime(utc, usegmt=True)
+
+
+def format_rfc3339(dt: datetime) -> str:
+    """Format a datetime as an RFC 3339 UTC timestamp string (RFC 4918 §15.1)."""
+    utc = dt.replace(tzinfo=UTC) if dt.tzinfo is None else dt.astimezone(UTC)
+    return utc.strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def _is_quoted_strong_etag(value: str) -> bool:
