@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from icaldav.webdav.engine.acl import deserialize_acl, serialize_acl
+from icaldav.webdav.engine.lock import check_write_locks
 from icaldav.webdav.server.context import WebDavContext
 from icaldav.webdav.server.http import maybe_aclose
 from icaldav.webdav.store.protocols import (
@@ -15,6 +16,7 @@ from icaldav.webdav.store.types import (
     PropertyTag,
     ResourcePath,
 )
+from icaldav.webdav.xml.error import MultiStatusErrorEntry
 
 
 def _mutable_acl_json(raw_acl: str | None) -> str | None:
@@ -172,21 +174,98 @@ async def _sync_resource_delete(ctx: WebDavContext, src: ResourcePath) -> None:
         await ctx.sync_store.record_change(src.collection_path, src, deleted=True)
 
 
+async def _delete_strict_descendant_locks(
+    ctx: WebDavContext,
+    coll: CollectionPath,
+) -> None:
+    """Remove locks rooted strictly beneath `coll`, preserving direct locks on `coll` (RFC 4918 §7.6)."""
+    if ctx.lock_store is None:
+        return
+    for lock in await ctx.lock_store.get_locks_in_subtree(coll):
+        if lock.lock_root != coll.canonical:
+            await ctx.lock_store.delete_lock(lock.token, lock.lock_root)
+
+
 async def cleanup_collection_sidecars(
     ctx: WebDavContext,
     coll: CollectionPath,
     *,
     delete_locks: bool,
 ) -> None:
-    """Delete dead properties, ACLs, sync state (and optionally locks) for a collection tree."""
+    """Delete dead properties, ACLs, sync state, and descendant (or all) locks for a collection tree."""
     if ctx.property_store is not None:
         await ctx.property_store.delete_properties(coll, recursive=True)
     if ctx.acl_store is not None:
         await ctx.acl_store.delete_acl(coll, recursive=True)
     if ctx.sync_store is not None:
         await ctx.sync_store.delete_collection_sync(coll)
+    if ctx.lock_store is not None:
+        if delete_locks:
+            await ctx.lock_store.delete_locks_in_subtree(coll)
+        else:
+            await _delete_strict_descendant_locks(ctx, coll)
+
+
+async def cleanup_resource_sidecars(
+    ctx: WebDavContext,
+    path: ResourcePath,
+    *,
+    delete_locks: bool,
+) -> None:
+    """Delete dead properties, ACL, sync entry, and optionally locks for a single resource."""
+    if ctx.property_store is not None:
+        await ctx.property_store.delete_properties(path, recursive=False)
+    if ctx.acl_store is not None:
+        await ctx.acl_store.delete_acl(path, recursive=False)
     if delete_locks and ctx.lock_store is not None:
-        await ctx.lock_store.delete_locks_in_subtree(coll)
+        await ctx.lock_store.delete_locks_in_subtree(path)
+    await _sync_resource_delete(ctx, path)
+
+
+async def delete_resource_for_overwrite(
+    ctx: WebDavContext,
+    path: ResourcePath,
+) -> None:
+    """Delete a resource being replaced by a collection while preserving its direct lock (RFC 4918 §7.6)."""
+    if not await ctx.store.delete_resource(path):
+        return
+    await cleanup_resource_sidecars(ctx, path, delete_locks=False)
+
+
+async def collect_descendant_lock_errors(
+    ctx: WebDavContext,
+    caller: str | None,
+    sources: list[CollectionPath],
+    excluded_roots: tuple[str, ...],
+    submitted_tokens: frozenset[str],
+) -> list[MultiStatusErrorEntry]:
+    """Return 207 error entries for active descendant locks blocking a collection operation."""
+    if ctx.lock_store is None or not sources:
+        return []
+    desc_roots: dict[str, str] = {}
+    for coll in sources:
+        for lock in await ctx.lock_store.get_locks_in_subtree(coll):
+            if lock.lock_root not in excluded_roots:
+                desc_roots[lock.lock_root] = lock.lock_root_href
+    errors: list[MultiStatusErrorEntry] = []
+    allow_anon = ctx.acl_store is None
+    for lock_root, href in sorted(desc_roots.items()):
+        scope_locks = await ctx.lock_store.get_locks_in_scope(lock_root)
+        missing, non_creator = check_write_locks(
+            scope_locks,
+            submitted_tokens,
+            caller,
+            allow_anonymous_creator=allow_anon,
+        )
+        if missing:
+            errors.append(
+                MultiStatusErrorEntry(
+                    href=href, status_code=423, lock_token_hrefs=tuple(missing)
+                )
+            )
+        elif non_creator:
+            errors.append(MultiStatusErrorEntry(href=href, status_code=403))
+    return errors
 
 
 async def copy_resource_with_sidecars(

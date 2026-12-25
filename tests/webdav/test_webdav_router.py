@@ -256,8 +256,10 @@ async def test_mkcol_and_copy_move_fallback_with_sidecars(aiohttp_client) -> Non
         await client.request("COPY", "/a/", headers={"Destination": "/a/nested/"})
     ).status == 403
     assert (
-        await client.request("COPY", "/a/", headers={"Destination": "/copied.txt"})
-    ).status == 403
+        await client.request(
+            "COPY", "/a/", headers={"Destination": "/copied.txt", "Overwrite": "F"}
+        )
+    ).status == 412
 
     # MOVE preserves dead properties at destination and clears locks on source.
     lock_resp = await client.request(
@@ -871,6 +873,248 @@ async def test_wrap_put_stream_validates_body_before_commit(
     assert (await client.put("/note.bin", data=b"MAGIC:v1")).status == 201
     assert (await client.put("/note.bin", data=b"BAD:v2")).status == 403
     assert await (await client.get("/note.bin")).read() == b"MAGIC:v1"
+
+
+async def test_cross_kind_copymove_overwrite_and_lock_rules(aiohttp_client) -> None:
+    """Cross-kind COPY/MOVE enforces Overwrite, parent/descendant/direct locks, sidecars, and ancestors."""
+    store = MemoryWebDavStore()
+    props = MemoryPropertyStore()
+    locks = MemoryLockStore()
+    sync = MemorySyncStore()
+    router = WebDavRouter(
+        store, property_store=props, lock_store=locks, sync_store=sync
+    )
+    client: TestClient = await aiohttp_client(router.create_app())
+
+    old_tag = PropertyTag("https://example.com/ns", "old")
+    src_tag = PropertyTag("https://example.com/ns", "src")
+    assert (await client.request("MKCOL", "/src")).status == 201
+    assert (await client.put("/src/a.txt", data=b"from-coll")).status == 201
+    assert (await client.put("/file.txt", data=b"from-res")).status == 201
+    assert (await client.put("/target_res", data=b"old-res")).status == 201
+    assert (await client.request("MKCOL", "/target_coll")).status == 201
+    assert (await client.put("/target_coll/child.txt", data=b"old-child")).status == 201
+    await props.set_properties("/src", {src_tag: "coll"})
+    await props.set_properties("/file.txt", {src_tag: "res"})
+    await props.set_properties("/target_res", {old_tag: "stale-res"})
+    await props.set_properties("/target_coll", {old_tag: "stale-coll"})
+    await props.set_properties("/target_coll/child.txt", {old_tag: "stale-child"})
+    root_sync_before = await sync.get_sync_token(CollectionPath(path="/"))
+
+    # Ancestor collection cannot be overwritten by a descendant resource.
+    assert (
+        await client.request(
+            "COPY",
+            "/target_coll/child.txt",
+            headers={"Destination": "/target_coll/", "Overwrite": "T"},
+        )
+    ).status == 403
+
+    # Resource -> collection: Overwrite:F -> 412; locked descendant -> 207; Overwrite:T -> 204.
+    assert (
+        await client.request(
+            "COPY",
+            "/file.txt",
+            headers={"Destination": "/target_coll/", "Overwrite": "F"},
+        )
+    ).status == 412
+    child_lk = await client.request(
+        "LOCK",
+        "/target_coll/child.txt",
+        data=build_lock_request_xml(),
+        headers={"Depth": "0"},
+    )
+    child_token = child_lk.headers["Lock-Token"].strip("<>")
+    coll_lk = await client.request(
+        "LOCK",
+        "/target_coll/",
+        data=build_lock_request_xml(),
+        headers={"Depth": "0"},
+    )
+    coll_token = coll_lk.headers["Lock-Token"].strip("<>")
+    blocked = await client.request(
+        "COPY",
+        "/file.txt",
+        headers={
+            "Destination": "/target_coll/",
+            "Overwrite": "T",
+            "If": f"</target_coll/> (<{coll_token}>)",
+        },
+    )
+    assert blocked.status == 207
+    blocked_root = parse_xml(await blocked.read())
+    assert blocked_root.findtext(f".//{qname(DAV, 'href')}") == "/target_coll/child.txt"
+    assert (
+        blocked_root.find(
+            f".//{qname(DAV, 'error')}/{qname(DAV, 'lock-token-submitted')}"
+        )
+        is not None
+    )
+    assert (await client.get("/target_coll/child.txt")).status == 200
+
+    # Parent Depth:0 lock blocks cross-kind COPY overwrite until its token is supplied.
+    root_lk = await client.request(
+        "LOCK",
+        "/",
+        data=build_lock_request_xml(),
+        headers={"Depth": "0"},
+    )
+    root_token = root_lk.headers["Lock-Token"].strip("<>")
+    assert (
+        await client.request(
+            "COPY",
+            "/file.txt",
+            headers={
+                "Destination": "/target_coll/",
+                "Overwrite": "T",
+                "If": (
+                    f"</target_coll/> (<{coll_token}>) "
+                    f"</target_coll/child.txt> (<{child_token}>)"
+                ),
+            },
+        )
+    ).status == 423
+    replaced_coll = await client.request(
+        "COPY",
+        "/file.txt",
+        headers={
+            "Destination": "/target_coll/",
+            "Overwrite": "T",
+            "If": (
+                f"</target_coll/> (<{coll_token}>) "
+                f"</target_coll/child.txt> (<{child_token}>) "
+                f"</> (<{root_token}>)"
+            ),
+        },
+    )
+    assert replaced_coll.status == 204
+    assert await (await client.get("/target_coll")).read() == b"from-res"
+    assert await props.get_properties("/target_coll") == {src_tag: "res"}
+    assert await props.get_properties("/target_coll/child.txt") == {}
+    assert await locks.get_lock(child_token) is None
+    assert await locks.get_lock(coll_token) is not None
+
+    # MOVE resource -> collection replaces destination cleanly.
+    assert (
+        await client.request(
+            "MKCOL", "/mv_coll", headers={"If": f"</> (<{root_token}>)"}
+        )
+    ).status == 201
+    mv_res = await client.request(
+        "MOVE",
+        "/file.txt",
+        headers={
+            "Destination": "/mv_coll/",
+            "Overwrite": "T",
+            "If": f"</> (<{root_token}>)",
+        },
+    )
+    assert mv_res.status == 204
+    assert await (await client.get("/mv_coll")).read() == b"from-res"
+    assert await store.get_resource_meta(ResourcePath(path="/file.txt")) is None
+
+    # Collection -> resource COPY: Overwrite:F -> 412; parent Depth:0 lock -> 423; Overwrite:T -> 204.
+    res_lk = await client.request(
+        "LOCK",
+        "/target_res",
+        data=build_lock_request_xml(),
+        headers={"Depth": "0"},
+    )
+    res_token = res_lk.headers["Lock-Token"].strip("<>")
+    assert (
+        await client.request(
+            "COPY",
+            "/src/",
+            headers={
+                "Destination": "/target_res",
+                "Overwrite": "F",
+                "If": f"</target_res> (<{res_token}>) </> (<{root_token}>)",
+            },
+        )
+    ).status == 412
+    assert (
+        await client.request(
+            "COPY",
+            "/src/",
+            headers={
+                "Destination": "/target_res",
+                "Overwrite": "T",
+                "If": f"</target_res> (<{res_token}>)",
+            },
+        )
+    ).status == 423
+    copied_over_res = await client.request(
+        "COPY",
+        "/src/",
+        headers={
+            "Destination": "/target_res",
+            "Overwrite": "T",
+            "If": f"</target_res> (<{res_token}>) </> (<{root_token}>)",
+        },
+    )
+    assert copied_over_res.status == 204
+    assert await (await client.get("/target_res/a.txt")).read() == b"from-coll"
+    assert await props.get_properties("/target_res") == {src_tag: "coll"}
+    assert await locks.get_lock(res_token) is not None
+    delta = await sync.get_sync_changes(
+        CollectionPath(path="/"), sync_token=root_sync_before
+    )
+    assert ResourcePath(path="/target_res") in delta.deleted_paths
+
+    # Collection -> resource MOVE replaces destination resource and removes source.
+    assert (
+        await client.put(
+            "/mv_res", data=b"bye", headers={"If": f"</> (<{root_token}>)"}
+        )
+    ).status == 201
+    replaced_res = await client.request(
+        "MOVE",
+        "/src/",
+        headers={
+            "Destination": "/mv_res",
+            "Overwrite": "T",
+            "If": f"</> (<{root_token}>)",
+        },
+    )
+    assert replaced_res.status == 204
+    assert await (await client.get("/mv_res/a.txt")).read() == b"from-coll"
+    assert await store.get_collection_meta(CollectionPath(path="/src")) is None
+
+
+async def test_null_namespace_property_proppatch_and_propfind(aiohttp_client) -> None:
+    """Null-namespace properties round-trip cleanly without invalid prefixes or DAV: spoofing."""
+    router = WebDavRouter(MemoryWebDavStore(), property_store=MemoryPropertyStore())
+    client: TestClient = await aiohttp_client(router.create_app())
+    assert (await client.put("/item.txt", data=b"x")).status == 201
+
+    patch_xml = (
+        b'<?xml version="1.0" encoding="utf-8"?>'
+        b'<propertyupdate xmlns="DAV:"><set><prop>'
+        b'<nonamespace xmlns="">randomvalue</nonamespace>'
+        b'<displayname xmlns="">not-dav</displayname>'
+        b"</prop></set></propertyupdate>"
+    )
+    pp_resp = await client.request("PROPPATCH", "/item.txt", data=patch_xml)
+    assert pp_resp.status == 207
+    pp_raw = await pp_resp.read()
+    assert b"<nonamespace />" in pp_raw
+    assert b"xmlns:ns" not in pp_raw
+
+    pf_xml = (
+        b'<?xml version="1.0" encoding="utf-8"?>'
+        b'<propfind xmlns="DAV:"><prop>'
+        b'<nonamespace xmlns=""/>'
+        b"<displayname/>"
+        b"</prop></propfind>"
+    )
+    pf_resp = await client.request(
+        "PROPFIND", "/item.txt", data=pf_xml, headers={"Depth": "0"}
+    )
+    assert pf_resp.status == 207
+    pf_raw = await pf_resp.read()
+    assert b"<nonamespace>randomvalue</nonamespace>" in pf_raw
+    assert b"not-dav" not in pf_raw
+    assert b"xmlns:ns" not in pf_raw
 
 
 async def test_http_auth_config_basic_and_bearer(aiohttp_client) -> None:

@@ -178,7 +178,7 @@ def _parse_single_propfind_child(child: ET.Element) -> PropfindRequest:
     if child.tag == DAV_PROP:
         return PropfindRequest(
             mode=PropfindMode.PROP,
-            props=parse_prop_tag_list(child, "DAV:prop"),
+            props=parse_prop_tag_list(child, "DAV:prop", allow_null_namespace=True),
         )
     raise ValueError(f"Unexpected element in DAV:propfind: {child.tag!r}")
 
@@ -192,7 +192,7 @@ def parse_propfind_request(xml_bytes: bytes) -> PropfindRequest:
 
     Raises:
         ValueError: If the body is malformed XML, violates the `propfind` grammar,
-            contains unqualified property tags, contains forbidden DTD/entity
+            contains malformed property tags, contains forbidden DTD/entity
             declarations, or exceeds XML depth limits.
     """
     root = parse_xml(xml_bytes, expected_root=_DAV_PROPFIND, allow_empty=True)
@@ -212,7 +212,9 @@ def parse_propfind_request(xml_bytes: bytes) -> PropfindRequest:
         assert_empty_element(by_tag[_DAV_ALLPROP], "DAV:allprop")
         return PropfindRequest(
             mode=PropfindMode.ALLPROP,
-            props=parse_prop_tag_list(by_tag[_DAV_INCLUDE], "DAV:include"),
+            props=parse_prop_tag_list(
+                by_tag[_DAV_INCLUDE], "DAV:include", allow_null_namespace=True
+            ),
         )
     raise ValueError(
         "DAV:propfind must contain propname, allprop (with optional include), or prop"

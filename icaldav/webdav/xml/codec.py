@@ -175,8 +175,18 @@ def _parse_xml_bytes(
 
 
 def qname_tag(tag: PropertyTag) -> str:
-    """Construct a Clark-notation tag name from a PropertyTag."""
-    return qname(tag.namespace, tag.name)
+    """Construct an ElementTree tag name from a PropertyTag (bare name for null namespace)."""
+    # ElementTree emits invalid `xmlns:ns1=""` for Clark `{}local`.
+    return qname(tag.namespace, tag.name) if tag.namespace else tag.name
+
+
+def parse_property_tag(tag: str) -> PropertyTag:
+    """Parse a WebDAV property tag, allowing null-namespace bare local names (XML Namespaces 1.0)."""
+    if tag.startswith("{") and "}" in tag:
+        return parse_clark_tag(tag)
+    if tag and "{" not in tag and "}" not in tag:
+        return PropertyTag("", tag)
+    raise ValueError(f"Invalid XML property tag: {tag!r}")
 
 
 def parse_clark_tag(tag: str, *, default_ns: str | None = None) -> PropertyTag:
@@ -368,13 +378,23 @@ def assert_empty_element(elem: ET.Element, label: str) -> None:
         raise ValueError(f"{label} must be an empty element")
 
 
-def parse_prop_tag_list(elem: ET.Element, label: str) -> tuple[PropertyTag, ...]:
-    """Parse empty namespace-qualified property names from `<DAV:prop>` or `<DAV:include>`."""
+def parse_prop_tag_list(
+    elem: ET.Element,
+    label: str,
+    *,
+    allow_null_namespace: bool = False,
+) -> tuple[PropertyTag, ...]:
+    """Parse empty property names from `<DAV:prop>` or `<DAV:include>`.
+
+    Set `allow_null_namespace=True` to accept bare local names (`PropertyTag("", local)`)
+    produced by `xmlns=""` or unprefixed elements without a default namespace.
+    """
     assert_element_only(elem, label)
+    parser = parse_property_tag if allow_null_namespace else parse_clark_tag
     tags: list[PropertyTag] = []
     for child in elem:
         assert_empty_element(child, child.tag)
-        tags.append(parse_clark_tag(child.tag))
+        tags.append(parser(child.tag))
     # RFC 4918 §9.1: a property may appear only once in a response.
     return tuple(dict.fromkeys(tags))
 

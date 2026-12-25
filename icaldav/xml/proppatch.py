@@ -37,7 +37,10 @@ _CALDAV_SUPPORTED_COMPONENT_SET = qname(
 def parse_mkcalendar_request(xml_bytes: bytes) -> dict[PropertyTag, str]:
     """Parse an optional RFC 4791 §5.3.1 <CALDAV:mkcalendar> XML request body."""
     set_props, _ = parse_property_update(
-        xml_bytes, expected_root=_CALDAV_MKCALENDAR, allow_remove=False
+        xml_bytes,
+        expected_root=_CALDAV_MKCALENDAR,
+        allow_remove=False,
+        allow_null_namespace=False,
     )
     return set_props
 

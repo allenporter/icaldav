@@ -60,7 +60,8 @@ async def _stage_memory_stream(
         )
     if pending:
         chunks.append(bytes(pending))
-    return tuple(chunks), total, f'"{hasher.hexdigest()}"'
+    # 128-bit digest keeps ETags compact (litmus truncates complex If: headers at 199 bytes).
+    return tuple(chunks), total, f'"{hasher.hexdigest()[:32]}"'
 
 
 class MemoryWebDavStore:

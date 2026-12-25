@@ -160,8 +160,6 @@ def test_parse_propfind_request(xml_bytes: bytes, expected: PropfindRequest) -> 
         b'<d:propfind xmlns:d="DAV:"><d:allprop/><d:include><d:owner/>tail</d:include></d:propfind>',
         b'<d:propfind xmlns:d="DAV:"><d:allprop/><d:include><d:owner>value</d:owner></d:include></d:propfind>',
         b'<d:propfind xmlns:d="DAV:"><d:prop><d:displayname>value</d:displayname></d:prop></d:propfind>',
-        b'<d:propfind xmlns:d="DAV:"><d:prop><foo/></d:prop></d:propfind>',
-        b'<d:propfind xmlns:d="DAV:"><d:allprop/><d:include><foo/></d:include></d:propfind>',
     ],
     ids=[
         "wrong-root-tag",
@@ -184,8 +182,6 @@ def test_parse_propfind_request(xml_bytes: bytes, expected: PropfindRequest) -> 
         "include-mixed-content",
         "include-child-with-value",
         "prop-child-with-value",
-        "prop-unqualified-tag",
-        "include-unqualified-tag",
     ],
 )
 def test_parse_propfind_request_rejects_invalid_grammar(xml_bytes: bytes) -> None:
@@ -208,17 +204,42 @@ def test_propfind_request_rejects_propname_with_props() -> None:
     [
         (b'<e:propfind xmlns:e="urn:evil"><e:allprop/></e:propfind>', "Expected root"),
         (b'<d:acl xmlns:d="DAV:"/>', "Expected root"),
-        (
-            b'<d:propfind xmlns:d="DAV:"><d:prop><displayname xmlns=""/></d:prop></d:propfind>',
-            "namespace-qualified",
-        ),
     ],
-    ids=["spoofed-root", "wrong-root", "unqualified-prop"],
+    ids=["spoofed-root", "wrong-root"],
 )
-def test_parse_propfind_request_rejects_wrong_root_and_unqualified_props(
+def test_parse_propfind_request_rejects_wrong_root(
     bad_xml: bytes,
     error_match: str,
 ) -> None:
-    """parse_propfind_request rejects wrong/spoofed roots and unqualified property tags."""
+    """parse_propfind_request rejects wrong and spoofed root elements."""
     with pytest.raises(ValueError, match=error_match):
         parse_propfind_request(bad_xml)
+
+
+@pytest.mark.parametrize(
+    ("xml_bytes", "expected"),
+    [
+        (
+            b'<d:propfind xmlns:d="DAV:"><d:prop><foo/></d:prop></d:propfind>',
+            PropfindRequest(mode=PropfindMode.PROP, props=(PropertyTag("", "foo"),)),
+        ),
+        (
+            b'<d:propfind xmlns:d="DAV:"><d:allprop/><d:include><foo/></d:include></d:propfind>',
+            PropfindRequest(mode=PropfindMode.ALLPROP, props=(PropertyTag("", "foo"),)),
+        ),
+        (
+            b'<d:propfind xmlns:d="DAV:"><d:prop><displayname xmlns=""/></d:prop></d:propfind>',
+            PropfindRequest(
+                mode=PropfindMode.PROP, props=(PropertyTag("", "displayname"),)
+            ),
+        ),
+    ],
+    ids=["prop-null-ns", "include-null-ns", "reset-default-ns"],
+)
+def test_parse_propfind_request_preserves_null_namespace(
+    xml_bytes: bytes,
+    expected: PropfindRequest,
+) -> None:
+    """Unqualified property tags stay in the null namespace and never spoof DAV:."""
+    parsed = parse_propfind_request(xml_bytes)
+    assert parsed == expected

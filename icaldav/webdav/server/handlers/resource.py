@@ -22,9 +22,12 @@ from icaldav.webdav.protocol import (
     format_etag,
     format_http_date,
 )
-from icaldav.webdav.server.access import check_privileges, collection_href
+from icaldav.webdav.server.access import check_privileges, collection_href, current_user
 from icaldav.webdav.server.context import WebDavContext
 from icaldav.webdav.server.copymove_ops import (
+    cleanup_collection_sidecars,
+    cleanup_resource_sidecars,
+    collect_descendant_lock_errors,
     copy_resource_with_sidecars,
     move_resource_with_sidecars,
 )
@@ -38,6 +41,7 @@ from icaldav.webdav.server.http import (
     if_none_match_matches,
     maybe_aclose,
     parse_destination_and_overwrite,
+    xml_response,
 )
 from icaldav.webdav.server.locks import (
     collect_locks_for_paths,
@@ -45,12 +49,15 @@ from icaldav.webdav.server.locks import (
     evaluate_if_header,
 )
 from icaldav.webdav.store.types import (
+    CollectionMeta,
     CollectionPath,
     PropertyTag,
     ResourceMeta,
     ResourcePath,
+    is_descendant_or_self,
     normalize_content_type,
 )
+from icaldav.webdav.xml.error import build_error_multistatus_xml
 
 _BIND_PRIV = PropertyTag(DAV, DavPrivilege.BIND)
 _UNBIND_PRIV = PropertyTag(DAV, DavPrivilege.UNBIND)
@@ -141,15 +148,17 @@ def _resolve_upload_length(
 def _copymove_lock_scopes(
     src_path: ResourcePath,
     dst_path: ResourcePath,
-    dst_res: ResourceMeta | None,
+    dst_href: str,
     *,
+    dst_exists: bool,
+    cross_kind_overwrite: bool,
     is_move: bool,
 ) -> tuple[tuple[str, ...], tuple[str, ...]]:
     src_coll = collection_href(src_path.collection_path)
     dst_coll = collection_href(dst_path.collection_path)
     if is_move:
         return (
-            (src_path.canonical, src_coll, dst_path.canonical, dst_coll),
+            (src_path.canonical, src_coll, dst_href, dst_coll),
             (
                 src_path.canonical,
                 src_path.collection_path.canonical,
@@ -157,10 +166,11 @@ def _copymove_lock_scopes(
                 dst_path.collection_path.canonical,
             ),
         )
-    if dst_res is not None:
-        return (src_path.canonical, dst_path.canonical), (dst_path.canonical,)
+    if dst_exists and not cross_kind_overwrite:
+        return (src_path.canonical, dst_href), (dst_path.canonical,)
+    # New bindings and cross-kind COPY overwrites modify dst_coll membership (RFC 4918 §7, §7.4).
     return (
-        (src_path.canonical, dst_path.canonical, dst_coll),
+        (src_path.canonical, dst_href, dst_coll),
         (dst_path.canonical, dst_path.collection_path.canonical),
     )
 
@@ -332,32 +342,24 @@ class ResourceHandler:
             await self.ctx.policy.check_delete(request, path, is_collection=False)
             if not await self.ctx.store.delete_resource(path):
                 return web.Response(status=404, text="Resource Not Found")
-            if self.ctx.property_store is not None:
-                await self.ctx.property_store.delete_properties(path, recursive=False)
-            if self.ctx.acl_store is not None:
-                await self.ctx.acl_store.delete_acl(path, recursive=False)
-            if self.ctx.lock_store is not None:
-                await self.ctx.lock_store.delete_locks_in_subtree(path)
-            if self.ctx.sync_store is not None:
-                await self.ctx.sync_store.record_change(
-                    path.collection_path, path, deleted=True
-                )
+            await cleanup_resource_sidecars(self.ctx, path, delete_locks=True)
             return web.Response(status=204)
 
     async def _check_copymove_dest_privileges(
         self,
         request: web.Request,
         dst_path: ResourcePath,
-        dst_res: ResourceMeta | None,
+        dst_href: str,
         *,
+        dst_exists: bool,
         is_move: bool,
     ) -> None:
         dst_coll = collection_href(dst_path.collection_path)
         if is_move:
-            if dst_res is not None:
+            if dst_exists:
                 await check_privileges(request, self.ctx, [(dst_coll, _UNBIND_PRIV)])
             return
-        if dst_res is None:
+        if not dst_exists:
             await check_privileges(request, self.ctx, [(dst_coll, _BIND_PRIV)])
             return
         try:
@@ -365,8 +367,8 @@ class ResourceHandler:
                 request,
                 self.ctx,
                 [
-                    (dst_path.canonical, _WRITE_CONTENT_PRIV),
-                    (dst_path.canonical, _WRITE_PROPS_PRIV),
+                    (dst_href, _WRITE_CONTENT_PRIV),
+                    (dst_href, _WRITE_PROPS_PRIV),
                 ],
             )
         except DavHttpError:
@@ -381,7 +383,7 @@ class ResourceHandler:
         overwrite: bool,
         *,
         is_move: bool,
-    ) -> tuple[ResourceMeta, ResourceMeta | None]:
+    ) -> tuple[ResourceMeta, ResourceMeta | CollectionMeta | None, frozenset[str]]:
         src_coll = collection_href(src_path.collection_path)
         dst_coll = collection_href(dst_path.collection_path)
         initial_checks = (
@@ -399,14 +401,13 @@ class ResourceHandler:
             raise DavHttpError(404, "Source Resource Not Found")
         if src_path == dst_path:
             raise DavHttpError(403, "Forbidden: Source and destination are identical")
-        if (
-            await self.ctx.store.get_collection_meta(
-                CollectionPath(path=dst_path.canonical)
-            )
-            is not None
+        dst_coll_path = CollectionPath(path=dst_path.canonical)
+        dst_coll_meta = await self.ctx.store.get_collection_meta(dst_coll_path)
+        if dst_coll_meta is not None and is_descendant_or_self(
+            src_path.canonical, dst_coll_path.canonical
         ):
             raise DavHttpError(
-                403, "Forbidden: Cannot overwrite collection with resource"
+                403, "Forbidden: Cannot copy or move resource over ancestor collection"
             )
         if await self.ctx.store.get_collection_meta(dst_path.collection_path) is None:
             if not is_move:
@@ -414,17 +415,35 @@ class ResourceHandler:
             raise DavHttpError(
                 409, "Conflict: Destination intermediate collection does not exist"
             )
-        dst_res = await self.ctx.store.get_resource_meta(dst_path)
+        dst_meta: ResourceMeta | CollectionMeta | None = (
+            dst_coll_meta
+            if dst_coll_meta is not None
+            else await self.ctx.store.get_resource_meta(dst_path)
+        )
+        dst_href = (
+            collection_href(dst_coll_path)
+            if dst_coll_meta is not None
+            else dst_path.canonical
+        )
         await self._check_copymove_dest_privileges(
-            request, dst_path, dst_res, is_move=is_move
+            request,
+            dst_path,
+            dst_href,
+            dst_exists=(dst_meta is not None),
+            is_move=is_move,
         )
         auth_paths, scope_paths = _copymove_lock_scopes(
-            src_path, dst_path, dst_res, is_move=is_move
+            src_path,
+            dst_path,
+            dst_href,
+            dst_exists=(dst_meta is not None),
+            cross_kind_overwrite=(dst_coll_meta is not None),
+            is_move=is_move,
         )
         parsed_if = await evaluate_if_header(
             request, self.ctx, src_path.canonical, authorized_paths=auth_paths
         )
-        if dst_res is not None and not overwrite:
+        if dst_meta is not None and not overwrite:
             raise DavHttpError(
                 412,
                 "Precondition Failed: Destination exists and Overwrite is F",
@@ -432,7 +451,8 @@ class ResourceHandler:
         evaluate_preconditions(request, src_res)
         required_locks = await collect_locks_for_paths(self.ctx, scope_paths)
         enforce_write_locks(request, self.ctx, required_locks, parsed_if)
-        return src_res, dst_res
+        submitted = parsed_if.submitted_tokens if parsed_if is not None else frozenset()
+        return src_res, dst_meta, submitted
 
     async def _handle_copymove(
         self, request: web.Request, *, is_move: bool
@@ -447,7 +467,7 @@ class ResourceHandler:
             raise DavHttpError(403, "Forbidden: Cannot copy or move into /principals/")
         dst_path = ResourcePath(path=f"/{'/'.join(dest_segments)}")
         async with self.ctx.write_lock:
-            src_res, dst_res = await self._validate_copymove(
+            src_res, dst_meta, submitted = await self._validate_copymove(
                 request, src_path, dst_path, overwrite, is_move=is_move
             )
             if is_move:
@@ -458,10 +478,7 @@ class ResourceHandler:
                     is_collection=False,
                     overwrite=overwrite,
                     src_meta=src_res,
-                    dst_meta=dst_res,
-                )
-                overwritten = await move_resource_with_sidecars(
-                    self.ctx, src_path, dst_path, overwrite=overwrite
+                    dst_meta=dst_meta,
                 )
             else:
                 await self.ctx.policy.check_copy(
@@ -472,12 +489,38 @@ class ResourceHandler:
                     depth="0",
                     overwrite=overwrite,
                     src_meta=src_res,
-                    dst_meta=dst_res,
+                    dst_meta=dst_meta,
                 )
-                overwritten = await copy_resource_with_sidecars(
+            if isinstance(dst_meta, CollectionMeta):
+                desc_errors = await collect_descendant_lock_errors(
+                    self.ctx,
+                    current_user(request),
+                    [dst_meta.path],
+                    (dst_meta.path.canonical,),
+                    submitted,
+                )
+                if desc_errors:
+                    return xml_response(
+                        build_error_multistatus_xml(desc_errors),
+                        status=207,
+                        headers=_NO_STORE,
+                    )
+                # RFC 4918 §9.8.4/§9.9.3: no cross-store 2PC; policy & lock checks finish before delete.
+                if await self.ctx.store.delete_collection(dst_meta.path):
+                    await cleanup_collection_sidecars(
+                        self.ctx, dst_meta.path, delete_locks=False
+                    )
+            overwritten = (
+                await move_resource_with_sidecars(
                     self.ctx, src_path, dst_path, overwrite=overwrite
                 )
-            return web.Response(status=204 if overwritten else 201, headers=_NO_STORE)
+                if is_move
+                else await copy_resource_with_sidecars(
+                    self.ctx, src_path, dst_path, overwrite=overwrite
+                )
+            )
+            status = 204 if (overwritten or dst_meta is not None) else 201
+            return web.Response(status=status, headers=_NO_STORE)
 
     async def handle_copy(self, request: web.Request) -> web.Response:
         """Handle `COPY` (RFC 4918 §9.8) for a single resource."""

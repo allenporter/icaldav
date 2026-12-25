@@ -20,6 +20,7 @@ from icaldav.webdav.xml.codec import (
     effective_xml_lang,
     encode_infoset,
     parse_clark_tag,
+    parse_property_tag,
     parse_xml,
     qname_tag,
     serialize_xml,
@@ -80,9 +81,15 @@ def _apply_prop_element(
     inherited_lang: str | None,
     set_props: dict[PropertyTag, str],
     remove_props: list[PropertyTag],
+    *,
+    allow_null_namespace: bool,
 ) -> None:
     """Fold a single `<DAV:set>` or `<DAV:remove>` property instruction in document order."""
-    tag = parse_clark_tag(prop_elem.tag)
+    tag = (
+        parse_property_tag(prop_elem.tag)
+        if allow_null_namespace
+        else parse_clark_tag(prop_elem.tag)
+    )
     if action_tag == _DAV_SET:
         set_props[tag] = _extract_property_value(prop_elem, inherited_lang)
         if tag in remove_props:
@@ -102,8 +109,13 @@ def parse_property_update(
     *,
     expected_root: str,
     allow_remove: bool,
+    allow_null_namespace: bool,
 ) -> tuple[dict[PropertyTag, str], list[PropertyTag]]:
-    """Parse property set/remove instructions from an XML body in document order."""
+    """Parse property set/remove instructions from an XML body in document order.
+
+    When `allow_null_namespace` is `True`, bare local names (e.g. `xmlns=""`) map to
+    `PropertyTag("", local)` instead of raising `ValueError`.
+    """
     root = parse_xml(xml_bytes, expected_root=expected_root, allow_empty=True)
     if root is None:
         return {}, []
@@ -123,7 +135,12 @@ def parse_property_update(
             wrapper_lang = effective_xml_lang(prop_wrapper, action_lang)
             for prop_elem in prop_wrapper:
                 _apply_prop_element(
-                    action.tag, prop_elem, wrapper_lang, set_props, remove_props
+                    action.tag,
+                    prop_elem,
+                    wrapper_lang,
+                    set_props,
+                    remove_props,
+                    allow_null_namespace=allow_null_namespace,
                 )
     return set_props, remove_props
 
@@ -133,7 +150,10 @@ def parse_proppatch_request(
 ) -> tuple[dict[PropertyTag, str], list[PropertyTag]]:
     """Parse a <DAV:propertyupdate> XML request body in document order (RFC 4918 §9.2)."""
     return parse_property_update(
-        xml_bytes, expected_root=_DAV_PROPERTYUPDATE, allow_remove=True
+        xml_bytes,
+        expected_root=_DAV_PROPERTYUPDATE,
+        allow_remove=True,
+        allow_null_namespace=True,
     )
 
 
