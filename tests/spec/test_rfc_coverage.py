@@ -164,9 +164,10 @@ def test_registered_rfc_invariants_have_live_tests(
     request: pytest.FixtureRequest,
 ) -> None:
     """Every in-scope RFC invariant has live tests and no production_grade xfails."""
+    # Raise pytest.skip.Exception directly; ty 0.0.99 mis-infers pytest 8.4.1's _WithException on pytest.skip.
     if _is_filtered_run(request.config):
-        pytest.skip(
-            reason="Filtered test run (-k/-m/--deselect/nodeid): run tests/spec/ or ./script/test to verify live invariant collection."
+        raise pytest.skip.Exception(
+            "Filtered test run (-k/-m/--deselect/nodeid): run tests/spec/ or ./script/test to verify live invariant collection."
         )
 
     scope = load_registered_rfc_scope(RFC_STATUS_INDEX, REPO_ROOT)
@@ -183,8 +184,8 @@ def test_registered_rfc_invariants_have_live_tests(
     collected_files = {item.path.name for item in compliance_items}
     missing_files = [name for name in required_files if name not in collected_files]
     if missing_files:
-        pytest.skip(
-            reason=f"Partial test run missing {', '.join(missing_files)}: "
+        raise pytest.skip.Exception(
+            f"Partial test run missing {', '.join(missing_files)}: "
             "run tests/spec/ or ./script/test to verify live invariant collection."
         )
 
