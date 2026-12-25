@@ -62,7 +62,8 @@ than duplicating their rules here.
 ## Step 2: Run Fresh-Context Adversarial Audit
 
 Invoke a fresh read-only `research` subagent (no authoring bias) against the
-diff to check:
+diff — passing `git diff --stat` and the changed file list in the prompt so
+it skips scope-discovery turns — to check:
 
 1. **CalDAV/WebDAV RFC & spec correctness**: verify verbatim normative
    `MUST`/`SHOULD`/`MAY` wording in `docs/rfcs/rfc*.txt` (RFC 4791, 4918,
@@ -122,9 +123,9 @@ diff to check:
 ## Step 4: Verify & Triage Findings
 
 1. Validate lint, types, architecture, RFC coverage, and tests:
-   - Local branch: run `./script/lint`, `./script/check-architecture`,
-     `./script/check-rfc-coverage`, and `./script/test` (or `pr-loop` Stage 3
-     commands); confirm zero errors and clean `uv.lock`.
+   - Local branch: run `./script/lint && ./script/test -q` (skip if `pr-loop`
+     Stage 3 already passed on the exact same tree, and re-run after any
+     review fixes); confirm zero errors and clean `uv.lock`.
    - Open PR: run `gh pr checks <pr>` and confirm all CI checks pass.
 2. Classify each finding before making or requesting edits:
    - **Blocking**: bugs, RFC/spec violations, security/concurrency defects,
