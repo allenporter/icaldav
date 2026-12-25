@@ -1,0 +1,299 @@
+{
+  "id": "I-DISCOVERY-005",
+  "title": "Server Authentication Enforcement on DAV:current-user-principal PROPFIND",
+  "scope": "TRANSITION",
+  "authority": "MUST",
+  "citations": [
+    {
+      "rfc": 6764,
+      "section": "7",
+      "line_start": 427,
+      "line_end": 430,
+      "quote": "Servers MUST force authentication for \"PROPFIND\" requests that retrieve the DAV:current-user-principal property to ensure that the value of the DAV:current-user-principal property returned corresponds to the principal-URL of the user making the request."
+    },
+    {
+      "rfc": 6764,
+      "section": "5",
+      "line_start": 234,
+      "line_end": 239,
+      "quote": "To facilitate \"context paths\" that might differ from user to user, the server MAY require authentication when a client tries to access the \".well-known\" URI (i.e., the server would return a 401 status response to the unauthenticated request from the client, then return the redirect response only after a successful authentication by the client)."
+    }
+  ],
+  "statement": "When HTTP authentication is configured, servers MUST force authentication (401 Unauthorized with WWW-Authenticate) for PROPFIND requests that retrieve the DAV:current-user-principal property (whether requested via DAV:prop or DAV:allprop with DAV:include), MUST reject invalid credentials with 401, MUST NOT expose DAV:current-user-principal in unauthenticated 207 PROPFIND responses (even when anonymous read access is enabled for other operations), and on authenticated 207 responses MUST return a single DAV:href matching the authenticated user's principal URL.",
+  "rationale": "Allowing unauthenticated PROPFIND requests to retrieve DAV:current-user-principal returns DAV:unauthenticated or 403 without a WWW-Authenticate challenge, breaking CalDAV client account discovery.",
+  "check": "current_user_principal_auth_enforcement",
+  "positive_examples": [
+    {
+      "name": "unauthenticated-explicit-cup-returns-401",
+      "operation": {
+        "kind": "propfind_with_auth",
+        "target_kind": "endpoint",
+        "requests_current_user_principal": true,
+        "auth_state": "unauthenticated"
+      },
+      "response": {
+        "status": 401,
+        "www_authenticate": "Basic realm=\"CalDAV\", charset=\"UTF-8\""
+      }
+    },
+    {
+      "name": "unauthenticated-allprop-include-cup-returns-401",
+      "operation": {
+        "kind": "propfind_with_auth",
+        "target_kind": "endpoint",
+        "requests_current_user_principal": true,
+        "auth_state": "unauthenticated"
+      },
+      "response": {
+        "status": 401,
+        "www_authenticate": "Bearer realm=\"CalDAV\""
+      }
+    },
+    {
+      "name": "invalid-credentials-cup-returns-401",
+      "operation": {
+        "kind": "propfind_with_auth",
+        "target_kind": "endpoint",
+        "requests_current_user_principal": true,
+        "auth_state": "invalid_credentials"
+      },
+      "response": {
+        "status": 401,
+        "www_authenticate": "Bearer realm=\"CalDAV\", error=\"invalid_token\""
+      }
+    },
+    {
+      "name": "unauthenticated-well-known-cup-401-under-may-require-auth",
+      "policy_modes": {"well_known_auth_mode": "MAY_REQUIRE_AUTH"},
+      "operation": {
+        "kind": "propfind_with_auth",
+        "target_kind": "well_known",
+        "requests_current_user_principal": true,
+        "auth_state": "unauthenticated"
+      },
+      "response": {
+        "status": 401,
+        "www_authenticate": "Basic realm=\"CalDAV\""
+      }
+    },
+    {
+      "name": "unauthenticated-well-known-cup-redirect-under-allow-unauthenticated",
+      "policy_modes": {"well_known_auth_mode": "ALLOW_UNAUTHENTICATED"},
+      "operation": {
+        "kind": "propfind_with_auth",
+        "target_kind": "well_known",
+        "requests_current_user_principal": true,
+        "auth_state": "unauthenticated"
+      },
+      "response": {
+        "status": 301,
+        "location": "/"
+      }
+    },
+    {
+      "name": "unauthenticated-bare-allprop-omits-cup-on-public-resource",
+      "operation": {
+        "kind": "propfind_with_auth",
+        "target_kind": "endpoint",
+        "requests_current_user_principal": false,
+        "auth_state": "unauthenticated"
+      },
+      "response": {
+        "status": 207,
+        "returned_prop_tags": ["{DAV:}resourcetype", "{DAV:}displayname"]
+      }
+    },
+    {
+      "name": "unauthenticated-propname-returns-empty-name-only",
+      "operation": {
+        "kind": "propfind_with_auth",
+        "target_kind": "endpoint",
+        "requests_current_user_principal": false,
+        "propname": true,
+        "auth_state": "unauthenticated"
+      },
+      "response": {
+        "status": 207,
+        "cup_child_tags": [],
+        "cup_text": ""
+      }
+    },
+    {
+      "name": "unauthenticated-non-cup-propfind-denied-403-on-private-resource",
+      "operation": {
+        "kind": "propfind_with_auth",
+        "target_kind": "endpoint",
+        "requests_current_user_principal": false,
+        "auth_state": "unauthenticated"
+      },
+      "response": {
+        "status": 403
+      }
+    },
+    {
+      "name": "authenticated-cup-returns-207-href",
+      "operation": {
+        "kind": "propfind_with_auth",
+        "target_kind": "endpoint",
+        "requests_current_user_principal": true,
+        "auth_state": "authenticated",
+        "acl_allows_read": true
+      },
+      "response": {
+        "status": 207,
+        "prop_status": 200,
+        "child_tags": ["{DAV:}href"],
+        "href": "/principals/alice/"
+      },
+      "after": {
+        "principal_urls": ["/principals/alice/"]
+      }
+    },
+    {
+      "name": "authenticated-cup-denied-acl-returns-403",
+      "operation": {
+        "kind": "propfind_with_auth",
+        "target_kind": "endpoint",
+        "requests_current_user_principal": true,
+        "auth_state": "authenticated",
+        "acl_allows_read": false
+      },
+      "response": {
+        "status": 403
+      }
+    }
+  ],
+  "negative_examples": [
+    {
+      "name": "unauthenticated-cup-returns-207-unauthenticated",
+      "operation": {
+        "kind": "propfind_with_auth",
+        "target_kind": "endpoint",
+        "requests_current_user_principal": true,
+        "auth_state": "unauthenticated"
+      },
+      "response": {
+        "status": 207,
+        "prop_status": 200,
+        "child_tags": ["{DAV:}unauthenticated"]
+      }
+    },
+    {
+      "name": "unauthenticated-cup-returns-403-without-challenge",
+      "operation": {
+        "kind": "propfind_with_auth",
+        "target_kind": "endpoint",
+        "requests_current_user_principal": true,
+        "auth_state": "unauthenticated"
+      },
+      "response": {
+        "status": 403
+      }
+    },
+    {
+      "name": "unauthenticated-cup-401-missing-www-authenticate",
+      "operation": {
+        "kind": "propfind_with_auth",
+        "target_kind": "endpoint",
+        "requests_current_user_principal": true,
+        "auth_state": "unauthenticated"
+      },
+      "response": {
+        "status": 401
+      }
+    },
+    {
+      "name": "invalid-credentials-falls-back-to-207",
+      "operation": {
+        "kind": "propfind_with_auth",
+        "target_kind": "endpoint",
+        "requests_current_user_principal": true,
+        "auth_state": "invalid_credentials"
+      },
+      "response": {
+        "status": 207,
+        "prop_status": 200,
+        "child_tags": ["{DAV:}unauthenticated"]
+      }
+    },
+    {
+      "name": "unauthenticated-bare-allprop-exposes-cup-in-207",
+      "operation": {
+        "kind": "propfind_with_auth",
+        "target_kind": "endpoint",
+        "requests_current_user_principal": false,
+        "auth_state": "unauthenticated"
+      },
+      "response": {
+        "status": 207,
+        "returned_prop_tags": ["{DAV:}resourcetype", "{DAV:}current-user-principal"]
+      }
+    },
+    {
+      "name": "unauthenticated-propname-leaks-cup-value",
+      "operation": {
+        "kind": "propfind_with_auth",
+        "target_kind": "endpoint",
+        "requests_current_user_principal": false,
+        "propname": true,
+        "auth_state": "unauthenticated"
+      },
+      "response": {
+        "status": 207,
+        "cup_child_tags": ["{DAV:}unauthenticated"],
+        "cup_text": ""
+      }
+    },
+    {
+      "name": "authenticated-cup-returns-unauthenticated-tag",
+      "operation": {
+        "kind": "propfind_with_auth",
+        "target_kind": "endpoint",
+        "requests_current_user_principal": true,
+        "auth_state": "authenticated",
+        "acl_allows_read": true
+      },
+      "response": {
+        "status": 207,
+        "prop_status": 200,
+        "child_tags": ["{DAV:}unauthenticated"]
+      },
+      "after": {
+        "principal_urls": ["/principals/alice/"]
+      }
+    },
+    {
+      "name": "authenticated-cup-returns-wrong-principal-href",
+      "operation": {
+        "kind": "propfind_with_auth",
+        "target_kind": "endpoint",
+        "requests_current_user_principal": true,
+        "auth_state": "authenticated",
+        "acl_allows_read": true
+      },
+      "response": {
+        "status": 207,
+        "prop_status": 200,
+        "child_tags": ["{DAV:}href"],
+        "href": "/principals/bob/"
+      },
+      "after": {
+        "principal_urls": ["/principals/alice/"]
+      }
+    },
+    {
+      "name": "unauthenticated-well-known-401-under-allow-unauthenticated",
+      "policy_modes": {"well_known_auth_mode": "ALLOW_UNAUTHENTICATED"},
+      "operation": {
+        "kind": "propfind_with_auth",
+        "target_kind": "well_known",
+        "requests_current_user_principal": true,
+        "auth_state": "unauthenticated"
+      },
+      "response": {
+        "status": 401,
+        "www_authenticate": "Basic realm=\"CalDAV\""
+      }
+    }
+  ]
+}

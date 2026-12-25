@@ -127,8 +127,9 @@ async def test_evaluate_propfind_principal() -> None:
 
 
 async def test_evaluate_propfind_principal_allprop_omits_calendar_home_set() -> None:
-    """Bare allprop omits CALDAV:calendar-home-set, while allprop+include returns it."""
+    """Bare allprop omits CALDAV:calendar-home-set and DAV:current-user-principal; allprop+include returns them."""
     home_tag = PropertyTag(CALDAV, "calendar-home-set")
+    cup_tag = PropertyTag(DAV, DavProp.CURRENT_USER_PRINCIPAL)
     store, p_store = await _make_work_calendar_with_principals()
 
     bare = await evaluate_propfind(
@@ -143,6 +144,7 @@ async def test_evaluate_propfind_principal_allprop_omits_calendar_home_set() -> 
     )
     bare_ok = next(b for b in bare.responses[0].propstats if b.status_code == 200)
     assert home_tag not in bare_ok.properties
+    assert cup_tag not in bare_ok.properties
 
     included = await evaluate_propfind(
         store,
@@ -150,7 +152,9 @@ async def test_evaluate_propfind_principal_allprop_omits_calendar_home_set() -> 
         PropfindQuery(
             href="/principals/alice/",
             depth=0,
-            request=PropfindRequest(mode=PropfindMode.ALLPROP, props=(home_tag,)),
+            request=PropfindRequest(
+                mode=PropfindMode.ALLPROP, props=(home_tag, cup_tag)
+            ),
             user_id="alice",
         ),
     )
@@ -158,6 +162,7 @@ async def test_evaluate_propfind_principal_allprop_omits_calendar_home_set() -> 
         b for b in included.responses[0].propstats if b.status_code == 200
     )
     assert included_ok.properties[home_tag] == "/calendars/alice/"
+    assert included_ok.properties[cup_tag] == "/principals/alice/"
 
     propnames = await evaluate_propfind(
         store,

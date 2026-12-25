@@ -1,0 +1,286 @@
+{
+  "id": "I-DISCOVERY-006",
+  "title": "Client Discovery Redirect Following, Method Preservation, Auth Stripping, and HTTPS Safety",
+  "scope": "TRANSITION",
+  "authority": "MUST",
+  "citations": [
+    {
+      "rfc": 6764,
+      "section": "5",
+      "line_start": 211,
+      "line_end": 216,
+      "quote": "The server MUST redirect HTTP requests for that resource to the actual \"context path\" using one of the available mechanisms provided by HTTP (e.g., using a 301, 303, or 307 response).  Clients MUST handle HTTP redirects on the \".well-known\" URI.  Servers MUST NOT locate the actual CalDAV or CardDAV service endpoint at the \".well-known\" URI as per Section 1.1 of [RFC5785]."
+    },
+    {
+      "rfc": 6764,
+      "section": "6",
+      "line_start": 368,
+      "line_end": 375,
+      "quote": "The client does a \"PROPFIND\" [RFC4918] request with the request URI set to the initial \"context path\".  The body of the request SHOULD include the DAV:current-user-principal [RFC5397] property as one of the properties to return.  Note that clients MUST properly handle HTTP redirect responses for the request.  The server will use the HTTP authentication procedure outlined in [RFC2617] or use some other appropriate authentication schemes to authenticate the user."
+    },
+    {
+      "rfc": 6764,
+      "section": "6",
+      "line_start": 377,
+      "line_end": 380,
+      "quote": "If the server returns a 404 (\"Not Found\") HTTP status response to the request on the initial \"context path\", clients MAY try repeating the request on the \"root\" URI \"/\" or prompt the user for a suitable path."
+    }
+  ],
+  "statement": "Clients performing CalDAV discovery MUST follow 301/302/303/307/308 redirects on /.well-known/caldav and discovery PROPFIND requests (for current-user-principal, calendar-home-set, and calendar listing) while preserving the PROPFIND method and Depth header across every hop, MUST strip Authorization headers cross-origin (and keep them disabled after any cross-origin hop), MUST reject HTTPS-to-HTTP downgrades and malformed or looping redirects, and MAY fall back to / only when the initial /.well-known/caldav probe itself returns 404 or 405 without redirecting or returning 401.",
+  "rationale": "Downgrading PROPFIND to GET on 301/302/303 breaks context-path discovery, leaking credentials cross-origin or accepting HTTPS downgrades exposes user secrets, and falling back to / after 401 or post-redirect 404 masks real server state.",
+  "check": "client_discovery_redirect_semantics",
+  "audit_notes": [
+    "Cross-origin Authorization stripping (including sticky disablement across A -> B -> A redirects), sticky HTTPS downgrade rejection, redirect hop limits, and strict Location header validation are client security contracts derived from RFC 6764 §5/§6/§8.",
+    "Falling back to / on HTTP 405 alongside 404 directly from /.well-known/caldav accommodates servers that only route GET/HEAD on /.well-known/caldav."
+  ],
+  "positive_examples": [
+    {
+      "name": "same-origin-302-preserves-propfind-depth-and-auth",
+      "operation": {
+        "kind": "follow_discovery_redirects",
+        "redirect_statuses": [302],
+        "expected_methods": ["PROPFIND", "PROPFIND"],
+        "expected_depths": ["0", "0"],
+        "expected_target": "http://example.com/dav/",
+        "expected_auth_headers": ["Basic dXNlcjpwYXNz", "Basic dXNlcjpwYXNz"]
+      },
+      "response": {
+        "succeeded": true,
+        "observed_methods": ["PROPFIND", "PROPFIND"],
+        "observed_depths": ["0", "0"],
+        "followed_target": "http://example.com/dav/",
+        "observed_auth_headers": ["Basic dXNlcjpwYXNz", "Basic dXNlcjpwYXNz"]
+      }
+    },
+    {
+      "name": "chained-308-then-303-calendar-listing-preserves-depth-1",
+      "operation": {
+        "kind": "follow_discovery_redirects",
+        "redirect_statuses": [308, 303],
+        "expected_methods": ["PROPFIND", "PROPFIND", "PROPFIND"],
+        "expected_depths": ["1", "1", "1"],
+        "expected_target": "http://example.com/calendars/alice/",
+        "expected_auth_headers": ["Bearer tok", "Bearer tok", "Bearer tok"]
+      },
+      "response": {
+        "succeeded": true,
+        "observed_methods": ["PROPFIND", "PROPFIND", "PROPFIND"],
+        "observed_depths": ["1", "1", "1"],
+        "followed_target": "http://example.com/calendars/alice/",
+        "observed_auth_headers": ["Bearer tok", "Bearer tok", "Bearer tok"]
+      }
+    },
+    {
+      "name": "cross-origin-a-to-b-to-a-strips-auth-permanently",
+      "operation": {
+        "kind": "follow_discovery_redirects",
+        "redirect_statuses": [301, 302],
+        "expected_methods": ["PROPFIND", "PROPFIND", "PROPFIND"],
+        "expected_depths": ["0", "0", "0"],
+        "expected_target": "http://a.example.com/dav/",
+        "expected_auth_headers": ["Bearer tok", null, null]
+      },
+      "response": {
+        "succeeded": true,
+        "observed_methods": ["PROPFIND", "PROPFIND", "PROPFIND"],
+        "observed_depths": ["0", "0", "0"],
+        "followed_target": "http://a.example.com/dav/",
+        "observed_auth_headers": ["Bearer tok", null, null]
+      }
+    },
+    {
+      "name": "rejects-https-downgrade-without-sending-request",
+      "operation": {
+        "kind": "reject_unsafe_or_invalid_redirect",
+        "failure_reason": "https_downgrade"
+      },
+      "response": {
+        "rejected": true,
+        "error_raised": true,
+        "auth_sent_on_downgrade_or_cross_origin": false
+      }
+    },
+    {
+      "name": "rejects-redirect-loop",
+      "operation": {
+        "kind": "reject_unsafe_or_invalid_redirect",
+        "failure_reason": "redirect_loop"
+      },
+      "response": {
+        "rejected": true,
+        "error_raised": true,
+        "auth_sent_on_downgrade_or_cross_origin": false
+      }
+    },
+    {
+      "name": "rejects-invalid-location-header",
+      "operation": {
+        "kind": "reject_unsafe_or_invalid_redirect",
+        "failure_reason": "invalid_location"
+      },
+      "response": {
+        "rejected": true,
+        "error_raised": true,
+        "auth_sent_on_downgrade_or_cross_origin": false
+      }
+    },
+    {
+      "name": "fallback-to-root-on-initial-well-known-404",
+      "operation": {
+        "kind": "well_known_fallback",
+        "initial_status": 404,
+        "redirected_before_error": false
+      },
+      "response": {
+        "probed_paths": ["/.well-known/caldav", "/"],
+        "succeeded": true,
+        "error_kind": null
+      }
+    },
+    {
+      "name": "fallback-to-root-on-initial-well-known-405",
+      "operation": {
+        "kind": "well_known_fallback",
+        "initial_status": 405,
+        "redirected_before_error": false
+      },
+      "response": {
+        "probed_paths": ["/.well-known/caldav", "/"],
+        "succeeded": true,
+        "error_kind": null
+      }
+    },
+    {
+      "name": "no-fallback-on-401",
+      "operation": {
+        "kind": "well_known_fallback",
+        "initial_status": 401,
+        "redirected_before_error": false
+      },
+      "response": {
+        "probed_paths": ["/.well-known/caldav"],
+        "succeeded": false,
+        "error_kind": "auth"
+      }
+    },
+    {
+      "name": "no-fallback-on-post-redirect-404",
+      "operation": {
+        "kind": "well_known_fallback",
+        "initial_status": 404,
+        "redirected_before_error": true
+      },
+      "response": {
+        "probed_paths": ["/.well-known/caldav", "/dav/"],
+        "succeeded": false,
+        "error_kind": "http"
+      }
+    }
+  ],
+  "negative_examples": [
+    {
+      "name": "downgrades-303-propfind-to-get",
+      "operation": {
+        "kind": "follow_discovery_redirects",
+        "redirect_statuses": [303],
+        "expected_methods": ["PROPFIND", "PROPFIND"],
+        "expected_depths": ["0", "0"],
+        "expected_target": "http://example.com/dav/",
+        "expected_auth_headers": [null, null]
+      },
+      "response": {
+        "succeeded": true,
+        "observed_methods": ["PROPFIND", "GET"],
+        "observed_depths": ["0", null],
+        "followed_target": "http://example.com/dav/",
+        "observed_auth_headers": [null, null]
+      }
+    },
+    {
+      "name": "leaks-auth-header-to-cross-origin-target",
+      "operation": {
+        "kind": "follow_discovery_redirects",
+        "redirect_statuses": [307],
+        "expected_methods": ["PROPFIND", "PROPFIND"],
+        "expected_depths": ["0", "0"],
+        "expected_target": "http://other.example.com/dav/",
+        "expected_auth_headers": ["Bearer secret", null]
+      },
+      "response": {
+        "succeeded": true,
+        "observed_methods": ["PROPFIND", "PROPFIND"],
+        "observed_depths": ["0", "0"],
+        "followed_target": "http://other.example.com/dav/",
+        "observed_auth_headers": ["Bearer secret", "Bearer secret"]
+      }
+    },
+    {
+      "name": "restores-auth-on-a-to-b-to-a-bounce",
+      "operation": {
+        "kind": "follow_discovery_redirects",
+        "redirect_statuses": [301, 302],
+        "expected_methods": ["PROPFIND", "PROPFIND", "PROPFIND"],
+        "expected_depths": ["0", "0", "0"],
+        "expected_target": "http://a.example.com/dav/",
+        "expected_auth_headers": ["Bearer secret", null, null]
+      },
+      "response": {
+        "succeeded": true,
+        "observed_methods": ["PROPFIND", "PROPFIND", "PROPFIND"],
+        "observed_depths": ["0", "0", "0"],
+        "followed_target": "http://a.example.com/dav/",
+        "observed_auth_headers": ["Bearer secret", null, "Bearer secret"]
+      }
+    },
+    {
+      "name": "follows-https-downgrade-without-rejecting",
+      "operation": {
+        "kind": "reject_unsafe_or_invalid_redirect",
+        "failure_reason": "https_downgrade"
+      },
+      "response": {
+        "rejected": false,
+        "error_raised": false,
+        "auth_sent_on_downgrade_or_cross_origin": true
+      }
+    },
+    {
+      "name": "swallows-redirect-loop-without-raising",
+      "operation": {
+        "kind": "reject_unsafe_or_invalid_redirect",
+        "failure_reason": "redirect_loop"
+      },
+      "response": {
+        "rejected": false,
+        "error_raised": false,
+        "auth_sent_on_downgrade_or_cross_origin": false
+      }
+    },
+    {
+      "name": "falls-back-to-root-after-401-challenge",
+      "operation": {
+        "kind": "well_known_fallback",
+        "initial_status": 401,
+        "redirected_before_error": false
+      },
+      "response": {
+        "probed_paths": ["/.well-known/caldav", "/"],
+        "succeeded": true,
+        "error_kind": null
+      }
+    },
+    {
+      "name": "falls-back-to-root-after-redirected-404",
+      "operation": {
+        "kind": "well_known_fallback",
+        "initial_status": 404,
+        "redirected_before_error": true
+      },
+      "response": {
+        "probed_paths": ["/.well-known/caldav", "/dav/", "/"],
+        "succeeded": false,
+        "error_kind": "http"
+      }
+    }
+  ]
+}

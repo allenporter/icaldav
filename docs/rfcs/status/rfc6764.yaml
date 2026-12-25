@@ -25,9 +25,9 @@ sections:
       - id: "REQ-6764-5-2"
         summary: "Clients must handle HTTP redirects on /.well-known/caldav and discovery PROPFIND requests."
         status: "implemented"
-        maturity: "prototype"
-        invariants: ["I-DISCOVERY-001"]
-        details: "CalDavClient.discover_principal, discover_calendar_homes, list_calendars, and discover_calendars follow 301/302/303/307/308 redirects preserving PROPFIND, strip auth cross-origin, reject HTTPS downgrades, and fall back to / on 404/405 from the initial origin; verified by unit and loopback tests."
+        maturity: "production_grade"
+        invariants: ["I-DISCOVERY-001", "I-DISCOVERY-006"]
+        details: "CalDavClient.discover_principal, discover_calendar_homes, list_calendars, and discover_calendars follow 301/302/303/307/308 redirects preserving PROPFIND and Depth, strip Authorization cross-origin (sticky across hops), reject HTTPS downgrades and malformed/looping redirects, and fall back to / only on initial-origin 404/405 from /.well-known/caldav; verified by I-DISCOVERY-001 and I-DISCOVERY-006 compliance tests."
 
   - id: "6"
     title: "Service Discovery Properties"
@@ -47,6 +47,7 @@ sections:
     requirements:
       - id: "REQ-6764-7-1"
         summary: "Must force authentication for PROPFIND requests that retrieve DAV:current-user-principal."
-        status: "partially_implemented"
-        maturity: "prototype"
-        details: "Enforced when HttpAuthConfig(allow_anonymous=False); when allow_anonymous=True or auth=None, PROPFIND for DAV:current-user-principal does not force 401 authentication."
+        status: "implemented"
+        maturity: "production_grade"
+        invariants: ["I-DISCOVERY-005"]
+        details: "Enforced across HttpAuthConfig(allow_anonymous=False) and HttpAuthConfig(allow_anonymous=True): unauthenticated PROPFIND requests requesting DAV:current-user-principal (via DAV:prop or DAV:allprop+DAV:include) receive 401 Unauthorized with WWW-Authenticate, and DAV:current-user-principal is excluded from bare DAV:allprop so anonymous allprop does not expose it (when auth=None, no HTTP auth scheme/realm is configured and RFC 5397 DAV:unauthenticated applies); verified by I-DISCOVERY-005 compliance tests."
