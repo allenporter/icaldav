@@ -14,6 +14,7 @@ from icaldav.store.memory import MemoryStore
 from icaldav.store.principal import InMemoryPrincipalStore, PrincipalInfo
 
 from .caldav_bridge import CalDavWireBridge, parse_multistatus_verbatim
+from .conftest import ANON_AUTH
 from .invariant_registry import evaluate_raw
 from .oracle_policy import ICALDAV_SERVER_POLICY
 from .wire_helpers import ICS_HEADERS, XML_HEADERS, make_ics
@@ -661,7 +662,12 @@ async def test_i_uri_001_acl_encoded_principal_and_need_privileges_href() -> Non
             ),
         ]
     )
-    app = create_app(store, principal_store=p_store, owner_href="/principals/owner/")
+    app = create_app(
+        store,
+        principal_store=p_store,
+        auth=ANON_AUTH,
+        owner_href="/principals/owner/",
+    )
     app.middlewares.insert(0, _user_mw)
     async with CalDavWireBridge(app=app) as bridge:
         assert (
@@ -922,7 +928,10 @@ async def test_i_uri_001_acl_isolation_principal_reports_and_expand_property() -
         ]
     )
     app = create_app(
-        store, principal_store=p_store, owner_href="/principals/alice smith/"
+        store,
+        principal_store=p_store,
+        auth=ANON_AUTH,
+        owner_href="/principals/alice smith/",
     )
     app.middlewares.insert(0, _user_mw)
     async with CalDavWireBridge(app=app) as bridge:

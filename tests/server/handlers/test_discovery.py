@@ -12,7 +12,7 @@ from icaldav.store.memory import MemoryStore
 async def test_well_known_caldav_redirect(path: str, method: str) -> None:
     """/.well-known/caldav (with or without trailing slash) returns 301 redirect to /."""
     store = MemoryStore()
-    app = create_app(store)
+    app = create_app(store, default_user="user")
     server = TestServer(app)
     async with TestClient(server) as client:
         resp = await client.request(method, path, allow_redirects=False)
@@ -33,7 +33,7 @@ async def test_well_known_caldav_rejects_writes(path: str, method: str) -> None:
 async def test_options_allow_advertises_mkcol() -> None:
     """OPTIONS Allow header advertises MKCOL."""
     store = MemoryStore()
-    app = create_app(store)
+    app = create_app(store, default_user="user")
     async with TestClient(TestServer(app)) as client:
         resp = await client.options("/")
         assert resp.status == 200

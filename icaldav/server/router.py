@@ -175,7 +175,11 @@ class CalDavRouter:
         default_user: str | None = None,
         owner_href: str | None = None,
     ) -> None:
-        """Initialize `CalDavRouter` composing `WebDavRouter` with `CalDavPolicy`."""
+        """Initialize `CalDavRouter` composing `WebDavRouter` with `CalDavPolicy`.
+
+        Raises `ValueError` if `store` implements `AclStore` and neither `auth`
+        nor `default_user` is configured.
+        """
         if max_resource_size is not None and max_resource_size <= 0:
             raise ValueError(
                 f"max_resource_size must be a positive integer or None, got {max_resource_size!r}"
@@ -250,7 +254,11 @@ class CalDavRouter:
         self.collection_handler = CollectionHandler(self.ctx, self.webdav_router.ctx)
 
     def create_app(self) -> web.Application:
-        """Create an `aiohttp.web.Application` serving CalDAV via `WebDavRouter`."""
+        """Create an `aiohttp.web.Application` serving CalDAV via `WebDavRouter`.
+
+        The returned app closes `store` and `principal_store` on shutdown, so
+        callers must not read or reuse `:memory:` stores after shutdown.
+        """
         app = self.webdav_router.create_app()
         # Run after WebDavRouter's error, auth, and path-validation middlewares.
         app.middlewares.append(_create_caldav_path_middleware(self.collection_handler))
@@ -277,7 +285,12 @@ def create_app(
     default_user: str | None = None,
     owner_href: str | None = None,
 ) -> web.Application:
-    """Instantiate a `CalDavRouter` `aiohttp.web.Application` for `store`."""
+    """Instantiate a `CalDavRouter` `aiohttp.web.Application` for `store`.
+
+    Raises `ValueError` if `store` implements `AclStore` and neither `auth` nor
+    `default_user` is configured. The returned app closes `store` and
+    `principal_store` on shutdown.
+    """
     return CalDavRouter(
         store,
         principal_store=principal_store,

@@ -55,7 +55,7 @@ async def test_readme_quickstart_smoke() -> None:
             assert today_events[0].summary == "Smoke Test Event"
             assert today_events[0].start is not None
 
-        app = create_app(server_store)
+        app = create_app(server_store, default_user="user")
         assert app is not None
     finally:
         await cache.close()

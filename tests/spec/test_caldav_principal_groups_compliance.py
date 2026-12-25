@@ -23,6 +23,7 @@ from icaldav.store.sqlite import SQLiteStore
 from icaldav.store.types import LocalStore
 
 from .caldav_bridge import CalDavWireBridge, StoreBackend
+from .conftest import ANON_AUTH
 from .invariant_registry import evaluate_raw
 from .oracle_policy import ICALDAV_SERVER_POLICY
 from .wire_helpers import BACKENDS, ICS_HEADERS, XML_HEADERS, user_headers
@@ -130,7 +131,12 @@ async def _make_bridge(
         MemoryStore() if backend == "memory" else SQLiteStore(":memory:")
     )
     principal_store = InMemoryPrincipalStore(principals=list(_ALL_PRINCIPALS))
-    app = create_app(store, principal_store=principal_store, owner_href=owner_href)
+    app = create_app(
+        store,
+        principal_store=principal_store,
+        auth=ANON_AUTH,
+        owner_href=owner_href,
+    )
     app.middlewares.append(_user_middleware)
     return CalDavWireBridge(app=app), store, principal_store
 

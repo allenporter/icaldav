@@ -28,6 +28,8 @@ from icaldav.store.memory import MemoryStore
 from icaldav.store.principal import InMemoryPrincipalStore, PrincipalInfo
 from icaldav.store.sqlite import SQLiteStore
 from icaldav.store.types import CollectionKind, LocalStore
+from icaldav.webdav.server.router import WebDavRouter
+from icaldav.webdav.store.memory import MemoryWebDavStore
 
 from .caldav_bridge import (
     CalDavWireBridge,
@@ -242,31 +244,38 @@ async def test_i_discovery_001_client_follows_well_known_redirects(
 
 
 @pytest.mark.spec_invariant("I-DISCOVERY-002")
+@pytest.mark.parametrize("backend", BACKENDS)
 async def test_i_discovery_002_authenticated_current_user_principal(
-    multi_user_bridge: CalDavWireBridge,
+    backend: StoreBackend,
 ) -> None:
     """I-DISCOVERY-002: authenticated PROPFIND returns DAV:href matching principal-URL."""
-    resp = await multi_user_bridge.request(
-        "PROPFIND",
-        "/",
-        headers={"Depth": "0", **XML_HEADERS, **user_headers("alice")},
-        body=_CURRENT_PRINCIPAL_PROPFIND,
-    )
-    prop_status, prop = _find_prop(resp.body, "/", _DAV_CURRENT_USER_PRINCIPAL)
-    hrefs = _extract_direct_href_texts(prop)
-    href = hrefs[0] if len(hrefs) == 1 else None
+    alice_headers = {
+        "Depth": "0",
+        **XML_HEADERS,
+        **_basic_auth_headers("alice", "secret"),
+    }
+    async with _auth_discovery_bridge(backend, allow_anonymous=True) as auth_bridge:
+        resp = await auth_bridge.request(
+            "PROPFIND",
+            "/",
+            headers=alice_headers,
+            body=_CURRENT_PRINCIPAL_PROPFIND,
+        )
+        prop_status, prop = _find_prop(resp.body, "/", _DAV_CURRENT_USER_PRINCIPAL)
+        hrefs = _extract_direct_href_texts(prop)
+        href = hrefs[0] if len(hrefs) == 1 else None
 
-    principal_resp = await multi_user_bridge.request(
-        "PROPFIND",
-        href or "/principals/alice/",
-        headers={"Depth": "0", **XML_HEADERS, **user_headers("alice")},
-        body=_PRINCIPAL_URL_PROPFIND,
-    )
-    assert principal_resp.status == 207
-    _, purl_prop = _find_prop(
-        principal_resp.body, href or "/principals/alice/", _DAV_PRINCIPAL_URL
-    )
-    principal_urls = _extract_direct_href_texts(purl_prop)
+        principal_resp = await auth_bridge.request(
+            "PROPFIND",
+            href or "/principals/alice/",
+            headers=alice_headers,
+            body=_PRINCIPAL_URL_PROPFIND,
+        )
+        assert principal_resp.status == 207
+        _, purl_prop = _find_prop(
+            principal_resp.body, href or "/principals/alice/", _DAV_PRINCIPAL_URL
+        )
+        principal_urls = _extract_direct_href_texts(purl_prop)
 
     assert (
         evaluate_raw(
@@ -286,39 +295,19 @@ async def test_i_discovery_002_authenticated_current_user_principal(
 
 
 @pytest.mark.spec_invariant("I-DISCOVERY-002")
-async def test_i_discovery_002_unauthenticated_current_user_principal(
-    multi_user_bridge: CalDavWireBridge,
-) -> None:
-    """I-DISCOVERY-002: anonymous PROPFIND on publicly readable resource returns <DAV:unauthenticated/>."""
-    # Grant DAV:read to DAV:unauthenticated on /cal/ so unauthenticated PROPFIND returns 207.
-    assert (
-        await multi_user_bridge.request(
-            "MKCALENDAR", "/cal/", headers=user_headers("alice")
+async def test_i_discovery_002_unauthenticated_current_user_principal() -> None:
+    """I-DISCOVERY-002: anonymous PROPFIND on a non-ACL router without HTTP auth returns <DAV:unauthenticated/>."""
+    app = WebDavRouter(
+        MemoryWebDavStore(), principal_store=InMemoryPrincipalStore()
+    ).create_app()
+    async with CalDavWireBridge(app=app) as bridge:
+        resp = await bridge.request(
+            "PROPFIND",
+            "/",
+            headers={"Depth": "0", **XML_HEADERS},
+            body=_CURRENT_PRINCIPAL_PROPFIND,
         )
-    ).status == 201
-    acl_body = (
-        b'<?xml version="1.0" encoding="utf-8"?>'
-        b'<D:acl xmlns:D="DAV:"><D:ace>'
-        b"<D:principal><D:unauthenticated/></D:principal>"
-        b"<D:grant><D:privilege><D:read/></D:privilege></D:grant>"
-        b"</D:ace></D:acl>"
-    )
-    assert (
-        await multi_user_bridge.request(
-            "ACL",
-            "/cal/",
-            headers={**XML_HEADERS, **user_headers("alice")},
-            body=acl_body,
-        )
-    ).status == 200
-
-    resp = await multi_user_bridge.request(
-        "PROPFIND",
-        "/cal/",
-        headers={"Depth": "0", **XML_HEADERS},
-        body=_CURRENT_PRINCIPAL_PROPFIND,
-    )
-    prop_status, prop = _find_prop(resp.body, "/cal/", _DAV_CURRENT_USER_PRINCIPAL)
+    prop_status, prop = _find_prop(resp.body, "/", _DAV_CURRENT_USER_PRINCIPAL)
     assert (
         evaluate_raw(
             "current_user_principal_semantics",

@@ -20,6 +20,8 @@ from icaldav.webdav.xml.namespaces import DAV, qname
 from icaldav.xml.namespaces import CALDAV
 from icaldav.xml.report import DEFAULT_MAX_MULTIGET_HREFS, build_calendar_multiget_xml
 
+from ..conftest import ANON_AUTH
+
 
 async def test_report_error_paths() -> None:
     """Test router error responses for invalid REPORT requests."""
@@ -512,7 +514,7 @@ async def test_report_calendar_multiget_default_cap_and_unlimited_override() -> 
     )
 
     # No default_user so ACL would deny with 403 if reached before href cap check.
-    default_app = create_app(store)
+    default_app = create_app(store, auth=ANON_AUTH)
     async with TestClient(TestServer(default_app)) as client:
         resp = await client.request("REPORT", "/work/", data=over_xml)
         assert resp.status == 400
@@ -521,14 +523,15 @@ async def test_report_calendar_multiget_default_cap_and_unlimited_override() -> 
             in await resp.text()
         )
 
-    unlimited_app = create_app(store, max_multiget_hrefs=None, default_user="user")
-    async with TestClient(TestServer(unlimited_app)) as client:
-        resp = await client.request("REPORT", "/work/", data=over_xml)
-        assert resp.status == 207
-        root = ET.fromstring(await resp.read())
-        assert (
-            len(root.findall(qname(DAV, "response"))) == DEFAULT_MAX_MULTIGET_HREFS + 1
-        )
+        unlimited_app = create_app(store, max_multiget_hrefs=None, default_user="user")
+        async with TestClient(TestServer(unlimited_app)) as unlimited_client:
+            resp = await unlimited_client.request("REPORT", "/work/", data=over_xml)
+            assert resp.status == 207
+            root = ET.fromstring(await resp.read())
+            assert (
+                len(root.findall(qname(DAV, "response")))
+                == DEFAULT_MAX_MULTIGET_HREFS + 1
+            )
 
 
 @pytest.mark.parametrize(

@@ -8,17 +8,24 @@ import pytest
 from aiohttp.test_utils import TestClient, TestServer
 
 from icaldav.engine.freebusy import MAX_FREE_BUSY_INSTANCES
-from icaldav.server.auth import HttpAuthConfig, dict_bearer_verifier
+from icaldav.server.auth import (
+    HttpAuthConfig,
+    dict_basic_verifier,
+    dict_bearer_verifier,
+)
 from icaldav.server.context import DEFAULT_MAX_RESOURCE_SIZE
-from icaldav.server.router import CalDavRouter
+from icaldav.server.router import CalDavRouter, create_app
 from icaldav.store.memory import MemoryStore
 from icaldav.store.principal import InMemoryPrincipalStore, PrincipalInfo
+from icaldav.store.sqlite import SQLiteStore
 from icaldav.store.types import CollectionKind
 from icaldav.webdav.engine.acl import AccessControlEntry, serialize_acl
 from icaldav.webdav.store.types import PropertyTag
 from icaldav.webdav.xml.namespaces import DAV, DavPrivilege, qname
 from icaldav.xml.namespaces import CALDAV, CalDavProp
 from icaldav.xml.report import DEFAULT_MAX_MULTIGET_HREFS
+
+from .conftest import ANON_AUTH
 
 
 async def test_router_create_app() -> None:
@@ -168,6 +175,7 @@ async def test_router_shares_single_principal_store_and_context() -> None:
     store = MemoryStore()
     router = CalDavRouter(
         store,
+        default_user="user",
         max_resource_size=4096,
         max_multiget_hrefs=25,
         max_free_busy_instances=250,
@@ -195,7 +203,7 @@ async def test_router_shares_single_principal_store_and_context() -> None:
     assert router.ctx.max_multiget_hrefs == 25
     assert router.max_free_busy_instances == 250
     assert router.ctx.max_free_busy_instances == 250
-    default_router = CalDavRouter(store)
+    default_router = CalDavRouter(store, default_user="user")
     assert default_router.ctx.max_multiget_hrefs == DEFAULT_MAX_MULTIGET_HREFS
     assert default_router.ctx.max_free_busy_instances == MAX_FREE_BUSY_INSTANCES
 
@@ -573,7 +581,9 @@ async def test_router_unauth_collection_get_put_do_not_leak_existence(
     """Unauthenticated GET/PUT return 403 <D:need-privileges> for both existing and missing collections."""
     store = MemoryStore()
     await store.create_collection("/private", kind=CollectionKind.CALENDAR)
-    app = CalDavRouter(store, owner_href="/principals/alice/").create_app()
+    app = CalDavRouter(
+        store, auth=ANON_AUTH, owner_href="/principals/alice/"
+    ).create_app()
     async with TestClient(TestServer(app)) as client:
         for path in ("/private", "/missing"):
             resp = await client.request(method, path)
@@ -588,7 +598,9 @@ async def test_router_unauth_collection_head_does_not_leak_existence() -> None:
     """Unauthenticated HEAD returns 403 for both existing and missing collections."""
     store = MemoryStore()
     await store.create_collection("/private", kind=CollectionKind.CALENDAR)
-    app = CalDavRouter(store, owner_href="/principals/alice/").create_app()
+    app = CalDavRouter(
+        store, auth=ANON_AUTH, owner_href="/principals/alice/"
+    ).create_app()
     async with TestClient(TestServer(app)) as client:
         existing = await client.head("/private")
         missing = await client.head("/missing")
@@ -711,27 +723,92 @@ async def test_router_single_decode_preserves_special_chars_and_blocks_escape() 
         assert await store.get_resource("/calendars/alice/ord/sub/ev2.ics") is None
         assert len(await store.get_resources("/calendars/alice/work")) == 2
 
-    # Double-encoded %252F must not escape /ord/ into nested calendar /ord/sub/.
-    await store.set_acl(
-        "/calendars/alice/ord/sub/",
-        serialize_acl(
-            [
-                AccessControlEntry(
-                    principal_href="/principals/bob/",
-                    grant=(PropertyTag(DAV, DavPrivilege.BIND),),
-                )
-            ]
-        ),
-    )
-    bob_app = CalDavRouter(
-        store,
-        principal_store=p_store,
-        default_user="bob",
-        owner_href="/principals/alice/",
-    ).create_app()
-    async with TestClient(TestServer(bob_app)) as bob:
-        esc = await bob.put(
-            "/calendars/alice/ord/sub%252Fbob.ics", data=ics_q, headers=ics_hdr
+        # Double-encoded %252F must not escape /ord/ into nested calendar /ord/sub/.
+        await store.set_acl(
+            "/calendars/alice/ord/sub/",
+            serialize_acl(
+                [
+                    AccessControlEntry(
+                        principal_href="/principals/bob/",
+                        grant=(PropertyTag(DAV, DavPrivilege.BIND),),
+                    )
+                ]
+            ),
         )
-        assert esc.status == 403
-        assert await store.get_resource("/calendars/alice/ord/sub/bob.ics") is None
+        bob_app = CalDavRouter(
+            store,
+            principal_store=p_store,
+            default_user="bob",
+            owner_href="/principals/alice/",
+        ).create_app()
+        async with TestClient(TestServer(bob_app)) as bob:
+            esc = await bob.put(
+                "/calendars/alice/ord/sub%252Fbob.ics", data=ics_q, headers=ics_hdr
+            )
+            assert esc.status == 403
+            assert await store.get_resource("/calendars/alice/ord/sub/bob.ics") is None
+
+
+def test_create_app_rejects_acl_store_without_auth_or_default_user() -> None:
+    """create_app rejects ACL-capable stores when neither auth nor default_user is given."""
+    with pytest.raises(
+        ValueError, match=r"auth=HttpAuthConfig\(\.\.\.\).*default_user="
+    ):
+        create_app(SQLiteStore(":memory:"))
+
+
+@pytest.mark.parametrize(
+    ("auth", "default_user", "headers"),
+    [
+        (None, "user", {}),
+        (
+            HttpAuthConfig(
+                basic_verifier=dict_basic_verifier({"user": "secret"}),
+                allow_anonymous=True,
+            ),
+            None,
+            {"Authorization": "Basic dXNlcjpzZWNyZXQ="},
+        ),
+    ],
+    ids=["default_user", "auth"],
+)
+async def test_create_app_closes_sqlite_and_principal_stores_on_cleanup(
+    auth: HttpAuthConfig | None,
+    default_user: str | None,
+    headers: dict[str, str],
+) -> None:
+    """App shutdown closes both SQLiteStore and PrincipalStore, and manual close remains idempotent."""
+    store = SQLiteStore(":memory:")
+    principal_store = InMemoryPrincipalStore(
+        principals=[
+            PrincipalInfo(
+                user_id="user",
+                principal_path="/principals/user/",
+                calendar_home_path="/",
+                email="mailto:user@example.com",
+            )
+        ]
+    )
+    app = create_app(
+        store,
+        principal_store=principal_store,
+        auth=auth,
+        default_user=default_user,
+        owner_href="/principals/user/",
+    )
+    async with TestClient(TestServer(app)) as client:
+        assert (
+            await client.request(
+                "PROPFIND",
+                "/",
+                headers={"Depth": "0", **headers},
+                data=b'<D:propfind xmlns:D="DAV:"><D:prop><D:resourcetype/></D:prop></D:propfind>',
+            )
+        ).status == 207
+        assert store.has_active_connection
+        assert principal_store.has_active_connection
+
+    assert not store.has_active_connection
+    assert not principal_store.has_active_connection
+    await store.close()
+    await principal_store.close()

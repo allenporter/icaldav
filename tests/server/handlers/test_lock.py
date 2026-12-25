@@ -15,6 +15,8 @@ from icaldav.webdav.engine.acl import AccessControlEntry, serialize_acl
 from icaldav.webdav.store.types import CollectionPath, PropertyTag
 from icaldav.webdav.xml.namespaces import DAV, DavPrivilege, qname
 
+from ..conftest import ANON_AUTH
+
 _ICS_HEADERS = {"Content-Type": "text/calendar"}
 _ICS = (
     b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n"
@@ -230,7 +232,10 @@ async def test_propfind_allprop_includes_lock_properties() -> None:
 async def test_unlock_and_refresh_acl_semantics() -> None:
     p_store = InMemoryPrincipalStore(principals=[_ALICE, _BOB])
     app = create_app(
-        MemoryStore(), principal_store=p_store, owner_href=_ALICE.principal_path
+        MemoryStore(),
+        principal_store=p_store,
+        auth=ANON_AUTH,
+        owner_href=_ALICE.principal_path,
     )
     app.middlewares.append(_user_mw)
     try:
@@ -300,7 +305,10 @@ async def test_creator_can_unlock_without_unlock_privilege_but_not_lock_without_
 ):
     p_store = InMemoryPrincipalStore(principals=[_ALICE, _BOB])
     app = create_app(
-        MemoryStore(), principal_store=p_store, owner_href=_ALICE.principal_path
+        MemoryStore(),
+        principal_store=p_store,
+        auth=ANON_AUTH,
+        owner_href=_ALICE.principal_path,
     )
     app.middlewares.append(_user_mw)
     try:
@@ -417,7 +425,10 @@ async def test_lock_refresh_percent_encoded_tag_and_userinfo_rejected() -> None:
 async def test_anonymous_lock_refresh_denied_and_authz_precedes_token_lookup() -> None:
     p_store = InMemoryPrincipalStore(principals=[_ALICE, _BOB])
     app = create_app(
-        MemoryStore(), principal_store=p_store, owner_href=_ALICE.principal_path
+        MemoryStore(),
+        principal_store=p_store,
+        auth=ANON_AUTH,
+        owner_href=_ALICE.principal_path,
     )
     app.middlewares.append(_user_mw)
     try:
@@ -515,7 +526,10 @@ async def test_non_creator_with_write_content_rejected_and_nested_shared_locks()
 ):
     p_store = InMemoryPrincipalStore(principals=[_ALICE, _BOB])
     app = create_app(
-        MemoryStore(), principal_store=p_store, owner_href=_ALICE.principal_path
+        MemoryStore(),
+        principal_store=p_store,
+        auth=ANON_AUTH,
+        owner_href=_ALICE.principal_path,
     )
     app.middlewares.append(_user_mw)
     try:
@@ -602,7 +616,10 @@ async def test_non_creator_with_write_content_rejected_and_nested_shared_locks()
 async def test_if_header_foreign_tag_acl_and_ancestor_oracle_blocked() -> None:
     p_store = InMemoryPrincipalStore(principals=[_ALICE, _BOB])
     app = create_app(
-        MemoryStore(), principal_store=p_store, owner_href=_ALICE.principal_path
+        MemoryStore(),
+        principal_store=p_store,
+        auth=ANON_AUTH,
+        owner_href=_ALICE.principal_path,
     )
     app.middlewares.append(_user_mw)
     try:
@@ -1047,50 +1064,50 @@ async def test_if_header_on_nested_collection_and_resource() -> None:
             )
         ).status == 204
 
-    bob_app = create_app(
-        store,
-        principal_store=p_store,
-        default_user="bob",
-        owner_href="/principals/alice/",
-    )
-    await store.create_collection(
-        "/calendars/alice/secret", kind=CollectionKind.CALENDAR
-    )
-    await store.set_acl(
-        "/calendars/alice/work/ev2.ics",
-        serialize_acl(
-            [
-                AccessControlEntry(
-                    principal_href="/principals/bob/",
-                    grant=(PropertyTag(DAV, DavPrivilege.READ),),
+        bob_app = create_app(
+            store,
+            principal_store=p_store,
+            default_user="bob",
+            owner_href="/principals/alice/",
+        )
+        await store.create_collection(
+            "/calendars/alice/secret", kind=CollectionKind.CALENDAR
+        )
+        await store.set_acl(
+            "/calendars/alice/work/ev2.ics",
+            serialize_acl(
+                [
+                    AccessControlEntry(
+                        principal_href="/principals/bob/",
+                        grant=(PropertyTag(DAV, DavPrivilege.READ),),
+                    )
+                ]
+            ),
+        )
+        async with TestClient(TestServer(bob_app)) as bob:
+            for suffix in ("/", ""):
+                secret_resp = await bob.get(
+                    "/calendars/alice/work/ev2.ics",
+                    headers={
+                        "If": f"</calendars/alice/secret{suffix}> (<urn:uuid:missing>)"
+                    },
                 )
-            ]
-        ),
-    )
-    async with TestClient(TestServer(bob_app)) as bob:
-        for suffix in ("/", ""):
-            secret_resp = await bob.get(
-                "/calendars/alice/work/ev2.ics",
-                headers={
-                    "If": f"</calendars/alice/secret{suffix}> (<urn:uuid:missing>)"
-                },
-            )
-            missing_resp = await bob.get(
-                "/calendars/alice/work/ev2.ics",
-                headers={
-                    "If": f"</calendars/alice/missing{suffix}> (<urn:uuid:missing>)"
-                },
-            )
-            assert secret_resp.status == missing_resp.status == 403
-            assert (
-                ET.fromstring(await secret_resp.read()).findtext(
-                    f".//{qname(DAV, 'href')}"
+                missing_resp = await bob.get(
+                    "/calendars/alice/work/ev2.ics",
+                    headers={
+                        "If": f"</calendars/alice/missing{suffix}> (<urn:uuid:missing>)"
+                    },
                 )
-                == f"/calendars/alice/secret{suffix}"
-            )
-            assert (
-                ET.fromstring(await missing_resp.read()).findtext(
-                    f".//{qname(DAV, 'href')}"
+                assert secret_resp.status == missing_resp.status == 403
+                assert (
+                    ET.fromstring(await secret_resp.read()).findtext(
+                        f".//{qname(DAV, 'href')}"
+                    )
+                    == f"/calendars/alice/secret{suffix}"
                 )
-                == f"/calendars/alice/missing{suffix}"
-            )
+                assert (
+                    ET.fromstring(await missing_resp.read()).findtext(
+                        f".//{qname(DAV, 'href')}"
+                    )
+                    == f"/calendars/alice/missing{suffix}"
+                )

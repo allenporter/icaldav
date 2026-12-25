@@ -19,6 +19,8 @@ from icaldav.webdav.xml.codec import MAX_XML_DEPTH
 from icaldav.webdav.xml.namespaces import DAV, DavPrivilege, DavProp, DavReport, qname
 from icaldav.xml.namespaces import CALDAV, CalDavProp, CalDavReport
 
+from ..conftest import ANON_AUTH
+
 
 async def test_root_propfind_autodiscovery() -> None:
     """Test PROPFIND / root autodiscovery endpoint with explicit discovery properties."""
@@ -690,7 +692,10 @@ async def test_root_propfind_depth1_anonymous_and_denied_root() -> None:
         ]
     )
     app_denied = create_app(
-        store, principal_store=p_store, owner_href="/principals/user/"
+        store,
+        principal_store=p_store,
+        auth=ANON_AUTH,
+        owner_href="/principals/user/",
     )
     async with TestClient(TestServer(app_denied)) as client:
         assert (
@@ -699,21 +704,26 @@ async def test_root_propfind_depth1_anonymous_and_denied_root() -> None:
             )
         ).status == 403
 
-    await store.set_acl("/", unauth_read)
-    await store.set_acl("/public/", unauth_read)
-    app_public = create_app(
-        store, principal_store=p_store, owner_href="/principals/user/"
-    )
-    async with TestClient(TestServer(app_public)) as client:
-        resp = await client.request(
-            "PROPFIND", "/", data=_ALLPROP_BODY, headers={"Depth": "1"}
+        await store.set_acl("/", unauth_read)
+        await store.set_acl("/public/", unauth_read)
+        app_public = create_app(
+            store,
+            principal_store=p_store,
+            auth=ANON_AUTH,
+            owner_href="/principals/user/",
         )
-        assert resp.status == 207
-        hrefs = [
-            r.findtext(qname(DAV, "href"))
-            for r in ET.fromstring(await resp.read()).findall(qname(DAV, "response"))
-        ]
-        assert hrefs == ["/", "/public/"]
+        async with TestClient(TestServer(app_public)) as public_client:
+            resp = await public_client.request(
+                "PROPFIND", "/", data=_ALLPROP_BODY, headers={"Depth": "1"}
+            )
+            assert resp.status == 207
+            hrefs = [
+                r.findtext(qname(DAV, "href"))
+                for r in ET.fromstring(await resp.read()).findall(
+                    qname(DAV, "response")
+                )
+            ]
+            assert hrefs == ["/", "/public/"]
 
 
 @pytest.mark.parametrize("target", ["/missing", "/missing/"])
@@ -760,20 +770,23 @@ async def test_propfind_deleted_collection_and_acl_precedence() -> None:
             await client.request("PROPFIND", "/principals/missing/", data=_ALLPROP_BODY)
         ).status == 404
 
-    unauth_app = create_app(
-        store, principal_store=InMemoryPrincipalStore(), owner_href="/principals/user/"
-    )
-    async with TestClient(TestServer(unauth_app)) as client:
-        denied = await client.request(
-            "PROPFIND", "/missing/", data=_ALLPROP_BODY, headers={"Depth": "0"}
+        unauth_app = create_app(
+            store,
+            principal_store=InMemoryPrincipalStore(),
+            auth=ANON_AUTH,
+            owner_href="/principals/user/",
         )
-        assert denied.status == 403
-        assert (
-            ET.fromstring(await denied.read()).find(
-                f".//{qname(DAV, 'need-privileges')}"
+        async with TestClient(TestServer(unauth_app)) as unauth_client:
+            denied = await unauth_client.request(
+                "PROPFIND", "/missing/", data=_ALLPROP_BODY, headers={"Depth": "0"}
             )
-            is not None
-        )
+            assert denied.status == 403
+            assert (
+                ET.fromstring(await denied.read()).find(
+                    f".//{qname(DAV, 'need-privileges')}"
+                )
+                is not None
+            )
 
 
 async def test_propfind_nested_ordinary_home_lists_direct_authorized_children() -> None:

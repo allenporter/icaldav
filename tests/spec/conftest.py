@@ -12,6 +12,7 @@ from aiohttp import web
 from aiohttp.typedefs import Handler
 
 from icaldav.server.access import USER_REQUEST_KEY
+from icaldav.server.auth import HttpAuthConfig, dict_basic_verifier
 from icaldav.server.router import create_app
 from icaldav.store.memory import MemoryStore
 from icaldav.store.principal import InMemoryPrincipalStore, PrincipalInfo
@@ -35,6 +36,10 @@ _BOB = PrincipalInfo(
     calendar_home_path="/",
     email="mailto:bob@example.com",
     display_name="Bob",
+)
+ANON_AUTH = HttpAuthConfig(
+    basic_verifier=dict_basic_verifier({}),
+    allow_anonymous=True,
 )
 
 
@@ -107,9 +112,12 @@ async def multi_user_bridge(
     )
     principal_store = InMemoryPrincipalStore(principals=[_ALICE, _BOB])
     app = create_app(
-        store, principal_store=principal_store, owner_href=_ALICE.principal_path
+        store,
+        principal_store=principal_store,
+        auth=ANON_AUTH,
+        owner_href=_ALICE.principal_path,
     )
-    app.middlewares.append(_test_user_middleware)
+    app.middlewares.insert(0, _test_user_middleware)
     try:
         async with CalDavWireBridge(app=app) as wire_bridge:
             yield wire_bridge

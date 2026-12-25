@@ -1555,6 +1555,7 @@ async def test_client_mkcalendar_bodyless_and_with_properties() -> None:
                 "{urn:example:ns}color",
             ],
         )
+        stored_props = await store.get_properties("/work")
 
     assert len(items) == 1
     assert items[0].displayname == "Work"
@@ -1562,7 +1563,6 @@ async def test_client_mkcalendar_bodyless_and_with_properties() -> None:
     assert props[PropertyTag(CALDAV, "calendar-description")] == "Work events"
     assert props[PropertyTag("urn:example:ns", "color")] == "#ff0000"
     assert items[0].is_calendar
-    stored_props = await store.get_properties("/work")
     assert parse_supported_calendar_component_set(
         stored_props[PropertyTag(CALDAV, "supported-calendar-component-set")]
     ) == ("VEVENT", "VTODO")

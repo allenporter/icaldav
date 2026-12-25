@@ -10,9 +10,15 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
+from icaldav.server.auth import HttpAuthConfig, dict_basic_verifier
 from icaldav.server.context import DEFAULT_MAX_RESOURCE_SIZE
 from icaldav.server.router import create_app
 from icaldav.store.memory import MemoryStore
+
+ANON_AUTH = HttpAuthConfig(
+    basic_verifier=dict_basic_verifier({}),
+    allow_anonymous=True,
+)
 
 type ServerTestClient = TestClient[web.Request, web.Application]
 type ClientFactory = Callable[..., Awaitable[ServerTestClient]]
@@ -34,12 +40,14 @@ async def make_client(store: MemoryStore) -> AsyncGenerator[ClientFactory]:
 
         async def _factory(
             *,
+            auth: HttpAuthConfig | None = None,
             default_user: str | None = "user",
             max_resource_size: int | None = DEFAULT_MAX_RESOURCE_SIZE,
             client_max_size: int = DEFAULT_MAX_RESOURCE_SIZE,
         ) -> ServerTestClient:
             app = create_app(
                 store,
+                auth=auth,
                 default_user=default_user,
                 max_resource_size=max_resource_size,
                 client_max_size=client_max_size,

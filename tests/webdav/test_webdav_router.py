@@ -49,6 +49,11 @@ from icaldav.webdav.xml.sync import (
     parse_sync_collection_page,
 )
 
+_ANON_AUTH = HttpAuthConfig(
+    basic_verifier=dict_basic_verifier({}),
+    allow_anonymous=True,
+)
+
 
 class _DictPrincipalStore:
     def __init__(self, principals: Sequence[WebDavPrincipal]) -> None:
@@ -124,6 +129,68 @@ def test_router_rejects_acl_store_without_principal_store() -> None:
         WebDavRouter(MemoryWebDavStore(), acl_store=MemoryAclStore())
 
 
+def test_router_rejects_acl_store_without_auth_or_default_user() -> None:
+    with pytest.raises(
+        ValueError, match=r"auth=HttpAuthConfig\(\.\.\.\).*default_user="
+    ):
+        WebDavRouter(
+            MemoryWebDavStore(),
+            acl_store=MemoryAclStore(),
+            principal_store=_DictPrincipalStore(()),
+        )
+
+
+async def test_router_closes_store_and_closable_principal_store_on_cleanup() -> None:
+    class _TrackedStore(MemoryWebDavStore):
+        def __init__(self) -> None:
+            super().__init__()
+            self.close_count = 0
+
+        async def close(self) -> None:
+            self.close_count += 1
+
+    class _TrackedPrincipalStore(_DictPrincipalStore):
+        def __init__(self) -> None:
+            super().__init__(())
+            self.close_count = 0
+
+        async def close(self) -> None:
+            self.close_count += 1
+
+    store = _TrackedStore()
+    principals = _TrackedPrincipalStore()
+    app = WebDavRouter(
+        store, principal_store=principals, default_user="alice"
+    ).create_app()
+    async with TestClient(TestServer(app)) as client:
+        assert (await client.options("/")).status == 200
+        assert store.close_count == 0
+        assert principals.close_count == 0
+
+    assert store.close_count == 1
+    assert principals.close_count == 1
+
+
+async def test_router_closes_sync_principal_store_on_cleanup() -> None:
+    class _SyncClosablePrincipalStore(_DictPrincipalStore):
+        def __init__(self) -> None:
+            super().__init__(())
+            self.close_count = 0
+
+        def close(self) -> None:
+            self.close_count += 1
+
+    principals = _SyncClosablePrincipalStore()
+    app = WebDavRouter(
+        MemoryWebDavStore(), principal_store=principals, default_user="alice"
+    ).create_app()
+    async with TestClient(TestServer(app)) as client:
+        assert (await client.options("/")).status == 200
+        assert principals.close_count == 0
+
+    assert principals.close_count == 1
+
+
 @pytest.mark.parametrize(
     ("kwargs", "expected_dav"),
     [
@@ -133,6 +200,7 @@ def test_router_rejects_acl_store_without_principal_store() -> None:
             {
                 "acl_store": MemoryAclStore(),
                 "principal_store": _DictPrincipalStore(()),
+                "auth": _ANON_AUTH,
             },
             "1, access-control",
         ),
@@ -639,6 +707,7 @@ async def test_security_and_rfc_edge_fixes(aiohttp_client) -> None:
         sync_store=sync,
         principal_store=principals,
         extensions=ext,
+        auth=_ANON_AUTH,
         owner_href="/principals/alice/",
     )
     app = router.create_app()
