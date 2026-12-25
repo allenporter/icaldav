@@ -8,8 +8,7 @@ import sys
 import types
 from pathlib import Path
 from typing import Any
-
-import pytest
+from unittest.mock import patch
 
 from .invariant_schema import InvariantExample, SpecInvariant
 
@@ -54,9 +53,7 @@ def check(ex, policy):
     ]
 
 
-def test_audit_module_classifies_killed_uncovered_and_masked(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_audit_module_classifies_killed_uncovered_and_masked(tmp_path: Path) -> None:
     """`audit_module` separates killed, uncovered, and masked violation sites."""
     pred_file = tmp_path / "_synthetic_pred.py"
     pred_file.write_text(
@@ -87,10 +84,6 @@ SYNTH_PREDICATES = {"synth_check": _check_synth}
     exec(compile(pred_file.read_text(encoding="utf-8"), str(pred_file), "exec"), ns)
     fake_mod = types.ModuleType(mod_name)
     fake_mod.__dict__.update(ns)
-    monkeypatch.setitem(sys.modules, mod_name, fake_mod)
-    monkeypatch.setitem(
-        AUDIT.INVARIANT_REGISTRY, "synth_check", ns["SYNTH_PREDICATES"]["synth_check"]
-    )
 
     fake_inv = SpecInvariant.model_construct(
         id="I-SYNTH-001",
@@ -100,7 +93,14 @@ SYNTH_PREDICATES = {"synth_check": _check_synth}
             InvariantExample(name="masks-two", response={"masked_bug": True}),
         ],
     )
-    res = AUDIT.audit_module(pred_file, {"synth_check": [fake_inv]})
+    with (
+        patch.dict(sys.modules, {mod_name: fake_mod}),
+        patch.dict(
+            AUDIT.INVARIANT_REGISTRY,
+            {"synth_check": ns["SYNTH_PREDICATES"]["synth_check"]},
+        ),
+    ):
+        res = AUDIT.audit_module(pred_file, {"synth_check": [fake_inv]})
 
     assert res.total_sites == 4
     assert [s.lineno for s in res.killed_sites] == [6]
@@ -109,9 +109,7 @@ SYNTH_PREDICATES = {"synth_check": _check_synth}
     assert res.kill_rate == 25.0
 
 
-def test_main_threshold_and_ratchet_flags_enforce_exit_codes(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_main_threshold_and_ratchet_flags_enforce_exit_codes(tmp_path: Path) -> None:
     """`--min-kill-rate`, `--max-uncovered`, and `--ratchet` enforce thresholds on a synthetic module."""
     pred_file = tmp_path / "synth_mod.py"
     pred_file.write_text(
@@ -138,30 +136,30 @@ SYNTH_PREDICATES = {"synth_mod_check": _check_synth}
     exec(compile(pred_file.read_text(encoding="utf-8"), str(pred_file), "exec"), ns)
     fake_mod = types.ModuleType(mod_name)
     fake_mod.__dict__.update(ns)
-    monkeypatch.setitem(sys.modules, mod_name, fake_mod)
-    monkeypatch.setitem(
-        AUDIT.INVARIANT_REGISTRY,
-        "synth_mod_check",
-        ns["SYNTH_PREDICATES"]["synth_mod_check"],
-    )
     fake_inv = SpecInvariant.model_construct(
         id="I-SYNTH-002",
         check="synth_mod_check",
         negative_examples=[InvariantExample(name="kills-a", response={"a": True})],
     )
-    monkeypatch.setattr(AUDIT, "PREDICATES_DIR", tmp_path)
-    monkeypatch.setattr(AUDIT, "load_all_invariants", lambda: [fake_inv])
-
-    assert AUDIT.main(["--module", "synth_mod", "--min-kill-rate", "50"]) == 0
-    assert AUDIT.main(["--module", "synth_mod", "--min-kill-rate", "75"]) == 1
-    assert AUDIT.main(["--module", "synth_mod", "--max-uncovered", "1"]) == 0
-    assert AUDIT.main(["--module", "synth_mod", "--max-uncovered", "0"]) == 1
-    # Unlisted new modules default to a ratchet cap of 0 uncovered sites.
-    assert AUDIT.main(["--module", "synth_mod", "--ratchet"]) == 1
+    with (
+        patch.dict(sys.modules, {mod_name: fake_mod}),
+        patch.dict(
+            AUDIT.INVARIANT_REGISTRY,
+            {"synth_mod_check": ns["SYNTH_PREDICATES"]["synth_mod_check"]},
+        ),
+        patch.object(AUDIT, "PREDICATES_DIR", tmp_path),
+        patch.object(AUDIT, "load_all_invariants", lambda: [fake_inv]),
+    ):
+        assert AUDIT.main(["--module", "synth_mod", "--min-kill-rate", "50"]) == 0
+        assert AUDIT.main(["--module", "synth_mod", "--min-kill-rate", "75"]) == 1
+        assert AUDIT.main(["--module", "synth_mod", "--max-uncovered", "1"]) == 0
+        assert AUDIT.main(["--module", "synth_mod", "--max-uncovered", "0"]) == 1
+        # Unlisted new modules default to a ratchet cap of 0 uncovered sites.
+        assert AUDIT.main(["--module", "synth_mod", "--ratchet"]) == 1
 
 
 def test_audit_live_input_keys_detects_unused_key_in_evaluate_raw(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path,
 ) -> None:
     """`audit_live_input_keys` flags literal dict keys never read by the predicate."""
     compliance_file = tmp_path / "test_caldav_fake_compliance.py"
@@ -181,7 +179,6 @@ def test_fake():
         resp = ex.response or {}
         return [] if resp.get("used_key") == 1 else ["bad"]
 
-    monkeypatch.setitem(AUDIT.INVARIANT_REGISTRY, "fake_check", _fake_pred)
     fake_inv = SpecInvariant.model_construct(
         id="I-FAKE-001",
         check="fake_check",
@@ -189,9 +186,10 @@ def test_fake():
         negative_examples=[InvariantExample(name="bad", response={"used_key": 0})],
     )
 
-    findings = AUDIT.audit_live_input_keys(
-        [fake_inv], compliance_files=[compliance_file]
-    )
+    with patch.dict(AUDIT.INVARIANT_REGISTRY, {"fake_check": _fake_pred}):
+        findings = AUDIT.audit_live_input_keys(
+            [fake_inv], compliance_files=[compliance_file]
+        )
     assert len(findings) == 1
     assert findings[0].file == "test_caldav_fake_compliance.py"
     assert findings[0].check == "fake_check"

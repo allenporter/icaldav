@@ -114,8 +114,9 @@ it skips scope-discovery turns — to check:
    `test_<module>.py` (and `tests/spec/` for protocol/spec changes), assert
    exact observable wire/domain behavior without silent normalization, reuse
    shared fixtures instead of duplicating setup, avoid `_assert_*` wrappers,
-   `if/else` conditionals inside test bodies, and `monkeypatch.setattr` on
-   private internals, and stay proportional in both diff size and wall-clock
+   `if/else` conditionals inside test bodies, pytest `monkeypatch` (use
+   `unittest.mock.patch` instead), and patching private internals, and stay
+   proportional in both diff size and wall-clock
    runtime to their bug-finding ROI (extending existing tests rather than
    duplicating them or adding synthetic stub subclasses for contrived edge
    cases).

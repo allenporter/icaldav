@@ -4,6 +4,7 @@ import asyncio
 import xml.etree.ElementTree as ET
 from collections.abc import AsyncIterator
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 from aiohttp.test_utils import TestClient, TestServer
@@ -924,7 +925,6 @@ async def test_mkcalendar_nested_if_header_authorizes_parent_without_read() -> N
 @pytest.mark.parametrize("backend", ["memory", "sqlite"])
 async def test_mkcalendar_rolls_back_collection_when_set_properties_fails(
     tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
     backend: str,
 ) -> None:
     """If set_properties fails after create_collection, MKCALENDAR leaves no collection or properties."""
@@ -942,7 +942,6 @@ async def test_mkcalendar_rolls_back_collection_when_set_properties_fails(
         await orig_set_properties(path, set_props, remove_props)
         raise RuntimeError("injected property write failure")
 
-    monkeypatch.setattr(store, "set_properties", _fail_after_write)
     body = (
         b'<C:mkcalendar xmlns:C="urn:ietf:params:xml:ns:caldav" xmlns:D="DAV:">'
         b"<D:set><D:prop><D:displayname>Rollback Me</D:displayname></D:prop></D:set>"
@@ -950,12 +949,12 @@ async def test_mkcalendar_rolls_back_collection_when_set_properties_fails(
     )
     try:
         async with TestClient(TestServer(app)) as client:
-            resp = await client.request("MKCALENDAR", "/rollback", data=body)
+            with patch.object(store, "set_properties", _fail_after_write):
+                resp = await client.request("MKCALENDAR", "/rollback", data=body)
             assert resp.status == 500
             assert await store.collection_exists("/rollback") is False
             assert await store.get_properties(CollectionPath.parse("/rollback")) == {}
 
-            monkeypatch.setattr(store, "set_properties", orig_set_properties)
             retry = await client.request("MKCALENDAR", "/rollback", data=body)
             assert retry.status == 201
             assert await store.collection_exists("/rollback") is True

@@ -549,6 +549,50 @@ def check_spec_clean_room_isolation(repo_root: Path) -> list[str]:
     return violations
 
 
+_FORBIDDEN_MONKEYPATCH_NAMES = frozenset({"monkeypatch", "MonkeyPatch"})
+
+
+def _is_monkeypatch_node(node: ast.AST) -> bool:
+    """Return True if an AST node imports, declares, or references pytest monkeypatch."""
+    if isinstance(node, ast.Import):
+        return any("monkeypatch" in alias.name for alias in node.names)
+    if isinstance(node, ast.ImportFrom):
+        return bool(node.module and "monkeypatch" in node.module) or any(
+            alias.name in _FORBIDDEN_MONKEYPATCH_NAMES for alias in node.names
+        )
+    if isinstance(node, ast.arg):
+        return node.arg in _FORBIDDEN_MONKEYPATCH_NAMES
+    if isinstance(node, ast.Attribute):
+        return node.attr in _FORBIDDEN_MONKEYPATCH_NAMES
+    if isinstance(node, ast.Name):
+        return node.id in _FORBIDDEN_MONKEYPATCH_NAMES
+    return False
+
+
+def check_no_monkeypatch(repo_root: Path) -> list[str]:
+    """Forbid pytest `monkeypatch` / `MonkeyPatch` in tests; use `unittest.mock.patch` instead."""
+    violations: list[str] = []
+    tests_dir = repo_root / "tests"
+    if not tests_dir.exists():
+        return violations
+
+    for py_file in sorted(tests_dir.rglob("*.py")):
+        rel_path = py_file.relative_to(repo_root)
+        tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
+        flagged_lines = sorted(
+            {
+                node.lineno
+                for node in ast.walk(tree)
+                if _is_monkeypatch_node(node) and hasattr(node, "lineno")
+            }
+        )
+        for lineno in flagged_lines:
+            violations.append(
+                f"{rel_path}:{lineno}: Use unittest.mock.patch instead of pytest monkeypatch."
+            )
+    return violations
+
+
 def main() -> int:
     repo_root = Path(__file__).resolve().parent.parent
 
@@ -561,6 +605,7 @@ def main() -> int:
         + check_no_lint_suppressions(repo_root)
         + check_module_size_ratchet(repo_root)
         + check_spec_clean_room_isolation(repo_root)
+        + check_no_monkeypatch(repo_root)
     )
 
     print("==========================================================================")

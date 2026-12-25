@@ -7,6 +7,7 @@ the zero-fixup `CalDavWireBridge` on both `memory` and `sqlite` backends.
 from __future__ import annotations
 
 import xml.etree.ElementTree as ET
+from unittest.mock import patch
 
 import pytest
 
@@ -5422,32 +5423,33 @@ async def test_i_query_013_vtodo_vjournal_date_dst_cross_tz_and_this_and_future(
 @pytest.mark.spec_invariant("I-QUERY-013")
 async def test_i_query_013_instance_count_limit_returns_postcondition(
     bridge: CalDavWireBridge,
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """I-QUERY-013: expanding > MAX_EXPAND_INSTANCES fails with 403/409/507 + postcondition."""
     # Lower the in-process limit so local runs don't expand 50k instances; heavy_ics
     # still carries COUNT=50005 so live external servers hit their real cap.
-    monkeypatch.setattr(calendar_expand, "MAX_EXPAND_INSTANCES", 50)
-    assert (await bridge.request("MKCALENDAR", "/lim/")).status == 201
-    heavy_ics = (
-        b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Spec//Heavy//EN\r\n"
-        b"BEGIN:VEVENT\r\nUID:heavy-1\r\nDTSTAMP:20260101T000000Z\r\n"
-        b"DTSTART:20260101T000000Z\r\nDURATION:PT1M\r\n"
-        b"RRULE:FREQ=MINUTELY;COUNT=50005\r\nSUMMARY:Minutely\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
-    )
-    assert (
-        await bridge.request("PUT", "/lim/h.ics", headers=ICS_HEADERS, body=heavy_ics)
-    ).status == 201
-    rep = await bridge.request(
-        "REPORT",
-        "/lim/",
-        headers={"Depth": "1", **XML_HEADERS},
-        body=_report_request_body(
-            "query",
-            "/lim/h.ics",
-            '<C:calendar-data><C:expand start="20260101T000000Z" end="20260301T000000Z"/></C:calendar-data>',
-        ),
-    )
+    with patch.object(calendar_expand, "MAX_EXPAND_INSTANCES", 50):
+        assert (await bridge.request("MKCALENDAR", "/lim/")).status == 201
+        heavy_ics = (
+            b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Spec//Heavy//EN\r\n"
+            b"BEGIN:VEVENT\r\nUID:heavy-1\r\nDTSTAMP:20260101T000000Z\r\n"
+            b"DTSTART:20260101T000000Z\r\nDURATION:PT1M\r\n"
+            b"RRULE:FREQ=MINUTELY;COUNT=50005\r\nSUMMARY:Minutely\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+        )
+        assert (
+            await bridge.request(
+                "PUT", "/lim/h.ics", headers=ICS_HEADERS, body=heavy_ics
+            )
+        ).status == 201
+        rep = await bridge.request(
+            "REPORT",
+            "/lim/",
+            headers={"Depth": "1", **XML_HEADERS},
+            body=_report_request_body(
+                "query",
+                "/lim/h.ics",
+                '<C:calendar-data><C:expand start="20260101T000000Z" end="20260301T000000Z"/></C:calendar-data>',
+            ),
+        )
     err = extract_dav_error_tag(rep.body)
     assert (
         evaluate_raw(

@@ -5,6 +5,7 @@ from __future__ import annotations
 import ast
 from datetime import UTC, datetime
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
@@ -103,16 +104,16 @@ def test_infoset_helpers_handle_plain_and_injected_codec() -> None:
     ) == ("VEVENT",)
 
 
-def test_infoset_helpers_fail_closed_when_unregistered(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_infoset_helpers_fail_closed_when_unregistered() -> None:
     """Infoset payloads raise ValueError when WebDAV or CalDAV decoders are unregistered."""
-    monkeypatch.setattr(webdav_protocol, "_registered_infoset_codec", None)
-    monkeypatch.setattr(protocol, "_registered_component_set_decoder", None)
     payload = f"{XML_INFOSET_PREFIX}<x/>"
-    with pytest.raises(ValueError, match="not registered"):
-        decode_plain_text_property_value(payload)
-    with pytest.raises(ValueError, match="not registered"):
-        decode_infoset_hrefs(payload)
-    with pytest.raises(ValueError, match="not registered"):
-        decode_supported_calendar_component_set(payload)
+    with (
+        patch.object(webdav_protocol, "_registered_infoset_codec", None),
+        patch.object(protocol, "_registered_component_set_decoder", None),
+    ):
+        with pytest.raises(ValueError, match="not registered"):
+            decode_plain_text_property_value(payload)
+        with pytest.raises(ValueError, match="not registered"):
+            decode_infoset_hrefs(payload)
+        with pytest.raises(ValueError, match="not registered"):
+            decode_supported_calendar_component_set(payload)

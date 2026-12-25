@@ -8,23 +8,23 @@ import sys
 import tempfile
 from pathlib import Path
 from typing import Any
+from unittest.mock import patch
 
 import pytest
 
 from icaldav.client.auth import DEFAULT_AUTH_PATH, AuthProfile, AuthStore
 
 
-def test_auth_store_save_and_retrieve(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_auth_store_save_and_retrieve(tmp_path: Path) -> None:
     """Test saving AuthProfile objects and retrieving them by host match or None."""
-    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
     config_file = tmp_path / "auth.json"
     auth_store = AuthStore(config_file)
 
     # 1. Default path fallback check
-    default_store = AuthStore()
-    assert default_store.config_path == DEFAULT_AUTH_PATH
+    with patch.dict(os.environ):
+        os.environ.pop("XDG_CONFIG_HOME", None)
+        default_store = AuthStore()
+        assert default_store.config_path == DEFAULT_AUTH_PATH
 
     # 2. Initially empty
     profile = auth_store.get_profile("https://caldav.fastmail.com/work")
@@ -299,24 +299,21 @@ def test_auth_store_legacy_default_only_entry_does_not_leak(
     assert default_profile.username == "legacy"
 
 
-def test_auth_store_respects_xdg_config_home(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_auth_store_respects_xdg_config_home(tmp_path: Path) -> None:
     """Test AuthStore resolves config_path dynamically from absolute XDG_CONFIG_HOME."""
     xdg_dir = tmp_path / "custom-config"
-    monkeypatch.setenv("XDG_CONFIG_HOME", str(xdg_dir))
-
-    store = AuthStore()
-    expected_path = xdg_dir / "icaldav" / "auth.json"
-    assert store.config_path == expected_path
-    store.save_profile(
-        AuthProfile(server_url="https://caldav.example.com", username="alice")
-    )
-    assert expected_path.exists()
+    with patch.dict(os.environ, {"XDG_CONFIG_HOME": str(xdg_dir)}):
+        store = AuthStore()
+        expected_path = xdg_dir / "icaldav" / "auth.json"
+        assert store.config_path == expected_path
+        store.save_profile(
+            AuthProfile(server_url="https://caldav.example.com", username="alice")
+        )
+        assert expected_path.exists()
 
     second_xdg_dir = tmp_path / "other-config"
-    monkeypatch.setenv("XDG_CONFIG_HOME", str(second_xdg_dir))
-    assert AuthStore().config_path == second_xdg_dir / "icaldav" / "auth.json"
+    with patch.dict(os.environ, {"XDG_CONFIG_HOME": str(second_xdg_dir)}):
+        assert AuthStore().config_path == second_xdg_dir / "icaldav" / "auth.json"
 
     explicit_path = tmp_path / "explicit.json"
     assert AuthStore(explicit_path).config_path == explicit_path
@@ -326,15 +323,15 @@ def test_auth_store_respects_xdg_config_home(
     "xdg_value", [None, "", "   ", "relative/config", "~/.config", " /abs/path"]
 )
 def test_auth_store_ignores_unset_or_invalid_xdg_config_home(
-    monkeypatch: pytest.MonkeyPatch, xdg_value: str | None
+    xdg_value: str | None,
 ) -> None:
     """Test AuthStore falls back to DEFAULT_AUTH_PATH when XDG_CONFIG_HOME is invalid."""
-    if xdg_value is None:
-        monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
-    else:
-        monkeypatch.setenv("XDG_CONFIG_HOME", xdg_value)
-
-    assert AuthStore().config_path == DEFAULT_AUTH_PATH
+    with patch.dict(os.environ):
+        if xdg_value is None:
+            os.environ.pop("XDG_CONFIG_HOME", None)
+        else:
+            os.environ["XDG_CONFIG_HOME"] = xdg_value
+        assert AuthStore().config_path == DEFAULT_AUTH_PATH
 
 
 def test_auth_store_preserves_default_profile_across_hosts(tmp_path: Path) -> None:
@@ -582,7 +579,7 @@ def test_auth_store_enforces_0o600_under_umask(
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX mode/fchmod semantics")
 @pytest.mark.parametrize("failure_point", ["fchmod", "open", "dump", "replace"])
 def test_auth_store_atomic_write_failure_preserves_existing_file(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure_point: str
+    tmp_path: Path, failure_point: str
 ) -> None:
     """Test failed atomic writes preserve original file, close fd, and clean temp."""
     config_file = tmp_path / "auth.json"
@@ -606,13 +603,11 @@ def test_auth_store_atomic_write_failure_preserves_existing_file(
         captured_fds.append(fd)
         return fd, name
 
-    monkeypatch.setattr(tempfile, "mkstemp", tracking_mkstemp)
-
     def boom(*_args: Any, **_kwargs: Any) -> Any:
         raise RuntimeError(f"boom at {failure_point}")
 
     if failure_point == "fchmod":
-        monkeypatch.setattr(os, "fchmod", boom)
+        failure_patch = patch.object(os, "fchmod", boom)
     elif failure_point == "open":
         real_open = builtins.open
 
@@ -621,13 +616,17 @@ def test_auth_store_atomic_write_failure_preserves_existing_file(
                 raise RuntimeError("boom at open")
             return real_open(file, *args, **kwargs)
 
-        monkeypatch.setattr(builtins, "open", failing_open)
+        failure_patch = patch.object(builtins, "open", failing_open)
     elif failure_point == "dump":
-        monkeypatch.setattr(json, "dump", boom)
+        failure_patch = patch.object(json, "dump", boom)
     else:
-        monkeypatch.setattr(os, "replace", boom)
+        failure_patch = patch.object(os, "replace", boom)
 
-    with pytest.raises(RuntimeError, match=f"boom at {failure_point}"):
+    with (
+        patch.object(tempfile, "mkstemp", tracking_mkstemp),
+        failure_patch,
+        pytest.raises(RuntimeError, match=f"boom at {failure_point}"),
+    ):
         AuthStore(config_file).save_profile(
             AuthProfile(server_url="https://new.example.com", username="new")
         )
@@ -645,7 +644,7 @@ def test_auth_store_atomic_write_failure_preserves_existing_file(
 
 
 def test_auth_store_atomic_write_failure_when_missing_leaves_no_artifacts(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path,
 ) -> None:
     """Test failed first write closes fd and leaves no auth.json or temp files."""
     config_file = tmp_path / "auth.json"
@@ -660,10 +659,11 @@ def test_auth_store_atomic_write_failure_when_missing_leaves_no_artifacts(
     def boom(*_args: Any, **_kwargs: Any) -> None:
         raise RuntimeError("boom")
 
-    monkeypatch.setattr(tempfile, "mkstemp", tracking_mkstemp)
-    monkeypatch.setattr(json, "dump", boom)
-
-    with pytest.raises(RuntimeError, match="boom"):
+    with (
+        patch.object(tempfile, "mkstemp", tracking_mkstemp),
+        patch.object(json, "dump", boom),
+        pytest.raises(RuntimeError, match="boom"),
+    ):
         AuthStore(config_file).save_profile(
             AuthProfile(server_url="https://new.example.com", username="new")
         )

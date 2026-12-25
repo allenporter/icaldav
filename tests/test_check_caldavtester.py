@@ -10,6 +10,7 @@ import subprocess
 import sys
 from pathlib import Path
 from typing import Any, Protocol, cast
+from unittest.mock import patch
 
 import pytest
 
@@ -355,7 +356,6 @@ def test_main_rejects_mismatched_git_commit(tmp_path: Path) -> None:
 
 def test_cli_smoke_check_and_update_baseline(
     tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     """Verify full CLI invocation and baseline update/check against a fake checkout."""
@@ -388,39 +388,38 @@ def test_cli_smoke_check_and_update_baseline(
     assert "Extended MKCOL" not in captured.read_text("utf-8")
 
     # Exercise --update-baseline and --check-baseline in-process over a 2-suite subset.
-    monkeypatch.setattr(RUNNER, "DEFAULT_SUITES", subset_names)
-    monkeypatch.syspath_prepend(str(fake_site))
     existing_pp = os.environ.get("PYTHONPATH", "")
-    monkeypatch.setenv(
-        "PYTHONPATH",
-        os.pathsep.join(p for p in (str(fake_site), existing_pp) if p),
-    )
+    new_pp = os.pathsep.join(p for p in (str(fake_site), existing_pp) if p)
+    with (
+        patch.object(RUNNER, "DEFAULT_SUITES", subset_names),
+        patch.object(sys, "path", [str(fake_site), *sys.path]),
+        patch.dict(os.environ, {"PYTHONPATH": new_pp}),
+    ):
+        rc_update = RUNNER.main(
+            [
+                "--caldavtester-dir",
+                str(checkout),
+                "--baseline",
+                str(out_baseline),
+                "--update-baseline",
+            ]
+        )
+        assert rc_update == 0
+        assert json.loads(out_baseline.read_text("utf-8")) == {
+            **BASELINE_DATA,
+            "suites": subset_suites,
+        }
+        capsys.readouterr()
 
-    rc_update = RUNNER.main(
-        [
-            "--caldavtester-dir",
-            str(checkout),
-            "--baseline",
-            str(out_baseline),
-            "--update-baseline",
-        ]
-    )
-    assert rc_update == 0
-    assert json.loads(out_baseline.read_text("utf-8")) == {
-        **BASELINE_DATA,
-        "suites": subset_suites,
-    }
-    capsys.readouterr()
-
-    rc_check = RUNNER.main(
-        [
-            "--caldavtester-dir",
-            str(checkout),
-            "--baseline",
-            str(out_baseline),
-            "--check-baseline",
-        ]
-    )
+        rc_check = RUNNER.main(
+            [
+                "--caldavtester-dir",
+                str(checkout),
+                "--baseline",
+                str(out_baseline),
+                "--check-baseline",
+            ]
+        )
     assert rc_check == 0
     assert (
         "[OK] CalDAVTester results match or exceed baseline." in capsys.readouterr().out

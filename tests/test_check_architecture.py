@@ -6,6 +6,7 @@ import importlib.machinery
 import importlib.util
 from pathlib import Path
 from types import ModuleType
+from unittest.mock import patch
 
 import pytest
 
@@ -245,7 +246,6 @@ def test_check_no_lint_suppressions_ignores_strings_and_catches_comments(
 
 def test_check_module_size_ratchet_enforces_cap_and_rejects_stale_entries(
     tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Modules over MAX_MODULE_LINES fail and shrunk allowlisted files must be removed."""
     _write(
@@ -254,11 +254,36 @@ def test_check_module_size_ratchet_enforces_cap_and_rejects_stale_entries(
         "\n".join(["x = 1"] * (_CHECKER.MAX_MODULE_LINES + 1)) + "\n",
     )
     _write(tmp_path, "icaldav/store/shrunk.py", "x = 1\n")
-    monkeypatch.setitem(_CHECKER.KNOWN_LARGE_MODULES, "icaldav/store/shrunk.py", 700)
-    monkeypatch.setitem(_CHECKER.KNOWN_LARGE_MODULES, "icaldav/xml/stale.py", 700)
-    violations = _CHECKER.check_module_size_ratchet(tmp_path)
+    with patch.dict(
+        _CHECKER.KNOWN_LARGE_MODULES,
+        {"icaldav/store/shrunk.py": 700, "icaldav/xml/stale.py": 700},
+    ):
+        violations = _CHECKER.check_module_size_ratchet(tmp_path)
     assert any("too_big.py" in v for v in violations)
     assert any("icaldav/store/shrunk.py" in v and "remove it" in v for v in violations)
     assert any(
         "icaldav/xml/stale.py" in v and "no longer exists" in v for v in violations
     )
+
+
+def test_check_no_monkeypatch_rejects_fixture_and_imports(tmp_path: Path) -> None:
+    """Tests using pytest monkeypatch fixture or MonkeyPatch type/imports are rejected."""
+    _write(
+        tmp_path,
+        "tests/test_bad.py",
+        "import pytest\n"
+        "from _pytest.monkeypatch import MonkeyPatch\n"
+        "def test_foo(monkeypatch: pytest.MonkeyPatch) -> None:\n"
+        "    monkeypatch.setenv('A', '1')\n",
+    )
+    _write(
+        tmp_path,
+        "tests/test_good.py",
+        "from unittest.mock import patch\n"
+        "def test_ok() -> None:\n"
+        "    with patch('os.getcwd', return_value='/'):\n"
+        "        pass\n",
+    )
+    violations = _CHECKER.check_no_monkeypatch(tmp_path)
+    assert len(violations) == 3
+    assert all("tests/test_bad.py" in v for v in violations)

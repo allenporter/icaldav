@@ -1,6 +1,7 @@
 """Unit tests for iCalendar content filtering."""
 
 from datetime import timedelta
+from unittest.mock import patch
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -2509,11 +2510,8 @@ def test_valarm_unanchored_recurring_todo_returns_false() -> None:
     )
 
 
-def test_valarm_expansion_limit_guard_raises(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_valarm_expansion_limit_guard_raises() -> None:
     """Runaway alarm repeat expansion raises ExpansionLimitError at MAX_ALARM_INSTANCES."""
-    monkeypatch.setattr(alarm_filter, "MAX_ALARM_INSTANCES", 50)
     runaway_repeat = (
         "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n"
         "BEGIN:VEVENT\r\nUID:dos-alarm\r\n"
@@ -2523,7 +2521,10 @@ def test_valarm_expansion_limit_guard_raises(
         "REPEAT:100000\r\nDURATION:P365D\r\nEND:VALARM\r\n"
         "END:VEVENT\r\nEND:VCALENDAR"
     )
-    with pytest.raises(ExpansionLimitError):
+    with (
+        patch.object(alarm_filter, "MAX_ALARM_INSTANCES", 50),
+        pytest.raises(ExpansionLimitError),
+    ):
         matches_comp_filter(
             runaway_repeat,
             _valarm_filter("VEVENT", "20260715T000000Z", "20260715T000100Z"),
