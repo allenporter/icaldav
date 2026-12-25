@@ -547,9 +547,9 @@ async def test_i_query_003_prop_filter_text_match(bridge: CalDavWireBridge) -> N
     )
 
 
-@pytest.mark.spec_invariant("I-QUERY-003")
-async def test_i_query_003_non_standard_prop_filter(bridge: CalDavWireBridge) -> None:
-    """I-QUERY-003: non-standard X-* prop-filter MUST be rejected with CALDAV:supported-filter (or evaluated per policy)."""
+@pytest.mark.spec_invariant("I-QUERY-016")
+async def test_i_query_016_non_standard_prop_filter(bridge: CalDavWireBridge) -> None:
+    """I-QUERY-016: non-standard X-* prop-filter MUST be rejected with CALDAV:supported-filter (or evaluated per policy)."""
     assert (await bridge.request("MKCALENDAR", "/work/")).status == 201
     assert (
         await bridge.request(
@@ -574,7 +574,7 @@ async def test_i_query_003_non_standard_prop_filter(bridge: CalDavWireBridge) ->
     )
     assert (
         evaluate_raw(
-            "query_calendar_depth_and_filters",
+            "query_non_standard_filter_policy",
             policy=ICALDAV_SERVER_POLICY,
             operation={"kind": "non_standard_filter", "expected_hrefs": []},
             response={
@@ -4591,14 +4591,14 @@ async def test_i_query_012_acl_and_resource_targets(
     ).status == 404
 
 
-@pytest.mark.spec_invariant("I-QUERY-013")
+@pytest.mark.spec_invariant("I-QUERY-013", "I-QUERY-015")
 @pytest.mark.parametrize(
     "report_mode", ["query", "query-leaf", "multiget-coll", "multiget-leaf"]
 )
 async def test_i_query_013_expand_limit_recurrence_and_freebusy(
     bridge: CalDavWireBridge, report_mode: str
 ) -> None:
-    """I-QUERY-013: expand, limit-recurrence-set, limit-freebusy-set, and span/bound errors."""
+    """I-QUERY-013/015: expand, limit-recurrence-set, limit-freebusy-set, and span/bound errors."""
     mkcal_body = (
         b'<?xml version="1.0" encoding="utf-8"?>'
         b'<C:mkcalendar xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">'
@@ -4707,7 +4707,7 @@ async def test_i_query_013_expand_limit_recurrence_and_freebusy(
     )
     assert (
         evaluate_raw(
-            "query_calendar_data_temporal",
+            "query_calendar_data_expand",
             policy=ICALDAV_SERVER_POLICY,
             operation={
                 "kind": "expand",
@@ -4756,7 +4756,7 @@ async def test_i_query_013_expand_limit_recurrence_and_freebusy(
     )
     assert (
         evaluate_raw(
-            "query_calendar_data_temporal",
+            "query_calendar_data_limit_sets",
             policy=ICALDAV_SERVER_POLICY,
             operation={
                 "kind": "limit_recurrence_set",
@@ -4810,7 +4810,7 @@ async def test_i_query_013_expand_limit_recurrence_and_freebusy(
     ]
     assert (
         evaluate_raw(
-            "query_calendar_data_temporal",
+            "query_calendar_data_limit_sets",
             policy=ICALDAV_SERVER_POLICY,
             operation={
                 "kind": "limit_freebusy_set",
@@ -4847,7 +4847,7 @@ async def test_i_query_013_expand_limit_recurrence_and_freebusy(
     )
     assert (
         evaluate_raw(
-            "query_calendar_data_temporal",
+            "query_calendar_data_expand",
             policy=ICALDAV_SERVER_POLICY,
             operation={"kind": "invalid_temporal"},
             response={"status": rep_inv.status},
@@ -4867,7 +4867,7 @@ async def test_i_query_013_expand_limit_recurrence_and_freebusy(
     big_err = extract_dav_error_tag(rep_big.body)
     assert (
         evaluate_raw(
-            "query_calendar_data_temporal",
+            "query_calendar_data_expand",
             policy=ICALDAV_SERVER_POLICY,
             operation={"kind": "expansion_limit"},
             response={
@@ -4904,7 +4904,7 @@ async def test_i_query_013_invalid_temporal_matrix_and_depth_zero(
     )
     assert (
         evaluate_raw(
-            "query_calendar_data_temporal",
+            "query_calendar_data_expand",
             policy=ICALDAV_SERVER_POLICY,
             operation={"kind": "invalid_temporal"},
             response={"status": rep.status},
@@ -4972,7 +4972,7 @@ async def test_i_query_013_floating_cal_tz_request_tz_acl_and_targets(
     )
     assert (
         evaluate_raw(
-            "query_calendar_data_temporal",
+            "query_calendar_data_expand",
             policy=ICALDAV_SERVER_POLICY,
             operation={
                 "kind": "expand",
@@ -5016,7 +5016,7 @@ async def test_i_query_013_floating_cal_tz_request_tz_acl_and_targets(
     )
     assert (
         evaluate_raw(
-            "query_calendar_data_temporal",
+            "query_calendar_data_expand",
             policy=ICALDAV_SERVER_POLICY,
             operation={
                 "kind": "expand",
@@ -5079,11 +5079,11 @@ async def test_i_query_013_floating_cal_tz_request_tz_acl_and_targets(
     ).status == 404
 
 
-@pytest.mark.spec_invariant("I-QUERY-013")
+@pytest.mark.spec_invariant("I-QUERY-013", "I-QUERY-015")
 async def test_i_query_013_vtodo_vjournal_date_dst_cross_tz_and_this_and_future(
     bridge: CalDavWireBridge,
 ) -> None:
-    """I-QUERY-013: VTODO, VJOURNAL, VALUE=DATE, cross-DST, cross-TZ override, moved-in/out/orphan, THISANDFUTURE."""
+    """I-QUERY-013/015: VTODO, VJOURNAL, VALUE=DATE, cross-DST, cross-TZ override, moved-in/out/orphan, THISANDFUTURE."""
     assert (await bridge.request("MKCALENDAR", "/rich/")).status == 201
     vtodo_ics = (
         b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Spec//Todo//EN\r\n"
@@ -5155,7 +5155,7 @@ async def test_i_query_013_vtodo_vjournal_date_dst_cross_tz_and_this_and_future(
     has_vtz, td_items = _extract_expand_summary(td_tree)
     assert (
         evaluate_raw(
-            "query_calendar_data_temporal",
+            "query_calendar_data_expand",
             policy=ICALDAV_SERVER_POLICY,
             operation={
                 "kind": "expand",
@@ -5201,7 +5201,7 @@ async def test_i_query_013_vtodo_vjournal_date_dst_cross_tz_and_this_and_future(
     has_vtz, day_items = _extract_expand_summary(day_tree)
     assert (
         evaluate_raw(
-            "query_calendar_data_temporal",
+            "query_calendar_data_expand",
             policy=ICALDAV_SERVER_POLICY,
             operation={
                 "kind": "expand",
@@ -5241,7 +5241,7 @@ async def test_i_query_013_vtodo_vjournal_date_dst_cross_tz_and_this_and_future(
     )
     assert (
         evaluate_raw(
-            "query_calendar_data_temporal",
+            "query_calendar_data_expand",
             policy=ICALDAV_SERVER_POLICY,
             operation={
                 "kind": "expand",
@@ -5282,7 +5282,7 @@ async def test_i_query_013_vtodo_vjournal_date_dst_cross_tz_and_this_and_future(
     )
     assert (
         evaluate_raw(
-            "query_calendar_data_temporal",
+            "query_calendar_data_expand",
             policy=ICALDAV_SERVER_POLICY,
             operation={
                 "kind": "expand",
@@ -5346,7 +5346,7 @@ async def test_i_query_013_vtodo_vjournal_date_dst_cross_tz_and_this_and_future(
     )
     assert (
         evaluate_raw(
-            "query_calendar_data_temporal",
+            "query_calendar_data_limit_sets",
             policy=ICALDAV_SERVER_POLICY,
             operation={
                 "kind": "limit_recurrence_set",
@@ -5392,7 +5392,7 @@ async def test_i_query_013_vtodo_vjournal_date_dst_cross_tz_and_this_and_future(
     )
     assert (
         evaluate_raw(
-            "query_calendar_data_temporal",
+            "query_calendar_data_limit_sets",
             policy=ICALDAV_SERVER_POLICY,
             operation={
                 "kind": "limit_recurrence_set",
@@ -5445,7 +5445,7 @@ async def test_i_query_013_instance_count_limit_returns_postcondition(
     err = extract_dav_error_tag(rep.body)
     assert (
         evaluate_raw(
-            "query_calendar_data_temporal",
+            "query_calendar_data_expand",
             policy=ICALDAV_SERVER_POLICY,
             operation={"kind": "expansion_limit"},
             response={"status": rep.status, "error_conditions": [err] if err else []},

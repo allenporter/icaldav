@@ -1,0 +1,132 @@
+{
+  "id": "I-QUERY-016",
+  "title": "CALDAV:calendar-query Non-Standard (X-*) Filter Target Policy (\u00a77.7)",
+  "scope": "COLLECTION",
+  "authority": "MUST",
+  "citations": [
+    {
+      "rfc": 4791,
+      "section": "7.7",
+      "line_start": 1953,
+      "line_end": 1957,
+      "quote": "Servers MUST fail with the CALDAV:supported-filter precondition if a calendaring REPORT request uses a CALDAV:comp-filter, CALDAV:prop- filter, or CALDAV:param-filter XML element that makes reference to a non-standard component, property, or parameter name on which the server does not support queries."
+    }
+  ],
+  "statement": "CALDAV:calendar-query targeting non-standard X-* components or properties MUST follow NonStandardFilterSupportMode: rejecting unsupported targets with 403/409 <CALDAV:supported-filter/> under REJECT_UNSUPPORTED, or evaluating them accurately under EVALUATE.",
+  "rationale": "Explicit policy handling of X-* filter targets prevents servers from silently ignoring unknown filters or failing without CALDAV:supported-filter.",
+  "check": "query_non_standard_filter_policy",
+  "positive_examples": [
+    {
+      "name": "non-standard-filter-rejected-under-default-policy",
+      "operation": {
+        "kind": "non_standard_filter",
+        "expected_hrefs": [
+          "/work/ev1.ics"
+        ]
+      },
+      "response": {
+        "status": 403,
+        "body": "<D:error xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\"><C:supported-filter/></D:error>"
+      }
+    },
+    {
+      "name": "non-standard-filter-evaluated-under-evaluate-mode",
+      "policy_modes": {
+        "non_standard_filter_support_mode": "EVALUATE"
+      },
+      "operation": {
+        "kind": "non_standard_filter",
+        "expected_hrefs": [
+          "/work/ev1.ics"
+        ]
+      },
+      "response": {
+        "status": 207,
+        "matched_hrefs": [
+          "/work/ev1.ics"
+        ]
+      }
+    },
+    {
+      "name": "non-standard-filter-rejected-under-reject-unsupported",
+      "policy_modes": {
+        "non_standard_filter_support_mode": "REJECT_UNSUPPORTED"
+      },
+      "operation": {
+        "kind": "non_standard_filter",
+        "expected_hrefs": [
+          "/work/ev1.ics"
+        ]
+      },
+      "response": {
+        "status": 403,
+        "body": "<D:error xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\"><C:supported-filter/></D:error>"
+      }
+    }
+  ],
+  "negative_examples": [
+    {
+      "name": "non-standard-filter-silently-ignored-under-reject-policy",
+      "operation": {
+        "kind": "non_standard_filter",
+        "expected_hrefs": [
+          "/work/ev1.ics"
+        ]
+      },
+      "response": {
+        "status": 207,
+        "matched_hrefs": [
+          "/work/ev1.ics",
+          "/work/ev2.ics"
+        ]
+      }
+    },
+    {
+      "name": "non-standard-filter-403-missing-supported-filter-error",
+      "operation": {
+        "kind": "non_standard_filter",
+        "expected_hrefs": [
+          "/work/ev1.ics"
+        ]
+      },
+      "response": {
+        "status": 403,
+        "body": ""
+      }
+    },
+    {
+      "name": "non-standard-filter-evaluated-rejected-under-reject-unsupported",
+      "policy_modes": {
+        "non_standard_filter_support_mode": "REJECT_UNSUPPORTED"
+      },
+      "operation": {
+        "kind": "non_standard_filter",
+        "expected_hrefs": [
+          "/work/ev1.ics"
+        ]
+      },
+      "response": {
+        "status": 207,
+        "matched_hrefs": [
+          "/work/ev1.ics"
+        ]
+      }
+    },
+    {
+      "name": "non-standard-filter-403-rejected-under-evaluate-mode",
+      "policy_modes": {
+        "non_standard_filter_support_mode": "EVALUATE"
+      },
+      "operation": {
+        "kind": "non_standard_filter",
+        "expected_hrefs": [
+          "/work/ev1.ics"
+        ]
+      },
+      "response": {
+        "status": 403,
+        "body": "<D:error xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\"><C:supported-filter/></D:error>"
+      }
+    }
+  ]
+}
