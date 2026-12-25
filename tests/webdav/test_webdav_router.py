@@ -4,13 +4,7 @@ from __future__ import annotations
 
 import gzip
 import xml.etree.ElementTree as ET
-from collections.abc import (
-    AsyncGenerator,
-    AsyncIterator,
-    Awaitable,
-    Callable,
-    Sequence,
-)
+from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Sequence
 from contextlib import AsyncExitStack
 from pathlib import Path
 
@@ -107,10 +101,11 @@ class _ClosingTrackStore(MemoryWebDavStore):
             await inner.aclose()
 
 
+type _ClientFactory = Callable[[web.Application], Awaitable[TestClient]]
+
+
 @pytest.fixture
-async def aiohttp_client() -> AsyncGenerator[
-    Callable[[web.Application], Awaitable[TestClient]]
-]:
+async def aiohttp_client() -> AsyncGenerator[_ClientFactory]:
     """Local `TestServer`/`TestClient` factory without requiring `pytest-aiohttp`."""
     async with AsyncExitStack() as stack:
 
