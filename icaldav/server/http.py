@@ -13,6 +13,7 @@ from urllib.parse import SplitResult, unquote, urlsplit
 
 from aiohttp import web
 from aiohttp.typedefs import Handler, Middleware
+from multidict import CIMultiDict, MultiMapping
 
 from icaldav.engine.acl import normalized_origin
 from icaldav.store.types import (
@@ -40,7 +41,7 @@ class DavHttpError(Exception):
         body: bytes | None = None,
         content_type: str = "text/plain",
         charset: str = "utf-8",
-        headers: Mapping[str, str] | None = None,
+        headers: Mapping[str, str] | MultiMapping[str] | None = None,
     ) -> None:
         if body is not None and text is not None:
             raise ValueError("Cannot specify both body and text on DavHttpError")
@@ -50,7 +51,9 @@ class DavHttpError(Exception):
         self.body = body
         self.content_type = content_type
         self.charset = charset
-        self.headers: dict[str, str] = dict(headers) if headers else {}
+        self.headers: CIMultiDict[str] = (
+            CIMultiDict(headers) if headers else CIMultiDict()
+        )
 
     @classmethod
     def from_dav_error(
@@ -70,7 +73,7 @@ class DavHttpError(Exception):
 
     def with_header(self, name: str, value: str) -> DavHttpError:
         """Attach `name: value` to this error's response headers and return `self`."""
-        self.headers = {**self.headers, name: value}
+        self.headers[name] = value
         return self
 
     def to_response(self) -> web.Response:
@@ -333,6 +336,36 @@ def has_dot_or_encoded_slash(path: str) -> bool:
         if decoded in (".", "..") or "/" in decoded or "\\" in decoded:
             return True
     return False
+
+
+def parse_collection_segments(raw_path: str) -> list[str] | None:
+    """Validate and decode raw collection path segments before normalization.
+
+    Rejects empty interior segments (`//`), dot-segments (`.`/`..`, raw or
+    percent-encoded), invalid UTF-8 escapes, literal or encoded `/`, `#`, `?`,
+    `%`, control chars, and segments with leading/trailing whitespace.
+    """
+    path_part = raw_path.split("?", 1)[0]
+    if not path_part.startswith("/"):
+        return None
+    if path_part == "/":
+        return []
+    trimmed = path_part[1:-1] if path_part.endswith("/") else path_part[1:]
+    segments: list[str] = []
+    for raw_seg in trimmed.split("/"):
+        try:
+            decoded = unquote(raw_seg, errors="strict")
+        except UnicodeDecodeError:
+            return None
+        if (
+            not decoded
+            or decoded in (".", "..")
+            or decoded != decoded.strip()
+            or any(ch in "/#?%" or ord(ch) < 0x20 or ord(ch) == 0x7F for ch in decoded)
+        ):
+            return None
+        segments.append(decoded)
+    return segments
 
 
 def _validate_absolute_origin(request: web.Request, parsed: SplitResult) -> None:
