@@ -570,3 +570,138 @@ def test_parse_calendar_query_rejects_invalid_timezone_xml(tz_xml: str) -> None:
     ).encode()
     with pytest.raises(ValueError):
         parse_calendar_query(xml_bytes)
+
+
+def test_parse_calendar_data_spec_comp_prop_and_temporal() -> None:
+    """Parse nested comp/prop/novalue/expand/limit-freebusy-set on query and multiget."""
+    xml_bytes = (
+        b'<c:calendar-query xmlns:c="urn:ietf:params:xml:ns:caldav" xmlns:d="DAV:">'
+        b"<d:prop><c:calendar-data>"
+        b'<c:comp name="VCALENDAR">'
+        b'<c:prop name="VERSION"/>'
+        b'<c:comp name="VEVENT">'
+        b'<c:prop name="ATTENDEE" novalue="yes"/>'
+        b'<c:prop name="attendee" novalue="no"/>'
+        b"</c:comp>"
+        b'<c:comp name="VTIMEZONE"/>'
+        b'<c:comp name="VEVENT"><c:prop name="SUMMARY"/></c:comp>'
+        b"</c:comp>"
+        b'<c:expand start="20260101T000000Z" end="20260102T000000Z"/>'
+        b'<c:limit-freebusy-set start="20260101T000000Z" end="20260102T000000Z"/>'
+        b"</c:calendar-data></d:prop>"
+        b'<c:filter><c:comp-filter name="VCALENDAR"/></c:filter>'
+        b"</c:calendar-query>"
+    )
+    parsed = parse_calendar_query(xml_bytes)
+    assert parsed.calendar_data_spec is not None
+    spec = parsed.calendar_data_spec
+    assert spec.comp is not None
+    assert spec.comp.name == "VCALENDAR"
+    vevent = next(c for c in spec.comp.comps if c.name == "VEVENT")
+    assert [(p.name, p.novalue) for p in vevent.props] == [
+        ("ATTENDEE", False),
+        ("SUMMARY", False),
+    ]
+    assert spec.expand is not None and spec.expand.start == "20260101T000000Z"
+    assert spec.limit_freebusy_set is not None
+
+    mg_bytes = (
+        b'<c:calendar-multiget xmlns:c="urn:ietf:params:xml:ns:caldav" xmlns:d="DAV:">'
+        b"<d:prop><c:calendar-data>"
+        b'<c:limit-recurrence-set start="20260101T000000Z" end="20260102T000000Z"/>'
+        b"</c:calendar-data></d:prop>"
+        b"<d:href>/work/a.ics</d:href>"
+        b"</c:calendar-multiget>"
+    )
+    mg = parse_calendar_multiget(mg_bytes)
+    assert mg.calendar_data_spec is not None
+    assert mg.calendar_data_spec.limit_recurrence_set is not None
+
+
+def test_parse_calendar_data_spec_empty_comp_wins_over_duplicate() -> None:
+    """An empty <C:comp name='VEVENT'/> keeps all props/subcomps when merged with a duplicate."""
+    xml_bytes = (
+        b'<c:calendar-multiget xmlns:c="urn:ietf:params:xml:ns:caldav" xmlns:d="DAV:">'
+        b"<d:prop><c:calendar-data>"
+        b'<c:comp name="VCALENDAR">'
+        b'<c:comp name="VEVENT"/>'
+        b'<c:comp name="vevent"><c:prop name="UID"/></c:comp>'
+        b"</c:comp>"
+        b"</c:calendar-data></d:prop>"
+        b"<d:href>/work/a.ics</d:href>"
+        b"</c:calendar-multiget>"
+    )
+    mg = parse_calendar_multiget(xml_bytes)
+    assert mg.calendar_data_spec is not None
+    assert mg.calendar_data_spec.comp is not None
+    assert mg.calendar_data_spec.comp.comps[0].is_empty
+
+
+@pytest.mark.parametrize(
+    "cal_data_inner",
+    [
+        '<c:comp name=""/>',
+        "<c:comp/>",
+        '<c:comp name="VEVENT"><c:allprop/><c:prop name="UID"/></c:comp>',
+        '<c:comp name="VEVENT"><c:allcomp/><c:comp name="VALARM"/></c:comp>',
+        '<c:comp name="VEVENT"><c:prop name="UID" novalue="maybe"/></c:comp>',
+        '<c:comp name="VEVENT"><c:prop name="UID">text</c:prop></c:comp>',
+        '<c:comp name="VEVENT"><c:allprop/><c:allprop/></c:comp>',
+        '<c:comp name="VEVENT"><c:allcomp/><c:allcomp/></c:comp>',
+        '<c:comp name="VEVENT"><c:unknown/></c:comp>',
+        '<c:comp name="VEVENT"/><c:comp name="VTODO"/>',
+        '<c:expand start="20260101T000000Z" end="20260102T000000Z"/>'
+        '<c:limit-recurrence-set start="20260101T000000Z" end="20260102T000000Z"/>',
+        '<c:expand start="20260101T000000Z"/>',
+        '<c:limit-freebusy-set end="20260102T000000Z"/>',
+        '<c:expand start="20260101T000000Z" end="20260102T000000Z">x</c:expand>',
+        "<c:unexpected/>",
+        "stray text",
+    ],
+)
+def test_parse_calendar_data_spec_rejects_invalid_xml(cal_data_inner: str) -> None:
+    """Malformed <CALDAV:calendar-data> child elements/attributes raise ValueError."""
+    xml_bytes = (
+        '<c:calendar-multiget xmlns:c="urn:ietf:params:xml:ns:caldav" xmlns:d="DAV:">'
+        f"<d:prop><c:calendar-data>{cal_data_inner}</c:calendar-data></d:prop>"
+        "<d:href>/work/a.ics</d:href>"
+        "</c:calendar-multiget>"
+    ).encode()
+    with pytest.raises(ValueError):
+        parse_calendar_multiget(xml_bytes)
+
+
+def test_parse_calendar_query_rejects_duplicate_prop_and_calendar_data() -> None:
+    """Duplicate <D:prop> or duplicate <C:calendar-data> elements raise ValueError."""
+    dup_prop = (
+        b'<c:calendar-query xmlns:c="urn:ietf:params:xml:ns:caldav" xmlns:d="DAV:">'
+        b"<d:prop><d:getetag/></d:prop><d:prop><c:calendar-data/></d:prop>"
+        b'<c:filter><c:comp-filter name="VCALENDAR"/></c:filter>'
+        b"</c:calendar-query>"
+    )
+    with pytest.raises(ValueError):
+        parse_calendar_query(dup_prop)
+
+    dup_cd = (
+        b'<c:calendar-multiget xmlns:c="urn:ietf:params:xml:ns:caldav" xmlns:d="DAV:">'
+        b"<d:prop><c:calendar-data/><c:calendar-data/></d:prop>"
+        b"<d:href>/work/a.ics</d:href>"
+        b"</c:calendar-multiget>"
+    )
+    with pytest.raises(ValueError):
+        parse_calendar_multiget(dup_cd)
+
+
+def test_parse_calendar_data_spec_enforces_node_cap() -> None:
+    """Excessive duplicate <C:comp> nodes raise ValueError promptly (no O(N^2) blowup)."""
+    many_comps = "".join(
+        f'<c:comp name="VEVENT"><c:prop name="X-P{i}"/></c:comp>' for i in range(150)
+    )
+    xml_bytes = (
+        '<c:calendar-multiget xmlns:c="urn:ietf:params:xml:ns:caldav" xmlns:d="DAV:">'
+        f'<d:prop><c:calendar-data><c:comp name="VCALENDAR">{many_comps}</c:comp></c:calendar-data></d:prop>'
+        "<d:href>/work/a.ics</d:href>"
+        "</c:calendar-multiget>"
+    ).encode()
+    with pytest.raises(ValueError, match="element count exceeds limit"):
+        parse_calendar_multiget(xml_bytes)

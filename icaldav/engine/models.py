@@ -15,6 +15,7 @@ from enum import Enum, StrEnum
 from typing import Literal
 
 from icaldav.engine.acl import AccessControlEntry, SupportedPrivilege
+from icaldav.engine.calendar_data import CalendarDataSpec
 from icaldav.engine.filter import CompFilter, TimeRange
 from icaldav.engine.validation import extract_calendar_uid
 from icaldav.store.types import LockRecord, PrincipalInfo, PropertyTag, ResourcePath
@@ -237,6 +238,8 @@ class CalendarQuery:
     props: list[PropertyTag] = field(default_factory=list)
     timezone: str | None = None
     """Optional raw iCalendar payload from `<CALDAV:timezone>` (RFC 4791 §9.8)."""
+    calendar_data_spec: CalendarDataSpec | None = None
+    """Optional partial-retrieval directives from `<CALDAV:calendar-data>` (RFC 4791 §9.6)."""
 
 
 @dataclass(frozen=True)
@@ -249,6 +252,8 @@ class CalendarMultigetQuery:
 
     hrefs: list[str]
     props: list[PropertyTag] = field(default_factory=list)
+    calendar_data_spec: CalendarDataSpec | None = None
+    """Optional partial-retrieval directives from `<CALDAV:calendar-data>` (RFC 4791 §9.6)."""
 
 
 @dataclass(frozen=True)

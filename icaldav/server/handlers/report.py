@@ -8,12 +8,17 @@ RFC Reference:
     - RFC 4791 Section 7.10: free-busy-query REPORT.
 """
 
+import asyncio
 from collections.abc import Sequence
-from datetime import tzinfo
+from datetime import UTC, tzinfo
 from urllib.parse import unquote
 
 from aiohttp import web
 
+from icaldav.engine.calendar_data import (
+    CalendarDataSpec,
+    validate_calendar_data_spec,
+)
 from icaldav.engine.filter import (
     MAX_EXPANSION_RANGE,
     ExpansionLimitError,
@@ -42,11 +47,12 @@ from icaldav.engine.reports import (
     build_multiget_resource_result,
     calendar_query_metadata_flags,
     calendar_query_props,
-    evaluate_calendar_multiget,
     evaluate_calendar_query,
     evaluate_free_busy_collections,
     evaluate_free_busy_query,
     evaluate_sync_collection,
+    fetch_multiget_resources,
+    project_multiget_resources,
     resolve_collection_default_tz,
 )
 from icaldav.engine.validation import (
@@ -139,11 +145,23 @@ def _calendar_response(ics_body: str) -> web.Response:
     )
 
 
+def _validate_calendar_data_spec_http(spec: CalendarDataSpec | None) -> None:
+    """Validate partial-retrieval bounds, mapping limit breaches to 507 and bad ranges to 400."""
+    try:
+        validate_calendar_data_spec(spec)
+    except ExpansionLimitError as err:
+        raise DavHttpError.from_dav_error(
+            DAV, "number-of-matches-within-limits", status=507
+        ) from err
+    except ValueError as err:
+        raise DavHttpError(status=400, text=str(err)) from err
+
+
 def _validate_calendar_query_filters(query: CalendarQuery) -> tzinfo | None:
-    """Validate filter tree and optional request timezone, raising DavHttpError on violation."""
+    """Validate filter tree, calendar-data spec, and optional request timezone."""
     try:
         validate_comp_filter(query.comp_filter)
-        return (
+        tz = (
             parse_calendar_timezone(query.timezone)
             if query.timezone is not None
             else None
@@ -162,6 +180,8 @@ def _validate_calendar_query_filters(query: CalendarQuery) -> tzinfo | None:
         raise DavHttpError.from_dav_error(
             CALDAV, _FILTER_ERROR_CONDITIONS[type(err)]
         ) from err
+    _validate_calendar_data_spec_http(query.calendar_data_spec)
+    return tz
 
 
 class ReportHandler:
@@ -735,6 +755,8 @@ class ReportHandler:
                     request, self.ctx, coll, required_privs, require_all=True
                 )
             )
+            if default_tz is None and depth != "0":
+                default_tz = await resolve_collection_default_tz(self.ctx.store, coll)
             resource_targets = await self._snapshot_calendar_query_targets(
                 allowed_resources, requested_props, user_id, owner_href
             )
@@ -768,16 +790,37 @@ class ReportHandler:
             res = await self.ctx.store.get_resource(res_path)
             if res is None:
                 return web.Response(status=404, text="Resource not found")
-
-        resolved = resolve_same_origin_path(request, query.hrefs[0])
-        if resolved is None or unquote(resolved) != target_href:
-            return web.Response(
-                status=400,
-                text="calendar-multiget on a non-collection resource requires a single DAV:href matching the Request-URI",
+            resolved = resolve_same_origin_path(request, query.hrefs[0])
+            if resolved is None or unquote(resolved) != target_href:
+                return web.Response(
+                    status=400,
+                    text="calendar-multiget on a non-collection resource requires a single DAV:href matching the Request-URI",
+                )
+            _validate_calendar_data_spec_http(query.calendar_data_spec)
+            default_tz = (
+                await resolve_collection_default_tz(
+                    self.ctx.store, res_path.collection_path
+                )
+                if query.calendar_data_spec is not None
+                and query.calendar_data_spec.needs_timezone
+                else None
             )
-        return xml_response(
-            build_report_response(build_multiget_resource_result(res, query.props))
-        )
+
+        try:
+            result = (
+                await asyncio.to_thread(
+                    build_multiget_resource_result,
+                    res,
+                    query.props,
+                    calendar_data_spec=query.calendar_data_spec,
+                    default_tz=default_tz or UTC,
+                )
+                if query.calendar_data_spec is not None
+                else build_multiget_resource_result(res, query.props)
+            )
+        except ExpansionLimitError:
+            return _expansion_limit_response()
+        return xml_response(build_report_response(result))
 
     async def _allowed_multiget_hrefs(
         self, request: web.Request, hrefs: list[str]
@@ -812,9 +855,24 @@ class ReportHandler:
                 request, collection_id, allow_ordinary=False
             ):
                 return err
-
+            _validate_calendar_data_spec_http(query.calendar_data_spec)
             allowed_hrefs = await self._allowed_multiget_hrefs(request, query.hrefs)
-            result = await evaluate_calendar_multiget(
-                self.ctx.store, query, coll, allowed_hrefs=allowed_hrefs
+            found, missing = await fetch_multiget_resources(
+                self.ctx.store, query.hrefs, coll, allowed_hrefs=allowed_hrefs
             )
+            default_tz = (
+                await resolve_collection_default_tz(self.ctx.store, coll)
+                if query.calendar_data_spec is not None
+                and query.calendar_data_spec.needs_timezone
+                and coll is not None
+                else UTC
+            )
+
+        # Apply partial retrieval outside the read transaction so expansion runs unlocked.
+        try:
+            result = await project_multiget_resources(
+                found, missing, query, default_tz=default_tz
+            )
+        except ExpansionLimitError:
+            return _expansion_limit_response()
         return xml_response(build_report_response(result))

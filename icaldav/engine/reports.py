@@ -11,6 +11,12 @@ import asyncio
 from collections.abc import Collection, Mapping, Sequence
 from datetime import UTC, tzinfo
 
+from icaldav.engine.calendar_data import (
+    CalendarDataSpec,
+    ExpansionBudget,
+    apply_calendar_data_spec,
+    validate_calendar_data_spec,
+)
 from icaldav.engine.filter import (
     MAX_EXPANSION_RANGE,
     CompFilter,
@@ -131,6 +137,31 @@ def _match_calendar_resources(
     ]
 
 
+def _project_ics_batch(
+    ics_items: Sequence[str],
+    spec: CalendarDataSpec,
+    default_tz: tzinfo,
+) -> list[str]:
+    """Apply `spec` to `ics_items` synchronously sharing one expansion instance budget."""
+    budget = ExpansionBudget()
+    return [
+        apply_calendar_data_spec(ics_data, spec, default_tz=default_tz, budget=budget)
+        for ics_data in ics_items
+    ]
+
+
+async def _project_query_data(
+    matched: Sequence[CalendarResource],
+    spec: CalendarDataSpec | None,
+    resolved_tz: tzinfo,
+) -> list[str]:
+    if spec is not None and not spec.is_empty:
+        return await asyncio.to_thread(
+            _project_ics_batch, [res.ics_data for res in matched], spec, resolved_tz
+        )
+    return [res.ics_data for res in matched]
+
+
 async def evaluate_calendar_query(
     store: LocalStore,
     principal_store: PrincipalStore,
@@ -151,6 +182,7 @@ async def evaluate_calendar_query(
     resource's `href` and is used authoritatively without extra store metadata reads.
     """
     validate_comp_filter(query.comp_filter)
+    validate_calendar_data_spec(query.calendar_data_spec)
     # Validate request-scoped <CALDAV:timezone> before the Depth: 0 early return (§7.8).
     resolved_tz = (
         default_tz
@@ -202,8 +234,13 @@ async def evaluate_calendar_query(
         ) = await resolve_caller_principal_and_groups(principal_store, user_id)
         if not caller_known:
             raise PermissionError(f"Unknown principal: {user_id!r}")
+    projected_data = (
+        await _project_query_data(matched, query.calendar_data_spec, resolved_tz)
+        if include_data
+        else None
+    )
     responses = []
-    for res in matched:
+    for idx, res in enumerate(matched):
         target = (
             resource_targets[res.href]
             if resource_targets is not None
@@ -221,7 +258,9 @@ async def evaluate_calendar_query(
         # Omit CALDAV:calendar-data from PROPERTY_SPECS to avoid allprop/propname exposure;
         # override here so dead properties cannot shadow it in calendar-query.
         overrides: dict[PropertyTag, PropertyValue] | None = (
-            {_CALENDAR_DATA_TAG: res.ics_data} if include_data else None
+            {_CALENDAR_DATA_TAG: projected_data[idx]}
+            if projected_data is not None
+            else None
         )
         responses.append(
             evaluate_resource_properties(target, requested_props, overrides=overrides)
@@ -297,34 +336,79 @@ def _multiget_projection(props: Sequence[PropertyTag]) -> tuple[bool, bool]:
 def build_multiget_resource_result(
     resource: CalendarResource,
     props: Sequence[PropertyTag],
+    *,
+    calendar_data_spec: CalendarDataSpec | None = None,
+    default_tz: tzinfo = UTC,
 ) -> ReportMultiStatus:
     """Build a single-resource calendar-multiget result without re-parsing its path."""
+    validate_calendar_data_spec(calendar_data_spec)
     include_etag, include_data = _multiget_projection(props)
+    ics_data = (
+        apply_calendar_data_spec(
+            resource.ics_data, calendar_data_spec, default_tz=default_tz
+        )
+        if include_data
+        else None
+    )
     return ReportMultiStatus(
         responses=[
             ReportResource(
                 href=resource.href,
                 etag=resource.etag,
-                ics_data=resource.ics_data if include_data else None,
+                ics_data=ics_data,
             )
         ],
         include_etag=include_etag,
     )
 
 
-async def evaluate_calendar_multiget(
-    store: LocalStore,
+async def project_multiget_resources(
+    found_resources: Sequence[CalendarResource],
+    missing_hrefs: Sequence[str],
     query: CalendarMultigetQuery,
-    collection: CollectionPath | None = None,
+    *,
+    default_tz: tzinfo = UTC,
+) -> ReportMultiStatus:
+    """Project already-fetched multiget resources with optional partial retrieval."""
+    validate_calendar_data_spec(query.calendar_data_spec)
+    include_etag, include_data = _multiget_projection(query.props)
+    spec = query.calendar_data_spec
+    if include_data and spec is not None and not spec.is_empty and found_resources:
+        projected = await asyncio.to_thread(
+            _project_ics_batch,
+            [r.ics_data for r in found_resources],
+            spec,
+            default_tz,
+        )
+        found = [
+            ReportResource(href=r.href, etag=r.etag, ics_data=ics)
+            for r, ics in zip(found_resources, projected, strict=True)
+        ]
+    else:
+        found = [
+            ReportResource(
+                href=r.href,
+                etag=r.etag,
+                ics_data=r.ics_data if include_data else None,
+            )
+            for r in found_resources
+        ]
+    return ReportMultiStatus(
+        responses=found, missing_hrefs=list(missing_hrefs), include_etag=include_etag
+    )
+
+
+async def fetch_multiget_resources(
+    store: LocalStore,
+    hrefs: Sequence[str],
+    collection: CollectionPath | None,
     *,
     allowed_hrefs: Collection[str] | None = None,
-) -> ReportMultiStatus:
-    """Resolve specific resource paths for calendar-multiget."""
-    include_etag, include_data = _multiget_projection(query.props)
-
-    found: list[ReportResource] = []
+) -> tuple[list[CalendarResource], list[str]]:
+    """Fetch authorized calendar resources matching `hrefs` scoped to `collection`."""
+    found_resources: list[CalendarResource] = []
     missing: list[str] = []
-    for href in query.hrefs:
+    for href in hrefs:
         try:
             res_path = ResourcePath.parse(href)
         except ValueError:
@@ -338,16 +422,37 @@ async def evaluate_calendar_multiget(
             continue
         resource = await store.get_resource(res_path)
         if resource:
-            found.append(
-                ReportResource(
-                    href=resource.href,
-                    etag=resource.etag,
-                    ics_data=resource.ics_data if include_data else None,
-                )
-            )
+            found_resources.append(resource)
         else:
             missing.append(href)
+    return found_resources, missing
 
-    return ReportMultiStatus(
-        responses=found, missing_hrefs=missing, include_etag=include_etag
+
+async def evaluate_calendar_multiget(
+    store: LocalStore,
+    query: CalendarMultigetQuery,
+    collection: CollectionPath | None = None,
+    *,
+    allowed_hrefs: Collection[str] | None = None,
+    default_tz: tzinfo | None = None,
+) -> ReportMultiStatus:
+    """Resolve specific resource paths for calendar-multiget."""
+    validate_calendar_data_spec(query.calendar_data_spec)
+    _, include_data = _multiget_projection(query.props)
+    spec = query.calendar_data_spec
+    needs_tz = include_data and spec is not None and spec.needs_timezone
+    resolved_tz = (
+        default_tz
+        if default_tz is not None
+        else (
+            await resolve_collection_default_tz(store, collection)
+            if needs_tz and collection is not None
+            else UTC
+        )
+    )
+    found_resources, missing = await fetch_multiget_resources(
+        store, query.hrefs, collection, allowed_hrefs=allowed_hrefs
+    )
+    return await project_multiget_resources(
+        found_resources, missing, query, default_tz=resolved_tz
     )

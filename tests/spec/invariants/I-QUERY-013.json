@@ -1,0 +1,739 @@
+{
+  "id": "I-QUERY-013",
+  "title": "CALDAV:expand, CALDAV:limit-recurrence-set, and CALDAV:limit-freebusy-set Semantics and Bounds",
+  "scope": "COLLECTION",
+  "authority": "MUST",
+  "citations": [
+    {
+      "rfc": 4791,
+      "section": "7.8",
+      "line_start": 2081,
+      "line_end": 2085,
+      "quote": "(DAV:number-of-matches-within-limits): The number of matching\ncalendar object resources must fall within server-specific,\npredefined limits.  For example, this condition might be triggered\nif a search specification would cause the return of an extremely\nlarge number of responses."
+    },
+    {
+      "rfc": 4791,
+      "section": "9.6",
+      "line_start": 4446,
+      "line_end": 4448,
+      "quote": "<!ELEMENT calendar-data (comp?,\n                         (expand | limit-recurrence-set)?,\n                         limit-freebusy-set?)>"
+    },
+    {
+      "rfc": 4791,
+      "section": "9.6.5",
+      "line_start": 4602,
+      "line_end": 4620,
+      "quote": "The \"start\" attribute specifies the inclusive start of the time\nrange, and the \"end\" attribute specifies the non-inclusive end of\nthe time range.  Both attributes are specified as date with UTC\ntime value.  The value of the \"end\" attribute MUST be greater than\nthe value of the \"start\" attribute.\n\nThe server MUST use the same logic as defined for CALDAV:time-\nrange to determine if a recurrence instance intersects the\nspecified time range.\n\nRecurring components, other than the initial instance, MUST\ninclude a RECURRENCE-ID property indicating which instance they\nrefer to.\n\nThe returned calendar components MUST NOT use recurrence\nproperties (i.e., EXDATE, EXRULE, RDATE, and RRULE) and MUST NOT\nhave reference to or include VTIMEZONE components.  Date and local\ntime with reference to time zone information MUST be converted\ninto date with UTC time."
+    },
+    {
+      "rfc": 4791,
+      "section": "9.6.6",
+      "line_start": 4655,
+      "line_end": 4676,
+      "quote": "times -- the ones that would have been used if the instance were\nnot overridden -- overlap the time range.\n\nThe \"start\" attribute specifies the inclusive start of the time\nrange, and the \"end\" attribute specifies the non-inclusive end of\nthe time range.  Both attributes are specified as date with UTC\ntime value.  The value of the \"end\" attribute MUST be greater than\nthe value of the \"start\" attribute.\n\nThe server MUST use the same logic as defined for CALDAV:time-\nrange to determine if the current or original scheduled time of an\n\"overridden\" recurrence instance intersects the specified time\nrange.\n\nOverridden components that have a RANGE parameter on their\nRECURRENCE-ID property may specify one or more instances in the\nrecurrence set, and some of those instances may fall within the\nspecified time range or may have originally fallen within the\nspecified time range prior to being overridden.  If that is the\ncase, the overridden component MUST be included in the results, as\nit has a direct impact on the interpretation of instances within\nthe specified time range."
+    },
+    {
+      "rfc": 4791,
+      "section": "9.6.7",
+      "line_start": 4696,
+      "line_end": 4702,
+      "quote": "Description:  The CALDAV:limit-freebusy-set XML element specifies\nthat for a given calendaring REPORT request, the server MUST only\nreturn the FREEBUSY property values of a VFREEBUSY component that\nintersects a specified time range.\n\nThe \"start\" attribute specifies the inclusive start of the time\nrange, and the \"end\" attribute specifies the non-inclusive end of"
+    },
+    {
+      "rfc": 4791,
+      "section": "9.6.7",
+      "line_start": 4711,
+      "line_end": 4717,
+      "quote": "the time range.  Both attributes are specified as \"date with UTC\ntime\" value.  The value of the \"end\" attribute MUST be greater\nthan the value of the \"start\" attribute.\n\nThe server MUST use the same logic as defined for CALDAV:time-\nrange to determine if a FREEBUSY property value intersects the\nspecified time range."
+    },
+    {
+      "rfc": 4791,
+      "section": "11",
+      "line_start": 5303,
+      "line_end": 5310,
+      "quote": "Servers MUST take adequate precautions to ensure that malicious\nclients cannot consume excessive server resources (CPU, memory, disk,\netc.) through carefully crafted reports.  For example, a client could\nupload an event with a recurrence rule that specifies a recurring\nevent occurring every second for the next 100 years, which would\nresult in approximately 3 x 10^9 instances!  A report that asks for\nrecurrences to be expanded over that range would likely constitute a\ndenial-of-service attack on the server."
+    }
+  ],
+  "statement": "Within <CALDAV:calendar-data> in calendar-query and calendar-multiget REPORTs: (1) <CALDAV:expand> MUST emit one component per recurrence instance intersecting [start, end) using RFC 4791 §9.9 overlap rules, MUST omit VTIMEZONE components, EXDATE, EXRULE, RDATE, RRULE, TZID parameters, and RANGE parameters, MUST convert date and zoned date-time values to valid UTC DATE-TIME values (without lingering VALUE=DATE), MUST include RECURRENCE-ID on non-initial recurring instances (initial recurring instances MAY include or omit it), and MUST NOT add RECURRENCE-ID to non-recurring components; (2) <CALDAV:limit-recurrence-set> MUST retain master components and (order-independently) exactly those overridden components whose current time, original time, or RANGE=THISANDFUTURE series overlaps [start, end); (3) <CALDAV:limit-freebusy-set> MUST retain only intersecting FREEBUSY period values while omitting empty FREEBUSY lines and leaving non-FREEBUSY properties intact; (4) missing/non-UTC/reversed bounds or combining expand with limit-recurrence-set MUST fail with 400 Bad Request, while excessive expansion spans or instance counts MUST fail with 403, 409, or 507 carrying <DAV:number-of-matches-within-limits/>.",
+  "rationale": "Thin clients rely on server-side expansion, bounded override sets, and pruned free-busy periods to render schedules accurately without full recurrence engines or runaway resource usage.",
+  "check": "query_calendar_data_temporal",
+  "positive_examples": [
+    {
+      "name": "expand-recurring-with-override-in-utc-order-independent",
+      "operation": {
+        "kind": "expand",
+        "expected_instances": [
+          {
+            "comp": "VEVENT",
+            "dtstart": "20060103T170000Z",
+            "summary": "Event #2",
+            "recurrence_id": "20060103T170000Z",
+            "is_initial": false,
+            "is_recurring": true
+          },
+          {
+            "comp": "VEVENT",
+            "dtstart": "20060104T190000Z",
+            "summary": "Event #2 bis",
+            "recurrence_id": "20060104T170000Z",
+            "is_initial": false,
+            "is_recurring": true
+          }
+        ]
+      },
+      "response": {
+        "status": 207,
+        "has_vtimezone": false,
+        "components": [
+          {
+            "comp": "VEVENT",
+            "dtstart": "20060104T190000Z",
+            "summary": "Event #2 bis",
+            "recurrence_id": "20060104T170000Z",
+            "temporal_values": ["20060104T190000Z", "20060104T170000Z"],
+            "forbidden_props": [],
+            "has_tzid_param": false,
+            "has_range_param": false,
+            "has_value_date_param": false
+          },
+          {
+            "comp": "VEVENT",
+            "dtstart": "20060103T170000Z",
+            "summary": "Event #2",
+            "recurrence_id": "20060103T170000Z",
+            "temporal_values": ["20060103T170000Z", "20060103T170000Z"],
+            "forbidden_props": [],
+            "has_tzid_param": false,
+            "has_range_param": false,
+            "has_value_date_param": false
+          }
+        ]
+      }
+    },
+    {
+      "name": "expand-initial-instance-may-omit-recurrence-id",
+      "operation": {
+        "kind": "expand",
+        "expected_instances": [
+          {
+            "comp": "VEVENT",
+            "dtstart": "20060102T170000Z",
+            "summary": "Series",
+            "recurrence_id": "20060102T170000Z",
+            "is_initial": true,
+            "is_recurring": true
+          }
+        ]
+      },
+      "response": {
+        "status": 207,
+        "has_vtimezone": false,
+        "components": [
+          {
+            "comp": "VEVENT",
+            "dtstart": "20060102T170000Z",
+            "summary": "Series",
+            "recurrence_id": null,
+            "temporal_values": ["20060102T170000Z"],
+            "forbidden_props": [],
+            "has_tzid_param": false,
+            "has_range_param": false,
+            "has_value_date_param": false
+          }
+        ]
+      }
+    },
+    {
+      "name": "expand-non-recurring-omits-recurrence-id",
+      "operation": {
+        "kind": "expand",
+        "expected_instances": [
+          {
+            "comp": "VEVENT",
+            "dtstart": "20060104T150000Z",
+            "summary": "Solo",
+            "recurrence_id": null,
+            "is_initial": true,
+            "is_recurring": false
+          }
+        ]
+      },
+      "response": {
+        "status": 207,
+        "has_vtimezone": false,
+        "components": [
+          {
+            "comp": "VEVENT",
+            "dtstart": "20060104T150000Z",
+            "summary": "Solo",
+            "recurrence_id": null,
+            "temporal_values": ["20060104T150000Z"],
+            "forbidden_props": [],
+            "has_tzid_param": false,
+            "has_range_param": false,
+            "has_value_date_param": false
+          }
+        ]
+      }
+    },
+    {
+      "name": "limit-recurrence-set-keeps-master-and-impacting-override",
+      "operation": {
+        "kind": "limit_recurrence_set",
+        "expect_vtimezone": true,
+        "expected_masters": ["Event #2"],
+        "expected_overrides": [
+          {"comp": "VEVENT", "recurrence_id": "20060104T120000", "summary": "Event #2 bis"}
+        ]
+      },
+      "response": {
+        "status": 207,
+        "has_vtimezone": true,
+        "masters": ["Event #2"],
+        "overrides": [
+          {"comp": "VEVENT", "recurrence_id": "20060104T120000", "summary": "Event #2 bis"}
+        ]
+      }
+    },
+    {
+      "name": "limit-freebusy-set-keeps-only-overlapping-periods",
+      "operation": {
+        "kind": "limit_freebusy_set",
+        "expected_other_props": [["DTSTART", "20060101T100000Z"], ["DTEND", "20060108T100000Z"]],
+        "expected_freebusy": [
+          ["BUSY-TENTATIVE", ["20060102T100000Z/20060102T120000Z"]]
+        ]
+      },
+      "response": {
+        "status": 207,
+        "other_props": [["DTSTART", "20060101T100000Z"], ["DTEND", "20060108T100000Z"]],
+        "freebusy": [
+          ["BUSY-TENTATIVE", ["20060102T100000Z/20060102T120000Z"]]
+        ]
+      }
+    },
+    {
+      "name": "invalid-temporal-bounds-returns-400",
+      "operation": {
+        "kind": "invalid_temporal"
+      },
+      "response": {
+        "status": 400
+      }
+    },
+    {
+      "name": "expansion-limit-returns-507",
+      "operation": {
+        "kind": "expansion_limit"
+      },
+      "response": {
+        "status": 507,
+        "error_conditions": ["{DAV:}number-of-matches-within-limits"]
+      }
+    },
+    {
+      "name": "expansion-limit-returns-403-with-postcondition",
+      "operation": {
+        "kind": "expansion_limit"
+      },
+      "response": {
+        "status": 403,
+        "error_conditions": ["{DAV:}number-of-matches-within-limits"]
+      }
+    },
+    {
+      "name": "expansion-limit-returns-409-with-postcondition",
+      "operation": {
+        "kind": "expansion_limit"
+      },
+      "response": {
+        "status": 409,
+        "error_conditions": ["{DAV:}number-of-matches-within-limits"]
+      }
+    }
+  ],
+  "negative_examples": [
+    {
+      "name": "expand-retains-vtimezone",
+      "operation": {
+        "kind": "expand",
+        "expected_instances": [
+          {
+            "comp": "VEVENT",
+            "dtstart": "20060103T170000Z",
+            "summary": "Event #2",
+            "recurrence_id": "20060103T170000Z",
+            "is_initial": false,
+            "is_recurring": true
+          }
+        ]
+      },
+      "response": {
+        "status": 207,
+        "has_vtimezone": true,
+        "components": [
+          {
+            "comp": "VEVENT",
+            "dtstart": "20060103T170000Z",
+            "summary": "Event #2",
+            "recurrence_id": "20060103T170000Z",
+            "temporal_values": ["20060103T170000Z", "20060103T170000Z"],
+            "forbidden_props": [],
+            "has_tzid_param": false,
+            "has_range_param": false,
+            "has_value_date_param": false
+          }
+        ]
+      }
+    },
+    {
+      "name": "expand-retains-exdate-rdate-exrule-or-rrule",
+      "operation": {
+        "kind": "expand",
+        "expected_instances": [
+          {
+            "comp": "VEVENT",
+            "dtstart": "20060103T170000Z",
+            "summary": "Event #2",
+            "recurrence_id": "20060103T170000Z",
+            "is_initial": false,
+            "is_recurring": true
+          }
+        ]
+      },
+      "response": {
+        "status": 207,
+        "has_vtimezone": false,
+        "components": [
+          {
+            "comp": "VEVENT",
+            "dtstart": "20060103T170000Z",
+            "summary": "Event #2",
+            "recurrence_id": "20060103T170000Z",
+            "temporal_values": ["20060103T170000Z", "20060103T170000Z"],
+            "forbidden_props": ["EXDATE", "EXRULE", "RDATE", "RRULE"],
+            "has_tzid_param": false,
+            "has_range_param": false,
+            "has_value_date_param": false
+          }
+        ]
+      }
+    },
+    {
+      "name": "expand-leaves-tzid-on-utc-value",
+      "operation": {
+        "kind": "expand",
+        "expected_instances": [
+          {
+            "comp": "VEVENT",
+            "dtstart": "20060103T170000Z",
+            "summary": "Event #2",
+            "recurrence_id": "20060103T170000Z",
+            "is_initial": false,
+            "is_recurring": true
+          }
+        ]
+      },
+      "response": {
+        "status": 207,
+        "has_vtimezone": false,
+        "components": [
+          {
+            "comp": "VEVENT",
+            "dtstart": "20060103T170000Z",
+            "summary": "Event #2",
+            "recurrence_id": "20060103T170000Z",
+            "temporal_values": ["20060103T170000Z", "20060103T170000Z"],
+            "forbidden_props": [],
+            "has_tzid_param": true,
+            "has_range_param": false,
+            "has_value_date_param": false
+          }
+        ]
+      }
+    },
+    {
+      "name": "expand-leaves-non-utc-or-value-date",
+      "operation": {
+        "kind": "expand",
+        "expected_instances": [
+          {
+            "comp": "VEVENT",
+            "dtstart": "20060103T000000Z",
+            "summary": "AllDay",
+            "recurrence_id": "20060103T000000Z",
+            "is_initial": false,
+            "is_recurring": true
+          }
+        ]
+      },
+      "response": {
+        "status": 207,
+        "has_vtimezone": false,
+        "components": [
+          {
+            "comp": "VEVENT",
+            "dtstart": "20060103T000000Z",
+            "summary": "AllDay",
+            "recurrence_id": "20060103T000000Z",
+            "temporal_values": ["20060103"],
+            "forbidden_props": [],
+            "has_tzid_param": false,
+            "has_range_param": false,
+            "has_value_date_param": true
+          }
+        ]
+      }
+    },
+    {
+      "name": "expand-emits-invalid-calendar-date-utc-token",
+      "operation": {
+        "kind": "expand",
+        "expected_instances": [
+          {
+            "comp": "VEVENT",
+            "dtstart": "99999999T999999Z",
+            "summary": "Bad",
+            "recurrence_id": null,
+            "is_initial": true,
+            "is_recurring": false
+          }
+        ]
+      },
+      "response": {
+        "status": 207,
+        "has_vtimezone": false,
+        "components": [
+          {
+            "comp": "VEVENT",
+            "dtstart": "99999999T999999Z",
+            "summary": "Bad",
+            "recurrence_id": null,
+            "temporal_values": ["99999999T999999Z"],
+            "forbidden_props": [],
+            "has_tzid_param": false,
+            "has_range_param": false,
+            "has_value_date_param": false
+          }
+        ]
+      }
+    },
+    {
+      "name": "expand-returns-extra-out-of-range-instance",
+      "operation": {
+        "kind": "expand",
+        "expected_instances": [
+          {
+            "comp": "VEVENT",
+            "dtstart": "20060103T170000Z",
+            "summary": "Event #2",
+            "recurrence_id": "20060103T170000Z",
+            "is_initial": false,
+            "is_recurring": true
+          }
+        ]
+      },
+      "response": {
+        "status": 207,
+        "has_vtimezone": false,
+        "components": [
+          {
+            "comp": "VEVENT",
+            "dtstart": "20060103T170000Z",
+            "summary": "Event #2",
+            "recurrence_id": "20060103T170000Z",
+            "temporal_values": ["20060103T170000Z", "20060103T170000Z"],
+            "forbidden_props": [],
+            "has_tzid_param": false,
+            "has_range_param": false,
+            "has_value_date_param": false
+          },
+          {
+            "comp": "VEVENT",
+            "dtstart": "20060106T170000Z",
+            "summary": "OutOfRange",
+            "recurrence_id": "20060106T170000Z",
+            "temporal_values": ["20060106T170000Z", "20060106T170000Z"],
+            "forbidden_props": [],
+            "has_tzid_param": false,
+            "has_range_param": false,
+            "has_value_date_param": false
+          }
+        ]
+      }
+    },
+    {
+      "name": "expand-missing-recurrence-id-on-non-initial-instance",
+      "operation": {
+        "kind": "expand",
+        "expected_instances": [
+          {
+            "comp": "VEVENT",
+            "dtstart": "20060103T170000Z",
+            "summary": "Event #2",
+            "recurrence_id": "20060103T170000Z",
+            "is_initial": false,
+            "is_recurring": true
+          }
+        ]
+      },
+      "response": {
+        "status": 207,
+        "has_vtimezone": false,
+        "components": [
+          {
+            "comp": "VEVENT",
+            "dtstart": "20060103T170000Z",
+            "summary": "Event #2",
+            "recurrence_id": null,
+            "temporal_values": ["20060103T170000Z"],
+            "forbidden_props": [],
+            "has_tzid_param": false,
+            "has_range_param": false,
+            "has_value_date_param": false
+          }
+        ]
+      }
+    },
+    {
+      "name": "expand-wrong-recurrence-id-on-initial-instance",
+      "operation": {
+        "kind": "expand",
+        "expected_instances": [
+          {
+            "comp": "VEVENT",
+            "dtstart": "20060102T170000Z",
+            "summary": "Series",
+            "recurrence_id": "20060102T170000Z",
+            "is_initial": true,
+            "is_recurring": true
+          }
+        ]
+      },
+      "response": {
+        "status": 207,
+        "has_vtimezone": false,
+        "components": [
+          {
+            "comp": "VEVENT",
+            "dtstart": "20060102T170000Z",
+            "summary": "Series",
+            "recurrence_id": "20060103T170000Z",
+            "temporal_values": ["20060102T170000Z", "20060103T170000Z"],
+            "forbidden_props": [],
+            "has_tzid_param": false,
+            "has_range_param": false,
+            "has_value_date_param": false
+          }
+        ]
+      }
+    },
+    {
+      "name": "expand-retains-range-param-on-recurrence-id",
+      "operation": {
+        "kind": "expand",
+        "expected_instances": [
+          {
+            "comp": "VEVENT",
+            "dtstart": "20060103T170000Z",
+            "summary": "Shifted",
+            "recurrence_id": "20060103T150000Z",
+            "is_initial": false,
+            "is_recurring": true
+          }
+        ]
+      },
+      "response": {
+        "status": 207,
+        "has_vtimezone": false,
+        "components": [
+          {
+            "comp": "VEVENT",
+            "dtstart": "20060103T170000Z",
+            "summary": "Shifted",
+            "recurrence_id": "20060103T150000Z",
+            "temporal_values": ["20060103T170000Z", "20060103T150000Z"],
+            "forbidden_props": [],
+            "has_tzid_param": false,
+            "has_range_param": true,
+            "has_value_date_param": false
+          }
+        ]
+      }
+    },
+    {
+      "name": "expand-adds-recurrence-id-to-non-recurring",
+      "operation": {
+        "kind": "expand",
+        "expected_instances": [
+          {
+            "comp": "VEVENT",
+            "dtstart": "20060104T150000Z",
+            "summary": "Solo",
+            "recurrence_id": null,
+            "is_initial": true,
+            "is_recurring": false
+          }
+        ]
+      },
+      "response": {
+        "status": 207,
+        "has_vtimezone": false,
+        "components": [
+          {
+            "comp": "VEVENT",
+            "dtstart": "20060104T150000Z",
+            "summary": "Solo",
+            "recurrence_id": "20060104T150000Z",
+            "temporal_values": ["20060104T150000Z", "20060104T150000Z"],
+            "forbidden_props": [],
+            "has_tzid_param": false,
+            "has_range_param": false,
+            "has_value_date_param": false
+          }
+        ]
+      }
+    },
+    {
+      "name": "limit-recurrence-set-includes-unrelated-override",
+      "operation": {
+        "kind": "limit_recurrence_set",
+        "expect_vtimezone": true,
+        "expected_masters": ["Event #2"],
+        "expected_overrides": [
+          {"comp": "VEVENT", "recurrence_id": "20060104T120000", "summary": "Event #2 bis"}
+        ]
+      },
+      "response": {
+        "status": 207,
+        "has_vtimezone": true,
+        "masters": ["Event #2"],
+        "overrides": [
+          {"comp": "VEVENT", "recurrence_id": "20060104T120000", "summary": "Event #2 bis"},
+          {"comp": "VEVENT", "recurrence_id": "20060106T120000", "summary": "Event #2 bis bis"}
+        ]
+      }
+    },
+    {
+      "name": "limit-recurrence-set-drops-impacting-override",
+      "operation": {
+        "kind": "limit_recurrence_set",
+        "expect_vtimezone": true,
+        "expected_masters": ["Event #2"],
+        "expected_overrides": [
+          {"comp": "VEVENT", "recurrence_id": "20060104T120000", "summary": "Event #2 bis"}
+        ]
+      },
+      "response": {
+        "status": 207,
+        "has_vtimezone": true,
+        "masters": ["Event #2"],
+        "overrides": []
+      }
+    },
+    {
+      "name": "limit-recurrence-set-drops-vtimezone",
+      "operation": {
+        "kind": "limit_recurrence_set",
+        "expect_vtimezone": true,
+        "expected_masters": ["Event #2"],
+        "expected_overrides": []
+      },
+      "response": {
+        "status": 207,
+        "has_vtimezone": false,
+        "masters": ["Event #2"],
+        "overrides": []
+      }
+    },
+    {
+      "name": "limit-recurrence-set-drops-master",
+      "operation": {
+        "kind": "limit_recurrence_set",
+        "expect_vtimezone": true,
+        "expected_masters": ["Event #2"],
+        "expected_overrides": []
+      },
+      "response": {
+        "status": 207,
+        "has_vtimezone": true,
+        "masters": [],
+        "overrides": []
+      }
+    },
+    {
+      "name": "limit-freebusy-set-emits-empty-freebusy-line",
+      "operation": {
+        "kind": "limit_freebusy_set",
+        "expected_other_props": [],
+        "expected_freebusy": []
+      },
+      "response": {
+        "status": 207,
+        "other_props": [],
+        "freebusy": [
+          ["BUSY", []]
+        ]
+      }
+    },
+    {
+      "name": "limit-freebusy-set-alters-non-freebusy-props",
+      "operation": {
+        "kind": "limit_freebusy_set",
+        "expected_other_props": [["DTSTART", "20060101T100000Z"], ["DTEND", "20060108T100000Z"]],
+        "expected_freebusy": []
+      },
+      "response": {
+        "status": 207,
+        "other_props": [["DTSTART", "20060102T000000Z"]],
+        "freebusy": []
+      }
+    },
+    {
+      "name": "limit-freebusy-set-keeps-out-of-range-period",
+      "operation": {
+        "kind": "limit_freebusy_set",
+        "expected_other_props": [],
+        "expected_freebusy": [
+          ["BUSY", ["20060102T100000Z/20060102T120000Z"]]
+        ]
+      },
+      "response": {
+        "status": 207,
+        "other_props": [],
+        "freebusy": [
+          ["BUSY", ["20060101T100000Z/20060101T120000Z", "20060102T100000Z/20060102T120000Z"]]
+        ]
+      }
+    },
+    {
+      "name": "invalid-temporal-bounds-returns-207",
+      "operation": {
+        "kind": "invalid_temporal"
+      },
+      "response": {
+        "status": 207
+      }
+    },
+    {
+      "name": "expansion-limit-wrong-status-400",
+      "operation": {
+        "kind": "expansion_limit"
+      },
+      "response": {
+        "status": 400,
+        "error_conditions": []
+      }
+    },
+    {
+      "name": "expansion-limit-507-missing-postcondition-tag",
+      "operation": {
+        "kind": "expansion_limit"
+      },
+      "response": {
+        "status": 507,
+        "error_conditions": []
+      }
+    }
+  ]
+}

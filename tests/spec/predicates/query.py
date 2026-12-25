@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from typing import Any
 
 from ..invariant_schema import InvariantExample
@@ -959,6 +960,311 @@ def _check_query_supported_collation_set(
     return [f"Unknown I-QUERY-011 operation kind: {kind!r}"]
 
 
+_LIMIT_REJECTION_STATUSES = frozenset({403, 409, 507})
+
+
+def _is_utc_datetime_token(value: object) -> bool:
+    if not (isinstance(value, str) and len(value) == 16 and value.endswith("Z")):
+        return False
+    try:
+        datetime.strptime(value, "%Y%m%dT%H%M%SZ").replace(tzinfo=UTC)
+    except ValueError:
+        return False
+    return True
+
+
+def _canonical_ics_node(node: object) -> object:
+    """Normalize component tree into an order-independent canonical structure."""
+    if not isinstance(node, dict):
+        return node
+    props = sorted(
+        (
+            str(p[0]),
+            tuple(sorted((str(k), tuple(v)) for k, v in p[1].items())),
+            str(p[2]),
+        )
+        for p in node.get("properties", [])
+    )
+    comps = sorted(
+        (_canonical_ics_node(c) for c in node.get("components", [])),
+        key=repr,
+    )
+    return (str(node.get("name")), tuple(props), tuple(comps))
+
+
+def _check_subset_projection(op: dict[str, Any], resp: dict[str, Any]) -> list[str]:
+    violations: list[str] = []
+    missing_colons = resp.get("missing_colon_props") or []
+    if missing_colons:
+        violations.append(
+            f"RFC 4791 §9.6.4: novalue='yes' property line(s) missing trailing ':': {missing_colons!r}"
+        )
+    if _canonical_ics_node(resp.get("tree")) != _canonical_ics_node(
+        op.get("expected_tree")
+    ):
+        violations.append(
+            f"RFC 4791 §7.7/§9.6: projected calendar-data tree mismatch: "
+            f"{resp.get('tree')!r} != {op.get('expected_tree')!r}"
+        )
+    return violations
+
+
+def _check_query_calendar_data_subsetting(
+    ex: InvariantExample, _policy: PolicyConfig
+) -> list[str]:
+    """I-QUERY-012: partial CALDAV:calendar-data comp/prop/allcomp/allprop/novalue/X-* projection."""
+    op = ex.operation or {}
+    resp = ex.response or {}
+    kind = op.get("kind")
+    status = resp.get("status")
+    if kind == "invalid_subset":
+        return (
+            []
+            if status == 400
+            else [
+                f"RFC 4791 §9.6: malformed <C:calendar-data> subset XML must return 400, got {status!r}"
+            ]
+        )
+    if status != 207:
+        return [f"RFC 4791 §9.6: expected 207 Multi-Status, got {status!r}"]
+    if kind == "full_object":
+        return (
+            []
+            if resp.get("ics") == op.get("expected_ics")
+            else [
+                f"RFC 4791 §9.6: empty <C:calendar-data/> altered payload: "
+                f"{resp.get('ics')!r} != {op.get('expected_ics')!r}"
+            ]
+        )
+    if kind == "subset":
+        return _check_subset_projection(op, resp)
+    return [f"Unknown I-QUERY-012 operation kind: {kind!r}"]
+
+
+def _check_expand_recurrence_id(
+    actual_rid: object, expected: dict[str, Any]
+) -> list[str]:
+    exp_rid = expected.get("recurrence_id")
+    if not expected.get("is_recurring"):
+        if actual_rid is not None:
+            return [
+                f"RFC 4791 §9.6.5: non-recurring component MUST omit RECURRENCE-ID, got {actual_rid!r}"
+            ]
+        return []
+    if not expected.get("is_initial"):
+        if actual_rid != exp_rid:
+            return [
+                f"RFC 4791 §9.6.5: non-initial recurring instance RECURRENCE-ID {actual_rid!r} != {exp_rid!r}"
+            ]
+        return []
+    if actual_rid is not None and actual_rid != exp_rid:
+        return [
+            f"RFC 4791 §9.6.5: initial recurring instance RECURRENCE-ID {actual_rid!r} != {exp_rid!r}"
+        ]
+    return []
+
+
+def _check_expand_instance_flags(actual: dict[str, Any]) -> list[str]:
+    violations: list[str] = []
+    if actual.get("forbidden_props"):
+        violations.append(
+            f"RFC 4791 §9.6.5: expanded component retains recurrence props {actual['forbidden_props']!r}"
+        )
+    if actual.get("has_tzid_param"):
+        violations.append(
+            "RFC 4791 §9.6.5: expanded component MUST NOT contain TZID parameters"
+        )
+    if actual.get("has_range_param"):
+        violations.append(
+            "RFC 4791 §9.6.5: expanded component MUST NOT contain RANGE parameter"
+        )
+    if actual.get("has_value_date_param"):
+        violations.append(
+            "RFC 4791 §9.6.5: expanded component MUST NOT retain VALUE=DATE parameter"
+        )
+    return violations
+
+
+def _check_expand_instance_match(
+    actual: dict[str, Any], expected: dict[str, Any]
+) -> list[str]:
+    violations = _check_expand_instance_flags(actual)
+    violations.extend(
+        f"RFC 4791 §9.6.5: temporal value {tv!r} MUST be UTC DATE-TIME"
+        for tv in actual.get("temporal_values", [])
+        if not _is_utc_datetime_token(tv)
+    )
+    if (actual.get("comp"), actual.get("dtstart"), actual.get("summary")) != (
+        expected.get("comp"),
+        expected.get("dtstart"),
+        expected.get("summary"),
+    ):
+        violations.append(
+            f"RFC 4791 §9.6.5: expanded instance mismatch: {actual!r} vs {expected!r}"
+        )
+    violations.extend(
+        _check_expand_recurrence_id(actual.get("recurrence_id"), expected)
+    )
+    return violations
+
+
+def _expand_sort_key(item: dict[str, Any]) -> tuple[str, str, str, bool, str]:
+    rid = item.get("recurrence_id")
+    return (
+        str(item.get("comp", "")),
+        str(item.get("dtstart", "")),
+        str(item.get("summary", "")),
+        rid is not None,
+        "" if rid is None else str(rid),
+    )
+
+
+def _check_temporal_expand(op: dict[str, Any], resp: dict[str, Any]) -> list[str]:
+    if resp.get("status") != 207:
+        return [
+            f"RFC 4791 §9.6.5: expected 207 Multi-Status, got {resp.get('status')!r}"
+        ]
+    violations: list[str] = []
+    if resp.get("has_vtimezone") is not False:
+        violations.append(
+            "RFC 4791 §9.6.5: expanded VCALENDAR MUST NOT contain VTIMEZONE components"
+        )
+    actual_comps = resp.get("components")
+    expected_comps = op.get("expected_instances")
+    if not isinstance(actual_comps, list) or not isinstance(expected_comps, list):
+        return [*violations, "expand components and expected_instances must be lists"]
+    if len(actual_comps) != len(expected_comps):
+        return [
+            *violations,
+            f"RFC 4791 §9.6.5: expected {len(expected_comps)} instances, got {len(actual_comps)}",
+        ]
+    for actual, expected in zip(
+        sorted(actual_comps, key=_expand_sort_key),
+        sorted(expected_comps, key=_expand_sort_key),
+        strict=True,
+    ):
+        violations.extend(_check_expand_instance_match(actual, expected))
+    return violations
+
+
+def _override_sort_key(entry: dict[str, Any]) -> tuple[str, str, str, tuple[str, ...]]:
+    return (
+        str(entry.get("comp", "")),
+        str(entry.get("recurrence_id", "")),
+        str(entry.get("summary", "")),
+        tuple(str(r) for r in (entry.get("range") or ())),
+    )
+
+
+def _check_temporal_limit_recurrence(
+    op: dict[str, Any], resp: dict[str, Any]
+) -> list[str]:
+    if resp.get("status") != 207:
+        return [
+            f"RFC 4791 §9.6.6: expected 207 Multi-Status, got {resp.get('status')!r}"
+        ]
+    violations: list[str] = []
+    if resp.get("has_vtimezone") != op.get("expect_vtimezone"):
+        violations.append(
+            f"RFC 4791 §9.6.6: has_vtimezone={resp.get('has_vtimezone')!r} != expected {op.get('expect_vtimezone')!r}"
+        )
+    if sorted(str(m) for m in (resp.get("masters") or [])) != sorted(
+        str(m) for m in (op.get("expected_masters") or [])
+    ):
+        violations.append(
+            f"RFC 4791 §9.6.6: masters {resp.get('masters')!r} != expected {op.get('expected_masters')!r}"
+        )
+    if sorted(resp.get("overrides") or [], key=_override_sort_key) != sorted(
+        op.get("expected_overrides") or [], key=_override_sort_key
+    ):
+        violations.append(
+            f"RFC 4791 §9.6.6: overrides {resp.get('overrides')!r} != expected {op.get('expected_overrides')!r}"
+        )
+    return violations
+
+
+def _canonical_fb_lines(lines: list[Any]) -> list[tuple[str, tuple[str, ...]]]:
+    return sorted(
+        (str(entry[0]), tuple(sorted(str(p) for p in entry[1])))
+        for entry in lines
+        if isinstance(entry, list) and len(entry) == 2
+    )
+
+
+def _check_temporal_limit_freebusy(
+    op: dict[str, Any], resp: dict[str, Any]
+) -> list[str]:
+    if resp.get("status") != 207:
+        return [
+            f"RFC 4791 §9.6.7: expected 207 Multi-Status, got {resp.get('status')!r}"
+        ]
+    violations: list[str] = []
+    if sorted(tuple(p) for p in (resp.get("other_props") or [])) != sorted(
+        tuple(p) for p in (op.get("expected_other_props") or [])
+    ):
+        violations.append(
+            f"RFC 4791 §9.6.7: non-FREEBUSY props {resp.get('other_props')!r} != expected {op.get('expected_other_props')!r}"
+        )
+    fb_lines = resp.get("freebusy")
+    if not isinstance(fb_lines, list):
+        return [*violations, "freebusy must be a list"]
+    for entry in fb_lines:
+        if not isinstance(entry, list) or len(entry) != 2 or not entry[1]:
+            violations.append(
+                f"RFC 4791 §9.6.7: FREEBUSY line must not be emitted empty, got {entry!r}"
+            )
+    if _canonical_fb_lines(fb_lines) != _canonical_fb_lines(
+        op.get("expected_freebusy") or []
+    ):
+        violations.append(
+            f"RFC 4791 §9.6.7: FREEBUSY lines {fb_lines!r} != expected {op.get('expected_freebusy')!r}"
+        )
+    return violations
+
+
+def _check_temporal_invalid(resp: dict[str, Any]) -> list[str]:
+    if resp.get("status") != 400:
+        return [
+            f"RFC 4791 §9.6.5–§9.6.7: invalid temporal bounds must return 400, got {resp.get('status')!r}"
+        ]
+    return []
+
+
+def _check_temporal_expansion_limit(resp: dict[str, Any]) -> list[str]:
+    violations: list[str] = []
+    if resp.get("status") not in _LIMIT_REJECTION_STATUSES:
+        violations.append(
+            f"RFC 4791 §7.8/§11: excessive expansion must return 403, 409, or 507, got {resp.get('status')!r}"
+        )
+    if "{DAV:}number-of-matches-within-limits" not in (
+        resp.get("error_conditions") or []
+    ):
+        violations.append(
+            "RFC 4791 §7.8: rejection must include <DAV:number-of-matches-within-limits/>"
+        )
+    return violations
+
+
+def _check_query_calendar_data_temporal(
+    ex: InvariantExample, _policy: PolicyConfig
+) -> list[str]:
+    """I-QUERY-013: CALDAV:expand, limit-recurrence-set, limit-freebusy-set, and bounds."""
+    op = ex.operation or {}
+    resp = ex.response or {}
+    kind = op.get("kind")
+    handlers = {
+        "expand": lambda: _check_temporal_expand(op, resp),
+        "limit_recurrence_set": lambda: _check_temporal_limit_recurrence(op, resp),
+        "limit_freebusy_set": lambda: _check_temporal_limit_freebusy(op, resp),
+        "invalid_temporal": lambda: _check_temporal_invalid(resp),
+        "expansion_limit": lambda: _check_temporal_expansion_limit(resp),
+    }
+    handler = handlers.get(kind) if isinstance(kind, str) else None
+    if handler is None:
+        return [f"Unknown I-QUERY-013 operation kind: {kind!r}"]
+    return handler()
+
+
 QUERY_PREDICATES: dict[str, InvariantPredicate] = {
     "query_multiget_depth_and_prop_projection": _check_query_multiget_depth_and_prop_projection,
     "query_multiget_scoping_and_error_format": _check_query_multiget_scoping_and_error_format,
@@ -971,4 +1277,6 @@ QUERY_PREDICATES: dict[str, InvariantPredicate] = {
     "query_calendar_requested_props": _check_query_calendar_requested_props,
     "query_report_targets": _check_query_report_targets,
     "query_supported_collation_set": _check_query_supported_collation_set,
+    "query_calendar_data_subsetting": _check_query_calendar_data_subsetting,
+    "query_calendar_data_temporal": _check_query_calendar_data_temporal,
 }

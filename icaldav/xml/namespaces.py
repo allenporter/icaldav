@@ -257,6 +257,31 @@ class CalDavFilterTag(StrEnum):
     """Request-scoped VTIMEZONE for floating/DATE resolution in calendar-query. RFC 4791 §9.8."""
 
 
+class CalDavDataTag(StrEnum):
+    """Standard CalDAV partial-retrieval XML element local tag names (RFC 4791 §9.6)."""
+
+    COMP = "comp"
+    """Selects a calendar component type to return. RFC 4791 §9.6.1."""
+
+    ALLCOMP = "allcomp"
+    """Selects all sub-components of the enclosing component. RFC 4791 §9.6.2."""
+
+    ALLPROP = "allprop"
+    """Selects all properties of the enclosing component. RFC 4791 §9.6.3."""
+
+    PROP = "prop"
+    """Selects a named calendar property (optionally with novalue='yes'). RFC 4791 §9.6.4."""
+
+    EXPAND = "expand"
+    """Expands recurring components into single-instance UTC components. RFC 4791 §9.6.5."""
+
+    LIMIT_RECURRENCE_SET = "limit-recurrence-set"
+    """Retains master components plus overridden components impacting a time range. RFC 4791 §9.6.6."""
+
+    LIMIT_FREEBUSY_SET = "limit-freebusy-set"
+    """Retains only FREEBUSY period values intersecting a time range. RFC 4791 §9.6.7."""
+
+
 class DavPrivilege(StrEnum):
     """Standard WebDAV ACL privilege local tag names (RFC 3744 §3)."""
 
