@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 from .caldav_bridge import CalDavWireBridge, parse_multistatus_verbatim
 from .invariant_registry import evaluate_raw
 from .oracle_policy import ICALDAV_SERVER_POLICY
@@ -39,6 +41,7 @@ async def _propfind_resourcetype(
     raise AssertionError(f"DAV:resourcetype missing on {path!r}")
 
 
+@pytest.mark.spec_invariant("I-MKCOL-001")
 async def test_i_mkcol_001_create_and_already_mapped(bridge: CalDavWireBridge) -> None:
     """I-MKCOL-001: unmapped MKCOL returns 201 ordinary collection; duplicate returns 405."""
     resp = await bridge.request("MKCOL", "/folder/")
@@ -76,6 +79,7 @@ async def test_i_mkcol_001_create_and_already_mapped(bridge: CalDavWireBridge) -
     )
 
 
+@pytest.mark.spec_invariant("I-MKCOL-001")
 async def test_i_mkcol_001_missing_ancestor_nested_and_body(
     bridge: CalDavWireBridge,
 ) -> None:
@@ -152,6 +156,7 @@ async def test_i_mkcol_001_missing_ancestor_nested_and_body(
     )
 
 
+@pytest.mark.spec_invariant("I-MKCOL-001")
 async def test_i_mkcol_001_requires_bind_privilege(
     multi_user_bridge: CalDavWireBridge,
 ) -> None:

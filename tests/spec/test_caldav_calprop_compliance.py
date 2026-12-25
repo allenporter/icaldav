@@ -218,6 +218,7 @@ async def small_limit_bridge(
         await store.close()
 
 
+@pytest.mark.spec_invariant("I-CALPROP-001")
 async def test_i_calprop_001_description_mkcalendar_proppatch_xml_lang_and_remove(
     bridge: CalDavWireBridge,
 ) -> None:
@@ -343,6 +344,7 @@ async def test_i_calprop_001_description_mkcalendar_proppatch_xml_lang_and_remov
     )
 
 
+@pytest.mark.spec_invariant("I-CALPROP-001")
 @pytest.mark.parametrize(
     "bad_tz_inner_xml",
     [
@@ -422,6 +424,7 @@ async def test_i_calprop_001_timezone_invalid_proppatch_and_mkcalendar_rejected(
     )
 
 
+@pytest.mark.spec_invariant("I-CALPROP-001")
 async def test_i_calprop_001_timezone_roundtrip_and_floating_date_query_resolution(
     bridge: CalDavWireBridge,
 ) -> None:
@@ -525,6 +528,7 @@ async def test_i_calprop_001_timezone_roundtrip_and_floating_date_query_resoluti
     )
 
 
+@pytest.mark.spec_invariant("I-CALPROP-001")
 async def test_i_calprop_001_allprop_exclusion_and_include(
     bridge: CalDavWireBridge,
 ) -> None:
@@ -595,6 +599,7 @@ async def test_i_calprop_001_allprop_exclusion_and_include(
     )
 
 
+@pytest.mark.spec_invariant("I-CALPROP-001")
 async def test_i_calprop_001_max_resource_size_advertisement_protection_and_put_copy_move(
     small_limit_bridge: CalDavWireBridge,
 ) -> None:
@@ -782,6 +787,7 @@ async def test_i_calprop_001_max_resource_size_advertisement_protection_and_put_
     )
 
 
+@pytest.mark.spec_invariant("I-CALPROP-001", "I-CALPROP-002")
 async def test_i_calprop_001_non_calendar_resources_omit_and_reject_calprops(
     bridge: CalDavWireBridge,
 ) -> None:
@@ -855,6 +861,7 @@ async def test_i_calprop_001_non_calendar_resources_omit_and_reject_calprops(
             )
 
 
+@pytest.mark.spec_invariant("I-CALPROP-001")
 async def test_i_calprop_001_acl_roles_read_and_write_properties(
     multi_user_bridge: CalDavWireBridge,
 ) -> None:
@@ -1028,6 +1035,7 @@ async def test_i_calprop_001_acl_roles_read_and_write_properties(
     )
 
 
+@pytest.mark.spec_invariant("I-CALPROP-002")
 async def test_i_calprop_002_supported_component_set_mkcalendar_protection_and_put_copy_move(
     bridge: CalDavWireBridge,
 ) -> None:
@@ -1254,6 +1262,7 @@ async def test_i_calprop_002_supported_component_set_mkcalendar_protection_and_p
         )
 
 
+@pytest.mark.spec_invariant("I-CALPROP-002")
 async def test_i_calprop_002_bare_allprop_omits_supported_component_set(
     bridge: CalDavWireBridge,
 ) -> None:
@@ -1284,6 +1293,7 @@ async def test_i_calprop_002_bare_allprop_omits_supported_component_set(
     )
 
 
+@pytest.mark.spec_invariant("I-CALPROP-002")
 async def test_i_calprop_002_default_calendar_enforces_advertised_component_set(
     bridge: CalDavWireBridge,
 ) -> None:
@@ -1388,6 +1398,7 @@ def _parse_supported_calendar_data(
     return entries, invalid
 
 
+@pytest.mark.spec_invariant("I-CALPROP-003")
 async def test_i_calprop_003_advertisement_and_propname(
     bridge: CalDavWireBridge,
 ) -> None:
@@ -1461,6 +1472,7 @@ async def test_i_calprop_003_advertisement_and_propname(
     assert _SUPP_DATA_TAG not in _prop_200_tags(_single_entry(ord_pn.body))
 
 
+@pytest.mark.spec_invariant("I-CALPROP-003")
 async def test_i_calprop_003_allprop_exclusion_and_include(
     bridge: CalDavWireBridge,
 ) -> None:
@@ -1516,6 +1528,7 @@ async def test_i_calprop_003_allprop_exclusion_and_include(
     )
 
 
+@pytest.mark.spec_invariant("I-CALPROP-003")
 async def test_i_calprop_003_protected_against_proppatch_and_mkcalendar(
     bridge: CalDavWireBridge,
 ) -> None:
@@ -1597,6 +1610,7 @@ async def test_i_calprop_003_protected_against_proppatch_and_mkcalendar(
     )
 
 
+@pytest.mark.spec_invariant("I-CALPROP-003")
 @pytest.mark.parametrize(
     ("name", "headers", "body"),
     [
@@ -1659,6 +1673,7 @@ async def test_i_calprop_003_compliant_put_copy_move_succeed(
         )
 
 
+@pytest.mark.spec_invariant("I-CALPROP-003")
 @pytest.mark.parametrize(
     ("headers", "body"),
     [
@@ -1741,6 +1756,7 @@ async def test_i_calprop_003_put_rejects_unsupported_media_type_and_version(
     )
 
 
+@pytest.mark.spec_invariant("I-CALPROP-003")
 async def test_i_calprop_003_acl_precedence_for_non_owner_and_anonymous(
     multi_user_bridge: CalDavWireBridge,
 ) -> None:
@@ -1761,6 +1777,7 @@ async def test_i_calprop_003_acl_precedence_for_non_owner_and_anonymous(
         assert _extract_error_conditions(resp.body) == ["{DAV:}need-privileges"]
 
 
+@pytest.mark.spec_invariant("I-CALPROP-003")
 @pytest.mark.parametrize("version", ["1.0", "3.0"])
 @pytest.mark.parametrize("method", ["COPY", "MOVE"])
 @pytest.mark.parametrize("backend", BACKENDS)

@@ -95,6 +95,7 @@ def _entry_to_dict(entry: VerbatimMultiStatusEntry) -> dict[str, object]:
     }
 
 
+@pytest.mark.spec_invariant("I-SYNC-001")
 async def test_i_sync_001_token_uri_and_propfind_consistency(
     bridge: CalDavWireBridge,
 ) -> None:
@@ -130,6 +131,7 @@ async def test_i_sync_001_token_uri_and_propfind_consistency(
     )
 
 
+@pytest.mark.spec_invariant("I-SYNC-002")
 async def test_i_sync_002_initial_sync_complete_unique_no_tombstones(
     bridge: CalDavWireBridge,
 ) -> None:
@@ -204,6 +206,7 @@ async def test_i_sync_002_initial_sync_complete_unique_no_tombstones(
     )
 
 
+@pytest.mark.spec_invariant("I-SYNC-003")
 async def test_i_sync_003_incremental_delta_wire_shape_and_collapse(
     bridge: CalDavWireBridge,
 ) -> None:
@@ -306,6 +309,7 @@ async def test_i_sync_003_incremental_delta_wire_shape_and_collapse(
     )
 
 
+@pytest.mark.spec_invariant("I-SYNC-004")
 @pytest.mark.parametrize(
     "bad_token",
     ["https://example.com/bogus-token", "data:,999999"],
@@ -333,6 +337,7 @@ async def test_i_sync_004_invalid_sync_token_rejected(
     )
 
 
+@pytest.mark.spec_invariant("I-SYNC-004")
 async def test_i_sync_004_foreign_collection_sync_token_rejected(
     bridge: CalDavWireBridge,
 ) -> None:
@@ -377,6 +382,7 @@ async def test_i_sync_004_foreign_collection_sync_token_rejected(
     )
 
 
+@pytest.mark.spec_invariant("I-SYNC-004")
 async def test_i_sync_004_absent_depth_defaults_to_zero(
     bridge: CalDavWireBridge,
 ) -> None:
@@ -399,6 +405,7 @@ async def test_i_sync_004_absent_depth_defaults_to_zero(
     )
 
 
+@pytest.mark.spec_invariant("I-SYNC-004")
 @pytest.mark.parametrize(
     ("sync_level", "depth"),
     [(None, "1"), ("1", "1"), ("infinity", "0")],
@@ -434,6 +441,7 @@ async def test_i_sync_004_invalid_marshalling_rejected_400(
     )
 
 
+@pytest.mark.spec_invariant("I-SYNC-005")
 async def test_i_sync_005_exact_limit_boundary_not_truncated(
     bridge: CalDavWireBridge,
 ) -> None:
@@ -485,6 +493,7 @@ async def test_i_sync_005_exact_limit_boundary_not_truncated(
     )
 
 
+@pytest.mark.spec_invariant("I-SYNC-005")
 async def test_i_sync_005_limit_truncation_507_and_convergence(
     bridge: CalDavWireBridge,
 ) -> None:
@@ -615,6 +624,7 @@ def _classify_sync_page(
     return changed, removed, has_507, ms.sync_token
 
 
+@pytest.mark.spec_invariant("I-SYNC-005")
 async def test_i_sync_005_delta_pagination_mixed_entries_non_alpha_order(
     bridge: CalDavWireBridge,
 ) -> None:

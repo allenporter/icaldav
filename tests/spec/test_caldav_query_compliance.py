@@ -60,6 +60,7 @@ def _multiget_ok_entry_dict(entry: VerbatimMultiStatusEntry) -> dict[str, object
     }
 
 
+@pytest.mark.spec_invariant("I-QUERY-001")
 async def test_i_query_001_multiget_ignores_depth_header_identically(
     bridge: CalDavWireBridge,
 ) -> None:
@@ -123,6 +124,7 @@ async def test_i_query_001_multiget_ignores_depth_header_identically(
             )
 
 
+@pytest.mark.spec_invariant("I-QUERY-001")
 async def test_i_query_001_multiget_getetag_only_projection(
     bridge: CalDavWireBridge,
 ) -> None:
@@ -159,6 +161,7 @@ async def test_i_query_001_multiget_getetag_only_projection(
     )
 
 
+@pytest.mark.spec_invariant("I-QUERY-001")
 async def test_i_query_001_multiget_exact_prop_projection_no_unsolicited_getetag(
     bridge: CalDavWireBridge,
 ) -> None:
@@ -199,6 +202,7 @@ async def test_i_query_001_multiget_exact_prop_projection_no_unsolicited_getetag
     )
 
 
+@pytest.mark.spec_invariant("I-QUERY-002")
 async def test_i_query_002_multiget_scoping_never_leaks_other_collections(
     bridge: CalDavWireBridge,
 ) -> None:
@@ -265,6 +269,7 @@ async def test_i_query_002_multiget_scoping_never_leaks_other_collections(
     }
 
 
+@pytest.mark.spec_invariant("I-QUERY-002")
 async def test_i_query_002_multiget_error_entries_use_direct_status(
     bridge: CalDavWireBridge,
 ) -> None:
@@ -341,6 +346,7 @@ def _extract_matched_hrefs(body: bytes) -> list[str]:
     return hrefs
 
 
+@pytest.mark.spec_invariant("I-QUERY-003")
 @pytest.mark.parametrize(
     ("comp_name", "expected_href"),
     [
@@ -402,6 +408,7 @@ async def test_i_query_003_comp_filter_depth_1_matches_component_type(
     )
 
 
+@pytest.mark.spec_invariant("I-QUERY-003")
 @pytest.mark.parametrize("depth", [None, "0"], ids=["omitted", "0"])
 async def test_i_query_003_depth_zero_returns_empty_multistatus(
     bridge: CalDavWireBridge, depth: str | None
@@ -441,6 +448,7 @@ async def test_i_query_003_depth_zero_returns_empty_multistatus(
     )
 
 
+@pytest.mark.spec_invariant("I-QUERY-003")
 async def test_i_query_003_comp_filter_is_not_defined(
     bridge: CalDavWireBridge,
 ) -> None:
@@ -487,6 +495,7 @@ async def test_i_query_003_comp_filter_is_not_defined(
     )
 
 
+@pytest.mark.spec_invariant("I-QUERY-003")
 async def test_i_query_003_prop_filter_text_match(bridge: CalDavWireBridge) -> None:
     """I-QUERY-003: <C:prop-filter name='UID'><C:text-match> MUST filter (not silently ignore)."""
     assert (await bridge.request("MKCALENDAR", "/work/")).status == 201
@@ -538,6 +547,7 @@ async def test_i_query_003_prop_filter_text_match(bridge: CalDavWireBridge) -> N
     )
 
 
+@pytest.mark.spec_invariant("I-QUERY-003")
 async def test_i_query_003_non_standard_prop_filter(bridge: CalDavWireBridge) -> None:
     """I-QUERY-003: non-standard X-* prop-filter MUST be rejected with CALDAV:supported-filter (or evaluated per policy)."""
     assert (await bridge.request("MKCALENDAR", "/work/")).status == 201
@@ -579,6 +589,7 @@ async def test_i_query_003_non_standard_prop_filter(bridge: CalDavWireBridge) ->
     )
 
 
+@pytest.mark.spec_invariant("I-QUERY-004")
 async def test_i_query_004_vevent_time_range_semantics(
     bridge: CalDavWireBridge,
 ) -> None:
@@ -635,6 +646,7 @@ async def test_i_query_004_vevent_time_range_semantics(
         )
 
 
+@pytest.mark.spec_invariant("I-QUERY-004")
 async def test_i_query_004_vjournal_time_range_semantics(
     bridge: CalDavWireBridge,
 ) -> None:
@@ -696,6 +708,7 @@ async def test_i_query_004_vjournal_time_range_semantics(
     )
 
 
+@pytest.mark.spec_invariant("I-QUERY-004")
 async def test_i_query_004_vtodo_undated_matches_time_range(
     bridge: CalDavWireBridge,
 ) -> None:
@@ -742,6 +755,7 @@ async def test_i_query_004_vtodo_undated_matches_time_range(
     )
 
 
+@pytest.mark.spec_invariant("I-QUERY-004")
 @pytest.mark.parametrize(
     ("prop_line", "uid"),
     [
@@ -799,6 +813,7 @@ async def test_i_query_004_vtodo_due_completed_created_time_range(
     )
 
 
+@pytest.mark.spec_invariant("I-QUERY-004")
 @pytest.mark.parametrize(
     "time_range_xml",
     [
@@ -842,6 +857,7 @@ async def test_i_query_004_invalid_time_range_rejected(
     )
 
 
+@pytest.mark.spec_invariant("I-QUERY-005")
 @pytest.mark.parametrize(
     "target",
     ["/", "/principals/user/", "/work/", "/work/ev.ics"],
@@ -913,6 +929,7 @@ def _summarize_expanded_response(resp_el: ET.Element) -> dict[str, object]:
     }
 
 
+@pytest.mark.spec_invariant("I-QUERY-005")
 async def test_i_query_005_expand_property_replaces_hrefs_recursively(
     bridge: CalDavWireBridge,
 ) -> None:
@@ -1006,6 +1023,7 @@ async def test_i_query_005_expand_property_replaces_hrefs_recursively(
     )
 
 
+@pytest.mark.spec_invariant("I-QUERY-005")
 async def test_i_query_005_expand_property_denies_unauthorized_target(
     multi_user_bridge: CalDavWireBridge,
 ) -> None:
@@ -1075,6 +1093,7 @@ async def test_i_query_005_expand_property_denies_unauthorized_target(
     )
 
 
+@pytest.mark.spec_invariant("I-QUERY-005")
 @pytest.mark.parametrize(
     "bad_body",
     [
@@ -1123,6 +1142,7 @@ def _make_component_ics(
     ).encode()
 
 
+@pytest.mark.spec_invariant("I-QUERY-006")
 @pytest.mark.parametrize("comp_name", ["VEVENT", "VTODO", "VJOURNAL"])
 @pytest.mark.parametrize(
     ("collation_attr", "search_text", "expected_hrefs"),
@@ -1198,6 +1218,7 @@ async def test_i_query_006_text_match_collations_across_components(
     )
 
 
+@pytest.mark.spec_invariant("I-QUERY-006")
 @pytest.mark.parametrize(
     ("collation", "negate", "search_text", "expected_hrefs"),
     [
@@ -1263,6 +1284,7 @@ async def test_i_query_006_text_match_negate_condition(
     )
 
 
+@pytest.mark.spec_invariant("I-QUERY-006")
 @pytest.mark.parametrize(
     ("collation", "negate", "search_text", "expected_hrefs"),
     [
@@ -1342,6 +1364,7 @@ async def test_i_query_006_param_filter_text_match_collations(
     )
 
 
+@pytest.mark.spec_invariant("I-QUERY-006")
 @pytest.mark.parametrize(
     ("collation", "prop_filter_xml"),
     [
@@ -1400,6 +1423,7 @@ async def test_i_query_006_unsupported_collation_rejected(
     )
 
 
+@pytest.mark.spec_invariant("I-QUERY-006")
 async def test_i_query_006_negate_condition_absent_property_does_not_match(
     bridge: CalDavWireBridge,
 ) -> None:
@@ -1454,6 +1478,7 @@ async def test_i_query_006_negate_condition_absent_property_does_not_match(
     )
 
 
+@pytest.mark.spec_invariant("I-QUERY-006")
 async def test_i_query_006_collation_query_respects_acl_read_isolation(
     multi_user_bridge: CalDavWireBridge,
 ) -> None:
@@ -1626,6 +1651,7 @@ def _tz_query_resp(rep) -> dict[str, object]:
     }
 
 
+@pytest.mark.spec_invariant("I-QUERY-007")
 async def test_i_query_007_timezone_overrides_collection_tz_for_components_and_prop_filter(
     bridge: CalDavWireBridge,
 ) -> None:
@@ -1795,6 +1821,7 @@ async def test_i_query_007_timezone_overrides_collection_tz_for_components_and_p
     )
 
 
+@pytest.mark.spec_invariant("I-QUERY-007")
 async def test_i_query_007_dst_transition_entity_encoding_and_whitespace(
     bridge: CalDavWireBridge,
 ) -> None:
@@ -1852,6 +1879,7 @@ async def test_i_query_007_dst_transition_entity_encoding_and_whitespace(
         )
 
 
+@pytest.mark.spec_invariant("I-QUERY-007")
 @pytest.mark.parametrize(
     "tz_xml",
     [
@@ -1898,6 +1926,7 @@ async def test_i_query_007_invalid_timezone_payload_returns_precondition_error(
     )
 
 
+@pytest.mark.spec_invariant("I-QUERY-007")
 async def test_i_query_007_depth_zero_valid_timezone_returns_empty_multistatus(
     bridge: CalDavWireBridge,
 ) -> None:
@@ -1923,6 +1952,7 @@ async def test_i_query_007_depth_zero_valid_timezone_returns_empty_multistatus(
     )
 
 
+@pytest.mark.spec_invariant("I-QUERY-007")
 @pytest.mark.parametrize(
     "tz_xml",
     [
@@ -1953,6 +1983,7 @@ async def test_i_query_007_invalid_timezone_xml_structure_rejected(
     )
 
 
+@pytest.mark.spec_invariant("I-QUERY-007")
 @pytest.mark.parametrize(
     "tz_xml",
     [
@@ -1978,6 +2009,7 @@ async def test_i_query_007_ordinary_collection_rejects_supported_report(
     assert root.find("{DAV:}supported-report") is not None
 
 
+@pytest.mark.spec_invariant("I-QUERY-007")
 async def test_i_query_007_timezone_query_acl_ordering_and_isolation(
     multi_user_bridge: CalDavWireBridge,
 ) -> None:
@@ -2065,6 +2097,7 @@ async def test_i_query_007_timezone_query_acl_ordering_and_isolation(
     )
 
 
+@pytest.mark.spec_invariant("I-QUERY-008")
 @pytest.mark.parametrize(
     "filter_xml",
     [
@@ -2118,6 +2151,7 @@ async def test_i_query_008_invalid_filter_rejected_with_valid_filter(
     )
 
 
+@pytest.mark.spec_invariant("I-QUERY-008")
 async def test_i_query_008_depth_zero_precedence_and_x_supported_filter(
     bridge: CalDavWireBridge,
 ) -> None:
@@ -2182,6 +2216,7 @@ async def test_i_query_008_depth_zero_precedence_and_x_supported_filter(
         )
 
 
+@pytest.mark.spec_invariant("I-QUERY-008")
 async def test_i_query_008_valid_hierarchy_passing_control(
     bridge: CalDavWireBridge,
 ) -> None:
@@ -2310,6 +2345,7 @@ def _build_props_query_body(props_xml: str, *, comp_name: str = "VEVENT") -> byt
     ).encode()
 
 
+@pytest.mark.spec_invariant("I-QUERY-009")
 async def test_i_query_009_requested_live_dead_and_missing_props(
     bridge: CalDavWireBridge,
 ) -> None:
@@ -2460,6 +2496,7 @@ async def test_i_query_009_requested_live_dead_and_missing_props(
     }
 
 
+@pytest.mark.spec_invariant("I-QUERY-009")
 async def test_i_query_009_acl_denied_and_mixed_child_allow(
     multi_user_bridge: CalDavWireBridge,
 ) -> None:
@@ -2575,6 +2612,7 @@ async def test_i_query_009_acl_denied_and_mixed_child_allow(
     assert list(allowed_ok) == ["{DAV:}acl"]
 
 
+@pytest.mark.spec_invariant("I-QUERY-010")
 @pytest.mark.parametrize(
     ("target", "op_kind"),
     [
@@ -2627,6 +2665,7 @@ async def test_i_query_010_supported_report_set_by_target(
     )
 
 
+@pytest.mark.spec_invariant("I-QUERY-010")
 @pytest.mark.parametrize(
     "depth_headers",
     [{}, {"Depth": "0"}, {"Depth": "1"}, {"Depth": "infinity"}],
@@ -2673,6 +2712,7 @@ async def test_i_query_010_leaf_calendar_query_depth_and_filter(
     assert bad_depth.status == 400
 
 
+@pytest.mark.spec_invariant("I-QUERY-001", "I-QUERY-010")
 @pytest.mark.parametrize(
     "depth_headers",
     [{}, {"Depth": "0"}, {"Depth": "1"}, {"Depth": "infinity"}, {"Depth": "bogus"}],
@@ -2732,6 +2772,7 @@ async def test_i_query_010_leaf_calendar_multiget_valid_ignores_depth(
     )
 
 
+@pytest.mark.spec_invariant("I-QUERY-010")
 @pytest.mark.parametrize(
     "raw_hrefs_xml",
     [
@@ -2797,6 +2838,7 @@ async def test_i_query_010_leaf_calendar_multiget_rejects_invalid_hrefs(
     )
 
 
+@pytest.mark.spec_invariant("I-QUERY-010")
 @pytest.mark.parametrize(
     "target",
     [
@@ -2877,6 +2919,7 @@ async def test_i_query_010_ordinary_and_root_reject_calendar_reports(
     assert b"Secret" not in rep.body
 
 
+@pytest.mark.spec_invariant("I-QUERY-010")
 async def test_i_query_010_unmapped_targets_and_acl_roles(
     multi_user_bridge: CalDavWireBridge,
 ) -> None:
@@ -3009,6 +3052,7 @@ async def test_i_query_010_unmapped_targets_and_acl_roles(
     assert ET.fromstring(bob_acl_only.body).find("{DAV:}need-privileges") is not None
 
 
+@pytest.mark.spec_invariant("I-QUERY-004")
 async def test_i_query_004_vfreebusy_time_range_semantics(
     bridge: CalDavWireBridge,
 ) -> None:
@@ -3107,6 +3151,7 @@ async def test_i_query_004_vfreebusy_time_range_semantics(
         )
 
 
+@pytest.mark.spec_invariant("I-QUERY-004")
 async def test_i_query_004_valarm_time_range_semantics(
     bridge: CalDavWireBridge,
 ) -> None:
@@ -3306,6 +3351,7 @@ def _prop_200_tags(entry: VerbatimMultiStatusEntry) -> list[str]:
     ]
 
 
+@pytest.mark.spec_invariant("I-QUERY-011")
 @pytest.mark.parametrize(
     "target_path", ["/cal/", "/cal/ev.ics"], ids=["calendar", "resource"]
 )
@@ -3357,6 +3403,7 @@ async def test_i_query_011_supported_collation_set_advertised(
     assert collations == ["i;ascii-casemap", "i;octet"]
 
 
+@pytest.mark.spec_invariant("I-QUERY-011")
 @pytest.mark.parametrize(
     "target_path",
     ["/", "/principals/", "/principals/user/", "/ordinary/"],
@@ -3391,6 +3438,7 @@ async def test_i_query_011_non_text_match_resources(
     )
 
 
+@pytest.mark.spec_invariant("I-QUERY-011")
 async def test_i_query_011_depth_one_allprop_include_propname_and_report_prop(
     bridge: CalDavWireBridge,
 ) -> None:
@@ -3553,6 +3601,7 @@ async def test_i_query_011_depth_one_allprop_include_propname_and_report_prop(
     )
 
 
+@pytest.mark.spec_invariant("I-QUERY-011")
 @pytest.mark.parametrize(
     ("target", "expected_after_status"),
     [("/cal/", 200), ("/cal/ev.ics", 200), ("/ordinary/", 404)],
@@ -3630,6 +3679,7 @@ async def test_i_query_011_protected_against_proppatch(
         assert p_errs == [_CANNOT_MODIFY_PROTECTED_TAG]
 
 
+@pytest.mark.spec_invariant("I-QUERY-011")
 async def test_i_query_011_mkcalendar_rejects_supported_collation_set(
     bridge: CalDavWireBridge,
 ) -> None:
@@ -3669,6 +3719,7 @@ async def test_i_query_011_mkcalendar_rejects_supported_collation_set(
     assert mk_errs == [_CANNOT_MODIFY_PROTECTED_TAG]
 
 
+@pytest.mark.spec_invariant("I-QUERY-011")
 async def test_i_query_011_acl_and_text_match_consistency(
     multi_user_bridge: CalDavWireBridge,
 ) -> None:

@@ -87,6 +87,7 @@ async def test_control_baseline_put_and_get(bridge: CalDavWireBridge) -> None:
     assert resp.body == ics
 
 
+@pytest.mark.spec_invariant("I-LOCK-001")
 async def test_i_lock_001_options_advertises_class_2(bridge: CalDavWireBridge) -> None:
     """I-LOCK-001: OPTIONS advertises DAV Class 2 and LOCK/UNLOCK in Allow."""
     assert (await bridge.request("MKCALENDAR", "/cal/")).status == 201
@@ -107,6 +108,7 @@ async def test_i_lock_001_options_advertises_class_2(bridge: CalDavWireBridge) -
     assert violations == []
 
 
+@pytest.mark.spec_invariant("I-LOCK-001")
 async def test_i_lock_001_supportedlock_and_empty_lockdiscovery(
     bridge: CalDavWireBridge,
 ) -> None:
@@ -149,6 +151,7 @@ async def test_i_lock_001_supportedlock_and_empty_lockdiscovery(
     assert ld_violations == []
 
 
+@pytest.mark.spec_invariant("I-LOCK-001")
 @pytest.mark.parametrize(
     "prop_xml",
     [b"<D:supportedlock/>", b"<D:lockdiscovery/>"],
@@ -183,6 +186,7 @@ async def test_i_lock_001_proppatch_lock_props_protected(
     assert violations == []
 
 
+@pytest.mark.spec_invariant("I-LOCK-001", "I-LOCK-002")
 async def test_i_lock_002_lock_create_refresh_and_unlock(
     bridge: CalDavWireBridge,
 ) -> None:
@@ -301,6 +305,7 @@ async def test_i_lock_002_lock_create_refresh_and_unlock(
     )
 
 
+@pytest.mark.spec_invariant("I-LOCK-002")
 async def test_i_lock_002_exclusive_conflict_returns_423(
     bridge: CalDavWireBridge,
 ) -> None:
@@ -347,6 +352,7 @@ async def test_i_lock_002_exclusive_conflict_returns_423(
     )
 
 
+@pytest.mark.spec_invariant("I-LOCK-002")
 async def test_i_lock_002_shared_locks_grant_distinct_tokens(
     bridge: CalDavWireBridge,
 ) -> None:
@@ -394,6 +400,7 @@ async def test_i_lock_002_shared_locks_grant_distinct_tokens(
     )
 
 
+@pytest.mark.spec_invariant("I-LOCK-002")
 async def test_i_lock_002_invalid_depth_and_missing_parent(
     bridge: CalDavWireBridge,
 ) -> None:
@@ -439,6 +446,7 @@ async def test_i_lock_002_invalid_depth_and_missing_parent(
     )
 
 
+@pytest.mark.spec_invariant("I-LOCK-002")
 async def test_i_lock_002_lock_unmapped_in_calendar_collection(
     bridge: CalDavWireBridge,
 ) -> None:
@@ -465,6 +473,7 @@ async def test_i_lock_002_lock_unmapped_in_calendar_collection(
     )
 
 
+@pytest.mark.spec_invariant("I-LOCK-002")
 async def test_i_lock_002_refresh_invalid_token_and_unlock_errors(
     bridge: CalDavWireBridge,
 ) -> None:
@@ -523,6 +532,7 @@ async def test_i_lock_002_refresh_invalid_token_and_unlock_errors(
     )
 
 
+@pytest.mark.spec_invariant("I-LOCK-002")
 async def test_i_lock_002_unlock_unauthorized_non_creator_returns_403(
     multi_user_bridge: CalDavWireBridge,
 ) -> None:

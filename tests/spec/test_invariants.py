@@ -11,6 +11,8 @@ Every `tests/spec/invariants/I-*.json` file MUST:
 
 from __future__ import annotations
 
+import sys
+import types
 from dataclasses import fields
 from enum import StrEnum
 from typing import Any
@@ -19,6 +21,7 @@ import pytest
 
 from .invariant_registry import (
     INVARIANT_REGISTRY,
+    _merge_module_predicates,
     evaluate_invariant,
     is_strong_etag,
     is_valid_uri,
@@ -47,6 +50,19 @@ def test_invariants_loaded_and_bidirectionally_registered() -> None:
             )
     unused = set(INVARIANT_REGISTRY) - used_checks
     assert unused == set(), f"Unreferenced predicates in INVARIANT_REGISTRY: {unused}"
+
+
+def test_dynamic_predicate_discovery_rejects_duplicate_check_name(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Duplicate check keys across predicate modules fail loudly during registration."""
+    fake_name = "tests.spec.predicates._dup_canary"
+    fake_module = types.ModuleType(fake_name)
+    fake_module.__dict__["DUP_PREDICATES"] = {"dup_check": lambda _ex, _pol: []}
+    monkeypatch.setitem(sys.modules, fake_name, fake_module)
+    existing: dict[str, Any] = {"dup_check": lambda _ex, _pol: []}
+    with pytest.raises(ValueError, match="Duplicate predicate check 'dup_check'"):
+        _merge_module_predicates(existing, "_dup_canary")
 
 
 def test_all_policy_config_modes_exercised_by_json_examples() -> None:

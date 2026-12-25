@@ -38,7 +38,7 @@ disable_warnings = ["no-sysmon"]
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
-addopts = "-p no:homeassistant"
+addopts = "-p no:homeassistant --strict-markers"
 markers = [
-    "spec_invariant(id): Link a compliance test to a clean-room spec invariant ID.",
+  "spec_invariant(ids): mark live compliance tests covering one or more I-* spec invariants",
 ]

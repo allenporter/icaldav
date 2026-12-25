@@ -291,6 +291,7 @@ async def test_control_unlocked_put_and_copy_succeed(bridge: CalDavWireBridge) -
     assert copy_resp.status == 201
 
 
+@pytest.mark.spec_invariant("I-LOCK-003")
 async def test_i_lock_003_put_proppatch_delete_blocked_without_token_and_allowed_with_token(
     bridge: CalDavWireBridge,
 ) -> None:
@@ -443,6 +444,7 @@ async def test_i_lock_003_put_proppatch_delete_blocked_without_token_and_allowed
     )
 
 
+@pytest.mark.spec_invariant("I-LOCK-003")
 async def test_i_lock_003_non_creator_cannot_use_creators_lock_token(
     multi_user_bridge: CalDavWireBridge,
 ) -> None:
@@ -492,6 +494,7 @@ async def test_i_lock_003_non_creator_cannot_use_creators_lock_token(
     )
 
 
+@pytest.mark.spec_invariant("I-LOCK-003")
 async def test_i_lock_003_shared_locks_same_resource_creator_enforcement(
     multi_user_bridge: CalDavWireBridge,
 ) -> None:
@@ -577,6 +580,7 @@ async def test_i_lock_003_shared_locks_same_resource_creator_enforcement(
         )
 
 
+@pytest.mark.spec_invariant("I-LOCK-003")
 async def test_i_lock_003_shared_locks_nested_collection_and_member_scopes(
     multi_user_bridge: CalDavWireBridge,
 ) -> None:
@@ -684,6 +688,7 @@ async def test_i_lock_003_shared_locks_nested_collection_and_member_scopes(
     )
 
 
+@pytest.mark.spec_invariant("I-LOCK-003")
 @pytest.mark.parametrize("example", _i_lock_003_if_header_params())
 async def test_i_lock_003_if_header_eval_json_examples(
     bridge: CalDavWireBridge,
@@ -735,6 +740,7 @@ async def test_i_lock_003_if_header_eval_json_examples(
     )
 
 
+@pytest.mark.spec_invariant("I-LOCK-003")
 async def test_i_lock_003_if_header_evaluation_and_precedence(
     bridge: CalDavWireBridge,
 ) -> None:
@@ -825,6 +831,7 @@ async def test_i_lock_003_if_header_evaluation_and_precedence(
     )
 
 
+@pytest.mark.spec_invariant("I-LOCK-004")
 async def test_i_lock_004_collection_depth_0_vs_depth_infinity(
     bridge: CalDavWireBridge,
 ) -> None:
@@ -924,6 +931,7 @@ async def test_i_lock_004_collection_depth_0_vs_depth_infinity(
     )
 
 
+@pytest.mark.spec_invariant("I-LOCK-004")
 async def test_i_lock_004_collection_depth_infinity_conflict_is_atomic(
     bridge: CalDavWireBridge,
 ) -> None:
@@ -974,6 +982,7 @@ async def test_i_lock_004_collection_depth_infinity_conflict_is_atomic(
     )
 
 
+@pytest.mark.spec_invariant("I-LOCK-004")
 async def test_i_lock_004_copy_move_delete_lock_lifecycle(
     bridge: CalDavWireBridge,
 ) -> None:
@@ -1087,6 +1096,7 @@ async def test_i_lock_004_copy_move_delete_lock_lifecycle(
     )
 
 
+@pytest.mark.spec_invariant("I-LOCK-004")
 async def test_i_lock_004_copy_and_move_into_depth_infinity_locked_collection(
     bridge: CalDavWireBridge,
 ) -> None:
@@ -1228,6 +1238,7 @@ async def test_i_lock_004_copy_and_move_into_depth_infinity_locked_collection(
     )
 
 
+@pytest.mark.spec_invariant("I-LOCK-004")
 async def test_i_lock_004_move_out_of_depth_infinity_drops_indirect_lock(
     bridge: CalDavWireBridge,
 ) -> None:
@@ -1283,6 +1294,7 @@ async def test_i_lock_004_move_out_of_depth_infinity_drops_indirect_lock(
     )
 
 
+@pytest.mark.spec_invariant("I-LOCK-004")
 async def test_i_lock_004_move_overwrite_directly_locked_dest_preserves_dest_lock(
     bridge: CalDavWireBridge,
 ) -> None:
@@ -1374,6 +1386,7 @@ async def test_i_lock_004_move_overwrite_directly_locked_dest_preserves_dest_loc
     )
 
 
+@pytest.mark.spec_invariant("I-LOCK-004")
 async def test_i_lock_004_delete_collection_locked_descendant_and_root_lock(
     bridge: CalDavWireBridge,
 ) -> None:
@@ -1478,6 +1491,7 @@ async def test_i_lock_004_delete_collection_locked_descendant_and_root_lock(
     assert del_root_ok.status == 204
 
 
+@pytest.mark.spec_invariant("I-LOCK-004")
 async def test_i_lock_004_proppatch_on_locked_collection(
     bridge: CalDavWireBridge,
 ) -> None:
@@ -1530,6 +1544,7 @@ async def test_i_lock_004_proppatch_on_locked_collection(
     )
 
 
+@pytest.mark.spec_invariant("I-LOCK-004")
 @pytest.mark.parametrize(
     ("method", "target"),
     [("MKCOL", "/plain/"), ("MKCALENDAR", "/newcal/")],

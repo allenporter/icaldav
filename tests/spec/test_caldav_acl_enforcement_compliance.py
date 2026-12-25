@@ -62,6 +62,7 @@ def test_parse_current_user_privileges_rejects_malformed_or_non_200() -> None:
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.spec_invariant("I-ACL-004")
 async def test_i_acl_004_move_preserves_custom_aces(
     multi_user_bridge: CalDavWireBridge,
 ) -> None:
@@ -118,6 +119,7 @@ async def test_i_acl_004_move_preserves_custom_aces(
     assert violations == []
 
 
+@pytest.mark.spec_invariant("I-ACL-004")
 async def test_i_acl_004_copy_resets_destination_acl(
     multi_user_bridge: CalDavWireBridge,
 ) -> None:
@@ -182,6 +184,7 @@ async def test_i_acl_004_copy_resets_destination_acl(
     assert violations == []
 
 
+@pytest.mark.spec_invariant("I-ACL-004")
 async def test_i_acl_004_free_busy_query_on_resource_returns_403(
     multi_user_bridge: CalDavWireBridge,
 ) -> None:
@@ -223,6 +226,7 @@ async def test_i_acl_004_free_busy_query_on_resource_returns_403(
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.spec_invariant("I-ACL-004")
 async def test_i_acl_004_get_denied_returns_403_need_privileges(
     multi_user_bridge: CalDavWireBridge,
 ) -> None:
@@ -291,6 +295,7 @@ async def test_i_acl_004_get_denied_returns_403_need_privileges(
     assert violations == []
 
 
+@pytest.mark.spec_invariant("I-ACL-004")
 async def test_i_acl_004_first_match_ace_ordering(
     multi_user_bridge: CalDavWireBridge,
 ) -> None:
@@ -381,6 +386,7 @@ async def test_i_acl_004_first_match_ace_ordering(
     )
 
 
+@pytest.mark.spec_invariant("I-ACL-004")
 async def test_i_acl_004_invert_ace_denies_non_matching_principals(
     multi_user_bridge: CalDavWireBridge,
 ) -> None:
@@ -437,6 +443,7 @@ async def test_i_acl_004_invert_ace_denies_non_matching_principals(
     assert violations == []
 
 
+@pytest.mark.spec_invariant("I-ACL-004")
 async def test_i_acl_004_write_delete_and_acl_method_privileges(
     multi_user_bridge: CalDavWireBridge,
 ) -> None:
@@ -540,6 +547,7 @@ async def test_i_acl_004_write_delete_and_acl_method_privileges(
     )
 
 
+@pytest.mark.spec_invariant("I-ACL-004")
 async def test_i_acl_004_free_busy_query_privilege_and_404_denial(
     multi_user_bridge: CalDavWireBridge,
 ) -> None:
@@ -666,6 +674,7 @@ async def test_i_acl_004_free_busy_query_privilege_and_404_denial(
     )
 
 
+@pytest.mark.spec_invariant("I-ACL-004")
 async def test_i_acl_004_current_user_privilege_set_reflects_evaluated_acl(
     multi_user_bridge: CalDavWireBridge,
 ) -> None:

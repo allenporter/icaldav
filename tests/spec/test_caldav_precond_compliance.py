@@ -151,6 +151,7 @@ async def _snapshot_collection_state(
     return result
 
 
+@pytest.mark.spec_invariant("I-PRECOND-001")
 async def test_i_precond_001_strong_etag_and_getetag_consistency(
     bridge: CalDavWireBridge,
 ) -> None:
@@ -192,6 +193,7 @@ async def test_i_precond_001_strong_etag_and_getetag_consistency(
         }
 
 
+@pytest.mark.spec_invariant("I-PRECOND-001")
 async def test_i_precond_001_get_head_vtodo_vjournal_and_unmapped_404(
     bridge: CalDavWireBridge,
 ) -> None:
@@ -252,6 +254,7 @@ async def test_i_precond_001_get_head_vtodo_vjournal_and_unmapped_404(
         assert col_head.body == b""
 
 
+@pytest.mark.spec_invariant("I-PRECOND-001")
 async def test_i_precond_001_get_head_acl_roles(
     multi_user_bridge: CalDavWireBridge,
 ) -> None:
@@ -326,6 +329,7 @@ async def test_i_precond_001_get_head_acl_roles(
     )
 
 
+@pytest.mark.spec_invariant("I-PRECOND-002")
 async def test_i_precond_002_etag_not_reused_on_update_or_recreate(
     bridge: CalDavWireBridge,
 ) -> None:
@@ -374,6 +378,7 @@ async def test_i_precond_002_etag_not_reused_on_update_or_recreate(
         )
 
 
+@pytest.mark.spec_invariant("I-PRECOND-002")
 async def test_i_precond_002_identical_put_keeps_etag_stable(
     bridge: CalDavWireBridge,
 ) -> None:
@@ -403,6 +408,7 @@ async def test_i_precond_002_identical_put_keeps_etag_stable(
     )
 
 
+@pytest.mark.spec_invariant("I-PRECOND-003")
 async def test_i_precond_003_put_etag_octet_equality(bridge: CalDavWireBridge) -> None:
     """I-PRECOND-003: PUT strong ETag matches GET ETag and octet-equal stored bytes (create & update)."""
     assert (await bridge.request("MKCALENDAR", "/work/")).status == 201
@@ -427,6 +433,7 @@ async def test_i_precond_003_put_etag_octet_equality(bridge: CalDavWireBridge) -
         assert violations == []
 
 
+@pytest.mark.spec_invariant("I-PRECOND-004")
 @pytest.mark.parametrize("if_match", ["*", '"any-etag"'], ids=["star", "specific-etag"])
 async def test_i_precond_004_put_missing_with_if_match(
     bridge: CalDavWireBridge, if_match: str
@@ -466,6 +473,7 @@ async def test_i_precond_004_put_missing_with_if_match(
     )
 
 
+@pytest.mark.spec_invariant("I-PRECOND-004")
 @pytest.mark.parametrize(
     ("method", "header_name", "header_template"),
     [
@@ -546,6 +554,7 @@ async def test_i_precond_004_existing_resource_precondition_failures(
     )
 
 
+@pytest.mark.spec_invariant("I-PRECOND-004")
 async def test_i_precond_004_passing_precondition_complements(
     bridge: CalDavWireBridge,
 ) -> None:
@@ -593,6 +602,7 @@ async def test_i_precond_004_passing_precondition_complements(
     assert r4.status in (200, 204)
 
 
+@pytest.mark.spec_invariant("I-PRECOND-004")
 @pytest.mark.parametrize("if_match", ['"any-etag"', "*"], ids=["specific-etag", "star"])
 async def test_i_precond_004_delete_missing_with_if_match(
     bridge: CalDavWireBridge, if_match: str
@@ -631,6 +641,7 @@ async def test_i_precond_004_delete_missing_with_if_match(
     )
 
 
+@pytest.mark.spec_invariant("I-PRECOND-004")
 @pytest.mark.parametrize("method", ["PUT", "DELETE"])
 async def test_i_precond_004_weak_etag_in_if_match_rejected(
     bridge: CalDavWireBridge, method: str
@@ -682,6 +693,7 @@ async def test_i_precond_004_weak_etag_in_if_match_rejected(
     )
 
 
+@pytest.mark.spec_invariant("I-PRECOND-005")
 async def test_i_precond_005_uid_conflict_rejected(bridge: CalDavWireBridge) -> None:
     """I-PRECOND-005: duplicate UID in same collection MUST fail 403/409 with <C:no-uid-conflict/>."""
     assert (await bridge.request("MKCALENDAR", "/work/")).status == 201
@@ -713,6 +725,7 @@ async def test_i_precond_005_uid_conflict_rejected(bridge: CalDavWireBridge) -> 
     )
 
 
+@pytest.mark.spec_invariant("I-PRECOND-005")
 async def test_i_precond_005_uid_change_on_overwrite_rejected(
     bridge: CalDavWireBridge,
 ) -> None:
@@ -746,6 +759,7 @@ async def test_i_precond_005_uid_change_on_overwrite_rejected(
     )
 
 
+@pytest.mark.spec_invariant("I-PRECOND-005")
 @pytest.mark.parametrize(
     ("path", "payload", "expected_error_tag"),
     [
@@ -851,6 +865,7 @@ async def test_i_precond_005_invalid_calendar_object_rejected(
     )
 
 
+@pytest.mark.spec_invariant("I-PRECOND-005")
 async def test_i_precond_005_matching_and_escaped_vtimezone_accepted(
     bridge: CalDavWireBridge,
 ) -> None:
@@ -873,6 +888,7 @@ async def test_i_precond_005_matching_and_escaped_vtimezone_accepted(
     assert resp.status == 201
 
 
+@pytest.mark.spec_invariant("I-PRECOND-005")
 @pytest.mark.parametrize("method", ["COPY", "MOVE"])
 @pytest.mark.parametrize("backend", BACKENDS)
 async def test_i_precond_005_copymove_rejects_seeded_missing_vtimezone(
