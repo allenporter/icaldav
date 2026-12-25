@@ -1,0 +1,38 @@
+---
+name: Litmus
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  litmus:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install litmus
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends litmus
+      - name: Install uv
+        uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.14"
+          enable-cache: true
+          cache-dependency-glob: "requirements_dev.txt"
+          activate-environment: true
+      - name: Install dependencies
+        run: |
+          uv pip install -r requirements_dev.txt
+      - name: Run litmus WebDAV compliance baseline check
+        run: |
+          python script/check-litmus --check-baseline
