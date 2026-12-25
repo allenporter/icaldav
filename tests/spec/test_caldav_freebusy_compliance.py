@@ -108,6 +108,7 @@ def _eval_rollup(
     )
 
 
+@pytest.mark.spec_invariant("I-FREEBUSY-001")
 async def test_i_freebusy_001_empty_collection_and_depth_default_zero(
     bridge: CalDavWireBridge,
 ) -> None:
@@ -135,6 +136,7 @@ async def test_i_freebusy_001_empty_collection_and_depth_default_zero(
     )
 
 
+@pytest.mark.spec_invariant("I-FREEBUSY-001")
 async def test_i_freebusy_001_transp_status_coalescing_clamping_and_non_event_exclusion(
     bridge: CalDavWireBridge,
 ) -> None:
@@ -268,6 +270,7 @@ async def test_i_freebusy_001_transp_status_coalescing_clamping_and_non_event_ex
     )
 
 
+@pytest.mark.spec_invariant("I-FREEBUSY-001")
 async def test_i_freebusy_001_recurrence_rdate_exdate_and_override(
     bridge: CalDavWireBridge,
 ) -> None:
@@ -314,6 +317,7 @@ async def test_i_freebusy_001_recurrence_rdate_exdate_and_override(
     )
 
 
+@pytest.mark.spec_invariant("I-FREEBUSY-001")
 async def test_i_freebusy_001_floating_date_embedded_vtimezone_and_dst(
     bridge: CalDavWireBridge,
 ) -> None:
@@ -380,6 +384,7 @@ async def test_i_freebusy_001_floating_date_embedded_vtimezone_and_dst(
     )
 
 
+@pytest.mark.spec_invariant("I-FREEBUSY-001")
 async def test_i_freebusy_001_resource_403_principal_and_unmapped_404(
     bridge: CalDavWireBridge,
 ) -> None:
@@ -412,6 +417,7 @@ async def test_i_freebusy_001_resource_403_principal_and_unmapped_404(
     assert missing_col.status == 404
 
 
+@pytest.mark.spec_invariant("I-FREEBUSY-001")
 @pytest.mark.parametrize(
     ("body", "depth"),
     [
@@ -472,6 +478,7 @@ async def test_i_freebusy_001_invalid_requests_rejected_400(
     )
 
 
+@pytest.mark.spec_invariant("I-FREEBUSY-001")
 @pytest.mark.parametrize(
     ("start", "end"),
     [
@@ -501,6 +508,7 @@ async def test_i_freebusy_001_open_ended_time_range(
     )
 
 
+@pytest.mark.spec_invariant("I-FREEBUSY-001")
 async def test_i_freebusy_001_excessive_range_returns_507(
     bridge: CalDavWireBridge,
 ) -> None:
@@ -526,6 +534,7 @@ async def test_i_freebusy_001_excessive_range_returns_507(
     )
 
 
+@pytest.mark.spec_invariant("I-FREEBUSY-001")
 async def test_i_freebusy_001_acl_roles_and_member_filtering(
     multi_user_bridge: CalDavWireBridge,
 ) -> None:
@@ -633,6 +642,7 @@ async def test_i_freebusy_001_acl_roles_and_member_filtering(
     )
 
 
+@pytest.mark.spec_invariant("I-FREEBUSY-001")
 async def test_i_freebusy_001_ordinary_mkcol_collection_returns_empty_vfreebusy(
     bridge: CalDavWireBridge,
 ) -> None:
@@ -641,6 +651,7 @@ async def test_i_freebusy_001_ordinary_mkcol_collection_returns_empty_vfreebusy(
     assert _eval_rollup(await _run_fb(bridge, "/folder/", depth="1"), []) == []
 
 
+@pytest.mark.spec_invariant("I-FREEBUSY-001")
 async def test_i_freebusy_001_root_collection_returns_empty_vfreebusy_at_depth_0(
     bridge: CalDavWireBridge,
 ) -> None:
@@ -648,6 +659,7 @@ async def test_i_freebusy_001_root_collection_returns_empty_vfreebusy_at_depth_0
     assert _eval_rollup(await _run_fb(bridge, "/", depth="0"), []) == []
 
 
+@pytest.mark.spec_invariant("I-FREEBUSY-001")
 async def test_i_freebusy_001_root_depth_infinity_rollup_and_acl_opacity(
     multi_user_bridge: CalDavWireBridge,
 ) -> None:
@@ -778,6 +790,7 @@ async def test_i_freebusy_001_root_depth_infinity_rollup_and_acl_opacity(
     )
 
 
+@pytest.mark.spec_invariant("I-FREEBUSY-001")
 async def test_i_freebusy_001_unauthorized_leaf_resource_returns_404_opacity(
     multi_user_bridge: CalDavWireBridge,
 ) -> None:

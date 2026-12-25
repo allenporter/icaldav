@@ -117,7 +117,9 @@ def test_current_repo_passes_with_spec_column_and_details() -> None:
     """The repository passes all checks and `--details` prints the unbacked section."""
     res = _run(SCRIPT_PATH, "--details")
     assert res.returncode == 0, res.stderr
+    assert "Spec " in res.stdout
     assert "Spec %" in res.stdout
+    assert "Normative sections accounted:" in res.stdout
     assert "implemented REQs backed by specs" in res.stdout
     assert "Unbacked implemented/production_grade requirements (" in res.stdout
 
@@ -160,9 +162,15 @@ def test_spec_pct_and_details_exclude_partial_and_handle_zero_implemented(
     )
     res = _run(script, "--details")
     assert res.returncode == 0, res.stderr
-    assert "RFC 4918" in res.stdout
-    assert "50.0%" in res.stdout
-    assert "N/A" in res.stdout
+    rows = {
+        line.split("|")[0].strip(): [cell.strip() for cell in line.split("|")]
+        for line in res.stdout.splitlines()
+        if line.startswith(("RFC 4918", "RFC 6578"))
+    }
+    assert rows["RFC 4918"][7] == "1/2"
+    assert rows["RFC 4918"][8] == "50.0%"
+    assert rows["RFC 6578"][7] == "0/0"
+    assert rows["RFC 6578"][8] == "N/A"
     assert (
         "(1/2 implemented REQs backed by specs, 1/1 spec invariants linked)"
         in res.stdout
@@ -1004,3 +1012,106 @@ def test_cross_field_status_maturity_validation(
     res = _run(script)
     assert res.returncode == 1
     assert expected_error in res.stderr
+
+
+def test_missing_maturity_field_rejected(tmp_path: Path) -> None:
+    """Omitting `maturity` fails instead of silently defaulting to `production_grade`."""
+    req = _req("REQ-4918-1-1")
+    del req["maturity"]
+    script = _write_repo(
+        tmp_path,
+        rfcs=[_rfc(4918, [req])],
+        invariants={},
+        compliance_files={},
+    )
+    res = _run(script)
+    assert res.returncode == 1
+    assert "invalid maturity 'None'" in res.stderr
+
+
+@pytest.mark.parametrize(
+    ("req_id", "summary", "expected_error"),
+    [
+        ("BAD-4918-1-1", "Valid summary.", "must start with 'REQ-'"),
+        ("REQ-", "Valid summary.", "must start with 'REQ-'"),
+        ("REQ-4918-1-1 ", "Valid summary.", "must start with 'REQ-'"),
+        ("REQ-4918-1-1", "   ", "missing fields in requirement"),
+    ],
+    ids=[
+        "missing-req-prefix",
+        "bare-req-prefix",
+        "trailing-whitespace-id",
+        "whitespace-summary",
+    ],
+)
+def test_invalid_req_id_prefix_and_blank_summary_rejected(
+    tmp_path: Path, req_id: str, summary: str, expected_error: str
+) -> None:
+    """Requirement IDs must start with `REQ-` and summaries must be non-blank."""
+    script = _write_repo(
+        tmp_path,
+        rfcs=[_rfc(4918, [_req(req_id, summary=summary)])],
+        invariants={},
+        compliance_files={},
+    )
+    res = _run(script)
+    assert res.returncode == 1
+    assert expected_error in res.stderr
+
+
+def test_invalid_status_reports_missing_maturity_and_still_validates_invariants(
+    tmp_path: Path,
+) -> None:
+    """Invalid `status` does not skip `maturity` or invariant checks or inflate `Pending`."""
+    req = _req("REQ-4918-1-1", status="bogus", invariants=["I-A-001"])
+    del req["maturity"]
+    script = _write_repo(
+        tmp_path,
+        rfcs=[_rfc(4918, [req])],
+        invariants={"I-A-001": _inv("I-A-001", "check_a", [4918])},
+        compliance_files={
+            "test_caldav_a_compliance.py": 'def test_a(): evaluate_raw("check_a")\n'
+        },
+    )
+    res = _run(script)
+    assert res.returncode == 1
+    assert "invalid status 'bogus'" in res.stderr
+    assert "invalid maturity 'None'" in res.stderr
+    assert "not linked to any RFC requirement" not in res.stderr
+    row = next(
+        [cell.strip() for cell in line.split("|")]
+        for line in res.stdout.splitlines()
+        if line.startswith("RFC 4918")
+    )
+    assert row[1] == "0"
+    assert row[4] == "0"
+
+
+def test_normative_sections_accounted_count_printed(tmp_path: Path) -> None:
+    """Report prints exact accounted/total normative section count."""
+    script = _write_repo(
+        tmp_path,
+        rfcs=[
+            {
+                "rfc": 4918,
+                "non_applicable_sections": [
+                    {"id": "1", "reason": "RFC 2119 boilerplate."}
+                ],
+                "sections": [
+                    {
+                        "id": "2",
+                        "covers": ["2.1"],
+                        "requirements": [_req("REQ-4918-2-1")],
+                    }
+                ],
+            }
+        ],
+        invariants={},
+        compliance_files={},
+    )
+    (tmp_path / "docs" / "rfcs" / "rfc4918.txt").write_text(
+        _SAMPLE_RFC_TXT, encoding="utf-8"
+    )
+    res = _run(script)
+    assert res.returncode == 0, res.stderr
+    assert "Normative sections accounted: 3/3" in res.stdout

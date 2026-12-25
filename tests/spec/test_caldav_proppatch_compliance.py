@@ -51,6 +51,7 @@ async def _sync_collection_hrefs(
     return resp.status, hrefs
 
 
+@pytest.mark.spec_invariant("I-PROPPATCH-001")
 @pytest.mark.parametrize(
     "target", ["/work/", "/work/ev.ics"], ids=["collection", "member"]
 )
@@ -144,6 +145,7 @@ async def test_i_proppatch_001_set_empty_and_remove_nonexistent(
     )
 
 
+@pytest.mark.spec_invariant("I-PROPPATCH-001")
 @pytest.mark.parametrize(
     ("target", "protected_xml", "protected_tag"),
     [
@@ -204,6 +206,7 @@ async def test_i_proppatch_001_atomic_rollback_on_protected_property(
     )
 
 
+@pytest.mark.spec_invariant("I-PROPPATCH-001")
 async def test_i_proppatch_001_protected_property_error_precondition_element(
     bridge: CalDavWireBridge,
 ) -> None:
@@ -235,6 +238,7 @@ async def test_i_proppatch_001_protected_property_error_precondition_element(
     assert DAV_CANNOT_MODIFY in error_child_tags
 
 
+@pytest.mark.spec_invariant("I-PROPPATCH-001")
 async def test_i_proppatch_001_document_order_set_then_set_and_set_then_remove(
     bridge: CalDavWireBridge,
 ) -> None:
@@ -282,6 +286,7 @@ async def test_i_proppatch_001_document_order_set_then_set_and_set_then_remove(
     )
 
 
+@pytest.mark.spec_invariant("I-PROPPATCH-001")
 async def test_i_proppatch_001_document_order_remove_then_set(
     bridge: CalDavWireBridge,
 ) -> None:
@@ -337,6 +342,7 @@ async def test_i_proppatch_001_document_order_remove_then_set(
     )
 
 
+@pytest.mark.spec_invariant("I-PROPPATCH-002")
 async def test_i_proppatch_002_dead_property_xml_infoset_and_xml_lang(
     bridge: CalDavWireBridge,
 ) -> None:
@@ -391,6 +397,7 @@ async def test_i_proppatch_002_dead_property_xml_infoset_and_xml_lang(
     )
 
 
+@pytest.mark.spec_invariant("I-PROPPATCH-002")
 async def test_i_proppatch_002_member_etag_and_collection_sync_delta(
     bridge: CalDavWireBridge,
 ) -> None:

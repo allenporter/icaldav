@@ -78,6 +78,7 @@ def _extract_direct_href_texts(prop: VerbatimProperty) -> list[str]:
     return [child.text or "" for child in elem if child.tag == _DAV_HREF]
 
 
+@pytest.mark.spec_invariant("I-DISCOVERY-001")
 async def test_i_discovery_001_well_known_get_redirects(
     bridge: CalDavWireBridge,
 ) -> None:
@@ -103,6 +104,7 @@ async def test_i_discovery_001_well_known_get_redirects(
     )
 
 
+@pytest.mark.spec_invariant("I-DISCOVERY-001")
 async def test_i_discovery_001_well_known_propfind_redirects(
     bridge: CalDavWireBridge,
 ) -> None:
@@ -132,6 +134,7 @@ async def test_i_discovery_001_well_known_propfind_redirects(
     )
 
 
+@pytest.mark.spec_invariant("I-DISCOVERY-001")
 async def test_i_discovery_001_well_known_options_redirects(
     bridge: CalDavWireBridge,
 ) -> None:
@@ -156,6 +159,7 @@ async def test_i_discovery_001_well_known_options_redirects(
     )
 
 
+@pytest.mark.spec_invariant("I-DISCOVERY-001")
 @pytest.mark.parametrize("status", [301, 303, 307])
 async def test_i_discovery_001_client_follows_well_known_redirects(
     status: int,
@@ -209,6 +213,7 @@ async def test_i_discovery_001_client_follows_well_known_redirects(
         )
 
 
+@pytest.mark.spec_invariant("I-DISCOVERY-002")
 async def test_i_discovery_002_authenticated_current_user_principal(
     multi_user_bridge: CalDavWireBridge,
 ) -> None:
@@ -252,6 +257,7 @@ async def test_i_discovery_002_authenticated_current_user_principal(
     )
 
 
+@pytest.mark.spec_invariant("I-DISCOVERY-002")
 async def test_i_discovery_002_unauthenticated_current_user_principal(
     multi_user_bridge: CalDavWireBridge,
 ) -> None:
@@ -300,6 +306,7 @@ async def test_i_discovery_002_unauthenticated_current_user_principal(
     )
 
 
+@pytest.mark.spec_invariant("I-DISCOVERY-002")
 async def test_i_discovery_002_current_user_principal_is_protected(
     bridge: CalDavWireBridge,
 ) -> None:
@@ -327,6 +334,7 @@ async def test_i_discovery_002_current_user_principal_is_protected(
     )
 
 
+@pytest.mark.spec_invariant("I-DISCOVERY-003")
 async def test_i_discovery_003_principal_calendar_home_set(
     multi_user_bridge: CalDavWireBridge,
 ) -> None:
@@ -354,6 +362,7 @@ async def test_i_discovery_003_principal_calendar_home_set(
     )
 
 
+@pytest.mark.spec_invariant("I-DISCOVERY-003")
 async def test_i_discovery_003_allprop_omits_calendar_home_set(
     multi_user_bridge: CalDavWireBridge,
 ) -> None:
@@ -383,6 +392,7 @@ async def test_i_discovery_003_allprop_omits_calendar_home_set(
     )
 
 
+@pytest.mark.spec_invariant("I-DISCOVERY-003")
 async def test_i_discovery_003_calendar_and_ordinary_resourcetype(
     bridge: CalDavWireBridge,
 ) -> None:
@@ -432,6 +442,7 @@ async def test_i_discovery_003_calendar_and_ordinary_resourcetype(
     )
 
 
+@pytest.mark.spec_invariant("I-DISCOVERY-004")
 async def test_i_discovery_004_calendar_resourcetype_and_nested_prohibition(
     bridge: CalDavWireBridge,
 ) -> None:
@@ -530,6 +541,7 @@ async def test_i_discovery_004_calendar_resourcetype_and_nested_prohibition(
         )
 
 
+@pytest.mark.spec_invariant("I-DISCOVERY-004")
 async def test_i_discovery_004_principal_resourcetype_and_multi_user(
     multi_user_bridge: CalDavWireBridge,
 ) -> None:

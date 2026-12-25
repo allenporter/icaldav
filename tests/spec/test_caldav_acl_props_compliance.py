@@ -83,6 +83,7 @@ async def test_control_proppatch_all_acl_props_protected(
     assert list(statuses.values()) == [403]
 
 
+@pytest.mark.spec_invariant("I-ACL-002")
 @pytest.mark.parametrize("target", ["/", "/principals/user/", "/cal/ev.ics"])
 async def test_i_acl_002_explicit_acl_props_on_non_calendar_targets(
     bridge: CalDavWireBridge, target: str
@@ -119,6 +120,7 @@ async def test_i_acl_002_explicit_acl_props_on_non_calendar_targets(
     assert violations == []
 
 
+@pytest.mark.spec_invariant("I-ACL-001")
 async def test_i_acl_001_supported_privilege_set_tree(bridge: CalDavWireBridge) -> None:
     """I-ACL-001: DAV:supported-privilege-set obeys §3.12 aggregation and includes CALDAV:read-free-busy."""
     assert (await bridge.request("MKCALENDAR", "/cal/")).status == 201
@@ -143,6 +145,7 @@ async def test_i_acl_001_supported_privilege_set_tree(bridge: CalDavWireBridge) 
     assert violations == []
 
 
+@pytest.mark.spec_invariant("I-ACL-001")
 async def test_i_acl_001_current_user_privilege_set_format(
     bridge: CalDavWireBridge,
 ) -> None:
@@ -172,6 +175,7 @@ async def test_i_acl_001_current_user_privilege_set_format(
     assert violations == []
 
 
+@pytest.mark.spec_invariant("I-ACL-002")
 async def test_i_acl_002_explicit_acl_live_properties(bridge: CalDavWireBridge) -> None:
     """I-ACL-002: Explicit PROPFIND returns 200 OK with valid XML for Section 5 ACL properties."""
     assert (await bridge.request("MKCALENDAR", "/cal/")).status == 201
@@ -195,6 +199,7 @@ async def test_i_acl_002_explicit_acl_live_properties(bridge: CalDavWireBridge) 
     assert violations == []
 
 
+@pytest.mark.spec_invariant("I-ACL-002")
 async def test_i_acl_002_allprop_excludes_acl_properties(
     bridge: CalDavWireBridge,
 ) -> None:
@@ -217,6 +222,7 @@ async def test_i_acl_002_allprop_excludes_acl_properties(
     assert violations == []
 
 
+@pytest.mark.spec_invariant("I-ACL-002")
 async def test_i_acl_002_options_advertises_access_control(
     bridge: CalDavWireBridge,
 ) -> None:
@@ -260,6 +266,7 @@ _PRINCIPAL_URL_PROPPATCH_REMOVE = (
 )
 
 
+@pytest.mark.spec_invariant("I-ACL-005")
 @pytest.mark.parametrize(
     "target_principal",
     ["/principals/alice/", "/principals/bob/"],
@@ -291,6 +298,7 @@ async def test_i_acl_005_principal_url_explicit_propfind_owner(
     )
 
 
+@pytest.mark.spec_invariant("I-ACL-005")
 async def test_i_acl_005_principal_url_non_owner_acl_grant(
     multi_user_bridge: CalDavWireBridge,
 ) -> None:
@@ -344,6 +352,7 @@ async def test_i_acl_005_principal_url_non_owner_acl_grant(
     )
 
 
+@pytest.mark.spec_invariant("I-ACL-005")
 async def test_i_acl_005_principal_url_allprop(
     multi_user_bridge: CalDavWireBridge,
 ) -> None:
@@ -366,6 +375,7 @@ async def test_i_acl_005_principal_url_allprop(
     )
 
 
+@pytest.mark.spec_invariant("I-ACL-005")
 async def test_i_acl_005_principal_url_unauthenticated_access(
     multi_user_bridge: CalDavWireBridge,
 ) -> None:
@@ -380,6 +390,7 @@ async def test_i_acl_005_principal_url_unauthenticated_access(
     assert b"principal-URL" not in resp.body
 
 
+@pytest.mark.spec_invariant("I-ACL-005")
 @pytest.mark.parametrize(
     "patch_body",
     [_PRINCIPAL_URL_PROPPATCH_SET, _PRINCIPAL_URL_PROPPATCH_REMOVE],
@@ -422,6 +433,7 @@ async def test_i_acl_005_principal_url_proppatch_protected_on_principal(
     )
 
 
+@pytest.mark.spec_invariant("I-ACL-005")
 @pytest.mark.parametrize(
     "patch_body",
     [_PRINCIPAL_URL_PROPPATCH_SET, _PRINCIPAL_URL_PROPPATCH_REMOVE],
@@ -458,6 +470,7 @@ async def test_i_acl_005_principal_url_proppatch_protected_on_calendar(
     )
 
 
+@pytest.mark.spec_invariant("I-ACL-005")
 async def test_i_acl_005_unmapped_principal_returns_404(
     multi_user_bridge: CalDavWireBridge,
 ) -> None:
@@ -479,6 +492,7 @@ async def test_i_acl_005_unmapped_principal_returns_404(
     )
 
 
+@pytest.mark.spec_invariant("I-ACL-005")
 async def test_i_acl_005_principal_url_identifies_principal_in_acl_request(
     multi_user_bridge: CalDavWireBridge,
 ) -> None:

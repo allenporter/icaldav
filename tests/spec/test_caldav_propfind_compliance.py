@@ -62,6 +62,7 @@ def _find_entry(
     return matches[0]
 
 
+@pytest.mark.spec_invariant("I-PROPFIND-001")
 async def test_i_propfind_001_explicit_prop_200_and_404_across_resource_kinds(
     bridge: CalDavWireBridge,
 ) -> None:
@@ -120,6 +121,7 @@ async def test_i_propfind_001_explicit_prop_200_and_404_across_resource_kinds(
     ).status == 404
 
 
+@pytest.mark.spec_invariant("I-PROPFIND-001")
 async def test_i_propfind_001_empty_body_allprop_include_and_propname(
     bridge: CalDavWireBridge,
 ) -> None:
@@ -251,6 +253,7 @@ async def test_i_propfind_001_empty_body_allprop_include_and_propname(
         )
 
 
+@pytest.mark.spec_invariant("I-PROPFIND-001")
 async def test_i_propfind_001_core_live_metadata_and_displayname_roundtrip(
     bridge: CalDavWireBridge,
 ) -> None:
@@ -334,6 +337,7 @@ async def test_i_propfind_001_core_live_metadata_and_displayname_roundtrip(
         )
 
 
+@pytest.mark.spec_invariant("I-PROPFIND-001")
 async def test_i_propfind_001_acl_propname_omission_and_child_403_include(
     multi_user_bridge: CalDavWireBridge,
 ) -> None:
@@ -495,6 +499,7 @@ async def test_i_propfind_001_acl_propname_omission_and_child_403_include(
     )
 
 
+@pytest.mark.spec_invariant("I-PROPFIND-001")
 @pytest.mark.parametrize(
     ("body", "malformed_xml"),
     [

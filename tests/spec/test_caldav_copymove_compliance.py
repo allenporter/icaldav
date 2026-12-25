@@ -56,6 +56,7 @@ async def _collection_members(
     return members
 
 
+@pytest.mark.spec_invariant("I-COPYMOVE-001")
 @pytest.mark.parametrize("method", ["COPY", "MOVE"])
 @pytest.mark.parametrize(
     ("src_path", "headers", "expected_status"),
@@ -111,6 +112,7 @@ async def test_i_copymove_001_destination_error_codes(
     )
 
 
+@pytest.mark.spec_invariant("I-COPYMOVE-001")
 @pytest.mark.parametrize(
     ("dest_header", "expected_status"),
     [
@@ -143,6 +145,7 @@ async def test_i_copymove_001_invalid_destination_and_cross_port(
     )
 
 
+@pytest.mark.spec_invariant("I-COPYMOVE-001")
 @pytest.mark.parametrize("method", ["COPY", "MOVE"])
 async def test_i_copymove_001_overwrite_f_returns_412_and_preserves_state(
     bridge: CalDavWireBridge, method: str
@@ -185,6 +188,7 @@ async def test_i_copymove_001_overwrite_f_returns_412_and_preserves_state(
     )
 
 
+@pytest.mark.spec_invariant("I-COPYMOVE-001", "I-COPYMOVE-002")
 @pytest.mark.parametrize("overwrite_header", [None, "T"], ids=["omitted", "T"])
 async def test_i_copymove_002_copy_overwrite_same_uid_returns_204(
     bridge: CalDavWireBridge, overwrite_header: str | None
@@ -259,6 +263,7 @@ async def test_i_copymove_002_copy_overwrite_same_uid_returns_204(
     )
 
 
+@pytest.mark.spec_invariant("I-COPYMOVE-002")
 @pytest.mark.parametrize("method", ["COPY", "MOVE"])
 async def test_i_copymove_002_cross_collection_state_props_and_sync(
     bridge: CalDavWireBridge, method: str
@@ -315,6 +320,7 @@ async def test_i_copymove_002_cross_collection_state_props_and_sync(
     )
 
 
+@pytest.mark.spec_invariant("I-COPYMOVE-002")
 async def test_i_copymove_002_same_collection_move_rename(
     bridge: CalDavWireBridge,
 ) -> None:
@@ -366,6 +372,7 @@ async def test_i_copymove_002_same_collection_move_rename(
     )
 
 
+@pytest.mark.spec_invariant("I-COPYMOVE-002")
 async def test_i_copymove_002_move_overwrite_clears_stale_dest_dead_props(
     bridge: CalDavWireBridge,
 ) -> None:
@@ -429,6 +436,7 @@ async def test_i_copymove_002_move_overwrite_clears_stale_dest_dead_props(
     )
 
 
+@pytest.mark.spec_invariant("I-COPYMOVE-003")
 @pytest.mark.parametrize(
     ("case", "method", "dest_path"),
     [

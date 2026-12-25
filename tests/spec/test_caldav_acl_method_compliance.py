@@ -88,6 +88,7 @@ async def test_control_default_acl_readable_via_propfind(
     ]
 
 
+@pytest.mark.spec_invariant("I-ACL-003")
 async def test_i_acl_003_replace_aces_exact_order(bridge: CalDavWireBridge) -> None:
     """I-ACL-003: ACL replaces non-protected ACEs with exact ordered grant/deny/invert list."""
     acl_body = (
@@ -136,6 +137,7 @@ async def test_i_acl_003_replace_aces_exact_order(bridge: CalDavWireBridge) -> N
     assert violations == []
 
 
+@pytest.mark.spec_invariant("I-ACL-003")
 async def test_i_acl_003_empty_acl_clears_mutable_aces(
     bridge: CalDavWireBridge,
 ) -> None:
@@ -186,6 +188,7 @@ async def test_i_acl_003_empty_acl_clears_mutable_aces(
     assert violations == []
 
 
+@pytest.mark.spec_invariant("I-ACL-003")
 async def test_i_acl_003_missing_resource_returns_404(bridge: CalDavWireBridge) -> None:
     """I-ACL-003: ACL on a non-existent resource returns 404 Not Found."""
     empty_acl = b'<?xml version="1.0" encoding="utf-8"?><D:acl xmlns:D="DAV:"/>'
@@ -196,6 +199,7 @@ async def test_i_acl_003_missing_resource_returns_404(bridge: CalDavWireBridge) 
     assert resp.status == 404
 
 
+@pytest.mark.spec_invariant("I-ACL-003")
 async def test_i_acl_003_malformed_ace_returns_400_and_preserves_acl(
     bridge: CalDavWireBridge,
 ) -> None:
@@ -223,6 +227,7 @@ async def test_i_acl_003_malformed_ace_returns_400_and_preserves_acl(
     assert violations == []
 
 
+@pytest.mark.spec_invariant("I-ACL-003")
 async def test_i_acl_003_unsupported_privilege_returns_precondition_error(
     bridge: CalDavWireBridge,
 ) -> None:
@@ -252,6 +257,7 @@ async def test_i_acl_003_unsupported_privilege_returns_precondition_error(
     assert violations == []
 
 
+@pytest.mark.spec_invariant("I-ACL-003")
 async def test_i_acl_003_unrecognized_principal_returns_precondition_error(
     bridge: CalDavWireBridge,
 ) -> None:

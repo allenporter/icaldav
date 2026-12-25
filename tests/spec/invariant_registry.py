@@ -2,24 +2,14 @@
 
 from __future__ import annotations
 
+import importlib
+import pkgutil
 from typing import Any
 
+from . import predicates
 from .invariant_schema import InvariantExample
 from .oracle_policy import PolicyConfig
 from .predicates import (
-    ACL_PREDICATES,
-    CALPROP_PREDICATES,
-    COPYMOVE_PREDICATES,
-    DISCOVERY_PREDICATES,
-    FREEBUSY_PREDICATES,
-    LOCK_ENFORCEMENT_PREDICATES,
-    LOCK_PREDICATES,
-    MKCOL_PREDICATES,
-    PRECOND_PREDICATES,
-    PROPFIND_PREDICATES,
-    PROPPATCH_PREDICATES,
-    QUERY_PREDICATES,
-    SYNC_PREDICATES,
     InvariantPredicate,
     is_strong_etag,
     is_valid_uri,
@@ -36,21 +26,43 @@ __all__ = [
     "is_weak_etag",
 ]
 
-INVARIANT_REGISTRY: dict[str, InvariantPredicate] = {
-    **PRECOND_PREDICATES,
-    **SYNC_PREDICATES,
-    **QUERY_PREDICATES,
-    **PROPPATCH_PREDICATES,
-    **COPYMOVE_PREDICATES,
-    **ACL_PREDICATES,
-    **LOCK_PREDICATES,
-    **LOCK_ENFORCEMENT_PREDICATES,
-    **MKCOL_PREDICATES,
-    **DISCOVERY_PREDICATES,
-    **FREEBUSY_PREDICATES,
-    **PROPFIND_PREDICATES,
-    **CALPROP_PREDICATES,
-}
+
+def _merge_module_predicates(
+    registry: dict[str, InvariantPredicate],
+    module_name: str,
+) -> None:
+    module = importlib.import_module(f"{predicates.__name__}.{module_name}")
+    for attr_name in sorted(vars(module)):
+        if attr_name.startswith("_") or not attr_name.endswith("_PREDICATES"):
+            continue
+        value = vars(module)[attr_name]
+        if not isinstance(value, dict):
+            continue
+        for check_name, predicate in value.items():
+            if check_name in registry:
+                raise ValueError(
+                    f"Duplicate predicate check {check_name!r} in {module_name}.{attr_name}"
+                )
+            registry[check_name] = predicate
+
+
+def _load_predicate_registry() -> dict[str, InvariantPredicate]:
+    """Discover and merge all `*_PREDICATES` dicts under `tests/spec/predicates/`."""
+    registry: dict[str, InvariantPredicate] = {}
+    for module_info in sorted(
+        pkgutil.iter_modules(predicates.__path__), key=lambda info: info.name
+    ):
+        if (
+            module_info.ispkg
+            or module_info.name.startswith("_")
+            or module_info.name == "common"
+        ):
+            continue
+        _merge_module_predicates(registry, module_info.name)
+    return registry
+
+
+INVARIANT_REGISTRY: dict[str, InvariantPredicate] = _load_predicate_registry()
 
 
 def evaluate_invariant(
