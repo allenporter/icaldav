@@ -1,0 +1,395 @@
+"""Generic asynchronous WebDAV client built on aiohttp.
+
+RFC References:
+  - RFC 4918: WebDAV Core (PROPFIND, PROPPATCH, MKCOL, GET/PUT, DELETE, COPY, MOVE, LOCK, UNLOCK).
+  - RFC 3744 Section 9.4: DAV:principal-property-search REPORT.
+  - RFC 6578: WebDAV Collection Synchronization (sync-collection REPORT).
+  - RFC 9110 Section 14.2: HTTP Range requests and 206 Partial Content.
+"""
+
+from __future__ import annotations
+
+from collections.abc import (
+    AsyncGenerator,
+    AsyncIterable,
+    AsyncIterator,
+    Mapping,
+    Sequence,
+)
+from contextlib import asynccontextmanager
+from dataclasses import dataclass
+
+from icaldav.webdav.client.lock import (
+    LockResult,
+    lock_resource,
+    refresh_lock_resource,
+    unlock_resource,
+)
+from icaldav.webdav.client.sync import paginate_sync_collection
+from icaldav.webdav.client.transport import (
+    READ_CHUNK_SIZE,
+    WebDavTransport,
+    apply_precondition_headers,
+)
+from icaldav.webdav.store.types import PropertyTag
+from icaldav.webdav.xml.codec import parse_clark_tag, unquote_etag
+from icaldav.webdav.xml.namespaces import DAV, DavProp
+from icaldav.webdav.xml.principal_report import build_principal_property_search_xml
+from icaldav.webdav.xml.propfind import (
+    PropfindItem,
+    build_propfind_xml,
+    parse_multistatus_xml,
+)
+from icaldav.webdav.xml.proppatch import build_proppatch_xml, parse_proppatch_response
+from icaldav.webdav.xml.sync import (
+    WebDavSyncPage,
+    build_sync_collection_xml,
+    parse_sync_collection_page,
+)
+
+__all__ = ["LockResult", "WebDavClient", "WebDavStreamResponse"]
+
+_DEFAULT_PROPFIND_PROPS: tuple[PropertyTag, ...] = (
+    PropertyTag(DAV, DavProp.RESOURCETYPE),
+    PropertyTag(DAV, DavProp.GETETAG),
+    PropertyTag(DAV, DavProp.DISPLAYNAME),
+)
+_GET_OK_STATUSES = frozenset({200, 204})
+_GET_RANGE_STATUSES = frozenset({200, 206})
+
+
+@dataclass(frozen=True)
+class WebDavStreamResponse:
+    """Streaming HTTP GET response metadata and byte-chunk iterator."""
+
+    status: int
+    etag: str
+    content_type: str
+    content_length: int | None
+    content_range: str | None
+    charset: str | None
+    stream: AsyncIterator[bytes]
+
+
+def _format_range_header(byte_range: tuple[int, int | None]) -> str | None:
+    """Validate and format an inclusive RFC 9110 §14.1.2 `Range` header value.
+
+    Returns `None` for `(0, None)` so zero-byte resources do not trigger HTTP 416.
+    """
+    start, end = byte_range
+    if start < 0:
+        raise ValueError(f"Range start must be non-negative, got {start}")
+    if end is not None and end < start:
+        raise ValueError(f"Range end ({end}) must be >= start ({start})")
+    if start == 0 and end is None:
+        return None
+    return f"bytes={start}-" if end is None else f"bytes={start}-{end}"
+
+
+class WebDavClient(WebDavTransport):
+    """Asynchronous WebDAV client supporting streaming I/O, locking, and RFC 6578 sync."""
+
+    async def propfind(
+        self,
+        url: str,
+        depth: int = 1,
+        props: Sequence[str] | None = None,
+    ) -> list[PropfindItem]:
+        """Query collection or resource properties via PROPFIND (RFC 4918 §9.1)."""
+        prop_tags = (
+            [parse_clark_tag(p, default_ns=DAV) for p in props]
+            if props
+            else _DEFAULT_PROPFIND_PROPS
+        )
+        body = build_propfind_xml(prop_tags)
+        content, _ = await self.xml_request(
+            "PROPFIND", url, body, headers={"Depth": str(depth)}
+        )
+        return parse_multistatus_xml(content)
+
+    async def proppatch(
+        self,
+        url: str,
+        set_props: dict[PropertyTag, str] | None = None,
+        remove_props: Sequence[PropertyTag] | None = None,
+        etag: str | None = None,
+        *,
+        if_header: str | None = None,
+    ) -> dict[PropertyTag, int]:
+        """Update or remove properties on a resource or collection via PROPPATCH (RFC 4918 §9.2)."""
+        body = build_proppatch_xml(set_props=set_props, remove_props=remove_props)
+        headers: dict[str, str] = {}
+        apply_precondition_headers(headers, etag=etag, if_header=if_header)
+        content, _ = await self.xml_request("PROPPATCH", url, body, headers=headers)
+        return parse_proppatch_response(content)
+
+    async def mkcol(
+        self,
+        url: str,
+        *,
+        body: bytes | None = None,
+        content_type: str | None = None,
+        if_header: str | None = None,
+    ) -> int:
+        """Create a new collection via MKCOL (RFC 4918 §9.3), returning HTTP 201.
+
+        Callers supplying an entity body (e.g. Extended MKCOL XML) should also pass
+        `content_type` so servers do not reject the request with 415.
+        """
+        headers: dict[str, str] = {}
+        if content_type is not None:
+            headers["Content-Type"] = content_type
+        apply_precondition_headers(headers, if_header=if_header)
+        async with self.request(
+            "MKCOL",
+            url,
+            data=body,
+            headers=headers,
+            expected_status=201,
+        ) as resp:
+            return resp.status
+
+    @asynccontextmanager
+    async def open_get(
+        self,
+        url: str,
+        *,
+        byte_range: tuple[int, int | None] | None = None,
+        headers: Mapping[str, str] | None = None,
+    ) -> AsyncGenerator[WebDavStreamResponse]:
+        """Open a streaming HTTP GET response with optional inclusive `byte_range`.
+
+        When `byte_range=(start, end)` is provided, `end` is an inclusive byte offset
+        matching HTTP `Range: bytes=start-end` (RFC 9110 §14.1.2). Passing `(0, None)`
+        omits the `Range` header so zero-byte resources return 200/204 instead of 416.
+        Accepts 200 or 206 whenever a `Range` header is sent (via `byte_range` or
+        `headers`), and 200 or 204 otherwise (RFC 4918 §9.10.4).
+        """
+        req_headers = dict(headers) if headers else {}
+        range_header = (
+            _format_range_header(byte_range) if byte_range is not None else None
+        )
+        if range_header is not None:
+            req_headers = {k: v for k, v in req_headers.items() if k.lower() != "range"}
+            req_headers["Range"] = range_header
+            expected = _GET_RANGE_STATUSES
+        elif any(k.lower() == "range" for k in req_headers):
+            expected = _GET_RANGE_STATUSES
+        else:
+            expected = _GET_OK_STATUSES
+
+        async with self.request(
+            "GET",
+            url,
+            headers=req_headers,
+            expected_status=expected,
+        ) as resp:
+            yield WebDavStreamResponse(
+                status=resp.status,
+                etag=unquote_etag(resp.headers.get("ETag", "")),
+                content_type=resp.content_type,
+                content_length=resp.content_length,
+                content_range=resp.headers.get("Content-Range"),
+                charset=resp.charset,
+                stream=resp.content.iter_chunked(READ_CHUNK_SIZE),
+            )
+
+    async def put_stream(
+        self,
+        url: str,
+        data: bytes | AsyncIterable[bytes],
+        *,
+        content_type: str | None = None,
+        content_length: int | None = None,
+        etag: str | None = None,
+        if_header: str | None = None,
+        headers: Mapping[str, str] | None = None,
+    ) -> str:
+        """Upload raw bytes or an async byte stream via HTTP PUT and return the ETag.
+
+        When `content_type` is omitted and `headers` does not include `Content-Type`,
+        defaults to `application/octet-stream`.
+        """
+        if content_length is not None:
+            if content_length < 0:
+                raise ValueError(
+                    f"content_length must be non-negative, got {content_length}"
+                )
+            if isinstance(data, bytes) and content_length != len(data):
+                raise ValueError(
+                    f"content_length ({content_length}) does not match payload length ({len(data)})"
+                )
+        req_headers = dict(headers) if headers else {}
+        if content_type is not None:
+            req_headers["Content-Type"] = content_type
+        elif not any(k.lower() == "content-type" for k in req_headers):
+            req_headers["Content-Type"] = "application/octet-stream"
+        if content_length is not None:
+            req_headers["Content-Length"] = str(content_length)
+        apply_precondition_headers(req_headers, etag=etag, if_header=if_header)
+
+        async with self.request("PUT", url, data=data, headers=req_headers) as resp:
+            return unquote_etag(resp.headers.get("ETag", ""))
+
+    async def delete_resource(
+        self,
+        url: str,
+        etag: str | None = None,
+        *,
+        if_header: str | None = None,
+    ) -> None:
+        """Delete a resource or collection via HTTP DELETE (RFC 4918 §9.6)."""
+        headers: dict[str, str] = {}
+        apply_precondition_headers(headers, etag=etag, if_header=if_header)
+        async with self.request("DELETE", url, headers=headers):
+            pass
+
+    async def _copy_or_move(
+        self,
+        method: str,
+        url: str,
+        destination: str,
+        overwrite: bool,
+        etag: str | None,
+        if_header: str | None,
+    ) -> int:
+        headers = {
+            "Destination": destination,
+            "Overwrite": "T" if overwrite else "F",
+        }
+        apply_precondition_headers(headers, etag=etag, if_header=if_header)
+        async with self.request(method, url, headers=headers) as resp:
+            return resp.status
+
+    async def copy_resource(
+        self,
+        url: str,
+        destination: str,
+        overwrite: bool = True,
+        etag: str | None = None,
+        *,
+        if_header: str | None = None,
+    ) -> int:
+        """Copy a resource to `destination` via COPY (RFC 4918 §9.8).
+
+        To authorize a locked destination, pass a tagged `if_header` targeting the
+        destination URI (`<destination> (<token>)`).
+        """
+        return await self._copy_or_move(
+            "COPY", url, destination, overwrite, etag, if_header
+        )
+
+    async def move_resource(
+        self,
+        url: str,
+        destination: str,
+        overwrite: bool = True,
+        etag: str | None = None,
+        *,
+        if_header: str | None = None,
+    ) -> int:
+        """Move a resource to `destination` via MOVE (RFC 4918 §9.9).
+
+        To authorize a locked destination, pass a tagged `if_header` targeting the
+        destination URI (`<destination> (<token>)`).
+        """
+        return await self._copy_or_move(
+            "MOVE", url, destination, overwrite, etag, if_header
+        )
+
+    async def lock(
+        self,
+        url: str,
+        *,
+        scope: str = "exclusive",
+        depth: str = "infinity",
+        timeout: str | None = None,
+        owner: str | None = None,
+        if_header: str | None = None,
+    ) -> LockResult:
+        """Acquire a WebDAV write lock via LOCK (RFC 4918 §9.10)."""
+        return await lock_resource(
+            self,
+            url,
+            scope=scope,
+            depth=depth,
+            timeout=timeout,
+            owner=owner,
+            if_header=if_header,
+        )
+
+    async def refresh_lock(
+        self,
+        url: str,
+        lock_token: str,
+        *,
+        timeout: str | None = None,
+    ) -> LockResult:
+        """Refresh an existing WebDAV write lock via bodyless LOCK (RFC 4918 §9.10.2)."""
+        return await refresh_lock_resource(self, url, lock_token, timeout=timeout)
+
+    async def unlock(self, url: str, lock_token: str) -> None:
+        """Release an existing WebDAV lock via UNLOCK (RFC 4918 §9.11)."""
+        await unlock_resource(self, url, lock_token)
+
+    async def principal_property_search(
+        self,
+        url: str = "/",
+        match: str = "",
+        prop_tag: str = "displayname",
+    ) -> list[PropfindItem]:
+        """Run a WebDAV principal-property-search REPORT (RFC 3744 §9.4)."""
+        body = build_principal_property_search_xml(
+            match=match, prop_tag=parse_clark_tag(prop_tag, default_ns=DAV)
+        )
+        content, _ = await self.xml_request("REPORT", url, body, headers={"Depth": "0"})
+        return parse_multistatus_xml(content)
+
+    async def _sync_collection_page(
+        self,
+        url: str,
+        sync_token: str | None = "",
+        limit: int | None = None,
+        *,
+        props: Sequence[PropertyTag] | None = None,
+    ) -> WebDavSyncPage:
+        """Fetch a single page of sync-collection REPORT results."""
+        body = build_sync_collection_xml(
+            sync_token=sync_token or "", limit=limit, props=props
+        )
+        content, final_url = await self.xml_request(
+            "REPORT",
+            url,
+            body,
+            headers={"Depth": "0"},
+            check_sync_precondition=True,
+        )
+        return parse_sync_collection_page(content, collection_url=final_url)
+
+    async def sync_collection(
+        self,
+        url: str,
+        sync_token: str | None = "",
+        limit: int | None = None,
+        auto_paginate: bool = False,
+        *,
+        props: Sequence[PropertyTag] | None = None,
+    ) -> WebDavSyncPage:
+        """Run a WebDAV sync-collection REPORT (RFC 6578), optionally following 507 pages.
+
+        `props` defaults to `(DAV:getetag,)`. `DAV:getetag` is exposed on
+        `WebDavSyncItem.etag`; other requested properties store direct character
+        data in `WebDavSyncItem.properties` (without stripping whitespace).
+        """
+        if not auto_paginate:
+            return await self._sync_collection_page(url, sync_token, limit, props=props)
+        resources, final_token, deleted_hrefs = await paginate_sync_collection(
+            lambda token: self._sync_collection_page(url, token, limit, props=props),
+            sync_token,
+        )
+        return WebDavSyncPage(
+            resources=resources,
+            sync_token=final_token,
+            has_more=False,
+            deleted_hrefs=deleted_hrefs,
+        )
