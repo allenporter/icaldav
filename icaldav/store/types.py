@@ -99,7 +99,7 @@ class PrincipalStore(Protocol):
         ...
 
 
-def _canonicalize_path(raw: str) -> str:
+def canonicalize_path(raw: str) -> str:
     """Normalize a raw path or URL string to a canonical leading-slash path."""
     p = URL(str(raw)).path.strip()
     if not p.startswith("/"):
@@ -208,7 +208,7 @@ class CollectionPath:
         """Factory creating a CollectionPath from a string or existing CollectionPath."""
         if isinstance(raw, CollectionPath):
             return raw
-        return cls(path=_canonicalize_path(str(raw)))
+        return cls(path=canonicalize_path(str(raw)))
 
     @property
     def canonical(self) -> str:
@@ -233,7 +233,7 @@ class ResourcePath:
         """Factory creating a ResourcePath from a string or existing ResourcePath."""
         if isinstance(raw, ResourcePath):
             return raw
-        return cls(path=_canonicalize_path(str(raw)))
+        return cls(path=canonicalize_path(str(raw)))
 
     @property
     def collection_path(self) -> CollectionPath:

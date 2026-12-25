@@ -1,54 +1,46 @@
 #!/usr/bin/env python3
-"""AST-based architecture linter enforcing layer isolation and structural ratchets in icaldav."""
+"""AST-based architecture linter enforcing the acyclic layer DAG and invariants in icaldav."""
 
 import ast
+import io
+import re
 import sys
+import tokenize
 from pathlib import Path
 
-# Known legacy violations tracked for burn-down; any NEW violation fails the check.
-KNOWN_LEGACY_XML_HANDLERS: set[str] = set()
-
-KNOWN_LEGACY_ENGINE_XML_IMPORTS: dict[str, set[str]] = {
-    "icaldav/engine/acl.py": {"icaldav.xml.namespaces"},
-    "icaldav/engine/models.py": {"icaldav.xml.codec"},
-    "icaldav/engine/properties.py": {
-        "icaldav.xml.codec",
-        "icaldav.xml.namespaces",
-        "icaldav.xml.propfind",
-        "icaldav.xml.proppatch",
-    },
-    "icaldav/engine/proppatch.py": {
-        "icaldav.xml.codec",
-        "icaldav.xml.namespaces",
-        "icaldav.xml.proppatch",
-    },
-    "icaldav/engine/reports.py": {
-        "icaldav.xml.codec",
-        "icaldav.xml.namespaces",
-    },
+# Strict acyclic dependency DAG across top-level packages/modules in `icaldav/`.
+# Every `icaldav.<target>` import from `icaldav.<source>` must appear here.
+ALLOWED_LAYER_IMPORTS: dict[str, frozenset[str]] = {
+    "__init__": frozenset(),
+    "protocol": frozenset(),
+    "store": frozenset({"protocol"}),
+    "engine": frozenset({"protocol", "store"}),
+    "xml": frozenset({"protocol", "store", "engine"}),
+    "client": frozenset({"protocol", "store", "engine", "xml"}),
+    "server": frozenset({"protocol", "store", "engine", "xml"}),
+    "cli": frozenset({"protocol", "store", "engine", "xml", "client", "server"}),
 }
 
-KNOWN_LEGACY_RESPONSE_UNIONS: set[str] = {
-    "icaldav/server/auth.py:_authenticate_header",
-    "icaldav/server/handlers/report.py:_check_report_target",
+# Forbidden third-party / stdlib imports per layer (zero exceptions).
+FORBIDDEN_EXTERNAL_IMPORTS: dict[str, tuple[str, ...]] = {
+    "protocol": ("aiohttp", "xml", "defusedxml", "ical", "aiosqlite", "sqlite3"),
+    "store": ("aiohttp", "xml", "defusedxml"),
+    "engine": ("aiohttp", "xml", "defusedxml"),
 }
 
 MAX_MODULE_LINES = 650
 
-# Existing modules above MAX_MODULE_LINES are frozen at their current line count
+# Remaining modules above MAX_MODULE_LINES are frozen at their current line count
 # so new features extract cohesive submodules rather than growing monoliths.
 KNOWN_LARGE_MODULES: dict[str, int] = {
-    "icaldav/client/client.py": 1225,
-    "icaldav/engine/calendar_data.py": 1164,
-    "icaldav/engine/filter.py": 1439,
-    "icaldav/engine/properties.py": 1568,
-    "icaldav/server/handlers/collection.py": 928,
-    "icaldav/server/handlers/report.py": 878,
-    "icaldav/store/sqlite.py": 1816,
     "icaldav/store/types.py": 744,
-    "icaldav/xml/propfind.py": 686,
     "icaldav/xml/report.py": 1147,
 }
+
+_SUPPRESSION_RE = re.compile(r"#\s*(type:\s*ignore|noqa)\b")
+_UNSAFE_XML_CALLS = frozenset(
+    {"fromstring", "fromstringlist", "parse", "iterparse", "XML"}
+)
 
 
 def _iter_imported_modules(tree: ast.AST) -> list[tuple[int, str]]:
@@ -71,82 +63,110 @@ def _matches_forbidden(module_name: str, prefixes: tuple[str, ...]) -> bool:
     )
 
 
-def check_handler_xml_imports(repo_root: Path) -> tuple[list[str], list[str]]:
-    """Check that server handlers do not directly import xml or defusedxml."""
-    new_violations: list[str] = []
-    legacy_warnings: list[str] = []
+def _layer_for_path(pkg_root: Path, py_file: Path) -> str:
+    """Return the top-level layer name for a Python module under `icaldav/`."""
+    rel = py_file.relative_to(pkg_root)
+    if rel.name == "__init__.py" and len(rel.parts) == 1:
+        return "__init__"
+    if len(rel.parts) == 1:
+        return rel.stem
+    return rel.parts[0]
+
+
+def check_layer_dag(repo_root: Path) -> list[str]:
+    """Enforce the acyclic internal dependency DAG and per-layer external bans."""
+    violations: list[str] = []
+    pkg_root = repo_root / "icaldav"
+    if not pkg_root.exists():
+        return violations
+
+    for py_file in sorted(pkg_root.rglob("*.py")):
+        rel_path = py_file.relative_to(repo_root)
+        layer = _layer_for_path(pkg_root, py_file)
+        if layer not in ALLOWED_LAYER_IMPORTS:
+            violations.append(
+                f"{rel_path}: Top-level layer '{layer}' is not registered in ALLOWED_LAYER_IMPORTS."
+            )
+            continue
+
+        allowed_targets = ALLOWED_LAYER_IMPORTS[layer]
+        forbidden_ext = FORBIDDEN_EXTERNAL_IMPORTS.get(layer, ())
+        tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
+
+        for lineno, mod in _iter_imported_modules(tree):
+            if mod.startswith("icaldav."):
+                target = mod.split(".")[1]
+                if target != layer and target not in allowed_targets:
+                    violations.append(
+                        f"{rel_path}:{lineno}: Layer '{layer}' MUST NOT import from '{target}' ('{mod}')."
+                    )
+            elif forbidden_ext and _matches_forbidden(mod, forbidden_ext):
+                violations.append(
+                    f"{rel_path}:{lineno}: Layer '{layer}' MUST NOT import '{mod}'."
+                )
+
+    return violations
+
+
+def check_cross_layer_private_imports(repo_root: Path) -> list[str]:
+    """Forbid importing private (`_name`) symbols across different top-level layers."""
+    violations: list[str] = []
+    pkg_root = repo_root / "icaldav"
+    if not pkg_root.exists():
+        return violations
+
+    for py_file in sorted(pkg_root.rglob("*.py")):
+        rel_path = py_file.relative_to(repo_root)
+        source_layer = _layer_for_path(pkg_root, py_file)
+        tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
+        for node in ast.walk(tree):
+            if (
+                isinstance(node, ast.ImportFrom)
+                and node.module
+                and node.module.startswith("icaldav.")
+            ):
+                target_layer = node.module.split(".")[1]
+                if target_layer == source_layer:
+                    continue
+                for alias in node.names:
+                    if alias.name.startswith("_") and not (
+                        alias.name.startswith("__") and alias.name.endswith("__")
+                    ):
+                        violations.append(
+                            f"{rel_path}:{node.lineno}: Layer '{source_layer}' MUST NOT import private symbol "
+                            f"'{alias.name}' from '{node.module}'."
+                        )
+    return violations
+
+
+def check_handler_xml_imports(repo_root: Path) -> list[str]:
+    """Check that server handlers never import xml or defusedxml directly."""
+    violations: list[str] = []
     handlers_dir = repo_root / "icaldav" / "server" / "handlers"
     if not handlers_dir.exists():
-        return new_violations, legacy_warnings
+        return violations
 
     forbidden = ("xml", "defusedxml")
     for py_file in sorted(handlers_dir.glob("*.py")):
-        rel_path = str(py_file.relative_to(repo_root))
-        tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
-        for lineno, mod in _iter_imported_modules(tree):
-            if _matches_forbidden(mod, forbidden):
-                msg = f"{rel_path}:{lineno}: Handlers MUST NOT import '{mod}' directly. Use decoders/encoders."
-                if rel_path in KNOWN_LEGACY_XML_HANDLERS:
-                    legacy_warnings.append(msg)
-                else:
-                    new_violations.append(msg)
-
-    return new_violations, legacy_warnings
-
-
-def check_engine_layer_isolation(repo_root: Path) -> tuple[list[str], list[str]]:
-    """Check that engine modules do not import HTTP, XML, or server modules."""
-    new_violations: list[str] = []
-    legacy_warnings: list[str] = []
-    engine_dir = repo_root / "icaldav" / "engine"
-    if not engine_dir.exists():
-        return new_violations, legacy_warnings
-
-    forbidden = ("aiohttp", "xml", "defusedxml", "icaldav.xml", "icaldav.server")
-    for py_file in sorted(engine_dir.glob("*.py")):
-        rel_path = str(py_file.relative_to(repo_root))
-        allowed_legacy = KNOWN_LEGACY_ENGINE_XML_IMPORTS.get(rel_path, set())
-        tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
-        for lineno, mod in _iter_imported_modules(tree):
-            if _matches_forbidden(mod, forbidden):
-                msg = f"{rel_path}:{lineno}: Engine modules MUST NOT import '{mod}'."
-                if mod in allowed_legacy:
-                    legacy_warnings.append(msg)
-                else:
-                    new_violations.append(msg)
-
-    return new_violations, legacy_warnings
-
-
-def check_store_layer_isolation(repo_root: Path) -> list[str]:
-    """Check that storage implementations do not import web, XML, or server modules."""
-    violations: list[str] = []
-    store_dir = repo_root / "icaldav" / "store"
-    if not store_dir.exists():
-        return violations
-
-    forbidden = ("aiohttp", "xml", "defusedxml", "icaldav.xml", "icaldav.server")
-    for py_file in sorted(store_dir.glob("*.py")):
         rel_path = py_file.relative_to(repo_root)
         tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
         for lineno, mod in _iter_imported_modules(tree):
             if _matches_forbidden(mod, forbidden):
                 violations.append(
-                    f"{rel_path}:{lineno}: Store implementations MUST NOT import '{mod}'."
+                    f"{rel_path}:{lineno}: Handlers MUST NOT import '{mod}' directly. Use decoders/encoders."
                 )
     return violations
 
 
-def check_server_response_unions(repo_root: Path) -> tuple[list[str], list[str]]:
+def check_server_response_unions(repo_root: Path) -> list[str]:
     """Check that server helpers raise DavHttpError instead of returning Result | web.Response."""
-    new_violations: list[str] = []
-    legacy_warnings: list[str] = []
+    violations: list[str] = []
     server_dir = repo_root / "icaldav" / "server"
     if not server_dir.exists():
-        return new_violations, legacy_warnings
+        return violations
 
     for py_file in sorted(server_dir.rglob("*.py")):
-        rel_path = str(py_file.relative_to(repo_root))
+        rel_path = py_file.relative_to(repo_root)
         tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
         for node in ast.walk(tree):
             if (
@@ -155,35 +175,108 @@ def check_server_response_unions(repo_root: Path) -> tuple[list[str], list[str]]
             ):
                 ret = ast.unparse(node.returns)
                 if "Response" in ret and "|" in ret:
-                    key = f"{rel_path}:{node.name}"
-                    msg = (
+                    violations.append(
                         f"{rel_path}:{node.lineno}: '{node.name}' returns '{ret}'. "
                         "Raise DavHttpError instead of returning a web.Response union."
                     )
-                    if key in KNOWN_LEGACY_RESPONSE_UNIONS:
-                        legacy_warnings.append(msg)
-                    else:
-                        new_violations.append(msg)
+    return violations
 
-    return new_violations, legacy_warnings
+
+def check_safe_xml_parsing(repo_root: Path) -> list[str]:
+    """Check that raw xml.etree parsing APIs are never called outside icaldav/xml/codec.py."""
+    violations: list[str] = []
+    pkg_root = repo_root / "icaldav"
+    if not pkg_root.exists():
+        return violations
+
+    for py_file in sorted(pkg_root.rglob("*.py")):
+        rel_path = str(py_file.relative_to(repo_root))
+        if rel_path == "icaldav/xml/codec.py":
+            continue
+        tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
+        et_aliases: set[str] = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    if alias.name.startswith("xml.etree"):
+                        et_aliases.add(alias.asname or alias.name)
+            elif (
+                isinstance(node, ast.ImportFrom)
+                and node.module
+                and node.module.startswith("xml.etree")
+            ):
+                for alias in node.names:
+                    if alias.name in _UNSAFE_XML_CALLS:
+                        violations.append(
+                            f"{rel_path}:{node.lineno}: Route XML parsing through icaldav/xml/codec.py instead of importing '{alias.name}'."
+                        )
+        if not et_aliases:
+            continue
+        for node in ast.walk(tree):
+            if (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Attribute)
+                and node.func.attr in _UNSAFE_XML_CALLS
+                and isinstance(node.func.value, ast.Name)
+                and node.func.value.id in et_aliases
+            ):
+                violations.append(
+                    f"{rel_path}:{node.lineno}: Route XML parsing through icaldav/xml/codec.py instead of '{node.func.value.id}.{node.func.attr}()'."
+                )
+    return violations
+
+
+def check_no_lint_suppressions(repo_root: Path) -> list[str]:
+    """Forbid `# type: ignore` and `# noqa` suppressions in production code under icaldav/."""
+    violations: list[str] = []
+    pkg_root = repo_root / "icaldav"
+    if not pkg_root.exists():
+        return violations
+
+    for py_file in sorted(pkg_root.rglob("*.py")):
+        rel_path = py_file.relative_to(repo_root)
+        src = py_file.read_text(encoding="utf-8")
+        for tok in tokenize.generate_tokens(io.StringIO(src).readline):
+            if tok.type == tokenize.COMMENT and _SUPPRESSION_RE.search(tok.string):
+                violations.append(
+                    f"{rel_path}:{tok.start[0]}: Fix root cause instead of using suppression '{tok.string.strip()}'."
+                )
+    return violations
 
 
 def check_module_size_ratchet(repo_root: Path) -> list[str]:
-    """Enforce MAX_MODULE_LINES on new/small modules and prevent monoliths from growing."""
+    """Enforce MAX_MODULE_LINES on modules, freeze remaining monoliths, and reject stale entries."""
     violations: list[str] = []
     pkg_dir = repo_root / "icaldav"
     if not pkg_dir.exists():
         return violations
 
+    seen_large: set[str] = set()
     for py_file in sorted(pkg_dir.rglob("*.py")):
         rel_path = str(py_file.relative_to(repo_root))
         line_count = len(py_file.read_text(encoding="utf-8").splitlines())
-        limit = KNOWN_LARGE_MODULES.get(rel_path, MAX_MODULE_LINES)
-        if line_count > limit:
+        if rel_path in KNOWN_LARGE_MODULES:
+            seen_large.add(rel_path)
+            limit = KNOWN_LARGE_MODULES[rel_path]
+            if line_count <= MAX_MODULE_LINES:
+                violations.append(
+                    f"{rel_path}: {line_count} lines is now <= {MAX_MODULE_LINES}; remove it from KNOWN_LARGE_MODULES."
+                )
+            elif line_count > limit:
+                violations.append(
+                    f"{rel_path}: {line_count} lines exceeds limit of {limit}. "
+                    "Extract a cohesive helper or submodule instead of growing this file."
+                )
+        elif line_count > MAX_MODULE_LINES:
             violations.append(
-                f"{rel_path}: {line_count} lines exceeds limit of {limit}. "
+                f"{rel_path}: {line_count} lines exceeds limit of {MAX_MODULE_LINES}. "
                 "Extract a cohesive helper or submodule instead of growing this file."
             )
+
+    for stale in sorted(set(KNOWN_LARGE_MODULES) - seen_large):
+        violations.append(
+            f"{stale}: Listed in KNOWN_LARGE_MODULES but no longer exists; remove it."
+        )
     return violations
 
 
@@ -246,51 +339,38 @@ def check_spec_clean_room_isolation(repo_root: Path) -> list[str]:
 def main() -> int:
     repo_root = Path(__file__).resolve().parent.parent
 
-    store_violations = check_store_layer_isolation(repo_root)
-    new_handler_violations, handler_legacy = check_handler_xml_imports(repo_root)
-    new_engine_violations, engine_legacy = check_engine_layer_isolation(repo_root)
-    new_union_violations, union_legacy = check_server_response_unions(repo_root)
-    size_violations = check_module_size_ratchet(repo_root)
-    spec_violations = check_spec_clean_room_isolation(repo_root)
-
-    all_legacy = handler_legacy + engine_legacy + union_legacy
     all_fatal = (
-        store_violations
-        + new_handler_violations
-        + new_engine_violations
-        + new_union_violations
-        + size_violations
-        + spec_violations
+        check_layer_dag(repo_root)
+        + check_cross_layer_private_imports(repo_root)
+        + check_handler_xml_imports(repo_root)
+        + check_server_response_unions(repo_root)
+        + check_safe_xml_parsing(repo_root)
+        + check_no_lint_suppressions(repo_root)
+        + check_module_size_ratchet(repo_root)
+        + check_spec_clean_room_isolation(repo_root)
     )
 
     print("==========================================================================")
     print("           Architecture Layer Isolation Report                            ")
     print("==========================================================================")
 
-    if all_legacy:
-        print(
-            f"Tracking {len(all_legacy)} legacy architecture item(s) pending refactoring:"
-        )
-        for w in all_legacy:
-            print(f"  [LEGACY WARNING] {w}")
-    else:
-        print("  [SUCCESS] 0 legacy architecture items remain!")
-
     if all_fatal:
         print("\nFATAL ARCHITECTURE VIOLATIONS ENCOUNTERED:")
         for v in all_fatal:
-            print(f"  [NEW VIOLATION] {v}")
+            print(f"  [VIOLATION] {v}")
         print(
             "=========================================================================="
         )
         print(
-            f"\nFailed with {len(all_fatal)} new architecture violation(s).",
+            f"\nFailed with {len(all_fatal)} architecture violation(s).",
             file=sys.stderr,
         )
         return 1
 
+    print("  [SUCCESS] Strict acyclic layer DAG verified (0 violations).")
+    print("  [SUCCESS] Zero legacy architecture items remain!")
     print("==========================================================================")
-    print("[SUCCESS] Architecture layer isolation rules verified (0 new violations).")
+    print("[SUCCESS] Architecture layer isolation rules verified.")
     return 0
 
 

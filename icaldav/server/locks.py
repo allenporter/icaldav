@@ -24,7 +24,7 @@ from icaldav.store.types import (
     LockRecord,
     PropertyTag,
     ResourcePath,
-    _canonicalize_path,
+    canonicalize_path,
 )
 from icaldav.xml.codec import format_etag
 from icaldav.xml.error import build_lock_token_submitted_xml
@@ -35,12 +35,12 @@ _READ_PRIV = PropertyTag(DAV, DavPrivilege.READ)
 
 
 def _norm_decoded_path(raw: str) -> str:
-    return _canonicalize_path(raw) or "/"
+    return canonicalize_path(raw) or "/"
 
 
 def _norm_raw_tag_path(raw_path: str) -> str:
     # Match aiohttp's single decode followed by ResourcePath/CollectionPath yarl normalization.
-    return _canonicalize_path(unquote(raw_path)) or "/"
+    return canonicalize_path(unquote(raw_path)) or "/"
 
 
 def _acl_href(norm_path: str) -> str:
