@@ -287,3 +287,89 @@ async def test_i_acl_003_unrecognized_principal_returns_precondition_error(
         after={"acl_aces": after, "immutable_aces": after_imm},
     )
     assert violations == []
+
+
+@pytest.mark.spec_invariant("I-ACL-003")
+async def test_i_acl_003_deny_ace_accepted_under_policy(
+    bridge: CalDavWireBridge,
+) -> None:
+    """I-ACL-003: ACL accepts grant+deny ACEs under full grant/deny server policy."""
+    acl_body = (
+        b'<?xml version="1.0" encoding="utf-8"?>'
+        b'<D:acl xmlns:D="DAV:">'
+        b"<D:ace><D:principal><D:href>/principals/user/</D:href></D:principal>"
+        b"<D:grant><D:privilege><D:all/></D:privilege></D:grant></D:ace>"
+        b"<D:ace><D:principal><D:unauthenticated/></D:principal>"
+        b"<D:deny><D:privilege><D:read/></D:privilege></D:deny></D:ace>"
+        b"</D:acl>"
+    )
+    expected = [
+        {
+            "principal": "/principals/user/",
+            "invert": False,
+            "action": "grant",
+            "privileges": ["{DAV:}all"],
+        },
+        {
+            "principal": "unauthenticated",
+            "invert": False,
+            "action": "deny",
+            "privileges": ["{DAV:}read"],
+        },
+    ]
+    assert (await bridge.request("MKCALENDAR", "/cal/")).status == 201
+    before, before_imm = await _fetch_acl_aces(bridge, "/cal/")
+    resp = await bridge.request("ACL", "/cal/", headers=XML_HEADERS, body=acl_body)
+    after, after_imm = await _fetch_acl_aces(bridge, "/cal/")
+    violations = evaluate_raw(
+        "acl_method_semantics_and_preconditions",
+        policy=ICALDAV_SERVER_POLICY,
+        before={"acl_aces": before, "immutable_aces": before_imm},
+        operation={"kind": "deny_ace", "requested_aces": expected},
+        response={"status": resp.status, "body": resp.body},
+        after={"acl_aces": after, "immutable_aces": after_imm},
+    )
+    assert violations == []
+
+
+@pytest.mark.spec_invariant("I-ACL-003")
+async def test_i_acl_003_invert_ace_accepted_under_policy(
+    bridge: CalDavWireBridge,
+) -> None:
+    """I-ACL-003: ACL accepts <DAV:invert> ACEs under invert-supporting server policy."""
+    acl_body = (
+        b'<?xml version="1.0" encoding="utf-8"?>'
+        b'<D:acl xmlns:D="DAV:">'
+        b"<D:ace><D:principal><D:href>/principals/user/</D:href></D:principal>"
+        b"<D:grant><D:privilege><D:all/></D:privilege></D:grant></D:ace>"
+        b"<D:ace><D:invert><D:principal><D:href>/principals/user/</D:href></D:principal></D:invert>"
+        b"<D:deny><D:privilege><D:write/></D:privilege></D:deny></D:ace>"
+        b"</D:acl>"
+    )
+    expected = [
+        {
+            "principal": "/principals/user/",
+            "invert": False,
+            "action": "grant",
+            "privileges": ["{DAV:}all"],
+        },
+        {
+            "principal": "/principals/user/",
+            "invert": True,
+            "action": "deny",
+            "privileges": ["{DAV:}write"],
+        },
+    ]
+    assert (await bridge.request("MKCALENDAR", "/cal/")).status == 201
+    before, before_imm = await _fetch_acl_aces(bridge, "/cal/")
+    resp = await bridge.request("ACL", "/cal/", headers=XML_HEADERS, body=acl_body)
+    after, after_imm = await _fetch_acl_aces(bridge, "/cal/")
+    violations = evaluate_raw(
+        "acl_method_semantics_and_preconditions",
+        policy=ICALDAV_SERVER_POLICY,
+        before={"acl_aces": before, "immutable_aces": before_imm},
+        operation={"kind": "invert_ace", "requested_aces": expected},
+        response={"status": resp.status, "body": resp.body},
+        after={"acl_aces": after, "immutable_aces": after_imm},
+    )
+    assert violations == []

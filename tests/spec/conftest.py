@@ -5,7 +5,7 @@ from __future__ import annotations
 import base64
 import os
 import uuid
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Generator
 
 import pytest
 from aiohttp import web
@@ -19,6 +19,7 @@ from icaldav.store.sqlite import SQLiteStore
 from icaldav.store.types import LocalStore
 
 from .caldav_bridge import CalDavWireBridge, StoreBackend
+from .invariant_registry import record_live_op_kinds, reset_live_evaluated_op_kinds
 from .wire_helpers import BACKENDS
 
 _ALICE = PrincipalInfo(
@@ -115,3 +116,30 @@ async def multi_user_bridge(
     finally:
         await principal_store.close()
         await store.close()
+
+
+def _is_live_compliance_file(name: str) -> bool:
+    return name.startswith("test_caldav_") and name.endswith("_compliance.py")
+
+
+def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
+    """Reset recorded live op kinds and run the live coverage gate after compliance suites."""
+    reset_live_evaluated_op_kinds()
+    gate_items = [
+        item
+        for item in items
+        if item.name == "test_live_compliance_exercises_every_invariant_op_kind"
+    ]
+    if not gate_items:
+        return
+    items[:] = [item for item in items if item not in gate_items] + gate_items
+
+
+@pytest.hookimpl(hookwrapper=True)
+def pytest_runtest_call(item: pytest.Item) -> Generator[None]:
+    """Record live `(check_name, operation['kind'])` calls from compliance tests only."""
+    if _is_live_compliance_file(item.path.name):
+        with record_live_op_kinds():
+            yield
+        return
+    yield

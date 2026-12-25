@@ -1,11 +1,13 @@
-"""Live pytest-marker collection, xfail traceability, and granularity ratchet for RFCs.
+"""Live pytest-marker collection, xfail traceability, op-kind coverage, and granularity ratchet.
 
 Enforces that every spec invariant linked by an RFC registered in
 `docs/rfcs/status/index.yaml` is exercised by at least one live compliance test
-carrying `@pytest.mark.spec_invariant(...)`, that markers only reference known
-invariant IDs with positional string arguments, that no `production_grade`
-requirement depends on an `xfail`-marked invariant test, and that RFC YAML
-`covers:` lists and `I-*.json` invariants stay within granularity bounds.
+carrying `@pytest.mark.spec_invariant(...)`, that every `operation['kind']`
+defined in `I-*.json` is exercised live (not only by offline JSON examples),
+that markers only reference known invariant IDs with positional string
+arguments, that no `production_grade` requirement depends on an `xfail`-marked
+invariant test, and that RFC YAML `covers:` lists and `I-*.json` invariants
+stay within granularity bounds.
 """
 
 from __future__ import annotations
@@ -18,6 +20,13 @@ from typing import Any, Protocol
 
 import pytest
 import yaml
+
+from .invariant_registry import (
+    evaluate_raw,
+    get_live_evaluated_op_kinds,
+    record_live_op_kinds,
+)
+from .oracle_policy import ICALDAV_SERVER_POLICY
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 SPEC_DIR = Path(__file__).resolve().parent
@@ -319,6 +328,81 @@ def test_rfc_rule_and_invariant_granularity_ratchet() -> None:
     violations = find_granularity_violations(
         RFC_STATUS_INDEX, REPO_ROOT, INVARIANTS_DIR
     )
+    assert not violations, "\n".join(violations)
+
+
+def load_expected_invariant_op_kinds(
+    invariants_dir: Path,
+) -> dict[str, tuple[str, frozenset[str]]]:
+    """Map each invariant `check` name to `(invariant_id, expected_op_kinds)`."""
+    expected: dict[str, tuple[str, frozenset[str]]] = {}
+    for inv_path in sorted(invariants_dir.glob("I-*.json")):
+        data = json.loads(inv_path.read_text(encoding="utf-8"))
+        examples = (data.get("positive_examples") or []) + (
+            data.get("negative_examples") or []
+        )
+        kinds = frozenset(
+            str(op["kind"])
+            for ex in examples
+            if isinstance(op := ex.get("operation"), dict) and op.get("kind")
+        )
+        if kinds:
+            check_name = str(data["check"])
+            inv_id = str(data["id"])
+            if check_name in expected:
+                prev_id = expected[check_name][0]
+                raise ValueError(
+                    f"Duplicate invariant check {check_name!r} in {prev_id} and {inv_id}"
+                )
+            expected[check_name] = (inv_id, kinds)
+    return expected
+
+
+def find_missing_live_op_kinds(
+    expected_by_check: Mapping[str, tuple[str, frozenset[str]]],
+    observed_pairs: frozenset[tuple[str, str]],
+) -> list[str]:
+    """Return violations for any `I-*.json` `operation['kind']` never exercised live."""
+    observed_by_check: dict[str, set[str]] = {}
+    for check_name, kind in observed_pairs:
+        observed_by_check.setdefault(check_name, set()).add(kind)
+
+    violations: list[str] = []
+    for check_name, (inv_id, expected_kinds) in sorted(
+        expected_by_check.items(), key=lambda item: item[1][0]
+    ):
+        missing = sorted(expected_kinds - observed_by_check.get(check_name, set()))
+        if missing:
+            violations.append(
+                f"Invariant {inv_id} ({check_name}) has operation['kind'] branch(es) "
+                f"never exercised by live compliance tests: {', '.join(missing)}"
+            )
+    return violations
+
+
+def test_live_compliance_exercises_every_invariant_op_kind(
+    request: pytest.FixtureRequest,
+) -> None:
+    """Every `operation['kind']` defined in `I-*.json` is exercised by live tests."""
+    if _is_filtered_run(request.config):
+        raise pytest.skip.Exception(
+            "Filtered test run (-k/-m/--deselect/nodeid): run tests/spec/ or ./script/test to verify live operation-kind coverage."
+        )
+
+    required_files = sorted(
+        p.name for p in SPEC_DIR.glob("test_caldav_*_compliance.py")
+    )
+    collected_files = {item.path.name for item in request.session.items}
+    missing_files = [name for name in required_files if name not in collected_files]
+    if missing_files:
+        raise pytest.skip.Exception(
+            f"Partial test run missing {', '.join(missing_files)}: "
+            "run tests/spec/ or ./script/test to verify live operation-kind coverage."
+        )
+
+    expected = load_expected_invariant_op_kinds(INVARIANTS_DIR)
+    assert expected, "Expected at least one invariant with operation['kind'] branches"
+    violations = find_missing_live_op_kinds(expected, get_live_evaluated_op_kinds())
     assert not violations, "\n".join(violations)
 
 
@@ -723,3 +807,38 @@ sections:
     )
     assert len(violations) == 1
     assert expected_fragment in violations[0]
+
+
+def test_find_missing_live_op_kinds_detects_untested_branch() -> None:
+    """Any `operation['kind']` defined in `I-*.json` without a live call fails the gate."""
+    expected = {
+        "demo_check": ("I-DEMO-001", frozenset({"alpha", "beta"})),
+    }
+    violations = find_missing_live_op_kinds(
+        expected, frozenset({("demo_check", "alpha")})
+    )
+    assert len(violations) == 1
+    assert "I-DEMO-001" in violations[0]
+    assert "beta" in violations[0]
+
+
+def test_record_live_op_kinds_ignores_calls_outside_context() -> None:
+    """Only `evaluate_raw` calls inside `record_live_op_kinds()` are recorded."""
+    recorded: set[tuple[str, str]] = set()
+    evaluate_raw(
+        "mkcol_semantics",
+        policy=ICALDAV_SERVER_POLICY,
+        operation={"kind": "create"},
+        response={"status": 201, "headers": {"cache-control": "no-store"}},
+        after={"created": True},
+    )
+    assert ("mkcol_semantics", "create") not in recorded
+    with record_live_op_kinds(sink=recorded):
+        evaluate_raw(
+            "mkcol_semantics",
+            policy=ICALDAV_SERVER_POLICY,
+            operation={"kind": "create"},
+            response={"status": 201, "headers": {"cache-control": "no-store"}},
+            after={"created": True},
+        )
+    assert ("mkcol_semantics", "create") in recorded
