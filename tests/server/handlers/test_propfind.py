@@ -15,6 +15,7 @@ from icaldav.store.memory import MemoryStore
 from icaldav.store.principal import InMemoryPrincipalStore, PrincipalInfo
 from icaldav.store.types import (
     CalendarResource,
+    CollectionKind,
     CollectionPath,
     PropertyTag,
     ResourcePath,
@@ -786,3 +787,68 @@ async def test_propfind_deleted_collection_and_acl_precedence() -> None:
             )
             is not None
         )
+
+
+async def test_propfind_nested_ordinary_home_lists_direct_authorized_children() -> None:
+    """PROPFIND Depth:1 on /calendars/alice/ lists authorized direct children with leaf displayname."""
+    store = MemoryStore()
+    p_store = InMemoryPrincipalStore(
+        principals=[
+            PrincipalInfo(
+                user_id="alice",
+                principal_path="/principals/alice/",
+                calendar_home_path="/calendars/alice/",
+                email="mailto:alice@example.com",
+            ),
+            PrincipalInfo(
+                user_id="bob",
+                principal_path="/principals/bob/",
+                calendar_home_path="/calendars/bob/",
+                email="mailto:bob@example.com",
+            ),
+        ]
+    )
+    await store.create_collection("/calendars", kind=CollectionKind.COLLECTION)
+    await store.create_collection("/calendars/alice", kind=CollectionKind.COLLECTION)
+    await store.create_collection("/calendars/alice/work")
+    await store.create_collection("/calendars/alice/secret")
+    await store.create_collection(
+        "/calendars/alice/folders", kind=CollectionKind.COLLECTION
+    )
+    await store.create_collection("/calendars/alice/folders/sub")
+    await store.create_collection("/calendars/bob")
+    read_acl = serialize_acl(
+        [
+            AccessControlEntry(
+                principal_href="/principals/bob/",
+                grant=(PropertyTag(DAV, DavPrivilege.READ),),
+            )
+        ]
+    )
+    await store.set_acl("/calendars/alice/", read_acl)
+    await store.set_acl("/calendars/alice/work/", read_acl)
+    await store.set_acl("/calendars/alice/folders/", read_acl)
+    app = create_app(
+        store,
+        principal_store=p_store,
+        owner_href="/principals/alice/",
+        default_user="bob",
+    )
+    body = b'<D:propfind xmlns:D="DAV:"><D:prop><D:displayname/></D:prop></D:propfind>'
+    async with TestClient(TestServer(app)) as client:
+        resp = await client.request(
+            "PROPFIND", "/calendars/alice/", data=body, headers={"Depth": "1"}
+        )
+        assert resp.status == 207
+        responses = ET.fromstring(await resp.read()).findall(qname(DAV, "response"))
+        by_href = {
+            r.findtext(qname(DAV, "href")): r.findtext(
+                f".//{qname(DAV, DavProp.DISPLAYNAME)}"
+            )
+            for r in responses
+        }
+        assert by_href == {
+            "/calendars/alice/": "alice",
+            "/calendars/alice/folders/": "folders",
+            "/calendars/alice/work/": "work",
+        }

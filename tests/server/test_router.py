@@ -1,21 +1,25 @@
 """Unit tests for CalDavRouter application creation and top-level router dispatch."""
 
+import asyncio
 import xml.etree.ElementTree as ET
 from typing import Any
 
 import pytest
 from aiohttp.test_utils import TestClient, TestServer
 
+from icaldav.engine.acl import AccessControlEntry, serialize_acl
 from icaldav.engine.freebusy import MAX_FREE_BUSY_INSTANCES
 from icaldav.server.auth import HttpAuthConfig, dict_bearer_verifier
 from icaldav.server.context import DEFAULT_MAX_RESOURCE_SIZE
 from icaldav.server.router import CalDavRouter
 from icaldav.store.memory import MemoryStore
 from icaldav.store.principal import InMemoryPrincipalStore, PrincipalInfo
+from icaldav.store.types import PropertyTag
 from icaldav.xml.namespaces import (
     CALDAV,
     DAV,
     CalDavProp,
+    DavPrivilege,
     qname,
 )
 from icaldav.xml.report import DEFAULT_MAX_MULTIGET_HREFS
@@ -341,3 +345,390 @@ async def test_router_principals_allow_header_and_prefix_collection() -> None:
             )
         ).status == 201
         assert (await client.get("/principals2/ev.ics")).status == 200
+
+
+async def test_router_nested_calendar_home_full_lifecycle() -> None:
+    """Multi-segment calendar homes support discovery, CRUD, REPORT, ACL, LOCK, and cross-depth COPY/MOVE."""
+    store = MemoryStore()
+    p_store = InMemoryPrincipalStore(
+        principals=[
+            PrincipalInfo(
+                user_id="alice",
+                principal_path="/principals/alice/",
+                calendar_home_path="/calendars/alice/",
+                email="mailto:alice@example.com",
+            )
+        ]
+    )
+    app = CalDavRouter(
+        store, principal_store=p_store, default_user="alice"
+    ).create_app()
+    ics = (
+        b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n"
+        b"BEGIN:VEVENT\r\nUID:nested-ev@example.com\r\n"
+        b"DTSTAMP:20260715T090000Z\r\nDTSTART:20260715T100000Z\r\n"
+        b"DTEND:20260715T110000Z\r\nSUMMARY:Nested\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+    )
+    xml_hdr = {"Content-Type": "application/xml"}
+    async with TestClient(TestServer(app)) as client:
+        assert (await client.request("MKCOL", "/calendars/")).status == 201
+        assert (await client.request("MKCOL", "/calendars/alice/")).status == 201
+        assert (
+            await client.request("MKCALENDAR", "/calendars/alice/work/")
+        ).status == 201
+        assert (await client.request("MKCALENDAR", "/flat/")).status == 201
+
+        put_resp = await client.put(
+            "/calendars/alice/work/ev.ics",
+            data=ics,
+            headers={"Content-Type": "text/calendar"},
+        )
+        assert put_resp.status == 201
+        etag = put_resp.headers["ETag"]
+
+        get_resp = await client.get("/calendars/alice/work/ev.ics")
+        assert get_resp.status == 200
+        assert get_resp.headers["ETag"] == etag
+        head_resp = await client.head("/calendars/alice/work/ev.ics")
+        assert head_resp.status == 200
+        assert head_resp.headers["ETag"] == etag
+        assert await head_resp.read() == b""
+
+        assert (
+            await client.request(
+                "PROPPATCH",
+                "/calendars/alice/work/",
+                headers=xml_hdr,
+                data=(
+                    b'<D:propertyupdate xmlns:D="DAV:"><D:set><D:prop>'
+                    b"<D:displayname>Work</D:displayname></D:prop></D:set></D:propertyupdate>"
+                ),
+            )
+        ).status == 207
+        assert (
+            await client.request(
+                "PROPFIND",
+                "/calendars/alice/work/ev.ics",
+                headers={"Depth": "0", **xml_hdr},
+                data=b'<D:propfind xmlns:D="DAV:"><D:prop><D:getetag/></D:prop></D:propfind>',
+            )
+        ).status == 207
+        assert (
+            await client.request(
+                "PROPFIND",
+                "/calendars/alice/work/ev.ics/",
+                headers={"Depth": "0", **xml_hdr},
+                data=b'<D:propfind xmlns:D="DAV:"><D:prop><D:getetag/></D:prop></D:propfind>',
+            )
+        ).status == 404
+
+        assert (
+            await client.request(
+                "REPORT",
+                "/calendars/alice/work/",
+                headers={"Depth": "1", **xml_hdr},
+                data=(
+                    b'<C:calendar-query xmlns:C="urn:ietf:params:xml:ns:caldav" xmlns:D="DAV:">'
+                    b'<D:prop><D:getetag/></D:prop><C:filter><C:comp-filter name="VCALENDAR"/></C:filter>'
+                    b"</C:calendar-query>"
+                ),
+            )
+        ).status == 207
+        assert (
+            await client.request(
+                "REPORT",
+                "/calendars/alice/work/",
+                headers=xml_hdr,
+                data=(
+                    b'<C:calendar-multiget xmlns:C="urn:ietf:params:xml:ns:caldav" xmlns:D="DAV:">'
+                    b"<D:prop><D:getetag/></D:prop>"
+                    b"<D:href>/calendars/alice/work/ev.ics</D:href></C:calendar-multiget>"
+                ),
+            )
+        ).status == 207
+        assert (
+            await client.request(
+                "REPORT",
+                "/calendars/alice/work/",
+                headers={"Depth": "0", **xml_hdr},
+                data=(
+                    b'<D:sync-collection xmlns:D="DAV:"><D:sync-token/>'
+                    b"<D:sync-level>1</D:sync-level><D:prop><D:getetag/></D:prop>"
+                    b"</D:sync-collection>"
+                ),
+            )
+        ).status == 207
+        assert (
+            await client.request(
+                "ACL",
+                "/calendars/alice/work/",
+                headers=xml_hdr,
+                data=(
+                    b'<D:acl xmlns:D="DAV:"><D:ace><D:principal>'
+                    b"<D:href>/principals/alice/</D:href></D:principal>"
+                    b"<D:grant><D:privilege><D:all/></D:privilege></D:grant></D:ace></D:acl>"
+                ),
+            )
+        ).status == 200
+        lock_resp = await client.request(
+            "LOCK",
+            "/calendars/alice/work/ev.ics",
+            headers={"Depth": "0", **xml_hdr},
+            data=(
+                b'<D:lockinfo xmlns:D="DAV:"><D:lockscope><D:exclusive/></D:lockscope>'
+                b"<D:locktype><D:write/></D:locktype></D:lockinfo>"
+            ),
+        )
+        assert lock_resp.status == 200
+        assert (
+            await client.request(
+                "UNLOCK",
+                "/calendars/alice/work/ev.ics",
+                headers={"Lock-Token": lock_resp.headers["Lock-Token"]},
+            )
+        ).status == 204
+
+        assert (
+            await client.request(
+                "COPY",
+                "/calendars/alice/work/ev.ics",
+                headers={"Destination": "/flat/ev.ics"},
+            )
+        ).status == 201
+        assert (await client.get("/flat/ev.ics")).status == 200
+        assert (await client.delete("/calendars/alice/work/ev.ics")).status == 204
+        assert (await client.get("/calendars/alice/work/ev.ics")).status == 404
+
+
+@pytest.mark.parametrize(
+    ("method", "path", "expected_status"),
+    [
+        ("GET", "/calendars/alice/work", 405),
+        ("HEAD", "/calendars/alice/work", 405),
+        ("PUT", "/calendars/alice/work", 405),
+        ("GET", "/calendars/alice/missing/", 404),
+        ("HEAD", "/calendars/alice/missing/", 404),
+        ("PUT", "/calendars/alice/missing/", 405),
+    ],
+)
+async def test_router_collection_methods_and_missing_trailing_slash(
+    method: str, path: str, expected_status: int
+) -> None:
+    """GET/HEAD/PUT return 405 on collections; GET/HEAD return 404 on unmapped trailing-slash URLs."""
+    store = MemoryStore()
+    await store.create_collection("/calendars/alice/work")
+    app = CalDavRouter(store, default_user="user").create_app()
+    async with TestClient(TestServer(app)) as client:
+        resp = await client.request(method, path)
+        assert resp.status == expected_status
+
+
+@pytest.mark.parametrize(
+    ("method", "raw_path"),
+    [
+        ("GET", "/principals%2Falice"),
+        ("DELETE", "/principals%2Falice"),
+        ("PUT", "/principals%2Falice/ev.ics"),
+        ("GET", "/.well-known%2Fcaldav"),
+        ("GET", "/%70rincipals/alice"),
+        ("DELETE", "/%70rincipals/alice"),
+        ("DELETE", "/%2e%77ell-known/caldav"),
+    ],
+)
+async def test_router_blocks_encoded_reserved_prefixes(
+    method: str, raw_path: str
+) -> None:
+    """Percent-encoded /principals and /.well-known prefixes reject unsupported methods with 405."""
+    store = MemoryStore()
+    app = CalDavRouter(store, default_user="user").create_app()
+    async with TestClient(TestServer(app)) as client:
+        reader, writer = await asyncio.open_connection(client.host, client.port)
+        try:
+            req = (
+                f"{method} {raw_path} HTTP/1.1\r\n"
+                "Host: localhost\r\nConnection: close\r\n\r\n"
+            )
+            writer.write(req.encode("ascii"))
+            await writer.drain()
+            raw_resp = await reader.read()
+        finally:
+            writer.close()
+            await writer.wait_closed()
+    status_line = raw_resp.split(b"\r\n", 1)[0].decode("ascii")
+    assert " 405 " in status_line, f"{method} {raw_path!r} got {status_line!r}"
+    assert await store.collection_exists("/principals") is False
+    assert await store.collection_exists("/.well-known") is False
+
+
+@pytest.mark.parametrize(
+    ("method", "expected_priv"),
+    [("GET", "read"), ("PUT", "write-content")],
+)
+async def test_router_unauth_collection_get_put_do_not_leak_existence(
+    method: str, expected_priv: str
+) -> None:
+    """Unauthenticated GET/PUT return 403 <D:need-privileges> for both existing and missing collections."""
+    store = MemoryStore()
+    await store.create_collection("/private")
+    app = CalDavRouter(store, owner_href="/principals/alice/").create_app()
+    async with TestClient(TestServer(app)) as client:
+        for path in ("/private", "/missing"):
+            resp = await client.request(method, path)
+            assert resp.status == 403
+            root = ET.fromstring(await resp.read())
+            assert root.find(f".//{qname(DAV, 'need-privileges')}") is not None
+            assert root.find(f".//{qname(DAV, expected_priv)}") is not None
+            assert root.findtext(f".//{qname(DAV, 'href')}") == f"{path}/"
+
+
+async def test_router_unauth_collection_head_does_not_leak_existence() -> None:
+    """Unauthenticated HEAD returns 403 for both existing and missing collections."""
+    store = MemoryStore()
+    await store.create_collection("/private")
+    app = CalDavRouter(store, owner_href="/principals/alice/").create_app()
+    async with TestClient(TestServer(app)) as client:
+        existing = await client.head("/private")
+        missing = await client.head("/missing")
+        assert existing.status == missing.status == 403
+        assert await existing.read() == await missing.read() == b""
+
+
+async def test_router_single_decode_preserves_special_chars_and_blocks_escape() -> None:
+    """Nested resource %3F/%23 do not collide, %252F cannot escape collections, and bad collection paths return 400."""
+    store = MemoryStore()
+    p_store = InMemoryPrincipalStore(
+        principals=[
+            PrincipalInfo(
+                user_id="alice",
+                principal_path="/principals/alice/",
+                calendar_home_path="/calendars/alice/",
+                email="mailto:alice@example.com",
+            ),
+            PrincipalInfo(
+                user_id="bob",
+                principal_path="/principals/bob/",
+                calendar_home_path="/calendars/bob/",
+                email="mailto:bob@example.com",
+            ),
+        ]
+    )
+    app = CalDavRouter(
+        store,
+        principal_store=p_store,
+        default_user="alice",
+        owner_href="/principals/alice/",
+    ).create_app()
+    ics_q = (
+        b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n"
+        b"BEGIN:VEVENT\r\nUID:q-ev\r\nDTSTART:20260715T100000Z\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+    )
+    ics_h = ics_q.replace(b"q-ev", b"h-ev")
+    xml_hdr = {"Content-Type": "application/xml"}
+    ics_hdr = {"Content-Type": "text/calendar"}
+    async with TestClient(TestServer(app)) as client:
+        assert (await client.request("MKCOL", "/calendars/")).status == 201
+        assert (await client.request("MKCOL", "/calendars/alice/")).status == 201
+        assert (
+            await client.request("MKCALENDAR", "/calendars/alice/work/")
+        ).status == 201
+        assert (await client.request("MKCOL", "/calendars/alice/ord/")).status == 201
+        assert (
+            await client.request("MKCALENDAR", "/calendars/alice/ord/sub/")
+        ).status == 201
+
+        assert (
+            await client.put(
+                "/calendars/alice/work/a%3Fb.ics", data=ics_q, headers=ics_hdr
+            )
+        ).status == 201
+        assert (
+            await client.put(
+                "/calendars/alice/work/a%23b.ics", data=ics_h, headers=ics_hdr
+            )
+        ).status == 201
+        assert (await client.get("/calendars/alice/work/a%3Fb.ics")).status == 200
+        assert (await client.get("/calendars/alice/work/a%23b.ics")).status == 200
+        for path in (
+            "/calendars/alice/work/a%3Fb.ics",
+            "/calendars/alice/work/a%23b.ics",
+        ):
+            assert (
+                await client.request(
+                    "PROPFIND",
+                    path,
+                    headers={"Depth": "0", **xml_hdr},
+                    data=b'<D:propfind xmlns:D="DAV:"><D:prop><D:getetag/></D:prop></D:propfind>',
+                )
+            ).status == 207
+            assert (
+                await client.request(
+                    "REPORT",
+                    path,
+                    headers=xml_hdr,
+                    data=(
+                        b'<C:calendar-query xmlns:C="urn:ietf:params:xml:ns:caldav" xmlns:D="DAV:">'
+                        b'<D:prop><D:getetag/></D:prop><C:filter><C:comp-filter name="VCALENDAR"/></C:filter>'
+                        b"</C:calendar-query>"
+                    ),
+                )
+            ).status == 207
+            assert (
+                await client.request(
+                    "ACL",
+                    path,
+                    headers=xml_hdr,
+                    data=(
+                        b'<D:acl xmlns:D="DAV:"><D:ace><D:principal>'
+                        b"<D:href>/principals/alice/</D:href></D:principal>"
+                        b"<D:grant><D:privilege><D:all/></D:privilege></D:grant></D:ace></D:acl>"
+                    ),
+                )
+            ).status == 200
+
+        # Malformed collection paths reject consistently with 400 across methods.
+        assert (await client.get("/calendars/alice/work%3Ffoo/")).status == 400
+        assert (await client.get("/%20cal/")).status == 400
+        assert (
+            await client.put(
+                "/calendars/alice/work%3Ffoo/ev.ics", data=ics_q, headers=ics_hdr
+            )
+        ).status == 400
+        assert (
+            await client.put(
+                "/calendars/alice/ord%252Fsub/ev2.ics", data=ics_q, headers=ics_hdr
+            )
+        ).status == 400
+        assert (
+            await client.request(
+                "COPY",
+                "/calendars/alice/work/a%3Fb.ics",
+                headers={"Destination": "/calendars/alice/work%3Ffoo/c.ics"},
+            )
+        ).status == 400
+        assert await store.get_resource("/calendars/alice/ord/sub/ev2.ics") is None
+        assert len(await store.get_resources("/calendars/alice/work")) == 2
+
+    # Double-encoded %252F must not escape /ord/ into nested calendar /ord/sub/.
+    await store.set_acl(
+        "/calendars/alice/ord/sub/",
+        serialize_acl(
+            [
+                AccessControlEntry(
+                    principal_href="/principals/bob/",
+                    grant=(PropertyTag(DAV, DavPrivilege.BIND),),
+                )
+            ]
+        ),
+    )
+    bob_app = CalDavRouter(
+        store,
+        principal_store=p_store,
+        default_user="bob",
+        owner_href="/principals/alice/",
+    ).create_app()
+    async with TestClient(TestServer(bob_app)) as bob:
+        esc = await bob.put(
+            "/calendars/alice/ord/sub%252Fbob.ics", data=ics_q, headers=ics_hdr
+        )
+        assert esc.status == 403
+        assert await store.get_resource("/calendars/alice/ord/sub/bob.ics") is None

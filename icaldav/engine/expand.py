@@ -11,6 +11,7 @@ from icaldav.engine.acl import (
     default_owner_acl,
     evaluate_privileges,
 )
+from icaldav.engine.collections import select_child_collections
 from icaldav.engine.models import (
     BasePropertyValue,
     ExpandedPropertyValue,
@@ -372,6 +373,63 @@ def _specs_contain_tag(
     )
 
 
+async def _expand_collection_children(
+    state: _ExpandState,
+    parent_coll: CollectionPath,
+    specs: Sequence[PropertyExpandSpec],
+    required_privs: tuple[PropertyTag, ...],
+    collections: Sequence[CollectionPath] | None,
+) -> list[WebDavResourceStatus]:
+    """Expand `specs` on authorized direct child collections of `parent_coll`."""
+    child_colls = await select_child_collections(
+        state.store, parent_coll, collections, None
+    )
+    entries: list[WebDavResourceStatus] = []
+    for coll in child_colls:
+        child_href = f"{coll.canonical}/"
+        granted = await state.granted_privileges(child_href)
+        if all(p in granted for p in required_privs) and (
+            (child_target := await state.load_target(child_href)) is not None
+        ):
+            entries.append(
+                await _evaluate_expand_target(
+                    state, child_href, child_href, child_target, specs, {}, frozenset()
+                )
+            )
+    return entries
+
+
+async def _expand_depth_children(
+    state: _ExpandState,
+    target: ResourceTarget,
+    canonical_href: str,
+    specs: Sequence[PropertyExpandSpec],
+    *,
+    resources: Sequence[CalendarResource] | None,
+    collections: Sequence[CollectionPath] | None,
+) -> list[WebDavResourceStatus]:
+    """Expand `specs` on authorized direct members or child collections at Depth: 1."""
+    target_coll = CollectionPath(path=canonical_href.rstrip("/") or "/")
+    required_privs = required_privileges_for_props([s.tag for s in specs])
+    if target.kind == ResourceKind.CALENDAR:
+        if resources is None:
+            resources = await state.store.get_resources(target_coll)
+        return [
+            e
+            for res in resources
+            if (e := await _evaluate_expand_member(state, res, specs, required_privs))
+            is not None
+        ]
+    if (
+        target.kind == ResourceKind.COLLECTION
+        and target_coll.canonical != "/principals"
+    ):
+        return await _expand_collection_children(
+            state, target_coll, specs, required_privs, collections
+        )
+    return []
+
+
 async def evaluate_expand_property(
     store: LocalStore,
     principal_store: PrincipalStore,
@@ -381,6 +439,7 @@ async def evaluate_expand_property(
     max_resource_size: int | None = None,
     origin: tuple[str, str, int] | None = None,
     resources: Sequence[CalendarResource] | None = None,
+    collections: Sequence[CollectionPath] | None = None,
 ) -> WebDavMultiStatus:
     """Evaluate an RFC 3253 §3.8 `DAV:expand-property` REPORT with per-target ACL checks."""
     canonical_href = canonicalize_local_path(query.href)
@@ -450,20 +509,16 @@ async def evaluate_expand_property(
                 )
             ]
 
-            if query.depth > 0 and target.kind == ResourceKind.CALENDAR:
-                child_list = (
-                    await store.get_resources(CollectionPath.parse(canonical_href))
-                    if resources is None
-                    else resources
-                )
-                required_privs = required_privileges_for_props(
-                    [s.tag for s in query.properties]
-                )
-                for res in child_list:
-                    entry = await _evaluate_expand_member(
-                        state, res, query.properties, required_privs
+            if query.depth > 0:
+                responses.extend(
+                    await _expand_depth_children(
+                        state,
+                        target,
+                        canonical_href,
+                        query.properties,
+                        resources=resources,
+                        collections=collections,
                     )
-                    if entry is not None:
-                        responses.append(entry)
+                )
 
     return WebDavMultiStatus(responses=responses)

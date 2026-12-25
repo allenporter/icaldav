@@ -2,13 +2,27 @@
 
 from __future__ import annotations
 
-from urllib.parse import SplitResult, unquote
-
-from icaldav.engine.acl import (
-    AccessControlEntry,
-    deserialize_acl,
-    normalized_origin,
-    parse_safe_href,
+from icaldav.engine.acl import AccessControlEntry, deserialize_acl
+from icaldav.engine.collections import (
+    PRINCIPALS_COLLECTION_PATH as PRINCIPALS_COLLECTION_PATH,
+)
+from icaldav.engine.collections import (
+    RESERVED_TOP_LEVEL_SEGMENTS as RESERVED_TOP_LEVEL_SEGMENTS,
+)
+from icaldav.engine.collections import (
+    canonicalize_local_path as canonicalize_local_path,
+)
+from icaldav.engine.collections import (
+    is_direct_child_collection as is_direct_child_collection,
+)
+from icaldav.engine.collections import (
+    is_enumerable_root_collection as is_enumerable_root_collection,
+)
+from icaldav.engine.collections import (
+    list_root_child_collections as list_root_child_collections,
+)
+from icaldav.engine.collections import (
+    resolve_local_href as resolve_local_href,
 )
 from icaldav.engine.models import ResourceKind, ResourceTarget
 from icaldav.protocol import DAV, DavProp
@@ -23,91 +37,10 @@ from icaldav.store.types import (
     ResourcePath,
 )
 
-RESERVED_TOP_LEVEL_SEGMENTS: frozenset[str] = frozenset({"principals", ".well-known"})
-PRINCIPALS_COLLECTION_PATH = CollectionPath(path="/principals")
-
-
-def is_direct_child_collection(coll: CollectionPath) -> bool:
-    """Return True when `coll` is a valid non-reserved direct child of `/`."""
-    canonical = coll.canonical
-    if not canonical.startswith("/") or canonical == "/":
-        return False
-    segments = canonical[1:].split("/")
-    if len(segments) != 1:
-        return False
-    seg = segments[0]
-    return (
-        bool(seg) and seg not in (".", "..") and seg not in RESERVED_TOP_LEVEL_SEGMENTS
-    )
-
-
-def is_enumerable_root_collection(coll: CollectionPath) -> bool:
-    """Allow valid top-level collections plus the virtual `/principals` collection."""
-    return coll == PRINCIPALS_COLLECTION_PATH or is_direct_child_collection(coll)
-
-
-async def list_root_child_collections(store: LocalStore) -> list[CollectionPath]:
-    """Return sorted direct child collections of `/` plus the virtual `/principals` collection."""
-    return sorted(
-        [
-            *[
-                coll
-                for coll in await store.list_collections()
-                if is_direct_child_collection(coll)
-            ],
-            PRINCIPALS_COLLECTION_PATH,
-        ],
-        key=lambda c: c.canonical,
-    )
-
 
 def parse_acl(raw: str | None) -> tuple[AccessControlEntry, ...] | None:
     """Deserialize optional ACL JSON into an immutable tuple, preserving empty ACLs."""
     return tuple(deserialize_acl(raw)) if raw is not None else None
-
-
-def _is_same_origin_url(
-    parsed: SplitResult, origin: tuple[str, str, int] | None
-) -> bool:
-    """Return True when `parsed` matches `origin` with default HTTP/HTTPS port normalization."""
-    if origin is None or not parsed.netloc or not parsed.hostname:
-        return False
-    return normalized_origin(parsed.scheme, parsed.hostname, parsed.port) == origin
-
-
-def canonicalize_local_path(raw_path: str) -> str | None:
-    """Reject dot-segments/encoded slashes and normalize a local URI path."""
-    segments: list[str] = []
-    for seg in raw_path.split("/"):
-        if not seg:
-            continue
-        decoded = unquote(seg)
-        if (
-            decoded in (".", "..")
-            or "/" in decoded
-            or "\\" in decoded
-            or any(ord(c) < 0x20 or ord(c) >= 0x7F for c in decoded)
-        ):
-            return None
-        segments.append(decoded)
-    if not segments:
-        return "/"
-    if segments[0] == "principals" or len(segments) == 1:
-        return f"/{'/'.join(segments)}/"
-    return f"/{'/'.join(segments)}"
-
-
-def resolve_local_href(raw: str, origin: tuple[str, str, int] | None) -> str | None:
-    """Resolve a path-absolute or same-origin URL to a canonical local path, or None."""
-    parsed = parse_safe_href(raw)
-    if parsed is None:
-        return None
-    if parsed.scheme:
-        if not _is_same_origin_url(parsed, origin):
-            return None
-    elif parsed.netloc or not parsed.path.startswith("/"):
-        return None
-    return canonicalize_local_path(parsed.path)
 
 
 async def load_calendar_resource_target(
@@ -171,7 +104,7 @@ async def _build_collection_target(
     acl: tuple[AccessControlEntry, ...] | None,
     active_locks: tuple[LockRecord, ...],
 ) -> ResourceTarget:
-    """Load metadata for an existing single-segment collection."""
+    """Load metadata for an existing collection."""
     is_ordinary = coll_kind == CollectionKind.COLLECTION
     custom_props = await store.get_properties(coll_path)
     return ResourceTarget(
@@ -180,9 +113,61 @@ async def _build_collection_target(
         principal=caller,
         sync_token=None if is_ordinary else await store.get_sync_token(coll_path),
         displayname=custom_props.get(PropertyTag(DAV, DavProp.DISPLAYNAME))
-        or coll_path.path.strip("/"),
+        or coll_path.path.strip("/").rsplit("/", 1)[-1],
         custom_properties=custom_props,
         max_resource_size=None if is_ordinary else max_resource_size,
+        acl=acl,
+        owner_href=owner_href,
+        active_locks=active_locks,
+        principal_groups=principal_groups,
+    )
+
+
+async def _load_collection_or_leaf_target(
+    store: LocalStore,
+    display_href: str,
+    canonical_href: str,
+    *,
+    caller: PrincipalInfo | None,
+    principal_groups: frozenset[str],
+    owner_href: str | None,
+    max_resource_size: int | None,
+    acl: tuple[AccessControlEntry, ...] | None,
+    active_locks: tuple[LockRecord, ...],
+) -> ResourceTarget | None:
+    """Load a collection (any depth) or a non-trailing-slash leaf resource target."""
+    coll_key = canonical_href.rstrip("/") or "/"
+    coll_path = CollectionPath(path=coll_key)
+    coll_kind = await store.get_collection_kind(coll_path)
+    if coll_kind is not None:
+        return await _build_collection_target(
+            store,
+            coll_path,
+            display_href,
+            coll_kind=coll_kind,
+            caller=caller,
+            principal_groups=principal_groups,
+            owner_href=owner_href,
+            max_resource_size=max_resource_size,
+            acl=acl,
+            active_locks=active_locks,
+        )
+    if display_href.endswith("/"):
+        return None
+    segments = [s for s in coll_key.strip("/").split("/") if s]
+    if len(segments) < 2:
+        return None
+    res_path = ResourcePath(path=coll_key)
+    res = await store.get_resource(res_path)
+    if res is None:
+        return None
+    return ResourceTarget(
+        href=display_href,
+        kind=ResourceKind.RESOURCE,
+        principal=caller,
+        etag=res.etag,
+        last_modified=res.last_modified,
+        custom_properties=await store.get_properties(res_path),
         acl=acl,
         owner_href=owner_href,
         active_locks=active_locks,
@@ -255,39 +240,16 @@ async def load_resource_target(
             target_group_members=group_members,
             target_group_membership=group_membership,
         )
-    segments = [s for s in canonical_href.strip("/").split("/") if s]
-    if len(segments) == 1:
-        coll_path = CollectionPath.parse(canonical_href)
-        coll_kind = await store.get_collection_kind(coll_path)
-        if coll_kind is None:
-            return None
-        return await _build_collection_target(
-            store,
-            coll_path,
-            display_href,
-            coll_kind=coll_kind,
-            caller=caller,
-            principal_groups=principal_groups,
-            owner_href=owner_href,
-            max_resource_size=max_resource_size,
-            acl=acl,
-            active_locks=active_locks,
-        )
-    res_path = ResourcePath.parse(canonical_href)
-    res = await store.get_resource(res_path)
-    if res is None:
-        return None
-    return ResourceTarget(
-        href=display_href,
-        kind=ResourceKind.RESOURCE,
-        principal=caller,
-        etag=res.etag,
-        last_modified=res.last_modified,
-        custom_properties=await store.get_properties(res_path),
-        acl=acl,
-        owner_href=owner_href,
-        active_locks=active_locks,
+    return await _load_collection_or_leaf_target(
+        store,
+        display_href,
+        canonical_href,
+        caller=caller,
         principal_groups=principal_groups,
+        owner_href=owner_href,
+        max_resource_size=max_resource_size,
+        acl=acl,
+        active_locks=active_locks,
     )
 
 

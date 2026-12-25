@@ -18,13 +18,12 @@ from icaldav.server.access import (
     canonical_target_href,
     collection_href,
     filter_collection_resources,
-    filter_hrefs_by_privileges,
     has_any_privilege,
 )
+from icaldav.server.collections import collect_calendar_resources_under
 from icaldav.server.context import ServerContext
 from icaldav.server.http import dav_error_response, parse_depth_header
 from icaldav.store.types import (
-    CalendarResource,
     CollectionKind,
     CollectionPath,
     PropertyTag,
@@ -55,7 +54,7 @@ async def _handle_leaf_free_busy(
     ctx: ServerContext, request: web.Request, collection_id: str, resource_id: str
 ) -> web.Response:
     """Return 404 for missing/unauthorized leaf resources and 403 when authorized (RFC 4791 §7.10)."""
-    res_path = ResourcePath.parse(f"/{collection_id}/{resource_id}")
+    res_path = ResourcePath(path=f"/{collection_id}/{resource_id}")
     if await ctx.store.get_resource(res_path) is None:
         return web.Response(status=404, text="Resource not found")
     if not await has_any_privilege(request, ctx, res_path.canonical, _FREE_BUSY_PRIVS):
@@ -66,51 +65,27 @@ async def _handle_leaf_free_busy(
     )
 
 
-async def _collect_root_calendar_resources(
-    ctx: ServerContext, request: web.Request
-) -> list[tuple[CollectionPath, list[CalendarResource]]]:
-    """Load authorized child calendar resources for root Depth:infinity rollup."""
-    all_colls = await ctx.store.list_collections()
-    calendar_colls = [
-        coll
-        for coll in all_colls
-        if coll.canonical != "/"
-        and await ctx.store.get_collection_kind(coll) == CollectionKind.CALENDAR
-    ]
-    allowed_coll_hrefs = await filter_hrefs_by_privileges(
-        request,
-        ctx,
-        (collection_href(coll) for coll in calendar_colls),
-        _FREE_BUSY_PRIVS,
-    )
-    collected: list[tuple[CollectionPath, list[CalendarResource]]] = []
-    for coll in calendar_colls:
-        if collection_href(coll) not in allowed_coll_hrefs:
-            continue
-        resources = await filter_collection_resources(
-            request, ctx, coll, _FREE_BUSY_PRIVS
-        )
-        if resources:
-            collected.append((coll, resources))
-    return collected
-
-
 async def _evaluate_free_busy_response(
     ctx: ServerContext,
     request: web.Request,
     coll: CollectionPath | None,
     query: FreeBusyQuery,
     depth: str,
+    *,
+    is_rollup: bool = False,
 ) -> web.Response:
     """Validate time-range bounds before loading resources and build the VFREEBUSY response."""
     try:
         parse_time_range(
             query.time_range, require_both=True, max_span=MAX_EXPANSION_RANGE
         )
-        if coll is None:
-            # Immediate children of '/' are collections, so only Depth:infinity reaches events.
+        if coll is None or is_rollup:
+            # Immediate children of `/` or ordinary collections are collections, so only
+            # Depth:infinity reaches descendant calendar events.
             collections = (
-                await _collect_root_calendar_resources(ctx, request)
+                await collect_calendar_resources_under(
+                    request, ctx, coll, _FREE_BUSY_PRIVS
+                )
                 if depth == "infinity"
                 else ()
             )
@@ -185,8 +160,9 @@ async def handle_free_busy_query(
     if not collection_id:
         return await _handle_root_or_principal_free_busy(ctx, request, query, depth)
 
-    coll = CollectionPath.parse(f"/{collection_id}")
-    if await ctx.store.get_collection_kind(coll) is None:
+    coll = CollectionPath(path=f"/{collection_id}")
+    coll_kind = await ctx.store.get_collection_kind(coll)
+    if coll_kind is None:
         return web.Response(status=404, text="Collection not found")
 
     # RFC 4791 §7.10 opacity: return 404 rather than 403 when the caller
@@ -196,4 +172,11 @@ async def handle_free_busy_query(
     ):
         return web.Response(status=404, text="Collection not found")
 
-    return await _evaluate_free_busy_response(ctx, request, coll, query, depth)
+    return await _evaluate_free_busy_response(
+        ctx,
+        request,
+        coll,
+        query,
+        depth,
+        is_rollup=(coll_kind == CollectionKind.COLLECTION),
+    )

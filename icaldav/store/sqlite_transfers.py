@@ -38,18 +38,17 @@ async def get_collection_kind_in_tx(
 
 
 async def delete_collection_in_tx(conn: aiosqlite.Connection, coll_str: str) -> bool:
-    """Delete a collection, its properties, ACLs, locks, resources, and tombstones."""
-    # Clear properties and ACLs before deleting the collection because neither
-    # table has a foreign key and ON DELETE CASCADE removes resource rows.
+    """Delete a collection subtree and its properties, ACLs, locks, resources, and tombstones."""
+    # Clear properties and ACLs before deleting collections because neither table
+    # has a foreign key and ON DELETE CASCADE removes descendant resources/tombstones.
     await conn.execute(
         "DELETE FROM properties "
-        "WHERE path = ? OR path IN (SELECT path FROM resources WHERE collection_path = ?)",
-        (coll_str, coll_str),
+        "WHERE path = ? OR substr(path, 1, length(?) + 1) = ? || '/'",
+        (coll_str, coll_str, coll_str),
     )
     await conn.execute(
-        "DELETE FROM acls "
-        "WHERE path = ? OR path IN (SELECT path FROM resources WHERE collection_path = ?)",
-        (coll_str, coll_str),
+        "DELETE FROM acls WHERE path = ? OR substr(path, 1, length(?) + 1) = ? || '/'",
+        (coll_str, coll_str, coll_str),
     )
     await conn.execute(
         "DELETE FROM locks "
@@ -57,7 +56,9 @@ async def delete_collection_in_tx(conn: aiosqlite.Connection, coll_str: str) -> 
         (coll_str, coll_str, coll_str),
     )
     async with conn.execute(
-        "DELETE FROM collections WHERE path = ?", (coll_str,)
+        "DELETE FROM collections "
+        "WHERE path = ? OR substr(path, 1, length(?) + 1) = ? || '/'",
+        (coll_str, coll_str, coll_str),
     ) as cursor:
         return cursor.rowcount > 0
 
@@ -141,25 +142,88 @@ async def _snapshot_collection_members(
     ]
 
 
-def validate_top_level_collection_pair(
+async def _has_child_collections(conn: aiosqlite.Connection, coll_str: str) -> bool:
+    """Return True iff `coll_str` has any descendant collections."""
+    async with conn.execute(
+        "SELECT 1 FROM collections "
+        "WHERE substr(path, 1, length(?) + 1) = ? || '/' LIMIT 1",
+        (coll_str, coll_str),
+    ) as cursor:
+        return await cursor.fetchone() is not None
+
+
+async def _ensure_non_calendar_ancestors(
+    conn: aiosqlite.Connection, dst_str: str
+) -> None:
+    """Verify every existing non-root ancestor of `dst_str` exists and is not a calendar."""
+    parts = dst_str.lstrip("/").split("/")[:-1]
+    prefix = ""
+    for part in parts:
+        prefix = f"{prefix}/{part}"
+        kind = await get_collection_kind_in_tx(conn, prefix)
+        if kind is None:
+            raise FileNotFoundError(
+                f"Destination parent collection does not exist: {prefix}"
+            )
+        if kind == CollectionKind.CALENDAR:
+            raise PermissionError(
+                f"Destination ancestor is a calendar collection: {prefix}"
+            )
+
+
+def validate_collection_pair(
     source: CollectionPath | str,
     destination: CollectionPath | str,
     *,
     depth: str,
     is_move: bool,
 ) -> tuple[str, str]:
-    """Validate and return canonical top-level `(src_str, dst_str)` collection paths."""
+    """Validate and return canonical non-root `(src_str, dst_str)` collection paths."""
     src_str = CollectionPath.parse(source).canonical
     dst_str = CollectionPath.parse(destination).canonical
     if src_str == "/" or dst_str == "/":
         raise ValueError("Cannot copy or move root collection '/'")
-    if "/" in src_str[1:] or "/" in dst_str[1:]:
+    if src_str != dst_str and (
+        dst_str.startswith(f"{src_str}/") or src_str.startswith(f"{dst_str}/")
+    ):
         raise ValueError(
-            f"Only top-level collections are supported: {src_str!r} -> {dst_str!r}"
+            "Cannot copy or move collection across ancestor/descendant boundary: "
+            f"{src_str!r} -> {dst_str!r}"
         )
     if not is_move and depth not in ("0", "infinity"):
         raise ValueError(f"Invalid collection COPY depth: {depth!r}")
     return src_str, dst_str
+
+
+async def _validate_transfer_collections(
+    conn: aiosqlite.Connection,
+    src_str: str,
+    dst_str: str,
+    *,
+    overwrite: bool,
+) -> tuple[CollectionKind, CollectionKind | None] | None:
+    """Validate source/destination collections; return None on self-overwrite no-op."""
+    src_kind = await get_collection_kind_in_tx(conn, src_str)
+    if src_kind is None:
+        raise FileNotFoundError(f"Source collection not found: {src_str}")
+    if src_str == dst_str:
+        if not overwrite:
+            raise FileExistsError(f"Destination collection already exists: {dst_str}")
+        return None
+    if await _has_child_collections(conn, src_str):
+        raise ValueError(
+            f"Cannot copy or move collection with child collections: {src_str!r}"
+        )
+    await _ensure_non_calendar_ancestors(conn, dst_str)
+    dst_kind = await get_collection_kind_in_tx(conn, dst_str)
+    if dst_kind is not None:
+        if not overwrite:
+            raise FileExistsError(f"Destination collection already exists: {dst_str}")
+        if await _has_child_collections(conn, dst_str):
+            raise ValueError(
+                f"Cannot overwrite collection with child collections: {dst_str!r}"
+            )
+    return src_kind, dst_kind
 
 
 async def _ensure_calendar_destination(
@@ -373,18 +437,14 @@ async def transfer_collection_in_tx(
     max_age: timedelta | None,
     max_per_collection: int | None,
 ) -> bool:
-    """Copy or move a validated top-level collection inside a write transaction."""
-    src_kind = await get_collection_kind_in_tx(conn, src_str)
-    if src_kind is None:
-        raise FileNotFoundError(f"Source collection not found: {src_str}")
-    if src_str == dst_str:
-        if not overwrite:
-            raise FileExistsError(f"Destination collection already exists: {dst_str}")
+    """Copy or move a validated leaf collection inside a write transaction."""
+    validated = await _validate_transfer_collections(
+        conn, src_str, dst_str, overwrite=overwrite
+    )
+    if validated is None:
         return True
-    dst_kind = await get_collection_kind_in_tx(conn, dst_str)
+    src_kind, dst_kind = validated
     overwritten = dst_kind is not None
-    if overwritten and not overwrite:
-        raise FileExistsError(f"Destination collection already exists: {dst_str}")
 
     src_coll_props, src_coll_acl = await _snapshot_collection_header(
         conn, src_str, include_acl=is_move

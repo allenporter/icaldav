@@ -50,13 +50,6 @@ _GRANT_BOB_WRITE_CONTENT_ACL = (
     b"</D:acl>"
 )
 
-_XFAIL_IF_HEADER_EXAMPLES: dict[str, str] = {
-    "if-header-double-encoded-resource-tag-unmapped-412": (
-        "icaldav double-decodes Resource-Tag and request paths via yarl.URL "
-        "in _canonicalize_path / _norm_raw_tag_path"
-    ),
-}
-
 
 def _policy_compatible(policy_modes: dict[str, str]) -> bool:
     return all(
@@ -73,9 +66,7 @@ def _i_lock_003_if_header_params() -> list[Any]:
             continue
         if not _policy_compatible(ex.policy_modes):
             continue
-        reason = _XFAIL_IF_HEADER_EXAMPLES.get(ex.name)
-        marks = (pytest.mark.xfail(strict=True, reason=reason),) if reason else ()
-        params.append(pytest.param(ex, id=ex.name, marks=marks))
+        params.append(pytest.param(ex, id=ex.name))
     return params
 
 

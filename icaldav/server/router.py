@@ -8,6 +8,7 @@ RFC References:
 from aiohttp import web
 
 from icaldav.engine.freebusy import MAX_FREE_BUSY_INSTANCES
+from icaldav.server.access import check_privileges
 from icaldav.server.auth import (
     HttpAuthConfig,
     create_auth_middleware,
@@ -21,10 +22,26 @@ from icaldav.server.handlers.lock import LockHandler
 from icaldav.server.handlers.propfind import PropfindHandler
 from icaldav.server.handlers.report import ReportHandler
 from icaldav.server.handlers.resource import ResourceHandler
-from icaldav.server.http import create_error_middleware
+from icaldav.server.http import (
+    REQUEST_TARGET_KEY,
+    DavHttpError,
+    RequestTarget,
+    create_error_middleware,
+    is_valid_collection_segment,
+    parse_request_segments,
+)
 from icaldav.store.principal import InMemoryPrincipalStore, PrincipalStore
-from icaldav.store.types import LocalStore
+from icaldav.store.types import CollectionPath, LocalStore, PropertyTag
+from icaldav.xml.namespaces import DAV, DavPrivilege
 from icaldav.xml.report import DEFAULT_MAX_MULTIGET_HREFS
+
+_ALLOW_ROOT_OR_PRINCIPAL = "OPTIONS, PROPFIND, REPORT, ACL, LOCK, UNLOCK"
+_ALLOW_WELL_KNOWN = "OPTIONS, GET, HEAD, PROPFIND"
+_ALLOW_COLLECTION = (
+    "OPTIONS, DELETE, PROPFIND, PROPPATCH, COPY, MOVE, REPORT, ACL, LOCK, UNLOCK"
+)
+_READ_PRIV = PropertyTag(DAV, DavPrivilege.READ)
+_WRITE_CONTENT_PRIV = PropertyTag(DAV, DavPrivilege.WRITE_CONTENT)
 
 
 def _normalize_owner_href(owner_href: str | None) -> str | None:
@@ -132,6 +149,136 @@ class CalDavRouter:
         self.collection_handler = CollectionHandler(self.ctx)
         self.acl_handler = AclHandler(self.ctx)
         self.lock_handler = LockHandler(self.ctx)
+        self._method_dispatch_map = {
+            ("DELETE", True): self.collection_handler.handle_delete,
+            ("DELETE", False): self.resource_handler.handle_delete,
+            ("PROPFIND", True): self.propfind_handler.handle_collection,
+            ("PROPFIND", False): self.propfind_handler.handle_resource,
+            ("PROPPATCH", True): self.collection_handler.handle_proppatch,
+            ("PROPPATCH", False): self.resource_handler.handle_proppatch,
+            ("COPY", True): self.collection_handler.handle_copy,
+            ("COPY", False): self.resource_handler.handle_copy,
+            ("MOVE", True): self.collection_handler.handle_move,
+            ("MOVE", False): self.resource_handler.handle_move,
+            ("REPORT", True): self.report_handler.handle_report,
+            ("REPORT", False): self.report_handler.handle_report,
+            ("ACL", True): self.acl_handler.handle_acl,
+            ("ACL", False): self.acl_handler.handle_acl,
+            ("LOCK", True): self.lock_handler.handle_lock,
+            ("LOCK", False): self.lock_handler.handle_lock,
+            ("UNLOCK", True): self.lock_handler.handle_unlock,
+            ("UNLOCK", False): self.lock_handler.handle_unlock,
+        }
+
+    async def _dispatch_reserved(
+        self, request: web.Request, segments: list[str]
+    ) -> web.Response:
+        """Route percent-encoded `/principals` or `/.well-known` paths without fallthrough."""
+        if segments[0] == "principals":
+            handler = {
+                "PROPFIND": self.propfind_handler.handle_root,
+                "REPORT": self.report_handler.handle_report,
+                "ACL": self.acl_handler.handle_acl,
+                "LOCK": self.lock_handler.handle_lock,
+                "UNLOCK": self.lock_handler.handle_unlock,
+            }.get(request.method)
+            if handler is not None:
+                return await handler(request)
+            return web.Response(
+                status=405,
+                text="Method Not Allowed",
+                headers={"Allow": _ALLOW_ROOT_OR_PRINCIPAL},
+            )
+        if segments == [".well-known", "caldav"] and request.method in (
+            "GET",
+            "HEAD",
+            "PROPFIND",
+        ):
+            return await handle_well_known(request)
+        return web.Response(
+            status=405,
+            text="Method Not Allowed",
+            headers={"Allow": _ALLOW_WELL_KNOWN},
+        )
+
+    async def _classify_target(
+        self, request: web.Request, segments: list[str]
+    ) -> RequestTarget:
+        """Build and attach `RequestTarget` for a validated non-reserved path."""
+        norm_path = f"/{'/'.join(segments)}"
+        has_trailing_slash = request.raw_path.split("?", 1)[0].endswith("/")
+        coll_kind = await self.store.get_collection_kind(CollectionPath(path=norm_path))
+        is_coll = coll_kind is not None or has_trailing_slash or len(segments) == 1
+        coll_segments = segments if is_coll else segments[:-1]
+        if not all(is_valid_collection_segment(seg) for seg in coll_segments):
+            headers = (
+                {"Cache-Control": "no-store"}
+                if request.method in ("COPY", "MOVE")
+                else None
+            )
+            raise DavHttpError(
+                400, "Bad Request: Invalid collection path", headers=headers
+            )
+        target = (
+            RequestTarget(
+                collection_id="/".join(segments),
+                is_collection=True,
+                collection_kind=coll_kind,
+            )
+            if is_coll
+            else RequestTarget(
+                collection_id="/".join(segments[:-1]),
+                resource_id=segments[-1],
+                is_collection=False,
+            )
+        )
+        request[REQUEST_TARGET_KEY] = target
+        return target
+
+    async def _dispatch_get(
+        self, request: web.Request, target: RequestTarget
+    ) -> web.Response:
+        if target.is_collection:
+            await check_privileges(
+                request, self.ctx, [(f"/{target.collection_id}/", _READ_PRIV)]
+            )
+            if target.collection_kind is not None:
+                return web.Response(
+                    status=405,
+                    text="Method Not Allowed",
+                    headers={"Allow": _ALLOW_COLLECTION},
+                )
+            return web.Response(status=404, text="Not Found")
+        return await self.resource_handler.handle_get(request)
+
+    async def _dispatch_put(
+        self, request: web.Request, target: RequestTarget
+    ) -> web.Response:
+        if target.is_collection:
+            await check_privileges(
+                request, self.ctx, [(f"/{target.collection_id}/", _WRITE_CONTENT_PRIV)]
+            )
+            return web.Response(
+                status=405,
+                text="Method Not Allowed",
+                headers={"Allow": _ALLOW_COLLECTION},
+            )
+        return await self.resource_handler.handle_put(request)
+
+    async def _dispatch(self, request: web.Request) -> web.Response:
+        """Classify a non-root request once and dispatch to the matching handler."""
+        segments = parse_request_segments(request.raw_path)
+        if not segments:
+            raise DavHttpError(400, "Bad Request: Invalid path")
+        if segments[0] in ("principals", ".well-known"):
+            return await self._dispatch_reserved(request, segments)
+        target = await self._classify_target(request, segments)
+        method = "GET" if request.method == "HEAD" else request.method
+        if method == "GET":
+            return await self._dispatch_get(request, target)
+        if method == "PUT":
+            return await self._dispatch_put(request, target)
+        return await self._method_dispatch_map[(method, target.is_collection)](request)
 
     def create_app(self) -> web.Application:
         """Create and configure an aiohttp.web.Application with WebDAV routes.
@@ -167,36 +314,23 @@ class CalDavRouter:
             app.router.add_route("LOCK", path, self.lock_handler.handle_lock)
             app.router.add_route("UNLOCK", path, self.lock_handler.handle_unlock)
 
-        # Collections (exclude reserved /principals and /.well-known segments so unsupported methods return 405)
-        coll_base = r"/{collection_id:(?!(?:principals|\.well-known)(?:/|$))[^/]+}"
-        for path in (coll_base, f"{coll_base}/"):
-            app.router.add_route("ACL", path, self.acl_handler.handle_acl)
-            app.router.add_route("LOCK", path, self.lock_handler.handle_lock)
-            app.router.add_route("UNLOCK", path, self.lock_handler.handle_unlock)
-            app.router.add_route(
-                "PROPFIND", path, self.propfind_handler.handle_collection
-            )
-            app.router.add_route(
-                "PROPPATCH", path, self.collection_handler.handle_proppatch
-            )
-            app.router.add_route("DELETE", path, self.collection_handler.handle_delete)
-            app.router.add_route("COPY", path, self.collection_handler.handle_copy)
-            app.router.add_route("MOVE", path, self.collection_handler.handle_move)
-            app.router.add_route("REPORT", path, self.report_handler.handle_report)
-
-        # Resources
-        res = f"{coll_base}/{{resource_id}}"
-        app.router.add_get(res, self.resource_handler.handle_get)
-        app.router.add_route("ACL", res, self.acl_handler.handle_acl)
-        app.router.add_route("REPORT", res, self.report_handler.handle_report)
-        app.router.add_route("PROPFIND", res, self.propfind_handler.handle_resource)
-        app.router.add_route("PROPPATCH", res, self.resource_handler.handle_proppatch)
-        app.router.add_route("PUT", res, self.resource_handler.handle_put)
-        app.router.add_route("DELETE", res, self.resource_handler.handle_delete)
-        app.router.add_route("COPY", res, self.resource_handler.handle_copy)
-        app.router.add_route("MOVE", res, self.resource_handler.handle_move)
-        app.router.add_route("LOCK", res, self.lock_handler.handle_lock)
-        app.router.add_route("UNLOCK", res, self.lock_handler.handle_unlock)
+        # Collections & resources (exclude raw /principals and /.well-known, including %2F, so
+        # unsupported methods return 405; percent-encoded prefixes are also guarded at dispatch).
+        path_pattern = r"/{path:(?!(?:principals|\.well-known)(?:/|%2[fF]|$)).+}"
+        app.router.add_get(path_pattern, self._dispatch)
+        for method in (
+            "PUT",
+            "DELETE",
+            "PROPFIND",
+            "PROPPATCH",
+            "COPY",
+            "MOVE",
+            "REPORT",
+            "ACL",
+            "LOCK",
+            "UNLOCK",
+        ):
+            app.router.add_route(method, path_pattern, self._dispatch)
 
         return app
 

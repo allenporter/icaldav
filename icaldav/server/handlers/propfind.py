@@ -7,10 +7,10 @@ RFC Reference:
 
 from aiohttp import web
 
+from icaldav.engine.collections import list_child_collections
 from icaldav.engine.models import PropfindMode, PropfindQuery
 from icaldav.engine.properties import (
     evaluate_propfind,
-    list_root_child_collections,
     required_privileges_for_propfind,
 )
 from icaldav.server.access import (
@@ -23,20 +23,21 @@ from icaldav.server.access import (
 )
 from icaldav.server.context import ServerContext
 from icaldav.server.http import parse_depth_header, xml_response
-from icaldav.store.types import CollectionPath, PropertyTag
+from icaldav.store.types import CollectionKind, CollectionPath, PropertyTag
 from icaldav.xml.namespaces import DAV, DavPrivilege
 from icaldav.xml.propfind import build_propfind_response_xml, parse_propfind_request
 
 _READ_PRIV = PropertyTag(DAV, DavPrivilege.READ)
 
 
-async def _list_authorized_root_collections(
+async def _list_authorized_child_collections(
     request: web.Request,
     ctx: ServerContext,
+    parent: CollectionPath,
     child_privs: tuple[PropertyTag, ...],
 ) -> list[CollectionPath]:
-    """List direct child collections of `/` (plus `/principals/`) permitted by `child_privs`."""
-    candidates = await list_root_child_collections(ctx.store)
+    """List direct child collections of `parent` permitted by `child_privs`."""
+    candidates = await list_child_collections(ctx.store, parent)
     return await filter_collection_paths(
         request, ctx, candidates, child_privs, require_all=True
     )
@@ -86,20 +87,35 @@ class PropfindHandler:
             await check_privileges(
                 request, self.ctx, [(href, priv) for priv in required_privs]
             )
+            parent_coll = CollectionPath(path=href.rstrip("/") or "/")
+            coll_kind = (
+                await self.ctx.store.get_collection_kind(parent_coll)
+                if is_collection and depth > 0
+                else None
+            )
             child_resources = (
                 await filter_collection_resources(
                     request,
                     self.ctx,
-                    CollectionPath.parse(href),
+                    parent_coll,
                     child_privs,
                     require_all=True,
                 )
-                if is_collection and depth > 0
+                if coll_kind == CollectionKind.CALENDAR
                 else None
             )
             child_collections = (
-                await _list_authorized_root_collections(request, self.ctx, child_privs)
-                if href == "/" and depth > 0
+                await _list_authorized_child_collections(
+                    request, self.ctx, parent_coll, child_privs
+                )
+                if (
+                    href == "/"
+                    or (
+                        coll_kind == CollectionKind.COLLECTION
+                        and not href.startswith("/principals/")
+                    )
+                )
+                and depth > 0
                 else None
             )
             try:

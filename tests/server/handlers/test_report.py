@@ -1826,3 +1826,82 @@ async def test_report_acl_principal_prop_set_limit_returns_507(
         assert resp.status == 507
         root = ET.fromstring(await resp.read())
         assert root.find(qname(DAV, "number-of-matches-within-limits")) is not None
+
+
+async def test_nested_home_free_busy_rollup_and_expand_property_depth1() -> None:
+    """free-busy-query Depth:infinity rolls up nested calendars; expand-property lists child collections."""
+    store = MemoryStore()
+    p_alice = PrincipalInfo(
+        user_id="alice",
+        principal_path="/principals/alice/",
+        calendar_home_path="/calendars/alice/",
+        email="mailto:alice@example.com",
+        display_name="Alice",
+    )
+    app = create_app(
+        store,
+        principal_store=InMemoryPrincipalStore([p_alice]),
+        default_user="alice",
+        owner_href="/principals/alice/",
+    )
+    ics = (
+        b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n"
+        b"BEGIN:VEVENT\r\nUID:fb-nested\r\nDTSTAMP:20260715T090000Z\r\n"
+        b"DTSTART:20260715T100000Z\r\nDTEND:20260715T110000Z\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+    )
+    async with TestClient(TestServer(app)) as client:
+        assert (await client.request("MKCOL", "/calendars/")).status == 201
+        assert (await client.request("MKCOL", "/calendars/alice/")).status == 201
+        assert (
+            await client.request("MKCALENDAR", "/calendars/alice/work/")
+        ).status == 201
+        assert (await client.request("MKCOL", "/calendars/bob/")).status == 201
+        assert (
+            await client.request("MKCALENDAR", "/calendars/bob/personal/")
+        ).status == 201
+        assert (
+            await client.put(
+                "/calendars/alice/work/ev.ics",
+                data=ics,
+                headers={"Content-Type": "text/calendar"},
+            )
+        ).status == 201
+        assert (
+            await client.put(
+                "/calendars/bob/personal/other.ics",
+                data=ics.replace(b"fb-nested", b"fb-bob")
+                .replace(b"100000Z", b"140000Z")
+                .replace(b"110000Z", b"150000Z"),
+                headers={"Content-Type": "text/calendar"},
+            )
+        ).status == 201
+
+        fb_resp = await client.request(
+            "REPORT",
+            "/calendars/alice/",
+            headers={"Depth": "infinity", "Content-Type": "application/xml"},
+            data=(
+                b'<C:free-busy-query xmlns:C="urn:ietf:params:xml:ns:caldav">'
+                b'<C:time-range start="20260715T000000Z" end="20260716T000000Z"/>'
+                b"</C:free-busy-query>"
+            ),
+        )
+        assert fb_resp.status == 200
+        fb_text = await fb_resp.text()
+        assert "20260715T100000Z/20260715T110000Z" in fb_text
+        assert "20260715T140000Z" not in fb_text
+
+        exp_resp = await client.request(
+            "REPORT",
+            "/calendars/alice/",
+            headers={"Depth": "1", "Content-Type": "application/xml"},
+            data=b'<D:expand-property xmlns:D="DAV:"><D:property name="displayname"/></D:expand-property>',
+        )
+        assert exp_resp.status == 207
+        hrefs = [
+            r.findtext(qname(DAV, "href"))
+            for r in ET.fromstring(await exp_resp.read()).findall(
+                qname(DAV, "response")
+            )
+        ]
+        assert hrefs == ["/calendars/alice/", "/calendars/alice/work/"]

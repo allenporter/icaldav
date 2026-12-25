@@ -48,7 +48,7 @@ from icaldav.store.sqlite_transfers import (
     get_collection_kind_in_tx,
     move_resource_in_tx,
     transfer_collection_in_tx,
-    validate_top_level_collection_pair,
+    validate_collection_pair,
 )
 from icaldav.store.types import (
     CalendarResource,
@@ -395,17 +395,19 @@ class SQLiteStore(_SQLiteBase):
         depth: str = "infinity",
         overwrite: bool = True,
     ) -> bool:
-        """Copy a top-level collection (and members when `depth == 'infinity'`).
+        """Copy a collection (and members when `depth == 'infinity'`).
 
         Returns:
             True if an existing destination collection was overwritten, else False.
 
         Raises:
-            ValueError: If either path is root/nested or `depth` is invalid.
-            FileNotFoundError: If `source` does not exist.
+            ValueError: If either path is root, overlaps as ancestor/descendant,
+                contains child collections, or `depth` is invalid.
+            FileNotFoundError: If `source` or a destination ancestor does not exist.
+            PermissionError: If a destination ancestor is a calendar collection.
             FileExistsError: If `destination` exists and `overwrite` is False.
         """
-        src_str, dst_str = validate_top_level_collection_pair(
+        src_str, dst_str = validate_collection_pair(
             source, destination, depth=depth, is_move=False
         )
         async with self._acquire(write=True) as conn:
@@ -427,17 +429,19 @@ class SQLiteStore(_SQLiteBase):
         *,
         overwrite: bool = True,
     ) -> bool:
-        """Move or rename a top-level collection and all of its members.
+        """Move or rename a collection and all of its members.
 
         Returns:
             True if an existing destination collection was overwritten, else False.
 
         Raises:
-            ValueError: If either path is root or nested.
-            FileNotFoundError: If `source` does not exist.
+            ValueError: If either path is root, overlaps as ancestor/descendant,
+                or contains child collections.
+            FileNotFoundError: If `source` or a destination ancestor does not exist.
+            PermissionError: If a destination ancestor is a calendar collection.
             FileExistsError: If `destination` exists and `overwrite` is False.
         """
-        src_str, dst_str = validate_top_level_collection_pair(
+        src_str, dst_str = validate_collection_pair(
             source, destination, depth="infinity", is_move=True
         )
         async with self._acquire(write=True) as conn:

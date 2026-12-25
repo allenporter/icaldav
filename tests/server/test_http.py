@@ -8,7 +8,9 @@ from aiohttp.test_utils import make_mocked_request
 from multidict import CIMultiDict
 
 from icaldav.server.http import (
+    REQUEST_TARGET_KEY,
     DavHttpError,
+    RequestTarget,
     collection_path,
     evaluate_collection_preconditions,
     evaluate_preconditions,
@@ -160,14 +162,13 @@ def test_dav_http_error_contract() -> None:
 
 
 def test_path_extractors() -> None:
-    """collection_path and resource_path parse match_info into typed paths."""
-    req = make_mocked_request(
-        "GET",
-        "/work/event.ics",
-        match_info={"collection_id": "work", "resource_id": "event.ics"},
+    """collection_path and resource_path parse RequestTarget into typed paths."""
+    req = make_mocked_request("GET", "/calendars/alice/work/event.ics")
+    req[REQUEST_TARGET_KEY] = RequestTarget(
+        collection_id="calendars/alice/work", resource_id="event.ics"
     )
-    assert collection_path(req).canonical == "/work"
-    assert resource_path(req).canonical == "/work/event.ics"
+    assert collection_path(req).canonical == "/calendars/alice/work"
+    assert resource_path(req).canonical == "/calendars/alice/work/event.ics"
 
 
 def _make_resource(etag: str) -> CalendarResource:

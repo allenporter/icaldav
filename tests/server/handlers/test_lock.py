@@ -6,11 +6,13 @@ from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 from aiohttp.typedefs import Handler
 
+from icaldav.engine.acl import AccessControlEntry, serialize_acl
 from icaldav.server.access import USER_REQUEST_KEY
 from icaldav.server.router import create_app
 from icaldav.store.memory import MemoryStore
 from icaldav.store.principal import InMemoryPrincipalStore, PrincipalInfo
-from icaldav.xml.namespaces import DAV, qname
+from icaldav.store.types import CollectionPath, PropertyTag
+from icaldav.xml.namespaces import DAV, DavPrivilege, qname
 
 _ICS_HEADERS = {"Content-Type": "text/calendar"}
 _ICS = (
@@ -953,3 +955,121 @@ async def test_mkcol_and_mkcalendar_if_header_and_root_lock() -> None:
                 "MKCALENDAR", "/cal/", headers={"If": f"</> ({root_tok})"}
             )
         ).status == 201
+
+
+async def test_if_header_on_nested_collection_and_resource() -> None:
+    """If headers validate lock tokens, sync tokens, ETags, and ACL hrefs on nested paths."""
+    store = MemoryStore()
+    p_store = InMemoryPrincipalStore(
+        principals=[
+            PrincipalInfo(
+                user_id="alice",
+                principal_path="/principals/alice/",
+                calendar_home_path="/calendars/alice/",
+                email="mailto:alice@example.com",
+            ),
+            PrincipalInfo(
+                user_id="bob",
+                principal_path="/principals/bob/",
+                calendar_home_path="/calendars/bob/",
+                email="mailto:bob@example.com",
+            ),
+        ]
+    )
+    app = create_app(
+        store,
+        principal_store=p_store,
+        default_user="alice",
+        owner_href="/principals/alice/",
+    )
+    async with TestClient(TestServer(app)) as client:
+        assert (await client.request("MKCOL", "/calendars/")).status == 201
+        assert (await client.request("MKCOL", "/calendars/alice/")).status == 201
+        assert (
+            await client.request("MKCALENDAR", "/calendars/alice/work/")
+        ).status == 201
+        put_resp = await client.put(
+            "/calendars/alice/work/ev.ics", data=_ICS, headers=_ICS_HEADERS
+        )
+        assert put_resp.status == 201
+        etag = put_resp.headers["ETag"]
+        sync_tok = await store.get_sync_token(
+            CollectionPath(path="/calendars/alice/work")
+        )
+        assert sync_tok is not None
+        lock_resp = await client.request(
+            "LOCK",
+            "/calendars/alice/work/",
+            headers={"Depth": "infinity"},
+            data=_EXCLUSIVE_LOCK,
+        )
+        assert lock_resp.status == 200
+        tok = lock_resp.headers["Lock-Token"]
+
+        assert (
+            await client.get(
+                "/calendars/alice/work/ev.ics",
+                headers={
+                    "If": f"</calendars/alice/work/> (<{sync_tok}>) </calendars/alice/work/ev.ics> ([{etag}])"
+                },
+            )
+        ).status == 200
+        assert (
+            await client.put(
+                "/calendars/alice/work/ev2.ics",
+                data=_ICS.replace(b"lock-unit-1", b"lock-unit-2"),
+                headers={"If": f"</calendars/alice/work/> ({tok})", **_ICS_HEADERS},
+            )
+        ).status == 201
+        assert (
+            await client.delete(
+                "/calendars/alice/work/ev.ics",
+                headers={"If": f"</calendars/alice/work/> ({tok})"},
+            )
+        ).status == 204
+
+    bob_app = create_app(
+        store,
+        principal_store=p_store,
+        default_user="bob",
+        owner_href="/principals/alice/",
+    )
+    await store.create_collection("/calendars/alice/secret")
+    await store.set_acl(
+        "/calendars/alice/work/ev2.ics",
+        serialize_acl(
+            [
+                AccessControlEntry(
+                    principal_href="/principals/bob/",
+                    grant=(PropertyTag(DAV, DavPrivilege.READ),),
+                )
+            ]
+        ),
+    )
+    async with TestClient(TestServer(bob_app)) as bob:
+        for suffix in ("/", ""):
+            secret_resp = await bob.get(
+                "/calendars/alice/work/ev2.ics",
+                headers={
+                    "If": f"</calendars/alice/secret{suffix}> (<urn:uuid:missing>)"
+                },
+            )
+            missing_resp = await bob.get(
+                "/calendars/alice/work/ev2.ics",
+                headers={
+                    "If": f"</calendars/alice/missing{suffix}> (<urn:uuid:missing>)"
+                },
+            )
+            assert secret_resp.status == missing_resp.status == 403
+            assert (
+                ET.fromstring(await secret_resp.read()).findtext(
+                    f".//{qname(DAV, 'href')}"
+                )
+                == f"/calendars/alice/secret{suffix}"
+            )
+            assert (
+                ET.fromstring(await missing_resp.read()).findtext(
+                    f".//{qname(DAV, 'href')}"
+                )
+                == f"/calendars/alice/missing{suffix}"
+            )

@@ -161,7 +161,7 @@ class ResourcePath:
     def collection_path(self) -> CollectionPath:
         """Derive the parent CollectionPath."""
         parent_str = self.path.rsplit("/", 1)[0]
-        return CollectionPath.parse(parent_str)
+        return CollectionPath(path=parent_str or "/")
 
     @property
     def filename(self) -> str:
@@ -450,10 +450,10 @@ class LocalStore(Protocol):
         depth: str = "infinity",
         overwrite: bool = True,
     ) -> bool:
-        """Copy a top-level collection (and members when `depth == 'infinity'`).
+        """Copy a collection (and members when `depth == 'infinity'`).
 
-        Copies collection kind and dead properties while assigning fresh default ACLs
-        and never duplicating locks (RFC 4918 §9.8.3, §7.6; RFC 3744 §7.4).
+        Supports leaf collections at any depth with fresh default ACLs and no
+        duplicated locks (RFC 4918 §9.8.3, §7.6; RFC 3744 §7.4).
 
         Returns:
             True if an existing destination collection was overwritten, False if created new.
@@ -467,11 +467,10 @@ class LocalStore(Protocol):
         *,
         overwrite: bool = True,
     ) -> bool:
-        """Move or rename a top-level collection and all of its members.
+        """Move or rename a leaf collection and all of its members.
 
-        Transfers dead properties and ACLs, never moves locks, and replaces any
-        existing destination collection when `overwrite` is True (RFC 4918 §9.9.2,
-        §9.9.3, §7.6; RFC 3744 §7.3).
+        Transfers dead properties and ACLs, never moves locks, and replaces an
+        existing destination when `overwrite` is True (RFC 4918 §9.9.2–§9.9.3, §7.6; RFC 3744 §7.3).
 
         Returns:
             True if an existing destination collection was overwritten, False if created new.

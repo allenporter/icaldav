@@ -24,7 +24,6 @@ from icaldav.store.types import (
     LockRecord,
     PropertyTag,
     ResourcePath,
-    canonicalize_path,
 )
 from icaldav.xml.codec import format_etag
 from icaldav.xml.error import build_lock_token_submitted_xml
@@ -35,25 +34,31 @@ _READ_PRIV = PropertyTag(DAV, DavPrivilege.READ)
 
 
 def _norm_decoded_path(raw: str) -> str:
-    return canonicalize_path(raw) or "/"
+    stripped = raw.strip()
+    if not stripped.startswith("/"):
+        stripped = f"/{stripped}"
+    return stripped.rstrip("/") or "/"
 
 
 def _norm_raw_tag_path(raw_path: str) -> str:
-    # Match aiohttp's single decode followed by ResourcePath/CollectionPath yarl normalization.
-    return canonicalize_path(unquote(raw_path)) or "/"
+    """Single-decode a validated Resource-Tag path without `yarl.URL` mangling."""
+    return _norm_decoded_path(unquote(raw_path))
 
 
-def _acl_href(norm_path: str) -> str:
+def _acl_href(norm_path: str, *, trailing_slash: bool) -> str:
+    """Derive the `<D:need-privileges>` href purely from tag syntax (never store existence)."""
     if norm_path == "/":
         return "/"
     if norm_path == "/principals" or norm_path.startswith("/principals/"):
         return f"{norm_path}/"
-    parts = norm_path.lstrip("/").split("/")
-    return f"{norm_path}/" if len(parts) == 1 else norm_path
+    return f"{norm_path}/" if trailing_slash else norm_path
 
 
-def _resolve_tag_paths(request: web.Request, parsed: ParsedIfHeader) -> dict[str, str]:
+def _resolve_tag_paths(
+    request: web.Request, parsed: ParsedIfHeader
+) -> tuple[dict[str, str], dict[str, str]]:
     tag_paths: dict[str, str] = {}
+    tag_acl_hrefs: dict[str, str] = {}
     for clause in parsed.clauses:
         raw_tag = clause.resource_tag
         if raw_tag is None or raw_tag in tag_paths:
@@ -66,33 +71,35 @@ def _resolve_tag_paths(request: web.Request, parsed: ParsedIfHeader) -> dict[str
                     400, "Bad Request: Cross-origin Resource-Tag rejected"
                 ) from err
             raise
-        tag_paths[raw_tag] = _norm_raw_tag_path(split.path)
+        norm_path = _norm_raw_tag_path(split.path)
+        tag_paths[raw_tag] = norm_path
+        tag_acl_hrefs[norm_path] = _acl_href(
+            norm_path, trailing_slash=split.path.endswith("/")
+        )
         if len(tag_paths) > MAX_IF_RESOURCE_TAGS:
             raise DavHttpError(
                 400,
                 f"Bad Request: Too many Resource-Tags in If header (max {MAX_IF_RESOURCE_TAGS})",
             )
-    return tag_paths
+    return tag_paths, tag_acl_hrefs
 
 
 async def _load_collection_metadata(
     request: web.Request,
     ctx: ServerContext,
     norm_path: str,
+    kind: CollectionKind,
     *,
     read_authorized: frozenset[str],
 ) -> tuple[bool, str | None]:
-    """Return `(exists, sync_token)` for a single-segment collection path."""
+    """Return `(exists, sync_token)` for an existing collection path."""
     coll = CollectionPath(path=norm_path)
-    kind = await ctx.store.get_collection_kind(coll)
-    if kind is None:
-        return False, None
     # Only calendar collections define DAV:sync-token (RFC 6578 §4);
     # gate lookup on DAV:read so untagged writes cannot oracle it.
     if kind != CollectionKind.CALENDAR:
         return True, None
     can_read = norm_path in read_authorized or await has_any_privilege(
-        request, ctx, _acl_href(norm_path), (_READ_PRIV,)
+        request, ctx, f"{norm_path}/", (_READ_PRIV,)
     )
     return True, (await ctx.store.get_sync_token(coll) if can_read else None)
 
@@ -112,13 +119,14 @@ async def _resolve_target_state(
         return principal is not None, None, None
     if norm_path == "/principals":
         return False, None, None
-    parts = norm_path.lstrip("/").split("/")
-    if len(parts) == 1:
+    kind = await ctx.store.get_collection_kind(CollectionPath(path=norm_path))
+    if kind is not None:
         exists, sync_token = await _load_collection_metadata(
-            request, ctx, norm_path, read_authorized=read_authorized
+            request, ctx, norm_path, kind, read_authorized=read_authorized
         )
         return exists, None, sync_token
-    if len(parts) == 2:
+    parts = norm_path.lstrip("/").split("/")
+    if len(parts) >= 2:
         res = await ctx.store.get_resource(ResourcePath(path=norm_path))
         if res is not None:
             return True, format_etag(res.etag), None
@@ -170,7 +178,7 @@ async def evaluate_if_header(
 
     request_norm = _norm_decoded_path(request_path)
     auth_norms = {_norm_decoded_path(path) for path in authorized_paths}
-    tag_paths = _resolve_tag_paths(request, parsed)
+    tag_paths, tag_acl_hrefs = _resolve_tag_paths(request, parsed)
 
     foreign_norms = list(
         dict.fromkeys(
@@ -181,7 +189,7 @@ async def evaluate_if_header(
         await check_privileges(
             request,
             ctx,
-            [(_acl_href(tag_norm), _READ_PRIV) for tag_norm in foreign_norms],
+            [(tag_acl_hrefs[tag_norm], _READ_PRIV) for tag_norm in foreign_norms],
         )
     read_authorized = frozenset(foreign_norms)
 
