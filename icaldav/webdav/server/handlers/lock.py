@@ -1,0 +1,414 @@
+"""Server handlers for RFC 4918 §7.3, §9.10 `LOCK` and §9.11 `UNLOCK`."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from urllib.parse import unquote
+
+from aiohttp import web
+
+from icaldav.webdav.engine.lock import (
+    DEFAULT_LOCK_TIMEOUT_SECONDS,
+    lock_covers_path,
+    new_lock_token,
+    parse_lock_token_header,
+    parse_refresh_if_token,
+    parse_timeout_header,
+)
+from icaldav.webdav.engine.models import WebDavMultiStatus, WebDavResourceStatus
+from icaldav.webdav.protocol import DAV, DavPrivilege
+from icaldav.webdav.server.access import (
+    canonical_target_href,
+    check_privileges,
+    collection_href,
+    current_user,
+)
+from icaldav.webdav.server.context import WebDavContext
+from icaldav.webdav.server.http import (
+    REQUEST_TARGET_KEY,
+    DavHttpError,
+    dav_error_response,
+    empty_byte_stream,
+    get_request_segments,
+    parse_depth_header,
+    resolve_same_origin_path,
+    xml_response,
+)
+from icaldav.webdav.server.locks import evaluate_if_header
+from icaldav.webdav.store.protocols import LockStore
+from icaldav.webdav.store.types import (
+    CollectionPath,
+    LockConflictError,
+    LockRecord,
+    NewLock,
+    PropertyTag,
+    ResourcePath,
+)
+from icaldav.webdav.xml.lock import build_lock_prop_response_xml, parse_lock_request
+from icaldav.webdav.xml.propfind import build_propfind_response_xml
+
+_LOCK_DEPTHS = frozenset({"0", "infinity"})
+_NO_CACHE = {"Cache-Control": "no-cache"}
+_BIND_PRIV = PropertyTag(DAV, DavPrivilege.BIND)
+_WRITE_CONTENT_PRIV = PropertyTag(DAV, DavPrivilege.WRITE_CONTENT)
+_UNLOCK_PRIV = PropertyTag(DAV, DavPrivilege.UNLOCK)
+
+
+@dataclass(frozen=True)
+class _LockTarget:
+    kind: str
+    norm_path: str
+    href: str
+    has_trailing_slash: bool
+    lock_key: CollectionPath | ResourcePath | str
+
+
+def _resolve_target(request: web.Request) -> _LockTarget:
+    target = request.get(REQUEST_TARGET_KEY)
+    if target is not None and not target.is_principal:
+        if not target.segments:
+            return _LockTarget("root", "/", "/", True, CollectionPath(path="/"))
+        if target.is_collection:
+            coll = target.collection_path
+            return _LockTarget(
+                "collection", coll.canonical, collection_href(coll), True, coll
+            )
+        res = target.resource_path
+        return _LockTarget(
+            "resource", res.canonical, res.canonical, False, res.collection_path
+        )
+    segments = get_request_segments(request)
+    if segments:
+        href = canonical_target_href(request)
+        norm = href.rstrip("/") or "/"
+        return _LockTarget("principal", norm, href, href.endswith("/"), norm)
+    return _LockTarget("root", "/", "/", True, CollectionPath(path="/"))
+
+
+def _is_strict_descendant(lock_root: str, target_root: str) -> bool:
+    if lock_root == target_root:
+        return False
+    return target_root == "/" or lock_root.startswith(f"{target_root}/")
+
+
+def _locks_conflict(existing: LockRecord, root: str, depth: str, scope: str) -> bool:
+    if existing.scope != "exclusive" and scope != "exclusive":
+        return False
+    return lock_covers_path(existing, root) or (
+        depth == "infinity" and _is_strict_descendant(existing.lock_root, root)
+    )
+
+
+def _build_lock_conflict_response(
+    target: _LockTarget,
+    depth: str,
+    conflicting_locks: tuple[LockRecord, ...],
+) -> web.Response:
+    direct_or_ancestor = [
+        lk
+        for lk in conflicting_locks
+        if not _is_strict_descendant(lk.lock_root, target.norm_path)
+    ]
+    if direct_or_ancestor or depth != "infinity":
+        chosen = min(
+            direct_or_ancestor or conflicting_locks,
+            key=lambda lk: (
+                lk.lock_root != target.norm_path,
+                lk.lock_root.count("/"),
+                lk.lock_root,
+            ),
+        )
+        return dav_error_response(
+            DAV,
+            "no-conflicting-lock",
+            status=423,
+            href=chosen.lock_root_href,
+        )
+    descendant_hrefs = sorted({lk.lock_root_href for lk in conflicting_locks})
+    responses = [
+        WebDavResourceStatus(href=href, status_code=423) for href in descendant_hrefs
+    ]
+    responses.append(WebDavResourceStatus(href=target.href, status_code=424))
+    return xml_response(
+        build_propfind_response_xml(WebDavMultiStatus(responses=responses)),
+        status=207,
+    )
+
+
+def _resolve_refresh_tag_path(request: web.Request, tag_uri: str | None) -> str | None:
+    if tag_uri is None:
+        return _resolve_target(request).norm_path
+    resolved = resolve_same_origin_path(request, tag_uri)
+    return None if resolved is None else (unquote(resolved).rstrip("/") or "/")
+
+
+def _with_no_cache(response: web.Response) -> web.Response:
+    response.headers["Cache-Control"] = "no-cache"
+    return response
+
+
+def _creator_matches(ctx: WebDavContext, lock: LockRecord, caller: str | None) -> bool:
+    if lock.creator_user_id is None:
+        return ctx.acl_store is None
+    return caller == lock.creator_user_id
+
+
+class LockHandler:
+    """Handler for WebDAV Level 2 `LOCK` (incl. §7.3 unmapped) and `UNLOCK`."""
+
+    def __init__(self, ctx: WebDavContext) -> None:
+        self.ctx = ctx
+
+    def _require_lock_store(self) -> LockStore:
+        if self.ctx.lock_store is None:
+            raise DavHttpError(
+                501, "Not Implemented: Locking is not enabled on this server"
+            )
+        return self.ctx.lock_store
+
+    async def _target_exists(self, target: _LockTarget) -> bool:
+        if target.kind == "resource":
+            return (
+                await self.ctx.store.get_resource_meta(
+                    ResourcePath(path=target.norm_path)
+                )
+                is not None
+            )
+        if target.kind == "collection":
+            return (
+                await self.ctx.store.get_collection_meta(
+                    CollectionPath(path=target.norm_path)
+                )
+                is not None
+            )
+        if target.kind == "principal":
+            return (
+                self.ctx.principal_store is not None
+                and await self.ctx.principal_store.get_principal_by_path(target.href)
+                is not None
+            )
+        return True
+
+    async def _check_unmapped_create(
+        self, request: web.Request, target: _LockTarget
+    ) -> ResourcePath:
+        if target.has_trailing_slash or target.kind != "resource":
+            raise DavHttpError(
+                403 if target.has_trailing_slash else 404,
+                "Cannot create unmapped lock on collection or missing target",
+            )
+        res_path = ResourcePath(path=target.norm_path)
+        parent = res_path.collection_path
+        if await self.ctx.store.get_collection_meta(parent) is None:
+            raise DavHttpError(409, "Conflict: Parent collection does not exist")
+        await check_privileges(
+            request, self.ctx, [(collection_href(parent), _BIND_PRIV)]
+        )
+        await evaluate_if_header(
+            request, self.ctx, target.norm_path, authorized_paths=(target.norm_path,)
+        )
+        self.ctx.policy.check_lock_unmapped(request, res_path)
+        return res_path
+
+    async def _handle_refresh(
+        self, request: web.Request, lock_store: LockStore, target: _LockTarget
+    ) -> web.Response:
+        # RFC 4918 §9.10.2: refresh MUST ignore Depth and omit Lock-Token header.
+        try:
+            tag_uri, token = parse_refresh_if_token(request.headers.getall("If", []))
+        except ValueError as err:
+            return web.Response(status=400, text=str(err))
+        tag_path = _resolve_refresh_tag_path(request, tag_uri)
+        if tag_path is None:
+            return dav_error_response(DAV, "lock-token-matches-request-uri", status=412)
+        timeout = parse_timeout_header(request.headers.getall("Timeout", []))
+        caller = current_user(request)
+        async with self.ctx.locks.lock(target.lock_key):
+            if not await self._target_exists(target):
+                return dav_error_response(
+                    DAV, "lock-token-matches-request-uri", status=412
+                )
+            await check_privileges(
+                request, self.ctx, [(target.href, _WRITE_CONTENT_PRIV)]
+            )
+            lock = await lock_store.get_lock(token)
+            if (
+                lock is None
+                or not lock_covers_path(lock, target.norm_path)
+                or not lock_covers_path(lock, tag_path)
+            ):
+                return dav_error_response(
+                    DAV, "lock-token-matches-request-uri", status=412
+                )
+            if not _creator_matches(self.ctx, lock, caller):
+                return web.Response(
+                    status=403, text="Forbidden: Only the lock creator may refresh"
+                )
+            refreshed = await lock_store.refresh_lock(token, target.norm_path, timeout)
+            if refreshed is None:
+                return dav_error_response(
+                    DAV, "lock-token-matches-request-uri", status=412
+                )
+            active_locks = await lock_store.get_locks_in_scope(target.norm_path)
+            return xml_response(build_lock_prop_response_xml(active_locks), status=200)
+
+    async def _create_lock_on_unmapped(
+        self,
+        lock_store: LockStore,
+        res_path: ResourcePath,
+        new_lock: NewLock,
+        target: _LockTarget,
+        depth: str,
+    ) -> web.Response:
+        existing_in_scope = await lock_store.get_locks_in_scope(target.norm_path)
+        conflicts = tuple(
+            rec
+            for rec in existing_in_scope
+            if _locks_conflict(rec, target.norm_path, depth, new_lock.scope)
+        )
+        if conflicts:
+            return _build_lock_conflict_response(target, depth, conflicts)
+        await self.ctx.store.write_resource(
+            res_path,
+            empty_byte_stream(),
+            content_type="application/octet-stream",
+            expected_length=0,
+        )
+        try:
+            created = await lock_store.create_lock(new_lock)
+        except LockConflictError as err:
+            await self.ctx.store.delete_resource(res_path)
+            return _build_lock_conflict_response(target, depth, err.conflicting_locks)
+        except BaseException:
+            await self.ctx.store.delete_resource(res_path)
+            raise
+        if self.ctx.sync_store is not None:
+            await self.ctx.sync_store.record_change(
+                res_path.collection_path, res_path, deleted=False
+            )
+        active_locks = await lock_store.get_locks_in_scope(target.norm_path)
+        return xml_response(
+            build_lock_prop_response_xml(active_locks),
+            status=201,
+            headers={"Lock-Token": f"<{created.token}>"},
+        )
+
+    async def _handle_create(
+        self,
+        request: web.Request,
+        lock_store: LockStore,
+        target: _LockTarget,
+        body_bytes: bytes,
+    ) -> web.Response:
+        depth = parse_depth_header(request, default="infinity", allowed=_LOCK_DEPTHS)
+        timeout = parse_timeout_header(request.headers.getall("Timeout", []))
+        effective_timeout = DEFAULT_LOCK_TIMEOUT_SECONDS if timeout is None else timeout
+        caller = current_user(request)
+        lock_keys: tuple[CollectionPath | ResourcePath | str, ...] = (
+            (target.lock_key, ResourcePath(path=target.norm_path))
+            if target.kind == "resource"
+            else (target.lock_key,)
+        )
+        async with self.ctx.locks.lock(*lock_keys):
+            exists = await self._target_exists(target)
+            try:
+                lock_req = parse_lock_request(body_bytes)
+            except ValueError as err:
+                return web.Response(status=400, text=str(err))
+            unmapped_path: ResourcePath | None = None
+            if not exists:
+                unmapped_path = await self._check_unmapped_create(request, target)
+            else:
+                await check_privileges(
+                    request, self.ctx, [(target.href, _WRITE_CONTENT_PRIV)]
+                )
+                await evaluate_if_header(
+                    request,
+                    self.ctx,
+                    target.norm_path,
+                    authorized_paths=(target.norm_path,),
+                )
+            new_lock = NewLock(
+                token=new_lock_token(),
+                lock_root=target.norm_path,
+                lock_root_href=target.href,
+                scope=lock_req.scope,
+                lock_type=lock_req.lock_type,
+                depth=depth,
+                timeout_seconds=effective_timeout,
+                owner_xml=lock_req.owner_xml,
+                creator_user_id=caller,
+            )
+            if unmapped_path is not None:
+                return await self._create_lock_on_unmapped(
+                    lock_store, unmapped_path, new_lock, target, depth
+                )
+            try:
+                created = await lock_store.create_lock(new_lock)
+            except LockConflictError as err:
+                return _build_lock_conflict_response(
+                    target, depth, err.conflicting_locks
+                )
+            active_locks = await lock_store.get_locks_in_scope(target.norm_path)
+            return xml_response(
+                build_lock_prop_response_xml(active_locks),
+                status=200,
+                headers={"Lock-Token": f"<{created.token}>"},
+            )
+
+    async def handle_lock(self, request: web.Request) -> web.Response:
+        """Handle WebDAV `LOCK` request to create or refresh a write lock."""
+        try:
+            lock_store = self._require_lock_store()
+            target = _resolve_target(request)
+            body_bytes = await request.read()
+            resp = (
+                await self._handle_refresh(request, lock_store, target)
+                if not body_bytes
+                else await self._handle_create(request, lock_store, target, body_bytes)
+            )
+            return _with_no_cache(resp)
+        except DavHttpError as err:
+            raise err.with_header("Cache-Control", "no-cache") from err
+
+    async def handle_unlock(self, request: web.Request) -> web.Response:
+        """Handle WebDAV `UNLOCK` request removing the identified lock."""
+        try:
+            lock_store = self._require_lock_store()
+            target = _resolve_target(request)
+            try:
+                token = parse_lock_token_header(
+                    request.headers.getall("Lock-Token", [])
+                )
+            except ValueError as err:
+                return _with_no_cache(web.Response(status=400, text=str(err)))
+            caller = current_user(request)
+            async with self.ctx.locks.lock(target.lock_key):
+                lock = await lock_store.get_lock(token)
+                if lock is None:
+                    await check_privileges(
+                        request, self.ctx, [(target.href, _UNLOCK_PRIV)]
+                    )
+                elif not _creator_matches(self.ctx, lock, caller):
+                    unlock_checks = [(lock.lock_root_href, _UNLOCK_PRIV)]
+                    if target.href != lock.lock_root_href:
+                        unlock_checks.append((target.href, _UNLOCK_PRIV))
+                    await check_privileges(request, self.ctx, unlock_checks)
+                await evaluate_if_header(
+                    request, self.ctx, target.href, authorized_paths=()
+                )
+                if lock is None or not lock_covers_path(lock, target.norm_path):
+                    return _with_no_cache(
+                        dav_error_response(
+                            DAV, "lock-token-matches-request-uri", status=409
+                        )
+                    )
+                if not await lock_store.delete_lock(token, target.norm_path):
+                    return _with_no_cache(
+                        dav_error_response(
+                            DAV, "lock-token-matches-request-uri", status=409
+                        )
+                    )
+                return web.Response(status=204, headers=_NO_CACHE)
+        except DavHttpError as err:
+            raise err.with_header("Cache-Control", "no-cache") from err

@@ -1,0 +1,81 @@
+"""Shared WebDAV PROPPATCH execution helper (RFC 4918 §9.2)."""
+
+from __future__ import annotations
+
+from aiohttp import web
+
+from icaldav.webdav.protocol import DAV
+from icaldav.webdav.server.context import WebDavContext
+from icaldav.webdav.server.http import DavHttpError, xml_response
+from icaldav.webdav.store.types import CollectionPath, PropertyTag, ResourcePath
+from icaldav.webdav.xml.proppatch import (
+    build_proppatch_response_xml,
+    parse_proppatch_request,
+)
+
+_NO_CACHE = {"Cache-Control": "no-cache"}
+
+
+def _no_property_store_response(
+    target: CollectionPath | ResourcePath,
+    set_props: dict[PropertyTag, str],
+    remove_props: list[PropertyTag],
+    protected: frozenset[PropertyTag],
+) -> web.Response:
+    """Return 207 Multi-Status rejecting every update when no `PropertyStore` is attached."""
+    failed: dict[PropertyTag, int] = {}
+    error_conditions: dict[PropertyTag, tuple[str, str]] = {}
+    for tag in list(set_props.keys()) + remove_props:
+        failed[tag] = 403
+        if tag in protected:
+            error_conditions[tag] = (DAV, "cannot-modify-protected-property")
+    return xml_response(
+        build_proppatch_response_xml(target.canonical, [], failed, error_conditions),
+        headers=_NO_CACHE,
+    )
+
+
+async def apply_proppatch(
+    ctx: WebDavContext,
+    request: web.Request,
+    body_bytes: bytes,
+    target: CollectionPath | ResourcePath,
+    *,
+    is_collection: bool,
+) -> web.Response:
+    """Parse, validate via policy, and persist a WebDAV `PROPPATCH` update."""
+    try:
+        set_props, remove_props = parse_proppatch_request(body_bytes)
+    except ValueError as err:
+        raise DavHttpError(400, str(err), headers=_NO_CACHE) from err
+
+    if not set_props and not remove_props:
+        raise DavHttpError(400, "Bad Request: Empty propertyupdate", headers=_NO_CACHE)
+
+    ok_props, failed_props, error_conditions = ctx.policy.validate_proppatch(
+        request,
+        target,
+        set_props,
+        remove_props,
+        ctx.property_specs,
+        is_collection=is_collection,
+    )
+    if ctx.property_store is None:
+        protected = {tag for tag in failed_props if tag not in error_conditions}
+        return _no_property_store_response(
+            target, set_props, remove_props, frozenset(protected)
+        )
+
+    if failed_props:
+        return xml_response(
+            build_proppatch_response_xml(
+                target.canonical, ok_props, failed_props, error_conditions
+            ),
+            headers=_NO_CACHE,
+        )
+
+    await ctx.property_store.set_properties(target, set_props, remove_props)
+    return xml_response(
+        build_proppatch_response_xml(target.canonical, ok_props),
+        headers=_NO_CACHE,
+    )

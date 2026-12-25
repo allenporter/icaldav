@@ -1,0 +1,355 @@
+"""Embeddable WebDAV server router backed by `WebDavStore` and optional sidecars."""
+
+from __future__ import annotations
+
+from aiohttp import web
+
+from icaldav.webdav.engine.principals import WebDavPrincipalStore
+from icaldav.webdav.engine.property_specs import merge_property_specs
+from icaldav.webdav.protocol import DAV, DavPrivilege
+from icaldav.webdav.server.access import (
+    check_privileges,
+    create_default_user_middleware,
+)
+from icaldav.webdav.server.context import DEFAULT_MAX_RESOURCE_SIZE, WebDavContext
+from icaldav.webdav.server.handlers.acl import AclHandler
+from icaldav.webdav.server.handlers.collection import CollectionHandler
+from icaldav.webdav.server.handlers.lock import LockHandler
+from icaldav.webdav.server.handlers.options import build_allow_methods, handle_options
+from icaldav.webdav.server.handlers.propfind import PropfindHandler
+from icaldav.webdav.server.handlers.report import ReportHandler
+from icaldav.webdav.server.handlers.resource import ResourceHandler
+from icaldav.webdav.server.http import (
+    REQUEST_TARGET_KEY,
+    DavHttpError,
+    RequestTarget,
+    create_error_middleware,
+    create_path_validation_middleware,
+    get_request_segments,
+)
+from icaldav.webdav.server.policy import (
+    DefaultWebDavPolicy,
+    WebDavExtensions,
+    WebDavPolicy,
+)
+from icaldav.webdav.store.protocols import (
+    AclStore,
+    LockStore,
+    PropertyStore,
+    SyncStore,
+    WebDavStore,
+)
+from icaldav.webdav.store.types import CollectionPath, PropertyTag
+
+_ALLOW_COLLECTION = (
+    "OPTIONS, DELETE, PROPFIND, PROPPATCH, COPY, MOVE, REPORT, ACL, LOCK, UNLOCK"
+)
+_ALLOW_PRINCIPAL = "OPTIONS, PROPFIND, REPORT, ACL, LOCK, UNLOCK"
+_READ_PRIV = PropertyTag(DAV, DavPrivilege.READ)
+_WRITE_CONTENT_PRIV = PropertyTag(DAV, DavPrivilege.WRITE_CONTENT)
+
+
+def _normalize_owner_href(owner_href: str | None) -> str | None:
+    if owner_href is None:
+        return None
+    stripped = owner_href.strip().strip("/")
+    if not stripped:
+        raise ValueError("owner_href must be a non-empty principal path")
+    return f"/{stripped}/"
+
+
+class WebDavRouter:
+    """Embeddable WebDAV server router producing an `aiohttp.web.Application`."""
+
+    def __init__(
+        self,
+        store: WebDavStore,
+        *,
+        property_store: PropertyStore | None = None,
+        lock_store: LockStore | None = None,
+        acl_store: AclStore | None = None,
+        sync_store: SyncStore | None = None,
+        principal_store: WebDavPrincipalStore | None = None,
+        policy: WebDavPolicy | None = None,
+        extensions: WebDavExtensions | None = None,
+        max_resource_size: int | None = DEFAULT_MAX_RESOURCE_SIZE,
+        client_max_size: int = DEFAULT_MAX_RESOURCE_SIZE,
+        default_user: str | None = None,
+        owner_href: str | None = None,
+    ) -> None:
+        """Initialize the router with a `WebDavStore`, optional sidecars, policy, and extensions."""
+        if max_resource_size is not None and max_resource_size <= 0:
+            raise ValueError(
+                f"max_resource_size must be a positive integer or None, got {max_resource_size!r}"
+            )
+        if client_max_size < 0:
+            raise ValueError(
+                f"client_max_size must be a non-negative integer, got {client_max_size!r}"
+            )
+        if default_user is not None and not default_user.strip():
+            raise ValueError("default_user must be a non-empty user ID")
+        if acl_store is not None and principal_store is None:
+            raise ValueError("acl_store requires principal_store")
+
+        resolved_policy = policy or DefaultWebDavPolicy()
+        resolved_extensions = extensions or WebDavExtensions()
+        self.ctx = WebDavContext(
+            store=store,
+            policy=resolved_policy,
+            extensions=resolved_extensions,
+            property_specs=merge_property_specs(resolved_extensions.property_specs),
+            property_store=property_store,
+            lock_store=lock_store,
+            acl_store=acl_store,
+            sync_store=sync_store,
+            principal_store=principal_store,
+            max_resource_size=max_resource_size,
+            owner_href=_normalize_owner_href(owner_href),
+            default_user=default_user,
+        )
+        self.client_max_size = client_max_size
+        self.propfind_handler = PropfindHandler(self.ctx)
+        self.report_handler = ReportHandler(self.ctx)
+        self.resource_handler = ResourceHandler(self.ctx)
+        self.collection_handler = CollectionHandler(self.ctx)
+        self.acl_handler = AclHandler(self.ctx)
+        self.lock_handler = LockHandler(self.ctx)
+        self._dispatch_map = {
+            ("DELETE", True): self.collection_handler.handle_delete,
+            ("DELETE", False): self.resource_handler.handle_delete,
+            ("PROPFIND", True): self.propfind_handler.handle_collection,
+            ("PROPFIND", False): self.propfind_handler.handle_resource,
+            ("PROPPATCH", True): self.collection_handler.handle_proppatch,
+            ("PROPPATCH", False): self.resource_handler.handle_proppatch,
+            ("COPY", True): self.collection_handler.handle_copy,
+            ("COPY", False): self.resource_handler.handle_copy,
+            ("MOVE", True): self.collection_handler.handle_move,
+            ("MOVE", False): self.resource_handler.handle_move,
+            ("REPORT", True): self.report_handler.handle_report,
+            ("REPORT", False): self.report_handler.handle_report,
+            ("ACL", True): self.acl_handler.handle_acl,
+            ("ACL", False): self.acl_handler.handle_acl,
+            ("LOCK", True): self.lock_handler.handle_lock,
+            ("LOCK", False): self.lock_handler.handle_lock,
+            ("UNLOCK", True): self.lock_handler.handle_unlock,
+            ("UNLOCK", False): self.lock_handler.handle_unlock,
+        }
+
+    def _allow_header(self, base: str) -> str:
+        enabled = set(build_allow_methods(self.ctx).split(", "))
+        return ", ".join(m for m in base.split(", ") if m in enabled)
+
+    async def _handle_mkcol(self, request: web.Request) -> web.StreamResponse:
+        segments = get_request_segments(request)
+        if (
+            self.ctx.principal_store is not None
+            and segments
+            and segments[0] == "principals"
+        ):
+            if len(segments) == 1:
+                raise DavHttpError(
+                    405,
+                    "Method Not Allowed: Collection already exists",
+                    headers={
+                        "Allow": self._allow_header(_ALLOW_PRINCIPAL),
+                        "Cache-Control": "no-store",
+                    },
+                )
+            p_path = f"/{'/'.join(segments)}/"
+            if await self.ctx.principal_store.get_principal_by_path(p_path) is not None:
+                raise DavHttpError(
+                    405,
+                    "Method Not Allowed: Principal already exists",
+                    headers={
+                        "Allow": self._allow_header(_ALLOW_PRINCIPAL),
+                        "Cache-Control": "no-store",
+                    },
+                )
+            raise DavHttpError(
+                403,
+                "Forbidden: Cannot create collections under /principals/",
+                headers={"Cache-Control": "no-store"},
+            )
+        return await self.collection_handler.handle_mkcol(request)
+
+    async def _handle_options(self, request: web.Request) -> web.StreamResponse:
+        return await handle_options(self.ctx, request)
+
+    async def _dispatch_principal(
+        self, request: web.Request, segments: tuple[str, ...]
+    ) -> web.StreamResponse:
+        request[REQUEST_TARGET_KEY] = RequestTarget(
+            segments=segments,
+            is_collection=True,
+            has_trailing_slash=request.raw_path.split("?", 1)[0].endswith("/"),
+            is_principal=True,
+        )
+        handler = {
+            "PROPFIND": self.propfind_handler.handle_root,
+            "REPORT": self.report_handler.handle_report,
+            "ACL": self.acl_handler.handle_acl,
+            "LOCK": self.lock_handler.handle_lock,
+            "UNLOCK": self.lock_handler.handle_unlock,
+        }.get(request.method)
+        if handler is not None:
+            return await handler(request)
+        return web.Response(
+            status=405,
+            text="Method Not Allowed",
+            headers={"Allow": self._allow_header(_ALLOW_PRINCIPAL)},
+        )
+
+    async def _classify_target(
+        self, request: web.Request, segments: tuple[str, ...]
+    ) -> RequestTarget:
+        norm_path = f"/{'/'.join(segments)}"
+        has_trailing_slash = request.raw_path.split("?", 1)[0].endswith("/")
+        coll_meta = await self.ctx.store.get_collection_meta(
+            CollectionPath(path=norm_path)
+        )
+        target = RequestTarget(
+            segments=segments,
+            is_collection=(coll_meta is not None or has_trailing_slash),
+            has_trailing_slash=has_trailing_slash,
+        )
+        request[REQUEST_TARGET_KEY] = target
+        return target
+
+    async def _dispatch_get(
+        self, request: web.Request, target: RequestTarget
+    ) -> web.StreamResponse:
+        if target.is_collection:
+            await check_privileges(request, self.ctx, [(target.href, _READ_PRIV)])
+            if (
+                await self.ctx.store.get_collection_meta(target.collection_path)
+                is not None
+            ):
+                return web.Response(
+                    status=405,
+                    text="Method Not Allowed",
+                    headers={"Allow": self._allow_header(_ALLOW_COLLECTION)},
+                )
+            return web.Response(status=404, text="Not Found")
+        return await self.resource_handler.handle_get(request)
+
+    async def _dispatch_put(
+        self, request: web.Request, target: RequestTarget
+    ) -> web.StreamResponse:
+        if target.is_collection:
+            await check_privileges(
+                request, self.ctx, [(target.href, _WRITE_CONTENT_PRIV)]
+            )
+            return web.Response(
+                status=405,
+                text="Method Not Allowed",
+                headers={"Allow": self._allow_header(_ALLOW_COLLECTION)},
+            )
+        return await self.resource_handler.handle_put(request)
+
+    async def _dispatch(self, request: web.Request) -> web.StreamResponse:
+        segments = get_request_segments(request)
+        if not segments:
+            raise DavHttpError(400, "Bad Request: Invalid path")
+        if self.ctx.principal_store is not None and segments[0] == "principals":
+            return await self._dispatch_principal(request, segments)
+        target = await self._classify_target(request, segments)
+        method = "GET" if request.method == "HEAD" else request.method
+        if method == "GET":
+            return await self._dispatch_get(request, target)
+        if method == "PUT":
+            return await self._dispatch_put(request, target)
+        return await self._dispatch_map[(method, target.is_collection)](request)
+
+    async def _dispatch_root(self, request: web.Request) -> web.StreamResponse:
+        request[REQUEST_TARGET_KEY] = RequestTarget(
+            segments=(), is_collection=True, has_trailing_slash=True
+        )
+        handler = {
+            "PROPFIND": self.propfind_handler.handle_root,
+            "REPORT": self.report_handler.handle_report,
+            "ACL": self.acl_handler.handle_acl,
+            "LOCK": self.lock_handler.handle_lock,
+            "UNLOCK": self.lock_handler.handle_unlock,
+            "DELETE": self.collection_handler.handle_delete,
+        }.get(request.method)
+        if handler is not None:
+            return await handler(request)
+        return web.Response(
+            status=405,
+            text="Method Not Allowed",
+            headers={"Allow": self._allow_header(_ALLOW_PRINCIPAL)},
+        )
+
+    def create_app(self) -> web.Application:
+        """Create and configure an `aiohttp.web.Application` serving WebDAV routes."""
+        middlewares = [create_error_middleware()]
+        if self.ctx.default_user is not None:
+            middlewares.append(create_default_user_middleware(self.ctx.default_user))
+        middlewares.append(create_path_validation_middleware())
+        app = web.Application(
+            client_max_size=self.client_max_size, middlewares=middlewares
+        )
+        app.router.add_route("OPTIONS", "/{tail:.*}", self._handle_options)
+        app.router.add_route("MKCOL", "/{tail:.*}", self._handle_mkcol)
+        app.router.add_get("/", self._dispatch_root)
+        for method in (
+            "PUT",
+            "PROPFIND",
+            "PROPPATCH",
+            "COPY",
+            "MOVE",
+            "REPORT",
+            "ACL",
+            "LOCK",
+            "UNLOCK",
+            "DELETE",
+        ):
+            app.router.add_route(method, "/", self._dispatch_root)
+        path_pattern = r"/{path:.+}"
+        app.router.add_get(path_pattern, self._dispatch)
+        for method in (
+            "PUT",
+            "DELETE",
+            "PROPFIND",
+            "PROPPATCH",
+            "COPY",
+            "MOVE",
+            "REPORT",
+            "ACL",
+            "LOCK",
+            "UNLOCK",
+        ):
+            app.router.add_route(method, path_pattern, self._dispatch)
+        return app
+
+
+def create_app(
+    store: WebDavStore,
+    *,
+    property_store: PropertyStore | None = None,
+    lock_store: LockStore | None = None,
+    acl_store: AclStore | None = None,
+    sync_store: SyncStore | None = None,
+    principal_store: WebDavPrincipalStore | None = None,
+    policy: WebDavPolicy | None = None,
+    extensions: WebDavExtensions | None = None,
+    max_resource_size: int | None = DEFAULT_MAX_RESOURCE_SIZE,
+    client_max_size: int = DEFAULT_MAX_RESOURCE_SIZE,
+    default_user: str | None = None,
+    owner_href: str | None = None,
+) -> web.Application:
+    """Instantiate a `WebDavRouter` `aiohttp.web.Application` for `store`."""
+    return WebDavRouter(
+        store,
+        property_store=property_store,
+        lock_store=lock_store,
+        acl_store=acl_store,
+        sync_store=sync_store,
+        principal_store=principal_store,
+        policy=policy,
+        extensions=extensions,
+        max_resource_size=max_resource_size,
+        client_max_size=client_max_size,
+        default_user=default_user,
+        owner_href=owner_href,
+    ).create_app()

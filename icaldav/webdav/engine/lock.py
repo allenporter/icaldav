@@ -78,14 +78,23 @@ def _matching_shared_locks(
     ]
 
 
-def _is_creator(lock: LockRecord, caller_user_id: str | None) -> bool:
-    return lock.creator_user_id is not None and caller_user_id == lock.creator_user_id
+def _is_creator(
+    lock: LockRecord,
+    caller_user_id: str | None,
+    *,
+    allow_anonymous_creator: bool,
+) -> bool:
+    if lock.creator_user_id is None:
+        return allow_anonymous_creator
+    return caller_user_id == lock.creator_user_id
 
 
 def check_write_locks(
     locks: Sequence[LockRecord],
     submitted_tokens: AbstractSet[str],
     caller_user_id: str | None,
+    *,
+    allow_anonymous_creator: bool = False,
 ) -> tuple[list[str], bool]:
     """Validate write-lock token submission and lock-creator identity (RFC 4918 §6.4, §7.5).
 
@@ -93,6 +102,8 @@ def check_write_locks(
     lock must have its own token submitted by its creator. Each shared lock is
     satisfied by any submitted shared lock whose scope covers the required lock's
     root and depth, provided at least one such submitted lock belongs to `caller_user_id`.
+    When `allow_anonymous_creator` is `True`, locks created without a user identity
+    (`creator_user_id is None`) may be exercised by any caller holding the token.
     """
     missing: list[str] = []
     seen_missing: set[str] = set()
@@ -101,13 +112,24 @@ def check_write_locks(
         if required.scope == "exclusive":
             if required.token not in submitted_tokens:
                 _add_missing_href(missing, seen_missing, required.lock_root_href)
-            elif not _is_creator(required, caller_user_id):
+            elif not _is_creator(
+                required,
+                caller_user_id,
+                allow_anonymous_creator=allow_anonymous_creator,
+            ):
                 non_creator = True
             continue
         matching = _matching_shared_locks(locks, required, submitted_tokens)
         if not matching:
             _add_missing_href(missing, seen_missing, required.lock_root_href)
-        elif not any(_is_creator(candidate, caller_user_id) for candidate in matching):
+        elif not any(
+            _is_creator(
+                candidate,
+                caller_user_id,
+                allow_anonymous_creator=allow_anonymous_creator,
+            )
+            for candidate in matching
+        ):
             non_creator = True
     return missing, non_creator
 

@@ -1,0 +1,203 @@
+"""Caller identity middleware and optional RFC 3744 ACL enforcement helpers."""
+
+from __future__ import annotations
+
+from collections.abc import Iterable, Sequence
+
+from aiohttp import web
+from aiohttp.typedefs import Handler, Middleware
+
+from icaldav.webdav.engine.acl import (
+    default_owner_acl,
+    deserialize_acl,
+    evaluate_privileges,
+)
+from icaldav.webdav.engine.principals import resolve_caller_principal_and_groups
+from icaldav.webdav.server.context import WebDavContext
+from icaldav.webdav.server.http import (
+    REQUEST_TARGET_KEY,
+    DavHttpError,
+    get_request_segments,
+)
+from icaldav.webdav.store.types import CollectionPath, PropertyTag, ResourcePath
+from icaldav.webdav.xml.error import build_need_privileges_xml
+
+USER_REQUEST_KEY: web.RequestKey[str] = web.RequestKey("webdav_user", str)
+
+
+def current_user(request: web.Request) -> str | None:
+    """Return the authenticated user id attached to `request`, or `None`."""
+    raw = request.get(USER_REQUEST_KEY)
+    return raw if isinstance(raw, str) and raw.strip() else None
+
+
+def create_default_user_middleware(default_user: str) -> Middleware:
+    """Assign `default_user` on requests without an upstream authenticated user."""
+
+    @web.middleware
+    async def _default_user_middleware(
+        request: web.Request, handler: Handler
+    ) -> web.StreamResponse:
+        if current_user(request) is None:
+            request[USER_REQUEST_KEY] = default_user
+        return await handler(request)
+
+    return _default_user_middleware
+
+
+def collection_href(coll: CollectionPath) -> str:
+    """Return canonical collection href with trailing slash (e.g. `'/docs/'` or `'/'`)."""
+    return "/" if coll.canonical == "/" else f"{coll.canonical}/"
+
+
+def canonical_target_href(request: web.Request) -> str:
+    """Return canonical decoded href for the routed request target."""
+    target = request.get(REQUEST_TARGET_KEY)
+    if target is not None:
+        return target.href
+    segments = get_request_segments(request)
+    return f"/{'/'.join(segments)}/" if segments else "/"
+
+
+async def resolve_owner_href(ctx: WebDavContext) -> str | None:
+    """Return the configured owner principal path, falling back to `ctx.default_user`."""
+    if ctx.owner_href is not None:
+        return ctx.owner_href
+    if ctx.default_user is None or ctx.principal_store is None:
+        return None
+    try:
+        return (
+            await ctx.principal_store.get_principal(ctx.default_user)
+        ).principal_path
+    except KeyError:
+        return None
+
+
+async def resolve_principal_tuple(
+    ctx: WebDavContext,
+    user_id: str | None,
+) -> tuple[str | None, str | None, frozenset[str]] | None:
+    """Resolve `(owner_href, caller_href, recursive_groups)` once per request, or `None` if unknown."""
+    owner_href = await resolve_owner_href(ctx)
+    caller_known, principal, groups = await resolve_caller_principal_and_groups(
+        ctx.principal_store, user_id
+    )
+    if not caller_known:
+        return None
+    caller_href = principal.principal_path if principal is not None else None
+    return owner_href, caller_href, groups
+
+
+async def resolve_effective_privileges(
+    ctx: WebDavContext,
+    target_path: CollectionPath | ResourcePath | str,
+    user_id: str | None,
+    *,
+    principal_tuple: tuple[str | None, str | None, frozenset[str]] | None = None,
+) -> set[PropertyTag]:
+    """Evaluate effective non-abstract privileges for `user_id` on `target_path`."""
+    if ctx.acl_store is None:
+        return set()
+    resolved = (
+        principal_tuple
+        if principal_tuple is not None
+        else await resolve_principal_tuple(ctx, user_id)
+    )
+    if resolved is None:
+        return set()
+    owner_href, caller_href, groups = resolved
+    raw_acl = await ctx.acl_store.get_acl(target_path)
+    aces = (
+        deserialize_acl(raw_acl)
+        if raw_acl is not None
+        else default_owner_acl(owner_href)
+    )
+    return set(
+        evaluate_privileges(
+            aces,
+            current_principal_href=caller_href,
+            principal_groups=groups,
+            owner_href=owner_href,
+            resource_href=(
+                target_path if isinstance(target_path, str) else target_path.canonical
+            ),
+        )
+    )
+
+
+async def check_privileges(
+    request: web.Request,
+    ctx: WebDavContext,
+    checks: Sequence[tuple[str, PropertyTag]],
+) -> None:
+    """Enforce required `(href, privilege)` pairs when `ctx.acl_store` is configured."""
+    if ctx.acl_store is None:
+        return
+    user_id = current_user(request)
+    principal_tuple = await resolve_principal_tuple(ctx, user_id)
+    if principal_tuple is None:
+        if checks:
+            raise DavHttpError(
+                403,
+                body=build_need_privileges_xml([checks[0]]),
+                content_type="application/xml",
+            )
+        raise DavHttpError(403, "Forbidden")
+    cache: dict[str, set[PropertyTag]] = {}
+    for href, required_priv in checks:
+        granted = cache.get(href)
+        if granted is None:
+            granted = await resolve_effective_privileges(
+                ctx, href, user_id, principal_tuple=principal_tuple
+            )
+            cache[href] = granted
+        if required_priv not in granted:
+            raise DavHttpError(
+                403,
+                body=build_need_privileges_xml([(href, required_priv)]),
+                content_type="application/xml",
+            )
+
+
+async def has_any_privilege(
+    request: web.Request,
+    ctx: WebDavContext,
+    href: str,
+    privileges: Sequence[PropertyTag],
+) -> bool:
+    """Return `True` iff ACLs are disabled or caller holds at least one privilege."""
+    if ctx.acl_store is None:
+        return True
+    granted = await resolve_effective_privileges(ctx, href, current_user(request))
+    return any(priv in granted for priv in privileges)
+
+
+async def filter_hrefs_by_privileges(
+    request: web.Request,
+    ctx: WebDavContext,
+    hrefs: Iterable[str],
+    privileges: Sequence[PropertyTag],
+    *,
+    require_all: bool = False,
+) -> set[str]:
+    """Return subset of `hrefs` passing `privileges` (all when `acl_store` is `None`)."""
+    href_list = list(dict.fromkeys(hrefs))
+    if ctx.acl_store is None:
+        return set(href_list)
+    user_id = current_user(request)
+    principal_tuple = await resolve_principal_tuple(ctx, user_id)
+    if principal_tuple is None:
+        return set()
+    allowed: set[str] = set()
+    for href in href_list:
+        granted = await resolve_effective_privileges(
+            ctx, href, user_id, principal_tuple=principal_tuple
+        )
+        ok = (
+            all(priv in granted for priv in privileges)
+            if require_all
+            else any(priv in granted for priv in privileges)
+        )
+        if ok:
+            allowed.add(href)
+    return allowed

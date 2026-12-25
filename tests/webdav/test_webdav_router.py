@@ -1,0 +1,817 @@
+"""Focused HTTP compliance and extension tests for `WebDavRouter`."""
+
+from __future__ import annotations
+
+import gzip
+import xml.etree.ElementTree as ET
+from collections.abc import AsyncGenerator, AsyncIterator, Sequence
+from pathlib import Path
+
+import pytest
+from aiohttp import web
+from aiohttp.test_utils import TestClient
+
+from icaldav.webdav.engine.acl import AccessControlEntry, serialize_acl
+from icaldav.webdav.engine.principals import WebDavPrincipal
+from icaldav.webdav.engine.property_specs import PropertySpec
+from icaldav.webdav.protocol import DAV, DavPrivilege, DavProp, DavReport, qname
+from icaldav.webdav.server import (
+    DavHttpError,
+    DefaultWebDavPolicy,
+    WebDavExtensions,
+    WebDavRouter,
+)
+from icaldav.webdav.server.access import USER_REQUEST_KEY
+from icaldav.webdav.server.context import WebDavContext
+from icaldav.webdav.server.http import xml_response
+from icaldav.webdav.store.memory import MemoryWebDavStore
+from icaldav.webdav.store.memory_sidecars import (
+    MemoryAclStore,
+    MemoryLockStore,
+    MemoryPropertyStore,
+    MemorySyncStore,
+)
+from icaldav.webdav.store.sqlite import SQLiteWebDavStore
+from icaldav.webdav.store.types import CollectionPath, PropertyTag, ResourcePath
+from icaldav.webdav.xml.codec import parse_xml
+from icaldav.webdav.xml.lock import build_lock_request_xml, parse_lock_response_xml
+from icaldav.webdav.xml.propfind import build_propfind_xml, parse_multistatus_xml
+from icaldav.webdav.xml.proppatch import (
+    build_proppatch_xml,
+    parse_proppatch_response,
+)
+from icaldav.webdav.xml.sync import (
+    build_sync_collection_xml,
+    parse_sync_collection_page,
+)
+
+
+class _DictPrincipalStore:
+    def __init__(self, principals: Sequence[WebDavPrincipal]) -> None:
+        self._by_id = {p.user_id: p for p in principals}
+        self._by_path = {p.principal_path: p for p in principals}
+
+    async def get_principal(self, user_id: str) -> WebDavPrincipal:
+        return self._by_id[user_id]
+
+    async def get_principal_by_path(
+        self, principal_path: str
+    ) -> WebDavPrincipal | None:
+        return self._by_path.get(principal_path)
+
+    async def list_principals(self) -> Sequence[WebDavPrincipal]:
+        return sorted(self._by_path.values(), key=lambda p: p.principal_path)
+
+    async def get_group_members(self, principal_path: str) -> list[str]:
+        p = self._by_path.get(principal_path)
+        return sorted(p.group_members) if p is not None else []
+
+    async def get_group_membership(self, principal_path: str) -> list[str]:
+        return sorted(
+            p.principal_path
+            for p in self._by_path.values()
+            if principal_path in p.group_members
+        )
+
+    async def get_recursive_group_membership(
+        self, principal_path: str
+    ) -> frozenset[str]:
+        return frozenset(await self.get_group_membership(principal_path))
+
+
+class _ClosingTrackStore(MemoryWebDavStore):
+    def __init__(self) -> None:
+        super().__init__()
+        self.closed_reads = 0
+
+    async def open_read(
+        self,
+        path: ResourcePath,
+        *,
+        start: int = 0,
+        end: int | None = None,
+    ) -> AsyncGenerator[bytes]:
+        inner = super().open_read(path, start=start, end=end)
+        try:
+            async for chunk in inner:
+                yield chunk
+        finally:
+            self.closed_reads += 1
+            await inner.aclose()
+
+
+def test_router_rejects_acl_store_without_principal_store() -> None:
+    with pytest.raises(ValueError, match="acl_store requires principal_store"):
+        WebDavRouter(MemoryWebDavStore(), acl_store=MemoryAclStore())
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "expected_dav"),
+    [
+        ({}, "1"),
+        ({"lock_store": MemoryLockStore()}, "1, 2"),
+        (
+            {
+                "acl_store": MemoryAclStore(),
+                "principal_store": _DictPrincipalStore(()),
+            },
+            "1, access-control",
+        ),
+    ],
+)
+async def test_options_advertises_enabled_capabilities(
+    aiohttp_client, kwargs: dict, expected_dav: str
+) -> None:
+    router = WebDavRouter(MemoryWebDavStore(), **kwargs)
+    client: TestClient = await aiohttp_client(router.create_app())
+    resp = await client.options("/")
+    assert resp.status == 200
+    assert resp.headers["DAV"] == expected_dav
+    assert "GET" in resp.headers["Allow"]
+    star_resp = await client.options("*")
+    assert star_resp.status == 200
+
+
+async def test_root_level_file_and_streaming_get_head_range(aiohttp_client) -> None:
+    store = _ClosingTrackStore()
+    router = WebDavRouter(store)
+    client: TestClient = await aiohttp_client(router.create_app())
+
+    data = b"0123456789abcdef"
+    put = await client.put(
+        "/hello.txt", data=data, headers={"Content-Type": "text/plain; charset=utf-8"}
+    )
+    assert put.status == 201
+    etag = put.headers["ETag"]
+
+    head = await client.head("/hello.txt", headers={"Range": "bytes=0-3"})
+    assert head.status == 200
+    assert head.headers["Content-Length"] == str(len(data))
+    assert head.headers["Accept-Ranges"] == "bytes"
+    assert head.headers["X-Content-Type-Options"] == "nosniff"
+    assert head.headers["Content-Type"] == "text/plain; charset=utf-8"
+    assert store.closed_reads == 0
+
+    partial = await client.get("/hello.txt", headers={"Range": "bytes=-4"})
+    assert partial.status == 206
+    assert partial.headers["Content-Range"] == "bytes 12-15/16"
+    assert await partial.read() == b"cdef"
+    assert store.closed_reads == 1
+
+    # Stale If-Range falls back to 200 full body; invalid range returns 416.
+    fallback = await client.get(
+        "/hello.txt", headers={"Range": "bytes=0-3", "If-Range": '"stale"'}
+    )
+    assert fallback.status == 200
+    assert await fallback.read() == data
+
+    unsat = await client.get("/hello.txt", headers={"Range": "bytes=99-"})
+    assert unsat.status == 416
+    assert unsat.headers["Content-Range"] == "bytes */16"
+
+    not_mod = await client.get("/hello.txt", headers={"If-None-Match": etag})
+    assert not_mod.status == 304
+
+    mismatch = await client.get("/hello.txt", headers={"If-Match": '"wrong"'})
+    assert mismatch.status == 412
+
+
+async def test_streaming_put_mid_stream_limit_preserves_existing(
+    aiohttp_client,
+) -> None:
+    store = MemoryWebDavStore()
+    router = WebDavRouter(store, max_resource_size=1024)
+    client: TestClient = await aiohttp_client(router.create_app())
+
+    assert (await client.put("/doc.bin", data=b"original")).status == 201
+
+    async def _too_big() -> AsyncIterator[bytes]:
+        yield b"a" * 600
+        yield b"b" * 600
+
+    overflow = await client.put("/doc.bin", data=_too_big())
+    assert overflow.status == 413
+    assert await (await client.get("/doc.bin")).read() == b"original"
+
+    bad_range = await client.put(
+        "/doc.bin", data=b"abc", headers={"Content-Range": "bytes 0-2/10"}
+    )
+    assert bad_range.status == 400
+
+
+async def test_mkcol_and_copy_move_fallback_with_sidecars(aiohttp_client) -> None:
+    store = MemoryWebDavStore()
+    props = MemoryPropertyStore()
+    locks = MemoryLockStore()
+    router = WebDavRouter(store, property_store=props, lock_store=locks)
+    client: TestClient = await aiohttp_client(router.create_app())
+
+    assert (await client.request("MKCOL", "/missing/child")).status == 409
+    assert (await client.request("MKCOL", "/a", data=b"unexpected")).status == 415
+    assert (await client.request("MKCOL", "/a")).status == 201
+    assert (await client.request("MKCOL", "/a")).status == 405
+    assert (await client.put("/a/item.txt", data=b"payload")).status == 201
+
+    tag = PropertyTag("https://example.com/ns", "color")
+    patch_xml = build_proppatch_xml(set_props={tag: "blue"})
+    assert (
+        await client.request("PROPPATCH", "/a/item.txt", data=patch_xml)
+    ).status == 207
+
+    # Depth: 0 collection COPY copies collection + dead props without members.
+    copy_resp = await client.request(
+        "COPY",
+        "/a/",
+        headers={"Destination": "/b/", "Depth": "0"},
+    )
+    assert copy_resp.status == 201
+    assert (await client.get("/b/item.txt")).status == 404
+
+    # Single-segment resource COPY and ancestor-into-descendant rejection.
+    res_copy = await client.request(
+        "COPY", "/a/item.txt", headers={"Destination": "/copied.txt"}
+    )
+    assert res_copy.status == 201
+    assert await (await client.get("/copied.txt")).read() == b"payload"
+    assert (
+        await client.request("COPY", "/a/", headers={"Destination": "/a/nested/"})
+    ).status == 403
+    assert (
+        await client.request("COPY", "/a/", headers={"Destination": "/copied.txt"})
+    ).status == 403
+
+    # MOVE preserves dead properties at destination and clears locks on source.
+    lock_resp = await client.request(
+        "LOCK",
+        "/a/item.txt",
+        data=build_lock_request_xml(),
+        headers={"Depth": "0"},
+    )
+    token = lock_resp.headers["Lock-Token"].strip("<>")
+    move_resp = await client.request(
+        "MOVE",
+        "/a/item.txt",
+        headers={"Destination": "/moved.txt", "If": f"(<{token}>)"},
+    )
+    assert move_resp.status == 201
+    assert await (await client.get("/moved.txt")).read() == b"payload"
+    assert await props.get_properties(ResourcePath(path="/moved.txt")) == {tag: "blue"}
+    assert await locks.get_lock(token) is None
+
+
+async def test_native_sqlite_collection_move_preserves_dead_props(
+    aiohttp_client, tmp_path: Path
+) -> None:
+    store = SQLiteWebDavStore(tmp_path / "webdav.db")
+    props = MemoryPropertyStore()
+    router = WebDavRouter(store, property_store=props)
+    try:
+        client: TestClient = await aiohttp_client(router.create_app())
+        assert (await client.request("MKCOL", "/src")).status == 201
+        assert (await client.put("/src/f.txt", data=b"hi")).status == 201
+        tag = PropertyTag("https://example.com/ns", "note")
+        assert (
+            await client.request(
+                "PROPPATCH",
+                "/src/f.txt",
+                data=build_proppatch_xml(set_props={tag: "kept"}),
+            )
+        ).status == 207
+        assert (
+            await client.request("MOVE", "/src/", headers={"Destination": "/dst/"})
+        ).status == 201
+        assert await props.get_properties(ResourcePath(path="/dst/f.txt")) == {
+            tag: "kept"
+        }
+        assert await props.get_properties(ResourcePath(path="/src/f.txt")) == {}
+    finally:
+        await store.close()
+
+
+async def test_propfind_depth_infinity_and_proppatch_without_store(
+    aiohttp_client,
+) -> None:
+    router = WebDavRouter(MemoryWebDavStore())
+    client: TestClient = await aiohttp_client(router.create_app())
+    assert (await client.put("/x.txt", data=b"data")).status == 201
+
+    inf_resp = await client.request(
+        "PROPFIND", "/", data=build_propfind_xml(), headers={"Depth": "infinity"}
+    )
+    assert inf_resp.status == 403
+    assert b"propfind-finite-depth" in await inf_resp.read()
+
+    tag = PropertyTag("https://example.com/ns", "custom")
+    pp_resp = await client.request(
+        "PROPPATCH",
+        "/x.txt",
+        data=build_proppatch_xml(
+            set_props={tag: "v", PropertyTag(DAV, DavProp.GETETAG): "x"}
+        ),
+    )
+    assert pp_resp.status == 207
+    assert pp_resp.headers["Cache-Control"] == "no-cache"
+    assert parse_proppatch_response(await pp_resp.read()) == {
+        tag: 403,
+        PropertyTag(DAV, DavProp.GETETAG): 403,
+    }
+
+
+async def test_unmapped_lock_constraints_and_rollback(aiohttp_client) -> None:
+    class _NoUnmappedLock(DefaultWebDavPolicy):
+        def check_lock_unmapped(self, request: web.Request, path: ResourcePath) -> None:
+            del request, path
+            raise DavHttpError(403, "unmapped lock disabled")
+
+    store = MemoryWebDavStore()
+    locks = MemoryLockStore()
+    router = WebDavRouter(store, lock_store=locks)
+    client: TestClient = await aiohttp_client(router.create_app())
+
+    body = build_lock_request_xml(scope="exclusive")
+    assert (await client.request("LOCK", "/newcoll/", data=body)).status == 403
+    resp = await client.request("LOCK", "/empty.txt", data=body, headers={"Depth": "0"})
+    assert resp.status == 201
+    token = resp.headers["Lock-Token"].strip("<>")
+    assert parse_lock_response_xml(await resp.read())[0].token == token
+    assert (await client.request("MKCOL", "/empty.txt")).status == 405
+    get_empty = await client.get("/empty.txt")
+    assert get_empty.status == 200
+    assert get_empty.headers["Content-Length"] == "0"
+    assert await get_empty.read() == b""
+    assert (
+        await client.get("/empty.txt", headers={"Range": "bytes=0-0"})
+    ).status == 416
+
+    # Conflicting unmapped LOCK under an exclusively locked collection leaves no orphan resource.
+    await store.create_collection(CollectionPath(path="/locked"))
+    coll_lock = await client.request(
+        "LOCK", "/locked/", data=body, headers={"Depth": "infinity"}
+    )
+    assert coll_lock.status == 200
+    conflict = await client.request("LOCK", "/locked/orphan.txt", data=body)
+    assert conflict.status == 423
+    assert (
+        await store.get_resource_meta(ResourcePath(path="/locked/orphan.txt")) is None
+    )
+
+    restricted_client: TestClient = await aiohttp_client(
+        WebDavRouter(store, lock_store=locks, policy=_NoUnmappedLock()).create_app()
+    )
+    assert (
+        await restricted_client.request("LOCK", "/blocked.txt", data=body)
+    ).status == 403
+    assert await store.get_resource_meta(ResourcePath(path="/blocked.txt")) is None
+
+
+async def test_lock_and_acl_return_501_when_sidecars_absent(aiohttp_client) -> None:
+    router = WebDavRouter(MemoryWebDavStore())
+    client: TestClient = await aiohttp_client(router.create_app())
+    assert (
+        await client.request("LOCK", "/a", data=build_lock_request_xml())
+    ).status == 501
+    assert (
+        await client.request("UNLOCK", "/a", headers={"Lock-Token": "<urn:uuid:1>"})
+    ).status == 501
+    assert (
+        await client.request("ACL", "/a", data=b"<d:acl xmlns:d='DAV:'/>")
+    ).status == 501
+
+
+async def test_sync_collection_and_custom_extensions(aiohttp_client) -> None:
+    custom_tag = PropertyTag("https://example.com/ext", "badge")
+    report_ns = "https://example.com/ext"
+    report_local = "ping-report"
+    report_clark = qname(report_ns, report_local)
+
+    async def _ping_report(
+        ctx: WebDavContext, request: web.Request, body_bytes: bytes
+    ) -> web.Response:
+        del ctx, request, body_bytes
+        return xml_response(
+            f'<e:pong xmlns:e="{report_ns}">ok</e:pong>'.encode(),
+            status=200,
+        )
+
+    def _badge_builder(tag: PropertyTag, val: object) -> ET.Element | None:
+        if tag != custom_tag:
+            return None
+        el = ET.Element(qname(tag.namespace, tag.name))
+        el.text = f"[{val}]"
+        return el
+
+    sync_store = MemorySyncStore()
+    extensions = WebDavExtensions(
+        property_specs={
+            custom_tag: PropertySpec(resolver=lambda _ctx: "gold", protected=True)
+        },
+        property_builder=_badge_builder,
+        report_handlers={report_clark: _ping_report},
+        dav_capabilities=("custom-dav",),
+        extra_allow_methods=("MKCUSTOM",),
+    )
+    router = WebDavRouter(
+        MemoryWebDavStore(), sync_store=sync_store, extensions=extensions
+    )
+    client: TestClient = await aiohttp_client(router.create_app())
+
+    opts = await client.options("/")
+    assert "custom-dav" in opts.headers["DAV"]
+    assert "MKCUSTOM" in opts.headers["Allow"]
+
+    assert (await client.request("MKCOL", "/s")).status == 201
+    assert (await client.put("/s/one.txt", data=b"1")).status == 201
+
+    page0_resp = await client.request(
+        "REPORT", "/s/", data=build_sync_collection_xml(sync_token="")
+    )
+    assert page0_resp.status == 207
+    page0 = parse_sync_collection_page(await page0_resp.read(), collection_url="/s/")
+    assert [r.normalized_href for r in page0.resources] == ["/s/one.txt"]
+    assert page0.sync_token
+
+    assert (await client.delete("/s/one.txt")).status == 204
+    page1_resp = await client.request(
+        "REPORT", "/s/", data=build_sync_collection_xml(sync_token=page0.sync_token)
+    )
+    assert page1_resp.status == 207
+    page1 = parse_sync_collection_page(await page1_resp.read(), collection_url="/s/")
+    assert page1.deleted_hrefs == ["/s/one.txt"]
+
+    inf_sync = await client.request(
+        "REPORT",
+        "/s/",
+        data=build_sync_collection_xml(sync_token="", sync_level="infinite"),
+    )
+    assert inf_sync.status == 403
+    assert b"sync-traversal-supported" in await inf_sync.read()
+
+    # Custom live property + auto-advertised custom REPORT handler.
+    pf = await client.request(
+        "PROPFIND",
+        "/s/",
+        headers={"Depth": "0"},
+        data=build_propfind_xml(
+            [custom_tag, PropertyTag(DAV, DavProp.SUPPORTED_REPORT_SET)]
+        ),
+    )
+    assert pf.status == 207
+    pf_raw = await pf.read()
+    assert b"[gold]" in pf_raw
+    assert b"ping-report" in pf_raw
+    items = parse_multistatus_xml(pf_raw)
+    assert items[0].href == "/s/"
+
+    rep = await client.request(
+        "REPORT", "/s/", data=f'<{report_local} xmlns="{report_ns}"/>'.encode()
+    )
+    assert rep.status == 200
+    assert parse_xml(await rep.read()).text == "ok"
+
+
+async def test_acl_and_principal_reports(aiohttp_client) -> None:
+    alice = WebDavPrincipal(
+        user_id="alice",
+        principal_path="/principals/alice/",
+        display_name="Alice",
+        email="mailto:alice@example.com",
+    )
+    bob = WebDavPrincipal(
+        user_id="bob",
+        principal_path="/principals/bob/",
+        display_name="Bob",
+        email="mailto:bob@example.com",
+    )
+    principals = _DictPrincipalStore((alice, bob))
+    router = WebDavRouter(
+        MemoryWebDavStore(),
+        acl_store=MemoryAclStore(),
+        principal_store=principals,
+        default_user="alice",
+        owner_href="/principals/alice/",
+    )
+    client: TestClient = await aiohttp_client(router.create_app())
+
+    acl_xml = (
+        b'<d:acl xmlns:d="DAV:">'
+        b"<d:ace><d:principal><d:href>/principals/alice/</d:href></d:principal>"
+        b"<d:grant><d:privilege><d:all/></d:privilege></d:grant></d:ace>"
+        b"</d:acl>"
+    )
+    assert (await client.request("ACL", "/", data=acl_xml)).status == 200
+
+    # Principal search property set (RFC 3744 §9.5)
+    psps = await client.request(
+        "REPORT",
+        "/principals/",
+        data=b'<d:principal-search-property-set xmlns:d="DAV:"/>',
+    )
+    assert psps.status == 200
+    assert b"displayname" in await psps.read()
+
+    # Principal match self (RFC 3744 §9.3)
+    pm = await client.request(
+        "REPORT",
+        "/principals/",
+        data=b'<d:principal-match xmlns:d="DAV:"><d:self/></d:principal-match>',
+    )
+    assert pm.status == 207
+    assert b"/principals/alice/" in await pm.read()
+
+    # Principal property search (RFC 3744 §9.4)
+    pps = await client.request(
+        "REPORT",
+        "/principals/",
+        data=(
+            b'<d:principal-property-search xmlns:d="DAV:">'
+            b"<d:property-search><d:prop><d:displayname/></d:prop>"
+            b"<d:match>Ali</d:match></d:property-search>"
+            b"</d:principal-property-search>"
+        ),
+    )
+    assert pps.status == 207
+    assert b"/principals/alice/" in await pps.read()
+
+    # ACL principal prop set (RFC 3744 §9.2)
+    apps = await client.request(
+        "REPORT",
+        "/",
+        data=(
+            b'<d:acl-principal-prop-set xmlns:d="DAV:">'
+            b"<d:prop><d:displayname/></d:prop>"
+            b"</d:acl-principal-prop-set>"
+        ),
+    )
+    assert apps.status == 207
+    assert b"Alice" in await apps.read()
+
+    # Also verify non-ACL routers do not reserve /principals as a special path
+    # and reject principal reports with 403 supported-report.
+    plain_client: TestClient = await aiohttp_client(
+        WebDavRouter(MemoryWebDavStore()).create_app()
+    )
+    assert (await plain_client.put("/principals", data=b"regular-file")).status == 201
+    assert await (await plain_client.get("/principals")).read() == b"regular-file"
+    no_ps = await plain_client.request(
+        "REPORT",
+        "/",
+        data=b'<d:principal-search-property-set xmlns:d="DAV:"/>',
+    )
+    assert no_ps.status == 403
+    assert b"supported-report" in await no_ps.read()
+    assert DavReport.SYNC_COLLECTION.value == "sync-collection"
+
+
+async def test_security_and_rfc_edge_fixes(aiohttp_client) -> None:
+    """Guard ACL leaks, overlap COPY data loss, ACL locks/ordering, UNLOCK oracle, MOVE ACLs, and /principals/."""
+    alice = WebDavPrincipal(
+        user_id="alice", principal_path="/principals/alice/", display_name="Alice"
+    )
+    bob = WebDavPrincipal(
+        user_id="bob", principal_path="/principals/bob/", display_name="Bob"
+    )
+    principals = _DictPrincipalStore((alice, bob))
+    acls = MemoryAclStore()
+    locks = MemoryLockStore()
+    props = MemoryPropertyStore()
+    sync = MemorySyncStore()
+    store = MemoryWebDavStore()
+    secret_tag = PropertyTag("https://example.com/ext", "secret")
+    ext = WebDavExtensions(
+        property_specs={
+            secret_tag: PropertySpec(
+                resolver=lambda _ctx: "hidden",
+                include_in_allprop=True,
+                read_privilege=PropertyTag(DAV, DavPrivilege.READ_ACL),
+            )
+        }
+    )
+
+    @web.middleware
+    async def _header_user(request: web.Request, handler):
+        if user := request.headers.get("X-User"):
+            request[USER_REQUEST_KEY] = user
+        return await handler(request)
+
+    router = WebDavRouter(
+        store,
+        property_store=props,
+        lock_store=locks,
+        acl_store=acls,
+        sync_store=sync,
+        principal_store=principals,
+        extensions=ext,
+        owner_href="/principals/alice/",
+    )
+    app = router.create_app()
+    app.middlewares.insert(0, _header_user)
+    client: TestClient = await aiohttp_client(app)
+    as_alice = {"X-User": "alice"}
+    as_bob = {"X-User": "bob"}
+
+    # Descendant-to-ancestor COPY returns 403 and preserves data.
+    assert (await client.request("MKCOL", "/a", headers=as_alice)).status == 201
+    assert (await client.request("MKCOL", "/a/b", headers=as_alice)).status == 201
+    assert (
+        await client.put("/a/b/keep.txt", data=b"safe", headers=as_alice)
+    ).status == 201
+    assert (
+        await client.request(
+            "COPY",
+            "/a/b/",
+            headers={**as_alice, "Destination": "/a/", "Overwrite": "T"},
+        )
+    ).status == 403
+    assert await (await client.get("/a/b/keep.txt", headers=as_alice)).read() == b"safe"
+
+    # Non-identity Content-Encoding on PUT is rejected with 415.
+    assert (
+        await client.put(
+            "/a/gz.bin",
+            data=gzip.compress(b"abc"),
+            headers={**as_alice, "Content-Encoding": "gzip"},
+        )
+    ).status == 415
+
+    # PROPPATCH on collection without ETag enforces If-Match / If-None-Match: *.
+    pp_xml = build_proppatch_xml(
+        set_props={PropertyTag("https://example.com/ns", "k"): "v"}
+    )
+    assert (
+        await client.request(
+            "PROPPATCH", "/a/", data=pp_xml, headers={**as_alice, "If-Match": '"nope"'}
+        )
+    ).status == 412
+    assert (
+        await client.request(
+            "PROPPATCH", "/a/", data=pp_xml, headers={**as_alice, "If-None-Match": "*"}
+        )
+    ).status == 412
+
+    # Reserved /principals/ rejects MKCOL and COPY/MOVE destinations; PROPFIND surfaces sidecars.
+    assert (
+        await client.request("MKCOL", "/principals/new", headers=as_alice)
+    ).status == 403
+    assert (
+        await client.request("MKCOL", "/principals", headers=as_alice)
+    ).status == 405
+    assert (
+        await client.request("MKCOL", "/principals/alice", headers=as_alice)
+    ).status == 405
+    assert (
+        await client.request(
+            "COPY",
+            "/a/b/keep.txt",
+            headers={**as_alice, "Destination": "/principals/ghost.txt"},
+        )
+    ).status == 403
+    p_tag = PropertyTag("https://example.com/ns", "pnote")
+    await props.set_properties("/principals/", {p_tag: "dir-prop"})
+    pf_princ = await client.request(
+        "PROPFIND",
+        "/principals/",
+        data=build_propfind_xml([p_tag]),
+        headers={**as_alice, "Depth": "0"},
+    )
+    assert b"dir-prop" in await pf_princ.read()
+
+    # Grant Bob DAV:read only on /a/ and /a/b/keep.txt; verify sync-collection and allprop do not leak restricted props.
+    read_only_acl = serialize_acl(
+        [
+            AccessControlEntry(
+                principal_href="/principals/alice/",
+                grant=(PropertyTag(DAV, DavPrivilege.ALL),),
+            ),
+            AccessControlEntry(
+                principal_href="/principals/bob/",
+                grant=(PropertyTag(DAV, DavPrivilege.READ),),
+            ),
+        ]
+    )
+    await acls.set_acl("/a", read_only_acl)
+    await acls.set_acl("/a/b", read_only_acl)
+    await acls.set_acl("/a/b/keep.txt", read_only_acl)
+    sync_bob = await client.request(
+        "REPORT",
+        "/a/b/",
+        headers=as_bob,
+        data=build_sync_collection_xml(
+            sync_token="",
+            props=[PropertyTag(DAV, DavProp.GETETAG), PropertyTag(DAV, DavProp.ACL)],
+        ),
+    )
+    assert sync_bob.status == 207
+    sync_raw = await sync_bob.read()
+    assert b"403 Forbidden" in sync_raw
+    assert b"<d:ace>" not in sync_raw
+
+    allprop_bob = await client.request(
+        "PROPFIND",
+        "/a/b/keep.txt",
+        headers={**as_bob, "Depth": "0"},
+        data=build_propfind_xml(),
+    )
+    assert b"hidden" not in await allprop_bob.read()
+
+    # UNLOCK returns 403 (not 409 token-existence oracle) for unknown token without DAV:unlock.
+    assert (
+        await client.request(
+            "UNLOCK",
+            "/a/b/keep.txt",
+            headers={**as_bob, "Lock-Token": "<urn:uuid:missing>"},
+        )
+    ).status == 403
+
+    # ACL enforces write locks and keeps protected ACEs ahead of mutable ACEs.
+    protected_alice = AccessControlEntry(
+        principal_href="/principals/alice/",
+        grant=(PropertyTag(DAV, DavPrivilege.ALL),),
+        protected=True,
+    )
+    await acls.set_acl("/a/b/keep.txt", serialize_acl([protected_alice]))
+    lk = await client.request(
+        "LOCK",
+        "/a/b/keep.txt",
+        data=build_lock_request_xml(),
+        headers={**as_alice, "Depth": "0"},
+    )
+    token = lk.headers["Lock-Token"].strip("<>")
+    deny_alice_acl = (
+        b'<d:acl xmlns:d="DAV:">'
+        b"<d:ace><d:principal><d:href>/principals/alice/</d:href></d:principal>"
+        b"<d:deny><d:privilege><d:read/></d:privilege></d:deny></d:ace>"
+        b"</d:acl>"
+    )
+    assert (
+        await client.request(
+            "ACL", "/a/b/keep.txt", data=deny_alice_acl, headers=as_alice
+        )
+    ).status == 423
+    assert (
+        await client.request(
+            "ACL",
+            "/a/b/keep.txt",
+            data=deny_alice_acl,
+            headers={**as_alice, "If": f"(<{token}>)"},
+        )
+    ).status == 200
+    assert (await client.get("/a/b/keep.txt", headers=as_alice)).status == 200
+    assert (
+        await client.request(
+            "UNLOCK",
+            "/a/b/keep.txt",
+            headers={**as_alice, "Lock-Token": f"<{token}>"},
+        )
+    ).status == 204
+
+    # UNLOCK on child requires DAV:unlock on lock root.
+    await acls.set_acl(
+        "/a/b/keep.txt",
+        serialize_acl(
+            [
+                AccessControlEntry(
+                    principal_href="/principals/bob/",
+                    grant=(PropertyTag(DAV, DavPrivilege.UNLOCK),),
+                ),
+            ]
+        ),
+    )
+    parent_lk = await client.request(
+        "LOCK",
+        "/a/b/",
+        data=build_lock_request_xml(),
+        headers={**as_alice, "Depth": "infinity"},
+    )
+    p_token = parent_lk.headers["Lock-Token"].strip("<>")
+    assert (
+        await client.request(
+            "UNLOCK",
+            "/a/b/keep.txt",
+            headers={**as_bob, "Lock-Token": f"<{p_token}>"},
+        )
+    ).status == 403
+
+    # MOVE preserves mutable ACLs on destination.
+    await acls.set_acl("/a/b/keep.txt", read_only_acl)
+    assert (
+        await client.request(
+            "MOVE",
+            "/a/b/keep.txt",
+            headers={**as_alice, "Destination": "/a/moved.txt", "If": f"(<{p_token}>)"},
+        )
+    ).status == 201
+    assert (await client.get("/a/moved.txt", headers=as_bob)).status == 200
+
+    # DAV:principal-match with DAV:principal-property finds owned store resources.
+    pm_owner = await client.request(
+        "REPORT",
+        "/a/",
+        headers=as_alice,
+        data=(
+            b'<d:principal-match xmlns:d="DAV:">'
+            b"<d:principal-property><d:owner/></d:principal-property>"
+            b"</d:principal-match>"
+        ),
+    )
+    assert pm_owner.status == 207
+    assert b"/a/moved.txt" in await pm_owner.read()

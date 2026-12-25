@@ -189,6 +189,16 @@ class WebDavResourceStatus:
 
 
 @dataclass(frozen=True)
+class WebDavSyncQuery:
+    """Parsed, transport-agnostic RFC 6578 `<DAV:sync-collection>` REPORT request."""
+
+    sync_token: str
+    sync_level: str
+    props: tuple[PropertyTag, ...]
+    limit: int | None = None
+
+
+@dataclass(frozen=True)
 class WebDavMultiStatus:
     """Domain model capturing a complete multi-resource status response.
 
