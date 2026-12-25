@@ -241,7 +241,7 @@ class ResourceHandler:
         )
         required_locks = await collect_locks_for_paths(self.ctx, scope_paths)
         enforce_write_locks(request, self.ctx, required_locks, parsed_if)
-        self.ctx.policy.check_put(
+        await self.ctx.policy.check_put(
             request,
             path,
             content_type=content_type,
@@ -259,23 +259,31 @@ class ResourceHandler:
         content_type = _resolve_put_content_type(request)
         declared_length = _resolve_upload_length(self.ctx, request, path)
 
-        # Serialize mutations on (parent, path) without buffering; lock-free GET/PROPFIND stay concurrent.
-        async with self.ctx.locks.lock(path.collection_path, path):
+        # Serialize mutations via router write_lock without buffering; reads stay concurrent.
+        async with self.ctx.write_lock:
             existing = await self.ctx.store.get_resource_meta(path)
             await self._check_put_access(
                 request, path, existing, content_type, declared_length
             )
-            stream = bounded_upload_stream(
+            raw_stream = bounded_upload_stream(
                 request,
                 self.ctx.max_resource_size,
                 on_exceeded=lambda: self.ctx.policy.max_resource_size_error(
                     request, path, self.ctx.max_resource_size or 0
                 ),
             )
+            upload_stream = self.ctx.policy.wrap_put_stream(
+                request,
+                path,
+                raw_stream,
+                content_type=content_type,
+                content_length=declared_length,
+                existing=existing,
+            )
             try:
                 meta = await self.ctx.store.write_resource(
                     path,
-                    stream,
+                    upload_stream,
                     content_type=content_type,
                     expected_length=declared_length,
                 )
@@ -290,7 +298,9 @@ class ResourceHandler:
             except ValueError as err:
                 raise DavHttpError(400, f"Bad Request: {err}") from err
             finally:
-                await stream.aclose()
+                if upload_stream is not raw_stream:
+                    await maybe_aclose(upload_stream)
+                await raw_stream.aclose()
 
             if self.ctx.sync_store is not None:
                 await self.ctx.sync_store.record_change(
@@ -304,7 +314,7 @@ class ResourceHandler:
     async def handle_delete(self, request: web.Request) -> web.Response:
         """Delete a resource, clearing its sidecar properties, ACL, and locks."""
         path = get_request_target(request).resource_path
-        async with self.ctx.locks.lock(path.collection_path, path):
+        async with self.ctx.write_lock:
             parent_href = collection_href(path.collection_path)
             await check_privileges(request, self.ctx, [(parent_href, _UNBIND_PRIV)])
             parsed_if = await evaluate_if_header(
@@ -319,7 +329,7 @@ class ResourceHandler:
                 self.ctx, (path.canonical, path.collection_path.canonical)
             )
             enforce_write_locks(request, self.ctx, required_locks, parsed_if)
-            self.ctx.policy.check_delete(request, path, is_collection=False)
+            await self.ctx.policy.check_delete(request, path, is_collection=False)
             if not await self.ctx.store.delete_resource(path):
                 return web.Response(status=404, text="Resource Not Found")
             if self.ctx.property_store is not None:
@@ -436,14 +446,12 @@ class ResourceHandler:
         if self.ctx.principal_store is not None and dest_segments[0] == "principals":
             raise DavHttpError(403, "Forbidden: Cannot copy or move into /principals/")
         dst_path = ResourcePath(path=f"/{'/'.join(dest_segments)}")
-        async with self.ctx.locks.lock(
-            src_path.collection_path, dst_path.collection_path
-        ):
+        async with self.ctx.write_lock:
             src_res, dst_res = await self._validate_copymove(
                 request, src_path, dst_path, overwrite, is_move=is_move
             )
             if is_move:
-                self.ctx.policy.check_move(
+                await self.ctx.policy.check_move(
                     request,
                     src_path,
                     dst_path,
@@ -456,7 +464,7 @@ class ResourceHandler:
                     self.ctx, src_path, dst_path, overwrite=overwrite
                 )
             else:
-                self.ctx.policy.check_copy(
+                await self.ctx.policy.check_copy(
                     request,
                     src_path,
                     dst_path,
@@ -505,7 +513,7 @@ class ResourceHandler:
         try:
             await self._check_proppatch_state(request, path)
             body_bytes = await request.read()
-            async with self.ctx.locks.lock(path.collection_path, path):
+            async with self.ctx.write_lock:
                 await self._check_proppatch_state(request, path)
                 return await apply_proppatch(
                     self.ctx, request, body_bytes, path, is_collection=False

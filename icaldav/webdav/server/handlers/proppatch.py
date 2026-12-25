@@ -52,7 +52,7 @@ async def apply_proppatch(
     if not set_props and not remove_props:
         raise DavHttpError(400, "Bad Request: Empty propertyupdate", headers=_NO_CACHE)
 
-    ok_props, failed_props, error_conditions = ctx.policy.validate_proppatch(
+    ok_props, failed_props, error_conditions = await ctx.policy.validate_proppatch(
         request,
         target,
         set_props,

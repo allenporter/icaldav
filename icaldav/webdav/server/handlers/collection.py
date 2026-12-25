@@ -105,7 +105,7 @@ class CollectionHandler:
         parsed_if = await evaluate_if_header(
             request, self.ctx, collection_href(coll), authorized_paths=auth
         )
-        self.ctx.policy.check_mkcol(
+        await self.ctx.policy.check_mkcol(
             request, coll, parent_exists=(parent_meta is not None)
         )
         if parent_meta is None:
@@ -137,7 +137,7 @@ class CollectionHandler:
                 and request.content_length is not None
                 and request.content_length > 0
             ) or bool(await request.content.read(1))
-            async with self.ctx.locks.lock(parent, coll):
+            async with self.ctx.write_lock:
                 await self._check_mkcol_state(request, coll, parent)
                 if has_body:
                     return web.Response(
@@ -175,7 +175,7 @@ class CollectionHandler:
         try:
             await self._check_proppatch_state(request, coll)
             body_bytes = await request.read()
-            async with self.ctx.locks.lock(coll):
+            async with self.ctx.write_lock:
                 await self._check_proppatch_state(request, coll)
                 return await apply_proppatch(
                     self.ctx, request, body_bytes, coll, is_collection=True
@@ -191,7 +191,7 @@ class CollectionHandler:
         parent = collection_parent(coll)
         parent_href = collection_href(parent)
         coll_href = collection_href(coll)
-        async with self.ctx.locks.lock(parent, coll):
+        async with self.ctx.write_lock:
             await check_privileges(request, self.ctx, [(parent_href, _UNBIND_PRIV)])
             parse_depth_header(
                 request, default="infinity", allowed=_DEPTH_INFINITY_ONLY
@@ -212,7 +212,7 @@ class CollectionHandler:
                 subtree_paths=(coll.canonical,),
             )
             enforce_write_locks(request, self.ctx, required_locks, parsed_if)
-            self.ctx.policy.check_delete(request, coll, is_collection=True)
+            await self.ctx.policy.check_delete(request, coll, is_collection=True)
             if not await self.ctx.store.delete_collection(coll):
                 return web.Response(status=404, text="Collection Not Found")
             await cleanup_collection_sidecars(self.ctx, coll, delete_locks=True)
@@ -404,12 +404,7 @@ class CollectionHandler:
         if self.ctx.principal_store is not None and dest_segments[0] == "principals":
             raise DavHttpError(403, "Forbidden: Cannot copy or move into /principals/")
         dst_coll = CollectionPath(path=f"/{'/'.join(dest_segments)}")
-        async with self.ctx.locks.lock(
-            collection_parent(src_coll),
-            src_coll,
-            collection_parent(dst_coll),
-            dst_coll,
-        ):
+        async with self.ctx.write_lock:
             src_meta, dst_meta, submitted = await self._validate_collection_copymove(
                 request,
                 src_coll,
@@ -419,7 +414,7 @@ class CollectionHandler:
                 is_move=is_move,
             )
             if is_move:
-                self.ctx.policy.check_move(
+                await self.ctx.policy.check_move(
                     request,
                     src_coll,
                     dst_coll,
@@ -429,7 +424,7 @@ class CollectionHandler:
                     dst_meta=dst_meta,
                 )
             else:
-                self.ctx.policy.check_copy(
+                await self.ctx.policy.check_copy(
                     request,
                     src_coll,
                     dst_coll,

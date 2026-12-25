@@ -207,7 +207,7 @@ class LockHandler:
         await evaluate_if_header(
             request, self.ctx, target.norm_path, authorized_paths=(target.norm_path,)
         )
-        self.ctx.policy.check_lock_unmapped(request, res_path)
+        await self.ctx.policy.check_lock_unmapped(request, res_path)
         return res_path
 
     async def _handle_refresh(
@@ -223,7 +223,7 @@ class LockHandler:
             return dav_error_response(DAV, "lock-token-matches-request-uri", status=412)
         timeout = parse_timeout_header(request.headers.getall("Timeout", []))
         caller = current_user(request)
-        async with self.ctx.locks.lock(target.lock_key):
+        async with self.ctx.write_lock:
             if not await self._target_exists(target):
                 return dav_error_response(
                     DAV, "lock-token-matches-request-uri", status=412
@@ -304,12 +304,7 @@ class LockHandler:
         timeout = parse_timeout_header(request.headers.getall("Timeout", []))
         effective_timeout = DEFAULT_LOCK_TIMEOUT_SECONDS if timeout is None else timeout
         caller = current_user(request)
-        lock_keys: tuple[CollectionPath | ResourcePath | str, ...] = (
-            (target.lock_key, ResourcePath(path=target.norm_path))
-            if target.kind == "resource"
-            else (target.lock_key,)
-        )
-        async with self.ctx.locks.lock(*lock_keys):
+        async with self.ctx.write_lock:
             exists = await self._target_exists(target)
             try:
                 lock_req = parse_lock_request(body_bytes)
@@ -383,7 +378,7 @@ class LockHandler:
             except ValueError as err:
                 return _with_no_cache(web.Response(status=400, text=str(err)))
             caller = current_user(request)
-            async with self.ctx.locks.lock(target.lock_key):
+            async with self.ctx.write_lock:
                 lock = await lock_store.get_lock(token)
                 if lock is None:
                     await check_privileges(

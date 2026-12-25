@@ -142,19 +142,15 @@ class AclHandler:
                 store_key: CollectionPath | ResourcePath | str = CollectionPath(
                     path="/"
                 )
-                lock_target: CollectionPath | ResourcePath | str = store_key
             elif target.is_collection:
                 store_key = target.collection_path
-                lock_target = store_key
             else:
                 store_key = target.resource_path
-                lock_target = target.resource_path.collection_path
         else:
             store_key = target_href
-            lock_target = target_href
         await self._check_acl_state(request, target_href, target)
         body_bytes = await request.read()
-        async with self.ctx.locks.lock(lock_target):
+        async with self.ctx.write_lock:
             await self._check_acl_state(request, target_href, target)
             try:
                 submitted = parse_acl_request(body_bytes)

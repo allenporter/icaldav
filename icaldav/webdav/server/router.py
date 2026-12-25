@@ -7,8 +7,10 @@ from aiohttp import web
 from icaldav.webdav.engine.principals import WebDavPrincipalStore
 from icaldav.webdav.engine.property_specs import merge_property_specs
 from icaldav.webdav.protocol import DAV, DavPrivilege
-from icaldav.webdav.server.access import (
-    check_privileges,
+from icaldav.webdav.server.access import check_privileges
+from icaldav.webdav.server.auth import (
+    HttpAuthConfig,
+    create_auth_middleware,
     create_default_user_middleware,
 )
 from icaldav.webdav.server.context import DEFAULT_MAX_RESOURCE_SIZE, WebDavContext
@@ -74,10 +76,11 @@ class WebDavRouter:
         extensions: WebDavExtensions | None = None,
         max_resource_size: int | None = DEFAULT_MAX_RESOURCE_SIZE,
         client_max_size: int = DEFAULT_MAX_RESOURCE_SIZE,
+        auth: HttpAuthConfig | None = None,
         default_user: str | None = None,
         owner_href: str | None = None,
     ) -> None:
-        """Initialize the router with a `WebDavStore`, optional sidecars, policy, and extensions."""
+        """Initialize the router with a `WebDavStore`, optional sidecars, auth, policy, and extensions."""
         if max_resource_size is not None and max_resource_size <= 0:
             raise ValueError(
                 f"max_resource_size must be a positive integer or None, got {max_resource_size!r}"
@@ -86,6 +89,8 @@ class WebDavRouter:
             raise ValueError(
                 f"client_max_size must be a non-negative integer, got {client_max_size!r}"
             )
+        if auth is not None and default_user is not None:
+            raise ValueError("Cannot combine auth with default_user")
         if default_user is not None and not default_user.strip():
             raise ValueError("default_user must be a non-empty user ID")
         if acl_store is not None and principal_store is None:
@@ -93,6 +98,7 @@ class WebDavRouter:
 
         resolved_policy = policy or DefaultWebDavPolicy()
         resolved_extensions = extensions or WebDavExtensions()
+        self.auth = auth
         self.ctx = WebDavContext(
             store=store,
             policy=resolved_policy,
@@ -283,7 +289,9 @@ class WebDavRouter:
     def create_app(self) -> web.Application:
         """Create and configure an `aiohttp.web.Application` serving WebDAV routes."""
         middlewares = [create_error_middleware()]
-        if self.ctx.default_user is not None:
+        if self.auth is not None:
+            middlewares.append(create_auth_middleware(self.auth))
+        elif self.ctx.default_user is not None:
             middlewares.append(create_default_user_middleware(self.ctx.default_user))
         middlewares.append(create_path_validation_middleware())
         app = web.Application(
@@ -335,6 +343,7 @@ def create_app(
     extensions: WebDavExtensions | None = None,
     max_resource_size: int | None = DEFAULT_MAX_RESOURCE_SIZE,
     client_max_size: int = DEFAULT_MAX_RESOURCE_SIZE,
+    auth: HttpAuthConfig | None = None,
     default_user: str | None = None,
     owner_href: str | None = None,
 ) -> web.Application:
@@ -350,6 +359,7 @@ def create_app(
         extensions=extensions,
         max_resource_size=max_resource_size,
         client_max_size=client_max_size,
+        auth=auth,
         default_user=default_user,
         owner_href=owner_href,
     ).create_app()

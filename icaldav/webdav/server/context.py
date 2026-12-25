@@ -1,11 +1,9 @@
-"""Shared immutable context and deadlock-free path locks for `WebDavRouter`."""
+"""Shared immutable context and router-level write serialization for `WebDavRouter`."""
 
 from __future__ import annotations
 
 import asyncio
-import weakref
-from collections.abc import AsyncGenerator, Mapping
-from contextlib import AsyncExitStack, asynccontextmanager
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
@@ -18,7 +16,7 @@ from icaldav.webdav.store.protocols import (
     SyncStore,
     WebDavStore,
 )
-from icaldav.webdav.store.types import CollectionPath, PropertyTag, ResourcePath
+from icaldav.webdav.store.types import PropertyTag
 
 if TYPE_CHECKING:
     from icaldav.webdav.server.policy import WebDavExtensions, WebDavPolicy
@@ -26,43 +24,22 @@ if TYPE_CHECKING:
 DEFAULT_MAX_RESOURCE_SIZE = 10 * 1024 * 1024  # 10 MiB
 
 
-class PathLockManager:
-    """Deadlock-free per-path asyncio lock manager acquired in sorted canonical order."""
-
-    def __init__(self) -> None:
-        self._locks: weakref.WeakValueDictionary[str, asyncio.Lock] = (
-            weakref.WeakValueDictionary()
-        )
-
-    @asynccontextmanager
-    async def lock(
-        self, *paths: CollectionPath | ResourcePath | str
-    ) -> AsyncGenerator[None]:
-        """Acquire exclusive locks on all given paths in canonical sorted order."""
-        keys = sorted(
-            {
-                p.canonical
-                if isinstance(p, (CollectionPath, ResourcePath))
-                else (p.rstrip("/") or "/")
-                for p in paths
-            }
-        )
-        acquired: list[asyncio.Lock] = []
-        for key in keys:
-            lock = self._locks.get(key)
-            if lock is None:
-                lock = asyncio.Lock()
-                self._locks[key] = lock
-            acquired.append(lock)
-        async with AsyncExitStack() as stack:
-            for lock in acquired:
-                await stack.enter_async_context(lock)
-            yield
-
-
 @dataclass(frozen=True)
 class WebDavContext:
-    """Shared dependencies constructed once per `WebDavRouter` instance."""
+    """Shared dependencies constructed once per `WebDavRouter` instance.
+
+    Concurrency & sidecar failure semantics:
+        - All mutating check-then-write sequences (`PUT`, `DELETE`, `MKCOL`,
+          `COPY`, `MOVE`, `PROPPATCH`, `LOCK`, `UNLOCK`, `ACL`) acquire
+          `write_lock`, preventing ancestor/descendant hierarchy races (such as
+          `DELETE /a` racing `PUT /a/b.txt`) without deadlocks, while keeping
+          `GET`, `HEAD`, `PROPFIND`, and `REPORT` reads lock-free.
+        - Optional sidecars (`property_store`, `lock_store`, `acl_store`,
+          `sync_store`) are independent protocols from `store`, so there is no
+          cross-store two-phase commit: base-store writes commit before sidecar
+          updates, and failures during unmapped `LOCK` creation explicitly roll
+          back the newly created empty resource.
+    """
 
     store: WebDavStore
     policy: WebDavPolicy
@@ -76,4 +53,4 @@ class WebDavContext:
     max_resource_size: int | None = DEFAULT_MAX_RESOURCE_SIZE
     owner_href: str | None = None
     default_user: str | None = None
-    locks: PathLockManager = field(default_factory=PathLockManager)
+    write_lock: asyncio.Lock = field(default_factory=asyncio.Lock)

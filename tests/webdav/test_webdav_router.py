@@ -19,8 +19,11 @@ from icaldav.webdav.protocol import DAV, DavPrivilege, DavProp, DavReport, qname
 from icaldav.webdav.server import (
     DavHttpError,
     DefaultWebDavPolicy,
+    HttpAuthConfig,
     WebDavExtensions,
     WebDavRouter,
+    dict_basic_verifier,
+    dict_bearer_verifier,
 )
 from icaldav.webdav.server.access import USER_REQUEST_KEY
 from icaldav.webdav.server.context import WebDavContext
@@ -335,7 +338,9 @@ async def test_propfind_depth_infinity_and_proppatch_without_store(
 
 async def test_unmapped_lock_constraints_and_rollback(aiohttp_client) -> None:
     class _NoUnmappedLock(DefaultWebDavPolicy):
-        def check_lock_unmapped(self, request: web.Request, path: ResourcePath) -> None:
+        async def check_lock_unmapped(
+            self, request: web.Request, path: ResourcePath
+        ) -> None:
             del request, path
             raise DavHttpError(403, "unmapped lock disabled")
 
@@ -831,3 +836,62 @@ async def test_security_and_rfc_edge_fixes(aiohttp_client) -> None:
     )
     assert pm_owner.status == 207
     assert b"/a/moved.txt" in await pm_owner.read()
+
+
+async def test_wrap_put_stream_validates_body_before_commit(
+    aiohttp_client,
+) -> None:
+    class _MagicHeaderPolicy(DefaultWebDavPolicy):
+        def wrap_put_stream(
+            self,
+            request: web.Request,
+            path: ResourcePath,
+            stream: AsyncIterator[bytes],
+            *,
+            content_type: str,
+            content_length: int | None,
+            existing,
+        ) -> AsyncIterator[bytes]:
+            del request, path, content_type, content_length, existing
+
+            async def _checked() -> AsyncGenerator[bytes]:
+                buf = bytearray()
+                async for chunk in stream:
+                    buf.extend(chunk)
+                if not buf.startswith(b"MAGIC:"):
+                    raise DavHttpError(403, "Forbidden: missing MAGIC header")
+                yield bytes(buf)
+
+            return _checked()
+
+    router = WebDavRouter(MemoryWebDavStore(), policy=_MagicHeaderPolicy())
+    client = await aiohttp_client(router.create_app())
+
+    assert (await client.put("/note.bin", data=b"MAGIC:v1")).status == 201
+    assert (await client.put("/note.bin", data=b"BAD:v2")).status == 403
+    assert await (await client.get("/note.bin")).read() == b"MAGIC:v1"
+
+
+async def test_http_auth_config_basic_and_bearer(aiohttp_client) -> None:
+    auth = HttpAuthConfig(
+        basic_verifier=dict_basic_verifier({"alice": "secret"}),
+        bearer_verifier=dict_bearer_verifier({"tok-1": "alice"}),
+    )
+    with pytest.raises(ValueError, match="Cannot combine auth with default_user"):
+        WebDavRouter(MemoryWebDavStore(), auth=auth, default_user="alice")
+
+    router = WebDavRouter(MemoryWebDavStore(), auth=auth)
+    client = await aiohttp_client(router.create_app())
+
+    unauth = await client.get("/doc.txt")
+    assert unauth.status == 401
+    assert 'Basic realm="WebDAV"' in unauth.headers["WWW-Authenticate"]
+
+    ok = await client.put(
+        "/doc.txt",
+        data=b"hello",
+        headers={"Authorization": "Bearer tok-1"},
+    )
+    assert ok.status == 201
+    bad = await client.get("/doc.txt", headers={"Authorization": "Bearer wrong"})
+    assert bad.status == 401

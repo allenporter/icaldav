@@ -35,7 +35,7 @@ class SupernotePolicy(DefaultWebDavPolicy):
                 415, "Unsupported Media Type: only .note and .pdf files are allowed"
             )
 
-    def check_put(
+    async def check_put(
         self,
         request: web.Request,
         path: ResourcePath,
@@ -48,7 +48,7 @@ class SupernotePolicy(DefaultWebDavPolicy):
         self._reject_archive(path)
         self._check_extension(path)
 
-    def check_mkcol(
+    async def check_mkcol(
         self,
         request: web.Request,
         path: CollectionPath,
@@ -58,7 +58,7 @@ class SupernotePolicy(DefaultWebDavPolicy):
         del request, parent_exists
         self._reject_archive(path)
 
-    def check_delete(
+    async def check_delete(
         self,
         request: web.Request,
         path: CollectionPath | ResourcePath,
@@ -68,7 +68,9 @@ class SupernotePolicy(DefaultWebDavPolicy):
         del request, is_collection
         self._reject_archive(path)
 
-    def check_lock_unmapped(self, request: web.Request, path: ResourcePath) -> None:
+    async def check_lock_unmapped(
+        self, request: web.Request, path: ResourcePath
+    ) -> None:
         del request
         self._reject_archive(path)
         self._check_extension(path)

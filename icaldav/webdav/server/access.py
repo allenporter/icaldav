@@ -5,7 +5,6 @@ from __future__ import annotations
 from collections.abc import Iterable, Sequence
 
 from aiohttp import web
-from aiohttp.typedefs import Handler, Middleware
 
 from icaldav.webdav.engine.acl import (
     default_owner_acl,
@@ -22,27 +21,13 @@ from icaldav.webdav.server.http import (
 from icaldav.webdav.store.types import CollectionPath, PropertyTag, ResourcePath
 from icaldav.webdav.xml.error import build_need_privileges_xml
 
-USER_REQUEST_KEY: web.RequestKey[str] = web.RequestKey("webdav_user", str)
+USER_REQUEST_KEY: web.RequestKey[str] = web.RequestKey("user", str)
 
 
 def current_user(request: web.Request) -> str | None:
     """Return the authenticated user id attached to `request`, or `None`."""
     raw = request.get(USER_REQUEST_KEY)
     return raw if isinstance(raw, str) and raw.strip() else None
-
-
-def create_default_user_middleware(default_user: str) -> Middleware:
-    """Assign `default_user` on requests without an upstream authenticated user."""
-
-    @web.middleware
-    async def _default_user_middleware(
-        request: web.Request, handler: Handler
-    ) -> web.StreamResponse:
-        if current_user(request) is None:
-            request[USER_REQUEST_KEY] = default_user
-        return await handler(request)
-
-    return _default_user_middleware
 
 
 def collection_href(coll: CollectionPath) -> str:

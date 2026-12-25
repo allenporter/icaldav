@@ -1,8 +1,8 @@
-"""Composable WebDAV policy hooks and typed extension registries."""
+"""Composable async WebDAV policy hooks and typed extension registries."""
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 
 from aiohttp import web
@@ -32,10 +32,10 @@ type ProppatchResult = tuple[
 
 
 class WebDavPolicy:
-    """Base contract for WebDAV admission, validation, and header policies.
+    """Base contract for async WebDAV admission, validation, and header policies.
 
-    Raise `DavHttpError` from any `check_*` method to reject a request with the
-    desired HTTP status and optional `<D:error>` XML body.
+    Raise `DavHttpError` from any `check_*` or `wrap_put_stream` hook to reject
+    a request with the desired HTTP status and optional `<D:error>` XML body.
     """
 
     @property
@@ -43,7 +43,7 @@ class WebDavPolicy:
         """Whether `PROPFIND Depth: infinity` is clamped to depth 1 instead of returning 403."""
         return False
 
-    def check_put(
+    async def check_put(
         self,
         request: web.Request,
         path: ResourcePath,
@@ -54,7 +54,27 @@ class WebDavPolicy:
     ) -> None:
         """Validate whether a `PUT` to `path` is permitted before streaming its body."""
 
-    def check_mkcol(
+    def wrap_put_stream(
+        self,
+        request: web.Request,
+        path: ResourcePath,
+        stream: AsyncIterator[bytes],
+        *,
+        content_type: str,
+        content_length: int | None,
+        existing: ResourceMeta | None,
+    ) -> AsyncIterator[bytes]:
+        """Optionally wrap or validate the `PUT` upload stream before `store.write_resource` commits.
+
+        Defaults to pass-through streaming so large generic WebDAV uploads are
+        never buffered into memory. Subclasses (such as `CalDavPolicy`) may
+        return an async generator that validates payload content before yielding
+        bytes to the store.
+        """
+        del request, path, content_type, content_length, existing
+        return stream
+
+    async def check_mkcol(
         self,
         request: web.Request,
         path: CollectionPath,
@@ -63,7 +83,7 @@ class WebDavPolicy:
     ) -> None:
         """Validate whether `MKCOL` may create a collection at `path`."""
 
-    def check_delete(
+    async def check_delete(
         self,
         request: web.Request,
         path: CollectionPath | ResourcePath,
@@ -72,7 +92,7 @@ class WebDavPolicy:
     ) -> None:
         """Validate whether `DELETE` may remove `path`."""
 
-    def check_copy(
+    async def check_copy(
         self,
         request: web.Request,
         src_path: CollectionPath | ResourcePath,
@@ -86,7 +106,7 @@ class WebDavPolicy:
     ) -> None:
         """Validate whether `COPY` from `src_path` to `dst_path` is permitted."""
 
-    def check_move(
+    async def check_move(
         self,
         request: web.Request,
         src_path: CollectionPath | ResourcePath,
@@ -99,14 +119,14 @@ class WebDavPolicy:
     ) -> None:
         """Validate whether `MOVE` from `src_path` to `dst_path` is permitted."""
 
-    def check_lock_unmapped(
+    async def check_lock_unmapped(
         self,
         request: web.Request,
         path: ResourcePath,
     ) -> None:
         """Validate whether RFC 4918 §7.3 `LOCK` may create an empty resource at `path`."""
 
-    def validate_proppatch(
+    async def validate_proppatch(
         self,
         request: web.Request,
         path: CollectionPath | ResourcePath,
@@ -117,6 +137,7 @@ class WebDavPolicy:
         is_collection: bool,
     ) -> ProppatchResult:
         """Validate `PROPPATCH` changes, returning `(ok_props, failed_props, error_conditions)`."""
+        del request, path
         ok_props, failed_props = validate_webdav_proppatch(
             set_props, remove_props, property_specs, is_collection=is_collection
         )
@@ -129,6 +150,7 @@ class WebDavPolicy:
         max_size: int,
     ) -> DavHttpError:
         """Return the HTTP error raised when a `PUT` upload exceeds `max_size`."""
+        del request, path
         return DavHttpError(
             413,
             f"Content Too Large: exceeds maximum size of {max_size} bytes",
@@ -140,6 +162,7 @@ class WebDavPolicy:
         meta: ResourceMeta,
     ) -> dict[str, str]:
         """Return extra response headers applied to `GET`/`HEAD` responses."""
+        del request, meta
         return {"Cache-Control": "private, no-cache"}
 
 
