@@ -1,8 +1,11 @@
-"""RFC 6578 sync-collection invariant predicates (`I-SYNC-001` .. `I-SYNC-006`)."""
+"""RFC 6578 sync-collection invariant predicates (`I-SYNC-001` .. `I-SYNC-008`)."""
 
 from __future__ import annotations
 
+import re
+import xml.etree.ElementTree as ET
 from typing import Any
+from urllib.parse import unquote, urlsplit
 
 from ..invariant_schema import InvariantExample
 from ..oracle_policy import (
@@ -11,12 +14,20 @@ from ..oracle_policy import (
     SyncLevelMissingMode,
 )
 from .common import (
+    DAV_HREF_TAG,
+    DAV_MULTISTATUS_TAG,
+    DAV_PROP_TAG,
+    DAV_PROPSTAT_TAG,
+    DAV_RESPONSE_TAG,
+    DAV_STATUS_TAG,
     InvariantPredicate,
     check_dav_error_body,
     check_sync_token_unchanged,
     is_http_status_code,
     is_valid_http_status,
     is_valid_uri,
+    parse_http_status_code,
+    parse_xml_root,
 )
 from .lock_enforcement import (
     decode_tag_path,
@@ -483,6 +494,524 @@ def _check_sync_token_in_if_header(
     return _check_sync_if_outcome(eval_true, before, op, resp, after, policy)
 
 
+_DAV_SYNC_TOKEN = "{DAV:}sync-token"
+_DAV_GETETAG = "{DAV:}getetag"
+_PCT_ESCAPE_RE = re.compile(r"%[0-9A-Fa-f]{2}")
+_UNRESERVED_BYTES = frozenset(
+    b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~"
+)
+
+
+def _encode_literal_bytes(chunk: str, out: list[str]) -> None:
+    for byte in chunk.encode("utf-8"):
+        out.append(
+            chr(byte)
+            if byte in _UNRESERVED_BYTES or byte == ord("/")
+            else f"%{byte:02X}"
+        )
+
+
+def _normalize_raw_path(raw_path: str) -> str:
+    """Normalize UTF-8 percent-encoding case and unreserved escapes without decoding `%2F`."""
+    encoded_parts: list[str] = []
+    pos = 0
+    for match in _PCT_ESCAPE_RE.finditer(raw_path):
+        _encode_literal_bytes(raw_path[pos : match.start()], encoded_parts)
+        esc_byte = int(match.group(0)[1:], 16)
+        encoded_parts.append(
+            chr(esc_byte) if esc_byte in _UNRESERVED_BYTES else f"%{esc_byte:02X}"
+        )
+        pos = match.end()
+    _encode_literal_bytes(raw_path[pos:], encoded_parts)
+    return "".join(encoded_parts).rstrip("/") or "/"
+
+
+def _parse_origin(
+    parsed_scheme: str, parsed_netloc: str, hostname: str | None, port: int | None
+) -> tuple[str, str, int] | None:
+    """Parse an http(s) origin tuple, rejecting scheme-relative authority and userinfo."""
+    if not parsed_scheme and not parsed_netloc:
+        return None
+    scheme = parsed_scheme.lower()
+    if scheme not in ("http", "https") or not hostname or "@" in parsed_netloc:
+        return None
+    default_port = 443 if scheme == "https" else 80
+    return (scheme, hostname.lower(), default_port if port is None else port)
+
+
+def _has_safe_path_segments(path: str, *, allow_encoded_slash: bool) -> bool:
+    """Verify a rooted path has no empty, dot, backslash, or disallowed encoded-slash segments."""
+    if not path.startswith("/"):
+        return False
+    trimmed = path[:-1] if path.endswith("/") else path
+    if not trimmed:
+        return True
+    for raw_seg in trimmed.split("/")[1:]:
+        seg = unquote(raw_seg)
+        if seg in ("", ".", "..") or "\\" in seg:
+            return False
+        if not allow_encoded_slash and "/" in seg:
+            return False
+    return True
+
+
+def _parse_safe_sync_url(
+    raw: str, *, allow_encoded_slash: bool
+) -> tuple[tuple[str, str, int] | None, str] | None:
+    """Validate a rooted, traversal/userinfo/query/fragment-free URI reference."""
+    cleaned = raw.strip()
+    if not cleaned or any(
+        ord(c) < 0x20 or ord(c) == 0x7F or c in "\\?#" for c in cleaned
+    ):
+        return None
+    try:
+        parsed = urlsplit(cleaned)
+        port = parsed.port
+    except ValueError:
+        return None
+    if parsed.username is not None or parsed.password is not None:
+        return None
+    has_authority = bool(parsed.scheme or parsed.netloc)
+    origin = _parse_origin(parsed.scheme, parsed.netloc, parsed.hostname, port)
+    if has_authority and origin is None:
+        return None
+    if not _has_safe_path_segments(
+        parsed.path, allow_encoded_slash=allow_encoded_slash
+    ):
+        return None
+    return origin, _normalize_raw_path(parsed.path)
+
+
+def _origin_compatible(
+    href_origin: tuple[str, str, int] | None,
+    target_origin: tuple[str, str, int] | None,
+    *,
+    forbid_abs_on_path_target: bool,
+) -> bool:
+    if href_origin is not None and target_origin is not None:
+        return href_origin == target_origin
+    if forbid_abs_on_path_target and target_origin is None and href_origin is not None:
+        return False
+    return True
+
+
+def _is_allowed_tombstone_href(
+    href: str,
+    target: tuple[tuple[str, str, int] | None, str] | None,
+) -> bool:
+    parsed = _parse_safe_sync_url(href, allow_encoded_slash=False)
+    if parsed is None:
+        return False
+    if target is None:
+        return True
+    href_origin, href_path = parsed
+    target_origin, target_path = target
+    if not _origin_compatible(
+        href_origin, target_origin, forbid_abs_on_path_target=True
+    ):
+        return False
+    prefix = "/" if target_path == "/" else f"{target_path}/"
+    return href_path.startswith(prefix) and href_path != target_path
+
+
+def _is_matching_507_href(
+    href: str,
+    target: tuple[tuple[str, str, int] | None, str] | None,
+) -> bool:
+    parsed = _parse_safe_sync_url(href, allow_encoded_slash=True)
+    if parsed is None:
+        return False
+    if target is None:
+        return True
+    href_origin, href_path = parsed
+    target_origin, target_path = target
+    return href_path == target_path and _origin_compatible(
+        href_origin, target_origin, forbid_abs_on_path_target=True
+    )
+
+
+def _extract_sync_token(root: ET.Element) -> tuple[str | None, list[str]]:
+    """Extract the optional `<DAV:sync-token>` text, rejecting duplicates or child XML."""
+    token_els = [el for el in root if el.tag == _DAV_SYNC_TOKEN]
+    if len(token_els) > 1:
+        return None, [f"Duplicate <DAV:sync-token> elements ({len(token_els)})"]
+    if not token_els:
+        return None, []
+    el = token_els[0]
+    if list(el):
+        return None, ["<DAV:sync-token> must contain only character data"]
+    token = (el.text or "").strip()
+    return (token or None), []
+
+
+def _unquote_etag_text(text: str) -> str:
+    """Normalize a `<DAV:getetag>` value, preserving valid weak `W/"..."` ETags."""
+    raw = text.strip()
+    if len(raw) >= 4 and raw.startswith('W/"') and raw.endswith('"'):
+        return raw
+    if len(raw) >= 2 and raw[0] == '"' and raw[-1] == '"':
+        return raw[1:-1]
+    return raw
+
+
+def _extract_ok_propstat_etag(ps: ET.Element) -> str | None:
+    for prop_box in ps:
+        if prop_box.tag != DAV_PROP_TAG:
+            continue
+        for prop_el in prop_box:
+            if prop_el.tag == _DAV_GETETAG and prop_el.text:
+                return _unquote_etag_text(prop_el.text)
+    return None
+
+
+def _extract_changed_etag(propstats: list[ET.Element]) -> tuple[bool, str, list[str]]:
+    """Return `(has_200_propstat, unquoted_etag, errors)` from `<DAV:propstat>` children."""
+    has_200 = False
+    etag = ""
+    violations: list[str] = []
+    for ps in propstats:
+        status_els = [el for el in ps if el.tag == DAV_STATUS_TAG]
+        if len(status_els) != 1 or list(status_els[0]):
+            violations.append("DAV:propstat must contain one plain-text DAV:status")
+            continue
+        status_code = parse_http_status_code(status_els[0].text)
+        if status_code is None:
+            violations.append(
+                f"Invalid DAV:status line in DAV:propstat: {status_els[0].text!r}"
+            )
+            continue
+        if status_code != 200:
+            continue
+        has_200 = True
+        found_etag = _extract_ok_propstat_etag(ps)
+        if found_etag is not None:
+            etag = found_etag
+    return has_200, etag, violations
+
+
+def _collect_direct_response_parts(
+    resp_el: ET.Element,
+) -> tuple[list[str], list[ET.Element], list[str | None], list[str]]:
+    """Collect hrefs, propstats, direct statuses, and child-element violations."""
+    hrefs: list[str] = []
+    propstats: list[ET.Element] = []
+    statuses: list[str | None] = []
+    violations: list[str] = []
+    for el in resp_el:
+        if el.tag == DAV_HREF_TAG:
+            if list(el):
+                violations.append("DAV:href must contain only character data")
+            elif el.text and el.text.strip():
+                hrefs.append(el.text.strip())
+        elif el.tag == DAV_PROPSTAT_TAG:
+            propstats.append(el)
+        elif el.tag == DAV_STATUS_TAG:
+            if list(el):
+                violations.append("DAV:status must contain only character data")
+                statuses.append(None)
+            else:
+                statuses.append(el.text)
+    return hrefs, propstats, statuses, violations
+
+
+def _classify_raw_sync_response(
+    resp_el: ET.Element,
+    target: tuple[tuple[str, str, int] | None, str] | None,
+) -> tuple[dict[str, str] | None, list[str], bool, list[str]]:
+    """Classify one `<DAV:response>` into `(changed, deleted, is_507, violations)`."""
+    hrefs, propstats, statuses, violations = _collect_direct_response_parts(resp_el)
+    if propstats and statuses:
+        violations.append(
+            f"Malformed RFC 6578 §3.2 response mixes propstat and direct status: {hrefs!r}"
+        )
+        return None, [], False, violations
+    if propstats:
+        if len(hrefs) != 1:
+            violations.append(
+                f"Propstat DAV:response must have exactly one DAV:href, got {hrefs!r}"
+            )
+            return None, [], False, violations
+        has_200, etag, ps_errs = _extract_changed_etag(propstats)
+        violations.extend(ps_errs)
+        changed = {"href": hrefs[0], "etag": etag} if has_200 else None
+        return changed, [], False, violations
+    if len(statuses) != 1:
+        return None, [], False, violations
+    code = parse_http_status_code(statuses[0])
+    if code == 404:
+        return (
+            None,
+            [h for h in hrefs if _is_allowed_tombstone_href(h, target)],
+            False,
+            violations,
+        )
+    is_507 = code == 507 and any(_is_matching_507_href(h, target) for h in hrefs)
+    return None, [], is_507, violations
+
+
+def _parse_raw_sync_multistatus(
+    xml_data: object,
+    collection_url: str | None,
+) -> tuple[list[dict[str, str]], list[str], bool, str | None, list[str]]:
+    """Clean-room parser for RFC 6578 §3.2/§3.6 207 Multi-Status payloads."""
+    root, errors = parse_xml_root(xml_data, DAV_MULTISTATUS_TAG)
+    if root is None:
+        return [], [], False, None, errors
+    target: tuple[tuple[str, str, int] | None, str] | None = None
+    if collection_url is not None:
+        target = _parse_safe_sync_url(collection_url, allow_encoded_slash=True)
+        if target is None:
+            return [], [], False, None, [f"Invalid collection_url: {collection_url!r}"]
+
+    sync_token, token_errors = _extract_sync_token(root)
+    violations = list(token_errors)
+    changed: list[dict[str, str]] = []
+    deleted: list[str] = []
+    has_507 = False
+
+    for resp_el in root:
+        if resp_el.tag != DAV_RESPONSE_TAG:
+            continue
+        item, del_hrefs, is_507, resp_errs = _classify_raw_sync_response(
+            resp_el, target
+        )
+        violations.extend(resp_errs)
+        if item is not None:
+            changed.append(item)
+        deleted.extend(del_hrefs)
+        has_507 = has_507 or is_507
+    return changed, deleted, has_507, sync_token, violations
+
+
+def _canonical_sync_path(href: str) -> str:
+    return _normalize_raw_path(urlsplit(href).path)
+
+
+def _check_unique_canonical_set(
+    raw_items: object, label: str
+) -> tuple[set[str], list[str]]:
+    if not isinstance(raw_items, list):
+        return set(), [f"{label} must be a list"]
+    canon_items = [_canonical_sync_path(h) for h in raw_items]
+    canon_set = set(canon_items)
+    errs = (
+        [f"{label} contains duplicate canonical paths: {raw_items!r}"]
+        if len(canon_items) != len(canon_set)
+        else []
+    )
+    return canon_set, errs
+
+
+def _check_apply_sync_outcome(
+    before: dict[str, Any],
+    op: dict[str, Any],
+    after: dict[str, Any],
+) -> list[str]:
+    """Verify local cache deletion scoping, empty-token pruning, and delete-failure reset."""
+    if op.get("fail_on_delete"):
+        violations: list[str] = []
+        if after.get("raised") is not True:
+            violations.append("Delete failure must propagate an exception")
+        if after.get("sync_token") is not None:
+            violations.append(
+                f"Delete failure must clear sync_token, got {after.get('sync_token')!r}"
+            )
+        return violations
+
+    violations = []
+    if after.get("raised") is not False:
+        violations.append("Successful apply_sync must not raise")
+    col_url = str(op.get("collection_path", "/"))
+    col_target = _parse_safe_sync_url(col_url, allow_encoded_slash=False)
+    if col_target is None:
+        return violations + [f"Invalid collection_path: {col_url!r}"]
+    _, col_path = col_target
+    prefix = "/" if col_path == "/" else f"{col_path}/"
+    cached = {_canonical_sync_path(h) for h in before.get("cached_hrefs") or []}
+    changed = {_canonical_sync_path(h) for h in op.get("changed_hrefs") or []}
+    in_scope_del = {
+        _canonical_sync_path(h)
+        for h in op.get("deleted_hrefs") or []
+        if _is_allowed_tombstone_href(h, col_target)
+        and "/" not in _canonical_sync_path(h)[len(prefix) :]
+    }
+    expected_cached = (
+        changed
+        if not (op.get("stored_token") or "").strip()
+        else (cached - in_scope_del) | changed
+    )
+    actual_set, dup_errs = _check_unique_canonical_set(
+        after.get("cached_hrefs"), "after.cached_hrefs"
+    )
+    violations.extend(dup_errs)
+    if actual_set != expected_cached:
+        violations.append(
+            f"Cache mismatch: expected {sorted(expected_cached)!r}, got {sorted(actual_set)!r}"
+        )
+    raw_new_tok = op.get("new_sync_token")
+    expected_tok = raw_new_tok.strip() or None if isinstance(raw_new_tok, str) else None
+    if after.get("sync_token") != expected_tok:
+        violations.append(
+            f"sync_token mismatch: expected {expected_tok!r}, got {after.get('sync_token')!r}"
+        )
+    return violations
+
+
+def _check_sync_client_tombstone_handling(
+    ex: InvariantExample, _policy: PolicyConfig
+) -> list[str]:
+    """I-SYNC-007: RFC 6578 §3.2 client 404 tombstone parsing and cache scoping."""
+    before = ex.before or {}
+    op = ex.operation or {}
+    resp = ex.response or {}
+    after = ex.after or {}
+    kind = op.get("kind")
+    if kind == "apply_sync":
+        return _check_apply_sync_outcome(before, op, after)
+    if kind != "parse_page":
+        return [f"Unknown I-SYNC-007 operation kind: {kind!r}"]
+    changed, deleted, _, _, violations = _parse_raw_sync_multistatus(
+        op.get("response_xml"), op.get("collection_url")
+    )
+    exp_changed = [item["href"] for item in changed]
+    if resp.get("changed_hrefs") != exp_changed:
+        violations.append(
+            f"changed_hrefs mismatch: expected {exp_changed!r}, got {resp.get('changed_hrefs')!r}"
+        )
+    if resp.get("deleted_hrefs") != deleted:
+        violations.append(
+            f"deleted_hrefs mismatch: expected {deleted!r}, got {resp.get('deleted_hrefs')!r}"
+        )
+    return violations
+
+
+def _simulate_auto_paginate(
+    op: dict[str, Any],
+) -> tuple[list[str], bool, str | None, dict[str, str], list[str], list[str]]:
+    """Independently fold raw paginated 207 XML pages (last-wins by canonical path)."""
+    pages_xml = op.get("pages_xml")
+    if not isinstance(pages_xml, list) or not pages_xml:
+        return [], False, None, {}, [], ["operation.pages_xml must be a non-empty list"]
+    col_url = op.get("collection_url")
+    current_token = str(op.get("initial_token") or "").strip()
+    seen_tokens = {current_token} if current_token else set()
+    sent_tokens: list[str] = []
+    changed_by_path: dict[str, str] = {}
+    deleted_by_path: dict[str, str] = {}
+    violations: list[str] = []
+
+    for page_xml in pages_xml:
+        sent_tokens.append(current_token)
+        changed, deleted, has_more, token, page_errs = _parse_raw_sync_multistatus(
+            page_xml, col_url
+        )
+        violations.extend(page_errs)
+        for item in changed:
+            key = _canonical_sync_path(item["href"])
+            deleted_by_path.pop(key, None)
+            changed_by_path[key] = item["etag"]
+        for href in deleted:
+            key = _canonical_sync_path(href)
+            changed_by_path.pop(key, None)
+            deleted_by_path[key] = href
+        if not has_more:
+            return (
+                sent_tokens,
+                False,
+                token,
+                changed_by_path,
+                list(deleted_by_path.values()),
+                violations,
+            )
+        if not token or token in seen_tokens:
+            return sent_tokens, True, None, {}, [], violations
+        seen_tokens.add(token)
+        current_token = token
+    violations.append(
+        "pages_xml ended with a 507 page carrying a fresh sync_token (incomplete fixture)"
+    )
+    return sent_tokens, False, None, {}, [], violations
+
+
+def _check_reconciled_changes(
+    resp: dict[str, Any], exp_changed: dict[str, str], exp_del: list[str]
+) -> list[str]:
+    violations: list[str] = []
+    raw_changed = resp.get("changed")
+    if not isinstance(raw_changed, list):
+        return violations + ["response.changed must be a list"]
+    actual_changed = {
+        _canonical_sync_path(item["href"]): item["etag"] for item in raw_changed
+    }
+    if len(actual_changed) != len(raw_changed):
+        violations.append(f"Duplicate canonical hrefs in changed: {raw_changed!r}")
+    if actual_changed != exp_changed:
+        violations.append(
+            f"Reconciled changed mismatch: expected {exp_changed!r}, got {actual_changed!r}"
+        )
+    actual_del, dup_errs = _check_unique_canonical_set(
+        resp.get("deleted_hrefs"), "response.deleted_hrefs"
+    )
+    violations.extend(dup_errs)
+    exp_del_set = {_canonical_sync_path(h) for h in exp_del}
+    if actual_del != exp_del_set:
+        violations.append(
+            f"Reconciled deleted_hrefs mismatch: expected {sorted(exp_del_set)!r}, got {sorted(actual_del)!r}"
+        )
+    return violations
+
+
+def _check_auto_paginate_result(op: dict[str, Any], resp: dict[str, Any]) -> list[str]:
+    sent, exp_raised, exp_tok, exp_changed, exp_del, violations = (
+        _simulate_auto_paginate(op)
+    )
+    if resp.get("sent_tokens") != sent:
+        violations.append(
+            f"sent_tokens mismatch: expected {sent!r}, got {resp.get('sent_tokens')!r}"
+        )
+    if resp.get("raised") is not exp_raised:
+        violations.append(
+            f"raised mismatch: expected {exp_raised!r}, got {resp.get('raised')!r}"
+        )
+    if exp_raised:
+        return violations
+    if resp.get("has_more") is not False:
+        violations.append(
+            f"Completed pagination must have has_more=False, got {resp.get('has_more')!r}"
+        )
+    if resp.get("sync_token") != exp_tok:
+        violations.append(
+            f"Final sync_token mismatch: expected {exp_tok!r}, got {resp.get('sync_token')!r}"
+        )
+    violations.extend(_check_reconciled_changes(resp, exp_changed, exp_del))
+    return violations
+
+
+def _check_sync_client_truncation_handling(
+    ex: InvariantExample, _policy: PolicyConfig
+) -> list[str]:
+    """I-SYNC-008: RFC 6578 §3.6 client 507 truncation detection and pagination."""
+    op = ex.operation or {}
+    resp = ex.response or {}
+    kind = op.get("kind")
+    if kind == "auto_paginate":
+        return _check_auto_paginate_result(op, resp)
+    if kind != "detect_507":
+        return [f"Unknown I-SYNC-008 operation kind: {kind!r}"]
+    _, _, exp_has_more, exp_tok, violations = _parse_raw_sync_multistatus(
+        op.get("response_xml"), op.get("collection_url")
+    )
+    if resp.get("has_more") is not exp_has_more:
+        violations.append(
+            f"has_more mismatch: expected {exp_has_more!r}, got {resp.get('has_more')!r}"
+        )
+    if resp.get("sync_token") != exp_tok:
+        violations.append(
+            f"sync_token mismatch: expected {exp_tok!r}, got {resp.get('sync_token')!r}"
+        )
+    return violations
+
+
 SYNC_PREDICATES: dict[str, InvariantPredicate] = {
     "sync_token_uri_and_property_consistency": _check_sync_token_uri_and_property_consistency,
     "sync_initial_complete_unique_no_tombstones": _check_sync_initial_complete_unique_no_tombstones,
@@ -490,4 +1019,6 @@ SYNC_PREDICATES: dict[str, InvariantPredicate] = {
     "sync_token_validity_and_marshalling": _check_sync_token_validity_and_marshalling,
     "sync_limit_truncation_and_convergence": _check_sync_limit_truncation_and_convergence,
     "sync_token_in_if_header": _check_sync_token_in_if_header,
+    "sync_client_tombstone_handling": _check_sync_client_tombstone_handling,
+    "sync_client_truncation_handling": _check_sync_client_truncation_handling,
 }

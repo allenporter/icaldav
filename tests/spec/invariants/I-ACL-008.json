@@ -1,0 +1,443 @@
+{
+  "id": "I-ACL-008",
+  "title": "Client DAV:principal-property-search REPORT Marshalling and Response Parsing",
+  "scope": "TRANSITION",
+  "authority": "MUST",
+  "citations": [
+    {
+      "rfc": 3744,
+      "section": "9.4",
+      "line_start": 2885,
+      "line_end": 2892,
+      "quote": "The request body MUST be a DAV:principal-property-search XML element containing a search specification and an optional list of properties. For every principal that matches the search specification, the response will contain the value of the requested properties on that principal. <!ELEMENT principal-property-search ((property-search+), prop?, apply-to-principal-collection-set?) >"
+    },
+    {
+      "rfc": 3744,
+      "section": "9.4",
+      "line_start": 2901,
+      "line_end": 2908,
+      "quote": "The DAV:property-search element contains a prop element enumerating the properties to be searched and a match element, containing the search string. <!ELEMENT property-search (prop, match) > prop: see RFC 2518, Section 12.11 <!ELEMENT match #PCDATA >"
+    },
+    {
+      "rfc": 3744,
+      "section": "9.4",
+      "line_start": 2922,
+      "line_end": 2925,
+      "quote": "This report is only defined when the Depth header has value \"0\"; other values result in a 400 (Bad Request) error response. Note that [RFC3253], Section 3.6, states that if the Depth header is not present, it defaults to a value of \"0\"."
+    },
+    {
+      "rfc": 3744,
+      "section": "9.4",
+      "line_start": 2927,
+      "line_end": 2929,
+      "quote": "The response body for a successful request MUST be a DAV:multistatus XML element. In the case where there are no response elements, the returned multistatus XML element is empty."
+    },
+    {
+      "rfc": 3744,
+      "section": "9.4",
+      "line_start": 2933,
+      "line_end": 2936,
+      "quote": "The response body for a successful DAV:principal-property-search REPORT request MUST contain a DAV:response element for each principal whose property values satisfy the search specification given in DAV:principal-property-search."
+    }
+  ],
+  "statement": "A client executing DAV:principal-property-search MUST send an HTTP REPORT with Depth \"0\" (or omitted) and a well-formed DAV:principal-property-search XML body conforming to ((property-search+), prop?, apply-to-principal-collection-set?) where each property-search carries DAV:prop and DAV:match; on 207 Multi-Status it MUST return matching principal entries (empty list for empty DAV:multistatus) with 200 OK propstat values separated from 403/404 propstats; on 401/403 or other non-207 responses it MUST surface an error rather than returning empty results.",
+  "rationale": "Incorrect REPORT marshalling, Depth headers, or silent fallback on auth/HTTP failures breaks principal discovery and masks access-control errors.",
+  "check": "acl_client_principal_property_search",
+  "audit_notes": [
+    "Top-level DAV:prop and DAV:apply-to-principal-collection-set are optional in the RFC 3744 §9.4 DTD; when top-level DAV:prop is omitted, servers may omit propstat blocks on matching principal responses.",
+    "Known follow-ups outside the current baseline: classifying 403 <DAV:error><DAV:number-of-matches-within-limits/></DAV:error> as a postcondition error rather than an auth error, rejecting malformed/wrong-root 207 XML rather than returning an empty list, and exposing optional top-level DAV:prop and multiple property-search criteria."
+  ],
+  "positive_examples": [
+    {
+      "name": "displayname-single-match-omitted-depth",
+      "operation": {
+        "method": "REPORT",
+        "depth": null,
+        "expected_prop_tag": "{DAV:}displayname",
+        "expected_match": "alice",
+        "request_body": "<?xml version=\"1.0\" encoding=\"utf-8\"?><D:principal-property-search xmlns:D=\"DAV:\"><D:property-search><D:prop><D:displayname/></D:prop><D:match>alice</D:match></D:property-search></D:principal-property-search>"
+      },
+      "response": {
+        "server_status": 207,
+        "error_kind": null,
+        "server_response_xml": "<D:multistatus xmlns:D=\"DAV:\"><D:response><D:href>/principals/alice/</D:href><D:propstat><D:prop><D:displayname>Alice</D:displayname></D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response></D:multistatus>",
+        "returned_entries": [
+          {
+            "href": "/principals/alice/",
+            "ok_props": {"{DAV:}displayname": "Alice"}
+          }
+        ]
+      }
+    },
+    {
+      "name": "custom-namespace-prop-and-mixed-200-403-propstats",
+      "operation": {
+        "method": "REPORT",
+        "depth": "0",
+        "expected_prop_tag": "{http://example.com/ns/}title",
+        "expected_match": "Sales",
+        "request_body": "<D:principal-property-search xmlns:D=\"DAV:\" xmlns:E=\"http://example.com/ns/\"><D:property-search><D:prop><E:title/></D:prop><D:match>Sales</D:match></D:property-search><D:prop><D:displayname/><E:salary/></D:prop></D:principal-property-search>"
+      },
+      "response": {
+        "server_status": 207,
+        "error_kind": null,
+        "server_response_xml": "<D:multistatus xmlns:D=\"DAV:\" xmlns:E=\"http://example.com/ns/\"><D:response><D:href>/principals/jdoe/</D:href><D:propstat><D:prop><D:displayname>Jane Doe</D:displayname></D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat><D:propstat><D:prop><E:salary>100</E:salary></D:prop><D:status>HTTP/1.1 403 Forbidden</D:status></D:propstat></D:response></D:multistatus>",
+        "returned_entries": [
+          {
+            "href": "/principals/jdoe/",
+            "ok_props": {"{DAV:}displayname": "Jane Doe"}
+          }
+        ]
+      }
+    },
+    {
+      "name": "empty-multistatus-returns-empty-list",
+      "operation": {
+        "method": "REPORT",
+        "depth": "0",
+        "expected_prop_tag": "{DAV:}displayname",
+        "expected_match": "nobody",
+        "request_body": "<D:principal-property-search xmlns:D=\"DAV:\"><D:property-search><D:prop><D:displayname/></D:prop><D:match>nobody</D:match></D:property-search></D:principal-property-search>"
+      },
+      "response": {
+        "server_status": 207,
+        "error_kind": null,
+        "server_response_xml": "<D:multistatus xmlns:D=\"DAV:\"/>",
+        "returned_entries": []
+      }
+    },
+    {
+      "name": "401-surfaces-auth-error",
+      "operation": {
+        "method": "REPORT",
+        "depth": "0",
+        "expected_prop_tag": "{DAV:}displayname",
+        "expected_match": "alice",
+        "request_body": "<D:principal-property-search xmlns:D=\"DAV:\"><D:property-search><D:prop><D:displayname/></D:prop><D:match>alice</D:match></D:property-search></D:principal-property-search>"
+      },
+      "response": {
+        "server_status": 401,
+        "error_kind": "auth_error"
+      }
+    },
+    {
+      "name": "403-auth-surfaces-auth-error",
+      "operation": {
+        "method": "REPORT",
+        "depth": "0",
+        "expected_prop_tag": "{DAV:}displayname",
+        "expected_match": "alice",
+        "request_body": "<D:principal-property-search xmlns:D=\"DAV:\"><D:property-search><D:prop><D:displayname/></D:prop><D:match>alice</D:match></D:property-search></D:principal-property-search>"
+      },
+      "response": {
+        "server_status": 403,
+        "error_kind": "auth_error"
+      }
+    },
+    {
+      "name": "403-matches-within-limits-surfaces-postcondition-error",
+      "operation": {
+        "method": "REPORT",
+        "depth": "0",
+        "expected_prop_tag": "{DAV:}displayname",
+        "expected_match": "a",
+        "request_body": "<D:principal-property-search xmlns:D=\"DAV:\"><D:property-search><D:prop><D:displayname/></D:prop><D:match>a</D:match></D:property-search></D:principal-property-search>"
+      },
+      "response": {
+        "server_status": 403,
+        "server_response_xml": "<D:error xmlns:D=\"DAV:\"><D:number-of-matches-within-limits/></D:error>",
+        "error_kind": "postcondition_error"
+      }
+    },
+    {
+      "name": "malformed-207-raises-xml-error",
+      "operation": {
+        "method": "REPORT",
+        "depth": "0",
+        "expected_prop_tag": "{DAV:}displayname",
+        "expected_match": "alice",
+        "request_body": "<D:principal-property-search xmlns:D=\"DAV:\"><D:property-search><D:prop><D:displayname/></D:prop><D:match>alice</D:match></D:property-search></D:principal-property-search>"
+      },
+      "response": {
+        "server_status": 207,
+        "server_response_xml": "<broken",
+        "error_kind": "xml_error"
+      }
+    },
+    {
+      "name": "200-ok-non-207-surfaces-http-error",
+      "operation": {
+        "method": "REPORT",
+        "depth": "0",
+        "expected_prop_tag": "{DAV:}displayname",
+        "expected_match": "alice",
+        "request_body": "<D:principal-property-search xmlns:D=\"DAV:\"><D:property-search><D:prop><D:displayname/></D:prop><D:match>alice</D:match></D:property-search></D:principal-property-search>"
+      },
+      "response": {
+        "server_status": 200,
+        "error_kind": "http_error"
+      }
+    },
+    {
+      "name": "500-surfaces-http-error",
+      "operation": {
+        "method": "REPORT",
+        "depth": "0",
+        "expected_prop_tag": "{DAV:}displayname",
+        "expected_match": "alice",
+        "request_body": "<D:principal-property-search xmlns:D=\"DAV:\"><D:property-search><D:prop><D:displayname/></D:prop><D:match>alice</D:match></D:property-search></D:principal-property-search>"
+      },
+      "response": {
+        "server_status": 500,
+        "error_kind": "http_error"
+      }
+    }
+  ],
+  "negative_examples": [
+    {
+      "name": "wrong-http-method-propfind",
+      "operation": {
+        "method": "PROPFIND",
+        "depth": "0",
+        "expected_prop_tag": "{DAV:}displayname",
+        "expected_match": "alice",
+        "request_body": "<D:principal-property-search xmlns:D=\"DAV:\"><D:property-search><D:prop><D:displayname/></D:prop><D:match>alice</D:match></D:property-search></D:principal-property-search>"
+      },
+      "response": {
+        "server_status": 207,
+        "error_kind": null,
+        "server_response_xml": "<D:multistatus xmlns:D=\"DAV:\"/>",
+        "returned_entries": []
+      }
+    },
+    {
+      "name": "invalid-depth-1",
+      "operation": {
+        "method": "REPORT",
+        "depth": "1",
+        "expected_prop_tag": "{DAV:}displayname",
+        "expected_match": "alice",
+        "request_body": "<D:principal-property-search xmlns:D=\"DAV:\"><D:property-search><D:prop><D:displayname/></D:prop><D:match>alice</D:match></D:property-search></D:principal-property-search>"
+      },
+      "response": {
+        "server_status": 207,
+        "error_kind": null,
+        "server_response_xml": "<D:multistatus xmlns:D=\"DAV:\"/>",
+        "returned_entries": []
+      }
+    },
+    {
+      "name": "request-missing-property-search",
+      "operation": {
+        "method": "REPORT",
+        "depth": "0",
+        "expected_prop_tag": "{DAV:}displayname",
+        "expected_match": "alice",
+        "request_body": "<D:principal-property-search xmlns:D=\"DAV:\"><D:prop><D:displayname/></D:prop></D:principal-property-search>"
+      },
+      "response": {
+        "server_status": 207,
+        "error_kind": null,
+        "server_response_xml": "<D:multistatus xmlns:D=\"DAV:\"/>",
+        "returned_entries": []
+      }
+    },
+    {
+      "name": "request-prop-before-property-search-violates-dtd",
+      "operation": {
+        "method": "REPORT",
+        "depth": "0",
+        "expected_prop_tag": "{DAV:}displayname",
+        "expected_match": "alice",
+        "request_body": "<D:principal-property-search xmlns:D=\"DAV:\"><D:prop><D:displayname/></D:prop><D:property-search><D:prop><D:displayname/></D:prop><D:match>alice</D:match></D:property-search></D:principal-property-search>"
+      },
+      "response": {
+        "server_status": 207,
+        "error_kind": null,
+        "server_response_xml": "<D:multistatus xmlns:D=\"DAV:\"/>",
+        "returned_entries": []
+      }
+    },
+    {
+      "name": "request-wrong-match-text",
+      "operation": {
+        "method": "REPORT",
+        "depth": "0",
+        "expected_prop_tag": "{DAV:}displayname",
+        "expected_match": "alice",
+        "request_body": "<D:principal-property-search xmlns:D=\"DAV:\"><D:property-search><D:prop><D:displayname/></D:prop><D:match>bob</D:match></D:property-search></D:principal-property-search>"
+      },
+      "response": {
+        "server_status": 207,
+        "error_kind": null,
+        "server_response_xml": "<D:multistatus xmlns:D=\"DAV:\"/>",
+        "returned_entries": []
+      }
+    },
+    {
+      "name": "request-wrong-prop-namespace",
+      "operation": {
+        "method": "REPORT",
+        "depth": "0",
+        "expected_prop_tag": "{http://example.com/ns/}title",
+        "expected_match": "Sales",
+        "request_body": "<D:principal-property-search xmlns:D=\"DAV:\"><D:property-search><D:prop><D:title/></D:prop><D:match>Sales</D:match></D:property-search></D:principal-property-search>"
+      },
+      "response": {
+        "server_status": 207,
+        "error_kind": null,
+        "server_response_xml": "<D:multistatus xmlns:D=\"DAV:\"/>",
+        "returned_entries": []
+      }
+    },
+    {
+      "name": "response-drops-matching-principal",
+      "operation": {
+        "method": "REPORT",
+        "depth": "0",
+        "expected_prop_tag": "{DAV:}displayname",
+        "expected_match": "alice",
+        "request_body": "<D:principal-property-search xmlns:D=\"DAV:\"><D:property-search><D:prop><D:displayname/></D:prop><D:match>alice</D:match></D:property-search></D:principal-property-search>"
+      },
+      "response": {
+        "server_status": 207,
+        "error_kind": null,
+        "server_response_xml": "<D:multistatus xmlns:D=\"DAV:\"><D:response><D:href>/principals/alice/</D:href><D:propstat><D:prop><D:displayname>Alice</D:displayname></D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response></D:multistatus>",
+        "returned_entries": []
+      }
+    },
+    {
+      "name": "response-leaks-403-propstat-into-ok-props",
+      "operation": {
+        "method": "REPORT",
+        "depth": "0",
+        "expected_prop_tag": "{DAV:}displayname",
+        "expected_match": "jdoe",
+        "request_body": "<D:principal-property-search xmlns:D=\"DAV:\"><D:property-search><D:prop><D:displayname/></D:prop><D:match>jdoe</D:match></D:property-search></D:principal-property-search>"
+      },
+      "response": {
+        "server_status": 207,
+        "error_kind": null,
+        "server_response_xml": "<D:multistatus xmlns:D=\"DAV:\" xmlns:E=\"http://example.com/ns/\"><D:response><D:href>/principals/jdoe/</D:href><D:propstat><D:prop><D:displayname>Jane</D:displayname></D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat><D:propstat><D:prop><E:salary>100</E:salary></D:prop><D:status>HTTP/1.1 403 Forbidden</D:status></D:propstat></D:response></D:multistatus>",
+        "returned_entries": [
+          {
+            "href": "/principals/jdoe/",
+            "ok_props": {"{DAV:}displayname": "Jane", "{http://example.com/ns/}salary": "100"}
+          }
+        ]
+      }
+    },
+    {
+      "name": "403-silently-returns-empty",
+      "operation": {
+        "method": "REPORT",
+        "depth": "0",
+        "expected_prop_tag": "{DAV:}displayname",
+        "expected_match": "alice",
+        "request_body": "<D:principal-property-search xmlns:D=\"DAV:\"><D:property-search><D:prop><D:displayname/></D:prop><D:match>alice</D:match></D:property-search></D:principal-property-search>"
+      },
+      "response": {
+        "server_status": 403,
+        "error_kind": null,
+        "returned_entries": []
+      }
+    },
+    {
+      "name": "non-207-200-ok-silently-returns-empty",
+      "operation": {
+        "method": "REPORT",
+        "depth": "0",
+        "expected_prop_tag": "{DAV:}displayname",
+        "expected_match": "alice",
+        "request_body": "<D:principal-property-search xmlns:D=\"DAV:\"><D:property-search><D:prop><D:displayname/></D:prop><D:match>alice</D:match></D:property-search></D:principal-property-search>"
+      },
+      "response": {
+        "server_status": 200,
+        "error_kind": null,
+        "returned_entries": []
+      }
+    },
+    {
+      "name": "request-cross-criterion-mismatch",
+      "operation": {
+        "method": "REPORT",
+        "depth": "0",
+        "expected_prop_tag": "{DAV:}displayname",
+        "expected_match": "alice",
+        "request_body": "<D:principal-property-search xmlns:D=\"DAV:\"><D:property-search><D:prop><D:displayname/></D:prop><D:match>WRONG</D:match></D:property-search><D:property-search><D:prop><D:email/></D:prop><D:match>alice</D:match></D:property-search></D:principal-property-search>"
+      },
+      "response": {
+        "server_status": 207,
+        "error_kind": null,
+        "server_response_xml": "<D:multistatus xmlns:D=\"DAV:\"/>",
+        "returned_entries": []
+      }
+    },
+    {
+      "name": "request-empty-property-search-prop",
+      "operation": {
+        "method": "REPORT",
+        "depth": "0",
+        "expected_prop_tag": "{DAV:}displayname",
+        "expected_match": "alice",
+        "request_body": "<D:principal-property-search xmlns:D=\"DAV:\"><D:property-search><D:prop/><D:match>alice</D:match></D:property-search></D:principal-property-search>"
+      },
+      "response": {
+        "server_status": 207,
+        "error_kind": null,
+        "server_response_xml": "<D:multistatus xmlns:D=\"DAV:\"/>",
+        "returned_entries": []
+      }
+    },
+    {
+      "name": "request-match-contains-child-element",
+      "operation": {
+        "method": "REPORT",
+        "depth": "0",
+        "expected_prop_tag": "{DAV:}displayname",
+        "expected_match": "alice",
+        "request_body": "<D:principal-property-search xmlns:D=\"DAV:\"><D:property-search><D:prop><D:displayname/></D:prop><D:match><D:bad/>alice</D:match></D:property-search></D:principal-property-search>"
+      },
+      "response": {
+        "server_status": 207,
+        "error_kind": null,
+        "server_response_xml": "<D:multistatus xmlns:D=\"DAV:\"/>",
+        "returned_entries": []
+      }
+    },
+    {
+      "name": "malformed-207-silently-returns-empty",
+      "operation": {
+        "method": "REPORT",
+        "depth": "0",
+        "expected_prop_tag": "{DAV:}displayname",
+        "expected_match": "alice",
+        "request_body": "<D:principal-property-search xmlns:D=\"DAV:\"><D:property-search><D:prop><D:displayname/></D:prop><D:match>alice</D:match></D:property-search></D:principal-property-search>"
+      },
+      "response": {
+        "server_status": 207,
+        "error_kind": null,
+        "server_response_xml": "<broken",
+        "returned_entries": []
+      }
+    },
+    {
+      "name": "empty-207-invents-phantom-principal",
+      "operation": {
+        "method": "REPORT",
+        "depth": "0",
+        "expected_prop_tag": "{DAV:}displayname",
+        "expected_match": "nobody",
+        "request_body": "<D:principal-property-search xmlns:D=\"DAV:\"><D:property-search><D:prop><D:displayname/></D:prop><D:match>nobody</D:match></D:property-search></D:principal-property-search>"
+      },
+      "response": {
+        "server_status": 207,
+        "error_kind": null,
+        "server_response_xml": "<D:multistatus xmlns:D=\"DAV:\"/>",
+        "returned_entries": [
+          {"href": "/principals/ghost/", "ok_props": {}}
+        ]
+      }
+    }
+  ]
+}

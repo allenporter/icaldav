@@ -35,7 +35,8 @@ sections:
         summary: "Client processes direct 404 tombstone responses for removed members in sync-collection reports."
         status: "implemented"
         maturity: "production_grade"
-        details: "parse_sync_collection_page collects direct 404 tombstones (without propstat), rejecting relative, dot-segment, encoded-slash, query/fragment, scheme-relative, cross-origin, and out-of-collection hrefs; CalDavClient.sync_collection returns SyncCollectionPage and reconciles cross-page changes/deletions (last-wins); CalDavSyncManager._apply_sync_collection restricts deletions to the target collection, prunes absent cached entries on empty-token resyncs (RFC 6578 §3.4), and clears sync_token on delete failure so recovery removes ghosts."
+        invariants: ["I-SYNC-007"]
+        details: "parse_sync_collection_page collects direct 404 tombstones (without propstat), rejecting relative, dot-segment, encoded-slash, query/fragment, scheme-relative, cross-origin, and out-of-collection hrefs; CalDavClient.sync_collection returns SyncCollectionPage and reconciles cross-page changes/deletions (last-wins); CalDavSyncManager._apply_sync_collection restricts deletions to the target collection, prunes absent cached entries on empty-token resyncs (RFC 6578 §3.4), and clears sync_token on delete failure so recovery removes ghosts; verified by I-SYNC-007 compliance tests."
 
       - id: "REQ-6578-3.2-5"
         summary: "Client distinguishes DAV:valid-sync-token / DAV:supported-report errors from auth failures and falls back cleanly on unsupported sync-collection responses."
@@ -78,7 +79,8 @@ sections:
         summary: "Client must handle 507 Insufficient Storage truncation responses on the request-URI."
         status: "implemented"
         maturity: "production_grade"
-        details: "parse_sync_collection_page detects direct 507 collection responses (RFC 6578 §3.6) and CalDavClient.sync_collection(auto_paginate=True) follows truncated pages using str(resp.url) until 507 is absent, raising CalDavError if a truncated page omits or repeats sync_token."
+        invariants: ["I-SYNC-008"]
+        details: "parse_sync_collection_page detects direct 507 collection responses (RFC 6578 §3.6) and CalDavClient.sync_collection(auto_paginate=True) follows truncated pages using str(resp.url) until 507 is absent, raising CalDavError if a truncated page omits or repeats sync_token; verified by I-SYNC-008 compliance tests."
 
   - id: "3.7"
     title: "Limiting Results"

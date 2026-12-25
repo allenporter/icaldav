@@ -180,4 +180,5 @@ sections:
         summary: "Must provide high-level client library method for principal property search queries."
         status: "implemented"
         maturity: "production_grade"
-        details: "CalDavClient.principal_property_search executes REPORT and parses multistatus response; verified by compliance tests."
+        invariants: ["I-ACL-008"]
+        details: "CalDavClient.principal_property_search executes REPORT and parses multistatus response; verified by I-ACL-008 compliance tests."

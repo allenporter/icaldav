@@ -1,0 +1,311 @@
+{
+  "id": "I-SYNC-007",
+  "title": "Client Direct 404 Tombstone Parsing and Cache Removal Scoping",
+  "scope": "TRANSITION",
+  "authority": "MUST",
+  "citations": [
+    {
+      "rfc": 6578,
+      "section": "3.2",
+      "line_start": 376,
+      "line_end": 379,
+      "quote": "For members that have changed (i.e., are new or have had their mapped resource modified), the DAV:response MUST contain at least one DAV:propstat element and MUST NOT contain any DAV:status element."
+    },
+    {
+      "rfc": 6578,
+      "section": "3.2",
+      "line_start": 381,
+      "line_end": 383,
+      "quote": "For members that have been removed, the DAV:response MUST contain one DAV:status with a value set to '404 Not Found' and MUST NOT contain any DAV:propstat element."
+    },
+    {
+      "rfc": 6578,
+      "section": "3.4",
+      "line_start": 497,
+      "line_end": 501,
+      "quote": "When the DAV:sync-collection request contains an empty DAV:sync-token element, the server MUST return all member URLs of the collection (taking account of the DAV:sync-level XML element value as per Section 3.3, and optional truncation of the result set as per Section 3.6) and it MUST NOT return any removed member URLs."
+    }
+  ],
+  "statement": "When parsing a DAV:sync-collection 207 Multi-Status response, a client MUST treat only DAV:response elements with zero DAV:propstat elements, exactly one strict HTTP 404 DAV:status line, and safe rooted/traversal-free/same-origin member hrefs strictly beneath the target collection as removed tombstones; 404 DAV:propstat entries, mixed 200+404 propstats, malformed multi-status entries, and out-of-scope or unsafe hrefs MUST NOT be treated as deletions. As derived client cache-safety contracts (beyond verbatim RFC server rules; see audit_notes), the client deletes only in-scope removed members, prunes absent cached entries on empty-token full resyncs, and clears the stored sync token if deletion fails.",
+  "rationale": "Misclassifying missing-property 404 propstats or accepting unvalidated cross-origin/traversal tombstone hrefs causes silent data loss or cross-collection deletion, while retaining a stale sync token after delete failure leaves permanent ghost entries.",
+  "check": "sync_client_tombstone_handling",
+  "audit_notes": [
+    "RFC 6578 §3.4 mandates server behavior for empty-token initial sync; pruning absent local cache entries on an empty-token resync is a derived client cache-convergence corollary (Appendix B is non-normative).",
+    "Deleting entries on cache failure is non-atomic: clearing the stored sync token guarantees recovery on the next sync, but earlier mutations in the same batch are not rolled back.",
+    "Known follow-ups outside the current live baseline: rejecting non-HTTP/ status prefixes and non-3-digit codes (such as 'NOPE 404'), rejecting userinfo in tombstone hrefs, rejecting malformed/wrong-root 207 XML (so corrupt empty-token responses cannot prune cached entries), rejecting duplicate DAV:sync-token elements, handling duplicate hrefs on propstat responses, raising on empty/malformed collection_url, aligning nested descendant tombstone scoping between XML parsing and cache application, and rejecting hybrid 200-propstat plus direct-404 responses rather than treating them as changed."
+  ],
+  "positive_examples": [
+    {
+      "name": "parse-direct-404-relative-absolute-http10-and-changed",
+      "operation": {
+        "kind": "parse_page",
+        "collection_url": "https://example.com/work/",
+        "response_xml": "<D:multistatus xmlns:D=\"DAV:\"><D:response><D:href>/work/changed.ics</D:href><D:propstat><D:prop><D:getetag>\"e1\"</D:getetag></D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response><D:response><D:href>/work/del1.ics</D:href><D:status>HTTP/1.1 404 Not Found</D:status></D:response><D:response><D:href>https://example.com:443/work/del2.ics</D:href><D:status>HTTP/1.0 404</D:status></D:response><D:response><D:href>/work/sub/</D:href><D:status>HTTP/1.1 404 Not Found</D:status></D:response><D:sync-token>data:,2</D:sync-token></D:multistatus>"
+      },
+      "response": {
+        "changed_hrefs": ["/work/changed.ics"],
+        "deleted_hrefs": ["/work/del1.ics", "https://example.com:443/work/del2.ics", "/work/sub/"]
+      }
+    },
+    {
+      "name": "parse-ignores-404-propstat-and-keeps-mixed-200-404-as-changed",
+      "operation": {
+        "kind": "parse_page",
+        "collection_url": "/work/",
+        "response_xml": "<D:multistatus xmlns:D=\"DAV:\" xmlns:X=\"urn:ex\"><D:response><D:href>/work/missing-prop.ics</D:href><D:propstat><D:prop><D:getetag>\"e2\"</D:getetag></D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat><D:propstat><D:prop><X:note/></D:prop><D:status>HTTP/1.1 404 Not Found</D:status></D:propstat></D:response><D:response><D:href>/work/only-404-ps/</D:href><D:propstat><D:prop><D:getetag/></D:prop><D:status>HTTP/1.1 404 Not Found</D:status></D:propstat></D:response><D:sync-token>data:,3</D:sync-token></D:multistatus>"
+      },
+      "response": {
+        "changed_hrefs": ["/work/missing-prop.ics"],
+        "deleted_hrefs": []
+      }
+    },
+    {
+      "name": "parse-rejects-unsafe-and-out-of-scope-tombstone-hrefs",
+      "operation": {
+        "kind": "parse_page",
+        "collection_url": "https://example.com/work/",
+        "response_xml": "<D:multistatus xmlns:D=\"DAV:\"><D:response><D:href>del.ics</D:href><D:status>HTTP/1.1 404 Not Found</D:status></D:response><D:response><D:href>/work/../other/a.ics</D:href><D:status>HTTP/1.1 404 Not Found</D:status></D:response><D:response><D:href>/work/a%2Fb.ics</D:href><D:status>HTTP/1.1 404 Not Found</D:status></D:response><D:response><D:href>/work/a.ics?x=1</D:href><D:status>HTTP/1.1 404 Not Found</D:status></D:response><D:response><D:href>/work/a.ics#f</D:href><D:status>HTTP/1.1 404 Not Found</D:status></D:response><D:response><D:href>//example.com/work/a.ics</D:href><D:status>HTTP/1.1 404 Not Found</D:status></D:response><D:response><D:href>https://evil.example/work/a.ics</D:href><D:status>HTTP/1.1 404 Not Found</D:status></D:response><D:response><D:href>https://evil:pw@example.com/work/a.ics</D:href><D:status>HTTP/1.1 404 Not Found</D:status></D:response><D:response><D:href>/work/</D:href><D:status>HTTP/1.1 404 Not Found</D:status></D:response><D:response><D:href>/work2/a.ics</D:href><D:status>HTTP/1.1 404 Not Found</D:status></D:response><D:response><D:href>/work/bad-status.ics</D:href><D:status>NOPE 404</D:status></D:response></D:multistatus>"
+      },
+      "response": {
+        "changed_hrefs": [],
+        "deleted_hrefs": []
+      }
+    },
+    {
+      "name": "parse-multi-href-direct-404-response",
+      "operation": {
+        "kind": "parse_page",
+        "collection_url": "/work/",
+        "response_xml": "<D:multistatus xmlns:D=\"DAV:\"><D:response><D:href>/work/a.ics</D:href><D:href>/work/b.ics</D:href><D:status>HTTP/1.1 404 Not Found</D:status></D:response></D:multistatus>"
+      },
+      "response": {
+        "changed_hrefs": [],
+        "deleted_hrefs": ["/work/a.ics", "/work/b.ics"]
+      }
+    },
+    {
+      "name": "apply-incremental-deletes-in-scope-and-ignores-foreign",
+      "before": {
+        "cached_hrefs": ["/work/keep.ics", "/work/del.ics", "/other/safe.ics"],
+        "sync_token": "data:,1"
+      },
+      "operation": {
+        "kind": "apply_sync",
+        "stored_token": "data:,1",
+        "collection_path": "/work/",
+        "changed_hrefs": ["/work/new.ics"],
+        "deleted_hrefs": ["/work/del.ics", "/other/safe.ics"],
+        "new_sync_token": "data:,2",
+        "fail_on_delete": false
+      },
+      "after": {
+        "cached_hrefs": ["/work/keep.ics", "/work/new.ics", "/other/safe.ics"],
+        "sync_token": "data:,2",
+        "raised": false
+      }
+    },
+    {
+      "name": "apply-empty-token-resync-prunes-absent-entries",
+      "before": {
+        "cached_hrefs": ["/work/live.ics", "/work/ghost.ics"],
+        "sync_token": null
+      },
+      "operation": {
+        "kind": "apply_sync",
+        "stored_token": "",
+        "collection_path": "/work/",
+        "changed_hrefs": ["/work/live.ics", "/work/new.ics"],
+        "deleted_hrefs": [],
+        "new_sync_token": "data:,5",
+        "fail_on_delete": false
+      },
+      "after": {
+        "cached_hrefs": ["/work/live.ics", "/work/new.ics"],
+        "sync_token": "data:,5",
+        "raised": false
+      }
+    },
+    {
+      "name": "apply-delete-failure-clears-sync-token",
+      "before": {
+        "cached_hrefs": ["/work/del.ics"],
+        "sync_token": "data:,1"
+      },
+      "operation": {
+        "kind": "apply_sync",
+        "stored_token": "data:,1",
+        "collection_path": "/work/",
+        "changed_hrefs": [],
+        "deleted_hrefs": ["/work/del.ics"],
+        "new_sync_token": "data:,2",
+        "fail_on_delete": true
+      },
+      "after": {
+        "cached_hrefs": ["/work/del.ics"],
+        "sync_token": null,
+        "raised": true
+      }
+    }
+  ],
+  "negative_examples": [
+    {
+      "name": "parse-treats-404-propstat-as-deletion",
+      "operation": {
+        "kind": "parse_page",
+        "collection_url": "/work/",
+        "response_xml": "<D:multistatus xmlns:D=\"DAV:\"><D:response><D:href>/work/a.ics</D:href><D:propstat><D:prop><D:getetag/></D:prop><D:status>HTTP/1.1 404 Not Found</D:status></D:propstat></D:response></D:multistatus>"
+      },
+      "response": {
+        "changed_hrefs": [],
+        "deleted_hrefs": ["/work/a.ics"]
+      }
+    },
+    {
+      "name": "parse-treats-mixed-200-404-propstat-as-deletion",
+      "operation": {
+        "kind": "parse_page",
+        "collection_url": "/work/",
+        "response_xml": "<D:multistatus xmlns:D=\"DAV:\"><D:response><D:href>/work/a.ics</D:href><D:propstat><D:prop><D:getetag>\"e1\"</D:getetag></D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat><D:propstat><D:prop><D:displayname/></D:prop><D:status>HTTP/1.1 404 Not Found</D:status></D:propstat></D:response></D:multistatus>"
+      },
+      "response": {
+        "changed_hrefs": [],
+        "deleted_hrefs": ["/work/a.ics"]
+      }
+    },
+    {
+      "name": "parse-treats-hybrid-200-propstat-plus-direct-404-as-changed",
+      "operation": {
+        "kind": "parse_page",
+        "collection_url": "/work/",
+        "response_xml": "<D:multistatus xmlns:D=\"DAV:\"><D:response><D:href>/work/a.ics</D:href><D:propstat><D:prop><D:getetag>\"e1\"</D:getetag></D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat><D:status>HTTP/1.1 404 Not Found</D:status></D:response></D:multistatus>"
+      },
+      "response": {
+        "changed_hrefs": ["/work/a.ics"],
+        "deleted_hrefs": []
+      }
+    },
+    {
+      "name": "parse-accepts-dot-segment-traversal-tombstone",
+      "operation": {
+        "kind": "parse_page",
+        "collection_url": "/work/",
+        "response_xml": "<D:multistatus xmlns:D=\"DAV:\"><D:response><D:href>/work/../other/a.ics</D:href><D:status>HTTP/1.1 404 Not Found</D:status></D:response></D:multistatus>"
+      },
+      "response": {
+        "changed_hrefs": [],
+        "deleted_hrefs": ["/work/../other/a.ics"]
+      }
+    },
+    {
+      "name": "parse-accepts-userinfo-tombstone",
+      "operation": {
+        "kind": "parse_page",
+        "collection_url": "https://example.com/work/",
+        "response_xml": "<D:multistatus xmlns:D=\"DAV:\"><D:response><D:href>https://evil:pw@example.com/work/a.ics</D:href><D:status>HTTP/1.1 404 Not Found</D:status></D:response></D:multistatus>"
+      },
+      "response": {
+        "changed_hrefs": [],
+        "deleted_hrefs": ["https://evil:pw@example.com/work/a.ics"]
+      }
+    },
+    {
+      "name": "parse-accepts-nope-404-status",
+      "operation": {
+        "kind": "parse_page",
+        "collection_url": "/work/",
+        "response_xml": "<D:multistatus xmlns:D=\"DAV:\"><D:response><D:href>/work/a.ics</D:href><D:status>NOPE 404</D:status></D:response></D:multistatus>"
+      },
+      "response": {
+        "changed_hrefs": [],
+        "deleted_hrefs": ["/work/a.ics"]
+      }
+    },
+    {
+      "name": "parse-accepts-sibling-prefix-tombstone",
+      "operation": {
+        "kind": "parse_page",
+        "collection_url": "/work/",
+        "response_xml": "<D:multistatus xmlns:D=\"DAV:\"><D:response><D:href>/work2/a.ics</D:href><D:status>HTTP/1.1 404 Not Found</D:status></D:response></D:multistatus>"
+      },
+      "response": {
+        "changed_hrefs": [],
+        "deleted_hrefs": ["/work2/a.ics"]
+      }
+    },
+    {
+      "name": "parse-drops-valid-direct-404-tombstone",
+      "operation": {
+        "kind": "parse_page",
+        "collection_url": "/work/",
+        "response_xml": "<D:multistatus xmlns:D=\"DAV:\"><D:response><D:href>/work/del.ics</D:href><D:status>HTTP/1.1 404 Not Found</D:status></D:response></D:multistatus>"
+      },
+      "response": {
+        "changed_hrefs": [],
+        "deleted_hrefs": []
+      }
+    },
+    {
+      "name": "apply-deletes-out-of-collection-entry",
+      "before": {
+        "cached_hrefs": ["/work/keep.ics", "/other/safe.ics"],
+        "sync_token": "data:,1"
+      },
+      "operation": {
+        "kind": "apply_sync",
+        "stored_token": "data:,1",
+        "collection_path": "/work/",
+        "changed_hrefs": [],
+        "deleted_hrefs": ["/other/safe.ics"],
+        "new_sync_token": "data:,2",
+        "fail_on_delete": false
+      },
+      "after": {
+        "cached_hrefs": ["/work/keep.ics"],
+        "sync_token": "data:,2",
+        "raised": false
+      }
+    },
+    {
+      "name": "apply-empty-token-leaves-stale-ghost",
+      "before": {
+        "cached_hrefs": ["/work/live.ics", "/work/ghost.ics"],
+        "sync_token": null
+      },
+      "operation": {
+        "kind": "apply_sync",
+        "stored_token": "",
+        "collection_path": "/work/",
+        "changed_hrefs": ["/work/live.ics"],
+        "deleted_hrefs": [],
+        "new_sync_token": "data:,2",
+        "fail_on_delete": false
+      },
+      "after": {
+        "cached_hrefs": ["/work/live.ics", "/work/ghost.ics"],
+        "sync_token": "data:,2",
+        "raised": false
+      }
+    },
+    {
+      "name": "apply-delete-failure-retains-stale-token",
+      "before": {
+        "cached_hrefs": ["/work/del.ics"],
+        "sync_token": "data:,1"
+      },
+      "operation": {
+        "kind": "apply_sync",
+        "stored_token": "data:,1",
+        "collection_path": "/work/",
+        "changed_hrefs": [],
+        "deleted_hrefs": ["/work/del.ics"],
+        "new_sync_token": "data:,2",
+        "fail_on_delete": true
+      },
+      "after": {
+        "cached_hrefs": ["/work/del.ics"],
+        "sync_token": "data:,1",
+        "raised": true
+      }
+    }
+  ]
+}
