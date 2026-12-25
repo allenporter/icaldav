@@ -1,0 +1,166 @@
+{
+  "id": "I-CALPROP-005",
+  "title": "CALDAV:max-resource-size Advertisement, Protection, Allprop Exclusion, and Write Enforcement",
+  "scope": "COLLECTION",
+  "authority": "MUST",
+  "citations": [
+    {
+      "rfc": 4791,
+      "section": "5.2.5",
+      "line_start": 875,
+      "line_end": 886,
+      "quote": "Conformance:  This property MAY be defined on any calendar collection.  If defined, it MUST be protected and SHOULD NOT be returned by a PROPFIND DAV:allprop request (as defined in Section 12.14.1 of [RFC2518]).\n\nDescription:  The CALDAV:max-resource-size is used to specify a numeric value that represents the maximum size in octets that the server is willing to accept when a calendar object resource is stored in a calendar collection.  Any attempt to store a calendar object resource exceeding this size MUST result in an error, with the CALDAV:max-resource-size precondition (Section 5.3.2.1) being violated."
+    },
+    {
+      "rfc": 4791,
+      "section": "5.3.2.1",
+      "line_start": 1502,
+      "line_end": 1506,
+      "quote": "(CALDAV:max-resource-size): The resource submitted in the PUT request, or targeted by a COPY or MOVE request, MUST have an octet size less than or equal to the value of the CALDAV:max-resource- size property value (Section 5.2.5) on the calendar collection where the resource will be stored;"
+    }
+  ],
+  "statement": "CALDAV:max-resource-size (RFC 4791 §5.2.5, §5.3.2.1) MUST expose a positive integer octet limit only on calendar collections, MUST follow CalPropAllpropMode on bare DAV:allprop vs explicit/allprop+include retrieval, MUST reject PROPPATCH mutations with 403 <DAV:cannot-modify-protected-property/>, and MUST enforce the octet limit with <CALDAV:max-resource-size/> on PUT, COPY, and MOVE.",
+  "rationale": "Clients use CALDAV:max-resource-size to avoid uploading oversized calendar objects, and servers must consistently protect the property and enforce the advertised limit across all write methods.",
+  "check": "calprop_max_resource_size",
+  "positive_examples": [
+    {
+      "name": "max-resource-size-positive-int-on-calendar",
+      "operation": {
+        "kind": "max_resource_size_prop",
+        "is_calendar": true,
+        "expected_size": 102400
+      },
+      "response": {
+        "status": 207,
+        "prop_status": 200,
+        "raw_value": "102400"
+      }
+    },
+    {
+      "name": "max-resource-size-404-on-leaf-resource",
+      "operation": {"kind": "max_resource_size_prop", "is_calendar": false},
+      "response": {"status": 207, "prop_status": 404}
+    },
+    {
+      "name": "protected-max-resource-size-proppatch-rejected-403",
+      "operation": {
+        "kind": "protected_property_rejection",
+        "property_tag": "{urn:ietf:params:xml:ns:caldav}max-resource-size"
+      },
+      "response": {
+        "status": 207,
+        "prop_status": 403,
+        "error_conditions": ["{DAV:}cannot-modify-protected-property"]
+      },
+      "after": {"unchanged": true}
+    },
+    {
+      "name": "allprop-excludes-max-resource-size-under-exclude-mode",
+      "policy_modes": {"calprop_allprop_mode": "EXCLUDE"},
+      "operation": {
+        "kind": "allprop_exclusion",
+        "bare_allprop": true,
+        "calprops": ["{urn:ietf:params:xml:ns:caldav}max-resource-size"]
+      },
+      "response": {
+        "status": 207,
+        "returned_200_tags": ["{DAV:}resourcetype", "{DAV:}displayname"]
+      }
+    },
+    {
+      "name": "allprop-may-include-max-resource-size-under-may-include-mode",
+      "policy_modes": {"calprop_allprop_mode": "MAY_INCLUDE"},
+      "operation": {
+        "kind": "allprop_exclusion",
+        "bare_allprop": true,
+        "calprops": ["{urn:ietf:params:xml:ns:caldav}max-resource-size"]
+      },
+      "response": {
+        "status": 207,
+        "returned_200_tags": [
+          "{DAV:}resourcetype",
+          "{urn:ietf:params:xml:ns:caldav}max-resource-size"
+        ]
+      }
+    },
+    {
+      "name": "allprop-with-include-returns-max-resource-size",
+      "policy_modes": {"calprop_allprop_mode": "EXCLUDE"},
+      "operation": {
+        "kind": "allprop_exclusion",
+        "bare_allprop": false,
+        "calprops": ["{urn:ietf:params:xml:ns:caldav}max-resource-size"]
+      },
+      "response": {
+        "status": 207,
+        "returned_200_tags": [
+          "{DAV:}resourcetype",
+          "{urn:ietf:params:xml:ns:caldav}max-resource-size"
+        ]
+      }
+    },
+    {
+      "name": "write-precondition-allows-within-size-put",
+      "operation": {"kind": "write_precondition", "method": "PUT", "should_succeed": true},
+      "response": {"status": 201}
+    },
+    {
+      "name": "write-precondition-rejects-oversized-move",
+      "operation": {
+        "kind": "write_precondition",
+        "method": "MOVE",
+        "should_succeed": false,
+        "expected_precondition": "{urn:ietf:params:xml:ns:caldav}max-resource-size"
+      },
+      "response": {
+        "status": 403,
+        "error_conditions": ["{urn:ietf:params:xml:ns:caldav}max-resource-size"]
+      },
+      "after": {"dest_exists": false}
+    }
+  ],
+  "negative_examples": [
+    {
+      "name": "protected-max-resource-size-proppatch-allows-overwrite-200",
+      "operation": {
+        "kind": "protected_property_rejection",
+        "property_tag": "{urn:ietf:params:xml:ns:caldav}max-resource-size"
+      },
+      "response": {
+        "status": 207,
+        "prop_status": 200,
+        "error_conditions": []
+      },
+      "after": {"unchanged": false}
+    },
+    {
+      "name": "max-resource-size-non-positive-or-non-numeric",
+      "operation": {"kind": "max_resource_size_prop", "is_calendar": true},
+      "response": {"status": 207, "prop_status": 200, "raw_value": "0"}
+    },
+    {
+      "name": "allprop-with-include-omits-requested-max-resource-size",
+      "policy_modes": {"calprop_allprop_mode": "EXCLUDE"},
+      "operation": {
+        "kind": "allprop_exclusion",
+        "bare_allprop": false,
+        "calprops": ["{urn:ietf:params:xml:ns:caldav}max-resource-size"]
+      },
+      "response": {
+        "status": 207,
+        "returned_200_tags": ["{DAV:}resourcetype"]
+      }
+    },
+    {
+      "name": "write-precondition-403-missing-max-resource-size-error-tag",
+      "operation": {
+        "kind": "write_precondition",
+        "method": "PUT",
+        "should_succeed": false,
+        "expected_precondition": "{urn:ietf:params:xml:ns:caldav}max-resource-size"
+      },
+      "response": {"status": 403, "error_conditions": []},
+      "after": {"dest_exists": false}
+    }
+  ]
+}

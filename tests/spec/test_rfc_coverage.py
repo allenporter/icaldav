@@ -65,7 +65,6 @@ LEGACY_HIGH_FANOUT_INVARIANTS: Mapping[str, int] = {
     "I-ACL-010": 5,
     "I-ACL-011": 5,
     "I-ACL-012": 7,
-    "I-CALPROP-001": 8,
     "I-FREEBUSY-001": 6,
     "I-MKCOL-001": 6,
     "I-PROPFIND-001": 5,

@@ -1,0 +1,155 @@
+{
+  "id": "I-CALPROP-004",
+  "title": "CALDAV:calendar-timezone Validation, Floating/DATE Query Resolution, and Allprop Exclusion",
+  "scope": "COLLECTION",
+  "authority": "MUST",
+  "citations": [
+    {
+      "rfc": 4791,
+      "section": "5.2.2",
+      "line_start": 698,
+      "line_end": 708,
+      "quote": "Conformance:  This property SHOULD be defined on all calendar collections.  If defined, it SHOULD NOT be returned by a PROPFIND DAV:allprop request (as defined in Section 12.14.1 of [RFC2518]).\n\nDescription:  The CALDAV:calendar-timezone property is used to specify the time zone the server should rely on to resolve \"date\" values and \"date with local time\" values (i.e., floating time) to \"date with UTC time\" values.  The server will require this information to determine if a calendar component scheduled with \"date\" values or \"date with local time\" values overlaps a CALDAV: time-range specified in a CALDAV:calendar-query REPORT."
+    },
+    {
+      "rfc": 4791,
+      "section": "5.2.10",
+      "line_start": 1101,
+      "line_end": 1103,
+      "quote": "(CALDAV:valid-calendar-data): The time zone specified in CALDAV: calendar-timezone property MUST be a valid iCalendar object containing a single valid VTIMEZONE component."
+    }
+  ],
+  "statement": "CALDAV:calendar-timezone (RFC 4791 §5.2.2, §5.2.10) MUST validate that written values contain a single valid VTIMEZONE component (rejecting invalid payloads with CALDAV:valid-calendar-data without persisting them), MUST resolve floating and DATE values in calendar-query time-range filters, MUST follow CalPropAllpropMode on bare DAV:allprop vs explicit/allprop+include retrieval, and MUST reject PROPPATCH on non-calendar resources with 403 <DAV:cannot-modify-protected-property/>.",
+  "rationale": "Clients depend on collection-level VTIMEZONE validation and floating/DATE query resolution to avoid silent timezone drift or malformed calendar-timezone persistence.",
+  "check": "calprop_calendar_timezone",
+  "positive_examples": [
+    {
+      "name": "timezone-write-valid-single-vtimezone",
+      "operation": {
+        "kind": "timezone_write",
+        "valid": true,
+        "expected_tzid": "America/New_York"
+      },
+      "response": {
+        "status": 207,
+        "prop_status": 200,
+        "returned_tzid": "America/New_York",
+        "vtimezone_count": 1
+      }
+    },
+    {
+      "name": "timezone-write-invalid-rejects-with-valid-calendar-data",
+      "operation": {"kind": "timezone_write", "valid": false},
+      "response": {
+        "status": 207,
+        "prop_status": 403,
+        "error_conditions": ["{urn:ietf:params:xml:ns:caldav}valid-calendar-data"]
+      },
+      "after": {"persisted": false}
+    },
+    {
+      "name": "timezone-query-resolves-floating-and-date-values",
+      "operation": {
+        "kind": "timezone_query_resolution",
+        "expected_matched_hrefs": ["/cal/floating-in.ics", "/cal/allday-in.ics"],
+        "expected_excluded_hrefs": ["/cal/floating-out.ics"]
+      },
+      "response": {
+        "status": 207,
+        "matched_hrefs": ["/cal/floating-in.ics", "/cal/allday-in.ics"]
+      }
+    },
+    {
+      "name": "allprop-excludes-timezone-under-exclude-mode",
+      "policy_modes": {"calprop_allprop_mode": "EXCLUDE"},
+      "operation": {
+        "kind": "allprop_exclusion",
+        "bare_allprop": true,
+        "calprops": ["{urn:ietf:params:xml:ns:caldav}calendar-timezone"]
+      },
+      "response": {
+        "status": 207,
+        "returned_200_tags": ["{DAV:}resourcetype", "{DAV:}displayname"]
+      }
+    },
+    {
+      "name": "allprop-with-include-returns-timezone",
+      "policy_modes": {"calprop_allprop_mode": "EXCLUDE"},
+      "operation": {
+        "kind": "allprop_exclusion",
+        "bare_allprop": false,
+        "calprops": ["{urn:ietf:params:xml:ns:caldav}calendar-timezone"]
+      },
+      "response": {
+        "status": 207,
+        "returned_200_tags": [
+          "{DAV:}resourcetype",
+          "{urn:ietf:params:xml:ns:caldav}calendar-timezone"
+        ]
+      }
+    },
+    {
+      "name": "non-calendar-timezone-proppatch-rejected-403",
+      "operation": {
+        "kind": "protected_property_rejection",
+        "property_tag": "{urn:ietf:params:xml:ns:caldav}calendar-timezone"
+      },
+      "response": {
+        "status": 207,
+        "prop_status": 403,
+        "error_conditions": ["{DAV:}cannot-modify-protected-property"]
+      },
+      "after": {"unchanged": true}
+    }
+  ],
+  "negative_examples": [
+    {
+      "name": "timezone-write-invalid-missing-valid-calendar-data-tag",
+      "operation": {"kind": "timezone_write", "valid": false},
+      "response": {
+        "status": 207,
+        "prop_status": 403,
+        "error_conditions": []
+      },
+      "after": {"persisted": false}
+    },
+    {
+      "name": "timezone-write-invalid-persists-despite-403",
+      "operation": {"kind": "timezone_write", "valid": false},
+      "response": {
+        "status": 207,
+        "prop_status": 403,
+        "error_conditions": ["{urn:ietf:params:xml:ns:caldav}valid-calendar-data"]
+      },
+      "after": {"persisted": true}
+    },
+    {
+      "name": "timezone-query-ignores-collection-timezone-for-floating-event",
+      "operation": {
+        "kind": "timezone_query_resolution",
+        "expected_matched_hrefs": ["/cal/floating-in.ics"],
+        "expected_excluded_hrefs": ["/cal/floating-out.ics"]
+      },
+      "response": {
+        "status": 207,
+        "matched_hrefs": ["/cal/floating-out.ics"]
+      }
+    },
+    {
+      "name": "allprop-leaks-timezone-under-exclude-mode",
+      "policy_modes": {"calprop_allprop_mode": "EXCLUDE"},
+      "operation": {
+        "kind": "allprop_exclusion",
+        "bare_allprop": true,
+        "calprops": ["{urn:ietf:params:xml:ns:caldav}calendar-timezone"]
+      },
+      "response": {
+        "status": 207,
+        "returned_200_tags": [
+          "{DAV:}resourcetype",
+          "{urn:ietf:params:xml:ns:caldav}calendar-timezone"
+        ]
+      }
+    }
+  ]
+}

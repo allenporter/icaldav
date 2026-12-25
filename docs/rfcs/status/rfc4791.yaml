@@ -79,7 +79,7 @@ sections:
         summary: "Must support VTIMEZONE component definition on calendar collections."
         status: "implemented"
         maturity: "production_grade"
-        invariants: ["I-CALPROP-001"]
+        invariants: ["I-CALPROP-004"]
         details: "Validated single-VTIMEZONE VCALENDAR storage via MKCALENDAR/PROPPATCH (with 403 <C:valid-calendar-data/> per §5.2.10), returned on explicit PROPFIND, and used as default timezone for floating/DATE calendar-query time-range resolution."
 
   - id: "5.2.3"
@@ -109,7 +109,7 @@ sections:
         summary: "Must advertise CALDAV:max-resource-size property."
         status: "implemented"
         maturity: "production_grade"
-        invariants: ["I-CALPROP-001"]
+        invariants: ["I-CALPROP-005"]
         details: "Advertises configurable CALDAV:max-resource-size (default 10 MiB, excluded from DAV:allprop) and enforces 403 <C:max-resource-size/> precondition on PUT/COPY/MOVE; verified by compliance tests."
 
   - id: "5.2.6"

@@ -1,4 +1,4 @@
-"""Live wire compliance suite for `I-CALPROP-001` and `I-CALPROP-002` (RFC 4791 §5.2)."""
+"""Live wire compliance suite for `I-CALPROP-001` .. `I-CALPROP-005` (RFC 4791 §5.2)."""
 
 from __future__ import annotations
 
@@ -239,7 +239,7 @@ async def test_i_calprop_001_description_mkcalendar_proppatch_xml_lang_and_remov
     elem = ET.fromstring(prop_xml)
     assert (
         evaluate_raw(
-            "calprop_collection_properties",
+            "calprop_calendar_description",
             policy=ICALDAV_SERVER_POLICY,
             operation={
                 "kind": "description_roundtrip",
@@ -271,7 +271,7 @@ async def test_i_calprop_001_description_mkcalendar_proppatch_xml_lang_and_remov
     p_status, _, p_errs = _prop_info(_single_entry(patch_resp.body), _DESC_TAG)
     assert (
         evaluate_raw(
-            "calprop_collection_properties",
+            "calprop_calendar_description",
             policy=ICALDAV_SERVER_POLICY,
             operation={"kind": "description_proppatch", "action": "set"},
             response={
@@ -288,7 +288,7 @@ async def test_i_calprop_001_description_mkcalendar_proppatch_xml_lang_and_remov
     elem = ET.fromstring(prop_xml)
     assert (
         evaluate_raw(
-            "calprop_collection_properties",
+            "calprop_calendar_description",
             policy=ICALDAV_SERVER_POLICY,
             operation={
                 "kind": "description_roundtrip",
@@ -319,7 +319,7 @@ async def test_i_calprop_001_description_mkcalendar_proppatch_xml_lang_and_remov
     rm_status, _, rm_errs = _prop_info(_single_entry(rm_resp.body), _DESC_TAG)
     assert (
         evaluate_raw(
-            "calprop_collection_properties",
+            "calprop_calendar_description",
             policy=ICALDAV_SERVER_POLICY,
             operation={"kind": "description_proppatch", "action": "remove"},
             response={
@@ -335,7 +335,7 @@ async def test_i_calprop_001_description_mkcalendar_proppatch_xml_lang_and_remov
     prop_status, _, _ = _prop_info(entry, _DESC_TAG)
     assert (
         evaluate_raw(
-            "calprop_collection_properties",
+            "calprop_calendar_description",
             policy=ICALDAV_SERVER_POLICY,
             operation={"kind": "description_roundtrip", "removed": True},
             response={"status": status, "prop_status": prop_status},
@@ -344,7 +344,7 @@ async def test_i_calprop_001_description_mkcalendar_proppatch_xml_lang_and_remov
     )
 
 
-@pytest.mark.spec_invariant("I-CALPROP-001")
+@pytest.mark.spec_invariant("I-CALPROP-004")
 @pytest.mark.parametrize(
     "bad_tz_inner_xml",
     [
@@ -361,11 +361,11 @@ async def test_i_calprop_001_description_mkcalendar_proppatch_xml_lang_and_remov
         "<X:nested xmlns:X='urn:example'/>",
     ],
 )
-async def test_i_calprop_001_timezone_invalid_proppatch_and_mkcalendar_rejected(
+async def test_i_calprop_004_timezone_invalid_proppatch_and_mkcalendar_rejected(
     bridge: CalDavWireBridge,
     bad_tz_inner_xml: str,
 ) -> None:
-    """I-CALPROP-001: RFC 4791 §5.2.10 rejects invalid calendar-timezone with 403 valid-calendar-data."""
+    """I-CALPROP-004: RFC 4791 §5.2.10 rejects invalid calendar-timezone with 403 valid-calendar-data."""
     assert (await bridge.request("MKCALENDAR", "/cal/")).status == 201
     patch = (
         '<?xml version="1.0" encoding="utf-8"?>'
@@ -380,7 +380,7 @@ async def test_i_calprop_001_timezone_invalid_proppatch_and_mkcalendar_rejected(
     after_status, _, _ = _prop_info(after_entry, _TZ_TAG)
     assert (
         evaluate_raw(
-            "calprop_collection_properties",
+            "calprop_calendar_timezone",
             policy=ICALDAV_SERVER_POLICY,
             operation={"kind": "timezone_write", "valid": False},
             response={
@@ -410,7 +410,7 @@ async def test_i_calprop_001_timezone_invalid_proppatch_and_mkcalendar_rejected(
     root_hrefs = {e.href for e in parse_multistatus_verbatim(root_pf.body).entries}
     assert (
         evaluate_raw(
-            "calprop_collection_properties",
+            "calprop_calendar_timezone",
             policy=ICALDAV_SERVER_POLICY,
             operation={"kind": "timezone_write", "valid": False},
             response={
@@ -424,11 +424,11 @@ async def test_i_calprop_001_timezone_invalid_proppatch_and_mkcalendar_rejected(
     )
 
 
-@pytest.mark.spec_invariant("I-CALPROP-001")
-async def test_i_calprop_001_timezone_roundtrip_and_floating_date_query_resolution(
+@pytest.mark.spec_invariant("I-CALPROP-004")
+async def test_i_calprop_004_timezone_roundtrip_and_floating_date_query_resolution(
     bridge: CalDavWireBridge,
 ) -> None:
-    """I-CALPROP-001: CALDAV:calendar-timezone persists and resolves floating/DATE calendar-query."""
+    """I-CALPROP-004: CALDAV:calendar-timezone persists and resolves floating/DATE calendar-query."""
     assert (await bridge.request("MKCALENDAR", "/tzcal/")).status == 201
     patch = (
         '<?xml version="1.0" encoding="utf-8"?>'
@@ -446,7 +446,7 @@ async def test_i_calprop_001_timezone_roundtrip_and_floating_date_query_resoluti
     tzid, vtz_count = _parse_vtimezone_info(ET.fromstring(pf_xml).text or "")
     assert (
         evaluate_raw(
-            "calprop_collection_properties",
+            "calprop_calendar_timezone",
             policy=ICALDAV_SERVER_POLICY,
             operation={
                 "kind": "timezone_write",
@@ -512,7 +512,7 @@ async def test_i_calprop_001_timezone_roundtrip_and_floating_date_query_resoluti
     ]
     assert (
         evaluate_raw(
-            "calprop_collection_properties",
+            "calprop_calendar_timezone",
             policy=ICALDAV_SERVER_POLICY,
             operation={
                 "kind": "timezone_query_resolution",
@@ -528,11 +528,11 @@ async def test_i_calprop_001_timezone_roundtrip_and_floating_date_query_resoluti
     )
 
 
-@pytest.mark.spec_invariant("I-CALPROP-001")
-async def test_i_calprop_001_allprop_exclusion_and_include(
+@pytest.mark.spec_invariant("I-CALPROP-001", "I-CALPROP-004", "I-CALPROP-005")
+async def test_i_calprop_allprop_exclusion_and_include(
     bridge: CalDavWireBridge,
 ) -> None:
-    """I-CALPROP-001: bare DAV:allprop omits description/timezone/max-resource-size; include returns them."""
+    """I-CALPROP-001/004/005: bare DAV:allprop omits description/timezone/max-resource-size; include returns them."""
     mk_body = (
         '<?xml version="1.0" encoding="utf-8"?>'
         f'<C:mkcalendar xmlns:D="DAV:" xmlns:C="{_CALDAV_NS}">'
@@ -545,7 +545,6 @@ async def test_i_calprop_001_allprop_exclusion_and_include(
         await bridge.request("MKCALENDAR", "/cal/", headers=XML_HEADERS, body=mk_body)
     ).status == 201
 
-    allprop_tags = [_DESC_TAG, _TZ_TAG, _MAX_SIZE_TAG]
     bare_allprop = (
         b'<?xml version="1.0" encoding="utf-8"?>'
         b'<D:propfind xmlns:D="DAV:"><D:allprop/></D:propfind>'
@@ -554,19 +553,44 @@ async def test_i_calprop_001_allprop_exclusion_and_include(
         resp = await bridge.request(
             "PROPFIND", "/cal/", headers={"Depth": "0", **XML_HEADERS}, body=req_body
         )
+        returned_tags = _prop_200_tags(_single_entry(resp.body))
+        bare_resp = {"status": resp.status, "returned_200_tags": returned_tags}
         assert (
             evaluate_raw(
-                "calprop_collection_properties",
+                "calprop_calendar_description",
                 policy=ICALDAV_SERVER_POLICY,
                 operation={
                     "kind": "allprop_exclusion",
                     "bare_allprop": True,
-                    "calprops": allprop_tags,
+                    "calprops": [_DESC_TAG],
                 },
-                response={
-                    "status": resp.status,
-                    "returned_200_tags": _prop_200_tags(_single_entry(resp.body)),
+                response=bare_resp,
+            )
+            == []
+        )
+        assert (
+            evaluate_raw(
+                "calprop_calendar_timezone",
+                policy=ICALDAV_SERVER_POLICY,
+                operation={
+                    "kind": "allprop_exclusion",
+                    "bare_allprop": True,
+                    "calprops": [_TZ_TAG],
                 },
+                response=bare_resp,
+            )
+            == []
+        )
+        assert (
+            evaluate_raw(
+                "calprop_max_resource_size",
+                policy=ICALDAV_SERVER_POLICY,
+                operation={
+                    "kind": "allprop_exclusion",
+                    "bare_allprop": True,
+                    "calprops": [_MAX_SIZE_TAG],
+                },
+                response=bare_resp,
             )
             == []
         )
@@ -581,29 +605,54 @@ async def test_i_calprop_001_allprop_exclusion_and_include(
     inc_resp = await bridge.request(
         "PROPFIND", "/cal/", headers={"Depth": "0", **XML_HEADERS}, body=include_body
     )
+    inc_tags = _prop_200_tags(_single_entry(inc_resp.body))
+    inc_payload = {"status": inc_resp.status, "returned_200_tags": inc_tags}
     assert (
         evaluate_raw(
-            "calprop_collection_properties",
+            "calprop_calendar_description",
             policy=ICALDAV_SERVER_POLICY,
             operation={
                 "kind": "allprop_exclusion",
                 "bare_allprop": False,
-                "calprops": allprop_tags,
+                "calprops": [_DESC_TAG],
             },
-            response={
-                "status": inc_resp.status,
-                "returned_200_tags": _prop_200_tags(_single_entry(inc_resp.body)),
+            response=inc_payload,
+        )
+        == []
+    )
+    assert (
+        evaluate_raw(
+            "calprop_calendar_timezone",
+            policy=ICALDAV_SERVER_POLICY,
+            operation={
+                "kind": "allprop_exclusion",
+                "bare_allprop": False,
+                "calprops": [_TZ_TAG],
             },
+            response=inc_payload,
+        )
+        == []
+    )
+    assert (
+        evaluate_raw(
+            "calprop_max_resource_size",
+            policy=ICALDAV_SERVER_POLICY,
+            operation={
+                "kind": "allprop_exclusion",
+                "bare_allprop": False,
+                "calprops": [_MAX_SIZE_TAG],
+            },
+            response=inc_payload,
         )
         == []
     )
 
 
-@pytest.mark.spec_invariant("I-CALPROP-001")
-async def test_i_calprop_001_max_resource_size_advertisement_protection_and_put_copy_move(
+@pytest.mark.spec_invariant("I-CALPROP-005")
+async def test_i_calprop_005_max_resource_size_advertisement_protection_and_put_copy_move(
     small_limit_bridge: CalDavWireBridge,
 ) -> None:
-    """I-CALPROP-001: CALDAV:max-resource-size advertised, protected, and enforced on PUT/COPY/MOVE."""
+    """I-CALPROP-005: CALDAV:max-resource-size advertised, protected, and enforced on PUT/COPY/MOVE."""
     assert (await small_limit_bridge.request("MKCALENDAR", "/cal/")).status == 201
 
     status, entry = await _propfind_prop(
@@ -612,7 +661,7 @@ async def test_i_calprop_001_max_resource_size_advertisement_protection_and_put_
     prop_status, prop_xml, _ = _prop_info(entry, _MAX_SIZE_TAG)
     assert (
         evaluate_raw(
-            "calprop_collection_properties",
+            "calprop_max_resource_size",
             policy=ICALDAV_SERVER_POLICY,
             operation={
                 "kind": "max_resource_size_prop",
@@ -645,7 +694,7 @@ async def test_i_calprop_001_max_resource_size_advertisement_protection_and_put_
     _, after_xml, _ = _prop_info(after_entry, _MAX_SIZE_TAG)
     assert (
         evaluate_raw(
-            "calprop_collection_properties",
+            "calprop_max_resource_size",
             policy=ICALDAV_SERVER_POLICY,
             operation={
                 "kind": "protected_property_rejection",
@@ -669,7 +718,7 @@ async def test_i_calprop_001_max_resource_size_advertisement_protection_and_put_
     )
     assert (
         evaluate_raw(
-            "calprop_collection_properties",
+            "calprop_max_resource_size",
             policy=ICALDAV_SERVER_POLICY,
             operation={
                 "kind": "write_precondition",
@@ -689,7 +738,7 @@ async def test_i_calprop_001_max_resource_size_advertisement_protection_and_put_
     probe_put = await small_limit_bridge.request("GET", "/cal/big.ics")
     assert (
         evaluate_raw(
-            "calprop_collection_properties",
+            "calprop_max_resource_size",
             policy=ICALDAV_SERVER_POLICY,
             operation={
                 "kind": "write_precondition",
@@ -717,7 +766,7 @@ async def test_i_calprop_001_max_resource_size_advertisement_protection_and_put_
         probe = await small_limit_bridge.request("GET", dest)
         assert (
             evaluate_raw(
-                "calprop_collection_properties",
+                "calprop_max_resource_size",
                 policy=ICALDAV_SERVER_POLICY,
                 operation={
                     "kind": "write_precondition",
@@ -748,7 +797,7 @@ async def test_i_calprop_001_max_resource_size_advertisement_protection_and_put_
     )
     assert (
         evaluate_raw(
-            "calprop_collection_properties",
+            "calprop_max_resource_size",
             policy=ICALDAV_SERVER_POLICY,
             operation={
                 "kind": "write_precondition",
@@ -774,7 +823,7 @@ async def test_i_calprop_001_max_resource_size_advertisement_protection_and_put_
     )
     assert (
         evaluate_raw(
-            "calprop_collection_properties",
+            "calprop_max_resource_size",
             policy=ICALDAV_SERVER_POLICY,
             operation={
                 "kind": "write_precondition",
@@ -787,11 +836,13 @@ async def test_i_calprop_001_max_resource_size_advertisement_protection_and_put_
     )
 
 
-@pytest.mark.spec_invariant("I-CALPROP-001", "I-CALPROP-002")
-async def test_i_calprop_001_non_calendar_resources_omit_and_reject_calprops(
+@pytest.mark.spec_invariant(
+    "I-CALPROP-001", "I-CALPROP-002", "I-CALPROP-004", "I-CALPROP-005"
+)
+async def test_i_calprop_non_calendar_resources_omit_and_reject_calprops(
     bridge: CalDavWireBridge,
 ) -> None:
-    """I-CALPROP-001: non-calendar resources return 404 on PROPFIND and reject PROPPATCH."""
+    """I-CALPROP-001/002/004/005: non-calendar resources return 404 on PROPFIND and reject PROPPATCH."""
     assert (await bridge.request("MKCALENDAR", "/cal/")).status == 201
     assert (await bridge.request("MKCOL", "/folder/")).status == 201
     assert (
@@ -811,7 +862,7 @@ async def test_i_calprop_001_non_calendar_resources_omit_and_reject_calprops(
         comp_status, _, _ = _prop_info(entry, _COMP_SET_TAG)
         assert (
             evaluate_raw(
-                "calprop_collection_properties",
+                "calprop_max_resource_size",
                 policy=ICALDAV_SERVER_POLICY,
                 operation={"kind": "max_resource_size_prop", "is_calendar": False},
                 response={"status": status, "prop_status": max_status},
@@ -829,43 +880,93 @@ async def test_i_calprop_001_non_calendar_resources_omit_and_reject_calprops(
         )
 
     for target in ("/folder/", "/cal/ev.ics"):
-        for prop_tag, elem_xml in (
-            (_DESC_TAG, "<C:calendar-description>Nope</C:calendar-description>"),
-            (_TZ_TAG, f"<C:calendar-timezone>{_NY_VTIMEZONE}</C:calendar-timezone>"),
-            (_MAX_SIZE_TAG, "<C:max-resource-size>100</C:max-resource-size>"),
-        ):
-            patch = (
-                '<?xml version="1.0" encoding="utf-8"?>'
-                f'<D:propertyupdate xmlns:D="DAV:" xmlns:C="{_CALDAV_NS}">'
-                f"<D:set><D:prop>{elem_xml}</D:prop></D:set></D:propertyupdate>"
-            ).encode()
-            resp = await bridge.request(
-                "PROPPATCH", target, headers=XML_HEADERS, body=patch
+        patch_desc = (
+            '<?xml version="1.0" encoding="utf-8"?>'
+            f'<D:propertyupdate xmlns:D="DAV:" xmlns:C="{_CALDAV_NS}">'
+            "<D:set><D:prop><C:calendar-description>Nope</C:calendar-description></D:prop></D:set>"
+            "</D:propertyupdate>"
+        ).encode()
+        resp_desc = await bridge.request(
+            "PROPPATCH", target, headers=XML_HEADERS, body=patch_desc
+        )
+        d_status, _, d_errs = _prop_info(_single_entry(resp_desc.body), _DESC_TAG)
+        assert (
+            evaluate_raw(
+                "calprop_calendar_description",
+                policy=ICALDAV_SERVER_POLICY,
+                operation={
+                    "kind": "protected_property_rejection",
+                    "property_tag": _DESC_TAG,
+                },
+                response={
+                    "status": resp_desc.status,
+                    "prop_status": d_status,
+                    "error_conditions": d_errs,
+                },
             )
-            p_status, _, p_errs = _prop_info(_single_entry(resp.body), prop_tag)
-            assert (
-                evaluate_raw(
-                    "calprop_collection_properties",
-                    policy=ICALDAV_SERVER_POLICY,
-                    operation={
-                        "kind": "protected_property_rejection",
-                        "property_tag": prop_tag,
-                    },
-                    response={
-                        "status": resp.status,
-                        "prop_status": p_status,
-                        "error_conditions": p_errs,
-                    },
-                )
-                == []
+            == []
+        )
+
+        patch_tz = (
+            '<?xml version="1.0" encoding="utf-8"?>'
+            f'<D:propertyupdate xmlns:D="DAV:" xmlns:C="{_CALDAV_NS}">'
+            f"<D:set><D:prop><C:calendar-timezone>{_NY_VTIMEZONE}</C:calendar-timezone></D:prop></D:set>"
+            "</D:propertyupdate>"
+        ).encode()
+        resp_tz = await bridge.request(
+            "PROPPATCH", target, headers=XML_HEADERS, body=patch_tz
+        )
+        t_status, _, t_errs = _prop_info(_single_entry(resp_tz.body), _TZ_TAG)
+        assert (
+            evaluate_raw(
+                "calprop_calendar_timezone",
+                policy=ICALDAV_SERVER_POLICY,
+                operation={
+                    "kind": "protected_property_rejection",
+                    "property_tag": _TZ_TAG,
+                },
+                response={
+                    "status": resp_tz.status,
+                    "prop_status": t_status,
+                    "error_conditions": t_errs,
+                },
             )
+            == []
+        )
+
+        patch_max = (
+            '<?xml version="1.0" encoding="utf-8"?>'
+            f'<D:propertyupdate xmlns:D="DAV:" xmlns:C="{_CALDAV_NS}">'
+            "<D:set><D:prop><C:max-resource-size>100</C:max-resource-size></D:prop></D:set>"
+            "</D:propertyupdate>"
+        ).encode()
+        resp_max = await bridge.request(
+            "PROPPATCH", target, headers=XML_HEADERS, body=patch_max
+        )
+        m_status, _, m_errs = _prop_info(_single_entry(resp_max.body), _MAX_SIZE_TAG)
+        assert (
+            evaluate_raw(
+                "calprop_max_resource_size",
+                policy=ICALDAV_SERVER_POLICY,
+                operation={
+                    "kind": "protected_property_rejection",
+                    "property_tag": _MAX_SIZE_TAG,
+                },
+                response={
+                    "status": resp_max.status,
+                    "prop_status": m_status,
+                    "error_conditions": m_errs,
+                },
+            )
+            == []
+        )
 
 
-@pytest.mark.spec_invariant("I-CALPROP-001")
-async def test_i_calprop_001_acl_roles_read_and_write_properties(
+@pytest.mark.spec_invariant("I-CALPROP-001", "I-CALPROP-005")
+async def test_i_calprop_acl_roles_read_and_write_properties(
     multi_user_bridge: CalDavWireBridge,
 ) -> None:
-    """I-CALPROP-001: ACL roles enforce DAV:read and DAV:write-properties on §5.2 properties."""
+    """I-CALPROP-001/005: ACL roles enforce DAV:read and DAV:write-properties on §5.2 properties."""
     mk_body = (
         '<?xml version="1.0" encoding="utf-8"?>'
         f'<C:mkcalendar xmlns:D="DAV:" xmlns:C="{_CALDAV_NS}">'
@@ -941,7 +1042,7 @@ async def test_i_calprop_001_acl_roles_read_and_write_properties(
     bob_elem = ET.fromstring(bob_xml)
     assert (
         evaluate_raw(
-            "calprop_collection_properties",
+            "calprop_calendar_description",
             policy=ICALDAV_SERVER_POLICY,
             operation={
                 "kind": "description_roundtrip",
@@ -992,7 +1093,7 @@ async def test_i_calprop_001_acl_roles_read_and_write_properties(
     bob_pp_status, _, bob_pp_errs = _prop_info(_single_entry(bob_pp.body), _DESC_TAG)
     assert (
         evaluate_raw(
-            "calprop_collection_properties",
+            "calprop_calendar_description",
             policy=ICALDAV_SERVER_POLICY,
             operation={"kind": "description_proppatch", "action": "set"},
             response={
@@ -1019,7 +1120,7 @@ async def test_i_calprop_001_acl_roles_read_and_write_properties(
     prot_status, _, prot_errs = _prop_info(_single_entry(bob_prot.body), _MAX_SIZE_TAG)
     assert (
         evaluate_raw(
-            "calprop_collection_properties",
+            "calprop_max_resource_size",
             policy=ICALDAV_SERVER_POLICY,
             operation={
                 "kind": "protected_property_rejection",
