@@ -15,6 +15,7 @@ from collections.abc import Sequence
 
 from icaldav.store.types import PropertyTag
 from icaldav.xml.codec import (
+    append_href,
     append_prop_elements,
     append_propstat,
     effective_xml_lang,
@@ -31,7 +32,6 @@ from icaldav.xml.multistatus import parse_multistatus
 from icaldav.xml.namespaces import (
     CALDAV,
     DAV,
-    DAV_HREF,
     DAV_MULTISTATUS,
     DAV_PROP,
     DAV_RESPONSE,
@@ -180,7 +180,7 @@ def build_proppatch_response_xml(
     """Build a <DAV:multistatus> 207 response XML for a PROPPATCH request (RFC 4918 §9.2.1)."""
     root = ET.Element(DAV_MULTISTATUS)
     response = ET.SubElement(root, DAV_RESPONSE)
-    ET.SubElement(response, DAV_HREF).text = href
+    append_href(response, href)
 
     if failed_props:
         for tag, status_code in failed_props.items():

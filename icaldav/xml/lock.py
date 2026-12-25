@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from icaldav.engine.lock import format_lock_timeout
 from icaldav.store.types import LockRecord
 from icaldav.xml.codec import (
+    append_href,
     assert_element_only,
     assert_empty_element,
     decode_infoset,
@@ -21,7 +22,7 @@ from icaldav.xml.codec import (
     require_single_child,
     serialize_xml,
 )
-from icaldav.xml.namespaces import DAV, DAV_HREF, DAV_PROP, XML_LANG, DavProp, qname
+from icaldav.xml.namespaces import DAV, DAV_PROP, XML_LANG, DavProp, qname
 
 _DAV_LOCKINFO = qname(DAV, "lockinfo")
 _DAV_LOCKSCOPE = qname(DAV, "lockscope")
@@ -143,9 +144,9 @@ def _build_activelock_element(lock: LockRecord, now: float) -> ET.Element:
         lock.expires_at, now
     )
     token_el = ET.SubElement(activelock, _DAV_LOCKTOKEN)
-    ET.SubElement(token_el, DAV_HREF).text = lock.token
+    append_href(token_el, lock.token)
     root_el = ET.SubElement(activelock, _DAV_LOCKROOT)
-    ET.SubElement(root_el, DAV_HREF).text = lock.lock_root_href
+    append_href(root_el, lock.lock_root_href or lock.lock_root)
     return activelock
 
 

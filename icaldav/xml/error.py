@@ -8,6 +8,7 @@ from dataclasses import dataclass
 
 from icaldav.store.types import PropertyTag
 from icaldav.xml.codec import (
+    append_href,
     format_http_status,
     parse_clark_tag,
     parse_xml_tolerant,
@@ -17,7 +18,6 @@ from icaldav.xml.codec import (
 from icaldav.xml.namespaces import (
     DAV,
     DAV_ERROR,
-    DAV_HREF,
     DAV_MULTISTATUS,
     DAV_RESPONSE,
     DAV_STATUS,
@@ -49,7 +49,7 @@ def build_dav_error_xml(
     root = ET.Element(DAV_ERROR)
     cond = ET.SubElement(root, qname(namespace, local_name))
     if href is not None:
-        ET.SubElement(cond, DAV_HREF).text = href
+        append_href(cond, href)
     return serialize_xml(root)
 
 
@@ -59,7 +59,7 @@ def _build_need_privileges_element(
     need_privs = ET.Element(_DAV_NEED_PRIVILEGES)
     for href, priv in requirements:
         res_el = ET.SubElement(need_privs, _DAV_RESOURCE)
-        ET.SubElement(res_el, DAV_HREF).text = href
+        append_href(res_el, href)
         priv_el = ET.SubElement(res_el, _DAV_PRIVILEGE)
         ET.SubElement(priv_el, qname_tag(priv))
     return need_privs
@@ -70,7 +70,7 @@ def _build_lock_token_submitted_element(hrefs: Sequence[str]) -> ET.Element:
         raise ValueError("DAV:lock-token-submitted requires at least one href")
     lts = ET.Element(_DAV_LOCK_TOKEN_SUBMITTED)
     for href in hrefs:
-        ET.SubElement(lts, DAV_HREF).text = href
+        append_href(lts, href)
     return lts
 
 
@@ -117,7 +117,7 @@ def build_error_multistatus_xml(entries: Sequence[MultiStatusErrorEntry]) -> byt
                 "MultiStatusErrorEntry cannot specify both lock_token_hrefs and need_privileges"
             )
         resp_el = ET.SubElement(root, DAV_RESPONSE)
-        ET.SubElement(resp_el, DAV_HREF).text = entry.href
+        append_href(resp_el, entry.href)
         ET.SubElement(resp_el, DAV_STATUS).text = format_http_status(entry.status_code)
         if entry.lock_token_hrefs:
             err_el = ET.SubElement(resp_el, DAV_ERROR)

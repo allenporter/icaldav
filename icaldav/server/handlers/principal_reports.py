@@ -24,6 +24,7 @@ from icaldav.server.context import ServerContext
 from icaldav.server.http import (
     DavHttpError,
     dav_error_response,
+    multistatus_response,
     parse_depth_header,
     request_origin,
     xml_response,
@@ -47,7 +48,6 @@ from icaldav.xml.principal_report import (
     parse_principal_match,
     parse_principal_search_property_set,
 )
-from icaldav.xml.propfind import build_propfind_response_xml
 
 type PrincipalReportHandler = Callable[
     [ServerContext, web.Request, str, str, bytes], Awaitable[web.Response]
@@ -101,7 +101,7 @@ async def handle_acl_principal_prop_set(
         except FileNotFoundError as err:
             return web.Response(status=404, text=str(err))
 
-    return xml_response(build_propfind_response_xml(multistatus))
+    return multistatus_response(multistatus)
 
 
 async def handle_principal_match(
@@ -144,7 +144,7 @@ async def handle_principal_match(
         except FileNotFoundError as err:
             return web.Response(status=404, text=str(err))
 
-    return xml_response(build_propfind_response_xml(multistatus))
+    return multistatus_response(multistatus)
 
 
 async def _ensure_root_or_principal_target(
@@ -178,12 +178,12 @@ async def ensure_report_target(
 ) -> None:
     """Raise 404 for missing targets and 403 `DAV:supported-report` for unsupported target kinds."""
     if resource_id:
-        res_path = ResourcePath.parse(f"/{collection_id}/{resource_id}")
+        res_path = ResourcePath(path=f"/{collection_id}/{resource_id}")
         if await ctx.store.get_resource(res_path) is None:
             raise DavHttpError(404, "Resource not found")
         raise DavHttpError.from_dav_error(DAV, "supported-report")
     if collection_id:
-        coll = CollectionPath.parse(f"/{collection_id}")
+        coll = CollectionPath(path=f"/{collection_id}")
         coll_kind = await ctx.store.get_collection_kind(coll)
         if coll_kind is None:
             raise DavHttpError(404, "Collection not found")

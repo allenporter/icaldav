@@ -198,7 +198,7 @@ async def test_path1_delete_unknown_href_and_percent_encoded_href() -> None:
 
     async def handle_report(_request: web.Request) -> web.Response:
         ms = ReportMultiStatus(
-            deleted_hrefs=["/work/my%20event.ics", "/work/never-cached.ics"],
+            deleted_hrefs=["/work/my event.ics", "/work/never-cached.ics"],
             sync_token="https://example.com/sync/2",
         )
         return web.Response(
@@ -702,14 +702,14 @@ async def test_sync_collection_multiget_preserves_raw_href_and_skips_unmodified(
             ms = ReportMultiStatus(
                 responses=[
                     ReportResource(
-                        href="/work/my%20event.ics", etag="e1", ics_data=SAMPLE_ICS_1
+                        href="/work/my event.ics", etag="e1", ics_data=SAMPLE_ICS_1
                     )
                 ]
             )
         else:
             ms = ReportMultiStatus(
                 responses=[
-                    ReportResource(href="/work/my%20event.ics", etag="e1"),
+                    ReportResource(href="/work/my event.ics", etag="e1"),
                     ReportResource(href="/work/same.ics", etag="same"),
                 ],
                 sync_token="https://example.com/sync/1",
@@ -750,7 +750,7 @@ async def test_etag_diff_multiget_preserves_raw_href_and_skips_unmodified() -> N
     async def handle_propfind(_request: web.Request) -> web.Response:
         body = _propfind_xml(
             collections=("/work/",),
-            resources=(("/work/my%20event.ics", "e1"), ("/work/same.ics", "same")),
+            resources=(("/work/my event.ics", "e1"), ("/work/same.ics", "same")),
         )
         return web.Response(status=207, body=body, content_type="application/xml")
 
@@ -759,7 +759,7 @@ async def test_etag_diff_multiget_preserves_raw_href_and_skips_unmodified() -> N
         ms = ReportMultiStatus(
             responses=[
                 ReportResource(
-                    href="/work/my%20event.ics", etag="e1", ics_data=SAMPLE_ICS_1
+                    href="/work/my event.ics", etag="e1", ics_data=SAMPLE_ICS_1
                 )
             ]
         )

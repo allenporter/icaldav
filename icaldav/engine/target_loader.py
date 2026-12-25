@@ -22,6 +22,9 @@ from icaldav.engine.collections import (
     list_root_child_collections as list_root_child_collections,
 )
 from icaldav.engine.collections import (
+    normalize_decoded_local_path,
+)
+from icaldav.engine.collections import (
     resolve_local_href as resolve_local_href,
 )
 from icaldav.engine.models import ResourceKind, ResourceTarget
@@ -274,7 +277,7 @@ async def build_target_context(
     include_group_membership: bool,
 ) -> ResourceTarget:
     """Classify `href` and load its store metadata into a ResourceTarget."""
-    canonical_href = canonicalize_local_path(href)
+    canonical_href = normalize_decoded_local_path(href)
     if canonical_href is None:
         raise FileNotFoundError(f"Resource not found: {href}")
     acl = parse_acl(await store.get_acl(canonical_href)) if include_acl else None

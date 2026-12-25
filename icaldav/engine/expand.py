@@ -11,7 +11,11 @@ from icaldav.engine.acl import (
     default_owner_acl,
     evaluate_privileges,
 )
-from icaldav.engine.collections import select_child_collections
+from icaldav.engine.collections import (
+    normalize_decoded_local_path,
+    resolve_internal_href,
+    select_child_collections,
+)
 from icaldav.engine.models import (
     BasePropertyValue,
     ExpandedPropertyValue,
@@ -30,7 +34,6 @@ from icaldav.engine.property_specs import (
     resolve_single_prop,
 )
 from icaldav.engine.target_loader import (
-    canonicalize_local_path,
     load_resource_target,
     parse_acl,
     resolve_caller_principal_and_groups,
@@ -272,13 +275,19 @@ async def _expand_property_value(
         return raw_val
     next_ancestors = ancestors | {edge}
     expanded_map: dict[str, WebDavResourceStatus] = {}
+    is_dead_xml = is_infoset_value(raw_val)
     for raw_href in extract_property_hrefs(spec.tag, raw_val):
-        target_href = resolve_local_href(raw_href, state.origin)
+        target_href = (
+            resolve_local_href(raw_href, state.origin)
+            if is_dead_xml
+            else resolve_internal_href(raw_href, state.origin)
+        )
         if target_href is None:
             continue
         state.consume_expansion()
+        display_href = target_href if raw_href.startswith("/") else raw_href
         expanded_map[raw_href] = await _evaluate_expanded_href(
-            state, raw_href, target_href, spec.children, next_ancestors
+            state, display_href, target_href, spec.children, next_ancestors
         )
     if not expanded_map:
         return raw_val
@@ -445,7 +454,7 @@ async def evaluate_expand_property(
     collections: Sequence[CollectionPath] | None = None,
 ) -> WebDavMultiStatus:
     """Evaluate an RFC 3253 §3.8 `DAV:expand-property` REPORT with per-target ACL checks."""
-    canonical_href = canonicalize_local_path(query.href)
+    canonical_href = normalize_decoded_local_path(query.href)
     if canonical_href is None:
         raise FileNotFoundError(f"Resource not found: {query.href}")
 

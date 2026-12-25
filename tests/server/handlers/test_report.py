@@ -1553,7 +1553,7 @@ async def test_report_leaf_calendar_multiget_same_origin_and_percent_encoding() 
             )
             assert resp.status == 207
             xml_text = await resp.text()
-            assert "/work/my event.ics" in xml_text
+            assert "/work/my%20event.ics" in xml_text
             assert "UID:leaf-mg-1" in xml_text
 
         for bad_href in (

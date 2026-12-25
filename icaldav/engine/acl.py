@@ -17,7 +17,14 @@ from dataclasses import dataclass
 from enum import StrEnum
 from urllib.parse import SplitResult, urlsplit
 
-from icaldav.protocol import CALDAV, DAV, CalDavPrivilege, DavPrivilege, DavProp
+from icaldav.protocol import (
+    CALDAV,
+    DAV,
+    CalDavPrivilege,
+    DavPrivilege,
+    DavProp,
+    decode_wire_path_segments,
+)
 from icaldav.store.types import PropertyTag
 
 
@@ -243,12 +250,17 @@ _SUPPORTED_PRINCIPAL_PROPERTIES: frozenset[PropertyTag] = frozenset(
 
 
 def normalize_principal_href(href: str) -> str:
-    """Normalize absolute or path-only principal URLs to a canonical path without trailing slash."""
+    """Normalize decoded local paths or absolute principal URLs without trailing slash."""
+    if href.startswith("/") and not href.startswith("//"):
+        return href.rstrip("/") or "/"
     try:
         path = urlsplit(href).path or href
     except ValueError:
-        path = href
-    return path.rstrip("/") or "/"
+        return href.rstrip("/") or "/"
+    decoded_segs = decode_wire_path_segments(path, allow_empty=True)
+    if decoded_segs is None:
+        return href.rstrip("/") or "/"
+    return f"/{'/'.join(decoded_segs)}" if decoded_segs else "/"
 
 
 _DEFAULT_PORTS: dict[str, int] = {"http": 80, "https": 443}

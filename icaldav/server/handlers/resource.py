@@ -197,7 +197,9 @@ class ResourceHandler:
             )
             if existing_uid is not None and existing_uid != uid:
                 raise DavHttpError.from_dav_error(
-                    CALDAV, "no-uid-conflict", href=target_path.canonical
+                    CALDAV,
+                    "no-uid-conflict",
+                    href=target_path.canonical,
                 )
         conflict_path = await self.ctx.store.find_resource_by_uid(
             target_path.collection_path,
@@ -206,7 +208,9 @@ class ResourceHandler:
         )
         if conflict_path is not None:
             raise DavHttpError.from_dav_error(
-                CALDAV, "no-uid-conflict", href=conflict_path.canonical
+                CALDAV,
+                "no-uid-conflict",
+                href=conflict_path.canonical,
             )
 
     async def _check_put_access(

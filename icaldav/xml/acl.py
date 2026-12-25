@@ -21,6 +21,7 @@ from icaldav.engine.acl import (
 from icaldav.engine.models import SpecialPropertyValue
 from icaldav.store.types import PropertyTag
 from icaldav.xml.codec import (
+    append_href,
     assert_element_only,
     assert_empty_element,
     parse_clark_tag,
@@ -186,7 +187,7 @@ def _build_optional_href_element(
         raise ValueError(
             f"{name} requires a non-empty href string or EMPTY_HREF, got {val!r}"
         )
-    ET.SubElement(elem, DAV_HREF).text = val
+    append_href(elem, val)
     return elem
 
 
@@ -216,7 +217,7 @@ def _append_ace_principal(ace_elem: ET.Element, ace: AccessControlEntry) -> None
     container = ET.SubElement(ace_elem, _DAV_INVERT) if ace.invert else ace_elem
     principal = ET.SubElement(container, _DAV_PRINCIPAL)
     if ace.principal_kind == PrincipalMatchKind.HREF and ace.principal_href:
-        ET.SubElement(principal, DAV_HREF).text = ace.principal_href
+        append_href(principal, ace.principal_href)
     elif ace.principal_kind == PrincipalMatchKind.PROPERTY and ace.principal_property:
         prop_elem = ET.SubElement(principal, _DAV_PROPERTY)
         ET.SubElement(prop_elem, qname_tag(ace.principal_property))
@@ -238,7 +239,7 @@ def _build_acl_element(aces: Sequence[AccessControlEntry]) -> ET.Element:
             ET.SubElement(ace_elem, qname(DAV, "protected"))
         if ace.inherited_href:
             inherited_elem = ET.SubElement(ace_elem, qname(DAV, "inherited"))
-            ET.SubElement(inherited_elem, DAV_HREF).text = ace.inherited_href
+            append_href(inherited_elem, ace.inherited_href)
     return acl
 
 
@@ -254,7 +255,7 @@ def _build_href_list_element(name: str, hrefs: Sequence[str]) -> ET.Element:
     """Serialize a DAV property containing zero or more `<DAV:href>` children."""
     container = ET.Element(qname(DAV, name))
     for href in hrefs:
-        ET.SubElement(container, DAV_HREF).text = href
+        append_href(container, href)
     return container
 
 

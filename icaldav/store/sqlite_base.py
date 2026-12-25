@@ -28,7 +28,6 @@ from icaldav.store.types import (
     CalendarResource,
     CollectionPath,
     ResourcePath,
-    canonicalize_path,
 )
 
 _MAX_IDLE_CONNECTIONS = 8
@@ -48,10 +47,13 @@ def _load_schema() -> str:
 
 
 def normalize_path(path: CollectionPath | ResourcePath | str) -> str:
-    """Normalize a collection or resource path to its canonical form."""
+    """Normalize a decoded collection or resource path to its canonical form."""
     if isinstance(path, (CollectionPath, ResourcePath)):
         return path.canonical
-    return canonicalize_path(path) or "/"
+    p = path.strip()
+    if not p.startswith("/"):
+        p = "/" + p
+    return p.rstrip("/") or "/"
 
 
 def parse_sqlite_timestamp(raw: str | None) -> datetime | None:
