@@ -1,4 +1,4 @@
-"""Live wire compliance suite for `I-ACL-001`, `I-ACL-002`, and `I-ACL-005` (RFC 3744 §3.12, §4.2, §5, §7.2; RFC 4791 §6.1.1).
+"""Live wire compliance suite for `I-ACL-001`, `I-ACL-002`, `I-ACL-005`, and `I-ACL-008` (RFC 3744 §3.12, §4.2, §5, §7.2, §9.4; RFC 4791 §6.1.1).
 
 Runs clean-room RFC 3744 ACL discovery & live-property invariants against `CalDavRouter`
 over real HTTP via the zero-fixup `CalDavWireBridge` on both `memory` and `sqlite` backends.
@@ -9,11 +9,23 @@ from __future__ import annotations
 import xml.etree.ElementTree as ET
 
 import pytest
+from aiohttp import ClientResponseError, web
+from aiohttp.test_utils import TestClient, TestServer
+from aiohttp.typedefs import Handler
+
+from icaldav.client.client import CalDavClient
+from icaldav.client.exceptions import CalDavAuthError
+from icaldav.server.router import create_app
+from icaldav.store.memory import MemoryStore
+from icaldav.store.principal import InMemoryPrincipalStore, PrincipalInfo
+from icaldav.store.sqlite import SQLiteStore
+from icaldav.store.types import LocalStore
+from icaldav.xml.propfind import PropfindItem
 
 from .caldav_bridge import CalDavWireBridge
 from .invariant_registry import evaluate_raw
 from .oracle_policy import ICALDAV_SERVER_POLICY
-from .wire_helpers import ICS_HEADERS, XML_HEADERS, user_headers
+from .wire_helpers import BACKENDS, ICS_HEADERS, XML_HEADERS, user_headers
 from .wire_helpers import extract_props_and_statuses as _extract_props_and_statuses
 
 _EXPLICIT_ACL_PROPFIND = (
@@ -547,3 +559,226 @@ async def test_i_acl_005_principal_url_identifies_principal_in_acl_request(
         body=_PRINCIPAL_URL_PROPFIND,
     )
     assert allowed.status == 207
+
+
+def _propfind_items_to_entries(items: list[PropfindItem]) -> list[dict[str, object]]:
+    """Serialize `PropfindItem` 200 OK propstats only for I-ACL-008 verification."""
+    entries: list[dict[str, object]] = []
+    for item in items:
+        ok_props: dict[str, str] = {}
+        for ps in item.propstats:
+            if ps.status_code != 200:
+                continue
+            for tag, val in ps.properties.items():
+                ok_props[f"{{{tag.namespace}}}{tag.name}"] = str(val)
+        entries.append({"href": item.href, "ok_props": ok_props})
+    return entries
+
+
+@pytest.mark.spec_invariant("I-ACL-008")
+@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("query_match", ["alice", "nonexistent"])
+async def test_i_acl_008_client_principal_search_live_backends(
+    backend: str, query_match: str
+) -> None:
+    """I-ACL-008: CalDavClient.principal_property_search against real router backends."""
+    store: LocalStore = (
+        MemoryStore() if backend == "memory" else SQLiteStore(":memory:")
+    )
+    principals = InMemoryPrincipalStore(
+        principals=[
+            PrincipalInfo(
+                user_id="alice",
+                principal_path="/principals/alice/",
+                calendar_home_path="/",
+                email="mailto:alice@example.com",
+                display_name="Alice",
+            ),
+            PrincipalInfo(
+                user_id="bob",
+                principal_path="/principals/bob/",
+                calendar_home_path="/",
+                email="mailto:bob@example.com",
+                display_name="Bob",
+            ),
+        ]
+    )
+    captured: list[dict[str, object]] = []
+
+    @web.middleware
+    async def capture_wire(
+        request: web.Request, handler: Handler
+    ) -> web.StreamResponse:
+        req_body = await request.read()
+        resp = await handler(request)
+        assert isinstance(resp, web.Response)
+        captured.append(
+            {
+                "method": request.method,
+                "depth": request.headers.get("Depth"),
+                "request_body": req_body,
+                "status": resp.status,
+                "response_body": resp.body,
+            }
+        )
+        return resp
+
+    app = create_app(store, principal_store=principals, default_user="alice")
+    app.middlewares.append(capture_wire)
+    try:
+        async with (
+            TestServer(app) as server,
+            TestClient(server) as test_client,
+            CalDavClient(session=test_client.session) as client,
+        ):
+            items = await client.principal_property_search(
+                url=str(server.make_url("/")),
+                match=query_match,
+            )
+    finally:
+        await principals.close()
+        await store.close()
+
+    assert len(captured) == 1
+    wire = captured[0]
+    assert (
+        evaluate_raw(
+            "acl_client_principal_property_search",
+            policy=ICALDAV_SERVER_POLICY,
+            operation={
+                "method": wire["method"],
+                "depth": wire["depth"],
+                "expected_prop_tag": "{DAV:}displayname",
+                "expected_match": query_match,
+                "request_body": wire["request_body"],
+            },
+            response={
+                "server_status": wire["status"],
+                "error_kind": None,
+                "server_response_xml": wire["response_body"],
+                "returned_entries": _propfind_items_to_entries(items),
+            },
+        )
+        == []
+    )
+
+
+@pytest.mark.spec_invariant("I-ACL-008")
+async def test_i_acl_008_client_principal_search_custom_ns_and_mixed_propstats() -> (
+    None
+):
+    """I-ACL-008: custom namespace property search keeps 200 props separate from 403 props."""
+    raw_resp = (
+        b'<?xml version="1.0" encoding="utf-8"?>'
+        b'<D:multistatus xmlns:D="DAV:" xmlns:E="http://example.com/ns/">'
+        b"<D:response><D:href>/principals/jdoe/</D:href>"
+        b"<D:propstat><D:prop><D:displayname>Jane Doe</D:displayname></D:prop>"
+        b"<D:status>HTTP/1.1 200 OK</D:status></D:propstat>"
+        b"<D:propstat><D:prop><E:salary>100</E:salary></D:prop>"
+        b"<D:status>HTTP/1.1 403 Forbidden</D:status></D:propstat>"
+        b"</D:response></D:multistatus>"
+    )
+    captured: dict[str, object] = {}
+
+    async def handle_report(request: web.Request) -> web.Response:
+        captured["method"] = request.method
+        captured["depth"] = request.headers.get("Depth")
+        captured["request_body"] = await request.read()
+        return web.Response(status=207, body=raw_resp, content_type="application/xml")
+
+    app = web.Application()
+    app.router.add_route("REPORT", "/principals/", handle_report)
+    async with (
+        TestServer(app) as server,
+        TestClient(server) as test_client,
+        CalDavClient(session=test_client.session) as client,
+    ):
+        items = await client.principal_property_search(
+            url=str(server.make_url("/principals/")),
+            match="Sales",
+            prop_tag="{http://example.com/ns/}title",
+        )
+
+    assert (
+        evaluate_raw(
+            "acl_client_principal_property_search",
+            policy=ICALDAV_SERVER_POLICY,
+            operation={
+                "method": captured["method"],
+                "depth": captured["depth"],
+                "expected_prop_tag": "{http://example.com/ns/}title",
+                "expected_match": "Sales",
+                "request_body": captured["request_body"],
+            },
+            response={
+                "server_status": 207,
+                "error_kind": None,
+                "server_response_xml": raw_resp,
+                "returned_entries": _propfind_items_to_entries(items),
+            },
+        )
+        == []
+    )
+
+
+@pytest.mark.spec_invariant("I-ACL-008")
+@pytest.mark.parametrize(
+    ("status", "expected_error_kind"),
+    [
+        (401, "auth_error"),
+        (403, "auth_error"),
+        (200, "http_error"),
+        (400, "http_error"),
+        (404, "http_error"),
+        (500, "http_error"),
+    ],
+)
+async def test_i_acl_008_client_principal_search_error_statuses(
+    status: int, expected_error_kind: str
+) -> None:
+    """I-ACL-008: auth and non-207 responses surface errors instead of returning []."""
+    captured: dict[str, object] = {}
+
+    async def handle_report(request: web.Request) -> web.Response:
+        captured["method"] = request.method
+        captured["depth"] = request.headers.get("Depth")
+        captured["request_body"] = await request.read()
+        return web.Response(status=status, text="error")
+
+    app = web.Application()
+    app.router.add_route("REPORT", "/principals/", handle_report)
+    error_kind: str | None = None
+    async with (
+        TestServer(app) as server,
+        TestClient(server) as test_client,
+        CalDavClient(session=test_client.session) as client,
+    ):
+        try:
+            await client.principal_property_search(
+                url=str(server.make_url("/principals/")),
+                match="alice",
+            )
+        except CalDavAuthError:
+            error_kind = "auth_error"
+        except ClientResponseError:
+            error_kind = "http_error"
+
+    assert error_kind == expected_error_kind
+    assert (
+        evaluate_raw(
+            "acl_client_principal_property_search",
+            policy=ICALDAV_SERVER_POLICY,
+            operation={
+                "method": captured["method"],
+                "depth": captured["depth"],
+                "expected_prop_tag": "{DAV:}displayname",
+                "expected_match": "alice",
+                "request_body": captured["request_body"],
+            },
+            response={
+                "server_status": status,
+                "error_kind": error_kind,
+            },
+        )
+        == []
+    )

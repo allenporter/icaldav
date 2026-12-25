@@ -14,6 +14,12 @@ from ..oracle_policy import FailedMutationSyncTokenMode, PolicyConfig
 InvariantPredicate = Callable[[InvariantExample, PolicyConfig], list[str]]
 
 DAV_ERROR_TAG = "{DAV:}error"
+DAV_MULTISTATUS_TAG = "{DAV:}multistatus"
+DAV_RESPONSE_TAG = "{DAV:}response"
+DAV_HREF_TAG = "{DAV:}href"
+DAV_PROPSTAT_TAG = "{DAV:}propstat"
+DAV_PROP_TAG = "{DAV:}prop"
+DAV_STATUS_TAG = "{DAV:}status"
 
 
 def parse_http_status_code(status_line: str | None) -> int | None:

@@ -1,0 +1,353 @@
+{
+  "id": "I-SYNC-008",
+  "title": "Client 507 Insufficient Storage Truncation Detection and Pagination",
+  "scope": "TRANSITION",
+  "authority": "MUST",
+  "citations": [
+    {
+      "rfc": 6578,
+      "section": "3.6",
+      "line_start": 592,
+      "line_end": 598,
+      "quote": "If the result set is truncated, the response MUST use status code 207 (Multi-Status), return a DAV:multistatus response body, and indicate a status of 507 (Insufficient Storage) for the request-URI. That DAV:response element SHOULD include a DAV:error element with the DAV:number-of-matches-within-limits precondition, as defined in [RFC3744] (Section 9.2)."
+    },
+    {
+      "rfc": 6578,
+      "section": "3.6",
+      "line_start": 601,
+      "line_end": 604,
+      "quote": "When truncation occurs, the DAV:sync-token value returned in the response MUST represent the correct state for the partial set of changes returned. That allows the client to use the returned DAV:sync-token to fetch the next set of changes."
+    },
+    {
+      "rfc": 6578,
+      "section": "3.6",
+      "line_start": 608,
+      "line_end": 609,
+      "quote": "Clients MUST handle the 507 status on the request-URI in the response to the report."
+    }
+  ],
+  "statement": "A client handling a DAV:sync-collection 207 Multi-Status response MUST detect truncation when a DAV:response carries zero DAV:propstat elements, exactly one strict HTTP 507 DAV:status line, and a safe href matching the target collection request-URI (whether or not the SHOULD-level DAV:number-of-matches-within-limits error element is present), and MUST ignore 507 inside DAV:propstat, member-level 507, multi-status entries, and mismatched or unsafe hrefs. When auto-paginating, the client follows returned intermediate sync tokens (including past empty truncated pages) until a non-507 page arrives; returning None for an omitted final token, raising on omitted/repeated intermediate tokens, and last-wins cross-page reconciliation are explicit client safety contracts (see audit_notes).",
+  "rationale": "Failing to detect 507 truncation (especially without the optional DAV:error element) silently drops changes, while following missing or repeated sync tokens loops indefinitely.",
+  "check": "sync_client_truncation_handling",
+  "audit_notes": [
+    "RFC 6578 §3.6 states the 507 DAV:response SHOULD include <DAV:error><DAV:number-of-matches-within-limits/></DAV:error>; clients MUST recognize direct 507 truncation both with and without that element.",
+    "Returning None when a final non-507 207 omits DAV:sync-token, resolving cross-page conflicts last-wins (and within-page delete-overrides-change), and raising on omitted/repeated intermediate tokens are explicit tolerant/fail-closed client contracts beyond verbatim RFC requirements.",
+    "Known follow-ups outside the current live baseline: rejecting non-HTTP/ status prefixes and non-3-digit codes (such as 'NOPE 0507'), rejecting userinfo/query/fragment/dot-segments in 507 request-URI hrefs, rejecting or surfacing hybrid 200-propstat plus direct-507 responses instead of swallowing truncation, rejecting malformed/wrong-root 207 XML and duplicate DAV:sync-token elements, raising on empty/malformed collection_url, and avoiding silent ETag-diff fallback in higher-level sync orchestration when pagination fails."
+  ],
+  "positive_examples": [
+    {
+      "name": "detect-507-with-dav-error",
+      "operation": {
+        "kind": "detect_507",
+        "collection_url": "https://example.com/work/",
+        "response_xml": "<D:multistatus xmlns:D=\"DAV:\"><D:response><D:href>/work/</D:href><D:status>HTTP/1.1 507 Insufficient Storage</D:status><D:error><D:number-of-matches-within-limits/></D:error></D:response><D:sync-token>data:,1</D:sync-token></D:multistatus>"
+      },
+      "response": {
+        "has_more": true,
+        "sync_token": "data:,1"
+      }
+    },
+    {
+      "name": "detect-507-without-dav-error",
+      "operation": {
+        "kind": "detect_507",
+        "collection_url": "https://example.com/work/",
+        "response_xml": "<D:multistatus xmlns:D=\"DAV:\"><D:response><D:href>https://example.com:443/work</D:href><D:status>HTTP/1.1 507 Insufficient Storage</D:status></D:response><D:sync-token>data:,2</D:sync-token></D:multistatus>"
+      },
+      "response": {
+        "has_more": true,
+        "sync_token": "data:,2"
+      }
+    },
+    {
+      "name": "detect-507-multi-href-and-percent-encoded-path",
+      "operation": {
+        "kind": "detect_507",
+        "collection_url": "https://example.com/my calé/",
+        "response_xml": "<D:multistatus xmlns:D=\"DAV:\"><D:response><D:href>/other/</D:href><D:href>/my%20cal%c3%a9/</D:href><D:status>HTTP/1.1 507 Insufficient Storage</D:status></D:response><D:sync-token>data:,3</D:sync-token></D:multistatus>"
+      },
+      "response": {
+        "has_more": true,
+        "sync_token": "data:,3"
+      }
+    },
+    {
+      "name": "detect-507-ignores-propstat-multi-status-member-404-and-unsafe-hrefs",
+      "operation": {
+        "kind": "detect_507",
+        "collection_url": "https://example.com/work/",
+        "response_xml": "<D:multistatus xmlns:D=\"DAV:\"><D:response><D:href>/work/</D:href><D:propstat><D:prop><D:getetag/></D:prop><D:status>HTTP/1.1 507 Insufficient Storage</D:status></D:propstat></D:response><D:response><D:href>/work/</D:href><D:status>HTTP/1.1 507 Insufficient Storage</D:status><D:status>HTTP/1.1 403 Forbidden</D:status></D:response><D:response><D:href>/work/a.ics</D:href><D:status>HTTP/1.1 507 Insufficient Storage</D:status></D:response><D:response><D:href>/work/b.ics</D:href><D:status>HTTP/1.1 404 Not Found</D:status></D:response><D:response><D:href>//example.com/work/</D:href><D:status>HTTP/1.1 507 Insufficient Storage</D:status></D:response><D:response><D:href>https://evil.example/work/</D:href><D:status>HTTP/1.1 507 Insufficient Storage</D:status></D:response><D:response><D:href>https://u:p@example.com/work/</D:href><D:status>HTTP/1.1 507 Insufficient Storage</D:status></D:response><D:response><D:href>/work/?x=1</D:href><D:status>HTTP/1.1 507 Insufficient Storage</D:status></D:response><D:response><D:href>/work/sub/../</D:href><D:status>HTTP/1.1 507 Insufficient Storage</D:status></D:response><D:response><D:href>/work/</D:href><D:status>NOPE 0507</D:status></D:response><D:sync-token>data:,4</D:sync-token></D:multistatus>"
+      },
+      "response": {
+        "has_more": false,
+        "sync_token": "data:,4"
+      }
+    },
+    {
+      "name": "paginate-stops-without-507-and-preserves-missing-token-none",
+      "operation": {
+        "kind": "auto_paginate",
+        "collection_url": "https://example.com/work/",
+        "initial_token": "data:,1",
+        "pages_xml": [
+          "<D:multistatus xmlns:D=\"DAV:\"><D:response><D:href>/work/a.ics</D:href><D:propstat><D:prop><D:getetag>\"e1\"</D:getetag></D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response></D:multistatus>"
+        ]
+      },
+      "response": {
+        "sent_tokens": ["data:,1"],
+        "raised": false,
+        "has_more": false,
+        "sync_token": null,
+        "changed": [{"href": "/work/a.ics", "etag": "e1"}],
+        "deleted_hrefs": []
+      }
+    },
+    {
+      "name": "paginate-follows-empty-507-page-and-reconciles-last-wins",
+      "operation": {
+        "kind": "auto_paginate",
+        "collection_url": "https://example.com/work/",
+        "initial_token": "",
+        "pages_xml": [
+          "<D:multistatus xmlns:D=\"DAV:\"><D:response><D:href>/work/add-del.ics</D:href><D:propstat><D:prop><D:getetag>\"e1\"</D:getetag></D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response><D:response><D:href>/work/same%20page.ics</D:href><D:propstat><D:prop><D:getetag>\"s1\"</D:getetag></D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response><D:response><D:href>/work/same page.ics</D:href><D:status>HTTP/1.1 404 Not Found</D:status></D:response><D:response><D:href>/work/</D:href><D:status>HTTP/1.1 507 Insufficient Storage</D:status></D:response><D:sync-token>data:,1</D:sync-token></D:multistatus>",
+          "<D:multistatus xmlns:D=\"DAV:\"><D:response><D:href>/work/</D:href><D:status>HTTP/1.1 507 Insufficient Storage</D:status></D:response><D:sync-token>data:,2</D:sync-token></D:multistatus>",
+          "<D:multistatus xmlns:D=\"DAV:\"><D:response><D:href>/work/add-del.ics</D:href><D:status>HTTP/1.1 404 Not Found</D:status></D:response><D:response><D:href>/work/b.ics</D:href><D:propstat><D:prop><D:getetag>\"e2\"</D:getetag></D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response><D:sync-token>data:,3</D:sync-token></D:multistatus>"
+        ]
+      },
+      "response": {
+        "sent_tokens": ["", "data:,1", "data:,2"],
+        "raised": false,
+        "has_more": false,
+        "sync_token": "data:,3",
+        "changed": [{"href": "/work/b.ics", "etag": "e2"}],
+        "deleted_hrefs": ["/work/same page.ics", "/work/add-del.ics"]
+      }
+    },
+    {
+      "name": "paginate-raises-on-omitted-token-on-507",
+      "operation": {
+        "kind": "auto_paginate",
+        "collection_url": "https://example.com/work/",
+        "initial_token": "",
+        "pages_xml": [
+          "<D:multistatus xmlns:D=\"DAV:\"><D:response><D:href>/work/</D:href><D:status>HTTP/1.1 507 Insufficient Storage</D:status></D:response></D:multistatus>"
+        ]
+      },
+      "response": {
+        "sent_tokens": [""],
+        "raised": true
+      }
+    },
+    {
+      "name": "paginate-raises-on-repeated-initial-token",
+      "operation": {
+        "kind": "auto_paginate",
+        "collection_url": "https://example.com/work/",
+        "initial_token": "  data:,1  ",
+        "pages_xml": [
+          "<D:multistatus xmlns:D=\"DAV:\"><D:response><D:href>/work/</D:href><D:status>HTTP/1.1 507 Insufficient Storage</D:status></D:response><D:sync-token>data:,1</D:sync-token></D:multistatus>"
+        ]
+      },
+      "response": {
+        "sent_tokens": ["data:,1"],
+        "raised": true
+      }
+    },
+    {
+      "name": "paginate-raises-on-token-cycle-a-b-a",
+      "operation": {
+        "kind": "auto_paginate",
+        "collection_url": "https://example.com/work/",
+        "initial_token": "",
+        "pages_xml": [
+          "<D:multistatus xmlns:D=\"DAV:\"><D:response><D:href>/work/</D:href><D:status>HTTP/1.1 507 Insufficient Storage</D:status></D:response><D:sync-token>data:,1</D:sync-token></D:multistatus>",
+          "<D:multistatus xmlns:D=\"DAV:\"><D:response><D:href>/work/</D:href><D:status>HTTP/1.1 507 Insufficient Storage</D:status></D:response><D:sync-token>data:,2</D:sync-token></D:multistatus>",
+          "<D:multistatus xmlns:D=\"DAV:\"><D:response><D:href>/work/</D:href><D:status>HTTP/1.1 507 Insufficient Storage</D:status></D:response><D:sync-token>data:,1</D:sync-token></D:multistatus>"
+        ]
+      },
+      "response": {
+        "sent_tokens": ["", "data:,1", "data:,2"],
+        "raised": true
+      }
+    }
+  ],
+  "negative_examples": [
+    {
+      "name": "detect-507-misses-truncation-without-dav-error",
+      "operation": {
+        "kind": "detect_507",
+        "collection_url": "https://example.com/work/",
+        "response_xml": "<D:multistatus xmlns:D=\"DAV:\"><D:response><D:href>/work/</D:href><D:status>HTTP/1.1 507 Insufficient Storage</D:status></D:response><D:sync-token>data:,1</D:sync-token></D:multistatus>"
+      },
+      "response": {
+        "has_more": false,
+        "sync_token": "data:,1"
+      }
+    },
+    {
+      "name": "detect-507-triggers-on-propstat-507",
+      "operation": {
+        "kind": "detect_507",
+        "collection_url": "/work/",
+        "response_xml": "<D:multistatus xmlns:D=\"DAV:\"><D:response><D:href>/work/</D:href><D:propstat><D:prop><D:getetag/></D:prop><D:status>HTTP/1.1 507 Insufficient Storage</D:status></D:propstat></D:response></D:multistatus>"
+      },
+      "response": {
+        "has_more": true,
+        "sync_token": null
+      }
+    },
+    {
+      "name": "detect-507-triggers-on-member-507",
+      "operation": {
+        "kind": "detect_507",
+        "collection_url": "/work/",
+        "response_xml": "<D:multistatus xmlns:D=\"DAV:\"><D:response><D:href>/work/a.ics</D:href><D:status>HTTP/1.1 507 Insufficient Storage</D:status></D:response></D:multistatus>"
+      },
+      "response": {
+        "has_more": true,
+        "sync_token": null
+      }
+    },
+    {
+      "name": "detect-507-triggers-on-userinfo-href",
+      "operation": {
+        "kind": "detect_507",
+        "collection_url": "https://example.com/work/",
+        "response_xml": "<D:multistatus xmlns:D=\"DAV:\"><D:response><D:href>https://u:p@example.com/work/</D:href><D:status>HTTP/1.1 507 Insufficient Storage</D:status></D:response></D:multistatus>"
+      },
+      "response": {
+        "has_more": true,
+        "sync_token": null
+      }
+    },
+    {
+      "name": "detect-507-triggers-on-query-href",
+      "operation": {
+        "kind": "detect_507",
+        "collection_url": "https://example.com/work/",
+        "response_xml": "<D:multistatus xmlns:D=\"DAV:\"><D:response><D:href>/work/?x=1</D:href><D:status>HTTP/1.1 507 Insufficient Storage</D:status></D:response></D:multistatus>"
+      },
+      "response": {
+        "has_more": true,
+        "sync_token": null
+      }
+    },
+    {
+      "name": "detect-507-triggers-on-nope-0507-status",
+      "operation": {
+        "kind": "detect_507",
+        "collection_url": "/work/",
+        "response_xml": "<D:multistatus xmlns:D=\"DAV:\"><D:response><D:href>/work/</D:href><D:status>NOPE 0507</D:status></D:response></D:multistatus>"
+      },
+      "response": {
+        "has_more": true,
+        "sync_token": null
+      }
+    },
+    {
+      "name": "detect-507-misses-hybrid-200-plus-507",
+      "operation": {
+        "kind": "detect_507",
+        "collection_url": "/work/",
+        "response_xml": "<D:multistatus xmlns:D=\"DAV:\"><D:response><D:href>/work/</D:href><D:propstat><D:prop><D:getetag>\"e1\"</D:getetag></D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat><D:status>HTTP/1.1 507 Insufficient Storage</D:status></D:response></D:multistatus>"
+      },
+      "response": {
+        "has_more": false,
+        "sync_token": null
+      }
+    },
+    {
+      "name": "paginate-stops-early-on-empty-507-page",
+      "operation": {
+        "kind": "auto_paginate",
+        "collection_url": "https://example.com/work/",
+        "initial_token": "",
+        "pages_xml": [
+          "<D:multistatus xmlns:D=\"DAV:\"><D:response><D:href>/work/</D:href><D:status>HTTP/1.1 507 Insufficient Storage</D:status></D:response><D:sync-token>data:,1</D:sync-token></D:multistatus>",
+          "<D:multistatus xmlns:D=\"DAV:\"><D:response><D:href>/work/b.ics</D:href><D:propstat><D:prop><D:getetag>\"e2\"</D:getetag></D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response><D:sync-token>data:,2</D:sync-token></D:multistatus>"
+        ]
+      },
+      "response": {
+        "sent_tokens": [""],
+        "raised": false,
+        "has_more": true,
+        "sync_token": "data:,1",
+        "changed": [],
+        "deleted_hrefs": []
+      }
+    },
+    {
+      "name": "paginate-silently-returns-partial-on-missing-507-token",
+      "operation": {
+        "kind": "auto_paginate",
+        "collection_url": "https://example.com/work/",
+        "initial_token": "",
+        "pages_xml": [
+          "<D:multistatus xmlns:D=\"DAV:\"><D:response><D:href>/work/</D:href><D:status>HTTP/1.1 507 Insufficient Storage</D:status></D:response></D:multistatus>"
+        ]
+      },
+      "response": {
+        "sent_tokens": [""],
+        "raised": false,
+        "has_more": true,
+        "sync_token": null,
+        "changed": [],
+        "deleted_hrefs": []
+      }
+    },
+    {
+      "name": "paginate-wrong-last-wins-reconciliation",
+      "operation": {
+        "kind": "auto_paginate",
+        "collection_url": "https://example.com/work/",
+        "initial_token": "",
+        "pages_xml": [
+          "<D:multistatus xmlns:D=\"DAV:\"><D:response><D:href>/work/a.ics</D:href><D:propstat><D:prop><D:getetag>\"e1\"</D:getetag></D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response><D:response><D:href>/work/</D:href><D:status>HTTP/1.1 507 Insufficient Storage</D:status></D:response><D:sync-token>data:,1</D:sync-token></D:multistatus>",
+          "<D:multistatus xmlns:D=\"DAV:\"><D:response><D:href>/work/a.ics</D:href><D:status>HTTP/1.1 404 Not Found</D:status></D:response><D:sync-token>data:,2</D:sync-token></D:multistatus>"
+        ]
+      },
+      "response": {
+        "sent_tokens": ["", "data:,1"],
+        "raised": false,
+        "has_more": false,
+        "sync_token": "data:,2",
+        "changed": [{"href": "/work/a.ics", "etag": "e1"}],
+        "deleted_hrefs": []
+      }
+    },
+    {
+      "name": "paginate-incomplete-fixture-fresh-token-fails-loudly",
+      "operation": {
+        "kind": "auto_paginate",
+        "collection_url": "https://example.com/work/",
+        "initial_token": "",
+        "pages_xml": [
+          "<D:multistatus xmlns:D=\"DAV:\"><D:response><D:href>/work/</D:href><D:status>HTTP/1.1 507 Insufficient Storage</D:status></D:response><D:sync-token>data:,1</D:sync-token></D:multistatus>"
+        ]
+      },
+      "response": {
+        "sent_tokens": [""],
+        "raised": true
+      }
+    },
+    {
+      "name": "paginate-reports-has-more-true-on-final-result",
+      "operation": {
+        "kind": "auto_paginate",
+        "collection_url": "https://example.com/work/",
+        "initial_token": "data:,1",
+        "pages_xml": [
+          "<D:multistatus xmlns:D=\"DAV:\"><D:sync-token>data:,2</D:sync-token></D:multistatus>"
+        ]
+      },
+      "response": {
+        "sent_tokens": ["data:,1"],
+        "raised": false,
+        "has_more": true,
+        "sync_token": "data:,2",
+        "changed": [],
+        "deleted_hrefs": []
+      }
+    }
+  ]
+}
