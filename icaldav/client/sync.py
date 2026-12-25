@@ -67,12 +67,13 @@ from icaldav.engine.models import ReportResource
 from icaldav.store.cache import SyncCache
 from icaldav.store.types import CalendarResource
 from icaldav.webdav.store.types import CollectionPath, ResourcePath
-from icaldav.webdav.xml.error import DAV_VALID_SYNC_TOKEN
+from icaldav.webdav.xml.error import DAV_SUPPORTED_REPORT, DAV_VALID_SYNC_TOKEN
 from icaldav.xml.propfind import PropfindItem
 from icaldav.xml.report import SyncCollectionPage
 
 _LOGGER = logging.getLogger(__name__)
 _SYNC_FALLBACK_STATUSES = frozenset({400, 404, 405, 409, 412, 501})
+_SYNC_PRECONDITION_TAGS = frozenset({DAV_VALID_SYNC_TOKEN, DAV_SUPPORTED_REPORT})
 
 
 class SyncPath(Enum):
@@ -398,6 +399,8 @@ class CalDavSyncManager:
         except (CalDavAuthError, CalDavResponseTooLargeError):
             raise
         except CalDavPreconditionError as err:
+            if not any(tag in _SYNC_PRECONDITION_TAGS for tag in err.conditions):
+                raise
             _LOGGER.debug(
                 "RFC 6578 sync-collection precondition failed (%s)",
                 err,

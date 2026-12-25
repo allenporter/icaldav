@@ -16,6 +16,7 @@ RFC References:
 
 from __future__ import annotations
 
+import ssl
 from collections.abc import Sequence
 from typing import Self
 
@@ -23,10 +24,14 @@ import aiohttp
 
 from icaldav.client import discovery as _discovery
 from icaldav.client.discovery import CalendarInfo
+from icaldav.client.exceptions import CALDAV_ERROR_CLASSES
 from icaldav.engine.models import ReportResource
 from icaldav.webdav.client.auth import AuthProvider
 from icaldav.webdav.client.client import WebDavClient
-from icaldav.webdav.client.transport import DEFAULT_MAX_XML_RESPONSE_BYTES
+from icaldav.webdav.client.transport import (
+    DEFAULT_MAX_XML_RESPONSE_BYTES,
+    RetryPolicy,
+)
 from icaldav.webdav.store.types import PropertyTag
 from icaldav.webdav.xml.codec import unquote_etag
 from icaldav.xml.namespaces import CALDAV, CalDavProp
@@ -53,6 +58,9 @@ class CalDavClient:
         auth: AuthProvider | None = None,
         *,
         max_xml_response_bytes: int | None = DEFAULT_MAX_XML_RESPONSE_BYTES,
+        timeout: aiohttp.ClientTimeout | float | None = None,
+        ssl: ssl.SSLContext | bool | None = None,
+        retry_policy: RetryPolicy | None = None,
     ) -> None:
         """Initialize CalDavClient backed by a `WebDavClient` instance.
 
@@ -63,11 +71,24 @@ class CalDavClient:
             max_xml_response_bytes: Maximum allowed size in bytes (after content
                 decompression) for XML responses. Defaults to 32 MiB; pass `None` to
                 disable the limit.
+            timeout: Per-attempt timeout as seconds or `aiohttp.ClientTimeout` (note
+                that `total` also bounds streaming downloads). When `None`, owned
+                sessions default to `DEFAULT_HTTP_TIMEOUT` (30s total) and caller-owned
+                sessions keep their own timeout; pass `aiohttp.ClientTimeout(total=None)`
+                to disable timeouts explicitly.
+            ssl: Optional TLS configuration (`ssl.SSLContext` or `bool`). Applied on the
+                owned session's connector or per request on caller-owned sessions.
+            retry_policy: Optional `RetryPolicy` controlling retries, exponential backoff,
+                and `429`/`Retry-After` handling. Defaults to `None` (no retries).
         """
         self.webdav = WebDavClient(
             session=session,
             auth=auth,
             max_xml_response_bytes=max_xml_response_bytes,
+            timeout=timeout,
+            ssl=ssl,
+            retry_policy=retry_policy,
+            error_classes=CALDAV_ERROR_CLASSES,
         )
 
     @property

@@ -370,7 +370,6 @@ class WebDavClient(WebDavTransport):
             url,
             body,
             headers={"Depth": "0"},
-            check_sync_precondition=True,
         )
         return parse_sync_collection_page(content, collection_url=final_url)
 

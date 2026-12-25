@@ -4,8 +4,12 @@ import pytest
 
 from icaldav.webdav.store.types import PropertyTag
 from icaldav.webdav.xml.error import (
+    DAV_NEED_PRIVILEGES,
     DAV_VALID_SYNC_TOKEN,
+    DavErrorCondition,
     build_dav_error_xml,
+    build_need_privileges_xml,
+    parse_dav_error,
     parse_dav_error_conditions,
 )
 from icaldav.webdav.xml.namespaces import DAV
@@ -72,3 +76,48 @@ def test_parse_dav_error_conditions_non_matching_returns_empty(
 ) -> None:
     """Empty, non-XML, malformed, DTD-bearing, or non-DAV payloads return an empty tuple."""
     assert parse_dav_error_conditions(payload) == ()
+
+
+@pytest.mark.parametrize(
+    ("payload", "expected"),
+    [
+        (
+            build_dav_error_xml(DAV, "lock-token-submitted", href=" /work/doc.ics "),
+            (
+                DavErrorCondition(
+                    tag=PropertyTag(DAV, "lock-token-submitted"),
+                    hrefs=("/work/doc.ics",),
+                ),
+            ),
+        ),
+        (
+            build_dav_error_xml(CALDAV, "no-uid-conflict", href="/cal/existing.ics"),
+            (
+                DavErrorCondition(
+                    tag=PropertyTag(CALDAV, "no-uid-conflict"),
+                    hrefs=("/cal/existing.ics",),
+                ),
+            ),
+        ),
+        (
+            build_need_privileges_xml(
+                [
+                    ("/cal/a.ics", PropertyTag(DAV, "write")),
+                    ("   ", PropertyTag(DAV, "read")),
+                ]
+            ),
+            (
+                DavErrorCondition(
+                    tag=DAV_NEED_PRIVILEGES,
+                    hrefs=("/cal/a.ics",),
+                ),
+            ),
+        ),
+        (b"plain text error", ()),
+    ],
+)
+def test_parse_dav_error_extracts_conditions_and_hrefs(
+    payload: bytes, expected: tuple[DavErrorCondition, ...]
+) -> None:
+    """parse_dav_error extracts direct and need-privileges `<DAV:href>` values."""
+    assert parse_dav_error(payload) == expected

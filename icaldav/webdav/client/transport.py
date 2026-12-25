@@ -1,11 +1,19 @@
-"""Low-level HTTP transport, auth header injection, and WebDAV response validation."""
+"""Low-level HTTP transport, retries/backoff, TLS/timeouts, auth, and response validation."""
 
 from __future__ import annotations
 
+import asyncio
+import math
+import random
+import re
+import ssl as _ssl
 from collections.abc import AsyncGenerator, AsyncIterable, Mapping
 from collections.abc import Set as AbstractSet
-from contextlib import asynccontextmanager
-from typing import Self
+from contextlib import AsyncExitStack, asynccontextmanager
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from email.utils import parsedate_to_datetime
+from typing import Any, Self
 
 import aiohttp
 from yarl import URL
@@ -15,28 +23,138 @@ from icaldav.webdav.client.exceptions import (
     WebDavAuthError,
     WebDavPreconditionError,
     WebDavResponseTooLargeError,
+    classify_dav_error,
 )
 from icaldav.webdav.store.types import PropertyTag
 from icaldav.webdav.xml.codec import format_etag
-from icaldav.webdav.xml.error import DAV_VALID_SYNC_TOKEN, parse_dav_error_conditions
-from icaldav.webdav.xml.namespaces import DAV
+from icaldav.webdav.xml.error import parse_dav_error
 
 DEFAULT_MAX_XML_RESPONSE_BYTES = 32 * 1024 * 1024
 """Default maximum allowed XML response body size in bytes (32 MiB)."""
+
+DEFAULT_HTTP_TIMEOUT = aiohttp.ClientTimeout(total=30.0)
+"""Default per-attempt timeout applied when the transport creates its own ClientSession."""
+
+DEFAULT_RETRY_STATUSES: frozenset[int] = frozenset({429, 502, 503, 504})
+"""HTTP statuses eligible for retry when `RetryPolicy.max_retries > 0`."""
+
+DEFAULT_RETRY_METHODS: frozenset[str] = frozenset(
+    {"GET", "HEAD", "OPTIONS", "PROPFIND", "REPORT", "PUT", "DELETE"}
+)
+"""HTTP methods eligible for retries on transient statuses and connection/timeout errors."""
 
 READ_CHUNK_SIZE = 65536
 """Default chunk size in bytes for bounded reads and streaming GET responses."""
 
 _MAX_ERROR_BODY_BYTES = 64 * 1024
-"""Upper bound on 403/409/412 error bodies inspected for `<DAV:error>` preconditions."""
+"""Upper bound on error response bodies inspected for `<DAV:error>` preconditions."""
 
-_DAV_NEED_PRIVILEGES = PropertyTag(DAV, "need-privileges")
-_SYNC_PRECONDITION_TAGS = frozenset(
-    {
-        DAV_VALID_SYNC_TOKEN,
-        PropertyTag(DAV, "supported-report"),
-    }
-)
+_PRECONDITION_STATUSES: frozenset[int] = frozenset({400, 403, 409, 412, 422, 423, 507})
+_DELAY_SECONDS_RE = re.compile(r"[0-9]+")
+
+
+def _validate_non_negative_float(name: str, value: float) -> None:
+    if isinstance(value, bool) or not math.isfinite(value) or value < 0:
+        raise ValueError(f"{name} must be a non-negative finite number, got {value!r}")
+
+
+@dataclass(frozen=True)
+class RetryPolicy:
+    """Retry and exponential backoff policy for transient HTTP failures.
+
+    HTTP 429 is retried for any replayable request when 429 is in `retry_statuses`;
+    other `retry_statuses` and connection/timeout errors are retried only for methods
+    in `retry_methods`. Conditional `PUT`/`DELETE` requests can yield 412/404 on retry
+    if the first attempt succeeded before a dropped connection or 502/504 response.
+    Non-replayable streaming request bodies and TLS/certificate errors are never retried.
+    """
+
+    max_retries: int = 0
+    backoff_factor: float = 0.5
+    max_backoff: float = 30.0
+    retry_statuses: AbstractSet[int] = DEFAULT_RETRY_STATUSES
+    retry_methods: AbstractSet[str] = DEFAULT_RETRY_METHODS
+    retry_after_max_wait: float = 60.0
+    jitter: float = 0.1
+
+    def __post_init__(self) -> None:
+        if (
+            not isinstance(self.max_retries, int)
+            or isinstance(self.max_retries, bool)
+            or self.max_retries < 0
+        ):
+            raise ValueError(
+                f"max_retries must be a non-negative integer, got {self.max_retries!r}"
+            )
+        _validate_non_negative_float("backoff_factor", self.backoff_factor)
+        _validate_non_negative_float("max_backoff", self.max_backoff)
+        _validate_non_negative_float("retry_after_max_wait", self.retry_after_max_wait)
+        _validate_non_negative_float("jitter", self.jitter)
+        if self.jitter > 1.0:
+            raise ValueError(f"jitter must be <= 1.0, got {self.jitter!r}")
+        object.__setattr__(self, "retry_statuses", frozenset(self.retry_statuses))
+        object.__setattr__(
+            self,
+            "retry_methods",
+            frozenset(method.upper() for method in self.retry_methods),
+        )
+
+
+def parse_retry_after(
+    header_value: str | None, *, now: datetime | None = None
+) -> float | None:
+    """Parse an RFC 9110 §10.2.3 `Retry-After` header into non-negative wait seconds.
+
+    Supports ASCII `delay-seconds` (returning `inf` on float overflow) and
+    timezone-aware `HTTP-date` values (clamping past dates to `0.0`). Returns `None`
+    when absent, empty, or malformed.
+    """
+    if header_value is None:
+        return None
+    cleaned = header_value.strip()
+    if not cleaned:
+        return None
+    if _DELAY_SECONDS_RE.fullmatch(cleaned):
+        return float(cleaned)
+    try:
+        target = parsedate_to_datetime(cleaned)
+    except (TypeError, ValueError, IndexError, OverflowError):
+        return None
+    if target.tzinfo is None:
+        return None
+    reference = datetime.now(UTC) if now is None else now
+    return max(
+        0.0, (target.astimezone(UTC) - reference.astimezone(UTC)).total_seconds()
+    )
+
+
+def _backoff_delay(policy: RetryPolicy, attempt: int) -> float:
+    base = min(policy.max_backoff, policy.backoff_factor * (2**attempt))
+    if policy.jitter > 0 and base > 0:
+        return min(policy.max_backoff, base + random.uniform(0.0, base * policy.jitter))
+    return base
+
+
+def _retry_delay(
+    policy: RetryPolicy, attempt: int, retry_after_header: str | None
+) -> float | None:
+    """Return sleep duration for `attempt`, or `None` if `Retry-After` exceeds max wait."""
+    parsed = parse_retry_after(retry_after_header)
+    if parsed is not None:
+        return parsed if parsed <= policy.retry_after_max_wait else None
+    return _backoff_delay(policy, attempt)
+
+
+def _resolve_timeout(
+    timeout: aiohttp.ClientTimeout | float | None,
+) -> aiohttp.ClientTimeout | None:
+    if timeout is None or isinstance(timeout, aiohttp.ClientTimeout):
+        return timeout
+    if isinstance(timeout, bool) or not math.isfinite(timeout) or timeout <= 0:
+        raise ValueError(
+            f"timeout must be a positive finite number, ClientTimeout, or None, got {timeout!r}"
+        )
+    return aiohttp.ClientTimeout(total=float(timeout))
 
 
 def add_if_match(headers: dict[str, str], etag: str | None) -> None:
@@ -97,8 +215,11 @@ async def read_bounded_body(resp: aiohttp.ClientResponse, limit: int) -> bytes:
     return b"".join(chunks)
 
 
-async def _check_sync_precondition(resp: aiohttp.ClientResponse) -> None:
-    """Raise WebDavPreconditionError for non-auth sync/report `<DAV:error>` bodies."""
+async def _check_precondition_error(
+    resp: aiohttp.ClientResponse,
+    error_classes: Mapping[PropertyTag, type[WebDavPreconditionError]] | None,
+) -> None:
+    """Raise a typed WebDAV/CalDAV exception when `resp` carries a `<DAV:error>` body."""
     # RFC 6750 insufficient_scope returns 403 with WWW-Authenticate; treat as auth.
     if resp.status == 403 and "WWW-Authenticate" in resp.headers:
         return
@@ -108,17 +229,21 @@ async def _check_sync_precondition(resp: aiohttp.ClientResponse) -> None:
         return
     if not body:
         return
-    conditions = parse_dav_error_conditions(body)
-    if _DAV_NEED_PRIVILEGES not in conditions and any(
-        tag in _SYNC_PRECONDITION_TAGS for tag in conditions
-    ):
-        raise WebDavPreconditionError(
-            url=str(resp.url), status=resp.status, conditions=conditions
-        )
+    details = parse_dav_error(body)
+    if not details:
+        return
+    exc = classify_dav_error(
+        url=str(resp.url),
+        status=resp.status,
+        details=details,
+        error_classes=error_classes,
+    )
+    if exc is not None:
+        raise exc
 
 
 class WebDavTransport:
-    """Base aiohttp session lifecycle, auth injection, and WebDAV response validation."""
+    """Base aiohttp session lifecycle, TLS/timeouts, retries, auth, and response validation."""
 
     def __init__(
         self,
@@ -126,8 +251,13 @@ class WebDavTransport:
         auth: AuthProvider | None = None,
         *,
         max_xml_response_bytes: int | None = DEFAULT_MAX_XML_RESPONSE_BYTES,
+        timeout: aiohttp.ClientTimeout | float | None = None,
+        ssl: _ssl.SSLContext | bool | None = None,
+        retry_policy: RetryPolicy | None = None,
+        error_classes: Mapping[PropertyTag, type[WebDavPreconditionError]]
+        | None = None,
     ) -> None:
-        """Initialize transport with optional session, auth provider, and XML size cap.
+        """Initialize transport with optional session, auth, timeouts, TLS, retries, and error classes.
 
         Args:
             session: Optional existing aiohttp.ClientSession. If None, an internal session
@@ -140,9 +270,24 @@ class WebDavTransport:
             max_xml_response_bytes: Maximum allowed size in bytes (after content
                 decompression) for XML responses. Defaults to 32 MiB; pass `None` to
                 disable the limit.
+            timeout: Per-attempt timeout as seconds or `aiohttp.ClientTimeout` (note that
+                `total` bounds streaming downloads such as `open_get` too). When `None`,
+                owned sessions use `DEFAULT_HTTP_TIMEOUT` (30s total) and caller-owned
+                sessions keep their own timeout; pass `aiohttp.ClientTimeout(total=None)`
+                to disable timeouts explicitly.
+            ssl: Optional TLS setting (`ssl.SSLContext` or `bool`). Applied on the owned
+                session's `TCPConnector` (shared with `OAuthAuth` token refreshes), or per
+                request on caller-owned sessions (passing `ssl=True` forces default
+                verification even if the caller's connector had `ssl=False`). When passing
+                a caller-owned session with `OAuthAuth`, configure `ssl` and `timeout` on
+                the session itself if token refreshes must inherit them.
+            retry_policy: Optional `RetryPolicy` controlling retries, exponential backoff,
+                and `429`/`Retry-After` handling. Defaults to `None` (no retries).
+            error_classes: Optional mapping extending or overriding `WEBDAV_ERROR_CLASSES`
+                for `<DAV:error>` precondition classification.
 
         Raises:
-            ValueError: If `max_xml_response_bytes` is not a positive integer when provided.
+            ValueError: If `max_xml_response_bytes` or `timeout` is invalid.
         """
         if max_xml_response_bytes is not None and (
             not isinstance(max_xml_response_bytes, int)
@@ -156,6 +301,17 @@ class WebDavTransport:
         self._owned_session = session is None
         self.auth = auth
         self._max_xml_response_bytes = max_xml_response_bytes
+        self.timeout = _resolve_timeout(timeout)
+        self.ssl = ssl
+        # Build the default SSLContext once rather than reloading CA bundles per request
+        # when overriding a caller-owned TCPConnector(ssl=False) with explicit ssl=True.
+        self._request_ssl: _ssl.SSLContext | bool | None = (
+            _ssl.create_default_context()
+            if not self._owned_session and ssl is True
+            else ssl
+        )
+        self.retry_policy = retry_policy
+        self._error_classes = dict(error_classes) if error_classes is not None else None
 
     async def read_xml_body(self, resp: aiohttp.ClientResponse) -> bytes:
         """Read an XML response body enforcing `max_xml_response_bytes` when set."""
@@ -168,8 +324,91 @@ class WebDavTransport:
         if self._session is None or self._session.closed:
             if not self._owned_session:
                 raise RuntimeError("Client session is closed.")
-            self._session = aiohttp.ClientSession()
+            kwargs: dict[str, Any] = {
+                "timeout": self.timeout
+                if self.timeout is not None
+                else DEFAULT_HTTP_TIMEOUT
+            }
+            if self.ssl is not None:
+                kwargs["connector"] = aiohttp.TCPConnector(ssl=self.ssl)
+            self._session = aiohttp.ClientSession(**kwargs)
         return self._session
+
+    def _build_request_kwargs(
+        self,
+        data: bytes | str | AsyncIterable[bytes] | None,
+        allow_redirects: bool,
+    ) -> dict[str, Any]:
+        req_kwargs: dict[str, Any] = {
+            "data": data,
+            "allow_redirects": allow_redirects,
+        }
+        if self.timeout is not None:
+            req_kwargs["timeout"] = self.timeout
+        if not self._owned_session and self._request_ssl is not None:
+            req_kwargs["ssl"] = self._request_ssl
+        return req_kwargs
+
+    async def _acquire_response(
+        self,
+        session: aiohttp.ClientSession,
+        method: str,
+        url: str | URL,
+        *,
+        headers: Mapping[str, str] | None,
+        data: bytes | str | AsyncIterable[bytes] | None,
+        allow_redirects: bool,
+        send_auth: bool,
+    ) -> tuple[aiohttp.ClientResponse, AsyncExitStack]:
+        policy = self.retry_policy
+        max_retries = policy.max_retries if policy is not None else 0
+        replayable = data is None or isinstance(
+            data, (bytes, bytearray, memoryview, str)
+        )
+        method_upper = method.upper()
+        can_retry_conn = (
+            policy is not None and replayable and method_upper in policy.retry_methods
+        )
+        req_kwargs = self._build_request_kwargs(data, allow_redirects)
+
+        for attempt in range(max_retries + 1):
+            req_headers = dict(headers) if headers else {}
+            auth_header = (
+                await self.auth.get_auth_header(session=session)
+                if send_auth and self.auth is not None
+                else None
+            )
+            if auth_header:
+                req_headers["Authorization"] = auth_header
+            attempt_stack = AsyncExitStack()
+            try:
+                resp = await attempt_stack.enter_async_context(
+                    session.request(method, url, headers=req_headers, **req_kwargs)
+                )
+            except aiohttp.ClientSSLError:
+                await attempt_stack.aclose()
+                raise
+            except (aiohttp.ClientConnectionError, TimeoutError):
+                await attempt_stack.aclose()
+                if policy is None or not can_retry_conn or attempt == max_retries:
+                    raise
+                await asyncio.sleep(_backoff_delay(policy, attempt))
+                continue
+            if (
+                policy is not None
+                and replayable
+                and attempt < max_retries
+                and resp.status in policy.retry_statuses
+                and (resp.status == 429 or method_upper in policy.retry_methods)
+            ):
+                delay = _retry_delay(policy, attempt, resp.headers.get("Retry-After"))
+                if delay is not None:
+                    await attempt_stack.aclose()
+                    await asyncio.sleep(delay)
+                    continue
+            return resp, attempt_stack.pop_all()
+
+        raise AssertionError("Unreachable retry loop exit")
 
     @asynccontextmanager
     async def request(
@@ -182,32 +421,22 @@ class WebDavTransport:
         expected_status: int | AbstractSet[int] | None = None,
         allow_redirects: bool = True,
         send_auth: bool = True,
-        check_sync_precondition: bool = False,
     ) -> AsyncGenerator[aiohttp.ClientResponse]:
-        """Execute an HTTP request with per-request auth headers and status checks."""
+        """Execute an HTTP request with auth headers, optional retries, and status checks."""
         # Obtain session before asking auth for a header so a closed caller session
         # fails fast without spending a refresh token, and so OAuth can reuse its connector.
         session = await self._get_session()
-        req_headers = dict(headers) if headers else {}
-        auth_header = (
-            await self.auth.get_auth_header(session=session)
-            if send_auth and self.auth is not None
-            else None
-        )
-        if auth_header:
-            req_headers["Authorization"] = auth_header
-        async with session.request(
+        resp, resp_stack = await self._acquire_response(
+            session,
             method,
             url,
+            headers=headers,
             data=data,
-            headers=req_headers,
             allow_redirects=allow_redirects,
-        ) as resp:
-            await self.check_response(
-                resp,
-                expected_status=expected_status,
-                check_sync_precondition=check_sync_precondition,
-            )
+            send_auth=send_auth,
+        )
+        async with resp_stack:
+            await self.check_response(resp, expected_status=expected_status)
             yield resp
 
     async def xml_request(
@@ -217,7 +446,6 @@ class WebDavTransport:
         body: bytes,
         *,
         headers: Mapping[str, str] | None = None,
-        check_sync_precondition: bool = False,
     ) -> tuple[bytes, str]:
         """Send an XML request expecting 207 Multi-Status and return `(body, final_url)`."""
         req_headers = {
@@ -230,7 +458,6 @@ class WebDavTransport:
             data=body,
             headers=req_headers,
             expected_status=207,
-            check_sync_precondition=check_sync_precondition,
         ) as resp:
             return await self.read_xml_body(resp), str(resp.url)
 
@@ -239,20 +466,19 @@ class WebDavTransport:
         resp: aiohttp.ClientResponse,
         *,
         expected_status: int | AbstractSet[int] | None = None,
-        check_sync_precondition: bool = False,
     ) -> None:
-        """Inspect HTTP response status and classify auth and sync precondition errors.
+        """Inspect HTTP response status and classify `<DAV:error>` and auth errors.
 
         Raises:
-            WebDavPreconditionError: If `check_sync_precondition` is True and HTTP
-                403/409/412 carries a non-auth `DAV:valid-sync-token` or
-                `DAV:supported-report` `<DAV:error>` body (and no `WWW-Authenticate`
-                header on 403).
-            WebDavAuthError: If HTTP status is 401 or any other 403.
+            WebDavNeedPrivilegesError: On HTTP 403 carrying `<DAV:need-privileges>`
+                (subclass of `WebDavAuthError`).
+            WebDavPreconditionError: On HTTP 400/403/409/412/422/423/507 carrying a
+                matching `<DAV:error>` body (unrecognized 403 bodies stay `WebDavAuthError`).
+            WebDavAuthError: If HTTP status is 401 or any remaining 403.
             aiohttp.ClientResponseError: For other 4xx/5xx or mismatched status codes.
         """
-        if check_sync_precondition and resp.status in (403, 409, 412):
-            await _check_sync_precondition(resp)
+        if resp.status in _PRECONDITION_STATUSES:
+            await _check_precondition_error(resp, self._error_classes)
         if resp.status in (401, 403):
             challenges: list[str] = []
             if "WWW-Authenticate" in resp.headers:

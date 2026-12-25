@@ -9,10 +9,17 @@ RFC References:
 """
 
 import re
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
 from icaldav.webdav.store.types import PropertyTag
+from icaldav.webdav.xml.error import (
+    DAV_NEED_PRIVILEGES,
+    DAV_SUPPORTED_REPORT,
+    DAV_VALID_SYNC_TOKEN,
+    DavErrorCondition,
+)
+from icaldav.webdav.xml.namespaces import DAV
 
 _TCHAR_RE = re.compile(r"[!#$%&'*+\-.^_`|~0-9A-Za-z]+")
 _TOKEN68_BODY_RE = re.compile(r"[0-9A-Za-z\-._~+/]+")
@@ -219,6 +226,14 @@ class WebDavResponseTooLargeError(WebDavError):
     """Exception raised when an HTTP response body exceeds the configured size limit."""
 
 
+def _format_conditions(conditions: Sequence[PropertyTag]) -> str:
+    return ", ".join(f"{{{tag.namespace}}}{tag.name}" for tag in conditions)
+
+
+def _collect_hrefs(details: Sequence[DavErrorCondition]) -> tuple[str, ...]:
+    return tuple(href for detail in details for href in detail.hrefs)
+
+
 class WebDavPreconditionError(WebDavError):
     """Exception raised for WebDAV `<DAV:error>` precondition failures (RFC 4918 §16)."""
 
@@ -226,16 +241,48 @@ class WebDavPreconditionError(WebDavError):
         self,
         url: str,
         status: int,
-        conditions: Sequence[PropertyTag],
+        conditions: Sequence[PropertyTag] = (),
+        *,
+        details: Sequence[DavErrorCondition] = (),
     ) -> None:
-        """Initialize with target URL, HTTP status code, and parsed condition tags."""
+        """Initialize with target URL, HTTP status code, and parsed error conditions."""
         self.url = url
         self.status = status
-        self.conditions = tuple(conditions)
-        names = ", ".join(f"{{{tag.namespace}}}{tag.name}" for tag in self.conditions)
+        if details:
+            self.details = tuple(details)
+            self.conditions = tuple(detail.tag for detail in self.details)
+        else:
+            self.conditions = tuple(conditions)
+            self.details = tuple(DavErrorCondition(tag=tag) for tag in self.conditions)
         super().__init__(
-            f"WebDAV precondition failed for {url} (HTTP {status}): {names}"
+            f"WebDAV precondition failed for {url} (HTTP {status}): "
+            f"{_format_conditions(self.conditions)}"
         )
+
+    @property
+    def hrefs(self) -> tuple[str, ...]:
+        """All `<DAV:href>` values reported inside the `<DAV:error>` conditions."""
+        return _collect_hrefs(self.details)
+
+
+class WebDavLockError(WebDavPreconditionError):
+    """Precondition error for lock-related failures (RFC 4918 §16)."""
+
+
+class WebDavProtectedPropertyError(WebDavPreconditionError):
+    """Precondition error when attempting to modify a protected property (RFC 4918 §16)."""
+
+
+class WebDavSyncTokenError(WebDavPreconditionError):
+    """Precondition error for invalid or expired `DAV:sync-token` values (RFC 6578 §3.2)."""
+
+
+class WebDavUnsupportedReportError(WebDavPreconditionError):
+    """Precondition error for unsupported REPORT types (RFC 3253 / RFC 6578)."""
+
+
+class WebDavPropfindDepthError(WebDavPreconditionError):
+    """Precondition error when infinite-depth PROPFIND is disallowed (RFC 4918 §16)."""
 
 
 class WebDavAuthError(WebDavError):
@@ -291,3 +338,70 @@ class WebDavAuthError(WebDavError):
             if scheme not in schemes:
                 schemes.append(scheme)
         return schemes
+
+
+class WebDavNeedPrivilegesError(WebDavAuthError):
+    """Authorization error raised for HTTP 403 `<DAV:need-privileges>` (RFC 3744 §7.1.1)."""
+
+    def __init__(
+        self,
+        url: str,
+        status: int,
+        details: Sequence[DavErrorCondition],
+        *,
+        challenges: Sequence[str] | None = None,
+    ) -> None:
+        """Initialize with target URL, HTTP status code, and parsed `<DAV:error>` details."""
+        self.details = tuple(details)
+        self.conditions = tuple(detail.tag for detail in self.details)
+        message = (
+            f"Authentication failed for {url} (HTTP {status}): "
+            f"{_format_conditions(self.conditions)}"
+        )
+        super().__init__(url=url, status=status, challenges=challenges, message=message)
+
+    @property
+    def hrefs(self) -> tuple[str, ...]:
+        """All `<DAV:href>` values reported inside `<DAV:need-privileges>` or sibling conditions."""
+        return _collect_hrefs(self.details)
+
+
+WEBDAV_ERROR_CLASSES: dict[PropertyTag, type[WebDavPreconditionError]] = {
+    PropertyTag(DAV, "lock-token-submitted"): WebDavLockError,
+    PropertyTag(DAV, "no-conflicting-lock"): WebDavLockError,
+    PropertyTag(DAV, "lock-token-matches-request-uri"): WebDavLockError,
+    PropertyTag(DAV, "cannot-modify-protected-property"): WebDavProtectedPropertyError,
+    DAV_VALID_SYNC_TOKEN: WebDavSyncTokenError,
+    DAV_SUPPORTED_REPORT: WebDavUnsupportedReportError,
+    PropertyTag(DAV, "propfind-finite-depth"): WebDavPropfindDepthError,
+}
+
+
+def classify_dav_error(
+    url: str,
+    status: int,
+    details: Sequence[DavErrorCondition],
+    *,
+    error_classes: Mapping[PropertyTag, type[WebDavPreconditionError]] | None = None,
+) -> WebDavPreconditionError | WebDavNeedPrivilegesError | None:
+    """Map parsed `<DAV:error>` conditions to the most specific WebDAV/CalDAV exception.
+
+    Returns `None` when `details` is empty or when an HTTP 403 body contains only
+    unrecognized conditions (allowing callers to fall through to `WebDavAuthError`).
+    """
+    if not details:
+        return None
+    if status == 403 and any(detail.tag == DAV_NEED_PRIVILEGES for detail in details):
+        return WebDavNeedPrivilegesError(url=url, status=status, details=details)
+    mapping = (
+        WEBDAV_ERROR_CLASSES
+        if error_classes is None
+        else {**WEBDAV_ERROR_CLASSES, **error_classes}
+    )
+    for detail in details:
+        exc_cls = mapping.get(detail.tag)
+        if exc_cls is not None:
+            return exc_cls(url=url, status=status, details=details)
+    if status == 403:
+        return None
+    return WebDavPreconditionError(url=url, status=status, details=details)

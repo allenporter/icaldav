@@ -2,31 +2,58 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
+import asyncio
+import math
+import ssl
+import subprocess
+from collections.abc import AsyncGenerator, AsyncIterator
+from contextlib import asynccontextmanager
+from datetime import UTC, datetime, timedelta
+from email.utils import format_datetime
+from pathlib import Path
+from typing import Any
+from unittest.mock import AsyncMock, patch
 
 import aiohttp
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
+from aiohttp.typedefs import Handler
 
 from icaldav.client.exceptions import (
     CalDavAuthError,
     CalDavError,
+    CalDavLockError,
+    CalDavNeedPrivilegesError,
     CalDavPreconditionError,
+    CalDavPropfindDepthError,
+    CalDavProtectedPropertyError,
     CalDavResponseTooLargeError,
+    CalDavSyncTokenError,
+    CalDavUnsupportedReportError,
 )
 from icaldav.server.router import create_app
 from icaldav.store.memory import MemoryStore
-from icaldav.webdav.client import WebDavClient
+from icaldav.webdav.client import RetryPolicy, WebDavClient
 from icaldav.webdav.client.exceptions import (
     WebDavAuthError,
     WebDavError,
+    WebDavLockError,
+    WebDavNeedPrivilegesError,
     WebDavPreconditionError,
+    WebDavPropfindDepthError,
+    WebDavProtectedPropertyError,
     WebDavResponseTooLargeError,
+    WebDavSyncTokenError,
+    WebDavUnsupportedReportError,
 )
 from icaldav.webdav.client.lock import LockResult, validate_lock_timeout
+from icaldav.webdav.client.transport import DEFAULT_HTTP_TIMEOUT, parse_retry_after
 from icaldav.webdav.store.types import PropertyTag
-from icaldav.webdav.xml.error import build_dav_error_xml
+from icaldav.webdav.xml.error import (
+    build_dav_error_xml,
+    build_need_privileges_xml,
+)
 from icaldav.webdav.xml.lock import build_lock_request_xml, parse_lock_response_xml
 from icaldav.webdav.xml.namespaces import DAV
 
@@ -65,8 +92,14 @@ def test_caldav_exception_aliases_match_webdav() -> None:
     """CalDAV client exceptions are direct aliases for WebDAV client exceptions."""
     assert CalDavError is WebDavError
     assert CalDavAuthError is WebDavAuthError
+    assert CalDavLockError is WebDavLockError
+    assert CalDavNeedPrivilegesError is WebDavNeedPrivilegesError
     assert CalDavPreconditionError is WebDavPreconditionError
+    assert CalDavPropfindDepthError is WebDavPropfindDepthError
+    assert CalDavProtectedPropertyError is WebDavProtectedPropertyError
     assert CalDavResponseTooLargeError is WebDavResponseTooLargeError
+    assert CalDavSyncTokenError is WebDavSyncTokenError
+    assert CalDavUnsupportedReportError is WebDavUnsupportedReportError
 
 
 async def test_open_get_streams_full_and_204_empty_response() -> None:
@@ -703,3 +736,574 @@ async def test_principal_property_search_returns_propfind_items() -> None:
     assert len(items) == 1
     assert items[0].href == "/principals/alice/"
     assert items[0].displayname == "Alice"
+
+
+@asynccontextmanager
+async def _webdav_client(
+    handler: Handler,
+    *,
+    method: str = "GET",
+    path: str = "/item",
+    **client_kwargs: Any,
+) -> AsyncGenerator[tuple[WebDavClient, str, aiohttp.ClientSession]]:
+    """Spin up a lightweight test server and yield `(client, url, session)`."""
+    app = web.Application()
+    app.router.add_route(method, path, handler)
+    async with (
+        TestServer(app) as server,
+        TestClient(server) as http,
+        WebDavClient(session=http.session, **client_kwargs) as client,
+    ):
+        yield client, str(server.make_url(path)), http.session
+
+
+def _create_localhost_ssl_contexts(
+    tmp_path: Path,
+) -> tuple[ssl.SSLContext, ssl.SSLContext]:
+    """Create ephemeral server and verified client SSLContexts for 127.0.0.1."""
+    cert_path = tmp_path / "cert.pem"
+    key_path = tmp_path / "key.pem"
+    subprocess.run(
+        [
+            "openssl",
+            "req",
+            "-x509",
+            "-newkey",
+            "rsa:2048",
+            "-keyout",
+            str(key_path),
+            "-out",
+            str(cert_path),
+            "-days",
+            "1",
+            "-nodes",
+            "-subj",
+            "/CN=127.0.0.1",
+            "-addext",
+            "subjectAltName=IP:127.0.0.1,DNS:localhost",
+        ],
+        check=True,
+        capture_output=True,
+    )
+    server_ssl = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    server_ssl.load_cert_chain(certfile=str(cert_path), keyfile=str(key_path))
+    client_ssl = ssl.create_default_context(cafile=str(cert_path))
+    return server_ssl, client_ssl
+
+
+@pytest.mark.parametrize(
+    ("header", "expected"),
+    [
+        (None, None),
+        ("", None),
+        ("   ", None),
+        ("0", 0.0),
+        (" 120 ", 120.0),
+        ("-5", None),
+        ("+5", None),
+        ("1_000", None),
+        ("1.5", None),
+        ("not-a-date", None),
+    ],
+)
+def test_parse_retry_after_delay_seconds_and_invalid(
+    header: str | None, expected: float | None
+) -> None:
+    """parse_retry_after accepts ASCII delay-seconds and rejects invalid values."""
+    assert parse_retry_after(header) == expected
+
+
+@pytest.mark.parametrize("header", ["9" * 400, "9" * 5000])
+def test_parse_retry_after_overflow_returns_inf(header: str) -> None:
+    """Huge Retry-After delay-seconds return inf instead of raising OverflowError/ValueError."""
+    parsed = parse_retry_after(header)
+    assert parsed is not None
+    assert math.isinf(parsed)
+
+
+def test_parse_retry_after_http_date_future_and_past() -> None:
+    """parse_retry_after computes non-negative deltas for timezone-aware HTTP-dates."""
+    now = datetime(2026, 12, 25, 12, 0, 0, tzinfo=UTC)
+    future = format_datetime(now + timedelta(seconds=42), usegmt=True)
+    past = format_datetime(now - timedelta(seconds=10), usegmt=True)
+    assert parse_retry_after(future, now=now) == 42.0
+    assert parse_retry_after(past, now=now) == 0.0
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"max_retries": -1},
+        {"max_retries": True},
+        {"backoff_factor": -0.1},
+        {"backoff_factor": float("nan")},
+        {"backoff_factor": float("inf")},
+        {"max_backoff": -1.0},
+        {"retry_after_max_wait": -1.0},
+        {"jitter": -0.1},
+        {"jitter": 1.1},
+        {"jitter": True},
+    ],
+)
+def test_retry_policy_rejects_invalid_values(kwargs: dict[str, Any]) -> None:
+    """RetryPolicy rejects negative, boolean, non-finite, or out-of-range arguments."""
+    with pytest.raises(ValueError):
+        RetryPolicy(**kwargs)
+
+
+def test_retry_policy_freezes_statuses_and_normalizes_methods() -> None:
+    """RetryPolicy freezes retry_statuses and uppercases retry_methods."""
+    statuses = {429, 503}
+    policy = RetryPolicy(
+        max_retries=1, retry_statuses=statuses, retry_methods={"get", "Propfind"}
+    )
+    statuses.add(404)
+    assert policy.retry_statuses == frozenset({429, 503})
+    assert policy.retry_methods == frozenset({"GET", "PROPFIND"})
+
+
+@pytest.mark.parametrize(
+    "bad_timeout", [0, -5, True, False, float("nan"), float("inf")]
+)
+def test_transport_rejects_invalid_timeout(bad_timeout: Any) -> None:
+    """WebDavClient rejects non-positive, boolean, or non-finite numeric timeouts."""
+    with pytest.raises(ValueError, match="timeout"):
+        WebDavClient(timeout=bad_timeout)
+
+
+async def test_owned_session_defaults_to_default_http_timeout() -> None:
+    """Owned ClientSession uses DEFAULT_HTTP_TIMEOUT when timeout is omitted."""
+    async with WebDavClient() as client:
+        session = await client._get_session()
+        assert session.timeout == DEFAULT_HTTP_TIMEOUT
+
+
+async def test_timeout_owned_session_aborts_slow_server() -> None:
+    """Explicit numeric timeout aborts slow requests on owned sessions."""
+
+    async def handle_slow(_request: web.Request) -> web.Response:
+        await asyncio.sleep(0.2)
+        return web.Response(status=200, text="ok")
+
+    app = web.Application()
+    app.router.add_get("/slow", handle_slow)
+
+    async with TestServer(app) as server, WebDavClient(timeout=0.04) as client:
+        with pytest.raises(TimeoutError):
+            async with client.open_get(str(server.make_url("/slow"))):
+                pass
+
+
+@pytest.mark.parametrize(
+    ("session_timeout", "client_timeout"),
+    [(0.04, None), (5.0, 0.04)],
+    ids=["caller-preserved", "caller-overridden"],
+)
+async def test_timeout_caller_session_preserved_or_overridden(
+    session_timeout: float,
+    client_timeout: float | None,
+) -> None:
+    """Caller-owned session timeout applies when omitted and can be overridden explicitly."""
+
+    async def handle_slow(_request: web.Request) -> web.Response:
+        await asyncio.sleep(0.2)
+        return web.Response(status=200, text="ok")
+
+    app = web.Application()
+    app.router.add_get("/slow", handle_slow)
+
+    async with (
+        TestServer(app) as server,
+        aiohttp.ClientSession(
+            timeout=aiohttp.ClientTimeout(total=session_timeout)
+        ) as session,
+        WebDavClient(session=session, timeout=client_timeout) as client,
+    ):
+        with pytest.raises(TimeoutError):
+            async with client.open_get(str(server.make_url("/slow"))):
+                pass
+
+
+async def test_ssl_configuration_for_owned_and_caller_sessions(tmp_path: Path) -> None:
+    """ssl configures TLS on owned and caller sessions without retrying certificate failures."""
+    server_ssl, client_ssl = _create_localhost_ssl_contexts(tmp_path)
+
+    async def handle_ping(_request: web.Request) -> web.Response:
+        return web.Response(status=200, text="pong")
+
+    app = web.Application()
+    app.router.add_get("/ping", handle_ping)
+
+    server = TestServer(app)
+    await server.start_server(ssl=server_ssl)
+    try:
+        url = f"https://127.0.0.1:{server.port}/ping"
+
+        async with WebDavClient(ssl=client_ssl) as owned_client:
+            async with owned_client.open_get(url) as res:
+                assert await res.stream.__anext__() == b"pong"
+
+        async with WebDavClient(ssl=False) as unverified_client:
+            async with unverified_client.open_get(url) as res:
+                assert res.status == 200
+
+        async with (
+            aiohttp.ClientSession(connector=aiohttp.TCPConnector(ssl=False)) as session,
+            WebDavClient(session=session, ssl=client_ssl) as caller_client,
+        ):
+            async with caller_client.open_get(url) as res:
+                assert res.status == 200
+
+        # Explicit ssl=True must override a caller-owned connector with ssl=False.
+        async with (
+            aiohttp.ClientSession(connector=aiohttp.TCPConnector(ssl=False)) as session,
+            WebDavClient(
+                session=session,
+                ssl=True,
+                retry_policy=RetryPolicy(max_retries=2, backoff_factor=0.0),
+            ) as strict_client,
+        ):
+            with patch(
+                "icaldav.webdav.client.transport.asyncio.sleep", new_callable=AsyncMock
+            ) as sleep_mock:
+                with pytest.raises(aiohttp.ClientSSLError):
+                    async with strict_client.open_get(url):
+                        pass
+                sleep_mock.assert_not_awaited()
+    finally:
+        await server.close()
+
+
+@pytest.mark.parametrize("status", [429, 503])
+async def test_retry_disabled_by_default_on_429_and_503(status: int) -> None:
+    """Without retry_policy, 429 and 503 fail after a single attempt."""
+    hits = 0
+
+    async def handle(_request: web.Request) -> web.Response:
+        nonlocal hits
+        hits += 1
+        return web.Response(status=status, headers={"Retry-After": "0"})
+
+    async with _webdav_client(handle) as (client, url, _session):
+        with pytest.raises(aiohttp.ClientResponseError) as exc:
+            async with client.open_get(url):
+                pass
+    assert exc.value.status == status
+    assert hits == 1
+
+
+async def test_retry_429_honors_retry_after_releases_connection_and_refreshes_auth() -> (
+    None
+):
+    """429 Retry-After releases the connection before sleeping and re-fetches auth headers."""
+    seen_auth: list[str | None] = []
+    auth_calls = 0
+    seen_responses: list[aiohttp.ClientResponse] = []
+    closed_before_sleep: list[bool] = []
+
+    class _RotatingAuth:
+        async def get_auth_header(
+            self, session: aiohttp.ClientSession | None = None
+        ) -> str | None:
+            nonlocal auth_calls
+            auth_calls += 1
+            return f"Bearer tok-{auth_calls}" if auth_calls == 1 else None
+
+    async def handle(request: web.Request) -> web.Response:
+        seen_auth.append(request.headers.get("Authorization"))
+        if len(seen_auth) == 1:
+            return web.Response(status=429, headers={"Retry-After": "3"})
+        return web.Response(status=200, body=b"ok")
+
+    policy = RetryPolicy(max_retries=2, backoff_factor=0.1, jitter=0.0)
+    async with _webdav_client(handle, auth=_RotatingAuth(), retry_policy=policy) as (
+        client,
+        url,
+        session,
+    ):
+        real_request = session.request
+
+        @asynccontextmanager
+        async def record_request(*args: Any, **kwargs: Any) -> AsyncGenerator[Any]:
+            async with real_request(*args, **kwargs) as resp:
+                seen_responses.append(resp)
+                yield resp
+
+        async def check_sleep(delay: float) -> None:
+            assert delay == 3.0
+            closed_before_sleep.append(seen_responses[0].closed)
+
+        with (
+            patch.object(session, "request", side_effect=record_request),
+            patch(
+                "icaldav.webdav.client.transport.asyncio.sleep", side_effect=check_sleep
+            ),
+        ):
+            async with client.open_get(url) as res:
+                assert b"".join([c async for c in res.stream]) == b"ok"
+
+    assert closed_before_sleep == [True]
+    assert seen_auth == ["Bearer tok-1", None]
+
+
+@pytest.mark.parametrize("retry_after", ["120", "9" * 400])
+async def test_retry_stops_when_retry_after_exceeds_max_wait(retry_after: str) -> None:
+    """Retry-After larger than retry_after_max_wait (including overflow) stops retries immediately."""
+    hits = 0
+
+    async def handle(_request: web.Request) -> web.Response:
+        nonlocal hits
+        hits += 1
+        return web.Response(status=429, headers={"Retry-After": retry_after})
+
+    policy = RetryPolicy(max_retries=3, retry_after_max_wait=10.0)
+    async with _webdav_client(handle, retry_policy=policy) as (client, url, _session):
+        with patch(
+            "icaldav.webdav.client.transport.asyncio.sleep", new_callable=AsyncMock
+        ) as sleep_mock:
+            with pytest.raises(aiohttp.ClientResponseError) as exc:
+                async with client.open_get(url):
+                    pass
+
+    assert exc.value.status == 429
+    assert hits == 1
+    sleep_mock.assert_not_awaited()
+
+
+async def test_retry_503_exponential_backoff_capped_at_max_backoff() -> None:
+    """503 retries use capped exponential backoff and stop at max_retries."""
+    hits = 0
+
+    async def handle(_request: web.Request) -> web.Response:
+        nonlocal hits
+        hits += 1
+        return web.Response(status=503)
+
+    policy = RetryPolicy(max_retries=3, backoff_factor=0.5, max_backoff=1.2, jitter=0.0)
+    async with _webdav_client(handle, retry_policy=policy) as (client, url, _session):
+        with patch(
+            "icaldav.webdav.client.transport.asyncio.sleep", new_callable=AsyncMock
+        ) as sleep_mock:
+            with pytest.raises(aiohttp.ClientResponseError) as exc:
+                async with client.open_get(url):
+                    pass
+
+    assert exc.value.status == 503
+    assert hits == 4
+    assert [call.args[0] for call in sleep_mock.await_args_list] == [0.5, 1.0, 1.2]
+
+
+async def test_retry_429_retries_mkcol_but_503_does_not() -> None:
+    """429 retries replayable non-idempotent MKCOL, while 503 does not."""
+    statuses: dict[str, list[int]] = {"/rl": [429, 201], "/err": [503, 201]}
+
+    async def handle(request: web.Request) -> web.Response:
+        return web.Response(status=statuses[request.path].pop(0))
+
+    app = web.Application()
+    app.router.add_route("MKCOL", "/rl", handle)
+    app.router.add_route("MKCOL", "/err", handle)
+
+    policy = RetryPolicy(max_retries=1, backoff_factor=0.0, jitter=0.0)
+    async with (
+        TestServer(app) as server,
+        TestClient(server) as http,
+        WebDavClient(session=http.session, retry_policy=policy) as client,
+    ):
+        with patch(
+            "icaldav.webdav.client.transport.asyncio.sleep", new_callable=AsyncMock
+        ):
+            assert await client.mkcol(str(server.make_url("/rl"))) == 201
+            with pytest.raises(aiohttp.ClientResponseError) as exc:
+                await client.mkcol(str(server.make_url("/err")))
+
+    assert exc.value.status == 503
+    assert statuses["/rl"] == []
+    assert statuses["/err"] == [201]
+
+
+async def test_retry_skips_non_replayable_stream_upload() -> None:
+    """put_stream with an async generator body is never retried on 429."""
+    hits = 0
+
+    async def handle_put(request: web.Request) -> web.Response:
+        nonlocal hits
+        hits += 1
+        await request.read()
+        return web.Response(status=429)
+
+    policy = RetryPolicy(max_retries=2, backoff_factor=0.0, jitter=0.0)
+    async with _webdav_client(handle_put, method="PUT", retry_policy=policy) as (
+        client,
+        url,
+        _session,
+    ):
+        with pytest.raises(aiohttp.ClientResponseError) as exc:
+            await client.put_stream(url, _chunked_bytes((b"a", b"b")))
+
+    assert exc.value.status == 429
+    assert hits == 1
+
+
+@pytest.mark.parametrize("status", [401, 403, 404])
+async def test_retry_never_retries_client_errors(status: int) -> None:
+    """401, 403, and 404 responses fail after a single attempt."""
+    hits = 0
+
+    async def handle(_request: web.Request) -> web.Response:
+        nonlocal hits
+        hits += 1
+        return web.Response(status=status)
+
+    policy = RetryPolicy(max_retries=2, backoff_factor=0.0, jitter=0.0)
+    async with _webdav_client(handle, retry_policy=policy) as (client, url, _session):
+        with pytest.raises((WebDavAuthError, aiohttp.ClientResponseError)):
+            async with client.open_get(url):
+                pass
+
+    assert hits == 1
+
+
+@pytest.mark.parametrize(
+    "error",
+    [aiohttp.ClientConnectionError("reset"), TimeoutError("timed out")],
+    ids=["connection-error", "timeout-error"],
+)
+async def test_retry_transient_transport_error_succeeds_for_get(
+    error: Exception,
+) -> None:
+    """Transient connection errors and TimeoutError on GET are retried up to max_retries."""
+
+    async def handle_ok(_request: web.Request) -> web.Response:
+        return web.Response(status=200, body=b"ok")
+
+    policy = RetryPolicy(max_retries=1, backoff_factor=0.25, jitter=0.0)
+    async with _webdav_client(handle_ok, retry_policy=policy) as (
+        client,
+        url,
+        session,
+    ):
+        real_request = session.request
+        calls = 0
+
+        def flaky_request(*args: Any, **kwargs: Any) -> Any:
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                raise error
+            return real_request(*args, **kwargs)
+
+        with (
+            patch.object(session, "request", side_effect=flaky_request),
+            patch(
+                "icaldav.webdav.client.transport.asyncio.sleep", new_callable=AsyncMock
+            ) as sleep_mock,
+        ):
+            async with client.open_get(url) as res:
+                assert b"".join([c async for c in res.stream]) == b"ok"
+
+    assert calls == 2
+    sleep_mock.assert_awaited_once_with(0.25)
+
+
+@pytest.mark.parametrize(
+    ("status", "body", "exc_type", "expected_hrefs"),
+    [
+        (
+            423,
+            build_dav_error_xml(DAV, "lock-token-submitted", href="/work/"),
+            WebDavLockError,
+            ("/work/",),
+        ),
+        (
+            403,
+            build_dav_error_xml(DAV, "cannot-modify-protected-property"),
+            WebDavProtectedPropertyError,
+            (),
+        ),
+        (
+            403,
+            build_dav_error_xml(DAV, "propfind-finite-depth"),
+            WebDavPropfindDepthError,
+            (),
+        ),
+        (
+            403,
+            build_dav_error_xml(DAV, "valid-sync-token"),
+            WebDavSyncTokenError,
+            (),
+        ),
+        (
+            403,
+            build_dav_error_xml(DAV, "supported-report"),
+            WebDavUnsupportedReportError,
+            (),
+        ),
+        (
+            403,
+            build_need_privileges_xml([("/work/doc.ics", PropertyTag(DAV, "write"))]),
+            WebDavNeedPrivilegesError,
+            ("/work/doc.ics",),
+        ),
+        (
+            422,
+            build_dav_error_xml("urn:example:ns", "custom-failure", href="/x"),
+            WebDavPreconditionError,
+            ("/x",),
+        ),
+        (
+            507,
+            build_dav_error_xml(DAV, "number-of-matches-within-limits"),
+            WebDavPreconditionError,
+            (),
+        ),
+    ],
+)
+async def test_webdav_client_classifies_dav_error_bodies(
+    status: int,
+    body: bytes,
+    exc_type: type[WebDavPreconditionError | WebDavNeedPrivilegesError],
+    expected_hrefs: tuple[str, ...],
+) -> None:
+    """WebDavClient classifies `<DAV:error>` bodies across RFC precondition status codes."""
+
+    async def handle(_request: web.Request) -> web.Response:
+        return web.Response(status=status, body=body, content_type="application/xml")
+
+    async with _webdav_client(handle, method="DELETE") as (client, url, _session):
+        with pytest.raises(exc_type) as exc:
+            await client.delete_resource(url)
+
+    assert exc.value.status == status
+    assert exc.value.hrefs == expected_hrefs
+
+
+async def test_403_www_authenticate_beats_need_privileges() -> None:
+    """HTTP 403 with WWW-Authenticate stays plain WebDavAuthError even with need-privileges."""
+
+    async def handle(_request: web.Request) -> web.Response:
+        return web.Response(
+            status=403,
+            body=build_need_privileges_xml([("/item", PropertyTag(DAV, "write"))]),
+            headers={"WWW-Authenticate": 'Bearer error="insufficient_scope"'},
+            content_type="application/xml",
+        )
+
+    async with _webdav_client(handle, method="DELETE") as (client, url, _session):
+        with pytest.raises(WebDavAuthError) as exc:
+            await client.delete_resource(url)
+
+    assert type(exc.value) is WebDavAuthError
+
+
+async def test_plain_text_400_keeps_client_response_error() -> None:
+    """Non-XML 400 error bodies remain aiohttp.ClientResponseError."""
+
+    async def handle(_request: web.Request) -> web.Response:
+        return web.Response(status=400, text="Bad Request")
+
+    async with _webdav_client(handle, method="DELETE") as (client, url, _session):
+        with pytest.raises(aiohttp.ClientResponseError) as exc:
+            await client.delete_resource(url)
+
+    assert exc.value.status == 400
