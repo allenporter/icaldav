@@ -8,16 +8,23 @@ import aiohttp
 from yarl import URL
 
 from icaldav.client.auth import AuthProvider
-from icaldav.client.exceptions import CalDavAuthError, CalDavPreconditionError
+from icaldav.client.exceptions import (
+    CalDavAuthError,
+    CalDavPreconditionError,
+    CalDavResponseTooLargeError,
+)
 from icaldav.store.types import PropertyTag
 from icaldav.xml.codec import format_etag
 from icaldav.xml.error import DAV_VALID_SYNC_TOKEN, parse_dav_error_conditions
 from icaldav.xml.namespaces import DAV
 
+DEFAULT_MAX_XML_RESPONSE_BYTES = 32 * 1024 * 1024
+"""Default maximum allowed XML response body size in bytes (32 MiB)."""
+
 _MAX_ERROR_BODY_BYTES = 64 * 1024
 """Upper bound on 403/409/412 error bodies inspected for `<DAV:error>` preconditions."""
 
-_ERROR_READ_CHUNK_SIZE = 8192
+_READ_CHUNK_SIZE = 65536
 _DAV_NEED_PRIVILEGES = PropertyTag(DAV, "need-privileges")
 _SYNC_PRECONDITION_TAGS = frozenset(
     {
@@ -37,20 +44,27 @@ def _add_if_match(headers: dict[str, str], etag: str | None) -> None:
     headers["If-Match"] = "*" if cleaned == "*" else format_etag(cleaned)
 
 
-async def _read_bounded_bytes(resp: aiohttp.ClientResponse, limit: int) -> bytes | None:
-    """Read up to `limit` bytes from `resp`, returning None on overflow or transport error."""
+async def _read_bounded_body(resp: aiohttp.ClientResponse, limit: int) -> bytes:
+    """Read up to `limit` bytes from `resp`, raising `CalDavResponseTooLargeError` if exceeded."""
+    content_encoding = resp.headers.get("Content-Encoding", "").strip().lower()
+    # Skip Content-Length when compressed so gzip/deflate bodies are checked after decoding.
+    if (
+        content_encoding in ("", "identity")
+        and resp.content_length is not None
+        and resp.content_length > limit
+    ):
+        raise CalDavResponseTooLargeError(
+            f"Response body exceeds maximum allowed size of {limit} bytes"
+        )
     chunks: list[bytes] = []
     total = 0
-    try:
-        while chunk := await resp.content.read(
-            min(_ERROR_READ_CHUNK_SIZE, limit + 1 - total)
-        ):
-            total += len(chunk)
-            if total > limit:
-                return None
-            chunks.append(chunk)
-    except aiohttp.ClientError:
-        return None
+    while chunk := await resp.content.read(min(_READ_CHUNK_SIZE, limit + 1 - total)):
+        total += len(chunk)
+        if total > limit:
+            raise CalDavResponseTooLargeError(
+                f"Response body exceeds maximum allowed size of {limit} bytes"
+            )
+        chunks.append(chunk)
     return b"".join(chunks)
 
 
@@ -59,7 +73,10 @@ async def _check_sync_precondition(resp: aiohttp.ClientResponse) -> None:
     # RFC 6750 insufficient_scope returns 403 with WWW-Authenticate; treat as auth.
     if resp.status == 403 and "WWW-Authenticate" in resp.headers:
         return
-    body = await _read_bounded_bytes(resp, _MAX_ERROR_BODY_BYTES)
+    try:
+        body = await _read_bounded_body(resp, _MAX_ERROR_BODY_BYTES)
+    except (aiohttp.ClientError, CalDavResponseTooLargeError):
+        return
     if not body:
         return
     conditions = parse_dav_error_conditions(body)
@@ -78,8 +95,10 @@ class _HttpTransport:
         self,
         session: aiohttp.ClientSession | None = None,
         auth: AuthProvider | None = None,
+        *,
+        max_xml_response_bytes: int | None = DEFAULT_MAX_XML_RESPONSE_BYTES,
     ) -> None:
-        """Initialize transport with optional session and auth provider.
+        """Initialize transport with optional session, auth provider, and XML size cap.
 
         Args:
             session: Optional existing aiohttp.ClientSession. If None, an internal session
@@ -89,10 +108,31 @@ class _HttpTransport:
                 (e.g., `BasicAuth`, `BearerAuth`, `OAuthAuth`, or a custom provider).
                 Callers must not combine `auth` with `ClientSession(auth=...)`,
                 `trust_env=True` `.netrc` credentials, or credentials embedded in URLs.
+            max_xml_response_bytes: Maximum allowed size in bytes (after content
+                decompression) for 207 Multi-Status XML responses. Defaults to 32 MiB;
+                pass `None` to disable the limit.
+
+        Raises:
+            ValueError: If `max_xml_response_bytes` is not a positive integer when provided.
         """
+        if max_xml_response_bytes is not None and (
+            not isinstance(max_xml_response_bytes, int)
+            or isinstance(max_xml_response_bytes, bool)
+            or max_xml_response_bytes <= 0
+        ):
+            raise ValueError(
+                f"max_xml_response_bytes must be a positive integer or None, got {max_xml_response_bytes!r}"
+            )
         self._session = session
         self._owned_session = session is None
         self.auth = auth
+        self._max_xml_response_bytes = max_xml_response_bytes
+
+    async def _read_xml_body(self, resp: aiohttp.ClientResponse) -> bytes:
+        """Read an XML response body enforcing `max_xml_response_bytes` when set."""
+        if self._max_xml_response_bytes is None:
+            return await resp.read()
+        return await _read_bounded_body(resp, self._max_xml_response_bytes)
 
     async def _get_session(self) -> aiohttp.ClientSession:
         """Retrieve the active ClientSession without closing or replacing caller-owned sessions."""
@@ -163,7 +203,7 @@ class _HttpTransport:
             expected_status=207,
             check_sync_precondition=check_sync_precondition,
         ) as resp:
-            return await resp.read(), str(resp.url)
+            return await self._read_xml_body(resp), str(resp.url)
 
     async def _check_response(
         self,

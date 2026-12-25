@@ -1,12 +1,15 @@
 """Unit tests for CalDavClient public interface and authentication."""
 
 import asyncio
+import functools
+import gzip
 import json
 import time
 import warnings
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import Any
 
 import aiohttp
 import pytest
@@ -27,6 +30,7 @@ from icaldav.client.exceptions import (
     CalDavAuthError,
     CalDavError,
     CalDavPreconditionError,
+    CalDavResponseTooLargeError,
     parse_www_authenticate,
 )
 from icaldav.engine.models import ReportMultiStatus, ReportResource
@@ -1179,3 +1183,184 @@ async def test_copy_and_move_send_expected_headers(
         "overwrite": expected_overwrite,
         "if_match": '"e1"',
     }
+
+
+@pytest.mark.parametrize("bad_limit", [0, -1, True, False, 1.5])
+def test_client_rejects_invalid_xml_response_limit(bad_limit: Any) -> None:
+    """CalDavClient rejects non-positive, boolean, or non-integer max_xml_response_bytes."""
+    with pytest.raises(ValueError, match="max_xml_response_bytes"):
+        CalDavClient(max_xml_response_bytes=bad_limit)
+
+
+def _report_payload(size: int) -> bytes:
+    """Build a 207 Multi-Status REPORT payload containing an `ics_data` body of `size` bytes."""
+    return build_report_response(
+        ReportMultiStatus(
+            responses=[
+                ReportResource(href="/work/a.ics", etag="e1", ics_data="X" * size)
+            ]
+        )
+    )
+
+
+async def _content_length_response(
+    payload: bytes, _request: web.Request
+) -> web.StreamResponse:
+    return web.Response(status=207, body=payload, content_type="application/xml")
+
+
+async def _chunked_response(payload: bytes, request: web.Request) -> web.StreamResponse:
+    midpoint = len(payload) // 2
+    stream = web.StreamResponse(status=207, headers={"Content-Type": "application/xml"})
+    await stream.prepare(request)
+    await stream.write(payload[:midpoint])
+    await stream.write(payload[midpoint:])
+    await stream.write_eof()
+    return stream
+
+
+@pytest.mark.parametrize(
+    "handler_fn",
+    [_content_length_response, _chunked_response],
+    ids=["content-length", "chunked"],
+)
+async def test_xml_request_rejects_oversized_response(
+    handler_fn: Callable[[bytes, web.Request], Awaitable[web.StreamResponse]],
+) -> None:
+    """XML requests raise CalDavResponseTooLargeError on oversized Content-Length or multi-chunk responses."""
+    # Exceed the 64 KiB read chunk size so chunked streaming crosses multiple iterations.
+    payload = _report_payload(70 * 1024)
+    limit = len(payload) - 1
+
+    app = web.Application()
+    app.router.add_route("REPORT", "/work/", functools.partial(handler_fn, payload))
+
+    async with (
+        TestServer(app) as server,
+        TestClient(server) as test_client,
+        CalDavClient(
+            session=test_client.session, max_xml_response_bytes=limit
+        ) as client,
+    ):
+        with pytest.raises(CalDavResponseTooLargeError, match="maximum allowed size"):
+            await client.sync_collection(str(server.make_url("/work/")))
+
+
+async def test_xml_request_rejects_oversized_gzip_response() -> None:
+    """XML requests enforce max_xml_response_bytes after gzip decompression."""
+    payload = _report_payload(70 * 1024)
+    compressed = gzip.compress(payload)
+    limit = len(payload) - 1
+    assert len(compressed) < limit
+
+    async def handle(_request: web.Request) -> web.Response:
+        return web.Response(
+            status=207,
+            body=compressed,
+            content_type="application/xml",
+            headers={"Content-Encoding": "gzip"},
+        )
+
+    app = web.Application()
+    app.router.add_route("REPORT", "/work/", handle)
+
+    async with (
+        TestServer(app) as server,
+        TestClient(server) as test_client,
+        CalDavClient(
+            session=test_client.session, max_xml_response_bytes=limit
+        ) as client,
+    ):
+        with pytest.raises(CalDavResponseTooLargeError, match="maximum allowed size"):
+            await client.sync_collection(str(server.make_url("/work/")))
+
+
+async def test_xml_request_allows_exact_multi_chunk_size_limit() -> None:
+    """XML requests accept a multi-chunk 207 response whose length equals max_xml_response_bytes."""
+    payload = _report_payload(70 * 1024)
+
+    app = web.Application()
+    app.router.add_route(
+        "REPORT", "/work/", functools.partial(_chunked_response, payload)
+    )
+
+    async with (
+        TestServer(app) as server,
+        TestClient(server) as test_client,
+        CalDavClient(
+            session=test_client.session, max_xml_response_bytes=len(payload)
+        ) as client,
+    ):
+        page = await client.sync_collection(str(server.make_url("/work/")))
+        assert len(page.resources) == 1
+
+
+async def test_xml_request_allows_unlimited_size_when_none() -> None:
+    """Setting max_xml_response_bytes=None disables the client XML response size limit."""
+    payload = _report_payload(128)
+
+    app = web.Application()
+    app.router.add_route(
+        "REPORT", "/work/", functools.partial(_content_length_response, payload)
+    )
+
+    async with (
+        TestServer(app) as server,
+        TestClient(server) as test_client,
+        CalDavClient(
+            session=test_client.session, max_xml_response_bytes=None
+        ) as client,
+    ):
+        page = await client.sync_collection(str(server.make_url("/work/")))
+        assert len(page.resources) == 1
+
+
+@pytest.mark.parametrize(
+    ("status", "exc_type", "chunked"),
+    [
+        (403, CalDavAuthError, False),
+        (409, aiohttp.ClientResponseError, False),
+        (409, aiohttp.ClientResponseError, True),
+        (412, aiohttp.ClientResponseError, False),
+    ],
+    ids=[
+        "403-content-length",
+        "409-content-length",
+        "409-chunked",
+        "412-content-length",
+    ],
+)
+async def test_oversized_error_body_preserves_http_error(
+    status: int,
+    exc_type: type[Exception],
+    chunked: bool,
+) -> None:
+    """Oversized 403/409/412 error bodies are ignored during precondition inspection."""
+    body = b"x" * (65 * 1024)
+
+    async def handle_content_length(_request: web.Request) -> web.StreamResponse:
+        return web.Response(status=status, body=body, content_type="application/xml")
+
+    async def handle_chunked(request: web.Request) -> web.StreamResponse:
+        stream = web.StreamResponse(
+            status=status, headers={"Content-Type": "application/xml"}
+        )
+        await stream.prepare(request)
+        await stream.write(body)
+        await stream.write_eof()
+        return stream
+
+    app = web.Application()
+    app.router.add_route(
+        "REPORT",
+        "/work/",
+        handle_chunked if chunked else handle_content_length,
+    )
+
+    async with (
+        TestServer(app) as server,
+        TestClient(server) as test_client,
+        CalDavClient(session=test_client.session) as client,
+    ):
+        with pytest.raises(exc_type):
+            await client.sync_collection(str(server.make_url("/work/")))

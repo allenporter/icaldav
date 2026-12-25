@@ -215,6 +215,10 @@ class CalDavError(Exception):
     """Base exception class for all icaldav client errors."""
 
 
+class CalDavResponseTooLargeError(CalDavError):
+    """Exception raised when an HTTP response body exceeds the configured size limit."""
+
+
 class CalDavPreconditionError(CalDavError):
     """Exception raised for WebDAV/CalDAV `<DAV:error>` precondition failures (RFC 4918 §16)."""
 

@@ -19,7 +19,7 @@ from aiohttp.test_utils import TestClient, TestServer
 from aiohttp.typedefs import Handler
 
 from icaldav.client.client import CalDavClient
-from icaldav.client.exceptions import CalDavAuthError
+from icaldav.client.exceptions import CalDavAuthError, CalDavResponseTooLargeError
 from icaldav.client.sync import (
     CalDavSyncManager,
     SyncPath,
@@ -1443,3 +1443,42 @@ async def test_sync_retries_empty_token_on_valid_sync_token_skips_cached_and_pru
     assert await local_store.get_resource("/work/gone.ics") is None
     assert await local_store.get_resource("/work/unchanged.ics") is not None
     assert await local_store.get_resource("/work/added.ics") is not None
+
+
+async def test_sync_collection_oversized_response_does_not_fallback_to_propfind() -> (
+    None
+):
+    """CalDavSyncManager propagates CalDavResponseTooLargeError instead of falling back to PROPFIND."""
+    propfind_called = False
+
+    async def handle_report(_request: web.Request) -> web.Response:
+        ms = ReportMultiStatus(
+            responses=[ReportResource(href="/work/a.ics", etag="e1", ics_data="X" * 64)]
+        )
+        return web.Response(
+            status=207, body=build_report_response(ms), content_type="application/xml"
+        )
+
+    async def handle_propfind(_request: web.Request) -> web.Response:
+        nonlocal propfind_called
+        propfind_called = True
+        return web.Response(status=500)
+
+    app = web.Application()
+    app.router.add_route("REPORT", "/work/", handle_report)
+    app.router.add_route("PROPFIND", "/work/", handle_propfind)
+
+    async with (
+        TestServer(app) as server,
+        TestClient(server) as test_client,
+        CalDavClient(session=test_client.session, max_xml_response_bytes=32) as client,
+    ):
+        sync_mgr = CalDavSyncManager(
+            client=client,
+            collection_url=str(server.make_url("/work/")),
+            store=MemorySyncCache(),
+        )
+        with pytest.raises(CalDavResponseTooLargeError, match="maximum allowed size"):
+            await sync_mgr.sync()
+
+    assert propfind_called is False
