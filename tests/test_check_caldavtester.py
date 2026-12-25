@@ -1,0 +1,402 @@
+"""Offline unit tests for `script/check-caldavtester`."""
+
+from __future__ import annotations
+
+import importlib.machinery
+import importlib.util
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any, Protocol, cast
+
+import pytest
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+SCRIPT_PATH = REPO_ROOT / "script" / "check-caldavtester"
+BASELINE_PATH = REPO_ROOT / "tests" / "caldavtester_baseline.json"
+
+
+class _RunnerModule(Protocol):
+    DEFAULT_SUITES: tuple[str, ...]
+    PINNED_COMMIT: str
+
+    def apply_py3_patches(self, cdt_dir: Path) -> None: ...
+    def render_serverinfo(self, template: str, *, port: int) -> str: ...
+    def parse_jsondump_results(
+        self, raw_stdout: str, *, requested_suite: str
+    ) -> Any: ...
+    def compare_baseline(
+        self, results: dict[str, Any], baseline: dict[str, Any]
+    ) -> tuple[list[str], list[str]]: ...
+    def main(self, argv: list[str] | None = None) -> int: ...
+
+
+def _load_runner() -> _RunnerModule:
+    loader = importlib.machinery.SourceFileLoader(
+        "check_caldavtester", str(SCRIPT_PATH)
+    )
+    spec = importlib.util.spec_from_loader("check_caldavtester", loader)
+    assert spec is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    loader.exec_module(module)
+    return cast(_RunnerModule, module)
+
+
+RUNNER = _load_runner()
+BASELINE_DATA = json.loads(BASELINE_PATH.read_text(encoding="utf-8"))
+PINNED_COMMIT: str = BASELINE_DATA["caldavtester_commit"]
+
+_FAKE_SERVERINFO_TEMPLATE = """<?xml version="1.0"?>
+<serverinfo>
+  <host>{hostname}</host>
+  <nonsslport>{nonsslport}</nonsslport>
+  <sslport>{sslport}</sslport>
+  <authtype>{authtype}</authtype>
+  <waitcount>120</waitcount>
+  <waitdelay>0.25</waitdelay>
+  <waitsuccess>30</waitsuccess>
+  <features>
+    <feature>Extended MKCOL</feature>
+    <feature>caldav</feature>
+  </features>
+  <substitutions>
+    <substitution>
+      <key>$calendarhome%d:</key>
+      <value>$calendars_uids:$userguid%d:</value>
+    </substitution>
+    <substitution>
+      <key>$principaluri%d:</key>
+      <value>$principals_uids:$userguid%d:/</value>
+    </substitution>
+  </substitutions>
+</serverinfo>
+"""
+
+_FAKE_FILES: dict[str, str] = {
+    "src/manager.py": 'm = __import__("observers." + observer_name)\n',
+    "src/httpshandler.py": (
+        'for attrname in ("PROTOCOL_TLSv1", "PROTOCOL_SSLv3", "PROTOCOL_SSLv23"):\n'
+    ),
+    "src/caldavtest.py": (
+        "import rfc822\n"
+        "def record(self, str):\n"
+        "    self.requestData += str\n"
+        "def send(http, method, quri, data, headers, response):\n"
+        "    http.request(method, quri, data, headers)\n"
+        "    respdata = response.read()\n"
+        "    return response.status / 100\n"
+    ),
+    "src/request.py": (
+        'basicauth = base64.encodestring(basicauth).encode("utf-8")\n'
+        'fd = open(self.data.nextpath if hasattr(self.data, "nextpath") else self.getFilePath(), "r")\n'
+    ),
+    "src/serverinfo.py": "if key and value:\n    pass\n",
+    "verifiers/propfindItems.py": (
+        "temp = tostring(p)\nvalue += temp\nh = response.msg.getheaders('ETag')\n"
+        "children = node.getchildren()\nitems = node.getiterator('x')\n"
+    ),
+    "verifiers/statusCode.py": "ok = (response.status / 100) == 2\n",
+    "scripts/server/serverinfo-template.xml": _FAKE_SERVERINFO_TEMPLATE,
+    "Resource/.keep": "",
+}
+
+
+def _create_fake_checkout(root: Path, *, testcaldav_body: str) -> Path:
+    checkout = root / "caldavtester"
+    for rel_path, content in _FAKE_FILES.items():
+        target = checkout / rel_path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(content, encoding="utf-8")
+    (checkout / "testcaldav.py").write_text(testcaldav_body, encoding="utf-8")
+    return checkout
+
+
+def _create_fake_fissix(root: Path) -> Path:
+    pkg = root / "fake_site" / "fissix"
+    pkg.mkdir(parents=True, exist_ok=True)
+    (pkg / "__init__.py").write_text("", encoding="utf-8")
+    (pkg / "__main__.py").write_text("raise SystemExit(0)\n", encoding="utf-8")
+    return root / "fake_site"
+
+
+def _make_results_map(suites: dict[str, dict[str, int]]) -> dict[str, Any]:
+    return {
+        name: RUNNER.parse_jsondump_results(
+            json.dumps(_suite_payload(name, **counts)),
+            requested_suite=name,
+        )
+        for name, counts in suites.items()
+    }
+
+
+def _suite_payload(
+    name: str, *, ok: int = 1, failed: int = 0, error: int = 0, ignored: int = 0
+) -> list[dict[str, object]]:
+    tests = (
+        [{"name": f"ok-{i}", "result": 0} for i in range(ok)]
+        + [{"name": f"fail-{i}", "result": 1} for i in range(failed)]
+        + [{"name": f"err-{i}", "result": 2} for i in range(error)]
+        + [{"name": f"ign-{i}", "result": 3} for i in range(ignored)]
+    )
+    return [
+        {
+            "name": name,
+            "result": None,
+            "details": "",
+            "tests": [{"name": "s", "result": None, "tests": tests}],
+        }
+    ]
+
+
+def _run_cli(
+    args: list[str], *, fake_site: Path | None = None
+) -> subprocess.CompletedProcess[str]:
+    env = os.environ.copy()
+    existing_pp = env.get("PYTHONPATH", "")
+    parts = [str(REPO_ROOT)]
+    if fake_site is not None:
+        parts.insert(0, str(fake_site))
+    if existing_pp:
+        parts.append(existing_pp)
+    env["PYTHONPATH"] = os.pathsep.join(parts)
+    return subprocess.run(
+        [sys.executable, str(SCRIPT_PATH), *args],
+        cwd=REPO_ROOT,
+        env=env,
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+
+
+def test_baseline_matches_default_suites() -> None:
+    """Keep `tests/caldavtester_baseline.json` aligned with runner defaults."""
+    assert RUNNER.PINNED_COMMIT == PINNED_COMMIT
+    assert set(RUNNER.DEFAULT_SUITES) == set(BASELINE_DATA["suites"])
+
+
+def test_apply_py3_patches_transforms_targets(tmp_path: Path) -> None:
+    """Apply Python 3 compatibility transforms cleanly across copied files."""
+    checkout = _create_fake_checkout(tmp_path, testcaldav_body="")
+    RUNNER.apply_py3_patches(checkout)
+
+    assert "src.observers." in (checkout / "src" / "manager.py").read_text("utf-8")
+    assert "PROTOCOL_TLS_CLIENT" in (checkout / "src" / "httpshandler.py").read_text(
+        "utf-8"
+    )
+    caldavtest_src = (checkout / "src" / "caldavtest.py").read_text("utf-8")
+    assert "import email.utils as rfc822" in caldavtest_src
+    assert 'errors="surrogateescape"' in caldavtest_src
+    assert "response.status // 100" in caldavtest_src
+
+    request_src = (checkout / "src" / "request.py").read_text("utf-8")
+    assert (
+        'base64.encodebytes(basicauth.encode("utf-8")).decode("ascii")' in request_src
+    )
+    assert 'encoding="utf-8", errors="surrogateescape"' in request_src
+
+    assert "if key and value is not None:" in (
+        checkout / "src" / "serverinfo.py"
+    ).read_text("utf-8")
+    propfind_src = (checkout / "verifiers" / "propfindItems.py").read_text("utf-8")
+    assert 'tostring(p, encoding="unicode")' in propfind_src
+    assert "response.msg.get_all('ETag', [])" in propfind_src
+    assert ".getchildren()" not in propfind_src
+    assert ".iter('x')" in propfind_src
+    assert "response.status // 100" in (
+        checkout / "verifiers" / "statusCode.py"
+    ).read_text("utf-8")
+
+
+def test_apply_py3_patches_missing_target_fails_loudly(tmp_path: Path) -> None:
+    """Abort if an upstream Python 3 patch target disappears."""
+    checkout = _create_fake_checkout(tmp_path, testcaldav_body="")
+    (checkout / "src" / "serverinfo.py").write_text("# drifted\n", encoding="utf-8")
+    with pytest.raises(RuntimeError, match="src/serverinfo.py"):
+        RUNNER.apply_py3_patches(checkout)
+
+
+def test_render_serverinfo_adapts_features_and_paths() -> None:
+    """Render flat-route `serverinfo.xml` without `Extended MKCOL`."""
+    rendered = RUNNER.render_serverinfo(_FAKE_SERVERINFO_TEMPLATE, port=8765)
+    assert "<nonsslport>8765</nonsslport>" in rendered
+    assert "<sslport>8765</sslport>" in rendered
+    assert "<authtype>basic</authtype>" in rendered
+    assert "Extended MKCOL" not in rendered
+    assert "<feature>caldav</feature>" in rendered
+    assert "<value></value>" in rendered
+    assert "<value>$principals_users:$userid%d:/</value>" in rendered
+
+
+def test_parse_jsondump_results_collects_file_errors_and_ignores_bools() -> None:
+    """Count file-level error details and ignore boolean values in result fields."""
+    payload = [
+        {"name": "a.xml", "result": 2, "details": "Start items failed", "tests": []},
+        {
+            "name": "b.xml",
+            "result": True,
+            "details": "",
+            "tests": [
+                {"name": "s", "result": 0, "tests": [{"name": "t", "result": 3}]}
+            ],
+        },
+    ]
+    res = RUNNER.parse_jsondump_results(
+        json.dumps(payload), requested_suite="CalDAV/acl.xml"
+    )
+    assert (res.ok, res.failed, res.error, res.ignored) == (1, 0, 1, 1)
+    assert res.details == "Start items failed"
+
+
+@pytest.mark.parametrize("raw_stdout", ["", "not-json", "{}"])
+def test_parse_jsondump_results_rejects_invalid_output(raw_stdout: str) -> None:
+    """Fail loudly on empty, malformed, or non-list JSON output."""
+    with pytest.raises(ValueError):
+        RUNNER.parse_jsondump_results(raw_stdout, requested_suite="CalDAV/options.xml")
+
+
+@pytest.mark.parametrize(
+    ("suite", "delta", "expected_msg"),
+    [
+        ("CalDAV/options.xml", {"ok": -1, "failed": 1}, "ok dropped 4 -> 3"),
+        ("CalDAV/propfind.xml", {"ignored": -1, "failed": 1}, "failed rose 13 -> 14"),
+        ("CalDAV/delete.xml", {"error": 1}, "error rose 0 -> 1"),
+    ],
+)
+def test_compare_baseline_detects_regressions(
+    suite: str, delta: dict[str, int], expected_msg: str
+) -> None:
+    """Flag `ok` drops, `failed` rises, and `error` rises."""
+    suites = BASELINE_DATA["suites"]
+    results_map = _make_results_map(suites)
+    updated = dict(suites[suite])
+    for key, change in delta.items():
+        updated[key] += change
+    results_map[suite] = RUNNER.parse_jsondump_results(
+        json.dumps(_suite_payload(suite, **updated)),
+        requested_suite=suite,
+    )
+    regressions, _ = RUNNER.compare_baseline(results_map, BASELINE_DATA)
+    assert any(f"{suite}: {expected_msg}" in line for line in regressions)
+
+
+def test_compare_baseline_detects_missing_suite_and_commit_mismatch() -> None:
+    """Flag missing baseline suites and mismatched pinned commits."""
+    suites = BASELINE_DATA["suites"]
+    results_map = _make_results_map(suites)
+    results_map.pop("CalDAV/options.xml")
+    regressions, _ = RUNNER.compare_baseline(results_map, BASELINE_DATA)
+    assert regressions == ["CalDAV/options.xml: missing from run"]
+
+    bad_base = {"caldavtester_commit": "0" * 40, "suites": suites}
+    regressions, _ = RUNNER.compare_baseline(_make_results_map(suites), bad_base)
+    assert len(regressions) == 1
+    assert "baseline commit mismatch" in regressions[0]
+
+
+def test_compare_baseline_reports_improvement() -> None:
+    """Report improvements without failing when a suite improves."""
+    suites = BASELINE_DATA["suites"]
+    results_map = _make_results_map(suites)
+    updated = dict(suites["CalDAV/well-known.xml"])
+    updated["ok"] = 10
+    updated["failed"] = 0
+    results_map["CalDAV/well-known.xml"] = RUNNER.parse_jsondump_results(
+        json.dumps(_suite_payload("CalDAV/well-known.xml", **updated)),
+        requested_suite="CalDAV/well-known.xml",
+    )
+    regressions, improvements = RUNNER.compare_baseline(results_map, BASELINE_DATA)
+    assert regressions == []
+    assert any("CalDAV/well-known.xml" in line for line in improvements)
+
+
+def test_main_rejects_invalid_flag_combinations(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Reject conflicting baseline flags and partial runs with baseline flags."""
+    assert RUNNER.main(["--check-baseline", "--update-baseline"]) == 2
+    assert "Cannot combine" in capsys.readouterr().err
+
+    assert RUNNER.main(["--check-baseline", "CalDAV/options.xml"]) == 2
+    assert "full default suite set" in capsys.readouterr().err
+
+    assert RUNNER.main(["--update-baseline", "CalDAV/options.xml"]) == 2
+    assert "full default suite set" in capsys.readouterr().err
+
+
+def test_main_rejects_mismatched_git_commit(tmp_path: Path) -> None:
+    """Fail loudly when `--caldavtester-dir` points at an unpinned commit."""
+    checkout = _create_fake_checkout(tmp_path, testcaldav_body="raise SystemExit(0)\n")
+    subprocess.run(["git", "init", str(checkout)], check=True, capture_output=True)
+    subprocess.run(
+        ["git", "-C", str(checkout), "config", "user.email", "test@example.com"],
+        check=True,
+        capture_output=True,
+    )
+    subprocess.run(
+        ["git", "-C", str(checkout), "config", "user.name", "Test"],
+        check=True,
+        capture_output=True,
+    )
+    subprocess.run(
+        ["git", "-C", str(checkout), "add", "."], check=True, capture_output=True
+    )
+    subprocess.run(
+        ["git", "-C", str(checkout), "commit", "-m", "init"],
+        check=True,
+        capture_output=True,
+    )
+    with pytest.raises(RuntimeError, match=PINNED_COMMIT):
+        RUNNER.main(["--caldavtester-dir", str(checkout)])
+
+
+def test_cli_smoke_check_and_update_baseline(tmp_path: Path) -> None:
+    """Verify full CLI invocation runs end-to-end against a fake checkout."""
+    suites = BASELINE_DATA["suites"]
+    results_map = {
+        name: _suite_payload(name, **counts) for name, counts in suites.items()
+    }
+    captured = tmp_path / "rendered_serverinfo.xml"
+    encoded = json.dumps(results_map)
+    body = (
+        "import json, pathlib, sys\n"
+        f"RESULTS = {encoded!r}\n"
+        f"CAPTURE = pathlib.Path({str(captured)!r})\n"
+        "sinfo = sys.argv[sys.argv.index('-s') + 1]\n"
+        "CAPTURE.write_text(pathlib.Path(sinfo).read_text(encoding='utf-8'), encoding='utf-8')\n"
+        "suite = sys.argv[-1]\n"
+        "print(json.dumps(json.loads(RESULTS)[suite]))\n"
+    )
+    checkout = _create_fake_checkout(tmp_path, testcaldav_body=body)
+    fake_site = _create_fake_fissix(tmp_path)
+    out_baseline = tmp_path / "out_baseline.json"
+
+    res_update = _run_cli(
+        [
+            "--caldavtester-dir",
+            str(checkout),
+            "--baseline",
+            str(out_baseline),
+            "--update-baseline",
+        ],
+        fake_site=fake_site,
+    )
+    assert res_update.returncode == 0, res_update.stderr
+    assert json.loads(out_baseline.read_text("utf-8")) == BASELINE_DATA
+    assert "Extended MKCOL" not in captured.read_text("utf-8")
+
+    res_check = _run_cli(
+        [
+            "--caldavtester-dir",
+            str(checkout),
+            "--baseline",
+            str(out_baseline),
+            "--check-baseline",
+        ],
+        fake_site=fake_site,
+    )
+    assert res_check.returncode == 0, res_check.stderr
+    assert "[OK] CalDAVTester results match or exceed baseline." in res_check.stdout

@@ -1,0 +1,40 @@
+---
+name: CalDAVTester
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  caldavtester:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check out pinned cyrusimap/CalDAVTester
+        uses: actions/checkout@v4
+        with:
+          repository: cyrusimap/CalDAVTester
+          ref: f051e7663a6d378fd2bf0f063bcb0f22485ced2f
+          path: .caldavtester
+      - name: Install uv
+        uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.14"
+          enable-cache: true
+          cache-dependency-glob: "requirements_dev.txt"
+          activate-environment: true
+      - name: Install dependencies
+        run: |
+          uv pip install -r requirements_dev.txt
+      - name: Run CalDAVTester baseline check
+        run: |
+          python script/check-caldavtester --caldavtester-dir .caldavtester --check-baseline
