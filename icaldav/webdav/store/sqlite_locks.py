@@ -200,8 +200,8 @@ async def get_locks_in_scope_batch_in_tx(
         return {}
     all_key_set: dict[str, None] = dict.fromkeys(keys)
     for key in keys:
-        for anc in strict_ancestors(key):
-            all_key_set[anc] = None
+        for ancestor in strict_ancestors(key):
+            all_key_set[ancestor] = None
     now = time.time()
     records: list[LockRecord] = []
     for chunk in batched(all_key_set, SQLITE_IN_CHUNK_SIZE, strict=False):

@@ -127,9 +127,9 @@ def match_locks_to_paths(
     result: dict[str, list[LockRecord]] = {}
     for key in keys:
         matched = list(direct.get(key, ()))
-        for anc in strict_ancestors(key):
-            if anc in inf_by_root:
-                matched.extend(inf_by_root[anc])
+        for ancestor in strict_ancestors(key):
+            if ancestor in inf_by_root:
+                matched.extend(inf_by_root[ancestor])
         if matched:
             matched.sort(key=lambda r: (r.created_at, r.token))
             result[key] = matched
