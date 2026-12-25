@@ -6,6 +6,8 @@ description: Altitude model, voice, and grading rubric for user, technical artic
 
 # Documentation Style & Altitude Rules
 
+`icaldav` is positioned as a **dual-pillar library**: an async CalDAV client and local-first sync engine alongside an embeddable `aiohttp` CalDAV/WebDAV server as equal first-class features, with the `icaldav` CLI as a companion tool.
+
 Every documentation file in `icaldav` serves a specific audience at a specific altitude. Keep each page focused on its tier, link cleanly up or down to other tiers, and verify every API claim and code snippet against the live codebase.
 
 ## 1. The Altitude Model
