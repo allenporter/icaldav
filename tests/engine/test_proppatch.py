@@ -10,9 +10,10 @@ from icaldav.engine.proppatch import (
     validate_calendar_collection_props,
     validate_proppatch_properties,
 )
-from icaldav.store.types import PropertyTag
-from icaldav.xml.codec import encode_infoset
-from icaldav.xml.namespaces import CALDAV, DAV, CalDavProp, DavProp
+from icaldav.webdav.store.types import PropertyTag
+from icaldav.webdav.xml.codec import encode_infoset
+from icaldav.webdav.xml.namespaces import DAV, DavProp
+from icaldav.xml.namespaces import CALDAV, CalDavProp
 from icaldav.xml.proppatch import encode_supported_calendar_component_set
 
 

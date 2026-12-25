@@ -20,15 +20,9 @@ from icaldav.server.access import (
 )
 from icaldav.server.context import ServerContext
 from icaldav.server.http import DavHttpError, collection_ancestors, parent_collection
-from icaldav.store.types import (
-    CalendarResource,
-    CollectionKind,
-    CollectionPath,
-    LocalStore,
-    PropertyTag,
-    ResourcePath,
-)
-from icaldav.xml.namespaces import DAV, DavPrivilege
+from icaldav.store.types import CalendarResource, CollectionKind, LocalStore
+from icaldav.webdav.store.types import CollectionPath, PropertyTag, ResourcePath
+from icaldav.webdav.xml.namespaces import DAV, DavPrivilege
 
 _BIND_PRIV = PropertyTag(DAV, DavPrivilege.BIND)
 _ALLOW_RESOURCE = "OPTIONS, GET, HEAD, PUT, DELETE, PROPFIND, PROPPATCH, COPY, MOVE, REPORT, ACL, LOCK, UNLOCK"

@@ -65,12 +65,9 @@ from icaldav.client.exceptions import (
 )
 from icaldav.engine.models import ReportResource
 from icaldav.store.cache import SyncCache
-from icaldav.store.types import (
-    CalendarResource,
-    CollectionPath,
-    ResourcePath,
-)
-from icaldav.xml.error import DAV_VALID_SYNC_TOKEN
+from icaldav.store.types import CalendarResource
+from icaldav.webdav.store.types import CollectionPath, ResourcePath
+from icaldav.webdav.xml.error import DAV_VALID_SYNC_TOKEN
 from icaldav.xml.propfind import PropfindItem
 from icaldav.xml.report import SyncCollectionPage
 

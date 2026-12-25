@@ -9,15 +9,13 @@ import aiohttp
 from yarl import URL
 
 from icaldav.client.exceptions import CalDavError
-from icaldav.engine.properties import normalized_origin
-from icaldav.store.types import PropertyTag
 from icaldav.webdav.client.transport import WebDavTransport
-from icaldav.xml.namespaces import CALDAV, DAV, CalDavProp, DavProp
-from icaldav.xml.propfind import (
-    PropfindItem,
-    build_propfind_xml,
-    parse_discovery_multistatus_xml,
-)
+from icaldav.webdav.engine.acl import normalized_origin
+from icaldav.webdav.store.types import PropertyTag
+from icaldav.webdav.xml.namespaces import DAV, DavProp
+from icaldav.webdav.xml.propfind import build_propfind_xml
+from icaldav.xml.namespaces import CALDAV, CalDavProp
+from icaldav.xml.propfind import PropfindItem, parse_discovery_multistatus_xml
 
 _MAX_REDIRECTS = 10
 """Upper bound on HTTP redirect hops followed during CalDAV discovery."""

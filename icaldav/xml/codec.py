@@ -8,90 +8,13 @@ from icaldav.protocol import (
     register_supported_calendar_component_set_decoder,
 )
 from icaldav.webdav.xml.codec import (
-    MAX_XML_DEPTH as MAX_XML_DEPTH,
+    assert_element_only,
+    assert_empty_element,
+    decode_infoset,
+    is_infoset_value,
 )
-from icaldav.webdav.xml.codec import (
-    append_href as append_href,
-)
-from icaldav.webdav.xml.codec import (
-    append_prop_elements as append_prop_elements,
-)
-from icaldav.webdav.xml.codec import (
-    append_propstat as append_propstat,
-)
-from icaldav.webdav.xml.codec import (
-    assert_element_only as assert_element_only,
-)
-from icaldav.webdav.xml.codec import (
-    assert_empty_element as assert_empty_element,
-)
-from icaldav.webdav.xml.codec import (
-    decode_infoset as decode_infoset,
-)
-from icaldav.webdav.xml.codec import (
-    effective_xml_lang as effective_xml_lang,
-)
-from icaldav.webdav.xml.codec import (
-    encode_infoset as encode_infoset,
-)
-from icaldav.webdav.xml.codec import (
-    extract_infoset_hrefs as extract_infoset_hrefs,
-)
-from icaldav.webdav.xml.codec import (
-    extract_plain_text_property_value as extract_plain_text_property_value,
-)
-from icaldav.webdav.xml.codec import (
-    format_etag as format_etag,
-)
-from icaldav.webdav.xml.codec import (
-    format_http_date as format_http_date,
-)
-from icaldav.webdav.xml.codec import (
-    format_http_status as format_http_status,
-)
-from icaldav.webdav.xml.codec import (
-    is_infoset_value as is_infoset_value,
-)
-from icaldav.webdav.xml.codec import (
-    optional_single_child as optional_single_child,
-)
-from icaldav.webdav.xml.codec import (
-    parse_clark_tag as parse_clark_tag,
-)
-from icaldav.webdav.xml.codec import (
-    parse_http_status as parse_http_status,
-)
-from icaldav.webdav.xml.codec import (
-    parse_prop_tag_list as parse_prop_tag_list,
-)
-from icaldav.webdav.xml.codec import (
-    parse_root_tag as parse_root_tag,
-)
-from icaldav.webdav.xml.codec import (
-    parse_xml as parse_xml,
-)
-from icaldav.webdav.xml.codec import (
-    parse_xml_tolerant as parse_xml_tolerant,
-)
-from icaldav.webdav.xml.codec import (
-    peek_root_tag as peek_root_tag,
-)
-from icaldav.webdav.xml.codec import (
-    qname_tag as qname_tag,
-)
-from icaldav.webdav.xml.codec import (
-    require_single_child as require_single_child,
-)
-from icaldav.webdav.xml.codec import (
-    serialize_xml as serialize_xml,
-)
-from icaldav.webdav.xml.codec import (
-    strip_infoset_prefix as strip_infoset_prefix,
-)
-from icaldav.webdav.xml.codec import (
-    unquote_etag as unquote_etag,
-)
-from icaldav.xml.namespaces import CALDAV, XML_LANG, CalDavProp, qname
+from icaldav.webdav.xml.namespaces import XML_LANG, qname
+from icaldav.xml.namespaces import CALDAV, CalDavProp
 
 _CALDAV_COMP = qname(CALDAV, "comp")
 _CALDAV_SUPPORTED_COMPONENT_SET = qname(

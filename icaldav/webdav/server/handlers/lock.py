@@ -193,17 +193,20 @@ class LockHandler:
         self, request: web.Request, target: _LockTarget
     ) -> ResourcePath:
         if target.has_trailing_slash or target.kind != "resource":
+            await check_privileges(
+                request, self.ctx, [(target.href, _WRITE_CONTENT_PRIV)]
+            )
             raise DavHttpError(
-                403 if target.has_trailing_slash else 404,
-                "Cannot create unmapped lock on collection or missing target",
+                404,
+                "Target collection or resource not found",
             )
         res_path = ResourcePath(path=target.norm_path)
         parent = res_path.collection_path
-        if await self.ctx.store.get_collection_meta(parent) is None:
-            raise DavHttpError(409, "Conflict: Parent collection does not exist")
         await check_privileges(
             request, self.ctx, [(collection_href(parent), _BIND_PRIV)]
         )
+        if await self.ctx.store.get_collection_meta(parent) is None:
+            raise DavHttpError(409, "Conflict: Parent collection does not exist")
         await evaluate_if_header(
             request, self.ctx, target.norm_path, authorized_paths=(target.norm_path,)
         )
@@ -282,8 +285,8 @@ class LockHandler:
         except BaseException:
             await self.ctx.store.delete_resource(res_path)
             raise
-        if self.ctx.sync_store is not None:
-            await self.ctx.sync_store.record_change(
+        if self.ctx.external_sync_store is not None:
+            await self.ctx.external_sync_store.record_change(
                 res_path.collection_path, res_path, deleted=False
             )
         active_locks = await lock_store.get_locks_in_scope(target.norm_path)

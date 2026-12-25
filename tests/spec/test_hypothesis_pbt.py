@@ -19,36 +19,34 @@ from hypothesis import given
 from hypothesis import strategies as st
 from multidict import CIMultiDict
 
-from icaldav.engine.acl import (
-    AccessControlEntry,
-    PrincipalMatchKind,
-    deserialize_acl,
-    evaluate_privileges,
-    serialize_acl,
-)
-from icaldav.engine.if_header import parse_if_header
-from icaldav.engine.lock import (
-    MAX_LOCK_TIMEOUT_SECONDS,
-    parse_lock_token_header,
-    parse_refresh_if_token,
-    parse_timeout_header,
-)
+from icaldav.engine.acl import evaluate_privileges
 from icaldav.engine.validation import (
     validate_calendar_object,
     validate_calendar_timezone,
 )
 from icaldav.server.http import DavHttpError, parse_depth_header
-from icaldav.store.types import PropertyTag
-from icaldav.xml.acl import parse_acl_request
-from icaldav.xml.codec import MAX_XML_DEPTH, parse_xml
-from icaldav.xml.lock import parse_lock_request
-from icaldav.xml.namespaces import CALDAV, DAV
-from icaldav.xml.propfind import parse_propfind_request
-from icaldav.xml.proppatch import (
-    build_proppatch_xml,
-    parse_mkcalendar_request,
-    parse_proppatch_request,
+from icaldav.webdav.engine.acl import (
+    AccessControlEntry,
+    PrincipalMatchKind,
+    deserialize_acl,
+    serialize_acl,
 )
+from icaldav.webdav.engine.if_header import parse_if_header
+from icaldav.webdav.engine.lock import (
+    MAX_LOCK_TIMEOUT_SECONDS,
+    parse_lock_token_header,
+    parse_refresh_if_token,
+    parse_timeout_header,
+)
+from icaldav.webdav.store.types import PropertyTag
+from icaldav.webdav.xml.acl import parse_acl_request
+from icaldav.webdav.xml.codec import MAX_XML_DEPTH, parse_xml
+from icaldav.webdav.xml.lock import parse_lock_request
+from icaldav.webdav.xml.namespaces import DAV
+from icaldav.webdav.xml.propfind import parse_propfind_request
+from icaldav.webdav.xml.proppatch import build_proppatch_xml, parse_proppatch_request
+from icaldav.xml.namespaces import CALDAV
+from icaldav.xml.proppatch import parse_mkcalendar_request
 from icaldav.xml.report import (
     build_calendar_multiget_xml,
     build_sync_collection_xml,

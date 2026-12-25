@@ -9,18 +9,15 @@ import pytest
 from aiohttp.test_utils import TestClient, TestServer
 from multidict import CIMultiDict
 
-from icaldav.engine.acl import AccessControlEntry, serialize_acl
 from icaldav.server.router import create_app
 from icaldav.store.memory import MemoryStore
 from icaldav.store.principal import InMemoryPrincipalStore, PrincipalInfo
 from icaldav.store.sqlite import SQLiteStore
-from icaldav.store.types import (
-    CollectionKind,
-    CollectionPath,
-    PropertyTag,
-    ResourcePath,
-)
-from icaldav.xml.namespaces import CALDAV, DAV, DavPrivilege, qname
+from icaldav.store.types import CollectionKind
+from icaldav.webdav.engine.acl import AccessControlEntry, serialize_acl
+from icaldav.webdav.store.types import CollectionPath, PropertyTag, ResourcePath
+from icaldav.webdav.xml.namespaces import DAV, DavPrivilege, qname
+from icaldav.xml.namespaces import CALDAV
 
 from ..conftest import ClientFactory, ServerTestClient, StalledBodyFactory
 
@@ -190,7 +187,7 @@ async def test_mkcalendar_and_proppatch_unauth_beats_body_errors(
     body: bytes,
 ) -> None:
     """Unauthenticated MKCALENDAR and collection PROPPATCH return 403 over 400/413."""
-    await store.create_collection("/exists")
+    await store.create_collection("/exists", kind=CollectionKind.CALENDAR)
     unauth_client = await make_client(default_user=None, client_max_size=64)
     resp = await unauth_client.request(method, path, data=body)
     assert resp.status == 403
@@ -309,7 +306,7 @@ async def test_delete_collection_unauth_returns_403_unbind_before_depth_and_404(
     headers: dict[str, str],
 ) -> None:
     """Unauthenticated collection DELETE returns 403 DAV:unbind before 400/404."""
-    await store.create_collection("/work")
+    await store.create_collection("/work", kind=CollectionKind.CALENDAR)
     unauth_client = await make_client(default_user=None)
     resp = await unauth_client.delete(path, headers=headers)
     assert resp.status == 403
@@ -857,7 +854,7 @@ async def test_mkcalendar_unauth_nested_does_not_leak_collection_existence(
     path: str,
 ) -> None:
     """Unauthenticated nested MKCALENDAR reports DAV:bind need-privileges on '/' uniformly."""
-    await store.create_collection("/cal")
+    await store.create_collection("/cal", kind=CollectionKind.CALENDAR)
     unauth = await make_client(default_user=None)
     resp = await unauth.request("MKCALENDAR", path)
     assert resp.status == 403
@@ -901,7 +898,7 @@ async def test_mkcalendar_nested_if_header_authorizes_parent_without_read() -> N
         owner_href="/principals/alice/",
     )
     try:
-        await store.create_collection("/cal")
+        await store.create_collection("/cal", kind=CollectionKind.CALENDAR)
         await store.set_acl("/", bind_acl)
         await store.set_acl("/cal/", bind_acl)
         async with TestClient(TestServer(bob_app)) as bob_client:
@@ -1076,8 +1073,8 @@ async def test_collection_copymove_acl_existence_oracles_closed() -> None:
         owner_href="/principals/alice/",
     )
     try:
-        await store.create_collection("/src")
-        await store.create_collection("/private")
+        await store.create_collection("/src", kind=CollectionKind.CALENDAR)
+        await store.create_collection("/private", kind=CollectionKind.CALENDAR)
         await store.set_acl(
             "/src/",
             serialize_acl(
@@ -1169,7 +1166,7 @@ async def test_collection_move_nested_shared_locks_and_non_creator_root_lock() -
         b"</D:lockinfo>"
     )
     try:
-        await store.create_collection("/src")
+        await store.create_collection("/src", kind=CollectionKind.CALENDAR)
         await store.set_acl(
             "/",
             serialize_acl(
@@ -1329,8 +1326,8 @@ async def test_collection_copymove_acl_enforcement() -> None:
         owner_href="/principals/alice/",
     )
     try:
-        await store.create_collection("/src")
-        await store.create_collection("/dst")
+        await store.create_collection("/src", kind=CollectionKind.CALENDAR)
+        await store.create_collection("/dst", kind=CollectionKind.CALENDAR)
         await store.set_acl("/", unbind_only)
         async with TestClient(TestServer(bob_app)) as bob:
             move_resp = await bob.request(
@@ -1444,7 +1441,7 @@ async def test_delegated_bind_and_unbind_on_nested_calendar_homes() -> None:
     )
     await store.create_collection("/calendars", kind=CollectionKind.COLLECTION)
     await store.create_collection("/calendars/alice", kind=CollectionKind.COLLECTION)
-    await store.create_collection("/calendars/alice/dst")
+    await store.create_collection("/calendars/alice/dst", kind=CollectionKind.CALENDAR)
     await store.create_collection("/calendars/bob", kind=CollectionKind.COLLECTION)
     bob_bind_unbind = serialize_acl(
         [
@@ -1535,7 +1532,7 @@ async def test_nested_mkcol_under_resource_does_not_leak_resource_existence() ->
     )
     await store.create_collection("/calendars", kind=CollectionKind.COLLECTION)
     await store.create_collection("/calendars/alice", kind=CollectionKind.COLLECTION)
-    await store.create_collection("/calendars/alice/work")
+    await store.create_collection("/calendars/alice/work", kind=CollectionKind.CALENDAR)
     await store.set_acl(
         "/",
         serialize_acl(

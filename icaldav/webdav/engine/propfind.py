@@ -5,17 +5,18 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 
-from icaldav.webdav.engine.acl import AccessControlEntry, deserialize_acl
+from icaldav.webdav.engine.acl import (
+    WEBDAV_SUPPORTED_PRIVILEGES,
+    AccessControlEntry,
+    SupportedPrivilege,
+    deserialize_acl,
+)
 from icaldav.webdav.engine.models import (
     PropfindQuery,
     WebDavMultiStatus,
     WebDavResourceStatus,
 )
-from icaldav.webdav.engine.principals import (
-    WebDavPrincipal,
-    WebDavPrincipalStore,
-    resolve_caller_principal_and_groups,
-)
+from icaldav.webdav.engine.principals import resolve_caller_principal_and_groups
 from icaldav.webdav.engine.property_specs import (
     WEBDAV_COLLECTION_PRINCIPAL_REPORTS,
     WEBDAV_PRINCIPAL_REPORTS,
@@ -30,6 +31,7 @@ from icaldav.webdav.protocol import (
     DavReport,
     decode_plain_text_property_value,
 )
+from icaldav.webdav.store.principals import WebDavPrincipal, WebDavPrincipalStore
 from icaldav.webdav.store.protocols import (
     AclStore,
     LockStore,
@@ -49,6 +51,10 @@ _DISPLAYNAME_TAG = PropertyTag(DAV, DavProp.DISPLAYNAME)
 _SYNC_COLLECTION_TAG = PropertyTag(DAV, DavReport.SYNC_COLLECTION)
 
 type CollectionKindClassifier = Callable[[CollectionMeta], str | None]
+type SupportedReportsResolver = Callable[
+    [WebDavResourceKind, str | None, tuple[PropertyTag, ...]],
+    tuple[PropertyTag, ...],
+]
 
 
 @dataclass(frozen=True)
@@ -65,24 +71,35 @@ class PropfindDeps:
     owner_href: str | None = None
     extra_reports: tuple[PropertyTag, ...] = ()
     collection_classifier: CollectionKindClassifier | None = None
+    supported_privileges: tuple[SupportedPrivilege, ...] = WEBDAV_SUPPORTED_PRIVILEGES
+    supported_reports_resolver: SupportedReportsResolver | None = None
 
 
 def _collection_href(path: CollectionPath) -> str:
     return "/" if path.canonical == "/" else f"{path.canonical}/"
 
 
+def _principal_reports_for_kind(
+    kind: WebDavResourceKind, deps: PropfindDeps
+) -> tuple[PropertyTag, ...]:
+    if deps.principal_store is None:
+        return ()
+    if kind in (WebDavResourceKind.ROOT, WebDavResourceKind.COLLECTION):
+        return WEBDAV_COLLECTION_PRINCIPAL_REPORTS
+    if kind == WebDavResourceKind.PRINCIPAL:
+        return WEBDAV_PRINCIPAL_REPORTS
+    if kind == WebDavResourceKind.RESOURCE and deps.acl_store is not None:
+        return (WEBDAV_PRINCIPAL_REPORTS[0],)
+    return ()
+
+
 def _supported_reports(
     kind: WebDavResourceKind,
     deps: PropfindDeps,
+    *,
+    collection_kind: str | None = None,
 ) -> tuple[PropertyTag, ...]:
-    reports: list[PropertyTag] = []
-    if deps.principal_store is not None:
-        if kind in (WebDavResourceKind.ROOT, WebDavResourceKind.COLLECTION):
-            reports.extend(WEBDAV_COLLECTION_PRINCIPAL_REPORTS)
-        elif kind == WebDavResourceKind.PRINCIPAL:
-            reports.extend(WEBDAV_PRINCIPAL_REPORTS)
-        elif kind == WebDavResourceKind.RESOURCE and deps.acl_store is not None:
-            reports.append(WEBDAV_PRINCIPAL_REPORTS[0])
+    reports: list[PropertyTag] = list(_principal_reports_for_kind(kind, deps))
     if deps.sync_store is not None and kind in (
         WebDavResourceKind.ROOT,
         WebDavResourceKind.COLLECTION,
@@ -91,7 +108,10 @@ def _supported_reports(
     for tag in deps.extra_reports:
         if tag not in reports:
             reports.append(tag)
-    return tuple(reports)
+    resolved = tuple(reports)
+    if deps.supported_reports_resolver is not None:
+        return deps.supported_reports_resolver(kind, collection_kind, resolved)
+    return resolved
 
 
 async def _load_sidecar_state(
@@ -178,8 +198,9 @@ async def build_collection_target(
         caller_principal=caller,
         caller_groups=caller_groups,
         principal_collection_set=_principal_collection_set(deps),
-        supported_reports=_supported_reports(kind, deps),
+        supported_reports=_supported_reports(kind, deps, collection_kind=coll_kind),
         collection_kind=coll_kind,
+        supported_privileges=deps.supported_privileges,
     )
 
 
@@ -212,6 +233,7 @@ async def build_resource_target(
         caller_groups=caller_groups,
         principal_collection_set=_principal_collection_set(deps),
         supported_reports=_supported_reports(WebDavResourceKind.RESOURCE, deps),
+        supported_privileges=deps.supported_privileges,
     )
 
 
@@ -252,6 +274,7 @@ async def build_principal_target(
         target_group_membership=membership,
         principal_collection_set=_principal_collection_set(deps),
         supported_reports=_supported_reports(WebDavResourceKind.PRINCIPAL, deps),
+        supported_privileges=deps.supported_privileges,
     )
 
 
@@ -291,13 +314,14 @@ async def load_target_by_href(
             caller_groups=caller_groups,
             principal_collection_set=_principal_collection_set(deps),
             supported_reports=_supported_reports(WebDavResourceKind.COLLECTION, deps),
+            supported_privileges=deps.supported_privileges,
         )
     coll_meta = await deps.store.get_collection_meta(CollectionPath(path=norm))
     if coll_meta is not None:
         return await build_collection_target(
             deps, coll_meta, caller=caller, caller_groups=caller_groups
         )
-    if norm == "/":
+    if norm == "/" or href.endswith("/"):
         return None
     res_meta = await deps.store.get_resource_meta(ResourcePath(path=norm))
     if res_meta is not None:
@@ -305,36 +329,6 @@ async def load_target_by_href(
             deps, res_meta, caller=caller, caller_groups=caller_groups
         )
     return None
-
-
-async def _append_principal_members(
-    deps: PropfindDeps,
-    query: PropfindQuery,
-    *,
-    caller: WebDavPrincipal | None,
-    caller_groups: frozenset[str],
-    caller_known: bool,
-    filter_href: Callable[[str], Awaitable[bool]] | None,
-    responses: list[WebDavResourceStatus],
-) -> None:
-    if deps.principal_store is None:
-        return
-    for principal in await deps.principal_store.list_principals():
-        p_href = (
-            principal.principal_path
-            if principal.principal_path.endswith("/")
-            else f"{principal.principal_path}/"
-        )
-        if filter_href is not None and not await filter_href(p_href):
-            continue
-        target = await build_principal_target(
-            deps, principal, caller=caller, caller_groups=caller_groups
-        )
-        responses.append(
-            evaluate_target(
-                target, query.request, deps.specs, caller_known=caller_known
-            )
-        )
 
 
 async def _append_root_principals_entry(
@@ -375,35 +369,29 @@ async def _append_depth1_members(
 ) -> None:
     norm = root_target.href.rstrip("/") or "/"
     if deps.principal_store is not None and norm == "/principals":
-        await _append_principal_members(
-            deps,
-            query,
-            caller=caller,
-            caller_groups=caller_groups,
-            caller_known=caller_known,
-            filter_href=filter_href,
-            responses=responses,
-        )
+        # Avoid enumerating principals on Depth: 1 PROPFIND /principals/.
         return
-    if norm == "/":
-        await _append_root_principals_entry(
-            deps,
-            query,
-            caller=caller,
-            caller_groups=caller_groups,
-            caller_known=caller_known,
-            filter_href=filter_href,
-            responses=responses,
-        )
     children: Sequence[CollectionMeta | ResourceMeta] = await deps.store.list_children(
         CollectionPath(path=norm)
     )
+    principals_pending = norm == "/" and deps.principal_store is not None
     for child in children:
         child_href = (
             _collection_href(child.path)
             if isinstance(child, CollectionMeta)
             else child.path.canonical
         )
+        if principals_pending and child.path.canonical > "/principals":
+            await _append_root_principals_entry(
+                deps,
+                query,
+                caller=caller,
+                caller_groups=caller_groups,
+                caller_known=caller_known,
+                filter_href=filter_href,
+                responses=responses,
+            )
+            principals_pending = False
         if filter_href is not None and not await filter_href(child_href):
             continue
         child_target = (
@@ -419,6 +407,16 @@ async def _append_depth1_members(
             evaluate_target(
                 child_target, query.request, deps.specs, caller_known=caller_known
             )
+        )
+    if principals_pending:
+        await _append_root_principals_entry(
+            deps,
+            query,
+            caller=caller,
+            caller_groups=caller_groups,
+            caller_known=caller_known,
+            filter_href=filter_href,
+            responses=responses,
         )
 
 

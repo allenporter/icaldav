@@ -7,37 +7,10 @@ from dataclasses import dataclass
 from typing import Any
 
 from icaldav.engine.expand import extract_property_hrefs as extract_property_hrefs
-from icaldav.engine.models import WebDavMultiStatus
-from icaldav.store.types import PropertyTag
-from icaldav.webdav.xml.propfind import (
-    PropfindItem as WebDavPropfindItem,
-)
-from icaldav.webdav.xml.propfind import (
-    Propstat as Propstat,
-)
-from icaldav.webdav.xml.propfind import (
-    build_propfind_response_xml as _build_webdav_propfind_response_xml,
-)
-from icaldav.webdav.xml.propfind import (
-    build_propfind_xml as build_propfind_xml,
-)
-from icaldav.webdav.xml.propfind import (
-    build_resolved_property_element as _build_webdav_resolved_property_element,
-)
-from icaldav.webdav.xml.propfind import (
-    build_resourcetype_element,
-    extract_hrefs,
-)
-from icaldav.webdav.xml.propfind import (
-    parse_multistatus_xml as _parse_webdav_multistatus_xml,
-)
-from icaldav.webdav.xml.propfind import (
-    parse_propfind_request as parse_propfind_request,
-)
-from icaldav.xml.codec import append_href, parse_http_status, parse_xml
-from icaldav.xml.namespaces import (
-    CALDAV,
-    CALSERVER,
+from icaldav.webdav.engine.models import WebDavMultiStatus
+from icaldav.webdav.store.types import PropertyTag
+from icaldav.webdav.xml.codec import append_href, parse_http_status, parse_xml
+from icaldav.webdav.xml.namespaces import (
     DAV,
     DAV_HREF,
     DAV_MULTISTATUS,
@@ -45,11 +18,27 @@ from icaldav.xml.namespaces import (
     DAV_PROPSTAT,
     DAV_RESPONSE,
     DAV_STATUS,
-    CalDavProp,
-    CalServerProp,
     DavProp,
     qname,
 )
+from icaldav.webdav.xml.propfind import (
+    PropfindItem as WebDavPropfindItem,
+)
+from icaldav.webdav.xml.propfind import (
+    Propstat,
+    build_resourcetype_element,
+    extract_hrefs,
+)
+from icaldav.webdav.xml.propfind import (
+    build_propfind_response_xml as _build_webdav_propfind_response_xml,
+)
+from icaldav.webdav.xml.propfind import (
+    build_resolved_property_element as _build_webdav_resolved_property_element,
+)
+from icaldav.webdav.xml.propfind import (
+    parse_multistatus_xml as _parse_webdav_multistatus_xml,
+)
+from icaldav.xml.namespaces import CALDAV, CALSERVER, CalDavProp, CalServerProp
 from icaldav.xml.proppatch import build_supported_calendar_component_set_element
 
 _DAV_RESOURCETYPE_TAG = PropertyTag(DAV, DavProp.RESOURCETYPE)
@@ -123,7 +112,8 @@ def _build_caldav_property(name: str, val: Any) -> ET.Element | None:
     return None
 
 
-def _build_caldav_extension_property(tag: PropertyTag, val: Any) -> ET.Element | None:
+def build_caldav_extension_property(tag: PropertyTag, val: Any) -> ET.Element | None:
+    """Build XML elements for `CALDAV:` and `CALSERVER:` properties (and calendar resourcetype)."""
     if tag == _DAV_RESOURCETYPE_TAG:
         return build_resourcetype_element(
             val, extra_types={"calendar": _CALDAV_CALENDAR}
@@ -140,14 +130,14 @@ def _build_caldav_extension_property(tag: PropertyTag, val: Any) -> ET.Element |
 def _build_resolved_property_element(tag: PropertyTag, val: Any) -> ET.Element:
     """Construct an XML element including CalDAV and CalendarServer live properties."""
     return _build_webdav_resolved_property_element(
-        tag, val, extra_property_builder=_build_caldav_extension_property
+        tag, val, extra_property_builder=build_caldav_extension_property
     )
 
 
 def build_propfind_response_xml(multistatus: WebDavMultiStatus) -> bytes:
     """Build a `<DAV:multistatus>` XML response body including CalDAV properties."""
     return _build_webdav_propfind_response_xml(
-        multistatus, extra_property_builder=_build_caldav_extension_property
+        multistatus, extra_property_builder=build_caldav_extension_property
     )
 
 

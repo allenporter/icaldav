@@ -18,9 +18,10 @@ from icaldav.server.router import create_app
 from icaldav.store.cache import MemorySyncCache
 from icaldav.store.memory import MemoryStore
 from icaldav.store.sqlite import SQLiteStore
-from icaldav.store.types import CalendarResource, LocalStore, ResourcePath
-from icaldav.xml.error import build_dav_error_xml
-from icaldav.xml.namespaces import DAV
+from icaldav.store.types import CalendarResource, CollectionKind, LocalStore
+from icaldav.webdav.store.types import ResourcePath
+from icaldav.webdav.xml.error import build_dav_error_xml
+from icaldav.webdav.xml.namespaces import DAV
 from icaldav.xml.report import (
     parse_calendar_multiget,
     parse_sync_collection,
@@ -1747,7 +1748,7 @@ async def test_i_sync_007_parse_live_router_tombstones(backend: str) -> None:
     store: LocalStore = (
         MemoryStore() if backend == "memory" else SQLiteStore(":memory:")
     )
-    await store.create_collection("/work")
+    await store.create_collection("/work", kind=CollectionKind.CALENDAR)
     captured_xml: list[bytes] = []
 
     @web.middleware
@@ -1984,7 +1985,7 @@ async def test_i_sync_007_apply_sync_empty_token_prunes_stale_entries(
     store: LocalStore = (
         MemoryStore() if backend == "memory" else SQLiteStore(":memory:")
     )
-    await store.create_collection("/work")
+    await store.create_collection("/work", kind=CollectionKind.CALENDAR)
     cache = MemorySyncCache()
     await cache.save_resource(
         CalendarResource(
@@ -2219,7 +2220,7 @@ async def test_i_sync_008_auto_paginate_live_router(backend: str) -> None:
     store: LocalStore = (
         MemoryStore() if backend == "memory" else SQLiteStore(":memory:")
     )
-    await store.create_collection("/work")
+    await store.create_collection("/work", kind=CollectionKind.CALENDAR)
     sent_tokens: list[str] = []
     pages_xml: list[bytes] = []
 
@@ -2881,7 +2882,7 @@ async def test_i_sync_006_acl_no_oracle_on_propfind_acl_and_freebusy(
         await multi_user_bridge.request(
             "ACL",
             "/work/a.ics",
-            headers=alice_hdr,
+            headers={**alice_hdr, "If": f"({lock_hdr})"},
             body=_grant_bob_acl("read"),
         )
     ).status == 200
@@ -3237,7 +3238,7 @@ async def test_i_sync_010_live_empty_token_retry_on_pruned_or_expired_token(
     store: LocalStore = (
         MemoryStore() if backend == "memory" else SQLiteStore(":memory:")
     )
-    await store.create_collection("/work")
+    await store.create_collection("/work", kind=CollectionKind.CALENDAR)
     sent_tokens: list[str] = []
     multiget_hrefs: list[str] = []
 

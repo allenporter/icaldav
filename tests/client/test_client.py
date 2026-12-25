@@ -36,16 +36,17 @@ from icaldav.client.exceptions import (
 from icaldav.engine.models import ReportMultiStatus, ReportResource
 from icaldav.server.router import create_app
 from icaldav.store.memory import MemoryStore
-from icaldav.store.types import PropertyTag
-from icaldav.xml.error import build_dav_error_xml
-from icaldav.xml.namespaces import DAV
+from icaldav.store.types import CollectionKind
+from icaldav.webdav.store.types import PropertyTag
+from icaldav.webdav.xml.error import build_dav_error_xml
+from icaldav.webdav.xml.namespaces import DAV
 from icaldav.xml.report import build_report_response, parse_sync_collection
 
 
 async def test_client_context_manager() -> None:
     """Test CalDavClient lifecycle and operations using async context manager."""
     store = MemoryStore()
-    await store.create_collection("/work")
+    await store.create_collection("/work", kind=CollectionKind.CALENDAR)
     app = create_app(store, default_user="user")
 
     async with (

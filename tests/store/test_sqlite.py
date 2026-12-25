@@ -11,18 +11,21 @@ from pathlib import Path
 import aiosqlite
 import pytest
 
+import icaldav.store.sqlite as sqlite_mod
 from icaldav.store.sqlite import SQLiteStore
 from icaldav.store.sqlite_base import migrate_schema
 from icaldav.store.sqlite_principal import SQLitePrincipalStore
 from icaldav.store.types import (
     CalendarResource,
     CollectionKind,
+    PrincipalInfo,
+    SyncChanges,
+)
+from icaldav.webdav.store.types import (
     CollectionPath,
     InvalidSyncTokenError,
-    PrincipalInfo,
     PropertyTag,
     ResourcePath,
-    SyncChanges,
     SyncLimitError,
     SyncToken,
 )
@@ -52,7 +55,7 @@ async def test_sqlite_store_sync_token() -> None:
 
     assert await store.get_sync_token("/work") is None
 
-    await store.create_collection("/work")
+    await store.create_collection("/work", kind=CollectionKind.CALENDAR)
     assert (
         await store.get_sync_token("/work") == SyncToken.for_collection("/work", 0).uri
     )
@@ -78,7 +81,7 @@ async def test_sqlite_store_resource_crud() -> None:
     assert await store.get_resource("/work/event1.ics") is None
     assert await store.collection_exists("/work") is False
 
-    await store.create_collection("/work")
+    await store.create_collection("/work", kind=CollectionKind.CALENDAR)
     assert await store.collection_exists("/work") is True
 
     res1 = CalendarResource(
@@ -169,7 +172,7 @@ async def test_sqlite_store_persistence(tmp_path: Path) -> None:
 
     # Store 1: write resource
     store1 = SQLiteStore(db_file)
-    await store1.create_collection("/work")
+    await store1.create_collection("/work", kind=CollectionKind.CALENDAR)
     await store1.save_resource(
         CalendarResource(
             path=ResourcePath.parse("/work/persisted.ics"),
@@ -193,7 +196,7 @@ async def test_sqlite_store_transaction_rollback_on_failure() -> None:
     """Test that mid-operation failures roll back sync_token_counter."""
     store = SQLiteStore(":memory:")
     coll = CollectionPath.parse("/work")
-    await store.create_collection(coll)
+    await store.create_collection(coll, kind=CollectionKind.CALENDAR)
     res_path = ResourcePath.parse("/work/event1.ics")
 
     async with store._acquire(write=True) as conn:
@@ -225,7 +228,7 @@ async def test_sqlite_store_reconnect_preserves_foreign_keys(tmp_path: Path) -> 
     """Reconnecting SQLiteStore after close() re-enables PRAGMA foreign_keys."""
     db_file = tmp_path / "fk_reconnect.db"
     store = SQLiteStore(db_file)
-    await store.create_collection("/work")
+    await store.create_collection("/work", kind=CollectionKind.CALENDAR)
     await store.close()
 
     assert await store.collection_exists("/work") is True
@@ -242,7 +245,7 @@ async def test_sqlite_store_tombstone_upsert_single_row() -> None:
     store = SQLiteStore(":memory:")
     coll = CollectionPath.parse("/work")
     res_path = ResourcePath.parse("/work/e1.ics")
-    await store.create_collection(coll)
+    await store.create_collection(coll, kind=CollectionKind.CALENDAR)
 
     for i in range(3):
         await store.save_resource(
@@ -282,7 +285,7 @@ async def test_sqlite_store_self_move_semantics() -> None:
     store = SQLiteStore(":memory:")
     coll = CollectionPath.parse("/work")
     res_path = ResourcePath.parse("/work/e1.ics")
-    await store.create_collection(coll)
+    await store.create_collection(coll, kind=CollectionKind.CALENDAR)
 
     with pytest.raises(FileNotFoundError):
         await store.move_resource(res_path, res_path)
@@ -312,7 +315,7 @@ async def test_sqlite_store_self_copy_semantics() -> None:
         coll = CollectionPath.parse("/work")
         res_path = ResourcePath.parse("/work/e1.ics")
         prop_tag = PropertyTag("http://example.com/ns", "color")
-        await store.create_collection(coll)
+        await store.create_collection(coll, kind=CollectionKind.CALENDAR)
 
         with pytest.raises(FileNotFoundError):
             await store.copy_resource(res_path, res_path)
@@ -346,7 +349,7 @@ async def test_sqlite_store_move_clears_orphaned_destination_metadata() -> None:
         dst = ResourcePath.parse("/work/dst.ics")
         shared_tag = PropertyTag("http://example.com/ns", "shared")
         orphan_tag = PropertyTag("http://example.com/ns", "orphan")
-        await store.create_collection(coll)
+        await store.create_collection(coll, kind=CollectionKind.CALENDAR)
         await store.save_resource(
             CalendarResource(path=src, etag="etag-1", ics_data=SAMPLE_ICS_1, uid="123")
         )
@@ -366,7 +369,7 @@ async def test_sqlite_store_gc_closes_connection_without_resource_warning(
 ) -> None:
     """Unclosed SQLiteStore closes its connection on GC without emitting ResourceWarning."""
     store = SQLiteStore(tmp_path / "gc_test.db")
-    await store.create_collection("/cal")
+    await store.create_collection("/cal", kind=CollectionKind.CALENDAR)
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always", ResourceWarning)
         del store
@@ -463,7 +466,7 @@ async def test_sqlite_store_count_pruning_advances_min_sync_token() -> None:
         tombstone_max_per_collection=2,
     )
     coll = CollectionPath.parse("/work")
-    await store.create_collection(coll)
+    await store.create_collection(coll, kind=CollectionKind.CALENDAR)
 
     for i in range(1, 5):
         p = ResourcePath.parse(f"/work/e{i}.ics")
@@ -509,8 +512,8 @@ async def test_sqlite_store_age_pruning_and_collection_scoping() -> None:
     )
     work = CollectionPath.parse("/work")
     home = CollectionPath.parse("/home")
-    await store.create_collection(work)
-    await store.create_collection(home)
+    await store.create_collection(work, kind=CollectionKind.CALENDAR)
+    await store.create_collection(home, kind=CollectionKind.CALENDAR)
 
     for coll_path, name in (
         (work, "old1"),
@@ -596,7 +599,7 @@ async def test_sqlite_store_combined_age_and_count_limits_use_max_cutoff(
         tombstone_max_per_collection=max_per_collection,
     )
     coll = CollectionPath.parse("/work")
-    await store.create_collection(coll)
+    await store.create_collection(coll, kind=CollectionKind.CALENDAR)
     async with store._acquire(write=True) as conn:
         await conn.execute(
             "UPDATE collections SET sync_token_counter = 6 WHERE path = '/work'"
@@ -627,7 +630,7 @@ async def test_sqlite_store_disabled_tombstone_retention_keeps_all() -> None:
         tombstone_max_per_collection=None,
     )
     coll = CollectionPath.parse("/work")
-    await store.create_collection(coll)
+    await store.create_collection(coll, kind=CollectionKind.CALENDAR)
     await store.save_resource(_res("/work/old.ics", "uid-old"))
     await store.delete_resource("/work/old.ics")
 
@@ -650,7 +653,7 @@ async def test_sqlite_store_paginated_initial_sync_after_pruning() -> None:
         tombstone_max_per_collection=1,
     )
     coll = CollectionPath.parse("/work")
-    await store.create_collection(coll)
+    await store.create_collection(coll, kind=CollectionKind.CALENDAR)
     await store.save_resource(_res("/work/old1.ics", "uid-old1"))  # token_id = 1
     await store.save_resource(_res("/work/tmp1.ics", "uid-tmp1"))  # token_id = 2
     await store.delete_resource("/work/tmp1.ics")  # token_id = 3
@@ -693,7 +696,7 @@ async def test_sqlite_store_shadowed_tombstones_cleared_on_write_and_move() -> N
         tombstone_max_per_collection=1,
     )
     coll = CollectionPath.parse("/work")
-    await store.create_collection(coll)
+    await store.create_collection(coll, kind=CollectionKind.CALENDAR)
     await store.save_resource(_res("/work/a.ics", "uid-a"))
     await store.delete_resource("/work/a.ics")
     await store.save_resource(_res("/work/b.ics", "uid-b"))
@@ -715,7 +718,7 @@ async def test_sqlite_store_shadowed_tombstones_cleared_on_write_and_move() -> N
         assert row[0] == 0
 
     other = CollectionPath.parse("/other")
-    await store.create_collection(other)
+    await store.create_collection(other, kind=CollectionKind.CALENDAR)
     await store.save_resource(_res("/other/c.ics", "uid-c"))
     await store.delete_resource("/other/c.ics")
     await store.copy_resource("/work/b.ics", "/other/c.ics")
@@ -784,8 +787,8 @@ async def test_sqlite_store_delete_collection_persists_across_reconnect(
     tag = PropertyTag("http://example.com/ns", "color")
 
     store = SQLiteStore(db_file)
-    await store.create_collection("/work")
-    await store.create_collection("/keep")
+    await store.create_collection("/work", kind=CollectionKind.CALENDAR)
+    await store.create_collection("/keep", kind=CollectionKind.CALENDAR)
     await store.save_resource(
         CalendarResource(
             path=ResourcePath.parse("/work/ev.ics"),
@@ -814,7 +817,7 @@ async def test_sqlite_store_delete_collection_persists_across_reconnect(
 async def test_sqlite_store_memory_gc_closes_without_resource_warning() -> None:
     """Unclosed :memory: SQLiteStore stops its worker on GC without ResourceWarning."""
     store = SQLiteStore(":memory:")
-    await store.create_collection("/cal")
+    await store.create_collection("/cal", kind=CollectionKind.CALENDAR)
     assert store._mem_conn is not None
     worker = store._mem_conn._thread
     with warnings.catch_warnings(record=True) as caught:
@@ -836,14 +839,16 @@ async def test_sqlite_store_transaction_commit_and_rollback(
     tag = PropertyTag("urn:example:ns", "color")
     try:
         async with store.transaction(write=True):
-            await store.create_collection("/ok")
+            await store.create_collection("/ok", kind=CollectionKind.CALENDAR)
             await store.set_properties("/ok", {tag: "green"})
         assert await store.collection_exists("/ok") is True
         assert await store.get_properties("/ok") == {tag: "green"}
 
         with pytest.raises(RuntimeError, match="boom"):
             async with store.transaction(write=True):
-                await store.create_collection("/rolled-back")
+                await store.create_collection(
+                    "/rolled-back", kind=CollectionKind.CALENDAR
+                )
                 await store.set_properties("/rolled-back", {tag: "red"})
                 raise RuntimeError("boom")
 
@@ -864,7 +869,7 @@ async def test_sqlite_store_transaction_rollback_on_cancellation(
 
     async def writer() -> None:
         async with store.transaction(write=True):
-            await store.create_collection("/cancelled")
+            await store.create_collection("/cancelled", kind=CollectionKind.CALENDAR)
             entered.set()
             await never.wait()
 
@@ -876,7 +881,7 @@ async def test_sqlite_store_transaction_rollback_on_cancellation(
             await task
 
         assert await store.collection_exists("/cancelled") is False
-        await store.create_collection("/after-cancel")
+        await store.create_collection("/after-cancel", kind=CollectionKind.CALENDAR)
         assert await store.collection_exists("/after-cancel") is True
     finally:
         await store.close()
@@ -886,7 +891,7 @@ async def test_sqlite_store_transaction_guards() -> None:
     """Reject write-in-read nesting, cross-task sharing, and close() inside a transaction."""
     store = SQLiteStore(":memory:")
     try:
-        await store.create_collection("/work")
+        await store.create_collection("/work", kind=CollectionKind.CALENDAR)
 
         async with store.transaction(write=False):
             with pytest.raises(RuntimeError, match="read-only"):
@@ -915,12 +920,12 @@ async def test_sqlite_store_concurrent_wal_read_during_active_write(
 
     async def hold_write() -> None:
         async with store.transaction(write=True):
-            await store.create_collection("/uncommitted")
+            await store.create_collection("/uncommitted", kind=CollectionKind.CALENDAR)
             write_started.set()
             await release_write.wait()
 
     try:
-        await store.create_collection("/committed")
+        await store.create_collection("/committed", kind=CollectionKind.CALENDAR)
         write_task = asyncio.create_task(hold_write())
         await write_started.wait()
 
@@ -943,43 +948,45 @@ async def test_sqlite_store_concurrent_wal_read_during_active_write(
 
 async def test_sqlite_store_get_changes_since_snapshot_isolation(
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """get_changes_since reads collections and resources from one WAL snapshot."""
     db_file = tmp_path / "wal_snapshot.db"
+    orig_initial_sync_changes = sqlite_mod.initial_sync_changes
 
-    class ConcurrentWriterSQLiteStore(SQLiteStore):
-        async def _initial_sync_changes(
-            self,
-            conn: aiosqlite.Connection,
-            coll_str: str,
-            curr_token_str: str,
-            limit: int | None,
-            min_sync_token: int,
-        ) -> SyncChanges:
-            with contextlib.closing(
-                sqlite3.connect(db_file, autocommit=True)
-            ) as writer:
-                writer.execute(
-                    "UPDATE collections SET sync_token_counter = 2 WHERE path = '/work'"
-                )
-                writer.execute(
-                    "INSERT INTO resources (path, collection_path, etag, ics_data, uid, token_id) "
-                    "VALUES ('/work/e2.ics', '/work', 'e2', ?, 'uid-2', 2)",
-                    (SAMPLE_ICS_2,),
-                )
-            return await super()._initial_sync_changes(
-                conn, coll_str, curr_token_str, limit, min_sync_token
+    async def _concurrent_initial_sync(
+        conn: aiosqlite.Connection,
+        coll_str: str,
+        curr_token_str: str,
+        limit: int | None,
+        min_sync_token: int,
+    ) -> SyncChanges:
+        with contextlib.closing(sqlite3.connect(db_file, autocommit=True)) as writer:
+            writer.execute(
+                "UPDATE collections SET sync_token_counter = 2 WHERE path = '/work'"
             )
+            writer.execute(
+                "INSERT INTO resources (path, collection_path, etag, ics_data, uid, token_id) "
+                "VALUES ('/work/e2.ics', '/work', 'e2', ?, 'uid-2', 2)",
+                (SAMPLE_ICS_2,),
+            )
+        return await orig_initial_sync_changes(
+            conn, coll_str, curr_token_str, limit, min_sync_token
+        )
 
-    store = ConcurrentWriterSQLiteStore(db_file)
+    store = SQLiteStore(db_file)
     try:
-        await store.create_collection("/work")
+        await store.create_collection("/work", kind=CollectionKind.CALENDAR)
         await store.save_resource(_res("/work/e1.ics", "uid-1", "e1"))
 
+        monkeypatch.setattr(
+            sqlite_mod, "initial_sync_changes", _concurrent_initial_sync
+        )
         changes = await store.get_changes_since("/work", sync_token=None)
         assert changes.sync_token == SyncToken.for_collection("/work", 1).uri
         assert [r.path.canonical for r in changes.changed] == ["/work/e1.ics"]
     finally:
+        monkeypatch.undo()
         await store.close()
 
     plain = SQLiteStore(db_file)
@@ -1001,7 +1008,7 @@ async def test_sqlite_store_write_transaction_acquires_begin_immediate(
     db_file = tmp_path / "begin_immediate.db"
     store = SQLiteStore(db_file)
     try:
-        await store.create_collection("/work")
+        await store.create_collection("/work", kind=CollectionKind.CALENDAR)
         async with store.transaction(write=True):
             with (
                 contextlib.closing(
@@ -1033,7 +1040,7 @@ async def test_sqlite_store_failed_commit_rolls_back_cleanly(
             async with store._acquire(write=True) as conn:
                 await conn.execute("INSERT INTO child (parent_id) VALUES (999)")
 
-        await store.create_collection("/after")
+        await store.create_collection("/after", kind=CollectionKind.CALENDAR)
         assert await store.collection_exists("/after") is True
     finally:
         await store.close()
@@ -1046,7 +1053,7 @@ async def test_sqlite_store_cancel_during_blocked_begin_immediate(
     db_file = tmp_path / "blocked_begin.db"
     store = SQLiteStore(db_file)
     try:
-        await store.create_collection("/init")
+        await store.create_collection("/init", kind=CollectionKind.CALENDAR)
         assert len(store._idle_conns) == 1
         pooled_conn = store._idle_conns[0]
         loop = asyncio.get_running_loop()
@@ -1060,7 +1067,9 @@ async def test_sqlite_store_cancel_during_blocked_begin_immediate(
         blocker = sqlite3.connect(db_file, autocommit=True)
         try:
             blocker.execute("BEGIN IMMEDIATE")
-            blocked_task = asyncio.create_task(store.create_collection("/blocked"))
+            blocked_task = asyncio.create_task(
+                store.create_collection("/blocked", kind=CollectionKind.CALENDAR)
+            )
             await asyncio.wait_for(begin_started.wait(), timeout=2.0)
             blocked_task.cancel()
             blocker.execute("ROLLBACK")
@@ -1069,7 +1078,7 @@ async def test_sqlite_store_cancel_during_blocked_begin_immediate(
         finally:
             blocker.close()
 
-        await store.create_collection("/after")
+        await store.create_collection("/after", kind=CollectionKind.CALENDAR)
         assert await store.collection_exists("/after") is True
     finally:
         await store.close()
@@ -1082,7 +1091,7 @@ async def test_sqlite_store_nested_write_savepoint_rollback(
     """Caught failures in nested write transactions or multi-step writes roll back via SAVEPOINT."""
     store = SQLiteStore(tmp_path / "savepoint.db" if use_file else ":memory:")
     try:
-        await store.create_collection("/work")
+        await store.create_collection("/work", kind=CollectionKind.CALENDAR)
         await store.save_resource(_res("/work/src.ics", "uid-src", "e1"))
         async with store._acquire(write=True) as conn:
             await conn.execute(
@@ -1097,10 +1106,12 @@ async def test_sqlite_store_nested_write_savepoint_rollback(
             )
 
         async with store.transaction(write=True):
-            await store.create_collection("/outer-kept")
+            await store.create_collection("/outer-kept", kind=CollectionKind.CALENDAR)
             with pytest.raises(RuntimeError, match="inner-boom"):
                 async with store.transaction(write=True):
-                    await store.create_collection("/inner-rolled-back")
+                    await store.create_collection(
+                        "/inner-rolled-back", kind=CollectionKind.CALENDAR
+                    )
                     raise RuntimeError("inner-boom")
 
             # Caught multi-statement move failure must not lose /work/src.ics.
@@ -1124,7 +1135,7 @@ async def test_sqlite_store_file_pool_reuse_and_concurrent_close(
     release_tx = asyncio.Event()
 
     try:
-        await store.create_collection("/a")
+        await store.create_collection("/a", kind=CollectionKind.CALENDAR)
         assert len(store._idle_conns) == 1
         first_conn = store._idle_conns[0]
 
@@ -1134,7 +1145,9 @@ async def test_sqlite_store_file_pool_reuse_and_concurrent_close(
 
         async def hold_tx() -> None:
             async with store.transaction(write=True):
-                await store.create_collection("/in-flight")
+                await store.create_collection(
+                    "/in-flight", kind=CollectionKind.CALENDAR
+                )
                 tx_entered.set()
                 await release_tx.wait()
 
@@ -1163,7 +1176,7 @@ async def test_sqlite_store_child_task_after_parent_exits_transaction() -> None:
 
     try:
         async with store.transaction(write=True):
-            await store.create_collection("/parent")
+            await store.create_collection("/parent", kind=CollectionKind.CALENDAR)
             child_task = asyncio.create_task(child())
 
         parent_done.set()
@@ -1234,7 +1247,7 @@ async def test_sqlite_store_reopen_at_current_version_skips_write_lock(
     """Reopening a DB already at the current user_version does not acquire a write lock."""
     db_file = tmp_path / "current_version.db"
     store = SQLiteStore(db_file)
-    await store.create_collection("/work")
+    await store.create_collection("/work", kind=CollectionKind.CALENDAR)
     await store.close()
 
     reopened = SQLiteStore(db_file)
@@ -1424,8 +1437,8 @@ async def test_sqlite_last_modified_populated_and_preserved_semantics() -> None:
         archive = CollectionPath.parse("/archive")
         src = ResourcePath.parse("/work/ev.ics")
         dst = ResourcePath.parse("/archive/dst.ics")
-        await store.create_collection(coll)
-        await store.create_collection(archive)
+        await store.create_collection(coll, kind=CollectionKind.CALENDAR)
+        await store.create_collection(archive, kind=CollectionKind.CALENDAR)
         old_ts = "2020-01-02 03:04:05"
         ics_v1 = "BEGIN:VCALENDAR\r\nUID:lm-1\r\nSUMMARY:V1\r\nEND:VCALENDAR\r\n"
         ics_v2 = "BEGIN:VCALENDAR\r\nUID:lm-1\r\nSUMMARY:V2\r\nEND:VCALENDAR\r\n"
@@ -1619,7 +1632,7 @@ async def test_sqlite_resource_metadata_rejects_invalid_content_type(
     try:
         coll = CollectionPath.parse("/work")
         src = ResourcePath.parse("/work/ev.ics")
-        await store.create_collection(coll)
+        await store.create_collection(coll, kind=CollectionKind.CALENDAR)
         with pytest.raises(ValueError, match="Invalid Content-Type"):
             await store.save_resource(
                 CalendarResource(
@@ -1640,7 +1653,7 @@ async def test_sqlite_resource_metadata_overwrite_retype_sync_and_recreate() -> 
     try:
         coll = CollectionPath.parse("/work")
         src = ResourcePath.parse("/work/ev.ics")
-        await store.create_collection(coll)
+        await store.create_collection(coll, kind=CollectionKind.CALENDAR)
         ics_v1 = "BEGIN:VCALENDAR\r\nUID:meta-1\r\nSUMMARY:Café\r\nEND:VCALENDAR\r\n"
         ics_v2 = (
             "BEGIN:VCALENDAR\r\nUID:meta-1\r\nSUMMARY:Café updated\r\nEND:VCALENDAR\r\n"
@@ -1742,8 +1755,8 @@ async def test_sqlite_resource_metadata_copy_and_move() -> None:
         src = ResourcePath.parse("/work/ev.ics")
         dst = ResourcePath.parse("/archive/ev.ics")
         moved = ResourcePath.parse("/work/moved.ics")
-        await store.create_collection(coll)
-        await store.create_collection(archive)
+        await store.create_collection(coll, kind=CollectionKind.CALENDAR)
+        await store.create_collection(archive, kind=CollectionKind.CALENDAR)
         ics = "BEGIN:VCALENDAR\r\nUID:meta-cm\r\nSUMMARY:Café updated\r\nEND:VCALENDAR\r\n"
         old_created = "2020-01-02 03:04:05"
         dst_created = "2021-06-07 08:09:10"

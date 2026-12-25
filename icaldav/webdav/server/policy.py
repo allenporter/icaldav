@@ -7,7 +7,12 @@ from dataclasses import dataclass, field
 
 from aiohttp import web
 
-from icaldav.webdav.engine.property_specs import PropertySpec, validate_webdav_proppatch
+from icaldav.webdav.engine.acl import WEBDAV_SUPPORTED_PRIVILEGES, SupportedPrivilege
+from icaldav.webdav.engine.property_specs import (
+    PropertySpec,
+    validate_webdav_proppatch,
+)
+from icaldav.webdav.engine.propfind import SupportedReportsResolver
 from icaldav.webdav.server.context import WebDavContext
 from icaldav.webdav.server.http import DavHttpError
 from icaldav.webdav.store.types import (
@@ -181,3 +186,5 @@ class WebDavExtensions:
     dav_capabilities: tuple[str, ...] = ()
     extra_allow_methods: tuple[str, ...] = ()
     collection_classifier: CollectionKindClassifier | None = None
+    supported_privileges: tuple[SupportedPrivilege, ...] = WEBDAV_SUPPORTED_PRIVILEGES
+    supported_reports_resolver: SupportedReportsResolver | None = None

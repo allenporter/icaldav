@@ -24,11 +24,11 @@ import aiohttp
 from icaldav.client import discovery as _discovery
 from icaldav.client.discovery import CalendarInfo
 from icaldav.engine.models import ReportResource
-from icaldav.store.types import PropertyTag
 from icaldav.webdav.client.auth import AuthProvider
 from icaldav.webdav.client.client import WebDavClient
 from icaldav.webdav.client.transport import DEFAULT_MAX_XML_RESPONSE_BYTES
-from icaldav.xml.codec import unquote_etag
+from icaldav.webdav.store.types import PropertyTag
+from icaldav.webdav.xml.codec import unquote_etag
 from icaldav.xml.namespaces import CALDAV, CalDavProp
 from icaldav.xml.propfind import CALDAV_HREF_SET_PROPS, PropfindItem
 from icaldav.xml.report import (

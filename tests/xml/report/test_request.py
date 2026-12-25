@@ -4,20 +4,18 @@ from typing import Any
 
 import pytest
 
-from icaldav.engine.models import (
-    CalendarMultigetQuery,
-    CalendarQuery,
-    PropertyExpandSpec,
-)
-from icaldav.store.types import PropertyTag
-from icaldav.xml.namespaces import CALDAV, DAV
-from icaldav.xml.principal_report import (
+from icaldav.engine.models import CalendarMultigetQuery, CalendarQuery
+from icaldav.webdav.engine.models import PropertyExpandSpec
+from icaldav.webdav.store.types import PropertyTag
+from icaldav.webdav.xml.namespaces import DAV
+from icaldav.webdav.xml.principal_report import (
     PrincipalMatchSpec,
     build_principal_search_property_set_xml,
     parse_acl_principal_prop_set,
     parse_principal_match,
     parse_principal_search_property_set,
 )
+from icaldav.xml.namespaces import CALDAV
 from icaldav.xml.report import (
     DEFAULT_MAX_MULTIGET_HREFS,
     MAX_COMP_FILTER_DEPTH,

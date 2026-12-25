@@ -2,7 +2,7 @@
 
 import pytest
 
-from icaldav.engine.lock import (
+from icaldav.webdav.engine.lock import (
     MAX_LOCK_TIMEOUT_SECONDS,
     check_lock_compatibility,
     check_write_locks,
@@ -14,7 +14,7 @@ from icaldav.engine.lock import (
     parse_refresh_if_token,
     parse_timeout_header,
 )
-from icaldav.store.types import LockRecord
+from icaldav.webdav.store.types import LockRecord
 
 
 def _make_lock(

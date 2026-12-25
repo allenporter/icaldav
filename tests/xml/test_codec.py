@@ -6,10 +6,10 @@ from typing import Any
 
 import pytest
 
-from icaldav.store.types import PropertyTag
-from icaldav.webdav.xml.codec import _expat_to_clark, parse_property_tag
-from icaldav.xml.codec import (
+from icaldav.webdav.store.types import PropertyTag
+from icaldav.webdav.xml.codec import (
     MAX_XML_DEPTH,
+    _expat_to_clark,
     append_prop_elements,
     append_propstat,
     assert_element_only,
@@ -24,6 +24,7 @@ from icaldav.xml.codec import (
     optional_single_child,
     parse_clark_tag,
     parse_http_status,
+    parse_property_tag,
     parse_root_tag,
     parse_xml,
     parse_xml_tolerant,
@@ -34,7 +35,7 @@ from icaldav.xml.codec import (
     strip_infoset_prefix,
     unquote_etag,
 )
-from icaldav.xml.namespaces import DAV, DAV_RESPONSE, qname
+from icaldav.webdav.xml.namespaces import DAV, DAV_RESPONSE, qname
 
 
 def test_clark_tag_round_trip_and_errors() -> None:

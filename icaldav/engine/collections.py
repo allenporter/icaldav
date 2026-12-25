@@ -5,9 +5,10 @@ from __future__ import annotations
 from collections.abc import Collection, Sequence
 from urllib.parse import SplitResult
 
-from icaldav.engine.acl import normalized_origin, parse_safe_href
-from icaldav.protocol import decode_wire_path_segments, is_valid_path_segment
-from icaldav.store.types import CollectionPath, LocalStore
+from icaldav.store.types import LocalStore
+from icaldav.webdav.engine.acl import normalized_origin, parse_safe_href
+from icaldav.webdav.protocol import decode_wire_path_segments, is_valid_path_segment
+from icaldav.webdav.store.types import CollectionPath
 
 RESERVED_TOP_LEVEL_SEGMENTS: frozenset[str] = frozenset({"principals", ".well-known"})
 PRINCIPALS_COLLECTION_PATH = CollectionPath(path="/principals")

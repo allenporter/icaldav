@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from contextlib import nullcontext
+
 from aiohttp import web
 
 from icaldav.webdav.engine.models import (
@@ -42,6 +44,7 @@ from icaldav.webdav.server.http import (
     xml_response,
 )
 from icaldav.webdav.server.locks import evaluate_if_header
+from icaldav.webdav.store.protocols import TransactionalStore
 from icaldav.webdav.store.types import (
     CollectionPath,
     InvalidSyncTokenError,
@@ -99,12 +102,18 @@ class ReportHandler:
         root_tag = peek_root_tag(body_bytes)
         if not root_tag:
             return web.Response(status=400, text="Invalid XML")
+        tx = (
+            self.ctx.store.transaction(write=False)
+            if isinstance(self.ctx.store, TransactionalStore)
+            else nullcontext()
+        )
         if (
             ext_handler := self.ctx.extensions.report_handlers.get(root_tag)
         ) is not None:
             return await ext_handler(self.ctx, request, body_bytes)
         if (builtin := self._builtin_handlers.get(root_tag)) is not None:
-            return await builtin(request, body_bytes)
+            async with tx:
+                return await builtin(request, body_bytes)
         return dav_error_response(DAV, "supported-report")
 
     def _parse_sync_query(

@@ -2,8 +2,9 @@
 
 import xml.etree.ElementTree as ET
 
-from icaldav.store.types import CollectionPath
-from icaldav.xml.namespaces import CALDAV, DAV, XML_NS, CalDavProp, qname
+from icaldav.webdav.store.types import CollectionPath
+from icaldav.webdav.xml.namespaces import DAV, XML_NS, qname
+from icaldav.xml.namespaces import CALDAV, CalDavProp
 from tests.compliance.conftest import ComplianceHarness
 
 SAMPLE_EVENT_JULY = (

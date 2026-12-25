@@ -7,12 +7,11 @@ import pytest
 
 from icaldav.store.memory import MemoryStore
 from icaldav.store.sqlite import SQLiteStore
-from icaldav.store.types import (
-    CalendarResource,
-    CollectionKind,
+from icaldav.store.types import CalendarResource, CollectionKind, LocalStore
+from icaldav.webdav.store.protocols import WebDavStore
+from icaldav.webdav.store.types import (
     CollectionPath,
     InvalidSyncTokenError,
-    LocalStore,
     NewLock,
     PropertyTag,
     ResourcePath,
@@ -61,17 +60,18 @@ async def test_store_collection_lifecycle(store: LocalStore) -> None:
     assert await store.collection_exists(coll) is False
     assert await store.get_collection_kind(coll) is None
 
-    await store.create_collection(coll)
+    await store.create_collection(coll, kind=CollectionKind.CALENDAR)
     assert await store.collection_exists(coll) is True
     assert await store.get_collection_kind(coll) == CollectionKind.CALENDAR
 
     plain = CollectionPath.parse("/plain")
-    await store.create_collection(plain, kind=CollectionKind.COLLECTION)
+    await store.create_collection(plain)
     assert await store.collection_exists(plain) is True
     assert await store.get_collection_kind(plain) == CollectionKind.COLLECTION
 
-    # Existing collection kind is preserved on duplicate create_collection calls.
-    await store.create_collection(plain, kind=CollectionKind.CALENDAR)
+    # Duplicate create_collection raises FileExistsError per WebDavStore contract.
+    with pytest.raises(FileExistsError):
+        await store.create_collection(plain, kind=CollectionKind.CALENDAR)
     assert await store.get_collection_kind(plain) == CollectionKind.COLLECTION
 
 
@@ -81,7 +81,7 @@ async def test_store_rejects_calendar_resources_in_ordinary_collection(
     """Ordinary WebDAV collections reject save, copy, and move of calendar resources."""
     cal = CollectionPath.parse("/work")
     plain = CollectionPath.parse("/plain")
-    await store.create_collection(cal)
+    await store.create_collection(cal, kind=CollectionKind.CALENDAR)
     await store.create_collection(plain, kind=CollectionKind.COLLECTION)
     src = ResourcePath.parse("/work/ev.ics")
     dst = ResourcePath.parse("/plain/ev.ics")
@@ -108,7 +108,7 @@ async def test_store_list_and_delete_collection(store: LocalStore) -> None:
     work2 = CollectionPath.parse("/work2")
     work_a = CollectionPath.parse("/work_a")
     for coll in (work, alpha, work2, work_a):
-        await store.create_collection(coll)
+        await store.create_collection(coll, kind=CollectionKind.CALENDAR)
     assert await store.list_collections() == [alpha, work, work2, work_a]
 
     ev1 = ResourcePath.parse("/work/ev1.ics")
@@ -161,7 +161,7 @@ async def test_store_list_and_delete_collection(store: LocalStore) -> None:
     assert await store.get_acl(work_a) == '[{"t":"yellow"}]'
 
     # Recreating starts clean with reset sync history and no leaked tombstones
-    await store.create_collection(work)
+    await store.create_collection(work, kind=CollectionKind.CALENDAR)
     assert await store.get_sync_token(work) == SyncToken.for_collection(work, 0).uri
     fresh = await store.get_changes_since(work, sync_token=None)
     assert fresh.changed == []
@@ -175,14 +175,14 @@ async def test_store_delete_collection_rejects_root(
     """delete_collection refuses to delete the root collection or clear root metadata."""
     root = CollectionPath.parse("/")
     tag = PropertyTag("http://example.com/ns", "marker")
-    await store.create_collection(root)
     await store.set_properties(root, {tag: "keep"})
     await store.set_acl(root, '[{"root":true}]')
 
     with pytest.raises(ValueError, match="root collection"):
         await store.delete_collection(CollectionPath.parse(raw_root))
 
-    assert await store.collection_exists(root) is True
+    assert isinstance(store, WebDavStore)
+    assert await store.get_collection_meta(root) is not None
     assert await store.get_properties(root) == {tag: "keep"}
     assert await store.get_acl(root) == '[{"root":true}]'
 
@@ -192,7 +192,7 @@ async def test_store_sync_token_management(store: LocalStore) -> None:
     coll = CollectionPath.parse("/work")
     assert await store.get_sync_token(coll) is None
 
-    await store.create_collection(coll)
+    await store.create_collection(coll, kind=CollectionKind.CALENDAR)
     assert await store.get_sync_token(coll) == SyncToken.for_collection(coll, 0).uri
 
     res_path = ResourcePath.parse("/work/event1.ics")
@@ -302,7 +302,7 @@ async def test_store_get_changes_since_and_tombstones(store: LocalStore) -> None
 async def test_store_multipage_sync_pagination(store: LocalStore) -> None:
     """RFC 6578 §3.7: Verify multi-page sync token iteration for initial and delta sync."""
     coll = CollectionPath.parse("/work")
-    await store.create_collection(coll)
+    await store.create_collection(coll, kind=CollectionKind.CALENDAR)
 
     # 1. Add 4 resources
     for i in range(1, 5):
@@ -379,8 +379,8 @@ async def test_store_copy_resource(store: LocalStore) -> None:
     """Verify COPY method in LocalStore implementations."""
     coll_src = CollectionPath.parse("/work")
     coll_dst = CollectionPath.parse("/archive")
-    await store.create_collection(coll_src)
-    await store.create_collection(coll_dst)
+    await store.create_collection(coll_src, kind=CollectionKind.CALENDAR)
+    await store.create_collection(coll_dst, kind=CollectionKind.CALENDAR)
 
     src_res = ResourcePath.parse("/work/meeting.ics")
     dst_res = ResourcePath.parse("/archive/meeting.ics")
@@ -436,8 +436,8 @@ async def test_store_move_resource(store: LocalStore) -> None:
     """Verify MOVE method in LocalStore implementations."""
     coll_src = CollectionPath.parse("/work")
     coll_dst = CollectionPath.parse("/archive")
-    await store.create_collection(coll_src)
-    await store.create_collection(coll_dst)
+    await store.create_collection(coll_src, kind=CollectionKind.CALENDAR)
+    await store.create_collection(coll_dst, kind=CollectionKind.CALENDAR)
 
     src_res = ResourcePath.parse("/work/task.ics")
     dst_res = ResourcePath.parse("/archive/task.ics")
@@ -473,7 +473,7 @@ async def test_store_custom_properties(store: LocalStore) -> None:
     """Verify setting, getting, and removing custom dead properties."""
 
     coll = CollectionPath.parse("/work")
-    await store.create_collection(coll)
+    await store.create_collection(coll, kind=CollectionKind.CALENDAR)
 
     tag1 = PropertyTag("http://example.com/ns", "description")
     tag2 = PropertyTag("http://example.com/ns", "color")
@@ -495,7 +495,7 @@ async def test_store_custom_properties(store: LocalStore) -> None:
 async def test_store_tombstone_deduplication_and_recreation(store: LocalStore) -> None:
     """Verify recreating and re-deleting a resource does not duplicate tombstones."""
     coll = CollectionPath.parse("/work")
-    await store.create_collection(coll)
+    await store.create_collection(coll, kind=CollectionKind.CALENDAR)
 
     res_path = ResourcePath.parse("/work/event1.ics")
     res_v1 = CalendarResource(
@@ -529,8 +529,8 @@ async def test_store_delete_and_copy_overwrite_wipe_dead_properties(
     """delete_resource and copy_resource(overwrite=True) MUST wipe stale dead properties."""
     coll = CollectionPath.parse("/work/")
     other = CollectionPath.parse("/other/")
-    await store.create_collection(coll)
-    await store.create_collection(other)
+    await store.create_collection(coll, kind=CollectionKind.CALENDAR)
+    await store.create_collection(other, kind=CollectionKind.CALENDAR)
     p1 = ResourcePath.parse("/work/e1.ics")
     p2 = ResourcePath.parse("/work/e2.ics")
     p_other = ResourcePath.parse("/other/e1.ics")
@@ -571,7 +571,7 @@ async def test_store_sync_token_zero_reports_ephemeral_create_delete(
 ) -> None:
     """RFC 6578 §3.5.2: explicit empty-collection token is incremental, not initial sync."""
     coll = CollectionPath.parse("/work/")
-    await store.create_collection(coll)
+    await store.create_collection(coll, kind=CollectionKind.CALENDAR)
 
     tok0 = SyncToken.for_collection(coll, 0).uri
     init_empty = await store.get_changes_since(coll, sync_token=None)
@@ -609,8 +609,8 @@ async def test_store_invalid_and_foreign_sync_tokens_raise(
     """RFC 6578 §3.2: unrecognized, unissued future, and foreign-collection tokens raise InvalidSyncTokenError."""
     coll_work = CollectionPath.parse("/work/")
     coll_other = CollectionPath.parse("/other/")
-    await store.create_collection(coll_work)
-    await store.create_collection(coll_other)
+    await store.create_collection(coll_work, kind=CollectionKind.CALENDAR)
+    await store.create_collection(coll_other, kind=CollectionKind.CALENDAR)
     await store.save_resource(
         CalendarResource(
             path=ResourcePath.parse("/other/x.ics"),
@@ -643,8 +643,8 @@ async def test_store_find_resource_by_uid(store: LocalStore) -> None:
     """find_resource_by_uid performs collection-scoped UID lookup and tracks updates/deletes."""
     coll_a = CollectionPath.parse("/a/")
     coll_b = CollectionPath.parse("/b/")
-    await store.create_collection(coll_a)
-    await store.create_collection(coll_b)
+    await store.create_collection(coll_a, kind=CollectionKind.CALENDAR)
+    await store.create_collection(coll_b, kind=CollectionKind.CALENDAR)
 
     p1 = ResourcePath.parse("/a/1.ics")
     p2 = ResourcePath.parse("/b/1.ics")
@@ -680,7 +680,7 @@ async def test_store_same_collection_move_paginated_sync_lossless(
 ) -> None:
     """Same-collection MOVE rename must remain lossless under limit=1 paginated sync."""
     coll = CollectionPath.parse("/work/")
-    await store.create_collection(coll)
+    await store.create_collection(coll, kind=CollectionKind.CALENDAR)
     src = ResourcePath.parse("/work/old.ics")
     dst = ResourcePath.parse("/work/new.ics")
     await store.save_resource(
@@ -709,7 +709,7 @@ async def test_store_paginated_sync_orders_by_token_id_with_exact_tokens(
 ) -> None:
     """LocalStore contract (RFC 6578 §3.6/§3.7): paginate in token_id order with exact page tokens."""
     coll = CollectionPath.parse("/work")
-    await store.create_collection(coll)
+    await store.create_collection(coll, kind=CollectionKind.CALENDAR)
 
     for name, uid in (("z.ics", "uid-z"), ("m.ics", "uid-m"), ("a.ics", "uid-a")):
         await store.save_resource(
@@ -794,8 +794,8 @@ async def test_store_copy_and_move_collection_validation(store: LocalStore) -> N
     cal_parent = CollectionPath.parse("/cal_parent")
     home = CollectionPath.parse("/home")
     nested = CollectionPath.parse("/home/child")
-    await store.create_collection(src)
-    await store.create_collection(cal_parent)
+    await store.create_collection(src, kind=CollectionKind.CALENDAR)
+    await store.create_collection(cal_parent, kind=CollectionKind.CALENDAR)
     await store.create_collection(home, kind=CollectionKind.COLLECTION)
     await store.create_collection(nested, kind=CollectionKind.COLLECTION)
     with pytest.raises(ValueError, match="root"):

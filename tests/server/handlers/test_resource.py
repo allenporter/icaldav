@@ -8,16 +8,16 @@ from aiohttp.base_protocol import BaseProtocol
 from aiohttp.streams import StreamReader
 from aiohttp.test_utils import TestClient, TestServer, make_mocked_request
 
-from icaldav.engine.acl import serialize_acl
 from icaldav.server.access import USER_REQUEST_KEY
-from icaldav.server.context import ServerContext
-from icaldav.server.handlers.resource import ResourceHandler
-from icaldav.server.http import REQUEST_TARGET_KEY, DavHttpError, RequestTarget
-from icaldav.server.router import create_app
+from icaldav.server.router import CalDavRouter, create_app
 from icaldav.store.memory import MemoryStore
 from icaldav.store.principal import InMemoryPrincipalStore
-from icaldav.store.types import CalendarResource, ResourcePath
-from icaldav.xml.namespaces import CALDAV, DAV, CalDavProp, DavProp, qname
+from icaldav.store.types import CalendarResource, CollectionKind
+from icaldav.webdav.engine.acl import serialize_acl
+from icaldav.webdav.server.http import REQUEST_TARGET_KEY, DavHttpError, RequestTarget
+from icaldav.webdav.store.types import ResourcePath
+from icaldav.webdav.xml.namespaces import DAV, DavProp, qname
+from icaldav.xml.namespaces import CALDAV, CalDavProp
 
 from ..conftest import ClientFactory, ServerTestClient, StalledBodyFactory
 
@@ -25,7 +25,7 @@ from ..conftest import ClientFactory, ServerTestClient, StalledBodyFactory
 async def test_resource_get_put_delete_flow() -> None:
     """Test full HTTP GET, PUT, and DELETE flow on calendar resources."""
     store = MemoryStore()
-    await store.create_collection("/work")
+    await store.create_collection("/work", kind=CollectionKind.CALENDAR)
     app = create_app(store, default_user="user")
     async with TestClient(TestServer(app)) as client:
         # GET non-existent returns 404
@@ -64,7 +64,7 @@ async def test_resource_get_put_delete_flow() -> None:
 async def test_resource_preconditions() -> None:
     """Test If-Match and If-None-Match HTTP conditional requests."""
     store = MemoryStore()
-    await store.create_collection("/work")
+    await store.create_collection("/work", kind=CollectionKind.CALENDAR)
     app = create_app(store, default_user="user")
     ics_payload = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:123\r\nEND:VEVENT\r\nEND:VCALENDAR"
 
@@ -132,8 +132,8 @@ async def test_resource_copy_and_move() -> None:
         TestServer(app) as server,
         TestClient(server) as client,
     ):
-        await store.create_collection("/work")
-        await store.create_collection("/archive")
+        await store.create_collection("/work", kind=CollectionKind.CALENDAR)
+        await store.create_collection("/archive", kind=CollectionKind.CALENDAR)
 
         # PUT initial resource in /work
         assert (
@@ -234,7 +234,7 @@ async def test_resource_proppatch() -> None:
         TestServer(app) as server,
         TestClient(server) as client,
     ):
-        await store.create_collection("/work")
+        await store.create_collection("/work", kind=CollectionKind.CALENDAR)
         await client.put(
             "/work/event.ics",
             data=ics_payload,
@@ -320,8 +320,8 @@ async def test_resource_copy_destination_validation_edge_cases(
         "BEGIN:VEVENT\r\nUID:dest-test\r\nEND:VEVENT\r\nEND:VCALENDAR"
     )
     async with TestServer(app) as server, TestClient(server) as client:
-        await store.create_collection("/work")
-        await store.create_collection("/archive")
+        await store.create_collection("/work", kind=CollectionKind.CALENDAR)
+        await store.create_collection("/archive", kind=CollectionKind.CALENDAR)
         assert (
             await client.put(
                 "/work/e.ics",
@@ -345,8 +345,8 @@ async def test_resource_copy_same_origin_absolute_destination_succeeds() -> None
         "BEGIN:VEVENT\r\nUID:abs-ok\r\nEND:VEVENT\r\nEND:VCALENDAR"
     )
     async with TestServer(app) as server, TestClient(server) as client:
-        await store.create_collection("/work")
-        await store.create_collection("/archive")
+        await store.create_collection("/work", kind=CollectionKind.CALENDAR)
+        await store.create_collection("/archive", kind=CollectionKind.CALENDAR)
         assert (
             await client.put(
                 "/work/e.ics",
@@ -407,7 +407,7 @@ async def test_put_slow_body_does_not_block_same_collection(
     stalled_body: StalledBodyFactory,
 ) -> None:
     """Slow chunked PUT does not hold the collection lock across body transfer."""
-    await store.create_collection("/work")
+    await store.create_collection("/work", kind=CollectionKind.CALENDAR)
     slow_ics = (
         b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n"
         b"BEGIN:VEVENT\r\nUID:slow-put\r\nDTSTAMP:20260101T000000Z\r\n"
@@ -445,7 +445,7 @@ async def test_put_slow_body_rechecks_if_none_match_under_lock(
     stalled_body: StalledBodyFactory,
 ) -> None:
     """Slow PUT rechecks If-None-Match:* after lock acquisition."""
-    await store.create_collection("/work")
+    await store.create_collection("/work", kind=CollectionKind.CALENDAR)
     ics = (
         b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n"
         b"BEGIN:VEVENT\r\nUID:race-put\r\nDTSTAMP:20260101T000000Z\r\n"
@@ -484,7 +484,7 @@ async def test_put_slow_body_rechecks_acl_under_lock(
     stalled_body: StalledBodyFactory,
 ) -> None:
     """ACL revocation mid-upload wins over invalid iCalendar body errors."""
-    await store.create_collection("/work")
+    await store.create_collection("/work", kind=CollectionKind.CALENDAR)
     chunks, started, release = stalled_body(b"not-valid-icalendar-data")
 
     slow_invalid = asyncio.create_task(
@@ -509,7 +509,7 @@ async def test_resource_proppatch_slow_body_does_not_block_same_collection(
     stalled_body: StalledBodyFactory,
 ) -> None:
     """Slow chunked resource PROPPATCH does not hold the collection lock."""
-    await store.create_collection("/work")
+    await store.create_collection("/work", kind=CollectionKind.CALENDAR)
     ics = (
         b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n"
         b"BEGIN:VEVENT\r\nUID:pp-slow\r\nDTSTAMP:20260101T000000Z\r\n"
@@ -550,12 +550,12 @@ async def test_put_error_precedence_and_zero_read_on_acl_denial(
     make_client: ClientFactory,
 ) -> None:
     """PUT rejects 403 before reading body bytes even when max_resource_size is None."""
-    await store.create_collection("/work")
+    await store.create_collection("/work", kind=CollectionKind.CALENDAR)
 
     loop = asyncio.get_running_loop()
     unbounded_stream = StreamReader(BaseProtocol(loop), limit=1024, loop=loop)
-    ctx = ServerContext(
-        store=store,
+    router = CalDavRouter(
+        store,
         principal_store=InMemoryPrincipalStore(),
         max_resource_size=None,
     )
@@ -564,9 +564,13 @@ async def test_put_error_precedence_and_zero_read_on_acl_denial(
         "/work/e.ics",
         payload=unbounded_stream,
     )
-    req[REQUEST_TARGET_KEY] = RequestTarget(collection_id="work", resource_id="e.ics")
+    req[REQUEST_TARGET_KEY] = RequestTarget(
+        segments=("work", "e.ics"), is_collection=False
+    )
     with pytest.raises(DavHttpError) as exc_info:
-        await asyncio.wait_for(ResourceHandler(ctx).handle_put(req), timeout=1.0)
+        await asyncio.wait_for(
+            router.webdav_router.resource_handler.handle_put(req), timeout=1.0
+        )
     assert exc_info.value.status == 403
     assert exc_info.value.body is not None
     assert (
@@ -588,7 +592,7 @@ async def test_put_stale_if_match_beats_size_and_syntax_errors(
     body: bytes,
 ) -> None:
     """Stale If-Match returns 412 before max-resource-size or valid-calendar-data errors."""
-    await store.create_collection("/work")
+    await store.create_collection("/work", kind=CollectionKind.CALENDAR)
     client = await make_client(max_resource_size=128, client_max_size=64)
     ics = (
         b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n"
@@ -610,7 +614,7 @@ async def test_resource_proppatch_error_precedence(
     body: bytes,
 ) -> None:
     """Resource PROPPATCH 404/412/403 beat malformed XML and 413 payload errors."""
-    await store.create_collection("/work")
+    await store.create_collection("/work", kind=CollectionKind.CALENDAR)
     client = await make_client(client_max_size=64)
     ics = (
         b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n"
@@ -642,7 +646,7 @@ async def test_resource_get_preserves_weak_etag(
     make_client: ClientFactory,
 ) -> None:
     """GET returns a stored weak ETag (W/"...") without double-quoting or corrupting it."""
-    await store.create_collection("/work")
+    await store.create_collection("/work", kind=CollectionKind.CALENDAR)
     await store.save_resource(
         CalendarResource(
             path=ResourcePath.parse("/work/weak.ics"),
@@ -663,7 +667,7 @@ async def test_put_mid_upload_acl_revocation_beats_max_resource_size(
     stalled_body: StalledBodyFactory,
 ) -> None:
     """Mid-upload ACL revocation takes precedence over deferred max-resource-size errors."""
-    await store.create_collection("/work")
+    await store.create_collection("/work", kind=CollectionKind.CALENDAR)
     client = await make_client(max_resource_size=32, client_max_size=128)
     chunks, started, release = stalled_body(b"x" * 64)
 
@@ -688,7 +692,7 @@ async def test_resource_get_and_head_caching_headers_and_propfind_parity(
     client: ServerTestClient,
 ) -> None:
     """GET/HEAD return ETag, Cache-Control, and Last-Modified matching DAV:getlastmodified."""
-    await store.create_collection("/work")
+    await store.create_collection("/work", kind=CollectionKind.CALENDAR)
     ics = (
         "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n"
         "BEGIN:VEVENT\r\nUID:cache-1\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
@@ -759,7 +763,7 @@ async def test_resource_if_none_match_returns_304_with_cache_headers(
     header_template: str,
 ) -> None:
     """Matching If-None-Match on GET/HEAD returns 304 with validator headers and no body."""
-    await store.create_collection("/work")
+    await store.create_collection("/work", kind=CollectionKind.CALENDAR)
     ics = (
         "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n"
         "BEGIN:VEVENT\r\nUID:inm-1\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
@@ -791,7 +795,7 @@ async def test_resource_get_if_none_match_weak_stored_etag(
     client: ServerTestClient,
 ) -> None:
     """GET with strong If-None-Match matches a stored weak ETag under weak comparison."""
-    await store.create_collection("/work")
+    await store.create_collection("/work", kind=CollectionKind.CALENDAR)
     await store.save_resource(
         CalendarResource(
             path=ResourcePath.parse("/work/weak304.ics"),
@@ -820,7 +824,7 @@ async def test_resource_get_if_none_match_miss_returns_200(
     header: str,
 ) -> None:
     """Non-matching or malformed If-None-Match returns 200 with full representation."""
-    await store.create_collection("/work")
+    await store.create_collection("/work", kind=CollectionKind.CALENDAR)
     ics = (
         "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n"
         "BEGIN:VEVENT\r\nUID:miss-1\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
@@ -851,7 +855,7 @@ async def test_resource_get_if_match_precedence_over_if_none_match(
     client: ServerTestClient,
 ) -> None:
     """RFC 9110 §13.2.2: If-Match is evaluated before If-None-Match on GET."""
-    await store.create_collection("/work")
+    await store.create_collection("/work", kind=CollectionKind.CALENDAR)
     ics = (
         "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n"
         "BEGIN:VEVENT\r\nUID:prec-get\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
@@ -880,7 +884,7 @@ async def test_resource_getlastmodified_protected_and_stable_on_proppatch(
     client: ServerTestClient,
 ) -> None:
     """DAV:getlastmodified is protected (403) and unchanged by dead-property PROPPATCH."""
-    await store.create_collection("/work")
+    await store.create_collection("/work", kind=CollectionKind.CALENDAR)
     ics = (
         "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n"
         "BEGIN:VEVENT\r\nUID:glm-1\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
@@ -924,7 +928,7 @@ async def test_resource_get_and_propfind_omit_last_modified_when_null(
     client: ServerTestClient,
 ) -> None:
     """When updated_at is NULL, GET omits Last-Modified and PROPFIND returns 404 for getlastmodified."""
-    await store.create_collection("/work")
+    await store.create_collection("/work", kind=CollectionKind.CALENDAR)
     ics = (
         "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n"
         "BEGIN:VEVENT\r\nUID:null-lm\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
@@ -959,7 +963,7 @@ async def test_resource_live_metadata_headers_propfind_parity_and_multibyte_leng
     client: ServerTestClient,
 ) -> None:
     """PROPFIND exposes creationdate/getcontentlength/getcontenttype/getlastmodified matching GET."""
-    await store.create_collection("/work")
+    await store.create_collection("/work", kind=CollectionKind.CALENDAR)
     ics = (
         "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n"
         "BEGIN:VEVENT\r\nUID:live-meta-1\r\nSUMMARY:Café 📅\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
@@ -1063,7 +1067,7 @@ async def test_resource_live_metadata_properties_protected_on_proppatch(
     value: str,
 ) -> None:
     """All four standard live metadata properties reject PROPPATCH with 403 and roll back siblings."""
-    await store.create_collection("/work")
+    await store.create_collection("/work", kind=CollectionKind.CALENDAR)
     ics = (
         "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n"
         "BEGIN:VEVENT\r\nUID:prot-meta-1\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
@@ -1156,8 +1160,8 @@ async def test_put_nonexistent_collection_reads_zero_bytes(
     """PUT into an unmapped collection raises 409 before reading request body bytes."""
     loop = asyncio.get_running_loop()
     unbounded_stream = StreamReader(BaseProtocol(loop), limit=1024, loop=loop)
-    ctx = ServerContext(
-        store=store,
+    router = CalDavRouter(
+        store,
         principal_store=InMemoryPrincipalStore(),
         default_user="user",
         max_resource_size=None,
@@ -1168,11 +1172,13 @@ async def test_put_nonexistent_collection_reads_zero_bytes(
         payload=unbounded_stream,
     )
     req[REQUEST_TARGET_KEY] = RequestTarget(
-        collection_id="missing", resource_id="ev.ics"
+        segments=("missing", "ev.ics"), is_collection=False
     )
     req[USER_REQUEST_KEY] = "user"
     with pytest.raises(DavHttpError) as exc_info:
-        await asyncio.wait_for(ResourceHandler(ctx).handle_put(req), timeout=1.0)
+        await asyncio.wait_for(
+            router.webdav_router.resource_handler.handle_put(req), timeout=1.0
+        )
     assert exc_info.value.status == 409
     assert await store.collection_exists("/missing") is False
 
@@ -1213,7 +1219,7 @@ async def test_put_accepts_supported_calendar_content_types(
     content_type: str,
 ) -> None:
     """RFC 4791 §5.2.4: PUT accepts valid text/calendar media types with UTF-8/ASCII charset."""
-    await store.create_collection("/work")
+    await store.create_collection("/work", kind=CollectionKind.CALENDAR)
     ics = (
         "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n"
         "BEGIN:VEVENT\r\nUID:ct-ok\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
@@ -1272,7 +1278,7 @@ async def test_put_rejects_unsupported_content_type_with_403_precondition(
     skip_auto_headers: list[str] | None,
 ) -> None:
     """RFC 4791 §5.2.4/§5.3.2.1: unsupported Content-Type returns 403 <C:supported-calendar-data/>."""
-    await store.create_collection("/work")
+    await store.create_collection("/work", kind=CollectionKind.CALENDAR)
     ics = (
         b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n"
         b"BEGIN:VEVENT\r\nUID:ct-bad\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
@@ -1294,7 +1300,7 @@ async def test_put_rejects_duplicate_content_type_header(
     client: ServerTestClient,
 ) -> None:
     """Duplicate Content-Type headers are rejected with 400 by the HTTP parser."""
-    await store.create_collection("/work")
+    await store.create_collection("/work", kind=CollectionKind.CALENDAR)
     ics = (
         b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n"
         b"BEGIN:VEVENT\r\nUID:ct-dup\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
@@ -1312,7 +1318,7 @@ async def test_put_ascii_charset_rejects_non_ascii_body(
     client: ServerTestClient,
 ) -> None:
     """PUT with charset=ascii rejects non-ASCII UTF-8 bytes with valid-calendar-data."""
-    await store.create_collection("/work")
+    await store.create_collection("/work", kind=CollectionKind.CALENDAR)
     ics = (
         "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n"
         "BEGIN:VEVENT\r\nUID:ascii-bad\r\nSUMMARY:\u00e9\r\n"
@@ -1333,11 +1339,11 @@ async def test_put_unsupported_content_type_reads_zero_bytes_and_preserves_prece
     make_client: ClientFactory,
 ) -> None:
     """Unsupported Content-Type reads zero body bytes, beats max-resource-size, and loses to ACL/409/412."""
-    await store.create_collection("/work")
+    await store.create_collection("/work", kind=CollectionKind.CALENDAR)
     loop = asyncio.get_running_loop()
     unbounded_stream = StreamReader(BaseProtocol(loop), limit=1024, loop=loop)
-    ctx = ServerContext(
-        store=store,
+    router = CalDavRouter(
+        store,
         principal_store=InMemoryPrincipalStore(),
         default_user="user",
         max_resource_size=None,
@@ -1348,10 +1354,14 @@ async def test_put_unsupported_content_type_reads_zero_bytes_and_preserves_prece
         headers={"Content-Type": "image/jpeg"},
         payload=unbounded_stream,
     )
-    req[REQUEST_TARGET_KEY] = RequestTarget(collection_id="work", resource_id="img.ics")
+    req[REQUEST_TARGET_KEY] = RequestTarget(
+        segments=("work", "img.ics"), is_collection=False
+    )
     req[USER_REQUEST_KEY] = "user"
     with pytest.raises(DavHttpError) as exc_info:
-        await asyncio.wait_for(ResourceHandler(ctx).handle_put(req), timeout=1.0)
+        await asyncio.wait_for(
+            router.webdav_router.resource_handler.handle_put(req), timeout=1.0
+        )
     assert exc_info.value.status == 403
     assert exc_info.value.body is not None
     assert (
@@ -1429,8 +1439,8 @@ async def test_copymove_rejects_invalid_seeded_calendar_object(
     expected_condition: str,
 ) -> None:
     """RFC 4791 §5.3.2.1: COPY and MOVE reject non-2.0 and missing-VTIMEZONE resources."""
-    await store.create_collection("/src")
-    await store.create_collection("/dst")
+    await store.create_collection("/src", kind=CollectionKind.CALENDAR)
+    await store.create_collection("/dst", kind=CollectionKind.CALENDAR)
     await store.save_resource(
         CalendarResource(
             path=ResourcePath.parse("/src/bad.ics"),

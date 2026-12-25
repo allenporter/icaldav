@@ -17,34 +17,12 @@ from icaldav.protocol import DEFAULT_CALENDAR_CONTENT_TYPE
 from icaldav.store.principal_types import PrincipalInfo as PrincipalInfo
 from icaldav.store.principal_types import PrincipalStore as PrincipalStore
 from icaldav.webdav.store.types import (
-    CollectionPath as CollectionPath,
-)
-from icaldav.webdav.store.types import (
-    InvalidSyncTokenError as InvalidSyncTokenError,
-)
-from icaldav.webdav.store.types import (
-    LockConflictError as LockConflictError,
-)
-from icaldav.webdav.store.types import (
-    LockRecord as LockRecord,
-)
-from icaldav.webdav.store.types import (
-    NewLock as NewLock,
-)
-from icaldav.webdav.store.types import (
-    PropertyTag as PropertyTag,
-)
-from icaldav.webdav.store.types import (
-    ResourcePath as ResourcePath,
-)
-from icaldav.webdav.store.types import (
-    SyncLimitError as SyncLimitError,
-)
-from icaldav.webdav.store.types import (
-    SyncToken as SyncToken,
-)
-from icaldav.webdav.store.types import (
-    canonicalize_path as canonicalize_path,
+    CollectionMeta,
+    CollectionPath,
+    LockRecord,
+    NewLock,
+    PropertyTag,
+    ResourcePath,
 )
 
 
@@ -53,6 +31,13 @@ class CollectionKind(StrEnum):
 
     CALENDAR = "calendar"
     COLLECTION = "collection"
+
+
+@dataclass(frozen=True)
+class CalDavCollectionMeta(CollectionMeta):
+    """`CollectionMeta` carrying CalDAV `CollectionKind` classification."""
+
+    kind: CollectionKind = CollectionKind.COLLECTION
 
 
 @dataclass(frozen=True)
@@ -222,19 +207,14 @@ class LocalStore(Protocol):
 
     async def create_collection(
         self,
-        collection: CollectionPath,
+        path: CollectionPath,
         *,
-        kind: CollectionKind = CollectionKind.CALENDAR,
-    ) -> None:
+        kind: CollectionKind = CollectionKind.COLLECTION,
+    ) -> CollectionMeta:
         """Create a new empty collection of the specified `kind`.
 
-        Defaults to `CollectionKind.CALENDAR` for MKCALENDAR (RFC 4791 §5.3.1).
-        MKCOL (RFC 4918 §9.3) passes `CollectionKind.COLLECTION` for an ordinary
-        WebDAV collection without CALDAV:calendar resourcetype.
-
-        Args:
-            collection: CollectionPath object for the new collection.
-            kind: Whether to create a calendar or ordinary WebDAV collection.
+        Defaults to `CollectionKind.COLLECTION` to satisfy `WebDavStore.create_collection`;
+        pass `kind=CollectionKind.CALENDAR` for calendar collections (RFC 4791 §5.3.1).
         """
         ...
 
@@ -246,20 +226,20 @@ class LocalStore(Protocol):
         """
         ...
 
-    async def delete_collection(self, collection: CollectionPath) -> bool:
+    async def delete_collection(self, path: CollectionPath) -> bool:
         """Delete a collection and all of its resources, tombstones, properties, and ACLs.
 
         RFC Reference:
             - RFC 4918 Section 9.6.1: DELETE for Collections.
 
         Args:
-            collection: CollectionPath object for the calendar collection to remove.
+            path: CollectionPath object for the calendar collection to remove.
 
         Returns:
             True if the collection existed and was deleted, False if it did not exist.
 
         Raises:
-            ValueError: If `collection` targets the root path `'/'`.
+            ValueError: If `path` targets the root path `'/'`.
         """
         ...
 

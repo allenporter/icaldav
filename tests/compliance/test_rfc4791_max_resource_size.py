@@ -7,8 +7,10 @@ from aiohttp.test_utils import TestClient, TestServer
 
 from icaldav.server.router import CalDavRouter, create_app
 from icaldav.store.memory import MemoryStore
-from icaldav.store.types import CalendarResource, ResourcePath
-from icaldav.xml.namespaces import CALDAV, DAV, CalDavProp, qname
+from icaldav.store.types import CalendarResource, CollectionKind
+from icaldav.webdav.store.types import ResourcePath
+from icaldav.webdav.xml.namespaces import DAV, qname
+from icaldav.xml.namespaces import CALDAV, CalDavProp
 
 
 def _event_of_exact_octet_size(uid: str, target_bytes: int) -> bytes:
@@ -47,7 +49,7 @@ async def _assert_max_resource_size_403(resp) -> None:
 async def test_put_enforces_exact_octet_boundary_and_returns_403_precondition() -> None:
     """RFC 4791 §5.3.2.1: PUT <= max-resource-size succeeds; max+1 fails with 403 <C:max-resource-size/>."""
     store = MemoryStore()
-    await store.create_collection("/work")
+    await store.create_collection("/work", kind=CollectionKind.CALENDAR)
     limit = 300
     app = create_app(store, max_resource_size=limit, default_user="user")
 
@@ -73,7 +75,7 @@ async def test_put_enforces_exact_octet_boundary_and_returns_403_precondition() 
 async def test_put_exceeding_client_max_size_still_returns_403_not_413() -> None:
     """PUT body exceeding aiohttp client_max_size succeeds when <= max_resource_size and returns 403 when >."""
     store = MemoryStore()
-    await store.create_collection("/work")
+    await store.create_collection("/work", kind=CollectionKind.CALENDAR)
     app = create_app(
         store, max_resource_size=300, client_max_size=250, default_user="user"
     )
@@ -99,8 +101,8 @@ async def test_put_exceeding_client_max_size_still_returns_403_not_413() -> None
 async def test_copy_and_move_enforce_max_resource_size_precondition() -> None:
     """RFC 4791 §5.3.2.1: COPY/MOVE succeeds at exact boundary and fails 403 <C:max-resource-size/> when oversized."""
     store = MemoryStore()
-    await store.create_collection("/src")
-    await store.create_collection("/dst")
+    await store.create_collection("/src", kind=CollectionKind.CALENDAR)
+    await store.create_collection("/dst", kind=CollectionKind.CALENDAR)
     exact = _event_of_exact_octet_size("exact-cm@example.com", 300).decode("utf-8")
     await store.save_resource(
         CalendarResource(
@@ -151,7 +153,7 @@ async def test_copy_and_move_enforce_max_resource_size_precondition() -> None:
 async def test_propfind_advertises_configured_size_and_excludes_from_allprop() -> None:
     """RFC 4791 §5.2.5: Explicit PROPFIND returns configured limit; DAV:allprop excludes it."""
     store = MemoryStore()
-    await store.create_collection("/work")
+    await store.create_collection("/work", kind=CollectionKind.CALENDAR)
     app = create_app(store, max_resource_size=4096, default_user="user")
 
     explicit_body = (
@@ -193,7 +195,7 @@ async def test_propfind_advertises_configured_size_and_excludes_from_allprop() -
 async def test_max_resource_size_none_omits_property_and_allows_put() -> None:
     """When max_resource_size=None, CALDAV:max-resource-size returns 404 and PUT bypasses client_max_size."""
     store = MemoryStore()
-    await store.create_collection("/work")
+    await store.create_collection("/work", kind=CollectionKind.CALENDAR)
     app = create_app(
         store, max_resource_size=None, client_max_size=250, default_user="user"
     )
@@ -227,7 +229,7 @@ async def test_max_resource_size_none_omits_property_and_allows_put() -> None:
 async def test_chunked_put_enforces_exact_boundary() -> None:
     """Chunked PUT (without Content-Length) enforces exact octet boundary via streaming read."""
     store = MemoryStore()
-    await store.create_collection("/work")
+    await store.create_collection("/work", kind=CollectionKind.CALENDAR)
     limit = 300
     app = create_app(store, max_resource_size=limit, default_user="user")
 
@@ -260,7 +262,7 @@ async def test_chunked_put_enforces_exact_boundary() -> None:
 async def test_multibyte_utf8_counts_octets_not_characters() -> None:
     """RFC 4791 §5.2.5: Size limit is measured in UTF-8 octets, not character count."""
     store = MemoryStore()
-    await store.create_collection("/work")
+    await store.create_collection("/work", kind=CollectionKind.CALENDAR)
     # Build an event with 4-byte UTF-8 emojis so len(str) <= limit < len(utf8_bytes)
     ics = (
         "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n"
@@ -287,7 +289,7 @@ async def test_multibyte_utf8_counts_octets_not_characters() -> None:
 async def test_oversized_put_overwrite_preserves_existing_resource() -> None:
     """Replacing an existing resource with an oversized PUT fails 403 and preserves original data."""
     store = MemoryStore()
-    await store.create_collection("/work")
+    await store.create_collection("/work", kind=CollectionKind.CALENDAR)
     limit = 300
     app = create_app(store, max_resource_size=limit, default_user="user")
 
@@ -320,7 +322,7 @@ async def test_propfind_max_resource_size_absent_on_non_calendar_and_protected_o
 ):
     """RFC 4791 §5.2.5: max-resource-size is 404 on non-calendars and protected against PROPPATCH."""
     store = MemoryStore()
-    await store.create_collection("/work")
+    await store.create_collection("/work", kind=CollectionKind.CALENDAR)
     app = create_app(store, max_resource_size=4096, default_user="user")
 
     propfind_body = (

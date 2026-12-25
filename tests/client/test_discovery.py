@@ -25,8 +25,9 @@ from icaldav.server.auth import HttpAuthConfig, dict_basic_verifier
 from icaldav.server.router import create_app
 from icaldav.store.memory import MemoryStore
 from icaldav.store.principal import InMemoryPrincipalStore
-from icaldav.store.types import CollectionKind, CollectionPath, PrincipalInfo
-from icaldav.xml.namespaces import DAV
+from icaldav.store.types import CollectionKind, PrincipalInfo
+from icaldav.webdav.store.types import CollectionPath
+from icaldav.webdav.xml.namespaces import DAV
 
 _MULTISTATUS_NS = 'xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav"'
 
@@ -897,7 +898,9 @@ async def test_discover_loopback_against_icaldav_server() -> None:
         display_name="Alice",
     )
     store = MemoryStore()
-    await store.create_collection(CollectionPath(path="/work"))
+    await store.create_collection(
+        CollectionPath(path="/work"), kind=CollectionKind.CALENDAR
+    )
     await store.create_collection(
         CollectionPath(path="/folder"), kind=CollectionKind.COLLECTION
     )

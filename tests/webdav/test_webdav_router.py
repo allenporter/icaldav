@@ -13,7 +13,6 @@ from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
 from icaldav.webdav.engine.acl import AccessControlEntry, serialize_acl
-from icaldav.webdav.engine.principals import WebDavPrincipal
 from icaldav.webdav.engine.property_specs import PropertySpec
 from icaldav.webdav.protocol import DAV, DavPrivilege, DavProp, DavReport, qname
 from icaldav.webdav.server import (
@@ -35,6 +34,7 @@ from icaldav.webdav.store.memory_sidecars import (
     MemoryPropertyStore,
     MemorySyncStore,
 )
+from icaldav.webdav.store.principals import WebDavPrincipal
 from icaldav.webdav.store.sqlite_sidecars import SQLitePropertyStore
 from icaldav.webdav.store.types import CollectionPath, PropertyTag, ResourcePath
 from icaldav.webdav.xml.codec import parse_xml
@@ -353,7 +353,7 @@ async def test_unmapped_lock_constraints_and_rollback(aiohttp_client) -> None:
     client: TestClient = await aiohttp_client(router.create_app())
 
     body = build_lock_request_xml(scope="exclusive")
-    assert (await client.request("LOCK", "/newcoll/", data=body)).status == 403
+    assert (await client.request("LOCK", "/newcoll/", data=body)).status == 404
     resp = await client.request("LOCK", "/empty.txt", data=body, headers={"Depth": "0"})
     assert resp.status == 201
     token = resp.headers["Lock-Token"].strip("<>")
@@ -746,7 +746,7 @@ async def test_security_and_rfc_edge_fixes(aiohttp_client) -> None:
         )
     ).status == 403
 
-    # ACL enforces write locks and keeps protected ACEs ahead of mutable ACEs.
+    # ACL enforces write locks (RFC 3744 §7.5) and keeps protected ACEs ahead of mutable ACEs.
     protected_alice = AccessControlEntry(
         principal_href="/principals/alice/",
         grant=(PropertyTag(DAV, DavPrivilege.ALL),),

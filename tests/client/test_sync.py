@@ -24,19 +24,19 @@ from icaldav.client.sync import (
     CalDavSyncManager,
     SyncPath,
 )
-from icaldav.engine.models import (
-    PropstatBlock,
-    ReportMultiStatus,
-    ReportResource,
-    WebDavMultiStatus,
-    WebDavResourceStatus,
-)
+from icaldav.engine.models import ReportMultiStatus, ReportResource
 from icaldav.server.router import create_app
 from icaldav.store.cache import MemorySyncCache
 from icaldav.store.memory import MemoryStore
-from icaldav.store.types import CalendarResource, PropertyTag, ResourcePath
-from icaldav.xml.error import build_dav_error_xml
-from icaldav.xml.namespaces import DAV, DavProp
+from icaldav.store.types import CalendarResource, CollectionKind
+from icaldav.webdav.engine.models import (
+    PropstatBlock,
+    WebDavMultiStatus,
+    WebDavResourceStatus,
+)
+from icaldav.webdav.store.types import PropertyTag, ResourcePath
+from icaldav.webdav.xml.error import build_dav_error_xml
+from icaldav.webdav.xml.namespaces import DAV, DavProp
 from icaldav.xml.propfind import build_propfind_response_xml
 from icaldav.xml.report import (
     build_report_response,
@@ -97,7 +97,7 @@ class LoopbackHarness:
 async def harness() -> AsyncGenerator[LoopbackHarness]:
     """Pytest fixture setting up real server, client, and memory stores for in-process loopback testing."""
     server_store = MemoryStore()
-    await server_store.create_collection("/work")
+    await server_store.create_collection("/work", kind=CollectionKind.CALENDAR)
 
     app = create_app(server_store, default_user="user")
     server = TestServer(app)
@@ -454,7 +454,10 @@ async def _recording_sync_manager(
 ) -> AsyncGenerator[tuple[CalDavSyncManager, CalDavClient, list[tuple[str, str]]]]:
     """Run a real CalDavRouter with middleware recording REPORT/PROPFIND request paths."""
     server_store = MemoryStore()
-    await server_store.create_collection(collection_path)
+    if collection_path != "/":
+        await server_store.create_collection(
+            collection_path, kind=CollectionKind.CALENDAR
+        )
     recorded: list[tuple[str, str]] = []
 
     @web.middleware

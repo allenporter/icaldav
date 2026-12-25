@@ -11,8 +11,10 @@ from ical.types.period import FreeBusyType
 from icaldav.client.client import CalDavClient
 from icaldav.server.router import create_app
 from icaldav.store.memory import MemoryStore
-from icaldav.store.types import PropertyTag
-from icaldav.xml.namespaces import CALDAV, DAV, CalDavProp
+from icaldav.store.types import CollectionKind
+from icaldav.webdav.store.types import PropertyTag
+from icaldav.webdav.xml.namespaces import DAV
+from icaldav.xml.namespaces import CALDAV, CalDavProp
 from icaldav.xml.report import build_free_busy_query_xml
 
 _EST_VTIMEZONE = (
@@ -36,7 +38,7 @@ _EST_VTIMEZONE = (
 async def fb_client():
     """Spin up an aiohttp test server with an InMemoryStore and /work/ collection."""
     store = MemoryStore()
-    await store.create_collection("/work")
+    await store.create_collection("/work", kind=CollectionKind.CALENDAR)
     app = create_app(store, default_user="user")
     async with TestClient(TestServer(app)) as client:
         yield client, store
@@ -279,7 +281,8 @@ async def test_free_busy_query_spoofed_namespace_on_resource_returns_400(
         data=spoofed,
         headers={"Content-Type": "application/xml", "Depth": "0"},
     )
-    assert resp.status == 400
+    assert resp.status == 403
+    assert b"supported-report" in await resp.read()
 
 
 async def test_free_busy_query_on_root_and_principal(fb_client) -> None:

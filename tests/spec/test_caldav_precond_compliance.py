@@ -11,7 +11,8 @@ import pytest
 from icaldav.server.router import create_app
 from icaldav.store.memory import MemoryStore
 from icaldav.store.sqlite import SQLiteStore
-from icaldav.store.types import CalendarResource, CollectionPath, ResourcePath
+from icaldav.store.types import CalendarResource, CollectionKind
+from icaldav.webdav.store.types import CollectionPath, ResourcePath
 
 from .caldav_bridge import (
     CalDavWireBridge,
@@ -896,8 +897,8 @@ async def test_i_precond_005_copymove_rejects_seeded_missing_vtimezone(
 ) -> None:
     """I-PRECOND-005: COPY/MOVE reject pre-seeded missing-VTIMEZONE resource and preserve source and dest."""
     store = MemoryStore() if backend == "memory" else SQLiteStore(":memory:")
-    await store.create_collection(CollectionPath("/src"))
-    await store.create_collection(CollectionPath("/dst"))
+    await store.create_collection(CollectionPath("/src"), kind=CollectionKind.CALENDAR)
+    await store.create_collection(CollectionPath("/dst"), kind=CollectionKind.CALENDAR)
     bad_ics = (
         b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Spec//EN\r\n"
         b"BEGIN:VEVENT\r\nUID:cm-no-vtz@example.com\r\n"

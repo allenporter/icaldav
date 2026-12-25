@@ -15,7 +15,9 @@ from icaldav.server.handlers.principal_reports import handle_principal_property_
 from icaldav.server.router import CalDavRouter, create_app
 from icaldav.store.memory import MemoryStore
 from icaldav.store.principal import InMemoryPrincipalStore, PrincipalInfo
-from icaldav.xml.namespaces import CALDAV, DAV, qname
+from icaldav.store.types import CollectionKind
+from icaldav.webdav.xml.namespaces import DAV, qname
+from icaldav.xml.namespaces import CALDAV
 from icaldav.xml.report import DEFAULT_MAX_MULTIGET_HREFS, build_calendar_multiget_xml
 
 
@@ -32,19 +34,21 @@ async def test_report_error_paths() -> None:
         resp = await client.request("REPORT", "/work", data="<not-valid-xml")
         assert resp.status == 400
 
-        # Unsupported REPORT type tag returns 400
+        # Unsupported REPORT type tag returns 403 <D:supported-report/> (RFC 3253 §3.6)
         resp = await client.request(
             "REPORT", "/work", data="<unsupported-report xmlns='DAV:'/>"
         )
-        assert resp.status == 400
+        assert resp.status == 403
+        assert b"supported-report" in await resp.read()
 
-        # Spoofed namespace matching a valid local name returns 400
+        # Spoofed namespace matching a valid local name returns 403 <D:supported-report/>
         resp = await client.request(
             "REPORT",
             "/work",
             data='<evil:calendar-query xmlns:evil="urn:evil"/>',
         )
-        assert resp.status == 400
+        assert resp.status == 403
+        assert b"supported-report" in await resp.read()
 
         # DOCTYPE/entity declarations are rejected before dispatching
         resp = await client.request(
@@ -58,8 +62,8 @@ async def test_report_error_paths() -> None:
 async def test_report_calendar_multiget_collection_scoping() -> None:
     """Test calendar-multiget scopes hrefs to the target collection."""
     store = MemoryStore()
-    await store.create_collection("/work")
-    await store.create_collection("/personal")
+    await store.create_collection("/work", kind=CollectionKind.CALENDAR)
+    await store.create_collection("/personal", kind=CollectionKind.CALENDAR)
     app = create_app(store, default_user="user")
     ics_work = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:work-1\r\nEND:VEVENT\r\nEND:VCALENDAR"
     ics_personal = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:secret-1\r\nEND:VEVENT\r\nEND:VCALENDAR"
@@ -136,7 +140,7 @@ async def test_report_principal_property_search() -> None:
 async def test_report_sync_collection() -> None:
     """Test sync-collection REPORT dispatching using CalDavClient."""
     store = MemoryStore()
-    await store.create_collection("/work")
+    await store.create_collection("/work", kind=CollectionKind.CALENDAR)
     app = create_app(store, default_user="user")
     async with (
         TestClient(TestServer(app)) as test_client,
@@ -219,7 +223,7 @@ async def test_report_sync_collection_invalid_marshalling_returns_400(
 ) -> None:
     """RFC 6578 §3.2/§3.3/§3.7: malformed Depth, sync-level, or limit returns 400."""
     store = MemoryStore()
-    await store.create_collection("/work")
+    await store.create_collection("/work", kind=CollectionKind.CALENDAR)
     app = create_app(store, default_user="user")
     async with TestClient(TestServer(app)) as test_client:
         resp = await test_client.request(
@@ -234,7 +238,7 @@ async def test_report_sync_collection_invalid_marshalling_returns_400(
 async def test_report_sync_collection_duplicate_depth_header_returns_400() -> None:
     """RFC 6578 §3.2: duplicate Depth headers (e.g. Depth: 0 and Depth: 1) return 400."""
     store = MemoryStore()
-    await store.create_collection("/work")
+    await store.create_collection("/work", kind=CollectionKind.CALENDAR)
     app = create_app(store, default_user="user")
     body = (
         '<D:sync-collection xmlns:D="DAV:">'
@@ -258,7 +262,7 @@ async def test_report_sync_collection_duplicate_depth_header_returns_400() -> No
 async def test_report_calendar_query_invalid_depth_returns_400() -> None:
     """RFC 4791 §7.8: invalid or duplicate Depth headers on calendar-query return 400."""
     store = MemoryStore()
-    await store.create_collection("/work")
+    await store.create_collection("/work", kind=CollectionKind.CALENDAR)
     app = create_app(store, default_user="user")
     valid_body = (
         b'<C:calendar-query xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">'
@@ -291,7 +295,7 @@ async def test_report_calendar_query_invalid_depth_returns_400() -> None:
 async def test_report_calendar_query_unsupported_collation_returns_403() -> None:
     """RFC 4791 §7.5: unsupported text-match collation returns 403 <C:supported-collation/>."""
     store = MemoryStore()
-    await store.create_collection("/work")
+    await store.create_collection("/work", kind=CollectionKind.CALENDAR)
     app = create_app(store, default_user="user")
     bad_collation_body = (
         b'<C:calendar-query xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">'
@@ -318,13 +322,14 @@ async def test_report_calendar_query_unsupported_collation_returns_403() -> None
 async def test_report_malformed_principal_search_and_multiget_return_400() -> None:
     """Malformed XML in principal-property-search and calendar-multiget returns 400, not 500."""
     store = MemoryStore()
-    await store.create_collection("/work")
+    await store.create_collection("/work", kind=CollectionKind.CALENDAR)
     router = CalDavRouter(store, default_user="user")
     req = make_mocked_request("REPORT", "/work/")
     req[USER_REQUEST_KEY] = "user"
 
     resp_pps = await handle_principal_property_search(
         router.ctx,
+        router.webdav_router.ctx,
         req,
         "work",
         "",
@@ -333,6 +338,7 @@ async def test_report_malformed_principal_search_and_multiget_return_400() -> No
     assert resp_pps.status == 400
 
     resp_mg = await router.report_handler._handle_calendar_multiget(
+        router.webdav_router.ctx,
         req,
         "work",
         b"<C:calendar-multiget xmlns:C='urn:ietf:params:xml:ns:caldav'><broken",
@@ -372,7 +378,7 @@ def _assert_changed_200_propstat(resp: ET.Element) -> None:
 async def test_report_sync_collection_delta_pagination_emits_507_and_error() -> None:
     """RFC 6578 §3.6/§3.7: truncated delta page emits 200, 404, 507 + error condition, and intermediate token."""
     store = MemoryStore()
-    await store.create_collection("/work")
+    await store.create_collection("/work", kind=CollectionKind.CALENDAR)
     app = create_app(store, default_user="user")
     headers_ics = {"Content-Type": "text/calendar"}
     headers_xml = {"Depth": "0", "Content-Type": "application/xml"}
@@ -469,7 +475,7 @@ async def test_report_sync_collection_delta_pagination_emits_507_and_error() -> 
 async def test_report_calendar_multiget_enforces_configured_href_cap() -> None:
     """calendar-multiget enforces max_multiget_hrefs via create_app (exact=207, over=400)."""
     store = MemoryStore()
-    await store.create_collection("/work")
+    await store.create_collection("/work", kind=CollectionKind.CALENDAR)
     app = create_app(store, max_multiget_hrefs=2, default_user="user")
 
     async with TestClient(TestServer(app)) as client:
@@ -500,7 +506,7 @@ async def test_report_calendar_multiget_enforces_configured_href_cap() -> None:
 async def test_report_calendar_multiget_default_cap_and_unlimited_override() -> None:
     """Default cap rejects DEFAULT_MAX_MULTIGET_HREFS + 1 with 400 before ACL; None disables cap."""
     store = MemoryStore()
-    await store.create_collection("/work")
+    await store.create_collection("/work", kind=CollectionKind.CALENDAR)
     over_xml = build_calendar_multiget_xml(
         hrefs=[f"/work/e{i}.ics" for i in range(DEFAULT_MAX_MULTIGET_HREFS + 1)]
     )
@@ -555,7 +561,7 @@ async def test_report_calendar_multiget_default_cap_and_unlimited_override() -> 
 async def test_report_oversized_time_range_returns_507(body: bytes, depth: str) -> None:
     """Oversized bounded time-range returns 507 <D:number-of-matches-within-limits/>."""
     store = MemoryStore()
-    await store.create_collection("/work")
+    await store.create_collection("/work", kind=CollectionKind.CALENDAR)
     app = create_app(store, default_user="user")
 
     async with TestClient(TestServer(app)) as client:
@@ -574,7 +580,7 @@ async def test_report_oversized_time_range_returns_507(body: bytes, depth: str) 
 async def test_report_free_busy_instance_limit_returns_507() -> None:
     """Excessive FREQ=SECONDLY expansion in a valid 1-day free-busy-query returns 507."""
     store = MemoryStore()
-    await store.create_collection("/work")
+    await store.create_collection("/work", kind=CollectionKind.CALENDAR)
     app = create_app(store, default_user="user", max_free_busy_instances=100)
     dos_ics = (
         "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n"
@@ -765,20 +771,24 @@ async def test_report_expand_property_targets_and_depth() -> None:
 
 
 @pytest.mark.parametrize(
-    ("depth", "body"),
+    ("depth", "body", "expected_status"),
     [
-        ("2", b'<D:expand-property xmlns:D="DAV:"/>'),
-        ("0", b'<X:expand-property xmlns:X="urn:wrong"/>'),
-        ("0", b'<D:expand-property xmlns:D="DAV:"><D:property/></D:expand-property>'),
+        ("2", b'<D:expand-property xmlns:D="DAV:"/>', 400),
+        ("0", b'<X:expand-property xmlns:X="urn:wrong"/>', 403),
+        (
+            "0",
+            b'<D:expand-property xmlns:D="DAV:"><D:property/></D:expand-property>',
+            400,
+        ),
     ],
     ids=["invalid-depth", "wrong-root-ns", "missing-name"],
 )
 async def test_report_expand_property_invalid_requests_return_400(
-    depth: str, body: bytes
+    depth: str, body: bytes, expected_status: int
 ) -> None:
-    """Malformed DAV:expand-property XML or invalid Depth header returns 400."""
+    """Malformed DAV:expand-property XML or invalid Depth returns 400; unknown namespace returns 403."""
     store = MemoryStore()
-    await store.create_collection("/work")
+    await store.create_collection("/work", kind=CollectionKind.CALENDAR)
     app = create_app(store, default_user="user")
     async with TestClient(TestServer(app)) as client:
         resp = await client.request(
@@ -787,7 +797,7 @@ async def test_report_expand_property_invalid_requests_return_400(
             data=body,
             headers={"Depth": depth, "Content-Type": "application/xml"},
         )
-        assert resp.status == 400
+        assert resp.status == expected_status
 
 
 async def test_report_expand_property_same_origin_vs_cross_origin_hrefs() -> None:
@@ -1397,7 +1407,7 @@ async def test_report_calendar_query_valid_filter_errors_and_404_precedence(
 ) -> None:
     """Invalid nesting, non-VCALENDAR roots, and non-date time-ranges return 403 <C:valid-filter/> after 404."""
     store = MemoryStore()
-    await store.create_collection("/work")
+    await store.create_collection("/work", kind=CollectionKind.CALENDAR)
     app = create_app(store, default_user="user")
     body = (
         b'<C:calendar-query xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">'

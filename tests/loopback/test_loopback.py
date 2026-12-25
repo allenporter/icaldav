@@ -11,12 +11,13 @@ from aiohttp.test_utils import TestClient, TestServer
 from icaldav.client.client import CalDavClient
 from icaldav.server.router import create_app
 from icaldav.store.memory import MemoryStore
+from icaldav.store.types import CollectionKind
 
 
 async def test_in_process_loopback_sync_flow() -> None:
     """Test full client-server interaction in-process with zero network I/O."""
     store = MemoryStore()
-    await store.create_collection("/work")
+    await store.create_collection("/work", kind=CollectionKind.CALENDAR)
     app = create_app(store, default_user="user")
 
     server = TestServer(app)

@@ -42,7 +42,8 @@ from icaldav.server.auth import HttpAuthConfig, dict_basic_verifier
 from icaldav.server.router import create_app
 from icaldav.store.memory import MemoryStore
 from icaldav.store.principal import InMemoryPrincipalStore
-from icaldav.store.types import CollectionPath, PrincipalInfo
+from icaldav.store.types import CollectionKind, PrincipalInfo
+from icaldav.webdav.store.types import CollectionPath
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -496,8 +497,12 @@ async def _serve_router(
     principal_store = InMemoryPrincipalStore(_PRINCIPALS)
     runner: web.AppRunner | None = None
     try:
-        await store.create_collection(CollectionPath.parse("/calendar"))
-        await store.create_collection(CollectionPath.parse("/tasks"))
+        await store.create_collection(
+            CollectionPath.parse("/calendar"), kind=CollectionKind.CALENDAR
+        )
+        await store.create_collection(
+            CollectionPath.parse("/tasks"), kind=CollectionKind.CALENDAR
+        )
         auth = HttpAuthConfig(
             basic_verifier=dict_basic_verifier(_USERS),
             allow_anonymous=False,

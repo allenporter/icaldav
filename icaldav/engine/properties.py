@@ -11,7 +11,6 @@ from __future__ import annotations
 
 from collections.abc import Collection, Sequence
 
-from icaldav.engine.acl import normalized_origin as normalized_origin
 from icaldav.engine.collections import (
     select_child_collections,
 )
@@ -24,14 +23,7 @@ from icaldav.engine.expand import (
 from icaldav.engine.expand import (
     evaluate_expand_property as evaluate_expand_property,
 )
-from icaldav.engine.models import (
-    PropfindMode,
-    PropfindQuery,
-    PropfindRequest,
-    ResourceKind,
-    WebDavMultiStatus,
-    WebDavResourceStatus,
-)
+from icaldav.engine.models import ResourceKind
 from icaldav.engine.principal_search import (
     evaluate_principal_search as evaluate_principal_search,
 )
@@ -87,14 +79,17 @@ from icaldav.engine.target_loader import (
 from icaldav.engine.target_loader import (
     resolve_caller_principal_and_groups as resolve_caller_principal_and_groups,
 )
-from icaldav.protocol import DAV, DavPrivilege, DavProp
 from icaldav.store.principal import PrincipalInfo, PrincipalStore
-from icaldav.store.types import (
-    CalendarResource,
-    CollectionPath,
-    LocalStore,
-    PropertyTag,
+from icaldav.store.types import CalendarResource, LocalStore
+from icaldav.webdav.engine.models import (
+    PropfindMode,
+    PropfindQuery,
+    PropfindRequest,
+    WebDavMultiStatus,
+    WebDavResourceStatus,
 )
+from icaldav.webdav.protocol import DAV, DavPrivilege, DavProp
+from icaldav.webdav.store.types import CollectionPath, PropertyTag
 
 _READ_PRIV = PropertyTag(DAV, DavPrivilege.READ)
 _LOCKDISCOVERY_TAG = PropertyTag(DAV, DavProp.LOCKDISCOVERY)

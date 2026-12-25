@@ -21,6 +21,7 @@ from icaldav.server.auth import (
 from icaldav.server.router import CalDavRouter, create_app
 from icaldav.store.memory import MemoryStore
 from icaldav.store.principal import InMemoryPrincipalStore, PrincipalInfo
+from icaldav.store.types import CollectionKind
 
 _ALICE = PrincipalInfo(
     user_id="alice",
@@ -347,7 +348,7 @@ async def test_allow_anonymous_forces_401_on_current_user_principal_propfind() -
         allow_anonymous=True,
     )
     store = MemoryStore()
-    await store.create_collection("/public")
+    await store.create_collection("/public", kind=CollectionKind.CALENDAR)
     ps = InMemoryPrincipalStore(principals=[_ALICE])
     app = create_app(
         store,

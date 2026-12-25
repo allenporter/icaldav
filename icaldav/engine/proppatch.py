@@ -9,13 +9,9 @@ RFC Reference:
 
 from icaldav.engine.property_specs import DEFAULT_SUPPORTED_COMPONENTS, PROPERTY_SPECS
 from icaldav.engine.validation import validate_calendar_timezone
-from icaldav.protocol import (
-    CALDAV,
-    CalDavProp,
-    decode_plain_text_property_value,
-    decode_supported_calendar_component_set,
-)
-from icaldav.store.types import PropertyTag
+from icaldav.protocol import CALDAV, CalDavProp, decode_supported_calendar_component_set
+from icaldav.webdav.protocol import decode_plain_text_property_value
+from icaldav.webdav.store.types import PropertyTag
 
 PROTECTED_PROPERTIES: frozenset[PropertyTag] = frozenset(
     tag for tag, spec in PROPERTY_SPECS.items() if spec.protected

@@ -7,11 +7,6 @@ from collections.abc import Awaitable, Callable
 from aiohttp import web
 
 from icaldav.engine.expand import ExpandLimitError
-from icaldav.engine.models import (
-    AclPrincipalPropSetQuery,
-    PrincipalMatchQuery,
-    PrincipalSearchQuery,
-)
 from icaldav.engine.principal_reports import (
     SEARCHABLE_PRINCIPAL_PROPERTY_DESCRIPTIONS,
     UnsupportedReportError,
@@ -37,15 +32,17 @@ from icaldav.server.http import (
     request_origin,
     xml_response,
 )
-from icaldav.server.locks import evaluate_if_header
-from icaldav.store.types import (
-    CollectionKind,
-    CollectionPath,
-    PropertyTag,
-    ResourcePath,
+from icaldav.store.types import CollectionKind
+from icaldav.webdav.engine.models import (
+    AclPrincipalPropSetQuery,
+    PrincipalMatchQuery,
+    PrincipalSearchQuery,
 )
-from icaldav.xml.error import build_need_privileges_xml
-from icaldav.xml.namespaces import (
+from icaldav.webdav.server.context import WebDavContext
+from icaldav.webdav.server.locks import evaluate_if_header
+from icaldav.webdav.store.types import CollectionPath, PropertyTag, ResourcePath
+from icaldav.webdav.xml.error import build_need_privileges_xml
+from icaldav.webdav.xml.namespaces import (
     DAV,
     DAV_ACL_PRINCIPAL_PROP_SET,
     DAV_PRINCIPAL_MATCH,
@@ -53,7 +50,7 @@ from icaldav.xml.namespaces import (
     DAV_PRINCIPAL_SEARCH_PROPERTY_SET,
     DavPrivilege,
 )
-from icaldav.xml.principal_report import (
+from icaldav.webdav.xml.principal_report import (
     build_principal_search_property_set_xml,
     parse_acl_principal_prop_set,
     parse_principal_match,
@@ -62,7 +59,8 @@ from icaldav.xml.principal_report import (
 )
 
 type PrincipalReportHandler = Callable[
-    [ServerContext, web.Request, str, str, bytes], Awaitable[web.Response]
+    [ServerContext, WebDavContext, web.Request, str, str, bytes],
+    Awaitable[web.Response],
 ]
 
 _DEPTH_ZERO_ONLY = frozenset({"0"})
@@ -72,6 +70,7 @@ _READ_ACL_PRIV = PropertyTag(DAV, DavPrivilege.READ_ACL)
 
 async def handle_acl_principal_prop_set(
     ctx: ServerContext,
+    webdav_ctx: WebDavContext,
     request: web.Request,
     collection_id: str,
     resource_id: str,
@@ -98,7 +97,7 @@ async def handle_acl_principal_prop_set(
             [(target_href, _READ_PRIV), (target_href, _READ_ACL_PRIV)],
         )
         await evaluate_if_header(
-            request, ctx, target_href, authorized_paths=(target_href,)
+            request, webdav_ctx, target_href, authorized_paths=(target_href,)
         )
         try:
             multistatus = await evaluate_acl_principal_prop_set(
@@ -121,6 +120,7 @@ async def handle_acl_principal_prop_set(
 
 async def handle_principal_match(
     ctx: ServerContext,
+    webdav_ctx: WebDavContext,
     request: web.Request,
     collection_id: str,
     resource_id: str,
@@ -146,7 +146,7 @@ async def handle_principal_match(
     async with ctx.store.transaction(write=False):
         await check_privileges(request, ctx, [(target_href, _READ_PRIV)])
         await evaluate_if_header(
-            request, ctx, target_href, authorized_paths=(target_href,)
+            request, webdav_ctx, target_href, authorized_paths=(target_href,)
         )
         try:
             multistatus = await evaluate_principal_match(
@@ -218,6 +218,7 @@ async def ensure_report_target(
 
 async def handle_principal_property_search(
     ctx: ServerContext,
+    webdav_ctx: WebDavContext,
     request: web.Request,
     collection_id: str,
     resource_id: str,
@@ -243,7 +244,7 @@ async def handle_principal_property_search(
     async with ctx.store.transaction(write=False):
         await check_privileges(request, ctx, [(target_href, _READ_PRIV)])
         await evaluate_if_header(
-            request, ctx, target_href, authorized_paths=(target_href,)
+            request, webdav_ctx, target_href, authorized_paths=(target_href,)
         )
         try:
             multistatus = await evaluate_principal_search(
@@ -273,6 +274,7 @@ async def handle_principal_property_search(
 
 async def handle_principal_search_property_set(
     ctx: ServerContext,
+    webdav_ctx: WebDavContext,
     request: web.Request,
     collection_id: str,
     resource_id: str,
@@ -289,7 +291,7 @@ async def handle_principal_search_property_set(
     async with ctx.store.transaction(write=False):
         await check_privileges(request, ctx, [(target_href, _READ_PRIV)])
         await evaluate_if_header(
-            request, ctx, target_href, authorized_paths=(target_href,)
+            request, webdav_ctx, target_href, authorized_paths=(target_href,)
         )
         await ensure_report_target(ctx, target_href, collection_id, resource_id)
 

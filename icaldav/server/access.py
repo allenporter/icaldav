@@ -1,4 +1,4 @@
-"""Shared RFC 3744 §6/§7.1.1 ACL privilege enforcement helpers for server handlers."""
+"""CalDAV ACL privilege enforcement helpers built on `icaldav.webdav.server.access`."""
 
 from __future__ import annotations
 
@@ -6,52 +6,27 @@ from collections.abc import Iterable, Sequence
 
 from aiohttp import web
 
-from icaldav.engine.acl import (
-    default_owner_acl,
-    deserialize_acl,
-    evaluate_privileges,
-)
+from icaldav.engine.acl import evaluate_privileges
 from icaldav.engine.properties import resolve_caller_principal_and_groups
 from icaldav.server.context import ServerContext
-from icaldav.server.http import (
-    REQUEST_TARGET_KEY,
-    DavHttpError,
-    get_request_segments,
-)
-from icaldav.store.principal import PrincipalStore
-from icaldav.store.types import (
-    CalendarResource,
-    CollectionPath,
-    LocalStore,
-    PropertyTag,
-    ResourcePath,
-)
+from icaldav.store.principal_types import PrincipalStore
+from icaldav.store.types import CalendarResource, LocalStore
+from icaldav.webdav.engine.acl import default_owner_acl, deserialize_acl
 from icaldav.webdav.server.access import (
     USER_REQUEST_KEY as USER_REQUEST_KEY,
 )
 from icaldav.webdav.server.access import (
+    canonical_target_href as canonical_target_href,
+)
+from icaldav.webdav.server.access import (
+    collection_href as collection_href,
+)
+from icaldav.webdav.server.access import (
     current_user as current_user,
 )
-from icaldav.xml.error import build_need_privileges_xml
-
-
-def collection_href(coll: CollectionPath) -> str:
-    """Return canonical collection href with trailing slash (e.g. '/cal/' or '/')."""
-    if coll.canonical == "/":
-        return "/"
-    return f"{coll.canonical}/"
-
-
-def canonical_target_href(request: web.Request) -> str:
-    """Return canonical decoded href for the routed request target."""
-    target = request.get(REQUEST_TARGET_KEY)
-    if target is not None:
-        if target.resource_id:
-            return f"/{target.collection_id}/{target.resource_id}"
-        if target.collection_id:
-            return f"/{target.collection_id}/"
-    segments = get_request_segments(request)
-    return f"/{'/'.join(segments)}/" if segments else "/"
+from icaldav.webdav.server.http import DavHttpError
+from icaldav.webdav.store.types import CollectionPath, PropertyTag, ResourcePath
+from icaldav.webdav.xml.error import build_need_privileges_xml
 
 
 async def resolve_owner_href(ctx: ServerContext) -> str | None:
@@ -74,15 +49,6 @@ async def _resolve_principal_hrefs(
     *,
     owner_href: str | None,
 ) -> tuple[str | None, str | None, frozenset[str]] | None:
-    """Resolve `(owner_href, caller_href, caller_groups)` once per request or listing.
-
-    - Unauthenticated requests (`user_id is None` or blank) return
-      `(owner_href, None, frozenset())` so RFC 3744 §5.5.1 `DAV:unauthenticated` matching
-      applies and ACLs fail closed.
-    - Authenticated requests whose `user_id` is not registered in
-      `principal_store` return `None` so callers are rejected fail-closed
-      instead of falling back to `DAV:unauthenticated`.
-    """
     caller_known, principal, caller_groups = await resolve_caller_principal_and_groups(
         principal_store, user_id
     )
@@ -195,7 +161,6 @@ async def _filter_targets_by_privileges[T: (CollectionPath, ResourcePath, str)](
     *,
     require_all: bool,
 ) -> list[T]:
-    """Filter unique `targets` satisfying `privileges`, preserving first-seen order."""
     user_id = current_user(request)
     owner_href = await resolve_owner_href(ctx)
     principal_hrefs = await _resolve_principal_hrefs(
@@ -252,7 +217,6 @@ async def filter_collection_paths(
     require_all: bool,
 ) -> list[CollectionPath]:
     """Return unique `collections` passing `privileges`, preserving order."""
-    # Pass CollectionPath objects directly to avoid yarl.URL percent-decoding or `?` truncation.
     return await _filter_targets_by_privileges(
         request, ctx, collections, privileges, require_all=require_all
     )

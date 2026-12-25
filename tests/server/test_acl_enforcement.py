@@ -11,12 +11,6 @@ from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer, make_mocked_request
 from aiohttp.typedefs import Handler
 
-from icaldav.engine.models import (
-    PropfindMode,
-    PropfindQuery,
-    PropfindRequest,
-    SpecialPropertyValue,
-)
 from icaldav.engine.properties import evaluate_propfind
 from icaldav.server.access import (
     USER_REQUEST_KEY,
@@ -31,8 +25,14 @@ from icaldav.server.http import DavHttpError
 from icaldav.server.router import create_app
 from icaldav.store.memory import MemoryStore
 from icaldav.store.principal import InMemoryPrincipalStore, PrincipalInfo
-from icaldav.store.types import PropertyTag
-from icaldav.xml.namespaces import DAV, DavPrivilege, DavProp, qname
+from icaldav.webdav.engine.models import (
+    PropfindMode,
+    PropfindQuery,
+    PropfindRequest,
+    SpecialPropertyValue,
+)
+from icaldav.webdav.store.types import PropertyTag
+from icaldav.webdav.xml.namespaces import DAV, DavPrivilege, DavProp, qname
 
 _XML_HEADERS = {"Content-Type": "application/xml; charset=utf-8"}
 _ICS_HEADERS = {"Content-Type": "text/calendar"}

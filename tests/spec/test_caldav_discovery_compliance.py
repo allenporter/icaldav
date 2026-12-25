@@ -27,7 +27,7 @@ from icaldav.server.router import create_app
 from icaldav.store.memory import MemoryStore
 from icaldav.store.principal import InMemoryPrincipalStore, PrincipalInfo
 from icaldav.store.sqlite import SQLiteStore
-from icaldav.store.types import LocalStore
+from icaldav.store.types import CollectionKind, LocalStore
 
 from .caldav_bridge import (
     CalDavWireBridge,
@@ -1595,7 +1595,7 @@ async def test_i_discovery_006_no_fallback_after_redirect_and_live_server_intero
         display_name="Alice",
     )
     store = MemoryStore()
-    await store.create_collection("/cal")
+    await store.create_collection("/cal", kind=CollectionKind.CALENDAR)
     principal_store = InMemoryPrincipalStore(principals=[alice])
     server_app = create_app(
         store,

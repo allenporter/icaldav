@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from icaldav.engine.if_header import (
+from icaldav.webdav.engine.if_header import (
     ResourceState,
     evaluate_if_header,
     parse_if_header,

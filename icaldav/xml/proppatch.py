@@ -5,27 +5,16 @@ from __future__ import annotations
 import xml.etree.ElementTree as ET
 from collections.abc import Sequence
 
-from icaldav.store.types import PropertyTag
-from icaldav.webdav.xml.proppatch import (
-    build_proppatch_response_xml as build_proppatch_response_xml,
-)
-from icaldav.webdav.xml.proppatch import (
-    build_proppatch_xml as build_proppatch_xml,
-)
+from icaldav.webdav.store.types import PropertyTag
+from icaldav.webdav.xml.codec import encode_infoset
+from icaldav.webdav.xml.namespaces import qname
 from icaldav.webdav.xml.proppatch import (
     parse_property_update,
 )
-from icaldav.webdav.xml.proppatch import (
-    parse_proppatch_request as parse_proppatch_request,
-)
-from icaldav.webdav.xml.proppatch import (
-    parse_proppatch_response as parse_proppatch_response,
-)
-from icaldav.xml.codec import encode_infoset
 from icaldav.xml.codec import (
     parse_supported_calendar_component_set as parse_supported_calendar_component_set,
 )
-from icaldav.xml.namespaces import CALDAV, CalDavProp, qname
+from icaldav.xml.namespaces import CALDAV, CalDavProp
 
 _CALDAV_MKCALENDAR = qname(CALDAV, "mkcalendar")
 _CALDAV_COMP = qname(CALDAV, "comp")

@@ -1,13 +1,8 @@
-"""SQLite-backed persistent implementation of the LocalStore protocol.
-
-RFC References:
-    - RFC 4791: CalDAV Core Specification (Resource & Collection Persistence).
-    - RFC 4918: WebDAV Core Specification (ETag & Property Storage).
-    - RFC 6578: WebDAV Collection Synchronization (Tombstone Tracking).
-"""
+"""SQLite-backed persistent implementation of `LocalStore`, `WebDavStore`, and sidecars."""
 
 from __future__ import annotations
 
+from collections.abc import AsyncGenerator, AsyncIterator
 from datetime import timedelta
 from pathlib import Path
 
@@ -23,7 +18,6 @@ from icaldav.store.sqlite_sync import (
     delete_resource_in_tx,
     delta_sync_changes,
     initial_sync_changes,
-    prune_collection_tombstones,
     resolve_sync_sequence,
     upsert_resource,
 )
@@ -35,21 +29,34 @@ from icaldav.store.sqlite_transfers import (
     transfer_collection_in_tx,
     validate_collection_pair,
 )
-from icaldav.store.types import (
-    CalendarResource,
-    CollectionKind,
-    CollectionPath,
-    InvalidSyncTokenError,
-    LockRecord,
-    NewLock,
-    PropertyTag,
-    ResourcePath,
-    SyncChanges,
-    SyncToken,
+from icaldav.store.sqlite_webdav import (
+    create_collection_in_tx,
+    delete_collection_sync_in_tx,
+    ensure_non_collection_pair_in_tx,
+    ensure_non_resource_pair_in_tx,
+    extract_calendar_uid_raw,
+    fetch_resource_meta_required_in_tx,
+    get_calendar_sync_token_in_tx,
+    get_collection_meta_in_tx,
+    get_resource_meta_in_tx,
+    get_sync_changes_in_tx,
+    init_collection_sync_in_tx,
+    list_children_in_tx,
+    normalize_calendar_content_type,
+    prune_tombstones_in_tx,
+    read_byte_slice_in_tx,
+    record_change_in_tx,
+    resource_exists_in_tx,
+    stage_utf8_stream,
+    validate_write_target_in_tx,
 )
+from icaldav.store.types import CalendarResource, CollectionKind, SyncChanges
 from icaldav.webdav.store.sqlite_sidecars import (
     create_lock_in_tx,
+    delete_acl_in_tx,
     delete_lock_in_tx,
+    delete_locks_in_subtree_in_tx,
+    delete_properties_in_tx,
     get_acl_in_tx,
     get_lock_in_tx,
     get_locks_in_scope_in_tx,
@@ -62,18 +69,24 @@ from icaldav.webdav.store.sqlite_sidecars import (
 from icaldav.webdav.store.types import (
     DEFAULT_TOMBSTONE_MAX_AGE,
     DEFAULT_TOMBSTONE_MAX_PER_COLLECTION,
+    CollectionMeta,
+    CollectionPath,
+    InvalidSyncTokenError,
+    LockRecord,
+    NewLock,
+    PropertyTag,
+    ResourceMeta,
+    ResourcePath,
+    SyncDelta,
+    SyncToken,
+    normalize_content_type,
+    validate_byte_range,
     validate_tombstone_retention,
 )
 
 
 class SQLiteStore(SQLiteBase):
-    """Persistent server-side calendar storage backed by an SQLite database.
-
-    Features:
-        - Full persistence across server restarts.
-        - Monotonic per-collection sync tokens.
-        - Deletion tombstone tracking and configurable pruning (RFC 6578).
-    """
+    """Persistent CalDAV/WebDAV store implementing `WebDavStore` and all sidecars directly."""
 
     def __init__(
         self,
@@ -82,15 +95,7 @@ class SQLiteStore(SQLiteBase):
         tombstone_max_age: timedelta | None = DEFAULT_TOMBSTONE_MAX_AGE,
         tombstone_max_per_collection: int | None = DEFAULT_TOMBSTONE_MAX_PER_COLLECTION,
     ) -> None:
-        """Initialize SQLiteStore with optional tombstone retention limits.
-
-        Args:
-            db_path: Path to the SQLite database file, or `":memory:"`.
-            tombstone_max_age: Maximum age of retained deletion tombstones, or
-                None to disable age-based pruning.
-            tombstone_max_per_collection: Maximum number of deletion tombstones
-                retained per collection, or None to disable count-based pruning.
-        """
+        """Initialize SQLiteStore with optional tombstone retention limits."""
         validate_tombstone_retention(tombstone_max_age, tombstone_max_per_collection)
         super().__init__(db_path)
         self._tombstone_max_age = tombstone_max_age
@@ -102,56 +107,148 @@ class SQLiteStore(SQLiteBase):
     async def prune_tombstones(
         self, collection: CollectionPath | str | None = None
     ) -> int:
-        """Prune expired or excess deletion tombstones using configured limits.
-
-        Advances each affected collection's minimum valid sync token so clients
-        presenting a token older than pruned history receive InvalidSyncTokenError
-        (RFC 6578 §3.2) instead of silently missing deletions.
-
-        Args:
-            collection: Target collection to prune, or None to prune all collections.
-
-        Returns:
-            Total number of tombstone rows deleted.
-        """
-        coll_str = (
-            CollectionPath.parse(collection).canonical
-            if collection is not None
-            else None
-        )
+        """Prune expired or excess deletion tombstones using configured limits."""
         if (
             self._tombstone_max_age is None
             and self._tombstone_max_per_collection is None
         ):
             return 0
+        coll_str = (
+            CollectionPath.parse(collection).canonical
+            if collection is not None
+            else None
+        )
         async with self._acquire(write=True) as conn:
-            if coll_str is not None:
-                paths = [coll_str]
-            else:
-                async with conn.execute("SELECT path FROM collections") as cursor:
-                    paths = [row["path"] for row in await cursor.fetchall()]
-            total = 0
-            for path in paths:
-                total += await prune_collection_tombstones(
-                    conn,
-                    path,
-                    max_age=self._tombstone_max_age,
-                    max_per_collection=self._tombstone_max_per_collection,
-                )
-            return total
+            return await prune_tombstones_in_tx(
+                conn,
+                coll_str,
+                max_age=self._tombstone_max_age,
+                max_per_collection=self._tombstone_max_per_collection,
+            )
+
+    async def get_resource_meta(self, path: ResourcePath | str) -> ResourceMeta | None:
+        """Return lightweight metadata for `path`, or `None` if absent or a collection."""
+        async with self._acquire(write=False) as conn:
+            return await get_resource_meta_in_tx(
+                conn, ResourcePath.parse(path).canonical
+            )
+
+    async def get_collection_meta(
+        self, path: CollectionPath | str
+    ) -> CollectionMeta | None:
+        """Return metadata for `path` (synthesizing root `'/'`), or `None` if absent."""
+        async with self._acquire(write=False) as conn:
+            return await get_collection_meta_in_tx(
+                conn, CollectionPath.parse(path).canonical
+            )
+
+    async def list_children(
+        self, collection: CollectionPath | str
+    ) -> list[CollectionMeta | ResourceMeta]:
+        """Return direct child collections and resources sorted by canonical path."""
+        async with self._acquire(write=False) as conn:
+            return await list_children_in_tx(
+                conn, CollectionPath.parse(collection).canonical
+            )
+
+    async def open_read(
+        self,
+        path: ResourcePath | str,
+        *,
+        start: int = 0,
+        end: int | None = None,
+    ) -> AsyncGenerator[bytes]:
+        """Stream UTF-8 bytes in the half-open range `[start, end)` from `path`."""
+        validate_byte_range(start, end)
+        res_str = ResourcePath.parse(path).canonical
+        async with self._acquire(write=False) as conn:
+            data = await read_byte_slice_in_tx(conn, res_str, start, end)
+        if data:
+            yield data
+
+    async def write_resource(
+        self,
+        path: ResourcePath | str,
+        stream: AsyncIterator[bytes],
+        *,
+        content_type: str,
+        expected_length: int | None = None,
+    ) -> ResourceMeta:
+        """Atomically stage and commit a UTF-8 resource body at `path`."""
+        res_path = ResourcePath.parse(path)
+        normalized_type = normalize_content_type(content_type)
+        async with self._acquire(write=False) as conn:
+            await validate_write_target_in_tx(conn, res_path)
+        text, etag = await stage_utf8_stream(stream, expected_length=expected_length)
+        async with self._acquire(write=True) as conn:
+            coll_kind = await validate_write_target_in_tx(conn, res_path)
+            uid = (
+                extract_calendar_uid_raw(text)
+                if coll_kind == CollectionKind.CALENDAR
+                else None
+            )
+            stored_type = normalize_calendar_content_type(normalized_type, coll_kind)
+            await upsert_resource(
+                conn,
+                res_path.canonical,
+                res_path.collection_path.canonical,
+                etag,
+                text,
+                uid,
+                stored_type,
+            )
+            return await fetch_resource_meta_required_in_tx(conn, res_path.canonical)
 
     async def get_sync_token(self, collection: CollectionPath | str) -> str | None:
-        """Retrieve the latest server-issued DAV:sync-token for a given CollectionPath."""
-        coll_str = CollectionPath.parse(collection).canonical
+        """Return the latest sync token URI for a calendar collection, or `None`."""
         async with self._acquire(write=False) as conn:
-            async with conn.execute(
-                "SELECT sync_token_counter FROM collections WHERE path = ?",
-                (coll_str,),
-            ) as cursor:
-                row = await cursor.fetchone()
-            if row is not None:
-                return SyncToken.for_collection(coll_str, row["sync_token_counter"]).uri
-            return None
+            return await get_calendar_sync_token_in_tx(
+                conn, CollectionPath.parse(collection).canonical
+            )
+
+    async def init_collection(self, collection: CollectionPath | str) -> str:
+        """Return the sync token URI for an existing collection (or synthetic `'/'`)."""
+        async with self._acquire(write=False) as conn:
+            return await init_collection_sync_in_tx(
+                conn, CollectionPath.parse(collection).canonical
+            )
+
+    async def get_sync_changes(
+        self,
+        collection: CollectionPath | str,
+        sync_token: str | None = None,
+        limit: int | None = None,
+    ) -> SyncDelta:
+        """Return metadata-free changed and deleted paths since `sync_token`."""
+        async with self._acquire(write=False) as conn:
+            return await get_sync_changes_in_tx(
+                conn, CollectionPath.parse(collection).canonical, sync_token, limit
+            )
+
+    async def record_change(
+        self,
+        collection: CollectionPath | str,
+        path: ResourcePath | str,
+        *,
+        deleted: bool,
+    ) -> str:
+        """Record a sync upsert (`deleted=False`) or tombstone (`deleted=True`)."""
+        async with self._acquire(write=True) as conn:
+            return await record_change_in_tx(
+                conn,
+                CollectionPath.parse(collection).canonical,
+                ResourcePath.parse(path).canonical,
+                deleted=deleted,
+                max_age=self._tombstone_max_age,
+                max_per_collection=self._tombstone_max_per_collection,
+            )
+
+    async def delete_collection_sync(self, collection: CollectionPath | str) -> None:
+        """Clear tombstones and invalidate prior sync tokens beneath `collection`."""
+        async with self._acquire(write=True) as conn:
+            await delete_collection_sync_in_tx(
+                conn, CollectionPath.parse(collection).canonical
+            )
 
     async def get_etags(self, collection: CollectionPath | str) -> dict[str, str]:
         """Retrieve a mapping of resource href to etag for all items in a CollectionPath."""
@@ -161,8 +258,7 @@ class SQLiteStore(SQLiteBase):
                 "SELECT path, etag FROM resources WHERE collection_path = ?",
                 (coll_str,),
             ) as cursor:
-                rows = await cursor.fetchall()
-            return {row["path"]: row["etag"] for row in rows}
+                return {row["path"]: row["etag"] for row in await cursor.fetchall()}
 
     async def get_resource(self, path: ResourcePath | str) -> CalendarResource | None:
         """Retrieve a single calendar resource by its ResourcePath."""
@@ -179,7 +275,6 @@ class SQLiteStore(SQLiteBase):
     async def save_resource(self, resource: CalendarResource) -> None:
         """Save or overwrite a calendar object resource in SQLite storage."""
         coll_str = resource.path.collection_path.canonical
-        res_str = resource.path.canonical
         async with self._acquire(write=True) as conn:
             if (
                 await get_collection_kind_in_tx(conn, coll_str)
@@ -190,7 +285,7 @@ class SQLiteStore(SQLiteBase):
                 )
             await upsert_resource(
                 conn,
-                res_str,
+                resource.path.canonical,
                 coll_str,
                 resource.etag,
                 resource.ics_data,
@@ -198,16 +293,33 @@ class SQLiteStore(SQLiteBase):
                 resource.content_type,
             )
 
-    async def delete_resource(self, path: ResourcePath | str) -> bool:
-        """Delete a calendar object resource and record a tombstone."""
+    async def _delete_resource(
+        self, path: ResourcePath | str, *, preserve_root_lock: bool
+    ) -> bool:
         res_str = ResourcePath.parse(path).canonical
         async with self._acquire(write=True) as conn:
+            if (
+                res_str == "/"
+                or await get_collection_kind_in_tx(conn, res_str) is not None
+            ):
+                raise IsADirectoryError(
+                    f"Cannot delete collection as resource: {res_str}"
+                )
             return await delete_resource_in_tx(
                 conn,
                 res_str,
                 max_age=self._tombstone_max_age,
                 max_per_collection=self._tombstone_max_per_collection,
+                preserve_root_lock=preserve_root_lock,
             )
+
+    async def delete_resource(self, path: ResourcePath | str) -> bool:
+        """Delete a calendar object resource and record a tombstone."""
+        return await self._delete_resource(path, preserve_root_lock=False)
+
+    async def delete_resource_for_overwrite(self, path: ResourcePath) -> bool:
+        """Delete a resource being overwritten while preserving its direct root lock."""
+        return await self._delete_resource(path, preserve_root_lock=True)
 
     async def get_resources(
         self, collection: CollectionPath | str
@@ -220,8 +332,7 @@ class SQLiteStore(SQLiteBase):
                 "created_at, updated_at FROM resources WHERE collection_path = ?",
                 (coll_str,),
             ) as cursor:
-                rows = await cursor.fetchall()
-            return [row_to_stored_resource(row) for row in rows]
+                return [row_to_stored_resource(row) for row in await cursor.fetchall()]
 
     async def find_resource_by_uid(
         self,
@@ -233,95 +344,82 @@ class SQLiteStore(SQLiteBase):
         """Return a resource path in `collection` matching `uid` via indexed lookup."""
         coll_str = CollectionPath.parse(collection).canonical
         exclude_str = exclude_path.canonical if exclude_path is not None else None
+        if exclude_str is not None:
+            query = (
+                "SELECT path FROM resources "
+                "WHERE collection_path = ? AND uid = ? AND path != ? LIMIT 1"
+            )
+            params: tuple[str, ...] = (coll_str, uid, exclude_str)
+        else:
+            query = (
+                "SELECT path FROM resources "
+                "WHERE collection_path = ? AND uid = ? LIMIT 1"
+            )
+            params = (coll_str, uid)
         async with self._acquire(write=False) as conn:
-            if exclude_str is not None:
-                query = (
-                    "SELECT path FROM resources "
-                    "WHERE collection_path = ? AND uid = ? AND path != ? LIMIT 1"
-                )
-                params: tuple[str, ...] = (coll_str, uid, exclude_str)
-            else:
-                query = (
-                    "SELECT path FROM resources "
-                    "WHERE collection_path = ? AND uid = ? LIMIT 1"
-                )
-                params = (coll_str, uid)
             async with conn.execute(query, params) as cursor:
                 row = await cursor.fetchone()
             return ResourcePath(path=row["path"]) if row else None
-
-    async def _collection_exists_in_tx(
-        self, conn: aiosqlite.Connection, coll_str: str
-    ) -> bool:
-        async with conn.execute(
-            "SELECT 1 FROM collections WHERE path = ?",
-            (coll_str,),
-        ) as cursor:
-            return await cursor.fetchone() is not None
 
     async def collection_exists(self, collection: CollectionPath | str) -> bool:
         """Check whether a CollectionPath exists in the store."""
         coll_str = CollectionPath.parse(collection).canonical
         async with self._acquire(write=False) as conn:
-            return await self._collection_exists_in_tx(conn, coll_str)
+            return await get_collection_kind_in_tx(conn, coll_str) is not None
 
     async def get_collection_kind(
         self, collection: CollectionPath | str
     ) -> CollectionKind | None:
         """Return the stored CollectionKind for `collection`, or None if absent."""
-        coll_str = CollectionPath.parse(collection).canonical
         async with self._acquire(write=False) as conn:
-            return await get_collection_kind_in_tx(conn, coll_str)
+            return await get_collection_kind_in_tx(
+                conn, CollectionPath.parse(collection).canonical
+            )
 
     async def create_collection(
         self,
-        collection: CollectionPath | str,
+        path: CollectionPath | str,
         *,
-        kind: CollectionKind = CollectionKind.CALENDAR,
-    ) -> None:
+        kind: CollectionKind = CollectionKind.COLLECTION,
+    ) -> CollectionMeta:
         """Create a new empty collection of the specified `kind`."""
-        coll_str = CollectionPath.parse(collection).canonical
         async with self._acquire(write=True) as conn:
-            await conn.execute(
-                """
-                INSERT INTO collections (path, sync_token_counter, kind)
-                VALUES (?, 0, ?)
-                ON CONFLICT(path) DO NOTHING
-                """,
-                (coll_str, kind.value),
-            )
+            return await create_collection_in_tx(conn, CollectionPath.parse(path), kind)
 
     async def list_collections(self) -> list[CollectionPath]:
-        """List all calendar collections ordered by canonical path."""
+        """List all stored non-root collections ordered by canonical path."""
         async with self._acquire(write=False) as conn:
             async with conn.execute(
-                "SELECT path FROM collections ORDER BY path ASC"
+                "SELECT path FROM collections WHERE path != '/' ORDER BY path ASC"
             ) as cursor:
-                rows = await cursor.fetchall()
-            return [CollectionPath(path=row["path"]) for row in rows]
+                return [
+                    CollectionPath(path=row["path"]) for row in await cursor.fetchall()
+                ]
 
-    async def delete_collection(self, collection: CollectionPath | str) -> bool:
-        """Delete a collection and all of its resources, tombstones, properties, and ACLs."""
-        coll = CollectionPath.parse(collection)
+    async def _delete_collection(
+        self, path: CollectionPath | str, *, preserve_root_lock: bool
+    ) -> bool:
+        coll = CollectionPath.parse(path)
         if coll.canonical == "/":
             raise ValueError("Cannot delete root collection '/'")
-        coll_str = coll.canonical
         async with self._acquire(write=True) as conn:
-            if not await self._collection_exists_in_tx(conn, coll_str):
+            if await resource_exists_in_tx(conn, coll.canonical):
+                raise NotADirectoryError(
+                    f"Cannot delete resource as collection: {coll.canonical}"
+                )
+            if await get_collection_kind_in_tx(conn, coll.canonical) is None:
                 return False
-            return await delete_collection_in_tx(conn, coll_str)
+            return await delete_collection_in_tx(
+                conn, coll.canonical, preserve_root_lock=preserve_root_lock
+            )
 
-    async def _initial_sync_changes(
-        self,
-        conn: aiosqlite.Connection,
-        coll_str: str,
-        curr_token_str: str,
-        limit: int | None,
-        min_sync_token: int,
-    ) -> SyncChanges:
-        return await initial_sync_changes(
-            conn, coll_str, curr_token_str, limit, min_sync_token
-        )
+    async def delete_collection(self, path: CollectionPath | str) -> bool:
+        """Delete a collection and all of its resources, tombstones, properties, ACLs, and locks."""
+        return await self._delete_collection(path, preserve_root_lock=False)
+
+    async def delete_collection_for_overwrite(self, path: CollectionPath) -> bool:
+        """Delete a collection being overwritten while preserving its direct root lock."""
+        return await self._delete_collection(path, preserve_root_lock=True)
 
     async def get_changes_since(
         self,
@@ -340,9 +438,8 @@ class SQLiteStore(SQLiteBase):
             curr_counter = coll_row["sync_token_counter"] if coll_row else 0
             min_sync_token = int(coll_row["min_sync_token"]) if coll_row else 0
             curr_token_str = SyncToken.for_collection(coll_str, curr_counter).uri
-
             if sync_token is None or not sync_token.strip():
-                return await self._initial_sync_changes(
+                return await initial_sync_changes(
                     conn, coll_str, curr_token_str, limit, min_sync_token
                 )
             if coll_row is None:
@@ -360,10 +457,11 @@ class SQLiteStore(SQLiteBase):
         destination: ResourcePath | str,
         overwrite: bool = True,
     ) -> bool:
-        """Copy a calendar resource from source to destination path."""
+        """Copy a resource from `source` to `destination`."""
         src_str = ResourcePath.parse(source).canonical
         dst_path = ResourcePath.parse(destination)
         async with self._acquire(write=True) as conn:
+            await ensure_non_collection_pair_in_tx(conn, src_str, dst_path.canonical)
             return await copy_resource_in_tx(
                 conn,
                 src_str,
@@ -378,10 +476,11 @@ class SQLiteStore(SQLiteBase):
         destination: ResourcePath | str,
         overwrite: bool = True,
     ) -> bool:
-        """Move a calendar resource from source to destination path."""
+        """Move a resource from `source` to `destination`."""
         src_str = ResourcePath.parse(source).canonical
         dst_path = ResourcePath.parse(destination)
         async with self._acquire(write=True) as conn:
+            await ensure_non_collection_pair_in_tx(conn, src_str, dst_path.canonical)
             return await move_resource_in_tx(
                 conn,
                 src_str,
@@ -400,22 +499,12 @@ class SQLiteStore(SQLiteBase):
         depth: str = "infinity",
         overwrite: bool = True,
     ) -> bool:
-        """Copy a collection (and members when `depth == 'infinity'`).
-
-        Returns:
-            True if an existing destination collection was overwritten, else False.
-
-        Raises:
-            ValueError: If either path is root, overlaps as ancestor/descendant,
-                contains child collections, or `depth` is invalid.
-            FileNotFoundError: If `source` or a destination ancestor does not exist.
-            PermissionError: If a destination ancestor is a calendar collection.
-            FileExistsError: If `destination` exists and `overwrite` is False.
-        """
+        """Copy a collection (and members when `depth == 'infinity'`)."""
         src_str, dst_str = validate_collection_pair(
             source, destination, depth=depth, is_move=False
         )
         async with self._acquire(write=True) as conn:
+            await ensure_non_resource_pair_in_tx(conn, src_str, dst_str)
             return await transfer_collection_in_tx(
                 conn,
                 src_str,
@@ -434,22 +523,12 @@ class SQLiteStore(SQLiteBase):
         *,
         overwrite: bool = True,
     ) -> bool:
-        """Move or rename a collection and all of its members.
-
-        Returns:
-            True if an existing destination collection was overwritten, else False.
-
-        Raises:
-            ValueError: If either path is root, overlaps as ancestor/descendant,
-                or contains child collections.
-            FileNotFoundError: If `source` or a destination ancestor does not exist.
-            PermissionError: If a destination ancestor is a calendar collection.
-            FileExistsError: If `destination` exists and `overwrite` is False.
-        """
+        """Move or rename a collection and all of its members."""
         src_str, dst_str = validate_collection_pair(
             source, destination, depth="infinity", is_move=True
         )
         async with self._acquire(write=True) as conn:
+            await ensure_non_resource_pair_in_tx(conn, src_str, dst_str)
             return await transfer_collection_in_tx(
                 conn,
                 src_str,
@@ -465,9 +544,8 @@ class SQLiteStore(SQLiteBase):
         self, path: CollectionPath | ResourcePath | str
     ) -> dict[PropertyTag, str]:
         """Retrieve custom dead properties for a collection or resource path."""
-        path_str = normalize_path(path)
         async with self._acquire(write=False) as conn:
-            return await get_properties_in_tx(conn, path_str)
+            return await get_properties_in_tx(conn, normalize_path(path))
 
     async def set_properties(
         self,
@@ -476,23 +554,44 @@ class SQLiteStore(SQLiteBase):
         remove_props: list[PropertyTag] | None = None,
     ) -> None:
         """Set or remove custom dead properties on a collection or resource path."""
-        path_str = normalize_path(path)
         async with self._acquire(write=True) as conn:
-            await set_properties_in_tx(conn, path_str, set_props, remove_props)
+            await set_properties_in_tx(
+                conn, normalize_path(path), set_props, remove_props
+            )
+
+    async def delete_properties(
+        self,
+        path: CollectionPath | ResourcePath | str,
+        *,
+        recursive: bool = False,
+    ) -> None:
+        """Delete custom dead properties on `path` (and descendants if `recursive`)."""
+        async with self._acquire(write=True) as conn:
+            await delete_properties_in_tx(
+                conn, normalize_path(path), recursive=recursive
+            )
 
     async def get_acl(self, path: CollectionPath | ResourcePath | str) -> str | None:
         """Retrieve serialized ACL JSON for `path`, or None if using default ACL."""
-        path_key = normalize_path(path)
         async with self._acquire(write=False) as conn:
-            return await get_acl_in_tx(conn, path_key)
+            return await get_acl_in_tx(conn, normalize_path(path))
 
     async def set_acl(
         self, path: CollectionPath | ResourcePath | str, acl_json: str
     ) -> None:
         """Persist serialized ACL JSON for `path`."""
-        path_key = normalize_path(path)
         async with self._acquire(write=True) as conn:
-            await set_acl_in_tx(conn, path_key, acl_json)
+            await set_acl_in_tx(conn, normalize_path(path), acl_json)
+
+    async def delete_acl(
+        self,
+        path: CollectionPath | ResourcePath | str,
+        *,
+        recursive: bool = False,
+    ) -> None:
+        """Delete stored ACL on `path` (and descendants if `recursive`)."""
+        async with self._acquire(write=True) as conn:
+            await delete_acl_in_tx(conn, normalize_path(path), recursive=recursive)
 
     async def create_lock(self, lock: NewLock) -> LockRecord:
         """Persist a new lock after expiring stale rows and checking scope conflicts."""
@@ -508,17 +607,15 @@ class SQLiteStore(SQLiteBase):
         self, path: CollectionPath | ResourcePath | str
     ) -> list[LockRecord]:
         """Return all active direct and ancestor Depth:infinity locks covering `path`."""
-        target_str = normalize_path(path)
         async with self._acquire(write=False) as conn:
-            return await get_locks_in_scope_in_tx(conn, target_str)
+            return await get_locks_in_scope_in_tx(conn, normalize_path(path))
 
     async def get_locks_in_subtree(
         self, path: CollectionPath | ResourcePath | str
     ) -> list[LockRecord]:
         """Return all active locks rooted at or strictly beneath `path`."""
-        target_str = normalize_path(path)
         async with self._acquire(write=False) as conn:
-            return await get_locks_in_subtree_in_tx(conn, target_str)
+            return await get_locks_in_subtree_in_tx(conn, normalize_path(path))
 
     async def refresh_lock(
         self,
@@ -527,14 +624,21 @@ class SQLiteStore(SQLiteBase):
         timeout_seconds: int | None,
     ) -> LockRecord | None:
         """Restart the timeout for `token` if active and covering `target`, else return None."""
-        target_str = normalize_path(target)
         async with self._acquire(write=True) as conn:
-            return await refresh_lock_in_tx(conn, token, target_str, timeout_seconds)
+            return await refresh_lock_in_tx(
+                conn, token, normalize_path(target), timeout_seconds
+            )
 
     async def delete_lock(
         self, token: str, target: CollectionPath | ResourcePath | str
     ) -> bool:
         """Delete `token` if active and covering `target`, returning True if removed."""
-        target_str = normalize_path(target)
         async with self._acquire(write=True) as conn:
-            return await delete_lock_in_tx(conn, token, target_str)
+            return await delete_lock_in_tx(conn, token, normalize_path(target))
+
+    async def delete_locks_in_subtree(
+        self, path: CollectionPath | ResourcePath | str
+    ) -> int:
+        """Atomically delete all locks rooted at or beneath `path`."""
+        async with self._acquire(write=True) as conn:
+            return await delete_locks_in_subtree_in_tx(conn, normalize_path(path))

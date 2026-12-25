@@ -1,6 +1,6 @@
 """Unit tests for WebDAV / CalDAV XML namespaces and helper functions."""
 
-from icaldav.xml.namespaces import strip_ns
+from icaldav.webdav.xml.namespaces import strip_ns
 
 
 def test_strip_ns() -> None:

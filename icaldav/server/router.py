@@ -1,52 +1,41 @@
-"""Embeddable WebDAV / CalDAV web application router based on aiohttp.web.
+"""Compose `CalDavRouter` on top of `WebDavRouter` using `CalDavPolicy` and extensions."""
 
-RFC References:
-  - RFC 4918: WebDAV Specification.
-  - RFC 4791: CalDAV Specification.
-"""
+from __future__ import annotations
 
 from aiohttp import web
+from aiohttp.typedefs import Handler, Middleware
 
 from icaldav.engine.freebusy import MAX_FREE_BUSY_INSTANCES
-from icaldav.server.access import check_privileges
-from icaldav.server.auth import (
-    HttpAuthConfig,
-    create_auth_middleware,
-    create_default_user_middleware,
-)
+from icaldav.server.auth import HttpAuthConfig
 from icaldav.server.context import DEFAULT_MAX_RESOURCE_SIZE, ServerContext
-from icaldav.server.handlers.acl import AclHandler
+from icaldav.server.extensions import build_caldav_extensions
 from icaldav.server.handlers.collection import CollectionHandler
-from icaldav.server.handlers.discovery import handle_options, handle_well_known
-from icaldav.server.handlers.lock import LockHandler
-from icaldav.server.handlers.propfind import PropfindHandler
+from icaldav.server.handlers.discovery import handle_well_known
 from icaldav.server.handlers.report import ReportHandler
-from icaldav.server.handlers.resource import ResourceHandler
-from icaldav.server.http import (
-    REQUEST_TARGET_KEY,
+from icaldav.server.http import is_valid_collection_segment
+from icaldav.server.policy import CalDavPolicy
+from icaldav.store.principal import InMemoryPrincipalStore
+from icaldav.store.principal_types import PrincipalStore
+from icaldav.store.types import LocalStore
+from icaldav.webdav.server.http import (
     DavHttpError,
-    RequestTarget,
-    create_error_middleware,
-    create_path_validation_middleware,
     get_request_segments,
-    is_valid_collection_segment,
+    parse_destination_and_overwrite,
 )
-from icaldav.store.principal import InMemoryPrincipalStore, PrincipalStore
-from icaldav.store.types import CollectionPath, LocalStore, PropertyTag
-from icaldav.xml.namespaces import DAV, DavPrivilege
+from icaldav.webdav.server.router import WebDavRouter
+from icaldav.webdav.store.protocols import (
+    AclStore,
+    LockStore,
+    PropertyStore,
+    SyncStore,
+    WebDavStore,
+)
 from icaldav.xml.report import DEFAULT_MAX_MULTIGET_HREFS
 
-_ALLOW_ROOT_OR_PRINCIPAL = "OPTIONS, PROPFIND, REPORT, ACL, LOCK, UNLOCK"
 _ALLOW_WELL_KNOWN = "OPTIONS, GET, HEAD, PROPFIND"
-_ALLOW_COLLECTION = (
-    "OPTIONS, DELETE, PROPFIND, PROPPATCH, COPY, MOVE, REPORT, ACL, LOCK, UNLOCK"
-)
-_READ_PRIV = PropertyTag(DAV, DavPrivilege.READ)
-_WRITE_CONTENT_PRIV = PropertyTag(DAV, DavPrivilege.WRITE_CONTENT)
 
 
 def _normalize_owner_href(owner_href: str | None) -> str | None:
-    """Validate and normalize an optional owner principal path."""
     if owner_href is None:
         return None
     stripped = owner_href.strip().strip("/")
@@ -55,13 +44,115 @@ def _normalize_owner_href(owner_href: str | None) -> str | None:
     return f"/{stripped}/"
 
 
-class CalDavRouter:
-    """Embeddable CalDAV server router producing an aiohttp.web.Application.
+_INVALID_COLLECTION_CACHE_CONTROL: dict[str, str] = {
+    "MKCOL": "no-store",
+    "MKCALENDAR": "no-cache",
+    "COPY": "no-store",
+    "MOVE": "no-store",
+}
 
-    RFC Reference:
-        - RFC 4918: WebDAV Specification.
-        - RFC 4791: CalDAV Specification.
-    """
+
+def _check_destination_segments(request: web.Request) -> None:
+    if request.method not in ("COPY", "MOVE"):
+        return
+    try:
+        dest_segments, _ = parse_destination_and_overwrite(request)
+    except DavHttpError:
+        return
+    if not dest_segments:
+        return
+    raw_dest = request.headers.get("Destination", "").strip()
+    dest_coll_segments = (
+        dest_segments
+        if (raw_dest.endswith("/") or len(dest_segments) == 1)
+        else dest_segments[:-1]
+    )
+    if not all(is_valid_collection_segment(seg) for seg in dest_coll_segments):
+        raise DavHttpError(
+            400,
+            "Bad Request: Invalid destination collection path",
+            headers={"Cache-Control": "no-store"},
+        )
+
+
+def _validate_request_collection_segments(
+    request: web.Request, segments: tuple[str, ...]
+) -> None:
+    has_trailing_slash = request.raw_path.split("?", 1)[0].endswith("/")
+    coll_segments = (
+        segments if (has_trailing_slash or len(segments) == 1) else segments[:-1]
+    )
+    if not all(is_valid_collection_segment(seg) for seg in coll_segments):
+        cache_control = _INVALID_COLLECTION_CACHE_CONTROL.get(request.method)
+        headers = {"Cache-Control": cache_control} if cache_control else None
+        raise DavHttpError(400, "Bad Request: Invalid collection path", headers=headers)
+    _check_destination_segments(request)
+
+
+async def _handle_well_known_middleware_request(
+    collection_handler: CollectionHandler,
+    request: web.Request,
+    handler: Handler,
+    segments: tuple[str, ...],
+) -> web.StreamResponse:
+    if request.method == "MKCALENDAR":
+        return await handler(request)
+    if request.method == "MKCOL":
+        try:
+            await collection_handler.reject_well_known_create(
+                request, list(segments), is_calendar=False
+            )
+        except DavHttpError as err:
+            updated = err.with_header("Cache-Control", "no-store")
+            if err.status == 405:
+                updated = updated.with_header("Allow", _ALLOW_WELL_KNOWN)
+            raise updated from err
+    if segments == (".well-known", "caldav") and request.method in (
+        "GET",
+        "HEAD",
+        "OPTIONS",
+        "PROPFIND",
+    ):
+        return await handle_well_known(request)
+    return web.Response(
+        status=405,
+        text="Method Not Allowed",
+        headers={"Allow": _ALLOW_WELL_KNOWN},
+    )
+
+
+def _create_caldav_path_middleware(collection_handler: CollectionHandler) -> Middleware:
+    """Handle `/.well-known/caldav` discovery and validate CalDAV collection segments."""
+
+    @web.middleware
+    async def _caldav_path_middleware(
+        request: web.Request, handler: Handler
+    ) -> web.StreamResponse:
+        if isinstance(request.match_info.http_exception, web.HTTPException):
+            if isinstance(
+                request.match_info.http_exception, web.HTTPMethodNotAllowed
+            ) and request.path in ("/.well-known/caldav", "/.well-known/caldav/"):
+                return web.Response(
+                    status=405,
+                    text="Method Not Allowed",
+                    headers={"Allow": _ALLOW_WELL_KNOWN},
+                )
+            return await handler(request)
+        segments = get_request_segments(request)
+        if not segments or segments[0] == "principals":
+            return await handler(request)
+        if segments[0] == ".well-known":
+            return await _handle_well_known_middleware_request(
+                collection_handler, request, handler, segments
+            )
+        _validate_request_collection_segments(request, segments)
+        return await handler(request)
+
+    return _caldav_path_middleware
+
+
+class CalDavRouter:
+    """Embeddable CalDAV server router composed on top of `WebDavRouter`."""
 
     def __init__(
         self,
@@ -76,30 +167,7 @@ class CalDavRouter:
         default_user: str | None = None,
         owner_href: str | None = None,
     ) -> None:
-        """Initialize router with storage, principal resolution, auth, and size limits.
-
-        Args:
-            store: An implementation of the LocalStore protocol.
-            principal_store: Optional implementation of the PrincipalStore protocol.
-            max_resource_size: Optional maximum calendar object resource size in octets
-                advertised via CALDAV:max-resource-size and enforced on PUT/COPY/MOVE
-                (RFC 4791 §5.2.5, §5.3.2.1). Set to None to disable the limit.
-            max_multiget_hrefs: Optional maximum number of direct href elements (any
-                namespace) accepted in a single calendar-multiget REPORT request. Set to
-                None to disable the limit.
-            max_free_busy_instances: Maximum recurrence instances expanded across
-                resources in a single free-busy-query REPORT before returning 507.
-            client_max_size: Maximum HTTP request body size in octets for aiohttp
-                non-streaming endpoints (PROPFIND/REPORT/PROPPATCH/MKCALENDAR).
-                Pass 0 to disable aiohttp's request body limit.
-            auth: Optional HTTP Basic/Bearer authentication configuration.
-            default_user: Optional user ID assigned to unauthenticated requests for
-                single-user local/dev servers. Mutually exclusive with `auth`.
-            owner_href: Optional principal URL path owning resources that have no
-                explicit ACL (e.g. `"/principals/alice/"`). Defaults to the
-                `default_user` principal when `default_user` is set, or `None`
-                (fail-closed) otherwise.
-        """
+        """Initialize `CalDavRouter` composing `WebDavRouter` with `CalDavPolicy`."""
         if max_resource_size is not None and max_resource_size <= 0:
             raise ValueError(
                 f"max_resource_size must be a positive integer or None, got {max_resource_size!r}"
@@ -124,17 +192,13 @@ class CalDavRouter:
             raise ValueError("Cannot combine auth with default_user")
         if default_user is not None and not default_user.strip():
             raise ValueError("default_user must be a non-empty user ID")
+        if not isinstance(store, WebDavStore):
+            raise TypeError(
+                f"CalDavRouter store must implement WebDavStore, got {type(store).__name__}"
+            )
+
         normalized_owner_href = _normalize_owner_href(owner_href)
         resolved_principal_store = principal_store or InMemoryPrincipalStore()
-        self.ctx = ServerContext(
-            store=store,
-            principal_store=resolved_principal_store,
-            max_resource_size=max_resource_size,
-            max_multiget_hrefs=max_multiget_hrefs,
-            max_free_busy_instances=max_free_busy_instances,
-            owner_href=normalized_owner_href,
-            default_user=default_user,
-        )
         self.store = store
         self.principal_store = resolved_principal_store
         self.max_resource_size = max_resource_size
@@ -144,196 +208,50 @@ class CalDavRouter:
         self.auth = auth
         self.default_user = default_user
         self.owner_href = normalized_owner_href
-        self.propfind_handler = PropfindHandler(self.ctx)
+
+        self.ctx = ServerContext(
+            store=store,
+            principal_store=resolved_principal_store,
+            max_resource_size=max_resource_size,
+            max_multiget_hrefs=max_multiget_hrefs,
+            max_free_busy_instances=max_free_busy_instances,
+            owner_href=normalized_owner_href,
+            default_user=default_user,
+        )
+        self.policy = CalDavPolicy(store, max_resource_size=max_resource_size)
         self.report_handler = ReportHandler(self.ctx)
-        self.resource_handler = ResourceHandler(self.ctx)
-        self.collection_handler = CollectionHandler(self.ctx)
-        self.acl_handler = AclHandler(self.ctx)
-        self.lock_handler = LockHandler(self.ctx)
-        self._method_dispatch_map = {
-            ("DELETE", True): self.collection_handler.handle_delete,
-            ("DELETE", False): self.resource_handler.handle_delete,
-            ("PROPFIND", True): self.propfind_handler.handle_collection,
-            ("PROPFIND", False): self.propfind_handler.handle_resource,
-            ("PROPPATCH", True): self.collection_handler.handle_proppatch,
-            ("PROPPATCH", False): self.resource_handler.handle_proppatch,
-            ("COPY", True): self.collection_handler.handle_copy,
-            ("COPY", False): self.resource_handler.handle_copy,
-            ("MOVE", True): self.collection_handler.handle_move,
-            ("MOVE", False): self.resource_handler.handle_move,
-            ("REPORT", True): self.report_handler.handle_report,
-            ("REPORT", False): self.report_handler.handle_report,
-            ("ACL", True): self.acl_handler.handle_acl,
-            ("ACL", False): self.acl_handler.handle_acl,
-            ("LOCK", True): self.lock_handler.handle_lock,
-            ("LOCK", False): self.lock_handler.handle_lock,
-            ("UNLOCK", True): self.lock_handler.handle_unlock,
-            ("UNLOCK", False): self.lock_handler.handle_unlock,
-        }
+        extensions = build_caldav_extensions(self.ctx, self.report_handler)
 
-    async def _dispatch_reserved(
-        self, request: web.Request, segments: list[str]
-    ) -> web.Response:
-        """Route percent-encoded `/principals` or `/.well-known` paths without fallthrough."""
-        if segments[0] == "principals":
-            handler = {
-                "PROPFIND": self.propfind_handler.handle_root,
-                "REPORT": self.report_handler.handle_report,
-                "ACL": self.acl_handler.handle_acl,
-                "LOCK": self.lock_handler.handle_lock,
-                "UNLOCK": self.lock_handler.handle_unlock,
-            }.get(request.method)
-            if handler is not None:
-                return await handler(request)
-            return web.Response(
-                status=405,
-                text="Method Not Allowed",
-                headers={"Allow": _ALLOW_ROOT_OR_PRINCIPAL},
-            )
-        if segments == [".well-known", "caldav"] and request.method in (
-            "GET",
-            "HEAD",
-            "PROPFIND",
-        ):
-            return await handle_well_known(request)
-        return web.Response(
-            status=405,
-            text="Method Not Allowed",
-            headers={"Allow": _ALLOW_WELL_KNOWN},
+        self.webdav_router = WebDavRouter(
+            store,
+            property_store=store if isinstance(store, PropertyStore) else None,
+            lock_store=store if isinstance(store, LockStore) else None,
+            acl_store=store if isinstance(store, AclStore) else None,
+            sync_store=store if isinstance(store, SyncStore) else None,
+            principal_store=resolved_principal_store,
+            policy=self.policy,
+            extensions=extensions,
+            max_resource_size=max_resource_size,
+            client_max_size=client_max_size,
+            auth=auth,
+            default_user=default_user,
+            owner_href=normalized_owner_href,
+            reserved_prefixes=(".well-known",),
+            allow_root_resources=False,
         )
-
-    async def _classify_target(
-        self, request: web.Request, segments: list[str]
-    ) -> RequestTarget:
-        """Build and attach `RequestTarget` for a validated non-reserved path."""
-        norm_path = f"/{'/'.join(segments)}"
-        has_trailing_slash = request.raw_path.split("?", 1)[0].endswith("/")
-        coll_kind = await self.store.get_collection_kind(CollectionPath(path=norm_path))
-        is_coll = coll_kind is not None or has_trailing_slash or len(segments) == 1
-        coll_segments = segments if is_coll else segments[:-1]
-        if not all(is_valid_collection_segment(seg) for seg in coll_segments):
-            headers = (
-                {"Cache-Control": "no-store"}
-                if request.method in ("COPY", "MOVE")
-                else None
-            )
-            raise DavHttpError(
-                400, "Bad Request: Invalid collection path", headers=headers
-            )
-        target = (
-            RequestTarget(
-                collection_id="/".join(segments),
-                is_collection=True,
-                collection_kind=coll_kind,
-            )
-            if is_coll
-            else RequestTarget(
-                collection_id="/".join(segments[:-1]),
-                resource_id=segments[-1],
-                is_collection=False,
-            )
-        )
-        request[REQUEST_TARGET_KEY] = target
-        return target
-
-    async def _dispatch_get(
-        self, request: web.Request, target: RequestTarget
-    ) -> web.Response:
-        if target.is_collection:
-            await check_privileges(
-                request, self.ctx, [(f"/{target.collection_id}/", _READ_PRIV)]
-            )
-            if target.collection_kind is not None:
-                return web.Response(
-                    status=405,
-                    text="Method Not Allowed",
-                    headers={"Allow": _ALLOW_COLLECTION},
-                )
-            return web.Response(status=404, text="Not Found")
-        return await self.resource_handler.handle_get(request)
-
-    async def _dispatch_put(
-        self, request: web.Request, target: RequestTarget
-    ) -> web.Response:
-        if target.is_collection:
-            await check_privileges(
-                request, self.ctx, [(f"/{target.collection_id}/", _WRITE_CONTENT_PRIV)]
-            )
-            return web.Response(
-                status=405,
-                text="Method Not Allowed",
-                headers={"Allow": _ALLOW_COLLECTION},
-            )
-        return await self.resource_handler.handle_put(request)
-
-    async def _dispatch(self, request: web.Request) -> web.Response:
-        """Classify a non-root request once and dispatch to the matching handler."""
-        segments = list(get_request_segments(request))
-        if not segments:
-            raise DavHttpError(400, "Bad Request: Invalid path")
-        if segments[0] in ("principals", ".well-known"):
-            return await self._dispatch_reserved(request, segments)
-        target = await self._classify_target(request, segments)
-        method = "GET" if request.method == "HEAD" else request.method
-        if method == "GET":
-            return await self._dispatch_get(request, target)
-        if method == "PUT":
-            return await self._dispatch_put(request, target)
-        return await self._method_dispatch_map[(method, target.is_collection)](request)
+        self.collection_handler = CollectionHandler(self.ctx, self.webdav_router.ctx)
 
     def create_app(self) -> web.Application:
-        """Create and configure an aiohttp.web.Application with WebDAV routes.
-
-        Returns:
-            Configured aiohttp.web.Application ready to serve requests or be tested.
-        """
-        middlewares = [create_error_middleware()]
-        if self.auth is not None:
-            middlewares.append(create_auth_middleware(self.auth))
-        elif self.default_user is not None:
-            middlewares.append(create_default_user_middleware(self.default_user))
-        middlewares.append(create_path_validation_middleware())
-        app = web.Application(
-            client_max_size=self.client_max_size, middlewares=middlewares
-        )
-
-        # Discovery & Autodiscovery (RFC 6764 §5, RFC 5397 §3)
-        for path in ("/.well-known/caldav", "/.well-known/caldav/"):
-            app.router.add_get(path, handle_well_known)
-            app.router.add_route("OPTIONS", path, handle_well_known)
-            app.router.add_route("PROPFIND", path, handle_well_known)
-        app.router.add_route("OPTIONS", "/{tail:.*}", handle_options)
-        app.router.add_route(
-            "MKCOL", "/{tail:.*}", self.collection_handler.handle_mkcol
-        )
+        """Create an `aiohttp.web.Application` serving CalDAV via `WebDavRouter`."""
+        app = self.webdav_router.create_app()
+        # Run after WebDavRouter's error, auth, and path-validation middlewares.
+        app.middlewares.append(_create_caldav_path_middleware(self.collection_handler))
         app.router.add_route(
             "MKCALENDAR", "/{tail:.*}", self.collection_handler.handle_mkcalendar
         )
-        for path in ("/", "/principals", "/principals/{tail:.*}"):
-            app.router.add_route("PROPFIND", path, self.propfind_handler.handle_root)
-            app.router.add_route("REPORT", path, self.report_handler.handle_report)
-            app.router.add_route("ACL", path, self.acl_handler.handle_acl)
-            app.router.add_route("LOCK", path, self.lock_handler.handle_lock)
-            app.router.add_route("UNLOCK", path, self.lock_handler.handle_unlock)
-
-        # Collections & resources (exclude raw /principals and /.well-known, including %2F, so
-        # unsupported methods return 405; percent-encoded prefixes are also guarded at dispatch).
-        path_pattern = r"/{path:(?!(?:principals|\.well-known)(?:/|%2[fF]|$)).+}"
-        app.router.add_get(path_pattern, self._dispatch)
-        for method in (
-            "PUT",
-            "DELETE",
-            "PROPFIND",
-            "PROPPATCH",
-            "COPY",
-            "MOVE",
-            "REPORT",
-            "ACL",
-            "LOCK",
-            "UNLOCK",
-        ):
-            app.router.add_route(method, path_pattern, self._dispatch)
-
+        for wk_path in ("/.well-known/caldav", "/.well-known/caldav/"):
+            app.router.add_get(wk_path, handle_well_known)
+            app.router.add_route("PROPFIND", wk_path, handle_well_known)
         return app
 
 
@@ -349,12 +267,7 @@ def create_app(
     default_user: str | None = None,
     owner_href: str | None = None,
 ) -> web.Application:
-    """Instantiate a CalDavRouter aiohttp.web.Application for `store`.
-
-    See `CalDavRouter.__init__` for `max_resource_size`, `max_multiget_hrefs`,
-    `max_free_busy_instances`, `client_max_size`, `auth`, `default_user`, and
-    `owner_href` semantics.
-    """
+    """Instantiate a `CalDavRouter` `aiohttp.web.Application` for `store`."""
     return CalDavRouter(
         store,
         principal_store=principal_store,

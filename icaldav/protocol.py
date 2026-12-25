@@ -13,75 +13,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from enum import StrEnum
 
-from icaldav.webdav.protocol import (
-    DAV as DAV,
-)
-from icaldav.webdav.protocol import (
-    XML_INFOSET_PREFIX as XML_INFOSET_PREFIX,
-)
-from icaldav.webdav.protocol import (
-    XML_NS as XML_NS,
-)
-from icaldav.webdav.protocol import (
-    DavPrivilege as DavPrivilege,
-)
-from icaldav.webdav.protocol import (
-    DavProp as DavProp,
-)
-from icaldav.webdav.protocol import (
-    DavReport as DavReport,
-)
-from icaldav.webdav.protocol import (
-    DavTag as DavTag,
-)
-from icaldav.webdav.protocol import (
-    InfosetCodec as InfosetCodec,
-)
-from icaldav.webdav.protocol import (
-    decode_infoset_hrefs as decode_infoset_hrefs,
-)
-from icaldav.webdav.protocol import (
-    decode_plain_text_property_value as decode_plain_text_property_value,
-)
-from icaldav.webdav.protocol import (
-    decode_wire_path_segments as decode_wire_path_segments,
-)
-from icaldav.webdav.protocol import (
-    encode_href_path as encode_href_path,
-)
-from icaldav.webdav.protocol import (
-    encode_wire_href as encode_wire_href,
-)
-from icaldav.webdav.protocol import (
-    format_etag as format_etag,
-)
-from icaldav.webdav.protocol import (
-    format_http_date as format_http_date,
-)
-from icaldav.webdav.protocol import (
-    format_rfc3339 as format_rfc3339,
-)
-from icaldav.webdav.protocol import (
-    is_infoset_value as is_infoset_value,
-)
-from icaldav.webdav.protocol import (
-    is_valid_path_segment as is_valid_path_segment,
-)
-from icaldav.webdav.protocol import (
-    qname as qname,
-)
-from icaldav.webdav.protocol import (
-    register_infoset_codec as register_infoset_codec,
-)
-from icaldav.webdav.protocol import (
-    strip_infoset_prefix as strip_infoset_prefix,
-)
-from icaldav.webdav.protocol import (
-    strip_ns as strip_ns,
-)
-from icaldav.webdav.protocol import (
-    unquote_etag as unquote_etag,
-)
+from icaldav.webdav.protocol import is_infoset_value
 
 CALDAV = "urn:ietf:params:xml:ns:caldav"
 CALSERVER = "http://calendarserver.org/ns/"

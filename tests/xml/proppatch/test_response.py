@@ -4,9 +4,9 @@ import xml.etree.ElementTree as ET
 
 import pytest
 
-from icaldav.store.types import PropertyTag
-from icaldav.xml.namespaces import DAV, qname
-from icaldav.xml.proppatch import (
+from icaldav.webdav.store.types import PropertyTag
+from icaldav.webdav.xml.namespaces import DAV, qname
+from icaldav.webdav.xml.proppatch import (
     build_proppatch_response_xml,
     parse_proppatch_response,
 )
