@@ -1,80 +1,189 @@
 #!/usr/bin/env python3
-"""AST-based architecture linter enforcing layer isolation rules in icaldav."""
+"""AST-based architecture linter enforcing layer isolation and structural ratchets in icaldav."""
 
 import ast
 import sys
 from pathlib import Path
 
-# Known legacy violations to track progress during architecture refactoring
-KNOWN_LEGACY_XML_HANDLERS = set()
+# Known legacy violations tracked for burn-down; any NEW violation fails the check.
+KNOWN_LEGACY_XML_HANDLERS: set[str] = set()
+
+KNOWN_LEGACY_ENGINE_XML_IMPORTS: dict[str, set[str]] = {
+    "icaldav/engine/acl.py": {"icaldav.xml.namespaces"},
+    "icaldav/engine/models.py": {"icaldav.xml.codec"},
+    "icaldav/engine/properties.py": {
+        "icaldav.xml.codec",
+        "icaldav.xml.namespaces",
+        "icaldav.xml.propfind",
+        "icaldav.xml.proppatch",
+    },
+    "icaldav/engine/proppatch.py": {
+        "icaldav.xml.codec",
+        "icaldav.xml.namespaces",
+        "icaldav.xml.proppatch",
+    },
+    "icaldav/engine/reports.py": {
+        "icaldav.xml.codec",
+        "icaldav.xml.namespaces",
+    },
+}
+
+KNOWN_LEGACY_RESPONSE_UNIONS: set[str] = {
+    "icaldav/server/auth.py:_authenticate_header",
+    "icaldav/server/handlers/report.py:_check_report_target",
+}
+
+MAX_MODULE_LINES = 650
+
+# Existing modules above MAX_MODULE_LINES are frozen at their current line count
+# so new features extract cohesive submodules rather than growing monoliths.
+KNOWN_LARGE_MODULES: dict[str, int] = {
+    "icaldav/client/client.py": 1225,
+    "icaldav/engine/calendar_data.py": 1164,
+    "icaldav/engine/filter.py": 1439,
+    "icaldav/engine/properties.py": 1568,
+    "icaldav/server/handlers/collection.py": 928,
+    "icaldav/server/handlers/report.py": 878,
+    "icaldav/store/sqlite.py": 1816,
+    "icaldav/store/types.py": 744,
+    "icaldav/xml/propfind.py": 686,
+    "icaldav/xml/report.py": 1147,
+}
+
+
+def _iter_imported_modules(tree: ast.AST) -> list[tuple[int, str]]:
+    """Return (lineno, module_name) pairs for all Import and ImportFrom nodes."""
+    imports: list[tuple[int, str]] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                imports.append((node.lineno, alias.name))
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            imports.append((node.lineno, node.module))
+    return imports
+
+
+def _matches_forbidden(module_name: str, prefixes: tuple[str, ...]) -> bool:
+    """Return True if module_name equals or is a submodule of any prefix."""
+    return any(
+        module_name == prefix or module_name.startswith(f"{prefix}.")
+        for prefix in prefixes
+    )
 
 
 def check_handler_xml_imports(repo_root: Path) -> tuple[list[str], list[str]]:
-    """Check that server handlers do not directly import xml.etree."""
+    """Check that server handlers do not directly import xml or defusedxml."""
     new_violations: list[str] = []
     legacy_warnings: list[str] = []
     handlers_dir = repo_root / "icaldav" / "server" / "handlers"
     if not handlers_dir.exists():
         return new_violations, legacy_warnings
 
-    for py_file in handlers_dir.glob("*.py"):
+    forbidden = ("xml", "defusedxml")
+    for py_file in sorted(handlers_dir.glob("*.py")):
         rel_path = str(py_file.relative_to(repo_root))
-        with py_file.open("r", encoding="utf-8") as f:
-            tree = ast.parse(f.read(), filename=str(py_file))
+        tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
+        for lineno, mod in _iter_imported_modules(tree):
+            if _matches_forbidden(mod, forbidden):
+                msg = f"{rel_path}:{lineno}: Handlers MUST NOT import '{mod}' directly. Use decoders/encoders."
+                if rel_path in KNOWN_LEGACY_XML_HANDLERS:
+                    legacy_warnings.append(msg)
+                else:
+                    new_violations.append(msg)
 
-        has_xml_import = False
-        lineno = 1
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Import):
-                for alias in node.names:
-                    if alias.name.startswith("xml.etree"):
-                        has_xml_import = True
-                        lineno = node.lineno
-            elif (
-                isinstance(node, ast.ImportFrom)
-                and node.module
-                and node.module.startswith("xml.etree")
-            ):
-                has_xml_import = True
-                lineno = node.lineno
+    return new_violations, legacy_warnings
 
-        if has_xml_import:
-            msg = f"{rel_path}:{lineno}: Handlers MUST NOT import 'xml.etree' directly. Use decoders/encoders."
-            if rel_path in KNOWN_LEGACY_XML_HANDLERS:
-                legacy_warnings.append(msg)
-            else:
-                new_violations.append(msg)
+
+def check_engine_layer_isolation(repo_root: Path) -> tuple[list[str], list[str]]:
+    """Check that engine modules do not import HTTP, XML, or server modules."""
+    new_violations: list[str] = []
+    legacy_warnings: list[str] = []
+    engine_dir = repo_root / "icaldav" / "engine"
+    if not engine_dir.exists():
+        return new_violations, legacy_warnings
+
+    forbidden = ("aiohttp", "xml", "defusedxml", "icaldav.xml", "icaldav.server")
+    for py_file in sorted(engine_dir.glob("*.py")):
+        rel_path = str(py_file.relative_to(repo_root))
+        allowed_legacy = KNOWN_LEGACY_ENGINE_XML_IMPORTS.get(rel_path, set())
+        tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
+        for lineno, mod in _iter_imported_modules(tree):
+            if _matches_forbidden(mod, forbidden):
+                msg = f"{rel_path}:{lineno}: Engine modules MUST NOT import '{mod}'."
+                if mod in allowed_legacy:
+                    legacy_warnings.append(msg)
+                else:
+                    new_violations.append(msg)
 
     return new_violations, legacy_warnings
 
 
 def check_store_layer_isolation(repo_root: Path) -> list[str]:
-    """Check that storage implementations do not import web frameworks or XML modules."""
+    """Check that storage implementations do not import web, XML, or server modules."""
     violations: list[str] = []
     store_dir = repo_root / "icaldav" / "store"
     if not store_dir.exists():
         return violations
 
-    forbidden = {"aiohttp", "xml.etree"}
+    forbidden = ("aiohttp", "xml", "defusedxml", "icaldav.xml", "icaldav.server")
+    for py_file in sorted(store_dir.glob("*.py")):
+        rel_path = py_file.relative_to(repo_root)
+        tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
+        for lineno, mod in _iter_imported_modules(tree):
+            if _matches_forbidden(mod, forbidden):
+                violations.append(
+                    f"{rel_path}:{lineno}: Store implementations MUST NOT import '{mod}'."
+                )
+    return violations
 
-    for py_file in store_dir.glob("*.py"):
-        with py_file.open("r", encoding="utf-8") as f:
-            tree = ast.parse(f.read(), filename=str(py_file))
 
+def check_server_response_unions(repo_root: Path) -> tuple[list[str], list[str]]:
+    """Check that server helpers raise DavHttpError instead of returning Result | web.Response."""
+    new_violations: list[str] = []
+    legacy_warnings: list[str] = []
+    server_dir = repo_root / "icaldav" / "server"
+    if not server_dir.exists():
+        return new_violations, legacy_warnings
+
+    for py_file in sorted(server_dir.rglob("*.py")):
+        rel_path = str(py_file.relative_to(repo_root))
+        tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
         for node in ast.walk(tree):
-            if isinstance(node, ast.Import):
-                for alias in node.names:
-                    mod = alias.name.split(".")[0]
-                    if mod in forbidden:
-                        violations.append(
-                            f"{py_file.relative_to(repo_root)}:{node.lineno}: Store implementations MUST NOT import '{alias.name}'."
-                        )
-            elif isinstance(node, ast.ImportFrom) and node.module:
-                mod = node.module.split(".")[0]
-                if mod in forbidden:
-                    violations.append(
-                        f"{py_file.relative_to(repo_root)}:{node.lineno}: Store implementations MUST NOT import from '{node.module}'."
+            if (
+                isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+                and node.returns
+            ):
+                ret = ast.unparse(node.returns)
+                if "Response" in ret and "|" in ret:
+                    key = f"{rel_path}:{node.name}"
+                    msg = (
+                        f"{rel_path}:{node.lineno}: '{node.name}' returns '{ret}'. "
+                        "Raise DavHttpError instead of returning a web.Response union."
                     )
+                    if key in KNOWN_LEGACY_RESPONSE_UNIONS:
+                        legacy_warnings.append(msg)
+                    else:
+                        new_violations.append(msg)
+
+    return new_violations, legacy_warnings
+
+
+def check_module_size_ratchet(repo_root: Path) -> list[str]:
+    """Enforce MAX_MODULE_LINES on new/small modules and prevent monoliths from growing."""
+    violations: list[str] = []
+    pkg_dir = repo_root / "icaldav"
+    if not pkg_dir.exists():
+        return violations
+
+    for py_file in sorted(pkg_dir.rglob("*.py")):
+        rel_path = str(py_file.relative_to(repo_root))
+        line_count = len(py_file.read_text(encoding="utf-8").splitlines())
+        limit = KNOWN_LARGE_MODULES.get(rel_path, MAX_MODULE_LINES)
+        if line_count > limit:
+            violations.append(
+                f"{rel_path}: {line_count} lines exceeds limit of {limit}. "
+                "Extract a cohesive helper or submodule instead of growing this file."
+            )
     return violations
 
 
@@ -105,8 +214,7 @@ def check_spec_clean_room_isolation(repo_root: Path) -> list[str]:
 
     for py_file in clean_room_files:
         rel_path = py_file.relative_to(repo_root)
-        with py_file.open("r", encoding="utf-8") as f:
-            tree = ast.parse(f.read(), filename=str(py_file))
+        tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
 
         for node in ast.walk(tree):
             if isinstance(node, ast.Import):
@@ -139,23 +247,34 @@ def main() -> int:
     repo_root = Path(__file__).resolve().parent.parent
 
     store_violations = check_store_layer_isolation(repo_root)
-    new_handler_violations, legacy_warnings = check_handler_xml_imports(repo_root)
+    new_handler_violations, handler_legacy = check_handler_xml_imports(repo_root)
+    new_engine_violations, engine_legacy = check_engine_layer_isolation(repo_root)
+    new_union_violations, union_legacy = check_server_response_unions(repo_root)
+    size_violations = check_module_size_ratchet(repo_root)
     spec_violations = check_spec_clean_room_isolation(repo_root)
 
-    all_fatal = store_violations + new_handler_violations + spec_violations
+    all_legacy = handler_legacy + engine_legacy + union_legacy
+    all_fatal = (
+        store_violations
+        + new_handler_violations
+        + new_engine_violations
+        + new_union_violations
+        + size_violations
+        + spec_violations
+    )
 
     print("==========================================================================")
     print("           Architecture Layer Isolation Report                            ")
     print("==========================================================================")
 
-    if legacy_warnings:
+    if all_legacy:
         print(
-            f"Tracking {len(legacy_warnings)} legacy handler XML import(s) pending refactoring:"
+            f"Tracking {len(all_legacy)} legacy architecture item(s) pending refactoring:"
         )
-        for w in legacy_warnings:
+        for w in all_legacy:
             print(f"  [LEGACY WARNING] {w}")
     else:
-        print("  [SUCCESS] 0 legacy handler XML imports remain!")
+        print("  [SUCCESS] 0 legacy architecture items remain!")
 
     if all_fatal:
         print("\nFATAL ARCHITECTURE VIOLATIONS ENCOUNTERED:")
