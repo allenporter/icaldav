@@ -28,10 +28,12 @@ from datetime import UTC, date, datetime, timedelta, tzinfo
 from enum import StrEnum
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from ical.alarm import Alarm, Related
 from ical.calendar import Calendar
 from ical.component import ComponentModel
 from ical.event import Event
 from ical.exceptions import CalendarError
+from ical.freebusy import FreeBusy
 from ical.journal import Journal
 
 # TODO(allenporter/ical#994): Remove low-level ParsedComponent/ParsedProperty
@@ -41,13 +43,17 @@ from ical.parsing.property import ParsedProperty, ParsedPropertyParameter
 from ical.timeline import generic_timeline
 from ical.timezone import IcsTimezoneInfo, Timezone
 from ical.todo import Todo
+from ical.types.period import Period
 from ical.types.recur import RecurrenceId
 
 _MIN_DT = datetime(1, 1, 1, tzinfo=UTC)
 _MAX_DT = datetime(9999, 12, 31, 23, 59, 59, tzinfo=UTC)
 MAX_EXPANSION_RANGE = timedelta(days=366 * 5)
 """Maximum explicit `[start, end)` span allowed for recurrence expansion."""
-_TIME_RANGE_COMPONENTS = frozenset({"VEVENT", "VTODO", "VJOURNAL"})
+MAX_ALARM_INSTANCES = 50_000
+"""Maximum recurrence instances inspected while evaluating a single VALARM time-range."""
+# Direct VCALENDAR children with component-level time-range tables; VALARM is nested under VEVENT/VTODO.
+_TIME_RANGE_COMPONENTS = frozenset({"VEVENT", "VTODO", "VJOURNAL", "VFREEBUSY"})
 _TIME_RANGE_VALID_COMPONENTS = frozenset(
     {"VEVENT", "VTODO", "VJOURNAL", "VFREEBUSY", "VALARM"}
 )
@@ -226,8 +232,8 @@ class CompFilter:
     time_range: TimeRange | None = None
     """Optional time range constraint for this component (RFC 4791 §9.9).
 
-    When set, the component must have a time boundary (DTSTART/DTEND or DTSTART/DURATION)
-    that overlaps this range. Only meaningful for time-based components (VEVENT, VTODO, VJOURNAL, VFREEBUSY).
+    When set, the component must overlap this range per the RFC 4791 §9.9 rules
+    for VEVENT, VTODO, VJOURNAL, VFREEBUSY, or VALARM.
     """
 
     prop_filters: list[PropFilter] = field(default_factory=list)
@@ -808,6 +814,283 @@ def _matches_vtodo_time_range(
     )
 
 
+def _to_micros(delta: timedelta) -> int:
+    """Convert a timedelta to exact integer microseconds."""
+    return (delta.days * 86_400 + delta.seconds) * 1_000_000 + delta.microseconds
+
+
+_MAX_DT_US = _to_micros(_MAX_DT - _MIN_DT)
+
+
+def _freebusy_period_overlaps(
+    period: Period,
+    start_dt: datetime,
+    end_dt: datetime,
+    default_tz: tzinfo,
+) -> bool:
+    """Return True if a single FREEBUSY period strictly overlaps `[start_dt, end_dt)`."""
+    try:
+        p_start = to_utc(period.start, default_tz)
+    except OverflowError:
+        return False
+    if end_dt <= p_start:
+        return False
+    if period.end is not None:
+        try:
+            return start_dt < to_utc(period.end, default_tz)
+        except OverflowError:
+            return False
+    # Compare in integer microseconds so durations past year 9999 never overflow.
+    return period.duration is not None and _to_micros(start_dt - p_start) < _to_micros(
+        period.duration
+    )
+
+
+def _freebusy_overlaps(
+    fb: FreeBusy,
+    start_dt: datetime,
+    end_dt: datetime,
+    default_tz: tzinfo,
+) -> bool:
+    """Evaluate RFC 4791 §9.9 time-range overlap for a single VFREEBUSY component."""
+    if fb.dtstart is not None and fb.dtend is not None:
+        try:
+            fb_start = to_utc(fb.dtstart, default_tz)
+            fb_end = to_utc(fb.dtend, default_tz)
+        except OverflowError:
+            return False
+        # DURATION is ignored per RFC 4791 §9.9, and DTSTART/DTEND take precedence over FREEBUSY.
+        return start_dt <= fb_end and end_dt > fb_start
+    return any(
+        _freebusy_period_overlaps(period, start_dt, end_dt, default_tz)
+        for period in fb.freebusy
+    )
+
+
+def _alarm_repeat_params(alarm: Alarm) -> tuple[int, int]:
+    """Return `(repeat_count, step_micros)` for positive RFC 5545 §3.6.6 alarm repeats."""
+    if (
+        not alarm.repeat
+        or alarm.repeat <= 0
+        or alarm.duration is None
+        or alarm.duration <= timedelta(0)
+    ):
+        return 0, 0
+    return alarm.repeat, _to_micros(alarm.duration)
+
+
+def _trigger_overlaps(
+    anchor_utc: datetime,
+    trigger_us: int,
+    repeat: int,
+    step_us: int,
+    start_dt: datetime,
+    end_dt: datetime,
+) -> bool:
+    """Return True if any `anchor_utc + trigger_us + k * step_us` (0 <= k <= repeat) lies in `[start_dt, end_dt)`."""
+    lo = _to_micros(start_dt - anchor_utc) - trigger_us
+    hi = _to_micros(end_dt - anchor_utc) - trigger_us
+    if repeat == 0:
+        return lo <= 0 < hi
+    k_min = max(0, (lo + step_us - 1) // step_us)
+    return k_min <= repeat and k_min * step_us < hi
+
+
+def _todo_end_anchor_utc(todo: Todo, default_tz: tzinfo) -> datetime | None:
+    """Return the UTC end anchor for a VTODO (DUE or DTSTART + DURATION), or None."""
+    if todo.due is None and (todo.dtstart is None or todo.duration is None):
+        return None
+    end = todo.end
+    return None if end is None else to_utc(end, default_tz)
+
+
+def _alarm_anchor_utc(
+    item: Event | Todo, alarm: Alarm, default_tz: tzinfo
+) -> datetime | None:
+    """Return the UTC anchor datetime for a relative VALARM trigger, or None if undefined."""
+    try:
+        if alarm.trigger_related == Related.END:
+            if isinstance(item, Event):
+                return None if item.dtstart is None else to_utc(item.end, default_tz)
+            return _todo_end_anchor_utc(item, default_tz)
+        return None if item.dtstart is None else to_utc(item.dtstart, default_tz)
+    except OverflowError:
+        return None
+
+
+def _alarm_search_window(
+    start_dt: datetime,
+    end_dt: datetime,
+    trigger_us: int,
+    repeat: int,
+    step_us: int,
+) -> tuple[datetime, datetime] | None:
+    """Compute the clamped UTC recurrence search window for a relative VALARM, or None if empty."""
+    max_offset_us = trigger_us + repeat * step_us
+    start_us = _to_micros(start_dt - _MIN_DT)
+    end_us = _to_micros(end_dt - _MIN_DT)
+    # Clamp both ends to [0, _MAX_DT_US]; ±1s pad captures zero-duration boundary instances.
+    search_start_us = max(0, min(_MAX_DT_US, start_us - max_offset_us - 1_000_000))
+    search_end_us = max(0, min(_MAX_DT_US, end_us - trigger_us + 1_000_000))
+    if search_start_us >= search_end_us:
+        return None
+    return (
+        _MIN_DT + timedelta(microseconds=search_start_us),
+        _MIN_DT + timedelta(microseconds=search_end_us),
+    )
+
+
+def _alarm_has_no_end_anchor(item: Event | Todo, alarm: Alarm) -> bool:
+    """Return True when a recurring Todo RELATED=END alarm cannot resolve an end anchor."""
+    return (
+        isinstance(item, Todo)
+        and alarm.trigger_related == Related.END
+        and item.due is None
+        and item.duration is None
+        and not any(isinstance(r, Period) for r in item.rdate)
+    )
+
+
+def _recurring_alarm_overlaps[ItemT: (Event, Todo)](
+    item: ItemT,
+    parent_items: Sequence[ItemT],
+    alarm: Alarm,
+    trigger_us: int,
+    repeat: int,
+    step_us: int,
+    start_dt: datetime,
+    end_dt: datetime,
+    default_tz: tzinfo,
+) -> bool:
+    """Expand a recurring VEVENT/VTODO master (excluding overrides) for a relative VALARM."""
+    if _alarm_has_no_end_anchor(item, alarm):
+        return False
+    window = _alarm_search_window(start_dt, end_dt, trigger_us, repeat, step_us)
+    if window is None:
+        return False
+    search_start, search_end = window
+    scoped = _with_override_exdates(item, parent_items, default_tz)
+    for count, inst in enumerate(
+        generic_timeline([scoped], default_tz).overlapping(search_start, search_end),
+        start=1,
+    ):
+        if count > MAX_ALARM_INSTANCES:
+            raise ExpansionLimitError(
+                f"Alarm recurrence expansion exceeds limit of {MAX_ALARM_INSTANCES} instances"
+            )
+        anchor_utc = _alarm_anchor_utc(inst, alarm, default_tz)
+        if anchor_utc is not None and _trigger_overlaps(
+            anchor_utc, trigger_us, repeat, step_us, start_dt, end_dt
+        ):
+            return True
+    return False
+
+
+def _alarm_overlaps[ItemT: (Event, Todo)](
+    parent_items: Sequence[ItemT],
+    parent_idx: int,
+    alarm: Alarm,
+    start_dt: datetime,
+    end_dt: datetime,
+    default_tz: tzinfo,
+) -> bool:
+    """Evaluate RFC 4791 §9.9 time-range overlap for one VALARM on `parent_items[parent_idx]`."""
+    repeat, step_us = _alarm_repeat_params(alarm)
+    if isinstance(alarm.trigger, datetime):
+        try:
+            trigger_dt = to_utc(alarm.trigger, default_tz)
+        except OverflowError:
+            return False
+        return _trigger_overlaps(trigger_dt, 0, repeat, step_us, start_dt, end_dt)
+
+    item = parent_items[parent_idx]
+    trigger_us = _to_micros(alarm.trigger)
+    if item.dtstart is not None and (item.rrule is not None or bool(item.rdate)):
+        return _recurring_alarm_overlaps(
+            item,
+            parent_items,
+            alarm,
+            trigger_us,
+            repeat,
+            step_us,
+            start_dt,
+            end_dt,
+            default_tz,
+        )
+    anchor_utc = _alarm_anchor_utc(item, alarm, default_tz)
+    return anchor_utc is not None and _trigger_overlaps(
+        anchor_utc, trigger_us, repeat, step_us, start_dt, end_dt
+    )
+
+
+def _eval_parent_alarms[ItemT: (Event, Todo)](
+    parent_items: Sequence[ItemT],
+    parent_idx: int,
+    alarms: Sequence[Alarm],
+    expected_count: int,
+    candidate_idx: int | None,
+    start_dt: datetime,
+    end_dt: datetime,
+    default_tz: tzinfo,
+) -> bool:
+    """Evaluate VALARM time-range overlap across all alarms or strictly `alarms[candidate_idx]`."""
+    if len(alarms) != expected_count:
+        return False
+    if candidate_idx is None:
+        return any(
+            _alarm_overlaps(
+                parent_items, parent_idx, alarm, start_dt, end_dt, default_tz
+            )
+            for alarm in alarms
+        )
+    return _alarm_overlaps(
+        parent_items, parent_idx, alarms[candidate_idx], start_dt, end_dt, default_tz
+    )
+
+
+def _matches_valarm_time_range(
+    ctx: _EvalContext,
+    parent_comp: tuple[str, int, int] | None,
+    expected_count: int,
+    candidate_idx: int | None,
+    start_dt: datetime,
+    end_dt: datetime,
+) -> bool:
+    """Evaluate a VALARM comp-filter time-range against its enclosing VEVENT or VTODO."""
+    if parent_comp is None:
+        return False
+    calendar = ctx.calendar()
+    if calendar is None:
+        return False
+    parent_name, parent_idx, parent_expected_count = parent_comp
+    try:
+        if parent_name == "VEVENT" and len(calendar.events) == parent_expected_count:
+            return _eval_parent_alarms(
+                calendar.events,
+                parent_idx,
+                calendar.events[parent_idx].alarm,
+                expected_count,
+                candidate_idx,
+                start_dt,
+                end_dt,
+                ctx.default_tz,
+            )
+        if parent_name == "VTODO" and len(calendar.todos) == parent_expected_count:
+            return _eval_parent_alarms(
+                calendar.todos,
+                parent_idx,
+                calendar.todos[parent_idx].alarms,
+                expected_count,
+                candidate_idx,
+                start_dt,
+                end_dt,
+                ctx.default_tz,
+            )
+    except CalendarError:
+        return False
+    return False
+
+
 def _matches_comp_time_range(
     calendar: Calendar,
     target: str,
@@ -833,6 +1116,11 @@ def _matches_comp_time_range(
                 for j in generic_timeline(dated_j, default_tz).overlapping(
                     start_dt, end_dt
                 )
+            )
+        if target == "VFREEBUSY":
+            return bool(calendar.freebusy) and any(
+                _freebusy_overlaps(fb, start_dt, end_dt, default_tz)
+                for fb in calendar.freebusy
             )
     except CalendarError:
         return False
@@ -874,7 +1162,7 @@ def _with_override_exdates[ItemT: (Event, Todo, Journal)](
             continue
         try:
             # to_value returns only date/datetime (stripping RANGE, which is illegal on EXDATE).
-            # Full RANGE=THISANDFUTURE series splitting is deferred until ical is bumped past 14.4.0.
+            # Full RANGE=THISANDFUTURE series splitting is not yet wired to ical's merge_and_expand_items.
             rid_val = RecurrenceId.to_value(sib.recurrence_id)
         except ValueError:
             continue
@@ -963,48 +1251,39 @@ def _matches_single_comp_time_range(
             return len(calendar.journal) == expected_count and _journal_item_overlaps(
                 calendar.journal, candidate_idx, start_dt, end_dt, default_tz
             )
+        if target == "VFREEBUSY":
+            return len(calendar.freebusy) == expected_count and _freebusy_overlaps(
+                calendar.freebusy[candidate_idx], start_dt, end_dt, default_tz
+            )
     except CalendarError:
         return False
     return False
 
 
-def _matches_comp_candidate(
+def _matches_child_time_range(
     parent: ParsedComponent,
-    candidate: ParsedComponent,
-    candidate_idx: int,
-    expected_count: int,
+    target: str,
     comp_filter: CompFilter,
     ctx: _EvalContext,
     *,
+    parent_comp: tuple[str, int, int] | None,
+    expected_count: int,
+    candidate_idx: int | None,
     single_match: bool,
 ) -> bool:
-    """Evaluate a CompFilter's prop/sub-comp/time-range criteria on a single candidate."""
-    if not all(
-        _matches_prop_filter(
-            candidate,
-            pf,
-            ctx,
-            parent=parent,
-            candidate_idx=candidate_idx,
-            expected_count=expected_count,
+    """Evaluate a child CompFilter's time-range across VALARM or direct VCALENDAR children."""
+    assert comp_filter.time_range is not None
+    start_dt, end_dt = ctx.comp_ranges[comp_filter.time_range]
+    if target == "VALARM":
+        return _matches_valarm_time_range(
+            ctx, parent_comp, expected_count, candidate_idx, start_dt, end_dt
         )
-        for pf in comp_filter.prop_filters
-    ):
-        return False
-    if not all(
-        _matches_comp_node(candidate, sub, ctx) for sub in comp_filter.comp_filters
-    ):
-        return False
-    if comp_filter.time_range is None:
-        return True
-    target = comp_filter.name.upper()
     if parent is not ctx.root_comp or target not in _TIME_RANGE_COMPONENTS:
         return False
     calendar = ctx.calendar()
     if calendar is None:
         return False
-    start_dt, end_dt = ctx.comp_ranges[comp_filter.time_range]
-    if single_match:
+    if single_match or candidate_idx is None:
         return _matches_comp_time_range(
             calendar, target, start_dt, end_dt, ctx.default_tz
         )
@@ -1019,10 +1298,61 @@ def _matches_comp_candidate(
     )
 
 
+def _matches_comp_candidate(
+    parent: ParsedComponent,
+    candidate: ParsedComponent,
+    candidate_idx: int,
+    expected_count: int,
+    comp_filter: CompFilter,
+    ctx: _EvalContext,
+    *,
+    single_match: bool,
+    parent_comp: tuple[str, int, int] | None = None,
+) -> bool:
+    """Evaluate a CompFilter's prop/sub-comp/time-range criteria on a single candidate."""
+    if not all(
+        _matches_prop_filter(
+            candidate,
+            pf,
+            ctx,
+            parent=parent,
+            candidate_idx=candidate_idx,
+            expected_count=expected_count,
+        )
+        for pf in comp_filter.prop_filters
+    ):
+        return False
+    target = comp_filter.name.upper()
+    child_parent_comp = (
+        (target, candidate_idx, expected_count)
+        if parent is ctx.root_comp and target in {"VEVENT", "VTODO"}
+        else None
+    )
+    if not all(
+        _matches_comp_node(candidate, sub, ctx, parent_comp=child_parent_comp)
+        for sub in comp_filter.comp_filters
+    ):
+        return False
+    if comp_filter.time_range is None:
+        return True
+    return _matches_child_time_range(
+        parent,
+        target,
+        comp_filter,
+        ctx,
+        parent_comp=parent_comp,
+        expected_count=expected_count,
+        candidate_idx=candidate_idx,
+        single_match=single_match,
+    )
+
+
 def _matches_comp_node(
     parent: ParsedComponent,
     comp_filter: CompFilter,
     ctx: _EvalContext,
+    *,
+    parent_comp: tuple[str, int, int] | None = None,
 ) -> bool:
     """Evaluate a child CompFilter against the direct sub-components of `parent`."""
     target = comp_filter.name.upper()
@@ -1034,14 +1364,15 @@ def _matches_comp_node(
 
     has_child_criteria = bool(comp_filter.prop_filters or comp_filter.comp_filters)
     if comp_filter.time_range is not None and not has_child_criteria:
-        if parent is not ctx.root_comp or target not in _TIME_RANGE_COMPONENTS:
-            return False
-        calendar = ctx.calendar()
-        if calendar is None:
-            return False
-        start_dt, end_dt = ctx.comp_ranges[comp_filter.time_range]
-        return _matches_comp_time_range(
-            calendar, target, start_dt, end_dt, ctx.default_tz
+        return _matches_child_time_range(
+            parent,
+            target,
+            comp_filter,
+            ctx,
+            parent_comp=parent_comp,
+            expected_count=len(matching),
+            candidate_idx=None,
+            single_match=True,
         )
 
     single_match = len(matching) == 1
@@ -1054,6 +1385,7 @@ def _matches_comp_node(
             comp_filter,
             ctx,
             single_match=single_match,
+            parent_comp=parent_comp,
         )
         for idx, candidate in enumerate(matching)
     )

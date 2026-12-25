@@ -3001,3 +3001,245 @@ async def test_i_query_010_unmapped_targets_and_acl_roles(
     )
     assert bob_acl_only.status == 403
     assert ET.fromstring(bob_acl_only.body).find("{DAV:}need-privileges") is not None
+
+
+async def test_i_query_004_vfreebusy_time_range_semantics(
+    bridge: CalDavWireBridge,
+) -> None:
+    """I-QUERY-004: VFREEBUSY time-range obeys DTSTART/DTEND precedence and FREEBUSY fallback (RFC 4791 §9.9)."""
+    mkcal_body = (
+        b'<?xml version="1.0" encoding="utf-8"?>'
+        b'<C:mkcalendar xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">'
+        b"<D:set><D:prop><C:supported-calendar-component-set>"
+        b'<C:comp name="VFREEBUSY"/>'
+        b"</C:supported-calendar-component-set></D:prop></D:set>"
+        b"</C:mkcalendar>"
+    )
+    assert (
+        await bridge.request(
+            "MKCALENDAR",
+            "/fb/",
+            headers={"Content-Type": "application/xml"},
+            body=mkcal_body,
+        )
+    ).status == 201
+    fb_row1 = (
+        b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Spec//EN\r\n"
+        b"BEGIN:VFREEBUSY\r\nUID:fb-r1\r\nDTSTAMP:20260701T000000Z\r\n"
+        b"DTSTART:20260715T100000Z\r\nDTEND:20260715T110000Z\r\n"
+        b"FREEBUSY:20260715T150000Z/20260715T160000Z\r\n"
+        b"END:VFREEBUSY\r\nEND:VCALENDAR\r\n"
+    )
+    fb_row2 = (
+        b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Spec//EN\r\n"
+        b"BEGIN:VFREEBUSY\r\nUID:fb-r2\r\nDTSTAMP:20260701T000000Z\r\n"
+        b"DTSTART:20260715T080000Z\r\nDURATION:PT2H\r\n"
+        b"FREEBUSY;FBTYPE=FREE:20260715T150000Z/PT30M\r\n"
+        b"FREEBUSY;FBTYPE=BUSY-TENTATIVE:20260715T180000Z/PT15M\r\n"
+        b"END:VFREEBUSY\r\nEND:VCALENDAR\r\n"
+    )
+    fb_row3 = (
+        b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Spec//EN\r\n"
+        b"BEGIN:VFREEBUSY\r\nUID:fb-r3\r\nDTSTAMP:20260701T000000Z\r\n"
+        b"END:VFREEBUSY\r\nEND:VCALENDAR\r\n"
+    )
+    for href, body in (
+        ("/fb/r1.ics", fb_row1),
+        ("/fb/r2.ics", fb_row2),
+        ("/fb/r3.ics", fb_row3),
+    ):
+        assert (
+            await bridge.request("PUT", href, headers=ICS_HEADERS, body=body)
+        ).status == 201
+
+    for range_xml, expected_hrefs in (
+        (
+            '<C:time-range start="20260715T110000Z" end="20260715T120000Z"/>',
+            ["/fb/r1.ics"],
+        ),
+        (
+            '<C:time-range start="20260715T083000Z" end="20260715T090000Z"/>',
+            [],
+        ),
+        (
+            '<C:time-range start="20260715T151500Z" end="20260715T152000Z"/>',
+            ["/fb/r2.ics"],
+        ),
+        (
+            '<C:time-range start="20260715T153000Z" end="20260715T160000Z"/>',
+            [],
+        ),
+        (
+            '<C:time-range start="20260715T180500Z" end="20260715T181000Z"/>',
+            ["/fb/r2.ics"],
+        ),
+        ('<C:time-range start="20260715T152000Z"/>', ["/fb/r2.ics"]),
+    ):
+        rep = await bridge.request(
+            "REPORT",
+            "/fb/",
+            headers={"Depth": "1", "Content-Type": "application/xml"},
+            body=_build_calendar_query_body(
+                '<C:comp-filter name="VCALENDAR">'
+                f'<C:comp-filter name="VFREEBUSY">{range_xml}</C:comp-filter>'
+                "</C:comp-filter>"
+            ),
+        )
+        assert (
+            evaluate_raw(
+                "query_calendar_time_range_semantics",
+                policy=ICALDAV_SERVER_POLICY,
+                operation={"kind": "valid_range", "expected_hrefs": expected_hrefs},
+                response={
+                    "status": rep.status,
+                    "matched_hrefs": _extract_matched_hrefs(rep.body)
+                    if rep.status == 207
+                    else [],
+                },
+            )
+            == []
+        )
+
+
+async def test_i_query_004_valarm_time_range_semantics(
+    bridge: CalDavWireBridge,
+) -> None:
+    """I-QUERY-004: VALARM time-range matches relative, repeating, recurring, override, absolute, and TZ-aware alarms (RFC 4791 §9.9)."""
+    assert (await bridge.request("MKCALENDAR", "/alarms/")).status == 201
+    ev_rec = (
+        b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Spec//EN\r\n"
+        b"BEGIN:VEVENT\r\nUID:a-rec\r\n"
+        b"DTSTART:20260701T100000Z\r\nDTEND:20260701T110000Z\r\n"
+        b"RRULE:FREQ=DAILY;COUNT=5\r\n"
+        b"BEGIN:VALARM\r\nACTION:AUDIO\r\nTRIGGER:-PT15M\r\nEND:VALARM\r\n"
+        b"END:VEVENT\r\n"
+        b"BEGIN:VEVENT\r\nUID:a-rec\r\n"
+        b"RECURRENCE-ID:20260703T100000Z\r\n"
+        b"DTSTART:20260703T150000Z\r\nDTEND:20260703T160000Z\r\n"
+        b"BEGIN:VALARM\r\nACTION:AUDIO\r\nTRIGGER:-PT15M\r\nEND:VALARM\r\n"
+        b"END:VEVENT\r\nEND:VCALENDAR\r\n"
+    )
+    ev_repeat = (
+        b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Spec//EN\r\n"
+        b"BEGIN:VEVENT\r\nUID:a-rep\r\n"
+        b"DTSTART:20260715T100000Z\r\nDTEND:20260715T110000Z\r\n"
+        b"BEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER:-PT15M\r\n"
+        b"REPEAT:2\r\nDURATION:PT5M\r\nDESCRIPTION:R\r\nEND:VALARM\r\n"
+        b"BEGIN:VALARM\r\nACTION:AUDIO\r\nTRIGGER:-PT60M\r\nEND:VALARM\r\n"
+        b"END:VEVENT\r\nEND:VCALENDAR\r\n"
+    )
+    ev_date = (
+        b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Spec//EN\r\n"
+        b"BEGIN:VEVENT\r\nUID:a-date\r\n"
+        b"DTSTART;VALUE=DATE:20260715\r\n"
+        b"BEGIN:VALARM\r\nACTION:AUDIO\r\nTRIGGER:-PT1H\r\nEND:VALARM\r\n"
+        b"END:VEVENT\r\nEND:VCALENDAR\r\n"
+    )
+    todo_end = (
+        b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Spec//EN\r\n"
+        b"BEGIN:VTODO\r\nUID:a-todo\r\n"
+        b"DUE:20260715T120000Z\r\n"
+        b"BEGIN:VALARM\r\nACTION:AUDIO\r\nTRIGGER;RELATED=END:-PT30M\r\nEND:VALARM\r\n"
+        b"BEGIN:VALARM\r\nACTION:AUDIO\r\nTRIGGER;VALUE=DATE-TIME:20260716T080000Z\r\nEND:VALARM\r\n"
+        b"END:VTODO\r\nEND:VCALENDAR\r\n"
+    )
+    for href, body in (
+        ("/alarms/rec.ics", ev_rec),
+        ("/alarms/rep.ics", ev_repeat),
+        ("/alarms/date.ics", ev_date),
+        ("/alarms/todo.ics", todo_end),
+    ):
+        assert (
+            await bridge.request("PUT", href, headers=ICS_HEADERS, body=body)
+        ).status == 201
+
+    ny_tz_xml = f"<C:timezone>{_I_QUERY_007_NY_VTZ}</C:timezone>"
+    for comp_name, valarm_inner, extra_xml, expected_hrefs in (
+        (
+            "VEVENT",
+            '<C:time-range start="20260704T094000Z" end="20260704T095000Z"/>',
+            "",
+            ["/alarms/rec.ics"],
+        ),
+        (
+            "VEVENT",
+            '<C:time-range start="20260703T094000Z" end="20260703T095000Z"/>',
+            "",
+            [],
+        ),
+        (
+            "VEVENT",
+            '<C:time-range start="20260703T144000Z" end="20260703T145000Z"/>',
+            "",
+            ["/alarms/rec.ics"],
+        ),
+        (
+            "VEVENT",
+            '<C:time-range start="20260715T095500Z" end="20260715T095600Z"/>',
+            "",
+            ["/alarms/rep.ics"],
+        ),
+        (
+            "VEVENT",
+            '<C:time-range start="20260715T095100Z" end="20260715T095500Z"/>',
+            "",
+            [],
+        ),
+        (
+            "VEVENT",
+            '<C:time-range start="20260715T100000Z" end="20260715T110000Z"/>',
+            "",
+            [],
+        ),
+        (
+            "VEVENT",
+            '<C:time-range start="20260715T094500Z" end="20260715T094600Z"/>'
+            '<C:prop-filter name="ACTION"><C:text-match>AUDIO</C:text-match></C:prop-filter>',
+            "",
+            [],
+        ),
+        (
+            "VEVENT",
+            '<C:time-range start="20260715T030000Z" end="20260715T030100Z"/>',
+            ny_tz_xml,
+            ["/alarms/date.ics"],
+        ),
+        (
+            "VTODO",
+            '<C:time-range start="20260715T113000Z" end="20260715T113100Z"/>',
+            "",
+            ["/alarms/todo.ics"],
+        ),
+        (
+            "VTODO",
+            '<C:time-range start="20260716T080000Z" end="20260716T080100Z"/>',
+            "",
+            ["/alarms/todo.ics"],
+        ),
+    ):
+        filter_xml = (
+            '<C:comp-filter name="VCALENDAR">'
+            f'<C:comp-filter name="{comp_name}">'
+            f'<C:comp-filter name="VALARM">{valarm_inner}</C:comp-filter>'
+            "</C:comp-filter></C:comp-filter>"
+        )
+        rep = await bridge.request(
+            "REPORT",
+            "/alarms/",
+            headers={"Depth": "1", "Content-Type": "application/xml"},
+            body=_build_tz_query_body(filter_xml, extra_xml),
+        )
+        assert (
+            evaluate_raw(
+                "query_calendar_time_range_semantics",
+                policy=ICALDAV_SERVER_POLICY,
+                operation={"kind": "valid_range", "expected_hrefs": expected_hrefs},
+                response={
+                    "status": rep.status,
+                    "matched_hrefs": _extract_matched_hrefs(rep.body)
+                    if rep.status == 207
+                    else [],
+                },
+            )
+            == []
+        )

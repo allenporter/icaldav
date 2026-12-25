@@ -38,9 +38,37 @@
       "line_start": 2026,
       "line_end": 2027,
       "quote": "(CALDAV:valid-filter): The CALDAV:filter XML element (see Section 9.7) specified in the REPORT request MUST be valid."
+    },
+    {
+      "rfc": 4791,
+      "section": "9.9",
+      "line_start": 5173,
+      "line_end": 5184,
+      "quote": "A VFREEBUSY component overlaps a given time range if the condition for the corresponding component state specified in the table below is satisfied.  The conditions depend on the presence in the VFREEBUSY component of the DTSTART and DTEND properties, and any FREEBUSY properties in the absence of DTSTART and DTEND.  Any DURATION property is ignored, as it has a special meaning when used in a VFREEBUSY component.\n\nWhen only FREEBUSY properties are used, each period in each FREEBUSY property is compared against the time range, irrespective of the type of free busy information (free, busy, busy-tentative, busy-unavailable) represented by the property."
+    },
+    {
+      "rfc": 4791,
+      "section": "9.9",
+      "line_start": 5194,
+      "line_end": 5199,
+      "quote": "| Y | * | (start <= DTEND) AND (end > DTSTART)         |\n+---+---+----------------------------------------------+\n| N | Y | (start <  freebusy-period-end) AND           |\n|   |   | (end   >  freebusy-period-start)             |\n+---+---+----------------------------------------------+\n| N | N | FALSE                                        |"
+    },
+    {
+      "rfc": 4791,
+      "section": "9.9",
+      "line_start": 5202,
+      "line_end": 5205,
+      "quote": "A VALARM component is said to overlap a given time range if the following condition holds:\n\n(start <= trigger-time) AND (end > trigger-time)"
+    },
+    {
+      "rfc": 4791,
+      "section": "9.9",
+      "line_start": 5215,
+      "line_end": 5217,
+      "quote": "A VALARM component can be defined such that it triggers repeatedly. Such a VALARM component is said to overlap a given time range if at least one of its triggers overlaps the time range."
     }
   ],
-  "statement": "A CALDAV:calendar-query REPORT with a valid UTC CALDAV:time-range MUST return the exact set of matching VEVENT, VTODO, and VJOURNAL resources per the RFC 4791 §9.9 overlap tables (including open-ended ranges and VTODO DUE/COMPLETED/CREATED rules), and MUST reject invalid time-range elements (missing both start and end, end <= start, or non-UTC values) with 400 Bad Request or 403/409 with <DAV:error><CALDAV:valid-filter/></DAV:error>.",
+  "statement": "A CALDAV:calendar-query REPORT with a valid UTC CALDAV:time-range MUST return the exact set of matching VEVENT, VTODO, VJOURNAL, VFREEBUSY, and VALARM resources per the RFC 4791 §9.9 overlap tables (including open-ended ranges, VTODO DUE/COMPLETED/CREATED rules, VFREEBUSY DTSTART/DTEND precedence and FREEBUSY period fallback ignoring DURATION and FBTYPE, and VALARM single/repeating trigger times), and MUST reject invalid time-range elements (missing both start and end, end <= start, or non-UTC values) with 400 Bad Request or 403/409 with <DAV:error><CALDAV:valid-filter/></DAV:error>.",
   "rationale": "Exact time-range overlap semantics and rejection of malformed ranges prevent silent data loss or bogus matches in calendar views.",
   "check": "query_calendar_time_range_semantics",
   "positive_examples": [

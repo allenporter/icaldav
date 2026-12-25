@@ -1880,3 +1880,647 @@ def test_validate_comp_filter_allows_time_range_on_rfc4791_props(
             ],
         )
     )
+
+
+@pytest.mark.parametrize(
+    ("props", "start", "end", "expected"),
+    [
+        # Row 1: DTSTART + DTEND -> (start <= DTEND) AND (end > DTSTART)
+        (
+            "DTSTART:20260715T100000Z\r\nDTEND:20260715T110000Z",
+            "20260715T110000Z",
+            "20260715T120000Z",
+            True,
+        ),
+        (
+            "DTSTART:20260715T100000Z\r\nDTEND:20260715T110000Z",
+            "20260715T110001Z",
+            "20260715T120000Z",
+            False,
+        ),
+        (
+            "DTSTART:20260715T100000Z\r\nDTEND:20260715T110000Z",
+            "20260715T090000Z",
+            "20260715T100000Z",
+            False,
+        ),
+        (
+            "DTSTART:20260715T100000Z\r\nDTEND:20260715T110000Z",
+            "20260715T090000Z",
+            "20260715T100001Z",
+            True,
+        ),
+        # Row 1 precedence over FREEBUSY and DURATION ignored
+        (
+            "DTSTART:20260715T100000Z\r\nDTEND:20260715T110000Z\r\n"
+            "FREEBUSY:20260715T150000Z/20260715T160000Z",
+            "20260715T150000Z",
+            "20260715T160000Z",
+            False,
+        ),
+        (
+            "DTSTART:20260715T100000Z\r\nDTEND:20260715T110000Z\r\nDURATION:PT5H",
+            "20260715T120000Z",
+            "20260715T130000Z",
+            False,
+        ),
+        # Row 2: FREEBUSY only -> (start < period-end) AND (end > period-start)
+        (
+            "FREEBUSY:20260715T100000Z/20260715T110000Z",
+            "20260715T110000Z",
+            "20260715T120000Z",
+            False,
+        ),
+        (
+            "FREEBUSY:20260715T100000Z/20260715T110000Z",
+            "20260715T105959Z",
+            "20260715T120000Z",
+            True,
+        ),
+        (
+            "FREEBUSY:20260715T100000Z/20260715T110000Z",
+            "20260715T090000Z",
+            "20260715T100000Z",
+            False,
+        ),
+        (
+            "FREEBUSY:20260715T100000Z/20260715T110000Z",
+            "20260715T090000Z",
+            "20260715T100001Z",
+            True,
+        ),
+        # Row 2: DTSTART + DURATION (no DTEND) falls back to FREEBUSY; all FBTYPEs and period durations match
+        (
+            "DTSTART:20260715T080000Z\r\nDURATION:PT2H\r\n"
+            "FREEBUSY;FBTYPE=FREE:20260715T140000Z/PT30M",
+            "20260715T141500Z",
+            "20260715T142000Z",
+            True,
+        ),
+        (
+            "FREEBUSY;FBTYPE=BUSY-UNAVAILABLE:20260715T100000Z/20260715T110000Z,"
+            "20260715T140000Z/PT30M",
+            "20260715T140000Z",
+            "20260715T141000Z",
+            True,
+        ),
+        (
+            "FREEBUSY;FBTYPE=BUSY-TENTATIVE:20260715T100000Z/20260715T110000Z",
+            "20260715T103000Z",
+            "20260715T104500Z",
+            True,
+        ),
+        # Row 2: duration overflowing past year 9999 matches without OverflowError
+        (
+            "FREEBUSY:99991231T230000Z/P10D",
+            "99991231T233000Z",
+            "99991231T235959Z",
+            True,
+        ),
+        # Row 3: neither DTSTART+DTEND nor FREEBUSY -> FALSE
+        ("", "20260701T000000Z", "20260801T000000Z", False),
+        (
+            "DTSTART:20260715T100000Z\r\nDURATION:PT2H",
+            "20260715T100000Z",
+            "20260715T110000Z",
+            False,
+        ),
+    ],
+    ids=[
+        "row1-start-eq-dtend-hit",
+        "row1-start-after-dtend-miss",
+        "row1-end-eq-dtstart-miss",
+        "row1-end-after-dtstart-hit",
+        "row1-precedence-over-freebusy",
+        "row1-duration-ignored",
+        "row2-start-eq-period-end-miss",
+        "row2-start-before-period-end-hit",
+        "row2-end-eq-period-start-miss",
+        "row2-end-after-period-start-hit",
+        "row2-start-duration-falls-back-to-fbtype-free",
+        "row2-multi-period-busy-unavailable",
+        "row2-busy-tentative",
+        "row2-year-9999-duration-no-overflow",
+        "row3-empty-false",
+        "row3-start-duration-only-false",
+    ],
+)
+def test_vfreebusy_time_range_rfc4791_table(
+    props: str, start: str, end: str, expected: bool
+) -> None:
+    """RFC 4791 §9.9: all 3 rows and boundary rules of the VFREEBUSY overlap table."""
+    prop_block = f"{props}\r\n" if props else ""
+    ics = (
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n"
+        f"BEGIN:VFREEBUSY\r\nUID:fb-row\r\nDTSTAMP:20260701T000000Z\r\n{prop_block}"
+        "END:VFREEBUSY\r\nEND:VCALENDAR"
+    )
+    f = CompFilter(
+        name="VCALENDAR",
+        comp_filters=[
+            CompFilter(name="VFREEBUSY", time_range=TimeRange(start=start, end=end))
+        ],
+    )
+    assert matches_comp_filter(ics, f) is expected
+
+
+def test_vfreebusy_open_ended_and_multi_component_no_split_brain() -> None:
+    """VFREEBUSY supports open-ended ranges and scopes prop-filter and time-range to the same component."""
+    ics = (
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n"
+        "BEGIN:VFREEBUSY\r\nUID:fb-july\r\nDTSTAMP:20260701T000000Z\r\n"
+        "DTSTART:20260715T100000Z\r\nDTEND:20260715T110000Z\r\n"
+        "END:VFREEBUSY\r\n"
+        "BEGIN:VFREEBUSY\r\nUID:fb-aug\r\nDTSTAMP:20260701T000000Z\r\n"
+        "DTSTART:20260815T100000Z\r\nDTEND:20260815T110000Z\r\n"
+        "END:VFREEBUSY\r\nEND:VCALENDAR"
+    )
+    split = CompFilter(
+        name="VCALENDAR",
+        comp_filters=[
+            CompFilter(
+                name="VFREEBUSY",
+                time_range=TimeRange(start="20260701T000000Z", end="20260801T000000Z"),
+                prop_filters=[
+                    PropFilter(name="UID", text_match=TextMatch(text="fb-aug"))
+                ],
+            )
+        ],
+    )
+    same = CompFilter(
+        name="VCALENDAR",
+        comp_filters=[
+            CompFilter(
+                name="VFREEBUSY",
+                time_range=TimeRange(start="20260801T000000Z"),
+                prop_filters=[
+                    PropFilter(name="UID", text_match=TextMatch(text="fb-aug"))
+                ],
+            )
+        ],
+    )
+    open_end = CompFilter(
+        name="VCALENDAR",
+        comp_filters=[
+            CompFilter(
+                name="VFREEBUSY",
+                time_range=TimeRange(end="20260715T100001Z"),
+            )
+        ],
+    )
+    assert matches_comp_filter(ics, split) is False
+    assert matches_comp_filter(ics, same) is True
+    assert matches_comp_filter(ics, open_end) is True
+
+
+@pytest.mark.parametrize(
+    ("comp_name", "parent_props", "alarm_props", "start", "end", "expected"),
+    [
+        # Relative START on VEVENT: exact inclusive start / exclusive end
+        (
+            "VEVENT",
+            "DTSTART:20260715T100000Z\r\nDTEND:20260715T110000Z",
+            "TRIGGER:-PT15M",
+            "20260715T094500Z",
+            "20260715T094501Z",
+            True,
+        ),
+        (
+            "VEVENT",
+            "DTSTART:20260715T100000Z\r\nDTEND:20260715T110000Z",
+            "TRIGGER:-PT15M",
+            "20260715T094400Z",
+            "20260715T094500Z",
+            False,
+        ),
+        # Relative END on VEVENT (DTEND, DURATION, 0s DATE-TIME)
+        (
+            "VEVENT",
+            "DTSTART:20260715T100000Z\r\nDTEND:20260715T110000Z",
+            "TRIGGER;RELATED=END:PT10M",
+            "20260715T111000Z",
+            "20260715T111100Z",
+            True,
+        ),
+        (
+            "VEVENT",
+            "DTSTART:20260715T100000Z\r\nDURATION:PT2H",
+            "TRIGGER;RELATED=END:-PT15M",
+            "20260715T114500Z",
+            "20260715T114600Z",
+            True,
+        ),
+        (
+            "VEVENT",
+            "DTSTART:20260715T100000Z",
+            "TRIGGER;RELATED=END:PT0S",
+            "20260715T100000Z",
+            "20260715T100001Z",
+            True,
+        ),
+        # Relative END on VTODO (DUE, DTSTART+DURATION, missing end)
+        (
+            "VTODO",
+            "DUE:20260715T120000Z",
+            "TRIGGER;RELATED=END:-PT30M",
+            "20260715T113000Z",
+            "20260715T113100Z",
+            True,
+        ),
+        (
+            "VTODO",
+            "DTSTART:20260715T100000Z\r\nDURATION:PT2H",
+            "TRIGGER;RELATED=END:-PT15M",
+            "20260715T114500Z",
+            "20260715T114600Z",
+            True,
+        ),
+        (
+            "VTODO",
+            "DTSTART:20260715T100000Z",
+            "TRIGGER;RELATED=END:-PT15M",
+            "20260715T090000Z",
+            "20260715T120000Z",
+            False,
+        ),
+        # Undated VTODO: relative START misses, absolute DATE-TIME matches
+        (
+            "VTODO",
+            "",
+            "TRIGGER:-PT15M",
+            "20260701T000000Z",
+            "20260801T000000Z",
+            False,
+        ),
+        (
+            "VTODO",
+            "",
+            "TRIGGER;VALUE=DATE-TIME:20260715T080000Z",
+            "20260715T080000Z",
+            "20260715T080001Z",
+            True,
+        ),
+        # Repeating VALARM (trigger 0=09:45, 1=09:50, 2=09:55)
+        (
+            "VEVENT",
+            "DTSTART:20260715T100000Z\r\nDTEND:20260715T110000Z",
+            "TRIGGER:-PT15M\r\nREPEAT:2\r\nDURATION:PT5M",
+            "20260715T095500Z",
+            "20260715T095501Z",
+            True,
+        ),
+        (
+            "VEVENT",
+            "DTSTART:20260715T100000Z\r\nDTEND:20260715T110000Z",
+            "TRIGGER:-PT15M\r\nREPEAT:2\r\nDURATION:PT5M",
+            "20260715T095100Z",
+            "20260715T095500Z",
+            False,
+        ),
+        (
+            "VEVENT",
+            "DTSTART:20260715T100000Z\r\nDTEND:20260715T110000Z",
+            "TRIGGER:-PT15M\r\nREPEAT:2\r\nDURATION:PT5M",
+            "20260715T100000Z",
+            "20260715T100500Z",
+            False,
+        ),
+        # Zero, negative DURATION, and negative REPEAT ignore repeats (initial trigger only)
+        (
+            "VEVENT",
+            "DTSTART:20260715T100000Z\r\nDTEND:20260715T110000Z",
+            "TRIGGER:-PT15M\r\nREPEAT:2\r\nDURATION:-PT5M",
+            "20260715T094000Z",
+            "20260715T094100Z",
+            False,
+        ),
+        (
+            "VEVENT",
+            "DTSTART:20260715T100000Z\r\nDTEND:20260715T110000Z",
+            "TRIGGER:-PT15M\r\nREPEAT:2\r\nDURATION:PT0S",
+            "20260715T094500Z",
+            "20260715T094501Z",
+            True,
+        ),
+        (
+            "VEVENT",
+            "DTSTART:20260715T100000Z\r\nDTEND:20260715T110000Z",
+            "TRIGGER:-PT15M\r\nREPEAT:-1\r\nDURATION:PT5M",
+            "20260715T094500Z",
+            "20260715T094501Z",
+            True,
+        ),
+        # Extreme trigger/boundary offsets never raise OverflowError
+        (
+            "VEVENT",
+            "DTSTART:20260715T100000Z\r\nDTEND:20260715T110000Z\r\nRRULE:FREQ=DAILY;COUNT=2",
+            "TRIGGER:-P4000000D",
+            "20260715T000000Z",
+            "20260716T000000Z",
+            False,
+        ),
+        (
+            "VEVENT",
+            "DTSTART:20260715T100000Z\r\nDTEND:20260715T110000Z\r\nRRULE:FREQ=DAILY;COUNT=2",
+            "TRIGGER:P4000000D",
+            "20260715T000000Z",
+            "20260716T000000Z",
+            False,
+        ),
+        (
+            "VEVENT",
+            "DTSTART:00010101T000000Z\r\nDTEND:00010101T010000Z",
+            "TRIGGER:-PT15M",
+            "00010101T000000Z",
+            "00010101T010000Z",
+            False,
+        ),
+        (
+            "VEVENT",
+            "DTSTART:99991231T230000Z\r\nDURATION:PT1H",
+            "TRIGGER:P10D",
+            "20260715T000000Z",
+            "20260716T000000Z",
+            False,
+        ),
+    ],
+    ids=[
+        "vevent-rel-start-hit",
+        "vevent-rel-start-end-eq-miss",
+        "vevent-rel-end-dtend-hit",
+        "vevent-rel-end-duration-hit",
+        "vevent-rel-end-zero-dur-hit",
+        "vtodo-rel-end-due-hit",
+        "vtodo-rel-end-duration-hit",
+        "vtodo-rel-end-no-end-miss",
+        "vtodo-undated-rel-miss",
+        "vtodo-undated-abs-hit",
+        "repeat-last-hit",
+        "repeat-gap-miss",
+        "repeat-after-last-miss",
+        "repeat-negative-duration-ignored",
+        "repeat-zero-duration-initial-hit",
+        "repeat-negative-count-initial-hit",
+        "overflow-huge-negative-trigger",
+        "overflow-huge-positive-trigger",
+        "overflow-year-0001-minus-15m",
+        "overflow-year-9999-plus-10d",
+    ],
+)
+def test_valarm_time_range_rfc4791(
+    comp_name: str,
+    parent_props: str,
+    alarm_props: str,
+    start: str,
+    end: str,
+    expected: bool,
+) -> None:
+    """RFC 4791 §9.9: VALARM single, relative, absolute, repeating, and boundary trigger evaluation."""
+    parent_block = f"{parent_props}\r\n" if parent_props else ""
+    ics = (
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n"
+        f"BEGIN:{comp_name}\r\nUID:alarm-1\r\n{parent_block}"
+        f"BEGIN:VALARM\r\nACTION:AUDIO\r\n{alarm_props}\r\nEND:VALARM\r\n"
+        f"END:{comp_name}\r\nEND:VCALENDAR"
+    )
+    f = CompFilter(
+        name="VCALENDAR",
+        comp_filters=[
+            CompFilter(
+                name=comp_name,
+                comp_filters=[
+                    CompFilter(
+                        name="VALARM", time_range=TimeRange(start=start, end=end)
+                    )
+                ],
+            )
+        ],
+    )
+    assert matches_comp_filter(ics, f) is expected
+
+
+def _valarm_filter(
+    comp_name: str,
+    start: str | None = None,
+    end: str | None = None,
+    *,
+    prop_filters: list[PropFilter] | None = None,
+) -> CompFilter:
+    return CompFilter(
+        name="VCALENDAR",
+        comp_filters=[
+            CompFilter(
+                name=comp_name,
+                comp_filters=[
+                    CompFilter(
+                        name="VALARM",
+                        time_range=TimeRange(start=start, end=end),
+                        prop_filters=prop_filters or [],
+                    )
+                ],
+            )
+        ],
+    )
+
+
+def test_valarm_recurring_vevent_vtodo_and_override() -> None:
+    """Recurring VEVENT/VTODO VALARMs expand outside the event window and honor RECURRENCE-ID overrides."""
+    rec_event = (
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n"
+        "BEGIN:VEVENT\r\nUID:rec-a\r\n"
+        "DTSTART:20260701T100000Z\r\nDTEND:20260701T110000Z\r\n"
+        "RRULE:FREQ=DAILY;COUNT=5\r\n"
+        "BEGIN:VALARM\r\nACTION:AUDIO\r\nTRIGGER:-PT15M\r\nEND:VALARM\r\n"
+        "END:VEVENT\r\n"
+        "BEGIN:VEVENT\r\nUID:rec-a\r\n"
+        "RECURRENCE-ID:20260703T100000Z\r\n"
+        "DTSTART:20260703T150000Z\r\nDTEND:20260703T160000Z\r\n"
+        "BEGIN:VALARM\r\nACTION:AUDIO\r\nTRIGGER:-PT15M\r\nEND:VALARM\r\n"
+        "END:VEVENT\r\nEND:VCALENDAR"
+    )
+    # Trigger window [09:40Z, 09:50Z) is strictly before the July 4 event [10:00Z, 11:00Z).
+    assert (
+        matches_comp_filter(
+            rec_event,
+            _valarm_filter("VEVENT", "20260704T094000Z", "20260704T095000Z"),
+        )
+        is True
+    )
+    # July 3 10:00Z was overridden to 15:00Z, so 09:45Z MUST NOT fire and 14:45Z MUST fire.
+    assert (
+        matches_comp_filter(
+            rec_event,
+            _valarm_filter("VEVENT", "20260703T094000Z", "20260703T095000Z"),
+        )
+        is False
+    )
+    assert (
+        matches_comp_filter(
+            rec_event,
+            _valarm_filter("VEVENT", "20260703T144000Z", "20260703T145000Z"),
+        )
+        is True
+    )
+
+    rec_todo = (
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n"
+        "BEGIN:VTODO\r\nUID:rec-t\r\n"
+        "DTSTART:20260701T100000Z\r\nDUE:20260701T120000Z\r\n"
+        "RRULE:FREQ=DAILY;COUNT=4\r\n"
+        "BEGIN:VALARM\r\nACTION:AUDIO\r\nTRIGGER;RELATED=END:-PT30M\r\nEND:VALARM\r\n"
+        "END:VTODO\r\nEND:VCALENDAR"
+    )
+    assert (
+        matches_comp_filter(
+            rec_todo,
+            _valarm_filter("VTODO", "20260703T113000Z", "20260703T113100Z"),
+        )
+        is True
+    )
+
+
+def test_valarm_date_default_tz_and_vtodo_dst_duration() -> None:
+    """VALARM anchors respect default_tz for VALUE=DATE and elapsed duration across DST fall-back."""
+    ny_tz = ZoneInfo("America/New_York")
+    # 2026-07-15 00:00 EDT == 04:00Z -> -PT1H == 03:00Z
+    date_ics = (
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n"
+        "BEGIN:VEVENT\r\nUID:date-a\r\nDTSTART;VALUE=DATE:20260715\r\n"
+        "BEGIN:VALARM\r\nACTION:AUDIO\r\nTRIGGER:-PT1H\r\nEND:VALARM\r\n"
+        "END:VEVENT\r\nEND:VCALENDAR"
+    )
+    assert (
+        matches_comp_filter(
+            date_ics,
+            _valarm_filter("VEVENT", "20260715T030000Z", "20260715T030100Z"),
+            default_tz=ny_tz,
+        )
+        is True
+    )
+
+    # 2026-11-01 00:30 EDT (04:30Z) + PT2H elapsed == 06:30Z (01:30 EST, not 07:30Z)
+    dst_todo = (
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n"
+        "BEGIN:VTODO\r\nUID:dst-t\r\n"
+        "DTSTART;TZID=America/New_York:20261101T003000\r\nDURATION:PT2H\r\n"
+        "BEGIN:VALARM\r\nACTION:AUDIO\r\nTRIGGER;RELATED=END:PT0S\r\nEND:VALARM\r\n"
+        "END:VTODO\r\nEND:VCALENDAR"
+    )
+    assert (
+        matches_comp_filter(
+            dst_todo,
+            _valarm_filter("VTODO", "20261101T063000Z", "20261101T063100Z"),
+            default_tz=ny_tz,
+        )
+        is True
+    )
+    assert (
+        matches_comp_filter(
+            dst_todo,
+            _valarm_filter("VTODO", "20261101T073000Z", "20261101T073100Z"),
+            default_tz=ny_tz,
+        )
+        is False
+    )
+
+
+def test_valarm_multi_alarm_no_split_brain() -> None:
+    """VALARM prop-filter and time-range bind to the same alarm instance."""
+    ics = (
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n"
+        "BEGIN:VEVENT\r\nUID:multi-a\r\n"
+        "DTSTART:20260715T100000Z\r\nDTEND:20260715T110000Z\r\n"
+        "BEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER:-PT15M\r\nDESCRIPTION:D\r\nEND:VALARM\r\n"
+        "BEGIN:VALARM\r\nACTION:AUDIO\r\nTRIGGER:-PT60M\r\nEND:VALARM\r\n"
+        "END:VEVENT\r\nEND:VCALENDAR"
+    )
+    audio = [PropFilter(name="ACTION", text_match=TextMatch(text="AUDIO"))]
+    assert (
+        matches_comp_filter(
+            ics,
+            _valarm_filter(
+                "VEVENT", "20260715T094500Z", "20260715T094600Z", prop_filters=audio
+            ),
+        )
+        is False
+    )
+    assert (
+        matches_comp_filter(
+            ics,
+            _valarm_filter(
+                "VEVENT", "20260715T090000Z", "20260715T090100Z", prop_filters=audio
+            ),
+        )
+        is True
+    )
+
+
+@pytest.mark.parametrize(
+    ("ics", "filter_tree"),
+    [
+        (
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n"
+            "BEGIN:VALARM\r\nACTION:AUDIO\r\nTRIGGER;VALUE=DATE-TIME:20260715T090000Z\r\nEND:VALARM\r\n"
+            "END:VCALENDAR",
+            CompFilter(
+                name="VCALENDAR",
+                comp_filters=[
+                    CompFilter(
+                        name="VALARM",
+                        time_range=TimeRange(
+                            start="20260715T090000Z", end="20260715T090100Z"
+                        ),
+                    )
+                ],
+            ),
+        ),
+        (
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n"
+            "BEGIN:VJOURNAL\r\nUID:j-a\r\nDTSTART:20260715T100000Z\r\n"
+            "BEGIN:VALARM\r\nACTION:AUDIO\r\nTRIGGER;VALUE=DATE-TIME:20260715T090000Z\r\nEND:VALARM\r\n"
+            "END:VJOURNAL\r\nEND:VCALENDAR",
+            _valarm_filter("VJOURNAL", "20260715T090000Z", "20260715T090100Z"),
+        ),
+    ],
+    ids=["under-vcalendar", "under-vjournal"],
+)
+def test_valarm_misplaced_parent_returns_false(
+    ics: str, filter_tree: CompFilter
+) -> None:
+    """VALARM time-range filters under components other than VEVENT/VTODO return False."""
+    assert matches_comp_filter(ics, filter_tree) is False
+
+
+def test_valarm_unanchored_recurring_todo_returns_false() -> None:
+    """Unanchored recurring VTODO RELATED=END returns False promptly on open-ended queries."""
+    unanchored_todo = (
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n"
+        "BEGIN:VTODO\r\nUID:unanchored\r\n"
+        "DTSTART:20260701T100000Z\r\nRRULE:FREQ=DAILY\r\n"
+        "BEGIN:VALARM\r\nACTION:AUDIO\r\nTRIGGER;RELATED=END:PT0S\r\nEND:VALARM\r\n"
+        "END:VTODO\r\nEND:VCALENDAR"
+    )
+    assert (
+        matches_comp_filter(
+            unanchored_todo, _valarm_filter("VTODO", start="20260715T000000Z")
+        )
+        is False
+    )
+
+
+def test_valarm_expansion_limit_guard_raises() -> None:
+    """Runaway alarm repeat expansion raises ExpansionLimitError at MAX_ALARM_INSTANCES."""
+    runaway_repeat = (
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n"
+        "BEGIN:VEVENT\r\nUID:dos-alarm\r\n"
+        "DTSTART:20260101T000000Z\r\nDURATION:PT1M\r\n"
+        "RRULE:FREQ=MINUTELY\r\n"
+        "BEGIN:VALARM\r\nACTION:AUDIO\r\nTRIGGER:PT0S\r\n"
+        "REPEAT:100000\r\nDURATION:P365D\r\nEND:VALARM\r\n"
+        "END:VEVENT\r\nEND:VCALENDAR"
+    )
+    with pytest.raises(ExpansionLimitError):
+        matches_comp_filter(
+            runaway_repeat,
+            _valarm_filter("VEVENT", "20260715T000000Z", "20260715T000100Z"),
+        )
