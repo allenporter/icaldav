@@ -166,7 +166,7 @@ def test_registered_rfc_invariants_have_live_tests(
     """Every in-scope RFC invariant has live tests and no production_grade xfails."""
     if _is_filtered_run(request.config):
         pytest.skip(
-            "Filtered test run (-k/-m/--deselect/nodeid): run tests/spec/ or ./script/test to verify live invariant collection."
+            reason="Filtered test run (-k/-m/--deselect/nodeid): run tests/spec/ or ./script/test to verify live invariant collection."
         )
 
     scope = load_registered_rfc_scope(RFC_STATUS_INDEX, REPO_ROOT)
@@ -184,7 +184,7 @@ def test_registered_rfc_invariants_have_live_tests(
     missing_files = [name for name in required_files if name not in collected_files]
     if missing_files:
         pytest.skip(
-            f"Partial test run missing {', '.join(missing_files)}: "
+            reason=f"Partial test run missing {', '.join(missing_files)}: "
             "run tests/spec/ or ./script/test to verify live invariant collection."
         )
 
