@@ -172,7 +172,7 @@ def test_spec_pct_and_details_exclude_partial_and_handle_zero_implemented(
     assert rows["RFC 6578"][7] == "0/0"
     assert rows["RFC 6578"][8] == "N/A"
     assert (
-        "(1/2 implemented REQs backed by specs, 1/1 spec invariants linked)"
+        "(1/2 implemented REQs backed by specs, 0/1 with Diff/PBT, 1/1 spec invariants linked)"
         in res.stdout
     )
     assert "Unbacked implemented/production_grade requirements (1):" in res.stdout
@@ -674,7 +674,7 @@ def test_planned_rfcs_rendered_without_affecting_coverage(tmp_path: Path) -> Non
     assert "RFC 8620" in res.stdout
     assert "ical: jCal codec" in res.stdout
     assert (
-        "(1/1 implemented REQs backed by specs, 1/1 spec invariants linked)"
+        "(1/1 implemented REQs backed by specs, 0/1 with Diff/PBT, 1/1 spec invariants linked)"
         in res.stdout
     )
 

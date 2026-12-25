@@ -27,6 +27,7 @@ Before grading Phase 3 a `2`, verify the live compliance tests cover every dimen
 - **Auth & ACL roles**: anonymous/unauthenticated, resource owner, authenticated non-owner (with and without explicit grant/deny ACEs).
 - **Realistic iCalendar payloads** (when filtering/validation/recurrence applies): `VEVENT` + `VTODO` + `VJOURNAL` (and `VFREEBUSY`/`VALARM` where applicable), `RRULE`/`RDATE`/`EXDATE`, `RECURRENCE-ID` overrides (including cross-TZ and `RANGE`), floating `DATE-TIME` and `VALUE=DATE`, embedded `VTIMEZONE` and DST transition days, and malformed payloads.
 - **Wire fidelity**: exact status codes, `<DAV:error>` precondition child tags, `Cache-Control` / `ETag` / `DAV` headers, and `207 Multi-Status` `propstat` separation (`200` vs `403` vs `404`).
+- **Randomized / differential coverage (for stateful or evaluator clauses)**: stateful protocols (locks, ACLs, sync, copy/move) and combinatorial evaluators (`calendar-query`, `free-busy-query`, `If` headers) are paired with Hypothesis or `ReferenceCalDavOracle` tests carrying `@pytest.mark.spec_invariant(...)` so `./script/check-rfc-coverage` records `Diff/PBT` coverage.
 
 ---
 
@@ -47,7 +48,8 @@ Before grading Phase 3 a `2`, verify the live compliance tests cover every dimen
 | 3. Invariants → Input Data & Live Drivers | /2 | |
 
 ## Mechanical Verification
-- `./script/check-rfc-coverage --details`: <PASS/FAIL + summary>
+- `./script/check-rfc-coverage --details`: <PASS/FAIL + Spec & Diff/PBT summary>
+- `./script/check-predicate-quality --module <module> --details`: <kill rate / uncovered count for touched predicates>
 - `./script/test tests/spec/`: <PASS/FAIL>
 - `./script/test --runxfail --tb=line <compliance_file>`: <verified xfail reasons / N/A>
 

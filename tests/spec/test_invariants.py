@@ -11,6 +11,7 @@ Every `tests/spec/invariants/I-*.json` file MUST:
 
 from __future__ import annotations
 
+import itertools
 import sys
 import types
 from dataclasses import fields
@@ -93,6 +94,66 @@ def test_all_policy_config_modes_exercised_by_json_examples() -> None:
             if option not in exercised
         )
     assert not uncovered, f"Uncovered policy mode options: {uncovered}"
+
+
+def _indistinguishable_mode_pairs(
+    mode_name: str,
+    options: list[StrEnum],
+    invs: list[SpecInvariant],
+) -> list[str]:
+    """Return `mode:a vs b` labels for option pairs with identical verdicts on all examples."""
+    distinguished_pairs: set[tuple[StrEnum, StrEnum]] = set()
+    for inv in invs:
+        for ex in (*inv.positive_examples, *inv.negative_examples):
+            base_modes = dict(ex.policy_modes)
+            verdicts = {
+                opt: len(
+                    evaluate_invariant(
+                        inv.check,
+                        ex,
+                        policy=policy_from_modes({**base_modes, mode_name: opt.value}),
+                    )
+                )
+                == 0
+                for opt in options
+            }
+            for opt_a, opt_b in itertools.combinations(options, 2):
+                if verdicts[opt_a] != verdicts[opt_b]:
+                    distinguished_pairs.add((opt_a, opt_b))
+    return [
+        f"{mode_name}:{opt_a.value} vs {opt_b.value}"
+        for opt_a, opt_b in itertools.combinations(options, 2)
+        if (opt_a, opt_b) not in distinguished_pairs
+    ]
+
+
+def test_all_policy_config_options_affect_some_example_verdict() -> None:
+    """Every `PolicyConfig` `StrEnum` option pair MUST produce distinct verdicts on some example.
+
+    Proves no policy mode option is a silent no-op that merely appears in JSON metadata.
+    """
+    invs_by_mode: dict[str, list[SpecInvariant]] = {}
+    for inv in ALL_INVARIANTS:
+        modes_used = {
+            mode
+            for ex in (*inv.positive_examples, *inv.negative_examples)
+            for mode in ex.policy_modes
+        }
+        for mode in modes_used:
+            invs_by_mode.setdefault(mode, []).append(inv)
+
+    ineffective: list[str] = []
+    for field in fields(PolicyConfig):
+        if not isinstance(field.default, StrEnum):
+            continue
+        ineffective.extend(
+            _indistinguishable_mode_pairs(
+                field.name,
+                list(type(field.default)),
+                invs_by_mode.get(field.name, []),
+            )
+        )
+    assert not ineffective, f"Indistinguishable policy mode option pairs: {ineffective}"
 
 
 @pytest.mark.parametrize(

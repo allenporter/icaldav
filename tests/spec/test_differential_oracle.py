@@ -121,6 +121,18 @@ async def test_differential_ephemeral_create_delete_from_empty_collection_token(
     await run_differential_trace(steps)
 
 
+@pytest.mark.spec_invariant(
+    "I-PRECOND-001",
+    "I-PRECOND-002",
+    "I-PRECOND-003",
+    "I-PRECOND-004",
+    "I-SYNC-001",
+    "I-SYNC-002",
+    "I-SYNC-003",
+    "I-COPYMOVE-001",
+    "I-COPYMOVE-002",
+    "I-PROPPATCH-001",
+)
 @pytest.mark.parametrize("seed", _fuzz_seeds())
 async def test_differential_3way_randomized_traces(seed: int) -> None:
     """Randomized 2-way lockstep traces with automatic delta-debugging shrinking on failure."""
@@ -144,6 +156,7 @@ async def test_differential_3way_randomized_traces(seed: int) -> None:
         ) from err
 
 
+@pytest.mark.spec_invariant("I-SYNC-004", "I-SYNC-005")
 async def test_differential_paginated_sync_and_foreign_token_across_copymove() -> None:
     """2-way lockstep: limit=1 paginated sync converges identically across PUT, COPY, MOVE, DELETE."""
     steps: list[Step] = [
@@ -292,6 +305,7 @@ async def test_differential_harness_catches_injected_store_faults(
         await faulty_store.close()
 
 
+@pytest.mark.spec_invariant("I-ACL-004")
 async def test_differential_acl_oracle_matches_live_enforcement(
     multi_user_bridge: CalDavWireBridge,
 ) -> None:

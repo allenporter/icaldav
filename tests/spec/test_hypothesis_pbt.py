@@ -370,6 +370,7 @@ def _adversarial_lock_token_header_strategy(draw: st.DrawFn) -> list[str]:
     return draw(st.lists(st.sampled_from(_LOCK_TOKEN_VALUES), min_size=0, max_size=2))
 
 
+@pytest.mark.spec_invariant("I-ACL-004")
 @given(
     ace_pairs=st.lists(_ace_pair_strategy(), min_size=1, max_size=8),
     caller=st.sampled_from(_CALLERS),

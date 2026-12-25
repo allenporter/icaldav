@@ -10,6 +10,8 @@ from __future__ import annotations
 import asyncio
 import itertools
 
+import pytest
+
 from .caldav_bridge import CalDavWireBridge
 from .invariant_registry import is_strong_etag
 from .reference_oracle import ReferenceCalDavOracle
@@ -22,6 +24,7 @@ from .wire_helpers import (
 )
 
 
+@pytest.mark.spec_invariant("I-PRECOND-004")
 async def test_concurrent_if_none_match_star_creation_is_linearizable(
     bridge: CalDavWireBridge,
 ) -> None:
@@ -74,6 +77,7 @@ async def test_concurrent_if_none_match_star_creation_is_linearizable(
         )
 
 
+@pytest.mark.spec_invariant("I-PRECOND-004")
 async def test_concurrent_if_match_cas_update_is_linearizable(
     bridge: CalDavWireBridge,
 ) -> None:
@@ -136,6 +140,7 @@ async def test_concurrent_if_match_cas_update_is_linearizable(
         )
 
 
+@pytest.mark.spec_invariant("I-SYNC-002")
 async def test_concurrent_mutations_and_sync_converge_to_live_state(
     bridge: CalDavWireBridge,
 ) -> None:
@@ -179,6 +184,7 @@ async def test_concurrent_mutations_and_sync_converge_to_live_state(
     assert set(removed) == {"/sync-race/seed.ics"}
 
 
+@pytest.mark.spec_invariant("I-PRECOND-005")
 async def test_concurrent_duplicate_uid_puts_preserve_uid_uniqueness(
     bridge: CalDavWireBridge,
 ) -> None:
@@ -257,6 +263,7 @@ async def test_concurrent_mkcalendar_is_linearizable(
     assert statuses.count(405) == 3, f"Expected three 405s, got {statuses!r}"
 
 
+@pytest.mark.spec_invariant("I-COPYMOVE-001")
 async def test_concurrent_copy_overwrite_false_is_linearizable(
     bridge: CalDavWireBridge,
 ) -> None:

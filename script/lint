@@ -13,10 +13,14 @@ if command -v uv >/dev/null 2>&1; then
   uv run --no-project ./script/check-architecture
   echo ""
   uv run --no-project ./script/check-rfc-coverage
+  echo ""
+  uv run --no-project ./script/check-predicate-quality --ratchet
 else
   pre-commit run --all-files
   echo ""
   ./script/check-architecture
   echo ""
   ./script/check-rfc-coverage
+  echo ""
+  ./script/check-predicate-quality --ratchet
 fi

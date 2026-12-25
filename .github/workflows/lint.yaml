@@ -59,3 +59,7 @@ jobs:
       - name: Verify RFC groundtruth coverage
         run: |
           ./script/check-rfc-coverage
+
+      - name: Verify predicate quality ratchet
+        run: |
+          ./script/check-predicate-quality --ratchet

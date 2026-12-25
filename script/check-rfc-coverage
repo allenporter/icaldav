@@ -20,6 +20,13 @@ VALID_PLANNED_TRACKS = frozenset({"caldav", "jmap"})
 VALID_PLANNED_PRIORITIES = frozenset({"p0", "p1", "p2", "p3", "out_of_scope"})
 VALID_PLANNED_STATES = frozenset({"ready", "blocked", "out_of_scope"})
 _EVAL_FUNC_NAMES = frozenset({"evaluate_raw", "evaluate_invariant"})
+_DIFF_PBT_FILES = frozenset(
+    {
+        "test_differential_oracle.py",
+        "test_hypothesis_pbt.py",
+        "test_concurrent_linearizability.py",
+    }
+)
 _SECTION_HEADING_RE = re.compile(
     r"^(?:Appendix\s+([A-Z](?:\.[0-9]+)*)\.?\s+|((?:[0-9]+|[A-Z])(?:\.[0-9]+)*)\.?\s{2,})(.+?)\s*$"
 )
@@ -58,6 +65,7 @@ class _FuncInfo:
 class _ComplianceScan:
     live_checks: set[str]
     xfail_checks: dict[str, list[str]]
+    diff_pbt_invariants: set[str]
     errors: list[str]
 
 
@@ -70,6 +78,7 @@ class _RfcStats:
     pending: int = 0
     impl: int = 0
     backed: int = 0
+    diff_pbt: int = 0
     covered_normative: int = 0
     total_normative: int = 0
 
@@ -99,6 +108,7 @@ class _AuditContext:
     linked_invariants: set[str]
     seen_req_ids: dict[str, str]
     unbacked: list[_UnbackedReq]
+    no_diff_pbt: list[_UnbackedReq]
     errors: list[str]
 
 
@@ -521,13 +531,67 @@ def _scan_compliance_file(path: Path, repo_root: Path, scan: _ComplianceScan) ->
                     scan.xfail_checks.setdefault(check_name, []).append(test_loc)
 
 
+def _extract_spec_invariant_ids(decorator: ast.expr) -> list[str]:
+    """Return invariant IDs from a `@pytest.mark.spec_invariant(...)` decorator."""
+    if not isinstance(decorator, ast.Call):
+        return []
+    func = decorator.func
+    if not (isinstance(func, ast.Attribute) and func.attr == "spec_invariant"):
+        return []
+    ids: list[str] = []
+    for arg in decorator.args:
+        if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
+            ids.append(arg.value)
+    return ids
+
+
+def _is_hypothesis_given(decorator: ast.expr) -> bool:
+    """Return True if `decorator` is a Hypothesis `@given(...)` call."""
+    if not isinstance(decorator, ast.Call):
+        return False
+    func = decorator.func
+    if isinstance(func, ast.Name) and func.id == "given":
+        return True
+    return isinstance(func, ast.Attribute) and func.attr == "given"
+
+
+def _scan_diff_pbt_file(path: Path, repo_root: Path, scan: _ComplianceScan) -> None:
+    """Record `@pytest.mark.spec_invariant` IDs on differential/PBT/Hypothesis tests."""
+    rel_path = str(path.relative_to(repo_root))
+    try:
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=rel_path)
+    except (OSError, SyntaxError) as exc:
+        scan.errors.append(f"Error in {rel_path}: failed to parse Python ({exc})")
+        return
+
+    is_dedicated_file = path.name in _DIFF_PBT_FILES
+    for node in ast.walk(tree):
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        if not node.name.startswith("test_"):
+            continue
+        if not is_dedicated_file and not any(
+            _is_hypothesis_given(dec) for dec in node.decorator_list
+        ):
+            continue
+        for dec in node.decorator_list:
+            scan.diff_pbt_invariants.update(_extract_spec_invariant_ids(dec))
+
+
 def _scan_compliance_suite(repo_root: Path) -> _ComplianceScan:
-    scan = _ComplianceScan(live_checks=set(), xfail_checks={}, errors=[])
+    scan = _ComplianceScan(
+        live_checks=set(),
+        xfail_checks={},
+        diff_pbt_invariants=set(),
+        errors=[],
+    )
     spec_dir = repo_root / "tests" / "spec"
     if not spec_dir.is_dir():
         return scan
     for path in sorted(spec_dir.glob("test_caldav_*_compliance.py")):
         _scan_compliance_file(path, repo_root, scan)
+    for path in sorted(spec_dir.glob("test_*.py")):
+        _scan_diff_pbt_file(path, repo_root, scan)
     return scan
 
 
@@ -683,7 +747,11 @@ def _validate_req_metadata(
 
 
 def _record_req_stats(
-    stats: _RfcStats, status: str, maturity: str, backed: bool
+    stats: _RfcStats,
+    status: str,
+    maturity: str,
+    backed: bool,
+    has_diff_pbt: bool,
 ) -> None:
     stats.total += 1
     if maturity == "production_grade":
@@ -696,6 +764,8 @@ def _record_req_stats(
         stats.impl += 1
         if backed:
             stats.backed += 1
+            if has_diff_pbt:
+                stats.diff_pbt += 1
 
 
 def _audit_requirement(
@@ -750,12 +820,17 @@ def _audit_requirement(
     valid_invs = _validate_req_invariants(
         req, yaml_name, rfc_num, req_id, maturity_str, ctx
     )
+    has_diff_pbt = bool(set(valid_invs) & ctx.scan.diff_pbt_invariants)
     if metadata_valid:
-        _record_req_stats(stats, status, maturity_str, bool(valid_invs))
+        _record_req_stats(stats, status, maturity_str, bool(valid_invs), has_diff_pbt)
     if (
         status == "implemented" or maturity_str == "production_grade"
     ) and not valid_invs:
         ctx.unbacked.append(
+            _UnbackedReq(rfc_num, req_id, status, maturity_str, summary)
+        )
+    elif status == "implemented" and valid_invs and not has_diff_pbt:
+        ctx.no_diff_pbt.append(
             _UnbackedReq(rfc_num, req_id, status, maturity_str, summary)
         )
 
@@ -943,15 +1018,16 @@ def _format_pct(num: int, den: int) -> str:
     return f"{num / den * 100:>6.1f}%"
 
 
-def _print_row(label: str, stats: _RfcStats, spec_width: int) -> None:
+def _print_row(label: str, stats: _RfcStats, spec_width: int, diff_width: int) -> None:
     prod_pct = _format_pct(stats.prod, stats.total)
     cov_pct = _format_pct(stats.prod + stats.proto, stats.total)
     spec_ratio = f"{stats.backed}/{stats.impl}"
     spec_pct = _format_pct(stats.backed, stats.impl)
+    diff_ratio = f"{stats.diff_pbt}/{stats.backed}"
     print(
         f"{label:<10} | {stats.total:<6} | {stats.prod:<11} | {stats.proto:<10} "
         f"| {stats.pending:<8} | {prod_pct:<8} | {cov_pct:<8} "
-        f"| {spec_ratio:>{spec_width}} | {spec_pct:<8}"
+        f"| {spec_ratio:>{spec_width}} | {spec_pct:<8} | {diff_ratio:>{diff_width}}"
     )
 
 
@@ -961,10 +1037,14 @@ def _print_report(all_stats: list[_RfcStats], overall: _RfcStats) -> None:
         len("Spec"),
         *(len(f"{row.backed}/{row.impl}") for row in all_rows),
     )
+    diff_width = max(
+        len("Diff/PBT"),
+        *(len(f"{row.diff_pbt}/{row.backed}") for row in all_rows),
+    )
     header = (
         f"{'RFC':<10} | {'Total':<6} | {'Production':<11} | {'Prototype':<10} "
         f"| {'Pending':<8} | {'Prod %':<8} | {'Cov %':<8} "
-        f"| {'Spec':>{spec_width}} | {'Spec %':<8}"
+        f"| {'Spec':>{spec_width}} | {'Spec %':<8} | {'Diff/PBT':>{diff_width}}"
     )
     bar = "=" * len(header)
     sep = "-" * len(header)
@@ -975,9 +1055,9 @@ def _print_report(all_stats: list[_RfcStats], overall: _RfcStats) -> None:
     print(header)
     print(sep)
     for stats in all_stats:
-        _print_row(f"RFC {stats.rfc}", stats, spec_width)
+        _print_row(f"RFC {stats.rfc}", stats, spec_width, diff_width)
     print(sep)
-    _print_row("OVERALL", overall, spec_width)
+    _print_row("OVERALL", overall, spec_width, diff_width)
     print(bar)
     print(
         f"\nNormative sections accounted: "
@@ -1164,6 +1244,19 @@ def _print_unbacked_details(unbacked: list[_UnbackedReq]) -> None:
         )
 
 
+def _print_no_diff_pbt_details(no_diff_pbt: list[_UnbackedReq]) -> None:
+    print(
+        f"\nSpec-backed implemented requirements without Diff/PBT coverage ({len(no_diff_pbt)}):"
+    )
+    if not no_diff_pbt:
+        print("  (none)")
+        return
+    for item in no_diff_pbt:
+        print(
+            f"  RFC {item.rfc:<4} {item.req_id:<18} ({item.maturity}): {item.summary}"
+        )
+
+
 def _check_invariant_coverage(ctx: _AuditContext) -> None:
     unlinked = sorted(set(ctx.invariants) - ctx.linked_invariants)
     if unlinked:
@@ -1220,6 +1313,7 @@ def main(argv: list[str] | None = None) -> int:
         linked_invariants=set(),
         seen_req_ids={},
         unbacked=[],
+        no_diff_pbt=[],
         errors=[*inv_errors, *scan.errors],
     )
 
@@ -1236,6 +1330,7 @@ def main(argv: list[str] | None = None) -> int:
         overall.pending += stats.pending
         overall.impl += stats.impl
         overall.backed += stats.backed
+        overall.diff_pbt += stats.diff_pbt
         overall.covered_normative += stats.covered_normative
         overall.total_normative += stats.total_normative
 
@@ -1248,6 +1343,7 @@ def main(argv: list[str] | None = None) -> int:
     _print_planned_report(planned)
     if args.details:
         _print_unbacked_details(ctx.unbacked)
+        _print_no_diff_pbt_details(ctx.no_diff_pbt)
     _check_invariant_coverage(ctx)
 
     if ctx.errors:
@@ -1259,6 +1355,7 @@ def main(argv: list[str] | None = None) -> int:
     print(
         f"\n[SUCCESS] Groundtruth RFC requirements and maturity verified across {len(rfcs)} RFCs "
         f"({overall.backed}/{overall.impl} implemented REQs backed by specs, "
+        f"{overall.diff_pbt}/{overall.backed} with Diff/PBT, "
         f"{len(ctx.linked_invariants)}/{len(invariants)} spec invariants linked)."
     )
     return 0
