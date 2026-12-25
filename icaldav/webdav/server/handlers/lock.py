@@ -55,7 +55,7 @@ from icaldav.webdav.store.types import (
 from icaldav.webdav.xml.lock import build_lock_prop_response_xml, parse_lock_request
 from icaldav.webdav.xml.propfind import build_propfind_response_xml
 
-_LOCK_DEPTHS = frozenset({Depth.ZERO, Depth.INFINITY})
+_LOCK_DEPTHS: frozenset[Depth] = frozenset({Depth.ZERO, Depth.INFINITY})
 _NO_CACHE: dict[str, str] = {HttpHeader.CACHE_CONTROL: "no-cache"}
 _BIND_PRIV = PropertyTag(DAV, DavPrivilege.BIND)
 _WRITE_CONTENT_PRIV = PropertyTag(DAV, DavPrivilege.WRITE_CONTENT)
@@ -99,7 +99,9 @@ def _is_strict_descendant(lock_root: str, target_root: str) -> bool:
     return target_root == "/" or lock_root.startswith(f"{target_root}/")
 
 
-def _locks_conflict(existing: LockRecord, root: str, depth: str, scope: str) -> bool:
+def _locks_conflict(
+    existing: LockRecord, root: str, depth: Depth, scope: LockScope
+) -> bool:
     if existing.scope != LockScope.EXCLUSIVE and scope != LockScope.EXCLUSIVE:
         return False
     return lock_covers_path(existing, root) or (
@@ -109,7 +111,7 @@ def _locks_conflict(existing: LockRecord, root: str, depth: str, scope: str) -> 
 
 def _build_lock_conflict_response(
     target: _LockTarget,
-    depth: str,
+    depth: Depth,
     conflicting_locks: tuple[LockRecord, ...],
 ) -> web.Response:
     direct_or_ancestor = [
@@ -273,7 +275,7 @@ class LockHandler:
         res_path: ResourcePath,
         new_lock: NewLock,
         target: _LockTarget,
-        depth: str,
+        depth: Depth,
     ) -> web.Response:
         existing_in_scope = await lock_store.get_locks_in_scope(target.norm_path)
         conflicts = tuple(

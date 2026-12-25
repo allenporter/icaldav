@@ -8,6 +8,7 @@ import pytest
 from icaldav.store.memory import MemoryStore
 from icaldav.store.sqlite import SQLiteStore
 from icaldav.store.types import CalendarResource, CollectionKind, LocalStore
+from icaldav.webdav.protocol import Depth, LockScope
 from icaldav.webdav.store.protocols import WebDavStore
 from icaldav.webdav.store.types import (
     CollectionPath,
@@ -846,8 +847,8 @@ async def test_store_copy_collection_depth_metadata_acl_locks_and_overwrite(
         NewLock(
             token="urn:uuid:src-lock",
             lock_root=src,
-            scope="exclusive",
-            depth="0",
+            scope=LockScope.EXCLUSIVE,
+            depth=Depth.ZERO,
             timeout_seconds=3600,
         )
     )
@@ -869,8 +870,8 @@ async def test_store_copy_collection_depth_metadata_acl_locks_and_overwrite(
         NewLock(
             token="urn:uuid:dst-lock",
             lock_root=dst,
-            scope="exclusive",
-            depth="0",
+            scope=LockScope.EXCLUSIVE,
+            depth=Depth.ZERO,
             timeout_seconds=3600,
         )
     )
@@ -920,8 +921,8 @@ async def test_store_move_collection_and_ordinary_overwrite_invalidates_sync_tok
         NewLock(
             token="urn:uuid:ord-lock",
             lock_root=ordinary,
-            scope="exclusive",
-            depth="0",
+            scope=LockScope.EXCLUSIVE,
+            depth=Depth.ZERO,
             timeout_seconds=3600,
         )
     )
@@ -985,8 +986,8 @@ async def test_store_delete_collection_cascades_nested_subtree(
         NewLock(
             token="urn:uuid:nested-lock",
             lock_root=res,
-            scope="exclusive",
-            depth="0",
+            scope=LockScope.EXCLUSIVE,
+            depth=Depth.ZERO,
             timeout_seconds=None,
         )
     )

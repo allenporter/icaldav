@@ -29,6 +29,7 @@ from icaldav.engine.validation import InvalidCalendarTimezoneError
 from icaldav.store.memory import MemoryStore
 from icaldav.store.principal import InMemoryPrincipalStore
 from icaldav.store.types import CalendarResource, CollectionKind
+from icaldav.webdav.protocol import Depth
 from icaldav.webdav.store.types import CollectionPath, PropertyTag, ResourcePath
 from icaldav.webdav.xml.namespaces import DAV
 from icaldav.xml.namespaces import CALDAV
@@ -128,7 +129,7 @@ async def test_evaluate_calendar_query() -> None:
         props=[PropertyTag(CALDAV, "calendar-data")],
     )
     result_match = await evaluate_calendar_query(
-        store, p_store, CollectionPath("/work"), query_match, depth="1"
+        store, p_store, CollectionPath("/work"), query_match, depth=Depth.ONE
     )
     assert len(result_match.responses) == 1
     assert result_match.responses[0].propstats[0].status_code == 200
@@ -148,7 +149,7 @@ async def test_evaluate_calendar_query() -> None:
         props=[PropertyTag(CALDAV, "calendar-data")],
     )
     result_miss = await evaluate_calendar_query(
-        store, p_store, CollectionPath("/work"), query_miss, depth="1"
+        store, p_store, CollectionPath("/work"), query_miss, depth=Depth.ONE
     )
     assert len(result_miss.responses) == 0
 
@@ -186,7 +187,7 @@ async def test_evaluate_calendar_query_projects_live_dead_and_missing_props() ->
         ],
     )
     mixed = await evaluate_calendar_query(
-        store, p_store, CollectionPath("/work"), mixed_query, depth="1"
+        store, p_store, CollectionPath("/work"), mixed_query, depth=Depth.ONE
     )
     assert len(mixed.responses) == 1
     blocks = {ps.status_code: ps.properties for ps in mixed.responses[0].propstats}
@@ -202,7 +203,7 @@ async def test_evaluate_calendar_query_projects_live_dead_and_missing_props() ->
         p_store,
         CollectionPath("/work"),
         CalendarQuery(comp_filter=mixed_query.comp_filter, props=[missing_tag]),
-        depth="1",
+        depth=Depth.ONE,
     )
     assert [ps.status_code for ps in only_missing.responses[0].propstats] == [404]
 
@@ -222,7 +223,7 @@ async def test_evaluate_calendar_query_projects_live_dead_and_missing_props() ->
                 comp_filter=mixed_query.comp_filter,
                 props=[etag_tag, custom_tag],
             ),
-            depth="1",
+            depth=Depth.ONE,
             resources=[res],
             resource_targets={res.href: snapshot_target},
             default_tz=UTC,
@@ -258,7 +259,7 @@ async def test_evaluate_calendar_query_rejects_unregistered_principal() -> None:
             p_store,
             CollectionPath("/work"),
             query,
-            depth="1",
+            depth=Depth.ONE,
             user_id="ghost",
             default_tz=UTC,
         )
@@ -332,13 +333,13 @@ async def test_evaluate_free_busy_query_and_prefetched_resources() -> None:
     )
 
     ics_full = await evaluate_free_busy_query(
-        store, CollectionPath("/work"), query, depth="1"
+        store, CollectionPath("/work"), query, depth=Depth.ONE
     )
     assert "BEGIN:VFREEBUSY" in ics_full
     assert "FREEBUSY" in ics_full
 
     ics_empty = await evaluate_free_busy_query(
-        store, CollectionPath("/work"), query, depth="1", resources=[]
+        store, CollectionPath("/work"), query, depth=Depth.ONE, resources=[]
     )
     assert "BEGIN:VFREEBUSY" in ics_empty
     assert "FREEBUSY;" not in ics_empty and "FREEBUSY:" not in ics_empty
@@ -381,10 +382,10 @@ async def test_evaluate_reports_offload_work_via_to_thread() -> None:
             InMemoryPrincipalStore(),
             CollectionPath("/work"),
             cal_query,
-            depth="1",
+            depth=Depth.ONE,
         )
         await evaluate_free_busy_query(
-            store, CollectionPath("/work"), fb_query, depth="1"
+            store, CollectionPath("/work"), fb_query, depth=Depth.ONE
         )
 
     assert len(engine_threads) == 2
@@ -409,21 +410,21 @@ async def test_evaluate_reports_reject_oversized_time_range_before_store_read() 
                         comp_filters=[CompFilter(name="VEVENT", time_range=wide_tr)],
                     )
                 ),
-                depth="1",
+                depth=Depth.ONE,
             )
         with pytest.raises(ExpansionLimitError):
             await evaluate_free_busy_query(
                 store,
                 CollectionPath("/work"),
                 FreeBusyQuery(time_range=wide_tr),
-                depth="1",
+                depth=Depth.ONE,
             )
         with pytest.raises(ExpansionLimitError):
             await evaluate_free_busy_query(
                 store,
                 CollectionPath("/work"),
                 FreeBusyQuery(time_range=wide_tr),
-                depth="0",
+                depth=Depth.ZERO,
             )
     get_resources.assert_not_awaited()
 
@@ -542,7 +543,7 @@ async def test_evaluate_calendar_query_timezone_override_and_validation() -> Non
         p_store,
         CollectionPath("/tz"),
         CalendarQuery(comp_filter=jst_filter),
-        depth="1",
+        depth=Depth.ONE,
     )
     assert fallback_miss.responses == []
     fallback_hit = await evaluate_calendar_query(
@@ -550,7 +551,7 @@ async def test_evaluate_calendar_query_timezone_override_and_validation() -> Non
         p_store,
         CollectionPath("/tz"),
         CalendarQuery(comp_filter=est_filter),
-        depth="1",
+        depth=Depth.ONE,
     )
     assert [r.href for r in fallback_hit.responses] == ["/tz/fl.ics"]
 
@@ -561,7 +562,7 @@ async def test_evaluate_calendar_query_timezone_override_and_validation() -> Non
             p_store,
             CollectionPath("/tz"),
             CalendarQuery(comp_filter=jst_filter, timezone=tokyo_vtz),
-            depth="1",
+            depth=Depth.ONE,
         )
     assert [r.href for r in override_res.responses] == ["/tz/fl.ics"]
     get_props.assert_not_awaited()
@@ -576,6 +577,6 @@ async def test_evaluate_calendar_query_timezone_override_and_validation() -> Non
             p_store,
             CollectionPath("/tz"),
             CalendarQuery(comp_filter=jst_filter, timezone="NOT-ICALENDAR"),
-            depth="0",
+            depth=Depth.ZERO,
         )
     get_resources.assert_not_awaited()

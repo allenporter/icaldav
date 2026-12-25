@@ -48,7 +48,7 @@ _DAV_ACTIVELOCK = qname(DAV, DavTag.ACTIVELOCK)
 _DAV_SUPPORTEDLOCK = qname(DAV, DavProp.SUPPORTEDLOCK)
 _DAV_LOCKDISCOVERY = qname(DAV, DavProp.LOCKDISCOVERY)
 
-_SCOPE_NAMES: dict[str, str] = {
+_SCOPE_NAMES: dict[str, LockScope] = {
     _DAV_EXCLUSIVE: LockScope.EXCLUSIVE,
     _DAV_SHARED: LockScope.SHARED,
 }
@@ -58,12 +58,12 @@ _SCOPE_NAMES: dict[str, str] = {
 class LockRequest:
     """Parsed RFC 4918 §14.11 `<DAV:lockinfo>` request payload."""
 
-    scope: str
-    lock_type: str
+    scope: LockScope
+    lock_type: LockType
     owner_xml: str | None
 
 
-def _parse_lockscope(elem: ET.Element) -> str:
+def _parse_lockscope(elem: ET.Element) -> LockScope:
     assert_element_only(elem, "DAV:lockscope")
     if len(elem) != 1 or elem[0].tag not in _SCOPE_NAMES:
         raise ValueError(
@@ -73,7 +73,7 @@ def _parse_lockscope(elem: ET.Element) -> str:
     return _SCOPE_NAMES[elem[0].tag]
 
 
-def _parse_locktype(elem: ET.Element) -> str:
+def _parse_locktype(elem: ET.Element) -> LockType:
     assert_element_only(elem, "DAV:locktype")
     if len(elem) != 1 or elem[0].tag != _DAV_WRITE:
         raise ValueError("DAV:locktype must contain exactly one empty DAV:write")

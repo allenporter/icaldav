@@ -17,7 +17,7 @@ from icaldav.webdav.engine.acl import (
     PrincipalMatchKind,
     serialize_acl,
 )
-from icaldav.webdav.protocol import DAV, DavPrivilege
+from icaldav.webdav.protocol import DAV, DavPrivilege, Depth, LockScope
 from icaldav.webdav.store.protocols import (
     AclStore,
     LockStore,
@@ -185,7 +185,7 @@ async def test_overwrite_delete_preserves_direct_root_lock_only(
     await store.set_properties(ev, {prop_tag: "val"})
     await store.set_acl(ev, "[]")
     res_lock = await store.create_lock(
-        NewLock("urn:uuid:r1", ev.canonical, "exclusive", "0", 60)
+        NewLock("urn:uuid:r1", ev.canonical, LockScope.EXCLUSIVE, Depth.ZERO, 60)
     )
 
     assert await store.delete_resource_for_overwrite(ev) is True
@@ -194,7 +194,7 @@ async def test_overwrite_delete_preserves_direct_root_lock_only(
     assert await store.get_acl(ev) is None
 
     coll_lock = await store.create_lock(
-        NewLock("urn:uuid:c1", cal.canonical, "exclusive", "0", 60)
+        NewLock("urn:uuid:c1", cal.canonical, LockScope.EXCLUSIVE, Depth.ZERO, 60)
     )
     assert await store.delete_collection_for_overwrite(cal) is True
     assert await store.get_lock(coll_lock.token) is not None

@@ -421,7 +421,7 @@ async def _copy_collection_tree_fallback(
     src: CollectionPath,
     dst: CollectionPath,
     *,
-    depth: str,
+    depth: Depth,
     migrate_acls: bool,
 ) -> None:
     await ctx.store.create_collection(dst)
@@ -468,7 +468,7 @@ async def _copy_subtree_sidecars(
     src: CollectionPath,
     dst: CollectionPath,
     *,
-    depth: str,
+    depth: Depth,
 ) -> None:
     await _copy_properties(ctx, src, dst)
     if ctx.external_sync_store is not None:
@@ -493,7 +493,7 @@ async def copy_collection_with_sidecars(
     src: CollectionPath,
     dst: CollectionPath,
     *,
-    depth: str,
+    depth: Depth,
     overwrite: bool,
 ) -> bool:
     """Copy a collection (`depth` in `{'0', 'infinity'}`) and propagate dead properties/sync."""

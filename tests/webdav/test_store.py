@@ -7,6 +7,7 @@ from collections.abc import AsyncGenerator, AsyncIterator
 
 import pytest
 
+from icaldav.webdav.protocol import Depth, LockScope
 from icaldav.webdav.store.memory import MemoryWebDavStore
 from icaldav.webdav.store.memory_sidecars import (
     MemoryAclStore,
@@ -464,19 +465,33 @@ async def test_lock_sidecar_conflict_refresh_and_bulk_delete(
     sidecars: tuple[PropertyStore, AclStore, LockStore, SyncStore],
 ) -> None:
     _props, _acls, locks, _sync = sidecars
-    await locks.create_lock(NewLock("urn:uuid:r", "/", "exclusive", "0", 60))
-    await locks.create_lock(NewLock("urn:uuid:a", "/docs/a.txt", "exclusive", "0", 60))
-    await locks.create_lock(NewLock("urn:uuid:b", "/docs2/b.txt", "exclusive", "0", 60))
+    await locks.create_lock(
+        NewLock("urn:uuid:r", "/", LockScope.EXCLUSIVE, Depth.ZERO, 60)
+    )
+    await locks.create_lock(
+        NewLock("urn:uuid:a", "/docs/a.txt", LockScope.EXCLUSIVE, Depth.ZERO, 60)
+    )
+    await locks.create_lock(
+        NewLock("urn:uuid:b", "/docs2/b.txt", LockScope.EXCLUSIVE, Depth.ZERO, 60)
+    )
     with pytest.raises(ValueError, match="already exists"):
-        await locks.create_lock(NewLock("urn:uuid:a", "/other/x", "exclusive", "0", 60))
+        await locks.create_lock(
+            NewLock("urn:uuid:a", "/other/x", LockScope.EXCLUSIVE, Depth.ZERO, 60)
+        )
     with pytest.raises(LockConflictError):
         await locks.create_lock(
-            NewLock("urn:uuid:dup", "/docs", "exclusive", "infinity", 60)
+            NewLock("urn:uuid:dup", "/docs", LockScope.EXCLUSIVE, Depth.INFINITY, 60)
         )
-    s1 = await locks.create_lock(NewLock("urn:uuid:s1", "/sh/a", "shared", "0", 60))
-    await locks.create_lock(NewLock("urn:uuid:s2", "/sh/a", "shared", "0", 60))
+    s1 = await locks.create_lock(
+        NewLock("urn:uuid:s1", "/sh/a", LockScope.SHARED, Depth.ZERO, 60)
+    )
+    await locks.create_lock(
+        NewLock("urn:uuid:s2", "/sh/a", LockScope.SHARED, Depth.ZERO, 60)
+    )
     with pytest.raises(LockConflictError):
-        await locks.create_lock(NewLock("urn:uuid:ex", "/sh/a", "exclusive", "0", 60))
+        await locks.create_lock(
+            NewLock("urn:uuid:ex", "/sh/a", LockScope.EXCLUSIVE, Depth.ZERO, 60)
+        )
     assert {lk.token for lk in await locks.get_locks_in_scope("/sh/a")} == {
         s1.token,
         "urn:uuid:s2",

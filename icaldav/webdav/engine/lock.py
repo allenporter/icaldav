@@ -20,7 +20,7 @@ from icaldav.webdav.store.types import LockRecord
 DEFAULT_LOCK_TIMEOUT_SECONDS = 3600
 MAX_LOCK_TIMEOUT_SECONDS = 604800
 MAX_RFC4918_TIMEOUT_SECONDS = (1 << 32) - 1
-SUPPORTED_LOCKS: tuple[tuple[str, str], ...] = (
+SUPPORTED_LOCKS: tuple[tuple[LockScope, LockType], ...] = (
     (LockScope.EXCLUSIVE, LockType.WRITE),
     (LockScope.SHARED, LockType.WRITE),
 )

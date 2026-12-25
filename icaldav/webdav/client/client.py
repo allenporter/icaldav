@@ -268,7 +268,7 @@ class WebDavClient(WebDavTransport):
 
     async def _copy_or_move(
         self,
-        method: str,
+        method: HttpMethod,
         url: str,
         destination: str,
         overwrite: bool,
