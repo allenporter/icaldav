@@ -106,6 +106,15 @@ class ResourceTarget:
     target_principal: PrincipalInfo | None = None
     """Principal metadata for `ResourceKind.PRINCIPAL` resources, distinct from caller `principal`."""
 
+    principal_groups: frozenset[str] = frozenset()
+    """Recursive group principal URLs containing the authenticated caller (RFC 3744 §2, §5.5.1)."""
+
+    target_group_members: tuple[str, ...] = ()
+    """Direct registered member principal URLs for `ResourceKind.PRINCIPAL` resources (RFC 3744 §4.3)."""
+
+    target_group_membership: tuple[str, ...] = ()
+    """Direct group principal URLs containing a `ResourceKind.PRINCIPAL` target (RFC 3744 §4.4)."""
+
     @property
     def principal_path(self) -> str | None:
         """Return the authenticated caller's principal URL, or None if unauthenticated."""

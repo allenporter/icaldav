@@ -305,14 +305,26 @@ def _normalize_validation_href(href: str) -> str | None:
     return norm_path
 
 
+def _principal_matches(
+    candidate: str | None,
+    norm_principal: str | None,
+    norm_groups: frozenset[str],
+) -> bool:
+    """Return True if an authenticated principal equals `candidate` or belongs to it via a group."""
+    if norm_principal is None or candidate is None:
+        return False
+    return candidate == norm_principal or candidate in norm_groups
+
+
 def _ace_matches_principal(
     ace: AccessControlEntry,
     *,
     norm_principal: str | None,
+    norm_groups: frozenset[str],
     norm_owner: str | None = None,
     norm_resource: str | None = None,
 ) -> bool:
-    """Evaluate RFC 3744 §5.5.1 principal matching (including `<DAV:invert>`)."""
+    """Evaluate RFC 3744 §5.5.1 principal matching (including group membership and `<DAV:invert>`)."""
     kind = ace.principal_kind
     if kind == PrincipalMatchKind.ALL:
         matched = True
@@ -321,26 +333,18 @@ def _ace_matches_principal(
     elif kind == PrincipalMatchKind.UNAUTHENTICATED:
         matched = norm_principal is None
     elif kind == PrincipalMatchKind.HREF:
-        matched = (
-            norm_principal is not None
-            and ace.principal_href is not None
-            and norm_principal == _normalize_principal_href(ace.principal_href)
+        matched = ace.principal_href is not None and _principal_matches(
+            _normalize_principal_href(ace.principal_href),
+            norm_principal,
+            norm_groups,
         )
     elif kind == PrincipalMatchKind.SELF:
-        matched = (
-            norm_principal is not None
-            and norm_resource is not None
-            and norm_principal == norm_resource
-        )
+        matched = _principal_matches(norm_resource, norm_principal, norm_groups)
     elif kind == PrincipalMatchKind.PROPERTY:
         # Fail closed (even under DAV:invert) for unsupported principal properties.
         if ace.principal_property not in _SUPPORTED_PRINCIPAL_PROPERTIES:
             return False
-        matched = (
-            norm_principal is not None
-            and norm_owner is not None
-            and norm_principal == norm_owner
-        )
+        matched = _principal_matches(norm_owner, norm_principal, norm_groups)
     else:
         matched = False
     return not matched if ace.invert else matched
@@ -363,15 +367,18 @@ def evaluate_privileges(
     aces: Sequence[AccessControlEntry],
     *,
     current_principal_href: str | None,
+    principal_groups: Collection[str] = (),
     owner_href: str | None = None,
     resource_href: str | None = None,
     supported_privileges: tuple[SupportedPrivilege, ...] = DEFAULT_SUPPORTED_PRIVILEGES,
 ) -> list[PropertyTag]:
     """Evaluate RFC 3744 §6 ordered first-match ACEs and return granted non-abstract privileges.
 
-    Per RFC 3744 §6 and §3.12:
+    Per RFC 3744 §2, §3.12, §5.5.1, and §6:
     - ACEs are evaluated in order; once a privilege is granted or denied by an earlier
       matching ACE, later ACEs do not override that decision.
+    - An authenticated principal also matches any group in `principal_groups`; unauthenticated
+      callers never match groups.
     - Granting or denying an aggregate privilege applies to all aggregated sub-privileges.
     - An aggregate privilege is only reported as granted if none of its aggregated
       privileges were denied.
@@ -393,6 +400,15 @@ def evaluate_privileges(
         if current_principal_href is not None
         else None
     )
+    norm_groups = (
+        frozenset(
+            _normalize_principal_href(cleaned)
+            for g in principal_groups
+            if (cleaned := g.strip())
+        )
+        if norm_principal is not None and principal_groups
+        else frozenset()
+    )
     norm_owner = (
         _normalize_principal_href(owner_href) if owner_href is not None else None
     )
@@ -405,6 +421,7 @@ def evaluate_privileges(
         if not _ace_matches_principal(
             ace,
             norm_principal=norm_principal,
+            norm_groups=norm_groups,
             norm_owner=norm_owner,
             norm_resource=norm_resource,
         ):

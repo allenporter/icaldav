@@ -271,6 +271,15 @@ _DAV_ACL_BUILDERS: dict[str, Callable[[Any], ET.Element]] = {
     DavProp.PRINCIPAL_COLLECTION_SET: lambda v: _build_href_list_element(
         DavProp.PRINCIPAL_COLLECTION_SET, v
     ),
+    DavProp.ALTERNATE_URI_SET: lambda v: _build_href_list_element(
+        DavProp.ALTERNATE_URI_SET, v
+    ),
+    DavProp.GROUP_MEMBER_SET: lambda v: _build_href_list_element(
+        DavProp.GROUP_MEMBER_SET, v
+    ),
+    DavProp.GROUP_MEMBERSHIP: lambda v: _build_href_list_element(
+        DavProp.GROUP_MEMBERSHIP, v
+    ),
 }
 
 

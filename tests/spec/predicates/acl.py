@@ -1,4 +1,4 @@
-"""RFC 3744 WebDAV ACL invariant predicates (`I-ACL-001` .. `I-ACL-005`)."""
+"""RFC 3744 WebDAV ACL invariant predicates (`I-ACL-001` .. `I-ACL-007`)."""
 
 from __future__ import annotations
 
@@ -12,7 +12,9 @@ from ..oracle_policy import (
     AclDeniedExistenceMode,
     AclDenySupportMode,
     AclInvertSupportMode,
+    NonGroupMemberSetMode,
     PolicyConfig,
+    PrincipalGroupPropsAllpropMode,
     PrincipalPropsAllpropMode,
     UnauthenticatedDeniedMode,
 )
@@ -882,10 +884,390 @@ def _check_acl_principal_url_property(
     return [f"Unknown I-ACL-005 operation kind: {kind!r}"]
 
 
+_DAV_ALTERNATE_URI_SET = "{DAV:}alternate-URI-set"
+_DAV_GROUP_MEMBER_SET = "{DAV:}group-member-set"
+_DAV_GROUP_MEMBERSHIP = "{DAV:}group-membership"
+_PRINCIPAL_GROUP_PROPS = frozenset(
+    {_DAV_ALTERNATE_URI_SET, _DAV_GROUP_MEMBER_SET, _DAV_GROUP_MEMBERSHIP}
+)
+
+
+def _is_valid_general_uri(raw: object) -> bool:
+    """Return True for non-empty trimmed ASCII URIs (any scheme) or path-absolute `/...`."""
+    if not isinstance(raw, str) or not raw:
+        return False
+    if any(ord(ch) < 0x21 or ord(ch) >= 0x7F for ch in raw):
+        return False
+    try:
+        parsed = urlsplit(raw)
+    except ValueError:
+        return False
+    if parsed.scheme:
+        return bool(parsed.netloc or parsed.path or parsed.query)
+    return not parsed.netloc and raw.startswith("/")
+
+
+def _parse_href_set_xml(
+    xml_str: object, expected_tag: str, *, principal_only: bool
+) -> tuple[list[str], list[str]]:
+    """Parse an href-set DAV property XML snippet into unique validated href strings."""
+    root, errors = parse_xml_root(xml_str, expected_tag)
+    if root is None:
+        return [], errors
+    hrefs: list[str] = []
+    seen: set[str] = set()
+    validator = _is_valid_principal_href if principal_only else _is_valid_general_uri
+    for child in root:
+        if child.tag != "{DAV:}href" or list(child):
+            return [], [
+                f"{expected_tag} MUST contain only leaf <DAV:href> elements, got {child.tag!r}"
+            ]
+        text = child.text
+        if not isinstance(text, str) or not validator(text):
+            return [], [f"{expected_tag} contains invalid <DAV:href>: {text!r}"]
+        key = (normalize_href_path(text).rstrip("/") or "/") if principal_only else text
+        if key in seen:
+            return [], [f"{expected_tag} contains duplicate <DAV:href>: {text!r}"]
+        seen.add(key)
+        hrefs.append(text)
+    return hrefs, []
+
+
+def _check_non_group_member_set(
+    status: object, xml_str: object, policy: PolicyConfig
+) -> list[str]:
+    """Validate `DAV:group-member-set` on a non-group principal per `NonGroupMemberSetMode`."""
+    if (
+        policy.non_group_member_set_mode == NonGroupMemberSetMode.MAY_OMIT_ON_NON_GROUP
+        and status == 404
+    ):
+        return []
+    if status != 200:
+        return [
+            f"RFC 3744 §4.3: expected 200 for DAV:group-member-set on non-group principal, got {status!r}"
+        ]
+    hrefs, errors = _parse_href_set_xml(
+        xml_str, _DAV_GROUP_MEMBER_SET, principal_only=True
+    )
+    if errors:
+        return errors
+    return (
+        []
+        if not hrefs
+        else [
+            f"RFC 3744 §4.3: non-group principal DAV:group-member-set must be empty, got {hrefs!r}"
+        ]
+    )
+
+
+def _check_member_canonical_urls(actual: set[str], member_urls: object) -> list[str]:
+    """Verify each member href in `DAV:group-member-set` equals that member's `DAV:principal-URL`."""
+    if not isinstance(member_urls, dict):
+        return []
+    canonical_by_href = {
+        normalize_href_path(k): normalize_href_path(v)
+        for k, v in member_urls.items()
+        if isinstance(k, str) and isinstance(v, str)
+    }
+    non_canonical = sorted(
+        h for h in actual if h not in canonical_by_href or canonical_by_href[h] != h
+    )
+    if non_canonical:
+        return [
+            f"RFC 3744 §4.3: DAV:group-member-set hrefs must be member DAV:principal-URLs, got {non_canonical!r}"
+        ]
+    return []
+
+
+def _check_group_member_set_prop(
+    op: dict[str, Any], resp: dict[str, Any], policy: PolicyConfig
+) -> list[str]:
+    """Validate `DAV:group-member-set` on group and non-group principal resources (RFC 3744 §4.3)."""
+    is_group = op.get("is_group")
+    if not isinstance(is_group, bool):
+        return ["operation.is_group must be a bool"]
+    statuses = resp.get("prop_statuses") or {}
+    prop_xml = resp.get("prop_xml") or {}
+    status = statuses.get(_DAV_GROUP_MEMBER_SET)
+    xml_str = prop_xml.get(_DAV_GROUP_MEMBER_SET)
+    if not is_group:
+        return _check_non_group_member_set(status, xml_str, policy)
+
+    if status != 200:
+        return [
+            f"RFC 3744 §4.3: expected 200 for DAV:group-member-set on group principal, got {status!r}"
+        ]
+    hrefs, errors = _parse_href_set_xml(
+        xml_str, _DAV_GROUP_MEMBER_SET, principal_only=True
+    )
+    if errors:
+        return errors
+    expected = {
+        normalize_href_path(h) for h in (op.get("expected_direct_members") or [])
+    }
+    actual = {normalize_href_path(h) for h in hrefs}
+    violations: list[str] = []
+    if actual != expected:
+        violations.append(
+            f"RFC 3744 §4.3: DAV:group-member-set {sorted(actual)!r} != expected {sorted(expected)!r}"
+        )
+    violations.extend(
+        _check_member_canonical_urls(actual, op.get("member_principal_urls"))
+    )
+    return violations
+
+
+def _check_explicit_principal_group_props(
+    op: dict[str, Any], resp: dict[str, Any], policy: PolicyConfig
+) -> list[str]:
+    """Validate explicit PROPFIND for RFC 3744 §4.1, §4.3, and §4.4 on a principal resource."""
+    if resp.get("status") != 207:
+        return [f"Expected 207 Multi-Status, got {resp.get('status')!r}"]
+    statuses = resp.get("prop_statuses") or {}
+    prop_xml = resp.get("prop_xml") or {}
+    violations: list[str] = []
+
+    if statuses.get(_DAV_ALTERNATE_URI_SET) != 200:
+        violations.append(
+            f"RFC 3744 §4.1: expected 200 for DAV:alternate-URI-set, got {statuses.get(_DAV_ALTERNATE_URI_SET)!r}"
+        )
+    else:
+        alt_hrefs, alt_errs = _parse_href_set_xml(
+            prop_xml.get(_DAV_ALTERNATE_URI_SET),
+            _DAV_ALTERNATE_URI_SET,
+            principal_only=False,
+        )
+        violations.extend(alt_errs)
+        expected_alt = set(op.get("expected_alternate_uris") or [])
+        if not alt_errs and set(alt_hrefs) != expected_alt:
+            violations.append(
+                f"RFC 3744 §4.1: DAV:alternate-URI-set {sorted(alt_hrefs)!r} != expected {sorted(expected_alt)!r}"
+            )
+
+    if statuses.get(_DAV_GROUP_MEMBERSHIP) != 200:
+        violations.append(
+            f"RFC 3744 §4.4: expected 200 for DAV:group-membership, got {statuses.get(_DAV_GROUP_MEMBERSHIP)!r}"
+        )
+    else:
+        grp_hrefs, grp_errs = _parse_href_set_xml(
+            prop_xml.get(_DAV_GROUP_MEMBERSHIP),
+            _DAV_GROUP_MEMBERSHIP,
+            principal_only=True,
+        )
+        violations.extend(grp_errs)
+        expected_grp = {
+            normalize_href_path(h) for h in (op.get("expected_direct_groups") or [])
+        }
+        actual_grp = {normalize_href_path(h) for h in grp_hrefs}
+        if not grp_errs and actual_grp != expected_grp:
+            violations.append(
+                f"RFC 3744 §4.4: DAV:group-membership {sorted(actual_grp)!r} != expected direct {sorted(expected_grp)!r}"
+            )
+
+    violations.extend(_check_group_member_set_prop(op, resp, policy))
+    return violations
+
+
+def _check_direct_bidirectionality(resp: dict[str, Any]) -> list[str]:
+    """Verify `m in G.group-member-set <=> G in m.group-membership` across a principal graph."""
+    principals = resp.get("principals")
+    if not isinstance(principals, dict) or not principals:
+        return ["response.principals must be a non-empty mapping"]
+    members_map = {
+        normalize_href_path(p): {
+            normalize_href_path(m) for m in (info.get("direct_members") or [])
+        }
+        for p, info in principals.items()
+    }
+    groups_map = {
+        normalize_href_path(p): {
+            normalize_href_path(g) for g in (info.get("direct_groups") or [])
+        }
+        for p, info in principals.items()
+    }
+    violations = [
+        f"RFC 3744 §4.3/§4.4: {m} listed in {g} group-member-set but missing {g} in group-membership"
+        for g, members in members_map.items()
+        for m in sorted(members)
+        if g not in groups_map.get(m, set())
+    ]
+    violations.extend(
+        f"RFC 3744 §4.3/§4.4: {g} listed in {m} group-membership but missing {m} in group-member-set"
+        for m, groups in groups_map.items()
+        for g in sorted(groups)
+        if m not in members_map.get(g, set())
+    )
+    return violations
+
+
+def _normalize_prop_href_set(prop_tag: object, hrefs: list[str]) -> set[str]:
+    """Normalize an unordered href list as paths for principal props or verbatim strings otherwise."""
+    if prop_tag in (_DAV_GROUP_MEMBER_SET, _DAV_GROUP_MEMBERSHIP):
+        return {normalize_href_path(h) for h in hrefs}
+    return set(hrefs)
+
+
+def _check_principal_group_proppatch(
+    before: dict[str, Any],
+    op: dict[str, Any],
+    resp: dict[str, Any],
+    after: dict[str, Any],
+    *,
+    must_reject: bool,
+) -> list[str]:
+    """Verify PROPPATCH rejection (required for §4.1/§4.4, optional for §4.3) and state integrity."""
+    status = resp.get("status")
+    prop_status = resp.get("prop_status")
+    rejected = status in (403, 405) or (status == 207 and prop_status == 403)
+    accepted = status == 207 and prop_status == 200
+    before_hrefs = before.get("hrefs")
+    after_hrefs = after.get("hrefs")
+    if not isinstance(before_hrefs, list) or not isinstance(after_hrefs, list):
+        return ["before.hrefs and after.hrefs must be lists"]
+    if must_reject and not rejected:
+        return [
+            f"RFC 3744 §4.1/§4.4: protected {op.get('property')!r} PROPPATCH must be rejected "
+            f"(403/405 or 207/403), got {status!r}/{prop_status!r}"
+        ]
+    if not rejected and not accepted:
+        return [
+            f"RFC 3744 §2/§4.3: unexpected PROPPATCH status {status!r}/{prop_status!r}"
+        ]
+    prop_tag = op.get("property")
+    if rejected and _normalize_prop_href_set(
+        prop_tag, after_hrefs
+    ) != _normalize_prop_href_set(prop_tag, before_hrefs):
+        return [
+            f"Rejected PROPPATCH mutated property values from {before_hrefs!r} to {after_hrefs!r}"
+        ]
+    if accepted and _normalize_prop_href_set(
+        prop_tag, after_hrefs
+    ) != _normalize_prop_href_set(prop_tag, op.get("requested_hrefs") or []):
+        return [
+            f"Accepted PROPPATCH must persist requested hrefs {op.get('requested_hrefs')!r}, got {after_hrefs!r}"
+        ]
+    return []
+
+
+def _check_principal_group_allprop(
+    resp: dict[str, Any], policy: PolicyConfig
+) -> list[str]:
+    """Validate bare PROPFIND DAV:allprop for §4.1/§4.3/§4.4 against `PrincipalGroupPropsAllpropMode`."""
+    if resp.get("status") != 207:
+        return [f"Expected 207 Multi-Status, got {resp.get('status')!r}"]
+    returned = resp.get("returned_props")
+    if not isinstance(returned, list) or not all(isinstance(p, str) for p in returned):
+        return ["response.returned_props must be list[str]"]
+    leaked = sorted(set(returned) & _PRINCIPAL_GROUP_PROPS)
+    if (
+        policy.principal_group_props_allprop_mode
+        == PrincipalGroupPropsAllpropMode.EXCLUDE
+        and leaked
+    ):
+        return [
+            f"RFC 3744 §4 (PrincipalGroupPropsAllpropMode.EXCLUDE): allprop leaked {leaked}"
+        ]
+    return []
+
+
+def _check_non_principal_group_props(resp: dict[str, Any]) -> list[str]:
+    """Verify non-principal resources return 404 propstats for §4.1, §4.3, and §4.4."""
+    if resp.get("status") != 207:
+        return [f"Expected 207 Multi-Status, got {resp.get('status')!r}"]
+    statuses = resp.get("prop_statuses") or {}
+    bad = {
+        tag: statuses.get(tag)
+        for tag in sorted(_PRINCIPAL_GROUP_PROPS)
+        if statuses.get(tag) != 404
+    }
+    return (
+        [f"RFC 3744 §4: non-principal resource must return 404 for {bad!r}"]
+        if bad
+        else []
+    )
+
+
+def _check_acl_principal_group_and_alternate_uri_properties(
+    ex: InvariantExample, policy: PolicyConfig
+) -> list[str]:
+    """I-ACL-006: RFC 3744 §4/§4.1/§4.3/§4.4 alternate-URI-set, group-member-set, group-membership."""
+    before = ex.before or {}
+    op = ex.operation or {}
+    resp = ex.response or {}
+    after = ex.after or {}
+    kind = op.get("kind")
+
+    if kind == "explicit_principal_props":
+        return _check_explicit_principal_group_props(op, resp, policy)
+    if kind == "direct_bidirectionality":
+        return _check_direct_bidirectionality(resp)
+    if kind == "allprop":
+        return _check_principal_group_allprop(resp, policy)
+    if kind == "proppatch_protected":
+        return _check_principal_group_proppatch(
+            before, op, resp, after, must_reject=True
+        )
+    if kind == "proppatch_group_member_set":
+        return _check_principal_group_proppatch(
+            before, op, resp, after, must_reject=False
+        )
+    if kind == "non_principal_props":
+        return _check_non_principal_group_props(resp)
+    return [f"Unknown I-ACL-006 operation kind: {kind!r}"]
+
+
+def _check_group_cups(op: dict[str, Any], resp: dict[str, Any]) -> list[str]:
+    """Validate `DAV:current-user-privilege-set` reflects group grants and denials."""
+    if resp.get("status") != 207 or resp.get("prop_status") != 200:
+        return [
+            f"Expected 207/200 for DAV:current-user-privilege-set, got {resp.get('status')!r}/{resp.get('prop_status')!r}"
+        ]
+    root, errors = parse_xml_root(
+        resp.get("cups_xml"), "{DAV:}current-user-privilege-set"
+    )
+    if root is None:
+        return errors
+    granted: set[str] = set()
+    for child in root:
+        if child.tag != "{DAV:}privilege" or len(child) != 1:
+            return [
+                "RFC 3744 §5.4: each <DAV:privilege> must contain exactly one privilege element"
+            ]
+        granted.add(child[0].tag)
+    violations: list[str] = []
+    missing = sorted(set(op.get("expected_included") or []) - granted)
+    unexpected = sorted(set(op.get("expected_excluded") or []) & granted)
+    if missing:
+        violations.append(
+            f"RFC 3744 §2/§5.5.1: missing group-evaluated privileges {missing}"
+        )
+    if unexpected:
+        violations.append(
+            f"RFC 3744 §2/§5.5.1: unexpected privileges granted {unexpected}"
+        )
+    return violations
+
+
+def _check_acl_group_membership_evaluation(
+    ex: InvariantExample, policy: PolicyConfig
+) -> list[str]:
+    """I-ACL-007: RFC 3744 §2/§5.5.1/§6 recursive group matching in ACL evaluation."""
+    op = ex.operation or {}
+    resp = ex.response or {}
+    kind = op.get("kind")
+    if kind == "group_access":
+        return _check_acl_method_access(op, resp, policy)
+    if kind == "group_cups":
+        return _check_group_cups(op, resp)
+    return [f"Unknown I-ACL-007 operation kind: {kind!r}"]
+
+
 ACL_PREDICATES: dict[str, InvariantPredicate] = {
     "acl_privilege_tree_and_current_user_set": _check_acl_privilege_tree_and_current_user_set,
     "acl_live_properties_and_discovery": _check_acl_live_properties_and_discovery,
     "acl_method_semantics_and_preconditions": _check_acl_method_semantics_and_preconditions,
     "acl_evaluation_and_enforcement": _check_acl_evaluation_and_enforcement,
     "acl_principal_url_property": _check_acl_principal_url_property,
+    "acl_principal_group_and_alternate_uri_properties": _check_acl_principal_group_and_alternate_uri_properties,
+    "acl_group_membership_evaluation": _check_acl_group_membership_evaluation,
 }

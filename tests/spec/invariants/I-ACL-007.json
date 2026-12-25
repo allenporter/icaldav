@@ -1,0 +1,228 @@
+{
+  "id": "I-ACL-007",
+  "title": "Recursive Group Membership Matching in ACL Evaluation",
+  "scope": "TRANSITION",
+  "authority": "MUST",
+  "citations": [
+    {
+      "rfc": 3744,
+      "section": "2",
+      "line_start": 431,
+      "line_end": 437,
+      "quote": "A principal resource may be a group, where a group is a principal that represents a set of other principals, called the members of the group.  If a person or computational agent matches a principal resource that is a member of a group, they also match the group. Membership in a group is recursive, so if a principal is a member of group GRPA, and GRPA is a member of group GRPB, then the principal is also a member of GRPB."
+    },
+    {
+      "rfc": 3744,
+      "section": "5.5.1",
+      "line_start": 1283,
+      "line_end": 1285,
+      "quote": "The current user matches DAV:href only if that user is authenticated as being (or being a member of) the principal identified by the URL contained by that DAV:href."
+    },
+    {
+      "rfc": 3744,
+      "section": "5.5.1",
+      "line_start": 1313,
+      "line_end": 1317,
+      "quote": "The current user matches a DAV:property principal in a DAV:acl property of a resource only if the value of the identified property of that resource contains at most one DAV:href XML element, the URI value of DAV:href identifies a principal, and the current user is authenticated as being (or being a member of) that principal."
+    },
+    {
+      "rfc": 3744,
+      "section": "5.5.1",
+      "line_start": 1325,
+      "line_end": 1328,
+      "quote": "The current user matches DAV:self in a DAV:acl property of the resource only if that resource is a principal and that principal matches the current user or, if the principal is a group, a member of that group matches the current user."
+    },
+    {
+      "rfc": 3744,
+      "section": "5.5.1",
+      "line_start": 1332,
+      "line_end": 1335,
+      "quote": "Some servers may support ACEs applying to those users NOT matching the current principal, e.g., all users not in a particular group. This can be done by wrapping the DAV:principal element with DAV:invert."
+    }
+  ],
+  "statement": "ACL evaluation MUST treat an authenticated principal as matching any group in which it holds direct or transitive membership (including safely terminating on cyclic group graphs) across DAV:href, DAV:property, DAV:self, and DAV:invert ACEs, while never matching unauthenticated callers to any group and keeping DAV:current-user-privilege-set consistent with effective group-granted privileges.",
+  "rationale": "Granting or denying privileges to group principals is ineffective or bypassed if ACL evaluation ignores transitive group membership, fails on cyclic graphs, or mistakenly matches unauthenticated callers.",
+  "check": "acl_group_membership_evaluation",
+  "positive_examples": [
+    {
+      "name": "transitive-group-href-grant-allows-read",
+      "operation": {
+        "kind": "group_access",
+        "expected_allowed": true,
+        "allowed_statuses": [200, 207],
+        "authenticated": true,
+        "required_privilege": "{DAV:}read",
+        "target_href": "/team-cal/"
+      },
+      "response": {"status": 207}
+    },
+    {
+      "name": "group-deny-precedes-user-grant-denies-403-need-privileges",
+      "operation": {
+        "kind": "group_access",
+        "expected_allowed": false,
+        "authenticated": true,
+        "required_privilege": "{DAV:}read",
+        "target_href": "/restricted/"
+      },
+      "response": {
+        "status": 403,
+        "body": "<D:error xmlns:D=\"DAV:\"><D:need-privileges><D:resource><D:href>/restricted/</D:href><D:privilege><D:read/></D:privilege></D:resource></D:need-privileges></D:error>"
+      }
+    },
+    {
+      "name": "unauthenticated-caller-challenged-under-challenge-401",
+      "policy_modes": {
+        "unauthenticated_denied_mode": "CHALLENGE_401"
+      },
+      "operation": {
+        "kind": "group_access",
+        "expected_allowed": false,
+        "authenticated": false,
+        "required_privilege": "{DAV:}read",
+        "target_href": "/team-cal/"
+      },
+      "response": {"status": 401}
+    },
+    {
+      "name": "denied-access-may-return-404-under-may-return-404-policy",
+      "policy_modes": {
+        "acl_denied_existence_mode": "MAY_RETURN_404"
+      },
+      "operation": {
+        "kind": "group_access",
+        "expected_allowed": false,
+        "authenticated": true,
+        "required_privilege": "{DAV:}read",
+        "target_href": "/restricted/"
+      },
+      "response": {"status": 404}
+    },
+    {
+      "name": "cups-reflects-group-granted-and-omits-denied-privileges",
+      "operation": {
+        "kind": "group_cups",
+        "expected_included": ["{DAV:}read"],
+        "expected_excluded": ["{DAV:}write-content", "{DAV:}write-acl"]
+      },
+      "response": {
+        "status": 207,
+        "prop_status": 200,
+        "cups_xml": "<D:current-user-privilege-set xmlns:D=\"DAV:\"><D:privilege><D:read/></D:privilege></D:current-user-privilege-set>"
+      }
+    }
+  ],
+  "negative_examples": [
+    {
+      "name": "transitive-group-member-wrongly-denied-403",
+      "operation": {
+        "kind": "group_access",
+        "expected_allowed": true,
+        "allowed_statuses": [200, 207],
+        "authenticated": true,
+        "required_privilege": "{DAV:}read",
+        "target_href": "/team-cal/"
+      },
+      "response": {"status": 403}
+    },
+    {
+      "name": "group-deny-ignored-allows-access",
+      "operation": {
+        "kind": "group_access",
+        "expected_allowed": false,
+        "authenticated": true,
+        "required_privilege": "{DAV:}read",
+        "target_href": "/restricted/"
+      },
+      "response": {"status": 207}
+    },
+    {
+      "name": "group-deny-403-missing-need-privileges-body",
+      "operation": {
+        "kind": "group_access",
+        "expected_allowed": false,
+        "authenticated": true,
+        "required_privilege": "{DAV:}read",
+        "target_href": "/restricted/"
+      },
+      "response": {"status": 403, "body": ""}
+    },
+    {
+      "name": "unauthenticated-challenge-401-returns-403",
+      "policy_modes": {
+        "unauthenticated_denied_mode": "CHALLENGE_401"
+      },
+      "operation": {
+        "kind": "group_access",
+        "expected_allowed": false,
+        "authenticated": false,
+        "required_privilege": "{DAV:}read",
+        "target_href": "/team-cal/"
+      },
+      "response": {"status": 403}
+    },
+    {
+      "name": "unauthenticated-matched-group-grant-200",
+      "operation": {
+        "kind": "group_access",
+        "expected_allowed": false,
+        "authenticated": false,
+        "required_privilege": "{DAV:}read",
+        "target_href": "/team-cal/"
+      },
+      "response": {"status": 207}
+    },
+    {
+      "name": "cups-non-200-prop-status",
+      "operation": {
+        "kind": "group_cups",
+        "expected_included": ["{DAV:}read"],
+        "expected_excluded": []
+      },
+      "response": {
+        "status": 207,
+        "prop_status": 403,
+        "cups_xml": "<D:current-user-privilege-set xmlns:D=\"DAV:\"/>"
+      }
+    },
+    {
+      "name": "cups-malformed-multi-child-privilege-element",
+      "operation": {
+        "kind": "group_cups",
+        "expected_included": ["{DAV:}read"],
+        "expected_excluded": []
+      },
+      "response": {
+        "status": 207,
+        "prop_status": 200,
+        "cups_xml": "<D:current-user-privilege-set xmlns:D=\"DAV:\"><D:privilege><D:read/><D:write/></D:privilege></D:current-user-privilege-set>"
+      }
+    },
+    {
+      "name": "cups-omits-group-granted-read-privilege",
+      "operation": {
+        "kind": "group_cups",
+        "expected_included": ["{DAV:}read"],
+        "expected_excluded": ["{DAV:}write-acl"]
+      },
+      "response": {
+        "status": 207,
+        "prop_status": 200,
+        "cups_xml": "<D:current-user-privilege-set xmlns:D=\"DAV:\"/>"
+      }
+    },
+    {
+      "name": "cups-includes-group-denied-privilege",
+      "operation": {
+        "kind": "group_cups",
+        "expected_included": ["{DAV:}read"],
+        "expected_excluded": ["{DAV:}write-content"]
+      },
+      "response": {
+        "status": 207,
+        "prop_status": 200,
+        "cups_xml": "<D:current-user-privilege-set xmlns:D=\"DAV:\"><D:privilege><D:read/></D:privilege><D:privilege><D:write-content/></D:privilege></D:current-user-privilege-set>"
+      }
+    }
+  ]
+}

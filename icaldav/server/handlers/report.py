@@ -36,7 +36,7 @@ from icaldav.engine.properties import (
     evaluate_principal_search,
     load_calendar_resource_target,
     required_privileges_for_props,
-    resolve_caller_principal,
+    resolve_caller_principal_and_groups,
 )
 from icaldav.engine.reports import (
     build_multiget_resource_result,
@@ -257,22 +257,7 @@ class ReportHandler:
 
         target_href = canonical_target_href(request)
         required_privs = required_privileges_for_props([spec.tag for spec in specs])
-        await check_privileges(
-            request, self.ctx, [(target_href, priv) for priv in required_privs]
-        )
-
         depth = 0 if depth_str == "0" else 1
-        child_resources = (
-            await filter_collection_resources(
-                request,
-                self.ctx,
-                CollectionPath.parse(target_href),
-                required_privs,
-                require_all=True,
-            )
-            if collection_id and not resource_id and depth > 0
-            else None
-        )
         query = ExpandPropertyQuery(
             href=target_href,
             depth=depth,
@@ -280,20 +265,37 @@ class ReportHandler:
             user_id=current_user(request),
         )
         owner_href = await resolve_owner_href(self.ctx)
-        try:
-            multistatus = await evaluate_expand_property(
-                self.ctx.store,
-                self.ctx.principal_store,
-                query,
-                owner_href=owner_href,
-                max_resource_size=self.ctx.max_resource_size,
-                origin=request_origin(request),
-                resources=child_resources,
+        # Share one store read transaction (ordered before principal_store) so concurrent
+        # ACL/membership updates cannot tear snapshots or invert lock order.
+        async with self.ctx.store.transaction(write=False):
+            await check_privileges(
+                request, self.ctx, [(target_href, priv) for priv in required_privs]
             )
-        except ExpandLimitError:
-            return _expansion_limit_response()
-        except FileNotFoundError as err:
-            return web.Response(status=404, text=str(err))
+            child_resources = (
+                await filter_collection_resources(
+                    request,
+                    self.ctx,
+                    CollectionPath.parse(target_href),
+                    required_privs,
+                    require_all=True,
+                )
+                if collection_id and not resource_id and depth > 0
+                else None
+            )
+            try:
+                multistatus = await evaluate_expand_property(
+                    self.ctx.store,
+                    self.ctx.principal_store,
+                    query,
+                    owner_href=owner_href,
+                    max_resource_size=self.ctx.max_resource_size,
+                    origin=request_origin(request),
+                    resources=child_resources,
+                )
+            except ExpandLimitError:
+                return _expansion_limit_response()
+            except FileNotFoundError as err:
+                return web.Response(status=404, text=str(err))
 
         return xml_response(build_propfind_response_xml(multistatus))
 
@@ -576,7 +578,9 @@ class ReportHandler:
         )
         if resources is None or not (include_props or include_acl or include_locks):
             return None
-        _, caller = await resolve_caller_principal(self.ctx.principal_store, user_id)
+        _, caller, caller_groups = await resolve_caller_principal_and_groups(
+            self.ctx.principal_store, user_id
+        )
         return {
             res.href: await load_calendar_resource_target(
                 self.ctx.store,
@@ -586,6 +590,7 @@ class ReportHandler:
                 include_props=include_props,
                 include_acl=include_acl,
                 include_locks=include_locks,
+                principal_groups=caller_groups,
             )
             for res in resources
         }

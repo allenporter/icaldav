@@ -44,6 +44,16 @@ class PrincipalInfo:
     display_name: str | None = None
     """Human-readable display name for the principal (RFC 3744 §4.1 / RFC 4918 §15.2, e.g. 'Bernard')."""
 
+    alternate_uris: tuple[str, ...] = ()
+    """Additional URIs describing the principal (RFC 3744 §4.1, e.g. ('ldap://...',))."""
+
+    group_members: tuple[str, ...] = ()
+    """Direct member principal URLs when this principal is a group (RFC 3744 §4.3).
+
+    `get_principal*` preserves stored forward references to unregistered paths;
+    `get_group_members` and `DAV:group-member-set` return registered principals only.
+    """
+
 
 class PrincipalStore(Protocol):
     """Protocol for resolving PrincipalInfo metadata for authenticated users.
@@ -64,6 +74,20 @@ class PrincipalStore(Protocol):
 
     async def get_principal_by_path(self, principal_path: str) -> PrincipalInfo | None:
         """Look up a registered principal by its canonical principal_path URL."""
+        ...
+
+    async def get_group_members(self, principal_path: str) -> list[str]:
+        """Return sorted canonical principal URLs of direct registered members (RFC 3744 §4.3)."""
+        ...
+
+    async def get_group_membership(self, principal_path: str) -> list[str]:
+        """Return sorted canonical principal URLs of direct groups containing this principal (RFC 3744 §4.4)."""
+        ...
+
+    async def get_recursive_group_membership(
+        self, principal_path: str
+    ) -> frozenset[str]:
+        """Return canonical principal URLs of all direct and indirect groups containing this principal (RFC 3744 §2)."""
         ...
 
     def transaction(self, *, write: bool = False) -> AbstractAsyncContextManager[None]:

@@ -11,6 +11,7 @@ from icaldav.engine.acl import (
     deserialize_acl,
     evaluate_privileges,
 )
+from icaldav.engine.properties import resolve_caller_principal_and_groups
 from icaldav.server.context import ServerContext
 from icaldav.server.http import DavHttpError
 from icaldav.store.principal import PrincipalStore
@@ -71,23 +72,23 @@ async def _resolve_principal_hrefs(
     user_id: str | None,
     *,
     owner_href: str | None,
-) -> tuple[str | None, str | None] | None:
-    """Resolve `(owner_href, caller_href)` once per request or listing.
+) -> tuple[str | None, str | None, frozenset[str]] | None:
+    """Resolve `(owner_href, caller_href, caller_groups)` once per request or listing.
 
     - Unauthenticated requests (`user_id is None` or blank) return
-      `(owner_href, None)` so RFC 3744 §5.5.1 `DAV:unauthenticated` matching
+      `(owner_href, None, frozenset())` so RFC 3744 §5.5.1 `DAV:unauthenticated` matching
       applies and ACLs fail closed.
     - Authenticated requests whose `user_id` is not registered in
       `principal_store` return `None` so callers are rejected fail-closed
       instead of falling back to `DAV:unauthenticated`.
     """
-    if not user_id or not user_id.strip():
-        return owner_href, None
-    try:
-        caller_href = (await principal_store.get_principal(user_id)).principal_path
-    except KeyError:
+    caller_known, principal, caller_groups = await resolve_caller_principal_and_groups(
+        principal_store, user_id
+    )
+    if not caller_known:
         return None
-    return owner_href, caller_href
+    caller_href = principal.principal_path if principal is not None else None
+    return owner_href, caller_href, caller_groups
 
 
 async def resolve_effective_privileges(
@@ -97,7 +98,7 @@ async def resolve_effective_privileges(
     user_id: str | None,
     *,
     owner_href: str | None = None,
-    principal_hrefs: tuple[str | None, str | None] | None = None,
+    principal_hrefs: tuple[str | None, str | None, frozenset[str]] | None = None,
 ) -> set[PropertyTag]:
     """Evaluate effective non-abstract privileges for `user_id` on `resource_path`."""
     resolved = (
@@ -109,7 +110,7 @@ async def resolve_effective_privileges(
     )
     if resolved is None:
         return set()
-    resolved_owner_href, caller_href = resolved
+    resolved_owner_href, caller_href, caller_groups = resolved
     raw_acl = await store.get_acl(resource_path)
     aces = (
         deserialize_acl(raw_acl)
@@ -120,6 +121,7 @@ async def resolve_effective_privileges(
         evaluate_privileges(
             aces,
             current_principal_href=caller_href,
+            principal_groups=caller_groups,
             owner_href=resolved_owner_href,
             resource_href=(
                 resource_path

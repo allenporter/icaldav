@@ -545,7 +545,7 @@ class OrdinaryCollectionReportMode(StrEnum):
 
 
 class PrincipalPropsAllpropMode(StrEnum):
-    """RFC 3744 §4 (SHOULD NOT): whether bare `PROPFIND DAV:allprop` omits principal properties.
+    """RFC 3744 §4 (SHOULD NOT): whether bare `PROPFIND DAV:allprop` omits `DAV:principal-URL`.
 
     RFC 3744 §4 states that the name and value of Section 4 principal properties
     (including `DAV:principal-URL`) SHOULD NOT be returned by a `PROPFIND allprop`
@@ -556,6 +556,35 @@ class PrincipalPropsAllpropMode(StrEnum):
 
     EXCLUDE = "EXCLUDE"
     MAY_INCLUDE = "MAY_INCLUDE"
+
+
+class PrincipalGroupPropsAllpropMode(StrEnum):
+    """RFC 3744 §4 (SHOULD NOT): whether bare `PROPFIND DAV:allprop` omits §4.1/§4.3/§4.4 properties.
+
+    Covers `DAV:alternate-URI-set`, `DAV:group-member-set`, and `DAV:group-membership`.
+    Split from `PrincipalPropsAllpropMode` while `DAV:principal-URL` remains included in
+    `allprop` on `main`.
+    - `EXCLUDE`: Bare `PROPFIND DAV:allprop` MUST omit all three properties.
+    - `MAY_INCLUDE`: Bare `PROPFIND DAV:allprop` may include them.
+    """
+
+    EXCLUDE = "EXCLUDE"
+    MAY_INCLUDE = "MAY_INCLUDE"
+
+
+class NonGroupMemberSetMode(StrEnum):
+    """RFC 3744 §4.3: `DAV:group-member-set` response on a non-group principal.
+
+    RFC 3744 §4.3 defines `DAV:group-member-set` as a property of a group principal
+    and (unlike §4.1, §4.2, and §4.4) does not declare it REQUIRED on all principals.
+    - `EMPTY_ON_NON_GROUP`: Non-group principals return `200` with an empty
+      `<DAV:group-member-set/>` (does not distinguish an empty group from a non-group).
+    - `MAY_OMIT_ON_NON_GROUP`: Non-group principals may return `200` with an empty
+      `<DAV:group-member-set/>` or `404` propstat.
+    """
+
+    EMPTY_ON_NON_GROUP = "EMPTY_ON_NON_GROUP"
+    MAY_OMIT_ON_NON_GROUP = "MAY_OMIT_ON_NON_GROUP"
 
 
 @dataclass(frozen=True)
@@ -657,6 +686,12 @@ class PolicyConfig:
     )
     principal_props_allprop_mode: PrincipalPropsAllpropMode = (
         PrincipalPropsAllpropMode.MAY_INCLUDE
+    )
+    principal_group_props_allprop_mode: PrincipalGroupPropsAllpropMode = (
+        PrincipalGroupPropsAllpropMode.EXCLUDE
+    )
+    non_group_member_set_mode: NonGroupMemberSetMode = (
+        NonGroupMemberSetMode.EMPTY_ON_NON_GROUP
     )
     caldav_precondition_statuses: frozenset[int] = frozenset({403, 409})
 

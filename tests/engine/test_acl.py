@@ -359,3 +359,117 @@ def test_validate_and_evaluate_unsupported_principal_property_fails_closed() -> 
         )
         == []
     )
+
+
+def test_evaluate_privileges_matches_groups_across_href_property_self_and_invert() -> (
+    None
+):
+    """Group membership matches HREF, PROPERTY(owner), SELF, and DAV:invert; anon never matches groups."""
+    read_tag = PropertyTag(DAV, DavPrivilege.READ)
+    href_ace = AccessControlEntry(principal_href="/principals/team/", grant=(read_tag,))
+    prop_ace = AccessControlEntry(
+        principal_kind=PrincipalMatchKind.PROPERTY,
+        principal_property=PropertyTag(DAV, DavProp.OWNER),
+        grant=(read_tag,),
+    )
+    self_ace = AccessControlEntry(
+        principal_kind=PrincipalMatchKind.SELF,
+        grant=(read_tag,),
+    )
+    inv_ace = AccessControlEntry(
+        principal_href="/principals/team/",
+        invert=True,
+        grant=(read_tag,),
+    )
+
+    assert read_tag in evaluate_privileges(
+        [href_ace],
+        current_principal_href="/principals/alice/",
+        principal_groups=("/principals/team",),
+    )
+    assert read_tag in evaluate_privileges(
+        [prop_ace],
+        current_principal_href="/principals/alice/",
+        principal_groups=("/principals/team/",),
+        owner_href="/principals/team",
+    )
+    assert read_tag in evaluate_privileges(
+        [self_ace],
+        current_principal_href="/principals/alice/",
+        principal_groups=("/principals/team/",),
+        resource_href="/principals/team/",
+    )
+    assert (
+        evaluate_privileges(
+            [inv_ace],
+            current_principal_href="/principals/alice/",
+            principal_groups=("/principals/team/",),
+        )
+        == []
+    )
+    assert read_tag in evaluate_privileges(
+        [inv_ace],
+        current_principal_href="/principals/carol/",
+        principal_groups=(),
+    )
+    # Unauthenticated callers must ignore any supplied principal_groups.
+    assert (
+        evaluate_privileges(
+            [href_ace],
+            current_principal_href=None,
+            principal_groups=("/principals/team/",),
+        )
+        == []
+    )
+    assert (
+        evaluate_privileges(
+            [prop_ace],
+            current_principal_href=None,
+            principal_groups=("/principals/team/",),
+            owner_href="/principals/team/",
+        )
+        == []
+    )
+    assert (
+        evaluate_privileges(
+            [self_ace],
+            current_principal_href=None,
+            principal_groups=("/principals/team/",),
+            resource_href="/principals/team/",
+        )
+        == []
+    )
+    # Blank group entries must not normalize to "/".
+    assert (
+        evaluate_privileges(
+            [self_ace],
+            current_principal_href="/principals/carol/",
+            principal_groups=("", "   "),
+            resource_href="/",
+        )
+        == []
+    )
+
+
+def test_evaluate_privileges_group_deny_and_user_grant_first_match() -> None:
+    """First-match ordering applies identically across group and user ACEs."""
+    read_tag = PropertyTag(DAV, DavPrivilege.READ)
+    group_deny = AccessControlEntry(
+        principal_href="/principals/team/", deny=(read_tag,)
+    )
+    user_grant = AccessControlEntry(
+        principal_href="/principals/alice/", grant=(read_tag,)
+    )
+    assert (
+        evaluate_privileges(
+            [group_deny, user_grant],
+            current_principal_href="/principals/alice/",
+            principal_groups=("/principals/team/",),
+        )
+        == []
+    )
+    assert read_tag in evaluate_privileges(
+        [user_grant, group_deny],
+        current_principal_href="/principals/alice/",
+        principal_groups=("/principals/team/",),
+    )

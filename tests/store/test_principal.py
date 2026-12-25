@@ -362,13 +362,13 @@ async def test_sqlite_principal_store_reads_and_writes_legacy_is_default_schema(
     finally:
         await store.close()
     with contextlib.closing(sqlite3.connect(db_file)) as check:
-        assert check.execute("PRAGMA user_version").fetchone()[0] == 1
+        assert check.execute("PRAGMA user_version").fetchone()[0] == 2
 
 
 async def test_sqlite_principal_store_initializes_schema_user_version(
     tmp_path: Path,
 ) -> None:
-    """Fresh SQLitePrincipalStore databases initialize PRAGMA user_version to 1."""
+    """Fresh SQLitePrincipalStore databases initialize PRAGMA user_version to 2."""
     db_file = tmp_path / "principals_version.db"
     store = SQLitePrincipalStore(db_path=db_file)
     try:
@@ -377,7 +377,7 @@ async def test_sqlite_principal_store_initializes_schema_user_version(
     finally:
         await store.close()
     with contextlib.closing(sqlite3.connect(db_file)) as check:
-        assert check.execute("PRAGMA user_version").fetchone()[0] == 1
+        assert check.execute("PRAGMA user_version").fetchone()[0] == 2
 
 
 async def test_sqlite_principal_store_rejects_future_user_version(
@@ -392,5 +392,206 @@ async def test_sqlite_principal_store_rejects_future_user_version(
     try:
         with pytest.raises(RuntimeError, match="99"):
             await store.get_principal("alice")
+    finally:
+        await store.close()
+
+
+async def test_principal_store_alternate_uris_and_group_memberships(
+    tmp_path: Path,
+) -> None:
+    """Alternate URIs preserve order/dedup and group queries return direct, transitive, and cycle-safe results."""
+    team = PrincipalInfo(
+        user_id="team",
+        principal_path="/principals/team/",
+        calendar_home_path="/",
+        email="mailto:team@example.com",
+        display_name="Team",
+        alternate_uris=(
+            "ldap://dir.example.com/cn=team",
+            " ",
+            "mailto:team@example.com",
+            "ldap://dir.example.com/cn=team",
+        ),
+        group_members=(
+            " /principals/subteam ",
+            "/principals/ghost/",
+            "/principals/subteam/",
+        ),
+    )
+    subteam = PrincipalInfo(
+        user_id="subteam",
+        principal_path="/principals/subteam/",
+        calendar_home_path="/",
+        email="mailto:subteam@example.com",
+        group_members=("/principals/alice/",),
+    )
+    alice = PrincipalInfo(
+        user_id="alice",
+        principal_path="/principals/alice/",
+        calendar_home_path="/",
+        email="mailto:alice@example.com",
+    )
+    cycle_a = PrincipalInfo(
+        user_id="cycle_a",
+        principal_path="/principals/cycle-a/",
+        calendar_home_path="/",
+        email="mailto:a@example.com",
+        group_members=("/principals/cycle-b/", "/principals/cycle-a/"),
+    )
+    cycle_b = PrincipalInfo(
+        user_id="cycle_b",
+        principal_path="/principals/cycle-b/",
+        calendar_home_path="/",
+        email="mailto:b@example.com",
+        group_members=("/principals/cycle-a/",),
+    )
+    db_file = tmp_path / "groups.db"
+    store = SQLitePrincipalStore(db_path=db_file)
+    try:
+        # Insert group before its referenced members (forward references).
+        for p in (team, subteam, alice, cycle_a, cycle_b):
+            await store.add_principal(p)
+
+        loaded_team = await store.get_principal("team")
+        assert loaded_team.alternate_uris == (
+            "ldap://dir.example.com/cn=team",
+            "mailto:team@example.com",
+        )
+        assert loaded_team.group_members == (
+            "/principals/ghost/",
+            "/principals/subteam/",
+        )
+        assert await store.get_group_members("/principals/team/") == [
+            "/principals/subteam/"
+        ]
+        assert await store.get_group_membership("/principals/alice/") == [
+            "/principals/subteam/"
+        ]
+        assert await store.get_recursive_group_membership("/principals/alice/") == (
+            frozenset({"/principals/subteam/", "/principals/team/"})
+        )
+        assert await store.get_recursive_group_membership("/principals/cycle-a/") == (
+            frozenset({"/principals/cycle-a/", "/principals/cycle-b/"})
+        )
+        assert await store.get_group_membership("/principals/ghost/") == []
+        searched = {p.user_id: p for p in await store.search_principals("team")}
+        assert searched["team"].alternate_uris == (
+            "ldap://dir.example.com/cn=team",
+            "mailto:team@example.com",
+        )
+        assert searched["subteam"].group_members == ("/principals/alice/",)
+
+        # Updating a principal replaces stale alternate URIs and members atomically.
+        await store.add_principal(
+            PrincipalInfo(
+                user_id="team",
+                principal_path="/principals/team/",
+                calendar_home_path="/",
+                email="mailto:team@example.com",
+                display_name="Team",
+            )
+        )
+    finally:
+        await store.close()
+
+    reopened = SQLitePrincipalStore(db_path=db_file)
+    try:
+        assert (await reopened.get_principal("team")).alternate_uris == ()
+        assert await reopened.get_group_members("/principals/team/") == []
+        assert await reopened.get_group_membership("/principals/subteam/") == []
+    finally:
+        await reopened.close()
+
+
+async def test_sqlite_principal_store_migrates_v1_to_v2(tmp_path: Path) -> None:
+    """Opening a v1 database upgrades user_version to 2 and adds group/alternate-URI tables."""
+    db_file = tmp_path / "v1_upgrade.db"
+    with contextlib.closing(sqlite3.connect(db_file)) as raw, raw:
+        raw.execute(
+            """
+            CREATE TABLE principals (
+                user_id TEXT PRIMARY KEY,
+                principal_path TEXT NOT NULL,
+                calendar_home_path TEXT NOT NULL,
+                email TEXT NOT NULL,
+                display_name TEXT
+            )
+            """
+        )
+        raw.execute(
+            "INSERT INTO principals VALUES ('alice', '/principals/alice/', '/', 'mailto:alice@example.com', 'Alice')"
+        )
+        raw.execute("PRAGMA user_version = 1")
+
+    store = SQLitePrincipalStore(db_path=db_file)
+    try:
+        alice = await store.get_principal("alice")
+        assert alice.alternate_uris == ()
+        assert alice.group_members == ()
+        await store.add_principal(
+            PrincipalInfo(
+                user_id="team",
+                principal_path="/principals/team/",
+                calendar_home_path="/",
+                email="mailto:team@example.com",
+                alternate_uris=("ldap://dir.example.com/cn=team",),
+                group_members=("/principals/alice/",),
+            )
+        )
+        assert await store.get_group_membership("/principals/alice/") == [
+            "/principals/team/"
+        ]
+    finally:
+        await store.close()
+
+    with contextlib.closing(sqlite3.connect(db_file)) as check:
+        assert check.execute("PRAGMA user_version").fetchone()[0] == 2
+
+
+async def test_sqlite_principal_store_rename_clears_stale_group_membership() -> None:
+    """Changing a user's principal_path clears old group edges so path reuse cannot inherit privileges."""
+    store = SQLitePrincipalStore(":memory:")
+    try:
+        alice = PrincipalInfo(
+            user_id="alice",
+            principal_path="/principals/alice/",
+            calendar_home_path="/",
+            email="mailto:alice@example.com",
+        )
+        team = PrincipalInfo(
+            user_id="team",
+            principal_path="/principals/team/",
+            calendar_home_path="/",
+            email="mailto:team@example.com",
+            group_members=("/principals/alice/",),
+        )
+        await store.add_principal(alice)
+        await store.add_principal(team)
+        assert await store.get_recursive_group_membership("/principals/alice/") == (
+            frozenset({"/principals/team/"})
+        )
+
+        # Rename alice to a new principal_path, then assign the old path to a newcomer.
+        await store.add_principal(
+            PrincipalInfo(
+                user_id="alice",
+                principal_path="/principals/alice-new/",
+                calendar_home_path="/",
+                email="mailto:alice@example.com",
+            )
+        )
+        await store.add_principal(
+            PrincipalInfo(
+                user_id="eve",
+                principal_path="/principals/alice/",
+                calendar_home_path="/",
+                email="mailto:eve@example.com",
+            )
+        )
+        assert await store.get_group_members("/principals/team/") == []
+        assert (
+            await store.get_recursive_group_membership("/principals/alice/")
+            == frozenset()
+        )
     finally:
         await store.close()

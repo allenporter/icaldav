@@ -89,9 +89,9 @@ _HREF_SET_PROPS = frozenset(
     {
         qname(DAV, DavProp.INHERITED_ACL_SET),
         qname(DAV, DavProp.PRINCIPAL_COLLECTION_SET),
-        qname(DAV, "alternate-URI-set"),
-        qname(DAV, "group-member-set"),
-        qname(DAV, "group-membership"),
+        qname(DAV, DavProp.ALTERNATE_URI_SET),
+        qname(DAV, DavProp.GROUP_MEMBER_SET),
+        qname(DAV, DavProp.GROUP_MEMBERSHIP),
         qname(CALDAV, CalDavProp.CALENDAR_HOME_SET),
         qname(CALDAV, CalDavProp.CALENDAR_USER_ADDRESS_SET),
     }
