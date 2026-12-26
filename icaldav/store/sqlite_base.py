@@ -91,7 +91,16 @@ async def _migrate_to_v1(conn: aiosqlite.Connection) -> None:
                 "ADD COLUMN kind TEXT NOT NULL DEFAULT 'calendar' "
                 "CHECK (kind IN ('calendar', 'collection'))"
             )
-    await conn.executescript(_load_schema())
+    # Strip comment lines before splitting on ';' so migration stays atomic inside transaction_scope.
+    schema_sql = "\n".join(
+        line
+        for line in _load_schema().splitlines()
+        if not line.lstrip().startswith("--")
+    )
+    for raw_stmt in schema_sql.split(";"):
+        stmt = raw_stmt.strip()
+        if stmt:
+            await conn.execute(stmt)
 
 
 async def _migrate_to_v2(conn: aiosqlite.Connection) -> None:

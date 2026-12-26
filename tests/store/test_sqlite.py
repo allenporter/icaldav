@@ -4,6 +4,7 @@ import asyncio
 import contextlib
 import gc
 import sqlite3
+import sys
 import warnings
 from datetime import timedelta
 from pathlib import Path
@@ -13,6 +14,7 @@ import aiosqlite
 import pytest
 
 import icaldav.store.sqlite as sqlite_mod
+from icaldav.store import sqlite_principal as sp_mod
 from icaldav.store.sqlite import SQLiteStore
 from icaldav.store.sqlite_base import migrate_schema
 from icaldav.store.sqlite_principal import SQLitePrincipalStore
@@ -1814,3 +1816,44 @@ async def test_sqlite_store_rejects_unissued_future_and_missing_seq0_tokens() ->
             )
     finally:
         await store.close()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX mode semantics")
+async def test_sqlite_store_creates_db_with_owner_only_0o600_mode(
+    tmp_path: Path,
+) -> None:
+    """New file-backed SQLite databases are created with 0o600 owner-only permissions."""
+    db_path = tmp_path / "private.db"
+    store = SQLiteStore(db_path)
+    try:
+        await store.create_collection(
+            CollectionPath("/work"), kind=CollectionKind.CALENDAR
+        )
+        assert db_path.stat().st_mode & 0o777 == 0o600
+    finally:
+        await store.close()
+
+
+async def test_sqlite_principal_store_hydrates_across_in_chunks(tmp_path: Path) -> None:
+    """_hydrate_principals batches IN (...) queries when principals exceed SQLITE_IN_CHUNK_SIZE."""
+    p_store = SQLitePrincipalStore(tmp_path / "principals.db")
+    try:
+        for i in range(5):
+            await p_store.add_principal(
+                PrincipalInfo(
+                    user_id=f"u{i}",
+                    principal_path=f"/principals/u{i}/",
+                    calendar_home_path=f"/u{i}/",
+                    email=f"mailto:u{i}@example.com",
+                    alternate_uris=(f"urn:uuid:u{i}",),
+                    group_members=("/principals/u0/",) if i == 4 else (),
+                )
+            )
+        with patch.object(sp_mod, "SQLITE_IN_CHUNK_SIZE", 2):
+            principals = await p_store.list_principals()
+        assert len(principals) == 5
+        by_id = {p.user_id: p for p in principals}
+        assert by_id["u3"].alternate_uris == ("urn:uuid:u3",)
+        assert by_id["u4"].group_members == ("/principals/u0/",)
+    finally:
+        await p_store.close()

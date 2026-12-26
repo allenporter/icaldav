@@ -235,11 +235,8 @@ REQUEST_PROPFIND_KEY: web.RequestKey[PropfindRequest] = web.RequestKey(
 )
 
 
-async def read_xml_request_body(request: web.Request) -> bytes:
-    """Read and cache an XML control request body, rejecting compressed encodings."""
-    cached = request.get(REQUEST_XML_BODY_KEY)
-    if cached is not None:
-        return cached
+def reject_non_identity_content_encoding(request: web.Request) -> None:
+    """Reject any non-identity `Content-Encoding` header with `415 Unsupported Media Type`."""
     for raw in request.headers.getall(HttpHeader.CONTENT_ENCODING, []):
         for coding in raw.split(","):
             token = coding.strip().lower()
@@ -248,6 +245,14 @@ async def read_xml_request_body(request: web.Request) -> bytes:
                     415,
                     f"Unsupported Media Type: Content-Encoding {token!r} is not supported",
                 )
+
+
+async def read_xml_request_body(request: web.Request) -> bytes:
+    """Read and cache an XML control request body, rejecting compressed encodings."""
+    cached = request.get(REQUEST_XML_BODY_KEY)
+    if cached is not None:
+        return cached
+    reject_non_identity_content_encoding(request)
     body = await request.read()
     request[REQUEST_XML_BODY_KEY] = body
     return body

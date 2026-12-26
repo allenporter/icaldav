@@ -49,6 +49,7 @@ from icaldav.webdav.server.http import (
     if_none_match_matches,
     parse_destination_and_overwrite,
     read_xml_request_body,
+    reject_non_identity_content_encoding,
     xml_response,
 )
 from icaldav.webdav.server.locks import (
@@ -144,16 +145,8 @@ def _resolve_byte_range(
 def _resolve_upload_length(
     request: web.Request,
 ) -> int | None:
-    """Validate identity encoding and return declared upload length without buffering."""
-    content_encoding = (
-        request.headers.get(HttpHeader.CONTENT_ENCODING, "").strip().lower()
-    )
-    if content_encoding not in ("", "identity"):
-        # aiohttp auto-decompresses requests; reject encoded PUTs rather than losing encoding.
-        raise DavHttpError(
-            415,
-            f"Unsupported Media Type: Content-Encoding {content_encoding!r} is not supported",
-        )
+    """Validate identity encoding across all Content-Encoding headers and return declared length."""
+    reject_non_identity_content_encoding(request)
     return request.content_length
 
 
