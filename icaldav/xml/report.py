@@ -30,7 +30,7 @@ from icaldav.engine.models import (
     ReportMultiStatus,
     ReportResource,
 )
-from icaldav.protocol import CalDavAttr, CalDavBool, ICalComponent
+from icaldav.protocol import CalDavAttr, CalDavBool, ICalComponent, ICalProp
 from icaldav.webdav.engine.models import PropertyExpandSpec
 from icaldav.webdav.protocol import DavAttr, DavError
 from icaldav.webdav.store.types import PropertyTag
@@ -109,6 +109,7 @@ DEFAULT_MAX_MULTIGET_HREFS = 1000
 """Default maximum number of direct href elements (any namespace) allowed in a calendar-multiget REPORT."""
 
 _PROPERTY_NAME_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_.-]*\Z")
+_INVALID_XML_UID_CHAR_RE = re.compile(r"[\x00-\x1f\x7f\ud800-\udfff\ufffe\uffff]")
 
 _CALDAV_FILTER = qname(CALDAV, CalDavFilterTag.FILTER)
 _CALDAV_TIME_RANGE = qname(CALDAV, CalDavFilterTag.TIME_RANGE)
@@ -397,8 +398,14 @@ def build_calendar_query_xml(
     time_start: str | None = None,
     time_end: str | None = None,
     props: Sequence[PropertyTag] | None = None,
+    uid: str | None = None,
 ) -> bytes:
-    """Build a <C:calendar-query> REPORT request XML body."""
+    """Build a <C:calendar-query> REPORT request XML body.
+
+    When `uid` is provided, emits an RFC 4791 §7.8.6 `i;octet` `prop-filter` on
+    `UID`. Note that `text-match` performs substring matching per RFC 4791 §9.7.5,
+    so callers requiring exact equality must verify the returned UIDs locally.
+    """
     root = ET.Element(CALDAV_CALENDAR_QUERY)
     append_prop_elements(root, _DEFAULT_REPORT_PROPS if props is None else props)
 
@@ -411,6 +418,23 @@ def build_calendar_query_xml(
     comp_elem = ET.SubElement(
         vcal_filter, _CALDAV_COMP_FILTER, attrib={CalDavAttr.NAME: component}
     )
+
+    if uid is not None:
+        if not uid or uid != uid.strip():
+            raise ValueError(
+                "uid must be non-empty without leading or trailing whitespace"
+            )
+        if _INVALID_XML_UID_CHAR_RE.search(uid):
+            raise ValueError(f"uid contains disallowed characters: {uid!r}")
+        prop_filter = ET.SubElement(
+            comp_elem, _CALDAV_PROP_FILTER, attrib={CalDavAttr.NAME: ICalProp.UID}
+        )
+        tm = ET.SubElement(
+            prop_filter,
+            _CALDAV_TEXT_MATCH,
+            attrib={CalDavAttr.COLLATION: Collation.OCTET},
+        )
+        tm.text = uid
 
     if time_start or time_end:
         tr_attrib: dict[str, str] = {}

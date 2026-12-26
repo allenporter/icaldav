@@ -27,6 +27,7 @@ def test_import() -> None:
         pytest.param(
             "icaldav.client",
             {
+                "icaldav.client.calendar": ("CalDavCalendar", "CalendarItem"),
                 "icaldav.client.client": ("CalDavClient",),
                 "icaldav.client.discovery": ("CalendarInfo",),
                 "icaldav.client.sync": ("CalDavSyncManager", "SyncResult"),
