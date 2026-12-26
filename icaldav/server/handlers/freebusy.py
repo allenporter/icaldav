@@ -63,13 +63,18 @@ async def _handle_leaf_free_busy(
 ) -> web.Response:
     """Return 404 for missing/unauthorized leaf resources and 403 when authorized (RFC 4791 §7.10)."""
     res_path = ResourcePath(path=f"/{collection_id}/{resource_id}")
-    if await ctx.store.get_resource(res_path) is None:
+    if await webdav_ctx.store.get_resource_meta(res_path) is None:
         return web.Response(status=404, text="Resource not found")
     if not await has_any_privilege(request, ctx, res_path.canonical, _FREE_BUSY_PRIVS):
         return web.Response(status=404, text="Resource not found")
     await evaluate_if_header(
         request, webdav_ctx, res_path.canonical, authorized_paths=()
     )
+    if (
+        await ctx.store.get_collection_kind(res_path.collection_path)
+        != CollectionKind.CALENDAR
+    ):
+        return dav_error_response(DAV, DavError.SUPPORTED_REPORT)
     return web.Response(
         status=403,
         text="CALDAV:free-busy-query REPORT cannot be run on a calendar object resource",

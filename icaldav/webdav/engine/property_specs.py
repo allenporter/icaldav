@@ -95,6 +95,7 @@ class WebDavResourceTarget:
     principal_collection_set: tuple[str, ...] = ()
     supported_reports: tuple[PropertyTag, ...] = ()
     collection_kind: str | None = None
+    parent_collection_kind: str | None = None
     supported_privileges: tuple[SupportedPrivilege, ...] = WEBDAV_SUPPORTED_PRIVILEGES
 
 

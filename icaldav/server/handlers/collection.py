@@ -133,13 +133,16 @@ class CollectionHandler:
         )
         if parent_kind is None:
             raise _calendar_location_not_ok_error()
+        if cal_ancestor and parent_kind != CollectionKind.CALENDAR:
+            raise _calendar_location_not_ok_error()
+        if (
+            await self.webdav_ctx.store.get_resource_meta(
+                ResourcePath(path=coll.canonical)
+            )
+            is not None
+        ):
+            raise _resource_must_be_null_error(_ALLOW_RESOURCE)
         if cal_ancestor:
-            if (
-                parent_kind == CollectionKind.CALENDAR
-                and await self.ctx.store.get_resource(ResourcePath(path=coll.canonical))
-                is not None
-            ):
-                raise _resource_must_be_null_error(_ALLOW_RESOURCE)
             raise _calendar_location_not_ok_error()
         if await self.ctx.store.collection_exists(coll):
             raise _mapped_target_error(

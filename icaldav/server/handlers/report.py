@@ -73,6 +73,7 @@ from icaldav.webdav.engine.models import ExpandPropertyQuery
 from icaldav.webdav.protocol import DavError, Depth
 from icaldav.webdav.server.context import WebDavContext
 from icaldav.webdav.server.locks import evaluate_if_header
+from icaldav.webdav.store.protocols import WebDavStore
 from icaldav.webdav.store.types import CollectionPath, PropertyTag, ResourcePath
 from icaldav.webdav.xml.codec import peek_root_tag
 from icaldav.webdav.xml.namespaces import (
@@ -404,9 +405,25 @@ class ReportHandler:
 
         return multistatus_response(result, base_path=self.ctx.base_path)
 
+    async def _require_leaf_calendar_resource(
+        self, webdav_store: WebDavStore, res_path: ResourcePath
+    ) -> CalendarResource:
+        if await webdav_store.get_resource_meta(res_path) is None:
+            raise DavHttpError(404, "Resource not found")
+        if (
+            await self.ctx.store.get_collection_kind(res_path.collection_path)
+            != CollectionKind.CALENDAR
+        ):
+            raise DavHttpError.from_dav_error(DAV, DavError.SUPPORTED_REPORT)
+        res = await self.ctx.store.get_resource(res_path)
+        if res is None:
+            raise DavHttpError(404, "Resource not found")
+        return res
+
     async def _load_calendar_query_resources(
         self,
         request: web.Request,
+        webdav_store: WebDavStore,
         collection_id: str,
         coll: CollectionPath,
         target_href: str,
@@ -417,10 +434,11 @@ class ReportHandler:
     ) -> list[CalendarResource] | None:
         """Validate target existence and return authorized resources for calendar-query."""
         if is_leaf:
-            res = await self.ctx.store.get_resource(ResourcePath(path=target_href))
-            if res is None:
-                raise DavHttpError(404, "Resource not found")
-            return [res]
+            return [
+                await self._require_leaf_calendar_resource(
+                    webdav_store, ResourcePath(path=target_href)
+                )
+            ]
         await self._check_report_target(request, collection_id, allow_ordinary=False)
         if depth == Depth.ZERO:
             return None
@@ -466,6 +484,7 @@ class ReportHandler:
             )
             allowed_resources = await self._load_calendar_query_resources(
                 request,
+                webdav_ctx.store,
                 collection_id,
                 coll,
                 target_href,
@@ -504,6 +523,7 @@ class ReportHandler:
     async def _load_multiget_resources(
         self,
         request: web.Request,
+        webdav_store: WebDavStore,
         collection_id: str,
         target_href: str,
         query: CalendarMultigetQuery,
@@ -514,9 +534,7 @@ class ReportHandler:
         origin = request_origin(request)
         if is_leaf:
             res_path = ResourcePath(path=target_href)
-            res = await self.ctx.store.get_resource(res_path)
-            if res is None:
-                raise DavHttpError(404, "Resource not found")
+            res = await self._require_leaf_calendar_resource(webdav_store, res_path)
             if (
                 resolve_multiget_resource_path(
                     query.hrefs[0], origin, base_path=self.ctx.base_path
@@ -586,7 +604,12 @@ class ReportHandler:
                 request, webdav_ctx, target_href, authorized_paths=(target_href,)
             )
             found, missing, coll = await self._load_multiget_resources(
-                request, collection_id, target_href, query, is_leaf=is_leaf
+                request,
+                webdav_ctx.store,
+                collection_id,
+                target_href,
+                query,
+                is_leaf=is_leaf,
             )
             default_tz = await self._resolve_multiget_default_tz(
                 coll, query.calendar_data_spec

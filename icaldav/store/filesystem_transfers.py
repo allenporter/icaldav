@@ -19,9 +19,14 @@ from icaldav.store.filesystem_state import (
     ResourceState,
     StoreState,
     copy_file_to_temp,
+    read_utf8_file,
     validate_storage_path,
 )
 from icaldav.store.filesystem_tx import FsTx
+from icaldav.store.sqlite_webdav import (
+    extract_calendar_uid_raw,
+    normalize_calendar_content_type,
+)
 from icaldav.store.types import CollectionKind
 from icaldav.webdav.store.types import (
     PropertyTag,
@@ -212,16 +217,41 @@ def _ensure_non_calendar_ancestors(state: StoreState, dst_str: str) -> None:
             )
 
 
-def _ensure_calendar_destination(state: StoreState, dst_coll_str: str) -> None:
+def _require_destination_collection_kind(
+    state: StoreState, dst_coll_str: str
+) -> CollectionKind:
     col = state.collections.get(dst_coll_str)
     if col is None:
         raise FileNotFoundError(
             f"Destination collection does not exist: {dst_coll_str}"
         )
-    if col.kind == CollectionKind.COLLECTION:
-        raise PermissionError(
-            f"Destination is not a calendar collection: {dst_coll_str}"
-        )
+    return col.kind
+
+
+def _prepare_transfer_metadata(
+    root: Path,
+    tx: FsTx,
+    src_str: str,
+    src_res: ResourceState,
+    dst_kind: CollectionKind,
+) -> tuple[str | None, str]:
+    """Return `(uid, content_type)` normalized for the destination collection kind."""
+    if dst_kind == CollectionKind.COLLECTION:
+        return None, src_res.content_type
+    uid = src_res.uid
+    if uid is None:
+        try:
+            text = read_utf8_file(resolve_source_path(root, tx, src_str))
+        except UnicodeDecodeError as err:
+            raise ValueError("Resource body must be valid UTF-8") from err
+        uid = extract_calendar_uid_raw(text)
+    src_col = tx.state.collections.get(src_res.collection_path)
+    content_type = (
+        normalize_calendar_content_type(src_res.content_type, dst_kind)
+        if src_col is not None and src_col.kind == CollectionKind.COLLECTION
+        else src_res.content_type
+    )
+    return uid, content_type
 
 
 def resolve_source_path(root: Path, tx: FsTx, res_str: str) -> Path:
@@ -250,7 +280,7 @@ def _validate_resource_transfer(
     dst_str: str,
     dst_coll_str: str,
     overwrite: bool,
-) -> tuple[ResourceState, bool]:
+) -> tuple[ResourceState, CollectionKind | None, bool]:
     for candidate in (src_str, dst_str):
         if candidate == "/" or candidate in tx.state.collections:
             raise IsADirectoryError(f"Path is a collection: {candidate}")
@@ -260,12 +290,12 @@ def _validate_resource_transfer(
     if src_str == dst_str:
         if not overwrite:
             raise FileExistsError(f"Destination resource already exists: {dst_str}")
-        return src_res, True
-    _ensure_calendar_destination(tx.state, dst_coll_str)
+        return src_res, None, True
+    dst_kind = _require_destination_collection_kind(tx.state, dst_coll_str)
     overwritten = dst_str in tx.state.resources
     if overwritten and not overwrite:
         raise FileExistsError(f"Destination resource already exists: {dst_str}")
-    return src_res, overwritten
+    return src_res, dst_kind, overwritten
 
 
 def copy_resource_in_tx(
@@ -278,12 +308,15 @@ def copy_resource_in_tx(
     overwrite: bool,
 ) -> bool:
     """Copy a resource file and its dead properties (resetting destination ACL)."""
-    src_res, overwritten = _validate_resource_transfer(
+    src_res, dst_kind, overwritten = _validate_resource_transfer(
         tx, src_str, dst_str, dst_coll_str, overwrite
     )
-    if src_str == dst_str:
+    if src_str == dst_str or dst_kind is None:
         return True
-    ensure_uid_unique(tx.state, dst_coll_str, src_res.uid, exclude_path=dst_str)
+    dst_uid, dst_content_type = _prepare_transfer_metadata(
+        root, tx, src_str, src_res, dst_kind
+    )
+    ensure_uid_unique(tx.state, dst_coll_str, dst_uid, exclude_path=dst_str)
     tmp_path, size, sha256 = copy_file_to_temp(
         resolve_source_path(root, tx, src_str), tmp_dir
     )
@@ -293,8 +326,8 @@ def copy_resource_in_tx(
         dst_str,
         dst_coll_str,
         etag=src_res.etag,
-        uid=src_res.uid,
-        content_type=src_res.content_type,
+        uid=dst_uid,
+        content_type=dst_content_type,
         content_length=size,
         content_sha256=sha256,
         tmp_path=tmp_path,
@@ -321,15 +354,19 @@ def move_resource_in_tx(
     max_per_collection: int | None,
 ) -> bool:
     """Move a resource file preserving source `created_at`, dead properties, and ACL."""
-    src_res, overwritten = _validate_resource_transfer(
+    src_res, dst_kind, overwritten = _validate_resource_transfer(
         tx, src_str, dst_str, dst_coll_str, overwrite
     )
-    if src_str == dst_str:
+    if src_str == dst_str or dst_kind is None:
         return True
+    # Validate UTF-8 and UID uniqueness before deleting source.
+    dst_uid, dst_content_type = _prepare_transfer_metadata(
+        root, tx, src_str, src_res, dst_kind
+    )
     ensure_uid_unique(
         tx.state,
         dst_coll_str,
-        src_res.uid,
+        dst_uid,
         exclude_path=src_str if src_res.collection_path == dst_coll_str else dst_str,
     )
     src_props = dict(tx.state.properties.get(src_str, {}))
@@ -361,8 +398,8 @@ def move_resource_in_tx(
         dst_str,
         dst_coll_str,
         etag=src_res.etag,
-        uid=src_res.uid,
-        content_type=src_res.content_type,
+        uid=dst_uid,
+        content_type=dst_content_type,
         content_length=size,
         content_sha256=sha256,
         tmp_path=tmp_path,

@@ -850,3 +850,81 @@ async def test_caldav_router_end_to_end_smoke(tmp_path: Path) -> None:
         rep_text = await rep_resp.text()
         assert "/work/ev.ics" in rep_text
         assert "sync-token" in rep_text
+
+
+async def test_filesystem_store_binary_ordinary_collection_and_principal_match(
+    tmp_path: Path,
+) -> None:
+    """FilesystemStore persists raw binary bytes in ordinary collections and supports principal-match without decoding."""
+    store = FilesystemStore(tmp_path / "fs-bin")
+    principals = InMemoryPrincipalStore(
+        principals=[
+            PrincipalInfo(
+                user_id="alice",
+                principal_path="/principals/alice/",
+                calendar_home_path="/",
+                email="mailto:alice@example.com",
+            )
+        ]
+    )
+    app = CalDavRouter(
+        store,
+        principal_store=principals,
+        default_user="alice",
+        owner_href="/principals/alice/",
+    ).create_app()
+    raw_bin = b"\x89PNG\r\n\x1a\n\x00\xff\xfe"
+
+    async with TestClient(TestServer(app)) as client:
+        assert (await client.request("MKCOL", "/plain/")).status == 201
+        assert (await client.request("MKCALENDAR", "/cal/")).status == 201
+        put_resp = await client.put(
+            "/plain/photo.png", data=raw_bin, headers={"Content-Type": "image/png"}
+        )
+        assert put_resp.status == 201
+
+        get_resp = await client.get("/plain/photo.png")
+        assert get_resp.status == 200
+        assert get_resp.headers["Content-Type"] == "image/png"
+        assert await get_resp.read() == raw_bin
+
+        # Moving binary bytes into a calendar fails with 403 and keeps source intact.
+        bad_move = await client.request(
+            "MOVE", "/plain/photo.png", headers={"Destination": "/cal/photo.ics"}
+        )
+        assert bad_move.status == 403
+        assert (await client.get("/plain/photo.png")).status == 200
+
+        # DAV:principal-match on '/' and '/plain/' succeeds without reading binary file bodies.
+        pm_body = (
+            b'<D:principal-match xmlns:D="DAV:"><D:self/><D:prop><D:getetag/></D:prop>'
+            b"</D:principal-match>"
+        )
+        for target in ("/", "/plain/"):
+            pm_resp = await client.request("REPORT", target, data=pm_body)
+            assert pm_resp.status == 207
+
+        # Duplicate UID validation runs before deleting source on MOVE from ordinary -> calendar.
+        assert (
+            await client.put(
+                "/cal/existing.ics",
+                data=_ICS_WITH_VTIMEZONE.encode("utf-8"),
+                headers={"Content-Type": "text/calendar"},
+            )
+        ).status == 201
+        assert (
+            await client.put(
+                "/plain/dup.ics",
+                data=_ICS_WITH_VTIMEZONE.encode("utf-8"),
+                headers={"Content-Type": "text/calendar"},
+            )
+        ).status == 201
+        with pytest.raises(ValueError, match="Duplicate UID"):
+            await store.move_resource(
+                ResourcePath.parse("/plain/dup.ics"),
+                ResourcePath.parse("/cal/other.ics"),
+            )
+        assert (
+            await store.get_resource_meta(ResourcePath.parse("/plain/dup.ics"))
+            is not None
+        )

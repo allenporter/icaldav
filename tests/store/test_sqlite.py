@@ -6,6 +6,7 @@ import gc
 import sqlite3
 import sys
 import warnings
+from collections.abc import AsyncIterator
 from datetime import timedelta
 from pathlib import Path
 from unittest.mock import patch
@@ -367,7 +368,7 @@ async def test_sqlite_store_opens_legacy_db_with_custom_sync_token_column(
     finally:
         await store.close()
     with contextlib.closing(sqlite3.connect(db_file)) as check:
-        assert check.execute("PRAGMA user_version").fetchone()[0] == 3
+        assert check.execute("PRAGMA user_version").fetchone()[0] == 4
 
 
 def _res(path: str, uid: str, etag: str = "etag-1") -> CalendarResource:
@@ -723,7 +724,7 @@ async def test_sqlite_store_upgrades_legacy_db_missing_min_sync_token(
     assert store._tx_var.get() is None
     await store.close()
     with contextlib.closing(sqlite3.connect(db_file)) as check:
-        assert check.execute("PRAGMA user_version").fetchone()[0] == 3
+        assert check.execute("PRAGMA user_version").fetchone()[0] == 4
 
 
 async def test_sqlite_store_delete_collection_persists_across_reconnect(
@@ -1108,21 +1109,21 @@ async def test_sqlite_store_upgrades_db_with_min_sync_token_missing_kind(
     assert await store.get_collection_kind("/plain") == CollectionKind.COLLECTION
     await store.close()
     with contextlib.closing(sqlite3.connect(db_file)) as check:
-        assert check.execute("PRAGMA user_version").fetchone()[0] == 3
+        assert check.execute("PRAGMA user_version").fetchone()[0] == 4
 
 
 @pytest.mark.parametrize("use_file", [False, True], ids=["memory", "file"])
 async def test_sqlite_store_initializes_schema_user_version(
     tmp_path: Path, use_file: bool
 ) -> None:
-    """Fresh SQLiteStore databases initialize PRAGMA user_version to 3."""
+    """Fresh SQLiteStore databases initialize PRAGMA user_version to 4."""
     store = SQLiteStore(tmp_path / "fresh.db" if use_file else ":memory:")
     try:
         async with store._acquire(write=False) as conn:
             async with conn.execute("PRAGMA user_version") as cursor:
                 row = await cursor.fetchone()
             assert row is not None
-            assert row[0] == 3
+            assert row[0] == 4
     finally:
         await store.close()
 
@@ -1148,7 +1149,7 @@ async def test_sqlite_store_reopen_at_current_version_skips_write_lock(
     await reopened.close()
 
 
-@pytest.mark.parametrize("version", [-1, 4, 99])
+@pytest.mark.parametrize("version", [-1, 5, 99])
 async def test_sqlite_store_rejects_invalid_or_future_user_version(
     tmp_path: Path, version: int
 ) -> None:
@@ -1281,7 +1282,7 @@ async def test_sqlite_store_and_principal_store_concurrent_shared_upgrade(
         await principal_store.close()
 
     with contextlib.closing(sqlite3.connect(db_file)) as check:
-        assert check.execute("PRAGMA user_version").fetchone()[0] == 3
+        assert check.execute("PRAGMA user_version").fetchone()[0] == 4
 
 
 async def test_sqlite_wal_survives_initial_read_rollback(tmp_path: Path) -> None:
@@ -1331,7 +1332,7 @@ async def test_principal_store_first_upgrades_legacy_collections_db(
         await principal_store.close()
 
     with contextlib.closing(sqlite3.connect(db_file)) as check:
-        assert check.execute("PRAGMA user_version").fetchone()[0] == 3
+        assert check.execute("PRAGMA user_version").fetchone()[0] == 4
 
     cal_store = SQLiteStore(db_file)
     try:
@@ -1520,7 +1521,7 @@ async def test_sqlite_store_migrates_v2_to_v3_backfills_resource_metadata(
         await store.close()
 
     with contextlib.closing(sqlite3.connect(db_file)) as check:
-        assert check.execute("PRAGMA user_version").fetchone()[0] == 3
+        assert check.execute("PRAGMA user_version").fetchone()[0] == 4
 
 
 async def test_sqlite_resource_metadata_overwrite_retype_sync_and_recreate() -> None:
@@ -1857,3 +1858,153 @@ async def test_sqlite_principal_store_hydrates_across_in_chunks(tmp_path: Path) 
         assert by_id["u4"].group_members == ("/principals/u0/",)
     finally:
         await p_store.close()
+
+
+async def test_sqlite_store_migrates_v3_to_v4_and_persists_binary_body(
+    tmp_path: Path,
+) -> None:
+    """Opening a v3 DB upgrades user_version to 4 and supports raw binary resources in ordinary collections."""
+    db_file = tmp_path / "v3_to_v4.db"
+    with contextlib.closing(sqlite3.connect(db_file)) as raw, raw:
+        raw.executescript(
+            (Path(sqlite_mod.__file__).parent / "schema.sql").read_text("utf-8")
+        )
+        raw.execute(
+            "ALTER TABLE resources "
+            "ADD COLUMN content_type TEXT NOT NULL DEFAULT 'text/calendar; charset=utf-8'"
+        )
+        raw.execute("ALTER TABLE resources ADD COLUMN content_length INTEGER")
+        raw.execute("ALTER TABLE resources ADD COLUMN created_at TIMESTAMP")
+        raw.execute(
+            "INSERT INTO collections (path, sync_token_counter, kind) "
+            "VALUES ('/legacy', 1, 'calendar')"
+        )
+        raw.execute(
+            "INSERT INTO resources "
+            "(path, collection_path, etag, ics_data, uid, token_id, content_type, content_length) "
+            "VALUES ('/legacy/ev.ics', '/legacy', 'leg-1', 'BEGIN:VCALENDAR\r\nEND:VCALENDAR\r\n', 'leg-uid', 1, 'text/calendar', 32)"
+        )
+        raw.execute("PRAGMA user_version = 3")
+
+    store = SQLiteStore(db_file)
+    try:
+        plain = CollectionPath.parse("/plain")
+        cal = CollectionPath.parse("/cal")
+        await store.create_collection(plain, kind=CollectionKind.COLLECTION)
+        await store.create_collection(cal, kind=CollectionKind.CALENDAR)
+        raw_png = b"\x89PNG\r\n\x1a\n\x00\xff\xfe"
+
+        # Pre-existing v3 row (body IS NULL) remains readable and copyable to an ordinary collection.
+        legacy_out = bytearray()
+        async for chunk in store.open_read(ResourcePath.parse("/legacy/ev.ics")):
+            legacy_out.extend(chunk)
+        assert bytes(legacy_out) == b"BEGIN:VCALENDAR\r\nEND:VCALENDAR\r\n"
+        await store.copy_resource(
+            ResourcePath.parse("/legacy/ev.ics"),
+            ResourcePath.parse("/plain/from-legacy.ics"),
+        )
+
+        async def _chunks(data: bytes) -> AsyncIterator[bytes]:
+            yield data
+
+        png_path = ResourcePath.parse("/plain/img.png")
+        meta = await store.write_resource(
+            png_path, _chunks(raw_png), content_type="image/png"
+        )
+        assert meta.content_type == "image/png"
+        assert meta.content_length == len(raw_png)
+
+        # Identical overwrite preserves updated_at; changed body refreshes it.
+        old_ts = "2020-01-02 03:04:05"
+        async with store._acquire(write=True) as conn:
+            await conn.execute(
+                "UPDATE resources SET updated_at = ? WHERE path = ?",
+                (old_ts, png_path.canonical),
+            )
+        same_meta = await store.write_resource(
+            png_path, _chunks(raw_png), content_type="image/png"
+        )
+        assert same_meta.last_modified is not None
+        assert same_meta.last_modified.strftime("%Y-%m-%d %H:%M:%S") == old_ts
+
+        # Copying/moving an ordinary collection preserves binary member bytes verbatim.
+        await store.copy_collection(
+            plain, CollectionPath.parse("/plain-copy"), depth="infinity"
+        )
+        copied_data = bytearray()
+        async for chunk in store.open_read(
+            ResourcePath.parse("/plain-copy/img.png"), start=4, end=11
+        ):
+            copied_data.extend(chunk)
+        assert bytes(copied_data) == raw_png[4:11]
+
+        # Moving invalid UTF-8 bytes into a calendar fails without deleting source.
+        with pytest.raises(ValueError, match="UTF-8"):
+            await store.move_resource(png_path, ResourcePath.parse("/cal/img.ics"))
+        assert await store.get_resource_meta(png_path) is not None
+
+        # Duplicate UID move into a calendar raises ValueError matching FilesystemStore.
+        leg_ics = (
+            b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n"
+            b"BEGIN:VEVENT\r\nUID:leg-uid\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+        )
+        dup_src = ResourcePath.parse("/plain/dup.ics")
+        await store.write_resource(
+            dup_src, _chunks(leg_ics), content_type="text/calendar"
+        )
+        with pytest.raises(ValueError, match="Duplicate UID"):
+            await store.move_resource(dup_src, ResourcePath.parse("/legacy/dup.ics"))
+        assert await store.get_resource_meta(dup_src) is not None
+    finally:
+        await store.close()
+
+    with contextlib.closing(sqlite3.connect(db_file)) as check:
+        assert check.execute("PRAGMA user_version").fetchone()[0] == 4
+
+
+async def test_sqlite_ordinary_collection_copy_from_calendar_normalizes_for_put() -> (
+    None
+):
+    """COPY from calendar to ordinary collection uses canonical body storage so identical PUT keeps updated_at."""
+    store = SQLiteStore(":memory:")
+    try:
+        cal = CollectionPath.parse("/cal")
+        plain = CollectionPath.parse("/plain")
+        await store.create_collection(cal, kind=CollectionKind.CALENDAR)
+        await store.create_collection(plain, kind=CollectionKind.COLLECTION)
+        ics = (
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n"
+            "BEGIN:VEVENT\r\nUID:norm-1\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+        )
+        raw = ics.encode("utf-8")
+
+        async def _chunks(data: bytes) -> AsyncIterator[bytes]:
+            yield data
+
+        src = ResourcePath.parse("/cal/ev.ics")
+        dst = ResourcePath.parse("/plain/ev.ics")
+        await store.write_resource(src, _chunks(raw), content_type="text/calendar")
+        await store.copy_resource(src, dst)
+
+        old_ts = "2020-01-02 03:04:05"
+        async with store._acquire(write=True) as conn:
+            await conn.execute(
+                "UPDATE resources SET updated_at = ? WHERE path = ?",
+                (old_ts, dst.canonical),
+            )
+        after_put = await store.write_resource(
+            dst, _chunks(raw), content_type="text/calendar; charset=utf-8"
+        )
+        assert after_put.last_modified is not None
+        assert after_put.last_modified.strftime("%Y-%m-%d %H:%M:%S") == old_ts
+
+        # Round-trip back into a calendar decodes body and restores UID indexing.
+        cal2 = CollectionPath.parse("/cal2")
+        await store.create_collection(cal2, kind=CollectionKind.CALENDAR)
+        back = ResourcePath.parse("/cal2/ev.ics")
+        await store.copy_resource(dst, back)
+        assert await store.find_resource_by_uid(cal2, "norm-1") == back
+        loaded = await store.get_resource(back)
+        assert loaded is not None and loaded.ics_data == ics
+    finally:
+        await store.close()

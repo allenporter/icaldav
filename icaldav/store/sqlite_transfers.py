@@ -12,6 +12,7 @@ from datetime import timedelta
 
 import aiosqlite
 
+from icaldav.store.sqlite_base import get_collection_kind_in_tx
 from icaldav.store.sqlite_sync import (
     advance_counter,
     delete_resource_in_tx,
@@ -19,24 +20,14 @@ from icaldav.store.sqlite_sync import (
     record_removed_tombstones,
     upsert_resource,
 )
+from icaldav.store.sqlite_webdav import (
+    extract_calendar_uid_raw,
+    normalize_calendar_content_type,
+)
 from icaldav.store.types import CollectionKind
 from icaldav.webdav.protocol import Depth
 from icaldav.webdav.store.sqlite_sidecars import UPSERT_PROPERTY_SQL
 from icaldav.webdav.store.types import CollectionPath, ResourcePath
-
-
-async def get_collection_kind_in_tx(
-    conn: aiosqlite.Connection, coll_str: str
-) -> CollectionKind | None:
-    """Read the stored CollectionKind for `coll_str`, or None if absent."""
-    async with conn.execute(
-        "SELECT kind FROM collections WHERE path = ?",
-        (coll_str,),
-    ) as cursor:
-        row = await cursor.fetchone()
-    if row is None:
-        return None
-    return CollectionKind(row["kind"])
 
 
 async def delete_collection_in_tx(
@@ -124,7 +115,7 @@ async def _snapshot_collection_members(
 ) -> list[tuple[sqlite3.Row, list[sqlite3.Row], sqlite3.Row | None]]:
     """Snapshot member rows, dead properties, and optional ACL rows in set-based queries."""
     async with conn.execute(
-        "SELECT path, etag, ics_data, uid, content_type, created_at FROM resources "
+        "SELECT path, etag, ics_data, body, uid, content_type, created_at FROM resources "
         "WHERE collection_path = ? ORDER BY path ASC",
         (coll_str,),
     ) as cursor:
@@ -239,18 +230,67 @@ async def _validate_transfer_collections(
     return src_kind, dst_kind
 
 
-async def _ensure_calendar_destination(
+async def _require_destination_collection_kind(
     conn: aiosqlite.Connection, dst_coll_str: str
-) -> None:
-    """Verify `dst_coll_str` exists and is a calendar collection."""
+) -> CollectionKind:
+    """Return `dst_coll_str`'s `CollectionKind`, raising `FileNotFoundError` if absent."""
     dst_kind = await get_collection_kind_in_tx(conn, dst_coll_str)
     if dst_kind is None:
         raise FileNotFoundError(
             f"Destination collection does not exist: {dst_coll_str}"
         )
+    return dst_kind
+
+
+def _prepare_resource_transfer_payload(
+    s_row: sqlite3.Row,
+    dst_kind: CollectionKind,
+) -> tuple[str, bytes | None, str | None, str]:
+    """Normalize `(ics_data, body, uid, content_type)` for the destination collection kind."""
+    raw_body = s_row["body"]
     if dst_kind == CollectionKind.COLLECTION:
-        raise PermissionError(
-            f"Destination is not a calendar collection: {dst_coll_str}"
+        payload = (
+            bytes(raw_body)
+            if raw_body is not None
+            else str(s_row["ics_data"]).encode("utf-8")
+        )
+        return "", payload, None, s_row["content_type"]
+    if raw_body is not None:
+        try:
+            ics_data = bytes(raw_body).decode("utf-8")
+        except UnicodeDecodeError as err:
+            raise ValueError("Resource body must be valid UTF-8") from err
+    else:
+        ics_data = s_row["ics_data"]
+    uid = (
+        s_row["uid"] if s_row["uid"] is not None else extract_calendar_uid_raw(ics_data)
+    )
+    content_type = (
+        normalize_calendar_content_type(s_row["content_type"], dst_kind)
+        if raw_body is not None
+        else s_row["content_type"]
+    )
+    return ics_data, None, uid, content_type
+
+
+async def _ensure_uid_unique_in_tx(
+    conn: aiosqlite.Connection,
+    coll_str: str,
+    uid: str | None,
+    *,
+    exclude_path: str,
+) -> None:
+    if uid is None:
+        return
+    async with conn.execute(
+        "SELECT path FROM resources "
+        "WHERE collection_path = ? AND uid = ? AND path != ? LIMIT 1",
+        (coll_str, uid, exclude_path),
+    ) as cursor:
+        row = await cursor.fetchone()
+    if row is not None:
+        raise ValueError(
+            f"Duplicate UID {uid!r} in collection {coll_str!r} (conflicts with {row['path']})"
         )
 
 
@@ -260,9 +300,9 @@ async def _validate_resource_transfer(
     dst_str: str,
     dst_coll_str: str,
     overwrite: bool,
-) -> tuple[sqlite3.Row, bool]:
+) -> tuple[sqlite3.Row, CollectionKind | None, bool]:
     async with conn.execute(
-        "SELECT etag, ics_data, uid, content_type, created_at FROM resources WHERE path = ?",
+        "SELECT etag, ics_data, body, uid, content_type, created_at FROM resources WHERE path = ?",
         (src_str,),
     ) as cursor:
         s_row = await cursor.fetchone()
@@ -272,9 +312,9 @@ async def _validate_resource_transfer(
     if src_str == dst_str:
         if not overwrite:
             raise FileExistsError(f"Destination resource already exists: {dst_str}")
-        return s_row, True
+        return s_row, None, True
 
-    await _ensure_calendar_destination(conn, dst_coll_str)
+    dst_kind = await _require_destination_collection_kind(conn, dst_coll_str)
 
     async with conn.execute(
         "SELECT 1 FROM resources WHERE path = ?", (dst_str,)
@@ -282,7 +322,7 @@ async def _validate_resource_transfer(
         overwritten = await cursor.fetchone() is not None
     if overwritten and not overwrite:
         raise FileExistsError(f"Destination resource already exists: {dst_str}")
-    return s_row, overwritten
+    return s_row, dst_kind, overwritten
 
 
 async def copy_resource_in_tx(
@@ -292,21 +332,26 @@ async def copy_resource_in_tx(
     dst_coll_str: str,
     overwrite: bool,
 ) -> bool:
-    """Copy a calendar resource from `src_str` to `dst_str` inside a write transaction."""
-    s_row, overwritten = await _validate_resource_transfer(
+    """Copy a resource from `src_str` to `dst_str` inside a write transaction."""
+    s_row, dst_kind, overwritten = await _validate_resource_transfer(
         conn, src_str, dst_str, dst_coll_str, overwrite
     )
-    if src_str == dst_str:
+    if src_str == dst_str or dst_kind is None:
         return True
 
+    ics_data, body, uid, content_type = _prepare_resource_transfer_payload(
+        s_row, dst_kind
+    )
+    await _ensure_uid_unique_in_tx(conn, dst_coll_str, uid, exclude_path=dst_str)
     await upsert_resource(
         conn,
         dst_str,
         dst_coll_str,
         s_row["etag"],
-        s_row["ics_data"],
-        s_row["uid"],
-        s_row["content_type"],
+        ics_data,
+        uid,
+        content_type,
+        body=body,
     )
     await conn.execute("DELETE FROM properties WHERE path = ?", (dst_str,))
     await conn.execute(
@@ -331,12 +376,24 @@ async def move_resource_in_tx(
     max_age: timedelta | None,
     max_per_collection: int | None,
 ) -> bool:
-    """Move a calendar resource from `src_str` to `dst_str` inside a write transaction."""
-    s_row, overwritten = await _validate_resource_transfer(
+    """Move a resource from `src_str` to `dst_str` inside a write transaction."""
+    s_row, dst_kind, overwritten = await _validate_resource_transfer(
         conn, src_str, dst_str, dst_coll_str, overwrite
     )
-    if src_str == dst_str:
+    if src_str == dst_str or dst_kind is None:
         return True
+
+    # Decode/validate before deleting source so failures leave source untouched.
+    ics_data, body, uid, content_type = _prepare_resource_transfer_payload(
+        s_row, dst_kind
+    )
+    src_coll_str = ResourcePath(path=src_str).collection_path.canonical
+    await _ensure_uid_unique_in_tx(
+        conn,
+        dst_coll_str,
+        uid,
+        exclude_path=src_str if src_coll_str == dst_coll_str else dst_str,
+    )
 
     async with conn.execute(
         "SELECT namespace, name, value FROM properties WHERE path = ?",
@@ -374,9 +431,10 @@ async def move_resource_in_tx(
         dst_str,
         dst_coll_str,
         s_row["etag"],
-        s_row["ics_data"],
-        s_row["uid"],
-        s_row["content_type"],
+        ics_data,
+        uid,
+        content_type,
+        body=body,
     )
     # RFC 4918 §15.1: MOVE preserves source creationdate (including NULL on legacy rows).
     await conn.execute(
@@ -505,6 +563,7 @@ async def transfer_collection_in_tx(
             row["ics_data"],
             row["uid"],
             row["content_type"],
+            body=row["body"],
         )
         if is_move:
             await conn.execute(

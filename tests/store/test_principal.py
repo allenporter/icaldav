@@ -362,13 +362,13 @@ async def test_sqlite_principal_store_reads_and_writes_legacy_is_default_schema(
     finally:
         await store.close()
     with contextlib.closing(sqlite3.connect(db_file)) as check:
-        assert check.execute("PRAGMA user_version").fetchone()[0] == 3
+        assert check.execute("PRAGMA user_version").fetchone()[0] == 4
 
 
 async def test_sqlite_principal_store_initializes_schema_user_version(
     tmp_path: Path,
 ) -> None:
-    """Fresh SQLitePrincipalStore databases initialize PRAGMA user_version to 3."""
+    """Fresh SQLitePrincipalStore databases initialize PRAGMA user_version to 4."""
     db_file = tmp_path / "principals_version.db"
     store = SQLitePrincipalStore(db_path=db_file)
     try:
@@ -377,7 +377,7 @@ async def test_sqlite_principal_store_initializes_schema_user_version(
     finally:
         await store.close()
     with contextlib.closing(sqlite3.connect(db_file)) as check:
-        assert check.execute("PRAGMA user_version").fetchone()[0] == 3
+        assert check.execute("PRAGMA user_version").fetchone()[0] == 4
 
 
 async def test_sqlite_principal_store_rejects_future_user_version(
@@ -503,8 +503,8 @@ async def test_principal_store_alternate_uris_and_group_memberships(
         await reopened.close()
 
 
-async def test_sqlite_principal_store_migrates_v1_to_v3(tmp_path: Path) -> None:
-    """Opening a v1 database upgrades user_version to 3 and adds group/alternate-URI tables."""
+async def test_sqlite_principal_store_migrates_v1_to_v4(tmp_path: Path) -> None:
+    """Opening a v1 database upgrades user_version to 4 and adds group/alternate-URI tables."""
     db_file = tmp_path / "v1_upgrade.db"
     with contextlib.closing(sqlite3.connect(db_file)) as raw, raw:
         raw.execute(
@@ -569,7 +569,7 @@ async def test_sqlite_principal_store_migrates_v1_to_v3(tmp_path: Path) -> None:
         await store.close()
 
     with contextlib.closing(sqlite3.connect(db_file)) as check:
-        assert check.execute("PRAGMA user_version").fetchone()[0] == 3
+        assert check.execute("PRAGMA user_version").fetchone()[0] == 4
 
 
 async def test_sqlite_principal_store_rename_clears_stale_group_membership() -> None:

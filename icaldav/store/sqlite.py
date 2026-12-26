@@ -46,7 +46,7 @@ from icaldav.store.sqlite_webdav import (
     read_byte_slice_in_tx,
     record_change_in_tx,
     resource_exists_in_tx,
-    stage_utf8_stream,
+    stage_stream,
     validate_write_target_in_tx,
 )
 from icaldav.store.types import CalendarResource, CollectionKind, SyncChanges
@@ -140,7 +140,7 @@ class SQLiteStore(SQLiteSidecarOps):
         start: int = 0,
         end: int | None = None,
     ) -> AsyncGenerator[bytes]:
-        """Stream UTF-8 bytes in the half-open range `[start, end)` from `path`."""
+        """Stream raw bytes in the half-open range `[start, end)` from `path`."""
         validate_byte_range(start, end)
         res_str = ResourcePath.parse(path).canonical
         async with self._acquire(write=False) as conn:
@@ -156,19 +156,37 @@ class SQLiteStore(SQLiteSidecarOps):
         content_type: str,
         expected_length: int | None = None,
     ) -> ResourceMeta:
-        """Atomically stage and commit a UTF-8 resource body at `path`."""
+        """Atomically stage and commit a resource body at `path`.
+
+        Calendar collections enforce strict UTF-8, extract `uid`, and normalize
+        `text/calendar` media types; ordinary collections store raw bytes in
+        `body` (leaving `ics_data` empty and `uid` unset) and preserve `content_type`.
+        """
         res_path = ResourcePath.parse(path)
         normalized_type = normalize_content_type(content_type)
         async with self._acquire(write=False) as conn:
-            await validate_write_target_in_tx(conn, res_path)
-        text, etag = await stage_utf8_stream(stream, expected_length=expected_length)
+            initial_kind = await validate_write_target_in_tx(conn, res_path)
+        raw_bytes, decoded_text, etag = await stage_stream(
+            stream,
+            expected_length=expected_length,
+            validate_utf8=(initial_kind == CollectionKind.CALENDAR),
+        )
         async with self._acquire(write=True) as conn:
             coll_kind = await validate_write_target_in_tx(conn, res_path)
-            uid = (
-                extract_calendar_uid_raw(text)
-                if coll_kind == CollectionKind.CALENDAR
-                else None
-            )
+            if coll_kind == CollectionKind.CALENDAR:
+                if decoded_text is None:
+                    try:
+                        text = raw_bytes.decode("utf-8")
+                    except UnicodeDecodeError as err:
+                        raise ValueError("Resource body must be valid UTF-8") from err
+                else:
+                    text = decoded_text
+                uid = extract_calendar_uid_raw(text)
+                body: bytes | None = None
+            else:
+                text = ""
+                uid = None
+                body = raw_bytes
             stored_type = normalize_calendar_content_type(normalized_type, coll_kind)
             await upsert_resource(
                 conn,
@@ -178,6 +196,7 @@ class SQLiteStore(SQLiteSidecarOps):
                 text,
                 uid,
                 stored_type,
+                body=body,
             )
             return await fetch_resource_meta_required_in_tx(conn, res_path.canonical)
 
@@ -243,7 +262,12 @@ class SQLiteStore(SQLiteSidecarOps):
                 return {row["path"]: row["etag"] for row in await cursor.fetchall()}
 
     async def get_resource(self, path: ResourcePath | str) -> CalendarResource | None:
-        """Retrieve a single calendar resource by its ResourcePath."""
+        """Retrieve a single calendar resource by its ResourcePath.
+
+        Ordinary-collection binary resources store raw bytes in `body` (read via
+        `open_read`); this calendar-oriented method leaves `ics_data` empty for
+        those rows.
+        """
         res_str = ResourcePath.parse(path).canonical
         async with self._acquire(write=False) as conn:
             async with conn.execute(
@@ -306,7 +330,12 @@ class SQLiteStore(SQLiteSidecarOps):
     async def get_resources(
         self, collection: CollectionPath | str
     ) -> list[CalendarResource]:
-        """Retrieve all calendar resources in a CollectionPath."""
+        """Retrieve all calendar resources in a CollectionPath.
+
+        Ordinary-collection binary resources store raw bytes in `body` (read via
+        `open_read`); this calendar-oriented method leaves `ics_data` empty for
+        those rows.
+        """
         coll_str = CollectionPath.parse(collection).canonical
         async with self._acquire(write=False) as conn:
             async with conn.execute(

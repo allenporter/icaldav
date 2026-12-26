@@ -31,10 +31,12 @@ from icaldav.store.principal import PrincipalInfo, PrincipalStore
 from icaldav.store.types import CalendarResource, CalendarStore, CollectionKind
 from icaldav.webdav.engine.acl import AccessControlEntry, deserialize_acl
 from icaldav.webdav.protocol import DAV, DavProp
+from icaldav.webdav.store.protocols import WebDavStore
 from icaldav.webdav.store.types import (
     CollectionPath,
     LockRecord,
     PropertyTag,
+    ResourceMeta,
     ResourcePath,
 )
 
@@ -46,7 +48,7 @@ def parse_acl(raw: str | None) -> tuple[AccessControlEntry, ...] | None:
 
 async def load_calendar_resource_target(
     store: CalendarStore,
-    res: CalendarResource,
+    res: CalendarResource | ResourceMeta,
     *,
     caller: PrincipalInfo | None,
     owner_href: str | None,
@@ -54,8 +56,9 @@ async def load_calendar_resource_target(
     include_acl: bool,
     include_locks: bool,
     principal_groups: frozenset[str] = frozenset(),
+    parent_collection_kind: CollectionKind = CollectionKind.CALENDAR,
 ) -> ResourceTarget:
-    """Load requested store metadata for a calendar object resource into a ResourceTarget."""
+    """Load requested store metadata for a leaf resource into a `ResourceTarget`."""
     custom_props = await store.get_properties(res.path) if include_props else None
     acl = parse_acl(await store.get_acl(res.path)) if include_acl else None
     active_locks = (
@@ -75,6 +78,7 @@ async def load_calendar_resource_target(
         owner_href=owner_href,
         active_locks=active_locks,
         principal_groups=principal_groups,
+        parent_collection_kind=parent_collection_kind,
     )
 
 
@@ -162,9 +166,14 @@ async def _load_collection_or_leaf_target(
     if len(segments) < 2:
         return None
     res_path = ResourcePath(path=coll_key)
-    res = await store.get_resource(res_path)
+    res = (
+        await store.get_resource_meta(res_path)
+        if isinstance(store, WebDavStore)
+        else await store.get_resource(res_path)
+    )
     if res is None:
         return None
+    parent_kind = await store.get_collection_kind(res_path.collection_path)
     return ResourceTarget(
         href=display_href,
         kind=ResourceKind.RESOURCE,
@@ -179,6 +188,7 @@ async def _load_collection_or_leaf_target(
         owner_href=owner_href,
         active_locks=active_locks,
         principal_groups=principal_groups,
+        parent_collection_kind=parent_kind,
     )
 
 

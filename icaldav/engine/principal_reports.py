@@ -40,7 +40,8 @@ from icaldav.webdav.engine.models import (
     WebDavResourceStatus,
 )
 from icaldav.webdav.protocol import DAV, DavPrivilege, DavProp, is_infoset_value
-from icaldav.webdav.store.types import CollectionPath, PropertyTag
+from icaldav.webdav.store.protocols import WebDavStore
+from icaldav.webdav.store.types import CollectionPath, PropertyTag, ResourceMeta
 
 _READ_PRIV = PropertyTag(DAV, DavPrivilege.READ)
 _DISPLAYNAME_TAG = PropertyTag(DAV, DavProp.DISPLAYNAME)
@@ -399,7 +400,19 @@ async def _evaluate_match_collection_resources(
         and any(required_privilege_for_prop(tag) != _READ_PRIV for tag in query.props)
     )
     results: list[WebDavResourceStatus] = []
-    for res in await state.store.get_resources(coll):
+    items = (
+        [
+            child
+            for child in await state.store.list_children(coll)
+            if isinstance(child, ResourceMeta)
+        ]
+        if isinstance(state.store, WebDavStore)
+        else await state.store.get_resources(coll)
+    )
+    coll_kind = await state.store.get_collection_kind(coll)
+    if coll_kind is None:
+        return []
+    for res in items:
         cand_target = await load_calendar_resource_target(
             state.store,
             res,
@@ -409,6 +422,7 @@ async def _evaluate_match_collection_resources(
             include_acl=need_acl,
             include_locks=state.include_locks,
             principal_groups=state.caller_groups,
+            parent_collection_kind=coll_kind,
         )
         entry = await _evaluate_match_candidate(
             state,

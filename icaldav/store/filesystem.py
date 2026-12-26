@@ -1,4 +1,4 @@
-"""Filesystem-backed `CalendarStore` and `WebDavStore` storing plain `.ics` files."""
+"""Filesystem-backed `CalendarStore` and `WebDavStore` storing plain `.ics` and raw files."""
 
 from __future__ import annotations
 
@@ -29,7 +29,7 @@ from icaldav.store.filesystem_transfers import (
     transfer_collection_in_tx,
     upsert_resource_state,
 )
-from icaldav.store.filesystem_tx import FsTx, stage_utf8_stream_to_temp
+from icaldav.store.filesystem_tx import FsTx, stage_stream_to_temp
 from icaldav.store.sqlite_transfers import validate_collection_pair
 from icaldav.store.sqlite_webdav import (
     extract_calendar_uid_raw,
@@ -76,7 +76,10 @@ def _collection_meta(path_str: str, col: CollectionState) -> CalDavCollectionMet
 
 
 class FilesystemStore(FilesystemSidecarOps):
-    """Persistent CalDAV/WebDAV store keeping collections as directories and plain `.ics` files.
+    """Persistent CalDAV/WebDAV store keeping collections as directories and raw resource files.
+
+    Calendar collections store UTF-8 `.ics` files and extract UIDs; ordinary
+    collections store arbitrary raw bytes while preserving `content_type`.
 
     Metadata (collection kinds, ETags, UIDs, timestamps, sync tokens, tombstones,
     dead properties, ACLs, and locks) lives in `<root_dir>/.icaldav/state.json`
@@ -223,7 +226,12 @@ class FilesystemStore(FilesystemSidecarOps):
         content_type: str,
         expected_length: int | None = None,
     ) -> ResourceMeta:
-        """Atomically stream and commit a UTF-8 resource body at `path`."""
+        """Atomically stream and commit a resource body at `path`.
+
+        Calendar collections enforce strict UTF-8, extract `uid`, and normalize
+        `text/calendar` media types; ordinary collections store raw bytes and
+        preserve `content_type` verbatim.
+        """
         res_path = ResourcePath.parse(path)
         res_str = res_path.canonical
         normalized_type = normalize_content_type(content_type)
@@ -239,24 +247,30 @@ class FilesystemStore(FilesystemSidecarOps):
                 raise RuntimeError(
                     "Cannot start a write transaction inside a read-only transaction"
                 )
-            self._validate_write_target(active, res_path)
+            initial_kind = self._validate_write_target(active, res_path)
         else:
             async with self._acquire(write=False) as tx:
-                self._validate_write_target(tx, res_path)
+                initial_kind = self._validate_write_target(tx, res_path)
 
         _meta_dir, _state_path, tmp_dir, _backup_dir = ensure_meta_dirs(self._root)
-        tmp_path, total, digest, etag = await stage_utf8_stream_to_temp(
-            stream, tmp_dir, expected_length=expected_length
+        tmp_path, total, digest, etag = await stage_stream_to_temp(
+            stream,
+            tmp_dir,
+            expected_length=expected_length,
+            validate_utf8=(initial_kind == CollectionKind.CALENDAR),
         )
         handed_off = False
         try:
             async with self._acquire(write=True) as tx:
                 coll_kind = self._validate_write_target(tx, res_path)
-                uid = (
-                    extract_calendar_uid_raw(read_utf8_file(tmp_path))
-                    if coll_kind == CollectionKind.CALENDAR
-                    else None
-                )
+                if coll_kind == CollectionKind.CALENDAR:
+                    try:
+                        text = read_utf8_file(tmp_path)
+                    except UnicodeDecodeError as err:
+                        raise ValueError("Resource body must be valid UTF-8") from err
+                    uid = extract_calendar_uid_raw(text)
+                else:
+                    uid = None
                 stored_type = normalize_calendar_content_type(
                     normalized_type, coll_kind
                 )
@@ -290,7 +304,11 @@ class FilesystemStore(FilesystemSidecarOps):
             }
 
     async def get_resource(self, path: ResourcePath | str) -> CalendarResource | None:
-        """Retrieve a single calendar resource by its `ResourcePath`."""
+        """Retrieve a single calendar resource by its `ResourcePath`.
+
+        Raises `UnicodeDecodeError` for non-UTF-8 binary files stored in ordinary
+        collections; use `open_read` for raw byte access.
+        """
         res_str = ResourcePath.parse(path).canonical
         async with self._acquire(write=False) as tx:
             if res_str not in tx.state.resources:
@@ -355,7 +373,11 @@ class FilesystemStore(FilesystemSidecarOps):
     async def get_resources(
         self, collection: CollectionPath | str
     ) -> list[CalendarResource]:
-        """Retrieve all calendar resources in `collection`."""
+        """Retrieve all calendar resources in `collection`.
+
+        Raises `UnicodeDecodeError` if `collection` contains non-UTF-8 binary
+        files; use `list_children` and `open_read` for ordinary collections.
+        """
         coll_str = CollectionPath.parse(collection).canonical
         async with self._acquire(write=False) as tx:
             paths = sorted(

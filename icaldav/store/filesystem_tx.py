@@ -240,46 +240,59 @@ def _decode_utf8_chunk(
         raise ValueError("Resource body must be valid UTF-8") from err
 
 
-async def stage_utf8_stream_to_temp(
+async def _stream_chunks_to_fd(
+    stream: AsyncIterator[bytes],
+    fd: int,
+    *,
+    decoder: codecs.IncrementalDecoder | None,
+    expected_length: int | None,
+) -> tuple[int, str]:
+    hasher = hashlib.sha256()
+    total = 0
+    async for chunk in stream:
+        if not chunk:
+            continue
+        total += len(chunk)
+        if expected_length is not None and total > expected_length:
+            raise ValueError(f"Upload exceeded expected_length={expected_length} bytes")
+        if decoder is not None:
+            _decode_utf8_chunk(decoder, chunk, final=False)
+        hasher.update(chunk)
+        _write_all(fd, chunk)
+    if decoder is not None:
+        _decode_utf8_chunk(decoder, b"", final=True)
+    if expected_length is not None and total != expected_length:
+        raise ValueError(
+            f"Upload length mismatch: received {total} bytes, expected {expected_length}"
+        )
+    os.fsync(fd)
+    return total, hasher.hexdigest()
+
+
+async def stage_stream_to_temp(
     stream: AsyncIterator[bytes],
     tmp_dir: Path,
     *,
     expected_length: int | None,
+    validate_utf8: bool,
 ) -> tuple[Path, int, str, str]:
-    """Stream UTF-8 bytes directly to an fsynced temp file, returning `(path, len, sha256, etag)`."""
+    """Stream bytes directly to an fsynced temp file, returning `(path, len, sha256, etag)`."""
     if expected_length is not None and expected_length < 0:
         raise ValueError(
             f"expected_length must be non-negative or None, got {expected_length}"
         )
-    decoder = codecs.getincrementaldecoder("utf-8")("strict")
-    hasher = hashlib.sha256()
-    total = 0
+    decoder = codecs.getincrementaldecoder("utf-8")("strict") if validate_utf8 else None
     fd, tmp_name = tempfile.mkstemp(prefix=".upload-", suffix=".tmp", dir=tmp_dir)
     tmp_path = Path(tmp_name)
     ok = False
     try:
         try:
-            async for chunk in stream:
-                if not chunk:
-                    continue
-                total += len(chunk)
-                if expected_length is not None and total > expected_length:
-                    raise ValueError(
-                        f"Upload exceeded expected_length={expected_length} bytes"
-                    )
-                _decode_utf8_chunk(decoder, chunk, final=False)
-                hasher.update(chunk)
-                _write_all(fd, chunk)
-            _decode_utf8_chunk(decoder, b"", final=True)
-            if expected_length is not None and total != expected_length:
-                raise ValueError(
-                    f"Upload length mismatch: received {total} bytes, expected {expected_length}"
-                )
-            os.fsync(fd)
+            total, digest = await _stream_chunks_to_fd(
+                stream, fd, decoder=decoder, expected_length=expected_length
+            )
         finally:
             os.close(fd)
         ok = True
-        digest = hasher.hexdigest()
         return tmp_path, total, digest, f'"{digest[:32]}"'
     finally:
         if not ok:
