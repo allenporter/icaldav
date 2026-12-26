@@ -55,9 +55,10 @@ _SAMPLE_RECURRING_ICS = (
     "TRIGGER;VALUE=DATE-TIME:20060102T165000Z\r\n"
     "DESCRIPTION:Reminder\r\n"
     "END:VALARM\r\n"
-    "BEGIN:X-CUSTOM-SUB\r\n"
-    "X-VAL:abc\r\n"
-    "END:X-CUSTOM-SUB\r\n"
+    "BEGIN:VLOCATION\r\n"
+    "UID:loc-1\r\n"
+    "NAME:Room A\r\n"
+    "END:VLOCATION\r\n"
     "END:VEVENT\r\n"
     "BEGIN:VEVENT\r\n"
     "UID:ev-2\r\n"
@@ -102,7 +103,7 @@ def test_comp_projection_with_empty_vtimezone_and_novalue() -> None:
                         CalendarPropSpec("ATTENDEE", novalue=True),
                         CalendarPropSpec("X-CUSTOM-PROP"),
                     ),
-                    comps=(CalendarCompSpec(name="X-CUSTOM-SUB"),),
+                    comps=(CalendarCompSpec(name="VLOCATION"),),
                 ),
                 CalendarCompSpec(name="VTIMEZONE"),
             ),
@@ -120,8 +121,40 @@ def test_comp_projection_with_empty_vtimezone_and_novalue() -> None:
     assert 'ATTENDEE;CN="Doe, John";PARTSTAT=ACCEPTED:' in out
     assert "mailto:john@example.com" not in out
     assert "X-CUSTOM-PROP;X-FLAG=yes:hello" in out
-    assert "BEGIN:X-CUSTOM-SUB" in out
-    assert "X-VAL:abc" in out
+    assert "BEGIN:VLOCATION" in out
+    assert "NAME:Room A" in out
+
+
+def test_comp_projection_preserves_top_level_x_component() -> None:
+    """RFC 4791 §7.7 & RFC 5545 §3.6: top-level X-* component projection under VCALENDAR."""
+    ics = (
+        "BEGIN:VCALENDAR\r\n"
+        "VERSION:2.0\r\n"
+        "PRODID:-//Test//CalDAV//EN\r\n"
+        "BEGIN:X-CUSTOM\r\n"
+        "UID:x-1\r\n"
+        "X-NOTE;X-TAG=alpha:abc\r\n"
+        "END:X-CUSTOM\r\n"
+        "END:VCALENDAR\r\n"
+    )
+    spec = CalendarDataSpec(
+        comp=CalendarCompSpec(
+            name="VCALENDAR",
+            props=(CalendarPropSpec("VERSION"),),
+            comps=(
+                CalendarCompSpec(
+                    name="X-CUSTOM",
+                    props=(CalendarPropSpec("X-NOTE"),),
+                ),
+            ),
+        )
+    )
+    out = apply_calendar_data_spec(ics, spec)
+    assert "VERSION:2.0" in out
+    assert "PRODID:" not in out
+    assert "BEGIN:X-CUSTOM" in out
+    assert "X-NOTE;X-TAG=alpha:abc" in out
+    assert "UID:" not in out
 
 
 def test_comp_allprop_and_allcomp() -> None:
@@ -179,7 +212,7 @@ def test_expand_recurring_strips_vtimezone_recurrence_and_preserves_x_metadata()
     # EXDATE on Jan 5 excludes Jan 5 occurrence
     assert "20060105T170000Z" not in out
     assert "X-CUSTOM-PROP;X-FLAG=yes:hello" in out
-    assert "BEGIN:X-CUSTOM-SUB" in out
+    assert "BEGIN:VLOCATION" in out
     assert "TRIGGER;VALUE=DATE-TIME:20060102T165000Z" in out
 
 
@@ -216,9 +249,10 @@ def test_expand_non_recurring_preserves_x_params_and_drops_exrule() -> None:
         "DURATION:PT1H\r\n"
         "EXRULE:FREQ=DAILY\r\n"
         "SUMMARY:Solo\r\n"
-        "BEGIN:X-SUB\r\n"
-        "X-K:v\r\n"
-        "END:X-SUB\r\n"
+        "BEGIN:VLOCATION\r\n"
+        "UID:loc-solo\r\n"
+        "NAME:Desk\r\n"
+        "END:VLOCATION\r\n"
         "END:VEVENT\r\n"
         "END:VCALENDAR\r\n"
     )
@@ -229,7 +263,7 @@ def test_expand_non_recurring_preserves_x_params_and_drops_exrule() -> None:
     assert "DTSTART;X-FOO=bar:20260103T150000Z" in out
     assert "RECURRENCE-ID" not in out
     assert "EXRULE:" not in out
-    assert "BEGIN:X-SUB" in out
+    assert "BEGIN:VLOCATION" in out
 
 
 def test_expand_range_this_and_future_and_custom_vtimezone() -> None:

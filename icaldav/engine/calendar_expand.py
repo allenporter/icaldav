@@ -240,12 +240,9 @@ def _normalize_expanded_component(
     return ParsedComponent(name=comp.name, properties=props, components=sub_comps)
 
 
-# Preserves non-RFC-5545 nested X-* subcomponents and non-text X-* params across <C:expand>.
-def _merge_x_metadata(encoded: ParsedComponent, source: ParsedComponent) -> None:
-    """Preserve `X-*` subcomponents and `X-*` parameters dropped by `ical` model validation."""
-    encoded.components.extend(
-        sub for sub in source.components if sub.name.upper().startswith("X-")
-    )
+# Preserves RFC 5545 §3.2 X-* parameters dropped by ical on typed fields (e.g. DTSTART, ATTENDEE).
+def _merge_x_params(encoded: ParsedComponent, source: ParsedComponent) -> None:
+    """Preserve `X-*` property parameters dropped by `ical` model validation."""
     source_by_name: dict[str, list[ParsedProperty]] = {}
     for prop in source.properties:
         source_by_name.setdefault(prop.name.upper(), []).append(prop)
@@ -360,7 +357,7 @@ def _expand_dated_items(
             )
             encoded = inst.__encode_component__(comp_name)
             if source is not None:
-                _merge_x_metadata(encoded, source)
+                _merge_x_params(encoded, source)
             out.append(
                 _normalize_expanded_component(encoded, inst, vtimezones, default_tz)
             )
