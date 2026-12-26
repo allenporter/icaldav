@@ -244,8 +244,7 @@ def _normalize_expanded_component(
     return ParsedComponent(name=comp.name, properties=props, components=sub_comps)
 
 
-# TODO(allenporter/ical#1055): Remove X-* subcomponent/parameter grafting once ical
-# preserves extra_components and non-text X-* params on ComponentModel.
+# Preserves non-RFC-5545 nested X-* subcomponents and non-text X-* params across <C:expand>.
 def _merge_x_metadata(encoded: ParsedComponent, source: ParsedComponent) -> None:
     """Preserve `X-*` subcomponents and `X-*` parameters dropped by `ical` model validation."""
     encoded.components.extend(
@@ -401,8 +400,8 @@ def _prepare_dated_items(
     for _, item in group:
         if isinstance(item, Todo) and item.dtstart is None:
             continue
-        # TODO(allenporter/ical#1052, #1057): Drop undated VTODO filtering and synthetic
-        # override EXDATEs once ical handles undated VTODOs and tzinfo-aware override exclusion.
+        # TODO(allenporter/ical#1057): Drop undated VTODO filtering and override EXDATE
+        # injection once ical handles undated VTODOs without substituting today's date.
         if (
             isinstance(item, Todo)
             and item.recurrence_id is None

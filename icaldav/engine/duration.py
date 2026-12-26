@@ -243,8 +243,8 @@ def _normalize_exdate_for_master(
     return rid_val
 
 
-# TODO(allenporter/ical#1052): Remove synthetic EXDATE override exclusion once ical
-# threads tzinfo into FilteredRecurrenceIterable and _recur_range.
+# CalDAV single-candidate filter/alarm scoping (and mixed-duration splitting until
+# TODO(allenporter/ical#1051) lands) expands one master while excluding sibling overrides.
 def with_override_exdates[ItemT: (Event, Todo, Journal)](
     master: ItemT,
     items: Sequence[ItemT],

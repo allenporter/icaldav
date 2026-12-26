@@ -31,8 +31,8 @@ from ical.component import ComponentModel
 from ical.event import Event
 from ical.exceptions import CalendarError
 
-# TODO(allenporter/ical#1051, #1055): Drop low-level ParsedComponent/ParsedProperty
-# tree once ical retains nominal vs exact DURATION units and preserves X-* subcomponents.
+# TODO(allenporter/ical#1051): Drop raw DURATION extraction on ParsedComponent once
+# ical retains nominal vs exact DURATION units on ComponentModel.
 from ical.parsing.component import ParsedComponent, parse_content
 from ical.parsing.property import ParsedProperty
 from ical.timezone import IcsTimezoneInfo
