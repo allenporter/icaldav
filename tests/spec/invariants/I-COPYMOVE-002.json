@@ -386,6 +386,268 @@
         ],
         "dest_sync_removed": []
       }
+    },
+    {
+      "name": "copy-overwrite-drops-source-dead-prop-under-duplicate",
+      "policy_modes": {
+        "copy_dead_properties_mode": "DUPLICATE"
+      },
+      "before": {
+        "src_body": "ICS-NEW",
+        "src_dead_props": {
+          "{urn:x}src": "1"
+        },
+        "dest_body": "ICS-OLD",
+        "dest_etag": "\"e-old\""
+      },
+      "operation": {
+        "method": "COPY",
+        "overwrote": true,
+        "src_href": "/a/1.ics",
+        "dest_href": "/b/1.ics"
+      },
+      "after": {
+        "src_exists": true,
+        "src_body": "ICS-NEW",
+        "dest_exists": true,
+        "dest_body": "ICS-NEW",
+        "dest_etag": "\"e-new\"",
+        "dest_dead_props": {
+          "{urn:x}preexisting": "kept"
+        },
+        "src_sync_changed": [],
+        "src_sync_removed": [],
+        "dest_sync_changed": [
+          "/b/1.ics"
+        ],
+        "dest_sync_removed": []
+      }
+    },
+    {
+      "name": "copy-unmapped-invents-dead-prop-under-may-omit",
+      "policy_modes": {
+        "copy_dead_properties_mode": "MAY_OMIT"
+      },
+      "before": {
+        "src_body": "ICS",
+        "src_dead_props": {
+          "{urn:x}a": "1"
+        }
+      },
+      "operation": {
+        "method": "COPY",
+        "overwrote": false,
+        "src_href": "/a/1.ics",
+        "dest_href": "/b/1.ics"
+      },
+      "after": {
+        "src_exists": true,
+        "src_body": "ICS",
+        "dest_exists": true,
+        "dest_body": "ICS",
+        "dest_etag": "\"e1\"",
+        "dest_dead_props": {
+          "{urn:x}a": "1",
+          "{urn:x}invented": "2"
+        },
+        "src_sync_changed": [],
+        "src_sync_removed": [],
+        "dest_sync_changed": [
+          "/b/1.ics"
+        ],
+        "dest_sync_removed": []
+      }
+    },
+    {
+      "name": "copy-unmapped-missing-dest-sync-changed",
+      "before": {
+        "src_body": "ICS-1",
+        "src_dead_props": {}
+      },
+      "operation": {
+        "method": "COPY",
+        "overwrote": false,
+        "src_href": "/a/1.ics",
+        "dest_href": "/b/1.ics"
+      },
+      "after": {
+        "src_exists": true,
+        "src_body": "ICS-1",
+        "dest_exists": true,
+        "dest_body": "ICS-1",
+        "dest_etag": "\"e1\"",
+        "dest_dead_props": {},
+        "src_sync_changed": [],
+        "src_sync_removed": [],
+        "dest_sync_changed": [],
+        "dest_sync_removed": []
+      }
+    },
+    {
+      "name": "copy-reports-source-in-src-sync-changed",
+      "before": {
+        "src_body": "ICS-1",
+        "src_dead_props": {}
+      },
+      "operation": {
+        "method": "COPY",
+        "overwrote": false,
+        "src_href": "/a/1.ics",
+        "dest_href": "/b/1.ics"
+      },
+      "after": {
+        "src_exists": true,
+        "src_body": "ICS-1",
+        "dest_exists": true,
+        "dest_body": "ICS-1",
+        "dest_etag": "\"e1\"",
+        "dest_dead_props": {},
+        "src_sync_changed": [
+          "/a/1.ics"
+        ],
+        "src_sync_removed": [],
+        "dest_sync_changed": [
+          "/b/1.ics"
+        ],
+        "dest_sync_removed": []
+      }
+    },
+    {
+      "name": "copy-emits-source-tombstone",
+      "before": {
+        "src_body": "ICS-1",
+        "src_dead_props": {}
+      },
+      "operation": {
+        "method": "COPY",
+        "overwrote": false,
+        "src_href": "/a/1.ics",
+        "dest_href": "/b/1.ics"
+      },
+      "after": {
+        "src_exists": true,
+        "src_body": "ICS-1",
+        "dest_exists": true,
+        "dest_body": "ICS-1",
+        "dest_etag": "\"e1\"",
+        "dest_dead_props": {},
+        "src_sync_changed": [],
+        "src_sync_removed": [
+          "/a/1.ics"
+        ],
+        "dest_sync_changed": [
+          "/b/1.ics"
+        ],
+        "dest_sync_removed": []
+      }
+    },
+    {
+      "name": "copy-removes-source-resource",
+      "before": {
+        "src_body": "ICS-1",
+        "src_dead_props": {}
+      },
+      "operation": {
+        "method": "COPY",
+        "overwrote": false,
+        "src_href": "/a/1.ics",
+        "dest_href": "/b/1.ics"
+      },
+      "after": {
+        "src_exists": false,
+        "dest_exists": true,
+        "dest_body": "ICS-1",
+        "dest_etag": "\"e1\"",
+        "dest_dead_props": {},
+        "src_sync_changed": [],
+        "src_sync_removed": [],
+        "dest_sync_changed": [
+          "/b/1.ics"
+        ],
+        "dest_sync_removed": []
+      }
+    },
+    {
+      "name": "move-leaves-source-resource-behind",
+      "before": {
+        "src_body": "ICS-1",
+        "src_dead_props": {}
+      },
+      "operation": {
+        "method": "MOVE",
+        "overwrote": false,
+        "src_href": "/a/1.ics",
+        "dest_href": "/b/1.ics"
+      },
+      "after": {
+        "src_exists": true,
+        "dest_exists": true,
+        "dest_body": "ICS-1",
+        "dest_etag": "\"e1\"",
+        "dest_dead_props": {},
+        "src_sync_changed": [],
+        "src_sync_removed": [
+          "/a/1.ics"
+        ],
+        "dest_sync_changed": [
+          "/b/1.ics"
+        ],
+        "dest_sync_removed": []
+      }
+    },
+    {
+      "name": "copy-writes-wrong-body-to-dest",
+      "before": {
+        "src_body": "ICS-1",
+        "src_dead_props": {}
+      },
+      "operation": {
+        "method": "COPY",
+        "overwrote": false,
+        "src_href": "/a/1.ics",
+        "dest_href": "/b/1.ics"
+      },
+      "after": {
+        "src_exists": true,
+        "src_body": "ICS-1",
+        "dest_exists": true,
+        "dest_body": "WRONG",
+        "dest_etag": "\"e1\"",
+        "dest_dead_props": {},
+        "src_sync_changed": [],
+        "src_sync_removed": [],
+        "dest_sync_changed": [
+          "/b/1.ics"
+        ],
+        "dest_sync_removed": []
+      }
+    },
+    {
+      "name": "copy-weak-dest-etag",
+      "before": {
+        "src_body": "ICS-1",
+        "src_dead_props": {}
+      },
+      "operation": {
+        "method": "COPY",
+        "overwrote": false,
+        "src_href": "/a/1.ics",
+        "dest_href": "/b/1.ics"
+      },
+      "after": {
+        "src_exists": true,
+        "src_body": "ICS-1",
+        "dest_exists": true,
+        "dest_body": "ICS-1",
+        "dest_etag": "W/\"etag-weak\"",
+        "dest_dead_props": {},
+        "src_sync_changed": [],
+        "src_sync_removed": [],
+        "dest_sync_changed": [
+          "/b/1.ics"
+        ],
+        "dest_sync_removed": []
+      }
     }
   ]
 }

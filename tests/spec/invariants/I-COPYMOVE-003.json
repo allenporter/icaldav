@@ -96,6 +96,42 @@
         "src_members": {"/a/1.ics": "ICS-1"},
         "dest_members": {"/b/other.ics": "ICS-1", "/b/leaked.ics": "ICS-1"}
       }
+    },
+    {
+      "name": "duplicate-uid-copy-returns-412-with-error-body-and-unchanged-state",
+      "before": {
+        "src_members": {"/a/1.ics": "ICS-1"},
+        "dest_members": {"/b/other.ics": "ICS-1"}
+      },
+      "operation": {
+        "method": "COPY"
+      },
+      "response": {
+        "status": 412,
+        "body": "<D:error xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\"><C:no-uid-conflict><D:href>/b/other.ics</D:href></C:no-uid-conflict></D:error>"
+      },
+      "after": {
+        "src_members": {"/a/1.ics": "ICS-1"},
+        "dest_members": {"/b/other.ics": "ICS-1"}
+      }
+    },
+    {
+      "name": "rejected-403-with-valid-error-but-mutates-src-state",
+      "before": {
+        "src_members": {"/a/1.ics": "ICS-1"},
+        "dest_members": {"/b/other.ics": "ICS-1"}
+      },
+      "operation": {
+        "method": "MOVE"
+      },
+      "response": {
+        "status": 403,
+        "body": "<D:error xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\"><C:no-uid-conflict><D:href>/b/other.ics</D:href></C:no-uid-conflict></D:error>"
+      },
+      "after": {
+        "src_members": {},
+        "dest_members": {"/b/other.ics": "ICS-1"}
+      }
     }
   ]
 }

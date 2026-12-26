@@ -563,6 +563,121 @@
         "dest_exists": true,
         "dest_members": {"ok.ics": "OK", "secret.ics": "S"}
       }
+    },
+    {
+      "name": "copy-wrong-status-201-when-204-expected",
+      "before": {
+        "src_kind": "calendar",
+        "src_members": {"s.ics": "SRC"},
+        "src_dead_props": {},
+        "dest_members": {"old.ics": "OLD"}
+      },
+      "operation": {"depth": "infinity", "overwrote": true, "expected_status": 204},
+      "response": {"status": 201, "cache_control": "no-store"},
+      "after": {
+        "src_exists": true,
+        "src_members": {"s.ics": "SRC"},
+        "dest_exists": true,
+        "dest_kind": "calendar",
+        "dest_members": {"s.ics": "SRC"},
+        "dest_dead_props": {},
+        "dest_acl_copied": false,
+        "dest_locks_duplicated": false
+      }
+    },
+    {
+      "name": "partial-complete-drops-locked-dest-member",
+      "policy_modes": {"collection_transfer_error_mode": "MAY_PARTIAL_COMPLETE"},
+      "before": {
+        "src_exists": true,
+        "src_members": {"ok.ics": "OK"},
+        "dest_exists": true,
+        "dest_members": {"locked.ics": "L"}
+      },
+      "operation": {
+        "descendant_error": true,
+        "error_kind": "locked_descendant",
+        "error_side": "destination",
+        "error_href": "/dst/locked.ics"
+      },
+      "response": {
+        "status": 207,
+        "cache_control": "no-store",
+        "error_statuses": {"/dst/locked.ics": 423}
+      },
+      "after": {
+        "src_exists": true,
+        "src_members": {"ok.ics": "OK"},
+        "dest_exists": true,
+        "dest_members": {"ok.ics": "OK"}
+      }
+    },
+    {
+      "name": "copy-removes-source-collection",
+      "before": {
+        "src_kind": "calendar",
+        "src_members": {"e1.ics": "ICS-1"},
+        "src_dead_props": {}
+      },
+      "operation": {"depth": "infinity", "overwrote": false, "expected_status": 201},
+      "response": {"status": 201, "cache_control": "no-store"},
+      "after": {
+        "src_exists": false,
+        "src_members": {},
+        "dest_exists": true,
+        "dest_kind": "calendar",
+        "dest_members": {"e1.ics": "ICS-1"},
+        "dest_dead_props": {},
+        "dest_acl_copied": false,
+        "dest_locks_duplicated": false
+      }
+    },
+    {
+      "name": "copy-fails-to-create-dest-collection",
+      "before": {
+        "src_kind": "calendar",
+        "src_members": {"e1.ics": "ICS-1"},
+        "src_dead_props": {}
+      },
+      "operation": {"depth": "infinity", "overwrote": false, "expected_status": 201},
+      "response": {"status": 201, "cache_control": "no-store"},
+      "after": {
+        "src_exists": true,
+        "src_members": {"e1.ics": "ICS-1"},
+        "dest_exists": false
+      }
+    },
+    {
+      "name": "copy-duplicates-source-acl",
+      "before": {"src_kind": "calendar", "src_members": {}, "src_dead_props": {}},
+      "operation": {"depth": "infinity", "overwrote": false, "expected_status": 201},
+      "response": {"status": 201, "cache_control": "no-store"},
+      "after": {
+        "src_exists": true,
+        "src_members": {},
+        "dest_exists": true,
+        "dest_kind": "calendar",
+        "dest_members": {},
+        "dest_dead_props": {},
+        "dest_acl_copied": true,
+        "dest_locks_duplicated": false
+      }
+    },
+    {
+      "name": "copy-duplicates-source-lock",
+      "before": {"src_kind": "calendar", "src_members": {}, "src_dead_props": {}},
+      "operation": {"depth": "infinity", "overwrote": false, "expected_status": 201},
+      "response": {"status": 201, "cache_control": "no-store"},
+      "after": {
+        "src_exists": true,
+        "src_members": {},
+        "dest_exists": true,
+        "dest_kind": "calendar",
+        "dest_members": {},
+        "dest_dead_props": {},
+        "dest_acl_copied": false,
+        "dest_locks_duplicated": true
+      }
     }
   ]
 }
