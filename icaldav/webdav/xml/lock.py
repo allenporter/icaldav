@@ -160,7 +160,12 @@ def _build_activelock_element(
     ET.SubElement(type_el, qname(DAV, lock.lock_type))
     ET.SubElement(activelock, _DAV_DEPTH).text = lock.depth
     if lock.owner_xml is not None:
-        activelock.append(decode_infoset(lock.owner_xml))
+        try:
+            owner_el = decode_infoset(lock.owner_xml)
+        except ValueError:
+            owner_el = None
+        if owner_el is not None and owner_el.tag == _DAV_OWNER:
+            activelock.append(owner_el)
     ET.SubElement(activelock, _DAV_TIMEOUT).text = format_lock_timeout(
         lock.expires_at, now
     )

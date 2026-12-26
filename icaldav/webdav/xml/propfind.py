@@ -462,7 +462,13 @@ def _build_base_property_element(
     """Construct an XML element for a non-expanded PropertyTag value."""
     if is_infoset_value(val):
         try:
-            return decode_infoset(val)
+            decoded = decode_infoset(val)
+            if decoded.tag == qname_tag(tag):
+                return decoded
+            _LOGGER.warning(
+                "XML Infoset root tag %r does not match property %s", decoded.tag, tag
+            )
+            val = strip_infoset_prefix(val)
         except ValueError:
             _LOGGER.warning("Malformed XML Infoset payload for %s", tag)
             val = strip_infoset_prefix(val)

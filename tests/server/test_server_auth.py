@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import gzip
 
 import pytest
 from aiohttp import web
@@ -481,3 +482,34 @@ async def test_caldav_client_interop_with_basic_and_bearer_auth() -> None:
         async with CalDavClient(auth=BearerAuth("tok-xyz")) as bearer_client:
             items = await bearer_client.propfind(url, depth=0)
             assert len(items) == 1
+
+
+async def test_xml_endpoints_reject_non_identity_content_encoding() -> None:
+    """XML control endpoints reject non-identity Content-Encoding headers with 415."""
+    auth = HttpAuthConfig(
+        basic_verifier=dict_basic_verifier({"alice": "secret"}),
+        allow_anonymous=True,
+    )
+    ps = InMemoryPrincipalStore(principals=[_ALICE])
+    app = create_app(
+        MemoryStore(),
+        principal_store=ps,
+        auth=auth,
+        owner_href=_ALICE.principal_path,
+    )
+    async with TestClient(TestServer(app)) as client:
+        for encoding in ("gzip", "identity, gzip"):
+            resp = await client.request(
+                "PROPFIND",
+                "/",
+                headers={"Content-Encoding": encoding},
+                data=gzip.compress(b""),
+            )
+            assert resp.status == 415
+        ok = await client.request(
+            "PROPFIND",
+            "/",
+            headers={"Content-Encoding": "identity"},
+            data=b"",
+        )
+        assert ok.status == 403

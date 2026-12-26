@@ -39,6 +39,7 @@ from icaldav.webdav.server.http import (
     dav_error_response,
     get_request_segments,
     parse_depth_header,
+    read_xml_request_body,
     resolve_same_origin_path,
     xml_response,
 )
@@ -403,7 +404,7 @@ class LockHandler:
         try:
             lock_store = self._require_lock_store()
             target = _resolve_target(request)
-            body_bytes = await request.read()
+            body_bytes = await read_xml_request_body(request)
             resp = (
                 await self._handle_refresh(request, lock_store, target)
                 if not body_bytes

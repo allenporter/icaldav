@@ -49,6 +49,18 @@ from icaldav.webdav.xml.namespaces import (
 MAX_XML_DEPTH = 64
 """Maximum allowed XML element nesting depth (root element is depth 1)."""
 
+MAX_XML_ELEMENTS = 100_000
+"""Maximum total XML elements permitted in a single parsed document."""
+
+MAX_XML_ATTRIBUTES = 100_000
+"""Maximum total XML attributes permitted across a single parsed document."""
+
+MAX_XML_NAMESPACE_URI_LEN = 2048
+"""Maximum character length of an XML namespace URI."""
+
+MAX_XML_TEXT_CHARS = 64 * 1024 * 1024
+"""Maximum total character data length permitted in a single parsed document."""
+
 _LOGGER = logging.getLogger(__name__)
 
 
@@ -59,6 +71,10 @@ def _expat_to_clark(name: str) -> str:
     ns, local = name.rsplit("}", 1)
     if "}" in ns:
         raise ValueError("Invalid XML payload: namespace URI must not contain '}'")
+    if len(ns) > MAX_XML_NAMESPACE_URI_LEN:
+        raise ValueError(
+            f"Invalid XML payload: namespace URI exceeds limit of {MAX_XML_NAMESPACE_URI_LEN}"
+        )
     return f"{{{ns}}}{local}"
 
 
@@ -128,6 +144,78 @@ def _validate_direct_child_limits(limits: Mapping[str, int]) -> None:
             )
 
 
+class _BoundedXmlTreeBuilder:
+    """TreeBuilder wrapper enforcing depth, element, attribute, namespace, and text bounds."""
+
+    def __init__(
+        self,
+        *,
+        max_depth: int,
+        direct_child_limits: Mapping[str, int] | None,
+    ) -> None:
+        self._builder = ET.TreeBuilder()
+        self._max_depth = max_depth
+        self._direct_child_limits = direct_child_limits
+        self._depth = 0
+        self._element_count = 0
+        self._attr_count = 0
+        self._text_chars = 0
+        self._child_counts: dict[str, int] = {}
+        self._clark_cache: dict[str, str] = {}
+
+    def _intern_clark(self, name: str) -> str:
+        cached = self._clark_cache.get(name)
+        if cached is not None:
+            return cached
+        clark = _expat_to_clark(name)
+        self._clark_cache[name] = clark
+        return clark
+
+    def start_element(self, name: str, attrs: dict[str, str]) -> None:
+        self._depth += 1
+        if self._depth > self._max_depth:
+            raise ValueError(
+                f"Invalid XML payload: nesting depth exceeds limit of {self._max_depth}"
+            )
+        self._element_count += 1
+        if self._element_count > MAX_XML_ELEMENTS:
+            raise ValueError(
+                f"Invalid XML payload: element count exceeds limit of {MAX_XML_ELEMENTS}"
+            )
+        clark_name = self._intern_clark(name)
+        if self._depth == 2 and self._direct_child_limits is not None:
+            _check_direct_child_limit(
+                strip_ns(clark_name), self._direct_child_limits, self._child_counts
+            )
+        fixed_attrs = self._convert_attrs(attrs)
+        self._builder.start(clark_name, fixed_attrs)
+
+    def _convert_attrs(self, attrs: dict[str, str]) -> dict[str, str]:
+        if not attrs:
+            return {}
+        self._attr_count += len(attrs)
+        if self._attr_count > MAX_XML_ATTRIBUTES:
+            raise ValueError(
+                f"Invalid XML payload: attribute count exceeds limit of {MAX_XML_ATTRIBUTES}"
+            )
+        return {self._intern_clark(k): v for k, v in attrs.items()}
+
+    def end_element(self, name: str) -> None:
+        self._depth -= 1
+        self._builder.end(self._intern_clark(name))
+
+    def char_data(self, data: str) -> None:
+        self._text_chars += len(data)
+        if self._text_chars > MAX_XML_TEXT_CHARS:
+            raise ValueError(
+                f"Invalid XML payload: character data exceeds limit of {MAX_XML_TEXT_CHARS}"
+            )
+        self._builder.data(data)
+
+    def close(self) -> ET.Element:
+        return self._builder.close()
+
+
 def _parse_xml_bytes(
     xml_bytes: bytes,
     *,
@@ -139,40 +227,18 @@ def _parse_xml_bytes(
     if direct_child_limits is not None:
         _validate_direct_child_limits(direct_child_limits)
     parser = _create_safe_expat_parser(encoding)
-
-    builder = ET.TreeBuilder()
-    depth = 0
-    child_counts: dict[str, int] = {}
-
-    def _start_element(name: str, attrs: dict[str, str]) -> None:
-        nonlocal depth
-        depth += 1
-        if depth > max_depth:
-            raise ValueError(
-                f"Invalid XML payload: nesting depth exceeds limit of {max_depth}"
-            )
-        clark_name = _expat_to_clark(name)
-        if depth == 2 and direct_child_limits is not None:
-            _check_direct_child_limit(
-                strip_ns(clark_name), direct_child_limits, child_counts
-            )
-        fixed_attrs = {_expat_to_clark(k): v for k, v in attrs.items()} if attrs else {}
-        builder.start(clark_name, fixed_attrs)
-
-    def _end_element(name: str) -> None:
-        nonlocal depth
-        depth -= 1
-        builder.end(_expat_to_clark(name))
-
-    parser.StartElementHandler = _start_element
-    parser.EndElementHandler = _end_element
-    parser.CharacterDataHandler = builder.data
+    tree = _BoundedXmlTreeBuilder(
+        max_depth=max_depth, direct_child_limits=direct_child_limits
+    )
+    parser.StartElementHandler = tree.start_element
+    parser.EndElementHandler = tree.end_element
+    parser.CharacterDataHandler = tree.char_data
 
     try:
         parser.Parse(xml_bytes, True)
     except expat.ExpatError as err:
         raise ValueError(f"Invalid XML payload: {err}") from err
-    return builder.close()
+    return tree.close()
 
 
 def qname_tag(tag: PropertyTag) -> str:
@@ -468,24 +534,21 @@ def extract_plain_text_property_value(stored_value: str) -> str:
     return elem.text or ""
 
 
-def _collect_descendant_hrefs(
-    parent: ET.Element, out: list[str], seen: set[str]
-) -> None:
-    """Collect unique stripped text of leaf `<DAV:href>` descendants outside `<DAV:response>`."""
+def _collect_descendant_hrefs(parent: ET.Element, out: list[str]) -> None:
+    """Collect stripped text of every leaf `<DAV:href>` descendant outside `<DAV:response>`."""
     for child in parent:
         if child.tag == DAV_RESPONSE:
             continue
         if child.tag == DAV_HREF and len(child) == 0:
             href = (child.text or "").strip()
-            if href and href not in seen:
-                seen.add(href)
+            if href:
                 out.append(href)
         else:
-            _collect_descendant_hrefs(child, out, seen)
+            _collect_descendant_hrefs(child, out)
 
 
 def extract_infoset_hrefs(stored_value: str) -> list[str]:
-    """Extract unique non-empty leaf `<DAV:href>` URIs from an XML Infoset dead property."""
+    """Extract all non-empty leaf `<DAV:href>` URIs from an XML Infoset dead property."""
     if not is_infoset_value(stored_value):
         return []
     try:
@@ -493,7 +556,7 @@ def extract_infoset_hrefs(stored_value: str) -> list[str]:
     except ValueError:
         return []
     hrefs: list[str] = []
-    _collect_descendant_hrefs(elem, hrefs, set())
+    _collect_descendant_hrefs(elem, hrefs)
     return hrefs
 
 

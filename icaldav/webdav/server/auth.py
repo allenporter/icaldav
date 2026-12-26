@@ -29,7 +29,11 @@ from icaldav.webdav.protocol import (
     decode_wire_path_segments,
 )
 from icaldav.webdav.server.access import USER_REQUEST_KEY, current_user
-from icaldav.webdav.server.http import DavHttpError
+from icaldav.webdav.server.http import (
+    REQUEST_PROPFIND_KEY,
+    DavHttpError,
+    read_xml_request_body,
+)
 from icaldav.webdav.store.types import PropertyTag
 from icaldav.webdav.xml.propfind import parse_propfind_request
 
@@ -213,11 +217,12 @@ async def _requires_auth_for_anonymous_propfind(request: web.Request) -> bool:
     """Return True when an unauthenticated PROPFIND retrieves DAV:current-user-principal."""
     if request.method != HttpMethod.PROPFIND:
         return False
-    body_bytes = await request.read()
+    body_bytes = await read_xml_request_body(request)
     try:
         propfind_req = parse_propfind_request(body_bytes)
     except ValueError:
         return False
+    request[REQUEST_PROPFIND_KEY] = propfind_req
     return (
         propfind_req.mode in (PropfindMode.PROP, PropfindMode.ALLPROP)
         and _CURRENT_USER_PRINCIPAL_TAG in propfind_req.props

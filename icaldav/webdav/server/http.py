@@ -17,7 +17,7 @@ from aiohttp.typedefs import Handler, Middleware
 from multidict import CIMultiDict, MultiMapping
 
 from icaldav.webdav.engine.acl import normalized_origin
-from icaldav.webdav.engine.models import WebDavMultiStatus
+from icaldav.webdav.engine.models import PropfindRequest, WebDavMultiStatus
 from icaldav.webdav.engine.paths import strip_base_path_segments
 from icaldav.webdav.protocol import (
     Depth,
@@ -40,6 +40,7 @@ from icaldav.webdav.xml.error import build_dav_error_xml
 from icaldav.webdav.xml.propfind import PropertyBuilder, build_propfind_response_xml
 
 _VALID_DEPTHS: frozenset[Depth] = frozenset({Depth.ZERO, Depth.ONE, Depth.INFINITY})
+DEFAULT_MAX_XML_REQUEST_SIZE = 1024 * 1024  # 1 MiB for XML control bodies
 
 
 class DavHttpError(Exception):
@@ -226,6 +227,30 @@ REQUEST_TARGET_KEY: web.RequestKey[RequestTarget] = web.RequestKey(
 REQUEST_SEGMENTS_KEY: web.RequestKey[tuple[str, ...]] = web.RequestKey(
     "webdav_request_segments", tuple
 )
+REQUEST_XML_BODY_KEY: web.RequestKey[bytes] = web.RequestKey(
+    "webdav_request_xml_body", bytes
+)
+REQUEST_PROPFIND_KEY: web.RequestKey[PropfindRequest] = web.RequestKey(
+    "webdav_request_propfind", PropfindRequest
+)
+
+
+async def read_xml_request_body(request: web.Request) -> bytes:
+    """Read and cache an XML control request body, rejecting compressed encodings."""
+    cached = request.get(REQUEST_XML_BODY_KEY)
+    if cached is not None:
+        return cached
+    for raw in request.headers.getall(HttpHeader.CONTENT_ENCODING, []):
+        for coding in raw.split(","):
+            token = coding.strip().lower()
+            if token and token != "identity":
+                raise DavHttpError(
+                    415,
+                    f"Unsupported Media Type: Content-Encoding {token!r} is not supported",
+                )
+    body = await request.read()
+    request[REQUEST_XML_BODY_KEY] = body
+    return body
 
 
 def get_request_target(request: web.Request) -> RequestTarget:

@@ -41,6 +41,7 @@ from icaldav.webdav.server.http import (
     dav_error_response,
     multistatus_response,
     parse_depth_header,
+    read_xml_request_body,
     xml_response,
 )
 from icaldav.webdav.server.locks import evaluate_if_header
@@ -97,7 +98,7 @@ class ReportHandler:
 
     async def handle_report(self, request: web.Request) -> web.Response:
         """Dispatch `REPORT` to registered extensions, `sync-collection`, or principal reports."""
-        body_bytes = await request.read()
+        body_bytes = await read_xml_request_body(request)
         if not body_bytes:
             return web.Response(status=400, text="REPORT requires XML body")
         root_tag = peek_root_tag(body_bytes)
