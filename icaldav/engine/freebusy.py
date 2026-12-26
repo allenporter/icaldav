@@ -73,19 +73,24 @@ def _collect_event_periods(
     if not calendar.events:
         return total_count
     check_pre_window_recurrence(calendar.events, start_dt, default_tz)
-    for event in calendar.timeline_tz(default_tz).overlapping(start_dt, end_dt):
-        total_count += 1
-        if total_count > max_instances:
-            raise ExpansionLimitError(
-                f"Free-busy recurrence expansion exceeds limit of {max_instances} instances"
-            )
-        fbtype = _event_fbtype(event)
-        if fbtype is None:
-            continue
-        span = event.timespan_of(default_tz)
-        clamped = _clamp_interval(span.start_utc, span.end_utc, start_dt, end_dt)
-        if clamped is not None:
-            buckets[fbtype].append(clamped)
+    try:
+        for event in calendar.timeline_tz(default_tz).overlapping(start_dt, end_dt):
+            total_count += 1
+            if total_count > max_instances:
+                raise ExpansionLimitError(
+                    f"Free-busy recurrence expansion exceeds limit of {max_instances} instances"
+                )
+            fbtype = _event_fbtype(event)
+            if fbtype is None:
+                continue
+            span = event.timespan_of(default_tz)
+            clamped = _clamp_interval(span.start_utc, span.end_utc, start_dt, end_dt)
+            if clamped is not None:
+                buckets[fbtype].append(clamped)
+    except ExpansionLimitError:
+        raise
+    except (OverflowError, ValueError):
+        return total_count
     return total_count
 
 
