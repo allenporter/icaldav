@@ -176,14 +176,15 @@ def _validate_timezones(
 
 
 def _validate_component_hierarchy(comp: ParsedComponent) -> CalDavError | None:
-    """Reject disallowed nested standard components while allowing X-* extensions (RFC 4791 §4.1, §5.3.3)."""
+    """Reject disallowed nested core RFC 5545 components while allowing X-* and IANA extensions (RFC 4791 §4.1, §5.3.3)."""
     parent_name = comp.name.upper()
     allowed = ALLOWED_SUBCOMPONENTS.get(parent_name)
     if allowed is None:
         return None
     for child in comp.components:
         child_name = child.name.upper()
-        if child_name.startswith("X-"):
+        # Allow X-* and newer IANA components (e.g. RFC 9073 PARTICIPANT/VLOCATION).
+        if child_name not in ALLOWED_SUBCOMPONENTS:
             continue
         if child_name not in allowed:
             return CalDavError.VALID_CALENDAR_OBJECT_RESOURCE

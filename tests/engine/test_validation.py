@@ -202,11 +202,12 @@ def test_validate_calendar_object_invalid_clears_component_type(
 
 
 def test_validate_calendar_object_allows_valarm_and_x_extension_components() -> None:
-    """RFC 4791 §4.1/§5.3.3: VALARM inside VEVENT and nested X-* components are permitted."""
+    """RFC 4791 §4.1/§5.3.3: VALARM inside VEVENT plus X-* and RFC 9073 extension components are permitted."""
     ics_data = (
         "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//T//EN\r\n"
         "BEGIN:VEVENT\r\nUID:ok-nested\r\nDTSTART:20260715T100000Z\r\n"
         "BEGIN:VALARM\r\nACTION:DISPLAY\r\nDESCRIPTION:Hi\r\nTRIGGER:-PT5M\r\nEND:VALARM\r\n"
+        "BEGIN:PARTICIPANT\r\nUID:part-1\r\nPARTICIPANT-TYPE:ACTIVE\r\nEND:PARTICIPANT\r\n"
         "BEGIN:X-CUSTOM\r\nX-FOO:bar\r\n"
         "BEGIN:VTODO\r\nUID:ignored-inside-x\r\nEND:VTODO\r\n"
         "END:X-CUSTOM\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
