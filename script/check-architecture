@@ -111,6 +111,29 @@ MAX_MODULE_LINES = 650
 # so new features extract cohesive submodules rather than growing monoliths.
 KNOWN_LARGE_MODULES: dict[str, int] = {}
 
+# Existing leading-underscore modules frozen while migrating to flat module names
+# gated by `__all__` (no new `_private.py` modules under `icaldav/`).
+KNOWN_PRIVATE_MODULES: frozenset[str] = frozenset(
+    {"icaldav/webdav/client/_redirects.py"}
+)
+
+# Existing non-test support/schema modules under `tests/spec/` above MAX_MODULE_LINES
+# are frozen at their current line count so new spec support modules stay modular.
+KNOWN_LARGE_SPEC_MODULES: dict[str, int] = {
+    "tests/spec/acl_diff_runner.py": 840,
+    "tests/spec/calendar_data_oracle.py": 1261,
+    "tests/spec/calendar_query_oracle.py": 1184,
+    "tests/spec/lock_if_oracle.py": 844,
+    "tests/spec/lock_if_runner.py": 1082,
+    "tests/spec/oracle_policy.py": 887,
+    "tests/spec/predicates/acl_reports.py": 674,
+    "tests/spec/predicates/lock_enforcement.py": 866,
+    "tests/spec/predicates/query.py": 1338,
+    "tests/spec/predicates/sync.py": 1273,
+    "tests/spec/reference_oracle.py": 993,
+    "tests/spec/scenario_runner.py": 880,
+}
+
 _SUPPRESSION_RE = re.compile(r"#\s*(type:\s*ignore|noqa)\b")
 _UNSAFE_XML_CALLS = frozenset(
     {"fromstring", "fromstringlist", "parse", "iterparse", "XML"}
@@ -493,6 +516,71 @@ def check_module_size_ratchet(repo_root: Path) -> list[str]:
     return violations
 
 
+def check_no_private_module_names(repo_root: Path) -> list[str]:
+    """Forbid new leading-underscore `_private.py` modules under `icaldav/`; gate visibility via `__all__`."""
+    violations: list[str] = []
+    pkg_dir = repo_root / "icaldav"
+    if not pkg_dir.exists():
+        return violations
+
+    seen_private: set[str] = set()
+    for py_file in sorted(pkg_dir.rglob("*.py")):
+        if not _is_private_name(py_file.stem):
+            continue
+        rel_path = str(py_file.relative_to(repo_root))
+        if rel_path in KNOWN_PRIVATE_MODULES:
+            seen_private.add(rel_path)
+            continue
+        violations.append(
+            f"{rel_path}: Avoid leading-underscore module names; use a flat module name "
+            "and omit it from `__all__` instead."
+        )
+
+    for stale in sorted(KNOWN_PRIVATE_MODULES - seen_private):
+        violations.append(
+            f"{stale}: Listed in KNOWN_PRIVATE_MODULES but no longer exists; remove it."
+        )
+    return violations
+
+
+def check_spec_module_size_ratchet(repo_root: Path) -> list[str]:
+    """Enforce MAX_MODULE_LINES on non-test support modules under `tests/spec/` with a legacy ratchet."""
+    violations: list[str] = []
+    spec_dir = repo_root / "tests" / "spec"
+    if not spec_dir.exists():
+        return violations
+
+    seen_large: set[str] = set()
+    for py_file in sorted(spec_dir.rglob("*.py")):
+        if py_file.name.startswith("test_") or py_file.name == "__init__.py":
+            continue
+        rel_path = str(py_file.relative_to(repo_root))
+        line_count = len(py_file.read_text(encoding="utf-8").splitlines())
+        if rel_path in KNOWN_LARGE_SPEC_MODULES:
+            seen_large.add(rel_path)
+            limit = KNOWN_LARGE_SPEC_MODULES[rel_path]
+            if line_count <= MAX_MODULE_LINES:
+                violations.append(
+                    f"{rel_path}: {line_count} lines is now <= {MAX_MODULE_LINES}; remove it from KNOWN_LARGE_SPEC_MODULES."
+                )
+            elif line_count > limit:
+                violations.append(
+                    f"{rel_path}: {line_count} lines exceeds limit of {limit}. "
+                    "Split into cohesive submodules instead of growing this spec module."
+                )
+        elif line_count > MAX_MODULE_LINES:
+            violations.append(
+                f"{rel_path}: {line_count} lines exceeds limit of {MAX_MODULE_LINES}. "
+                "Split into cohesive submodules instead of adding a large spec module."
+            )
+
+    for stale in sorted(set(KNOWN_LARGE_SPEC_MODULES) - seen_large):
+        violations.append(
+            f"{stale}: Listed in KNOWN_LARGE_SPEC_MODULES but no longer exists; remove it."
+        )
+    return violations
+
+
 def check_spec_clean_room_isolation(repo_root: Path) -> list[str]:
     """Check that clean-room spec modules never import icaldav, aiohttp, or caldav_bridge."""
     violations: list[str] = []
@@ -603,11 +691,13 @@ def main() -> int:
     all_fatal = (
         check_layer_dag(repo_root)
         + check_cross_layer_private_imports(repo_root)
+        + check_no_private_module_names(repo_root)
         + check_handler_xml_imports(repo_root)
         + check_server_response_unions(repo_root)
         + check_safe_xml_parsing(repo_root)
         + check_no_lint_suppressions(repo_root)
         + check_module_size_ratchet(repo_root)
+        + check_spec_module_size_ratchet(repo_root)
         + check_spec_clean_room_isolation(repo_root)
         + check_no_monkeypatch(repo_root)
     )
