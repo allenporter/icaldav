@@ -39,9 +39,7 @@ from icaldav.engine.time_range import (
     MIN_DT,
     ExpansionLimitError,
     TimeRange,
-    needs_snapshot,
     parse_time_range,
-    snapshot_component,
     to_micros,
 )
 
@@ -445,9 +443,8 @@ def apply_limit_recurrence_set(
     start_dt, end_dt = parse_time_range(
         time_range, require_both=True, max_span=MAX_EXPANSION_RANGE
     )
-    source = snapshot_component(root_comp) if needs_snapshot(root_comp) else root_comp
     try:
-        calendar = Calendar.model_validate(source.as_dict())
+        calendar = Calendar.model_validate(root_comp.as_dict())
     except (CalendarError, ValueError):
         return root_comp
 

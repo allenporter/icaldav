@@ -1148,3 +1148,32 @@ def test_limit_recurrence_set_enforces_max_expansion_range() -> None:
     )
     with pytest.raises(ExpansionLimitError, match="exceeds maximum allowed duration"):
         validate_calendar_data_spec(wide_spec)
+
+
+def test_limit_recurrence_set_preserves_raw_params_with_vtimezone_and_x_wr_timezone() -> (
+    None
+):
+    """limit-recurrence-set with VTIMEZONE and X-WR-TIMEZONE preserves unmutated raw params."""
+    ics = (
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n"
+        "X-WR-TIMEZONE:America/New_York\r\n"
+        "BEGIN:VTIMEZONE\r\nTZID:America/New_York\r\n"
+        "BEGIN:STANDARD\r\nDTSTART:19701101T020000\r\n"
+        "TZOFFSETFROM:-0400\r\nTZOFFSETTO:-0500\r\nEND:STANDARD\r\n"
+        "END:VTIMEZONE\r\n"
+        "BEGIN:VEVENT\r\nUID:no-mut\r\nDTSTAMP:20260101T000000Z\r\n"
+        "DTSTART:20260715T100000\r\nDURATION:PT1H\r\n"
+        "RRULE:FREQ=DAILY;COUNT=2\r\nSUMMARY:Float\r\nEND:VEVENT\r\n"
+        "END:VCALENDAR\r\n"
+    )
+    out = apply_calendar_data_spec(
+        ics,
+        CalendarDataSpec(
+            limit_recurrence_set=TimeRange(
+                start="20260715T000000Z", end="20260717T000000Z"
+            )
+        ),
+    )
+    assert "DTSTART:20260715T100000" in out
+    assert "DTSTART;TZID=" not in out
+    assert "BEGIN:VTIMEZONE" in out

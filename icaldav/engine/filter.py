@@ -31,8 +31,8 @@ from ical.component import ComponentModel
 from ical.event import Event
 from ical.exceptions import CalendarError
 
-# TODO(allenporter/ical#994): Remove low-level ParsedComponent/ParsedProperty
-# imports once ical supports opt-in raw property parameter retention on ComponentModel.
+# TODO(allenporter/ical#1051, #1055): Drop low-level ParsedComponent/ParsedProperty
+# tree once ical retains nominal vs exact DURATION units and preserves X-* subcomponents.
 from ical.parsing.component import ParsedComponent, parse_content
 from ical.parsing.property import ParsedProperty
 from ical.timezone import IcsTimezoneInfo
@@ -63,11 +63,9 @@ from icaldav.engine.time_range import (
     TimeRange,
     matches_comp_time_range,
     matches_single_comp_time_range,
-    needs_snapshot,
     parse_strict_utc_timestamp,
     parse_time_range,
     resolve_vtimezones,
-    snapshot_component,
     to_utc,
 )
 from icaldav.protocol import ICalComponent, ICalParam, ICalProp
@@ -171,17 +169,11 @@ class _EvalContext:
     )
 
     def calendar(self) -> Calendar | None:
-        """Lazily validate and cache the Calendar without mutating `root_comp`."""
+        """Lazily validate and cache the Calendar."""
         if not self._calendar_parsed:
             self._calendar_parsed = True
-            source = (
-                # ical 14.4.0 mutates ParsedProperty.params in place during timezone propagation.
-                snapshot_component(self.root_comp)
-                if needs_snapshot(self.root_comp)
-                else self.root_comp
-            )
             try:
-                self._calendar = Calendar.model_validate(source.as_dict())
+                self._calendar = Calendar.model_validate(self.root_comp.as_dict())
             except (CalendarError, ValueError):
                 self._calendar = None
         return self._calendar

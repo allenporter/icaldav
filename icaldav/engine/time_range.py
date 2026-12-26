@@ -12,11 +12,7 @@ from ical.event import Event
 from ical.exceptions import CalendarError
 from ical.freebusy import FreeBusy
 from ical.journal import Journal
-
-# TODO(allenporter/ical#994): Remove low-level ParsedComponent/ParsedProperty
-# imports once ical supports opt-in raw property parameter retention on ComponentModel.
 from ical.parsing.component import ParsedComponent
-from ical.parsing.property import ParsedProperty, ParsedPropertyParameter
 from ical.timezone import IcsTimezoneInfo, Timezone
 from ical.todo import Todo
 from ical.types.period import Period
@@ -151,34 +147,6 @@ def parse_time_range(
                 f"CALDAV:time-range span exceeds maximum allowed duration of {max_span}"
             )
     return start_dt, end_dt
-
-
-def needs_snapshot(root_comp: ParsedComponent) -> bool:
-    """Return True if `root_comp` contains VTIMEZONE or X-WR-TIMEZONE that ical mutates in place."""
-    return any(p.name.upper() == "X-WR-TIMEZONE" for p in root_comp.properties) or any(
-        c.name.upper() == "VTIMEZONE" for c in root_comp.components
-    )
-
-
-def snapshot_component(comp: ParsedComponent) -> ParsedComponent:
-    """Clone a ParsedComponent's property parameter lists to isolate it from Calendar mutation."""
-    return ParsedComponent(
-        name=comp.name,
-        properties=[
-            ParsedProperty(
-                name=prop.name,
-                value=prop.value,
-                params=[
-                    ParsedPropertyParameter(name=param.name, values=list(param.values))
-                    for param in prop.params
-                ]
-                if prop.params is not None
-                else None,
-            )
-            for prop in comp.properties
-        ],
-        components=[snapshot_component(sub) for sub in comp.components],
-    )
 
 
 def resolve_vtimezones(vcal: ParsedComponent) -> dict[str, tzinfo]:

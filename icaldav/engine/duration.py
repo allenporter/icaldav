@@ -11,8 +11,8 @@ from zoneinfo import ZoneInfo
 from ical.event import Event
 from ical.journal import Journal
 
-# TODO: Remove low-level ParsedComponent import once ical retains nominal vs
-# exact DURATION units on ComponentModel.
+# TODO(allenporter/ical#1051): Remove low-level ParsedComponent import once ical
+# retains nominal vs exact DURATION units on ComponentModel.
 from ical.parsing.component import ParsedComponent
 from ical.timeline import generic_timeline
 from ical.todo import Todo

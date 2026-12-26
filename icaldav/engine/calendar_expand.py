@@ -35,10 +35,8 @@ from icaldav.engine.time_range import (
     MAX_EXPANSION_RANGE,
     ExpansionLimitError,
     TimeRange,
-    needs_snapshot,
     parse_time_range,
     resolve_vtimezones,
-    snapshot_component,
     with_override_exdates,
 )
 from icaldav.protocol import (
@@ -541,9 +539,8 @@ def apply_expand(
         time_range, require_both=True, max_span=MAX_EXPANSION_RANGE
     )
     vtimezones = resolve_vtimezones(root_comp)
-    source = snapshot_component(root_comp) if needs_snapshot(root_comp) else root_comp
     try:
-        calendar = Calendar.model_validate(source.as_dict())
+        calendar = Calendar.model_validate(root_comp.as_dict())
     except (CalendarError, ValueError):
         return root_comp
     grouped = _group_components(root_comp, calendar)
