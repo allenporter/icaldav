@@ -52,10 +52,11 @@ For the July 2026 OAuth 2.0 PKCE, callback state, and `AuthStore` review, see [s
 | Invariant | Enforcement Point |
 | :--- | :--- |
 | Expat rejects DTDs, entity declarations, parameter entities, external entities, and undeclared entities | `_create_safe_expat_parser()` in `icaldav/webdav/xml/codec.py` |
-| XML element nesting depth is bounded at `MAX_XML_DEPTH = 64` | `icaldav/webdav/xml/codec.py` |
+| XML parsing bounds nesting depth (`MAX_XML_DEPTH = 64`), total elements (`MAX_XML_ELEMENTS = 100_000`), total attributes (`MAX_XML_ATTRIBUTES = 100_000`), namespace URI length (`MAX_XML_NAMESPACE_URI_LEN = 2048`), and character data (`MAX_XML_TEXT_CHARS = 64 * 1024 * 1024` chars) | `_BoundedXmlTreeBuilder` in `icaldav/webdav/xml/codec.py` |
 | Direct-child element counts (depth 2) are bounded when callers specify limits (for example `DEFAULT_MAX_MULTIGET_HREFS = 1000`) | `_check_direct_child_limit()` in `icaldav/webdav/xml/codec.py`, `icaldav/xml/report.py` |
-| Wire paths are validated and single-decoded once, rejecting dot-segments, NUL/control characters, and encoded slashes | `decode_wire_path_segments()` in `icaldav/webdav/protocol.py` |
-| Free-busy recurrence expansion is capped at `MAX_FREE_BUSY_INSTANCES = 50_000` | `icaldav/engine/freebusy.py`, `CalDavRouter(..., max_free_busy_instances=...)` |
+| Serialized Infoset values (`\x00xml:`) are parsed safely (rejecting DTDs/malformed XML with `ValueError`), and callers validate expected root tags | `decode_infoset()` in `icaldav/webdav/xml/codec.py` and XML codecs |
+| Wire paths are validated and single-decoded once without stripping significant whitespace, rejecting dot-segments, NUL/control characters, and encoded slashes | `decode_wire_path_segments()` in `icaldav/webdav/protocol.py`, `normalize_path()` in `icaldav/webdav/store/types.py` |
+| Recurrence expansion bounds pre-window iteration steps, caps `<CALDAV:expand>` and `<CALDAV:limit-recurrence-set>` ranges (`MAX_EXPANSION_RANGE`), and caps free-busy instances at `MAX_FREE_BUSY_INSTANCES = 50_000` | `icaldav/engine/{duration,time_range,calendar_expand,recurrence_limit,freebusy}.py` |
 
 ### STRIDE Threats (`TB-CORE`)
 
@@ -80,14 +81,16 @@ For the July 2026 OAuth 2.0 PKCE, callback state, and `AuthStore` review, see [s
 - **WebDAV Base**
   - `HttpAuthConfig` (`basic_verifier`, `bearer_verifier`, `allow_anonymous`, `exempt_paths`), `dict_basic_verifier`, and `dict_bearer_verifier` (`icaldav/webdav/server/auth.py`).
   - Pre-auth body inspection in `_requires_auth_for_anonymous_propfind()` when `allow_anonymous=True` (RFC 6764 §7).
+  - Mount-prefix (`base_path`) normalization, stripping, and wire-href prefixing (`icaldav/webdav/engine/paths.py`).
   - `same_origin()` and `validate_same_origin_url()` (`icaldav/webdav/server/http.py`) checking `Destination`, `ACL`, and `If` tagged-list URIs against `request.url` (`scheme`, `host`, `port`).
-  - Request body and upload bounding: `client_max_size` (`DEFAULT_MAX_RESOURCE_SIZE = 10 MiB`), `max_resource_size`, and `StagedUpload` temp-file streaming (`icaldav/webdav/server/http.py`, `handlers/resource.py`).
+  - Request body and upload bounding: `DEFAULT_MAX_XML_REQUEST_SIZE = 1 MiB` (`client_max_size`), `reject_non_identity_content_encoding()` (`415` on compressed XML/`PUT` bodies), `max_resource_size` (`DEFAULT_MAX_RESOURCE_SIZE = 10 MiB`), and lock-synchronized `StagedUpload` temp-file streaming (`icaldav/webdav/server/{http,streams}.py`, `handlers/resource.py`).
   - `OPTIONS *` bypassing normal path-segment decoding.
-  - Embedder hooks: `WebDavPolicy` (`allow_propfind_infinity`, `wrap_put_stream`, `check_*`, `get_response_headers`), `WebDavExtensions`, custom verifiers, and open mode (`acl_store=None, auth=None, default_user=None`).
+  - Embedder hooks: `WebDavPolicy` (`allow_propfind_infinity`, `wrap_put_stream`, `check_*`, `get_response_headers`), `WebDavExtensions`, post-commit mutation observers, custom verifiers, and open mode (`acl_store=None, auth=None, default_user=None`).
 - **CalDAV Delta**
   - `/.well-known/caldav` discovery handler (`icaldav/server/handlers/discovery.py`) and default `exempt_paths` in `icaldav/server/auth.py`.
-  - CalDAV collection segment validation (`is_valid_collection_segment` in `icaldav/server/http.py`).
-  - `icaldav serve` CLI (`icaldav/cli/serve.py`): `--host` (default `127.0.0.1`), dev-mode default user when `--user` is omitted, `--password` vs `ICALDAV_PASSWORD`, and `--store memory` (default) vs `--store sqlite --db <path>`.
+  - Optional ASGI 3.0 adapter (`icaldav/server/asgi.py`) bridging ASGI scopes into `CalDavRouter`'s `aiohttp.web.Application` with RFC 9110 header validation and hop-by-hop header stripping.
+  - CalDAV collection segment validation (`is_valid_collection_segment` in `icaldav/server/http.py`) and raw-path matching in `_caldav_path_middleware`.
+  - `icaldav serve` CLI (`icaldav/cli/serve.py`): `--host` (default `127.0.0.1`), startup warning when running unauthenticated dev mode on a non-loopback host, `--password` warning vs `ICALDAV_PASSWORD`, and `--store memory` (default) vs `--store sqlite --db <path>`.
 
 ### `TB-S2`: Authorization, Locks, Reports, and Concurrency
 
@@ -116,7 +119,8 @@ For the July 2026 OAuth 2.0 PKCE, callback state, and `AuthStore` review, see [s
   - `MemoryStore` and `memory_sidecars.py` (default backend for `icaldav serve`, with no global storage quota).
   - SQLite `.db`, `-wal`, and `-shm` file creation permissions on multi-user hosts.
 - **CalDAV Delta**
-  - `SQLiteStore`, `sqlite_transfers.py`, `sqlite_sync.py`, `SQLitePrincipalStore` (`principal_alternate_uris`, `principal_group_members`), and `schema.sql`.
+  - `SQLiteStore`, `sqlite_transfers.py`, `sqlite_sync.py`, `SQLitePrincipalStore` (`principal_alternate_uris`, `principal_group_members`, chunked `IN` queries), atomic v1 schema migrations, and `schema.sql`.
+  - Optional `FilesystemStore` (`icaldav/store/filesystem*.py`) storing collections as directories and raw `.ics`/binary files using `O_NOFOLLOW` (`open_regular_nofollow`) and path confinement (`validate_storage_path`).
 
 ### Server Enforced Invariants
 
@@ -126,9 +130,12 @@ For the July 2026 OAuth 2.0 PKCE, callback state, and `AuthStore` review, see [s
 | `dict_basic_verifier` and `dict_bearer_verifier` compare SHA-256 digests with `hmac.compare_digest` | `icaldav/webdav/server/auth.py` |
 | Multiple `Authorization` headers or malformed Basic/Bearer headers are rejected with `401` | `create_auth_middleware()` in `icaldav/webdav/server/auth.py` |
 | `request.raw_path` is validated and single-decoded once in middleware before handlers run | `create_path_validation_middleware()` in `icaldav/webdav/server/http.py` |
-| `Destination`, `ACL`, and `If` tagged-list URIs must match the request origin (`scheme`, `host`, `port`) | `validate_same_origin_url()`, `same_origin()` in `icaldav/webdav/server/http.py` |
-| Uploads are bounded by `client_max_size` and `max_resource_size` (default `10 MiB`) and staged outside `write_lock` | `StagedUpload` in `icaldav/webdav/server/http.py`, `handlers/resource.py` |
-| Mutations serialize on `WebDavContext.write_lock` and re-check ACLs, ETags, and locks inside the critical section | `WebDavContext.write_lock` across `handlers/*.py` |
+| `Destination`, `ACL`, and `If` tagged-list URIs must match the request origin (`scheme`, `host`, `port`) and configured `base_path` | `validate_same_origin_url()`, `same_origin()` in `icaldav/webdav/server/http.py`, `strip_base_path_segments()` in `icaldav/webdav/engine/paths.py` |
+| XML request bodies are capped at `DEFAULT_MAX_XML_REQUEST_SIZE` (`1 MiB`), and non-identity `Content-Encoding` is rejected with `415` on XML endpoints and `PUT` | `read_xml_request_body()`, `reject_non_identity_content_encoding()` in `icaldav/webdav/server/http.py` |
+| Uploads are bounded by `max_resource_size` (default `10 MiB`) and staged outside `write_lock` with lock-synchronized, cancellation-safe cleanup | `StagedUpload` in `icaldav/webdav/server/streams.py`, `handlers/resource.py` |
+| `DAV:expand-property` accounts for duplicate `<DAV:href>` multiplicity, and `calendar-multiget` deduplicates hrefs and caps responses at `DEFAULT_MAX_MULTIGET_RESPONSE_BYTES` (`32 MiB`) | `icaldav/engine/expand.py`, `fetch_multiget_resources()` in `icaldav/engine/reports.py` |
+| Mutations serialize on `WebDavContext.write_lock`, re-check ACLs, ETags, and locks inside the critical section, and reset external destination ACLs on `COPY` (RFC 3744 §7.4) | `WebDavContext.write_lock` across `handlers/*.py`, `copymove_ops.py` |
+| New SQLite database files are pre-created with `0o600` (`O_CREAT \| O_EXCL \| O_NOFOLLOW`), and `FilesystemStore` opens files with `O_NOFOLLOW` | `SQLiteBase._ensure_initialized()` in `icaldav/webdav/store/sqlite_base.py`, `open_regular_nofollow()` in `icaldav/store/filesystem_state.py` |
 
 ### STRIDE Threats (Server)
 
@@ -180,10 +187,12 @@ On the client side, the adversary model reverses: the remote server, DNS resolve
 
 | Invariant | Enforcement Point |
 | :--- | :--- |
-| XML responses are size-bounded by `DEFAULT_MAX_XML_RESPONSE_BYTES` (`32 MiB`) and error bodies by `64 KiB` | `WebDavTransport` in `icaldav/webdav/client/transport.py` |
-| HTTP discovery caps redirects at `_MAX_REDIRECTS = 10`, enforces sticky HTTPS, and drops auth on cross-origin hops | `_DiscoveryState.advance()` in `icaldav/client/discovery.py` |
+| XML, `.ics`, and free-busy responses are size-bounded (`DEFAULT_MAX_XML_RESPONSE_BYTES = 32 MiB`), error bodies by `64 KiB`, OAuth JSON responses by `1 MiB` (`30s` timeout), and sync items by `MAX_SYNC_ITEMS = 100_000` | `icaldav/webdav/client/{transport,sync}.py`, `icaldav/client/client.py`, `icaldav/webdav/client/auth/oauth/{config,session}.py` |
+| Client redirects enforce sticky HTTPS, strip `Authorization` on cross-origin hops, refuse cross-origin body replay and non-replayable stream redirects, and cap hops; `probe_auth()` disables redirects and validates URLs | `icaldav/webdav/client/_redirects.py`, `_DiscoveryState.advance()` in `icaldav/client/discovery.py`, `probe_auth()` in `icaldav/webdav/client/auth/negotiator.py` |
+| `CalDavSyncManager` scopes all `SQLiteSyncCache` writes to the target collection | `icaldav/client/sync.py` |
 | DNS lookups append a trailing root dot to prevent OS search-domain suffix spoofing | `_DnspythonResolver._resolve()` in `icaldav/client/srv.py` |
-| `AuthStore` writes `auth.json` atomically with `0o600` owner-only permissions | `icaldav/webdav/client/auth/store.py` |
+| `AuthStore` creates its config directory with `0o700`, writes `auth.json` atomically with `0o600`, keys profiles by full origin (with legacy host fallback), and hides secret fields from `repr()` | `icaldav/webdav/client/auth/{store,models}.py` |
+| CLI subcommands (`auth`, `client`, `serve`) accept `ICALDAV_*` env vars (and TTY `getpass` on `auth`) and warn on `stderr` when secrets are passed via `argv` | `icaldav/cli/{auth,client,serve}.py` |
 | OAuth endpoints require `https://` (or exact loopback `http://`), disable redirects, enforce PKCE `S256`, and verify `state` in constant time | `icaldav/client/auth/oauth/config.py`, `session.py` ([security-review.md](security-review.md)) |
 
 ### STRIDE Threats (Client and CLI)
@@ -208,12 +217,12 @@ On the client side, the adversary model reverses: the remote server, DNS resolve
 | :--- | :--- | :--- |
 | **TLS termination** | Terminate TLS in a reverse proxy (or `aiohttp` SSL context) in front of `WebDavRouter` / `CalDavRouter`. | HTTP Basic and Bearer credentials travel in cleartext without TLS. |
 | **Reverse-proxy `Host` and scheme** | Validate and normalize `Host`, strip untrusted `X-Forwarded-*` headers, and ensure `request.url` matches the client-visible scheme/host/port. | `same_origin()` validates `Destination`, `ACL`, and `If` tagged-list URIs against `request.url`; scheme or host mismatch breaks same-origin checks or allows redirect poisoning. |
-| **Root (`/`) mounting** | Mount `WebDavRouter` and `CalDavRouter` at `/` (no `base_path` prefix rewriting). | `/principals/`, `/.well-known/caldav`, ACL paths, lock roots, and `<DAV:href>` values are root-anchored; stripping a prefix without rewriting `Destination` and XML hrefs causes ACL/lock path mismatches. |
-| **Single-process concurrency** | Run one worker process per `SQLiteStore` or `MemoryStore` instance. | `WebDavContext.write_lock` is an in-process `asyncio.Lock`; multi-worker processes do not share `write_lock` or `MemoryStore` state and can race across SQLite sidecars. |
+| **Mount prefix (`base_path`) & proxy path alignment** | When mounting `WebDavRouter` or `CalDavRouter` under a non-root prefix, pass `base_path` explicitly and either mount via `parent.add_subapp(base_path, app)` (or `CalDavRouter.create_asgi_app()` for ASGI) or configure the reverse proxy to forward `base_path` unchanged. | Store paths, ACLs, and lock roots remain root-canonical internally while wire `<DAV:href>`, `Destination`, and `If` headers include `base_path`; stripping or rewriting the prefix inconsistently at the proxy causes path/ACL/lock mismatches. |
+| **Single-process concurrency** | Run one worker process per `SQLiteStore`, `FilesystemStore`, or `MemoryStore` instance. | `WebDavContext.write_lock` is an in-process `asyncio.Lock`; multi-worker processes do not share `write_lock` or `MemoryStore` state and can race across SQLite sidecars or filesystem transactions. |
 | **Rate limiting and slow-client timeouts** | Enforce IP/user rate limits, concurrent connection caps, and request-body read timeouts at the reverse proxy or host `aiohttp` server. | `icaldav` enforces per-request size/XML/query bounds, not connection-level flood protection. |
 | **Custom hooks and verifiers** | Keep custom `BasicVerifier`/`BearerVerifier` callbacks constant-time and non-blocking; never populate `USER_REQUEST_KEY` from untrusted client headers; enforce fail-closed logic in custom `WebDavPolicy` / `WebDavExtensions`. | `icaldav` trusts the identity placed in `USER_REQUEST_KEY` and delegates policy hooks directly to embedder callbacks. |
 | **Server-side client SSRF egress** | When embedding `CalDavClient`, `WebDavClient`, or discovery helpers inside a server-side service fetching untrusted URLs, enforce outbound IP/egress filtering (blocking loopback, RFC 1918, and link-local/metadata IPs) at the network or `aiohttp` connector layer. | Loopback and LAN targets are legitimate for CLI/desktop clients; DNS SRV, HTTP redirects, `probe_auth()`, and server-returned `<DAV:href>`s can all drive subsequent outbound requests beyond the initial URL. |
-| **At-rest secrets and DB permissions** | Use `ICALDAV_PASSWORD` / `ICALDAV_TOKEN` env vars instead of CLI flags; set a restrictive `umask` (for example `0077`) for SQLite DB/WAL/SHM files; use an OS keyring instead of plaintext `auth.json` in desktop or multi-tenant apps. | CLI arguments appear in process listings, and SQLite creates `.db`/`-wal`/`-shm` files using the process `umask`. |
+| **At-rest secrets and DB permissions** | Use `ICALDAV_PASSWORD`, `ICALDAV_TOKEN`, and `ICALDAV_CLIENT_SECRET` env vars (or TTY prompts) instead of CLI flags; set a restrictive `umask` (for example `0077`) for SQLite `-wal`/`-shm` companion files and `FilesystemStore` directories; use an OS keyring instead of plaintext `auth.json` in desktop or multi-tenant apps. | CLI arguments appear in process listings; `SQLiteBase` pre-creates new `.db` files as `0o600`, but SQLite creates `-wal`/`-shm` companion files using the process `umask`. |
 | **Open / dev-mode servers** | Never expose `icaldav serve` without `--user` or a router with `acl_store=None, auth=None, default_user=None` on an untrusted network; prefer `SQLiteStore` over `MemoryStore` for persistent workloads. | Open mode grants unauthenticated read/write access, and `MemoryStore` has no total-memory quota. |
 
 ---
@@ -224,8 +233,8 @@ Security reviews of the codebase map directly onto five audit surfaces covering 
 
 | Surface | Boundaries | Primary Modules |
 | :--- | :--- | :--- |
-| **A1 — HTTP Ingress, Auth & Uploads** | `TB-S1` | `webdav/server/{router,auth,http}.py`, `server/{router,auth,http}.py`, `webdav/server/handlers/{resource,options}.py`, `server/handlers/discovery.py`, `cli/serve.py` |
-| **A2 — XML & iCalendar Codecs / Engines** | `TB-CORE`, `TB-S2` | `webdav/xml/*.py`, `xml/*.py`, `webdav/protocol.py`, `engine/{calendar_expand,recurrence_limit,freebusy,filter,time_range,validation,reports,expand,alarm_filter,proppatch}.py` |
+| **A1 — HTTP Ingress, Auth & Uploads** | `TB-S1` | `webdav/server/{router,auth,http,streams}.py`, `webdav/engine/paths.py`, `server/{router,auth,http,asgi}.py`, `webdav/server/handlers/{resource,options}.py`, `server/handlers/discovery.py`, `cli/serve.py` |
+| **A2 — XML & iCalendar Codecs / Engines** | `TB-CORE`, `TB-S2` | `webdav/xml/*.py`, `xml/*.py`, `webdav/protocol.py`, `engine/{calendar_expand,duration,recurrence_limit,freebusy,filter,time_range,validation,reports,expand,alarm_filter,proppatch}.py` |
 | **A3 — Authorization, Locks & Concurrency** | `TB-S2` | `webdav/engine/{acl,lock,if_header,principals,principal_reports}.py`, `webdav/server/{access,locks,copymove_ops}.py`, `webdav/server/handlers/{acl,lock,collection,propfind,proppatch,report}.py`, `server/handlers/*.py` |
-| **A4 — Storage & Path Canonicalization** | `TB-CORE`, `TB-S3` | `webdav/protocol.py`, `webdav/store/{types,sqlite_*,memory*}.py`, `store/{schema.sql,sqlite*,memory,principal,cache}.py` |
-| **A5 — Client, Discovery & Credentials** | `TB-C1`, `TB-C2` | `client/{srv,discovery,client,sync,transport}.py`, `webdav/client/{transport,client,sync,lock}.py`, `webdav/client/auth/*.py`, `client/auth/**`, `cli/{auth,client}.py` |
+| **A4 — Storage & Path Canonicalization** | `TB-CORE`, `TB-S3` | `webdav/protocol.py`, `webdav/engine/paths.py`, `webdav/store/{types,sqlite_*,memory*}.py`, `store/{schema.sql,sqlite*,filesystem*,memory,principal,cache}.py` |
+| **A5 — Client, Discovery & Credentials** | `TB-C1`, `TB-C2` | `client/{srv,discovery,client,sync,transport}.py`, `webdav/client/{transport,_redirects,client,sync,lock}.py`, `webdav/client/auth/*.py`, `client/auth/**`, `cli/{auth,client}.py` |
