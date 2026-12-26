@@ -32,5 +32,5 @@ Run from the repository root before committing or opening a PR:
 
 ## Notes
 - All scripts prepend `$HOME/.local/bin` to `PATH`, set `UV_LINK_MODE=copy`, auto-sync `.venv` dev dependencies in fresh worktrees when using `uv`, and fall back to standard `python3`/`pip` tools if `uv` is absent.
-- Use `git grep` instead of `rg` (ripgrep is not installed in the container), and use `./script/lint` / `./script/test` or `uv run ...` rather than bare `pre-commit`/`pytest`.
+- Use `./script/lint` / `./script/test` or `uv run ...` rather than bare `pre-commit`/`pytest`.
 - Ruff enforces McCabe complexity `C901 <= 8` across both `icaldav/` and `tests/`; extract small helpers instead of suppressing with `# noqa`.
