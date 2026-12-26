@@ -127,4 +127,4 @@ Normative requirements are tracked in `docs/rfcs/status/index.yaml` and per-RFC 
 - RFC 5397 (WebDAV Current Principal Extension)
 - RFC 6764 (Locating CalDAV and CardDAV Services)
 
-Run `./script/check-rfc-coverage --details` for live counts of `production_grade`, `prototype`, and `pending` requirements instead of relying on static numbers in prose. Planned, blocked, and out-of-scope specs (such as RFC 6638 scheduling and RFC 8607 sharing) are recorded in `docs/rfcs/status/index.yaml`. For how clean-room invariants, predicates, and differential oracles work, see [`tests/spec/README.md`](tests/spec/README.md).
+Run `./script/check-rfc-coverage --details` for live counts of `production_grade`, `prototype`, and `pending` requirements instead of relying on static numbers in prose. Planned, blocked, and out-of-scope specs (such as RFC 6638 scheduling and RFC 8607 managed attachments) are recorded in `docs/rfcs/status/index.yaml`. For how clean-room invariants, predicates, and differential oracles work, see [`tests/spec/README.md`](tests/spec/README.md).

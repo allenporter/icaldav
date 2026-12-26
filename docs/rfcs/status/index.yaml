@@ -92,13 +92,22 @@ planned_rfcs:
     notes: "Inbox/Outbox and iTIP invitation processing; out of scope for now."
 
   - spec: "RFC 8607"
-    title: "Calendaring Extensions to WebDAV (CalDAV): Sharing"
+    title: "Calendaring Extensions to WebDAV (CalDAV): Managed Attachments"
     track: "caldav"
     priority: "out_of_scope"
     state: "out_of_scope"
     spec_url: "https://datatracker.ietf.org/doc/html/rfc8607"
     blocked_by: []
-    notes: "Calendar sharing invitations and notifications; revisit if multi-user sharing becomes a priority."
+    notes: "Server-side binary attachment management for iCalendar data; out of scope for now."
+
+  - spec: "draft-pot-caldav-sharing"
+    title: "CalDAV Calendar Sharing"
+    track: "caldav"
+    priority: "out_of_scope"
+    state: "out_of_scope"
+    spec_url: "https://datatracker.ietf.org/doc/draft-pot-caldav-sharing/"
+    blocked_by: []
+    notes: "Expired draft (never assigned an RFC number) building on draft-pot-webdav-resource-sharing; revisit if multi-user sharing becomes a priority."
 
   - spec: "RFC 9670"
     title: "JSON Meta Application Protocol (JMAP) Sharing"
@@ -108,7 +117,7 @@ planned_rfcs:
     spec_url: "https://datatracker.ietf.org/doc/html/rfc9670"
     blocked_by:
       - "RFC 8620"
-    notes: "JMAP sharing/ACL mapping; revisit alongside RFC 8607 if multi-user sharing becomes a priority."
+    notes: "JMAP sharing/ACL mapping; revisit alongside draft-pot-caldav-sharing if multi-user sharing becomes a priority."
 
   - spec: "RFC 7809"
     title: "Calendaring Extensions to WebDAV (CalDAV): Time Zones by Reference"
