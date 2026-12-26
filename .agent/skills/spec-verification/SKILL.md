@@ -39,6 +39,7 @@ Semantic quality across Phases 1–3 is graded against [rubric.md](./references/
   - `VerbatimPropstat.errors` contains serialized `<error>` XML strings — parse with `ET.fromstring` to inspect child precondition tags.
   - XML 1.0 §2.11 normalizes `\r\n` to `\n` inside element text (e.g., `CALDAV:calendar-data`).
   - Never silently overwrite duplicate/conflicting entries when extracting wire data into dicts.
+- **iCalendar fixture validity (RFC 5545):** Do not invent `.ics` syntax from RFC 4791 prose/tables alone (e.g., RFC 4791 §7.7 allows non-standard components in `CALDAV:calendar-data`, but RFC 5545 §3.6 only permits `X-*` components directly under `VCALENDAR`, not inside `VEVENT`; RFC 4791 §7.10 mentions `STATUS: x-name`, which RFC 5545 §3.8.1.11 disallows). Verify positive `.ics` fixtures and `I-*.json` trees are valid RFC 5545 (use RFC 9073 `VLOCATION`/`PARTICIPANT` for non-`VALARM` `VEVENT` subcomponents) and keep invalid iCalendar strictly in negative/robustness tests.
 - Always pair `xfail(strict=True)` burndowns with non-xfail passing controls; never trap security or non-leak assertions inside an `xfail` test.
 
 ## 4. Audit Every `xfail(strict=True)` With `--runxfail`
@@ -46,7 +47,7 @@ Run:
 ```bash
 ./script/test --runxfail --tb=line tests/spec/<compliance_test_file>.py
 ```
-Confirm every `xfail` fails for the exact documented `icaldav` defect and **not** a bug in the test fixture, request XML, or assertion helper.
+Confirm every `xfail` fails for the exact documented `icaldav` defect and **not** a bug in the test fixture, request XML, or assertion helper — specifically checking that any `ical` parse/validation rejection is not caused by an RFC 5545-invalid fixture.
 
 ## 5. Run a Hostile Adversarial Review Against the Rubric Before Opening the PR
 Invoke a fresh read-only `research` subagent against `git diff origin/main` and new files to grade Phases 1–3 using [rubric.md](./references/rubric.md) (**ship bar: 5–6/6 with no `0`s**), explicitly auditing:

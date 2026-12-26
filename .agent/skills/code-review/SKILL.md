@@ -75,8 +75,15 @@ production, protocol, concurrency, security, or public API diffs. Check:
    `MUST`/`SHOULD`/`MAY` wording in `docs/rfcs/rfc*.txt` (RFC 4791, 4918,
    3744, 6578, 5397, 6638), `StrEnum` policy modeling in
    `tests/spec/oracle_policy.py` where RFCs permit multiple compliant behaviors,
-   and exact wire behavior (status codes, XML namespaces, ETag/sync-token
-   semantics, preconditions).
+   exact wire behavior (status codes, XML namespaces, ETag/sync-token
+   semantics, preconditions), and **iCalendar / `ical` boundaries**: challenge
+   any new `ical` workaround, raw `ParsedComponent` bypass,
+   `TODO(allenporter/ical#...)`, or `xfail` blaming `ical` by checking (a)
+   whether the input is valid RFC 5545 (not a test bug), (b) whether `ical`'s
+   behavior is intentional library design or RFC 5545 conformance (inspect
+   installed `ical` source/behavior), and (c) whether any single-component
+   helper stays consistent with `ical`'s `Timeline` /
+   `FilteredRecurrenceIterable` path (no filter-monotonicity contradictions).
 2. **Security, concurrency, resource safety & hot-path performance
    (`.agent/rules/caldav-architecture.md`)**:
    untrusted-input bounds (XML depth/DTD/XXE, Clark-notation tag matching,
