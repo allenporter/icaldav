@@ -195,3 +195,71 @@ def test_fake():
     assert findings[0].check == "fake_check"
     assert findings[0].section == "response"
     assert findings[0].key == "typo_key"
+
+
+def test_audit_module_audits_helper_via_consumer_and_restores_sys_modules(
+    tmp_path: Path,
+) -> None:
+    """`audit_module` mutates a helper module through its direct consumer and restores `sys.modules`."""
+    helper_file = tmp_path / "synth_helper.py"
+    helper_file.write_text(
+        """
+def check_helper(resp):
+    violations = []
+    if resp.get("killed_bug"):
+        violations.append("helper killed")
+    if resp.get("uncovered_bug"):
+        violations.append("helper uncovered")
+    return violations
+""",
+        encoding="utf-8",
+    )
+    consumer_file = tmp_path / "synth_consumer.py"
+    consumer_file.write_text(
+        """
+from .synth_helper import check_helper
+
+def _check_consumer(ex, _policy):
+    return check_helper(ex.response or {})
+
+CONSUMER_PREDICATES = {"consumer_check": _check_consumer}
+""",
+        encoding="utf-8",
+    )
+
+    def _load(mod_name: str, path: Path) -> types.ModuleType:
+        mod = types.ModuleType(mod_name)
+        mod.__package__ = "tests.spec.predicates"
+        mod.__file__ = str(path)
+        exec(compile(path.read_text(encoding="utf-8"), str(path), "exec"), mod.__dict__)
+        return mod
+
+    helper_mod_name = "tests.spec.predicates.synth_helper"
+    consumer_mod_name = "tests.spec.predicates.synth_consumer"
+    helper_mod = _load(helper_mod_name, helper_file)
+    with patch.dict(sys.modules, {helper_mod_name: helper_mod}):
+        consumer_mod = _load(consumer_mod_name, consumer_file)
+    fake_inv = SpecInvariant.model_construct(
+        id="I-SYNTH-003",
+        check="consumer_check",
+        negative_examples=[
+            InvariantExample(name="kills-helper", response={"killed_bug": True})
+        ],
+    )
+    with (
+        patch.dict(
+            sys.modules,
+            {helper_mod_name: helper_mod, consumer_mod_name: consumer_mod},
+        ),
+        patch.dict(
+            AUDIT.INVARIANT_REGISTRY,
+            {"consumer_check": consumer_mod.CONSUMER_PREDICATES["consumer_check"]},
+        ),
+    ):
+        res = AUDIT.audit_module(helper_file, {"consumer_check": [fake_inv]})
+        assert sys.modules[helper_mod_name] is helper_mod
+
+    assert res.total_sites == 2
+    assert [s.lineno for s in res.killed_sites] == [5]
+    assert [s.lineno for s in res.uncovered_sites] == [7]
+    assert res.kill_rate == 50.0
