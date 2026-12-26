@@ -157,11 +157,7 @@ def _shift_occurrence_start(
             min(date.max.toordinal(), inst_orig.toordinal() + day_shift),
         )
         return date.fromordinal(clamped_ord)
-    base = (
-        inst_orig
-        if isinstance(inst_orig, datetime)
-        else to_utc_clamped(inst_orig, default_tz)
-    )
+    base = to_utc_clamped(inst_orig, default_tz)
     shifted_us = to_micros(base - MIN_DT) + to_micros(shift)
     return MIN_DT + timedelta(microseconds=max(0, min(MAX_DT_US, shifted_us)))
 

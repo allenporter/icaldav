@@ -266,7 +266,7 @@ sections:
         status: "partially_implemented"
         maturity: "prototype"
         invariants: ["I-QUERY-013", "I-QUERY-015"]
-        details: "Supports <C:expand> (UTC conversion, VTIMEZONE and recurrence property stripping, RANGE removal, global instance budget), <C:limit-recurrence-set> (master + current/original/RANGE=THISANDFUTURE impacting overrides), and <C:limit-freebusy-set> (period-level filtering) in both calendar-query and calendar-multiget; verified by I-QUERY-013 and I-QUERY-015 compliance and differential PBT tests. FBTYPE=X-CUSTOM is unit-tested but rejected on PUT by ical. Downgraded to prototype due to nominal day DURATION (e.g., P1D) and VALUE=DATE DTEND DST arithmetic bugs tracked in #399 (related to #393) and a TypeError crash on floating DATE-TIME with RANGE=THISANDFUTURE tracked in #401."
+        details: "Supports <C:expand> (UTC conversion, VTIMEZONE and recurrence property stripping, RANGE removal, global instance budget), <C:limit-recurrence-set> (master + current/original/RANGE=THISANDFUTURE impacting overrides), and <C:limit-freebusy-set> (period-level filtering) in both calendar-query and calendar-multiget; verified by I-QUERY-013 and I-QUERY-015 compliance and differential PBT tests. FBTYPE=X-CUSTOM is unit-tested but rejected on PUT by ical. Downgraded to prototype due to nominal day DURATION (e.g., P1D) and VALUE=DATE DTEND DST arithmetic bugs tracked in #399 (related to #393)."
 
   - id: "7.8"
     covers: ["9.7.1", "9.7.2", "9.7.3"]

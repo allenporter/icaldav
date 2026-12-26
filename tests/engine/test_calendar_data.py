@@ -763,3 +763,35 @@ def test_limit_recurrence_set_dst_allday_rdate_period_and_overflow_guards() -> N
             )
         ),
     )
+
+
+@pytest.mark.parametrize(
+    ("start", "end", "expect_override"),
+    [
+        # Shifted second occurrence: 2026-01-17 02:00-02:30 EST -> 07:00-07:30Z.
+        ("20260117T063000Z", "20260117T080000Z", True),
+        # UTC interpretation (02:00-02:30Z) must not match when default_tz is EST.
+        ("20260117T013000Z", "20260117T030000Z", False),
+    ],
+)
+def test_limit_recurrence_set_floating_this_and_future(
+    start: str, end: str, expect_override: bool
+) -> None:
+    ics = (
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\n"
+        "BEGIN:VEVENT\r\nUID:tf-fl\r\nDTSTAMP:20260101T000000Z\r\n"
+        "DTSTART:20260110T000000\r\nDURATION:PT1H\r\n"
+        "RRULE:FREQ=WEEKLY;INTERVAL=1;COUNT=2\r\n"
+        "SUMMARY:Master\r\nEND:VEVENT\r\n"
+        "BEGIN:VEVENT\r\nUID:tf-fl\r\nDTSTAMP:20260101T000000Z\r\n"
+        "DTSTART:20260110T020000\r\nDURATION:PT30M\r\n"
+        "RECURRENCE-ID;RANGE=THISANDFUTURE:20260110T000000\r\n"
+        "SUMMARY:Future\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+    )
+    out = apply_calendar_data_spec(
+        ics,
+        CalendarDataSpec(limit_recurrence_set=TimeRange(start=start, end=end)),
+        default_tz=ZoneInfo("America/New_York"),
+    )
+    assert "SUMMARY:Master" in out
+    assert ("SUMMARY:Future" in out) is expect_override
