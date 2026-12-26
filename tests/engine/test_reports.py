@@ -22,6 +22,7 @@ from icaldav.engine.reports import (
     evaluate_calendar_query,
     evaluate_free_busy_collections,
     evaluate_free_busy_query,
+    fetch_multiget_resources,
     resolve_collection_default_tz,
 )
 from icaldav.engine.sync import evaluate_sync_collection
@@ -580,3 +581,38 @@ async def test_evaluate_calendar_query_timezone_override_and_validation() -> Non
             depth=Depth.ZERO,
         )
     get_resources.assert_not_awaited()
+
+
+async def test_fetch_multiget_resources_deduplicates_and_caps_response_bytes() -> None:
+    """fetch_multiget_resources deduplicates hrefs and raises ExpansionLimitError past byte cap."""
+    store = MemoryStore()
+    await store.create_collection("/work", kind=CollectionKind.CALENDAR)
+    await store.save_resource(
+        CalendarResource(
+            path=ResourcePath.parse("/work/e1.ics"),
+            etag="e1",
+            ics_data=SAMPLE_VEVENT,
+        )
+    )
+    await store.save_resource(
+        CalendarResource(
+            path=ResourcePath.parse("/work/e2.ics"),
+            etag="e2",
+            ics_data=SAMPLE_VEVENT,
+        )
+    )
+    found, missing = await fetch_multiget_resources(
+        store,
+        ["/work/e1.ics", "/work/e1.ics", "/work/missing.ics", "/work/missing.ics"],
+        CollectionPath("/work"),
+    )
+    assert [r.href for r in found] == ["/work/e1.ics"]
+    assert missing == ["/work/missing.ics"]
+
+    with pytest.raises(ExpansionLimitError, match="exceeds limit"):
+        await fetch_multiget_resources(
+            store,
+            ["/work/e1.ics", "/work/e2.ics"],
+            CollectionPath("/work"),
+            max_response_bytes=len(SAMPLE_VEVENT.encode("utf-8")),
+        )

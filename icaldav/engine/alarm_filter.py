@@ -16,6 +16,7 @@ from ical.types.period import Period
 from icaldav.engine.duration import (
     ParsedDuration,
     add_duration_utc,
+    check_pre_window_recurrence,
     needs_duration_window_pad,
 )
 from icaldav.engine.time_range import (
@@ -159,6 +160,9 @@ def _recurring_alarm_overlaps[ItemT: (Event, Todo)](
             search_start, search_end, DURATION_WINDOW_PAD
         )
     scoped = with_override_exdates(item, parent_items, default_tz)
+    check_pre_window_recurrence(
+        [scoped], search_start, default_tz, max_steps=MAX_ALARM_INSTANCES
+    )
     for count, inst in enumerate(
         generic_timeline([scoped], default_tz).overlapping(search_start, search_end),
         start=1,

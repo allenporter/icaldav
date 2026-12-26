@@ -18,6 +18,7 @@ from ical.exceptions import CalendarError
 from ical.freebusy import FreeBusy
 from ical.types.period import FreeBusyType, Period
 
+from icaldav.engine.duration import check_pre_window_recurrence
 from icaldav.engine.filter import (
     MAX_EXPANSION_RANGE,
     ExpansionLimitError,
@@ -71,6 +72,7 @@ def _collect_event_periods(
     """Collect clamped busy intervals from VEVENTs (including recurrences) into `buckets`."""
     if not calendar.events:
         return total_count
+    check_pre_window_recurrence(calendar.events, start_dt, default_tz)
     for event in calendar.timeline_tz(default_tz).overlapping(start_dt, end_dt):
         total_count += 1
         if total_count > max_instances:
