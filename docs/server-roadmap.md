@@ -1,123 +1,53 @@
-# Server Roadmap & Spec Compliance Audit
+# Server Roadmap & Spec Compliance Status
 
-Feature status, specification compliance matrix, and implementation maturity tracking for `CalDavRouter`.
+Feature status and specification compliance tracking for `CalDavRouter` (and its underlying `WebDavRouter`). See [AGENT_HANDOFF.md](AGENT_HANDOFF.md) for session quickstart, [../ARCHITECTURE.md](../ARCHITECTURE.md) for the layer map, [architecture-roadmap.md](architecture-roadmap.md) for the IR engine refactor, and [rfcs/RUBRIC.md](rfcs/RUBRIC.md) for the `production_grade` maturity rubric.
 
-See also:
-* **Handoff Blueprint**: [AGENT_HANDOFF.md](AGENT_HANDOFF.md)
-* **Architecture Roadmap**: [architecture-roadmap.md](architecture-roadmap.md)
-* **Production-Grade Maturity Rubric**: [rfcs/RUBRIC.md](rfcs/RUBRIC.md)
+Run `./script/check-rfc-coverage --details` for live counts of `production_grade`, `prototype`, and `not_implemented` (`Pending`) requirements. Planned, blocked, and out-of-scope specifications are tracked in [rfcs/status/index.yaml](rfcs/status/index.yaml).
 
----
+## Specification Compliance Matrix
 
-## Specification Compliance & Maturity Matrix
+| Specification | Source of Truth | Current State |
+|---|---|---|
+| CalDAV Core (RFC 4791) | [rfcs/status/rfc4791.yaml](rfcs/status/rfc4791.yaml) | Implemented except optional collection constraint properties (§5.2.6–§5.2.9). Core properties (`calendar-description`, `calendar-timezone`, `supported-calendar-component-set`, `supported-calendar-data`, `max-resource-size`), `free-busy-query`, `<CALDAV:timezone>`, text collations, component/property partial retrieval, recurrence expansion/set limiters (§9.6.5–§9.6.7), and `time-range` overlap evaluation are `production_grade`. `MKCALENDAR`, `calendar-query`, `calendar-multiget`, `PUT`/`COPY`/`MOVE` preconditions (§5.3.2.1), RFC 3744 adherence (§6.1), and the `calendar-access` advertisement remain `prototype`. |
+| WebDAV Core (RFC 4918) | [rfcs/status/rfc4918.yaml](rfcs/status/rfc4918.yaml) | `PROPFIND`, `PROPPATCH`, `MKCOL`, `GET`/`HEAD`, `DELETE`, `PUT`, resource and collection `COPY`/`MOVE`, `LOCK`/`UNLOCK`, `If` headers, and lock discovery properties are implemented; only `POST` (§9.5) is `not_implemented`. `207` propstat grouping (§9.1, §9.1.2), `DAV:propname` and `DAV:allprop` + `DAV:include` (§9.1, §14.8, §14.21), `MKCOL` (§9.3), `GET`/`HEAD` (§9.4), and core live properties (`DAV:displayname` §15.2, `DAV:getetag` §15.6, `DAV:resourcetype` §15.9) are `production_grade`; remaining items stay `prototype` pending RFC edge cases and compliance-suite parity. |
+| WebDAV Sync (RFC 6578) | [rfcs/status/rfc6578.yaml](rfcs/status/rfc6578.yaml) | All tracked requirements are `production_grade`, including `DAV:sync-token` (§4), `sync-collection` REPORT with 404 tombstones, 507 truncation/pagination (§3.6) with `<DAV:limit><DAV:nresults>` (§3.7), client tombstone/fallback handling, and `DAV:sync-token` in `If` headers (§5). |
+| WebDAV ACL (RFC 3744) | [rfcs/status/rfc3744.yaml](rfcs/status/rfc3744.yaml) | All tracked requirements are implemented (no `not_implemented` items). Principal URL and group properties (§4.1–§4.4), owner/group/privilege/ACL discovery properties (§5.1–§5.4, §5.6–§5.8), and all five REPORTs (§9.1–§9.5) are `production_grade`. Default principal `displayname` (§2), privilege hierarchy and `OPTIONS` `DAV:read` (§3), null-resource ACL exclusion (§5), per-resource ACEs (§5.5), ACL evaluation (§6), `COPY`/`MOVE` ACL handling (§7.3–§7.4), the `ACL` method (§8.1), and the `access-control` advertisement (§7.2) remain `prototype`. |
+| Current Principal (RFC 5397) | [rfcs/status/rfc5397.yaml](rfcs/status/rfc5397.yaml) | All tracked requirements are `production_grade` (`DAV:current-user-principal` and `<DAV:unauthenticated/>` handling). |
+| Autodiscovery (RFC 6764) | [rfcs/status/rfc6764.yaml](rfcs/status/rfc6764.yaml) | All tracked requirements are `production_grade` (`/.well-known/caldav` 301 redirect, client redirect handling, bootstrap properties, and forced 401 on `PROPFIND` requesting `DAV:current-user-principal`). Optional DNS SRV/TXT client lookup lives in `icaldav.client.srv`. |
+| Planned, blocked, and out-of-scope specs | [rfcs/status/index.yaml](rfcs/status/index.yaml) | Tracks JMAP/JSON roadmap specs and out-of-scope CalDAV extensions (such as RFC 6638 scheduling and RFC 7809 time zones by reference). |
 
-| Specification / Domain | Scope & Key Features | Our Implementation | Spec Coverage % | Implementation Maturity |
-|---|---|---|---|---|
-| **CalDAV Core (RFC 4791)** | Resource GET/PUT/DELETE, `calendar-query` REPORT (component & time-range filters), `calendar-multiget` REPORT, component sets, max resource size. | GET/PUT/DELETE, `calendar-query`, `calendar-multiget`, component set props, `max-resource-size`. (Missing: `calendar-description`, `calendar-timezone`, `free-busy-query`). | **81.2% (13/16)** | **Production-Grade**: Full recursive `CompFilter` & `TimeRange` parser, `ETag`/`If-Match` checks. |
-| **WebDAV Core (RFC 4918)** | `PROPFIND` (`allprop`, `prop`), `PROPPATCH`, `MKCOL`/`MKCALENDAR`, `DELETE`, `GET`, `PUT`, `OPTIONS`, `COPY`, `MOVE`, `LOCK`/`UNLOCK`. | `PROPFIND`, `PROPPATCH`, `MKCALENDAR`, `DELETE`, `GET`, `PUT`, `OPTIONS`, `COPY`, `MOVE`. (Missing: `LOCK`/`UNLOCK`). | **91.7% (11/12)** | **Production-Grade**: Multi-Status XML parsing/building, `404` propstat blocks, `MOVE`/`COPY`/`PROPPATCH`. |
-| **WebDAV Autodiscovery (RFC 6764)** | `.well-known/caldav` redirects, `calendar-home-set` resolution. | `.well-known/caldav` route handler, `calendar-home-set` properties. | **100% (2/2)** | **Production-Grade**: Well-known endpoint and home-set resolution work across iOS/macOS clients. |
-| **ACL & Identity (RFC 3744 / RFC 5397)** | `current-user-principal`, `principal-URL`, `owner`, `current-user-privilege-set`, `principal-property-search`, `ACL` method, ACEs. | Principal properties, persistent `SQLitePrincipalStore`, autodiscovery, `principal-property-search` REPORT. (Missing: `ACL` method & granular ACEs). | **75.0% / 100%** | **Production-Grade** for implemented reqs (6/8 RFC 3744, 2/2 RFC 5397). |
-| **WebDAV Sync (RFC 6578)** | `sync-token` property, `sync-collection` REPORT, tombstone deletion tracking, `<DAV:limit>` pagination. | `sync-token`, `sync-collection` REPORT, tombstone tracking (404 diffs), and multi-page `<DAV:limit>` pagination. | **100% (6/6)** | **Production-Grade**: Atomic SQLite tombstones + multi-page sync pagination verified. |
-| **CalDAV Scheduling (RFC 6638)** | Outbox / Inbox collections, `free-busy-query` REPORT, iTIP invitations (`REQUEST`, `REPLY`, `CANCEL`). | Out of scope. | **0%** | Excluded |
-| **CalDAV Sharing (RFC 8607)** | Shared calendar notifications, read/write delegation. | Out of scope. | **0%** | Excluded |
+## Implemented Capabilities
 
----
+### Discovery, Auth, and Principals
+- `OPTIONS` always advertises `DAV: 1`, adds `2` when the store implements `LockStore` and `access-control` when it implements `AclStore`, and `CalDavRouter` adds `calendar-access` via `WebDavExtensions.dav_capabilities`.
+- `/.well-known/caldav` returns HTTP 301 to `<base_path>/` (`/` by default; RFC 6764 §5), and `CalDavClient` follows redirects across discovery requests while stripping `Authorization` cross-origin.
+- Optional HTTP Basic and Bearer authentication middleware lives in `icaldav.server.auth` / `icaldav.webdav.server.auth` (`HttpAuthConfig`), enforcing 401 on unauthenticated `PROPFIND` requests for `DAV:current-user-principal` (RFC 6764 §7).
+- `PrincipalStore` (`InMemoryPrincipalStore` and `SQLitePrincipalStore`) backs `/principals/` routes, `DAV:current-user-principal` (RFC 5397 §3), `DAV:principal-URL` (RFC 3744 §4.2), `CALDAV:calendar-home-set` (RFC 4791 §6.2.1), `CALDAV:calendar-user-address-set`, `DAV:alternate-URI-set` (§4.1), `DAV:group-member-set` (§4.3), and cycle-safe recursive `DAV:group-membership` (§4.4).
+- Optional DNS SRV/TXT client discovery is implemented in `icaldav.client.srv` (server DNS provisioning is deployment-level).
 
-## Completed Features
+### Calendar and WebDAV Methods
+- `MKCOL` (RFC 4918 §9.3) and `MKCALENDAR` (RFC 4791 §5.3.1) create ordinary and calendar collections with trailing-slash route normalization and optional `base_path` mount prefixes.
+- `GET`/`HEAD` return raw `.ics` bytes with `ETag`, `Last-Modified`, and `Cache-Control` headers (`If-Match`/`If-None-Match` and `304 Not Modified`); `PUT` validates iCalendar payloads, emits strong SHA-256 `ETag`s, and checks `If-Match`/`If-None-Match`; `DELETE` removes resources and collections with precondition checks (RFC 4791 §5.3.2–§5.3.4, RFC 4918 §9.4, §9.6, §9.7).
+- `PROPFIND` supports `allprop`, `allprop` + `include`, `propname`, and explicit `prop` with grouped 200/403/404 `propstat` blocks (RFC 4918 §9.1).
+- `PROPPATCH` sets and removes dead properties atomically while protecting live properties (RFC 4918 §9.2).
+- `COPY` and `MOVE` support both non-collection resources and top-level calendar/ordinary collections with `Destination` and `Overwrite` handling (RFC 4918 §9.8, §9.9, §10.3, §10.6).
+- `LOCK` and `UNLOCK` support exclusive/shared locks, timeouts, refresh, unmapped-URL locking in ordinary collections, collection depth locks, and `If` header evaluation (RFC 4918 §6–§7, §9.10, §9.11, §10.4).
+- `ACL` modifies non-protected, non-inherited per-resource ACEs atomically (RFC 3744 §5.5, §8.1).
 
-These are required for Apple Calendar, Thunderbird, DAVx⁵, and test tools to discover and sync with our server.
+### Live Properties and REPORTs
+- Core WebDAV and CalDAV properties include `DAV:displayname` (RFC 4918 §15.2), `DAV:getetag` (§15.6), `DAV:resourcetype` (§15.9), `DAV:creationdate`/`getcontentlength`/`getcontenttype`/`getlastmodified` (§15.1, §15.4, §15.5, §15.7), `DAV:supportedlock` (§15.10), `DAV:lockdiscovery` (§15.8), `<CS:getctag>`, `CALDAV:calendar-description` (RFC 4791 §5.2.1), `CALDAV:calendar-timezone` (§5.2.2), `CALDAV:supported-calendar-component-set` (§5.2.3), `CALDAV:supported-calendar-data` (§5.2.4), `CALDAV:max-resource-size` (default 10 MiB, §5.2.5), and `CALDAV:supported-collation-set` (§7.5.1).
+- ACL properties include `DAV:owner` (RFC 3744 §5.1), `DAV:group` (§5.2), `DAV:supported-privilege-set` (§5.3, including `CALDAV:read-free-busy`), `DAV:current-user-privilege-set` (§5.4), `DAV:acl` (§5.5), `DAV:acl-restrictions` (§5.6), `DAV:inherited-acl-set` (§5.7), and `DAV:principal-collection-set` (§5.8).
+- Calendar collections advertise all nine supported REPORTs in `DAV:supported-report-set`: `CALDAV:calendar-query` (RFC 4791 §7.8), `CALDAV:calendar-multiget` (§7.9), `CALDAV:free-busy-query` (§7.10), `DAV:sync-collection` (RFC 6578 §3.2, with 507 pagination per §3.6, `<DAV:limit><DAV:nresults>` per §3.7, and `CalDavClient.sync_collection()`), `DAV:expand-property` (RFC 3744 §9.1 / RFC 3253 §3.8), `DAV:acl-principal-prop-set` (§9.2), `DAV:principal-match` (§9.3), `DAV:principal-property-search` (§9.4, with `CalDavClient.principal_property_search()`), and `DAV:principal-search-property-set` (§9.5). Ordinary collections and `/` advertise six, calendar object resources advertise four, and principals advertise three (see `icaldav/server/extensions.py`).
 
-- [x] **Honest DAV compliance header** — stop advertising `DAV: 2` (locking) and `access-control` that we don't implement; only advertise `1, calendar-access` (RFC 4791 §5.1)
-- [x] **`/.well-known/caldav` redirect** — 301 redirect to root (RFC 6764 §5); without this, clients can't auto-discover our server
-- [x] **MKCALENDAR method** — create calendar collections (RFC 4791 §5.3.1)
-- [x] **Trailing slash route normalization** — accept both `/collection` and `/collection/` routes in `CalDavRouter`
-- [x] **Principal discovery properties & `/principals/` routing** — return `DAV:current-user-principal`, `DAV:principal-URL`, `CALDAV:calendar-home-set`, and `CALDAV:calendar-user-address-set` in PROPFIND responses (RFC 5397 §3, RFC 4791 §6.2.1, RFC 3744 §4.2)
-- [x] **PrincipalStore & PrincipalInfo scaffolding** — abstract principal metadata resolution (`PrincipalInfo`, `PrincipalStore`, `InMemoryPrincipalStore`) for router and XML response generation
-- [x] **REPORT method: calendar-query** — filter events by component type, date range, etc. (RFC 4791 §7.8); this is how real clients fetch events efficiently
-- [x] **REPORT method: calendar-multiget** — batch-fetch multiple resources by href (RFC 4791 §7.9); used by clients after PROPFIND to bulk-download changed events
-- [x] **404 propstat for unsupported properties** — when a client requests properties we don't have (e.g. `displayname` on a resource), return them grouped under a `404` propstat block instead of silently omitting them (RFC 4918 §9.1)
-- [x] **`displayname` property on collections** — return collection display name in PROPFIND (RFC 4918 §14.11)
-- [x] **Apple CTag (`<CS:getctag>`)** — return Apple CalDAV CTag on calendar collections for fast change detection
-- [x] **`DAV:owner` property** — return principal path owner href on calendar collections (RFC 3744 §5.1)
-- [x] **`DAV:current-user-privilege-set` property** — return full read/write privilege set (RFC 3744 §5.3)
-- [x] **`CALDAV:max-resource-size` property** — advertise 10MB maximum resource payload size (RFC 4791 §5.2.5)
-- [x] **`CALDAV:supported-calendar-component-set` property** — advertise supported component types (VEVENT, VTODO, VJOURNAL) (RFC 4791 §5.2.3)
-- [x] **`DAV:supported-report-set` property** — advertise supported report types (`calendar-query`, `calendar-multiget`, `principal-property-search`, `sync-collection`) (RFC 3253 §3.1.5, RFC 4791 §5.3.1)
-- [x] **`DAV:principal-property-search` REPORT** — search principal directory by property criteria with `CalDavClient` support (RFC 3744 §9.4)
-- [x] **`DAV:sync-token` property & `sync-collection` REPORT** — WebDAV Sync with deleted item tombstones (404 status diffs) and multi-page `<DAV:limit><DAV:nresults>` pagination (RFC 6578 §3.2, §3.7, §6.1)
-- [x] **Persistent Multi-User PrincipalStore** — `SQLitePrincipalStore` directory backend returning dynamic user-scoped principal metadata
-- [x] **PROPPATCH method** — set/remove dead properties like `displayname` (RFC 4918 §9.2)
-- [x] **MOVE / COPY methods** — move/copy resources between collections (RFC 4918 §9.8, §9.9)
+## Known Gaps and Remaining Work
 
----
+Treat `./script/check-rfc-coverage --details`, the YAML files in [rfcs/status/](rfcs/status/), and open GitHub issues as the live backlog.
 
-## Known Gaps & Technical Debt (To Make "Non-Toy")
-
-- [ ] **RFC 4791 remaining items** — `calendar-description` (§5.2.1), `calendar-timezone` (§5.2.2), and `free-busy-query` REPORT (§7.10).
-- [ ] **RFC 3744 remaining items** — granular per-resource ACEs/inheritance (§5.5) and `ACL` HTTP method (§9.3).
-- [ ] **RFC 4918 Level 2 Locking** — `LOCK` / `UNLOCK` methods (§9.10, §9.11).
-- [ ] **Server auth middleware** — optional Basic Auth / Bearer token validation wired into `CalDavRouter`.
-- [ ] **External compliance suites** — automated `litmus` and `caldavtester` runs in CI.
-
----
-
-## Detailed RFC-by-RFC Implementation Breakdown
-
-### 1. [RFC 4791: CalDAV Core Specification](https://datatracker.ietf.org/doc/html/rfc4791) (Coverage: 81.2% — 13/16)
-* **Implemented (`[x]`)**:
-  * `MKCALENDAR` method for creating calendar collections (§5.3.1).
-  * `calendar-query` REPORT with component name and time-range filtering (§7.8).
-  * `calendar-multiget` REPORT for batch-fetching resource ETags and iCalendar data (§7.9).
-  * `CALDAV:supported-calendar-component-set` property advertising VEVENT, VTODO, and VJOURNAL (§5.2.3).
-  * `CALDAV:max-resource-size` property advertising 10MB limits (§5.2.5).
-  * `CALDAV:calendar-home-set` & `CALDAV:calendar-user-address-set` properties (§6.2.1).
-  * Conditional HTTP concurrency headers (`ETag`, `If-Match`) on PUT and DELETE operations (§5.3).
-* **Not Implemented (`[ ]`)**:
-  * `CALDAV:calendar-description` collection property (§5.2.1).
-  * `CALDAV:calendar-timezone` collection property (§5.2.2).
-  * `CALDAV:free-busy-query` REPORT (§7.10).
-
-### 2. [RFC 4918: WebDAV Core Specification](https://datatracker.ietf.org/doc/html/rfc4918) (Coverage: 91.7% — 11/12)
-* **Implemented (`[x]`)**:
-  * `PROPFIND` method supporting `allprop`, `propname`, and explicit `<DAV:prop>` listings (§9.1).
-  * `PROPPATCH` method for setting/removing dead WebDAV properties (§9.2).
-  * Multi-Status 207 XML response construction with 200 (Found) and 404 (Not Found) `propstat` blocks (§9.1).
-  * `GET`, `DELETE`, `PUT`, and `OPTIONS` HTTP methods (§9.4, §9.6, §9.7).
-  * `COPY` and `MOVE` methods for duplicating or relocating resources between collections (§9.8, §9.9).
-  * `DAV:resourcetype` identification (`<DAV:collection/>`, `<CALDAV:calendar/>`).
-  * `DAV:displayname` collection property (§14.11).
-* **Not Implemented (`[ ]`)**:
-  * `LOCK` and `UNLOCK` methods for WebDAV Level 2 exclusive/shared locks (§9.10, §9.11).
-
-### 3. [RFC 6764: CalDAV & CardDAV Autodiscovery](https://datatracker.ietf.org/doc/html/rfc6764) (Coverage: 100% — 2/2)
-* **Implemented (`[x]`)**:
-  * `/.well-known/caldav` HTTP 301 redirection route (§5).
-  * `CALDAV:calendar-home-set` property resolution for principal URLs (§6).
-* **Not Implemented (`[ ]`)**:
-  * Optional DNS SRV / TXT service record client helper utilities (`_caldavs._tcp`).
-
-### 4. [RFC 3744 / RFC 5397: WebDAV ACL & Current Principal](https://datatracker.ietf.org/doc/html/rfc3744) (Coverage: 75.0% — 6/8 RFC 3744; 100% — 2/2 RFC 5397)
-* **Implemented (`[x]`)**:
-  * `DAV:current-user-principal` property for current user identity (RFC 5397 §3).
-  * `DAV:principal-URL` property (§4.2).
-  * `DAV:owner` property on calendar collections (§5.1).
-  * `DAV:current-user-privilege-set` property returning read/write permissions (§5.3).
-  * `DAV:principal-property-search` REPORT for searching user directories (§9.4).
-* **Not Implemented (`[ ]`)**:
-  * `ACL` HTTP method for dynamically modifying access permissions (§9.3).
-  * Fine-grained Access Control Entries (ACEs) and inherited privilege trees (§5.5).
-
-### 5. [RFC 6578: WebDAV Collection Synchronization](https://datatracker.ietf.org/doc/html/rfc6578) (Coverage: 100% — 6/6)
-* **Implemented (`[x]`)**:
-  * `DAV:sync-token` property on calendar collections (§6.1).
-  * `<DAV:sync-collection>` REPORT handler returning collection resource ETags and deleted item tombstones (`404` status diffs) (§3.2).
-  * Multi-page token pagination via `<DAV:limit><DAV:nresults>` and intermediate sync tokens (§3.7).
-  * `CalDavClient.sync_collection()` high-level transport method (§3).
-
-### 6. [RFC 6638: CalDAV Scheduling Extensions](https://datatracker.ietf.org/doc/html/rfc6638) (Explicitly Out of Scope)
-* **Not Implemented (`[ ]`)**:
-  * Server-side meeting invitations, Outbox/Inbox collections, iTIP reply processing (`REQUEST`, `REPLY`, `CANCEL`), and free-busy scheduling.
-
-### 7. [RFC 8607: CalDAV Sharing](https://datatracker.ietf.org/doc/html/rfc8607) (Explicitly Out of Scope)
-* **Not Implemented (`[ ]`)**:
-  * Calendar sharing invitations, shared resource access management, notification collections.
+| Area | Remaining Work |
+|---|---|
+| Not implemented | Optional RFC 4791 §5.2.6–§5.2.9 collection constraint properties (`min-date-time`, `max-date-time`, `max-instances`, `max-attendees-per-instance`) and RFC 4918 §9.5 `POST`. |
+| RFC 4791 `prototype` | Clark-notation namespace matching in `calendar-query`/`calendar-multiget`, `DAV:allprop`/`DAV:propname` and content-type/version checks in REPORTs, nested non-`VTIMEZONE` component validation, a dedicated `MKCALENDAR` spec invariant, `PUT`/`COPY`/`MOVE` preconditions (§5.3.2.1), RFC 3744 adherence (§6.1), and gating `DAV: calendar-access` once all MUST requirements reach `production_grade`. |
+| RFC 3744 `prototype` | Preventing submitted deny ACEs from shadowing protected grants (§5.5.3), `DAV:no-protected-ace-conflict` (§8.1.1), ignoring unknown ACE extension elements (§10), `DAV:read` enforcement on `OPTIONS` (§3.1), non-empty default principal `displayname` (§2), null-resource ACL exclusion (§5), and `COPY`/`MOVE` on root/principals/well-known paths (§7.3–§7.4). |
+| RFC 4918 `prototype` | XML/header/error-precedence edge cases (such as `Cache-Control` on `PROPPATCH`/single-resource `COPY`/`MOVE`, unexpected request bodies, `Depth` on leaf resources, and `LOCK Depth: infinity` descendant ACL checks) plus `litmus`/`CalDAVTester` parity before upgrading to `production_grade`. |
+| Authentication | Basic and Bearer auth are implemented; HTTP Digest auth (RFC 4918 §20.1) is not implemented, and TLS termination for Basic auth is left to reverse proxies. |
+| Compliance baselines | `litmus`, Apple/Cyrus `CalDAVTester`, and `python-caldav/caldav-server-tester` run in CI against recorded baselines. Track remaining failures in [litmus-baseline.md](litmus-baseline.md), [caldavtester-baseline.md](caldavtester-baseline.md), and [caldav-server-tester-baseline.md](caldav-server-tester-baseline.md). |
