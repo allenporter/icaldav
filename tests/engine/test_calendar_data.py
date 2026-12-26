@@ -935,11 +935,11 @@ def test_expand_recurring_mixed_master_and_override_raw_duration() -> None:
     ics = (
         "BEGIN:VCALENDAR\r\nVERSION:2.0\r\n"
         "BEGIN:VEVENT\r\nUID:mix-1\r\nDTSTAMP:20260101T000000Z\r\n"
-        "DTSTART;VALUE=DATE:20260307\r\nDURATION:P1D\r\n"
+        "DTSTART;TZID=America/New_York:20260307T000000\r\nDURATION:P1D\r\n"
         "RRULE:FREQ=DAILY;COUNT=2\r\nSUMMARY:Master\r\nEND:VEVENT\r\n"
         "BEGIN:VEVENT\r\nUID:mix-1\r\nDTSTAMP:20260101T000000Z\r\n"
-        "DTSTART;VALUE=DATE:20260308\r\nDURATION:PT24H\r\n"
-        "RECURRENCE-ID;VALUE=DATE:20260308\r\nSUMMARY:Exact24h\r\nEND:VEVENT\r\n"
+        "DTSTART;TZID=America/New_York:20260308T000000\r\nDURATION:PT24H\r\n"
+        "RECURRENCE-ID;TZID=America/New_York:20260308T000000\r\nSUMMARY:Exact24h\r\nEND:VEVENT\r\n"
         "END:VCALENDAR\r\n"
     )
     out = apply_calendar_data_spec(

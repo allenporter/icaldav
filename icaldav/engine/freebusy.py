@@ -82,9 +82,8 @@ def _collect_event_periods(
         fbtype = _event_fbtype(event)
         if fbtype is None:
             continue
-        ev_start = to_utc(event.start, default_tz)
-        ev_end = to_utc(event.end, default_tz)
-        clamped = _clamp_interval(ev_start, ev_end, start_dt, end_dt)
+        span = event.timespan_of(default_tz)
+        clamped = _clamp_interval(span.start_utc, span.end_utc, start_dt, end_dt)
         if clamped is not None:
             buckets[fbtype].append(clamped)
     return total_count

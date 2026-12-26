@@ -8,6 +8,7 @@ from datetime import UTC, date, datetime, timedelta, tzinfo
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from ical.calendar import Calendar
+from ical.calendar_stream import IcsCalendarStream
 from ical.event import Event
 from ical.exceptions import CalendarError
 from ical.journal import Journal
@@ -539,6 +540,7 @@ def _collect_expanded_components(
 
 
 def apply_expand(
+    ics_data: str,
     root_comp: ParsedComponent,
     time_range: TimeRange,
     default_tz: tzinfo,
@@ -550,7 +552,7 @@ def apply_expand(
     )
     vtimezones = resolve_vtimezones(root_comp)
     try:
-        calendar = Calendar.model_validate(root_comp.as_dict())
+        calendar = IcsCalendarStream.calendar_from_ics(ics_data)
     except (CalendarError, ValueError):
         return root_comp
     grouped = _group_components(root_comp, calendar)

@@ -6,9 +6,8 @@ import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import tzinfo
-from typing import Any
 
-from ical.calendar import Calendar
+from ical.calendar_stream import IcsCalendarStream
 from ical.exceptions import CalendarError
 from ical.parsing.component import ParsedComponent, parse_content
 from ical.parsing.property import ParsedPropertyParameter
@@ -149,20 +148,20 @@ def _collect_referenced_tzids(comp: ParsedComponent) -> tuple[set[str], bool]:
     return tzids, False
 
 
-def _validate_timezones(
-    vcal: ParsedComponent, vcal_dict: dict[str, Any]
-) -> CalDavError | None:
+def _validate_timezones(vcal: ParsedComponent) -> CalDavError | None:
     """Validate top-level VTIMEZONEs and verify every TZID parameter matches one."""
     # TODO(allenporter/ical#1055): Replace raw TZID scan once ical exposes a
     # VTIMEZONE-per-TZID check on Calendar. Validate top-level VTIMEZONEs BEFORE
-    # Calendar.model_validate so unescaped TZIDs (e.g. TZID:A\,B -> 'A,B') match and
+    # full calendar parsing so unescaped TZIDs (e.g. TZID:A\,B -> 'A,B') match and
     # unknown TZIDs report valid-calendar-object-resource instead of failing zoneinfo
     # lookup as valid-calendar-data (tradeoff: missing VTIMEZONE takes precedence over
     # malformed sibling components).
     defined_tzids: set[str] = set()
-    for raw_tz in vcal_dict.get(ICalComponent.VTIMEZONE.lower(), ()):
+    for comp in vcal.components:
+        if comp.name.upper() != ICalComponent.VTIMEZONE:
+            continue
         try:
-            tz = Timezone.model_validate(raw_tz)
+            tz = Timezone.model_validate(comp.as_dict())
         except (CalendarError, ValueError):
             return CalDavError.VALID_CALENDAR_DATA
         if not tz.tz_id or not tz.tz_id.strip():
@@ -239,15 +238,12 @@ def validate_calendar_object(ics_data: str) -> CalendarValidationResult:
     if hierarchy_err is not None:
         return CalendarValidationResult(error_condition=hierarchy_err)
 
-    # Leave vcal_dict['vtimezone'] as raw dicts: Calendar's before-validator reads them
-    # to register embedded timezones before parsing VEVENT/VTODO properties.
-    vcal_dict = vcal.as_dict()
-    tz_err = _validate_timezones(vcal, vcal_dict)
+    tz_err = _validate_timezones(vcal)
     if tz_err is not None:
         return CalendarValidationResult(error_condition=tz_err)
 
     try:
-        cal = Calendar.model_validate(vcal_dict)
+        cal = IcsCalendarStream.calendar_from_ics(ics_data)
     except (CalendarError, ValueError):
         return CalendarValidationResult(error_condition=CalDavError.VALID_CALENDAR_DATA)
 
@@ -300,7 +296,7 @@ def parse_calendar_timezone(ics_data: str) -> tzinfo:
         )
 
     try:
-        cal = Calendar.model_validate(vcal.as_dict())
+        cal = IcsCalendarStream.calendar_from_ics(ics_data.strip())
     except (CalendarError, ValueError) as err:
         raise InvalidCalendarTimezoneError(
             f"Invalid VTIMEZONE in calendar timezone: {err}"

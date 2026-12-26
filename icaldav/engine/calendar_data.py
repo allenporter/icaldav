@@ -241,16 +241,17 @@ def _project_component(
 
 
 def _transform_root_component(
+    ics_data: str,
     root_comp: ParsedComponent,
     spec: CalendarDataSpec,
     default_tz: tzinfo,
     budget: ExpansionBudget,
 ) -> ParsedComponent | None:
     if spec.expand is not None:
-        root_comp = apply_expand(root_comp, spec.expand, default_tz, budget)
+        root_comp = apply_expand(ics_data, root_comp, spec.expand, default_tz, budget)
     elif spec.limit_recurrence_set is not None:
         root_comp = apply_limit_recurrence_set(
-            root_comp, spec.limit_recurrence_set, default_tz, budget
+            ics_data, root_comp, spec.limit_recurrence_set, default_tz, budget
         )
     if spec.limit_freebusy_set is not None:
         root_comp = _apply_limit_freebusy_set(
@@ -288,7 +289,9 @@ def apply_calendar_data_spec(
     if not parsed:
         return ics_data
     active_budget = ExpansionBudget() if budget is None else budget
-    result = _transform_root_component(parsed[0], spec, default_tz, active_budget)
+    result = _transform_root_component(
+        ics_data, parsed[0], spec, default_tz, active_budget
+    )
     if result is None:
         return ""
     encoded = encode_content([result])
