@@ -7,7 +7,7 @@ import pytest
 
 from icaldav.store.memory import MemoryStore
 from icaldav.store.sqlite import SQLiteStore
-from icaldav.store.types import CalendarResource, CollectionKind, LocalStore
+from icaldav.store.types import CalendarResource, CalendarStore, CollectionKind
 from icaldav.webdav.protocol import Depth, LockScope
 from icaldav.webdav.store.types import (
     CollectionPath,
@@ -18,8 +18,8 @@ from icaldav.webdav.store.types import (
 
 
 @pytest.fixture(params=["memory", "sqlite"])
-async def store(request: pytest.FixtureRequest) -> AsyncGenerator[LocalStore]:
-    backend: LocalStore = (
+async def store(request: pytest.FixtureRequest) -> AsyncGenerator[CalendarStore]:
+    backend: CalendarStore = (
         MemoryStore() if request.param == "memory" else SQLiteStore(":memory:")
     )
     try:
@@ -28,7 +28,7 @@ async def store(request: pytest.FixtureRequest) -> AsyncGenerator[LocalStore]:
         await backend.close()
 
 
-async def test_lock_crud_and_trailing_slash_normalization(store: LocalStore) -> None:
+async def test_lock_crud_and_trailing_slash_normalization(store: CalendarStore) -> None:
     created = await store.create_lock(
         NewLock(
             token="urn:uuid:1",
@@ -53,7 +53,9 @@ async def test_lock_crud_and_trailing_slash_normalization(store: LocalStore) -> 
     assert await store.get_lock("urn:uuid:1") is None
 
 
-async def test_lock_conflict_matrix_and_ancestor_descendant(store: LocalStore) -> None:
+async def test_lock_conflict_matrix_and_ancestor_descendant(
+    store: CalendarStore,
+) -> None:
     # Shared locks coexist
     s1 = await store.create_lock(
         NewLock("urn:uuid:s1", "/cal/a.ics", LockScope.SHARED, Depth.ZERO, 3600)
@@ -91,7 +93,7 @@ async def test_lock_conflict_matrix_and_ancestor_descendant(store: LocalStore) -
     )
 
 
-async def test_lock_root_infinity_covers_all_descendants(store: LocalStore) -> None:
+async def test_lock_root_infinity_covers_all_descendants(store: CalendarStore) -> None:
     root_lock = await store.create_lock(
         NewLock("urn:uuid:r", "/", LockScope.EXCLUSIVE, Depth.INFINITY, 3600)
     )
@@ -105,7 +107,7 @@ async def test_lock_root_infinity_covers_all_descendants(store: LocalStore) -> N
 
 
 async def test_lock_percent_and_underscore_paths_match_literally(
-    store: LocalStore,
+    store: CalendarStore,
 ) -> None:
     await store.create_lock(
         NewLock("urn:uuid:lit", "/a_b/", LockScope.EXCLUSIVE, Depth.INFINITY, 3600)
@@ -115,7 +117,7 @@ async def test_lock_percent_and_underscore_paths_match_literally(
 
 
 async def test_lock_refresh_preserves_timeout_and_enforces_scope(
-    store: LocalStore,
+    store: CalendarStore,
 ) -> None:
     created = await store.create_lock(
         NewLock("urn:uuid:ref", "/cal/ev.ics", LockScope.EXCLUSIVE, Depth.ZERO, 120)
@@ -191,7 +193,7 @@ async def test_get_locks_in_subtree_root_isolation_and_expiry() -> None:
         await store.close()
 
 
-async def test_delete_copy_move_lock_cleanup(store: LocalStore) -> None:
+async def test_delete_copy_move_lock_cleanup(store: CalendarStore) -> None:
     cal = CollectionPath.parse("/cal")
     cal2 = CollectionPath.parse("/cal2")
     await store.create_collection(cal, kind=CollectionKind.CALENDAR)

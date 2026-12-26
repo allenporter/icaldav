@@ -7,18 +7,20 @@ import pytest
 from icaldav.store.memory import MemoryStore
 from icaldav.store.principal import InMemoryPrincipalStore, PrincipalInfo
 from icaldav.store.sqlite_principal import SQLitePrincipalStore
-from icaldav.store.types import CalendarResource, CollectionKind, LocalStore
+from icaldav.store.types import CalendarResource, CalendarStore, CollectionKind
 from icaldav.webdav.store.types import CollectionPath, ResourcePath
 
 
 @pytest.fixture
-async def store() -> AsyncGenerator[LocalStore]:
-    s: LocalStore = MemoryStore()
+async def store() -> AsyncGenerator[CalendarStore]:
+    s: CalendarStore = MemoryStore()
     yield s
     await s.close()
 
 
-async def test_acl_get_set_and_trailing_slash_normalization(store: LocalStore) -> None:
+async def test_acl_get_set_and_trailing_slash_normalization(
+    store: CalendarStore,
+) -> None:
     """get_acl/set_acl normalize trailing slashes and return None before first write."""
     assert await store.get_acl("/work/") is None
     await store.set_acl("/work/", "[]")
@@ -26,7 +28,7 @@ async def test_acl_get_set_and_trailing_slash_normalization(store: LocalStore) -
     assert await store.get_acl("/work/") == "[]"
 
 
-async def test_acl_delete_copy_and_move_semantics(store: LocalStore) -> None:
+async def test_acl_delete_copy_and_move_semantics(store: CalendarStore) -> None:
     """DELETE clears ACL, COPY resets destination ACL (RFC 3744 §7.4), MOVE preserves ACL (§7.3)."""
     await store.create_collection(
         CollectionPath.parse("/cal"), kind=CollectionKind.CALENDAR
@@ -59,7 +61,7 @@ async def test_acl_delete_copy_and_move_semantics(store: LocalStore) -> None:
 
 
 async def test_acl_move_without_source_acl_clears_destination_acl(
-    store: LocalStore,
+    store: CalendarStore,
 ) -> None:
     """MOVE overwriting a resource with a custom ACL clears it when source has no custom ACL."""
     await store.create_collection(

@@ -10,7 +10,7 @@ import pytest
 from icaldav.server.router import create_app
 from icaldav.store.memory import MemoryStore
 from icaldav.store.sqlite import SQLiteStore
-from icaldav.store.types import CalendarResource, CollectionKind, LocalStore
+from icaldav.store.types import CalendarResource, CalendarStore, CollectionKind
 from icaldav.webdav.store.types import CollectionPath, ResourcePath
 
 from .caldav_bridge import (
@@ -191,7 +191,7 @@ async def small_limit_bridge(
 ) -> AsyncGenerator[CalDavWireBridge]:
     """Yield a bridge configured with `max_resource_size=512` and a pre-seeded >512B source."""
     backend: StoreBackend = request.param
-    store: LocalStore = (
+    store: CalendarStore = (
         MemoryStore() if backend == "memory" else SQLiteStore(":memory:")
     )
     src_coll = CollectionPath("/src")
@@ -1882,7 +1882,7 @@ async def test_i_calprop_003_copymove_rejects_seeded_non_2_0_payload(
     backend: StoreBackend, method: str, version: str
 ) -> None:
     """I-CALPROP-003: COPY and MOVE reject pre-seeded non-2.0 payloads and keep source body/ETag intact."""
-    store: LocalStore = (
+    store: CalendarStore = (
         MemoryStore() if backend == "memory" else SQLiteStore(":memory:")
     )
     await store.create_collection(CollectionPath("/src"), kind=CollectionKind.CALENDAR)

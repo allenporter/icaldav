@@ -52,7 +52,7 @@ from icaldav.engine.target_loader import (
 )
 from icaldav.engine.validation import parse_calendar_timezone
 from icaldav.protocol import CALDAV, CalDavProp
-from icaldav.store.types import CalendarResource, LocalStore, PrincipalStore
+from icaldav.store.types import CalendarResource, CalendarStore, PrincipalStore
 from icaldav.webdav.engine.models import PropertyValue, WebDavMultiStatus
 from icaldav.webdav.protocol import (
     DAV,
@@ -88,7 +88,7 @@ def calendar_query_metadata_flags(
 
 
 async def resolve_collection_default_tz(
-    store: LocalStore, collection: CollectionPath
+    store: CalendarStore, collection: CollectionPath
 ) -> tzinfo:
     """Resolve a collection's CALDAV:calendar-timezone property, defaulting to UTC."""
     coll_props = await store.get_properties(collection)
@@ -141,7 +141,7 @@ async def project_query_data(
 
 
 async def evaluate_calendar_query(
-    store: LocalStore,
+    store: CalendarStore,
     principal_store: PrincipalStore,
     collection: CollectionPath,
     query: CalendarQuery,
@@ -247,7 +247,7 @@ async def evaluate_calendar_query(
 
 
 async def evaluate_free_busy_query(
-    store: LocalStore,
+    store: CalendarStore,
     collection: CollectionPath,
     query: FreeBusyQuery,
     *,
@@ -280,7 +280,7 @@ async def evaluate_free_busy_query(
 
 
 async def evaluate_free_busy_collections(
-    store: LocalStore,
+    store: CalendarStore,
     collections: Sequence[tuple[CollectionPath, Sequence[CalendarResource]]],
     query: FreeBusyQuery,
     *,
@@ -390,7 +390,7 @@ def resolve_multiget_resource_path(
 
 
 async def fetch_multiget_resources(
-    store: LocalStore,
+    store: CalendarStore,
     hrefs: Sequence[str],
     collection: CollectionPath | None,
     *,
@@ -431,7 +431,7 @@ async def fetch_multiget_resources(
 
 
 async def evaluate_calendar_multiget(
-    store: LocalStore,
+    store: CalendarStore,
     query: CalendarMultigetQuery,
     collection: CollectionPath | None = None,
     *,

@@ -17,7 +17,7 @@ from icaldav.server.http import is_valid_collection_segment
 from icaldav.server.policy import CalDavPolicy
 from icaldav.store.principal import InMemoryPrincipalStore
 from icaldav.store.principal_types import PrincipalStore
-from icaldav.store.types import LocalStore
+from icaldav.store.types import CalendarStore
 from icaldav.webdav.protocol import HttpHeader, HttpMethod
 from icaldav.webdav.server.http import (
     DavHttpError,
@@ -164,7 +164,7 @@ class CalDavRouter:
 
     def __init__(
         self,
-        store: LocalStore,
+        store: CalendarStore,
         principal_store: PrincipalStore | None = None,
         *,
         max_resource_size: int | None = DEFAULT_MAX_RESOURCE_SIZE,
@@ -274,7 +274,7 @@ class CalDavRouter:
 
 
 def create_app(
-    store: LocalStore,
+    store: CalendarStore,
     principal_store: PrincipalStore | None = None,
     *,
     max_resource_size: int | None = DEFAULT_MAX_RESOURCE_SIZE,

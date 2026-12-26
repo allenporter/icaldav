@@ -10,7 +10,7 @@ from icaldav.engine.acl import evaluate_privileges
 from icaldav.engine.properties import resolve_caller_principal_and_groups
 from icaldav.server.context import ServerContext
 from icaldav.store.principal_types import PrincipalStore
-from icaldav.store.types import CalendarResource, LocalStore
+from icaldav.store.types import CalendarResource, CalendarStore
 from icaldav.webdav.engine.acl import default_owner_acl, deserialize_acl
 from icaldav.webdav.protocol import MediaType
 from icaldav.webdav.server.access import (
@@ -60,7 +60,7 @@ async def _resolve_principal_hrefs(
 
 
 async def resolve_effective_privileges(
-    store: LocalStore,
+    store: CalendarStore,
     principal_store: PrincipalStore,
     resource_path: CollectionPath | ResourcePath | str,
     user_id: str | None,
