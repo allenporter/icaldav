@@ -18,6 +18,9 @@ dependencies = [
   "ical>=14.6.0",
 ]
 
+[project.optional-dependencies]
+dns = ["dnspython>=2.6.0"]
+
 [project.urls]
 Source = "https://github.com/allenporter/icaldav"
 
