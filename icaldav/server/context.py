@@ -6,7 +6,7 @@ from dataclasses import dataclass
 
 from icaldav.engine.freebusy import MAX_FREE_BUSY_INSTANCES
 from icaldav.store.principal_types import PrincipalStore
-from icaldav.store.types import LocalStore
+from icaldav.store.types import CalendarStore
 from icaldav.xml.report import DEFAULT_MAX_MULTIGET_HREFS
 
 DEFAULT_MAX_RESOURCE_SIZE = 10 * 1024 * 1024  # 10 MiB (RFC 4791 §5.2.5)
@@ -16,7 +16,7 @@ DEFAULT_MAX_RESOURCE_SIZE = 10 * 1024 * 1024  # 10 MiB (RFC 4791 §5.2.5)
 class ServerContext:
     """Shared CalDAV dependencies constructed once per `CalDavRouter` instance."""
 
-    store: LocalStore
+    store: CalendarStore
     principal_store: PrincipalStore
     max_resource_size: int | None = DEFAULT_MAX_RESOURCE_SIZE
     max_multiget_hrefs: int | None = DEFAULT_MAX_MULTIGET_HREFS

@@ -28,7 +28,7 @@ from icaldav.webdav.store.types import (
 
 
 class CollectionKind(StrEnum):
-    """WebDAV/CalDAV collection classification stored in LocalStore."""
+    """WebDAV/CalDAV collection classification stored in CalendarStore."""
 
     CALENDAR = "calendar"
     COLLECTION = "collection"
@@ -81,11 +81,11 @@ class CalendarResource:
         return self.path.canonical
 
 
-class LocalStore(Protocol):
+class CalendarStore(Protocol):
     """Abstract protocol for server-side calendar collection and resource storage.
 
     Store Granularity & Architecture:
-      - A single `LocalStore` instance backs a CalDAV server router (`CalDavRouter`).
+      - A single `CalendarStore` instance backs a CalDAV server router (`CalDavRouter`).
       - Each collection is identified by its strongly-typed `CollectionPath` (e.g. CollectionPath('/work')).
       - Every resource is self-contained and identified by its strongly-typed `ResourcePath` (e.g. ResourcePath('/work/event1.ics')).
       - Implementations include `MemoryStore` (in-memory testing/dev) and `SQLiteStore` (persistent disk storage).
@@ -134,7 +134,7 @@ class LocalStore(Protocol):
         ...
 
     async def save_resource(self, resource: CalendarResource) -> None:
-        """Save or overwrite a calendar object resource in local storage.
+        """Save or overwrite a calendar object resource in the store.
 
         RFC Reference:
             - RFC 4791 Section 5.3.1: Creating Calendar Object Resources.
@@ -145,7 +145,7 @@ class LocalStore(Protocol):
         ...
 
     async def delete_resource(self, path: ResourcePath) -> bool:
-        """Delete a calendar object resource from local storage by its ResourcePath.
+        """Delete a calendar object resource from the store by its ResourcePath.
 
         RFC Reference:
             - RFC 4918 Section 9.7: DELETE Method.

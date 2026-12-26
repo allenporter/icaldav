@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Collection, Sequence
 from urllib.parse import SplitResult
 
-from icaldav.store.types import LocalStore
+from icaldav.store.types import CalendarStore
 from icaldav.webdav.engine.acl import normalized_origin, parse_safe_href
 from icaldav.webdav.protocol import decode_wire_path_segments, is_valid_path_segment
 from icaldav.webdav.store.types import CollectionPath
@@ -45,7 +45,7 @@ def is_enumerable_root_collection(coll: CollectionPath) -> bool:
 
 
 async def list_descendant_collections(
-    store: LocalStore, parent: CollectionPath
+    store: CalendarStore, parent: CollectionPath
 ) -> list[CollectionPath]:
     """Return sorted descendant collections strictly beneath `parent`."""
     all_colls = await store.list_collections()
@@ -56,7 +56,7 @@ async def list_descendant_collections(
 
 
 async def list_child_collections(
-    store: LocalStore, parent: CollectionPath
+    store: CalendarStore, parent: CollectionPath
 ) -> list[CollectionPath]:
     """Return sorted direct child collections of `parent` (including `/principals` for `/`)."""
     all_colls = await store.list_collections()
@@ -66,13 +66,13 @@ async def list_child_collections(
     return sorted(children, key=lambda c: c.canonical)
 
 
-async def list_root_child_collections(store: LocalStore) -> list[CollectionPath]:
+async def list_root_child_collections(store: CalendarStore) -> list[CollectionPath]:
     """Return sorted direct child collections of `/` plus the virtual `/principals` collection."""
     return await list_child_collections(store, CollectionPath(path="/"))
 
 
 async def select_child_collections(
-    store: LocalStore,
+    store: CalendarStore,
     parent: CollectionPath,
     collections: Sequence[CollectionPath] | None,
     allowed_child_hrefs: Collection[str] | None,

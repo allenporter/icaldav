@@ -20,7 +20,7 @@ from icaldav.engine.target_loader import (
 from icaldav.protocol import CALDAV, CalDavProp
 from icaldav.store.types import (
     CalendarResource,
-    LocalStore,
+    CalendarStore,
     PrincipalStore,
     SyncChanges,
 )
@@ -63,7 +63,7 @@ def _build_sync_resource_status(
 
 
 async def _load_sync_targets_and_caller(
-    store: LocalStore,
+    store: CalendarStore,
     principal_store: PrincipalStore | None,
     matched: Sequence[CalendarResource],
     requested_props: tuple[PropertyTag, ...],
@@ -123,7 +123,7 @@ async def _load_sync_targets_and_caller(
 
 
 async def _project_sync_data(
-    store: LocalStore,
+    store: CalendarStore,
     collection: CollectionPath,
     query: SyncCollectionQuery,
     matched: Sequence[CalendarResource],
@@ -149,7 +149,7 @@ async def _project_sync_data(
 
 
 async def evaluate_sync_collection(
-    store: LocalStore,
+    store: CalendarStore,
     collection: CollectionPath,
     query: SyncCollectionQuery,
     *,

@@ -26,7 +26,7 @@ from icaldav.engine.target_loader import (
 )
 from icaldav.protocol import CALDAV, CalDavProp
 from icaldav.store.principal import PrincipalInfo, PrincipalStore
-from icaldav.store.types import CalendarResource, LocalStore
+from icaldav.store.types import CalendarResource, CalendarStore
 from icaldav.webdav.engine.acl import AccessControlEntry, default_owner_acl
 from icaldav.webdav.engine.models import (
     BasePropertyValue,
@@ -133,7 +133,7 @@ def extract_property_hrefs(tag: PropertyTag, val: Any) -> list[str]:
 class _ExpandState:
     """Per-request caches and expansion counter for `evaluate_expand_property`."""
 
-    store: LocalStore
+    store: CalendarStore
     principal_store: PrincipalStore
     caller_known: bool
     caller: PrincipalInfo | None
@@ -434,7 +434,7 @@ async def _expand_depth_children(
 
 
 async def evaluate_expand_property(
-    store: LocalStore,
+    store: CalendarStore,
     principal_store: PrincipalStore,
     query: ExpandPropertyQuery,
     *,

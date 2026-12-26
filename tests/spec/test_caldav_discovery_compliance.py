@@ -27,7 +27,7 @@ from icaldav.server.router import create_app
 from icaldav.store.memory import MemoryStore
 from icaldav.store.principal import InMemoryPrincipalStore, PrincipalInfo
 from icaldav.store.sqlite import SQLiteStore
-from icaldav.store.types import CollectionKind, LocalStore
+from icaldav.store.types import CalendarStore, CollectionKind
 from icaldav.webdav.server.router import WebDavRouter
 from icaldav.webdav.store.memory import MemoryWebDavStore
 
@@ -630,7 +630,7 @@ def _basic_auth_headers(username: str, password: str) -> dict[str, str]:
 async def _auth_discovery_bridge(
     backend: StoreBackend, *, allow_anonymous: bool
 ) -> AsyncGenerator[CalDavWireBridge]:
-    store: LocalStore = (
+    store: CalendarStore = (
         MemoryStore() if backend == "memory" else SQLiteStore(":memory:")
     )
     alice = PrincipalInfo(

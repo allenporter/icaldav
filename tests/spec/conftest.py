@@ -17,7 +17,7 @@ from icaldav.server.router import create_app
 from icaldav.store.memory import MemoryStore
 from icaldav.store.principal import InMemoryPrincipalStore, PrincipalInfo
 from icaldav.store.sqlite import SQLiteStore
-from icaldav.store.types import LocalStore
+from icaldav.store.types import CalendarStore
 
 from .caldav_bridge import CalDavWireBridge, StoreBackend
 from .invariant_registry import record_live_op_kinds, reset_live_evaluated_op_kinds
@@ -107,7 +107,7 @@ async def multi_user_bridge(
 ) -> AsyncGenerator[CalDavWireBridge]:
     """Yield a `CalDavWireBridge` with `alice` and `bob` principals and user middleware."""
     backend: StoreBackend = request.param
-    store: LocalStore = (
+    store: CalendarStore = (
         MemoryStore() if backend == "memory" else SQLiteStore(":memory:")
     )
     principal_store = InMemoryPrincipalStore(principals=[_ALICE, _BOB])

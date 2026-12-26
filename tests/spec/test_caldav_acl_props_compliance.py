@@ -19,7 +19,7 @@ from icaldav.server.router import create_app
 from icaldav.store.memory import MemoryStore
 from icaldav.store.principal import InMemoryPrincipalStore, PrincipalInfo
 from icaldav.store.sqlite import SQLiteStore
-from icaldav.store.types import LocalStore
+from icaldav.store.types import CalendarStore
 from icaldav.xml.propfind import PropfindItem
 
 from .caldav_bridge import CalDavWireBridge
@@ -582,7 +582,7 @@ async def test_i_acl_008_client_principal_search_live_backends(
     backend: str, query_match: str
 ) -> None:
     """I-ACL-008: CalDavClient.principal_property_search against real router backends."""
-    store: LocalStore = (
+    store: CalendarStore = (
         MemoryStore() if backend == "memory" else SQLiteStore(":memory:")
     )
     principals = InMemoryPrincipalStore(

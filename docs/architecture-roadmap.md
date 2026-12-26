@@ -25,7 +25,7 @@ Progress tracking and task breakdown for decoupling WebDAV handlers from XML ser
   - Define `WebDavMultiStatus`, `WebDavResourceStatus`, and `PropstatBlock` response dataclasses.
 - [x] **Create Core WebDAV Engine (`icaldav/engine/properties.py`, `icaldav/engine/reports.py`)**:
   - Implement `evaluate_propfind()`, `evaluate_calendar_query()`, `evaluate_calendar_multiget()`, `evaluate_sync_collection()`, and `evaluate_principal_search()`.
-  - Ensure methods operate purely on dataclasses and `LocalStore`/`PrincipalStore` interfaces.
+  - Ensure methods operate purely on dataclasses and `CalendarStore`/`PrincipalStore` interfaces.
 - [x] **Pure Engine Unit Tests (`tests/engine/`)**:
   - Add domain tests for `CoreWebDavEngine` testing store interactions without HTTP or XML string matching.
 

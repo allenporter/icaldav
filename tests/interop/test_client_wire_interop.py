@@ -26,7 +26,7 @@ from multidict import CIMultiDictProxy
 from icaldav.server.router import create_app
 from icaldav.store.memory import MemoryStore
 from icaldav.store.sqlite import SQLiteStore
-from icaldav.store.types import CollectionKind, LocalStore
+from icaldav.store.types import CalendarStore, CollectionKind
 from icaldav.webdav.store.types import CollectionPath
 from icaldav.webdav.xml.namespaces import DAV, qname
 from icaldav.xml.namespaces import CALDAV
@@ -39,7 +39,7 @@ if not FIXTURE_PATHS:
 _PLACEHOLDER_RE = re.compile(r"\{\{(\w+)\}\}")
 _ETAG_RE = re.compile(r'^(?:W/)?"[^"]*"$')
 _SYNC_TOKEN_TAG = qname(DAV, "sync-token")
-_STORE_FACTORIES: dict[str, Callable[[], LocalStore]] = {
+_STORE_FACTORIES: dict[str, Callable[[], CalendarStore]] = {
     "memory": MemoryStore,
     "sqlite": lambda: SQLiteStore(":memory:"),
 }

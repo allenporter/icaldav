@@ -14,7 +14,7 @@ from icaldav.store.principal import (
     PrincipalInfo,
     PrincipalStore,
 )
-from icaldav.store.types import LocalStore
+from icaldav.store.types import CalendarStore
 
 
 @dataclass
@@ -24,7 +24,7 @@ class ComplianceHarness:
     client: CalDavClient
     test_client: TestClient
     server: TestServer
-    store: LocalStore
+    store: CalendarStore
     principal_store: PrincipalStore
     base_url: str
 
@@ -49,7 +49,7 @@ async def harness() -> AsyncGenerator[ComplianceHarness]:
         ),
     ]
 
-    store: LocalStore = MemoryStore()
+    store: CalendarStore = MemoryStore()
     principal_store: PrincipalStore = InMemoryPrincipalStore(principals=principals)
 
     app = create_app(store=store, principal_store=principal_store, default_user="alice")

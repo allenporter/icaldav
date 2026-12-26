@@ -22,7 +22,7 @@ from aiohttp.test_utils import TestClient, TestServer
 from icaldav.server.router import create_app
 from icaldav.store.memory import MemoryStore
 from icaldav.store.sqlite import SQLiteStore
-from icaldav.store.types import LocalStore
+from icaldav.store.types import CalendarStore
 
 from .predicates.common import parse_http_status_code as parse_http_status_code
 
@@ -212,7 +212,7 @@ def parse_multistatus_verbatim(body: bytes) -> VerbatimMultiStatus:
     )
 
 
-def _create_store(backend: StoreBackend) -> LocalStore:
+def _create_store(backend: StoreBackend) -> CalendarStore:
     if backend == "memory":
         return MemoryStore()
     if backend == "sqlite":
@@ -257,7 +257,7 @@ class CalDavWireBridge:
             "Accept-Encoding": "identity",
             **(dict(default_headers) if default_headers else {}),
         }
-        self._store: LocalStore | None = None
+        self._store: CalendarStore | None = None
         self._client: TestClient[web.Request, web.Application] | None = None
         self._session: aiohttp.ClientSession | None = None
 

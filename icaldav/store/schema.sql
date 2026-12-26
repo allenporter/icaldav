@@ -1,4 +1,4 @@
--- SQLite schema for icaldav persistent LocalStore and PrincipalStore
+-- SQLite schema for icaldav persistent CalendarStore and PrincipalStore
 -- Frozen v1 baseline schema; add v2+ changes via _MIGRATIONS in sqlite.py.
 -- RFC References:
 --   - RFC 4918 / RFC 4791: Collections and calendar object resources.

@@ -1,4 +1,4 @@
-"""SQLite-backed persistent implementation of `LocalStore`, `WebDavStore`, and sidecars."""
+"""SQLite-backed persistent implementation of `CalendarStore`, `WebDavStore`, and sidecars."""
 
 from __future__ import annotations
 

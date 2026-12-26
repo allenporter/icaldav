@@ -150,5 +150,5 @@ _MIGRATIONS: dict[int, MigrationFn] = {
 
 
 async def migrate_server_schema(conn: aiosqlite.Connection) -> None:
-    """Apply pending migrations for the shared LocalStore/PrincipalStore schema."""
+    """Apply pending migrations for the shared CalendarStore/PrincipalStore schema."""
     await migrate_schema(conn, _SCHEMA_VERSION, _MIGRATIONS)
