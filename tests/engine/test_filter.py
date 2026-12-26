@@ -1407,6 +1407,31 @@ def test_recurrence_id_thisandfuture_excludes_anchor_slot() -> None:
     assert matches_comp_filter(taf_ics, prior_slot) is True
 
 
+def test_vtodo_recurrence_id_thisandfuture_matches_shifted_anchor() -> None:
+    """Recurring VTODO with RANGE=THISANDFUTURE matches its shifted anchor occurrence."""
+    taf_todo_ics = (
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n"
+        "BEGIN:VTODO\r\nUID:todo-taf-1\r\n"
+        "DTSTART:20260301T090000Z\r\nDURATION:PT1H\r\n"
+        "RRULE:FREQ=DAILY;COUNT=5\r\nSUMMARY:Series\r\nEND:VTODO\r\n"
+        "BEGIN:VTODO\r\nUID:todo-taf-1\r\n"
+        "RECURRENCE-ID;RANGE=THISANDFUTURE:20260303T090000Z\r\n"
+        "DTSTART:20260303T140000Z\r\nDURATION:PT1H\r\n"
+        "SUMMARY:Shifted\r\nEND:VTODO\r\n"
+        "END:VCALENDAR"
+    )
+    shifted_anchor = CompFilter(
+        name="VCALENDAR",
+        comp_filters=[
+            CompFilter(
+                name="VTODO",
+                time_range=TimeRange(start="20260303T140000Z", end="20260303T150000Z"),
+            )
+        ],
+    )
+    assert matches_comp_filter(taf_todo_ics, shifted_anchor) is True
+
+
 @pytest.mark.parametrize(
     ("master_dtstart", "master_dtend", "override_rid", "check_slot", "check_expected"),
     [

@@ -12,6 +12,7 @@ from ical.journal import Journal
 from ical.parsing.component import ParsedComponent
 from ical.timeline import generic_timeline
 from ical.todo import Todo
+from ical.types.duration import Duration
 from ical.types.period import Period
 from ical.types.recur import RecurrenceId
 
@@ -21,11 +22,7 @@ from icaldav.engine.calendar_expand import (
     has_range_this_and_future,
 )
 from icaldav.engine.duration import (
-    DURATION_WINDOW_PAD,
-    ParsedDuration,
     check_pre_window_recurrence,
-    extract_component_duration,
-    needs_duration_window_pad,
     pad_time_window,
 )
 from icaldav.engine.recurrence_overlap import (
@@ -67,7 +64,7 @@ def _pair_slot_duration(
     base_end: date | datetime,
     orig_start: date | datetime,
     default_tz: tzinfo,
-) -> tuple[date | datetime | None, timedelta | None, ParsedDuration | None]:
+) -> tuple[date | datetime | None, timedelta | None]:
     # Preserve nominal calendar-day spans for VALUE=DATE pairs across DST.
     if (
         not isinstance(base_start, datetime)
@@ -76,28 +73,22 @@ def _pair_slot_duration(
     ):
         day_span = (base_end - base_start).days
         try:
-            return orig_start + timedelta(days=day_span), None, None
+            return orig_start + timedelta(days=day_span), None
         except OverflowError:
-            return (
-                None,
-                timedelta(days=day_span),
-                ParsedDuration(days=day_span, exact=timedelta(0)),
-            )
+            return None, Duration(nominal_days=day_span)
     delta = to_utc_clamped(base_end, default_tz) - to_utc_clamped(
         base_start, default_tz
     )
-    return None, delta, ParsedDuration(days=0, exact=delta)
+    return None, delta
 
 
 def _original_slot_duration(
     master: RecurringItem | None,
     override: RecurringItem,
-    master_raw_dur: ParsedDuration | None,
-    override_raw_dur: ParsedDuration | None,
     orig_start: date | datetime,
     default_tz: tzinfo,
-) -> tuple[date | datetime | None, timedelta | None, ParsedDuration | None]:
-    """Compute `(explicit_end, duration, raw_duration)` for an override's original slot."""
+) -> tuple[date | datetime | None, timedelta | None]:
+    """Compute `(explicit_end, duration)` for an override's original slot."""
     if master is not None:
         orig_utc = to_utc_clamped(orig_start, default_tz)
         for rdate in master.rdate:
@@ -105,32 +96,31 @@ def _original_slot_duration(
                 isinstance(rdate, Period)
                 and to_utc_clamped(rdate.start, default_tz) == orig_utc
             ):
-                return rdate.end_value, None, None
-    ref, ref_raw_dur = (
-        (master, master_raw_dur) if master is not None else (override, override_raw_dur)
-    )
+                try:
+                    return rdate.end_value_in(default_tz), None
+                except OverflowError:
+                    return rdate.end_value, None
+    ref = master if master is not None else override
     if not isinstance(ref, (Event, Todo)):
-        return None, None, None
+        return None, None
     if ref.duration is not None:
-        return None, ref.duration, ref_raw_dur
+        return None, ref.duration
     end_val = ref.dtend if isinstance(ref, Event) else ref.due
     if ref.dtstart is not None and end_val is not None:
         return _pair_slot_duration(ref.dtstart, end_val, orig_start, default_tz)
-    return None, None, None
+    return None, None
 
 
 def _original_slot_overlaps(
     master: RecurringItem | None,
     override: RecurringItem,
-    master_raw_dur: ParsedDuration | None,
-    override_raw_dur: ParsedDuration | None,
     orig_start: date | datetime,
     start_dt: datetime,
     end_dt: datetime,
     default_tz: tzinfo,
 ) -> bool:
-    explicit_end, duration, raw_duration = _original_slot_duration(
-        master, override, master_raw_dur, override_raw_dur, orig_start, default_tz
+    explicit_end, duration = _original_slot_duration(
+        master, override, orig_start, default_tz
     )
     if isinstance(override, Event):
         updates: dict[str, object] = {
@@ -147,7 +137,6 @@ def _original_slot_overlaps(
         start_dt,
         end_dt,
         default_tz,
-        raw_duration,
     )
 
 
@@ -243,24 +232,9 @@ def _clamp_shifted_window(
     )
 
 
-def _item_needs_duration_pad(
-    item: RecurringItem | None,
-    raw_dur: ParsedDuration | None,
-    default_tz: tzinfo,
-) -> bool:
-    return (
-        item is not None
-        and not isinstance(item, Journal)
-        and raw_dur is not None
-        and needs_duration_window_pad([item], raw_dur, default_tz)
-    )
-
-
 def _occurrence_matches_future_override(
     master: RecurringItem,
     override: RecurringItem,
-    master_raw_dur: ParsedDuration | None,
-    override_raw_dur: ParsedDuration | None,
     inst_orig: date | datetime,
     orig_utc: datetime,
     shift: timedelta,
@@ -274,8 +248,6 @@ def _occurrence_matches_future_override(
     if _original_slot_overlaps(
         master,
         override,
-        master_raw_dur,
-        override_raw_dur,
         inst_orig,
         start_dt,
         end_dt,
@@ -288,8 +260,6 @@ def _occurrence_matches_future_override(
     return _original_slot_overlaps(
         None,
         override,
-        None,
-        override_raw_dur,
         shifted_start,
         start_dt,
         end_dt,
@@ -297,11 +267,25 @@ def _occurrence_matches_future_override(
     )
 
 
+def _has_nominal_duration(item: RecurringItem) -> bool:
+    """Return True if `item` (or a Period RDATE on it) carries nominal calendar days."""
+    if (
+        isinstance(item, (Event, Todo))
+        and isinstance(item.duration, Duration)
+        and item.duration.nominal_days != 0
+    ):
+        return True
+    return any(
+        isinstance(r, Period)
+        and isinstance(r.duration, Duration)
+        and r.duration.nominal_days != 0
+        for r in item.rdate
+    )
+
+
 def _this_and_future_impacts(
     master: RecurringItem | None,
     override: RecurringItem,
-    master_raw_dur: ParsedDuration | None,
-    override_raw_dur: ParsedDuration | None,
     orig_start: date | datetime,
     start_dt: datetime,
     end_dt: datetime,
@@ -331,25 +315,18 @@ def _this_and_future_impacts(
         _effective_duration(override, default_tz)
         - _min_base_duration(master, default_tz),
     )
-    # TODO(allenporter/ical#1051): Drop timeline duration padding once ical handles
-    # nominal vs exact DURATION across DST.
-    needs_pad = _item_needs_duration_pad(
-        master, master_raw_dur, default_tz
-    ) or _item_needs_duration_pad(override, override_raw_dur, default_tz)
     window_shift = timedelta(days=day_shift) if day_shift is not None else shift
+    # Nominal-day durations (P1D/P1W) on either master or override can differ from
+    # timedelta(days=N) by ±1h..2h across DST transitions.
     dst_margin = (
-        DURATION_WINDOW_PAD
-        if needs_pad
-        else (timedelta(days=1) if day_shift is not None else timedelta(0))
+        timedelta(days=1)
+        if day_shift is not None
+        or _has_nominal_duration(master)
+        or _has_nominal_duration(override)
+        else timedelta(0)
     )
     window_back = extra_back + dst_margin
-    windows = [
-        pad_time_window(
-            start_dt,
-            end_dt,
-            DURATION_WINDOW_PAD if needs_pad else timedelta(seconds=1),
-        )
-    ]
+    windows = [pad_time_window(start_dt, end_dt, timedelta(seconds=1))]
     if (
         window_shift != timedelta(0)
         or window_back > timedelta(0)
@@ -372,8 +349,6 @@ def _this_and_future_impacts(
                 if inst.dtstart is not None and _occurrence_matches_future_override(
                     master,
                     override,
-                    master_raw_dur,
-                    override_raw_dur,
                     inst.dtstart,
                     orig_utc,
                     shift,
@@ -394,14 +369,12 @@ def _override_impacts_range(
     raw_comp: ParsedComponent,
     master: RecurringItem | None,
     override: RecurringItem,
-    master_raw_dur: ParsedDuration | None,
-    override_raw_dur: ParsedDuration | None,
     start_dt: datetime,
     end_dt: datetime,
     default_tz: tzinfo,
     budget: ExpansionBudget,
 ) -> bool:
-    if item_overlaps_window(override, start_dt, end_dt, default_tz, override_raw_dur):
+    if item_overlaps_window(override, start_dt, end_dt, default_tz):
         return True
     assert override.recurrence_id is not None
     try:
@@ -411,8 +384,6 @@ def _override_impacts_range(
     if _original_slot_overlaps(
         master,
         override,
-        master_raw_dur,
-        override_raw_dur,
         orig_start,
         start_dt,
         end_dt,
@@ -423,8 +394,6 @@ def _override_impacts_range(
         return _this_and_future_impacts(
             master,
             override,
-            master_raw_dur,
-            override_raw_dur,
             orig_start,
             start_dt,
             end_dt,
@@ -457,30 +426,20 @@ def apply_limit_recurrence_set(
         if len(raw_comps) != len(models):
             keep_ids.update(id(c) for c in raw_comps)
             continue
-        raw_dur_by_id = {
-            id(raw_comp): extract_component_duration(raw_comp) for raw_comp in raw_comps
-        }
-        masters_by_uid: dict[str, tuple[RecurringItem, ParsedDuration | None]] = {
-            item.uid: (item, raw_dur_by_id[id(raw_comp)])
-            for raw_comp, item in zip(raw_comps, models, strict=True)
+        masters_by_uid: dict[str, RecurringItem] = {
+            item.uid: item
+            for item in models
             if item.recurrence_id is None and item.uid is not None
         }
         for raw_comp, item in zip(raw_comps, models, strict=True):
             if item.recurrence_id is None:
                 keep_ids.add(id(raw_comp))
                 continue
-            master_entry = (
-                masters_by_uid.get(item.uid) if item.uid is not None else None
-            )
-            master, master_raw_dur = (
-                master_entry if master_entry is not None else (None, None)
-            )
+            master = masters_by_uid.get(item.uid) if item.uid is not None else None
             if _override_impacts_range(
                 raw_comp,
                 master,
                 item,
-                master_raw_dur,
-                raw_dur_by_id[id(raw_comp)],
                 start_dt,
                 end_dt,
                 default_tz,
