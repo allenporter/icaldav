@@ -119,8 +119,8 @@ def _prop_tz(
     for param in prop.params or ():
         if param.name.upper() == ICalParam.TZID and param.values:
             tzid = str(param.values[0])
-            # TODO(allenporter/ical#1057): Match ical's native-TZID precedence until
-            # ical prefers embedded VTIMEZONE definitions per RFC 5545 §3.2.19.
+            # Match ical's intentional native-TZID precedence over embedded VTIMEZONE
+            # so filter and expand agree.
             try:
                 return ZoneInfo(tzid)
             except (ZoneInfoNotFoundError, ValueError):

@@ -156,8 +156,8 @@ def resolve_vtimezones(vcal: ParsedComponent) -> dict[str, tzinfo]:
     return tzinfos
 
 
-# TODO(allenporter/ical#1057): Drop custom VJOURNAL overlap once ical.Journal.computed_duration
-# returns 0s instead of 1h for DATE-TIME journals.
+# Evaluates RFC 4791 §9.9 0s DATE-TIME VJOURNAL overlap (ical.Journal.computed_duration
+# intentionally defaults to 1h for UI timelines).
 def journal_overlaps(
     journal: Journal,
     start_dt: datetime,
@@ -300,8 +300,8 @@ def _matches_vtodo_time_range(
     recurring_uids = {t.uid for t in todos if _todo_is_recurring(t) and t.uid}
     grouped: dict[str, list[Todo]] = {}
     for todo in todos:
-        # TODO(allenporter/ical#1057): Evaluate undated VTODOs directly until
-        # ical.Todo.timespan_of stops substituting today's date.
+        # Evaluate undated VTODOs directly per RFC 4791 §9.9 (ical.Todo.timespan_of
+        # intentionally uses today's date for UI timelines).
         if todo.dtstart is None:
             if todo_overlaps(todo, start_dt, end_dt, default_tz):
                 return True
