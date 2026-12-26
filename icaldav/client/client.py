@@ -37,6 +37,7 @@ from icaldav.webdav.client.transport import (
     DEFAULT_MAX_XML_RESPONSE_BYTES,
     RetryPolicy,
     apply_precondition_headers,
+    read_bounded_body,
 )
 from icaldav.webdav.protocol import (
     Depth,
@@ -150,6 +151,7 @@ class CalDavClient:
             retry_policy: Optional `RetryPolicy` controlling retries, exponential backoff,
                 and `429`/`Retry-After` handling. Defaults to `None` (no retries).
         """
+        self._max_response_bytes = max_xml_response_bytes
         self.webdav = WebDavClient(
             session=session,
             auth=auth,
@@ -245,6 +247,17 @@ class CalDavClient:
         )
         return [PropfindItem(href=i.href, propstats=i.propstats) for i in items]
 
+    async def _read_bounded_text(self, resp: aiohttp.ClientResponse) -> str:
+        """Read and decode a text response body bounded by `_max_response_bytes`."""
+        if self._max_response_bytes is None:
+            return await resp.text()
+        raw = await read_bounded_body(resp, self._max_response_bytes)
+        encoding = resp.charset or "utf-8"
+        try:
+            return raw.decode(encoding)
+        except LookupError:
+            return raw.decode("utf-8")
+
     async def get_resource(self, url: str) -> tuple[str, str]:
         """Fetch raw iCalendar content and ETag from a calendar resource URL via HTTP GET."""
         headers: dict[str, str] = {
@@ -253,7 +266,7 @@ class CalDavClient:
         async with self.webdav.request(
             HttpMethod.GET, url, headers=headers, expected_status=200
         ) as resp:
-            ics_text = await resp.text()
+            ics_text = await self._read_bounded_text(resp)
             return ics_text, unquote_etag(resp.headers.get(HttpHeader.ETAG, ""))
 
     async def put_resource(
@@ -418,7 +431,7 @@ class CalDavClient:
         async with self.webdav.request(
             HttpMethod.REPORT, url, data=body, headers=headers, expected_status=200
         ) as resp:
-            return await resp.text()
+            return await self._read_bounded_text(resp)
 
     async def principal_property_search(
         self,

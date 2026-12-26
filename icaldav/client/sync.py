@@ -147,13 +147,21 @@ def _parse_calendar_stream(ics_data: str) -> CalendarStream:
 
 def _validate_sync_items(
     items: Sequence[ReportResource],
+    collection_path: CollectionPath,
 ) -> tuple[list[tuple[str, CalendarResource]], _SaveOutcome]:
-    """Parse deduplicated candidate resources, isolating malformed payloads from valid ones."""
+    """Parse deduplicated, collection-scoped candidate resources, isolating malformed payloads."""
     latest = {item.normalized_href: item for item in items}
     valid_items: list[tuple[str, CalendarResource]] = []
     outcome = _SaveOutcome()
 
     for norm_href, item in latest.items():
+        if item.resource_path.collection_path != collection_path:
+            _LOGGER.warning(
+                "Skipping out-of-collection sync resource %s (expected %s)",
+                norm_href,
+                collection_path.canonical,
+            )
+            continue
         etag = item.normalized_etag
         ics_data = item.ics_data or ""
         try:
@@ -191,10 +199,15 @@ def _partition_sync_items(
     results: Sequence[ReportResource],
     local_etags_norm: dict[str, str],
     failed_etags: Mapping[str, str],
+    collection_path: CollectionPath,
 ) -> tuple[list[ReportResource], list[str], set[str]]:
-    """Split sync-collection items into inline payloads, raw hrefs to fetch, and reverted failed hrefs."""
+    """Split collection-scoped sync-collection items into inline payloads, raw hrefs to fetch, and reverted failed hrefs."""
     # Deduplicate across 507-paginated responses (last entry wins for a canonical href).
-    latest = {item.normalized_href: item for item in results}
+    latest = {
+        item.normalized_href: item
+        for item in results
+        if item.resource_path.collection_path == collection_path
+    }
     inline_items: list[ReportResource] = []
     hrefs_to_fetch: list[str] = []
     cleared_failed: set[str] = set()
@@ -220,12 +233,15 @@ def _diff_propfind_items(
     items: Sequence[PropfindItem],
     local_etags_norm: dict[str, str],
     failed_etags: Mapping[str, str],
+    collection_path: CollectionPath,
 ) -> tuple[list[str], list[ResourcePath], int, set[str]]:
-    """Diff PROPFIND Depth 1 items against cached and previously failed canonical ETags."""
+    """Diff collection-scoped PROPFIND Depth 1 items against cached and previously failed canonical ETags."""
     remote_etags = {
         item.normalized_href: (item.href, item.normalized_etag)
         for item in items
-        if not item.is_collection and item.normalized_etag is not None
+        if not item.is_collection
+        and item.normalized_etag is not None
+        and ResourcePath.parse(item.href).collection_path == collection_path
     }
     to_fetch: list[str] = []
     unmodified = 0
@@ -338,7 +354,7 @@ class CalDavSyncManager:
         local_etags_norm: dict[str, str],
     ) -> _SaveOutcome:
         """Validate items, persist valid resources, and clear any stored token on write failure."""
-        valid_items, outcome = _validate_sync_items(items_to_save)
+        valid_items, outcome = _validate_sync_items(items_to_save, self.collection_path)
         # Keep existing cached valid copies counted as unmodified when an update fails validation.
         outcome.unchanged += sum(
             1 for err in outcome.errors if err.href in local_etags_norm
@@ -444,7 +460,7 @@ class CalDavSyncManager:
         """Apply a fetched RFC 6578 sync-collection page to the local sync cache."""
         local_etags_norm = await self._load_local_etags()
         inline_items, hrefs_to_fetch, cleared_failed = _partition_sync_items(
-            page.resources, local_etags_norm, self._failed_etags
+            page.resources, local_etags_norm, self._failed_etags, self.collection_path
         )
         # Parse and scope deletion paths before cache writes so invalid/foreign hrefs cannot mutate storage.
         to_delete = [
@@ -457,7 +473,11 @@ class CalDavSyncManager:
         if not stored_token:
             # Per RFC 6578 §3.4, an empty-token sync omits tombstones; prune stale
             # cached entries absent from the returned full listing.
-            remote_paths = {item.normalized_href for item in page.resources}
+            remote_paths = {
+                item.normalized_href
+                for item in page.resources
+                if item.resource_path.collection_path == self.collection_path
+            }
             seen_deletes = {path.canonical for path in to_delete}
             to_delete.extend(
                 ResourcePath(path=norm_key)
@@ -494,7 +514,7 @@ class CalDavSyncManager:
         )
         local_etags_norm = await self._load_local_etags()
         to_fetch, to_delete, unmodified, cleared_failed = _diff_propfind_items(
-            items, local_etags_norm, self._failed_etags
+            items, local_etags_norm, self._failed_etags, self.collection_path
         )
         outcome = await self._fetch_and_save_resources(to_fetch, local_etags_norm, ())
         deleted = await self._delete_resources(to_delete)
