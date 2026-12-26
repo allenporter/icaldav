@@ -9,12 +9,14 @@ RFC References:
 from __future__ import annotations
 
 import sqlite3
+from itertools import batched
 from pathlib import Path
 
 import aiosqlite
 
 from icaldav.store.sqlite_base import SQLiteBase, migrate_server_schema
 from icaldav.store.types import PrincipalInfo
+from icaldav.webdav.store.sqlite_base import SQLITE_IN_CHUNK_SIZE
 
 _UPSERT_PRINCIPAL_SQL = """
 INSERT INTO principals (user_id, principal_path, calendar_home_path, email, display_name)
@@ -131,34 +133,35 @@ async def _hydrate_principals(
     if not rows:
         return []
     user_ids = [row["user_id"] for row in rows]
-    placeholders = ",".join("?" for _ in user_ids)
     alt_by_user: dict[str, list[str]] = {}
-    async with conn.execute(
-        f"""
-        SELECT user_id, uri
-        FROM principal_alternate_uris
-        WHERE user_id IN ({placeholders})
-        ORDER BY user_id ASC, position ASC
-        """,
-        user_ids,
-    ) as cursor:
-        for alt_row in await cursor.fetchall():
-            alt_by_user.setdefault(alt_row["user_id"], []).append(alt_row["uri"])
-
     members_by_user: dict[str, list[str]] = {}
-    async with conn.execute(
-        f"""
-        SELECT group_user_id, member_principal_path
-        FROM principal_group_members
-        WHERE group_user_id IN ({placeholders})
-        ORDER BY group_user_id ASC, member_principal_path ASC
-        """,
-        user_ids,
-    ) as cursor:
-        for mem_row in await cursor.fetchall():
-            members_by_user.setdefault(mem_row["group_user_id"], []).append(
-                mem_row["member_principal_path"]
-            )
+    for chunk in batched(user_ids, SQLITE_IN_CHUNK_SIZE):
+        placeholders = ",".join("?" for _ in chunk)
+        async with conn.execute(
+            f"""
+            SELECT user_id, uri
+            FROM principal_alternate_uris
+            WHERE user_id IN ({placeholders})
+            ORDER BY user_id ASC, position ASC
+            """,
+            chunk,
+        ) as cursor:
+            for alt_row in await cursor.fetchall():
+                alt_by_user.setdefault(alt_row["user_id"], []).append(alt_row["uri"])
+
+        async with conn.execute(
+            f"""
+            SELECT group_user_id, member_principal_path
+            FROM principal_group_members
+            WHERE group_user_id IN ({placeholders})
+            ORDER BY group_user_id ASC, member_principal_path ASC
+            """,
+            chunk,
+        ) as cursor:
+            for mem_row in await cursor.fetchall():
+                members_by_user.setdefault(mem_row["group_user_id"], []).append(
+                    mem_row["member_principal_path"]
+                )
 
     return [
         PrincipalInfo(

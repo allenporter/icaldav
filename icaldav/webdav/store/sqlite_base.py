@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import os
 import sqlite3
+import sys
 import weakref
 from collections import deque
 from collections.abc import AsyncGenerator, Awaitable, Callable, Coroutine, Mapping
@@ -297,6 +299,17 @@ class SQLiteBase:
         async with self._init_lock:
             if self._schema_initialized:
                 return
+            if not self._is_memory and self._db_path and sys.platform != "win32":
+                # Pre-create new DB files with 0o600 so SQLite inherits owner-only mode for -wal/-shm.
+                flags = (
+                    os.O_CREAT | os.O_EXCL | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0)
+                )
+                with contextlib.suppress(FileExistsError):
+                    fd = os.open(self._db_path, flags, 0o600)
+                    try:
+                        os.fchmod(fd, 0o600)
+                    finally:
+                        os.close(fd)
             conn = await self._open_connection()
             try:
                 await self._initialize_schema(conn)
