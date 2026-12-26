@@ -607,9 +607,6 @@ def _recurring_vevent_case_strategy(
             ]
         )
         base_day = draw(st.sampled_from(day_choices))
-        effective_tf = allow_this_and_future and not (
-            avoid_limit_known_bugs and mode == "floating"
-        )
         start_hour = 0 if mode == "date" else draw(st.sampled_from([0, 9, 12, 22]))
         base_local = datetime(
             base_day[0], base_day[1], base_day[2], start_hour, 0, tzinfo=zone
@@ -663,7 +660,7 @@ def _recurring_vevent_case_strategy(
                 start_hour,
                 mode,
                 zone,
-                allow_this_and_future=effective_tf,
+                allow_this_and_future=allow_this_and_future,
             ),
         ]
         if allow_orphan and draw(st.booleans()):
@@ -1470,13 +1467,9 @@ def test_control_limit_recurrence_set_tzid_this_and_future() -> None:
     ) == limit_recurrence_set_oracle(root, window, default_tz=_NY, tz_map=_TZ_MAP)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="Issue #401: _shift_occurrence_start leaves floating datetime naive, raising TypeError",
-)
 @pytest.mark.spec_invariant("I-QUERY-015")
-def test_limit_recurrence_set_floating_this_and_future_crash() -> None:
-    """Issue #401: floating `DATE-TIME` with `RANGE=THISANDFUTURE` crashes `<C:limit-recurrence-set>`."""
+def test_limit_recurrence_set_floating_this_and_future() -> None:
+    """Regression test (#401): floating `DATE-TIME` with `RANGE=THISANDFUTURE` in `<C:limit-recurrence-set>`."""
     ics = _vcal(
         *_vevent(
             "tf-fl-1",
