@@ -85,27 +85,30 @@ class CalendarStoreConformance:
         self,
         store: CalendarStore,
     ) -> None:
-        """Ordinary WebDAV collections reject save, copy, and move of calendar resources."""
+        """Ordinary WebDAV collections reject save_resource while allowing COPY/MOVE with cleared UIDs."""
         cal = CollectionPath.parse("/work")
         plain = CollectionPath.parse("/plain")
         await store.create_collection(cal, kind=CollectionKind.CALENDAR)
         await store.create_collection(plain, kind=CollectionKind.COLLECTION)
         src = ResourcePath.parse("/work/ev.ics")
-        dst = ResourcePath.parse("/plain/ev.ics")
+        dst1 = ResourcePath.parse("/plain/ev1.ics")
+        dst2 = ResourcePath.parse("/plain/ev2.ics")
         await store.save_resource(
-            CalendarResource(path=src, etag="e1", ics_data=SAMPLE_ICS_1, uid="uid-1")
+            CalendarResource(path=src, etag="e1", ics_data=SAMPLE_ICS_1, uid="event-1")
         )
 
         with pytest.raises(PermissionError):
             await store.save_resource(
                 CalendarResource(
-                    path=dst, etag="e2", ics_data=SAMPLE_ICS_2, uid="uid-2"
+                    path=dst1, etag="e2", ics_data=SAMPLE_ICS_2, uid="event-2"
                 )
             )
-        with pytest.raises(PermissionError):
-            await store.copy_resource(src, dst)
-        with pytest.raises(PermissionError):
-            await store.move_resource(src, dst)
+        assert await store.copy_resource(src, dst1) is False
+        # Duplicate calendar UIDs are permitted inside ordinary collections.
+        assert await store.move_resource(src, dst2) is False
+        assert await store.find_resource_by_uid(plain, "event-1") is None
+        assert await store.copy_resource(dst1, src) is False
+        assert await store.find_resource_by_uid(cal, "event-1") == src
 
     async def test_store_list_and_delete_collection(self, store: CalendarStore) -> None:
         """list_collections returns sorted paths; delete_collection cascades cleanly without prefix collisions."""

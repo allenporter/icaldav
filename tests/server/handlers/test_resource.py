@@ -18,9 +18,10 @@ from icaldav.store.sqlite import SQLiteStore
 from icaldav.store.types import CalendarResource, CollectionKind
 from icaldav.webdav.engine.acl import serialize_acl
 from icaldav.webdav.server.http import REQUEST_TARGET_KEY, DavHttpError, RequestTarget
-from icaldav.webdav.store.types import ResourcePath
+from icaldav.webdav.store.types import PropertyTag, ResourcePath
 from icaldav.webdav.xml.namespaces import DAV, DavProp, qname
 from icaldav.xml.namespaces import CALDAV, CalDavProp
+from icaldav.xml.proppatch import encode_supported_calendar_component_set
 
 from ..conftest import ANON_AUTH, ClientFactory, ServerTestClient, StalledBodyFactory
 
@@ -1664,3 +1665,389 @@ async def test_cross_router_delete_if_match_vs_put_is_linearizable(
             assert (final_get.status, await final_get.read()) == expected_by_statuses[
                 statuses
             ]
+
+
+@pytest.mark.parametrize(
+    ("filename", "payload", "put_headers", "skip_auto_headers", "expected_ct"),
+    [
+        (
+            "image.png",
+            b"\x89PNG\r\n\x1a\n\x00\xff\xfe",
+            {"Content-Type": "image/png"},
+            None,
+            "image/png",
+        ),
+        (
+            "data.json",
+            '{"ok":true,"name":"café"}'.encode(),
+            {"Content-Type": "application/json; charset=utf-8"},
+            None,
+            "application/json; charset=utf-8",
+        ),
+        (
+            "note.txt",
+            b"plain text body",
+            {"Content-Type": "text/plain"},
+            None,
+            "text/plain",
+        ),
+        (
+            "raw.bin",
+            b"\x00\x01\xfe\xff",
+            {},
+            ["Content-Type"],
+            "application/octet-stream",
+        ),
+        (
+            "empty.bin",
+            b"",
+            {},
+            ["Content-Type"],
+            "application/octet-stream",
+        ),
+    ],
+    ids=["png", "json", "text", "omitted-content-type", "empty"],
+)
+async def test_ordinary_collection_put_get_head_and_propfind_binary(
+    store: MemoryStore,
+    client: ServerTestClient,
+    filename: str,
+    payload: bytes,
+    put_headers: dict[str, str],
+    skip_auto_headers: list[str] | None,
+    expected_ct: str,
+) -> None:
+    """Ordinary DAV:collection accepts and serves raw bytes with stored Content-Type, ETag, and metadata."""
+    await store.create_collection("/docs", kind=CollectionKind.COLLECTION)
+    target = f"/docs/{filename}"
+    put_resp = await client.put(
+        target,
+        data=payload,
+        headers=put_headers or None,
+        skip_auto_headers=skip_auto_headers,
+    )
+    assert put_resp.status == 201
+    etag = put_resp.headers["ETag"]
+
+    get_resp = await client.get(target)
+    assert get_resp.status == 200
+    assert await get_resp.read() == payload
+    assert get_resp.headers["Content-Type"] == expected_ct
+    assert get_resp.headers["ETag"] == etag
+    assert get_resp.headers["Content-Length"] == str(len(payload))
+
+    head_resp = await client.head(target)
+    assert head_resp.status == 200
+    assert await head_resp.read() == b""
+    assert head_resp.headers["Content-Type"] == expected_ct
+    assert head_resp.headers["ETag"] == etag
+    assert head_resp.headers["Content-Length"] == str(len(payload))
+
+    pf_body = (
+        b'<D:propfind xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">'
+        b"<D:prop><D:getcontenttype/><D:getcontentlength/><D:getetag/>"
+        b"<D:supported-report-set/><C:supported-collation-set/></D:prop></D:propfind>"
+    )
+    pf_resp = await client.request("PROPFIND", target, data=pf_body)
+    assert pf_resp.status == 207
+    root = ET.fromstring(await pf_resp.read())
+    assert root.findtext(f".//{qname(DAV, DavProp.GETCONTENTTYPE)}") == expected_ct
+    assert root.findtext(f".//{qname(DAV, DavProp.GETCONTENTLENGTH)}") == str(
+        len(payload)
+    )
+    assert root.findtext(f".//{qname(DAV, DavProp.GETETAG)}") == etag
+    srs = root.find(f".//{qname(DAV, DavProp.SUPPORTED_REPORT_SET)}")
+    assert srs is not None
+    report_tags = {el.tag for el in srs.findall(f".//{qname(DAV, 'report')}/*")}
+    assert qname(CALDAV, "calendar-query") not in report_tags
+    assert qname(CALDAV, "calendar-multiget") not in report_tags
+    not_found_stats = [
+        ps
+        for ps in root.findall(f".//{qname(DAV, 'propstat')}")
+        if ps.findtext(qname(DAV, "status")) == "HTTP/1.1 404 Not Found"
+    ]
+    assert len(not_found_stats) == 1
+    assert (
+        not_found_stats[0].find(f".//{qname(CALDAV, 'supported-collation-set')}")
+        is not None
+    )
+
+
+async def test_ordinary_collection_range_copy_move_and_duplicate_uids(
+    store: MemoryStore,
+    client: ServerTestClient,
+) -> None:
+    """COPY/MOVE in ordinary collections preserve raw bytes/Content-Type and bypass UID conflict checks."""
+    await store.create_collection("/docs", kind=CollectionKind.COLLECTION)
+    await store.create_collection("/archive", kind=CollectionKind.COLLECTION)
+    await store.create_collection("/cal", kind=CollectionKind.CALENDAR)
+    raw_bin = b"\x89PNG\r\n\x1a\n\x00\xff\xfe"
+    ics = (
+        b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n"
+        b"BEGIN:VEVENT\r\nUID:shared-uid\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+    )
+
+    assert (
+        await client.put(
+            "/docs/photo.png", data=raw_bin, headers={"Content-Type": "image/png"}
+        )
+    ).status == 201
+    range_resp = await client.get("/docs/photo.png", headers={"Range": "bytes=4-9"})
+    assert range_resp.status == 206
+    assert await range_resp.read() == raw_bin[4:10]
+    assert range_resp.headers["Content-Type"] == "image/png"
+
+    assert (
+        await client.request(
+            "COPY", "/docs/photo.png", headers={"Destination": "/archive/photo.png"}
+        )
+    ).status == 201
+    copied = await client.get("/archive/photo.png")
+    assert copied.status == 200
+    assert copied.headers["Content-Type"] == "image/png"
+    assert await copied.read() == raw_bin
+
+    assert (
+        await client.request(
+            "MOVE", "/docs/photo.png", headers={"Destination": "/archive/moved.png"}
+        )
+    ).status == 201
+    assert (await client.get("/docs/photo.png")).status == 404
+    moved = await client.get("/archive/moved.png")
+    assert moved.status == 200
+    assert moved.headers["Content-Type"] == "image/png"
+    assert await moved.read() == raw_bin
+
+    # Duplicate UIDs from a calendar collection copy/move cleanly into an ordinary collection.
+    assert (
+        await client.put(
+            "/cal/ev.ics", data=ics, headers={"Content-Type": "text/calendar"}
+        )
+    ).status == 201
+    assert (
+        await client.request(
+            "COPY", "/cal/ev.ics", headers={"Destination": "/docs/ev1.ics"}
+        )
+    ).status == 201
+    assert (
+        await client.request(
+            "MOVE", "/cal/ev.ics", headers={"Destination": "/docs/ev2.ics"}
+        )
+    ).status == 201
+    assert (await client.get("/cal/ev.ics")).status == 404
+    ev1 = await client.get("/docs/ev1.ics")
+    ev2 = await client.get("/docs/ev2.ics")
+    assert ev1.status == 200 and await ev1.read() == ics
+    assert ev2.status == 200 and await ev2.read() == ics
+    assert ev1.headers["Content-Type"] == "text/calendar; charset=utf-8"
+
+
+@pytest.mark.parametrize("method", ["COPY", "MOVE"])
+async def test_cross_type_copymove_valid_icalendar_into_calendar_succeeds(
+    store: MemoryStore,
+    client: ServerTestClient,
+    method: str,
+) -> None:
+    """Valid text/calendar object in an ordinary collection can be copied or moved into a calendar."""
+    await store.create_collection("/docs", kind=CollectionKind.COLLECTION)
+    await store.create_collection("/cal", kind=CollectionKind.CALENDAR)
+    ics = (
+        b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n"
+        b"BEGIN:VEVENT\r\nUID:cross-ok\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+    )
+    assert (
+        await client.put(
+            "/docs/ev.ics", data=ics, headers={"Content-Type": "text/calendar"}
+        )
+    ).status == 201
+    resp = await client.request(
+        method, "/docs/ev.ics", headers={"Destination": "/cal/ev.ics"}
+    )
+    assert resp.status == 201
+    fetched = await client.get("/cal/ev.ics")
+    assert fetched.status == 200
+    assert fetched.headers["Content-Type"] == "text/calendar; charset=utf-8"
+    assert await fetched.read() == ics
+    assert await store.find_resource_by_uid("/cal", "cross-ok") == ResourcePath.parse(
+        "/cal/ev.ics"
+    )
+
+
+@pytest.mark.parametrize("method", ["COPY", "MOVE"])
+async def test_cross_type_copymove_into_calendar_enforces_max_resource_size(
+    store: MemoryStore,
+    make_client: ClientFactory,
+    method: str,
+) -> None:
+    """COPY/MOVE from an ordinary collection into a calendar enforces CALDAV:max-resource-size."""
+    await store.create_collection("/docs", kind=CollectionKind.COLLECTION)
+    await store.create_collection("/cal", kind=CollectionKind.CALENDAR)
+    client = await make_client(max_resource_size=512)
+    ics = (
+        b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n"
+        b"BEGIN:VEVENT\r\nUID:big-cross\r\nDESCRIPTION:"
+        + b"x" * 200
+        + b"\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+    )
+    assert (
+        await client.put(
+            "/docs/big.ics", data=ics, headers={"Content-Type": "text/calendar"}
+        )
+    ).status == 201
+    # Lower router limit via a fresh client sharing the same store so COPY/MOVE hits max-resource-size.
+    small_client = await make_client(max_resource_size=64)
+    resp = await small_client.request(
+        method, "/docs/big.ics", headers={"Destination": "/cal/big.ics"}
+    )
+    assert resp.status == 403
+    root = ET.fromstring(await resp.read())
+    assert root.find(qname(CALDAV, "max-resource-size")) is not None
+    assert (await small_client.get("/docs/big.ics")).status == 200
+    assert (await small_client.get("/cal/big.ics")).status == 404
+
+
+@pytest.mark.parametrize("method", ["COPY", "MOVE"])
+@pytest.mark.parametrize(
+    ("payload", "content_type", "expected_condition"),
+    [
+        (b"\x89PNG\x00\xff", "image/png", CalDavProp.SUPPORTED_CALENDAR_DATA),
+        (
+            b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n"
+            b"BEGIN:VEVENT\r\nUID:txt-1\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n",
+            "text/plain",
+            CalDavProp.SUPPORTED_CALENDAR_DATA,
+        ),
+        (b"\xff\xfe", "text/calendar", "valid-calendar-data"),
+        (
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n"
+            "BEGIN:VEVENT\r\nUID:asc-1\r\nSUMMARY:café\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n".encode(),
+            "text/calendar; charset=us-ascii",
+            "valid-calendar-data",
+        ),
+        (
+            b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n"
+            b"BEGIN:VEVENT\r\nUID:dup-uid\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n",
+            "text/calendar",
+            "no-uid-conflict",
+        ),
+        (
+            b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n"
+            b"BEGIN:VTODO\r\nUID:todo-1\r\nEND:VTODO\r\nEND:VCALENDAR\r\n",
+            "text/calendar",
+            "supported-calendar-component",
+        ),
+    ],
+    ids=[
+        "png-content-type",
+        "text-plain-with-ics",
+        "invalid-utf8",
+        "us-ascii-non-ascii",
+        "uid-conflict",
+        "unsupported-component",
+    ],
+)
+async def test_cross_type_copymove_into_calendar_enforces_rfc4791(
+    store: MemoryStore,
+    client: ServerTestClient,
+    method: str,
+    payload: bytes,
+    content_type: str,
+    expected_condition: str,
+) -> None:
+    """COPY/MOVE from an ordinary collection into a calendar enforces all RFC 4791 §5.3.2.1 checks."""
+    await store.create_collection("/docs", kind=CollectionKind.COLLECTION)
+    await store.create_collection("/cal", kind=CollectionKind.CALENDAR)
+    await store.set_properties(
+        "/cal",
+        {
+            PropertyTag(
+                CALDAV, CalDavProp.SUPPORTED_CALENDAR_COMPONENT_SET
+            ): encode_supported_calendar_component_set(("VEVENT",))
+        },
+    )
+    seed_ics = (
+        b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n"
+        b"BEGIN:VEVENT\r\nUID:dup-uid\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+    )
+    assert (
+        await client.put(
+            "/cal/seed.ics", data=seed_ics, headers={"Content-Type": "text/calendar"}
+        )
+    ).status == 201
+    assert (
+        await client.put(
+            "/docs/src.dat", data=payload, headers={"Content-Type": content_type}
+        )
+    ).status == 201
+
+    resp = await client.request(
+        method, "/docs/src.dat", headers={"Destination": "/cal/dst.ics"}
+    )
+    assert resp.status == 403
+    root = ET.fromstring(await resp.read())
+    assert root.tag == qname(DAV, "error")
+    assert root.find(qname(CALDAV, expected_condition)) is not None
+    assert (await client.get("/docs/src.dat")).status == 200
+    assert (await client.get("/cal/dst.ics")).status == 404
+
+
+async def test_ordinary_collection_binary_resource_mkcalendar_and_reports(
+    store: MemoryStore,
+    client: ServerTestClient,
+) -> None:
+    """MKCALENDAR returns 405 resource-must-be-null and calendar REPORTs return 403 supported-report on binary resources."""
+    await store.create_collection("/docs", kind=CollectionKind.COLLECTION)
+    assert (
+        await client.put(
+            "/docs/blob.bin",
+            data=b"\xff\xfe\x00",
+            headers={"Content-Type": "application/octet-stream"},
+        )
+    ).status == 201
+
+    mkcal = await client.request("MKCALENDAR", "/docs/blob.bin")
+    assert mkcal.status == 405
+    mkcal_root = ET.fromstring(await mkcal.read())
+    assert mkcal_root.find(qname(DAV, "resource-must-be-null")) is not None
+
+    for report_body in (
+        b'<C:calendar-query xmlns:C="urn:ietf:params:xml:ns:caldav" xmlns:D="DAV:">'
+        b'<D:prop><D:getetag/></D:prop><C:filter><C:comp-filter name="VCALENDAR"/></C:filter>'
+        b"</C:calendar-query>",
+        b'<C:calendar-multiget xmlns:C="urn:ietf:params:xml:ns:caldav" xmlns:D="DAV:">'
+        b"<D:prop><D:getetag/></D:prop><D:href>/docs/other.ics</D:href></C:calendar-multiget>",
+        b'<C:free-busy-query xmlns:C="urn:ietf:params:xml:ns:caldav">'
+        b'<C:time-range start="20260101T000000Z" end="20260102T000000Z"/></C:free-busy-query>',
+    ):
+        resp = await client.request("REPORT", "/docs/blob.bin", data=report_body)
+        assert resp.status == 403
+        assert (
+            ET.fromstring(await resp.read()).find(qname(DAV, "supported-report"))
+            is not None
+        )
+
+    # DAV:expand-property uses engine/property_specs.py; verify it matches PROPFIND.
+    exp_resp = await client.request(
+        "REPORT",
+        "/docs/blob.bin",
+        data=(
+            b'<D:expand-property xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">'
+            b'<D:property name="supported-report-set"/>'
+            b'<D:property name="supported-collation-set" namespace="urn:ietf:params:xml:ns:caldav"/>'
+            b"</D:expand-property>"
+        ),
+    )
+    assert exp_resp.status == 207
+    exp_root = ET.fromstring(await exp_resp.read())
+    exp_srs = exp_root.find(f".//{qname(DAV, DavProp.SUPPORTED_REPORT_SET)}")
+    assert exp_srs is not None
+    exp_tags = {el.tag for el in exp_srs.findall(f".//{qname(DAV, 'report')}/*")}
+    assert qname(CALDAV, "calendar-query") not in exp_tags
+    assert qname(CALDAV, "calendar-multiget") not in exp_tags
+    exp_404 = [
+        ps
+        for ps in exp_root.findall(f".//{qname(DAV, 'propstat')}")
+        if ps.findtext(qname(DAV, "status")) == "HTTP/1.1 404 Not Found"
+    ]
+    assert len(exp_404) == 1
+    assert exp_404[0].find(f".//{qname(CALDAV, 'supported-collation-set')}") is not None

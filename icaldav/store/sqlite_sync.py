@@ -24,12 +24,13 @@ from icaldav.webdav.store.types import (
 
 _UPSERT_RESOURCE_SQL = """
 INSERT INTO resources (
-    path, collection_path, etag, ics_data, uid, content_type, content_length, token_id, created_at
+    path, collection_path, etag, ics_data, body, uid, content_type, content_length, token_id, created_at
 )
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
 ON CONFLICT(path) DO UPDATE SET
     etag = excluded.etag,
     ics_data = excluded.ics_data,
+    body = excluded.body,
     uid = excluded.uid,
     content_type = excluded.content_type,
     content_length = excluded.content_length,
@@ -37,6 +38,7 @@ ON CONFLICT(path) DO UPDATE SET
     updated_at = CASE
         WHEN etag = excluded.etag
          AND ics_data = excluded.ics_data
+         AND body IS excluded.body
          AND content_type = excluded.content_type
          AND content_length = excluded.content_length
          AND updated_at IS NOT NULL
@@ -72,10 +74,12 @@ async def upsert_resource(
     ics_data: str,
     uid: str | None,
     content_type: str,
+    *,
+    body: bytes | None = None,
 ) -> None:
     """Advance collection counter, upsert resource row, and clear its tombstone."""
     normalized_type = normalize_content_type(content_type)
-    content_length = len(ics_data.encode("utf-8"))
+    content_length = len(body) if body is not None else len(ics_data.encode("utf-8"))
     new_counter = await advance_counter(conn, coll_str)
     await conn.execute(
         _UPSERT_RESOURCE_SQL,
@@ -84,6 +88,7 @@ async def upsert_resource(
             coll_str,
             etag,
             ics_data,
+            body,
             uid,
             normalized_type,
             content_length,

@@ -435,17 +435,37 @@ async def test_propfind_root_depth1_batches_virtual_principals_entry() -> None:
         await mem.close()
 
 
-async def test_webdav_router_put_invalid_utf8_returns_400(
+async def test_webdav_router_allows_binary_put_in_ordinary_collection(
     store: SQLiteStore,
 ) -> None:
-    """WebDavRouter returns 400 rather than 500 when SQLiteStore rejects invalid UTF-8 bytes."""
+    """WebDavRouter stores and serves raw binary bytes in ordinary collections."""
     await store.create_collection("/docs")
+    raw = b"\xff\xfe\x00\x89PNG"
+    app = WebDavRouter(store, default_user="user").create_app()
+    async with TestClient(TestServer(app)) as client:
+        put_resp = await client.put(
+            "/docs/blob.bin",
+            data=raw,
+            headers={"Content-Type": "application/octet-stream"},
+        )
+        assert put_resp.status == 201
+        get_resp = await client.get("/docs/blob.bin")
+        assert get_resp.status == 200
+        assert get_resp.headers["Content-Type"] == "application/octet-stream"
+        assert await get_resp.read() == raw
+
+
+async def test_webdav_router_put_invalid_utf8_in_calendar_returns_400(
+    store: SQLiteStore,
+) -> None:
+    """WebDavRouter returns 400 when SQLiteStore rejects invalid UTF-8 bytes in a calendar collection."""
+    await store.create_collection("/cal", kind=CollectionKind.CALENDAR)
     app = WebDavRouter(store, default_user="user").create_app()
     async with TestClient(TestServer(app)) as client:
         resp = await client.put(
-            "/docs/bad.txt",
+            "/cal/bad.ics",
             data=b"\xff\xfe",
-            headers={"Content-Type": "text/plain"},
+            headers={"Content-Type": "text/calendar"},
         )
         assert resp.status == 400
         assert "UTF-8" in await resp.text()

@@ -582,26 +582,12 @@ async def test_mkcol_slow_body_does_not_hold_lock(
 async def test_mkcol_ordinary_collection_rejects_calendar_operations(
     client: ServerTestClient,
 ) -> None:
-    """Ordinary MKCOL collections reject PUT, COPY, MOVE, calendar REPORTs, and calendar-only PROPPATCH props."""
+    """Ordinary MKCOL collections reject calendar REPORTs and calendar-only PROPPATCH props."""
     assert (await client.request("MKCOL", "/plain")).status == 201
     assert (await client.request("MKCALENDAR", "/cal")).status == 201
     assert (
         await client.put("/cal/ev.ics", data=_SAMPLE_ICS, headers=_ICS_HEADERS)
     ).status == 201
-
-    assert (
-        await client.put("/plain/ev.ics", data=_SAMPLE_ICS, headers=_ICS_HEADERS)
-    ).status == 403
-    assert (
-        await client.request(
-            "COPY", "/cal/ev.ics", headers={"Destination": "/plain/ev.ics"}
-        )
-    ).status == 403
-    assert (
-        await client.request(
-            "MOVE", "/cal/ev.ics", headers={"Destination": "/plain/ev.ics"}
-        )
-    ).status == 403
 
     for report_body in (
         b'<D:sync-collection xmlns:D="DAV:"><D:sync-token/><D:sync-level>1</D:sync-level><D:prop><D:getetag/></D:prop></D:sync-collection>',

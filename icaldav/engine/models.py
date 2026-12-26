@@ -16,7 +16,7 @@ from typing import Literal
 from icaldav.engine.calendar_data import CalendarDataSpec
 from icaldav.engine.filter import CompFilter, TimeRange
 from icaldav.engine.validation import extract_calendar_uid
-from icaldav.store.types import PrincipalInfo
+from icaldav.store.types import CollectionKind, PrincipalInfo
 from icaldav.webdav.engine.acl import AccessControlEntry
 from icaldav.webdav.engine.models import SpecialPropertyValue
 from icaldav.webdav.protocol import unquote_etag
@@ -89,6 +89,9 @@ class ResourceTarget:
 
     target_group_membership: tuple[str, ...] = ()
     """Direct group principal URLs containing a `ResourceKind.PRINCIPAL` target (RFC 3744 §4.4)."""
+
+    parent_collection_kind: CollectionKind | None = None
+    """Kind of the enclosing collection for `ResourceKind.RESOURCE` targets."""
 
     @property
     def principal_path(self) -> str | None:

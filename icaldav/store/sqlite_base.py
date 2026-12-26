@@ -13,7 +13,7 @@ import sqlite3
 import aiosqlite
 
 from icaldav.protocol import DEFAULT_CALENDAR_CONTENT_TYPE
-from icaldav.store.types import CalendarResource
+from icaldav.store.types import CalendarResource, CollectionKind
 from icaldav.webdav.store.sqlite_base import (
     MigrationFn as MigrationFn,
 )
@@ -34,7 +34,7 @@ from icaldav.webdav.store.sqlite_base import (
 )
 from icaldav.webdav.store.types import ResourcePath
 
-_SCHEMA_VERSION = 3
+_SCHEMA_VERSION = 4
 
 
 @functools.lru_cache(maxsize=1)
@@ -151,11 +151,31 @@ async def _migrate_to_v3(conn: aiosqlite.Connection) -> None:
     )
 
 
+async def _migrate_to_v4(conn: aiosqlite.Connection) -> None:
+    """Add raw `body BLOB` storage for binary resources in ordinary collections."""
+    await conn.execute("ALTER TABLE resources ADD COLUMN body BLOB")
+
+
 _MIGRATIONS: dict[int, MigrationFn] = {
     1: _migrate_to_v1,
     2: _migrate_to_v2,
     3: _migrate_to_v3,
+    4: _migrate_to_v4,
 }
+
+
+async def get_collection_kind_in_tx(
+    conn: aiosqlite.Connection, coll_str: str
+) -> CollectionKind | None:
+    """Read the stored CollectionKind for `coll_str`, or None if absent."""
+    async with conn.execute(
+        "SELECT kind FROM collections WHERE path = ?",
+        (coll_str,),
+    ) as cursor:
+        row = await cursor.fetchone()
+    if row is None:
+        return None
+    return CollectionKind(row["kind"])
 
 
 async def migrate_server_schema(conn: aiosqlite.Connection) -> None:

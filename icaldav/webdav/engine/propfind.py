@@ -234,6 +234,7 @@ def _make_resource_target(
     *,
     caller: WebDavPrincipal | None,
     caller_groups: frozenset[str],
+    parent_collection_kind: str | None = None,
 ) -> WebDavResourceTarget:
     return WebDavResourceTarget(
         href=meta.path.canonical,
@@ -252,7 +253,10 @@ def _make_resource_target(
         caller_principal=caller,
         caller_groups=caller_groups,
         principal_collection_set=_principal_collection_set(deps),
-        supported_reports=_supported_reports(WebDavResourceKind.RESOURCE, deps),
+        supported_reports=_supported_reports(
+            WebDavResourceKind.RESOURCE, deps, collection_kind=parent_collection_kind
+        ),
+        parent_collection_kind=parent_collection_kind,
         supported_privileges=deps.supported_privileges,
     )
 
@@ -303,11 +307,17 @@ async def build_resource_target(
     *,
     caller: WebDavPrincipal | None,
     caller_groups: frozenset[str],
+    parent_collection_kind: str | None = None,
 ) -> WebDavResourceTarget:
     """Build a `WebDavResourceTarget` for an existing non-collection resource."""
     sidecar = await _load_sidecar_state(deps, meta.path, is_collection=False)
     return _make_resource_target(
-        deps, meta, sidecar, caller=caller, caller_groups=caller_groups
+        deps,
+        meta,
+        sidecar,
+        caller=caller,
+        caller_groups=caller_groups,
+        parent_collection_kind=parent_collection_kind,
     )
 
 
@@ -350,6 +360,15 @@ async def build_principal_target(
     )
 
 
+async def _resolve_parent_collection_kind(
+    deps: PropfindDeps, res_meta: ResourceMeta
+) -> str | None:
+    if deps.collection_classifier is None:
+        return None
+    parent_meta = await deps.store.get_collection_meta(res_meta.path.collection_path)
+    return deps.collection_classifier(parent_meta) if parent_meta is not None else None
+
+
 async def load_target_by_href(
     deps: PropfindDeps,
     href: str,
@@ -380,11 +399,16 @@ async def load_target_by_href(
     if norm == "/" or href.endswith("/"):
         return None
     res_meta = await deps.store.get_resource_meta(ResourcePath(path=norm))
-    if res_meta is not None:
-        return await build_resource_target(
-            deps, res_meta, caller=caller, caller_groups=caller_groups
-        )
-    return None
+    if res_meta is None:
+        return None
+    parent_kind = await _resolve_parent_collection_kind(deps, res_meta)
+    return await build_resource_target(
+        deps,
+        res_meta,
+        caller=caller,
+        caller_groups=caller_groups,
+        parent_collection_kind=parent_kind,
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -426,6 +450,7 @@ async def _build_depth1_target(
     locks_by_key: Mapping[str, list[LockRecord]],
     caller: WebDavPrincipal | None,
     caller_groups: frozenset[str],
+    parent_collection_kind: str | None,
 ) -> WebDavResourceTarget:
     meta = entry.meta
     is_collection = meta is None or isinstance(meta, CollectionMeta)
@@ -450,7 +475,12 @@ async def _build_depth1_target(
             deps, meta, sidecar, caller=caller, caller_groups=caller_groups
         )
     return _make_resource_target(
-        deps, meta, sidecar, caller=caller, caller_groups=caller_groups
+        deps,
+        meta,
+        sidecar,
+        caller=caller,
+        caller_groups=caller_groups,
+        parent_collection_kind=parent_collection_kind,
     )
 
 
@@ -509,6 +539,7 @@ async def _append_depth1_members(
             locks_by_key=locks_by_key,
             caller=caller,
             caller_groups=caller_groups,
+            parent_collection_kind=root_target.collection_kind,
         )
         responses.append(
             evaluate_target(

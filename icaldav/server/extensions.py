@@ -10,12 +10,18 @@ from icaldav.engine.property_specs import (
     DEFAULT_SUPPORTED_COMPONENTS,
     SUPPORTED_COLLATIONS,
 )
+from icaldav.engine.report_capabilities import (
+    BASE_REPORTS,
+    CALENDAR_REPORTS,
+    CALENDAR_RESOURCE_REPORTS,
+    ORDINARY_RESOURCE_REPORTS,
+    REGULAR_COLLECTION_REPORTS,
+)
 from icaldav.protocol import (
     CALDAV,
     CALDAV_COMPLIANCE_CLASS,
     CALSERVER,
     CalDavProp,
-    CalDavReport,
     CalDavTag,
     CalServerProp,
     decode_supported_calendar_component_set,
@@ -29,7 +35,7 @@ from icaldav.webdav.engine.property_specs import (
     WebDavResourceKind,
     WebDavResourceTarget,
 )
-from icaldav.webdav.protocol import DAV, DavProp, DavReport, HttpMethod, qname
+from icaldav.webdav.protocol import DAV, DavProp, HttpMethod, qname
 from icaldav.webdav.server.policy import WebDavExtensions
 from icaldav.webdav.store.types import CollectionMeta, PropertyTag
 from icaldav.webdav.xml.namespaces import (
@@ -49,30 +55,6 @@ from icaldav.xml.propfind import build_caldav_extension_property
 
 _SUPPORTED_COMPONENT_SET_TAG = PropertyTag(
     CALDAV, CalDavProp.SUPPORTED_CALENDAR_COMPONENT_SET
-)
-
-_CALDAV_BASE_REPORTS: tuple[PropertyTag, ...] = (
-    PropertyTag(DAV, DavReport.EXPAND_PROPERTY),
-    PropertyTag(DAV, DavReport.ACL_PRINCIPAL_PROP_SET),
-    PropertyTag(DAV, DavReport.PRINCIPAL_PROPERTY_SEARCH),
-)
-_CALDAV_REGULAR_COLLECTION_REPORTS: tuple[PropertyTag, ...] = (
-    *_CALDAV_BASE_REPORTS,
-    PropertyTag(DAV, DavReport.PRINCIPAL_MATCH),
-    PropertyTag(DAV, DavReport.PRINCIPAL_SEARCH_PROPERTY_SET),
-    PropertyTag(CALDAV, CalDavReport.FREE_BUSY_QUERY),
-)
-_CALDAV_RESOURCE_REPORTS: tuple[PropertyTag, ...] = (
-    PropertyTag(DAV, DavReport.EXPAND_PROPERTY),
-    PropertyTag(DAV, DavReport.ACL_PRINCIPAL_PROP_SET),
-    PropertyTag(CALDAV, CalDavReport.CALENDAR_QUERY),
-    PropertyTag(CALDAV, CalDavReport.CALENDAR_MULTIGET),
-)
-_CALDAV_CALENDAR_REPORTS: tuple[PropertyTag, ...] = (
-    *_CALDAV_REGULAR_COLLECTION_REPORTS,
-    PropertyTag(DAV, DavReport.SYNC_COLLECTION),
-    PropertyTag(CALDAV, CalDavReport.CALENDAR_QUERY),
-    PropertyTag(CALDAV, CalDavReport.CALENDAR_MULTIGET),
 )
 
 
@@ -114,14 +96,18 @@ def _resolve_caldav_supported_reports(
     collection_kind: str | None,
     _default_reports: tuple[PropertyTag, ...],
 ) -> tuple[PropertyTag, ...]:
-    if collection_kind == CalDavTag.CALENDAR:
-        return _CALDAV_CALENDAR_REPORTS
-    if kind in (WebDavResourceKind.ROOT, WebDavResourceKind.COLLECTION):
-        return _CALDAV_REGULAR_COLLECTION_REPORTS
-    if kind == WebDavResourceKind.PRINCIPAL:
-        return _CALDAV_BASE_REPORTS
     if kind == WebDavResourceKind.RESOURCE:
-        return _CALDAV_RESOURCE_REPORTS
+        return (
+            CALENDAR_RESOURCE_REPORTS
+            if collection_kind == CalDavTag.CALENDAR
+            else ORDINARY_RESOURCE_REPORTS
+        )
+    if collection_kind == CalDavTag.CALENDAR:
+        return CALENDAR_REPORTS
+    if kind in (WebDavResourceKind.ROOT, WebDavResourceKind.COLLECTION):
+        return REGULAR_COLLECTION_REPORTS
+    if kind == WebDavResourceKind.PRINCIPAL:
+        return BASE_REPORTS
     return ()
 
 
@@ -183,7 +169,7 @@ def _build_caldav_property_specs(
             resolver=lambda ctx: (
                 list(SUPPORTED_COLLATIONS)
                 if ctx.collection_kind == CalDavTag.CALENDAR
-                or ctx.kind == WebDavResourceKind.RESOURCE
+                or ctx.parent_collection_kind == CalDavTag.CALENDAR
                 else None
             ),
             include_in_allprop=False,

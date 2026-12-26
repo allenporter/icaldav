@@ -41,6 +41,7 @@ from icaldav.webdav.engine.models import (
 from icaldav.webdav.protocol import DavError, Depth
 from icaldav.webdav.server.context import WebDavContext
 from icaldav.webdav.server.locks import evaluate_if_header
+from icaldav.webdav.store.protocols import WebDavStore
 from icaldav.webdav.store.types import CollectionPath, PropertyTag, ResourcePath
 from icaldav.webdav.xml.error import build_need_privileges_xml
 from icaldav.webdav.xml.namespaces import (
@@ -190,6 +191,7 @@ async def _ensure_root_or_principal_target(
 
 async def ensure_report_target(
     ctx: ServerContext,
+    webdav_store: WebDavStore,
     target_href: str,
     collection_id: str,
     resource_id: str = "",
@@ -200,7 +202,7 @@ async def ensure_report_target(
     """Raise 404 for missing targets and 403 `DAV:supported-report` for unsupported target kinds."""
     if resource_id:
         res_path = ResourcePath(path=f"/{collection_id}/{resource_id}")
-        if await ctx.store.get_resource(res_path) is None:
+        if await webdav_store.get_resource_meta(res_path) is None:
             raise DavHttpError(404, "Resource not found")
         raise DavHttpError.from_dav_error(DAV, DavError.SUPPORTED_REPORT)
     if collection_id:
@@ -298,7 +300,9 @@ async def handle_principal_search_property_set(
         await evaluate_if_header(
             request, webdav_ctx, target_href, authorized_paths=(target_href,)
         )
-        await ensure_report_target(ctx, target_href, collection_id, resource_id)
+        await ensure_report_target(
+            ctx, webdav_ctx.store, target_href, collection_id, resource_id
+        )
 
     return xml_response(
         build_principal_search_property_set_xml(

@@ -15,19 +15,26 @@ from typing import Literal
 from icaldav.engine.acl import DEFAULT_SUPPORTED_PRIVILEGES, evaluate_privileges
 from icaldav.engine.filter import Collation
 from icaldav.engine.models import ResourceKind, ResourceTarget
+from icaldav.engine.report_capabilities import (
+    BASE_REPORTS,
+    CALENDAR_REPORTS,
+    CALENDAR_RESOURCE_REPORTS,
+    ORDINARY_RESOURCE_REPORTS,
+    REGULAR_COLLECTION_REPORTS,
+)
 from icaldav.protocol import (
     CALDAV,
     CALENDAR_CONTENT_TYPE,
     CALSERVER,
     ICAL_VERSION,
     CalDavProp,
-    CalDavReport,
     CalDavTag,
     CalServerProp,
     ICalComponent,
     decode_supported_calendar_component_set,
 )
 from icaldav.store.principal import PrincipalInfo
+from icaldav.store.types import CollectionKind
 from icaldav.webdav.engine.acl import AccessControlEntry, default_owner_acl
 from icaldav.webdav.engine.lock import SUPPORTED_LOCKS
 from icaldav.webdav.engine.models import (
@@ -43,7 +50,6 @@ from icaldav.webdav.protocol import (
     DAV,
     DavPrivilege,
     DavProp,
-    DavReport,
     DavTag,
     format_http_date,
     format_rfc3339,
@@ -89,35 +95,6 @@ _RESOURCETYPE_BY_KIND: dict[ResourceKind, tuple[str, ...]] = {
     ResourceKind.CALENDAR: (DavTag.COLLECTION, CalDavTag.CALENDAR),
 }
 
-# DAV:sync-collection is advertised only on calendars because root/principal targets
-# do not define DAV:sync-token (RFC 6578 §4).
-_BASE_REPORTS: tuple[PropertyTag, ...] = (
-    PropertyTag(DAV, DavReport.EXPAND_PROPERTY),
-    PropertyTag(DAV, DavReport.ACL_PRINCIPAL_PROP_SET),
-    PropertyTag(DAV, DavReport.PRINCIPAL_PROPERTY_SEARCH),
-)
-
-_REGULAR_COLLECTION_REPORTS: tuple[PropertyTag, ...] = (
-    *_BASE_REPORTS,
-    PropertyTag(DAV, DavReport.PRINCIPAL_MATCH),
-    PropertyTag(DAV, DavReport.PRINCIPAL_SEARCH_PROPERTY_SET),
-    PropertyTag(CALDAV, CalDavReport.FREE_BUSY_QUERY),
-)
-
-_RESOURCE_REPORTS: tuple[PropertyTag, ...] = (
-    PropertyTag(DAV, DavReport.EXPAND_PROPERTY),
-    PropertyTag(DAV, DavReport.ACL_PRINCIPAL_PROP_SET),
-    PropertyTag(CALDAV, CalDavReport.CALENDAR_QUERY),
-    PropertyTag(CALDAV, CalDavReport.CALENDAR_MULTIGET),
-)
-
-_CALENDAR_REPORTS: tuple[PropertyTag, ...] = (
-    *_REGULAR_COLLECTION_REPORTS,
-    PropertyTag(DAV, DavReport.SYNC_COLLECTION),
-    PropertyTag(CALDAV, CalDavReport.CALENDAR_QUERY),
-    PropertyTag(CALDAV, CalDavReport.CALENDAR_MULTIGET),
-)
-
 
 def _principal_subject(ctx: ResourceTarget) -> PrincipalInfo | None:
     """Return target principal metadata for principal resources, or caller principal otherwise."""
@@ -151,13 +128,17 @@ def _resolve_current_user_privilege_set(ctx: ResourceTarget) -> list[PropertyTag
 
 def _resolve_supported_report_set(ctx: ResourceTarget) -> list[PropertyTag] | None:
     if ctx.kind == ResourceKind.CALENDAR:
-        return list(_CALENDAR_REPORTS)
+        return list(CALENDAR_REPORTS)
     if ctx.kind in (ResourceKind.ROOT, ResourceKind.COLLECTION):
-        return list(_REGULAR_COLLECTION_REPORTS)
+        return list(REGULAR_COLLECTION_REPORTS)
     if ctx.kind == ResourceKind.PRINCIPAL:
-        return list(_BASE_REPORTS)
+        return list(BASE_REPORTS)
     if ctx.kind == ResourceKind.RESOURCE:
-        return list(_RESOURCE_REPORTS)
+        return list(
+            CALENDAR_RESOURCE_REPORTS
+            if ctx.parent_collection_kind == CollectionKind.CALENDAR
+            else ORDINARY_RESOURCE_REPORTS
+        )
     return None
 
 
@@ -369,7 +350,11 @@ PROPERTY_SPECS: dict[PropertyTag, PropertySpec] = {
     PropertyTag(CALDAV, CalDavProp.SUPPORTED_COLLATION_SET): PropertySpec(
         resolver=lambda ctx: (
             list(SUPPORTED_COLLATIONS)
-            if ctx.kind in (ResourceKind.CALENDAR, ResourceKind.RESOURCE)
+            if ctx.kind == ResourceKind.CALENDAR
+            or (
+                ctx.kind == ResourceKind.RESOURCE
+                and ctx.parent_collection_kind == CollectionKind.CALENDAR
+            )
             else None
         ),
         include_in_allprop=False,

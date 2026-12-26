@@ -130,7 +130,7 @@ async def handle_sync_collection(
             request, webdav_ctx, target_href, authorized_paths=(target_href,)
         )
         await ensure_report_target(
-            ctx, target_href, collection_id, allow_ordinary=False
+            ctx, webdav_ctx.store, target_href, collection_id, allow_ordinary=False
         )
         validate_calendar_data_spec_http(query.calendar_data_spec)
 

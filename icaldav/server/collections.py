@@ -19,71 +19,12 @@ from icaldav.server.access import (
     has_any_privilege,
 )
 from icaldav.server.context import ServerContext
-from icaldav.server.http import DavHttpError, collection_ancestors, parent_collection
+from icaldav.server.http import collection_ancestors
 from icaldav.store.types import CalendarResource, CalendarStore, CollectionKind
-from icaldav.webdav.protocol import HttpHeader, HttpMethod
-from icaldav.webdav.store.types import CollectionPath, PropertyTag, ResourcePath
+from icaldav.webdav.store.types import CollectionPath, PropertyTag
 from icaldav.webdav.xml.namespaces import DAV, DavPrivilege
 
 _BIND_PRIV = PropertyTag(DAV, DavPrivilege.BIND)
-_ALLOW_RESOURCE = ", ".join(
-    (
-        HttpMethod.OPTIONS,
-        HttpMethod.GET,
-        HttpMethod.HEAD,
-        HttpMethod.PUT,
-        HttpMethod.DELETE,
-        HttpMethod.PROPFIND,
-        HttpMethod.PROPPATCH,
-        HttpMethod.COPY,
-        HttpMethod.MOVE,
-        HttpMethod.REPORT,
-        HttpMethod.ACL,
-        HttpMethod.LOCK,
-        HttpMethod.UNLOCK,
-    )
-)
-
-
-async def raise_mkcol_parent_error(
-    request: web.Request,
-    ctx: ServerContext,
-    coll: CollectionPath,
-    parent: CollectionPath,
-    parent_kind: CollectionKind | None,
-    segments: list[str],
-) -> None:
-    """Raise the appropriate 403/405/409 error when MKCOL targets a disallowed parent."""
-    if parent_kind is None:
-        if len(segments) >= 2:
-            # Enforce DAV:bind on the enclosing calendar before probing a child
-            # resource so unauthorized callers cannot distinguish existing
-            # resources from missing sibling paths.
-            grandparent = parent_collection(parent)
-            if (
-                grandparent.canonical != "/"
-                and await ctx.store.get_collection_kind(grandparent)
-                == CollectionKind.CALENDAR
-            ):
-                await check_privileges(
-                    request, ctx, [(collection_href(grandparent), _BIND_PRIV)]
-                )
-            if (
-                await ctx.store.get_resource(ResourcePath(path=parent.canonical))
-                is not None
-            ):
-                raise DavHttpError(
-                    403, "Parent resource cannot accept collection members"
-                )
-        raise DavHttpError(409, "Conflict: Parent collection does not exist")
-    if (
-        parent_kind == CollectionKind.CALENDAR
-        and await ctx.store.get_resource(ResourcePath(path=coll.canonical)) is not None
-    ):
-        raise DavHttpError(
-            405, "Resource already exists", headers={HttpHeader.ALLOW: _ALLOW_RESOURCE}
-        )
-    raise DavHttpError(403, "Parent collection cannot accept collection members")
 
 
 async def has_calendar_ancestor(store: CalendarStore, coll: CollectionPath) -> bool:

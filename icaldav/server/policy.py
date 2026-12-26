@@ -21,6 +21,8 @@ from icaldav.webdav.engine.property_specs import PropertySpec
 from icaldav.webdav.protocol import Depth, HttpHeader
 from icaldav.webdav.server.http import DavHttpError
 from icaldav.webdav.server.policy import ProppatchResult, WebDavPolicy
+from icaldav.webdav.server.streams import maybe_aclose
+from icaldav.webdav.store.protocols import WebDavStore
 from icaldav.webdav.store.types import (
     CollectionMeta,
     CollectionPath,
@@ -57,12 +59,9 @@ def _extract_content_type_charsets(params_text: str) -> list[str] | None:
     return charsets
 
 
-def parse_calendar_content_type(request: web.Request) -> str | None:
-    """Return the validated charset for a single `text/calendar` Content-Type, or `None`."""
-    headers = request.headers.getall(HttpHeader.CONTENT_TYPE, [])
-    if len(headers) != 1:
-        return None
-    match = _MEDIA_TYPE_RE.match(headers[0].strip())
+def parse_calendar_content_type_value(raw: str) -> str | None:
+    """Return the validated charset for a single `text/calendar` media type string, or `None`."""
+    match = _MEDIA_TYPE_RE.match(raw.strip())
     if match is None or match.group(1).lower() != CALENDAR_CONTENT_TYPE:
         return None
     charsets = _extract_content_type_charsets(match.group(2))
@@ -73,6 +72,14 @@ def parse_calendar_content_type(request: web.Request) -> str | None:
     if len(charsets) != 1 or charsets[0] not in _ALLOWED_CHARSETS:
         return None
     return charsets[0]
+
+
+def parse_calendar_content_type(request: web.Request) -> str | None:
+    """Return the validated charset for a single `text/calendar` Content-Type, or `None`."""
+    headers = request.headers.getall(HttpHeader.CONTENT_TYPE, [])
+    if len(headers) != 1:
+        return None
+    return parse_calendar_content_type_value(headers[0])
 
 
 def _calendar_location_not_ok_error() -> DavHttpError:
@@ -144,18 +151,44 @@ class CalDavPolicy(WebDavPolicy):
         content_length: int | None,
         existing: ResourceMeta | None,
     ) -> None:
-        """Enforce calendar-only target collections and strict `text/calendar` Content-Type."""
-        del content_type, content_length
-        if existing is None:
-            parent_kind = await self._store.get_collection_kind(path.collection_path)
-            if parent_kind != CollectionKind.CALENDAR:
-                raise DavHttpError(
-                    403, "Forbidden: Target is not a calendar collection"
-                )
+        """Allow arbitrary bytes in ordinary collections; enforce strict `text/calendar` in calendars."""
+        del content_type, content_length, existing
+        parent_kind = await self._store.get_collection_kind(path.collection_path)
+        if parent_kind == CollectionKind.COLLECTION:
+            return
+        if parent_kind != CollectionKind.CALENDAR:
+            raise DavHttpError(403, "Forbidden: Target is not a calendar collection")
         if parse_calendar_content_type(request) is None:
             raise DavHttpError.from_dav_error(
                 CALDAV, CalDavError.SUPPORTED_CALENDAR_DATA
             )
+
+    async def _validate_calendar_bytes(
+        self, path: ResourcePath, raw: bytes, charset: str
+    ) -> str:
+        """Decode, validate iCalendar syntax/rules, and check collection component set; return UID."""
+        try:
+            ics_data = raw.decode(charset)
+        except UnicodeDecodeError as err:
+            raise DavHttpError.from_dav_error(
+                CALDAV, CalDavError.VALID_CALENDAR_DATA
+            ) from err
+        validation = validate_calendar_object(ics_data)
+        if (
+            validation.error_condition is not None
+            or validation.uid is None
+            or validation.component_type is None
+        ):
+            raise DavHttpError.from_dav_error(
+                CALDAV,
+                validation.error_condition or CalDavError.VALID_CALENDAR_DATA,
+            )
+        allowed = await self._get_supported_components(path.collection_path)
+        if validation.component_type not in allowed:
+            raise DavHttpError.from_dav_error(
+                CALDAV, CalDavError.SUPPORTED_CALENDAR_COMPONENT
+            )
+        return validation.uid
 
     def wrap_put_stream(
         self,
@@ -167,45 +200,29 @@ class CalDavPolicy(WebDavPolicy):
         content_length: int | None,
         existing: ResourceMeta | None,
     ) -> AsyncIterator[bytes]:
-        """Validate iCalendar payload, component type, and UID uniqueness before committing."""
+        """Pass ordinary-collection uploads straight through; validate calendar objects before commit."""
         del content_type, content_length
         charset = parse_calendar_content_type(request)
 
         async def _validate() -> AsyncGenerator[bytes]:
+            parent_kind = await self._store.get_collection_kind(path.collection_path)
+            if parent_kind == CollectionKind.COLLECTION:
+                async for chunk in stream:
+                    if chunk:
+                        yield chunk
+                return
+            if parent_kind != CollectionKind.CALENDAR:
+                raise DavHttpError(
+                    403, "Forbidden: Target is not a calendar collection"
+                )
             if charset is None:
                 raise DavHttpError.from_dav_error(
                     CALDAV, CalDavError.SUPPORTED_CALENDAR_DATA
                 )
-            buf = bytearray()
-            async for chunk in stream:
-                if chunk:
-                    buf.extend(chunk)
-            body = bytes(buf)
-            try:
-                ics_content = body.decode(charset)
-            except UnicodeDecodeError as err:
-                raise DavHttpError.from_dav_error(
-                    CALDAV, CalDavError.VALID_CALENDAR_DATA
-                ) from err
-            validation = validate_calendar_object(ics_content)
-            if (
-                validation.error_condition is not None
-                or validation.uid is None
-                or validation.component_type is None
-            ):
-                raise DavHttpError.from_dav_error(
-                    CALDAV,
-                    validation.error_condition or CalDavError.VALID_CALENDAR_DATA,
-                )
-            allowed = await self._get_supported_components(path.collection_path)
-            if validation.component_type not in allowed:
-                raise DavHttpError.from_dav_error(
-                    CALDAV, CalDavError.SUPPORTED_CALENDAR_COMPONENT
-                )
+            body = b"".join([chunk async for chunk in stream if chunk])
+            uid = await self._validate_calendar_bytes(path, body, charset)
             await self._check_uid_conflict(
-                path,
-                validation.uid,
-                existing_target_present=(existing is not None),
+                path, uid, existing_target_present=(existing is not None)
             )
             yield body
 
@@ -293,47 +310,70 @@ class CalDavPolicy(WebDavPolicy):
                 )
         await self._check_collection_copymove_hierarchy(src_path, dst_path, dst_meta)
 
+    async def _read_calendar_source_bytes(self, src_path: ResourcePath) -> bytes | None:
+        if isinstance(self._store, WebDavStore):
+            stream = self._store.open_read(src_path)
+            buf = bytearray()
+            try:
+                try:
+                    async for chunk in stream:
+                        if not chunk:
+                            continue
+                        buf.extend(chunk)
+                        if (
+                            self._max_resource_size is not None
+                            and len(buf) > self._max_resource_size
+                        ):
+                            raise DavHttpError.from_dav_error(
+                                CALDAV, CalDavError.MAX_RESOURCE_SIZE
+                            )
+                except FileNotFoundError:
+                    return None
+            finally:
+                await maybe_aclose(stream)
+            return bytes(buf)
+        src_res = await self._store.get_resource(src_path)
+        if src_res is None:
+            return None
+        raw = src_res.ics_data.encode("utf-8")
+        if self._max_resource_size is not None and len(raw) > self._max_resource_size:
+            raise DavHttpError.from_dav_error(CALDAV, CalDavError.MAX_RESOURCE_SIZE)
+        return raw
+
     async def _check_resource_copymove(
         self,
         src_path: ResourcePath,
         dst_path: ResourcePath,
+        src_meta: ResourceMeta,
         dst_meta: ResourceMeta | CollectionMeta | None,
         *,
         is_move: bool,
     ) -> None:
         if isinstance(dst_meta, CollectionMeta):
             raise DavHttpError(
-                403, "Forbidden: Cannot overwrite collection with calendar resource"
+                403, "Forbidden: Cannot overwrite collection with resource"
             )
-        if (
-            await self._store.get_collection_kind(dst_path.collection_path)
-            != CollectionKind.CALENDAR
-        ):
+        dst_kind = await self._store.get_collection_kind(dst_path.collection_path)
+        if dst_kind == CollectionKind.COLLECTION:
+            return
+        if dst_kind != CollectionKind.CALENDAR:
             raise DavHttpError(
                 403, "Forbidden: Destination is not a calendar collection"
             )
-        src_res = await self._store.get_resource(src_path)
-        if src_res is None:
-            return
+        charset = parse_calendar_content_type_value(src_meta.content_type)
+        if charset is None:
+            raise DavHttpError.from_dav_error(
+                CALDAV, CalDavError.SUPPORTED_CALENDAR_DATA
+            )
         if (
             self._max_resource_size is not None
-            and len(src_res.ics_data.encode("utf-8")) > self._max_resource_size
+            and src_meta.content_length > self._max_resource_size
         ):
             raise DavHttpError.from_dav_error(CALDAV, CalDavError.MAX_RESOURCE_SIZE)
-        validation = validate_calendar_object(src_res.ics_data)
-        if (
-            validation.error_condition is not None
-            or validation.component_type is None
-            or validation.uid is None
-        ):
-            raise DavHttpError.from_dav_error(
-                CALDAV, validation.error_condition or CalDavError.VALID_CALENDAR_DATA
-            )
-        allowed = await self._get_supported_components(dst_path.collection_path)
-        if validation.component_type not in allowed:
-            raise DavHttpError.from_dav_error(
-                CALDAV, CalDavError.SUPPORTED_CALENDAR_COMPONENT
-            )
+        raw = await self._read_calendar_source_bytes(src_path)
+        if raw is None:
+            return
+        uid = await self._validate_calendar_bytes(dst_path, raw, charset)
         exclude = (
             src_path
             if (is_move and src_path.collection_path == dst_path.collection_path)
@@ -341,7 +381,7 @@ class CalDavPolicy(WebDavPolicy):
         )
         await self._check_uid_conflict(
             dst_path,
-            validation.uid,
+            uid,
             existing_target_present=(dst_meta is not None),
             exclude_path=exclude,
         )
@@ -370,8 +410,9 @@ class CalDavPolicy(WebDavPolicy):
         else:
             assert isinstance(src_path, ResourcePath)
             assert isinstance(dst_path, ResourcePath)
+            assert isinstance(src_meta, ResourceMeta)
             await self._check_resource_copymove(
-                src_path, dst_path, dst_meta, is_move=False
+                src_path, dst_path, src_meta, dst_meta, is_move=False
             )
 
     async def check_move(
@@ -397,8 +438,9 @@ class CalDavPolicy(WebDavPolicy):
         else:
             assert isinstance(src_path, ResourcePath)
             assert isinstance(dst_path, ResourcePath)
+            assert isinstance(src_meta, ResourceMeta)
             await self._check_resource_copymove(
-                src_path, dst_path, dst_meta, is_move=True
+                src_path, dst_path, src_meta, dst_meta, is_move=True
             )
 
     async def check_lock_unmapped(

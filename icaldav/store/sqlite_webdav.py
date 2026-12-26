@@ -17,14 +17,16 @@ from icaldav.protocol import (
     ICalComponent,
     ICalProp,
 )
-from icaldav.store.sqlite_base import parse_sqlite_timestamp
+from icaldav.store.sqlite_base import (
+    get_collection_kind_in_tx,
+    parse_sqlite_timestamp,
+)
 from icaldav.store.sqlite_sync import (
     advance_counter,
     fetch_sync_page,
     prune_collection_tombstones,
     resolve_sync_sequence,
 )
-from icaldav.store.sqlite_transfers import get_collection_kind_in_tx
 from icaldav.store.types import CalDavCollectionMeta, CollectionKind
 from icaldav.webdav.store.sqlite_base import DESCENDANT_OR_SELF_SQL
 from icaldav.webdav.store.types import (
@@ -217,12 +219,13 @@ async def validate_write_target_in_tx(
     return coll_kind
 
 
-async def stage_utf8_stream(
+async def stage_stream(
     stream: AsyncIterator[bytes],
     *,
     expected_length: int | None,
-) -> tuple[str, str]:
-    """Read `stream` checking exact length, returning `(utf8_text, quoted_etag)`."""
+    validate_utf8: bool,
+) -> tuple[bytes, str | None, str]:
+    """Read `stream` checking length (and optional UTF-8), returning `(body, decoded_text, quoted_etag)`."""
     if expected_length is not None and expected_length < 0:
         raise ValueError(
             f"expected_length must be non-negative or None, got {expected_length}"
@@ -242,11 +245,14 @@ async def stage_utf8_stream(
         raise ValueError(
             f"Upload length mismatch: received {total} bytes, expected {expected_length}"
         )
-    try:
-        text = buf.decode("utf-8")
-    except UnicodeDecodeError as err:
-        raise ValueError("Resource body must be valid UTF-8") from err
-    return text, f'"{hasher.hexdigest()[:32]}"'
+    raw = bytes(buf)
+    decoded_text: str | None = None
+    if validate_utf8:
+        try:
+            decoded_text = raw.decode("utf-8")
+        except UnicodeDecodeError as err:
+            raise ValueError("Resource body must be valid UTF-8") from err
+    return raw, decoded_text, f'"{hasher.hexdigest()[:32]}"'
 
 
 async def get_sync_changes_in_tx(
@@ -376,17 +382,22 @@ async def read_byte_slice_in_tx(
     start: int,
     end: int | None,
 ) -> bytes:
-    """Read the UTF-8 byte slice `[start, end)` for `res_str`, validating target kind."""
+    """Read the byte slice `[start, end)` for `res_str`, validating target kind."""
     if res_str == "/" or await get_collection_kind_in_tx(conn, res_str) is not None:
         raise IsADirectoryError(f"Path is a collection: {res_str}")
     async with conn.execute(
-        "SELECT ics_data FROM resources WHERE path = ?",
+        "SELECT body, ics_data FROM resources WHERE path = ?",
         (res_str,),
     ) as cursor:
         row = await cursor.fetchone()
     if row is None:
         raise FileNotFoundError(f"Resource not found: {res_str}")
-    payload = str(row["ics_data"]).encode("utf-8")
+    raw_body = row["body"]
+    payload = (
+        bytes(raw_body)
+        if raw_body is not None
+        else str(row["ics_data"]).encode("utf-8")
+    )
     slice_end = len(payload) if end is None else min(end, len(payload))
     return payload[start:slice_end] if start < slice_end else b""
 
