@@ -67,7 +67,7 @@ from icaldav.engine.models import ReportResource
 from icaldav.store.cache import SyncCache
 from icaldav.store.types import CalendarResource
 from icaldav.webdav.protocol import DavProp
-from icaldav.webdav.store.types import CollectionPath, ResourcePath
+from icaldav.webdav.store.types import CollectionPath, ResourcePath, normalize_path
 from icaldav.webdav.xml.error import DAV_SUPPORTED_REPORT, DAV_VALID_SYNC_TOKEN
 from icaldav.xml.propfind import PropfindItem
 from icaldav.xml.report import SyncCollectionPage
@@ -320,7 +320,7 @@ class CalDavSyncManager:
     async def _load_local_etags(self) -> dict[str, str]:
         """Load cached ETags keyed by canonical resource path."""
         local_etags = await self.store.get_etags(self.collection_path)
-        return {ResourcePath.parse(k).canonical: v for k, v in local_etags.items()}
+        return {normalize_path(k): v for k, v in local_etags.items()}
 
     def _update_failed_etags(
         self,

@@ -8,6 +8,7 @@ from icaldav.webdav.store.types import (
     PropertyTag,
     ResourcePath,
     SyncToken,
+    normalize_path,
 )
 from icaldav.webdav.xml.namespaces import DAV, DavProp
 from icaldav.webdav.xml.propfind import Propstat
@@ -172,3 +173,22 @@ def test_sync_token_collection_scoping() -> None:
         f"data:,{scope}:1\u0662",
     ):
         assert SyncToken.parse_for_collection(bad, "/work/") is None
+
+
+def test_normalize_path_preserves_trailing_whitespace() -> None:
+    """normalize_path canonicalizes str and typed paths identically without stripping whitespace."""
+    assert normalize_path("/cal/public.ics ") == "/cal/public.ics "
+    assert normalize_path(ResourcePath(path="/cal/public.ics ")) == "/cal/public.ics "
+    assert normalize_path("/cal/ ") == "/cal/ "
+    assert normalize_path(ResourcePath(path="/cal/ ")) == "/cal/ "
+    assert normalize_path("/cal/") == "/cal"
+    assert normalize_path("/") == "/"
+
+
+def test_sync_token_does_not_double_decode_percent_paths() -> None:
+    """SyncToken scoping treats literal percent sequences distinctly from decoded slashes."""
+    tok_encoded = SyncToken.for_collection("/foo%2Fbar", 1)
+    tok_plain = SyncToken.for_collection("/foo/bar", 1)
+    assert tok_encoded.uri != tok_plain.uri
+    assert SyncToken.parse_for_collection(tok_encoded.uri, "/foo%2Fbar") == 1
+    assert SyncToken.parse_for_collection(tok_encoded.uri, "/foo/bar") is None
