@@ -1,25 +1,91 @@
-"""Tests for icaldav package and README Quickstart imports."""
+"""Tests for icaldav package and curated subpackage exports."""
 
+import importlib
 from datetime import UTC, datetime, timedelta
 
+import pytest
+
 import icaldav
+from icaldav.client import CalDavClient, CalDavSyncManager
 from icaldav.client.auth import BasicAuth
-from icaldav.client.client import CalDavClient
-from icaldav.client.sync import CalDavSyncManager
-from icaldav.server.router import create_app
-from icaldav.store.cache import SQLiteSyncCache
-from icaldav.store.sqlite import SQLiteStore
+from icaldav.server import HttpAuthConfig, create_app
+from icaldav.server.auth import dict_basic_verifier
+from icaldav.store import SQLiteStore, SQLiteSyncCache
 from icaldav.store.types import CalendarResource
 from icaldav.webdav.store.types import CollectionPath, ResourcePath
 
 
 def test_import() -> None:
-    """Test package import."""
+    """Test package import keeps the top-level namespace minimal."""
     assert icaldav is not None
+    assert not hasattr(icaldav, "__all__")
 
 
-async def test_readme_quickstart_smoke() -> None:
-    """Verify the canonical imports and runtime APIs shown in README.md."""
+@pytest.mark.parametrize(
+    ("package_name", "expected_sources", "expected_submodules"),
+    [
+        pytest.param(
+            "icaldav.client",
+            {
+                "icaldav.client.client": ("CalDavClient",),
+                "icaldav.client.discovery": ("CalendarInfo",),
+                "icaldav.client.sync": ("CalDavSyncManager", "SyncResult"),
+            },
+            ("auth", "exceptions", "srv", "sync"),
+            id="client",
+        ),
+        pytest.param(
+            "icaldav.server",
+            {
+                "icaldav.server.auth": ("HttpAuthConfig",),
+                "icaldav.server.router": ("CalDavRouter", "create_app"),
+            },
+            ("auth", "policy"),
+            id="server",
+        ),
+        pytest.param(
+            "icaldav.store",
+            {
+                "icaldav.store.cache": (
+                    "MemorySyncCache",
+                    "SQLiteSyncCache",
+                    "SyncCache",
+                ),
+                "icaldav.store.memory": ("MemoryStore",),
+                "icaldav.store.sqlite": ("SQLiteStore",),
+                "icaldav.store.types": ("CalendarStore",),
+            },
+            ("principal", "sqlite_principal", "types"),
+            id="store",
+        ),
+    ],
+)
+def test_subpackage_public_exports(
+    package_name: str,
+    expected_sources: dict[str, tuple[str, ...]],
+    expected_submodules: tuple[str, ...],
+) -> None:
+    """Each curated subpackage exports its exact sorted __all__ symbols and public submodules."""
+    package = importlib.import_module(package_name)
+    expected_all = sorted(
+        [
+            *(name for names in expected_sources.values() for name in names),
+            *expected_submodules,
+        ]
+    )
+    assert list(package.__all__) == expected_all
+    for source_name, symbols in expected_sources.items():
+        source = importlib.import_module(source_name)
+        for name in symbols:
+            assert getattr(package, name) is getattr(source, name)
+    for submod in expected_submodules:
+        assert getattr(package, submod) is importlib.import_module(
+            f"{package_name}.{submod}"
+        )
+
+
+async def test_curated_quickstart_smoke() -> None:
+    """Verify the curated subpackage imports and runtime APIs (README updates in #376)."""
     now = datetime.now(tz=UTC)
     start_str = now.strftime("%Y%m%dT%H%M%SZ")
     end_str = (now + timedelta(hours=1)).strftime("%Y%m%dT%H%M%SZ")
@@ -55,6 +121,8 @@ async def test_readme_quickstart_smoke() -> None:
             assert today_events[0].summary == "Smoke Test Event"
             assert today_events[0].start is not None
 
+        auth = HttpAuthConfig(basic_verifier=dict_basic_verifier({"user": "password"}))
+        assert auth.realm == "CalDAV"
         app = create_app(server_store, default_user="user")
         assert app is not None
     finally:

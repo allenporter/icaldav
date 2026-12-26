@@ -15,7 +15,7 @@ Apply these invariants whenever authoring or modifying modules under `icaldav/`.
 - **Keep HTTP, XML, and server code out of storage**: Modules under `icaldav/store/` MUST NOT import `aiohttp`, `xml`, `icaldav.xml`, or `icaldav.server`.
 - **Keep `icaldav/xml/` focused on wire codecs**: Avoid embedding client-side URL/origin or sync policy inside `icaldav/xml/`; reuse shared URL/origin helpers rather than duplicating validation across layers.
 - **Prevent monolith accretion and handler duplication**: Keep handlers thin adapters (like `PropfindHandler`). When adding a new method, report, or evaluator to a module already over ~600 lines—or when a flow mirrors an existing handler branch—extract a cohesive helper or submodule rather than duplicating routing trees or appending to a monolith.
-- **Keep `icaldav/__init__.py` minimal**: Prefer canonical submodule imports over top-level re-export sprawl.
+- **Keep `__init__.py` minimal and explicit with `__all__`**: Keep `icaldav/__init__.py` minimal, keep layer packages (`client`, `server`, `store`) to a tight facade of primary entry points plus public submodules (omitting internal implementation modules so `pdoc` documents only the public surface, and never re-exporting full exception hierarchies or auth catalogs up into a parent layer), and use explicit `__all__` on public modules and cohesive leaf packages (`auth`, `exceptions`) to separate public API from private helpers.
 - **Return one cohesive type**: Raise `DavHttpError` on HTTP/WebDAV error paths rather than returning `Result | web.Response` unions or smuggling error state through sentinel fields.
 
 ## 2. Fail-Closed Auth & ACL Evaluation (RFC 3744)

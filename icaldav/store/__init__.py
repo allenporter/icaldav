@@ -1,19 +1,19 @@
-"""Store subpackage for local persistence and principal abstractions."""
+"""Server calendar stores and client sync caches."""
 
-from icaldav.store import (
-    cache,
-    memory,
-    principal,
-    sqlite,
-    sqlite_principal,
-    types,
-)
+from icaldav.store import principal, sqlite_principal, types
+from icaldav.store.cache import MemorySyncCache, SQLiteSyncCache, SyncCache
+from icaldav.store.memory import MemoryStore
+from icaldav.store.sqlite import SQLiteStore
+from icaldav.store.types import CalendarStore
 
 __all__ = [
-    "cache",
-    "memory",
+    "CalendarStore",
+    "MemoryStore",
+    "MemorySyncCache",
+    "SQLiteStore",
+    "SQLiteSyncCache",
+    "SyncCache",
     "principal",
-    "sqlite",
     "sqlite_principal",
     "types",
 ]
