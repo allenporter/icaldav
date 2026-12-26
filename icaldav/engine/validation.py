@@ -74,8 +74,8 @@ class CalendarValidationResult:
 
 def _parse_single_vcalendar(ics_data: str) -> ParsedComponent | None:
     """Parse `ics_data` and return the single root VCALENDAR component, or None."""
-    # TODO(allenporter/ical#993): Replace with strict IcsCalendarStream parsing once
-    # ical preserves unknown components and rejects empty / non-VCALENDAR roots.
+    # TODO(allenporter/ical#1055): Replace with strict IcsCalendarStream parsing once
+    # ical validates VERSION and allows RFC 5545 X-* subcomponents under strict=True.
     if not ics_data or not ics_data.strip():
         return None
     try:
@@ -89,8 +89,8 @@ def _parse_single_vcalendar(ics_data: str) -> ParsedComponent | None:
 
 def _extract_raw_uids(vcal: ParsedComponent) -> tuple[set[str], list[str | None]]:
     """Inspect raw parsed child components without synthesizing default UIDs."""
-    # TODO(allenporter/ical#995): Drop raw UID inspection once ical supports opt-in
-    # strict UID parsing (disabling automatic UUID synthesis).
+    # Inspect raw UID properties so missing UID maps to valid-calendar-object-resource
+    # (RFC 4791 §4.1) instead of valid-calendar-data, and extract_calendar_uid stays lightweight.
     comp_types: set[str] = set()
     uids: list[str | None] = []
     for comp in vcal.components:
@@ -109,8 +109,8 @@ def _extract_raw_uids(vcal: ParsedComponent) -> tuple[set[str], list[str | None]
 
 def _validate_version(vcal: ParsedComponent) -> CalDavError | None:
     """Return a CALDAV error condition if VCALENDAR lacks a single VERSION:2.0."""
-    # Check raw properties because ical silently defaults missing VERSION to "2.0"
-    # and accepts non-2.0 values such as "1.0" or "3.0".
+    # TODO(allenporter/ical#1055): Drop raw VERSION check once ical enforces explicit
+    # VERSION:2.0 under strict=True instead of defaulting missing or accepting 1.0/3.0.
     versions = [p.value for p in vcal.properties if p.name.upper() == ICalProp.VERSION]
     if len(versions) != 1 or not versions[0] or not versions[0].strip():
         return CalDavError.VALID_CALENDAR_DATA
@@ -153,10 +153,11 @@ def _validate_timezones(
     vcal: ParsedComponent, vcal_dict: dict[str, Any]
 ) -> CalDavError | None:
     """Validate top-level VTIMEZONEs and verify every TZID parameter matches one."""
-    # Validate top-level VTIMEZONEs BEFORE Calendar.model_validate so unescaped
-    # TZIDs (e.g. TZID:A\,B -> 'A,B') match and unknown TZIDs report
-    # valid-calendar-object-resource instead of failing zoneinfo lookup as
-    # valid-calendar-data (tradeoff: missing VTIMEZONE takes precedence over
+    # TODO(allenporter/ical#1055): Replace raw TZID scan once ical exposes a
+    # VTIMEZONE-per-TZID check on Calendar. Validate top-level VTIMEZONEs BEFORE
+    # Calendar.model_validate so unescaped TZIDs (e.g. TZID:A\,B -> 'A,B') match and
+    # unknown TZIDs report valid-calendar-object-resource instead of failing zoneinfo
+    # lookup as valid-calendar-data (tradeoff: missing VTIMEZONE takes precedence over
     # malformed sibling components).
     defined_tzids: set[str] = set()
     for raw_tz in vcal_dict.get(ICalComponent.VTIMEZONE.lower(), ()):

@@ -39,9 +39,7 @@ from icaldav.engine.time_range import (
     MIN_DT,
     ExpansionLimitError,
     TimeRange,
-    needs_snapshot,
     parse_time_range,
-    snapshot_component,
     to_micros,
 )
 
@@ -333,7 +331,8 @@ def _this_and_future_impacts(
         _effective_duration(override, default_tz)
         - _min_base_duration(master, default_tz),
     )
-    # Pad past ical's elapsed-duration timeline when nominal/exact DURATION can diverge across DST.
+    # TODO(allenporter/ical#1051): Drop timeline duration padding once ical handles
+    # nominal vs exact DURATION across DST.
     needs_pad = _item_needs_duration_pad(
         master, master_raw_dur, default_tz
     ) or _item_needs_duration_pad(override, override_raw_dur, default_tz)
@@ -445,9 +444,8 @@ def apply_limit_recurrence_set(
     start_dt, end_dt = parse_time_range(
         time_range, require_both=True, max_span=MAX_EXPANSION_RANGE
     )
-    source = snapshot_component(root_comp) if needs_snapshot(root_comp) else root_comp
     try:
-        calendar = Calendar.model_validate(source.as_dict())
+        calendar = Calendar.model_validate(root_comp.as_dict())
     except (CalendarError, ValueError):
         return root_comp
 

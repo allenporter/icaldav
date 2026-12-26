@@ -545,6 +545,8 @@ class CalDavSyncManager:
             An ical.calendar.Calendar containing all parsed events, tasks, and journals.
         """
         merged_cal = Calendar()
+        # TODO(allenporter/ical#1057): Undated VEVENTs remain on events and can raise
+        # AttributeError on timeline iteration until ical.timeline skips them.
         resources = await self.store.get_resources(self.collection_path)
         for res in resources:
             if not res.ics_data:

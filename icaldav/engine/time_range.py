@@ -12,11 +12,7 @@ from ical.event import Event
 from ical.exceptions import CalendarError
 from ical.freebusy import FreeBusy
 from ical.journal import Journal
-
-# TODO(allenporter/ical#994): Remove low-level ParsedComponent/ParsedProperty
-# imports once ical supports opt-in raw property parameter retention on ComponentModel.
 from ical.parsing.component import ParsedComponent
-from ical.parsing.property import ParsedProperty, ParsedPropertyParameter
 from ical.timezone import IcsTimezoneInfo, Timezone
 from ical.todo import Todo
 from ical.types.period import Period
@@ -153,34 +149,6 @@ def parse_time_range(
     return start_dt, end_dt
 
 
-def needs_snapshot(root_comp: ParsedComponent) -> bool:
-    """Return True if `root_comp` contains VTIMEZONE or X-WR-TIMEZONE that ical mutates in place."""
-    return any(p.name.upper() == "X-WR-TIMEZONE" for p in root_comp.properties) or any(
-        c.name.upper() == "VTIMEZONE" for c in root_comp.components
-    )
-
-
-def snapshot_component(comp: ParsedComponent) -> ParsedComponent:
-    """Clone a ParsedComponent's property parameter lists to isolate it from Calendar mutation."""
-    return ParsedComponent(
-        name=comp.name,
-        properties=[
-            ParsedProperty(
-                name=prop.name,
-                value=prop.value,
-                params=[
-                    ParsedPropertyParameter(name=param.name, values=list(param.values))
-                    for param in prop.params
-                ]
-                if prop.params is not None
-                else None,
-            )
-            for prop in comp.properties
-        ],
-        components=[snapshot_component(sub) for sub in comp.components],
-    )
-
-
 def resolve_vtimezones(vcal: ParsedComponent) -> dict[str, tzinfo]:
     """Build a TZID-to-IcsTimezoneInfo map from embedded VTIMEZONE components."""
     tzinfos: dict[str, tzinfo] = {}
@@ -195,6 +163,8 @@ def resolve_vtimezones(vcal: ParsedComponent) -> dict[str, tzinfo]:
     return tzinfos
 
 
+# TODO(allenporter/ical#1057): Drop custom VJOURNAL overlap once ical.Journal.computed_duration
+# returns 0s instead of 1h for DATE-TIME journals.
 def journal_overlaps(
     journal: Journal,
     start_dt: datetime,
@@ -290,7 +260,8 @@ def _expand_recurring_todo_overlaps(
     raw_duration: ParsedDuration | None,
 ) -> bool:
     """Expand a recurring VTODO master (plus any RECURRENCE-ID overrides) and check overlap."""
-    # ical's overlapping() is strictly half-open; ±1s captures VTODO row 1-2 boundary equality.
+    # TODO(allenporter/ical#1051, #1057): Drop window padding once ical handles
+    # nominal/exact DURATION across DST and inclusive VTODO boundary overlap.
     pad = (
         DURATION_WINDOW_PAD
         if raw_duration is not None
@@ -364,7 +335,8 @@ def _matches_vtodo_time_range(
     recurring_uids = {t.uid for t in todos if _todo_is_recurring(t) and t.uid}
     grouped: dict[str, list[Todo]] = {}
     for todo in todos:
-        # Evaluate undated VTODOs directly so ical's timespan_of() never substitutes today's date.
+        # TODO(allenporter/ical#1057): Evaluate undated VTODOs directly until
+        # ical.Todo.timespan_of stops substituting today's date.
         if todo.dtstart is None:
             if todo_overlaps(todo, start_dt, end_dt, default_tz):
                 return True

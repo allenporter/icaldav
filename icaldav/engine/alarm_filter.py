@@ -151,6 +151,8 @@ def _recurring_alarm_overlaps[ItemT: (Event, Todo)](
     if window is None:
         return False
     search_start, search_end = window
+    # TODO(allenporter/ical#1051): Drop duration window padding once ical handles
+    # nominal vs exact DURATION across DST.
     if (
         alarm.trigger_related == Related.END
         and raw_duration is not None
