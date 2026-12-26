@@ -63,7 +63,8 @@ than duplicating their rules here.
 
 Invoke a fresh read-only `research` subagent (no authoring bias) against the
 diff — passing `git diff --stat` and the changed file list in the prompt so
-it skips scope-discovery turns — to check:
+it skips scope-discovery turns (and using a lighter model tier such as `flash`
+for mechanical or second-pass re-audits) — to check:
 
 1. **CalDAV/WebDAV RFC & spec correctness**: verify verbatim normative
    `MUST`/`SHOULD`/`MAY` wording in `docs/rfcs/rfc*.txt` (RFC 4791, 4918,
