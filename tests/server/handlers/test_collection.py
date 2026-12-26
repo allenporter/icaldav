@@ -441,6 +441,7 @@ async def test_mkcol_mapped_targets_return_405_with_allow(
     [
         ("/missing/child", 409),
         ("/a/b/c/d/", 409),
+        ("/plain/missing/nested/", 409),
         ("/principals/nobody/sub", 409),
         ("/cal/sub", 403),
         ("/cal/ev.ics/sub", 403),
@@ -468,6 +469,7 @@ async def test_mkcol_missing_ancestors_and_disallowed_locations(
     assert resp.headers.get("Cache-Control") == "no-store"
     assert await store.collection_exists("/missing") is False
     assert await store.collection_exists("/a") is False
+    assert await store.collection_exists("/plain/missing") is False
 
 
 @pytest.mark.parametrize(
@@ -486,6 +488,10 @@ async def test_mkcol_missing_ancestors_and_disallowed_locations(
         "/cal%23frag",
         "/cal%3Ffoo",
         "/a%20",
+        "/files/a%20",
+        "/files/x%23y",
+        "/files/x%3Fy",
+        "/files/a%2520b",
         "/%20",
         "/a%2520b",
         "/foo%80",
@@ -1403,27 +1409,68 @@ async def test_collection_copy_raw_path_rejects_encoded_question_mark(
     assert b"cache-control: no-store" in raw_resp.lower()
 
 
+@pytest.mark.parametrize("backend", ["memory", "sqlite"])
 async def test_mkcol_and_mkcalendar_nested_under_ordinary_collections(
-    client: ServerTestClient,
+    tmp_path: Path,
+    backend: str,
 ) -> None:
     """Ordinary collections allow nested MKCOL/MKCALENDAR; calendar ancestors reject nesting at any depth."""
-    assert (await client.request("MKCOL", "/calendars/")).status == 201
-    assert (await client.request("MKCOL", "/calendars/alice/")).status == 201
-    assert (await client.request("MKCALENDAR", "/calendars/alice/work/")).status == 201
-    assert (await client.request("MKCOL", "/ord/")).status == 201
-    assert (await client.request("MKCALENDAR", "/ord/cal/")).status == 201
-
-    assert (await client.request("MKCOL", "/ord/cal/sub/")).status == 403
-    mkcal_under_cal = await client.request("MKCALENDAR", "/ord/cal/sub/")
-    assert mkcal_under_cal.status == 403
-    assert (
-        ET.fromstring(await mkcal_under_cal.read()).find(
-            qname(CALDAV, "calendar-collection-location-ok")
-        )
-        is not None
+    store: SQLiteStore = (
+        MemoryStore() if backend == "memory" else SQLiteStore(tmp_path / "nested.db")
     )
-    assert (await client.request("MKCOL", "/ord/cal/sub/nested/")).status == 409
-    assert (await client.request("MKCALENDAR", "/ord/cal/sub/nested/")).status == 403
+    app = create_app(store, default_user="user")
+    try:
+        async with TestClient(TestServer(app)) as client:
+            for path in ("/files/", "/files/sub/", "/files/sub/nested/"):
+                resp = await client.request("MKCOL", path)
+                assert resp.status == 201
+                assert resp.headers.get("Cache-Control") == "no-store"
+
+            pf = await client.request(
+                "PROPFIND",
+                "/files/sub/nested/",
+                headers={"Depth": "0", "Content-Type": "application/xml"},
+                data=(
+                    b'<D:propfind xmlns:D="DAV:">'
+                    b"<D:prop><D:resourcetype/></D:prop></D:propfind>"
+                ),
+            )
+            assert pf.status == 207
+            rt = ET.fromstring(await pf.read()).find(f".//{qname(DAV, 'resourcetype')}")
+            assert rt is not None
+            assert rt.find(qname(DAV, "collection")) is not None
+            assert rt.find(qname(CALDAV, "calendar")) is None
+
+            dup = await client.request("MKCOL", "/files/sub/nested/")
+            assert dup.status == 405
+            assert dup.headers.get("Cache-Control") == "no-store"
+            allow = {
+                m.strip() for m in dup.headers.get("Allow", "").split(",") if m.strip()
+            }
+            assert allow
+            assert not allow & {"MKCOL", "MKCALENDAR", "GET", "HEAD", "PUT"}
+
+            assert (await client.request("MKCALENDAR", "/files/sub/cal/")).status == 201
+
+            mkcol_under_cal = await client.request("MKCOL", "/files/sub/cal/sub/")
+            assert mkcol_under_cal.status == 403
+            assert mkcol_under_cal.headers.get("Cache-Control") == "no-store"
+            mkcal_under_cal = await client.request("MKCALENDAR", "/files/sub/cal/sub/")
+            assert mkcal_under_cal.status == 403
+            assert (
+                ET.fromstring(await mkcal_under_cal.read()).find(
+                    qname(CALDAV, "calendar-collection-location-ok")
+                )
+                is not None
+            )
+            assert (
+                await client.request("MKCOL", "/files/sub/cal/sub/nested/")
+            ).status == 409
+            assert (
+                await client.request("MKCALENDAR", "/files/sub/cal/sub/nested/")
+            ).status == 403
+    finally:
+        await store.close()
 
 
 async def test_delegated_bind_and_unbind_on_nested_calendar_homes() -> None:

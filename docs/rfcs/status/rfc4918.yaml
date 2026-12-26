@@ -155,7 +155,7 @@ sections:
         maturity: "production_grade"
         invariants: ["I-MKCOL-001", "I-MKCOL-002"]
         diff_pbt_not_applicable: "Single-step collection creation status rules; deterministic compliance matrix suffices."
-        details: "MKCOL creates ordinary DAV:collection resources with 201 Created, rejects mapped URLs with 405, missing ancestors with 409, unsupported bodies with 415, nested collections with 403, enforces DAV:bind on the parent collection, validates raw path segments, and sends Cache-Control: no-store; verified by unit, store, ACL, and compliance tests."
+        details: "MKCOL creates ordinary DAV:collection resources with 201 Created (including nested ordinary collections under existing ordinary collections), rejects mapped URLs with 405, missing ancestors with 409 (without auto-creating them), unsupported bodies with 415, collections nested under existing calendar collections (or ordinary sub-collections of calendars) with 403, enforces DAV:bind on the parent collection, validates raw path segments (including trailing-slashless nested MKCOL), and sends Cache-Control: no-store; verified by unit, store, ACL, and compliance tests."
 
   - id: "9.4"
     title: "GET and HEAD Methods"

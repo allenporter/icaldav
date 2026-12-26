@@ -40,7 +40,7 @@
       "quote": "409 (Conflict) - A collection cannot be made at the Request-URI until one or more intermediate collections have been created.  The server MUST NOT create those intermediate collections automatically."
     }
   ],
-  "statement": "MKCOL MUST return 409 Conflict when intermediate ancestors do not exist (without auto-creating them), MUST follow MkcolNestedCollectionMode for nested collections and MkcolNonEmptyBodyMode for unsupported request bodies, and MUST mark all responses non-cacheable.",
+  "statement": "MKCOL MUST return 409 Conflict when intermediate ancestors do not exist (without auto-creating them), MUST follow NestedCollectionMode (calendar parent), OrdinaryNestedCollectionMode (ordinary parent), and MkcolBodyMode (unsupported request bodies), and MUST mark all responses non-cacheable.",
   "rationale": "Strict ancestor and body validation prevents accidental hierarchy creation or silently ignoring unsupported MKCOL payloads.",
   "check": "mkcol_ancestors_and_body_validation",
   "positive_examples": [
@@ -88,6 +88,41 @@
       },
       "after": {
         "exists": true
+      }
+    },
+    {
+      "name": "nested-ordinary-allow-201",
+      "policy_modes": {
+        "ordinary_nested_collection_mode": "ALLOW_201"
+      },
+      "operation": {
+        "kind": "nested_ordinary_collection"
+      },
+      "response": {
+        "status": 201,
+        "cache_control": "no-store"
+      },
+      "after": {
+        "exists": true,
+        "resourcetype": [
+          "{DAV:}collection"
+        ]
+      }
+    },
+    {
+      "name": "nested-ordinary-may-disallow-403",
+      "policy_modes": {
+        "ordinary_nested_collection_mode": "MAY_DISALLOW_403"
+      },
+      "operation": {
+        "kind": "nested_ordinary_collection"
+      },
+      "response": {
+        "status": 403,
+        "cache_control": "no-store"
+      },
+      "after": {
+        "exists": false
       }
     },
     {
@@ -162,6 +197,94 @@
       },
       "response": {
         "status": 201,
+        "cache_control": "no-store"
+      },
+      "after": {
+        "exists": true
+      }
+    },
+    {
+      "name": "nested-ordinary-returns-403-under-allow-policy",
+      "policy_modes": {
+        "ordinary_nested_collection_mode": "ALLOW_201"
+      },
+      "operation": {
+        "kind": "nested_ordinary_collection"
+      },
+      "response": {
+        "status": 403,
+        "cache_control": "no-store"
+      },
+      "after": {
+        "exists": false
+      }
+    },
+    {
+      "name": "nested-ordinary-201-not-mapped",
+      "policy_modes": {
+        "ordinary_nested_collection_mode": "ALLOW_201"
+      },
+      "operation": {
+        "kind": "nested_ordinary_collection"
+      },
+      "response": {
+        "status": 201,
+        "cache_control": "no-store"
+      },
+      "after": {
+        "exists": false,
+        "resourcetype": [
+          "{DAV:}collection"
+        ]
+      }
+    },
+    {
+      "name": "nested-ordinary-201-missing-collection-resourcetype",
+      "policy_modes": {
+        "ordinary_nested_collection_mode": "ALLOW_201"
+      },
+      "operation": {
+        "kind": "nested_ordinary_collection"
+      },
+      "response": {
+        "status": 201,
+        "cache_control": "no-store"
+      },
+      "after": {
+        "exists": true,
+        "resourcetype": []
+      }
+    },
+    {
+      "name": "nested-ordinary-201-reports-calendar-resourcetype",
+      "policy_modes": {
+        "ordinary_nested_collection_mode": "ALLOW_201"
+      },
+      "operation": {
+        "kind": "nested_ordinary_collection"
+      },
+      "response": {
+        "status": 201,
+        "cache_control": "no-store"
+      },
+      "after": {
+        "exists": true,
+        "resourcetype": [
+          "{DAV:}collection",
+          "{urn:ietf:params:xml:ns:caldav}calendar"
+        ]
+      }
+    },
+    {
+      "name": "nested-ordinary-403-creates-collection",
+      "policy_modes": {
+        "ordinary_nested_collection_mode": "MAY_DISALLOW_403"
+      },
+      "operation": {
+        "kind": "nested_ordinary_collection"
+      },
+      "response": {
+        "status": 403,
         "cache_control": "no-store"
       },
       "after": {
