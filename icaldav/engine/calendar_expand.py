@@ -17,20 +17,27 @@ from ical.timeline import generic_timeline
 from ical.todo import Todo
 from ical.types.recur import RecurrenceId
 
+from icaldav.engine.duration import (
+    DURATION_WINDOW_PAD,
+    ParsedDuration,
+    extract_component_duration,
+    needs_duration_window_pad,
+    pad_time_window,
+)
+from icaldav.engine.recurrence_overlap import (
+    RecurringItem,
+    date_day_bounds_utc,
+    item_overlaps_window,
+    to_utc_clamped,
+)
 from icaldav.engine.time_range import (
-    MAX_DT,
     MAX_EXPANSION_RANGE,
-    MIN_DT,
     ExpansionLimitError,
     TimeRange,
-    journal_overlaps,
     needs_snapshot,
     parse_time_range,
     resolve_vtimezones,
     snapshot_component,
-    to_micros,
-    to_utc,
-    todo_overlaps,
     with_override_exdates,
 )
 from icaldav.protocol import (
@@ -79,7 +86,6 @@ COMP_LIST_ATTRS: dict[str, str] = {
     ICalComponent.VTODO: "todos",
     ICalComponent.VJOURNAL: "journal",
 }
-type RecurringItem = Event | Todo | Journal
 
 
 def _format_utc(dt: datetime) -> str:
@@ -97,87 +103,6 @@ def parse_ical_temporal(raw: str) -> date | datetime | None:
         return date.fromisoformat(text)
     except ValueError:
         return None
-
-
-def to_utc_clamped(val: date | datetime, default_tz: tzinfo) -> datetime:
-    """Convert `val` to UTC, clamping boundary year 0001/9999 overflows."""
-    try:
-        return to_utc(val, default_tz)
-    except OverflowError:
-        return MIN_DT if val.year < 5000 else MAX_DT
-
-
-def _date_day_bounds_utc(d: date, default_tz: tzinfo) -> tuple[datetime, datetime]:
-    local_start = datetime(d.year, d.month, d.day, tzinfo=default_tz)
-    try:
-        start_utc = local_start.astimezone(UTC)
-    except OverflowError:
-        start_utc = MIN_DT
-    try:
-        end_utc = (local_start + timedelta(days=1)).astimezone(UTC)
-    except OverflowError:
-        end_utc = MAX_DT
-    return start_utc, end_utc
-
-
-def event_overlaps_window(
-    event: Event, start_dt: datetime, end_dt: datetime, default_tz: tzinfo
-) -> bool:
-    """Evaluate RFC 4791 §9.9 time-range overlap for a single VEVENT instance."""
-    if event.dtstart is None:
-        return False
-    dtstart_utc = to_utc_clamped(event.dtstart, default_tz)
-    if event.dtend is not None:
-        return (
-            start_dt < to_utc_clamped(event.dtend, default_tz) and end_dt > dtstart_utc
-        )
-    if event.duration is not None and event.duration > timedelta(0):
-        return (
-            to_micros(start_dt - dtstart_utc) < to_micros(event.duration)
-            and end_dt > dtstart_utc
-        )
-    if isinstance(event.dtstart, datetime):
-        return start_dt <= dtstart_utc < end_dt
-    d_start, d_end = _date_day_bounds_utc(event.dtstart, default_tz)
-    return start_dt < d_end and end_dt > d_start
-
-
-def todo_overlaps_safe(
-    todo: Todo, start_dt: datetime, end_dt: datetime, default_tz: tzinfo
-) -> bool:
-    """Evaluate RFC 4791 §9.9 VTODO overlap guarding huge positive durations from overflow."""
-    if todo.dtstart is not None and todo.due is None and todo.duration is not None:
-        dtstart_utc = to_utc_clamped(todo.dtstart, default_tz)
-        dur_us = to_micros(todo.duration)
-        return to_micros(start_dt - dtstart_utc) <= dur_us and (
-            end_dt > dtstart_utc or to_micros(end_dt - dtstart_utc) >= dur_us
-        )
-    try:
-        return todo_overlaps(todo, start_dt, end_dt, default_tz)
-    except OverflowError:
-        return False
-
-
-def item_overlaps_window(
-    item: RecurringItem, start_dt: datetime, end_dt: datetime, default_tz: tzinfo
-) -> bool:
-    """Evaluate RFC 4791 §9.9 time-range overlap for an Event, Todo, or Journal instance."""
-    try:
-        if isinstance(item, Event):
-            return event_overlaps_window(item, start_dt, end_dt, default_tz)
-        if isinstance(item, Todo):
-            return todo_overlaps_safe(item, start_dt, end_dt, default_tz)
-        return journal_overlaps(item, start_dt, end_dt, default_tz)
-    except OverflowError:
-        return False
-
-
-def padded_window(start_dt: datetime, end_dt: datetime) -> tuple[datetime, datetime]:
-    """Return `[start_dt, end_dt]` padded by ±1s (clamped to `[MIN_DT, MAX_DT]`)."""
-    # ical's overlapping() is strictly half-open; ±1s preserves VTODO boundary equality.
-    w_start = start_dt - timedelta(seconds=1) if start_dt > MIN_DT else MIN_DT
-    w_end = end_dt + timedelta(seconds=1) if end_dt < MAX_DT else MAX_DT
-    return w_start, w_end
 
 
 def has_range_this_and_future(raw_comp: ParsedComponent) -> bool:
@@ -307,7 +232,7 @@ def _normalize_expanded_component(
         and item.dtend is None
         and item.duration is None
     ):
-        _, day_end_utc = _date_day_bounds_utc(item.dtstart, default_tz)
+        _, day_end_utc = date_day_bounds_utc(item.dtstart, default_tz)
         props.append(
             ParsedProperty(name=ICalProp.DTEND, value=_format_utc(day_end_utc))
         )
@@ -402,12 +327,30 @@ def _is_excluded_standalone(item: RecurringItem, default_tz: tzinfo) -> bool:
     return any(to_utc_clamped(ex, default_tz) == start_utc for ex in item.exdate)
 
 
+def _group_needs_duration_pad(
+    group: Sequence[tuple[ParsedComponent, RecurringItem]],
+    dur_by_raw_id: dict[int, ParsedDuration | None],
+    default_tz: tzinfo,
+) -> bool:
+    for raw_comp, item in group:
+        if isinstance(item, Journal):
+            continue
+        raw_dur = dur_by_raw_id[id(raw_comp)]
+        if raw_dur is not None and needs_duration_window_pad(
+            [item], raw_dur, default_tz
+        ):
+            return True
+    return False
+
+
 def _expand_dated_items(
     comp_name: str,
     dated_items: Sequence[RecurringItem],
     master_raw: ParsedComponent | None,
     override_by_rid: dict[datetime, ParsedComponent],
     future_overrides: list[tuple[datetime, ParsedComponent]],
+    dur_by_raw_id: dict[int, ParsedDuration | None],
+    needs_pad: bool,
     start_dt: datetime,
     end_dt: datetime,
     vtimezones: dict[str, tzinfo],
@@ -415,19 +358,26 @@ def _expand_dated_items(
     budget: ExpansionBudget,
 ) -> list[ParsedComponent]:
     out: list[ParsedComponent] = []
-    w_start, w_end = padded_window(start_dt, end_dt)
+    # Pad past ical's elapsed-duration timeline whenever nominal/exact DURATION can diverge across DST.
+    # Otherwise ±1s preserves VTODO boundary equality because ical's overlapping() is half-open.
+    w_start, w_end = pad_time_window(
+        start_dt,
+        end_dt,
+        DURATION_WINDOW_PAD if needs_pad else timedelta(seconds=1),
+    )
     try:
         timeline_iter = iter(
             generic_timeline(list(dated_items), default_tz).overlapping(w_start, w_end)
         )
         for inst in timeline_iter:
             budget.consume()
-            if not item_overlaps_window(inst, start_dt, end_dt, default_tz):
-                continue
-            encoded = inst.__encode_component__(comp_name)
             source = _pick_source_raw(
                 inst, master_raw, override_by_rid, future_overrides, default_tz
             )
+            raw_dur = dur_by_raw_id.get(id(source)) if source is not None else None
+            if not item_overlaps_window(inst, start_dt, end_dt, default_tz, raw_dur):
+                continue
+            encoded = inst.__encode_component__(comp_name)
             if source is not None:
                 _merge_x_metadata(encoded, source)
             out.append(
@@ -469,6 +419,9 @@ def _expand_group(
     default_tz: tzinfo,
     budget: ExpansionBudget,
 ) -> list[ParsedComponent]:
+    dur_by_raw_id = {
+        id(raw_comp): extract_component_duration(raw_comp) for raw_comp, _ in group
+    }
     has_recur = any(
         item.rrule is not None or bool(item.rdate) or item.recurrence_id is not None
         for _, item in group
@@ -478,7 +431,9 @@ def _expand_group(
             _normalize_expanded_component(raw_comp, item, vtimezones, default_tz)
             for raw_comp, item in group
             if not _is_excluded_standalone(item, default_tz)
-            and item_overlaps_window(item, start_dt, end_dt, default_tz)
+            and item_overlaps_window(
+                item, start_dt, end_dt, default_tz, dur_by_raw_id[id(raw_comp)]
+            )
         ]
 
     master_raw, override_by_rid, future_overrides = _index_group_sources(
@@ -489,7 +444,9 @@ def _expand_group(
         for raw_comp, item in group
         if isinstance(item, Todo)
         and item.dtstart is None
-        and item_overlaps_window(item, start_dt, end_dt, default_tz)
+        and item_overlaps_window(
+            item, start_dt, end_dt, default_tz, dur_by_raw_id[id(raw_comp)]
+        )
     ]
     dated_items = _prepare_dated_items(group, default_tz)
     if dated_items:
@@ -500,6 +457,8 @@ def _expand_group(
                 master_raw,
                 override_by_rid,
                 future_overrides,
+                dur_by_raw_id,
+                _group_needs_duration_pad(group, dur_by_raw_id, default_tz),
                 start_dt,
                 end_dt,
                 vtimezones,
