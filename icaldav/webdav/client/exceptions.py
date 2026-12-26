@@ -235,7 +235,7 @@ def _collect_hrefs(details: Sequence[DavErrorCondition]) -> tuple[str, ...]:
 
 
 class WebDavPreconditionError(WebDavError):
-    """Exception raised for WebDAV `<DAV:error>` precondition failures (RFC 4918 §16)."""
+    """Exception raised for HTTP 412 or WebDAV `<DAV:error>` precondition failures (RFC 4918 §16)."""
 
     def __init__(
         self,
@@ -244,8 +244,9 @@ class WebDavPreconditionError(WebDavError):
         conditions: Sequence[PropertyTag] = (),
         *,
         details: Sequence[DavErrorCondition] = (),
+        message: str | None = None,
     ) -> None:
-        """Initialize with target URL, HTTP status code, and parsed error conditions."""
+        """Initialize with target URL, HTTP status code, parsed error conditions, and optional message."""
         self.url = url
         self.status = status
         if details:
@@ -254,10 +255,12 @@ class WebDavPreconditionError(WebDavError):
         else:
             self.conditions = tuple(conditions)
             self.details = tuple(DavErrorCondition(tag=tag) for tag in self.conditions)
-        super().__init__(
-            f"WebDAV precondition failed for {url} (HTTP {status}): "
-            f"{_format_conditions(self.conditions)}"
-        )
+        if message is None:
+            message = (
+                f"WebDAV precondition failed for {url} (HTTP {status}): "
+                f"{_format_conditions(self.conditions)}"
+            )
+        super().__init__(message)
 
     @property
     def hrefs(self) -> tuple[str, ...]:
