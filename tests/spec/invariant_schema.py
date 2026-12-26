@@ -16,6 +16,7 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from .observation_schemas import CHECK_OBSERVATION_SCHEMAS, validate_observation
 from .oracle_policy import policy_from_modes
 from .schema import (
     SPEC_DIR,
@@ -139,6 +140,15 @@ class SpecInvariant(BaseModel):
             )
         for citation in self.citations:
             verify_citation(citation)
+        if self.check in CHECK_OBSERVATION_SCHEMAS:
+            for ex in (*self.positive_examples, *self.negative_examples):
+                validate_observation(
+                    self.check,
+                    before=ex.before,
+                    operation=ex.operation,
+                    response=ex.response,
+                    after=ex.after,
+                )
         return self
 
 

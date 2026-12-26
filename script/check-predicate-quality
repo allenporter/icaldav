@@ -30,7 +30,6 @@ if str(REPO_ROOT) not in sys.path:
 
 from tests.spec.invariant_registry import (  # noqa: E402
     INVARIANT_REGISTRY,
-    evaluate_invariant,
 )
 from tests.spec.invariant_schema import (  # noqa: E402
     InvariantExample,
@@ -139,7 +138,10 @@ def collect_predicate_read_keys(
                 if ex.policy_modes
                 else ICALDAV_SERVER_POLICY
             )
-            evaluate_invariant(inv.check, tracked_ex, policy=pol)
+            # Invoke the predicate directly because Pydantic's TypedDict validator
+            # probes declared fields and would pollute `_TrackingDict.read_keys`.
+            # JSON examples are already schema-validated by `load_all_invariants()`.
+            INVARIANT_REGISTRY[inv.check](tracked_ex, pol)
             for section, td in wrapped.items():
                 if isinstance(td, _TrackingDict):
                     read_keys.setdefault((inv.check, section), set()).update(

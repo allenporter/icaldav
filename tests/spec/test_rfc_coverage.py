@@ -811,8 +811,8 @@ def test_record_live_op_kinds_ignores_calls_outside_context() -> None:
         "mkcol_creation_and_access",
         policy=ICALDAV_SERVER_POLICY,
         operation={"kind": "create"},
-        response={"status": 201, "headers": {"cache-control": "no-store"}},
-        after={"created": True},
+        response={"status": 201, "cache_control": "no-store"},
+        after={"exists": True},
     )
     assert ("mkcol_creation_and_access", "create") not in recorded
     with record_live_op_kinds(sink=recorded):
@@ -820,7 +820,7 @@ def test_record_live_op_kinds_ignores_calls_outside_context() -> None:
             "mkcol_creation_and_access",
             policy=ICALDAV_SERVER_POLICY,
             operation={"kind": "create"},
-            response={"status": 201, "headers": {"cache-control": "no-store"}},
-            after={"created": True},
+            response={"status": 201, "cache_control": "no-store"},
+            after={"exists": True},
         )
     assert ("mkcol_creation_and_access", "create") in recorded

@@ -102,7 +102,7 @@ def test_oracle_satisfies_all_precond_invariants_across_policies() -> None:
             evaluate_raw(
                 "precond_put_etag_octet_equality",
                 policy=pol,
-                operation={"method": "PUT", "request_body": b1},
+                operation={"request_body": b1},
                 response={"status": r1.status, "put_etag": r1.etag},
                 after={"body": g1.body, "etag": g1.etag},
             )
