@@ -562,13 +562,16 @@ def _draw_override_blocks(
             if allow_this_and_future and draw(st.booleans())
             else ""
         )
-        # Use DTEND on VALUE=DATE overrides here; nominal P1D DST bugs are pinned in #399 xfails.
         end_line = (
             _build_master_end_line(
-                new_dt, draw(st.sampled_from(["P1D", "P2D"])), mode, zone, True
+                new_dt,
+                draw(st.sampled_from(["P1D", "P2D"])),
+                mode,
+                zone,
+                draw(st.booleans()),
             )
             if mode == "date"
-            else f"DURATION:{draw(st.sampled_from(['PT30M', 'PT3H']))}"
+            else f"DURATION:{draw(st.sampled_from(['PT30M', 'PT3H', 'P1D', 'PT24H']))}"
         )
         lines.extend(
             _vevent(
@@ -586,7 +589,6 @@ def _recurring_vevent_case_strategy(
     *,
     allow_this_and_future: bool,
     allow_orphan: bool = False,
-    avoid_limit_known_bugs: bool = False,
     modes: tuple[str, ...] = ("utc", "floating", "ny", "berlin", "custom", "date"),
 ) -> st.SearchStrategy[tuple[str, OracleTimeRange, tzinfo]]:
     @st.composite
@@ -594,18 +596,13 @@ def _recurring_vevent_case_strategy(
         mode = draw(st.sampled_from(modes))
         default_tz = _NY if mode in ("floating", "date") else UTC
         zone = _mode_tz(mode)
-        # Keep limit-recurrence-set VALUE=DATE PBTs off DST weeks; #399 pins that defect explicitly.
-        day_choices = (
-            [(2026, 1, 10)]
-            if avoid_limit_known_bugs and mode == "date"
-            else [
-                (2026, 1, 10),
-                (2026, 3, 7),
-                (2026, 3, 28),
-                (2026, 10, 24),
-                (2026, 10, 31),
-            ]
-        )
+        day_choices = [
+            (2026, 1, 10),
+            (2026, 3, 7),
+            (2026, 3, 28),
+            (2026, 10, 24),
+            (2026, 10, 31),
+        ]
         base_day = draw(st.sampled_from(day_choices))
         start_hour = 0 if mode == "date" else draw(st.sampled_from([0, 9, 12, 22]))
         base_local = datetime(
@@ -619,15 +616,14 @@ def _recurring_vevent_case_strategy(
         dur_str = (
             draw(st.sampled_from(["P1D", "P2D"]))
             if mode == "date"
-            else draw(st.sampled_from(["PT1H", "PT2H"]))
+            else draw(st.sampled_from(["PT1H", "PT2H", "P1D", "PT24H"]))
         )
-        # Use DTEND for VALUE=DATE masters so DST boundary windows test non-#399 paths cleanly.
         end_line = _build_master_end_line(
             base_local,
             dur_str,
             mode,
             zone,
-            True if mode == "date" else draw(st.booleans()),
+            draw(st.booleans()),
         )
         master_extra = [
             f"DTSTART{param}:{start_tok}",
@@ -1270,13 +1266,9 @@ def test_control_limit_recurrence_set_non_dst_dtend_and_p1d(
     ) == limit_recurrence_set_oracle(root, window, default_tz=_NY, tz_map=_TZ_MAP)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="Issue #399: _model_duration converts VALUE=DATE DTSTART/DTEND into fixed 24h across DST",
-)
 @pytest.mark.spec_invariant("I-QUERY-015")
 def test_limit_recurrence_set_value_date_dtend_dst() -> None:
-    """Issue #399: `<C:limit-recurrence-set>` must preserve nominal days for `VALUE=DATE` `DTEND`."""
+    """Regression (#399): `<C:limit-recurrence-set>` preserves nominal days for `VALUE=DATE` `DTEND`."""
     ics = _vcal(
         *_vevent(
             "lrd-1",
@@ -1316,10 +1308,6 @@ def test_limit_recurrence_set_value_date_dtend_dst() -> None:
     ) == limit_recurrence_set_oracle(root, window, default_tz=_NY, tz_map=_TZ_MAP)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="Issue #399: event_overlaps_window treats P1D as fixed 24h across DST",
-)
 @pytest.mark.spec_invariant("I-QUERY-013")
 @pytest.mark.parametrize(
     ("dtstart_line", "probe_day"),
@@ -1332,7 +1320,7 @@ def test_limit_recurrence_set_value_date_dtend_dst() -> None:
 def test_expand_vevent_nominal_p1d_dst(
     dtstart_line: str, probe_day: tuple[int, int, int]
 ) -> None:
-    """Issue #399: `VEVENT` with `DURATION:P1D` must use nominal calendar days across DST."""
+    """Regression (#399): `VEVENT` with `DURATION:P1D` uses nominal calendar days across DST."""
     ics = _vcal(*_vevent("p1d-1", "NominalDay", dtstart_line, "DURATION:P1D"))
     win_start = datetime(probe_day[0], probe_day[1], probe_day[2], 4, 30, tzinfo=UTC)
     window = OracleTimeRange(start=win_start, end=win_start + timedelta(hours=1))
@@ -1347,13 +1335,9 @@ def test_expand_vevent_nominal_p1d_dst(
     )
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="Issue #399: todo_overlaps_safe treats P1D as fixed 24h across DST",
-)
 @pytest.mark.spec_invariant("I-QUERY-013")
 def test_expand_vtodo_nominal_p1d_dst() -> None:
-    """Issue #399: `VTODO` with `DURATION:P1D` must use nominal calendar days across DST."""
+    """Regression (#399): `VTODO` with `DURATION:P1D` uses nominal calendar days across DST."""
     ics = _vcal(
         "BEGIN:VTODO",
         "UID:tp1d-1",
@@ -1378,13 +1362,9 @@ def test_expand_vtodo_nominal_p1d_dst() -> None:
     )
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="Issue #399: limit-recurrence-set delegates to fixed-24h event_overlaps_window",
-)
 @pytest.mark.spec_invariant("I-QUERY-015")
 def test_limit_recurrence_set_nominal_p1d_dst() -> None:
-    """Issue #399: `<C:limit-recurrence-set>` must use nominal days for `P1D` overrides across DST."""
+    """Regression (#399): `<C:limit-recurrence-set>` uses nominal days for `P1D` overrides across DST."""
     ics = _vcal(
         *_vevent(
             "lp1d-1",
@@ -1514,7 +1494,6 @@ def test_limit_recurrence_set_floating_this_and_future() -> None:
     case=_recurring_vevent_case_strategy(
         allow_this_and_future=True,
         allow_orphan=True,
-        avoid_limit_known_bugs=True,
         modes=("utc", "floating", "ny", "berlin", "custom", "date"),
     )
 )
@@ -1628,7 +1607,6 @@ def test_diff_limit_recurrence_set_this_and_future_dst_direct(
     case=_recurring_vevent_case_strategy(
         allow_this_and_future=True,
         allow_orphan=False,
-        avoid_limit_known_bugs=True,
         modes=("utc", "floating", "ny", "berlin", "custom", "date"),
     ),
     mode=st.sampled_from(["query", "multiget"]),

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import UTC
+from datetime import UTC, tzinfo
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -795,3 +795,347 @@ def test_limit_recurrence_set_floating_this_and_future(
     )
     assert "SUMMARY:Master" in out
     assert ("SUMMARY:Future" in out) is expect_override
+
+
+@pytest.mark.parametrize(
+    ("comp", "dtstart_line", "duration", "win_start", "win_end", "expected"),
+    [
+        (
+            "VEVENT",
+            "DTSTART;VALUE=DATE:20260308",
+            "P1D",
+            "20260309T043000Z",
+            "20260309T053000Z",
+            False,
+        ),
+        (
+            "VEVENT",
+            "DTSTART;VALUE=DATE:20260308",
+            "PT24H",
+            "20260309T043000Z",
+            "20260309T053000Z",
+            True,
+        ),
+        (
+            "VEVENT",
+            "DTSTART;VALUE=DATE:20260308",
+            "P1W",
+            "20260315T043000Z",
+            "20260315T053000Z",
+            False,
+        ),
+        (
+            "VEVENT",
+            "DTSTART;TZID=America/New_York:20260308T000000",
+            "P1D",
+            "20260309T043000Z",
+            "20260309T053000Z",
+            False,
+        ),
+        (
+            "VEVENT",
+            "DTSTART;TZID=America/New_York:20260308T000000",
+            "PT24H",
+            "20260309T043000Z",
+            "20260309T053000Z",
+            True,
+        ),
+        (
+            "VEVENT",
+            "DTSTART:20261101T000000",
+            "P1D",
+            "20261102T043000Z",
+            "20261102T053000Z",
+            True,
+        ),
+        (
+            "VEVENT",
+            "DTSTART:20261101T000000",
+            "PT24H",
+            "20261102T043000Z",
+            "20261102T053000Z",
+            False,
+        ),
+        (
+            "VTODO",
+            "DTSTART;VALUE=DATE:20260308",
+            "P1D",
+            "20260309T043000Z",
+            "20260309T053000Z",
+            False,
+        ),
+        (
+            "VTODO",
+            "DTSTART;VALUE=DATE:20260308",
+            "P1D",
+            "20260309T040000Z",
+            "20260309T050000Z",
+            True,
+        ),
+        (
+            "VTODO",
+            "DTSTART;VALUE=DATE:20260308",
+            "PT24H",
+            "20260309T043000Z",
+            "20260309T053000Z",
+            True,
+        ),
+        (
+            "VTODO",
+            "DTSTART:20261101T000000",
+            "P1D",
+            "20261102T043000Z",
+            "20261102T053000Z",
+            True,
+        ),
+    ],
+)
+def test_expand_nominal_vs_exact_duration_across_dst(
+    comp: str,
+    dtstart_line: str,
+    duration: str,
+    win_start: str,
+    win_end: str,
+    expected: bool,
+) -> None:
+    ics = (
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\n"
+        f"BEGIN:{comp}\r\nUID:dst-1\r\nDTSTAMP:20260101T000000Z\r\n"
+        f"{dtstart_line}\r\nDURATION:{duration}\r\nSUMMARY:Match\r\nEND:{comp}\r\n"
+        "END:VCALENDAR\r\n"
+    )
+    out = apply_calendar_data_spec(
+        ics,
+        CalendarDataSpec(expand=TimeRange(start=win_start, end=win_end)),
+        default_tz=ZoneInfo("America/New_York"),
+    )
+    assert ("SUMMARY:Match" in out) is expected
+
+
+def test_expand_recurring_nominal_p1d_fallback_uses_padded_window() -> None:
+    ics = (
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\n"
+        "BEGIN:VEVENT\r\nUID:rec-fb\r\nDTSTAMP:20260101T000000Z\r\n"
+        "DTSTART;VALUE=DATE:20261101\r\nDURATION:P1D\r\n"
+        "RRULE:FREQ=DAILY;COUNT=2\r\nSUMMARY:FallBackDay\r\nEND:VEVENT\r\n"
+        "END:VCALENDAR\r\n"
+    )
+    out = apply_calendar_data_spec(
+        ics,
+        CalendarDataSpec(
+            expand=TimeRange(start="20261102T043000Z", end="20261102T044500Z")
+        ),
+        default_tz=ZoneInfo("America/New_York"),
+    )
+    assert "DTSTART:20261101T040000Z" in out
+    assert "SUMMARY:FallBackDay" in out
+
+
+def test_expand_recurring_mixed_master_and_override_raw_duration() -> None:
+    ics = (
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\n"
+        "BEGIN:VEVENT\r\nUID:mix-1\r\nDTSTAMP:20260101T000000Z\r\n"
+        "DTSTART;VALUE=DATE:20260307\r\nDURATION:P1D\r\n"
+        "RRULE:FREQ=DAILY;COUNT=2\r\nSUMMARY:Master\r\nEND:VEVENT\r\n"
+        "BEGIN:VEVENT\r\nUID:mix-1\r\nDTSTAMP:20260101T000000Z\r\n"
+        "DTSTART;VALUE=DATE:20260308\r\nDURATION:PT24H\r\n"
+        "RECURRENCE-ID;VALUE=DATE:20260308\r\nSUMMARY:Exact24h\r\nEND:VEVENT\r\n"
+        "END:VCALENDAR\r\n"
+    )
+    out = apply_calendar_data_spec(
+        ics,
+        CalendarDataSpec(
+            expand=TimeRange(start="20260309T043000Z", end="20260309T044500Z")
+        ),
+        default_tz=ZoneInfo("America/New_York"),
+    )
+    assert "SUMMARY:Exact24h" in out
+    assert "SUMMARY:Master" not in out
+
+
+@pytest.mark.parametrize(
+    ("comp", "master_start", "master_end", "ov_rid", "win_start", "win_end", "keep"),
+    [
+        (
+            "VEVENT",
+            "DTSTART;VALUE=DATE:20260307",
+            "DURATION:P1D",
+            "RECURRENCE-ID;VALUE=DATE:20260308",
+            "20260309T043000Z",
+            "20260309T053000Z",
+            False,
+        ),
+        (
+            "VEVENT",
+            "DTSTART;VALUE=DATE:20260307",
+            "DTEND;VALUE=DATE:20260308",
+            "RECURRENCE-ID;VALUE=DATE:20260308",
+            "20260309T043000Z",
+            "20260309T053000Z",
+            False,
+        ),
+        (
+            "VEVENT",
+            "DTSTART;VALUE=DATE:20261031",
+            "DTEND;VALUE=DATE:20261101",
+            "RECURRENCE-ID;VALUE=DATE:20261101",
+            "20261102T043000Z",
+            "20261102T053000Z",
+            True,
+        ),
+        (
+            "VEVENT",
+            "DTSTART;VALUE=DATE:20260307",
+            "DTEND;VALUE=DATE:20260307",
+            "RECURRENCE-ID;VALUE=DATE:20260308",
+            "20260308T050000Z",
+            "20260308T060000Z",
+            False,
+        ),
+        (
+            "VTODO",
+            "DTSTART;VALUE=DATE:20260307",
+            "DUE;VALUE=DATE:20260308",
+            "RECURRENCE-ID;VALUE=DATE:20260308",
+            "20260309T043000Z",
+            "20260309T053000Z",
+            False,
+        ),
+        (
+            "VTODO",
+            "DTSTART;VALUE=DATE:20260307",
+            "DURATION:P1D",
+            "RECURRENCE-ID;VALUE=DATE:20260308",
+            "20260309T043000Z",
+            "20260309T053000Z",
+            False,
+        ),
+    ],
+)
+def test_limit_recurrence_set_dst_nominal_duration_and_date_pairs(
+    comp: str,
+    master_start: str,
+    master_end: str,
+    ov_rid: str,
+    win_start: str,
+    win_end: str,
+    keep: bool,
+) -> None:
+    ics = (
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\n"
+        f"BEGIN:{comp}\r\nUID:lim-dst\r\nDTSTAMP:20260101T000000Z\r\n"
+        f"{master_start}\r\n{master_end}\r\nRRULE:FREQ=DAILY;COUNT=3\r\n"
+        f"SUMMARY:Master\r\nEND:{comp}\r\n"
+        f"BEGIN:{comp}\r\nUID:lim-dst\r\nDTSTAMP:20260101T000000Z\r\n"
+        "DTSTART;VALUE=DATE:20261201\r\nDURATION:P1D\r\n"
+        f"{ov_rid}\r\nSUMMARY:MovedOut\r\nEND:{comp}\r\n"
+        "END:VCALENDAR\r\n"
+    )
+    out = apply_calendar_data_spec(
+        ics,
+        CalendarDataSpec(limit_recurrence_set=TimeRange(start=win_start, end=win_end)),
+        default_tz=ZoneInfo("America/New_York"),
+    )
+    assert "SUMMARY:Master" in out
+    assert ("SUMMARY:MovedOut" in out) is keep
+
+
+@pytest.mark.parametrize(
+    (
+        "comp",
+        "master_start",
+        "ov_start",
+        "ov_rid",
+        "count",
+        "win_start",
+        "win_end",
+        "default_tz",
+        "expect_override",
+    ),
+    [
+        (
+            "VEVENT",
+            "DTSTART;TZID=America/New_York:20261031T000000",
+            "DTSTART;TZID=America/New_York:20261031T000000",
+            "RECURRENCE-ID;TZID=America/New_York;RANGE=THISANDFUTURE:20261031T000000",
+            3,
+            "20261102T043000Z",
+            "20261102T044500Z",
+            UTC,
+            True,
+        ),
+        (
+            "VEVENT",
+            "DTSTART:20261031T000000",
+            "DTSTART:20261031T000000",
+            "RECURRENCE-ID;RANGE=THISANDFUTURE:20261031T000000",
+            3,
+            "20261102T043000Z",
+            "20261102T044500Z",
+            ZoneInfo("America/New_York"),
+            True,
+        ),
+        (
+            "VEVENT",
+            "DTSTART;TZID=America/New_York:20260307T000000",
+            "DTSTART;TZID=America/New_York:20260307T000000",
+            "RECURRENCE-ID;TZID=America/New_York;RANGE=THISANDFUTURE:20260307T000000",
+            2,
+            "20260309T043000Z",
+            "20260309T044500Z",
+            UTC,
+            False,
+        ),
+        (
+            "VEVENT",
+            "DTSTART;TZID=America/New_York:20261030T000000",
+            "DTSTART;TZID=America/New_York:20261101T000000",
+            "RECURRENCE-ID;TZID=America/New_York;RANGE=THISANDFUTURE:20261031T000000",
+            4,
+            "20261102T043000Z",
+            "20261102T044500Z",
+            UTC,
+            True,
+        ),
+        (
+            "VTODO",
+            "DTSTART;TZID=America/New_York:20261031T000000",
+            "DTSTART;TZID=America/New_York:20261031T000000",
+            "RECURRENCE-ID;TZID=America/New_York;RANGE=THISANDFUTURE:20261031T000000",
+            3,
+            "20261102T043000Z",
+            "20261102T044500Z",
+            UTC,
+            True,
+        ),
+    ],
+)
+def test_limit_recurrence_set_this_and_future_p1d_dst(
+    comp: str,
+    master_start: str,
+    ov_start: str,
+    ov_rid: str,
+    count: int,
+    win_start: str,
+    win_end: str,
+    default_tz: tzinfo,
+    expect_override: bool,
+) -> None:
+    # Master uses PT1H so overlap must come from the shifted TF override's nominal P1D.
+    ics = (
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\n"
+        f"BEGIN:{comp}\r\nUID:tf-p1d\r\nDTSTAMP:20260101T000000Z\r\n"
+        f"{master_start}\r\nDURATION:PT1H\r\n"
+        f"RRULE:FREQ=DAILY;COUNT={count}\r\nSUMMARY:Master\r\nEND:{comp}\r\n"
+        f"BEGIN:{comp}\r\nUID:tf-p1d\r\nDTSTAMP:20260101T000000Z\r\n"
+        f"{ov_start}\r\nDURATION:P1D\r\n"
+        f"{ov_rid}\r\nSUMMARY:FutureP1D\r\nEND:{comp}\r\n"
+        "END:VCALENDAR\r\n"
+    )
+    out = apply_calendar_data_spec(
+        ics,
+        CalendarDataSpec(limit_recurrence_set=TimeRange(start=win_start, end=win_end)),
+        default_tz=default_tz,
+    )
+    assert "SUMMARY:Master" in out
+    assert ("SUMMARY:FutureP1D" in out) is expect_override

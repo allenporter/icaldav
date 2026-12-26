@@ -1128,11 +1128,18 @@ def _this_and_future_impacts_oracle(
             override.comp, occ_start, orig_end_u, window, default_tz
         ):
             return True
-        shifted_start: date | datetime = (
-            occ_start + timedelta(days=day_shift)
-            if day_shift is not None and not isinstance(occ_start, datetime)
-            else to_utc_instant(occ_start, default_tz) + shift
-        )
+        if day_shift is not None and not isinstance(occ_start, datetime):
+            shifted_start: date | datetime = occ_start + timedelta(days=day_shift)
+        else:
+            shifted_utc = to_utc_instant(occ_start, default_tz) + shift
+            if isinstance(override.dtstart, datetime):
+                shifted_start = (
+                    shifted_utc.astimezone(override.dtstart.tzinfo)
+                    if override.dtstart.tzinfo is not None
+                    else shifted_utc.astimezone(default_tz).replace(tzinfo=None)
+                )
+            else:
+                shifted_start = shifted_utc
         shifted_end, _ = _effective_slot_end(override, shifted_start, default_tz)
         if _slot_overlaps_window(
             override.comp, shifted_start, shifted_end, window, default_tz
