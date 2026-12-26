@@ -1,2 +1,3 @@
 [codespell]
 skip = ./docs/rfcs/*,./.git/*,./tests/caldav_server_tester_baseline.json
+ignore-words-list = te
