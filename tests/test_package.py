@@ -51,6 +51,7 @@ def test_import() -> None:
                     "SQLiteSyncCache",
                     "SyncCache",
                 ),
+                "icaldav.store.filesystem": ("FilesystemStore",),
                 "icaldav.store.memory": ("MemoryStore",),
                 "icaldav.store.sqlite": ("SQLiteStore",),
                 "icaldav.store.types": ("CalendarStore",),
