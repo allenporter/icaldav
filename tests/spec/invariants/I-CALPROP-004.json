@@ -150,6 +150,83 @@
           "{urn:ietf:params:xml:ns:caldav}calendar-timezone"
         ]
       }
+    },
+    {
+      "name": "timezone-write-valid-wrong-http-status-200",
+      "operation": {
+        "kind": "timezone_write",
+        "valid": true,
+        "expected_tzid": "America/New_York"
+      },
+      "response": {
+        "status": 200,
+        "returned_tzid": "America/New_York",
+        "vtimezone_count": 1
+      }
+    },
+    {
+      "name": "timezone-write-valid-prop-status-403-still-persists",
+      "operation": {
+        "kind": "timezone_write",
+        "valid": true,
+        "expected_tzid": "America/New_York"
+      },
+      "response": {
+        "status": 207,
+        "prop_status": 403,
+        "returned_tzid": "America/New_York",
+        "vtimezone_count": 1
+      }
+    },
+    {
+      "name": "timezone-write-valid-mismatched-tzid",
+      "operation": {
+        "kind": "timezone_write",
+        "valid": true,
+        "expected_tzid": "America/New_York"
+      },
+      "response": {
+        "status": 207,
+        "prop_status": 200,
+        "returned_tzid": "UTC",
+        "vtimezone_count": 1
+      }
+    },
+    {
+      "name": "timezone-write-valid-multiple-vtimezones",
+      "operation": {
+        "kind": "timezone_write",
+        "valid": true,
+        "expected_tzid": "America/New_York"
+      },
+      "response": {
+        "status": 207,
+        "prop_status": 200,
+        "returned_tzid": "America/New_York",
+        "vtimezone_count": 2
+      }
+    },
+    {
+      "name": "timezone-write-invalid-wrong-status-400",
+      "operation": {"kind": "timezone_write", "valid": false},
+      "response": {
+        "status": 207,
+        "prop_status": 400,
+        "error_conditions": ["{urn:ietf:params:xml:ns:caldav}valid-calendar-data"]
+      },
+      "after": {"persisted": false}
+    },
+    {
+      "name": "timezone-query-wrong-http-status-200",
+      "operation": {
+        "kind": "timezone_query_resolution",
+        "expected_matched_hrefs": ["/cal/floating-in.ics"],
+        "expected_excluded_hrefs": ["/cal/floating-out.ics"]
+      },
+      "response": {
+        "status": 200,
+        "matched_hrefs": ["/cal/floating-in.ics"]
+      }
     }
   ]
 }

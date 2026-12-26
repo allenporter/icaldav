@@ -172,6 +172,93 @@
       },
       "response": {"status": 403, "error_conditions": []},
       "after": {"dest_exists": false}
+    },
+    {
+      "name": "component-set-prop-status-404-on-calendar",
+      "operation": {
+        "kind": "component_set_prop",
+        "is_calendar": true,
+        "expected_components": ["VEVENT"]
+      },
+      "response": {
+        "status": 207,
+        "prop_status": 404
+      }
+    },
+    {
+      "name": "component-set-unexpected-non-comp-child",
+      "operation": {
+        "kind": "component_set_prop",
+        "is_calendar": true,
+        "expected_components": ["VEVENT"]
+      },
+      "response": {
+        "status": 207,
+        "prop_status": 200,
+        "components": ["VEVENT"],
+        "non_comp_children": ["{urn:ietf:params:xml:ns:caldav}extra"]
+      }
+    },
+    {
+      "name": "component-set-duplicate-component",
+      "operation": {
+        "kind": "component_set_prop",
+        "is_calendar": true,
+        "expected_components": ["VEVENT"]
+      },
+      "response": {
+        "status": 207,
+        "prop_status": 200,
+        "components": ["VEVENT", "VEVENT"],
+        "non_comp_children": []
+      }
+    },
+    {
+      "name": "component-set-mismatched-components",
+      "operation": {
+        "kind": "component_set_prop",
+        "is_calendar": true,
+        "expected_components": ["VEVENT", "VTODO"]
+      },
+      "response": {
+        "status": 207,
+        "prop_status": 200,
+        "components": ["VEVENT"],
+        "non_comp_children": []
+      }
+    },
+    {
+      "name": "component-set-non-calendar-wrong-http-status",
+      "operation": {"kind": "component_set_prop", "is_calendar": false},
+      "response": {"status": 200, "prop_status": 404}
+    },
+    {
+      "name": "write-precondition-wrong-status-400",
+      "operation": {
+        "kind": "write_precondition",
+        "method": "PUT",
+        "should_succeed": false,
+        "expected_precondition": "{urn:ietf:params:xml:ns:caldav}supported-calendar-component"
+      },
+      "response": {
+        "status": 400,
+        "error_conditions": ["{urn:ietf:params:xml:ns:caldav}supported-calendar-component"]
+      },
+      "after": {"dest_exists": false}
+    },
+    {
+      "name": "write-precondition-403-still-creates-destination",
+      "operation": {
+        "kind": "write_precondition",
+        "method": "COPY",
+        "should_succeed": false,
+        "expected_precondition": "{urn:ietf:params:xml:ns:caldav}supported-calendar-component"
+      },
+      "response": {
+        "status": 403,
+        "error_conditions": ["{urn:ietf:params:xml:ns:caldav}supported-calendar-component"]
+      },
+      "after": {"dest_exists": true}
     }
   ]
 }
