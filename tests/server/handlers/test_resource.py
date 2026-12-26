@@ -1360,6 +1360,28 @@ async def test_put_ascii_charset_rejects_non_ascii_body(
     assert root.find(qname(CALDAV, "valid-calendar-data")) is not None
 
 
+@pytest.mark.parametrize(
+    "content_type",
+    ["text/calendar", "text/calendar; charset=utf-8"],
+    ids=["default-charset", "utf8-charset"],
+)
+async def test_put_invalid_utf8_body_returns_valid_calendar_data(
+    store: MemoryStore,
+    client: ServerTestClient,
+    content_type: str,
+) -> None:
+    """PUT with invalid UTF-8 bytes returns 403 <C:valid-calendar-data/> rather than 500."""
+    await store.create_collection("/work", kind=CollectionKind.CALENDAR)
+    resp = await client.put(
+        "/work/bad-utf8.ics",
+        data=b"\xff\xfe",
+        headers={"Content-Type": content_type},
+    )
+    assert resp.status == 403
+    root = ET.fromstring(await resp.read())
+    assert root.find(qname(CALDAV, "valid-calendar-data")) is not None
+
+
 async def test_put_unsupported_content_type_reads_zero_bytes_and_preserves_precedence(
     store: MemoryStore,
     make_client: ClientFactory,

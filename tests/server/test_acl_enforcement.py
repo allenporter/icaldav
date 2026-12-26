@@ -636,6 +636,20 @@ async def test_authenticated_unregistered_user_is_rejected_fail_closed() -> None
                 ),
             )
         ).status == 404
+        pps_body = (
+            b'<D:principal-property-search xmlns:D="DAV:">'
+            b"<D:property-search><D:prop><D:displayname/></D:prop>"
+            b"<D:match>Alice</D:match></D:property-search>"
+            b"</D:principal-property-search>"
+        )
+        assert (
+            await client.request(
+                "REPORT",
+                "/cal/",
+                headers=_hdrs("charlie", xml=True),
+                data=pps_body,
+            )
+        ).status == 403
 
 
 async def test_unregistered_bearer_user_rejected_with_403_and_blank_user_normalized() -> (

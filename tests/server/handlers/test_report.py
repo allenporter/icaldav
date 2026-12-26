@@ -20,7 +20,7 @@ from icaldav.webdav.xml.namespaces import DAV, qname
 from icaldav.xml.namespaces import CALDAV
 from icaldav.xml.report import DEFAULT_MAX_MULTIGET_HREFS, build_calendar_multiget_xml
 
-from ..conftest import ANON_AUTH
+from ..conftest import ANON_AUTH, ServerTestClient
 
 
 async def test_report_error_paths() -> None:
@@ -1229,6 +1229,31 @@ async def test_report_nonexistent_collection_404_beats_filter_and_pps_malformed_
                 headers={"Depth": "0", "Content-Type": "application/xml"},
             )
         ).status == 400
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        b'<C:calendar-query xmlns:C="urn:ietf:params:xml:ns:caldav"/>',
+        b'<C:calendar-query xmlns:C="urn:ietf:params:xml:ns:caldav"><C:filter/></C:calendar-query>',
+    ],
+    ids=["missing-filter", "empty-filter"],
+)
+async def test_report_calendar_query_missing_comp_filter_returns_400(
+    store: MemoryStore,
+    client: ServerTestClient,
+    body: bytes,
+) -> None:
+    """calendar-query REPORT missing <C:filter>/<C:comp-filter> returns 400 rather than 500."""
+    await store.create_collection("/work", kind=CollectionKind.CALENDAR)
+    resp = await client.request(
+        "REPORT",
+        "/work/",
+        data=body,
+        headers={"Depth": "1", "Content-Type": "application/xml"},
+    )
+    assert resp.status == 400
+    assert "comp-filter" in await resp.text()
 
 
 async def test_report_calendar_query_timezone_override_and_errors() -> None:
