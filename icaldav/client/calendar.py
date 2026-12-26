@@ -33,7 +33,13 @@ from ical.journal import Journal
 from ical.todo import Todo
 from ical.types import Range
 
-from icaldav.client._resources import (
+from icaldav.client.client import CalDavClient
+from icaldav.client.exceptions import (
+    CalDavAuthError,
+    CalDavError,
+    CalDavPreconditionError,
+)
+from icaldav.client.resources import (
     EditPlan,
     SerializedItem,
     apply_delete,
@@ -49,12 +55,6 @@ from icaldav.client._resources import (
     select_component,
     validate_etag_arg,
     validate_uid,
-)
-from icaldav.client.client import CalDavClient
-from icaldav.client.exceptions import (
-    CalDavAuthError,
-    CalDavError,
-    CalDavPreconditionError,
 )
 from icaldav.engine.validation import extract_calendar_uid
 from icaldav.protocol import ICalComponent

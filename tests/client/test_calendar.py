@@ -15,15 +15,15 @@ from ical.journal import Journal
 from ical.todo import Todo, TodoStatus
 from ical.types import Range, Recur
 
-from icaldav.client._resources import (
+from icaldav.client.calendar import CalDavCalendar, CalendarItem
+from icaldav.client.client import CalDavClient
+from icaldav.client.exceptions import CalDavError, CalDavNeedPrivilegesError
+from icaldav.client.resources import (
     apply_journal_edit,
     build_new_resource,
     parse_resource_components,
     resolve_resource_url,
 )
-from icaldav.client.calendar import CalDavCalendar, CalendarItem
-from icaldav.client.client import CalDavClient
-from icaldav.client.exceptions import CalDavError, CalDavNeedPrivilegesError
 from icaldav.protocol import ICalComponent
 from icaldav.server.router import create_app
 from icaldav.store.memory import MemoryStore
