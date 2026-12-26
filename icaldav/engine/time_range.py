@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import UTC, date, datetime, timedelta, tzinfo
+from datetime import UTC, datetime, timedelta, tzinfo
 
 from ical.calendar import Calendar
 from ical.event import Event
@@ -21,12 +21,24 @@ from ical.timeline import generic_timeline
 from ical.timezone import IcsTimezoneInfo, Timezone
 from ical.todo import Todo
 from ical.types.period import Period
-from ical.types.recur import RecurrenceId
 
+from icaldav.engine.duration import (
+    DURATION_WINDOW_PAD,
+    MAX_DT,
+    MIN_DT,
+    ParsedDuration,
+    group_unique_duration,
+    has_this_and_future,
+    matches_vevent_time_range,
+    needs_duration_window_pad,
+    pad_time_window,
+    to_utc,
+    todo_duration_overlaps,
+    vevent_list_overlaps,
+    with_override_exdates,
+)
 from icaldav.protocol import ICalComponent
 
-MIN_DT = datetime(1, 1, 1, tzinfo=UTC)
-MAX_DT = datetime(9999, 12, 31, 23, 59, 59, tzinfo=UTC)
 MAX_EXPANSION_RANGE = timedelta(days=366 * 5)
 """Maximum explicit `[start, end)` span allowed for recurrence expansion."""
 
@@ -81,15 +93,6 @@ def to_micros(delta: timedelta) -> int:
 
 
 MAX_DT_US = to_micros(MAX_DT - MIN_DT)
-
-
-def to_utc(val: date | datetime, default_tz: tzinfo = UTC) -> datetime:
-    """Convert an iCalendar date or datetime to a timezone-aware UTC datetime."""
-    if isinstance(val, datetime):
-        if val.tzinfo is None:
-            return val.replace(tzinfo=default_tz).astimezone(UTC)
-        return val.astimezone(UTC)
-    return datetime(val.year, val.month, val.day, tzinfo=default_tz).astimezone(UTC)
 
 
 def parse_strict_utc_timestamp(value: str, attr_name: str = "value") -> datetime:
@@ -245,19 +248,33 @@ def todo_overlaps(
     start_dt: datetime,
     end_dt: datetime,
     default_tz: tzinfo = UTC,
+    raw_duration: ParsedDuration | None = None,
 ) -> bool:
     """Evaluate RFC 4791 §9.9 VTODO time-range overlap table (all 8 rows)."""
     if todo.dtstart is None:
         return _todo_overlaps_undated_start(todo, start_dt, end_dt, default_tz)
-    dtstart_utc = to_utc(todo.dtstart, default_tz)
+    try:
+        dtstart_utc = to_utc(todo.dtstart, default_tz)
+    except OverflowError:
+        return False
     if todo.due is not None:
-        due_utc = to_utc(todo.due, default_tz)
+        try:
+            due_utc = to_utc(todo.due, default_tz)
+        except OverflowError:
+            return False
         return (start_dt < due_utc or start_dt <= dtstart_utc) and (
             end_dt > dtstart_utc or end_dt >= due_utc
         )
     if todo.duration is not None:
-        end_utc = dtstart_utc + todo.duration
-        return start_dt <= end_utc and (end_dt > dtstart_utc or end_dt >= end_utc)
+        return todo_duration_overlaps(
+            todo.dtstart,
+            dtstart_utc,
+            todo.duration,
+            raw_duration,
+            start_dt,
+            end_dt,
+            default_tz,
+        )
     return start_dt <= dtstart_utc < end_dt
 
 
@@ -270,34 +287,81 @@ def _expand_recurring_todo_overlaps(
     group: list[Todo],
     start_dt: datetime,
     end_dt: datetime,
-    default_tz: tzinfo = UTC,
+    default_tz: tzinfo,
+    raw_duration: ParsedDuration | None,
 ) -> bool:
     """Expand a recurring VTODO master (plus any RECURRENCE-ID overrides) and check overlap."""
     # ical's overlapping() is strictly half-open; ±1s captures VTODO row 1-2 boundary equality.
-    w_start = start_dt - timedelta(seconds=1) if start_dt > MIN_DT else MIN_DT
-    w_end = end_dt + timedelta(seconds=1) if end_dt < MAX_DT else MAX_DT
+    pad = (
+        DURATION_WINDOW_PAD
+        if raw_duration is not None
+        and needs_duration_window_pad(group, raw_duration, default_tz)
+        else timedelta(seconds=1)
+    )
+    w_start, w_end = pad_time_window(start_dt, end_dt, pad)
     return any(
-        todo_overlaps(inst, start_dt, end_dt, default_tz)
+        todo_overlaps(inst, start_dt, end_dt, default_tz, raw_duration)
         for inst in generic_timeline(group, default_tz).overlapping(w_start, w_end)
     )
 
 
 def _dated_todo_overlaps(
-    todo: Todo, start_dt: datetime, end_dt: datetime, default_tz: tzinfo
+    todo: Todo,
+    start_dt: datetime,
+    end_dt: datetime,
+    default_tz: tzinfo,
+    raw_duration: ParsedDuration | None,
 ) -> bool:
     """Evaluate overlap for a standalone dated VTODO (recurring or single)."""
     if _todo_is_recurring(todo):
-        return _expand_recurring_todo_overlaps([todo], start_dt, end_dt, default_tz)
-    return todo_overlaps(todo, start_dt, end_dt, default_tz)
+        return _expand_recurring_todo_overlaps(
+            [todo], start_dt, end_dt, default_tz, raw_duration
+        )
+    return todo_overlaps(todo, start_dt, end_dt, default_tz, raw_duration)
+
+
+def _todo_group_overlaps(
+    group: list[Todo],
+    dur_by_id: dict[int, ParsedDuration | None],
+    start_dt: datetime,
+    end_dt: datetime,
+    default_tz: tzinfo,
+) -> bool:
+    """Evaluate overlap for a recurring VTODO UID group with raw DURATION preservation."""
+    has_conflict, unique_dur = group_unique_duration(
+        [dur_by_id.get(id(t)) for t in group]
+    )
+    if not has_conflict or has_this_and_future(group):
+        return _expand_recurring_todo_overlaps(
+            group, start_dt, end_dt, default_tz, unique_dur
+        )
+    for todo in group:
+        if todo.dtstart is None:
+            continue
+        dur = dur_by_id.get(id(todo))
+        if not _todo_is_recurring(todo):
+            if todo_overlaps(todo, start_dt, end_dt, default_tz, dur):
+                return True
+            continue
+        scoped = with_override_exdates(todo, group, default_tz)
+        if _expand_recurring_todo_overlaps([scoped], start_dt, end_dt, default_tz, dur):
+            return True
+    return False
 
 
 def _matches_vtodo_time_range(
     todos: list[Todo],
     start_dt: datetime,
     end_dt: datetime,
-    default_tz: tzinfo = UTC,
+    default_tz: tzinfo,
+    raw_durations: Sequence[ParsedDuration | None] | None,
 ) -> bool:
     """Evaluate RFC 4791 §9.9 VTODO time-range overlap across all VTODO components."""
+    dur_by_id = (
+        {id(t): d for t, d in zip(todos, raw_durations, strict=True)}
+        if raw_durations is not None and len(raw_durations) == len(todos)
+        else {}
+    )
     recurring_uids = {t.uid for t in todos if _todo_is_recurring(t) and t.uid}
     grouped: dict[str, list[Todo]] = {}
     for todo in todos:
@@ -310,10 +374,12 @@ def _matches_vtodo_time_range(
             continue
         if todo.uid in recurring_uids:
             grouped.setdefault(todo.uid, []).append(todo)
-        elif _dated_todo_overlaps(todo, start_dt, end_dt, default_tz):
+        elif _dated_todo_overlaps(
+            todo, start_dt, end_dt, default_tz, dur_by_id.get(id(todo))
+        ):
             return True
     return any(
-        _expand_recurring_todo_overlaps(group, start_dt, end_dt, default_tz)
+        _todo_group_overlaps(group, dur_by_id, start_dt, end_dt, default_tz)
         for group in grouped.values()
     )
 
@@ -363,59 +429,13 @@ def _freebusy_overlaps(
     )
 
 
-def _normalize_exdate_for_master(
-    master_dtstart: date | datetime | None,
-    rid_val: date | datetime,
-    default_tz: tzinfo,
-) -> date | datetime | None:
-    """Normalize `rid_val` to match `master_dtstart`'s date/datetime and tzinfo kind, or None."""
-    if master_dtstart is None or type(master_dtstart) is not type(rid_val):
-        return None
-    if isinstance(master_dtstart, datetime) and isinstance(rid_val, datetime):
-        if master_dtstart.tzinfo is not None:
-            aware_rid = (
-                rid_val.replace(tzinfo=default_tz)
-                if rid_val.tzinfo is None
-                else rid_val
-            )
-            return aware_rid.astimezone(master_dtstart.tzinfo)
-        if rid_val.tzinfo is not None:
-            return rid_val.astimezone(default_tz).replace(tzinfo=None)
-    return rid_val
-
-
-def with_override_exdates[ItemT: (Event, Todo, Journal)](
-    master: ItemT,
-    items: Sequence[ItemT],
-    default_tz: tzinfo,
-) -> ItemT:
-    """Return `master` with sibling RECURRENCE-ID anchor slots excluded via normalized EXDATEs."""
-    if master.recurrence_id is not None or not master.uid:
-        return master
-    extra_exdates: list[date | datetime] = []
-    for sib in items:
-        if sib is master or sib.uid != master.uid or sib.recurrence_id is None:
-            continue
-        try:
-            # to_value returns only date/datetime (stripping RANGE, which is illegal on EXDATE).
-            # Full RANGE=THISANDFUTURE series splitting is not yet wired to ical's merge_and_expand_items.
-            rid_val = RecurrenceId.to_value(sib.recurrence_id)
-        except ValueError:
-            continue
-        normalized = _normalize_exdate_for_master(master.dtstart, rid_val, default_tz)
-        if normalized is not None:
-            extra_exdates.append(normalized)
-    if not extra_exdates:
-        return master
-    return master.model_copy(update={"exdate": [*master.exdate, *extra_exdates]})
-
-
 def _event_item_overlaps(
     events: Sequence[Event],
     idx: int,
     start_dt: datetime,
     end_dt: datetime,
     default_tz: tzinfo,
+    raw_duration: ParsedDuration | None,
 ) -> bool:
     """Evaluate `[start_dt, end_dt)` strictly on `events[idx]`."""
     event = events[idx]
@@ -426,7 +446,7 @@ def _event_item_overlaps(
         if event.rrule is not None or event.rdate
         else event
     )
-    return any(generic_timeline([scoped], default_tz).overlapping(start_dt, end_dt))
+    return vevent_list_overlaps([scoped], start_dt, end_dt, default_tz, raw_duration)
 
 
 def _todo_item_overlaps(
@@ -435,13 +455,16 @@ def _todo_item_overlaps(
     start_dt: datetime,
     end_dt: datetime,
     default_tz: tzinfo,
+    raw_duration: ParsedDuration | None,
 ) -> bool:
     """Evaluate `[start_dt, end_dt)` strictly on `todos[idx]`."""
     todo = todos[idx]
     if not _todo_is_recurring(todo):
-        return todo_overlaps(todo, start_dt, end_dt, default_tz)
+        return todo_overlaps(todo, start_dt, end_dt, default_tz, raw_duration)
     scoped = with_override_exdates(todo, todos, default_tz)
-    return _expand_recurring_todo_overlaps([scoped], start_dt, end_dt, default_tz)
+    return _expand_recurring_todo_overlaps(
+        [scoped], start_dt, end_dt, default_tz, raw_duration
+    )
 
 
 def _journal_item_overlaps(
@@ -469,18 +492,18 @@ def matches_comp_time_range(
     target: str,
     start_dt: datetime,
     end_dt: datetime,
-    default_tz: tzinfo = UTC,
+    default_tz: tzinfo,
+    raw_durations: Sequence[ParsedDuration | None] | None,
 ) -> bool:
     """Evaluate a component-level CALDAV:time-range using parsed ical.Calendar timelines."""
     try:
         if target == ICalComponent.VEVENT:
-            dated_e = [e for e in calendar.events if e.dtstart is not None]
-            return bool(dated_e) and any(
-                generic_timeline(dated_e, default_tz).overlapping(start_dt, end_dt)
+            return bool(calendar.events) and matches_vevent_time_range(
+                calendar.events, start_dt, end_dt, default_tz, raw_durations
             )
         if target == ICalComponent.VTODO:
             return bool(calendar.todos) and _matches_vtodo_time_range(
-                calendar.todos, start_dt, end_dt, default_tz
+                calendar.todos, start_dt, end_dt, default_tz, raw_durations
             )
         if target == ICalComponent.VJOURNAL:
             dated_j = [j for j in calendar.journal if j.dtstart is not None]
@@ -508,16 +531,27 @@ def matches_single_comp_time_range(
     start_dt: datetime,
     end_dt: datetime,
     default_tz: tzinfo,
+    raw_duration: ParsedDuration | None,
 ) -> bool:
     """Evaluate `[start_dt, end_dt)` scoped strictly to the candidate at `candidate_idx`."""
     try:
         if target == ICalComponent.VEVENT:
             return len(calendar.events) == expected_count and _event_item_overlaps(
-                calendar.events, candidate_idx, start_dt, end_dt, default_tz
+                calendar.events,
+                candidate_idx,
+                start_dt,
+                end_dt,
+                default_tz,
+                raw_duration,
             )
         if target == ICalComponent.VTODO:
             return len(calendar.todos) == expected_count and _todo_item_overlaps(
-                calendar.todos, candidate_idx, start_dt, end_dt, default_tz
+                calendar.todos,
+                candidate_idx,
+                start_dt,
+                end_dt,
+                default_tz,
+                raw_duration,
             )
         if target == ICalComponent.VJOURNAL:
             return len(calendar.journal) == expected_count and _journal_item_overlaps(

@@ -3,10 +3,6 @@
 Compares `icaldav`'s `calendar-query` filter evaluation (both direct engine
 calls and live HTTP/XML wire REPORTs via `CalDavWireBridge`) against the
 clean-room brute-force reference evaluator in `calendar_query_oracle.py`.
-Known DST `DURATION` defects discovered by this suite are tracked in #393;
-the `icaldav` engine defects are pinned below with `@pytest.mark.xfail(strict=True)`
-and affected DST cells (including upstream `ical` quirks) are filtered out of
-randomized runs.
 """
 
 from __future__ import annotations
@@ -148,57 +144,6 @@ def _dt_has_dst_ambiguity(dt: DtSpec | None, default_tz: tzinfo) -> bool:
         return False
     tz = _TZ_LOOKUP[dt.tzid] if dt.tzid is not None else default_tz
     return is_ambiguous_or_nonexistent(dt.value, tz)
-
-
-def _duration_crosses_dst_offset(
-    inst_start: DtSpec, dur: DurationSpec, default_tz: tzinfo
-) -> bool:
-    """Return True when `inst_start + dur` differs between nominal/wall and elapsed UTC."""
-    nominal_utc = add_duration_utc(inst_start, dur, default_tz, _TZ_LOOKUP)
-    elapsed_utc = inst_start.resolve_utc(default_tz, _TZ_LOOKUP) + dur.as_timedelta()
-    return nominal_utc != elapsed_utc
-
-
-def _is_known_dst_duration_gap(
-    starts: list[DtSpec],
-    dur: DurationSpec | None,
-    default_tz: tzinfo,
-    *,
-    is_todo: bool,
-) -> bool:
-    """Return True for DST `comp-filter` `DURATION` cells tracked under #393."""
-    if dur is None or not dur.is_positive():
-        return False
-    for s in starts:
-        # todo_overlaps adds elapsed UTC for DATE/floating/TZID P1D; ical.Event.end only for TZID P1D.
-        if (is_todo or (not s.is_date and s.tzid is not None)) and (
-            _duration_crosses_dst_offset(s, dur, default_tz)
-        ):
-            return True
-        if not s.is_date and s.tzid is None and dur.seconds > 0:
-            # Upstream ical adds exact durations on floating DATE-TIME in wall clock.
-            wall_end = s.shift(dur.as_timedelta()).resolve_utc(default_tz, _TZ_LOOKUP)
-            elapsed_end = s.resolve_utc(default_tz, _TZ_LOOKUP) + dur.as_timedelta()
-            if wall_end != elapsed_end:
-                return True
-    return False
-
-
-def _is_known_prop_filter_dst_gap(
-    dtstart: DtSpec,
-    dur: DurationSpec | None,
-    default_tz: tzinfo,
-    target_prop: str,
-) -> bool:
-    """Return True for DST `prop-filter` effective `DTEND`/`DUE` cells tracked under #393."""
-    if dur is None or target_prop not in ("DTEND", "DUE"):
-        return False
-    if dtstart.is_date or dur.seconds == 0:
-        return False
-    # filter.py _effective_end_time uses wall-clock addition on floating and TZID exact durations.
-    wall_end = dtstart.shift(dur.as_timedelta()).resolve_utc(default_tz, _TZ_LOOKUP)
-    elapsed_end = dtstart.resolve_utc(default_tz, _TZ_LOOKUP) + dur.as_timedelta()
-    return wall_end != elapsed_end
 
 
 def _time_range_around(anchor_utc: datetime) -> st.SearchStrategy[TimeRangeSpec]:
@@ -361,10 +306,8 @@ def _event_case_strategy(draw: st.DrawFn) -> tuple[EventSpec, TimeRangeSpec, str
         duration = DurationSpec()
     rec = draw(_recurrence_strategy(dtstart, default_tz, allow_override_tz=True))
     starts = all_instance_starts(dtstart, rec, default_tz, _TZ_LOOKUP)
-    if (
-        _dt_has_dst_ambiguity(dtend, default_tz)
-        or any(_dt_has_dst_ambiguity(s, default_tz) for s in starts)
-        or _is_known_dst_duration_gap(starts, duration, default_tz, is_todo=False)
+    if _dt_has_dst_ambiguity(dtend, default_tz) or any(
+        _dt_has_dst_ambiguity(s, default_tz) for s in starts
     ):
         duration = None
         dtend = None
@@ -399,6 +342,8 @@ def _draw_dated_todo_fields(
                         DurationSpec(seconds=1800),
                         DurationSpec(seconds=3 * 3600),
                         DurationSpec(days=1),
+                        DurationSpec(seconds=24 * 3600),
+                        DurationSpec(days=1, seconds=7200),
                     )
                 )
             )
@@ -413,15 +358,12 @@ def _draw_dated_todo_fields(
         )
     rec = draw(_recurrence_strategy(dtstart, default_tz, allow_override_tz=False))
     starts = all_instance_starts(dtstart, rec, default_tz, _TZ_LOOKUP)
-    # Exclude DST gap/fold starts and #393 DST DURATION cells across *all* instances.
     if _dt_has_dst_ambiguity(due, default_tz) or any(
         _dt_has_dst_ambiguity(s, default_tz) for s in starts
     ):
         due = None
         duration = None
         rec = None
-    elif _is_known_dst_duration_gap(starts, duration, default_tz, is_todo=True):
-        duration = None
     return dtstart, duration, due, rec
 
 
@@ -780,6 +722,15 @@ def _eval_prop_filter_expected(
     default_tzid=st.sampled_from(_TZID_NAMES),
     dtstart=_dt_spec_strategy(),
     has_explicit_end=st.booleans(),
+    dt_dur=st.sampled_from(
+        (
+            DurationSpec(seconds=7200),
+            DurationSpec(days=1),
+            DurationSpec(seconds=24 * 3600),
+            DurationSpec(days=1, seconds=7200),
+        )
+    ),
+    date_dur=st.sampled_from((DurationSpec(), DurationSpec(days=1))),
     target_prop=st.sampled_from(
         ("DTSTART", "DTEND", "DTSTAMP", "CREATED", "LAST-MODIFIED")
     ),
@@ -790,18 +741,15 @@ def test_vevent_prop_filter_time_range_differential(
     default_tzid: str,
     dtstart: DtSpec,
     has_explicit_end: bool,
+    dt_dur: DurationSpec,
+    date_dur: DurationSpec,
     target_prop: str,
     offset_h: int,
     span_h: int,
 ) -> None:
     """Differential test: VEVENT prop-filter time-range across all 5 applicable §9.9 properties."""
     default_tz = _TZ_LOOKUP[default_tzid]
-    dur = (
-        None
-        if has_explicit_end
-        else (DurationSpec(days=1) if dtstart.is_date else DurationSpec(seconds=7200))
-    )
-    assume(not _is_known_prop_filter_dst_gap(dtstart, dur, default_tz, target_prop))
+    dur = None if has_explicit_end else (date_dur if dtstart.is_date else dt_dur)
     dtend = (
         dtstart.shift(timedelta(days=1))
         if (has_explicit_end and dtstart.is_date)
@@ -858,6 +806,15 @@ def test_vevent_prop_filter_time_range_differential(
     default_tzid=st.sampled_from(_TZID_NAMES),
     dtstart=_dt_spec_strategy(),
     has_explicit_due=st.booleans(),
+    dt_dur=st.sampled_from(
+        (
+            DurationSpec(seconds=7200),
+            DurationSpec(days=1),
+            DurationSpec(seconds=24 * 3600),
+            DurationSpec(days=1, seconds=7200),
+        )
+    ),
+    date_dur=st.sampled_from((DurationSpec(), DurationSpec(days=1))),
     target_prop=st.sampled_from(
         ("DTSTART", "DUE", "COMPLETED", "CREATED", "DTSTAMP", "LAST-MODIFIED")
     ),
@@ -868,18 +825,15 @@ def test_vtodo_prop_filter_time_range_differential(
     default_tzid: str,
     dtstart: DtSpec,
     has_explicit_due: bool,
+    dt_dur: DurationSpec,
+    date_dur: DurationSpec,
     target_prop: str,
     offset_h: int,
     span_h: int,
 ) -> None:
     """Differential test: VTODO prop-filter time-range across all 6 applicable §9.9 properties."""
     default_tz = _TZ_LOOKUP[default_tzid]
-    dur = (
-        None
-        if has_explicit_due
-        else (DurationSpec(days=1) if dtstart.is_date else DurationSpec(seconds=7200))
-    )
-    assume(not _is_known_prop_filter_dst_gap(dtstart, dur, default_tz, target_prop))
+    dur = None if has_explicit_due else (date_dur if dtstart.is_date else dt_dur)
     due = (
         dtstart.shift(timedelta(days=1))
         if (has_explicit_due and dtstart.is_date)
@@ -1585,13 +1539,6 @@ def test_vevent_date_duration_dst_control(
 
 
 @pytest.mark.spec_invariant("I-QUERY-004")
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "#393: icaldav/engine/time_range.py todo_overlaps computes dtstart_utc + todo.duration "
-        "(fixed 24h) instead of nominal calendar-day addition in default_tz on DATE+P1D across DST"
-    ),
-)
 @pytest.mark.parametrize(
     ("day", "tr_start", "tr_end", "expected"),
     [
@@ -1603,7 +1550,7 @@ def test_vevent_date_duration_dst_control(
 def test_vtodo_date_duration_dst_matches_calendar_day(
     day: date, tr_start: str, tr_end: str, expected: bool
 ) -> None:
-    """Known defect (#393): VTODO DATE+P1D should end at local midnight across DST (23h/25h)."""
+    """Regression (#393): VTODO DATE+P1D ends at local midnight across DST (23h/25h)."""
     ny = _TZ_LOOKUP["America/New_York"]
     spec = TodoSpec(
         uid="dst-todo", dtstart=DtSpec(day, None), duration=DurationSpec(days=1)
@@ -1633,15 +1580,8 @@ def test_vevent_comp_filter_pt24h_dst_control() -> None:
 
 
 @pytest.mark.spec_invariant("I-QUERY-004")
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "#393: icaldav/engine/filter.py _effective_end_time uses model.dtstart + model.duration "
-        "(wall clock) instead of elapsed UTC for exact PT24H across DST, disagreeing with comp-filter"
-    ),
-)
 def test_vevent_prop_filter_effective_dtend_pt24h_dst() -> None:
-    """Known defect (#393): prop-filter DTEND with TZID+PT24H should match comp-filter (05:00Z)."""
+    """Regression (#393): prop-filter DTEND with TZID+PT24H matches comp-filter (05:00Z)."""
     ny = _TZ_LOOKUP["America/New_York"]
     start = DtSpec(_naive_wall_dt(date(2026, 3, 8), 0), "America/New_York")
     spec = EventSpec(

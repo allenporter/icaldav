@@ -2529,3 +2529,441 @@ def test_valarm_expansion_limit_guard_raises() -> None:
             runaway_repeat,
             _valarm_filter("VEVENT", "20260715T000000Z", "20260715T000100Z"),
         )
+
+
+def _vcal(body: str) -> str:
+    return (
+        f"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n{body}END:VCALENDAR"
+    )
+
+
+@pytest.mark.parametrize(
+    ("comp", "dtstart_line", "duration", "tr_start", "tr_end", "expected"),
+    [
+        (
+            "VTODO",
+            "DTSTART;VALUE=DATE:20260308",
+            "P1D",
+            "20260309T043000Z",
+            "20260309T053000Z",
+            False,
+        ),
+        (
+            "VTODO",
+            "DTSTART;VALUE=DATE:20261101",
+            "P1D",
+            "20261102T043000Z",
+            "20261102T053000Z",
+            True,
+        ),
+        (
+            "VTODO",
+            "DTSTART:20260308T000000",
+            "P1D",
+            "20260309T043000Z",
+            "20260309T053000Z",
+            False,
+        ),
+        (
+            "VTODO",
+            "DTSTART;TZID=America/New_York:20260308T000000",
+            "P1D",
+            "20260309T043000Z",
+            "20260309T053000Z",
+            False,
+        ),
+        (
+            "VTODO",
+            "DTSTART:20260308T000000",
+            "PT3H",
+            "20260308T073000Z",
+            "20260308T083000Z",
+            True,
+        ),
+        (
+            "VEVENT",
+            "DTSTART;TZID=America/New_York:20260308T000000",
+            "P1D",
+            "20260309T043000Z",
+            "20260309T053000Z",
+            False,
+        ),
+        (
+            "VEVENT",
+            "DTSTART;TZID=America/New_York:20261101T000000",
+            "P1D",
+            "20261102T043000Z",
+            "20261102T053000Z",
+            True,
+        ),
+        (
+            "VEVENT",
+            "DTSTART;TZID=America/New_York:20260308T000000",
+            "PT24H",
+            "20260309T043000Z",
+            "20260309T053000Z",
+            True,
+        ),
+        (
+            "VEVENT",
+            "DTSTART:20260308T000000",
+            "PT3H",
+            "20260308T073000Z",
+            "20260308T083000Z",
+            True,
+        ),
+        (
+            "VEVENT",
+            "DTSTART;TZID=America/New_York:20260307T000000",
+            "P1W",
+            "20260314T043000Z",
+            "20260314T053000Z",
+            False,
+        ),
+        (
+            "VEVENT",
+            "DTSTART:20260308T000000",
+            "P1DT2H",
+            "20260309T053000Z",
+            "20260309T063000Z",
+            True,
+        ),
+        (
+            "VEVENT",
+            "DTSTART;VALUE=DATE:20260308",
+            "P0D",
+            "20260308T060000Z",
+            "20260308T070000Z",
+            False,
+        ),
+        (
+            "VEVENT",
+            "DTSTART;VALUE=DATE:20260308",
+            "PT0S",
+            "20260308T050000Z",
+            "20260308T050100Z",
+            True,
+        ),
+        (
+            "VEVENT",
+            "DTSTART;TZID=Europe/London:20260101T000000\r\nRRULE:FREQ=DAILY;COUNT=300",
+            "P1D",
+            "20261025T233000Z",
+            "20261025T234500Z",
+            True,
+        ),
+        (
+            "VEVENT",
+            "DTSTART;VALUE=DATE:20260308",
+            "PT24H",
+            "20260309T043000Z",
+            "20260309T044500Z",
+            True,
+        ),
+    ],
+)
+def test_dst_duration_comp_filter_nominal_vs_exact(
+    comp: str,
+    dtstart_line: str,
+    duration: str,
+    tr_start: str,
+    tr_end: str,
+    expected: bool,
+) -> None:
+    """RFC 5545 §3.3.6: comp-filter distinguishes nominal day/week vs exact time DURATION across DST."""
+    ics = _vcal(
+        f"BEGIN:{comp}\r\nUID:dst-dur\r\n{dtstart_line}\r\nDURATION:{duration}\r\nEND:{comp}\r\n"
+    )
+    cf = CompFilter(
+        name="VCALENDAR",
+        comp_filters=[CompFilter(name=comp, time_range=TimeRange(tr_start, tr_end))],
+    )
+    assert (
+        matches_comp_filter(ics, cf, default_tz=ZoneInfo("America/New_York"))
+        is expected
+    )
+
+
+def test_recurring_vtodo_date_p1d_dst() -> None:
+    """Recurring VTODO VALUE=DATE + P1D ends at local midnight across fall-back."""
+    rec_todo = _vcal(
+        "BEGIN:VTODO\r\nUID:rec-todo\r\nDTSTART;VALUE=DATE:20261031\r\n"
+        "DURATION:P1D\r\nRRULE:FREQ=DAILY;COUNT=2\r\nEND:VTODO\r\n"
+    )
+    cf = CompFilter(
+        name="VCALENDAR",
+        comp_filters=[
+            CompFilter(
+                name="VTODO",
+                time_range=TimeRange("20261102T043000Z", "20261102T053000Z"),
+            )
+        ],
+    )
+    assert (
+        matches_comp_filter(rec_todo, cf, default_tz=ZoneInfo("America/New_York"))
+        is True
+    )
+
+
+@pytest.mark.parametrize("comp", ["VEVENT", "VTODO"])
+def test_differing_override_duration_dst(comp: str) -> None:
+    """Override DURATION:PT24H stays distinct from master DURATION:P1D across spring-forward."""
+    ics = _vcal(
+        f"BEGIN:{comp}\r\nUID:split\r\nDTSTART;TZID=America/New_York:20260307T000000\r\n"
+        f"DURATION:P1D\r\nRRULE:FREQ=DAILY;COUNT=2\r\nEND:{comp}\r\n"
+        f"BEGIN:{comp}\r\nUID:split\r\nRECURRENCE-ID;TZID=America/New_York:20260308T000000\r\n"
+        f"DTSTART;TZID=America/New_York:20260308T000000\r\nDURATION:PT24H\r\nEND:{comp}\r\n"
+    )
+    cf = CompFilter(
+        name="VCALENDAR",
+        comp_filters=[
+            CompFilter(
+                name=comp, time_range=TimeRange("20260309T043000Z", "20260309T053000Z")
+            )
+        ],
+    )
+    assert matches_comp_filter(ics, cf, default_tz=ZoneInfo("America/New_York")) is True
+
+
+def test_thisandfuture_differing_duration_override() -> None:
+    """RANGE=THISANDFUTURE override with DURATION:PT24H preserves ical's elapsed series split."""
+    ics = _vcal(
+        "BEGIN:VEVENT\r\nUID:taf-dur\r\nDTSTART;TZID=America/New_York:20260307T000000\r\n"
+        "DURATION:P1D\r\nRRULE:FREQ=DAILY;COUNT=3\r\nEND:VEVENT\r\n"
+        "BEGIN:VEVENT\r\nUID:taf-dur\r\n"
+        "RECURRENCE-ID;TZID=America/New_York;RANGE=THISANDFUTURE:20260308T000000\r\n"
+        "DTSTART;TZID=America/New_York:20260308T000000\r\nDURATION:PT24H\r\nEND:VEVENT\r\n"
+    )
+    cf = CompFilter(
+        name="VCALENDAR",
+        comp_filters=[
+            CompFilter(
+                name="VEVENT",
+                time_range=TimeRange("20260309T043000Z", "20260309T050000Z"),
+            )
+        ],
+    )
+    assert matches_comp_filter(ics, cf, default_tz=ZoneInfo("America/New_York")) is True
+
+
+def test_rdate_period_not_clobbered_by_master_duration() -> None:
+    """RDATE;VALUE=PERIOD retains its explicit period end even with master DURATION and VALARM."""
+    ics = _vcal(
+        "BEGIN:VEVENT\r\nUID:rdate-p\r\n"
+        "DTSTART;TZID=America/New_York:20260307T000000\r\nDURATION:P1D\r\n"
+        "RDATE;VALUE=PERIOD:20260310T100000Z/20260310T110000Z\r\n"
+        "BEGIN:VALARM\r\nACTION:AUDIO\r\nTRIGGER;RELATED=END:PT0S\r\nEND:VALARM\r\n"
+        "END:VEVENT\r\n"
+    )
+    ny_tz = ZoneInfo("America/New_York")
+    cf = CompFilter(
+        name="VCALENDAR",
+        comp_filters=[
+            CompFilter(
+                name="VEVENT",
+                time_range=TimeRange("20260310T120000Z", "20260310T130000Z"),
+            )
+        ],
+    )
+    assert matches_comp_filter(ics, cf, default_tz=ny_tz) is False
+    assert (
+        matches_comp_filter(
+            ics,
+            _valarm_filter("VEVENT", "20260310T110000Z", "20260310T110100Z"),
+            default_tz=ny_tz,
+        )
+        is True
+    )
+
+
+@pytest.mark.parametrize(
+    ("comp", "prop", "dtstart_line", "duration", "tr_start", "tr_end", "expected"),
+    [
+        (
+            "VEVENT",
+            "DTEND",
+            "DTSTART;VALUE=DATE:20260308",
+            "P1D",
+            "20260309T120000Z",
+            "20260309T130000Z",
+            True,
+        ),
+        (
+            "VTODO",
+            "DUE",
+            "DTSTART;VALUE=DATE:20260308",
+            "P1D",
+            "20260309T120000Z",
+            "20260309T130000Z",
+            True,
+        ),
+        (
+            "VTODO",
+            "DUE",
+            "DTSTART;TZID=America/New_York:20260308T000000",
+            "P1D",
+            "20260309T040000Z",
+            "20260309T040100Z",
+            True,
+        ),
+        (
+            "VTODO",
+            "DUE",
+            "DTSTART;TZID=America/New_York:20260308T000000",
+            "PT24H",
+            "20260309T040000Z",
+            "20260309T040100Z",
+            False,
+        ),
+    ],
+)
+def test_prop_filter_effective_end_dst(
+    comp: str,
+    prop: str,
+    dtstart_line: str,
+    duration: str,
+    tr_start: str,
+    tr_end: str,
+    expected: bool,
+) -> None:
+    """prop-filter effective DTEND/DUE preserves VALUE=DATE and nominal vs exact DST semantics."""
+    ics = _vcal(
+        f"BEGIN:{comp}\r\nUID:eff\r\n{dtstart_line}\r\nDURATION:{duration}\r\nEND:{comp}\r\n"
+    )
+    cf = CompFilter(
+        name="VCALENDAR",
+        comp_filters=[
+            CompFilter(
+                name=comp,
+                prop_filters=[
+                    PropFilter(name=prop, time_range=TimeRange(tr_start, tr_end))
+                ],
+            )
+        ],
+    )
+    assert (
+        matches_comp_filter(ics, cf, default_tz=ZoneInfo("America/New_York"))
+        is expected
+    )
+
+
+@pytest.mark.parametrize(
+    ("comp", "body", "tr_start", "tr_end", "expected"),
+    [
+        (
+            "VEVENT",
+            "DTSTART;TZID=America/New_York:20260308T000000\r\nDURATION:P1D\r\n",
+            "20260309T040000Z",
+            "20260309T040100Z",
+            True,
+        ),
+        (
+            "VEVENT",
+            "DTSTART;TZID=America/New_York:20260308T000000\r\nDURATION:P1D\r\n",
+            "20260309T050000Z",
+            "20260309T050100Z",
+            False,
+        ),
+        (
+            "VEVENT",
+            "DTSTART:20260308T000000\r\nDURATION:PT3H\r\n",
+            "20260308T080000Z",
+            "20260308T080100Z",
+            True,
+        ),
+        (
+            "VTODO",
+            "DTSTART;TZID=America/New_York:20260308T000000\r\nDURATION:P1D\r\n",
+            "20260309T040000Z",
+            "20260309T040100Z",
+            True,
+        ),
+        (
+            "VEVENT",
+            "DTSTART;TZID=America/New_York:20261031T000000\r\nDURATION:P1D\r\nRRULE:FREQ=DAILY;COUNT=2\r\n",
+            "20261102T050000Z",
+            "20261102T050100Z",
+            True,
+        ),
+    ],
+)
+def test_valarm_related_end_dst_duration(
+    comp: str, body: str, tr_start: str, tr_end: str, expected: bool
+) -> None:
+    """VALARM RELATED=END anchors honor nominal P1D and floating exact PT3H across DST."""
+    ics = _vcal(
+        f"BEGIN:{comp}\r\nUID:alarm-dst\r\n{body}"
+        f"BEGIN:VALARM\r\nACTION:AUDIO\r\nTRIGGER;RELATED=END:PT0S\r\nEND:VALARM\r\nEND:{comp}\r\n"
+    )
+    assert (
+        matches_comp_filter(
+            ics,
+            _valarm_filter(comp, tr_start, tr_end),
+            default_tz=ZoneInfo("America/New_York"),
+        )
+        is expected
+    )
+
+
+@pytest.mark.parametrize(
+    ("duration", "expected_comp", "expected_due"),
+    [
+        ("P1D", True, False),
+        ("P0D", False, True),
+        ("PT0S", False, True),
+    ],
+)
+def test_duration_overflow_near_max_year_does_not_crash(
+    duration: str, expected_comp: bool, expected_due: bool
+) -> None:
+    """Year-9999 VALUE=DATE with P1D/P0D/PT0S evaluates cleanly without OverflowError."""
+    ics = _vcal(
+        f"BEGIN:VTODO\r\nUID:ovf-todo\r\nDTSTART;VALUE=DATE:99991231\r\nDURATION:{duration}\r\nEND:VTODO\r\n"
+    )
+    tr = TimeRange("99991231T120000Z", "99991231T235959Z")
+    assert (
+        matches_comp_filter(
+            ics,
+            CompFilter(
+                name="VCALENDAR", comp_filters=[CompFilter(name="VTODO", time_range=tr)]
+            ),
+        )
+        is expected_comp
+    )
+    assert (
+        matches_comp_filter(
+            ics,
+            CompFilter(
+                name="VCALENDAR",
+                comp_filters=[
+                    CompFilter(
+                        name="VTODO",
+                        prop_filters=[PropFilter(name="DUE", time_range=tr)],
+                    )
+                ],
+            ),
+        )
+        is expected_due
+    )
+
+
+def test_prop_filter_huge_digit_duration_does_not_crash() -> None:
+    """Malformed >4300-digit DURATION returns False instead of raising ValueError."""
+    ics = _vcal(
+        f"BEGIN:VEVENT\r\nUID:dos-dur\r\nDTSTART:20260715T100000Z\r\nDURATION:P{'9' * 5000}D\r\nEND:VEVENT\r\n"
+    )
+    cf = CompFilter(
+        name="VCALENDAR",
+        comp_filters=[
+            CompFilter(
+                name="VEVENT",
+                prop_filters=[
+                    PropFilter(
+                        name="DTEND",
+                        time_range=TimeRange("20260715T100000Z", "20260716T000000Z"),
+                    )
+                ],
+            )
+        ],
+    )
+    assert matches_comp_filter(ics, cf) is False
