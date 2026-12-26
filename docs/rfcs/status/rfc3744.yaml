@@ -89,7 +89,6 @@ sections:
         status: "implemented"
         maturity: "production_grade"
         invariants: ["I-ACL-001"]
-        diff_pbt_not_applicable: "Static privilege hierarchy tree advertisement; deterministic compliance matrix suffices."
         details: "PROPFIND returns full RFC 3744 §3 / RFC 4791 §6.1 privilege aggregation tree (DAV:all -> DAV:read/CALDAV:read-free-busy, DAV:write/*, DAV:read-acl, DAV:read-current-user-privilege-set, DAV:write-acl, DAV:unlock); verified by I-ACL-001."
 
   - id: "5.4"
@@ -202,7 +201,6 @@ sections:
         status: "implemented"
         maturity: "production_grade"
         invariants: ["I-ACL-012", "I-ACL-018"]
-        diff_pbt_not_applicable: "Request XML syntax and Depth:0 validation; deterministic compliance matrix suffices."
         details: "parse_principal_property_search enforces the RFC 3744 §9.4 DTD ((property-search+), prop?, apply-to-principal-collection-set?), rejects empty/malformed/out-of-order XML while ignoring foreign extension elements (§10), retains multi-property <DAV:property-search> criteria, and handle_principal_property_search enforces Depth: 0; verified by I-ACL-012."
 
       - id: "REQ-3744-9.4-2"

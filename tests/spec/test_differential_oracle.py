@@ -25,7 +25,24 @@ from icaldav.store.memory import MemoryStore
 from icaldav.store.types import SyncChanges
 from icaldav.webdav.store.types import CollectionPath, ResourceMeta, ResourcePath
 
+from .acl_diff_runner import run_acl_groups_differential
 from .caldav_bridge import CalDavWireBridge
+from .lock_if_runner import (
+    ClauseTemplate,
+    CondTemplate,
+    IfTemplate,
+    LockCopyStep,
+    LockCreateStep,
+    LockDeleteStep,
+    LockIfStep,
+    LockMoveStep,
+    LockProppatchStep,
+    LockPutStep,
+    LockRefreshStep,
+    UnlockStep,
+    generate_lock_if_trace,
+    run_lock_if_trace,
+)
 from .reference_oracle import OracleAce, ReferenceCalDavOracle
 from .scenario_runner import (
     CalendarQueryStep,
@@ -428,3 +445,152 @@ async def test_differential_acl_oracle_matches_live_enforcement(
         if oracle.has_privilege("/shared/e1.ics", "/principals/bob/", "{DAV:}unbind")
         else 403
     )
+
+
+_LOCK_FUZZ_SEEDS = (3, 9, 17, 29, 41, 53, 67, 83)
+_ACL_GROUP_FUZZ_SEEDS = (5, 13, 27, 44, 61, 88)
+
+
+@pytest.mark.spec_invariant("I-LOCK-002", "I-LOCK-003", "I-LOCK-004", "I-SYNC-006")
+async def test_differential_lock_if_disjunction_and_nested_shared_locks() -> None:
+    """2-way lockstep: unmapped LOCK, If disjunction token submission, nested shared locks, MOVE/COPY lock lifecycle."""
+    steps: list[LockIfStep] = [
+        # Unmapped URL LOCK rejected under REJECT_UNMAPPED; collection LOCK create/refresh/unlock on /plain/ (I-LOCK-002)
+        LockCreateStep("/plain/doc.txt", "0", "exclusive", "alice"),
+        LockCreateStep("/plain/", "0", "exclusive", "alice"),
+        LockRefreshStep("/plain/", 0, "alice"),
+        LockRefreshStep("/plain/", 0, "bob"),
+        UnlockStep("/plain/", 0, "alice"),
+        # Seed /a/1.ics and /b/1.ics (same UID allowed in separate collections)
+        LockPutStep("/a/1.ics", 1, "uid-1", "alice"),
+        LockPutStep("/b/1.ics", 1, "uid-1", "alice"),
+        # Depth:0 lock on /a/ allows member PUT on existing 1.ics, blocks new member 2.ics and collection PROPPATCH
+        LockCreateStep("/a/", "0", "exclusive", "alice"),
+        LockPutStep("/a/1.ics", 3, "uid-1", "bob"),
+        LockPutStep("/a/2.ics", 2, "uid-2", "bob"),
+        LockProppatchStep("/a/", (("set", f"{{{NS_X}}}tag", "blocked"),), "alice"),
+        # Disjunction: false branch carries lock[1] with stale sync-token; second branch matches current sync-token
+        LockProppatchStep(
+            "/a/",
+            (("set", f"{{{NS_X}}}tag", "via-disjunction"),),
+            "alice",
+            if_tpl=IfTemplate(
+                (
+                    ClauseTemplate(
+                        "/a/",
+                        (
+                            (
+                                CondTemplate(False, "lock_at", "/a/", 1),
+                                CondTemplate(False, "sync_stale", "/a/", 0),
+                            ),
+                            (CondTemplate(False, "sync_current", "/a/", 0),),
+                        ),
+                    ),
+                )
+            ),
+        ),
+        UnlockStep("/a/", 1, "alice"),
+        LockPutStep("/a/2.ics", 2, "uid-2", "alice"),
+        # Nested shared locks: alice Depth:infinity on /a/, bob Depth:0 on /a/1.ics
+        LockCreateStep("/a/", "infinity", "shared", "alice"),
+        LockCreateStep("/a/1.ics", "0", "shared", "bob"),
+        LockPutStep(
+            "/a/1.ics",
+            4,
+            "uid-1",
+            "bob",
+            if_tpl=IfTemplate(
+                (
+                    ClauseTemplate(
+                        None, ((CondTemplate(False, "lock_at", "/a/1.ics", 3),),)
+                    ),
+                )
+            ),
+        ),
+        LockPutStep(
+            "/a/1.ics",
+            4,
+            "uid-1",
+            "alice",
+            if_tpl=IfTemplate(
+                (ClauseTemplate(None, ((CondTemplate(False, "lock_at", "/a/", 2),),)),)
+            ),
+        ),
+        # MOVE overwrite preserves dest direct lock and drops source direct lock
+        UnlockStep("/a/", 2, "alice"),
+        UnlockStep("/a/1.ics", 3, "bob"),
+        LockCreateStep("/a/1.ics", "0", "exclusive", "alice"),
+        LockCreateStep("/b/1.ics", "0", "exclusive", "alice"),
+        LockMoveStep(
+            "/a/1.ics",
+            "/b/1.ics",
+            True,
+            "alice",
+            if_tpl=IfTemplate(
+                (
+                    ClauseTemplate(
+                        "/a/1.ics", ((CondTemplate(False, "lock_at", "/a/1.ics", 4),),)
+                    ),
+                    ClauseTemplate(
+                        "/b/1.ics", ((CondTemplate(False, "lock_at", "/b/1.ics", 5),),)
+                    ),
+                )
+            ),
+        ),
+        # COPY from locked source succeeds without source token; DELETE lock-root clears lock
+        LockCreateStep("/a/2.ics", "0", "exclusive", "alice"),
+        LockCopyStep("/a/2.ics", "/b/2.ics", False, "bob"),
+        LockDeleteStep(
+            "/a/2.ics",
+            "alice",
+            if_tpl=IfTemplate(
+                (
+                    ClauseTemplate(
+                        None, ((CondTemplate(False, "lock_at", "/a/2.ics", 6),),)
+                    ),
+                )
+            ),
+        ),
+    ]
+    await run_lock_if_trace(steps)
+
+
+@pytest.mark.spec_invariant("I-LOCK-002", "I-LOCK-003", "I-LOCK-004", "I-SYNC-006")
+@pytest.mark.parametrize("seed", _LOCK_FUZZ_SEEDS)
+async def test_differential_lock_if_sync_token_randomized_traces(seed: int) -> None:
+    """Randomized 2-way lockstep traces for LOCK/UNLOCK, `If` headers, and `DAV:sync-token`."""
+    steps = generate_lock_if_trace(seed=seed, length=20)
+    try:
+        await run_lock_if_trace(steps)
+    except DifferentialFailure as err:
+
+        async def _reproduces(candidate: list[LockIfStep]) -> bool:
+            try:
+                await run_lock_if_trace(candidate)
+            except DifferentialFailure:
+                return True
+            return False
+
+        minimal = await shrink_trace(steps, _reproduces)
+        raise DifferentialFailure(
+            f"{err}\nShrunk seed={seed} ({len(steps)} -> {len(minimal)} steps):\n"
+            + "\n".join(f"  {i}: {s!r}" for i, s in enumerate(minimal))
+        ) from err
+
+
+@pytest.mark.spec_invariant(
+    "I-ACL-001",
+    "I-ACL-004",
+    "I-ACL-006",
+    "I-ACL-009",
+    "I-ACL-010",
+    "I-ACL-012",
+    "I-ACL-015",
+    "I-ACL-019",
+)
+@pytest.mark.parametrize("seed", _ACL_GROUP_FUZZ_SEEDS)
+async def test_differential_acl_groups_and_principal_reports_randomized(
+    seed: int,
+) -> None:
+    """Randomized differential check for nested/cyclic ACL groups, enforcement, free-busy, and principal REPORTs."""
+    await run_acl_groups_differential(seed=seed, rounds=4)

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import random
 from collections.abc import Awaitable, Callable
-from typing import Literal
+from typing import Literal, TypeVar
 
 from .scenario_runner import (
     DEAD_PROP_NAMES,
@@ -19,6 +19,8 @@ from .scenario_runner import (
     SyncStep,
 )
 from .wire_helpers import NS_X
+
+_StepT = TypeVar("_StepT")
 
 
 def _random_proppatch_step(
@@ -155,9 +157,9 @@ def generate_random_trace(
 
 
 async def shrink_trace(
-    steps: list[Step],
-    fails: Callable[[list[Step]], Awaitable[bool]],
-) -> list[Step]:
+    steps: list[_StepT],
+    fails: Callable[[list[_StepT]], Awaitable[bool]],
+) -> list[_StepT]:
     """Delta-debugging shrinker: reduce a failing trace to a minimal failing subsequence."""
     current = list(steps)
     granularity = 2
