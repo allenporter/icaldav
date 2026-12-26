@@ -36,9 +36,7 @@ from icaldav.webdav.server.context import WebDavContext
 from icaldav.webdav.server.copymove_ops import (
     cleanup_resource_sidecars,
     collect_descendant_lock_errors,
-    copy_resource_with_sidecars,
-    delete_collection_for_overwrite,
-    move_resource_with_sidecars,
+    execute_resource_copymove,
 )
 from icaldav.webdav.server.handlers.proppatch import apply_proppatch
 from icaldav.webdav.server.http import (
@@ -56,6 +54,11 @@ from icaldav.webdav.server.locks import (
     collect_locks_for_paths,
     enforce_write_locks,
     evaluate_if_header,
+)
+from icaldav.webdav.server.observers import (
+    emit_mutations,
+    notify_resource_delete,
+    notify_resource_put,
 )
 from icaldav.webdav.server.streams import (
     StagedUpload,
@@ -348,10 +351,12 @@ class ResourceHandler:
                 await self.ctx.external_sync_store.record_change(
                     path.collection_path, path, deleted=False
                 )
-            return web.Response(
-                status=204 if existing is not None else 201,
-                headers={HttpHeader.ETAG: format_etag(meta.etag)},
-            )
+            created = existing is None
+        await notify_resource_put(self.ctx.observers, path, meta, created=created)
+        return web.Response(
+            status=201 if created else 204,
+            headers={HttpHeader.ETAG: format_etag(meta.etag)},
+        )
 
     async def handle_put(self, request: web.Request) -> web.Response:
         """Stream a `PUT` upload with mid-stream `max_resource_size` enforcement."""
@@ -411,7 +416,8 @@ class ResourceHandler:
             if not await self.ctx.store.delete_resource(path):
                 return web.Response(status=404, text="Resource Not Found")
             await cleanup_resource_sidecars(self.ctx, path, delete_locks=True)
-            return web.Response(status=204)
+        await notify_resource_delete(self.ctx.observers, path)
+        return web.Response(status=204)
 
     async def _check_copymove_dest_privileges(
         self,
@@ -577,19 +583,18 @@ class ResourceHandler:
                         status=207,
                         headers=_NO_STORE,
                     )
-                # RFC 4918 §9.8.4/§9.9.3: no cross-store 2PC; policy & lock checks finish before delete.
-                await delete_collection_for_overwrite(self.ctx, dst_meta.path)
-            overwritten = (
-                await move_resource_with_sidecars(
-                    self.ctx, src_path, dst_path, overwrite=overwrite
-                )
-                if is_move
-                else await copy_resource_with_sidecars(
-                    self.ctx, src_path, dst_path, overwrite=overwrite
-                )
+            # RFC 4918 §9.8.4/§9.9.3: no cross-store 2PC; policy & lock checks finish before delete.
+            overwritten, events = await execute_resource_copymove(
+                self.ctx,
+                src_path,
+                dst_path,
+                dst_meta=dst_meta,
+                overwrite=overwrite,
+                is_move=is_move,
             )
             status = 204 if (overwritten or dst_meta is not None) else 201
-            return web.Response(status=status, headers=_NO_STORE)
+        await emit_mutations(self.ctx.observers, events)
+        return web.Response(status=status, headers=_NO_STORE)
 
     async def handle_copy(self, request: web.Request) -> web.Response:
         """Handle `COPY` (RFC 4918 §9.8) for a single resource."""

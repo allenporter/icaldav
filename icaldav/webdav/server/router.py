@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import inspect
 import re
+from collections.abc import Sequence
 from typing import Protocol, runtime_checkable
 
 from aiohttp import web
@@ -36,6 +37,7 @@ from icaldav.webdav.server.http import (
     get_request_segments,
 )
 from icaldav.webdav.server.locks import evaluate_if_header
+from icaldav.webdav.server.observers import MutationObserver
 from icaldav.webdav.server.policy import (
     DefaultWebDavPolicy,
     WebDavExtensions,
@@ -115,6 +117,7 @@ class WebDavRouter:
         reserved_prefixes: tuple[str, ...] = (),
         allow_root_resources: bool = True,
         base_path: str = "",
+        observers: Sequence[MutationObserver] = (),
     ) -> None:
         """Initialize the router with a `WebDavStore`, optional sidecars, auth, policy, and extensions.
 
@@ -123,6 +126,9 @@ class WebDavRouter:
         keys remain canonical. Mount with `parent.add_subapp(base_path, app)`
         (note: aiohttp's `add_subapp` does not match prefixes containing spaces)
         or serve behind a proxy forwarding `base_path` unchanged.
+
+        `observers` registers optional `MutationObserver` instances notified
+        after committed mutations (see `MutationObserver` and `guides/server.md`).
 
         Raises `ValueError` if `base_path` is invalid, if `acl_store` is configured
         without either `auth` or `default_user` (since ACLs fail closed with 403
@@ -171,6 +177,7 @@ class WebDavRouter:
             default_user=default_user,
             reserved_prefixes=reserved_prefixes,
             base_path=normalized_base_path,
+            observers=tuple(observers),
         )
         self.client_max_size = client_max_size
         self._reserved_prefixes = reserved_prefixes
@@ -488,11 +495,13 @@ def create_app(
     default_user: str | None = None,
     owner_href: str | None = None,
     base_path: str = "",
+    observers: Sequence[MutationObserver] = (),
 ) -> web.Application:
     """Instantiate a `WebDavRouter` `aiohttp.web.Application` for `store`.
 
     `base_path` specifies an optional decoded path-absolute mount prefix (see
-    `WebDavRouter`). Raises `ValueError` if `base_path` is invalid or if
+    `WebDavRouter`). `observers` registers optional post-commit `MutationObserver`
+    listeners. Raises `ValueError` if `base_path` is invalid or if
     `acl_store` is configured without `auth` or `default_user`. The returned app
     closes `store` (and any distinct closable `principal_store`) on shutdown.
     """
@@ -511,4 +520,5 @@ def create_app(
         default_user=default_user,
         owner_href=owner_href,
         base_path=base_path,
+        observers=observers,
     ).create_app()

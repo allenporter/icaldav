@@ -3,10 +3,12 @@
 from icaldav.server import asgi, auth, policy
 from icaldav.server.auth import HttpAuthConfig
 from icaldav.server.router import CalDavRouter, create_app
+from icaldav.webdav.server.observers import MutationObserver
 
 __all__ = [
     "CalDavRouter",
     "HttpAuthConfig",
+    "MutationObserver",
     "asgi",
     "auth",
     "create_app",

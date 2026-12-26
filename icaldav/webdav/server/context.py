@@ -22,6 +22,7 @@ from icaldav.webdav.store.protocols import (
 from icaldav.webdav.store.types import PropertyTag
 
 if TYPE_CHECKING:
+    from icaldav.webdav.server.observers import MutationObserver
     from icaldav.webdav.server.policy import WebDavExtensions, WebDavPolicy
 
 DEFAULT_MAX_RESOURCE_SIZE = 10 * 1024 * 1024  # 10 MiB
@@ -64,6 +65,7 @@ class WebDavContext:
     default_user: str | None = None
     reserved_prefixes: tuple[str, ...] = ()
     base_path: str = ""
+    observers: tuple[MutationObserver, ...] = ()
     write_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
     def __post_init__(self) -> None:

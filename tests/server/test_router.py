@@ -2,13 +2,17 @@
 
 import asyncio
 import xml.etree.ElementTree as ET
+from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager
 from typing import Any
+from unittest.mock import patch
 
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
 from icaldav.engine.freebusy import MAX_FREE_BUSY_INSTANCES
+from icaldav.server import MutationObserver
 from icaldav.server.auth import (
     HttpAuthConfig,
     dict_basic_verifier,
@@ -19,13 +23,19 @@ from icaldav.server.router import CalDavRouter, create_app
 from icaldav.store.memory import MemoryStore
 from icaldav.store.principal import InMemoryPrincipalStore, PrincipalInfo
 from icaldav.store.sqlite import SQLiteStore
-from icaldav.store.types import CollectionKind
+from icaldav.store.types import CalDavCollectionMeta, CollectionKind
 from icaldav.webdav.engine.acl import (
     AccessControlEntry,
     PrincipalMatchKind,
     serialize_acl,
 )
-from icaldav.webdav.store.types import PropertyTag
+from icaldav.webdav.store.types import (
+    CollectionMeta,
+    CollectionPath,
+    PropertyTag,
+    ResourceMeta,
+    ResourcePath,
+)
 from icaldav.webdav.xml.namespaces import DAV, DavPrivilege, qname
 from icaldav.xml.namespaces import CALDAV, CalDavProp
 from icaldav.xml.report import DEFAULT_MAX_MULTIGET_HREFS
@@ -1133,3 +1143,128 @@ async def test_caldav_router_base_path_subapp_lifecycle() -> None:
             )
             == "/dav/calendars/alice/bad"
         )
+
+
+async def test_caldav_router_mutation_observers_and_base_path() -> None:
+    """CalDavRouter emits canonical post-commit mutation events and isolates listener errors."""
+    events: list[tuple[object, ...]] = []
+
+    class RecordingObserver(MutationObserver):
+        async def on_collection_created(
+            self, path: CollectionPath, meta: CollectionMeta
+        ) -> None:
+            kind = meta.kind if isinstance(meta, CalDavCollectionMeta) else None
+            events.append(("collection_created", path.canonical, kind))
+
+        async def on_collection_deleted(self, path: CollectionPath) -> None:
+            events.append(("collection_deleted", path.canonical))
+
+        async def on_resource_put(
+            self, path: ResourcePath, meta: ResourceMeta, *, created: bool
+        ) -> None:
+            events.append(("put", path.canonical, meta.content_length, created))
+
+        async def on_resource_delete(self, path: ResourcePath) -> None:
+            events.append(("delete", path.canonical))
+
+    class FailingObserver(MutationObserver):
+        async def on_collection_created(
+            self, path: CollectionPath, meta: CollectionMeta
+        ) -> None:
+            del path, meta
+            raise RuntimeError("mkcalendar hook failure")
+
+        async def on_resource_put(
+            self, path: ResourcePath, meta: ResourceMeta, *, created: bool
+        ) -> None:
+            del path, meta, created
+            raise RuntimeError("put hook failure")
+
+    ics_v1 = (
+        b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n"
+        b"BEGIN:VEVENT\r\nUID:evt-1@example.com\r\nDTSTAMP:20260101T000000Z\r\n"
+        b"DTSTART:20260101T100000Z\r\nDTEND:20260101T110000Z\r\nSUMMARY:One\r\n"
+        b"END:VEVENT\r\nEND:VCALENDAR\r\n"
+    )
+    ics_v2 = ics_v1.replace(b"SUMMARY:One", b"SUMMARY:Two")
+    bad_mkcal_body = (
+        b'<C:mkcalendar xmlns:C="urn:ietf:params:xml:ns:caldav" xmlns:D="DAV:">'
+        b"<D:set><D:prop><D:getetag>nope</D:getetag></D:prop></D:set>"
+        b"</C:mkcalendar>"
+    )
+    ics_hdr = {"Content-Type": "text/calendar; charset=utf-8"}
+
+    app = create_app(
+        MemoryStore(),
+        default_user="user",
+        base_path="/dav",
+        observers=[FailingObserver(), RecordingObserver()],
+    )
+    async with TestClient(TestServer(app)) as client:
+        assert (
+            await client.request(
+                "MKCALENDAR",
+                "/dav/bad/",
+                data=bad_mkcal_body,
+                headers={"Content-Type": "application/xml"},
+            )
+        ).status == 207
+        assert (await client.request("MKCALENDAR", "/dav/work/")).status == 201
+        assert (
+            await client.put("/dav/work/bad.ics", data=b"not-ical", headers=ics_hdr)
+        ).status == 403
+        assert (
+            await client.put("/dav/work/ev.ics", data=ics_v1, headers=ics_hdr)
+        ).status == 201
+        assert (
+            await client.put("/dav/work/ev.ics", data=ics_v2, headers=ics_hdr)
+        ).status == 204
+        assert (
+            await client.request(
+                "MOVE",
+                "/dav/work/ev.ics",
+                headers={"Destination": "/dav/work/ev-moved.ics"},
+            )
+        ).status == 201
+        assert (await client.delete("/dav/work/ev-moved.ics")).status == 204
+        assert (await client.delete("/dav/work/")).status == 204
+
+    assert events == [
+        ("collection_created", "/work", CollectionKind.CALENDAR),
+        ("put", "/work/ev.ics", len(ics_v1), True),
+        ("put", "/work/ev.ics", len(ics_v2), False),
+        ("delete", "/work/ev.ics"),
+        ("put", "/work/ev-moved.ics", len(ics_v2), True),
+        ("delete", "/work/ev-moved.ics"),
+        ("collection_deleted", "/work"),
+    ]
+
+
+async def test_caldav_router_mkcalendar_rolls_back_without_firing_observer() -> None:
+    """CalDavRouter does not invoke observers if MKCALENDAR transaction commit fails."""
+    events: list[CollectionPath] = []
+
+    class RecordingObserver(MutationObserver):
+        async def on_collection_created(
+            self, path: CollectionPath, meta: CollectionMeta
+        ) -> None:
+            del meta
+            events.append(path)
+
+    store = SQLiteStore(":memory:")
+    router = CalDavRouter(store, default_user="user", observers=[RecordingObserver()])
+    real_tx = store.transaction
+
+    @asynccontextmanager
+    async def failing_commit(*, write: bool = False) -> AsyncGenerator[None]:
+        async with real_tx(write=write):
+            yield
+            if write:
+                raise RuntimeError("commit failed")
+
+    async with TestClient(TestServer(router.create_app())) as client:
+        with patch.object(store, "transaction", failing_commit):
+            resp = await client.request("MKCALENDAR", "/work/")
+        assert resp.status == 500
+
+    assert events == []

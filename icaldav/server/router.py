@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
+
 from aiohttp import web
 from aiohttp.typedefs import Handler, Middleware
 
@@ -31,6 +33,7 @@ from icaldav.webdav.server.http import (
     get_request_segments,
     parse_destination_and_overwrite,
 )
+from icaldav.webdav.server.observers import MutationObserver
 from icaldav.webdav.server.router import WebDavRouter
 from icaldav.webdav.store.protocols import (
     AclStore,
@@ -198,6 +201,7 @@ class CalDavRouter:
         default_user: str | None = None,
         owner_href: str | None = None,
         base_path: str = "",
+        observers: Sequence[MutationObserver] = (),
     ) -> None:
         """Initialize `CalDavRouter` composing `WebDavRouter` with `CalDavPolicy`.
 
@@ -207,6 +211,9 @@ class CalDavRouter:
         canonical. Mount with `parent.add_subapp(base_path, app)` (aiohttp's
         `add_subapp` does not match prefixes containing spaces) or behind a
         proxy forwarding `base_path` unchanged.
+
+        `observers` registers optional `MutationObserver` instances notified
+        after committed mutations (see `MutationObserver` and `guides/server.md`).
 
         Raises `ValueError` if `base_path` is invalid or if `store` implements
         `AclStore` and neither `auth` nor `default_user` is configured.
@@ -285,6 +292,7 @@ class CalDavRouter:
             reserved_prefixes=(".well-known",),
             allow_root_resources=False,
             base_path=normalized_base_path,
+            observers=observers,
         )
         self.collection_handler = CollectionHandler(self.ctx, self.webdav_router.ctx)
 
@@ -351,11 +359,13 @@ def create_app(
     default_user: str | None = None,
     owner_href: str | None = None,
     base_path: str = "",
+    observers: Sequence[MutationObserver] = (),
 ) -> web.Application:
     """Instantiate a `CalDavRouter` `aiohttp.web.Application` for `store`.
 
     `base_path` specifies an optional decoded path-absolute mount prefix (see
-    `CalDavRouter`). Raises `ValueError` if `base_path` is invalid or if `store`
+    `CalDavRouter`). `observers` registers optional post-commit `MutationObserver`
+    listeners. Raises `ValueError` if `base_path` is invalid or if `store`
     implements `AclStore` and neither `auth` nor `default_user` is configured.
     The returned app closes `store` and `principal_store` on shutdown.
     """
@@ -370,4 +380,5 @@ def create_app(
         default_user=default_user,
         owner_href=owner_href,
         base_path=base_path,
+        observers=observers,
     ).create_app()

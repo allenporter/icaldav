@@ -6,6 +6,7 @@ from icaldav.webdav.server.auth import (
     dict_bearer_verifier,
 )
 from icaldav.webdav.server.http import DavHttpError
+from icaldav.webdav.server.observers import MutationObserver
 from icaldav.webdav.server.policy import (
     DefaultWebDavPolicy,
     WebDavExtensions,
@@ -17,6 +18,7 @@ __all__ = [
     "DavHttpError",
     "DefaultWebDavPolicy",
     "HttpAuthConfig",
+    "MutationObserver",
     "WebDavExtensions",
     "WebDavPolicy",
     "WebDavRouter",

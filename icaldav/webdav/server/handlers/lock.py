@@ -45,6 +45,7 @@ from icaldav.webdav.server.http import (
     xml_response,
 )
 from icaldav.webdav.server.locks import evaluate_if_header
+from icaldav.webdav.server.observers import notify_resource_put
 from icaldav.webdav.server.streams import empty_byte_stream
 from icaldav.webdav.store.protocols import LockStore
 from icaldav.webdav.store.types import (
@@ -53,6 +54,7 @@ from icaldav.webdav.store.types import (
     LockRecord,
     NewLock,
     PropertyTag,
+    ResourceMeta,
     ResourcePath,
 )
 from icaldav.webdav.xml.lock import build_lock_prop_response_xml, parse_lock_request
@@ -63,6 +65,12 @@ _NO_CACHE: dict[str, str] = {HttpHeader.CACHE_CONTROL: "no-cache"}
 _BIND_PRIV = PropertyTag(DAV, DavPrivilege.BIND)
 _WRITE_CONTENT_PRIV = PropertyTag(DAV, DavPrivilege.WRITE_CONTENT)
 _UNLOCK_PRIV = PropertyTag(DAV, DavPrivilege.UNLOCK)
+
+
+@dataclass(frozen=True)
+class _UnmappedLockResult:
+    response: web.Response
+    created_meta: ResourceMeta | None = None
 
 
 @dataclass(frozen=True)
@@ -300,7 +308,7 @@ class LockHandler:
         new_lock: NewLock,
         target: _LockTarget,
         depth: Depth,
-    ) -> web.Response:
+    ) -> _UnmappedLockResult:
         existing_in_scope = await lock_store.get_locks_in_scope(target.norm_path)
         conflicts = tuple(
             rec
@@ -308,10 +316,12 @@ class LockHandler:
             if _locks_conflict(rec, target.norm_path, depth, new_lock.scope)
         )
         if conflicts:
-            return _build_lock_conflict_response(
-                target, depth, conflicts, base_path=self.ctx.base_path
+            return _UnmappedLockResult(
+                _build_lock_conflict_response(
+                    target, depth, conflicts, base_path=self.ctx.base_path
+                )
             )
-        await self.ctx.store.write_resource(
+        meta = await self.ctx.store.write_resource(
             res_path,
             empty_byte_stream(),
             content_type=MediaType.OCTET_STREAM,
@@ -321,8 +331,10 @@ class LockHandler:
             created = await lock_store.create_lock(new_lock)
         except LockConflictError as err:
             await self.ctx.store.delete_resource(res_path)
-            return _build_lock_conflict_response(
-                target, depth, err.conflicting_locks, base_path=self.ctx.base_path
+            return _UnmappedLockResult(
+                _build_lock_conflict_response(
+                    target, depth, err.conflicting_locks, base_path=self.ctx.base_path
+                )
             )
         except BaseException:
             await self.ctx.store.delete_resource(res_path)
@@ -332,10 +344,15 @@ class LockHandler:
                 res_path.collection_path, res_path, deleted=False
             )
         active_locks = await lock_store.get_locks_in_scope(target.norm_path)
-        return xml_response(
-            build_lock_prop_response_xml(active_locks, base_path=self.ctx.base_path),
-            status=201,
-            headers={HttpHeader.LOCK_TOKEN: f"<{created.token}>"},
+        return _UnmappedLockResult(
+            xml_response(
+                build_lock_prop_response_xml(
+                    active_locks, base_path=self.ctx.base_path
+                ),
+                status=201,
+                headers={HttpHeader.LOCK_TOKEN: f"<{created.token}>"},
+            ),
+            created_meta=meta,
         )
 
     async def _handle_create(
@@ -389,24 +406,35 @@ class LockHandler:
                 owner_xml=lock_req.owner_xml,
                 creator_user_id=caller,
             )
+            created_meta: ResourceMeta | None = None
             if unmapped_path is not None:
-                return await self._create_lock_on_unmapped(
+                result = await self._create_lock_on_unmapped(
                     lock_store, unmapped_path, new_lock, target, depth
                 )
-            try:
-                created = await lock_store.create_lock(new_lock)
-            except LockConflictError as err:
-                return _build_lock_conflict_response(
-                    target, depth, err.conflicting_locks, base_path=self.ctx.base_path
+                resp, created_meta = result.response, result.created_meta
+            else:
+                try:
+                    created = await lock_store.create_lock(new_lock)
+                except LockConflictError as err:
+                    return _build_lock_conflict_response(
+                        target,
+                        depth,
+                        err.conflicting_locks,
+                        base_path=self.ctx.base_path,
+                    )
+                active_locks = await lock_store.get_locks_in_scope(target.norm_path)
+                resp = xml_response(
+                    build_lock_prop_response_xml(
+                        active_locks, base_path=self.ctx.base_path
+                    ),
+                    status=200,
+                    headers={HttpHeader.LOCK_TOKEN: f"<{created.token}>"},
                 )
-            active_locks = await lock_store.get_locks_in_scope(target.norm_path)
-            return xml_response(
-                build_lock_prop_response_xml(
-                    active_locks, base_path=self.ctx.base_path
-                ),
-                status=200,
-                headers={HttpHeader.LOCK_TOKEN: f"<{created.token}>"},
+        if unmapped_path is not None and created_meta is not None:
+            await notify_resource_put(
+                self.ctx.observers, unmapped_path, created_meta, created=True
             )
+        return resp
 
     async def handle_lock(self, request: web.Request) -> web.Response:
         """Handle WebDAV `LOCK` request to create or refresh a write lock."""
