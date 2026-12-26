@@ -155,7 +155,7 @@ def add_duration_utc(
     return to_utc(add_duration(dtstart, duration, default_tz), default_tz)
 
 
-def _is_fixed_offset_tz(tz: tzinfo) -> bool:
+def is_fixed_offset_tz(tz: tzinfo) -> bool:
     """Return True for fixed-offset tzinfo implementations that never undergo DST shifts."""
     return isinstance(tz, timezone) or (isinstance(tz, ZoneInfo) and tz.key == "UTC")
 
@@ -169,11 +169,11 @@ def _dt_needs_window_pad(
     if not isinstance(dt, datetime):
         # ical truncates sub-day exact durations on `date` and treats PT24H as a nominal day.
         return raw_duration.exact != timedelta(0) or (
-            raw_duration.days != 0 and not _is_fixed_offset_tz(default_tz)
+            raw_duration.days != 0 and not is_fixed_offset_tz(default_tz)
         )
     if dt.tzinfo is None:
-        return not _is_fixed_offset_tz(default_tz)
-    return raw_duration.days != 0 and not _is_fixed_offset_tz(dt.tzinfo)
+        return not is_fixed_offset_tz(default_tz)
+    return raw_duration.days != 0 and not is_fixed_offset_tz(dt.tzinfo)
 
 
 def needs_duration_window_pad(
