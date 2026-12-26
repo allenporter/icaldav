@@ -7,6 +7,7 @@ from aiohttp.typedefs import Handler, Middleware
 
 from icaldav.engine.freebusy import MAX_FREE_BUSY_INSTANCES
 from icaldav.protocol import WELL_KNOWN_CALDAV
+from icaldav.server.asgi import AsgiApp
 from icaldav.server.auth import HttpAuthConfig
 from icaldav.server.context import DEFAULT_MAX_RESOURCE_SIZE, ServerContext
 from icaldav.server.extensions import build_caldav_extensions
@@ -321,6 +322,21 @@ class CalDavRouter:
             app.router.add_get(wk_path, well_known_handler)
             app.router.add_route(HttpMethod.PROPFIND, wk_path, well_known_handler)
         return app
+
+    def create_asgi_app(self) -> AsgiApp:
+        """Create an ASGI 3.0 adapter serving CalDAV for Starlette or FastAPI.
+
+        Mount the returned `AsgiApp` at `base_path` (or root when `base_path` is
+        empty). Because Starlette/FastAPI `Mount` does not always forward ASGI
+        lifespan events to mounted sub-applications, startup runs lazily on the
+        first HTTP request when needed, and callers in that setup should call
+        `await asgi_app.cleanup()` from their host lifespan to close stores.
+        """
+        return AsgiApp(
+            self.create_app(),
+            base_path=self.base_path,
+            client_max_size=self.client_max_size,
+        )
 
 
 def create_app(

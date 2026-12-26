@@ -40,7 +40,7 @@ def test_import() -> None:
                 "icaldav.server.auth": ("HttpAuthConfig",),
                 "icaldav.server.router": ("CalDavRouter", "create_app"),
             },
-            ("auth", "policy"),
+            ("asgi", "auth", "policy"),
             id="server",
         ),
         pytest.param(
