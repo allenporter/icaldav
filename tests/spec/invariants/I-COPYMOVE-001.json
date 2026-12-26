@@ -82,6 +82,19 @@
       "response": {
         "status": 403
       }
+    },
+    {
+      "name": "missing-parent-returns-409-without-creating-parent",
+      "operation": {
+        "expected_status": 409,
+        "must_not_create_parent": true
+      },
+      "response": {
+        "status": 409
+      },
+      "after": {
+        "parent_exists": false
+      }
     }
   ],
   "negative_examples": [
@@ -143,6 +156,28 @@
       },
       "response": {
         "status": 201
+      }
+    },
+    {
+      "name": "remote-destination-accepted-201-under-expected-statuses",
+      "operation": {
+        "expected_statuses": [400, 403, 502]
+      },
+      "response": {
+        "status": 201
+      }
+    },
+    {
+      "name": "missing-parent-409-auto-creates-parent",
+      "operation": {
+        "expected_status": 409,
+        "must_not_create_parent": true
+      },
+      "response": {
+        "status": 409
+      },
+      "after": {
+        "parent_exists": true
       }
     }
   ]

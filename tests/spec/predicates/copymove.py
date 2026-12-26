@@ -149,7 +149,7 @@ def _check_copymove_state_props_and_sync(
     after = ex.after or {}
     method = op.get("method")
     if method not in ("COPY", "MOVE"):
-        return [f"Unknown COPY/MOVE method: {method!r}"]
+        raise ValueError(f"Unknown COPY/MOVE method: {method!r}")
     overwrote = bool(op.get("overwrote"))
     violations: list[str] = []
 
@@ -313,7 +313,7 @@ def _check_partial_descendant_state(
     if is_move:
         if not after.get("src_exists"):
             violations.append("Partial MOVE with failing source must keep source")
-        if failing_name not in (after.get("src_members") or {}):
+        elif failing_name not in (after.get("src_members") or {}):
             violations.append(
                 f"Failing source member {error_href!r} must remain at source"
             )
@@ -436,6 +436,7 @@ def _check_copy_members_and_isolation(
         violations.append("Collection COPY must preserve source collection intact")
     if not after.get("dest_exists"):
         violations.append("Collection COPY must create destination collection")
+        return violations
     if after.get("dest_kind") != before.get("src_kind"):
         violations.append(
             f"Collection COPY kind mismatch: got {after.get('dest_kind')!r}, expected {before.get('src_kind')!r}"
@@ -546,6 +547,7 @@ def _check_move_state_and_metadata(
         violations.append("Collection MOVE must remove source collection")
     if not after.get("dest_exists"):
         violations.append("Collection MOVE must create destination collection")
+        return violations
     if after.get("dest_kind") != before.get("src_kind"):
         violations.append(
             f"Collection MOVE kind mismatch: got {after.get('dest_kind')!r}, expected {before.get('src_kind')!r}"
