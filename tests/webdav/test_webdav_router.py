@@ -14,7 +14,12 @@ from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
 from icaldav.store.sqlite import SQLiteStore
-from icaldav.webdav.engine.acl import AccessControlEntry, serialize_acl
+from icaldav.webdav.engine.acl import (
+    AccessControlEntry,
+    PrincipalMatchKind,
+    deserialize_acl,
+    serialize_acl,
+)
 from icaldav.webdav.engine.models import (
     ExpandedPropertyValue,
     PropstatBlock,
@@ -214,14 +219,6 @@ async def test_router_closes_sync_principal_store_on_cleanup() -> None:
     [
         ({}, "1"),
         ({"lock_store": MemoryLockStore()}, "1, 2"),
-        (
-            {
-                "acl_store": MemoryAclStore(),
-                "principal_store": _DictPrincipalStore(()),
-                "auth": _ANON_AUTH,
-            },
-            "1, access-control",
-        ),
     ],
 )
 async def test_options_advertises_enabled_capabilities(
@@ -235,6 +232,35 @@ async def test_options_advertises_enabled_capabilities(
     assert "GET" in resp.headers["Allow"]
     star_resp = await client.options("*")
     assert star_resp.status == 200
+
+
+async def test_options_acl_enforces_read_and_advertises_access_control(
+    aiohttp_client,
+) -> None:
+    acls = MemoryAclStore()
+    router = WebDavRouter(
+        MemoryWebDavStore(),
+        acl_store=acls,
+        principal_store=_DictPrincipalStore(()),
+        auth=_ANON_AUTH,
+    )
+    client: TestClient = await aiohttp_client(router.create_app())
+    assert (await client.options("/")).status == 403
+    await acls.set_acl(
+        "/",
+        serialize_acl(
+            [
+                AccessControlEntry(
+                    principal_kind=PrincipalMatchKind.UNAUTHENTICATED,
+                    grant=(PropertyTag(DAV, DavPrivilege.READ),),
+                )
+            ]
+        ),
+    )
+    resp = await client.options("/")
+    assert resp.status == 200
+    assert resp.headers["DAV"] == "1, access-control"
+    assert "GET" in resp.headers["Allow"]
 
 
 async def test_root_level_file_and_streaming_get_head_range(aiohttp_client) -> None:
@@ -872,14 +898,31 @@ async def test_security_and_rfc_edge_fixes(aiohttp_client) -> None:
             "ACL", "/a/b/keep.txt", data=deny_alice_acl, headers=as_alice
         )
     ).status == 423
+    conflict_resp = await client.request(
+        "ACL",
+        "/a/b/keep.txt",
+        data=deny_alice_acl,
+        headers={**as_alice, "If": f"(<{token}>)"},
+    )
+    assert conflict_resp.status == 403
+    assert b"no-protected-ace-conflict" in await conflict_resp.read()
+    grant_bob_acl = (
+        b'<d:acl xmlns:d="DAV:">'
+        b"<d:ace><d:principal><d:href>/principals/bob/</d:href></d:principal>"
+        b"<d:grant><d:privilege><d:read/></d:privilege></d:grant></d:ace>"
+        b"</d:acl>"
+    )
     assert (
         await client.request(
             "ACL",
             "/a/b/keep.txt",
-            data=deny_alice_acl,
+            data=grant_bob_acl,
             headers={**as_alice, "If": f"(<{token}>)"},
         )
     ).status == 200
+    raw_keep = await acls.get_acl("/a/b/keep.txt")
+    assert raw_keep is not None
+    assert deserialize_acl(raw_keep)[0] == protected_alice
     assert (await client.get("/a/b/keep.txt", headers=as_alice)).status == 200
     assert (
         await client.request(

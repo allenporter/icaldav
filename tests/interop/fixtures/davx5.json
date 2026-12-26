@@ -81,6 +81,9 @@
         "xml_response_count": 1,
         "xml_responses": {
           "/principals/user/": {
+            "ok_props": [
+              "{DAV:}displayname"
+            ],
             "ok_prop_hrefs": {
               "{urn:ietf:params:xml:ns:caldav}calendar-home-set": [
                 "/"
@@ -88,10 +91,7 @@
               "{urn:ietf:params:xml:ns:caldav}calendar-user-address-set": [
                 "mailto:user@localhost"
               ]
-            },
-            "missing_props": [
-              "{DAV:}displayname"
-            ]
+            }
           }
         }
       }

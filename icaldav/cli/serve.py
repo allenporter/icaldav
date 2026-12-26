@@ -142,7 +142,7 @@ def _build_principal(user_id: str) -> PrincipalInfo:
         principal_path=f"/principals/{user_id}/",
         calendar_home_path="/",
         email=f"mailto:{email}",
-        display_name=None,
+        display_name=user_id,
     )
 
 

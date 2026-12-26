@@ -12,12 +12,18 @@ from icaldav.webdav.engine.acl import (
     AclPreconditionError,
     PrincipalMatchKind,
     deserialize_acl,
+    normalize_principal_href,
     serialize_acl,
     validate_acl_aces,
 )
+from icaldav.webdav.engine.acl_conflicts import validate_protected_ace_conflicts
 from icaldav.webdav.engine.paths import strip_base_path_segments
 from icaldav.webdav.protocol import DAV, DavPrivilege, decode_wire_path_segments
-from icaldav.webdav.server.access import canonical_target_href, check_privileges
+from icaldav.webdav.server.access import (
+    canonical_target_href,
+    check_privileges,
+    resolve_owner_href,
+)
 from icaldav.webdav.server.context import WebDavContext
 from icaldav.webdav.server.http import (
     REQUEST_TARGET_KEY,
@@ -142,6 +148,32 @@ class AclHandler:
         required_locks = await collect_locks_for_paths(self.ctx, (scope_path,))
         enforce_write_locks(request, self.ctx, required_locks, parsed_if)
 
+    async def _load_principal_groups(self) -> dict[str, frozenset[str]]:
+        if self.ctx.principal_store is None:
+            return {}
+        # Compute transitive membership in memory from one snapshot to avoid N+1 reads under lock.
+        principals = await self.ctx.principal_store.list_principals()
+        direct_parents: dict[str, set[str]] = {}
+        for group in principals:
+            group_path = normalize_principal_href(group.principal_path)
+            for member in group.group_members:
+                direct_parents.setdefault(normalize_principal_href(member), set()).add(
+                    group_path
+                )
+        groups_by_href: dict[str, frozenset[str]] = {}
+        for principal in principals:
+            start = normalize_principal_href(principal.principal_path)
+            visited: set[str] = set()
+            stack = list(direct_parents.get(start, ()))
+            while stack:
+                parent = stack.pop()
+                if parent == start or parent in visited:
+                    continue
+                visited.add(parent)
+                stack.extend(direct_parents.get(parent, ()))
+            groups_by_href[start] = frozenset(visited)
+        return groups_by_href
+
     async def handle_acl(self, request: web.Request) -> web.Response:
         """Atomically replace mutable ACEs on the target resource (RFC 3744 §8.1)."""
         acl_store = self._require_acl_store()
@@ -175,9 +207,24 @@ class AclHandler:
                     known_principal_hrefs=known,
                     supported_privileges=self.ctx.extensions.supported_privileges,
                 )
+                immutable = _extract_immutable_aces(await acl_store.get_acl(store_key))
+                protected = [ace for ace in immutable if ace.protected]
+                if protected:
+                    validate_protected_ace_conflicts(
+                        normalized,
+                        protected,
+                        supported_privileges=self.ctx.extensions.supported_privileges,
+                        owner_href=await resolve_owner_href(self.ctx),
+                        resource_href=target_href,
+                        resource_is_principal=(
+                            target is not None
+                            and target.is_principal
+                            and target_href != "/principals/"
+                        ),
+                        principal_groups_by_href=await self._load_principal_groups(),
+                    )
             except AclPreconditionError as err:
                 return dav_error_response(DAV, err.condition)
-            immutable = _extract_immutable_aces(await acl_store.get_acl(store_key))
             # RFC 3744 §5.5.3 / §6: protected and inherited ACEs precede mutable ACEs.
             await acl_store.set_acl(store_key, serialize_acl([*immutable, *normalized]))
             return web.Response(status=200)

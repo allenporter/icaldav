@@ -56,6 +56,7 @@ class AclPrecondition(StrEnum):
     ALLOWED_PRINCIPAL = "allowed-principal"
     NOT_SUPPORTED_PRIVILEGE = "not-supported-privilege"
     NO_ABSTRACT = "no-abstract"
+    NO_PROTECTED_ACE_CONFLICT = "no-protected-ace-conflict"
 
 
 class AclPreconditionError(ValueError):

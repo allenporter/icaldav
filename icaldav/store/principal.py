@@ -24,7 +24,7 @@ _DEFAULT_PRINCIPAL = PrincipalInfo(
     principal_path="/principals/user/",
     calendar_home_path="/",
     email="mailto:user@localhost",
-    display_name=None,
+    display_name="user",
 )
 
 

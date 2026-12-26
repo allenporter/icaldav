@@ -127,3 +127,69 @@ def test_parse_acl_request_validation_error_messages(
     """Explicit ValueError messages are raised without relying on assert statements."""
     with pytest.raises(ValueError, match=match):
         parse_acl_request(bad_xml)
+
+
+def test_parse_acl_request_ignores_foreign_namespace_extensions() -> None:
+    """RFC 3744 §10 ignores unknown foreign-namespace children while preserving privilege/property tags."""
+    xml = (
+        b'<D:acl xmlns:D="DAV:" xmlns:X="urn:example:ext" xmlns:C="urn:ietf:params:xml:ns:caldav">'
+        b"  <X:metadata><D:ace>ignored-subtree</D:ace></X:metadata>"
+        b"  <D:ace>"
+        b"    <X:note>hello</X:note>"
+        b"    <D:invert>"
+        b"      <X:inv-ext/>"
+        b"      <D:principal><X:p-ext/><D:property><X:owner-ext/></D:property></D:principal>"
+        b"    </D:invert>"
+        b"    <D:grant>"
+        b"      <X:g-ext/>"
+        b"      <D:privilege><C:read-free-busy/></D:privilege>"
+        b"    </D:grant>"
+        b"  </D:ace>"
+        b"</D:acl>"
+    )
+    aces = parse_acl_request(xml)
+    assert len(aces) == 1
+    assert aces[0].invert is True
+    assert aces[0].principal_kind == PrincipalMatchKind.PROPERTY
+    assert aces[0].principal_property == PropertyTag("urn:example:ext", "owner-ext")
+    assert aces[0].grant == (PropertyTag(CALDAV, CalDavPrivilege.READ_FREE_BUSY),)
+
+
+def test_parse_acl_request_rejects_empty_grant_after_filtering_extensions() -> None:
+    """Filtering foreign extensions must not make an empty DAV:grant valid."""
+    xml = (
+        b'<D:acl xmlns:D="DAV:" xmlns:X="urn:example:ext">'
+        b"<D:ace><D:principal><D:all/></D:principal>"
+        b"<D:grant><X:ext/></D:grant></D:ace></D:acl>"
+    )
+    with pytest.raises(ValueError, match="at least one DAV:privilege"):
+        parse_acl_request(xml)
+
+
+def test_parse_acl_request_ignores_foreign_extensions_in_empty_elements() -> None:
+    """RFC 4918 §17 allows foreign extension children inside DTD-EMPTY DAV: elements."""
+    xml = (
+        b'<D:acl xmlns:D="DAV:" xmlns:X="urn:example:ext">'
+        b"<D:ace>"
+        b"<D:principal><D:all><X:ext/></D:all></D:principal>"
+        b"<D:grant><D:privilege><D:read><X:ext/></D:read></D:privilege></D:grant>"
+        b"</D:ace>"
+        b"<D:ace>"
+        b"<D:principal><D:property><D:owner><X:ext/></D:owner></D:property></D:principal>"
+        b"<D:deny><D:privilege><D:write/></D:privilege></D:deny>"
+        b"</D:ace>"
+        b"</D:acl>"
+    )
+    aces = parse_acl_request(xml)
+    assert len(aces) == 2
+    assert aces[0].principal_kind == PrincipalMatchKind.ALL
+    assert aces[0].grant == (PropertyTag(DAV, DavPrivilege.READ),)
+    assert aces[1].principal_property == PropertyTag(DAV, DavProp.OWNER)
+
+    bad_dav_inside_empty = (
+        b'<D:acl xmlns:D="DAV:">'
+        b"<D:ace><D:principal><D:all><D:read/></D:all></D:principal>"
+        b"<D:grant><D:privilege><D:read/></D:privilege></D:grant></D:ace></D:acl>"
+    )
+    with pytest.raises(ValueError, match="must not contain DAV: child elements"):
+        parse_acl_request(bad_dav_inside_empty)

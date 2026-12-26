@@ -300,11 +300,17 @@ async def test_asgi_caldav_lifecycle_and_auth() -> None:
             {b"transfer-encoding", b"connection", b"date", b"server"}
         )
 
-        st_opt, hdrs_opt, _ = await _call_asgi(
+        st_opt_anon, _h_anon, b_anon = await _call_asgi(
             asgi_app, _make_scope(HttpMethod.OPTIONS, "*")
         )
+        assert st_opt_anon == 403
+        assert b"need-privileges" in b"".join(b_anon)
+
+        st_opt, hdrs_opt, _ = await _call_asgi(
+            asgi_app, _make_scope(HttpMethod.OPTIONS, "*", headers=[_BASIC_HDR])
+        )
         assert st_opt == 200
-        assert dict(hdrs_opt)[b"dav"]
+        assert b"access-control" in dict(hdrs_opt)[b"dav"].lower()
 
         st_wk, hdrs_wk, _ = await _call_asgi(
             asgi_app, _make_scope(HttpMethod.GET, WELL_KNOWN_CALDAV)
@@ -407,7 +413,10 @@ async def test_asgi_base_path_non_stripping_starlette_mount() -> None:
         assert dict(hdrs_wk)[b"location"] == b"/dav/"
 
         st_opt, _h, _b = await _call_asgi(
-            asgi_app, _make_scope(HttpMethod.OPTIONS, "*", root_path="/dav")
+            asgi_app,
+            _make_scope(
+                HttpMethod.OPTIONS, "*", root_path="/dav", headers=[_BASIC_HDR]
+            ),
         )
         assert st_opt == 200
 
@@ -740,7 +749,13 @@ async def test_asgi_https_same_origin_copy_and_ipv6_server_fallback() -> None:
 async def test_asgi_http_versions(http_version: str) -> None:
     async with _open_asgi(allow_anonymous=True) as (_store, asgi_app):
         st, _h, _b = await _call_asgi(
-            asgi_app, _make_scope(HttpMethod.OPTIONS, "*", http_version=http_version)
+            asgi_app,
+            _make_scope(
+                HttpMethod.OPTIONS,
+                "*",
+                http_version=http_version,
+                headers=[_BASIC_HDR],
+            ),
         )
         assert st == 200
 

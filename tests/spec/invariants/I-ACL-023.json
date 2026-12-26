@@ -1,0 +1,411 @@
+{
+  "id": "I-ACL-023",
+  "title": "Protected ACE Preservation, Ordering, and DAV:no-protected-ace-conflict",
+  "scope": "RESOURCE",
+  "authority": "MUST",
+  "citations": [
+    {
+      "rfc": 3744,
+      "section": "5.5.3",
+      "line_start": 1365,
+      "line_end": 1368,
+      "quote": "A server indicates an ACE is protected by including the DAV:protected element in the ACE.  If the ACL of a resource contains an ACE with a DAV:protected element, an attempt to remove that ACE from the ACL MUST fail."
+    },
+    {
+      "rfc": 3744,
+      "section": "8.1.1",
+      "line_start": 2255,
+      "line_end": 2259,
+      "quote": "(DAV:no-protected-ace-conflict): The ACEs submitted in the ACL request MUST NOT conflict with the protected ACEs on the resource. For example, if the resource has a protected ACE granting DAV:write to a given principal, then it would not be consistent if the ACL request submitted an ACE denying DAV:write to the same principal."
+    }
+  ],
+  "statement": "ACL updates MUST preserve protected ACEs ahead of mutable ACEs and MUST reject any submitted ACE that conflicts with a protected ACE (opposite grant/deny, overlapping privileges, overlapping principals) atomically with 403 or 409 <DAV:error><DAV:no-protected-ace-conflict/>.",
+  "rationale": "Allowing mutable ACEs to shadow or contradict protected ACEs defeats server-enforced access control guarantees.",
+  "check": "acl_protected_ace_conflict",
+  "positive_examples": [
+    {
+      "name": "protected-ace-preserved-before-mutable",
+      "before": {
+        "acl_aces": [
+          {
+            "principal": "/principals/bob/",
+            "invert": false,
+            "action": "grant",
+            "privileges": [
+              "{DAV:}read"
+            ]
+          }
+        ],
+        "immutable_aces": [
+          {
+            "principal": "/principals/alice/",
+            "invert": false,
+            "action": "grant",
+            "privileges": [
+              "{DAV:}all"
+            ],
+            "protected": true,
+            "inherited": false
+          }
+        ]
+      },
+      "operation": {
+        "kind": "preserve_protected",
+        "requested_aces": [
+          {
+            "principal": "/principals/bob/",
+            "invert": false,
+            "action": "grant",
+            "privileges": [
+              "{DAV:}read"
+            ]
+          }
+        ]
+      },
+      "response": {
+        "status": 200
+      },
+      "after": {
+        "acl_aces": [
+          {
+            "principal": "/principals/bob/",
+            "invert": false,
+            "action": "grant",
+            "privileges": [
+              "{DAV:}read"
+            ]
+          }
+        ],
+        "immutable_aces": [
+          {
+            "principal": "/principals/alice/",
+            "invert": false,
+            "action": "grant",
+            "privileges": [
+              "{DAV:}all"
+            ],
+            "protected": true,
+            "inherited": false
+          }
+        ],
+        "protected_before_mutable": true
+      }
+    },
+    {
+      "name": "conflicting-deny-rejected-403-no-protected-ace-conflict",
+      "before": {
+        "acl_aces": [],
+        "immutable_aces": [
+          {
+            "principal": "/principals/alice/",
+            "invert": false,
+            "action": "grant",
+            "privileges": [
+              "{DAV:}write"
+            ],
+            "protected": true,
+            "inherited": false
+          }
+        ]
+      },
+      "operation": {
+        "kind": "conflict_rejected"
+      },
+      "response": {
+        "status": 403,
+        "body": "<D:error xmlns:D=\"DAV:\"><D:no-protected-ace-conflict/></D:error>"
+      },
+      "after": {
+        "acl_aces": [],
+        "immutable_aces": [
+          {
+            "principal": "/principals/alice/",
+            "invert": false,
+            "action": "grant",
+            "privileges": [
+              "{DAV:}write"
+            ],
+            "protected": true,
+            "inherited": false
+          }
+        ]
+      }
+    },
+    {
+      "name": "non-conflicting-disjoint-privilege-accepted",
+      "before": {
+        "acl_aces": [],
+        "immutable_aces": [
+          {
+            "principal": "/principals/alice/",
+            "invert": false,
+            "action": "grant",
+            "privileges": [
+              "{DAV:}write"
+            ],
+            "protected": true,
+            "inherited": false
+          }
+        ]
+      },
+      "operation": {
+        "kind": "non_conflicting_accepted",
+        "requested_aces": [
+          {
+            "principal": "/principals/bob/",
+            "invert": false,
+            "action": "deny",
+            "privileges": [
+              "{DAV:}read"
+            ]
+          }
+        ]
+      },
+      "response": {
+        "status": 200
+      },
+      "after": {
+        "acl_aces": [
+          {
+            "principal": "/principals/bob/",
+            "invert": false,
+            "action": "deny",
+            "privileges": [
+              "{DAV:}read"
+            ]
+          }
+        ],
+        "immutable_aces": [
+          {
+            "principal": "/principals/alice/",
+            "invert": false,
+            "action": "grant",
+            "privileges": [
+              "{DAV:}write"
+            ],
+            "protected": true,
+            "inherited": false
+          }
+        ],
+        "protected_before_mutable": true
+      }
+    }
+  ],
+  "negative_examples": [
+    {
+      "name": "protected-ace-placed-after-mutable",
+      "before": {
+        "acl_aces": [],
+        "immutable_aces": [
+          {
+            "principal": "/principals/alice/",
+            "invert": false,
+            "action": "grant",
+            "privileges": [
+              "{DAV:}all"
+            ],
+            "protected": true,
+            "inherited": false
+          }
+        ]
+      },
+      "operation": {
+        "kind": "preserve_protected",
+        "requested_aces": [
+          {
+            "principal": "/principals/bob/",
+            "invert": false,
+            "action": "grant",
+            "privileges": [
+              "{DAV:}read"
+            ]
+          }
+        ]
+      },
+      "response": {
+        "status": 200
+      },
+      "after": {
+        "acl_aces": [
+          {
+            "principal": "/principals/bob/",
+            "invert": false,
+            "action": "grant",
+            "privileges": [
+              "{DAV:}read"
+            ]
+          }
+        ],
+        "immutable_aces": [
+          {
+            "principal": "/principals/alice/",
+            "invert": false,
+            "action": "grant",
+            "privileges": [
+              "{DAV:}all"
+            ],
+            "protected": true,
+            "inherited": false
+          }
+        ],
+        "protected_before_mutable": false
+      }
+    },
+    {
+      "name": "conflict-wrongly-accepted-200",
+      "before": {
+        "acl_aces": [],
+        "immutable_aces": [
+          {
+            "principal": "/principals/alice/",
+            "invert": false,
+            "action": "grant",
+            "privileges": [
+              "{DAV:}write"
+            ],
+            "protected": true,
+            "inherited": false
+          }
+        ]
+      },
+      "operation": {
+        "kind": "conflict_rejected"
+      },
+      "response": {
+        "status": 200
+      },
+      "after": {
+        "acl_aces": [],
+        "immutable_aces": [
+          {
+            "principal": "/principals/alice/",
+            "invert": false,
+            "action": "grant",
+            "privileges": [
+              "{DAV:}write"
+            ],
+            "protected": true,
+            "inherited": false
+          }
+        ]
+      }
+    },
+    {
+      "name": "conflict-missing-error-tag",
+      "before": {
+        "acl_aces": [],
+        "immutable_aces": [
+          {
+            "principal": "/principals/alice/",
+            "invert": false,
+            "action": "grant",
+            "privileges": [
+              "{DAV:}write"
+            ],
+            "protected": true,
+            "inherited": false
+          }
+        ]
+      },
+      "operation": {
+        "kind": "conflict_rejected"
+      },
+      "response": {
+        "status": 403,
+        "body": "Forbidden"
+      },
+      "after": {
+        "acl_aces": [],
+        "immutable_aces": [
+          {
+            "principal": "/principals/alice/",
+            "invert": false,
+            "action": "grant",
+            "privileges": [
+              "{DAV:}write"
+            ],
+            "protected": true,
+            "inherited": false
+          }
+        ]
+      }
+    },
+    {
+      "name": "conflict-rejected-mutates-acl",
+      "before": {
+        "acl_aces": [],
+        "immutable_aces": [
+          {
+            "principal": "/principals/alice/",
+            "invert": false,
+            "action": "grant",
+            "privileges": [
+              "{DAV:}write"
+            ],
+            "protected": true,
+            "inherited": false
+          }
+        ]
+      },
+      "operation": {
+        "kind": "conflict_rejected"
+      },
+      "response": {
+        "status": 403,
+        "body": "<D:error xmlns:D=\"DAV:\"><D:no-protected-ace-conflict/></D:error>"
+      },
+      "after": {
+        "acl_aces": [
+          {
+            "principal": "/principals/alice/",
+            "invert": false,
+            "action": "deny",
+            "privileges": [
+              "{DAV:}write"
+            ]
+          }
+        ],
+        "immutable_aces": [
+          {
+            "principal": "/principals/alice/",
+            "invert": false,
+            "action": "grant",
+            "privileges": [
+              "{DAV:}write"
+            ],
+            "protected": true,
+            "inherited": false
+          }
+        ]
+      }
+    },
+    {
+      "name": "non-conflicting-wrongly-rejected",
+      "before": {
+        "acl_aces": [],
+        "immutable_aces": []
+      },
+      "operation": {
+        "kind": "non_conflicting_accepted",
+        "requested_aces": [
+          {
+            "principal": "/principals/bob/",
+            "invert": false,
+            "action": "grant",
+            "privileges": [
+              "{DAV:}read"
+            ]
+          }
+        ]
+      },
+      "response": {
+        "status": 403
+      },
+      "after": {
+        "acl_aces": [],
+        "immutable_aces": [],
+        "protected_before_mutable": true
+      }
+    }
+  ]
+}

@@ -314,10 +314,10 @@ async def test_empty_or_blank_verifier_user_id_treated_as_unauthorized(
         assert resp.status == 401
 
 
-async def test_allow_anonymous_passes_options_and_evaluates_unauthenticated_acl() -> (
+async def test_allow_anonymous_enforces_options_and_evaluates_unauthenticated_acl() -> (
     None
 ):
-    """With allow_anonymous=True, OPTIONS succeeds and unauthenticated requests evaluate ACLs fail-closed."""
+    """With allow_anonymous=True, OPTIONS and PROPFIND enforce DAV:read fail-closed (RFC 3744 §3.1)."""
     auth = HttpAuthConfig(
         basic_verifier=dict_basic_verifier({"alice": "secret"}),
         allow_anonymous=True,
@@ -330,16 +330,34 @@ async def test_allow_anonymous_passes_options_and_evaluates_unauthenticated_acl(
         owner_href=_ALICE.principal_path,
     )
     async with TestClient(TestServer(app)) as client:
-        assert (await client.options("/")).status == 200
-        # Default ACL grants only /principals/alice/ -> unauthenticated PROPFIND gets 403
+        # Default ACL grants only /principals/alice/ -> unauthenticated OPTIONS and PROPFIND get 403
+        anon_opt = await client.options("/")
+        assert anon_opt.status == 403
+        assert b"need-privileges" in await anon_opt.read()
         assert (await client.request("PROPFIND", "/")).status == 403
-        # Authenticated alice gets 207
-        ok = await client.request(
-            "PROPFIND",
-            "/",
-            headers={"Authorization": _basic_header("alice", "secret")},
-        )
+        # Authenticated alice gets 200 on OPTIONS and 207 on PROPFIND
+        alice_hdrs = {"Authorization": _basic_header("alice", "secret")}
+        assert (await client.options("/", headers=alice_hdrs)).status == 200
+        ok = await client.request("PROPFIND", "/", headers=alice_hdrs)
         assert ok.status == 207
+        # Granting DAV:unauthenticated DAV:read allows anonymous OPTIONS
+        acl_body = (
+            b'<D:acl xmlns:D="DAV:">'
+            b"<D:ace><D:principal><D:href>/principals/alice/</D:href></D:principal>"
+            b"<D:grant><D:privilege><D:all/></D:privilege></D:grant></D:ace>"
+            b"<D:ace><D:principal><D:unauthenticated/></D:principal>"
+            b"<D:grant><D:privilege><D:read/></D:privilege></D:grant></D:ace>"
+            b"</D:acl>"
+        )
+        assert (
+            await client.request(
+                "ACL",
+                "/",
+                headers={**alice_hdrs, "Content-Type": "application/xml"},
+                data=acl_body,
+            )
+        ).status == 200
+        assert (await client.options("/")).status == 200
 
 
 async def test_allow_anonymous_forces_401_on_current_user_principal_propfind() -> None:

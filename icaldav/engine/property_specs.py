@@ -46,6 +46,7 @@ from icaldav.webdav.engine.models import (
     SpecialPropertyValue,
     WebDavResourceStatus,
 )
+from icaldav.webdav.engine.principals import principal_display_name
 from icaldav.webdav.protocol import (
     DAV,
     DavPrivilege,
@@ -146,7 +147,11 @@ def _resolve_displayname(ctx: ResourceTarget) -> str | None:
     if ctx.kind == ResourceKind.ROOT:
         return "root"
     if ctx.kind == ResourceKind.PRINCIPAL:
-        return ctx.target_principal.display_name if ctx.target_principal else None
+        return (
+            principal_display_name(ctx.target_principal)
+            if ctx.target_principal is not None
+            else None
+        )
     if ctx.kind in (ResourceKind.CALENDAR, ResourceKind.COLLECTION) and ctx.displayname:
         return ctx.displayname
     return None

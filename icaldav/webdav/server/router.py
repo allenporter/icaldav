@@ -264,6 +264,21 @@ class WebDavRouter:
         return await self.collection_handler.handle_mkcol(request)
 
     async def _handle_options(self, request: web.Request) -> web.StreamResponse:
+        if self.ctx.acl_store is not None:
+            segments = get_request_segments(request)
+            if not segments:
+                request[REQUEST_TARGET_KEY] = RequestTarget(
+                    segments=(), is_collection=True, has_trailing_slash=True
+                )
+            elif self.ctx.principal_store is not None and segments[0] == "principals":
+                request[REQUEST_TARGET_KEY] = RequestTarget(
+                    segments=segments,
+                    is_collection=True,
+                    has_trailing_slash=request.raw_path.split("?", 1)[0].endswith("/"),
+                    is_principal=True,
+                )
+            else:
+                await self._classify_target(request, segments)
         return await handle_options(self.ctx, request)
 
     async def _dispatch_principal(

@@ -370,3 +370,61 @@ async def test_acl_handler_holds_write_transaction() -> None:
     assert resp.status == 200
     assert get_in_write_tx[-1] is True
     assert set_in_write_tx == [True]
+
+
+async def test_acl_handler_rejects_protected_conflict_with_absolute_url_and_allows_inherited_conflict() -> (
+    None
+):
+    """Protected ACE conflicts fail with 403 no-protected-ace-conflict; inherited ACE conflicts are allowed."""
+    store = MemoryStore()
+    protected_grant = AccessControlEntry(
+        principal_href="/principals/user/",
+        grant=(PropertyTag(DAV, DavPrivilege.WRITE),),
+        protected=True,
+    )
+    write_acl_grant = AccessControlEntry(
+        principal_href="/principals/user/",
+        grant=(
+            PropertyTag(DAV, DavPrivilege.READ_ACL),
+            PropertyTag(DAV, DavPrivilege.WRITE_ACL),
+        ),
+    )
+    inherited_grant = AccessControlEntry(
+        principal_kind=PrincipalMatchKind.AUTHENTICATED,
+        grant=(PropertyTag(DAV, DavPrivilege.READ),),
+        inherited_href="/",
+    )
+    app = create_app(store=store, default_user="user")
+    async with TestClient(TestServer(app)) as client:
+        assert (await client.request("MKCALENDAR", "/cal/")).status == 201
+        await store.set_acl(
+            "/cal/", serialize_acl([protected_grant, inherited_grant, write_acl_grant])
+        )
+        abs_url = str(client.make_url("/principals/user/"))
+        conflict_body = (
+            '<D:acl xmlns:D="DAV:">'
+            f"<D:ace><D:principal><D:href>{abs_url}</D:href></D:principal>"
+            "<D:deny><D:privilege><D:write-content/></D:privilege></D:deny></D:ace>"
+            "</D:acl>"
+        ).encode()
+        resp = await client.request(
+            "ACL", "/cal/", headers=_XML_HEADERS, data=conflict_body
+        )
+        assert resp.status == 403
+        root = ET.fromstring(await resp.read())
+        assert root.find(qname(DAV, "no-protected-ace-conflict")) is not None
+
+        # Inherited ACE conflict is allowed (RFC 3744 §8.1.1) because immutable ACEs precede mutable ones.
+        inh_conflict = (
+            b'<D:acl xmlns:D="DAV:">'
+            b"<D:ace><D:principal><D:authenticated/></D:principal>"
+            b"<D:deny><D:privilege><D:read/></D:privilege></D:deny></D:ace>"
+            b"</D:acl>"
+        )
+        ok = await client.request(
+            "ACL", "/cal/", headers=_XML_HEADERS, data=inh_conflict
+        )
+        assert ok.status == 200
+        raw_after = await store.get_acl("/cal/")
+        assert raw_after is not None
+        assert deserialize_acl(raw_after)[:2] == [protected_grant, inherited_grant]

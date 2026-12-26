@@ -4,6 +4,7 @@ import pytest
 
 from icaldav.engine.acl import (
     ALL_NON_ABSTRACT_PRIVILEGES,
+    DEFAULT_SUPPORTED_PRIVILEGES,
     evaluate_privileges,
     flatten_non_abstract_privileges,
     validate_acl_aces,
@@ -18,6 +19,7 @@ from icaldav.webdav.engine.acl import (
     deserialize_acl,
     serialize_acl,
 )
+from icaldav.webdav.engine.acl_conflicts import validate_protected_ace_conflicts
 from icaldav.webdav.store.types import PropertyTag
 from icaldav.webdav.xml.namespaces import DAV, DavPrivilege, DavProp
 from icaldav.xml.namespaces import CALDAV, CalDavPrivilege
@@ -475,4 +477,247 @@ def test_evaluate_privileges_group_deny_and_user_grant_first_match() -> None:
         [user_grant, group_deny],
         current_principal_href="/principals/alice/",
         principal_groups=("/principals/team/",),
+    )
+
+
+@pytest.mark.parametrize(
+    ("protected_ace", "submitted_ace", "owner_href", "resource_href", "groups"),
+    [
+        # Direct href grant vs aggregate/child deny
+        (
+            AccessControlEntry(
+                principal_href="/principals/alice/",
+                grant=(PropertyTag(DAV, DavPrivilege.WRITE),),
+                protected=True,
+            ),
+            AccessControlEntry(
+                principal_href="/principals/alice/",
+                deny=(PropertyTag(DAV, DavPrivilege.WRITE_CONTENT),),
+            ),
+            None,
+            None,
+            {},
+        ),
+        # Symmetric: protected deny vs submitted grant
+        (
+            AccessControlEntry(
+                principal_href="/principals/bob/",
+                deny=(PropertyTag(DAV, DavPrivilege.WRITE),),
+                protected=True,
+            ),
+            AccessControlEntry(
+                principal_href="/principals/bob/",
+                grant=(PropertyTag(DAV, DavPrivilege.ALL),),
+            ),
+            None,
+            None,
+            {},
+        ),
+        # RFC 3744 §8.1.3: protected DAV:owner grant vs submitted owner href deny
+        (
+            AccessControlEntry(
+                principal_kind=PrincipalMatchKind.PROPERTY,
+                principal_property=PropertyTag(DAV, DavProp.OWNER),
+                grant=(PropertyTag(DAV, DavPrivilege.WRITE),),
+                protected=True,
+            ),
+            AccessControlEntry(
+                principal_href="/principals/alice/",
+                deny=(PropertyTag(DAV, DavPrivilege.WRITE),),
+            ),
+            "/principals/alice/",
+            "/cal/",
+            {},
+        ),
+        # Group overlap via shared transitive member
+        (
+            AccessControlEntry(
+                principal_href="/principals/team-a/",
+                grant=(PropertyTag(DAV, DavPrivilege.READ),),
+                protected=True,
+            ),
+            AccessControlEntry(
+                principal_href="/principals/team-b/",
+                deny=(PropertyTag(CALDAV, CalDavPrivilege.READ_FREE_BUSY),),
+            ),
+            None,
+            None,
+            {"/principals/bob/": ("/principals/team-a/", "/principals/team-b/")},
+        ),
+        # SELF on group principal vs member href
+        (
+            AccessControlEntry(
+                principal_kind=PrincipalMatchKind.SELF,
+                grant=(PropertyTag(DAV, DavPrivilege.READ),),
+                protected=True,
+            ),
+            AccessControlEntry(
+                principal_href="/principals/alice/",
+                deny=(PropertyTag(DAV, DavPrivilege.READ),),
+            ),
+            None,
+            "/principals/team/",
+            {"/principals/alice/": ("/principals/team/",)},
+        ),
+        # Invert vs authenticated catches hypothetical future principal even in single-user store
+        (
+            AccessControlEntry(
+                principal_href="/principals/alice/",
+                invert=True,
+                grant=(PropertyTag(DAV, DavPrivilege.READ),),
+                protected=True,
+            ),
+            AccessControlEntry(
+                principal_kind=PrincipalMatchKind.AUTHENTICATED,
+                deny=(PropertyTag(DAV, DavPrivilege.READ),),
+            ),
+            None,
+            None,
+            {},
+        ),
+    ],
+    ids=[
+        "href-aggregate-privilege",
+        "symmetric-protected-deny",
+        "property-owner-vs-href",
+        "shared-group-member",
+        "self-group-vs-member",
+        "invert-future-authenticated",
+    ],
+)
+def test_validate_protected_ace_conflicts_rejects_conflicts(
+    protected_ace: AccessControlEntry,
+    submitted_ace: AccessControlEntry,
+    owner_href: str | None,
+    resource_href: str | None,
+    groups: dict[str, tuple[str, ...]],
+) -> None:
+    """Conflicting submitted ACEs fail with AclPrecondition.NO_PROTECTED_ACE_CONFLICT."""
+    with pytest.raises(AclPreconditionError) as exc:
+        validate_protected_ace_conflicts(
+            [submitted_ace],
+            [protected_ace],
+            supported_privileges=DEFAULT_SUPPORTED_PRIVILEGES,
+            owner_href=owner_href,
+            resource_href=resource_href,
+            resource_is_principal=bool(
+                resource_href and resource_href.startswith("/principals/")
+            ),
+            principal_groups_by_href=groups,
+        )
+    assert exc.value.condition == AclPrecondition.NO_PROTECTED_ACE_CONFLICT
+
+
+@pytest.mark.parametrize(
+    ("protected_ace", "submitted_ace", "owner_href", "resource_href"),
+    [
+        # Same polarity (both grant)
+        (
+            AccessControlEntry(
+                principal_href="/principals/alice/",
+                grant=(PropertyTag(DAV, DavPrivilege.ALL),),
+                protected=True,
+            ),
+            AccessControlEntry(
+                principal_href="/principals/alice/",
+                grant=(PropertyTag(DAV, DavPrivilege.READ),),
+            ),
+            None,
+            None,
+        ),
+        # Disjoint privileges
+        (
+            AccessControlEntry(
+                principal_href="/principals/alice/",
+                grant=(PropertyTag(DAV, DavPrivilege.WRITE),),
+                protected=True,
+            ),
+            AccessControlEntry(
+                principal_href="/principals/alice/",
+                deny=(PropertyTag(DAV, DavPrivilege.READ),),
+            ),
+            None,
+            None,
+        ),
+        # Disjoint authenticated vs unauthenticated
+        (
+            AccessControlEntry(
+                principal_kind=PrincipalMatchKind.AUTHENTICATED,
+                grant=(PropertyTag(DAV, DavPrivilege.READ),),
+                protected=True,
+            ),
+            AccessControlEntry(
+                principal_kind=PrincipalMatchKind.UNAUTHENTICATED,
+                deny=(PropertyTag(DAV, DavPrivilege.READ),),
+            ),
+            None,
+            None,
+        ),
+        # Disjoint alice vs invert(alice)
+        (
+            AccessControlEntry(
+                principal_href="/principals/alice/",
+                grant=(PropertyTag(DAV, DavPrivilege.READ),),
+                protected=True,
+            ),
+            AccessControlEntry(
+                principal_href="/principals/alice/",
+                invert=True,
+                deny=(PropertyTag(DAV, DavPrivilege.READ),),
+            ),
+            None,
+            None,
+        ),
+        # SELF on non-principal matches empty set
+        (
+            AccessControlEntry(
+                principal_kind=PrincipalMatchKind.SELF,
+                grant=(PropertyTag(DAV, DavPrivilege.READ),),
+                protected=True,
+            ),
+            AccessControlEntry(
+                principal_kind=PrincipalMatchKind.ALL,
+                deny=(PropertyTag(DAV, DavPrivilege.READ),),
+            ),
+            None,
+            "/cal/ev.ics",
+        ),
+        # invert(all) matches empty set
+        (
+            AccessControlEntry(
+                principal_kind=PrincipalMatchKind.ALL,
+                invert=True,
+                grant=(PropertyTag(DAV, DavPrivilege.READ),),
+                protected=True,
+            ),
+            AccessControlEntry(
+                principal_kind=PrincipalMatchKind.ALL,
+                deny=(PropertyTag(DAV, DavPrivilege.READ),),
+            ),
+            None,
+            None,
+        ),
+    ],
+    ids=[
+        "same-action",
+        "disjoint-privileges",
+        "auth-vs-unauth",
+        "alice-vs-invert-alice",
+        "self-on-non-principal",
+        "invert-all-empty",
+    ],
+)
+def test_validate_protected_ace_conflicts_allows_disjoint_aces(
+    protected_ace: AccessControlEntry,
+    submitted_ace: AccessControlEntry,
+    owner_href: str | None,
+    resource_href: str | None,
+) -> None:
+    """Non-conflicting submitted ACEs pass protected ACE conflict validation."""
+    validate_protected_ace_conflicts(
+        [submitted_ace],
+        [protected_ace],
+        supported_privileges=DEFAULT_SUPPORTED_PRIVILEGES,
+        owner_href=owner_href,
+        resource_href=resource_href,
     )

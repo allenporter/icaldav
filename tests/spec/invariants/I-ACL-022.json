@@ -1,0 +1,178 @@
+{
+  "id": "I-ACL-022",
+  "title": "Null Resources Must Not Expose Access Control Properties",
+  "scope": "RESOURCE",
+  "authority": "MUST",
+  "citations": [
+    {
+      "rfc": 3744,
+      "section": "5",
+      "line_start": 813,
+      "line_end": 815,
+      "quote": "HTTP resources that support the WebDAV Access Control Protocol MUST contain the following properties.  Null resources (described in Section 3 of [RFC2518]) MUST NOT contain the following properties."
+    }
+  ],
+  "statement": "Unmapped (null) resources MUST NOT expose any RFC 3744 Section 5 ACL properties via PROPFIND (returning 404 when authorized, or 403/401 when denied), while mapped resources including ordinary collections MUST expose all Section 5 ACL properties with 200 OK.",
+  "rationale": "Exposing ACL properties on null resources violates RFC 3744 §5 and falsely advertises state for nonexistent URLs.",
+  "check": "acl_null_resource_exclusion",
+  "positive_examples": [
+    {
+      "name": "unmapped-collection-returns-404-without-acl-props",
+      "operation": {
+        "kind": "null_resource",
+        "authorized": true
+      },
+      "response": {
+        "status": 404,
+        "returned_props": []
+      }
+    },
+    {
+      "name": "unmapped-resource-denied-403-without-acl-props",
+      "operation": {
+        "kind": "null_resource",
+        "authorized": false
+      },
+      "response": {
+        "status": 403,
+        "returned_props": []
+      }
+    },
+    {
+      "name": "unmapped-resource-unauth-401-under-challenge-policy",
+      "policy_modes": {
+        "unauthenticated_denied_mode": "CHALLENGE_401"
+      },
+      "operation": {
+        "kind": "null_resource",
+        "authorized": false,
+        "authenticated": false
+      },
+      "response": {
+        "status": 401,
+        "returned_props": []
+      }
+    },
+    {
+      "name": "unmapped-resource-denied-404-under-may-return-404-policy",
+      "policy_modes": {
+        "acl_denied_existence_mode": "MAY_RETURN_404"
+      },
+      "operation": {
+        "kind": "null_resource",
+        "authorized": false
+      },
+      "response": {
+        "status": 404,
+        "returned_props": []
+      }
+    },
+    {
+      "name": "mapped-ordinary-collection-exposes-all-section5-props",
+      "operation": {
+        "kind": "mapped_resource"
+      },
+      "response": {
+        "status": 207,
+        "prop_statuses": {
+          "{DAV:}owner": 200,
+          "{DAV:}group": 200,
+          "{DAV:}supported-privilege-set": 200,
+          "{DAV:}current-user-privilege-set": 200,
+          "{DAV:}acl": 200,
+          "{DAV:}acl-restrictions": 200,
+          "{DAV:}inherited-acl-set": 200,
+          "{DAV:}principal-collection-set": 200
+        }
+      }
+    }
+  ],
+  "negative_examples": [
+    {
+      "name": "null-resource-returns-207-with-owner",
+      "operation": {
+        "kind": "null_resource",
+        "authorized": true
+      },
+      "response": {
+        "status": 207,
+        "returned_props": [
+          "{DAV:}owner"
+        ]
+      }
+    },
+    {
+      "name": "null-resource-404-leaks-acl-prop",
+      "operation": {
+        "kind": "null_resource",
+        "authorized": true
+      },
+      "response": {
+        "status": 404,
+        "returned_props": [
+          "{DAV:}acl"
+        ]
+      }
+    },
+    {
+      "name": "unauthorized-null-resource-returns-404-when-default-403",
+      "operation": {
+        "kind": "null_resource",
+        "authorized": false
+      },
+      "response": {
+        "status": 404,
+        "returned_props": []
+      }
+    },
+    {
+      "name": "mapped-resource-missing-acl-prop",
+      "operation": {
+        "kind": "mapped_resource"
+      },
+      "response": {
+        "status": 207,
+        "prop_statuses": {
+          "{DAV:}owner": 200,
+          "{DAV:}group": 200,
+          "{DAV:}supported-privilege-set": 200,
+          "{DAV:}current-user-privilege-set": 200,
+          "{DAV:}acl": 404,
+          "{DAV:}acl-restrictions": 200,
+          "{DAV:}inherited-acl-set": 200,
+          "{DAV:}principal-collection-set": 200
+        }
+      }
+    },
+    {
+      "name": "null-resource-authorized-returns-207-empty",
+      "operation": {
+        "kind": "null_resource",
+        "authorized": true
+      },
+      "response": {
+        "status": 207,
+        "returned_props": []
+      }
+    },
+    {
+      "name": "mapped-resource-non-207",
+      "operation": {
+        "kind": "mapped_resource"
+      },
+      "response": {
+        "status": 404,
+        "prop_statuses": {
+          "{DAV:}owner": 200,
+          "{DAV:}group": 200,
+          "{DAV:}supported-privilege-set": 200,
+          "{DAV:}current-user-privilege-set": 200,
+          "{DAV:}acl": 200,
+          "{DAV:}acl-restrictions": 200,
+          "{DAV:}inherited-acl-set": 200,
+          "{DAV:}principal-collection-set": 200
+        }
+      }
+    }
+  ]
+}

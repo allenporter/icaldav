@@ -183,7 +183,7 @@ async def test_evaluate_propfind_principal_allprop_omits_calendar_home_set() -> 
 
 
 async def test_evaluate_propfind_principal_without_displayname() -> None:
-    """Test PROPFIND on a principal path where display_name is not set (404 for displayname)."""
+    """PROPFIND on a principal with display_name=None falls back to user_id (RFC 3744 §4)."""
     store = MemoryStore()
     p_store = InMemoryPrincipalStore(
         principals=[
@@ -218,10 +218,8 @@ async def test_evaluate_propfind_principal_without_displayname() -> None:
         "collection",
         "principal",
     ]
-    assert PropertyTag(DAV, "displayname") not in ok_block.properties
-
-    err_block = next(b for b in resp.propstats if b.status_code == 404)
-    assert PropertyTag(DAV, "displayname") in err_block.properties
+    assert ok_block.properties[PropertyTag(DAV, "displayname")] == "user"
+    assert not any(b.status_code == 404 for b in resp.propstats)
 
 
 async def test_evaluate_propfind_calendar_collection() -> None:
@@ -1448,7 +1446,7 @@ def test_required_privileges_for_propfind_deduplicates_read() -> None:
                     prop_tag=PropertyTag(DAV, DavProp.DISPLAYNAME), match="charlie"
                 )
             ],
-            [],
+            ["/principals/charlie/"],
         ),
         (
             [
@@ -1498,7 +1496,7 @@ def test_required_privileges_for_propfind_deduplicates_read() -> None:
         "and-match-with-trim",
         "and-mismatch",
         "email-does-not-match-displayname",
-        "missing-displayname-does-not-match",
+        "missing-displayname-falls-back-to-user-id",
         "calendar-user-address-set",
         "unsearchable-prop",
         "unsearchable-empty-match",

@@ -19,7 +19,7 @@ from hypothesis import given
 from hypothesis import strategies as st
 from multidict import CIMultiDict
 
-from icaldav.engine.acl import evaluate_privileges
+from icaldav.engine.acl import DEFAULT_SUPPORTED_PRIVILEGES, evaluate_privileges
 from icaldav.engine.validation import (
     validate_calendar_object,
     validate_calendar_timezone,
@@ -27,10 +27,13 @@ from icaldav.engine.validation import (
 from icaldav.server.http import DavHttpError, parse_depth_header
 from icaldav.webdav.engine.acl import (
     AccessControlEntry,
+    AclPrecondition,
+    AclPreconditionError,
     PrincipalMatchKind,
     deserialize_acl,
     serialize_acl,
 )
+from icaldav.webdav.engine.acl_conflicts import validate_protected_ace_conflicts
 from icaldav.webdav.engine.if_header import (
     ResourceState,
     evaluate_if_header,
@@ -868,3 +871,125 @@ def test_pbt_principal_property_search_parser_roundtrip(
     assert [c.match for c in parsed.criteria] == terms
     assert (parsed.props is not None) == include_prop
     assert parsed.apply_to_principal_collection_set == apply_to_pcs
+
+
+def _st_conflict_ace(*, protected: bool) -> st.SearchStrategy[AccessControlEntry]:
+    """Generate arbitrary valid ACEs covering href/all/auth/unauth/self/property(owner) and invert."""
+    principals = st.sampled_from(
+        [
+            (PrincipalMatchKind.ALL, None, None),
+            (PrincipalMatchKind.AUTHENTICATED, None, None),
+            (PrincipalMatchKind.UNAUTHENTICATED, None, None),
+            (PrincipalMatchKind.HREF, "/principals/alice/", None),
+            (PrincipalMatchKind.HREF, "/principals/bob/", None),
+            (PrincipalMatchKind.HREF, "/principals/team/", None),
+            (PrincipalMatchKind.SELF, None, None),
+            (PrincipalMatchKind.PROPERTY, None, PropertyTag(DAV, "owner")),
+        ]
+    )
+    privs = st.lists(
+        st.sampled_from([PropertyTag(ns, name) for ns, name in _ACL_PRIVILEGES]),
+        min_size=1,
+        max_size=2,
+        unique=True,
+    ).map(tuple)
+    return st.builds(
+        lambda p, inv, is_grant, ps: AccessControlEntry(
+            principal_kind=p[0],
+            principal_href=p[1],
+            principal_property=p[2],
+            invert=inv,
+            grant=ps if is_grant else (),
+            deny=() if is_grant else ps,
+            protected=protected,
+        ),
+        principals,
+        st.booleans(),
+        st.booleans(),
+        privs,
+    )
+
+
+@pytest.mark.spec_invariant("I-ACL-023")
+@given(
+    protected_ace=_st_conflict_ace(protected=True),
+    submitted_ace=_st_conflict_ace(protected=False),
+    owner_href=st.sampled_from([None, "/principals/alice/", "/principals/team/"]),
+    resource_href=st.sampled_from(["/cal/", "/principals/alice/", "/principals/team/"]),
+)
+def test_pbt_protected_ace_conflict_matches_oracle(
+    protected_ace: AccessControlEntry,
+    submitted_ace: AccessControlEntry,
+    owner_href: str | None,
+    resource_href: str,
+) -> None:
+    """PBT: validate_protected_ace_conflicts agrees with actor/privilege evaluation (incl. 2-hop groups)."""
+    groups = {
+        "/principals/alice/": ("/principals/subteam/", "/principals/team/"),
+        "/principals/subteam/": ("/principals/team/",),
+    }
+    actors = [
+        None,
+        "/principals/alice/",
+        "/principals/subteam/",
+        "/principals/bob/",
+        "/principals/team/",
+        "/principals/future-user/",
+    ]
+    grant_all = AccessControlEntry(
+        principal_kind=PrincipalMatchKind.ALL, grant=(PropertyTag(DAV, "all"),)
+    )
+    all_privs = set(evaluate_privileges([grant_all], current_principal_href=None))
+
+    def _affected(
+        ace: AccessControlEntry, actor: str | None, actor_groups: tuple[str, ...]
+    ) -> set[PropertyTag]:
+        if ace.grant:
+            return set(
+                evaluate_privileges(
+                    [ace],
+                    current_principal_href=actor,
+                    principal_groups=actor_groups,
+                    owner_href=owner_href,
+                    resource_href=resource_href,
+                )
+            )
+        remaining = set(
+            evaluate_privileges(
+                [ace, grant_all],
+                current_principal_href=actor,
+                principal_groups=actor_groups,
+                owner_href=owner_href,
+                resource_href=resource_href,
+            )
+        )
+        return all_privs - remaining
+
+    expected_conflict = bool(protected_ace.grant) != bool(submitted_ace.grant) and any(
+        _affected(protected_ace, actor, groups.get(actor or "", ()))
+        & _affected(submitted_ace, actor, groups.get(actor or "", ()))
+        for actor in actors
+    )
+
+    if expected_conflict:
+        with pytest.raises(AclPreconditionError) as exc:
+            validate_protected_ace_conflicts(
+                [submitted_ace],
+                [protected_ace],
+                supported_privileges=DEFAULT_SUPPORTED_PRIVILEGES,
+                owner_href=owner_href,
+                resource_href=resource_href,
+                resource_is_principal=resource_href.startswith("/principals/"),
+                principal_groups_by_href=groups,
+            )
+        assert exc.value.condition == AclPrecondition.NO_PROTECTED_ACE_CONFLICT
+    else:
+        validate_protected_ace_conflicts(
+            [submitted_ace],
+            [protected_ace],
+            supported_privileges=DEFAULT_SUPPORTED_PRIVILEGES,
+            owner_href=owner_href,
+            resource_href=resource_href,
+            resource_is_principal=resource_href.startswith("/principals/"),
+            principal_groups_by_href=groups,
+        )

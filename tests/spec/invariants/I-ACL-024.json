@@ -1,0 +1,153 @@
+{
+  "id": "I-ACL-024",
+  "title": "ACL Request XML Foreign Extension Element Ignore Rule",
+  "scope": "RESOURCE",
+  "authority": "MUST",
+  "citations": [
+    {
+      "rfc": 3744,
+      "section": "10",
+      "line_start": 3262,
+      "line_end": 3264,
+      "quote": "Implementations of this specification MUST support the XML element ignore rule, as specified in Section 23.3.2 of [RFC2518], and the XML Namespace recommendation [REC-XML-NAMES]."
+    }
+  ],
+  "statement": "ACL request parsing MUST ignore unknown foreign-namespace extension elements inside DAV:acl, DAV:ace, DAV:invert, DAV:principal, DAV:grant, DAV:deny, and DTD-EMPTY DAV: elements (RFC 4918 §17) while still rejecting unknown DAV:-namespace elements with 400 without mutating the ACL.",
+  "rationale": "Rejecting foreign extension elements breaks forward compatibility with WebDAV ACL extensions, while accepting unknown DAV: elements hides malformed requests.",
+  "check": "acl_xml_ignore_extensions",
+  "positive_examples": [
+    {
+      "name": "foreign-extension-elements-ignored-and-aces-saved",
+      "before": {
+        "acl_aces": []
+      },
+      "operation": {
+        "kind": "foreign_extension_ignored",
+        "requested_aces": [
+          {
+            "principal": "/principals/user/",
+            "invert": false,
+            "action": "grant",
+            "privileges": [
+              "{DAV:}all"
+            ]
+          }
+        ]
+      },
+      "response": {
+        "status": 200
+      },
+      "after": {
+        "acl_aces": [
+          {
+            "principal": "/principals/user/",
+            "invert": false,
+            "action": "grant",
+            "privileges": [
+              "{DAV:}all"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "unknown-dav-element-rejected-400",
+      "before": {
+        "acl_aces": [
+          {
+            "principal": "/principals/user/",
+            "invert": false,
+            "action": "grant",
+            "privileges": [
+              "{DAV:}all"
+            ]
+          }
+        ]
+      },
+      "operation": {
+        "kind": "unknown_dav_rejected"
+      },
+      "response": {
+        "status": 400
+      },
+      "after": {
+        "acl_aces": [
+          {
+            "principal": "/principals/user/",
+            "invert": false,
+            "action": "grant",
+            "privileges": [
+              "{DAV:}all"
+            ]
+          }
+        ]
+      }
+    }
+  ],
+  "negative_examples": [
+    {
+      "name": "foreign-extension-wrongly-rejected-400",
+      "before": {
+        "acl_aces": []
+      },
+      "operation": {
+        "kind": "foreign_extension_ignored",
+        "requested_aces": [
+          {
+            "principal": "/principals/user/",
+            "invert": false,
+            "action": "grant",
+            "privileges": [
+              "{DAV:}all"
+            ]
+          }
+        ]
+      },
+      "response": {
+        "status": 400
+      },
+      "after": {
+        "acl_aces": []
+      }
+    },
+    {
+      "name": "unknown-dav-element-accepted-200",
+      "before": {
+        "acl_aces": []
+      },
+      "operation": {
+        "kind": "unknown_dav_rejected"
+      },
+      "response": {
+        "status": 200
+      },
+      "after": {
+        "acl_aces": []
+      }
+    },
+    {
+      "name": "unknown-dav-element-400-mutates-acl",
+      "before": {
+        "acl_aces": [
+          {
+            "principal": "/principals/user/",
+            "invert": false,
+            "action": "grant",
+            "privileges": [
+              "{DAV:}all"
+            ]
+          }
+        ]
+      },
+      "operation": {
+        "kind": "unknown_dav_rejected"
+      },
+      "response": {
+        "status": 400
+      },
+      "after": {
+        "acl_aces": []
+      }
+    }
+  ]
+}

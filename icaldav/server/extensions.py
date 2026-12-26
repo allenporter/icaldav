@@ -30,6 +30,7 @@ from icaldav.server.context import ServerContext
 from icaldav.server.handlers.report import ReportHandler
 from icaldav.store.principal_types import PrincipalInfo
 from icaldav.store.types import CalDavCollectionMeta, CollectionKind
+from icaldav.webdav.engine.principals import principal_display_name
 from icaldav.webdav.engine.property_specs import (
     PropertySpec,
     WebDavResourceKind,
@@ -71,7 +72,11 @@ def _resolve_caldav_displayname(ctx: WebDavResourceTarget) -> str | None:
     if ctx.kind == WebDavResourceKind.ROOT:
         return "root"
     if ctx.kind == WebDavResourceKind.PRINCIPAL:
-        return ctx.target_principal.display_name if ctx.target_principal else None
+        return (
+            principal_display_name(ctx.target_principal)
+            if ctx.target_principal is not None
+            else None
+        )
     if ctx.kind == WebDavResourceKind.COLLECTION:
         return ctx.displayname or ctx.href.strip("/").rsplit("/", 1)[-1]
     return None
