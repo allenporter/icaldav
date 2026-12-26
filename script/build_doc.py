@@ -45,7 +45,30 @@ class GuideSpec:
 
 
 GUIDE_SPECS: list[GuideSpec] = [
-    # Add GuideSpec entries here as guides/*.md and ARCHITECTURE.md are authored.
+    GuideSpec(
+        slug="client-sync",
+        title="Client & Local-First Sync",
+        section="Using icaldav",
+        path=GUIDES_SRC_DIR / "client-sync.md",
+    ),
+    GuideSpec(
+        slug="server",
+        title="Embeddable Server & CLI",
+        section="Using icaldav",
+        path=GUIDES_SRC_DIR / "server.md",
+    ),
+    GuideSpec(
+        slug="compatibility",
+        title="Server Compatibility",
+        section="Using icaldav",
+        path=GUIDES_SRC_DIR / "compatibility.md",
+    ),
+    GuideSpec(
+        slug="architecture",
+        title="Architecture",
+        section="Architecture",
+        path=ROOT_DIR / "ARCHITECTURE.md",
+    ),
 ]
 
 
@@ -78,10 +101,12 @@ def _rewrite_nested_target(
     if normalized.startswith("guides/"):
         guide_target = normalized.removeprefix("guides/")
         stem = guide_target.removesuffix(".md")
+        if stem == "index":
+            return f"guides.html{anchor}" if is_index else f"../guides.html{anchor}"
         if "/" not in guide_target and stem in guide_names:
             return _guide_href(stem, anchor, is_index=is_index)
         return None
-    if not is_index and normalized.startswith("docs/"):
+    if normalized.startswith("docs/"):
         return f"{GITHUB_BLOB_BASE}/{normalized}{anchor}"
     return None
 
@@ -179,13 +204,41 @@ def rewrite_guide_links(
     return _GUIDE_LINK_RE.sub(_replace, content)
 
 
+def _rewrite_embedded_root_doc_links(content: str, guide_names: set[str]) -> str:
+    """Rewrite repo-root `.md` links for a root doc rendered at `icaldav/guides/<slug>.html`."""
+
+    def _replace(match: re.Match[str]) -> str:
+        prefix, target, anchor, suffix = match.groups()
+        anchor_str = anchor or ""
+        normalized = target.removeprefix("./")
+        if normalized.startswith("guides/"):
+            guide_target = normalized.removeprefix("guides/")
+            stem = guide_target.removesuffix(".md")
+            if stem == "index":
+                return f"{prefix}../guides.html{anchor_str}{suffix}"
+            if "/" not in guide_target and stem in guide_names:
+                return f"{prefix}{stem}.html{anchor_str}{suffix}"
+        if normalized == "ARCHITECTURE.md" and "architecture" in guide_names:
+            return f"{prefix}architecture.html{anchor_str}{suffix}"
+        return f"{prefix}{GITHUB_BLOB_BASE}/{normalized}{anchor_str}{suffix}"
+
+    return _GUIDE_LINK_RE.sub(_replace, content)
+
+
 class MarkdownGuideModule(pdoc.doc.Module):
     """A virtual pdoc.doc.Module backed directly by a Markdown file on disk."""
 
     def __init__(self, spec: GuideSpec, guide_names: set[str]) -> None:
         mod = types.ModuleType(spec.modulename)
         raw = spec.path.read_text(encoding="utf-8")
-        self._rendered_docstring = rewrite_guide_links(raw, guide_names, is_index=False)
+        if spec.path.parent == ROOT_DIR:
+            self._rendered_docstring = _rewrite_embedded_root_doc_links(
+                raw, guide_names
+            )
+        else:
+            self._rendered_docstring = rewrite_guide_links(
+                raw, guide_names, is_index=False
+            )
         mod.__doc__ = self._rendered_docstring
         super().__init__(mod)
         self._guide_spec = spec
@@ -306,7 +359,7 @@ def _build_nav_metadata() -> (
     sections_map: dict[str, list[dict[str, str]]] = {}
     page_titles: dict[str, str] = {
         PACKAGE_NAME: "Overview & Quickstart",
-        f"{PACKAGE_NAME}.guides": "Guides & Technical Articles",
+        f"{PACKAGE_NAME}.guides": "Guides",
     }
     edit_urls: dict[str, str] = {
         PACKAGE_NAME: f"{GITHUB_BLOB_BASE}/README.md",
@@ -406,6 +459,14 @@ def build_site(output_dir: Path) -> None:
     search = pdoc.render.search_index(all_modules)
     if search:
         (output_dir / "search.js").write_bytes(search.encode("utf-8"))
+
+    llms_path = ROOT_DIR / "llms.txt"
+    if llms_path.exists():
+        guide_names = {spec.slug for spec in GUIDE_SPECS if spec.path.exists()}
+        rendered_llms = rewrite_root_links(
+            llms_path.read_text(encoding="utf-8"), guide_names
+        )
+        (output_dir / "llms.txt").write_bytes(rendered_llms.encode("utf-8"))
 
     print(f"Built {len(all_modules)} documentation pages in {output_dir}")
 

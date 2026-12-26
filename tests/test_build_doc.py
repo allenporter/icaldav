@@ -8,6 +8,7 @@ from script.build_doc import (
     GuideSpec,
     MarkdownGuideModule,
     _clean_sidebar_toc,
+    _rewrite_embedded_root_doc_links,
     build_site,
     get_child_modules,
     load_all_modules,
@@ -300,11 +301,31 @@ def test_rewrite_root_links(text: str, expected: str) -> None:
     assert rewrite_root_links(text, GUIDE_NAMES) == expected
 
 
+def test_rewrite_embedded_root_doc_links() -> None:
+    """Embedded repo-root docs rewrite guide links locally and repo docs to GitHub."""
+    text = (
+        "[Index](guides/index.md) "
+        "[Server](guides/server.md#auth) "
+        "[Spec](tests/spec/README.md) "
+        "[Design](docs/design-early.md)"
+    )
+    assert _rewrite_embedded_root_doc_links(text, GUIDE_NAMES) == (
+        "[Index](../guides.html) "
+        "[Server](server.html#auth) "
+        "[Spec](https://github.com/allenporter/icaldav/blob/main/tests/spec/README.md) "
+        "[Design](https://github.com/allenporter/icaldav/blob/main/docs/design-early.md)"
+    )
+
+
 def test_build_site_renders_html_and_search(tmp_path: Path) -> None:
     """Building the site emits index, root, API pages, and search index."""
     build_site(tmp_path)
     assert (tmp_path / "index.html").exists()
     assert (tmp_path / "search.js").exists()
+    assert (tmp_path / "llms.txt").exists()
+    llms_text = (tmp_path / "llms.txt").read_text(encoding="utf-8")
+    assert "(icaldav/guides/client-sync.html)" in llms_text
+    assert "(guides/client-sync.md)" not in llms_text
     assert (tmp_path / "icaldav.html").exists()
     assert (tmp_path / "icaldav" / "client.html").exists()
     assert (tmp_path / "icaldav" / "client" / "auth.html").exists()

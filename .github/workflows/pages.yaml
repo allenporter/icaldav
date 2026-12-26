@@ -39,7 +39,6 @@ jobs:
           uv pip install -r requirements_dev.txt
       - run: |
           python script/build_doc.py -o site
-          cp llms.txt site/llms.txt
       - name: Setup Pages
         uses: actions/configure-pages@v5
       - name: Upload artifact
