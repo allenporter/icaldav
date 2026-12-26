@@ -32,15 +32,15 @@ from ical.event import Event
 from ical.todo import Todo
 from ical.types import Range
 
-from icaldav.client._commit import (
+from icaldav.client.calendar import CalendarItem
+from icaldav.client.client import CalDavClient
+from icaldav.client.commit import (
     commit_edit_plan,
     delete_with_conflict,
     fetch_strong_put_state,
     put_with_conflict,
     resolve_put_state,
 )
-from icaldav.client.calendar import CalendarItem
-from icaldav.client.client import CalDavClient
 from icaldav.client.exceptions import CalDavError
 from icaldav.client.resources import (
     apply_delete,

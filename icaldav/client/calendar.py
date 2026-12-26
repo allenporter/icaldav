@@ -31,8 +31,8 @@ from ical.journal import Journal
 from ical.todo import Todo
 from ical.types import Range
 
-from icaldav.client._commit import commit_edit_plan
 from icaldav.client.client import CalDavClient
+from icaldav.client.commit import commit_edit_plan
 from icaldav.client.exceptions import CalDavError
 from icaldav.client.resources import (
     SerializedItem,
