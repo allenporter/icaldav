@@ -23,6 +23,8 @@ from icaldav.engine.freebusy import (
     build_free_busy_calendar,
     build_free_busy_calendar_rollup,
 )
+from icaldav.engine.validation import validate_calendar_object
+from icaldav.protocol import CalDavError
 
 from . import freebusy_oracle
 from .freebusy_oracle import (
@@ -1047,17 +1049,14 @@ def test_tzid_duration_p1d_dst_transition_nominal_day(
     )
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "RFC 4791 §7.10 lists x-name VEVENT STATUS -> BUSY or x-name, but "
-        "RFC 5545 §3.8.1.11 limits statvalue-event to TENTATIVE/CONFIRMED/CANCELLED "
-        "and upstream ical rejects STATUS:X-CUSTOM with CalendarParseError, so "
-        "build_free_busy_calendar silently skips the entire VCALENDAR resource."
-    ),
-)
-def test_vevent_x_name_status_emits_busy() -> None:
-    """RFC 4791 §7.10 maps OPAQUE VEVENT with x-name STATUS to BUSY (or x-name)."""
+def test_vevent_x_name_status_rejected_per_rfc5545() -> None:
+    """RFC 5545 §3.8.1.11 restricts VEVENT STATUS to TENTATIVE/CONFIRMED/CANCELLED.
+
+    RFC 4791 §7.10 lists an x-name STATUS row, but iCalendar's `statvalue-event`
+    ABNF permits only those three tokens. PUT validation rejects `STATUS:X-CUSTOM`
+    with `CALDAV:valid-calendar-data`, and free-busy-query skips any unparsable
+    legacy payload rather than crashing.
+    """
     win_start = datetime(2026, 6, 1, 0, 0, tzinfo=UTC)
     win_end = datetime(2026, 6, 2, 0, 0, tzinfo=UTC)
     ics = (
@@ -1073,31 +1072,15 @@ def test_vevent_x_name_status_emits_busy() -> None:
         "END:VEVENT\r\n"
         "END:VCALENDAR\r\n"
     )
+    assert (
+        validate_calendar_object(ics).error_condition == CalDavError.VALID_CALENDAR_DATA
+    )
     ics_out = build_free_busy_calendar(
         [ics],
         TimeRange(start=format_utc(win_start), end=format_utc(win_end)),
         now=win_start,
     )
-    group = CollectionGroupSpec(
-        default_tz_name="UTC",
-        resources=(
-            ResourceSpec(
-                events=(
-                    EventSpec(
-                        uid="x-status-1",
-                        dtstart=TimeSpec(
-                            kind="utc", value=_wall_dt(date(2026, 6, 1), 9)
-                        ),
-                        dtend=TimeSpec(
-                            kind="utc", value=_wall_dt(date(2026, 6, 1), 10)
-                        ),
-                        status="X-CUSTOM",
-                    ),
-                )
-            ),
-        ),
-    )
-    assert _eval_oracle_rollup([group], win_start, win_end, ics_out) == []
+    assert _eval_oracle_rollup([], win_start, win_end, ics_out) == []
 
 
 @pytest.mark.parametrize(
