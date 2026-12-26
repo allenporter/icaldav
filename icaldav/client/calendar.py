@@ -21,33 +21,26 @@ Example:
 
 from __future__ import annotations
 
-import logging
 import uuid
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Generic, Literal, TypeVar
 
-from aiohttp import ClientResponseError
 from ical.event import Event
 from ical.journal import Journal
 from ical.todo import Todo
 from ical.types import Range
 
 from icaldav.client.client import CalDavClient
-from icaldav.client.exceptions import (
-    CalDavAuthError,
-    CalDavError,
-    CalDavPreconditionError,
-)
+from icaldav.client.commit import commit_edit_plan
+from icaldav.client.exceptions import CalDavError
 from icaldav.client.resources import (
-    EditPlan,
     SerializedItem,
     apply_delete,
     apply_edit,
     apply_journal_edit,
     build_new_resource,
     format_time_range,
-    is_weak_etag,
     parse_collection_url,
     parse_resource_components,
     require_non_empty_etag,
@@ -58,11 +51,9 @@ from icaldav.client.resources import (
 )
 from icaldav.engine.validation import extract_calendar_uid
 from icaldav.protocol import ICalComponent
-from icaldav.webdav.protocol import HttpMethod
 
 __all__ = ["CalDavCalendar", "CalendarItem"]
 
-_LOGGER = logging.getLogger(__name__)
 _ComponentT = TypeVar("_ComponentT", Event, Todo, Journal)
 
 
@@ -217,77 +208,6 @@ class CalDavCalendar:
         )
         return CalendarItem(href=url, etag=new_etag, item=built.item)
 
-    def _can_safely_rollback(self, err: Exception) -> bool:
-        """Return True only when `err` proves the original PUT did not commit."""
-        if not isinstance(
-            err, (ClientResponseError, CalDavPreconditionError, CalDavAuthError)
-        ) or not (400 <= err.status < 500):
-            return False
-        policy = self.client.webdav.retry_policy
-        put_retried = (
-            policy is not None
-            and policy.max_retries > 0
-            and HttpMethod.PUT in policy.retry_methods
-        )
-        return not put_retried
-
-    async def _commit_edit_plan[T: (Event, Todo)](
-        self,
-        plan: EditPlan[T],
-        orig_url: str,
-        orig_etag: str,
-    ) -> CalendarItem[T]:
-        if plan.split is None:
-            updated_etag = await self.client.put_resource(
-                orig_url, plan.primary.ics_data, etag=orig_etag
-            )
-            return CalendarItem(
-                href=orig_url, etag=updated_etag, item=plan.primary.item
-            )
-
-        if is_weak_etag(orig_etag):
-            raise CalDavError(
-                f"Cannot safely split recurring series at {orig_url} with weak ETag {orig_etag!r}"
-            )
-        split_url = self._new_resource_url()
-        split_etag = await self.client.put_resource(
-            split_url, plan.split.ics_data, if_none_match="*"
-        )
-        try:
-            await self.client.put_resource(
-                orig_url, plan.primary.ics_data, etag=orig_etag
-            )
-        except Exception as err:
-            if self._can_safely_rollback(err):
-                await self._rollback_split(split_url, split_etag)
-            else:
-                _LOGGER.warning(
-                    "Keeping split resource %s because original PUT to %s failed ambiguously (%s)",
-                    split_url,
-                    orig_url,
-                    err,
-                )
-            raise
-        return CalendarItem(href=split_url, etag=split_etag, item=plan.split.item)
-
-    async def _rollback_split(self, split_url: str, split_etag: str) -> None:
-        """Conditionally remove a newly created split resource after a definite original PUT rejection."""
-        cleaned_etag = split_etag.strip()
-        if not cleaned_etag or is_weak_etag(cleaned_etag):
-            _LOGGER.warning(
-                "Skipping rollback DELETE for split resource %s because server returned no strong ETag",
-                split_url,
-            )
-            return
-        try:
-            await self.client.delete_resource(split_url, etag=cleaned_etag)
-        except Exception:
-            _LOGGER.debug(
-                "Best-effort rollback DELETE failed for split resource %s",
-                split_url,
-                exc_info=True,
-            )
-
     async def _direct_delete(self, href: str, etag: str) -> None:
         await self.client.delete_resource(self._resolve_resource_url(href), etag=etag)
 
@@ -313,7 +233,18 @@ class CalDavCalendar:
             recurrence_id=recurrence_id,
             recurrence_range=recurrence_range,
         )
-        return await self._commit_edit_plan(plan, orig_url, orig_etag)
+        committed = await commit_edit_plan(
+            self.client,
+            component_type,
+            plan,
+            orig_url,
+            orig_etag,
+            new_resource_url=self._new_resource_url,
+            refresh_split_on_non_strong=False,
+            translate_412=False,
+        )
+        target = committed.split if committed.split is not None else committed.primary
+        return CalendarItem(href=target.url, etag=target.etag, item=target.item)
 
     async def _delete_recur_item(
         self,
