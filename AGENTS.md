@@ -17,7 +17,7 @@
 ## 3. Respect Layer Isolation
 - Server handlers (`icaldav/server/handlers/`) MUST NOT import `xml.etree` directly; route XML parsing/serialization through `icaldav/xml/` and domain evaluation through `icaldav/engine/`.
 - Storage implementations (`icaldav/store/`) MUST NOT import `aiohttp` or `xml.etree`.
-- Keep `icaldav/__init__.py` minimal — prefer canonical submodule imports over top-level re-export sprawl.
+- Keep `__init__.py` files minimal and use explicit `__all__` to separate public API from private helpers: keep `icaldav/__init__.py` minimal, keep layer packages (`client`, `server`, `store`) to a tight facade of primary entry points (never re-exporting full exception hierarchies, auth catalogs, or peripheral submodules up into a parent layer), and use cohesive leaf packages (e.g., `auth`, `exceptions`) to expose only their key public symbols.
 - Run `./script/check-architecture` and `./script/check-rfc-coverage` as part of verification.
 
 ## 4. Prefer Minimal, Idiomatic Changes

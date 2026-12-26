@@ -6,8 +6,10 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 import icaldav
-from icaldav.client import BasicAuth, CalDavClient, CalDavSyncManager
-from icaldav.server import HttpAuthConfig, create_app, dict_basic_verifier
+from icaldav.client import CalDavClient, CalDavSyncManager
+from icaldav.client.auth import BasicAuth
+from icaldav.server import HttpAuthConfig, create_app
+from icaldav.server.auth import dict_basic_verifier
 from icaldav.store import SQLiteStore, SQLiteSyncCache
 from icaldav.store.types import CalendarResource
 from icaldav.webdav.store.types import CollectionPath, ResourcePath
@@ -25,41 +27,16 @@ def test_import() -> None:
         pytest.param(
             "icaldav.client",
             {
-                "icaldav.client.auth": ("BasicAuth", "BearerAuth", "OAuthAuth"),
                 "icaldav.client.client": ("CalDavClient",),
                 "icaldav.client.discovery": ("CalendarInfo",),
-                "icaldav.client.exceptions": (
-                    "CalDavAuthError",
-                    "CalDavConstraintError",
-                    "CalDavError",
-                    "CalDavInvalidDataError",
-                    "CalDavLockError",
-                    "CalDavNeedPrivilegesError",
-                    "CalDavPreconditionError",
-                    "CalDavPropfindDepthError",
-                    "CalDavProtectedPropertyError",
-                    "CalDavResponseTooLargeError",
-                    "CalDavSyncTokenError",
-                    "CalDavUidConflictError",
-                    "CalDavUnsupportedReportError",
-                ),
-                "icaldav.client.sync": (
-                    "CalDavSyncManager",
-                    "SyncItemError",
-                    "SyncPath",
-                    "SyncResult",
-                ),
+                "icaldav.client.sync": ("CalDavSyncManager", "SyncResult"),
             },
             id="client",
         ),
         pytest.param(
             "icaldav.server",
             {
-                "icaldav.server.auth": (
-                    "HttpAuthConfig",
-                    "dict_basic_verifier",
-                    "dict_bearer_verifier",
-                ),
+                "icaldav.server.auth": ("HttpAuthConfig",),
                 "icaldav.server.router": ("CalDavRouter", "create_app"),
             },
             id="server",
@@ -73,9 +50,7 @@ def test_import() -> None:
                     "SyncCache",
                 ),
                 "icaldav.store.memory": ("MemoryStore",),
-                "icaldav.store.principal": ("InMemoryPrincipalStore",),
                 "icaldav.store.sqlite": ("SQLiteStore",),
-                "icaldav.store.sqlite_principal": ("SQLitePrincipalStore",),
                 "icaldav.store.types": ("CalendarStore",),
             },
             id="store",
