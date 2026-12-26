@@ -37,10 +37,13 @@ than duplicating their rules here.
    - Storage implementations (`icaldav/store/`) MUST NOT import `aiohttp` or
      `xml` / `icaldav.xml` / `icaldav.server`.
    - **Monolith & duplication guard**: flag new features appended onto
-     already-large modules (>600 lines) when a cohesive submodule/helper fits
-     better, duplicated handler routing/precondition trees, or client domain
-     policy embedded in `icaldav/xml/`.
-   - Keep `icaldav/__init__.py` minimal (prefer canonical submodule imports).
+     already-large modules (>600 lines) or new `tests/spec/` support/schema
+     modules exceeding 650 lines when cohesive submodules fit better, duplicated
+     handler routing/precondition trees, or client domain policy embedded in
+     `icaldav/xml/`.
+   - Keep `icaldav/__init__.py` minimal (prefer canonical submodule imports),
+     and use flat module names (no `_private.py` modules under `icaldav/`; gate
+     public visibility via `__all__`).
    - **Extend existing data models over parallel structures**: question new
      parallel types, stores, or pipelines when extending existing domain, XML,
      or store objects would solve the problem directly. For multi-phase epics,
@@ -63,8 +66,10 @@ than duplicating their rules here.
 
 Invoke a fresh read-only `research` subagent (no authoring bias) against the
 diff — passing `git diff --stat` and the changed file list in the prompt so
-it skips scope-discovery turns (and using a lighter model tier such as `flash`
-for mechanical or second-pass re-audits) — to check:
+it skips scope-discovery turns. **Model tiering (required):** pass
+`Model="flash"` for docs, packaging, test-only, mechanical diffs, and **all
+Pass-2 re-audits**; use `Model="inherit"` only for Pass-1 audits of non-trivial
+production, protocol, concurrency, security, or public API diffs. Check:
 
 1. **CalDAV/WebDAV RFC & spec correctness**: verify verbatim normative
    `MUST`/`SHOULD`/`MAY` wording in `docs/rfcs/rfc*.txt` (RFC 4791, 4918,
