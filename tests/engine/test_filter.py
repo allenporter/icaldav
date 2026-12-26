@@ -2686,7 +2686,7 @@ def _vcal(body: str) -> str:
         ),
         (
             "VEVENT",
-            "DTSTART;VALUE=DATE:20260308",
+            "DTSTART;TZID=America/New_York:20260308T000000",
             "PT0S",
             "20260308T050000Z",
             "20260308T050100Z",
@@ -2702,7 +2702,7 @@ def _vcal(body: str) -> str:
         ),
         (
             "VEVENT",
-            "DTSTART;VALUE=DATE:20260308",
+            "DTSTART:20260308T000000",
             "PT24H",
             "20260309T043000Z",
             "20260309T044500Z",
@@ -2954,19 +2954,19 @@ def test_valarm_related_end_dst_duration(
 
 
 @pytest.mark.parametrize(
-    ("duration", "expected_comp", "expected_due"),
+    ("dtstart_line", "duration", "expected_comp", "expected_due"),
     [
-        ("P1D", True, False),
-        ("P0D", False, True),
-        ("PT0S", False, True),
+        ("DTSTART;VALUE=DATE:99991231", "P1D", True, False),
+        ("DTSTART;VALUE=DATE:99991231", "P0D", False, True),
+        ("DTSTART:99991231T120000Z", "PT0S", True, True),
     ],
 )
 def test_duration_overflow_near_max_year_does_not_crash(
-    duration: str, expected_comp: bool, expected_due: bool
+    dtstart_line: str, duration: str, expected_comp: bool, expected_due: bool
 ) -> None:
-    """Year-9999 VALUE=DATE with P1D/P0D/PT0S evaluates cleanly without OverflowError."""
+    """Year-9999 DTSTART with P1D/P0D/PT0S evaluates cleanly without OverflowError."""
     ics = _vcal(
-        f"BEGIN:VTODO\r\nUID:ovf-todo\r\nDTSTART;VALUE=DATE:99991231\r\nDURATION:{duration}\r\nEND:VTODO\r\n"
+        f"BEGIN:VTODO\r\nUID:ovf-todo\r\n{dtstart_line}\r\nDURATION:{duration}\r\nEND:VTODO\r\n"
     )
     tr = TimeRange("99991231T120000Z", "99991231T235959Z")
     assert (

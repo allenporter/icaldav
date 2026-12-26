@@ -138,13 +138,13 @@ class DurationSpec:
     def as_timedelta(self) -> timedelta:
         return timedelta(days=self.days, seconds=self.seconds)
 
-    def format_ical(self) -> str:
+    def format_ical(self, dtstart: DtSpec | None = None) -> str:
         """Serialize as RFC 5545 `DUR-VALUE`, keeping `P1D` distinct from `PT24H`."""
         total_sec = self.seconds
         sign = "-" if self.days < 0 or (self.days == 0 and total_sec < 0) else ""
         days = abs(self.days)
         rem = abs(total_sec)
-        if days and not rem:
+        if not rem and (days or (dtstart is not None and dtstart.is_date)):
             return f"{sign}P{days}D"
         hours, rem = divmod(rem, 3_600)
         minutes, seconds = divmod(rem, 60)
@@ -1022,7 +1022,7 @@ def _append_override_if_any(
             ).format_prop("DUE")
         )
     if duration is not None:
-        lines.append(f"DURATION:{duration.format_ical()}")
+        lines.append(f"DURATION:{duration.format_ical(moved)}")
     lines.extend(_format_alarms(alarms))
     lines.append(f"END:{kind}")
 
@@ -1057,7 +1057,7 @@ def event_body_lines(
     ]
     _append_optional_dt_prop(lines, "DTEND", spec.dtend)
     if spec.duration is not None:
-        lines.append(f"DURATION:{spec.duration.format_ical()}")
+        lines.append(f"DURATION:{spec.duration.format_ical(spec.dtstart)}")
     _append_optional_dt_prop(lines, "CREATED", spec.created)
     _append_optional_dt_prop(lines, "LAST-MODIFIED", spec.last_modified)
     _append_text_props(lines, spec.comments, spec.attendees)
@@ -1105,7 +1105,7 @@ def serialize_todo(
     lines = ["BEGIN:VTODO", f"UID:{spec.uid}", f"DTSTAMP:{format_utc(spec.dtstamp)}"]
     _append_optional_dt_prop(lines, "DTSTART", spec.dtstart)
     if spec.duration is not None:
-        lines.append(f"DURATION:{spec.duration.format_ical()}")
+        lines.append(f"DURATION:{spec.duration.format_ical(spec.dtstart)}")
     _append_optional_dt_prop(lines, "DUE", spec.due)
     _append_optional_dt_prop(lines, "COMPLETED", spec.completed)
     _append_optional_dt_prop(lines, "CREATED", spec.created)

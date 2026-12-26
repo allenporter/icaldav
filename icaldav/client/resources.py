@@ -262,8 +262,8 @@ def _require_single_component_calendar(
             f"Calendar resource UID {uid!r} does not match expected {expected_uid!r}"
         )
     try:
-        with with_compat_options(CompatOptions(allow_missing_uid=False)):
-            calendar = IcsCalendarStream.calendar_from_ics(ics_data, strict=True)
+        with with_compat_options(CompatOptions.strict()):
+            calendar = IcsCalendarStream.calendar_from_ics(ics_data)
     except (CalendarError, ValueError) as err:
         raise CalDavError(f"Invalid calendar resource payload: {err}") from err
     if calendar.method is not None:

@@ -27,6 +27,7 @@ from datetime import UTC, date, datetime, timedelta, tzinfo
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from ical.calendar import Calendar
+from ical.calendar_stream import IcsCalendarStream
 from ical.component import ComponentModel
 from ical.event import Event
 from ical.exceptions import CalendarError
@@ -157,6 +158,7 @@ def _collect_time_ranges(
 class _EvalContext:
     """Per-resource state caching lazy Calendar, VTIMEZONE, and TimeRange parses."""
 
+    ics_data: str
     root_comp: ParsedComponent
     default_tz: tzinfo
     comp_ranges: dict[TimeRange, tuple[datetime, datetime]]
@@ -173,7 +175,7 @@ class _EvalContext:
         if not self._calendar_parsed:
             self._calendar_parsed = True
             try:
-                self._calendar = Calendar.model_validate(self.root_comp.as_dict())
+                self._calendar = IcsCalendarStream.calendar_from_ics(self.ics_data)
             except (CalendarError, ValueError):
                 self._calendar = None
         return self._calendar
@@ -572,6 +574,7 @@ def matches_comp_filter(
         return False
 
     ctx = _EvalContext(
+        ics_data=ics_data,
         root_comp=parsed[0],
         default_tz=default_tz,
         comp_ranges=comp_ranges,
