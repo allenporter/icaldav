@@ -1395,6 +1395,31 @@ async def test_sqlite_store_and_principal_store_concurrent_shared_upgrade(
         assert check.execute("PRAGMA user_version").fetchone()[0] == 3
 
 
+async def test_sqlite_wal_survives_initial_read_rollback(tmp_path: Path) -> None:
+    """WAL mode persists even when the very first operation on a fresh DB rolls back."""
+    db_file = tmp_path / "wal_rollback.db"
+    principal_store = SQLitePrincipalStore(db_file)
+    cal_store = SQLiteStore(db_file)
+    try:
+        with pytest.raises(KeyError):
+            await principal_store.get_principal("alice")
+        alice = PrincipalInfo(
+            user_id="alice",
+            principal_path="/principals/alice/",
+            calendar_home_path="/",
+            email="mailto:alice@example.com",
+        )
+        await principal_store.add_principal(alice)
+        async with cal_store.transaction(write=False):
+            assert await principal_store.get_principal("alice") == alice
+    finally:
+        await cal_store.close()
+        await principal_store.close()
+
+    with contextlib.closing(sqlite3.connect(db_file)) as check:
+        assert check.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
+
+
 async def test_principal_store_first_upgrades_legacy_collections_db(
     tmp_path: Path,
 ) -> None:
