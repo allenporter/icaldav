@@ -14,7 +14,7 @@ from icaldav.webdav.server.access import (
     canonical_target_href,
     check_privileges,
     current_user,
-    resolve_effective_privileges,
+    evaluate_effective_privileges_from_acl,
     resolve_owner_href,
     resolve_principal_tuple,
 )
@@ -125,14 +125,11 @@ class PropfindHandler:
                 user_id=current_user(request),
             )
 
-            async def _allow_member(member_href: str) -> bool:
+            def _allow_member(member_href: str, raw_acl: str | None) -> bool:
                 if principal_tuple is None:
                     return False
-                granted = await resolve_effective_privileges(
-                    self.ctx,
-                    member_href,
-                    query.user_id,
-                    principal_tuple=principal_tuple,
+                granted = evaluate_effective_privileges_from_acl(
+                    self.ctx, member_href, raw_acl, principal_tuple
                 )
                 return all(priv in granted for priv in child_privs)
 
@@ -140,7 +137,7 @@ class PropfindHandler:
                 multistatus = await evaluate_webdav_propfind(
                     deps,
                     query,
-                    filter_href=_allow_member
+                    allow_member=_allow_member
                     if self.ctx.acl_store is not None
                     else None,
                 )

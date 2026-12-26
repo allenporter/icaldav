@@ -10,6 +10,8 @@ from aiohttp.test_utils import TestClient, TestServer
 
 from icaldav.server.router import CalDavRouter
 from icaldav.store.memory import MemoryStore
+from icaldav.store.principal import InMemoryPrincipalStore
+from icaldav.store.principal_types import PrincipalInfo
 from icaldav.store.sqlite import SQLiteStore
 from icaldav.store.types import CollectionKind
 from icaldav.webdav.engine.acl import (
@@ -261,3 +263,172 @@ async def test_caldav_router_unified_store_single_sync_bump_and_move_sidecars(
         del_resp = await client.delete("/cal/b.ics")
         assert del_resp.status == 204
         assert await store.get_sync_token(cal) == SyncToken.for_collection(cal, 4).uri
+
+
+async def test_propfind_depth1_constant_query_count_and_filtering() -> None:
+    """PROPFIND Depth: 1 executes O(1) SQL queries for child resources while preserving props, ACL filtering, and locks."""
+    mem = MemoryStore()
+    principals = InMemoryPrincipalStore()
+    await principals.add_principal(
+        PrincipalInfo(
+            user_id="alice",
+            principal_path="/principals/alice/",
+            display_name="Alice",
+        )
+    )
+    cal = CollectionPath(path="/cal")
+    await mem.create_collection(cal, kind=CollectionKind.CALENDAR)
+    prop_tag = PropertyTag("https://example.com/ns", "label")
+    read_acl = serialize_acl(
+        [
+            AccessControlEntry(
+                principal_kind=PrincipalMatchKind.HREF,
+                principal_href="/principals/alice/",
+                grant=(PropertyTag(DAV, DavPrivilege.ALL),),
+            )
+        ]
+    )
+    await mem.set_acl(cal, read_acl)
+    await mem.create_lock(
+        NewLock("urn:uuid:cal-inf", "/cal", LockScope.SHARED, Depth.INFINITY, 60)
+    )
+
+    propfind_body = (
+        b'<?xml version="1.0" encoding="utf-8"?>'
+        b'<D:propfind xmlns:D="DAV:" xmlns:E="https://example.com/ns">'
+        b"<D:prop><D:getetag/><D:lockdiscovery/><E:label/></D:prop>"
+        b"</D:propfind>"
+    )
+    router = CalDavRouter(
+        mem,
+        principal_store=principals,
+        default_user="alice",
+        owner_href="/principals/alice/",
+    )
+
+    try:
+        async with TestClient(TestServer(router.create_app())) as client:
+            for i in range(5):
+                res = ResourcePath(path=f"/cal/ev-{i:02d}.ics")
+                payload = _ICS_WITH_VTIMEZONE.replace(
+                    "UID:uid-café", f"UID:uid-{i:02d}"
+                ).encode()
+                await mem.write_resource(
+                    res, _chunks(payload), content_type="text/calendar"
+                )
+                await mem.set_properties(res, {prop_tag: f"lbl-{i:02d}"})
+                await mem.set_acl(res, "[]" if i == 0 else read_acl)
+            await mem.create_lock(
+                NewLock(
+                    "urn:uuid:ev-01",
+                    "/cal/ev-01.ics",
+                    LockScope.SHARED,
+                    Depth.ZERO,
+                    60,
+                )
+            )
+
+            queries: list[str] = []
+            async with mem.acquire_connection(write=False) as conn:
+                await conn.set_trace_callback(queries.append)
+            try:
+                queries.clear()
+                resp_5 = await client.request(
+                    "PROPFIND", "/cal/", data=propfind_body, headers={"Depth": "1"}
+                )
+                body_5 = await resp_5.text()
+                count_5 = len(queries)
+
+                assert resp_5.status == 207
+                assert "/cal/ev-00.ics" not in body_5
+                assert "/cal/ev-01.ics" in body_5
+                assert "lbl-01" in body_5
+                assert "urn:uuid:cal-inf" in body_5
+                assert "urn:uuid:ev-01" in body_5
+
+                for i in range(5, 50):
+                    res = ResourcePath(path=f"/cal/ev-{i:02d}.ics")
+                    payload = _ICS_WITH_VTIMEZONE.replace(
+                        "UID:uid-café", f"UID:uid-{i:02d}"
+                    ).encode()
+                    await mem.write_resource(
+                        res, _chunks(payload), content_type="text/calendar"
+                    )
+                    await mem.set_properties(res, {prop_tag: f"lbl-{i:02d}"})
+                    await mem.set_acl(res, read_acl)
+
+                queries.clear()
+                resp_50 = await client.request(
+                    "PROPFIND", "/cal/", data=propfind_body, headers={"Depth": "1"}
+                )
+                body_50 = await resp_50.text()
+                count_50 = len(queries)
+            finally:
+                async with mem.acquire_connection(write=False) as conn:
+                    # aiosqlite stubs disallow None for set_trace_callback.
+                    await conn.set_trace_callback(lambda _sql: None)
+
+            assert resp_50.status == 207
+            assert "/cal/ev-00.ics" not in body_50
+            assert "lbl-49" in body_50
+            assert count_50 == count_5
+    finally:
+        await principals.close()
+        await mem.close()
+
+
+async def test_propfind_root_depth1_batches_virtual_principals_entry() -> None:
+    """PROPFIND / Depth: 1 keeps /principals/ sorted and includes its dead properties from the batch."""
+    mem = MemoryStore()
+    principals = InMemoryPrincipalStore()
+    await principals.add_principal(
+        PrincipalInfo(
+            user_id="alice",
+            principal_path="/principals/alice/",
+            display_name="Alice",
+        )
+    )
+    prop_tag = PropertyTag("https://example.com/ns", "note")
+    await mem.create_collection(CollectionPath(path="/alpha"))
+    await mem.create_collection(CollectionPath(path="/zeta"))
+    await mem.set_properties("/principals", {prop_tag: "principals-note"})
+    await mem.set_acl(
+        "/principals",
+        serialize_acl(
+            [
+                AccessControlEntry(
+                    principal_kind=PrincipalMatchKind.HREF,
+                    principal_href="/principals/alice/",
+                    grant=(PropertyTag(DAV, DavPrivilege.ALL),),
+                )
+            ]
+        ),
+    )
+    propfind_body = (
+        b'<?xml version="1.0" encoding="utf-8"?>'
+        b'<D:propfind xmlns:D="DAV:" xmlns:E="https://example.com/ns">'
+        b"<D:prop><E:note/></D:prop>"
+        b"</D:propfind>"
+    )
+    router = CalDavRouter(
+        mem,
+        principal_store=principals,
+        default_user="alice",
+        owner_href="/principals/alice/",
+    )
+    try:
+        async with TestClient(TestServer(router.create_app())) as client:
+            resp = await client.request(
+                "PROPFIND", "/", data=propfind_body, headers={"Depth": "1"}
+            )
+            body = await resp.text()
+            assert resp.status == 207
+            assert (
+                body.index("/alpha/")
+                < body.index("/principals/")
+                < body.index("/zeta/")
+            )
+            assert "principals-note" in body
+    finally:
+        await principals.close()
+        await mem.close()

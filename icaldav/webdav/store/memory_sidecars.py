@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import time
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 
@@ -22,6 +23,7 @@ from icaldav.webdav.store.types import (
     SyncLimitError,
     SyncToken,
     is_descendant_or_self,
+    match_locks_to_paths,
     normalize_path,
     validate_tombstone_retention,
 )
@@ -63,6 +65,16 @@ class MemoryPropertyStore:
         key = normalize_path(path)
         async with self._lock:
             return dict(self._props.get(key, {}))
+
+    async def get_properties_batch(
+        self, paths: Sequence[CollectionPath | ResourcePath | str]
+    ) -> dict[str, dict[PropertyTag, str]]:
+        """Return shallow copies of stored dead properties keyed by normalized path."""
+        keys = list(dict.fromkeys(normalize_path(p) for p in paths))
+        if not keys:
+            return {}
+        async with self._lock:
+            return {k: dict(self._props[k]) for k in keys if k in self._props}
 
     async def set_properties(
         self,
@@ -109,6 +121,16 @@ class MemoryAclStore:
         key = normalize_path(path)
         async with self._lock:
             return self._acls.get(key)
+
+    async def get_acls_batch(
+        self, paths: Sequence[CollectionPath | ResourcePath | str]
+    ) -> dict[str, str]:
+        """Return serialized ACL JSON keyed by normalized path (omitting defaults)."""
+        keys = list(dict.fromkeys(normalize_path(p) for p in paths))
+        if not keys:
+            return {}
+        async with self._lock:
+            return {k: self._acls[k] for k in keys if k in self._acls}
 
     async def set_acl(
         self, path: CollectionPath | ResourcePath | str, acl_json: str
@@ -217,6 +239,16 @@ class MemoryLockStore:
             ]
         matches.sort(key=lambda r: (r.created_at, r.token))
         return matches
+
+    async def get_locks_in_scope_batch(
+        self, paths: Sequence[CollectionPath | ResourcePath | str]
+    ) -> dict[str, list[LockRecord]]:
+        """Return active covering locks keyed by normalized path."""
+        if not paths:
+            return {}
+        async with self._lock:
+            active = self._active_locks(time.time())
+        return match_locks_to_paths(active, paths)
 
     async def get_locks_in_subtree(
         self, path: CollectionPath | ResourcePath | str

@@ -461,6 +461,107 @@ async def test_property_and_acl_sidecars(
     assert await acls.get_acl(sibling) == '[{"sib":true}]'
 
 
+async def test_sqlite_sidecar_empty_batch_skips_initialization() -> None:
+    base = SQLiteBase(":memory:")
+    props = SQLitePropertyStore(base=base)
+    acls = SQLiteAclStore(base=base)
+    locks = SQLiteLockStore(base=base)
+    try:
+        async with base.transaction(write=False):
+            assert await props.get_properties_batch([]) == {}
+            assert await acls.get_acls_batch([]) == {}
+            assert await locks.get_locks_in_scope_batch([]) == {}
+    finally:
+        await base.close()
+
+
+async def test_sidecar_batch_reads_normalization_omissions_and_isolation(
+    sidecars: tuple[PropertyStore, AclStore, LockStore, SyncStore],
+) -> None:
+    props, acls, locks, _sync = sidecars
+    tag = PropertyTag("http://example.com/ns", "color")
+    root = CollectionPath.parse("/")
+    docs = CollectionPath.parse("/docs")
+    item = ResourcePath.parse("/docs/a.txt")
+    empty_res = ResourcePath.parse("/docs/empty.txt")
+
+    assert await props.get_properties_batch([]) == {}
+    assert await acls.get_acls_batch([]) == {}
+    assert await locks.get_locks_in_scope_batch([]) == {}
+
+    await props.set_properties(docs, {tag: "blue"})
+    await props.set_properties(item, {tag: "green"})
+    batch_props = await props.get_properties_batch([docs, "/docs/", item, empty_res])
+    assert batch_props == {"/docs": {tag: "blue"}, "/docs/a.txt": {tag: "green"}}
+    batch_props["/docs"][tag] = "mutated"
+    assert await props.get_properties(docs) == {tag: "blue"}
+
+    await acls.set_acl(docs, "[]")
+    await acls.set_acl(item, "")
+    assert await acls.get_acls_batch([docs, "/docs/", item, empty_res]) == {
+        "/docs": "[]",
+        "/docs/a.txt": "",
+    }
+
+    await locks.create_lock(
+        NewLock("urn:uuid:1-root-inf", "/", LockScope.SHARED, Depth.INFINITY, 60)
+    )
+    await locks.create_lock(
+        NewLock("urn:uuid:2-docs-d0", "/docs", LockScope.SHARED, Depth.ZERO, 60)
+    )
+    await locks.create_lock(
+        NewLock("urn:uuid:3-item-d0", "/docs/a.txt", LockScope.SHARED, Depth.ZERO, 60)
+    )
+    await locks.create_lock(
+        NewLock("urn:uuid:expired", "/docs/a.txt", LockScope.SHARED, Depth.ZERO, -1)
+    )
+    batch_locks = await locks.get_locks_in_scope_batch(
+        [root, docs, "/docs/", item, empty_res]
+    )
+    assert [lk.token for lk in batch_locks["/"]] == ["urn:uuid:1-root-inf"]
+    assert [lk.token for lk in batch_locks["/docs"]] == [
+        "urn:uuid:1-root-inf",
+        "urn:uuid:2-docs-d0",
+    ]
+    assert [lk.token for lk in batch_locks["/docs/a.txt"]] == [
+        "urn:uuid:1-root-inf",
+        "urn:uuid:3-item-d0",
+    ]
+    assert [lk.token for lk in batch_locks["/docs/empty.txt"]] == [
+        "urn:uuid:1-root-inf"
+    ]
+
+
+async def test_sidecar_batch_reads_across_chunk_boundary(
+    sidecars: tuple[PropertyStore, AclStore, LockStore, SyncStore],
+) -> None:
+    props, acls, locks, _sync = sidecars
+    tag = PropertyTag("http://example.com/ns", "k")
+    paths = [f"/bulk/item-{i:04d}.txt" for i in range(950)]
+    sampled = (paths[0], paths[899], paths[900], paths[949])
+    for idx, p in enumerate(sampled):
+        await props.set_properties(p, {tag: str(idx)})
+        await acls.set_acl(p, f'[{{"i":{idx}}}]')
+    await locks.create_lock(
+        NewLock("urn:uuid:bulk-inf", "/bulk", LockScope.SHARED, Depth.INFINITY, 60)
+    )
+    await locks.create_lock(
+        NewLock("urn:uuid:bulk-last", paths[949], LockScope.SHARED, Depth.ZERO, 60)
+    )
+
+    got_props = await props.get_properties_batch(paths)
+    assert got_props == {p: {tag: str(idx)} for idx, p in enumerate(sampled)}
+    got_acls = await acls.get_acls_batch(paths)
+    assert got_acls == {p: f'[{{"i":{idx}}}]' for idx, p in enumerate(sampled)}
+    got_locks = await locks.get_locks_in_scope_batch(paths)
+    assert len(got_locks) == 950
+    assert [lk.token for lk in got_locks[paths[0]]] == ["urn:uuid:bulk-inf"]
+    assert [lk.token for lk in got_locks[paths[949]]] == [
+        "urn:uuid:bulk-inf",
+        "urn:uuid:bulk-last",
+    ]
+
+
 async def test_lock_sidecar_conflict_refresh_and_bulk_delete(
     sidecars: tuple[PropertyStore, AclStore, LockStore, SyncStore],
 ) -> None:

@@ -74,25 +74,14 @@ async def resolve_principal_tuple(
     return owner_href, caller_href, groups
 
 
-async def resolve_effective_privileges(
+def evaluate_effective_privileges_from_acl(
     ctx: WebDavContext,
     target_path: CollectionPath | ResourcePath | str,
-    user_id: str | None,
-    *,
-    principal_tuple: tuple[str | None, str | None, frozenset[str]] | None = None,
+    raw_acl: str | None,
+    principal_tuple: tuple[str | None, str | None, frozenset[str]],
 ) -> set[PropertyTag]:
-    """Evaluate effective non-abstract privileges for `user_id` on `target_path`."""
-    if ctx.acl_store is None:
-        return set()
-    resolved = (
-        principal_tuple
-        if principal_tuple is not None
-        else await resolve_principal_tuple(ctx, user_id)
-    )
-    if resolved is None:
-        return set()
-    owner_href, caller_href, groups = resolved
-    raw_acl = await ctx.acl_store.get_acl(target_path)
+    """Evaluate effective non-abstract privileges from a preloaded serialized ACL."""
+    owner_href, caller_href, groups = principal_tuple
     aces = (
         deserialize_acl(raw_acl)
         if raw_acl is not None
@@ -110,6 +99,27 @@ async def resolve_effective_privileges(
             supported_privileges=ctx.extensions.supported_privileges,
         )
     )
+
+
+async def resolve_effective_privileges(
+    ctx: WebDavContext,
+    target_path: CollectionPath | ResourcePath | str,
+    user_id: str | None,
+    *,
+    principal_tuple: tuple[str | None, str | None, frozenset[str]] | None = None,
+) -> set[PropertyTag]:
+    """Evaluate effective non-abstract privileges for `user_id` on `target_path`."""
+    if ctx.acl_store is None:
+        return set()
+    resolved = (
+        principal_tuple
+        if principal_tuple is not None
+        else await resolve_principal_tuple(ctx, user_id)
+    )
+    if resolved is None:
+        return set()
+    raw_acl = await ctx.acl_store.get_acl(target_path)
+    return evaluate_effective_privileges_from_acl(ctx, target_path, raw_acl, resolved)
 
 
 async def check_privileges(
