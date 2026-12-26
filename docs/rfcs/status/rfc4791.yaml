@@ -337,7 +337,7 @@ sections:
         status: "implemented"
         maturity: "production_grade"
         invariants: ["I-QUERY-007", "I-FREEBUSY-001"]
-        details: "parse_calendar_query captures optional single #PCDATA <CALDAV:timezone> (400 on duplicate or child XML); ReportHandler and evaluate_calendar_query validate it via parse_calendar_timezone after ACL/collection checks (403 <C:valid-calendar-data/> on invalid payloads, including Depth: 0) and override CALDAV:calendar-timezone when present, falling back to CALDAV:calendar-timezone or UTC when omitted. free-busy-query resolves floating/DATE values using each collection's CALDAV:calendar-timezone."
+        details: "parse_calendar_query captures optional single #PCDATA <CALDAV:timezone> (400 on duplicate or child XML); ReportHandler and evaluate_calendar_query validate it via parse_calendar_timezone after ACL/collection checks (403 <C:valid-calendar-data/> on invalid payloads, including Depth: 0) and override CALDAV:calendar-timezone when present, falling back to CALDAV:calendar-timezone or UTC when omitted; verified by I-QUERY-007 compliance and differential PBT tests. free-busy-query resolves floating/DATE values using each collection's CALDAV:calendar-timezone."
 
   - id: "9.9"
     covers: ["7.4"]
