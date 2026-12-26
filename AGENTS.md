@@ -12,6 +12,7 @@
 - Mirrored RFC texts live in `docs/rfcs/rfc*.txt` and groundtruth requirement tracking lives in `docs/rfcs/status/*.yaml`.
 - Always check the exact normative `MUST`/`SHOULD`/`MAY` wording in the mirrored RFC before encoding protocol behavior or invariants, track every normative `MUST` touched or discovered in `docs/rfcs/status/*.yaml` (verified via `./script/check-rfc-coverage --details`), and only mark a requirement `production_grade` once verified in code with zero `xfail` invariants.
 - When an RFC permits multiple compliant behaviors (`SHOULD`/`MAY`) or is silent/ambiguous on a behavior choice, model it explicitly as a `StrEnum` policy mode in `tests/spec/oracle_policy.py` (using permissive names like `MAY_*` where the alternative is not required) rather than silently baking in an implicit assumption.
+- Define shared RFC/HTTP wire tokens (XML tags/attributes, precondition errors, HTTP methods/headers, `Depth`, `SyncLevel`, `LockScope`, `LockType`, `Overwrite`, media types, well-known paths, and iCalendar components/properties/parameters) as typed `StrEnum`s or constants with verified RFC section citations in `icaldav/webdav/protocol.py` (WebDAV/HTTP) or `icaldav/protocol.py` (CalDAV/iCalendar) rather than inline string literals, and narrow closed-set signatures to those `StrEnum`s so `ty` enforces them at type-check time.
 
 ## 3. Respect Layer Isolation
 - Server handlers (`icaldav/server/handlers/`) MUST NOT import `xml.etree` directly; route XML parsing/serialization through `icaldav/xml/` and domain evaluation through `icaldav/engine/`.
