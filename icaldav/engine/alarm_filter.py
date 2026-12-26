@@ -13,10 +13,17 @@ from ical.timeline import generic_timeline
 from ical.todo import Todo
 from ical.types.period import Period
 
+from icaldav.engine.duration import (
+    ParsedDuration,
+    add_duration_utc,
+    needs_duration_window_pad,
+)
 from icaldav.engine.time_range import (
+    DURATION_WINDOW_PAD,
     MAX_DT_US,
     MIN_DT,
     ExpansionLimitError,
+    pad_time_window,
     to_micros,
     to_utc,
     with_override_exdates,
@@ -65,15 +72,28 @@ def _todo_end_anchor_utc(todo: Todo, default_tz: tzinfo) -> datetime | None:
 
 
 def _alarm_anchor_utc(
-    item: Event | Todo, alarm: Alarm, default_tz: tzinfo
+    item: Event | Todo,
+    alarm: Alarm,
+    default_tz: tzinfo,
+    raw_duration: ParsedDuration | None,
 ) -> datetime | None:
     """Return the UTC anchor datetime for a relative VALARM trigger, or None if undefined."""
     try:
-        if alarm.trigger_related == Related.END:
-            if isinstance(item, Event):
-                return None if item.dtstart is None else to_utc(item.end, default_tz)
-            return _todo_end_anchor_utc(item, default_tz)
-        return None if item.dtstart is None else to_utc(item.dtstart, default_tz)
+        if alarm.trigger_related != Related.END:
+            return None if item.dtstart is None else to_utc(item.dtstart, default_tz)
+        has_explicit_end = (
+            item.dtend is not None if isinstance(item, Event) else item.due is not None
+        )
+        if (
+            not has_explicit_end
+            and item.dtstart is not None
+            and item.duration is not None
+            and raw_duration is not None
+        ):
+            return add_duration_utc(item.dtstart, raw_duration, default_tz)
+        if isinstance(item, Event):
+            return None if item.dtstart is None else to_utc(item.end, default_tz)
+        return _todo_end_anchor_utc(item, default_tz)
     except OverflowError:
         return None
 
@@ -121,6 +141,7 @@ def _recurring_alarm_overlaps[ItemT: (Event, Todo)](
     start_dt: datetime,
     end_dt: datetime,
     default_tz: tzinfo,
+    raw_duration: ParsedDuration | None,
 ) -> bool:
     """Expand a recurring VEVENT/VTODO master (excluding overrides) for a relative VALARM."""
     if _alarm_has_no_end_anchor(item, alarm):
@@ -129,6 +150,14 @@ def _recurring_alarm_overlaps[ItemT: (Event, Todo)](
     if window is None:
         return False
     search_start, search_end = window
+    if (
+        alarm.trigger_related == Related.END
+        and raw_duration is not None
+        and needs_duration_window_pad([item], raw_duration, default_tz)
+    ):
+        search_start, search_end = pad_time_window(
+            search_start, search_end, DURATION_WINDOW_PAD
+        )
     scoped = with_override_exdates(item, parent_items, default_tz)
     for count, inst in enumerate(
         generic_timeline([scoped], default_tz).overlapping(search_start, search_end),
@@ -138,7 +167,7 @@ def _recurring_alarm_overlaps[ItemT: (Event, Todo)](
             raise ExpansionLimitError(
                 f"Alarm recurrence expansion exceeds limit of {MAX_ALARM_INSTANCES} instances"
             )
-        anchor_utc = _alarm_anchor_utc(inst, alarm, default_tz)
+        anchor_utc = _alarm_anchor_utc(inst, alarm, default_tz, raw_duration)
         if anchor_utc is not None and _trigger_overlaps(
             anchor_utc, trigger_us, repeat, step_us, start_dt, end_dt
         ):
@@ -153,6 +182,7 @@ def _alarm_overlaps[ItemT: (Event, Todo)](
     start_dt: datetime,
     end_dt: datetime,
     default_tz: tzinfo,
+    raw_duration: ParsedDuration | None,
 ) -> bool:
     """Evaluate RFC 4791 §9.9 time-range overlap for one VALARM on `parent_items[parent_idx]`."""
     repeat, step_us = _alarm_repeat_params(alarm)
@@ -176,8 +206,9 @@ def _alarm_overlaps[ItemT: (Event, Todo)](
             start_dt,
             end_dt,
             default_tz,
+            raw_duration,
         )
-    anchor_utc = _alarm_anchor_utc(item, alarm, default_tz)
+    anchor_utc = _alarm_anchor_utc(item, alarm, default_tz, raw_duration)
     return anchor_utc is not None and _trigger_overlaps(
         anchor_utc, trigger_us, repeat, step_us, start_dt, end_dt
     )
@@ -192,19 +223,37 @@ def _eval_parent_alarms[ItemT: (Event, Todo)](
     start_dt: datetime,
     end_dt: datetime,
     default_tz: tzinfo,
+    parent_durations: Sequence[ParsedDuration | None],
 ) -> bool:
     """Evaluate VALARM time-range overlap across all alarms or strictly `alarms[candidate_idx]`."""
     if len(alarms) != expected_count:
         return False
+    raw_duration = (
+        parent_durations[parent_idx]
+        if len(parent_durations) == len(parent_items)
+        else None
+    )
     if candidate_idx is None:
         return any(
             _alarm_overlaps(
-                parent_items, parent_idx, alarm, start_dt, end_dt, default_tz
+                parent_items,
+                parent_idx,
+                alarm,
+                start_dt,
+                end_dt,
+                default_tz,
+                raw_duration,
             )
             for alarm in alarms
         )
     return _alarm_overlaps(
-        parent_items, parent_idx, alarms[candidate_idx], start_dt, end_dt, default_tz
+        parent_items,
+        parent_idx,
+        alarms[candidate_idx],
+        start_dt,
+        end_dt,
+        default_tz,
+        raw_duration,
     )
 
 
@@ -216,6 +265,7 @@ def matches_valarm_time_range(
     candidate_idx: int | None,
     start_dt: datetime,
     end_dt: datetime,
+    parent_durations: Sequence[ParsedDuration | None],
 ) -> bool:
     """Evaluate a VALARM comp-filter time-range against its enclosing VEVENT or VTODO."""
     if parent_comp is None or calendar is None:
@@ -235,6 +285,7 @@ def matches_valarm_time_range(
                 start_dt,
                 end_dt,
                 default_tz,
+                parent_durations,
             )
         if (
             parent_name == ICalComponent.VTODO
@@ -249,6 +300,7 @@ def matches_valarm_time_range(
                 start_dt,
                 end_dt,
                 default_tz,
+                parent_durations,
             )
     except CalendarError:
         return False
