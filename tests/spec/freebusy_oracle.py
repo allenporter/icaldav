@@ -182,7 +182,8 @@ class CollectionGroupSpec:
 def event_fbtype(transp: str | None, status: str | None) -> FbType | None:
     """Map VEVENT TRANSP and STATUS to FBTYPE per RFC 4791 §7.10 (None means FREE).
 
-    Maps x-name STATUS to "BUSY" (RFC 4791 §7.10 permits either BUSY or x-name).
+    CONFIRMED (and any fallback value) maps to "BUSY"; RFC 5545 §3.8.1.11
+    restricts VEVENT STATUS to TENTATIVE, CONFIRMED, and CANCELLED.
     """
     effective_transp = (transp or "OPAQUE").upper()
     if effective_transp == "TRANSPARENT":
