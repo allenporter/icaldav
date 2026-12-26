@@ -75,7 +75,7 @@ class CalendarValidationResult:
 def _parse_single_vcalendar(ics_data: str) -> ParsedComponent | None:
     """Parse `ics_data` and return the single root VCALENDAR component, or None."""
     # TODO(allenporter/ical#1055): Replace with strict IcsCalendarStream parsing once
-    # ical validates VERSION and allows RFC 5545 X-* subcomponents under strict=True.
+    # ical validates VERSION and allows top-level RFC 5545 X-* components under strict=True.
     if not ics_data or not ics_data.strip():
         return None
     try:
@@ -177,14 +177,19 @@ def _validate_timezones(
 
 
 def _validate_component_hierarchy(comp: ParsedComponent) -> CalDavError | None:
-    """Reject disallowed nested core RFC 5545 components while allowing X-* and IANA extensions (RFC 4791 §4.1, §5.3.3)."""
+    """Reject disallowed nested components per RFC 5545 §3.6/§3.6.1–§3.6.6 and RFC 4791 §4.1."""
     parent_name = comp.name.upper()
     allowed = ALLOWED_SUBCOMPONENTS.get(parent_name)
     if allowed is None:
         return None
     for child in comp.components:
         child_name = child.name.upper()
-        # Allow X-* and newer IANA components (e.g. RFC 9073 PARTICIPANT/VLOCATION).
+        if child_name.startswith("X-"):
+            # RFC 5545 §3.6 permits x-comp only directly inside VCALENDAR, not inside VEVENT/VTODO/etc.
+            if parent_name != ICalComponent.VCALENDAR:
+                return CalDavError.VALID_CALENDAR_OBJECT_RESOURCE
+            continue
+        # Allow newer IANA components (e.g. RFC 9073 PARTICIPANT/VLOCATION).
         if child_name not in ALLOWED_SUBCOMPONENTS:
             continue
         if child_name not in allowed:
@@ -218,8 +223,9 @@ def validate_calendar_object(ics_data: str) -> CalendarValidationResult:
     - `VERSION:2.0` (`CALDAV:supported-calendar-data`).
     - No `METHOD` property (`CALDAV:valid-calendar-object-resource`).
     - Valid component nesting hierarchy (no nested non-VTIMEZONE components such
-      as `VTODO` inside `VEVENT`; `X-*` extension components remain permitted)
-      (`CALDAV:valid-calendar-object-resource`).
+      as `VTODO` inside `VEVENT`, and no `X-*` subcomponents nested inside
+      standard components; top-level `X-*` and RFC 9073 IANA subcomponents
+      remain permitted) (`CALDAV:valid-calendar-object-resource`).
     - A matching top-level `VTIMEZONE` component for each unique `TZID` parameter
       value (`CALDAV:valid-calendar-object-resource`).
     - At least one non-`VTIMEZONE` component, all of a single component type

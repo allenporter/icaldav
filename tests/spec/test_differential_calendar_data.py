@@ -314,23 +314,24 @@ def _comp_rule_strategy(
 _VALARM_RULE = _comp_rule_strategy(
     "VALARM", ["ACTION", "TRIGGER", "DESCRIPTION", "X-AL"], []
 )
-_XSUB_RULE = _comp_rule_strategy("X-SUB", ["X-NOTE", "X-CODE"], [])
+_VLOCATION_RULE = _comp_rule_strategy("VLOCATION", ["UID", "NAME", "X-CODE"], [])
 _VEVENT_RULE = _comp_rule_strategy(
     "VEVENT",
     ["UID", "DTSTAMP", "DTSTART", "SUMMARY", "ATTENDEE", "X-CUSTOM"],
-    [_VALARM_RULE, _XSUB_RULE],
+    [_VALARM_RULE, _VLOCATION_RULE],
 )
 _VTODO_RULE = _comp_rule_strategy("VTODO", ["UID", "SUMMARY"], [])
+_XCUSTOM_RULE = _comp_rule_strategy("X-CUSTOM", ["UID", "X-NOTE", "X-CODE"], [])
 _VCAL_RULE = _comp_rule_strategy(
     "VCALENDAR",
     ["VERSION", "PRODID", "X-CAL-TAG"],
-    [_VEVENT_RULE, _VTODO_RULE],
+    [_VEVENT_RULE, _VTODO_RULE, _XCUSTOM_RULE],
 )
 _ROOT_PROJECTION_RULE = st.one_of(_VCAL_RULE, st.just(OracleCompRule(name="VTODO")))
 
 
 def _projection_payload_strategy(
-    *, include_xml_special: bool = False
+    *, include_xml_special: bool = False, allow_top_level_x: bool = False
 ) -> st.SearchStrategy[str]:
     @st.composite
     def _build(draw: st.DrawFn) -> str:
@@ -345,6 +346,15 @@ def _projection_payload_strategy(
         summary = draw(safe_text)
         x_val = draw(safe_text)
         x_param = draw(safe_text)
+        if allow_top_level_x and draw(st.booleans()):
+            return _vcal(
+                f"X-CAL-TAG:{x_val}",
+                "BEGIN:X-CUSTOM",
+                "UID:x-proj-1",
+                f'X-NOTE;X-TAG="{x_param}":{summary}',
+                f"X-CODE:{x_val}",
+                "END:X-CUSTOM",
+            )
         extra: list[str] = [
             "DTSTART:20260715T100000Z",
             f'ATTENDEE;CN="Alice: {x_param}";PARTSTAT=ACCEPTED:mailto:alice@example.com',
@@ -365,7 +375,13 @@ def _projection_payload_strategy(
             )
         if draw(st.booleans()):
             extra.extend(
-                ["BEGIN:X-SUB", f"X-NOTE:{summary}", f"X-CODE:{x_val}", "END:X-SUB"]
+                [
+                    "BEGIN:VLOCATION",
+                    "UID:loc-1",
+                    f"NAME:{summary}",
+                    f"X-CODE:{x_val}",
+                    "END:VLOCATION",
+                ]
             )
         return _vcal(f"X-CAL-TAG:{x_val}", *_vevent("proj-1", summary, *extra))
 
@@ -756,7 +772,10 @@ def _assert_projected_matches(
 
 
 @pytest.mark.spec_invariant("I-QUERY-012")
-@given(ics=_projection_payload_strategy(), rule=_ROOT_PROJECTION_RULE)
+@given(
+    ics=_projection_payload_strategy(allow_top_level_x=True),
+    rule=_ROOT_PROJECTION_RULE,
+)
 def test_diff_calendar_data_projection_direct(ics: str, rule: OracleCompRule) -> None:
     """I-QUERY-012: `<C:comp>`, `<C:allcomp>`, `<C:allprop>`, `novalue`, and `X-*` match oracle."""
     root = parse_ics_tree(ics)
@@ -1030,7 +1049,7 @@ def test_diff_expand_and_limit_rdate_period_override_direct(
 def test_diff_expand_preserves_x_extensions_without_master_leak(
     summary_tag: str,
 ) -> None:
-    """I-QUERY-013: `<C:expand>` keeps X-* components/props/params on matching source only."""
+    """I-QUERY-013: `<C:expand>` keeps VLOCATION and X-* props/params on matching source only."""
     ics = _vcal(
         "BEGIN:VEVENT",
         "UID:x-1",
@@ -1042,9 +1061,10 @@ def test_diff_expand_preserves_x_extensions_without_master_leak(
         f"ATTENDEE;CN=B;X-ROLE={summary_tag}:mailto:b@example.com",
         f"SUMMARY;X-TAG={summary_tag}:Master",
         "X-MASTER-PROP:keep",
-        "BEGIN:X-SUB",
-        "X-NOTE:master",
-        "END:X-SUB",
+        "BEGIN:VLOCATION",
+        "UID:loc-m",
+        "NAME:Room M",
+        "END:VLOCATION",
         "END:VEVENT",
         *_vevent(
             "x-1",
@@ -1071,7 +1091,7 @@ def test_diff_expand_preserves_x_extensions_without_master_leak(
     master_inst = by_summary["Master"]
     ov_inst = by_summary["Ov"]
     assert master_inst.first_prop("X-MASTER-PROP") is not None
-    assert [c.name for c in master_inst.components] == ["X-SUB"]
+    assert [c.name for c in master_inst.components] == ["VLOCATION"]
     master_sum = master_inst.first_prop("SUMMARY")
     assert master_sum is not None and master_sum.param_values("X-TAG") == (summary_tag,)
     attendees = master_inst.props_named("ATTENDEE")

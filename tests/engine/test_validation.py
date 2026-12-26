@@ -179,6 +179,21 @@ def test_validate_calendar_object_component_type(ics_data: str, expected: str) -
             "END:VCALENDAR\r\n",
             "valid-calendar-object-resource",
         ),
+        (
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//T//EN\r\n"
+            "BEGIN:VEVENT\r\nUID:x-sub\r\nDTSTART:20260715T100000Z\r\n"
+            "BEGIN:X-CUSTOM\r\nX-FOO:bar\r\nEND:X-CUSTOM\r\n"
+            "END:VEVENT\r\nEND:VCALENDAR\r\n",
+            "valid-calendar-object-resource",
+        ),
+        (
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//T//EN\r\n"
+            "BEGIN:VEVENT\r\nUID:x-in-alarm\r\nDTSTART:20260715T100000Z\r\n"
+            "BEGIN:VALARM\r\nACTION:DISPLAY\r\nDESCRIPTION:Hi\r\nTRIGGER:-PT5M\r\n"
+            "BEGIN:X-CUSTOM\r\nX-FOO:bar\r\nEND:X-CUSTOM\r\n"
+            "END:VALARM\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n",
+            "valid-calendar-object-resource",
+        ),
     ],
     ids=[
         "invalid-ics",
@@ -190,6 +205,8 @@ def test_validate_calendar_object_component_type(ics_data: str, expected: str) -
         "valarm-nested-in-valarm",
         "vevent-nested-in-vtimezone",
         "standard-at-top-level",
+        "x-custom-nested-in-vevent",
+        "x-custom-nested-in-valarm",
     ],
 )
 def test_validate_calendar_object_invalid_clears_component_type(
@@ -201,21 +218,37 @@ def test_validate_calendar_object_invalid_clears_component_type(
     assert result.component_type is None
 
 
-def test_validate_calendar_object_allows_valarm_and_x_extension_components() -> None:
-    """RFC 4791 §4.1/§5.3.3: VALARM inside VEVENT plus X-* and RFC 9073 extension components are permitted."""
-    ics_data = (
-        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//T//EN\r\n"
-        "BEGIN:VEVENT\r\nUID:ok-nested\r\nDTSTART:20260715T100000Z\r\n"
-        "BEGIN:VALARM\r\nACTION:DISPLAY\r\nDESCRIPTION:Hi\r\nTRIGGER:-PT5M\r\nEND:VALARM\r\n"
-        "BEGIN:PARTICIPANT\r\nUID:part-1\r\nPARTICIPANT-TYPE:ACTIVE\r\nEND:PARTICIPANT\r\n"
-        "BEGIN:X-CUSTOM\r\nX-FOO:bar\r\n"
-        "BEGIN:VTODO\r\nUID:ignored-inside-x\r\nEND:VTODO\r\n"
-        "END:X-CUSTOM\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
-    )
+@pytest.mark.parametrize(
+    ("ics_data", "expected_type", "expected_uid"),
+    [
+        (
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//T//EN\r\n"
+            "BEGIN:VEVENT\r\nUID:ok-nested\r\nDTSTART:20260715T100000Z\r\n"
+            "BEGIN:VALARM\r\nACTION:DISPLAY\r\nDESCRIPTION:Hi\r\nTRIGGER:-PT5M\r\nEND:VALARM\r\n"
+            "BEGIN:PARTICIPANT\r\nUID:part-1\r\nPARTICIPANT-TYPE:ACTIVE\r\nEND:PARTICIPANT\r\n"
+            "BEGIN:VLOCATION\r\nUID:loc-1\r\nNAME:Room A\r\nEND:VLOCATION\r\n"
+            "END:VEVENT\r\nEND:VCALENDAR\r\n",
+            "VEVENT",
+            "ok-nested",
+        ),
+        (
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//T//EN\r\n"
+            "BEGIN:X-CUSTOM\r\nUID:x-top-1\r\nX-FOO:bar\r\nEND:X-CUSTOM\r\n"
+            "END:VCALENDAR\r\n",
+            "X-CUSTOM",
+            "x-top-1",
+        ),
+    ],
+    ids=["vevent-with-valarm-and-rfc9073", "top-level-x-custom"],
+)
+def test_validate_calendar_object_allows_valarm_iana_and_top_level_x_components(
+    ics_data: str, expected_type: str, expected_uid: str
+) -> None:
+    """RFC 5545 §3.6/§3.6.1 & RFC 9073: VALARM and IANA subcomponents inside VEVENT and top-level X-* are valid."""
     result = validate_calendar_object(ics_data)
     assert result.error_condition is None
-    assert result.component_type == "VEVENT"
-    assert result.uid == "ok-nested"
+    assert result.component_type == expected_type
+    assert result.uid == expected_uid
 
 
 @pytest.mark.parametrize(

@@ -261,7 +261,7 @@
       }
     },
     {
-      "name": "x-component-property-and-parameter-preserved",
+      "name": "x-property-and-parameter-preserved",
       "operation": {
         "kind": "subset",
         "expected_tree": {
@@ -273,13 +273,7 @@
               "properties": [
                 ["X-CUSTOM-ID", {"X-TAG": ["alpha"]}, "42"]
               ],
-              "components": [
-                {
-                  "name": "X-SUB",
-                  "properties": [["X-NOTE", {}, "hi"]],
-                  "components": []
-                }
-              ]
+              "components": []
             }
           ]
         }
@@ -296,13 +290,39 @@
               "properties": [
                 ["X-CUSTOM-ID", {"X-TAG": ["alpha"]}, "42"]
               ],
-              "components": [
-                {
-                  "name": "X-SUB",
-                  "properties": [["X-NOTE", {}, "hi"]],
-                  "components": []
-                }
-              ]
+              "components": []
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "x-component-preserved",
+      "operation": {
+        "kind": "subset",
+        "expected_tree": {
+          "name": "VCALENDAR",
+          "properties": [],
+          "components": [
+            {
+              "name": "X-CUSTOM",
+              "properties": [["X-NOTE", {}, "hi"]],
+              "components": []
+            }
+          ]
+        }
+      },
+      "response": {
+        "status": 207,
+        "missing_colon_props": [],
+        "tree": {
+          "name": "VCALENDAR",
+          "properties": [],
+          "components": [
+            {
+              "name": "X-CUSTOM",
+              "properties": [["X-NOTE", {}, "hi"]],
+              "components": []
             }
           ]
         }
@@ -674,11 +694,9 @@
           "properties": [],
           "components": [
             {
-              "name": "VEVENT",
-              "properties": [],
-              "components": [
-                {"name": "X-SUB", "properties": [["X-NOTE", {}, "hi"]], "components": []}
-              ]
+              "name": "X-CUSTOM",
+              "properties": [["X-NOTE", {}, "hi"]],
+              "components": []
             }
           ]
         }
@@ -689,13 +707,7 @@
         "tree": {
           "name": "VCALENDAR",
           "properties": [],
-          "components": [
-            {
-              "name": "VEVENT",
-              "properties": [],
-              "components": []
-            }
-          ]
+          "components": []
         }
       }
     },

@@ -4256,9 +4256,10 @@ _PARTIAL_SUBSET_ICS = (
     b"TRIGGER:-PT10M\r\n"
     b"DESCRIPTION:Soon\r\n"
     b"END:VALARM\r\n"
-    b"BEGIN:X-SUB\r\n"
-    b"X-NOTE:hi\r\n"
-    b"END:X-SUB\r\n"
+    b"BEGIN:VLOCATION\r\n"
+    b"UID:loc-1\r\n"
+    b"NAME:Room A\r\n"
+    b"END:VLOCATION\r\n"
     b"END:VEVENT\r\n"
     b"END:VCALENDAR\r\n"
 )
@@ -4342,17 +4343,19 @@ async def test_i_query_012_partial_subset_novalue_and_x_extensions(
         == []
     )
 
-    # 2. Nested comp/prop + empty VTIMEZONE + novalue yes/no + quoted colon + X-* comp/prop/param.
+    # 2. Nested comp/prop + empty VTIMEZONE + novalue yes/no + quoted colon +
+    #    X-* prop/param + accepted top-level X-CUSTOM selector + RFC 9073 VLOCATION.
     subset_xml = (
         "<C:calendar-data>"
         '<C:comp name="VCALENDAR">'
         '<C:prop name="VERSION"/>'
         '<C:comp name="VTIMEZONE"/>'
+        '<C:comp name="X-CUSTOM"/>'
         '<C:comp name="VEVENT">'
         '<C:prop name="SUMMARY" novalue="no"/>'
         '<C:prop name="ATTENDEE" novalue="yes"/>'
         '<C:prop name="X-CUSTOM-ID"/>'
-        '<C:comp name="X-SUB"/>'
+        '<C:comp name="VLOCATION"/>'
         "</C:comp>"
         "</C:comp>"
         "</C:calendar-data>"
@@ -4396,8 +4399,8 @@ async def test_i_query_012_partial_subset_novalue_and_x_extensions(
                 ],
                 "components": [
                     {
-                        "name": "X-SUB",
-                        "properties": [["X-NOTE", {}, "hi"]],
+                        "name": "VLOCATION",
+                        "properties": [["UID", {}, "loc-1"], ["NAME", {}, "Room A"]],
                         "components": [],
                     }
                 ],
@@ -4451,8 +4454,8 @@ async def test_i_query_012_partial_subset_novalue_and_x_extensions(
                         "components": [],
                     },
                     {
-                        "name": "X-SUB",
-                        "properties": [["X-NOTE", {}, "hi"]],
+                        "name": "VLOCATION",
+                        "properties": [["UID", {}, "loc-1"], ["NAME", {}, "Room A"]],
                         "components": [],
                     },
                 ],
