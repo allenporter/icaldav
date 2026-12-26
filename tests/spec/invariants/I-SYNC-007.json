@@ -306,6 +306,149 @@
         "sync_token": "data:,1",
         "raised": true
       }
+    },
+    {
+      "name": "parse-propstat-missing-status",
+      "operation": {
+        "kind": "parse_page",
+        "collection_url": "/work/",
+        "response_xml": "<D:multistatus xmlns:D=\"DAV:\"><D:response><D:href>/work/a.ics</D:href><D:propstat><D:prop><D:getetag>\"e1\"</D:getetag></D:prop></D:propstat></D:response></D:multistatus>"
+      },
+      "response": {
+        "changed_hrefs": [],
+        "deleted_hrefs": []
+      }
+    },
+    {
+      "name": "parse-propstat-invalid-status-line",
+      "operation": {
+        "kind": "parse_page",
+        "collection_url": "/work/",
+        "response_xml": "<D:multistatus xmlns:D=\"DAV:\"><D:response><D:href>/work/a.ics</D:href><D:propstat><D:prop><D:getetag>\"e1\"</D:getetag></D:prop><D:status>NOPE 200</D:status></D:propstat></D:response></D:multistatus>"
+      },
+      "response": {
+        "changed_hrefs": [],
+        "deleted_hrefs": []
+      }
+    },
+    {
+      "name": "parse-href-with-child-element",
+      "operation": {
+        "kind": "parse_page",
+        "collection_url": "/work/",
+        "response_xml": "<D:multistatus xmlns:D=\"DAV:\"><D:response><D:href><D:x/></D:href><D:status>HTTP/1.1 404 Not Found</D:status></D:response></D:multistatus>"
+      },
+      "response": {
+        "changed_hrefs": [],
+        "deleted_hrefs": []
+      }
+    },
+    {
+      "name": "parse-status-with-child-element",
+      "operation": {
+        "kind": "parse_page",
+        "collection_url": "/work/",
+        "response_xml": "<D:multistatus xmlns:D=\"DAV:\"><D:response><D:href>/work/a.ics</D:href><D:status><D:x/></D:status></D:response></D:multistatus>"
+      },
+      "response": {
+        "changed_hrefs": [],
+        "deleted_hrefs": []
+      }
+    },
+    {
+      "name": "parse-propstat-multiple-hrefs",
+      "operation": {
+        "kind": "parse_page",
+        "collection_url": "/work/",
+        "response_xml": "<D:multistatus xmlns:D=\"DAV:\"><D:response><D:href>/work/a.ics</D:href><D:href>/work/b.ics</D:href><D:propstat><D:prop><D:getetag>\"e1\"</D:getetag></D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response></D:multistatus>"
+      },
+      "response": {
+        "changed_hrefs": [],
+        "deleted_hrefs": []
+      }
+    },
+    {
+      "name": "apply-delete-failure-swallows-exception",
+      "before": {
+        "cached_hrefs": ["/work/del.ics"],
+        "sync_token": "data:,1"
+      },
+      "operation": {
+        "kind": "apply_sync",
+        "stored_token": "data:,1",
+        "collection_path": "/work/",
+        "changed_hrefs": [],
+        "deleted_hrefs": ["/work/del.ics"],
+        "new_sync_token": "data:,2",
+        "fail_on_delete": true
+      },
+      "after": {
+        "cached_hrefs": ["/work/del.ics"],
+        "sync_token": null,
+        "raised": false
+      }
+    },
+    {
+      "name": "apply-success-unexpectedly-raises",
+      "before": {
+        "cached_hrefs": ["/work/keep.ics"],
+        "sync_token": "data:,1"
+      },
+      "operation": {
+        "kind": "apply_sync",
+        "stored_token": "data:,1",
+        "collection_path": "/work/",
+        "changed_hrefs": [],
+        "deleted_hrefs": [],
+        "new_sync_token": "data:,2",
+        "fail_on_delete": false
+      },
+      "after": {
+        "cached_hrefs": ["/work/keep.ics"],
+        "sync_token": "data:,2",
+        "raised": true
+      }
+    },
+    {
+      "name": "apply-success-stale-sync-token",
+      "before": {
+        "cached_hrefs": ["/work/keep.ics"],
+        "sync_token": "data:,1"
+      },
+      "operation": {
+        "kind": "apply_sync",
+        "stored_token": "data:,1",
+        "collection_path": "/work/",
+        "changed_hrefs": [],
+        "deleted_hrefs": [],
+        "new_sync_token": "data:,2",
+        "fail_on_delete": false
+      },
+      "after": {
+        "cached_hrefs": ["/work/keep.ics"],
+        "sync_token": "data:,1",
+        "raised": false
+      }
+    },
+    {
+      "name": "missing-operation-kind",
+      "operation": {},
+      "response": {
+        "changed_hrefs": [],
+        "deleted_hrefs": []
+      }
+    },
+    {
+      "name": "parse-drops-valid-changed-entry",
+      "operation": {
+        "kind": "parse_page",
+        "collection_url": "/work/",
+        "response_xml": "<D:multistatus xmlns:D=\"DAV:\"><D:response><D:href>/work/changed.ics</D:href><D:propstat><D:prop><D:getetag>\"e1\"</D:getetag></D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response></D:multistatus>"
+      },
+      "response": {
+        "changed_hrefs": [],
+        "deleted_hrefs": []
+      }
     }
   ]
 }

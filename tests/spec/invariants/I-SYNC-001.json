@@ -65,6 +65,22 @@
       }
     },
     {
+      "name": "non-uri-report-sync-token",
+      "response": {
+        "status": 207,
+        "report_sync_tokens": ["not-a-uri-token"],
+        "propfind_sync_token": "data:,1"
+      }
+    },
+    {
+      "name": "non-uri-propfind-sync-token",
+      "response": {
+        "status": 207,
+        "report_sync_tokens": ["data:,1"],
+        "propfind_sync_token": "not-a-uri-token"
+      }
+    },
+    {
       "name": "report-propfind-token-mismatch",
       "response": {
         "status": 207,

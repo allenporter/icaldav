@@ -223,6 +223,144 @@
           }
         ]
       }
+    },
+    {
+      "name": "page-non-207-status",
+      "before": {
+        "collection_href": "/work/",
+        "expected_hrefs": ["/work/a.ics"]
+      },
+      "operation": {
+        "limit": 2
+      },
+      "response": {
+        "pages": [
+          {
+            "status": 200,
+            "member_hrefs": ["/work/a.ics"],
+            "has_collection_507": false,
+            "sync_token": "data:,1"
+          }
+        ]
+      }
+    },
+    {
+      "name": "page-missing-member-hrefs",
+      "before": {
+        "collection_href": "/work/",
+        "expected_hrefs": []
+      },
+      "operation": {
+        "limit": 2
+      },
+      "response": {
+        "pages": [
+          {
+            "status": 207,
+            "has_collection_507": false,
+            "sync_token": "data:,1"
+          }
+        ]
+      }
+    },
+    {
+      "name": "page-invalid-sync-token",
+      "before": {
+        "collection_href": "/work/",
+        "expected_hrefs": ["/work/a.ics"]
+      },
+      "operation": {
+        "limit": 2
+      },
+      "response": {
+        "pages": [
+          {
+            "status": 207,
+            "member_hrefs": ["/work/a.ics"],
+            "has_collection_507": false,
+            "sync_token": "not-a-uri"
+          }
+        ]
+      }
+    },
+    {
+      "name": "empty-pages-list",
+      "before": {
+        "collection_href": "/work/",
+        "expected_hrefs": []
+      },
+      "operation": {
+        "limit": 2
+      },
+      "response": {
+        "pages": []
+      }
+    },
+    {
+      "name": "paginated-duplicate-href-across-pages",
+      "before": {
+        "collection_href": "/work/",
+        "expected_hrefs": ["/work/a.ics", "/work/b.ics"]
+      },
+      "operation": {
+        "limit": 2
+      },
+      "response": {
+        "pages": [
+          {
+            "status": 207,
+            "member_hrefs": ["/work/a.ics"],
+            "has_collection_507": true,
+            "sync_token": "data:,1"
+          },
+          {
+            "status": 207,
+            "member_hrefs": ["/work/a.ics", "/work/b.ics"],
+            "has_collection_507": false,
+            "sync_token": "data:,2"
+          }
+        ]
+      }
+    },
+    {
+      "name": "negative-limit",
+      "before": {
+        "collection_href": "/work/",
+        "expected_hrefs": []
+      },
+      "operation": {
+        "limit": -1
+      },
+      "response": {
+        "pages": []
+      }
+    },
+    {
+      "name": "top-level-error-bad-status",
+      "before": {
+        "collection_href": "/work/",
+        "expected_hrefs": ["/work/a.ics", "/work/b.ics"]
+      },
+      "operation": {
+        "limit": 1
+      },
+      "response": {
+        "top_level_error": {
+          "status": 400,
+          "body": "<D:error xmlns:D=\"DAV:\"><D:number-of-matches-within-limits/></D:error>"
+        }
+      }
+    },
+    {
+      "name": "missing-pages-and-top-level-error",
+      "before": {
+        "collection_href": "/work/",
+        "expected_hrefs": []
+      },
+      "operation": {
+        "limit": 1
+      },
+      "response": {}
     }
   ]
 }

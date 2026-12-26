@@ -65,7 +65,7 @@ _UNCOVERED_RATCHET: dict[str, int] = {
     "propfind.py": 22,
     "proppatch.py": 9,
     "query.py": 53,
-    "sync.py": 37,
+    "sync.py": 0,
     "uri.py": 2,
 }
 

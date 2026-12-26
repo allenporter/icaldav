@@ -351,6 +351,86 @@
       "after": {
         "sync_token": null
       }
+    },
+    {
+      "name": "empty-outcomes",
+      "before": {
+        "stored_token": "data:,old",
+        "cached_etags": {}
+      },
+      "operation": {
+        "outcomes": []
+      },
+      "response": {
+        "sent_sync_tokens": [],
+        "fallback_propfind": false,
+        "raised": false
+      },
+      "after": {
+        "sync_token": null
+      }
+    },
+    {
+      "name": "auth-401-reports-raised-false",
+      "before": {
+        "stored_token": "data:,old",
+        "cached_etags": {}
+      },
+      "operation": {
+        "outcomes": [
+          {"status": 401}
+        ]
+      },
+      "response": {
+        "sent_sync_tokens": ["data:,old"],
+        "fallback_propfind": false,
+        "raised": false
+      },
+      "after": {
+        "sync_token": "data:,old"
+      }
+    },
+    {
+      "name": "supported-report-wrong-path-used",
+      "before": {
+        "stored_token": "data:,old",
+        "cached_etags": {}
+      },
+      "operation": {
+        "outcomes": [
+          {"status": 403, "condition": "supported-report"}
+        ]
+      },
+      "response": {
+        "sent_sync_tokens": ["data:,old"],
+        "fallback_propfind": true,
+        "path_used": "rfc_6578",
+        "raised": false
+      },
+      "after": {
+        "sync_token": null
+      }
+    },
+    {
+      "name": "retry-503-retains-invalid-token",
+      "before": {
+        "stored_token": "data:,old",
+        "cached_etags": {}
+      },
+      "operation": {
+        "outcomes": [
+          {"status": 403, "condition": "valid-sync-token"},
+          {"status": 503}
+        ]
+      },
+      "response": {
+        "sent_sync_tokens": ["data:,old", ""],
+        "fallback_propfind": false,
+        "raised": true
+      },
+      "after": {
+        "sync_token": "data:,old"
+      }
     }
   ]
 }
