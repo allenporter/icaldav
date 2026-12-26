@@ -352,9 +352,13 @@ def test_auth_store_preserves_default_profile_across_hosts(tmp_path: Path) -> No
     auth_store.save_profile(p1)
     auth_store.save_profile(p2)
     raw = json.loads(config_file.read_text(encoding="utf-8"))
-    assert set(raw) == {"primary.example.com", "secondary.example.com", "default"}
+    assert set(raw) == {
+        "https://primary.example.com",
+        "https://secondary.example.com",
+        "default",
+    }
     assert raw["default"]["password"] == "pw1"
-    assert raw["secondary.example.com"]["password"] == "pw2"
+    assert raw["https://secondary.example.com"]["password"] == "pw2"
     default_profile = auth_store.get_profile()
     assert default_profile is not None
     assert default_profile.username == "alice"
@@ -362,14 +366,14 @@ def test_auth_store_preserves_default_profile_across_hosts(tmp_path: Path) -> No
     auth_store.save_profile(p3, set_default=True)
     raw = json.loads(config_file.read_text(encoding="utf-8"))
     assert set(raw) == {
-        "primary.example.com",
-        "secondary.example.com",
-        "tertiary.example.com",
+        "https://primary.example.com",
+        "https://secondary.example.com",
+        "https://tertiary.example.com",
         "default",
     }
-    assert raw["primary.example.com"]["password"] == "pw1"
-    assert raw["secondary.example.com"]["password"] == "pw2"
-    assert raw["tertiary.example.com"]["password"] == "pw3"
+    assert raw["https://primary.example.com"]["password"] == "pw1"
+    assert raw["https://secondary.example.com"]["password"] == "pw2"
+    assert raw["https://tertiary.example.com"]["password"] == "pw3"
     assert raw["default"]["password"] == "pw3"
     default_profile = auth_store.get_profile()
     assert default_profile is not None
@@ -395,9 +399,9 @@ def test_auth_store_refreshes_default_on_same_origin_update(tmp_path: Path) -> N
     )
     raw = json.loads(config_file.read_text(encoding="utf-8"))
     assert raw["default"]["password"] == "new"
-    assert raw["primary.example.com"]["password"] == "new"
+    assert raw["https://primary.example.com"]["password"] == "new"
 
-    # Different scheme must not downgrade the stored default entry.
+    # Different scheme must not downgrade or clobber the stored HTTPS entry.
     auth_store.save_profile(
         AuthProfile(
             server_url="http://primary.example.com", username="alice", password="plain"
@@ -406,6 +410,8 @@ def test_auth_store_refreshes_default_on_same_origin_update(tmp_path: Path) -> N
     raw = json.loads(config_file.read_text(encoding="utf-8"))
     assert raw["default"]["server_url"] == "https://primary.example.com/calendars"
     assert raw["default"]["password"] == "new"
+    assert raw["https://primary.example.com"]["password"] == "new"
+    assert raw["http://primary.example.com"]["password"] == "plain"
 
 
 def test_auth_store_does_not_overwrite_legacy_default_entry(tmp_path: Path) -> None:
@@ -422,14 +428,12 @@ def test_auth_store_does_not_overwrite_legacy_default_entry(tmp_path: Path) -> N
     raw = json.loads(config_file.read_text(encoding="utf-8"))
     assert raw["default"]["username"] == "legacy"
     assert raw["default"]["server_url"] == ""
-    assert raw["caldav.example.com"]["username"] == "alice"
+    assert raw["https://caldav.example.com"]["username"] == "alice"
 
 
-@pytest.mark.parametrize(
-    "default_url", ["", "default", "https://default", "https://DEFAULT"]
-)
+@pytest.mark.parametrize("default_url", ["", "default"])
 def test_auth_store_default_key_collision(tmp_path: Path, default_url: str) -> None:
-    """Test host_key == 'default' shares the 'default' slot in the current schema."""
+    """Test scheme-less default_url shares the 'default' slot."""
     config_file = tmp_path / "auth.json"
     auth_store = AuthStore(config_file)
 
@@ -439,7 +443,7 @@ def test_auth_store_default_key_collision(tmp_path: Path, default_url: str) -> N
     auth_store.save_profile(AuthProfile(server_url=default_url, username="colliding"))
     raw = json.loads(config_file.read_text(encoding="utf-8"))
     assert raw["default"]["username"] == "colliding"
-    assert raw["primary.example.com"]["username"] == "primary"
+    assert raw["https://primary.example.com"]["username"] == "primary"
 
     auth_store.save_profile(
         AuthProfile(server_url="https://other.example.com", username="other"),
@@ -450,10 +454,10 @@ def test_auth_store_default_key_collision(tmp_path: Path, default_url: str) -> N
 
 
 @pytest.mark.parametrize("default_url", ["https://default", "https://DEFAULT"])
-def test_auth_store_default_host_collision_cleared_on_override(
+def test_auth_store_https_default_host_isolated_from_default_slot(
     tmp_path: Path, default_url: str
 ) -> None:
-    """Test overriding 'default' clears lookup for an earlier https://default profile."""
+    """Origin-keyed https://default does not collide with the 'default' slot."""
     config_file = tmp_path / "auth.json"
     auth_store = AuthStore(config_file)
 
@@ -462,7 +466,9 @@ def test_auth_store_default_host_collision_cleared_on_override(
         AuthProfile(server_url="https://other.example.com", username="other"),
         set_default=True,
     )
-    assert auth_store.get_profile("https://default/calendars") is None
+    found = auth_store.get_profile("https://default/calendars")
+    assert found is not None
+    assert found.username == "colliding"
 
 
 @pytest.mark.parametrize(
@@ -470,13 +476,13 @@ def test_auth_store_default_host_collision_cleared_on_override(
     [
         (
             "https://CalDAV.Example.COM:8443/cal",
-            "caldav.example.com:8443",
+            "https://caldav.example.com:8443",
             "HTTPS://caldav.example.com:8443/other",
             "HTTPS://caldav.example.com:8443/updated",
         ),
         (
             "https://[2001:DB8::1]:8443/cal",
-            "[2001:db8::1]:8443",
+            "https://[2001:db8::1]:8443",
             "HTTPS://[2001:db8::1]:8443/other",
             "HTTPS://[2001:db8::1]:8443/updated",
         ),
@@ -520,7 +526,7 @@ def test_auth_store_preserves_userinfo_case_in_host_key(tmp_path: Path) -> None:
         AuthProfile(server_url="https://Alice@CalDAV.Example.COM", username="alice")
     )
     raw = json.loads(config_file.read_text(encoding="utf-8"))
-    assert "Alice@caldav.example.com" in raw
+    assert "https://Alice@caldav.example.com" in raw
     assert auth_store.get_profile("https://Alice@caldav.example.com/cal") is not None
     assert auth_store.get_profile("https://alice@caldav.example.com/cal") is None
 
@@ -555,7 +561,7 @@ def test_auth_store_tightens_existing_file_permissions_atomically(
     assert new_stat.st_ino != old_stat.st_ino
     saved = json.loads(config_file.read_text(encoding="utf-8"))
     assert saved["existing.example.com"]["username"] == "existing"
-    assert saved["new.example.com"]["username"] == "new"
+    assert saved["https://new.example.com"]["username"] == "new"
     assert list(tmp_path.iterdir()) == [config_file]
 
 
@@ -704,5 +710,49 @@ def test_auth_store_replaces_symlink_without_modifying_target(tmp_path: Path) ->
     # Existing target entries loaded via read_text() were preserved in the new file.
     saved = json.loads(config_file.read_text(encoding="utf-8"))
     assert "kept.example.com" in saved
-    assert "new.example.com" in saved
+    assert "https://new.example.com" in saved
     assert sorted(p.name for p in tmp_path.iterdir()) == ["auth.json", "target.json"]
+
+
+def test_auth_store_enforces_scheme_isolation_and_redacts_repr(tmp_path: Path) -> None:
+    """HTTPS credentials are never returned for plaintext HTTP URLs and secrets stay out of repr()."""
+    config_file = tmp_path / "auth.json"
+    auth_store = AuthStore(config_file)
+    profile = AuthProfile(
+        server_url="https://caldav.example.com",
+        username="alice",
+        password="super-secret-password",
+        token="secret-bearer-token",
+        client_secret="secret-client-secret",
+        refresh_token="secret-refresh-token",
+    )
+    rendered = repr(profile)
+    for secret in (
+        "super-secret-password",
+        "secret-bearer-token",
+        "secret-client-secret",
+        "secret-refresh-token",
+    ):
+        assert secret not in rendered
+
+    auth_store.save_profile(profile)
+    assert auth_store.get_profile("https://caldav.example.com:443/cal") is not None
+    assert auth_store.get_profile("http://caldav.example.com/cal") is None
+
+    # Legacy host-only keys still match the same origin but reject HTTP downgrade.
+    legacy_file = tmp_path / "legacy_auth.json"
+    legacy_file.write_text(
+        json.dumps(
+            {
+                "legacy.example.com": {
+                    "server_url": "https://legacy.example.com",
+                    "username": "alice",
+                    "password": "pw",
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    legacy_store = AuthStore(legacy_file)
+    assert legacy_store.get_profile("https://legacy.example.com/cal") is not None
+    assert legacy_store.get_profile("http://legacy.example.com/cal") is None
