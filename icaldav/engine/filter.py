@@ -22,7 +22,7 @@ from __future__ import annotations
 
 import string
 from collections.abc import Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta, tzinfo
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -31,21 +31,13 @@ from ical.calendar_stream import IcsCalendarStream
 from ical.component import ComponentModel
 from ical.event import Event
 from ical.exceptions import CalendarError
-
-# TODO(allenporter/ical#1051): Drop raw DURATION extraction on ParsedComponent once
-# ical retains nominal vs exact DURATION units on ComponentModel.
 from ical.parsing.component import ParsedComponent, parse_content
 from ical.parsing.property import ParsedProperty
 from ical.timezone import IcsTimezoneInfo
 from ical.todo import Todo
+from ical.types.duration import add_duration as ical_add_duration
 
 from icaldav.engine.alarm_filter import MAX_ALARM_INSTANCES, matches_valarm_time_range
-from icaldav.engine.duration import (
-    ParsedDuration,
-    add_duration,
-    extract_component_duration,
-    extract_component_durations,
-)
 from icaldav.engine.filter_spec import (
     TIME_RANGE_PROP_FIELDS,
     Collation,
@@ -166,9 +158,6 @@ class _EvalContext:
     _calendar: Calendar | None = None
     _calendar_parsed: bool = False
     _vtimezones: dict[str, tzinfo] | None = None
-    _comp_durations: dict[str, list[ParsedDuration | None]] = field(
-        default_factory=dict
-    )
 
     def calendar(self) -> Calendar | None:
         """Lazily validate and cache the Calendar."""
@@ -191,14 +180,6 @@ class _EvalContext:
             else:
                 self._vtimezones = resolve_vtimezones(self.root_comp)
         return self._vtimezones
-
-    def component_durations(self, comp_name: str) -> list[ParsedDuration | None]:
-        """Lazily extract raw RFC 5545 §3.3.6 DURATION values for direct `comp_name` children."""
-        if comp_name not in self._comp_durations:
-            self._comp_durations[comp_name] = extract_component_durations(
-                self.root_comp, comp_name
-            )
-        return self._comp_durations[comp_name]
 
 
 def _prop_effective_tz(prop: ParsedProperty, ctx: _EvalContext) -> tzinfo:
@@ -263,7 +244,6 @@ def _calendar_component_at(
 def _effective_end_time(
     model: ComponentModel | None,
     prop_name: str,
-    raw_duration: ParsedDuration | None,
     default_tz: tzinfo,
 ) -> date | datetime | None:
     """Return RFC 4791 §9.9 effective DTEND/DUE (`DTSTART + DURATION`) when absent."""
@@ -276,9 +256,7 @@ def _effective_end_time(
     ):
         return None
     try:
-        if raw_duration is not None:
-            return add_duration(model.dtstart, raw_duration, default_tz)
-        return model.dtstart + model.duration
+        return ical_add_duration(model.dtstart, model.duration, default_tz)
     except OverflowError:
         return None
 
@@ -366,12 +344,7 @@ def _matches_prop_filter(
             )
             if model is None:
                 return False
-            if parent is ctx.root_comp:
-                durs = ctx.component_durations(comp_name)
-                raw_dur = durs[candidate_idx] if len(durs) == expected_count else None
-            else:
-                raw_dur = extract_component_duration(comp)
-            eff_val = _effective_end_time(model, target, raw_dur, ctx.default_tz)
+            eff_val = _effective_end_time(model, target, ctx.default_tz)
             return eff_val is not None and _value_overlaps_time_range(
                 eff_val, pf.time_range, ctx
             )
@@ -414,21 +387,16 @@ def _matches_child_time_range(
             candidate_idx,
             start_dt,
             end_dt,
-            ctx.component_durations(parent_comp[0]),
         )
     if parent is not ctx.root_comp or target not in _TIME_RANGE_COMPONENTS:
         return False
     calendar = ctx.calendar()
     if calendar is None:
         return False
-    raw_durations = ctx.component_durations(target)
     if single_match or candidate_idx is None:
         return matches_comp_time_range(
-            calendar, target, start_dt, end_dt, ctx.default_tz, raw_durations
+            calendar, target, start_dt, end_dt, ctx.default_tz
         )
-    raw_duration = (
-        raw_durations[candidate_idx] if len(raw_durations) == expected_count else None
-    )
     return matches_single_comp_time_range(
         calendar,
         target,
@@ -437,7 +405,6 @@ def _matches_child_time_range(
         start_dt,
         end_dt,
         ctx.default_tz,
-        raw_duration,
     )
 
 

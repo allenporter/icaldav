@@ -1040,6 +1040,33 @@ def test_limit_recurrence_set_dst_nominal_duration_and_date_pairs(
     assert ("SUMMARY:MovedOut" in out) is keep
 
 
+def test_limit_recurrence_set_this_and_future_master_p1d_to_override_pt24h_spring_forward() -> (
+    None
+):
+    """RANGE=THISANDFUTURE switching from P1D master to PT24H override is kept across spring-forward."""
+    ics = (
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\n"
+        "BEGIN:VEVENT\r\nUID:taf-p1d-pt24h\r\nDTSTAMP:20260101T000000Z\r\n"
+        "DTSTART;TZID=America/New_York:20260306T000000\r\nDURATION:P1D\r\n"
+        "RRULE:FREQ=DAILY;COUNT=3\r\nSUMMARY:Master\r\nEND:VEVENT\r\n"
+        "BEGIN:VEVENT\r\nUID:taf-p1d-pt24h\r\nDTSTAMP:20260101T000000Z\r\n"
+        "RECURRENCE-ID;TZID=America/New_York;RANGE=THISANDFUTURE:20260307T000000\r\n"
+        "DTSTART;TZID=America/New_York:20260307T000000\r\nDURATION:PT24H\r\n"
+        "SUMMARY:Exact24h\r\nEND:VEVENT\r\n"
+        "END:VCALENDAR\r\n"
+    )
+    out = apply_calendar_data_spec(
+        ics,
+        CalendarDataSpec(
+            limit_recurrence_set=TimeRange(
+                start="20260309T043000Z", end="20260309T044500Z"
+            )
+        ),
+        default_tz=ZoneInfo("America/New_York"),
+    )
+    assert "SUMMARY:Exact24h" in out
+
+
 @pytest.mark.parametrize(
     (
         "comp",

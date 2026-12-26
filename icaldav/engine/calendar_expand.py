@@ -11,7 +11,6 @@ from ical.calendar import Calendar
 from ical.calendar_stream import IcsCalendarStream
 from ical.event import Event
 from ical.exceptions import CalendarError
-from ical.journal import Journal
 from ical.parsing.component import ParsedComponent
 from ical.parsing.property import ParsedProperty, ParsedPropertyParameter
 from ical.timeline import generic_timeline
@@ -19,11 +18,7 @@ from ical.todo import Todo
 from ical.types.recur import RecurrenceId
 
 from icaldav.engine.duration import (
-    DURATION_WINDOW_PAD,
-    ParsedDuration,
     check_pre_window_recurrence,
-    extract_component_duration,
-    needs_duration_window_pad,
     pad_time_window,
 )
 from icaldav.engine.recurrence_overlap import (
@@ -336,30 +331,12 @@ def _is_excluded_standalone(item: RecurringItem, default_tz: tzinfo) -> bool:
     return any(to_utc_clamped(ex, default_tz) == start_utc for ex in item.exdate)
 
 
-def _group_needs_duration_pad(
-    group: Sequence[tuple[ParsedComponent, RecurringItem]],
-    dur_by_raw_id: dict[int, ParsedDuration | None],
-    default_tz: tzinfo,
-) -> bool:
-    for raw_comp, item in group:
-        if isinstance(item, Journal):
-            continue
-        raw_dur = dur_by_raw_id[id(raw_comp)]
-        if raw_dur is not None and needs_duration_window_pad(
-            [item], raw_dur, default_tz
-        ):
-            return True
-    return False
-
-
 def _expand_dated_items(
     comp_name: str,
     dated_items: Sequence[RecurringItem],
     master_raw: ParsedComponent | None,
     override_by_rid: dict[_RidKey, ParsedComponent],
     future_overrides: list[tuple[datetime, ParsedComponent]],
-    dur_by_raw_id: dict[int, ParsedDuration | None],
-    needs_pad: bool,
     start_dt: datetime,
     end_dt: datetime,
     vtimezones: dict[str, tzinfo],
@@ -367,13 +344,8 @@ def _expand_dated_items(
     budget: ExpansionBudget,
 ) -> list[ParsedComponent]:
     out: list[ParsedComponent] = []
-    # TODO(allenporter/ical#1051, #1057): Drop timeline window padding once ical handles
-    # nominal/exact DURATION across DST and inclusive VTODO boundary overlap.
-    w_start, w_end = pad_time_window(
-        start_dt,
-        end_dt,
-        DURATION_WINDOW_PAD if needs_pad else timedelta(seconds=1),
-    )
+    # ±1s covers RFC 4791 §9.9 inclusive VTODO boundary equality over ical's half-open overlapping().
+    w_start, w_end = pad_time_window(start_dt, end_dt, timedelta(seconds=1))
     try:
         check_pre_window_recurrence(dated_items, w_start, default_tz)
         timeline_iter = iter(
@@ -381,12 +353,11 @@ def _expand_dated_items(
         )
         for inst in timeline_iter:
             budget.consume()
+            if not item_overlaps_window(inst, start_dt, end_dt, default_tz):
+                continue
             source = _pick_source_raw(
                 inst, master_raw, override_by_rid, future_overrides, default_tz
             )
-            raw_dur = dur_by_raw_id.get(id(source)) if source is not None else None
-            if not item_overlaps_window(inst, start_dt, end_dt, default_tz, raw_dur):
-                continue
             encoded = inst.__encode_component__(comp_name)
             if source is not None:
                 _merge_x_metadata(encoded, source)
@@ -403,19 +374,22 @@ def _expand_dated_items(
 def _prepare_dated_items(
     group: Sequence[tuple[ParsedComponent, RecurringItem]],
 ) -> list[RecurringItem]:
-    all_todos = [item for _, item in group if isinstance(item, Todo)]
+    # Only exclude undated VTODO overrides via EXDATE; dated overrides (including
+    # RANGE=THISANDFUTURE) remain in `dated` so ical handles series splitting natively.
+    undated_todos = [
+        item for _, item in group if isinstance(item, Todo) and item.dtstart is None
+    ]
     dated: list[RecurringItem] = []
     for _, item in group:
         if isinstance(item, Todo) and item.dtstart is None:
             continue
-        # TODO(allenporter/ical#1057): Drop undated VTODO filtering and override EXDATE
-        # injection once ical handles undated VTODOs without substituting today's date.
         if (
-            isinstance(item, Todo)
+            undated_todos
+            and isinstance(item, Todo)
             and item.recurrence_id is None
             and (item.rrule is not None or item.rdate)
         ):
-            dated.append(with_override_exdates(item, all_todos))
+            dated.append(with_override_exdates(item, undated_todos))
         else:
             dated.append(item)
     return dated
@@ -430,9 +404,6 @@ def _expand_group(
     default_tz: tzinfo,
     budget: ExpansionBudget,
 ) -> list[ParsedComponent]:
-    dur_by_raw_id = {
-        id(raw_comp): extract_component_duration(raw_comp) for raw_comp, _ in group
-    }
     has_recur = any(
         item.rrule is not None or bool(item.rdate) or item.recurrence_id is not None
         for _, item in group
@@ -442,9 +413,7 @@ def _expand_group(
             _normalize_expanded_component(raw_comp, item, vtimezones, default_tz)
             for raw_comp, item in group
             if not _is_excluded_standalone(item, default_tz)
-            and item_overlaps_window(
-                item, start_dt, end_dt, default_tz, dur_by_raw_id[id(raw_comp)]
-            )
+            and item_overlaps_window(item, start_dt, end_dt, default_tz)
         ]
 
     master_raw, override_by_rid, future_overrides = _index_group_sources(
@@ -455,9 +424,7 @@ def _expand_group(
         for raw_comp, item in group
         if isinstance(item, Todo)
         and item.dtstart is None
-        and item_overlaps_window(
-            item, start_dt, end_dt, default_tz, dur_by_raw_id[id(raw_comp)]
-        )
+        and item_overlaps_window(item, start_dt, end_dt, default_tz)
     ]
     dated_items = _prepare_dated_items(group)
     if dated_items:
@@ -468,8 +435,6 @@ def _expand_group(
                 master_raw,
                 override_by_rid,
                 future_overrides,
-                dur_by_raw_id,
-                _group_needs_duration_pad(group, dur_by_raw_id, default_tz),
                 start_dt,
                 end_dt,
                 vtimezones,
