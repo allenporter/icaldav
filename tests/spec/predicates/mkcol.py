@@ -5,7 +5,12 @@ from __future__ import annotations
 from typing import Any
 
 from ..invariant_schema import InvariantExample
-from ..oracle_policy import MkcolBodyMode, NestedCollectionMode, PolicyConfig
+from ..oracle_policy import (
+    MkcolBodyMode,
+    NestedCollectionMode,
+    OrdinaryNestedCollectionMode,
+    PolicyConfig,
+)
 from .common import InvariantPredicate
 
 _NO_CACHE_DIRECTIVES = frozenset({"no-store", "no-cache"})
@@ -94,6 +99,42 @@ def _check_mkcol_nested(
     return violations
 
 
+def _check_mkcol_nested_ordinary(
+    resp: dict[str, Any], after: dict[str, Any], policy: PolicyConfig
+) -> list[str]:
+    status = resp.get("status")
+    allowed = (
+        (201, 403)
+        if policy.ordinary_nested_collection_mode
+        == OrdinaryNestedCollectionMode.MAY_DISALLOW_403
+        else (201,)
+    )
+    violations: list[str] = []
+    if status not in allowed:
+        violations.append(
+            f"MKCOL nested under ordinary collection returned {status!r}; allowed={allowed!r}"
+        )
+    if status == 403 and after.get("exists") is True:
+        violations.append(
+            "Rejected nested ordinary MKCOL 403 must not create the collection"
+        )
+    if status == 201:
+        if after.get("exists") is not True:
+            violations.append(
+                "Accepted nested ordinary MKCOL 201 must map the target collection"
+            )
+        resourcetype = after.get("resourcetype") or []
+        if "{DAV:}collection" not in resourcetype:
+            violations.append(
+                f"Nested ordinary MKCOL must expose DAV:collection resourcetype, got {resourcetype!r}"
+            )
+        if "{urn:ietf:params:xml:ns:caldav}calendar" in resourcetype:
+            violations.append(
+                f"Nested ordinary MKCOL must not report CALDAV:calendar resourcetype: {resourcetype!r}"
+            )
+    return violations
+
+
 def _check_mkcol_body(
     resp: dict[str, Any], after: dict[str, Any], policy: PolicyConfig
 ) -> list[str]:
@@ -167,6 +208,8 @@ def _check_mkcol_ancestors_and_body_validation(
         return [*violations, *_check_mkcol_conflict(resp, after)]
     if kind == "nested_collection":
         return [*violations, *_check_mkcol_nested(resp, after, policy)]
+    if kind == "nested_ordinary_collection":
+        return [*violations, *_check_mkcol_nested_ordinary(resp, after, policy)]
     if kind == "non_empty_body":
         return [*violations, *_check_mkcol_body(resp, after, policy)]
     return [f"Unknown I-MKCOL-002 operation kind: {kind!r}"]

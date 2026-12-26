@@ -86,7 +86,13 @@ def _validate_request_collection_segments(
 ) -> None:
     has_trailing_slash = request.raw_path.split("?", 1)[0].endswith("/")
     coll_segments = (
-        segments if (has_trailing_slash or len(segments) == 1) else segments[:-1]
+        segments
+        if (
+            has_trailing_slash
+            or len(segments) == 1
+            or request.method == HttpMethod.MKCOL
+        )
+        else segments[:-1]
     )
     if not all(is_valid_collection_segment(seg) for seg in coll_segments):
         cache_control = _INVALID_COLLECTION_CACHE_CONTROL.get(request.method)

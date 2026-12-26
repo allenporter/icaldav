@@ -81,22 +81,60 @@ async def test_i_mkcol_001_create_and_already_mapped(
     )
 
 
-@pytest.mark.spec_invariant("I-MKCOL-002")
-async def test_i_mkcol_002_missing_ancestor_nested_and_body(
-    bridge: CalDavWireBridge,
-    spec_policy: PolicyConfig,
-) -> None:
-    """I-MKCOL-002: missing ancestor -> 409, nested -> 403, non-empty body -> 415."""
-    conflict = await bridge.request("MKCOL", "/missing/child/")
-    # Probe without trailing slash because resource PROPFIND is routed without one.
-    child_probe = await bridge.request(
+async def _probe_collection(
+    bridge: CalDavWireBridge, path: str
+) -> tuple[bool, list[str]]:
+    resp = await bridge.request(
         "PROPFIND",
-        "/missing/child",
+        path,
         headers={"Depth": "0", **XML_HEADERS},
         body=_RESOURCETYPE_PROPFIND,
     )
-    # Creating /missing/ afterward succeeds with 201 iff 409 did not auto-create it.
-    ancestor_after = await bridge.request("MKCOL", "/missing/")
+    assert resp.status in (
+        207,
+        404,
+    ), f"Expected 207 or 404 probing {path!r}, got {resp.status}"
+    if resp.status == 404:
+        return False, []
+    ms = parse_multistatus_verbatim(resp.body)
+    target = next(e for e in ms.entries if e.href == path)
+    for ps in target.propstats:
+        if require_http_status_code(ps.status) == 200:
+            rt = ps.props_by_tag("{DAV:}resourcetype")
+            if rt:
+                return True, list(rt[0].child_tags)
+    raise AssertionError(f"DAV:resourcetype missing on {path!r}")
+
+
+@pytest.mark.spec_invariant("I-MKCOL-002")
+@pytest.mark.parametrize(
+    ("setup_colls", "parent_href", "target", "missing_ancestor"),
+    [
+        pytest.param((), "/", "/missing/child/", "/missing/", id="root-missing"),
+        pytest.param(
+            ("/files/",),
+            "/files/",
+            "/files/missing/nested/",
+            "/files/missing/",
+            id="under-ordinary",
+        ),
+    ],
+)
+async def test_i_mkcol_002_missing_ancestor(
+    bridge: CalDavWireBridge,
+    spec_policy: PolicyConfig,
+    setup_colls: tuple[str, ...],
+    parent_href: str,
+    target: str,
+    missing_ancestor: str,
+) -> None:
+    """I-MKCOL-002: missing ancestor (at root or under ordinary collection) returns 409."""
+    for coll in setup_colls:
+        assert (await bridge.request("MKCOL", coll)).status == 201
+    conflict = await bridge.request("MKCOL", target)
+    exists_slash, _ = await _probe_collection(bridge, target)
+    _, parent_members = await _propfind_resourcetype(bridge, parent_href)
+    ancestor_after = await bridge.request("MKCOL", missing_ancestor)
     assert (
         evaluate_raw(
             "mkcol_ancestors_and_body_validation",
@@ -107,21 +145,24 @@ async def test_i_mkcol_002_missing_ancestor_nested_and_body(
                 "cache_control": conflict.header("Cache-Control"),
             },
             after={
-                "exists": child_probe.status != 404,
-                "ancestor_created": ancestor_after.status != 201,
+                "exists": exists_slash,
+                "ancestor_created": missing_ancestor in parent_members
+                or ancestor_after.status != 201,
             },
         )
         == []
     )
 
+
+@pytest.mark.spec_invariant("I-MKCOL-002")
+async def test_i_mkcol_002_missing_ancestor_nested_and_body(
+    bridge: CalDavWireBridge,
+    spec_policy: PolicyConfig,
+) -> None:
+    """I-MKCOL-002: nested under calendar -> 403, nested under ordinary -> 201, non-empty body -> 415."""
     assert (await bridge.request("MKCALENDAR", "/cal/")).status == 201
     nested = await bridge.request("MKCOL", "/cal/sub/")
-    nested_probe = await bridge.request(
-        "PROPFIND",
-        "/cal/sub",
-        headers={"Depth": "0", **XML_HEADERS},
-        body=_RESOURCETYPE_PROPFIND,
-    )
+    cal_sub_exists, _ = await _probe_collection(bridge, "/cal/sub/")
     _, cal_members = await _propfind_resourcetype(bridge, "/cal/")
     assert (
         evaluate_raw(
@@ -132,7 +173,28 @@ async def test_i_mkcol_002_missing_ancestor_nested_and_body(
                 "status": nested.status,
                 "cache_control": nested.header("Cache-Control"),
             },
-            after={"exists": nested_probe.status != 404 or "/cal/sub/" in cal_members},
+            after={"exists": cal_sub_exists or "/cal/sub/" in cal_members},
+        )
+        == []
+    )
+
+    assert (await bridge.request("MKCOL", "/files/")).status == 201
+    nested_ord = await bridge.request("MKCOL", "/files/sub/")
+    ord_sub_exists, ord_resourcetype = await _probe_collection(bridge, "/files/sub/")
+    _, files_members = await _propfind_resourcetype(bridge, "/files/")
+    assert (
+        evaluate_raw(
+            "mkcol_ancestors_and_body_validation",
+            policy=spec_policy,
+            operation={"kind": "nested_ordinary_collection"},
+            response={
+                "status": nested_ord.status,
+                "cache_control": nested_ord.header("Cache-Control"),
+            },
+            after={
+                "exists": ord_sub_exists or "/files/sub/" in files_members,
+                "resourcetype": ord_resourcetype,
+            },
         )
         == []
     )

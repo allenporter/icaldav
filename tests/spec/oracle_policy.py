@@ -401,7 +401,7 @@ class MoveOverwriteDestLockMode(StrEnum):
 
 
 class NestedCollectionMode(StrEnum):
-    """RFC 4918 §9.3.1 / RFC 4791 §8.5.2 (MAY): MKCOL inside an existing collection.
+    """RFC 4918 §9.3.1 / RFC 4791 §8.5.2 (MAY): MKCOL inside an existing calendar collection.
 
     - `DISALLOWED_403`: Rejects nested collection creation with `403 Forbidden`.
     - `MAY_ALLOW_201`: Permits either `201 Created` or `403 Forbidden`.
@@ -409,6 +409,17 @@ class NestedCollectionMode(StrEnum):
 
     DISALLOWED_403 = "DISALLOWED_403"
     MAY_ALLOW_201 = "MAY_ALLOW_201"
+
+
+class OrdinaryNestedCollectionMode(StrEnum):
+    """RFC 4918 §9.3.1: MKCOL inside an existing ordinary DAV:collection.
+
+    - `ALLOW_201`: Requires `201 Created` with ordinary `DAV:collection` resourcetype.
+    - `MAY_DISALLOW_403`: Permits either `201 Created` or `403 Forbidden`.
+    """
+
+    ALLOW_201 = "ALLOW_201"
+    MAY_DISALLOW_403 = "MAY_DISALLOW_403"
 
 
 class MkcolBodyMode(StrEnum):
@@ -726,6 +737,9 @@ class PolicyConfig:
         MoveOverwriteDestLockMode.PRESERVE_DEST_LOCK
     )
     nested_collection_mode: NestedCollectionMode = NestedCollectionMode.DISALLOWED_403
+    ordinary_nested_collection_mode: OrdinaryNestedCollectionMode = (
+        OrdinaryNestedCollectionMode.ALLOW_201
+    )
     mkcol_body_mode: MkcolBodyMode = MkcolBodyMode.REJECT_ALL_415
     well_known_auth_mode: WellKnownAuthMode = WellKnownAuthMode.MAY_REQUIRE_AUTH
     calendar_home_set_allprop_mode: CalendarHomeSetAllpropMode = (
