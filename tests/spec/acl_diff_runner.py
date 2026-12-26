@@ -743,11 +743,7 @@ async def run_acl_groups_differential(seed: int, *, rounds: int = 4) -> None:
     oracle.set_owner(_TEAM.principal_path)
     oracle.set_principals(
         tuple(
-            OraclePrincipal(
-                p.principal_path,
-                (p.display_name or "").strip() or p.user_id,
-                p.group_members,
-            )
+            OraclePrincipal(p.principal_path, p.display_name or "", p.group_members)
             for p in _ALL_PRINCIPALS
         )
     )
