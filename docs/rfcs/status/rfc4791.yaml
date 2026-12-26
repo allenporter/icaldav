@@ -221,7 +221,7 @@ sections:
         status: "implemented"
         maturity: "production_grade"
         invariants: ["I-QUERY-006", "I-QUERY-011"]
-        details: "icaldav/engine/filter.py implements i;ascii-casemap, i;octet, and default collations with negate-condition and raises UnsupportedCollationError mapped to 403 <C:supported-collation/>; verified by I-QUERY-006 and I-QUERY-011 compliance tests."
+        details: "icaldav/engine/filter.py implements i;ascii-casemap, i;octet, and default collations with negate-condition and raises UnsupportedCollationError mapped to 403 <C:supported-collation/>; verified by I-QUERY-006 and I-QUERY-011 compliance tests and differential PBT tests."
 
   - id: "7.5.1"
     covers: ["9.4"]
@@ -300,7 +300,7 @@ sections:
         status: "implemented"
         maturity: "production_grade"
         invariants: ["I-QUERY-006"]
-        details: "parse_calendar_query and filter evaluation implement <CALDAV:text-match> with i;ascii-casemap (default) and i;octet collations, negate-condition='yes|no', and 403 <C:supported-collation/> rejection for unknown collations; verified by unit and I-QUERY-006 compliance tests."
+        details: "parse_calendar_query and filter evaluation implement <CALDAV:text-match> with i;ascii-casemap (default), 'default' alias, and i;octet collations, negate-condition='yes|no', and 403 <C:supported-collation/> rejection for unknown collations; verified by unit, I-QUERY-006 compliance, and differential PBT tests."
 
   - id: "7.9"
     title: "CALDAV:calendar-multiget REPORT"
@@ -345,7 +345,7 @@ sections:
     requirements:
       - id: "REQ-4791-9.9-1"
         summary: "Must evaluate RFC 4791 §9.9 time-range overlap tables for VEVENT, VTODO, VJOURNAL, VFREEBUSY, and VALARM."
-        status: "implemented"
-        maturity: "production_grade"
+        status: "partially_implemented"
+        maturity: "prototype"
         invariants: ["I-QUERY-004"]
-        details: "VEVENT, VTODO (all 8 rows), VJOURNAL, VFREEBUSY (all 3 rows, DTSTART/DTEND precedence, DURATION ignored, all standard FBTYPEs including FREE), and VALARM (relative START/END, absolute DATE-TIME, REPEAT/DURATION with O(1) microsecond overlap math, recurrence expansion capped at MAX_ALARM_INSTANCES) time-range evaluation are implemented and verified by I-QUERY-004 compliance tests. Known ical-layer caveats (tracked separately from #245): floating absolute TRIGGER values (disallowed by RFC 5545 §3.8.6.3) bind to host timezone, FBTYPE=X-CUSTOM is rejected by ical, VFREEBUSY VALUE=DATE is accepted by ical, and RECURRENCE-ID;RANGE=THISANDFUTURE currently excludes only the anchor slot across all components."
+        details: "VEVENT, VTODO (all 8 rows), VJOURNAL, VFREEBUSY (all 3 rows, DTSTART/DTEND precedence, DURATION ignored, all standard FBTYPEs including FREE), and VALARM (relative START/END, absolute DATE-TIME, REPEAT/DURATION with O(1) microsecond overlap math, recurrence expansion capped at MAX_ALARM_INSTANCES) time-range evaluation are implemented and verified by I-QUERY-004 compliance and differential PBT tests. Downgraded to prototype while #393 tracks DST DURATION arithmetic defects discovered by differential PBT (todo_overlaps adds fixed 24h UTC for DATE, floating, and TZID P1D across DST; _effective_end_time uses wall-clock addition for VEVENT DTEND and VTODO DUE on floating and TZID exact durations such as PT2H/PT3H/PT24H; upstream ical adds floating exact durations in wall clock and TZID P1D in elapsed UTC). Known ical-layer caveats (tracked separately from #245): floating absolute TRIGGER values (disallowed by RFC 5545 §3.8.6.3) bind to host timezone, FBTYPE=X-CUSTOM is rejected by ical, VFREEBUSY VALUE=DATE is accepted by ical, and RECURRENCE-ID;RANGE=THISANDFUTURE currently excludes only the anchor slot across all components."
