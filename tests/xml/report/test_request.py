@@ -967,3 +967,43 @@ def test_parse_sync_collection_rejects_malformed_elements(bad_xml: bytes) -> Non
     """Reject stray character data, nested child tags, and non-empty non-calendar-data props."""
     with pytest.raises(ValueError):
         parse_sync_collection(bad_xml)
+
+
+def test_build_calendar_query_with_uid_filter() -> None:
+    """build_calendar_query_xml emits an RFC 4791 §7.8.6 i;octet UID prop-filter."""
+    xml_bytes = build_calendar_query_xml(
+        component="VEVENT", uid="event-123@example.com"
+    )
+    req = parse_calendar_query(xml_bytes)
+    comp = req.comp_filter.comp_filters[0]
+    assert comp.name == "VEVENT"
+    assert len(comp.prop_filters) == 1
+    pf = comp.prop_filters[0]
+    assert pf.name == "UID"
+    assert pf.text_match is not None
+    assert pf.text_match.collation == "i;octet"
+    assert pf.text_match.text == "event-123@example.com"
+    assert pf.text_match.negate_condition is False
+
+
+@pytest.mark.parametrize(
+    "bad_uid",
+    [
+        "",
+        "   ",
+        " abc",
+        "abc ",
+        "a\x00b",
+        "a\nb",
+        "a\rb",
+        "a\x1fb",
+        "a\x7fb",
+        "a\ud800b",
+        "a\ufffeb",
+        "a\uffffb",
+    ],
+)
+def test_build_calendar_query_rejects_invalid_uid(bad_uid: str) -> None:
+    """build_calendar_query_xml rejects blank, padded, control, surrogate, and non-character UIDs."""
+    with pytest.raises(ValueError, match="uid"):
+        build_calendar_query_xml(component="VEVENT", uid=bad_uid)

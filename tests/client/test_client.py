@@ -1714,3 +1714,29 @@ async def test_calendar_multiget_rejects_bare_string_hrefs() -> None:
     client = CalDavClient()
     with pytest.raises(TypeError, match="sequence of strings"):
         await client.calendar_multiget("http://example.test/work/", "/work/e1.ics")
+
+
+async def test_calendar_query_uid_filter_roundtrip() -> None:
+    """calendar_query sends the UID prop-filter and returns matching resources."""
+    store = MemoryStore()
+    await store.create_collection("/work", kind=CollectionKind.CALENDAR)
+    app = create_app(store, default_user="user")
+    ics_a = (
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n"
+        "BEGIN:VEVENT\r\nUID:abc\r\nDTSTART:20260101T090000Z\r\n"
+        "DTEND:20260101T100000Z\r\nSUMMARY:A\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+    )
+    ics_b = ics_a.replace("UID:abc", "UID:other").replace("SUMMARY:A", "SUMMARY:B")
+
+    async with (
+        TestServer(app) as server,
+        TestClient(server) as test_client,
+        CalDavClient(session=test_client.session) as client,
+    ):
+        url = str(server.make_url("/work/"))
+        await client.put_resource(f"{url}a.ics", ics_a)
+        await client.put_resource(f"{url}b.ics", ics_b)
+
+        results = await client.calendar_query(url, component="VEVENT", uid="abc")
+
+    assert [r.extracted_uid for r in results] == ["abc"]

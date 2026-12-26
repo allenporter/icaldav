@@ -371,10 +371,15 @@ class CalDavClient:
         component: str = ICalComponent.VEVENT,
         time_start: str | None = None,
         time_end: str | None = None,
+        *,
+        uid: str | None = None,
     ) -> list[ReportResource]:
-        """Perform a CalDAV calendar-query REPORT to filter resources by type and time range."""
+        """Perform a CalDAV calendar-query REPORT to filter resources by type, time range, or UID."""
         body = build_calendar_query_xml(
-            component=component, time_start=time_start, time_end=time_end
+            component=component,
+            time_start=time_start,
+            time_end=time_end,
+            uid=uid,
         )
         content, _ = await self.webdav.xml_request(
             HttpMethod.REPORT, url, body, headers={HttpHeader.DEPTH: Depth.ONE}
