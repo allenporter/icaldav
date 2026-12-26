@@ -24,6 +24,7 @@ def _check_description_value(op: dict[str, Any], resp: dict[str, Any]) -> list[s
         violations.append(
             f"RFC 4791 §5.2.1: calendar-description propstat must be 200, got {resp.get('prop_status')!r}"
         )
+        return violations
     if resp.get("has_child_elements"):
         violations.append(
             "RFC 4791 §5.2.1: CALDAV:calendar-description must be #PCDATA-only"
@@ -271,6 +272,7 @@ def _check_component_set_values(op: dict[str, Any], resp: dict[str, Any]) -> lis
         violations.append(
             f"RFC 4791 §5.2.3: supported-calendar-component-set on calendar must be 200, got {resp.get('prop_status')!r}"
         )
+        return violations
     if resp.get("non_comp_children"):
         violations.append(
             f"RFC 4791 §5.2.3: unexpected non-comp children {resp.get('non_comp_children')!r}"
@@ -338,6 +340,7 @@ def _check_max_resource_size_prop(
         violations.append(
             f"RFC 4791 §5.2.5: max-resource-size on calendar must be 200, got {resp.get('prop_status')!r}"
         )
+        return violations
     raw = resp.get("raw_value")
     if not isinstance(raw, str) or not raw.isdigit() or int(raw) <= 0:
         violations.append(
@@ -413,6 +416,7 @@ def _check_supported_data_entries(
         violations.append(
             f"RFC 4791 §5.2.4: supported-calendar-data on calendar must be 200, got {resp.get('prop_status')!r}"
         )
+        return violations
     if resp.get("invalid_children"):
         violations.append(
             f"RFC 4791 §5.2.4/§9.6: invalid calendar-data child elements {resp.get('invalid_children')!r}"

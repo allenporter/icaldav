@@ -147,8 +147,7 @@
       "name": "supported-calendar-data-duplicate-entry",
       "operation": {
         "kind": "supported_data_prop",
-        "is_calendar": true,
-        "expected_entries": [{"content-type": "text/calendar", "version": "2.0"}]
+        "is_calendar": true
       },
       "response": {
         "status": 207,
@@ -225,8 +224,7 @@
       "name": "supported-calendar-data-missing-version-attr",
       "operation": {
         "kind": "supported_data_prop",
-        "is_calendar": true,
-        "expected_entries": [{"content-type": "text/calendar", "version": "2.0"}]
+        "is_calendar": true
       },
       "response": {
         "status": 207,
@@ -270,6 +268,37 @@
         "error_conditions": ["{urn:ietf:params:xml:ns:caldav}supported-calendar-data"]
       },
       "after": {"dest_exists": false, "src_exists": false}
+    },
+    {
+      "name": "supported-calendar-data-prop-status-404-on-calendar",
+      "operation": {
+        "kind": "supported_data_prop",
+        "is_calendar": true,
+        "expected_entries": [{"content-type": "text/calendar", "version": "2.0"}]
+      },
+      "response": {
+        "status": 207,
+        "prop_status": 404
+      }
+    },
+    {
+      "name": "supported-calendar-data-mismatched-entries",
+      "operation": {
+        "kind": "supported_data_prop",
+        "is_calendar": true,
+        "expected_entries": [{"content-type": "text/calendar", "version": "2.0"}]
+      },
+      "response": {
+        "status": 207,
+        "prop_status": 200,
+        "entries": [{"content-type": "text/calendar", "version": "1.0"}],
+        "invalid_children": []
+      }
+    },
+    {
+      "name": "supported-calendar-data-non-calendar-wrong-http-status",
+      "operation": {"kind": "supported_data_prop", "is_calendar": false},
+      "response": {"status": 200, "prop_status": 404}
     }
   ]
 }

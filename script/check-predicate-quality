@@ -52,7 +52,7 @@ _UNCOVERED_RATCHET: dict[str, int] = {
     "acl_principals.py": 14,
     "acl_reports.py": 27,
     "acl_search.py": 4,
-    "calprop.py": 40,
+    "calprop.py": 15,
     "copymove.py": 19,
     "discovery.py": 22,
     "freebusy.py": 11,

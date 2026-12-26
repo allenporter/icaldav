@@ -171,6 +171,135 @@
         "error_conditions": []
       },
       "after": {"unchanged": false}
+    },
+    {
+      "name": "description-prop-status-404-when-present",
+      "operation": {
+        "kind": "description_roundtrip",
+        "expected_text": "Calendrier de Mathilde"
+      },
+      "response": {
+        "status": 207,
+        "prop_status": 404
+      }
+    },
+    {
+      "name": "description-contains-child-elements",
+      "operation": {
+        "kind": "description_roundtrip",
+        "expected_text": "Calendrier de Mathilde"
+      },
+      "response": {
+        "status": 207,
+        "prop_status": 200,
+        "text": "Calendrier de Mathilde",
+        "has_child_elements": true
+      }
+    },
+    {
+      "name": "description-text-corrupted",
+      "operation": {
+        "kind": "description_roundtrip",
+        "expected_text": "Calendrier de Mathilde"
+      },
+      "response": {
+        "status": 207,
+        "prop_status": 200,
+        "text": "Autre calendrier",
+        "has_child_elements": false
+      }
+    },
+    {
+      "name": "description-removed-wrong-http-status",
+      "operation": {
+        "kind": "description_roundtrip",
+        "removed": true
+      },
+      "response": {
+        "status": 200,
+        "prop_status": 404
+      }
+    },
+    {
+      "name": "description-removed-still-returns-200",
+      "operation": {
+        "kind": "description_roundtrip",
+        "removed": true
+      },
+      "response": {
+        "status": 207,
+        "prop_status": 200
+      }
+    },
+    {
+      "name": "description-proppatch-wrong-http-status",
+      "policy_modes": {"calendar_description_protection_mode": "WRITABLE"},
+      "operation": {"kind": "description_proppatch", "action": "set"},
+      "response": {
+        "status": 204
+      }
+    },
+    {
+      "name": "description-proppatch-403-missing-error-under-may-be-protected",
+      "policy_modes": {"calendar_description_protection_mode": "MAY_BE_PROTECTED"},
+      "operation": {"kind": "description_proppatch", "action": "remove"},
+      "response": {
+        "status": 207,
+        "prop_status": 403,
+        "error_conditions": []
+      }
+    },
+    {
+      "name": "allprop-wrong-http-status",
+      "policy_modes": {"calprop_allprop_mode": "EXCLUDE"},
+      "operation": {
+        "kind": "allprop_exclusion",
+        "bare_allprop": true,
+        "calprops": ["{urn:ietf:params:xml:ns:caldav}calendar-description"]
+      },
+      "response": {
+        "status": 200,
+        "returned_200_tags": ["{DAV:}resourcetype"]
+      }
+    },
+    {
+      "name": "non-calendar-description-proppatch-wrong-status-409",
+      "operation": {
+        "kind": "protected_property_rejection",
+        "property_tag": "{urn:ietf:params:xml:ns:caldav}calendar-description"
+      },
+      "response": {
+        "status": 207,
+        "prop_status": 409,
+        "error_conditions": ["{DAV:}cannot-modify-protected-property"]
+      },
+      "after": {"unchanged": true}
+    },
+    {
+      "name": "non-calendar-description-proppatch-403-missing-error-tag",
+      "operation": {
+        "kind": "protected_property_rejection",
+        "property_tag": "{urn:ietf:params:xml:ns:caldav}calendar-description"
+      },
+      "response": {
+        "status": 207,
+        "prop_status": 403,
+        "error_conditions": []
+      },
+      "after": {"unchanged": true}
+    },
+    {
+      "name": "non-calendar-description-proppatch-403-still-mutates",
+      "operation": {
+        "kind": "protected_property_rejection",
+        "property_tag": "{urn:ietf:params:xml:ns:caldav}calendar-description"
+      },
+      "response": {
+        "status": 207,
+        "prop_status": 403,
+        "error_conditions": ["{DAV:}cannot-modify-protected-property"]
+      },
+      "after": {"unchanged": false}
     }
   ]
 }

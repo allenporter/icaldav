@@ -161,6 +161,30 @@
       },
       "response": {"status": 403, "error_conditions": []},
       "after": {"dest_exists": false}
+    },
+    {
+      "name": "max-resource-size-non-calendar-wrong-http-status",
+      "operation": {"kind": "max_resource_size_prop", "is_calendar": false},
+      "response": {"status": 200, "prop_status": 404}
+    },
+    {
+      "name": "max-resource-size-exposed-on-non-calendar",
+      "operation": {"kind": "max_resource_size_prop", "is_calendar": false},
+      "response": {"status": 207, "prop_status": 200, "raw_value": "102400"}
+    },
+    {
+      "name": "max-resource-size-prop-status-404-on-calendar",
+      "operation": {"kind": "max_resource_size_prop", "is_calendar": true},
+      "response": {"status": 207, "prop_status": 404}
+    },
+    {
+      "name": "max-resource-size-mismatched-value",
+      "operation": {
+        "kind": "max_resource_size_prop",
+        "is_calendar": true,
+        "expected_size": 102400
+      },
+      "response": {"status": 207, "prop_status": 200, "raw_value": "51200"}
     }
   ]
 }
