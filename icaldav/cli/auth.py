@@ -88,7 +88,7 @@ def configure_auth_parser(auth_parser: argparse.ArgumentParser) -> None:
     )
 
 
-def _warn_argv_secret(flag: str, env_var: str) -> None:
+def warn_argv_secret(flag: str, env_var: str) -> None:
     """Warn on stderr when a secret is passed directly via CLI argv."""
     print(
         f"Warning: Passing {flag} exposes secrets in process listings; "
@@ -115,9 +115,9 @@ def _resolve_login_credentials(
     password: str | None = args.password
     token: str | None = args.token
     if password is not None:
-        _warn_argv_secret("--password", _PASSWORD_ENV_VAR)
+        warn_argv_secret("--password", _PASSWORD_ENV_VAR)
     if token is not None:
-        _warn_argv_secret("--token", _TOKEN_ENV_VAR)
+        warn_argv_secret("--token", _TOKEN_ENV_VAR)
     if username is None and password is None and token is None:
         token = os.environ.get(_TOKEN_ENV_VAR) or None
     if username and password is None and token is None:
@@ -285,7 +285,7 @@ def _resolve_oauth_client_secret(args: argparse.Namespace) -> str | None:
     """Resolve OAuth client secret from flag, ICALDAV_CLIENT_SECRET env var, or TTY prompt."""
     secret: str | None = args.client_secret
     if secret is not None:
-        _warn_argv_secret("--client-secret", _CLIENT_SECRET_ENV_VAR)
+        warn_argv_secret("--client-secret", _CLIENT_SECRET_ENV_VAR)
         return secret or None
     return os.environ.get(_CLIENT_SECRET_ENV_VAR) or _prompt_secret(
         "OAuth client secret: "
