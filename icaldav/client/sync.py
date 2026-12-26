@@ -537,16 +537,15 @@ class CalDavSyncManager:
         """Parse and aggregate all stored resources into a unified ical.calendar.Calendar.
 
         Malformed or non-VCALENDAR cached resources are logged and skipped so
-        valid items remain accessible. Parsed `VEVENT`s missing `DTSTART` are
-        retained on `events` (matching `ical` parsing) and may raise
-        `AttributeError` if callers iterate `timeline`.
+        valid items remain accessible. Non-recurring `VEVENT`s missing `DTSTART`
+        are retained on `events` and omitted from `timeline` iteration;
+        recurring `VEVENT`s missing `DTSTART` raise `CalendarParseError` when
+        iterating `timeline`.
 
         Returns:
             An ical.calendar.Calendar containing all parsed events, tasks, and journals.
         """
         merged_cal = Calendar()
-        # TODO(allenporter/ical#1057): Undated VEVENTs remain on events and can raise
-        # AttributeError on timeline iteration until ical.timeline skips them.
         resources = await self.store.get_resources(self.collection_path)
         for res in resources:
             if not res.ics_data:

@@ -23,7 +23,7 @@ from ical.types import Period, Range, RecurrenceId
 from ical.tzif.timezoneinfo import TimezoneInfoError
 
 from icaldav.client.exceptions import CalDavError
-from icaldav.protocol import ICAL_VERSION, ICalComponent, ICalParam, ICalProp
+from icaldav.protocol import ICalComponent, ICalParam
 from icaldav.webdav.engine.acl import normalized_origin, parse_safe_href
 from icaldav.webdav.protocol import decode_wire_path_segments
 
@@ -215,52 +215,12 @@ def _component_list(calendar: Calendar, component_type: ICalComponent) -> list[A
     return getattr(calendar, _COMPONENT_ATTR[component_type])
 
 
-# TODO(allenporter/ical#1055): Drop raw VERSION pre-check once ical enforces explicit
-# VERSION:2.0 under strict=True.
-def _validate_raw_version_and_uid(ics_data: str) -> str:
-    """Parse once to require a single VCALENDAR with VERSION:2.0 and one consistent UID."""
-    try:
-        parsed = parse_content(ics_data)
-    except (CalendarError, ValueError) as err:
-        raise CalDavError(f"Invalid calendar resource payload: {err}") from err
-    if len(parsed) != 1 or parsed[0].name.upper() != ICalComponent.VCALENDAR:
-        raise CalDavError("Calendar resource must contain a single VCALENDAR")
-    vcal = parsed[0]
-    versions = [
-        prop.value for prop in vcal.properties if prop.name.upper() == ICalProp.VERSION
-    ]
-    if versions != [ICAL_VERSION]:
-        raise CalDavError(
-            f"Calendar resource must declare a single VERSION:{ICAL_VERSION}"
-        )
-    uids: list[str] = []
-    for comp in vcal.components:
-        if comp.name.upper() == ICalComponent.VTIMEZONE:
-            continue
-        vals = [
-            p.value.strip()
-            for p in comp.properties
-            if p.name.upper() == ICalProp.UID and p.value and p.value.strip()
-        ]
-        if len(vals) != 1:
-            raise CalDavError("Calendar resource does not contain a single valid UID")
-        uids.append(vals[0])
-    if not uids or len(set(uids)) != 1:
-        raise CalDavError("Calendar resource does not contain a single valid UID")
-    return uids[0]
-
-
 def _require_single_component_calendar(
     ics_data: str,
     component_type: ICalComponent,
     expected_uid: str | None = None,
 ) -> tuple[Calendar, str]:
     """Strictly parse `ics_data`, requiring RFC 4791 §4.1 version, no METHOD, single UID, and `component_type`."""
-    uid = _validate_raw_version_and_uid(ics_data)
-    if expected_uid is not None and uid != expected_uid:
-        raise CalDavError(
-            f"Calendar resource UID {uid!r} does not match expected {expected_uid!r}"
-        )
     try:
         with with_compat_options(CompatOptions.strict()):
             calendar = IcsCalendarStream.calendar_from_ics(ics_data)
@@ -280,6 +240,15 @@ def _require_single_component_calendar(
         found = ", ".join(sorted(present_types)) or "none"
         raise CalDavError(
             f"Expected {component_type} resource, found component type(s): {found}"
+        )
+
+    uids = {comp.uid.strip() for comp in _component_list(calendar, component_type)}
+    if len(uids) != 1:
+        raise CalDavError("Calendar resource does not contain a single valid UID")
+    uid = next(iter(uids))
+    if expected_uid is not None and uid != expected_uid:
+        raise CalDavError(
+            f"Calendar resource UID {uid!r} does not match expected {expected_uid!r}"
         )
     return calendar, uid
 
@@ -521,9 +490,7 @@ def apply_edit[T: (Event, Todo)](
             recurrence_range=recurrence_range,
         )
     else:
-        # TODO(allenporter/ical#1054): Remove tzinfo=UTC once TodoStore handles fixed-offset
-        # host timezones safely.
-        TodoStore(cal, tzinfo=UTC).edit(
+        TodoStore(cal).edit(
             resolved_uid,
             updated_item,
             recurrence_id=recurrence_id,
@@ -627,9 +594,7 @@ def apply_delete(
             recurrence_range=recurrence_range,
         )
     else:
-        # TODO(allenporter/ical#1054): Remove tzinfo=UTC once TodoStore handles fixed-offset
-        # host timezones safely.
-        TodoStore(cal, tzinfo=UTC).delete(
+        TodoStore(cal).delete(
             resolved_uid,
             recurrence_id=recurrence_id,
             recurrence_range=recurrence_range,
