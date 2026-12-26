@@ -115,7 +115,7 @@ _BASE_DATES = (
 )
 # Exclude 01:xx-03:xx local hours so generated wall-clock times avoid DST gaps/folds.
 _SAFE_HOURS = (0, *range(4, 24))
-# Floating elapsed durations stay in 04:00..22:45 so they never cross DST (see strict xfails).
+# Keep floating DTSTART off 01:xx-03:xx DST gaps/folds (ambiguous local wall times).
 _SAFE_FLOATING_HOURS = tuple(range(4, 21))
 _MINUTES = (0, 15, 30, 45)
 _TRANSP_CHOICES = (None, "OPAQUE", "TRANSPARENT", "opaque", "transparent")
@@ -386,14 +386,12 @@ def _single_event_resource(draw: st.DrawFn, base: date, uid: str) -> ResourceSpe
     elif end_mode == "dtend":
         dtend = _draw_dtend_for_datetime(draw, start)
     elif end_mode == "duration":
-        # TZID + P1D and floating elapsed DST crossings are pinned as strict xfails below.
-        dur_days = 0 if start.kind == "tzid" else draw(st.sampled_from((0, 0, 1)))
-        elapsed_choices = (
-            (900, 1800, 3600, 5400, 7200)
-            if start.kind == "floating"
-            else (900, 1800, 3600, 5400, 7200, 86400)
+        dur_days = draw(st.sampled_from((0, 0, 1)))
+        dur_secs = (
+            0
+            if dur_days
+            else draw(st.sampled_from((900, 1800, 3600, 5400, 7200, 86400)))
         )
-        dur_secs = 0 if dur_days else draw(st.sampled_from(elapsed_choices))
 
     ev = EventSpec(
         uid=uid,
@@ -1012,14 +1010,6 @@ def test_pbt_free_busy_adjacent_overlapping_and_fbtype_coalescing(
         ),
     ],
 )
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "Upstream ical Event.end adds elapsed timedelta(days=1) to TZID-aware "
-        "datetimes instead of a nominal calendar day (RFC 5545 §3.3.6/§3.8.5.3), "
-        "emitting 24h instead of 23h/25h across DST transitions."
-    ),
-)
 def test_tzid_duration_p1d_dst_transition_nominal_day(
     day: date,
     win_start: datetime,
@@ -1127,14 +1117,6 @@ def test_vevent_x_name_status_emits_busy() -> None:
         ),
     ],
 )
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "Upstream ical computes elapsed DURATION:PT24H on naive floating datetimes "
-        "before default_tz is applied (RFC 4791 §7.3, RFC 5545 §3.3.6), yielding "
-        "23h/25h instead of 24h elapsed across DST transitions."
-    ),
-)
 def test_floating_elapsed_duration_across_dst(
     day: date,
     win_start: datetime,
@@ -1168,14 +1150,6 @@ def test_floating_elapsed_duration_across_dst(
     )
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "Upstream ical derives recurring floating VEVENT duration from naive "
-        "DTEND - DTSTART before applying default_tz (RFC 4791 §7.3, RFC 5545 §3.8.5.3), "
-        "expanding subsequent occurrences to 3h30m instead of 2h30m after spring-forward."
-    ),
-)
 def test_floating_recurring_dtend_across_dst() -> None:
     """RFC 4791 §7.3 + RFC 5545 §3.8.5.3: recurring floating DTEND preserves elapsed duration."""
     win_start = datetime(2026, 3, 8, 0, 0, tzinfo=UTC)
@@ -1209,14 +1183,6 @@ def test_floating_recurring_dtend_across_dst() -> None:
     )
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "Upstream ical applies elapsed DURATION:PT2H to a naive floating RDATE "
-        "before applying default_tz (RFC 4791 §7.3, RFC 5545 §3.3.6), emitting "
-        "3h instead of 2h on fall-back day."
-    ),
-)
 def test_floating_rdate_duration_across_dst() -> None:
     """RFC 4791 §7.3 + RFC 5545 §3.3.6: floating RDATE with PT2H spans exact 2h on fall-back."""
     win_start = datetime(2026, 10, 31, 0, 0, tzinfo=UTC)
