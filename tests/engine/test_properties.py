@@ -1480,6 +1480,39 @@ async def test_evaluate_principal_search_and_prop_scoping(
     assert [r.href for r in ms.responses] == expected_hrefs
 
 
+async def test_evaluate_principal_search_unknown_user_returns_empty() -> None:
+    """evaluate_principal_search returns no matches for an unknown user_id instead of KeyError."""
+    alice = PrincipalInfo(
+        user_id="alice",
+        principal_path="/principals/alice/",
+        calendar_home_path="/calendars/alice/",
+        email="mailto:alice@example.com",
+        display_name="Alice",
+    )
+    store = MemoryStore()
+    p_store = InMemoryPrincipalStore(principals=[alice])
+    try:
+        ms = await evaluate_principal_search(
+            store,
+            p_store,
+            PrincipalSearchQuery(
+                href="/principals/",
+                criteria=[
+                    SearchCriteria(
+                        prop_tag=PropertyTag(DAV, DavProp.DISPLAYNAME), match="Alice"
+                    )
+                ],
+                props=[PropertyTag(DAV, DavProp.DISPLAYNAME)],
+                user_id="ghost",
+            ),
+            owner_href="/principals/alice/",
+        )
+        assert ms.responses == []
+    finally:
+        await p_store.close()
+        await store.close()
+
+
 async def test_evaluate_propfind_root_depth1_enumerates_and_filters_reserved() -> None:
     """evaluate_propfind on '/' Depth: 1 lists direct collections plus /principals/ without duplicates."""
     store = MemoryStore()

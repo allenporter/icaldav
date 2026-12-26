@@ -20,6 +20,7 @@ from icaldav.webdav.engine.acl import (
     serialize_acl,
 )
 from icaldav.webdav.protocol import DAV, DavPrivilege, Depth, LockScope
+from icaldav.webdav.server.router import WebDavRouter
 from icaldav.webdav.store.protocols import (
     AclStore,
     LockStore,
@@ -432,3 +433,19 @@ async def test_propfind_root_depth1_batches_virtual_principals_entry() -> None:
     finally:
         await principals.close()
         await mem.close()
+
+
+async def test_webdav_router_put_invalid_utf8_returns_400(
+    store: SQLiteStore,
+) -> None:
+    """WebDavRouter returns 400 rather than 500 when SQLiteStore rejects invalid UTF-8 bytes."""
+    await store.create_collection("/docs")
+    app = WebDavRouter(store, default_user="user").create_app()
+    async with TestClient(TestServer(app)) as client:
+        resp = await client.put(
+            "/docs/bad.txt",
+            data=b"\xff\xfe",
+            headers={"Content-Type": "text/plain"},
+        )
+        assert resp.status == 400
+        assert "UTF-8" in await resp.text()

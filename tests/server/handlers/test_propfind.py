@@ -128,8 +128,9 @@ async def test_propfind_invalid_depth_returns_400(target: str, bad_depth: str) -
             "nesting depth",
         ),
         (b"<unclosed", "Invalid XML"),
+        (b"\xff\xfe", "Invalid XML"),
     ],
-    ids=["doctype", "excessive-depth", "malformed-xml"],
+    ids=["doctype", "excessive-depth", "malformed-xml", "invalid-utf8"],
 )
 async def test_propfind_rejects_unsafe_or_malformed_xml_with_400(
     bad_body: bytes,
