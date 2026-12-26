@@ -6,9 +6,9 @@ non_applicable_sections:
   - id: "2"
     reason: "RFC 2119 notational conventions boilerplate."
   - id: "3"
-    reason: "DNS SRV record provisioning is deployment-level; optional client SRV discovery is tracked in #158."
+    reason: "Server DNS SRV provisioning is deployment-level; optional client SRV discovery is implemented in icaldav.client.srv and unit-tested in tests/client/test_srv.py (no live DNS invariants in tests/spec/)."
   - id: "4"
-    reason: "DNS TXT record provisioning is deployment-level; optional client TXT discovery is tracked in #158."
+    reason: "Server DNS TXT provisioning is deployment-level; optional client TXT discovery is implemented in icaldav.client.srv and unit-tested in tests/client/test_srv.py (no live DNS invariants in tests/spec/)."
   - id: "8"
     reason: "TLS transport / SSL 2.0 prohibition is handled by deployment TLS termination and Python ssl."
 sections:
@@ -43,7 +43,7 @@ sections:
         cross_rfc_invariants:
           I-DISCOVERY-002: "RFC 6764 §6 bootstrapping locates the user principal via RFC 5397 DAV:current-user-principal."
           I-DISCOVERY-003: "RFC 6764 §6 bootstrapping locates calendar collections via RFC 4791 §6.2.1 CALDAV:calendar-home-set."
-        details: "Principal discovery properties and CalDavClient HTTP autodiscovery allow clients to locate calendar collections; verified by I-DISCOVERY-002 and I-DISCOVERY-003 compliance tests (optional DNS SRV/TXT bootstrapping is tracked separately in #158)."
+        details: "Principal discovery properties and CalDavClient HTTP autodiscovery allow clients to locate calendar collections; verified by I-DISCOVERY-002 and I-DISCOVERY-003 compliance tests (optional DNS SRV/TXT bootstrapping is implemented in icaldav.client.srv)."
 
   - id: "7"
     title: "Guidance for Service Providers"
