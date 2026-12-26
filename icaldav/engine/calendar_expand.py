@@ -123,7 +123,8 @@ def _prop_tz(
     for param in prop.params or ():
         if param.name.upper() == ICalParam.TZID and param.values:
             tzid = str(param.values[0])
-            # Match filter.py / ical native-TZID precedence so filter and expand agree.
+            # TODO(allenporter/ical#1057): Match ical's native-TZID precedence until
+            # ical prefers embedded VTIMEZONE definitions per RFC 5545 §3.2.19.
             try:
                 return ZoneInfo(tzid)
             except (ZoneInfoNotFoundError, ValueError):
@@ -243,6 +244,8 @@ def _normalize_expanded_component(
     return ParsedComponent(name=comp.name, properties=props, components=sub_comps)
 
 
+# TODO(allenporter/ical#1055): Remove X-* subcomponent/parameter grafting once ical
+# preserves extra_components and non-text X-* params on ComponentModel.
 def _merge_x_metadata(encoded: ParsedComponent, source: ParsedComponent) -> None:
     """Preserve `X-*` subcomponents and `X-*` parameters dropped by `ical` model validation."""
     encoded.components.extend(
@@ -357,8 +360,8 @@ def _expand_dated_items(
     budget: ExpansionBudget,
 ) -> list[ParsedComponent]:
     out: list[ParsedComponent] = []
-    # Pad past ical's elapsed-duration timeline whenever nominal/exact DURATION can diverge across DST.
-    # Otherwise ±1s preserves VTODO boundary equality because ical's overlapping() is half-open.
+    # TODO(allenporter/ical#1051, #1057): Drop timeline window padding once ical handles
+    # nominal/exact DURATION across DST and inclusive VTODO boundary overlap.
     w_start, w_end = pad_time_window(
         start_dt,
         end_dt,
@@ -398,7 +401,8 @@ def _prepare_dated_items(
     for _, item in group:
         if isinstance(item, Todo) and item.dtstart is None:
             continue
-        # Inject undated VTODO override anchors onto recurring masters so they are not re-emitted.
+        # TODO(allenporter/ical#1052, #1057): Drop undated VTODO filtering and synthetic
+        # override EXDATEs once ical handles undated VTODOs and tzinfo-aware override exclusion.
         if (
             isinstance(item, Todo)
             and item.recurrence_id is None

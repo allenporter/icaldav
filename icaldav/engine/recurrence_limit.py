@@ -331,7 +331,8 @@ def _this_and_future_impacts(
         _effective_duration(override, default_tz)
         - _min_base_duration(master, default_tz),
     )
-    # Pad past ical's elapsed-duration timeline when nominal/exact DURATION can diverge across DST.
+    # TODO(allenporter/ical#1051): Drop timeline duration padding once ical handles
+    # nominal vs exact DURATION across DST.
     needs_pad = _item_needs_duration_pad(
         master, master_raw_dur, default_tz
     ) or _item_needs_duration_pad(override, override_raw_dur, default_tz)

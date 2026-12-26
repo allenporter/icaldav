@@ -215,6 +215,8 @@ def _component_list(calendar: Calendar, component_type: ICalComponent) -> list[A
     return getattr(calendar, _COMPONENT_ATTR[component_type])
 
 
+# TODO(allenporter/ical#1055): Drop raw VERSION pre-check once ical enforces explicit
+# VERSION:2.0 under strict=True.
 def _validate_raw_version_and_uid(ics_data: str) -> str:
     """Parse once to require a single VCALENDAR with VERSION:2.0 and one consistent UID."""
     try:
@@ -376,6 +378,8 @@ def _collect_component_time_values(
     return values
 
 
+# TODO(allenporter/ical#1054): Replace manual timezone collection once ical.store
+# supports Journal and exposes public timezone syncing.
 def _ensure_timezones(
     items: Sequence[CalendarComponent], existing: list[Timezone]
 ) -> list[Timezone]:
@@ -435,6 +439,8 @@ def _serialize_segment[T: (Event, Todo, Journal)](
     ics_text = IcsCalendarStream.calendar_to_ics(cal, options=_CRLF_OPTIONS)
     if not cal.timezones:
         return ics_text
+    # TODO(allenporter/ical#1054): Drop double-serialization VTIMEZONE pruning once
+    # ical.store / Calendar prunes unreferenced VTIMEZONE components.
     parsed = parse_content(ics_text)
     used_tzids = _referenced_tzids(parsed[0]) if parsed else set()
     filtered_tzs = [tz for tz in cal.timezones if tz.tz_id in used_tzids]
@@ -453,6 +459,8 @@ def _utc_datetime(value: date | datetime) -> datetime:
     return datetime(value.year, value.month, value.day, tzinfo=UTC)
 
 
+# TODO(allenporter/ical#1054): Delegate to EventStore.add / TodoStore.add / JournalStore.add
+# once TodoStore stops fabricating dtstart on undated VTODOs.
 def build_new_resource[T: (Event, Todo, Journal)](
     component_type: ICalComponent,
     item: T,
@@ -513,7 +521,8 @@ def apply_edit[T: (Event, Todo)](
             recurrence_range=recurrence_range,
         )
     else:
-        # Pass UTC so TodoStore never crashes when the host timezone is fixed-offset.
+        # TODO(allenporter/ical#1054): Remove tzinfo=UTC once TodoStore handles fixed-offset
+        # host timezones safely.
         TodoStore(cal, tzinfo=UTC).edit(
             resolved_uid,
             updated_item,
@@ -555,6 +564,8 @@ def apply_edit[T: (Event, Todo)](
     )
 
 
+# TODO(allenporter/ical#1054): Replace hand-rolled VJOURNAL edit once ical.store
+# provides JournalStore.
 def apply_journal_edit(
     ics_data: str,
     uid: str,
@@ -616,6 +627,8 @@ def apply_delete(
             recurrence_range=recurrence_range,
         )
     else:
+        # TODO(allenporter/ical#1054): Remove tzinfo=UTC once TodoStore handles fixed-offset
+        # host timezones safely.
         TodoStore(cal, tzinfo=UTC).delete(
             resolved_uid,
             recurrence_id=recurrence_id,

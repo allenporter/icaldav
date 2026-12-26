@@ -151,6 +151,8 @@ def _recurring_alarm_overlaps[ItemT: (Event, Todo)](
     if window is None:
         return False
     search_start, search_end = window
+    # TODO(allenporter/ical#1051, #1052): Drop duration padding and synthetic override
+    # EXDATEs once ical handles nominal/exact DURATION and tzinfo-aware override exclusion.
     if (
         alarm.trigger_related == Related.END
         and raw_duration is not None

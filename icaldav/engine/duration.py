@@ -62,6 +62,8 @@ _DURATION_RE = re.compile(
 )
 
 
+# TODO(allenporter/ical#1051): Remove ParsedDuration, parse_duration, and add_duration
+# once ical preserves RFC 5545 §3.3.6 nominal vs exact DURATION units.
 @dataclass(frozen=True)
 class ParsedDuration:
     """RFC 5545 §3.3.6 DURATION split into nominal days and exact elapsed time."""
@@ -176,6 +178,8 @@ def _dt_needs_window_pad(
     return raw_duration.days != 0 and not _is_fixed_offset_tz(dt.tzinfo)
 
 
+# TODO(allenporter/ical#1051): Remove ±2-day timeline window padding once ical
+# applies nominal vs exact DURATION arithmetic in RecurAdapter and Timespan.
 def needs_duration_window_pad(
     items: Sequence[Event | Todo],
     raw_duration: ParsedDuration,
@@ -239,6 +243,8 @@ def _normalize_exdate_for_master(
     return rid_val
 
 
+# TODO(allenporter/ical#1052): Remove synthetic EXDATE override exclusion once ical
+# threads tzinfo into FilteredRecurrenceIterable and _recur_range.
 def with_override_exdates[ItemT: (Event, Todo, Journal)](
     master: ItemT,
     items: Sequence[ItemT],
@@ -382,6 +388,8 @@ def _estimate_pre_window_steps(
     return min(estimated, rrule.count) if rrule.count is not None else estimated
 
 
+# TODO(allenporter/ical#1053): Replace static pre-window RRULE step estimator once
+# ical enforces native step/iteration bounds in Timeline and RulesetIterable.
 def check_pre_window_recurrence(
     items: Sequence[Event | Todo | Journal],
     window_start: datetime,
