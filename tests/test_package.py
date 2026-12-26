@@ -22,7 +22,7 @@ def test_import() -> None:
 
 
 @pytest.mark.parametrize(
-    ("package_name", "expected_sources"),
+    ("package_name", "expected_sources", "expected_submodules"),
     [
         pytest.param(
             "icaldav.client",
@@ -31,6 +31,7 @@ def test_import() -> None:
                 "icaldav.client.discovery": ("CalendarInfo",),
                 "icaldav.client.sync": ("CalDavSyncManager", "SyncResult"),
             },
+            ("auth", "exceptions", "srv", "sync"),
             id="client",
         ),
         pytest.param(
@@ -39,6 +40,7 @@ def test_import() -> None:
                 "icaldav.server.auth": ("HttpAuthConfig",),
                 "icaldav.server.router": ("CalDavRouter", "create_app"),
             },
+            ("auth", "policy"),
             id="server",
         ),
         pytest.param(
@@ -53,21 +55,33 @@ def test_import() -> None:
                 "icaldav.store.sqlite": ("SQLiteStore",),
                 "icaldav.store.types": ("CalendarStore",),
             },
+            ("principal", "sqlite_principal", "types"),
             id="store",
         ),
     ],
 )
 def test_subpackage_public_exports(
-    package_name: str, expected_sources: dict[str, tuple[str, ...]]
+    package_name: str,
+    expected_sources: dict[str, tuple[str, ...]],
+    expected_submodules: tuple[str, ...],
 ) -> None:
-    """Each curated subpackage exports its exact sorted __all__ symbols from canonical modules."""
+    """Each curated subpackage exports its exact sorted __all__ symbols and public submodules."""
     package = importlib.import_module(package_name)
-    expected_all = sorted(name for names in expected_sources.values() for name in names)
+    expected_all = sorted(
+        [
+            *(name for names in expected_sources.values() for name in names),
+            *expected_submodules,
+        ]
+    )
     assert list(package.__all__) == expected_all
     for source_name, symbols in expected_sources.items():
         source = importlib.import_module(source_name)
         for name in symbols:
             assert getattr(package, name) is getattr(source, name)
+    for submod in expected_submodules:
+        assert getattr(package, submod) is importlib.import_module(
+            f"{package_name}.{submod}"
+        )
 
 
 async def test_curated_quickstart_smoke() -> None:

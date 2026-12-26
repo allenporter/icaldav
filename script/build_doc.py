@@ -4,8 +4,6 @@
 from __future__ import annotations
 
 import argparse
-import importlib
-import pkgutil
 import re
 import sys
 import types
@@ -15,6 +13,7 @@ from pathlib import Path
 from typing import Any, cast
 
 import pdoc.doc
+import pdoc.extract
 import pdoc.render
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
@@ -357,40 +356,11 @@ def configure_pdoc() -> None:
     pdoc.render.env.filters["clean_sidebar_toc"] = _clean_sidebar_toc
 
 
-def _raise_walk_error(_name: str) -> None:
-    raise
-
-
-def _iter_public_modules() -> list[str]:
-    """Return `icaldav` and all public submodules, even when packages define `__all__`."""
-    # Ensure the repo root precedes script/ when invoked as `python script/build_doc.py`.
-    root_str = str(ROOT_DIR)
-    sys.path[:] = [root_str, *(p for p in sys.path if p != root_str)]
-    root_pkg = importlib.import_module(PACKAGE_NAME)
-    # pdoc.extract.walk_specs skips submodules omitted from a parent package's __all__.
-    return [
-        PACKAGE_NAME,
-        *(
-            info.name
-            for info in sorted(
-                pkgutil.walk_packages(
-                    root_pkg.__path__,
-                    prefix=f"{PACKAGE_NAME}.",
-                    onerror=_raise_walk_error,
-                ),
-                key=lambda item: item.name,
-            )
-            if not any(part.startswith("_") for part in info.name.split("."))
-        ),
-    ]
-
-
 def load_all_modules() -> dict[str, pdoc.doc.Module]:
     """Load all public Python modules in `icaldav` plus virtual Markdown guide modules."""
-    all_modules: dict[str, pdoc.doc.Module] = {
-        mod_name: pdoc.doc.Module.from_name(mod_name)
-        for mod_name in _iter_public_modules()
-    }
+    all_modules: dict[str, pdoc.doc.Module] = {}
+    for mod_name in pdoc.extract.walk_specs([str(PACKAGE_DIR)]):
+        all_modules[mod_name] = pdoc.doc.Module.from_name(mod_name)
 
     guide_names = {spec.slug for spec in GUIDE_SPECS if spec.path.exists()}
     root_mod = all_modules.get(PACKAGE_NAME)
