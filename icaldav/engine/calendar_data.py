@@ -103,7 +103,7 @@ def validate_calendar_data_spec(
     """Validate UTC time-range attributes on `<C:expand>`, `<C:limit-recurrence-set>`, and `<C:limit-freebusy-set>`.
 
     Raises:
-        ExpansionLimitError: If `<C:expand>` exceeds `max_span`.
+        ExpansionLimitError: If `<C:expand>` or `<C:limit-recurrence-set>` exceeds `max_span`.
         ValueError: If any required `start`/`end` attribute is missing, malformed, or `end <= start`.
     """
     if spec is None:
@@ -111,7 +111,9 @@ def validate_calendar_data_spec(
     if spec.expand is not None:
         parse_time_range(spec.expand, require_both=True, max_span=max_span)
     if spec.limit_recurrence_set is not None:
-        parse_time_range(spec.limit_recurrence_set, require_both=True)
+        parse_time_range(
+            spec.limit_recurrence_set, require_both=True, max_span=max_span
+        )
     if spec.limit_freebusy_set is not None:
         parse_time_range(spec.limit_freebusy_set, require_both=True)
 

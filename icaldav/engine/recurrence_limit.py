@@ -23,6 +23,7 @@ from icaldav.engine.calendar_expand import (
 from icaldav.engine.duration import (
     DURATION_WINDOW_PAD,
     ParsedDuration,
+    check_pre_window_recurrence,
     extract_component_duration,
     needs_duration_window_pad,
     pad_time_window,
@@ -34,6 +35,7 @@ from icaldav.engine.recurrence_overlap import (
 )
 from icaldav.engine.time_range import (
     MAX_DT_US,
+    MAX_EXPANSION_RANGE,
     MIN_DT,
     ExpansionLimitError,
     TimeRange,
@@ -363,6 +365,7 @@ def _this_and_future_impacts(
     # Check both replaced original slots and shifted/resized override slots.
     for w_start, w_end in windows:
         try:
+            check_pre_window_recurrence([master], w_start, default_tz)
             for inst in generic_timeline([master], default_tz).overlapping(
                 w_start, w_end
             ):
@@ -439,7 +442,9 @@ def apply_limit_recurrence_set(
     budget: ExpansionBudget,
 ) -> ParsedComponent:
     """Keep master components and only RECURRENCE-ID overrides impacting `time_range`."""
-    start_dt, end_dt = parse_time_range(time_range, require_both=True)
+    start_dt, end_dt = parse_time_range(
+        time_range, require_both=True, max_span=MAX_EXPANSION_RANGE
+    )
     source = snapshot_component(root_comp) if needs_snapshot(root_comp) else root_comp
     try:
         calendar = Calendar.model_validate(source.as_dict())

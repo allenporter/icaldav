@@ -17,7 +17,6 @@ from ical.journal import Journal
 # imports once ical supports opt-in raw property parameter retention on ComponentModel.
 from ical.parsing.component import ParsedComponent
 from ical.parsing.property import ParsedProperty, ParsedPropertyParameter
-from ical.timeline import generic_timeline
 from ical.timezone import IcsTimezoneInfo, Timezone
 from ical.todo import Todo
 from ical.types.period import Period
@@ -27,6 +26,7 @@ from icaldav.engine.duration import (
     MAX_DT,
     MIN_DT,
     ParsedDuration,
+    bounded_overlapping,
     group_unique_duration,
     has_this_and_future,
     matches_vevent_time_range,
@@ -36,6 +36,9 @@ from icaldav.engine.duration import (
     todo_duration_overlaps,
     vevent_list_overlaps,
     with_override_exdates,
+)
+from icaldav.engine.duration import (
+    ExpansionLimitError as ExpansionLimitError,
 )
 from icaldav.protocol import ICalComponent
 
@@ -47,10 +50,6 @@ _UTC_DATETIME_RE = re.compile(r"[0-9]{8}T[0-9]{6}Z")
 
 class InvalidFilterError(ValueError):
     """Raised when a CALDAV:filter element violates RFC 4791 validity rules (CALDAV:valid-filter)."""
-
-
-class ExpansionLimitError(ValueError):
-    """Raised when a time-range span or recurrence expansion exceeds server limits."""
 
 
 @dataclass(frozen=True)
@@ -301,7 +300,7 @@ def _expand_recurring_todo_overlaps(
     w_start, w_end = pad_time_window(start_dt, end_dt, pad)
     return any(
         todo_overlaps(inst, start_dt, end_dt, default_tz, raw_duration)
-        for inst in generic_timeline(group, default_tz).overlapping(w_start, w_end)
+        for inst in bounded_overlapping(group, w_start, w_end, default_tz)
     )
 
 
@@ -483,7 +482,7 @@ def _journal_item_overlaps(
     scoped = with_override_exdates(journal, journals, default_tz)
     return any(
         journal_overlaps(j, start_dt, end_dt, default_tz)
-        for j in generic_timeline([scoped], default_tz).overlapping(start_dt, end_dt)
+        for j in bounded_overlapping([scoped], start_dt, end_dt, default_tz)
     )
 
 
@@ -509,9 +508,7 @@ def matches_comp_time_range(
             dated_j = [j for j in calendar.journal if j.dtstart is not None]
             return bool(dated_j) and any(
                 journal_overlaps(j, start_dt, end_dt, default_tz)
-                for j in generic_timeline(dated_j, default_tz).overlapping(
-                    start_dt, end_dt
-                )
+                for j in bounded_overlapping(dated_j, start_dt, end_dt, default_tz)
             )
         if target == ICalComponent.VFREEBUSY:
             return bool(calendar.freebusy) and any(

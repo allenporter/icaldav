@@ -20,6 +20,7 @@ from ical.types.recur import RecurrenceId
 from icaldav.engine.duration import (
     DURATION_WINDOW_PAD,
     ParsedDuration,
+    check_pre_window_recurrence,
     extract_component_duration,
     needs_duration_window_pad,
     pad_time_window,
@@ -366,6 +367,7 @@ def _expand_dated_items(
         DURATION_WINDOW_PAD if needs_pad else timedelta(seconds=1),
     )
     try:
+        check_pre_window_recurrence(dated_items, w_start, default_tz)
         timeline_iter = iter(
             generic_timeline(list(dated_items), default_tz).overlapping(w_start, w_end)
         )

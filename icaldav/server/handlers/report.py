@@ -552,6 +552,10 @@ class ReportHandler:
                 origin=origin,
                 base_path=self.ctx.base_path,
             )
+        except ExpansionLimitError as err:
+            raise DavHttpError.from_dav_error(
+                DAV, DavError.NUMBER_OF_MATCHES_WITHIN_LIMITS, status=507
+            ) from err
         except ValueError as err:
             raise DavHttpError(400, str(err)) from err
         return found, missing, coll

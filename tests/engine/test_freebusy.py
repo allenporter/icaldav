@@ -369,3 +369,62 @@ def test_build_free_busy_calendar_rollup_per_group_tz_and_global_cap() -> None:
             max_instances=7,
             now=_NOW,
         )
+
+
+def test_pre_window_secondly_recurrence_raises_before_ical_materialization() -> None:
+    """Historical FREQ=SECONDLY RRULE raises ExpansionLimitError immediately before ical seeks."""
+    bomb = _vevent_ics(
+        "pre-window-bomb",
+        ":20000101T000000Z",
+        ":20000101T000001Z",
+        extra="RRULE:FREQ=SECONDLY",
+    )
+    with pytest.raises(ExpansionLimitError, match="pre-window expansion"):
+        build_free_busy_calendar(
+            [bomb],
+            TimeRange(start="20260104T150000Z", end="20260104T150001Z"),
+            now=_NOW,
+        )
+
+
+@pytest.mark.parametrize(
+    ("dtstart", "rrule"),
+    [
+        # BYHOUR on FREQ=HOURLY is a filter, not an expander (legitimate work-hours schedule).
+        (":20250101T090000Z", "RRULE:FREQ=HOURLY;BYHOUR=9,10,11,12,13,14,15,16,17"),
+        # Huge INTERVAL must not overflow timedelta multiplication.
+        (":20000101T000000Z", "RRULE:FREQ=DAILY;INTERVAL=1000000000"),
+        # COUNT caps pre-window steps even for FREQ=SECONDLY.
+        (":20000101T000000Z", "RRULE:FREQ=SECONDLY;COUNT=10"),
+    ],
+)
+def test_pre_window_recurrence_guard_allows_safe_rules(
+    dtstart: str, rrule: str
+) -> None:
+    """Pre-window guard allows BY* filters, huge INTERVAL, and COUNT-bounded rules."""
+    ics = (
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\n"
+        f"BEGIN:VEVENT\r\nUID:safe\r\nDTSTAMP:20260101T000000Z\r\n"
+        f"DTSTART{dtstart}\r\nDURATION:PT1H\r\n{rrule}\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+    )
+    out = build_free_busy_calendar(
+        [ics], TimeRange(start="20260104T150000Z", end="20260104T160000Z"), now=_NOW
+    )
+    assert "BEGIN:VFREEBUSY" in out
+
+
+def test_pre_window_recurrence_guard_rejects_dense_by_expanders() -> None:
+    """Dense BY* expanders inside a partial YEARLY period raise ExpansionLimitError."""
+    minutes = ",".join(str(m) for m in range(40))
+    ics = (
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\n"
+        "BEGIN:VEVENT\r\nUID:dense\r\nDTSTAMP:20260101T000000Z\r\n"
+        "DTSTART:20250701T000000Z\r\nDURATION:PT1M\r\n"
+        "RRULE:FREQ=YEARLY;BYMONTH=1,2,3,4,5,6,7,8,9,10,11,12;"
+        f"BYMONTHDAY=1,2,3,4,5,6,7,8,9,10;BYHOUR=0,1,2,3,4,5,6,7,8,9,10,11;BYMINUTE={minutes}\r\n"
+        "END:VEVENT\r\nEND:VCALENDAR\r\n"
+    )
+    with pytest.raises(ExpansionLimitError, match="pre-window expansion"):
+        build_free_busy_calendar(
+            [ics], TimeRange(start="20260104T150000Z", end="20260104T160000Z"), now=_NOW
+        )

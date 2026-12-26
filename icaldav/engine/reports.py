@@ -25,6 +25,7 @@ from icaldav.engine.collections import (
 from icaldav.engine.filter import (
     MAX_EXPANSION_RANGE,
     CompFilter,
+    ExpansionLimitError,
     matches_comp_filter,
     parse_time_range,
     validate_comp_filter,
@@ -392,6 +393,33 @@ def resolve_multiget_resource_path(
     return ResourcePath(path=local_path)
 
 
+DEFAULT_MAX_MULTIGET_RESPONSE_BYTES = 32 * 1024 * 1024
+"""Maximum cumulative raw iCalendar bytes returned by a single calendar-multiget REPORT."""
+
+
+def _classify_multiget_href(
+    href: str,
+    collection: CollectionPath | None,
+    allowed_hrefs: Collection[str] | None,
+    origin: tuple[str, str, int] | None,
+    base_path: str,
+) -> tuple[ResourcePath | None, str | None]:
+    """Return `(res_path, None)` for fetchable hrefs or `(None, missing_href)`."""
+    local_href = resolve_local_href(href, origin, base_path=base_path)
+    if local_href is None:
+        raise ValueError(f"Invalid calendar-multiget DAV:href: {href!r}")
+    if href.rstrip("/") != href and not local_href.endswith("/"):
+        return None, f"{local_href}/"
+    if local_href.endswith("/"):
+        return None, local_href
+    res_path = ResourcePath(path=local_href)
+    if collection is not None and res_path.collection_path != collection:
+        return None, local_href
+    if allowed_hrefs is not None and res_path.canonical not in allowed_hrefs:
+        return None, local_href
+    return res_path, None
+
+
 async def fetch_multiget_resources(
     store: CalendarStore,
     hrefs: Sequence[str],
@@ -400,37 +428,46 @@ async def fetch_multiget_resources(
     allowed_hrefs: Collection[str] | None = None,
     origin: tuple[str, str, int] | None = None,
     base_path: str = "",
+    max_response_bytes: int | None = DEFAULT_MAX_MULTIGET_RESPONSE_BYTES,
 ) -> tuple[list[CalendarResource], list[str]]:
     """Fetch authorized calendar resources matching `hrefs` scoped to `collection`.
 
+    Deduplicates canonicalized hrefs preserving first-seen order and bounds
+    cumulative payload bytes to `max_response_bytes`.
+
     Raises:
+        ExpansionLimitError: If cumulative fetched payload bytes exceed `max_response_bytes`.
         ValueError: If any href is malformed, cross-origin, cross-prefix, has
             dot-segments, query/fragment, encoded slashes, or invalid UTF-8 escapes.
     """
     found_resources: list[CalendarResource] = []
     missing: list[str] = []
+    seen: set[str] = set()
+    total_bytes = 0
     for href in hrefs:
-        local_href = resolve_local_href(href, origin, base_path=base_path)
-        if local_href is None:
-            raise ValueError(f"Invalid calendar-multiget DAV:href: {href!r}")
-        if href.rstrip("/") != href and not local_href.endswith("/"):
-            missing.append(f"{local_href}/")
+        res_path, missing_href = _classify_multiget_href(
+            href, collection, allowed_hrefs, origin, base_path
+        )
+        if missing_href is not None:
+            if missing_href not in seen:
+                seen.add(missing_href)
+                missing.append(missing_href)
             continue
-        if local_href.endswith("/"):
-            missing.append(local_href)
+        assert res_path is not None
+        if res_path.canonical in seen:
             continue
-        res_path = ResourcePath(path=local_href)
-        if collection is not None and res_path.collection_path != collection:
-            missing.append(local_href)
-            continue
-        if allowed_hrefs is not None and res_path.canonical not in allowed_hrefs:
-            missing.append(local_href)
-            continue
+        seen.add(res_path.canonical)
         resource = await store.get_resource(res_path)
-        if resource:
-            found_resources.append(resource)
-        else:
-            missing.append(local_href)
+        if resource is None:
+            missing.append(res_path.canonical)
+            continue
+        if max_response_bytes is not None:
+            total_bytes += len(resource.ics_data.encode("utf-8"))
+            if total_bytes > max_response_bytes:
+                raise ExpansionLimitError(
+                    f"calendar-multiget response exceeds limit of {max_response_bytes} bytes"
+                )
+        found_resources.append(resource)
     return found_resources, missing
 
 

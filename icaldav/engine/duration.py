@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta, timezone, tzinfo
 from zoneinfo import ZoneInfo
@@ -17,7 +17,7 @@ from ical.parsing.component import ParsedComponent
 from ical.timeline import generic_timeline
 from ical.todo import Todo
 from ical.types.period import Period
-from ical.types.recur import Range, RecurrenceId
+from ical.types.recur import Frequency, Range, Recur, RecurrenceId
 
 from icaldav.protocol import ICalProp
 
@@ -25,6 +25,37 @@ MIN_DT = datetime(1, 1, 1, tzinfo=UTC)
 MAX_DT = datetime(9999, 12, 31, 23, 59, 59, tzinfo=UTC)
 # Covers arbitrary RFC 5545 VTIMEZONE swings (±24h) and dateline jumps (e.g., Pacific/Apia).
 DURATION_WINDOW_PAD = timedelta(days=2)
+
+MAX_PRE_WINDOW_RECURRENCE_STEPS = 50_000
+"""Maximum estimated pre-window recurrence steps before invoking ical timelines."""
+
+MAX_TIMELINE_INSTANCES = 50_000
+"""Maximum yielded recurrence instances per timeline overlap evaluation."""
+
+_FREQ_MIN_SECONDS: dict[Frequency, int] = {
+    Frequency.SECONDLY: 1,
+    Frequency.MINUTELY: 60,
+    Frequency.HOURLY: 3600,
+    Frequency.DAILY: 86_400,
+    Frequency.WEEKLY: 7 * 86_400,
+    Frequency.MONTHLY: 28 * 86_400,
+    Frequency.YEARLY: 365 * 86_400,
+}
+
+_FREQ_RANK: dict[Frequency, int] = {
+    Frequency.YEARLY: 0,
+    Frequency.MONTHLY: 1,
+    Frequency.WEEKLY: 2,
+    Frequency.DAILY: 3,
+    Frequency.HOURLY: 4,
+    Frequency.MINUTELY: 5,
+    Frequency.SECONDLY: 6,
+}
+
+
+class ExpansionLimitError(ValueError):
+    """Raised when a time-range span or recurrence expansion exceeds server limits."""
+
 
 _DURATION_RE = re.compile(
     r"([-+]?)P(?:([0-9]+)W)?(?:([0-9]+)D)?(?:T(?:([0-9]+)H)?(?:([0-9]+)M)?(?:([0-9]+)S)?)?"
@@ -305,6 +336,103 @@ def event_overlaps_with_duration(
     return start_dt < end_utc and end_dt > dtstart_utc
 
 
+def _by_rule_expander_multiplier(rrule: Recur) -> int:
+    """Return the per-period expansion factor for BY* parts coarser than `rrule.freq` (RFC 5545 §3.3.10)."""
+    rank = _FREQ_RANK.get(rrule.freq, 3)
+    parts: tuple[tuple[int, Sequence[object] | None], ...] = (
+        (1, rrule.by_month),
+        (1, rrule.by_week_no),
+        (1, rrule.by_year_day),
+        (2, rrule.by_month_day),
+        (3, rrule.by_weekday),
+        (4, rrule.by_hour),
+        (5, rrule.by_minute),
+        (6, rrule.by_second),
+    )
+    mult = 1
+    for max_rank, values in parts:
+        if rank < max_rank and values:
+            mult *= len(values)
+    if rrule.by_setpos:
+        mult = min(mult, len(rrule.by_setpos))
+    return mult
+
+
+def _estimate_pre_window_steps(
+    dtstart_utc: datetime,
+    rrule: Recur,
+    window_start: datetime,
+    default_tz: tzinfo,
+) -> int:
+    """Estimate how many recurrence steps ical must materialize before `window_start`."""
+    cutoff = window_start
+    if rrule.until is not None:
+        try:
+            cutoff = min(cutoff, to_utc(rrule.until, default_tz))
+        except OverflowError:
+            pass
+    if cutoff <= dtstart_utc:
+        return 0
+    delta_seconds = int((cutoff - dtstart_utc).total_seconds())
+    base_seconds = _FREQ_MIN_SECONDS.get(rrule.freq, 86_400)
+    step_seconds = base_seconds * max(1, rrule.interval or 1)
+    # Ceiling division ensures dense BY* expanders inside a partial period are still counted.
+    periods = max(1, (delta_seconds + step_seconds - 1) // step_seconds)
+    estimated = periods * _by_rule_expander_multiplier(rrule)
+    return min(estimated, rrule.count) if rrule.count is not None else estimated
+
+
+def check_pre_window_recurrence(
+    items: Sequence[Event | Todo | Journal],
+    window_start: datetime,
+    default_tz: tzinfo,
+    *,
+    max_steps: int = MAX_PRE_WINDOW_RECURRENCE_STEPS,
+) -> None:
+    """Raise `ExpansionLimitError` if any item's RRULE requires too many pre-window steps.
+
+    ical's `LazyCachedIterable.iter_from(cutoff)` materializes and caches every
+    occurrence from `dtstart` up to `window_start` before yielding the first
+    overlapping instance, so checking before invoking timelines prevents CPU/OOM DoS.
+    """
+    for item in items:
+        if item.rrule is None or item.dtstart is None:
+            continue
+        try:
+            dtstart_utc = to_utc(item.dtstart, default_tz)
+        except OverflowError:
+            continue
+        if (
+            _estimate_pre_window_steps(
+                dtstart_utc, item.rrule, window_start, default_tz
+            )
+            > max_steps
+        ):
+            raise ExpansionLimitError(
+                f"Recurrence pre-window expansion exceeds limit of {max_steps} steps"
+            )
+
+
+def bounded_overlapping[ItemT: (Event, Todo, Journal)](
+    items: Sequence[ItemT],
+    start_dt: datetime,
+    end_dt: datetime,
+    default_tz: tzinfo,
+    *,
+    max_instances: int = MAX_TIMELINE_INSTANCES,
+) -> Iterator[ItemT]:
+    """Yield overlapping timeline instances while enforcing pre-window and yield limits."""
+    check_pre_window_recurrence(items, start_dt, default_tz, max_steps=max_instances)
+    count = 0
+    for inst in generic_timeline(list(items), default_tz).overlapping(start_dt, end_dt):
+        count += 1
+        if count > max_instances:
+            raise ExpansionLimitError(
+                f"Recurrence expansion exceeds limit of {max_instances} instances"
+            )
+        yield inst
+
+
 def vevent_list_overlaps(
     events: list[Event],
     start_dt: datetime,
@@ -314,14 +442,14 @@ def vevent_list_overlaps(
 ) -> bool:
     """Evaluate timeline overlap for a VEVENT list sharing a single optional raw DURATION."""
     if raw_duration is None:
-        return any(generic_timeline(events, default_tz).overlapping(start_dt, end_dt))
+        return any(bounded_overlapping(events, start_dt, end_dt, default_tz))
     if needs_duration_window_pad(events, raw_duration, default_tz):
         w_start, w_end = pad_time_window(start_dt, end_dt, DURATION_WINDOW_PAD)
     else:
         w_start, w_end = start_dt, end_dt
     return any(
         event_overlaps_with_duration(inst, start_dt, end_dt, default_tz, raw_duration)
-        for inst in generic_timeline(events, default_tz).overlapping(w_start, w_end)
+        for inst in bounded_overlapping(events, w_start, w_end, default_tz)
     )
 
 

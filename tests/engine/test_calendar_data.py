@@ -1139,3 +1139,12 @@ def test_limit_recurrence_set_this_and_future_p1d_dst(
     )
     assert "SUMMARY:Master" in out
     assert ("SUMMARY:FutureP1D" in out) is expect_override
+
+
+def test_limit_recurrence_set_enforces_max_expansion_range() -> None:
+    """validate_calendar_data_spec rejects oversized <C:limit-recurrence-set> spans."""
+    wide_spec = CalendarDataSpec(
+        limit_recurrence_set=TimeRange(start="20000101T000000Z", end="20500101T000000Z")
+    )
+    with pytest.raises(ExpansionLimitError, match="exceeds maximum allowed duration"):
+        validate_calendar_data_spec(wide_spec)
