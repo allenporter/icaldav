@@ -1410,7 +1410,7 @@ def test_recurrence_id_thisandfuture_excludes_anchor_slot() -> None:
 @pytest.mark.parametrize(
     ("master_dtstart", "master_dtend", "override_rid", "check_slot", "check_expected"),
     [
-        # Aware UTC master + America/New_York override (06:00 EDT == 10:00Z)
+        # Valid RFC 5545 §3.8.4.4: aware UTC master + America/New_York override (06:00 EDT == 10:00Z)
         (
             "DTSTART:20260701T100000Z",
             "DTEND:20260701T110000Z",
@@ -1418,36 +1418,72 @@ def test_recurrence_id_thisandfuture_excludes_anchor_slot() -> None:
             ("20260703T100000Z", "20260703T110000Z"),
             False,
         ),
-        # Aware UTC master + floating override (10:00 America/New_York == 14:00Z)
+        # Valid RFC 5545 §3.8.4.4: DATE master + DATE override
+        (
+            "DTSTART;VALUE=DATE:20260701",
+            "DTEND;VALUE=DATE:20260702",
+            "RECURRENCE-ID;VALUE=DATE:20260703",
+            ("20260703T040000Z", "20260703T120000Z"),
+            False,
+        ),
+        # Different-wall-time floating override does not match UTC master via default_tz
         (
             "DTSTART:20260701T140000Z",
             "DTEND:20260701T150000Z",
             "RECURRENCE-ID:20260703T100000",
             ("20260703T140000Z", "20260703T150000Z"),
+            True,
+        ),
+        # Same-wall-time floating override matches aware master in series zone (ical parity)
+        (
+            "DTSTART;TZID=America/New_York:20260701T100000",
+            "DTEND;TZID=America/New_York:20260701T110000",
+            "RECURRENCE-ID:20260703T100000",
+            ("20260703T140000Z", "20260703T150000Z"),
             False,
         ),
-        # Aware UTC master + VALUE=DATE override does not break unaffected slot
+        # Aware UTC master + VALUE=DATE override does not match July 3 or crash
         (
             "DTSTART:20260701T140000Z",
             "DTEND:20260701T150000Z",
             "RECURRENCE-ID;VALUE=DATE:20260703",
-            ("20260702T140000Z", "20260702T150000Z"),
+            ("20260703T140000Z", "20260703T150000Z"),
             True,
         ),
-        # Floating master + aware UTC override (14:00Z == 10:00 America/New_York)
+        # Different-wall-time UTC override does not match floating master via default_tz
         (
             "DTSTART:20260701T100000",
             "DTEND:20260701T110000",
             "RECURRENCE-ID:20260703T140000Z",
             ("20260703T140000Z", "20260703T150000Z"),
+            True,
+        ),
+        # Same-wall-time UTC override matches floating master by wall time (ical parity)
+        (
+            "DTSTART:20260701T100000",
+            "DTEND:20260701T110000",
+            "RECURRENCE-ID:20260703T100000Z",
+            ("20260703T140000Z", "20260703T150000Z"),
             False,
+        ),
+        # Extreme-date override does not raise OverflowError on astimezone()
+        (
+            "DTSTART;TZID=Pacific/Kiritimati:20260701T100000",
+            "DTEND;TZID=Pacific/Kiritimati:20260701T110000",
+            "RECURRENCE-ID:99991231T230000Z",
+            ("20260702T200000Z", "20260702T210000Z"),
+            True,
         ),
     ],
     ids=[
         "aware-master-tzid-override",
-        "aware-master-floating-override",
+        "date-master-date-override",
+        "aware-master-floating-diff-wall",
+        "aware-master-floating-same-wall",
         "aware-master-date-override",
-        "floating-master-aware-override",
+        "floating-master-aware-diff-wall",
+        "floating-master-aware-same-wall",
+        "extreme-date-astimezone-overflow",
     ],
 )
 def test_recurrence_id_tz_and_value_mismatch_normalization(
@@ -1457,7 +1493,7 @@ def test_recurrence_id_tz_and_value_mismatch_normalization(
     check_slot: tuple[str, str],
     check_expected: bool,
 ) -> None:
-    """Master excludes normalized cross-TZ/floating overrides without breaking unaffected slots."""
+    """Single-component EXDATE exclusion matches `ical` timeline semantics without `default_tz` coercion."""
     ny_tz = ZoneInfo("America/New_York")
     ics = (
         "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n"
@@ -1480,12 +1516,21 @@ def test_recurrence_id_tz_and_value_mismatch_normalization(
             )
         ],
     )
+    comp_only_filter = CompFilter(
+        name="VCALENDAR",
+        comp_filters=[
+            CompFilter(
+                name="VEVENT",
+                time_range=TimeRange(start=check_slot[0], end=check_slot[1]),
+            )
+        ],
+    )
     unaffected_filter = CompFilter(
         name="VCALENDAR",
         comp_filters=[
             CompFilter(
                 name="VEVENT",
-                time_range=TimeRange(start="20260701T000000Z", end="20260702T000000Z"),
+                time_range=TimeRange(start="20260630T000000Z", end="20260702T000000Z"),
                 prop_filters=[
                     PropFilter(name="SUMMARY", text_match=TextMatch(text="Series"))
                 ],
@@ -1493,6 +1538,9 @@ def test_recurrence_id_tz_and_value_mismatch_normalization(
         ],
     )
     assert matches_comp_filter(ics, target_filter, default_tz=ny_tz) is check_expected
+    assert (
+        matches_comp_filter(ics, comp_only_filter, default_tz=ny_tz) is check_expected
+    )
     assert matches_comp_filter(ics, unaffected_filter, default_tz=ny_tz) is True
 
 

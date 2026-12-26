@@ -272,22 +272,31 @@ def _merge_x_metadata(encoded: ParsedComponent, source: ParsedComponent) -> None
             prop.params = [*(prop.params or ()), *missing]
 
 
+type _RidKey = tuple[bool, bool, datetime]
+
+
+def _rid_source_key(rid: RecurrenceId, default_tz: tzinfo) -> _RidKey:
+    """Key a RECURRENCE-ID by `(is_datetime, is_floating, utc_dt)` so mismatched kinds cannot collide."""
+    val = RecurrenceId.to_value(rid)
+    is_dt = isinstance(val, datetime)
+    is_floating = is_dt and val.tzinfo is None
+    return is_dt, is_floating, to_utc_clamped(val, default_tz)
+
+
 def _pick_source_raw(
     inst: RecurringItem,
     master_raw: ParsedComponent | None,
-    override_by_rid: dict[datetime, ParsedComponent],
+    override_by_rid: dict[_RidKey, ParsedComponent],
     future_overrides: list[tuple[datetime, ParsedComponent]],
     default_tz: tzinfo,
 ) -> ParsedComponent | None:
     if inst.recurrence_id is not None:
         try:
-            rid_key = to_utc_clamped(
-                RecurrenceId.to_value(inst.recurrence_id), default_tz
-            )
+            rid_key = _rid_source_key(inst.recurrence_id, default_tz)
             if rid_key in override_by_rid:
                 return override_by_rid[rid_key]
             for anchor_utc, raw_ov in reversed(future_overrides):
-                if rid_key >= anchor_utc:
+                if rid_key[2] >= anchor_utc:
                     return raw_ov
         except ValueError:
             pass
@@ -298,25 +307,23 @@ def _index_group_sources(
     group: Sequence[tuple[ParsedComponent, RecurringItem]], default_tz: tzinfo
 ) -> tuple[
     ParsedComponent | None,
-    dict[datetime, ParsedComponent],
+    dict[_RidKey, ParsedComponent],
     list[tuple[datetime, ParsedComponent]],
 ]:
     master_raw: ParsedComponent | None = None
-    override_by_rid: dict[datetime, ParsedComponent] = {}
+    override_by_rid: dict[_RidKey, ParsedComponent] = {}
     future_overrides: list[tuple[datetime, ParsedComponent]] = []
     for raw_comp, item in group:
         if item.recurrence_id is None:
             master_raw = raw_comp
             continue
         try:
-            rid_key = to_utc_clamped(
-                RecurrenceId.to_value(item.recurrence_id), default_tz
-            )
+            rid_key = _rid_source_key(item.recurrence_id, default_tz)
         except ValueError:
             continue
         override_by_rid[rid_key] = raw_comp
         if has_range_this_and_future(raw_comp):
-            future_overrides.append((rid_key, raw_comp))
+            future_overrides.append((rid_key[2], raw_comp))
     future_overrides.sort(key=lambda entry: entry[0])
     return master_raw, override_by_rid, future_overrides
 
@@ -348,7 +355,7 @@ def _expand_dated_items(
     comp_name: str,
     dated_items: Sequence[RecurringItem],
     master_raw: ParsedComponent | None,
-    override_by_rid: dict[datetime, ParsedComponent],
+    override_by_rid: dict[_RidKey, ParsedComponent],
     future_overrides: list[tuple[datetime, ParsedComponent]],
     dur_by_raw_id: dict[int, ParsedDuration | None],
     needs_pad: bool,
@@ -393,7 +400,7 @@ def _expand_dated_items(
 
 
 def _prepare_dated_items(
-    group: Sequence[tuple[ParsedComponent, RecurringItem]], default_tz: tzinfo
+    group: Sequence[tuple[ParsedComponent, RecurringItem]],
 ) -> list[RecurringItem]:
     all_todos = [item for _, item in group if isinstance(item, Todo)]
     dated: list[RecurringItem] = []
@@ -407,7 +414,7 @@ def _prepare_dated_items(
             and item.recurrence_id is None
             and (item.rrule is not None or item.rdate)
         ):
-            dated.append(with_override_exdates(item, all_todos, default_tz))
+            dated.append(with_override_exdates(item, all_todos))
         else:
             dated.append(item)
     return dated
@@ -451,7 +458,7 @@ def _expand_group(
             item, start_dt, end_dt, default_tz, dur_by_raw_id[id(raw_comp)]
         )
     ]
-    dated_items = _prepare_dated_items(group, default_tz)
+    dated_items = _prepare_dated_items(group)
     if dated_items:
         out.extend(
             _expand_dated_items(
