@@ -26,7 +26,12 @@ from icaldav.webdav.protocol import (
     format_etag,
     format_http_date,
 )
-from icaldav.webdav.server.access import check_privileges, collection_href, current_user
+from icaldav.webdav.server.access import (
+    check_privileges,
+    check_resource_write_or_bind,
+    collection_href,
+    current_user,
+)
 from icaldav.webdav.server.context import WebDavContext
 from icaldav.webdav.server.copymove_ops import (
     cleanup_resource_sidecars,
@@ -240,12 +245,9 @@ class ResourceHandler:
         content_type: str,
         declared_length: int | None,
     ) -> None:
-        put_check = (
-            (path.canonical, _WRITE_CONTENT_PRIV)
-            if existing is not None
-            else (collection_href(path.collection_path), _BIND_PRIV)
+        await check_resource_write_or_bind(
+            request, self.ctx, path, exists=existing is not None
         )
-        await check_privileges(request, self.ctx, [put_check])
         if (
             existing is None
             and await self.ctx.store.get_collection_meta(path.collection_path) is None
