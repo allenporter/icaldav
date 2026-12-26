@@ -1,16 +1,32 @@
 # icaldav
 
-> Async Python CalDAV (RFC 4791) client, local-first sync engine, and embeddable `aiohttp` server built on `ical`.
+> Async Python CalDAV (RFC 4791) and WebDAV library offering a pull-only local-first sync client and an embeddable `aiohttp` server, built on `aiohttp`, `aiosqlite`, and `ical` (Python 3.13+).
 
 ## Overview
 
-`icaldav` is an async Python implementation of CalDAV (RFC 4791), WebDAV Collection Synchronization (RFC 6578), and an embeddable `aiohttp` server router. Built on `ical` (Pydantic v2), `icaldav` syncs raw `.ics` collections into local storage and delegates parsing, validation, and recurrence expansion to `ical` rather than relying on server-side `calendar-query` implementations.
+`icaldav` has two first-class pillars plus a companion CLI (`icaldav`):
 
-Key features and differentiators:
-- **Local-First Synchronization:** Downloads raw `.ics` streams to local storage and uses `ical`'s `Timeline` engine for local recurrence expansion and time-range slicing.
-- **Dual-Path Sync Engine:** RFC 6578 `sync-collection` delta sync with automatic ETag diff fallback for servers lacking RFC 6578 support (e.g. Radicale, Apple iCloud).
-- **Embeddable `aiohttp` Server:** `CalDavRouter` / `create_app` to expose local calendars to native iOS, macOS, DAVx⁵, and Thunderbird clients.
+1. Async CalDAV client and local-first sync engine (`icaldav.client`): autodiscovery (`CalDavClient.discover_calendars`, optional DNS SRV/TXT via `icaldav[dns]`), auth providers (`BasicAuth`, `BearerAuth`, `OAuthAuth`, `probe_auth`), pull-only `CalDavSyncManager` backed by `SyncCache` (`SQLiteSyncCache` or `MemorySyncCache`), local `ical` timeline queries, and direct writes via `CalDavClient.put_resource` / `delete_resource` (write-through sync is tracked in #375).
+2. Embeddable `aiohttp` CalDAV/WebDAV server (`icaldav.server`): `CalDavRouter` and `create_app` composed over `WebDavRouter`, supporting `base_path` prefix mounting, `HttpAuthConfig` (Basic/Bearer), `PrincipalStore` (`InMemoryPrincipalStore` / `SQLitePrincipalStore`), fail-closed RFC 3744 ACLs, locking, and RFC 6578 sync tokens. Both `MemoryStore` and `SQLiteStore` implement `AclStore`, so startup raises `ValueError` unless `auth` or `default_user` is configured. Apps close `store` (and distinct closable `principal_store`) on shutdown.
+3. Companion CLI (`icaldav.cli`): `icaldav auth` (`login`, `status`, `logout`, `probe`, `oauth`), `icaldav serve` (`--host`, `--port`, `--store {memory,sqlite}`, `--db`, `--user`, `--password` / `ICALDAV_PASSWORD`), and `icaldav client` (`propfind`, `get`, `put`, `delete`, `query`, `multiget`).
 
-## Documentation Links
+## Canonical Imports
 
-- [README](README.md): Project overview, installation instructions, and quickstart examples.
+`icaldav/__init__.py` is intentionally minimal. Import from subpackages:
+
+- `icaldav.client`: key exports `CalDavClient`, `CalDavSyncManager`, `CalendarInfo`, `SyncResult`, plus submodules `auth`, `exceptions`, `srv`, `sync`
+- `icaldav.client.auth`: key exports `BasicAuth`, `BearerAuth`, `OAuthAuth`, `AuthStore`, `AuthProfile`, `probe_auth`, `authorize_url`, `exchange_code`, `fetch_code_from_callback`, `refresh_token`, `discover_oauth_config`, `auth_from_profile` (plus `AuthMethod`, `AuthProvider`, `AuthScheme`, `OAuthConfig`, `OAuthToken`, `DEFAULT_AUTH_PATH`, `KNOWN_OAUTH_ISSUERS`)
+- `icaldav.server`: `CalDavRouter`, `HttpAuthConfig`, `create_app`, `auth`, `policy`
+- `icaldav.store`: `CalendarStore`, `MemoryStore`, `SQLiteStore`, `SyncCache`, `MemorySyncCache`, `SQLiteSyncCache`, `principal`, `sqlite_principal`, `types`
+
+## Documentation
+
+- [README](README.md): Dual-pillar overview, install, runtime dependencies, and minimal quickstarts.
+- [Guides Index](guides/index.md): Navigation hub for all guides.
+- [Client & Local-First Sync](guides/client-sync.md): Autodiscovery, auth, sync engine, `result.errors`, local queries, and writes.
+- [Embeddable Server & CLI](guides/server.md): `CalDavRouter` / `create_app`, auth, principals, ACLs, store lifecycle, and `icaldav serve`.
+- [Server Compatibility](guides/compatibility.md): RFC 6578 vs. ETag diff fallback, provider matrix, and server quirks.
+- [Architecture](ARCHITECTURE.md): Layer DAG, `icaldav.webdav` composition, store protocols, schema, and compliance commands.
+- [Contributor Rules](AGENTS.md): Engineering hygiene, RFC grounding, and test conventions.
+- [Spec Verification](tests/spec/README.md): Clean-room invariants, predicates, reference oracles, and quality ratchets.
+- [Live Interop Tests](tests/integration/README.md): Running client interop and spec checks against Radicale and Baïkal.
