@@ -2,6 +2,7 @@
 
 import argparse
 import asyncio
+import ipaddress
 import os
 import sqlite3
 import sys
@@ -219,8 +220,19 @@ def _print_startup_banner(config: _ServeConfig, port: int) -> None:
     )
 
 
+def _is_loopback_host(host: str) -> bool:
+    """Return True when `host` resolves syntactically to a loopback interface."""
+    normalized = host.strip().lower().strip("[]")
+    if normalized == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(normalized).is_loopback
+    except ValueError:
+        return False
+
+
 def _prepare_serve(args: argparse.Namespace) -> _ServeConfig | None:
-    """Validate arguments and emit credential warnings; return None on CLI error."""
+    """Validate arguments and emit startup warnings; return None on CLI error."""
     try:
         config = _resolve_serve_config(args)
     except ValueError as err:
@@ -230,6 +242,12 @@ def _prepare_serve(args: argparse.Namespace) -> _ServeConfig | None:
         print(
             f"Warning: Passing --password exposes secrets in process listings; "
             f"prefer {_PASSWORD_ENV_VAR}.",
+            file=sys.stderr,
+        )
+    if config.auth is None and not _is_loopback_host(config.host):
+        print(
+            f"Warning: Running unauthenticated single-user dev mode on non-loopback "
+            f"host '{config.host}'; pass --user and {_PASSWORD_ENV_VAR} to enable HTTP Basic Auth.",
             file=sys.stderr,
         )
     return config
