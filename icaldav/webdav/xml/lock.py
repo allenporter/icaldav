@@ -149,7 +149,9 @@ def build_supportedlock_element(entries: Sequence[tuple[str, str]]) -> ET.Elemen
     return root
 
 
-def _build_activelock_element(lock: LockRecord, now: float) -> ET.Element:
+def _build_activelock_element(
+    lock: LockRecord, now: float, *, base_path: str = ""
+) -> ET.Element:
     """Build `<DAV:activelock>` in exact RFC 4918 §14.1 DTD child order."""
     activelock = ET.Element(_DAV_ACTIVELOCK)
     scope_el = ET.SubElement(activelock, _DAV_LOCKSCOPE)
@@ -165,29 +167,34 @@ def _build_activelock_element(lock: LockRecord, now: float) -> ET.Element:
     token_el = ET.SubElement(activelock, _DAV_LOCKTOKEN)
     append_href(token_el, lock.token)
     root_el = ET.SubElement(activelock, _DAV_LOCKROOT)
-    append_href(root_el, lock.lock_root_href or lock.lock_root)
+    append_href(root_el, lock.lock_root_href or lock.lock_root, base_path=base_path)
     return activelock
 
 
 def build_lockdiscovery_element(
-    locks: Sequence[LockRecord], *, now: float | None = None
+    locks: Sequence[LockRecord],
+    *,
+    now: float | None = None,
+    base_path: str = "",
 ) -> ET.Element:
     """Build `<DAV:lockdiscovery>` from active `LockRecord` entries (RFC 4918 §15.8)."""
     effective_now = time.time() if now is None else now
     root = ET.Element(_DAV_LOCKDISCOVERY)
     for lock in locks:
-        root.append(_build_activelock_element(lock, effective_now))
+        root.append(_build_activelock_element(lock, effective_now, base_path=base_path))
     return root
 
 
-def build_dav_lock_property(name: str, val: object) -> ET.Element | None:
+def build_dav_lock_property(
+    name: str, val: object, *, base_path: str = ""
+) -> ET.Element | None:
     """Build RFC 4918 §15.8/§15.10 lock live property XML elements."""
     if not isinstance(val, Sequence) or isinstance(val, (str, bytes)):
         return None
     if name == DavProp.SUPPORTEDLOCK:
         return build_supportedlock_element(val)
     if name == DavProp.LOCKDISCOVERY:
-        return build_lockdiscovery_element(val)
+        return build_lockdiscovery_element(val, base_path=base_path)
     return None
 
 
@@ -309,9 +316,12 @@ def parse_lock_response_xml(xml_bytes: bytes) -> list[ActiveLock]:
 
 
 def build_lock_prop_response_xml(
-    locks: Sequence[LockRecord], *, now: float | None = None
+    locks: Sequence[LockRecord],
+    *,
+    now: float | None = None,
+    base_path: str = "",
 ) -> bytes:
     """Build `<DAV:prop><DAV:lockdiscovery>...</DAV:lockdiscovery></DAV:prop>` for LOCK responses."""
     prop = ET.Element(DAV_PROP)
-    prop.append(build_lockdiscovery_element(locks, now=now))
+    prop.append(build_lockdiscovery_element(locks, now=now, base_path=base_path))
     return serialize_xml(prop)

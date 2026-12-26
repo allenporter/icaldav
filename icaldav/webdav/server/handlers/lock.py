@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from urllib.parse import unquote
 
 from aiohttp import web
 
@@ -16,6 +15,7 @@ from icaldav.webdav.engine.lock import (
     parse_timeout_header,
 )
 from icaldav.webdav.engine.models import WebDavMultiStatus, WebDavResourceStatus
+from icaldav.webdav.engine.paths import strip_base_path_segments
 from icaldav.webdav.protocol import (
     DAV,
     DavError,
@@ -24,6 +24,7 @@ from icaldav.webdav.protocol import (
     HttpHeader,
     LockScope,
     MediaType,
+    decode_wire_path_segments,
 )
 from icaldav.webdav.server.access import (
     canonical_target_href,
@@ -36,13 +37,13 @@ from icaldav.webdav.server.http import (
     REQUEST_TARGET_KEY,
     DavHttpError,
     dav_error_response,
-    empty_byte_stream,
     get_request_segments,
     parse_depth_header,
     resolve_same_origin_path,
     xml_response,
 )
 from icaldav.webdav.server.locks import evaluate_if_header
+from icaldav.webdav.server.streams import empty_byte_stream
 from icaldav.webdav.store.protocols import LockStore
 from icaldav.webdav.store.types import (
     CollectionPath,
@@ -113,6 +114,8 @@ def _build_lock_conflict_response(
     target: _LockTarget,
     depth: Depth,
     conflicting_locks: tuple[LockRecord, ...],
+    *,
+    base_path: str = "",
 ) -> web.Response:
     direct_or_ancestor = [
         lk
@@ -133,6 +136,7 @@ def _build_lock_conflict_response(
             DavError.NO_CONFLICTING_LOCK,
             status=423,
             href=chosen.lock_root_href,
+            base_path=base_path,
         )
     descendant_hrefs = sorted({lk.lock_root_href for lk in conflicting_locks})
     responses = [
@@ -140,16 +144,27 @@ def _build_lock_conflict_response(
     ]
     responses.append(WebDavResourceStatus(href=target.href, status_code=424))
     return xml_response(
-        build_propfind_response_xml(WebDavMultiStatus(responses=responses)),
+        build_propfind_response_xml(
+            WebDavMultiStatus(responses=responses), base_path=base_path
+        ),
         status=207,
     )
 
 
-def _resolve_refresh_tag_path(request: web.Request, tag_uri: str | None) -> str | None:
+def _resolve_refresh_tag_path(
+    request: web.Request, tag_uri: str | None, *, base_path: str = ""
+) -> str | None:
     if tag_uri is None:
         return _resolve_target(request).norm_path
     resolved = resolve_same_origin_path(request, tag_uri)
-    return None if resolved is None else (unquote(resolved).rstrip("/") or "/")
+    if resolved is None:
+        return None
+    decoded = decode_wire_path_segments(resolved, allow_empty=True)
+    assert decoded is not None
+    stripped = strip_base_path_segments(decoded, base_path)
+    if stripped is None:
+        return None
+    return f"/{'/'.join(stripped)}" if stripped else "/"
 
 
 def _with_no_cache(response: web.Response) -> web.Response:
@@ -233,7 +248,9 @@ class LockHandler:
             )
         except ValueError as err:
             return web.Response(status=400, text=str(err))
-        tag_path = _resolve_refresh_tag_path(request, tag_uri)
+        tag_path = _resolve_refresh_tag_path(
+            request, tag_uri, base_path=self.ctx.base_path
+        )
         if tag_path is None:
             return dav_error_response(
                 DAV, DavError.LOCK_TOKEN_MATCHES_REQUEST_URI, status=412
@@ -267,7 +284,12 @@ class LockHandler:
                     DAV, DavError.LOCK_TOKEN_MATCHES_REQUEST_URI, status=412
                 )
             active_locks = await lock_store.get_locks_in_scope(target.norm_path)
-            return xml_response(build_lock_prop_response_xml(active_locks), status=200)
+            return xml_response(
+                build_lock_prop_response_xml(
+                    active_locks, base_path=self.ctx.base_path
+                ),
+                status=200,
+            )
 
     async def _create_lock_on_unmapped(
         self,
@@ -284,7 +306,9 @@ class LockHandler:
             if _locks_conflict(rec, target.norm_path, depth, new_lock.scope)
         )
         if conflicts:
-            return _build_lock_conflict_response(target, depth, conflicts)
+            return _build_lock_conflict_response(
+                target, depth, conflicts, base_path=self.ctx.base_path
+            )
         await self.ctx.store.write_resource(
             res_path,
             empty_byte_stream(),
@@ -295,7 +319,9 @@ class LockHandler:
             created = await lock_store.create_lock(new_lock)
         except LockConflictError as err:
             await self.ctx.store.delete_resource(res_path)
-            return _build_lock_conflict_response(target, depth, err.conflicting_locks)
+            return _build_lock_conflict_response(
+                target, depth, err.conflicting_locks, base_path=self.ctx.base_path
+            )
         except BaseException:
             await self.ctx.store.delete_resource(res_path)
             raise
@@ -305,7 +331,7 @@ class LockHandler:
             )
         active_locks = await lock_store.get_locks_in_scope(target.norm_path)
         return xml_response(
-            build_lock_prop_response_xml(active_locks),
+            build_lock_prop_response_xml(active_locks, base_path=self.ctx.base_path),
             status=201,
             headers={HttpHeader.LOCK_TOKEN: f"<{created.token}>"},
         )
@@ -361,11 +387,13 @@ class LockHandler:
                 created = await lock_store.create_lock(new_lock)
             except LockConflictError as err:
                 return _build_lock_conflict_response(
-                    target, depth, err.conflicting_locks
+                    target, depth, err.conflicting_locks, base_path=self.ctx.base_path
                 )
             active_locks = await lock_store.get_locks_in_scope(target.norm_path)
             return xml_response(
-                build_lock_prop_response_xml(active_locks),
+                build_lock_prop_response_xml(
+                    active_locks, base_path=self.ctx.base_path
+                ),
                 status=200,
                 headers={HttpHeader.LOCK_TOKEN: f"<{created.token}>"},
             )

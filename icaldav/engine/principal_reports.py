@@ -114,33 +114,54 @@ def evaluate_privileged_props(
 
 def _extract_property_ace_href(
     target: ResourceTarget, prop_tag: PropertyTag
-) -> str | None:
-    """Resolve a single principal href from an ACE's `<DAV:property>` element (RFC 3744 §5.5.1)."""
+) -> tuple[str, bool] | None:
+    """Resolve a single principal href and dead-XML flag from an ACE's `<DAV:property>` element."""
     raw_val = resolve_single_prop(target, prop_tag)
     if raw_val is None:
         return None
     hrefs = extract_property_hrefs(prop_tag, raw_val)
-    return hrefs[0] if len(hrefs) == 1 else None
+    if len(hrefs) != 1:
+        return None
+    return hrefs[0], is_infoset_value(raw_val)
 
 
 def _collect_acl_principal_refs(
-    target: ResourceTarget, origin: tuple[str, str, int] | None
+    target: ResourceTarget,
+    origin: tuple[str, str, int] | None,
+    *,
+    base_path: str = "",
 ) -> list[tuple[str, str | None]]:
     """Extract ordered, deduplicated `(display_href, canonical_local_href)` pairs from `target`'s ACL."""
     seen: set[str] = set()
     refs: list[tuple[str, str | None]] = []
     for ace in _resolve_acl(target):
         raw_href: str | None = None
+        is_dead_xml = False
         if ace.principal_kind == PrincipalMatchKind.HREF:
             raw_href = ace.principal_href
         elif (
             ace.principal_kind == PrincipalMatchKind.PROPERTY
             and ace.principal_property is not None
         ):
-            raw_href = _extract_property_ace_href(target, ace.principal_property)
+            extracted = _extract_property_ace_href(target, ace.principal_property)
+            if extracted is not None:
+                raw_href, is_dead_xml = extracted
         if not raw_href:
             continue
-        local_href = resolve_internal_href(raw_href, origin)
+        local_href = (
+            resolve_local_href(raw_href, origin, base_path=base_path)
+            if is_dead_xml
+            else resolve_internal_href(raw_href, origin)
+        )
+        # Skip cross-prefix path-absolute dead-XML hrefs rather than fabricating <base_path>/other/... on output.
+        if (
+            local_href is None
+            and is_dead_xml
+            and base_path
+            and raw_href.startswith("/")
+            and not raw_href.startswith("//")
+        ):
+            continue
         dedup_key = local_href if local_href is not None else raw_href
         if dedup_key in seen:
             continue
@@ -176,6 +197,7 @@ async def evaluate_acl_principal_prop_set(
     owner_href: str | None = None,
     max_resource_size: int | None = None,
     origin: tuple[str, str, int] | None = None,
+    base_path: str = "",
 ) -> WebDavMultiStatus:
     """Evaluate an RFC 3744 §9.2 `DAV:acl-principal-prop-set` REPORT."""
     canonical_href = normalize_decoded_local_path(query.href)
@@ -224,7 +246,7 @@ async def evaluate_acl_principal_prop_set(
             if target is None:
                 raise FileNotFoundError(f"Resource not found: {query.href}")
 
-            refs = _collect_acl_principal_refs(target, origin)
+            refs = _collect_acl_principal_refs(target, origin, base_path=base_path)
             responses = [
                 await _evaluate_acl_principal_entry(
                     state, display_href, local_href, props
@@ -254,6 +276,8 @@ def _target_matches_principal_property(
     norm_caller: str | None,
     norm_groups: frozenset[str],
     origin: tuple[str, str, int] | None,
+    *,
+    base_path: str = "",
 ) -> bool:
     """Return True when `prop_tag` on `target` contains an href matching the current user."""
     if norm_caller is None or not _is_matchable_principal_property(
@@ -266,7 +290,7 @@ def _target_matches_principal_property(
     is_dead_xml = is_infoset_value(raw_val)
     for raw_href in extract_property_hrefs(prop_tag, raw_val):
         local_href = (
-            resolve_local_href(raw_href, origin)
+            resolve_local_href(raw_href, origin, base_path=base_path)
             if is_dead_xml
             else resolve_internal_href(raw_href, origin)
         )
@@ -331,7 +355,12 @@ async def _evaluate_match_candidate(
     if target is None:
         return None
     if not _target_matches_principal_property(
-        target, query.principal_property, norm_caller, norm_groups, state.origin
+        target,
+        query.principal_property,
+        norm_caller,
+        norm_groups,
+        state.origin,
+        base_path=state.base_path,
     ):
         return None
     return evaluate_privileged_props(target, query.props, granted)
@@ -455,6 +484,7 @@ async def evaluate_principal_match(
     owner_href: str | None = None,
     max_resource_size: int | None = None,
     origin: tuple[str, str, int] | None = None,
+    base_path: str = "",
 ) -> WebDavMultiStatus:
     """Evaluate an RFC 3744 §9.3 `DAV:principal-match` REPORT."""
     canonical_href = normalize_decoded_local_path(query.href)
@@ -481,6 +511,7 @@ async def evaluate_principal_match(
                 owner_href=owner_href,
                 max_resource_size=max_resource_size,
                 origin=origin,
+                base_path=base_path,
                 include_locks=_LOCKDISCOVERY_TAG in spec_tags,
                 include_group_members=_GROUP_MEMBER_SET_TAG in spec_tags,
                 include_group_membership=_GROUP_MEMBERSHIP_TAG in spec_tags,

@@ -13,6 +13,13 @@ from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
 from icaldav.webdav.engine.acl import AccessControlEntry, serialize_acl
+from icaldav.webdav.engine.models import (
+    ExpandedPropertyValue,
+    PropstatBlock,
+    WebDavMultiStatus,
+    WebDavResourceStatus,
+)
+from icaldav.webdav.engine.paths import strip_base_path
 from icaldav.webdav.engine.property_specs import PropertySpec
 from icaldav.webdav.protocol import DAV, DavPrivilege, DavProp, DavReport, qname
 from icaldav.webdav.server import (
@@ -39,7 +46,11 @@ from icaldav.webdav.store.sqlite_sidecars import SQLitePropertyStore
 from icaldav.webdav.store.types import CollectionPath, PropertyTag, ResourcePath
 from icaldav.webdav.xml.codec import parse_xml
 from icaldav.webdav.xml.lock import build_lock_request_xml, parse_lock_response_xml
-from icaldav.webdav.xml.propfind import build_propfind_xml, parse_multistatus_xml
+from icaldav.webdav.xml.propfind import (
+    build_propfind_response_xml,
+    build_propfind_xml,
+    parse_multistatus_xml,
+)
 from icaldav.webdav.xml.proppatch import (
     build_proppatch_xml,
     parse_proppatch_response,
@@ -1223,3 +1234,501 @@ async def test_http_auth_config_basic_and_bearer(aiohttp_client) -> None:
     assert ok.status == 201
     bad = await client.get("/doc.txt", headers={"Authorization": "Bearer wrong"})
     assert bad.status == 401
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("", ""),
+        ("/", ""),
+        ("/dav", "/dav"),
+        ("/dav/", "/dav"),
+        ("/api/v1/dav", "/api/v1/dav"),
+        ("/api/v1/dav/", "/api/v1/dav"),
+        ("/my dav", "/my dav"),
+    ],
+)
+def test_router_normalizes_base_path(raw: str, expected: str) -> None:
+    router = WebDavRouter(MemoryWebDavStore(), base_path=raw)
+    assert router.base_path == expected
+    assert router.ctx.base_path == expected
+
+
+@pytest.mark.parametrize(
+    "bad_base_path",
+    [
+        "dav",
+        "//",
+        "/dav//",
+        "/dav//v1",
+        "/dav/.",
+        "/dav/../other",
+        "/dav?x=1",
+        "/dav#frag",
+        "/dav%20x",
+        "/dav\\x",
+        " /dav",
+        "/dav ",
+        "/a /b",
+        "/dav\x7f",
+        "/dav\x00",
+    ],
+)
+def test_router_rejects_invalid_base_path(bad_base_path: str) -> None:
+    with pytest.raises(ValueError, match="base_path|Invalid segment"):
+        WebDavRouter(MemoryWebDavStore(), base_path=bad_base_path)
+
+
+async def test_router_base_path_subapp_full_lifecycle(aiohttp_client) -> None:
+    """Mounted under /dav, WebDavRouter prefixes wire hrefs while keeping store/ACL keys canonical."""
+    alice = WebDavPrincipal(
+        user_id="alice",
+        principal_path="/principals/alice/",
+        display_name="Alice",
+        email="mailto:alice@example.com",
+    )
+    store = MemoryWebDavStore()
+    acls = MemoryAclStore()
+    locks = MemoryLockStore()
+    props = MemoryPropertyStore()
+    sync = MemorySyncStore()
+    principals = _DictPrincipalStore((alice,))
+    auth = HttpAuthConfig(
+        basic_verifier=dict_basic_verifier({"alice": "secret"}),
+        exempt_paths=frozenset({"/public.txt"}),
+    )
+    dav_app = WebDavRouter(
+        store,
+        property_store=props,
+        lock_store=locks,
+        acl_store=acls,
+        sync_store=sync,
+        principal_store=principals,
+        auth=auth,
+        owner_href="/principals/alice/",
+        base_path="/dav/",
+    ).create_app()
+
+    async def _health(_request: web.Request) -> web.Response:
+        return web.Response(text="ok")
+
+    parent = web.Application()
+    parent.router.add_get("/health", _health)
+    parent.add_subapp("/dav", dav_app)
+    client: TestClient = await aiohttp_client(parent)
+    hdrs = {"Authorization": "Basic YWxpY2U6c2VjcmV0"}
+
+    assert (await client.get("/health")).status == 200
+    assert (await client.options("/dav", headers=hdrs)).status == 200
+    assert (await client.options("/dav/", headers=hdrs)).status == 200
+
+    # Bare /dav (no trailing slash) and /dav/ both route to root; DELETE and MKCOL reject with 405.
+    assert (await client.delete("/dav", headers=hdrs)).status == 405
+    assert (await client.request("MKCOL", "/dav", headers=hdrs)).status == 405
+    pf_body = build_propfind_xml(
+        [
+            PropertyTag(DAV, DavProp.CURRENT_USER_PRINCIPAL),
+            PropertyTag(DAV, DavProp.OWNER),
+            PropertyTag(DAV, DavProp.PRINCIPAL_COLLECTION_SET),
+        ]
+    )
+    for root_url in ("/dav", "/dav/"):
+        pf_root = await client.request(
+            "PROPFIND", root_url, data=pf_body, headers={**hdrs, "Depth": "0"}
+        )
+        assert pf_root.status == 207
+        pf_xml = await pf_root.read()
+        items = parse_multistatus_xml(pf_xml)
+        assert items[0].href == "/dav/"
+        props_200 = items[0].propstats[0].properties
+        assert (
+            props_200[PropertyTag(DAV, DavProp.CURRENT_USER_PRINCIPAL)]
+            == "/dav/principals/alice/"
+        )
+        assert props_200[PropertyTag(DAV, DavProp.OWNER)] == "/dav/principals/alice/"
+        assert props_200[PropertyTag(DAV, DavProp.PRINCIPAL_COLLECTION_SET)] == [
+            "/dav/principals/"
+        ]
+
+    # MKCOL, PUT (including percent-encoded space), GET, PROPPATCH, and exempt_paths.
+    assert (await client.request("MKCOL", "/dav/docs", headers=hdrs)).status == 201
+    assert await store.get_collection_meta(CollectionPath(path="/docs")) is not None
+    assert (
+        await client.put("/dav/docs/a%20b.txt", data=b"hello", headers=hdrs)
+    ).status == 201
+    assert await store.get_resource_meta(ResourcePath(path="/docs/a b.txt")) is not None
+    assert (
+        await (await client.get("/dav/docs/a%20b.txt", headers=hdrs)).read() == b"hello"
+    )
+    assert (
+        await client.put("/dav/public.txt", data=b"pub", headers=hdrs)
+    ).status == 201
+    # exempt_paths skips HTTP 401; ACL still fails closed with 403 until read is granted.
+    exempt_resp = await client.get("/dav/public.txt")
+    assert exempt_resp.status == 403
+    exempt_xml = parse_xml(await exempt_resp.read())
+    assert (
+        exempt_xml.findtext(f".//{qname(DAV, 'resource')}/{qname(DAV, 'href')}")
+        == "/dav/public.txt"
+    )
+    # Encoded slash must not bypass auth via exempt_paths.
+    assert (await client.get("/dav/public%2Etxt")).status == 403
+    assert (await client.get("/dav/sub%2Fpublic.txt")).status == 401
+
+    note_tag = PropertyTag("https://example.com/ns", "note")
+    pp = await client.request(
+        "PROPPATCH",
+        "/dav/docs/a%20b.txt",
+        data=build_proppatch_xml(set_props={note_tag: "v"}),
+        headers=hdrs,
+    )
+    assert pp.status == 207
+    assert parse_multistatus_xml(await pp.read())[0].href == "/dav/docs/a%20b.txt"
+
+    # COPY/MOVE accept path-absolute and same-origin absolute URLs, reject cross-prefix with 502.
+    abs_dest = str(client.make_url("/dav/docs/moved.txt"))
+    assert (
+        await client.request(
+            "COPY",
+            "/dav/docs/a%20b.txt",
+            headers={**hdrs, "Destination": "/dav/docs/copied.txt"},
+        )
+    ).status == 201
+    assert (
+        await client.request(
+            "COPY",
+            "/dav/docs/a%20b.txt",
+            headers={**hdrs, "Destination": "/other/copied.txt"},
+        )
+    ).status == 502
+    assert (
+        await client.request(
+            "COPY",
+            "/dav/docs/a%20b.txt",
+            headers={**hdrs, "Destination": "/dav2/copied.txt"},
+        )
+    ).status == 502
+    assert (
+        await client.request(
+            "MOVE",
+            "/dav/docs/copied.txt",
+            headers={**hdrs, "Destination": abs_dest},
+        )
+    ).status == 201
+    assert (
+        await store.get_resource_meta(ResourcePath(path="/docs/moved.txt")) is not None
+    )
+
+    # LOCK, lockroot prefix, locked-PUT error href, tagged If (valid + cross-prefix), refresh, UNLOCK.
+    lock_resp = await client.request(
+        "LOCK",
+        "/dav/docs/moved.txt",
+        data=build_lock_request_xml(scope="exclusive"),
+        headers={**hdrs, "Depth": "0"},
+    )
+    assert lock_resp.status == 200
+    token = lock_resp.headers["Lock-Token"].strip("<>")
+    active_locks = parse_lock_response_xml(await lock_resp.read())
+    assert active_locks[0].token == token
+    assert active_locks[0].lock_root == "/dav/docs/moved.txt"
+    stored_lock = await locks.get_lock(token)
+    assert stored_lock is not None and stored_lock.lock_root == "/docs/moved.txt"
+
+    locked_put = await client.put("/dav/docs/moved.txt", data=b"x", headers=hdrs)
+    assert locked_put.status == 423
+    locked_xml = parse_xml(await locked_put.read())
+    assert (
+        locked_xml.findtext(
+            f".//{qname(DAV, 'lock-token-submitted')}/{qname(DAV, 'href')}"
+        )
+        == "/dav/docs/moved.txt"
+    )
+
+    conflict_lock = await client.request(
+        "LOCK",
+        "/dav/docs/moved.txt",
+        data=build_lock_request_xml(scope="exclusive"),
+        headers={**hdrs, "Depth": "0"},
+    )
+    assert conflict_lock.status == 423
+    assert (
+        parse_xml(await conflict_lock.read()).findtext(
+            f".//{qname(DAV, 'no-conflicting-lock')}/{qname(DAV, 'href')}"
+        )
+        == "/dav/docs/moved.txt"
+    )
+
+    # PROPFIND lockdiscovery prefixes lockroot while leaving urn:uuid locktoken untouched.
+    pf_lock = await client.request(
+        "PROPFIND",
+        "/dav/docs/moved.txt",
+        data=build_propfind_xml([PropertyTag(DAV, DavProp.LOCKDISCOVERY)]),
+        headers={**hdrs, "Depth": "0"},
+    )
+    assert pf_lock.status == 207
+    pf_lock_xml = parse_xml(await pf_lock.read())
+    assert (
+        pf_lock_xml.findtext(f".//{qname(DAV, 'locktoken')}/{qname(DAV, 'href')}")
+        == token
+    )
+    assert (
+        pf_lock_xml.findtext(f".//{qname(DAV, 'lockroot')}/{qname(DAV, 'href')}")
+        == "/dav/docs/moved.txt"
+    )
+
+    # Collection COPY over a locked descendant returns 207 with prefixed error hrefs.
+    assert (await client.request("MKCOL", "/dav/dst", headers=hdrs)).status == 201
+    assert (
+        await client.put("/dav/dst/moved.txt", data=b"d", headers=hdrs)
+    ).status == 201
+    dst_lock = await client.request(
+        "LOCK",
+        "/dav/dst/moved.txt",
+        data=build_lock_request_xml(scope="exclusive"),
+        headers={**hdrs, "Depth": "0"},
+    )
+    assert dst_lock.status == 200
+    dst_token = dst_lock.headers["Lock-Token"].strip("<>")
+    copy_207 = await client.request(
+        "COPY",
+        "/dav/docs/",
+        headers={**hdrs, "Destination": "/dav/dst/", "Overwrite": "T"},
+    )
+    assert copy_207.status == 207
+    copy_207_xml = parse_xml(await copy_207.read())
+    assert (
+        copy_207_xml.findtext(f".//{qname(DAV, 'response')}/{qname(DAV, 'href')}")
+        == "/dav/dst/moved.txt"
+    )
+    assert (
+        copy_207_xml.findtext(
+            f".//{qname(DAV, 'lock-token-submitted')}/{qname(DAV, 'href')}"
+        )
+        == "/dav/dst/moved.txt"
+    )
+    assert (
+        await client.request(
+            "UNLOCK",
+            "/dav/dst/moved.txt",
+            headers={**hdrs, "Lock-Token": f"<{dst_token}>"},
+        )
+    ).status == 204
+
+    assert (
+        await client.put(
+            "/dav/docs/moved.txt",
+            data=b"x",
+            headers={**hdrs, "If": f"</other/docs/moved.txt> (<{token}>)"},
+        )
+    ).status == 400
+    assert (
+        await client.put(
+            "/dav/docs/moved.txt",
+            data=b"updated",
+            headers={**hdrs, "If": f"</dav/docs/moved.txt> (<{token}>)"},
+        )
+    ).status == 204
+    assert (
+        await client.request(
+            "LOCK",
+            "/dav/docs/moved.txt",
+            headers={**hdrs, "If": f"</other/docs/moved.txt> (<{token}>)"},
+        )
+    ).status == 412
+    assert (
+        await client.request(
+            "LOCK",
+            "/dav/docs/moved.txt",
+            headers={**hdrs, "If": f"</dav/docs/moved.txt> (<{token}>)"},
+        )
+    ).status == 200
+    assert (
+        await client.request(
+            "UNLOCK",
+            "/dav/docs/moved.txt",
+            headers={**hdrs, "Lock-Token": f"<{token}>"},
+        )
+    ).status == 204
+
+    # ACL accepts prefixed principal hrefs, rejects cross-prefix, and stores canonical keys.
+    bad_acl = (
+        b'<d:acl xmlns:d="DAV:"><d:ace><d:principal>'
+        b"<d:href>/other/principals/alice/</d:href></d:principal>"
+        b"<d:grant><d:privilege><d:all/></d:privilege></d:grant></d:ace></d:acl>"
+    )
+    assert (
+        await client.request("ACL", "/dav/docs/", data=bad_acl, headers=hdrs)
+    ).status == 403
+    double_slash_acl = bad_acl.replace(b"/other/", b"/dav//")
+    assert (
+        await client.request("ACL", "/dav/docs/", data=double_slash_acl, headers=hdrs)
+    ).status == 403
+    good_acl = bad_acl.replace(b"/other/", b"/dav/")
+    assert (
+        await client.request("ACL", "/dav/docs/", data=good_acl, headers=hdrs)
+    ).status == 200
+    stored_acl = await acls.get_acl(CollectionPath(path="/docs"))
+    assert stored_acl is not None
+    assert "/principals/alice/" in stored_acl and "/dav/" not in stored_acl
+    pf_acl = await client.request(
+        "PROPFIND",
+        "/dav/docs/",
+        data=build_propfind_xml([PropertyTag(DAV, DavProp.ACL)]),
+        headers={**hdrs, "Depth": "0"},
+    )
+    assert pf_acl.status == 207
+    assert (
+        parse_xml(await pf_acl.read()).findtext(
+            f".//{qname(DAV, 'principal')}/{qname(DAV, 'href')}"
+        )
+        == "/dav/principals/alice/"
+    )
+
+    # sync-collection prefixes changed and deleted hrefs.
+    page = await client.request(
+        "REPORT",
+        "/dav/docs/",
+        data=build_sync_collection_xml(sync_token=""),
+        headers=hdrs,
+    )
+    assert page.status == 207
+    parsed_page = parse_sync_collection_page(
+        await page.read(), collection_url="/dav/docs/"
+    )
+    assert sorted(r.href for r in parsed_page.resources) == [
+        "/dav/docs/a%20b.txt",
+        "/dav/docs/moved.txt",
+    ]
+    assert (await client.delete("/dav/docs/moved.txt", headers=hdrs)).status == 204
+    assert parsed_page.sync_token is not None
+    page2 = await client.request(
+        "REPORT",
+        "/dav/docs/",
+        data=build_sync_collection_xml(sync_token=parsed_page.sync_token),
+        headers=hdrs,
+    )
+    assert page2.status == 207
+    parsed_page2 = parse_sync_collection_page(
+        await page2.read(), collection_url="/dav/docs/"
+    )
+    assert parsed_page2.deleted_hrefs == ["/dav/docs/moved.txt"]
+
+    # Unauthorized request emits prefixed <D:need-privileges><D:resource><D:href>.
+    denied = await client.get("/dav/docs/a%20b.txt")
+    assert denied.status == 401
+    bob_auth = HttpAuthConfig(
+        basic_verifier=dict_basic_verifier({"bob": "pw"}),
+        allow_anonymous=True,
+    )
+    bob_app = WebDavRouter(
+        store,
+        acl_store=acls,
+        principal_store=principals,
+        auth=bob_auth,
+        owner_href="/principals/alice/",
+        base_path="/dav",
+    ).create_app()
+    bob_parent = web.Application()
+    bob_parent.add_subapp("/dav", bob_app)
+    bob_client: TestClient = await aiohttp_client(bob_parent)
+    need_priv = await bob_client.get("/dav/docs/a%20b.txt")
+    assert need_priv.status == 403
+    assert (
+        parse_xml(await need_priv.read()).findtext(
+            f".//{qname(DAV, 'resource')}/{qname(DAV, 'href')}"
+        )
+        == "/dav/docs/a%20b.txt"
+    )
+
+
+async def test_router_base_path_standalone_and_space_encoding(aiohttp_client) -> None:
+    """Standalone base_path routes bare /dav and /dav/, rejects cross-prefix paths, and encodes spaces."""
+    assert strip_base_path("/dav", "/dav") == "/"
+    assert strip_base_path("/other", "/dav") is None
+
+    store = MemoryWebDavStore()
+    auth = HttpAuthConfig(
+        basic_verifier=dict_basic_verifier({"alice": "secret"}),
+        exempt_paths=frozenset({"/public.txt"}),
+    )
+    standalone_app = WebDavRouter(store, auth=auth, base_path="/dav").create_app()
+    client: TestClient = await aiohttp_client(standalone_app)
+    hdrs = {"Authorization": "Basic YWxpY2U6c2VjcmV0"}
+    for url in ("/dav", "/dav/"):
+        pf = await client.request(
+            "PROPFIND", url, data=build_propfind_xml(), headers={**hdrs, "Depth": "0"}
+        )
+        assert pf.status == 207
+        assert parse_multistatus_xml(await pf.read())[0].href == "/dav/"
+        assert (await client.delete(url, headers=hdrs)).status == 405
+    assert (await client.get("/other/x", headers=hdrs)).status == 404
+    assert (await client.get("/other/public.txt")).status == 401
+
+    # Live expand-property keeps canonical /foo distinct from /dav/foo under base_path="/dav".
+    gms_tag = PropertyTag(DAV, DavProp.GROUP_MEMBER_SET)
+    expanded_ms = WebDavMultiStatus(
+        responses=[
+            WebDavResourceStatus(
+                href="/principals/g/",
+                propstats=[
+                    PropstatBlock(
+                        status_code=200,
+                        properties={
+                            gms_tag: ExpandedPropertyValue(
+                                raw_value=["/foo", "/dav/foo"],
+                                expanded_hrefs={
+                                    "/foo": WebDavResourceStatus(
+                                        href="/foo",
+                                        propstats=[
+                                            PropstatBlock(
+                                                status_code=200,
+                                                properties={
+                                                    PropertyTag(
+                                                        DAV, DavProp.DISPLAYNAME
+                                                    ): "root-foo"
+                                                },
+                                            )
+                                        ],
+                                    ),
+                                    "/dav/foo": WebDavResourceStatus(
+                                        href="/dav/foo",
+                                        propstats=[
+                                            PropstatBlock(
+                                                status_code=200,
+                                                properties={
+                                                    PropertyTag(
+                                                        DAV, DavProp.DISPLAYNAME
+                                                    ): "nested-dav-foo"
+                                                },
+                                            )
+                                        ],
+                                    ),
+                                },
+                            )
+                        },
+                    )
+                ],
+            )
+        ]
+    )
+    exp_xml = parse_xml(build_propfind_response_xml(expanded_ms, base_path="/dav"))
+    nested = exp_xml.findall(
+        f".//{qname(DAV, 'group-member-set')}/{qname(DAV, 'response')}"
+    )
+    assert [
+        (
+            el.findtext(qname(DAV, "href")),
+            el.findtext(f".//{qname(DAV, 'displayname')}"),
+        )
+        for el in nested
+    ] == [("/dav/foo", "root-foo"), ("/dav/dav/foo", "nested-dav-foo")]
+
+    # Space-containing base_path percent-encodes wire hrefs cleanly.
+    space_ms = WebDavMultiStatus(
+        responses=[WebDavResourceStatus(href="/docs/a b.txt", status_code=200)]
+    )
+    space_xml = parse_xml(build_propfind_response_xml(space_ms, base_path="/my dav"))
+    assert (
+        space_xml.findtext(f".//{qname(DAV, 'response')}/{qname(DAV, 'href')}")
+        == "/my%20dav/docs/a%20b.txt"
+    )

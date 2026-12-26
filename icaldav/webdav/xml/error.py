@@ -54,49 +54,58 @@ def build_dav_error_xml(
     local_name: str,
     *,
     href: str | None = None,
+    base_path: str = "",
 ) -> bytes:
     """Build an RFC 4918 §16 `<D:error>` XML response body."""
     root = ET.Element(DAV_ERROR)
     cond = ET.SubElement(root, qname(namespace, local_name))
     if href is not None:
-        append_href(cond, href)
+        append_href(cond, href, base_path=base_path)
     return serialize_xml(root)
 
 
 def _build_need_privileges_element(
     requirements: Sequence[tuple[str, PropertyTag]],
+    *,
+    base_path: str = "",
 ) -> ET.Element:
     need_privs = ET.Element(_DAV_NEED_PRIVILEGES)
     for href, priv in requirements:
         res_el = ET.SubElement(need_privs, _DAV_RESOURCE)
-        append_href(res_el, href)
+        append_href(res_el, href, base_path=base_path)
         priv_el = ET.SubElement(res_el, _DAV_PRIVILEGE)
         ET.SubElement(priv_el, qname_tag(priv))
     return need_privs
 
 
-def _build_lock_token_submitted_element(hrefs: Sequence[str]) -> ET.Element:
+def _build_lock_token_submitted_element(
+    hrefs: Sequence[str], *, base_path: str = ""
+) -> ET.Element:
     if not hrefs:
         raise ValueError("DAV:lock-token-submitted requires at least one href")
     lts = ET.Element(_DAV_LOCK_TOKEN_SUBMITTED)
     for href in hrefs:
-        append_href(lts, href)
+        append_href(lts, href, base_path=base_path)
     return lts
 
 
 def build_need_privileges_xml(
     requirements: Sequence[tuple[str, PropertyTag]],
+    *,
+    base_path: str = "",
 ) -> bytes:
     """Build an RFC 3744 §7.1.1 `<DAV:error><DAV:need-privileges>` response body."""
     root = ET.Element(DAV_ERROR)
-    root.append(_build_need_privileges_element(requirements))
+    root.append(_build_need_privileges_element(requirements, base_path=base_path))
     return serialize_xml(root)
 
 
-def build_lock_token_submitted_xml(hrefs: Sequence[str]) -> bytes:
+def build_lock_token_submitted_xml(
+    hrefs: Sequence[str], *, base_path: str = ""
+) -> bytes:
     """Build an RFC 4918 §16 `<DAV:error><DAV:lock-token-submitted>` response body."""
     root = ET.Element(DAV_ERROR)
-    root.append(_build_lock_token_submitted_element(hrefs))
+    root.append(_build_lock_token_submitted_element(hrefs, base_path=base_path))
     return serialize_xml(root)
 
 
@@ -110,7 +119,11 @@ class MultiStatusErrorEntry:
     need_privileges: tuple[tuple[str, PropertyTag], ...] = ()
 
 
-def build_error_multistatus_xml(entries: Sequence[MultiStatusErrorEntry]) -> bytes:
+def build_error_multistatus_xml(
+    entries: Sequence[MultiStatusErrorEntry],
+    *,
+    base_path: str = "",
+) -> bytes:
     """Build a `<DAV:multistatus>` XML body reporting per-href failures (RFC 4918 §14.24)."""
     if not entries:
         raise ValueError("Multi-Status error response requires at least one entry")
@@ -127,14 +140,22 @@ def build_error_multistatus_xml(entries: Sequence[MultiStatusErrorEntry]) -> byt
                 "MultiStatusErrorEntry cannot specify both lock_token_hrefs and need_privileges"
             )
         resp_el = ET.SubElement(root, DAV_RESPONSE)
-        append_href(resp_el, entry.href)
+        append_href(resp_el, entry.href, base_path=base_path)
         ET.SubElement(resp_el, DAV_STATUS).text = format_http_status(entry.status_code)
         if entry.lock_token_hrefs:
             err_el = ET.SubElement(resp_el, DAV_ERROR)
-            err_el.append(_build_lock_token_submitted_element(entry.lock_token_hrefs))
+            err_el.append(
+                _build_lock_token_submitted_element(
+                    entry.lock_token_hrefs, base_path=base_path
+                )
+            )
         elif entry.need_privileges:
             err_el = ET.SubElement(resp_el, DAV_ERROR)
-            err_el.append(_build_need_privileges_element(entry.need_privileges))
+            err_el.append(
+                _build_need_privileges_element(
+                    entry.need_privileges, base_path=base_path
+                )
+            )
     return serialize_xml(root)
 
 

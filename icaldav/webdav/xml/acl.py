@@ -184,7 +184,10 @@ def _append_supported_privilege(parent: ET.Element, node: SupportedPrivilege) ->
 
 
 def _build_optional_href_element(
-    name: str, val: str | Literal[SpecialPropertyValue.EMPTY_HREF]
+    name: str,
+    val: str | Literal[SpecialPropertyValue.EMPTY_HREF],
+    *,
+    base_path: str = "",
 ) -> ET.Element:
     """Serialize an optional-href DAV element such as DAV:owner or DAV:group (RFC 3744 §5.1/§5.2)."""
     elem = ET.Element(qname(DAV, name))
@@ -194,7 +197,7 @@ def _build_optional_href_element(
         raise ValueError(
             f"{name} requires a non-empty href string or EMPTY_HREF, got {val!r}"
         )
-    append_href(elem, val)
+    append_href(elem, val, base_path=base_path)
     return elem
 
 
@@ -219,12 +222,14 @@ def _build_current_user_privilege_set_element(
     return cups
 
 
-def _append_ace_principal(ace_elem: ET.Element, ace: AccessControlEntry) -> None:
+def _append_ace_principal(
+    ace_elem: ET.Element, ace: AccessControlEntry, *, base_path: str = ""
+) -> None:
     """Append `<DAV:principal>` (optionally wrapped in `<DAV:invert>`) to `ace_elem`."""
     container = ET.SubElement(ace_elem, _DAV_INVERT) if ace.invert else ace_elem
     principal = ET.SubElement(container, _DAV_PRINCIPAL)
     if ace.principal_kind == PrincipalMatchKind.HREF and ace.principal_href:
-        append_href(principal, ace.principal_href)
+        append_href(principal, ace.principal_href, base_path=base_path)
     elif ace.principal_kind == PrincipalMatchKind.PROPERTY and ace.principal_property:
         prop_elem = ET.SubElement(principal, _DAV_PROPERTY)
         ET.SubElement(prop_elem, qname_tag(ace.principal_property))
@@ -232,12 +237,14 @@ def _append_ace_principal(ace_elem: ET.Element, ace: AccessControlEntry) -> None
         ET.SubElement(principal, qname(DAV, ace.principal_kind.value))
 
 
-def _build_acl_element(aces: Sequence[AccessControlEntry]) -> ET.Element:
+def _build_acl_element(
+    aces: Sequence[AccessControlEntry], *, base_path: str = ""
+) -> ET.Element:
     """Serialize `<DAV:acl>` from AccessControlEntry items (RFC 3744 §5.5)."""
     acl = ET.Element(_DAV_ACL)
     for ace in aces:
         ace_elem = ET.SubElement(acl, _DAV_ACE)
-        _append_ace_principal(ace_elem, ace)
+        _append_ace_principal(ace_elem, ace, base_path=base_path)
         action_elem = ET.SubElement(ace_elem, _DAV_GRANT if ace.grant else _DAV_DENY)
         for p_tag in ace.grant or ace.deny:
             priv = ET.SubElement(action_elem, _DAV_PRIVILEGE)
@@ -246,7 +253,7 @@ def _build_acl_element(aces: Sequence[AccessControlEntry]) -> ET.Element:
             ET.SubElement(ace_elem, qname(DAV, DavTag.PROTECTED))
         if ace.inherited_href:
             inherited_elem = ET.SubElement(ace_elem, qname(DAV, DavTag.INHERITED))
-            append_href(inherited_elem, ace.inherited_href)
+            append_href(inherited_elem, ace.inherited_href, base_path=base_path)
     return acl
 
 
@@ -258,40 +265,50 @@ def _build_acl_restrictions_element(restrictions: Sequence[str]) -> ET.Element:
     return restr
 
 
-def _build_href_list_element(name: str, hrefs: Sequence[str]) -> ET.Element:
+def _build_href_list_element(
+    name: str, hrefs: Sequence[str], *, base_path: str = ""
+) -> ET.Element:
     """Serialize a DAV property containing zero or more `<DAV:href>` children."""
     container = ET.Element(qname(DAV, name))
     for href in hrefs:
-        append_href(container, href)
+        append_href(container, href, base_path=base_path)
     return container
 
 
-_DAV_ACL_BUILDERS: dict[str, Callable[[Any], ET.Element]] = {
-    DavProp.OWNER: lambda v: _build_optional_href_element(DavProp.OWNER, v),
-    DavProp.GROUP: lambda v: _build_optional_href_element(DavProp.GROUP, v),
-    DavProp.SUPPORTED_PRIVILEGE_SET: _build_supported_privilege_set_element,
-    DavProp.CURRENT_USER_PRIVILEGE_SET: _build_current_user_privilege_set_element,
-    DavProp.ACL: _build_acl_element,
-    DavProp.ACL_RESTRICTIONS: _build_acl_restrictions_element,
-    DavProp.INHERITED_ACL_SET: lambda v: _build_href_list_element(
-        DavProp.INHERITED_ACL_SET, v
+_DAV_ACL_BUILDERS: dict[str, Callable[[Any, str], ET.Element]] = {
+    DavProp.OWNER: lambda v, bp: _build_optional_href_element(
+        DavProp.OWNER, v, base_path=bp
     ),
-    DavProp.PRINCIPAL_COLLECTION_SET: lambda v: _build_href_list_element(
-        DavProp.PRINCIPAL_COLLECTION_SET, v
+    DavProp.GROUP: lambda v, bp: _build_optional_href_element(
+        DavProp.GROUP, v, base_path=bp
     ),
-    DavProp.ALTERNATE_URI_SET: lambda v: _build_href_list_element(
-        DavProp.ALTERNATE_URI_SET, v
+    DavProp.SUPPORTED_PRIVILEGE_SET: lambda v,
+    _bp: _build_supported_privilege_set_element(v),
+    DavProp.CURRENT_USER_PRIVILEGE_SET: lambda v,
+    _bp: _build_current_user_privilege_set_element(v),
+    DavProp.ACL: lambda v, bp: _build_acl_element(v, base_path=bp),
+    DavProp.ACL_RESTRICTIONS: lambda v, _bp: _build_acl_restrictions_element(v),
+    DavProp.INHERITED_ACL_SET: lambda v, bp: _build_href_list_element(
+        DavProp.INHERITED_ACL_SET, v, base_path=bp
     ),
-    DavProp.GROUP_MEMBER_SET: lambda v: _build_href_list_element(
-        DavProp.GROUP_MEMBER_SET, v
+    DavProp.PRINCIPAL_COLLECTION_SET: lambda v, bp: _build_href_list_element(
+        DavProp.PRINCIPAL_COLLECTION_SET, v, base_path=bp
     ),
-    DavProp.GROUP_MEMBERSHIP: lambda v: _build_href_list_element(
-        DavProp.GROUP_MEMBERSHIP, v
+    DavProp.ALTERNATE_URI_SET: lambda v, bp: _build_href_list_element(
+        DavProp.ALTERNATE_URI_SET, v, base_path=bp
+    ),
+    DavProp.GROUP_MEMBER_SET: lambda v, bp: _build_href_list_element(
+        DavProp.GROUP_MEMBER_SET, v, base_path=bp
+    ),
+    DavProp.GROUP_MEMBERSHIP: lambda v, bp: _build_href_list_element(
+        DavProp.GROUP_MEMBERSHIP, v, base_path=bp
     ),
 }
 
 
-def build_dav_acl_property(name: str, val: Any) -> ET.Element | None:
+def build_dav_acl_property(
+    name: str, val: Any, *, base_path: str = ""
+) -> ET.Element | None:
     """Build RFC 3744 Section 5 ACL property XML elements."""
     builder = _DAV_ACL_BUILDERS.get(name)
-    return builder(val) if builder is not None else None
+    return builder(val, base_path) if builder is not None else None

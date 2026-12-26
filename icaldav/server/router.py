@@ -11,13 +11,14 @@ from icaldav.server.auth import HttpAuthConfig
 from icaldav.server.context import DEFAULT_MAX_RESOURCE_SIZE, ServerContext
 from icaldav.server.extensions import build_caldav_extensions
 from icaldav.server.handlers.collection import CollectionHandler
-from icaldav.server.handlers.discovery import handle_well_known
+from icaldav.server.handlers.discovery import make_well_known_handler
 from icaldav.server.handlers.report import ReportHandler
 from icaldav.server.http import is_valid_collection_segment
 from icaldav.server.policy import CalDavPolicy
 from icaldav.store.principal import InMemoryPrincipalStore
 from icaldav.store.principal_types import PrincipalStore
 from icaldav.store.types import CalendarStore
+from icaldav.webdav.engine.paths import normalize_base_path, strip_base_path
 from icaldav.webdav.protocol import HttpHeader, HttpMethod
 from icaldav.webdav.server.http import (
     DavHttpError,
@@ -57,11 +58,11 @@ _INVALID_COLLECTION_CACHE_CONTROL: dict[str, str] = {
 }
 
 
-def _check_destination_segments(request: web.Request) -> None:
+def _check_destination_segments(request: web.Request, base_path: str) -> None:
     if request.method not in (HttpMethod.COPY, HttpMethod.MOVE):
         return
     try:
-        dest_segments, _ = parse_destination_and_overwrite(request)
+        dest_segments, _ = parse_destination_and_overwrite(request, base_path=base_path)
     except DavHttpError:
         return
     if not dest_segments:
@@ -81,7 +82,7 @@ def _check_destination_segments(request: web.Request) -> None:
 
 
 def _validate_request_collection_segments(
-    request: web.Request, segments: tuple[str, ...]
+    request: web.Request, segments: tuple[str, ...], base_path: str
 ) -> None:
     has_trailing_slash = request.raw_path.split("?", 1)[0].endswith("/")
     coll_segments = (
@@ -93,11 +94,12 @@ def _validate_request_collection_segments(
             {HttpHeader.CACHE_CONTROL: cache_control} if cache_control else None
         )
         raise DavHttpError(400, "Bad Request: Invalid collection path", headers=headers)
-    _check_destination_segments(request)
+    _check_destination_segments(request, base_path)
 
 
 async def _handle_well_known_middleware_request(
     collection_handler: CollectionHandler,
+    well_known_handler: Handler,
     request: web.Request,
     handler: Handler,
     segments: tuple[str, ...],
@@ -120,7 +122,7 @@ async def _handle_well_known_middleware_request(
         HttpMethod.OPTIONS,
         HttpMethod.PROPFIND,
     ):
-        return await handle_well_known(request)
+        return await well_known_handler(request)
     return web.Response(
         status=405,
         text="Method Not Allowed",
@@ -128,7 +130,12 @@ async def _handle_well_known_middleware_request(
     )
 
 
-def _create_caldav_path_middleware(collection_handler: CollectionHandler) -> Middleware:
+def _create_caldav_path_middleware(
+    collection_handler: CollectionHandler,
+    well_known_handler: Handler,
+    *,
+    base_path: str,
+) -> Middleware:
     """Handle `/.well-known/caldav` discovery and validate CalDAV collection segments."""
 
     @web.middleware
@@ -136,9 +143,10 @@ def _create_caldav_path_middleware(collection_handler: CollectionHandler) -> Mid
         request: web.Request, handler: Handler
     ) -> web.StreamResponse:
         if isinstance(request.match_info.http_exception, web.HTTPException):
+            local_path = strip_base_path(request.path, base_path)
             if (
                 isinstance(request.match_info.http_exception, web.HTTPMethodNotAllowed)
-                and request.path in _WELL_KNOWN_CALDAV_PATHS
+                and local_path in _WELL_KNOWN_CALDAV_PATHS
             ):
                 return web.Response(
                     status=405,
@@ -151,9 +159,9 @@ def _create_caldav_path_middleware(collection_handler: CollectionHandler) -> Mid
             return await handler(request)
         if segments[0] == ".well-known":
             return await _handle_well_known_middleware_request(
-                collection_handler, request, handler, segments
+                collection_handler, well_known_handler, request, handler, segments
             )
-        _validate_request_collection_segments(request, segments)
+        _validate_request_collection_segments(request, segments, base_path)
         return await handler(request)
 
     return _caldav_path_middleware
@@ -174,11 +182,19 @@ class CalDavRouter:
         auth: HttpAuthConfig | None = None,
         default_user: str | None = None,
         owner_href: str | None = None,
+        base_path: str = "",
     ) -> None:
         """Initialize `CalDavRouter` composing `WebDavRouter` with `CalDavPolicy`.
 
-        Raises `ValueError` if `store` implements `AclStore` and neither `auth`
-        nor `default_user` is configured.
+        `base_path` is an optional decoded path-absolute mount prefix (e.g.
+        `"/dav"`). Outbound `<DAV:href>` values and `/.well-known/caldav`
+        redirect `Location` headers are prefixed while store and ACL keys remain
+        canonical. Mount with `parent.add_subapp(base_path, app)` (aiohttp's
+        `add_subapp` does not match prefixes containing spaces) or behind a
+        proxy forwarding `base_path` unchanged.
+
+        Raises `ValueError` if `base_path` is invalid or if `store` implements
+        `AclStore` and neither `auth` nor `default_user` is configured.
         """
         if max_resource_size is not None and max_resource_size <= 0:
             raise ValueError(
@@ -210,6 +226,7 @@ class CalDavRouter:
             )
 
         normalized_owner_href = _normalize_owner_href(owner_href)
+        normalized_base_path = normalize_base_path(base_path)
         resolved_principal_store = principal_store or InMemoryPrincipalStore()
         self.store = store
         self.principal_store = resolved_principal_store
@@ -220,6 +237,7 @@ class CalDavRouter:
         self.auth = auth
         self.default_user = default_user
         self.owner_href = normalized_owner_href
+        self.base_path = normalized_base_path
 
         self.ctx = ServerContext(
             store=store,
@@ -229,6 +247,7 @@ class CalDavRouter:
             max_free_busy_instances=max_free_busy_instances,
             owner_href=normalized_owner_href,
             default_user=default_user,
+            base_path=normalized_base_path,
         )
         self.policy = CalDavPolicy(store, max_resource_size=max_resource_size)
         self.report_handler = ReportHandler(self.ctx)
@@ -250,26 +269,43 @@ class CalDavRouter:
             owner_href=normalized_owner_href,
             reserved_prefixes=(".well-known",),
             allow_root_resources=False,
+            base_path=normalized_base_path,
         )
         self.collection_handler = CollectionHandler(self.ctx, self.webdav_router.ctx)
 
     def create_app(self) -> web.Application:
         """Create an `aiohttp.web.Application` serving CalDAV via `WebDavRouter`.
 
-        The returned app closes `store` and `principal_store` on shutdown, so
-        callers must not read or reuse `:memory:` stores after shutdown.
+        When `base_path` is non-empty, bare `""` root routes are also registered
+        so `parent.add_subapp(base_path, app)` handles requests with or without
+        a trailing slash. The returned app closes `store` and `principal_store`
+        on shutdown, so callers must not read or reuse `:memory:` stores after
+        shutdown.
         """
         app = self.webdav_router.create_app()
+        well_known_handler = make_well_known_handler(self.base_path)
         # Run after WebDavRouter's error, auth, and path-validation middlewares.
-        app.middlewares.append(_create_caldav_path_middleware(self.collection_handler))
+        app.middlewares.append(
+            _create_caldav_path_middleware(
+                self.collection_handler,
+                well_known_handler,
+                base_path=self.base_path,
+            )
+        )
         app.router.add_route(
             HttpMethod.MKCALENDAR,
             "/{tail:.*}",
             self.collection_handler.handle_mkcalendar,
         )
+        if self.base_path:
+            app.router.add_route(
+                HttpMethod.MKCALENDAR,
+                "",
+                self.collection_handler.handle_mkcalendar,
+            )
         for wk_path in _WELL_KNOWN_CALDAV_PATHS:
-            app.router.add_get(wk_path, handle_well_known)
-            app.router.add_route(HttpMethod.PROPFIND, wk_path, handle_well_known)
+            app.router.add_get(wk_path, well_known_handler)
+            app.router.add_route(HttpMethod.PROPFIND, wk_path, well_known_handler)
         return app
 
 
@@ -284,12 +320,14 @@ def create_app(
     auth: HttpAuthConfig | None = None,
     default_user: str | None = None,
     owner_href: str | None = None,
+    base_path: str = "",
 ) -> web.Application:
     """Instantiate a `CalDavRouter` `aiohttp.web.Application` for `store`.
 
-    Raises `ValueError` if `store` implements `AclStore` and neither `auth` nor
-    `default_user` is configured. The returned app closes `store` and
-    `principal_store` on shutdown.
+    `base_path` specifies an optional decoded path-absolute mount prefix (see
+    `CalDavRouter`). Raises `ValueError` if `base_path` is invalid or if `store`
+    implements `AclStore` and neither `auth` nor `default_user` is configured.
+    The returned app closes `store` and `principal_store` on shutdown.
     """
     return CalDavRouter(
         store,
@@ -301,4 +339,5 @@ def create_app(
         auth=auth,
         default_user=default_user,
         owner_href=owner_href,
+        base_path=base_path,
     ).create_app()

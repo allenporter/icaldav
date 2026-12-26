@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from dataclasses import replace
-from urllib.parse import unquote
 
 from aiohttp import web
 
@@ -16,7 +15,8 @@ from icaldav.webdav.engine.acl import (
     serialize_acl,
     validate_acl_aces,
 )
-from icaldav.webdav.protocol import DAV, DavPrivilege
+from icaldav.webdav.engine.paths import strip_base_path_segments
+from icaldav.webdav.protocol import DAV, DavPrivilege, decode_wire_path_segments
 from icaldav.webdav.server.access import canonical_target_href, check_privileges
 from icaldav.webdav.server.context import WebDavContext
 from icaldav.webdav.server.http import (
@@ -48,9 +48,14 @@ def _extract_immutable_aces(existing_raw: str | None) -> list[AccessControlEntry
     ]
 
 
-def _normalize_principal_local_path(raw_path: str) -> str:
-    decoded = unquote(raw_path).strip().strip("/")
-    return f"/{decoded}/" if decoded else "/"
+def _normalize_principal_local_path(raw_path: str, base_path: str) -> str | None:
+    decoded = decode_wire_path_segments(raw_path)
+    if decoded is None:
+        return None
+    stripped = strip_base_path_segments(decoded, base_path)
+    if stripped is None:
+        return None
+    return f"/{'/'.join(stripped)}/" if stripped else "/"
 
 
 class AclHandler:
@@ -101,12 +106,16 @@ class AclHandler:
                 normalized.append(ace)
                 continue
             lookup_raw = resolve_same_origin_path(request, ace.principal_href)
-            if lookup_raw is None:
+            lookup_path = (
+                _normalize_principal_local_path(lookup_raw, self.ctx.base_path)
+                if lookup_raw is not None
+                else None
+            )
+            if lookup_path is None:
                 raise AclPreconditionError(
                     AclPrecondition.RECOGNIZED_PRINCIPAL,
                     f"Unrecognized principal URL: {ace.principal_href!r}",
                 )
-            lookup_path = _normalize_principal_local_path(lookup_raw)
             if (
                 self.ctx.principal_store is not None
                 and await self.ctx.principal_store.get_principal_by_path(lookup_path)

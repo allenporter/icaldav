@@ -377,13 +377,16 @@ async def project_multiget_resources(
 
 
 def resolve_multiget_resource_path(
-    href: str, origin: tuple[str, str, int] | None
+    href: str,
+    origin: tuple[str, str, int] | None,
+    *,
+    base_path: str = "",
 ) -> ResourcePath | None:
     """Resolve a wire `<DAV:href>` to a non-collection `ResourcePath`, or None if invalid."""
     parsed = resolve_same_origin_split(href, origin)
     if parsed is None or parsed.path.endswith("/"):
         return None
-    local_path = canonicalize_local_path(parsed.path)
+    local_path = canonicalize_local_path(parsed.path, base_path=base_path)
     if local_path is None or local_path.endswith("/"):
         return None
     return ResourcePath(path=local_path)
@@ -396,17 +399,18 @@ async def fetch_multiget_resources(
     *,
     allowed_hrefs: Collection[str] | None = None,
     origin: tuple[str, str, int] | None = None,
+    base_path: str = "",
 ) -> tuple[list[CalendarResource], list[str]]:
     """Fetch authorized calendar resources matching `hrefs` scoped to `collection`.
 
     Raises:
-        ValueError: If any href is malformed, cross-origin, has dot-segments,
-            query/fragment, encoded slashes, or invalid UTF-8 escapes.
+        ValueError: If any href is malformed, cross-origin, cross-prefix, has
+            dot-segments, query/fragment, encoded slashes, or invalid UTF-8 escapes.
     """
     found_resources: list[CalendarResource] = []
     missing: list[str] = []
     for href in hrefs:
-        local_href = resolve_local_href(href, origin)
+        local_href = resolve_local_href(href, origin, base_path=base_path)
         if local_href is None:
             raise ValueError(f"Invalid calendar-multiget DAV:href: {href!r}")
         if href.rstrip("/") != href and not local_href.endswith("/"):

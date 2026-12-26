@@ -12,7 +12,7 @@ from icaldav.webdav.server.access import (
     filter_hrefs_by_privileges,
 )
 from icaldav.webdav.server.context import WebDavContext
-from icaldav.webdav.server.http import maybe_aclose
+from icaldav.webdav.server.streams import maybe_aclose
 from icaldav.webdav.store.protocols import (
     CollectionCopyMoveStore,
     OverwriteDeleteStore,

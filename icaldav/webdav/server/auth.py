@@ -20,7 +20,14 @@ from aiohttp.typedefs import Handler, Middleware
 from multidict import CIMultiDict
 
 from icaldav.webdav.engine.models import PropfindMode
-from icaldav.webdav.protocol import DAV, DavProp, HttpHeader, HttpMethod
+from icaldav.webdav.engine.paths import strip_base_path_segments
+from icaldav.webdav.protocol import (
+    DAV,
+    DavProp,
+    HttpHeader,
+    HttpMethod,
+    decode_wire_path_segments,
+)
 from icaldav.webdav.server.access import USER_REQUEST_KEY, current_user
 from icaldav.webdav.server.http import DavHttpError
 from icaldav.webdav.store.types import PropertyTag
@@ -217,17 +224,37 @@ async def _requires_auth_for_anonymous_propfind(request: web.Request) -> bool:
     )
 
 
-def create_auth_middleware(config: HttpAuthConfig) -> Middleware:
+def _is_exempt_request(
+    request: web.Request, config: HttpAuthConfig, base_path: str
+) -> bool:
+    if not config.exempt_paths or request.method not in (
+        HttpMethod.GET,
+        HttpMethod.HEAD,
+    ):
+        return False
+    decoded = decode_wire_path_segments(request.raw_path)
+    if decoded is None:
+        return False
+    stripped = strip_base_path_segments(decoded, base_path)
+    if stripped is None:
+        return False
+    trailing = (
+        "/" if stripped and request.raw_path.split("?", 1)[0].endswith("/") else ""
+    )
+    local_path = f"/{'/'.join(stripped)}{trailing}" if stripped else "/"
+    return local_path in config.exempt_paths
+
+
+def create_auth_middleware(
+    config: HttpAuthConfig, *, base_path: str = ""
+) -> Middleware:
     """Create an aiohttp middleware enforcing HTTP Basic/Bearer authentication."""
 
     @web.middleware
     async def _auth_middleware(
         request: web.Request, handler: Handler
     ) -> web.StreamResponse:
-        if request.path in config.exempt_paths and request.method in (
-            HttpMethod.GET,
-            HttpMethod.HEAD,
-        ):
+        if _is_exempt_request(request, config, base_path):
             return await handler(request)
 
         auth_headers = request.headers.getall(HttpHeader.AUTHORIZATION, [])

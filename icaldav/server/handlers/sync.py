@@ -181,4 +181,4 @@ async def handle_sync_collection(
             DAV, DavError.NUMBER_OF_MATCHES_WITHIN_LIMITS, status=507
         )
 
-    return multistatus_response(result)
+    return multistatus_response(result, base_path=ctx.base_path)

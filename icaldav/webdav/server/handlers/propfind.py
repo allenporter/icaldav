@@ -148,6 +148,7 @@ class PropfindHandler:
             multistatus,
             extra_property_builder=self.ctx.extensions.property_builder,
             extra_resource_types=self.ctx.extensions.extra_resource_types or None,
+            base_path=self.ctx.base_path,
         )
 
     async def handle_root(self, request: web.Request) -> web.Response:

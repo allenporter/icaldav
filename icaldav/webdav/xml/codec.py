@@ -9,6 +9,7 @@ import xml.parsers.expat as expat
 from collections.abc import Callable, Mapping, Sequence
 from typing import Literal, NoReturn, overload
 
+from icaldav.webdav.engine.paths import prefix_wire_href
 from icaldav.webdav.protocol import (
     XML_INFOSET_PREFIX as _XML_INFOSET_PREFIX,
 )
@@ -308,10 +309,10 @@ def peek_root_tag(xml_bytes: bytes) -> str:
     return ""
 
 
-def append_href(parent: ET.Element, href: str) -> ET.Element:
-    """Append a `<DAV:href>` child with canonical RFC 4918 §8.3 encoding for local paths."""
+def append_href(parent: ET.Element, href: str, *, base_path: str = "") -> ET.Element:
+    """Append a `<DAV:href>` child with optional `base_path` prefix and RFC 4918 §8.3 encoding."""
     elem = ET.SubElement(parent, DAV_HREF)
-    elem.text = encode_wire_href(href)
+    elem.text = encode_wire_href(prefix_wire_href(href, base_path))
     return elem
 
 

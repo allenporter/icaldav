@@ -8,12 +8,8 @@ and safe single-decoded path extraction.
 
 from __future__ import annotations
 
-import asyncio
-import inspect
-import tempfile
-from collections.abc import AsyncGenerator, AsyncIterator, Callable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import IO
 from urllib.parse import SplitResult, urlsplit
 
 from aiohttp import web
@@ -22,6 +18,7 @@ from multidict import CIMultiDict, MultiMapping
 
 from icaldav.webdav.engine.acl import normalized_origin
 from icaldav.webdav.engine.models import WebDavMultiStatus
+from icaldav.webdav.engine.paths import strip_base_path_segments
 from icaldav.webdav.protocol import (
     Depth,
     HttpHeader,
@@ -43,7 +40,6 @@ from icaldav.webdav.xml.error import build_dav_error_xml
 from icaldav.webdav.xml.propfind import PropertyBuilder, build_propfind_response_xml
 
 _VALID_DEPTHS: frozenset[Depth] = frozenset({Depth.ZERO, Depth.ONE, Depth.INFINITY})
-STREAM_CHUNK_SIZE = 65536
 
 
 class DavHttpError(Exception):
@@ -58,6 +54,7 @@ class DavHttpError(Exception):
         content_type: str = MediaType.TEXT_PLAIN,
         charset: str = "utf-8",
         headers: Mapping[str, str] | MultiMapping[str] | None = None,
+        _dav_error: tuple[str, str, str | None] | None = None,
     ) -> None:
         if body is not None and text is not None:
             raise ValueError("Cannot specify both body and text on DavHttpError")
@@ -70,6 +67,7 @@ class DavHttpError(Exception):
         self.headers: CIMultiDict[str] = (
             CIMultiDict(headers) if headers else CIMultiDict()
         )
+        self._dav_error = _dav_error
 
     @classmethod
     def from_dav_error(
@@ -79,12 +77,14 @@ class DavHttpError(Exception):
         *,
         status: int = 403,
         href: str | None = None,
+        base_path: str = "",
     ) -> DavHttpError:
         """Build a WebDAV `<D:error>` XML exception (RFC 4918 §16)."""
         return cls(
             status,
-            body=build_dav_error_xml(ns, condition, href=href),
+            body=build_dav_error_xml(ns, condition, href=href, base_path=base_path),
             content_type=MediaType.XML,
+            _dav_error=(ns, condition, href),
         )
 
     def with_header(self, name: str, value: str) -> DavHttpError:
@@ -92,13 +92,22 @@ class DavHttpError(Exception):
         self.headers[name] = value
         return self
 
-    def to_response(self) -> web.Response:
+    def to_response(self, *, base_path: str = "") -> web.Response:
         """Serialize this error into an aiohttp Response."""
         headers = self.headers or None
-        if self.body is not None:
+        body = (
+            build_dav_error_xml(
+                *self._dav_error[:2], href=self._dav_error[2], base_path=base_path
+            )
+            if self._dav_error is not None
+            and self._dav_error[2] is not None
+            and base_path
+            else self.body
+        )
+        if body is not None:
             return web.Response(
                 status=self.status,
-                body=self.body,
+                body=body,
                 content_type=self.content_type,
                 charset=self.charset,
                 headers=headers,
@@ -112,7 +121,7 @@ class DavHttpError(Exception):
         )
 
 
-def create_error_middleware() -> Middleware:
+def create_error_middleware(*, base_path: str = "") -> Middleware:
     """Create an aiohttp middleware translating `DavHttpError` into HTTP responses."""
 
     @web.middleware
@@ -122,7 +131,7 @@ def create_error_middleware() -> Middleware:
         try:
             return await handler(request)
         except DavHttpError as err:
-            return err.to_response()
+            return err.to_response(base_path=base_path)
 
     return _error_middleware
 
@@ -148,6 +157,7 @@ def multistatus_response(
     *,
     extra_property_builder: PropertyBuilder | None = None,
     extra_resource_types: Mapping[str, str] | None = None,
+    base_path: str = "",
 ) -> web.Response:
     """Serialize a `WebDavMultiStatus` into a 207 `application/xml` response."""
     return xml_response(
@@ -155,6 +165,7 @@ def multistatus_response(
             ms,
             extra_property_builder=extra_property_builder,
             extra_resource_types=extra_resource_types,
+            base_path=base_path,
         )
     )
 
@@ -165,10 +176,11 @@ def dav_error_response(
     *,
     status: int = 403,
     href: str | None = None,
+    base_path: str = "",
 ) -> web.Response:
     """Build a WebDAV `<D:error>` XML response (RFC 4918 §16)."""
     return DavHttpError.from_dav_error(
-        ns, condition, status=status, href=href
+        ns, condition, status=status, href=href, base_path=base_path
     ).to_response()
 
 
@@ -243,8 +255,8 @@ _INVALID_PATH_CACHE_CONTROL: dict[str, str] = {
 }
 
 
-def create_path_validation_middleware() -> Middleware:
-    """Validate and single-decode `request.raw_path` once before any handler runs."""
+def create_path_validation_middleware(*, base_path: str = "") -> Middleware:
+    """Validate, single-decode, and strip `base_path` from `request.raw_path`."""
 
     @web.middleware
     async def _path_middleware(
@@ -262,7 +274,10 @@ def create_path_validation_middleware() -> Middleware:
                 {HttpHeader.CACHE_CONTROL: cache_control} if cache_control else None
             )
             raise DavHttpError(400, "Bad Request: Invalid path", headers=headers)
-        request[REQUEST_SEGMENTS_KEY] = tuple(segments)
+        stripped = strip_base_path_segments(segments, base_path)
+        if stripped is None:
+            raise DavHttpError(404, "Not Found")
+        request[REQUEST_SEGMENTS_KEY] = tuple(stripped)
         return await handler(request)
 
     return _path_middleware
@@ -352,8 +367,10 @@ def resolve_same_origin_path(request: web.Request, raw_uri: str) -> str | None:
     return parsed.path if parsed.path.startswith("/") else None
 
 
-def parse_destination_segments(request: web.Request) -> list[str]:
-    """Parse and validate the RFC 4918 §10.3 `Destination` header into decoded segments."""
+def parse_destination_segments(
+    request: web.Request, *, base_path: str = ""
+) -> list[str]:
+    """Parse and validate the RFC 4918 §10.3 `Destination` header into canonical segments."""
     dest_headers = request.headers.getall(HttpHeader.DESTINATION, [])
     if len(dest_headers) != 1 or not (raw_dest := dest_headers[0].strip()):
         raise DavHttpError(400, "Bad Request: Missing or duplicate Destination header")
@@ -361,7 +378,10 @@ def parse_destination_segments(request: web.Request) -> list[str]:
     segments = decode_wire_path_segments(parsed.path)
     if segments is None:
         raise DavHttpError(400, "Bad Request: Invalid Destination path")
-    return segments
+    stripped = strip_base_path_segments(segments, base_path)
+    if stripped is None:
+        raise DavHttpError(502, "Bad Gateway: Cross-prefix Destination rejected")
+    return stripped
 
 
 def parse_overwrite_header(request: web.Request) -> bool:
@@ -377,9 +397,14 @@ def parse_overwrite_header(request: web.Request) -> bool:
     raise DavHttpError(400, "Bad Request: Invalid Overwrite header value")
 
 
-def parse_destination_and_overwrite(request: web.Request) -> tuple[list[str], bool]:
+def parse_destination_and_overwrite(
+    request: web.Request, *, base_path: str = ""
+) -> tuple[list[str], bool]:
     """Parse and validate `Destination` segments and `Overwrite` flag."""
-    return parse_destination_segments(request), parse_overwrite_header(request)
+    return (
+        parse_destination_segments(request, base_path=base_path),
+        parse_overwrite_header(request),
+    )
 
 
 def _split_single_etag_header(value: str) -> list[str]:
@@ -546,84 +571,3 @@ async def evaluate_collection_preconditions(
 def collection_parent(coll: CollectionPath) -> CollectionPath:
     """Return the immediate parent `CollectionPath` (returning `'/'` for top-level)."""
     return parent_collection(coll)
-
-
-async def bounded_upload_stream(
-    request: web.Request,
-    max_resource_size: int | None,
-    *,
-    on_exceeded: Callable[[], DavHttpError],
-) -> AsyncGenerator[bytes]:
-    """Yield request body chunks while enforcing `max_resource_size` mid-stream."""
-    total = 0
-    async for chunk in request.content.iter_chunked(STREAM_CHUNK_SIZE):
-        if not chunk:
-            continue
-        total += len(chunk)
-        if max_resource_size is not None and total > max_resource_size:
-            raise on_exceeded()
-        yield chunk
-
-
-async def empty_byte_stream() -> AsyncGenerator[bytes]:
-    """Yield zero chunks for empty resource creation (RFC 4918 §7.3)."""
-    if False:  # pragma: no cover - async generator sentinel
-        yield b""
-
-
-_IN_MEMORY_STAGE_LIMIT = 1024 * 1024
-
-
-class StagedUpload:
-    """RAM-first bounded upload buffer spilling to a temp file off the event loop."""
-
-    def __init__(self) -> None:
-        self._buf = bytearray()
-        self._file: IO[bytes] | None = None
-
-    async def write(self, chunk: bytes) -> None:
-        if self._file is None and len(self._buf) + len(chunk) <= _IN_MEMORY_STAGE_LIMIT:
-            self._buf.extend(chunk)
-            return
-        if self._file is None:
-            initial = bytes(self._buf)
-            self._buf.clear()
-
-            def _spill() -> IO[bytes]:
-                f = tempfile.TemporaryFile()
-                try:
-                    f.write(initial)
-                    f.write(chunk)
-                except BaseException:
-                    f.close()
-                    raise
-                return f
-
-            self._file = await asyncio.to_thread(_spill)
-            return
-        await asyncio.to_thread(self._file.write, chunk)
-
-    async def iter_chunks(self) -> AsyncGenerator[bytes]:
-        if self._file is None:
-            if self._buf:
-                yield bytes(self._buf)
-            return
-        f = self._file
-        await asyncio.to_thread(f.seek, 0)
-        while chunk := await asyncio.to_thread(f.read, 65536):
-            yield chunk
-
-    async def aclose(self) -> None:
-        if self._file is not None:
-            f = self._file
-            self._file = None
-            await asyncio.to_thread(f.close)
-
-
-async def maybe_aclose(stream: AsyncIterator[bytes]) -> None:
-    """Close `stream` asynchronously when it exposes an `aclose` coroutine method."""
-    aclose = getattr(stream, "aclose", None)
-    if callable(aclose):
-        result = aclose()
-        if inspect.isawaitable(result):
-            await result

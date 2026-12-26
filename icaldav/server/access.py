@@ -115,7 +115,7 @@ async def check_privileges(
         if checks:
             raise DavHttpError(
                 403,
-                body=build_need_privileges_xml([checks[0]]),
+                body=build_need_privileges_xml([checks[0]], base_path=ctx.base_path),
                 content_type=MediaType.XML,
             )
         raise DavHttpError(403, "Forbidden")
@@ -134,7 +134,9 @@ async def check_privileges(
         if required_priv not in granted:
             raise DavHttpError(
                 403,
-                body=build_need_privileges_xml([(href, required_priv)]),
+                body=build_need_privileges_xml(
+                    [(href, required_priv)], base_path=ctx.base_path
+                ),
                 content_type=MediaType.XML,
             )
 

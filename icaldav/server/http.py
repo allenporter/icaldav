@@ -43,14 +43,14 @@ from icaldav.xml.propfind import build_propfind_response_xml
 from icaldav.xml.report import build_report_response
 
 
-def multistatus_response(ms: WebDavMultiStatus) -> web.Response:
+def multistatus_response(ms: WebDavMultiStatus, *, base_path: str = "") -> web.Response:
     """Serialize a `WebDavMultiStatus` including CalDAV properties into a 207 XML response."""
-    return xml_response(build_propfind_response_xml(ms))
+    return xml_response(build_propfind_response_xml(ms, base_path=base_path))
 
 
-def report_response(ms: ReportMultiStatus) -> web.Response:
+def report_response(ms: ReportMultiStatus, *, base_path: str = "") -> web.Response:
     """Serialize a `ReportMultiStatus` into a 207 `application/xml` response."""
-    return xml_response(build_report_response(ms))
+    return xml_response(build_report_response(ms, base_path=base_path))
 
 
 def collection_ancestors(coll: CollectionPath) -> list[CollectionPath]:

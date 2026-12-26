@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
+from functools import partial
 from typing import Any
 
 from icaldav.engine.expand import extract_property_hrefs as extract_property_hrefs
@@ -82,10 +83,12 @@ def parse_multistatus_xml(xml_bytes: bytes) -> list[PropfindItem]:
     return [PropfindItem(href=item.href, propstats=item.propstats) for item in items]
 
 
-def _build_caldav_property(name: str, val: Any) -> ET.Element | None:
+def _build_caldav_property(
+    name: str, val: Any, *, base_path: str = ""
+) -> ET.Element | None:
     if name in (CalDavProp.CALENDAR_HOME_SET, CalDavProp.CALENDAR_USER_ADDRESS_SET):
         elem = ET.Element(qname(CALDAV, name))
-        append_href(elem, val)
+        append_href(elem, val, base_path=base_path)
         return elem
 
     if name == CalDavProp.SUPPORTED_CALENDAR_COMPONENT_SET:
@@ -117,14 +120,16 @@ def _build_caldav_property(name: str, val: Any) -> ET.Element | None:
     return None
 
 
-def build_caldav_extension_property(tag: PropertyTag, val: Any) -> ET.Element | None:
+def build_caldav_extension_property(
+    tag: PropertyTag, val: Any, *, base_path: str = ""
+) -> ET.Element | None:
     """Build XML elements for `CALDAV:` and `CALSERVER:` properties (and calendar resourcetype)."""
     if tag == _DAV_RESOURCETYPE_TAG:
         return build_resourcetype_element(
             val, extra_types={CalDavTag.CALENDAR: _CALDAV_CALENDAR}
         )
     if tag.namespace == CALDAV:
-        return _build_caldav_property(tag.name, val)
+        return _build_caldav_property(tag.name, val, base_path=base_path)
     if tag.namespace == CALSERVER and tag.name == CalServerProp.GETCTAG:
         ctag_elem = ET.Element(qname(CALSERVER, CalServerProp.GETCTAG))
         ctag_elem.text = val
@@ -139,10 +144,17 @@ def _build_resolved_property_element(tag: PropertyTag, val: Any) -> ET.Element:
     )
 
 
-def build_propfind_response_xml(multistatus: WebDavMultiStatus) -> bytes:
+def build_propfind_response_xml(
+    multistatus: WebDavMultiStatus, *, base_path: str = ""
+) -> bytes:
     """Build a `<DAV:multistatus>` XML response body including CalDAV properties."""
+    builder = (
+        partial(build_caldav_extension_property, base_path=base_path)
+        if base_path
+        else build_caldav_extension_property
+    )
     return _build_webdav_propfind_response_xml(
-        multistatus, extra_property_builder=build_caldav_extension_property
+        multistatus, extra_property_builder=builder, base_path=base_path
     )
 
 

@@ -141,6 +141,7 @@ class _ExpandState:
     owner_href: str | None
     max_resource_size: int | None
     origin: tuple[str, str, int] | None
+    base_path: str = ""
     include_locks: bool = False
     include_group_members: bool = False
     include_group_membership: bool = False
@@ -269,7 +270,7 @@ async def _expand_property_value(
     is_dead_xml = is_infoset_value(raw_val)
     for raw_href in extract_property_hrefs(spec.tag, raw_val):
         target_href = (
-            resolve_local_href(raw_href, state.origin)
+            resolve_local_href(raw_href, state.origin, base_path=state.base_path)
             if is_dead_xml
             else resolve_internal_href(raw_href, state.origin)
         )
@@ -441,6 +442,7 @@ async def evaluate_expand_property(
     owner_href: str | None = None,
     max_resource_size: int | None = None,
     origin: tuple[str, str, int] | None = None,
+    base_path: str = "",
     resources: Sequence[CalendarResource] | None = None,
     collections: Sequence[CollectionPath] | None = None,
 ) -> WebDavMultiStatus:
@@ -468,6 +470,7 @@ async def evaluate_expand_property(
                 owner_href=owner_href,
                 max_resource_size=max_resource_size,
                 origin=origin,
+                base_path=base_path,
                 include_locks=_specs_contain_tag(query.properties, _LOCKDISCOVERY_TAG),
                 include_group_members=_specs_contain_tag(
                     query.properties, _GROUP_MEMBER_SET_TAG

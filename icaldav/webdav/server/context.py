@@ -7,6 +7,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
+from icaldav.webdav.engine.paths import normalize_base_path
 from icaldav.webdav.engine.property_specs import PropertySpec
 from icaldav.webdav.store.principals import WebDavPrincipalStore
 from icaldav.webdav.store.protocols import (
@@ -54,7 +55,11 @@ class WebDavContext:
     owner_href: str | None = None
     default_user: str | None = None
     reserved_prefixes: tuple[str, ...] = ()
+    base_path: str = ""
     write_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "base_path", normalize_base_path(self.base_path))
 
     @property
     def external_property_store(self) -> PropertyStore | None:

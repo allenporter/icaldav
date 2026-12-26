@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from urllib.parse import unquote
 
 from aiohttp import web
 
@@ -14,11 +13,13 @@ from icaldav.webdav.engine.if_header import (
 )
 from icaldav.webdav.engine.if_header import evaluate_if_header as _evaluate_parsed_if
 from icaldav.webdav.engine.lock import check_write_locks
+from icaldav.webdav.engine.paths import strip_base_path_segments
 from icaldav.webdav.protocol import (
     DAV,
     DavPrivilege,
     HttpHeader,
     MediaType,
+    decode_wire_path_segments,
     format_etag,
 )
 from icaldav.webdav.server.access import (
@@ -56,6 +57,7 @@ def _acl_href(norm_path: str, *, trailing_slash: bool) -> str:
 def _resolve_tag_paths(
     request: web.Request,
     parsed: ParsedIfHeader,
+    base_path: str,
 ) -> tuple[dict[str, str], dict[str, str]]:
     tag_paths: dict[str, str] = {}
     tag_acl_hrefs: dict[str, str] = {}
@@ -71,7 +73,12 @@ def _resolve_tag_paths(
                     400, "Bad Request: Cross-origin Resource-Tag rejected"
                 ) from err
             raise
-        norm_path = _norm_decoded_path(unquote(split.path))
+        decoded = decode_wire_path_segments(split.path, allow_empty=True)
+        assert decoded is not None
+        stripped = strip_base_path_segments(decoded, base_path)
+        if stripped is None:
+            raise DavHttpError(400, "Bad Request: Cross-prefix Resource-Tag rejected")
+        norm_path = f"/{'/'.join(stripped)}" if stripped else "/"
         tag_paths[raw_tag] = norm_path
         tag_acl_hrefs[norm_path] = _acl_href(
             norm_path, trailing_slash=split.path.endswith("/")
@@ -156,7 +163,7 @@ async def evaluate_if_header(
 
     request_norm = _norm_decoded_path(request_path)
     auth_norms = {_norm_decoded_path(path) for path in authorized_paths}
-    tag_paths, tag_acl_hrefs = _resolve_tag_paths(request, parsed)
+    tag_paths, tag_acl_hrefs = _resolve_tag_paths(request, parsed, ctx.base_path)
 
     foreign_norms = list(
         dict.fromkeys(
@@ -234,7 +241,7 @@ def enforce_write_locks(
     if missing:
         raise DavHttpError(
             423,
-            body=build_lock_token_submitted_xml(missing),
+            body=build_lock_token_submitted_xml(missing, base_path=ctx.base_path),
             content_type=MediaType.XML,
         )
     if non_creator:
