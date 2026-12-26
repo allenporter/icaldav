@@ -376,6 +376,11 @@ PROPERTY_SPECS: dict[PropertyTag, PropertySpec] = {
         include_in_allprop=False,
         collection_only=True,
     ),
+    # RFC 4791 §9.6: not a WebDAV property; forbid PROPPATCH dead shadowing and allprop/propname exposure.
+    PropertyTag(CALDAV, CalDavProp.CALENDAR_DATA): PropertySpec(
+        include_in_allprop=False,
+        protected=True,
+    ),
 }
 
 

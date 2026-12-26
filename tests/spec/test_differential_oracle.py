@@ -26,7 +26,7 @@ from icaldav.store.types import SyncChanges
 from icaldav.webdav.store.types import CollectionPath, ResourceMeta, ResourcePath
 
 from .acl_diff_runner import run_acl_groups_differential
-from .caldav_bridge import CalDavWireBridge
+from .caldav_bridge import CalDavWireBridge, parse_multistatus_verbatim
 from .lock_if_runner import (
     ClauseTemplate,
     CondTemplate,
@@ -61,6 +61,7 @@ from .trace_generator import generate_random_trace, shrink_trace
 from .wire_helpers import (
     ICS_HEADERS,
     NS_X,
+    XML_HEADERS,
     make_ics,
     parse_current_user_privileges,
     user_headers,
@@ -146,6 +147,7 @@ async def test_differential_ephemeral_create_delete_from_empty_collection_token(
     "I-COPYMOVE-001",
     "I-COPYMOVE-002",
     "I-PROPPATCH-001",
+    "I-QUERY-002",
 )
 @pytest.mark.parametrize("seed", _fuzz_seeds())
 async def test_differential_3way_randomized_traces(seed: int) -> None:
@@ -594,3 +596,56 @@ async def test_differential_acl_groups_and_principal_reports_randomized(
 ) -> None:
     """Randomized differential check for nested/cyclic ACL groups, enforcement, free-busy, and principal REPORTs."""
     await run_acl_groups_differential(seed=seed, rounds=4)
+
+
+@pytest.mark.spec_invariant("I-QUERY-003")
+async def test_differential_calendar_query_depth_and_is_not_defined() -> None:
+    """Differential check: Depth:0 returns empty and comp-filter is-not-defined/text-match agree."""
+    steps = [
+        PutStep(col="/a/", slot="1.ics", uid="q-ev", body_rev=1),
+        CalendarQueryStep(col="/a/", comp_name="VEVENT", summary_contains="Rev-1"),
+    ]
+    await run_differential_trace(steps)
+    async with CalDavWireBridge(backend="memory") as bridge:
+        assert (await bridge.request("MKCALENDAR", "/q/")).status == 201
+        ev = (
+            b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Spec//EN\r\n"
+            b"BEGIN:VEVENT\r\nUID:q1\r\nDTSTAMP:20260715T000000Z\r\n"
+            b"DTSTART:20260715T100000Z\r\nSUMMARY:Alpha\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+        )
+        td = (
+            b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Spec//EN\r\n"
+            b"BEGIN:VTODO\r\nUID:q2\r\nDTSTAMP:20260715T000000Z\r\n"
+            b"SUMMARY:Task\r\nEND:VTODO\r\nEND:VCALENDAR\r\n"
+        )
+        assert (
+            await bridge.request("PUT", "/q/ev.ics", headers=ICS_HEADERS, body=ev)
+        ).status == 201
+        assert (
+            await bridge.request("PUT", "/q/td.ics", headers=ICS_HEADERS, body=td)
+        ).status == 201
+        d0 = await bridge.request(
+            "REPORT",
+            "/q/",
+            headers={"Depth": "0", **XML_HEADERS},
+            body=(
+                b'<C:calendar-query xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">'
+                b'<D:prop><D:getetag/></D:prop><C:filter><C:comp-filter name="VCALENDAR"/></C:filter>'
+                b"</C:calendar-query>"
+            ),
+        )
+        assert d0.status == 207 and not parse_multistatus_verbatim(d0.body).entries
+        ind = await bridge.request(
+            "REPORT",
+            "/q/",
+            headers={"Depth": "1", **XML_HEADERS},
+            body=(
+                b'<C:calendar-query xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">'
+                b'<D:prop><D:getetag/></D:prop><C:filter><C:comp-filter name="VCALENDAR">'
+                b'<C:comp-filter name="VTODO"><C:is-not-defined/></C:comp-filter>'
+                b"</C:comp-filter></C:filter></C:calendar-query>"
+            ),
+        )
+        assert [e.href for e in parse_multistatus_verbatim(ind.body).entries] == [
+            "/q/ev.ics"
+        ]

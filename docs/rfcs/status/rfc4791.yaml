@@ -28,19 +28,21 @@ sections:
     requirements:
       - id: "REQ-4791-1.2-1"
         summary: "Must process CalDAV XML with qualified namespace URIs and return 403/409 <DAV:error> precondition bodies."
-        status: "partially_implemented"
-        maturity: "prototype"
-        details: "dav_error_response emits structured 403/409 <DAV:error> precondition bodies (§1.3) and core XML parsers use Clark notation; ReportHandler (peek_root_tag) and parse_calendar_query/parse_calendar_multiget still strip namespaces instead of enforcing qualified Clark-notation matching (#208)."
+        status: "implemented"
+        maturity: "production_grade"
+        invariants: ["I-XML-001"]
+        diff_pbt_not_applicable: "Static XML namespace qualification and precondition error-envelope formatting; deterministic compliance matrix suffices."
+        details: "peek_root_tag, parse_calendar_query, parse_calendar_multiget, parse_report_props, and core XML parsers enforce exact Clark-notation namespace matching (rejecting spoofed report roots with 403 <D:supported-report/> and wrong-namespace/unqualified child elements with 400), and dav_error_response emits structured 403/409 <DAV:error> precondition bodies (§1.3); verified by I-XML-001 compliance tests."
 
   - id: "4.1"
     title: "Calendar Object Resources"
     requirements:
       - id: "REQ-4791-4.1-1"
         summary: "Must enforce single component type, no METHOD, collection-unique UID, and VTIMEZONE for each unique TZID."
-        status: "partially_implemented"
-        maturity: "prototype"
+        status: "implemented"
+        maturity: "production_grade"
         invariants: ["I-PRECOND-005"]
-        details: "validate_calendar_object enforces single top-level component type, no METHOD, uniform UID, and a matching top-level VTIMEZONE for each unique TZID parameter on PUT, COPY, and MOVE; nested non-VTIMEZONE components (e.g., VTODO inside VEVENT) are still accepted by ical's Calendar.model_validate."
+        details: "validate_calendar_object enforces single top-level component type, strict recursive component nesting (rejecting disallowed nested standard components such as VTODO inside VEVENT while permitting VALARM inside VEVENT/VTODO and X-* extensions per §5.3.3), no METHOD, uniform UID, and a matching top-level VTIMEZONE for each unique TZID parameter on PUT, COPY, and MOVE; verified by I-PRECOND-005 compliance and linearizability tests."
 
   - id: "4.2"
     title: "Calendar Collection"
@@ -60,7 +62,7 @@ sections:
         summary: "Must advertise 'calendar-access' feature tag in OPTIONS DAV response header."
         status: "partially_implemented"
         maturity: "prototype"
-        details: "CalDavRouter responds with 'DAV: 1, 2, calendar-access, access-control' in OPTIONS; RFC 4791 §5.1 requires 'calendar-access' to be advertised only once all MUST-level RFC 4791 requirements are satisfied."
+        details: "CalDavRouter responds with 'DAV: 1, 2, calendar-access, access-control' in OPTIONS; RFC 4791 §5.1 requires 'calendar-access' to be advertised only once all MUST-level RFC 4791 requirements are satisfied, awaiting REQ-4791-6.1-1 (RFC 3744 / #437)."
 
   - id: "5.2.1"
     title: "CALDAV:calendar-description Property"
@@ -133,9 +135,11 @@ sections:
     requirements:
       - id: "REQ-4791-5.3.1-1"
         summary: "Must support MKCALENDAR HTTP method to create calendar collections."
-        status: "partially_implemented"
-        maturity: "prototype"
-        details: "Creates calendar collections with Cache-Control: no-cache, DAV:bind ACL checks, calendar-timezone validation, 405 <D:resource-must-be-null/> on mapped targets, 403 <C:calendar-collection-location-ok/> on disallowed locations, and transactional rollback on set_properties failure; no dedicated I-MKCALENDAR-* spec invariant yet."
+        status: "implemented"
+        maturity: "production_grade"
+        invariants: ["I-MKCALENDAR-001"]
+        diff_pbt_not_applicable: "Single-step collection creation, preconditions, and atomic property rollback; deterministic compliance matrix suffices."
+        details: "Creates calendar collections reporting DAV:collection + CALDAV:calendar with Cache-Control: no-cache, DAV:bind ACL checks, calendar-timezone validation, 405 <D:resource-must-be-null/> on mapped targets, 403 <C:calendar-collection-location-ok/> on disallowed locations, and transactional rollback on failed DAV:set properties; verified by I-MKCALENDAR-001 compliance tests."
 
   - id: "5.3.2"
     covers: ["5.3.3", "5.3.4"]
@@ -155,10 +159,10 @@ sections:
     requirements:
       - id: "REQ-4791-5.3.2.1-1"
         summary: "Must enforce RFC 4791 §5.3.2.1 preconditions on PUT, COPY, and MOVE."
-        status: "partially_implemented"
-        maturity: "prototype"
+        status: "implemented"
+        maturity: "production_grade"
         invariants: ["I-PRECOND-005", "I-COPYMOVE-003"]
-        details: "Enforces supported-calendar-data, valid-calendar-data, valid-calendar-object-resource (unconditionally on PUT, COPY, and MOVE, including VTIMEZONE-per-TZID), supported-calendar-component (against the persisted or default advertised set), no-uid-conflict, max-resource-size, and calendar-collection-location-ok on collection COPY/MOVE."
+        details: "Enforces supported-calendar-data, valid-calendar-data, valid-calendar-object-resource (unconditionally on PUT, COPY, and MOVE, including VTIMEZONE-per-TZID and recursive component nesting), supported-calendar-component (against the persisted or default advertised set), no-uid-conflict, max-resource-size, and calendar-collection-location-ok on collection COPY/MOVE; verified by I-PRECOND-005 and I-COPYMOVE-003 compliance and linearizability tests."
 
   - id: "6.1"
     title: "Calendaring Privilege (WebDAV ACL Adherence)"
@@ -167,7 +171,7 @@ sections:
         summary: "Must support and adhere to WebDAV ACL (RFC 3744) requirements and the calendaring privilege."
         status: "partially_implemented"
         maturity: "prototype"
-        details: "CALDAV:read-free-busy is implemented (§6.1.1); remaining MUST-level WebDAV ACL requirements are tracked in docs/rfcs/status/rfc3744.yaml."
+        details: "CALDAV:read-free-busy is implemented (§6.1.1); remaining MUST-level WebDAV ACL requirements remain tracked in docs/rfcs/status/rfc3744.yaml (#437)."
 
   - id: "6.1.1"
     title: "CALDAV:read-free-busy Privilege"
@@ -244,7 +248,7 @@ sections:
         status: "implemented"
         maturity: "production_grade"
         invariants: ["I-QUERY-012"]
-        details: "Supports <C:comp> and <C:allcomp/> component subsetting inside CALDAV:calendar-data in both calendar-query and calendar-multiget (collection and leaf Request-URIs); verified by I-QUERY-012 compliance tests. REPORT <C:calendar-data> content-type/version precondition validation is tracked on REQ-4791-7.8-3 and REQ-4791-7.9-2 (#246)."
+        details: "Supports <C:comp> and <C:allcomp/> component subsetting inside CALDAV:calendar-data in both calendar-query and calendar-multiget (collection and leaf Request-URIs); verified by I-QUERY-012 compliance tests. REPORT <C:calendar-data> content-type/version precondition validation is implemented and verified on REQ-4791-7.8-3 and REQ-4791-7.9-2 (I-QUERY-018)."
 
   - id: "9.6.3"
     covers: ["9.6.4", "7.7"]
@@ -274,23 +278,26 @@ sections:
     requirements:
       - id: "REQ-4791-7.8-1"
         summary: "Must parse <CALDAV:calendar-query> REPORT request XML body."
-        status: "partially_implemented"
-        maturity: "prototype"
-        details: "parse_calendar_query parses comp-filter, prop-filter, param-filter, is-not-defined, text-match, time-range, CALDAV:timezone, and DAV:prop; Clark-notation namespace matching (#208) and <DAV:allprop/>/<DAV:propname/> are not yet supported."
+        status: "implemented"
+        maturity: "production_grade"
+        invariants: ["I-QUERY-017"]
+        diff_pbt_not_applicable: "Static XML request parsing and prop-selector dispatch; deterministic compliance matrix suffices."
+        details: "parse_calendar_query enforces Clark-notation namespace matching, parses comp-filter, prop-filter, param-filter, is-not-defined, text-match, time-range, CALDAV:timezone, and optional mutually exclusive DAV:allprop / DAV:propname / DAV:prop (rejecting duplicates, mixed selectors, non-empty allprop/propname, and DAV:include with 400); verified by I-QUERY-017 compliance tests."
 
       - id: "REQ-4791-7.8-2"
         summary: "Must evaluate component, property, parameter, text-match, is-not-defined, and UTC time-range filter conditions with CALDAV:valid-filter validation."
-        status: "partially_implemented"
-        maturity: "prototype"
+        status: "implemented"
+        maturity: "production_grade"
         invariants: ["I-QUERY-003", "I-QUERY-008"]
-        details: "matches_comp_filter evaluates comp-filter, prop-filter, param-filter, is-not-defined, text-match, and VEVENT/VTODO/VJOURNAL/VFREEBUSY/VALARM time-range (including recurrence expansion), and validate_comp_filter enforces RFC 5545 component hierarchy, VCALENDAR root, and RFC 4791 §9.9 time-range targets with 403 <C:valid-filter/>."
+        details: "matches_comp_filter evaluates comp-filter, prop-filter, param-filter, is-not-defined, text-match, and VEVENT/VTODO/VJOURNAL/VFREEBUSY/VALARM time-range (including recurrence expansion), and validate_comp_filter enforces RFC 5545 component hierarchy, VCALENDAR root, and RFC 4791 §9.9 time-range targets with 403 <C:valid-filter/>; verified by I-QUERY-003, I-QUERY-008, and differential PBT tests."
 
       - id: "REQ-4791-7.8-3"
         summary: "Must return 207 Multi-Status XML response containing matching calendar resources and 404 propstats for missing requested properties."
-        status: "partially_implemented"
-        maturity: "prototype"
-        invariants: ["I-QUERY-009"]
-        details: "evaluate_calendar_query returns WebDavMultiStatus serialized via build_propfind_response_xml, resolving requested live/dead WebDAV properties (with DAV:read plus per-property ACL enforcement and snapshot consistency), live CALDAV:calendar-data (never shadowed by dead properties, with §7.6/§9.6 partial retrieval), and 404 Not Found propstats for missing properties; DAV:allprop/DAV:propname remain in REQ-4791-7.8-1 and REPORT <C:calendar-data> content-type/version attribute precondition validation remains tracked with #246 alongside REQ-4791-7.9-2."
+        status: "implemented"
+        maturity: "production_grade"
+        invariants: ["I-QUERY-009", "I-QUERY-018"]
+        diff_pbt_not_applicable: "Deterministic property projection and calendar-data attribute validation; dynamic filtering and partial retrieval are covered by Diff/PBT on REQ-4791-7.8-2 and REQ-4791-9.6.5-1."
+        details: "evaluate_calendar_query returns WebDavMultiStatus serialized via build_propfind_response_xml, supporting DAV:prop, DAV:allprop, and DAV:propname, resolving requested live/dead WebDAV properties (with DAV:read plus per-property ACL enforcement and snapshot consistency), live CALDAV:calendar-data (never shadowed by dead properties, with §7.6/§9.6 partial retrieval and 403 <C:supported-calendar-data/> content-type/version validation), and 404 Not Found propstats for missing properties; verified by I-QUERY-009 and I-QUERY-018 compliance tests."
 
   - id: "9.7.5"
     title: "CALDAV:text-match XML Element (§9.7.5)"
@@ -307,16 +314,18 @@ sections:
     requirements:
       - id: "REQ-4791-7.9-1"
         summary: "Must parse <CALDAV:calendar-multiget> REPORT containing explicit href elements."
-        status: "partially_implemented"
-        maturity: "prototype"
-        details: "parse_calendar_multiget extracts target href paths and DAV:prop; Clark-notation namespace matching (#208), <DAV:allprop/>/<DAV:propname/>, and rejecting empty <DAV:href> lists (DAV:href+) are not yet enforced."
+        status: "implemented"
+        maturity: "production_grade"
+        invariants: ["I-QUERY-017"]
+        diff_pbt_not_applicable: "Static XML request parsing, prop-selector validation, and non-empty href enforcement; deterministic compliance matrix suffices."
+        details: "parse_calendar_multiget enforces Clark-notation namespace matching, parses optional mutually exclusive DAV:allprop / DAV:propname / DAV:prop (rejecting duplicates, mixed selectors, non-empty allprop/propname, and DAV:include with 400), and enforces non-empty DAV:href+ lists (RFC 4791 §9.10); verified by I-QUERY-017 compliance tests."
 
       - id: "REQ-4791-7.9-2"
         summary: "Must batch-fetch requested calendar resources by href path (including non-collection target Request-URI)."
-        status: "partially_implemented"
-        maturity: "prototype"
-        invariants: ["I-QUERY-001", "I-QUERY-002", "I-QUERY-014"]
-        details: "Batch-fetches collection resources in 207 Multi-Status with 404 entries for missing/unauthorized hrefs and supports non-collection calendar object Request-URIs requiring a single matching DAV:href (rejecting zero, empty, duplicate, or mismatched hrefs with 400 and ignoring Depth); CALDAV:calendar-data content-type/version precondition validation remains tracked alongside #246."
+        status: "implemented"
+        maturity: "production_grade"
+        invariants: ["I-QUERY-001", "I-QUERY-002", "I-QUERY-014", "I-QUERY-018"]
+        details: "Batch-fetches collection resources in 207 Multi-Status with 404 entries for missing/unauthorized hrefs, supports DAV:allprop/DAV:propname alongside DAV:prop, supports non-collection calendar object Request-URIs requiring a single matching DAV:href (rejecting zero, empty, duplicate, or mismatched hrefs with 400 and ignoring Depth), and validates CALDAV:calendar-data content-type/version attributes with 403 <C:supported-calendar-data/>; verified by I-QUERY-001, I-QUERY-002, I-QUERY-014, I-QUERY-018, and differential oracle tests."
 
   - id: "7.10"
     title: "CALDAV:free-busy-query REPORT"

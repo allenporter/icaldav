@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import tzinfo
@@ -13,13 +14,53 @@ from ical.parsing.component import ParsedComponent, parse_content
 from ical.parsing.property import ParsedPropertyParameter
 from ical.timezone import IcsTimezoneInfo, Timezone
 
+from icaldav.engine.filter_spec import ALLOWED_SUBCOMPONENTS
 from icaldav.protocol import (
+    CALENDAR_CONTENT_TYPE,
     ICAL_VERSION,
     CalDavError,
     ICalComponent,
     ICalParam,
     ICalProp,
 )
+
+_HTTP_TOKEN = r"[!#$%&'*+\-.^_`|~0-9A-Za-z]+"
+_PARAM_VALUE = rf'(?:{_HTTP_TOKEN}|"(?:[^"\\]|\\.)*")'
+_MEDIA_TYPE_RE = re.compile(
+    rf"^({_HTTP_TOKEN}/{_HTTP_TOKEN})((?:\s*;\s*{_HTTP_TOKEN}={_PARAM_VALUE})*)\Z"
+)
+_PARAM_RE = re.compile(rf"\s*;\s*({_HTTP_TOKEN})=({_PARAM_VALUE})")
+_ALLOWED_CHARSETS = frozenset({"utf-8", "us-ascii", "ascii"})
+
+
+def _extract_content_type_charsets(params_text: str) -> list[str] | None:
+    charsets: list[str] = []
+    for param_match in _PARAM_RE.finditer(params_text):
+        name = param_match.group(1).lower()
+        if name.startswith("charset*"):
+            return None
+        if name != "charset":
+            continue
+        raw_val = param_match.group(2)
+        if raw_val.startswith('"'):
+            raw_val = re.sub(r"\\(.)", r"\1", raw_val[1:-1])
+        charsets.append(raw_val.lower())
+    return charsets
+
+
+def parse_calendar_content_type_value(raw: str) -> str | None:
+    """Return the validated charset for a single `text/calendar` media type string, or `None`."""
+    match = _MEDIA_TYPE_RE.match(raw.strip())
+    if match is None or match.group(1).lower() != CALENDAR_CONTENT_TYPE:
+        return None
+    charsets = _extract_content_type_charsets(match.group(2))
+    if charsets is None:
+        return None
+    if not charsets:
+        return "utf-8"
+    if len(charsets) != 1 or charsets[0] not in _ALLOWED_CHARSETS:
+        return None
+    return charsets[0]
 
 
 @dataclass(frozen=True)
@@ -134,6 +175,38 @@ def _validate_timezones(
     return None
 
 
+def _validate_component_hierarchy(comp: ParsedComponent) -> CalDavError | None:
+    """Reject disallowed nested standard components while allowing X-* extensions (RFC 4791 §4.1, §5.3.3)."""
+    parent_name = comp.name.upper()
+    allowed = ALLOWED_SUBCOMPONENTS.get(parent_name)
+    if allowed is None:
+        return None
+    for child in comp.components:
+        child_name = child.name.upper()
+        if child_name.startswith("X-"):
+            continue
+        if child_name not in allowed:
+            return CalDavError.VALID_CALENDAR_OBJECT_RESOURCE
+        nested_err = _validate_component_hierarchy(child)
+        if nested_err is not None:
+            return nested_err
+    return None
+
+
+def _check_uids_and_components(vcal: ParsedComponent) -> CalendarValidationResult:
+    """Validate single non-VTIMEZONE component type and uniform explicit UID."""
+    comp_types, uids = _extract_raw_uids(vcal)
+    if len(comp_types) != 1 or not uids:
+        return CalendarValidationResult(
+            error_condition=CalDavError.VALID_CALENDAR_OBJECT_RESOURCE
+        )
+    if any(u is None for u in uids) or len(set(uids)) != 1:
+        return CalendarValidationResult(
+            error_condition=CalDavError.VALID_CALENDAR_OBJECT_RESOURCE
+        )
+    return CalendarValidationResult(uid=uids[0], component_type=next(iter(comp_types)))
+
+
 def validate_calendar_object(ics_data: str) -> CalendarValidationResult:
     """Validate raw iCalendar text against RFC 4791 §4.1, §5.2.4, & §5.3.2.1.
 
@@ -142,6 +215,9 @@ def validate_calendar_object(ics_data: str) -> CalendarValidationResult:
       (`CALDAV:valid-calendar-data`).
     - `VERSION:2.0` (`CALDAV:supported-calendar-data`).
     - No `METHOD` property (`CALDAV:valid-calendar-object-resource`).
+    - Valid component nesting hierarchy (no nested non-VTIMEZONE components such
+      as `VTODO` inside `VEVENT`; `X-*` extension components remain permitted)
+      (`CALDAV:valid-calendar-object-resource`).
     - A matching top-level `VTIMEZONE` component for each unique `TZID` parameter
       value (`CALDAV:valid-calendar-object-resource`).
     - At least one non-`VTIMEZONE` component, all of a single component type
@@ -156,6 +232,10 @@ def validate_calendar_object(ics_data: str) -> CalendarValidationResult:
     version_err = _validate_version(vcal)
     if version_err is not None:
         return CalendarValidationResult(error_condition=version_err)
+
+    hierarchy_err = _validate_component_hierarchy(vcal)
+    if hierarchy_err is not None:
+        return CalendarValidationResult(error_condition=hierarchy_err)
 
     # Leave vcal_dict['vtimezone'] as raw dicts: Calendar's before-validator reads them
     # to register embedded timezones before parsing VEVENT/VTODO properties.
@@ -174,18 +254,7 @@ def validate_calendar_object(ics_data: str) -> CalendarValidationResult:
             error_condition=CalDavError.VALID_CALENDAR_OBJECT_RESOURCE
         )
 
-    comp_types, uids = _extract_raw_uids(vcal)
-    if len(comp_types) != 1 or not uids:
-        return CalendarValidationResult(
-            error_condition=CalDavError.VALID_CALENDAR_OBJECT_RESOURCE
-        )
-
-    if any(u is None for u in uids) or len(set(uids)) != 1:
-        return CalendarValidationResult(
-            error_condition=CalDavError.VALID_CALENDAR_OBJECT_RESOURCE
-        )
-
-    return CalendarValidationResult(uid=uids[0], component_type=next(iter(comp_types)))
+    return _check_uids_and_components(vcal)
 
 
 def extract_calendar_uid(ics_data: str) -> str | None:

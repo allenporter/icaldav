@@ -24,7 +24,8 @@ from icaldav.engine.time_range import (
     to_micros,
     to_utc,
 )
-from icaldav.protocol import ICalComponent, ICalProp
+from icaldav.engine.validation import parse_calendar_content_type_value
+from icaldav.protocol import ICAL_VERSION, ICalComponent, ICalProp
 
 __all__ = [
     "CalendarCompSpec",
@@ -32,9 +33,14 @@ __all__ = [
     "CalendarPropSpec",
     "ExpansionBudget",
     "MAX_EXPAND_INSTANCES",
+    "UnsupportedCalendarDataError",
     "apply_calendar_data_spec",
     "validate_calendar_data_spec",
 ]
+
+
+class UnsupportedCalendarDataError(ValueError):
+    """Raised when `<C:calendar-data>` specifies an unsupported content-type or version (RFC 4791 §7.8, §7.9, §9.6)."""
 
 
 @dataclass(frozen=True)
@@ -74,6 +80,8 @@ class CalendarDataSpec:
     expand: TimeRange | None = None
     limit_recurrence_set: TimeRange | None = None
     limit_freebusy_set: TimeRange | None = None
+    content_type: str | None = None
+    version: str | None = None
 
     @property
     def is_empty(self) -> bool:
@@ -100,14 +108,26 @@ def validate_calendar_data_spec(
     *,
     max_span: timedelta | None = MAX_EXPANSION_RANGE,
 ) -> None:
-    """Validate UTC time-range attributes on `<C:expand>`, `<C:limit-recurrence-set>`, and `<C:limit-freebusy-set>`.
+    """Validate media-type/version and UTC time-range attributes on `<CALDAV:calendar-data>`.
 
     Raises:
+        UnsupportedCalendarDataError: If `content_type` is not `text/calendar`
+            (with optional valid charset) or `version` is not `"2.0"`.
         ExpansionLimitError: If `<C:expand>` or `<C:limit-recurrence-set>` exceeds `max_span`.
         ValueError: If any required `start`/`end` attribute is missing, malformed, or `end <= start`.
     """
     if spec is None:
         return
+    if spec.content_type is not None and (
+        parse_calendar_content_type_value(spec.content_type) is None
+    ):
+        raise UnsupportedCalendarDataError(
+            f"Unsupported CALDAV:calendar-data content-type: {spec.content_type!r}"
+        )
+    if spec.version is not None and spec.version != ICAL_VERSION:
+        raise UnsupportedCalendarDataError(
+            f"Unsupported CALDAV:calendar-data version: {spec.version!r}"
+        )
     if spec.expand is not None:
         parse_time_range(spec.expand, require_both=True, max_span=max_span)
     if spec.limit_recurrence_set is not None:

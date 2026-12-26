@@ -32,7 +32,7 @@ _TIME_RANGE_VALID_COMPONENTS = frozenset(
         ICalComponent.VALARM,
     }
 )
-_ALLOWED_SUBCOMPONENTS: dict[str, frozenset[str]] = {
+ALLOWED_SUBCOMPONENTS: dict[str, frozenset[str]] = {
     ICalComponent.VCALENDAR: frozenset(
         {
             ICalComponent.VEVENT,
@@ -213,7 +213,7 @@ def _validate_comp_position(
             raise InvalidFilterError(
                 f"Top-level CALDAV:comp-filter must target 'VCALENDAR', got {raw_name!r}"
             )
-    elif comp_name not in _ALLOWED_SUBCOMPONENTS[parent_name]:
+    elif comp_name not in ALLOWED_SUBCOMPONENTS[parent_name]:
         raise InvalidFilterError(
             f"CALDAV:comp-filter {raw_name!r} is not allowed inside {parent_name!r}"
         )

@@ -293,6 +293,26 @@ class _Query016Op(TypedDict, total=False):
     kind: Literal["non_standard_filter"]
 
 
+@with_config(STRICT_CONFIG)
+class _Query017Op(TypedDict, total=False):
+    expect_empty_values: bool
+    expected_found_hrefs: list[str]
+    expected_missing_hrefs: list[str]
+    forbidden_tags: list[str]
+    kind: Literal["allprop_or_propname", "invalid_selector_or_empty_hrefs"]
+
+
+@with_config(STRICT_CONFIG)
+class _Query018Op(TypedDict, total=False):
+    kind: Literal["supported_attrs", "unsupported_attrs"]
+
+
+@with_config(STRICT_CONFIG)
+class _Query018Resp(TypedDict, total=False):
+    error_tag: str | None
+    status: int
+
+
 SCHEMAS: dict[str, CheckObservationSchema] = {
     "query_multiget_depth_and_prop_projection": schema(
         operation=_Query001Op, response=_QueryEntriesResp
@@ -339,5 +359,11 @@ SCHEMAS: dict[str, CheckObservationSchema] = {
     ),
     "query_non_standard_filter_policy": schema(
         operation=_Query016Op, response=_QueryMatchedResp
+    ),
+    "query_report_prop_selectors_and_hrefs": schema(
+        operation=_Query017Op, response=_QueryEntriesResp
+    ),
+    "query_supported_calendar_data_attrs": schema(
+        operation=_Query018Op, response=_Query018Resp
     ),
 }

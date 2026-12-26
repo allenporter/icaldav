@@ -1,0 +1,83 @@
+{
+  "id": "I-QUERY-018",
+  "title": "REPORT CALDAV:calendar-data content-type and version Precondition",
+  "scope": "COLLECTION",
+  "authority": "MUST",
+  "citations": [
+    {
+      "rfc": 4791,
+      "section": "7.9",
+      "line_start": 3520,
+      "line_end": 3523,
+      "quote": "(CALDAV:supported-calendar-data): The attributes \"content-type\" and \"version\" of the CALDAV:calendar-data XML elements (see Section 9.6) specify a media type supported by the server for calendar object resources."
+    },
+    {
+      "rfc": 4791,
+      "section": "5.2.4",
+      "line_start": 847,
+      "line_end": 852,
+      "quote": "resources with a media type not listed in this property MUST result in an error, with the CALDAV:supported-calendar-data precondition (Section 5.3.2.1) being violated.  In the absence of this property, the server MUST only accept data with the media type \"text/calendar\" and iCalendar version 2.0, and clients can assume that the server will only accept this data."
+    },
+    {
+      "rfc": 4791,
+      "section": "9.6",
+      "line_start": 4461,
+      "line_end": 4467,
+      "quote": "<!ATTLIST calendar-data content-type CDATA \"text/calendar\"\n                        version CDATA \"2.0\">\ncontent-type value: a MIME media type\nversion value: a version string\n\nattributes can be used on all three variants of the\nCALDAV:calendar-data XML element."
+    }
+  ],
+  "statement": "Calendaring REPORT requests specifying <CALDAV:calendar-data content-type='...' version='...'/> MUST return 207 Multi-Status for supported values (text/calendar and version 2.0, including valid UTF-8/ASCII charset parameters) and MUST reject unsupported content-type or version values (including empty attributes) with 403 or 409 containing <DAV:error><CALDAV:supported-calendar-data/></DAV:error>.",
+  "rationale": "Silently ignoring unsupported media-type or version attributes returns iCalendar 2.0 data when the client requested an unsupported format or version.",
+  "check": "query_supported_calendar_data_attrs",
+  "positive_examples": [
+    {
+      "name": "supported-attrs-207",
+      "operation": { "kind": "supported_attrs" },
+      "response": { "status": 207, "error_tag": null }
+    },
+    {
+      "name": "unsupported-attrs-403",
+      "operation": { "kind": "unsupported_attrs" },
+      "response": {
+        "status": 403,
+        "error_tag": "{urn:ietf:params:xml:ns:caldav}supported-calendar-data"
+      }
+    },
+    {
+      "name": "unsupported-attrs-409",
+      "operation": { "kind": "unsupported_attrs" },
+      "response": {
+        "status": 409,
+        "error_tag": "{urn:ietf:params:xml:ns:caldav}supported-calendar-data"
+      }
+    }
+  ],
+  "negative_examples": [
+    {
+      "name": "supported-attrs-rejected-403",
+      "operation": { "kind": "supported_attrs" },
+      "response": {
+        "status": 403,
+        "error_tag": "{urn:ietf:params:xml:ns:caldav}supported-calendar-data"
+      }
+    },
+    {
+      "name": "unsupported-attrs-accepted-207",
+      "operation": { "kind": "unsupported_attrs" },
+      "response": { "status": 207, "error_tag": null }
+    },
+    {
+      "name": "unsupported-attrs-wrong-status-400",
+      "operation": { "kind": "unsupported_attrs" },
+      "response": {
+        "status": 400,
+        "error_tag": "{urn:ietf:params:xml:ns:caldav}supported-calendar-data"
+      }
+    },
+    {
+      "name": "unsupported-attrs-missing-error-tag",
+      "operation": { "kind": "unsupported_attrs" },
+      "response": { "status": 403, "error_tag": null }
+    }
+  ]
+}

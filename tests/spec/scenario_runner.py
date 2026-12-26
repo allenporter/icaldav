@@ -416,18 +416,33 @@ async def _exec_wire_multiget(
     by_href: dict[str, int] = {}
     for entry in ms.entries:
         assert entry.href is not None
-        codes = [require_http_status_code(s) for s in entry.statuses] + [
-            require_http_status_code(ps.status) for ps in entry.propstats
-        ]
-        if len(codes) != 1:
-            raise DifferentialFailure(
-                f"Multiget entry for {entry.href!r} expected 1 status, got {codes!r}"
-            )
+        direct_codes = [require_http_status_code(s) for s in entry.statuses]
+        propstat_codes = [require_http_status_code(ps.status) for ps in entry.propstats]
         if entry.href in by_href:
             raise DifferentialFailure(
                 f"Multiget returned duplicate entry for {entry.href!r}"
             )
-        by_href[entry.href] = codes[0]
+        if direct_codes:
+            if direct_codes != [404] or propstat_codes:
+                raise DifferentialFailure(
+                    f"Multiget error entry for {entry.href!r} must use direct 404 only, "
+                    f"got direct={direct_codes!r}, propstats={propstat_codes!r}"
+                )
+            by_href[entry.href] = 404
+            continue
+        if propstat_codes != [200]:
+            raise DifferentialFailure(
+                f"Multiget found entry for {entry.href!r} expected single 200 propstat, "
+                f"got {propstat_codes!r}"
+            )
+        tags = [p.tag for p in entry.propstats[0].props]
+        if tags != ["{DAV:}getetag"] or not is_strong_etag(
+            entry.propstats[0].props[0].text
+        ):
+            raise DifferentialFailure(
+                f"Multiget found entry for {entry.href!r} expected single strong DAV:getetag, got {tags!r}"
+            )
+        by_href[entry.href] = 200
     return r.status, {"by_href": by_href}
 
 

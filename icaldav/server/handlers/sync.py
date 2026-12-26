@@ -8,6 +8,7 @@ from aiohttp import web
 
 from icaldav.engine.calendar_data import (
     CalendarDataSpec,
+    UnsupportedCalendarDataError,
     validate_calendar_data_spec,
 )
 from icaldav.engine.filter import ExpansionLimitError
@@ -21,6 +22,7 @@ from icaldav.engine.reports import (
     resolve_collection_default_tz,
 )
 from icaldav.engine.sync import evaluate_sync_collection
+from icaldav.protocol import CALDAV, CalDavError
 from icaldav.server.access import (
     canonical_target_href,
     check_privileges,
@@ -57,6 +59,10 @@ def validate_calendar_data_spec_http(spec: CalendarDataSpec | None) -> None:
     """Validate optional `<CALDAV:calendar-data>` directives for HTTP handlers."""
     try:
         validate_calendar_data_spec(spec)
+    except UnsupportedCalendarDataError as err:
+        raise DavHttpError.from_dav_error(
+            CALDAV, CalDavError.SUPPORTED_CALENDAR_DATA
+        ) from err
     except ExpansionLimitError as err:
         raise DavHttpError.from_dav_error(
             DAV, DavError.NUMBER_OF_MATCHES_WITHIN_LIMITS, status=507

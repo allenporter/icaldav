@@ -9,11 +9,10 @@ RFC Reference:
 """
 
 from collections.abc import Sequence
-from datetime import UTC, tzinfo
+from datetime import tzinfo
 
 from aiohttp import web
 
-from icaldav.engine.calendar_data import CalendarDataSpec
 from icaldav.engine.filter import (
     ExpansionLimitError,
     InvalidFilterError,
@@ -21,7 +20,7 @@ from icaldav.engine.filter import (
     UnsupportedFilterError,
     validate_comp_filter,
 )
-from icaldav.engine.models import CalendarMultigetQuery, CalendarQuery, ResourceTarget
+from icaldav.engine.models import CalendarQuery, ResourceTarget
 from icaldav.engine.properties import (
     ExpandLimitError,
     evaluate_expand_property,
@@ -33,10 +32,7 @@ from icaldav.engine.reports import (
     calendar_query_metadata_flags,
     calendar_query_props,
     evaluate_calendar_query,
-    fetch_multiget_resources,
-    project_multiget_resources,
     resolve_collection_default_tz,
-    resolve_multiget_resource_path,
 )
 from icaldav.engine.validation import (
     InvalidCalendarTimezoneError,
@@ -48,12 +44,16 @@ from icaldav.server.access import (
     check_privileges,
     current_user,
     filter_collection_resources,
-    filter_hrefs_by_privileges,
     resolve_owner_href,
 )
 from icaldav.server.collections import load_expand_depth_targets
 from icaldav.server.context import ServerContext
 from icaldav.server.handlers.freebusy import handle_free_busy_query
+from icaldav.server.handlers.multiget import (
+    handle_calendar_multiget,
+    require_leaf_calendar_resource,
+    snapshot_all_resource_targets,
+)
 from icaldav.server.handlers.principal_reports import PRINCIPAL_REPORT_HANDLERS
 from icaldav.server.handlers.sync import (
     handle_sync_collection,
@@ -65,11 +65,10 @@ from icaldav.server.http import (
     dav_error_response,
     multistatus_response,
     parse_depth_header,
-    report_response,
     request_origin,
 )
 from icaldav.store.types import CalendarResource, CollectionKind
-from icaldav.webdav.engine.models import ExpandPropertyQuery
+from icaldav.webdav.engine.models import ExpandPropertyQuery, PropfindMode
 from icaldav.webdav.protocol import DavError, Depth
 from icaldav.webdav.server.context import WebDavContext
 from icaldav.webdav.server.locks import evaluate_if_header
@@ -89,10 +88,8 @@ from icaldav.xml.namespaces import (
     CALDAV_FREE_BUSY_QUERY,
 )
 from icaldav.xml.report import (
-    parse_calendar_multiget,
     parse_calendar_query,
     parse_expand_property,
-    parse_leaf_calendar_multiget,
 )
 
 _FILTER_ERROR_CONDITIONS: dict[type[Exception], CalDavError] = {
@@ -206,7 +203,8 @@ class ReportHandler:
                 is_leaf=bool(resource_id),
             )
         if root_tag == CALDAV_CALENDAR_MULTIGET:
-            return await self._handle_calendar_multiget(
+            return await handle_calendar_multiget(
+                self.ctx,
                 webdav_ctx,
                 request,
                 collection_id,
@@ -318,23 +316,30 @@ class ReportHandler:
         if not allow_ordinary:
             raise DavHttpError.from_dav_error(DAV, DavError.SUPPORTED_REPORT)
 
-    async def _snapshot_calendar_query_targets(
+    async def _snapshot_resource_targets(
         self,
         resources: Sequence[CalendarResource] | None,
         requested_props: Sequence[PropertyTag],
+        prop_mode: PropfindMode,
         user_id: str | None,
         owner_href: str | None,
-    ) -> dict[str, ResourceTarget] | None:
+    ) -> tuple[dict[str, ResourceTarget] | None, bool | None]:
         """Snapshot per-resource metadata inside the active read transaction when needed."""
+        if resources is None:
+            return None, None
+        if prop_mode != PropfindMode.PROP:
+            return await snapshot_all_resource_targets(
+                self.ctx, resources, user_id, owner_href
+            )
         include_props, include_acl, include_locks = calendar_query_metadata_flags(
             requested_props
         )
-        if resources is None or not (include_props or include_acl or include_locks):
-            return None
-        _, caller, caller_groups = await resolve_caller_principal_and_groups(
+        if not (include_props or include_acl or include_locks):
+            return None, None
+        caller_known, caller, caller_groups = await resolve_caller_principal_and_groups(
             self.ctx.principal_store, user_id
         )
-        return {
+        targets = {
             res.href: await load_calendar_resource_target(
                 self.ctx.store,
                 res,
@@ -347,6 +352,7 @@ class ReportHandler:
             )
             for res in resources
         }
+        return targets, caller_known
 
     async def _calendar_query_access(
         self, request: web.Request, query: CalendarQuery
@@ -355,6 +361,9 @@ class ReportHandler:
     ]:
         """Resolve caller, requested props, required privileges (including DAV:read), and owner href."""
         user_id = current_user(request)
+        if query.prop_mode != PropfindMode.PROP:
+            owner_href = await resolve_owner_href(self.ctx)
+            return user_id, (), (_READ_PRIV,), owner_href
         requested_props = calendar_query_props(query.props)
         # Always require DAV:read so filters cannot act as an oracle on read-acl-only grants.
         required_privs = (
@@ -379,6 +388,7 @@ class ReportHandler:
         resources: Sequence[CalendarResource] | None,
         resource_targets: dict[str, ResourceTarget] | None,
         default_tz: tzinfo | None,
+        caller_known: bool | None,
     ) -> web.Response:
         """Evaluate a validated calendar-query REPORT and map engine errors to HTTP responses."""
         try:
@@ -393,6 +403,7 @@ class ReportHandler:
                 resources=resources,
                 resource_targets=resource_targets,
                 default_tz=default_tz,
+                caller_known=caller_known,
             )
         except ExpansionLimitError:
             return _expansion_limit_response()
@@ -404,21 +415,6 @@ class ReportHandler:
             return dav_error_response(CALDAV, _FILTER_ERROR_CONDITIONS[type(err)])
 
         return multistatus_response(result, base_path=self.ctx.base_path)
-
-    async def _require_leaf_calendar_resource(
-        self, webdav_store: WebDavStore, res_path: ResourcePath
-    ) -> CalendarResource:
-        if await webdav_store.get_resource_meta(res_path) is None:
-            raise DavHttpError(404, "Resource not found")
-        if (
-            await self.ctx.store.get_collection_kind(res_path.collection_path)
-            != CollectionKind.CALENDAR
-        ):
-            raise DavHttpError.from_dav_error(DAV, DavError.SUPPORTED_REPORT)
-        res = await self.ctx.store.get_resource(res_path)
-        if res is None:
-            raise DavHttpError(404, "Resource not found")
-        return res
 
     async def _load_calendar_query_resources(
         self,
@@ -435,8 +431,8 @@ class ReportHandler:
         """Validate target existence and return authorized resources for calendar-query."""
         if is_leaf:
             return [
-                await self._require_leaf_calendar_resource(
-                    webdav_store, ResourcePath(path=target_href)
+                await require_leaf_calendar_resource(
+                    self.ctx, webdav_store, ResourcePath(path=target_href)
                 )
             ]
         await self._check_report_target(request, collection_id, allow_ordinary=False)
@@ -495,8 +491,12 @@ class ReportHandler:
             default_tz = _validate_calendar_query_filters(query)
             if default_tz is None and effective_depth != Depth.ZERO:
                 default_tz = await resolve_collection_default_tz(self.ctx.store, coll)
-            resource_targets = await self._snapshot_calendar_query_targets(
-                allowed_resources, requested_props, user_id, owner_href
+            resource_targets, caller_known = await self._snapshot_resource_targets(
+                allowed_resources,
+                requested_props,
+                query.prop_mode,
+                user_id,
+                owner_href,
             )
 
         return await self._run_calendar_query(
@@ -508,118 +508,5 @@ class ReportHandler:
             resources=allowed_resources,
             resource_targets=resource_targets,
             default_tz=default_tz,
+            caller_known=caller_known,
         )
-
-    async def _resolve_multiget_default_tz(
-        self,
-        coll: CollectionPath | None,
-        spec: CalendarDataSpec | None,
-    ) -> tzinfo:
-        """Resolve the collection default timezone when partial retrieval requires it."""
-        if spec is None or not spec.needs_timezone or coll is None:
-            return UTC
-        return await resolve_collection_default_tz(self.ctx.store, coll) or UTC
-
-    async def _load_multiget_resources(
-        self,
-        request: web.Request,
-        webdav_store: WebDavStore,
-        collection_id: str,
-        target_href: str,
-        query: CalendarMultigetQuery,
-        *,
-        is_leaf: bool,
-    ) -> tuple[list[CalendarResource], list[str], CollectionPath | None]:
-        """Validate target and load authorized multiget resources inside a read transaction."""
-        origin = request_origin(request)
-        if is_leaf:
-            res_path = ResourcePath(path=target_href)
-            res = await self._require_leaf_calendar_resource(webdav_store, res_path)
-            if (
-                resolve_multiget_resource_path(
-                    query.hrefs[0], origin, base_path=self.ctx.base_path
-                )
-                != res_path
-            ):
-                raise DavHttpError(
-                    400,
-                    "calendar-multiget on a non-collection resource requires a single DAV:href matching the Request-URI",
-                )
-            validate_calendar_data_spec_http(query.calendar_data_spec)
-            return [res], [], res_path.collection_path
-
-        await self._check_report_target(request, collection_id, allow_ordinary=False)
-        validate_calendar_data_spec_http(query.calendar_data_spec)
-        coll = CollectionPath(path=f"/{collection_id}") if collection_id else None
-        canonical_hrefs = [
-            p.canonical
-            for href in query.hrefs
-            if (
-                p := resolve_multiget_resource_path(
-                    href, origin, base_path=self.ctx.base_path
-                )
-            )
-            is not None
-        ]
-        allowed_hrefs = await filter_hrefs_by_privileges(
-            request, self.ctx, canonical_hrefs, (_READ_PRIV,)
-        )
-        try:
-            found, missing = await fetch_multiget_resources(
-                self.ctx.store,
-                query.hrefs,
-                coll,
-                allowed_hrefs=allowed_hrefs,
-                origin=origin,
-                base_path=self.ctx.base_path,
-            )
-        except ExpansionLimitError as err:
-            raise DavHttpError.from_dav_error(
-                DAV, DavError.NUMBER_OF_MATCHES_WITHIN_LIMITS, status=507
-            ) from err
-        except ValueError as err:
-            raise DavHttpError(400, str(err)) from err
-        return found, missing, coll
-
-    async def _handle_calendar_multiget(
-        self,
-        webdav_ctx: WebDavContext,
-        request: web.Request,
-        collection_id: str,
-        body_bytes: bytes,
-        *,
-        is_leaf: bool = False,
-    ) -> web.Response:
-        """Resolve specific resource hrefs for a collection or leaf calendar-multiget REPORT."""
-        parser = parse_leaf_calendar_multiget if is_leaf else parse_calendar_multiget
-        try:
-            query = parser(body_bytes, max_hrefs=self.ctx.max_multiget_hrefs)
-        except ValueError as err:
-            return web.Response(status=400, text=str(err))
-
-        target_href = canonical_target_href(request)
-        async with self.ctx.store.transaction(write=False):
-            await check_privileges(request, self.ctx, [(target_href, _READ_PRIV)])
-            await evaluate_if_header(
-                request, webdav_ctx, target_href, authorized_paths=(target_href,)
-            )
-            found, missing, coll = await self._load_multiget_resources(
-                request,
-                webdav_ctx.store,
-                collection_id,
-                target_href,
-                query,
-                is_leaf=is_leaf,
-            )
-            default_tz = await self._resolve_multiget_default_tz(
-                coll, query.calendar_data_spec
-            )
-
-        # Apply partial retrieval outside the read transaction so expansion runs unlocked.
-        try:
-            result = await project_multiget_resources(
-                found, missing, query, default_tz=default_tz
-            )
-        except ExpansionLimitError:
-            return _expansion_limit_response()
-        return report_response(result, base_path=self.ctx.base_path)
