@@ -45,7 +45,7 @@ To ensure strict decoupling, `icaldav` separates WebDAV request processing into 
 * Raises clean parsing exceptions (`InvalidXmlError`, `MalformedPayloadError`) before business logic is invoked.
 
 ### Layer 2: Core WebDAV Engine (`icaldav/engine/`)
-* **Zero HTTP / Zero Serialization Dependency**: Accepts Request IR objects and queries/updates `LocalStore` or `PrincipalStore`.
+* **Zero HTTP / Zero Serialization Dependency**: Accepts Request IR objects and queries/updates `CalendarStore` or `PrincipalStore`.
 * Returns strongly-typed **Response IR** objects (`WebDavMultiStatus`, `WebDavResourceStatus`, `PropstatBlock`).
 * Can be tested in 100% pure Python domain tests with zero network or XML string matching overhead.
 
@@ -104,7 +104,7 @@ Beyond RFC specification coverage tracking (managed in `docs/rfcs/status/`), `ic
 
 ### Check 1: Automated Architecture Layer Linter (`script/check-architecture`)
 * **Rule 1**: Web route handlers (`icaldav/server/handlers/`) MUST NOT import `xml.etree` or construct XML elements directly. Handlers invoke decoders/encoders.
-* **Rule 2**: Storage backends (`LocalStore`, `PrincipalStore`) MUST NOT import WebDAV XML models or HTTP web objects.
+* **Rule 2**: Storage backends (`CalendarStore`, `PrincipalStore`) MUST NOT import WebDAV XML models or HTTP web objects.
 * **Enforcement**: Run automatically in `./script/lint`.
 
 ### Check 2: Cognitive & Cyclomatic Complexity Guardrails

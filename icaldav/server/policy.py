@@ -16,7 +16,7 @@ from icaldav.engine.proppatch import (
 from icaldav.engine.validation import extract_calendar_uid, validate_calendar_object
 from icaldav.protocol import CALDAV, CALENDAR_CONTENT_TYPE, CalDavError, CalDavProp
 from icaldav.server.collections import has_calendar_ancestor, has_child_collections
-from icaldav.store.types import CalDavCollectionMeta, CollectionKind, LocalStore
+from icaldav.store.types import CalDavCollectionMeta, CalendarStore, CollectionKind
 from icaldav.webdav.engine.property_specs import PropertySpec
 from icaldav.webdav.protocol import Depth, HttpHeader
 from icaldav.webdav.server.http import DavHttpError
@@ -86,7 +86,7 @@ class CalDavPolicy(WebDavPolicy):
 
     def __init__(
         self,
-        store: LocalStore,
+        store: CalendarStore,
         *,
         max_resource_size: int | None,
     ) -> None:

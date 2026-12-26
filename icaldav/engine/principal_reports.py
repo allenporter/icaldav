@@ -25,7 +25,7 @@ from icaldav.engine.target_loader import (
     resolve_local_href,
 )
 from icaldav.protocol import CALDAV, CalDavProp
-from icaldav.store.types import LocalStore, PrincipalStore
+from icaldav.store.types import CalendarStore, PrincipalStore
 from icaldav.webdav.engine.acl import (
     PrincipalMatchKind,
     normalize_principal_href,
@@ -169,7 +169,7 @@ async def _evaluate_acl_principal_entry(
 
 
 async def evaluate_acl_principal_prop_set(
-    store: LocalStore,
+    store: CalendarStore,
     principal_store: PrincipalStore,
     query: AclPrincipalPropSetQuery,
     *,
@@ -448,7 +448,7 @@ async def _evaluate_match_root_members(
 
 
 async def evaluate_principal_match(
-    store: LocalStore,
+    store: CalendarStore,
     principal_store: PrincipalStore,
     query: PrincipalMatchQuery,
     *,

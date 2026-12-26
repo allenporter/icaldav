@@ -28,7 +28,7 @@ from icaldav.engine.collections import (
 )
 from icaldav.engine.models import ResourceKind, ResourceTarget
 from icaldav.store.principal import PrincipalInfo, PrincipalStore
-from icaldav.store.types import CalendarResource, CollectionKind, LocalStore
+from icaldav.store.types import CalendarResource, CalendarStore, CollectionKind
 from icaldav.webdav.engine.acl import AccessControlEntry, deserialize_acl
 from icaldav.webdav.protocol import DAV, DavProp
 from icaldav.webdav.store.types import (
@@ -45,7 +45,7 @@ def parse_acl(raw: str | None) -> tuple[AccessControlEntry, ...] | None:
 
 
 async def load_calendar_resource_target(
-    store: LocalStore,
+    store: CalendarStore,
     res: CalendarResource,
     *,
     caller: PrincipalInfo | None,
@@ -96,7 +96,7 @@ async def resolve_caller_principal_and_groups(
 
 
 async def _build_collection_target(
-    store: LocalStore,
+    store: CalendarStore,
     coll_path: CollectionPath,
     display_href: str,
     *,
@@ -128,7 +128,7 @@ async def _build_collection_target(
 
 
 async def _load_collection_or_leaf_target(
-    store: LocalStore,
+    store: CalendarStore,
     display_href: str,
     canonical_href: str,
     *,
@@ -183,7 +183,7 @@ async def _load_collection_or_leaf_target(
 
 
 async def load_resource_target(
-    store: LocalStore,
+    store: CalendarStore,
     principal_store: PrincipalStore,
     display_href: str,
     canonical_href: str,
@@ -261,7 +261,7 @@ async def load_resource_target(
 
 
 async def build_target_context(
-    store: LocalStore,
+    store: CalendarStore,
     principal_store: PrincipalStore,
     href: str,
     principal: PrincipalInfo | None,
@@ -299,7 +299,7 @@ async def build_target_context(
 
 
 async def load_root_child_target(
-    store: LocalStore,
+    store: CalendarStore,
     coll: CollectionPath,
     *,
     principal: PrincipalInfo | None,

@@ -20,7 +20,7 @@ from icaldav.server.access import (
 )
 from icaldav.server.context import ServerContext
 from icaldav.server.http import DavHttpError, collection_ancestors, parent_collection
-from icaldav.store.types import CalendarResource, CollectionKind, LocalStore
+from icaldav.store.types import CalendarResource, CalendarStore, CollectionKind
 from icaldav.webdav.protocol import HttpHeader, HttpMethod
 from icaldav.webdav.store.types import CollectionPath, PropertyTag, ResourcePath
 from icaldav.webdav.xml.namespaces import DAV, DavPrivilege
@@ -86,7 +86,7 @@ async def raise_mkcol_parent_error(
     raise DavHttpError(403, "Parent collection cannot accept collection members")
 
 
-async def has_calendar_ancestor(store: LocalStore, coll: CollectionPath) -> bool:
+async def has_calendar_ancestor(store: CalendarStore, coll: CollectionPath) -> bool:
     """Return True iff `coll` or any non-root ancestor is a calendar collection."""
     for candidate in (*collection_ancestors(coll), coll):
         if candidate.canonical == "/":
@@ -96,7 +96,7 @@ async def has_calendar_ancestor(store: LocalStore, coll: CollectionPath) -> bool
     return False
 
 
-async def has_child_collections(store: LocalStore, coll: CollectionPath) -> bool:
+async def has_child_collections(store: CalendarStore, coll: CollectionPath) -> bool:
     """Return True iff `coll` contains any descendant collections."""
     return bool(await list_descendant_collections(store, coll))
 
@@ -168,7 +168,7 @@ def copymove_auth_and_lock_scopes(
 
 
 async def is_valid_copymove_dest(
-    store: LocalStore,
+    store: CalendarStore,
     src_segments: list[str],
     dest_segments: list[str],
     dst_parent: CollectionPath,

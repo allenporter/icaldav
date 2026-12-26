@@ -1,4 +1,4 @@
-"""Shared LocalStore contract test suite verifying in-memory and file-backed SQLite parity."""
+"""Shared CalendarStore contract test suite verifying in-memory and file-backed SQLite parity."""
 
 from collections.abc import AsyncGenerator
 from pathlib import Path
@@ -7,7 +7,7 @@ import pytest
 
 from icaldav.store.memory import MemoryStore
 from icaldav.store.sqlite import SQLiteStore
-from icaldav.store.types import CalendarResource, CollectionKind, LocalStore
+from icaldav.store.types import CalendarResource, CalendarStore, CollectionKind
 from icaldav.webdav.protocol import Depth, LockScope
 from icaldav.webdav.store.protocols import WebDavStore
 from icaldav.webdav.store.types import (
@@ -41,10 +41,10 @@ END:VCALENDAR"""
 @pytest.fixture(params=["memory", "sqlite-file"])
 async def store(
     request: pytest.FixtureRequest, tmp_path: Path
-) -> AsyncGenerator[LocalStore]:
-    """Yield freshly initialized LocalStore instances for in-memory and file-backed SQLite."""
+) -> AsyncGenerator[CalendarStore]:
+    """Yield freshly initialized CalendarStore instances for in-memory and file-backed SQLite."""
     if request.param == "memory":
-        backend: LocalStore = MemoryStore()
+        backend: CalendarStore = MemoryStore()
     elif request.param == "sqlite-file":
         backend = SQLiteStore(tmp_path / "contract.db")
     else:
@@ -55,7 +55,7 @@ async def store(
         await backend.close()
 
 
-async def test_store_collection_lifecycle(store: LocalStore) -> None:
+async def test_store_collection_lifecycle(store: CalendarStore) -> None:
     """Verify collection existence, kind classification, and creation across stores."""
     coll = CollectionPath.parse("/work")
     assert await store.collection_exists(coll) is False
@@ -77,7 +77,7 @@ async def test_store_collection_lifecycle(store: LocalStore) -> None:
 
 
 async def test_store_rejects_calendar_resources_in_ordinary_collection(
-    store: LocalStore,
+    store: CalendarStore,
 ) -> None:
     """Ordinary WebDAV collections reject save, copy, and move of calendar resources."""
     cal = CollectionPath.parse("/work")
@@ -100,7 +100,7 @@ async def test_store_rejects_calendar_resources_in_ordinary_collection(
         await store.move_resource(src, dst)
 
 
-async def test_store_list_and_delete_collection(store: LocalStore) -> None:
+async def test_store_list_and_delete_collection(store: CalendarStore) -> None:
     """list_collections returns sorted paths; delete_collection cascades cleanly without prefix collisions."""
     assert await store.list_collections() == []
 
@@ -171,7 +171,7 @@ async def test_store_list_and_delete_collection(store: LocalStore) -> None:
 
 @pytest.mark.parametrize("raw_root", ["/", ""])
 async def test_store_delete_collection_rejects_root(
-    store: LocalStore, raw_root: str
+    store: CalendarStore, raw_root: str
 ) -> None:
     """delete_collection refuses to delete the root collection or clear root metadata."""
     root = CollectionPath.parse("/")
@@ -188,7 +188,7 @@ async def test_store_delete_collection_rejects_root(
     assert await store.get_acl(root) == '[{"root":true}]'
 
 
-async def test_store_sync_token_management(store: LocalStore) -> None:
+async def test_store_sync_token_management(store: CalendarStore) -> None:
     """Verify server-issued sync tokens advance monotonically across mutations."""
     coll = CollectionPath.parse("/work")
     assert await store.get_sync_token(coll) is None
@@ -206,7 +206,7 @@ async def test_store_sync_token_management(store: LocalStore) -> None:
     assert await store.get_sync_token(coll) == SyncToken.for_collection(coll, 2).uri
 
 
-async def test_store_resource_crud(store: LocalStore) -> None:
+async def test_store_resource_crud(store: CalendarStore) -> None:
     """Verify complete CRUD lifecycle across store implementations."""
     res_path = ResourcePath.parse("/work/event1.ics")
     assert await store.get_resource(res_path) is None
@@ -243,7 +243,7 @@ async def test_store_resource_crud(store: LocalStore) -> None:
     assert await store.delete_resource(res_path) is False
 
 
-async def test_store_get_changes_since_and_tombstones(store: LocalStore) -> None:
+async def test_store_get_changes_since_and_tombstones(store: CalendarStore) -> None:
     """Verify initial sync, delta sync, tombstones, and limits across store implementations."""
     coll = CollectionPath.parse("/work")
 
@@ -300,7 +300,7 @@ async def test_store_get_changes_since_and_tombstones(store: LocalStore) -> None
     assert len(changes_3.deleted_hrefs) == 0
 
 
-async def test_store_multipage_sync_pagination(store: LocalStore) -> None:
+async def test_store_multipage_sync_pagination(store: CalendarStore) -> None:
     """RFC 6578 §3.7: Verify multi-page sync token iteration for initial and delta sync."""
     coll = CollectionPath.parse("/work")
     await store.create_collection(coll, kind=CollectionKind.CALENDAR)
@@ -376,8 +376,8 @@ async def test_store_multipage_sync_pagination(store: LocalStore) -> None:
     assert d_page3.has_more is False
 
 
-async def test_store_copy_resource(store: LocalStore) -> None:
-    """Verify COPY method in LocalStore implementations."""
+async def test_store_copy_resource(store: CalendarStore) -> None:
+    """Verify COPY method in CalendarStore implementations."""
     coll_src = CollectionPath.parse("/work")
     coll_dst = CollectionPath.parse("/archive")
     await store.create_collection(coll_src, kind=CollectionKind.CALENDAR)
@@ -433,8 +433,8 @@ async def test_store_copy_resource(store: LocalStore) -> None:
     assert overwritten2 is True
 
 
-async def test_store_move_resource(store: LocalStore) -> None:
-    """Verify MOVE method in LocalStore implementations."""
+async def test_store_move_resource(store: CalendarStore) -> None:
+    """Verify MOVE method in CalendarStore implementations."""
     coll_src = CollectionPath.parse("/work")
     coll_dst = CollectionPath.parse("/archive")
     await store.create_collection(coll_src, kind=CollectionKind.CALENDAR)
@@ -470,7 +470,7 @@ async def test_store_move_resource(store: LocalStore) -> None:
     assert props.get(PropertyTag("http://example.com/ns", "tag")) == "important"
 
 
-async def test_store_custom_properties(store: LocalStore) -> None:
+async def test_store_custom_properties(store: CalendarStore) -> None:
     """Verify setting, getting, and removing custom dead properties."""
 
     coll = CollectionPath.parse("/work")
@@ -493,7 +493,9 @@ async def test_store_custom_properties(store: LocalStore) -> None:
     assert props2 == {tag1: "My Calendar"}
 
 
-async def test_store_tombstone_deduplication_and_recreation(store: LocalStore) -> None:
+async def test_store_tombstone_deduplication_and_recreation(
+    store: CalendarStore,
+) -> None:
     """Verify recreating and re-deleting a resource does not duplicate tombstones."""
     coll = CollectionPath.parse("/work")
     await store.create_collection(coll, kind=CollectionKind.CALENDAR)
@@ -525,7 +527,7 @@ async def test_store_tombstone_deduplication_and_recreation(store: LocalStore) -
 
 
 async def test_store_delete_and_copy_overwrite_wipe_dead_properties(
-    store: LocalStore,
+    store: CalendarStore,
 ) -> None:
     """delete_resource and copy_resource(overwrite=True) MUST wipe stale dead properties."""
     coll = CollectionPath.parse("/work/")
@@ -568,7 +570,7 @@ async def test_store_delete_and_copy_overwrite_wipe_dead_properties(
 
 
 async def test_store_sync_token_zero_reports_ephemeral_create_delete(
-    store: LocalStore,
+    store: CalendarStore,
 ) -> None:
     """RFC 6578 §3.5.2: explicit empty-collection token is incremental, not initial sync."""
     coll = CollectionPath.parse("/work/")
@@ -605,7 +607,7 @@ async def test_store_sync_token_zero_reports_ephemeral_create_delete(
 
 
 async def test_store_invalid_and_foreign_sync_tokens_raise(
-    store: LocalStore,
+    store: CalendarStore,
 ) -> None:
     """RFC 6578 §3.2: unrecognized, unissued future, and foreign-collection tokens raise InvalidSyncTokenError."""
     coll_work = CollectionPath.parse("/work/")
@@ -640,7 +642,7 @@ async def test_store_invalid_and_foreign_sync_tokens_raise(
         )
 
 
-async def test_store_find_resource_by_uid(store: LocalStore) -> None:
+async def test_store_find_resource_by_uid(store: CalendarStore) -> None:
     """find_resource_by_uid performs collection-scoped UID lookup and tracks updates/deletes."""
     coll_a = CollectionPath.parse("/a/")
     coll_b = CollectionPath.parse("/b/")
@@ -677,7 +679,7 @@ async def test_store_find_resource_by_uid(store: LocalStore) -> None:
 
 
 async def test_store_same_collection_move_paginated_sync_lossless(
-    store: LocalStore,
+    store: CalendarStore,
 ) -> None:
     """Same-collection MOVE rename must remain lossless under limit=1 paginated sync."""
     coll = CollectionPath.parse("/work/")
@@ -706,9 +708,9 @@ async def test_store_same_collection_move_paginated_sync_lossless(
 
 
 async def test_store_paginated_sync_orders_by_token_id_with_exact_tokens(
-    store: LocalStore,
+    store: CalendarStore,
 ) -> None:
-    """LocalStore contract (RFC 6578 §3.6/§3.7): paginate in token_id order with exact page tokens."""
+    """CalendarStore contract (RFC 6578 §3.6/§3.7): paginate in token_id order with exact page tokens."""
     coll = CollectionPath.parse("/work")
     await store.create_collection(coll, kind=CollectionKind.CALENDAR)
 
@@ -788,7 +790,7 @@ async def test_store_paginated_sync_orders_by_token_id_with_exact_tokens(
     assert delta_done.sync_token == SyncToken.for_collection(coll, 6).uri
 
 
-async def test_store_copy_and_move_collection_validation(store: LocalStore) -> None:
+async def test_store_copy_and_move_collection_validation(store: CalendarStore) -> None:
     """copy_collection/move_collection enforce overlap, leaf, depth, existence, and overwrite."""
     src = CollectionPath.parse("/src")
     dst = CollectionPath.parse("/dst")
@@ -826,7 +828,7 @@ async def test_store_copy_and_move_collection_validation(store: LocalStore) -> N
 
 
 async def test_store_copy_collection_depth_metadata_acl_locks_and_overwrite(
-    store: LocalStore,
+    store: CalendarStore,
 ) -> None:
     """copy_collection duplicates kind/props, omits ACL/locks, and clears overwritten dest members."""
     src = CollectionPath.parse("/src")
@@ -895,7 +897,7 @@ async def test_store_copy_collection_depth_metadata_acl_locks_and_overwrite(
 
 
 async def test_store_move_collection_and_ordinary_overwrite_invalidates_sync_token(
-    store: LocalStore,
+    store: CalendarStore,
 ) -> None:
     """Ordinary overwrite of a calendar invalidates prior sync tokens even after calendar restore."""
     cal_src = CollectionPath.parse("/cal-src")
@@ -959,7 +961,7 @@ async def test_store_move_collection_and_ordinary_overwrite_invalidates_sync_tok
 
 
 async def test_store_delete_collection_cascades_nested_subtree(
-    store: LocalStore,
+    store: CalendarStore,
 ) -> None:
     """delete_collection removes nested descendant collections and metadata without touching prefix siblings."""
     home = CollectionPath.parse("/calendars")
@@ -1012,7 +1014,7 @@ async def test_store_delete_collection_cascades_nested_subtree(
     assert await store.get_properties(sibling) == {prop_tag: "Keep"}
 
 
-async def test_store_copy_and_move_nested_leaf_collection(store: LocalStore) -> None:
+async def test_store_copy_and_move_nested_leaf_collection(store: CalendarStore) -> None:
     """copy_collection and move_collection support nested leaf collections under ordinary parents."""
     home = CollectionPath.parse("/home")
     src = CollectionPath.parse("/home/src")

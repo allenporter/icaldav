@@ -38,7 +38,7 @@ planned_rfcs:
     state: "ready"
     spec_url: "https://datatracker.ietf.org/doc/html/rfc8620"
     blocked_by: []
-    notes: "Transport/RPC foundation (/.well-known/jmap, Session, POST /jmap, stable IDs & account state in LocalStore); no ical dependency."
+    notes: "Transport/RPC foundation (/.well-known/jmap, Session, POST /jmap, stable IDs & account state in CalendarStore); no ical dependency."
 
   - spec: "RFC 8984"
     title: "JSCalendar: A JSON Representation of Calendar Data"

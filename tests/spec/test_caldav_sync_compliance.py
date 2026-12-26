@@ -18,7 +18,7 @@ from icaldav.server.router import create_app
 from icaldav.store.cache import MemorySyncCache
 from icaldav.store.memory import MemoryStore
 from icaldav.store.sqlite import SQLiteStore
-from icaldav.store.types import CalendarResource, CollectionKind, LocalStore
+from icaldav.store.types import CalendarResource, CalendarStore, CollectionKind
 from icaldav.webdav.store.types import ResourcePath
 from icaldav.webdav.xml.error import build_dav_error_xml
 from icaldav.webdav.xml.namespaces import DAV
@@ -1743,7 +1743,7 @@ async def test_i_sync_006_acl_no_oracle_and_principal_resource(
 @pytest.mark.parametrize("backend", BACKENDS)
 async def test_i_sync_007_parse_live_router_tombstones(backend: str) -> None:
     """I-SYNC-007: CalDavClient.sync_collection classifies live router changes and 404 tombstones."""
-    store: LocalStore = (
+    store: CalendarStore = (
         MemoryStore() if backend == "memory" else SQLiteStore(":memory:")
     )
     await store.create_collection("/work", kind=CollectionKind.CALENDAR)
@@ -1980,7 +1980,7 @@ async def test_i_sync_007_apply_sync_empty_token_prunes_stale_entries(
     backend: str,
 ) -> None:
     """I-SYNC-007: empty-token full resync against live router prunes absent cached entries."""
-    store: LocalStore = (
+    store: CalendarStore = (
         MemoryStore() if backend == "memory" else SQLiteStore(":memory:")
     )
     await store.create_collection("/work", kind=CollectionKind.CALENDAR)
@@ -2214,7 +2214,7 @@ def test_i_sync_008_detect_507_edge_cases(
 @pytest.mark.parametrize("backend", BACKENDS)
 async def test_i_sync_008_auto_paginate_live_router(backend: str) -> None:
     """I-SYNC-008: CalDavClient.sync_collection(auto_paginate=True) paginates real 507 pages."""
-    store: LocalStore = (
+    store: CalendarStore = (
         MemoryStore() if backend == "memory" else SQLiteStore(":memory:")
     )
     await store.create_collection("/work", kind=CollectionKind.CALENDAR)
@@ -3232,7 +3232,7 @@ async def test_i_sync_010_live_empty_token_retry_on_pruned_or_expired_token(
     backend: str,
 ) -> None:
     """I-SYNC-010: expired stored token retries with empty token, skips unchanged cache, and prunes offline deletes."""
-    store: LocalStore = (
+    store: CalendarStore = (
         MemoryStore() if backend == "memory" else SQLiteStore(":memory:")
     )
     await store.create_collection("/work", kind=CollectionKind.CALENDAR)

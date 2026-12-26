@@ -21,7 +21,7 @@ from icaldav.engine.property_specs import (
 from icaldav.engine.target_loader import resolve_caller_principal_and_groups
 from icaldav.protocol import CALDAV, CalDavProp
 from icaldav.store.principal import PrincipalInfo
-from icaldav.store.types import LocalStore, PrincipalStore
+from icaldav.store.types import CalendarStore, PrincipalStore
 from icaldav.webdav.engine.acl import normalize_principal_href
 from icaldav.webdav.engine.models import (
     PrincipalSearchQuery,
@@ -174,7 +174,7 @@ async def _collect_principal_search_responses(
 
 
 async def evaluate_principal_search(
-    store: LocalStore,
+    store: CalendarStore,
     principal_store: PrincipalStore,
     query: PrincipalSearchQuery,
     *,

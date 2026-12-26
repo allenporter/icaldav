@@ -25,7 +25,7 @@ from icaldav.client.client import CalDavClient
 from icaldav.server.router import create_app
 from icaldav.store.memory import MemoryStore
 from icaldav.store.sqlite import SQLiteStore
-from icaldav.store.types import LocalStore
+from icaldav.store.types import CalendarStore
 
 StoreBackend = Literal["memory", "sqlite"]
 
@@ -91,7 +91,7 @@ class CalDavTarget:
         return f"{self.collection_path}{filename.lstrip('/')}"
 
 
-def _create_store(backend: StoreBackend) -> LocalStore:
+def _create_store(backend: StoreBackend) -> CalendarStore:
     if backend == "memory":
         return MemoryStore()
     if backend == "sqlite":
@@ -104,7 +104,7 @@ class InProcessCalDavTarget:
 
     def __init__(self, backend: StoreBackend = "memory") -> None:
         self._backend = backend
-        self._store: LocalStore | None = None
+        self._store: CalendarStore | None = None
         self._server: TestServer | None = None
         self._http_client: TestClient | None = None
         self._client: CalDavClient | None = None

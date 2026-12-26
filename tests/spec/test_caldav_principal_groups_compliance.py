@@ -20,7 +20,7 @@ from icaldav.server.router import create_app
 from icaldav.store.memory import MemoryStore
 from icaldav.store.principal import InMemoryPrincipalStore, PrincipalInfo
 from icaldav.store.sqlite import SQLiteStore
-from icaldav.store.types import LocalStore
+from icaldav.store.types import CalendarStore
 
 from .caldav_bridge import CalDavWireBridge, StoreBackend
 from .conftest import ANON_AUTH
@@ -126,8 +126,8 @@ async def _user_middleware(
 
 async def _make_bridge(
     backend: StoreBackend, *, owner_href: str
-) -> tuple[CalDavWireBridge, LocalStore, InMemoryPrincipalStore]:
-    store: LocalStore = (
+) -> tuple[CalDavWireBridge, CalendarStore, InMemoryPrincipalStore]:
+    store: CalendarStore = (
         MemoryStore() if backend == "memory" else SQLiteStore(":memory:")
     )
     principal_store = InMemoryPrincipalStore(principals=list(_ALL_PRINCIPALS))

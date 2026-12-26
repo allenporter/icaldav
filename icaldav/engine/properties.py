@@ -80,7 +80,7 @@ from icaldav.engine.target_loader import (
     resolve_caller_principal_and_groups as resolve_caller_principal_and_groups,
 )
 from icaldav.store.principal import PrincipalInfo, PrincipalStore
-from icaldav.store.types import CalendarResource, LocalStore
+from icaldav.store.types import CalendarResource, CalendarStore
 from icaldav.webdav.engine.models import (
     PropfindMode,
     PropfindQuery,
@@ -98,7 +98,7 @@ _GROUP_MEMBERSHIP_TAG = PropertyTag(DAV, DavProp.GROUP_MEMBERSHIP)
 
 
 async def _evaluate_child_collections(
-    store: LocalStore,
+    store: CalendarStore,
     parent: CollectionPath,
     req: PropfindRequest,
     *,
@@ -134,7 +134,7 @@ async def _evaluate_child_collections(
 
 
 async def evaluate_propfind(
-    store: LocalStore,
+    store: CalendarStore,
     principal_store: PrincipalStore,
     query: PropfindQuery,
     *,
