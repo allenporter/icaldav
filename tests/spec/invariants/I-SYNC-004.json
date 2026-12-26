@@ -410,6 +410,23 @@
       "response": {
         "status": 207
       }
+    },
+    {
+      "name": "invalid-token-400-with-dav-error-body",
+      "operation": {
+        "kind": "invalid_token"
+      },
+      "response": {
+        "status": 400,
+        "body": "<D:error xmlns:D=\"DAV:\"><D:valid-sync-token/></D:error>"
+      }
+    },
+    {
+      "name": "missing-operation-kind",
+      "operation": {},
+      "response": {
+        "status": 400
+      }
     }
   ]
 }

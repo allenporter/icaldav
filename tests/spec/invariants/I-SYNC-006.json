@@ -741,6 +741,43 @@
       "response": {
         "status": 412
       }
+    },
+    {
+      "name": "true-if-with-expected-403-returns-200",
+      "before": {
+        "resources": {
+          "/work/": {
+            "exists": true,
+            "sync_token": "data:,work:2"
+          }
+        }
+      },
+      "operation": {
+        "request_uri": "/work/child/",
+        "if_header": "</work/> (<data:,work:2>)",
+        "expected_statuses": [403]
+      },
+      "response": {
+        "status": 200
+      }
+    },
+    {
+      "name": "true-if-without-expected-returns-500",
+      "before": {
+        "resources": {
+          "/work/": {
+            "exists": true,
+            "sync_token": "data:,work:2"
+          }
+        }
+      },
+      "operation": {
+        "request_uri": "/work/new.ics",
+        "if_header": "</work/> (<data:,work:2>)"
+      },
+      "response": {
+        "status": 500
+      }
     }
   ]
 }

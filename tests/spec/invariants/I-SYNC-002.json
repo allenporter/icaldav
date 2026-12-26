@@ -72,6 +72,29 @@
         "changed_hrefs": ["/work/a.ics", "/work/a.ics"],
         "removed_hrefs": []
       }
+    },
+    {
+      "name": "non-207-status",
+      "before": {
+        "live_hrefs": ["/work/a.ics"],
+        "deleted_hrefs": []
+      },
+      "response": {
+        "status": 200,
+        "changed_hrefs": ["/work/a.ics"],
+        "removed_hrefs": []
+      }
+    },
+    {
+      "name": "missing-removed-hrefs-list",
+      "before": {
+        "live_hrefs": ["/work/a.ics"],
+        "deleted_hrefs": []
+      },
+      "response": {
+        "status": 207,
+        "changed_hrefs": ["/work/a.ics"]
+      }
     }
   ]
 }

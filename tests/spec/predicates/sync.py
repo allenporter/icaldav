@@ -58,11 +58,13 @@ def _check_sync_token_uri_and_property_consistency(
 
     report_tok = tokens[0]
     pf_tok = resp.get("propfind_sync_token")
-    if not is_valid_uri(report_tok):
+    valid_report = is_valid_uri(report_tok)
+    valid_pf = is_valid_uri(pf_tok)
+    if not valid_report:
         violations.append(f"Report DAV:sync-token is not a valid URI: {report_tok!r}")
-    if not is_valid_uri(pf_tok):
+    if not valid_pf:
         violations.append(f"PROPFIND DAV:sync-token is not a valid URI: {pf_tok!r}")
-    if report_tok != pf_tok:
+    if valid_report and valid_pf and report_tok != pf_tok:
         violations.append(
             f"Report DAV:sync-token {report_tok!r} != PROPFIND {pf_tok!r}"
         )
@@ -370,8 +372,6 @@ def _check_sync_limit_truncation_and_convergence(
 
     if "top_level_error" in resp:
         err = resp["top_level_error"]
-        if not isinstance(err, dict):
-            return [f"top_level_error must be dict, got {type(err).__name__}"]
         violations: list[str] = []
         if len(set(expected_hrefs)) <= limit:
             violations.append(
@@ -1037,11 +1037,11 @@ def _check_sync_props_entry_sets(
     return violations
 
 
-def _check_sync_props_changed_entry(spec: dict[str, Any], entry: object) -> list[str]:
+def _check_sync_props_changed_entry(
+    spec: dict[str, Any], entry: dict[str, Any]
+) -> list[str]:
     """Validate one changed sync-collection entry against requested prop expectations."""
-    href = spec.get("href")
-    if not isinstance(entry, dict) or not isinstance(href, str):
-        return [f"Expected changed entry dict for {href!r}, got {entry!r}"]
+    href = spec["href"]
     violations: list[str] = []
     if entry.get("direct_statuses"):
         violations.append(

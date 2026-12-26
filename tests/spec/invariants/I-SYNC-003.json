@@ -105,6 +105,68 @@
         "status": 207,
         "entries": []
       }
+    },
+    {
+      "name": "invalid-entry-wire-shape-no-expected",
+      "before": {
+        "expected_changed": [],
+        "expected_removed": []
+      },
+      "response": {
+        "status": 207,
+        "entries": [
+          {"href": "/work/new.ics", "propstat_count": 1, "direct_statuses": ["HTTP/1.1 200 OK"]}
+        ]
+      }
+    },
+    {
+      "name": "duplicate-changed-entry-href",
+      "before": {
+        "expected_changed": ["/work/a.ics"],
+        "expected_removed": []
+      },
+      "response": {
+        "status": 207,
+        "entries": [
+          {"href": "/work/a.ics", "propstat_count": 1, "direct_statuses": []},
+          {"href": "/work/a.ics", "propstat_count": 1, "direct_statuses": []}
+        ]
+      }
+    },
+    {
+      "name": "missing-entries-list",
+      "before": {
+        "expected_changed": [],
+        "expected_removed": []
+      },
+      "response": {
+        "status": 207
+      }
+    },
+    {
+      "name": "non-207-status",
+      "before": {
+        "expected_changed": [],
+        "expected_removed": []
+      },
+      "response": {
+        "status": 200,
+        "entries": []
+      }
+    },
+    {
+      "name": "unexpected-extra-changed-member",
+      "before": {
+        "expected_changed": ["/work/a.ics"],
+        "expected_removed": []
+      },
+      "response": {
+        "status": 207,
+        "entries": [
+          {"href": "/work/a.ics", "propstat_count": 1, "direct_statuses": []},
+          {"href": "/work/extra.ics", "propstat_count": 1, "direct_statuses": []}
+        ]
+      }
     }
   ]
 }

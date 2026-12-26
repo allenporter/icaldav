@@ -435,6 +435,241 @@
           }
         ]
       }
+    },
+    {
+      "name": "duplicate-404-prop",
+      "operation": {
+        "expected_changed": [
+          {
+            "href": "/work/ev.ics",
+            "expected_200_props": {},
+            "expected_403_props": [],
+            "expected_404_props": ["{urn:example}missing"]
+          }
+        ],
+        "expected_removed": []
+      },
+      "response": {
+        "status": 207,
+        "sync_token": "data:,1",
+        "entries": [
+          {
+            "href": "/work/ev.ics",
+            "propstat_count": 1,
+            "ok_props": {},
+            "duplicate_ok_props": [],
+            "forbidden_props": [],
+            "not_found_props": ["{urn:example}missing", "{urn:example}missing"],
+            "other_propstat_statuses": [],
+            "direct_statuses": []
+          }
+        ]
+      }
+    },
+    {
+      "name": "unexpected-other-propstat-status",
+      "operation": {
+        "expected_changed": [
+          {
+            "href": "/work/ev.ics",
+            "expected_200_props": {
+              "{DAV:}getetag": "\"e1\""
+            },
+            "expected_403_props": [],
+            "expected_404_props": []
+          }
+        ],
+        "expected_removed": []
+      },
+      "response": {
+        "status": 207,
+        "sync_token": "data:,1",
+        "entries": [
+          {
+            "href": "/work/ev.ics",
+            "propstat_count": 2,
+            "ok_props": {
+              "{DAV:}getetag": "\"e1\""
+            },
+            "duplicate_ok_props": [],
+            "forbidden_props": [],
+            "not_found_props": [],
+            "other_propstat_statuses": [500],
+            "direct_statuses": []
+          }
+        ]
+      }
+    },
+    {
+      "name": "removed-member-has-propstat-and-404",
+      "operation": {
+        "expected_changed": [],
+        "expected_removed": ["/work/del.ics"]
+      },
+      "response": {
+        "status": 207,
+        "sync_token": "data:,3",
+        "entries": [
+          {
+            "href": "/work/del.ics",
+            "propstat_count": 1,
+            "ok_props": {},
+            "duplicate_ok_props": [],
+            "forbidden_props": [],
+            "not_found_props": [],
+            "other_propstat_statuses": [],
+            "direct_statuses": ["HTTP/1.1 404 Not Found"]
+          }
+        ]
+      }
+    },
+    {
+      "name": "removed-member-has-direct-410",
+      "operation": {
+        "expected_changed": [],
+        "expected_removed": ["/work/del.ics"]
+      },
+      "response": {
+        "status": 207,
+        "sync_token": "data:,3",
+        "entries": [
+          {
+            "href": "/work/del.ics",
+            "propstat_count": 0,
+            "ok_props": {},
+            "duplicate_ok_props": [],
+            "forbidden_props": [],
+            "not_found_props": [],
+            "other_propstat_statuses": [],
+            "direct_statuses": ["HTTP/1.1 410 Gone"]
+          }
+        ]
+      }
+    },
+    {
+      "name": "duplicate-response-entry-for-same-href",
+      "operation": {
+        "expected_changed": [
+          {
+            "href": "/work/ev.ics",
+            "expected_200_props": {
+              "{DAV:}getetag": "\"e1\""
+            },
+            "expected_403_props": [],
+            "expected_404_props": []
+          }
+        ],
+        "expected_removed": []
+      },
+      "response": {
+        "status": 207,
+        "sync_token": "data:,1",
+        "entries": [
+          {
+            "href": "/work/ev.ics",
+            "propstat_count": 1,
+            "ok_props": {
+              "{DAV:}getetag": "\"e1\""
+            },
+            "duplicate_ok_props": [],
+            "forbidden_props": [],
+            "not_found_props": [],
+            "other_propstat_statuses": [],
+            "direct_statuses": []
+          },
+          {
+            "href": "/work/ev.ics",
+            "propstat_count": 1,
+            "ok_props": {
+              "{DAV:}getetag": "\"e1\""
+            },
+            "duplicate_ok_props": [],
+            "forbidden_props": [],
+            "not_found_props": [],
+            "other_propstat_statuses": [],
+            "direct_statuses": []
+          }
+        ]
+      }
+    },
+    {
+      "name": "unexpected-extra-member-href",
+      "operation": {
+        "expected_changed": [
+          {
+            "href": "/work/ev.ics",
+            "expected_200_props": {
+              "{DAV:}getetag": "\"e1\""
+            },
+            "expected_403_props": [],
+            "expected_404_props": []
+          }
+        ],
+        "expected_removed": []
+      },
+      "response": {
+        "status": 207,
+        "sync_token": "data:,1",
+        "entries": [
+          {
+            "href": "/work/ev.ics",
+            "propstat_count": 1,
+            "ok_props": {
+              "{DAV:}getetag": "\"e1\""
+            },
+            "duplicate_ok_props": [],
+            "forbidden_props": [],
+            "not_found_props": [],
+            "other_propstat_statuses": [],
+            "direct_statuses": []
+          },
+          {
+            "href": "/work/extra.ics",
+            "propstat_count": 1,
+            "ok_props": {},
+            "duplicate_ok_props": [],
+            "forbidden_props": [],
+            "not_found_props": [],
+            "other_propstat_statuses": [],
+            "direct_statuses": []
+          }
+        ]
+      }
+    },
+    {
+      "name": "missing-expected-lists",
+      "operation": {
+        "expected_changed": []
+      },
+      "response": {
+        "status": 207,
+        "sync_token": "data:,1",
+        "entries": []
+      }
+    },
+    {
+      "name": "non-207-status",
+      "operation": {
+        "expected_changed": [],
+        "expected_removed": []
+      },
+      "response": {
+        "status": 200,
+        "sync_token": "data:,1",
+        "entries": []
+      }
+    },
+    {
+      "name": "invalid-response-sync-token",
+      "operation": {
+        "expected_changed": [],
+        "expected_removed": []
+      },
+      "response": {
+        "status": 207,
+        "sync_token": "not-a-uri",
+        "entries": []
+      }
     }
   ]
 }

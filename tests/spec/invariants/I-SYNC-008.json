@@ -348,6 +348,143 @@
         "changed": [],
         "deleted_hrefs": []
       }
+    },
+    {
+      "name": "paginate-incomplete-fixture-matching-response",
+      "operation": {
+        "kind": "auto_paginate",
+        "collection_url": "https://example.com/work/",
+        "initial_token": "",
+        "pages_xml": [
+          "<D:multistatus xmlns:D=\"DAV:\"><D:response><D:href>/work/</D:href><D:status>HTTP/1.1 507 Insufficient Storage</D:status></D:response><D:sync-token>data:,1</D:sync-token></D:multistatus>"
+        ]
+      },
+      "response": {
+        "sent_tokens": [""],
+        "raised": false,
+        "has_more": false,
+        "sync_token": null,
+        "changed": [],
+        "deleted_hrefs": []
+      }
+    },
+    {
+      "name": "paginate-duplicate-canonical-changed-hrefs",
+      "operation": {
+        "kind": "auto_paginate",
+        "collection_url": "https://example.com/work/",
+        "initial_token": "data:,1",
+        "pages_xml": [
+          "<D:multistatus xmlns:D=\"DAV:\"><D:response><D:href>/work/a.ics</D:href><D:propstat><D:prop><D:getetag>\"e1\"</D:getetag></D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response><D:sync-token>data:,2</D:sync-token></D:multistatus>"
+        ]
+      },
+      "response": {
+        "sent_tokens": ["data:,1"],
+        "raised": false,
+        "has_more": false,
+        "sync_token": "data:,2",
+        "changed": [
+          {"href": "/work/a.ics", "etag": "e1"},
+          {"href": "/work/a%2Eics", "etag": "e1"}
+        ],
+        "deleted_hrefs": []
+      }
+    },
+    {
+      "name": "paginate-wrong-changed-etag",
+      "operation": {
+        "kind": "auto_paginate",
+        "collection_url": "https://example.com/work/",
+        "initial_token": "data:,1",
+        "pages_xml": [
+          "<D:multistatus xmlns:D=\"DAV:\"><D:response><D:href>/work/a.ics</D:href><D:propstat><D:prop><D:getetag>\"e1\"</D:getetag></D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response><D:sync-token>data:,2</D:sync-token></D:multistatus>"
+        ]
+      },
+      "response": {
+        "sent_tokens": ["data:,1"],
+        "raised": false,
+        "has_more": false,
+        "sync_token": "data:,2",
+        "changed": [{"href": "/work/a.ics", "etag": "wrong"}],
+        "deleted_hrefs": []
+      }
+    },
+    {
+      "name": "paginate-drops-deleted-href",
+      "operation": {
+        "kind": "auto_paginate",
+        "collection_url": "https://example.com/work/",
+        "initial_token": "data:,1",
+        "pages_xml": [
+          "<D:multistatus xmlns:D=\"DAV:\"><D:response><D:href>/work/del.ics</D:href><D:status>HTTP/1.1 404 Not Found</D:status></D:response><D:sync-token>data:,2</D:sync-token></D:multistatus>"
+        ]
+      },
+      "response": {
+        "sent_tokens": ["data:,1"],
+        "raised": false,
+        "has_more": false,
+        "sync_token": "data:,2",
+        "changed": [],
+        "deleted_hrefs": []
+      }
+    },
+    {
+      "name": "paginate-wrong-sent-tokens",
+      "operation": {
+        "kind": "auto_paginate",
+        "collection_url": "https://example.com/work/",
+        "initial_token": "data:,1",
+        "pages_xml": [
+          "<D:multistatus xmlns:D=\"DAV:\"><D:sync-token>data:,2</D:sync-token></D:multistatus>"
+        ]
+      },
+      "response": {
+        "sent_tokens": ["data:,wrong"],
+        "raised": false,
+        "has_more": false,
+        "sync_token": "data:,2",
+        "changed": [],
+        "deleted_hrefs": []
+      }
+    },
+    {
+      "name": "paginate-wrong-final-sync-token",
+      "operation": {
+        "kind": "auto_paginate",
+        "collection_url": "https://example.com/work/",
+        "initial_token": "data:,1",
+        "pages_xml": [
+          "<D:multistatus xmlns:D=\"DAV:\"><D:sync-token>data:,2</D:sync-token></D:multistatus>"
+        ]
+      },
+      "response": {
+        "sent_tokens": ["data:,1"],
+        "raised": false,
+        "has_more": false,
+        "sync_token": "data:,stale",
+        "changed": [],
+        "deleted_hrefs": []
+      }
+    },
+    {
+      "name": "missing-operation-kind",
+      "operation": {},
+      "response": {
+        "has_more": false,
+        "sync_token": null
+      }
+    },
+    {
+      "name": "detect-507-wrong-sync-token",
+      "operation": {
+        "kind": "detect_507",
+        "collection_url": "https://example.com/work/",
+        "response_xml": "<D:multistatus xmlns:D=\"DAV:\"><D:response><D:href>/work/</D:href><D:status>HTTP/1.1 507 Insufficient Storage</D:status></D:response><D:sync-token>data:,1</D:sync-token></D:multistatus>"
+      },
+      "response": {
+        "has_more": true,
+        "sync_token": "data:,wrong"
+      }
     }
   ]
 }
