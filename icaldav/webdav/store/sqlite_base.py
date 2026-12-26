@@ -300,7 +300,9 @@ class SQLiteBase:
             conn = await self._open_connection()
             try:
                 await self._initialize_schema(conn)
-                await conn.execute("PRAGMA journal_mode = WAL;")
+                # Finalize the row-returning pragma so a subsequent ROLLBACK cannot revert WAL mode.
+                async with conn.execute("PRAGMA journal_mode = WAL;") as cursor:
+                    await cursor.fetchone()
                 await self._on_connect(conn)
             except BaseException:
                 await _uninterruptible(_close_quietly(conn))
