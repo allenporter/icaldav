@@ -21,6 +21,8 @@ def _no_property_store_response(
     set_props: dict[PropertyTag, str],
     remove_props: list[PropertyTag],
     protected: frozenset[PropertyTag],
+    *,
+    base_path: str = "",
 ) -> web.Response:
     """Return 207 Multi-Status rejecting every update when no `PropertyStore` is attached."""
     failed: dict[PropertyTag, int] = {}
@@ -30,7 +32,9 @@ def _no_property_store_response(
         if tag in protected:
             error_conditions[tag] = (DAV, DavError.CANNOT_MODIFY_PROTECTED_PROPERTY)
     return xml_response(
-        build_proppatch_response_xml(target.canonical, [], failed, error_conditions),
+        build_proppatch_response_xml(
+            target.canonical, [], failed, error_conditions, base_path=base_path
+        ),
         headers=_NO_CACHE,
     )
 
@@ -63,19 +67,29 @@ async def apply_proppatch(
     if ctx.property_store is None:
         protected = {tag for tag in failed_props if tag not in error_conditions}
         return _no_property_store_response(
-            target, set_props, remove_props, frozenset(protected)
+            target,
+            set_props,
+            remove_props,
+            frozenset(protected),
+            base_path=ctx.base_path,
         )
 
     if failed_props:
         return xml_response(
             build_proppatch_response_xml(
-                target.canonical, ok_props, failed_props, error_conditions
+                target.canonical,
+                ok_props,
+                failed_props,
+                error_conditions,
+                base_path=ctx.base_path,
             ),
             headers=_NO_CACHE,
         )
 
     await ctx.property_store.set_properties(target, set_props, remove_props)
     return xml_response(
-        build_proppatch_response_xml(target.canonical, ok_props),
+        build_proppatch_response_xml(
+            target.canonical, ok_props, base_path=ctx.base_path
+        ),
         headers=_NO_CACHE,
     )

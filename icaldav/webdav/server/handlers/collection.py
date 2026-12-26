@@ -547,7 +547,9 @@ class CollectionHandler:
         depth = parse_depth_header(
             request, default=Depth.INFINITY, allowed=allowed_depths
         )
-        dest_segments, overwrite = parse_destination_and_overwrite(request)
+        dest_segments, overwrite = parse_destination_and_overwrite(
+            request, base_path=self.ctx.base_path
+        )
         if not dest_segments or (
             (self.ctx.principal_store is not None and dest_segments[0] == "principals")
             or dest_segments[0] in self.ctx.reserved_prefixes
@@ -599,7 +601,9 @@ class CollectionHandler:
                 await append_copy_read_errors(self.ctx, request, src_coll, desc_errors)
             if desc_errors:
                 return xml_response(
-                    build_error_multistatus_xml(desc_errors),
+                    build_error_multistatus_xml(
+                        desc_errors, base_path=self.ctx.base_path
+                    ),
                     status=207,
                     headers=_NO_STORE,
                 )

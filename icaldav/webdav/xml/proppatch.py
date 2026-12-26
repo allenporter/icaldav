@@ -163,11 +163,13 @@ def build_proppatch_response_xml(
     ok_props: Sequence[PropertyTag],
     failed_props: dict[PropertyTag, int] | None = None,
     error_conditions: dict[PropertyTag, tuple[str, str]] | None = None,
+    *,
+    base_path: str = "",
 ) -> bytes:
     """Build a <DAV:multistatus> 207 response XML for a PROPPATCH request (RFC 4918 §9.2.1)."""
     root = ET.Element(DAV_MULTISTATUS)
     response = ET.SubElement(root, DAV_RESPONSE)
-    append_href(response, href)
+    append_href(response, href, base_path=base_path)
 
     if failed_props:
         for tag, status_code in failed_props.items():

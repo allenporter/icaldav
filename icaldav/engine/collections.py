@@ -7,6 +7,7 @@ from urllib.parse import SplitResult
 
 from icaldav.store.types import CalendarStore
 from icaldav.webdav.engine.acl import normalized_origin, parse_safe_href
+from icaldav.webdav.engine.paths import strip_base_path_segments
 from icaldav.webdav.protocol import decode_wire_path_segments, is_valid_path_segment
 from icaldav.webdav.store.types import CollectionPath
 
@@ -128,12 +129,15 @@ def normalize_decoded_local_path(raw_path: str) -> str | None:
     return _format_local_segments(segments)
 
 
-def canonicalize_local_path(raw_path: str) -> str | None:
+def canonicalize_local_path(raw_path: str, *, base_path: str = "") -> str | None:
     """Reject dot-segments, invalid UTF-8 escapes, and encoded slashes, decoding once."""
     segments = decode_wire_path_segments(raw_path, allow_empty=True)
     if segments is None:
         return None
-    return _format_local_segments(segments)
+    stripped = strip_base_path_segments(segments, base_path)
+    if stripped is None:
+        return None
+    return _format_local_segments(stripped)
 
 
 def resolve_same_origin_split(
@@ -151,12 +155,14 @@ def resolve_same_origin_split(
     return parsed
 
 
-def resolve_local_href(raw: str, origin: tuple[str, str, int] | None) -> str | None:
+def resolve_local_href(
+    raw: str, origin: tuple[str, str, int] | None, *, base_path: str = ""
+) -> str | None:
     """Resolve a path-absolute or same-origin URL to a canonical local path, or None."""
     parsed = resolve_same_origin_split(raw, origin)
     if parsed is None:
         return None
-    return canonicalize_local_path(parsed.path)
+    return canonicalize_local_path(parsed.path, base_path=base_path)
 
 
 def resolve_internal_href(raw: str, origin: tuple[str, str, int] | None) -> str | None:

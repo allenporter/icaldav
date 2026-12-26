@@ -276,6 +276,7 @@ class ReportHandler:
                     owner_href=owner_href,
                     max_resource_size=self.ctx.max_resource_size,
                     origin=request_origin(request),
+                    base_path=self.ctx.base_path,
                     resources=child_resources,
                     collections=child_collections,
                 )
@@ -284,7 +285,7 @@ class ReportHandler:
             except FileNotFoundError as err:
                 return web.Response(status=404, text=str(err))
 
-        return multistatus_response(multistatus)
+        return multistatus_response(multistatus, base_path=self.ctx.base_path)
 
     async def _check_report_target(
         self,
@@ -398,7 +399,7 @@ class ReportHandler:
         ) as err:
             return dav_error_response(CALDAV, _FILTER_ERROR_CONDITIONS[type(err)])
 
-        return multistatus_response(result)
+        return multistatus_response(result, base_path=self.ctx.base_path)
 
     async def _load_calendar_query_resources(
         self,
@@ -513,7 +514,12 @@ class ReportHandler:
             res = await self.ctx.store.get_resource(res_path)
             if res is None:
                 raise DavHttpError(404, "Resource not found")
-            if resolve_multiget_resource_path(query.hrefs[0], origin) != res_path:
+            if (
+                resolve_multiget_resource_path(
+                    query.hrefs[0], origin, base_path=self.ctx.base_path
+                )
+                != res_path
+            ):
                 raise DavHttpError(
                     400,
                     "calendar-multiget on a non-collection resource requires a single DAV:href matching the Request-URI",
@@ -527,7 +533,12 @@ class ReportHandler:
         canonical_hrefs = [
             p.canonical
             for href in query.hrefs
-            if (p := resolve_multiget_resource_path(href, origin)) is not None
+            if (
+                p := resolve_multiget_resource_path(
+                    href, origin, base_path=self.ctx.base_path
+                )
+            )
+            is not None
         ]
         allowed_hrefs = await filter_hrefs_by_privileges(
             request, self.ctx, canonical_hrefs, (_READ_PRIV,)
@@ -539,6 +550,7 @@ class ReportHandler:
                 coll,
                 allowed_hrefs=allowed_hrefs,
                 origin=origin,
+                base_path=self.ctx.base_path,
             )
         except ValueError as err:
             raise DavHttpError(400, str(err)) from err
@@ -580,4 +592,4 @@ class ReportHandler:
             )
         except ExpansionLimitError:
             return _expansion_limit_response()
-        return report_response(result)
+        return report_response(result, base_path=self.ctx.base_path)

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from functools import partial
+
 from icaldav.engine.acl import DEFAULT_SUPPORTED_PRIVILEGES
 from icaldav.engine.property_specs import (
     DEFAULT_SUPPORTED_CALENDAR_DATA,
@@ -223,9 +225,14 @@ def build_caldav_extensions(
         DAV_PRINCIPAL_PROPERTY_SEARCH,
         DAV_PRINCIPAL_SEARCH_PROPERTY_SET,
     )
+    property_builder = (
+        partial(build_caldav_extension_property, base_path=server_ctx.base_path)
+        if server_ctx.base_path
+        else build_caldav_extension_property
+    )
     return WebDavExtensions(
         property_specs=_build_caldav_property_specs(server_ctx.max_resource_size),
-        property_builder=build_caldav_extension_property,
+        property_builder=property_builder,
         extra_resource_types={CalDavTag.CALENDAR: qname(CALDAV, CalDavTag.CALENDAR)},
         report_handlers={tag: adapter for tag in report_tags},
         dav_capabilities=(CALDAV_COMPLIANCE_CLASS,),

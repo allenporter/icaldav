@@ -40,13 +40,10 @@ from icaldav.webdav.server.copymove_ops import (
 from icaldav.webdav.server.handlers.proppatch import apply_proppatch
 from icaldav.webdav.server.http import (
     DavHttpError,
-    StagedUpload,
-    bounded_upload_stream,
     evaluate_if_match,
     evaluate_preconditions,
     get_request_target,
     if_none_match_matches,
-    maybe_aclose,
     parse_destination_and_overwrite,
     xml_response,
 )
@@ -54,6 +51,11 @@ from icaldav.webdav.server.locks import (
     collect_locks_for_paths,
     enforce_write_locks,
     evaluate_if_header,
+)
+from icaldav.webdav.server.streams import (
+    StagedUpload,
+    bounded_upload_stream,
+    maybe_aclose,
 )
 from icaldav.webdav.store.protocols import TransactionalStore
 from icaldav.webdav.store.types import (
@@ -537,7 +539,9 @@ class ResourceHandler:
         self, request: web.Request, *, is_move: bool
     ) -> web.Response:
         src_path = get_request_target(request).resource_path
-        dest_segments, overwrite = parse_destination_and_overwrite(request)
+        dest_segments, overwrite = parse_destination_and_overwrite(
+            request, base_path=self.ctx.base_path
+        )
         if not dest_segments:
             raise DavHttpError(
                 400, "Bad Request: Destination cannot be root collection"
@@ -580,7 +584,9 @@ class ResourceHandler:
                 )
                 if desc_errors:
                     return xml_response(
-                        build_error_multistatus_xml(desc_errors),
+                        build_error_multistatus_xml(
+                            desc_errors, base_path=self.ctx.base_path
+                        ),
                         status=207,
                         headers=_NO_STORE,
                     )

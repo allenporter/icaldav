@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from icaldav.engine.freebusy import MAX_FREE_BUSY_INSTANCES
 from icaldav.store.principal_types import PrincipalStore
 from icaldav.store.types import CalendarStore
+from icaldav.webdav.engine.paths import normalize_base_path
 from icaldav.xml.report import DEFAULT_MAX_MULTIGET_HREFS
 
 DEFAULT_MAX_RESOURCE_SIZE = 10 * 1024 * 1024  # 10 MiB (RFC 4791 §5.2.5)
@@ -23,3 +24,7 @@ class ServerContext:
     max_free_busy_instances: int = MAX_FREE_BUSY_INSTANCES
     owner_href: str | None = None
     default_user: str | None = None
+    base_path: str = ""
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "base_path", normalize_base_path(self.base_path))

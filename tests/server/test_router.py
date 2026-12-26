@@ -5,6 +5,7 @@ import xml.etree.ElementTree as ET
 from typing import Any
 
 import pytest
+from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
 from icaldav.engine.freebusy import MAX_FREE_BUSY_INSTANCES
@@ -19,7 +20,11 @@ from icaldav.store.memory import MemoryStore
 from icaldav.store.principal import InMemoryPrincipalStore, PrincipalInfo
 from icaldav.store.sqlite import SQLiteStore
 from icaldav.store.types import CollectionKind
-from icaldav.webdav.engine.acl import AccessControlEntry, serialize_acl
+from icaldav.webdav.engine.acl import (
+    AccessControlEntry,
+    PrincipalMatchKind,
+    serialize_acl,
+)
 from icaldav.webdav.store.types import PropertyTag
 from icaldav.webdav.xml.namespaces import DAV, DavPrivilege, qname
 from icaldav.xml.namespaces import CALDAV, CalDavProp
@@ -812,3 +817,319 @@ async def test_create_app_closes_sqlite_and_principal_stores_on_cleanup(
     assert not principal_store.has_active_connection
     await store.close()
     await principal_store.close()
+
+
+async def test_caldav_router_base_path_subapp_lifecycle() -> None:
+    """CalDavRouter/create_app mounted under /dav handles discovery, CRUD, REPORTs, ACL, and errors."""
+    alice = PrincipalInfo(
+        user_id="alice",
+        principal_path="/principals/alice/",
+        calendar_home_path="/calendars/alice/",
+        email="mailto:alice@example.com",
+    )
+    store = MemoryStore()
+    p_store = InMemoryPrincipalStore([alice])
+    auth = HttpAuthConfig(
+        basic_verifier=dict_basic_verifier({"alice": "secret"}),
+        allow_anonymous=True,
+    )
+    dav_app = create_app(
+        store,
+        principal_store=p_store,
+        auth=auth,
+        owner_href="/principals/alice/",
+        base_path="/dav/",
+    )
+    parent = web.Application()
+    parent.add_subapp("/dav", dav_app)
+    hdrs = {"Authorization": "Basic YWxpY2U6c2VjcmV0"}
+    xml_hdr = {**hdrs, "Content-Type": "application/xml"}
+    ics_hdr = {**hdrs, "Content-Type": "text/calendar"}
+    ics = (
+        b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n"
+        b"BEGIN:VEVENT\r\nUID:bp-ev@example.com\r\n"
+        b"DTSTAMP:20260715T090000Z\r\nDTSTART:20260715T100000Z\r\n"
+        b"DTEND:20260715T110000Z\r\nSUMMARY:Mounted\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+    )
+
+    async with TestClient(TestServer(parent)) as client:
+        # Unauthenticated /.well-known/caldav exemption works under /dav and redirects to /dav/.
+        wk = await client.get("/dav/.well-known/caldav", allow_redirects=False)
+        assert wk.status == 301
+        assert wk.headers["Location"] == "/dav/"
+        wk_post = await client.post("/dav/.well-known/caldav", headers=hdrs)
+        assert wk_post.status == 405
+
+        # PROPFIND on bare /dav emits prefixed principal/home hrefs while preserving mailto:.
+        pf = await client.request(
+            "PROPFIND",
+            "/dav",
+            headers={**xml_hdr, "Depth": "0"},
+            data=(
+                b'<D:propfind xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">'
+                b"<D:prop><D:current-user-principal/><C:calendar-home-set/>"
+                b"<C:calendar-user-address-set/></D:prop></D:propfind>"
+            ),
+        )
+        assert pf.status == 207
+        pf_xml = ET.fromstring(await pf.read())
+        assert (
+            pf_xml.findtext(f".//{qname(DAV, 'response')}/{qname(DAV, 'href')}")
+            == "/dav/"
+        )
+        assert (
+            pf_xml.findtext(
+                f".//{qname(DAV, 'current-user-principal')}/{qname(DAV, 'href')}"
+            )
+            == "/dav/principals/alice/"
+        )
+        assert (
+            pf_xml.findtext(
+                f".//{qname(CALDAV, 'calendar-home-set')}/{qname(DAV, 'href')}"
+            )
+            == "/dav/calendars/alice/"
+        )
+        assert (
+            pf_xml.findtext(
+                f".//{qname(CALDAV, 'calendar-user-address-set')}/{qname(DAV, 'href')}"
+            )
+            == "mailto:alice@example.com"
+        )
+
+        # MKCOL, MKCALENDAR, PUT, GET, COPY/MOVE keep store keys canonical.
+        assert (
+            await client.request("MKCOL", "/dav/calendars/", headers=hdrs)
+        ).status == 201
+        assert (
+            await client.request("MKCOL", "/dav/calendars/alice/", headers=hdrs)
+        ).status == 201
+        assert (
+            await client.request(
+                "MKCALENDAR", "/dav/calendars/alice/work/", headers=hdrs
+            )
+        ).status == 201
+        assert await store.collection_exists("/calendars/alice/work")
+        assert (
+            await client.put(
+                "/dav/calendars/alice/work/ev.ics", data=ics, headers=ics_hdr
+            )
+        ).status == 201
+        assert (
+            await client.get("/dav/calendars/alice/work/ev.ics", headers=hdrs)
+        ).status == 200
+        assert (
+            await client.request(
+                "COPY",
+                "/dav/calendars/alice/work/ev.ics",
+                headers={**hdrs, "Destination": "/other/ev.ics"},
+            )
+        ).status == 502
+
+        # NO_UID_CONFLICT prefixes conflicting resource href.
+        conflict = await client.put(
+            "/dav/calendars/alice/work/dup.ics", data=ics, headers=ics_hdr
+        )
+        assert conflict.status == 403
+        conflict_xml = ET.fromstring(await conflict.read())
+        assert (
+            conflict_xml.findtext(f".//{qname(DAV, 'href')}")
+            == "/dav/calendars/alice/work/ev.ics"
+        )
+
+        # calendar-query, calendar-multiget (valid + cross-prefix), expand-property, sync-collection.
+        cq = await client.request(
+            "REPORT",
+            "/dav/calendars/alice/work/",
+            headers={**xml_hdr, "Depth": "1"},
+            data=(
+                b'<C:calendar-query xmlns:C="urn:ietf:params:xml:ns:caldav" xmlns:D="DAV:">'
+                b'<D:prop><D:getetag/></D:prop><C:filter><C:comp-filter name="VCALENDAR"/></C:filter>'
+                b"</C:calendar-query>"
+            ),
+        )
+        assert cq.status == 207
+        cq_xml = ET.fromstring(await cq.read())
+        assert (
+            cq_xml.findtext(f".//{qname(DAV, 'response')}/{qname(DAV, 'href')}")
+            == "/dav/calendars/alice/work/ev.ics"
+        )
+
+        mg_ok = await client.request(
+            "REPORT",
+            "/dav/calendars/alice/work/",
+            headers=xml_hdr,
+            data=(
+                b'<C:calendar-multiget xmlns:C="urn:ietf:params:xml:ns:caldav" xmlns:D="DAV:">'
+                b"<D:prop><D:getetag/></D:prop>"
+                b"<D:href>/dav/calendars/alice/work/ev.ics</D:href>"
+                b"<D:href>/dav/calendars/alice/work/missing.ics</D:href>"
+                b"</C:calendar-multiget>"
+            ),
+        )
+        assert mg_ok.status == 207
+        mg_hrefs = [
+            el.text
+            for el in ET.fromstring(await mg_ok.read()).findall(
+                f".//{qname(DAV, 'response')}/{qname(DAV, 'href')}"
+            )
+        ]
+        assert mg_hrefs == [
+            "/dav/calendars/alice/work/ev.ics",
+            "/dav/calendars/alice/work/missing.ics",
+        ]
+
+        mg_cross = await client.request(
+            "REPORT",
+            "/dav/calendars/alice/work/",
+            headers=xml_hdr,
+            data=(
+                b'<C:calendar-multiget xmlns:C="urn:ietf:params:xml:ns:caldav" xmlns:D="DAV:">'
+                b"<D:prop><D:getetag/></D:prop>"
+                b"<D:href>/other/calendars/alice/work/ev.ics</D:href>"
+                b"</C:calendar-multiget>"
+            ),
+        )
+        assert mg_cross.status == 400
+
+        mg_leaf_cross = await client.request(
+            "REPORT",
+            "/dav/calendars/alice/work/ev.ics",
+            headers=xml_hdr,
+            data=(
+                b'<C:calendar-multiget xmlns:C="urn:ietf:params:xml:ns:caldav" xmlns:D="DAV:">'
+                b"<D:prop><D:getetag/></D:prop>"
+                b"<D:href>/other/calendars/alice/work/ev.ics</D:href>"
+                b"</C:calendar-multiget>"
+            ),
+        )
+        assert mg_leaf_cross.status == 400
+
+        exp = await client.request(
+            "REPORT",
+            "/dav/",
+            headers={**xml_hdr, "Depth": "0"},
+            data=(
+                b'<D:expand-property xmlns:D="DAV:">'
+                b'<D:property name="current-user-principal">'
+                b'<D:property name="displayname"/></D:property></D:expand-property>'
+            ),
+        )
+        assert exp.status == 207
+        exp_xml = ET.fromstring(await exp.read())
+        assert (
+            exp_xml.findtext(
+                f".//{qname(DAV, 'current-user-principal')}/{qname(DAV, 'response')}/{qname(DAV, 'href')}"
+            )
+            == "/dav/principals/alice/"
+        )
+
+        sync_resp = await client.request(
+            "REPORT",
+            "/dav/calendars/alice/work/",
+            headers={**xml_hdr, "Depth": "0"},
+            data=(
+                b'<D:sync-collection xmlns:D="DAV:"><D:sync-token/>'
+                b"<D:sync-level>1</D:sync-level><D:prop><D:getetag/></D:prop>"
+                b"</D:sync-collection>"
+            ),
+        )
+        assert sync_resp.status == 207
+        assert (
+            ET.fromstring(await sync_resp.read()).findtext(
+                f".//{qname(DAV, 'response')}/{qname(DAV, 'href')}"
+            )
+            == "/dav/calendars/alice/work/ev.ics"
+        )
+
+        # ACL stores canonical key and rejects cross-prefix principal URLs.
+        assert (
+            await client.request(
+                "ACL",
+                "/dav/calendars/alice/work/",
+                headers=xml_hdr,
+                data=(
+                    b'<D:acl xmlns:D="DAV:"><D:ace><D:principal>'
+                    b"<D:href>/dav/principals/alice/</D:href></D:principal>"
+                    b"<D:grant><D:privilege><D:all/></D:privilege></D:grant></D:ace></D:acl>"
+                ),
+            )
+        ).status == 200
+        stored_acl = await store.get_acl("/calendars/alice/work")
+        assert stored_acl is not None
+        assert "/principals/alice/" in stored_acl and "/dav/" not in stored_acl
+
+        assert (
+            await client.request(
+                "MOVE",
+                "/dav/calendars/alice/work/ev.ics",
+                headers={**hdrs, "Destination": "/dav/calendars/alice/work/ev2.ics"},
+            )
+        ).status == 201
+        assert await store.get_resource("/calendars/alice/work/ev2.ics") is not None
+
+        # Dead XML ACE principal property skips cross-prefix hrefs instead of fabricating /dav/other/...
+        dead_prop_ns = "https://example.com/ns"
+        dead_prop_tag = PropertyTag(dead_prop_ns, "cross-owner")
+        await store.set_properties(
+            "/calendars/alice/work",
+            {
+                dead_prop_tag: (
+                    f'\x00xml:<x:cross-owner xmlns:x="{dead_prop_ns}" xmlns:D="DAV:">'
+                    "<D:href>/other/principals/alice/</D:href></x:cross-owner>"
+                )
+            },
+            [],
+        )
+        await store.set_acl(
+            "/calendars/alice/work",
+            serialize_acl(
+                [
+                    AccessControlEntry(
+                        principal_href="/principals/alice/",
+                        grant=(PropertyTag(DAV, DavPrivilege.ALL),),
+                    ),
+                    AccessControlEntry(
+                        principal_kind=PrincipalMatchKind.PROPERTY,
+                        principal_property=dead_prop_tag,
+                        grant=(PropertyTag(DAV, DavPrivilege.READ),),
+                    ),
+                ]
+            ),
+        )
+        apps = await client.request(
+            "REPORT",
+            "/dav/calendars/alice/work/",
+            headers=xml_hdr,
+            data=(
+                b'<D:acl-principal-prop-set xmlns:D="DAV:">'
+                b"<D:prop><D:displayname/></D:prop>"
+                b"</D:acl-principal-prop-set>"
+            ),
+        )
+        assert apps.status == 207
+        apps_hrefs = [
+            el.text
+            for el in ET.fromstring(await apps.read()).findall(
+                f".//{qname(DAV, 'response')}/{qname(DAV, 'href')}"
+            )
+        ]
+        assert apps_hrefs == ["/dav/principals/alice/"]
+
+        # MKCALENDAR 207 failed-property multistatus prefixes the target href.
+        bad_mkcal = await client.request(
+            "MKCALENDAR",
+            "/dav/calendars/alice/bad/",
+            headers=xml_hdr,
+            data=(
+                b'<C:mkcalendar xmlns:C="urn:ietf:params:xml:ns:caldav" xmlns:D="DAV:">'
+                b"<D:set><D:prop><D:getetag>nope</D:getetag></D:prop></D:set>"
+                b"</C:mkcalendar>"
+            ),
+        )
+        assert bad_mkcal.status == 207
+        assert (
+            ET.fromstring(await bad_mkcal.read()).findtext(
+                f".//{qname(DAV, 'response')}/{qname(DAV, 'href')}"
+            )
+            == "/dav/calendars/alice/bad"
+        )

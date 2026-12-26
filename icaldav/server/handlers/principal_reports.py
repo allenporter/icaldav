@@ -108,6 +108,7 @@ async def handle_acl_principal_prop_set(
                 owner_href=owner_href,
                 max_resource_size=ctx.max_resource_size,
                 origin=request_origin(request),
+                base_path=ctx.base_path,
             )
         except ExpandLimitError:
             return dav_error_response(
@@ -116,7 +117,7 @@ async def handle_acl_principal_prop_set(
         except FileNotFoundError as err:
             return web.Response(status=404, text=str(err))
 
-    return multistatus_response(multistatus)
+    return multistatus_response(multistatus, base_path=ctx.base_path)
 
 
 async def handle_principal_match(
@@ -157,13 +158,14 @@ async def handle_principal_match(
                 owner_href=owner_href,
                 max_resource_size=ctx.max_resource_size,
                 origin=request_origin(request),
+                base_path=ctx.base_path,
             )
         except UnsupportedReportError:
             return dav_error_response(DAV, DavError.SUPPORTED_REPORT)
         except FileNotFoundError as err:
             return web.Response(status=404, text=str(err))
 
-    return multistatus_response(multistatus)
+    return multistatus_response(multistatus, base_path=ctx.base_path)
 
 
 async def _ensure_root_or_principal_target(
@@ -258,7 +260,9 @@ async def handle_principal_property_search(
             )
         except PrincipalCollectionPrivilegeError as err:
             return xml_response(
-                build_need_privileges_xml([(err.href, _READ_PRIV)]),
+                build_need_privileges_xml(
+                    [(err.href, _READ_PRIV)], base_path=ctx.base_path
+                ),
                 status=403,
             )
         except UnsupportedReportError:
@@ -270,7 +274,7 @@ async def handle_principal_property_search(
         except FileNotFoundError as err:
             return web.Response(status=404, text=str(err))
 
-    return multistatus_response(multistatus)
+    return multistatus_response(multistatus, base_path=ctx.base_path)
 
 
 async def handle_principal_search_property_set(

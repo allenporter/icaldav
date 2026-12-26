@@ -9,6 +9,7 @@ from typing import Protocol, runtime_checkable
 from aiohttp import web
 from aiohttp.typedefs import Handler
 
+from icaldav.webdav.engine.paths import normalize_base_path
 from icaldav.webdav.engine.property_specs import merge_property_specs
 from icaldav.webdav.protocol import DAV, DavPrivilege, HttpHeader, HttpMethod
 from icaldav.webdav.server.access import check_privileges
@@ -112,12 +113,20 @@ class WebDavRouter:
         owner_href: str | None = None,
         reserved_prefixes: tuple[str, ...] = (),
         allow_root_resources: bool = True,
+        base_path: str = "",
     ) -> None:
         """Initialize the router with a `WebDavStore`, optional sidecars, auth, policy, and extensions.
 
-        Raises `ValueError` if `acl_store` is configured without either `auth` or
-        `default_user` (since ACLs fail closed with 403 for anonymous callers),
-        or if `acl_store` is configured without `principal_store`.
+        `base_path` is an optional decoded path-absolute mount prefix (e.g.
+        `"/dav"`). Outbound `<DAV:href>` values are prefixed while store and ACL
+        keys remain canonical. Mount with `parent.add_subapp(base_path, app)`
+        (note: aiohttp's `add_subapp` does not match prefixes containing spaces)
+        or serve behind a proxy forwarding `base_path` unchanged.
+
+        Raises `ValueError` if `base_path` is invalid, if `acl_store` is configured
+        without either `auth` or `default_user` (since ACLs fail closed with 403
+        for anonymous callers), or if `acl_store` is configured without
+        `principal_store`.
         """
         if max_resource_size is not None and max_resource_size <= 0:
             raise ValueError(
@@ -141,9 +150,11 @@ class WebDavRouter:
                 "default_user='...' for single-user mode."
             )
 
+        normalized_base_path = normalize_base_path(base_path)
         resolved_policy = policy or DefaultWebDavPolicy()
         resolved_extensions = extensions or WebDavExtensions()
         self.auth = auth
+        self.base_path = normalized_base_path
         self.ctx = WebDavContext(
             store=store,
             policy=resolved_policy,
@@ -158,6 +169,7 @@ class WebDavRouter:
             owner_href=_normalize_owner_href(owner_href),
             default_user=default_user,
             reserved_prefixes=reserved_prefixes,
+            base_path=normalized_base_path,
         )
         self.client_max_size = client_max_size
         self._reserved_prefixes = reserved_prefixes
@@ -324,6 +336,8 @@ class WebDavRouter:
     async def _dispatch(self, request: web.Request) -> web.StreamResponse:
         segments = get_request_segments(request)
         if not segments:
+            if self.base_path:
+                return await self._dispatch_root(request)
             raise DavHttpError(400, "Bad Request: Invalid path")
         if self.ctx.principal_store is not None and segments[0] == "principals":
             return await self._dispatch_principal(request, segments)
@@ -394,16 +408,22 @@ class WebDavRouter:
     def create_app(self) -> web.Application:
         """Create and configure an `aiohttp.web.Application` serving WebDAV routes.
 
-        Registers an `on_cleanup` hook that closes `store` (and `principal_store`
-        if distinct and closable) on shutdown, so callers must not read or reuse
-        `:memory:` stores after the application shuts down.
+        When `base_path` is non-empty, bare `""` root routes are also registered
+        so `parent.add_subapp(base_path, app)` handles requests with or without
+        a trailing slash. Registers an `on_cleanup` hook that closes `store`
+        (and `principal_store` if distinct and closable) on shutdown, so callers
+        must not read or reuse `:memory:` stores after the application shuts down.
         """
-        middlewares = [create_error_middleware()]
+        middlewares = [create_error_middleware(base_path=self.ctx.base_path)]
         if self.auth is not None:
-            middlewares.append(create_auth_middleware(self.auth))
+            middlewares.append(
+                create_auth_middleware(self.auth, base_path=self.ctx.base_path)
+            )
         elif self.ctx.default_user is not None:
             middlewares.append(create_default_user_middleware(self.ctx.default_user))
-        middlewares.append(create_path_validation_middleware())
+        middlewares.append(
+            create_path_validation_middleware(base_path=self.ctx.base_path)
+        )
         app = web.Application(
             client_max_size=self.client_max_size, middlewares=middlewares
         )
@@ -411,8 +431,11 @@ class WebDavRouter:
         app.on_cleanup.append(self._close_stores)
         app.router.add_route(HttpMethod.OPTIONS, "/{tail:.*}", self._handle_options)
         app.router.add_route(HttpMethod.MKCOL, "/{tail:.*}", self._handle_mkcol)
-        app.router.add_get("/", self._dispatch_root)
-        for method in (
+        if self.base_path:
+            # aiohttp add_subapp("/dav", app) omits the bare "/dav" path unless "" is registered.
+            app.router.add_route(HttpMethod.OPTIONS, "", self._handle_options)
+            app.router.add_route(HttpMethod.MKCOL, "", self._handle_mkcol)
+        root_methods = (
             HttpMethod.PUT,
             HttpMethod.PROPFIND,
             HttpMethod.PROPPATCH,
@@ -423,8 +446,11 @@ class WebDavRouter:
             HttpMethod.LOCK,
             HttpMethod.UNLOCK,
             HttpMethod.DELETE,
-        ):
-            app.router.add_route(method, "/", self._dispatch_root)
+        )
+        for root_path in ("", "/") if self.base_path else ("/",):
+            app.router.add_get(root_path, self._dispatch_root)
+            for method in root_methods:
+                app.router.add_route(method, root_path, self._dispatch_root)
         if self.ctx.principal_store is not None:
             self._register_principal_routes(app)
         path_pattern = self._path_pattern()
@@ -460,12 +486,14 @@ def create_app(
     auth: HttpAuthConfig | None = None,
     default_user: str | None = None,
     owner_href: str | None = None,
+    base_path: str = "",
 ) -> web.Application:
     """Instantiate a `WebDavRouter` `aiohttp.web.Application` for `store`.
 
-    Raises `ValueError` if `acl_store` is configured without `auth` or
-    `default_user`. The returned app closes `store` (and any distinct closable
-    `principal_store`) on shutdown.
+    `base_path` specifies an optional decoded path-absolute mount prefix (see
+    `WebDavRouter`). Raises `ValueError` if `base_path` is invalid or if
+    `acl_store` is configured without `auth` or `default_user`. The returned app
+    closes `store` (and any distinct closable `principal_store`) on shutdown.
     """
     return WebDavRouter(
         store,
@@ -481,4 +509,5 @@ def create_app(
         auth=auth,
         default_user=default_user,
         owner_href=owner_href,
+        base_path=base_path,
     ).create_app()

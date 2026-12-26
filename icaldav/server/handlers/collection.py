@@ -17,8 +17,9 @@ from icaldav.server.collections import (
 from icaldav.server.context import ServerContext
 from icaldav.server.http import (
     DavHttpError,
+    get_request_segments,
+    is_valid_collection_segment,
     parent_collection,
-    parse_collection_segments,
     xml_response,
 )
 from icaldav.store.types import CollectionKind
@@ -190,8 +191,8 @@ class CollectionHandler:
         raise DavHttpError(403, "Cannot create collections under /.well-known/")
 
     async def _resolve_target(self, request: web.Request) -> CollectionPath:
-        segments = parse_collection_segments(request.raw_path)
-        if segments is None:
+        segments = list(get_request_segments(request))
+        if not all(is_valid_collection_segment(seg) for seg in segments):
             raise DavHttpError(400, "Bad Request: Invalid MKCALENDAR path")
         if not segments:
             await check_privileges(request, self.ctx, [("/", _BIND_PRIV)])
@@ -235,6 +236,7 @@ class CollectionHandler:
                                     ok_props,
                                     failed_props,
                                     error_conditions,
+                                    base_path=self.ctx.base_path,
                                 ),
                                 headers=_NO_CACHE,
                             )

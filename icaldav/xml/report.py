@@ -511,12 +511,14 @@ def parse_expand_property(xml_bytes: bytes) -> tuple[PropertyExpandSpec, ...]:
     return _parse_expand_property_children(root, depth=1, node_count=[0])
 
 
-def build_report_response(multistatus: ReportMultiStatus) -> bytes:
+def build_report_response(
+    multistatus: ReportMultiStatus, *, base_path: str = ""
+) -> bytes:
     """Build a 207 Multi-Status XML response body for a REPORT result."""
     root = ET.Element(DAV_MULTISTATUS)
     for resource in multistatus.responses:
         resp = ET.SubElement(root, DAV_RESPONSE)
-        append_href(resp, resource.href)
+        append_href(resp, resource.href, base_path=base_path)
 
         prop_elems: list[ET.Element] = []
         if multistatus.include_etag:
@@ -531,12 +533,12 @@ def build_report_response(multistatus: ReportMultiStatus) -> bytes:
 
     for href in (*multistatus.missing_hrefs, *multistatus.deleted_hrefs):
         resp = ET.SubElement(root, DAV_RESPONSE)
-        append_href(resp, href)
+        append_href(resp, href, base_path=base_path)
         ET.SubElement(resp, DAV_STATUS).text = format_http_status(404)
 
     if multistatus.has_more and multistatus.collection_href:
         trunc_resp = ET.SubElement(root, DAV_RESPONSE)
-        append_href(trunc_resp, multistatus.collection_href)
+        append_href(trunc_resp, multistatus.collection_href, base_path=base_path)
         ET.SubElement(trunc_resp, DAV_STATUS).text = format_http_status(507)
         trunc_err = ET.SubElement(trunc_resp, DAV_ERROR)
         ET.SubElement(trunc_err, qname(DAV, DavError.NUMBER_OF_MATCHES_WITHIN_LIMITS))
