@@ -213,6 +213,9 @@ class ReportHandler:
                 is_leaf=bool(resource_id),
             )
         if resource_id:
+            await check_privileges(
+                request, self.ctx, [(canonical_target_href(request), _READ_PRIV)]
+            )
             return web.Response(
                 status=405, text="REPORT not supported on calendar object resources"
             )

@@ -380,8 +380,10 @@ async def copy_resource_with_sidecars(
         if overwritten and not overwrite:
             raise FileExistsError(dst.canonical)
         await _stream_copy_resource(ctx, src, dst)
-    # Dead properties copy with resources; ACL entries do not.
+    # Dead properties copy with resources; ACL entries do not (RFC 3744 §7.4).
     await _copy_properties(ctx, src, dst)
+    if ctx.external_acl_store is not None:
+        await ctx.external_acl_store.delete_acl(dst, recursive=False)
     await _sync_resource_upsert(ctx, dst)
     return overwritten
 

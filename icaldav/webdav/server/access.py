@@ -12,7 +12,7 @@ from icaldav.webdav.engine.acl import (
     evaluate_privileges,
 )
 from icaldav.webdav.engine.principals import resolve_caller_principal_and_groups
-from icaldav.webdav.protocol import MediaType
+from icaldav.webdav.protocol import DAV, DavPrivilege, MediaType
 from icaldav.webdav.server.context import WebDavContext
 from icaldav.webdav.server.http import (
     REQUEST_TARGET_KEY,
@@ -200,3 +200,33 @@ async def filter_hrefs_by_privileges(
         if ok:
             allowed.add(href)
     return allowed
+
+
+async def check_resource_write_or_bind(
+    request: web.Request,
+    ctx: WebDavContext,
+    path: ResourcePath,
+    *,
+    exists: bool,
+) -> None:
+    """Enforce `DAV:write-content` on existing resources or `DAV:bind` on parent without existence oracles."""
+    bind_priv = PropertyTag(DAV, DavPrivilege.BIND)
+    if not exists:
+        await check_privileges(
+            request, ctx, [(collection_href(path.collection_path), bind_priv)]
+        )
+        return
+    try:
+        await check_privileges(
+            request,
+            ctx,
+            [(path.canonical, PropertyTag(DAV, DavPrivilege.WRITE_CONTENT))],
+        )
+    except DavHttpError as err:
+        if err.status == 403 and not await has_any_privilege(
+            request, ctx, path.canonical, (PropertyTag(DAV, DavPrivilege.READ),)
+        ):
+            await check_privileges(
+                request, ctx, [(collection_href(path.collection_path), bind_priv)]
+            )
+        raise

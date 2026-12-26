@@ -1142,3 +1142,65 @@ async def test_trailing_space_resource_acl_not_confused_with_sibling_or_parent()
         assert (
             await client.get("/cal/public.ics%20", headers=_hdrs("bob"))
         ).status == 403
+
+
+async def test_lock_refresh_put_and_sync_do_not_leak_existence() -> None:
+    """Unauthorized LOCK refresh, PUT, and sync-collection return identical 403s for existing vs missing targets."""
+    async with _multi_user_client() as client:
+        assert (
+            await client.request(
+                "MKCALENDAR", "/secret/", headers=_hdrs("alice", xml=True)
+            )
+        ).status == 201
+        assert (
+            await client.request(
+                "ACL", "/secret/", headers=_hdrs("alice", xml=True), data=_ALICE_ONLY
+            )
+        ).status == 200
+        assert (
+            await client.put(
+                "/secret/exists.ics",
+                headers=_hdrs("alice", extra=_ICS_HEADERS),
+                data=_ICS_SECRET,
+            )
+        ).status == 201
+
+        # 1. LOCK refresh: existing vs missing both return 403 (not 412 vs 403)
+        if_hdr = {"If": "(<urn:uuid:00000000-0000-0000-0000-000000000000>)"}
+        r_exist = await client.request(
+            "LOCK", "/secret/exists.ics", headers=_hdrs("bob", extra=if_hdr)
+        )
+        r_miss = await client.request(
+            "LOCK", "/secret/missing.ics", headers=_hdrs("bob", extra=if_hdr)
+        )
+        assert r_exist.status == 403
+        assert r_miss.status == 403
+
+        # 2. PUT: existing vs missing return identical 403 need-privileges (both cite parent bind)
+        p_exist = await client.put(
+            "/secret/exists.ics",
+            headers=_hdrs("bob", extra=_ICS_HEADERS),
+            data=_ICS_PUBLIC,
+        )
+        p_miss = await client.put(
+            "/secret/missing.ics",
+            headers=_hdrs("bob", extra=_ICS_HEADERS),
+            data=_ICS_PUBLIC,
+        )
+        assert p_exist.status == 403
+        assert p_miss.status == 403
+        assert await p_exist.read() == await p_miss.read()
+
+        # 3. sync-collection REPORT on non-collection returns 403 (not 405) before revealing target kind
+        sync_body = (
+            b'<D:sync-collection xmlns:D="DAV:">'
+            b"<D:sync-token/><D:sync-level>1</D:sync-level>"
+            b"<D:prop><D:getetag/></D:prop></D:sync-collection>"
+        )
+        s_exist = await client.request(
+            "REPORT",
+            "/secret/exists.ics",
+            headers=_hdrs("bob", xml=True),
+            data=sync_body,
+        )
+        assert s_exist.status == 403

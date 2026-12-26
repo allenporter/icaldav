@@ -29,6 +29,7 @@ from icaldav.webdav.protocol import (
 from icaldav.webdav.server.access import (
     canonical_target_href,
     check_privileges,
+    check_resource_write_or_bind,
     collection_href,
     current_user,
 )
@@ -259,13 +260,13 @@ class LockHandler:
         timeout = parse_timeout_header(request.headers.getall(HttpHeader.TIMEOUT, []))
         caller = current_user(request)
         async with self.ctx.locked_transaction(write=True):
+            await check_privileges(
+                request, self.ctx, [(target.href, _WRITE_CONTENT_PRIV)]
+            )
             if not await self._target_exists(target):
                 return dav_error_response(
                     DAV, DavError.LOCK_TOKEN_MATCHES_REQUEST_URI, status=412
                 )
-            await check_privileges(
-                request, self.ctx, [(target.href, _WRITE_CONTENT_PRIV)]
-            )
             lock = await lock_store.get_lock(token)
             if (
                 lock is None
@@ -360,9 +361,17 @@ class LockHandler:
             if not exists:
                 unmapped_path = await self._check_unmapped_create(request, target)
             else:
-                await check_privileges(
-                    request, self.ctx, [(target.href, _WRITE_CONTENT_PRIV)]
-                )
+                if target.kind == "resource":
+                    await check_resource_write_or_bind(
+                        request,
+                        self.ctx,
+                        ResourcePath(path=target.norm_path),
+                        exists=True,
+                    )
+                else:
+                    await check_privileges(
+                        request, self.ctx, [(target.href, _WRITE_CONTENT_PRIV)]
+                    )
                 await evaluate_if_header(
                     request,
                     self.ctx,
@@ -428,19 +437,20 @@ class LockHandler:
             caller = current_user(request)
             async with self.ctx.locked_transaction(write=True):
                 lock = await lock_store.get_lock(token)
-                if lock is None:
+                covers = lock is not None and lock_covers_path(lock, target.norm_path)
+                if lock is None or not covers:
                     await check_privileges(
                         request, self.ctx, [(target.href, _UNLOCK_PRIV)]
                     )
                 elif not _creator_matches(self.ctx, lock, caller):
-                    unlock_checks = [(lock.lock_root_href, _UNLOCK_PRIV)]
-                    if target.href != lock.lock_root_href:
-                        unlock_checks.append((target.href, _UNLOCK_PRIV))
+                    unlock_checks = [(target.href, _UNLOCK_PRIV)]
+                    if lock.lock_root_href != target.href:
+                        unlock_checks.append((lock.lock_root_href, _UNLOCK_PRIV))
                     await check_privileges(request, self.ctx, unlock_checks)
                 await evaluate_if_header(
                     request, self.ctx, target.href, authorized_paths=()
                 )
-                if lock is None or not lock_covers_path(lock, target.norm_path):
+                if not covers:
                     return _with_no_cache(
                         dav_error_response(
                             DAV, DavError.LOCK_TOKEN_MATCHES_REQUEST_URI, status=409

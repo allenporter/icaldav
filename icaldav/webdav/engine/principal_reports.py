@@ -382,6 +382,21 @@ async def _evaluate_search_candidate(
     return _project_target(deps, p_target, query.props, granted)
 
 
+async def _can_read_principals_root(
+    deps: PropfindDeps,
+    *,
+    caller: WebDavPrincipal | None,
+    caller_groups: frozenset[str],
+    caller_known: bool,
+) -> bool:
+    principals_target = await load_target_by_href(
+        deps, "/principals/", caller=caller, caller_groups=caller_groups
+    )
+    return principals_target is not None and _READ_PRIV in _granted_on_target(
+        principals_target, caller_known=caller_known
+    )
+
+
 async def evaluate_principal_search(
     deps: PropfindDeps,
     query: PrincipalSearchQuery,
@@ -407,6 +422,17 @@ async def evaluate_principal_search(
         if query.apply_to_principal_collection_set
         else (target.href.rstrip("/") or "/",)
     )
+    if (
+        not query.apply_to_principal_collection_set
+        and target.href == "/"
+        and not await _can_read_principals_root(
+            deps,
+            caller=caller,
+            caller_groups=caller_groups,
+            caller_known=caller_known,
+        )
+    ):
+        return WebDavMultiStatus(responses=[])
     responses: list[WebDavResourceStatus] = []
     for principal in await deps.principal_store.list_principals():
         if not _in_any_scope(principal.principal_path, scopes):

@@ -202,11 +202,11 @@ class ReportHandler:
     async def _handle_sync_collection(
         self, request: web.Request, body_bytes: bytes
     ) -> web.Response:
+        target_href = canonical_target_href(request)
+        await check_privileges(request, self.ctx, [(target_href, _READ_PRIV)])
         query = self._parse_sync_query(request, body_bytes)
         assert self.ctx.sync_store is not None
-        target_href = canonical_target_href(request)
         coll = CollectionPath(path=target_href.rstrip("/") or "/")
-        await check_privileges(request, self.ctx, [(target_href, _READ_PRIV)])
         await evaluate_if_header(
             request, self.ctx, target_href, authorized_paths=(target_href,)
         )
