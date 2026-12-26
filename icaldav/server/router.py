@@ -18,8 +18,12 @@ from icaldav.server.policy import CalDavPolicy
 from icaldav.store.principal import InMemoryPrincipalStore
 from icaldav.store.principal_types import PrincipalStore
 from icaldav.store.types import CalendarStore
-from icaldav.webdav.engine.paths import normalize_base_path, strip_base_path
-from icaldav.webdav.protocol import HttpHeader, HttpMethod
+from icaldav.webdav.engine.paths import normalize_base_path, strip_base_path_segments
+from icaldav.webdav.protocol import (
+    HttpHeader,
+    HttpMethod,
+    decode_wire_path_segments,
+)
 from icaldav.webdav.server.http import (
     DavHttpError,
     get_request_segments,
@@ -143,16 +147,19 @@ def _create_caldav_path_middleware(
         request: web.Request, handler: Handler
     ) -> web.StreamResponse:
         if isinstance(request.match_info.http_exception, web.HTTPException):
-            local_path = strip_base_path(request.path, base_path)
-            if (
-                isinstance(request.match_info.http_exception, web.HTTPMethodNotAllowed)
-                and local_path in _WELL_KNOWN_CALDAV_PATHS
-            ):
-                return web.Response(
-                    status=405,
-                    text="Method Not Allowed",
-                    headers={HttpHeader.ALLOW: _ALLOW_WELL_KNOWN},
+            if isinstance(request.match_info.http_exception, web.HTTPMethodNotAllowed):
+                decoded = decode_wire_path_segments(request.raw_path)
+                stripped = (
+                    strip_base_path_segments(decoded, base_path)
+                    if decoded is not None
+                    else None
                 )
+                if stripped == [".well-known", "caldav"]:
+                    return web.Response(
+                        status=405,
+                        text="Method Not Allowed",
+                        headers={HttpHeader.ALLOW: _ALLOW_WELL_KNOWN},
+                    )
             return await handler(request)
         segments = get_request_segments(request)
         if not segments or segments[0] == "principals":

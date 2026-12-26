@@ -41,7 +41,7 @@ def normalize_path(path: CollectionPath | ResourcePath | str) -> str:
     """Normalize a decoded collection or resource path without URL re-parsing."""
     if isinstance(path, (CollectionPath, ResourcePath)):
         return path.canonical
-    p = path.strip()
+    p = path
     if not p.startswith("/"):
         p = "/" + p
     return p.rstrip("/") or "/"
@@ -194,8 +194,8 @@ _SCOPED_SYNC_TOKEN_RE = re.compile(r"^data:,([0-9a-f]{16}):(0|[1-9][0-9]*)\Z")
 
 def _collection_scope_id(collection: CollectionPath | str) -> str:
     """Return a deterministic 16-hex-char URI-safe scope identifier for a collection."""
-    coll = CollectionPath.parse(collection)
-    return hashlib.sha256(coll.canonical.encode("utf-8")).hexdigest()[:16]
+    canonical = normalize_path(collection)
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:16]
 
 
 @dataclass(frozen=True)

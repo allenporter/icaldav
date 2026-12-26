@@ -1087,3 +1087,58 @@ async def test_expand_property_unauthenticated_principal_does_not_leak_caller() 
         assert cup is not None
         assert cup.find(qname(DAV, "unauthenticated")) is not None
         assert cup.find(qname(DAV, "href")) is None
+
+
+async def test_trailing_space_resource_acl_not_confused_with_sibling_or_parent() -> (
+    None
+):
+    """Trailing whitespace in resource paths does not collapse onto sibling or parent ACLs."""
+    async with _multi_user_client() as client:
+        assert (
+            await client.request(
+                "MKCALENDAR", "/cal/", headers=_hdrs("alice", xml=True)
+            )
+        ).status == 201
+        assert (
+            await client.request(
+                "ACL", "/cal/", headers=_hdrs("alice", xml=True), data=_ALICE_ONLY
+            )
+        ).status == 200
+        # Public sibling readable by Bob
+        assert (
+            await client.put(
+                "/cal/public.ics",
+                headers=_hdrs("alice", extra=_ICS_HEADERS),
+                data=_ICS_PUBLIC,
+            )
+        ).status == 201
+        assert (
+            await client.request(
+                "ACL",
+                "/cal/public.ics",
+                headers=_hdrs("alice", xml=True),
+                data=_ALICE_AND_BOB_READ,
+            )
+        ).status == 200
+        # Secret resource whose filename ends with a space (%20), Alice-only
+        assert (
+            await client.put(
+                "/cal/public.ics%20",
+                headers=_hdrs("alice", extra=_ICS_HEADERS),
+                data=_ICS_SECRET,
+            )
+        ).status == 201
+        assert (
+            await client.request(
+                "ACL",
+                "/cal/public.ics%20",
+                headers=_hdrs("alice", xml=True),
+                data=_ALICE_ONLY,
+            )
+        ).status == 200
+
+        # Bob can read /cal/public.ics, but MUST get 403 on /cal/public.ics%20
+        assert (await client.get("/cal/public.ics", headers=_hdrs("bob"))).status == 200
+        assert (
+            await client.get("/cal/public.ics%20", headers=_hdrs("bob"))
+        ).status == 403
