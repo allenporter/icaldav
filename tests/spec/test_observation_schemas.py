@@ -4,12 +4,16 @@ from __future__ import annotations
 
 import subprocess
 import sys
+import types
+from unittest.mock import patch
 
 import pytest
 from pydantic import ValidationError
 
 from .invariant_registry import evaluate_invariant, evaluate_raw
 from .invariant_schema import InvariantExample, InvariantScope, SpecInvariant
+from .observation_schemas import _merge_module_schemas
+from .observation_schemas.common import CheckObservationSchema, schema
 from .oracle_policy import ICALDAV_SERVER_POLICY
 from .schema import AuthorityLevel
 
@@ -361,3 +365,16 @@ def test_nested_payload_schemas_enforce_strict_extra_forbid(
     """Nested TypedDicts and tuple/list validators enforce strict types and reject extra keys."""
     with pytest.raises(ValidationError, match=error_fragment):
         evaluate_raw(check, policy=ICALDAV_SERVER_POLICY, **kwargs)
+
+
+def test_dynamic_schema_discovery_rejects_duplicate_check_name() -> None:
+    """Duplicate check keys across schema submodules fail loudly during registration."""
+    fake_name = "tests.spec.observation_schemas._dup_canary"
+    fake_module = types.ModuleType(fake_name)
+    fake_module.__dict__["SCHEMAS"] = {"dup_check": schema()}
+    existing: dict[str, CheckObservationSchema] = {"dup_check": schema()}
+    with (
+        patch.dict(sys.modules, {fake_name: fake_module}),
+        pytest.raises(ValueError, match="Duplicate observation schema 'dup_check'"),
+    ):
+        _merge_module_schemas(existing, "_dup_canary")
