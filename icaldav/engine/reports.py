@@ -45,6 +45,7 @@ from icaldav.engine.models import (
 )
 from icaldav.engine.property_specs import (
     evaluate_resource_properties,
+    evaluate_target,
     required_privilege_for_prop,
 )
 from icaldav.engine.target_loader import (
@@ -54,7 +55,13 @@ from icaldav.engine.target_loader import (
 from icaldav.engine.validation import parse_calendar_timezone
 from icaldav.protocol import CALDAV, CalDavProp
 from icaldav.store.types import CalendarResource, CalendarStore, PrincipalStore
-from icaldav.webdav.engine.models import PropertyValue, WebDavMultiStatus
+from icaldav.webdav.engine.models import (
+    PropertyValue,
+    PropfindMode,
+    PropfindRequest,
+    WebDavMultiStatus,
+    WebDavResourceStatus,
+)
 from icaldav.webdav.protocol import (
     DAV,
     DavPrivilege,
@@ -141,6 +148,86 @@ async def project_query_data(
     return [res.ics_data for res in matched]
 
 
+async def _evaluate_matched_query_responses(
+    store: CalendarStore,
+    principal_store: PrincipalStore,
+    matched: Sequence[CalendarResource],
+    query: CalendarQuery,
+    *,
+    resolved_tz: tzinfo,
+    user_id: str | None,
+    owner_href: str | None,
+    resource_targets: Mapping[str, ResourceTarget] | None,
+    caller_known: bool | None,
+) -> WebDavMultiStatus:
+    """Evaluate requested props or ALLPROP/PROPNAME for matched `calendar-query` resources."""
+    is_prop_mode = query.prop_mode == PropfindMode.PROP
+    requested_props = calendar_query_props(query.props) if is_prop_mode else ()
+    include_data = is_prop_mode and _CALENDAR_DATA_TAG in requested_props
+    include_props, include_acl, include_locks = (
+        calendar_query_metadata_flags(requested_props)
+        if is_prop_mode
+        else (True, True, True)
+    )
+    needs_metadata = include_props or include_acl or include_locks
+    caller = None
+    caller_groups: frozenset[str] = frozenset()
+    resolved_caller_known = False if caller_known is None else caller_known
+    if resource_targets is not None and not is_prop_mode and caller_known is None:
+        raise ValueError(
+            "caller_known is required when passing resource_targets for allprop/propname"
+        )
+    if resource_targets is None and needs_metadata:
+        (
+            resolved_caller_known,
+            caller,
+            caller_groups,
+        ) = await resolve_caller_principal_and_groups(principal_store, user_id)
+        if not resolved_caller_known:
+            raise PermissionError(f"Unknown principal: {user_id!r}")
+    projected_data = (
+        await project_query_data(matched, query.calendar_data_spec, resolved_tz)
+        if include_data
+        else None
+    )
+    responses = []
+    for idx, res in enumerate(matched):
+        target = (
+            resource_targets[res.href]
+            if resource_targets is not None
+            else await load_calendar_resource_target(
+                store,
+                res,
+                caller=caller,
+                owner_href=owner_href,
+                include_props=include_props,
+                include_acl=include_acl,
+                include_locks=include_locks,
+                principal_groups=caller_groups,
+            )
+        )
+        if not is_prop_mode:
+            responses.append(
+                evaluate_target(
+                    target,
+                    PropfindRequest(mode=query.prop_mode),
+                    caller_known=resolved_caller_known,
+                )
+            )
+            continue
+        # Omit CALDAV:calendar-data from PROPERTY_SPECS to avoid allprop/propname exposure;
+        # override here so dead properties cannot shadow it in calendar-query.
+        overrides: dict[PropertyTag, PropertyValue] | None = (
+            {_CALENDAR_DATA_TAG: projected_data[idx]}
+            if projected_data is not None
+            else None
+        )
+        responses.append(
+            evaluate_resource_properties(target, requested_props, overrides=overrides)
+        )
+    return WebDavMultiStatus(responses=responses)
+
+
 async def evaluate_calendar_query(
     store: CalendarStore,
     principal_store: PrincipalStore,
@@ -154,6 +241,7 @@ async def evaluate_calendar_query(
     resources: Sequence[CalendarResource] | None = None,
     resource_targets: Mapping[str, ResourceTarget] | None = None,
     default_tz: tzinfo | None = None,
+    caller_known: bool | None = None,
 ) -> WebDavMultiStatus:
     """Evaluate a calendar-query component filter tree and project requested WebDAV properties.
 
@@ -197,53 +285,36 @@ async def evaluate_calendar_query(
     if not matched:
         return WebDavMultiStatus(responses=[])
 
-    requested_props = calendar_query_props(query.props)
-    include_data = _CALENDAR_DATA_TAG in requested_props
-    include_props, include_acl, include_locks = calendar_query_metadata_flags(
-        requested_props
+    return await _evaluate_matched_query_responses(
+        store,
+        principal_store,
+        matched,
+        query,
+        resolved_tz=resolved_tz,
+        user_id=user_id,
+        owner_href=owner_href,
+        resource_targets=resource_targets,
+        caller_known=caller_known,
     )
-    needs_metadata = include_props or include_acl or include_locks
-    caller = None
-    caller_groups: frozenset[str] = frozenset()
-    if resource_targets is None and needs_metadata:
-        (
-            caller_known,
-            caller,
-            caller_groups,
-        ) = await resolve_caller_principal_and_groups(principal_store, user_id)
-        if not caller_known:
-            raise PermissionError(f"Unknown principal: {user_id!r}")
-    projected_data = (
-        await project_query_data(matched, query.calendar_data_spec, resolved_tz)
-        if include_data
-        else None
+
+
+def build_multiget_prop_mode_multistatus(
+    found_resources: Sequence[CalendarResource],
+    missing_hrefs: Sequence[str],
+    resource_targets: Mapping[str, ResourceTarget],
+    prop_mode: PropfindMode,
+    *,
+    caller_known: bool,
+) -> WebDavMultiStatus:
+    """Build a `WebDavMultiStatus` for `DAV:allprop` or `DAV:propname` calendar-multiget."""
+    request = PropfindRequest(mode=prop_mode)
+    responses = [
+        evaluate_target(resource_targets[res.href], request, caller_known=caller_known)
+        for res in found_resources
+    ]
+    responses.extend(
+        WebDavResourceStatus(href=href, status_code=404) for href in missing_hrefs
     )
-    responses = []
-    for idx, res in enumerate(matched):
-        target = (
-            resource_targets[res.href]
-            if resource_targets is not None
-            else await load_calendar_resource_target(
-                store,
-                res,
-                caller=caller,
-                owner_href=owner_href,
-                include_props=include_props,
-                include_acl=include_acl,
-                include_locks=include_locks,
-                principal_groups=caller_groups,
-            )
-        )
-        # Omit CALDAV:calendar-data from PROPERTY_SPECS to avoid allprop/propname exposure;
-        # override here so dead properties cannot shadow it in calendar-query.
-        overrides: dict[PropertyTag, PropertyValue] | None = (
-            {_CALENDAR_DATA_TAG: projected_data[idx]}
-            if projected_data is not None
-            else None
-        )
-        responses.append(
-            evaluate_resource_properties(target, requested_props, overrides=overrides)
-        )
     return WebDavMultiStatus(responses=responses)
 
 

@@ -1,0 +1,221 @@
+{
+  "id": "I-QUERY-017",
+  "title": "calendar-query and calendar-multiget DAV:allprop/DAV:propname Selectors and DAV:href+",
+  "scope": "COLLECTION",
+  "authority": "MUST",
+  "citations": [
+    {
+      "rfc": 4791,
+      "section": "9.5",
+      "line_start": 4363,
+      "line_end": 4365,
+      "quote": "<!ELEMENT calendar-query ((DAV:allprop |\n                           DAV:propname |\n                           DAV:prop)?, filter, timezone?)>"
+    },
+    {
+      "rfc": 4791,
+      "section": "9.10",
+      "line_start": 5256,
+      "line_end": 5258,
+      "quote": "<!ELEMENT calendar-multiget ((DAV:allprop |\n                             DAV:propname |\n                             DAV:prop)?, DAV:href+)>"
+    }
+  ],
+  "statement": "CALDAV:calendar-query and CALDAV:calendar-multiget MUST accept DAV:allprop and DAV:propname (returning 207 Multi-Status with DAV:getetag, omitting CALDAV:calendar-data and excluded properties, and returning direct 404 statuses for missing multiget hrefs), MUST reject conflicting/duplicate/non-empty selectors and DAV:include with 400, and CALDAV:calendar-multiget MUST reject empty DAV:href lists with 400.",
+  "rationale": "Matching the RFC 4791 §9.5 and §9.10 content models prevents silent selector ignores, unexpected calendar-data exposure, and ambiguous empty multiget requests.",
+  "check": "query_report_prop_selectors_and_hrefs",
+  "positive_examples": [
+    {
+      "name": "allprop-found-and-missing-multiget",
+      "operation": {
+        "kind": "allprop_or_propname",
+        "expected_found_hrefs": ["/work/a.ics"],
+        "expected_missing_hrefs": ["/work/miss.ics"],
+        "forbidden_tags": ["{urn:ietf:params:xml:ns:caldav}supported-collation-set"]
+      },
+      "response": {
+        "status": 207,
+        "entries": [
+          {
+            "href": "/work/a.ics",
+            "ok_props": { "{DAV:}getetag": "\"e1\"" },
+            "direct_statuses": []
+          },
+          {
+            "href": "/work/miss.ics",
+            "ok_props": {},
+            "direct_statuses": ["HTTP/1.1 404 Not Found"]
+          }
+        ]
+      }
+    },
+    {
+      "name": "propname-calendar-query",
+      "operation": {
+        "kind": "allprop_or_propname",
+        "expect_empty_values": true,
+        "expected_found_hrefs": ["/work/a.ics"],
+        "expected_missing_hrefs": [],
+        "forbidden_tags": []
+      },
+      "response": {
+        "status": 207,
+        "entries": [
+          {
+            "href": "/work/a.ics",
+            "ok_props": { "{DAV:}getetag": "" },
+            "direct_statuses": []
+          }
+        ]
+      }
+    },
+    {
+      "name": "invalid-selector-rejected-400",
+      "operation": { "kind": "invalid_selector_or_empty_hrefs" },
+      "response": { "status": 400, "entries": [] }
+    }
+  ],
+  "negative_examples": [
+    {
+      "name": "allprop-wrong-status-400",
+      "operation": {
+        "kind": "allprop_or_propname",
+        "expected_found_hrefs": ["/work/a.ics"],
+        "expected_missing_hrefs": [],
+        "forbidden_tags": []
+      },
+      "response": { "status": 400, "entries": [] }
+    },
+    {
+      "name": "allprop-missing-getetag",
+      "operation": {
+        "kind": "allprop_or_propname",
+        "expected_found_hrefs": ["/work/a.ics"],
+        "expected_missing_hrefs": [],
+        "forbidden_tags": []
+      },
+      "response": {
+        "status": 207,
+        "entries": [
+          {
+            "href": "/work/a.ics",
+            "ok_props": {},
+            "direct_statuses": []
+          }
+        ]
+      }
+    },
+    {
+      "name": "allprop-leaks-calendar-data",
+      "operation": {
+        "kind": "allprop_or_propname",
+        "expected_found_hrefs": ["/work/a.ics"],
+        "expected_missing_hrefs": [],
+        "forbidden_tags": []
+      },
+      "response": {
+        "status": 207,
+        "entries": [
+          {
+            "href": "/work/a.ics",
+            "ok_props": {
+              "{DAV:}getetag": "\"e1\"",
+              "{urn:ietf:params:xml:ns:caldav}calendar-data": "BEGIN:VCALENDAR"
+            },
+            "direct_statuses": []
+          }
+        ]
+      }
+    },
+    {
+      "name": "propname-leaks-property-value",
+      "operation": {
+        "kind": "allprop_or_propname",
+        "expect_empty_values": true,
+        "expected_found_hrefs": ["/work/a.ics"],
+        "expected_missing_hrefs": [],
+        "forbidden_tags": []
+      },
+      "response": {
+        "status": 207,
+        "entries": [
+          {
+            "href": "/work/a.ics",
+            "ok_props": { "{DAV:}getetag": "\"leaked\"" },
+            "direct_statuses": []
+          }
+        ]
+      }
+    },
+    {
+      "name": "allprop-leaks-excluded-prop",
+      "operation": {
+        "kind": "allprop_or_propname",
+        "expected_found_hrefs": ["/work/a.ics"],
+        "expected_missing_hrefs": [],
+        "forbidden_tags": ["{urn:ietf:params:xml:ns:caldav}supported-collation-set"]
+      },
+      "response": {
+        "status": 207,
+        "entries": [
+          {
+            "href": "/work/a.ics",
+            "ok_props": {
+              "{DAV:}getetag": "\"e1\"",
+              "{urn:ietf:params:xml:ns:caldav}supported-collation-set": "i;octet"
+            },
+            "direct_statuses": []
+          }
+        ]
+      }
+    },
+    {
+      "name": "missing-href-wrong-direct-status",
+      "operation": {
+        "kind": "allprop_or_propname",
+        "expected_found_hrefs": [],
+        "expected_missing_hrefs": ["/work/miss.ics"],
+        "forbidden_tags": []
+      },
+      "response": {
+        "status": 207,
+        "entries": [
+          {
+            "href": "/work/miss.ics",
+            "ok_props": {},
+            "direct_statuses": ["HTTP/1.1 500 Internal Server Error"]
+          }
+        ]
+      }
+    },
+    {
+      "name": "mismatched-found-hrefs",
+      "operation": {
+        "kind": "allprop_or_propname",
+        "expected_found_hrefs": ["/work/a.ics"],
+        "expected_missing_hrefs": [],
+        "forbidden_tags": []
+      },
+      "response": {
+        "status": 207,
+        "entries": []
+      }
+    },
+    {
+      "name": "mismatched-missing-hrefs",
+      "operation": {
+        "kind": "allprop_or_propname",
+        "expected_found_hrefs": [],
+        "expected_missing_hrefs": ["/work/miss.ics"],
+        "forbidden_tags": []
+      },
+      "response": {
+        "status": 207,
+        "entries": []
+      }
+    },
+    {
+      "name": "empty-hrefs-accepted-207",
+      "operation": { "kind": "invalid_selector_or_empty_hrefs" },
+      "response": { "status": 207, "entries": [] }
+    }
+  ]
+}

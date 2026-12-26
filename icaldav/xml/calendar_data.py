@@ -277,6 +277,8 @@ def _parse_calendar_data_spec(elem: ET.Element) -> CalendarDataSpec:
         expand=expand,
         limit_recurrence_set=limit_recur,
         limit_freebusy_set=limit_fb,
+        content_type=elem.get(CalDavAttr.CONTENT_TYPE),
+        version=elem.get(CalDavAttr.VERSION),
     )
 
 
@@ -297,7 +299,11 @@ def parse_report_props(
                 )
             seen_cal_data = True
             spec = _parse_calendar_data_spec(child)
-            if not spec.is_empty:
+            if (
+                not spec.is_empty
+                or spec.content_type is not None
+                or spec.version is not None
+            ):
                 cal_data_spec = spec
         else:
             assert_empty_element(child, child.tag)

@@ -136,16 +136,86 @@ def test_validate_calendar_object_component_type(ics_data: str, expected: str) -
             "END:VCALENDAR\r\n",
             "valid-calendar-object-resource",
         ),
+        (
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//T//EN\r\n"
+            "BEGIN:VEVENT\r\nUID:e1\r\nDTSTART:20260715T100000Z\r\n"
+            "BEGIN:VTODO\r\nUID:e1\r\nSUMMARY:Nested\r\nEND:VTODO\r\n"
+            "END:VEVENT\r\nEND:VCALENDAR\r\n",
+            "valid-calendar-object-resource",
+        ),
+        (
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//T//EN\r\n"
+            "BEGIN:VEVENT\r\nUID:e1\r\nDTSTART:20260715T100000Z\r\n"
+            "BEGIN:VEVENT\r\nUID:e1\r\nDTSTART:20260715T110000Z\r\nEND:VEVENT\r\n"
+            "END:VEVENT\r\nEND:VCALENDAR\r\n",
+            "valid-calendar-object-resource",
+        ),
+        (
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//T//EN\r\n"
+            "BEGIN:VJOURNAL\r\nUID:j1\r\nDTSTART:20260715T100000Z\r\n"
+            "BEGIN:VALARM\r\nACTION:DISPLAY\r\nDESCRIPTION:Hi\r\nTRIGGER:-PT5M\r\nEND:VALARM\r\n"
+            "END:VJOURNAL\r\nEND:VCALENDAR\r\n",
+            "valid-calendar-object-resource",
+        ),
+        (
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//T//EN\r\n"
+            "BEGIN:VEVENT\r\nUID:e1\r\nDTSTART:20260715T100000Z\r\n"
+            "BEGIN:VALARM\r\nACTION:DISPLAY\r\nDESCRIPTION:Hi\r\nTRIGGER:-PT5M\r\n"
+            "BEGIN:VALARM\r\nACTION:DISPLAY\r\nDESCRIPTION:Inner\r\nTRIGGER:-PT1M\r\nEND:VALARM\r\n"
+            "END:VALARM\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n",
+            "valid-calendar-object-resource",
+        ),
+        (
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//T//EN\r\n"
+            "BEGIN:VTIMEZONE\r\nTZID:Etc/UTC\r\n"
+            "BEGIN:STANDARD\r\nDTSTART:19700101T000000\r\nTZOFFSETFROM:+0000\r\nTZOFFSETTO:+0000\r\nEND:STANDARD\r\n"
+            "BEGIN:VEVENT\r\nUID:e1\r\nDTSTART:20260715T100000Z\r\nEND:VEVENT\r\n"
+            "END:VTIMEZONE\r\nEND:VCALENDAR\r\n",
+            "valid-calendar-object-resource",
+        ),
+        (
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//T//EN\r\n"
+            "BEGIN:STANDARD\r\nDTSTART:19700101T000000\r\nTZOFFSETFROM:+0000\r\nTZOFFSETTO:+0000\r\nEND:STANDARD\r\n"
+            "END:VCALENDAR\r\n",
+            "valid-calendar-object-resource",
+        ),
     ],
-    ids=["invalid-ics", "vtimezone-only", "mixed-components"],
+    ids=[
+        "invalid-ics",
+        "vtimezone-only",
+        "mixed-components",
+        "vtodo-nested-in-vevent",
+        "vevent-nested-in-vevent",
+        "valarm-nested-in-vjournal",
+        "valarm-nested-in-valarm",
+        "vevent-nested-in-vtimezone",
+        "standard-at-top-level",
+    ],
 )
 def test_validate_calendar_object_invalid_clears_component_type(
     ics_data: str, expected_error: str
 ) -> None:
-    """Invalid, VTIMEZONE-only, or mixed payloads leave component_type unset."""
+    """Invalid, VTIMEZONE-only, mixed, or illegally nested payloads leave component_type unset."""
     result = validate_calendar_object(ics_data)
     assert result.error_condition == expected_error
     assert result.component_type is None
+
+
+def test_validate_calendar_object_allows_valarm_and_x_extension_components() -> None:
+    """RFC 4791 §4.1/§5.3.3: VALARM inside VEVENT plus X-* and RFC 9073 extension components are permitted."""
+    ics_data = (
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//T//EN\r\n"
+        "BEGIN:VEVENT\r\nUID:ok-nested\r\nDTSTART:20260715T100000Z\r\n"
+        "BEGIN:VALARM\r\nACTION:DISPLAY\r\nDESCRIPTION:Hi\r\nTRIGGER:-PT5M\r\nEND:VALARM\r\n"
+        "BEGIN:PARTICIPANT\r\nUID:part-1\r\nPARTICIPANT-TYPE:ACTIVE\r\nEND:PARTICIPANT\r\n"
+        "BEGIN:X-CUSTOM\r\nX-FOO:bar\r\n"
+        "BEGIN:VTODO\r\nUID:ignored-inside-x\r\nEND:VTODO\r\n"
+        "END:X-CUSTOM\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+    )
+    result = validate_calendar_object(ics_data)
+    assert result.error_condition is None
+    assert result.component_type == "VEVENT"
+    assert result.uid == "ok-nested"
 
 
 @pytest.mark.parametrize(

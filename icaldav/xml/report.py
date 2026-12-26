@@ -31,7 +31,7 @@ from icaldav.engine.models import (
     ReportResource,
 )
 from icaldav.protocol import CalDavAttr, CalDavBool, ICalComponent, ICalProp
-from icaldav.webdav.engine.models import PropertyExpandSpec
+from icaldav.webdav.engine.models import PropertyExpandSpec, PropfindMode
 from icaldav.webdav.protocol import DavAttr, DavError
 from icaldav.webdav.store.types import PropertyTag
 from icaldav.webdav.xml.codec import (
@@ -39,6 +39,7 @@ from icaldav.webdav.xml.codec import (
     append_prop_elements,
     append_propstat,
     assert_element_only,
+    assert_empty_element,
     format_etag,
     format_http_status,
     optional_single_child,
@@ -121,6 +122,9 @@ _CALDAV_COMP_FILTER = qname(CALDAV, CalDavFilterTag.COMP_FILTER)
 _CALDAV_TIMEZONE = qname(CALDAV, CalDavFilterTag.TIMEZONE)
 _CALDAV_CALENDAR_DATA = qname(CALDAV, CalDavProp.CALENDAR_DATA)
 
+_DAV_ALLPROP = qname(DAV, DavTag.ALLPROP)
+_DAV_INCLUDE = qname(DAV, DavTag.INCLUDE)
+_DAV_PROPNAME = qname(DAV, DavTag.PROPNAME)
 _DAV_PROPERTY = qname(DAV, DavTag.PROPERTY)
 _DAV_GETETAG = qname(DAV, DavProp.GETETAG)
 
@@ -129,6 +133,32 @@ _DEFAULT_REPORT_PROPS: tuple[PropertyTag, ...] = (
     _DAV_GETETAG_TAG,
     PropertyTag(CALDAV, CalDavProp.CALENDAR_DATA),
 )
+
+
+def _parse_report_prop_selector(
+    root: ET.Element,
+) -> tuple[PropfindMode, list[PropertyTag], CalendarDataSpec | None]:
+    """Parse optional `(DAV:allprop | DAV:propname | DAV:prop)` on query/multiget reports."""
+    allprop_elem = optional_single_child(root, _DAV_ALLPROP, "DAV:allprop")
+    propname_elem = optional_single_child(root, _DAV_PROPNAME, "DAV:propname")
+    prop_elem = optional_single_child(root, DAV_PROP, "DAV:prop")
+    if optional_single_child(root, _DAV_INCLUDE, "DAV:include") is not None:
+        raise ValueError("DAV:include is not permitted in this REPORT element")
+    present = sum(e is not None for e in (allprop_elem, propname_elem, prop_elem))
+    if present > 1:
+        raise ValueError(
+            "REPORT allows at most one of DAV:allprop, DAV:propname, or DAV:prop"
+        )
+    if allprop_elem is not None:
+        assert_empty_element(allprop_elem, "DAV:allprop")
+        return PropfindMode.ALLPROP, [], None
+    if propname_elem is not None:
+        assert_empty_element(propname_elem, "DAV:propname")
+        return PropfindMode.PROPNAME, [], None
+    if prop_elem is not None:
+        props, cal_data_spec = parse_report_props(prop_elem)
+        return PropfindMode.PROP, props, cal_data_spec
+    return PropfindMode.PROP, [], None
 
 
 def _parse_text_match(elem: ET.Element) -> TextMatch:
@@ -250,12 +280,7 @@ def _parse_comp_filter(elem: ET.Element, *, _depth: int = 1) -> CompFilter:
 def parse_calendar_query(xml_bytes: bytes) -> CalendarQuery:
     """Parse a <C:calendar-query> REPORT request XML body into a CalendarQuery IR object."""
     root = parse_xml(xml_bytes, expected_root=CALDAV_CALENDAR_QUERY)
-
-    prop_elem = optional_single_child(root, DAV_PROP, "DAV:prop")
-    props: list[PropertyTag] = []
-    cal_data_spec: CalendarDataSpec | None = None
-    if prop_elem is not None:
-        props, cal_data_spec = parse_report_props(prop_elem)
+    prop_mode, props, cal_data_spec = _parse_report_prop_selector(root)
 
     comp_filter: CompFilter | None = None
     filter_elem = optional_single_child(root, _CALDAV_FILTER, "CALDAV:filter")
@@ -280,6 +305,7 @@ def parse_calendar_query(xml_bytes: bytes) -> CalendarQuery:
 
     return CalendarQuery(
         props=props,
+        prop_mode=prop_mode,
         comp_filter=comp_filter,
         timezone=timezone,
         calendar_data_spec=cal_data_spec,
@@ -290,8 +316,8 @@ def _parse_calendar_multiget_elements(
     xml_bytes: bytes,
     *,
     max_hrefs: int | None,
-) -> tuple[list[PropertyTag], CalendarDataSpec | None, list[str], int]:
-    """Parse a `<C:calendar-multiget>` body returning `(props, spec, non_empty_hrefs, raw_href_count)`."""
+) -> tuple[PropfindMode, list[PropertyTag], CalendarDataSpec | None, list[str], int]:
+    """Parse a `<C:calendar-multiget>` body returning `(mode, props, spec, non_empty_hrefs, raw_href_count)`."""
     if max_hrefs is not None and (
         not isinstance(max_hrefs, int) or isinstance(max_hrefs, bool) or max_hrefs <= 0
     ):
@@ -306,12 +332,7 @@ def _parse_calendar_multiget_elements(
         expected_root=CALDAV_CALENDAR_MULTIGET,
         direct_child_limits=direct_child_limits,
     )
-
-    prop_elem = optional_single_child(root, DAV_PROP, "DAV:prop")
-    props: list[PropertyTag] = []
-    cal_data_spec: CalendarDataSpec | None = None
-    if prop_elem is not None:
-        props, cal_data_spec = parse_report_props(prop_elem)
+    prop_mode, props, cal_data_spec = _parse_report_prop_selector(root)
 
     hrefs: list[str] = []
     href_count = 0
@@ -319,9 +340,11 @@ def _parse_calendar_multiget_elements(
         if child.tag == DAV_HREF:
             href_count += 1
             if child.text:
-                hrefs.append(child.text.strip())
+                stripped = child.text.strip()
+                if stripped:
+                    hrefs.append(stripped)
 
-    return props, cal_data_spec, hrefs, href_count
+    return prop_mode, props, cal_data_spec, hrefs, href_count
 
 
 def parse_calendar_multiget(
@@ -333,13 +356,21 @@ def parse_calendar_multiget(
 
     Raises:
         ValueError: If `max_hrefs` is not a positive integer or None, if the XML is
-            malformed/unsafe, or if direct `href` child elements exceed `max_hrefs`.
+            malformed/unsafe, if direct `href` child elements exceed `max_hrefs`, or
+            if no non-empty `<DAV:href>` element is provided (RFC 4791 §9.10).
     """
-    props, cal_data_spec, hrefs, _ = _parse_calendar_multiget_elements(
-        xml_bytes, max_hrefs=max_hrefs
+    prop_mode, props, cal_data_spec, hrefs, href_count = (
+        _parse_calendar_multiget_elements(xml_bytes, max_hrefs=max_hrefs)
     )
+    if not hrefs or href_count != len(hrefs):
+        raise ValueError(
+            "CALDAV:calendar-multiget requires at least one non-empty DAV:href"
+        )
     return CalendarMultigetQuery(
-        props=props, hrefs=hrefs, calendar_data_spec=cal_data_spec
+        props=props,
+        prop_mode=prop_mode,
+        hrefs=hrefs,
+        calendar_data_spec=cal_data_spec,
     )
 
 
@@ -354,15 +385,18 @@ def parse_leaf_calendar_multiget(
         ValueError: If the XML is malformed/unsafe, exceeds `max_hrefs`, or does not
             contain exactly one non-empty `<DAV:href>` element.
     """
-    props, cal_data_spec, hrefs, href_count = _parse_calendar_multiget_elements(
-        xml_bytes, max_hrefs=max_hrefs
+    prop_mode, props, cal_data_spec, hrefs, href_count = (
+        _parse_calendar_multiget_elements(xml_bytes, max_hrefs=max_hrefs)
     )
     if href_count != 1 or len(hrefs) != 1 or not hrefs[0]:
         raise ValueError(
             "calendar-multiget on a non-collection resource requires exactly one DAV:href"
         )
     return CalendarMultigetQuery(
-        props=props, hrefs=hrefs, calendar_data_spec=cal_data_spec
+        props=props,
+        prop_mode=prop_mode,
+        hrefs=hrefs,
+        calendar_data_spec=cal_data_spec,
     )
 
 

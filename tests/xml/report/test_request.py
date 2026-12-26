@@ -5,7 +5,7 @@ from typing import Any
 import pytest
 
 from icaldav.engine.models import CalendarMultigetQuery, CalendarQuery
-from icaldav.webdav.engine.models import PropertyExpandSpec
+from icaldav.webdav.engine.models import PropertyExpandSpec, PropfindMode
 from icaldav.webdav.store.types import PropertyTag
 from icaldav.webdav.xml.namespaces import DAV
 from icaldav.webdav.xml.principal_report import (
@@ -350,9 +350,8 @@ def test_parse_calendar_multiget_counts_duplicates_empty_foreign_ns_and_aborts_e
         parse_calendar_multiget(empty_and_ws, max_hrefs=2)
 
     empty_within_cap = _multiget_xml_raw("<d:href/><d:href>/work/a.ics</d:href>")
-    assert parse_calendar_multiget(empty_within_cap, max_hrefs=2).hrefs == [
-        "/work/a.ics"
-    ]
+    with pytest.raises(ValueError, match="non-empty DAV:href"):
+        parse_calendar_multiget(empty_within_cap, max_hrefs=2)
 
     foreign_ns = _multiget_xml_raw("<d:href>/a</d:href><x:href>/b</x:href>")
     with pytest.raises(ValueError, match="href element count exceeds limit of 1"):
@@ -1007,3 +1006,114 @@ def test_build_calendar_query_rejects_invalid_uid(bad_uid: str) -> None:
     """build_calendar_query_xml rejects blank, padded, control, surrogate, and non-character UIDs."""
     with pytest.raises(ValueError, match="uid"):
         build_calendar_query_xml(component="VEVENT", uid=bad_uid)
+
+
+def test_parse_calendar_query_and_multiget_allprop_and_propname() -> None:
+    """RFC 4791 §9.5/§9.10: query and multiget accept DAV:allprop and DAV:propname."""
+    for tag, expected_mode in (
+        ("<d:allprop/>", PropfindMode.ALLPROP),
+        ("<d:propname/>", PropfindMode.PROPNAME),
+    ):
+        cq = parse_calendar_query(
+            (
+                '<c:calendar-query xmlns:c="urn:ietf:params:xml:ns:caldav" xmlns:d="DAV:">'
+                f'{tag}<c:filter><c:comp-filter name="VCALENDAR"/></c:filter>'
+                "</c:calendar-query>"
+            ).encode()
+        )
+        assert cq.prop_mode == expected_mode
+        assert cq.props == []
+
+        mg = parse_calendar_multiget(
+            _multiget_xml_raw(f"{tag}<d:href>/work/a.ics</d:href>")
+        )
+        assert mg.prop_mode == expected_mode
+        assert mg.props == []
+        assert mg.hrefs == ["/work/a.ics"]
+
+
+@pytest.mark.parametrize(
+    "selector_xml",
+    [
+        "<d:allprop/><d:propname/>",
+        "<d:allprop/><d:prop><d:getetag/></d:prop>",
+        "<d:propname/><d:prop><d:getetag/></d:prop>",
+        "<d:allprop/><d:allprop/>",
+        "<d:propname/><d:propname/>",
+        "<d:allprop><d:getetag/></d:allprop>",
+        "<d:propname>text</d:propname>",
+        "<d:allprop/><d:include><d:owner/></d:include>",
+    ],
+    ids=[
+        "allprop-and-propname",
+        "allprop-and-prop",
+        "propname-and-prop",
+        "dup-allprop",
+        "dup-propname",
+        "nonempty-allprop",
+        "nonempty-propname",
+        "allprop-with-include",
+    ],
+)
+def test_report_prop_selector_rejects_invalid_combinations(selector_xml: str) -> None:
+    """RFC 4791 §9.5/§9.10: reject mixed, duplicate, non-empty selectors, and DAV:include."""
+    with pytest.raises(ValueError):
+        parse_calendar_query(
+            (
+                '<c:calendar-query xmlns:c="urn:ietf:params:xml:ns:caldav" xmlns:d="DAV:">'
+                f'{selector_xml}<c:filter><c:comp-filter name="VCALENDAR"/></c:filter>'
+                "</c:calendar-query>"
+            ).encode()
+        )
+    with pytest.raises(ValueError):
+        parse_calendar_multiget(
+            _multiget_xml_raw(f"{selector_xml}<d:href>/work/a.ics</d:href>")
+        )
+
+
+@pytest.mark.parametrize(
+    "href_xml",
+    [
+        "",
+        "<d:href/>",
+        "<d:href>   </d:href>",
+        "<d:href>/work/a.ics</d:href><d:href>   </d:href>",
+    ],
+    ids=["zero", "empty", "whitespace-only", "valid-plus-whitespace"],
+)
+def test_parse_calendar_multiget_requires_non_empty_href_list(href_xml: str) -> None:
+    """RFC 4791 §9.10: collection calendar-multiget requires DAV:href+."""
+    with pytest.raises(ValueError, match="at least one non-empty DAV:href"):
+        parse_calendar_multiget(_multiget_xml_raw(href_xml))
+
+
+def test_parse_calendar_data_captures_content_type_and_version_attrs() -> None:
+    """CALDAV:calendar-data retains content-type and version even with no child elements."""
+    cq = parse_calendar_query(
+        b'<c:calendar-query xmlns:c="urn:ietf:params:xml:ns:caldav" xmlns:d="DAV:">'
+        b'<d:prop><c:calendar-data content-type="text/plain" version="1.0"/></d:prop>'
+        b'<c:filter><c:comp-filter name="VCALENDAR"/></c:filter>'
+        b"</c:calendar-query>"
+    )
+    assert cq.calendar_data_spec is not None
+    assert cq.calendar_data_spec.is_empty
+    assert cq.calendar_data_spec.content_type == "text/plain"
+    assert cq.calendar_data_spec.version == "1.0"
+
+    default_cq = parse_calendar_query(
+        b'<c:calendar-query xmlns:c="urn:ietf:params:xml:ns:caldav" xmlns:d="DAV:">'
+        b"<d:prop><c:calendar-data/></d:prop>"
+        b'<c:filter><c:comp-filter name="VCALENDAR"/></c:filter>'
+        b"</c:calendar-query>"
+    )
+    assert default_cq.calendar_data_spec is None
+
+    empty_attr_cq = parse_calendar_query(
+        b'<c:calendar-query xmlns:c="urn:ietf:params:xml:ns:caldav" xmlns:d="DAV:">'
+        b'<d:prop><c:calendar-data content-type="" version=""/></d:prop>'
+        b'<c:filter><c:comp-filter name="VCALENDAR"/></c:filter>'
+        b"</c:calendar-query>"
+    )
+    assert empty_attr_cq.calendar_data_spec is not None
+    assert empty_attr_cq.calendar_data_spec.content_type == ""
+    assert empty_attr_cq.calendar_data_spec.version == ""

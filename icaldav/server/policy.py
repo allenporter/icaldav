@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import re
 from collections.abc import AsyncGenerator, AsyncIterator, Mapping
 
 from aiohttp import web
@@ -13,8 +12,12 @@ from icaldav.engine.proppatch import (
     validate_calendar_collection_props,
     validate_proppatch_properties,
 )
-from icaldav.engine.validation import extract_calendar_uid, validate_calendar_object
-from icaldav.protocol import CALDAV, CALENDAR_CONTENT_TYPE, CalDavError, CalDavProp
+from icaldav.engine.validation import (
+    extract_calendar_uid,
+    parse_calendar_content_type_value,
+    validate_calendar_object,
+)
+from icaldav.protocol import CALDAV, CalDavError, CalDavProp
 from icaldav.server.collections import has_calendar_ancestor, has_child_collections
 from icaldav.store.types import CalDavCollectionMeta, CalendarStore, CollectionKind
 from icaldav.webdav.engine.property_specs import PropertySpec
@@ -32,46 +35,9 @@ from icaldav.webdav.store.types import (
 )
 from icaldav.xml.proppatch import parse_supported_calendar_component_set
 
-_HTTP_TOKEN = r"[!#$%&'*+\-.^_`|~0-9A-Za-z]+"
-_PARAM_VALUE = rf'(?:{_HTTP_TOKEN}|"(?:[^"\\]|\\.)*")'
-_MEDIA_TYPE_RE = re.compile(
-    rf"^({_HTTP_TOKEN}/{_HTTP_TOKEN})((?:\s*;\s*{_HTTP_TOKEN}={_PARAM_VALUE})*)\Z"
-)
-_PARAM_RE = re.compile(rf"\s*;\s*({_HTTP_TOKEN})=({_PARAM_VALUE})")
-_ALLOWED_CHARSETS = frozenset({"utf-8", "us-ascii", "ascii"})
 _SUPPORTED_COMPONENT_SET_TAG = PropertyTag(
     CALDAV, CalDavProp.SUPPORTED_CALENDAR_COMPONENT_SET
 )
-
-
-def _extract_content_type_charsets(params_text: str) -> list[str] | None:
-    charsets: list[str] = []
-    for param_match in _PARAM_RE.finditer(params_text):
-        name = param_match.group(1).lower()
-        if name.startswith("charset*"):
-            return None
-        if name != "charset":
-            continue
-        raw_val = param_match.group(2)
-        if raw_val.startswith('"'):
-            raw_val = re.sub(r"\\(.)", r"\1", raw_val[1:-1])
-        charsets.append(raw_val.lower())
-    return charsets
-
-
-def parse_calendar_content_type_value(raw: str) -> str | None:
-    """Return the validated charset for a single `text/calendar` media type string, or `None`."""
-    match = _MEDIA_TYPE_RE.match(raw.strip())
-    if match is None or match.group(1).lower() != CALENDAR_CONTENT_TYPE:
-        return None
-    charsets = _extract_content_type_charsets(match.group(2))
-    if charsets is None:
-        return None
-    if not charsets:
-        return "utf-8"
-    if len(charsets) != 1 or charsets[0] not in _ALLOWED_CHARSETS:
-        return None
-    return charsets[0]
 
 
 def parse_calendar_content_type(request: web.Request) -> str | None:

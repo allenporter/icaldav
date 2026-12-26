@@ -415,19 +415,17 @@ async def _exec_wire_multiget(
     ms = parse_multistatus_verbatim(r.body)
     by_href: dict[str, int] = {}
     for entry in ms.entries:
-        assert entry.href is not None
-        codes = [require_http_status_code(s) for s in entry.statuses] + [
-            require_http_status_code(ps.status) for ps in entry.propstats
-        ]
-        if len(codes) != 1:
-            raise DifferentialFailure(
-                f"Multiget entry for {entry.href!r} expected 1 status, got {codes!r}"
-            )
-        if entry.href in by_href:
-            raise DifferentialFailure(
-                f"Multiget returned duplicate entry for {entry.href!r}"
-            )
-        by_href[entry.href] = codes[0]
+        assert entry.href is not None and entry.href not in by_href
+        d_codes = [require_http_status_code(s) for s in entry.statuses]
+        p_codes = [require_http_status_code(ps.status) for ps in entry.propstats]
+        if d_codes:
+            assert d_codes == [404] and not p_codes
+            by_href[entry.href] = 404
+        else:
+            ps = entry.propstats[0]
+            assert p_codes == [200] and [p.tag for p in ps.props] == ["{DAV:}getetag"]
+            assert is_strong_etag(ps.props[0].text)
+            by_href[entry.href] = 200
     return r.status, {"by_href": by_href}
 
 

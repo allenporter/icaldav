@@ -11,6 +11,7 @@ from icaldav.client.client import CalDavClient
 from icaldav.engine.freebusy import MAX_FREE_BUSY_INSTANCES
 from icaldav.server.access import USER_REQUEST_KEY
 from icaldav.server.auth import HttpAuthConfig, dict_bearer_verifier
+from icaldav.server.handlers.multiget import handle_calendar_multiget
 from icaldav.server.handlers.principal_reports import handle_principal_property_search
 from icaldav.server.router import CalDavRouter, create_app
 from icaldav.store.memory import MemoryStore
@@ -339,11 +340,13 @@ async def test_report_malformed_principal_search_and_multiget_return_400() -> No
     )
     assert resp_pps.status == 400
 
-    resp_mg = await router.report_handler._handle_calendar_multiget(
+    resp_mg = await handle_calendar_multiget(
+        router.ctx,
         router.webdav_router.ctx,
         req,
         "work",
         b"<C:calendar-multiget xmlns:C='urn:ietf:params:xml:ns:caldav'><broken",
+        is_leaf=False,
     )
     assert resp_mg.status == 400
 

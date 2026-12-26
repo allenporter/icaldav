@@ -1,0 +1,317 @@
+{
+  "id": "I-MKCALENDAR-001",
+  "title": "MKCALENDAR Creation, Cache-Control, Preconditions, and Atomic Rollback",
+  "scope": "COLLECTION",
+  "authority": "MUST",
+  "citations": [
+    {
+      "rfc": 4791,
+      "section": "5.3.1",
+      "line_start": 1152,
+      "line_end": 1157,
+      "quote": "If a request body is included, it MUST be a CALDAV:mkcalendar XML element.  Instruction processing MUST occur in the order instructions are received (i.e., from top to bottom).  Instructions MUST either all be executed or none executed.  Thus, if any error occurs during processing, all executed instructions MUST be undone and a proper error result returned."
+    },
+    {
+      "rfc": 4791,
+      "section": "5.3.1",
+      "line_start": 1168,
+      "line_end": 1168,
+      "quote": "The response MUST include a Cache-Control:no-cache header."
+    },
+    {
+      "rfc": 4791,
+      "section": "5.3.1",
+      "line_start": 1172,
+      "line_end": 1173,
+      "quote": "(DAV:resource-must-be-null): A resource MUST NOT exist at the Request-URI;"
+    },
+    {
+      "rfc": 4791,
+      "section": "5.3.1",
+      "line_start": 1183,
+      "line_end": 1188,
+      "quote": "(CALDAV:calendar-collection-location-ok): The Request-URI MUST identify a location where a calendar collection can be created;\n\n(CALDAV:valid-calendar-data): The time zone specified in the CALDAV:calendar-timezone property MUST be a valid iCalendar object containing a single valid VTIMEZONE component;"
+    },
+    {
+      "rfc": 4791,
+      "section": "5.3.1",
+      "line_start": 1195,
+      "line_end": 1198,
+      "quote": "(CALDAV:initialize-calendar-collection): A new calendar collection exists at the Request-URI.  The DAV:resourcetype of the calendar collection MUST contain both DAV:collection and CALDAV:calendar XML elements."
+    }
+  ],
+  "statement": "MKCALENDAR MUST include Cache-Control: no-cache on responses, MUST create a collection reporting both DAV:collection and CALDAV:calendar in DAV:resourcetype on 201 Created, MUST reject mapped targets with 405 <DAV:resource-must-be-null/> and Allow leaving existing state unchanged, MUST reject disallowed locations with 403 <CALDAV:calendar-collection-location-ok/> without creating a collection, and MUST atomically roll back (leaving no collection) when any DAV:set property fails in a 207 Multi-Status response (including <CALDAV:valid-calendar-data/> on invalid CALDAV:calendar-timezone).",
+  "rationale": "Atomic creation, explicit precondition diagnostics, and Cache-Control: no-cache prevent partial calendar collections, stale caches, and invalid nested calendar hierarchies.",
+  "check": "mkcalendar_lifecycle_and_preconditions",
+  "positive_examples": [
+    {
+      "name": "create-ok-201-with-resourcetype",
+      "operation": { "kind": "create_ok" },
+      "response": { "status": 201, "cache_control": "no-cache" },
+      "after": {
+        "exists": true,
+        "resourcetype": [
+          "{DAV:}collection",
+          "{urn:ietf:params:xml:ns:caldav}calendar"
+        ]
+      }
+    },
+    {
+      "name": "mapped-target-405",
+      "operation": { "kind": "mapped_target" },
+      "response": {
+        "status": 405,
+        "cache_control": "no-cache",
+        "error_tag": "{DAV:}resource-must-be-null",
+        "has_allow": true
+      },
+      "after": { "unchanged": true }
+    },
+    {
+      "name": "disallowed-location-403",
+      "operation": {
+        "kind": "disallowed_location",
+        "expected_error_tag": "{urn:ietf:params:xml:ns:caldav}calendar-collection-location-ok"
+      },
+      "response": {
+        "status": 403,
+        "cache_control": "no-cache",
+        "error_tag": "{urn:ietf:params:xml:ns:caldav}calendar-collection-location-ok"
+      },
+      "after": { "exists": false }
+    },
+    {
+      "name": "missing-bind-privilege-403",
+      "operation": {
+        "kind": "disallowed_location",
+        "expected_error_tag": "{DAV:}need-privileges"
+      },
+      "response": {
+        "status": 403,
+        "cache_control": "no-cache",
+        "error_tag": "{DAV:}need-privileges"
+      },
+      "after": { "exists": false }
+    },
+    {
+      "name": "invalid-timezone-207-rollback",
+      "operation": {
+        "kind": "invalid_props_rollback",
+        "expected_prop_status": 403,
+        "expected_error_tag": "{urn:ietf:params:xml:ns:caldav}valid-calendar-data"
+      },
+      "response": {
+        "status": 207,
+        "cache_control": "no-cache",
+        "prop_status": 403,
+        "error_tag": "{urn:ietf:params:xml:ns:caldav}valid-calendar-data"
+      },
+      "after": { "exists": false }
+    },
+    {
+      "name": "invalid-component-set-207-409-rollback",
+      "operation": {
+        "kind": "invalid_props_rollback",
+        "expected_prop_status": 409,
+        "expected_error_tag": null
+      },
+      "response": {
+        "status": 207,
+        "cache_control": "no-cache",
+        "prop_status": 409,
+        "error_tag": null
+      },
+      "after": { "exists": false }
+    }
+  ],
+  "negative_examples": [
+    {
+      "name": "create-ok-missing-no-cache",
+      "operation": { "kind": "create_ok" },
+      "response": { "status": 201, "cache_control": null },
+      "after": {
+        "exists": true,
+        "resourcetype": [
+          "{DAV:}collection",
+          "{urn:ietf:params:xml:ns:caldav}calendar"
+        ]
+      }
+    },
+    {
+      "name": "create-ok-wrong-status-200",
+      "operation": { "kind": "create_ok" },
+      "response": { "status": 200, "cache_control": "no-cache" },
+      "after": {
+        "exists": true,
+        "resourcetype": [
+          "{DAV:}collection",
+          "{urn:ietf:params:xml:ns:caldav}calendar"
+        ]
+      }
+    },
+    {
+      "name": "create-ok-missing-calendar-resourcetype",
+      "operation": { "kind": "create_ok" },
+      "response": { "status": 201, "cache_control": "no-cache" },
+      "after": {
+        "exists": true,
+        "resourcetype": ["{DAV:}collection"]
+      }
+    },
+    {
+      "name": "create-ok-not-persisted",
+      "operation": { "kind": "create_ok" },
+      "response": { "status": 201, "cache_control": "no-cache" },
+      "after": {
+        "exists": false,
+        "resourcetype": [
+          "{DAV:}collection",
+          "{urn:ietf:params:xml:ns:caldav}calendar"
+        ]
+      }
+    },
+    {
+      "name": "mapped-target-wrong-status",
+      "operation": { "kind": "mapped_target" },
+      "response": {
+        "status": 403,
+        "cache_control": "no-cache",
+        "error_tag": "{DAV:}resource-must-be-null",
+        "has_allow": true
+      },
+      "after": { "unchanged": true }
+    },
+    {
+      "name": "mapped-target-missing-error-tag",
+      "operation": { "kind": "mapped_target" },
+      "response": {
+        "status": 405,
+        "cache_control": "no-cache",
+        "error_tag": null,
+        "has_allow": true
+      },
+      "after": { "unchanged": true }
+    },
+    {
+      "name": "mapped-target-missing-allow",
+      "operation": { "kind": "mapped_target" },
+      "response": {
+        "status": 405,
+        "cache_control": "no-cache",
+        "error_tag": "{DAV:}resource-must-be-null",
+        "has_allow": false
+      },
+      "after": { "unchanged": true }
+    },
+    {
+      "name": "mapped-target-mutated",
+      "operation": { "kind": "mapped_target" },
+      "response": {
+        "status": 405,
+        "cache_control": "no-cache",
+        "error_tag": "{DAV:}resource-must-be-null",
+        "has_allow": true
+      },
+      "after": { "unchanged": false }
+    },
+    {
+      "name": "disallowed-location-wrong-status",
+      "operation": {
+        "kind": "disallowed_location",
+        "expected_error_tag": "{urn:ietf:params:xml:ns:caldav}calendar-collection-location-ok"
+      },
+      "response": {
+        "status": 201,
+        "cache_control": "no-cache",
+        "error_tag": "{urn:ietf:params:xml:ns:caldav}calendar-collection-location-ok"
+      },
+      "after": { "exists": false }
+    },
+    {
+      "name": "disallowed-location-missing-error-tag",
+      "operation": {
+        "kind": "disallowed_location",
+        "expected_error_tag": "{urn:ietf:params:xml:ns:caldav}calendar-collection-location-ok"
+      },
+      "response": {
+        "status": 403,
+        "cache_control": "no-cache",
+        "error_tag": null
+      },
+      "after": { "exists": false }
+    },
+    {
+      "name": "disallowed-location-created-anyway",
+      "operation": {
+        "kind": "disallowed_location",
+        "expected_error_tag": "{urn:ietf:params:xml:ns:caldav}calendar-collection-location-ok"
+      },
+      "response": {
+        "status": 403,
+        "cache_control": "no-cache",
+        "error_tag": "{urn:ietf:params:xml:ns:caldav}calendar-collection-location-ok"
+      },
+      "after": { "exists": true }
+    },
+    {
+      "name": "invalid-timezone-wrong-status",
+      "operation": {
+        "kind": "invalid_props_rollback",
+        "expected_prop_status": 403,
+        "expected_error_tag": "{urn:ietf:params:xml:ns:caldav}valid-calendar-data"
+      },
+      "response": {
+        "status": 201,
+        "cache_control": "no-cache",
+        "prop_status": 403,
+        "error_tag": "{urn:ietf:params:xml:ns:caldav}valid-calendar-data"
+      },
+      "after": { "exists": false }
+    },
+    {
+      "name": "invalid-timezone-wrong-prop-status",
+      "operation": {
+        "kind": "invalid_props_rollback",
+        "expected_prop_status": 403,
+        "expected_error_tag": "{urn:ietf:params:xml:ns:caldav}valid-calendar-data"
+      },
+      "response": {
+        "status": 207,
+        "cache_control": "no-cache",
+        "prop_status": 200,
+        "error_tag": "{urn:ietf:params:xml:ns:caldav}valid-calendar-data"
+      },
+      "after": { "exists": false }
+    },
+    {
+      "name": "invalid-timezone-missing-error-tag",
+      "operation": {
+        "kind": "invalid_props_rollback",
+        "expected_prop_status": 403,
+        "expected_error_tag": "{urn:ietf:params:xml:ns:caldav}valid-calendar-data"
+      },
+      "response": {
+        "status": 207,
+        "cache_control": "no-cache",
+        "prop_status": 403,
+        "error_tag": null
+      },
+      "after": { "exists": false }
+    },
+    {
+      "name": "invalid-timezone-not-rolled-back",
+      "operation": {
+        "kind": "invalid_props_rollback",
+        "expected_prop_status": 403,
+        "expected_error_tag": "{urn:ietf:params:xml:ns:caldav}valid-calendar-data"
+      },
+      "response": {
+        "status": 207,
+        "cache_control": "no-cache",
+        "prop_status": 403,
+        "error_tag": "{urn:ietf:params:xml:ns:caldav}valid-calendar-data"
+      },
+      "after": { "exists": true }
+    }
+  ]
+}

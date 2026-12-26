@@ -866,6 +866,28 @@ async def test_i_precond_005_uid_change_on_overwrite_rejected(
             ICS_V1.replace(b"VERSION:2.0", b"VERSION:1.0"),
             "{urn:ietf:params:xml:ns:caldav}supported-calendar-data",
         ),
+        (
+            "/work/nested-vtodo.ics",
+            (
+                b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Spec//EN\r\n"
+                b"BEGIN:VEVENT\r\nUID:nest-1@example.com\r\n"
+                b"DTSTAMP:20260715T000000Z\r\nDTSTART:20260715T100000Z\r\n"
+                b"BEGIN:VTODO\r\nUID:nest-1@example.com\r\nSUMMARY:Bad\r\nEND:VTODO\r\n"
+                b"END:VEVENT\r\nEND:VCALENDAR\r\n"
+            ),
+            "{urn:ietf:params:xml:ns:caldav}valid-calendar-object-resource",
+        ),
+        (
+            "/work/nested-valarm-journal.ics",
+            (
+                b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Spec//EN\r\n"
+                b"BEGIN:VJOURNAL\r\nUID:nest-j@example.com\r\n"
+                b"DTSTAMP:20260715T000000Z\r\nDTSTART:20260715T100000Z\r\n"
+                b"BEGIN:VALARM\r\nACTION:DISPLAY\r\nDESCRIPTION:Bad\r\nTRIGGER:-PT5M\r\nEND:VALARM\r\n"
+                b"END:VJOURNAL\r\nEND:VCALENDAR\r\n"
+            ),
+            "{urn:ietf:params:xml:ns:caldav}valid-calendar-object-resource",
+        ),
     ],
     ids=[
         "method-property",
@@ -876,6 +898,8 @@ async def test_i_precond_005_uid_change_on_overwrite_rejected(
         "tzid-case-mismatch",
         "missing-version",
         "version-1-0",
+        "nested-vtodo-in-vevent",
+        "nested-valarm-in-vjournal",
     ],
 )
 async def test_i_precond_005_invalid_calendar_object_rejected(
@@ -984,5 +1008,63 @@ async def test_i_precond_005_copymove_rejects_seeded_missing_vtimezone(
             assert src_probe.status == 200
             assert src_probe.body == bad_ics
             assert src_probe.header("ETag") == '"seed-vtz-etag"'
+    finally:
+        await store.close()
+
+
+@pytest.mark.spec_invariant("I-PRECOND-005")
+@pytest.mark.parametrize("method", ["COPY", "MOVE"])
+@pytest.mark.parametrize("backend", BACKENDS)
+async def test_i_precond_005_copymove_rejects_seeded_nested_component(
+    backend: StoreBackend,
+    method: str,
+    spec_policy: PolicyConfig,
+) -> None:
+    """I-PRECOND-005: COPY/MOVE reject pre-seeded nested non-VTIMEZONE component and preserve state."""
+    store = MemoryStore() if backend == "memory" else SQLiteStore(":memory:")
+    await store.create_collection(CollectionPath("/src"), kind=CollectionKind.CALENDAR)
+    await store.create_collection(CollectionPath("/dst"), kind=CollectionKind.CALENDAR)
+    bad_ics = (
+        b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Spec//EN\r\n"
+        b"BEGIN:VEVENT\r\nUID:cm-nested@example.com\r\n"
+        b"DTSTAMP:20260715T000000Z\r\nDTSTART:20260715T100000Z\r\n"
+        b"BEGIN:VTODO\r\nUID:cm-nested@example.com\r\nSUMMARY:Bad\r\nEND:VTODO\r\n"
+        b"END:VEVENT\r\nEND:VCALENDAR\r\n"
+    )
+    await store.save_resource(
+        CalendarResource(
+            path=ResourcePath("/src/nested.ics"),
+            etag="seed-nest-etag",
+            ics_data=bad_ics.decode("utf-8"),
+            uid="cm-nested@example.com",
+        )
+    )
+    app = create_app(store, default_user="user")
+    try:
+        async with CalDavWireBridge(app=app) as wire_bridge:
+            before_dst = await _snapshot_collection_state(wire_bridge, "/dst/")
+            before_tok = await _get_sync_token(wire_bridge, "/dst/")
+            resp = await wire_bridge.request(
+                method, "/src/nested.ics", headers={"Destination": "/dst/nested.ics"}
+            )
+            after_dst = await _snapshot_collection_state(wire_bridge, "/dst/")
+            after_tok = await _get_sync_token(wire_bridge, "/dst/")
+            assert (
+                evaluate_raw(
+                    "precond_caldav_domain_rejection_preserves_collection",
+                    policy=spec_policy,
+                    before={"resources": before_dst, "sync_token": before_tok},
+                    operation={
+                        "expected_error_tag": "{urn:ietf:params:xml:ns:caldav}valid-calendar-object-resource"
+                    },
+                    response={"status": resp.status, "body": resp.body},
+                    after={"resources": after_dst, "sync_token": after_tok},
+                )
+                == []
+            )
+            src_probe = await wire_bridge.request("GET", "/src/nested.ics")
+            assert src_probe.status == 200
+            assert src_probe.body == bad_ics
+            assert src_probe.header("ETag") == '"seed-nest-etag"'
     finally:
         await store.close()

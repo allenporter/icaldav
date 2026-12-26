@@ -18,7 +18,7 @@ from icaldav.engine.filter import CompFilter, TimeRange
 from icaldav.engine.validation import extract_calendar_uid
 from icaldav.store.types import CollectionKind, PrincipalInfo
 from icaldav.webdav.engine.acl import AccessControlEntry
-from icaldav.webdav.engine.models import SpecialPropertyValue
+from icaldav.webdav.engine.models import PropfindMode, SpecialPropertyValue
 from icaldav.webdav.protocol import unquote_etag
 from icaldav.webdav.store.types import LockRecord, PropertyTag, ResourcePath
 
@@ -181,6 +181,7 @@ class CalendarQuery:
 
     comp_filter: CompFilter
     props: list[PropertyTag] = field(default_factory=list)
+    prop_mode: PropfindMode = PropfindMode.PROP
     timezone: str | None = None
     """Optional raw iCalendar payload from `<CALDAV:timezone>` (RFC 4791 §9.8)."""
     calendar_data_spec: CalendarDataSpec | None = None
@@ -197,6 +198,7 @@ class CalendarMultigetQuery:
 
     hrefs: list[str]
     props: list[PropertyTag] = field(default_factory=list)
+    prop_mode: PropfindMode = PropfindMode.PROP
     calendar_data_spec: CalendarDataSpec | None = None
     """Optional partial-retrieval directives from `<CALDAV:calendar-data>` (RFC 4791 §9.6)."""
 

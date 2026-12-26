@@ -2422,14 +2422,30 @@ async def test_i_query_009_requested_live_dead_and_missing_props(
         headers={"Content-Type": "application/xml"},
         body=(
             b'<?xml version="1.0" encoding="utf-8"?>'
-            b'<D:propertyupdate xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav" '
-            b'xmlns:X="urn:example">'
-            b"<D:set><D:prop><X:color>blue</X:color>"
-            b"<C:calendar-data>SHADOWED</C:calendar-data></D:prop></D:set>"
+            b'<D:propertyupdate xmlns:D="DAV:" xmlns:X="urn:example">'
+            b"<D:set><D:prop><X:color>blue</X:color></D:prop></D:set>"
             b"</D:propertyupdate>"
         ),
     )
     assert patch.status == 207
+    # RFC 4791 §9.6: CALDAV:calendar-data is not a WebDAV property and cannot be set via PROPPATCH.
+    bad_shadow = await bridge.request(
+        "PROPPATCH",
+        "/work/ev.ics",
+        headers={"Content-Type": "application/xml"},
+        body=(
+            b'<?xml version="1.0" encoding="utf-8"?>'
+            b'<D:propertyupdate xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">'
+            b"<D:set><D:prop><C:calendar-data>SHADOWED</C:calendar-data></D:prop></D:set>"
+            b"</D:propertyupdate>"
+        ),
+    )
+    assert bad_shadow.status == 207
+    shadow_ms = parse_multistatus_verbatim(bad_shadow.body)
+    assert any(
+        parse_http_status_code(ps.status) == 403
+        for ps in shadow_ms.entries[0].propstats
+    )
 
     mixed_rep = await bridge.request(
         "REPORT",
@@ -5540,3 +5556,357 @@ async def test_i_query_013_instance_count_limit_returns_postcondition(
         )
         == []
     )
+
+
+@pytest.mark.spec_invariant("I-QUERY-017")
+@pytest.mark.parametrize("selector", ["<D:allprop/>", "<D:propname/>"])
+async def test_i_query_017_allprop_and_propname_query_and_multiget(
+    bridge: CalDavWireBridge,
+    selector: str,
+    spec_policy: PolicyConfig,
+) -> None:
+    """I-QUERY-017: calendar-query and calendar-multiget support DAV:allprop and DAV:propname."""
+    assert (await bridge.request("MKCALENDAR", "/sel/")).status == 201
+    assert (
+        await bridge.request(
+            "PUT", "/sel/a.ics", headers=ICS_HEADERS, body=_make_ics("sel-1", "A")
+        )
+    ).status == 201
+
+    is_propname = selector == "<D:propname/>"
+    forbidden = (
+        []
+        if is_propname
+        else [
+            "{DAV:}acl",
+            "{DAV:}current-user-privilege-set",
+            "{urn:ietf:params:xml:ns:caldav}supported-collation-set",
+        ]
+    )
+    cq = await bridge.request(
+        "REPORT",
+        "/sel/",
+        headers={"Depth": "1", **XML_HEADERS},
+        body=(
+            '<?xml version="1.0" encoding="utf-8"?>'
+            '<C:calendar-query xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">'
+            f'{selector}<C:filter><C:comp-filter name="VCALENDAR"/></C:filter>'
+            "</C:calendar-query>"
+        ).encode(),
+    )
+    cq_ms = parse_multistatus_verbatim(cq.body)
+    assert (
+        evaluate_raw(
+            "query_report_prop_selectors_and_hrefs",
+            policy=spec_policy,
+            operation={
+                "kind": "allprop_or_propname",
+                "expect_empty_values": is_propname,
+                "expected_found_hrefs": ["/sel/a.ics"],
+                "expected_missing_hrefs": [],
+                "forbidden_tags": forbidden,
+            },
+            response={
+                "status": cq.status,
+                "entries": [_multiget_ok_entry_dict(e) for e in cq_ms.entries],
+            },
+        )
+        == []
+    )
+
+    # Depth:0 on collection returns empty 207 for calendar-query, ignored by calendar-multiget.
+    cq0 = await bridge.request(
+        "REPORT",
+        "/sel/",
+        headers={"Depth": "0", **XML_HEADERS},
+        body=(
+            '<?xml version="1.0" encoding="utf-8"?>'
+            '<C:calendar-query xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">'
+            f'{selector}<C:filter><C:comp-filter name="VCALENDAR"/></C:filter>'
+            "</C:calendar-query>"
+        ).encode(),
+    )
+    assert cq0.status == 207 and not parse_multistatus_verbatim(cq0.body).entries
+
+    mg = await bridge.request(
+        "REPORT",
+        "/sel/",
+        headers={"Depth": "0", **XML_HEADERS},
+        body=(
+            '<?xml version="1.0" encoding="utf-8"?>'
+            '<C:calendar-multiget xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">'
+            f"{selector}<D:href>/sel/a.ics</D:href><D:href>/sel/miss.ics</D:href>"
+            "</C:calendar-multiget>"
+        ).encode(),
+    )
+    mg_ms = parse_multistatus_verbatim(mg.body)
+    assert (
+        evaluate_raw(
+            "query_report_prop_selectors_and_hrefs",
+            policy=spec_policy,
+            operation={
+                "kind": "allprop_or_propname",
+                "expect_empty_values": is_propname,
+                "expected_found_hrefs": ["/sel/a.ics"],
+                "expected_missing_hrefs": ["/sel/miss.ics"],
+                "forbidden_tags": forbidden,
+            },
+            response={
+                "status": mg.status,
+                "entries": [_multiget_ok_entry_dict(e) for e in mg_ms.entries],
+            },
+        )
+        == []
+    )
+
+    leaf_mg = await bridge.request(
+        "REPORT",
+        "/sel/a.ics",
+        headers=XML_HEADERS,
+        body=(
+            '<?xml version="1.0" encoding="utf-8"?>'
+            '<C:calendar-multiget xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">'
+            f"{selector}<D:href>/sel/a.ics</D:href>"
+            "</C:calendar-multiget>"
+        ).encode(),
+    )
+    leaf_ms = parse_multistatus_verbatim(leaf_mg.body)
+    assert (
+        evaluate_raw(
+            "query_report_prop_selectors_and_hrefs",
+            policy=spec_policy,
+            operation={
+                "kind": "allprop_or_propname",
+                "expect_empty_values": is_propname,
+                "expected_found_hrefs": ["/sel/a.ics"],
+                "expected_missing_hrefs": [],
+                "forbidden_tags": forbidden,
+            },
+            response={
+                "status": leaf_mg.status,
+                "entries": [_multiget_ok_entry_dict(e) for e in leaf_ms.entries],
+            },
+        )
+        == []
+    )
+
+
+@pytest.mark.spec_invariant("I-QUERY-017")
+async def test_i_query_017_propname_omits_restricted_props_for_read_only_user(
+    multi_user_bridge: CalDavWireBridge,
+    spec_policy: PolicyConfig,
+) -> None:
+    """I-QUERY-017: DAV:propname omits DAV:acl for a non-owner granted only DAV:read."""
+    alice = user_headers("alice")
+    bob = user_headers("bob")
+    assert (
+        await multi_user_bridge.request("MKCALENDAR", "/priv/", headers=alice)
+    ).status == 201
+    assert (
+        await multi_user_bridge.request(
+            "PUT",
+            "/priv/a.ics",
+            headers={**ICS_HEADERS, **alice},
+            body=_make_ics("acl-sel-1", "A"),
+        )
+    ).status == 201
+    acl_body = (
+        b'<D:acl xmlns:D="DAV:"><D:ace>'
+        b"<D:principal><D:href>/principals/bob/</D:href></D:principal>"
+        b"<D:grant><D:privilege><D:read/></D:privilege></D:grant>"
+        b"</D:ace></D:acl>"
+    )
+    for target in ("/priv/", "/priv/a.ics"):
+        grant = await multi_user_bridge.request(
+            "ACL", target, headers={**XML_HEADERS, **alice}, body=acl_body
+        )
+        assert grant.status == 200
+
+    rep = await multi_user_bridge.request(
+        "REPORT",
+        "/priv/",
+        headers={"Depth": "1", **XML_HEADERS, **bob},
+        body=(
+            b'<C:calendar-query xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">'
+            b'<D:propname/><C:filter><C:comp-filter name="VCALENDAR"/></C:filter>'
+            b"</C:calendar-query>"
+        ),
+    )
+    ms = parse_multistatus_verbatim(rep.body)
+    assert (
+        evaluate_raw(
+            "query_report_prop_selectors_and_hrefs",
+            policy=spec_policy,
+            operation={
+                "kind": "allprop_or_propname",
+                "expect_empty_values": True,
+                "expected_found_hrefs": ["/priv/a.ics"],
+                "expected_missing_hrefs": [],
+                "forbidden_tags": ["{DAV:}acl", "{DAV:}current-user-privilege-set"],
+            },
+            response={
+                "status": rep.status,
+                "entries": [_multiget_ok_entry_dict(e) for e in ms.entries],
+            },
+        )
+        == []
+    )
+
+
+@pytest.mark.spec_invariant("I-QUERY-017")
+@pytest.mark.parametrize(
+    "body",
+    [
+        b'<C:calendar-query xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">'
+        b'<D:allprop/><D:prop><D:getetag/></D:prop><C:filter><C:comp-filter name="VCALENDAR"/></C:filter>'
+        b"</C:calendar-query>",
+        b'<C:calendar-query xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">'
+        b'<D:allprop/><D:include><D:owner/></D:include><C:filter><C:comp-filter name="VCALENDAR"/></C:filter>'
+        b"</C:calendar-query>",
+        b'<C:calendar-multiget xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">'
+        b"<D:allprop/><D:prop><D:getetag/></D:prop><D:href>/selbad/a.ics</D:href>"
+        b"</C:calendar-multiget>",
+        b'<C:calendar-multiget xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">'
+        b"<D:prop><D:getetag/></D:prop>"
+        b"</C:calendar-multiget>",
+        b'<C:calendar-multiget xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">'
+        b"<D:prop><D:getetag/></D:prop><D:href>   </D:href>"
+        b"</C:calendar-multiget>",
+        b'<C:calendar-multiget xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">'
+        b"<D:prop><D:getetag/></D:prop><D:href>/selbad/a.ics</D:href><D:href>   </D:href>"
+        b"</C:calendar-multiget>",
+    ],
+    ids=[
+        "query-mixed",
+        "query-include",
+        "multiget-mixed",
+        "multiget-empty-hrefs",
+        "multiget-whitespace-href",
+        "multiget-valid-plus-whitespace-href",
+    ],
+)
+async def test_i_query_017_invalid_selectors_and_empty_hrefs_rejected(
+    bridge: CalDavWireBridge,
+    body: bytes,
+    spec_policy: PolicyConfig,
+) -> None:
+    """I-QUERY-017: invalid selectors, DAV:include, and empty multiget href lists return 400."""
+    assert (await bridge.request("MKCALENDAR", "/selbad/")).status == 201
+    resp = await bridge.request(
+        "REPORT", "/selbad/", headers={"Depth": "1", **XML_HEADERS}, body=body
+    )
+    assert (
+        evaluate_raw(
+            "query_report_prop_selectors_and_hrefs",
+            policy=spec_policy,
+            operation={"kind": "invalid_selector_or_empty_hrefs"},
+            response={"status": resp.status, "entries": []},
+        )
+        == []
+    )
+
+
+@pytest.mark.spec_invariant("I-QUERY-018")
+@pytest.mark.parametrize(
+    ("attrs", "supported"),
+    [
+        ('content-type="text/calendar" version="2.0"', True),
+        ('content-type="text/calendar; charset=utf-8"', True),
+        ('content-type="text/calendar; charset=us-ascii"', True),
+        ('content-type="text/plain"', False),
+        ('content-type="text/calendar; charset=latin-1"', False),
+        ('content-type=""', False),
+        ('version="1.0"', False),
+        ('version="3.0"', False),
+        ('version=""', False),
+    ],
+    ids=[
+        "valid-both",
+        "valid-utf8-charset",
+        "valid-us-ascii-charset",
+        "text-plain",
+        "bad-charset",
+        "empty-content-type",
+        "version-1-0",
+        "version-3-0",
+        "empty-version",
+    ],
+)
+async def test_i_query_018_calendar_data_attrs_precondition(
+    bridge: CalDavWireBridge,
+    attrs: str,
+    supported: bool,
+    spec_policy: PolicyConfig,
+) -> None:
+    """I-QUERY-018: calendar-query, calendar-multiget, and sync-collection validate calendar-data attrs."""
+    assert (await bridge.request("MKCALENDAR", "/cdattr/")).status == 201
+    assert (
+        await bridge.request(
+            "PUT", "/cdattr/a.ics", headers=ICS_HEADERS, body=_make_ics("cd-1", "A")
+        )
+    ).status == 201
+    query_body = (
+        '<C:calendar-query xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">'
+        f"<D:prop><C:calendar-data {attrs}/></D:prop>"
+        '<C:filter><C:comp-filter name="VCALENDAR"/></C:filter>'
+        "</C:calendar-query>"
+    ).encode()
+    requests = (
+        ("/cdattr/", "0", query_body),
+        ("/cdattr/", "1", query_body),
+        (
+            "/cdattr/",
+            "1",
+            (
+                '<C:calendar-multiget xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">'
+                f"<D:prop><C:calendar-data {attrs}/></D:prop>"
+                "<D:href>/cdattr/a.ics</D:href>"
+                "</C:calendar-multiget>"
+            ).encode(),
+        ),
+        (
+            "/cdattr/a.ics",
+            "0",
+            (
+                '<C:calendar-multiget xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">'
+                f"<D:prop><C:calendar-data {attrs}/></D:prop>"
+                "<D:href>/cdattr/a.ics</D:href>"
+                "</C:calendar-multiget>"
+            ).encode(),
+        ),
+        (
+            "/cdattr/",
+            "0",
+            (
+                '<D:sync-collection xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">'
+                "<D:sync-token/><D:sync-level>1</D:sync-level>"
+                f"<D:prop><C:calendar-data {attrs}/></D:prop>"
+                "</D:sync-collection>"
+            ).encode(),
+        ),
+    )
+    kind = "supported_attrs" if supported else "unsupported_attrs"
+    for target, depth, body in requests:
+        resp = await bridge.request(
+            "REPORT", target, headers={"Depth": depth, **XML_HEADERS}, body=body
+        )
+        assert (
+            evaluate_raw(
+                "query_supported_calendar_data_attrs",
+                policy=spec_policy,
+                operation={"kind": kind},
+                response={
+                    "status": resp.status,
+                    "error_tag": extract_dav_error_tag(resp.body),
+                },
+            )
+            == []
+        )
+    if not supported:
+        miss = await bridge.request(
+            "REPORT",
+            "/missing/",
+            headers={"Depth": "1", **XML_HEADERS},
+            body=query_body,
+        )
+        assert miss.status == 404
