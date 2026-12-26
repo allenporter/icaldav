@@ -19,6 +19,7 @@ from icaldav.webdav.engine.models import (
     WebDavMultiStatus,
     WebDavResourceStatus,
 )
+from icaldav.webdav.engine.paths import strip_base_path
 from icaldav.webdav.engine.property_specs import PropertySpec
 from icaldav.webdav.protocol import DAV, DavPrivilege, DavProp, DavReport, qname
 from icaldav.webdav.server import (
@@ -1558,6 +1559,10 @@ async def test_router_base_path_subapp_full_lifecycle(aiohttp_client) -> None:
     assert (
         await client.request("ACL", "/dav/docs/", data=bad_acl, headers=hdrs)
     ).status == 403
+    double_slash_acl = bad_acl.replace(b"/other/", b"/dav//")
+    assert (
+        await client.request("ACL", "/dav/docs/", data=double_slash_acl, headers=hdrs)
+    ).status == 403
     good_acl = bad_acl.replace(b"/other/", b"/dav/")
     assert (
         await client.request("ACL", "/dav/docs/", data=good_acl, headers=hdrs)
@@ -1637,17 +1642,27 @@ async def test_router_base_path_subapp_full_lifecycle(aiohttp_client) -> None:
 
 
 async def test_router_base_path_standalone_and_space_encoding(aiohttp_client) -> None:
-    """Standalone base_path routes bare /dav and /dav/; space-containing base_path percent-encodes hrefs."""
+    """Standalone base_path routes bare /dav and /dav/, rejects cross-prefix paths, and encodes spaces."""
+    assert strip_base_path("/dav", "/dav") == "/"
+    assert strip_base_path("/other", "/dav") is None
+
     store = MemoryWebDavStore()
-    standalone_app = WebDavRouter(store, base_path="/dav").create_app()
+    auth = HttpAuthConfig(
+        basic_verifier=dict_basic_verifier({"alice": "secret"}),
+        exempt_paths=frozenset({"/public.txt"}),
+    )
+    standalone_app = WebDavRouter(store, auth=auth, base_path="/dav").create_app()
     client: TestClient = await aiohttp_client(standalone_app)
+    hdrs = {"Authorization": "Basic YWxpY2U6c2VjcmV0"}
     for url in ("/dav", "/dav/"):
         pf = await client.request(
-            "PROPFIND", url, data=build_propfind_xml(), headers={"Depth": "0"}
+            "PROPFIND", url, data=build_propfind_xml(), headers={**hdrs, "Depth": "0"}
         )
         assert pf.status == 207
         assert parse_multistatus_xml(await pf.read())[0].href == "/dav/"
-        assert (await client.delete(url)).status == 405
+        assert (await client.delete(url, headers=hdrs)).status == 405
+    assert (await client.get("/other/x", headers=hdrs)).status == 404
+    assert (await client.get("/other/public.txt")).status == 401
 
     # Live expand-property keeps canonical /foo distinct from /dav/foo under base_path="/dav".
     gms_tag = PropertyTag(DAV, DavProp.GROUP_MEMBER_SET)

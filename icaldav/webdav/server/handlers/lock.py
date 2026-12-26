@@ -160,8 +160,7 @@ def _resolve_refresh_tag_path(
     if resolved is None:
         return None
     decoded = decode_wire_path_segments(resolved, allow_empty=True)
-    if decoded is None:
-        return None
+    assert decoded is not None
     stripped = strip_base_path_segments(decoded, base_path)
     if stripped is None:
         return None

@@ -74,8 +74,7 @@ def _resolve_tag_paths(
                 ) from err
             raise
         decoded = decode_wire_path_segments(split.path, allow_empty=True)
-        if decoded is None:
-            raise DavHttpError(400, "Bad Request: Invalid Resource-Tag path")
+        assert decoded is not None
         stripped = strip_base_path_segments(decoded, base_path)
         if stripped is None:
             raise DavHttpError(400, "Bad Request: Cross-prefix Resource-Tag rejected")
