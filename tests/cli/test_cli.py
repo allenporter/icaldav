@@ -319,10 +319,13 @@ async def test_cli_auth_missing_action(capsys: pytest.CaptureFixture[str]) -> No
     ],
 )
 async def test_cli_auth_validation_errors(
-    capsys: pytest.CaptureFixture[str], bad_args: list[str]
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], bad_args: list[str]
 ) -> None:
     """Test auth login error handling for missing or conflicting credentials."""
-    assert await main_async(["auth", "login", *bad_args]) == 1
+    with patch.dict(os.environ, {"XDG_CONFIG_HOME": str(tmp_path)}, clear=False):
+        os.environ.pop("ICALDAV_PASSWORD", None)
+        os.environ.pop("ICALDAV_TOKEN", None)
+        assert await main_async(["auth", "login", *bad_args]) == 1
     err = capsys.readouterr().err
     assert "Specify either --username and --password OR --token" in err
 
@@ -1170,3 +1173,206 @@ async def test_cli_auth_oauth_rejects_invalid_scope(
         )
     assert code == 1
     assert "Invalid OAuth scope" in capsys.readouterr().err
+
+
+async def test_cli_auth_login_reads_env_vars_without_argv_secrets(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """auth login accepts ICALDAV_PASSWORD and ICALDAV_TOKEN from env without argv warnings."""
+    config_file = tmp_path / "icaldav" / "auth.json"
+    with patch.dict(
+        os.environ,
+        {"XDG_CONFIG_HOME": str(tmp_path), "ICALDAV_PASSWORD": "env-password"},
+        clear=False,
+    ):
+        os.environ.pop("ICALDAV_TOKEN", None)
+        code = await main_async(
+            ["auth", "login", "--url", "https://basic.example.com", "-u", "alice"]
+        )
+    assert code == 0
+    assert capsys.readouterr().err == ""
+    saved = AuthStore(config_file).get_profile("https://basic.example.com")
+    assert saved is not None
+    assert saved.password == "env-password"
+
+    with patch.dict(
+        os.environ,
+        {"XDG_CONFIG_HOME": str(tmp_path), "ICALDAV_TOKEN": "env-bearer-tok"},
+        clear=False,
+    ):
+        code = await main_async(
+            ["auth", "login", "--url", "https://bearer.example.com"]
+        )
+    assert code == 0
+    assert capsys.readouterr().err == ""
+    saved_tok = AuthStore(config_file).get_profile("https://bearer.example.com")
+    assert saved_tok is not None
+    assert saved_tok.token == "env-bearer-tok"
+
+
+async def test_cli_auth_oauth_requires_client_secret_from_env_or_flag(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """auth oauth fails cleanly when neither --client-secret nor ICALDAV_CLIENT_SECRET is set."""
+    with patch.dict(os.environ, {}, clear=False):
+        os.environ.pop("ICALDAV_CLIENT_SECRET", None)
+        code = await main_async(
+            ["auth", "oauth", "https://caldav.example.com", "--client-id", "cid"]
+        )
+    assert code == 1
+    assert "ICALDAV_CLIENT_SECRET" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("argv", "expected_flag", "expected_env"),
+    [
+        (
+            ["auth", "login", "--url", "https://ex.com", "-u", "alice", "-p", "pw"],
+            "--password",
+            "ICALDAV_PASSWORD",
+        ),
+        (
+            ["auth", "login", "--url", "https://ex.com", "--token", "tok"],
+            "--token",
+            "ICALDAV_TOKEN",
+        ),
+    ],
+)
+async def test_cli_auth_login_warns_on_argv_secrets(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    argv: list[str],
+    expected_flag: str,
+    expected_env: str,
+) -> None:
+    """auth login warns on stderr when --password or --token is passed via argv."""
+    with patch.dict(os.environ, {"XDG_CONFIG_HOME": str(tmp_path)}, clear=False):
+        assert await main_async(argv) == 0
+    err = capsys.readouterr().err
+    assert expected_flag in err
+    assert expected_env in err
+
+
+async def test_cli_auth_login_tty_prompt_and_eof(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """auth login prompts via getpass on a TTY and handles EOFError cleanly."""
+    config_file = tmp_path / "icaldav" / "auth.json"
+    with (
+        patch.dict(os.environ, {"XDG_CONFIG_HOME": str(tmp_path)}, clear=False),
+        patch("icaldav.cli.auth.sys.stdin.isatty", return_value=True),
+        patch("icaldav.cli.auth.getpass.getpass", return_value="tty-pass"),
+    ):
+        os.environ.pop("ICALDAV_PASSWORD", None)
+        os.environ.pop("ICALDAV_TOKEN", None)
+        code = await main_async(
+            ["auth", "login", "--url", "https://tty.example.com", "-u", "alice"]
+        )
+    assert code == 0
+    saved = AuthStore(config_file).get_profile("https://tty.example.com")
+    assert saved is not None
+    assert saved.password == "tty-pass"
+
+    with (
+        patch.dict(os.environ, {"XDG_CONFIG_HOME": str(tmp_path)}, clear=False),
+        patch("icaldav.cli.auth.sys.stdin.isatty", return_value=True),
+        patch("icaldav.cli.auth.getpass.getpass", side_effect=EOFError),
+    ):
+        os.environ.pop("ICALDAV_PASSWORD", None)
+        os.environ.pop("ICALDAV_TOKEN", None)
+        code = await main_async(
+            ["auth", "login", "--url", "https://tty.example.com", "-u", "alice"]
+        )
+    assert code == 1
+    assert "ICALDAV_PASSWORD" in capsys.readouterr().err
+
+
+async def test_cli_auth_oauth_reads_env_secret_without_warning(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """auth oauth accepts ICALDAV_CLIENT_SECRET from env without argv warnings."""
+    config_file = tmp_path / "icaldav" / "auth.json"
+    oauth_cfg = OAuthConfig(
+        client_id="",
+        client_secret="",
+        auth_uri="https://accounts.example.com/auth",
+        token_uri="https://accounts.example.com/token",
+        scopes=["https://example.com/caldav"],
+    )
+    token = OAuthToken(
+        access_token="access-env", refresh_token="refresh-env", expires_at=9999999999.0
+    )
+    with (
+        patch.dict(
+            os.environ,
+            {
+                "XDG_CONFIG_HOME": str(tmp_path),
+                "ICALDAV_CLIENT_SECRET": "env-client-secret",
+            },
+            clear=False,
+        ),
+        patch(
+            "icaldav.cli.auth.probe_auth",
+            new=AsyncMock(
+                return_value=[
+                    AuthMethod(scheme=AuthScheme.OAUTH, oauth_config=oauth_cfg)
+                ]
+            ),
+        ),
+        patch("icaldav.cli.auth.webbrowser.open"),
+        patch(
+            "icaldav.cli.auth.fetch_code_from_callback",
+            new=AsyncMock(return_value="auth-code"),
+        ),
+        patch("icaldav.cli.auth.exchange_code", new=AsyncMock(return_value=token)),
+    ):
+        code = await main_async(
+            ["auth", "oauth", "https://caldav.example.com", "--client-id", "cid"]
+        )
+    assert code == 0
+    assert capsys.readouterr().err == ""
+    saved = AuthStore(config_file).get_profile("https://caldav.example.com")
+    assert saved is not None
+    assert saved.client_secret == "env-client-secret"
+
+
+async def test_cli_auth_oauth_warns_on_argv_client_secret(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """auth oauth warns on stderr when --client-secret is passed via argv."""
+    with patch(
+        "icaldav.cli.auth.probe_auth",
+        new=AsyncMock(return_value=[AuthMethod(scheme=AuthScheme.BASIC)]),
+    ):
+        code = await main_async(
+            [
+                "auth",
+                "oauth",
+                "https://caldav.example.com",
+                "--client-id",
+                "cid",
+                "--client-secret",
+                "argv-secret",
+            ]
+        )
+    assert code == 1
+    err = capsys.readouterr().err
+    assert "--client-secret" in err
+    assert "ICALDAV_CLIENT_SECRET" in err
+
+
+async def test_cli_auth_oauth_tty_eof_returns_one(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """auth oauth handles EOFError from interactive getpass prompt cleanly."""
+    with (
+        patch.dict(os.environ, {}, clear=False),
+        patch("icaldav.cli.auth.sys.stdin.isatty", return_value=True),
+        patch("icaldav.cli.auth.getpass.getpass", side_effect=EOFError),
+    ):
+        os.environ.pop("ICALDAV_CLIENT_SECRET", None)
+        code = await main_async(
+            ["auth", "oauth", "https://caldav.example.com", "--client-id", "cid"]
+        )
+    assert code == 1
+    assert "ICALDAV_CLIENT_SECRET" in capsys.readouterr().err

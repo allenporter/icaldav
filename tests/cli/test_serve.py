@@ -13,6 +13,7 @@ import pytest
 from aiohttp import web
 
 from icaldav.cli import build_parser, main, main_async
+from icaldav.cli.serve import _prepare_serve
 from icaldav.server.router import create_app
 from icaldav.store.sqlite import SQLiteStore
 from icaldav.store.sqlite_principal import SQLitePrincipalStore
@@ -511,3 +512,38 @@ def test_serve_sqlite_sync_unopenable_db_returns_one(
     )
     assert code == 1
     assert "Error starting server" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("host", ["0.0.0.0", "192.0.2.10", "::"])
+def test_serve_warns_on_unauthenticated_non_loopback_host(
+    capsys: pytest.CaptureFixture[str], host: str
+) -> None:
+    """_prepare_serve warns on stderr when running unauthenticated dev mode on non-loopback."""
+    parser = build_parser()
+    cfg = _prepare_serve(parser.parse_args(["serve", "--host", host]))
+    assert cfg is not None
+    assert "non-loopback" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("host", ["127.0.0.1", "localhost", "::1", "[::1]"])
+def test_serve_loopback_hosts_do_not_warn(
+    capsys: pytest.CaptureFixture[str], host: str
+) -> None:
+    """_prepare_serve does not warn for loopback hosts in unauthenticated dev mode."""
+    parser = build_parser()
+    cfg = _prepare_serve(parser.parse_args(["serve", "--host", host]))
+    assert cfg is not None
+    assert "non-loopback" not in capsys.readouterr().err
+
+
+def test_serve_authenticated_non_loopback_does_not_warn(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """_prepare_serve does not emit the unauthenticated non-loopback warning when auth is set."""
+    parser = build_parser()
+    with patch.dict(os.environ, {"ICALDAV_PASSWORD": "secret"}, clear=False):
+        cfg = _prepare_serve(
+            parser.parse_args(["serve", "--host", "0.0.0.0", "--user", "alice"])
+        )
+    assert cfg is not None
+    assert capsys.readouterr().err == ""

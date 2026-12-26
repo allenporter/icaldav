@@ -1,6 +1,8 @@
 """Authentication subcommands for the `icaldav` CLI."""
 
 import argparse
+import getpass
+import os
 import sys
 import urllib.parse
 import webbrowser
@@ -24,13 +26,23 @@ _GOOGLE_CALENDAR_SCOPE = "https://www.googleapis.com/auth/calendar"
 _GOOGLE_TOKEN_HOSTS = frozenset(
     {"oauth2.googleapis.com", "www.googleapis.com", "accounts.google.com"}
 )
+_PASSWORD_ENV_VAR = "ICALDAV_PASSWORD"
+_TOKEN_ENV_VAR = "ICALDAV_TOKEN"
+_CLIENT_SECRET_ENV_VAR = "ICALDAV_CLIENT_SECRET"
 
 
 def add_auth_flags(parser: argparse.ArgumentParser) -> None:
     """Add shared HTTP Basic and Bearer credential flags to a subparser."""
     parser.add_argument("-u", "--username", help="HTTP Basic Auth username")
-    parser.add_argument("-p", "--password", help="HTTP Basic Auth password")
-    parser.add_argument("--token", help="OAuth 2.0 Bearer token")
+    parser.add_argument(
+        "-p",
+        "--password",
+        help=f"HTTP Basic Auth password (prefer {_PASSWORD_ENV_VAR} env var)",
+    )
+    parser.add_argument(
+        "--token",
+        help=f"OAuth 2.0 Bearer token (prefer {_TOKEN_ENV_VAR} env var)",
+    )
 
 
 def configure_auth_parser(auth_parser: argparse.ArgumentParser) -> None:
@@ -60,7 +72,9 @@ def configure_auth_parser(auth_parser: argparse.ArgumentParser) -> None:
     oauth_parser.add_argument("url", help="CalDAV server URL to authenticate against")
     oauth_parser.add_argument("--client-id", required=True, help="OAuth 2.0 client ID")
     oauth_parser.add_argument(
-        "--client-secret", required=True, help="OAuth 2.0 client secret"
+        "--client-secret",
+        default=None,
+        help=f"OAuth 2.0 client secret (prefer {_CLIENT_SECRET_ENV_VAR} env var)",
     )
     oauth_parser.add_argument(
         "--port", type=int, default=8088, help="Local callback port (default: 8088)"
@@ -74,30 +88,71 @@ def configure_auth_parser(auth_parser: argparse.ArgumentParser) -> None:
     )
 
 
-def _has_valid_login_credentials(args: argparse.Namespace) -> bool:
+def _warn_argv_secret(flag: str, env_var: str) -> None:
+    """Warn on stderr when a secret is passed directly via CLI argv."""
+    print(
+        f"Warning: Passing {flag} exposes secrets in process listings; "
+        f"prefer {env_var}.",
+        file=sys.stderr,
+    )
+
+
+def _prompt_secret(prompt: str) -> str | None:
+    """Prompt for a secret on an interactive TTY, returning None on non-TTY or EOF."""
+    if not sys.stdin.isatty():
+        return None
+    try:
+        return getpass.getpass(prompt) or None
+    except EOFError:
+        return None
+
+
+def _resolve_login_credentials(
+    args: argparse.Namespace,
+) -> tuple[str | None, str | None, str | None]:
+    """Resolve Basic or Bearer login credentials from flags, env vars, or TTY prompt."""
+    username: str | None = args.username
+    password: str | None = args.password
+    token: str | None = args.token
+    if password is not None:
+        _warn_argv_secret("--password", _PASSWORD_ENV_VAR)
+    if token is not None:
+        _warn_argv_secret("--token", _TOKEN_ENV_VAR)
+    if username is None and password is None and token is None:
+        token = os.environ.get(_TOKEN_ENV_VAR) or None
+    if username and password is None and token is None:
+        password = os.environ.get(_PASSWORD_ENV_VAR) or _prompt_secret("Password: ")
+    return username, password, token
+
+
+def _has_valid_login_credentials(
+    username: str | None, password: str | None, token: str | None
+) -> bool:
     """Validate that login received either a non-empty token or non-empty Basic fields."""
-    has_basic = args.username is not None or args.password is not None
-    if args.token is not None:
-        if has_basic or not args.token.strip():
+    has_basic = username is not None or password is not None
+    if token is not None:
+        if has_basic or not token.strip():
             return False
         return True
     # Match auth_from_profile(), which requires non-empty username and password.
-    return bool(args.username and args.password)
+    return bool(username and password)
 
 
 async def _auth_login(args: argparse.Namespace) -> int:
     """Save Basic or Bearer credentials to the local auth store."""
-    if not _has_valid_login_credentials(args):
+    username, password, token = _resolve_login_credentials(args)
+    if not _has_valid_login_credentials(username, password, token):
         print(
-            "Error: Specify either --username and --password OR --token.",
+            "Error: Specify either --username and --password OR --token "
+            f"(or set {_PASSWORD_ENV_VAR} / {_TOKEN_ENV_VAR}).",
             file=sys.stderr,
         )
         return 1
     profile = AuthProfile(
         server_url=args.url,
-        username=args.username,
-        password=args.password,
-        token=args.token,
+        username=username,
+        password=password,
+        token=token,
     )
     saved = AuthStore().save_profile(profile)
     print(
@@ -186,7 +241,9 @@ def _resolve_oauth_scopes(
     return []
 
 
-async def _discover_oauth_config(args: argparse.Namespace) -> OAuthConfig | None:
+async def _discover_oauth_config(
+    args: argparse.Namespace, client_secret: str
+) -> OAuthConfig | None:
     """Probe the target server and construct an `OAuthConfig` from discovered endpoints."""
     print(f"Probing {args.url} for OAuth endpoints...")
     try:
@@ -213,7 +270,7 @@ async def _discover_oauth_config(args: argparse.Namespace) -> OAuthConfig | None
         )
         return OAuthConfig(
             client_id=args.client_id,
-            client_secret=args.client_secret,
+            client_secret=client_secret,
             auth_uri=oauth_method.oauth_config.auth_uri,
             token_uri=oauth_method.oauth_config.token_uri,
             redirect_uri=f"http://localhost:{args.port}",
@@ -224,9 +281,28 @@ async def _discover_oauth_config(args: argparse.Namespace) -> OAuthConfig | None
         return None
 
 
+def _resolve_oauth_client_secret(args: argparse.Namespace) -> str | None:
+    """Resolve OAuth client secret from flag, ICALDAV_CLIENT_SECRET env var, or TTY prompt."""
+    secret: str | None = args.client_secret
+    if secret is not None:
+        _warn_argv_secret("--client-secret", _CLIENT_SECRET_ENV_VAR)
+        return secret or None
+    return os.environ.get(_CLIENT_SECRET_ENV_VAR) or _prompt_secret(
+        "OAuth client secret: "
+    )
+
+
 async def _auth_oauth(args: argparse.Namespace) -> int:
     """Run the OAuth 2.0 browser PKCE flow and persist the resulting token."""
-    config = await _discover_oauth_config(args)
+    client_secret = _resolve_oauth_client_secret(args)
+    if not client_secret:
+        print(
+            f"Error: OAuth requires a client secret via {_CLIENT_SECRET_ENV_VAR} "
+            "or --client-secret.",
+            file=sys.stderr,
+        )
+        return 1
+    config = await _discover_oauth_config(args, client_secret)
     if config is None:
         return 1
 
@@ -257,7 +333,7 @@ async def _auth_oauth(args: argparse.Namespace) -> int:
         server_url=args.url,
         token=token.access_token,
         client_id=args.client_id,
-        client_secret=args.client_secret,
+        client_secret=client_secret,
         refresh_token=token.refresh_token,
         token_uri=config.token_uri,
         token_expires_at=token.expires_at,
