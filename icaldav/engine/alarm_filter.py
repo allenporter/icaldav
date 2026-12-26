@@ -161,7 +161,7 @@ def _recurring_alarm_overlaps[ItemT: (Event, Todo)](
         search_start, search_end = pad_time_window(
             search_start, search_end, DURATION_WINDOW_PAD
         )
-    scoped = with_override_exdates(item, parent_items, default_tz)
+    scoped = with_override_exdates(item, parent_items)
     check_pre_window_recurrence(
         [scoped], search_start, default_tz, max_steps=MAX_ALARM_INSTANCES
     )

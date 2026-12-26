@@ -225,22 +225,26 @@ def extract_component_durations(
 def _normalize_exdate_for_master(
     master_dtstart: date | datetime | None,
     rid_val: date | datetime,
-    default_tz: tzinfo,
-) -> date | datetime | None:
-    """Normalize `rid_val` to match `master_dtstart`'s date/datetime and tzinfo kind, or None."""
+) -> tuple[date | datetime, ...]:
+    """Normalize `rid_val` to `master_dtstart`'s kind/tzinfo matching `ical.FilteredRecurrenceIterable`."""
     if master_dtstart is None or type(master_dtstart) is not type(rid_val):
-        return None
+        return ()
     if isinstance(master_dtstart, datetime) and isinstance(rid_val, datetime):
-        if master_dtstart.tzinfo is not None:
-            aware_rid = (
-                rid_val.replace(tzinfo=default_tz)
-                if rid_val.tzinfo is None
-                else rid_val
+        if master_dtstart.tzinfo is None:
+            # Floating series: ical matches RECURRENCE-ID by written wall time (not default_tz).
+            return (rid_val.replace(tzinfo=None),)
+        if rid_val.tzinfo is None:
+            # Aware series + floating override: ical interprets the floating wall time in the series zone.
+            first = rid_val.replace(tzinfo=master_dtstart.tzinfo, fold=0)
+            second = rid_val.replace(tzinfo=master_dtstart.tzinfo, fold=1)
+            return (
+                (first,) if first.utcoffset() == second.utcoffset() else (first, second)
             )
-            return aware_rid.astimezone(master_dtstart.tzinfo)
-        if rid_val.tzinfo is not None:
-            return rid_val.astimezone(default_tz).replace(tzinfo=None)
-    return rid_val
+        try:
+            return (rid_val.astimezone(master_dtstart.tzinfo),)
+        except OverflowError:
+            return ()
+    return (rid_val,)
 
 
 # CalDAV single-candidate filter/alarm scoping (and mixed-duration splitting until
@@ -248,9 +252,8 @@ def _normalize_exdate_for_master(
 def with_override_exdates[ItemT: (Event, Todo, Journal)](
     master: ItemT,
     items: Sequence[ItemT],
-    default_tz: tzinfo,
 ) -> ItemT:
-    """Return `master` with sibling RECURRENCE-ID anchor slots excluded via normalized EXDATEs."""
+    """Return `master` with sibling RECURRENCE-ID anchor slots excluded via EXDATE matching `ical`."""
     if master.recurrence_id is not None or not master.uid:
         return master
     extra_exdates: list[date | datetime] = []
@@ -263,9 +266,7 @@ def with_override_exdates[ItemT: (Event, Todo, Journal)](
             rid_val = RecurrenceId.to_value(sib.recurrence_id)
         except ValueError:
             continue
-        normalized = _normalize_exdate_for_master(master.dtstart, rid_val, default_tz)
-        if normalized is not None:
-            extra_exdates.append(normalized)
+        extra_exdates.extend(_normalize_exdate_for_master(master.dtstart, rid_val))
     if not extra_exdates:
         return master
     return master.model_copy(update={"exdate": [*master.exdate, *extra_exdates]})
@@ -475,7 +476,7 @@ def _vevent_group_overlaps(
         return vevent_list_overlaps(events, start_dt, end_dt, default_tz, unique_dur)
     return any(
         vevent_list_overlaps(
-            [with_override_exdates(ev, events, default_tz)]
+            [with_override_exdates(ev, events)]
             if ev.rrule is not None or ev.rdate
             else [ev],
             start_dt,

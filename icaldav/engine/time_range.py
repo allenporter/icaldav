@@ -313,7 +313,7 @@ def _todo_group_overlaps(
             if todo_overlaps(todo, start_dt, end_dt, default_tz, dur):
                 return True
             continue
-        scoped = with_override_exdates(todo, group, default_tz)
+        scoped = with_override_exdates(todo, group)
         if _expand_recurring_todo_overlaps([scoped], start_dt, end_dt, default_tz, dur):
             return True
     return False
@@ -413,7 +413,7 @@ def _event_item_overlaps(
     if event.dtstart is None:
         return False
     scoped = (
-        with_override_exdates(event, events, default_tz)
+        with_override_exdates(event, events)
         if event.rrule is not None or event.rdate
         else event
     )
@@ -432,7 +432,7 @@ def _todo_item_overlaps(
     todo = todos[idx]
     if not _todo_is_recurring(todo):
         return todo_overlaps(todo, start_dt, end_dt, default_tz, raw_duration)
-    scoped = with_override_exdates(todo, todos, default_tz)
+    scoped = with_override_exdates(todo, todos)
     return _expand_recurring_todo_overlaps(
         [scoped], start_dt, end_dt, default_tz, raw_duration
     )
@@ -451,7 +451,7 @@ def _journal_item_overlaps(
         return False
     if journal.rrule is None and not journal.rdate:
         return journal_overlaps(journal, start_dt, end_dt, default_tz)
-    scoped = with_override_exdates(journal, journals, default_tz)
+    scoped = with_override_exdates(journal, journals)
     return any(
         journal_overlaps(j, start_dt, end_dt, default_tz)
         for j in bounded_overlapping([scoped], start_dt, end_dt, default_tz)
