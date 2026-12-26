@@ -137,6 +137,46 @@ curl -u alice:secret -X MKCALENDAR http://127.0.0.1:8080/work/
 
 For multi-user sharing, grant or restrict access on a collection via the WebDAV `ACL` HTTP method (RFC 3744) or `await store.set_acl(path, acl_json)` using serialized ACEs from `icaldav.webdav.engine.acl`.
 
+## Reacting to Mutations (`MutationObserver`)
+
+To react immediately when CalDAV or WebDAV clients write to your server without polling the store, subclass `MutationObserver` from `icaldav.server` (or `icaldav.webdav.server`), override only the hooks you need, and pass instances via `observers=[...]` to `CalDavRouter`, `WebDavRouter`, or `create_app`:
+
+```python
+from icaldav.server import MutationObserver, create_app
+from icaldav.store import MemoryStore
+from icaldav.webdav.store.types import CollectionMeta, CollectionPath, ResourceMeta, ResourcePath
+
+
+class ChangeLogger(MutationObserver):
+    async def on_resource_put(
+        self, path: ResourcePath, meta: ResourceMeta, *, created: bool
+    ) -> None:
+        print("created" if created else "updated", path.canonical, meta.etag)
+
+    async def on_resource_delete(self, path: ResourcePath) -> None:
+        print("deleted", path.canonical)
+
+    async def on_collection_created(
+        self, path: CollectionPath, meta: CollectionMeta
+    ) -> None:
+        print("collection created", path.canonical)
+
+    async def on_collection_deleted(self, path: CollectionPath) -> None:
+        print("collection deleted", path.canonical)
+
+
+app = create_app(MemoryStore(), default_user="user", observers=[ChangeLogger()])
+```
+
+Registration and lifecycle semantics:
+
+- **Fixed at construction**: routers snapshot `observers` into a tuple during `__init__`, so mutating the list afterward has no effect.
+- **Covered operations**: hooks fire for `PUT` (including overwrites with identical bytes), `DELETE`, `MKCOL`, `MKCALENDAR`, `COPY`, `MOVE` (including cross-kind overwrites), and unmapped `LOCK` creation (`WebDavRouter` or custom policies that allow unmapped locks). `PROPPATCH`, `ACL`, mapped `LOCK`, and `UNLOCK` do not fire hooks.
+- **Post-commit and lock-free delivery**: event payloads are snapshotted while holding the write lock and transaction, then awaited inline **per event, in observer registration order** (`obs1(e1), obs2(e1), obs1(e2), obs2(e2)`) **after** the transaction exits and the write lock is released, before the HTTP response is sent. On `MOVE`, source deletion is emitted before destination creation (after any overwritten target deletion). Listeners can read the store or issue follow-up requests without deadlocking; offload slow external I/O to a queue or background task (keeping a strong task reference).
+- **Transaction & sidecar limits**: on unified transactional stores, rolled-back transactions never fire hooks. When external sidecars or non-transactional stores are wired, there is no cross-store two-phase commit, so delivery is guaranteed on HTTP-success paths rather than partial cross-store failures.
+- **Error isolation**: `Exception` subclasses raised by a listener are logged and swallowed so they never corrupt WebDAV HTTP responses or skip other observers or subsequent events in the same batch. `BaseException` (such as `asyncio.CancelledError`) propagates.
+- **Subtree behavior & paths**: `on_collection_deleted(path)` fires once for the removed root rather than once per descendant, so listeners caching by path should evict everything under `path`. `COPY` with `Depth: infinity` and collection `MOVE` emit descendant `on_collection_created` and `on_resource_put` events in parent-before-child order. All paths are canonical (`base_path`-stripped).
+
 ## Running with `icaldav serve`
 
 `icaldav serve` launches `create_app` directly from the shell:

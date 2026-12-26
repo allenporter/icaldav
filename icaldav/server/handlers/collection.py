@@ -31,6 +31,7 @@ from icaldav.webdav.server.locks import (
     enforce_write_locks,
     evaluate_if_header,
 )
+from icaldav.webdav.server.observers import notify_collection_created
 from icaldav.webdav.store.types import CollectionPath, PropertyTag, ResourcePath
 from icaldav.webdav.xml.proppatch import build_proppatch_response_xml
 from icaldav.xml.proppatch import (
@@ -252,11 +253,14 @@ class CollectionHandler:
                                 encode_supported_calendar_component_set(comps)
                             )
 
-                    await self.ctx.store.create_collection(
+                    created_meta = await self.ctx.store.create_collection(
                         coll, kind=CollectionKind.CALENDAR
                     )
                     if set_props:
                         await self.ctx.store.set_properties(coll, set_props, [])
-                    return web.Response(status=201, headers=_NO_CACHE)
+            await notify_collection_created(
+                self.webdav_ctx.observers, coll, created_meta
+            )
+            return web.Response(status=201, headers=_NO_CACHE)
         except DavHttpError as err:
             raise err.with_header(HttpHeader.CACHE_CONTROL, "no-cache") from err

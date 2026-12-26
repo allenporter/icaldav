@@ -39,6 +39,7 @@ def test_import() -> None:
             {
                 "icaldav.server.auth": ("HttpAuthConfig",),
                 "icaldav.server.router": ("CalDavRouter", "create_app"),
+                "icaldav.webdav.server.observers": ("MutationObserver",),
             },
             ("asgi", "auth", "policy"),
             id="server",

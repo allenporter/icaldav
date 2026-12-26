@@ -21,9 +21,7 @@ from icaldav.webdav.server.copymove_ops import (
     cleanup_collection_sidecars,
     collect_descendant_lock_errors,
     collection_copymove_scopes,
-    copy_collection_with_sidecars,
-    delete_resource_for_overwrite,
-    move_collection_with_sidecars,
+    execute_collection_copymove,
 )
 from icaldav.webdav.server.handlers.options import build_allow_methods
 from icaldav.webdav.server.handlers.proppatch import apply_proppatch
@@ -42,6 +40,11 @@ from icaldav.webdav.server.locks import (
     collect_locks_for_paths,
     enforce_write_locks,
     evaluate_if_header,
+)
+from icaldav.webdav.server.observers import (
+    emit_mutations,
+    notify_collection_created,
+    notify_collection_deleted,
 )
 from icaldav.webdav.store.types import (
     CollectionMeta,
@@ -194,10 +197,11 @@ class CollectionHandler:
                         text="Unsupported Media Type: MKCOL body not supported",
                         headers=_NO_STORE,
                     )
-                await self.ctx.store.create_collection(coll)
+                created_meta = await self.ctx.store.create_collection(coll)
                 if self.ctx.external_sync_store is not None:
                     await self.ctx.external_sync_store.init_collection(coll)
-                return web.Response(status=201, headers=_NO_STORE)
+            await notify_collection_created(self.ctx.observers, coll, created_meta)
+            return web.Response(status=201, headers=_NO_STORE)
         except DavHttpError as err:
             raise err.with_header(HttpHeader.CACHE_CONTROL, "no-store") from err
 
@@ -285,7 +289,8 @@ class CollectionHandler:
             if not await self.ctx.store.delete_collection(coll):
                 return web.Response(status=404, text="Collection Not Found")
             await cleanup_collection_sidecars(self.ctx, coll, delete_locks=True)
-            return web.Response(status=204)
+        await notify_collection_deleted(self.ctx.observers, coll)
+        return web.Response(status=204)
 
     async def _check_copymove_dest_privileges(
         self,
@@ -609,19 +614,18 @@ class CollectionHandler:
                     headers=_NO_STORE,
                 )
             # RFC 4918 §9.8.4/§9.9.3: no cross-store 2PC; policy & lock checks finish before delete.
-            if isinstance(dst_meta, ResourceMeta):
-                await delete_resource_for_overwrite(self.ctx, dst_meta.path)
-            overwritten = (
-                await move_collection_with_sidecars(
-                    self.ctx, src_coll, dst_coll, overwrite=overwrite
-                )
-                if is_move
-                else await copy_collection_with_sidecars(
-                    self.ctx, src_coll, dst_coll, depth=depth, overwrite=overwrite
-                )
+            overwritten, events = await execute_collection_copymove(
+                self.ctx,
+                src_coll,
+                dst_coll,
+                dst_meta=dst_meta,
+                depth=depth,
+                overwrite=overwrite,
+                is_move=is_move,
             )
             status = 204 if (overwritten or dst_meta is not None) else 201
-            return web.Response(status=status, headers=_NO_STORE)
+        await emit_mutations(self.ctx.observers, events)
+        return web.Response(status=status, headers=_NO_STORE)
 
     async def handle_copy(self, request: web.Request) -> web.Response:
         """Handle `COPY` (RFC 4918 §9.8.3) for a collection."""

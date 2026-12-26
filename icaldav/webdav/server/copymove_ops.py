@@ -12,6 +12,11 @@ from icaldav.webdav.server.access import (
     filter_hrefs_by_privileges,
 )
 from icaldav.webdav.server.context import WebDavContext
+from icaldav.webdav.server.observers import (
+    MutationBatch,
+    snapshot_collection_copymove_events,
+    snapshot_resource_copymove_events,
+)
 from icaldav.webdav.server.streams import maybe_aclose
 from icaldav.webdav.store.protocols import (
     CollectionCopyMoveStore,
@@ -22,6 +27,7 @@ from icaldav.webdav.store.types import (
     CollectionMeta,
     CollectionPath,
     PropertyTag,
+    ResourceMeta,
     ResourcePath,
 )
 from icaldav.webdav.xml.error import MultiStatusErrorEntry
@@ -306,27 +312,29 @@ async def cleanup_resource_sidecars(
 async def delete_resource_for_overwrite(
     ctx: WebDavContext,
     path: ResourcePath,
-) -> None:
+) -> bool:
     """Delete a resource being replaced by a collection while preserving its direct lock (RFC 4918 §7.6)."""
     if isinstance(ctx.store, OverwriteDeleteStore):
         if not await ctx.store.delete_resource_for_overwrite(path):
-            return
+            return False
     elif not await ctx.store.delete_resource(path):
-        return
+        return False
     await cleanup_resource_sidecars(ctx, path, delete_locks=False)
+    return True
 
 
 async def delete_collection_for_overwrite(
     ctx: WebDavContext,
     path: CollectionPath,
-) -> None:
+) -> bool:
     """Delete a collection being replaced by a resource while preserving its direct lock (RFC 4918 §7.6)."""
     if isinstance(ctx.store, OverwriteDeleteStore):
         if not await ctx.store.delete_collection_for_overwrite(path):
-            return
+            return False
     elif not await ctx.store.delete_collection(path):
-        return
+        return False
     await cleanup_collection_sidecars(ctx, path, delete_locks=False)
+    return True
 
 
 async def collect_descendant_lock_errors(
@@ -548,3 +556,73 @@ async def move_collection_with_sidecars(
         await ctx.store.delete_collection(src)
     await cleanup_collection_sidecars(ctx, src, delete_locks=True)
     return overwritten
+
+
+async def execute_resource_copymove(
+    ctx: WebDavContext,
+    src: ResourcePath,
+    dst: ResourcePath,
+    *,
+    dst_meta: ResourceMeta | CollectionMeta | None,
+    overwrite: bool,
+    is_move: bool,
+) -> tuple[bool, MutationBatch]:
+    """Execute resource COPY/MOVE (including cross-kind overwrite) and snapshot observer events."""
+    deleted_coll: CollectionPath | None = None
+    if isinstance(dst_meta, CollectionMeta) and await delete_collection_for_overwrite(
+        ctx, dst_meta.path
+    ):
+        deleted_coll = dst_meta.path
+    overwritten = (
+        await move_resource_with_sidecars(ctx, src, dst, overwrite=overwrite)
+        if is_move
+        else await copy_resource_with_sidecars(ctx, src, dst, overwrite=overwrite)
+    )
+    if not ctx.observers:
+        return overwritten, ()
+    events = await snapshot_resource_copymove_events(
+        ctx.store,
+        src,
+        dst,
+        deleted_collection=deleted_coll,
+        overwritten=overwritten,
+        is_move=is_move,
+    )
+    return overwritten, events
+
+
+async def execute_collection_copymove(
+    ctx: WebDavContext,
+    src: CollectionPath,
+    dst: CollectionPath,
+    *,
+    dst_meta: CollectionMeta | ResourceMeta | None,
+    depth: Depth,
+    overwrite: bool,
+    is_move: bool,
+) -> tuple[bool, MutationBatch]:
+    """Execute collection COPY/MOVE (including cross-kind overwrite) and snapshot observer events."""
+    deleted_res: ResourcePath | None = None
+    if isinstance(dst_meta, ResourceMeta) and await delete_resource_for_overwrite(
+        ctx, dst_meta.path
+    ):
+        deleted_res = dst_meta.path
+    overwritten = (
+        await move_collection_with_sidecars(ctx, src, dst, overwrite=overwrite)
+        if is_move
+        else await copy_collection_with_sidecars(
+            ctx, src, dst, depth=depth, overwrite=overwrite
+        )
+    )
+    if not ctx.observers:
+        return overwritten, ()
+    events = await snapshot_collection_copymove_events(
+        ctx.store,
+        src,
+        dst,
+        deleted_resource=deleted_res,
+        overwritten=overwritten,
+        include_descendants=(is_move or depth == Depth.INFINITY),
+        is_move=is_move,
+    )
+    return overwritten, events
