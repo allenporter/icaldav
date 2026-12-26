@@ -507,15 +507,19 @@ def check_spec_clean_room_isolation(repo_root: Path) -> list[str]:
             "oracle_policy.py",
             "invariant_schema.py",
             "invariant_registry.py",
-            "reference_oracle.py",
         )
         if (spec_dir / name).is_file()
     ]
+    clean_room_files.extend(
+        p
+        for p in sorted(spec_dir.glob("*_oracle.py"))
+        if not p.name.startswith("test_")
+    )
     predicates_dir = spec_dir / "predicates"
     if predicates_dir.is_dir():
         clean_room_files.extend(sorted(predicates_dir.glob("*.py")))
 
-    forbidden_roots = {"icaldav", "aiohttp"}
+    forbidden_roots = {"icaldav", "aiohttp", "ical"}
     forbidden_rel = {"caldav_bridge", "wire_helpers", "scenario_runner", "conftest"}
 
     for py_file in clean_room_files:
