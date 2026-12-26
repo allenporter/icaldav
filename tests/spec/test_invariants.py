@@ -30,6 +30,7 @@ from .invariant_registry import (
     is_weak_etag,
 )
 from .invariant_schema import InvariantExample, SpecInvariant, load_all_invariants
+from .observation_schemas import CHECK_OBSERVATION_SCHEMAS
 from .oracle_policy import (
     ICALDAV_SERVER_POLICY,
     SERVER_POLICY_PROFILES,
@@ -58,6 +59,14 @@ def test_invariants_loaded_and_bidirectionally_registered() -> None:
             )
     unused = set(INVARIANT_REGISTRY) - used_checks
     assert unused == set(), f"Unreferenced predicates in INVARIANT_REGISTRY: {unused}"
+    missing_schemas = set(INVARIANT_REGISTRY) - set(CHECK_OBSERVATION_SCHEMAS)
+    assert (
+        missing_schemas == set()
+    ), f"Predicates missing from CHECK_OBSERVATION_SCHEMAS: {missing_schemas}"
+    extra_schemas = set(CHECK_OBSERVATION_SCHEMAS) - set(INVARIANT_REGISTRY)
+    assert (
+        extra_schemas == set()
+    ), f"Stale schemas in CHECK_OBSERVATION_SCHEMAS: {extra_schemas}"
 
 
 def test_dynamic_predicate_discovery_rejects_duplicate_check_name() -> None:

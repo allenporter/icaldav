@@ -10,6 +10,7 @@ from typing import Any
 
 from . import predicates
 from .invariant_schema import InvariantExample
+from .observation_schemas import validate_observation
 from .oracle_policy import PolicyConfig
 from .predicates import (
     InvariantPredicate,
@@ -107,6 +108,13 @@ def evaluate_invariant(
     predicate = INVARIANT_REGISTRY.get(check_name)
     if predicate is None:
         raise KeyError(f"Unknown invariant check: {check_name!r}")
+    validate_observation(
+        check_name,
+        before=example.before,
+        operation=example.operation,
+        response=example.response,
+        after=example.after,
+    )
     violations = predicate(example, policy)
     if _active_op_kind_sink is not None and isinstance(example.operation, dict):
         kind = example.operation.get("kind")

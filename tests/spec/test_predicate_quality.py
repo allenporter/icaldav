@@ -263,3 +263,25 @@ CONSUMER_PREDICATES = {"consumer_check": _check_consumer}
     assert [s.lineno for s in res.killed_sites] == [5]
     assert [s.lineno for s in res.uncovered_sites] == [7]
     assert res.kill_rate == 50.0
+
+
+def test_collect_predicate_read_keys_skips_schema_validation_polling() -> None:
+    """`collect_predicate_read_keys` does not mark unread declared schema fields as read."""
+    mkcol_inv = SpecInvariant.model_construct(
+        id="I-MKCOL-999",
+        check="mkcol_creation_and_access",
+        positive_examples=[
+            InvariantExample(
+                name="already-mapped",
+                operation={"kind": "already_mapped"},
+                response={"status": 405, "cache_control": "no-store"},
+            )
+        ],
+        negative_examples=[],
+    )
+    read_keys = AUDIT.collect_predicate_read_keys([mkcol_inv])
+    assert "error_tag" not in read_keys[("mkcol_creation_and_access", "response")]
+    assert (
+        "expect_ordinary_collection"
+        not in read_keys[("mkcol_creation_and_access", "operation")]
+    )
