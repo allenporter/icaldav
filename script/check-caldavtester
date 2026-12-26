@@ -236,7 +236,7 @@ def _apply_common_py3_transforms(text: str) -> str:
 
 
 def apply_py3_patches(cdt_dir: Path) -> None:
-    """Patch a fissix-converted CalDAVTester copy for Python 3.13+ execution."""
+    """Patch a fissix-converted CalDAVTester copy for Python 3 execution."""
     for subdir in ("src", "verifiers"):
         for py_file in sorted((cdt_dir / subdir).rglob("*.py")):
             text = py_file.read_text(encoding="utf-8")

@@ -24,7 +24,7 @@ On the server side, `CalDavRouter` mounts into any `aiohttp.web.Application` wit
 
 ## Installation
 
-Install the core package (requires Python 3.13+, `aiohttp`, `aiosqlite`, and `ical`):
+Install the core package (requires Python 3.12+, `aiohttp`, `aiosqlite`, and `ical`):
 
 ```bash
 uv add icaldav

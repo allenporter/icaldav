@@ -204,7 +204,7 @@ async def get_locks_in_scope_batch_in_tx(
             all_key_set[ancestor] = None
     now = time.time()
     records: list[LockRecord] = []
-    for chunk in batched(all_key_set, SQLITE_IN_CHUNK_SIZE, strict=False):
+    for chunk in batched(all_key_set, SQLITE_IN_CHUNK_SIZE):
         placeholders = ",".join("?" for _ in chunk)
         async with conn.execute(
             f"SELECT {_LOCK_COLUMNS} FROM locks "

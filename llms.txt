@@ -1,6 +1,6 @@
 # icaldav
 
-> Async Python CalDAV (RFC 4791) and WebDAV library offering a pull-only local-first sync client and an embeddable `aiohttp` server, built on `aiohttp`, `aiosqlite`, and `ical` (Python 3.13+).
+> Async Python CalDAV (RFC 4791) and WebDAV library offering a pull-only local-first sync client and an embeddable `aiohttp` server, built on `aiohttp`, `aiosqlite`, and `ical` (Python 3.12+).
 
 ## Overview
 
