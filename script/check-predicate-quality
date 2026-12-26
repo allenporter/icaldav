@@ -18,9 +18,11 @@ import ast
 import copy
 import sys
 import trace
+import types
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+from unittest.mock import patch
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
@@ -52,8 +54,10 @@ _UNCOVERED_RATCHET: dict[str, int] = {
     "copymove.py": 19,
     "discovery.py": 22,
     "freebusy.py": 11,
-    "lock.py": 30,
+    "lock_discovery.py": 12,
     "lock_enforcement.py": 20,
+    "lock_lifecycle.py": 12,
+    "lock_xml.py": 6,
     "mkcol.py": 13,
     "precond.py": 5,
     "propfind.py": 22,
@@ -292,18 +296,22 @@ class _DisableSiteTransformer(ast.NodeTransformer):
         return self.generic_visit(node)
 
 
+def _build_temp_module(tree: ast.Module, mod_name: str, path: Path) -> types.ModuleType:
+    """Execute a module AST in a fresh `types.ModuleType` without modifying `sys.modules`."""
+    mod = types.ModuleType(mod_name)
+    mod.__package__ = "tests.spec.predicates"
+    mod.__file__ = str(path)
+    exec(compile(tree, str(path), "exec"), mod.__dict__)
+    return mod
+
+
 def _exec_predicate_module(
     tree: ast.Module, mod_name: str, path: Path
 ) -> dict[str, Any]:
     """Execute a predicate module AST and collect its exported `*_PREDICATES`."""
-    ns: dict[str, Any] = {
-        "__name__": mod_name,
-        "__package__": "tests.spec.predicates",
-        "__file__": str(path),
-    }
-    exec(compile(tree, str(path), "exec"), ns)
+    mod = _build_temp_module(tree, mod_name, path)
     exported: dict[str, Any] = {}
-    for attr_name, val in ns.items():
+    for attr_name, val in vars(mod).items():
         if attr_name.endswith("_PREDICATES") and isinstance(val, dict):
             exported.update(val)
     return exported
@@ -348,21 +356,43 @@ def _exported_check_names(mod_name: str) -> list[str]:
     return checks
 
 
-def _is_site_killed(
-    tree: ast.Module,
-    site: ViolationSite,
-    mod_name: str,
-    path: Path,
-    mod_invs: list[SpecInvariant],
-) -> bool | None:
-    """Return True if neutralizing `site` lets a negative example pass, None if unmutated."""
-    mut_tree = copy.deepcopy(tree)
-    transformer = _DisableSiteTransformer(site)
-    visited = transformer.visit(mut_tree)
-    if not transformer.mutated or not isinstance(visited, ast.Module):
-        return None
-    ast.fix_missing_locations(visited)
-    mut_preds = _exec_predicate_module(visited, mod_name, path)
+def _imports_sibling(tree: ast.Module, stem: str) -> bool:
+    """Return True if `tree` uses `from .<stem> import ...` (1-hop relative import)."""
+    return any(
+        isinstance(node, ast.ImportFrom) and node.level == 1 and node.module == stem
+        for node in ast.walk(tree)
+    )
+
+
+def _is_predicate_module_file(path: Path) -> bool:
+    """Return True if `path` is an auditable flat module under `tests/spec/predicates/`."""
+    return path.name not in ("__init__.py", "common.py") and not path.name.startswith(
+        "_"
+    )
+
+
+def _find_helper_consumers(path: Path) -> list[tuple[Path, str, ast.Module, list[str]]]:
+    """Find sibling predicate modules importing `path` via `from .<stem> import ...`."""
+    consumers: list[tuple[Path, str, ast.Module, list[str]]] = []
+    for candidate in sorted(path.parent.glob("*.py")):
+        if candidate == path or not _is_predicate_module_file(candidate):
+            continue
+        mod_name = f"tests.spec.predicates.{candidate.stem}"
+        checks = _exported_check_names(mod_name)
+        if not checks:
+            continue
+        cand_tree = ast.parse(
+            candidate.read_text(encoding="utf-8"), filename=str(candidate)
+        )
+        if _imports_sibling(cand_tree, path.stem):
+            consumers.append((candidate, mod_name, cand_tree, checks))
+    return consumers
+
+
+def _any_negative_passes(
+    mut_preds: dict[str, Any], mod_invs: list[SpecInvariant]
+) -> bool:
+    """Return True if any negative example passes with zero violations under `mut_preds`."""
     for inv in mod_invs:
         pred_fn = mut_preds.get(inv.check)
         if pred_fn is None:
@@ -378,19 +408,66 @@ def _is_site_killed(
     return False
 
 
+def _mutate_site_tree(tree: ast.Module, site: ViolationSite) -> ast.Module | None:
+    """Return a deep-copied AST with `site` neutralized, or None if unmatched."""
+    mut_tree = copy.deepcopy(tree)
+    transformer = _DisableSiteTransformer(site)
+    visited = transformer.visit(mut_tree)
+    if not transformer.mutated or not isinstance(visited, ast.Module):
+        return None
+    ast.fix_missing_locations(visited)
+    return visited
+
+
+def _is_site_killed(
+    tree: ast.Module,
+    site: ViolationSite,
+    mod_name: str,
+    path: Path,
+    mod_invs: list[SpecInvariant],
+    consumers: list[tuple[Path, str, ast.Module, list[str]]],
+) -> bool | None:
+    """Return True if neutralizing `site` lets a negative example pass, None if unmutated."""
+    visited = _mutate_site_tree(tree, site)
+    if visited is None:
+        return None
+    if not consumers:
+        return _any_negative_passes(
+            _exec_predicate_module(visited, mod_name, path), mod_invs
+        )
+    # Re-exec direct `from .<helper> import ...` consumers against the mutated helper.
+    mut_mod = _build_temp_module(visited, mod_name, path)
+    with patch.dict(sys.modules, {mod_name: mut_mod}):
+        mut_preds: dict[str, Any] = {}
+        for cons_path, cons_name, cons_tree, _ in consumers:
+            mut_preds.update(_exec_predicate_module(cons_tree, cons_name, cons_path))
+        return _any_negative_passes(mut_preds, mod_invs)
+
+
+def _resolve_module_targets(
+    path: Path, mod_name: str, invs_by_check: dict[str, list[SpecInvariant]]
+) -> tuple[list[SpecInvariant], list[tuple[Path, str, ast.Module, list[str]]]]:
+    """Resolve linked invariants and optional helper consumers for `path`."""
+    direct_checks = _exported_check_names(mod_name)
+    if direct_checks:
+        checks = direct_checks
+        consumers: list[tuple[Path, str, ast.Module, list[str]]] = []
+    else:
+        consumers = _find_helper_consumers(path)
+        checks = list(dict.fromkeys(chk for _, _, _, chks in consumers for chk in chks))
+    mod_invs = [inv for chk in checks for inv in invs_by_check.get(chk, [])]
+    return mod_invs, consumers
+
+
 def audit_module(
     path: Path, invs_by_check: dict[str, list[SpecInvariant]]
 ) -> ModuleAuditResult:
-    """Audit a single predicate module file against its linked JSON invariants."""
+    """Audit a predicate module (or 1-hop imported helper module) against JSON invariants."""
     source = path.read_text(encoding="utf-8")
     tree = ast.parse(source, filename=str(path))
     sites = find_violation_sites(source, str(path))
     mod_name = f"tests.spec.predicates.{path.stem}"
-    mod_invs = [
-        inv
-        for chk in _exported_check_names(mod_name)
-        for inv in invs_by_check.get(chk, [])
-    ]
+    mod_invs, consumers = _resolve_module_targets(path, mod_name, invs_by_check)
     executed_lines = _collect_executed_lines(path, mod_invs)
 
     killed: list[ViolationSite] = []
@@ -401,7 +478,7 @@ def audit_module(
         if site.lineno not in executed_lines:
             uncovered.append(site)
             continue
-        outcome = _is_site_killed(tree, site, mod_name, path, mod_invs)
+        outcome = _is_site_killed(tree, site, mod_name, path, mod_invs, consumers)
         if outcome is None:
             uncovered.append(site)
         elif outcome:
@@ -421,9 +498,7 @@ def audit_module(
 def discover_predicate_files(module_filter: str | None = None) -> list[Path]:
     """Return predicate module paths under `tests/spec/predicates/`."""
     paths = [
-        p
-        for p in sorted(PREDICATES_DIR.glob("*.py"))
-        if p.name not in ("__init__.py", "common.py") and not p.name.startswith("_")
+        p for p in sorted(PREDICATES_DIR.glob("*.py")) if _is_predicate_module_file(p)
     ]
     if module_filter is None:
         return paths

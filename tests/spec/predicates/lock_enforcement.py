@@ -26,7 +26,7 @@ from .common import (
     normalize_href_path,
     parse_xml_root,
 )
-from .lock import (
+from .lock_xml import (
     _check_optional_dav_error,
     _is_pcdata_element,
     _is_simple_ref,
