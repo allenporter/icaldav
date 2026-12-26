@@ -22,6 +22,7 @@ from icaldav.store.sqlite import SQLiteStore
 from icaldav.store.types import LocalStore
 
 from .caldav_bridge import CalDavWireBridge, StoreBackend, parse_multistatus_verbatim
+from .conftest import ANON_AUTH
 from .invariant_registry import evaluate_raw
 from .oracle_policy import ICALDAV_SERVER_POLICY
 from .wire_helpers import (
@@ -114,7 +115,12 @@ async def _make_principal_bridge(
         MemoryStore() if backend == "memory" else SQLiteStore(":memory:")
     )
     principal_store = InMemoryPrincipalStore(principals=list(_ALL_PRINCIPALS))
-    app = create_app(store, principal_store=principal_store, owner_href=owner_href)
+    app = create_app(
+        store,
+        principal_store=principal_store,
+        auth=ANON_AUTH,
+        owner_href=owner_href,
+    )
     app.middlewares.append(_user_middleware)
     return CalDavWireBridge(app=app), store, principal_store
 
@@ -1245,7 +1251,10 @@ async def test_i_acl_012_matching_unicode_logical_and_prop_projection(
     )
     principal_store = InMemoryPrincipalStore(principals=[*_ALL_PRINCIPALS, elodie])
     app = create_app(
-        store, principal_store=principal_store, owner_href=_ALICE.principal_path
+        store,
+        principal_store=principal_store,
+        auth=ANON_AUTH,
+        owner_href=_ALICE.principal_path,
     )
     app.middlewares.append(_user_middleware)
     try:

@@ -20,7 +20,7 @@ from icaldav.webdav.store.types import CollectionPath, PropertyTag, ResourcePath
 from icaldav.webdav.xml.namespaces import DAV, DavPrivilege, qname
 from icaldav.xml.namespaces import CALDAV
 
-from ..conftest import ClientFactory, ServerTestClient, StalledBodyFactory
+from ..conftest import ANON_AUTH, ClientFactory, ServerTestClient, StalledBodyFactory
 
 _ICS_HEADERS = {"Content-Type": "text/calendar"}
 _SAMPLE_ICS = (
@@ -189,7 +189,9 @@ async def test_mkcalendar_and_proppatch_unauth_beats_body_errors(
 ) -> None:
     """Unauthenticated MKCALENDAR and collection PROPPATCH return 403 over 400/413."""
     await store.create_collection("/exists", kind=CollectionKind.CALENDAR)
-    unauth_client = await make_client(default_user=None, client_max_size=64)
+    unauth_client = await make_client(
+        default_user=None, auth=ANON_AUTH, client_max_size=64
+    )
     resp = await unauth_client.request(method, path, data=body)
     assert resp.status == 403
     root = ET.fromstring(await resp.read())
@@ -313,7 +315,7 @@ async def test_delete_collection_unauth_returns_403_unbind_before_depth_and_404(
 ) -> None:
     """Unauthenticated collection DELETE returns 403 DAV:unbind before 400/404."""
     await store.create_collection("/work", kind=CollectionKind.CALENDAR)
-    unauth_client = await make_client(default_user=None)
+    unauth_client = await make_client(default_user=None, auth=ANON_AUTH)
     resp = await unauth_client.delete(path, headers=headers)
     assert resp.status == 403
     root = ET.fromstring(await resp.read())
@@ -536,7 +538,7 @@ async def test_mkcol_error_precedence_beats_415(
     assert (await client.request("MKCOL", "/exists", data=b"body")).status == 405
     assert (await client.request("MKCOL", "/no-parent/c", data=b"body")).status == 409
 
-    unauth = await make_client(default_user=None, client_max_size=64)
+    unauth = await make_client(default_user=None, auth=ANON_AUTH, client_max_size=64)
     denied = await unauth.request("MKCOL", "/new", data=b"x" * 128)
     assert denied.status == 403
     assert denied.headers.get("Cache-Control") == "no-store"
@@ -861,7 +863,7 @@ async def test_mkcalendar_unauth_nested_does_not_leak_collection_existence(
 ) -> None:
     """Unauthenticated nested MKCALENDAR reports DAV:bind need-privileges on '/' uniformly."""
     await store.create_collection("/cal", kind=CollectionKind.CALENDAR)
-    unauth = await make_client(default_user=None)
+    unauth = await make_client(default_user=None, auth=ANON_AUTH)
     resp = await unauth.request("MKCALENDAR", path)
     assert resp.status == 403
     assert resp.headers.get("Cache-Control") == "no-cache"
@@ -1560,15 +1562,14 @@ async def test_nested_mkcol_under_resource_does_not_leak_resource_existence() ->
         default_user="bob",
         owner_href="/principals/alice/",
     )
-    try:
-        async with TestClient(TestServer(alice_app)) as alice:
-            assert (
-                await alice.put(
-                    "/calendars/alice/work/ev.ics",
-                    data=_SAMPLE_ICS,
-                    headers=_ICS_HEADERS,
-                )
-            ).status == 201
+    async with TestClient(TestServer(alice_app)) as alice:
+        assert (
+            await alice.put(
+                "/calendars/alice/work/ev.ics",
+                data=_SAMPLE_ICS,
+                headers=_ICS_HEADERS,
+            )
+        ).status == 201
         async with TestClient(TestServer(bob_app)) as bob:
             existing_res = await bob.request(
                 "MKCOL", "/calendars/alice/work/ev.ics/sub"
@@ -1584,9 +1585,6 @@ async def test_nested_mkcol_under_resource_does_not_leak_resource_existence() ->
                 ET.fromstring(existing_body).findtext(f".//{qname(DAV, 'href')}")
                 == "/calendars/alice/work/"
             )
-    finally:
-        await p_store.close()
-        await store.close()
 
 
 async def test_nested_collection_delete_cascade_and_descendant_etag_precondition(

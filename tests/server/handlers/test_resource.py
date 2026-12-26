@@ -19,7 +19,7 @@ from icaldav.webdav.store.types import ResourcePath
 from icaldav.webdav.xml.namespaces import DAV, DavProp, qname
 from icaldav.xml.namespaces import CALDAV, CalDavProp
 
-from ..conftest import ClientFactory, ServerTestClient, StalledBodyFactory
+from ..conftest import ANON_AUTH, ClientFactory, ServerTestClient, StalledBodyFactory
 
 
 async def test_resource_get_put_delete_flow() -> None:
@@ -578,6 +578,7 @@ async def test_put_error_precedence_and_zero_read_on_acl_denial(
     router = CalDavRouter(
         store,
         principal_store=InMemoryPrincipalStore(),
+        auth=ANON_AUTH,
         max_resource_size=None,
     )
     req = make_mocked_request(
@@ -599,7 +600,9 @@ async def test_put_error_precedence_and_zero_read_on_acl_denial(
         is not None
     )
 
-    unauth_client = await make_client(default_user=None, max_resource_size=16)
+    unauth_client = await make_client(
+        default_user=None, auth=ANON_AUTH, max_resource_size=16
+    )
     resp = await unauth_client.put("/work/e.ics", data=b"x" * 128)
     assert resp.status == 403
     root = ET.fromstring(await resp.read())
@@ -655,7 +658,9 @@ async def test_resource_proppatch_error_precedence(
         )
     ).status == 412
 
-    unauth_client = await make_client(default_user=None, client_max_size=64)
+    unauth_client = await make_client(
+        default_user=None, auth=ANON_AUTH, client_max_size=64
+    )
     resp = await unauth_client.request("PROPPATCH", "/work/e.ics", data=body)
     assert resp.status == 403
     root = ET.fromstring(await resp.read())
@@ -1208,7 +1213,7 @@ async def test_put_nonexistent_collection_respects_acl_precedence(
     make_client: ClientFactory,
 ) -> None:
     """Unauthenticated PUT into an unmapped collection returns 403 <D:need-privileges/>."""
-    unauth_client = await make_client(default_user=None)
+    unauth_client = await make_client(default_user=None, auth=ANON_AUTH)
     denied = await unauth_client.put("/missing/ev.ics", data=b"x")
     assert denied.status == 403
     assert (
@@ -1420,7 +1425,7 @@ async def test_put_unsupported_content_type_reads_zero_bytes_and_preserves_prece
         )
     ).status == 412
 
-    unauth_client = await make_client(default_user=None)
+    unauth_client = await make_client(default_user=None, auth=ANON_AUTH)
     denied = await unauth_client.put(
         "/work/img.ics",
         data=b"x",

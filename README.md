@@ -96,7 +96,8 @@ from icaldav.server.router import create_app
 from icaldav.store.sqlite import SQLiteStore
 
 store = SQLiteStore("calendar.db")
-app = create_app(store)
+# Single-user dev mode; pass auth=HttpAuthConfig(...) for authenticated/multi-user access.
+app = create_app(store, default_user="user")
 
 # Expose local calendars to native mobile & desktop clients
 web.run_app(app, host="127.0.0.1", port=8080)

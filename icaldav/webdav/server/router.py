@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import inspect
 import re
+from typing import Protocol, runtime_checkable
 
 from aiohttp import web
 from aiohttp.typedefs import Handler
@@ -75,6 +77,11 @@ _READ_PRIV = PropertyTag(DAV, DavPrivilege.READ)
 _WRITE_CONTENT_PRIV = PropertyTag(DAV, DavPrivilege.WRITE_CONTENT)
 
 
+@runtime_checkable
+class _Closable(Protocol):
+    def close(self) -> object: ...
+
+
 def _normalize_owner_href(owner_href: str | None) -> str | None:
     if owner_href is None:
         return None
@@ -106,7 +113,12 @@ class WebDavRouter:
         reserved_prefixes: tuple[str, ...] = (),
         allow_root_resources: bool = True,
     ) -> None:
-        """Initialize the router with a `WebDavStore`, optional sidecars, auth, policy, and extensions."""
+        """Initialize the router with a `WebDavStore`, optional sidecars, auth, policy, and extensions.
+
+        Raises `ValueError` if `acl_store` is configured without either `auth` or
+        `default_user` (since ACLs fail closed with 403 for anonymous callers),
+        or if `acl_store` is configured without `principal_store`.
+        """
         if max_resource_size is not None and max_resource_size <= 0:
             raise ValueError(
                 f"max_resource_size must be a positive integer or None, got {max_resource_size!r}"
@@ -121,6 +133,13 @@ class WebDavRouter:
             raise ValueError("default_user must be a non-empty user ID")
         if acl_store is not None and principal_store is None:
             raise ValueError("acl_store requires principal_store")
+        if acl_store is not None and auth is None and default_user is None:
+            raise ValueError(
+                "ACL enforcement is active (acl_store is configured) with neither "
+                "auth nor default_user; every request would fail closed with 403. "
+                "Pass auth=HttpAuthConfig(...) for authenticated/anonymous access or "
+                "default_user='...' for single-user mode."
+            )
 
         resolved_policy = policy or DefaultWebDavPolicy()
         resolved_extensions = extensions or WebDavExtensions()
@@ -358,8 +377,27 @@ class WebDavRouter:
         alt = "|".join(re.escape(p) for p in excluded)
         return rf"/{{path:(?!(?:{alt})(?:/|%2[fF]|$)).+}}"
 
+    async def _close_stores(self, _app: web.Application) -> None:
+        try:
+            await self.ctx.store.close()
+        finally:
+            principal_store = self.ctx.principal_store
+            if (
+                principal_store is not None
+                and principal_store is not self.ctx.store
+                and isinstance(principal_store, _Closable)
+            ):
+                result = principal_store.close()
+                if inspect.isawaitable(result):
+                    await result
+
     def create_app(self) -> web.Application:
-        """Create and configure an `aiohttp.web.Application` serving WebDAV routes."""
+        """Create and configure an `aiohttp.web.Application` serving WebDAV routes.
+
+        Registers an `on_cleanup` hook that closes `store` (and `principal_store`
+        if distinct and closable) on shutdown, so callers must not read or reuse
+        `:memory:` stores after the application shuts down.
+        """
         middlewares = [create_error_middleware()]
         if self.auth is not None:
             middlewares.append(create_auth_middleware(self.auth))
@@ -369,6 +407,8 @@ class WebDavRouter:
         app = web.Application(
             client_max_size=self.client_max_size, middlewares=middlewares
         )
+
+        app.on_cleanup.append(self._close_stores)
         app.router.add_route(HttpMethod.OPTIONS, "/{tail:.*}", self._handle_options)
         app.router.add_route(HttpMethod.MKCOL, "/{tail:.*}", self._handle_mkcol)
         app.router.add_get("/", self._dispatch_root)
@@ -421,7 +461,12 @@ def create_app(
     default_user: str | None = None,
     owner_href: str | None = None,
 ) -> web.Application:
-    """Instantiate a `WebDavRouter` `aiohttp.web.Application` for `store`."""
+    """Instantiate a `WebDavRouter` `aiohttp.web.Application` for `store`.
+
+    Raises `ValueError` if `acl_store` is configured without `auth` or
+    `default_user`. The returned app closes `store` (and any distinct closable
+    `principal_store`) on shutdown.
+    """
     return WebDavRouter(
         store,
         property_store=property_store,

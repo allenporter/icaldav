@@ -18,7 +18,7 @@ from icaldav.webdav.engine.acl import (
 from icaldav.webdav.store.types import PropertyTag
 from icaldav.webdav.xml.namespaces import DAV, DavPrivilege, qname
 
-from .conftest import ClientFactory, ServerTestClient, StalledBodyFactory
+from .conftest import ANON_AUTH, ClientFactory, ServerTestClient, StalledBodyFactory
 
 _XML_HEADERS = {"Content-Type": "application/xml; charset=utf-8"}
 
@@ -236,7 +236,9 @@ async def test_acl_unauth_beats_body_errors(
 ) -> None:
     """Unauthenticated ACL returns 403 need-privileges over malformed XML and 413."""
     await store.create_collection("/cal", kind=CollectionKind.CALENDAR)
-    unauth_client = await make_client(default_user=None, client_max_size=64)
+    unauth_client = await make_client(
+        default_user=None, auth=ANON_AUTH, client_max_size=64
+    )
     resp = await unauth_client.request("ACL", "/cal/", headers=_XML_HEADERS, data=body)
     assert resp.status == 403
     root = ET.fromstring(await resp.read())
@@ -249,7 +251,7 @@ async def test_acl_canonicalizes_collection_and_principal_hrefs(
 ) -> None:
     """ACL canonicalizes slashless collection/principal paths and treats /principals/ as existing."""
     await store.create_collection("/cal", kind=CollectionKind.CALENDAR)
-    unauth_client = await make_client(default_user=None)
+    unauth_client = await make_client(default_user=None, auth=ANON_AUTH)
     for raw_path, expected_href in (
         ("/cal", "/cal/"),
         ("/principals/user", "/principals/user/"),

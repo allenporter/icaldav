@@ -23,4 +23,4 @@ sections:
         maturity: "production_grade"
         invariants: ["I-DISCOVERY-002"]
         diff_pbt_not_applicable: "Static anonymous-principal element; deterministic compliance matrix suffices."
-        details: "PROPFIND returns unauthenticated principal tag if user session is anonymous; verified by compliance tests."
+        details: "PROPFIND returns <DAV:unauthenticated/> on non-ACL routers without HTTP auth, and REPORT expand-property emits <DAV:unauthenticated/> for anonymous callers (when HTTP auth is configured — required whenever ACLs are active — RFC 6764 §7 forces 401 on PROPFIND requesting DAV:current-user-principal); verified by compliance tests."

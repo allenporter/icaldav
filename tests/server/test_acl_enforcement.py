@@ -34,6 +34,8 @@ from icaldav.webdav.engine.models import (
 from icaldav.webdav.store.types import PropertyTag
 from icaldav.webdav.xml.namespaces import DAV, DavPrivilege, DavProp, qname
 
+from .conftest import ANON_AUTH
+
 _XML_HEADERS = {"Content-Type": "application/xml; charset=utf-8"}
 _ICS_HEADERS = {"Content-Type": "text/calendar"}
 
@@ -109,7 +111,12 @@ _TestClient = TestClient[web.Request, web.Application]
 async def _multi_user_client() -> AsyncGenerator[_TestClient]:
     store = MemoryStore()
     ps = InMemoryPrincipalStore(principals=[_ALICE, _BOB])
-    app = create_app(store, principal_store=ps, owner_href=_ALICE.principal_path)
+    app = create_app(
+        store,
+        principal_store=ps,
+        auth=ANON_AUTH,
+        owner_href=_ALICE.principal_path,
+    )
     app.middlewares.append(_user_middleware)
     async with TestClient(TestServer(app)) as client:
         yield client
@@ -463,15 +470,25 @@ async def test_unauthenticated_requests_fail_closed_and_evaluate_unauthenticated
             await client.request("PUT", "/cal/public.ics", data=_ICS_PUBLIC)
         ).status == 403
 
-        # Unauthenticated PROPFIND Depth: 1 filters out secret.ics, reports <D:unauthenticated/>
-        # for current-user-principal, 404 for principal-URL, and only unauthenticated privileges
+        # RFC 6764 §7: anonymous PROPFIND requesting current-user-principal forces 401.
+        cup_pf = await client.request(
+            "PROPFIND",
+            "/cal/",
+            headers={**_XML_HEADERS, "Depth": "0"},
+            data=b'<D:propfind xmlns:D="DAV:"><D:prop><D:current-user-principal/></D:prop></D:propfind>',
+        )
+        assert cup_pf.status == 401
+        assert cup_pf.headers.getall("WWW-Authenticate")
+
+        # Unauthenticated PROPFIND Depth: 1 filters out secret.ics, returns 404 for
+        # principal-URL, and reports only unauthenticated privileges.
         pf = await client.request(
             "PROPFIND",
             "/cal/",
             headers={**_XML_HEADERS, "Depth": "1"},
             data=(
                 b'<D:propfind xmlns:D="DAV:"><D:prop>'
-                b"<D:current-user-principal/><D:principal-URL/><D:current-user-privilege-set/>"
+                b"<D:principal-URL/><D:current-user-privilege-set/>"
                 b"</D:prop></D:propfind>"
             ),
         )
@@ -487,10 +504,6 @@ async def test_unauthenticated_requests_fail_closed_and_evaluate_unauthenticated
             for r in root.findall(qname(DAV, "response"))
             if r.findtext(qname(DAV, "href")) == "/cal/"
         )
-        cup = cal_resp.find(f".//{qname(DAV, 'current-user-principal')}")
-        assert cup is not None
-        assert cup.find(qname(DAV, "unauthenticated")) is not None
-        assert cup.find(qname(DAV, "href")) is None
 
         cups = cal_resp.find(f".//{qname(DAV, 'current-user-privilege-set')}")
         assert cups is not None
