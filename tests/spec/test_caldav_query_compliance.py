@@ -20,7 +20,7 @@ from .caldav_bridge import (
     parse_multistatus_verbatim,
 )
 from .invariant_registry import evaluate_raw
-from .oracle_policy import ICALDAV_SERVER_POLICY
+from .oracle_policy import PolicyConfig
 from .wire_helpers import (
     DAV_GETETAG,
     ICS_HEADERS,
@@ -66,6 +66,7 @@ def _multiget_ok_entry_dict(entry: VerbatimMultiStatusEntry) -> dict[str, object
 @pytest.mark.spec_invariant("I-QUERY-001")
 async def test_i_query_001_multiget_ignores_depth_header_identically(
     bridge: CalDavWireBridge,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-QUERY-001: Depth omitted/0/1/infinity return identical 207 results with exact values."""
     assert (await bridge.request("MKCALENDAR", "/work/")).status == 201
@@ -109,7 +110,7 @@ async def test_i_query_001_multiget_ignores_depth_header_identically(
         assert (
             evaluate_raw(
                 "query_multiget_depth_and_prop_projection",
-                policy=ICALDAV_SERVER_POLICY,
+                policy=spec_policy,
                 operation={
                     "requested_hrefs": ["/work/a.ics", "/work/b.ics"],
                     "requested_props": [DAV_GETETAG, CALDAV_DATA],
@@ -130,6 +131,7 @@ async def test_i_query_001_multiget_ignores_depth_header_identically(
 @pytest.mark.spec_invariant("I-QUERY-001")
 async def test_i_query_001_multiget_getetag_only_projection(
     bridge: CalDavWireBridge,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-QUERY-001: requesting only <D:getetag/> returns strong ETag and no <C:calendar-data>."""
     assert (await bridge.request("MKCALENDAR", "/work/")).status == 201
@@ -152,7 +154,7 @@ async def test_i_query_001_multiget_getetag_only_projection(
     assert (
         evaluate_raw(
             "query_multiget_depth_and_prop_projection",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={
                 "requested_hrefs": ["/work/a.ics"],
                 "requested_props": [DAV_GETETAG],
@@ -167,6 +169,7 @@ async def test_i_query_001_multiget_getetag_only_projection(
 @pytest.mark.spec_invariant("I-QUERY-001")
 async def test_i_query_001_multiget_exact_prop_projection_no_unsolicited_getetag(
     bridge: CalDavWireBridge,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-QUERY-001: requesting only <C:calendar-data/> MUST NOT emit unsolicited <D:getetag>."""
     assert (await bridge.request("MKCALENDAR", "/work/")).status == 201
@@ -189,7 +192,7 @@ async def test_i_query_001_multiget_exact_prop_projection_no_unsolicited_getetag
     assert (
         evaluate_raw(
             "query_multiget_depth_and_prop_projection",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={
                 "requested_hrefs": ["/work/a.ics"],
                 "requested_props": [CALDAV_DATA],
@@ -275,6 +278,7 @@ async def test_i_query_002_multiget_scoping_never_leaks_other_collections(
 @pytest.mark.spec_invariant("I-QUERY-002")
 async def test_i_query_002_multiget_error_entries_use_direct_status(
     bridge: CalDavWireBridge,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-QUERY-002: missing & out-of-scope entries in mixed multiget MUST use direct 404 DAV:status (no propstat)."""
     assert (await bridge.request("MKCALENDAR", "/cal-a/")).status == 201
@@ -318,7 +322,7 @@ async def test_i_query_002_multiget_error_entries_use_direct_status(
     assert (
         evaluate_raw(
             "query_multiget_scoping_and_error_format",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={
                 "valid_hrefs": ["/cal-a/valid.ics"],
                 "missing_hrefs": ["/cal-a/missing.ics"],
@@ -359,7 +363,10 @@ def _extract_matched_hrefs(body: bytes) -> list[str]:
     ],
 )
 async def test_i_query_003_comp_filter_depth_1_matches_component_type(
-    bridge: CalDavWireBridge, comp_name: str, expected_href: str
+    bridge: CalDavWireBridge,
+    comp_name: str,
+    expected_href: str,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-QUERY-003 (passing control): Depth:1 comp-filter matches VEVENT/VTODO/VJOURNAL accurately."""
     vtodo_ics = (
@@ -398,7 +405,7 @@ async def test_i_query_003_comp_filter_depth_1_matches_component_type(
     assert (
         evaluate_raw(
             "query_calendar_depth_and_filters",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={"kind": "filter_match", "expected_hrefs": [expected_href]},
             response={
                 "status": rep.status,
@@ -414,7 +421,9 @@ async def test_i_query_003_comp_filter_depth_1_matches_component_type(
 @pytest.mark.spec_invariant("I-QUERY-003")
 @pytest.mark.parametrize("depth", [None, "0"], ids=["omitted", "0"])
 async def test_i_query_003_depth_zero_returns_empty_multistatus(
-    bridge: CalDavWireBridge, depth: str | None
+    bridge: CalDavWireBridge,
+    depth: str | None,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-QUERY-003: calendar-query on a calendar collection with Depth:0 or omitted Depth MUST return empty DAV:multistatus."""
     assert (await bridge.request("MKCALENDAR", "/work/")).status == 201
@@ -438,7 +447,7 @@ async def test_i_query_003_depth_zero_returns_empty_multistatus(
     assert (
         evaluate_raw(
             "query_calendar_depth_and_filters",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={"kind": "depth_zero_collection"},
             response={
                 "status": rep.status,
@@ -454,6 +463,7 @@ async def test_i_query_003_depth_zero_returns_empty_multistatus(
 @pytest.mark.spec_invariant("I-QUERY-003")
 async def test_i_query_003_comp_filter_is_not_defined(
     bridge: CalDavWireBridge,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-QUERY-003: <C:comp-filter name='VTODO'><C:is-not-defined/></C:comp-filter> excludes VTODOs."""
     vtodo_ics = (
@@ -485,7 +495,7 @@ async def test_i_query_003_comp_filter_is_not_defined(
     assert (
         evaluate_raw(
             "query_calendar_depth_and_filters",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={"kind": "filter_match", "expected_hrefs": ["/work/ev.ics"]},
             response={
                 "status": rep.status,
@@ -499,7 +509,9 @@ async def test_i_query_003_comp_filter_is_not_defined(
 
 
 @pytest.mark.spec_invariant("I-QUERY-003")
-async def test_i_query_003_prop_filter_text_match(bridge: CalDavWireBridge) -> None:
+async def test_i_query_003_prop_filter_text_match(
+    bridge: CalDavWireBridge, spec_policy: PolicyConfig
+) -> None:
     """I-QUERY-003: <C:prop-filter name='UID'><C:text-match> MUST filter (not silently ignore)."""
     assert (await bridge.request("MKCALENDAR", "/work/")).status == 201
     assert (
@@ -534,7 +546,7 @@ async def test_i_query_003_prop_filter_text_match(bridge: CalDavWireBridge) -> N
     assert (
         evaluate_raw(
             "query_calendar_depth_and_filters",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={
                 "kind": "filter_match",
                 "expected_hrefs": ["/work/ev1.ics"],
@@ -551,7 +563,9 @@ async def test_i_query_003_prop_filter_text_match(bridge: CalDavWireBridge) -> N
 
 
 @pytest.mark.spec_invariant("I-QUERY-016")
-async def test_i_query_016_non_standard_prop_filter(bridge: CalDavWireBridge) -> None:
+async def test_i_query_016_non_standard_prop_filter(
+    bridge: CalDavWireBridge, spec_policy: PolicyConfig
+) -> None:
     """I-QUERY-016: non-standard X-* prop-filter MUST be rejected with CALDAV:supported-filter (or evaluated per policy)."""
     assert (await bridge.request("MKCALENDAR", "/work/")).status == 201
     assert (
@@ -578,7 +592,7 @@ async def test_i_query_016_non_standard_prop_filter(bridge: CalDavWireBridge) ->
     assert (
         evaluate_raw(
             "query_non_standard_filter_policy",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={"kind": "non_standard_filter", "expected_hrefs": []},
             response={
                 "status": rep.status,
@@ -595,6 +609,7 @@ async def test_i_query_016_non_standard_prop_filter(bridge: CalDavWireBridge) ->
 @pytest.mark.spec_invariant("I-QUERY-004")
 async def test_i_query_004_vevent_time_range_semantics(
     bridge: CalDavWireBridge,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-QUERY-004: VEVENT time-range overlap (half-open boundaries, start-only, end-only)."""
     ev_in = _make_ics("u-in", "InRange")  # 2026-07-15 10:00-11:00Z
@@ -636,7 +651,7 @@ async def test_i_query_004_vevent_time_range_semantics(
         assert (
             evaluate_raw(
                 "query_calendar_time_range_semantics",
-                policy=ICALDAV_SERVER_POLICY,
+                policy=spec_policy,
                 operation={"kind": "valid_range", "expected_hrefs": expected_hrefs},
                 response={
                     "status": rep.status,
@@ -652,6 +667,7 @@ async def test_i_query_004_vevent_time_range_semantics(
 @pytest.mark.spec_invariant("I-QUERY-004")
 async def test_i_query_004_vjournal_time_range_semantics(
     bridge: CalDavWireBridge,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-QUERY-004: VJOURNAL time-range overlap (DATE-TIME 0s, DATE +P1D, undated=FALSE)."""
     j_dt = (
@@ -695,7 +711,7 @@ async def test_i_query_004_vjournal_time_range_semantics(
     assert (
         evaluate_raw(
             "query_calendar_time_range_semantics",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={
                 "kind": "valid_range",
                 "expected_hrefs": ["/work/j-date.ics"],
@@ -714,6 +730,7 @@ async def test_i_query_004_vjournal_time_range_semantics(
 @pytest.mark.spec_invariant("I-QUERY-004")
 async def test_i_query_004_vtodo_undated_matches_time_range(
     bridge: CalDavWireBridge,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-QUERY-004 (passing control): VTODO with no DTSTART/DUE/COMPLETED/CREATED always matches (§9.9)."""
     todo_undated = (
@@ -742,7 +759,7 @@ async def test_i_query_004_vtodo_undated_matches_time_range(
     assert (
         evaluate_raw(
             "query_calendar_time_range_semantics",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={
                 "kind": "valid_range",
                 "expected_hrefs": ["/work/todo-undated.ics"],
@@ -769,7 +786,10 @@ async def test_i_query_004_vtodo_undated_matches_time_range(
     ids=["due-only", "completed-only", "created-only"],
 )
 async def test_i_query_004_vtodo_due_completed_created_time_range(
-    bridge: CalDavWireBridge, prop_line: bytes, uid: str
+    bridge: CalDavWireBridge,
+    prop_line: bytes,
+    uid: str,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-QUERY-004: VTODO with only DUE, COMPLETED, or CREATED outside July MUST NOT match July."""
     todo_aug = (
@@ -803,7 +823,7 @@ async def test_i_query_004_vtodo_due_completed_created_time_range(
     assert (
         evaluate_raw(
             "query_calendar_time_range_semantics",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={"kind": "valid_range", "expected_hrefs": []},
             response={
                 "status": rep.status,
@@ -835,7 +855,9 @@ async def test_i_query_004_vtodo_due_completed_created_time_range(
     ],
 )
 async def test_i_query_004_invalid_time_range_rejected(
-    bridge: CalDavWireBridge, time_range_xml: str
+    bridge: CalDavWireBridge,
+    time_range_xml: str,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-QUERY-004: invalid <C:time-range> MUST be rejected with 400 or 403/409 + CALDAV:valid-filter."""
     assert (await bridge.request("MKCALENDAR", "/work/")).status == 201
@@ -852,7 +874,7 @@ async def test_i_query_004_invalid_time_range_rejected(
     assert (
         evaluate_raw(
             "query_calendar_time_range_semantics",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={"kind": "invalid_range"},
             response={"status": rep.status, "body": rep.body},
         )
@@ -867,7 +889,9 @@ async def test_i_query_004_invalid_time_range_rejected(
     ids=["root", "principal", "calendar", "resource"],
 )
 async def test_i_query_005_supported_report_set_advertises_expand_property(
-    bridge: CalDavWireBridge, target: str
+    bridge: CalDavWireBridge,
+    target: str,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-QUERY-005: DAV:supported-report-set advertises {DAV:}expand-property on every target kind."""
     assert (await bridge.request("MKCALENDAR", "/work/")).status == 201
@@ -898,7 +922,7 @@ async def test_i_query_005_supported_report_set_advertises_expand_property(
     assert (
         evaluate_raw(
             "query_expand_property_report",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={"kind": "supported_report_set"},
             response={"status": rep.status, "supported_reports": reports},
         )
@@ -935,6 +959,7 @@ def _summarize_expanded_response(resp_el: ET.Element) -> dict[str, object]:
 @pytest.mark.spec_invariant("I-QUERY-005")
 async def test_i_query_005_expand_property_replaces_hrefs_recursively(
     bridge: CalDavWireBridge,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-QUERY-005: DAV:expand-property replaces DAV:href in DAV:owner (2 hops) and DAV:acl."""
     assert (await bridge.request("MKCALENDAR", "/work/")).status == 201
@@ -977,7 +1002,7 @@ async def test_i_query_005_expand_property_replaces_hrefs_recursively(
         assert (
             evaluate_raw(
                 "query_expand_property_report",
-                policy=ICALDAV_SERVER_POLICY,
+                policy=spec_policy,
                 operation={
                     "kind": "expand_success",
                     "expected_expanded_hrefs": ["/principals/user/"],
@@ -1001,7 +1026,7 @@ async def test_i_query_005_expand_property_replaces_hrefs_recursively(
     assert (
         evaluate_raw(
             "query_expand_property_report",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={
                 "kind": "expand_success",
                 "expected_expanded_hrefs": ["/principals/user/"],
@@ -1029,6 +1054,7 @@ async def test_i_query_005_expand_property_replaces_hrefs_recursively(
 @pytest.mark.spec_invariant("I-QUERY-005")
 async def test_i_query_005_expand_property_denies_unauthorized_target(
     multi_user_bridge: CalDavWireBridge,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-QUERY-005 (security guard): denied expanded target returns 403 and leaks zero properties."""
     acl_body = (
@@ -1084,7 +1110,7 @@ async def test_i_query_005_expand_property_denies_unauthorized_target(
     assert (
         evaluate_raw(
             "query_expand_property_report",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={"kind": "expand_denied"},
             response={
                 "status": rep.status,
@@ -1106,7 +1132,9 @@ async def test_i_query_005_expand_property_denies_unauthorized_target(
     ids=["unexpected-text", "missing-name"],
 )
 async def test_i_query_005_malformed_expand_property_returns_400(
-    bridge: CalDavWireBridge, bad_body: bytes
+    bridge: CalDavWireBridge,
+    bad_body: bytes,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-QUERY-005: malformed DAV:expand-property requests return 400 Bad Request."""
     assert (await bridge.request("MKCALENDAR", "/work/")).status == 201
@@ -1119,7 +1147,7 @@ async def test_i_query_005_malformed_expand_property_returns_400(
     assert (
         evaluate_raw(
             "query_expand_property_report",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={"kind": "invalid_request"},
             response={"status": rep.status},
         )
@@ -1184,6 +1212,7 @@ async def test_i_query_006_text_match_collations_across_components(
     collation_attr: str,
     search_text: str,
     expected_hrefs: list[str],
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-QUERY-006: i;ascii-casemap, default/omitted, and i;octet collations across VEVENT/VTODO/VJOURNAL."""
     assert (await bridge.request("MKCALENDAR", "/work/")).status == 201
@@ -1216,7 +1245,7 @@ async def test_i_query_006_text_match_collations_across_components(
     assert (
         evaluate_raw(
             "query_text_match_collations",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={"kind": "collation_match", "expected_hrefs": expected_hrefs},
             response={
                 "status": rep.status,
@@ -1245,6 +1274,7 @@ async def test_i_query_006_text_match_negate_condition(
     negate: str,
     search_text: str,
     expected_hrefs: list[str],
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-QUERY-006: CALDAV:text-match honors negate-condition='yes'/'no' with both collations."""
     assert (await bridge.request("MKCALENDAR", "/work/")).status == 201
@@ -1282,7 +1312,7 @@ async def test_i_query_006_text_match_negate_condition(
     assert (
         evaluate_raw(
             "query_text_match_collations",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={"kind": "collation_match", "expected_hrefs": expected_hrefs},
             response={
                 "status": rep.status,
@@ -1317,6 +1347,7 @@ async def test_i_query_006_param_filter_text_match_collations(
     negate: str,
     search_text: str,
     expected_hrefs: list[str],
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-QUERY-006: CALDAV:param-filter text-match honors i;ascii-casemap, i;octet, and negate-condition."""
     assert (await bridge.request("MKCALENDAR", "/work/")).status == 201
@@ -1362,7 +1393,7 @@ async def test_i_query_006_param_filter_text_match_collations(
     assert (
         evaluate_raw(
             "query_text_match_collations",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={"kind": "collation_match", "expected_hrefs": expected_hrefs},
             response={
                 "status": rep.status,
@@ -1394,7 +1425,9 @@ async def test_i_query_006_param_filter_text_match_collations(
     ids=["prop-unicode-casemap", "prop-wildcard-forbidden", "param-bogus-collation"],
 )
 async def test_i_query_006_unsupported_collation_rejected(
-    bridge: CalDavWireBridge, prop_filter_xml: str
+    bridge: CalDavWireBridge,
+    prop_filter_xml: str,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-QUERY-006: unsupported or wildcard collations return 403/409 <DAV:error><CALDAV:supported-collation/>."""
     assert (await bridge.request("MKCALENDAR", "/work/")).status == 201
@@ -1417,7 +1450,7 @@ async def test_i_query_006_unsupported_collation_rejected(
     assert (
         evaluate_raw(
             "query_text_match_collations",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={"kind": "unsupported_collation"},
             response={"status": rep.status, "body": rep.body},
         )
@@ -1428,6 +1461,7 @@ async def test_i_query_006_unsupported_collation_rejected(
 @pytest.mark.spec_invariant("I-QUERY-006")
 async def test_i_query_006_negate_condition_absent_property_does_not_match(
     bridge: CalDavWireBridge,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-QUERY-006: prop-filter with negate-condition='yes' requires the property to exist (absent STATUS does not match)."""
     assert (await bridge.request("MKCALENDAR", "/work/")).status == 201
@@ -1464,7 +1498,7 @@ async def test_i_query_006_negate_condition_absent_property_does_not_match(
     assert (
         evaluate_raw(
             "query_text_match_collations",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={
                 "kind": "collation_match",
                 "expected_hrefs": ["/work/confirmed.ics"],
@@ -1483,6 +1517,7 @@ async def test_i_query_006_negate_condition_absent_property_does_not_match(
 @pytest.mark.spec_invariant("I-QUERY-006")
 async def test_i_query_006_collation_query_respects_acl_read_isolation(
     multi_user_bridge: CalDavWireBridge,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-QUERY-006: collation-filtered calendar-query respects DAV:read ACL across anonymous, non-owner, and granted roles."""
     assert (
@@ -1550,7 +1585,7 @@ async def test_i_query_006_collation_query_respects_acl_read_isolation(
     assert (
         evaluate_raw(
             "query_text_match_collations",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={
                 "kind": "collation_match",
                 "expected_hrefs": ["/work/alpha.ics"],
@@ -1596,7 +1631,7 @@ async def test_i_query_006_collation_query_respects_acl_read_isolation(
     assert (
         evaluate_raw(
             "query_text_match_collations",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={
                 "kind": "collation_match",
                 "expected_hrefs": ["/work/alpha.ics"],
@@ -1656,6 +1691,7 @@ def _tz_query_resp(rep) -> dict[str, object]:
 @pytest.mark.spec_invariant("I-QUERY-007")
 async def test_i_query_007_timezone_overrides_collection_tz_for_components_and_prop_filter(
     bridge: CalDavWireBridge,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-QUERY-007: <CALDAV:timezone> overrides CALDAV:calendar-timezone for VEVENT, VTODO, VJOURNAL, DATE, and prop-filter."""
     mkcal = (
@@ -1792,7 +1828,7 @@ async def test_i_query_007_timezone_overrides_collection_tz_for_components_and_p
         assert (
             evaluate_raw(
                 "query_calendar_timezone_override",
-                policy=ICALDAV_SERVER_POLICY,
+                policy=spec_policy,
                 operation={
                     "kind": "timezone_query_resolution",
                     "expected_hrefs": expected,
@@ -1812,7 +1848,7 @@ async def test_i_query_007_timezone_overrides_collection_tz_for_components_and_p
     assert (
         evaluate_raw(
             "query_calendar_timezone_override",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={
                 "kind": "timezone_query_resolution",
                 "expected_hrefs": ["/tzcal/ev-float.ics"],
@@ -1826,6 +1862,7 @@ async def test_i_query_007_timezone_overrides_collection_tz_for_components_and_p
 @pytest.mark.spec_invariant("I-QUERY-007")
 async def test_i_query_007_dst_transition_entity_encoding_and_whitespace(
     bridge: CalDavWireBridge,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-QUERY-007: XML-entity-escaped DST VTIMEZONE with surrounding whitespace resolves spring-forward day."""
     assert (await bridge.request("MKCALENDAR", "/dstcal/")).status == 201
@@ -1870,7 +1907,7 @@ async def test_i_query_007_dst_transition_entity_encoding_and_whitespace(
         assert (
             evaluate_raw(
                 "query_calendar_timezone_override",
-                policy=ICALDAV_SERVER_POLICY,
+                policy=spec_policy,
                 operation={
                     "kind": "timezone_query_resolution",
                     "expected_hrefs": expected,
@@ -1907,7 +1944,10 @@ async def test_i_query_007_dst_transition_entity_encoding_and_whitespace(
 )
 @pytest.mark.parametrize("depth", ["0", "1"], ids=["depth-0", "depth-1"])
 async def test_i_query_007_invalid_timezone_payload_returns_precondition_error(
-    bridge: CalDavWireBridge, tz_xml: str, depth: str
+    bridge: CalDavWireBridge,
+    tz_xml: str,
+    depth: str,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-QUERY-007: invalid #PCDATA <CALDAV:timezone> fails with 403/409 <C:valid-calendar-data/> at Depth 0 and 1."""
     assert (await bridge.request("MKCALENDAR", "/tzerr/")).status == 201
@@ -1920,7 +1960,7 @@ async def test_i_query_007_invalid_timezone_payload_returns_precondition_error(
     assert (
         evaluate_raw(
             "query_calendar_timezone_override",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={"kind": "invalid_timezone"},
             response={"status": rep.status, "body": rep.body},
         )
@@ -1931,6 +1971,7 @@ async def test_i_query_007_invalid_timezone_payload_returns_precondition_error(
 @pytest.mark.spec_invariant("I-QUERY-007")
 async def test_i_query_007_depth_zero_valid_timezone_returns_empty_multistatus(
     bridge: CalDavWireBridge,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-QUERY-007: Depth:0 with valid <CALDAV:timezone> returns empty 207 Multi-Status."""
     assert (await bridge.request("MKCALENDAR", "/tzd0/")).status == 201
@@ -1946,7 +1987,7 @@ async def test_i_query_007_depth_zero_valid_timezone_returns_empty_multistatus(
     assert (
         evaluate_raw(
             "query_calendar_timezone_override",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={"kind": "timezone_query_resolution", "expected_hrefs": []},
             response=_tz_query_resp(rep),
         )
@@ -1964,7 +2005,9 @@ async def test_i_query_007_depth_zero_valid_timezone_returns_empty_multistatus(
     ids=["duplicate", "nested-xml"],
 )
 async def test_i_query_007_invalid_timezone_xml_structure_rejected(
-    bridge: CalDavWireBridge, tz_xml: str
+    bridge: CalDavWireBridge,
+    tz_xml: str,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-QUERY-007: duplicate or nested-XML <CALDAV:timezone> is rejected with 400 or valid-calendar-data."""
     assert (await bridge.request("MKCALENDAR", "/tzxml/")).status == 201
@@ -1977,7 +2020,7 @@ async def test_i_query_007_invalid_timezone_xml_structure_rejected(
     assert (
         evaluate_raw(
             "query_calendar_timezone_override",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={"kind": "invalid_timezone_xml"},
             response={"status": rep.status, "body": rep.body},
         )
@@ -2014,6 +2057,7 @@ async def test_i_query_007_ordinary_collection_rejects_supported_report(
 @pytest.mark.spec_invariant("I-QUERY-007")
 async def test_i_query_007_timezone_query_acl_ordering_and_isolation(
     multi_user_bridge: CalDavWireBridge,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-QUERY-007: anonymous/non-owner invalid timezone gets need-privileges; partial read grant never leaks."""
     assert (
@@ -2088,7 +2132,7 @@ async def test_i_query_007_timezone_query_acl_ordering_and_isolation(
     assert (
         evaluate_raw(
             "query_calendar_timezone_override",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={
                 "kind": "timezone_query_resolution",
                 "expected_hrefs": ["/tzacl/a.ics"],
@@ -2132,7 +2176,9 @@ async def test_i_query_007_timezone_query_acl_ordering_and_isolation(
     ],
 )
 async def test_i_query_008_invalid_filter_rejected_with_valid_filter(
-    bridge: CalDavWireBridge, filter_xml: str
+    bridge: CalDavWireBridge,
+    filter_xml: str,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-QUERY-008: invalid component nesting, non-VCALENDAR roots, and invalid time-range targets return 403/409 <C:valid-filter/>."""
     assert (await bridge.request("MKCALENDAR", "/work/")).status == 201
@@ -2145,7 +2191,7 @@ async def test_i_query_008_invalid_filter_rejected_with_valid_filter(
     assert (
         evaluate_raw(
             "query_calendar_valid_filter_rules",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={"kind": "invalid_filter"},
             response={"status": rep.status, "body": rep.body},
         )
@@ -2156,6 +2202,7 @@ async def test_i_query_008_invalid_filter_rejected_with_valid_filter(
 @pytest.mark.spec_invariant("I-QUERY-008")
 async def test_i_query_008_depth_zero_precedence_and_x_supported_filter(
     bridge: CalDavWireBridge,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-QUERY-008: Depth:0 still validates filters; 404/ordinary-collection and X-* precedence hold."""
     assert (await bridge.request("MKCALENDAR", "/work/")).status == 201
@@ -2173,7 +2220,7 @@ async def test_i_query_008_depth_zero_precedence_and_x_supported_filter(
     assert (
         evaluate_raw(
             "query_calendar_valid_filter_rules",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={"kind": "invalid_filter"},
             response={"status": depth0_rep.status, "body": depth0_rep.body},
         )
@@ -2221,6 +2268,7 @@ async def test_i_query_008_depth_zero_precedence_and_x_supported_filter(
 @pytest.mark.spec_invariant("I-QUERY-008")
 async def test_i_query_008_valid_hierarchy_passing_control(
     bridge: CalDavWireBridge,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-QUERY-008 (passing control): valid VEVENT/VTODO/VJOURNAL/VFREEBUSY/VTIMEZONE hierarchies return 207."""
     ev_with_alarm = (
@@ -2288,7 +2336,7 @@ async def test_i_query_008_valid_hierarchy_passing_control(
         assert (
             evaluate_raw(
                 "query_calendar_valid_filter_rules",
-                policy=ICALDAV_SERVER_POLICY,
+                policy=spec_policy,
                 operation={"kind": "valid_filter", "expected_hrefs": expected},
                 response={
                     "status": rep.status,
@@ -2350,6 +2398,7 @@ def _build_props_query_body(props_xml: str, *, comp_name: str = "VEVENT") -> byt
 @pytest.mark.spec_invariant("I-QUERY-009")
 async def test_i_query_009_requested_live_dead_and_missing_props(
     bridge: CalDavWireBridge,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-QUERY-009: calendar-query returns live/dead props (200), missing props (404), and deduped tags."""
     assert (await bridge.request("MKCALENDAR", "/work/")).status == 201
@@ -2394,7 +2443,7 @@ async def test_i_query_009_requested_live_dead_and_missing_props(
     assert (
         evaluate_raw(
             "query_calendar_requested_props",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={
                 "expected_href": "/work/ev.ics",
                 "expected_200_props": {
@@ -2423,7 +2472,7 @@ async def test_i_query_009_requested_live_dead_and_missing_props(
     assert (
         evaluate_raw(
             "query_calendar_requested_props",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={
                 "expected_href": "/work/ev.ics",
                 "expected_200_props": {},
@@ -2457,7 +2506,7 @@ async def test_i_query_009_requested_live_dead_and_missing_props(
         assert (
             evaluate_raw(
                 "query_calendar_requested_props",
-                policy=ICALDAV_SERVER_POLICY,
+                policy=spec_policy,
                 operation={
                     "expected_href": href,
                     "expected_200_props": {DAV_GETETAG: comp_etag},
@@ -2624,7 +2673,10 @@ async def test_i_query_009_acl_denied_and_mixed_child_allow(
     ids=["calendar-collection", "calendar-object-resource"],
 )
 async def test_i_query_010_supported_report_set_by_target(
-    bridge: CalDavWireBridge, target: str, op_kind: str
+    bridge: CalDavWireBridge,
+    target: str,
+    op_kind: str,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-QUERY-010: calendar collections and leaf resources advertise exact supported reports without duplicates."""
     assert (await bridge.request("MKCALENDAR", "/srs/")).status == 201
@@ -2659,7 +2711,7 @@ async def test_i_query_010_supported_report_set_by_target(
     assert (
         evaluate_raw(
             "query_report_advertisement_and_ordinary_collections",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={"kind": op_kind},
             response={"status": rep.status, "supported_reports": reports},
         )
@@ -2674,7 +2726,9 @@ async def test_i_query_010_supported_report_set_by_target(
     ids=["omitted", "depth-0", "depth-1", "depth-infinity"],
 )
 async def test_i_query_014_leaf_calendar_query_depth_and_filter(
-    bridge: CalDavWireBridge, depth_headers: dict[str, str]
+    bridge: CalDavWireBridge,
+    depth_headers: dict[str, str],
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-QUERY-014: calendar-query on a leaf resource evaluates matching and non-matching filters at all Depths."""
     assert (await bridge.request("MKCALENDAR", "/lcq/")).status == 201
@@ -2695,7 +2749,7 @@ async def test_i_query_014_leaf_calendar_query_depth_and_filter(
         assert (
             evaluate_raw(
                 "query_leaf_resource_reports",
-                policy=ICALDAV_SERVER_POLICY,
+                policy=spec_policy,
                 operation={"kind": "leaf_calendar_query", "expected_hrefs": expected},
                 response=_tz_query_resp(rep),
             )
@@ -2721,7 +2775,9 @@ async def test_i_query_014_leaf_calendar_query_depth_and_filter(
     ids=["omitted", "depth-0", "depth-1", "depth-infinity", "bogus-ignored"],
 )
 async def test_i_query_014_leaf_calendar_multiget_valid_ignores_depth(
-    bridge: CalDavWireBridge, depth_headers: dict[str, str]
+    bridge: CalDavWireBridge,
+    depth_headers: dict[str, str],
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-QUERY-014: leaf calendar-multiget with one matching href ignores Depth and returns exact values."""
     assert (await bridge.request("MKCALENDAR", "/lmg/")).status == 201
@@ -2741,7 +2797,7 @@ async def test_i_query_014_leaf_calendar_multiget_valid_ignores_depth(
     assert (
         evaluate_raw(
             "query_leaf_resource_reports",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={
                 "kind": "leaf_calendar_multiget_valid",
                 "expected_hrefs": ["/lmg/ev.ics"],
@@ -2754,7 +2810,7 @@ async def test_i_query_014_leaf_calendar_multiget_valid_ignores_depth(
     assert (
         evaluate_raw(
             "query_multiget_depth_and_prop_projection",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={
                 "requested_hrefs": ["/lmg/ev.ics"],
                 "requested_props": [DAV_GETETAG, CALDAV_DATA],
@@ -2809,7 +2865,9 @@ async def test_i_query_014_leaf_calendar_multiget_valid_ignores_depth(
     ],
 )
 async def test_i_query_014_leaf_calendar_multiget_rejects_invalid_hrefs(
-    bridge: CalDavWireBridge, raw_hrefs_xml: str
+    bridge: CalDavWireBridge,
+    raw_hrefs_xml: str,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-QUERY-014: leaf calendar-multiget rejects zero, empty, duplicate, and non-equivalent hrefs."""
     assert (await bridge.request("MKCALENDAR", "/lmgbad/")).status == 201
@@ -2832,7 +2890,7 @@ async def test_i_query_014_leaf_calendar_multiget_rejects_invalid_hrefs(
     assert (
         evaluate_raw(
             "query_leaf_resource_reports",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={"kind": "leaf_calendar_multiget_invalid_href"},
             response={"status": rep.status},
         )
@@ -2875,7 +2933,11 @@ async def test_i_query_014_leaf_calendar_multiget_rejects_invalid_hrefs(
     ],
 )
 async def test_i_query_010_ordinary_and_root_reject_calendar_reports(
-    bridge: CalDavWireBridge, target: str, report_kind: str, depth: str
+    bridge: CalDavWireBridge,
+    target: str,
+    report_kind: str,
+    depth: str,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-QUERY-010: root, /principals/, mapped principals, and ordinary collections return 403 supported-report."""
     assert (await bridge.request("MKCOL", "/plain/")).status == 201
@@ -2912,7 +2974,7 @@ async def test_i_query_010_ordinary_and_root_reject_calendar_reports(
     assert (
         evaluate_raw(
             "query_report_advertisement_and_ordinary_collections",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={"kind": "ordinary_collection_report"},
             response={"status": rep.status, "body": rep.body},
         )
@@ -3057,6 +3119,7 @@ async def test_i_query_010_unmapped_targets_and_acl_roles(
 @pytest.mark.spec_invariant("I-QUERY-004")
 async def test_i_query_004_vfreebusy_time_range_semantics(
     bridge: CalDavWireBridge,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-QUERY-004: VFREEBUSY time-range obeys DTSTART/DTEND precedence and FREEBUSY fallback (RFC 4791 §9.9)."""
     mkcal_body = (
@@ -3140,7 +3203,7 @@ async def test_i_query_004_vfreebusy_time_range_semantics(
         assert (
             evaluate_raw(
                 "query_calendar_time_range_semantics",
-                policy=ICALDAV_SERVER_POLICY,
+                policy=spec_policy,
                 operation={"kind": "valid_range", "expected_hrefs": expected_hrefs},
                 response={
                     "status": rep.status,
@@ -3156,6 +3219,7 @@ async def test_i_query_004_vfreebusy_time_range_semantics(
 @pytest.mark.spec_invariant("I-QUERY-004")
 async def test_i_query_004_valarm_time_range_semantics(
     bridge: CalDavWireBridge,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-QUERY-004: VALARM time-range matches relative, repeating, recurring, override, absolute, and TZ-aware alarms (RFC 4791 §9.9)."""
     assert (await bridge.request("MKCALENDAR", "/alarms/")).status == 201
@@ -3285,7 +3349,7 @@ async def test_i_query_004_valarm_time_range_semantics(
         assert (
             evaluate_raw(
                 "query_calendar_time_range_semantics",
-                policy=ICALDAV_SERVER_POLICY,
+                policy=spec_policy,
                 operation={"kind": "valid_range", "expected_hrefs": expected_hrefs},
                 response={
                     "status": rep.status,
@@ -3358,7 +3422,9 @@ def _prop_200_tags(entry: VerbatimMultiStatusEntry) -> list[str]:
     "target_path", ["/cal/", "/cal/ev.ics"], ids=["calendar", "resource"]
 )
 async def test_i_query_011_supported_collation_set_advertised(
-    bridge: CalDavWireBridge, target_path: str
+    bridge: CalDavWireBridge,
+    target_path: str,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-QUERY-011: calendars and calendar object resources advertise i;ascii-casemap and i;octet."""
     assert (await bridge.request("MKCALENDAR", "/cal/")).status == 201
@@ -3386,7 +3452,7 @@ async def test_i_query_011_supported_collation_set_advertised(
     assert (
         evaluate_raw(
             "query_supported_collation_set",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={
                 "kind": "collation_set_prop",
                 "supports_text_match_report": True,
@@ -3412,7 +3478,9 @@ async def test_i_query_011_supported_collation_set_advertised(
     ids=["root", "principals", "principal", "ordinary"],
 )
 async def test_i_query_011_non_text_match_resources(
-    bridge: CalDavWireBridge, target_path: str
+    bridge: CalDavWireBridge,
+    target_path: str,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-QUERY-011: non-text-matching resources omit supported-collation-set (404)."""
     assert (await bridge.request("MKCOL", "/ordinary/")).status == 201
@@ -3429,7 +3497,7 @@ async def test_i_query_011_non_text_match_resources(
     assert (
         evaluate_raw(
             "query_supported_collation_set",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={
                 "kind": "collation_set_prop",
                 "supports_text_match_report": False,
@@ -3443,6 +3511,7 @@ async def test_i_query_011_non_text_match_resources(
 @pytest.mark.spec_invariant("I-QUERY-011")
 async def test_i_query_011_depth_one_allprop_include_propname_and_report_prop(
     bridge: CalDavWireBridge,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-QUERY-011: Depth:1, unmapped 404, bare/empty allprop exclusion, allprop+include, propname, and calendar-query prop."""
     assert (await bridge.request("MKCALENDAR", "/cal/")).status == 201
@@ -3478,7 +3547,7 @@ async def test_i_query_011_depth_one_allprop_include_propname_and_report_prop(
         assert (
             evaluate_raw(
                 "query_supported_collation_set",
-                policy=ICALDAV_SERVER_POLICY,
+                policy=spec_policy,
                 operation={
                     "kind": "collation_set_prop",
                     "supports_text_match_report": True,
@@ -3520,7 +3589,7 @@ async def test_i_query_011_depth_one_allprop_include_propname_and_report_prop(
             assert (
                 evaluate_raw(
                     "query_supported_collation_set",
-                    policy=ICALDAV_SERVER_POLICY,
+                    policy=spec_policy,
                     operation={
                         "kind": "allprop_exclusion",
                         "bare_allprop": True,
@@ -3537,7 +3606,7 @@ async def test_i_query_011_depth_one_allprop_include_propname_and_report_prop(
         assert (
             evaluate_raw(
                 "query_supported_collation_set",
-                policy=ICALDAV_SERVER_POLICY,
+                policy=spec_policy,
                 operation={
                     "kind": "allprop_exclusion",
                     "bare_allprop": False,
@@ -3557,7 +3626,7 @@ async def test_i_query_011_depth_one_allprop_include_propname_and_report_prop(
         assert (
             evaluate_raw(
                 "query_supported_collation_set",
-                policy=ICALDAV_SERVER_POLICY,
+                policy=spec_policy,
                 operation={
                     "kind": "propname",
                     "supports_text_match_report": True,
@@ -3586,7 +3655,7 @@ async def test_i_query_011_depth_one_allprop_include_propname_and_report_prop(
     assert (
         evaluate_raw(
             "query_supported_collation_set",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={
                 "kind": "collation_set_prop",
                 "supports_text_match_report": True,
@@ -3610,7 +3679,10 @@ async def test_i_query_011_depth_one_allprop_include_propname_and_report_prop(
     ids=["calendar", "resource", "ordinary"],
 )
 async def test_i_query_011_protected_against_proppatch(
-    bridge: CalDavWireBridge, target: str, expected_after_status: int
+    bridge: CalDavWireBridge,
+    target: str,
+    expected_after_status: int,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-QUERY-011: protected against PROPPATCH set/remove across calendar, resource, and ordinary collections."""
     assert (await bridge.request("MKCALENDAR", "/cal/")).status == 201
@@ -3663,7 +3735,7 @@ async def test_i_query_011_protected_against_proppatch(
         assert (
             evaluate_raw(
                 "query_supported_collation_set",
-                policy=ICALDAV_SERVER_POLICY,
+                policy=spec_policy,
                 operation={
                     "kind": "protected_property_rejection",
                     "property_tag": _SUPPORTED_COLLATION_SET_TAG,
@@ -3684,6 +3756,7 @@ async def test_i_query_011_protected_against_proppatch(
 @pytest.mark.spec_invariant("I-QUERY-011")
 async def test_i_query_011_mkcalendar_rejects_supported_collation_set(
     bridge: CalDavWireBridge,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-QUERY-011: MKCALENDAR rejects setting protected supported-collation-set without creating collection."""
     mk_body = (
@@ -3704,7 +3777,7 @@ async def test_i_query_011_mkcalendar_rejects_supported_collation_set(
     assert (
         evaluate_raw(
             "query_supported_collation_set",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={
                 "kind": "protected_property_rejection",
                 "property_tag": _SUPPORTED_COLLATION_SET_TAG,
@@ -3724,6 +3797,7 @@ async def test_i_query_011_mkcalendar_rejects_supported_collation_set(
 @pytest.mark.spec_invariant("I-QUERY-011")
 async def test_i_query_011_acl_and_text_match_consistency(
     multi_user_bridge: CalDavWireBridge,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-QUERY-011: enforces DAV:read/write-properties ACL roles and matches text-match collations."""
     assert (
@@ -3789,7 +3863,7 @@ async def test_i_query_011_acl_and_text_match_consistency(
             assert (
                 evaluate_raw(
                     "query_supported_collation_set",
-                    policy=ICALDAV_SERVER_POLICY,
+                    policy=spec_policy,
                     operation={
                         "kind": "collation_set_prop",
                         "supports_text_match_report": True,
@@ -3864,7 +3938,7 @@ async def test_i_query_011_acl_and_text_match_consistency(
         assert (
             evaluate_raw(
                 "query_text_match_collations",
-                policy=ICALDAV_SERVER_POLICY,
+                policy=spec_policy,
                 operation={
                     "kind": "collation_match",
                     "expected_hrefs": ["/cal/ev.ics"],
@@ -3890,7 +3964,7 @@ async def test_i_query_011_acl_and_text_match_consistency(
     assert (
         evaluate_raw(
             "query_text_match_collations",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={"kind": "unsupported_collation"},
             response={"status": rep_bad.status, "body": rep_bad.body},
         )
@@ -4203,7 +4277,9 @@ _EASTERN_TZ_ICS = (
     "report_mode", ["query", "query-leaf", "multiget-coll", "multiget-leaf"]
 )
 async def test_i_query_012_partial_subset_novalue_and_x_extensions(
-    bridge: CalDavWireBridge, report_mode: str
+    bridge: CalDavWireBridge,
+    report_mode: str,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-QUERY-012: empty verbatim, comp/prop/allprop/allcomp, novalue yes/no, X-*, and ETag stability."""
     assert (await bridge.request("MKCALENDAR", "/part/")).status == 201
@@ -4235,7 +4311,7 @@ async def test_i_query_012_partial_subset_novalue_and_x_extensions(
     assert (
         evaluate_raw(
             "query_calendar_data_subsetting",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={
                 "kind": "full_object",
                 "expected_ics": stored_text.replace("\r\n", "\n"),
@@ -4315,7 +4391,7 @@ async def test_i_query_012_partial_subset_novalue_and_x_extensions(
     assert (
         evaluate_raw(
             "query_calendar_data_subsetting",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={"kind": "subset", "expected_tree": expected_tree},
             response={
                 "status": rep_sub.status,
@@ -4370,7 +4446,7 @@ async def test_i_query_012_partial_subset_novalue_and_x_extensions(
     assert (
         evaluate_raw(
             "query_calendar_data_subsetting",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={"kind": "subset", "expected_tree": all_tree},
             response={
                 "status": rep_all.status,
@@ -4412,7 +4488,7 @@ async def test_i_query_012_partial_subset_novalue_and_x_extensions(
     assert (
         evaluate_raw(
             "query_calendar_data_subsetting",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={"kind": "subset", "expected_tree": combo_tree},
             response={
                 "status": rep_combo.status,
@@ -4438,7 +4514,7 @@ async def test_i_query_012_partial_subset_novalue_and_x_extensions(
     assert (
         evaluate_raw(
             "query_calendar_data_subsetting",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={"kind": "subset", "expected_tree": None},
             response={
                 "status": rep_miss.status,
@@ -4461,7 +4537,9 @@ async def test_i_query_012_partial_subset_novalue_and_x_extensions(
     ],
 )
 async def test_i_query_012_invalid_subset_matrix(
-    bridge: CalDavWireBridge, bad_inner: str
+    bridge: CalDavWireBridge,
+    bad_inner: str,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-QUERY-012: malformed <C:comp>/<C:prop> XML returns 400 Bad Request."""
     assert (await bridge.request("MKCALENDAR", "/part/")).status == 201
@@ -4476,7 +4554,7 @@ async def test_i_query_012_invalid_subset_matrix(
     assert (
         evaluate_raw(
             "query_calendar_data_subsetting",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={"kind": "invalid_subset"},
             response={"status": rep.status},
         )
@@ -4487,6 +4565,7 @@ async def test_i_query_012_invalid_subset_matrix(
 @pytest.mark.spec_invariant("I-QUERY-012")
 async def test_i_query_012_acl_and_resource_targets(
     multi_user_bridge: CalDavWireBridge,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-QUERY-012: anonymous/non-owner denied, read-grant allowed, ordinary 403, missing 404."""
     assert (
@@ -4553,7 +4632,7 @@ async def test_i_query_012_acl_and_resource_targets(
     assert (
         evaluate_raw(
             "query_calendar_data_subsetting",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={
                 "kind": "subset",
                 "expected_tree": {
@@ -4593,7 +4672,9 @@ async def test_i_query_012_acl_and_resource_targets(
     "report_mode", ["query", "query-leaf", "multiget-coll", "multiget-leaf"]
 )
 async def test_i_query_013_expand_limit_recurrence_and_freebusy(
-    bridge: CalDavWireBridge, report_mode: str
+    bridge: CalDavWireBridge,
+    report_mode: str,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-QUERY-013/015: expand, limit-recurrence-set, limit-freebusy-set, and span/bound errors."""
     mkcal_body = (
@@ -4705,7 +4786,7 @@ async def test_i_query_013_expand_limit_recurrence_and_freebusy(
     assert (
         evaluate_raw(
             "query_calendar_data_expand",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={
                 "kind": "expand",
                 "expected_instances": [
@@ -4754,7 +4835,7 @@ async def test_i_query_013_expand_limit_recurrence_and_freebusy(
     assert (
         evaluate_raw(
             "query_calendar_data_limit_sets",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={
                 "kind": "limit_recurrence_set",
                 "expect_vtimezone": True,
@@ -4808,7 +4889,7 @@ async def test_i_query_013_expand_limit_recurrence_and_freebusy(
     assert (
         evaluate_raw(
             "query_calendar_data_limit_sets",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={
                 "kind": "limit_freebusy_set",
                 "expected_other_props": [
@@ -4845,7 +4926,7 @@ async def test_i_query_013_expand_limit_recurrence_and_freebusy(
     assert (
         evaluate_raw(
             "query_calendar_data_expand",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={"kind": "invalid_temporal"},
             response={"status": rep_inv.status},
         )
@@ -4865,7 +4946,7 @@ async def test_i_query_013_expand_limit_recurrence_and_freebusy(
     assert (
         evaluate_raw(
             "query_calendar_data_expand",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={"kind": "expansion_limit"},
             response={
                 "status": rep_big.status,
@@ -4887,7 +4968,9 @@ async def test_i_query_013_expand_limit_recurrence_and_freebusy(
     ],
 )
 async def test_i_query_013_invalid_temporal_matrix_and_depth_zero(
-    bridge: CalDavWireBridge, bad_xml: str
+    bridge: CalDavWireBridge,
+    bad_xml: str,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-QUERY-013: Depth: 0 calendar-query still rejects invalid temporal XML/bounds with 400."""
     assert (await bridge.request("MKCALENDAR", "/tz0/")).status == 201
@@ -4902,7 +4985,7 @@ async def test_i_query_013_invalid_temporal_matrix_and_depth_zero(
     assert (
         evaluate_raw(
             "query_calendar_data_expand",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={"kind": "invalid_temporal"},
             response={"status": rep.status},
         )
@@ -4913,6 +4996,7 @@ async def test_i_query_013_invalid_temporal_matrix_and_depth_zero(
 @pytest.mark.spec_invariant("I-QUERY-013")
 async def test_i_query_013_floating_cal_tz_request_tz_acl_and_targets(
     multi_user_bridge: CalDavWireBridge,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-QUERY-013: CALDAV:calendar-timezone & <C:timezone> override; ACL & target checks."""
     assert (
@@ -4970,7 +5054,7 @@ async def test_i_query_013_floating_cal_tz_request_tz_acl_and_targets(
     assert (
         evaluate_raw(
             "query_calendar_data_expand",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={
                 "kind": "expand",
                 "expected_instances": [
@@ -5014,7 +5098,7 @@ async def test_i_query_013_floating_cal_tz_request_tz_acl_and_targets(
     assert (
         evaluate_raw(
             "query_calendar_data_expand",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={
                 "kind": "expand",
                 "expected_instances": [
@@ -5079,6 +5163,7 @@ async def test_i_query_013_floating_cal_tz_request_tz_acl_and_targets(
 @pytest.mark.spec_invariant("I-QUERY-013", "I-QUERY-015")
 async def test_i_query_013_vtodo_vjournal_date_dst_cross_tz_and_this_and_future(
     bridge: CalDavWireBridge,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-QUERY-013/015: VTODO, VJOURNAL, VALUE=DATE, cross-DST, cross-TZ override, moved-in/out/orphan, THISANDFUTURE."""
     assert (await bridge.request("MKCALENDAR", "/rich/")).status == 201
@@ -5153,7 +5238,7 @@ async def test_i_query_013_vtodo_vjournal_date_dst_cross_tz_and_this_and_future(
     assert (
         evaluate_raw(
             "query_calendar_data_expand",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={
                 "kind": "expand",
                 "expected_instances": [
@@ -5199,7 +5284,7 @@ async def test_i_query_013_vtodo_vjournal_date_dst_cross_tz_and_this_and_future(
     assert (
         evaluate_raw(
             "query_calendar_data_expand",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={
                 "kind": "expand",
                 "expected_instances": [
@@ -5239,7 +5324,7 @@ async def test_i_query_013_vtodo_vjournal_date_dst_cross_tz_and_this_and_future(
     assert (
         evaluate_raw(
             "query_calendar_data_expand",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={
                 "kind": "expand",
                 "expected_instances": [
@@ -5280,7 +5365,7 @@ async def test_i_query_013_vtodo_vjournal_date_dst_cross_tz_and_this_and_future(
     assert (
         evaluate_raw(
             "query_calendar_data_expand",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={
                 "kind": "expand",
                 "expected_instances": [
@@ -5344,7 +5429,7 @@ async def test_i_query_013_vtodo_vjournal_date_dst_cross_tz_and_this_and_future(
     assert (
         evaluate_raw(
             "query_calendar_data_limit_sets",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={
                 "kind": "limit_recurrence_set",
                 "expect_vtimezone": True,
@@ -5390,7 +5475,7 @@ async def test_i_query_013_vtodo_vjournal_date_dst_cross_tz_and_this_and_future(
     assert (
         evaluate_raw(
             "query_calendar_data_limit_sets",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={
                 "kind": "limit_recurrence_set",
                 "expect_vtimezone": False,
@@ -5417,6 +5502,7 @@ async def test_i_query_013_vtodo_vjournal_date_dst_cross_tz_and_this_and_future(
 @pytest.mark.spec_invariant("I-QUERY-013")
 async def test_i_query_013_instance_count_limit_returns_postcondition(
     bridge: CalDavWireBridge,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-QUERY-013: expanding > MAX_EXPAND_INSTANCES fails with 403/409/507 + postcondition."""
     # Lower the in-process limit so local runs don't expand 50k instances; heavy_ics
@@ -5448,7 +5534,7 @@ async def test_i_query_013_instance_count_limit_returns_postcondition(
     assert (
         evaluate_raw(
             "query_calendar_data_expand",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={"kind": "expansion_limit"},
             response={"status": rep.status, "error_conditions": [err] if err else []},
         )

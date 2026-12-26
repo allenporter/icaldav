@@ -24,7 +24,7 @@ from icaldav.xml.propfind import PropfindItem
 
 from .caldav_bridge import CalDavWireBridge
 from .invariant_registry import evaluate_raw
-from .oracle_policy import ICALDAV_SERVER_POLICY
+from .oracle_policy import PolicyConfig
 from .wire_helpers import BACKENDS, ICS_HEADERS, XML_HEADERS, user_headers
 from .wire_helpers import extract_props_and_statuses as _extract_props_and_statuses
 
@@ -98,7 +98,9 @@ async def test_control_proppatch_all_acl_props_protected(
 @pytest.mark.spec_invariant("I-ACL-002")
 @pytest.mark.parametrize("target", ["/", "/principals/user/", "/cal/ev.ics"])
 async def test_i_acl_002_explicit_acl_props_on_non_calendar_targets(
-    bridge: CalDavWireBridge, target: str
+    bridge: CalDavWireBridge,
+    target: str,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-ACL-002: Root, principal, and calendar object resources also expose all Section 5 ACL props."""
     ics = (
@@ -121,7 +123,7 @@ async def test_i_acl_002_explicit_acl_props_on_non_calendar_targets(
     statuses, xml_by_tag = _extract_props_and_statuses(resp.body)
     violations = evaluate_raw(
         "acl_live_properties_and_discovery",
-        policy=ICALDAV_SERVER_POLICY,
+        policy=spec_policy,
         operation={"kind": "explicit_props"},
         response={
             "status": resp.status,
@@ -133,7 +135,9 @@ async def test_i_acl_002_explicit_acl_props_on_non_calendar_targets(
 
 
 @pytest.mark.spec_invariant("I-ACL-001")
-async def test_i_acl_001_supported_privilege_set_tree(bridge: CalDavWireBridge) -> None:
+async def test_i_acl_001_supported_privilege_set_tree(
+    bridge: CalDavWireBridge, spec_policy: PolicyConfig
+) -> None:
     """I-ACL-001: DAV:supported-privilege-set obeys §3.12 aggregation and includes CALDAV:read-free-busy."""
     assert (await bridge.request("MKCALENDAR", "/cal/")).status == 201
     resp = await bridge.request(
@@ -146,7 +150,7 @@ async def test_i_acl_001_supported_privilege_set_tree(bridge: CalDavWireBridge) 
     _, xml_by_tag = _extract_props_and_statuses(resp.body)
     violations = evaluate_raw(
         "acl_privilege_tree_and_current_user_set",
-        policy=ICALDAV_SERVER_POLICY,
+        policy=spec_policy,
         operation={"kind": "privilege_tree"},
         response={
             "supported_privilege_set_xml": xml_by_tag.get(
@@ -160,6 +164,7 @@ async def test_i_acl_001_supported_privilege_set_tree(bridge: CalDavWireBridge) 
 @pytest.mark.spec_invariant("I-ACL-001")
 async def test_i_acl_001_current_user_privilege_set_format(
     bridge: CalDavWireBridge,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-ACL-001: DAV:current-user-privilege-set lists each privilege in its own <DAV:privilege>."""
     assert (await bridge.request("MKCALENDAR", "/cal/")).status == 201
@@ -173,7 +178,7 @@ async def test_i_acl_001_current_user_privilege_set_format(
     _, xml_by_tag = _extract_props_and_statuses(resp.body)
     violations = evaluate_raw(
         "acl_privilege_tree_and_current_user_set",
-        policy=ICALDAV_SERVER_POLICY,
+        policy=spec_policy,
         operation={"kind": "current_user_privileges"},
         response={
             "supported_privilege_set_xml": xml_by_tag.get(
@@ -188,7 +193,9 @@ async def test_i_acl_001_current_user_privilege_set_format(
 
 
 @pytest.mark.spec_invariant("I-ACL-002")
-async def test_i_acl_002_explicit_acl_live_properties(bridge: CalDavWireBridge) -> None:
+async def test_i_acl_002_explicit_acl_live_properties(
+    bridge: CalDavWireBridge, spec_policy: PolicyConfig
+) -> None:
     """I-ACL-002: Explicit PROPFIND returns 200 OK with valid XML for Section 5 ACL properties."""
     assert (await bridge.request("MKCALENDAR", "/cal/")).status == 201
     resp = await bridge.request(
@@ -200,7 +207,7 @@ async def test_i_acl_002_explicit_acl_live_properties(bridge: CalDavWireBridge) 
     statuses, xml_by_tag = _extract_props_and_statuses(resp.body)
     violations = evaluate_raw(
         "acl_live_properties_and_discovery",
-        policy=ICALDAV_SERVER_POLICY,
+        policy=spec_policy,
         operation={"kind": "explicit_props"},
         response={
             "status": resp.status,
@@ -214,6 +221,7 @@ async def test_i_acl_002_explicit_acl_live_properties(bridge: CalDavWireBridge) 
 @pytest.mark.spec_invariant("I-ACL-002")
 async def test_i_acl_002_allprop_excludes_acl_properties(
     bridge: CalDavWireBridge,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-ACL-002: PROPFIND DAV:allprop excludes Section 5 ACL properties under AclAllpropMode.EXCLUDE."""
     assert (await bridge.request("MKCALENDAR", "/cal/")).status == 201
@@ -227,7 +235,7 @@ async def test_i_acl_002_allprop_excludes_acl_properties(
     returned_props = list(statuses.keys())
     violations = evaluate_raw(
         "acl_live_properties_and_discovery",
-        policy=ICALDAV_SERVER_POLICY,
+        policy=spec_policy,
         operation={"kind": "allprop"},
         response={"status": resp.status, "returned_props": returned_props},
     )
@@ -237,6 +245,7 @@ async def test_i_acl_002_allprop_excludes_acl_properties(
 @pytest.mark.spec_invariant("I-ACL-002")
 async def test_i_acl_002_options_advertises_access_control(
     bridge: CalDavWireBridge,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-ACL-002: OPTIONS DAV response header includes 'access-control' token."""
     assert (await bridge.request("MKCALENDAR", "/cal/")).status == 201
@@ -249,7 +258,7 @@ async def test_i_acl_002_options_advertises_access_control(
     ]
     violations = evaluate_raw(
         "acl_live_properties_and_discovery",
-        policy=ICALDAV_SERVER_POLICY,
+        policy=spec_policy,
         operation={"kind": "options"},
         response={"status": resp.status, "dav_tokens": dav_tokens},
     )
@@ -285,7 +294,9 @@ _PRINCIPAL_URL_PROPPATCH_REMOVE = (
     ids=["alice-own", "alice-reads-bob"],
 )
 async def test_i_acl_005_principal_url_explicit_propfind_owner(
-    multi_user_bridge: CalDavWireBridge, target_principal: str
+    multi_user_bridge: CalDavWireBridge,
+    target_principal: str,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-ACL-005: Explicit PROPFIND on principal returns DAV:principal-URL matching the target principal."""
     resp = await multi_user_bridge.request(
@@ -298,7 +309,7 @@ async def test_i_acl_005_principal_url_explicit_propfind_owner(
     assert (
         evaluate_raw(
             "acl_principal_url_property",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={"kind": "explicit_propfind", "expected_href": target_principal},
             response={
                 "status": resp.status,
@@ -313,6 +324,7 @@ async def test_i_acl_005_principal_url_explicit_propfind_owner(
 @pytest.mark.spec_invariant("I-ACL-005")
 async def test_i_acl_005_principal_url_non_owner_acl_grant(
     multi_user_bridge: CalDavWireBridge,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-ACL-005: Non-owner is denied before grant and receives valid DAV:principal-URL after DAV:read grant."""
     denied = await multi_user_bridge.request(
@@ -349,7 +361,7 @@ async def test_i_acl_005_principal_url_non_owner_acl_grant(
     assert (
         evaluate_raw(
             "acl_principal_url_property",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={
                 "kind": "explicit_propfind",
                 "expected_href": "/principals/bob/",
@@ -367,6 +379,7 @@ async def test_i_acl_005_principal_url_non_owner_acl_grant(
 @pytest.mark.spec_invariant("I-ACL-005")
 async def test_i_acl_005_principal_url_allprop(
     multi_user_bridge: CalDavWireBridge,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-ACL-005: PROPFIND DAV:allprop on principal honors PrincipalPropsAllpropMode."""
     resp = await multi_user_bridge.request(
@@ -379,7 +392,7 @@ async def test_i_acl_005_principal_url_allprop(
     assert (
         evaluate_raw(
             "acl_principal_url_property",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={"kind": "allprop"},
             response={"status": resp.status, "returned_props": list(statuses.keys())},
         )
@@ -409,7 +422,9 @@ async def test_i_acl_005_principal_url_unauthenticated_access(
     ids=["set", "remove"],
 )
 async def test_i_acl_005_principal_url_proppatch_protected_on_principal(
-    multi_user_bridge: CalDavWireBridge, patch_body: bytes
+    multi_user_bridge: CalDavWireBridge,
+    patch_body: bytes,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-ACL-005: PROPPATCH set/remove on DAV:principal-URL on a principal is rejected and leaves it unchanged."""
     patch_resp = await multi_user_bridge.request(
@@ -435,7 +450,7 @@ async def test_i_acl_005_principal_url_proppatch_protected_on_principal(
     assert (
         evaluate_raw(
             "acl_principal_url_property",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             before={"principal_url": "/principals/alice/"},
             operation={"kind": "proppatch_protected"},
             response={"status": patch_resp.status, "prop_status": prop_status},
@@ -452,7 +467,9 @@ async def test_i_acl_005_principal_url_proppatch_protected_on_principal(
     ids=["set", "remove"],
 )
 async def test_i_acl_005_principal_url_proppatch_protected_on_calendar(
-    multi_user_bridge: CalDavWireBridge, patch_body: bytes
+    multi_user_bridge: CalDavWireBridge,
+    patch_body: bytes,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-ACL-005: PROPPATCH set/remove on DAV:principal-URL on a calendar collection is rejected with 207/403."""
     assert (
@@ -474,7 +491,7 @@ async def test_i_acl_005_principal_url_proppatch_protected_on_calendar(
     assert (
         evaluate_raw(
             "acl_principal_url_property",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={"kind": "proppatch_protected", "is_principal": False},
             response={"status": patch_resp.status, "prop_status": prop_status},
         )
@@ -485,6 +502,7 @@ async def test_i_acl_005_principal_url_proppatch_protected_on_calendar(
 @pytest.mark.spec_invariant("I-ACL-005")
 async def test_i_acl_005_unmapped_principal_returns_404(
     multi_user_bridge: CalDavWireBridge,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-ACL-005: PROPFIND on an unmapped principal URL returns 404 Not Found."""
     resp = await multi_user_bridge.request(
@@ -496,7 +514,7 @@ async def test_i_acl_005_unmapped_principal_returns_404(
     assert (
         evaluate_raw(
             "acl_principal_url_property",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={"kind": "unmapped_principal"},
             response={"status": resp.status},
         )
@@ -579,7 +597,9 @@ def _propfind_items_to_entries(items: list[PropfindItem]) -> list[dict[str, obje
 @pytest.mark.parametrize("backend", BACKENDS)
 @pytest.mark.parametrize("query_match", ["alice", "nonexistent"])
 async def test_i_acl_008_client_principal_search_live_backends(
-    backend: str, query_match: str
+    backend: str,
+    query_match: str,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-ACL-008: CalDavClient.principal_property_search against real router backends."""
     store: CalendarStore = (
@@ -644,7 +664,7 @@ async def test_i_acl_008_client_principal_search_live_backends(
     assert (
         evaluate_raw(
             "acl_client_principal_property_search",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={
                 "method": wire["method"],
                 "depth": wire["depth"],
@@ -664,9 +684,9 @@ async def test_i_acl_008_client_principal_search_live_backends(
 
 
 @pytest.mark.spec_invariant("I-ACL-008")
-async def test_i_acl_008_client_principal_search_custom_ns_and_mixed_propstats() -> (
-    None
-):
+async def test_i_acl_008_client_principal_search_custom_ns_and_mixed_propstats(
+    spec_policy: PolicyConfig,
+) -> None:
     """I-ACL-008: custom namespace property search keeps 200 props separate from 403 props."""
     raw_resp = (
         b'<?xml version="1.0" encoding="utf-8"?>'
@@ -702,7 +722,7 @@ async def test_i_acl_008_client_principal_search_custom_ns_and_mixed_propstats()
     assert (
         evaluate_raw(
             "acl_client_principal_property_search",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={
                 "method": captured["method"],
                 "depth": captured["depth"],
@@ -734,7 +754,9 @@ async def test_i_acl_008_client_principal_search_custom_ns_and_mixed_propstats()
     ],
 )
 async def test_i_acl_008_client_principal_search_error_statuses(
-    status: int, expected_error_kind: str
+    status: int,
+    expected_error_kind: str,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-ACL-008: auth and non-207 responses surface errors instead of returning []."""
     captured: dict[str, object] = {}
@@ -767,7 +789,7 @@ async def test_i_acl_008_client_principal_search_error_statuses(
     assert (
         evaluate_raw(
             "acl_client_principal_property_search",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={
                 "method": captured["method"],
                 "depth": captured["depth"],

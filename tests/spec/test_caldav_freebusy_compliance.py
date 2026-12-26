@@ -8,7 +8,7 @@ import pytest
 
 from .caldav_bridge import CalDavWireBridge
 from .invariant_registry import evaluate_raw
-from .oracle_policy import ICALDAV_SERVER_POLICY
+from .oracle_policy import PolicyConfig
 from .wire_helpers import ICS_HEADERS, XML_HEADERS, extract_dav_error_tag, user_headers
 
 _Q_START = "20260601T000000Z"
@@ -88,12 +88,13 @@ def _eval_rollup(
     resp: Any,
     expected_busy: list[dict[str, str]],
     *,
+    policy: PolicyConfig,
     query_start: str = _Q_START,
     query_end: str = _Q_END,
 ) -> list[str]:
     return evaluate_raw(
         "free_busy_query_rollup_and_bounds",
-        policy=ICALDAV_SERVER_POLICY,
+        policy=policy,
         operation={
             "kind": "rollup",
             "query_start": query_start,
@@ -111,10 +112,14 @@ def _eval_rollup(
 @pytest.mark.spec_invariant("I-FREEBUSY-001")
 async def test_i_freebusy_001_empty_collection_and_depth_default_zero(
     bridge: CalDavWireBridge,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-FREEBUSY-001: empty calendar and omitted/Depth:0 return empty VFREEBUSY."""
     assert (await bridge.request("MKCALENDAR", "/cal/")).status == 201
-    assert _eval_rollup(await _run_fb(bridge, "/cal/", depth="1"), []) == []
+    assert (
+        _eval_rollup(await _run_fb(bridge, "/cal/", depth="1"), [], policy=spec_policy)
+        == []
+    )
 
     ev = (
         b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Spec//EN\r\n"
@@ -125,20 +130,37 @@ async def test_i_freebusy_001_empty_collection_and_depth_default_zero(
     await _put_ics(bridge, "/cal/ev.ics", ev)
 
     # RFC 4791 §7.10: omitted Depth assumes Depth: 0 (collection itself has no VEVENTs).
-    assert _eval_rollup(await _run_fb(bridge, "/cal/", depth=None), []) == []
-    assert _eval_rollup(await _run_fb(bridge, "/cal/", depth="0"), []) == []
+    assert (
+        _eval_rollup(await _run_fb(bridge, "/cal/", depth=None), [], policy=spec_policy)
+        == []
+    )
+    assert (
+        _eval_rollup(await _run_fb(bridge, "/cal/", depth="0"), [], policy=spec_policy)
+        == []
+    )
     expected = [
         {"fbtype": "BUSY", "start": "20260601T090000Z", "end": "20260601T100000Z"}
     ]
-    assert _eval_rollup(await _run_fb(bridge, "/cal/", depth="1"), expected) == []
     assert (
-        _eval_rollup(await _run_fb(bridge, "/cal/", depth="infinity"), expected) == []
+        _eval_rollup(
+            await _run_fb(bridge, "/cal/", depth="1"), expected, policy=spec_policy
+        )
+        == []
+    )
+    assert (
+        _eval_rollup(
+            await _run_fb(bridge, "/cal/", depth="infinity"),
+            expected,
+            policy=spec_policy,
+        )
+        == []
     )
 
 
 @pytest.mark.spec_invariant("I-FREEBUSY-001")
 async def test_i_freebusy_001_transp_status_coalescing_clamping_and_non_event_exclusion(
     bridge: CalDavWireBridge,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-FREEBUSY-001: TRANSP/STATUS mapping, coalescing, clamping, VFREEBUSY, VTODO/VJOURNAL."""
     mk_all_comps = (
@@ -265,6 +287,7 @@ async def test_i_freebusy_001_transp_status_coalescing_clamping_and_non_event_ex
                     "end": "20260601T170000Z",
                 },
             ],
+            policy=spec_policy,
         )
         == []
     )
@@ -273,6 +296,7 @@ async def test_i_freebusy_001_transp_status_coalescing_clamping_and_non_event_ex
 @pytest.mark.spec_invariant("I-FREEBUSY-001")
 async def test_i_freebusy_001_recurrence_rdate_exdate_and_override(
     bridge: CalDavWireBridge,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-FREEBUSY-001: RRULE + RDATE expansion, EXDATE omission, and RECURRENCE-ID override."""
     assert (await bridge.request("MKCALENDAR", "/cal/")).status == 201
@@ -312,6 +336,7 @@ async def test_i_freebusy_001_recurrence_rdate_exdate_and_override(
             ],
             query_start=q_start,
             query_end=q_end,
+            policy=spec_policy,
         )
         == []
     )
@@ -320,6 +345,7 @@ async def test_i_freebusy_001_recurrence_rdate_exdate_and_override(
 @pytest.mark.spec_invariant("I-FREEBUSY-001")
 async def test_i_freebusy_001_floating_date_embedded_vtimezone_and_dst(
     bridge: CalDavWireBridge,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-FREEBUSY-001: floating DATE-TIME, VALUE=DATE, and embedded VTIMEZONE resolve across DST."""
     mkcal_body = (
@@ -379,6 +405,7 @@ async def test_i_freebusy_001_floating_date_embedded_vtimezone_and_dst(
             ],
             query_start=q_start,
             query_end=q_end,
+            policy=spec_policy,
         )
         == []
     )
@@ -387,6 +414,7 @@ async def test_i_freebusy_001_floating_date_embedded_vtimezone_and_dst(
 @pytest.mark.spec_invariant("I-FREEBUSY-002")
 async def test_i_freebusy_002_resource_403_principal_and_unmapped_404(
     bridge: CalDavWireBridge,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-FREEBUSY-002: authorized leaf .ics returns 403; principal is rejected; unmapped URLs return 404."""
     assert (await bridge.request("MKCALENDAR", "/cal/")).status == 201
@@ -401,7 +429,7 @@ async def test_i_freebusy_002_resource_403_principal_and_unmapped_404(
     assert (
         evaluate_raw(
             "free_busy_query_targets_and_errors",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={"kind": "resource_forbidden"},
             response={"status": leaf_resp.status},
         )
@@ -462,7 +490,10 @@ async def test_i_freebusy_002_resource_403_principal_and_unmapped_404(
     ],
 )
 async def test_i_freebusy_001_invalid_requests_rejected_400(
-    bridge: CalDavWireBridge, body: bytes, depth: str
+    bridge: CalDavWireBridge,
+    body: bytes,
+    depth: str,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-FREEBUSY-002: malformed free-busy-query bodies and invalid Depth return 400."""
     assert (await bridge.request("MKCALENDAR", "/cal/")).status == 201
@@ -470,7 +501,7 @@ async def test_i_freebusy_001_invalid_requests_rejected_400(
     assert (
         evaluate_raw(
             "free_busy_query_targets_and_errors",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={"kind": "invalid_request"},
             response={"status": resp.status},
         )
@@ -487,7 +518,10 @@ async def test_i_freebusy_001_invalid_requests_rejected_400(
     ],
 )
 async def test_i_freebusy_001_open_ended_time_range(
-    bridge: CalDavWireBridge, start: str | None, end: str | None
+    bridge: CalDavWireBridge,
+    start: str | None,
+    end: str | None,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-FREEBUSY-001: open-ended time-range obeys FreeBusyOpenTimeRangeMode policy."""
     assert (await bridge.request("MKCALENDAR", "/cal/")).status == 201
@@ -495,7 +529,7 @@ async def test_i_freebusy_001_open_ended_time_range(
     assert (
         evaluate_raw(
             "free_busy_query_rollup_and_bounds",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={"kind": "open_time_range"},
             response={
                 "status": resp.status,
@@ -511,6 +545,7 @@ async def test_i_freebusy_001_open_ended_time_range(
 @pytest.mark.spec_invariant("I-FREEBUSY-001")
 async def test_i_freebusy_001_excessive_range_returns_507(
     bridge: CalDavWireBridge,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-FREEBUSY-001: span exceeding server limit returns 507 + DAV:number-of-matches-within-limits."""
     assert (await bridge.request("MKCALENDAR", "/cal/")).status == 201
@@ -523,7 +558,7 @@ async def test_i_freebusy_001_excessive_range_returns_507(
     assert (
         evaluate_raw(
             "free_busy_query_rollup_and_bounds",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={"kind": "limit_exceeded"},
             response={
                 "status": resp.status,
@@ -537,6 +572,7 @@ async def test_i_freebusy_001_excessive_range_returns_507(
 @pytest.mark.spec_invariant("I-FREEBUSY-001", "I-FREEBUSY-002")
 async def test_i_freebusy_001_acl_roles_and_member_filtering(
     multi_user_bridge: CalDavWireBridge,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-FREEBUSY-001: owner, granted non-owner with per-member deny, ungranted non-owner, and anonymous."""
     alice = user_headers("alice")
@@ -564,7 +600,7 @@ async def test_i_freebusy_001_acl_roles_and_member_filtering(
         assert (
             evaluate_raw(
                 "free_busy_query_targets_and_errors",
-                policy=ICALDAV_SERVER_POLICY,
+                policy=spec_policy,
                 operation={"kind": "denied_opacity"},
                 response={"status": denied.status},
             )
@@ -619,6 +655,7 @@ async def test_i_freebusy_001_acl_roles_and_member_filtering(
                     "end": "20260601T100000Z",
                 }
             ],
+            policy=spec_policy,
         )
         == []
     )
@@ -637,6 +674,7 @@ async def test_i_freebusy_001_acl_roles_and_member_filtering(
                     "end": "20260601T120000Z",
                 },
             ],
+            policy=spec_policy,
         )
         == []
     )
@@ -645,23 +683,34 @@ async def test_i_freebusy_001_acl_roles_and_member_filtering(
 @pytest.mark.spec_invariant("I-FREEBUSY-001")
 async def test_i_freebusy_001_ordinary_mkcol_collection_returns_empty_vfreebusy(
     bridge: CalDavWireBridge,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-FREEBUSY-001: RFC 4791 §7.10 allows free-busy-query on regular collections."""
     assert (await bridge.request("MKCOL", "/folder/")).status == 201
-    assert _eval_rollup(await _run_fb(bridge, "/folder/", depth="1"), []) == []
+    assert (
+        _eval_rollup(
+            await _run_fb(bridge, "/folder/", depth="1"), [], policy=spec_policy
+        )
+        == []
+    )
 
 
 @pytest.mark.spec_invariant("I-FREEBUSY-001")
 async def test_i_freebusy_001_root_collection_returns_empty_vfreebusy_at_depth_0(
     bridge: CalDavWireBridge,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-FREEBUSY-001: RFC 4791 §7.10 allows free-busy-query on root regular collection '/'."""
-    assert _eval_rollup(await _run_fb(bridge, "/", depth="0"), []) == []
+    assert (
+        _eval_rollup(await _run_fb(bridge, "/", depth="0"), [], policy=spec_policy)
+        == []
+    )
 
 
 @pytest.mark.spec_invariant("I-FREEBUSY-001", "I-FREEBUSY-002")
 async def test_i_freebusy_001_root_depth_infinity_rollup_and_acl_opacity(
     multi_user_bridge: CalDavWireBridge,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-FREEBUSY-001: root Depth:1 is empty; Depth:infinity rolls up authorized calendars with per-collection TZ."""
     alice = user_headers("alice")
@@ -716,7 +765,7 @@ async def test_i_freebusy_001_root_depth_infinity_rollup_and_acl_opacity(
         assert (
             evaluate_raw(
                 "free_busy_query_targets_and_errors",
-                policy=ICALDAV_SERVER_POLICY,
+                policy=spec_policy,
                 operation={"kind": "denied_opacity"},
                 response={"status": denied.status},
             )
@@ -727,7 +776,9 @@ async def test_i_freebusy_001_root_depth_infinity_rollup_and_acl_opacity(
 
     assert (
         _eval_rollup(
-            await _run_fb(multi_user_bridge, "/", depth="1", headers=alice), []
+            await _run_fb(multi_user_bridge, "/", depth="1", headers=alice),
+            [],
+            policy=spec_policy,
         )
         == []
     )
@@ -737,6 +788,7 @@ async def test_i_freebusy_001_root_depth_infinity_rollup_and_acl_opacity(
                 multi_user_bridge, "/principals/", depth="infinity", headers=alice
             ),
             [],
+            policy=spec_policy,
         )
         == []
     )
@@ -755,6 +807,7 @@ async def test_i_freebusy_001_root_depth_infinity_rollup_and_acl_opacity(
                     "end": "20260601T170000Z",
                 },
             ],
+            policy=spec_policy,
         )
         == []
     )
@@ -785,6 +838,7 @@ async def test_i_freebusy_001_root_depth_infinity_rollup_and_acl_opacity(
                     "end": "20260601T150000Z",
                 }
             ],
+            policy=spec_policy,
         )
         == []
     )
@@ -793,6 +847,7 @@ async def test_i_freebusy_001_root_depth_infinity_rollup_and_acl_opacity(
 @pytest.mark.spec_invariant("I-FREEBUSY-002")
 async def test_i_freebusy_002_unauthorized_leaf_resource_returns_404_opacity(
     multi_user_bridge: CalDavWireBridge,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-FREEBUSY-001: unauthorized free-busy-query on existing leaf .ics MUST return 404, not 403."""
     alice = user_headers("alice")
@@ -811,7 +866,7 @@ async def test_i_freebusy_002_unauthorized_leaf_resource_returns_404_opacity(
     assert (
         evaluate_raw(
             "free_busy_query_targets_and_errors",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={"kind": "denied_opacity"},
             response={"status": resp.status},
         )

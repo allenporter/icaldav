@@ -16,7 +16,7 @@ from icaldav.store.principal import InMemoryPrincipalStore, PrincipalInfo
 from .caldav_bridge import CalDavWireBridge, parse_multistatus_verbatim
 from .conftest import ANON_AUTH
 from .invariant_registry import evaluate_raw
-from .oracle_policy import ICALDAV_SERVER_POLICY
+from .oracle_policy import PolicyConfig
 from .wire_helpers import ICS_HEADERS, XML_HEADERS, make_ics
 
 _PROPFIND_ETAG = (
@@ -114,6 +114,7 @@ async def test_i_uri_001_put_get_propfind_proppatch_lock_expand_roundtrip(
     expected_href: str,
     expected_decoded: str,
     wrong_path: str,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-URI-001: single-decode ingress and canonical percent-encoded egress across methods."""
     assert (await bridge.request("MKCALENDAR", "/calendar%202/")).status == 201
@@ -126,7 +127,7 @@ async def test_i_uri_001_put_get_propfind_proppatch_lock_expand_roundtrip(
     assert (
         evaluate_raw(
             "uri_percent_encoding_roundtrip",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={"expected_status": 404},
             response={"status": (await bridge.request("GET", wrong_path)).status},
         )
@@ -144,7 +145,7 @@ async def test_i_uri_001_put_get_propfind_proppatch_lock_expand_roundtrip(
     assert (
         evaluate_raw(
             "uri_percent_encoding_roundtrip",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={
                 "expected_status": 207,
                 "expected_href": expected_href,
@@ -167,7 +168,7 @@ async def test_i_uri_001_put_get_propfind_proppatch_lock_expand_roundtrip(
     assert (
         evaluate_raw(
             "uri_percent_encoding_roundtrip",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={
                 "expected_status": 207,
                 "expected_href": expected_href,
@@ -186,7 +187,7 @@ async def test_i_uri_001_put_get_propfind_proppatch_lock_expand_roundtrip(
     assert (
         evaluate_raw(
             "uri_percent_encoding_roundtrip",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={
                 "expected_status": 207,
                 "expected_href": expected_href,
@@ -211,7 +212,7 @@ async def test_i_uri_001_put_get_propfind_proppatch_lock_expand_roundtrip(
     assert (
         evaluate_raw(
             "uri_percent_encoding_roundtrip",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={
                 "expected_status": 207,
                 "expected_href": expected_href,
@@ -229,7 +230,7 @@ async def test_i_uri_001_put_get_propfind_proppatch_lock_expand_roundtrip(
     assert (
         evaluate_raw(
             "uri_percent_encoding_roundtrip",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={
                 "expected_status": 200,
                 "expected_href": expected_href,
@@ -253,6 +254,7 @@ async def test_i_uri_001_put_get_propfind_proppatch_lock_expand_roundtrip(
 @pytest.mark.spec_invariant("I-URI-001")
 async def test_i_uri_001_copy_move_and_reports_preserve_encoding(
     bridge: CalDavWireBridge,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-URI-001: COPY/MOVE Destination (relative + absolute), PROPFIND, multiget, query, sync."""
     assert (await bridge.request("MKCALENDAR", "/calendar/")).status == 201
@@ -307,7 +309,7 @@ async def test_i_uri_001_copy_move_and_reports_preserve_encoding(
     assert (
         evaluate_raw(
             "uri_percent_encoding_roundtrip",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={
                 "expected_status": 207,
                 "expected_hrefs": ["/calendar%202/", *expected_members],
@@ -343,7 +345,7 @@ async def test_i_uri_001_copy_move_and_reports_preserve_encoding(
     assert (
         evaluate_raw(
             "uri_percent_encoding_roundtrip",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={
                 "expected_status": 207,
                 "expected_hrefs": [
@@ -375,7 +377,7 @@ async def test_i_uri_001_copy_move_and_reports_preserve_encoding(
         assert (
             evaluate_raw(
                 "uri_percent_encoding_roundtrip",
-                policy=ICALDAV_SERVER_POLICY,
+                policy=spec_policy,
                 operation={
                     "expected_status": 207,
                     "expected_hrefs": [member_href],
@@ -444,7 +446,7 @@ async def test_i_uri_001_copy_move_and_reports_preserve_encoding(
     assert (
         evaluate_raw(
             "uri_percent_encoding_roundtrip",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={
                 "expected_status": 207,
                 "expected_hrefs": expected_members,
@@ -465,7 +467,7 @@ async def test_i_uri_001_copy_move_and_reports_preserve_encoding(
     assert (
         evaluate_raw(
             "uri_percent_encoding_roundtrip",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={
                 "expected_status": 207,
                 "expected_hrefs": expected_members,
@@ -491,7 +493,7 @@ async def test_i_uri_001_copy_move_and_reports_preserve_encoding(
     assert (
         evaluate_raw(
             "uri_percent_encoding_roundtrip",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={
                 "expected_status": 207,
                 "expected_hrefs": ["/calendar%202/3%2520a.ics"],
@@ -597,6 +599,7 @@ async def test_i_uri_001_destination_rejects_encoded_control_and_traversal(
 @pytest.mark.spec_invariant("I-URI-001")
 async def test_i_uri_001_collection_copymove_mkcol_and_root_propfind(
     bridge: CalDavWireBridge,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-URI-001: encoded MKCOL, collection COPY/MOVE, and root PROPFIND Depth:1."""
     assert (await bridge.request("MKCOL", "/folder%20one/")).status == 201
@@ -619,7 +622,7 @@ async def test_i_uri_001_collection_copymove_mkcol_and_root_propfind(
     assert (
         evaluate_raw(
             "uri_percent_encoding_roundtrip",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={
                 "expected_status": 207,
                 "expected_hrefs": [
@@ -641,7 +644,9 @@ async def test_i_uri_001_collection_copymove_mkcol_and_root_propfind(
 
 
 @pytest.mark.spec_invariant("I-URI-001")
-async def test_i_uri_001_acl_encoded_principal_and_need_privileges_href() -> None:
+async def test_i_uri_001_acl_encoded_principal_and_need_privileges_href(
+    spec_policy: PolicyConfig,
+) -> None:
     """I-URI-001: encoded principal ACL grant matches and 403 need-privileges encodes href."""
     store = MemoryStore()
     p_store = InMemoryPrincipalStore(
@@ -745,7 +750,7 @@ async def test_i_uri_001_acl_encoded_principal_and_need_privileges_href() -> Non
         assert (
             evaluate_raw(
                 "uri_percent_encoding_roundtrip",
-                policy=ICALDAV_SERVER_POLICY,
+                policy=spec_policy,
                 operation={
                     "expected_status": 207,
                     "expected_href": "/principals/alice%20smith/",

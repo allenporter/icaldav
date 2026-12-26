@@ -25,7 +25,7 @@ from icaldav.store.types import CalendarStore
 from .caldav_bridge import CalDavWireBridge, StoreBackend
 from .conftest import ANON_AUTH
 from .invariant_registry import evaluate_raw
-from .oracle_policy import ICALDAV_SERVER_POLICY
+from .oracle_policy import PolicyConfig
 from .wire_helpers import BACKENDS, ICS_HEADERS, XML_HEADERS, user_headers
 from .wire_helpers import extract_props_and_statuses as _extract_props_and_statuses
 
@@ -234,6 +234,7 @@ async def test_i_acl_006_explicit_principal_group_and_alternate_uri_props(
     expected_alt: list[str],
     expected_members: list[str],
     expected_groups: list[str],
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-ACL-006: Explicit PROPFIND returns §4.1, §4.3, and direct-only §4.4 properties."""
     resp = await group_bridge.request(
@@ -259,7 +260,7 @@ async def test_i_acl_006_explicit_principal_group_and_alternate_uri_props(
         )[0]
     violations = evaluate_raw(
         "acl_principal_group_properties_read",
-        policy=ICALDAV_SERVER_POLICY,
+        policy=spec_policy,
         operation={
             "kind": "explicit_principal_props",
             "is_group": is_group,
@@ -280,6 +281,7 @@ async def test_i_acl_006_explicit_principal_group_and_alternate_uri_props(
 @pytest.mark.spec_invariant("I-ACL-006")
 async def test_i_acl_006_non_owner_with_read_grant_reads_group_props(
     group_bridge: CalDavWireBridge,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-ACL-006: Non-owner authenticated caller receives group props after DAV:read grant."""
     denied = await group_bridge.request(
@@ -291,7 +293,7 @@ async def test_i_acl_006_non_owner_with_read_grant_reads_group_props(
     assert (
         evaluate_raw(
             "acl_group_membership_evaluation",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={
                 "kind": "group_access",
                 "expected_allowed": False,
@@ -321,7 +323,7 @@ async def test_i_acl_006_non_owner_with_read_grant_reads_group_props(
     assert (
         evaluate_raw(
             "acl_principal_group_properties_read",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={
                 "kind": "explicit_principal_props",
                 "is_group": True,
@@ -348,6 +350,7 @@ async def test_i_acl_006_non_owner_with_read_grant_reads_group_props(
 @pytest.mark.spec_invariant("I-ACL-006")
 async def test_i_acl_006_direct_bidirectionality_across_all_principals(
     group_bridge: CalDavWireBridge,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-ACL-006: Every direct group-member-set edge matches the reverse group-membership edge."""
     principals: dict[str, dict[str, list[str]]] = {}
@@ -366,7 +369,7 @@ async def test_i_acl_006_direct_bidirectionality_across_all_principals(
         }
     violations = evaluate_raw(
         "acl_principal_group_properties_read",
-        policy=ICALDAV_SERVER_POLICY,
+        policy=spec_policy,
         operation={"kind": "direct_bidirectionality"},
         response={"principals": principals},
     )
@@ -378,7 +381,9 @@ async def test_i_acl_006_direct_bidirectionality_across_all_principals(
     "target", ["/principals/team/", "/principals/alice/"], ids=["group", "user"]
 )
 async def test_i_acl_006_allprop_excludes_group_and_alternate_uri_props(
-    group_bridge: CalDavWireBridge, target: str
+    group_bridge: CalDavWireBridge,
+    target: str,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-ACL-006: Bare PROPFIND DAV:allprop omits §4.1, §4.3, and §4.4 under EXCLUDE policy."""
     resp = await group_bridge.request(
@@ -391,7 +396,7 @@ async def test_i_acl_006_allprop_excludes_group_and_alternate_uri_props(
     assert (
         evaluate_raw(
             "acl_principal_group_properties_read",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={"kind": "allprop"},
             response={"status": resp.status, "returned_props": list(statuses.keys())},
         )
@@ -474,6 +479,7 @@ async def test_i_acl_006_proppatch_on_principal_returns_405_unchanged(
     target: str,
     patch_body: bytes,
     requested_hrefs: list[str],
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-ACL-006: PROPPATCH set/remove on principals is rejected (405) and preserves values."""
     before_resp = await group_bridge.request(
@@ -504,7 +510,7 @@ async def test_i_acl_006_proppatch_on_principal_returns_405_unchanged(
     assert (
         evaluate_raw(
             "acl_principal_group_properties_write",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             before={"hrefs": before_hrefs},
             operation={
                 "kind": op_kind,
@@ -549,6 +555,7 @@ async def test_i_acl_006_proppatch_on_calendar_rejects_protected_207_403(
     op_kind: str,
     inner_xml: bytes,
     requested_hrefs: list[str],
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-ACL-006: PROPPATCH on a calendar collection rejects §4.1/§4.3/§4.4 with 207/403."""
     assert (
@@ -571,7 +578,7 @@ async def test_i_acl_006_proppatch_on_calendar_rejects_protected_207_403(
     assert (
         evaluate_raw(
             "acl_principal_group_properties_write",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             before={"hrefs": []},
             operation={
                 "kind": op_kind,
@@ -591,7 +598,9 @@ async def test_i_acl_006_proppatch_on_calendar_rejects_protected_207_403(
 @pytest.mark.spec_invariant("I-ACL-014")
 @pytest.mark.parametrize("target", ["/", "/principals/"])
 async def test_i_acl_006_root_and_principals_collection_return_404(
-    group_bridge: CalDavWireBridge, target: str
+    group_bridge: CalDavWireBridge,
+    target: str,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-ACL-006: Root `/` and `/principals/` do not define §4.1, §4.3, or §4.4 properties."""
     resp = await group_bridge.request(
@@ -604,7 +613,7 @@ async def test_i_acl_006_root_and_principals_collection_return_404(
     assert (
         evaluate_raw(
             "acl_principal_group_properties_write",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={"kind": "non_principal_props"},
             response={"status": resp.status, "prop_statuses": statuses},
         )
@@ -615,6 +624,7 @@ async def test_i_acl_006_root_and_principals_collection_return_404(
 @pytest.mark.spec_invariant("I-ACL-014")
 async def test_i_acl_006_calendar_and_leaf_resource_return_404(
     group_bridge: CalDavWireBridge,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-ACL-006: Calendar collections and leaf `.ics` resources return 404 for §4.1/§4.3/§4.4."""
     assert (
@@ -639,7 +649,7 @@ async def test_i_acl_006_calendar_and_leaf_resource_return_404(
         assert (
             evaluate_raw(
                 "acl_principal_group_properties_write",
-                policy=ICALDAV_SERVER_POLICY,
+                policy=spec_policy,
                 operation={"kind": "non_principal_props"},
                 response={"status": resp.status, "prop_statuses": statuses},
             )
@@ -650,6 +660,7 @@ async def test_i_acl_006_calendar_and_leaf_resource_return_404(
 @pytest.mark.spec_invariant("I-ACL-014")
 async def test_i_acl_006_ordinary_collection_returns_404(
     group_bridge: CalDavWireBridge,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-ACL-006: Ordinary MKCOL collections return 404 for §4.1, §4.3, and §4.4."""
     assert (
@@ -665,7 +676,7 @@ async def test_i_acl_006_ordinary_collection_returns_404(
     assert (
         evaluate_raw(
             "acl_principal_group_properties_write",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={"kind": "non_principal_props"},
             response={"status": resp.status, "prop_statuses": statuses},
         )
@@ -676,6 +687,7 @@ async def test_i_acl_006_ordinary_collection_returns_404(
 @pytest.mark.spec_invariant("I-ACL-006")
 async def test_i_acl_006_unauthenticated_and_unmapped_principal_controls(
     group_bridge: CalDavWireBridge,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-ACL-006: Unauthenticated PROPFIND denies with need-privileges without leaking; unmapped returns 404."""
     unauth = await group_bridge.request(
@@ -687,7 +699,7 @@ async def test_i_acl_006_unauthenticated_and_unmapped_principal_controls(
     assert (
         evaluate_raw(
             "acl_group_membership_evaluation",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={
                 "kind": "group_access",
                 "expected_allowed": False,
@@ -769,6 +781,7 @@ async def test_i_acl_006_expand_property_expands_members_and_preserves_ldap_uri(
 @pytest.mark.spec_invariant("I-ACL-006")
 async def test_i_acl_006_principal_property_search_returns_group_and_alt_uri_props(
     group_bridge: CalDavWireBridge,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-ACL-006: principal-property-search renders §4.1, §4.3, and §4.4 with 200 propstat."""
     search_body = (
@@ -798,7 +811,7 @@ async def test_i_acl_006_principal_property_search_returns_group_and_alt_uri_pro
     assert (
         evaluate_raw(
             "acl_principal_group_properties_read",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={
                 "kind": "explicit_principal_props",
                 "is_group": True,
@@ -827,7 +840,9 @@ async def test_i_acl_006_principal_property_search_returns_group_and_alt_uri_pro
     "member_user", ["subteam", "alice"], ids=["direct", "transitive"]
 )
 async def test_i_acl_007_group_href_grant_authorizes_direct_and_transitive_members(
-    group_bridge: CalDavWireBridge, member_user: str
+    group_bridge: CalDavWireBridge,
+    member_user: str,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-ACL-007: Group DAV:href grant authorizes direct and transitive members and denies non-members/anon."""
     assert (
@@ -854,7 +869,7 @@ async def test_i_acl_007_group_href_grant_authorizes_direct_and_transitive_membe
     assert (
         evaluate_raw(
             "acl_group_membership_evaluation",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={
                 "kind": "group_access",
                 "expected_allowed": True,
@@ -871,7 +886,7 @@ async def test_i_acl_007_group_href_grant_authorizes_direct_and_transitive_membe
     assert (
         evaluate_raw(
             "acl_group_membership_evaluation",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={
                 "kind": "group_cups",
                 "expected_included": [
@@ -902,7 +917,7 @@ async def test_i_acl_007_group_href_grant_authorizes_direct_and_transitive_membe
         assert (
             evaluate_raw(
                 "acl_group_membership_evaluation",
-                policy=ICALDAV_SERVER_POLICY,
+                policy=spec_policy,
                 operation={
                     "kind": "group_access",
                     "expected_allowed": False,
@@ -922,6 +937,7 @@ async def test_i_acl_007_group_href_grant_authorizes_direct_and_transitive_membe
 @pytest.mark.spec_invariant("I-ACL-007")
 async def test_i_acl_007_group_write_grant_on_ordinary_collection_and_calendar_put_delete(
     group_bridge: CalDavWireBridge,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-ACL-007: Group write privileges govern PUT, DELETE, and PROPFIND on ordinary and calendar collections."""
     assert (
@@ -959,7 +975,7 @@ async def test_i_acl_007_group_write_grant_on_ordinary_collection_and_calendar_p
     assert (
         evaluate_raw(
             "acl_group_membership_evaluation",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={
                 "kind": "group_access",
                 "expected_allowed": True,
@@ -981,7 +997,7 @@ async def test_i_acl_007_group_write_grant_on_ordinary_collection_and_calendar_p
     assert (
         evaluate_raw(
             "acl_group_membership_evaluation",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={
                 "kind": "group_access",
                 "expected_allowed": False,
@@ -1005,6 +1021,7 @@ async def test_i_acl_007_group_write_grant_on_ordinary_collection_and_calendar_p
 @pytest.mark.spec_invariant("I-ACL-007")
 async def test_i_acl_007_cyclic_groups_terminate_and_match_members(
     group_bridge: CalDavWireBridge,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-ACL-007: Cyclic group graphs terminate safely, grant members, and deny non-members."""
     assert (
@@ -1028,7 +1045,7 @@ async def test_i_acl_007_cyclic_groups_terminate_and_match_members(
     assert (
         evaluate_raw(
             "acl_group_membership_evaluation",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={
                 "kind": "group_access",
                 "expected_allowed": True,
@@ -1051,7 +1068,7 @@ async def test_i_acl_007_cyclic_groups_terminate_and_match_members(
     assert (
         evaluate_raw(
             "acl_group_membership_evaluation",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={
                 "kind": "group_access",
                 "expected_allowed": False,
@@ -1071,6 +1088,7 @@ async def test_i_acl_007_cyclic_groups_terminate_and_match_members(
 @pytest.mark.spec_invariant("I-ACL-007")
 async def test_i_acl_007_property_owner_group_matches_across_propfind_and_calendar_query(
     group_owner_bridge: CalDavWireBridge,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-ACL-007: DAV:property <DAV:owner/> matches transitive group members across PROPFIND and calendar-query."""
     assert (
@@ -1105,7 +1123,7 @@ async def test_i_acl_007_property_owner_group_matches_across_propfind_and_calend
     assert (
         evaluate_raw(
             "acl_group_membership_evaluation",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={
                 "kind": "group_cups",
                 "expected_included": ["{DAV:}read", "{DAV:}write-content"],
@@ -1137,7 +1155,7 @@ async def test_i_acl_007_property_owner_group_matches_across_propfind_and_calend
     assert (
         evaluate_raw(
             "acl_group_membership_evaluation",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={
                 "kind": "group_cups",
                 "expected_included": ["{DAV:}read", "{DAV:}write-content"],
@@ -1158,7 +1176,7 @@ async def test_i_acl_007_property_owner_group_matches_across_propfind_and_calend
     assert (
         evaluate_raw(
             "acl_group_membership_evaluation",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={
                 "kind": "group_access",
                 "expected_allowed": False,
@@ -1180,7 +1198,9 @@ async def test_i_acl_007_property_owner_group_matches_across_propfind_and_calend
     "member_user", ["subteam", "alice"], ids=["direct", "transitive"]
 )
 async def test_i_acl_007_self_on_group_principal_matches_members(
-    group_bridge: CalDavWireBridge, member_user: str
+    group_bridge: CalDavWireBridge,
+    member_user: str,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-ACL-007: DAV:self on a group principal authorizes direct/transitive members and denies others."""
     await _set_acl(
@@ -1213,7 +1233,7 @@ async def test_i_acl_007_self_on_group_principal_matches_members(
         assert (
             evaluate_raw(
                 "acl_group_membership_evaluation",
-                policy=ICALDAV_SERVER_POLICY,
+                policy=spec_policy,
                 operation={
                     "kind": "group_access",
                     "expected_allowed": False,
@@ -1233,6 +1253,7 @@ async def test_i_acl_007_self_on_group_principal_matches_members(
 @pytest.mark.spec_invariant("I-ACL-007")
 async def test_i_acl_007_invert_group_excludes_members_and_allows_non_members_and_anon(
     group_bridge: CalDavWireBridge,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-ACL-007: DAV:invert around a group excludes members while matching non-members and anon."""
     assert (
@@ -1264,7 +1285,7 @@ async def test_i_acl_007_invert_group_excludes_members_and_allows_non_members_an
     assert (
         evaluate_raw(
             "acl_group_membership_evaluation",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={
                 "kind": "group_access",
                 "expected_allowed": False,
@@ -1281,6 +1302,7 @@ async def test_i_acl_007_invert_group_excludes_members_and_allows_non_members_an
 @pytest.mark.spec_invariant("I-ACL-007")
 async def test_i_acl_007_group_and_user_first_match_precedence(
     group_bridge: CalDavWireBridge,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-ACL-007: First-match ACE ordering honors both group-deny-before-user-grant and user-grant-before-group-deny."""
     assert (
@@ -1307,7 +1329,7 @@ async def test_i_acl_007_group_and_user_first_match_precedence(
     assert (
         evaluate_raw(
             "acl_group_membership_evaluation",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={
                 "kind": "group_access",
                 "expected_allowed": False,
@@ -1344,7 +1366,7 @@ async def test_i_acl_007_group_and_user_first_match_precedence(
     assert (
         evaluate_raw(
             "acl_group_membership_evaluation",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={
                 "kind": "group_access",
                 "expected_allowed": True,

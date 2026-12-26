@@ -12,7 +12,7 @@ import pytest
 
 from .caldav_bridge import CalDavWireBridge, parse_multistatus_verbatim
 from .invariant_registry import evaluate_raw
-from .oracle_policy import ICALDAV_SERVER_POLICY
+from .oracle_policy import PolicyConfig
 from .wire_helpers import (
     DAV_GETETAG,
     DAV_SYNC_TOKEN,
@@ -56,7 +56,9 @@ async def _sync_collection_hrefs(
     "target", ["/work/", "/work/ev.ics"], ids=["collection", "member"]
 )
 async def test_i_proppatch_001_set_empty_and_remove_nonexistent(
-    bridge: CalDavWireBridge, target: str
+    bridge: CalDavWireBridge,
+    target: str,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-PROPPATCH-001 (passing control): set dead prop, set empty prop, and remove non-existent prop (200 OK)."""
     assert (await bridge.request("MKCALENDAR", "/work/")).status == 201
@@ -83,7 +85,7 @@ async def test_i_proppatch_001_set_empty_and_remove_nonexistent(
     assert (
         evaluate_raw(
             "proppatch_atomicity_and_ordering",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={
                 "kind": "success_state",
                 "expected_props": [f"{{{NS_X}}}color", f"{{{NS_X}}}empty"],
@@ -122,7 +124,7 @@ async def test_i_proppatch_001_set_empty_and_remove_nonexistent(
     assert (
         evaluate_raw(
             "proppatch_atomicity_and_ordering",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={
                 "kind": "success_state",
                 "expected_props": [
@@ -155,7 +157,11 @@ async def test_i_proppatch_001_set_empty_and_remove_nonexistent(
     ids=["member-getetag", "collection-sync-token"],
 )
 async def test_i_proppatch_001_atomic_rollback_on_protected_property(
-    bridge: CalDavWireBridge, target: str, protected_xml: str, protected_tag: str
+    bridge: CalDavWireBridge,
+    target: str,
+    protected_xml: str,
+    protected_tag: str,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-PROPPATCH-001 (passing control): protected prop gets 403, sibling gets 424, state unchanged."""
     assert (await bridge.request("MKCALENDAR", "/work/")).status == 201
@@ -187,7 +193,7 @@ async def test_i_proppatch_001_atomic_rollback_on_protected_property(
     assert (
         evaluate_raw(
             "proppatch_atomicity_and_ordering",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             before={"dead_props": before_props},
             operation={
                 "kind": "atomic_failure",
@@ -241,6 +247,7 @@ async def test_i_proppatch_001_protected_property_error_precondition_element(
 @pytest.mark.spec_invariant("I-PROPPATCH-001")
 async def test_i_proppatch_001_document_order_set_then_set_and_set_then_remove(
     bridge: CalDavWireBridge,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-PROPPATCH-001 (passing control): <D:set>v1 then <D:set>v2 leaves v2; <D:set> then <D:remove> leaves absent."""
     assert (await bridge.request("MKCALENDAR", "/work/")).status == 201
@@ -268,7 +275,7 @@ async def test_i_proppatch_001_document_order_set_then_set_and_set_then_remove(
     assert (
         evaluate_raw(
             "proppatch_atomicity_and_ordering",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={
                 "kind": "success_state",
                 "expected_props": [f"{{{NS_X}}}seq", f"{{{NS_X}}}ephemeral"],
@@ -289,6 +296,7 @@ async def test_i_proppatch_001_document_order_set_then_set_and_set_then_remove(
 @pytest.mark.spec_invariant("I-PROPPATCH-001")
 async def test_i_proppatch_001_document_order_remove_then_set(
     bridge: CalDavWireBridge,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-PROPPATCH-001: <D:remove> followed by <D:set> for the same property MUST leave the set value."""
     assert (await bridge.request("MKCALENDAR", "/work/")).status == 201
@@ -324,7 +332,7 @@ async def test_i_proppatch_001_document_order_remove_then_set(
     assert (
         evaluate_raw(
             "proppatch_atomicity_and_ordering",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={
                 "kind": "success_state",
                 "expected_props": [f"{{{NS_X}}}step"],
@@ -345,6 +353,7 @@ async def test_i_proppatch_001_document_order_remove_then_set(
 @pytest.mark.spec_invariant("I-PROPPATCH-002")
 async def test_i_proppatch_002_dead_property_xml_infoset_and_xml_lang(
     bridge: CalDavWireBridge,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-PROPPATCH-002: structured XML children and xml:lang MUST survive PROPPATCH -> PROPFIND."""
     expected_prop_xml = (
@@ -386,7 +395,7 @@ async def test_i_proppatch_002_dead_property_xml_infoset_and_xml_lang(
     assert (
         evaluate_raw(
             "proppatch_persistence_and_etag_sync",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={
                 "kind": "infoset_roundtrip",
                 "expected_xml": expected_prop_xml,
@@ -400,6 +409,7 @@ async def test_i_proppatch_002_dead_property_xml_infoset_and_xml_lang(
 @pytest.mark.spec_invariant("I-PROPPATCH-002")
 async def test_i_proppatch_002_member_etag_and_collection_sync_delta(
     bridge: CalDavWireBridge,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-PROPPATCH-002 (passing control): member PROPPATCH obeys ETag policy; collection PROPPATCH emits empty member delta."""
     assert (await bridge.request("MKCALENDAR", "/work/")).status == 201
@@ -432,7 +442,7 @@ async def test_i_proppatch_002_member_etag_and_collection_sync_delta(
     assert (
         evaluate_raw(
             "proppatch_persistence_and_etag_sync",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             before={"etag": etag_before},
             operation={"kind": "member_etag_sync", "member_href": "/work/ev.ics"},
             after={
@@ -460,7 +470,7 @@ async def test_i_proppatch_002_member_etag_and_collection_sync_delta(
     assert (
         evaluate_raw(
             "proppatch_persistence_and_etag_sync",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={"kind": "collection_sync_delta"},
             after={
                 "sync_status": sync_status,

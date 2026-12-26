@@ -23,7 +23,7 @@ from .caldav_bridge import (
     parse_multistatus_verbatim,
 )
 from .invariant_registry import evaluate_raw
-from .oracle_policy import ICALDAV_SERVER_POLICY
+from .oracle_policy import PolicyConfig
 from .wire_helpers import BACKENDS, ICS_HEADERS, XML_HEADERS, user_headers
 from .wire_helpers import get_sync_token as _get_sync_token
 
@@ -155,6 +155,7 @@ async def _snapshot_collection_state(
 @pytest.mark.spec_invariant("I-PRECOND-001")
 async def test_i_precond_001_strong_etag_and_getetag_consistency(
     bridge: CalDavWireBridge,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-PRECOND-001: GET ETag is strong and matches PROPFIND (explicit & allprop, create & update)."""
     assert (await bridge.request("MKCALENDAR", "/work/")).status == 201
@@ -173,7 +174,7 @@ async def test_i_precond_001_strong_etag_and_getetag_consistency(
             assert (
                 evaluate_raw(
                     "precond_strong_etag_and_getetag_consistency",
-                    policy=ICALDAV_SERVER_POLICY,
+                    policy=spec_policy,
                     operation={"expected_body": body.decode("utf-8")},
                     response={
                         "get_etag": get_resp.header("ETag"),
@@ -197,6 +198,7 @@ async def test_i_precond_001_strong_etag_and_getetag_consistency(
 @pytest.mark.spec_invariant("I-PRECOND-001")
 async def test_i_precond_001_get_head_vtodo_vjournal_and_unmapped_404(
     bridge: CalDavWireBridge,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-PRECOND-001: GET/HEAD raw bytes & ETag parity for VTODO/VJOURNAL and 404 on unmapped."""
     assert (await bridge.request("MKCALENDAR", "/work/")).status == 201
@@ -227,7 +229,7 @@ async def test_i_precond_001_get_head_vtodo_vjournal_and_unmapped_404(
         assert (
             evaluate_raw(
                 "precond_strong_etag_and_getetag_consistency",
-                policy=ICALDAV_SERVER_POLICY,
+                policy=spec_policy,
                 operation={"expected_body": payload.decode("utf-8")},
                 response={
                     "get_etag": g.header("ETag"),
@@ -258,6 +260,7 @@ async def test_i_precond_001_get_head_vtodo_vjournal_and_unmapped_404(
 @pytest.mark.spec_invariant("I-PRECOND-001")
 async def test_i_precond_001_get_head_acl_roles(
     multi_user_bridge: CalDavWireBridge,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-PRECOND-001: GET/HEAD enforce DAV:read across anonymous, owner, and non-owner."""
     alice = user_headers("alice")
@@ -314,7 +317,7 @@ async def test_i_precond_001_get_head_acl_roles(
     assert (
         evaluate_raw(
             "precond_strong_etag_and_getetag_consistency",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={"expected_body": ICS_V1.decode("utf-8")},
             response={
                 "get_etag": g_bob.header("ETag"),
@@ -333,6 +336,7 @@ async def test_i_precond_001_get_head_acl_roles(
 @pytest.mark.spec_invariant("I-PRECOND-002")
 async def test_i_precond_002_etag_not_reused_on_update_or_recreate(
     bridge: CalDavWireBridge,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-PRECOND-002: distinct representations get distinct ETags (including across DELETE+recreate)."""
     assert (await bridge.request("MKCALENDAR", "/work/")).status == 201
@@ -351,7 +355,7 @@ async def test_i_precond_002_etag_not_reused_on_update_or_recreate(
     assert (
         evaluate_raw(
             "precond_etag_not_reused_for_different_body",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             before={"body": get_v1.body, "etag": get_v1.header("ETag")},
             operation={"in_place": True},
             after={"body": get_v2.body, "etag": get_v2.header("ETag")},
@@ -370,7 +374,7 @@ async def test_i_precond_002_etag_not_reused_on_update_or_recreate(
         assert (
             evaluate_raw(
                 "precond_etag_not_reused_for_different_body",
-                policy=ICALDAV_SERVER_POLICY,
+                policy=spec_policy,
                 before={"body": prior.body, "etag": prior.header("ETag")},
                 operation={"in_place": False},
                 after={"body": get_v3.body, "etag": get_v3.header("ETag")},
@@ -382,6 +386,7 @@ async def test_i_precond_002_etag_not_reused_on_update_or_recreate(
 @pytest.mark.spec_invariant("I-PRECOND-002")
 async def test_i_precond_002_identical_put_keeps_etag_stable(
     bridge: CalDavWireBridge,
+    spec_policy: PolicyConfig,
 ) -> None:
     """Policy IdenticalPutEtagMode.STABLE: in-place identical-byte PUT keeps strong ETag stable."""
     assert (await bridge.request("MKCALENDAR", "/work/")).status == 201
@@ -400,7 +405,7 @@ async def test_i_precond_002_identical_put_keeps_etag_stable(
     assert (
         evaluate_raw(
             "precond_etag_not_reused_for_different_body",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             before={"body": get1.body, "etag": get1.header("ETag")},
             operation={"in_place": True},
             after={"body": get2.body, "etag": get2.header("ETag")},
@@ -410,7 +415,9 @@ async def test_i_precond_002_identical_put_keeps_etag_stable(
 
 
 @pytest.mark.spec_invariant("I-PRECOND-003")
-async def test_i_precond_003_put_etag_octet_equality(bridge: CalDavWireBridge) -> None:
+async def test_i_precond_003_put_etag_octet_equality(
+    bridge: CalDavWireBridge, spec_policy: PolicyConfig
+) -> None:
     """I-PRECOND-003: PUT strong ETag matches GET ETag and octet-equal stored bytes (create & update)."""
     assert (await bridge.request("MKCALENDAR", "/work/")).status == 201
     for expected_statuses, body in (((201,), ICS_V1), ((200, 204), ICS_V2)):
@@ -423,7 +430,7 @@ async def test_i_precond_003_put_etag_octet_equality(bridge: CalDavWireBridge) -
 
         violations = evaluate_raw(
             "precond_put_etag_octet_equality",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={"request_body": body},
             response={
                 "status": put_resp.status,
@@ -437,7 +444,9 @@ async def test_i_precond_003_put_etag_octet_equality(bridge: CalDavWireBridge) -
 @pytest.mark.spec_invariant("I-PRECOND-004")
 @pytest.mark.parametrize("if_match", ["*", '"any-etag"'], ids=["star", "specific-etag"])
 async def test_i_precond_004_put_missing_with_if_match(
-    bridge: CalDavWireBridge, if_match: str
+    bridge: CalDavWireBridge,
+    if_match: str,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-PRECOND-004: PUT with If-Match on unmapped URL returns 412 without creating resource."""
     assert (await bridge.request("MKCALENDAR", "/work/")).status == 201
@@ -454,7 +463,7 @@ async def test_i_precond_004_put_missing_with_if_match(
     assert (
         evaluate_raw(
             "precond_failed_condition_returns_412_and_preserves_state",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             before={
                 "exists": False,
                 "body": None,
@@ -505,6 +514,7 @@ async def test_i_precond_004_existing_resource_precondition_failures(
     method: str,
     header_name: str,
     header_template: str,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-PRECOND-004: failed conditional headers on existing resource return 412 without mutation."""
     assert (await bridge.request("MKCALENDAR", "/work/")).status == 201
@@ -535,7 +545,7 @@ async def test_i_precond_004_existing_resource_precondition_failures(
     assert (
         evaluate_raw(
             "precond_failed_condition_returns_412_and_preserves_state",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             before={
                 "exists": True,
                 "body": before_get.body,
@@ -614,7 +624,10 @@ async def test_i_precond_004_passing_precondition_complements(
     ids=["if-match-specific-etag", "if-match-star", "if-none-match-star"],
 )
 async def test_i_precond_004_delete_missing_with_if_match(
-    bridge: CalDavWireBridge, header_name: str, header_value: str
+    bridge: CalDavWireBridge,
+    header_name: str,
+    header_value: str,
+    spec_policy: PolicyConfig,
 ) -> None:
     """RFC 9110 §13.2.1: DELETE missing URL with If-Match or If-None-Match returns 404."""
     assert (await bridge.request("MKCALENDAR", "/work/")).status == 201
@@ -630,7 +643,7 @@ async def test_i_precond_004_delete_missing_with_if_match(
     assert (
         evaluate_raw(
             "precond_failed_condition_returns_412_and_preserves_state",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             before={
                 "exists": False,
                 "body": None,
@@ -667,7 +680,9 @@ async def test_i_precond_004_delete_missing_collection_or_parent_with_if_match(
 @pytest.mark.spec_invariant("I-PRECOND-004")
 @pytest.mark.parametrize("method", ["PUT", "DELETE"])
 async def test_i_precond_004_weak_etag_in_if_match_rejected(
-    bridge: CalDavWireBridge, method: str
+    bridge: CalDavWireBridge,
+    method: str,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-PRECOND-004: weak ETag W/\"...\" in If-Match MUST fail strong comparison with 412."""
     assert (await bridge.request("MKCALENDAR", "/work/")).status == 201
@@ -696,7 +711,7 @@ async def test_i_precond_004_weak_etag_in_if_match_rejected(
     assert (
         evaluate_raw(
             "precond_failed_condition_returns_412_and_preserves_state",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             before={
                 "exists": True,
                 "body": before_get.body,
@@ -717,7 +732,9 @@ async def test_i_precond_004_weak_etag_in_if_match_rejected(
 
 
 @pytest.mark.spec_invariant("I-PRECOND-005")
-async def test_i_precond_005_uid_conflict_rejected(bridge: CalDavWireBridge) -> None:
+async def test_i_precond_005_uid_conflict_rejected(
+    bridge: CalDavWireBridge, spec_policy: PolicyConfig
+) -> None:
     """I-PRECOND-005: duplicate UID in same collection MUST fail 403/409 with <C:no-uid-conflict/>."""
     assert (await bridge.request("MKCALENDAR", "/work/")).status == 201
     assert (
@@ -736,7 +753,7 @@ async def test_i_precond_005_uid_conflict_rejected(bridge: CalDavWireBridge) -> 
     assert (
         evaluate_raw(
             "precond_caldav_domain_rejection_preserves_collection",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             before={"resources": before_res, "sync_token": before_tok},
             operation={
                 "expected_error_tag": "{urn:ietf:params:xml:ns:caldav}no-uid-conflict"
@@ -751,6 +768,7 @@ async def test_i_precond_005_uid_conflict_rejected(bridge: CalDavWireBridge) -> 
 @pytest.mark.spec_invariant("I-PRECOND-005")
 async def test_i_precond_005_uid_change_on_overwrite_rejected(
     bridge: CalDavWireBridge,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-PRECOND-005: overwriting an existing resource with a different UID MUST fail 403/409."""
     assert (await bridge.request("MKCALENDAR", "/work/")).status == 201
@@ -770,7 +788,7 @@ async def test_i_precond_005_uid_change_on_overwrite_rejected(
     assert (
         evaluate_raw(
             "precond_caldav_domain_rejection_preserves_collection",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             before={"resources": before_res, "sync_token": before_tok},
             operation={
                 "expected_error_tag": "{urn:ietf:params:xml:ns:caldav}no-uid-conflict"
@@ -865,6 +883,7 @@ async def test_i_precond_005_invalid_calendar_object_rejected(
     path: str,
     payload: bytes,
     expected_error_tag: str,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-PRECOND-005: invalid calendar object resources MUST fail 403/409 with DAV:error."""
     assert (await bridge.request("MKCALENDAR", "/work/")).status == 201
@@ -878,7 +897,7 @@ async def test_i_precond_005_invalid_calendar_object_rejected(
     assert (
         evaluate_raw(
             "precond_caldav_domain_rejection_preserves_collection",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             before={"resources": before_res, "sync_token": before_tok},
             operation={"expected_error_tag": expected_error_tag},
             response={"status": bad_resp.status, "body": bad_resp.body},
@@ -915,7 +934,9 @@ async def test_i_precond_005_matching_and_escaped_vtimezone_accepted(
 @pytest.mark.parametrize("method", ["COPY", "MOVE"])
 @pytest.mark.parametrize("backend", BACKENDS)
 async def test_i_precond_005_copymove_rejects_seeded_missing_vtimezone(
-    backend: StoreBackend, method: str
+    backend: StoreBackend,
+    method: str,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-PRECOND-005: COPY/MOVE reject pre-seeded missing-VTIMEZONE resource and preserve source and dest."""
     store = MemoryStore() if backend == "memory" else SQLiteStore(":memory:")
@@ -949,7 +970,7 @@ async def test_i_precond_005_copymove_rejects_seeded_missing_vtimezone(
             assert (
                 evaluate_raw(
                     "precond_caldav_domain_rejection_preserves_collection",
-                    policy=ICALDAV_SERVER_POLICY,
+                    policy=spec_policy,
                     before={"resources": before_dst, "sync_token": before_tok},
                     operation={
                         "expected_error_tag": "{urn:ietf:params:xml:ns:caldav}valid-calendar-object-resource"

@@ -12,7 +12,7 @@ from icaldav.webdav.engine.acl import deserialize_acl
 
 from .caldav_bridge import CalDavWireBridge
 from .invariant_registry import evaluate_raw
-from .oracle_policy import ICALDAV_SERVER_POLICY
+from .oracle_policy import PolicyConfig
 from .wire_helpers import ICS_HEADERS, XML_HEADERS
 from .wire_helpers import fetch_acl_aces as _fetch_acl_aces
 from .wire_helpers import parse_acl_aces as _parse_acl_aces
@@ -89,7 +89,9 @@ async def test_control_default_acl_readable_via_propfind(
 
 
 @pytest.mark.spec_invariant("I-ACL-003")
-async def test_i_acl_003_replace_aces_exact_order(bridge: CalDavWireBridge) -> None:
+async def test_i_acl_003_replace_aces_exact_order(
+    bridge: CalDavWireBridge, spec_policy: PolicyConfig
+) -> None:
     """I-ACL-003: ACL replaces non-protected ACEs with exact ordered grant/deny/invert list."""
     acl_body = (
         b'<?xml version="1.0" encoding="utf-8"?>'
@@ -128,7 +130,7 @@ async def test_i_acl_003_replace_aces_exact_order(bridge: CalDavWireBridge) -> N
     after, after_imm = await _fetch_acl_aces(bridge, "/cal/")
     violations = evaluate_raw(
         "acl_method_replace_and_preconditions",
-        policy=ICALDAV_SERVER_POLICY,
+        policy=spec_policy,
         before={"acl_aces": before, "immutable_aces": before_imm},
         operation={"kind": "replace_aces", "requested_aces": expected},
         response={"status": resp.status},
@@ -140,6 +142,7 @@ async def test_i_acl_003_replace_aces_exact_order(bridge: CalDavWireBridge) -> N
 @pytest.mark.spec_invariant("I-ACL-003")
 async def test_i_acl_003_empty_acl_clears_mutable_aces(
     bridge: CalDavWireBridge,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-ACL-003: Empty <DAV:acl/> clears all mutable ACEs on a calendar object resource."""
     ics = (
@@ -179,7 +182,7 @@ async def test_i_acl_003_empty_acl_clears_mutable_aces(
     ]
     violations = evaluate_raw(
         "acl_method_replace_and_preconditions",
-        policy=ICALDAV_SERVER_POLICY,
+        policy=spec_policy,
         before={"acl_aces": before, "immutable_aces": before_imm},
         operation={"kind": "replace_aces", "requested_aces": []},
         response={"status": resp.status},
@@ -202,6 +205,7 @@ async def test_i_acl_003_missing_resource_returns_404(bridge: CalDavWireBridge) 
 @pytest.mark.spec_invariant("I-ACL-003")
 async def test_i_acl_003_malformed_ace_returns_400_and_preserves_acl(
     bridge: CalDavWireBridge,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-ACL-003: Malformed ACE (both grant and deny) returns 400 and leaves ACL unchanged."""
     bad_acl = (
@@ -218,7 +222,7 @@ async def test_i_acl_003_malformed_ace_returns_400_and_preserves_acl(
     after, after_imm = await _fetch_acl_aces(bridge, "/cal/")
     violations = evaluate_raw(
         "acl_method_replace_and_preconditions",
-        policy=ICALDAV_SERVER_POLICY,
+        policy=spec_policy,
         before={"acl_aces": before, "immutable_aces": before_imm},
         operation={"kind": "syntax_error"},
         response={"status": resp.status},
@@ -230,6 +234,7 @@ async def test_i_acl_003_malformed_ace_returns_400_and_preserves_acl(
 @pytest.mark.spec_invariant("I-ACL-003")
 async def test_i_acl_003_unsupported_privilege_returns_precondition_error(
     bridge: CalDavWireBridge,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-ACL-003: Unsupported privilege fails with 403/409 <D:not-supported-privilege/> atomically."""
     bad_priv_acl = (
@@ -245,7 +250,7 @@ async def test_i_acl_003_unsupported_privilege_returns_precondition_error(
     after, after_imm = await _fetch_acl_aces(bridge, "/cal/")
     violations = evaluate_raw(
         "acl_method_replace_and_preconditions",
-        policy=ICALDAV_SERVER_POLICY,
+        policy=spec_policy,
         before={"acl_aces": before, "immutable_aces": before_imm},
         operation={
             "kind": "precondition_failure",
@@ -260,6 +265,7 @@ async def test_i_acl_003_unsupported_privilege_returns_precondition_error(
 @pytest.mark.spec_invariant("I-ACL-003")
 async def test_i_acl_003_unrecognized_principal_returns_precondition_error(
     bridge: CalDavWireBridge,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-ACL-003: Unrecognized principal href fails with 403/409 <D:recognized-principal/> atomically."""
     bad_principal_acl = (
@@ -277,7 +283,7 @@ async def test_i_acl_003_unrecognized_principal_returns_precondition_error(
     after, after_imm = await _fetch_acl_aces(bridge, "/cal/")
     violations = evaluate_raw(
         "acl_method_replace_and_preconditions",
-        policy=ICALDAV_SERVER_POLICY,
+        policy=spec_policy,
         before={"acl_aces": before, "immutable_aces": before_imm},
         operation={
             "kind": "precondition_failure",
@@ -292,6 +298,7 @@ async def test_i_acl_003_unrecognized_principal_returns_precondition_error(
 @pytest.mark.spec_invariant("I-ACL-013")
 async def test_i_acl_013_deny_ace_accepted_under_policy(
     bridge: CalDavWireBridge,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-ACL-013: ACL accepts grant+deny ACEs under full grant/deny server policy."""
     acl_body = (
@@ -323,7 +330,7 @@ async def test_i_acl_013_deny_ace_accepted_under_policy(
     after, after_imm = await _fetch_acl_aces(bridge, "/cal/")
     violations = evaluate_raw(
         "acl_method_deny_and_invert_policies",
-        policy=ICALDAV_SERVER_POLICY,
+        policy=spec_policy,
         before={"acl_aces": before, "immutable_aces": before_imm},
         operation={"kind": "deny_ace", "requested_aces": expected},
         response={"status": resp.status, "body": resp.body},
@@ -335,6 +342,7 @@ async def test_i_acl_013_deny_ace_accepted_under_policy(
 @pytest.mark.spec_invariant("I-ACL-013")
 async def test_i_acl_013_invert_ace_accepted_under_policy(
     bridge: CalDavWireBridge,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-ACL-013: ACL accepts <DAV:invert> ACEs under invert-supporting server policy."""
     acl_body = (
@@ -366,7 +374,7 @@ async def test_i_acl_013_invert_ace_accepted_under_policy(
     after, after_imm = await _fetch_acl_aces(bridge, "/cal/")
     violations = evaluate_raw(
         "acl_method_deny_and_invert_policies",
-        policy=ICALDAV_SERVER_POLICY,
+        policy=spec_policy,
         before={"acl_aces": before, "immutable_aces": before_imm},
         operation={"kind": "invert_ace", "requested_aces": expected},
         response={"status": resp.status, "body": resp.body},

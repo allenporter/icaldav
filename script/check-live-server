@@ -33,6 +33,17 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
+_REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
+
+from tests.spec.oracle_policy import (  # noqa: E402
+    SERVER_POLICY_PROFILES,
+    parse_policy_mode_overrides,
+    parse_policy_modes_csv,
+    resolve_policy_profile,
+)
+
 _RADICALE_VERSION = "3.9.4"
 
 _SPEC_LIVE_SUITES = [
@@ -126,6 +137,25 @@ def _parse_args(argv: list[str]) -> tuple[argparse.Namespace, list[str]]:
         action="store_true",
         help="Also run tests against in-process icaldav memory/sqlite backends alongside the live server.",
     )
+    parser.add_argument(
+        "--policy",
+        choices=sorted(SERVER_POLICY_PROFILES),
+        default=None,
+        help=(
+            "Server policy profile for live spec tests. Defaults to --server for "
+            "managed servers, or ICALDAV_SPEC_LIVE_POLICY / 'icaldav' for --url."
+        ),
+    )
+    parser.add_argument(
+        "--policy-mode",
+        action="append",
+        default=[],
+        metavar="MODE=OPTION",
+        help=(
+            "Override a PolicyConfig mode on top of --policy for live spec tests "
+            "(repeatable, e.g. --policy-mode sync_level_missing_mode=APPENDIX_A_FALLBACK)."
+        ),
+    )
     args, extra = parser.parse_known_args(argv)
     if extra and extra[0] == "--":
         extra = extra[1:]
@@ -139,6 +169,42 @@ def _resolve_targets(suite: str) -> list[str]:
     if suite in ("spec", "all"):
         targets.extend(_SPEC_LIVE_SUITES)
     return targets
+
+
+def _apply_policy_env(args: argparse.Namespace, env: dict[str, str]) -> None:
+    if args.policy is not None:
+        env["ICALDAV_SPEC_LIVE_POLICY"] = args.policy
+        if not args.policy_mode:
+            env.pop("ICALDAV_SPEC_LIVE_POLICY_MODES", None)
+    elif not args.url:
+        env["ICALDAV_SPEC_LIVE_POLICY"] = (
+            env.get("ICALDAV_SPEC_LIVE_POLICY", "").strip() or args.server
+        )
+
+    if args.policy_mode:
+        cli_modes = parse_policy_mode_overrides(args.policy_mode)
+        env["ICALDAV_SPEC_LIVE_POLICY_MODES"] = ",".join(
+            f"{k}={v}" for k, v in cli_modes.items()
+        )
+        modes: dict[str, str] | None = cli_modes
+    else:
+        raw_modes = env.get("ICALDAV_SPEC_LIVE_POLICY_MODES", "").strip()
+        modes = parse_policy_modes_csv(raw_modes) if raw_modes else None
+
+    # Fail fast before spawning a server or pytest if policy/mode env vars are invalid.
+    resolve_policy_profile(
+        env.get("ICALDAV_SPEC_LIVE_POLICY", "").strip() or None,
+        modes,
+    )
+
+
+def _resolve_target(args: argparse.Namespace) -> tuple[str, str, int | None]:
+    if args.url:
+        base_url = args.url.rstrip("/")
+        return base_url, f"external ({base_url})", None
+    port = args.port or _pick_free_port()
+    base_url = f"http://127.0.0.1:{port}"
+    return base_url, f"uvx {args.server} ({base_url})", port
 
 
 def _build_env(args: argparse.Namespace, base_url: str) -> dict[str, str]:
@@ -171,6 +237,8 @@ def _build_env(args: argparse.Namespace, base_url: str) -> dict[str, str]:
     else:
         env["ICALDAV_LIVE_ONLY"] = "1"
         env["ICALDAV_SPEC_LIVE_ONLY"] = "1"
+
+    _apply_policy_env(args, env)
     return env
 
 
@@ -226,18 +294,20 @@ def main(argv: list[str] | None = None) -> int:
     targets = _resolve_targets(args.suite)
     pytest_args = extra_pytest_args or ["-v"]
 
+    base_url, server_label, port = _resolve_target(args)
+
+    try:
+        env = _build_env(args, base_url)
+    except ValueError as err:
+        print(f"[ERROR] {err}", file=sys.stderr)
+        return 2
+
     proc: subprocess.Popen[bytes] | None = None
     temp_dir: tempfile.TemporaryDirectory[str] | None = None
     log_path: Path | None = None
 
     try:
-        if args.url:
-            base_url = args.url.rstrip("/")
-            server_label = f"external ({base_url})"
-        else:
-            port = args.port or _pick_free_port()
-            base_url = f"http://127.0.0.1:{port}"
-            server_label = f"uvx {args.server} ({base_url})"
+        if port is not None:
             temp_dir = tempfile.TemporaryDirectory(prefix="icaldav-radicale-")
             storage_dir = Path(temp_dir.name) / "data"
             storage_dir.mkdir()
@@ -258,7 +328,6 @@ def main(argv: list[str] | None = None) -> int:
                     print(log_path.read_text(errors="replace"), file=sys.stderr)
                 return 1
 
-        env = _build_env(args, base_url)
         cmd = _pytest_command(targets, pytest_args)
         print(
             "=========================================================================="

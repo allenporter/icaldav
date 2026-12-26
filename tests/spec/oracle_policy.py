@@ -8,6 +8,7 @@ reference oracle to verify multiple compliant server behaviors while
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass, fields, replace
 from enum import StrEnum
 from typing import Any
@@ -774,11 +775,26 @@ _MODE_ENUM_BY_FIELD: dict[str, type[StrEnum]] = {
 
 ICALDAV_SERVER_POLICY = PolicyConfig()
 
+# Named profiles for third-party servers that make different RFC-compliant choices.
+# Only empirically verified deviations from `ICALDAV_SERVER_POLICY` belong here.
+SERVER_POLICY_PROFILES: dict[str, PolicyConfig] = {
+    "icaldav": ICALDAV_SERVER_POLICY,
+    "radicale": PolicyConfig(
+        # Verified against Radicale 3.9.4 via `script/check-live-server --suite spec`.
+        sync_level_missing_mode=SyncLevelMissingMode.APPENDIX_A_FALLBACK,
+        non_standard_filter_support_mode=NonStandardFilterSupportMode.EVALUATE,
+    ),
+}
 
-def policy_from_modes(modes: dict[str, str] | None = None) -> PolicyConfig:
-    """Build a `PolicyConfig` from a mode mapping, validating field and option names."""
+
+def policy_from_modes(
+    modes: dict[str, str] | None = None,
+    *,
+    base: PolicyConfig = ICALDAV_SERVER_POLICY,
+) -> PolicyConfig:
+    """Build a `PolicyConfig` from a mode mapping layered on `base`."""
     if not modes:
-        return PolicyConfig()
+        return base
     kwargs: dict[str, Any] = {}
     for mode_id, opt_id in modes.items():
         enum_cls = _MODE_ENUM_BY_FIELD.get(mode_id)
@@ -792,7 +808,54 @@ def policy_from_modes(modes: dict[str, str] | None = None) -> PolicyConfig:
                 f"Invalid option {opt_id!r} for policy mode {mode_id!r}; "
                 f"expected one of {valid}"
             ) from err
-    return PolicyConfig(**kwargs)
+    return replace(base, **kwargs)
+
+
+def parse_policy_mode_overrides(items: Sequence[str]) -> dict[str, str]:
+    """Parse `MODE=OPTION` strings into a validated, duplicate-free mapping."""
+    modes: dict[str, str] = {}
+    for raw in items:
+        if "," in raw:
+            raise ValueError(
+                f"Invalid policy mode override {raw!r}; pass one 'MODE=OPTION' per item"
+            )
+        if "=" not in raw:
+            raise ValueError(
+                f"Invalid policy mode override {raw!r}; expected 'MODE=OPTION'"
+            )
+        key, value = raw.split("=", 1)
+        mode_id = key.strip()
+        opt_id = value.strip()
+        if not mode_id or not opt_id:
+            raise ValueError(
+                f"Invalid policy mode override {raw!r}; expected non-empty 'MODE=OPTION'"
+            )
+        if mode_id in modes:
+            raise ValueError(f"Duplicate policy mode override {mode_id!r}")
+        modes[mode_id] = opt_id
+    return modes
+
+
+def parse_policy_modes_csv(raw: str) -> dict[str, str]:
+    """Parse a comma-separated `MODE=OPTION,...` env var without skipping empty items."""
+    return parse_policy_mode_overrides(raw.split(","))
+
+
+def resolve_policy_profile(
+    profile: str | None = None,
+    modes: dict[str, str] | None = None,
+) -> PolicyConfig:
+    """Resolve a named server policy profile with optional mode overrides."""
+    if profile is None:
+        base = ICALDAV_SERVER_POLICY
+    elif profile in SERVER_POLICY_PROFILES:
+        base = SERVER_POLICY_PROFILES[profile]
+    else:
+        valid = sorted(SERVER_POLICY_PROFILES)
+        raise ValueError(
+            f"Unknown server policy profile {profile!r}; expected one of {valid}"
+        )
+    return policy_from_modes(modes, base=base)
 
 
 def single_axis_policies(

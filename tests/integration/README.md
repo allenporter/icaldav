@@ -1,6 +1,6 @@
 # Integration Testing with Live CalDAV Servers
 
-Local integration tests against real CalDAV servers such as [Radicale](https://radicale.org/) or [Baïkal](https://sabre.io/baikal/). GitHub Actions runs `--suite interop` against `uvx`-launched Radicale and Dockerized Baïkal in `.github/workflows/live-interop.yaml`; `--suite spec` remains manual pending per-server policy profiles (#152).
+Local integration tests against real CalDAV servers such as [Radicale](https://radicale.org/) or [Baïkal](https://sabre.io/baikal/). GitHub Actions runs `--suite interop` against `uvx`-launched Radicale and Dockerized Baïkal in `.github/workflows/live-interop.yaml`; `--suite spec` remains manual because third-party servers still fail mandatory RFC checks even with per-server policy profiles.
 
 ## Prerequisites
 
@@ -30,8 +30,11 @@ Use [`script/check-live-server`](../../script/check-live-server) to run either t
 # Auto-launch Radicale via uvx (no Docker required) and run client interop tests:
 ./script/check-live-server
 
-# Run the raw HTTP/XML RFC compliance suites against auto-launched Radicale:
+# Run the raw HTTP/XML RFC compliance suites against auto-launched Radicale (defaults to --policy radicale):
 ./script/check-live-server --suite spec
+
+# Run against an external server with an explicit policy profile and mode override:
+./script/check-live-server --url http://localhost:5232 --suite spec --policy icaldav --policy-mode sync_level_missing_mode=APPENDIX_A_FALLBACK
 
 # Run both suites side-by-side with in-process icaldav (memory + sqlite):
 ./script/check-live-server --suite all --include-in-process
