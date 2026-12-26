@@ -2,10 +2,33 @@
 
 from __future__ import annotations
 
+import json
 import urllib.parse
 from dataclasses import dataclass, field
+from typing import Any
 
 import aiohttp
+
+_MAX_OAUTH_JSON_BYTES = 1024 * 1024
+"""Maximum allowed OAuth/OIDC JSON response body size (1 MiB)."""
+
+_OAUTH_HTTP_TIMEOUT = aiohttp.ClientTimeout(total=30.0)
+"""Default HTTP timeout for standalone OAuth discovery and token requests."""
+
+
+async def read_bounded_oauth_json(resp: aiohttp.ClientResponse) -> Any:
+    """Read and parse a JSON response bounded to `_MAX_OAUTH_JSON_BYTES`."""
+    chunks: list[bytes] = []
+    total = 0
+    async for chunk in resp.content.iter_chunked(65536):
+        total += len(chunk)
+        if total > _MAX_OAUTH_JSON_BYTES:
+            raise ValueError(
+                f"OAuth response body exceeds limit of {_MAX_OAUTH_JSON_BYTES} bytes"
+            )
+        chunks.append(chunk)
+    return json.loads(b"".join(chunks).decode("utf-8"))
+
 
 _LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 
@@ -90,7 +113,7 @@ class OAuthConfig:
     """
 
     client_id: str
-    client_secret: str
+    client_secret: str = field(repr=False)
     auth_uri: str
     token_uri: str
     redirect_uri: str = "http://localhost:8088"
@@ -149,7 +172,7 @@ async def discover_oauth_config(
     require_https = urllib.parse.urlsplit(issuer_url).scheme.lower() == "https"
     discovery_url = f"{issuer_url.rstrip('/')}/.well-known/openid-configuration"
     async with (
-        aiohttp.ClientSession() as session,
+        aiohttp.ClientSession(timeout=_OAUTH_HTTP_TIMEOUT) as session,
         session.get(discovery_url, allow_redirects=False) as resp,
     ):
         if 300 <= resp.status < 400:
@@ -157,7 +180,7 @@ async def discover_oauth_config(
                 f"OIDC discovery endpoint returned disallowed redirect ({resp.status})"
             )
         resp.raise_for_status()
-        doc = await resp.json()
+        doc = await read_bounded_oauth_json(resp)
 
     if not isinstance(doc, dict):
         raise ValueError("OIDC discovery document must be a JSON object")

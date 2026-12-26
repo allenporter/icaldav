@@ -20,6 +20,7 @@ from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 from aiohttp.typedefs import Handler
 
+from icaldav.client.auth import BearerAuth
 from icaldav.client.exceptions import (
     CalDavAuthError,
     CalDavError,
@@ -35,6 +36,7 @@ from icaldav.client.exceptions import (
 from icaldav.server.router import create_app
 from icaldav.store.memory import MemoryStore
 from icaldav.webdav.client import OptionsResult, RetryPolicy, WebDavClient
+from icaldav.webdav.client._redirects import _prepare_redirect_hop, _resolve_redirect
 from icaldav.webdav.client.exceptions import (
     WebDavAuthError,
     WebDavError,
@@ -1393,3 +1395,66 @@ async def test_put_stream_if_none_match_replaces_case_insensitive_header() -> No
 
     assert etag == 'W/"v1"'
     assert seen == [(["*"], []), ([], ['"e0"']), (['W/"v1"'], [])]
+
+
+async def test_transport_cross_origin_redirect_strips_sensitive_headers_and_blocks_body_replay() -> (
+    None
+):
+    """Cross-origin redirects strip Authorization/Lock-Token/If and refuse 307/308 body replay."""
+    seen_headers: dict[str, str] = {}
+
+    async def target_handler(request: web.Request) -> web.Response:
+        seen_headers.update({k.lower(): v for k, v in request.headers.items()})
+        return web.Response(status=200, body=b"ok")
+
+    target_app = web.Application()
+    target_app.router.add_get("/dest", target_handler)
+    target_app.router.add_put("/dest", target_handler)
+
+    async with TestServer(target_app) as target_server:
+        target_url = str(target_server.make_url("/dest"))
+
+        async def redirect_handler(request: web.Request) -> web.Response:
+            status = 307 if request.method == "PUT" else 302
+            return web.Response(status=status, headers={"Location": target_url})
+
+        async with _webdav_client(
+            redirect_handler,
+            method="*",
+            auth=BearerAuth("secret-tok"),
+        ) as (client, url, _session):
+            async with client.open_get(
+                url,
+                headers={"Lock-Token": "<urn:uuid:abc>", "If": "(<urn:uuid:abc>)"},
+            ) as resp:
+                assert resp.status == 200
+            assert "authorization" not in seen_headers
+            assert "lock-token" not in seen_headers
+            assert "if" not in seen_headers
+
+            with pytest.raises(WebDavError, match="replay request body"):
+                await client.put_stream(url, b"private")
+
+
+async def test_redirect_helpers_reject_downgrade_userinfo_and_streaming_body() -> None:
+    """Redirect validation refuses HTTPS->HTTP downgrade, userinfo, cross-origin 302 body, and streaming body."""
+    with pytest.raises(WebDavError, match="downgrade"):
+        _resolve_redirect(
+            "https://example.com/a", "http://example.com/b", require_https=True
+        )
+    with pytest.raises(WebDavError, match="userinfo") as exc_info:
+        _resolve_redirect(
+            "https://example.com/a",
+            "https://user:secret@example.com/b",
+            require_https=True,
+        )
+    assert "secret" not in str(exc_info.value)
+
+    with pytest.raises(WebDavError, match="replay request body"):
+        _prepare_redirect_hop(302, "PUT", {}, b"payload", cross_origin=True)
+
+    async def _gen() -> AsyncIterator[bytes]:
+        yield b"chunk"
+
+    with pytest.raises(WebDavError, match="non-replayable"):
+        _prepare_redirect_hop(307, "PUT", {}, _gen(), cross_origin=False)

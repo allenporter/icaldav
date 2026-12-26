@@ -2,9 +2,11 @@
 
 import asyncio
 import inspect
+import json
 import socket
 import time
 import urllib.parse
+from collections.abc import AsyncGenerator
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import aiohttp
@@ -456,15 +458,20 @@ async def test_discover_oauth_config_blocks_redirects() -> None:
 
 async def test_discover_oauth_config_forbids_https_issuer_loopback_downgrade() -> None:
     """Test an HTTPS issuer cannot return http://localhost endpoints."""
-    resp = MagicMock(status=200)
-    resp.__aenter__ = AsyncMock(return_value=resp)
-    resp.__aexit__ = AsyncMock(return_value=None)
-    resp.json = AsyncMock(
-        return_value={
+    payload = json.dumps(
+        {
             "authorization_endpoint": "http://localhost:9000/auth",
             "token_endpoint": "https://auth.example.com/token",
         }
-    )
+    ).encode("utf-8")
+
+    async def _chunks(_size: int) -> AsyncGenerator[bytes]:
+        yield payload
+
+    resp = MagicMock(status=200)
+    resp.__aenter__ = AsyncMock(return_value=resp)
+    resp.__aexit__ = AsyncMock(return_value=None)
+    resp.content.iter_chunked = _chunks
     session = MagicMock()
     session.__aenter__ = AsyncMock(return_value=session)
     session.__aexit__ = AsyncMock(return_value=None)

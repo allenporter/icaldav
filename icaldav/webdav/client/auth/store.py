@@ -47,16 +47,31 @@ def _default_auth_path() -> Path:
     return DEFAULT_AUTH_PATH
 
 
-def _normalize_netloc(netloc: str) -> str:
-    """Lowercase the host portion of a URL netloc while preserving userinfo case."""
+def _normalize_netloc(netloc: str, scheme: str = "") -> str:
+    """Lowercase the host portion of a URL netloc, preserving userinfo case and stripping default ports."""
     userinfo, sep, hostport = netloc.rpartition("@")
-    return f"{userinfo}{sep}{hostport.lower()}"
+    lower_hp = hostport.lower()
+    scheme_lower = scheme.lower()
+    if scheme_lower == "https" and lower_hp.endswith(":443"):
+        lower_hp = lower_hp[:-4]
+    elif scheme_lower == "http" and lower_hp.endswith(":80"):
+        lower_hp = lower_hp[:-3]
+    return f"{userinfo}{sep}{lower_hp}"
 
 
 def _host_key(url: str) -> str:
-    """Derive a normalized host lookup key from a server URL."""
+    """Derive a legacy normalized host lookup key from a server URL."""
     parsed = urlparse(url)
-    return _normalize_netloc(parsed.netloc) or url.strip("/").lower()
+    return _normalize_netloc(parsed.netloc, parsed.scheme) or url.strip("/").lower()
+
+
+def _origin_key(url: str) -> str:
+    """Derive a scheme-aware origin key (`scheme://netloc`) or normalized host key."""
+    parsed = urlparse(url)
+    netloc = _normalize_netloc(parsed.netloc, parsed.scheme)
+    if parsed.scheme and netloc:
+        return f"{parsed.scheme.lower()}://{netloc}"
+    return netloc or url.strip("/").lower()
 
 
 def _same_origin(first_url: str, second_url: str) -> bool:
@@ -65,14 +80,14 @@ def _same_origin(first_url: str, second_url: str) -> bool:
     second = urlparse(second_url)
     if first.netloc or second.netloc:
         return first.scheme.lower() == second.scheme.lower() and _normalize_netloc(
-            first.netloc
-        ) == _normalize_netloc(second.netloc)
+            first.netloc, first.scheme
+        ) == _normalize_netloc(second.netloc, second.scheme)
     return False
 
 
 def _is_default_host_match(url: str, profile: AuthProfile) -> bool:
     """Return True when a 'default' entry belongs to the requested target."""
-    if _host_key(profile.server_url) != "default":
+    if _origin_key(profile.server_url) != "default":
         return False
     return _same_origin(profile.server_url, url) or (
         profile.server_url == "default" and url == "default"
@@ -120,8 +135,8 @@ class AuthStore:
         )
 
     def _ensure_dir(self) -> None:
-        """Create parent directory if missing."""
-        self.config_path.parent.mkdir(parents=True, exist_ok=True)
+        """Create parent directory with owner-only permissions (0o700) if missing."""
+        self.config_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
 
     def load_profiles(self) -> dict[str, AuthProfile]:
         """Load all credential profiles from auth.json."""
@@ -151,20 +166,16 @@ class AuthStore:
 
         Updates the `"default"` profile only when no default exists, when
         `set_default=True`, or when the existing default shares the same
-        origin (scheme and netloc). Note that because `"default"` shares the
-        host-key namespace, saving a profile whose resolved host key
-        (`_host_key(profile.server_url) or "default"`) is `"default"`
-        (e.g. `""`, `"default"`, or `"https://default"`) overwrites the
-        `"default"` slot even when `set_default=False`, and passing
-        `set_default=True` for another host overwrites any entry stored under
-        `"default"`.
+        origin (scheme and netloc). Scheme-less entries resolving to `"default"`
+        (e.g. `""` or `"default"`) share the `"default"` slot, while full URLs
+        are keyed by normalized origin (`scheme://netloc`).
         """
         self._ensure_dir()
         profiles = self.load_profiles()
 
         existing_default = profiles.get("default")
-        host_key = _host_key(profile.server_url) or "default"
-        profiles[host_key] = profile
+        origin_key = _origin_key(profile.server_url) or "default"
+        profiles[origin_key] = profile
         if (
             set_default
             or existing_default is None
@@ -176,28 +187,38 @@ class AuthStore:
         _write_json_atomic(self.config_path, serialized)
         return profile
 
+    def _match_profile(
+        self, profiles: dict[str, AuthProfile], url: str
+    ) -> AuthProfile | None:
+        origin_key = _origin_key(url)
+        if not origin_key:
+            return None
+        profile = profiles.get(origin_key)
+        if profile is None:
+            legacy_key = _host_key(url)
+            if legacy_key and legacy_key != origin_key:
+                profile = profiles.get(legacy_key)
+        if profile is None:
+            return None
+        if origin_key == "default" and not _is_default_host_match(url, profile):
+            return None
+        parsed = urlparse(url)
+        if (parsed.scheme or parsed.netloc) and not _same_origin(
+            profile.server_url, url
+        ):
+            return None
+        return profile
+
     def get_profile(self, url: str | None = None) -> AuthProfile | None:
         """Retrieve stored AuthProfile matching a URL, or the default when url is None."""
         profiles = self.load_profiles()
         if not profiles:
             return None
-
         if url is None:
             return profiles.get("default")
-
         if not url.strip():
             return None
-
-        host_key = _host_key(url)
-        if not host_key:
-            return None
-
-        profile = profiles.get(host_key)
-        if profile is None:
-            return None
-        if host_key == "default" and not _is_default_host_match(url, profile):
-            return None
-        return profile
+        return self._match_profile(profiles, url)
 
     def clear_credentials(self) -> bool:
         """Delete stored auth.json configuration file."""

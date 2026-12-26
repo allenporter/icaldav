@@ -8,12 +8,17 @@ import hashlib
 import secrets
 import time
 import urllib.parse
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import aiohttp
 from aiohttp import web
 
-from icaldav.webdav.client.auth.oauth.config import OAuthConfig, validate_oauth_endpoint
+from icaldav.webdav.client.auth.oauth.config import (
+    _OAUTH_HTTP_TIMEOUT,
+    OAuthConfig,
+    read_bounded_oauth_json,
+    validate_oauth_endpoint,
+)
 from icaldav.webdav.client.exceptions import WebDavAuthError
 
 
@@ -33,8 +38,8 @@ class OAuthToken:
         token_type: Token type, typically `Bearer`.
     """
 
-    access_token: str
-    refresh_token: str | None = None
+    access_token: str = field(repr=False)
+    refresh_token: str | None = field(default=None, repr=False)
     expires_at: float | None = None
     token_type: str = "Bearer"
 
@@ -108,7 +113,7 @@ async def _request_token(
             timeout=session.timeout,
         )
     else:
-        token_session = aiohttp.ClientSession()
+        token_session = aiohttp.ClientSession(timeout=_OAUTH_HTTP_TIMEOUT)
 
     async with (
         token_session,
@@ -119,7 +124,7 @@ async def _request_token(
                 f"Token endpoint returned disallowed redirect ({resp.status})"
             )
         resp.raise_for_status()
-        data = await resp.json()
+        data = await read_bounded_oauth_json(resp)
 
     if (
         not isinstance(data, dict)

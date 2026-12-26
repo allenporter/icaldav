@@ -18,6 +18,7 @@ from typing import Any, Self
 import aiohttp
 from yarl import URL
 
+from icaldav.webdav.client._redirects import send_with_safe_redirects
 from icaldav.webdav.client.auth import AuthProvider
 from icaldav.webdav.client.exceptions import (
     WebDavAuthError,
@@ -410,7 +411,6 @@ class WebDavTransport:
         can_retry_conn = (
             policy is not None and replayable and method_upper in policy.retry_methods
         )
-        req_kwargs = self._build_request_kwargs(data, allow_redirects)
 
         for attempt in range(max_retries + 1):
             req_headers = dict(headers) if headers else {}
@@ -421,16 +421,19 @@ class WebDavTransport:
             )
             if auth_header:
                 req_headers[HttpHeader.AUTHORIZATION] = auth_header
-            attempt_stack = AsyncExitStack()
             try:
-                resp = await attempt_stack.enter_async_context(
-                    session.request(method, url, headers=req_headers, **req_kwargs)
+                resp, attempt_stack = await send_with_safe_redirects(
+                    session,
+                    method,
+                    url,
+                    headers=req_headers,
+                    data=data,
+                    allow_redirects=allow_redirects,
+                    build_kwargs=self._build_request_kwargs,
                 )
             except aiohttp.ClientSSLError:
-                await attempt_stack.aclose()
                 raise
             except (aiohttp.ClientConnectionError, TimeoutError):
-                await attempt_stack.aclose()
                 if policy is None or not can_retry_conn or attempt == max_retries:
                     raise
                 await asyncio.sleep(_backoff_delay(policy, attempt))
