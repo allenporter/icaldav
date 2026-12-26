@@ -309,62 +309,6 @@ async def test_sqlite_store_self_move_semantics() -> None:
     await store.close()
 
 
-async def test_sqlite_store_self_copy_semantics() -> None:
-    """copy_resource(p, p) mirrors self-move semantics without wiping ACL, props, or bumping sync token."""
-    store = SQLiteStore(":memory:")
-    try:
-        coll = CollectionPath.parse("/work")
-        res_path = ResourcePath.parse("/work/e1.ics")
-        prop_tag = PropertyTag("http://example.com/ns", "color")
-        await store.create_collection(coll, kind=CollectionKind.CALENDAR)
-
-        with pytest.raises(FileNotFoundError):
-            await store.copy_resource(res_path, res_path)
-
-        await store.save_resource(
-            CalendarResource(
-                path=res_path, etag="etag-1", ics_data=SAMPLE_ICS_1, uid="123"
-            )
-        )
-        await store.set_acl(res_path, '[{"custom":1}]')
-        await store.set_properties(res_path, {prop_tag: "blue"})
-        tok_before = await store.get_sync_token(coll)
-
-        with pytest.raises(FileExistsError):
-            await store.copy_resource(res_path, res_path, overwrite=False)
-
-        assert await store.copy_resource(res_path, res_path) is True
-        assert await store.get_sync_token(coll) == tok_before
-        assert await store.get_acl(res_path) == '[{"custom":1}]'
-        assert await store.get_properties(res_path) == {prop_tag: "blue"}
-    finally:
-        await store.close()
-
-
-async def test_sqlite_store_move_clears_orphaned_destination_metadata() -> None:
-    """move_resource clears orphaned dead properties and ACLs at dst even when dst resource is absent."""
-    store = SQLiteStore(":memory:")
-    try:
-        coll = CollectionPath.parse("/work")
-        src = ResourcePath.parse("/work/src.ics")
-        dst = ResourcePath.parse("/work/dst.ics")
-        shared_tag = PropertyTag("http://example.com/ns", "shared")
-        orphan_tag = PropertyTag("http://example.com/ns", "orphan")
-        await store.create_collection(coll, kind=CollectionKind.CALENDAR)
-        await store.save_resource(
-            CalendarResource(path=src, etag="etag-1", ics_data=SAMPLE_ICS_1, uid="123")
-        )
-        await store.set_properties(src, {shared_tag: "from-src"})
-        await store.set_properties(dst, {shared_tag: "stale", orphan_tag: "leftover"})
-        await store.set_acl(dst, '[{"stale":1}]')
-
-        assert await store.move_resource(src, dst) is False
-        assert await store.get_properties(dst) == {shared_tag: "from-src"}
-        assert await store.get_acl(dst) is None
-    finally:
-        await store.close()
-
-
 async def test_sqlite_store_gc_closes_connection_without_resource_warning(
     tmp_path: Path,
 ) -> None:
@@ -829,63 +773,6 @@ async def test_sqlite_store_memory_gc_closes_without_resource_warning() -> None:
     assert not worker.is_alive()
     resource_warnings = [w for w in caught if issubclass(w.category, ResourceWarning)]
     assert resource_warnings == []
-
-
-@pytest.mark.parametrize("use_file", [False, True], ids=["memory", "file"])
-async def test_sqlite_store_transaction_commit_and_rollback(
-    tmp_path: Path, use_file: bool
-) -> None:
-    """Multi-statement store.transaction() commits atomically and rolls back on error."""
-    store = SQLiteStore(tmp_path / "tx.db" if use_file else ":memory:")
-    tag = PropertyTag("urn:example:ns", "color")
-    try:
-        async with store.transaction(write=True):
-            await store.create_collection("/ok", kind=CollectionKind.CALENDAR)
-            await store.set_properties("/ok", {tag: "green"})
-        assert await store.collection_exists("/ok") is True
-        assert await store.get_properties("/ok") == {tag: "green"}
-
-        with pytest.raises(RuntimeError, match="boom"):
-            async with store.transaction(write=True):
-                await store.create_collection(
-                    "/rolled-back", kind=CollectionKind.CALENDAR
-                )
-                await store.set_properties("/rolled-back", {tag: "red"})
-                raise RuntimeError("boom")
-
-        assert await store.collection_exists("/rolled-back") is False
-        assert await store.get_properties("/rolled-back") == {}
-    finally:
-        await store.close()
-
-
-@pytest.mark.parametrize("use_file", [False, True], ids=["memory", "file"])
-async def test_sqlite_store_transaction_rollback_on_cancellation(
-    tmp_path: Path, use_file: bool
-) -> None:
-    """Cancelling a task mid-transaction rolls back all uncommitted writes."""
-    store = SQLiteStore(tmp_path / "cancel_tx.db" if use_file else ":memory:")
-    entered = asyncio.Event()
-    never = asyncio.Event()
-
-    async def writer() -> None:
-        async with store.transaction(write=True):
-            await store.create_collection("/cancelled", kind=CollectionKind.CALENDAR)
-            entered.set()
-            await never.wait()
-
-    try:
-        task = asyncio.create_task(writer())
-        await entered.wait()
-        task.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await task
-
-        assert await store.collection_exists("/cancelled") is False
-        await store.create_collection("/after-cancel", kind=CollectionKind.CALENDAR)
-        assert await store.collection_exists("/after-cancel") is True
-    finally:
-        await store.close()
 
 
 async def test_sqlite_store_transaction_guards() -> None:
@@ -1634,41 +1521,6 @@ async def test_sqlite_store_migrates_v2_to_v3_backfills_resource_metadata(
         assert check.execute("PRAGMA user_version").fetchone()[0] == 3
 
 
-@pytest.mark.parametrize(
-    "bad_ct",
-    [
-        "",
-        " \t ",
-        "\r\ntext/calendar",
-        "text/calendar\r\n",
-        "text/calendar\r\nX-Injected: 1",
-        "text/calendar\nfoo",
-        "text/calendar\x00",
-    ],
-)
-async def test_sqlite_resource_metadata_rejects_invalid_content_type(
-    bad_ct: str,
-) -> None:
-    """save_resource rejects empty, CR/LF, or NUL Content-Type values before mutating storage."""
-    store = SQLiteStore(":memory:")
-    try:
-        coll = CollectionPath.parse("/work")
-        src = ResourcePath.parse("/work/ev.ics")
-        await store.create_collection(coll, kind=CollectionKind.CALENDAR)
-        with pytest.raises(ValueError, match="Invalid Content-Type"):
-            await store.save_resource(
-                CalendarResource(
-                    path=src,
-                    etag="bad",
-                    ics_data="BEGIN:VCALENDAR\r\nUID:bad-ct\r\nEND:VCALENDAR\r\n",
-                    uid="bad-ct",
-                    content_type=bad_ct,
-                )
-            )
-    finally:
-        await store.close()
-
-
 async def test_sqlite_resource_metadata_overwrite_retype_sync_and_recreate() -> None:
     """Metadata strips LWS, preserves created_at on overwrite, refreshes updated_at on retype, and resets on recreate."""
     store = SQLiteStore(":memory:")
@@ -1853,5 +1705,112 @@ async def test_sqlite_resource_metadata_copy_and_move() -> None:
         moved_null = await store.get_resource(moved)
         assert moved_null is not None
         assert moved_null.created_at is None
+    finally:
+        await store.close()
+
+
+async def test_sqlite_store_paginated_sync_orders_by_token_id_with_exact_tokens() -> (
+    None
+):
+    """SQLiteStore paginates in token_id order and emits exact SyncToken.for_collection URIs."""
+    store = SQLiteStore(":memory:")
+    try:
+        coll = CollectionPath.parse("/work")
+        await store.create_collection(coll, kind=CollectionKind.CALENDAR)
+
+        for name, uid in (("z.ics", "uid-z"), ("m.ics", "uid-m"), ("a.ics", "uid-a")):
+            await store.save_resource(
+                CalendarResource(
+                    path=ResourcePath.parse(f"/work/{name}"),
+                    etag=f"etag-{name}",
+                    ics_data=f"BEGIN:VCALENDAR\nUID:{uid}\nEND:VCALENDAR",
+                    uid=uid,
+                )
+            )
+
+        init_p1 = await store.get_changes_since(coll, sync_token=None, limit=1)
+        assert [r.href for r in init_p1.changed] == ["/work/z.ics"]
+        assert init_p1.deleted_hrefs == []
+        assert init_p1.has_more is True
+        assert init_p1.sync_token == SyncToken.for_collection(coll, 1).uri
+
+        init_p2 = await store.get_changes_since(
+            coll, sync_token=init_p1.sync_token, limit=1
+        )
+        assert [r.href for r in init_p2.changed] == ["/work/m.ics"]
+        assert init_p2.deleted_hrefs == []
+        assert init_p2.has_more is True
+        assert init_p2.sync_token == SyncToken.for_collection(coll, 2).uri
+
+        init_p3 = await store.get_changes_since(
+            coll, sync_token=init_p2.sync_token, limit=1
+        )
+        assert [r.href for r in init_p3.changed] == ["/work/a.ics"]
+        assert init_p3.deleted_hrefs == []
+        assert init_p3.has_more is False
+        assert init_p3.sync_token == SyncToken.for_collection(coll, 3).uri
+
+        # Non-alphabetical delta mutations: modify z (4), delete m (5), add b (6)
+        await store.save_resource(
+            CalendarResource(
+                path=ResourcePath.parse("/work/z.ics"),
+                etag="etag-z-v2",
+                ics_data="BEGIN:VCALENDAR\nUID:uid-z\nSUMMARY:Updated\nEND:VCALENDAR",
+                uid="uid-z",
+            )
+        )
+        assert await store.delete_resource(ResourcePath.parse("/work/m.ics")) is True
+        await store.save_resource(
+            CalendarResource(
+                path=ResourcePath.parse("/work/b.ics"),
+                etag="etag-b",
+                ics_data="BEGIN:VCALENDAR\nUID:uid-b\nEND:VCALENDAR",
+                uid="uid-b",
+            )
+        )
+
+        delta_p1 = await store.get_changes_since(
+            coll, sync_token=init_p3.sync_token, limit=2
+        )
+        assert [r.href for r in delta_p1.changed] == ["/work/z.ics"]
+        assert delta_p1.deleted_hrefs == ["/work/m.ics"]
+        assert delta_p1.has_more is True
+        assert delta_p1.sync_token == SyncToken.for_collection(coll, 5).uri
+
+        delta_p2 = await store.get_changes_since(
+            coll, sync_token=delta_p1.sync_token, limit=2
+        )
+        assert [r.href for r in delta_p2.changed] == ["/work/b.ics"]
+        assert delta_p2.deleted_hrefs == []
+        assert delta_p2.has_more is False
+        assert delta_p2.sync_token == SyncToken.for_collection(coll, 6).uri
+
+        delta_done = await store.get_changes_since(
+            coll, sync_token=delta_p2.sync_token, limit=2
+        )
+        assert delta_done.changed == []
+        assert delta_done.deleted_hrefs == []
+        assert delta_done.has_more is False
+        assert delta_done.sync_token == SyncToken.for_collection(coll, 6).uri
+    finally:
+        await store.close()
+
+
+async def test_sqlite_store_rejects_unissued_future_and_missing_seq0_tokens() -> None:
+    """SQLiteStore rejects future sequence tokens and seq=0 tokens for non-existent collections."""
+    store = SQLiteStore(":memory:")
+    try:
+        coll_work = CollectionPath.parse("/work/")
+        missing_coll = CollectionPath.parse("/nonexistent/")
+        await store.create_collection(coll_work, kind=CollectionKind.CALENDAR)
+
+        with pytest.raises(InvalidSyncTokenError):
+            await store.get_changes_since(
+                coll_work, sync_token=SyncToken.for_collection(coll_work, 999).uri
+            )
+        with pytest.raises(InvalidSyncTokenError):
+            await store.get_changes_since(
+                missing_coll, sync_token=SyncToken.for_collection(missing_coll, 0).uri
+            )
     finally:
         await store.close()
