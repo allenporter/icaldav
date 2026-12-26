@@ -25,6 +25,7 @@ from icaldav.webdav.protocol import (
     decode_wire_path_segments,
 )
 from icaldav.webdav.server.http import (
+    DEFAULT_MAX_XML_REQUEST_SIZE,
     DavHttpError,
     get_request_segments,
     parse_destination_and_overwrite,
@@ -185,7 +186,7 @@ class CalDavRouter:
         max_resource_size: int | None = DEFAULT_MAX_RESOURCE_SIZE,
         max_multiget_hrefs: int | None = DEFAULT_MAX_MULTIGET_HREFS,
         max_free_busy_instances: int = MAX_FREE_BUSY_INSTANCES,
-        client_max_size: int = DEFAULT_MAX_RESOURCE_SIZE,
+        client_max_size: int = DEFAULT_MAX_XML_REQUEST_SIZE,
         auth: HttpAuthConfig | None = None,
         default_user: str | None = None,
         owner_href: str | None = None,
@@ -219,9 +220,9 @@ class CalDavRouter:
             raise ValueError(
                 f"max_free_busy_instances must be a positive integer, got {max_free_busy_instances!r}"
             )
-        if client_max_size < 0:
+        if client_max_size <= 0:
             raise ValueError(
-                f"client_max_size must be a non-negative integer, got {client_max_size!r}"
+                f"client_max_size must be a positive integer, got {client_max_size!r}"
             )
         if auth is not None and default_user is not None:
             raise ValueError("Cannot combine auth with default_user")
@@ -323,7 +324,7 @@ def create_app(
     max_resource_size: int | None = DEFAULT_MAX_RESOURCE_SIZE,
     max_multiget_hrefs: int | None = DEFAULT_MAX_MULTIGET_HREFS,
     max_free_busy_instances: int = MAX_FREE_BUSY_INSTANCES,
-    client_max_size: int = DEFAULT_MAX_RESOURCE_SIZE,
+    client_max_size: int = DEFAULT_MAX_XML_REQUEST_SIZE,
     auth: HttpAuthConfig | None = None,
     default_user: str | None = None,
     owner_href: str | None = None,

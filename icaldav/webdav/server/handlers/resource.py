@@ -43,6 +43,7 @@ from icaldav.webdav.server.http import (
     get_request_target,
     if_none_match_matches,
     parse_destination_and_overwrite,
+    read_xml_request_body,
     xml_response,
 )
 from icaldav.webdav.server.locks import (
@@ -628,7 +629,7 @@ class ResourceHandler:
         path = get_request_target(request).resource_path
         try:
             await self._check_proppatch_state(request, path)
-            body_bytes = await request.read()
+            body_bytes = await read_xml_request_body(request)
             async with self.ctx.locked_transaction(write=True):
                 await self._check_proppatch_state(request, path)
                 return await apply_proppatch(

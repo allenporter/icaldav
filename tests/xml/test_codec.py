@@ -3,10 +3,12 @@
 import xml.etree.ElementTree as ET
 from datetime import UTC, datetime, timedelta, timezone
 from typing import Any
+from unittest.mock import patch
 
 import pytest
 
 from icaldav.webdav.store.types import PropertyTag
+from icaldav.webdav.xml import codec as webdav_codec
 from icaldav.webdav.xml.codec import (
     MAX_XML_DEPTH,
     _expat_to_clark,
@@ -365,3 +367,25 @@ def test_parse_xml_direct_child_limits_aborts_early_and_scopes_to_depth_2() -> N
     for bad_limit in bad_limits:
         with pytest.raises(ValueError, match="positive integer"):
             parse_xml(ok_xml, direct_child_limits={"a": bad_limit})
+
+
+def test_parse_xml_enforces_namespace_uri_and_element_bounds() -> None:
+    """parse_xml rejects oversized namespace URIs, element floods, and attribute floods."""
+    oversized_ns = "urn:" + ("a" * webdav_codec.MAX_XML_NAMESPACE_URI_LEN)
+    with pytest.raises(ValueError, match="namespace URI exceeds limit"):
+        parse_xml(f'<p:r xmlns:p="{oversized_ns}"/>'.encode())
+
+    with patch.object(webdav_codec, "MAX_XML_ELEMENTS", 3):
+        assert parse_xml(b"<r><a/><b/></r>").tag == "r"
+        with pytest.raises(ValueError, match="element count exceeds limit"):
+            parse_xml(b"<r><a/><b/><c/></r>")
+
+    with patch.object(webdav_codec, "MAX_XML_ATTRIBUTES", 2):
+        assert parse_xml(b'<r a="1" b="2"/>').tag == "r"
+        with pytest.raises(ValueError, match="attribute count exceeds limit"):
+            parse_xml(b'<r a="1" b="2" c="3"/>')
+
+    with patch.object(webdav_codec, "MAX_XML_TEXT_CHARS", 5):
+        assert parse_xml(b"<r>12345</r>").text == "12345"
+        with pytest.raises(ValueError, match="character data exceeds limit"):
+            parse_xml(b"<r>123456</r>")

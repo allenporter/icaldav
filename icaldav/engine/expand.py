@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Any
@@ -209,9 +210,9 @@ class _ExpandState:
         self.target_cache[canonical_href] = target
         return target
 
-    def consume_expansion(self) -> None:
+    def consume_expansion(self, count: int = 1) -> None:
         """Increment total rendered href expansions and raise on budget overflow."""
-        self.expansions += 1
+        self.expansions += count
         if self.expansions > MAX_EXPAND_PROPERTY_EXPANSIONS:
             raise ExpandLimitError(
                 f"DAV:expand-property exceeded limit of {MAX_EXPAND_PROPERTY_EXPANSIONS} expansions"
@@ -256,6 +257,7 @@ async def _expand_property_value(
     spec: PropertyExpandSpec,
     raw_val: BasePropertyValue,
     ancestors: frozenset[tuple[str, PropertyTag]],
+    multiplicity: int = 1,
 ) -> PropertyValue:
     """Recursively expand leaf `<DAV:href>` values inside `raw_val` per `spec.children`."""
     if not spec.children:
@@ -268,7 +270,7 @@ async def _expand_property_value(
     next_ancestors = ancestors | {edge}
     expanded_map: dict[str, WebDavResourceStatus] = {}
     is_dead_xml = is_infoset_value(raw_val)
-    for raw_href in extract_property_hrefs(spec.tag, raw_val):
+    for raw_href, count in Counter(extract_property_hrefs(spec.tag, raw_val)).items():
         target_href = (
             resolve_local_href(raw_href, state.origin, base_path=state.base_path)
             if is_dead_xml
@@ -276,10 +278,11 @@ async def _expand_property_value(
         )
         if target_href is None:
             continue
-        state.consume_expansion()
+        next_mult = multiplicity * count
+        state.consume_expansion(next_mult)
         display_href = target_href if raw_href.startswith("/") else raw_href
         expanded_map[raw_href] = await _evaluate_expanded_href(
-            state, display_href, target_href, spec.children, next_ancestors
+            state, display_href, target_href, spec.children, next_ancestors, next_mult
         )
     if not expanded_map:
         return raw_val
@@ -292,6 +295,7 @@ async def _evaluate_expanded_href(
     canonical_href: str,
     specs: Sequence[PropertyExpandSpec],
     ancestors: frozenset[tuple[str, PropertyTag]],
+    multiplicity: int = 1,
 ) -> WebDavResourceStatus:
     """Check privileges before existence for an expanded target href and evaluate `specs`."""
     granted = await state.granted_privileges(canonical_href)
@@ -302,7 +306,14 @@ async def _evaluate_expanded_href(
     if target is None:
         return WebDavResourceStatus(href=display_href, status_code=404)
     return await _evaluate_expand_target(
-        state, display_href, canonical_href, target, permitted, forbidden, ancestors
+        state,
+        display_href,
+        canonical_href,
+        target,
+        permitted,
+        forbidden,
+        ancestors,
+        multiplicity,
     )
 
 
@@ -314,6 +325,7 @@ async def _evaluate_expand_target(
     permitted_specs: Sequence[PropertyExpandSpec],
     forbidden_props: dict[PropertyTag, PropertyValue | None],
     ancestors: frozenset[tuple[str, PropertyTag]],
+    multiplicity: int = 1,
 ) -> WebDavResourceStatus:
     """Resolve permitted property specs on `target` and package 200/403/404 propstats."""
     ok_props: dict[PropertyTag, PropertyValue] = {}
@@ -324,7 +336,7 @@ async def _evaluate_expand_target(
             err_props[spec.tag] = None
             continue
         ok_props[spec.tag] = await _expand_property_value(
-            state, canonical_href, spec, raw_val, ancestors
+            state, canonical_href, spec, raw_val, ancestors, multiplicity
         )
     blocks = _build_expand_propstats(
         ok_props, err_props, forbidden_props, permitted_specs

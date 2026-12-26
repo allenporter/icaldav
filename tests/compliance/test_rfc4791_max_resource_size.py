@@ -362,6 +362,7 @@ def test_invalid_max_resource_size_raises_value_error(bad_size: int) -> None:
 
 
 def test_negative_client_max_size_raises_value_error() -> None:
-    """client_max_size must be a non-negative integer."""
-    with pytest.raises(ValueError, match="non-negative integer"):
-        CalDavRouter(MemoryStore(), client_max_size=-1)
+    """client_max_size must be a positive integer."""
+    for bad in (-1, 0):
+        with pytest.raises(ValueError, match="positive integer"):
+            CalDavRouter(MemoryStore(), client_max_size=bad)

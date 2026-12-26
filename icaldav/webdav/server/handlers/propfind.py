@@ -20,9 +20,11 @@ from icaldav.webdav.server.access import (
 )
 from icaldav.webdav.server.context import WebDavContext
 from icaldav.webdav.server.http import (
+    REQUEST_PROPFIND_KEY,
     DavHttpError,
     multistatus_response,
     parse_depth_header,
+    read_xml_request_body,
 )
 from icaldav.webdav.server.locks import evaluate_if_header
 from icaldav.webdav.store.protocols import TransactionalStore
@@ -77,11 +79,13 @@ class PropfindHandler:
         *,
         default_depth: Depth,
     ) -> web.Response:
-        body_bytes = await request.read()
-        try:
-            propfind_req = parse_propfind_request(body_bytes)
-        except ValueError as err:
-            return web.Response(status=400, text=str(err))
+        propfind_req = request.get(REQUEST_PROPFIND_KEY)
+        if propfind_req is None:
+            body_bytes = await read_xml_request_body(request)
+            try:
+                propfind_req = parse_propfind_request(body_bytes)
+            except ValueError as err:
+                return web.Response(status=400, text=str(err))
         depth_str = parse_depth_header(request, default=default_depth)
         if depth_str == Depth.INFINITY and not self.ctx.policy.allow_propfind_infinity:
             raise DavHttpError.from_dav_error(

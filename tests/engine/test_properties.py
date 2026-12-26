@@ -927,6 +927,76 @@ async def test_evaluate_expand_property_enforces_expansion_budget() -> None:
         )
 
 
+async def test_evaluate_expand_property_counts_duplicate_href_multiplicity() -> None:
+    """Chained duplicate <DAV:href> entries in dead XML properties hit ExpandLimitError."""
+    store = MemoryStore()
+    p_store = InMemoryPrincipalStore()
+    await store.create_collection(
+        CollectionPath.parse("/work/"), kind=CollectionKind.CALENDAR
+    )
+    # 3 levels of 12 identical hrefs => 12^3 = 1728 rendered subtrees > 1024
+    for idx in range(3):
+        res_path = ResourcePath.parse(f"/work/n{idx}.ics")
+        await store.save_resource(
+            CalendarResource(path=res_path, etag=f"n{idx}", ics_data=SAMPLE_VEVENT)
+        )
+        if idx < 2:
+            dups = f"<d:href>/work/n{idx + 1}.ics</d:href>" * 12
+            await store.set_properties(
+                res_path,
+                {
+                    PropertyTag("urn:x", "fan"): encode_infoset(
+                        ET.fromstring(
+                            f'<x:fan xmlns:x="urn:x" xmlns:d="DAV:">{dups}</x:fan>'
+                        )
+                    )
+                },
+            )
+    root_dups = "<d:href>/work/n0.ics</d:href>" * 12
+    await store.set_properties(
+        CollectionPath.parse("/work/"),
+        {
+            PropertyTag("urn:x", "fan"): encode_infoset(
+                ET.fromstring(
+                    f'<x:fan xmlns:x="urn:x" xmlns:d="DAV:">{root_dups}</x:fan>'
+                )
+            )
+        },
+    )
+    fan_tag = PropertyTag("urn:x", "fan")
+    with pytest.raises(ExpandLimitError):
+        await evaluate_expand_property(
+            store,
+            p_store,
+            ExpandPropertyQuery(
+                href="/work/",
+                depth=0,
+                properties=(
+                    PropertyExpandSpec(
+                        tag=fan_tag,
+                        children=(
+                            PropertyExpandSpec(
+                                tag=fan_tag,
+                                children=(
+                                    PropertyExpandSpec(
+                                        tag=fan_tag,
+                                        children=(
+                                            PropertyExpandSpec(
+                                                tag=PropertyTag(DAV, DavProp.GETETAG)
+                                            ),
+                                        ),
+                                    ),
+                                ),
+                            ),
+                        ),
+                    ),
+                ),
+                user_id="user",
+            ),
+            owner_href="/principals/user/",
+        )
+
+
 async def test_propfind_principals_collection_and_unknown_principal() -> None:
     """PROPFIND /principals/ reports collection only; unknown principals raise FileNotFoundError."""
     store = MemoryStore()

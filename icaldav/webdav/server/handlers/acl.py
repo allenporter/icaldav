@@ -24,6 +24,7 @@ from icaldav.webdav.server.http import (
     DavHttpError,
     RequestTarget,
     dav_error_response,
+    read_xml_request_body,
     resolve_same_origin_path,
 )
 from icaldav.webdav.server.locks import (
@@ -158,7 +159,7 @@ class AclHandler:
         else:
             store_key = target_href
         await self._check_acl_state(request, target_href, target)
-        body_bytes = await request.read()
+        body_bytes = await read_xml_request_body(request)
         async with self.ctx.locked_transaction(write=True):
             await self._check_acl_state(request, target_href, target)
             try:

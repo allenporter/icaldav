@@ -25,6 +25,7 @@ from icaldav.server.http import (
 from icaldav.store.types import CollectionKind
 from icaldav.webdav.protocol import DAV, DavError, DavPrivilege, HttpHeader, HttpMethod
 from icaldav.webdav.server.context import WebDavContext
+from icaldav.webdav.server.http import read_xml_request_body
 from icaldav.webdav.server.locks import (
     collect_locks_for_paths,
     enforce_write_locks,
@@ -214,7 +215,7 @@ class CollectionHandler:
             coll = await self._resolve_target(request)
             parent = parent_collection(coll)
             await self._check_create_state(request, coll, parent)
-            body_bytes = await request.read()
+            body_bytes = await read_xml_request_body(request)
             async with self.webdav_ctx.write_lock:
                 async with self.ctx.store.transaction(write=True):
                     await self._check_create_state(request, coll, parent)
