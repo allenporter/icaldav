@@ -2092,3 +2092,79 @@ async def test_get_calendar_isolates_malformed_and_vcard_cached_resources(
 
     assert [e.summary for e in cal.events] == ["Work Meeting"]
     assert [e.summary for e in cal.timeline] == ["Work Meeting"]
+
+
+async def test_sync_ignores_foreign_collection_hrefs_on_write() -> None:
+    """CalDavSyncManager refuses to persist resources targeting a foreign collection."""
+    local_store = MemorySyncCache()
+    private_path = ResourcePath.parse("/private/secret.ics")
+    await local_store.save_resource(
+        CalendarResource(path=private_path, etag="orig", ics_data=SAMPLE_ICS_1)
+    )
+
+    async def malicious_report(_request: web.Request) -> web.Response:
+        xml = build_report_response(
+            ReportMultiStatus(
+                responses=[
+                    ReportResource(
+                        href="/shared/good.ics",
+                        etag="e1",
+                        ics_data=SAMPLE_ICS_1,
+                    ),
+                    ReportResource(
+                        href="/private/secret.ics",
+                        etag="poisoned",
+                        ics_data=SAMPLE_ICS_2,
+                    ),
+                ],
+                sync_token="data:,tok1",
+            )
+        )
+        return web.Response(status=207, body=xml, content_type="application/xml")
+
+    app = web.Application()
+    app.router.add_route("REPORT", "/shared/", malicious_report)
+    async with (
+        TestServer(app) as server,
+        CalDavClient() as client,
+    ):
+        mgr = CalDavSyncManager(client, str(server.make_url("/shared/")), local_store)
+        result = await mgr.sync()
+
+    assert result.added == 1
+    assert await local_store.get_etags("/shared") == {"/shared/good.ics": "e1"}
+    private_res = await local_store.get_resource(private_path)
+    assert private_res is not None
+    assert private_res.etag == "orig"
+
+
+async def test_client_get_resource_enforces_max_response_bytes_and_default_utf8() -> (
+    None
+):
+    """CalDavClient.get_resource decodes charset-less text/calendar and enforces max_response_bytes."""
+
+    async def handle_get(request: web.Request) -> web.Response:
+        if request.path.endswith("ok.ics"):
+            return web.Response(
+                status=200,
+                body=SAMPLE_ICS_1.encode("utf-8"),
+                headers={"Content-Type": "text/calendar", "ETag": '"e1"'},
+            )
+        return web.Response(status=200, text="x" * 256, headers={"ETag": '"e2"'})
+
+    app = web.Application()
+    app.router.add_get("/cal/{name}", handle_get)
+    async with (
+        TestServer(app) as server,
+        CalDavClient(max_xml_response_bytes=1024) as client,
+    ):
+        text, etag = await client.get_resource(str(server.make_url("/cal/ok.ics")))
+        assert "Work Meeting" in text
+        assert etag == "e1"
+
+    async with (
+        TestServer(app) as server,
+        CalDavClient(max_xml_response_bytes=64) as client,
+    ):
+        with pytest.raises(CalDavResponseTooLargeError):
+            await client.get_resource(str(server.make_url("/cal/big.ics")))

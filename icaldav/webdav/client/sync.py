@@ -5,11 +5,14 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable, Sequence
 from typing import Protocol
 
-from icaldav.webdav.client.exceptions import WebDavError
+from icaldav.webdav.client.exceptions import WebDavError, WebDavResponseTooLargeError
 from icaldav.webdav.store.types import ResourcePath
 
 MAX_SYNC_PAGES = 10_000
 """Upper bound on 507-paginated sync-collection requests in auto_paginate mode."""
+
+MAX_SYNC_ITEMS = 100_000
+"""Upper bound on cumulative unique items accumulated across paginated sync-collection pages."""
 
 
 class _SyncItem(Protocol):
@@ -65,6 +68,10 @@ async def paginate_sync_collection[ItemT: _SyncItem](
     for _ in range(MAX_SYNC_PAGES):
         page = await fetch_page(current_token)
         _merge_sync_page(page, changed_by_path, deleted_by_path)
+        if len(changed_by_path) + len(deleted_by_path) > MAX_SYNC_ITEMS:
+            raise WebDavResponseTooLargeError(
+                f"sync-collection pagination exceeded max items ({MAX_SYNC_ITEMS})"
+            )
 
         if not page.has_more:
             return (
