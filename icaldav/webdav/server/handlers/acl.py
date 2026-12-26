@@ -159,7 +159,7 @@ class AclHandler:
             store_key = target_href
         await self._check_acl_state(request, target_href, target)
         body_bytes = await request.read()
-        async with self.ctx.write_lock:
+        async with self.ctx.locked_transaction(write=True):
             await self._check_acl_state(request, target_href, target)
             try:
                 submitted = parse_acl_request(body_bytes)

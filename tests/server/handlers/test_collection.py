@@ -1655,3 +1655,111 @@ async def test_nested_collection_copymove_leaf_and_non_leaf_errors(
             "MOVE", "/other/", headers={"Destination": "/other/nested/"}
         )
     ).status == 403
+
+
+@pytest.mark.parametrize(
+    (
+        "method",
+        "target",
+        "headers",
+        "body",
+        "write_method",
+        "expected_status",
+        "expect_all_meta",
+    ),
+    [
+        ("MKCOL", "/tx-new/", {}, None, "create_collection", 201, False),
+        (
+            "PROPPATCH",
+            "/tx-coll/",
+            {"Content-Type": "application/xml"},
+            b'<D:propertyupdate xmlns:D="DAV:"><D:set><D:prop><D:displayname>X</D:displayname></D:prop></D:set></D:propertyupdate>',
+            "set_properties",
+            207,
+            False,
+        ),
+        ("DELETE", "/tx-coll/", {}, None, "delete_collection", 204, True),
+        (
+            "COPY",
+            "/tx-coll/",
+            {"Destination": "/tx-copy/"},
+            None,
+            "copy_collection",
+            201,
+            True,
+        ),
+        (
+            "MOVE",
+            "/tx-coll/",
+            {"Destination": "/tx-move/"},
+            None,
+            "move_collection",
+            201,
+            True,
+        ),
+    ],
+    ids=["mkcol", "proppatch", "delete", "copy", "move"],
+)
+async def test_collection_mutations_hold_write_transaction(
+    store: MemoryStore,
+    client: ServerTestClient,
+    method: str,
+    target: str,
+    headers: dict[str, str],
+    body: bytes | None,
+    write_method: str,
+    expected_status: int,
+    expect_all_meta: bool,
+) -> None:
+    """Collection mutating handlers wrap checks and writes in a write transaction."""
+    assert (await client.request("MKCOL", "/tx-coll/")).status == 201
+
+    meta_in_write_tx: list[bool] = []
+    write_in_write_tx: list[bool] = []
+    orig_get_meta = store.get_collection_meta
+    orig_write = getattr(store, write_method)
+
+    async def _wrapped_get_meta(path: CollectionPath | str) -> object:
+        meta_in_write_tx.append(
+            store.in_transaction() and not store.in_read_only_transaction()
+        )
+        return await orig_get_meta(path)
+
+    async def _wrapped_write(*args: object, **kwargs: object) -> object:
+        write_in_write_tx.append(
+            store.in_transaction() and not store.in_read_only_transaction()
+        )
+        return await orig_write(*args, **kwargs)
+
+    with (
+        patch.object(store, "get_collection_meta", side_effect=_wrapped_get_meta),
+        patch.object(store, write_method, side_effect=_wrapped_write),
+    ):
+        resp = await client.request(method, target, headers=headers, data=body)
+
+    assert resp.status == expected_status
+    # Index 0 is pre-flight (WebDavRouter._classify_target, or handle_mkcol before reading body).
+    assert meta_in_write_tx[1:]
+    assert all(meta_in_write_tx[1:]) is expect_all_meta
+    assert meta_in_write_tx[-1] is True
+    assert write_in_write_tx == [True]
+
+
+async def test_cross_router_mkcol_is_linearizable(tmp_path: Path) -> None:
+    """Two routers sharing one SQLite file admit exactly one 201 and one 405 on concurrent MKCOL."""
+    db_path = tmp_path / "shared-mkcol.db"
+    store_a = SQLiteStore(db_path)
+    store_b = SQLiteStore(db_path)
+    app_a = create_app(store_a, default_user="user")
+    app_b = create_app(store_b, default_user="user")
+    async with (
+        TestClient(TestServer(app_a)) as client_a,
+        TestClient(TestServer(app_b)) as client_b,
+    ):
+        for round_idx in range(5):
+            path = f"/race-mkcol-{round_idx}/"
+            resp_a, resp_b = await asyncio.gather(
+                client_a.request("MKCOL", path),
+                client_b.request("MKCOL", path),
+            )
+            assert sorted((resp_a.status, resp_b.status)) == [201, 405]

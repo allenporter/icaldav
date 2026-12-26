@@ -7,8 +7,6 @@ RFC References:
 
 from __future__ import annotations
 
-from contextlib import nullcontext
-
 from aiohttp import web
 
 from icaldav.webdav.engine.range import (
@@ -57,7 +55,6 @@ from icaldav.webdav.server.streams import (
     bounded_upload_stream,
     maybe_aclose,
 )
-from icaldav.webdav.store.protocols import TransactionalStore
 from icaldav.webdav.store.types import (
     CollectionMeta,
     CollectionPath,
@@ -298,7 +295,7 @@ class ResourceHandler:
                     await staged.write(chunk)
         except DavHttpError as err:
             if err.status in (403, 413):
-                async with self.ctx.write_lock:
+                async with self.ctx.locked_transaction(write=False):
                     latest = await self.ctx.store.get_resource_meta(path)
                     await self._check_put_access(
                         request, path, latest, content_type, declared_length
@@ -315,56 +312,50 @@ class ResourceHandler:
         declared_length: int | None,
         staged: StagedUpload,
     ) -> web.Response:
-        # Re-verify ACL, preconditions, locks, and size under write_lock (and one tx if supported).
-        async with self.ctx.write_lock:
-            tx = (
-                self.ctx.store.transaction(write=True)
-                if isinstance(self.ctx.store, TransactionalStore)
-                else nullcontext()
+        # Re-verify ACL, preconditions, locks, and size under write_lock (and one tx if unified).
+        async with self.ctx.locked_transaction(write=True):
+            existing = await self.ctx.store.get_resource_meta(path)
+            await self._check_put_access(
+                request, path, existing, content_type, declared_length
             )
-            async with tx:
-                existing = await self.ctx.store.get_resource_meta(path)
-                await self._check_put_access(
-                    request, path, existing, content_type, declared_length
-                )
-                staged_iter = staged.iter_chunks()
-                upload_stream = self.ctx.policy.wrap_put_stream(
-                    request,
+            staged_iter = staged.iter_chunks()
+            upload_stream = self.ctx.policy.wrap_put_stream(
+                request,
+                path,
+                staged_iter,
+                content_type=content_type,
+                content_length=declared_length,
+                existing=existing,
+            )
+            try:
+                meta = await self.ctx.store.write_resource(
                     path,
-                    staged_iter,
+                    upload_stream,
                     content_type=content_type,
-                    content_length=declared_length,
-                    existing=existing,
+                    expected_length=declared_length,
                 )
-                try:
-                    meta = await self.ctx.store.write_resource(
-                        path,
-                        upload_stream,
-                        content_type=content_type,
-                        expected_length=declared_length,
-                    )
-                except FileNotFoundError as err:
-                    raise DavHttpError(
-                        409, "Conflict: Parent collection does not exist"
-                    ) from err
-                except IsADirectoryError as err:
-                    raise DavHttpError(
-                        405, "Method Not Allowed: Target is a collection"
-                    ) from err
-                except ValueError as err:
-                    raise DavHttpError(400, f"Bad Request: {err}") from err
-                finally:
-                    if upload_stream is not staged_iter:
-                        await maybe_aclose(upload_stream)
-                    await staged_iter.aclose()
-                if self.ctx.external_sync_store is not None:
-                    await self.ctx.external_sync_store.record_change(
-                        path.collection_path, path, deleted=False
-                    )
-                return web.Response(
-                    status=204 if existing is not None else 201,
-                    headers={HttpHeader.ETAG: format_etag(meta.etag)},
+            except FileNotFoundError as err:
+                raise DavHttpError(
+                    409, "Conflict: Parent collection does not exist"
+                ) from err
+            except IsADirectoryError as err:
+                raise DavHttpError(
+                    405, "Method Not Allowed: Target is a collection"
+                ) from err
+            except ValueError as err:
+                raise DavHttpError(400, f"Bad Request: {err}") from err
+            finally:
+                if upload_stream is not staged_iter:
+                    await maybe_aclose(upload_stream)
+                await staged_iter.aclose()
+            if self.ctx.external_sync_store is not None:
+                await self.ctx.external_sync_store.record_change(
+                    path.collection_path, path, deleted=False
                 )
+            return web.Response(
+                status=204 if existing is not None else 201,
+                headers={HttpHeader.ETAG: format_etag(meta.etag)},
+            )
 
     async def handle_put(self, request: web.Request) -> web.Response:
         """Stream a `PUT` upload with mid-stream `max_resource_size` enforcement."""
@@ -403,7 +394,7 @@ class ResourceHandler:
     async def handle_delete(self, request: web.Request) -> web.Response:
         """Delete a resource, clearing its sidecar properties, ACL, and locks."""
         path = get_request_target(request).resource_path
-        async with self.ctx.write_lock:
+        async with self.ctx.locked_transaction(write=True):
             parent_href = collection_href(path.collection_path)
             await check_privileges(request, self.ctx, [(parent_href, _UNBIND_PRIV)])
             parsed_if = await evaluate_if_header(
@@ -549,7 +540,7 @@ class ResourceHandler:
         if self.ctx.principal_store is not None and dest_segments[0] == "principals":
             raise DavHttpError(403, "Forbidden: Cannot copy or move into /principals/")
         dst_path = ResourcePath(path=f"/{'/'.join(dest_segments)}")
-        async with self.ctx.write_lock:
+        async with self.ctx.locked_transaction(write=True):
             src_res, dst_meta, submitted = await self._validate_copymove(
                 request, src_path, dst_path, overwrite, is_move=is_move
             )
@@ -638,7 +629,7 @@ class ResourceHandler:
         try:
             await self._check_proppatch_state(request, path)
             body_bytes = await request.read()
-            async with self.ctx.write_lock:
+            async with self.ctx.locked_transaction(write=True):
                 await self._check_proppatch_state(request, path)
                 return await apply_proppatch(
                     self.ctx, request, body_bytes, path, is_collection=False

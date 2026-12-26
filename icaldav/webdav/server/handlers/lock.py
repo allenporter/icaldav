@@ -257,7 +257,7 @@ class LockHandler:
             )
         timeout = parse_timeout_header(request.headers.getall(HttpHeader.TIMEOUT, []))
         caller = current_user(request)
-        async with self.ctx.write_lock:
+        async with self.ctx.locked_transaction(write=True):
             if not await self._target_exists(target):
                 return dav_error_response(
                     DAV, DavError.LOCK_TOKEN_MATCHES_REQUEST_URI, status=412
@@ -349,7 +349,7 @@ class LockHandler:
         timeout = parse_timeout_header(request.headers.getall(HttpHeader.TIMEOUT, []))
         effective_timeout = DEFAULT_LOCK_TIMEOUT_SECONDS if timeout is None else timeout
         caller = current_user(request)
-        async with self.ctx.write_lock:
+        async with self.ctx.locked_transaction(write=True):
             exists = await self._target_exists(target)
             try:
                 lock_req = parse_lock_request(body_bytes)
@@ -425,7 +425,7 @@ class LockHandler:
             except ValueError as err:
                 return _with_no_cache(web.Response(status=400, text=str(err)))
             caller = current_user(request)
-            async with self.ctx.write_lock:
+            async with self.ctx.locked_transaction(write=True):
                 lock = await lock_store.get_lock(token)
                 if lock is None:
                     await check_privileges(

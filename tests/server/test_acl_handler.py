@@ -2,6 +2,7 @@
 
 import asyncio
 import xml.etree.ElementTree as ET
+from unittest.mock import patch
 
 import pytest
 from aiohttp.test_utils import TestClient, TestServer
@@ -15,7 +16,7 @@ from icaldav.webdav.engine.acl import (
     deserialize_acl,
     serialize_acl,
 )
-from icaldav.webdav.store.types import PropertyTag
+from icaldav.webdav.store.types import CollectionPath, PropertyTag, ResourcePath
 from icaldav.webdav.xml.namespaces import DAV, DavPrivilege, qname
 
 from .conftest import ANON_AUTH, ClientFactory, ServerTestClient, StalledBodyFactory
@@ -325,3 +326,47 @@ async def test_acl_handler_rejects_unsupported_property_principal() -> None:
         assert resp.status == 403
         root = ET.fromstring(await resp.read())
         assert root.find(qname(DAV, "allowed-principal")) is not None
+
+
+async def test_acl_handler_holds_write_transaction() -> None:
+    """AclHandler reads immutable ACEs and writes the new ACL inside a write transaction."""
+    store = MemoryStore()
+    app = create_app(store=store, default_user="user")
+    body = (
+        b'<D:acl xmlns:D="DAV:">'
+        b"<D:ace><D:principal><D:all/></D:principal>"
+        b"<D:grant><D:privilege><D:read/></D:privilege></D:grant></D:ace>"
+        b"</D:acl>"
+    )
+    async with TestClient(TestServer(app)) as client:
+        assert (await client.request("MKCALENDAR", "/cal/")).status == 201
+        get_in_write_tx: list[bool] = []
+        set_in_write_tx: list[bool] = []
+        orig_get_acl = store.get_acl
+        orig_set_acl = store.set_acl
+
+        async def _wrapped_get_acl(
+            path: CollectionPath | ResourcePath | str,
+        ) -> str | None:
+            get_in_write_tx.append(
+                store.in_transaction() and not store.in_read_only_transaction()
+            )
+            return await orig_get_acl(path)
+
+        async def _wrapped_set_acl(
+            path: CollectionPath | ResourcePath | str, acl_json: str
+        ) -> None:
+            set_in_write_tx.append(
+                store.in_transaction() and not store.in_read_only_transaction()
+            )
+            await orig_set_acl(path, acl_json)
+
+        with (
+            patch.object(store, "get_acl", side_effect=_wrapped_get_acl),
+            patch.object(store, "set_acl", side_effect=_wrapped_set_acl),
+        ):
+            resp = await client.request("ACL", "/cal/", headers=_XML_HEADERS, data=body)
+
+    assert resp.status == 200
+    assert get_in_write_tx[-1] is True
+    assert set_in_write_tx == [True]
