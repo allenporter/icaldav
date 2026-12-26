@@ -523,13 +523,45 @@ def test_apply_journal_edit_ignores_recurrence_id_patch() -> None:
     [
         "BEGIN:VCALENDAR\r\nPRODID:-//T//EN\r\n"
         "BEGIN:VEVENT\r\nUID:m1\r\nDTSTART:20260601T090000Z\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n",
+        "BEGIN:VCALENDAR\r\nVERSION:1.0\r\nPRODID:-//T//EN\r\n"
+        "BEGIN:VEVENT\r\nUID:v1\r\nDTSTART:20260601T090000Z\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n",
         "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nMETHOD:REQUEST\r\nPRODID:-//T//EN\r\n"
         "BEGIN:VEVENT\r\nUID:m2\r\nDTSTART:20260601T090000Z\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n",
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//T//EN\r\n"
+        "BEGIN:VEVENT\r\nDTSTART:20260601T090000Z\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n",
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//T//EN\r\n"
+        "BEGIN:VEVENT\r\nUID:   \r\nDTSTART:20260601T090000Z\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n",
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//T//EN\r\n"
+        "BEGIN:VEVENT\r\nUID:a\r\nUID:b\r\nDTSTART:20260601T090000Z\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n",
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//T//EN\r\n"
+        "BEGIN:VEVENT\r\nUID:a\r\nDTSTART:20260601T090000Z\r\nEND:VEVENT\r\n"
+        "BEGIN:VEVENT\r\nUID:b\r\nDTSTART:20260602T090000Z\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n",
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//T//EN\r\n"
+        "BEGIN:VTIMEZONE\r\nTZID:Etc/UTC\r\n"
+        "BEGIN:STANDARD\r\nDTSTART:19700101T000000\r\nTZOFFSETFROM:+0000\r\nTZOFFSETTO:+0000\r\nEND:STANDARD\r\n"
+        "END:VTIMEZONE\r\nEND:VCALENDAR\r\n",
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//T//EN\r\n"
+        "BEGIN:X-CUSTOM\r\nUID:x1\r\nX-A:1\r\nEND:X-CUSTOM\r\nEND:VCALENDAR\r\n",
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//T//EN\r\n"
+        "BEGIN:VEVENT\r\nUID:a\r\nDTSTART:20260601T090000Z\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//T//EN\r\n"
+        "BEGIN:VEVENT\r\nUID:a\r\nDTSTART:20260602T090000Z\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n",
     ],
-    ids=["missing-version", "with-method"],
+    ids=[
+        "missing-version",
+        "non-2-0-version",
+        "with-method",
+        "missing-uid",
+        "whitespace-uid",
+        "duplicate-uid",
+        "mismatched-uids",
+        "vtimezone-only",
+        "top-level-x-custom",
+        "multiple-vcalendars",
+    ],
 )
 def test_parse_resource_components_enforces_rfc4791_object_rules(bad_ics: str) -> None:
-    """Reject missing VERSION and forbidden METHOD properties."""
+    """Reject missing/non-2.0 VERSION, forbidden METHOD, invalid UIDs, and non-matching calendars."""
     with pytest.raises(CalDavError):
         parse_resource_components(bad_ics, ICalComponent.VEVENT)
 
