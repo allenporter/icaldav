@@ -32,9 +32,15 @@ from .invariant_registry import (
 from .invariant_schema import InvariantExample, SpecInvariant, load_all_invariants
 from .oracle_policy import (
     ICALDAV_SERVER_POLICY,
+    SERVER_POLICY_PROFILES,
+    NonStandardFilterSupportMode,
     PolicyConfig,
     PutEtagMode,
+    SyncLevelMissingMode,
+    parse_policy_mode_overrides,
+    parse_policy_modes_csv,
     policy_from_modes,
+    resolve_policy_profile,
     single_axis_policies,
 )
 
@@ -283,6 +289,78 @@ def test_policy_from_modes_rejects_unknown_mode_or_option() -> None:
         policy_from_modes({"nonexistent_mode": "X"})
     with pytest.raises(ValueError, match="Invalid option"):
         policy_from_modes({"put_etag_mode": "BOGUS"})
+
+
+def test_policy_from_modes_layers_on_base_without_mutating() -> None:
+    """Mode overrides apply on top of `base` and return `base` when empty."""
+    base = SERVER_POLICY_PROFILES["radicale"]
+    assert policy_from_modes(None, base=base) == base
+    assert policy_from_modes({}, base=base) == base
+    overridden = policy_from_modes({"put_etag_mode": "OMIT_ALLOWED"}, base=base)
+    assert overridden.put_etag_mode == PutEtagMode.OMIT_ALLOWED
+    assert overridden.sync_level_missing_mode == base.sync_level_missing_mode
+    assert base.put_etag_mode == PutEtagMode.RETURN_STRONG
+
+
+def test_resolve_policy_profile_and_overrides() -> None:
+    """Named profiles resolve cleanly, accept overrides, and reject unknown names."""
+    assert resolve_policy_profile() == ICALDAV_SERVER_POLICY
+    assert resolve_policy_profile("icaldav") == ICALDAV_SERVER_POLICY
+    assert resolve_policy_profile("radicale") == PolicyConfig(
+        sync_level_missing_mode=SyncLevelMissingMode.APPENDIX_A_FALLBACK,
+        non_standard_filter_support_mode=NonStandardFilterSupportMode.EVALUATE,
+    )
+    overridden = resolve_policy_profile(
+        "radicale",
+        {"sync_level_missing_mode": "STRICT_REQUIRED"},
+    )
+    assert overridden.sync_level_missing_mode == SyncLevelMissingMode.STRICT_REQUIRED
+    assert (
+        overridden.non_standard_filter_support_mode
+        == NonStandardFilterSupportMode.EVALUATE
+    )
+    with pytest.raises(ValueError, match="Unknown server policy profile"):
+        resolve_policy_profile("unknown-server")
+    with pytest.raises(ValueError, match="Unknown server policy profile"):
+        resolve_policy_profile("")
+
+
+def test_parse_policy_mode_overrides_valid_and_invalid() -> None:
+    """`MODE=OPTION` parser strips whitespace and rejects malformed, comma, or duplicate entries."""
+    assert parse_policy_mode_overrides(
+        [
+            " sync_level_missing_mode = APPENDIX_A_FALLBACK ",
+            "put_etag_mode=OMIT_ALLOWED",
+        ]
+    ) == {
+        "sync_level_missing_mode": "APPENDIX_A_FALLBACK",
+        "put_etag_mode": "OMIT_ALLOWED",
+    }
+    with pytest.raises(ValueError, match="one 'MODE=OPTION' per item"):
+        parse_policy_mode_overrides(["a=X,b=Y"])
+    with pytest.raises(ValueError, match="expected 'MODE=OPTION'"):
+        parse_policy_mode_overrides(["missing_equals"])
+    with pytest.raises(ValueError, match="expected non-empty 'MODE=OPTION'"):
+        parse_policy_mode_overrides(["=VALUE"])
+    with pytest.raises(ValueError, match="expected non-empty 'MODE=OPTION'"):
+        parse_policy_mode_overrides(["mode="])
+    with pytest.raises(ValueError, match="Duplicate policy mode override"):
+        parse_policy_mode_overrides(
+            ["put_etag_mode=OMIT_ALLOWED", "put_etag_mode=RETURN_STRONG"]
+        )
+
+
+def test_parse_policy_modes_csv_rejects_empty_segments() -> None:
+    """CSV env var parser parses valid entries and rejects empty segments."""
+    assert parse_policy_modes_csv(
+        "sync_level_missing_mode=APPENDIX_A_FALLBACK,put_etag_mode=OMIT_ALLOWED"
+    ) == {
+        "sync_level_missing_mode": "APPENDIX_A_FALLBACK",
+        "put_etag_mode": "OMIT_ALLOWED",
+    }
+    for raw in (",,,", "put_etag_mode=OMIT_ALLOWED,", ",put_etag_mode=OMIT_ALLOWED"):
+        with pytest.raises(ValueError, match="expected 'MODE=OPTION'"):
+            parse_policy_modes_csv(raw)
 
 
 @pytest.mark.parametrize(

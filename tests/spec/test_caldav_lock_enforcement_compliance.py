@@ -17,7 +17,10 @@ import pytest
 from .caldav_bridge import CalDavWireBridge, parse_multistatus_verbatim
 from .invariant_registry import evaluate_raw
 from .invariant_schema import InvariantExample, load_all_invariants
-from .oracle_policy import ICALDAV_SERVER_POLICY
+from .oracle_policy import (
+    ICALDAV_SERVER_POLICY,
+    PolicyConfig,
+)
 from .wire_helpers import (
     ICS_HEADERS,
     XML_HEADERS,
@@ -285,6 +288,7 @@ async def test_control_unlocked_put_and_copy_succeed(bridge: CalDavWireBridge) -
 @pytest.mark.spec_invariant("I-LOCK-003")
 async def test_i_lock_003_put_proppatch_delete_blocked_without_token_and_allowed_with_token(
     bridge: CalDavWireBridge,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-LOCK-003: PUT/PROPPATCH/DELETE on locked resource fail with 423 without token, succeed with If."""
     assert (await bridge.request("MKCALENDAR", "/cal/")).status == 201
@@ -311,7 +315,7 @@ async def test_i_lock_003_put_proppatch_delete_blocked_without_token_and_allowed
     assert (
         evaluate_raw(
             "lock_enforcement_and_if_header",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             before=before,
             operation={
                 "kind": "write_lock_enforcement",
@@ -331,7 +335,7 @@ async def test_i_lock_003_put_proppatch_delete_blocked_without_token_and_allowed
     assert (
         evaluate_raw(
             "lock_enforcement_and_if_header",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             before=before,
             operation={
                 "kind": "write_lock_enforcement",
@@ -354,7 +358,7 @@ async def test_i_lock_003_put_proppatch_delete_blocked_without_token_and_allowed
     assert (
         evaluate_raw(
             "lock_enforcement_and_if_header",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             before=before,
             operation={
                 "kind": "write_lock_enforcement",
@@ -380,7 +384,7 @@ async def test_i_lock_003_put_proppatch_delete_blocked_without_token_and_allowed
     assert (
         evaluate_raw(
             "lock_enforcement_and_if_header",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             before=before,
             operation={
                 "kind": "write_lock_enforcement",
@@ -398,7 +402,7 @@ async def test_i_lock_003_put_proppatch_delete_blocked_without_token_and_allowed
     assert (
         evaluate_raw(
             "lock_enforcement_and_if_header",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             before=before,
             operation={
                 "kind": "write_lock_enforcement",
@@ -421,7 +425,7 @@ async def test_i_lock_003_put_proppatch_delete_blocked_without_token_and_allowed
     assert (
         evaluate_raw(
             "lock_enforcement_and_if_header",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             before=before,
             operation={
                 "kind": "write_lock_enforcement",
@@ -438,6 +442,7 @@ async def test_i_lock_003_put_proppatch_delete_blocked_without_token_and_allowed
 @pytest.mark.spec_invariant("I-LOCK-003")
 async def test_i_lock_003_non_creator_cannot_use_creators_lock_token(
     multi_user_bridge: CalDavWireBridge,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-LOCK-003: Non-creator with DAV:write-content still cannot use creator's token (§6.4)."""
     ics_v1, ics_v2 = await _setup_alice_bob_resource(
@@ -467,7 +472,7 @@ async def test_i_lock_003_non_creator_cannot_use_creators_lock_token(
     assert (
         evaluate_raw(
             "lock_enforcement_and_if_header",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             before={
                 "lock_tokens": {"/cal/ev.ics": tok_uri},
                 "lock_creators": {"/cal/ev.ics": "alice"},
@@ -488,6 +493,7 @@ async def test_i_lock_003_non_creator_cannot_use_creators_lock_token(
 @pytest.mark.spec_invariant("I-LOCK-003")
 async def test_i_lock_003_shared_locks_same_resource_creator_enforcement(
     multi_user_bridge: CalDavWireBridge,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-LOCK-003: Distinct shared locks on one resource allow own token and reject peer's (§6.2/§6.4)."""
     ics_v1, ics_v2 = await _setup_alice_bob_resource(
@@ -556,7 +562,7 @@ async def test_i_lock_003_shared_locks_same_resource_creator_enforcement(
         assert (
             evaluate_raw(
                 "lock_enforcement_and_if_header",
-                policy=ICALDAV_SERVER_POLICY,
+                policy=spec_policy,
                 before=before,
                 operation={
                     "kind": "write_lock_enforcement",
@@ -574,6 +580,7 @@ async def test_i_lock_003_shared_locks_same_resource_creator_enforcement(
 @pytest.mark.spec_invariant("I-LOCK-003")
 async def test_i_lock_003_shared_locks_nested_collection_and_member_scopes(
     multi_user_bridge: CalDavWireBridge,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-LOCK-003: Nested shared locks require covering collection lock created by caller."""
     ics_v1, ics_v2 = await _setup_alice_bob_resource(
@@ -614,7 +621,7 @@ async def test_i_lock_003_shared_locks_nested_collection_and_member_scopes(
     assert (
         evaluate_raw(
             "lock_enforcement_and_if_header",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             before=before,
             operation={
                 "kind": "write_lock_enforcement",
@@ -637,7 +644,7 @@ async def test_i_lock_003_shared_locks_nested_collection_and_member_scopes(
     assert (
         evaluate_raw(
             "lock_enforcement_and_if_header",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             before=before,
             operation={
                 "kind": "write_lock_enforcement",
@@ -664,7 +671,7 @@ async def test_i_lock_003_shared_locks_nested_collection_and_member_scopes(
     assert (
         evaluate_raw(
             "lock_enforcement_and_if_header",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             before=before,
             operation={
                 "kind": "write_lock_enforcement",
@@ -684,6 +691,7 @@ async def test_i_lock_003_shared_locks_nested_collection_and_member_scopes(
 async def test_i_lock_003_if_header_eval_json_examples(
     bridge: CalDavWireBridge,
     example: InvariantExample,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-LOCK-003: Execute every policy-compatible `if_header_eval` JSON example over HTTP."""
     spec_resources = dict((example.before or {}).get("resources") or {})
@@ -719,7 +727,7 @@ async def test_i_lock_003_if_header_eval_json_examples(
     assert (
         evaluate_raw(
             "lock_enforcement_and_if_header",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             before={"resources": real_resources},
             operation=rendered_op,
             response={
@@ -734,6 +742,7 @@ async def test_i_lock_003_if_header_eval_json_examples(
 @pytest.mark.spec_invariant("I-LOCK-003")
 async def test_i_lock_003_if_header_evaluation_and_precedence(
     bridge: CalDavWireBridge,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-LOCK-003: False If returns 412; disjunction submits token even from false branch; mixed If returns 400."""
     assert (await bridge.request("MKCALENDAR", "/cal/")).status == 201
@@ -768,7 +777,7 @@ async def test_i_lock_003_if_header_evaluation_and_precedence(
     assert (
         evaluate_raw(
             "lock_enforcement_and_if_header",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             before={"resources": resources},
             operation={
                 "kind": "if_header_eval",
@@ -788,7 +797,7 @@ async def test_i_lock_003_if_header_evaluation_and_precedence(
     assert (
         evaluate_raw(
             "lock_enforcement_and_if_header",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             before={"resources": resources},
             operation={
                 "kind": "if_header_eval",
@@ -809,7 +818,7 @@ async def test_i_lock_003_if_header_evaluation_and_precedence(
     assert (
         evaluate_raw(
             "lock_enforcement_and_if_header",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             before={"resources": resources},
             operation={
                 "kind": "if_header_eval",
@@ -825,6 +834,7 @@ async def test_i_lock_003_if_header_evaluation_and_precedence(
 @pytest.mark.spec_invariant("I-LOCK-004")
 async def test_i_lock_004_collection_depth_0_vs_depth_infinity(
     bridge: CalDavWireBridge,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-LOCK-004: Depth:0 allows existing member PUT but blocks new member PUT; Depth:infinity blocks both."""
     assert (await bridge.request("MKCALENDAR", "/cal/")).status == 201
@@ -853,7 +863,7 @@ async def test_i_lock_004_collection_depth_0_vs_depth_infinity(
     assert (
         evaluate_raw(
             "lock_collection_depth_and_copymove_lifecycle",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             before={"collection_uri": "/cal/", "collection_lock_depth": "0"},
             operation={
                 "kind": "collection_depth_lock",
@@ -872,7 +882,7 @@ async def test_i_lock_004_collection_depth_0_vs_depth_infinity(
     assert (
         evaluate_raw(
             "lock_collection_depth_and_copymove_lifecycle",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             before={"collection_uri": "/cal/", "collection_lock_depth": "0"},
             operation={
                 "kind": "collection_depth_lock",
@@ -906,7 +916,7 @@ async def test_i_lock_004_collection_depth_0_vs_depth_infinity(
     assert (
         evaluate_raw(
             "lock_collection_depth_and_copymove_lifecycle",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             before={"collection_uri": "/cal/", "collection_lock_depth": "infinity"},
             operation={
                 "kind": "collection_depth_lock",
@@ -925,6 +935,7 @@ async def test_i_lock_004_collection_depth_0_vs_depth_infinity(
 @pytest.mark.spec_invariant("I-LOCK-004")
 async def test_i_lock_004_collection_depth_infinity_conflict_is_atomic(
     bridge: CalDavWireBridge,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-LOCK-004: Depth:infinity LOCK hitting locked descendant fails atomically (207 + 424, no partial lock)."""
     assert (await bridge.request("MKCALENDAR", "/cal/")).status == 201
@@ -956,7 +967,7 @@ async def test_i_lock_004_collection_depth_infinity_conflict_is_atomic(
     assert (
         evaluate_raw(
             "lock_collection_depth_and_copymove_lifecycle",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={
                 "kind": "collection_lock_conflict",
                 "request_uri": "/cal/",
@@ -976,6 +987,7 @@ async def test_i_lock_004_collection_depth_infinity_conflict_is_atomic(
 @pytest.mark.spec_invariant("I-LOCK-004")
 async def test_i_lock_004_copy_move_delete_lock_lifecycle(
     bridge: CalDavWireBridge,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-LOCK-004: COPY does not duplicate locks; MOVE drops source lock; DELETE deletes lock."""
     assert (await bridge.request("MKCALENDAR", "/cal/")).status == 201
@@ -1004,7 +1016,7 @@ async def test_i_lock_004_copy_move_delete_lock_lifecycle(
     assert (
         evaluate_raw(
             "lock_collection_depth_and_copymove_lifecycle",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={"kind": "delete_copy_move_lifecycle", "method": "COPY"},
             response={"status": copy_resp.status},
             after={"dest_has_source_lock": tok_a in b_tokens},
@@ -1034,7 +1046,7 @@ async def test_i_lock_004_copy_move_delete_lock_lifecycle(
     assert (
         evaluate_raw(
             "lock_collection_depth_and_copymove_lifecycle",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={"kind": "delete_copy_move_lifecycle", "method": "MOVE"},
             response={"status": move_resp.status},
             after={
@@ -1075,7 +1087,7 @@ async def test_i_lock_004_copy_move_delete_lock_lifecycle(
     assert (
         evaluate_raw(
             "lock_collection_depth_and_copymove_lifecycle",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={"kind": "delete_copy_move_lifecycle", "method": "DELETE"},
             response={"status": del_c.status},
             after={
@@ -1090,6 +1102,7 @@ async def test_i_lock_004_copy_move_delete_lock_lifecycle(
 @pytest.mark.spec_invariant("I-LOCK-004")
 async def test_i_lock_004_copy_and_move_into_depth_infinity_locked_collection(
     bridge: CalDavWireBridge,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-LOCK-004: COPY/MOVE into a Depth:infinity locked collection indirectly locks dest (§7.6)."""
     assert (await bridge.request("MKCALENDAR", "/cal/")).status == 201
@@ -1144,7 +1157,7 @@ async def test_i_lock_004_copy_and_move_into_depth_infinity_locked_collection(
     assert (
         evaluate_raw(
             "lock_collection_depth_and_copymove_lifecycle",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={
                 "kind": "delete_copy_move_lifecycle",
                 "method": "COPY",
@@ -1209,7 +1222,7 @@ async def test_i_lock_004_copy_and_move_into_depth_infinity_locked_collection(
     assert (
         evaluate_raw(
             "lock_collection_depth_and_copymove_lifecycle",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={
                 "kind": "delete_copy_move_lifecycle",
                 "method": "MOVE",
@@ -1232,6 +1245,7 @@ async def test_i_lock_004_copy_and_move_into_depth_infinity_locked_collection(
 @pytest.mark.spec_invariant("I-LOCK-004")
 async def test_i_lock_004_move_out_of_depth_infinity_drops_indirect_lock(
     bridge: CalDavWireBridge,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-LOCK-004: MOVE out of a Depth:infinity locked collection drops indirect lock (§6.1 #4)."""
     assert (await bridge.request("MKCALENDAR", "/cal/")).status == 201
@@ -1270,7 +1284,7 @@ async def test_i_lock_004_move_out_of_depth_infinity_drops_indirect_lock(
     assert (
         evaluate_raw(
             "lock_collection_depth_and_copymove_lifecycle",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={"kind": "delete_copy_move_lifecycle", "method": "MOVE"},
             response={"status": move_ok.status},
             after={
@@ -1288,6 +1302,7 @@ async def test_i_lock_004_move_out_of_depth_infinity_drops_indirect_lock(
 @pytest.mark.spec_invariant("I-LOCK-004")
 async def test_i_lock_004_move_overwrite_directly_locked_dest_preserves_dest_lock(
     bridge: CalDavWireBridge,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-LOCK-004: MOVE Overwrite:T drops source lock and preserves dest lock (§7.6)."""
     assert (await bridge.request("MKCALENDAR", "/cal/")).status == 201
@@ -1357,7 +1372,7 @@ async def test_i_lock_004_move_overwrite_directly_locked_dest_preserves_dest_loc
     assert (
         evaluate_raw(
             "lock_collection_depth_and_copymove_lifecycle",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={
                 "kind": "delete_copy_move_lifecycle",
                 "method": "MOVE",
@@ -1380,6 +1395,7 @@ async def test_i_lock_004_move_overwrite_directly_locked_dest_preserves_dest_loc
 @pytest.mark.spec_invariant("I-LOCK-004")
 async def test_i_lock_004_delete_collection_locked_descendant_and_root_lock(
     bridge: CalDavWireBridge,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-LOCK-004: DELETE collection respects locked descendant and Depth:0 root lock (§9.6.1)."""
     assert (await bridge.request("MKCALENDAR", "/cal/")).status == 201
@@ -1403,7 +1419,7 @@ async def test_i_lock_004_delete_collection_locked_descendant_and_root_lock(
     assert (
         evaluate_raw(
             "lock_collection_depth_and_copymove_lifecycle",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={
                 "kind": "delete_copy_move_lifecycle",
                 "method": "DELETE",
@@ -1441,7 +1457,7 @@ async def test_i_lock_004_delete_collection_locked_descendant_and_root_lock(
     assert (
         evaluate_raw(
             "lock_collection_depth_and_copymove_lifecycle",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={
                 "kind": "delete_copy_move_lifecycle",
                 "method": "DELETE",
@@ -1462,7 +1478,7 @@ async def test_i_lock_004_delete_collection_locked_descendant_and_root_lock(
     assert (
         evaluate_raw(
             "lock_collection_depth_and_copymove_lifecycle",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             before={"collection_uri": "/", "collection_lock_depth": "0"},
             operation={
                 "kind": "collection_depth_lock",
@@ -1485,6 +1501,7 @@ async def test_i_lock_004_delete_collection_locked_descendant_and_root_lock(
 @pytest.mark.spec_invariant("I-LOCK-004")
 async def test_i_lock_004_proppatch_on_locked_collection(
     bridge: CalDavWireBridge,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-LOCK-004: PROPPATCH on a Depth:0 locked collection requires its lock token."""
     assert (await bridge.request("MKCALENDAR", "/cal/")).status == 201
@@ -1498,7 +1515,7 @@ async def test_i_lock_004_proppatch_on_locked_collection(
     assert (
         evaluate_raw(
             "lock_collection_depth_and_copymove_lifecycle",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             before={"collection_uri": "/cal/", "collection_lock_depth": "0"},
             operation={
                 "kind": "collection_depth_lock",
@@ -1522,7 +1539,7 @@ async def test_i_lock_004_proppatch_on_locked_collection(
     assert (
         evaluate_raw(
             "lock_collection_depth_and_copymove_lifecycle",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             before={"collection_uri": "/cal/", "collection_lock_depth": "0"},
             operation={
                 "kind": "collection_depth_lock",
@@ -1542,7 +1559,10 @@ async def test_i_lock_004_proppatch_on_locked_collection(
     ids=["mkcol", "mkcalendar"],
 )
 async def test_i_lock_004_mkcol_and_mkcalendar_under_locked_root(
-    bridge: CalDavWireBridge, method: str, target: str
+    bridge: CalDavWireBridge,
+    method: str,
+    target: str,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-LOCK-004: MKCOL and MKCALENDAR under a Depth:0 locked / require root lock token."""
     root_hdr, _ = await _lock_path(bridge, "/", scope="exclusive", depth="0", user=None)
@@ -1551,7 +1571,7 @@ async def test_i_lock_004_mkcol_and_mkcalendar_under_locked_root(
     assert (
         evaluate_raw(
             "lock_collection_depth_and_copymove_lifecycle",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             before={"collection_uri": "/", "collection_lock_depth": "0"},
             operation={
                 "kind": "collection_depth_lock",
@@ -1570,7 +1590,7 @@ async def test_i_lock_004_mkcol_and_mkcalendar_under_locked_root(
     assert (
         evaluate_raw(
             "lock_collection_depth_and_copymove_lifecycle",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             before={"collection_uri": "/", "collection_lock_depth": "0"},
             operation={
                 "kind": "collection_depth_lock",

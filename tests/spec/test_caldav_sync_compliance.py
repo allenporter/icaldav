@@ -35,7 +35,7 @@ from .caldav_bridge import (
     parse_multistatus_verbatim,
 )
 from .invariant_registry import evaluate_raw
-from .oracle_policy import ICALDAV_SERVER_POLICY
+from .oracle_policy import PolicyConfig
 from .wire_helpers import (
     BACKENDS,
     ICS_HEADERS,
@@ -121,6 +121,7 @@ def _entry_to_dict(entry: VerbatimMultiStatusEntry) -> dict[str, object]:
 @pytest.mark.spec_invariant("I-SYNC-001")
 async def test_i_sync_001_token_uri_and_propfind_consistency(
     bridge: CalDavWireBridge,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-SYNC-001: sync-collection returns 207 with single valid URI token matching PROPFIND."""
     assert (await bridge.request("MKCALENDAR", "/work/")).status == 201
@@ -143,7 +144,7 @@ async def test_i_sync_001_token_uri_and_propfind_consistency(
     assert (
         evaluate_raw(
             "sync_token_uri_and_property_consistency",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             response={
                 "status": rep.status,
                 "report_sync_tokens": list(ms.sync_tokens),
@@ -157,6 +158,7 @@ async def test_i_sync_001_token_uri_and_propfind_consistency(
 @pytest.mark.spec_invariant("I-SYNC-002")
 async def test_i_sync_002_initial_sync_complete_unique_no_tombstones(
     bridge: CalDavWireBridge,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-SYNC-002: initial sync returns every live member once and zero tombstones."""
     assert (await bridge.request("MKCALENDAR", "/work/")).status == 201
@@ -214,7 +216,7 @@ async def test_i_sync_002_initial_sync_complete_unique_no_tombstones(
     assert (
         evaluate_raw(
             "sync_initial_complete_unique_no_tombstones",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             before={
                 "live_hrefs": ["/work/a.ics", "/work/b.ics"],
             },
@@ -231,6 +233,7 @@ async def test_i_sync_002_initial_sync_complete_unique_no_tombstones(
 @pytest.mark.spec_invariant("I-SYNC-003")
 async def test_i_sync_003_incremental_delta_wire_shape_and_collapse(
     bridge: CalDavWireBridge,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-SYNC-003: incremental delta uses direct 404 status (no propstat) and collapses multi-changes."""
     assert (await bridge.request("MKCALENDAR", "/work/")).status == 201
@@ -313,7 +316,7 @@ async def test_i_sync_003_incremental_delta_wire_shape_and_collapse(
     assert (
         evaluate_raw(
             "sync_incremental_delta_wire_shape_and_collapse",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             before={
                 "expected_changed": [
                     "/work/new.ics",
@@ -338,7 +341,9 @@ async def test_i_sync_003_incremental_delta_wire_shape_and_collapse(
     ids=["unrecognized-uri", "future-unissued-token"],
 )
 async def test_i_sync_004_invalid_sync_token_rejected(
-    bridge: CalDavWireBridge, bad_token: str
+    bridge: CalDavWireBridge,
+    bad_token: str,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-SYNC-004: invalid/unissued sync-token MUST fail 403/409 with <DAV:valid-sync-token/>."""
     assert (await bridge.request("MKCALENDAR", "/work/")).status == 201
@@ -351,7 +356,7 @@ async def test_i_sync_004_invalid_sync_token_rejected(
     assert (
         evaluate_raw(
             "sync_token_validity_and_marshalling",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={"kind": "invalid_token"},
             response={"status": rep.status, "body": rep.body},
         )
@@ -362,6 +367,7 @@ async def test_i_sync_004_invalid_sync_token_rejected(
 @pytest.mark.spec_invariant("I-SYNC-004")
 async def test_i_sync_004_foreign_collection_sync_token_rejected(
     bridge: CalDavWireBridge,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-SYNC-004: valid sync-token from /other/ sent to /work/ MUST fail with DAV:valid-sync-token."""
     assert (await bridge.request("MKCALENDAR", "/work/")).status == 201
@@ -396,7 +402,7 @@ async def test_i_sync_004_foreign_collection_sync_token_rejected(
     assert (
         evaluate_raw(
             "sync_token_validity_and_marshalling",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={"kind": "invalid_token"},
             response={"status": rep.status, "body": rep.body},
         )
@@ -407,6 +413,7 @@ async def test_i_sync_004_foreign_collection_sync_token_rejected(
 @pytest.mark.spec_invariant("I-SYNC-004")
 async def test_i_sync_004_absent_depth_defaults_to_zero(
     bridge: CalDavWireBridge,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-SYNC-004: omitted Depth header defaults to Depth: 0 and succeeds (207) with sync-level=1."""
     assert (await bridge.request("MKCALENDAR", "/work/")).status == 201
@@ -419,7 +426,7 @@ async def test_i_sync_004_absent_depth_defaults_to_zero(
     assert (
         evaluate_raw(
             "sync_token_validity_and_marshalling",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={"kind": "marshalling", "sync_level": "1", "depth": None},
             response={"status": rep.status},
         )
@@ -438,7 +445,10 @@ async def test_i_sync_004_absent_depth_defaults_to_zero(
     ],
 )
 async def test_i_sync_004_invalid_marshalling_rejected_400(
-    bridge: CalDavWireBridge, sync_level: str | None, depth: str
+    bridge: CalDavWireBridge,
+    sync_level: str | None,
+    depth: str,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-SYNC-004: invalid Depth or missing/invalid DAV:sync-level returns 400 under STRICT_REQUIRED."""
     assert (await bridge.request("MKCALENDAR", "/work/")).status == 201
@@ -451,7 +461,7 @@ async def test_i_sync_004_invalid_marshalling_rejected_400(
     assert (
         evaluate_raw(
             "sync_token_validity_and_marshalling",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={
                 "kind": "marshalling",
                 "sync_level": sync_level,
@@ -466,6 +476,7 @@ async def test_i_sync_004_invalid_marshalling_rejected_400(
 @pytest.mark.spec_invariant("I-SYNC-005")
 async def test_i_sync_005_exact_limit_boundary_not_truncated(
     bridge: CalDavWireBridge,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-SYNC-005: when len(changes) == limit, response is NOT truncated (no 507)."""
     assert (await bridge.request("MKCALENDAR", "/work/")).status == 201
@@ -497,7 +508,7 @@ async def test_i_sync_005_exact_limit_boundary_not_truncated(
     assert (
         evaluate_raw(
             "sync_limit_truncation_and_convergence",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             before={"expected_hrefs": expected},
             operation={"limit": 2},
             response={
@@ -518,6 +529,7 @@ async def test_i_sync_005_exact_limit_boundary_not_truncated(
 @pytest.mark.spec_invariant("I-SYNC-005")
 async def test_i_sync_005_limit_truncation_507_and_convergence(
     bridge: CalDavWireBridge,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-SYNC-005: <DAV:limit><DAV:nresults> pagination signals 507 on truncated pages and converges."""
     assert (await bridge.request("MKCALENDAR", "/work/")).status == 201
@@ -545,7 +557,7 @@ async def test_i_sync_005_limit_truncation_507_and_convergence(
             assert (
                 evaluate_raw(
                     "sync_limit_truncation_and_convergence",
-                    policy=ICALDAV_SERVER_POLICY,
+                    policy=spec_policy,
                     before={
                         "expected_hrefs": expected,
                     },
@@ -587,7 +599,7 @@ async def test_i_sync_005_limit_truncation_507_and_convergence(
     assert (
         evaluate_raw(
             "sync_limit_truncation_and_convergence",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             before={"expected_hrefs": expected},
             operation={"limit": 2},
             response={"pages": pages},
@@ -648,6 +660,7 @@ def _classify_sync_page(
 @pytest.mark.spec_invariant("I-SYNC-005")
 async def test_i_sync_005_delta_pagination_mixed_entries_non_alpha_order(
     bridge: CalDavWireBridge,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-SYNC-005: paginated delta sync with non-alphabetical changed and deleted entries converges."""
     assert (await bridge.request("MKCALENDAR", "/work/")).status == 201
@@ -720,7 +733,7 @@ async def test_i_sync_005_delta_pagination_mixed_entries_non_alpha_order(
     assert (
         evaluate_raw(
             "sync_limit_truncation_and_convergence",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             before={"expected_hrefs": expected},
             operation={"limit": 2},
             response={"pages": pages},
@@ -734,6 +747,7 @@ async def test_i_sync_005_delta_pagination_mixed_entries_non_alpha_order(
 @pytest.mark.spec_invariant("I-SYNC-006")
 async def test_i_sync_006_put_create_update_get_copymove_delete(
     bridge: CalDavWireBridge,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-SYNC-006: tagged DAV:sync-token preconditions govern PUT, GET, COPY, MOVE, and DELETE."""
     assert (await bridge.request("MKCALENDAR", "/work/")).status == 201
@@ -767,7 +781,7 @@ async def test_i_sync_006_put_create_update_get_copymove_delete(
         assert (
             evaluate_raw(
                 "sync_token_in_if_header",
-                policy=ICALDAV_SERVER_POLICY,
+                policy=spec_policy,
                 before={
                     "sync_token": cur_tok,
                     "resources": {**resources, target: {"exists": exists}},
@@ -789,7 +803,7 @@ async def test_i_sync_006_put_create_update_get_copymove_delete(
     assert (
         evaluate_raw(
             "sync_token_in_if_header",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             before={"sync_token": cur_tok, "resources": resources},
             operation={
                 "request_uri": "/work/new.ics",
@@ -811,7 +825,7 @@ async def test_i_sync_006_put_create_update_get_copymove_delete(
     assert (
         evaluate_raw(
             "sync_token_in_if_header",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             before={"resources": resources},
             operation={
                 "request_uri": "/work/new.ics",
@@ -836,7 +850,7 @@ async def test_i_sync_006_put_create_update_get_copymove_delete(
     assert (
         evaluate_raw(
             "sync_token_in_if_header",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             before={"resources": resources2},
             operation={"request_uri": "/work/new.ics", "if_header": abs_hdr},
             response={"status": abs_put.status},
@@ -857,7 +871,7 @@ async def test_i_sync_006_put_create_update_get_copymove_delete(
         assert (
             evaluate_raw(
                 "sync_token_in_if_header",
-                policy=ICALDAV_SERVER_POLICY,
+                policy=spec_policy,
                 before={"sync_token": tok3, "resources": resources3},
                 operation={
                     "request_uri": "/work/new.ics",
@@ -871,7 +885,7 @@ async def test_i_sync_006_put_create_update_get_copymove_delete(
         assert (
             evaluate_raw(
                 "sync_token_in_if_header",
-                policy=ICALDAV_SERVER_POLICY,
+                policy=spec_policy,
                 before={"resources": resources3},
                 operation={
                     "request_uri": "/work/new.ics",
@@ -896,7 +910,7 @@ async def test_i_sync_006_put_create_update_get_copymove_delete(
     assert (
         evaluate_raw(
             "sync_token_in_if_header",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             before={"sync_token": other_tok, "resources": other_res},
             operation={
                 "request_uri": "/work/new.ics",
@@ -918,7 +932,7 @@ async def test_i_sync_006_put_create_update_get_copymove_delete(
     assert (
         evaluate_raw(
             "sync_token_in_if_header",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             before={"resources": other_res},
             operation={
                 "request_uri": "/work/new.ics",
@@ -941,7 +955,7 @@ async def test_i_sync_006_put_create_update_get_copymove_delete(
     assert (
         evaluate_raw(
             "sync_token_in_if_header",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             before={"sync_token": tok3, "resources": resources3},
             operation={
                 "request_uri": "/work/new.ics",
@@ -963,7 +977,7 @@ async def test_i_sync_006_put_create_update_get_copymove_delete(
     assert (
         evaluate_raw(
             "sync_token_in_if_header",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             before={"resources": resources3},
             operation={
                 "request_uri": "/work/new.ics",
@@ -981,7 +995,7 @@ async def test_i_sync_006_put_create_update_get_copymove_delete(
     assert (
         evaluate_raw(
             "sync_token_in_if_header",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             before={"sync_token": tok4, "resources": resources4},
             operation={
                 "request_uri": "/work/moved.ics",
@@ -998,7 +1012,7 @@ async def test_i_sync_006_put_create_update_get_copymove_delete(
     assert (
         evaluate_raw(
             "sync_token_in_if_header",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             before={"resources": resources4},
             operation={
                 "request_uri": "/work/moved.ics",
@@ -1013,6 +1027,7 @@ async def test_i_sync_006_put_create_update_get_copymove_delete(
 @pytest.mark.spec_invariant("I-SYNC-006")
 async def test_i_sync_006_mkcol_and_untagged_collection_methods(
     bridge: CalDavWireBridge,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-SYNC-006: MKCOL child (§5.2) and untagged PROPPATCH, LOCK, and DELETE on a collection."""
     assert (await bridge.request("MKCALENDAR", "/work/")).status == 201
@@ -1034,7 +1049,7 @@ async def test_i_sync_006_mkcol_and_untagged_collection_methods(
     assert (
         evaluate_raw(
             "sync_token_in_if_header",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             before={"sync_token": cur_tok, "resources": resources},
             operation={
                 "request_uri": "/work/child/",
@@ -1048,7 +1063,7 @@ async def test_i_sync_006_mkcol_and_untagged_collection_methods(
     assert (
         evaluate_raw(
             "sync_token_in_if_header",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             before={"resources": resources},
             operation={
                 "request_uri": "/work/child/",
@@ -1075,7 +1090,7 @@ async def test_i_sync_006_mkcol_and_untagged_collection_methods(
         assert (
             evaluate_raw(
                 "sync_token_in_if_header",
-                policy=ICALDAV_SERVER_POLICY,
+                policy=spec_policy,
                 before={"sync_token": cur_tok, "resources": resources},
                 operation={"request_uri": "/work/", "if_header": hdr},
                 response={"status": pp.status},
@@ -1093,7 +1108,7 @@ async def test_i_sync_006_mkcol_and_untagged_collection_methods(
     assert (
         evaluate_raw(
             "sync_token_in_if_header",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             before={"sync_token": cur_tok, "resources": resources},
             operation={"request_uri": "/work/", "if_header": f"(<{stale_tok}>)"},
             response={"status": lock_stale.status},
@@ -1110,7 +1125,7 @@ async def test_i_sync_006_mkcol_and_untagged_collection_methods(
     assert (
         evaluate_raw(
             "sync_token_in_if_header",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             before={"resources": resources},
             operation={"request_uri": "/work/", "if_header": f"(<{cur_tok}>)"},
             response={"status": lock_ok.status},
@@ -1129,7 +1144,7 @@ async def test_i_sync_006_mkcol_and_untagged_collection_methods(
     assert (
         evaluate_raw(
             "sync_token_in_if_header",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             before={"sync_token": cur_tok, "resources": resources},
             operation={"request_uri": "/work/", "if_header": f"(<{stale_tok}>)"},
             response={"status": del_stale.status},
@@ -1141,7 +1156,7 @@ async def test_i_sync_006_mkcol_and_untagged_collection_methods(
     assert (
         evaluate_raw(
             "sync_token_in_if_header",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             before={"resources": resources},
             operation={"request_uri": "/work/", "if_header": f"(<{cur_tok}>)"},
             response={"status": del_ok.status},
@@ -1153,6 +1168,7 @@ async def test_i_sync_006_mkcol_and_untagged_collection_methods(
 @pytest.mark.spec_invariant("I-SYNC-006")
 async def test_i_sync_006_foreign_exact_match_malformed_and_resource_kinds(
     bridge: CalDavWireBridge,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-SYNC-006: foreign tokens return 412, matching is exact, malformed returns 400, non-calendars have no sync-token."""
     assert (await bridge.request("MKCALENDAR", "/work/")).status == 201
@@ -1180,7 +1196,7 @@ async def test_i_sync_006_foreign_exact_match_malformed_and_resource_kinds(
     assert (
         evaluate_raw(
             "sync_token_in_if_header",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             before={"sync_token": work_tok, "resources": resources},
             operation={
                 "request_uri": "/work/f.ics",
@@ -1200,7 +1216,7 @@ async def test_i_sync_006_foreign_exact_match_malformed_and_resource_kinds(
     assert (
         evaluate_raw(
             "sync_token_in_if_header",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             before={"resources": resources},
             operation={
                 "request_uri": "/work/f.ics",
@@ -1224,7 +1240,7 @@ async def test_i_sync_006_foreign_exact_match_malformed_and_resource_kinds(
     assert (
         evaluate_raw(
             "sync_token_in_if_header",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             before={"sync_token": work_tok, "resources": resources},
             operation={
                 "request_uri": "/work/u.ics",
@@ -1244,7 +1260,7 @@ async def test_i_sync_006_foreign_exact_match_malformed_and_resource_kinds(
     assert (
         evaluate_raw(
             "sync_token_in_if_header",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             before={"resources": resources},
             operation={
                 "request_uri": "/work/u.ics",
@@ -1273,7 +1289,7 @@ async def test_i_sync_006_foreign_exact_match_malformed_and_resource_kinds(
     assert (
         evaluate_raw(
             "sync_token_in_if_header",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             before={"resources": resources},
             operation={
                 "request_uri": "/work/u.ics",
@@ -1286,7 +1302,7 @@ async def test_i_sync_006_foreign_exact_match_malformed_and_resource_kinds(
     assert (
         evaluate_raw(
             "sync_token_in_if_header",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             before={"resources": resources},
             operation={
                 "request_uri": "/work/u.ics",
@@ -1341,7 +1357,7 @@ async def test_i_sync_006_foreign_exact_match_malformed_and_resource_kinds(
         assert (
             evaluate_raw(
                 "sync_token_in_if_header",
-                policy=ICALDAV_SERVER_POLICY,
+                policy=spec_policy,
                 before={"resources": resources},
                 operation={"request_uri": req_uri, "if_header": hdr},
                 response={"status": resp.status},
@@ -1353,6 +1369,7 @@ async def test_i_sync_006_foreign_exact_match_malformed_and_resource_kinds(
 @pytest.mark.spec_invariant("I-SYNC-006")
 async def test_i_sync_006_lock_token_conjunction_and_false_branch_submission(
     bridge: CalDavWireBridge,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-SYNC-006: lock+sync conjunction returns 412 before 423 and false branch still submits lock token."""
     assert (await bridge.request("MKCALENDAR", "/work/")).status == 201
@@ -1386,7 +1403,7 @@ async def test_i_sync_006_lock_token_conjunction_and_false_branch_submission(
     assert (
         evaluate_raw(
             "sync_token_in_if_header",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             before={"sync_token": cur_tok, "resources": resources},
             operation={
                 "request_uri": "/work/a.ics",
@@ -1406,7 +1423,7 @@ async def test_i_sync_006_lock_token_conjunction_and_false_branch_submission(
     assert (
         evaluate_raw(
             "sync_token_in_if_header",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             before={"resources": resources},
             operation={
                 "request_uri": "/work/a.ics",
@@ -1427,7 +1444,7 @@ async def test_i_sync_006_lock_token_conjunction_and_false_branch_submission(
     assert (
         evaluate_raw(
             "sync_token_in_if_header",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             before={
                 "resources": {
                     "/work/": {
@@ -1451,6 +1468,7 @@ async def test_i_sync_006_lock_token_conjunction_and_false_branch_submission(
 @pytest.mark.spec_invariant("I-SYNC-006")
 async def test_i_sync_006_acl_no_oracle_and_principal_resource(
     multi_user_bridge: CalDavWireBridge,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-SYNC-006: callers without DAV:read cannot oracle DAV:sync-token; principals have no sync-token."""
     alice_hdr = user_headers("alice")
@@ -1494,7 +1512,7 @@ async def test_i_sync_006_acl_no_oracle_and_principal_resource(
     assert (
         evaluate_raw(
             "sync_token_in_if_header",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             before={
                 "resources": {
                     "/principals/alice/": {"exists": True},
@@ -1707,7 +1725,7 @@ async def test_i_sync_006_acl_no_oracle_and_principal_resource(
     assert (
         evaluate_raw(
             "sync_token_in_if_header",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             before={"sync_token": cur_tok, "resources": resources},
             operation={
                 "request_uri": "/work/bob.ics",
@@ -1727,7 +1745,7 @@ async def test_i_sync_006_acl_no_oracle_and_principal_resource(
     assert (
         evaluate_raw(
             "sync_token_in_if_header",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             before={"resources": resources},
             operation={
                 "request_uri": "/work/bob.ics",
@@ -1741,7 +1759,9 @@ async def test_i_sync_006_acl_no_oracle_and_principal_resource(
 
 @pytest.mark.spec_invariant("I-SYNC-007")
 @pytest.mark.parametrize("backend", BACKENDS)
-async def test_i_sync_007_parse_live_router_tombstones(backend: str) -> None:
+async def test_i_sync_007_parse_live_router_tombstones(
+    backend: str, spec_policy: PolicyConfig
+) -> None:
     """I-SYNC-007: CalDavClient.sync_collection classifies live router changes and 404 tombstones."""
     store: CalendarStore = (
         MemoryStore() if backend == "memory" else SQLiteStore(":memory:")
@@ -1790,7 +1810,7 @@ async def test_i_sync_007_parse_live_router_tombstones(backend: str) -> None:
     assert (
         evaluate_raw(
             "sync_client_tombstone_handling",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={
                 "kind": "parse_page",
                 "collection_url": col_url,
@@ -1863,7 +1883,9 @@ async def test_i_sync_007_parse_live_router_tombstones(backend: str) -> None:
         ),
     ],
 )
-def test_i_sync_007_parse_edge_cases(collection_url: str, response_xml: str) -> None:
+def test_i_sync_007_parse_edge_cases(
+    collection_url: str, response_xml: str, spec_policy: PolicyConfig
+) -> None:
     """I-SYNC-007: direct 404 tombstone edge cases match the clean-room RFC predicate."""
     page = parse_sync_collection_page(
         response_xml.encode(), collection_url=collection_url
@@ -1871,7 +1893,7 @@ def test_i_sync_007_parse_edge_cases(collection_url: str, response_xml: str) -> 
     assert (
         evaluate_raw(
             "sync_client_tombstone_handling",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={
                 "kind": "parse_page",
                 "collection_url": collection_url,
@@ -1887,7 +1909,9 @@ def test_i_sync_007_parse_edge_cases(collection_url: str, response_xml: str) -> 
 
 
 @pytest.mark.spec_invariant("I-SYNC-007")
-async def test_i_sync_007_apply_sync_scoping_and_foreign_tombstone() -> None:
+async def test_i_sync_007_apply_sync_scoping_and_foreign_tombstone(
+    spec_policy: PolicyConfig,
+) -> None:
     """I-SYNC-007: sync manager removes in-scope tombstones and ignores foreign collection tombstones."""
     cache = MemorySyncCache()
     await cache.save_resource(
@@ -1953,7 +1977,7 @@ async def test_i_sync_007_apply_sync_scoping_and_foreign_tombstone() -> None:
     assert (
         evaluate_raw(
             "sync_client_tombstone_handling",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             before={"cached_hrefs": before_cached},
             operation={
                 "kind": "apply_sync",
@@ -1978,6 +2002,7 @@ async def test_i_sync_007_apply_sync_scoping_and_foreign_tombstone() -> None:
 @pytest.mark.parametrize("backend", BACKENDS)
 async def test_i_sync_007_apply_sync_empty_token_prunes_stale_entries(
     backend: str,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-SYNC-007: empty-token full resync against live router prunes absent cached entries."""
     store: CalendarStore = (
@@ -2043,7 +2068,7 @@ async def test_i_sync_007_apply_sync_empty_token_prunes_stale_entries(
     assert (
         evaluate_raw(
             "sync_client_tombstone_handling",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             before={
                 "cached_hrefs": ["/work/live.ics", "/work/ghost.ics"],
             },
@@ -2075,7 +2100,9 @@ class _FailingDeleteCache(MemorySyncCache):
 
 
 @pytest.mark.spec_invariant("I-SYNC-007")
-async def test_i_sync_007_apply_sync_delete_failure_clears_token() -> None:
+async def test_i_sync_007_apply_sync_delete_failure_clears_token(
+    spec_policy: PolicyConfig,
+) -> None:
     """I-SYNC-007: delete failure propagates and clears stored sync_token for recovery."""
     cache = _FailingDeleteCache()
     await cache.save_resource(
@@ -2113,7 +2140,7 @@ async def test_i_sync_007_apply_sync_delete_failure_clears_token() -> None:
     assert (
         evaluate_raw(
             "sync_client_tombstone_handling",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             before={"cached_hrefs": ["/work/del.ics"]},
             operation={
                 "kind": "apply_sync",
@@ -2186,7 +2213,9 @@ async def test_i_sync_007_apply_sync_delete_failure_clears_token() -> None:
     ],
 )
 def test_i_sync_008_detect_507_edge_cases(
-    collection_url: str, response_xml: str
+    collection_url: str,
+    response_xml: str,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-SYNC-008: parse_sync_collection_page detects valid direct 507s and ignores non-matches."""
     page = parse_sync_collection_page(
@@ -2195,7 +2224,7 @@ def test_i_sync_008_detect_507_edge_cases(
     assert (
         evaluate_raw(
             "sync_client_truncation_handling",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={
                 "kind": "detect_507",
                 "collection_url": collection_url,
@@ -2212,7 +2241,9 @@ def test_i_sync_008_detect_507_edge_cases(
 
 @pytest.mark.spec_invariant("I-SYNC-008")
 @pytest.mark.parametrize("backend", BACKENDS)
-async def test_i_sync_008_auto_paginate_live_router(backend: str) -> None:
+async def test_i_sync_008_auto_paginate_live_router(
+    backend: str, spec_policy: PolicyConfig
+) -> None:
     """I-SYNC-008: CalDavClient.sync_collection(auto_paginate=True) paginates real 507 pages."""
     store: CalendarStore = (
         MemoryStore() if backend == "memory" else SQLiteStore(":memory:")
@@ -2270,7 +2301,7 @@ async def test_i_sync_008_auto_paginate_live_router(backend: str) -> None:
     assert (
         evaluate_raw(
             "sync_client_truncation_handling",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={
                 "kind": "auto_paginate",
                 "collection_url": col_url,
@@ -2291,7 +2322,9 @@ async def test_i_sync_008_auto_paginate_live_router(backend: str) -> None:
 
 
 @pytest.mark.spec_invariant("I-SYNC-008")
-async def test_i_sync_008_auto_paginate_empty_page_and_reconciliation() -> None:
+async def test_i_sync_008_auto_paginate_empty_page_and_reconciliation(
+    spec_policy: PolicyConfig,
+) -> None:
     """I-SYNC-008: follows empty 507 page, matches redirected URL, and reconciles last-wins."""
     pages_xml = [
         '<D:multistatus xmlns:D="DAV:">'
@@ -2352,7 +2385,7 @@ async def test_i_sync_008_auto_paginate_empty_page_and_reconciliation() -> None:
     assert (
         evaluate_raw(
             "sync_client_truncation_handling",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={
                 "kind": "auto_paginate",
                 "collection_url": real_url,
@@ -2373,7 +2406,9 @@ async def test_i_sync_008_auto_paginate_empty_page_and_reconciliation() -> None:
 
 
 @pytest.mark.spec_invariant("I-SYNC-008")
-async def test_i_sync_008_auto_paginate_stops_without_507_missing_token_none() -> None:
+async def test_i_sync_008_auto_paginate_stops_without_507_missing_token_none(
+    spec_policy: PolicyConfig,
+) -> None:
     """I-SYNC-008: stops after one request without 507 and returns None when token omitted."""
     page_xml = (
         '<D:multistatus xmlns:D="DAV:">'
@@ -2403,7 +2438,7 @@ async def test_i_sync_008_auto_paginate_stops_without_507_missing_token_none() -
     assert (
         evaluate_raw(
             "sync_client_truncation_handling",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={
                 "kind": "auto_paginate",
                 "collection_url": col_url,
@@ -2436,6 +2471,7 @@ async def test_i_sync_008_auto_paginate_stops_without_507_missing_token_none() -
 async def test_i_sync_008_auto_paginate_raises_on_omitted_or_repeated_token(
     initial_token: str,
     page_tokens: list[str | None],
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-SYNC-008: truncated 507 omitting or repeating sync_token raises CalDavError."""
     pages_xml = [
@@ -2474,7 +2510,7 @@ async def test_i_sync_008_auto_paginate_raises_on_omitted_or_repeated_token(
     assert (
         evaluate_raw(
             "sync_client_truncation_handling",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={
                 "kind": "auto_paginate",
                 "collection_url": col_url,
@@ -2644,6 +2680,7 @@ async def test_i_sync_006_read_report_and_acl_if_header(
     headers: dict[str, str],
     body: bytes,
     expected_status: int,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-SYNC-006: DAV:sync-token preconditions govern PROPFIND, REPORT variants, and ACL."""
     assert (await bridge.request("MKCALENDAR", "/work/")).status == 201
@@ -2665,7 +2702,7 @@ async def test_i_sync_006_read_report_and_acl_if_header(
     assert (
         evaluate_raw(
             "sync_token_in_if_header",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             before={"sync_token": cur_tok, "resources": resources},
             operation={
                 "request_uri": path,
@@ -2686,7 +2723,7 @@ async def test_i_sync_006_read_report_and_acl_if_header(
     assert (
         evaluate_raw(
             "sync_token_in_if_header",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             before={"resources": resources},
             operation={
                 "request_uri": path,
@@ -2702,6 +2739,7 @@ async def test_i_sync_006_read_report_and_acl_if_header(
 @pytest.mark.spec_invariant("I-SYNC-006")
 async def test_i_sync_006_unlock_and_lock_refresh_scope(
     bridge: CalDavWireBridge,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-SYNC-006: UNLOCK evaluates DAV:sync-token If headers; LOCK refresh enforces §9.10.2 single token."""
     assert (await bridge.request("MKCALENDAR", "/work/")).status == 201
@@ -2754,7 +2792,7 @@ async def test_i_sync_006_unlock_and_lock_refresh_scope(
     assert (
         evaluate_raw(
             "sync_token_in_if_header",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             before={"sync_token": cur_tok, "resources": resources},
             operation={
                 "request_uri": "/work/a.ics",
@@ -2773,7 +2811,7 @@ async def test_i_sync_006_unlock_and_lock_refresh_scope(
     assert (
         evaluate_raw(
             "sync_token_in_if_header",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             before={"resources": resources},
             operation={
                 "request_uri": "/work/a.ics",
@@ -2895,6 +2933,7 @@ async def test_i_sync_006_acl_no_oracle_on_propfind_acl_and_freebusy(
 @pytest.mark.spec_invariant("I-SYNC-009")
 async def test_i_sync_009_requested_props_selection_live_dead_missing_and_empty(
     bridge: CalDavWireBridge,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-SYNC-009: sync-collection honors requested props, 404 propstats, partial calendar-data, and empty prop."""
     assert (await bridge.request("MKCALENDAR", "/work/")).status == 201
@@ -2937,7 +2976,7 @@ async def test_i_sync_009_requested_props_selection_live_dead_missing_and_empty(
     assert (
         evaluate_raw(
             "sync_collection_requested_props",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={
                 "expected_changed": [
                     {
@@ -2993,7 +3032,7 @@ async def test_i_sync_009_requested_props_selection_live_dead_missing_and_empty(
     assert (
         evaluate_raw(
             "sync_collection_requested_props",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={
                 "expected_changed": [
                     {
@@ -3040,7 +3079,7 @@ async def test_i_sync_009_requested_props_selection_live_dead_missing_and_empty(
     assert (
         evaluate_raw(
             "sync_collection_requested_props",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={
                 "expected_changed": [
                     {
@@ -3083,7 +3122,7 @@ async def test_i_sync_009_requested_props_selection_live_dead_missing_and_empty(
     assert (
         evaluate_raw(
             "sync_collection_requested_props",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={
                 "expected_changed": [
                     {
@@ -3106,7 +3145,7 @@ async def test_i_sync_009_requested_props_selection_live_dead_missing_and_empty(
     assert (
         evaluate_raw(
             "sync_collection_requested_props",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={
                 "expected_changed": [
                     {
@@ -3131,6 +3170,7 @@ async def test_i_sync_009_requested_props_selection_live_dead_missing_and_empty(
 @pytest.mark.spec_invariant("I-SYNC-009")
 async def test_i_sync_009_restricted_prop_403_propstat_and_malformed_prop_400(
     multi_user_bridge: CalDavWireBridge,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-SYNC-009: unauthorized DAV:acl emits 403 propstat without hiding member sync; invalid prop returns 400."""
     alice_hdr = user_headers("alice")
@@ -3186,7 +3226,7 @@ async def test_i_sync_009_restricted_prop_403_propstat_and_malformed_prop_400(
     assert (
         evaluate_raw(
             "sync_collection_requested_props",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={
                 "expected_changed": [
                     {
@@ -3230,6 +3270,7 @@ async def test_i_sync_009_restricted_prop_403_propstat_and_malformed_prop_400(
 @pytest.mark.parametrize("backend", BACKENDS)
 async def test_i_sync_010_live_empty_token_retry_on_pruned_or_expired_token(
     backend: str,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-SYNC-010: expired stored token retries with empty token, skips unchanged cache, and prunes offline deletes."""
     store: CalendarStore = (
@@ -3304,7 +3345,7 @@ async def test_i_sync_010_live_empty_token_retry_on_pruned_or_expired_token(
     assert (
         evaluate_raw(
             "sync_client_valid_token_retry",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             before={
                 "stored_token": stale_tok,
                 "cached_etags": cached_before,
@@ -3359,6 +3400,7 @@ async def test_i_sync_010_live_empty_token_retry_on_pruned_or_expired_token(
 async def test_i_sync_010_fallback_branches_and_no_infinite_retry(
     outcomes: list[tuple[int, bytes]],
     expected_status: str,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-SYNC-010: double valid-sync-token and supported-report fall back to ETag diff without looping."""
     sent_tokens: list[str] = []
@@ -3413,7 +3455,7 @@ async def test_i_sync_010_fallback_branches_and_no_infinite_retry(
     assert (
         evaluate_raw(
             "sync_client_valid_token_retry",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             before={"stored_token": "data:,old", "cached_etags": {}},
             operation={
                 "outcomes": [
@@ -3458,6 +3500,7 @@ async def test_i_sync_010_fallback_branches_and_no_infinite_retry(
 async def test_i_sync_010_auth_and_transient_errors_propagate(
     outcomes: list[tuple[int, bytes]],
     expected_exc: type[Exception],
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-SYNC-010: auth and transient errors propagate without ETag-diff fallback."""
     sent_tokens: list[str] = []
@@ -3491,7 +3534,7 @@ async def test_i_sync_010_auth_and_transient_errors_propagate(
     assert (
         evaluate_raw(
             "sync_client_valid_token_retry",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             before={"stored_token": "data:,old", "cached_etags": {}},
             operation={
                 "outcomes": [

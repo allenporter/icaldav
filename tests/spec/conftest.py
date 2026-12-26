@@ -21,6 +21,12 @@ from icaldav.store.types import CalendarStore
 
 from .caldav_bridge import CalDavWireBridge, StoreBackend
 from .invariant_registry import record_live_op_kinds, reset_live_evaluated_op_kinds
+from .oracle_policy import (
+    ICALDAV_SERVER_POLICY,
+    PolicyConfig,
+    parse_policy_modes_csv,
+    resolve_policy_profile,
+)
 from .wire_helpers import BACKENDS
 
 _ALICE = PrincipalInfo(
@@ -124,6 +130,38 @@ async def multi_user_bridge(
     finally:
         await principal_store.close()
         await store.close()
+
+
+def _resolve_live_spec_policy() -> PolicyConfig:
+    profile = os.environ.get("ICALDAV_SPEC_LIVE_POLICY", "").strip() or None
+    raw_modes = os.environ.get("ICALDAV_SPEC_LIVE_POLICY_MODES", "").strip()
+    try:
+        modes = parse_policy_modes_csv(raw_modes) if raw_modes else None
+        return resolve_policy_profile(profile, modes)
+    except ValueError as err:
+        raise pytest.UsageError(str(err)) from err
+
+
+def pytest_configure() -> None:
+    """Fail fast on invalid live spec policy env vars before running tests."""
+    if (
+        os.environ.get("ICALDAV_SPEC_LIVE_POLICY", "").strip()
+        or os.environ.get("ICALDAV_SPEC_LIVE_POLICY_MODES", "").strip()
+    ):
+        _resolve_live_spec_policy()
+
+
+def _spec_policy_for_node(node: object) -> PolicyConfig:
+    callspec = getattr(node, "callspec", None)
+    if callspec is not None and callspec.params.get("bridge") == "live":
+        return _resolve_live_spec_policy()
+    return ICALDAV_SERVER_POLICY
+
+
+@pytest.fixture
+def spec_policy(request: pytest.FixtureRequest) -> PolicyConfig:
+    """Return `ICALDAV_SERVER_POLICY` for in-process targets or the live server policy."""
+    return _spec_policy_for_node(request.node)
 
 
 def _is_live_compliance_file(name: str) -> bool:

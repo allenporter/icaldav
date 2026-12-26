@@ -39,7 +39,6 @@ from .caldav_bridge import (
 )
 from .invariant_registry import evaluate_raw
 from .oracle_policy import (
-    ICALDAV_SERVER_POLICY,
     PolicyConfig,
     WellKnownAuthMode,
 )
@@ -138,6 +137,7 @@ async def test_i_discovery_001_well_known_get_redirects(
 async def test_i_discovery_001_well_known_propfind_redirects(
     bridge: CalDavWireBridge,
     path: str,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-DISCOVERY-001: PROPFIND /.well-known/caldav (with or without trailing slash) redirects."""
     resp = await bridge.request(
@@ -149,7 +149,7 @@ async def test_i_discovery_001_well_known_propfind_redirects(
     assert (
         evaluate_raw(
             "well_known_caldav_redirect",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={
                 "kind": "well_known_request",
                 "authenticated": True,
@@ -169,13 +169,14 @@ async def test_i_discovery_001_well_known_propfind_redirects(
 async def test_i_discovery_001_well_known_options_redirects(
     bridge: CalDavWireBridge,
     path: str,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-DISCOVERY-001: OPTIONS /.well-known/caldav (with or without trailing slash) redirects."""
     resp = await bridge.request("OPTIONS", path)
     assert (
         evaluate_raw(
             "well_known_caldav_redirect",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={
                 "kind": "well_known_request",
                 "authenticated": True,
@@ -194,6 +195,7 @@ async def test_i_discovery_001_well_known_options_redirects(
 @pytest.mark.parametrize("status", [301, 303, 307])
 async def test_i_discovery_001_client_follows_well_known_redirects(
     status: int,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-DISCOVERY-001: CalDavClient follows 301/303/307 redirects on /.well-known/caldav."""
     followed_targets: list[str] = []
@@ -227,7 +229,7 @@ async def test_i_discovery_001_client_follows_well_known_redirects(
         assert (
             evaluate_raw(
                 "well_known_caldav_redirect",
-                policy=ICALDAV_SERVER_POLICY,
+                policy=spec_policy,
                 operation={
                     "kind": "client_redirect",
                     "expected_target": f"{base}/dav/",
@@ -247,6 +249,7 @@ async def test_i_discovery_001_client_follows_well_known_redirects(
 @pytest.mark.parametrize("backend", BACKENDS)
 async def test_i_discovery_002_authenticated_current_user_principal(
     backend: StoreBackend,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-DISCOVERY-002: authenticated PROPFIND returns DAV:href matching principal-URL."""
     alice_headers = {
@@ -280,7 +283,7 @@ async def test_i_discovery_002_authenticated_current_user_principal(
     assert (
         evaluate_raw(
             "current_user_principal_semantics",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={"kind": "authenticated_propfind"},
             response={
                 "status": resp.status,
@@ -295,7 +298,9 @@ async def test_i_discovery_002_authenticated_current_user_principal(
 
 
 @pytest.mark.spec_invariant("I-DISCOVERY-002")
-async def test_i_discovery_002_unauthenticated_current_user_principal() -> None:
+async def test_i_discovery_002_unauthenticated_current_user_principal(
+    spec_policy: PolicyConfig,
+) -> None:
     """I-DISCOVERY-002: anonymous PROPFIND on a non-ACL router without HTTP auth returns <DAV:unauthenticated/>."""
     app = WebDavRouter(
         MemoryWebDavStore(), principal_store=InMemoryPrincipalStore()
@@ -311,7 +316,7 @@ async def test_i_discovery_002_unauthenticated_current_user_principal() -> None:
     assert (
         evaluate_raw(
             "current_user_principal_semantics",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={"kind": "unauthenticated_propfind"},
             response={
                 "status": resp.status,
@@ -326,6 +331,7 @@ async def test_i_discovery_002_unauthenticated_current_user_principal() -> None:
 @pytest.mark.spec_invariant("I-DISCOVERY-002")
 async def test_i_discovery_002_current_user_principal_is_protected(
     bridge: CalDavWireBridge,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-DISCOVERY-002: PROPPATCH attempting to modify DAV:current-user-principal is rejected."""
     assert (await bridge.request("MKCALENDAR", "/cal/")).status == 201
@@ -343,7 +349,7 @@ async def test_i_discovery_002_current_user_principal_is_protected(
     assert (
         evaluate_raw(
             "current_user_principal_semantics",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={"kind": "proppatch_protected"},
             response={"status": resp.status, "prop_status": prop_status},
         )
@@ -354,6 +360,7 @@ async def test_i_discovery_002_current_user_principal_is_protected(
 @pytest.mark.spec_invariant("I-DISCOVERY-003")
 async def test_i_discovery_003_principal_calendar_home_set(
     multi_user_bridge: CalDavWireBridge,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-DISCOVERY-003: PROPFIND on principal returns valid CALDAV:calendar-home-set <DAV:href>s."""
     resp = await multi_user_bridge.request(
@@ -366,7 +373,7 @@ async def test_i_discovery_003_principal_calendar_home_set(
     assert (
         evaluate_raw(
             "calendar_home_set_and_resourcetype",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={"kind": "principal_home_set"},
             response={
                 "status": resp.status,
@@ -382,6 +389,7 @@ async def test_i_discovery_003_principal_calendar_home_set(
 @pytest.mark.spec_invariant("I-DISCOVERY-003")
 async def test_i_discovery_003_allprop_omits_calendar_home_set(
     multi_user_bridge: CalDavWireBridge,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-DISCOVERY-003: bare PROPFIND DAV:allprop omits CALDAV:calendar-home-set under EXCLUDE."""
     resp = await multi_user_bridge.request(
@@ -401,7 +409,7 @@ async def test_i_discovery_003_allprop_omits_calendar_home_set(
     assert (
         evaluate_raw(
             "calendar_home_set_and_resourcetype",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={"kind": "allprop_home_set"},
             response={"status": resp.status, "returned_prop_tags": returned_tags},
         )
@@ -412,6 +420,7 @@ async def test_i_discovery_003_allprop_omits_calendar_home_set(
 @pytest.mark.spec_invariant("I-DISCOVERY-003")
 async def test_i_discovery_003_calendar_and_ordinary_resourcetype(
     bridge: CalDavWireBridge,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-DISCOVERY-003: calendar collection reports DAV:collection + CALDAV:calendar; MKCOL omits calendar."""
     assert (await bridge.request("MKCALENDAR", "/cal/")).status == 201
@@ -425,7 +434,7 @@ async def test_i_discovery_003_calendar_and_ordinary_resourcetype(
     assert (
         evaluate_raw(
             "calendar_home_set_and_resourcetype",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={"kind": "calendar_resourcetype", "expect_calendar": True},
             response={
                 "status": cal_resp.status,
@@ -447,7 +456,7 @@ async def test_i_discovery_003_calendar_and_ordinary_resourcetype(
     assert (
         evaluate_raw(
             "calendar_home_set_and_resourcetype",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={"kind": "calendar_resourcetype", "expect_calendar": False},
             response={
                 "status": dir_resp.status,
@@ -462,6 +471,7 @@ async def test_i_discovery_003_calendar_and_ordinary_resourcetype(
 @pytest.mark.spec_invariant("I-DISCOVERY-004")
 async def test_i_discovery_004_calendar_resourcetype_and_nested_prohibition(
     bridge: CalDavWireBridge,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-DISCOVERY-004: calendar/ordinary/leaf resourcetype and nested MKCALENDAR rejection."""
     assert (await bridge.request("MKCALENDAR", "/cal/")).status == 201
@@ -497,7 +507,7 @@ async def test_i_discovery_004_calendar_resourcetype_and_nested_prohibition(
             assert (
                 evaluate_raw(
                     "calendar_collection_semantics",
-                    policy=ICALDAV_SERVER_POLICY,
+                    policy=spec_policy,
                     operation={"kind": "resourcetype", "resource_kind": resource_kind},
                     response={
                         "status": resp.status,
@@ -523,7 +533,7 @@ async def test_i_discovery_004_calendar_resourcetype_and_nested_prohibition(
         assert (
             evaluate_raw(
                 "calendar_collection_semantics",
-                policy=ICALDAV_SERVER_POLICY,
+                policy=spec_policy,
                 operation={"kind": "resourcetype", "resource_kind": target_kind},
                 response={
                     "status": d1_resp.status,
@@ -549,7 +559,7 @@ async def test_i_discovery_004_calendar_resourcetype_and_nested_prohibition(
         assert (
             evaluate_raw(
                 "calendar_collection_semantics",
-                policy=ICALDAV_SERVER_POLICY,
+                policy=spec_policy,
                 operation={"kind": "nested_calendar_forbidden"},
                 response={"status": nested.status},
                 after={"exists": nested_path in member_hrefs},
@@ -561,6 +571,7 @@ async def test_i_discovery_004_calendar_resourcetype_and_nested_prohibition(
 @pytest.mark.spec_invariant("I-DISCOVERY-004")
 async def test_i_discovery_004_principal_resourcetype_and_multi_user(
     multi_user_bridge: CalDavWireBridge,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-DISCOVERY-004: principal omits CALDAV:calendar; non-owner cannot nest calendars."""
     alice = user_headers("alice")
@@ -579,7 +590,7 @@ async def test_i_discovery_004_principal_resourcetype_and_multi_user(
     assert (
         evaluate_raw(
             "calendar_collection_semantics",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={"kind": "resourcetype", "resource_kind": "ordinary_collection"},
             response={
                 "status": p_resp.status,
@@ -596,7 +607,7 @@ async def test_i_discovery_004_principal_resourcetype_and_multi_user(
     assert (
         evaluate_raw(
             "calendar_collection_semantics",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={"kind": "nested_calendar_forbidden"},
             response={"status": nested_bob.status},
             after={"exists": False},
@@ -742,6 +753,7 @@ async def test_i_discovery_005_unauthenticated_cup_propfind_forces_401(
     target: str,
     target_kind: str,
     body: bytes,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-DISCOVERY-005: unauthenticated PROPFIND retrieving DAV:current-user-principal forces 401."""
     async with _auth_discovery_bridge(
@@ -757,7 +769,7 @@ async def test_i_discovery_005_unauthenticated_cup_propfind_forces_401(
         assert (
             evaluate_raw(
                 "current_user_principal_auth_enforcement",
-                policy=ICALDAV_SERVER_POLICY,
+                policy=spec_policy,
                 operation={
                     "kind": "propfind_with_auth",
                     "target_kind": target_kind,
@@ -789,6 +801,7 @@ async def test_i_discovery_005_invalid_credentials_return_401(
     backend: StoreBackend,
     allow_anonymous: bool,
     bad_auth: dict[str, str],
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-DISCOVERY-005: invalid Basic/Bearer credentials always return 401 with WWW-Authenticate."""
     async with _auth_discovery_bridge(
@@ -803,7 +816,7 @@ async def test_i_discovery_005_invalid_credentials_return_401(
         assert (
             evaluate_raw(
                 "current_user_principal_auth_enforcement",
-                policy=ICALDAV_SERVER_POLICY,
+                policy=spec_policy,
                 operation={
                     "kind": "propfind_with_auth",
                     "target_kind": "endpoint",
@@ -829,6 +842,7 @@ async def test_i_discovery_005_invalid_credentials_return_401(
 async def test_i_discovery_005_allow_anonymous_non_cup_propfind_omits_cup(
     backend: StoreBackend,
     body: bytes,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-DISCOVERY-005: anonymous non-principal PROPFIND under allow_anonymous=True omits DAV:current-user-principal."""
     async with _auth_discovery_bridge(backend, allow_anonymous=True) as auth_bridge:
@@ -848,7 +862,7 @@ async def test_i_discovery_005_allow_anonymous_non_cup_propfind_omits_cup(
         assert (
             evaluate_raw(
                 "current_user_principal_auth_enforcement",
-                policy=ICALDAV_SERVER_POLICY,
+                policy=spec_policy,
                 operation={
                     "kind": "propfind_with_auth",
                     "target_kind": "endpoint",
@@ -872,7 +886,7 @@ async def test_i_discovery_005_allow_anonymous_non_cup_propfind_omits_cup(
         assert (
             evaluate_raw(
                 "current_user_principal_auth_enforcement",
-                policy=ICALDAV_SERVER_POLICY,
+                policy=spec_policy,
                 operation={
                     "kind": "propfind_with_auth",
                     "target_kind": "endpoint",
@@ -889,6 +903,7 @@ async def test_i_discovery_005_allow_anonymous_non_cup_propfind_omits_cup(
 @pytest.mark.parametrize("backend", BACKENDS)
 async def test_i_discovery_005_allow_anonymous_propname_returns_name_only(
     backend: StoreBackend,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-DISCOVERY-005: anonymous DAV:propname returns empty name-only elements without values."""
     async with _auth_discovery_bridge(backend, allow_anonymous=True) as auth_bridge:
@@ -903,7 +918,7 @@ async def test_i_discovery_005_allow_anonymous_propname_returns_name_only(
         assert (
             evaluate_raw(
                 "current_user_principal_auth_enforcement",
-                policy=ICALDAV_SERVER_POLICY,
+                policy=spec_policy,
                 operation={
                     "kind": "propfind_with_auth",
                     "target_kind": "endpoint",
@@ -936,6 +951,7 @@ async def test_i_discovery_005_authenticated_cup_returns_principal_href(
     backend: StoreBackend,
     allow_anonymous: bool,
     auth_headers: dict[str, str],
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-DISCOVERY-005: authenticated Basic/Bearer PROPFIND returns principal href or 403 on denied ACL."""
     async with _auth_discovery_bridge(
@@ -951,7 +967,7 @@ async def test_i_discovery_005_authenticated_cup_returns_principal_href(
         assert (
             evaluate_raw(
                 "current_user_principal_auth_enforcement",
-                policy=ICALDAV_SERVER_POLICY,
+                policy=spec_policy,
                 operation={
                     "kind": "propfind_with_auth",
                     "target_kind": "well_known",
@@ -977,7 +993,7 @@ async def test_i_discovery_005_authenticated_cup_returns_principal_href(
         assert (
             evaluate_raw(
                 "current_user_principal_auth_enforcement",
-                policy=ICALDAV_SERVER_POLICY,
+                policy=spec_policy,
                 operation={
                     "kind": "propfind_with_auth",
                     "target_kind": "endpoint",
@@ -1005,7 +1021,7 @@ async def test_i_discovery_005_authenticated_cup_returns_principal_href(
         assert (
             evaluate_raw(
                 "current_user_principal_auth_enforcement",
-                policy=ICALDAV_SERVER_POLICY,
+                policy=spec_policy,
                 operation={
                     "kind": "propfind_with_auth",
                     "target_kind": "endpoint",
@@ -1034,6 +1050,7 @@ def _ms_xml(href: str, ok_body: str) -> web.Response:
 @pytest.mark.parametrize("status", [301, 302, 303, 307, 308])
 async def test_i_discovery_006_client_preserves_propfind_depth_and_auth_across_redirects(
     status: int,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-DISCOVERY-006: client preserves PROPFIND, Depth, and same-origin auth across 301/302/303/307/308."""
     hops: list[tuple[str, str | None, str | None, str]] = []
@@ -1135,7 +1152,7 @@ async def test_i_discovery_006_client_preserves_propfind_depth_and_auth_across_r
         assert (
             evaluate_raw(
                 "client_discovery_redirect_semantics",
-                policy=ICALDAV_SERVER_POLICY,
+                policy=spec_policy,
                 operation={
                     "kind": "follow_discovery_redirects",
                     "expected_methods": ["PROPFIND"] * 6,
@@ -1158,9 +1175,9 @@ async def test_i_discovery_006_client_preserves_propfind_depth_and_auth_across_r
 
 
 @pytest.mark.spec_invariant("I-DISCOVERY-006")
-async def test_i_discovery_006_cross_origin_a_to_b_to_a_strips_auth_permanently() -> (
-    None
-):
+async def test_i_discovery_006_cross_origin_a_to_b_to_a_strips_auth_permanently(
+    spec_policy: PolicyConfig,
+) -> None:
     """I-DISCOVERY-006: cross-origin redirect strips Authorization and keeps it disabled on A -> B -> A."""
     hops: list[tuple[str, str | None, str | None, str]] = []
     b_app = web.Application()
@@ -1224,7 +1241,7 @@ async def test_i_discovery_006_cross_origin_a_to_b_to_a_strips_auth_permanently(
             assert (
                 evaluate_raw(
                     "client_discovery_redirect_semantics",
-                    policy=ICALDAV_SERVER_POLICY,
+                    policy=spec_policy,
                     operation={
                         "kind": "follow_discovery_redirects",
                         "expected_methods": ["PROPFIND", "PROPFIND", "PROPFIND"],
@@ -1264,6 +1281,7 @@ async def test_i_discovery_006_cross_origin_a_to_b_to_a_strips_auth_permanently(
 )
 async def test_i_discovery_006_rejects_unsafe_or_invalid_redirects(
     location_headers: list[str],
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-DISCOVERY-006: client rejects redirect loops, missing/duplicate Locations, and invalid schemes."""
 
@@ -1293,7 +1311,7 @@ async def test_i_discovery_006_rejects_unsafe_or_invalid_redirects(
         assert (
             evaluate_raw(
                 "client_discovery_redirect_semantics",
-                policy=ICALDAV_SERVER_POLICY,
+                policy=spec_policy,
                 operation={"kind": "reject_unsafe_or_invalid_redirect"},
                 response={
                     "rejected": raised,
@@ -1340,7 +1358,9 @@ def _create_localhost_ssl_contexts(
 
 
 @pytest.mark.spec_invariant("I-DISCOVERY-006")
-async def test_i_discovery_006_rejects_https_downgrade(tmp_path: Path) -> None:
+async def test_i_discovery_006_rejects_https_downgrade(
+    tmp_path: Path, spec_policy: PolicyConfig
+) -> None:
     """I-DISCOVERY-006: client rejects direct and sticky HTTPS-to-HTTP redirect downgrades."""
     server_ssl, client_ssl = _create_localhost_ssl_contexts(tmp_path)
     downgrade_hits = 0
@@ -1393,7 +1413,7 @@ async def test_i_discovery_006_rejects_https_downgrade(tmp_path: Path) -> None:
                 assert (
                     evaluate_raw(
                         "client_discovery_redirect_semantics",
-                        policy=ICALDAV_SERVER_POLICY,
+                        policy=spec_policy,
                         operation={"kind": "reject_unsafe_or_invalid_redirect"},
                         response={
                             "rejected": raised,
@@ -1412,6 +1432,7 @@ async def test_i_discovery_006_rejects_https_downgrade(tmp_path: Path) -> None:
 @pytest.mark.parametrize("wk_status", [404, 405])
 async def test_i_discovery_006_well_known_404_405_fallback_to_root(
     wk_status: int,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-DISCOVERY-006: client falls back to / when initial /.well-known/caldav returns 404 or 405."""
     probed: list[str] = []
@@ -1441,7 +1462,7 @@ async def test_i_discovery_006_well_known_404_405_fallback_to_root(
         assert (
             evaluate_raw(
                 "client_discovery_redirect_semantics",
-                policy=ICALDAV_SERVER_POLICY,
+                policy=spec_policy,
                 operation={
                     "kind": "well_known_fallback",
                     "initial_status": wk_status,
@@ -1458,7 +1479,7 @@ async def test_i_discovery_006_well_known_404_405_fallback_to_root(
 
 
 @pytest.mark.spec_invariant("I-DISCOVERY-006")
-async def test_i_discovery_006_no_fallback_on_401() -> None:
+async def test_i_discovery_006_no_fallback_on_401(spec_policy: PolicyConfig) -> None:
     """I-DISCOVERY-006: client raises CalDavAuthError without falling back to / on 401."""
     probed: list[str] = []
 
@@ -1491,7 +1512,7 @@ async def test_i_discovery_006_no_fallback_on_401() -> None:
         assert (
             evaluate_raw(
                 "client_discovery_redirect_semantics",
-                policy=ICALDAV_SERVER_POLICY,
+                policy=spec_policy,
                 operation={
                     "kind": "well_known_fallback",
                     "initial_status": 401,
@@ -1508,9 +1529,9 @@ async def test_i_discovery_006_no_fallback_on_401() -> None:
 
 
 @pytest.mark.spec_invariant("I-DISCOVERY-006")
-async def test_i_discovery_006_no_fallback_after_redirect_and_live_server_interop() -> (
-    None
-):
+async def test_i_discovery_006_no_fallback_after_redirect_and_live_server_interop(
+    spec_policy: PolicyConfig,
+) -> None:
     """I-DISCOVERY-006: post-redirect 404 never falls back to /; loopback CalDavRouter interop succeeds."""
     probed: list[str] = []
 
@@ -1546,7 +1567,7 @@ async def test_i_discovery_006_no_fallback_after_redirect_and_live_server_intero
         assert (
             evaluate_raw(
                 "client_discovery_redirect_semantics",
-                policy=ICALDAV_SERVER_POLICY,
+                policy=spec_policy,
                 operation={
                     "kind": "well_known_fallback",
                     "initial_status": 404,

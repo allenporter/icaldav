@@ -11,7 +11,7 @@ import pytest
 
 from .caldav_bridge import CalDavWireBridge
 from .invariant_registry import evaluate_raw
-from .oracle_policy import ICALDAV_SERVER_POLICY
+from .oracle_policy import PolicyConfig
 from .wire_helpers import ICS_HEADERS
 from .wire_helpers import fetch_acl_aces as _fetch_acl_aces
 from .wire_helpers import (
@@ -65,6 +65,7 @@ def test_parse_current_user_privileges_rejects_malformed_or_non_200() -> None:
 @pytest.mark.spec_invariant("I-ACL-004")
 async def test_i_acl_004_move_preserves_custom_aces(
     multi_user_bridge: CalDavWireBridge,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-ACL-004 (control): RFC 3744 §7.3 MOVE preserves non-inherited, non-protected ACEs."""
     custom_acl = (
@@ -110,7 +111,7 @@ async def test_i_acl_004_move_preserves_custom_aces(
     )
     violations = evaluate_raw(
         "acl_evaluation_and_enforcement",
-        policy=ICALDAV_SERVER_POLICY,
+        policy=spec_policy,
         before={"source_acl_aces": before_aces},
         operation={"kind": "copy_move_acl", "method": "MOVE"},
         response={"status": resp.status},
@@ -122,6 +123,7 @@ async def test_i_acl_004_move_preserves_custom_aces(
 @pytest.mark.spec_invariant("I-ACL-004")
 async def test_i_acl_004_copy_resets_destination_acl(
     multi_user_bridge: CalDavWireBridge,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-ACL-004 (control): RFC 3744 §7.4 COPY resets destination ACL to creation default."""
     custom_acl = (
@@ -175,7 +177,7 @@ async def test_i_acl_004_copy_resets_destination_acl(
     )
     violations = evaluate_raw(
         "acl_evaluation_and_enforcement",
-        policy=ICALDAV_SERVER_POLICY,
+        policy=spec_policy,
         before={"source_acl_aces": before_aces},
         operation={"kind": "copy_move_acl", "method": "COPY"},
         response={"status": resp.status},
@@ -187,6 +189,7 @@ async def test_i_acl_004_copy_resets_destination_acl(
 @pytest.mark.spec_invariant("I-ACL-019")
 async def test_i_acl_019_free_busy_query_on_resource_returns_403(
     multi_user_bridge: CalDavWireBridge,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-ACL-019 (control): RFC 4791 §7.10 free-busy-query on a calendar object resource MUST return 403."""
     assert (
@@ -210,7 +213,7 @@ async def test_i_acl_019_free_busy_query_on_resource_returns_403(
     )
     violations = evaluate_raw(
         "acl_free_busy_query_access",
-        policy=ICALDAV_SERVER_POLICY,
+        policy=spec_policy,
         operation={
             "kind": "free_busy_query_access",
             "target_is_collection": False,
@@ -229,6 +232,7 @@ async def test_i_acl_019_free_busy_query_on_resource_returns_403(
 @pytest.mark.spec_invariant("I-ACL-004")
 async def test_i_acl_004_get_denied_returns_403_need_privileges(
     multi_user_bridge: CalDavWireBridge,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-ACL-004: Denied GET returns 403 with <D:error><D:need-privileges> listing DAV:read."""
     alice_only_acl = (
@@ -266,7 +270,7 @@ async def test_i_acl_004_get_denied_returns_403_need_privileges(
     assert (
         evaluate_raw(
             "acl_evaluation_and_enforcement",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={
                 "kind": "method_access",
                 "expected_allowed": True,
@@ -283,7 +287,7 @@ async def test_i_acl_004_get_denied_returns_403_need_privileges(
     )
     violations = evaluate_raw(
         "acl_evaluation_and_enforcement",
-        policy=ICALDAV_SERVER_POLICY,
+        policy=spec_policy,
         operation={
             "kind": "method_access",
             "expected_allowed": False,
@@ -298,6 +302,7 @@ async def test_i_acl_004_get_denied_returns_403_need_privileges(
 @pytest.mark.spec_invariant("I-ACL-004")
 async def test_i_acl_004_first_match_ace_ordering(
     multi_user_bridge: CalDavWireBridge,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-ACL-004: RFC 3744 §6 ordered first-match: grant-then-deny allows; deny-then-grant denies."""
     grant_then_deny = (
@@ -348,7 +353,7 @@ async def test_i_acl_004_first_match_ace_ordering(
     assert (
         evaluate_raw(
             "acl_evaluation_and_enforcement",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={
                 "kind": "method_access",
                 "expected_allowed": True,
@@ -373,7 +378,7 @@ async def test_i_acl_004_first_match_ace_ordering(
     assert (
         evaluate_raw(
             "acl_evaluation_and_enforcement",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={
                 "kind": "method_access",
                 "expected_allowed": False,
@@ -389,6 +394,7 @@ async def test_i_acl_004_first_match_ace_ordering(
 @pytest.mark.spec_invariant("I-ACL-004")
 async def test_i_acl_004_invert_ace_denies_non_matching_principals(
     multi_user_bridge: CalDavWireBridge,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-ACL-004: <D:invert> denies everyone except alice while granting alice."""
     invert_acl = (
@@ -431,7 +437,7 @@ async def test_i_acl_004_invert_ace_denies_non_matching_principals(
     )
     violations = evaluate_raw(
         "acl_evaluation_and_enforcement",
-        policy=ICALDAV_SERVER_POLICY,
+        policy=spec_policy,
         operation={
             "kind": "method_access",
             "expected_allowed": False,
@@ -446,6 +452,7 @@ async def test_i_acl_004_invert_ace_denies_non_matching_principals(
 @pytest.mark.spec_invariant("I-ACL-004")
 async def test_i_acl_004_write_delete_and_acl_method_privileges(
     multi_user_bridge: CalDavWireBridge,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-ACL-004: RFC 3744 Appendix B enforces write-content on PUT, unbind on DELETE, write-acl on ACL."""
     read_only_for_bob = (
@@ -493,7 +500,7 @@ async def test_i_acl_004_write_delete_and_acl_method_privileges(
     assert (
         evaluate_raw(
             "acl_evaluation_and_enforcement",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={
                 "kind": "method_access",
                 "expected_allowed": False,
@@ -512,7 +519,7 @@ async def test_i_acl_004_write_delete_and_acl_method_privileges(
     assert (
         evaluate_raw(
             "acl_evaluation_and_enforcement",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={
                 "kind": "method_access",
                 "expected_allowed": False,
@@ -534,7 +541,7 @@ async def test_i_acl_004_write_delete_and_acl_method_privileges(
     assert (
         evaluate_raw(
             "acl_evaluation_and_enforcement",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={
                 "kind": "method_access",
                 "expected_allowed": False,
@@ -550,6 +557,7 @@ async def test_i_acl_004_write_delete_and_acl_method_privileges(
 @pytest.mark.spec_invariant("I-ACL-004", "I-ACL-019")
 async def test_i_acl_019_free_busy_query_privilege_and_404_denial(
     multi_user_bridge: CalDavWireBridge,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-ACL-019: CALDAV:read-free-busy allows free-busy-query without GET; lacking it returns 404."""
     free_busy_only_for_bob = (
@@ -607,7 +615,7 @@ async def test_i_acl_019_free_busy_query_privilege_and_404_denial(
     assert (
         evaluate_raw(
             "acl_free_busy_query_access",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={
                 "kind": "free_busy_query_access",
                 "target_is_collection": True,
@@ -632,7 +640,7 @@ async def test_i_acl_019_free_busy_query_privilege_and_404_denial(
     assert (
         evaluate_raw(
             "acl_evaluation_and_enforcement",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={
                 "kind": "method_access",
                 "expected_allowed": False,
@@ -662,7 +670,7 @@ async def test_i_acl_019_free_busy_query_privilege_and_404_denial(
     assert (
         evaluate_raw(
             "acl_free_busy_query_access",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={
                 "kind": "free_busy_query_access",
                 "target_is_collection": True,

@@ -13,7 +13,7 @@ from .caldav_bridge import (
     parse_multistatus_verbatim,
 )
 from .invariant_registry import evaluate_raw
-from .oracle_policy import ICALDAV_SERVER_POLICY
+from .oracle_policy import PolicyConfig
 from .predicates.common import parse_rfc3339_timestamp
 from .wire_helpers import (
     ICS_HEADERS,
@@ -67,6 +67,7 @@ def _find_entry(
 @pytest.mark.spec_invariant("I-PROPFIND-001")
 async def test_i_propfind_001_explicit_prop_200_and_404_across_resource_kinds(
     bridge: CalDavWireBridge,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-PROPFIND-001: explicit PROPFIND groups found (200) and missing (404) without duplicates."""
     assert (await bridge.request("MKCALENDAR", "/cal/")).status == 201
@@ -91,7 +92,7 @@ async def test_i_propfind_001_explicit_prop_200_and_404_across_resource_kinds(
         assert (
             evaluate_raw(
                 "propfind_multistatus_and_grammar",
-                policy=ICALDAV_SERVER_POLICY,
+                policy=spec_policy,
                 operation={
                     "kind": "explicit_prop",
                     "expected_href": path,
@@ -126,6 +127,7 @@ async def test_i_propfind_001_explicit_prop_200_and_404_across_resource_kinds(
 @pytest.mark.spec_invariant("I-PROPFIND-001", "I-PROPFIND-003")
 async def test_i_propfind_001_empty_body_allprop_include_and_propname(
     bridge: CalDavWireBridge,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-PROPFIND-001: empty body == allprop, allprop+include (both orders), and propname."""
     assert (await bridge.request("MKCALENDAR", "/cal/")).status == 201
@@ -152,7 +154,7 @@ async def test_i_propfind_001_empty_body_allprop_include_and_propname(
         assert (
             evaluate_raw(
                 "propfind_multistatus_and_grammar",
-                policy=ICALDAV_SERVER_POLICY,
+                policy=spec_policy,
                 operation={
                     "kind": "allprop_and_include",
                     "expected_href": "/cal/",
@@ -192,7 +194,7 @@ async def test_i_propfind_001_empty_body_allprop_include_and_propname(
         assert (
             evaluate_raw(
                 "propfind_multistatus_and_grammar",
-                policy=ICALDAV_SERVER_POLICY,
+                policy=spec_policy,
                 operation={
                     "kind": "allprop_and_include",
                     "expected_href": "/cal/",
@@ -241,7 +243,7 @@ async def test_i_propfind_001_empty_body_allprop_include_and_propname(
         assert (
             evaluate_raw(
                 "propfind_propname_and_core_metadata",
-                policy=ICALDAV_SERVER_POLICY,
+                policy=spec_policy,
                 operation={
                     "kind": "propname",
                     "expected_href": target,
@@ -258,6 +260,7 @@ async def test_i_propfind_001_empty_body_allprop_include_and_propname(
 @pytest.mark.spec_invariant("I-PROPFIND-003")
 async def test_i_propfind_003_core_live_metadata_and_displayname_roundtrip(
     bridge: CalDavWireBridge,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-PROPFIND-003: DAV:resourcetype, DAV:getetag, and DAV:displayname across resource kinds."""
     assert (await bridge.request("MKCALENDAR", "/cal/")).status == 201
@@ -329,7 +332,7 @@ async def test_i_propfind_003_core_live_metadata_and_displayname_roundtrip(
         assert (
             evaluate_raw(
                 "propfind_propname_and_core_metadata",
-                policy=ICALDAV_SERVER_POLICY,
+                policy=spec_policy,
                 operation=op,
                 response=_entry_to_response(
                     resp.status, resp.header("Content-Type"), entry
@@ -342,6 +345,7 @@ async def test_i_propfind_003_core_live_metadata_and_displayname_roundtrip(
 @pytest.mark.spec_invariant("I-PROPFIND-001", "I-PROPFIND-003")
 async def test_i_propfind_001_acl_propname_omission_and_child_403_include(
     multi_user_bridge: CalDavWireBridge,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-PROPFIND-001: ACL roles on propname, allprop+include target 403, and Depth:1 child 403."""
     alice = user_headers("alice")
@@ -396,7 +400,7 @@ async def test_i_propfind_001_acl_propname_omission_and_child_403_include(
     assert (
         evaluate_raw(
             "propfind_propname_and_core_metadata",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={
                 "kind": "propname",
                 "expected_href": "/cal/",
@@ -465,7 +469,7 @@ async def test_i_propfind_001_acl_propname_omission_and_child_403_include(
     assert (
         evaluate_raw(
             "propfind_multistatus_and_grammar",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={
                 "kind": "allprop_and_include",
                 "expected_href": "/cal/",
@@ -483,7 +487,7 @@ async def test_i_propfind_001_acl_propname_omission_and_child_403_include(
     assert (
         evaluate_raw(
             "propfind_multistatus_and_grammar",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={
                 "kind": "allprop_and_include",
                 "expected_href": "/cal/ev.ics",
@@ -535,7 +539,10 @@ async def test_i_propfind_001_acl_propname_omission_and_child_403_include(
     ],
 )
 async def test_i_propfind_001_invalid_propfind_bodies_rejected_400(
-    bridge: CalDavWireBridge, body: bytes, malformed_xml: bool
+    bridge: CalDavWireBridge,
+    body: bytes,
+    malformed_xml: bool,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-PROPFIND-001: malformed XML returns 400 and invalid <DAV:propfind> grammar returns 400/422."""
     assert (await bridge.request("MKCALENDAR", "/cal/")).status == 201
@@ -545,7 +552,7 @@ async def test_i_propfind_001_invalid_propfind_bodies_rejected_400(
     assert (
         evaluate_raw(
             "propfind_multistatus_and_grammar",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={"kind": "invalid_request", "malformed_xml": malformed_xml},
             response={"status": resp.status},
         )
@@ -556,6 +563,7 @@ async def test_i_propfind_001_invalid_propfind_bodies_rejected_400(
 @pytest.mark.spec_invariant("I-PROPFIND-002")
 async def test_i_propfind_002_standard_live_metadata_header_parity_and_protection(
     bridge: CalDavWireBridge,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-PROPFIND-002: GET/HEAD parity (multibyte UTF-8), propname, collection 404s, and getcontentlength 403."""
     assert (await bridge.request("MKCALENDAR", "/cal/")).status == 201
@@ -592,7 +600,7 @@ async def test_i_propfind_002_standard_live_metadata_header_parity_and_protectio
         assert (
             evaluate_raw(
                 "standard_live_metadata",
-                policy=ICALDAV_SERVER_POLICY,
+                policy=spec_policy,
                 operation={
                     "kind": "header_parity",
                     "expected_href": "/cal/ev.ics",
@@ -618,7 +626,7 @@ async def test_i_propfind_002_standard_live_metadata_header_parity_and_protectio
     assert (
         evaluate_raw(
             "propfind_propname_and_core_metadata",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={
                 "kind": "propname",
                 "expected_href": "/cal/ev.ics",
@@ -648,7 +656,7 @@ async def test_i_propfind_002_standard_live_metadata_header_parity_and_protectio
         assert (
             evaluate_raw(
                 "standard_live_metadata",
-                policy=ICALDAV_SERVER_POLICY,
+                policy=spec_policy,
                 operation={
                     "kind": "header_parity",
                     "expected_href": coll_path,
@@ -687,7 +695,7 @@ async def test_i_propfind_002_standard_live_metadata_header_parity_and_protectio
     assert (
         evaluate_raw(
             "standard_live_metadata",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={
                 "kind": "getcontentlength_protected",
                 "sibling_props": ["{urn:example:ns}note"],
@@ -734,6 +742,7 @@ async def test_i_propfind_002_metadata_denied_for_anonymous_and_ungranted_caller
 @pytest.mark.spec_invariant("I-PROPFIND-002")
 async def test_i_propfind_002_creationdate_and_contenttype_copy_move_delete_lifecycle(
     bridge: CalDavWireBridge,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-PROPFIND-002: COPY re-initializes creationdate, MOVE preserves it, DELETE+PUT resets it."""
     assert (await bridge.request("MKCALENDAR", "/cal/")).status == 201
@@ -788,7 +797,7 @@ async def test_i_propfind_002_creationdate_and_contenttype_copy_move_delete_life
     assert (
         evaluate_raw(
             "standard_live_metadata",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={"kind": "copy_new_creationdate", "source_creationdate": src_cd},
             response={"dest_creationdate": copied_meta["{DAV:}creationdate"]},
         )
@@ -806,7 +815,7 @@ async def test_i_propfind_002_creationdate_and_contenttype_copy_move_delete_life
     assert (
         evaluate_raw(
             "standard_live_metadata",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={"kind": "move_creationdate", "source_creationdate": src_cd},
             response={"dest_creationdate": moved_meta["{DAV:}creationdate"]},
         )

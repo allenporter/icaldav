@@ -6,7 +6,7 @@ import pytest
 
 from .caldav_bridge import CalDavWireBridge, parse_multistatus_verbatim
 from .invariant_registry import evaluate_raw
-from .oracle_policy import ICALDAV_SERVER_POLICY
+from .oracle_policy import PolicyConfig
 from .wire_helpers import (
     XML_HEADERS,
     extract_dav_error_tag,
@@ -42,14 +42,16 @@ async def _propfind_resourcetype(
 
 
 @pytest.mark.spec_invariant("I-MKCOL-001")
-async def test_i_mkcol_001_create_and_already_mapped(bridge: CalDavWireBridge) -> None:
+async def test_i_mkcol_001_create_and_already_mapped(
+    bridge: CalDavWireBridge, spec_policy: PolicyConfig
+) -> None:
     """I-MKCOL-001: unmapped MKCOL returns 201 ordinary collection; duplicate returns 405."""
     resp = await bridge.request("MKCOL", "/folder/")
     resourcetype, members = await _propfind_resourcetype(bridge, "/folder/")
     assert (
         evaluate_raw(
             "mkcol_creation_and_access",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={"kind": "create", "expect_ordinary_collection": True},
             response={
                 "status": resp.status,
@@ -68,7 +70,7 @@ async def test_i_mkcol_001_create_and_already_mapped(bridge: CalDavWireBridge) -
     assert (
         evaluate_raw(
             "mkcol_creation_and_access",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={"kind": "already_mapped"},
             response={
                 "status": dup.status,
@@ -82,6 +84,7 @@ async def test_i_mkcol_001_create_and_already_mapped(bridge: CalDavWireBridge) -
 @pytest.mark.spec_invariant("I-MKCOL-002")
 async def test_i_mkcol_002_missing_ancestor_nested_and_body(
     bridge: CalDavWireBridge,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-MKCOL-002: missing ancestor -> 409, nested -> 403, non-empty body -> 415."""
     conflict = await bridge.request("MKCOL", "/missing/child/")
@@ -97,7 +100,7 @@ async def test_i_mkcol_002_missing_ancestor_nested_and_body(
     assert (
         evaluate_raw(
             "mkcol_ancestors_and_body_validation",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={"kind": "missing_ancestor"},
             response={
                 "status": conflict.status,
@@ -123,7 +126,7 @@ async def test_i_mkcol_002_missing_ancestor_nested_and_body(
     assert (
         evaluate_raw(
             "mkcol_ancestors_and_body_validation",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={"kind": "nested_collection"},
             response={
                 "status": nested.status,
@@ -144,7 +147,7 @@ async def test_i_mkcol_002_missing_ancestor_nested_and_body(
     assert (
         evaluate_raw(
             "mkcol_ancestors_and_body_validation",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={"kind": "non_empty_body"},
             response={
                 "status": with_body.status,
@@ -159,6 +162,7 @@ async def test_i_mkcol_002_missing_ancestor_nested_and_body(
 @pytest.mark.spec_invariant("I-MKCOL-001")
 async def test_i_mkcol_001_requires_bind_privilege(
     multi_user_bridge: CalDavWireBridge,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-MKCOL-001: caller lacking DAV:bind on parent receives 403 <DAV:need-privileges> with no-store."""
     denied = await multi_user_bridge.request(
@@ -170,7 +174,7 @@ async def test_i_mkcol_001_requires_bind_privilege(
     assert (
         evaluate_raw(
             "mkcol_creation_and_access",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={"kind": "denied"},
             response={
                 "status": denied.status,

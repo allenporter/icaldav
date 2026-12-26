@@ -13,7 +13,7 @@ import pytest
 
 from .caldav_bridge import CalDavWireBridge, parse_multistatus_verbatim
 from .invariant_registry import evaluate_raw
-from .oracle_policy import ICALDAV_SERVER_POLICY
+from .oracle_policy import PolicyConfig
 from .wire_helpers import (
     ICS_HEADERS,
     NS_X,
@@ -102,6 +102,7 @@ async def test_i_copymove_001_destination_error_codes(
     src_path: str,
     headers: dict[str, str],
     expected_status: int,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-COPYMOVE-001 (passing control): Destination header & missing source error codes."""
     assert (await bridge.request("MKCALENDAR", "/a/")).status == 201
@@ -124,7 +125,7 @@ async def test_i_copymove_001_destination_error_codes(
     assert (
         evaluate_raw(
             "copymove_destination_and_overwrite",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation=op,
             response={"status": res.status},
             after=after,
@@ -144,7 +145,10 @@ async def test_i_copymove_001_destination_error_codes(
     ids=["dot-segment-400", "relative-malformed-400", "cross-port-502"],
 )
 async def test_i_copymove_001_invalid_destination_and_cross_port(
-    bridge: CalDavWireBridge, dest_header: str, expected_status: int
+    bridge: CalDavWireBridge,
+    dest_header: str,
+    expected_status: int,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-COPYMOVE-001: RFC 4918 §8.3/§10.3 dot-segments/malformed -> 400, cross-port -> 502."""
     assert (await bridge.request("MKCALENDAR", "/a/")).status == 201
@@ -158,7 +162,7 @@ async def test_i_copymove_001_invalid_destination_and_cross_port(
     assert (
         evaluate_raw(
             "copymove_destination_and_overwrite",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={"expected_status": expected_status},
             response={"status": res.status},
         )
@@ -169,7 +173,9 @@ async def test_i_copymove_001_invalid_destination_and_cross_port(
 @pytest.mark.spec_invariant("I-COPYMOVE-001")
 @pytest.mark.parametrize("method", ["COPY", "MOVE"])
 async def test_i_copymove_001_overwrite_f_returns_412_and_preserves_state(
-    bridge: CalDavWireBridge, method: str
+    bridge: CalDavWireBridge,
+    method: str,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-COPYMOVE-001 (passing control): Overwrite: F on existing destination returns 412 and preserves state."""
     old_body = _make_ics("u-1", "OldDest")
@@ -195,7 +201,7 @@ async def test_i_copymove_001_overwrite_f_returns_412_and_preserves_state(
     assert (
         evaluate_raw(
             "copymove_destination_and_overwrite",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             before={"src_body": new_body, "dest_body": old_body},
             operation={
                 "expected_status": 412,
@@ -212,7 +218,9 @@ async def test_i_copymove_001_overwrite_f_returns_412_and_preserves_state(
 @pytest.mark.spec_invariant("I-COPYMOVE-001", "I-COPYMOVE-002")
 @pytest.mark.parametrize("overwrite_header", [None, "T"], ids=["omitted", "T"])
 async def test_i_copymove_002_copy_overwrite_same_uid_returns_204(
-    bridge: CalDavWireBridge, overwrite_header: str | None
+    bridge: CalDavWireBridge,
+    overwrite_header: str | None,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-COPYMOVE-001/002 (passing control): COPY Overwrite:T (or omitted) onto same-UID dest returns 204."""
     old_body = _make_ics("u-1", "OldDest")
@@ -239,7 +247,7 @@ async def test_i_copymove_002_copy_overwrite_same_uid_returns_204(
     assert (
         evaluate_raw(
             "copymove_destination_and_overwrite",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={"expected_status": 204},
             response={"status": res.status},
         )
@@ -254,7 +262,7 @@ async def test_i_copymove_002_copy_overwrite_same_uid_returns_204(
     assert (
         evaluate_raw(
             "copymove_state_props_and_sync",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             before={
                 "src_body": new_body,
                 "src_dead_props": {f"{{{NS_X}}}tag": "updated"},
@@ -287,7 +295,9 @@ async def test_i_copymove_002_copy_overwrite_same_uid_returns_204(
 @pytest.mark.spec_invariant("I-COPYMOVE-002")
 @pytest.mark.parametrize("method", ["COPY", "MOVE"])
 async def test_i_copymove_002_cross_collection_state_props_and_sync(
-    bridge: CalDavWireBridge, method: str
+    bridge: CalDavWireBridge,
+    method: str,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-COPYMOVE-002 (passing control): cross-collection COPY/MOVE state, dead props, ETag, and sync deltas."""
     src_body = _make_ics("u-1", "EventOne")
@@ -313,7 +323,7 @@ async def test_i_copymove_002_cross_collection_state_props_and_sync(
     assert (
         evaluate_raw(
             "copymove_state_props_and_sync",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             before={
                 "src_body": src_body,
                 "src_dead_props": {f"{{{NS_X}}}tag": "work"},
@@ -344,6 +354,7 @@ async def test_i_copymove_002_cross_collection_state_props_and_sync(
 @pytest.mark.spec_invariant("I-COPYMOVE-002")
 async def test_i_copymove_002_same_collection_move_rename(
     bridge: CalDavWireBridge,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-COPYMOVE-002 (passing control): same-collection MOVE rename emits tombstone + changed href."""
     src_body = _make_ics("u-rename", "RenameMe")
@@ -366,7 +377,7 @@ async def test_i_copymove_002_same_collection_move_rename(
     assert (
         evaluate_raw(
             "copymove_state_props_and_sync",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             before={
                 "src_body": src_body,
                 "src_dead_props": {f"{{{NS_X}}}tag": "moved"},
@@ -396,6 +407,7 @@ async def test_i_copymove_002_same_collection_move_rename(
 @pytest.mark.spec_invariant("I-COPYMOVE-002")
 async def test_i_copymove_002_move_overwrite_clears_stale_dest_dead_props(
     bridge: CalDavWireBridge,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-COPYMOVE-002: MOVE Overwrite:T MUST wipe stale destination dead properties (RFC 4918 §9.9.3)."""
     old_body = _make_ics("u-1", "OldDest")
@@ -428,7 +440,7 @@ async def test_i_copymove_002_move_overwrite_clears_stale_dest_dead_props(
     assert (
         evaluate_raw(
             "copymove_state_props_and_sync",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             before={
                 "src_body": new_body,
                 "src_dead_props": {},
@@ -469,7 +481,11 @@ async def test_i_copymove_002_move_overwrite_clears_stale_dest_dead_props(
     ],
 )
 async def test_i_copymove_003_no_uid_conflict_rejected(
-    bridge: CalDavWireBridge, case: str, method: str, dest_path: str
+    bridge: CalDavWireBridge,
+    case: str,
+    method: str,
+    dest_path: str,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-COPYMOVE-003: COPY/MOVE creating duplicate UID or overwriting different UID MUST fail with CALDAV:no-uid-conflict."""
     assert (await bridge.request("MKCALENDAR", "/a/")).status == 201
@@ -514,7 +530,7 @@ async def test_i_copymove_003_no_uid_conflict_rejected(
     assert (
         evaluate_raw(
             "copymove_caldav_uid_precondition",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             before={"src_members": src_before, "dest_members": dest_before},
             response={"status": res.status, "body": res.body},
             after={"src_members": src_after, "dest_members": dest_after},
@@ -705,6 +721,7 @@ async def test_i_copymove_004_collection_copy_unmapped_depths_acl_and_locks(
     multi_user_bridge: CalDavWireBridge,
     depth_header: str | None,
     effective_depth: str,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-COPYMOVE-004: COPY Depth omitted/infinity/0 ignores source lock, resets ACL, copies dead props."""
     alice = user_headers("alice")
@@ -756,7 +773,7 @@ async def test_i_copymove_004_collection_copy_unmapped_depths_acl_and_locks(
     assert (
         evaluate_raw(
             "collection_copy_semantics",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             before={
                 "src_kind": "calendar",
                 "src_members": {"1.ics": ev1},
@@ -809,6 +826,7 @@ async def test_i_copymove_004_collection_copy_unmapped_depths_acl_and_locks(
 @pytest.mark.spec_invariant("I-COPYMOVE-004")
 async def test_i_copymove_004_ordinary_collection_copy(
     multi_user_bridge: CalDavWireBridge,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-COPYMOVE-004: ordinary MKCOL COPY preserves kind and dead props without copying ACLs or locks."""
     alice = user_headers("alice")
@@ -822,7 +840,7 @@ async def test_i_copymove_004_ordinary_collection_copy(
     assert (
         evaluate_raw(
             "collection_copy_semantics",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             before={
                 "src_kind": "collection",
                 "src_members": {},
@@ -920,7 +938,9 @@ async def test_i_copymove_004_depth_zero_copy_skips_unreadable_members(
 @pytest.mark.spec_invariant("I-COPYMOVE-004")
 @pytest.mark.parametrize("depth", ["infinity", "0"])
 async def test_i_copymove_004_collection_copy_overwrite_props_sync_and_no_merge(
-    bridge: CalDavWireBridge, depth: str
+    bridge: CalDavWireBridge,
+    depth: str,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-COPYMOVE-004: COPY Overwrite:T replaces membership/props without merging and updates calendar sync."""
     src_ev = _make_ics("u-src", "Source")
@@ -957,7 +977,7 @@ async def test_i_copymove_004_collection_copy_overwrite_props_sync_and_no_merge(
     assert (
         evaluate_raw(
             "collection_copy_semantics",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             before={
                 "src_kind": "calendar",
                 "src_members": {"s.ics": src_ev},
@@ -989,6 +1009,7 @@ async def test_i_copymove_004_collection_copy_overwrite_props_sync_and_no_merge(
 @pytest.mark.spec_invariant("I-COPYMOVE-004")
 async def test_i_copymove_004_collection_copy_unreadable_member_207_rollback(
     multi_user_bridge: CalDavWireBridge,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-COPYMOVE-004: unreadable source member returns 207 <D:need-privileges> with atomic rollback."""
     alice = user_headers("alice")
@@ -1046,7 +1067,7 @@ async def test_i_copymove_004_collection_copy_unreadable_member_207_rollback(
     assert (
         evaluate_raw(
             "collection_copy_semantics",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             before={
                 "src_members": {"pub.ics": pub_ev, "secret.ics": secret_ev},
                 "dest_exists": False,
@@ -1083,6 +1104,7 @@ async def test_i_copymove_004_collection_copy_unreadable_member_207_rollback(
 @pytest.mark.spec_invariant("I-COPYMOVE-004")
 async def test_i_copymove_004_collection_copy_locked_dest_descendant_207(
     bridge: CalDavWireBridge,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-COPYMOVE-004: locked dest descendant returns 207 <D:lock-token-submitted> with atomic rollback."""
     src_ev = _make_ics("u-c-src", "Source")
@@ -1106,7 +1128,7 @@ async def test_i_copymove_004_collection_copy_locked_dest_descendant_207(
     assert (
         evaluate_raw(
             "collection_copy_semantics",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             before={
                 "src_members": {"a.ics": src_ev},
                 "dest_exists": True,
@@ -1137,6 +1159,7 @@ async def test_i_copymove_004_collection_copy_locked_dest_descendant_207(
 @pytest.mark.spec_invariant("I-COPYMOVE-005")
 async def test_i_copymove_005_collection_move_unmapped_preserves_custom_acl_and_drops_lock(
     multi_user_bridge: CalDavWireBridge,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-COPYMOVE-005: MOVE preserves non-default collection & member ACLs and dead props, drops source lock."""
     alice = user_headers("alice")
@@ -1189,7 +1212,7 @@ async def test_i_copymove_005_collection_move_unmapped_preserves_custom_acl_and_
     assert (
         evaluate_raw(
             "collection_move_semantics",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             before={
                 "src_kind": "calendar",
                 "src_members": {"same.ics": ev_same},
@@ -1230,6 +1253,7 @@ async def test_i_copymove_005_collection_move_unmapped_preserves_custom_acl_and_
 @pytest.mark.spec_invariant("I-COPYMOVE-005")
 async def test_i_copymove_005_collection_move_overwrite_acl_dest_lock_and_sync(
     multi_user_bridge: CalDavWireBridge,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-COPYMOVE-005: MOVE Overwrite:F returns 412; Overwrite:T wipes stale props/ACL, keeps Depth:infinity dest lock, emits sync deltas."""
     alice = user_headers("alice")
@@ -1332,7 +1356,7 @@ async def test_i_copymove_005_collection_move_overwrite_acl_dest_lock_and_sync(
     assert (
         evaluate_raw(
             "collection_move_semantics",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             before={
                 "src_kind": "calendar",
                 "src_members": {"same.ics": ev_same},
@@ -1385,7 +1409,9 @@ async def test_i_copymove_005_collection_move_overwrite_acl_dest_lock_and_sync(
 @pytest.mark.spec_invariant("I-COPYMOVE-005")
 @pytest.mark.parametrize("depth", ["0", "1"])
 async def test_i_copymove_005_collection_move_rejects_non_infinity_depth(
-    bridge: CalDavWireBridge, depth: str
+    bridge: CalDavWireBridge,
+    depth: str,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-COPYMOVE-005: MOVE rejects Depth: 0 and Depth: 1 leaving source intact and destination absent."""
     ev = _make_ics("u-m-depth", "Stay")
@@ -1402,7 +1428,7 @@ async def test_i_copymove_005_collection_move_rejects_non_infinity_depth(
     assert (
         evaluate_raw(
             "collection_move_semantics",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             before={"src_members": {"e.ics": ev}, "dest_members": {}},
             operation={"rejected": True, "expected_statuses": [400, 403]},
             response={
@@ -1423,6 +1449,7 @@ async def test_i_copymove_005_collection_move_rejects_non_infinity_depth(
 @pytest.mark.spec_invariant("I-COPYMOVE-005")
 async def test_i_copymove_005_collection_move_locked_source_descendant_207(
     multi_user_bridge: CalDavWireBridge,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-COPYMOVE-005: locked source descendant yields 207 (423 missing / 403 non-creator) with rollback."""
     alice = user_headers("alice")
@@ -1447,7 +1474,7 @@ async def test_i_copymove_005_collection_move_locked_source_descendant_207(
     assert (
         evaluate_raw(
             "collection_move_semantics",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             before={
                 "src_members": {"l.ics": ev},
                 "dest_exists": False,
@@ -1508,7 +1535,7 @@ async def test_i_copymove_005_collection_move_locked_source_descendant_207(
     assert (
         evaluate_raw(
             "collection_move_semantics",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             before={
                 "src_members": {"l.ics": ev},
                 "dest_exists": False,
@@ -1545,6 +1572,7 @@ async def test_i_copymove_005_collection_move_locked_source_descendant_207(
 @pytest.mark.spec_invariant("I-COPYMOVE-005")
 async def test_i_copymove_005_ordinary_move_overwrite_resets_calendar_sync_token(
     bridge: CalDavWireBridge,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-COPYMOVE-005: MOVE of an ordinary collection over a calendar invalidates prior sync tokens."""
     assert (await bridge.request("MKCALENDAR", "/dst/")).status == 201
@@ -1564,7 +1592,7 @@ async def test_i_copymove_005_ordinary_move_overwrite_resets_calendar_sync_token
     assert (
         evaluate_raw(
             "collection_move_semantics",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             before={
                 "src_kind": "collection",
                 "src_members": {},

@@ -12,7 +12,7 @@ import pytest
 
 from .caldav_bridge import CalDavWireBridge, parse_multistatus_verbatim
 from .invariant_registry import evaluate_raw
-from .oracle_policy import ICALDAV_SERVER_POLICY
+from .oracle_policy import PolicyConfig
 from .wire_helpers import (
     ICS_HEADERS,
     XML_HEADERS,
@@ -88,14 +88,16 @@ async def test_control_baseline_put_and_get(bridge: CalDavWireBridge) -> None:
 
 
 @pytest.mark.spec_invariant("I-LOCK-001")
-async def test_i_lock_001_options_advertises_class_2(bridge: CalDavWireBridge) -> None:
+async def test_i_lock_001_options_advertises_class_2(
+    bridge: CalDavWireBridge, spec_policy: PolicyConfig
+) -> None:
     """I-LOCK-001: OPTIONS advertises DAV Class 2 and LOCK/UNLOCK in Allow."""
     assert (await bridge.request("MKCALENDAR", "/cal/")).status == 201
     resp = await bridge.request("OPTIONS", "/cal/")
     allow_hdr = resp.header("Allow")
     violations = evaluate_raw(
         "lock_discovery_and_capabilities",
-        policy=ICALDAV_SERVER_POLICY,
+        policy=spec_policy,
         operation={"kind": "options"},
         response={
             "status": resp.status,
@@ -111,6 +113,7 @@ async def test_i_lock_001_options_advertises_class_2(bridge: CalDavWireBridge) -
 @pytest.mark.spec_invariant("I-LOCK-001")
 async def test_i_lock_001_supportedlock_and_empty_lockdiscovery(
     bridge: CalDavWireBridge,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-LOCK-001: PROPFIND returns valid DAV:supportedlock and empty DAV:lockdiscovery."""
     assert (await bridge.request("MKCALENDAR", "/cal/")).status == 201
@@ -130,7 +133,7 @@ async def test_i_lock_001_supportedlock_and_empty_lockdiscovery(
 
     sup_violations = evaluate_raw(
         "lock_discovery_and_capabilities",
-        policy=ICALDAV_SERVER_POLICY,
+        policy=spec_policy,
         operation={"kind": "supportedlock"},
         response={
             "status": statuses.get("{DAV:}supportedlock"),
@@ -141,7 +144,7 @@ async def test_i_lock_001_supportedlock_and_empty_lockdiscovery(
 
     ld_violations = evaluate_raw(
         "lock_discovery_and_capabilities",
-        policy=ICALDAV_SERVER_POLICY,
+        policy=spec_policy,
         operation={"kind": "lockdiscovery", "expected_lock_count": 0},
         response={
             "status": statuses.get("{DAV:}lockdiscovery"),
@@ -158,7 +161,9 @@ async def test_i_lock_001_supportedlock_and_empty_lockdiscovery(
     ids=["supportedlock", "lockdiscovery"],
 )
 async def test_i_lock_001_proppatch_lock_props_protected(
-    bridge: CalDavWireBridge, prop_xml: bytes
+    bridge: CalDavWireBridge,
+    prop_xml: bytes,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-LOCK-001: PROPPATCH on DAV:supportedlock or DAV:lockdiscovery returns 403."""
     assert (await bridge.request("MKCALENDAR", "/cal/")).status == 201
@@ -175,7 +180,7 @@ async def test_i_lock_001_proppatch_lock_props_protected(
     ps = ms.entries[0].propstats[0]
     violations = evaluate_raw(
         "lock_discovery_and_capabilities",
-        policy=ICALDAV_SERVER_POLICY,
+        policy=spec_policy,
         operation={"kind": "proppatch_protected"},
         response={
             "status": resp.status,
@@ -189,6 +194,7 @@ async def test_i_lock_001_proppatch_lock_props_protected(
 @pytest.mark.spec_invariant("I-LOCK-001", "I-LOCK-002")
 async def test_i_lock_002_lock_create_refresh_and_unlock(
     bridge: CalDavWireBridge,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-LOCK-002: Full LOCK create -> PROPFIND lockdiscovery -> refresh -> UNLOCK lifecycle."""
     assert (await bridge.request("MKCALENDAR", "/cal/")).status == 201
@@ -206,7 +212,7 @@ async def test_i_lock_002_lock_create_refresh_and_unlock(
     )
     create_violations = evaluate_raw(
         "lock_lifecycle_and_compatibility",
-        policy=ICALDAV_SERVER_POLICY,
+        policy=spec_policy,
         before={"parent_exists": True, "existing_scopes": [], "existing_tokens": []},
         operation={
             "kind": "lock_create",
@@ -236,7 +242,7 @@ async def test_i_lock_002_lock_create_refresh_and_unlock(
     assert (
         evaluate_raw(
             "lock_discovery_and_capabilities",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={
                 "kind": "lockdiscovery",
                 "expected_lock_count": 1,
@@ -259,7 +265,7 @@ async def test_i_lock_002_lock_create_refresh_and_unlock(
     assert (
         evaluate_raw(
             "lock_lifecycle_and_compatibility",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             before={"in_scope_tokens": [token_uri]},
             operation={
                 "kind": "lock_refresh",
@@ -291,7 +297,7 @@ async def test_i_lock_002_lock_create_refresh_and_unlock(
     assert (
         evaluate_raw(
             "lock_lifecycle_and_compatibility",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             before={"in_scope_tokens": [token_uri]},
             operation={
                 "kind": "unlock",
@@ -308,6 +314,7 @@ async def test_i_lock_002_lock_create_refresh_and_unlock(
 @pytest.mark.spec_invariant("I-LOCK-002")
 async def test_i_lock_002_exclusive_conflict_returns_423(
     bridge: CalDavWireBridge,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-LOCK-002: Conflicting LOCK on an exclusively locked resource returns 423 Locked."""
     assert (await bridge.request("MKCALENDAR", "/cal/")).status == 201
@@ -336,7 +343,7 @@ async def test_i_lock_002_exclusive_conflict_returns_423(
     assert (
         evaluate_raw(
             "lock_lifecycle_and_compatibility",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             before={
                 "parent_exists": True,
                 "existing_scopes": ["exclusive"],
@@ -355,6 +362,7 @@ async def test_i_lock_002_exclusive_conflict_returns_423(
 @pytest.mark.spec_invariant("I-LOCK-002")
 async def test_i_lock_002_shared_locks_grant_distinct_tokens(
     bridge: CalDavWireBridge,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-LOCK-002: Multiple shared write locks succeed with distinct globally unique tokens."""
     assert (await bridge.request("MKCALENDAR", "/cal/")).status == 201
@@ -383,7 +391,7 @@ async def test_i_lock_002_shared_locks_grant_distinct_tokens(
     assert (
         evaluate_raw(
             "lock_lifecycle_and_compatibility",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             before={
                 "parent_exists": True,
                 "existing_scopes": ["shared"],
@@ -403,6 +411,7 @@ async def test_i_lock_002_shared_locks_grant_distinct_tokens(
 @pytest.mark.spec_invariant("I-LOCK-002")
 async def test_i_lock_002_invalid_depth_and_missing_parent(
     bridge: CalDavWireBridge,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-LOCK-002: LOCK with Depth: 1 returns 400; LOCK under missing parent returns 409."""
     assert (await bridge.request("MKCALENDAR", "/cal/")).status == 201
@@ -420,7 +429,7 @@ async def test_i_lock_002_invalid_depth_and_missing_parent(
     assert (
         evaluate_raw(
             "lock_lifecycle_and_compatibility",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             before={"parent_exists": True, "existing_scopes": []},
             operation={"kind": "lock_create", "scope": "exclusive", "depth": "1"},
             response={"status": bad_depth.status},
@@ -437,7 +446,7 @@ async def test_i_lock_002_invalid_depth_and_missing_parent(
     assert (
         evaluate_raw(
             "lock_lifecycle_and_compatibility",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             before={"parent_exists": False, "existing_scopes": []},
             operation={"kind": "lock_create", "scope": "exclusive", "depth": "0"},
             response={"status": missing_parent.status},
@@ -449,6 +458,7 @@ async def test_i_lock_002_invalid_depth_and_missing_parent(
 @pytest.mark.spec_invariant("I-LOCK-002")
 async def test_i_lock_002_lock_unmapped_in_calendar_collection(
     bridge: CalDavWireBridge,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-LOCK-002: LOCK on unmapped URL inside a calendar collection follows REJECT_UNMAPPED."""
     assert (await bridge.request("MKCALENDAR", "/cal/")).status == 201
@@ -461,7 +471,7 @@ async def test_i_lock_002_lock_unmapped_in_calendar_collection(
     assert (
         evaluate_raw(
             "lock_lifecycle_and_compatibility",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             operation={"kind": "lock_unmapped", "depth": "0"},
             response={
                 "status": resp.status,
@@ -476,6 +486,7 @@ async def test_i_lock_002_lock_unmapped_in_calendar_collection(
 @pytest.mark.spec_invariant("I-LOCK-002")
 async def test_i_lock_002_refresh_invalid_token_and_unlock_errors(
     bridge: CalDavWireBridge,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-LOCK-002: Invalid refresh returns 412; missing/unknown UNLOCK returns 400/409."""
     assert (await bridge.request("MKCALENDAR", "/cal/")).status == 201
@@ -491,7 +502,7 @@ async def test_i_lock_002_refresh_invalid_token_and_unlock_errors(
     assert (
         evaluate_raw(
             "lock_lifecycle_and_compatibility",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             before={"in_scope_tokens": []},
             operation={"kind": "lock_refresh", "if_token": bogus},
             response={
@@ -506,7 +517,7 @@ async def test_i_lock_002_refresh_invalid_token_and_unlock_errors(
     assert (
         evaluate_raw(
             "lock_lifecycle_and_compatibility",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             before={"in_scope_tokens": []},
             operation={"kind": "unlock"},
             response={"status": missing_hdr.status},
@@ -520,7 +531,7 @@ async def test_i_lock_002_refresh_invalid_token_and_unlock_errors(
     assert (
         evaluate_raw(
             "lock_lifecycle_and_compatibility",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             before={"in_scope_tokens": []},
             operation={"kind": "unlock", "lock_token_header": f"<{bogus}>"},
             response={
@@ -535,6 +546,7 @@ async def test_i_lock_002_refresh_invalid_token_and_unlock_errors(
 @pytest.mark.spec_invariant("I-LOCK-002")
 async def test_i_lock_002_unlock_unauthorized_non_creator_returns_403(
     multi_user_bridge: CalDavWireBridge,
+    spec_policy: PolicyConfig,
 ) -> None:
     """I-LOCK-002: Non-creator without DAV:unlock privilege gets 403 Forbidden on UNLOCK."""
     assert (
@@ -571,7 +583,7 @@ async def test_i_lock_002_unlock_unauthorized_non_creator_returns_403(
     assert (
         evaluate_raw(
             "lock_lifecycle_and_compatibility",
-            policy=ICALDAV_SERVER_POLICY,
+            policy=spec_policy,
             before={"in_scope_tokens": [token_uri]},
             operation={
                 "kind": "unlock",
