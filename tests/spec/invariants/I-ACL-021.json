@@ -1,0 +1,150 @@
+{
+  "id": "I-ACL-021",
+  "title": "OPTIONS Method Controlled by DAV:read Privilege",
+  "scope": "RESOURCE",
+  "authority": "MUST",
+  "citations": [
+    {
+      "rfc": 3744,
+      "section": "3.1",
+      "line_start": 528,
+      "line_end": 529,
+      "quote": "Additionally, the read privilege MUST control the OPTIONS method."
+    },
+    {
+      "rfc": 3744,
+      "section": "Appendix B",
+      "line_start": 3764,
+      "line_end": 3764,
+      "quote": "| OPTIONS                         | <D:read>                        |"
+    }
+  ],
+  "statement": "OPTIONS MUST enforce DAV:read: authorized callers receive 200 with 'access-control' in the DAV header, while callers lacking DAV:read are denied with 403 <DAV:error><DAV:need-privileges> naming the target href and <DAV:read/> (or policy-defined 401/404).",
+  "rationale": "Exposing OPTIONS capabilities without checking DAV:read leaks resource metadata and violates RFC 3744 §3.1 and Appendix B.",
+  "check": "acl_options_read_enforcement",
+  "positive_examples": [
+    {
+      "name": "authorized-options-returns-200-with-access-control",
+      "operation": {
+        "kind": "options_access",
+        "expected_allowed": true,
+        "target_href": "/cal/ev.ics"
+      },
+      "response": {
+        "status": 200,
+        "dav_tokens": [
+          "1",
+          "2",
+          "access-control"
+        ]
+      }
+    },
+    {
+      "name": "denied-options-returns-403-need-privileges",
+      "operation": {
+        "kind": "options_access",
+        "expected_allowed": false,
+        "authenticated": true,
+        "required_privilege": "{DAV:}read",
+        "target_href": "/cal/ev.ics"
+      },
+      "response": {
+        "status": 403,
+        "body": "<D:error xmlns:D=\"DAV:\"><D:need-privileges><D:resource><D:href>/cal/ev.ics</D:href><D:privilege><D:read/></D:privilege></D:resource></D:need-privileges></D:error>"
+      }
+    },
+    {
+      "name": "unauthenticated-options-401-under-challenge-policy",
+      "policy_modes": {
+        "unauthenticated_denied_mode": "CHALLENGE_401"
+      },
+      "operation": {
+        "kind": "options_access",
+        "expected_allowed": false,
+        "authenticated": false,
+        "required_privilege": "{DAV:}read",
+        "target_href": "/"
+      },
+      "response": {
+        "status": 401
+      }
+    },
+    {
+      "name": "denied-options-404-under-may-return-404-policy",
+      "policy_modes": {
+        "acl_denied_existence_mode": "MAY_RETURN_404"
+      },
+      "operation": {
+        "kind": "options_access",
+        "expected_allowed": false,
+        "authenticated": true,
+        "required_privilege": "{DAV:}read",
+        "target_href": "/cal/ev.ics"
+      },
+      "response": {
+        "status": 404
+      }
+    }
+  ],
+  "negative_examples": [
+    {
+      "name": "authorized-options-missing-access-control",
+      "operation": {
+        "kind": "options_access",
+        "expected_allowed": true,
+        "target_href": "/cal/"
+      },
+      "response": {
+        "status": 200,
+        "dav_tokens": [
+          "1"
+        ]
+      }
+    },
+    {
+      "name": "denied-options-allowed-200",
+      "operation": {
+        "kind": "options_access",
+        "expected_allowed": false,
+        "authenticated": true,
+        "required_privilege": "{DAV:}read",
+        "target_href": "/cal/ev.ics"
+      },
+      "response": {
+        "status": 200,
+        "dav_tokens": [
+          "1",
+          "access-control"
+        ]
+      }
+    },
+    {
+      "name": "denied-options-wrong-href",
+      "operation": {
+        "kind": "options_access",
+        "expected_allowed": false,
+        "authenticated": true,
+        "required_privilege": "{DAV:}read",
+        "target_href": "/cal/ev.ics"
+      },
+      "response": {
+        "status": 403,
+        "body": "<D:error xmlns:D=\"DAV:\"><D:need-privileges><D:resource><D:href>/cal/ev.ics/</D:href><D:privilege><D:read/></D:privilege></D:resource></D:need-privileges></D:error>"
+      }
+    },
+    {
+      "name": "denied-options-missing-need-privileges",
+      "operation": {
+        "kind": "options_access",
+        "expected_allowed": false,
+        "authenticated": true,
+        "required_privilege": "{DAV:}read",
+        "target_href": "/"
+      },
+      "response": {
+        "status": 403,
+        "body": "Forbidden"
+      }
+    }
+  ]
+}

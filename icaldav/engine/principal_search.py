@@ -29,6 +29,7 @@ from icaldav.webdav.engine.models import (
     WebDavMultiStatus,
     WebDavResourceStatus,
 )
+from icaldav.webdav.engine.principals import principal_display_name
 from icaldav.webdav.protocol import DAV, DavPrivilege, DavProp
 from icaldav.webdav.store.types import PropertyTag
 
@@ -60,7 +61,7 @@ def _searchable_principal_value(
 ) -> str | None:
     """Return the searchable text value for `prop_tag` on `principal`, or None if absent."""
     if prop_tag == _DISPLAYNAME_TAG:
-        return principal.display_name
+        return principal_display_name(principal)
     if prop_tag in (_EMAIL_TAG, _CALENDAR_USER_ADDRESS_SET_TAG):
         return principal.email or None
     return None

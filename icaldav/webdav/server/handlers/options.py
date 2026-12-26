@@ -4,8 +4,18 @@ from __future__ import annotations
 
 from aiohttp import web
 
-from icaldav.webdav.protocol import DavCompliance, HttpHeader, HttpMethod
+from icaldav.webdav.protocol import (
+    DAV,
+    DavCompliance,
+    DavPrivilege,
+    HttpHeader,
+    HttpMethod,
+)
+from icaldav.webdav.server.access import canonical_target_href, check_privileges
 from icaldav.webdav.server.context import WebDavContext
+from icaldav.webdav.store.types import PropertyTag
+
+_READ_PRIV = PropertyTag(DAV, DavPrivilege.READ)
 
 
 def build_allow_methods(ctx: WebDavContext) -> str:
@@ -52,8 +62,8 @@ def build_dav_header(ctx: WebDavContext) -> str:
 
 
 async def handle_options(ctx: WebDavContext, request: web.Request) -> web.Response:
-    """Handle `OPTIONS` advertising enabled WebDAV compliance classes and methods."""
-    del request
+    """Handle `OPTIONS`, enforcing `DAV:read` on the routed target (`REQUEST_TARGET_KEY`)."""
+    await check_privileges(request, ctx, [(canonical_target_href(request), _READ_PRIV)])
     return web.Response(
         status=200,
         headers={

@@ -23,7 +23,6 @@ from icaldav.webdav.store.types import PropertyTag
 from icaldav.webdav.xml.codec import (
     append_href,
     assert_element_only,
-    assert_empty_element,
     parse_clark_tag,
     parse_xml,
     qname_tag,
@@ -37,6 +36,7 @@ from icaldav.webdav.xml.namespaces import (
     qname,
 )
 
+_DAV_PREFIX = f"{{{DAV}}}"
 _DAV_ACL = qname(DAV, DavProp.ACL)
 _DAV_ACE = qname(DAV, DavTag.ACE)
 _DAV_PRINCIPAL = qname(DAV, DavProp.PRINCIPAL)
@@ -58,14 +58,26 @@ _ALLOWED_CLIENT_ACE_CHILDREN = frozenset(
 )
 
 
+def _assert_empty_dav_element(elem: ET.Element, label: str) -> None:
+    """Ensure a DTD-EMPTY `DAV:` element has no character data or `DAV:` children (RFC 4918 §17)."""
+    assert_element_only(elem, label)
+    if _dav_children(elem):
+        raise ValueError(f"{label} must not contain DAV: child elements")
+
+
 def _parse_principal_property(prop_elem: ET.Element) -> PropertyTag:
     """Parse `<DAV:property><ns:prop/></DAV:property>` into a PropertyTag."""
     assert_element_only(prop_elem, "DAV:property")
     prop_children = list(prop_elem)
     if len(prop_children) != 1:
         raise ValueError("DAV:property must contain exactly one property element")
-    assert_empty_element(prop_children[0], prop_children[0].tag)
+    _assert_empty_dav_element(prop_children[0], prop_children[0].tag)
     return parse_clark_tag(prop_children[0].tag)
+
+
+def _dav_children(elem: ET.Element) -> list[ET.Element]:
+    """Return direct children in the `DAV:` namespace, ignoring foreign extensions (RFC 3744 §10)."""
+    return [c for c in elem if c.tag.startswith(_DAV_PREFIX)]
 
 
 def _parse_principal(
@@ -73,7 +85,7 @@ def _parse_principal(
 ) -> tuple[PrincipalMatchKind, str | None, PropertyTag | None]:
     """Parse `<DAV:principal>` per RFC 3744 §5.5.1 DTD."""
     assert_element_only(principal_elem, "DAV:principal")
-    children = list(principal_elem)
+    children = _dav_children(principal_elem)
     if len(children) != 1:
         raise ValueError("DAV:principal must contain exactly one child element")
     child = children[0]
@@ -82,7 +94,7 @@ def _parse_principal(
             raise ValueError("DAV:principal <DAV:href> must contain a non-empty URI")
         return PrincipalMatchKind.HREF, href, None
     if child.tag in _EMPTY_PRINCIPAL_MAP:
-        assert_empty_element(child, child.tag)
+        _assert_empty_dav_element(child, child.tag)
         return _EMPTY_PRINCIPAL_MAP[child.tag], None, None
     if child.tag == _DAV_PROPERTY:
         return PrincipalMatchKind.PROPERTY, None, _parse_principal_property(child)
@@ -92,7 +104,7 @@ def _parse_principal(
 def _parse_privileges(action_elem: ET.Element) -> tuple[PropertyTag, ...]:
     """Parse `<DAV:grant>` or `<DAV:deny>` into a non-empty tuple of PropertyTags."""
     assert_element_only(action_elem, action_elem.tag)
-    children = list(action_elem)
+    children = _dav_children(action_elem)
     if not children:
         raise ValueError(f"{action_elem.tag} must contain at least one DAV:privilege")
     privs: list[PropertyTag] = []
@@ -102,7 +114,7 @@ def _parse_privileges(action_elem: ET.Element) -> tuple[PropertyTag, ...]:
                 "Each child of DAV:grant/DAV:deny must be <DAV:privilege> with one element"
             )
         assert_element_only(child, "DAV:privilege")
-        assert_empty_element(child[0], child[0].tag)
+        _assert_empty_dav_element(child[0], child[0].tag)
         privs.append(parse_clark_tag(child[0].tag))
     return tuple(privs)
 
@@ -113,7 +125,7 @@ def _extract_ace_principal(ace_elem: ET.Element) -> tuple[ET.Element, bool]:
     principal_elem = ace_elem.find(_DAV_PRINCIPAL)
     if invert_elem is not None and principal_elem is None:
         assert_element_only(invert_elem, "DAV:invert")
-        inv_children = list(invert_elem)
+        inv_children = _dav_children(invert_elem)
         if len(inv_children) != 1 or inv_children[0].tag != _DAV_PRINCIPAL:
             raise ValueError("DAV:invert must contain exactly one DAV:principal")
         return inv_children[0], True
@@ -140,7 +152,7 @@ def _parse_ace(ace_elem: ET.Element) -> AccessControlEntry:
     if ace_elem.tag != _DAV_ACE:
         raise ValueError(f"Expected DAV:ace inside DAV:acl, got {ace_elem.tag!r}")
     assert_element_only(ace_elem, "DAV:ace")
-    tags = [c.tag for c in ace_elem]
+    tags = [c.tag for c in _dav_children(ace_elem)]
     if not set(tags).issubset(_ALLOWED_CLIENT_ACE_CHILDREN) or len(tags) != len(
         set(tags)
     ):
@@ -167,7 +179,7 @@ def parse_acl_request(xml_bytes: bytes) -> list[AccessControlEntry]:
     """
     root = parse_xml(xml_bytes, expected_root=_DAV_ACL)
     assert_element_only(root, "DAV:acl")
-    return [_parse_ace(child) for child in root]
+    return [_parse_ace(child) for child in _dav_children(root)]
 
 
 def _append_supported_privilege(parent: ET.Element, node: SupportedPrivilege) -> None:

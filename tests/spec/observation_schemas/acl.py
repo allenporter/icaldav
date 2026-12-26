@@ -1,4 +1,4 @@
-"""Strict observation payload schemas for ACL invariants (`I-ACL-001` .. `I-ACL-019`)."""
+"""Strict observation payload schemas for ACL invariants (`I-ACL-001` .. `I-ACL-024`)."""
 
 from __future__ import annotations
 
@@ -317,6 +317,72 @@ class _Acl019Resp(TypedDict, total=False):
     status: int
 
 
+@with_config(STRICT_CONFIG)
+class _Acl020Op(TypedDict, total=False):
+    expected_displayname: str
+    expected_href: str
+    kind: Literal["principal_props", "search_parity"]
+
+
+@with_config(STRICT_CONFIG)
+class _Acl020Resp(TypedDict, total=False):
+    displayname: str
+    displayname_status: int | None
+    matched_hrefs: list[str]
+    resourcetype_status: int | None
+    resourcetype_xml: str
+    status: int
+
+
+@with_config(STRICT_CONFIG)
+class _Acl021Op(TypedDict, total=False):
+    authenticated: bool
+    expected_allowed: bool
+    kind: Literal["options_access"]
+    required_privilege: str
+    target_href: str
+
+
+@with_config(STRICT_CONFIG)
+class _Acl021Resp(TypedDict, total=False):
+    body: str | bytes
+    dav_tokens: list[str]
+    status: int
+
+
+@with_config(STRICT_CONFIG)
+class _Acl022Op(TypedDict, total=False):
+    authenticated: bool
+    authorized: bool
+    kind: Literal["mapped_resource", "null_resource"]
+
+
+@with_config(STRICT_CONFIG)
+class _Acl022Resp(TypedDict, total=False):
+    prop_statuses: dict[str, int]
+    returned_props: list[str]
+    status: int
+
+
+@with_config(STRICT_CONFIG)
+class _Acl023After(TypedDict, total=False):
+    acl_aces: list[AclAcePayload]
+    immutable_aces: list[_ImmutableAcePayload]
+    protected_before_mutable: bool
+
+
+@with_config(STRICT_CONFIG)
+class _Acl023Op(TypedDict, total=False):
+    kind: Literal["conflict_rejected", "non_conflicting_accepted", "preserve_protected"]
+    requested_aces: list[AclAcePayload]
+
+
+@with_config(STRICT_CONFIG)
+class _Acl024Op(TypedDict, total=False):
+    kind: Literal["foreign_extension_ignored", "unknown_dav_rejected"]
+    requested_aces: list[AclAcePayload]
+
+
 SCHEMAS: dict[str, CheckObservationSchema] = {
     "acl_privilege_tree_and_current_user_set": schema(
         operation=_Acl001Op, response=_Acl001Resp
@@ -384,4 +450,19 @@ SCHEMAS: dict[str, CheckObservationSchema] = {
         operation=_Acl018Op, response=BodyStatusPayload
     ),
     "acl_free_busy_query_access": schema(operation=_Acl019Op, response=_Acl019Resp),
+    "acl_principal_core_properties": schema(operation=_Acl020Op, response=_Acl020Resp),
+    "acl_options_read_enforcement": schema(operation=_Acl021Op, response=_Acl021Resp),
+    "acl_null_resource_exclusion": schema(operation=_Acl022Op, response=_Acl022Resp),
+    "acl_protected_ace_conflict": schema(
+        before=_Acl003State,
+        operation=_Acl023Op,
+        response=BodyStatusPayload,
+        after=_Acl023After,
+    ),
+    "acl_xml_ignore_extensions": schema(
+        before=_Acl003State,
+        operation=_Acl024Op,
+        response=BodyStatusPayload,
+        after=_Acl003State,
+    ),
 }

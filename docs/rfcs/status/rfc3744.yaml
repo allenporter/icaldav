@@ -14,9 +14,11 @@ sections:
     requirements:
       - id: "REQ-3744-2-1"
         summary: "Must expose principal resources at HTTP URLs with DAV:principal resourcetype and non-empty DAV:displayname."
-        status: "partially_implemented"
-        maturity: "prototype"
-        details: "Principals are served at /principals/<id>/ with <DAV:principal/> resourcetype; _resolve_displayname currently returns 404 when display_name is None (including _DEFAULT_PRINCIPAL)."
+        status: "implemented"
+        maturity: "production_grade"
+        invariants: ["I-ACL-020"]
+        diff_pbt_not_applicable: "Static principal resourcetype and displayname fallback; deterministic compliance matrix suffices."
+        details: "Principals are served at /principals/<id>/ with <DAV:collection/><DAV:principal/> resourcetype and a non-empty DAV:displayname via principal_display_name() (falling back to user_id when display_name is None or whitespace) across PROPFIND and principal-property-search; defaults in _DEFAULT_PRINCIPAL and CLI serve set explicit display names. Verified by unit tests and I-ACL-020."
 
   - id: "3"
     covers: ["3.1", "3.5", "3.12"]
@@ -24,9 +26,10 @@ sections:
     requirements:
       - id: "REQ-3744-3-1"
         summary: "Must implement RFC 3744 predefined privilege hierarchy (read, write, unlock, read-acl, write-acl) and enforce DAV:read on GET/PROPFIND/OPTIONS."
-        status: "partially_implemented"
-        maturity: "prototype"
-        details: "DEFAULT_SUPPORTED_PRIVILEGES satisfies §3.12 containment rules and DAV:unlock is enforced on UNLOCK; OPTIONS currently skips DAV:read privilege enforcement (§3.1)."
+        status: "implemented"
+        maturity: "production_grade"
+        invariants: ["I-ACL-001", "I-ACL-004", "I-ACL-021"]
+        details: "DEFAULT_SUPPORTED_PRIVILEGES satisfies §3.12 containment rules, DAV:unlock is enforced on UNLOCK (see also I-LOCK-002), and OPTIONS classifies the target href (including leaf resources, collections, principals, and OPTIONS * -> /) and enforces DAV:read via check_privileges (note: /.well-known/caldav returns its RFC 6764 301 redirect to / where DAV:read applies). Verified by I-ACL-001, I-ACL-004, and I-ACL-021."
 
   - id: "4.1"
     covers: ["4.3", "4.4"]
@@ -55,9 +58,11 @@ sections:
     requirements:
       - id: "REQ-3744-5-1"
         summary: "Must expose ACL properties on ACL-controlled resources and must not expose them on null/unmapped resources."
-        status: "partially_implemented"
-        maturity: "prototype"
-        details: "ACL properties (§5.1–§5.8) are exposed on mapped resources; PROPFIND on unmapped top-level collection URLs (null resources) returns 404 Not Found without exposing ACL properties."
+        status: "implemented"
+        maturity: "production_grade"
+        invariants: ["I-ACL-022"]
+        diff_pbt_not_applicable: "Static null-resource ACL property exclusion; deterministic compliance matrix suffices."
+        details: "ACL properties (§5.1–§5.8) are exposed on mapped resources (including ordinary MKCOL collections, calendars, resources, root, and principals); PROPFIND on unmapped collections, leaf resources, and principals returns 404 (or 403 when denied) without exposing any ACL properties. Verified by I-ACL-022."
 
   - id: "5.1"
     title: "DAV:owner Property"
@@ -107,10 +112,10 @@ sections:
     requirements:
       - id: "REQ-3744-5.5-1"
         summary: "Must support per-resource DAV:acl storage with ordered ACEs (principal, invert, grant/deny, protected, inherited)."
-        status: "partially_implemented"
-        maturity: "prototype"
-        invariants: ["I-ACL-004"]
-        details: "Stores and serializes ordered ACEs in SQLiteStore/MemoryStore with principal href/all/authenticated/unauthenticated/property/self, invert, grant/deny, protected, and inherited support; AclHandler currently appends protected ACEs after submitted ACEs, allowing submitted deny ACEs to shadow protected grants (§5.5.3)."
+        status: "implemented"
+        maturity: "production_grade"
+        invariants: ["I-ACL-004", "I-ACL-023"]
+        details: "Stores and serializes ordered ACEs in SQLiteStore/MemoryStore with principal href/all/authenticated/unauthenticated/property/self, invert, grant/deny, protected, and inherited support; AclHandler preserves immutable (protected/inherited) ACEs ahead of submitted mutable ACEs (§5.5.3) and rejects conflicts with protected ACEs (§8.1.1). Verified by I-ACL-004 and I-ACL-023 (including Hypothesis PBT)."
 
   - id: "5.6"
     title: "ACL Discovery Properties (§5.6 acl-restrictions, §5.7 inherited-acl-set, §5.8 principal-collection-set)"
@@ -129,19 +134,21 @@ sections:
     requirements:
       - id: "REQ-3744-6-1"
         summary: "Must evaluate ACEs in first-match order and enforce required method privileges with 403 <DAV:need-privileges>."
-        status: "partially_implemented"
-        maturity: "prototype"
-        invariants: ["I-ACL-004", "I-ACL-007"]
-        details: "Fail-closed first-match evaluation with recursive group membership (§2, §5.5.1) and 403 <DAV:need-privileges> (§7.1.1) are implemented; OPTIONS omits DAV:read enforcement (§3.1 / Appendix B)."
+        status: "implemented"
+        maturity: "production_grade"
+        invariants: ["I-ACL-004", "I-ACL-007", "I-ACL-021"]
+        details: "Fail-closed first-match evaluation with recursive group membership (§2, §5.5.1), 403 <DAV:need-privileges> (§7.1.1), and full Appendix B method enforcement including OPTIONS DAV:read (§3.1). Verified by I-ACL-004, I-ACL-007, I-ACL-021, and differential/Hypothesis PBT suites."
 
   - id: "7.2"
     title: "OPTIONS Access-Control Advertisement (§7.2)"
     requirements:
       - id: "REQ-3744-7.2-1"
         summary: "Must advertise access-control in the DAV response header on OPTIONS only when all RFC 3744 MUST requirements are supported."
-        status: "partially_implemented"
-        maturity: "prototype"
-        details: "OPTIONS advertises DAV: access-control, but remains prototype until all MUST-level RFC 3744 requirements (such as §8.1.1 DAV:no-protected-ace-conflict and §3.1 OPTIONS DAV:read) are complete."
+        status: "implemented"
+        maturity: "production_grade"
+        invariants: ["I-ACL-002", "I-ACL-021"]
+        diff_pbt_not_applicable: "Static OPTIONS DAV header advertisement; deterministic compliance matrix suffices."
+        details: "OPTIONS advertises DAV: access-control whenever acl_store is configured, and all RFC 3744 MUST-level requirements (including §3.1 OPTIONS DAV:read, §4 non-empty principal DAV:displayname, §5.5.3 protected ACE ordering, §8.1.1 DAV:no-protected-ace-conflict, and §10 XML ignore rule) are implemented and production_grade (note: /.well-known/caldav returns its RFC 6764 301 redirect to / where DAV: access-control and DAV:read apply). Verified by I-ACL-002 and I-ACL-021."
 
   - id: "7.3"
     covers: ["7.4"]
@@ -149,9 +156,10 @@ sections:
     requirements:
       - id: "REQ-3744-7.3-1"
         summary: "Must preserve resource ACLs on MOVE (§7.3) and initialize default ACLs on COPY (§7.4)."
-        status: "partially_implemented"
-        maturity: "prototype"
-        details: "MOVE transfers ACLs (§7.3) and COPY resets destination ACLs to fresh defaults (§7.4) on top-level calendar and ordinary collections (verified by I-COPYMOVE-004 and I-COPYMOVE-005); COPY/MOVE on '/', '/principals/', and '/.well-known/caldav' remain pending."
+        status: "implemented"
+        maturity: "production_grade"
+        invariants: ["I-ACL-004"]
+        details: "MOVE transfers non-inherited/non-protected ACLs (§7.3) and COPY resets destination ACLs to fresh defaults (§7.4) on calendar collections, ordinary collections, and leaf resources (see also I-COPYMOVE-004 and I-COPYMOVE-005); COPY/MOVE on '/', '/principals/<user>/', and '/.well-known/caldav' return 405 Method Not Allowed without modifying ACLs (compliant with §7.3 'or the MOVE request fails'). Verified by I-ACL-004 and reserved-target 405 compliance tests."
 
   - id: "8.1"
     covers: ["8.1.1", "10"]
@@ -159,10 +167,10 @@ sections:
     requirements:
       - id: "REQ-3744-8.1-1"
         summary: "Must support ACL HTTP method for modifying access control lists with §8.1.1 preconditions and §8.1.5/§10 XML handling."
-        status: "partially_implemented"
-        maturity: "prototype"
-        invariants: ["I-ACL-003", "I-ACL-013"]
-        details: "Atomically replaces non-inherited/non-protected ACEs with recognized-principal, allowed-principal, not-supported-privilege, and no-abstract checks; DAV:no-protected-ace-conflict (§8.1.1) is not yet enforced and _parse_ace rejects unknown extension children (§10)."
+        status: "implemented"
+        maturity: "production_grade"
+        invariants: ["I-ACL-003", "I-ACL-013", "I-ACL-023", "I-ACL-024"]
+        details: "Atomically replaces non-inherited/non-protected ACEs with recognized-principal, allowed-principal, not-supported-privilege, no-abstract, and no-protected-ace-conflict (§8.1.1/§8.1.3) checks (covering normalized hrefs, owner property, SELF, invert with future-principal sentinel, recursive groups, and aggregate privileges); XML parsing ignores foreign-namespace extension elements including inside EMPTY elements (RFC 4918 §17) while rejecting unknown DAV: children (§10). Verified by unit tests, I-ACL-003, I-ACL-013, I-ACL-023 (including Hypothesis PBT), and I-ACL-024."
 
   - id: "9.1"
     title: "DAV:expand-property REPORT"

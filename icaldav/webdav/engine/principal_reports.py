@@ -19,7 +19,10 @@ from icaldav.webdav.engine.models import (
     WebDavMultiStatus,
     WebDavResourceStatus,
 )
-from icaldav.webdav.engine.principals import resolve_caller_principal_and_groups
+from icaldav.webdav.engine.principals import (
+    principal_display_name,
+    resolve_caller_principal_and_groups,
+)
 from icaldav.webdav.engine.property_specs import (
     WebDavResourceKind,
     WebDavResourceTarget,
@@ -320,7 +323,7 @@ async def evaluate_principal_match(
 
 def _searchable_value(principal: WebDavPrincipal, tag: PropertyTag) -> str | None:
     if tag == _DISPLAYNAME_TAG:
-        return principal.display_name
+        return principal_display_name(principal)
     return None
 
 

@@ -25,7 +25,7 @@ async def test_in_memory_principal_store_default_and_empty() -> None:
         assert principal.principal_path == "/principals/user/"
         assert principal.calendar_home_path == "/"
         assert principal.email == "mailto:user@localhost"
-        assert principal.display_name is None
+        assert principal.display_name == "user"
     finally:
         await store.close()
 

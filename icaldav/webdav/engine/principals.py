@@ -5,6 +5,11 @@ from __future__ import annotations
 from icaldav.webdav.store.principals import WebDavPrincipal, WebDavPrincipalStore
 
 
+def principal_display_name(principal: WebDavPrincipal) -> str:
+    """Return a non-empty display name for `principal`, falling back to `user_id` (RFC 3744 §4)."""
+    return (principal.display_name or "").strip() or principal.user_id
+
+
 async def resolve_caller_principal_and_groups(
     principal_store: WebDavPrincipalStore | None,
     user_id: str | None,

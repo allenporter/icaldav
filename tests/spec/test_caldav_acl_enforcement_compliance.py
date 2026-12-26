@@ -726,3 +726,195 @@ async def test_i_acl_004_current_user_privilege_set_reflects_evaluated_acl(
     assert "{urn:ietf:params:xml:ns:caldav}read-free-busy" in privs
     assert "{DAV:}write" not in privs
     assert "{DAV:}write-acl" not in privs
+
+
+@pytest.mark.spec_invariant("I-ACL-021")
+@pytest.mark.parametrize(
+    ("target", "expected_href"),
+    [
+        ("/", "/"),
+        ("/cal/", "/cal/"),
+        ("/cal", "/cal/"),
+        ("/cal/a.ics", "/cal/a.ics"),
+        ("/ord/", "/ord/"),
+        ("/principals/alice/", "/principals/alice/"),
+        ("/principals/alice", "/principals/alice/"),
+        ("/missing/", "/missing/"),
+        ("/missing", "/missing/"),
+        ("/cal/missing.ics", "/cal/missing.ics"),
+    ],
+    ids=[
+        "root",
+        "calendar",
+        "calendar-no-slash",
+        "resource",
+        "ordinary-col",
+        "principal",
+        "principal-no-slash",
+        "unmapped-col",
+        "unmapped-no-slash",
+        "unmapped-resource",
+    ],
+)
+async def test_i_acl_021_options_enforces_dav_read(
+    multi_user_bridge: CalDavWireBridge,
+    target: str,
+    expected_href: str,
+    spec_policy: PolicyConfig,
+) -> None:
+    """I-ACL-021: OPTIONS enforces DAV:read across root, collections, leaf resources, principals, and unmapped URLs."""
+    assert (
+        await multi_user_bridge.request(
+            "MKCALENDAR", "/cal/", headers=_user_headers("alice")
+        )
+    ).status == 201
+    assert (
+        await multi_user_bridge.request(
+            "PUT",
+            "/cal/a.ics",
+            headers={**_user_headers("alice"), **ICS_HEADERS},
+            body=_SAMPLE_ICS,
+        )
+    ).status == 201
+    assert (
+        await multi_user_bridge.request(
+            "MKCOL", "/ord/", headers=_user_headers("alice")
+        )
+    ).status == 201
+
+    owner_resp = await multi_user_bridge.request(
+        "OPTIONS", target, headers=_user_headers("alice")
+    )
+    owner_dav = [
+        tok.strip()
+        for hdr in owner_resp.headers_all("DAV")
+        for tok in hdr.split(",")
+        if tok.strip()
+    ]
+    assert (
+        evaluate_raw(
+            "acl_options_read_enforcement",
+            policy=spec_policy,
+            operation={
+                "kind": "options_access",
+                "expected_allowed": True,
+                "target_href": expected_href,
+            },
+            response={"status": owner_resp.status, "dav_tokens": owner_dav},
+        )
+        == []
+    )
+
+    for hdrs, authenticated in ((_user_headers("bob"), True), ({}, False)):
+        denied_resp = await multi_user_bridge.request("OPTIONS", target, headers=hdrs)
+        assert (
+            evaluate_raw(
+                "acl_options_read_enforcement",
+                policy=spec_policy,
+                operation={
+                    "kind": "options_access",
+                    "expected_allowed": False,
+                    "authenticated": authenticated,
+                    "required_privilege": "{DAV:}read",
+                    "target_href": expected_href,
+                },
+                response={"status": denied_resp.status, "body": denied_resp.body},
+            )
+            == []
+        )
+
+
+@pytest.mark.spec_invariant("I-ACL-021")
+async def test_i_acl_021_options_allowed_after_read_grant(
+    multi_user_bridge: CalDavWireBridge,
+    spec_policy: PolicyConfig,
+) -> None:
+    """I-ACL-021: Granting DAV:read allows non-owner OPTIONS with access-control."""
+    grant_read = (
+        b'<D:acl xmlns:D="DAV:">'
+        b"<D:ace><D:principal><D:href>/principals/alice/</D:href></D:principal>"
+        b"<D:grant><D:privilege><D:all/></D:privilege></D:grant></D:ace>"
+        b"<D:ace><D:principal><D:href>/principals/bob/</D:href></D:principal>"
+        b"<D:grant><D:privilege><D:read/></D:privilege></D:grant></D:ace>"
+        b"</D:acl>"
+    )
+    assert (
+        await multi_user_bridge.request(
+            "MKCALENDAR", "/cal/", headers=_user_headers("alice")
+        )
+    ).status == 201
+    assert (
+        await multi_user_bridge.request(
+            "PUT",
+            "/cal/a.ics",
+            headers={**_user_headers("alice"), **ICS_HEADERS},
+            body=_SAMPLE_ICS,
+        )
+    ).status == 201
+    assert (
+        await multi_user_bridge.request(
+            "ACL",
+            "/cal/a.ics",
+            headers=_user_headers("alice", xml=True),
+            body=grant_read,
+        )
+    ).status == 200
+    resp = await multi_user_bridge.request(
+        "OPTIONS", "/cal/a.ics", headers=_user_headers("bob")
+    )
+    dav_tokens = [
+        tok.strip()
+        for hdr in resp.headers_all("DAV")
+        for tok in hdr.split(",")
+        if tok.strip()
+    ]
+    assert (
+        evaluate_raw(
+            "acl_options_read_enforcement",
+            policy=spec_policy,
+            operation={
+                "kind": "options_access",
+                "expected_allowed": True,
+                "target_href": "/cal/a.ics",
+            },
+            response={"status": resp.status, "dav_tokens": dav_tokens},
+        )
+        == []
+    )
+
+
+@pytest.mark.parametrize("method", ["COPY", "MOVE"])
+@pytest.mark.parametrize("source_path", ["/", "/principals/alice/"])
+async def test_root_and_principal_reject_copymove_without_acl_change(
+    multi_user_bridge: CalDavWireBridge,
+    method: str,
+    source_path: str,
+) -> None:
+    """RFC 3744 §7.3/§7.4: COPY/MOVE on '/' and principals fail with 405 without altering ACLs."""
+    before_aces = await _fetch_acl_aces(
+        multi_user_bridge, source_path, headers=_user_headers("alice")
+    )
+    resp = await multi_user_bridge.request(
+        method,
+        source_path,
+        headers={**_user_headers("alice"), "Destination": "/dst/"},
+    )
+    assert resp.status == 405
+    after_aces = await _fetch_acl_aces(
+        multi_user_bridge, source_path, headers=_user_headers("alice")
+    )
+    assert after_aces == before_aces
+
+
+@pytest.mark.parametrize("method", ["COPY", "MOVE"])
+async def test_well_known_rejects_copymove(
+    multi_user_bridge: CalDavWireBridge,
+    method: str,
+) -> None:
+    """RFC 3744 §7.3/§7.4: COPY/MOVE on /.well-known/caldav fail with 405."""
+    resp = await multi_user_bridge.request(
+        method,
+        "/.well-known/caldav",
+        headers={**_user_headers("alice"), "Destination": "/dst/"},
+    )
+    assert resp.status == 405

@@ -804,3 +804,216 @@ async def test_i_acl_008_client_principal_search_error_statuses(
         )
         == []
     )
+
+
+@pytest.mark.spec_invariant("I-ACL-020")
+@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize(
+    ("user_id", "raw_display_name", "expected_displayname"),
+    [
+        ("alice", "Alice Example", "Alice Example"),
+        ("dave", "  Dave  ", "Dave"),
+        ("bob", None, "bob"),
+        ("carol", "   ", "carol"),
+    ],
+    ids=["explicit", "trimmed-whitespace", "none-fallback", "whitespace-fallback"],
+)
+async def test_i_acl_020_principal_core_props_and_search_parity(
+    backend: str,
+    user_id: str,
+    raw_display_name: str | None,
+    expected_displayname: str,
+    spec_policy: PolicyConfig,
+) -> None:
+    """I-ACL-020: Principals report DAV:principal, non-empty DAV:displayname, and search parity."""
+    store: CalendarStore = (
+        MemoryStore() if backend == "memory" else SQLiteStore(":memory:")
+    )
+    principal_path = f"/principals/{user_id}/"
+    principals = InMemoryPrincipalStore(
+        principals=[
+            PrincipalInfo(
+                user_id=user_id,
+                principal_path=principal_path,
+                calendar_home_path="/",
+                email=f"mailto:{user_id}@example.com",
+                display_name=raw_display_name,
+            )
+        ]
+    )
+    app = create_app(store, principal_store=principals, default_user=user_id)
+    pf_body = (
+        b'<?xml version="1.0" encoding="utf-8"?>'
+        b'<D:propfind xmlns:D="DAV:"><D:prop><D:resourcetype/><D:displayname/></D:prop></D:propfind>'
+    )
+    search_body = (
+        '<?xml version="1.0" encoding="utf-8"?>'
+        '<D:principal-property-search xmlns:D="DAV:">'
+        "<D:property-search><D:prop><D:displayname/></D:prop>"
+        f"<D:match>{expected_displayname}</D:match></D:property-search>"
+        "<D:prop><D:displayname/></D:prop>"
+        "</D:principal-property-search>"
+    ).encode()
+    async with CalDavWireBridge(app=app) as bridge:
+        pf_resp = await bridge.request(
+            "PROPFIND",
+            principal_path,
+            headers={**XML_HEADERS, "Depth": "0"},
+            body=pf_body,
+        )
+        statuses, xml_by_tag = _extract_props_and_statuses(pf_resp.body)
+        dn_xml = xml_by_tag.get("{DAV:}displayname")
+        dn_text = ET.fromstring(dn_xml).text if dn_xml is not None else None
+        assert (
+            evaluate_raw(
+                "acl_principal_core_properties",
+                policy=spec_policy,
+                operation={
+                    "kind": "principal_props",
+                    "expected_displayname": expected_displayname,
+                },
+                response={
+                    "status": pf_resp.status,
+                    "resourcetype_status": statuses.get("{DAV:}resourcetype"),
+                    "resourcetype_xml": xml_by_tag.get("{DAV:}resourcetype", ""),
+                    "displayname_status": statuses.get("{DAV:}displayname"),
+                    "displayname": dn_text or "",
+                },
+            )
+            == []
+        )
+
+        search_resp = await bridge.request(
+            "REPORT", "/principals/", headers=XML_HEADERS, body=search_body
+        )
+        root = ET.fromstring(search_resp.body)
+        matched_hrefs = [
+            href
+            for r in root.findall("{DAV:}response")
+            if (href := r.findtext("{DAV:}href")) is not None
+        ]
+        assert (
+            evaluate_raw(
+                "acl_principal_core_properties",
+                policy=spec_policy,
+                operation={
+                    "kind": "search_parity",
+                    "expected_href": principal_path,
+                },
+                response={
+                    "status": search_resp.status,
+                    "matched_hrefs": matched_hrefs,
+                },
+            )
+            == []
+        )
+
+
+def _extract_wire_prop_tags(body: bytes) -> list[str]:
+    """Return property tags (or all DAV: element tags) actually present in a wire response."""
+    try:
+        root = ET.fromstring(body)
+    except ET.ParseError:
+        return []
+    if root.tag == "{DAV:}multistatus":
+        statuses, _ = _extract_props_and_statuses(body)
+        return sorted(statuses.keys())
+    return sorted({el.tag for el in root.iter() if el.tag.startswith("{DAV:}")})
+
+
+@pytest.mark.spec_invariant("I-ACL-022")
+@pytest.mark.parametrize(
+    "missing_target",
+    ["/missing/", "/cal/missing.ics", "/principals/nobody/"],
+    ids=["collection", "resource", "principal"],
+)
+async def test_i_acl_022_null_resources_exclude_acl_properties(
+    multi_user_bridge: CalDavWireBridge,
+    missing_target: str,
+    spec_policy: PolicyConfig,
+) -> None:
+    """I-ACL-022: Unmapped resources return 404 (owner) or 403 (bob/anon) without ACL properties."""
+    assert (
+        await multi_user_bridge.request(
+            "MKCALENDAR", "/cal/", headers=user_headers("alice")
+        )
+    ).status == 201
+
+    owner_resp = await multi_user_bridge.request(
+        "PROPFIND",
+        missing_target,
+        headers={**XML_HEADERS, "Depth": "0", **user_headers("alice")},
+        body=_EXPLICIT_ACL_PROPFIND,
+    )
+    assert (
+        evaluate_raw(
+            "acl_null_resource_exclusion",
+            policy=spec_policy,
+            operation={"kind": "null_resource", "authorized": True},
+            response={
+                "status": owner_resp.status,
+                "returned_props": _extract_wire_prop_tags(owner_resp.body),
+            },
+        )
+        == []
+    )
+    for tag in (
+        b"owner",
+        b"group",
+        b"supported-privilege-set",
+        b"current-user-privilege-set",
+        b"acl",
+        b"acl-restrictions",
+        b"inherited-acl-set",
+        b"principal-collection-set",
+    ):
+        assert tag not in owner_resp.body
+
+    for hdrs, authenticated in ((user_headers("bob"), True), ({}, False)):
+        denied_resp = await multi_user_bridge.request(
+            "PROPFIND",
+            missing_target,
+            headers={**XML_HEADERS, "Depth": "0", **hdrs},
+            body=_EXPLICIT_ACL_PROPFIND,
+        )
+        assert (
+            evaluate_raw(
+                "acl_null_resource_exclusion",
+                policy=spec_policy,
+                operation={
+                    "kind": "null_resource",
+                    "authorized": False,
+                    "authenticated": authenticated,
+                },
+                response={
+                    "status": denied_resp.status,
+                    "returned_props": _extract_wire_prop_tags(denied_resp.body),
+                },
+            )
+            == []
+        )
+
+
+@pytest.mark.spec_invariant("I-ACL-022")
+async def test_i_acl_022_mapped_ordinary_collection_exposes_acl_properties(
+    bridge: CalDavWireBridge,
+    spec_policy: PolicyConfig,
+) -> None:
+    """I-ACL-022 (control): Mapped ordinary MKCOL collection exposes all Section 5 ACL properties."""
+    assert (await bridge.request("MKCOL", "/ord/")).status == 201
+    resp = await bridge.request(
+        "PROPFIND",
+        "/ord/",
+        headers={**XML_HEADERS, "Depth": "0"},
+        body=_EXPLICIT_ACL_PROPFIND,
+    )
+    statuses, _ = _extract_props_and_statuses(resp.body)
+    assert (
+        evaluate_raw(
+            "acl_null_resource_exclusion",
+            policy=spec_policy,
+            operation={"kind": "mapped_resource"},
+            response={"status": resp.status, "prop_statuses": statuses},
+        )
+        == []
+    )

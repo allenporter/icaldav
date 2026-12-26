@@ -28,6 +28,7 @@ from icaldav.webdav.engine.models import (
     PropfindRequest,
     SpecialPropertyValue,
 )
+from icaldav.webdav.engine.principals import principal_display_name
 from icaldav.webdav.engine.prop_eval import (
     evaluate_resource_properties as evaluate_resource_properties,
 )
@@ -129,7 +130,11 @@ def _resolve_displayname(ctx: WebDavResourceTarget) -> str | None:
     if ctx.kind == WebDavResourceKind.ROOT:
         return "root"
     if ctx.kind == WebDavResourceKind.PRINCIPAL:
-        return ctx.target_principal.display_name if ctx.target_principal else None
+        return (
+            principal_display_name(ctx.target_principal)
+            if ctx.target_principal is not None
+            else None
+        )
     if ctx.kind == WebDavResourceKind.COLLECTION and ctx.displayname:
         return ctx.displayname
     return None

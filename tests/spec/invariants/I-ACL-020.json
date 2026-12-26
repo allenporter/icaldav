@@ -1,0 +1,172 @@
+{
+  "id": "I-ACL-020",
+  "title": "Principal Core Properties (DAV:principal and Non-Empty DAV:displayname)",
+  "scope": "RESOURCE",
+  "authority": "MUST",
+  "citations": [
+    {
+      "rfc": 3744,
+      "section": "2",
+      "line_start": 423,
+      "line_end": 426,
+      "quote": "servers implementing this specification MUST expose principal resources at an http(s) URL, which is a privileged scheme that points to resources that have additional properties, as described in Section 4."
+    },
+    {
+      "rfc": 3744,
+      "section": "4",
+      "line_start": 713,
+      "line_end": 718,
+      "quote": "Principals are manifested to clients as a WebDAV resource, identified by a URL.  A principal MUST have a non-empty DAV:displayname property (defined in Section 13.2 of [RFC2518]), and a DAV:resourcetype property (defined in Section 13.9 of [RFC2518]).  Additionally, a principal MUST report the DAV:principal XML element in the value of the DAV:resourcetype property."
+    }
+  ],
+  "statement": "Principal resources MUST report <DAV:principal/> in DAV:resourcetype and a non-empty DAV:displayname property, and principal-property-search on DAV:displayname MUST match the advertised value.",
+  "rationale": "Clients rely on DAV:principal and non-empty DAV:displayname to identify and search principals consistently.",
+  "check": "acl_principal_core_properties",
+  "positive_examples": [
+    {
+      "name": "principal-with-explicit-displayname",
+      "operation": {
+        "kind": "principal_props",
+        "expected_displayname": "Alice"
+      },
+      "response": {
+        "status": 207,
+        "resourcetype_status": 200,
+        "resourcetype_xml": "<D:resourcetype xmlns:D=\"DAV:\"><D:collection/><D:principal/></D:resourcetype>",
+        "displayname_status": 200,
+        "displayname": "Alice"
+      }
+    },
+    {
+      "name": "principal-with-fallback-displayname",
+      "operation": {
+        "kind": "principal_props"
+      },
+      "response": {
+        "status": 207,
+        "resourcetype_status": 200,
+        "resourcetype_xml": "<D:resourcetype xmlns:D=\"DAV:\"><D:principal/></D:resourcetype>",
+        "displayname_status": 200,
+        "displayname": "bob"
+      }
+    },
+    {
+      "name": "search-parity-matches-principal",
+      "operation": {
+        "kind": "search_parity",
+        "expected_href": "/principals/charlie/"
+      },
+      "response": {
+        "status": 207,
+        "matched_hrefs": [
+          "/principals/charlie/"
+        ]
+      }
+    }
+  ],
+  "negative_examples": [
+    {
+      "name": "missing-dav-principal-resourcetype",
+      "operation": {
+        "kind": "principal_props"
+      },
+      "response": {
+        "status": 207,
+        "resourcetype_status": 200,
+        "resourcetype_xml": "<D:resourcetype xmlns:D=\"DAV:\"><D:collection/></D:resourcetype>",
+        "displayname_status": 200,
+        "displayname": "Alice"
+      }
+    },
+    {
+      "name": "displayname-404-missing",
+      "operation": {
+        "kind": "principal_props"
+      },
+      "response": {
+        "status": 207,
+        "resourcetype_status": 200,
+        "resourcetype_xml": "<D:resourcetype xmlns:D=\"DAV:\"><D:principal/></D:resourcetype>",
+        "displayname_status": 404,
+        "displayname": ""
+      }
+    },
+    {
+      "name": "displayname-blank-whitespace",
+      "operation": {
+        "kind": "principal_props"
+      },
+      "response": {
+        "status": 207,
+        "resourcetype_status": 200,
+        "resourcetype_xml": "<D:resourcetype xmlns:D=\"DAV:\"><D:principal/></D:resourcetype>",
+        "displayname_status": 200,
+        "displayname": "   "
+      }
+    },
+    {
+      "name": "displayname-mismatch-expected",
+      "operation": {
+        "kind": "principal_props",
+        "expected_displayname": "Alice"
+      },
+      "response": {
+        "status": 207,
+        "resourcetype_status": 200,
+        "resourcetype_xml": "<D:resourcetype xmlns:D=\"DAV:\"><D:principal/></D:resourcetype>",
+        "displayname_status": 200,
+        "displayname": "Other"
+      }
+    },
+    {
+      "name": "search-parity-missing-principal",
+      "operation": {
+        "kind": "search_parity",
+        "expected_href": "/principals/charlie/"
+      },
+      "response": {
+        "status": 207,
+        "matched_hrefs": []
+      }
+    },
+    {
+      "name": "principal-props-non-207",
+      "operation": {
+        "kind": "principal_props"
+      },
+      "response": {
+        "status": 200,
+        "resourcetype_status": 200,
+        "resourcetype_xml": "<D:resourcetype xmlns:D=\"DAV:\"><D:principal/></D:resourcetype>",
+        "displayname_status": 200,
+        "displayname": "Alice"
+      }
+    },
+    {
+      "name": "principal-props-resourcetype-404",
+      "operation": {
+        "kind": "principal_props"
+      },
+      "response": {
+        "status": 207,
+        "resourcetype_status": 404,
+        "resourcetype_xml": "",
+        "displayname_status": 200,
+        "displayname": "Alice"
+      }
+    },
+    {
+      "name": "search-parity-non-207",
+      "operation": {
+        "kind": "search_parity",
+        "expected_href": "/principals/charlie/"
+      },
+      "response": {
+        "status": 500,
+        "matched_hrefs": [
+          "/principals/charlie/"
+        ]
+      }
+    }
+  ]
+}
