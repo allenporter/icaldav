@@ -1376,3 +1376,55 @@ async def test_cli_auth_oauth_tty_eof_returns_one(
         )
     assert code == 1
     assert "ICALDAV_CLIENT_SECRET" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("auth_flags", "expected_flag", "expected_env"),
+    [
+        (["-u", "alice", "-p", "pw"], "--password", "ICALDAV_PASSWORD"),
+        (["--token", "tok"], "--token", "ICALDAV_TOKEN"),
+    ],
+)
+async def test_cli_client_warns_on_argv_secrets(
+    capsys: pytest.CaptureFixture[str],
+    auth_flags: list[str],
+    expected_flag: str,
+    expected_env: str,
+) -> None:
+    """client subcommands warn on stderr when --password or --token is passed via argv."""
+    fake_client = AsyncMock()
+    fake_client.propfind.return_value = []
+    cm = MagicMock()
+    cm.__aenter__ = AsyncMock(return_value=fake_client)
+    cm.__aexit__ = AsyncMock(return_value=None)
+    with patch("icaldav.cli.client.CalDavClient", return_value=cm):
+        code = await main_async(
+            ["client", "propfind", "https://caldav.example.com/", *auth_flags]
+        )
+    assert code == 0
+    err = capsys.readouterr().err
+    assert expected_flag in err
+    assert expected_env in err
+
+
+async def test_cli_client_env_secrets_do_not_warn(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """client subcommands emit no stderr warning when credentials come from env vars."""
+    fake_client = AsyncMock()
+    fake_client.propfind.return_value = []
+    cm = MagicMock()
+    cm.__aenter__ = AsyncMock(return_value=fake_client)
+    cm.__aexit__ = AsyncMock(return_value=None)
+    with (
+        patch.dict(
+            os.environ,
+            {"ICALDAV_USERNAME": "alice", "ICALDAV_PASSWORD": "env-password"},
+            clear=False,
+        ),
+        patch("icaldav.cli.client.CalDavClient", return_value=cm),
+    ):
+        os.environ.pop("ICALDAV_TOKEN", None)
+        code = await main_async(["client", "propfind", "https://caldav.example.com/"])
+    assert code == 0
+    assert capsys.readouterr().err == ""

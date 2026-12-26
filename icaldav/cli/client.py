@@ -10,7 +10,7 @@ import aiohttp
 from ical.calendar_stream import IcsCalendarStream
 from ical.exceptions import CalendarError
 
-from icaldav.cli.auth import add_auth_flags
+from icaldav.cli.auth import add_auth_flags, warn_argv_secret
 from icaldav.client.auth import (
     AuthProvider,
     AuthStore,
@@ -86,7 +86,10 @@ def _resolve_cli_auth(args: argparse.Namespace) -> AuthProvider | None:
     cli_user = args.username
     cli_pass = args.password
     cli_token = args.token
+    if cli_pass is not None:
+        warn_argv_secret("--password", "ICALDAV_PASSWORD")
     if cli_token is not None:
+        warn_argv_secret("--token", "ICALDAV_TOKEN")
         if cli_user is not None or cli_pass is not None:
             raise ValueError("Specify either --username and --password OR --token.")
         if not cli_token.strip():
