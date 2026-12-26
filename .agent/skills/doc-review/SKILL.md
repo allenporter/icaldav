@@ -34,7 +34,7 @@ Cross-check every technical claim against the live codebase instead of trusting 
 
 1. **Canonical submodule imports (`icaldav/`)**: Verify every import path in examples resolves cleanly (remember `icaldav/__init__.py` is intentionally minimal; callers import from `icaldav.client.*`, `icaldav.server.*`, `icaldav.store.*`, `icaldav.webdav.*`, `icaldav.cli`).
 2. **Dependencies & CLI (`pyproject.toml`, `icaldav/cli/`)**:
-   - Confirm runtime dependency and Python version claims match `pyproject.toml` (`aiohttp`, `aiosqlite`, `ical`, `>=3.13`).
+   - Confirm runtime dependency and Python version claims match `pyproject.toml` (`aiohttp`, `aiosqlite`, `ical`, `>=3.12`).
    - Confirm CLI commands and flags match `icaldav/cli/`.
 3. **Sync, server, store, and RFC compliance mechanics**:
    - Spot-check documented behavior against `icaldav/client/sync.py`, `icaldav/client/discovery.py`, `icaldav/server/router.py`, `icaldav/store/sqlite.py`, `icaldav/store/cache.py`, and `docs/rfcs/status/*.yaml`.

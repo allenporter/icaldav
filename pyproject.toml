@@ -10,7 +10,7 @@ license-files = ["LICENSE"]
 description = "Async Python CalDAV (RFC 4791) client, sync engine, and embeddable aiohttp server built on ical."
 readme = "README.md"
 authors = [{ name = "Allen Porter", email = "allen.porter@gmail.com" }]
-requires-python = ">=3.13"
+requires-python = ">=3.12"
 classifiers = []
 dependencies = [
   "aiohttp>=3.14.0",

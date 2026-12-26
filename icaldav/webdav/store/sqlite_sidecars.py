@@ -95,7 +95,7 @@ async def get_properties_batch_in_tx(
     """Retrieve custom dead properties for multiple canonical paths in batched queries."""
     unique = list(dict.fromkeys(path_strs))
     result: dict[str, dict[PropertyTag, str]] = {}
-    for chunk in batched(unique, SQLITE_IN_CHUNK_SIZE, strict=False):
+    for chunk in batched(unique, SQLITE_IN_CHUNK_SIZE):
         placeholders = ",".join("?" for _ in chunk)
         async with conn.execute(
             f"SELECT path, namespace, name, value FROM properties "
@@ -160,7 +160,7 @@ async def get_acls_batch_in_tx(
     """Retrieve serialized ACL JSON for multiple canonical paths in batched queries."""
     unique = list(dict.fromkeys(path_strs))
     result: dict[str, str] = {}
-    for chunk in batched(unique, SQLITE_IN_CHUNK_SIZE, strict=False):
+    for chunk in batched(unique, SQLITE_IN_CHUNK_SIZE):
         placeholders = ",".join("?" for _ in chunk)
         async with conn.execute(
             f"SELECT path, acl_json FROM acls WHERE path IN ({placeholders})",
