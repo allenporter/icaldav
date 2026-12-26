@@ -24,7 +24,7 @@ On the server side, `CalDavRouter` mounts into any `aiohttp.web.Application` wit
 
 ## Installation
 
-Install the core package (requires Python 3.13+, `aiohttp>=3.14.0`, `aiosqlite>=0.22.0`, and `ical>=14.6.0`):
+Install the core package (requires Python 3.13+, `aiohttp`, `aiosqlite`, and `ical`):
 
 ```bash
 uv add icaldav
@@ -36,7 +36,7 @@ Or with pip:
 pip install icaldav
 ```
 
-To enable optional RFC 6764 DNS SRV/TXT discovery via `icaldav.client.srv`, install the `dns` extra (adds `dnspython>=2.6.0`):
+To enable optional RFC 6764 DNS SRV/TXT discovery via `icaldav.client.srv`, install the `dns` extra (adds `dnspython`):
 
 ```bash
 uv add "icaldav[dns]"
@@ -46,7 +46,7 @@ uv add "icaldav[dns]"
 
 ### Sync a remote calendar locally
 
-`icaldav/__init__.py` is intentionally minimal. Import client, server, and store types from their subpackages (`icaldav.client`, `icaldav.client.auth`, `icaldav.server`, `icaldav.store`).
+Import client, server, and store types from their subpackages (`icaldav.client`, `icaldav.client.auth`, `icaldav.server`, `icaldav.store`).
 
 ```python
 import asyncio
@@ -102,7 +102,7 @@ app = create_app(store, default_user="user")
 web.run_app(app, host="127.0.0.1", port=8080)
 ```
 
-To mount under a URL prefix such as `/dav`, pass `base_path="/dav"` to `create_app` and mount with `parent.add_subapp("/dav", app)`. See [Embeddable Server & CLI](guides/server.md) for authentication, `SQLitePrincipalStore`, and ACL configuration.
+See [Embeddable Server & CLI](guides/server.md) for mounting under a URL prefix (`base_path`), authentication, `SQLitePrincipalStore`, and ACL configuration.
 
 ## Companion CLI
 

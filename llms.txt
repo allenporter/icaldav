@@ -12,7 +12,7 @@
 
 ## Canonical Imports
 
-`icaldav/__init__.py` is intentionally minimal. Import from subpackages:
+Import client, server, and store types from their subpackages:
 
 - `icaldav.client`: key exports `CalDavClient`, `CalDavSyncManager`, `CalendarInfo`, `SyncResult`, plus submodules `auth`, `exceptions`, `srv`, `sync`
 - `icaldav.client.auth`: key exports `BasicAuth`, `BearerAuth`, `OAuthAuth`, `AuthStore`, `AuthProfile`, `probe_auth`, `authorize_url`, `exchange_code`, `fetch_code_from_callback`, `refresh_token`, `discover_oauth_config`, `auth_from_profile` (plus `AuthMethod`, `AuthProvider`, `AuthScheme`, `OAuthConfig`, `OAuthToken`, `DEFAULT_AUTH_PATH`, `KNOWN_OAUTH_ISSUERS`)
