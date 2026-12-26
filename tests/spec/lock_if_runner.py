@@ -18,6 +18,7 @@ from icaldav.store.memory import MemoryStore
 from icaldav.store.principal import InMemoryPrincipalStore, PrincipalInfo
 
 from .caldav_bridge import CalDavWireBridge, parse_multistatus_verbatim
+from .conftest import ANON_AUTH
 from .lock_if_oracle import (
     IfClause,
     IfCond,
@@ -99,7 +100,12 @@ def make_multi_user_app(
 
     store = MemoryStore()
     pstore = InMemoryPrincipalStore(principals=list(principals))
-    app = create_app(store, principal_store=pstore, owner_href=owner_href)
+    app = create_app(
+        store,
+        principal_store=pstore,
+        auth=ANON_AUTH,
+        owner_href=owner_href,
+    )
     app.middlewares.append(_mw)
     return app, store, pstore
 
