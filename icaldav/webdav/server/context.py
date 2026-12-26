@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Mapping
+from collections.abc import AsyncGenerator, Mapping
+from contextlib import asynccontextmanager, nullcontext
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
@@ -15,6 +16,7 @@ from icaldav.webdav.store.protocols import (
     LockStore,
     PropertyStore,
     SyncStore,
+    TransactionalStore,
     WebDavStore,
 )
 from icaldav.webdav.store.types import PropertyTag
@@ -31,10 +33,16 @@ class WebDavContext:
 
     Concurrency & sidecar failure semantics:
         - All mutating check-then-write sequences (`PUT`, `DELETE`, `MKCOL`,
-          `COPY`, `MOVE`, `PROPPATCH`, `LOCK`, `UNLOCK`, `ACL`) acquire
-          `write_lock`, preventing ancestor/descendant hierarchy races (such as
-          `DELETE /a` racing `PUT /a/b.txt`) without deadlocks, while keeping
-          `GET`, `HEAD`, `PROPFIND`, and `REPORT` reads lock-free.
+          `COPY`, `MOVE`, `PROPPATCH`, `LOCK`, `UNLOCK`, `ACL`) enter
+          `locked_transaction(write=True)`, which acquires `write_lock`
+          (preventing in-process ancestor/descendant hierarchy races such as
+          `DELETE /a` racing `PUT /a/b.txt`) and, when `store` implements
+          `TransactionalStore` with no external sidecars, opens
+          `store.transaction(write=True)` (serializing separate router
+          instances or processes sharing a database file). Root
+          `MKCOL`/`DELETE` rejections and reserved `COPY`/`MOVE` rejections do
+          not enter `write=True`, and `GET`, `HEAD`, `PROPFIND`, and `REPORT`
+          reads remain lock-free.
         - Optional sidecars (`property_store`, `lock_store`, `acl_store`,
           `sync_store`) are independent protocols from `store`, so there is no
           cross-store two-phase commit: base-store writes commit before sidecar
@@ -60,6 +68,28 @@ class WebDavContext:
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "base_path", normalize_base_path(self.base_path))
+
+    @asynccontextmanager
+    async def locked_transaction(self, *, write: bool) -> AsyncGenerator[None]:
+        """Acquire `write_lock` and, for unified transactional stores, a DB transaction.
+
+        Skips opening `store.transaction(...)` when external sidecars are wired
+        so separate sidecars sharing a database file without `base=` cannot
+        self-deadlock on SQLite's single writer lock, and uninitialized
+        `base=store` sidecars cannot hit read-only init errors or
+        `_schema_lock` inversion.
+        """
+        unified_tx = (
+            isinstance(self.store, TransactionalStore)
+            and self.external_property_store is None
+            and self.external_acl_store is None
+            and self.external_lock_store is None
+            and self.external_sync_store is None
+        )
+        async with self.write_lock:
+            tx = self.store.transaction(write=write) if unified_tx else nullcontext()
+            async with tx:
+                yield
 
     @property
     def external_property_store(self) -> PropertyStore | None:

@@ -1,6 +1,7 @@
 """Unit tests for WebDAV Level 2 LockHandler, routes, ACLs, and PROPFIND integration."""
 
 import xml.etree.ElementTree as ET
+from unittest.mock import patch
 
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
@@ -12,7 +13,7 @@ from icaldav.store.memory import MemoryStore
 from icaldav.store.principal import InMemoryPrincipalStore, PrincipalInfo
 from icaldav.store.types import CollectionKind
 from icaldav.webdav.engine.acl import AccessControlEntry, serialize_acl
-from icaldav.webdav.store.types import CollectionPath, PropertyTag
+from icaldav.webdav.store.types import CollectionPath, NewLock, PropertyTag
 from icaldav.webdav.xml.namespaces import DAV, DavPrivilege, qname
 
 from ..conftest import ANON_AUTH
@@ -1111,3 +1112,73 @@ async def test_if_header_on_nested_collection_and_resource() -> None:
                     )
                     == f"/calendars/alice/missing{suffix}"
                 )
+
+
+async def test_lock_and_unlock_hold_write_transaction() -> None:
+    """LOCK create/refresh and UNLOCK execute checks and mutations in a write transaction."""
+    store = MemoryStore()
+    await store.create_collection("/work", kind=CollectionKind.CALENDAR)
+    app = create_app(store, default_user="user")
+    async with TestClient(TestServer(app)) as client:
+        assert (
+            await client.put("/work/ev.ics", data=_ICS, headers=_ICS_HEADERS)
+        ).status == 201
+
+        events: list[tuple[str, bool]] = []
+        orig_get_lock = store.get_lock
+        orig_create_lock = store.create_lock
+        orig_refresh_lock = store.refresh_lock
+        orig_delete_lock = store.delete_lock
+
+        def _record(name: str) -> None:
+            events.append(
+                (name, store.in_transaction() and not store.in_read_only_transaction())
+            )
+
+        async def _wrap_get_lock(token: str) -> object:
+            _record("get_lock")
+            return await orig_get_lock(token)
+
+        async def _wrap_create_lock(lock: NewLock) -> object:
+            _record("create_lock")
+            return await orig_create_lock(lock)
+
+        async def _wrap_refresh_lock(
+            token: str, target: str, timeout: int | None
+        ) -> object:
+            _record("refresh_lock")
+            return await orig_refresh_lock(token, target, timeout)
+
+        async def _wrap_delete_lock(token: str, target: str) -> object:
+            _record("delete_lock")
+            return await orig_delete_lock(token, target)
+
+        with (
+            patch.object(store, "get_lock", side_effect=_wrap_get_lock),
+            patch.object(store, "create_lock", side_effect=_wrap_create_lock),
+            patch.object(store, "refresh_lock", side_effect=_wrap_refresh_lock),
+            patch.object(store, "delete_lock", side_effect=_wrap_delete_lock),
+        ):
+            lock_resp = await client.request(
+                "LOCK", "/work/ev.ics", data=_EXCLUSIVE_LOCK
+            )
+            assert lock_resp.status == 200
+            token = lock_resp.headers["Lock-Token"].strip("<>")
+
+            refresh_resp = await client.request(
+                "LOCK", "/work/ev.ics", headers={"If": f"(<{token}>)"}
+            )
+            assert refresh_resp.status == 200
+
+            unlock_resp = await client.request(
+                "UNLOCK", "/work/ev.ics", headers={"Lock-Token": f"<{token}>"}
+            )
+            assert unlock_resp.status == 204
+
+    assert events == [
+        ("create_lock", True),
+        ("get_lock", True),
+        ("refresh_lock", True),
+        ("get_lock", True),
+        ("delete_lock", True),
+    ]

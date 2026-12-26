@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import gzip
 import xml.etree.ElementTree as ET
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Sequence
@@ -12,6 +13,7 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
+from icaldav.store.sqlite import SQLiteStore
 from icaldav.webdav.engine.acl import AccessControlEntry, serialize_acl
 from icaldav.webdav.engine.models import (
     ExpandedPropertyValue,
@@ -42,7 +44,12 @@ from icaldav.webdav.store.memory_sidecars import (
     MemorySyncStore,
 )
 from icaldav.webdav.store.principals import WebDavPrincipal
-from icaldav.webdav.store.sqlite_sidecars import SQLitePropertyStore
+from icaldav.webdav.store.sqlite_sidecars import (
+    SQLiteAclStore,
+    SQLiteLockStore,
+    SQLitePropertyStore,
+)
+from icaldav.webdav.store.sqlite_sync_sidecar import SQLiteSyncStore
 from icaldav.webdav.store.types import CollectionPath, PropertyTag, ResourcePath
 from icaldav.webdav.xml.codec import parse_xml
 from icaldav.webdav.xml.lock import build_lock_request_xml, parse_lock_response_xml
@@ -1732,3 +1739,124 @@ async def test_router_base_path_standalone_and_space_encoding(aiohttp_client) ->
         space_xml.findtext(f".//{qname(DAV, 'response')}/{qname(DAV, 'href')}")
         == "/my%20dav/docs/a%20b.txt"
     )
+
+
+async def test_same_file_sqlite_sidecars_without_base_do_not_deadlock(
+    aiohttp_client, tmp_path: Path
+) -> None:
+    """Separate SQLite sidecars sharing a DB file without base= complete mutations without SQLITE_BUSY."""
+    db_path = tmp_path / "shared-sidecars.db"
+    store = SQLiteStore(db_path)
+    props = SQLitePropertyStore(db_path)
+    locks = SQLiteLockStore(db_path)
+    acls = SQLiteAclStore(db_path)
+    sync = SQLiteSyncStore(db_path)
+    alice = WebDavPrincipal(
+        user_id="alice",
+        principal_path="/principals/alice/",
+        display_name="Alice",
+    )
+    router = WebDavRouter(
+        store,
+        property_store=props,
+        lock_store=locks,
+        acl_store=acls,
+        sync_store=sync,
+        principal_store=_DictPrincipalStore([alice]),
+        default_user="alice",
+    )
+    try:
+        client: TestClient = await aiohttp_client(router.create_app())
+        tag = PropertyTag("https://example.com/ns", "color")
+        acl_xml = (
+            b'<D:acl xmlns:D="DAV:">'
+            b"<D:ace><D:principal><D:all/></D:principal>"
+            b"<D:grant><D:privilege><D:all/></D:privilege></D:grant></D:ace>"
+            b"</D:acl>"
+        )
+        assert (
+            await asyncio.wait_for(client.request("MKCOL", "/dir/"), timeout=2.0)
+        ).status == 201
+        assert (
+            await asyncio.wait_for(
+                client.put("/dir/file.txt", data=b"hello"), timeout=2.0
+            )
+        ).status == 201
+        assert (
+            await asyncio.wait_for(
+                client.request(
+                    "PROPPATCH",
+                    "/dir/file.txt",
+                    data=build_proppatch_xml(set_props={tag: "blue"}),
+                ),
+                timeout=2.0,
+            )
+        ).status == 207
+        assert (
+            await asyncio.wait_for(
+                client.request("ACL", "/dir/file.txt", data=acl_xml), timeout=2.0
+            )
+        ).status == 200
+        lock_resp = await asyncio.wait_for(
+            client.request("LOCK", "/dir/file.txt", data=build_lock_request_xml()),
+            timeout=2.0,
+        )
+        assert lock_resp.status == 200
+        token = lock_resp.headers["Lock-Token"]
+        assert (
+            await asyncio.wait_for(
+                client.request(
+                    "UNLOCK", "/dir/file.txt", headers={"Lock-Token": token}
+                ),
+                timeout=2.0,
+            )
+        ).status == 204
+        assert (
+            await asyncio.wait_for(client.delete("/dir/file.txt"), timeout=2.0)
+        ).status == 204
+    finally:
+        await sync.close()
+        await acls.close()
+        await locks.close()
+        await props.close()
+        await store.close()
+
+
+async def test_uninitialized_shared_base_sidecars_handle_get_put_and_reserved_copy(
+    aiohttp_client, tmp_path: Path
+) -> None:
+    """Uninitialized base=store sidecars work across GET, PUT, and reserved COPY without RuntimeError."""
+    db_path = tmp_path / "shared-base.db"
+    store = SQLiteStore(db_path)
+    props = SQLitePropertyStore(base=store)
+    locks = SQLiteLockStore(base=store)
+    acls = SQLiteAclStore(base=store)
+    sync = SQLiteSyncStore(base=store)
+    alice = WebDavPrincipal(
+        user_id="alice",
+        principal_path="/principals/alice/",
+        display_name="Alice",
+    )
+    router = WebDavRouter(
+        store,
+        property_store=props,
+        lock_store=locks,
+        acl_store=acls,
+        sync_store=sync,
+        principal_store=_DictPrincipalStore([alice]),
+        default_user="alice",
+    )
+    try:
+        client: TestClient = await aiohttp_client(router.create_app())
+        # Exercise lock-free GET and reserved COPY (write=False) before PUT initializes sidecars.
+        assert (await client.get("/note.txt")).status == 404
+        assert (
+            await client.request(
+                "COPY", "/src/", headers={"Destination": "/principals/alice/"}
+            )
+        ).status == 403
+        assert (await client.put("/note.txt", data=b"v1")).status == 201
+        assert (await client.get("/note.txt")).status == 200
+        assert (await client.request("MKCOL", "/src/")).status == 201
+    finally:
+        await store.close()

@@ -2,6 +2,8 @@
 
 import asyncio
 import xml.etree.ElementTree as ET
+from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 from aiohttp.base_protocol import BaseProtocol
@@ -12,6 +14,7 @@ from icaldav.server.access import USER_REQUEST_KEY
 from icaldav.server.router import CalDavRouter, create_app
 from icaldav.store.memory import MemoryStore
 from icaldav.store.principal import InMemoryPrincipalStore
+from icaldav.store.sqlite import SQLiteStore
 from icaldav.store.types import CalendarResource, CollectionKind
 from icaldav.webdav.engine.acl import serialize_acl
 from icaldav.webdav.server.http import REQUEST_TARGET_KEY, DavHttpError, RequestTarget
@@ -1506,3 +1509,158 @@ async def test_copymove_rejects_invalid_seeded_calendar_object(
     assert root.find(qname(CALDAV, expected_condition)) is not None
     assert await store.get_resource(ResourcePath.parse("/dst/bad.ics")) is None
     assert await store.get_resource(ResourcePath.parse("/src/bad.ics")) is not None
+
+
+@pytest.mark.parametrize(
+    (
+        "method",
+        "target",
+        "headers",
+        "body",
+        "write_method",
+        "expected_status",
+        "expect_all_meta",
+    ),
+    [
+        (
+            "PUT",
+            "/work/tx.ics",
+            {"Content-Type": "text/calendar"},
+            b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:tx-put\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n",
+            "write_resource",
+            204,
+            False,
+        ),
+        ("DELETE", "/work/tx.ics", {}, None, "delete_resource", 204, True),
+        (
+            "PROPPATCH",
+            "/work/tx.ics",
+            {"Content-Type": "application/xml"},
+            b'<D:propertyupdate xmlns:D="DAV:"><D:set><D:prop><D:displayname>X</D:displayname></D:prop></D:set></D:propertyupdate>',
+            "set_properties",
+            207,
+            False,
+        ),
+        (
+            "COPY",
+            "/work/tx.ics",
+            {"Destination": "/work-dst/tx-copy.ics"},
+            None,
+            "copy_resource",
+            201,
+            True,
+        ),
+        (
+            "MOVE",
+            "/work/tx.ics",
+            {"Destination": "/work-dst/tx-move.ics"},
+            None,
+            "move_resource",
+            201,
+            True,
+        ),
+    ],
+    ids=["put", "delete", "proppatch", "copy", "move"],
+)
+async def test_resource_mutations_hold_write_transaction(
+    store: MemoryStore,
+    client: ServerTestClient,
+    method: str,
+    target: str,
+    headers: dict[str, str],
+    body: bytes | None,
+    write_method: str,
+    expected_status: int,
+    expect_all_meta: bool,
+) -> None:
+    """Resource mutating handlers wrap both metadata checks and writes in a write transaction."""
+    await store.create_collection("/work", kind=CollectionKind.CALENDAR)
+    await store.create_collection("/work-dst", kind=CollectionKind.CALENDAR)
+    seed_ics = (
+        b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\n"
+        b"BEGIN:VEVENT\r\nUID:tx-put\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+    )
+    assert (
+        await client.put(
+            "/work/tx.ics",
+            data=seed_ics,
+            headers={"Content-Type": "text/calendar"},
+        )
+    ).status == 201
+
+    meta_in_write_tx: list[bool] = []
+    write_in_write_tx: list[bool] = []
+    orig_get_meta = store.get_resource_meta
+    orig_write = getattr(store, write_method)
+
+    async def _wrapped_get_meta(path: ResourcePath | str) -> object:
+        meta_in_write_tx.append(
+            store.in_transaction() and not store.in_read_only_transaction()
+        )
+        return await orig_get_meta(path)
+
+    async def _wrapped_write(*args: object, **kwargs: object) -> object:
+        write_in_write_tx.append(
+            store.in_transaction() and not store.in_read_only_transaction()
+        )
+        return await orig_write(*args, **kwargs)
+
+    with (
+        patch.object(store, "get_resource_meta", side_effect=_wrapped_get_meta),
+        patch.object(store, write_method, side_effect=_wrapped_write),
+    ):
+        resp = await client.request(method, target, headers=headers, data=body)
+
+    assert resp.status == expected_status
+    assert meta_in_write_tx
+    assert all(meta_in_write_tx) is expect_all_meta
+    assert meta_in_write_tx[-1] is True
+    assert write_in_write_tx == [True]
+
+
+async def test_cross_router_delete_if_match_vs_put_is_linearizable(
+    tmp_path: Path,
+) -> None:
+    """Two routers sharing one SQLite file serialize DELETE If-Match against PUT If-Match."""
+    db_path = tmp_path / "shared.db"
+    store_a = SQLiteStore(db_path)
+    store_b = SQLiteStore(db_path)
+    app_a = create_app(store_a, default_user="user")
+    app_b = create_app(store_b, default_user="user")
+    async with (
+        TestClient(TestServer(app_a)) as client_a,
+        TestClient(TestServer(app_b)) as client_b,
+    ):
+        assert (await client_a.request("MKCALENDAR", "/work/")).status == 201
+        for round_idx in range(5):
+            href = f"/work/cas-{round_idx}.ics"
+            ics_v1 = (
+                f"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n"
+                f"BEGIN:VEVENT\r\nUID:cross-{round_idx}\r\nSUMMARY:v1\r\n"
+                f"END:VEVENT\r\nEND:VCALENDAR\r\n"
+            ).encode()
+            ics_v2 = ics_v1.replace(b"SUMMARY:v1", b"SUMMARY:v2")
+            seed = await client_a.put(
+                href, data=ics_v1, headers={"Content-Type": "text/calendar"}
+            )
+            assert seed.status == 201
+            etag_v1 = seed.headers["ETag"]
+
+            del_resp, put_resp = await asyncio.gather(
+                client_a.delete(href, headers={"If-Match": etag_v1}),
+                client_b.put(
+                    href,
+                    data=ics_v2,
+                    headers={"If-Match": etag_v1, "Content-Type": "text/calendar"},
+                ),
+            )
+            statuses = (del_resp.status, put_resp.status)
+            expected_by_statuses = {
+                (204, 412): (404, b"Resource Not Found"),
+                (412, 204): (200, ics_v2),
+            }
+            assert statuses in expected_by_statuses
+            final_get = await client_a.get(href)
+            assert (final_get.status, await final_get.read()) == expected_by_statuses[
+                statuses
+            ]
