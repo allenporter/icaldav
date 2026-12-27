@@ -4,18 +4,17 @@ import xml.etree.ElementTree as ET
 from datetime import UTC, datetime
 
 import pytest
-from aiohttp.test_utils import TestClient, TestServer
 from ical.calendar_stream import IcsCalendarStream
 from ical.types.period import FreeBusyType
 
 from icaldav.client.client import CalDavClient
 from icaldav.protocol import CALDAV, CalDavProp
-from icaldav.server.router import create_app
 from icaldav.store.memory import MemoryStore
 from icaldav.store.types import CollectionKind
 from icaldav.webdav.protocol import DAV
 from icaldav.webdav.store.types import PropertyTag
 from icaldav.xml.report import build_free_busy_query_xml
+from tests.compliance.conftest import ComplianceClientFactory, ComplianceTestClient
 
 _EST_VTIMEZONE = (
     "BEGIN:VCALENDAR\r\n"
@@ -35,13 +34,13 @@ _EST_VTIMEZONE = (
 
 
 @pytest.fixture
-async def fb_client():
+async def fb_client(
+    store: MemoryStore,
+    make_client: ComplianceClientFactory,
+) -> tuple[ComplianceTestClient, MemoryStore]:
     """Spin up an aiohttp test server with an InMemoryStore and /work/ collection."""
-    store = MemoryStore()
     await store.create_collection("/work", kind=CollectionKind.CALENDAR)
-    app = create_app(store, default_user="user")
-    async with TestClient(TestServer(app)) as client:
-        yield client, store
+    return await make_client(), store
 
 
 async def test_free_busy_query_returns_text_calendar_with_busy_and_tentative(
