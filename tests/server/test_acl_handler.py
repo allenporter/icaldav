@@ -5,9 +5,7 @@ import xml.etree.ElementTree as ET
 from unittest.mock import patch
 
 import pytest
-from aiohttp.test_utils import TestClient, TestServer
 
-from icaldav.server.router import create_app
 from icaldav.store.memory import MemoryStore
 from icaldav.store.types import CollectionKind
 from icaldav.webdav.engine.acl import (
@@ -34,57 +32,58 @@ _XML_HEADERS = {"Content-Type": "application/xml; charset=utf-8"}
     ],
 )
 async def test_acl_handler_rejects_invalid_principal_hrefs_with_403(
+    client: ServerTestClient,
     bad_href: str,
 ) -> None:
     """Malformed, scheme-relative, or query/fragment principal hrefs fail with 403 recognized-principal."""
-    app = create_app(store=MemoryStore(), default_user="user")
-    async with TestClient(TestServer(app)) as client:
-        assert (await client.request("MKCALENDAR", "/cal/")).status == 201
-        body = (
-            b'<D:acl xmlns:D="DAV:">'
-            b"<D:ace><D:principal><D:href>"
-            + bad_href.encode("utf-8")
-            + b"</D:href></D:principal>"
-            b"<D:grant><D:privilege><D:read/></D:privilege></D:grant></D:ace>"
-            b"</D:acl>"
-        )
-        resp = await client.request("ACL", "/cal/", headers=_XML_HEADERS, data=body)
-        assert resp.status == 403
-        root = ET.fromstring(await resp.read())
-        assert root.find(qname(DAV, "recognized-principal")) is not None
+    assert (await client.request("MKCALENDAR", "/cal/")).status == 201
+    body = (
+        b'<D:acl xmlns:D="DAV:">'
+        b"<D:ace><D:principal><D:href>"
+        + bad_href.encode("utf-8")
+        + b"</D:href></D:principal>"
+        b"<D:grant><D:privilege><D:read/></D:privilege></D:grant></D:ace>"
+        b"</D:acl>"
+    )
+    resp = await client.request("ACL", "/cal/", headers=_XML_HEADERS, data=body)
+    assert resp.status == 403
+    root = ET.fromstring(await resp.read())
+    assert root.find(qname(DAV, "recognized-principal")) is not None
 
 
-async def test_acl_handler_accepts_same_origin_absolute_principal_url() -> None:
+async def test_acl_handler_accepts_same_origin_absolute_principal_url(
+    client: ServerTestClient,
+) -> None:
     """ACL accepts a same-origin absolute principal URL and rejects non-whitespace text with 400."""
-    app = create_app(store=MemoryStore(), default_user="user")
-    async with TestClient(TestServer(app)) as client:
-        assert (await client.request("MKCALENDAR", "/cal/")).status == 201
-        abs_url = str(client.make_url("/principals/user/"))
-        body = (
-            b'<D:acl xmlns:D="DAV:">\n'
-            b"  <D:ace>\n"
-            b"    <D:principal><D:href>"
-            + abs_url.encode("utf-8")
-            + b"</D:href></D:principal>\n"
-            b"    <D:grant><D:privilege><D:all/></D:privilege></D:grant>\n"
-            b"  </D:ace>\n"
-            b"</D:acl>\n"
-        )
-        resp = await client.request("ACL", "/cal/", headers=_XML_HEADERS, data=body)
-        assert resp.status == 200
+    assert (await client.request("MKCALENDAR", "/cal/")).status == 201
+    abs_url = str(client.make_url("/principals/user/"))
+    body = (
+        b'<D:acl xmlns:D="DAV:">\n'
+        b"  <D:ace>\n"
+        b"    <D:principal><D:href>"
+        + abs_url.encode("utf-8")
+        + b"</D:href></D:principal>\n"
+        b"    <D:grant><D:privilege><D:all/></D:privilege></D:grant>\n"
+        b"  </D:ace>\n"
+        b"</D:acl>\n"
+    )
+    resp = await client.request("ACL", "/cal/", headers=_XML_HEADERS, data=body)
+    assert resp.status == 200
 
-        bad = await client.request(
-            "ACL",
-            "/cal/",
-            headers=_XML_HEADERS,
-            data=b'<D:acl xmlns:D="DAV:">not-an-ace</D:acl>',
-        )
-        assert bad.status == 400
+    bad = await client.request(
+        "ACL",
+        "/cal/",
+        headers=_XML_HEADERS,
+        data=b'<D:acl xmlns:D="DAV:">not-an-ace</D:acl>',
+    )
+    assert bad.status == 400
 
 
-async def test_acl_handler_preserves_protected_and_inherited_aces() -> None:
+async def test_acl_handler_preserves_protected_and_inherited_aces(
+    store: MemoryStore,
+    client: ServerTestClient,
+) -> None:
     """ACL replaces mutable ACEs while preserving existing protected and inherited ACEs."""
-    store = MemoryStore()
     protected_ace = AccessControlEntry(
         principal_href="/principals/user/",
         grant=(PropertyTag(DAV, DavPrivilege.ALL),),
@@ -99,27 +98,26 @@ async def test_acl_handler_preserves_protected_and_inherited_aces() -> None:
         principal_kind=PrincipalMatchKind.ALL,
         deny=(PropertyTag(DAV, DavPrivilege.WRITE),),
     )
-    app = create_app(store=store, default_user="user")
-    async with TestClient(TestServer(app)) as client:
-        assert (await client.request("MKCALENDAR", "/cal/")).status == 201
-        await store.set_acl(
-            "/cal/", serialize_acl([mutable_ace, protected_ace, inherited_ace])
-        )
-        resp = await client.request(
-            "ACL",
-            "/cal/",
-            headers=_XML_HEADERS,
-            data=b'<D:acl xmlns:D="DAV:"/>',
-        )
-        assert resp.status == 200
-        raw = await store.get_acl("/cal/")
-        assert raw is not None
-        assert deserialize_acl(raw) == [protected_ace, inherited_ace]
+    assert (await client.request("MKCALENDAR", "/cal/")).status == 201
+    await store.set_acl(
+        "/cal/", serialize_acl([mutable_ace, protected_ace, inherited_ace])
+    )
+    resp = await client.request(
+        "ACL",
+        "/cal/",
+        headers=_XML_HEADERS,
+        data=b'<D:acl xmlns:D="DAV:"/>',
+    )
+    assert resp.status == 200
+    raw = await store.get_acl("/cal/")
+    assert raw is not None
+    assert deserialize_acl(raw) == [protected_ace, inherited_ace]
 
 
-async def test_propfind_depth_1_returns_child_custom_acl() -> None:
+async def test_propfind_depth_1_returns_child_custom_acl(
+    client: ServerTestClient,
+) -> None:
     """PROPFIND Depth: 1 returns a child calendar resource's custom DAV:acl."""
-    app = create_app(store=MemoryStore(), default_user="user")
     ics = (
         b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n"
         b"BEGIN:VEVENT\r\nUID:depth1-acl\r\nDTSTAMP:20260101T000000Z\r\n"
@@ -135,38 +133,35 @@ async def test_propfind_depth_1_returns_child_custom_acl() -> None:
         b"</D:acl>"
     )
     propfind_body = b'<D:propfind xmlns:D="DAV:"><D:prop><D:acl/></D:prop></D:propfind>'
-    async with TestClient(TestServer(app)) as client:
-        assert (await client.request("MKCALENDAR", "/cal/")).status == 201
-        assert (
-            await client.request(
-                "PUT",
-                "/cal/ev.ics",
-                data=ics,
-                headers={"Content-Type": "text/calendar"},
-            )
-        ).status == 201
-        assert (
-            await client.request(
-                "ACL", "/cal/ev.ics", headers=_XML_HEADERS, data=child_acl
-            )
-        ).status == 200
-
-        resp = await client.request(
-            "PROPFIND",
-            "/cal/",
-            headers={**_XML_HEADERS, "Depth": "1"},
-            data=propfind_body,
+    assert (await client.request("MKCALENDAR", "/cal/")).status == 201
+    assert (
+        await client.request(
+            "PUT",
+            "/cal/ev.ics",
+            data=ics,
+            headers={"Content-Type": "text/calendar"},
         )
-        assert resp.status == 207
-        root = ET.fromstring(await resp.read())
-        by_href = {
-            (r.findtext(qname(DAV, "href")) or ""): r
-            for r in root.findall(qname(DAV, "response"))
-        }
-        child_resp = by_href["/cal/ev.ics"]
-        acl_elem = child_resp.find(f".//{qname(DAV, 'acl')}")
-        assert acl_elem is not None
-        assert acl_elem.find(f".//{qname(DAV, 'unauthenticated')}") is not None
+    ).status == 201
+    assert (
+        await client.request("ACL", "/cal/ev.ics", headers=_XML_HEADERS, data=child_acl)
+    ).status == 200
+
+    resp = await client.request(
+        "PROPFIND",
+        "/cal/",
+        headers={**_XML_HEADERS, "Depth": "1"},
+        data=propfind_body,
+    )
+    assert resp.status == 207
+    root = ET.fromstring(await resp.read())
+    by_href = {
+        (r.findtext(qname(DAV, "href")) or ""): r
+        for r in root.findall(qname(DAV, "response"))
+    }
+    child_resp = by_href["/cal/ev.ics"]
+    acl_elem = child_resp.find(f".//{qname(DAV, 'acl')}")
+    assert acl_elem is not None
+    assert acl_elem.find(f".//{qname(DAV, 'unauthenticated')}") is not None
 
 
 async def test_acl_slow_body_does_not_block_same_collection(
@@ -289,94 +284,93 @@ async def test_acl_canonicalizes_collection_and_principal_hrefs(
     ],
 )
 async def test_acl_handler_rejects_bad_href_mixed_with_valid_same_principal(
+    client: ServerTestClient,
     bad_href: str,
 ) -> None:
     """A valid same-origin href in another ACE must not mask a cross-origin/query/fragment href."""
-    app = create_app(store=MemoryStore(), default_user="user")
-    async with TestClient(TestServer(app)) as client:
-        assert (await client.request("MKCALENDAR", "/cal/")).status == 201
-        body = (
-            b'<D:acl xmlns:D="DAV:">'
-            b"<D:ace><D:principal><D:href>/principals/user/</D:href></D:principal>"
-            b"<D:grant><D:privilege><D:all/></D:privilege></D:grant></D:ace>"
-            b"<D:ace><D:principal><D:href>"
-            + bad_href.encode("utf-8")
-            + b"</D:href></D:principal>"
-            b"<D:grant><D:privilege><D:read/></D:privilege></D:grant></D:ace>"
-            b"</D:acl>"
-        )
-        resp = await client.request("ACL", "/cal/", headers=_XML_HEADERS, data=body)
-        assert resp.status == 403
-        root = ET.fromstring(await resp.read())
-        assert root.find(qname(DAV, "recognized-principal")) is not None
+    assert (await client.request("MKCALENDAR", "/cal/")).status == 201
+    body = (
+        b'<D:acl xmlns:D="DAV:">'
+        b"<D:ace><D:principal><D:href>/principals/user/</D:href></D:principal>"
+        b"<D:grant><D:privilege><D:all/></D:privilege></D:grant></D:ace>"
+        b"<D:ace><D:principal><D:href>"
+        + bad_href.encode("utf-8")
+        + b"</D:href></D:principal>"
+        b"<D:grant><D:privilege><D:read/></D:privilege></D:grant></D:ace>"
+        b"</D:acl>"
+    )
+    resp = await client.request("ACL", "/cal/", headers=_XML_HEADERS, data=body)
+    assert resp.status == 403
+    root = ET.fromstring(await resp.read())
+    assert root.find(qname(DAV, "recognized-principal")) is not None
 
 
-async def test_acl_handler_rejects_unsupported_property_principal() -> None:
+async def test_acl_handler_rejects_unsupported_property_principal(
+    client: ServerTestClient,
+) -> None:
     """Unsupported DAV:property (including wrapped in DAV:invert) returns 403 allowed-principal."""
-    app = create_app(store=MemoryStore(), default_user="user")
     body = (
         b'<D:acl xmlns:D="DAV:">'
         b"<D:ace><D:invert><D:principal><D:property><D:group/></D:property></D:principal></D:invert>"
         b"<D:grant><D:privilege><D:read/></D:privilege></D:grant></D:ace>"
         b"</D:acl>"
     )
-    async with TestClient(TestServer(app)) as client:
-        assert (await client.request("MKCALENDAR", "/cal/")).status == 201
-        resp = await client.request("ACL", "/cal/", headers=_XML_HEADERS, data=body)
-        assert resp.status == 403
-        root = ET.fromstring(await resp.read())
-        assert root.find(qname(DAV, "allowed-principal")) is not None
+    assert (await client.request("MKCALENDAR", "/cal/")).status == 201
+    resp = await client.request("ACL", "/cal/", headers=_XML_HEADERS, data=body)
+    assert resp.status == 403
+    root = ET.fromstring(await resp.read())
+    assert root.find(qname(DAV, "allowed-principal")) is not None
 
 
-async def test_acl_handler_holds_write_transaction() -> None:
+async def test_acl_handler_holds_write_transaction(
+    store: MemoryStore,
+    client: ServerTestClient,
+) -> None:
     """AclHandler reads immutable ACEs and writes the new ACL inside a write transaction."""
-    store = MemoryStore()
-    app = create_app(store=store, default_user="user")
     body = (
         b'<D:acl xmlns:D="DAV:">'
         b"<D:ace><D:principal><D:all/></D:principal>"
         b"<D:grant><D:privilege><D:read/></D:privilege></D:grant></D:ace>"
         b"</D:acl>"
     )
-    async with TestClient(TestServer(app)) as client:
-        assert (await client.request("MKCALENDAR", "/cal/")).status == 201
-        get_in_write_tx: list[bool] = []
-        set_in_write_tx: list[bool] = []
-        orig_get_acl = store.get_acl
-        orig_set_acl = store.set_acl
+    assert (await client.request("MKCALENDAR", "/cal/")).status == 201
+    get_in_write_tx: list[bool] = []
+    set_in_write_tx: list[bool] = []
+    orig_get_acl = store.get_acl
+    orig_set_acl = store.set_acl
 
-        async def _wrapped_get_acl(
-            path: CollectionPath | ResourcePath | str,
-        ) -> str | None:
-            get_in_write_tx.append(
-                store.in_transaction() and not store.in_read_only_transaction()
-            )
-            return await orig_get_acl(path)
+    async def _wrapped_get_acl(
+        path: CollectionPath | ResourcePath | str,
+    ) -> str | None:
+        get_in_write_tx.append(
+            store.in_transaction() and not store.in_read_only_transaction()
+        )
+        return await orig_get_acl(path)
 
-        async def _wrapped_set_acl(
-            path: CollectionPath | ResourcePath | str, acl_json: str
-        ) -> None:
-            set_in_write_tx.append(
-                store.in_transaction() and not store.in_read_only_transaction()
-            )
-            await orig_set_acl(path, acl_json)
+    async def _wrapped_set_acl(
+        path: CollectionPath | ResourcePath | str, acl_json: str
+    ) -> None:
+        set_in_write_tx.append(
+            store.in_transaction() and not store.in_read_only_transaction()
+        )
+        await orig_set_acl(path, acl_json)
 
-        with (
-            patch.object(store, "get_acl", side_effect=_wrapped_get_acl),
-            patch.object(store, "set_acl", side_effect=_wrapped_set_acl),
-        ):
-            resp = await client.request("ACL", "/cal/", headers=_XML_HEADERS, data=body)
+    with (
+        patch.object(store, "get_acl", side_effect=_wrapped_get_acl),
+        patch.object(store, "set_acl", side_effect=_wrapped_set_acl),
+    ):
+        resp = await client.request("ACL", "/cal/", headers=_XML_HEADERS, data=body)
 
     assert resp.status == 200
     assert get_in_write_tx[-1] is True
     assert set_in_write_tx == [True]
 
 
-async def test_acl_handler_rejects_protected_conflict_with_absolute_url_and_allows_inherited_conflict() -> (
-    None
-):
+async def test_acl_handler_rejects_protected_conflict_with_absolute_url_and_allows_inherited_conflict(
+    store: MemoryStore,
+    client: ServerTestClient,
+) -> None:
     """Protected ACE conflicts fail with 403 no-protected-ace-conflict; inherited ACE conflicts are allowed."""
-    store = MemoryStore()
     protected_grant = AccessControlEntry(
         principal_href="/principals/user/",
         grant=(PropertyTag(DAV, DavPrivilege.WRITE),),
@@ -394,37 +388,33 @@ async def test_acl_handler_rejects_protected_conflict_with_absolute_url_and_allo
         grant=(PropertyTag(DAV, DavPrivilege.READ),),
         inherited_href="/",
     )
-    app = create_app(store=store, default_user="user")
-    async with TestClient(TestServer(app)) as client:
-        assert (await client.request("MKCALENDAR", "/cal/")).status == 201
-        await store.set_acl(
-            "/cal/", serialize_acl([protected_grant, inherited_grant, write_acl_grant])
-        )
-        abs_url = str(client.make_url("/principals/user/"))
-        conflict_body = (
-            '<D:acl xmlns:D="DAV:">'
-            f"<D:ace><D:principal><D:href>{abs_url}</D:href></D:principal>"
-            "<D:deny><D:privilege><D:write-content/></D:privilege></D:deny></D:ace>"
-            "</D:acl>"
-        ).encode()
-        resp = await client.request(
-            "ACL", "/cal/", headers=_XML_HEADERS, data=conflict_body
-        )
-        assert resp.status == 403
-        root = ET.fromstring(await resp.read())
-        assert root.find(qname(DAV, "no-protected-ace-conflict")) is not None
+    assert (await client.request("MKCALENDAR", "/cal/")).status == 201
+    await store.set_acl(
+        "/cal/", serialize_acl([protected_grant, inherited_grant, write_acl_grant])
+    )
+    abs_url = str(client.make_url("/principals/user/"))
+    conflict_body = (
+        '<D:acl xmlns:D="DAV:">'
+        f"<D:ace><D:principal><D:href>{abs_url}</D:href></D:principal>"
+        "<D:deny><D:privilege><D:write-content/></D:privilege></D:deny></D:ace>"
+        "</D:acl>"
+    ).encode()
+    resp = await client.request(
+        "ACL", "/cal/", headers=_XML_HEADERS, data=conflict_body
+    )
+    assert resp.status == 403
+    root = ET.fromstring(await resp.read())
+    assert root.find(qname(DAV, "no-protected-ace-conflict")) is not None
 
-        # Inherited ACE conflict is allowed (RFC 3744 §8.1.1) because immutable ACEs precede mutable ones.
-        inh_conflict = (
-            b'<D:acl xmlns:D="DAV:">'
-            b"<D:ace><D:principal><D:authenticated/></D:principal>"
-            b"<D:deny><D:privilege><D:read/></D:privilege></D:deny></D:ace>"
-            b"</D:acl>"
-        )
-        ok = await client.request(
-            "ACL", "/cal/", headers=_XML_HEADERS, data=inh_conflict
-        )
-        assert ok.status == 200
-        raw_after = await store.get_acl("/cal/")
-        assert raw_after is not None
-        assert deserialize_acl(raw_after)[:2] == [protected_grant, inherited_grant]
+    # Inherited ACE conflict is allowed (RFC 3744 §8.1.1) because immutable ACEs precede mutable ones.
+    inh_conflict = (
+        b'<D:acl xmlns:D="DAV:">'
+        b"<D:ace><D:principal><D:authenticated/></D:principal>"
+        b"<D:deny><D:privilege><D:read/></D:privilege></D:deny></D:ace>"
+        b"</D:acl>"
+    )
+    ok = await client.request("ACL", "/cal/", headers=_XML_HEADERS, data=inh_conflict)
+    assert ok.status == 200
+    raw_after = await store.get_acl("/cal/")
+    assert raw_after is not None
+    assert deserialize_acl(raw_after)[:2] == [protected_grant, inherited_grant]

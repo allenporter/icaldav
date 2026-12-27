@@ -39,7 +39,7 @@ from icaldav.webdav.server.http import DavHttpError
 from icaldav.webdav.server.policy import WebDavExtensions, WebDavPolicy
 from icaldav.webdav.store.types import PropertyTag
 
-from .conftest import ANON_AUTH
+from .conftest import ANON_AUTH, ClientFactory
 
 _XML_HEADERS = {"Content-Type": "application/xml; charset=utf-8"}
 _ICS_HEADERS = {"Content-Type": "text/calendar"}
@@ -657,11 +657,11 @@ async def test_authenticated_unregistered_user_is_rejected_fail_closed() -> None
         ).status == 403
 
 
-async def test_unregistered_bearer_user_rejected_with_403_and_blank_user_normalized() -> (
-    None
-):
+async def test_unregistered_bearer_user_rejected_with_403_and_blank_user_normalized(
+    store: MemoryStore,
+    make_client: ClientFactory,
+) -> None:
     """Bearer-authenticated unregistered user gets 403; blank/whitespace request['user'] normalizes to None."""
-    store = MemoryStore()
     ps = InMemoryPrincipalStore(principals=[_ALICE])
     ctx = WebDavContext(
         store=store,
@@ -717,19 +717,17 @@ async def test_unregistered_bearer_user_rejected_with_403_and_blank_user_normali
 
     # HTTP Bearer auth returning an unregistered user_id fails closed with 403 <D:need-privileges>
     auth = HttpAuthConfig(bearer_verifier=dict_bearer_verifier({"tok": "charlie"}))
-    app = create_app(store, principal_store=ps, auth=auth)
-    async with TestClient(TestServer(app)) as client:
-        resp = await client.request(
-            "PROPFIND",
-            "/",
-            headers={**_XML_HEADERS, "Authorization": "Bearer tok"},
-            data=b'<D:propfind xmlns:D="DAV:"><D:prop><D:displayname/></D:prop></D:propfind>',
-        )
-        assert resp.status == 403
-        assert (
-            ET.fromstring(await resp.read()).find(qname(DAV, "need-privileges"))
-            is not None
-        )
+    client = await make_client(principal_store=ps, auth=auth, default_user=None)
+    resp = await client.request(
+        "PROPFIND",
+        "/",
+        headers={**_XML_HEADERS, "Authorization": "Bearer tok"},
+        data=b'<D:propfind xmlns:D="DAV:"><D:prop><D:displayname/></D:prop></D:propfind>',
+    )
+    assert resp.status == 403
+    assert (
+        ET.fromstring(await resp.read()).find(qname(DAV, "need-privileges")) is not None
+    )
 
 
 @pytest.mark.parametrize(
