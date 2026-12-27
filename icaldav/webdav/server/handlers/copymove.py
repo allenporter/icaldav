@@ -7,6 +7,7 @@ from dataclasses import dataclass
 
 from aiohttp import web
 
+from icaldav.webdav.engine.principals import principal_collection_exists
 from icaldav.webdav.protocol import DAV, DavPrivilege, Depth, HttpHeader, HttpMethod
 from icaldav.webdav.server.access import (
     check_bind_on_parent,
@@ -356,12 +357,8 @@ async def _reject_reserved_collection_copymove(
         dst_coll = CollectionPath(path=f"/{'/'.join(dest_segments)}")
         mapped = (
             dest_segments == ["principals"]
-            or (
-                ctx.principal_store is not None
-                and await ctx.principal_store.get_principal_by_path(
-                    f"{dst_coll.canonical}/"
-                )
-                is not None
+            or await principal_collection_exists(
+                ctx.principal_store, f"{dst_coll.canonical}/"
             )
             or (dest_segments[0] in ctx.reserved_prefixes and len(dest_segments) >= 2)
         )

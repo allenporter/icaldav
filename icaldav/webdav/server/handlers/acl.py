@@ -18,6 +18,7 @@ from icaldav.webdav.engine.acl import (
 )
 from icaldav.webdav.engine.acl_conflicts import validate_protected_ace_conflicts
 from icaldav.webdav.engine.paths import strip_base_path_segments
+from icaldav.webdav.engine.principals import principal_collection_exists
 from icaldav.webdav.protocol import DAV, DavPrivilege, decode_wire_path_segments
 from icaldav.webdav.server.access import (
     canonical_target_href,
@@ -91,16 +92,9 @@ class AclHandler:
             return (
                 await self.ctx.store.get_resource_meta(target.resource_path) is not None
             )
-        if target_href in ("/", "/principals/"):
+        if target_href == "/":
             return True
-        if self.ctx.principal_store is not None and target_href.startswith(
-            "/principals/"
-        ):
-            return (
-                await self.ctx.principal_store.get_principal_by_path(target_href)
-                is not None
-            )
-        return False
+        return await principal_collection_exists(self.ctx.principal_store, target_href)
 
     async def _resolve_submitted_aces(
         self, request: web.Request, submitted: list[AccessControlEntry]
@@ -208,17 +202,23 @@ class AclHandler:
                 immutable = _extract_immutable_aces(await acl_store.get_acl(store_key))
                 protected = [ace for ace in immutable if ace.protected]
                 if protected:
+                    is_registered_principal = (
+                        target is not None
+                        and target.is_principal
+                        and target_href != "/principals/"
+                        and self.ctx.principal_store is not None
+                        and await self.ctx.principal_store.get_principal_by_path(
+                            target_href
+                        )
+                        is not None
+                    )
                     validate_protected_ace_conflicts(
                         normalized,
                         protected,
                         supported_privileges=self.ctx.extensions.supported_privileges,
                         owner_href=await resolve_owner_href(self.ctx),
                         resource_href=target_href,
-                        resource_is_principal=(
-                            target is not None
-                            and target.is_principal
-                            and target_href != "/principals/"
-                        ),
+                        resource_is_principal=is_registered_principal,
                         principal_groups_by_href=await self._load_principal_groups(),
                     )
             except AclPreconditionError as err:

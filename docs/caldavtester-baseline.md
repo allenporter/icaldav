@@ -58,17 +58,17 @@ The machine-readable baseline lives in [`tests/caldavtester_baseline.json`](../t
 | `CalDAV/errors.xml` | 35 | 11 | 0 | 29 | Validation error bodies, `calendar-data`, and `valid-filter` cases. |
 | `CalDAV/put.xml` | 19 | 18 | 0 | 7 | Audited: 0 RFC 4918 §9.7 bugs (13 RFC 5545 `DTSTART`/`DTEND`/`DUE` mismatch 403s, 1 `text/calendar; charset=utf-8` OWS difference, 4 relaxed parsing / `X-` `VALUE` / RFC 6868 caret encoding). |
 | `CalDAV/conditional.xml` | 1 | 2 | 0 | 0 | Expects `Last-Modified` / `304` on `PROPFIND` (Apple extension; not required by RFC 4918 §8.8/§15.7 or RFC 9110 §13.1.3). |
-| `CalDAV/current-user-principal.xml` | 1 | 2 | 0 | 1 | `/principals/` collection handling and unauthenticated discovery. |
+| `CalDAV/current-user-principal.xml` | 2 | 1 | 0 | 1 | `/principals/users/` now returns `207` for `user01`; `user02` still gets `403` (no seeded read ACL). |
 | `CalDAV/encodedURIs.xml` | 7 | 13 | 0 | 1 | Raw-space `Destination` / `Location`, cascading `MOVE`, omitted `Depth`, and home-collection `calendar-multiget` policy. |
 | `CalDAV/nonascii.xml` | 2 | 10 | 0 | 4 | Non-UTF-8 and UTF-8 fixture handling (raw bytes preserved). |
 | `CalDAV/sync-report.xml` | 6 | 25 | 0 | 32 | Pre-RFC-6578 `Depth: 1` requests and collection href expectations. |
-| `CalDAV/aclreports.xml` | 3 | 5 | 0 | 5 | `testadmin` gets `403` on `REPORT` tests 3–6; `user01` gets `404` on `PROPFIND /principals/users/`. |
+| `CalDAV/aclreports.xml` | 3 | 5 | 0 | 5 | `testadmin` gets `403` on `REPORT` tests 3–6; `supported-report-set` test 2 now returns `207` for `user01` and omits `calendar-query`/`calendar-multiget` (`OrdinaryCollectionReportMode.REJECT_UNSUPPORTED`). |
 | `CalDAV/get.xml` | 1 | 0 | 0 | 3 | Clean pass. |
 | `CalDAV/vtodos.xml` | 0 | 1 | 0 | 0 | `VTODO` fixture rejected with `403`. |
 | `CalDAV/well-known.xml` | 0 | 10 | 0 | 0 | Trailing slash `/.well-known/caldav/` returns `405`. |
 | `CalDAV/acl.xml` | 24 | 13 | 0 | 11 | Runs end-to-end (0 aborted); remaining 13 failures reflect admin-bypass, scheduling, collection props, Apple-only 405/write-content/inheritance, and top-level `DAV:read-acl` enforcement. |
 | `CalDAV/reports.xml` | 17 | 51 | 0 | 47 | Report evaluation edge cases (`calendar-query`/`free-busy-query`). |
-| **TOTAL** | **199** | **183** | **0** | **144** | **All 21 suites run end-to-end with 0 aborted suites.** |
+| **TOTAL** | **200** | **182** | **0** | **144** | **All 21 suites run end-to-end with 0 aborted suites.** |
 
 ## Failure Breakdown
 
@@ -83,7 +83,7 @@ The machine-readable baseline lives in [`tests/caldavtester_baseline.json`](../t
   - `put.xml` & `vtodos.xml`: none of the 18 `CalDAV/put.xml` failures are RFC 4918 §9.7 bugs — `Problem VEVENTs` #2–#10 (9) and `Problem VTODOs` #8/#10/#11/#12 (4) return `403` for RFC 5545 §3.8.2.2/§3.8.2.3 mismatched `DATE`/`DATE-TIME` or floating/aware `DTSTART`/`DTEND`/`DUE` combinations, `PUT with Content-Type parameters` #3 expects `text/calendar;charset=utf-8` without optional RFC 9110 §8.3.1 whitespace (`text/calendar; charset=utf-8`), `PUT with relaxed parsing` #1–#2 require relaxed non-conformant parsing, and the remaining 2 exercise `X-` `VALUE != TEXT` and RFC 6868 `^` parameter encoding.
   - `proppatch.xml`: test `prop patch property attributes` #1 emits RFC 4918 / XML 1.0 compliant `<d:details xml:lang="en">My Name</d:details>`, while upstream performs a raw substring check for single-quoted prefixless `"details xml:lang='en'"`.
 - **`MOVE` test 5 (`copymove.xml`)**: `CalDAV/copymove.xml` MOVE test 5 (`no-duplicate-uids` excluded) sends `MOVE /calendar/3.ics` → `/calendar2/3.ics` with `Overwrite: T` where both resources carry the same UID and expects `403`. RFC 4918 §9.9.3/§9.9.4 mandates `204 No Content` when overwriting an already-mapped URL (and replacing a resource with the same UID leaves one resource with that UID under RFC 4791 §5.3.2.1).
-- **`/principals/` discovery & `principal-property-search` (`current-user-principal.xml`, `aclreports.xml`)**: In `aclreports.xml`, `PROPFIND /principals/users/` as `user01` passes the ACL check and returns `404` (causing `supported-report-set` test 2 to fail before inspecting the XML body, even though `CalDavRouter` already registers those reports). Meanwhile, `principal-property-search` tests 3–6 run as `testadmin` and receive `403 <D:need-privileges>` for `DAV:read` on `/principals/users/` and `/calendars/users/user01/calendar/` because `CalDavRouter` has no admin role override.
+- **`/principals/` discovery & `principal-property-search` (`current-user-principal.xml`, `aclreports.xml`)**: Virtual intermediate principal collections now return `207` on `PROPFIND /principals/users/` (raising `current-user-principal.xml` to `ok=2 fail=1`; test 3 still gets `403` because `user02` has no seeded read ACL on `/principals/users/`). In `aclreports.xml`, `supported-report-set` test 2 now returns `207` with all registered principal reports (still failing upstream's check for `calendar-query`/`calendar-multiget`, which `CalDavRouter` omits per `OrdinaryCollectionReportMode.REJECT_UNSUPPORTED`). Meanwhile, `principal-property-search` tests 3–6 run as `testadmin` and receive `403 <D:need-privileges>` for `DAV:read` on `/principals/users/` and `/calendars/users/user01/calendar/` because `CalDavRouter` has no admin role override.
 
 ### 2. Known Roadmap Gaps & Out-of-Scope Extensions
 

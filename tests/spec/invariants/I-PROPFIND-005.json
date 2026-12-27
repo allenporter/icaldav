@@ -33,7 +33,7 @@
       "quote": "This protected property of a resource contains a set of URLs that identify the root collections that contain the principals that are available on the server that implements this resource.  A WebDAV Access Control Protocol user agent could use the contents of DAV:principal-collection-set to retrieve the DAV:displayname property (specified in Section 13.2 of [RFC2518]) of all principals on that server, thereby yielding human-readable names for each principal that could be displayed in a user interface."
     }
   ],
-  "statement": "PROPFIND on the principal collection (/principals/) with Depth: 1 MUST enumerate each authorized direct principal member URL once in canonical trailing-slash percent-encoded form alongside /principals/ itself, with accurate principal live/dead properties and omitting unauthorized principals. Depth: 0 MUST return only /principals/. Unauthenticated requests (when auth is required) return 401 with WWW-Authenticate, and callers lacking DAV:read on /principals/ return 403 <DAV:need-privileges/> without leaking member principals.",
+  "statement": "PROPFIND on the principal collection (/principals/) or any virtual intermediate principal prefix collection (e.g., /principals/users/) with Depth: 1 MUST enumerate each authorized direct member URL (leaf principals and nested virtual collections, never duplicating a registered principal that is also a prefix) once in canonical trailing-slash percent-encoded form alongside the target itself, with accurate collection/principal live and dead properties and omitting unauthorized members. Virtual intermediate collections MUST report DAV:collection without DAV:principal. Depth: 0 MUST return only the targeted collection. Unauthenticated requests (when auth is required) return 401 with WWW-Authenticate, and callers lacking DAV:read on the target collection return 403 <DAV:need-privileges/> without leaking member principals.",
   "rationale": "WebDAV ACL clients discover principal URLs and display names via DAV:principal-collection-set and PROPFIND Depth: 1; omitting authorized members breaks discovery, while leaking unauthorized members or returning duplicate hrefs violates access control and collection mapping uniqueness.",
   "check": "propfind_principals_enumeration",
   "positive_examples": [
@@ -118,6 +118,118 @@
                     "tag": "{urn:example}missing",
                     "text": null,
                     "child_tags": [],
+                    "hrefs": []
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "depth1-enumerates-virtual-collection-and-principal",
+      "operation": {
+        "kind": "principals_depth1",
+        "expected_hrefs": [
+          "/principals/",
+          "/principals/alice/",
+          "/principals/users/"
+        ],
+        "member_checks": [
+          {
+            "href": "/principals/alice/",
+            "require_principal_resourcetype": true
+          },
+          {
+            "href": "/principals/users/",
+            "require_collection_resourcetype": true,
+            "forbid_principal_resourcetype": true
+          }
+        ]
+      },
+      "response": {
+        "status": 207,
+        "content_type": "application/xml; charset=utf-8",
+        "entries": [
+          {
+            "href": "/principals/",
+            "propstats": [
+              {
+                "status": 200,
+                "props": [
+                  {
+                    "tag": "{DAV:}resourcetype",
+                    "text": null,
+                    "child_tags": ["{DAV:}collection"],
+                    "hrefs": []
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "href": "/principals/alice/",
+            "propstats": [
+              {
+                "status": 200,
+                "props": [
+                  {
+                    "tag": "{DAV:}resourcetype",
+                    "text": null,
+                    "child_tags": ["{DAV:}collection", "{DAV:}principal"],
+                    "hrefs": []
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "href": "/principals/users/",
+            "propstats": [
+              {
+                "status": 200,
+                "props": [
+                  {
+                    "tag": "{DAV:}resourcetype",
+                    "text": null,
+                    "child_tags": ["{DAV:}collection"],
+                    "hrefs": []
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "depth0-nested-virtual-collection",
+      "operation": {
+        "kind": "principals_depth0",
+        "expected_href": "/principals/users/",
+        "member_checks": [
+          {
+            "href": "/principals/users/",
+            "require_collection_resourcetype": true,
+            "forbid_principal_resourcetype": true
+          }
+        ]
+      },
+      "response": {
+        "status": 207,
+        "content_type": "application/xml; charset=utf-8",
+        "entries": [
+          {
+            "href": "/principals/users/",
+            "propstats": [
+              {
+                "status": 200,
+                "props": [
+                  {
+                    "tag": "{DAV:}resourcetype",
+                    "text": null,
+                    "child_tags": ["{DAV:}collection"],
                     "hrefs": []
                   }
                 ]
@@ -484,6 +596,78 @@
             "href": "/principals/alice/",
             "propstats": [{"props": []}]
           }
+        ]
+      }
+    },
+    {
+      "name": "depth1-missing-collection-resourcetype",
+      "operation": {
+        "kind": "principals_depth1",
+        "expected_hrefs": ["/principals/users/"],
+        "member_checks": [
+          {"href": "/principals/users/", "require_collection_resourcetype": true}
+        ]
+      },
+      "response": {
+        "status": 207,
+        "content_type": "application/xml",
+        "entries": [
+          {
+            "href": "/principals/users/",
+            "propstats": [
+              {
+                "status": 200,
+                "props": [
+                  {"tag": "{DAV:}resourcetype", "text": null, "child_tags": [], "hrefs": []}
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "depth1-virtual-collection-has-principal-resourcetype",
+      "operation": {
+        "kind": "principals_depth1",
+        "expected_hrefs": ["/principals/users/"],
+        "member_checks": [
+          {
+            "href": "/principals/users/",
+            "require_collection_resourcetype": true,
+            "forbid_principal_resourcetype": true
+          }
+        ]
+      },
+      "response": {
+        "status": 207,
+        "content_type": "application/xml",
+        "entries": [
+          {
+            "href": "/principals/users/",
+            "propstats": [
+              {
+                "status": 200,
+                "props": [
+                  {"tag": "{DAV:}resourcetype", "text": null, "child_tags": ["{DAV:}collection", "{DAV:}principal"], "hrefs": []}
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "depth0-wrong-expected-href",
+      "operation": {
+        "kind": "principals_depth0",
+        "expected_href": "/principals/users/"
+      },
+      "response": {
+        "status": 207,
+        "content_type": "application/xml",
+        "entries": [
+          {"href": "/principals/", "propstats": [{"status": 200, "props": []}]}
         ]
       }
     },

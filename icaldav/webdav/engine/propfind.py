@@ -5,12 +5,6 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 
-from icaldav.webdav.engine.acl import (
-    WEBDAV_SUPPORTED_PRIVILEGES,
-    AccessControlEntry,
-    SupportedPrivilege,
-    deserialize_acl,
-)
 from icaldav.webdav.engine.models import (
     PropfindQuery,
     WebDavMultiStatus,
@@ -18,30 +12,36 @@ from icaldav.webdav.engine.models import (
 )
 from icaldav.webdav.engine.principals import (
     build_principal_group_snapshot,
+    collect_principal_collection_children,
+    is_principal_collection_prefix,
     resolve_caller_principal_and_groups,
 )
 from icaldav.webdav.engine.property_specs import (
-    WEBDAV_COLLECTION_PRINCIPAL_REPORTS,
-    WEBDAV_PRINCIPAL_REPORTS,
-    PropertySpec,
     WebDavResourceKind,
     WebDavResourceTarget,
     evaluate_target,
 )
-from icaldav.webdav.protocol import (
-    DAV,
-    DavProp,
-    DavReport,
-    decode_plain_text_property_value,
+from icaldav.webdav.engine.propfind_targets import (
+    CollectionKindClassifier as CollectionKindClassifier,
 )
-from icaldav.webdav.store.principals import WebDavPrincipal, WebDavPrincipalStore
-from icaldav.webdav.store.protocols import (
-    AclStore,
-    LockStore,
-    PropertyStore,
-    SyncStore,
-    WebDavStore,
+from icaldav.webdav.engine.propfind_targets import (
+    PropfindDeps as PropfindDeps,
 )
+from icaldav.webdav.engine.propfind_targets import (
+    SupportedReportsResolver as SupportedReportsResolver,
+)
+from icaldav.webdav.engine.propfind_targets import (
+    build_principal_target,
+    collection_href,
+    load_sidecar_state,
+    make_collection_target,
+    make_target,
+    sidecar_state_from_raw,
+)
+from icaldav.webdav.engine.propfind_targets import (
+    build_resource_target as build_resource_target,
+)
+from icaldav.webdav.store.principals import WebDavPrincipal
 from icaldav.webdav.store.types import (
     CollectionMeta,
     CollectionPath,
@@ -49,281 +49,7 @@ from icaldav.webdav.store.types import (
     PropertyTag,
     ResourceMeta,
     ResourcePath,
-    normalize_path,
 )
-
-_DISPLAYNAME_TAG = PropertyTag(DAV, DavProp.DISPLAYNAME)
-_SYNC_COLLECTION_TAG = PropertyTag(DAV, DavReport.SYNC_COLLECTION)
-
-type CollectionKindClassifier = Callable[[CollectionMeta], str | None]
-type SupportedReportsResolver = Callable[
-    [WebDavResourceKind, str | None, tuple[PropertyTag, ...]],
-    tuple[PropertyTag, ...],
-]
-
-
-@dataclass(frozen=True)
-class PropfindDeps:
-    """Bundled storage sidecars, principal lookup, and extension specs for PROPFIND."""
-
-    store: WebDavStore
-    specs: Mapping[PropertyTag, PropertySpec]
-    property_store: PropertyStore | None = None
-    lock_store: LockStore | None = None
-    acl_store: AclStore | None = None
-    sync_store: SyncStore | None = None
-    principal_store: WebDavPrincipalStore | None = None
-    owner_href: str | None = None
-    extra_reports: tuple[PropertyTag, ...] = ()
-    collection_classifier: CollectionKindClassifier | None = None
-    supported_privileges: tuple[SupportedPrivilege, ...] = WEBDAV_SUPPORTED_PRIVILEGES
-    supported_reports_resolver: SupportedReportsResolver | None = None
-
-
-def _collection_href(path: CollectionPath) -> str:
-    return "/" if path.canonical == "/" else f"{path.canonical}/"
-
-
-def _principal_reports_for_kind(
-    kind: WebDavResourceKind, deps: PropfindDeps
-) -> tuple[PropertyTag, ...]:
-    if deps.principal_store is None:
-        return ()
-    if kind in (WebDavResourceKind.ROOT, WebDavResourceKind.COLLECTION):
-        return WEBDAV_COLLECTION_PRINCIPAL_REPORTS
-    if kind == WebDavResourceKind.PRINCIPAL:
-        return WEBDAV_PRINCIPAL_REPORTS
-    if kind == WebDavResourceKind.RESOURCE and deps.acl_store is not None:
-        return (WEBDAV_PRINCIPAL_REPORTS[0],)
-    return ()
-
-
-def _supported_reports(
-    kind: WebDavResourceKind,
-    deps: PropfindDeps,
-    *,
-    collection_kind: str | None = None,
-) -> tuple[PropertyTag, ...]:
-    reports: list[PropertyTag] = list(_principal_reports_for_kind(kind, deps))
-    if deps.sync_store is not None and kind in (
-        WebDavResourceKind.ROOT,
-        WebDavResourceKind.COLLECTION,
-    ):
-        reports.append(_SYNC_COLLECTION_TAG)
-    for tag in deps.extra_reports:
-        if tag not in reports:
-            reports.append(tag)
-    resolved = tuple(reports)
-    if deps.supported_reports_resolver is not None:
-        return deps.supported_reports_resolver(kind, collection_kind, resolved)
-    return resolved
-
-
-@dataclass(frozen=True, slots=True)
-class _SidecarState:
-    props: dict[PropertyTag, str] | None
-    displayname: str | None
-    acl: tuple[AccessControlEntry, ...] | None
-    active_locks: tuple[LockRecord, ...]
-    sync_token: str | None
-
-
-def _sidecar_state_from_raw(
-    props: dict[PropertyTag, str] | None,
-    raw_acl: str | None,
-    active_locks: tuple[LockRecord, ...],
-    sync_token: str | None,
-    *,
-    is_collection: bool,
-) -> _SidecarState:
-    displayname: str | None = None
-    if is_collection and props and _DISPLAYNAME_TAG in props:
-        try:
-            displayname = decode_plain_text_property_value(props[_DISPLAYNAME_TAG])
-        except ValueError:
-            displayname = None
-    acl = tuple(deserialize_acl(raw_acl)) if raw_acl is not None else None
-    return _SidecarState(
-        props=props,
-        displayname=displayname,
-        acl=acl,
-        active_locks=active_locks,
-        sync_token=sync_token,
-    )
-
-
-async def _load_sidecar_state(
-    deps: PropfindDeps,
-    path: CollectionPath | ResourcePath | str,
-    *,
-    is_collection: bool,
-) -> _SidecarState:
-    """Load optional dead props, displayname, ACL, active locks, and sync token."""
-    props = (
-        await deps.property_store.get_properties(path)
-        if deps.property_store is not None
-        else None
-    )
-    raw_acl = await deps.acl_store.get_acl(path) if deps.acl_store is not None else None
-    active_locks = (
-        tuple(await deps.lock_store.get_locks_in_scope(path))
-        if deps.lock_store is not None
-        else ()
-    )
-    sync_token = (
-        await deps.sync_store.get_sync_token(
-            path
-            if isinstance(path, CollectionPath)
-            else CollectionPath(path=normalize_path(path))
-        )
-        if is_collection and deps.sync_store is not None
-        else None
-    )
-    return _sidecar_state_from_raw(
-        props, raw_acl, active_locks, sync_token, is_collection=is_collection
-    )
-
-
-def _principal_collection_set(deps: PropfindDeps) -> tuple[str, ...]:
-    return ("/principals/",) if deps.principal_store is not None else ()
-
-
-def _make_target(
-    deps: PropfindDeps,
-    *,
-    href: str,
-    kind: WebDavResourceKind,
-    sidecar: _SidecarState,
-    caller: WebDavPrincipal | None,
-    caller_groups: frozenset[str],
-    meta: CollectionMeta | ResourceMeta | None = None,
-    collection_kind: str | None = None,
-    parent_collection_kind: str | None = None,
-    target_principal: WebDavPrincipal | None = None,
-    target_group_members: tuple[str, ...] = (),
-    target_group_membership: tuple[str, ...] = (),
-) -> WebDavResourceTarget:
-    report_kind = (
-        parent_collection_kind
-        if kind == WebDavResourceKind.RESOURCE
-        else collection_kind
-    )
-    return WebDavResourceTarget(
-        href=href,
-        kind=kind,
-        etag=meta.etag if meta is not None else None,
-        content_type=meta.content_type if isinstance(meta, ResourceMeta) else None,
-        content_length=meta.content_length if isinstance(meta, ResourceMeta) else None,
-        created_at=meta.created_at if meta is not None else None,
-        last_modified=meta.last_modified if meta is not None else None,
-        displayname=sidecar.displayname,
-        custom_properties=sidecar.props,
-        active_locks=sidecar.active_locks,
-        locks_enabled=deps.lock_store is not None,
-        acl_enabled=deps.acl_store is not None,
-        acl=sidecar.acl,
-        sync_token=sidecar.sync_token,
-        owner_href=deps.owner_href,
-        caller_principal=caller,
-        caller_groups=caller_groups,
-        target_principal=target_principal,
-        target_group_members=target_group_members,
-        target_group_membership=target_group_membership,
-        principal_collection_set=_principal_collection_set(deps),
-        supported_reports=_supported_reports(kind, deps, collection_kind=report_kind),
-        collection_kind=collection_kind,
-        parent_collection_kind=parent_collection_kind,
-        supported_privileges=deps.supported_privileges,
-    )
-
-
-def _make_collection_target(
-    deps: PropfindDeps,
-    meta: CollectionMeta,
-    sidecar: _SidecarState,
-    *,
-    caller: WebDavPrincipal | None,
-    caller_groups: frozenset[str],
-) -> WebDavResourceTarget:
-    kind = (
-        WebDavResourceKind.ROOT
-        if meta.path.canonical == "/"
-        else WebDavResourceKind.COLLECTION
-    )
-    coll_kind = (
-        deps.collection_classifier(meta)
-        if deps.collection_classifier is not None
-        and kind == WebDavResourceKind.COLLECTION
-        else None
-    )
-    return _make_target(
-        deps,
-        href=_collection_href(meta.path),
-        kind=kind,
-        sidecar=sidecar,
-        caller=caller,
-        caller_groups=caller_groups,
-        meta=meta,
-        collection_kind=coll_kind,
-    )
-
-
-async def build_resource_target(
-    deps: PropfindDeps,
-    meta: ResourceMeta,
-    *,
-    caller: WebDavPrincipal | None,
-    caller_groups: frozenset[str],
-    parent_collection_kind: str | None = None,
-) -> WebDavResourceTarget:
-    """Build a `WebDavResourceTarget` for an existing non-collection resource."""
-    sidecar = await _load_sidecar_state(deps, meta.path, is_collection=False)
-    return _make_target(
-        deps,
-        href=meta.path.canonical,
-        kind=WebDavResourceKind.RESOURCE,
-        sidecar=sidecar,
-        caller=caller,
-        caller_groups=caller_groups,
-        meta=meta,
-        parent_collection_kind=parent_collection_kind,
-    )
-
-
-async def _build_principal_target(
-    deps: PropfindDeps,
-    principal: WebDavPrincipal,
-    *,
-    caller: WebDavPrincipal | None,
-    caller_groups: frozenset[str],
-) -> WebDavResourceTarget:
-    href = (
-        principal.principal_path
-        if principal.principal_path.endswith("/")
-        else f"{principal.principal_path}/"
-    )
-    sidecar = await _load_sidecar_state(deps, href, is_collection=False)
-    members = (
-        tuple(await deps.principal_store.get_group_members(href))
-        if deps.principal_store is not None
-        else ()
-    )
-    membership = (
-        tuple(await deps.principal_store.get_group_membership(href))
-        if deps.principal_store is not None
-        else ()
-    )
-    return _make_target(
-        deps,
-        href=href,
-        kind=WebDavResourceKind.PRINCIPAL,
-        sidecar=sidecar,
-        caller=caller,
-        caller_groups=caller_groups,
-        target_principal=principal,
-        target_group_members=members,
-        target_group_membership=membership,
-    )
 
 
 async def _resolve_parent_collection_kind(
@@ -335,6 +61,56 @@ async def _resolve_parent_collection_kind(
     return deps.collection_classifier(parent_meta) if parent_meta is not None else None
 
 
+async def _load_principal_area_target(
+    deps: PropfindDeps,
+    norm: str,
+    *,
+    caller: WebDavPrincipal | None,
+    caller_groups: frozenset[str],
+) -> tuple[WebDavResourceTarget | None, Sequence[WebDavPrincipal] | None]:
+    if deps.principal_store is None:
+        return None, None
+    if norm == "/principals":
+        sidecar = await load_sidecar_state(deps, "/principals", is_collection=True)
+        return (
+            make_target(
+                deps,
+                href="/principals/",
+                kind=WebDavResourceKind.COLLECTION,
+                sidecar=sidecar,
+                caller=caller,
+                caller_groups=caller_groups,
+            ),
+            None,
+        )
+    if "//" in norm:
+        return None, None
+    p_href = f"{norm}/"
+    principal = await deps.principal_store.get_principal_by_path(p_href)
+    if principal is not None:
+        return (
+            await build_principal_target(
+                deps, principal, caller=caller, caller_groups=caller_groups
+            ),
+            None,
+        )
+    principals = await deps.principal_store.list_principals()
+    if is_principal_collection_prefix(principals, norm):
+        sidecar = await load_sidecar_state(deps, norm, is_collection=True)
+        return (
+            make_target(
+                deps,
+                href=p_href,
+                kind=WebDavResourceKind.COLLECTION,
+                sidecar=sidecar,
+                caller=caller,
+                caller_groups=caller_groups,
+            ),
+            principals,
+        )
+    return None, principals
+
+
 async def load_target_by_href(
     deps: PropfindDeps,
     href: str,
@@ -344,28 +120,17 @@ async def load_target_by_href(
 ) -> WebDavResourceTarget | None:
     """Load a `WebDavResourceTarget` for a decoded local `href`, or `None` if unmapped."""
     norm = href.rstrip("/") or "/"
-    if deps.principal_store is not None and norm.startswith("/principals/"):
-        p_href = f"{norm}/"
-        principal = await deps.principal_store.get_principal_by_path(p_href)
-        if principal is None:
-            return None
-        return await _build_principal_target(
-            deps, principal, caller=caller, caller_groups=caller_groups
+    if deps.principal_store is not None and (
+        norm == "/principals" or norm.startswith("/principals/")
+    ):
+        target, _ = await _load_principal_area_target(
+            deps, norm, caller=caller, caller_groups=caller_groups
         )
-    if deps.principal_store is not None and norm == "/principals":
-        sidecar = await _load_sidecar_state(deps, "/principals", is_collection=True)
-        return _make_target(
-            deps,
-            href="/principals/",
-            kind=WebDavResourceKind.COLLECTION,
-            sidecar=sidecar,
-            caller=caller,
-            caller_groups=caller_groups,
-        )
+        return target
     coll_meta = await deps.store.get_collection_meta(CollectionPath(path=norm))
     if coll_meta is not None:
-        sidecar = await _load_sidecar_state(deps, coll_meta.path, is_collection=True)
-        return _make_collection_target(
+        sidecar = await load_sidecar_state(deps, coll_meta.path, is_collection=True)
+        return make_collection_target(
             deps, coll_meta, sidecar, caller=caller, caller_groups=caller_groups
         )
     if norm == "/" or href.endswith("/"):
@@ -397,16 +162,22 @@ type _GroupSnapshot = tuple[
 
 async def _collect_principal_entries(
     deps: PropfindDeps,
+    parent_norm: str,
+    prefetched_principals: Sequence[WebDavPrincipal] | None,
 ) -> tuple[list[_Depth1Entry], _GroupSnapshot]:
-    """Return direct `/principals/<id>/` entries and a consistent group snapshot."""
+    """Return direct child principal/virtual-collection entries and a group snapshot."""
     if deps.principal_store is None:
         return [], ({}, {})
-    principals = await deps.principal_store.list_principals()
+    principals = (
+        prefetched_principals
+        if prefetched_principals is not None
+        else await deps.principal_store.list_principals()
+    )
     entries = [
-        _Depth1Entry(p, f"{norm}/", norm)
-        for p in principals
-        if (norm := normalize_path(p.principal_path)).startswith("/principals/")
-        and "/" not in norm[len("/principals/") :]
+        _Depth1Entry(principal, f"{child_norm}/", child_norm)
+        for principal, child_norm in collect_principal_collection_children(
+            principals, parent_norm
+        )
     ]
     return entries, build_principal_group_snapshot(principals)
 
@@ -424,7 +195,7 @@ def _collect_depth1_entries(
             entries.append(_Depth1Entry(None, "/principals/", "/principals"))
             principals_pending = False
         member_href = (
-            _collection_href(child.path)
+            collection_href(child.path)
             if isinstance(child, CollectionMeta)
             else child.path.canonical
         )
@@ -453,7 +224,7 @@ async def _build_depth1_target(
         if is_collection and deps.sync_store is not None
         else None
     )
-    sidecar = _sidecar_state_from_raw(
+    sidecar = sidecar_state_from_raw(
         props_by_key.get(entry.key, {}) if props_by_key is not None else None,
         acls_by_key.get(entry.key),
         tuple(locks_by_key.get(entry.key, ())),
@@ -461,9 +232,9 @@ async def _build_depth1_target(
         is_collection=is_collection,
     )
     if meta is None:
-        return _make_target(
+        return make_target(
             deps,
-            href="/principals/",
+            href=entry.href,
             kind=WebDavResourceKind.COLLECTION,
             sidecar=sidecar,
             caller=caller,
@@ -471,7 +242,7 @@ async def _build_depth1_target(
         )
     if isinstance(meta, WebDavPrincipal):
         members_by_key, membership_by_key = group_snapshot
-        return _make_target(
+        return make_target(
             deps,
             href=entry.href,
             kind=WebDavResourceKind.PRINCIPAL,
@@ -483,10 +254,10 @@ async def _build_depth1_target(
             target_group_membership=membership_by_key.get(entry.key, ()),
         )
     if isinstance(meta, CollectionMeta):
-        return _make_collection_target(
+        return make_collection_target(
             deps, meta, sidecar, caller=caller, caller_groups=caller_groups
         )
-    return _make_target(
+    return make_target(
         deps,
         href=meta.path.canonical,
         kind=WebDavResourceKind.RESOURCE,
@@ -507,12 +278,17 @@ async def _append_depth1_members(
     caller_groups: frozenset[str],
     caller_known: bool,
     allow_member: Callable[[str, str | None], bool] | None,
+    prefetched_principals: Sequence[WebDavPrincipal] | None,
     responses: list[WebDavResourceStatus],
 ) -> None:
     norm = root_target.href.rstrip("/") or "/"
     group_snapshot: _GroupSnapshot = ({}, {})
-    if deps.principal_store is not None and norm == "/principals":
-        entries, group_snapshot = await _collect_principal_entries(deps)
+    if deps.principal_store is not None and (
+        norm == "/principals" or norm.startswith("/principals/")
+    ):
+        entries, group_snapshot = await _collect_principal_entries(
+            deps, norm, prefetched_principals
+        )
     else:
         children: Sequence[
             CollectionMeta | ResourceMeta
@@ -575,9 +351,18 @@ async def evaluate_webdav_propfind(
     caller_known, caller, caller_groups = await resolve_caller_principal_and_groups(
         deps.principal_store, query.user_id
     )
-    root_target = await load_target_by_href(
-        deps, query.href, caller=caller, caller_groups=caller_groups
-    )
+    prefetched_principals: Sequence[WebDavPrincipal] | None = None
+    norm_href = query.href.rstrip("/") or "/"
+    if deps.principal_store is not None and (
+        norm_href == "/principals" or norm_href.startswith("/principals/")
+    ):
+        root_target, prefetched_principals = await _load_principal_area_target(
+            deps, norm_href, caller=caller, caller_groups=caller_groups
+        )
+    else:
+        root_target = await load_target_by_href(
+            deps, query.href, caller=caller, caller_groups=caller_groups
+        )
     if root_target is None:
         raise FileNotFoundError(f"Resource not found: {query.href}")
     responses = [
@@ -585,10 +370,15 @@ async def evaluate_webdav_propfind(
             root_target, query.request, deps.specs, caller_known=caller_known
         )
     ]
-    if query.depth > 0 and root_target.kind in (
+    can_enumerate = root_target.kind in (
         WebDavResourceKind.ROOT,
         WebDavResourceKind.COLLECTION,
-    ):
+    ) or (
+        root_target.kind == WebDavResourceKind.PRINCIPAL
+        and deps.principal_store is not None
+        and root_target.href.startswith("/principals/")
+    )
+    if query.depth > 0 and can_enumerate:
         await _append_depth1_members(
             deps,
             root_target,
@@ -597,6 +387,7 @@ async def evaluate_webdav_propfind(
             caller_groups=caller_groups,
             caller_known=caller_known,
             allow_member=allow_member,
+            prefetched_principals=prefetched_principals,
             responses=responses,
         )
     return WebDavMultiStatus(responses=responses)

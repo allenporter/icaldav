@@ -393,12 +393,19 @@ async def _evaluate_match_principals(
     query: PrincipalMatchQuery,
     norm_caller: str | None,
     norm_groups: frozenset[str],
+    *,
+    scope_prefix: str | None,
 ) -> list[WebDavResourceStatus]:
-    """Evaluate `DAV:principal-match` across all registered principal resources."""
+    """Evaluate `DAV:principal-match` across registered principals in `scope_prefix`."""
     if state.deps.principal_store is None:
         return []
     results: list[WebDavResourceStatus] = []
     for p in await state.deps.principal_store.list_principals():
+        if "//" in p.principal_path or (
+            scope_prefix is not None
+            and not normalize_principal_href(p.principal_path).startswith(scope_prefix)
+        ):
+            continue
         entry = await _evaluate_match_candidate(
             state, p.principal_path, query, norm_caller, norm_groups
         )
@@ -502,7 +509,9 @@ async def _evaluate_match_root_members(
         ):
             results.append(entry)
         results.extend(
-            await _evaluate_match_principals(state, query, norm_caller, norm_groups)
+            await _evaluate_match_principals(
+                state, query, norm_caller, norm_groups, scope_prefix=None
+            )
         )
     if query.self_match:
         return results
@@ -554,9 +563,10 @@ async def evaluate_principal_match(
             else frozenset()
         )
 
-        if canonical_href == "/principals/":
+        if canonical_href.startswith("/principals/"):
+            scope = None if canonical_href == "/principals/" else canonical_href
             responses = await _evaluate_match_principals(
-                state, query, norm_caller, norm_groups
+                state, query, norm_caller, norm_groups, scope_prefix=scope
             )
         elif target.kind == WebDavResourceKind.ROOT:
             responses = await _evaluate_match_root_members(

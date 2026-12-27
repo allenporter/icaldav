@@ -13,6 +13,7 @@ from icaldav.webdav.engine.if_header import (
 )
 from icaldav.webdav.engine.if_header import evaluate_if_header as _evaluate_parsed_if
 from icaldav.webdav.engine.lock import check_write_locks
+from icaldav.webdav.engine.principals import principal_collection_exists
 from icaldav.webdav.protocol import (
     DAV,
     DavPrivilege,
@@ -82,11 +83,14 @@ async def _resolve_target_state(
     *,
     read_authorized: frozenset[str],
 ) -> tuple[bool, str | None, str | None]:
-    if ctx.principal_store is not None and norm_path.startswith("/principals/"):
-        principal = await ctx.principal_store.get_principal_by_path(f"{norm_path}/")
-        return principal is not None, None, None
-    if ctx.principal_store is not None and norm_path == "/principals":
-        return True, None, None
+    if ctx.principal_store is not None and (
+        norm_path == "/principals" or norm_path.startswith("/principals/")
+    ):
+        return (
+            await principal_collection_exists(ctx.principal_store, norm_path),
+            None,
+            None,
+        )
     coll_meta = await ctx.store.get_collection_meta(CollectionPath(path=norm_path))
     if coll_meta is not None:
         sync_token: str | None = None

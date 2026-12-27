@@ -33,6 +33,8 @@ class _PrincipalEntryPayload(TypedDict, total=False):
 class _MemberCheckPayload(TypedDict, total=False):
     href: str
     require_principal_resourcetype: bool
+    require_collection_resourcetype: bool
+    forbid_principal_resourcetype: bool
     expected_displayname: str
     expected_href_props: dict[str, list[str]]
     expected_text_props: dict[str, str]
@@ -40,6 +42,7 @@ class _MemberCheckPayload(TypedDict, total=False):
 
 @with_config(STRICT_CONFIG)
 class _PrincipalsEnumOp(TypedDict, total=False):
+    expected_href: str
     expected_hrefs: list[str]
     expected_status: Literal[401, 403]
     forbidden_tokens: list[str]
