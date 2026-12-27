@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from aiohttp import web
 
+from icaldav.webdav.engine.paths import collection_href
 from icaldav.webdav.protocol import (
     DAV,
     DavPrivilege,
@@ -21,7 +22,6 @@ from icaldav.webdav.protocol import (
 from icaldav.webdav.server.access import (
     check_privileges,
     check_resource_write_or_bind,
-    collection_href,
     reject_unexpected_body,
 )
 from icaldav.webdav.server.conditional_dates import is_not_modified_since

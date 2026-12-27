@@ -12,6 +12,7 @@ from icaldav.webdav.engine.acl import (
     deserialize_acl,
     evaluate_privileges,
 )
+from icaldav.webdav.engine.paths import collection_href
 from icaldav.webdav.engine.principals import resolve_caller_principal_and_groups
 from icaldav.webdav.protocol import DAV, DavPrivilege, HttpMethod, MediaType
 from icaldav.webdav.server.context import WebDavContext
@@ -41,11 +42,6 @@ def current_user(request: web.Request) -> str | None:
     """Return the authenticated user id attached to `request`, or `None`."""
     raw = request.get(USER_REQUEST_KEY)
     return raw if isinstance(raw, str) and raw.strip() else None
-
-
-def collection_href(coll: CollectionPath) -> str:
-    """Return canonical collection href with trailing slash (e.g. `'/docs/'` or `'/'`)."""
-    return "/" if coll.canonical == "/" else f"{coll.canonical}/"
 
 
 def canonical_target_href(request: web.Request) -> str:

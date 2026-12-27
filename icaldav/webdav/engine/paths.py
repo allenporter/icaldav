@@ -9,6 +9,12 @@ from urllib.parse import SplitResult, quote, unquote, urlsplit
 
 from icaldav.webdav.engine.acl import normalized_origin, parse_safe_href
 from icaldav.webdav.protocol import decode_wire_path_segments, is_valid_path_segment
+from icaldav.webdav.store.types import CollectionPath
+
+
+def collection_href(path: CollectionPath) -> str:
+    """Return canonical collection href with trailing slash (e.g. `'/docs/'` or `'/'`)."""
+    return "/" if path.canonical == "/" else f"{path.canonical}/"
 
 
 def normalize_base_path(base_path: str) -> str:

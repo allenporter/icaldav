@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
+from typing import TYPE_CHECKING
 
 from aiohttp import web
 
@@ -21,7 +22,6 @@ from icaldav.webdav.engine.propfind_targets import (
     SupportedReportsResolver,
 )
 from icaldav.webdav.protocol import Depth, HttpHeader
-from icaldav.webdav.server.context import WebDavContext
 from icaldav.webdav.server.http import DavHttpError, DomainErrorMapper
 from icaldav.webdav.store.types import (
     CollectionMeta,
@@ -32,8 +32,11 @@ from icaldav.webdav.store.types import (
 )
 from icaldav.webdav.xml.propfind import PropertyBuilder
 
+if TYPE_CHECKING:
+    from icaldav.webdav.server.context import WebDavContext
+
 type ReportHandlerFunc = Callable[
-    [WebDavContext, web.Request, bytes],
+    ["WebDavContext", web.Request, bytes],
     Awaitable[web.Response],
 ]
 type ProppatchResult = tuple[

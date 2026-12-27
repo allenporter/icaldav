@@ -25,6 +25,7 @@ __all__ = [
     "escape_quoted_string",
     "hash_digest_hex",
     "parse_www_authenticate",
+    "read_auth_param_value",
     "skip_ows",
     "validate_realm",
 ]
@@ -74,13 +75,19 @@ class AuthChallenge:
     token: str | None = None
 
 
-def _is_qdtext_or_escaped(ch: str) -> bool:
+def _is_qdtext_or_escaped(ch: str, *, allow_utf8: bool = False) -> bool:
     """Return True for a character allowed in RFC 9110 §5.6.4 qdtext/quoted-pair.
 
-    Callers handle `"` and `\\` separately before invoking this check.
+    Callers handle `"` and `\\` separately before invoking this check. When
+    `allow_utf8=True`, decoded non-surrogate Unicode code points above U+00FF
+    are also accepted (used for decoded `Authorization: Digest` headers).
     """
     code = ord(ch)
-    return ch == "\t" or 0x20 <= code <= 0x7E or 0x80 <= code <= 0xFF
+    if ch == "\t" or 0x20 <= code <= 0x7E:
+        return True
+    if allow_utf8:
+        return code >= 0x80 and not (0xD800 <= code <= 0xDFFF)
+    return 0x80 <= code <= 0xFF
 
 
 def skip_ows(header: str, pos: int) -> int:
@@ -111,7 +118,9 @@ def _skip_to_comma(header: str, pos: int) -> int:
     return n
 
 
-def _read_quoted_string(header: str, pos: int) -> tuple[str, int] | None:
+def _read_quoted_string(
+    header: str, pos: int, *, allow_utf8: bool = False
+) -> tuple[str, int] | None:
     """Read and unescape an RFC 9110 §5.6.4 quoted-string starting at pos."""
     n = len(header)
     pos += 1  # consume opening DQUOTE
@@ -121,28 +130,38 @@ def _read_quoted_string(header: str, pos: int) -> tuple[str, int] | None:
         if ch == '"':
             return ("".join(chars), pos + 1)
         if ch == "\\":
-            if pos + 1 >= n or not _is_qdtext_or_escaped(header[pos + 1]):
+            if pos + 1 >= n or not _is_qdtext_or_escaped(
+                header[pos + 1], allow_utf8=allow_utf8
+            ):
                 return None
             chars.append(header[pos + 1])
             pos += 2
             continue
-        if not _is_qdtext_or_escaped(ch):
+        if not _is_qdtext_or_escaped(ch, allow_utf8=allow_utf8):
             return None
         chars.append(ch)
         pos += 1
     return None
 
 
-def _read_param_value(header: str, pos: int) -> tuple[str, int] | None:
-    """Read an auth-param value (token or quoted-string) starting at pos."""
+def read_auth_param_value(
+    header: str, pos: int, *, allow_utf8: bool = False
+) -> tuple[str, bool, int] | None:
+    """Read an RFC 9110 auth-param value (token or quoted-string) starting at `pos`.
+
+    Returns `(value, quoted, next_pos)` or `None` when the syntax is invalid.
+    """
     if pos >= len(header):
         return None
     if header[pos] == '"':
-        return _read_quoted_string(header, pos)
+        parsed = _read_quoted_string(header, pos, allow_utf8=allow_utf8)
+        if parsed is None:
+            return None
+        return (parsed[0], True, parsed[1])
     match = _TCHAR_RE.match(header, pos)
     if match is None:
         return None
-    return (match.group(0), match.end())
+    return (match.group(0), False, match.end())
 
 
 def _try_read_token68(header: str, pos: int) -> tuple[str, int] | None:
@@ -188,10 +207,10 @@ def _read_auth_params(header: str, pos: int) -> tuple[dict[str, str], int] | Non
         eq_pos = skip_ows(header, name_match.end())
         if eq_pos >= n or header[eq_pos] != "=":
             return None
-        val_result = _read_param_value(header, skip_ows(header, eq_pos + 1))
+        val_result = read_auth_param_value(header, skip_ows(header, eq_pos + 1))
         if val_result is None:
             return None
-        val, pos = val_result
+        val, _, pos = val_result
         # First-wins avoids parameter-overwrite smuggling on duplicate names.
         params.setdefault(name_match.group(0).lower(), val)
         pos = skip_ows(header, pos)

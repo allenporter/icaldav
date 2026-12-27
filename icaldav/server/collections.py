@@ -12,13 +12,11 @@ from icaldav.server.context import ServerContext
 from icaldav.server.http import collection_ancestors
 from icaldav.store.types import CalendarResource, CalendarStore, CollectionKind
 from icaldav.webdav.engine.models import PropfindMode
+from icaldav.webdav.engine.paths import collection_href
 from icaldav.webdav.engine.principals import resolve_caller_principal_and_groups
 from icaldav.webdav.engine.property_specs import WebDavResourceTarget
 from icaldav.webdav.protocol import DAV, DavError
-from icaldav.webdav.server.access import (
-    collection_href,
-    filter_hrefs_by_privileges,
-)
+from icaldav.webdav.server.access import filter_hrefs_by_privileges
 from icaldav.webdav.server.context import WebDavContext
 from icaldav.webdav.server.http import DavHttpError, RequestTarget
 from icaldav.webdav.store.types import CollectionPath, PropertyTag

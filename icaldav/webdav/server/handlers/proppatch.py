@@ -4,8 +4,9 @@ from __future__ import annotations
 
 from aiohttp import web
 
+from icaldav.webdav.engine.paths import collection_href
 from icaldav.webdav.protocol import DAV, DavError, DavPrivilege, HttpHeader
-from icaldav.webdav.server.access import check_privileges, collection_href
+from icaldav.webdav.server.access import check_privileges
 from icaldav.webdav.server.context import WebDavContext
 from icaldav.webdav.server.http import (
     DavHttpError,

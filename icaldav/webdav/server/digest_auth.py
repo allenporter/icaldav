@@ -22,6 +22,7 @@ from icaldav.webdav.auth import (
     DigestAlgorithm,
     escape_quoted_string,
     hash_digest_hex,
+    read_auth_param_value,
     skip_ows,
     validate_realm,
 )
@@ -97,56 +98,6 @@ def _validate_positive_int(name: str, value: int) -> None:
         raise ValueError(f"{name} must be a positive integer, got {value!r}")
 
 
-def _is_allowed_quoted_char(ch: str) -> bool:
-    """Allow RFC 9110 qdtext/obs-text plus decoded UTF-8 characters (no CTLs/surrogates)."""
-    code = ord(ch)
-    return (
-        ch == "\t"
-        or 0x20 <= code <= 0x7E
-        or (code >= 0x80 and not (0xD800 <= code <= 0xDFFF))
-    )
-
-
-def _read_quoted_value(header: str, pos: int) -> tuple[str, int] | None:
-    """Read an RFC 9110 §5.6.4 quoted-string strictly, rejecting control chars."""
-    n = len(header)
-    pos += 1
-    chars: list[str] = []
-    while pos < n:
-        ch = header[pos]
-        if ch == '"':
-            return "".join(chars), pos + 1
-        if ch == "\\":
-            if pos + 1 >= n:
-                return None
-            escaped = header[pos + 1]
-            if not _is_allowed_quoted_char(escaped):
-                return None
-            chars.append(escaped)
-            pos += 2
-            continue
-        if not _is_allowed_quoted_char(ch):
-            return None
-        chars.append(ch)
-        pos += 1
-    return None
-
-
-def _read_param_value(credentials: str, pos: int) -> tuple[str, bool, int] | None:
-    """Read a quoted-string or token auth-param value starting at `pos`."""
-    if pos >= len(credentials):
-        return None
-    if credentials[pos] == '"':
-        parsed = _read_quoted_value(credentials, pos)
-        if parsed is None:
-            return None
-        return parsed[0], True, parsed[1]
-    val_match = _TCHAR_RE.match(credentials, pos)
-    if val_match is None:
-        return None
-    return val_match.group(0), False, val_match.end()
-
-
 def _parse_single_param(
     credentials: str, pos: int
 ) -> tuple[str, str, bool, int] | None:
@@ -158,7 +109,9 @@ def _parse_single_param(
     pos = skip_ows(credentials, name_match.end())
     if pos >= n or credentials[pos] != "=":
         return None
-    value_result = _read_param_value(credentials, skip_ows(credentials, pos + 1))
+    value_result = read_auth_param_value(
+        credentials, skip_ows(credentials, pos + 1), allow_utf8=True
+    )
     if value_result is None:
         return None
     value, quoted, next_pos = value_result

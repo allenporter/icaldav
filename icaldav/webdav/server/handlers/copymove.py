@@ -7,12 +7,12 @@ from dataclasses import dataclass
 
 from aiohttp import web
 
+from icaldav.webdav.engine.paths import collection_href
 from icaldav.webdav.engine.principals import principal_collection_exists
 from icaldav.webdav.protocol import DAV, DavPrivilege, Depth, HttpHeader, HttpMethod
 from icaldav.webdav.server.access import (
     check_bind_on_parent,
     check_privileges,
-    collection_href,
     current_user,
     reject_unexpected_body,
 )
