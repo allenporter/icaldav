@@ -181,6 +181,9 @@ def _is_in_transaction(conn: aiosqlite.Connection) -> bool:
 
 def _stop_connection_for_gc(conn: aiosqlite.Connection) -> None:
     """Stop an unclosed aiosqlite worker during GC without touching a closing loop."""
+    if isinstance(conn, _InlineMemoryConnection):
+        conn.stop()
+        return
     sentinel = getattr(aiosqlite.core, "_STOP_RUNNING_SENTINEL", None)
     tx_queue = getattr(conn, "_tx", None)
     if sentinel is None or tx_queue is None or not hasattr(conn, "_connection"):
@@ -373,8 +376,7 @@ class SQLiteBase:
         else:
             conn = aiosqlite.connect(self._db_path, autocommit=True)
             # Unclosed stores held in reference cycles must not hang process exit.
-            if (thread := getattr(conn, "_thread", None)) is not None:
-                thread.daemon = True
+            conn._thread.daemon = True
             await conn
         try:
             conn.row_factory = sqlite3.Row
