@@ -13,13 +13,11 @@ from icaldav.webdav.engine.if_header import (
 )
 from icaldav.webdav.engine.if_header import evaluate_if_header as _evaluate_parsed_if
 from icaldav.webdav.engine.lock import check_write_locks
-from icaldav.webdav.engine.paths import strip_base_path_segments
 from icaldav.webdav.protocol import (
     DAV,
     DavPrivilege,
     HttpHeader,
     MediaType,
-    decode_wire_path_segments,
     format_etag,
 )
 from icaldav.webdav.server.access import (
@@ -28,7 +26,7 @@ from icaldav.webdav.server.access import (
     has_any_privilege,
 )
 from icaldav.webdav.server.context import WebDavContext
-from icaldav.webdav.server.http import DavHttpError, validate_same_origin_url
+from icaldav.webdav.server.http import DavHttpError, resolve_canonical_uri_path
 from icaldav.webdav.store.types import (
     CollectionPath,
     LockRecord,
@@ -65,24 +63,11 @@ def _resolve_tag_paths(
         raw_tag = clause.resource_tag
         if raw_tag is None or raw_tag in tag_paths:
             continue
-        try:
-            split = validate_same_origin_url(request, raw_tag)
-        except DavHttpError as err:
-            if err.status == 502:
-                raise DavHttpError(
-                    400, "Bad Request: Cross-origin Resource-Tag rejected"
-                ) from err
-            raise
-        decoded = decode_wire_path_segments(split.path, allow_empty=True)
-        assert decoded is not None
-        stripped = strip_base_path_segments(decoded, base_path)
-        if stripped is None:
-            raise DavHttpError(400, "Bad Request: Cross-prefix Resource-Tag rejected")
-        norm_path = f"/{'/'.join(stripped)}" if stripped else "/"
-        tag_paths[raw_tag] = norm_path
-        tag_acl_hrefs[norm_path] = _acl_href(
-            norm_path, trailing_slash=split.path.endswith("/")
+        norm_path, trailing_slash = resolve_canonical_uri_path(
+            request, raw_tag, base_path=base_path, cross_origin_status=400
         )
+        tag_paths[raw_tag] = norm_path
+        tag_acl_hrefs[norm_path] = _acl_href(norm_path, trailing_slash=trailing_slash)
         if len(tag_paths) > MAX_IF_RESOURCE_TAGS:
             raise DavHttpError(
                 400,
