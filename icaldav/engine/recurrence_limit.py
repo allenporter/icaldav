@@ -9,6 +9,7 @@ from ical.calendar_stream import IcsCalendarStream
 from ical.event import Event
 from ical.exceptions import CalendarError
 from ical.parsing.component import ParsedComponent
+from ical.recur_adapter import is_this_and_future_override
 from ical.todo import Todo
 from ical.types.duration import Duration
 from ical.types.period import Period
@@ -21,7 +22,6 @@ from icaldav.engine.duration import (
     RecurringItem,
     bounded_overlapping,
     index_masters_by_uid,
-    is_this_and_future,
     pad_time_window,
     to_utc_clamped,
 )
@@ -114,6 +114,16 @@ def _original_slot_overlaps(
     )
 
 
+def _instance_anchor(inst: RecurringItem, *, check_rid: bool) -> date | datetime | None:
+    if not check_rid:
+        return inst.dtstart
+    return (
+        RecurrenceId.to_value(inst.recurrence_id)
+        if inst.recurrence_id is not None
+        else None
+    )
+
+
 def _this_and_future_impacts(
     master: RecurringItem | None,
     override: RecurringItem,
@@ -149,11 +159,7 @@ def _this_and_future_impacts(
             ):
                 if not item_overlaps_window(inst, start_dt, end_dt, default_tz):
                     continue
-                anchor = (
-                    RecurrenceId.to_value(inst.recurrence_id)
-                    if check_rid and inst.recurrence_id is not None
-                    else (None if check_rid else inst.dtstart)
-                )
+                anchor = _instance_anchor(inst, check_rid=check_rid)
                 if (
                     anchor is not None
                     and to_utc_clamped(anchor, default_tz) >= orig_utc
@@ -190,7 +196,7 @@ def _override_impacts_range(
         default_tz,
     ):
         return True
-    if is_this_and_future(override):
+    if is_this_and_future_override(override):
         return _this_and_future_impacts(
             master,
             override,

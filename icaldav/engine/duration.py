@@ -10,10 +10,11 @@ from typing import TypeVar
 from ical.event import Event
 from ical.exceptions import RecurrenceError
 from ical.journal import Journal
+from ical.recur_adapter import is_this_and_future_override
 from ical.timeline import generic_timeline
 from ical.todo import Todo
 from ical.types.duration import add_duration as ical_add_duration
-from ical.types.recur import Frequency, Range, Recur, RecurrenceId
+from ical.types.recur import Frequency, Recur, RecurrenceId
 
 from icaldav.protocol import ICalComponent
 
@@ -145,7 +146,7 @@ _BoundItemT = TypeVar("_BoundItemT", bound=Event | Todo | Journal)
 
 def with_override_exdates(
     master: _BoundItemT,
-    items: Sequence[Event | Todo | Journal],
+    items: Sequence[RecurringItem],
 ) -> _BoundItemT:
     """Return `master` with sibling RECURRENCE-ID anchor slots excluded via EXDATE matching `ical`."""
     if master.recurrence_id is not None or not master.uid:
@@ -238,14 +239,14 @@ def _check_backshift_thisandfuture(
     if not masters:
         return
     for item in items:
-        if not is_this_and_future(item) or item.uid is None:
+        if not is_this_and_future_override(item) or item.uid is None:
             continue
         if (master := masters.get(item.uid)) is not None:
             _validate_backshift_override(item, master, default_tz, max_steps)
 
 
 def check_recurrence_bounds(
-    items: Sequence[Event | Todo | Journal],
+    items: Sequence[RecurringItem],
     default_tz: tzinfo,
     *,
     max_steps: int = MAX_TIMELINE_INSTANCES,
@@ -294,14 +295,6 @@ def bounded_overlapping(
 def is_recurring(item: RecurringItem) -> bool:
     """Return True if `item` defines a recurrence set via RRULE or RDATE."""
     return item.dtstart is not None and (item.rrule is not None or bool(item.rdate))
-
-
-def is_this_and_future(item: Event | Todo | Journal) -> bool:
-    """Return True if `item` carries `RECURRENCE-ID;RANGE=THISANDFUTURE`."""
-    return (
-        item.recurrence_id is not None
-        and item.recurrence_id.range == Range.THIS_AND_FUTURE
-    )
 
 
 def prepare_dated_timeline_items(
