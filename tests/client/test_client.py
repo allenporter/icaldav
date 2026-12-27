@@ -43,9 +43,11 @@ from icaldav.server.router import create_app
 from icaldav.store.memory import MemoryStore
 from icaldav.store.types import CollectionKind
 from icaldav.webdav.client.transport import RetryPolicy
+from icaldav.webdav.protocol import LockScope, LockType
 from icaldav.webdav.store.types import PropertyTag
 from icaldav.webdav.xml.error import build_dav_error_xml
-from icaldav.webdav.xml.namespaces import DAV
+from icaldav.webdav.xml.lock import LockEntry
+from icaldav.webdav.xml.namespaces import DAV, DavProp
 from icaldav.xml.proppatch import parse_supported_calendar_component_set
 from icaldav.xml.report import (
     build_report_response,
@@ -1740,3 +1742,63 @@ async def test_calendar_query_uid_filter_roundtrip() -> None:
         results = await client.calendar_query(url, component="VEVENT", uid="abc")
 
     assert [r.extracted_uid for r in results] == ["abc"]
+
+
+async def test_caldav_client_propfind_lock_properties_loopback() -> None:
+    """CalDavClient.propfind exposes typed supportedlock and lockdiscovery from CalDavRouter."""
+    store = MemoryStore()
+    await store.create_collection("/work", kind=CollectionKind.CALENDAR)
+    app = create_app(store, default_user="user")
+    ics = (
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n"
+        "BEGIN:VEVENT\r\nUID:lock-test\r\nDTSTART:20260101T090000Z\r\n"
+        "DTEND:20260101T100000Z\r\nSUMMARY:Locked\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+    )
+
+    async with (
+        TestServer(app) as server,
+        TestClient(server) as test_client,
+        CalDavClient(session=test_client.session) as client,
+    ):
+        url = str(server.make_url("/work/lock-test.ics"))
+        await client.put_resource(url, ics)
+
+        before = await client.propfind(
+            url, depth=0, props=[DavProp.SUPPORTEDLOCK, DavProp.LOCKDISCOVERY]
+        )
+        assert len(before) == 1
+        assert before[0].supportedlock == [
+            LockEntry(scope=LockScope.EXCLUSIVE, lock_type=LockType.WRITE),
+            LockEntry(scope=LockScope.SHARED, lock_type=LockType.WRITE),
+        ]
+        assert before[0].lockdiscovery == []
+
+        created = await client.webdav.lock(
+            url,
+            scope=LockScope.EXCLUSIVE,
+            depth="0",
+            timeout="Second-300",
+            owner="alice",
+        )
+        during = await client.propfind(
+            url, depth=0, props=[DavProp.SUPPORTEDLOCK, DavProp.LOCKDISCOVERY]
+        )
+        webdav_during = await client.webdav.propfind(
+            url, depth=0, props=[DavProp.SUPPORTEDLOCK, DavProp.LOCKDISCOVERY]
+        )
+        assert webdav_during[0].lockdiscovery == during[0].lockdiscovery
+        assert webdav_during[0].supportedlock == before[0].supportedlock
+        assert during[0].lockdiscovery is not None
+        assert len(during[0].lockdiscovery) == 1
+        active = during[0].lockdiscovery[0]
+        assert active.token == created.token
+        assert active.scope is LockScope.EXCLUSIVE
+        assert active.lock_type is LockType.WRITE
+        assert active.depth == "0"
+        assert active.lock_root == "/work/lock-test.ics"
+        assert active.owner_xml == '<d:owner xmlns:d="DAV:">alice</d:owner>'
+        assert active.timeout is not None and active.timeout.startswith("Second-")
+
+        await client.webdav.unlock(url, created.token)
+        after = await client.propfind(url, depth=0, props=[DavProp.LOCKDISCOVERY])
+        assert after[0].lockdiscovery == []

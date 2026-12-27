@@ -5,7 +5,11 @@ from __future__ import annotations
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 
-from icaldav.webdav.xml.codec import parse_http_status, parse_xml_tolerant
+from icaldav.webdav.xml.codec import (
+    effective_xml_lang,
+    parse_http_status,
+    parse_xml_tolerant,
+)
 from icaldav.webdav.xml.namespaces import (
     DAV_HREF,
     DAV_MULTISTATUS,
@@ -23,6 +27,7 @@ class RawPropstat:
 
     status_texts: tuple[str | None, ...]
     props: tuple[ET.Element, ...]
+    xml_lang: str | None = None
 
     def status_code(self, *, default: int) -> int:
         """Return the HTTP status code for this propstat, or 0 if duplicate `<DAV:status>` elements exist."""
@@ -40,6 +45,7 @@ class RawMultiStatusResponse:
     hrefs: tuple[str, ...]
     propstats: tuple[RawPropstat, ...]
     status_texts: tuple[str | None, ...]
+    xml_lang: str | None = None
 
     @property
     def href(self) -> str:
@@ -53,9 +59,12 @@ class RawMultiStatus:
 
     responses: tuple[RawMultiStatusResponse, ...]
     sync_token: str | None = None
+    xml_lang: str | None = None
 
 
-def _parse_raw_propstat(propstat_elem: ET.Element) -> RawPropstat:
+def _parse_raw_propstat(
+    propstat_elem: ET.Element, inherited_lang: str | None
+) -> RawPropstat:
     """Collect `<DAV:status>` texts and `<DAV:prop>` elements without dropping empty statuses."""
     status_texts: list[str | None] = []
     props: list[ET.Element] = []
@@ -64,11 +73,18 @@ def _parse_raw_propstat(propstat_elem: ET.Element) -> RawPropstat:
             status_texts.append(child.text if len(child) == 0 else None)
         elif child.tag == DAV_PROP:
             props.append(child)
-    return RawPropstat(status_texts=tuple(status_texts), props=tuple(props))
+    return RawPropstat(
+        status_texts=tuple(status_texts),
+        props=tuple(props),
+        xml_lang=effective_xml_lang(propstat_elem, inherited_lang),
+    )
 
 
-def _parse_raw_response(resp_elem: ET.Element) -> RawMultiStatusResponse:
+def _parse_raw_response(
+    resp_elem: ET.Element, inherited_lang: str | None
+) -> RawMultiStatusResponse:
     """Parse a single `<DAV:response>` element strictly using Clark-notation tags."""
+    resp_lang = effective_xml_lang(resp_elem, inherited_lang)
     hrefs: list[str] = []
     propstats: list[RawPropstat] = []
     status_texts: list[str | None] = []
@@ -77,13 +93,14 @@ def _parse_raw_response(resp_elem: ET.Element) -> RawMultiStatusResponse:
             if len(child) == 0 and child.text and (href := child.text.strip()):
                 hrefs.append(href)
         elif child.tag == DAV_PROPSTAT:
-            propstats.append(_parse_raw_propstat(child))
+            propstats.append(_parse_raw_propstat(child, resp_lang))
         elif child.tag == DAV_STATUS:
             status_texts.append(child.text if len(child) == 0 else None)
     return RawMultiStatusResponse(
         hrefs=tuple(hrefs),
         propstats=tuple(propstats),
         status_texts=tuple(status_texts),
+        xml_lang=resp_lang,
     )
 
 
@@ -97,11 +114,12 @@ def parse_multistatus(xml_bytes: bytes) -> RawMultiStatus:
     if root is None:
         return RawMultiStatus(responses=())
 
+    root_lang = effective_xml_lang(root, None)
     responses: list[RawMultiStatusResponse] = []
     sync_token: str | None = None
     for child in root:
         if child.tag == DAV_RESPONSE:
-            responses.append(_parse_raw_response(child))
+            responses.append(_parse_raw_response(child, root_lang))
         elif (
             child.tag == DAV_SYNC_TOKEN
             and sync_token is None
@@ -110,4 +128,6 @@ def parse_multistatus(xml_bytes: bytes) -> RawMultiStatus:
         ):
             if token := child.text.strip():
                 sync_token = token
-    return RawMultiStatus(responses=tuple(responses), sync_token=sync_token)
+    return RawMultiStatus(
+        responses=tuple(responses), sync_token=sync_token, xml_lang=root_lang
+    )

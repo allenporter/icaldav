@@ -4,13 +4,17 @@ import xml.etree.ElementTree as ET
 
 import pytest
 
+from icaldav.webdav.protocol import LockScope, LockType
 from icaldav.webdav.store.types import LockRecord
 from icaldav.webdav.xml.codec import decode_infoset
 from icaldav.webdav.xml.lock import (
+    LockEntry,
     build_lock_prop_response_xml,
     build_lockdiscovery_element,
     build_supportedlock_element,
     parse_lock_request,
+    parse_lockdiscovery_element,
+    parse_supportedlock_element,
 )
 from icaldav.webdav.xml.namespaces import DAV, XML_LANG, qname
 
@@ -178,3 +182,75 @@ def test_build_supportedlock_and_lock_prop_response() -> None:
     assert timeout is not None and timeout.text == "Infinite"
     lockroot_href = root.find(f".//{qname(DAV, 'lockroot')}/{qname(DAV, 'href')}")
     assert lockroot_href is not None and lockroot_href.text == "/cal/"
+
+
+def test_parse_supportedlock_element_round_trip_and_extensions() -> None:
+    """parse_supportedlock_element decodes LockEntry pairs and ignores foreign extensions."""
+    sup = build_supportedlock_element([("exclusive", "write"), ("shared", "write")])
+    assert parse_supportedlock_element(sup) == [
+        LockEntry(scope=LockScope.EXCLUSIVE, lock_type=LockType.WRITE),
+        LockEntry(scope=LockScope.SHARED, lock_type=LockType.WRITE),
+    ]
+    assert (
+        parse_supportedlock_element(ET.fromstring('<D:supportedlock xmlns:D="DAV:"/>'))
+        == []
+    )
+
+    with_ext = ET.fromstring(
+        '<D:supportedlock xmlns:D="DAV:" xmlns:X="urn:example:ext">'
+        "<X:note>ignored</X:note>"
+        "<D:lockentry>"
+        "<X:meta/>"
+        "<D:lockscope><D:shared/></D:lockscope>"
+        "<D:locktype><D:write/></D:locktype>"
+        "</D:lockentry>"
+        "</D:supportedlock>"
+    )
+    assert parse_supportedlock_element(with_ext) == [
+        LockEntry(scope=LockScope.SHARED, lock_type=LockType.WRITE)
+    ]
+
+
+@pytest.mark.parametrize(
+    "bad_xml",
+    [
+        b'<D:supportedlock xmlns:D="DAV:">stray</D:supportedlock>',
+        b'<D:supportedlock xmlns:D="DAV:"><D:extra/></D:supportedlock>',
+        b'<D:supportedlock xmlns:D="DAV:"><D:lockentry><D:lockscope><D:exclusive/></D:lockscope></D:lockentry></D:supportedlock>',
+        b'<D:supportedlock xmlns:D="DAV:"><D:lockentry><D:locktype><D:write/></D:locktype></D:lockentry></D:supportedlock>',
+        b'<D:supportedlock xmlns:D="DAV:"><D:lockentry><D:lockscope><D:exclusive/></D:lockscope><D:lockscope><D:shared/></D:lockscope><D:locktype><D:write/></D:locktype></D:lockentry></D:supportedlock>',
+    ],
+)
+def test_parse_supportedlock_element_rejects_invalid_dav_xml(bad_xml: bytes) -> None:
+    """parse_supportedlock_element rejects malformed DAV: children and values."""
+    with pytest.raises(ValueError):
+        parse_supportedlock_element(ET.fromstring(bad_xml))
+
+
+def test_parse_lockdiscovery_element_round_trip_and_root_lang() -> None:
+    """parse_lockdiscovery_element round-trips built locks and inherits root_lang."""
+    lock = LockRecord(
+        token="urn:uuid:33333333-3333-3333-3333-333333333333",
+        lock_root="/cal/ev.ics",
+        lock_root_href="/cal/ev.ics",
+        scope=LockScope.EXCLUSIVE,
+        lock_type=LockType.WRITE,
+        depth="0",
+        owner_xml='\x00xml:<d:owner xmlns:d="DAV:">Alice</d:owner>',
+        creator_user_id="alice",
+        timeout_seconds=120,
+        expires_at=1120.0,
+        created_at=1000.0,
+    )
+    elem = build_lockdiscovery_element([lock], now=1000.0)
+    parsed = parse_lockdiscovery_element(elem, root_lang="fr")
+    assert len(parsed) == 1
+    assert parsed[0].scope is LockScope.EXCLUSIVE
+    assert parsed[0].lock_type is LockType.WRITE
+    assert parsed[0].depth == "0"
+    assert parsed[0].timeout == "Second-120"
+    assert parsed[0].token == lock.token
+    assert parsed[0].lock_root == "/cal/ev.ics"
+    assert (
+        parsed[0].owner_xml == '<d:owner xmlns:d="DAV:" xml:lang="fr">Alice</d:owner>'
+    )

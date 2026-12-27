@@ -34,6 +34,7 @@ from icaldav.webdav.xml.codec import (
     assert_element_only,
     assert_empty_reserved_element,
     decode_infoset,
+    effective_xml_lang,
     format_etag,
     format_http_status,
     is_infoset_value,
@@ -45,7 +46,13 @@ from icaldav.webdav.xml.codec import (
     strip_infoset_prefix,
     unquote_etag,
 )
-from icaldav.webdav.xml.lock import build_dav_lock_property
+from icaldav.webdav.xml.lock import (
+    ActiveLock,
+    LockEntry,
+    build_dav_lock_property,
+    parse_lockdiscovery_element,
+    parse_supportedlock_element,
+)
 from icaldav.webdav.xml.multistatus import RawPropstat, parse_multistatus
 from icaldav.webdav.xml.namespaces import (
     DAV,
@@ -70,9 +77,13 @@ _DAV_ALLPROP = qname(DAV, DavTag.ALLPROP)
 _DAV_INCLUDE = qname(DAV, DavTag.INCLUDE)
 _DAV_PROPNAME = qname(DAV, DavTag.PROPNAME)
 _DAV_RESOURCETYPE = qname(DAV, DavProp.RESOURCETYPE)
+_DAV_LOCKDISCOVERY = qname(DAV, DavProp.LOCKDISCOVERY)
+_DAV_SUPPORTEDLOCK = qname(DAV, DavProp.SUPPORTEDLOCK)
 _DAV_RESOURCETYPE_TAG = PropertyTag(DAV, DavProp.RESOURCETYPE)
 _DAV_DISPLAYNAME_TAG = PropertyTag(DAV, DavProp.DISPLAYNAME)
 _DAV_GETETAG_TAG = PropertyTag(DAV, DavProp.GETETAG)
+_DAV_LOCKDISCOVERY_TAG = PropertyTag(DAV, DavProp.LOCKDISCOVERY)
+_DAV_SUPPORTEDLOCK_TAG = PropertyTag(DAV, DavProp.SUPPORTEDLOCK)
 _DAV_COLLECTION_TAG = PropertyTag(DAV, DavTag.COLLECTION)
 _SINGLE_HREF_PROPS = frozenset(
     {
@@ -125,27 +136,37 @@ class PropfindItem:
             for ps in self.propstats
         )
 
+    def _first_ok_prop(self, tag: PropertyTag) -> Any:
+        for ps in self.propstats:
+            if ps.status_code == 200 and tag in ps.properties:
+                return ps.properties[tag]
+        return None
+
     @property
     def displayname(self) -> str | None:
         """Return the DAV:displayname property value if present in a 200 OK status."""
-        for ps in self.propstats:
-            if ps.status_code == 200 and _DAV_DISPLAYNAME_TAG in ps.properties:
-                return ps.properties[_DAV_DISPLAYNAME_TAG]
-        return None
+        return self._first_ok_prop(_DAV_DISPLAYNAME_TAG)
 
     @property
     def etag(self) -> str | None:
         """Return the DAV:getetag property value if present in a 200 OK status."""
-        for ps in self.propstats:
-            if ps.status_code == 200 and _DAV_GETETAG_TAG in ps.properties:
-                return ps.properties[_DAV_GETETAG_TAG]
-        return None
+        return self._first_ok_prop(_DAV_GETETAG_TAG)
 
     @property
     def normalized_etag(self) -> str | None:
         """Return the DAV:getetag property value stripped of surrounding quotes (preserving weak ETags)."""
         raw = self.etag
         return unquote_etag(raw) if raw is not None else None
+
+    @property
+    def lockdiscovery(self) -> list[ActiveLock] | None:
+        """Return parsed DAV:lockdiscovery entries if present in a 200 OK status."""
+        return self._first_ok_prop(_DAV_LOCKDISCOVERY_TAG)
+
+    @property
+    def supportedlock(self) -> list[LockEntry] | None:
+        """Return parsed DAV:supportedlock entries if present in a 200 OK status."""
+        return self._first_ok_prop(_DAV_SUPPORTEDLOCK_TAG)
 
     @property
     def resource_path(self) -> ResourcePath:
@@ -237,8 +258,19 @@ def extract_hrefs(prop: ET.Element) -> list[str]:
 def _parse_prop_value(
     prop: ET.Element,
     href_set_props: AbstractSet[str],
-) -> str | list[str]:
-    """Parse a non-resourcetype property element, preserving nested `<DAV:href>` values."""
+    *,
+    status_code: int,
+    root_lang: str | None,
+) -> str | list[str] | list[ActiveLock] | list[LockEntry]:
+    """Parse a non-resourcetype property element, preserving structured href and lock values."""
+    if prop.tag == _DAV_LOCKDISCOVERY:
+        return (
+            parse_lockdiscovery_element(prop, root_lang=root_lang)
+            if status_code == 200
+            else []
+        )
+    if prop.tag == _DAV_SUPPORTEDLOCK:
+        return parse_supportedlock_element(prop) if status_code == 200 else []
     if prop.tag in _SINGLE_HREF_PROPS:
         hrefs = extract_hrefs(prop)
         return hrefs[0] if hrefs else ""
@@ -261,8 +293,12 @@ def _parse_resourcetype_children(prop: ET.Element) -> list[PropertyTag]:
 def _parse_prop_children(
     prop_elem: ET.Element,
     href_set_props: AbstractSet[str],
+    *,
+    status_code: int,
+    inherited_lang: str | None,
 ) -> dict[PropertyTag, Any]:
     """Parse namespace-qualified property children inside a `<DAV:prop>` element."""
+    prop_lang = effective_xml_lang(prop_elem, inherited_lang)
     parsed_props: dict[PropertyTag, Any] = {}
     for prop in prop_elem:
         try:
@@ -272,17 +308,30 @@ def _parse_prop_children(
         if prop.tag == _DAV_RESOURCETYPE:
             parsed_props[tag] = _parse_resourcetype_children(prop)
         else:
-            parsed_props[tag] = _parse_prop_value(prop, href_set_props)
+            parsed_props[tag] = _parse_prop_value(
+                prop,
+                href_set_props,
+                status_code=status_code,
+                root_lang=prop_lang,
+            )
     return parsed_props
 
 
 def _adapt_propstat(raw: RawPropstat, href_set_props: AbstractSet[str]) -> Propstat:
     """Convert a `RawPropstat` into a PROPFIND `Propstat` dataclass."""
+    status_code = raw.status_code(default=0)
     parsed_props: dict[PropertyTag, Any] = {}
     for prop_elem in raw.props:
-        parsed_props.update(_parse_prop_children(prop_elem, href_set_props))
+        parsed_props.update(
+            _parse_prop_children(
+                prop_elem,
+                href_set_props,
+                status_code=status_code,
+                inherited_lang=raw.xml_lang,
+            )
+        )
     return Propstat(
-        status_code=raw.status_code(default=0),
+        status_code=status_code,
         properties=parsed_props,
     )
 
@@ -292,7 +341,16 @@ def parse_multistatus_xml(
     *,
     extra_href_set_props: AbstractSet[str] = frozenset(),
 ) -> list[PropfindItem]:
-    """Parse a WebDAV <DAV:multistatus> XML response body into PropfindItem dataclasses."""
+    """Parse a WebDAV <DAV:multistatus> XML response body into PropfindItem dataclasses.
+
+    Returns an empty list for empty, malformed, unsafe, or non-`DAV:multistatus`
+    envelopes. Within a 200 OK propstat, `DAV:lockdiscovery` and `DAV:supportedlock`
+    are parsed strictly so malformed lock state is not silently reported as empty.
+
+    Raises:
+        ValueError: If a 200 OK propstat contains malformed `DAV:lockdiscovery` or
+            `DAV:supportedlock` XML.
+    """
     href_set_props = (
         _HREF_SET_PROPS | extra_href_set_props
         if extra_href_set_props
