@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Sequence
-from urllib.parse import SplitResult
+from typing import NamedTuple
+from urllib.parse import SplitResult, quote, unquote, urlsplit
 
 from icaldav.webdav.engine.acl import normalized_origin, parse_safe_href
 from icaldav.webdav.protocol import decode_wire_path_segments, is_valid_path_segment
@@ -136,3 +138,135 @@ def resolve_internal_href(raw: str, origin: tuple[str, str, int] | None) -> str 
     if raw.startswith("/") and not raw.startswith("//"):
         return normalize_decoded_local_path(raw)
     return resolve_local_href(raw, origin)
+
+
+class HrefTarget(NamedTuple):
+    """Canonicalized origin and path extracted from an href or URL."""
+
+    scheme: str | None
+    host: str | None
+    port: int | None
+    path: str
+
+    @property
+    def has_origin(self) -> bool:
+        """Return True when this target includes a scheme or host."""
+        return self.scheme is not None or self.host is not None
+
+
+_UNRESERVED_CHARS = frozenset(
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~"
+)
+_PCT_OR_BARE_RE = re.compile(r"%(?:([0-9a-fA-F]{2})|)")
+
+
+def _normalize_pct(match: re.Match[str]) -> str:
+    hex_digits = match.group(1)
+    if hex_digits is None:
+        return "%25"
+    ch = chr(int(hex_digits, 16))
+    return ch if ch in _UNRESERVED_CHARS else f"%{hex_digits.upper()}"
+
+
+def _canonicalize_raw_path(path: str) -> str:
+    quoted = quote(path, safe="/:@!$&'()*+,;=-._~%")
+    normalized = _PCT_OR_BARE_RE.sub(_normalize_pct, quoted)
+    if not normalized.startswith("/"):
+        normalized = f"/{normalized}"
+    return normalized.rstrip("/") or "/"
+
+
+def parse_href_target(raw: str) -> HrefTarget | None:
+    """Parse an href or URL into a canonical `HrefTarget`, or None if empty/invalid."""
+    cleaned = raw.strip()
+    if not cleaned:
+        return None
+    try:
+        parsed = urlsplit(cleaned)
+        port = parsed.port
+    except ValueError:
+        return None
+    if parsed.netloc and not parsed.hostname:
+        return None
+    has_origin = bool(parsed.scheme or parsed.netloc)
+    scheme: str | None = None
+    host: str | None = None
+    norm_port: int | None = None
+    if has_origin:
+        scheme = parsed.scheme.lower()
+        host = (parsed.hostname or "").lower()
+        norm = normalized_origin(scheme, host, port) if host else None
+        if norm is not None:
+            scheme, host, norm_port = norm
+        else:
+            norm_port = port
+    return HrefTarget(
+        scheme=scheme,
+        host=host,
+        port=norm_port,
+        path=_canonicalize_raw_path(parsed.path),
+    )
+
+
+def _origin_matches(href: HrefTarget, expected: HrefTarget) -> bool:
+    if href.has_origin and expected.has_origin:
+        return (href.scheme, href.host, href.port) == (
+            expected.scheme,
+            expected.host,
+            expected.port,
+        )
+    # Reject scheme-relative authority hrefs like `//work/` against a path-only target.
+    return not (href.has_origin and href.scheme == "")
+
+
+def matches_target_hrefs(
+    hrefs: Sequence[str], expected_target: HrefTarget | None
+) -> bool:
+    """Return True if any non-empty href matches `expected_target` path and compatible origin."""
+    parsed = [t for h in hrefs if (t := parse_href_target(h)) is not None]
+    if not parsed:
+        return False
+    if expected_target is None:
+        return True
+    return any(
+        t.path == expected_target.path and _origin_matches(t, expected_target)
+        for t in parsed
+    )
+
+
+def _is_valid_tombstone_path(cleaned: str) -> bool:
+    if any(ord(c) < 0x20 or ord(c) == 0x7F or c in "\\?#" for c in cleaned):
+        return False
+    try:
+        raw_path = urlsplit(cleaned).path
+    except ValueError:
+        return False
+    if not raw_path.startswith("/"):
+        return False
+    trimmed = raw_path.rstrip("/")
+    if not trimmed:
+        return True
+    return all(
+        (seg := unquote(s)) not in ("", ".", "..")
+        and "/" not in seg
+        and "\\" not in seg
+        for s in trimmed.split("/")[1:]
+    )
+
+
+def is_deleted_href_allowed(href: str, expected_target: HrefTarget | None) -> bool:
+    """Return True if a direct 404 tombstone `href` is safe and scoped to `expected_target`."""
+    cleaned = href.strip()
+    if not _is_valid_tombstone_path(cleaned):
+        return False
+    target = parse_href_target(cleaned)
+    if target is None or target.scheme == "":
+        return False
+    if expected_target is None:
+        return True
+    if not expected_target.has_origin and target.has_origin:
+        return False
+    if not _origin_matches(target, expected_target):
+        return False
+    prefix = "/" if expected_target.path == "/" else f"{expected_target.path}/"
+    return target.path.startswith(prefix) and target.path != expected_target.path

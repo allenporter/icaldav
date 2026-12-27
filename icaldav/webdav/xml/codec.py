@@ -7,7 +7,6 @@ import logging
 import xml.etree.ElementTree as ET
 import xml.parsers.expat as expat
 from collections.abc import Callable, Mapping, Sequence
-from collections.abc import Set as AbstractSet
 from typing import Literal, NoReturn, overload
 
 from icaldav.webdav.engine.paths import prefix_wire_href
@@ -350,12 +349,6 @@ def parse_xml_tolerant(
     return root
 
 
-def parse_root_tag(xml_bytes: bytes) -> str:
-    """Return the Clark-notation root tag name of an XML payload, or empty string if invalid."""
-    root = parse_xml_tolerant(xml_bytes)
-    return root.tag if root is not None else ""
-
-
 def peek_root_tag(xml_bytes: bytes) -> str:
     """Return the Clark-notation root tag name via streaming expat without building a DOM.
 
@@ -458,20 +451,10 @@ def assert_empty_reserved_element(
     reserved_namespaces: tuple[str, ...],
 ) -> None:
     """Ensure a DTD-EMPTY protocol element has no character data or reserved-namespace children."""
-    assert_allowed_children(elem, label, reserved_namespaces, frozenset())
-
-
-def assert_allowed_children(
-    elem: ET.Element,
-    label: str,
-    reserved_namespaces: tuple[str, ...],
-    allowed: AbstractSet[str],
-) -> None:
-    """Reject non-XML whitespace and unexpected reserved-namespace children (RFC 4918 §17)."""
     assert_element_only(elem, label)
     prefixes = tuple(f"{{{ns}}}" for ns in reserved_namespaces)
     for child in elem:
-        if child.tag.startswith(prefixes) and child.tag not in allowed:
+        if child.tag.startswith(prefixes):
             raise ValueError(f"Unexpected child element in {label}: {child.tag!r}")
 
 
@@ -494,33 +477,6 @@ def parse_prop_tag_list(
         tags.append(parser(child.tag))
     # RFC 4918 §9.1: a property may appear only once in a response.
     return tuple(dict.fromkeys(tags))
-
-
-def optional_single_child(
-    elem: ET.Element,
-    tag: str,
-    label: str,
-) -> ET.Element | None:
-    """Return the unique matching direct child element if present, or raise ValueError on duplicates."""
-    matches = [child for child in elem if child.tag == tag]
-    if len(matches) > 1:
-        raise ValueError(f"Duplicate {label} element")
-    return matches[0] if matches else None
-
-
-def require_single_child(
-    elem: ET.Element,
-    tag: str,
-    label: str,
-    *,
-    parent_label: str | None = None,
-) -> ET.Element:
-    """Return the unique direct child of `elem` matching `tag`, or raise ValueError."""
-    matches = [child for child in elem if child.tag == tag]
-    if len(matches) != 1:
-        prefix = f"{parent_label} must" if parent_label else "Element must"
-        raise ValueError(f"{prefix} contain exactly one {label} element")
-    return matches[0]
 
 
 def effective_xml_lang(elem: ET.Element, inherited_lang: str | None) -> str | None:

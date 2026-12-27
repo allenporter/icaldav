@@ -28,15 +28,12 @@ from icaldav.webdav.protocol import encode_wire_href
 from icaldav.webdav.store.types import PropertyTag, ResourcePath
 from icaldav.webdav.xml.acl import build_dav_acl_property
 from icaldav.webdav.xml.codec import (
-    append_href,
     append_prop_elements,
     append_propstat,
-    assert_element_only,
     assert_empty_reserved_element,
     decode_infoset,
     effective_xml_lang,
     format_etag,
-    format_http_status,
     is_infoset_value,
     parse_clark_tag,
     parse_prop_tag_list,
@@ -46,6 +43,7 @@ from icaldav.webdav.xml.codec import (
     strip_infoset_prefix,
     unquote_etag,
 )
+from icaldav.webdav.xml.dom import Ns, XmlReader, el, href_el
 from icaldav.webdav.xml.lock import (
     ActiveLock,
     LockEntry,
@@ -53,16 +51,17 @@ from icaldav.webdav.xml.lock import (
     parse_lockdiscovery_element,
     parse_supportedlock_element,
 )
-from icaldav.webdav.xml.multistatus import RawPropstat, parse_multistatus
+from icaldav.webdav.xml.multistatus import (
+    RawPropstat,
+    build_multistatus_xml,
+    build_response_element,
+    parse_multistatus,
+)
 from icaldav.webdav.xml.namespaces import (
     DAV,
-    DAV_ERROR,
     DAV_HREF,
-    DAV_MULTISTATUS,
     DAV_PROP,
     DAV_RESPONSE,
-    DAV_STATUS,
-    DAV_SYNC_TOKEN,
     DavProp,
     DavTag,
     qname,
@@ -71,46 +70,57 @@ from icaldav.webdav.xml.namespaces import (
 type PropertyBuilder = Callable[[PropertyTag, Any], ET.Element | None]
 
 _LOGGER = logging.getLogger(__name__)
-_DAV_PREFIX = f"{{{DAV}}}"
-_DAV_PROPFIND = qname(DAV, DavTag.PROPFIND)
-_DAV_ALLPROP = qname(DAV, DavTag.ALLPROP)
-_DAV_INCLUDE = qname(DAV, DavTag.INCLUDE)
-_DAV_PROPNAME = qname(DAV, DavTag.PROPNAME)
-_DAV_RESOURCETYPE = qname(DAV, DavProp.RESOURCETYPE)
-_DAV_LOCKDISCOVERY = qname(DAV, DavProp.LOCKDISCOVERY)
-_DAV_SUPPORTEDLOCK = qname(DAV, DavProp.SUPPORTEDLOCK)
+_D = Ns(DAV)
+_DAV_PROPFIND = _D(DavTag.PROPFIND)
+_DAV_ALLPROP = _D(DavTag.ALLPROP)
+_DAV_INCLUDE = _D(DavTag.INCLUDE)
+_DAV_PROPNAME = _D(DavTag.PROPNAME)
+_DAV_RESOURCETYPE = _D(DavProp.RESOURCETYPE)
+_DAV_LOCKDISCOVERY = _D(DavProp.LOCKDISCOVERY)
+_DAV_SUPPORTEDLOCK = _D(DavProp.SUPPORTEDLOCK)
+
 _DAV_RESOURCETYPE_TAG = PropertyTag(DAV, DavProp.RESOURCETYPE)
 _DAV_DISPLAYNAME_TAG = PropertyTag(DAV, DavProp.DISPLAYNAME)
 _DAV_GETETAG_TAG = PropertyTag(DAV, DavProp.GETETAG)
 _DAV_LOCKDISCOVERY_TAG = PropertyTag(DAV, DavProp.LOCKDISCOVERY)
 _DAV_SUPPORTEDLOCK_TAG = PropertyTag(DAV, DavProp.SUPPORTEDLOCK)
 _DAV_COLLECTION_TAG = PropertyTag(DAV, DavTag.COLLECTION)
+
 _SINGLE_HREF_PROPS = frozenset(
     {
-        qname(DAV, DavProp.CURRENT_USER_PRINCIPAL),
-        qname(DAV, DavProp.PRINCIPAL_URL),
-        qname(DAV, DavProp.OWNER),
-        qname(DAV, DavProp.GROUP),
+        _D(DavProp.CURRENT_USER_PRINCIPAL),
+        _D(DavProp.PRINCIPAL_URL),
+        _D(DavProp.OWNER),
+        _D(DavProp.GROUP),
     }
 )
 _HREF_SET_PROPS = frozenset(
     {
-        qname(DAV, DavProp.INHERITED_ACL_SET),
-        qname(DAV, DavProp.PRINCIPAL_COLLECTION_SET),
-        qname(DAV, DavProp.ALTERNATE_URI_SET),
-        qname(DAV, DavProp.GROUP_MEMBER_SET),
-        qname(DAV, DavProp.GROUP_MEMBERSHIP),
+        _D(DavProp.INHERITED_ACL_SET),
+        _D(DavProp.PRINCIPAL_COLLECTION_SET),
+        _D(DavProp.ALTERNATE_URI_SET),
+        _D(DavProp.GROUP_MEMBER_SET),
+        _D(DavProp.GROUP_MEMBERSHIP),
     }
+)
+_TEXT_DAV_PROPS = frozenset(
+    {
+        DavProp.SYNC_TOKEN,
+        DavProp.DISPLAYNAME,
+        DavProp.CREATIONDATE,
+        DavProp.GETCONTENTLENGTH,
+        DavProp.GETCONTENTTYPE,
+        DavProp.GETLASTMODIFIED,
+    }
+)
+_ALLOWED_PROPFIND_CHILDREN = frozenset(
+    {_DAV_PROPNAME, _DAV_ALLPROP, _DAV_INCLUDE, DAV_PROP}
 )
 
 
 @dataclass
 class Propstat:
-    """Represents a <DAV:propstat> element inside a WebDAV Multi-Status response item.
-
-    RFC Reference:
-        - RFC 4918 Section 14.22: DAV:propstat Element.
-    """
+    """Represents a <DAV:propstat> element inside a WebDAV Multi-Status response item."""
 
     status_code: int
     properties: dict[PropertyTag, Any] = field(default_factory=dict)
@@ -118,11 +128,7 @@ class Propstat:
 
 @dataclass
 class PropfindItem:
-    """Represents a single <DAV:response> element inside a Multi-Status XML response.
-
-    RFC Reference:
-        - RFC 4918 Section 14.24: DAV:response Element.
-    """
+    """Represents a single <DAV:response> element inside a Multi-Status XML response."""
 
     href: str
     propstats: list[Propstat] = field(default_factory=list)
@@ -181,65 +187,41 @@ class PropfindItem:
 
 def build_propfind_xml(props: Sequence[PropertyTag] | None = None) -> bytes:
     """Build a <d:propfind> XML request body bytes (RFC 4918 §9.1, §14.20)."""
-    root = ET.Element(_DAV_PROPFIND)
     if not props:
-        ET.SubElement(root, _DAV_ALLPROP)
-    else:
-        append_prop_elements(root, props)
+        return serialize_xml(el(_DAV_PROPFIND, el(_DAV_ALLPROP)))
+    root = el(_DAV_PROPFIND)
+    append_prop_elements(root, props)
     return serialize_xml(root)
 
 
-def _parse_single_propfind_child(child: ET.Element) -> PropfindRequest:
-    """Parse a single recognized `<DAV:propfind>` child element."""
-    if child.tag == _DAV_PROPNAME:
-        assert_empty_reserved_element(child, "DAV:propname", (DAV,))
-        return PropfindRequest(mode=PropfindMode.PROPNAME)
-    if child.tag == _DAV_ALLPROP:
-        assert_empty_reserved_element(child, "DAV:allprop", (DAV,))
-        return PropfindRequest(mode=PropfindMode.ALLPROP)
-    if child.tag == DAV_PROP:
-        return PropfindRequest(
-            mode=PropfindMode.PROP,
-            props=parse_prop_tag_list(child, "DAV:prop", allow_null_namespace=True),
-        )
-    raise ValueError(f"Unexpected element in DAV:propfind: {child.tag!r}")
-
-
 def parse_propfind_request(xml_bytes: bytes) -> PropfindRequest:
-    """Parse and validate a `<DAV:propfind>` XML request body (RFC 4918 §9.1, §14.20).
-
-    Empty or whitespace-only request bodies are treated as `DAV:allprop` requests.
-    Unrecognized non-`DAV:` extension children are ignored per RFC 4918 §17 and
-    Appendix A.4; if none of the recognized `DAV:` forms remain, raises `ValueError`.
-
-    Raises:
-        ValueError: If the body is malformed XML, violates the `propfind` grammar,
-            contains malformed property tags, contains forbidden DTD/entity
-            declarations, or exceeds XML depth limits.
-    """
+    """Parse and validate a `<DAV:propfind>` XML request body (RFC 4918 §9.1, §14.20)."""
     root = parse_xml(xml_bytes, expected_root=_DAV_PROPFIND, allow_empty=True)
     if root is None:
         return PropfindRequest(mode=PropfindMode.ALLPROP)
-    assert_element_only(root, "DAV:propfind")
-
-    dav_children = [child for child in root if child.tag.startswith(_DAV_PREFIX)]
-    if len(dav_children) == 1:
-        return _parse_single_propfind_child(dav_children[0])
-    # RFC 4918 §17: element ordering is irrelevant unless otherwise stated.
-    if len(dav_children) == 2 and {c.tag for c in dav_children} == {
-        _DAV_ALLPROP,
-        _DAV_INCLUDE,
-    }:
-        by_tag = {c.tag: c for c in dav_children}
-        assert_empty_reserved_element(by_tag[_DAV_ALLPROP], "DAV:allprop", (DAV,))
-        return PropfindRequest(
-            mode=PropfindMode.ALLPROP,
-            props=parse_prop_tag_list(
-                by_tag[_DAV_INCLUDE], "DAV:include", allow_null_namespace=True
-            ),
+    r = XmlReader(root, "DAV:propfind", allowed=_ALLOWED_PROPFIND_CHILDREN)
+    tag, child = r.one_of(
+        _DAV_PROPNAME, _DAV_ALLPROP, DAV_PROP, label="propname, allprop, or prop"
+    )
+    inc = r.opt(_DAV_INCLUDE, "DAV:include")
+    if inc is not None and tag != _DAV_ALLPROP:
+        raise ValueError(
+            "DAV:propfind must contain propname, allprop (with optional include), or prop"
         )
-    raise ValueError(
-        "DAV:propfind must contain propname, allprop (with optional include), or prop"
+    if tag == _DAV_PROPNAME:
+        assert_empty_reserved_element(child, "DAV:propname", (DAV,))
+        return PropfindRequest(mode=PropfindMode.PROPNAME)
+    if tag == _DAV_ALLPROP:
+        assert_empty_reserved_element(child, "DAV:allprop", (DAV,))
+        props = (
+            parse_prop_tag_list(inc, "DAV:include", allow_null_namespace=True)
+            if inc is not None
+            else ()
+        )
+        return PropfindRequest(mode=PropfindMode.ALLPROP, props=props)
+    return PropfindRequest(
+        mode=PropfindMode.PROP,
+        props=parse_prop_tag_list(child, "DAV:prop", allow_null_namespace=True),
     )
 
 
@@ -262,7 +244,6 @@ def _parse_prop_value(
     status_code: int,
     root_lang: str | None,
 ) -> str | list[str] | list[ActiveLock] | list[LockEntry]:
-    """Parse a non-resourcetype property element, preserving structured href and lock values."""
     if prop.tag == _DAV_LOCKDISCOVERY:
         return (
             parse_lockdiscovery_element(prop, root_lang=root_lang)
@@ -279,17 +260,6 @@ def _parse_prop_value(
     return prop.text.strip() if prop.text else ""
 
 
-def _parse_resourcetype_children(prop: ET.Element) -> list[PropertyTag]:
-    """Parse namespace-qualified child elements inside `<DAV:resourcetype>`."""
-    tags: list[PropertyTag] = []
-    for rt_child in prop:
-        try:
-            tags.append(parse_clark_tag(rt_child.tag))
-        except ValueError:
-            continue
-    return tags
-
-
 def _parse_prop_children(
     prop_elem: ET.Element,
     href_set_props: AbstractSet[str],
@@ -297,7 +267,6 @@ def _parse_prop_children(
     status_code: int,
     inherited_lang: str | None,
 ) -> dict[PropertyTag, Any]:
-    """Parse namespace-qualified property children inside a `<DAV:prop>` element."""
     prop_lang = effective_xml_lang(prop_elem, inherited_lang)
     parsed_props: dict[PropertyTag, Any] = {}
     for prop in prop_elem:
@@ -306,19 +275,21 @@ def _parse_prop_children(
         except ValueError:
             continue
         if prop.tag == _DAV_RESOURCETYPE:
-            parsed_props[tag] = _parse_resourcetype_children(prop)
+            rt_tags: list[PropertyTag] = []
+            for rt_child in prop:
+                try:
+                    rt_tags.append(parse_clark_tag(rt_child.tag))
+                except ValueError:
+                    continue
+            parsed_props[tag] = rt_tags
         else:
             parsed_props[tag] = _parse_prop_value(
-                prop,
-                href_set_props,
-                status_code=status_code,
-                root_lang=prop_lang,
+                prop, href_set_props, status_code=status_code, root_lang=prop_lang
             )
     return parsed_props
 
 
 def _adapt_propstat(raw: RawPropstat, href_set_props: AbstractSet[str]) -> Propstat:
-    """Convert a `RawPropstat` into a PROPFIND `Propstat` dataclass."""
     status_code = raw.status_code(default=0)
     parsed_props: dict[PropertyTag, Any] = {}
     for prop_elem in raw.props:
@@ -330,10 +301,7 @@ def _adapt_propstat(raw: RawPropstat, href_set_props: AbstractSet[str]) -> Props
                 inherited_lang=raw.xml_lang,
             )
         )
-    return Propstat(
-        status_code=status_code,
-        properties=parsed_props,
-    )
+    return Propstat(status_code=status_code, properties=parsed_props)
 
 
 def parse_multistatus_xml(
@@ -341,58 +309,38 @@ def parse_multistatus_xml(
     *,
     extra_href_set_props: AbstractSet[str] = frozenset(),
 ) -> list[PropfindItem]:
-    """Parse a WebDAV <DAV:multistatus> XML response body into PropfindItem dataclasses.
-
-    Returns an empty list for empty, malformed, unsafe, or non-`DAV:multistatus`
-    envelopes. Within a 200 OK propstat, `DAV:lockdiscovery` and `DAV:supportedlock`
-    are parsed strictly so malformed lock state is not silently reported as empty.
-
-    Raises:
-        ValueError: If a 200 OK propstat contains malformed `DAV:lockdiscovery` or
-            `DAV:supportedlock` XML.
-    """
+    """Parse a WebDAV <DAV:multistatus> XML response body into PropfindItem dataclasses."""
     href_set_props = (
         _HREF_SET_PROPS | extra_href_set_props
         if extra_href_set_props
         else _HREF_SET_PROPS
     )
-    multistatus = parse_multistatus(xml_bytes)
     return [
         PropfindItem(
             href=resp.href,
             propstats=[_adapt_propstat(ps, href_set_props) for ps in resp.propstats],
         )
-        for resp in multistatus.responses
+        for resp in parse_multistatus(xml_bytes).responses
         if resp.href
     ]
 
 
 def build_resourcetype_element(
-    val: Sequence[str],
-    *,
-    extra_types: Mapping[str, str] | None = None,
+    val: Sequence[str], *, extra_types: Mapping[str, str] | None = None
 ) -> ET.Element:
     """Serialize `<DAV:resourcetype>` from resource type tokens and optional extension mappings."""
-    rt = ET.Element(qname(DAV, DavProp.RESOURCETYPE))
+    children: list[ET.Element] = []
     if DavTag.COLLECTION in val:
-        ET.SubElement(rt, qname(DAV, DavTag.COLLECTION))
+        children.append(el(_D(DavTag.COLLECTION)))
     if DavProp.PRINCIPAL in val:
-        ET.SubElement(rt, qname(DAV, DavProp.PRINCIPAL))
+        children.append(el(_D(DavProp.PRINCIPAL)))
     if extra_types:
-        for token, qualified_tag in extra_types.items():
-            if token in val:
-                ET.SubElement(rt, qualified_tag)
-    return rt
-
-
-def _build_supported_report_set_element(val: Sequence[PropertyTag]) -> ET.Element:
-    """Serialize `<DAV:supported-report-set>` from report PropertyTags."""
-    srs = ET.Element(qname(DAV, DavProp.SUPPORTED_REPORT_SET))
-    for r_tag in val:
-        sr = ET.SubElement(srs, qname(DAV, DavTag.SUPPORTED_REPORT))
-        rep = ET.SubElement(sr, qname(DAV, DavTag.REPORT))
-        ET.SubElement(rep, qname_tag(r_tag))
-    return srs
+        children.extend(
+            el(qualified_tag)
+            for token, qualified_tag in extra_types.items()
+            if token in val
+        )
+    return el(_DAV_RESOURCETYPE, *children)
 
 
 def _build_principal_ref_element(
@@ -401,17 +349,13 @@ def _build_principal_ref_element(
     *,
     base_path: str = "",
 ) -> ET.Element:
-    """Build `<DAV:current-user-principal>` (RFC 5397 §3) or `<DAV:principal-URL>`."""
-    elem = ET.Element(qname(DAV, name))
     if val is SpecialPropertyValue.UNAUTHENTICATED:
         if name != DavProp.CURRENT_USER_PRINCIPAL:
             raise ValueError(f"{name} cannot use SpecialPropertyValue.UNAUTHENTICATED")
-        ET.SubElement(elem, qname(DAV, DavTag.UNAUTHENTICATED))
-        return elem
+        return el(_D(name), el(_D(DavTag.UNAUTHENTICATED)))
     if not isinstance(val, str) or not val:
         raise ValueError(f"{name} requires a non-empty href string, got {val!r}")
-    append_href(elem, val, base_path=base_path)
-    return elem
+    return el(_D(name), href_el(val, base_path=base_path))
 
 
 def _build_dav_property(
@@ -423,37 +367,26 @@ def _build_dav_property(
 ) -> ET.Element | None:
     if (acl_elem := build_dav_acl_property(name, val, base_path=base_path)) is not None:
         return acl_elem
-
     if (
         lock_elem := build_dav_lock_property(name, val, base_path=base_path)
     ) is not None:
         return lock_elem
-
     if name == DavProp.RESOURCETYPE:
         return build_resourcetype_element(val, extra_types=extra_resource_types)
-
     if name == DavProp.GETETAG:
-        etag_elem = ET.Element(qname(DAV, DavProp.GETETAG))
-        etag_elem.text = format_etag(val)
-        return etag_elem
-
+        return el(_D(DavProp.GETETAG), text=format_etag(val))
     if name in (DavProp.CURRENT_USER_PRINCIPAL, DavProp.PRINCIPAL_URL):
         return _build_principal_ref_element(name, val, base_path=base_path)
-
     if name == DavProp.SUPPORTED_REPORT_SET:
-        return _build_supported_report_set_element(val)
-
-    if name in (
-        DavProp.SYNC_TOKEN,
-        DavProp.DISPLAYNAME,
-        DavProp.CREATIONDATE,
-        DavProp.GETCONTENTLENGTH,
-        DavProp.GETCONTENTTYPE,
-        DavProp.GETLASTMODIFIED,
-    ):
-        elem = ET.Element(qname(DAV, name))
-        elem.text = val
-        return elem
+        return el(
+            _D(DavProp.SUPPORTED_REPORT_SET),
+            *(
+                el(_D(DavTag.SUPPORTED_REPORT), el(_D(DavTag.REPORT), el(qname_tag(t))))
+                for t in val
+            ),
+        )
+    if name in _TEXT_DAV_PROPS:
+        return el(_D(name), text=val)
     return None
 
 
@@ -469,7 +402,6 @@ def _replace_hrefs_with_responses(
 ) -> None:
     """Replace leaf `<DAV:href>` descendants outside `<DAV:response>` in place."""
     if encoded_lookup is None:
-        # Dead XML hrefs already carry wire prefixes; live property hrefs are canonical and get prefixed here.
         encoded_lookup = (
             {encode_wire_href(k): v for k, v in expanded_hrefs.items()}
             if is_dead_xml
@@ -517,7 +449,6 @@ def _build_base_property_element(
     extra_resource_types: Mapping[str, str] | None = None,
     base_path: str = "",
 ) -> ET.Element:
-    """Construct an XML element for a non-expanded PropertyTag value."""
     if is_infoset_value(val):
         try:
             decoded = decode_infoset(val)
@@ -546,9 +477,7 @@ def _build_base_property_element(
         ) is not None:
             return elem
 
-    elem = ET.Element(qname_tag(tag))
-    elem.text = str(val)
-    return elem
+    return el(qname_tag(tag), text=str(val))
 
 
 def build_resolved_property_element(
@@ -593,18 +522,20 @@ def _build_response_element(
     extra_resource_types: Mapping[str, str] | None = None,
     base_path: str = "",
 ) -> ET.Element:
-    """Serialize a WebDavResourceStatus into a `<DAV:response>` element."""
-    resp = ET.Element(DAV_RESPONSE)
-    append_href(resp, response_ir.href, base_path=base_path)
     if response_ir.status_code is not None:
-        ET.SubElement(resp, DAV_STATUS).text = format_http_status(
-            response_ir.status_code
+        error_child = (
+            el(qname(*response_ir.error_condition))
+            if response_ir.error_condition is not None
+            else None
         )
-        if response_ir.error_condition is not None:
-            err_elem = ET.SubElement(resp, DAV_ERROR)
-            ET.SubElement(err_elem, qname(*response_ir.error_condition))
-        return resp
+        return build_response_element(
+            response_ir.href,
+            status_code=response_ir.status_code,
+            error_child=error_child,
+            base_path=base_path,
+        )
 
+    resp = build_response_element(response_ir.href, base_path=base_path)
     for block in response_ir.propstats:
         elements = [
             (
@@ -617,7 +548,7 @@ def _build_response_element(
                 )
                 if block.status_code == 200
                 and val is not SpecialPropertyValue.NAME_ONLY
-                else ET.Element(qname_tag(tag))
+                else el(qname_tag(tag))
             )
             for tag, val in block.properties.items()
         ]
@@ -633,16 +564,13 @@ def build_propfind_response_xml(
     base_path: str = "",
 ) -> bytes:
     """Build a WebDAV <DAV:multistatus> XML response body from a WebDavMultiStatus IR object."""
-    root = ET.Element(DAV_MULTISTATUS)
-    for response_ir in multistatus.responses:
-        root.append(
-            _build_response_element(
-                response_ir,
-                extra_property_builder=extra_property_builder,
-                extra_resource_types=extra_resource_types,
-                base_path=base_path,
-            )
+    responses = [
+        _build_response_element(
+            response_ir,
+            extra_property_builder=extra_property_builder,
+            extra_resource_types=extra_resource_types,
+            base_path=base_path,
         )
-    if multistatus.sync_token is not None:
-        ET.SubElement(root, DAV_SYNC_TOKEN).text = multistatus.sync_token
-    return serialize_xml(root)
+        for response_ir in multistatus.responses
+    ]
+    return build_multistatus_xml(responses, sync_token=multistatus.sync_token)
