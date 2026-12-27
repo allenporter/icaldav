@@ -370,7 +370,7 @@ async def test_sqlite_store_opens_legacy_db_with_custom_sync_token_column(
     finally:
         await store.close()
     with contextlib.closing(sqlite3.connect(db_file)) as check:
-        assert check.execute("PRAGMA user_version").fetchone()[0] == 4
+        assert check.execute("PRAGMA user_version").fetchone()[0] == 5
 
 
 def _res(path: str, uid: str, etag: str = "etag-1") -> CalendarResource:
@@ -726,7 +726,7 @@ async def test_sqlite_store_upgrades_legacy_db_missing_min_sync_token(
     assert store._tx_var.get() is None
     await store.close()
     with contextlib.closing(sqlite3.connect(db_file)) as check:
-        assert check.execute("PRAGMA user_version").fetchone()[0] == 4
+        assert check.execute("PRAGMA user_version").fetchone()[0] == 5
 
 
 async def test_sqlite_store_delete_collection_persists_across_reconnect(
@@ -1121,21 +1121,21 @@ async def test_sqlite_store_upgrades_db_with_min_sync_token_missing_kind(
     assert await store.get_collection_kind("/plain") == CollectionKind.COLLECTION
     await store.close()
     with contextlib.closing(sqlite3.connect(db_file)) as check:
-        assert check.execute("PRAGMA user_version").fetchone()[0] == 4
+        assert check.execute("PRAGMA user_version").fetchone()[0] == 5
 
 
 @pytest.mark.parametrize("use_file", [False, True], ids=["memory", "file"])
 async def test_sqlite_store_initializes_schema_user_version(
     tmp_path: Path, use_file: bool
 ) -> None:
-    """Fresh SQLiteStore databases initialize PRAGMA user_version to 4."""
+    """Fresh SQLiteStore databases initialize PRAGMA user_version to 5."""
     store = SQLiteStore(tmp_path / "fresh.db" if use_file else ":memory:")
     try:
         async with store._acquire(write=False) as conn:
             async with conn.execute("PRAGMA user_version") as cursor:
                 row = await cursor.fetchone()
             assert row is not None
-            assert row[0] == 4
+            assert row[0] == 5
     finally:
         await store.close()
 
@@ -1161,7 +1161,7 @@ async def test_sqlite_store_reopen_at_current_version_skips_write_lock(
     await reopened.close()
 
 
-@pytest.mark.parametrize("version", [-1, 5, 99])
+@pytest.mark.parametrize("version", [-1, 6, 99])
 async def test_sqlite_store_rejects_invalid_or_future_user_version(
     tmp_path: Path, version: int
 ) -> None:
@@ -1294,7 +1294,7 @@ async def test_sqlite_store_and_principal_store_concurrent_shared_upgrade(
         await principal_store.close()
 
     with contextlib.closing(sqlite3.connect(db_file)) as check:
-        assert check.execute("PRAGMA user_version").fetchone()[0] == 4
+        assert check.execute("PRAGMA user_version").fetchone()[0] == 5
 
 
 async def test_sqlite_wal_survives_initial_read_rollback(tmp_path: Path) -> None:
@@ -1428,7 +1428,7 @@ async def test_principal_store_first_upgrades_legacy_collections_db(
         await principal_store.close()
 
     with contextlib.closing(sqlite3.connect(db_file)) as check:
-        assert check.execute("PRAGMA user_version").fetchone()[0] == 4
+        assert check.execute("PRAGMA user_version").fetchone()[0] == 5
 
     cal_store = SQLiteStore(db_file)
     try:
@@ -1617,7 +1617,7 @@ async def test_sqlite_store_migrates_v2_to_v3_backfills_resource_metadata(
         await store.close()
 
     with contextlib.closing(sqlite3.connect(db_file)) as check:
-        assert check.execute("PRAGMA user_version").fetchone()[0] == 4
+        assert check.execute("PRAGMA user_version").fetchone()[0] == 5
 
 
 async def test_sqlite_resource_metadata_overwrite_retype_sync_and_recreate() -> None:
@@ -2055,7 +2055,7 @@ async def test_sqlite_store_migrates_v3_to_v4_and_persists_binary_body(
         await store.close()
 
     with contextlib.closing(sqlite3.connect(db_file)) as check:
-        assert check.execute("PRAGMA user_version").fetchone()[0] == 4
+        assert check.execute("PRAGMA user_version").fetchone()[0] == 5
 
 
 async def test_sqlite_ordinary_collection_copy_from_calendar_normalizes_for_put() -> (

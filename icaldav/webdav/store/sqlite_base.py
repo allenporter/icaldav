@@ -275,6 +275,29 @@ class SQLiteBase:
     async def _on_connect(self, conn: aiosqlite.Connection) -> None:
         """Hook for subclasses to run post-schema setup on initial database open."""
 
+    async def _on_tx_begin(self, conn: aiosqlite.Connection, *, write: bool) -> None:
+        """Hook invoked immediately after BEGIN on a top-level transaction."""
+
+    async def _before_commit(self, conn: aiosqlite.Connection) -> None:
+        """Hook invoked immediately before COMMIT on a top-level write transaction."""
+
+    async def _commit_connection(self, conn: aiosqlite.Connection) -> None:
+        """Commit an open SQLite transaction."""
+        await conn.execute("COMMIT")
+
+    def _on_tx_rollback(self, *, write: bool) -> None:
+        """Hook invoked after ROLLBACK on a failed top-level transaction."""
+
+    def _on_tx_close(self, *, write: bool) -> None:
+        """Hook invoked in finally when a top-level transaction ends."""
+
+    def _on_savepoint_push(self) -> Any:
+        """Hook returning an optional snapshot saved before entering a nested SAVEPOINT."""
+        return None
+
+    def _on_savepoint_rollback(self, snapshot: Any) -> None:
+        """Hook restoring subclass state when a nested SAVEPOINT rolls back."""
+
     def _detach_finalizer(self) -> None:
         if self._finalizer is not None:
             self._finalizer.detach()
@@ -381,13 +404,44 @@ class SQLiteBase:
         return self._mem_conn
 
     @contextlib.asynccontextmanager
+    async def _hooked_transaction_scope(
+        self, conn: aiosqlite.Connection, *, write: bool
+    ) -> AsyncGenerator[None]:
+        committed = False
+
+        async def _commit() -> None:
+            nonlocal committed
+            await self._commit_connection(conn)
+            committed = True
+
+        try:
+            await conn.execute("BEGIN IMMEDIATE" if write else "BEGIN")
+            await self._on_tx_begin(conn, write=write)
+            yield
+            if write:
+                await self._before_commit(conn)
+            if conn.in_transaction:
+                await _uninterruptible(_commit())
+            else:
+                committed = True
+        except BaseException:
+            if not committed:
+                try:
+                    await _uninterruptible(_rollback_quietly(conn))
+                finally:
+                    self._on_tx_rollback(write=write)
+            raise
+        finally:
+            self._on_tx_close(write=write)
+
+    @contextlib.asynccontextmanager
     async def _run_memory_transaction(self, *, write: bool) -> AsyncGenerator[None]:
         async with self._mem_lock:
             conn = await self._get_memory_connection()
             tx = _ActiveTx(conn=conn, write=write, owner_task=asyncio.current_task())
             token = self._tx_var.set(tx)
             try:
-                async with transaction_scope(conn, immediate=write):
+                async with self._hooked_transaction_scope(conn, write=write):
                     yield
             finally:
                 tx.closed = True
@@ -403,7 +457,7 @@ class SQLiteBase:
         tx = _ActiveTx(conn=conn, write=write, owner_task=asyncio.current_task())
         token = self._tx_var.set(tx)
         try:
-            async with transaction_scope(conn, immediate=write):
+            async with self._hooked_transaction_scope(conn, write=write):
                 yield
         finally:
             tx.closed = True
@@ -426,8 +480,13 @@ class SQLiteBase:
             if write:
                 active.savepoint_seq += 1
                 sp_name = f"icaldav_sp_{active.savepoint_seq}"
-                async with _savepoint_scope(active.conn, sp_name):
-                    yield
+                snapshot = self._on_savepoint_push()
+                try:
+                    async with _savepoint_scope(active.conn, sp_name):
+                        yield
+                except BaseException:
+                    self._on_savepoint_rollback(snapshot)
+                    raise
             else:
                 yield
             return

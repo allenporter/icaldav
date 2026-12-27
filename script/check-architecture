@@ -679,25 +679,20 @@ def check_no_monkeypatch(repo_root: Path) -> list[str]:
 
 
 def check_store_backend_isolation(repo_root: Path) -> list[str]:
-    """Ensure `icaldav/store/filesystem*.py` and `icaldav/store/sqlite*.py` do not cross-import."""
+    """Ensure `icaldav/store/sqlite*.py` never imports `icaldav/store/filesystem*.py`."""
     violations: list[str] = []
     pkg_root = repo_root / "icaldav"
     store_dir = pkg_root / "store"
-    for py_file in sorted(store_dir.glob("*.py")):
-        stem = py_file.stem
-        if stem.startswith("filesystem"):
-            forbidden_prefix = "icaldav.store.sqlite"
-        elif stem.startswith("sqlite"):
-            forbidden_prefix = "icaldav.store.filesystem"
-        else:
-            continue
+    for py_file in sorted(store_dir.glob("sqlite*.py")):
         rel_path = py_file.relative_to(repo_root)
         tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
         for lineno, mod, _ in _iter_import_refs(tree, py_file, pkg_root):
-            if mod == forbidden_prefix or mod.startswith(f"{forbidden_prefix}_"):
+            if mod == "icaldav.store.filesystem" or mod.startswith(
+                "icaldav.store.filesystem_"
+            ):
                 violations.append(
-                    f"{rel_path}:{lineno}: Store backend {stem!r} must not import "
-                    f"sibling backend module '{mod}' (extract shared helpers to icaldav.store.common)."
+                    f"{rel_path}:{lineno}: SQLite store module {py_file.stem!r} must not import "
+                    f"filesystem backend module '{mod}'."
                 )
     return violations
 

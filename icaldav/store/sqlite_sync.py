@@ -28,13 +28,15 @@ from icaldav.webdav.store.types import (
 
 _UPSERT_RESOURCE_SQL = """
 INSERT INTO resources (
-    path, collection_path, etag, ics_data, body, uid, content_type, content_length, token_id, created_at
+    path, collection_path, etag, ics_data, body, body_sha256, uid,
+    content_type, content_length, token_id, created_at, updated_at
 )
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(path) DO UPDATE SET
     etag = excluded.etag,
     ics_data = excluded.ics_data,
     body = excluded.body,
+    body_sha256 = excluded.body_sha256,
     uid = excluded.uid,
     content_type = excluded.content_type,
     content_length = excluded.content_length,
@@ -43,11 +45,12 @@ ON CONFLICT(path) DO UPDATE SET
         WHEN etag = excluded.etag
          AND ics_data = excluded.ics_data
          AND body IS excluded.body
+         AND body_sha256 IS excluded.body_sha256
          AND content_type = excluded.content_type
          AND content_length = excluded.content_length
          AND updated_at IS NOT NULL
         THEN updated_at
-        ELSE CURRENT_TIMESTAMP
+        ELSE excluded.updated_at
     END
 """
 
@@ -80,10 +83,17 @@ async def upsert_resource(
     content_type: str,
     *,
     body: bytes | None = None,
+    content_length: int | None = None,
+    body_sha256: str | None = None,
 ) -> None:
     """Advance collection counter, upsert resource row, and clear its tombstone."""
     normalized_type = normalize_content_type(content_type)
-    content_length = len(body) if body is not None else len(ics_data.encode("utf-8"))
+    resolved_length = (
+        content_length
+        if content_length is not None
+        else (len(body) if body is not None else len(ics_data.encode("utf-8")))
+    )
+    now_iso = datetime.now(UTC).isoformat()
     new_counter = await advance_counter(conn, coll_str)
     await conn.execute(
         _UPSERT_RESOURCE_SQL,
@@ -93,10 +103,13 @@ async def upsert_resource(
             etag,
             ics_data,
             body,
+            body_sha256,
             uid,
             normalized_type,
-            content_length,
+            resolved_length,
             new_counter,
+            now_iso,
+            now_iso,
         ),
     )
     await conn.execute(
