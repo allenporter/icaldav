@@ -32,6 +32,12 @@ from icaldav.webdav.server.copymove_ops import (
     collect_descendant_lock_errors,
     execute_resource_copymove,
 )
+from icaldav.webdav.server.copymove_validation import (
+    check_copymove_dest_privileges,
+    check_copymove_policy,
+    copymove_lock_scopes,
+    copymove_multistatus_error_response,
+)
 from icaldav.webdav.server.handlers.proppatch import handle_proppatch_target
 from icaldav.webdav.server.http import (
     DavHttpError,
@@ -40,7 +46,6 @@ from icaldav.webdav.server.http import (
     get_request_target,
     if_none_match_matches,
     parse_destination_and_overwrite,
-    xml_response,
 )
 from icaldav.webdav.server.locks import (
     collect_locks_for_paths,
@@ -68,7 +73,6 @@ from icaldav.webdav.store.types import (
     is_descendant_or_self,
     normalize_content_type,
 )
-from icaldav.webdav.xml.error import build_error_multistatus_xml
 
 _BIND_PRIV = PropertyTag(DAV, DavPrivilege.BIND)
 _UNBIND_PRIV = PropertyTag(DAV, DavPrivilege.UNBIND)
@@ -111,36 +115,6 @@ def _resolve_upload_length(
     """Validate identity encoding across all Content-Encoding headers and return declared length."""
     reject_non_identity_content_encoding(request)
     return request.content_length
-
-
-def _copymove_lock_scopes(
-    src_path: ResourcePath,
-    dst_path: ResourcePath,
-    dst_href: str,
-    *,
-    dst_exists: bool,
-    cross_kind_overwrite: bool,
-    is_move: bool,
-) -> tuple[tuple[str, ...], tuple[str, ...]]:
-    src_coll = collection_href(src_path.collection_path)
-    dst_coll = collection_href(dst_path.collection_path)
-    if is_move:
-        return (
-            (src_path.canonical, src_coll, dst_href, dst_coll),
-            (
-                src_path.canonical,
-                src_path.collection_path.canonical,
-                dst_path.canonical,
-                dst_path.collection_path.canonical,
-            ),
-        )
-    if dst_exists and not cross_kind_overwrite:
-        return (src_path.canonical, dst_href), (dst_path.canonical,)
-    # New bindings and cross-kind COPY overwrites modify dst_coll membership (RFC 4918 §7, §7.4).
-    return (
-        (src_path.canonical, dst_href, dst_coll),
-        (dst_path.canonical, dst_path.collection_path.canonical),
-    )
 
 
 class ResourceHandler:
@@ -408,25 +382,20 @@ class ResourceHandler:
         is_move: bool,
     ) -> None:
         dst_coll = collection_href(dst_path.collection_path)
-        if is_move:
-            if dst_exists:
-                await check_privileges(request, self.ctx, [(dst_coll, _UNBIND_PRIV)])
-            return
-        if not dst_exists:
+
+        async def _bind_parent() -> None:
             await check_privileges(request, self.ctx, [(dst_coll, _BIND_PRIV)])
-            return
-        try:
-            await check_privileges(
-                request,
-                self.ctx,
-                [
-                    (dst_href, _WRITE_CONTENT_PRIV),
-                    (dst_href, _WRITE_PROPS_PRIV),
-                ],
-            )
-        except DavHttpError:
-            await check_privileges(request, self.ctx, [(dst_coll, _BIND_PRIV)])
-            raise
+
+        await check_copymove_dest_privileges(
+            self.ctx,
+            request,
+            dst_path.collection_path,
+            dst_href,
+            dst_exists=dst_exists,
+            is_move=is_move,
+            check_bind_on_parent=_bind_parent,
+            check_move_bind=False,
+        )
 
     async def _validate_copymove(
         self,
@@ -485,10 +454,13 @@ class ResourceHandler:
             dst_exists=(dst_meta is not None),
             is_move=is_move,
         )
-        auth_paths, scope_paths = _copymove_lock_scopes(
-            src_path,
-            dst_path,
+        auth_paths, scope_paths = copymove_lock_scopes(
+            src_path.canonical,
+            src_path.canonical,
+            src_path.collection_path,
             dst_href,
+            dst_path.canonical,
+            dst_path.collection_path,
             dst_exists=(dst_meta is not None),
             cross_kind_overwrite=(dst_coll_meta is not None),
             is_move=is_move,
@@ -536,27 +508,18 @@ class ResourceHandler:
             src_res, dst_meta, submitted = await self._validate_copymove(
                 request, src_path, dst_path, overwrite, is_move=is_move
             )
-            if is_move:
-                await self.ctx.policy.check_move(
-                    request,
-                    src_path,
-                    dst_path,
-                    is_collection=False,
-                    overwrite=overwrite,
-                    src_meta=src_res,
-                    dst_meta=dst_meta,
-                )
-            else:
-                await self.ctx.policy.check_copy(
-                    request,
-                    src_path,
-                    dst_path,
-                    is_collection=False,
-                    depth=Depth.ZERO,
-                    overwrite=overwrite,
-                    src_meta=src_res,
-                    dst_meta=dst_meta,
-                )
+            await check_copymove_policy(
+                self.ctx,
+                request,
+                src_path,
+                dst_path,
+                is_collection=False,
+                depth=Depth.ZERO,
+                overwrite=overwrite,
+                is_move=is_move,
+                src_meta=src_res,
+                dst_meta=dst_meta,
+            )
             if isinstance(dst_meta, CollectionMeta):
                 desc_errors = await collect_descendant_lock_errors(
                     self.ctx,
@@ -566,13 +529,7 @@ class ResourceHandler:
                     submitted,
                 )
                 if desc_errors:
-                    return xml_response(
-                        build_error_multistatus_xml(
-                            desc_errors, base_path=self.ctx.base_path
-                        ),
-                        status=207,
-                        headers=_NO_STORE,
-                    )
+                    return copymove_multistatus_error_response(self.ctx, desc_errors)
             # RFC 4918 §9.8.4/§9.9.3: no cross-store 2PC; policy & lock checks finish before delete.
             overwritten, events = await execute_resource_copymove(
                 self.ctx,

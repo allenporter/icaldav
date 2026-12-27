@@ -36,37 +36,6 @@ from icaldav.webdav.xml.namespaces import DAV, DavPrivilege
 _READ_PRIV = PropertyTag(DAV, DavPrivilege.READ)
 
 
-def collection_copymove_scopes(
-    src_coll: CollectionPath,
-    src_parent: CollectionPath,
-    dst_coll: CollectionPath,
-    dst_parent: CollectionPath,
-    dst_href: str,
-    *,
-    dst_exists: bool,
-    cross_kind_overwrite: bool,
-    is_move: bool,
-) -> tuple[tuple[str, ...], tuple[str, ...]]:
-    """Return `(authorized_paths, lock_scope_paths)` for collection COPY/MOVE."""
-    src_h = collection_href(src_coll)
-    src_p_h = collection_href(src_parent)
-    dst_p_h = collection_href(dst_parent)
-    if is_move:
-        return (
-            (src_h, src_p_h, dst_href, dst_p_h),
-            (
-                src_coll.canonical,
-                src_parent.canonical,
-                dst_coll.canonical,
-                dst_parent.canonical,
-            ),
-        )
-    if dst_exists and not cross_kind_overwrite:
-        return (src_h, dst_href), (dst_coll.canonical,)
-    # New bindings and cross-kind COPY overwrites modify dst_parent membership (RFC 4918 §7, §7.4).
-    return (src_h, dst_href, dst_p_h), (dst_coll.canonical, dst_parent.canonical)
-
-
 async def collect_descendant_hrefs(
     ctx: WebDavContext,
     root_coll: CollectionPath,
@@ -435,15 +404,33 @@ async def move_resource_with_sidecars(
     return overwritten
 
 
-async def _copy_collection_tree_fallback(
+async def _copy_subtree_resource(
+    ctx: WebDavContext,
+    src_res: ResourcePath,
+    dst_res: ResourcePath,
+    *,
+    copy_bodies: bool,
+    migrate_acls: bool,
+) -> None:
+    if copy_bodies:
+        await _stream_copy_resource(ctx, src_res, dst_res)
+    await _copy_properties(ctx, src_res, dst_res)
+    if migrate_acls:
+        await _migrate_acl(ctx, src_res, dst_res)
+    await _sync_resource_upsert(ctx, dst_res)
+
+
+async def _copy_subtree(
     ctx: WebDavContext,
     src: CollectionPath,
     dst: CollectionPath,
     *,
     depth: Depth,
+    copy_bodies: bool,
     migrate_acls: bool,
 ) -> None:
-    await ctx.store.create_collection(dst)
+    if copy_bodies:
+        await ctx.store.create_collection(dst)
     if ctx.external_sync_store is not None:
         await ctx.external_sync_store.init_collection(dst)
     await _copy_properties(ctx, src, dst)
@@ -455,20 +442,36 @@ async def _copy_collection_tree_fallback(
         if isinstance(child, CollectionMeta):
             name = child.path.canonical.rsplit("/", 1)[-1]
             dst_child = CollectionPath(path=f"{dst.canonical}/{name}")
-            await _copy_collection_tree_fallback(
+            await _copy_subtree(
                 ctx,
                 child.path,
                 dst_child,
                 depth=Depth.INFINITY,
+                copy_bodies=copy_bodies,
                 migrate_acls=migrate_acls,
             )
         else:
             dst_res = ResourcePath(path=f"{dst.canonical}/{child.path.filename}")
-            await _stream_copy_resource(ctx, child.path, dst_res)
-            await _copy_properties(ctx, child.path, dst_res)
-            if migrate_acls:
-                await _migrate_acl(ctx, child.path, dst_res)
-            await _sync_resource_upsert(ctx, dst_res)
+            await _copy_subtree_resource(
+                ctx,
+                child.path,
+                dst_res,
+                copy_bodies=copy_bodies,
+                migrate_acls=migrate_acls,
+            )
+
+
+async def _copy_collection_tree_fallback(
+    ctx: WebDavContext,
+    src: CollectionPath,
+    dst: CollectionPath,
+    *,
+    depth: Depth,
+    migrate_acls: bool,
+) -> None:
+    await _copy_subtree(
+        ctx, src, dst, depth=depth, copy_bodies=True, migrate_acls=migrate_acls
+    )
 
 
 async def _record_subtree_sync(ctx: WebDavContext, root: CollectionPath) -> None:
@@ -489,22 +492,9 @@ async def _copy_subtree_sidecars(
     *,
     depth: Depth,
 ) -> None:
-    await _copy_properties(ctx, src, dst)
-    if ctx.external_sync_store is not None:
-        await ctx.external_sync_store.init_collection(dst)
-    if depth == Depth.ZERO:
-        return
-    for child in await ctx.store.list_children(src):
-        if isinstance(child, CollectionMeta):
-            name = child.path.canonical.rsplit("/", 1)[-1]
-            dst_child = CollectionPath(path=f"{dst.canonical}/{name}")
-            await _copy_subtree_sidecars(
-                ctx, child.path, dst_child, depth=Depth.INFINITY
-            )
-        else:
-            dst_res = ResourcePath(path=f"{dst.canonical}/{child.path.filename}")
-            await _copy_properties(ctx, child.path, dst_res)
-            await _sync_resource_upsert(ctx, dst_res)
+    await _copy_subtree(
+        ctx, src, dst, depth=depth, copy_bodies=False, migrate_acls=False
+    )
 
 
 async def copy_collection_with_sidecars(
