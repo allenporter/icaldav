@@ -185,6 +185,18 @@ def _create_caldav_path_middleware(
     return _caldav_path_middleware
 
 
+def _validate_caldav_store(store: CalendarStore) -> tuple[WebDavStore, AclStore]:
+    if not isinstance(store, WebDavStore):
+        raise TypeError(
+            f"CalDavRouter store must implement WebDavStore, got {type(store).__name__}"
+        )
+    if not isinstance(store, AclStore):
+        raise TypeError(
+            f"CalDavRouter store must implement AclStore, got {type(store).__name__}"
+        )
+    return store, store
+
+
 class CalDavRouter:
     """Embeddable CalDAV server router composed on top of `WebDavRouter`."""
 
@@ -215,8 +227,9 @@ class CalDavRouter:
         `observers` registers optional `MutationObserver` instances notified
         after committed mutations (see `MutationObserver` and `guides/server.md`).
 
-        Raises `ValueError` if `base_path` is invalid or if `store` implements
-        `AclStore` and neither `auth` nor `default_user` is configured.
+        Raises `ValueError` if `base_path` is invalid or if neither `auth` nor
+        `default_user` is configured. Raises `TypeError` if `store` does not
+        implement both `WebDavStore` and `AclStore`.
         """
         if max_resource_size is not None and max_resource_size <= 0:
             raise ValueError(
@@ -242,10 +255,7 @@ class CalDavRouter:
             raise ValueError("Cannot combine auth with default_user")
         if default_user is not None and not default_user.strip():
             raise ValueError("default_user must be a non-empty user ID")
-        if not isinstance(store, WebDavStore):
-            raise TypeError(
-                f"CalDavRouter store must implement WebDavStore, got {type(store).__name__}"
-            )
+        webdav_store, acl_store = _validate_caldav_store(store)
 
         normalized_owner_href = _normalize_owner_href(owner_href)
         normalized_base_path = normalize_base_path(base_path)
@@ -276,10 +286,10 @@ class CalDavRouter:
         extensions = build_caldav_extensions(self.ctx, self.report_handler)
 
         self.webdav_router = WebDavRouter(
-            store,
+            webdav_store,
             property_store=store if isinstance(store, PropertyStore) else None,
             lock_store=store if isinstance(store, LockStore) else None,
-            acl_store=store if isinstance(store, AclStore) else None,
+            acl_store=acl_store,
             sync_store=store if isinstance(store, SyncStore) else None,
             principal_store=resolved_principal_store,
             policy=self.policy,
@@ -365,9 +375,10 @@ def create_app(
 
     `base_path` specifies an optional decoded path-absolute mount prefix (see
     `CalDavRouter`). `observers` registers optional post-commit `MutationObserver`
-    listeners. Raises `ValueError` if `base_path` is invalid or if `store`
-    implements `AclStore` and neither `auth` nor `default_user` is configured.
-    The returned app closes `store` and `principal_store` on shutdown.
+    listeners. Raises `ValueError` if `base_path` is invalid or if neither
+    `auth` nor `default_user` is configured. Raises `TypeError` if `store` does
+    not implement both `WebDavStore` and `AclStore`. The returned app closes
+    `store` and `principal_store` on shutdown.
     """
     return CalDavRouter(
         store,

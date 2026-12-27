@@ -383,6 +383,22 @@ class _Acl024Op(TypedDict, total=False):
     requested_aces: list[AclAcePayload]
 
 
+@with_config(STRICT_CONFIG)
+class _Acl025Op(TypedDict, total=False):
+    authenticated: bool
+    kind: Literal["read_free_busy_non_implication", "read_free_busy_supported_target"]
+    method: str
+    required_privilege: str
+    target_href: str
+
+
+@with_config(STRICT_CONFIG)
+class _Acl025Resp(TypedDict, total=False):
+    body: str | bytes
+    grant_persisted: bool
+    status: int
+
+
 SCHEMAS: dict[str, CheckObservationSchema] = {
     "acl_privilege_tree_and_current_user_set": schema(
         operation=_Acl001Op, response=_Acl001Resp
@@ -465,4 +481,5 @@ SCHEMAS: dict[str, CheckObservationSchema] = {
         response=BodyStatusPayload,
         after=_Acl003State,
     ),
+    "caldav_acl_method_adherence": schema(operation=_Acl025Op, response=_Acl025Resp),
 }

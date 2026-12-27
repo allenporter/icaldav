@@ -918,3 +918,253 @@ async def test_well_known_rejects_copymove(
         headers={**_user_headers("alice"), "Destination": "/dst/"},
     )
     assert resp.status == 405
+
+
+_RFB_ONLY_FOR_BOB = (
+    b'<D:acl xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">'
+    b"<D:ace><D:principal><D:href>/principals/alice/</D:href></D:principal>"
+    b"<D:grant><D:privilege><D:all/></D:privilege></D:grant></D:ace>"
+    b"<D:ace><D:principal><D:href>/principals/bob/</D:href></D:principal>"
+    b"<D:grant><D:privilege><C:read-free-busy/></D:privilege></D:grant></D:ace>"
+    b"</D:acl>"
+)
+
+_CALENDAR_QUERY_ALL = (
+    b'<?xml version="1.0" encoding="utf-8"?>'
+    b'<C:calendar-query xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">'
+    b"<D:prop><D:getetag/></D:prop>"
+    b'<C:filter><C:comp-filter name="VCALENDAR"/></C:filter>'
+    b"</C:calendar-query>"
+)
+
+_CALENDAR_MULTIGET_A = (
+    b'<?xml version="1.0" encoding="utf-8"?>'
+    b'<C:calendar-multiget xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">'
+    b"<D:prop><D:getetag/></D:prop>"
+    b"<D:href>/cal/a.ics</D:href>"
+    b"</C:calendar-multiget>"
+)
+
+_SYNC_COLLECTION_INIT = (
+    b'<?xml version="1.0" encoding="utf-8"?>'
+    b'<D:sync-collection xmlns:D="DAV:">'
+    b"<D:sync-token/><D:sync-level>1</D:sync-level>"
+    b"<D:prop><D:getetag/></D:prop>"
+    b"</D:sync-collection>"
+)
+
+_PROPFIND_RESOURCETYPE = (
+    b'<?xml version="1.0" encoding="utf-8"?>'
+    b'<D:propfind xmlns:D="DAV:"><D:prop><D:resourcetype/></D:prop></D:propfind>'
+)
+
+
+@pytest.mark.spec_invariant("I-ACL-025")
+@pytest.mark.parametrize(
+    "target",
+    ["/cal/", "/ord/", "/cal/a.ics"],
+    ids=["calendar", "ordinary", "resource"],
+)
+async def test_i_acl_025_read_free_busy_supported_across_resource_kinds(
+    multi_user_bridge: CalDavWireBridge,
+    spec_policy: PolicyConfig,
+    target: str,
+) -> None:
+    """I-ACL-025: CALDAV:read-free-busy is accepted and persisted on calendars, ordinary collections, and objects."""
+    alice = _user_headers("alice")
+    assert (
+        await multi_user_bridge.request("MKCALENDAR", "/cal/", headers=alice)
+    ).status == 201
+    assert (
+        await multi_user_bridge.request("MKCOL", "/ord/", headers=alice)
+    ).status == 201
+    assert (
+        await multi_user_bridge.request(
+            "PUT", "/cal/a.ics", headers={**alice, **ICS_HEADERS}, body=_SAMPLE_ICS
+        )
+    ).status == 201
+
+    acl_resp = await multi_user_bridge.request(
+        "ACL",
+        target,
+        headers=_user_headers("alice", xml=True),
+        body=_RFB_ONLY_FOR_BOB,
+    )
+    aces, _ = await _fetch_acl_aces(multi_user_bridge, target, headers=alice)
+    persisted = any(
+        ace.get("principal") == "/principals/bob/"
+        and ace.get("action") == "grant"
+        and not ace.get("invert")
+        and "{urn:ietf:params:xml:ns:caldav}read-free-busy"
+        in (ace.get("privileges") or [])
+        for ace in aces
+    )
+    assert (
+        evaluate_raw(
+            "caldav_acl_method_adherence",
+            policy=spec_policy,
+            operation={"kind": "read_free_busy_supported_target"},
+            response={"status": acl_resp.status, "grant_persisted": persisted},
+        )
+        == []
+    )
+
+
+@pytest.mark.spec_invariant("I-ACL-025")
+@pytest.mark.parametrize(
+    ("method", "target", "headers", "body"),
+    [
+        ("GET", "/cal/a.ics", {}, None),
+        ("HEAD", "/cal/a.ics", {}, None),
+        ("OPTIONS", "/cal/", {}, None),
+        ("OPTIONS", "/ord/", {}, None),
+        ("OPTIONS", "/cal/a.ics", {}, None),
+        ("PROPFIND", "/cal/", {"Depth": "0"}, _PROPFIND_RESOURCETYPE),
+        ("PROPFIND", "/ord/", {"Depth": "0"}, _PROPFIND_RESOURCETYPE),
+        ("PROPFIND", "/cal/a.ics", {"Depth": "0"}, _PROPFIND_RESOURCETYPE),
+        ("REPORT", "/cal/", {"Depth": "1"}, _CALENDAR_QUERY_ALL),
+        ("REPORT", "/cal/", {}, _CALENDAR_MULTIGET_A),
+        ("REPORT", "/cal/", {"Depth": "0"}, _SYNC_COLLECTION_INIT),
+    ],
+    ids=[
+        "get-resource",
+        "head-resource",
+        "options-calendar",
+        "options-ordinary",
+        "options-resource",
+        "propfind-calendar",
+        "propfind-ordinary",
+        "propfind-resource",
+        "calendar-query",
+        "calendar-multiget",
+        "sync-collection",
+    ],
+)
+async def test_i_acl_025_read_free_busy_does_not_imply_dav_read(
+    multi_user_bridge: CalDavWireBridge,
+    spec_policy: PolicyConfig,
+    method: str,
+    target: str,
+    headers: dict[str, str],
+    body: bytes | None,
+) -> None:
+    """I-ACL-025: granting only CALDAV:read-free-busy does not authorize GET/HEAD/OPTIONS/PROPFIND/REPORTs."""
+    alice = _user_headers("alice")
+    assert (
+        await multi_user_bridge.request("MKCALENDAR", "/cal/", headers=alice)
+    ).status == 201
+    assert (
+        await multi_user_bridge.request("MKCOL", "/ord/", headers=alice)
+    ).status == 201
+    assert (
+        await multi_user_bridge.request(
+            "PUT", "/cal/a.ics", headers={**alice, **ICS_HEADERS}, body=_SAMPLE_ICS
+        )
+    ).status == 201
+    for path in ("/cal/", "/ord/", "/cal/a.ics"):
+        assert (
+            await multi_user_bridge.request(
+                "ACL",
+                path,
+                headers=_user_headers("alice", xml=True),
+                body=_RFB_ONLY_FOR_BOB,
+            )
+        ).status in (200, 204)
+
+    # Passing control: bob genuinely holds CALDAV:read-free-busy on /cal/.
+    assert (
+        await multi_user_bridge.request(
+            "REPORT",
+            "/cal/",
+            headers={**_user_headers("bob", xml=True), "Depth": "1"},
+            body=_FREE_BUSY_QUERY,
+        )
+    ).status == 200
+
+    req_headers = {**_user_headers("bob", xml=body is not None), **headers}
+    resp = await multi_user_bridge.request(
+        method, target, headers=req_headers, body=body
+    )
+    assert (
+        evaluate_raw(
+            "caldav_acl_method_adherence",
+            policy=spec_policy,
+            operation={
+                "kind": "read_free_busy_non_implication",
+                "method": method,
+                "authenticated": True,
+                "required_privilege": "{DAV:}read",
+                "target_href": target,
+            },
+            response={"status": resp.status, "body": resp.body},
+        )
+        == []
+    )
+
+
+@pytest.mark.spec_invariant("I-ACL-004")
+async def test_i_acl_004_delegated_mkcalendar_on_calendar_home_set(
+    multi_user_bridge: CalDavWireBridge,
+    spec_policy: PolicyConfig,
+) -> None:
+    """I-ACL-004: MKCALENDAR under a dedicated calendar-home-set enforces delegated DAV:bind."""
+    alice = _user_headers("alice")
+    assert (
+        await multi_user_bridge.request("MKCOL", "/calendars/", headers=alice)
+    ).status == 201
+    assert (
+        await multi_user_bridge.request("MKCOL", "/calendars/alice/", headers=alice)
+    ).status == 201
+
+    denied = await multi_user_bridge.request(
+        "MKCALENDAR", "/calendars/alice/work/", headers=_user_headers("bob")
+    )
+    assert (
+        evaluate_raw(
+            "acl_evaluation_and_enforcement",
+            policy=spec_policy,
+            operation={
+                "kind": "method_access",
+                "expected_allowed": False,
+                "authenticated": True,
+                "required_privilege": "{DAV:}bind",
+                "target_href": "/",
+            },
+            response={"status": denied.status, "body": denied.body},
+        )
+        == []
+    )
+
+    delegate_bind = (
+        b'<D:acl xmlns:D="DAV:">'
+        b"<D:ace><D:principal><D:href>/principals/alice/</D:href></D:principal>"
+        b"<D:grant><D:privilege><D:all/></D:privilege></D:grant></D:ace>"
+        b"<D:ace><D:principal><D:href>/principals/bob/</D:href></D:principal>"
+        b"<D:grant><D:privilege><D:bind/></D:privilege></D:grant></D:ace>"
+        b"</D:acl>"
+    )
+    assert (
+        await multi_user_bridge.request(
+            "ACL",
+            "/calendars/alice/",
+            headers=_user_headers("alice", xml=True),
+            body=delegate_bind,
+        )
+    ).status in (200, 204)
+
+    allowed = await multi_user_bridge.request(
+        "MKCALENDAR", "/calendars/alice/work/", headers=_user_headers("bob")
+    )
+    assert (
+        evaluate_raw(
+            "acl_evaluation_and_enforcement",
+            policy=spec_policy,
+            operation={
+                "kind": "method_access",
+                "expected_allowed": True,
+                "allowed_statuses": [201],
+            },
+            response={"status": allowed.status},
+        )
+        == []
+    )

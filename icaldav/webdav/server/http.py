@@ -299,17 +299,26 @@ _INVALID_PATH_CACHE_CONTROL: dict[str, str] = {
 }
 
 
-def create_path_validation_middleware(*, base_path: str = "") -> Middleware:
-    """Validate, single-decode, and strip `base_path` from `request.raw_path`."""
+def create_path_validation_middleware(
+    *, base_path: str = "", options_handler: Handler
+) -> Middleware:
+    """Validate, single-decode, and strip `base_path` from `request.raw_path`.
+
+    `options_handler` handles RFC 9110 `OPTIONS *` directly before aiohttp's
+    `HTTPNotFound` short-circuit. Middleware registered *before* this middleware
+    (error and auth) still runs, while middleware appended *after* it is
+    bypassed for `OPTIONS *`.
+    """
 
     @web.middleware
     async def _path_middleware(
         request: web.Request, handler: Handler
     ) -> web.StreamResponse:
-        if isinstance(request.match_info.http_exception, web.HTTPException):
-            return await handler(request)
+        # Handle RFC 9110 OPTIONS * before aiohttp's HTTPNotFound short-circuit.
         if request.method == HttpMethod.OPTIONS and request.raw_path == "*":
             request[REQUEST_SEGMENTS_KEY] = ()
+            return await options_handler(request)
+        if isinstance(request.match_info.http_exception, web.HTTPException):
             return await handler(request)
         segments = decode_wire_path_segments(request.raw_path)
         if segments is None:
