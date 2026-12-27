@@ -2,29 +2,13 @@
 
 from __future__ import annotations
 
-import importlib.machinery
-import importlib.util
-import sys
-from pathlib import Path
-from types import ModuleType
 from unittest.mock import patch
 
 import pytest
 
-_SCRIPT_PATH = Path(__file__).resolve().parent.parent / "script" / "check-litmus"
+from tests.conftest import load_script_module
 
-
-def _load_checker() -> ModuleType:
-    loader = importlib.machinery.SourceFileLoader("check_litmus", str(_SCRIPT_PATH))
-    spec = importlib.util.spec_from_loader("check_litmus", loader)
-    assert spec is not None
-    mod = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = mod
-    loader.exec_module(mod)
-    return mod
-
-
-_CHECKER = _load_checker()
+_CHECKER = load_script_module("check-litmus")
 
 
 def test_parse_suite_output_passing() -> None:

@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+import importlib.machinery
+import importlib.util
 import os
 import sys
 from dataclasses import dataclass, field
+from pathlib import Path
+from types import ModuleType
 from typing import Any
 
 import pytest
@@ -55,6 +59,23 @@ def register_hypothesis_profile() -> None:
 
 
 register_hypothesis_profile()
+
+_REPO_ROOT = Path(__file__).resolve().parent.parent
+
+
+def load_script_module(script_name: str) -> ModuleType:
+    """Load an executable Python script under `script/<script_name>` as a module."""
+    module_name = script_name.replace("-", "_")
+    if module_name in sys.modules:
+        return sys.modules[module_name]
+    script_path = _REPO_ROOT / "script" / script_name
+    loader = importlib.machinery.SourceFileLoader(module_name, str(script_path))
+    spec = importlib.util.spec_from_loader(module_name, loader)
+    assert spec is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[module_name] = module
+    loader.exec_module(module)
+    return module
 
 
 def _is_compliance_filename(name: str) -> bool:

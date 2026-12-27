@@ -2,29 +2,14 @@
 
 from __future__ import annotations
 
-import importlib.machinery
-import importlib.util
 from pathlib import Path
-from types import ModuleType
 from unittest.mock import patch
 
 import pytest
 
-_SCRIPT_PATH = Path(__file__).resolve().parent.parent / "script" / "check-architecture"
+from tests.conftest import load_script_module
 
-
-def _load_checker() -> ModuleType:
-    loader = importlib.machinery.SourceFileLoader(
-        "check_architecture", str(_SCRIPT_PATH)
-    )
-    spec = importlib.util.spec_from_loader("check_architecture", loader)
-    assert spec is not None
-    mod = importlib.util.module_from_spec(spec)
-    loader.exec_module(mod)
-    return mod
-
-
-_CHECKER = _load_checker()
+_CHECKER = load_script_module("check-architecture")
 
 
 def _write(root: Path, rel: str, content: str) -> None:
