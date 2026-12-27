@@ -276,7 +276,9 @@ def check_propfind_multistatus_and_grammar(
         return _check_allprop_and_include(op, resp)
     if kind == "invalid_request":
         return _check_invalid_request(op, resp)
-    return [f"Unknown propfind_multistatus_and_grammar operation kind: {kind!r}"]
+    raise ValueError(
+        f"Unknown propfind_multistatus_and_grammar operation kind: {kind!r}"
+    )
 
 
 def check_propfind_propname_and_core_metadata(
@@ -290,7 +292,9 @@ def check_propfind_propname_and_core_metadata(
         return _check_propname(op, resp, policy)
     if kind == "core_metadata":
         return _check_core_metadata(op, resp)
-    return [f"Unknown propfind_propname_and_core_metadata operation kind: {kind!r}"]
+    raise ValueError(
+        f"Unknown propfind_propname_and_core_metadata operation kind: {kind!r}"
+    )
 
 
 def _check_get_header_prop(
@@ -474,7 +478,7 @@ def check_standard_live_metadata(
         return _check_getcontentlength_protected(op, resp)
     if kind in ("copy_new_creationdate", "move_creationdate"):
         return _check_creationdate_transfer(op, resp, policy)
-    return [f"Unknown standard_live_metadata operation kind: {kind!r}"]
+    raise ValueError(f"Unknown standard_live_metadata operation kind: {kind!r}")
 
 
 PROPFIND_PREDICATES: dict[str, InvariantPredicate] = {

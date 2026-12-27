@@ -244,6 +244,105 @@
       "after": {
         "dead_props": {"{urn:x}a": "v1"}
       }
+    },
+    {
+      "name": "atomic-failure-returns-403-instead-of-207",
+      "before": {
+        "dead_props": {"{urn:x}a": "old"}
+      },
+      "operation": {
+        "kind": "atomic_failure",
+        "failed_props": ["{DAV:}getetag"],
+        "sibling_props": ["{urn:x}a"]
+      },
+      "response": {
+        "status": 403,
+        "prop_statuses": {
+          "{DAV:}getetag": 403,
+          "{urn:x}a": 424
+        }
+      },
+      "after": {
+        "dead_props": {"{urn:x}a": "old"}
+      }
+    },
+    {
+      "name": "failed-prop-reported-404-instead-of-403",
+      "before": {
+        "dead_props": {"{urn:x}a": "old"}
+      },
+      "operation": {
+        "kind": "atomic_failure",
+        "failed_props": ["{DAV:}getetag"],
+        "sibling_props": ["{urn:x}a"]
+      },
+      "response": {
+        "status": 207,
+        "prop_statuses": {
+          "{DAV:}getetag": 404,
+          "{urn:x}a": 424
+        }
+      },
+      "after": {
+        "dead_props": {"{urn:x}a": "old"}
+      }
+    },
+    {
+      "name": "sibling-prop-reported-403-instead-of-424",
+      "before": {
+        "dead_props": {"{urn:x}a": "old"}
+      },
+      "operation": {
+        "kind": "atomic_failure",
+        "failed_props": ["{DAV:}getetag"],
+        "sibling_props": ["{urn:x}a"]
+      },
+      "response": {
+        "status": 207,
+        "prop_statuses": {
+          "{DAV:}getetag": 403,
+          "{urn:x}a": 403
+        }
+      },
+      "after": {
+        "dead_props": {"{urn:x}a": "old"}
+      }
+    },
+    {
+      "name": "success-state-returns-200-instead-of-207",
+      "before": {
+        "dead_props": {}
+      },
+      "operation": {
+        "kind": "success_state",
+        "expected_props": ["{urn:x}a"],
+        "expected_dead_props": {"{urn:x}a": "v1"}
+      },
+      "response": {
+        "status": 200,
+        "prop_statuses": {"{urn:x}a": 200}
+      },
+      "after": {
+        "dead_props": {"{urn:x}a": "v1"}
+      }
+    },
+    {
+      "name": "success-state-omits-expected-prop-status",
+      "before": {
+        "dead_props": {}
+      },
+      "operation": {
+        "kind": "success_state",
+        "expected_props": ["{urn:x}missing"],
+        "expected_dead_props": {}
+      },
+      "response": {
+        "status": 207,
+        "prop_statuses": {}
+      },
+      "after": {
+        "dead_props": {}
+      }
     }
   ]
 }

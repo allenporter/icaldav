@@ -110,7 +110,7 @@ def _check_proppatch_atomicity_and_ordering(
             )
         return violations
 
-    return [f"Unknown I-PROPPATCH-001 operation kind: {kind!r}"]
+    raise ValueError(f"Unknown I-PROPPATCH-001 operation kind: {kind!r}")
 
 
 def _check_proppatch_member_etag_sync(
@@ -154,7 +154,7 @@ def _check_proppatch_infoset_roundtrip(
     expected_xml = op.get("expected_xml")
     actual_xml = resp.get("actual_xml")
     if not isinstance(expected_xml, str) or not isinstance(actual_xml, str):
-        return ["expected_xml and actual_xml must be XML strings"]
+        raise ValueError("expected_xml and actual_xml must be XML strings")
     if not _xml_infoset_equal(expected_xml, actual_xml):
         return [
             f"XML Infoset mismatch: actual={actual_xml!r} != expected={expected_xml!r}"
@@ -189,7 +189,7 @@ def _check_proppatch_persistence_and_etag_sync(
             )
         return violations
 
-    return [f"Unknown I-PROPPATCH-002 operation kind: {kind!r}"]
+    raise ValueError(f"Unknown I-PROPPATCH-002 operation kind: {kind!r}")
 
 
 PROPPATCH_PREDICATES: dict[str, InvariantPredicate] = {

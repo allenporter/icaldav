@@ -351,6 +351,259 @@
           }
         ]
       }
+    },
+    {
+      "name": "propname-leaks-restricted-in-200-under-may-return-403",
+      "policy_modes": {
+        "propname_restricted_prop_mode": "MAY_RETURN_403"
+      },
+      "operation": {
+        "kind": "propname",
+        "expected_href": "/cal/",
+        "must_include": [
+          "{DAV:}resourcetype"
+        ],
+        "must_omit": [
+          "{DAV:}acl"
+        ]
+      },
+      "response": {
+        "status": 207,
+        "content_type": "application/xml",
+        "href": "/cal/",
+        "propstats": [
+          {
+            "status": 200,
+            "props": [
+              {
+                "tag": "{DAV:}resourcetype",
+                "text": null,
+                "child_tags": []
+              },
+              {
+                "tag": "{DAV:}acl",
+                "text": null,
+                "child_tags": []
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "propname-emits-404-propstat",
+      "operation": {
+        "kind": "propname",
+        "expected_href": "/cal/",
+        "must_include": [
+          "{DAV:}resourcetype"
+        ]
+      },
+      "response": {
+        "status": 207,
+        "content_type": "application/xml",
+        "href": "/cal/",
+        "propstats": [
+          {
+            "status": 200,
+            "props": [
+              {
+                "tag": "{DAV:}resourcetype",
+                "text": null,
+                "child_tags": []
+              }
+            ]
+          },
+          {
+            "status": 404,
+            "props": [
+              {
+                "tag": "{urn:example}missing",
+                "text": null,
+                "child_tags": []
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "propname-missing-expected-property",
+      "operation": {
+        "kind": "propname",
+        "expected_href": "/cal/",
+        "must_include": [
+          "{DAV:}resourcetype",
+          "{DAV:}displayname"
+        ]
+      },
+      "response": {
+        "status": 207,
+        "content_type": "application/xml",
+        "href": "/cal/",
+        "propstats": [
+          {
+            "status": 200,
+            "props": [
+              {
+                "tag": "{DAV:}resourcetype",
+                "text": null,
+                "child_tags": []
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "core-metadata-missing-resourcetype",
+      "operation": {
+        "kind": "core_metadata",
+        "expected_href": "/cal/ev.ics",
+        "expected_resourcetype": []
+      },
+      "response": {
+        "status": 207,
+        "content_type": "application/xml",
+        "href": "/cal/ev.ics",
+        "propstats": [
+          {
+            "status": 200,
+            "props": [
+              {
+                "tag": "{DAV:}displayname",
+                "text": "Meeting",
+                "child_tags": []
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "core-metadata-resourcetype-mismatch",
+      "operation": {
+        "kind": "core_metadata",
+        "expected_href": "/cal/",
+        "expected_resourcetype": [
+          "{DAV:}collection"
+        ]
+      },
+      "response": {
+        "status": 207,
+        "content_type": "application/xml",
+        "href": "/cal/",
+        "propstats": [
+          {
+            "status": 200,
+            "props": [
+              {
+                "tag": "{DAV:}resourcetype",
+                "text": null,
+                "child_tags": []
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "core-metadata-getetag-contains-child-element",
+      "operation": {
+        "kind": "core_metadata",
+        "expected_href": "/cal/ev.ics",
+        "expected_resourcetype": [],
+        "expect_getetag": true,
+        "get_etag": "\"abc123\""
+      },
+      "response": {
+        "status": 207,
+        "content_type": "application/xml",
+        "href": "/cal/ev.ics",
+        "propstats": [
+          {
+            "status": 200,
+            "props": [
+              {
+                "tag": "{DAV:}resourcetype",
+                "text": null,
+                "child_tags": []
+              },
+              {
+                "tag": "{DAV:}getetag",
+                "text": "\"abc123\"",
+                "child_tags": [
+                  "{DAV:}href"
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "core-metadata-displayname-contains-child-element",
+      "operation": {
+        "kind": "core_metadata",
+        "expected_href": "/cal/ev.ics",
+        "expected_resourcetype": [],
+        "expected_displayname": "Meeting"
+      },
+      "response": {
+        "status": 207,
+        "content_type": "application/xml",
+        "href": "/cal/ev.ics",
+        "propstats": [
+          {
+            "status": 200,
+            "props": [
+              {
+                "tag": "{DAV:}resourcetype",
+                "text": null,
+                "child_tags": []
+              },
+              {
+                "tag": "{DAV:}displayname",
+                "text": "Meeting",
+                "child_tags": [
+                  "{DAV:}href"
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "core-metadata-displayname-mismatch",
+      "operation": {
+        "kind": "core_metadata",
+        "expected_href": "/cal/ev.ics",
+        "expected_resourcetype": [],
+        "expected_displayname": "Meeting"
+      },
+      "response": {
+        "status": 207,
+        "content_type": "application/xml",
+        "href": "/cal/ev.ics",
+        "propstats": [
+          {
+            "status": 200,
+            "props": [
+              {
+                "tag": "{DAV:}resourcetype",
+                "text": null,
+                "child_tags": []
+              },
+              {
+                "tag": "{DAV:}displayname",
+                "text": "Other",
+                "child_tags": []
+              }
+            ]
+          }
+        ]
+      }
     }
   ]
 }
