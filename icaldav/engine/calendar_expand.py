@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta, tzinfo
 
 from ical.calendar import Calendar
@@ -13,24 +12,23 @@ from ical.exceptions import CalendarError
 from ical.parse_context import retain_raw_properties
 from ical.parsing.component import ParsedComponent
 from ical.parsing.property import ParsedProperty, ParsedPropertyParameter
-from ical.timeline import generic_timeline
 from ical.todo import Todo
 from ical.types.recur import RecurrenceId
 
 from icaldav.engine.duration import (
-    check_pre_window_recurrence,
+    COMP_LIST_ATTRS,
+    ExpansionBudget,
+    RecurringItem,
+    bounded_overlapping,
     pad_time_window,
     prepare_dated_timeline_items,
-)
-from icaldav.engine.recurrence_overlap import (
-    RecurringItem,
-    item_overlaps_window,
     to_utc_clamped,
 )
 from icaldav.engine.time_range import (
     MAX_EXPANSION_RANGE,
     ExpansionLimitError,
     TimeRange,
+    item_overlaps_window,
     parse_ical_temporal,
     parse_time_range,
     resolve_prop_tz,
@@ -42,25 +40,6 @@ from icaldav.protocol import (
     ICalParam,
     ICalProp,
 )
-
-MAX_EXPAND_INSTANCES = 50_000
-"""Maximum total recurrence instances expanded across a single REPORT request."""
-
-
-@dataclass
-class ExpansionBudget:
-    """Shared remaining recurrence-instance budget across one REPORT request."""
-
-    remaining: int = field(default_factory=lambda: MAX_EXPAND_INSTANCES)
-
-    def consume(self) -> None:
-        """Decrement the remaining instance budget or raise `ExpansionLimitError`."""
-        self.remaining -= 1
-        if self.remaining < 0:
-            raise ExpansionLimitError(
-                f"Recurrence expansion exceeds limit of {MAX_EXPAND_INSTANCES} instances"
-            )
-
 
 _RECURRENCE_PROPS = frozenset(
     {ICalProp.RRULE, ICalProp.RDATE, ICalProp.EXDATE, ICalProp.EXRULE}
@@ -77,11 +56,6 @@ _UTC_CONVERT_PROPS = frozenset(
         ICalProp.LAST_MODIFIED,
     }
 )
-COMP_LIST_ATTRS: dict[str, str] = {
-    ICalComponent.VEVENT: "events",
-    ICalComponent.VTODO: "todos",
-    ICalComponent.VJOURNAL: "journal",
-}
 
 
 def _format_utc(dt: datetime) -> str:
@@ -251,12 +225,9 @@ def _expand_dated_items(
     # ±1s covers RFC 4791 §9.9 inclusive VTODO boundary equality over ical's half-open overlapping().
     w_start, w_end = pad_time_window(start_dt, end_dt, timedelta(seconds=1))
     try:
-        check_pre_window_recurrence(dated_items, w_start, default_tz)
-        timeline_iter = iter(
-            generic_timeline(list(dated_items), default_tz).overlapping(w_start, w_end)
-        )
-        for inst in timeline_iter:
-            budget.consume()
+        for inst in bounded_overlapping(
+            dated_items, w_start, w_end, default_tz, budget=budget
+        ):
             if not item_overlaps_window(inst, start_dt, end_dt, default_tz):
                 continue
             encoded = inst.__encode_component__(comp_name)

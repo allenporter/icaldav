@@ -23,11 +23,15 @@ from icaldav.engine.duration import (
     MAX_DT,
     MAX_DT_US,
     MIN_DT,
+    RecurringItem,
+    add_duration_utc,
     bounded_overlapping,
+    is_recurring,
     pad_time_window,
     prepare_dated_timeline_items,
     to_micros,
     to_utc,
+    to_utc_clamped,
     todo_duration_overlaps,
     with_override_exdates,
 )
@@ -217,6 +221,23 @@ def resolve_vtimezones(vcal: ParsedComponent) -> dict[str, tzinfo]:
     return tzinfos
 
 
+def temporal_overlaps(
+    val: date | datetime,
+    start_dt: datetime,
+    end_dt: datetime,
+    default_tz: tzinfo = UTC,
+) -> bool:
+    """Return True if a single DATE (whole day) or DATE-TIME instant overlaps `[start_dt, end_dt)`."""
+    if isinstance(val, datetime):
+        try:
+            dt_utc = to_utc(val, default_tz)
+        except OverflowError:
+            return False
+        return start_dt <= dt_utc < end_dt
+    d_start, d_end = date_day_bounds_utc(val, default_tz)
+    return start_dt < d_end and end_dt > d_start
+
+
 # Evaluates RFC 4791 §9.9 0s DATE-TIME VJOURNAL overlap (ical.Journal.computed_duration
 # intentionally defaults to 1h for UI timelines).
 def journal_overlaps(
@@ -226,14 +247,54 @@ def journal_overlaps(
     default_tz: tzinfo = UTC,
 ) -> bool:
     """Evaluate RFC 4791 §9.9 time-range overlap for a single VJOURNAL instance."""
-    dtstart = journal.dtstart
-    if dtstart is None:
+    return journal.dtstart is not None and temporal_overlaps(
+        journal.dtstart, start_dt, end_dt, default_tz
+    )
+
+
+def event_overlaps_window(
+    event: Event,
+    start_dt: datetime,
+    end_dt: datetime,
+    default_tz: tzinfo = UTC,
+) -> bool:
+    """Evaluate RFC 4791 §9.9 time-range overlap for a single VEVENT instance."""
+    if event.dtstart is None:
         return False
-    if isinstance(dtstart, datetime):
-        dt_utc = to_utc(dtstart, default_tz)
-        return start_dt <= dt_utc < end_dt
-    d_start, d_end = date_day_bounds_utc(dtstart, default_tz)
-    return start_dt < d_end and end_dt > d_start
+    dtstart_utc = to_utc_clamped(event.dtstart, default_tz)
+    if event.dtend is not None:
+        return (
+            start_dt < to_utc_clamped(event.dtend, default_tz) and end_dt > dtstart_utc
+        )
+    if event.duration is not None:
+        if event.duration <= timedelta(0):
+            return start_dt <= dtstart_utc < end_dt
+        try:
+            eff_end_utc = add_duration_utc(event.dtstart, event.duration, default_tz)
+        except OverflowError:
+            return (
+                to_micros(start_dt - dtstart_utc) < to_micros(event.duration)
+                and end_dt > dtstart_utc
+            )
+        return start_dt < eff_end_utc and end_dt > dtstart_utc
+    return temporal_overlaps(event.dtstart, start_dt, end_dt, default_tz)
+
+
+def item_overlaps_window(
+    item: RecurringItem,
+    start_dt: datetime,
+    end_dt: datetime,
+    default_tz: tzinfo = UTC,
+) -> bool:
+    """Evaluate RFC 4791 §9.9 time-range overlap for an Event, Todo, or Journal instance."""
+    try:
+        if isinstance(item, Event):
+            return event_overlaps_window(item, start_dt, end_dt, default_tz)
+        if isinstance(item, Todo):
+            return todo_overlaps(item, start_dt, end_dt, default_tz)
+        return journal_overlaps(item, start_dt, end_dt, default_tz)
+    except OverflowError:
+        return False
 
 
 def _todo_overlaps_undated_start(
@@ -293,11 +354,6 @@ def todo_overlaps(
     return start_dt <= dtstart_utc < end_dt
 
 
-def _todo_is_recurring(todo: Todo) -> bool:
-    """Return True if `todo` defines a recurrence set via RRULE or RDATE."""
-    return todo.dtstart is not None and (todo.rrule is not None or bool(todo.rdate))
-
-
 def _expand_recurring_todo_overlaps(
     group: list[Todo],
     start_dt: datetime,
@@ -313,31 +369,12 @@ def _expand_recurring_todo_overlaps(
     )
 
 
-def _dated_todo_overlaps(
-    todo: Todo,
-    start_dt: datetime,
-    end_dt: datetime,
-    default_tz: tzinfo,
+def _standalone_todo_overlaps(
+    todo: Todo, start_dt: datetime, end_dt: datetime, default_tz: tzinfo
 ) -> bool:
-    """Evaluate overlap for a standalone dated VTODO (recurring or single)."""
-    if _todo_is_recurring(todo):
+    if is_recurring(todo):
         return _expand_recurring_todo_overlaps([todo], start_dt, end_dt, default_tz)
     return todo_overlaps(todo, start_dt, end_dt, default_tz)
-
-
-def _todo_group_overlaps(
-    group: list[Todo],
-    start_dt: datetime,
-    end_dt: datetime,
-    default_tz: tzinfo,
-) -> bool:
-    """Evaluate overlap for a recurring VTODO UID group (excluding undated overrides from timeline)."""
-    # Only inject EXDATEs for undated overrides kept out of generic_timeline; dated
-    # overrides (including RANGE=THISANDFUTURE) stay in `dated` for ical to handle natively.
-    dated = prepare_dated_timeline_items(group)
-    return bool(dated) and _expand_recurring_todo_overlaps(
-        dated, start_dt, end_dt, default_tz
-    )
 
 
 def _matches_vtodo_time_range(
@@ -347,7 +384,7 @@ def _matches_vtodo_time_range(
     default_tz: tzinfo,
 ) -> bool:
     """Evaluate RFC 4791 §9.9 VTODO time-range overlap across all VTODO components."""
-    recurring_uids = {t.uid for t in todos if _todo_is_recurring(t) and t.uid}
+    recurring_uids = {t.uid for t in todos if is_recurring(t) and t.uid}
     grouped: dict[str, list[Todo]] = {}
     for todo in todos:
         # Evaluate undated VTODOs directly per RFC 4791 §9.9 (ical.Todo.timespan_of
@@ -360,10 +397,11 @@ def _matches_vtodo_time_range(
             continue
         if todo.uid in recurring_uids:
             grouped.setdefault(todo.uid, []).append(todo)
-        elif _dated_todo_overlaps(todo, start_dt, end_dt, default_tz):
+        elif _standalone_todo_overlaps(todo, start_dt, end_dt, default_tz):
             return True
     return any(
-        _todo_group_overlaps(group, start_dt, end_dt, default_tz)
+        bool(dated := prepare_dated_timeline_items(group))
+        and _expand_recurring_todo_overlaps(dated, start_dt, end_dt, default_tz)
         for group in grouped.values()
     )
 
@@ -413,57 +451,34 @@ def _freebusy_overlaps(
     )
 
 
-def _event_item_overlaps(
-    events: Sequence[Event],
+def _single_item_overlaps(
+    items: Sequence[RecurringItem],
     idx: int,
     start_dt: datetime,
     end_dt: datetime,
     default_tz: tzinfo,
 ) -> bool:
-    """Evaluate `[start_dt, end_dt)` strictly on `events[idx]`."""
-    event = events[idx]
-    if event.dtstart is None:
+    """Evaluate `[start_dt, end_dt)` strictly on `items[idx]`."""
+    item = items[idx]
+    if isinstance(item, Event):
+        if item.dtstart is None:
+            return False
+        scoped = with_override_exdates(item, items) if is_recurring(item) else item
+        return any(bounded_overlapping([scoped], start_dt, end_dt, default_tz))
+    if isinstance(item, Todo):
+        if not is_recurring(item):
+            return todo_overlaps(item, start_dt, end_dt, default_tz)
+        return _expand_recurring_todo_overlaps(
+            [with_override_exdates(item, items)], start_dt, end_dt, default_tz
+        )
+    if item.dtstart is None:
         return False
-    scoped = (
-        with_override_exdates(event, events)
-        if event.rrule is not None or event.rdate
-        else event
-    )
-    return any(bounded_overlapping([scoped], start_dt, end_dt, default_tz))
-
-
-def _todo_item_overlaps(
-    todos: Sequence[Todo],
-    idx: int,
-    start_dt: datetime,
-    end_dt: datetime,
-    default_tz: tzinfo,
-) -> bool:
-    """Evaluate `[start_dt, end_dt)` strictly on `todos[idx]`."""
-    todo = todos[idx]
-    if not _todo_is_recurring(todo):
-        return todo_overlaps(todo, start_dt, end_dt, default_tz)
-    scoped = with_override_exdates(todo, todos)
-    return _expand_recurring_todo_overlaps([scoped], start_dt, end_dt, default_tz)
-
-
-def _journal_item_overlaps(
-    journals: Sequence[Journal],
-    idx: int,
-    start_dt: datetime,
-    end_dt: datetime,
-    default_tz: tzinfo,
-) -> bool:
-    """Evaluate `[start_dt, end_dt)` strictly on `journals[idx]`."""
-    journal = journals[idx]
-    if journal.dtstart is None:
-        return False
-    if journal.rrule is None and not journal.rdate:
-        return journal_overlaps(journal, start_dt, end_dt, default_tz)
-    scoped = with_override_exdates(journal, journals)
+    if not is_recurring(item):
+        return journal_overlaps(item, start_dt, end_dt, default_tz)
+    scoped_j = with_override_exdates(item, items)
     return any(
         journal_overlaps(j, start_dt, end_dt, default_tz)
-        for j in bounded_overlapping([scoped], start_dt, end_dt, default_tz)
+        for j in bounded_overlapping([scoped_j], start_dt, end_dt, default_tz)
     )
 
 
@@ -473,9 +488,34 @@ def matches_comp_time_range(
     start_dt: datetime,
     end_dt: datetime,
     default_tz: tzinfo,
+    *,
+    candidate: tuple[int, int] | None = None,
 ) -> bool:
-    """Evaluate a component-level CALDAV:time-range using parsed ical.Calendar timelines."""
+    """Evaluate a component-level CALDAV:time-range across all or one `(idx, expected_count)` candidate."""
     try:
+        if target == ICalComponent.VFREEBUSY:
+            if candidate is not None:
+                idx, expected_count = candidate
+                return len(calendar.freebusy) == expected_count and _freebusy_overlaps(
+                    calendar.freebusy[idx], start_dt, end_dt, default_tz
+                )
+            return any(
+                _freebusy_overlaps(fb, start_dt, end_dt, default_tz)
+                for fb in calendar.freebusy
+            )
+        if candidate is not None:
+            idx, expected_count = candidate
+            seq_map: dict[str, Sequence[RecurringItem]] = {
+                ICalComponent.VEVENT: calendar.events,
+                ICalComponent.VTODO: calendar.todos,
+                ICalComponent.VJOURNAL: calendar.journal,
+            }
+            items = seq_map.get(target)
+            return (
+                items is not None
+                and len(items) == expected_count
+                and _single_item_overlaps(items, idx, start_dt, end_dt, default_tz)
+            )
         if target == ICalComponent.VEVENT:
             dated_e = [e for e in calendar.events if e.dtstart is not None]
             return bool(dated_e) and any(
@@ -490,51 +530,6 @@ def matches_comp_time_range(
             return bool(dated_j) and any(
                 journal_overlaps(j, start_dt, end_dt, default_tz)
                 for j in bounded_overlapping(dated_j, start_dt, end_dt, default_tz)
-            )
-        if target == ICalComponent.VFREEBUSY:
-            return bool(calendar.freebusy) and any(
-                _freebusy_overlaps(fb, start_dt, end_dt, default_tz)
-                for fb in calendar.freebusy
-            )
-    except CalendarError:
-        return False
-    return False
-
-
-def matches_single_comp_time_range(
-    calendar: Calendar,
-    target: str,
-    candidate_idx: int,
-    expected_count: int,
-    start_dt: datetime,
-    end_dt: datetime,
-    default_tz: tzinfo,
-) -> bool:
-    """Evaluate `[start_dt, end_dt)` scoped strictly to the candidate at `candidate_idx`."""
-    try:
-        if target == ICalComponent.VEVENT:
-            return len(calendar.events) == expected_count and _event_item_overlaps(
-                calendar.events,
-                candidate_idx,
-                start_dt,
-                end_dt,
-                default_tz,
-            )
-        if target == ICalComponent.VTODO:
-            return len(calendar.todos) == expected_count and _todo_item_overlaps(
-                calendar.todos,
-                candidate_idx,
-                start_dt,
-                end_dt,
-                default_tz,
-            )
-        if target == ICalComponent.VJOURNAL:
-            return len(calendar.journal) == expected_count and _journal_item_overlaps(
-                calendar.journal, candidate_idx, start_dt, end_dt, default_tz
-            )
-        if target == ICalComponent.VFREEBUSY:
-            return len(calendar.freebusy) == expected_count and _freebusy_overlaps(
-                calendar.freebusy[candidate_idx], start_dt, end_dt, default_tz
             )
     except CalendarError:
         return False
