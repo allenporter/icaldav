@@ -98,6 +98,18 @@ def test_parse_calendar_timezone_valid_vtimezone() -> None:
             "BEGIN:X-CUSTOM\r\nX-FOO:bar\r\nEND:X-CUSTOM\r\n"
             "END:VTIMEZONE\r\nEND:VCALENDAR\r\n"
         ),
+        (
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//T//EN\r\n"
+            "BEGIN:VTIMEZONE\r\nTZID:\r\n"
+            "BEGIN:STANDARD\r\nDTSTART:19700101T000000\r\nTZOFFSETFROM:+0000\r\nTZOFFSETTO:+0000\r\nEND:STANDARD\r\n"
+            "END:VTIMEZONE\r\nEND:VCALENDAR\r\n"
+        ),
+        (
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//T//EN\r\n"
+            "BEGIN:VTIMEZONE\r\nTZID:   \r\n"
+            "BEGIN:STANDARD\r\nDTSTART:19700101T000000\r\nTZOFFSETFROM:+0000\r\nTZOFFSETTO:+0000\r\nEND:STANDARD\r\n"
+            "END:VTIMEZONE\r\nEND:VCALENDAR\r\n"
+        ),
     ],
     ids=[
         "empty",
@@ -113,6 +125,8 @@ def test_parse_calendar_timezone_valid_vtimezone() -> None:
         "duplicate-version",
         "component-named-property",
         "nested-x-in-vtimezone",
+        "empty-tzid",
+        "whitespace-tzid",
     ],
 )
 def test_validate_calendar_timezone_rejects_invalid_payloads(bad_ics: str) -> None:
