@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Iterator, Sequence
 from datetime import UTC, date, datetime, timedelta, tzinfo
+from typing import TypeVar
 
 from ical.event import Event
 from ical.journal import Journal
@@ -100,10 +101,13 @@ def _normalize_exdate_for_master(
     return (rid_val,)
 
 
-def with_override_exdates[ItemT: (Event, Todo, Journal)](
-    master: ItemT,
-    items: Sequence[ItemT],
-) -> ItemT:
+_ItemT = TypeVar("_ItemT", Event, Todo, Journal)
+
+
+def with_override_exdates(
+    master: _ItemT,
+    items: Sequence[_ItemT],
+) -> _ItemT:
     """Return `master` with sibling RECURRENCE-ID anchor slots excluded via EXDATE matching `ical`."""
     if master.recurrence_id is not None or not master.uid:
         return master
@@ -201,14 +205,14 @@ def check_pre_window_recurrence(
             )
 
 
-def bounded_overlapping[ItemT: (Event, Todo, Journal)](
-    items: Sequence[ItemT],
+def bounded_overlapping(
+    items: Sequence[_ItemT],
     start_dt: datetime,
     end_dt: datetime,
     default_tz: tzinfo,
     *,
     max_instances: int = MAX_TIMELINE_INSTANCES,
-) -> Iterator[ItemT]:
+) -> Iterator[_ItemT]:
     """Yield overlapping timeline instances while enforcing pre-window and yield limits."""
     check_pre_window_recurrence(items, start_dt, default_tz, max_steps=max_instances)
     count = 0

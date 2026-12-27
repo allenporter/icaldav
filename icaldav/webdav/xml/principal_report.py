@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import xml.etree.ElementTree as ET
 from collections.abc import Sequence
-from typing import NamedTuple
+from dataclasses import dataclass
 
 from icaldav.webdav.engine.models import PrincipalSearchQuery, SearchCriteria
 from icaldav.webdav.store.types import PropertyTag
@@ -43,7 +43,8 @@ _DAV_DESCRIPTION = qname(DAV, DavTag.DESCRIPTION)
 _DAV_DISPLAYNAME_TAG = PropertyTag(DAV, DavProp.DISPLAYNAME)
 
 
-class PrincipalMatchSpec(NamedTuple):
+@dataclass(frozen=True)
+class PrincipalMatchSpec:
     """Parsed `<DAV:principal-match>` request criteria and optional requested properties."""
 
     self_match: bool

@@ -4,11 +4,10 @@ from __future__ import annotations
 
 import inspect
 import re
-from collections.abc import Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from typing import Protocol, runtime_checkable
 
 from aiohttp import web
-from aiohttp.typedefs import Handler
 
 from icaldav.webdav.engine.paths import normalize_base_path
 from icaldav.webdav.engine.property_specs import merge_property_specs
@@ -188,7 +187,9 @@ class WebDavRouter:
         self.collection_handler = CollectionHandler(self.ctx)
         self.acl_handler = AclHandler(self.ctx)
         self.lock_handler = LockHandler(self.ctx)
-        self._dispatch_map: dict[tuple[str, bool], Handler] = {
+        self._dispatch_map: dict[
+            tuple[str, bool], Callable[[web.Request], Awaitable[web.StreamResponse]]
+        ] = {
             (HttpMethod.DELETE, True): self.collection_handler.handle_delete,
             (HttpMethod.DELETE, False): self.resource_handler.handle_delete,
             (HttpMethod.PROPFIND, True): self.propfind_handler.handle_collection,
