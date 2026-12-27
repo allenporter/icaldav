@@ -108,9 +108,7 @@ KNOWN_LARGE_MODULES: dict[str, int] = {}
 
 # Existing leading-underscore modules frozen while migrating to flat module names
 # gated by `__all__` (no new `_private.py` modules under `icaldav/`).
-KNOWN_PRIVATE_MODULES: frozenset[str] = frozenset(
-    {"icaldav/webdav/client/_redirects.py"}
-)
+KNOWN_PRIVATE_MODULES: frozenset[str] = frozenset()
 
 # Existing non-test support/schema modules under `tests/spec/` above MAX_MODULE_LINES
 # are frozen at their current line count so new spec support modules stay modular.

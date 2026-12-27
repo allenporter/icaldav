@@ -1,12 +1,4 @@
-"""CalDAV protocol vocabulary and compatibility re-exports of `icaldav.webdav.protocol`.
-
-RFC References:
-    - RFC 4918 Section 14: WebDAV XML Element Definitions (Namespace: DAV:).
-    - RFC 4791 Section 3: CalDAV XML Namespaces (Namespace: urn:ietf:params:xml:ns:caldav).
-    - RFC 3744: WebDAV Access Control Protocol.
-    - RFC 6578: Collection Synchronization for WebDAV.
-    - RFC 9110 Section 5.6.7 & Section 8.8.3: HTTP-date and ETag syntax.
-"""
+"""CalDAV and iCalendar protocol vocabulary (RFC 4791, RFC 5545, RFC 6764)."""
 
 from __future__ import annotations
 
@@ -32,9 +24,6 @@ CALDAV_COMPLIANCE_CLASS = "calendar-access"
 
 ICAL_VERSION = "2.0"
 """iCalendar specification version value (RFC 5545 §3.7.4)."""
-
-ICAL_RANGE_THISANDFUTURE = "THISANDFUTURE"
-"""iCalendar RECURRENCE-ID RANGE parameter value (RFC 5545 §3.2.13)."""
 
 ICAL_VALUE_DATE = "DATE"
 """iCalendar VALUE parameter value for calendar dates without time (RFC 5545 §3.3.4)."""
