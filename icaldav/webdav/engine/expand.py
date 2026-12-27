@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Callable, Sequence
-from contextlib import nullcontext
+from collections.abc import AsyncGenerator, Callable, Sequence
+from contextlib import asynccontextmanager, nullcontext
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -32,6 +32,7 @@ from icaldav.webdav.engine.paths import (
 )
 from icaldav.webdav.engine.principals import resolve_caller_principal_and_groups
 from icaldav.webdav.engine.prop_eval import (
+    build_propstat_blocks,
     required_privilege_for_prop,
     resolve_single_prop,
 )
@@ -223,12 +224,78 @@ class ExpandState:
         self.target_cache[canonical_href] = target
         return target
 
+    async def build_resource_target(
+        self, meta: ResourceMeta, *, parent_collection_kind: str | None = None
+    ) -> WebDavResourceTarget:
+        """Build a `WebDavResourceTarget` for an already-listed `ResourceMeta` child."""
+        return await build_resource_target(
+            self.deps,
+            meta,
+            caller=self.caller,
+            caller_groups=self.caller_groups,
+            parent_collection_kind=parent_collection_kind,
+        )
+
+    def resolve_href(self, raw_href: str, *, is_dead_xml: bool) -> str | None:
+        """Resolve a live or dead-XML `<DAV:href>` into a canonical local path, or `None`."""
+        return (
+            resolve_local_href(raw_href, self.origin, base_path=self.base_path)
+            if is_dead_xml
+            else resolve_internal_href(raw_href, self.origin)
+        )
+
     def consume_expansion(self, count: int = 1) -> None:
         """Increment total rendered href expansions and raise on budget overflow."""
         self.expansions += count
         if self.expansions > MAX_EXPAND_PROPERTY_EXPANSIONS:
             raise ExpandLimitError(
                 f"DAV:expand-property exceeded limit of {MAX_EXPAND_PROPERTY_EXPANSIONS} expansions"
+            )
+
+
+@asynccontextmanager
+async def open_report_session(
+    deps: PropfindDeps,
+    href: str,
+    user_id: str | None,
+    *,
+    origin: tuple[str, str, int] | None = None,
+    base_path: str = "",
+    config: PrincipalReportConfig = DEFAULT_PRINCIPAL_REPORT_CONFIG,
+) -> AsyncGenerator[tuple[ExpandState, str], None]:
+    """Open consistent read transactions (`store -> principal_store`) and resolve caller state."""
+    canonical_href = normalize_decoded_local_path(href)
+    if canonical_href is None:
+        raise FileNotFoundError(f"Resource not found: {href}")
+    store_tx = (
+        deps.store.transaction(write=False)
+        if isinstance(deps.store, TransactionalStore)
+        else nullcontext()
+    )
+    principal_tx = (
+        deps.principal_store.transaction(write=False)
+        if isinstance(deps.principal_store, TransactionalStore)
+        else nullcontext()
+    )
+    # Lock order is always store -> principal_store to prevent AB-BA deadlocks with handlers.
+    async with store_tx:
+        async with principal_tx:
+            (
+                caller_known,
+                caller,
+                caller_groups,
+            ) = await resolve_caller_principal_and_groups(deps.principal_store, user_id)
+            yield (
+                ExpandState(
+                    deps=deps,
+                    caller_known=caller_known,
+                    caller=caller,
+                    caller_groups=caller_groups,
+                    origin=origin,
+                    base_path=base_path,
+                    config=config,
+                ),
+                canonical_href,
             )
 
 
@@ -246,23 +313,6 @@ def _partition_specs_by_privilege(
         else:
             forbidden[spec.tag] = None
     return permitted, forbidden
-
-
-def _build_expand_propstats(
-    ok_props: dict[PropertyTag, PropertyValue],
-    err_props: dict[PropertyTag, PropertyValue | None],
-    forbidden_props: dict[PropertyTag, PropertyValue | None],
-    specs: Sequence[PropertyExpandSpec],
-) -> list[PropstatBlock]:
-    """Assemble RFC 4918 propstat blocks, emitting an empty 200 propstat for empty requests."""
-    blocks: list[PropstatBlock] = []
-    if ok_props or (not specs and not err_props and not forbidden_props):
-        blocks.append(PropstatBlock(status_code=200, properties=ok_props))
-    if forbidden_props:
-        blocks.append(PropstatBlock(status_code=403, properties=forbidden_props))
-    if err_props:
-        blocks.append(PropstatBlock(status_code=404, properties=err_props))
-    return blocks
 
 
 async def _expand_property_value(
@@ -286,11 +336,7 @@ async def _expand_property_value(
         spec.tag, raw_val, extra_href_set_props=state.config.extra_href_set_props
     )
     for raw_href, count in Counter(hrefs).items():
-        target_href = (
-            resolve_local_href(raw_href, state.origin, base_path=state.base_path)
-            if is_dead_xml
-            else resolve_internal_href(raw_href, state.origin)
-        )
+        target_href = state.resolve_href(raw_href, is_dead_xml=is_dead_xml)
         if target_href is None:
             continue
         next_mult = multiplicity * count
@@ -353,8 +399,8 @@ async def _evaluate_expand_target(
         ok_props[spec.tag] = await _expand_property_value(
             state, canonical_href, spec, raw_val, ancestors, multiplicity
         )
-    blocks = _build_expand_propstats(
-        ok_props, err_props, forbidden_props, permitted_specs
+    blocks = build_propstat_blocks(
+        ok_props, forbidden_props, err_props, empty_200=not permitted_specs
     )
     return WebDavResourceStatus(href=display_href, propstats=blocks)
 
@@ -376,12 +422,8 @@ async def _expand_single_child(
     if not all(priv in granted for priv in required_privs):
         return None
     child_target = (
-        await build_resource_target(
-            state.deps,
-            child,
-            caller=state.caller,
-            caller_groups=state.caller_groups,
-            parent_collection_kind=parent_collection_kind,
+        await state.build_resource_target(
+            child, parent_collection_kind=parent_collection_kind
         )
         if isinstance(child, ResourceMeta)
         else await state.load_target(child_href)
@@ -435,80 +477,55 @@ async def evaluate_expand_property(
     allowed_child_hrefs: frozenset[str] | None = None,
 ) -> WebDavMultiStatus:
     """Evaluate an RFC 3253 §3.8 `DAV:expand-property` REPORT on `deps`."""
-    canonical_href = normalize_decoded_local_path(query.href)
-    if canonical_href is None:
-        raise FileNotFoundError(f"Resource not found: {query.href}")
-
-    store_tx = (
-        deps.store.transaction(write=False)
-        if isinstance(deps.store, TransactionalStore)
-        else nullcontext()
-    )
-    principal_tx = (
-        deps.principal_store.transaction(write=False)
-        if isinstance(deps.principal_store, TransactionalStore)
-        else nullcontext()
-    )
-    # Lock order is always store -> principal_store to prevent AB-BA deadlocks with handlers.
-    async with store_tx:
-        async with principal_tx:
-            (
-                caller_known,
-                caller,
-                caller_groups,
-            ) = await resolve_caller_principal_and_groups(
-                deps.principal_store, query.user_id
+    async with open_report_session(
+        deps,
+        query.href,
+        query.user_id,
+        origin=origin,
+        base_path=base_path,
+        config=config,
+    ) as (state, canonical_href):
+        top_granted = await state.granted_privileges(canonical_href)
+        if not query.properties and _READ_PRIV not in top_granted:
+            return WebDavMultiStatus(
+                responses=[WebDavResourceStatus(href=query.href, status_code=403)]
             )
-            state = ExpandState(
-                deps=deps,
-                caller_known=caller_known,
-                caller=caller,
-                caller_groups=caller_groups,
-                origin=origin,
-                base_path=base_path,
-                config=config,
-            )
-            top_granted = await state.granted_privileges(canonical_href)
-            if not query.properties and _READ_PRIV not in top_granted:
-                return WebDavMultiStatus(
-                    responses=[WebDavResourceStatus(href=query.href, status_code=403)]
-                )
-            permitted, forbidden = _partition_specs_by_privilege(
-                state, query.properties, top_granted
-            )
-            if query.properties and not permitted:
-                return WebDavMultiStatus(
-                    responses=[
-                        WebDavResourceStatus(
-                            href=query.href,
-                            propstats=[
-                                PropstatBlock(status_code=403, properties=forbidden)
-                            ],
-                        )
-                    ]
-                )
-            target = await state.load_target(canonical_href)
-            if target is None:
-                raise FileNotFoundError(f"Resource not found: {query.href}")
-            responses = [
-                await _evaluate_expand_target(
-                    state,
-                    query.href,
-                    canonical_href,
-                    target,
-                    permitted,
-                    forbidden,
-                    frozenset(),
-                )
-            ]
-            if query.depth > 0:
-                responses.extend(
-                    await _expand_depth_children(
-                        state,
-                        target,
-                        canonical_href,
-                        query.properties,
-                        allowed_child_hrefs=allowed_child_hrefs,
+        permitted, forbidden = _partition_specs_by_privilege(
+            state, query.properties, top_granted
+        )
+        if query.properties and not permitted:
+            return WebDavMultiStatus(
+                responses=[
+                    WebDavResourceStatus(
+                        href=query.href,
+                        propstats=[
+                            PropstatBlock(status_code=403, properties=forbidden)
+                        ],
                     )
+                ]
+            )
+        target = await state.load_target(canonical_href)
+        if target is None:
+            raise FileNotFoundError(f"Resource not found: {query.href}")
+        responses = [
+            await _evaluate_expand_target(
+                state,
+                query.href,
+                canonical_href,
+                target,
+                permitted,
+                forbidden,
+                frozenset(),
+            )
+        ]
+        if query.depth > 0:
+            responses.extend(
+                await _expand_depth_children(
+                    state,
+                    target,
+                    canonical_href,
+                    query.properties,
+                    allowed_child_hrefs=allowed_child_hrefs,
                 )
+            )
     return WebDavMultiStatus(responses=responses)

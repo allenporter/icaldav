@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from contextlib import nullcontext
 
 from icaldav.webdav.engine.acl import normalize_principal_href
 from icaldav.webdav.engine.expand import (
@@ -11,6 +10,7 @@ from icaldav.webdav.engine.expand import (
     ExpandState,
     PrincipalReportConfig,
     extract_property_hrefs,
+    open_report_session,
 )
 from icaldav.webdav.engine.models import (
     PrincipalSearchQuery,
@@ -18,18 +18,11 @@ from icaldav.webdav.engine.models import (
     WebDavMultiStatus,
     WebDavResourceStatus,
 )
-from icaldav.webdav.engine.paths import (
-    normalize_decoded_local_path,
-    resolve_internal_href,
-)
 from icaldav.webdav.engine.principal_reports import (
     UnsupportedReportError,
     evaluate_privileged_props,
 )
-from icaldav.webdav.engine.principals import (
-    principal_display_name,
-    resolve_caller_principal_and_groups,
-)
+from icaldav.webdav.engine.principals import principal_display_name
 from icaldav.webdav.engine.prop_eval import (
     required_privilege_for_prop,
     resolve_single_prop,
@@ -41,7 +34,6 @@ from icaldav.webdav.engine.property_specs import (
 from icaldav.webdav.engine.propfind import PropfindDeps
 from icaldav.webdav.protocol import DAV, DavPrivilege, DavProp
 from icaldav.webdav.store.principals import WebDavPrincipal
-from icaldav.webdav.store.protocols import TransactionalStore
 from icaldav.webdav.store.types import PropertyTag
 
 _READ_PRIV = PropertyTag(DAV, DavPrivilege.READ)
@@ -115,7 +107,7 @@ async def _resolve_search_scopes(
         raw_pcs,
         extra_href_set_props=state.config.extra_href_set_props,
     ):
-        local_href = resolve_internal_href(raw_href, state.origin)
+        local_href = state.resolve_href(raw_href, is_dead_xml=False)
         if local_href is None or local_href in seen:
             continue
         seen.add(local_href)
@@ -199,61 +191,32 @@ async def evaluate_principal_search(
     config: PrincipalReportConfig = DEFAULT_PRINCIPAL_REPORT_CONFIG,
 ) -> WebDavMultiStatus:
     """Evaluate an RFC 3744 §9.4 `DAV:principal-property-search` REPORT."""
-    canonical_href = normalize_decoded_local_path(query.href)
-    if canonical_href is None:
-        raise FileNotFoundError(f"Resource not found: {query.href}")
-
     active_criteria = (
         _parse_search_criteria(query.criteria, config) if query.criteria else None
     )
-    store_tx = (
-        deps.store.transaction(write=False)
-        if isinstance(deps.store, TransactionalStore)
-        else nullcontext()
-    )
-    principal_tx = (
-        deps.principal_store.transaction(write=False)
-        if isinstance(deps.principal_store, TransactionalStore)
-        else nullcontext()
-    )
-    # Lock order is always store -> principal_store to prevent AB-BA deadlocks with handlers.
-    async with store_tx:
-        async with principal_tx:
-            (
-                caller_known,
-                caller,
-                caller_groups,
-            ) = await resolve_caller_principal_and_groups(
-                deps.principal_store, query.user_id
+    async with open_report_session(
+        deps, query.href, query.user_id, origin=origin, config=config
+    ) as (state, canonical_href):
+        target = await state.load_target(canonical_href)
+        if target is None:
+            raise FileNotFoundError(f"Resource not found: {query.href}")
+        if target.kind == WebDavResourceKind.RESOURCE:
+            raise UnsupportedReportError(
+                f"DAV:principal-property-search REPORT is not supported on {target.kind}"
             )
-            state = ExpandState(
-                deps=deps,
-                caller_known=caller_known,
-                caller=caller,
-                caller_groups=caller_groups,
-                origin=origin,
-                config=config,
-            )
-            target = await state.load_target(canonical_href)
-            if target is None:
-                raise FileNotFoundError(f"Resource not found: {query.href}")
-            if target.kind == WebDavResourceKind.RESOURCE:
-                raise UnsupportedReportError(
-                    f"DAV:principal-property-search REPORT is not supported on {target.kind}"
-                )
-            scopes = await _resolve_search_scopes(
-                state,
-                target,
-                canonical_href,
-                query.apply_to_principal_collection_set,
-            )
-            if not active_criteria or not scopes:
-                return WebDavMultiStatus(responses=[])
-            responses = await _collect_principal_search_responses(
-                state,
-                active_criteria,
-                query,
-                canonical_href,
-                scopes,
-            )
+        scopes = await _resolve_search_scopes(
+            state,
+            target,
+            canonical_href,
+            query.apply_to_principal_collection_set,
+        )
+        if not active_criteria or not scopes:
+            return WebDavMultiStatus(responses=[])
+        responses = await _collect_principal_search_responses(
+            state,
+            active_criteria,
+            query,
+            canonical_href,
+            scopes,
+        )
     return WebDavMultiStatus(responses=responses)

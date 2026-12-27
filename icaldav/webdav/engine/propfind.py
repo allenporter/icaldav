@@ -188,6 +188,55 @@ def _principal_collection_set(deps: PropfindDeps) -> tuple[str, ...]:
     return ("/principals/",) if deps.principal_store is not None else ()
 
 
+def _make_target(
+    deps: PropfindDeps,
+    *,
+    href: str,
+    kind: WebDavResourceKind,
+    sidecar: _SidecarState,
+    caller: WebDavPrincipal | None,
+    caller_groups: frozenset[str],
+    meta: CollectionMeta | ResourceMeta | None = None,
+    collection_kind: str | None = None,
+    parent_collection_kind: str | None = None,
+    target_principal: WebDavPrincipal | None = None,
+    target_group_members: tuple[str, ...] = (),
+    target_group_membership: tuple[str, ...] = (),
+) -> WebDavResourceTarget:
+    report_kind = (
+        parent_collection_kind
+        if kind == WebDavResourceKind.RESOURCE
+        else collection_kind
+    )
+    return WebDavResourceTarget(
+        href=href,
+        kind=kind,
+        etag=meta.etag if meta is not None else None,
+        content_type=meta.content_type if isinstance(meta, ResourceMeta) else None,
+        content_length=meta.content_length if isinstance(meta, ResourceMeta) else None,
+        created_at=meta.created_at if meta is not None else None,
+        last_modified=meta.last_modified if meta is not None else None,
+        displayname=sidecar.displayname,
+        custom_properties=sidecar.props,
+        active_locks=sidecar.active_locks,
+        locks_enabled=deps.lock_store is not None,
+        acl_enabled=deps.acl_store is not None,
+        acl=sidecar.acl,
+        sync_token=sidecar.sync_token,
+        owner_href=deps.owner_href,
+        caller_principal=caller,
+        caller_groups=caller_groups,
+        target_principal=target_principal,
+        target_group_members=target_group_members,
+        target_group_membership=target_group_membership,
+        principal_collection_set=_principal_collection_set(deps),
+        supported_reports=_supported_reports(kind, deps, collection_kind=report_kind),
+        collection_kind=collection_kind,
+        parent_collection_kind=parent_collection_kind,
+        supported_privileges=deps.supported_privileges,
+    )
+
+
 def _make_collection_target(
     deps: PropfindDeps,
     meta: CollectionMeta,
@@ -207,100 +256,15 @@ def _make_collection_target(
         and kind == WebDavResourceKind.COLLECTION
         else None
     )
-    return WebDavResourceTarget(
+    return _make_target(
+        deps,
         href=_collection_href(meta.path),
         kind=kind,
-        etag=meta.etag,
-        created_at=meta.created_at,
-        last_modified=meta.last_modified,
-        displayname=sidecar.displayname,
-        custom_properties=sidecar.props,
-        active_locks=sidecar.active_locks,
-        locks_enabled=deps.lock_store is not None,
-        acl_enabled=deps.acl_store is not None,
-        acl=sidecar.acl,
-        sync_token=sidecar.sync_token,
-        owner_href=deps.owner_href,
-        caller_principal=caller,
+        sidecar=sidecar,
+        caller=caller,
         caller_groups=caller_groups,
-        principal_collection_set=_principal_collection_set(deps),
-        supported_reports=_supported_reports(kind, deps, collection_kind=coll_kind),
+        meta=meta,
         collection_kind=coll_kind,
-        supported_privileges=deps.supported_privileges,
-    )
-
-
-def _make_resource_target(
-    deps: PropfindDeps,
-    meta: ResourceMeta,
-    sidecar: _SidecarState,
-    *,
-    caller: WebDavPrincipal | None,
-    caller_groups: frozenset[str],
-    parent_collection_kind: str | None = None,
-) -> WebDavResourceTarget:
-    return WebDavResourceTarget(
-        href=meta.path.canonical,
-        kind=WebDavResourceKind.RESOURCE,
-        etag=meta.etag,
-        content_type=meta.content_type,
-        content_length=meta.content_length,
-        created_at=meta.created_at,
-        last_modified=meta.last_modified,
-        custom_properties=sidecar.props,
-        active_locks=sidecar.active_locks,
-        locks_enabled=deps.lock_store is not None,
-        acl_enabled=deps.acl_store is not None,
-        acl=sidecar.acl,
-        owner_href=deps.owner_href,
-        caller_principal=caller,
-        caller_groups=caller_groups,
-        principal_collection_set=_principal_collection_set(deps),
-        supported_reports=_supported_reports(
-            WebDavResourceKind.RESOURCE, deps, collection_kind=parent_collection_kind
-        ),
-        parent_collection_kind=parent_collection_kind,
-        supported_privileges=deps.supported_privileges,
-    )
-
-
-def _make_principals_collection_target(
-    deps: PropfindDeps,
-    sidecar: _SidecarState,
-    *,
-    caller: WebDavPrincipal | None,
-    caller_groups: frozenset[str],
-) -> WebDavResourceTarget:
-    return WebDavResourceTarget(
-        href="/principals/",
-        kind=WebDavResourceKind.COLLECTION,
-        displayname=sidecar.displayname,
-        custom_properties=sidecar.props,
-        active_locks=sidecar.active_locks,
-        locks_enabled=deps.lock_store is not None,
-        acl_enabled=deps.acl_store is not None,
-        acl=sidecar.acl,
-        sync_token=sidecar.sync_token,
-        owner_href=deps.owner_href,
-        caller_principal=caller,
-        caller_groups=caller_groups,
-        principal_collection_set=_principal_collection_set(deps),
-        supported_reports=_supported_reports(WebDavResourceKind.COLLECTION, deps),
-        supported_privileges=deps.supported_privileges,
-    )
-
-
-async def build_collection_target(
-    deps: PropfindDeps,
-    meta: CollectionMeta,
-    *,
-    caller: WebDavPrincipal | None,
-    caller_groups: frozenset[str],
-) -> WebDavResourceTarget:
-    """Build a `WebDavResourceTarget` for an existing root or ordinary collection."""
-    sidecar = await _load_sidecar_state(deps, meta.path, is_collection=True)
-    return _make_collection_target(
-        deps, meta, sidecar, caller=caller, caller_groups=caller_groups
     )
 
 
@@ -314,75 +278,51 @@ async def build_resource_target(
 ) -> WebDavResourceTarget:
     """Build a `WebDavResourceTarget` for an existing non-collection resource."""
     sidecar = await _load_sidecar_state(deps, meta.path, is_collection=False)
-    return _make_resource_target(
+    return _make_target(
         deps,
-        meta,
-        sidecar,
+        href=meta.path.canonical,
+        kind=WebDavResourceKind.RESOURCE,
+        sidecar=sidecar,
         caller=caller,
         caller_groups=caller_groups,
+        meta=meta,
         parent_collection_kind=parent_collection_kind,
     )
 
 
-def _make_principal_target(
-    deps: PropfindDeps,
-    principal: WebDavPrincipal,
-    href: str,
-    sidecar: _SidecarState,
-    *,
-    members: tuple[str, ...],
-    membership: tuple[str, ...],
-    caller: WebDavPrincipal | None,
-    caller_groups: frozenset[str],
-) -> WebDavResourceTarget:
-    return WebDavResourceTarget(
-        href=href,
-        kind=WebDavResourceKind.PRINCIPAL,
-        custom_properties=sidecar.props,
-        active_locks=sidecar.active_locks,
-        locks_enabled=deps.lock_store is not None,
-        acl_enabled=deps.acl_store is not None,
-        acl=sidecar.acl,
-        owner_href=deps.owner_href,
-        caller_principal=caller,
-        caller_groups=caller_groups,
-        target_principal=principal,
-        target_group_members=members,
-        target_group_membership=membership,
-        principal_collection_set=_principal_collection_set(deps),
-        supported_reports=_supported_reports(WebDavResourceKind.PRINCIPAL, deps),
-        supported_privileges=deps.supported_privileges,
-    )
-
-
-async def build_principal_target(
+async def _build_principal_target(
     deps: PropfindDeps,
     principal: WebDavPrincipal,
     *,
     caller: WebDavPrincipal | None,
     caller_groups: frozenset[str],
 ) -> WebDavResourceTarget:
-    """Build a `WebDavResourceTarget` for a registered principal resource."""
     href = (
         principal.principal_path
         if principal.principal_path.endswith("/")
         else f"{principal.principal_path}/"
     )
     sidecar = await _load_sidecar_state(deps, href, is_collection=False)
-    members: tuple[str, ...] = ()
-    membership: tuple[str, ...] = ()
-    if deps.principal_store is not None:
-        members = tuple(await deps.principal_store.get_group_members(href))
-        membership = tuple(await deps.principal_store.get_group_membership(href))
-    return _make_principal_target(
+    members = (
+        tuple(await deps.principal_store.get_group_members(href))
+        if deps.principal_store is not None
+        else ()
+    )
+    membership = (
+        tuple(await deps.principal_store.get_group_membership(href))
+        if deps.principal_store is not None
+        else ()
+    )
+    return _make_target(
         deps,
-        principal,
-        href,
-        sidecar,
-        members=members,
-        membership=membership,
+        href=href,
+        kind=WebDavResourceKind.PRINCIPAL,
+        sidecar=sidecar,
         caller=caller,
         caller_groups=caller_groups,
+        target_principal=principal,
+        target_group_members=members,
+        target_group_membership=membership,
     )
 
 
@@ -409,18 +349,24 @@ async def load_target_by_href(
         principal = await deps.principal_store.get_principal_by_path(p_href)
         if principal is None:
             return None
-        return await build_principal_target(
+        return await _build_principal_target(
             deps, principal, caller=caller, caller_groups=caller_groups
         )
     if deps.principal_store is not None and norm == "/principals":
         sidecar = await _load_sidecar_state(deps, "/principals", is_collection=True)
-        return _make_principals_collection_target(
-            deps, sidecar, caller=caller, caller_groups=caller_groups
+        return _make_target(
+            deps,
+            href="/principals/",
+            kind=WebDavResourceKind.COLLECTION,
+            sidecar=sidecar,
+            caller=caller,
+            caller_groups=caller_groups,
         )
     coll_meta = await deps.store.get_collection_meta(CollectionPath(path=norm))
     if coll_meta is not None:
-        return await build_collection_target(
-            deps, coll_meta, caller=caller, caller_groups=caller_groups
+        sidecar = await _load_sidecar_state(deps, coll_meta.path, is_collection=True)
+        return _make_collection_target(
+            deps, coll_meta, sidecar, caller=caller, caller_groups=caller_groups
         )
     if norm == "/" or href.endswith("/"):
         return None
@@ -515,31 +461,39 @@ async def _build_depth1_target(
         is_collection=is_collection,
     )
     if meta is None:
-        return _make_principals_collection_target(
-            deps, sidecar, caller=caller, caller_groups=caller_groups
+        return _make_target(
+            deps,
+            href="/principals/",
+            kind=WebDavResourceKind.COLLECTION,
+            sidecar=sidecar,
+            caller=caller,
+            caller_groups=caller_groups,
         )
     if isinstance(meta, WebDavPrincipal):
         members_by_key, membership_by_key = group_snapshot
-        return _make_principal_target(
+        return _make_target(
             deps,
-            meta,
-            entry.href,
-            sidecar,
-            members=members_by_key.get(entry.key, ()),
-            membership=membership_by_key.get(entry.key, ()),
+            href=entry.href,
+            kind=WebDavResourceKind.PRINCIPAL,
+            sidecar=sidecar,
             caller=caller,
             caller_groups=caller_groups,
+            target_principal=meta,
+            target_group_members=members_by_key.get(entry.key, ()),
+            target_group_membership=membership_by_key.get(entry.key, ()),
         )
     if isinstance(meta, CollectionMeta):
         return _make_collection_target(
             deps, meta, sidecar, caller=caller, caller_groups=caller_groups
         )
-    return _make_resource_target(
+    return _make_target(
         deps,
-        meta,
-        sidecar,
+        href=meta.path.canonical,
+        kind=WebDavResourceKind.RESOURCE,
+        sidecar=sidecar,
         caller=caller,
         caller_groups=caller_groups,
+        meta=meta,
         parent_collection_kind=parent_collection_kind,
     )
 
