@@ -1,6 +1,8 @@
-"""Live wire compliance suite for `I-XML-001` (RFC 4791 §1.2, §1.3)."""
+"""Live wire compliance suite for `I-XML-001` and `I-XML-002` (RFC 4791 §1.2–§1.3, RFC 4918 §14.18, §17)."""
 
 from __future__ import annotations
+
+import xml.etree.ElementTree as ET
 
 import pytest
 
@@ -259,6 +261,526 @@ async def test_i_xml_001_precondition_responses_use_dav_error_element(
             response={
                 "status": uid_conflict.status,
                 "error_tag": extract_dav_error_tag(uid_conflict.body),
+            },
+        )
+        == []
+    )
+
+
+@pytest.mark.spec_invariant("I-XML-002")
+@pytest.mark.parametrize(
+    ("method", "path", "headers", "baseline_body", "ext_body", "expected_statuses"),
+    [
+        (
+            "PROPFIND",
+            "/work/",
+            {"Depth": "0", **XML_HEADERS},
+            b'<D:propfind xmlns:D="DAV:"><D:allprop/></D:propfind>',
+            (
+                b'<D:propfind xmlns:D="DAV:" xmlns:X="urn:example:ext">'
+                b"<X:root-ext><D:propname/></X:root-ext>"
+                b"<D:allprop><X:empty-ext/></D:allprop>"
+                b"</D:propfind>"
+            ),
+            [207],
+        ),
+        (
+            "PROPPATCH",
+            "/work/",
+            XML_HEADERS,
+            (
+                b'<D:propertyupdate xmlns:D="DAV:" xmlns:X="urn:example:ext">'
+                b"<D:set><D:prop><X:note>ok</X:note></D:prop></D:set>"
+                b"</D:propertyupdate>"
+            ),
+            (
+                b'<D:propertyupdate xmlns:D="DAV:" xmlns:X="urn:example:ext">'
+                b"<X:top-ext/>"
+                b"<D:set><X:set-ext/><D:prop><X:note>ok</X:note></D:prop></D:set>"
+                b"</D:propertyupdate>"
+            ),
+            [207],
+        ),
+        (
+            "REPORT",
+            "/work/",
+            {"Depth": "1", **XML_HEADERS},
+            (
+                b'<C:calendar-query xmlns:C="urn:ietf:params:xml:ns:caldav" xmlns:D="DAV:">'
+                b"<D:allprop/>"
+                b'<C:filter><C:comp-filter name="VCALENDAR">'
+                b'<C:comp-filter name="VEVENT">'
+                b'<C:time-range start="20260101T000000Z" end="20270101T000000Z"/>'
+                b"</C:comp-filter></C:comp-filter></C:filter>"
+                b"</C:calendar-query>"
+            ),
+            (
+                b'<C:calendar-query xmlns:C="urn:ietf:params:xml:ns:caldav" '
+                b'xmlns:D="DAV:" xmlns:X="urn:example:ext">'
+                b"<X:q-ext/><D:allprop><X:ap-ext/></D:allprop>"
+                b'<C:filter><X:f-ext/><C:comp-filter name="VCALENDAR">'
+                b'<X:cf-ext/><C:comp-filter name="VEVENT">'
+                b'<C:time-range start="20260101T000000Z" end="20270101T000000Z"><X:tr-ext/></C:time-range>'
+                b"</C:comp-filter></C:comp-filter></C:filter>"
+                b"</C:calendar-query>"
+            ),
+            [207],
+        ),
+    ],
+    ids=[
+        "propfind-empty-ext",
+        "proppatch-nested-ext",
+        "calendar-query-nested-ext",
+    ],
+)
+async def test_i_xml_002_foreign_extensions_ignored_live(
+    bridge: CalDavWireBridge,
+    method: str,
+    path: str,
+    headers: dict[str, str],
+    baseline_body: bytes,
+    ext_body: bytes,
+    expected_statuses: list[int],
+    spec_policy: PolicyConfig,
+) -> None:
+    """I-XML-002: foreign extensions yield identical wire responses on /work/."""
+    assert (await bridge.request("MKCALENDAR", "/work/")).status == 201
+    assert (
+        await bridge.request(
+            "PUT", "/work/a.ics", headers=ICS_HEADERS, body=make_ics("ext-1", "A")
+        )
+    ).status == 201
+    baseline = await bridge.request(method, path, headers=headers, body=baseline_body)
+    resp = await bridge.request(method, path, headers=headers, body=ext_body)
+    assert (
+        evaluate_raw(
+            "xml_grammar_and_extensibility",
+            policy=spec_policy,
+            operation={
+                "kind": "foreign_extension_ignored",
+                "expected_statuses": expected_statuses,
+            },
+            response={
+                "status": resp.status,
+                "body_matches_expected": resp.body == baseline.body,
+            },
+        )
+        == []
+    )
+
+
+@pytest.mark.spec_invariant("I-XML-002")
+async def test_i_xml_002_lock_mkcalendar_and_principal_extensions_live(
+    bridge: CalDavWireBridge,
+    spec_policy: PolicyConfig,
+) -> None:
+    """I-XML-002: MKCALENDAR, LOCK, principal-match, and principal-search-property-set ignore extensions."""
+    mk_resp = await bridge.request(
+        "MKCALENDAR",
+        "/work/",
+        headers=XML_HEADERS,
+        body=(
+            b'<C:mkcalendar xmlns:C="urn:ietf:params:xml:ns:caldav" '
+            b'xmlns:D="DAV:" xmlns:X="urn:example:ext">'
+            b"<X:root-ext/>"
+            b"<D:set><C:ext/><D:prop><D:displayname>Work</D:displayname></D:prop></D:set>"
+            b"</C:mkcalendar>"
+        ),
+    )
+    assert (
+        evaluate_raw(
+            "xml_grammar_and_extensibility",
+            policy=spec_policy,
+            operation={
+                "kind": "foreign_extension_ignored",
+                "expected_statuses": [201],
+            },
+            response={
+                "status": mk_resp.status,
+                "body_matches_expected": mk_resp.body == b"",
+            },
+        )
+        == []
+    )
+
+    assert (
+        await bridge.request(
+            "PUT", "/work/a.ics", headers=ICS_HEADERS, body=make_ics("ext-lock", "A")
+        )
+    ).status == 201
+    lock_resp = await bridge.request(
+        "LOCK",
+        "/work/a.ics",
+        headers={"Depth": "0", **XML_HEADERS},
+        body=(
+            b'<D:lockinfo xmlns:D="DAV:" xmlns:X="urn:example:ext">'
+            b"<D:lockscope><X:s-ext/><D:exclusive><X:e-ext/></D:exclusive></D:lockscope>"
+            b"<D:locktype><X:t-ext/><D:write><X:w-ext/></D:write></D:locktype>"
+            b"</D:lockinfo>"
+        ),
+    )
+    lock_root = ET.fromstring(lock_resp.body)
+    lock_ok = (
+        lock_root.find(".//{DAV:}lockscope/{DAV:}exclusive") is not None
+        and lock_root.find(".//{DAV:}locktype/{DAV:}write") is not None
+    )
+    assert (
+        evaluate_raw(
+            "xml_grammar_and_extensibility",
+            policy=spec_policy,
+            operation={
+                "kind": "foreign_extension_ignored",
+                "expected_statuses": [200],
+            },
+            response={"status": lock_resp.status, "body_matches_expected": lock_ok},
+        )
+        == []
+    )
+
+    psps_base = await bridge.request(
+        "REPORT",
+        "/principals/",
+        headers={"Depth": "0", **XML_HEADERS},
+        body=b'<D:principal-search-property-set xmlns:D="DAV:"/>',
+    )
+    psps_ext = await bridge.request(
+        "REPORT",
+        "/principals/",
+        headers={"Depth": "0", **XML_HEADERS},
+        body=(
+            b'<D:principal-search-property-set xmlns:D="DAV:" xmlns:X="urn:example:ext">'
+            b"<X:ext/></D:principal-search-property-set>"
+        ),
+    )
+    assert (
+        evaluate_raw(
+            "xml_grammar_and_extensibility",
+            policy=spec_policy,
+            operation={
+                "kind": "foreign_extension_ignored",
+                "expected_statuses": [200],
+            },
+            response={
+                "status": psps_ext.status,
+                "body_matches_expected": psps_ext.body == psps_base.body,
+            },
+        )
+        == []
+    )
+
+    pm_base = await bridge.request(
+        "REPORT",
+        "/principals/",
+        headers={"Depth": "0", **XML_HEADERS},
+        body=(
+            b'<D:principal-match xmlns:D="DAV:">'
+            b"<D:principal-property><D:owner/></D:principal-property>"
+            b"</D:principal-match>"
+        ),
+    )
+    pm_ext = await bridge.request(
+        "REPORT",
+        "/principals/",
+        headers={"Depth": "0", **XML_HEADERS},
+        body=(
+            b'<D:principal-match xmlns:D="DAV:" xmlns:X="urn:example:ext">'
+            b"<D:principal-property><D:owner><X:ext/></D:owner></D:principal-property>"
+            b"</D:principal-match>"
+        ),
+    )
+    assert (
+        evaluate_raw(
+            "xml_grammar_and_extensibility",
+            policy=spec_policy,
+            operation={
+                "kind": "foreign_extension_ignored",
+                "expected_statuses": [207],
+            },
+            response={
+                "status": pm_ext.status,
+                "body_matches_expected": pm_ext.body == pm_base.body,
+            },
+        )
+        == []
+    )
+
+    assert (await bridge.request("MKCALENDAR", "/acl-base/")).status == 201
+    assert (await bridge.request("MKCALENDAR", "/acl-ext/")).status == 201
+    acl_base = await bridge.request(
+        "ACL",
+        "/acl-base/",
+        headers=XML_HEADERS,
+        body=(
+            b'<D:acl xmlns:D="DAV:"><D:ace>'
+            b"<D:principal><D:all/></D:principal>"
+            b"<D:grant><D:privilege><D:read/></D:privilege></D:grant>"
+            b"</D:ace></D:acl>"
+        ),
+    )
+    acl_ext = await bridge.request(
+        "ACL",
+        "/acl-ext/",
+        headers=XML_HEADERS,
+        body=(
+            b'<D:acl xmlns:D="DAV:" xmlns:X="urn:example:ext"><X:top/><D:ace>'
+            b"<D:principal><D:all><X:e/></D:all></D:principal>"
+            b"<D:grant><D:privilege><D:read><X:r/></D:read></D:privilege></D:grant>"
+            b"</D:ace></D:acl>"
+        ),
+    )
+    assert (
+        evaluate_raw(
+            "xml_grammar_and_extensibility",
+            policy=spec_policy,
+            operation={
+                "kind": "foreign_extension_ignored",
+                "expected_statuses": [200],
+            },
+            response={
+                "status": acl_ext.status,
+                "body_matches_expected": acl_ext.body == acl_base.body,
+            },
+        )
+        == []
+    )
+
+
+@pytest.mark.spec_invariant("I-XML-002")
+@pytest.mark.parametrize(
+    ("method", "path", "headers", "body"),
+    [
+        (
+            "MKCALENDAR",
+            "/mk-bad/",
+            XML_HEADERS,
+            (
+                b'<C:mkcalendar xmlns:C="urn:ietf:params:xml:ns:caldav" xmlns:D="DAV:">'
+                b"<C:bogus/><D:set><D:prop><D:displayname>Bad</D:displayname></D:prop></D:set>"
+                b"</C:mkcalendar>"
+            ),
+        ),
+        (
+            "PROPPATCH",
+            "/work/",
+            XML_HEADERS,
+            (
+                b'<D:propertyupdate xmlns:D="DAV:">'
+                b"<D:set><D:bogus/><D:prop><D:displayname>x</D:displayname></D:prop></D:set>"
+                b"</D:propertyupdate>"
+            ),
+        ),
+        (
+            "REPORT",
+            "/work/",
+            {"Depth": "0", **XML_HEADERS},
+            (
+                b'<D:sync-collection xmlns:D="DAV:">'
+                b"<D:sync-token/><D:sync-level>1</D:sync-level><D:prop/><D:bogus/>"
+                b"</D:sync-collection>"
+            ),
+        ),
+        (
+            "REPORT",
+            "/work/",
+            {"Depth": "1", **XML_HEADERS},
+            (
+                b'<C:free-busy-query xmlns:C="urn:ietf:params:xml:ns:caldav">'
+                b'<C:time-range start="20260101T000000Z" end="20270101T000000Z"/>'
+                b"<C:bogus/></C:free-busy-query>"
+            ),
+        ),
+        (
+            "REPORT",
+            "/principals/",
+            {"Depth": "0", **XML_HEADERS},
+            (
+                b'<D:principal-property-search xmlns:D="DAV:" '
+                b'xmlns:C="urn:ietf:params:xml:ns:caldav">'
+                b"<D:property-search><D:prop><D:displayname/></D:prop><D:match>a</D:match></D:property-search>"
+                b"<D:prop/><C:calendar-home-set/><D:displayname/>"
+                b"</D:principal-property-search>"
+            ),
+        ),
+    ],
+    ids=[
+        "mkcalendar-unknown-caldav-child",
+        "proppatch-unknown-dav-child",
+        "sync-unknown-dav-child",
+        "freebusy-unknown-caldav-child",
+        "pps-sibling-displayname",
+    ],
+)
+async def test_i_xml_002_reserved_ns_child_rejected_live(
+    bridge: CalDavWireBridge,
+    method: str,
+    path: str,
+    headers: dict[str, str],
+    body: bytes,
+    spec_policy: PolicyConfig,
+) -> None:
+    """I-XML-002: unexpected reserved-namespace children return 400 Bad Request."""
+    assert (await bridge.request("MKCALENDAR", "/work/")).status == 201
+    resp = await bridge.request(method, path, headers=headers, body=body)
+    assert (
+        evaluate_raw(
+            "xml_grammar_and_extensibility",
+            policy=spec_policy,
+            operation={"kind": "reserved_ns_child_rejected"},
+            response={"status": resp.status},
+        )
+        == []
+    )
+
+
+@pytest.mark.spec_invariant("I-XML-002")
+@pytest.mark.parametrize(
+    ("method", "path", "headers", "body"),
+    [
+        (
+            "PROPFIND",
+            "/work/",
+            {"Depth": "0", **XML_HEADERS},
+            '<D:propfind xmlns:D="DAV:">\u00a0<D:allprop/></D:propfind>'.encode(),
+        ),
+        (
+            "PROPPATCH",
+            "/work/",
+            XML_HEADERS,
+            '<D:propertyupdate xmlns:D="DAV:"><D:set>\u00a0<D:prop/></D:set></D:propertyupdate>'.encode(),
+        ),
+        (
+            "REPORT",
+            "/work/",
+            {"Depth": "1", **XML_HEADERS},
+            (
+                '<C:calendar-query xmlns:C="urn:ietf:params:xml:ns:caldav" xmlns:D="DAV:">'
+                '<D:prop><D:getetag/></D:prop><C:filter><C:comp-filter name="VCALENDAR">'
+                "\u00a0</C:comp-filter></C:filter></C:calendar-query>"
+            ).encode(),
+        ),
+        (
+            "REPORT",
+            "/work/",
+            XML_HEADERS,
+            (
+                b'<C:calendar-multiget xmlns:C="urn:ietf:params:xml:ns:caldav" '
+                b'xmlns:D="DAV:" xmlns:X="urn:ext">'
+                b"<D:prop><D:getetag/></D:prop><D:href>/work/a.ics<X:bad/></D:href>"
+                b"</C:calendar-multiget>"
+            ),
+        ),
+    ],
+    ids=[
+        "propfind-nbsp",
+        "proppatch-set-nbsp",
+        "comp-filter-nbsp",
+        "multiget-href-child-element",
+    ],
+)
+async def test_i_xml_002_non_xml_whitespace_or_text_rejected_live(
+    bridge: CalDavWireBridge,
+    method: str,
+    path: str,
+    headers: dict[str, str],
+    body: bytes,
+    spec_policy: PolicyConfig,
+) -> None:
+    """I-XML-002: non-XML-1.0 whitespace (U+00A0) and #PCDATA child elements return 400."""
+    assert (await bridge.request("MKCALENDAR", "/work/")).status == 201
+    resp = await bridge.request(method, path, headers=headers, body=body)
+    assert (
+        evaluate_raw(
+            "xml_grammar_and_extensibility",
+            policy=spec_policy,
+            operation={"kind": "non_xml_whitespace_or_text_rejected"},
+            response={"status": resp.status},
+        )
+        == []
+    )
+
+
+@pytest.mark.spec_invariant("I-XML-002")
+@pytest.mark.parametrize(
+    ("method", "path", "headers", "baseline_body", "alt_body", "expected_statuses"),
+    [
+        (
+            "REPORT",
+            "/principals/",
+            {"Depth": "0", **XML_HEADERS},
+            (
+                b'<D:principal-property-search xmlns:D="DAV:">'
+                b"<D:property-search><D:prop><D:displayname/></D:prop><D:match>a</D:match></D:property-search>"
+                b"<D:prop><D:displayname/></D:prop>"
+                b"</D:principal-property-search>"
+            ),
+            (
+                b'<D:principal-property-search xmlns:D="DAV:">'
+                b"<D:prop><D:displayname/></D:prop>"
+                b"<D:property-search><D:match>a</D:match><D:prop><D:displayname/></D:prop></D:property-search>"
+                b"</D:principal-property-search>"
+            ),
+            [207],
+        ),
+        (
+            "REPORT",
+            "/principals/",
+            {"Depth": "0", **XML_HEADERS},
+            (
+                b'<D:principal-property-search xmlns:D="DAV:">'
+                b"<D:property-search><D:prop><D:displayname/></D:prop><D:match>a</D:match></D:property-search>"
+                b"<D:prop/><D:apply-to-principal-collection-set/>"
+                b"</D:principal-property-search>"
+            ),
+            (
+                b'<D:principal-property-search xmlns:D="DAV:">'
+                b"<D:property-search><D:prop><D:displayname/></D:prop><D:match>a</D:match></D:property-search>"
+                b"<D:apply-to-principal-collection-set/><D:prop/>"
+                b"</D:principal-property-search>"
+            ),
+            [207],
+        ),
+        (
+            "PROPFIND",
+            "/work/",
+            {"Depth": "0", **XML_HEADERS},
+            b'<D:propfind xmlns:D="DAV:"><D:prop/></D:propfind>',
+            b'<D:propfind xmlns:D="DAV:"><D:prop/></D:propfind>',
+            [207],
+        ),
+    ],
+    ids=[
+        "pps-prop-and-match-reordered",
+        "pps-apply-pcs-before-empty-prop",
+        "propfind-empty-prop",
+    ],
+)
+async def test_i_xml_002_valid_order_and_empty_prop_accepted_live(
+    bridge: CalDavWireBridge,
+    method: str,
+    path: str,
+    headers: dict[str, str],
+    baseline_body: bytes,
+    alt_body: bytes,
+    expected_statuses: list[int],
+    spec_policy: PolicyConfig,
+) -> None:
+    """I-XML-002: valid element reorderings and empty <DAV:prop/> match baseline responses."""
+    assert (await bridge.request("MKCALENDAR", "/work/")).status == 201
+    baseline = await bridge.request(method, path, headers=headers, body=baseline_body)
+    resp = await bridge.request(method, path, headers=headers, body=alt_body)
+    assert (
+        evaluate_raw(
+            "xml_grammar_and_extensibility",
+            policy=spec_policy,
+            operation={
+                "kind": "valid_order_and_empty_prop_accepted",
+                "expected_statuses": expected_statuses,
+            },
+            response={
+                "status": resp.status,
+                "body_matches_expected": (
+                    resp.body == baseline.body and b"multistatus" in resp.body
+                ),
             },
         )
         == []

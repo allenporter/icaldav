@@ -1,4 +1,4 @@
-"""Clean-room XML namespace and precondition error format predicates (`I-XML-001`)."""
+"""Clean-room XML namespace, error format, and grammar extensibility predicates (`I-XML-001`, `I-XML-002`)."""
 
 from __future__ import annotations
 
@@ -73,6 +73,44 @@ def _check_xml_namespace_and_error_format(
     raise ValueError(f"Unknown I-XML-001 operation kind: {kind!r}")
 
 
+_XML_002_ALLOWED_MESSAGES: dict[str, str] = {
+    "foreign_extension_ignored": "RFC 4918 §17: foreign-namespace extension must be ignored",
+    "valid_order_and_empty_prop_accepted": "RFC 4918 §17: valid child ordering or empty DAV:prop must succeed",
+}
+_XML_002_400_MESSAGES: dict[str, str] = {
+    "reserved_ns_child_rejected": "RFC 4918 §17 / RFC 4791 §1.2: unexpected reserved-namespace child must return 400",
+    "non_xml_whitespace_or_text_rejected": "RFC 4918 §14.18 / XML 1.0 S: non-XML whitespace or text in element-only container must return 400",
+}
+
+
+def _check_xml_grammar_and_extensibility(
+    ex: InvariantExample, _policy: PolicyConfig
+) -> list[str]:
+    """I-XML-002: RFC 4918 §14.18/§17 extensibility, whitespace, reservation, and order rules."""
+    op = ex.operation or {}
+    resp = ex.response or {}
+    kind = op.get("kind")
+    status = resp.get("status")
+    if isinstance(kind, str) and kind in _XML_002_ALLOWED_MESSAGES:
+        allowed = op["expected_statuses"]
+        violations: list[str] = []
+        if status not in allowed:
+            violations.append(
+                f"{_XML_002_ALLOWED_MESSAGES[kind]} ({allowed}), got {status!r}"
+            )
+        if resp.get("body_matches_expected") is not True:
+            violations.append(
+                f"{_XML_002_ALLOWED_MESSAGES[kind]}: response body did not match expected semantics"
+            )
+        return violations
+    if isinstance(kind, str) and kind in _XML_002_400_MESSAGES:
+        if status != 400:
+            return [f"{_XML_002_400_MESSAGES[kind]}, got {status!r}"]
+        return []
+    raise ValueError(f"Unknown I-XML-002 operation kind: {kind!r}")
+
+
 XML_PREDICATES: dict[str, InvariantPredicate] = {
     "xml_namespace_and_error_format": _check_xml_namespace_and_error_format,
+    "xml_grammar_and_extensibility": _check_xml_grammar_and_extensibility,
 }

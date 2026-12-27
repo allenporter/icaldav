@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import pytest
 from aiohttp.test_utils import make_mocked_request
-from hypothesis import given
+from hypothesis import assume, given
 from hypothesis import strategies as st
 from multidict import CIMultiDict
 
@@ -435,6 +435,7 @@ def test_pbt_proppatch_xml_roundtrip(
     remove_names: list[str],
 ) -> None:
     """Algebraic round-trip: parse_proppatch_request(build_proppatch_xml(...)) preserves dead props."""
+    assume(bool(set_vals) or bool(remove_names))
     set_props = {PropertyTag(NS_X, k): v for k, v in set_vals.items()}
     rem_props = [PropertyTag(NS_X, k) for k in remove_names]
     xml_bytes = build_proppatch_xml(set_props=set_props, remove_props=rem_props)

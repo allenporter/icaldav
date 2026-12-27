@@ -21,8 +21,10 @@ from icaldav.webdav.engine.acl import (
 from icaldav.webdav.engine.models import SpecialPropertyValue
 from icaldav.webdav.store.types import PropertyTag
 from icaldav.webdav.xml.codec import (
+    XML_WHITESPACE,
     append_href,
     assert_element_only,
+    assert_empty_reserved_element,
     parse_clark_tag,
     parse_xml,
     qname_tag,
@@ -58,20 +60,13 @@ _ALLOWED_CLIENT_ACE_CHILDREN = frozenset(
 )
 
 
-def _assert_empty_dav_element(elem: ET.Element, label: str) -> None:
-    """Ensure a DTD-EMPTY `DAV:` element has no character data or `DAV:` children (RFC 4918 §17)."""
-    assert_element_only(elem, label)
-    if _dav_children(elem):
-        raise ValueError(f"{label} must not contain DAV: child elements")
-
-
 def _parse_principal_property(prop_elem: ET.Element) -> PropertyTag:
     """Parse `<DAV:property><ns:prop/></DAV:property>` into a PropertyTag."""
     assert_element_only(prop_elem, "DAV:property")
     prop_children = list(prop_elem)
     if len(prop_children) != 1:
         raise ValueError("DAV:property must contain exactly one property element")
-    _assert_empty_dav_element(prop_children[0], prop_children[0].tag)
+    assert_empty_reserved_element(prop_children[0], prop_children[0].tag, (DAV,))
     return parse_clark_tag(prop_children[0].tag)
 
 
@@ -90,11 +85,11 @@ def _parse_principal(
         raise ValueError("DAV:principal must contain exactly one child element")
     child = children[0]
     if child.tag == DAV_HREF:
-        if len(child) != 0 or not (href := (child.text or "").strip()):
+        if len(child) != 0 or not (href := (child.text or "").strip(XML_WHITESPACE)):
             raise ValueError("DAV:principal <DAV:href> must contain a non-empty URI")
         return PrincipalMatchKind.HREF, href, None
     if child.tag in _EMPTY_PRINCIPAL_MAP:
-        _assert_empty_dav_element(child, child.tag)
+        assert_empty_reserved_element(child, child.tag, (DAV,))
         return _EMPTY_PRINCIPAL_MAP[child.tag], None, None
     if child.tag == _DAV_PROPERTY:
         return PrincipalMatchKind.PROPERTY, None, _parse_principal_property(child)
@@ -114,7 +109,7 @@ def _parse_privileges(action_elem: ET.Element) -> tuple[PropertyTag, ...]:
                 "Each child of DAV:grant/DAV:deny must be <DAV:privilege> with one element"
             )
         assert_element_only(child, "DAV:privilege")
-        _assert_empty_dav_element(child[0], child[0].tag)
+        assert_empty_reserved_element(child[0], child[0].tag, (DAV,))
         privs.append(parse_clark_tag(child[0].tag))
     return tuple(privs)
 

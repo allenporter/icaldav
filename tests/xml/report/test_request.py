@@ -143,12 +143,9 @@ def test_parse_principal_property_search_multi_prop_and_apply_to_pcs() -> None:
         b'<d:principal-property-search xmlns:d="DAV:"/>',
         b'<d:principal-property-search xmlns:d="DAV:"><d:prop><d:displayname/></d:prop></d:principal-property-search>',
         b'<d:principal-property-search xmlns:d="DAV:">text<d:property-search><d:prop><d:displayname/></d:prop><d:match>a</d:match></d:property-search></d:principal-property-search>',
-        b'<d:principal-property-search xmlns:d="DAV:"><d:prop><d:displayname/></d:prop><d:property-search><d:prop><d:displayname/></d:prop><d:match>a</d:match></d:property-search></d:principal-property-search>',
         b'<d:principal-property-search xmlns:d="DAV:"><d:property-search><d:prop><d:displayname/></d:prop><d:match>a</d:match></d:property-search><d:prop/><d:prop/></d:principal-property-search>',
-        b'<d:principal-property-search xmlns:d="DAV:"><d:property-search><d:prop><d:displayname/></d:prop><d:match>a</d:match></d:property-search><d:apply-to-principal-collection-set/><d:prop/></d:principal-property-search>',
         b'<d:principal-property-search xmlns:d="DAV:"><d:property-search><d:prop><d:displayname/></d:prop><d:match>a</d:match></d:property-search><d:apply-to-principal-collection-set>x</d:apply-to-principal-collection-set></d:principal-property-search>',
         b'<d:principal-property-search xmlns:d="DAV:"><d:property-search><d:prop><d:displayname/></d:prop><d:match>a</d:match></d:property-search><d:bogus/></d:principal-property-search>',
-        b'<d:principal-property-search xmlns:d="DAV:"><d:property-search><d:match>a</d:match><d:prop><d:displayname/></d:prop></d:property-search></d:principal-property-search>',
         b'<d:principal-property-search xmlns:d="DAV:"><d:property-search><d:prop/><d:match>a</d:match></d:property-search></d:principal-property-search>',
         b'<d:principal-property-search xmlns:d="DAV:"><d:property-search><d:prop><d:displayname/></d:prop><d:match><d:bad/>a</d:match></d:property-search></d:principal-property-search>',
     ],
@@ -156,20 +153,34 @@ def test_parse_principal_property_search_multi_prop_and_apply_to_pcs() -> None:
         "empty-root",
         "missing-property-search",
         "text-in-root",
-        "prop-before-property-search",
         "duplicate-prop",
-        "prop-after-apply-pcs",
         "non-empty-apply-pcs",
         "unexpected-dav-child",
-        "match-before-prop",
         "empty-search-prop",
         "element-inside-match",
     ],
 )
 def test_parse_principal_property_search_rejects_invalid_dtd(bad_xml: bytes) -> None:
-    """RFC 3744 §9.4: invalid element order, cardinality, or #PCDATA violations raise ValueError."""
+    """RFC 3744 §9.4: invalid cardinality, reserved elements, or #PCDATA violations raise ValueError."""
     with pytest.raises(ValueError):
         parse_principal_property_search(bad_xml)
+
+
+def test_parse_principal_property_search_accepts_any_child_order() -> None:
+    """RFC 4918 §17: element ordering is irrelevant in principal-property-search and property-search."""
+    xml = (
+        b'<d:principal-property-search xmlns:d="DAV:" xmlns:x="urn:ext">'
+        b"<d:prop/>"
+        b"<d:apply-to-principal-collection-set><x:ext/></d:apply-to-principal-collection-set>"
+        b"<d:property-search><d:match>a</d:match><d:prop><d:displayname/></d:prop></d:property-search>"
+        b"</d:principal-property-search>"
+    )
+    req = parse_principal_property_search(xml)
+    assert [(c.prop_tag, c.match) for c in req.criteria] == [
+        (PropertyTag(DAV, "displayname"), "a")
+    ]
+    assert req.props == ()
+    assert req.apply_to_principal_collection_set is True
 
 
 def test_parse_calendar_query_prop_and_param_filters() -> None:
@@ -450,7 +461,6 @@ def test_parse_expand_property_nested_and_merges_duplicates() -> None:
         b'<X:expand-property xmlns:X="urn:wrong"/>',
         b'<D:expand-property xmlns:D="DAV:">text</D:expand-property>',
         b'<D:expand-property xmlns:D="DAV:"><D:owner/></D:expand-property>',
-        b'<D:expand-property xmlns:D="DAV:" xmlns:X="urn:ext"><X:property name="owner"/></D:expand-property>',
         b'<D:expand-property xmlns:D="DAV:"><D:property name="owner">text</D:property></D:expand-property>',
         b'<D:expand-property xmlns:D="DAV:"><D:property/></D:expand-property>',
         b'<D:expand-property xmlns:D="DAV:"><D:property name="owner&#10;"/></D:expand-property>',
@@ -463,7 +473,6 @@ def test_parse_expand_property_nested_and_merges_duplicates() -> None:
         "wrong-root-ns",
         "root-text",
         "non-property-child",
-        "foreign-ns-property",
         "leaf-text",
         "missing-name",
         "trailing-newline-name",

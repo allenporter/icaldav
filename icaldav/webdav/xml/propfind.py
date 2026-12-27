@@ -32,7 +32,7 @@ from icaldav.webdav.xml.codec import (
     append_prop_elements,
     append_propstat,
     assert_element_only,
-    assert_empty_element,
+    assert_empty_reserved_element,
     decode_infoset,
     format_etag,
     format_http_status,
@@ -171,10 +171,10 @@ def build_propfind_xml(props: Sequence[PropertyTag] | None = None) -> bytes:
 def _parse_single_propfind_child(child: ET.Element) -> PropfindRequest:
     """Parse a single recognized `<DAV:propfind>` child element."""
     if child.tag == _DAV_PROPNAME:
-        assert_empty_element(child, "DAV:propname")
+        assert_empty_reserved_element(child, "DAV:propname", (DAV,))
         return PropfindRequest(mode=PropfindMode.PROPNAME)
     if child.tag == _DAV_ALLPROP:
-        assert_empty_element(child, "DAV:allprop")
+        assert_empty_reserved_element(child, "DAV:allprop", (DAV,))
         return PropfindRequest(mode=PropfindMode.ALLPROP)
     if child.tag == DAV_PROP:
         return PropfindRequest(
@@ -210,7 +210,7 @@ def parse_propfind_request(xml_bytes: bytes) -> PropfindRequest:
         _DAV_INCLUDE,
     }:
         by_tag = {c.tag: c for c in dav_children}
-        assert_empty_element(by_tag[_DAV_ALLPROP], "DAV:allprop")
+        assert_empty_reserved_element(by_tag[_DAV_ALLPROP], "DAV:allprop", (DAV,))
         return PropfindRequest(
             mode=PropfindMode.ALLPROP,
             props=parse_prop_tag_list(

@@ -12,9 +12,11 @@ from icaldav.webdav.engine.lock import format_lock_timeout
 from icaldav.webdav.protocol import DavTag, LockScope, LockType
 from icaldav.webdav.store.types import LockRecord
 from icaldav.webdav.xml.codec import (
+    XML_WHITESPACE,
     append_href,
+    assert_allowed_children,
     assert_element_only,
-    assert_empty_element,
+    assert_empty_reserved_element,
     decode_infoset,
     effective_xml_lang,
     encode_infoset,
@@ -64,21 +66,40 @@ class LockRequest:
     owner_xml: str | None
 
 
+_ALLOWED_LOCKSCOPE_CHILDREN = frozenset(_SCOPE_NAMES)
+_ALLOWED_LOCKTYPE_CHILDREN = frozenset({_DAV_WRITE})
+_ALLOWED_HREF_WRAPPER_CHILDREN = frozenset({DAV_HREF})
+_ALLOWED_ACTIVELOCK_CHILDREN = frozenset(
+    {
+        _DAV_LOCKSCOPE,
+        _DAV_LOCKTYPE,
+        _DAV_DEPTH,
+        _DAV_OWNER,
+        _DAV_TIMEOUT,
+        _DAV_LOCKTOKEN,
+        _DAV_LOCKROOT,
+    }
+)
+_ALLOWED_LOCKDISCOVERY_CHILDREN = frozenset({_DAV_ACTIVELOCK})
+
+
 def _parse_lockscope(elem: ET.Element) -> LockScope:
-    assert_element_only(elem, "DAV:lockscope")
-    if len(elem) != 1 or elem[0].tag not in _SCOPE_NAMES:
+    assert_allowed_children(elem, "DAV:lockscope", (DAV,), _ALLOWED_LOCKSCOPE_CHILDREN)
+    dav_children = [c for c in elem if c.tag.startswith(_DAV_PREFIX)]
+    if len(dav_children) != 1:
         raise ValueError(
             "DAV:lockscope must contain exactly one of DAV:exclusive or DAV:shared"
         )
-    assert_empty_element(elem[0], elem[0].tag)
-    return _SCOPE_NAMES[elem[0].tag]
+    assert_empty_reserved_element(dav_children[0], dav_children[0].tag, (DAV,))
+    return _SCOPE_NAMES[dav_children[0].tag]
 
 
 def _parse_locktype(elem: ET.Element) -> LockType:
-    assert_element_only(elem, "DAV:locktype")
-    if len(elem) != 1 or elem[0].tag != _DAV_WRITE:
+    assert_allowed_children(elem, "DAV:locktype", (DAV,), _ALLOWED_LOCKTYPE_CHILDREN)
+    dav_children = [c for c in elem if c.tag.startswith(_DAV_PREFIX)]
+    if len(dav_children) != 1:
         raise ValueError("DAV:locktype must contain exactly one empty DAV:write")
-    assert_empty_element(elem[0], elem[0].tag)
+    assert_empty_reserved_element(dav_children[0], dav_children[0].tag, (DAV,))
     return LockType.WRITE
 
 
@@ -118,15 +139,8 @@ def parse_lock_request(xml_bytes: bytes) -> LockRequest:
         ValueError: If XML is empty, malformed, unsafe, or violates the lockinfo DTD.
     """
     root = parse_xml(xml_bytes, expected_root=_DAV_LOCKINFO)
-    assert_element_only(root, "DAV:lockinfo")
     # RFC 4918 §17: ignore foreign-namespace extensions; DAV: is reserved for WebDAV RFCs.
-    unexpected = [
-        c.tag
-        for c in root
-        if c.tag.startswith(_DAV_PREFIX) and c.tag not in _ALLOWED_LOCKINFO_CHILDREN
-    ]
-    if unexpected:
-        raise ValueError(f"Unexpected child element in DAV:lockinfo: {unexpected[0]!r}")
+    assert_allowed_children(root, "DAV:lockinfo", (DAV,), _ALLOWED_LOCKINFO_CHILDREN)
     scope_el = require_single_child(
         root, _DAV_LOCKSCOPE, "DAV:lockscope", parent_label="DAV:lockinfo"
     )
@@ -256,16 +270,22 @@ def _extract_optional_child_href(
     wrapper = optional_single_child(parent, tag, label)
     if wrapper is None:
         return None
-    assert_element_only(wrapper, label)
+    assert_allowed_children(wrapper, label, (DAV,), _ALLOWED_HREF_WRAPPER_CHILDREN)
     href_el = require_single_child(wrapper, DAV_HREF, "DAV:href", parent_label=label)
-    if len(href_el) != 0 or not href_el.text or not href_el.text.strip():
+    if (
+        len(href_el) != 0
+        or not href_el.text
+        or not (href := href_el.text.strip(XML_WHITESPACE))
+    ):
         raise ValueError(f"{label} must contain a non-empty DAV:href")
-    return href_el.text.strip()
+    return href
 
 
 def _parse_activelock(elem: ET.Element, root_lang: str | None) -> ActiveLock:
     """Parse one RFC 4918 §14.1 `<DAV:activelock>` element."""
-    assert_element_only(elem, "DAV:activelock")
+    assert_allowed_children(
+        elem, "DAV:activelock", (DAV,), _ALLOWED_ACTIVELOCK_CHILDREN
+    )
     scope_el = require_single_child(
         elem, _DAV_LOCKSCOPE, "DAV:lockscope", parent_label="DAV:activelock"
     )
@@ -275,7 +295,7 @@ def _parse_activelock(elem: ET.Element, root_lang: str | None) -> ActiveLock:
     depth_el = require_single_child(
         elem, _DAV_DEPTH, "DAV:depth", parent_label="DAV:activelock"
     )
-    depth = (depth_el.text or "").strip() if len(depth_el) == 0 else ""
+    depth = (depth_el.text or "").strip(XML_WHITESPACE) if len(depth_el) == 0 else ""
     if not depth:
         raise ValueError("DAV:activelock/DAV:depth must contain non-empty text")
     owner_el = optional_single_child(elem, _DAV_OWNER, "DAV:owner")
@@ -283,7 +303,9 @@ def _parse_activelock(elem: ET.Element, root_lang: str | None) -> ActiveLock:
     if timeout_el is not None and len(timeout_el) != 0:
         raise ValueError("DAV:activelock/DAV:timeout must contain only character data")
     timeout = (
-        (timeout_el.text or "").strip() or None if timeout_el is not None else None
+        (timeout_el.text or "").strip(XML_WHITESPACE) or None
+        if timeout_el is not None
+        else None
     )
     owner_copy = (
         _normalize_owner_element(owner_el, effective_xml_lang(elem, root_lang))
@@ -316,17 +338,16 @@ def parse_lock_response_xml(xml_bytes: bytes) -> list[ActiveLock]:
     discovery = require_single_child(
         prop, _DAV_LOCKDISCOVERY, "DAV:lockdiscovery", parent_label="DAV:prop"
     )
-    assert_element_only(discovery, "DAV:lockdiscovery")
+    assert_allowed_children(
+        discovery, "DAV:lockdiscovery", (DAV,), _ALLOWED_LOCKDISCOVERY_CHILDREN
+    )
     root_lang = effective_xml_lang(prop, None)
     disc_lang = effective_xml_lang(discovery, root_lang)
-    locks: list[ActiveLock] = []
-    for child in discovery:
-        if child.tag != _DAV_ACTIVELOCK:
-            raise ValueError(
-                f"Unexpected child element in DAV:lockdiscovery: {child.tag!r}"
-            )
-        locks.append(_parse_activelock(child, disc_lang))
-    return locks
+    return [
+        _parse_activelock(child, disc_lang)
+        for child in discovery
+        if child.tag == _DAV_ACTIVELOCK
+    ]
 
 
 def build_lock_prop_response_xml(

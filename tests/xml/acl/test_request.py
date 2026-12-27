@@ -191,5 +191,5 @@ def test_parse_acl_request_ignores_foreign_extensions_in_empty_elements() -> Non
         b"<D:ace><D:principal><D:all><D:read/></D:all></D:principal>"
         b"<D:grant><D:privilege><D:read/></D:privilege></D:grant></D:ace></D:acl>"
     )
-    with pytest.raises(ValueError, match="must not contain DAV: child elements"):
+    with pytest.raises(ValueError, match="Unexpected child element"):
         parse_acl_request(bad_dav_inside_empty)
