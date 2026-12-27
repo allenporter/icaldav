@@ -4,23 +4,16 @@ from __future__ import annotations
 
 from aiohttp import web
 
-from icaldav.engine.models import ReportMultiStatus
 from icaldav.webdav.engine.models import WebDavMultiStatus
 from icaldav.webdav.protocol import DAV, DavError
 from icaldav.webdav.server.http import dav_error_response, xml_response
 from icaldav.webdav.store.types import CollectionPath
 from icaldav.xml.propfind import build_propfind_response_xml
-from icaldav.xml.report import build_report_response
 
 
 def multistatus_response(ms: WebDavMultiStatus, *, base_path: str = "") -> web.Response:
     """Serialize a `WebDavMultiStatus` including CalDAV properties into a 207 XML response."""
     return xml_response(build_propfind_response_xml(ms, base_path=base_path))
-
-
-def report_response(ms: ReportMultiStatus, *, base_path: str = "") -> web.Response:
-    """Serialize a `ReportMultiStatus` into a 207 `application/xml` response."""
-    return xml_response(build_report_response(ms, base_path=base_path))
 
 
 def expansion_limit_response() -> web.Response:
@@ -51,5 +44,4 @@ __all__ = [
     "expansion_limit_response",
     "is_valid_collection_segment",
     "multistatus_response",
-    "report_response",
 ]

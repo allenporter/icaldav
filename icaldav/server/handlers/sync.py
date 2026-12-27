@@ -15,9 +15,9 @@ from icaldav.engine.filter import ExpansionLimitError
 from icaldav.engine.models import SyncCollectionQuery
 from icaldav.engine.reports import (
     calendar_query_metadata_flags,
+    evaluate_sync_collection,
     resolve_collection_default_tz,
 )
-from icaldav.engine.sync import evaluate_sync_collection
 from icaldav.protocol import CALDAV, CalDavError
 from icaldav.server.collections import (
     ensure_report_target,

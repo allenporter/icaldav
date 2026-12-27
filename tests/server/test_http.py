@@ -8,11 +8,7 @@ import pytest
 from aiohttp.test_utils import make_mocked_request
 from multidict import CIMultiDict
 
-from icaldav.engine.models import ReportMultiStatus, ReportResource
-from icaldav.server.http import (
-    multistatus_response,
-    report_response,
-)
+from icaldav.server.http import multistatus_response
 from icaldav.store.memory import MemoryStore
 from icaldav.store.types import CalendarResource, CollectionKind
 from icaldav.webdav.engine.models import (
@@ -381,24 +377,6 @@ def test_multistatus_response_encodes_local_and_nested_hrefs_preserving_external
     assert "/calendar%202/3%2520a.ics" in body
     assert "/principals/alice%20smith/" in body
     assert "https://external.example/principals/a%20b/" in body
-
-
-def test_report_response_encodes_all_local_report_hrefs() -> None:
-    """XML serialization encodes found, missing, deleted, and truncated collection hrefs once."""
-    ms = ReportMultiStatus(
-        responses=[
-            ReportResource(href="/calendar 2/3%20a.ics", etag="e1", ics_data=None)
-        ],
-        missing_hrefs=["/calendar 2/3%20missing.ics"],
-        deleted_hrefs=["/calendar 2/gone%201.ics"],
-        collection_href="/calendar 2/",
-        has_more=True,
-    )
-    body = (report_response(ms).body or b"").decode("utf-8")
-    assert "/calendar%202/3%2520a.ics" in body
-    assert "/calendar%202/3%2520missing.ics" in body
-    assert "/calendar%202/gone%25201.ics" in body
-    assert "<d:href>/calendar%202/</d:href>" in body or "/calendar%202/" in body
 
 
 def _make_dated_resource(etag: str, last_modified: datetime | None) -> ResourceMeta:

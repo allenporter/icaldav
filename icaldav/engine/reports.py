@@ -31,11 +31,9 @@ from icaldav.engine.freebusy import (
     build_free_busy_calendar_rollup,
 )
 from icaldav.engine.models import (
-    CalendarMultigetQuery,
     CalendarQuery,
     FreeBusyQuery,
-    ReportMultiStatus,
-    ReportResource,
+    SyncCollectionQuery,
 )
 from icaldav.engine.property_specs import (
     evaluate_resource_properties,
@@ -45,11 +43,17 @@ from icaldav.engine.property_specs import (
 )
 from icaldav.engine.validation import parse_calendar_timezone
 from icaldav.protocol import CALDAV, CalDavProp
-from icaldav.store.types import CalendarResource, CalendarStore, PrincipalStore
+from icaldav.store.types import (
+    CalendarResource,
+    CalendarStore,
+    PrincipalStore,
+    SyncChanges,
+)
 from icaldav.webdav.engine.models import (
     PropertyValue,
     PropfindMode,
     PropfindRequest,
+    PropstatBlock,
     WebDavMultiStatus,
     WebDavResourceStatus,
 )
@@ -62,6 +66,7 @@ from icaldav.webdav.engine.principals import resolve_caller_principal_and_groups
 from icaldav.webdav.engine.property_specs import WebDavResourceTarget
 from icaldav.webdav.protocol import (
     DAV,
+    DavError,
     DavPrivilege,
     DavProp,
     Depth,
@@ -74,6 +79,9 @@ _CALENDAR_DATA_TAG = PropertyTag(CALDAV, CalDavProp.CALENDAR_DATA)
 _LOCKDISCOVERY_TAG = PropertyTag(DAV, DavProp.LOCKDISCOVERY)
 _READ_PRIV = PropertyTag(DAV, DavPrivilege.READ)
 _FAST_REPORT_PROPS = frozenset({_GETETAG_TAG, _CALENDAR_DATA_TAG})
+
+DEFAULT_MAX_MULTIGET_RESPONSE_BYTES = 32 * 1024 * 1024
+"""Maximum cumulative raw iCalendar bytes returned by a single calendar-multiget REPORT."""
 
 
 def calendar_query_props(props: Sequence[PropertyTag]) -> tuple[PropertyTag, ...]:
@@ -112,7 +120,6 @@ def _match_calendar_resources(
     comp_filter: CompFilter,
     default_tz: tzinfo,
 ) -> list[CalendarResource]:
-    """Filter calendar resources synchronously for offloading to a worker thread."""
     return [
         resource
         for resource in resources
@@ -125,7 +132,6 @@ def _project_ics_batch(
     spec: CalendarDataSpec,
     default_tz: tzinfo,
 ) -> list[str]:
-    """Apply `spec` to `ics_items` synchronously sharing one expansion instance budget."""
     budget = ExpansionBudget()
     return [
         apply_calendar_data_spec(ics_data, spec, default_tz=default_tz, budget=budget)
@@ -146,84 +152,145 @@ async def project_query_data(
     return [res.ics_data for res in matched]
 
 
-async def _evaluate_matched_query_responses(
+async def _resolve_targets_for_projection(
     store: CalendarStore,
-    principal_store: PrincipalStore,
-    matched: Sequence[CalendarResource],
-    query: CalendarQuery,
+    principal_store: PrincipalStore | None,
+    resources: Sequence[CalendarResource],
     *,
-    resolved_tz: tzinfo,
+    include_props: bool,
+    include_acl: bool,
+    include_locks: bool,
+    is_prop_mode: bool,
     user_id: str | None,
     owner_href: str | None,
     resource_targets: Mapping[str, WebDavResourceTarget] | None,
     caller_known: bool | None,
-) -> WebDavMultiStatus:
-    """Evaluate requested props or ALLPROP/PROPNAME for matched `calendar-query` resources."""
-    is_prop_mode = query.prop_mode == PropfindMode.PROP
-    requested_props = calendar_query_props(query.props) if is_prop_mode else ()
-    include_data = is_prop_mode and _CALENDAR_DATA_TAG in requested_props
+) -> tuple[Mapping[str, WebDavResourceTarget], bool | None]:
+    if resource_targets is not None:
+        if (not is_prop_mode or include_acl) and caller_known is None:
+            raise ValueError(
+                "caller_known is required when passing resource_targets for allprop/propname or ACL-gated properties"
+            )
+        effective_known = caller_known if (not is_prop_mode or include_acl) else None
+        return resource_targets, effective_known
+
+    needs_metadata = include_props or include_acl or include_locks
+    caller = None
+    caller_groups: frozenset[str] = frozenset()
+    resolved_known: bool | None = caller_known
+    if needs_metadata:
+        if principal_store is not None:
+            (
+                resolved_known,
+                caller,
+                caller_groups,
+            ) = await resolve_caller_principal_and_groups(principal_store, user_id)
+            if not resolved_known:
+                raise PermissionError(f"Unknown principal: {user_id!r}")
+        elif resolved_known is None:
+            resolved_known = False
+    targets = {
+        res.href: await load_calendar_resource_target(
+            store,
+            res,
+            caller=caller,
+            owner_href=owner_href,
+            include_props=include_props,
+            include_acl=include_acl,
+            include_locks=include_locks,
+            principal_groups=caller_groups,
+        )
+        for res in resources
+    }
+    return targets, (resolved_known if (not is_prop_mode or include_acl) else None)
+
+
+async def project_calendar_resources(
+    store: CalendarStore,
+    principal_store: PrincipalStore | None,
+    resources: Sequence[CalendarResource],
+    *,
+    props: Sequence[PropertyTag],
+    prop_mode: PropfindMode = PropfindMode.PROP,
+    default_to_etag: bool = True,
+    calendar_data_spec: CalendarDataSpec | None = None,
+    resolved_tz: tzinfo = UTC,
+    user_id: str | None = None,
+    owner_href: str | None = None,
+    resource_targets: Mapping[str, WebDavResourceTarget] | None = None,
+    caller_known: bool | None = None,
+) -> list[WebDavResourceStatus]:
+    """Project `CalendarResource`s into `WebDavResourceStatus` blocks for REPORT responses."""
+    if not resources:
+        return []
+    is_prop_mode = prop_mode == PropfindMode.PROP
+    requested_props = (
+        (
+            calendar_query_props(props)
+            if default_to_etag
+            else tuple(dict.fromkeys(props))
+        )
+        if is_prop_mode
+        else ()
+    )
     include_props, include_acl, include_locks = (
         calendar_query_metadata_flags(requested_props)
         if is_prop_mode
         else (True, True, True)
     )
-    needs_metadata = include_props or include_acl or include_locks
-    caller = None
-    caller_groups: frozenset[str] = frozenset()
-    resolved_caller_known = False if caller_known is None else caller_known
-    if resource_targets is not None and not is_prop_mode and caller_known is None:
-        raise ValueError(
-            "caller_known is required when passing resource_targets for allprop/propname"
-        )
-    if resource_targets is None and needs_metadata:
-        (
-            resolved_caller_known,
-            caller,
-            caller_groups,
-        ) = await resolve_caller_principal_and_groups(principal_store, user_id)
-        if not resolved_caller_known:
-            raise PermissionError(f"Unknown principal: {user_id!r}")
+    targets, effective_known = await _resolve_targets_for_projection(
+        store,
+        principal_store,
+        resources,
+        include_props=include_props,
+        include_acl=include_acl,
+        include_locks=include_locks,
+        is_prop_mode=is_prop_mode,
+        user_id=user_id,
+        owner_href=owner_href,
+        resource_targets=resource_targets,
+        caller_known=caller_known,
+    )
     projected_data = (
-        await project_query_data(matched, query.calendar_data_spec, resolved_tz)
-        if include_data
+        await project_query_data(resources, calendar_data_spec, resolved_tz)
+        if is_prop_mode and _CALENDAR_DATA_TAG in requested_props
         else None
     )
-    responses = []
-    for idx, res in enumerate(matched):
-        target = (
-            resource_targets[res.href]
-            if resource_targets is not None
-            else await load_calendar_resource_target(
-                store,
-                res,
-                caller=caller,
-                owner_href=owner_href,
-                include_props=include_props,
-                include_acl=include_acl,
-                include_locks=include_locks,
-                principal_groups=caller_groups,
-            )
-        )
+    responses: list[WebDavResourceStatus] = []
+    for idx, res in enumerate(resources):
+        target = targets[res.href]
         if not is_prop_mode:
             responses.append(
                 evaluate_target(
                     target,
-                    PropfindRequest(mode=query.prop_mode),
-                    caller_known=resolved_caller_known,
+                    PropfindRequest(mode=prop_mode),
+                    caller_known=bool(effective_known),
                 )
             )
             continue
-        # Omit CALDAV:calendar-data from PROPERTY_SPECS to avoid allprop/propname exposure;
-        # override here so dead properties cannot shadow it in calendar-query.
+        if not requested_props:
+            # RFC 6578 §3.2: changed members MUST contain at least one DAV:propstat.
+            responses.append(
+                WebDavResourceStatus(
+                    href=res.href,
+                    propstats=[PropstatBlock(status_code=200, properties={})],
+                )
+            )
+            continue
         overrides: dict[PropertyTag, PropertyValue] | None = (
             {_CALENDAR_DATA_TAG: projected_data[idx]}
             if projected_data is not None
             else None
         )
         responses.append(
-            evaluate_resource_properties(target, requested_props, overrides=overrides)
+            evaluate_resource_properties(
+                target,
+                requested_props,
+                overrides=overrides,
+                caller_known=effective_known,
+            )
         )
-    return WebDavMultiStatus(responses=responses)
+    return responses
 
 
 async def evaluate_calendar_query(
@@ -241,11 +308,7 @@ async def evaluate_calendar_query(
     default_tz: tzinfo | None = None,
     caller_known: bool | None = None,
 ) -> WebDavMultiStatus:
-    """Evaluate a calendar-query component filter tree and project requested WebDAV properties.
-
-    When `resource_targets` is provided, it must contain an entry for every matched
-    resource's `href` and is used authoritatively without extra store metadata reads.
-    """
+    """Evaluate a calendar-query component filter tree and project requested WebDAV properties."""
     validate_comp_filter(query.comp_filter)
     validate_calendar_data_spec(query.calendar_data_spec)
     # Validate request-scoped <CALDAV:timezone> before the Depth: 0 early return (§7.8).
@@ -280,72 +343,88 @@ async def evaluate_calendar_query(
         if resource_snapshot
         else []
     )
-    if not matched:
-        return WebDavMultiStatus(responses=[])
-
-    return await _evaluate_matched_query_responses(
+    responses = await project_calendar_resources(
         store,
         principal_store,
         matched,
-        query,
+        props=query.props,
+        prop_mode=query.prop_mode,
+        calendar_data_spec=query.calendar_data_spec,
         resolved_tz=resolved_tz,
         user_id=user_id,
         owner_href=owner_href,
         resource_targets=resource_targets,
         caller_known=caller_known,
     )
-
-
-def build_multiget_prop_mode_multistatus(
-    found_resources: Sequence[CalendarResource],
-    missing_hrefs: Sequence[str],
-    resource_targets: Mapping[str, WebDavResourceTarget],
-    prop_mode: PropfindMode,
-    *,
-    caller_known: bool,
-) -> WebDavMultiStatus:
-    """Build a `WebDavMultiStatus` for `DAV:allprop` or `DAV:propname` calendar-multiget."""
-    request = PropfindRequest(mode=prop_mode)
-    responses = [
-        evaluate_target(resource_targets[res.href], request, caller_known=caller_known)
-        for res in found_resources
-    ]
-    responses.extend(
-        WebDavResourceStatus(href=href, status_code=404) for href in missing_hrefs
-    )
     return WebDavMultiStatus(responses=responses)
 
 
-async def evaluate_free_busy_query(
+async def evaluate_sync_collection(
     store: CalendarStore,
     collection: CollectionPath,
-    query: FreeBusyQuery,
+    query: SyncCollectionQuery,
     *,
-    depth: Depth,
+    principal_store: PrincipalStore | None = None,
+    user_id: str | None = None,
+    owner_href: str | None = None,
     allowed_hrefs: Collection[str] | None = None,
-    resources: Sequence[CalendarResource] | None = None,
-    max_instances: int = MAX_FREE_BUSY_INSTANCES,
-) -> str:
-    """Evaluate a CALDAV:free-busy-query REPORT against a collection (RFC 4791 §7.10)."""
-    parse_time_range(query.time_range, require_both=True, max_span=MAX_EXPANSION_RANGE)
-    if depth == Depth.ZERO:
-        return build_free_busy_calendar((), query.time_range)
-
-    target_resources = (
-        await store.get_resources(collection) if resources is None else resources
+    changes: SyncChanges | None = None,
+    resource_targets: Mapping[str, WebDavResourceTarget] | None = None,
+    default_tz: tzinfo | None = None,
+    caller_known: bool | None = None,
+) -> WebDavMultiStatus:
+    """Evaluate collection sync query honoring requested `<DAV:prop>` and tombstones."""
+    validate_calendar_data_spec(query.calendar_data_spec)
+    resolved_changes = (
+        changes
+        if changes is not None
+        else await store.get_changes_since(
+            collection=collection,
+            sync_token=query.sync_token,
+            limit=query.limit,
+        )
     )
-    if allowed_hrefs is not None:
-        target_resources = [
-            res for res in target_resources if res.href in allowed_hrefs
-        ]
-    default_tz = await resolve_collection_default_tz(store, collection)
-    ics_items = [res.ics_data for res in target_resources]
-    return await asyncio.to_thread(
-        build_free_busy_calendar,
-        ics_items,
-        query.time_range,
-        default_tz=default_tz,
-        max_instances=max_instances,
+    matched = [
+        res
+        for res in resolved_changes.changed
+        if allowed_hrefs is None or res.href in allowed_hrefs
+    ]
+    spec = query.calendar_data_spec
+    resolved_tz: tzinfo = (
+        default_tz
+        if default_tz is not None
+        else (
+            await resolve_collection_default_tz(store, collection)
+            if matched and spec is not None and spec.needs_timezone
+            else UTC
+        )
+    )
+    responses = await project_calendar_resources(
+        store,
+        principal_store,
+        matched,
+        props=query.props,
+        default_to_etag=False,
+        calendar_data_spec=spec,
+        resolved_tz=resolved_tz,
+        user_id=user_id,
+        owner_href=owner_href,
+        resource_targets=resource_targets,
+        caller_known=caller_known,
+    )
+    for del_href in resolved_changes.deleted_hrefs:
+        responses.append(WebDavResourceStatus(href=del_href, status_code=404))
+    if resolved_changes.has_more:
+        coll_href = f"{collection.canonical.rstrip('/')}/"
+        responses.append(
+            WebDavResourceStatus(
+                href=coll_href,
+                status_code=507,
+                error_condition=(DAV, DavError.NUMBER_OF_MATCHES_WITHIN_LIMITS),
+            )
+        )
+    return WebDavMultiStatus(
+        responses=responses, sync_token=resolved_changes.sync_token
     )
 
 
@@ -374,75 +453,29 @@ async def evaluate_free_busy_collections(
     )
 
 
-def _multiget_projection(props: Sequence[PropertyTag]) -> tuple[bool, bool]:
-    """Return `(include_etag, include_data)` for requested multiget properties."""
-    include_etag = PropertyTag(DAV, DavProp.GETETAG) in props if props else True
-    include_data = PropertyTag(CALDAV, CalDavProp.CALENDAR_DATA) in props
-    return include_etag, include_data
-
-
-def build_multiget_resource_result(
-    resource: CalendarResource,
-    props: Sequence[PropertyTag],
+async def evaluate_free_busy_query(
+    store: CalendarStore,
+    collection: CollectionPath,
+    query: FreeBusyQuery,
     *,
-    calendar_data_spec: CalendarDataSpec | None = None,
-    default_tz: tzinfo = UTC,
-) -> ReportMultiStatus:
-    """Build a single-resource calendar-multiget result without re-parsing its path."""
-    validate_calendar_data_spec(calendar_data_spec)
-    include_etag, include_data = _multiget_projection(props)
-    ics_data = (
-        apply_calendar_data_spec(
-            resource.ics_data, calendar_data_spec, default_tz=default_tz
-        )
-        if include_data
-        else None
+    depth: Depth,
+    allowed_hrefs: Collection[str] | None = None,
+    resources: Sequence[CalendarResource] | None = None,
+    max_instances: int = MAX_FREE_BUSY_INSTANCES,
+) -> str:
+    """Evaluate a CALDAV:free-busy-query REPORT against a collection (RFC 4791 §7.10)."""
+    parse_time_range(query.time_range, require_both=True, max_span=MAX_EXPANSION_RANGE)
+    if depth == Depth.ZERO:
+        return build_free_busy_calendar((), query.time_range)
+    target_resources = (
+        await store.get_resources(collection) if resources is None else resources
     )
-    return ReportMultiStatus(
-        responses=[
-            ReportResource(
-                href=resource.href,
-                etag=resource.etag,
-                ics_data=ics_data,
-            )
-        ],
-        include_etag=include_etag,
-    )
-
-
-async def project_multiget_resources(
-    found_resources: Sequence[CalendarResource],
-    missing_hrefs: Sequence[str],
-    query: CalendarMultigetQuery,
-    *,
-    default_tz: tzinfo = UTC,
-) -> ReportMultiStatus:
-    """Project already-fetched multiget resources with optional partial retrieval."""
-    validate_calendar_data_spec(query.calendar_data_spec)
-    include_etag, include_data = _multiget_projection(query.props)
-    spec = query.calendar_data_spec
-    if include_data and spec is not None and not spec.is_empty and found_resources:
-        projected = await asyncio.to_thread(
-            _project_ics_batch,
-            [r.ics_data for r in found_resources],
-            spec,
-            default_tz,
-        )
-        found = [
-            ReportResource(href=r.href, etag=r.etag, ics_data=ics)
-            for r, ics in zip(found_resources, projected, strict=True)
+    if allowed_hrefs is not None:
+        target_resources = [
+            res for res in target_resources if res.href in allowed_hrefs
         ]
-    else:
-        found = [
-            ReportResource(
-                href=r.href,
-                etag=r.etag,
-                ics_data=r.ics_data if include_data else None,
-            )
-            for r in found_resources
-        ]
-    return ReportMultiStatus(
-        responses=found, missing_hrefs=list(missing_hrefs), include_etag=include_etag
+    return await evaluate_free_busy_collections(
+        store, [(collection, target_resources)], query, max_instances=max_instances
     )
 
 
@@ -462,10 +495,6 @@ def resolve_multiget_resource_path(
     return ResourcePath(path=local_path)
 
 
-DEFAULT_MAX_MULTIGET_RESPONSE_BYTES = 32 * 1024 * 1024
-"""Maximum cumulative raw iCalendar bytes returned by a single calendar-multiget REPORT."""
-
-
 def _classify_multiget_href(
     href: str,
     collection: CollectionPath | None,
@@ -473,7 +502,6 @@ def _classify_multiget_href(
     origin: tuple[str, str, int] | None,
     base_path: str,
 ) -> tuple[ResourcePath | None, str | None]:
-    """Return `(res_path, None)` for fetchable hrefs or `(None, missing_href)`."""
     local_href = resolve_local_href(href, origin, base_path=base_path)
     if local_href is None:
         raise ValueError(f"Invalid calendar-multiget DAV:href: {href!r}")
@@ -499,16 +527,7 @@ async def fetch_multiget_resources(
     base_path: str = "",
     max_response_bytes: int | None = DEFAULT_MAX_MULTIGET_RESPONSE_BYTES,
 ) -> tuple[list[CalendarResource], list[str]]:
-    """Fetch authorized calendar resources matching `hrefs` scoped to `collection`.
-
-    Deduplicates canonicalized hrefs preserving first-seen order and bounds
-    cumulative payload bytes to `max_response_bytes`.
-
-    Raises:
-        ExpansionLimitError: If cumulative fetched payload bytes exceed `max_response_bytes`.
-        ValueError: If any href is malformed, cross-origin, cross-prefix, has
-            dot-segments, query/fragment, encoded slashes, or invalid UTF-8 escapes.
-    """
+    """Fetch authorized calendar resources matching `hrefs` scoped to `collection`."""
     found_resources: list[CalendarResource] = []
     missing: list[str] = []
     seen: set[str] = set()
@@ -538,33 +557,3 @@ async def fetch_multiget_resources(
                 )
         found_resources.append(resource)
     return found_resources, missing
-
-
-async def evaluate_calendar_multiget(
-    store: CalendarStore,
-    query: CalendarMultigetQuery,
-    collection: CollectionPath | None = None,
-    *,
-    allowed_hrefs: Collection[str] | None = None,
-    default_tz: tzinfo | None = None,
-) -> ReportMultiStatus:
-    """Resolve specific resource paths for calendar-multiget."""
-    validate_calendar_data_spec(query.calendar_data_spec)
-    _, include_data = _multiget_projection(query.props)
-    spec = query.calendar_data_spec
-    needs_tz = include_data and spec is not None and spec.needs_timezone
-    resolved_tz = (
-        default_tz
-        if default_tz is not None
-        else (
-            await resolve_collection_default_tz(store, collection)
-            if needs_tz and collection is not None
-            else UTC
-        )
-    )
-    found_resources, missing = await fetch_multiget_resources(
-        store, query.hrefs, collection, allowed_hrefs=allowed_hrefs
-    )
-    return await project_multiget_resources(
-        found_resources, missing, query, default_tz=resolved_tz
-    )
