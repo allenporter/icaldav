@@ -8,6 +8,11 @@ from pathlib import Path
 
 import aiosqlite
 
+from icaldav.store.common import (
+    extract_calendar_uid_raw,
+    normalize_calendar_content_type,
+    validate_collection_pair,
+)
 from icaldav.store.sqlite_base import (
     SQLiteBase,
     migrate_server_schema,
@@ -26,14 +31,12 @@ from icaldav.store.sqlite_transfers import (
     get_collection_kind_in_tx,
     move_resource_in_tx,
     transfer_collection_in_tx,
-    validate_collection_pair,
 )
 from icaldav.store.sqlite_webdav import (
     create_collection_in_tx,
     delete_collection_sync_in_tx,
     ensure_non_collection_pair_in_tx,
     ensure_non_resource_pair_in_tx,
-    extract_calendar_uid_raw,
     fetch_resource_meta_required_in_tx,
     get_calendar_sync_token_in_tx,
     get_collection_meta_in_tx,
@@ -41,7 +44,6 @@ from icaldav.store.sqlite_webdav import (
     get_sync_changes_in_tx,
     init_collection_sync_in_tx,
     list_children_in_tx,
-    normalize_calendar_content_type,
     prune_tombstones_in_tx,
     read_byte_slice_in_tx,
     record_change_in_tx,

@@ -12,7 +12,6 @@ from icaldav.store.filesystem_state import (
     StoreState,
     TombstoneState,
 )
-from icaldav.store.sqlite_sync import resolve_sync_sequence
 from icaldav.store.types import CollectionKind
 from icaldav.webdav.protocol import Depth, LockScope
 from icaldav.webdav.store.types import (
@@ -29,6 +28,7 @@ from icaldav.webdav.store.types import (
     is_descendant_or_self,
     match_locks_to_paths,
     normalize_path,
+    resolve_sync_sequence,
 )
 
 

@@ -7,6 +7,10 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Final
 
+from icaldav.store.common import (
+    extract_calendar_uid_raw,
+    normalize_calendar_content_type,
+)
 from icaldav.store.filesystem_sidecars import (
     advance_counter,
     delete_acl_in_state,
@@ -23,10 +27,6 @@ from icaldav.store.filesystem_state import (
     validate_storage_path,
 )
 from icaldav.store.filesystem_tx import FsTx
-from icaldav.store.sqlite_webdav import (
-    extract_calendar_uid_raw,
-    normalize_calendar_content_type,
-)
 from icaldav.store.types import CollectionKind
 from icaldav.webdav.store.types import (
     PropertyTag,
