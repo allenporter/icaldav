@@ -6,6 +6,7 @@ from dataclasses import dataclass
 
 from aiohttp import web
 
+from icaldav.webdav.engine.if_header import ParsedIfHeader
 from icaldav.webdav.engine.lock import (
     DEFAULT_LOCK_TIMEOUT_SECONDS,
     lock_covers_path,
@@ -44,7 +45,11 @@ from icaldav.webdav.server.http import (
     resolve_same_origin_path,
     xml_response,
 )
-from icaldav.webdav.server.locks import evaluate_if_header
+from icaldav.webdav.server.locks import (
+    collect_locks_for_paths,
+    enforce_write_locks,
+    evaluate_if_header,
+)
 from icaldav.webdav.server.observers import notify_resource_put
 from icaldav.webdav.server.streams import empty_byte_stream
 from icaldav.webdav.store.protocols import LockStore
@@ -226,7 +231,7 @@ class LockHandler:
 
     async def _check_unmapped_create(
         self, request: web.Request, target: _LockTarget
-    ) -> ResourcePath:
+    ) -> tuple[ResourcePath, ParsedIfHeader | None]:
         if target.has_trailing_slash or target.kind != "resource":
             await check_privileges(
                 request, self.ctx, [(target.href, _WRITE_CONTENT_PRIV)]
@@ -242,11 +247,14 @@ class LockHandler:
         )
         if await self.ctx.store.get_collection_meta(parent) is None:
             raise DavHttpError(409, "Conflict: Parent collection does not exist")
-        await evaluate_if_header(
-            request, self.ctx, target.norm_path, authorized_paths=(target.norm_path,)
+        parsed_if = await evaluate_if_header(
+            request,
+            self.ctx,
+            target.norm_path,
+            authorized_paths=(target.norm_path, collection_href(parent)),
         )
         await self.ctx.policy.check_lock_unmapped(request, res_path)
-        return res_path
+        return res_path, parsed_if
 
     async def _handle_refresh(
         self, request: web.Request, lock_store: LockStore, target: _LockTarget
@@ -303,11 +311,13 @@ class LockHandler:
 
     async def _create_lock_on_unmapped(
         self,
+        request: web.Request,
         lock_store: LockStore,
         res_path: ResourcePath,
         new_lock: NewLock,
         target: _LockTarget,
         depth: Depth,
+        parsed_if: ParsedIfHeader | None,
     ) -> _UnmappedLockResult:
         existing_in_scope = await lock_store.get_locks_in_scope(target.norm_path)
         conflicts = tuple(
@@ -321,6 +331,11 @@ class LockHandler:
                     target, depth, conflicts, base_path=self.ctx.base_path
                 )
             )
+        # RFC 4918 §7.4: creating a new member URL requires any covering parent collection lock token.
+        parent_locks = await collect_locks_for_paths(
+            self.ctx, (res_path.collection_path.canonical,)
+        )
+        enforce_write_locks(request, self.ctx, parent_locks, parsed_if)
         meta = await self.ctx.store.write_resource(
             res_path,
             empty_byte_stream(),
@@ -375,8 +390,11 @@ class LockHandler:
             except ValueError as err:
                 return web.Response(status=400, text=str(err))
             unmapped_path: ResourcePath | None = None
+            unmapped_if: ParsedIfHeader | None = None
             if not exists:
-                unmapped_path = await self._check_unmapped_create(request, target)
+                unmapped_path, unmapped_if = await self._check_unmapped_create(
+                    request, target
+                )
             else:
                 if target.kind == "resource":
                     await check_resource_write_or_bind(
@@ -409,7 +427,13 @@ class LockHandler:
             created_meta: ResourceMeta | None = None
             if unmapped_path is not None:
                 result = await self._create_lock_on_unmapped(
-                    lock_store, unmapped_path, new_lock, target, depth
+                    request,
+                    lock_store,
+                    unmapped_path,
+                    new_lock,
+                    target,
+                    depth,
+                    unmapped_if,
                 )
                 resp, created_meta = result.response, result.created_meta
             else:

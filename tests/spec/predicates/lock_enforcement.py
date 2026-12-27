@@ -529,9 +529,7 @@ def extract_if_header(op: dict[str, Any]) -> tuple[str | None, int, list[str]]:
     return header, 1, []
 
 
-def _check_if_eval_outcome(
-    eval_true: bool, op: dict[str, Any], resp: dict[str, Any], policy: PolicyConfig
-) -> list[str]:
+def _check_if_eval_outcome(eval_true: bool, resp: dict[str, Any]) -> list[str]:
     status = resp.get("status")
     if not eval_true:
         return (
@@ -539,16 +537,6 @@ def _check_if_eval_outcome(
             if status == 412
             else [f"If header evaluating to false must return 412, got {status!r}"]
         )
-    if op.get("expect_423_missing_token"):
-        violations: list[str] = []
-        if status != 423:
-            violations.append(
-                f"True If without lock token must return 423, got {status!r}"
-            )
-        violations.extend(
-            _check_lock_token_submitted_error(resp.get("body_xml"), [], policy)
-        )
-        return violations
     if not isinstance(status, int) or not (200 <= status < 300):
         return [f"True If header must not fail with {status!r} (expected 2xx)"]
     return []
@@ -590,7 +578,7 @@ def _check_if_header_eval(
         dict(before.get("resources") or {}),
         policy.if_header_etag_comparison_mode,
     )
-    return _check_if_eval_outcome(eval_true, op, resp, policy)
+    return _check_if_eval_outcome(eval_true, resp)
 
 
 def _check_lock_enforcement_and_if_header(
@@ -605,7 +593,7 @@ def _check_lock_enforcement_and_if_header(
         return _check_write_lock_enforcement(before, op, resp, policy)
     if kind == "if_header_eval":
         return _check_if_header_eval(before, op, resp, policy)
-    return [f"Unknown I-LOCK-003 operation kind: {kind!r}"]
+    raise ValueError(f"Unknown I-LOCK-003 operation kind: {kind!r}")
 
 
 def _check_collection_depth_lock(
@@ -618,10 +606,10 @@ def _check_collection_depth_lock(
     """I-LOCK-004 (collection_depth_lock): RFC 4918 §6.1 #4, §7.4 Depth:0 vs Depth:infinity."""
     depth = before.get("collection_lock_depth", "infinity")
     if depth not in _VALID_COLLECTION_DEPTHS:
-        return [f"Invalid collection_lock_depth: {depth!r}"]
+        raise ValueError(f"Invalid collection_lock_depth: {depth!r}")
     action = op.get("action")
     if action not in _VALID_COLLECTION_ACTIONS:
-        return [f"Invalid collection_depth_lock action: {action!r}"]
+        raise ValueError(f"Invalid collection_depth_lock action: {action!r}")
     submitted = bool(op.get("collection_token_submitted"))
     status = resp.get("status")
     protected = (action != "modify_member") or (depth == "infinity")
@@ -782,7 +770,9 @@ def _check_delete_locked_descendant(
 ) -> list[str]:
     """Verify atomic DELETE behavior for a collection containing a locked descendant (§9.6.1)."""
     if not isinstance(locked_descendant, str) or not locked_descendant:
-        return [f"locked_descendant must be a non-empty str, got {locked_descendant!r}"]
+        raise ValueError(
+            f"locked_descendant must be a non-empty str, got {locked_descendant!r}"
+        )
     status = resp.get("status")
     if op.get("token_submitted"):
         violations: list[str] = []
@@ -817,7 +807,7 @@ def _check_delete_copy_move_lifecycle(
     """I-LOCK-004 (delete_copy_move_lifecycle): RFC 4918 §6.1 #8, §7.6, §9.6.1."""
     method = str(op.get("method", "")).upper()
     if method not in _VALID_LIFECYCLE_METHODS:
-        return [f"Invalid delete_copy_move_lifecycle method: {method!r}"]
+        raise ValueError(f"Invalid delete_copy_move_lifecycle method: {method!r}")
     if method == "DELETE" and "locked_descendant" in op:
         return _check_delete_locked_descendant(
             op["locked_descendant"], op, resp, after, policy
@@ -857,7 +847,7 @@ def _check_lock_collection_depth_and_copymove_lifecycle(
         return _check_collection_lock_conflict(op, resp, after, policy)
     if kind == "delete_copy_move_lifecycle":
         return _check_delete_copy_move_lifecycle(op, resp, after, policy)
-    return [f"Unknown I-LOCK-004 operation kind: {kind!r}"]
+    raise ValueError(f"Unknown I-LOCK-004 operation kind: {kind!r}")
 
 
 LOCK_ENFORCEMENT_PREDICATES: dict[str, InvariantPredicate] = {

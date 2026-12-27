@@ -303,6 +303,9 @@
     },
     {
       "name": "proppatch-protected-lock-prop-accepted-200",
+      "policy_modes": {
+        "lock_error_condition_mode": "MAY_OMIT_XML_ERROR"
+      },
       "operation": {
         "kind": "proppatch_protected"
       },
@@ -352,6 +355,197 @@
       "response": {
         "status": 200,
         "lockdiscovery_xml": "<D:lockdiscovery xmlns:D=\"DAV:\"><D:activelock><D:locktype><D:write/></D:locktype><D:lockscope><D:exclusive/></D:lockscope><D:depth>0</D:depth><D:locktoken><D:href>urn:uuid:11111111-1111-1111-1111-111111111111</D:href></D:locktoken></D:activelock></D:lockdiscovery>"
+      }
+    },
+    {
+      "name": "options-returns-non-200",
+      "operation": {
+        "kind": "options"
+      },
+      "response": {
+        "status": 405,
+        "dav_tokens": [
+          "1",
+          "2"
+        ],
+        "allow_methods": [
+          "OPTIONS",
+          "LOCK",
+          "UNLOCK"
+        ]
+      }
+    },
+    {
+      "name": "supportedlock-unexpected-child",
+      "operation": {
+        "kind": "supportedlock"
+      },
+      "response": {
+        "status": 200,
+        "supportedlock_xml": "<D:supportedlock xmlns:D=\"DAV:\"><D:lockentry><D:lockscope><D:exclusive/></D:lockscope><D:locktype><D:write/></D:locktype></D:lockentry><D:lockentry><D:lockscope><D:shared/></D:lockscope><D:locktype><D:write/></D:locktype></D:lockentry><D:extra/></D:supportedlock>"
+      }
+    },
+    {
+      "name": "supportedlock-malformed-lockentry",
+      "operation": {
+        "kind": "supportedlock"
+      },
+      "response": {
+        "status": 200,
+        "supportedlock_xml": "<D:supportedlock xmlns:D=\"DAV:\"><D:lockentry><D:lockscope><D:exclusive/></D:lockscope><D:locktype><D:write/></D:locktype></D:lockentry><D:lockentry><D:lockscope><D:shared/></D:lockscope><D:locktype><D:write/></D:locktype></D:lockentry><D:lockentry><D:lockscope><D:exclusive/></D:lockscope></D:lockentry></D:supportedlock>"
+      }
+    },
+    {
+      "name": "supportedlock-propstat-not-200",
+      "operation": {
+        "kind": "supportedlock"
+      },
+      "response": {
+        "status": 404
+      }
+    },
+    {
+      "name": "supportedlock-missing-exclusive-under-support-shared",
+      "operation": {
+        "kind": "supportedlock"
+      },
+      "response": {
+        "status": 200,
+        "supportedlock_xml": "<D:supportedlock xmlns:D=\"DAV:\"><D:lockentry><D:lockscope><D:shared/></D:lockscope><D:locktype><D:write/></D:locktype></D:lockentry></D:supportedlock>"
+      }
+    },
+    {
+      "name": "supportedlock-includes-exclusive-under-shared-only",
+      "policy_modes": {
+        "lock_shared_support_mode": "SHARED_ONLY"
+      },
+      "operation": {
+        "kind": "supportedlock"
+      },
+      "response": {
+        "status": 200,
+        "supportedlock_xml": "<D:supportedlock xmlns:D=\"DAV:\"><D:lockentry><D:lockscope><D:exclusive/></D:lockscope><D:locktype><D:write/></D:locktype></D:lockentry><D:lockentry><D:lockscope><D:shared/></D:lockscope><D:locktype><D:write/></D:locktype></D:lockentry></D:supportedlock>"
+      }
+    },
+    {
+      "name": "supportedlock-includes-shared-under-exclusive-only",
+      "policy_modes": {
+        "lock_shared_support_mode": "EXCLUSIVE_ONLY"
+      },
+      "operation": {
+        "kind": "supportedlock"
+      },
+      "response": {
+        "status": 200,
+        "supportedlock_xml": "<D:supportedlock xmlns:D=\"DAV:\"><D:lockentry><D:lockscope><D:exclusive/></D:lockscope><D:locktype><D:write/></D:locktype></D:lockentry><D:lockentry><D:lockscope><D:shared/></D:lockscope><D:locktype><D:write/></D:locktype></D:lockentry></D:supportedlock>"
+      }
+    },
+    {
+      "name": "lockdiscovery-propstat-not-200",
+      "operation": {
+        "kind": "lockdiscovery"
+      },
+      "response": {
+        "status": 404
+      }
+    },
+    {
+      "name": "lockdiscovery-unexpected-non-activelock-child",
+      "operation": {
+        "kind": "lockdiscovery"
+      },
+      "response": {
+        "status": 200,
+        "lockdiscovery_xml": "<D:lockdiscovery xmlns:D=\"DAV:\"><D:extra/></D:lockdiscovery>"
+      }
+    },
+    {
+      "name": "lockdiscovery-activelock-count-mismatch",
+      "operation": {
+        "kind": "lockdiscovery",
+        "expected_lock_count": 1
+      },
+      "response": {
+        "status": 200,
+        "lockdiscovery_xml": "<D:lockdiscovery xmlns:D=\"DAV:\"/>"
+      }
+    },
+    {
+      "name": "proppatch-protected-wrong-top-level-status",
+      "operation": {
+        "kind": "proppatch_protected"
+      },
+      "response": {
+        "status": 403,
+        "propstat_status": 403,
+        "error_xml": "<D:error xmlns:D=\"DAV:\"><D:cannot-modify-protected-property/></D:error>"
+      }
+    },
+    {
+      "name": "lockdiscovery-invalid-lockscope",
+      "operation": {
+        "kind": "lockdiscovery",
+        "expected_lock_count": 1
+      },
+      "response": {
+        "status": 200,
+        "lockdiscovery_xml": "<D:lockdiscovery xmlns:D=\"DAV:\"><D:activelock><D:locktype><D:write/></D:locktype><D:lockscope><D:other/></D:lockscope><D:depth>0</D:depth><D:locktoken><D:href>urn:uuid:11111111-1111-1111-1111-111111111111</D:href></D:locktoken><D:lockroot><D:href>/cal/ev.ics</D:href></D:lockroot></D:activelock></D:lockdiscovery>"
+      }
+    },
+    {
+      "name": "lockdiscovery-invalid-locktype",
+      "operation": {
+        "kind": "lockdiscovery",
+        "expected_lock_count": 1
+      },
+      "response": {
+        "status": 200,
+        "lockdiscovery_xml": "<D:lockdiscovery xmlns:D=\"DAV:\"><D:activelock><D:locktype><D:read/></D:locktype><D:lockscope><D:exclusive/></D:lockscope><D:depth>0</D:depth><D:locktoken><D:href>urn:uuid:11111111-1111-1111-1111-111111111111</D:href></D:locktoken><D:lockroot><D:href>/cal/ev.ics</D:href></D:lockroot></D:activelock></D:lockdiscovery>"
+      }
+    },
+    {
+      "name": "lockdiscovery-duplicate-lockroot",
+      "operation": {
+        "kind": "lockdiscovery",
+        "expected_lock_count": 1
+      },
+      "response": {
+        "status": 200,
+        "lockdiscovery_xml": "<D:lockdiscovery xmlns:D=\"DAV:\"><D:activelock><D:locktype><D:write/></D:locktype><D:lockscope><D:exclusive/></D:lockscope><D:depth>0</D:depth><D:locktoken><D:href>urn:uuid:11111111-1111-1111-1111-111111111111</D:href></D:locktoken><D:lockroot><D:href>/cal/ev.ics</D:href></D:lockroot><D:lockroot><D:href>/cal/ev.ics</D:href></D:lockroot></D:activelock></D:lockdiscovery>"
+      }
+    },
+    {
+      "name": "lockdiscovery-invalid-lockroot-href",
+      "operation": {
+        "kind": "lockdiscovery",
+        "expected_lock_count": 1
+      },
+      "response": {
+        "status": 200,
+        "lockdiscovery_xml": "<D:lockdiscovery xmlns:D=\"DAV:\"><D:activelock><D:locktype><D:write/></D:locktype><D:lockscope><D:exclusive/></D:lockscope><D:depth>0</D:depth><D:locktoken><D:href>urn:uuid:11111111-1111-1111-1111-111111111111</D:href></D:locktoken><D:lockroot><D:href>/cal/../ev.ics</D:href></D:lockroot></D:activelock></D:lockdiscovery>"
+      }
+    },
+    {
+      "name": "lockdiscovery-invalid-depth",
+      "operation": {
+        "kind": "lockdiscovery",
+        "expected_lock_count": 1
+      },
+      "response": {
+        "status": 200,
+        "lockdiscovery_xml": "<D:lockdiscovery xmlns:D=\"DAV:\"><D:activelock><D:locktype><D:write/></D:locktype><D:lockscope><D:exclusive/></D:lockscope><D:depth>1</D:depth><D:locktoken><D:href>urn:uuid:11111111-1111-1111-1111-111111111111</D:href></D:locktoken><D:lockroot><D:href>/cal/ev.ics</D:href></D:lockroot></D:activelock></D:lockdiscovery>"
+      }
+    },
+    {
+      "name": "lockdiscovery-duplicate-owner",
+      "operation": {
+        "kind": "lockdiscovery",
+        "expected_lock_count": 1,
+        "expected_owner_xml": "<D:owner xmlns:D=\"DAV:\">alice</D:owner>"
+      },
+      "response": {
+        "status": 200,
+        "lockdiscovery_xml": "<D:lockdiscovery xmlns:D=\"DAV:\"><D:activelock><D:locktype><D:write/></D:locktype><D:lockscope><D:exclusive/></D:lockscope><D:depth>0</D:depth><D:owner>alice</D:owner><D:owner>bob</D:owner><D:locktoken><D:href>urn:uuid:11111111-1111-1111-1111-111111111111</D:href></D:locktoken><D:lockroot><D:href>/cal/ev.ics</D:href></D:lockroot></D:activelock></D:lockdiscovery>"
       }
     }
   ]
