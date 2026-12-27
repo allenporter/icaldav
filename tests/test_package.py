@@ -33,7 +33,12 @@ def test_import() -> None:
                 ),
                 "icaldav.client.client": ("CalDavClient",),
                 "icaldav.client.discovery": ("CalendarInfo",),
-                "icaldav.client.sync": ("CalDavSyncManager", "SyncResult"),
+                "icaldav.client.sync": (
+                    "CalDavSyncManager",
+                    "SyncItemError",
+                    "SyncPath",
+                    "SyncResult",
+                ),
             },
             ("exceptions", "srv", "sync"),
             id="client",

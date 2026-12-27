@@ -51,38 +51,37 @@ Import client, server, and store types from their subpackages (`icaldav.client`,
 ```python
 import asyncio
 
-from icaldav.client import CalDavClient, CalDavSyncManager
+from icaldav.client import CalDavCalendar, CalDavClient
 from icaldav.store import SQLiteSyncCache
 from icaldav.webdav.client.auth import BasicAuth
 
 
 async def main() -> None:
-    cache = SQLiteSyncCache("calendar_cache.db")
-    try:
-        async with CalDavClient(auth=BasicAuth("user", "password")) as client:
-            sync_manager = CalDavSyncManager(
-                client=client,
-                collection_url="https://caldav.example.com/calendars/user/work/",
-                store=cache,
-            )
-            result = await sync_manager.sync()
-            print(
-                f"Synced via {result.path_used.value}: "
-                f"+{result.added} ~{result.updated} -{result.deleted} "
-                f"({len(result.errors)} errors)"
-            )
+    async with (
+        SQLiteSyncCache("calendar_cache.db") as cache,
+        CalDavClient(auth=BasicAuth("user", "password")) as client,
+    ):
+        cal = CalDavCalendar(
+            client,
+            "https://caldav.example.com/calendars/user/work/",
+            store=cache,
+        )
+        result = await cal.sync()
+        print(
+            f"Synced via {result.path_used}: "
+            f"+{result.added} ~{result.updated} -{result.deleted} "
+            f"({len(result.errors)} errors)"
+        )
 
-            calendar = await sync_manager.get_calendar()
-            for event in calendar.timeline.today():
-                print(f"{event.start}: {event.summary}")
-    finally:
-        await cache.close()
+        calendar = await cal.get_calendar()
+        for event in calendar.timeline.today():
+            print(f"{event.start}: {event.summary}")
 
 
 asyncio.run(main())
 ```
 
-`CalDavSyncManager` is pull-only today. To create, update, or delete events on the remote server, call `client.put_resource(...)` and `client.delete_resource(...)` (see [#375](https://github.com/allenporter/icaldav/issues/375) for planned write-through sync).
+Use `cal.add_event(...)`, `cal.edit_event(...)`, and `cal.delete_event(...)` (plus `*_todo` / `*_journal`) for typed write-through updates against the same `CalDavCalendar`, or `client.put_resource(...)` / `client.delete_resource(...)` for raw `.ics` operations.
 
 ### Embed a CalDAV server in `aiohttp`
 

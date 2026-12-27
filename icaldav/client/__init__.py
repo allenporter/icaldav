@@ -4,7 +4,7 @@ from icaldav.client import exceptions, srv, sync
 from icaldav.client.calendar import CalDavCalendar, CalendarItem
 from icaldav.client.client import CalDavClient
 from icaldav.client.discovery import CalendarInfo
-from icaldav.client.sync import CalDavSyncManager, SyncResult
+from icaldav.client.sync import CalDavSyncManager, SyncItemError, SyncPath, SyncResult
 
 __all__ = [
     "CalDavCalendar",
@@ -12,6 +12,8 @@ __all__ = [
     "CalDavSyncManager",
     "CalendarInfo",
     "CalendarItem",
+    "SyncItemError",
+    "SyncPath",
     "SyncResult",
     "exceptions",
     "srv",

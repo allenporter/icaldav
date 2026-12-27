@@ -8,6 +8,7 @@ from datetime import datetime
 from typing import Generic, TypeVar
 from urllib.parse import quote
 
+from ical.calendar import Calendar
 from ical.event import Event
 from ical.journal import Journal
 from ical.todo import Todo
@@ -38,6 +39,7 @@ from icaldav.client.resources import (
     validate_etag_arg,
     validate_uid,
 )
+from icaldav.client.sync import CalDavSyncManager, SyncResult
 from icaldav.engine.validation import extract_calendar_uid
 from icaldav.protocol import ICalComponent
 from icaldav.store.cache import SyncCache
@@ -61,10 +63,11 @@ class CalendarItem(Generic[_ComponentT]):
 class CalDavCalendar:
     """High-level CalDAV helper bound to one calendar collection.
 
-    `list_*` and `get_*` always query the server live. When `store` is omitted
-    (`None`), write methods (`add_*`, `edit_*`, `delete_*`) also operate
-    statelessly against live CalDAV requests. When `store` is provided, write
-    methods read baselines from `store` without extra HTTP `GET`s, translate bare HTTP 412 responses into
+    `list_*` and `get_*` query the server live. When `store` is omitted (`None`),
+    write methods (`add_*`, `edit_*`, `delete_*`) also operate statelessly against
+    live CalDAV requests. When `store` is provided, `sync()` and `get_calendar()`
+    manage the local `SyncCache`, and write methods read baselines from `store`
+    without extra HTTP `GET`s, translate bare HTTP 412 responses into
     `CalDavPreconditionError`, enforce RFC 4791 §5.3.4 strong ETags, and persist
     changes write-through to `store`.
     """
@@ -84,6 +87,26 @@ class CalDavCalendar:
         self._origin = origin
         self._collection_path = collection_path
         self.collection_path = CollectionPath.parse(collection_path)
+        self._sync_manager = (
+            CalDavSyncManager(client, normalized_url, store)
+            if store is not None
+            else None
+        )
+
+    def _require_sync_manager(self) -> CalDavSyncManager:
+        if self._sync_manager is None:
+            raise ValueError(
+                "CalDavCalendar requires a SyncCache `store` to sync or load a local calendar"
+            )
+        return self._sync_manager
+
+    async def sync(self, *, force_full_sync: bool = False) -> SyncResult:
+        """Synchronize remote changes into the attached local `SyncCache`."""
+        return await self._require_sync_manager().sync(force_full_sync=force_full_sync)
+
+    async def get_calendar(self) -> Calendar:
+        """Build an `ical.calendar.Calendar` from all valid resources in the local `SyncCache`."""
+        return await self._require_sync_manager().get_calendar()
 
     def _resolve_resource_url(self, raw_href: str) -> str:
         return resolve_resource_url(
