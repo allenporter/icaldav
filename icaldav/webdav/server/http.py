@@ -123,16 +123,30 @@ class DavHttpError(Exception):
 
 
 def create_error_middleware(*, base_path: str = "") -> Middleware:
-    """Create an aiohttp middleware translating `DavHttpError` into HTTP responses."""
+    """Translate `DavHttpError` to HTTP responses and mark `PROPPATCH` responses `no-cache`."""
 
     @web.middleware
     async def _error_middleware(
         request: web.Request, handler: Handler
     ) -> web.StreamResponse:
         try:
-            return await handler(request)
+            response = await handler(request)
         except DavHttpError as err:
-            return err.to_response(base_path=base_path)
+            response = err.to_response(base_path=base_path)
+        except web.HTTPException as err:
+            # RFC 4918 §9.2: responses to PROPPATCH MUST NOT be cached (e.g. 405/413).
+            if (
+                request.method == HttpMethod.PROPPATCH
+                and HttpHeader.CACHE_CONTROL not in err.headers
+            ):
+                err.headers[HttpHeader.CACHE_CONTROL] = "no-cache"
+            raise
+        if (
+            request.method == HttpMethod.PROPPATCH
+            and HttpHeader.CACHE_CONTROL not in response.headers
+        ):
+            response.headers[HttpHeader.CACHE_CONTROL] = "no-cache"
+        return response
 
     return _error_middleware
 

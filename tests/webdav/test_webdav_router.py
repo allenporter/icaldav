@@ -459,7 +459,26 @@ async def test_propfind_depth_infinity_and_proppatch_without_store(
     )
     assert pp_resp.status == 207
     assert pp_resp.headers["Cache-Control"] == "no-cache"
-    assert parse_proppatch_response(await pp_resp.read()) == {
+    pp_body = await pp_resp.read()
+    assert parse_multistatus_xml(pp_body)[0].href == "/x.txt"
+    assert parse_proppatch_response(pp_body) == {
+        tag: 403,
+        PropertyTag(DAV, DavProp.GETETAG): 403,
+    }
+
+    assert (await client.request("MKCOL", "/col")).status == 201
+    coll_pp = await client.request(
+        "PROPPATCH",
+        "/col/",
+        data=build_proppatch_xml(
+            set_props={tag: "v", PropertyTag(DAV, DavProp.GETETAG): "x"}
+        ),
+    )
+    assert coll_pp.status == 207
+    assert coll_pp.headers["Cache-Control"] == "no-cache"
+    coll_pp_body = await coll_pp.read()
+    assert parse_multistatus_xml(coll_pp_body)[0].href == "/col/"
+    assert parse_proppatch_response(coll_pp_body) == {
         tag: 403,
         PropertyTag(DAV, DavProp.GETETAG): 403,
     }
@@ -1435,6 +1454,16 @@ async def test_router_base_path_subapp_full_lifecycle(aiohttp_client) -> None:
     assert pp.status == 207
     assert parse_multistatus_xml(await pp.read())[0].href == "/dav/docs/a%20b.txt"
 
+    coll_pp = await client.request(
+        "PROPPATCH",
+        "/dav/docs/",
+        data=build_proppatch_xml(set_props={note_tag: "coll"}),
+        headers=hdrs,
+    )
+    assert coll_pp.status == 207
+    assert coll_pp.headers["Cache-Control"] == "no-cache"
+    assert parse_multistatus_xml(await coll_pp.read())[0].href == "/dav/docs/"
+
     # COPY/MOVE accept path-absolute and same-origin absolute URLs, reject cross-prefix with 502.
     abs_dest = str(client.make_url("/dav/docs/moved.txt"))
     assert (
@@ -1712,6 +1741,9 @@ async def test_router_base_path_standalone_and_space_encoding(aiohttp_client) ->
         assert parse_multistatus_xml(await pf.read())[0].href == "/dav/"
         assert (await client.delete(url, headers=hdrs)).status == 405
     assert (await client.get("/other/x", headers=hdrs)).status == 404
+    outside_pp = await client.request("PROPPATCH", "/other/x", headers=hdrs)
+    assert outside_pp.status == 404
+    assert outside_pp.headers["Cache-Control"] == "no-cache"
     assert (await client.get("/other/public.txt")).status == 401
 
     # Live expand-property keeps canonical /foo distinct from /dav/foo under base_path="/dav".
