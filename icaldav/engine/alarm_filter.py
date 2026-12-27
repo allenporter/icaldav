@@ -10,6 +10,7 @@ from ical.alarm import Alarm, Related
 from ical.calendar import Calendar
 from ical.event import Event
 from ical.exceptions import CalendarError
+from ical.recur_adapter import is_this_and_future_override
 from ical.todo import Todo
 from ical.types.period import Period
 
@@ -17,7 +18,6 @@ from icaldav.engine.duration import (
     add_duration_utc,
     bounded_overlapping,
     is_recurring,
-    is_this_and_future,
     prepare_dated_timeline_items,
     to_micros,
     to_utc,
@@ -81,7 +81,7 @@ def _alarm_anchor_utc(
             return add_duration_utc(item.dtstart, item.duration, default_tz)
         if isinstance(item, Event):
             return None if item.dtstart is None else to_utc(item.end, default_tz)
-        if item.due is None and (item.dtstart is None or item.duration is None):
+        if item.due is None:
             return None
         return None if item.end is None else to_utc(item.end, default_tz)
     except OverflowError:
@@ -117,18 +117,20 @@ def _alarm_timeline_items(
     if isinstance(item, Todo) and item.dtstart is None:
         return None
     item_is_recurring = is_recurring(item)
-    if item.uid and (item_is_recurring or is_this_and_future(item)):
+    if item.uid and (item_is_recurring or is_this_and_future_override(item)):
         same_uid = [other for other in parent_items if other.uid == item.uid]
-        tagged = [
-            _with_alarms(other, [alarm] if other is item else []) for other in same_uid
-        ]
-        dated = prepare_dated_timeline_items(tagged)
-        if any(is_this_and_future(other) for other in dated) and (
-            item_is_recurring or any(is_recurring(other) for other in dated)
-        ):
-            # Tag only `item` with `[alarm]` so generic_timeline handles
-            # RANGE=THISANDFUTURE splitting, shifting, and SEQUENCE tie-breaking natively.
-            return dated
+        if any(is_this_and_future_override(other) for other in same_uid):
+            tagged = [
+                _with_alarms(other, [alarm] if other is item else [])
+                for other in same_uid
+            ]
+            dated = prepare_dated_timeline_items(tagged)
+            if any(is_this_and_future_override(other) for other in dated) and (
+                item_is_recurring or any(is_recurring(other) for other in dated)
+            ):
+                # Tag only `item` with `[alarm]` so generic_timeline handles
+                # RANGE=THISANDFUTURE splitting, shifting, and SEQUENCE tie-breaking natively.
+                return dated
     if item_is_recurring:
         return [with_override_exdates(item, parent_items)]
     return None
@@ -205,7 +207,6 @@ def _alarm_matches_window(
 def _eval_parent_alarms(
     parent_items: Sequence[_ItemT],
     parent_idx: int,
-    alarms: Sequence[Alarm],
     expected_count: int,
     candidate_idx: int | None,
     start_dt: datetime,
@@ -213,9 +214,10 @@ def _eval_parent_alarms(
     default_tz: tzinfo,
 ) -> bool:
     """Evaluate VALARM time-range overlap across all alarms or strictly `alarms[candidate_idx]`."""
+    target = parent_items[parent_idx]
+    alarms = _item_alarms(target)
     if len(alarms) != expected_count:
         return False
-    target = parent_items[parent_idx]
     target_alarms = list(alarms) if candidate_idx is None else [alarms[candidate_idx]]
     return any(
         _alarm_matches_window(target, parent_items, alarm, start_dt, end_dt, default_tz)
@@ -236,35 +238,24 @@ def matches_valarm_time_range(
     if parent_comp is None or calendar is None:
         return False
     parent_name, parent_idx, parent_expected_count = parent_comp
+    parent_items: Sequence[Event] | Sequence[Todo]
+    if parent_name == ICalComponent.VEVENT:
+        parent_items = calendar.events
+    elif parent_name == ICalComponent.VTODO:
+        parent_items = calendar.todos
+    else:
+        return False
+    if len(parent_items) != parent_expected_count:
+        return False
     try:
-        if (
-            parent_name == ICalComponent.VEVENT
-            and len(calendar.events) == parent_expected_count
-        ):
-            return _eval_parent_alarms(
-                calendar.events,
-                parent_idx,
-                calendar.events[parent_idx].alarm,
-                expected_count,
-                candidate_idx,
-                start_dt,
-                end_dt,
-                default_tz,
-            )
-        if (
-            parent_name == ICalComponent.VTODO
-            and len(calendar.todos) == parent_expected_count
-        ):
-            return _eval_parent_alarms(
-                calendar.todos,
-                parent_idx,
-                calendar.todos[parent_idx].alarms,
-                expected_count,
-                candidate_idx,
-                start_dt,
-                end_dt,
-                default_tz,
-            )
+        return _eval_parent_alarms(
+            parent_items,
+            parent_idx,
+            expected_count,
+            candidate_idx,
+            start_dt,
+            end_dt,
+            default_tz,
+        )
     except CalendarError:
         return False
-    return False
