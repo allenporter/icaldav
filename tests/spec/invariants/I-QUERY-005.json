@@ -136,7 +136,7 @@
           {
             "href": "/principals/alice/",
             "status": 500,
-            "ok_props": []
+            "ok_props": ["{DAV:}displayname"]
           }
         ],
         "remaining_hrefs": []
@@ -207,6 +207,95 @@
       },
       "response": {
         "status": 207
+      }
+    },
+    {
+      "name": "supported-report-set-non-207",
+      "operation": {
+        "kind": "supported_report_set"
+      },
+      "response": {
+        "status": 200,
+        "supported_reports": ["{DAV:}expand-property"]
+      }
+    },
+    {
+      "name": "expand-success-non-207",
+      "operation": {
+        "kind": "expand_success",
+        "expected_expanded_hrefs": ["/principals/alice/"]
+      },
+      "response": {
+        "status": 200
+      }
+    },
+    {
+      "name": "expand-denied-non-207",
+      "operation": {
+        "kind": "expand_denied"
+      },
+      "response": {
+        "status": 403
+      }
+    },
+    {
+      "name": "expand-response-missing-details",
+      "operation": {
+        "kind": "expand_success",
+        "expected_expanded_hrefs": ["/principals/alice/"],
+        "expected_child_props": {
+          "/principals/alice/": ["{DAV:}displayname"]
+        }
+      },
+      "response": {
+        "status": 207,
+        "expanded_response_hrefs": ["/principals/alice/"],
+        "expanded_responses": [],
+        "remaining_hrefs": []
+      }
+    },
+    {
+      "name": "expand-unexpected-extra-href",
+      "operation": {
+        "kind": "expand_success",
+        "expected_expanded_hrefs": ["/principals/alice/"],
+        "expected_child_props": {
+          "/principals/alice/": ["{DAV:}displayname"]
+        }
+      },
+      "response": {
+        "status": 207,
+        "expanded_response_hrefs": ["/principals/alice/", "/principals/bob/"],
+        "expanded_responses": [
+          {
+            "href": "/principals/alice/",
+            "status": 200,
+            "ok_props": ["{DAV:}displayname"]
+          }
+        ],
+        "remaining_hrefs": []
+      }
+    },
+    {
+      "name": "expand-href-duplicated-as-raw-and-expanded",
+      "operation": {
+        "kind": "expand_success",
+        "expected_expanded_hrefs": ["/principals/alice/"],
+        "expected_child_props": {
+          "/principals/alice/": ["{DAV:}displayname"]
+        }
+      },
+      "response": {
+        "status": 207,
+        "expanded_response_hrefs": ["/principals/alice/"],
+        "expanded_responses": [
+          {
+            "href": "/principals/alice/",
+            "status": 200,
+            "ok_props": ["{DAV:}displayname"]
+          }
+        ],
+        "remaining_hrefs": ["/principals/alice/"]
       }
     }
   ]

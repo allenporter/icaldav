@@ -142,6 +142,16 @@
         "status": 200,
         "matched_hrefs": ["/work/ev.ics"]
       }
+    },
+    {
+      "name": "invalid-filter-400-with-valid-filter-error",
+      "operation": {
+        "kind": "invalid_filter"
+      },
+      "response": {
+        "status": 400,
+        "body": "<D:error xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\"><C:valid-filter/></D:error>"
+      }
     }
   ]
 }

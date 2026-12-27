@@ -210,7 +210,7 @@
           {
             "href": "/work/ev.ics",
             "ok_props": {},
-            "not_found_props": [],
+            "not_found_props": ["{urn:example}missing"],
             "other_propstat_statuses": [],
             "direct_statuses": ["HTTP/1.1 404 Not Found"]
           }
@@ -300,6 +300,18 @@
             "direct_statuses": []
           }
         ]
+      }
+    },
+    {
+      "name": "requested-props-non-207",
+      "operation": {
+        "expected_href": "/work/ev.ics",
+        "expected_200_props": {},
+        "expected_404_props": []
+      },
+      "response": {
+        "status": 200,
+        "entries": []
       }
     }
   ]

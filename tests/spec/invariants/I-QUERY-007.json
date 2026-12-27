@@ -178,6 +178,16 @@
         "status": 403,
         "body": ""
       }
+    },
+    {
+      "name": "invalid-timezone-400-with-valid-calendar-data-error",
+      "operation": {
+        "kind": "invalid_timezone"
+      },
+      "response": {
+        "status": 400,
+        "body": "<D:error xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\"><C:valid-calendar-data/></D:error>"
+      }
     }
   ]
 }

@@ -735,6 +735,18 @@
       "response": {
         "status": 207
       }
+    },
+    {
+      "name": "subset-non-207-status",
+      "operation": {
+        "kind": "subset",
+        "expected_tree": null
+      },
+      "response": {
+        "status": 200,
+        "missing_colon_props": [],
+        "tree": null
+      }
     }
   ]
 }

@@ -249,6 +249,47 @@
           }
         ]
       }
+    },
+    {
+      "name": "non-207-status-under-return-404",
+      "policy_modes": {
+        "multiget_out_of_scope_mode": "RETURN_404"
+      },
+      "operation": {
+        "missing_hrefs": [],
+        "out_of_scope_hrefs": [
+          "/cal-b/other.ics"
+        ]
+      },
+      "response": {
+        "status": 403,
+        "entries": []
+      }
+    },
+    {
+      "name": "duplicate-href-in-scoping-response",
+      "operation": {
+        "valid_hrefs": [
+          "/cal-a/valid.ics"
+        ],
+        "missing_hrefs": [],
+        "out_of_scope_hrefs": []
+      },
+      "response": {
+        "status": 207,
+        "entries": [
+          {
+            "href": "/cal-a/valid.ics",
+            "propstat_count": 1,
+            "direct_statuses": []
+          },
+          {
+            "href": "/cal-a/valid.ics",
+            "propstat_count": 1,
+            "direct_statuses": []
+          }
+        ]
+      }
     }
   ]
 }

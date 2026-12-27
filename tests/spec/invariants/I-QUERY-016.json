@@ -127,6 +127,19 @@
         "status": 403,
         "body": "<D:error xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\"><C:supported-filter/></D:error>"
       }
+    },
+    {
+      "name": "non-standard-filter-400-with-supported-filter-error",
+      "operation": {
+        "kind": "non_standard_filter",
+        "expected_hrefs": [
+          "/work/ev1.ics"
+        ]
+      },
+      "response": {
+        "status": 400,
+        "body": "<D:error xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\"><C:supported-filter/></D:error>"
+      }
     }
   ]
 }

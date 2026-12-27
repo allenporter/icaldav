@@ -85,8 +85,7 @@ def _validate_multiget_ok_entry(
         )
     ok_props = entry.get("ok_props")
     if not isinstance(ok_props, dict):
-        violations.append(f"Multiget entry {href!r} ok_props must be dict")
-        return href, violations
+        raise ValueError(f"Multiget entry {href!r} ok_props must be dict")
     if set(ok_props) != expected_props:
         violations.append(
             f"Multiget entry {href!r} returned props {sorted(ok_props)!r} != requested {sorted(expected_props)!r}"
@@ -113,13 +112,13 @@ def _check_query_multiget_depth_and_prop_projection(
         or not all(isinstance(h, str) for h in req_hrefs)
         or not all(isinstance(p, str) for p in req_props)
     ):
-        return [
+        raise ValueError(
             "operation.requested_hrefs (list[str]), operation.requested_props (list[str]), and response.entries (list) are required"
-        ]
+        )
 
-    violations: list[str] = []
     if resp.get("status") != 207:
-        violations.append(f"Expected HTTP 207 Multi-Status, got {resp.get('status')!r}")
+        return [f"Expected HTTP 207 Multi-Status, got {resp.get('status')!r}"]
+    violations: list[str] = []
 
     expected_by_href = op.get("expected_values") or {}
     got_hrefs: list[str] = []
@@ -231,9 +230,9 @@ def _check_query_multiget_scoping_and_error_format(
         or not isinstance(out_of_scope, list)
         or not isinstance(entries, list)
     ):
-        return [
+        raise ValueError(
             "operation.valid_hrefs, missing_hrefs, out_of_scope_hrefs, and response.entries must be lists"
-        ]
+        )
 
     if (
         out_of_scope
@@ -243,9 +242,9 @@ def _check_query_multiget_scoping_and_error_format(
     ):
         return []
 
-    violations: list[str] = []
     if resp.get("status") != 207:
-        violations.append(f"Expected HTTP 207 Multi-Status, got {resp.get('status')!r}")
+        return [f"Expected HTTP 207 Multi-Status, got {resp.get('status')!r}"]
+    violations: list[str] = []
 
     valid_set = set(valid)
     missing_set = set(missing)
@@ -296,7 +295,7 @@ def _dispatch_query_kind(
 ) -> list[str]:
     handler = handlers.get(kind) if isinstance(kind, str) else None
     if handler is None:
-        return [f"Unknown {inv_id} operation kind: {kind!r}"]
+        raise ValueError(f"Unknown {inv_id} operation kind: {kind!r}")
     return handler()
 
 
@@ -310,7 +309,7 @@ def _check_query_calendar_depth_and_filters(
     def _filter_match() -> list[str]:
         expected = op.get("expected_hrefs")
         if not isinstance(expected, list):
-            return ["operation.expected_hrefs must be a list"]
+            raise ValueError("operation.expected_hrefs must be a list")
         return _check_207_href_set(resp, expected, "filter calendar-query")
 
     return _dispatch_query_kind(
@@ -348,7 +347,7 @@ def _check_query_non_standard_filter_policy(
             return violations
         expected = op.get("expected_hrefs")
         if not isinstance(expected, list):
-            return ["operation.expected_hrefs must be a list"]
+            raise ValueError("operation.expected_hrefs must be a list")
         return _check_207_href_set(resp, expected, "non-standard filter calendar-query")
 
     return _dispatch_query_kind(
@@ -367,7 +366,7 @@ def _check_query_calendar_time_range_semantics(
     if kind == "valid_range":
         expected = op.get("expected_hrefs")
         if not isinstance(expected, list):
-            return ["operation.expected_hrefs must be a list"]
+            raise ValueError("operation.expected_hrefs must be a list")
         return _check_207_href_set(resp, expected, "time-range calendar-query")
 
     if kind == "invalid_range":
@@ -381,16 +380,13 @@ def _check_query_calendar_time_range_semantics(
             return check_dav_error_body(resp.get("body"), _CALDAV_VALID_FILTER_TAG)
         return []
 
-    return [f"Unknown I-QUERY-004 operation kind: {kind!r}"]
-
-
-_DAV_EXPAND_PROPERTY_TAG = "{DAV:}expand-property"
+    raise ValueError(f"Unknown I-QUERY-004 operation kind: {kind!r}")
 
 
 def _check_expand_supported_report_set(resp: dict[str, Any]) -> list[str]:
-    violations: list[str] = []
     if resp.get("status") != 207:
-        violations.append(f"Expected HTTP 207 Multi-Status, got {resp.get('status')!r}")
+        return [f"Expected HTTP 207 Multi-Status, got {resp.get('status')!r}"]
+    violations: list[str] = []
     reports = resp.get("supported_reports")
     if not isinstance(reports, list) or not all(isinstance(r, str) for r in reports):
         return violations + ["response.supported_reports must be list[str]"]
@@ -408,8 +404,7 @@ def _index_expanded_responses(
     violations: list[str] = []
     for entry in entries:
         if not isinstance(entry, dict) or not isinstance(entry.get("href"), str):
-            violations.append(f"Invalid expanded_responses entry: {entry!r}")
-            continue
+            raise ValueError(f"Invalid expanded_responses entry: {entry!r}")
         href = entry["href"]
         seen[href] = entry
         if entry.get("status") != 200:
@@ -425,7 +420,7 @@ def _check_expanded_response_details(
 ) -> list[str]:
     entries = resp.get("expanded_responses")
     if not isinstance(entries, list):
-        return ["response.expanded_responses must be list[dict]"]
+        raise ValueError("response.expanded_responses must be list[dict]")
     seen, violations = _index_expanded_responses(entries)
     for href, req_props in expected_child_props.items():
         entry = seen.get(href)
@@ -436,8 +431,7 @@ def _check_expanded_response_details(
         if not isinstance(ok_props, list) or not all(
             isinstance(p, str) for p in ok_props
         ):
-            violations.append(f"Expanded response {href!r} ok_props must be list[str]")
-            continue
+            raise ValueError(f"Expanded response {href!r} ok_props must be list[str]")
         missing = sorted(set(req_props) - set(ok_props))
         if missing:
             violations.append(
@@ -449,10 +443,10 @@ def _check_expanded_response_details(
 def _check_expand_success(op: dict[str, Any], resp: dict[str, Any]) -> list[str]:
     expected = op.get("expected_expanded_hrefs")
     if not isinstance(expected, list) or not all(isinstance(h, str) for h in expected):
-        return ["operation.expected_expanded_hrefs must be list[str]"]
-    violations: list[str] = []
+        raise ValueError("operation.expected_expanded_hrefs must be list[str]")
     if resp.get("status") != 207:
-        violations.append(f"Expected HTTP 207 Multi-Status, got {resp.get('status')!r}")
+        return [f"Expected HTTP 207 Multi-Status, got {resp.get('status')!r}"]
+    violations: list[str] = []
     got_expanded = resp.get("expanded_response_hrefs")
     if not isinstance(got_expanded, list) or not all(
         isinstance(h, str) for h in got_expanded
@@ -479,9 +473,9 @@ def _check_expand_success(op: dict[str, Any], resp: dict[str, Any]) -> list[str]
 
 
 def _check_expand_denied(resp: dict[str, Any], policy: PolicyConfig) -> list[str]:
-    violations: list[str] = []
     if resp.get("status") != 207:
-        violations.append(f"Expected HTTP 207 Multi-Status, got {resp.get('status')!r}")
+        return [f"Expected HTTP 207 Multi-Status, got {resp.get('status')!r}"]
+    violations: list[str] = []
     allowed_statuses = (
         {403, 404}
         if policy.acl_denied_existence_mode == AclDeniedExistenceMode.MAY_RETURN_404
@@ -520,7 +514,7 @@ def _check_query_expand_property_report(
                 f"Malformed DAV:expand-property must return 400 Bad Request, got {resp.get('status')!r}"
             ]
         return []
-    return [f"Unknown I-QUERY-005 operation kind: {kind!r}"]
+    raise ValueError(f"Unknown I-QUERY-005 operation kind: {kind!r}")
 
 
 def _check_query_text_match_collations(
@@ -536,7 +530,7 @@ def _check_query_text_match_collations(
         if not isinstance(expected, list) or not all(
             isinstance(h, str) for h in expected
         ):
-            return ["operation.expected_hrefs must be list[str]"]
+            raise ValueError("operation.expected_hrefs must be list[str]")
         return _check_207_href_set(
             resp, expected, "text-match collation calendar-query"
         )
@@ -553,7 +547,7 @@ def _check_query_text_match_collations(
         )
         return violations
 
-    return [f"Unknown I-QUERY-006 operation kind: {kind!r}"]
+    raise ValueError(f"Unknown I-QUERY-006 operation kind: {kind!r}")
 
 
 def _check_query_calendar_timezone_override(
@@ -569,7 +563,7 @@ def _check_query_calendar_timezone_override(
         if not isinstance(expected, list) or not all(
             isinstance(h, str) for h in expected
         ):
-            return ["operation.expected_hrefs must be list[str]"]
+            raise ValueError("operation.expected_hrefs must be list[str]")
         return _check_207_href_set(resp, expected, "timezone calendar-query")
 
     if kind == "invalid_timezone":
@@ -598,7 +592,7 @@ def _check_query_calendar_timezone_override(
             )
         return []
 
-    return [f"Unknown I-QUERY-007 operation kind: {kind!r}"]
+    raise ValueError(f"Unknown I-QUERY-007 operation kind: {kind!r}")
 
 
 def _check_query_calendar_valid_filter_rules(
@@ -626,10 +620,10 @@ def _check_query_calendar_valid_filter_rules(
         if not isinstance(expected, list) or not all(
             isinstance(h, str) for h in expected
         ):
-            return ["operation.expected_hrefs must be list[str]"]
+            raise ValueError("operation.expected_hrefs must be list[str]")
         return _check_207_href_set(resp, expected, "valid-filter calendar-query")
 
-    return [f"Unknown I-QUERY-008 operation kind: {kind!r}"]
+    raise ValueError(f"Unknown I-QUERY-008 operation kind: {kind!r}")
 
 
 def _validate_propstat_maps(
@@ -644,7 +638,9 @@ def _validate_propstat_maps(
         or not isinstance(not_found_props, list)
         or not all(isinstance(p, str) for p in not_found_props)
     ):
-        return ["Entry ok_props (dict) and not_found_props (list[str]) required"]
+        raise ValueError(
+            "Entry ok_props (dict) and not_found_props (list[str]) required"
+        )
     violations: list[str] = []
     duplicate_ok_props = entry.get("duplicate_ok_props", [])
     if not isinstance(duplicate_ok_props, list) or duplicate_ok_props:
@@ -667,7 +663,7 @@ def _validate_requested_props_entry(
     expected_404: list[str],
 ) -> list[str]:
     if not isinstance(entry, dict):
-        return [f"Expected dict entry for {expected_href!r}, got {entry!r}"]
+        raise ValueError(f"Expected dict entry for {expected_href!r}, got {entry!r}")
     violations: list[str] = []
     if entry.get("href") != expected_href:
         violations.append(f"Expected href {expected_href!r}, got {entry.get('href')!r}")
@@ -699,13 +695,13 @@ def _check_query_calendar_requested_props(
         or not all(isinstance(p, str) for p in expected_404)
         or not isinstance(entries, list)
     ):
-        return [
+        raise ValueError(
             "operation.expected_href (str), expected_200_props (dict), expected_404_props (list[str]), and response.entries (list) are required"
-        ]
+        )
 
-    violations: list[str] = []
     if resp.get("status") != 207:
-        violations.append(f"Expected HTTP 207 Multi-Status, got {resp.get('status')!r}")
+        return [f"Expected HTTP 207 Multi-Status, got {resp.get('status')!r}"]
+    violations: list[str] = []
     if len(entries) != 1:
         return violations + [
             f"Expected exactly 1 calendar-query entry for {expected_href!r}, got {entries!r}"
@@ -721,9 +717,9 @@ def _check_supported_report_set_common(
     forbidden: tuple[str, ...],
     label: str,
 ) -> list[str]:
-    violations: list[str] = []
     if resp.get("status") != 207:
-        violations.append(f"Expected HTTP 207 Multi-Status, got {resp.get('status')!r}")
+        return [f"Expected HTTP 207 Multi-Status, got {resp.get('status')!r}"]
+    violations: list[str] = []
     reports = resp.get("supported_reports")
     if not isinstance(reports, list) or not all(isinstance(r, str) for r in reports):
         return violations + ["response.supported_reports must be list[str]"]
@@ -759,7 +755,7 @@ def _check_ordinary_collection_report(
             if not isinstance(expected, list) or not all(
                 isinstance(h, str) for h in expected
             ):
-                return ["operation.expected_hrefs must be list[str]"]
+                raise ValueError("operation.expected_hrefs must be list[str]")
             return _check_207_href_set(resp, expected, "ordinary_collection_report")
         return []
     if status != 403:
@@ -804,7 +800,7 @@ def _check_query_report_advertisement_and_ordinary_collections(
         )
     if kind == "ordinary_collection_report":
         return _check_ordinary_collection_report(op, resp, policy)
-    return [f"Unknown I-QUERY-010 operation kind: {kind!r}"]
+    raise ValueError(f"Unknown I-QUERY-010 operation kind: {kind!r}")
 
 
 def _check_query_leaf_resource_reports(
@@ -820,7 +816,7 @@ def _check_query_leaf_resource_reports(
         if not isinstance(expected, list) or not all(
             isinstance(h, str) for h in expected
         ):
-            return ["operation.expected_hrefs must be list[str]"]
+            raise ValueError("operation.expected_hrefs must be list[str]")
         return _check_207_href_set(resp, expected, kind)
     if kind == "leaf_calendar_multiget_invalid_href":
         status = resp.get("status")
@@ -829,7 +825,7 @@ def _check_query_leaf_resource_reports(
                 f"Leaf calendar-multiget invalid href must return 400/403/409, got {status!r}"
             ]
         return []
-    return [f"Unknown I-QUERY-014 operation kind: {kind!r}"]
+    raise ValueError(f"Unknown I-QUERY-014 operation kind: {kind!r}")
 
 
 def _validate_collation_entries(collations: object) -> list[str]:
@@ -866,7 +862,7 @@ def _validate_collation_entries(collations: object) -> list[str]:
 def _check_collation_set_prop(op: dict[str, Any], resp: dict[str, Any]) -> list[str]:
     supports = op.get("supports_text_match_report")
     if not isinstance(supports, bool):
-        return ["operation.supports_text_match_report must be bool"]
+        raise ValueError("operation.supports_text_match_report must be bool")
     if resp.get("status") != 207:
         return [
             f"RFC 4791 §7.5.1: PROPFIND must return 207 Multi-Status, got {resp.get('status')!r}"
@@ -902,9 +898,9 @@ def _check_collation_set_allprop(
         or not isinstance(prop_tag, str)
         or not isinstance(returned, list)
     ):
-        return [
+        raise ValueError(
             "operation.bare_allprop (bool), operation.prop_tag (str), and response.returned_200_tags (list) are required"
-        ]
+        )
     if resp.get("status") != 207:
         return [
             f"RFC 4791 §7.5.1: PROPFIND must return 207 Multi-Status, got {resp.get('status')!r}"
@@ -934,9 +930,9 @@ def _check_collation_set_propname(
         or not isinstance(prop_tag, str)
         or not isinstance(returned, list)
     ):
-        return [
+        raise ValueError(
             "operation.supports_text_match_report (bool), operation.prop_tag (str), and response.returned_200_tags (list) are required"
-        ]
+        )
     if resp.get("status") != 207:
         return [
             f"RFC 4791 §7.5.1: PROPFIND DAV:propname must return 207, got {resp.get('status')!r}"
@@ -958,10 +954,10 @@ def _check_collation_set_protected(
 ) -> list[str]:
     prop_tag = op.get("property_tag")
     if not isinstance(prop_tag, str) or not prop_tag:
-        return ["operation.property_tag must be a non-empty str"]
+        raise ValueError("operation.property_tag must be a non-empty str")
     errors = resp.get("error_conditions")
     if not isinstance(errors, list):
-        return ["response.error_conditions must be a list"]
+        raise ValueError("response.error_conditions must be a list")
     status = resp.get("status")
     effective = resp.get("prop_status") if status == 207 else status
     violations: list[str] = []
@@ -997,7 +993,7 @@ def _check_query_supported_collation_set(
         return _check_collation_set_propname(op, resp)
     if kind == "protected_property_rejection":
         return _check_collation_set_protected(op, resp, after)
-    return [f"Unknown I-QUERY-011 operation kind: {kind!r}"]
+    raise ValueError(f"Unknown I-QUERY-011 operation kind: {kind!r}")
 
 
 _LIMIT_REJECTION_STATUSES = frozenset({403, 409, 507})
@@ -1078,7 +1074,7 @@ def _check_query_calendar_data_subsetting(
         )
     if kind == "subset":
         return _check_subset_projection(op, resp)
-    return [f"Unknown I-QUERY-012 operation kind: {kind!r}"]
+    raise ValueError(f"Unknown I-QUERY-012 operation kind: {kind!r}")
 
 
 def _check_expand_recurrence_id(
@@ -1172,7 +1168,7 @@ def _check_temporal_expand(op: dict[str, Any], resp: dict[str, Any]) -> list[str
     actual_comps = resp.get("components")
     expected_comps = op.get("expected_instances")
     if not isinstance(actual_comps, list) or not isinstance(expected_comps, list):
-        return [*violations, "expand components and expected_instances must be lists"]
+        raise ValueError("expand components and expected_instances must be lists")
     if len(actual_comps) != len(expected_comps):
         return [
             *violations,
@@ -1247,13 +1243,16 @@ def _check_temporal_limit_freebusy(
         )
     fb_lines = resp.get("freebusy")
     if not isinstance(fb_lines, list):
-        return [*violations, "freebusy must be a list"]
+        raise ValueError("freebusy must be a list")
+    non_empty_fb_lines: list[Any] = []
     for entry in fb_lines:
         if not isinstance(entry, list) or len(entry) != 2 or not entry[1]:
             violations.append(
                 f"RFC 4791 §9.6.7: FREEBUSY line must not be emitted empty, got {entry!r}"
             )
-    if _canonical_fb_lines(fb_lines) != _canonical_fb_lines(
+        else:
+            non_empty_fb_lines.append(entry)
+    if _canonical_fb_lines(non_empty_fb_lines) != _canonical_fb_lines(
         op.get("expected_freebusy") or []
     ):
         violations.append(
