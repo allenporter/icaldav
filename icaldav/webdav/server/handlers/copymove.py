@@ -33,8 +33,7 @@ from icaldav.webdav.server.http import (
     xml_response,
 )
 from icaldav.webdav.server.locks import (
-    collect_locks_for_paths,
-    enforce_write_locks,
+    enforce_locks_for_paths,
     evaluate_if_header,
 )
 from icaldav.webdav.server.observers import emit_mutations
@@ -209,12 +208,7 @@ async def _finalize_guards(
             412, "Precondition Failed: Destination exists and Overwrite is F"
         )
     await check_preconditions()
-    enforce_write_locks(
-        op.request,
-        op.ctx,
-        await collect_locks_for_paths(op.ctx, scope_paths),
-        parsed_if,
-    )
+    await enforce_locks_for_paths(op.request, op.ctx, scope_paths, parsed_if)
     return parsed_if.submitted_tokens if parsed_if is not None else frozenset()
 
 

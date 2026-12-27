@@ -38,8 +38,7 @@ from icaldav.webdav.server.http import (
     if_none_match_matches,
 )
 from icaldav.webdav.server.locks import (
-    collect_locks_for_paths,
-    enforce_write_locks,
+    enforce_locks_for_paths,
     evaluate_if_header,
 )
 from icaldav.webdav.server.observers import (
@@ -183,8 +182,7 @@ class ResourceHandler:
             if existing is not None
             else (path.canonical, path.collection_path.canonical)
         )
-        required_locks = await collect_locks_for_paths(self.ctx, scope_paths)
-        enforce_write_locks(request, self.ctx, required_locks, parsed_if)
+        await enforce_locks_for_paths(request, self.ctx, scope_paths, parsed_if)
         await self.ctx.policy.check_put(
             request,
             path,
@@ -344,10 +342,12 @@ class ResourceHandler:
             # RFC 9110 §13.2.1: ignore preconditions when unconditioned DELETE would return 404.
             if existing is not None:
                 evaluate_preconditions(request, existing)
-            required_locks = await collect_locks_for_paths(
-                self.ctx, (path.canonical, path.collection_path.canonical)
+            await enforce_locks_for_paths(
+                request,
+                self.ctx,
+                (path.canonical, path.collection_path.canonical),
+                parsed_if,
             )
-            enforce_write_locks(request, self.ctx, required_locks, parsed_if)
             await self.ctx.policy.check_delete(request, path, is_collection=False)
             if not await self.ctx.store.delete_resource(path):
                 return web.Response(status=404, text="Resource Not Found")

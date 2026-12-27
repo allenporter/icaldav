@@ -44,7 +44,6 @@ from icaldav.webdav.server.context import WebDavContext
 from icaldav.webdav.server.handlers.report import parse_report_or_deny
 from icaldav.webdav.server.http import (
     REQUEST_TARGET_KEY,
-    RequestTarget,
     parse_depth_header,
 )
 from icaldav.webdav.server.locks import evaluate_if_header
@@ -54,15 +53,6 @@ from icaldav.xml.report import parse_calendar_query, parse_sync_collection
 
 _DEPTH_ZERO_ONLY: frozenset[Depth] = frozenset({Depth.ZERO})
 _READ_PRIV = PropertyTag(DAV, DavPrivilege.READ)
-
-
-def _is_leaf_target(target: RequestTarget | None) -> bool:
-    return (
-        target is not None
-        and bool(target.segments)
-        and not target.is_collection
-        and not target.is_principal
-    )
 
 
 def _validate_calendar_query_filters(query: CalendarQuery) -> tzinfo | None:
@@ -99,7 +89,7 @@ class ReportHandler:
             request, webdav_ctx, parse_calendar_query, body_bytes
         )
         req_target = request.get(REQUEST_TARGET_KEY)
-        is_leaf = _is_leaf_target(req_target)
+        is_leaf = req_target is not None and req_target.is_leaf
         user_id = current_user(request)
         requested_props = (
             calendar_query_props(query.props)
@@ -186,7 +176,7 @@ class ReportHandler:
     ) -> web.Response:
         """Evaluate a `<DAV:sync-collection>` REPORT on a calendar collection (RFC 6578)."""
         req_target = request.get(REQUEST_TARGET_KEY)
-        if _is_leaf_target(req_target):
+        if req_target is not None and req_target.is_leaf:
             await check_privileges(
                 request, webdav_ctx, [(canonical_target_href(request), _READ_PRIV)]
             )

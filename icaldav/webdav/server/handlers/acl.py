@@ -33,8 +33,7 @@ from icaldav.webdav.server.http import (
     resolve_same_origin_path,
 )
 from icaldav.webdav.server.locks import (
-    collect_locks_for_paths,
-    enforce_write_locks,
+    enforce_locks_for_paths,
     evaluate_if_header,
 )
 from icaldav.webdav.server.streams import read_xml_request_body
@@ -145,8 +144,7 @@ class AclHandler:
         if not await self._target_exists(target_href, target):
             raise DavHttpError(404, "Target resource not found")
         scope_path = target_href.rstrip("/") or "/"
-        required_locks = await collect_locks_for_paths(self.ctx, (scope_path,))
-        enforce_write_locks(request, self.ctx, required_locks, parsed_if)
+        await enforce_locks_for_paths(request, self.ctx, (scope_path,), parsed_if)
 
     async def _load_principal_groups(self) -> dict[str, frozenset[str]]:
         if self.ctx.principal_store is None:

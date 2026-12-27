@@ -19,10 +19,12 @@ from icaldav.webdav.server.access import (
     collection_href,
 )
 from icaldav.webdav.server.context import WebDavContext
+from icaldav.webdav.server.handlers.collection import (
+    reject_reserved_collection_create,
+)
 from icaldav.webdav.server.handlers.options import (
     build_collection_allow_header,
     build_resource_allow_header,
-    build_root_or_principal_allow_header,
 )
 from icaldav.webdav.server.http import (
     DavHttpError,
@@ -30,8 +32,7 @@ from icaldav.webdav.server.http import (
     xml_response,
 )
 from icaldav.webdav.server.locks import (
-    collect_locks_for_paths,
-    enforce_write_locks,
+    enforce_locks_for_paths,
     evaluate_if_header,
 )
 from icaldav.webdav.server.observers import notify_collection_created
@@ -131,35 +132,9 @@ class CollectionHandler:
                 "Collection already exists",
                 is_calendar=True,
             )
-        required_locks = await collect_locks_for_paths(
-            self.webdav_ctx, (parent.canonical,)
+        await enforce_locks_for_paths(
+            request, self.webdav_ctx, (parent.canonical,), parsed_if
         )
-        enforce_write_locks(request, self.webdav_ctx, required_locks, parsed_if)
-
-    async def _reject_create_principals(
-        self, request: web.Request, segments: list[str]
-    ) -> NoReturn:
-        await check_privileges(request, self.webdav_ctx, [("/", _BIND_PRIV)])
-        target_path = f"/{'/'.join(segments)}/"
-        await evaluate_if_header(
-            request,
-            self.webdav_ctx,
-            target_path,
-            authorized_paths=(target_path, "/"),
-        )
-        if len(segments) == 1:
-            raise _mapped_target_error(
-                build_root_or_principal_allow_header(self.webdav_ctx),
-                "Collection already exists",
-                is_calendar=True,
-            )
-        if await self.ctx.principal_store.get_principal_by_path(target_path):
-            raise _mapped_target_error(
-                build_root_or_principal_allow_header(self.webdav_ctx),
-                "Principal resource already exists",
-                is_calendar=True,
-            )
-        raise _calendar_location_not_ok_error()
 
     async def reject_well_known_create(
         self, request: web.Request, segments: list[str], *, is_calendar: bool
@@ -183,18 +158,14 @@ class CollectionHandler:
         segments = list(get_request_segments(request))
         if not all(is_valid_collection_segment(seg) for seg in segments):
             raise DavHttpError(400, "Bad Request: Invalid MKCALENDAR path")
-        if not segments:
-            await check_privileges(request, self.webdav_ctx, [("/", _BIND_PRIV)])
-            await evaluate_if_header(
-                request, self.webdav_ctx, "/", authorized_paths=("/",)
+        if not segments or segments[0] == "principals":
+            await reject_reserved_collection_create(
+                request,
+                self.webdav_ctx,
+                segments,
+                mapped_error=lambda allow, _text: _resource_must_be_null_error(allow),
+                forbidden_error=_calendar_location_not_ok_error,
             )
-            raise _mapped_target_error(
-                build_root_or_principal_allow_header(self.webdav_ctx),
-                "Collection already exists",
-                is_calendar=True,
-            )
-        if segments[0] == "principals":
-            await self._reject_create_principals(request, segments)
         if segments[0] == ".well-known":
             await self.reject_well_known_create(request, segments, is_calendar=True)
         return CollectionPath(path=f"/{'/'.join(segments)}")

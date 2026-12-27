@@ -228,11 +228,8 @@ class RequestTarget:
     @property
     def href(self) -> str:
         """Return canonical decoded href (trailing slash for collections/principals)."""
-        if not self.segments:
-            return "/"
-        if self.is_collection or self.is_principal:
-            return f"{self.canonical}/"
-        return self.canonical
+        base = self.canonical
+        return f"{base}/" if self.segments and not self.is_leaf else base
 
     @property
     def collection_path(self) -> CollectionPath:
@@ -240,6 +237,11 @@ class RequestTarget:
         if self.is_collection:
             return CollectionPath(path=self.canonical)
         return ResourcePath(path=self.canonical).collection_path
+
+    @property
+    def is_leaf(self) -> bool:
+        """Return `True` iff this target is a non-collection, non-principal leaf resource."""
+        return bool(self.segments) and not self.is_collection and not self.is_principal
 
     @property
     def resource_path(self) -> ResourcePath:

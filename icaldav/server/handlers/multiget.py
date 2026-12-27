@@ -145,12 +145,7 @@ async def handle_calendar_multiget(
 ) -> web.Response:
     """Resolve specific resource hrefs for a collection or leaf `calendar-multiget` REPORT."""
     req_target = request.get(REQUEST_TARGET_KEY)
-    is_leaf = (
-        req_target is not None
-        and bool(req_target.segments)
-        and not req_target.is_collection
-        and not req_target.is_principal
-    )
+    is_leaf = req_target is not None and req_target.is_leaf
     parser = partial(
         parse_leaf_calendar_multiget if is_leaf else parse_calendar_multiget,
         max_hrefs=ctx.max_multiget_hrefs,
