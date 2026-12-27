@@ -332,6 +332,96 @@
         "status": 507,
         "body": "too many results"
       }
+    },
+    {
+      "name": "search-query-non-207",
+      "operation": {
+        "kind": "search_query",
+        "expected_hrefs": [
+          "/principals/alice/"
+        ],
+        "prop_requested": false
+      },
+      "response": {
+        "status": 200,
+        "entries": [
+          {
+            "href": "/principals/alice/",
+            "direct_statuses": [
+              200
+            ],
+            "has_propstats": false
+          }
+        ]
+      }
+    },
+    {
+      "name": "search-omitted-prop-wrongly-emits-propstat",
+      "operation": {
+        "kind": "search_query",
+        "expected_hrefs": [
+          "/principals/alice/"
+        ],
+        "prop_requested": false
+      },
+      "response": {
+        "status": 207,
+        "entries": [
+          {
+            "href": "/principals/alice/",
+            "direct_statuses": [],
+            "has_propstats": true,
+            "ok_props": {},
+            "forbidden_props": [],
+            "missing_props": []
+          }
+        ]
+      }
+    },
+    {
+      "name": "custom-matching-leaks-unexpected-principal",
+      "policy_modes": {
+        "principal_search_matching_mode": "MAY_USE_CUSTOM_MATCHING"
+      },
+      "operation": {
+        "kind": "search_query",
+        "expected_hrefs": [
+          "/principals/alice/"
+        ],
+        "exact_case_hrefs": [
+          "/principals/alice/"
+        ],
+        "prop_requested": false
+      },
+      "response": {
+        "status": 207,
+        "entries": [
+          {
+            "href": "/principals/alice/",
+            "direct_statuses": [
+              200
+            ],
+            "has_propstats": false
+          },
+          {
+            "href": "/principals/bob/",
+            "direct_statuses": [
+              200
+            ],
+            "has_propstats": false
+          }
+        ]
+      }
+    },
+    {
+      "name": "limit-exceeded-returns-200",
+      "operation": {
+        "kind": "limit_exceeded"
+      },
+      "response": {
+        "status": 200,
+        "body": "<D:error xmlns:D=\"DAV:\"><D:number-of-matches-within-limits/></D:error>"
+      }
     }
   ]
 }

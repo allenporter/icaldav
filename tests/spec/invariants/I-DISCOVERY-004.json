@@ -137,6 +137,20 @@
       "name": "leaf-resource-missing-resourcetype-field",
       "operation": {"kind": "resourcetype", "resource_kind": "resource"},
       "response": {"status": 207, "prop_status": 200}
+    },
+    {
+      "name": "resourcetype-prop-404",
+      "operation": {"kind": "resourcetype", "resource_kind": "calendar"},
+      "response": {
+        "status": 207,
+        "prop_status": 404
+      }
+    },
+    {
+      "name": "nested-calendar-201-even-if-absent",
+      "operation": {"kind": "nested_calendar_forbidden"},
+      "response": {"status": 201},
+      "after": {"exists": false}
     }
   ]
 }

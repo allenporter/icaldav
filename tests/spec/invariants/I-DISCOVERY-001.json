@@ -165,8 +165,20 @@
         "expected_target": "http://example.com/dav/"
       },
       "response": {
-        "followed_target": "http://example.com/.well-known/caldav",
+        "followed_target": "http://example.com/dav/",
         "succeeded": false
+      }
+    },
+    {
+      "name": "client-follows-wrong-redirect-target",
+      "operation": {
+        "kind": "client_redirect",
+        "redirect_status": 307,
+        "expected_target": "http://example.com/dav/"
+      },
+      "response": {
+        "followed_target": "http://example.com/other/",
+        "succeeded": true
       }
     }
   ]
