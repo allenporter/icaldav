@@ -76,10 +76,11 @@ class _MarkedItem(Protocol):
 
 @dataclass(frozen=True)
 class RegisteredRfcScope:
-    """In-scope invariants and production-grade links loaded from `index.yaml`."""
+    """In-scope invariants, production-grade links, and unbacked implemented REQs from `index.yaml`."""
 
     in_scope_invariants: frozenset[str]
     production_grade_links: tuple[tuple[str, str], ...]
+    unbacked_implemented_reqs: tuple[str, ...]
 
 
 @dataclass(frozen=True)
@@ -91,11 +92,12 @@ class CollectedCoverage:
 
 
 def load_registered_rfc_scope(index_path: Path, repo_root: Path) -> RegisteredRfcScope:
-    """Load in-scope invariants and `production_grade` REQ links from `index.yaml`."""
+    """Load in-scope invariants, `production_grade` links, and unbacked implemented REQs."""
     index_data = yaml.safe_load(index_path.read_text(encoding="utf-8")) or {}
     entries = index_data.get("groundtruth_rfcs") or []
     in_scope: set[str] = set()
     prod_links: list[tuple[str, str]] = []
+    unbacked_implemented: list[str] = []
 
     for entry in entries:
         status_path = repo_root / str(entry["file"])
@@ -104,7 +106,10 @@ def load_registered_rfc_scope(index_path: Path, repo_root: Path) -> RegisteredRf
             for req in section.get("requirements") or []:
                 req_id = str(req["id"])
                 is_prod = req.get("maturity") == "production_grade"
-                for inv_id in req.get("invariants") or []:
+                invs = req.get("invariants") or []
+                if req.get("status") == "implemented" and not invs:
+                    unbacked_implemented.append(req_id)
+                for inv_id in invs:
                     inv_str = str(inv_id)
                     in_scope.add(inv_str)
                     if is_prod:
@@ -113,6 +118,7 @@ def load_registered_rfc_scope(index_path: Path, repo_root: Path) -> RegisteredRf
     return RegisteredRfcScope(
         in_scope_invariants=frozenset(in_scope),
         production_grade_links=tuple(prod_links),
+        unbacked_implemented_reqs=tuple(unbacked_implemented),
     )
 
 
@@ -151,8 +157,12 @@ def find_coverage_violations(
     *,
     known_invariant_ids: frozenset[str] = ALL_INVARIANT_IDS,
 ) -> list[str]:
-    """Return malformed-marker, unknown-ID, missing-test, and production-grade-xfail violations."""
+    """Return malformed-marker, unknown-ID, unbacked-implemented, missing-test, and xfail violations."""
     violations = list(coverage.marker_errors)
+    violations.extend(
+        f"Implemented requirement {req_id} has no linked spec invariant (100% Spec % required)"
+        for req_id in scope.unbacked_implemented_reqs
+    )
     violations.extend(
         f"Unknown invariant ID {inv_id!r} in @pytest.mark.spec_invariant on: "
         f"{', '.join(nodeid for nodeid, _ in coverage.by_id[inv_id])}"
@@ -491,6 +501,58 @@ groundtruth_rfcs:
     scope = load_registered_rfc_scope(index_path, tmp_path)
     assert scope.in_scope_invariants == frozenset({"I-PRECOND-001", "I-LOCK-003"})
     assert scope.production_grade_links == (("REQ-4918-9-1", "I-PRECOND-001"),)
+    assert scope.unbacked_implemented_reqs == ()
+
+
+def test_unbacked_implemented_req_fails_coverage_gate(tmp_path: Path) -> None:
+    """`implemented` REQs with omitted or empty `invariants` fail; partial/pending ones do not."""
+    status_dir = tmp_path / "docs" / "rfcs" / "status"
+    status_dir.mkdir(parents=True)
+    (status_dir / "rfc4918.yaml").write_text(
+        """\
+rfc: 4918
+sections:
+  - id: "9"
+    requirements:
+      - id: REQ-4918-9-1
+        status: implemented
+        maturity: production_grade
+      - id: REQ-4918-9-2
+        status: implemented
+        maturity: prototype
+        invariants: []
+      - id: REQ-4918-9-3
+        status: partially_implemented
+        maturity: prototype
+      - id: REQ-4918-9-4
+        status: not_implemented
+        maturity: not_implemented
+""",
+        encoding="utf-8",
+    )
+    index_path = status_dir / "index.yaml"
+    index_path.write_text(
+        """\
+groundtruth_rfcs:
+  - file: "docs/rfcs/status/rfc4918.yaml"
+    local_txt: "docs/rfcs/rfc4918.txt"
+    rfc: 4918
+    title: "HTTP Extensions for WebDAV"
+""",
+        encoding="utf-8",
+    )
+
+    scope = load_registered_rfc_scope(index_path, tmp_path)
+    assert scope.unbacked_implemented_reqs == ("REQ-4918-9-1", "REQ-4918-9-2")
+    violations = find_coverage_violations(
+        scope,
+        CollectedCoverage(by_id={}, marker_errors=()),
+        known_invariant_ids=frozenset(),
+    )
+    assert len(violations) == 2
+    assert "REQ-4918-9-1" in violations[0]
+    assert "REQ-4918-9-2" in violations[1]
+    assert all("no linked spec invariant" in v for v in violations)
 
 
 def test_collect_invariant_coverage_supports_multiple_args_and_stacked_markers() -> (
@@ -533,6 +595,7 @@ def test_find_coverage_violations_rejects_malformed_marker_usage(
     scope = RegisteredRfcScope(
         in_scope_invariants=frozenset(),
         production_grade_links=(),
+        unbacked_implemented_reqs=(),
     )
     coverage = collect_invariant_coverage([item])
     violations = find_coverage_violations(
@@ -554,6 +617,7 @@ def test_skipped_test_does_not_satisfy_live_invariant_coverage() -> None:
     scope = RegisteredRfcScope(
         in_scope_invariants=frozenset({"I-SYNC-001"}),
         production_grade_links=(),
+        unbacked_implemented_reqs=(),
     )
     coverage = collect_invariant_coverage([item])
     violations = find_coverage_violations(
@@ -569,6 +633,7 @@ def test_find_coverage_violations_detects_missing_live_test() -> None:
     scope = RegisteredRfcScope(
         in_scope_invariants=frozenset({"I-SYNC-001"}),
         production_grade_links=(("REQ-6578-3-1", "I-SYNC-001"),),
+        unbacked_implemented_reqs=(),
     )
     violations = find_coverage_violations(
         scope,
@@ -592,6 +657,7 @@ def test_find_coverage_violations_detects_xfail_on_production_grade() -> None:
     scope = RegisteredRfcScope(
         in_scope_invariants=frozenset({"I-SYNC-001"}),
         production_grade_links=(("REQ-6578-3-1", "I-SYNC-001"),),
+        unbacked_implemented_reqs=(),
     )
     coverage = collect_invariant_coverage([item])
     violations = find_coverage_violations(
@@ -614,6 +680,7 @@ def test_find_coverage_violations_allows_xfail_on_prototype() -> None:
     scope = RegisteredRfcScope(
         in_scope_invariants=frozenset({"I-LOCK-003"}),
         production_grade_links=(),
+        unbacked_implemented_reqs=(),
     )
     coverage = collect_invariant_coverage([item])
     assert (
@@ -633,6 +700,7 @@ def test_find_coverage_violations_detects_unknown_invariant_id() -> None:
     scope = RegisteredRfcScope(
         in_scope_invariants=frozenset(),
         production_grade_links=(),
+        unbacked_implemented_reqs=(),
     )
     coverage = collect_invariant_coverage([item])
     violations = find_coverage_violations(

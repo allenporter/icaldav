@@ -109,11 +109,26 @@ SYNTH_PREDICATES = {"synth_check": _check_synth}
     assert res.kill_rate == 25.0
 
 
+def _write_synth_predicate_module(
+    tmp_path: Path, stem: str, source: str, check_name: str, dict_name: str
+) -> tuple[str, types.ModuleType, Any]:
+    pred_file = tmp_path / f"{stem}.py"
+    pred_file.write_text(source, encoding="utf-8")
+    mod_name = f"tests.spec.predicates.{stem}"
+    ns: dict[str, Any] = {
+        "__name__": mod_name,
+        "__package__": "tests.spec.predicates",
+        "__file__": str(pred_file),
+    }
+    exec(compile(source, str(pred_file), "exec"), ns)
+    fake_mod = types.ModuleType(mod_name)
+    fake_mod.__dict__.update(ns)
+    return mod_name, fake_mod, ns[dict_name][check_name]
+
+
 def test_main_threshold_and_ratchet_flags_enforce_exit_codes(tmp_path: Path) -> None:
     """`--min-kill-rate`, `--max-uncovered`, and `--ratchet` enforce thresholds on a synthetic module."""
-    pred_file = tmp_path / "synth_mod.py"
-    pred_file.write_text(
-        """
+    source = """
 def _check_synth(ex, _policy):
     violations = []
     resp = ex.response or {}
@@ -124,18 +139,10 @@ def _check_synth(ex, _policy):
     return violations
 
 SYNTH_PREDICATES = {"synth_mod_check": _check_synth}
-""",
-        encoding="utf-8",
+"""
+    mod_name, fake_mod, check_fn = _write_synth_predicate_module(
+        tmp_path, "synth_mod", source, "synth_mod_check", "SYNTH_PREDICATES"
     )
-    mod_name = "tests.spec.predicates.synth_mod"
-    ns: dict[str, Any] = {
-        "__name__": mod_name,
-        "__package__": "tests.spec.predicates",
-        "__file__": str(pred_file),
-    }
-    exec(compile(pred_file.read_text(encoding="utf-8"), str(pred_file), "exec"), ns)
-    fake_mod = types.ModuleType(mod_name)
-    fake_mod.__dict__.update(ns)
     fake_inv = SpecInvariant.model_construct(
         id="I-SYNTH-002",
         check="synth_mod_check",
@@ -143,10 +150,7 @@ SYNTH_PREDICATES = {"synth_mod_check": _check_synth}
     )
     with (
         patch.dict(sys.modules, {mod_name: fake_mod}),
-        patch.dict(
-            AUDIT.INVARIANT_REGISTRY,
-            {"synth_mod_check": ns["SYNTH_PREDICATES"]["synth_mod_check"]},
-        ),
+        patch.dict(AUDIT.INVARIANT_REGISTRY, {"synth_mod_check": check_fn}),
         patch.object(AUDIT, "PREDICATES_DIR", tmp_path),
         patch.object(AUDIT, "load_all_invariants", lambda: [fake_inv]),
     ):
@@ -156,6 +160,37 @@ SYNTH_PREDICATES = {"synth_mod_check": _check_synth}
         assert AUDIT.main(["--module", "synth_mod", "--max-uncovered", "0"]) == 1
         # Unlisted new modules default to a ratchet cap of 0 uncovered sites.
         assert AUDIT.main(["--module", "synth_mod", "--ratchet"]) == 1
+
+
+def test_masked_ratchet_enforces_cap_on_masked_sites(tmp_path: Path) -> None:
+    """`--ratchet` fails when masked violation sites exceed `_MASKED_RATCHET`."""
+    source = """
+def _check_masked(ex, _policy):
+    violations = []
+    if (ex.response or {}).get("both"):
+        violations.append("masked A")
+        violations.append("masked B")
+    return violations
+
+MASKED_PREDICATES = {"synth_masked_check": _check_masked}
+"""
+    mod_name, fake_mod, check_fn = _write_synth_predicate_module(
+        tmp_path, "synth_masked", source, "synth_masked_check", "MASKED_PREDICATES"
+    )
+    fake_inv = SpecInvariant.model_construct(
+        id="I-SYNTH-004",
+        check="synth_masked_check",
+        negative_examples=[InvariantExample(name="both", response={"both": True})],
+    )
+    with (
+        patch.dict(sys.modules, {mod_name: fake_mod}),
+        patch.dict(AUDIT.INVARIANT_REGISTRY, {"synth_masked_check": check_fn}),
+        patch.object(AUDIT, "PREDICATES_DIR", tmp_path),
+        patch.object(AUDIT, "load_all_invariants", lambda: [fake_inv]),
+    ):
+        assert AUDIT.main(["--module", "synth_masked", "--ratchet"]) == 1
+        with patch.dict(AUDIT._MASKED_RATCHET, {"synth_masked.py": 2}):
+            assert AUDIT.main(["--module", "synth_masked", "--ratchet"]) == 0
 
 
 def test_audit_live_input_keys_detects_unused_key_in_evaluate_raw(

@@ -193,7 +193,9 @@ def test_spec_pct_and_details_exclude_partial_and_handle_zero_implemented(
         },
     )
     res = _run(script, "--details")
-    assert res.returncode == 0, res.stderr
+    assert res.returncode == 1
+    assert "REQ-4918-1-2" in res.stderr
+    assert "has no linked spec invariant (100% Spec % required)" in res.stderr
     rows = {
         line.split("|")[0].strip(): [cell.strip() for cell in line.split("|")]
         for line in res.stdout.splitlines()
@@ -203,12 +205,67 @@ def test_spec_pct_and_details_exclude_partial_and_handle_zero_implemented(
     assert rows["RFC 4918"][8] == "50.0%"
     assert rows["RFC 6578"][7] == "0/0"
     assert rows["RFC 6578"][8] == "N/A"
-    assert (
-        "(1/2 implemented REQs backed by specs, 0/1 with Diff/PBT, 1/1 spec invariants linked)"
-        in res.stdout
-    )
+    assert "[SUCCESS]" not in res.stdout
+    assert "Validation failed with 1 error(s)." in res.stderr
     assert "Unbacked implemented/production_grade requirements (1):" in res.stdout
     assert "REQ-4918-1-2" in res.stdout
+    assert "REQ-4918-1-3" not in res.stdout
+
+
+def test_prod_quality_warning_reports_direct_and_helper_modules_without_failing(
+    tmp_path: Path,
+) -> None:
+    """`production_grade` REQs warn on dirty direct and 1-hop helper modules; prototypes do not."""
+    script = _write_repo(
+        tmp_path,
+        rfcs=[
+            _rfc(
+                4918,
+                [
+                    _req("REQ-4918-1-1", invariants=["I-DIRTY-001"]),
+                    _req("REQ-4918-1-2", invariants=["I-CLEAN-001"]),
+                    _req(
+                        "REQ-4918-1-3",
+                        status="partially_implemented",
+                        maturity="prototype",
+                        invariants=["I-DIRTY-001"],
+                    ),
+                ],
+            )
+        ],
+        invariants={
+            "I-DIRTY-001": _inv("I-DIRTY-001", "dirty_check", [4918]),
+            "I-CLEAN-001": _inv("I-CLEAN-001", "clean_check", [4918]),
+        },
+        compliance_files={
+            "test_caldav_a_compliance.py": (
+                'def test_a():\n    evaluate_raw("dirty_check")\n    evaluate_raw("clean_check")\n'
+            )
+        },
+    )
+    pred_dir = tmp_path / "tests" / "spec" / "predicates"
+    pred_dir.mkdir(parents=True)
+    (pred_dir / "dirty.py").write_text(
+        'DIRTY_PREDICATES = {"dirty_check": lambda ex, p: []}\n', encoding="utf-8"
+    )
+    (pred_dir / "helper.py").write_text("def check(): return []\n", encoding="utf-8")
+    (pred_dir / "clean.py").write_text(
+        "from .helper import check\n"
+        'CLEAN_PREDICATES = {"clean_check": lambda ex, p: check()}\n',
+        encoding="utf-8",
+    )
+    (tmp_path / "script" / "check-predicate-quality").write_text(
+        '_UNCOVERED_RATCHET: dict[str, int] = {"dirty.py": 3, "helper.py": 2}\n'
+        '_MASKED_RATCHET: dict[str, int] = {"dirty.py": 1}\n',
+        encoding="utf-8",
+    )
+
+    res = _run(script)
+    assert res.returncode == 0, res.stderr
+    assert "WARNING: 2 predicate module(s) with uncovered/masked checks" in res.stdout
+    assert "dirty.py (uncovered=3, masked=1): REQ-4918-1-1" in res.stdout
+    assert "helper.py (uncovered=2, masked=0): REQ-4918-1-2" in res.stdout
+    assert "clean.py" not in res.stdout
     assert "REQ-4918-1-3" not in res.stdout
 
 
@@ -579,7 +636,13 @@ def test_normative_sections_accounted_by_sections_covers_and_non_applicable(
                     {
                         "id": "2",
                         "covers": ["2.1"],
-                        "requirements": [_req("REQ-4918-2-1")],
+                        "requirements": [
+                            _req(
+                                "REQ-4918-2-1",
+                                status="partially_implemented",
+                                maturity="prototype",
+                            )
+                        ],
                     }
                 ],
             }
@@ -991,7 +1054,13 @@ def test_normative_appendices_detected_and_accounted(tmp_path: Path) -> None:
                     {
                         "id": "2",
                         "covers": ["B"],
-                        "requirements": [_req("REQ-4918-2-1")],
+                        "requirements": [
+                            _req(
+                                "REQ-4918-2-1",
+                                status="partially_implemented",
+                                maturity="prototype",
+                            )
+                        ],
                     }
                 ],
             }
@@ -1133,7 +1202,13 @@ def test_normative_sections_accounted_count_printed(tmp_path: Path) -> None:
                     {
                         "id": "2",
                         "covers": ["2.1"],
-                        "requirements": [_req("REQ-4918-2-1")],
+                        "requirements": [
+                            _req(
+                                "REQ-4918-2-1",
+                                status="partially_implemented",
+                                maturity="prototype",
+                            )
+                        ],
                     }
                 ],
             }

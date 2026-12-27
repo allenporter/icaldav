@@ -13,8 +13,8 @@ Follow this closed-loop 4-phase pipeline when moving from mirrored RFC text to v
 
 1. **Phase 1 — RFC → Tracked Rules** (`docs/rfcs/status/rfc*.yaml`): mechanically enforced by `./script/check-rfc-coverage` (100% of normative `MUST`/`SHALL`/`REQUIRED` sections accounted for via `sections`, `covers`, or `non_applicable_sections`).
 2. **Phase 2 — Rules → Clean-Room JSON Invariants & Predicates** (`tests/spec/invariants/I-*.json`, `tests/spec/predicates/`): mechanically verified by `verify_citation()`, JSON example tests, policy-sensitivity checks, `./script/check-predicate-quality`, and RFC-citation matching in `./script/check-rfc-coverage`.
-3. **Phase 3 — Invariants → Realistic Input Data & Live Drivers** (`tests/spec/test_caldav_*_compliance.py`, `test_differential_oracle.py`, `test_hypothesis_pbt.py`): mechanically verified by AST live-call scanning, `Diff/PBT` tracking, and `xfail` gating in `./script/check-rfc-coverage`, plus `--runxfail` audits.
-4. **Phase 4 — `xfail` Burndown → Implementation** (`icaldav/`): executed via `pr-loop` and graded by `.agent/skills/code-review/references/rubric.md`; upgrade YAML `maturity` from `prototype` to `production_grade` only after all linked invariants pass without `xfail`.
+3. **Phase 3 — Invariants → Realistic Input Data & Live Drivers** (`tests/spec/test_caldav_*_compliance.py`, `test_differential_oracle.py`, `test_hypothesis_pbt.py`): mechanically verified by AST live-call scanning, 100% `Spec %` enforcement on `status: implemented` REQs, `Diff/PBT` tracking, and `xfail` gating in `./script/check-rfc-coverage` (plus `tests/spec/test_rfc_coverage.py`), and `--runxfail` audits.
+4. **Phase 4 — `xfail` Burndown → Implementation** (`icaldav/`): executed via `pr-loop` and graded by `.agent/skills/code-review/references/rubric.md`; upgrade YAML `maturity` from `prototype` to `production_grade` only after all linked invariants pass without `xfail` **and** their predicate modules have no uncovered/masked checks (warnings are reported by `./script/check-rfc-coverage` from `_UNCOVERED_RATCHET` / `_MASKED_RATCHET` in `script/check-predicate-quality`).
 
 Semantic quality across Phases 1–3 is graded against [rubric.md](./references/rubric.md) (ship bar: **5–6/6 with no `0`s**).
 
@@ -52,11 +52,14 @@ Confirm every `xfail` fails for the exact documented `icaldav` defect and **not*
 ## 5. Run a Hostile Adversarial Review Against the Rubric Before Opening the PR
 Invoke a fresh read-only `research` subagent against `git diff origin/main` and new files to grade Phases 1–3 using [rubric.md](./references/rubric.md) (**ship bar: 5–6/6 with no `0`s**), explicitly auditing:
 - **Phase 1 (Clause honesty & granularity)**: `covers:` is narrow/cohesive (no mega-umbrella buckets) and does not hide unimplemented `MUST`s; `non_applicable_sections` reasons are strictly boilerplate/client-only/deployment; YAML `status`/`maturity` matches actual code.
-- **Phase 2 (Semantic fidelity & scope)**: verbatim RFC citations, permissive `PolicyConfig` modes, clean-room JSON (no internal `icaldav` class names), narrow per-rule invariant scope (no mixed `production_grade`/`prototype` sharing or unrelated property bundles), and multi-branch positive + realistic failure negative examples.
-- **Phase 3 (Input matrix & wire fidelity)**: every `operation["kind"]` in `I-*.json` is exercised live (not only in offline JSON examples), full relevant HTTP method, resource kind, auth/ACL role, and iCalendar payload matrix from [rubric.md](./references/rubric.md), zero-fixup bridge rules (`tests/spec/AGENTS.md`), passing controls, and `--runxfail` failure reasons.
+- **Phase 2 (Semantic fidelity & scope)**: verbatim RFC citations, permissive `PolicyConfig` modes, clean-room JSON (no internal `icaldav` class names), narrow per-rule invariant scope (no mixed `production_grade`/`prototype` sharing or unrelated property bundles), multi-branch positive + realistic failure negative examples, XML grammar/§17 extensibility rules where XML applies, and zero uncovered/masked checks on new or promoted `production_grade` predicate modules.
+- **Phase 3 (Input matrix & wire fidelity)**: every `operation["kind"]` in `I-*.json` is exercised live (not only in offline JSON examples), cross-cutting grammar & HTTP matrices from [rubric.md](./references/rubric.md) (XML §14/§17, `Method × ResourceKind × Depth`, ACL-before-existence/§8.1, `Cache-Control`/validators), zero-fixup bridge rules (`tests/spec/AGENTS.md`), passing controls, and `--runxfail` failure reasons.
 
 Fix all blocking findings and re-run `./script/check-rfc-coverage --details`, `./script/check-predicate-quality --module <module> --details` (for touched predicate modules), and the verification checks from `project_development` before committing.
 
-## 6. Keep PRs Small and Safe From Stacked Auto-Close
+## 6. Treat External Compliance Oracles as Blindspot Diagnostics
+- When `litmus`, `CalDAVTester`, or `caldav-server-tester` uncovers a failure, treat it as evidence of a gap in our clean-room specs rather than patching production symptoms directly: reproduce and encode the missing invariant, predicate branch, or cross-cutting matrix case in `tests/spec/` first, then fix the server against the spec gate.
+
+## 7. Keep PRs Small and Safe From Stacked Auto-Close
 - Split large spec groups into narrow, standalone PRs against `main`.
 - If PRs are stacked, always retarget child PRs (`gh pr edit <child> --base main`) **before** merging/deleting the parent branch so GitHub does not auto-close the child PR.
