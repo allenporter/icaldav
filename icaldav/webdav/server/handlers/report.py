@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable, Sequence
 from contextlib import nullcontext
+from typing import TypeVar
 
 from aiohttp import web
 
@@ -34,7 +36,11 @@ from icaldav.webdav.engine.property_specs import (
     evaluate_resource_properties,
     required_privileges_for_props,
 )
-from icaldav.webdav.engine.propfind import build_resource_target, load_target_by_href
+from icaldav.webdav.engine.propfind import (
+    PropfindDeps,
+    build_resource_target,
+    load_target_by_href,
+)
 from icaldav.webdav.protocol import DAV, DavError, DavPrivilege, Depth, SyncLevel
 from icaldav.webdav.server.access import (
     canonical_target_href,
@@ -88,6 +94,7 @@ from icaldav.webdav.xml.sync import parse_sync_collection_request
 _DEPTH_ZERO_ONLY: frozenset[Depth] = frozenset({Depth.ZERO})
 _READ_PRIV = PropertyTag(DAV, DavPrivilege.READ)
 _READ_ACL_PRIV = PropertyTag(DAV, DavPrivilege.READ_ACL)
+_ParsedT = TypeVar("_ParsedT")
 
 
 class ReportHandler:
@@ -309,112 +316,37 @@ class ReportHandler:
             return web.Response(status=404, text=str(err))
         return self._multistatus(result)
 
-    async def _handle_acl_principal_prop_set(
-        self, request: web.Request, body_bytes: bytes
-    ) -> web.Response:
+    async def _prepare_principal_report(
+        self,
+        request: web.Request,
+        body_bytes: bytes,
+        parser: Callable[[bytes], _ParsedT],
+        *,
+        required_privs: Sequence[PropertyTag] = (_READ_PRIV,),
+    ) -> tuple[str, _ParsedT, PropfindDeps]:
+        """Parse body, enforce privileges/Depth:0/If, and return `(target_href, parsed, deps)`."""
         target_href = canonical_target_href(request)
-        required_privs = [(target_href, _READ_PRIV), (target_href, _READ_ACL_PRIV)]
+        priv_checks = [(target_href, priv) for priv in required_privs]
         try:
-            props = parse_acl_principal_prop_set(body_bytes)
+            parsed = parser(body_bytes)
         except ValueError as err:
-            await check_privileges(request, self.ctx, required_privs)
-            return web.Response(status=400, text=str(err))
-        await check_privileges(request, self.ctx, required_privs)
+            await check_privileges(request, self.ctx, priv_checks)
+            raise DavHttpError(400, str(err)) from err
+        await check_privileges(request, self.ctx, priv_checks)
         self._require_principal_store()
         parse_depth_header(request, default=Depth.ZERO, allowed=_DEPTH_ZERO_ONLY)
         await evaluate_if_header(
             request, self.ctx, target_href, authorized_paths=(target_href,)
         )
         owner_href = await resolve_owner_href(self.ctx)
-        deps = build_propfind_deps(self.ctx, owner_href)
-        query = AclPrincipalPropSetQuery(
-            href=target_href, props=props, user_id=current_user(request)
-        )
-        try:
-            result = await evaluate_acl_principal_prop_set(
-                deps,
-                query,
-                origin=request_origin(request),
-                base_path=self.ctx.base_path,
-                config=self.ctx.extensions.principal_report_config,
-            )
-        except ExpandLimitError:
-            return dav_error_response(
-                DAV, DavError.NUMBER_OF_MATCHES_WITHIN_LIMITS, status=507
-            )
-        except FileNotFoundError as err:
-            return web.Response(status=404, text=str(err))
-        return self._multistatus(result)
+        return target_href, parsed, build_propfind_deps(self.ctx, owner_href)
 
-    async def _handle_principal_match(
-        self, request: web.Request, body_bytes: bytes
+    async def _run_principal_report(
+        self, coro: Awaitable[WebDavMultiStatus]
     ) -> web.Response:
-        target_href = canonical_target_href(request)
+        """Await a principal REPORT evaluator and map domain errors to WebDAV HTTP responses."""
         try:
-            spec = parse_principal_match(body_bytes)
-        except ValueError as err:
-            await check_privileges(request, self.ctx, [(target_href, _READ_PRIV)])
-            return web.Response(status=400, text=str(err))
-        await check_privileges(request, self.ctx, [(target_href, _READ_PRIV)])
-        self._require_principal_store()
-        parse_depth_header(request, default=Depth.ZERO, allowed=_DEPTH_ZERO_ONLY)
-        await evaluate_if_header(
-            request, self.ctx, target_href, authorized_paths=(target_href,)
-        )
-        owner_href = await resolve_owner_href(self.ctx)
-        deps = build_propfind_deps(self.ctx, owner_href)
-        query = PrincipalMatchQuery(
-            href=target_href,
-            self_match=spec.self_match,
-            principal_property=spec.principal_property,
-            props=spec.props,
-            user_id=current_user(request),
-        )
-        try:
-            result = await evaluate_principal_match(
-                deps,
-                query,
-                origin=request_origin(request),
-                base_path=self.ctx.base_path,
-                config=self.ctx.extensions.principal_report_config,
-            )
-        except UnsupportedReportError:
-            return dav_error_response(DAV, DavError.SUPPORTED_REPORT)
-        except FileNotFoundError as err:
-            return web.Response(status=404, text=str(err))
-        return self._multistatus(result)
-
-    async def _handle_principal_property_search(
-        self, request: web.Request, body_bytes: bytes
-    ) -> web.Response:
-        target_href = canonical_target_href(request)
-        try:
-            parsed = parse_principal_property_search(body_bytes)
-        except ValueError as err:
-            await check_privileges(request, self.ctx, [(target_href, _READ_PRIV)])
-            return web.Response(status=400, text=str(err))
-        await check_privileges(request, self.ctx, [(target_href, _READ_PRIV)])
-        self._require_principal_store()
-        parse_depth_header(request, default=Depth.ZERO, allowed=_DEPTH_ZERO_ONLY)
-        await evaluate_if_header(
-            request, self.ctx, target_href, authorized_paths=(target_href,)
-        )
-        owner_href = await resolve_owner_href(self.ctx)
-        deps = build_propfind_deps(self.ctx, owner_href)
-        query = PrincipalSearchQuery(
-            criteria=parsed.criteria,
-            props=parsed.props,
-            user_id=current_user(request),
-            href=target_href,
-            apply_to_principal_collection_set=parsed.apply_to_principal_collection_set,
-        )
-        try:
-            result = await evaluate_principal_search(
-                deps,
-                query,
-                origin=request_origin(request),
-                config=self.ctx.extensions.principal_report_config,
-            )
+            result = await coro
         except PrincipalCollectionPrivilegeError as err:
             return xml_response(
                 build_need_privileges_xml(
@@ -432,23 +364,79 @@ class ReportHandler:
             return web.Response(status=404, text=str(err))
         return self._multistatus(result)
 
+    async def _handle_acl_principal_prop_set(
+        self, request: web.Request, body_bytes: bytes
+    ) -> web.Response:
+        target_href, props, deps = await self._prepare_principal_report(
+            request,
+            body_bytes,
+            parse_acl_principal_prop_set,
+            required_privs=(_READ_PRIV, _READ_ACL_PRIV),
+        )
+        query = AclPrincipalPropSetQuery(
+            href=target_href, props=props, user_id=current_user(request)
+        )
+        return await self._run_principal_report(
+            evaluate_acl_principal_prop_set(
+                deps,
+                query,
+                origin=request_origin(request),
+                base_path=self.ctx.base_path,
+                config=self.ctx.extensions.principal_report_config,
+            )
+        )
+
+    async def _handle_principal_match(
+        self, request: web.Request, body_bytes: bytes
+    ) -> web.Response:
+        target_href, spec, deps = await self._prepare_principal_report(
+            request, body_bytes, parse_principal_match
+        )
+        query = PrincipalMatchQuery(
+            href=target_href,
+            self_match=spec.self_match,
+            principal_property=spec.principal_property,
+            props=spec.props,
+            user_id=current_user(request),
+        )
+        return await self._run_principal_report(
+            evaluate_principal_match(
+                deps,
+                query,
+                origin=request_origin(request),
+                base_path=self.ctx.base_path,
+                config=self.ctx.extensions.principal_report_config,
+            )
+        )
+
+    async def _handle_principal_property_search(
+        self, request: web.Request, body_bytes: bytes
+    ) -> web.Response:
+        target_href, parsed, deps = await self._prepare_principal_report(
+            request, body_bytes, parse_principal_property_search
+        )
+        query = PrincipalSearchQuery(
+            criteria=parsed.criteria,
+            props=parsed.props,
+            user_id=current_user(request),
+            href=target_href,
+            apply_to_principal_collection_set=parsed.apply_to_principal_collection_set,
+        )
+        return await self._run_principal_report(
+            evaluate_principal_search(
+                deps,
+                query,
+                origin=request_origin(request),
+                config=self.ctx.extensions.principal_report_config,
+            )
+        )
+
     async def _handle_principal_search_property_set(
         self, request: web.Request, body_bytes: bytes
     ) -> web.Response:
-        target_href = canonical_target_href(request)
-        try:
-            parse_principal_search_property_set(body_bytes)
-        except ValueError as err:
-            await check_privileges(request, self.ctx, [(target_href, _READ_PRIV)])
-            return web.Response(status=400, text=str(err))
-        await check_privileges(request, self.ctx, [(target_href, _READ_PRIV)])
-        self._require_principal_store()
-        parse_depth_header(request, default=Depth.ZERO, allowed=_DEPTH_ZERO_ONLY)
-        await evaluate_if_header(
-            request, self.ctx, target_href, authorized_paths=(target_href,)
+        target_href, _, deps = await self._prepare_principal_report(
+            request, body_bytes, parse_principal_search_property_set
         )
-        owner_href = await resolve_owner_href(self.ctx)
-        deps = build_propfind_deps(self.ctx, owner_href)
         target = await load_target_by_href(
             deps, target_href, caller=None, caller_groups=frozenset()
         )

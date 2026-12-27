@@ -27,6 +27,18 @@ ROOT_OR_PRINCIPAL_ALLOW_METHODS: frozenset[HttpMethod] = frozenset(
         HttpMethod.UNLOCK,
     }
 )
+_EXCLUDED_ON_COLLECTION: frozenset[HttpMethod] = frozenset(
+    {
+        HttpMethod.GET,
+        HttpMethod.HEAD,
+        HttpMethod.PUT,
+        HttpMethod.MKCOL,
+        HttpMethod.MKCALENDAR,
+    }
+)
+_EXCLUDED_ON_RESOURCE: frozenset[HttpMethod] = frozenset(
+    {HttpMethod.MKCOL, HttpMethod.MKCALENDAR}
+)
 
 
 def build_root_or_principal_allow_header(ctx: WebDavContext) -> str:
@@ -35,6 +47,24 @@ def build_root_or_principal_allow_header(ctx: WebDavContext) -> str:
         m
         for m in build_allow_methods(ctx).split(", ")
         if m in ROOT_OR_PRINCIPAL_ALLOW_METHODS
+    )
+
+
+def build_collection_allow_header(ctx: WebDavContext) -> str:
+    """Build the `Allow` header subset supported on existing collections."""
+    return ", ".join(
+        m
+        for m in build_allow_methods(ctx).split(", ")
+        if m not in _EXCLUDED_ON_COLLECTION
+    )
+
+
+def build_resource_allow_header(ctx: WebDavContext) -> str:
+    """Build the `Allow` header subset supported on existing leaf resources."""
+    return ", ".join(
+        m
+        for m in build_allow_methods(ctx).split(", ")
+        if m not in _EXCLUDED_ON_RESOURCE
     )
 
 

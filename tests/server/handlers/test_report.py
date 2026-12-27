@@ -16,6 +16,7 @@ from icaldav.store.memory import MemoryStore
 from icaldav.store.principal import InMemoryPrincipalStore, PrincipalInfo
 from icaldav.store.types import CollectionKind
 from icaldav.webdav.server.access import USER_REQUEST_KEY
+from icaldav.webdav.server.http import DavHttpError
 from icaldav.webdav.xml.namespaces import DAV, qname
 from icaldav.xml.namespaces import CALDAV
 from icaldav.xml.report import DEFAULT_MAX_MULTIGET_HREFS, build_calendar_multiget_xml
@@ -329,13 +330,12 @@ async def test_report_malformed_principal_search_and_multiget_return_400() -> No
     req = make_mocked_request("REPORT", "/work/")
     req[USER_REQUEST_KEY] = "user"
 
-    resp_pps = (
+    with pytest.raises(DavHttpError) as exc_info:
         await router.webdav_router.report_handler._handle_principal_property_search(
             req,
             b"<D:principal-property-search xmlns:D='DAV:'><broken",
         )
-    )
-    assert resp_pps.status == 400
+    assert exc_info.value.status == 400
 
     resp_mg = await handle_calendar_multiget(
         router.ctx,
