@@ -33,8 +33,10 @@ from icaldav.webdav.server.access import (
     check_resource_write_or_bind,
     collection_href,
     current_user,
+    filter_hrefs_by_privileges,
 )
 from icaldav.webdav.server.context import WebDavContext
+from icaldav.webdav.server.copymove_ops import collect_descendant_hrefs
 from icaldav.webdav.server.http import (
     REQUEST_TARGET_KEY,
     DavHttpError,
@@ -65,6 +67,10 @@ from icaldav.webdav.store.types import (
     PropertyTag,
     ResourceMeta,
     ResourcePath,
+)
+from icaldav.webdav.xml.error import (
+    MultiStatusErrorEntry,
+    build_error_multistatus_xml,
 )
 from icaldav.webdav.xml.lock import build_lock_prop_response_xml, parse_lock_request
 from icaldav.webdav.xml.propfind import build_propfind_response_xml
@@ -273,6 +279,51 @@ class LockHandler:
             return
         await check_privileges(request, self.ctx, [(target.href, _WRITE_CONTENT_PRIV)])
 
+    async def _collect_descendant_lock_acl_errors(
+        self,
+        request: web.Request,
+        target: _LockTarget,
+        depth: Depth,
+    ) -> list[MultiStatusErrorEntry]:
+        """Return 207 error entries for `Depth: infinity` descendants lacking `DAV:write-content`."""
+        if (
+            self.ctx.acl_store is None
+            or depth != Depth.INFINITY
+            or target.kind not in ("collection", "root")
+        ):
+            return []
+        member_hrefs = await collect_descendant_hrefs(
+            self.ctx, CollectionPath(path=target.norm_path)
+        )
+        if target.kind == "root" and self.ctx.principal_store is not None:
+            # lock_covers_path("/") matches /principals/* even though principals live outside ctx.store.
+            principal_hrefs = [
+                "/principals/",
+                *(
+                    p.principal_path
+                    for p in await self.ctx.principal_store.list_principals()
+                ),
+            ]
+            member_hrefs = sorted({*member_hrefs, *principal_hrefs})
+        if not member_hrefs:
+            return []
+        allowed = await filter_hrefs_by_privileges(
+            request, self.ctx, member_hrefs, (_WRITE_CONTENT_PRIV,)
+        )
+        denied = [href for href in member_hrefs if href not in allowed]
+        if not denied:
+            return []
+        errors = [
+            MultiStatusErrorEntry(
+                href=href,
+                status_code=403,
+                need_privileges=((href, _WRITE_CONTENT_PRIV),),
+            )
+            for href in denied
+        ]
+        errors.append(MultiStatusErrorEntry(href=target.href, status_code=424))
+        return errors
+
     async def _handle_refresh(
         self, request: web.Request, lock_store: LockStore, target: _LockTarget
     ) -> web.Response:
@@ -403,6 +454,18 @@ class LockHandler:
             depth = parse_depth_header(
                 request, default=Depth.INFINITY, allowed=_LOCK_DEPTHS
             )
+            if exists:
+                # RFC 4918 §8.1/§9.10.3: report descendant 403s before body/If/lock errors.
+                acl_errors = await self._collect_descendant_lock_acl_errors(
+                    request, target, depth
+                )
+                if acl_errors:
+                    return xml_response(
+                        build_error_multistatus_xml(
+                            acl_errors, base_path=self.ctx.base_path
+                        ),
+                        status=207,
+                    )
             try:
                 lock_req = parse_lock_request(body_bytes)
             except ValueError as err:

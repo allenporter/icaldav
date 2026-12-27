@@ -67,14 +67,12 @@ def collection_copymove_scopes(
     return (src_h, dst_href, dst_p_h), (dst_coll.canonical, dst_parent.canonical)
 
 
-async def append_copy_read_errors(
+async def collect_descendant_hrefs(
     ctx: WebDavContext,
-    request: web.Request,
-    src_coll: CollectionPath,
-    desc_errors: list[MultiStatusErrorEntry],
-) -> None:
-    """Append 403 entries for unreadable descendants during Depth: infinity COPY."""
-    stack = [src_coll]
+    root_coll: CollectionPath,
+) -> list[str]:
+    """Return sorted canonical hrefs for all stored descendants beneath `root_coll`."""
+    stack = [root_coll]
     member_hrefs: list[str] = []
     while stack:
         current = stack.pop()
@@ -85,6 +83,17 @@ async def append_copy_read_errors(
             else:
                 member_hrefs.append(child.path.canonical)
     member_hrefs.sort()
+    return member_hrefs
+
+
+async def append_copy_read_errors(
+    ctx: WebDavContext,
+    request: web.Request,
+    src_coll: CollectionPath,
+    desc_errors: list[MultiStatusErrorEntry],
+) -> None:
+    """Append 403 entries for unreadable descendants during Depth: infinity COPY."""
+    member_hrefs = await collect_descendant_hrefs(ctx, src_coll)
     readable = await filter_hrefs_by_privileges(
         request, ctx, member_hrefs, (_READ_PRIV,)
     )

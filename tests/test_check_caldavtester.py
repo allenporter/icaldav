@@ -568,7 +568,7 @@ def test_parse_jsondump_results_rejects_invalid_output(raw_stdout: str) -> None:
     ("suite", "delta", "expected_msg"),
     [
         ("CalDAV/options.xml", {"ok": -1, "failed": 1}, "ok dropped 4 -> 3"),
-        ("CalDAV/propfind.xml", {"ignored": -1, "failed": 1}, "failed rose 12 -> 13"),
+        ("CalDAV/propfind.xml", {"ignored": -1, "failed": 1}, "failed rose 8 -> 9"),
         ("CalDAV/delete.xml", {"error": 1}, "error rose 0 -> 1"),
     ],
 )

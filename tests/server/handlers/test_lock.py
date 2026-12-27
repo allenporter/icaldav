@@ -1184,3 +1184,191 @@ async def test_lock_and_unlock_hold_write_transaction() -> None:
         ("get_lock", True),
         ("delete_lock", True),
     ]
+
+
+_BOB_ONLY_ACL = (
+    b'<?xml version="1.0" encoding="utf-8"?>'
+    b'<D:acl xmlns:D="DAV:">'
+    b"<D:ace><D:principal><D:href>/principals/bob/</D:href></D:principal>"
+    b"<D:grant><D:privilege><D:all/></D:privilege></D:grant></D:ace>"
+    b"</D:acl>"
+)
+
+
+async def test_lock_depth_infinity_descendant_acl_denied_returns_207() -> None:
+    """LOCK Depth: infinity returns 207 (403 need-privileges + 424) before 400/423 (RFC 4918 §8.1, §9.10.3)."""
+    p_store = InMemoryPrincipalStore(principals=[_ALICE, _BOB])
+    app = create_app(
+        MemoryStore(),
+        principal_store=p_store,
+        auth=ANON_AUTH,
+        owner_href=_ALICE.principal_path,
+    )
+    app.middlewares.append(_user_mw)
+    try:
+        async with TestClient(TestServer(app)) as client:
+            alice_hdr = {"X-User": "alice"}
+            bob_hdr = {"X-User": "bob"}
+            assert (
+                await client.request("MKCALENDAR", "/cal/", headers=alice_hdr)
+            ).status == 201
+            assert (
+                await client.put(
+                    "/cal/locked.ics", headers={**alice_hdr, **_ICS_HEADERS}, data=_ICS
+                )
+            ).status == 201
+            assert (
+                await client.put(
+                    "/cal/denied.ics",
+                    headers={**alice_hdr, **_ICS_HEADERS},
+                    data=_ics_with_uid("denied-1"),
+                )
+            ).status == 201
+            assert (
+                await client.request(
+                    "ACL",
+                    "/cal/locked.ics",
+                    headers=alice_hdr,
+                    data=_grant_bob_acl("write-content"),
+                )
+            ).status == 200
+            assert (
+                await client.request(
+                    "LOCK",
+                    "/cal/locked.ics",
+                    headers={**bob_hdr, "Depth": "0"},
+                    data=_EXCLUSIVE_LOCK,
+                )
+            ).status == 200
+            assert (
+                await client.request(
+                    "ACL", "/cal/denied.ics", headers=alice_hdr, data=_BOB_ONLY_ACL
+                )
+            ).status == 200
+
+            # Malformed XML body must still return 207/403 (not 400 or 423) per RFC 4918 §8.1.
+            resp = await client.request(
+                "LOCK",
+                "/cal/",
+                headers={
+                    **alice_hdr,
+                    "Depth": "infinity",
+                    "Content-Type": "application/xml",
+                },
+                data=b"<broken",
+            )
+            assert resp.status == 207
+            assert resp.headers["Cache-Control"] == "no-cache"
+            entries = {
+                el.findtext(qname(DAV, "href")): el
+                for el in ET.fromstring(await resp.read()).findall(
+                    qname(DAV, "response")
+                )
+            }
+            assert set(entries) == {"/cal/denied.ics", "/cal/"}
+            denied_el = entries["/cal/denied.ics"]
+            assert denied_el.findtext(qname(DAV, "status")) == "HTTP/1.1 403 Forbidden"
+            assert (
+                denied_el.findtext(
+                    f".//{qname(DAV, 'need-privileges')}/{qname(DAV, 'resource')}/{qname(DAV, 'href')}"
+                )
+                == "/cal/denied.ics"
+            )
+            assert (
+                denied_el.find(
+                    f".//{qname(DAV, 'need-privileges')}/{qname(DAV, 'resource')}/{qname(DAV, 'privilege')}/{qname(DAV, 'write-content')}"
+                )
+                is not None
+            )
+            assert (
+                entries["/cal/"].findtext(qname(DAV, "status"))
+                == "HTTP/1.1 424 Failed Dependency"
+            )
+
+            pf = await client.request(
+                "PROPFIND",
+                "/cal/",
+                headers={**alice_hdr, "Depth": "0"},
+                data=_LOCK_PROPFIND,
+            )
+            assert pf.status == 207
+            assert (
+                ET.fromstring(await pf.read()).findall(f".//{qname(DAV, 'activelock')}")
+                == []
+            )
+            assert (
+                await client.request(
+                    "LOCK",
+                    "/cal/",
+                    headers={**alice_hdr, "Depth": "0"},
+                    data=_EXCLUSIVE_LOCK,
+                )
+            ).status == 200
+    finally:
+        await p_store.close()
+
+
+async def test_lock_root_depth_infinity_principal_acl_denied_returns_207() -> None:
+    """LOCK / Depth: infinity enforces DAV:write-content on /principals/* too."""
+    p_store = InMemoryPrincipalStore(principals=[_ALICE, _BOB])
+    app = create_app(
+        MemoryStore(),
+        principal_store=p_store,
+        auth=ANON_AUTH,
+        owner_href=_ALICE.principal_path,
+    )
+    app.middlewares.append(_user_mw)
+    try:
+        async with TestClient(TestServer(app)) as client:
+            alice_hdr = {"X-User": "alice"}
+            assert (
+                await client.request(
+                    "ACL", "/principals/bob/", headers=alice_hdr, data=_BOB_ONLY_ACL
+                )
+            ).status == 200
+            resp = await client.request(
+                "LOCK",
+                "/",
+                headers={**alice_hdr, "Depth": "infinity"},
+                data=_EXCLUSIVE_LOCK,
+            )
+            assert resp.status == 207
+            assert resp.headers["Cache-Control"] == "no-cache"
+            entries = {
+                el.findtext(qname(DAV, "href")): el
+                for el in ET.fromstring(await resp.read()).findall(
+                    qname(DAV, "response")
+                )
+            }
+            assert set(entries) == {"/principals/bob/", "/"}
+            denied_el = entries["/principals/bob/"]
+            assert denied_el.findtext(qname(DAV, "status")) == "HTTP/1.1 403 Forbidden"
+            assert (
+                denied_el.findtext(
+                    f".//{qname(DAV, 'need-privileges')}/{qname(DAV, 'resource')}/{qname(DAV, 'href')}"
+                )
+                == "/principals/bob/"
+            )
+            assert (
+                denied_el.find(
+                    f".//{qname(DAV, 'need-privileges')}/{qname(DAV, 'resource')}/{qname(DAV, 'privilege')}/{qname(DAV, 'write-content')}"
+                )
+                is not None
+            )
+            assert (
+                entries["/"].findtext(qname(DAV, "status"))
+                == "HTTP/1.1 424 Failed Dependency"
+            )
+            pf = await client.request(
+                "PROPFIND",
+                "/",
+                headers={**alice_hdr, "Depth": "0"},
+                data=_LOCK_PROPFIND,
+            )
+            assert pf.status == 207
+            assert (
+                ET.fromstring(await pf.read()).findall(f".//{qname(DAV, 'activelock')}")
+                == []
+            )
+    finally:
+        await p_store.close()

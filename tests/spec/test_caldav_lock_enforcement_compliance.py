@@ -1601,3 +1601,107 @@ async def test_i_lock_004_mkcol_and_mkcalendar_under_locked_root(
         )
         == []
     )
+
+
+_BOB_ONLY_ACL = (
+    b'<?xml version="1.0" encoding="utf-8"?>'
+    b'<D:acl xmlns:D="DAV:">'
+    b"<D:ace><D:principal><D:href>/principals/bob/</D:href></D:principal>"
+    b"<D:grant><D:privilege><D:all/></D:privilege></D:grant></D:ace>"
+    b"</D:acl>"
+)
+
+
+@pytest.mark.spec_invariant("I-LOCK-004")
+async def test_i_lock_004_collection_lock_depth_infinity_descendant_acl_403(
+    multi_user_bridge: CalDavWireBridge,
+    spec_policy: PolicyConfig,
+) -> None:
+    """I-LOCK-004: LOCK Depth: infinity fails atomically with 207 (403 need-privileges + 424) on denied descendant."""
+    assert (
+        await multi_user_bridge.request(
+            "MKCALENDAR", "/cal/", headers=user_headers("alice")
+        )
+    ).status == 201
+    assert (
+        await multi_user_bridge.request(
+            "PUT",
+            "/cal/denied.ics",
+            headers={**ICS_HEADERS, **user_headers("alice")},
+            body=make_ics("lock-acl-desc-1", "Denied"),
+        )
+    ).status == 201
+    assert (
+        await multi_user_bridge.request(
+            "ACL",
+            "/cal/denied.ics",
+            headers=user_headers("alice", xml=True),
+            body=_BOB_ONLY_ACL,
+        )
+    ).status in (200, 204)
+
+    resp = await multi_user_bridge.request(
+        "LOCK",
+        "/cal/",
+        headers={**user_headers("alice", xml=True), "Depth": "infinity"},
+        body=_lock_body("exclusive"),
+    )
+    assert resp.status == 207
+    assert resp.header("Cache-Control") == "no-cache"
+    ms = parse_multistatus_verbatim(resp.body)
+    by_href = {e.href: e for e in ms.entries if e.href is not None}
+    assert by_href["/cal/denied.ics"].errors
+    err_root = ET.fromstring(by_href["/cal/denied.ics"].errors[0])
+    assert err_root.tag == "{DAV:}error"
+    assert (
+        err_root.findtext("{DAV:}need-privileges/{DAV:}resource/{DAV:}href")
+        == "/cal/denied.ics"
+    )
+    assert (
+        err_root.find(
+            "{DAV:}need-privileges/{DAV:}resource/{DAV:}privilege/{DAV:}write-content"
+        )
+        is not None
+    )
+    ms_statuses = {
+        href: require_http_status_code(entry.statuses[0])
+        for href, entry in by_href.items()
+        if entry.statuses
+    }
+    pf_resp = await multi_user_bridge.request(
+        "PROPFIND",
+        "/cal/",
+        headers={**user_headers("alice", xml=True), "Depth": "0"},
+        body=_LOCKDISCOVERY_PROPFIND,
+    )
+    assert pf_resp.status == 207
+    _, xml_by_tag = extract_props_and_statuses(pf_resp.body)
+    col_tokens = [
+        el.text
+        for el in ET.fromstring(xml_by_tag["{DAV:}lockdiscovery"]).findall(
+            ".//{DAV:}locktoken/{DAV:}href"
+        )
+        if el.text
+    ]
+    assert (
+        evaluate_raw(
+            "lock_collection_depth_and_copymove_lifecycle",
+            policy=spec_policy,
+            operation={
+                "kind": "collection_lock_conflict",
+                "request_uri": "/cal/",
+                "conflicting_descendant": "/cal/denied.ics",
+            },
+            response={"status": resp.status, "multistatus_entries": ms_statuses},
+            after={"collection_locked": bool(col_tokens)},
+        )
+        == []
+    )
+    # Depth: 0 only locks /cal/ itself and still succeeds for alice.
+    d0_resp = await multi_user_bridge.request(
+        "LOCK",
+        "/cal/",
+        headers={**user_headers("alice", xml=True), "Depth": "0"},
+        body=_lock_body("exclusive"),
+    )
+    assert d0_resp.status == 200

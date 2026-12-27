@@ -26,7 +26,7 @@ sections:
         summary: "Must preserve dead-property XML Infosets and enforce valid <DAV:prop> element structure."
         status: "partially_implemented"
         maturity: "prototype"
-        details: "Dead-property XML Infoset preservation (namespaces, xml:lang, element children, mixed content) is implemented and request <DAV:prop> parsers (PROPFIND, PROPPATCH, MKCALENDAR, REPORT) reject non-whitespace character data directly inside <DAV:prop> (§14.18) with 400 Bad Request; remaining gaps: dedicated §14.18 invariant, strict XML 1.0 S whitespace check (assert_element_only uses str.strip(), which accepts non-XML Unicode whitespace like U+00A0), and litmus/caldavtester parity."
+        details: "Dead-property XML Infoset preservation (namespaces, xml:lang, element children, mixed content) is implemented and request <DAV:prop> parsers (PROPFIND, PROPPATCH, MKCALENDAR, REPORT) reject non-whitespace character data directly inside <DAV:prop> (§14.18) with 400 Bad Request using strict XML 1.0 S whitespace (assert_element_only uses XML_WHITESPACE); remaining gap: dedicated §14.18 invariant (litmus props passes 33/33)."
 
   - id: "8.2"
     covers: ["17", "19"]
@@ -36,7 +36,7 @@ sections:
         summary: "Must process UTF-8 namespace-aware XML, reject DTDs, and ignore unknown extension elements per §17."
         status: "partially_implemented"
         maturity: "prototype"
-        details: "UTF-8/UTF-16/xml:lang handling, DTD/XXE rejection, and ignoring unknown foreign-namespace direct extension children in <DAV:lockinfo>, <DAV:propfind>, <DAV:acl>, and principal REPORTs are implemented (unexpected DAV:-namespace elements remain rejected per §17 namespace reservation); remaining gaps: foreign-namespace extension children inside <DAV:lockscope>/<DAV:locktype>/EMPTY lock children, unknown DAV: children and stray text in <DAV:propertyupdate>/<DAV:set>/<DAV:remove>, §17 audit of lock response/sync/report parsers, dedicated §17 invariant, and litmus/caldavtester parity."
+        details: "UTF-8/UTF-16/xml:lang handling, DTD/XXE rejection, and ignoring unknown foreign-namespace extension children in <DAV:lockinfo> (including nested <DAV:lockscope>/<DAV:locktype>/EMPTY children), <DAV:propfind>, <DAV:propertyupdate>/<DAV:set>/<DAV:remove>, <DAV:acl>, and principal REPORTs are implemented (unexpected DAV:-namespace elements remain rejected per §17 namespace reservation); remaining gaps: §17 audit of lock response/sync/report parsers and dedicated RFC 4918 §17 invariant link (litmus props passes 33/33)."
 
   - id: "13"
     covers: ["14.7", "14.22", "14.24"]
@@ -45,10 +45,10 @@ sections:
       - id: "REQ-4918-13-1"
         summary: "Must emit valid 207 Multi-Status responses with unique <DAV:href> entries per <DAV:response> and grouped <DAV:propstat> elements."
         status: "implemented"
-        maturity: "prototype"
+        maturity: "production_grade"
         invariants: ["I-MULTISTATUS-001"]
         diff_pbt_not_applicable: "Static Multi-Status envelope shape and href uniqueness; deterministic compliance matrix suffices."
-        details: "Multi-Status formatting emits canonical <DAV:response>, percent-encoded <DAV:href>, and grouped <DAV:propstat> blocks (200/403/404); collection calendar-multiget (fetch_multiget_resources) deduplicates canonicalized request <DAV:href> values preserving first-seen order (including same-origin absolute, percent-encoded, missing, and out-of-scope duplicates) while leaf calendar-multiget keeps duplicate-href rejection per RFC 4791 §7.9 / I-QUERY-014; litmus/caldavtester parity remains pending."
+        details: "Multi-Status formatting emits canonical <DAV:response>, percent-encoded <DAV:href>, and grouped <DAV:propstat> blocks (200/403/404); collection calendar-multiget (fetch_multiget_resources) deduplicates canonicalized request <DAV:href> values preserving first-seen order (including same-origin absolute, percent-encoded, missing, and out-of-scope duplicates) while leaf calendar-multiget keeps duplicate-href rejection per RFC 4791 §7.9 / I-QUERY-014. Verified by I-MULTISTATUS-001 (multistatus.py 100% predicate kill rate) and litmus 106/106."
 
   - id: "14.3"
     covers: ["14.5", "14.17", "16"]
@@ -77,20 +77,30 @@ sections:
       - id: "REQ-4918-8.1-1"
         summary: "Must enforce auth/ACL precedence before existence checks, reject unexpected bodies with 415, and emit compliant WebDAV HTTP status codes (including 412)."
         status: "implemented"
-        maturity: "prototype"
+        maturity: "production_grade"
         invariants: ["I-HTTP-001", "I-HTTP-002"]
-        details: "Auth/ACL checks (401/403 <DAV:need-privileges>) run before existence (404), conflict (409), precondition (412), unsupported-body/encoding (415), payload-size (413), malformed request/header (400), method-not-allowed (405 on '/' and '/principals/*' for WebDAV methods with defined privileges; POST/PATCH return 405 without leaking existence, and /.well-known/caldav remains public discovery), and lock (423) errors (including cached 413/415 deferral across anonymous PROPFIND in auth middleware), while preserving RFC 4791 §7.10 404 opacity on free-busy-query; DELETE, COPY, MOVE, and UNLOCK reject unexpected non-empty bodies (fixed-length or chunked) and non-identity Content-Encoding with 415 without mutating state or holding write_lock across body probing (verified by I-HTTP-001 and I-HTTP-002). Remains prototype pending litmus/caldavtester parity."
+        diff_pbt_not_applicable: "Cross-method auth/ACL precedence and unexpected-body 415 matrix; deterministic compliance matrix suffices."
+        details: "Auth/ACL checks (401/403 <DAV:need-privileges>) run before existence (404), conflict (409), precondition (412), unsupported-body/encoding (415), payload-size (413), malformed request/header (400, including LOCK Depth: infinity descendant ACL checks before parse_lock_request), method-not-allowed (405 on '/' and '/principals/*' for WebDAV methods with defined privileges; POST/PATCH return 405 without leaking existence, and /.well-known/caldav remains public discovery), and lock (423) errors (including cached 413/415 deferral across anonymous PROPFIND in auth middleware), while preserving RFC 4791 §7.10 404 opacity on free-busy-query; DELETE, COPY, MOVE, and UNLOCK reject unexpected non-empty bodies (fixed-length or chunked) and non-identity Content-Encoding with 415 without mutating state or holding write_lock across body probing. Verified by I-HTTP-001, I-HTTP-002 (http.py 100% predicate kill rate), and litmus 106/106 (http 4/4)."
 
   - id: "8.5"
-    covers: ["8.8"]
-    title: "WebDAV Headers & Cache Validators (§8.5, §8.8)"
+    title: "Authorization Before Conditional Headers (§8.5)"
     requirements:
       - id: "REQ-4918-8.5-1"
-        summary: "Must apply authorization before conditional headers (§8.5) and update cache validators on namespace operations (§8.8)."
+        summary: "Must apply authorization checks before checking any HTTP conditional header (§8.5)."
+        status: "implemented"
+        maturity: "production_grade"
+        invariants: ["I-HTTP-001"]
+        diff_pbt_not_applicable: "Cross-method auth-before-conditional precedence matrix; deterministic compliance matrix suffices."
+        details: "Authorization checks run before HTTP conditional headers (If-Match, If-None-Match, If) across all WebDAV/CalDAV methods. Verified by I-HTTP-001 (http.py 100% predicate kill rate) and litmus 106/106 (http 4/4)."
+
+  - id: "8.8"
+    title: "Impact of Namespace Operations on Cache Validators (§8.8)"
+    requirements:
+      - id: "REQ-4918-8.8-1"
+        summary: "Must update ETag/Last-Modified cache validators on namespace operations (§8.8)."
         status: "partially_implemented"
         maturity: "prototype"
-        invariants: ["I-HTTP-001"]
-        details: "Authorization checks run before HTTP conditional headers (If-Match, If-None-Match, If) across all WebDAV/CalDAV methods (verified by I-HTTP-001), and ETag/Last-Modified validator recalculation on mutations is implemented (§8.8); dedicated §8.8 compliance invariants, RFC 9110 If-Modified-Since/If-Unmodified-Since resource evaluation, and litmus/caldavtester parity remain pending. Audited CalDAV/conditional.xml: PROPFIND Last-Modified and 304 on If-Modified-Since are Apple extensions, not required by RFC 4918 §8.8/§15.7 or RFC 9110 §13.1.3."
+        details: "ETag/Last-Modified validator recalculation on mutations is implemented (§8.8) and litmus passes 106/106; dedicated §8.8 compliance invariants and RFC 9110 If-Modified-Since/If-Unmodified-Since resource evaluation remain pending. Audited CalDAV/conditional.xml: PROPFIND Last-Modified and 304 on If-Modified-Since are Apple extensions, not required by RFC 4918 §8.8/§15.7 or RFC 9110 §13.1.3."
 
   - id: "10.2"
     title: "Depth Header (§10.2)"
@@ -98,10 +108,10 @@ sections:
       - id: "REQ-4918-10.2-1"
         summary: "Must ignore Depth on non-collection resources without internal members unless overridden by a method definition (§10.2)."
         status: "implemented"
-        maturity: "prototype"
+        maturity: "production_grade"
         invariants: ["I-DEPTH-001"]
         diff_pbt_not_applicable: "Cross-method Depth header compliance matrix (parse_depth_header is also property-fuzzed); deterministic matrix suffices."
-        details: "Non-collection leaf resources ignore Depth across PROPFIND, DELETE, COPY, MOVE, calendar-query, calendar-multiget, expand-property, free-busy-query, and LOCK refresh (§10.2, §9.10.2); LOCK creation keeps §9.10.3 Depth 0/infinity validation, and RFC 3744 §9.2-§9.5 / RFC 6578 §3.2 keep their explicit Depth: 0 overrides (verified by I-DEPTH-001). Remains prototype pending litmus/caldavtester parity."
+        details: "Non-collection leaf resources ignore Depth across PROPFIND, DELETE, COPY, MOVE, calendar-query, calendar-multiget, expand-property, free-busy-query, and LOCK refresh (§10.2, §9.10.2); LOCK creation keeps §9.10.3 Depth 0/infinity validation, and RFC 3744 §9.2-§9.5 / RFC 6578 §3.2 keep their explicit Depth: 0 overrides. Verified by I-DEPTH-001 (depth.py 100% predicate kill rate) and litmus 106/106."
 
   - id: "10.1"
     covers: ["18"]
@@ -200,8 +210,8 @@ sections:
         summary: "Must delete specified calendar resource or collection."
         status: "partially_implemented"
         maturity: "prototype"
-        invariants: ["I-DEPTH-002", "I-HTTP-002"]
-        details: "DELETE removes calendar object resources (with ETag preconditions) and calendar collections (with DAV:unbind on '/', Depth: infinity enforcement, If-Match/If-None-Match checks, write-lock enforcement, unexpected-body 415 rejection per §8.4, and atomic cleanup of resources, tombstones, properties, ACLs, and locks); subsequent PROPFIND on deleted collections returns 404 Not Found."
+        invariants: ["I-DEPTH-002"]
+        details: "DELETE removes calendar object resources (with ETag preconditions) and calendar collections (with DAV:unbind on '/', Depth: infinity enforcement, If-Match/If-None-Match checks, write-lock enforcement, unexpected-body 415 rejection per §8.4 — see also I-HTTP-002 — and atomic cleanup of resources, tombstones, properties, ACLs, and locks); CalDAV/delete.xml (3/3) and litmus (106/106) pass. Remains prototype pending a dedicated §9.6 deletion invariant (mapping removal -> 404 and lock destruction) wired into test_differential_oracle.py and test_lock_pbt.py."
 
   - id: "9.7"
     covers: ["9.7.1"]
@@ -214,22 +224,25 @@ sections:
         details: "PUT validates iCalendar payload, evaluates If-Match/If-None-Match/If/write-lock preconditions, and rejects missing parent collections with 409 Conflict without auto-creating them."
 
   - id: "9.8"
-    covers: ["9.8.3", "9.8.4", "9.8.5"]
-    title: "COPY Method (§9.8, §9.8.3–§9.8.5)"
+    covers: ["9.8.4", "9.8.5"]
+    title: "COPY Method (§9.8, §9.8.4–§9.8.5)"
     requirements:
       - id: "REQ-4918-9.8-1"
         summary: "Must support copying non-collection resources between URI locations."
-        status: "partially_implemented"
-        maturity: "prototype"
+        status: "implemented"
+        maturity: "production_grade"
         invariants: ["I-COPYMOVE-001", "I-COPYMOVE-002", "I-HTTP-003"]
-        details: "COPY duplicates calendar object resources across collections with Destination, Overwrite, 409 missing-parent, lock/If checks, unexpected-body 415 rejection (§8.4), and Cache-Control: no-store enforced across handled and middleware/error responses (2xx/400/401/403/404/405/409/412/413/415/423; verified by I-HTTP-003). Remains prototype pending litmus/caldavtester parity."
+        details: "COPY duplicates calendar object resources across collections with Destination, Overwrite, 409 missing-parent, lock/If checks, unexpected-body 415 rejection (§8.4), and Cache-Control: no-store enforced across handled and middleware/error responses (2xx/400/401/403/404/405/409/412/413/415/423), with CalDavClient/WebDavClient.copy_resource() parity (collection clauses of §9.8.4/§9.8.5 remain tracked under REQ-4918-9.8-2). Verified by I-COPYMOVE-001, I-COPYMOVE-002, I-HTTP-003 (copymove.py and http.py 100% predicate kill rate), test_differential_oracle.py, test_concurrent_linearizability.py, and litmus copymove (13/13); CalDAV/copymove.xml COPY suite passes 9/9."
 
+  - id: "9.8.3"
+    title: "COPY for Collections (§9.8.3)"
+    requirements:
       - id: "REQ-4918-9.8-2"
         summary: "Must support copying collections (§9.8.3)."
         status: "partially_implemented"
         maturity: "prototype"
         invariants: ["I-COPYMOVE-004"]
-        details: "Collection COPY is routed on top-level calendar and ordinary collections with Depth 0/infinity (default infinity), Overwrite T/F (no merging, clearing destination members on Depth:0 overwrite), dead property duplication, fresh default ACLs (RFC 3744 §7.4), non-duplication of source locks (RFC 4918 §7.6), descendant read/lock 207 Multi-Status checks with atomic rollback, Calendar location validation (CALDAV:calendar-collection-location-ok), unexpected-body 415 rejection (§8.4), and Cache-Control: no-store; verified by store, handler, and I-COPYMOVE-004 compliance tests. Remaining gaps: /, /principals/, /principals/<user>/, and /.well-known/caldav still return 405 instead of supporting COPY (§9.8); atomic rollback is used instead of partial completion (SHOULD); litmus/caldavtester and CalDavClient parity remain pending before production_grade per docs/rfcs/RUBRIC.md."
+        details: "Collection COPY is routed on top-level calendar and ordinary collections with Depth 0/infinity (default infinity), Overwrite T/F (no merging, clearing destination members on Depth:0 overwrite), dead property duplication, fresh default ACLs (RFC 3744 §7.4), non-duplication of source locks (RFC 4918 §7.6), descendant read/lock 207 Multi-Status checks with atomic rollback, Calendar location validation (CALDAV:calendar-collection-location-ok), unexpected-body 415 rejection (§8.4), and Cache-Control: no-store; verified by store, handler, I-COPYMOVE-004 compliance tests, and litmus copymove (13/13). Remaining gaps: /, /principals/, /principals/<user>/, and /.well-known/caldav still return 405 instead of supporting COPY (§9.8); atomic rollback is used instead of partial completion (SHOULD); CalDavClient parity remains pending before production_grade per docs/rfcs/RUBRIC.md."
 
   - id: "10.3"
     covers: ["10.6"]
@@ -237,10 +250,10 @@ sections:
     requirements:
       - id: "REQ-4918-10.3-1"
         summary: "Must parse and enforce Destination (§10.3) and Overwrite (§10.6) headers on COPY and MOVE requests."
-        status: "partially_implemented"
-        maturity: "prototype"
+        status: "implemented"
+        maturity: "production_grade"
         invariants: ["I-COPYMOVE-001", "I-COPYMOVE-002", "I-HTTP-003"]
-        details: "COPY and MOVE validate same-origin Destination URIs, reject self-copy/move or missing parents, enforce Overwrite: T/F (default T, 412 when F targets an existing resource), and emit Cache-Control: no-store across handled and middleware/error responses (verified by I-COPYMOVE-001, I-COPYMOVE-002, and I-HTTP-003). Remains prototype pending litmus/caldavtester parity."
+        details: "COPY and MOVE validate same-origin Destination URIs, reject self-copy/move or missing parents, enforce Overwrite: T/F (default T, 412 when F targets an existing resource), and emit Cache-Control: no-store across handled and middleware/error responses, with CalDavClient/WebDavClient copy_resource()/move_resource() parity. Verified by I-COPYMOVE-001, I-COPYMOVE-002, I-HTTP-003 (copymove.py and http.py 100% predicate kill rate), test_differential_oracle.py, test_concurrent_linearizability.py, and litmus copymove (13/13)."
 
   - id: "9.9"
     covers: ["9.9.1", "9.9.3", "9.9.4"]
@@ -248,10 +261,10 @@ sections:
     requirements:
       - id: "REQ-4918-9.9-1"
         summary: "Must support moving/renaming non-collection resources between URI locations."
-        status: "partially_implemented"
-        maturity: "prototype"
+        status: "implemented"
+        maturity: "production_grade"
         invariants: ["I-COPYMOVE-001", "I-COPYMOVE-002", "I-HTTP-003"]
-        details: "MOVE relocates calendar object resources and dead properties across collections with Destination, Overwrite, 409 missing-parent, lock/If checks, unexpected-body 415 rejection (§8.4), and Cache-Control: no-store enforced across handled and middleware/error responses (2xx/400/401/403/404/405/409/412/413/415/423; verified by I-HTTP-003). Remains prototype pending litmus/caldavtester parity."
+        details: "MOVE relocates calendar object resources and dead properties across collections with Destination, Overwrite, 409 missing-parent, lock/If checks, unexpected-body 415 rejection (§8.4), and Cache-Control: no-store enforced across handled and middleware/error responses (2xx/400/401/403/404/405/409/412/413/415/423), with CalDavClient/WebDavClient.move_resource() parity (collection clauses of §9.9.3/§9.9.4 remain tracked under REQ-4918-9.9-2). Verified by I-COPYMOVE-001, I-COPYMOVE-002, I-HTTP-003 (copymove.py and http.py 100% predicate kill rate), test_differential_oracle.py, test_concurrent_linearizability.py, and litmus copymove (13/13). Audited CalDAV/copymove.xml MOVE test 5: expects 403 on Overwrite: T replacing an existing resource with the same UID, whereas RFC 4918 §9.9.4 mandates 204 No Content."
 
   - id: "9.9.2"
     title: "MOVE for Collections (§9.9.2)"
@@ -261,7 +274,7 @@ sections:
         status: "partially_implemented"
         maturity: "prototype"
         invariants: ["I-COPYMOVE-005"]
-        details: "Collection MOVE is routed on top-level calendar and ordinary collections enforcing Depth: infinity, Overwrite T/F (clearing overwritten destination state and recording RFC 6578 tombstones / invalidating prior calendar sync tokens when overwritten by an ordinary collection), dead property and ACL transfer (RFC 3744 §7.3), non-movement of source locks while preserving destination collection locks (RFC 4918 §7.6), descendant lock 207 Multi-Status checks with atomic rollback, Calendar location validation (CALDAV:calendar-collection-location-ok), unexpected-body 415 rejection (§8.4), and Cache-Control: no-store; verified by store, handler, and I-COPYMOVE-005 compliance tests. Remaining gaps: /, /principals/, /principals/<user>/, and /.well-known/caldav still return 405 instead of supporting MOVE (§9.9); atomic rollback is used instead of partial completion (SHOULD); litmus/caldavtester and CalDavClient parity remain pending before production_grade per docs/rfcs/RUBRIC.md."
+        details: "Collection MOVE is routed on top-level calendar and ordinary collections enforcing Depth: infinity, Overwrite T/F (clearing overwritten destination state and recording RFC 6578 tombstones / invalidating prior calendar sync tokens when overwritten by an ordinary collection), dead property and ACL transfer (RFC 3744 §7.3), non-movement of source locks while preserving destination collection locks (RFC 4918 §7.6), descendant lock 207 Multi-Status checks with atomic rollback, Calendar location validation (CALDAV:calendar-collection-location-ok), unexpected-body 415 rejection (§8.4), and Cache-Control: no-store; verified by store, handler, I-COPYMOVE-005 compliance tests, and litmus copymove (13/13). Remaining gaps: /, /principals/, /principals/<user>/, and /.well-known/caldav still return 405 instead of supporting MOVE (§9.9); atomic rollback is used instead of partial completion (SHOULD); CalDavClient parity remains pending before production_grade per docs/rfcs/RUBRIC.md."
 
   - id: "6.1"
     covers: ["6.2", "6.4", "9.10.5"]
@@ -269,10 +282,10 @@ sections:
     requirements:
       - id: "REQ-4918-6.1-1"
         summary: "Must enforce exclusive/shared lock compatibility matrix and lock-creator principal ownership."
-        status: "partially_implemented"
-        maturity: "prototype"
-        invariants: ["I-LOCK-002", "I-LOCK-003"]
-        details: "Transactional SQLite/Memory lock conflict checks enforce the §9.10.5 exclusive/shared compatibility table and verify lock-creator principal identity on mutations and refresh/unlock (I-LOCK-002, I-LOCK-003 passing); litmus/caldavtester parity remains pending."
+        status: "implemented"
+        maturity: "production_grade"
+        invariants: ["I-LOCK-002", "I-LOCK-003", "I-LOCK-004"]
+        details: "Transactional SQLite/Memory/Filesystem lock conflict checks enforce the §9.10.5 exclusive/shared compatibility table, §6.1 #4/#8 indirect collection-lock and lock-root deletion rules, and lock-creator principal identity on mutations and refresh/unlock. Client-layer lock()/refresh_lock()/unlock() parity lives on WebDavClient (same precedent as REQ-4918-9.3-1 MKCOL). Verified by I-LOCK-002, I-LOCK-003, I-LOCK-004 (100% lock predicate kill rate), test_differential_oracle.py, test_lock_pbt.py, test_hypothesis_pbt.py, and litmus locks (40/40)."
 
   - id: "6.5"
     covers: ["6.6", "10.7", "C"]
@@ -280,10 +293,10 @@ sections:
     requirements:
       - id: "REQ-4918-6.5-1"
         summary: "Must issue globally unique opaquelocktoken URIs and honor Timeout headers with lazy expiration."
-        status: "partially_implemented"
-        maturity: "prototype"
+        status: "implemented"
+        maturity: "production_grade"
         invariants: ["I-LOCK-002"]
-        details: "Lock creation generates urn:uuid opaquelocktoken URIs, parses Timeout headers (§10.7), and lazily expires stale locks on read/write (I-LOCK-002 passing); litmus/caldavtester parity remains pending."
+        details: "Lock creation generates urn:uuid UUID URNs (RFC 4122, per §6.5), parses and clamps Timeout headers (§10.7), and lazily expires stale locks on read/write across SQLite/Memory/Filesystem stores (client token/Timeout validation lives on WebDavClient). Verified by I-LOCK-002 (100% lock predicate kill rate), test_lock_pbt.py (monotonic fake-clock lazy expiry across memory and sqlite), test_differential_oracle.py, and litmus locks (40/40)."
 
   - id: "6.7"
     covers: ["6.8", "15.8", "15.10"]
@@ -294,7 +307,7 @@ sections:
         status: "partially_implemented"
         maturity: "prototype"
         invariants: ["I-LOCK-001"]
-        details: "Protected DAV:supportedlock and DAV:lockdiscovery properties and OPTIONS DAV: 1, 2 capability advertisement are implemented and verified by I-LOCK-001; litmus/caldavtester parity remains pending."
+        details: "Server-side protected DAV:supportedlock and DAV:lockdiscovery properties and OPTIONS DAV: 1, 2 capability advertisement are implemented and verified by I-LOCK-001 (lock_discovery.py 100% predicate kill rate) and litmus locks (40/40). Remains prototype pending docs/rfcs/RUBRIC.md Criterion 6 client parity: WebDavClient.propfind() and CalDavClient.propfind() return '' for nested DAV:supportedlock and DAV:lockdiscovery elements (only LOCK responses parse DAV:lockdiscovery)."
 
   - id: "7"
     covers: ["7.5"]
@@ -302,10 +315,10 @@ sections:
     requirements:
       - id: "REQ-4918-7-1"
         summary: "Must enforce write locks on mutating methods with 423 Locked + <DAV:lock-token-submitted> unless satisfied by the If header."
-        status: "partially_implemented"
-        maturity: "prototype"
+        status: "implemented"
+        maturity: "production_grade"
         invariants: ["I-LOCK-003"]
-        details: "Write-lock enforcement on PUT/PROPPATCH/DELETE/COPY/MOVE/MKCOL/MKCALENDAR rejects unauthorized mutations with 423 <DAV:lock-token-submitted> and verifies submitted tokens via If headers (I-LOCK-003 passing); litmus/caldavtester parity remains pending."
+        details: "Write-lock enforcement on PUT/PROPPATCH/DELETE/COPY/MOVE/MKCOL/MKCALENDAR rejects unauthorized mutations with 423 <DAV:lock-token-submitted> and verifies submitted tokens via If headers (client if_header support on WebDavClient and CalDavClient). Verified by I-LOCK-003 (lock_enforcement.py 100% predicate kill rate), test_differential_oracle.py, test_lock_pbt.py, test_hypothesis_pbt.py, and litmus locks (40/40)."
 
   - id: "7.3"
     covers: ["9.10.4"]
@@ -313,10 +326,10 @@ sections:
     requirements:
       - id: "REQ-4918-7.3-1"
         summary: "Must handle LOCK requests on unmapped URLs per §7.3/§9.10.4 while respecting CalDAV calendar object constraints."
-        status: "partially_implemented"
-        maturity: "prototype"
+        status: "implemented"
+        maturity: "production_grade"
         invariants: ["I-LOCK-002"]
-        details: "Unmapped-URL LOCK creates an empty locked resource on ordinary collections (I-LOCK-002 passing) while intentionally rejecting empty unmapped-URL LOCK inside calendar collections per RFC 4791 §4.2/§5.3.2."
+        details: "Unmapped-URL LOCK creates an empty locked resource (201 Created, persisting after UNLOCK) on ordinary WebDAV collections while enforcing covering parent collection locks (§7.4), and intentionally rejects empty unmapped-URL LOCK inside calendar collections per RFC 4791 §4.2/§5.3.2 (client parity on WebDavClient). Verified by I-LOCK-002 (100% lock predicate kill rate), test_lock_pbt.py, test_differential_oracle.py, and litmus locks (40/40)."
 
   - id: "7.4"
     covers: ["7.6", "9.10.3"]
@@ -324,10 +337,10 @@ sections:
     requirements:
       - id: "REQ-4918-7.4-1"
         summary: "Must enforce collection Depth: 0/infinity locks, atomic descendant conflict reporting, and DELETE/COPY/MOVE lock cleanup."
-        status: "partially_implemented"
-        maturity: "prototype"
+        status: "implemented"
+        maturity: "production_grade"
         invariants: ["I-LOCK-004"]
-        details: "Collection Depth: 0/infinity locks, atomic 207 Multi-Status descendant conflict responses, and DELETE/COPY/MOVE lock lifecycle rules are implemented (I-LOCK-004 passing); LOCK Depth: infinity descendant ACL 403 checks are not yet implemented."
+        details: "Collection Depth: 0/infinity locks, descendant DAV:write-content ACL 403 checks (including /principals/ and registered principals on LOCK / Depth: infinity, returning 207 with <DAV:need-privileges> and 424 before parse_lock_request/If/lock conflicts per §8.1/§9.10.3), atomic 207 Multi-Status descendant conflict responses, and DELETE/COPY/MOVE lock lifecycle rules are implemented (client parity on WebDavClient). Verified by I-LOCK-004 (100% lock predicate kill rate), unit and compliance tests, test_lock_pbt.py, test_differential_oracle.py, and litmus locks (40/40)."
 
   - id: "9.10"
     covers: ["9.10.1", "9.10.6"]
@@ -335,10 +348,10 @@ sections:
     requirements:
       - id: "REQ-4918-9.10-1"
         summary: "Must support LOCK creation and Lock-Token/DAV:prop response formatting."
-        status: "partially_implemented"
-        maturity: "prototype"
+        status: "implemented"
+        maturity: "production_grade"
         invariants: ["I-LOCK-002"]
-        details: "LOCK creation parses <DAV:lockinfo> (ignoring foreign-namespace direct extension children per §17) and returns Lock-Token and <DAV:prop><DAV:lockdiscovery> responses (I-LOCK-002 passing); nested <DAV:lockscope>/<DAV:locktype>/EMPTY extension handling (§17) remains tracked under REQ-4918-8.2-1, and litmus/caldavtester parity remains pending."
+        details: "LOCK creation parses <DAV:lockinfo> (ignoring foreign-namespace extension children per §17, including inside <DAV:lockscope>/<DAV:locktype>/EMPTY children) and returns Lock-Token and <DAV:prop><DAV:lockdiscovery> responses, with WebDavClient.lock() parity. Verified by I-LOCK-002 (100% lock predicate kill rate), test_lock_pbt.py, test_differential_oracle.py, and litmus locks (40/40)."
 
   - id: "9.10.2"
     covers: ["7.7"]
@@ -346,10 +359,10 @@ sections:
     requirements:
       - id: "REQ-4918-9.10.2-1"
         summary: "Must support refreshing existing locks via bodyless LOCK with an If header (§9.10.2, §7.7)."
-        status: "partially_implemented"
-        maturity: "prototype"
+        status: "implemented"
+        maturity: "production_grade"
         invariants: ["I-LOCK-002"]
-        details: "Bodyless LOCK refresh validates the single-token If header selector, resets lock timeout, and returns updated <DAV:lockdiscovery> (I-LOCK-002 passing); litmus/caldavtester parity remains pending."
+        details: "Bodyless LOCK refresh ignores Depth, omits Lock-Token, validates the single-token If header selector, resets lock timeout, and returns updated <DAV:lockdiscovery>, with WebDavClient.refresh_lock() parity. Verified by I-LOCK-002 (100% lock predicate kill rate), test_lock_pbt.py, test_differential_oracle.py, and litmus locks (40/40)."
 
   - id: "9.11"
     covers: ["10.5"]
@@ -357,10 +370,10 @@ sections:
     requirements:
       - id: "REQ-4918-9.11-1"
         summary: "Must support UNLOCK with coded-URL Lock-Token header (§10.5) and enforce token validity and creator ownership."
-        status: "partially_implemented"
-        maturity: "prototype"
+        status: "implemented"
+        maturity: "production_grade"
         invariants: ["I-LOCK-002", "I-HTTP-002"]
-        details: "UNLOCK parses coded-URL Lock-Token headers after privilege checks, rejects unexpected non-empty bodies and non-identity Content-Encoding with 415 (§8.4), enforces lock ownership and 409 <DAV:lock-token-matches-request-uri>, and returns 204 No Content with Cache-Control: no-cache (verified by I-LOCK-002 and I-HTTP-002); remains prototype pending litmus/caldavtester parity."
+        details: "UNLOCK parses coded-URL Lock-Token headers after privilege checks, rejects unexpected non-empty bodies and non-identity Content-Encoding with 415 (§8.4), enforces lock ownership and 409 <DAV:lock-token-matches-request-uri>, and returns 204 No Content with Cache-Control: no-cache, with WebDavClient.unlock() parity. Verified by I-LOCK-002, I-HTTP-002 (100% lock and http predicate kill rates), test_lock_pbt.py, test_differential_oracle.py, and litmus locks (40/40)."
 
   - id: "10.4"
     covers: ["10.4.1", "10.4.3", "10.4.4"]
@@ -368,20 +381,20 @@ sections:
     requirements:
       - id: "REQ-4918-10.4-1"
         summary: "Must parse and evaluate WebDAV If conditional request headers (No-tag-list, Tagged-list, state tokens, and ETags)."
-        status: "partially_implemented"
-        maturity: "prototype"
+        status: "implemented"
+        maturity: "production_grade"
         invariants: ["I-LOCK-003"]
-        details: "RFC 4918 §10.4 If header parser/evaluator (icaldav/engine/if_header.py) and server enforcement (icaldav/server/locks.py) handle No-tag-list and Tagged-list clauses, conjunction/disjunction, strong ETag comparison, unmapped URLs, submitted-token collection, and DAV:read ACL checks on foreign Resource-Tags across GET, HEAD, PUT, PROPPATCH, DELETE, COPY, MOVE, MKCOL, MKCALENDAR, LOCK create, PROPFIND, all REPORT variants, ACL, and UNLOCK (LOCK refresh stays scoped to §9.10.2 single-token If selectors and OPTIONS remains stateless capability discovery per RFC 4918 §10.1 / RFC 9110 §13.2.2)."
+        details: "RFC 4918 §10.4 If header parser/evaluator (icaldav/webdav/engine/if_header.py) and server enforcement (icaldav/webdav/server/locks.py) handle No-tag-list and Tagged-list clauses, conjunction/disjunction, strong ETag comparison, unmapped URLs, submitted-token collection, and DAV:read ACL checks on foreign Resource-Tags across GET, HEAD, PUT, PROPPATCH, DELETE, COPY, MOVE, MKCOL, MKCALENDAR, LOCK create, PROPFIND, all REPORT variants, ACL, and UNLOCK (LOCK refresh stays scoped to §9.10.2 single-token If selectors and OPTIONS remains stateless capability discovery per RFC 4918 §10.1 / RFC 9110 §13.2.2). Verified by I-LOCK-003 (lock_enforcement.py 100% predicate kill rate), test_differential_oracle.py, test_lock_pbt.py, test_hypothesis_pbt.py, and litmus locks (40/40)."
 
   - id: "10.4.10"
     title: "If Header Lock Token Matching on Collection Locks (§10.4.10)"
     requirements:
       - id: "REQ-4918-10.4.10-1"
         summary: "Must evaluate tagged and untagged If header lock tokens against ancestor collection locks (§10.4.10)."
-        status: "partially_implemented"
-        maturity: "prototype"
+        status: "implemented"
+        maturity: "production_grade"
         invariants: ["I-LOCK-003", "I-LOCK-004"]
-        details: "If-header lock-token matching evaluates both direct resource locks and inherited Depth: infinity collection locks (verified by I-LOCK-003 and I-LOCK-004); litmus/caldavtester parity remains pending."
+        details: "If-header lock-token matching evaluates both direct resource locks and inherited Depth: infinity collection locks. Verified by I-LOCK-003, I-LOCK-004 (100% lock predicate kill rate), test_differential_oracle.py, test_lock_pbt.py, and litmus locks (40/40)."
 
   - id: "15.2"
     covers: ["15.6", "15.9"]
@@ -405,7 +418,7 @@ sections:
         maturity: "prototype"
         invariants: ["I-PROPFIND-002"]
         diff_pbt_not_applicable: "Static HTTP metadata live-property parity; deterministic compliance matrix suffices."
-        details: "SQLiteStore/MemoryStore persist content_type, UTF-8 content_length, created_at, and updated_at (schema v3; migrated pre-v3 rows backfill content_type/content_length and leave created_at NULL). PROPERTY_SPECS exposes protected DAV:creationdate (RFC 3339 UTC, preserved on overwrite/MOVE, re-initialized on unmapped COPY), DAV:getcontentlength (matching GET Content-Length), DAV:getcontenttype (matching GET Content-Type), and DAV:getlastmodified (matching GET Last-Modified); verified by store, engine, handler, and I-PROPFIND-002 compliance tests. Automated litmus/caldavtester parity remains pending before production_grade per docs/rfcs/RUBRIC.md."
+        details: "SQLiteStore/MemoryStore persist content_type, UTF-8 content_length, created_at, and updated_at (schema v3; migrated pre-v3 rows backfill content_type/content_length and leave created_at NULL). PROPERTY_SPECS exposes protected DAV:creationdate (RFC 3339 UTC, preserved on overwrite/MOVE, re-initialized on unmapped COPY), DAV:getcontentlength (matching GET Content-Length), DAV:getcontenttype (matching GET Content-Type), and DAV:getlastmodified (matching GET Last-Modified); verified by store, engine, handler, I-PROPFIND-002 compliance tests, and litmus props (33/33). Remains prototype pending propfind.py predicate quality burndown (currently 22 uncovered / 1 masked checks per tests/spec/AGENTS.md)."
 
   - id: "20.1"
     title: "Authentication of Clients"
