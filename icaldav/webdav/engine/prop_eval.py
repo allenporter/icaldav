@@ -91,75 +91,38 @@ def resolve_single_prop(
     return None
 
 
-def _resolve_propnames(
+def _collect_props(
     ctx: WebDavResourceTarget,
     specs: Mapping[PropertyTag, PropertySpec],
     *,
     caller_known: bool,
-) -> dict[PropertyTag, PropertyValue | None]:
-    propnames: dict[PropertyTag, PropertyValue | None] = {}
-    granted: set[PropertyTag] | None = None
-    for tag, spec in specs.items():
-        if spec.resolver is None:
-            continue
-        allowed, granted = _is_prop_allowed(
-            spec, granted, ctx, caller_known=caller_known
-        )
-        if allowed and spec.resolver(ctx) is not None:
-            propnames[tag] = SpecialPropertyValue.NAME_ONLY
-    if ctx.custom_properties:
-        for tag in ctx.custom_properties:
-            if tag in propnames:
-                continue
-            allowed, granted = _is_prop_allowed(
-                specs.get(tag), granted, ctx, caller_known=caller_known
-            )
-            if allowed:
-                propnames[tag] = SpecialPropertyValue.NAME_ONLY
-    return propnames
-
-
-def _collect_custom_allprop_values(
-    ctx: WebDavResourceTarget,
-    specs: Mapping[PropertyTag, PropertySpec],
-    ok_props: dict[PropertyTag, PropertyValue],
-    granted: set[PropertyTag] | None,
-    *,
-    caller_known: bool,
-) -> None:
-    if not ctx.custom_properties:
-        return
-    for tag, custom_val in ctx.custom_properties.items():
-        spec = specs.get(tag)
-        if tag in ok_props or (spec is not None and not spec.include_in_allprop):
-            continue
-        allowed, granted = _is_prop_allowed(
-            spec, granted, ctx, caller_known=caller_known
-        )
-        if allowed:
-            ok_props[tag] = custom_val
-
-
-def _collect_allprop_values(
-    ctx: WebDavResourceTarget,
-    specs: Mapping[PropertyTag, PropertySpec],
-    *,
-    caller_known: bool,
+    names_only: bool,
 ) -> dict[PropertyTag, PropertyValue]:
-    ok_props: dict[PropertyTag, PropertyValue] = {}
+    """Collect permitted live + dead properties for `propname` (`names_only=True`) or `allprop`."""
+    collected: dict[PropertyTag, PropertyValue] = {}
     granted: set[PropertyTag] | None = None
     for tag, spec in specs.items():
-        if not spec.include_in_allprop or spec.resolver is None:
+        if spec.resolver is None or (not names_only and not spec.include_in_allprop):
             continue
         allowed, granted = _is_prop_allowed(
             spec, granted, ctx, caller_known=caller_known
         )
         if allowed and (val := spec.resolver(ctx)) is not None:
-            ok_props[tag] = val
-    _collect_custom_allprop_values(
-        ctx, specs, ok_props, granted, caller_known=caller_known
-    )
-    return ok_props
+            collected[tag] = SpecialPropertyValue.NAME_ONLY if names_only else val
+    for tag, custom_val in (ctx.custom_properties or {}).items():
+        if tag in collected:
+            continue
+        spec = specs.get(tag)
+        if not names_only and spec is not None and not spec.include_in_allprop:
+            continue
+        allowed, granted = _is_prop_allowed(
+            spec, granted, ctx, caller_known=caller_known
+        )
+        if allowed:
+            collected[tag] = (
+                SpecialPropertyValue.NAME_ONLY if names_only else custom_val
+            )
+    return collected
 
 
 def _resolve_all_props(
@@ -173,7 +136,7 @@ def _resolve_all_props(
     dict[PropertyTag, PropertyValue | None],
     dict[PropertyTag, PropertyValue | None],
 ]:
-    ok_props = _collect_allprop_values(ctx, specs, caller_known=caller_known)
+    ok_props = _collect_props(ctx, specs, caller_known=caller_known, names_only=False)
     forbidden_props: dict[PropertyTag, PropertyValue | None] = {}
     err_props: dict[PropertyTag, PropertyValue | None] = {}
     granted: set[PropertyTag] | None = None
@@ -194,13 +157,16 @@ def _resolve_all_props(
     return ok_props, forbidden_props, err_props
 
 
-def _build_propstat_blocks(
+def build_propstat_blocks(
     ok_props: Mapping[PropertyTag, PropertyValue | None],
     forbidden_props: Mapping[PropertyTag, PropertyValue | None],
     err_props: Mapping[PropertyTag, PropertyValue | None],
+    *,
+    empty_200: bool = False,
 ) -> list[PropstatBlock]:
+    """Assemble RFC 4918 propstat blocks, optionally emitting an empty 200 block."""
     blocks: list[PropstatBlock] = []
-    if ok_props:
+    if ok_props or (empty_200 and not forbidden_props and not err_props):
         blocks.append(PropstatBlock(status_code=200, properties=ok_props))
     if forbidden_props:
         blocks.append(PropstatBlock(status_code=403, properties=forbidden_props))
@@ -221,7 +187,9 @@ def evaluate_target(
     err_props: dict[PropertyTag, PropertyValue | None] = {}
     ok_props: Mapping[PropertyTag, PropertyValue | None]
     if request.mode == PropfindMode.PROPNAME:
-        ok_props = _resolve_propnames(ctx, specs, caller_known=caller_known)
+        ok_props = _collect_props(
+            ctx, specs, caller_known=caller_known, names_only=True
+        )
     elif request.mode == PropfindMode.ALLPROP:
         ok_props, forbidden_props, err_props = _resolve_all_props(
             ctx, request.props, specs, caller_known=caller_known
@@ -237,7 +205,7 @@ def evaluate_target(
         ok_props = found
     return WebDavResourceStatus(
         href=ctx.href,
-        propstats=_build_propstat_blocks(ok_props, forbidden_props, err_props),
+        propstats=build_propstat_blocks(ok_props, forbidden_props, err_props),
     )
 
 
@@ -249,6 +217,7 @@ def evaluate_resource_properties(
     granted: set[PropertyTag] | None = None,
     overrides: Mapping[PropertyTag, PropertyValue] | None = None,
     caller_known: bool | None = None,
+    empty_200: bool = False,
 ) -> WebDavResourceStatus:
     """Evaluate deduplicated explicit properties on `ctx`, enforcing ACL grants if supplied."""
     ok_props: dict[PropertyTag, PropertyValue] = {}
@@ -280,5 +249,7 @@ def evaluate_resource_properties(
             err_props[tag] = None
     return WebDavResourceStatus(
         href=ctx.href,
-        propstats=_build_propstat_blocks(ok_props, forbidden_props, err_props),
+        propstats=build_propstat_blocks(
+            ok_props, forbidden_props, err_props, empty_200=empty_200
+        ),
     )
