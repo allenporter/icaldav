@@ -9,10 +9,10 @@ from pathlib import Path
 import aiosqlite
 
 from icaldav.store.sqlite_base import (
+    SQLiteBase,
     migrate_server_schema,
     row_to_stored_resource,
 )
-from icaldav.store.sqlite_sidecars import SQLiteSidecarOps
 from icaldav.store.sqlite_sync import (
     delete_resource_in_tx,
     delta_sync_changes,
@@ -51,6 +51,11 @@ from icaldav.store.sqlite_webdav import (
 )
 from icaldav.store.types import CalendarResource, CollectionKind, SyncChanges
 from icaldav.webdav.protocol import Depth
+from icaldav.webdav.store.sqlite_sidecars import (
+    SQLiteAclMixin,
+    SQLiteLockMixin,
+    SQLitePropertyMixin,
+)
 from icaldav.webdav.store.types import (
     DEFAULT_TOMBSTONE_MAX_AGE,
     DEFAULT_TOMBSTONE_MAX_PER_COLLECTION,
@@ -67,7 +72,7 @@ from icaldav.webdav.store.types import (
 )
 
 
-class SQLiteStore(SQLiteSidecarOps):
+class SQLiteStore(SQLiteBase, SQLitePropertyMixin, SQLiteAclMixin, SQLiteLockMixin):
     """Persistent CalDAV/WebDAV store implementing `WebDavStore` and all sidecars directly."""
 
     def __init__(

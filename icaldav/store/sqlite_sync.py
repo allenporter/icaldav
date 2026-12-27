@@ -7,19 +7,21 @@ RFC References:
 
 from __future__ import annotations
 
-import sqlite3
 from datetime import UTC, datetime, timedelta
 
 import aiosqlite
 
 from icaldav.store.sqlite_base import row_to_stored_resource
 from icaldav.store.types import CalendarResource, SyncChanges
+from icaldav.webdav.store.sqlite_sync_sidecar import (
+    fetch_sync_page as fetch_sync_page,
+)
 from icaldav.webdav.store.types import (
-    InvalidSyncTokenError,
     ResourcePath,
-    SyncLimitError,
-    SyncToken,
     normalize_content_type,
+)
+from icaldav.webdav.store.types import (
+    resolve_sync_sequence as resolve_sync_sequence,
 )
 
 _UPSERT_RESOURCE_SQL = """
@@ -209,52 +211,6 @@ async def delete_resource_in_tx(
         max_per_collection=max_per_collection,
     )
     return True
-
-
-def resolve_sync_sequence(
-    coll_str: str,
-    token_str: str,
-    curr_counter: int,
-    min_sync_token: int = 0,
-) -> int:
-    """Validate a client sync token and return its integer sequence."""
-    seq = SyncToken.parse_for_collection(token_str.strip(), coll_str)
-    if seq is None or seq < min_sync_token or seq > curr_counter:
-        raise InvalidSyncTokenError(
-            f"Invalid sync token {token_str!r} for collection {coll_str!r}"
-        )
-    return seq
-
-
-async def fetch_sync_page(
-    conn: aiosqlite.Connection,
-    base_query: str,
-    params: tuple[str | int, ...],
-    coll_str: str,
-    curr_token_str: str,
-    limit: int | None,
-    min_sync_token: int,
-) -> tuple[list[sqlite3.Row], str, bool]:
-    if limit is None or limit <= 0:
-        async with conn.execute(base_query, params) as cursor:
-            return list(await cursor.fetchall()), curr_token_str, False
-    async with conn.execute(f"{base_query} LIMIT ?", (*params, limit + 1)) as cursor:
-        rows = list(await cursor.fetchall())
-    if len(rows) <= limit:
-        return rows, curr_token_str, False
-    selected = rows[:limit]
-    next_tid = rows[limit]["token_id"]
-    if next_tid <= min_sync_token:
-        # RFC 6578 §3.7: cannot emit a valid page token below min_sync_token
-        # without skipping rows <= min_sync_token.
-        raise SyncLimitError(
-            f"Cannot truncate sync for {coll_str!r} to {limit} "
-            "results below pruned sync history"
-        )
-    page_token = SyncToken.for_collection(
-        coll_str, max(selected[-1]["token_id"], min_sync_token)
-    ).uri
-    return selected, page_token, True
 
 
 async def initial_sync_changes(

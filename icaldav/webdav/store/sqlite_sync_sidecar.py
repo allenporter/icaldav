@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sqlite3
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -18,6 +19,7 @@ from icaldav.webdav.store.types import (
     SyncDelta,
     SyncLimitError,
     SyncToken,
+    resolve_sync_sequence,
     validate_tombstone_retention,
 )
 
@@ -40,6 +42,35 @@ CREATE TABLE IF NOT EXISTS webdav_sync_entries (
     FOREIGN KEY(collection_path) REFERENCES webdav_sync_collections(collection_path) ON DELETE CASCADE
 )
 """
+
+
+async def fetch_sync_page(
+    conn: aiosqlite.Connection,
+    base_query: str,
+    params: tuple[str | int, ...],
+    coll_str: str,
+    curr_token_str: str,
+    limit: int | None,
+    min_sync_token: int,
+) -> tuple[list[sqlite3.Row], str, bool]:
+    """Execute a paginated RFC 6578 sync query enforcing the `min_sync_token` floor."""
+    if limit is None or limit <= 0:
+        async with conn.execute(base_query, params) as cursor:
+            return list(await cursor.fetchall()), curr_token_str, False
+    async with conn.execute(f"{base_query} LIMIT ?", (*params, limit + 1)) as cursor:
+        rows = list(await cursor.fetchall())
+    if len(rows) <= limit:
+        return rows, curr_token_str, False
+    selected = rows[:limit]
+    if rows[limit]["token_id"] <= min_sync_token:
+        raise SyncLimitError(
+            f"Cannot truncate sync for {coll_str!r} to {limit} "
+            "results below pruned sync history"
+        )
+    page_token = SyncToken.for_collection(
+        coll_str, max(selected[-1]["token_id"], min_sync_token)
+    ).uri
+    return selected, page_token, True
 
 
 async def ensure_sync_schema(conn: aiosqlite.Connection) -> None:
@@ -118,29 +149,9 @@ class SQLiteSyncStore(SQLiteSidecar):
         limit: int | None,
         min_sync_token: int,
     ) -> SyncDelta:
-        if limit is None or limit <= 0:
-            async with conn.execute(query, params) as cursor:
-                rows = list(await cursor.fetchall())
-            has_more = False
-            page_token = curr_token_str
-        else:
-            async with conn.execute(f"{query} LIMIT ?", (*params, limit + 1)) as cursor:
-                rows = list(await cursor.fetchall())
-            if len(rows) <= limit:
-                has_more = False
-                page_token = curr_token_str
-            else:
-                selected = rows[:limit]
-                if rows[limit]["token_id"] <= min_sync_token:
-                    raise SyncLimitError(
-                        f"Cannot truncate sync for {coll_str!r} to {limit} "
-                        "results below pruned sync history"
-                    )
-                rows = selected
-                has_more = True
-                page_token = SyncToken.for_collection(
-                    coll_str, max(selected[-1]["token_id"], min_sync_token)
-                ).uri
+        rows, page_token, has_more = await fetch_sync_page(
+            conn, query, params, coll_str, curr_token_str, limit, min_sync_token
+        )
         changed = [ResourcePath(path=r["path"]) for r in rows if not r["deleted"]]
         deleted = [ResourcePath(path=r["path"]) for r in rows if r["deleted"]]
         return SyncDelta(
@@ -218,11 +229,7 @@ class SQLiteSyncStore(SQLiteSidecar):
                 raise InvalidSyncTokenError(
                     f"Invalid sync token {sync_token!r} for non-existent collection {coll_str!r}"
                 )
-            seq = SyncToken.parse_for_collection(sync_token.strip(), coll_str)
-            if seq is None or seq < min_token or seq > curr_counter:
-                raise InvalidSyncTokenError(
-                    f"Invalid sync token {sync_token!r} for collection {coll_str!r}"
-                )
+            seq = resolve_sync_sequence(coll_str, sync_token, curr_counter, min_token)
             query = (
                 "SELECT path, token_id, deleted FROM webdav_sync_entries "
                 "WHERE collection_path = ? AND token_id > ? "

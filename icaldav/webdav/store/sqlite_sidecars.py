@@ -12,7 +12,8 @@ RFC References:
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import AsyncGenerator, Awaitable, Callable, Sequence
+from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from itertools import batched
 from pathlib import Path
 
@@ -247,26 +248,36 @@ class SQLiteSidecar:
             if not nested_write:
                 self._schema_ready_epoch = epoch
 
+    @asynccontextmanager
+    async def acquire_connection(
+        self, *, write: bool = False
+    ) -> AsyncGenerator[aiosqlite.Connection]:
+        """Ensure sidecar schema is initialized, then yield a managed SQLite connection."""
+        await self.initialize()
+        async with self._base.acquire_connection(write=write) as conn:
+            yield conn
+
     async def close(self) -> None:
         """Close the underlying DB only if owned by this sidecar."""
         if self._owns_base:
             await self._base.close()
 
 
-class SQLitePropertyStore(SQLiteSidecar):
-    """SQLite-backed `PropertyStore` sidecar."""
+class _SQLiteConnMixin:
+    def acquire_connection(
+        self, *, write: bool = False
+    ) -> AbstractAsyncContextManager[aiosqlite.Connection]:
+        raise NotImplementedError
 
-    def __init__(
-        self, db_path: str | Path = ":memory:", *, base: SQLiteBase | None = None
-    ) -> None:
-        super().__init__(db_path, base, ensure_property_schema)
+
+class SQLitePropertyMixin(_SQLiteConnMixin):
+    """Shared `PropertyStore` methods for any owner providing `acquire_connection`."""
 
     async def get_properties(
         self, path: CollectionPath | ResourcePath | str
     ) -> dict[PropertyTag, str]:
         """Return custom dead properties stored on `path`."""
-        await self.initialize()
-        async with self._base.acquire_connection(write=False) as conn:
+        async with self.acquire_connection(write=False) as conn:
             return await get_properties_in_tx(conn, normalize_path(path))
 
     async def get_properties_batch(
@@ -275,8 +286,7 @@ class SQLitePropertyStore(SQLiteSidecar):
         """Return custom dead properties keyed by normalized canonical path."""
         if not paths:
             return {}
-        await self.initialize()
-        async with self._base.acquire_connection(write=False) as conn:
+        async with self.acquire_connection(write=False) as conn:
             return await get_properties_batch_in_tx(
                 conn, [normalize_path(p) for p in paths]
             )
@@ -288,8 +298,7 @@ class SQLitePropertyStore(SQLiteSidecar):
         remove_props: list[PropertyTag] | None = None,
     ) -> None:
         """Upsert `set_props` and remove `remove_props` on `path`."""
-        await self.initialize()
-        async with self._base.acquire_connection(write=True) as conn:
+        async with self.acquire_connection(write=True) as conn:
             await set_properties_in_tx(
                 conn, normalize_path(path), set_props, remove_props
             )
@@ -301,25 +310,18 @@ class SQLitePropertyStore(SQLiteSidecar):
         recursive: bool = False,
     ) -> None:
         """Delete properties on `path` (and all descendants when `recursive` is `True`)."""
-        await self.initialize()
-        async with self._base.acquire_connection(write=True) as conn:
+        async with self.acquire_connection(write=True) as conn:
             await delete_properties_in_tx(
                 conn, normalize_path(path), recursive=recursive
             )
 
 
-class SQLiteAclStore(SQLiteSidecar):
-    """SQLite-backed `AclStore` sidecar."""
-
-    def __init__(
-        self, db_path: str | Path = ":memory:", *, base: SQLiteBase | None = None
-    ) -> None:
-        super().__init__(db_path, base, ensure_acl_schema)
+class SQLiteAclMixin(_SQLiteConnMixin):
+    """Shared `AclStore` methods for any owner providing `acquire_connection`."""
 
     async def get_acl(self, path: CollectionPath | ResourcePath | str) -> str | None:
         """Return serialized ACL JSON for `path`, or `None` if using default ACL."""
-        await self.initialize()
-        async with self._base.acquire_connection(write=False) as conn:
+        async with self.acquire_connection(write=False) as conn:
             return await get_acl_in_tx(conn, normalize_path(path))
 
     async def get_acls_batch(
@@ -328,16 +330,14 @@ class SQLiteAclStore(SQLiteSidecar):
         """Return serialized ACL JSON keyed by normalized canonical path."""
         if not paths:
             return {}
-        await self.initialize()
-        async with self._base.acquire_connection(write=False) as conn:
+        async with self.acquire_connection(write=False) as conn:
             return await get_acls_batch_in_tx(conn, [normalize_path(p) for p in paths])
 
     async def set_acl(
         self, path: CollectionPath | ResourcePath | str, acl_json: str
     ) -> None:
         """Persist serialized ACL JSON for `path`."""
-        await self.initialize()
-        async with self._base.acquire_connection(write=True) as conn:
+        async with self.acquire_connection(write=True) as conn:
             await set_acl_in_tx(conn, normalize_path(path), acl_json)
 
     async def delete_acl(
@@ -347,37 +347,28 @@ class SQLiteAclStore(SQLiteSidecar):
         recursive: bool = False,
     ) -> None:
         """Delete stored ACL on `path` (and all descendants when `recursive` is `True`)."""
-        await self.initialize()
-        async with self._base.acquire_connection(write=True) as conn:
+        async with self.acquire_connection(write=True) as conn:
             await delete_acl_in_tx(conn, normalize_path(path), recursive=recursive)
 
 
-class SQLiteLockStore(SQLiteSidecar):
-    """SQLite-backed WebDAV Level 2 `LockStore` sidecar."""
-
-    def __init__(
-        self, db_path: str | Path = ":memory:", *, base: SQLiteBase | None = None
-    ) -> None:
-        super().__init__(db_path, base, ensure_lock_schema)
+class SQLiteLockMixin(_SQLiteConnMixin):
+    """Shared `LockStore` methods for any owner providing `acquire_connection`."""
 
     async def create_lock(self, lock: NewLock) -> LockRecord:
         """Persist a new lock after expiring stale entries and checking conflicts."""
-        await self.initialize()
-        async with self._base.acquire_connection(write=True) as conn:
+        async with self.acquire_connection(write=True) as conn:
             return await create_lock_in_tx(conn, lock)
 
     async def get_lock(self, token: str) -> LockRecord | None:
         """Return the active lock matching `token`, or `None`."""
-        await self.initialize()
-        async with self._base.acquire_connection(write=False) as conn:
+        async with self.acquire_connection(write=False) as conn:
             return await get_lock_in_tx(conn, token)
 
     async def get_locks_in_scope(
         self, path: CollectionPath | ResourcePath | str
     ) -> list[LockRecord]:
         """Return active direct and ancestor `Depth: infinity` locks covering `path`."""
-        await self.initialize()
-        async with self._base.acquire_connection(write=False) as conn:
+        async with self.acquire_connection(write=False) as conn:
             return await get_locks_in_scope_in_tx(conn, normalize_path(path))
 
     async def get_locks_in_scope_batch(
@@ -386,8 +377,7 @@ class SQLiteLockStore(SQLiteSidecar):
         """Return active covering locks keyed by normalized canonical path."""
         if not paths:
             return {}
-        await self.initialize()
-        async with self._base.acquire_connection(write=False) as conn:
+        async with self.acquire_connection(write=False) as conn:
             return await get_locks_in_scope_batch_in_tx(
                 conn, [normalize_path(p) for p in paths]
             )
@@ -396,8 +386,7 @@ class SQLiteLockStore(SQLiteSidecar):
         self, path: CollectionPath | ResourcePath | str
     ) -> list[LockRecord]:
         """Return active locks rooted at or strictly beneath `path`."""
-        await self.initialize()
-        async with self._base.acquire_connection(write=False) as conn:
+        async with self.acquire_connection(write=False) as conn:
             return await get_locks_in_subtree_in_tx(conn, normalize_path(path))
 
     async def refresh_lock(
@@ -407,8 +396,7 @@ class SQLiteLockStore(SQLiteSidecar):
         timeout_seconds: int | None,
     ) -> LockRecord | None:
         """Restart the timeout for `token` if active and covering `target`, else `None`."""
-        await self.initialize()
-        async with self._base.acquire_connection(write=True) as conn:
+        async with self.acquire_connection(write=True) as conn:
             return await refresh_lock_in_tx(
                 conn, token, normalize_path(target), timeout_seconds
             )
@@ -417,14 +405,39 @@ class SQLiteLockStore(SQLiteSidecar):
         self, token: str, target: CollectionPath | ResourcePath | str
     ) -> bool:
         """Delete `token` if active and covering `target`, returning `True` if removed."""
-        await self.initialize()
-        async with self._base.acquire_connection(write=True) as conn:
+        async with self.acquire_connection(write=True) as conn:
             return await delete_lock_in_tx(conn, token, normalize_path(target))
 
     async def delete_locks_in_subtree(
         self, path: CollectionPath | ResourcePath | str
     ) -> int:
         """Atomically delete all locks rooted at or beneath `path`, returning count removed."""
-        await self.initialize()
-        async with self._base.acquire_connection(write=True) as conn:
+        async with self.acquire_connection(write=True) as conn:
             return await delete_locks_in_subtree_in_tx(conn, normalize_path(path))
+
+
+class SQLitePropertyStore(SQLiteSidecar, SQLitePropertyMixin):
+    """SQLite-backed `PropertyStore` sidecar."""
+
+    def __init__(
+        self, db_path: str | Path = ":memory:", *, base: SQLiteBase | None = None
+    ) -> None:
+        super().__init__(db_path, base, ensure_property_schema)
+
+
+class SQLiteAclStore(SQLiteSidecar, SQLiteAclMixin):
+    """SQLite-backed `AclStore` sidecar."""
+
+    def __init__(
+        self, db_path: str | Path = ":memory:", *, base: SQLiteBase | None = None
+    ) -> None:
+        super().__init__(db_path, base, ensure_acl_schema)
+
+
+class SQLiteLockStore(SQLiteSidecar, SQLiteLockMixin):
+    """SQLite-backed WebDAV Level 2 `LockStore` sidecar."""
+
+    def __init__(
+        self, db_path: str | Path = ":memory:", *, base: SQLiteBase | None = None
+    ) -> None:
+        super().__init__(db_path, base, ensure_lock_schema)
