@@ -5,6 +5,7 @@ import contextlib
 import gc
 import sqlite3
 import sys
+import time
 import warnings
 from collections.abc import AsyncIterator
 from datetime import timedelta
@@ -25,6 +26,7 @@ from icaldav.store.types import (
     PrincipalInfo,
     SyncChanges,
 )
+from icaldav.webdav.store import sqlite_base as sqlite_base_mod
 from icaldav.webdav.store.types import (
     CollectionPath,
     InvalidSyncTokenError,
@@ -1308,6 +1310,90 @@ async def test_sqlite_wal_survives_initial_read_rollback(tmp_path: Path) -> None
 
     with contextlib.closing(sqlite3.connect(db_file)) as check:
         assert check.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
+
+
+async def test_sqlite_store_concurrent_open_enables_wal_without_busy_error(
+    tmp_path: Path,
+) -> None:
+    """Multiple uninitialized SQLiteStores opening one fresh DB concurrently enable WAL cleanly."""
+    db_file = tmp_path / "concurrent_init.db"
+    stores = [SQLiteStore(db_file) for _ in range(6)]
+    try:
+        await asyncio.gather(
+            *(
+                store.create_collection(f"/c{idx}", kind=CollectionKind.COLLECTION)
+                for idx, store in enumerate(stores)
+            )
+        )
+        assert await stores[0].list_collections() == [
+            CollectionPath(path=f"/c{idx}") for idx in range(6)
+        ]
+    finally:
+        await asyncio.gather(*(store.close() for store in stores))
+
+    with contextlib.closing(sqlite3.connect(db_file)) as check:
+        assert check.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
+
+
+async def _seed_delete_mode_db(db_file: Path) -> None:
+    """Create a populated SQLiteStore database and downgrade it to DELETE journal mode."""
+    seed = SQLiteStore(db_file)
+    await seed.create_collection("/work", kind=CollectionKind.CALENDAR)
+    await seed.close()
+    with contextlib.closing(sqlite3.connect(db_file, autocommit=True)) as raw:
+        assert raw.execute("PRAGMA journal_mode = DELETE").fetchone() == ("delete",)
+
+
+async def test_sqlite_store_init_retries_wal_until_writer_releases(
+    tmp_path: Path,
+) -> None:
+    """Initializing a delete-mode DB retries immediate SQLITE_BUSY until the writer finishes."""
+    db_file = tmp_path / "wal_wait.db"
+    await _seed_delete_mode_db(db_file)
+
+    store = SQLiteStore(db_file)
+    init_task: asyncio.Task[bool] | None = None
+    try:
+        with contextlib.closing(sqlite3.connect(db_file, autocommit=True)) as blocker:
+            blocker.execute("BEGIN IMMEDIATE")
+            init_task = asyncio.create_task(store.collection_exists("/work"))
+            # Exceed SQLite's immediate 0ms SQLITE_BUSY return before releasing the writer.
+            await asyncio.sleep(0.05)
+            assert not init_task.done()
+            blocker.execute("ROLLBACK")
+            assert await asyncio.wait_for(init_task, timeout=2.0) is True
+    finally:
+        if init_task is not None and not init_task.done():
+            init_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await init_task
+        await store.close()
+
+    with contextlib.closing(sqlite3.connect(db_file)) as check:
+        assert check.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
+
+
+async def test_sqlite_store_init_wal_retry_raises_after_busy_timeout(
+    tmp_path: Path,
+) -> None:
+    """Initializing a delete-mode DB raises OperationalError once the WAL retry budget expires."""
+    db_file = tmp_path / "wal_timeout.db"
+    await _seed_delete_mode_db(db_file)
+
+    store = SQLiteStore(db_file)
+    try:
+        with contextlib.closing(sqlite3.connect(db_file, autocommit=True)) as blocker:
+            blocker.execute("BEGIN IMMEDIATE")
+            start = time.monotonic()
+            with (
+                patch.object(sqlite_base_mod, "_BUSY_TIMEOUT_MS", 50),
+                pytest.raises(sqlite3.OperationalError, match="locked") as exc_info,
+            ):
+                await store.collection_exists("/work")
+            assert time.monotonic() - start >= 0.05
+            assert exc_info.value.sqlite_errorcode == sqlite3.SQLITE_BUSY
+    finally:
+        await store.close()
 
 
 async def test_principal_store_first_upgrades_legacy_collections_db(
