@@ -289,6 +289,18 @@
       "after": {"unchanged": true}
     },
     {
+      "name": "allprop-missing-returned-tags",
+      "policy_modes": {"calprop_allprop_mode": "EXCLUDE"},
+      "operation": {
+        "kind": "allprop_exclusion",
+        "bare_allprop": true,
+        "calprops": ["{urn:ietf:params:xml:ns:caldav}calendar-description"]
+      },
+      "response": {
+        "status": 207
+      }
+    },
+    {
       "name": "non-calendar-description-proppatch-403-still-mutates",
       "operation": {
         "kind": "protected_property_rejection",

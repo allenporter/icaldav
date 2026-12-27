@@ -156,6 +156,92 @@
       }
     },
     {
+      "name": "create-wrong-status-200",
+      "operation": {
+        "kind": "create",
+        "expect_ordinary_collection": true
+      },
+      "response": {
+        "status": 200,
+        "cache_control": "no-store"
+      },
+      "after": {
+        "exists": true,
+        "resourcetype": [
+          "{DAV:}collection"
+        ],
+        "members": []
+      }
+    },
+    {
+      "name": "create-201-not-mapped",
+      "operation": {
+        "kind": "create",
+        "expect_ordinary_collection": true
+      },
+      "response": {
+        "status": 201,
+        "cache_control": "no-store"
+      },
+      "after": {
+        "exists": false,
+        "resourcetype": [
+          "{DAV:}collection"
+        ],
+        "members": []
+      }
+    },
+    {
+      "name": "create-missing-collection-resourcetype",
+      "operation": {
+        "kind": "create",
+        "expect_ordinary_collection": true
+      },
+      "response": {
+        "status": 201,
+        "cache_control": "no-store"
+      },
+      "after": {
+        "exists": true,
+        "resourcetype": [],
+        "members": []
+      }
+    },
+    {
+      "name": "create-non-empty-members",
+      "operation": {
+        "kind": "create",
+        "expect_ordinary_collection": true
+      },
+      "response": {
+        "status": 201,
+        "cache_control": "no-store"
+      },
+      "after": {
+        "exists": true,
+        "resourcetype": [
+          "{DAV:}collection"
+        ],
+        "members": [
+          "/folder/unexpected.ics"
+        ]
+      }
+    },
+    {
+      "name": "denied-wrong-status-201",
+      "operation": {
+        "kind": "denied"
+      },
+      "response": {
+        "status": 201,
+        "cache_control": "no-store",
+        "error_tag": "{DAV:}need-privileges"
+      },
+      "after": {
+        "exists": false
+      }
+    },
+    {
       "name": "denied-missing-need-privileges",
       "operation": {
         "kind": "denied"
@@ -166,6 +252,20 @@
       },
       "after": {
         "exists": false
+      }
+    },
+    {
+      "name": "denied-403-creates-collection",
+      "operation": {
+        "kind": "denied"
+      },
+      "response": {
+        "status": 403,
+        "cache_control": "no-store",
+        "error_tag": "{DAV:}need-privileges"
+      },
+      "after": {
+        "exists": true
       }
     }
   ]

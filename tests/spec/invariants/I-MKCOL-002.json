@@ -174,6 +174,20 @@
       }
     },
     {
+      "name": "missing-ancestor-409-creates-target",
+      "operation": {
+        "kind": "missing_ancestor"
+      },
+      "response": {
+        "status": 409,
+        "cache_control": "no-store"
+      },
+      "after": {
+        "exists": true,
+        "ancestor_created": false
+      }
+    },
+    {
       "name": "missing-ancestor-returns-404",
       "operation": {
         "kind": "missing_ancestor"
@@ -201,6 +215,38 @@
       },
       "after": {
         "exists": true
+      }
+    },
+    {
+      "name": "nested-collection-403-creates-collection",
+      "policy_modes": {
+        "nested_collection_mode": "DISALLOWED_403"
+      },
+      "operation": {
+        "kind": "nested_collection"
+      },
+      "response": {
+        "status": 403,
+        "cache_control": "no-store"
+      },
+      "after": {
+        "exists": true
+      }
+    },
+    {
+      "name": "nested-collection-201-not-mapped",
+      "policy_modes": {
+        "nested_collection_mode": "MAY_ALLOW_201"
+      },
+      "operation": {
+        "kind": "nested_collection"
+      },
+      "response": {
+        "status": 201,
+        "cache_control": "no-store"
+      },
+      "after": {
+        "exists": false
       }
     },
     {
@@ -301,6 +347,38 @@
       },
       "response": {
         "status": 400,
+        "cache_control": "no-store"
+      },
+      "after": {
+        "exists": false
+      }
+    },
+    {
+      "name": "body-415-creates-collection",
+      "policy_modes": {
+        "mkcol_body_mode": "REJECT_ALL_415"
+      },
+      "operation": {
+        "kind": "non_empty_body"
+      },
+      "response": {
+        "status": 415,
+        "cache_control": "no-store"
+      },
+      "after": {
+        "exists": true
+      }
+    },
+    {
+      "name": "body-201-not-mapped",
+      "policy_modes": {
+        "mkcol_body_mode": "MAY_SUPPORT_BODY"
+      },
+      "operation": {
+        "kind": "non_empty_body"
+      },
+      "response": {
+        "status": 201,
         "cache_control": "no-store"
       },
       "after": {

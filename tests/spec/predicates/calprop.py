@@ -49,6 +49,8 @@ def _check_description_roundtrip(
     _after: dict[str, Any],
     _policy: PolicyConfig,
 ) -> list[str]:
+    if not op.get("removed") and "expected_text" not in op:
+        raise ValueError("Test specification missing required 'expected_text'")
     violations: list[str] = []
     if resp.get("status") != 207:
         violations.append(
@@ -60,8 +62,6 @@ def _check_description_roundtrip(
                 f"RFC 4791 §5.2.1: removed calendar-description must be 404, got {resp.get('prop_status')!r}"
             )
         return violations
-    if "expected_text" not in op:
-        return ["Test specification missing required 'expected_text'"]
     violations.extend(_check_description_value(op, resp))
     return violations
 
@@ -73,7 +73,7 @@ def _check_description_proppatch(
     policy: PolicyConfig,
 ) -> list[str]:
     if op.get("action") not in ("set", "remove"):
-        return [f"Unknown description_proppatch action: {op.get('action')!r}"]
+        raise ValueError(f"Unknown description_proppatch action: {op.get('action')!r}")
     if resp.get("status") != 207:
         return [
             f"RFC 4791 §5.2.1: PROPPATCH must return 207 Multi-Status, got {resp.get('status')!r}"
@@ -127,7 +127,7 @@ def _check_timezone_write(
     policy: PolicyConfig,
 ) -> list[str]:
     if not isinstance(op.get("valid"), bool):
-        return ["Test specification missing boolean 'valid'"]
+        raise ValueError("Test specification missing boolean 'valid'")
     if op["valid"]:
         return _check_timezone_write_valid(op, resp)
     violations: list[str] = []
@@ -176,13 +176,13 @@ def _check_timezone_query_resolution(
     expected_in = op.get("expected_matched_hrefs")
     expected_out = op.get("expected_excluded_hrefs")
     if not isinstance(expected_in, list) or not isinstance(expected_out, list):
-        return [
+        raise ValueError(
             "Test specification must provide list 'expected_matched_hrefs' and 'expected_excluded_hrefs'"
-        ]
+        )
     if not expected_in and not expected_out:
-        return [
+        raise ValueError(
             "Test specification must specify at least one expected matched or excluded href"
-        ]
+        )
     violations: list[str] = []
     if resp.get("status") != 207:
         violations.append(
@@ -205,9 +205,9 @@ def _check_allprop_exclusion(
     bare = op.get("bare_allprop")
     calprops = op.get("calprops")
     if not isinstance(bare, bool) or not isinstance(calprops, list) or not calprops:
-        return [
+        raise ValueError(
             "Test specification must provide boolean 'bare_allprop' and non-empty 'calprops'"
-        ]
+        )
     violations: list[str] = []
     if resp.get("status") != 207:
         violations.append(
@@ -244,7 +244,7 @@ def _check_protected_property_rejection(
 ) -> list[str]:
     prop_tag = op.get("property_tag")
     if not isinstance(prop_tag, str) or not prop_tag:
-        return ["Test specification missing non-empty 'property_tag'"]
+        raise ValueError("Test specification missing non-empty 'property_tag'")
     violations: list[str] = []
     status = resp.get("status")
     effective_status = resp.get("prop_status") if status == 207 else status
@@ -300,7 +300,7 @@ def _check_component_set_prop(
 ) -> list[str]:
     is_cal = op.get("is_calendar")
     if not isinstance(is_cal, bool):
-        return ["Test specification missing boolean 'is_calendar'"]
+        raise ValueError("Test specification missing boolean 'is_calendar'")
     violations: list[str] = []
     if resp.get("status") != 207:
         violations.append(
@@ -324,7 +324,7 @@ def _check_max_resource_size_prop(
 ) -> list[str]:
     is_cal = op.get("is_calendar")
     if not isinstance(is_cal, bool):
-        return ["Test specification missing boolean 'is_calendar'"]
+        raise ValueError("Test specification missing boolean 'is_calendar'")
     violations: list[str] = []
     if resp.get("status") != 207:
         violations.append(
@@ -362,7 +362,9 @@ def _check_write_rejection(
 ) -> list[str]:
     expected_err = op.get("expected_precondition")
     if not isinstance(expected_err, str) or not expected_err:
-        return ["Test specification missing 'expected_precondition' for failing write"]
+        raise ValueError(
+            "Test specification missing 'expected_precondition' for failing write"
+        )
     violations: list[str] = []
     status = resp.get("status")
     if status not in policy.caldav_precondition_statuses:
@@ -395,9 +397,9 @@ def _check_write_precondition(
     method = op.get("method")
     should_succeed = op.get("should_succeed")
     if method not in _WRITE_METHODS or not isinstance(should_succeed, bool):
-        return [
+        raise ValueError(
             f"Test specification must provide method in {sorted(_WRITE_METHODS)!r} and boolean 'should_succeed'"
-        ]
+        )
     if should_succeed:
         status = resp.get("status")
         if status not in (200, 201, 204):
@@ -461,7 +463,7 @@ def _check_supported_data_prop(
 ) -> list[str]:
     is_cal = op.get("is_calendar")
     if not isinstance(is_cal, bool):
-        return ["Test specification missing boolean 'is_calendar'"]
+        raise ValueError("Test specification missing boolean 'is_calendar'")
     violations: list[str] = []
     if resp.get("status") != 207:
         violations.append(
@@ -529,7 +531,7 @@ def _dispatch_calprop(
     kind = str(op.get("kind", ""))
     handler = handlers.get(kind)
     if handler is None:
-        return [f"Unknown {check_name} operation kind: {kind!r}"]
+        raise ValueError(f"Unknown {check_name} operation kind: {kind!r}")
     return handler(op, resp, after, policy)
 
 
