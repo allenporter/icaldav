@@ -17,11 +17,6 @@ from icaldav.engine.calendar_data import (
     apply_calendar_data_spec,
     validate_calendar_data_spec,
 )
-from icaldav.engine.collections import (
-    canonicalize_local_path,
-    resolve_local_href,
-    resolve_same_origin_split,
-)
 from icaldav.engine.filter import (
     MAX_EXPANSION_RANGE,
     CompFilter,
@@ -57,6 +52,11 @@ from icaldav.webdav.engine.models import (
     PropfindRequest,
     WebDavMultiStatus,
     WebDavResourceStatus,
+)
+from icaldav.webdav.engine.paths import (
+    canonicalize_local_path,
+    resolve_local_href,
+    resolve_same_origin_split,
 )
 from icaldav.webdav.engine.principals import resolve_caller_principal_and_groups
 from icaldav.webdav.engine.property_specs import WebDavResourceTarget

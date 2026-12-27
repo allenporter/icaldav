@@ -1,38 +1,41 @@
 """Unit tests for WebDAV/CalDAV property resolution, PROPFIND, and principal search."""
 
 import xml.etree.ElementTree as ET
+from collections.abc import Sequence
 from datetime import UTC, datetime
 from unittest.mock import patch
 
 import pytest
 
-from icaldav.engine.principal_reports import (
-    UnsupportedReportError,
-    evaluate_acl_principal_prop_set,
-    evaluate_principal_match,
-)
-from icaldav.engine.properties import (
-    MAX_EXPAND_PROPERTY_EXPANSIONS,
+from icaldav.engine.acl import DEFAULT_SUPPORTED_PRIVILEGES
+from icaldav.engine.property_specs import (
+    CALDAV_PRINCIPAL_REPORT_CONFIG,
     PROPERTY_SPECS,
-    ExpandLimitError,
-    evaluate_expand_property,
-    evaluate_principal_search,
-    evaluate_propfind,
+    caldav_property_specs,
+    classify_caldav_collection,
     evaluate_resource_properties,
-    required_privileges_for_propfind,
-)
-from icaldav.engine.proppatch import (
-    COLLECTION_ONLY_CALDAV_PROPERTIES,
-    PROTECTED_PROPERTIES,
+    resolve_caldav_supported_reports,
 )
 from icaldav.protocol import CalDavTag
 from icaldav.store.memory import MemoryStore
 from icaldav.store.principal import InMemoryPrincipalStore, PrincipalInfo
-from icaldav.store.types import CalendarResource, CollectionKind
+from icaldav.store.types import (
+    CalendarResource,
+    CalendarStore,
+    CollectionKind,
+    PrincipalStore,
+)
 from icaldav.webdav.engine.acl import (
     AccessControlEntry,
     PrincipalMatchKind,
     serialize_acl,
+)
+from icaldav.webdav.engine.expand import (
+    MAX_EXPAND_PROPERTY_EXPANSIONS,
+    ExpandLimitError,
+)
+from icaldav.webdav.engine.expand import (
+    evaluate_expand_property as _webdav_evaluate_expand_property,
 )
 from icaldav.webdav.engine.models import (
     AclPrincipalPropSetQuery,
@@ -46,16 +49,231 @@ from icaldav.webdav.engine.models import (
     PropfindRequest,
     SearchCriteria,
     SpecialPropertyValue,
+    WebDavMultiStatus,
+)
+from icaldav.webdav.engine.principal_reports import (
+    UnsupportedReportError,
+)
+from icaldav.webdav.engine.principal_reports import (
+    evaluate_acl_principal_prop_set as _webdav_evaluate_acl_principal_prop_set,
+)
+from icaldav.webdav.engine.principal_reports import (
+    evaluate_principal_match as _webdav_evaluate_principal_match,
+)
+from icaldav.webdav.engine.principal_search import (
+    evaluate_principal_search as _webdav_evaluate_principal_search,
 )
 from icaldav.webdav.engine.property_specs import (
     WebDavResourceKind,
     WebDavResourceTarget,
+)
+from icaldav.webdav.engine.property_specs import (
+    required_privileges_for_propfind as _webdav_required_privileges_for_propfind,
+)
+from icaldav.webdav.engine.propfind import PropfindDeps, evaluate_webdav_propfind
+from icaldav.webdav.store.protocols import (
+    AclStore,
+    LockStore,
+    PropertyStore,
+    SyncStore,
+    WebDavStore,
 )
 from icaldav.webdav.store.types import CollectionPath, PropertyTag, ResourcePath
 from icaldav.webdav.xml.codec import encode_infoset
 from icaldav.webdav.xml.namespaces import DAV, DavPrivilege, DavProp, DavReport
 from icaldav.xml.namespaces import CALDAV, CALSERVER, CalDavProp, CalDavReport
 from icaldav.xml.proppatch import encode_supported_calendar_component_set
+
+PROTECTED_PROPERTIES: frozenset[PropertyTag] = frozenset(
+    tag for tag, spec in PROPERTY_SPECS.items() if spec.protected
+)
+COLLECTION_ONLY_CALDAV_PROPERTIES: frozenset[PropertyTag] = frozenset(
+    tag for tag, spec in PROPERTY_SPECS.items() if spec.collection_only
+)
+
+
+def _deps(
+    store: CalendarStore,
+    principal_store: PrincipalStore,
+    *,
+    owner_href: str | None = None,
+    max_resource_size: int | None = None,
+) -> PropfindDeps:
+    assert isinstance(store, WebDavStore)
+    return PropfindDeps(
+        store=store,
+        specs=caldav_property_specs(max_resource_size),
+        property_store=store if isinstance(store, PropertyStore) else None,
+        lock_store=store if isinstance(store, LockStore) else None,
+        acl_store=store if isinstance(store, AclStore) else None,
+        sync_store=store if isinstance(store, SyncStore) else None,
+        principal_store=principal_store,
+        owner_href=owner_href,
+        collection_classifier=classify_caldav_collection,
+        supported_privileges=DEFAULT_SUPPORTED_PRIVILEGES,
+        supported_reports_resolver=resolve_caldav_supported_reports,
+    )
+
+
+def required_privileges_for_propfind(
+    request: PropfindRequest,
+) -> tuple[PropertyTag, ...]:
+    return _webdav_required_privileges_for_propfind(request, PROPERTY_SPECS)
+
+
+async def evaluate_propfind(
+    store: CalendarStore,
+    principal_store: PrincipalStore,
+    query: PropfindQuery,
+    *,
+    owner_href: str | None = None,
+    max_resource_size: int | None = None,
+    resources: Sequence[CalendarResource] | None = None,
+    collections: Sequence[CollectionPath] | None = None,
+) -> WebDavMultiStatus:
+    deps = _deps(
+        store,
+        principal_store,
+        owner_href=owner_href,
+        max_resource_size=max_resource_size,
+    )
+    allowed_res = {res.href for res in resources} if resources is not None else None
+    allowed_colls = (
+        {f"{c.canonical}/" for c in collections if c.canonical != "/.well-known"}
+        if collections is not None
+        else None
+    )
+    seen: set[str] = set()
+
+    def _allow_member(href: str, _raw_acl: str | None) -> bool:
+        if href == "/.well-known/" or href in seen:
+            return False
+        if (
+            allowed_res is not None
+            and not href.endswith("/")
+            and href not in allowed_res
+        ):
+            return False
+        if (
+            allowed_colls is not None
+            and href.endswith("/")
+            and href not in allowed_colls
+        ):
+            return False
+        seen.add(href)
+        return True
+
+    return await evaluate_webdav_propfind(deps, query, allow_member=_allow_member)
+
+
+async def evaluate_expand_property(
+    store: CalendarStore,
+    principal_store: PrincipalStore,
+    query: ExpandPropertyQuery,
+    *,
+    owner_href: str | None = None,
+    max_resource_size: int | None = None,
+    origin: tuple[str, str, int] | None = None,
+    base_path: str = "",
+    resources: Sequence[CalendarResource] | None = None,
+    collections: Sequence[CollectionPath] | None = None,
+) -> WebDavMultiStatus:
+    deps = _deps(
+        store,
+        principal_store,
+        owner_href=owner_href,
+        max_resource_size=max_resource_size,
+    )
+    allowed_child_hrefs: frozenset[str] | None = None
+    if resources is not None or collections is not None:
+        allowed: set[str] = set()
+        if resources is not None:
+            allowed.update(res.href for res in resources)
+        if collections is not None:
+            allowed.update(f"{coll.canonical}/" for coll in collections)
+        allowed_child_hrefs = frozenset(allowed)
+    return await _webdav_evaluate_expand_property(
+        deps,
+        query,
+        origin=origin,
+        base_path=base_path,
+        config=CALDAV_PRINCIPAL_REPORT_CONFIG,
+        allowed_child_hrefs=allowed_child_hrefs,
+    )
+
+
+async def evaluate_acl_principal_prop_set(
+    store: CalendarStore,
+    principal_store: PrincipalStore,
+    query: AclPrincipalPropSetQuery,
+    *,
+    owner_href: str | None = None,
+    max_resource_size: int | None = None,
+    origin: tuple[str, str, int] | None = None,
+    base_path: str = "",
+) -> WebDavMultiStatus:
+    deps = _deps(
+        store,
+        principal_store,
+        owner_href=owner_href,
+        max_resource_size=max_resource_size,
+    )
+    return await _webdav_evaluate_acl_principal_prop_set(
+        deps,
+        query,
+        origin=origin,
+        base_path=base_path,
+        config=CALDAV_PRINCIPAL_REPORT_CONFIG,
+    )
+
+
+async def evaluate_principal_match(
+    store: CalendarStore,
+    principal_store: PrincipalStore,
+    query: PrincipalMatchQuery,
+    *,
+    owner_href: str | None = None,
+    max_resource_size: int | None = None,
+    origin: tuple[str, str, int] | None = None,
+    base_path: str = "",
+) -> WebDavMultiStatus:
+    deps = _deps(
+        store,
+        principal_store,
+        owner_href=owner_href,
+        max_resource_size=max_resource_size,
+    )
+    return await _webdav_evaluate_principal_match(
+        deps,
+        query,
+        origin=origin,
+        base_path=base_path,
+        config=CALDAV_PRINCIPAL_REPORT_CONFIG,
+    )
+
+
+async def evaluate_principal_search(
+    store: CalendarStore,
+    principal_store: PrincipalStore,
+    query: PrincipalSearchQuery,
+    *,
+    owner_href: str | None = None,
+    max_resource_size: int | None = None,
+    origin: tuple[str, str, int] | None = None,
+) -> WebDavMultiStatus:
+    deps = _deps(
+        store,
+        principal_store,
+        owner_href=owner_href,
+        max_resource_size=max_resource_size,
+    )
+    return await _webdav_evaluate_principal_search(
+        deps,
+        query,
+        origin=origin,
+        config=CALDAV_PRINCIPAL_REPORT_CONFIG,
+    )
+
 
 SAMPLE_VEVENT = """BEGIN:VCALENDAR
 VERSION:2.0

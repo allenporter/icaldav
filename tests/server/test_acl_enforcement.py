@@ -11,7 +11,7 @@ from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer, make_mocked_request
 from aiohttp.typedefs import Handler
 
-from icaldav.engine.properties import evaluate_propfind
+from icaldav.engine.property_specs import PROPERTY_SPECS
 from icaldav.server.auth import HttpAuthConfig, dict_bearer_verifier
 from icaldav.server.http import DavHttpError
 from icaldav.server.router import create_app
@@ -23,6 +23,7 @@ from icaldav.webdav.engine.models import (
     PropfindRequest,
     SpecialPropertyValue,
 )
+from icaldav.webdav.engine.propfind import PropfindDeps, evaluate_webdav_propfind
 from icaldav.webdav.server.access import (
     USER_REQUEST_KEY,
     check_privileges,
@@ -688,10 +689,13 @@ async def test_unregistered_bearer_user_rejected_with_403_and_blank_user_normali
         await check_privileges(unreg_req, ctx, [])
     assert exc_info.value.status == 403
 
-    # evaluate_propfind with blank user_id must not leak owner principal
-    ms = await evaluate_propfind(
-        store,
-        ps,
+    # evaluate_webdav_propfind with blank user_id must not leak owner principal
+    ms = await evaluate_webdav_propfind(
+        PropfindDeps(
+            store=store,
+            specs=PROPERTY_SPECS,
+            principal_store=ps,
+        ),
         PropfindQuery(
             href="/",
             depth=0,

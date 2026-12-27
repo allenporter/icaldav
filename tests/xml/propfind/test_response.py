@@ -5,8 +5,12 @@ import xml.etree.ElementTree as ET
 import pytest
 from syrupy.assertion import SnapshotAssertion
 
-from icaldav.engine.acl import ALL_NON_ABSTRACT_PRIVILEGES
-from icaldav.webdav.engine.acl import AccessControlEntry, SupportedPrivilege
+from icaldav.engine.acl import DEFAULT_SUPPORTED_PRIVILEGES
+from icaldav.webdav.engine.acl import (
+    AccessControlEntry,
+    SupportedPrivilege,
+    flatten_non_abstract_privileges,
+)
 from icaldav.webdav.engine.models import (
     ExpandedPropertyValue,
     PropstatBlock,
@@ -28,6 +32,10 @@ from icaldav.xml.propfind import (
     build_propfind_response_xml,
     extract_property_hrefs,
     parse_multistatus_xml,
+)
+
+ALL_NON_ABSTRACT_PRIVILEGES = tuple(
+    flatten_non_abstract_privileges(DEFAULT_SUPPORTED_PRIVILEGES)
 )
 
 # Billion Laughs (exponential entity expansion) attack payload.

@@ -5,8 +5,8 @@ from __future__ import annotations
 from functools import partial
 
 from icaldav.engine.acl import DEFAULT_SUPPORTED_PRIVILEGES
-from icaldav.engine.principal_reports import CALDAV_PRINCIPAL_REPORT_CONFIG
 from icaldav.engine.property_specs import (
+    CALDAV_PRINCIPAL_REPORT_CONFIG,
     build_caldav_property_specs,
     classify_caldav_collection,
     resolve_caldav_supported_reports,

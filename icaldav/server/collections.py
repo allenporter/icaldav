@@ -6,9 +6,6 @@ from collections.abc import Sequence
 
 from aiohttp import web
 
-from icaldav.engine.collections import (
-    list_descendant_collections,
-)
 from icaldav.server.context import ServerContext
 from icaldav.server.http import DavHttpError, collection_ancestors
 from icaldav.store.types import CalendarResource, CalendarStore, CollectionKind
@@ -35,6 +32,17 @@ async def has_calendar_ancestor(store: CalendarStore, coll: CollectionPath) -> b
         if await store.get_collection_kind(candidate) == CollectionKind.CALENDAR:
             return True
     return False
+
+
+async def list_descendant_collections(
+    store: CalendarStore, parent: CollectionPath
+) -> list[CollectionPath]:
+    """Return sorted descendant collections strictly beneath `parent`."""
+    all_colls = await store.list_collections()
+    if parent.canonical == "/":
+        return [coll for coll in all_colls if coll.canonical != "/"]
+    prefix = f"{parent.canonical}/"
+    return [coll for coll in all_colls if coll.canonical.startswith(prefix)]
 
 
 async def has_child_collections(store: CalendarStore, coll: CollectionPath) -> bool:

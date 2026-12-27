@@ -7,11 +7,7 @@ from collections.abc import AsyncGenerator, AsyncIterator, Mapping
 from aiohttp import web
 
 from icaldav.engine.property_specs import DEFAULT_SUPPORTED_COMPONENTS
-from icaldav.engine.proppatch import (
-    COLLECTION_ONLY_CALDAV_PROPERTIES,
-    validate_calendar_collection_props,
-    validate_proppatch_properties,
-)
+from icaldav.engine.proppatch import validate_calendar_collection_props
 from icaldav.engine.validation import (
     extract_calendar_uid,
     parse_calendar_content_type_value,
@@ -20,7 +16,10 @@ from icaldav.engine.validation import (
 from icaldav.protocol import CALDAV, CalDavError, CalDavProp
 from icaldav.server.collections import has_calendar_ancestor, has_child_collections
 from icaldav.store.types import CalDavCollectionMeta, CalendarStore, CollectionKind
-from icaldav.webdav.engine.property_specs import PropertySpec
+from icaldav.webdav.engine.property_specs import (
+    PropertySpec,
+    validate_webdav_proppatch,
+)
 from icaldav.webdav.protocol import Depth, HttpHeader
 from icaldav.webdav.server.http import DavHttpError
 from icaldav.webdav.server.policy import ProppatchResult, WebDavPolicy
@@ -426,17 +425,16 @@ class CalDavPolicy(WebDavPolicy):
         is_collection: bool,
     ) -> ProppatchResult:
         """Validate CalDAV collection properties or reject collection-only props on leaves."""
-        del request, property_specs
+        del request
         if is_collection and isinstance(path, CollectionPath):
             coll_kind = await self._store.get_collection_kind(path)
             if coll_kind != CollectionKind.COLLECTION:
                 return validate_calendar_collection_props(
-                    dict(set_props), list(remove_props)
+                    set_props, remove_props, property_specs=property_specs
                 )
-        ok_props, failed_props = validate_proppatch_properties(
-            dict(set_props),
-            list(remove_props),
-            extra_protected=COLLECTION_ONLY_CALDAV_PROPERTIES,
+        # Non-calendar collections and leaf resources both forbid calendar collection-only props.
+        ok_props, failed_props = validate_webdav_proppatch(
+            set_props, remove_props, property_specs, is_collection=False
         )
         return ok_props, failed_props, {}
 

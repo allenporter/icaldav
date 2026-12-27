@@ -30,7 +30,7 @@ from icaldav.protocol import (
     ICalComponent,
     decode_supported_calendar_component_set,
 )
-from icaldav.store.principal_types import PrincipalInfo, PrincipalStore
+from icaldav.store.principal_types import PrincipalInfo
 from icaldav.store.types import (
     CalDavCollectionMeta,
     CalendarResource,
@@ -38,8 +38,8 @@ from icaldav.store.types import (
     CollectionKind,
 )
 from icaldav.webdav.engine.acl import AccessControlEntry, deserialize_acl
+from icaldav.webdav.engine.expand import PrincipalReportConfig
 from icaldav.webdav.engine.models import (
-    BasePropertyValue,
     PropertyValue,
     PropfindRequest,
     WebDavResourceStatus,
@@ -54,9 +54,6 @@ from icaldav.webdav.engine.prop_eval import (
 from icaldav.webdav.engine.prop_eval import (
     required_privilege_for_prop as _webdav_required_privilege_for_prop,
 )
-from icaldav.webdav.engine.prop_eval import (
-    resolve_single_prop as _webdav_resolve_single_prop,
-)
 from icaldav.webdav.engine.property_specs import (
     PropertySpec as PropertySpec,
 )
@@ -66,25 +63,52 @@ from icaldav.webdav.engine.property_specs import (
     merge_property_specs,
 )
 from icaldav.webdav.engine.property_specs import (
-    required_privileges_for_propfind as _webdav_required_privileges_for_propfind,
-)
-from icaldav.webdav.engine.property_specs import (
     required_privileges_for_props as _webdav_required_privileges_for_props,
 )
-from icaldav.webdav.engine.propfind import PropfindDeps
 from icaldav.webdav.protocol import DAV, DavProp
 from icaldav.webdav.store.principals import WebDavPrincipal
-from icaldav.webdav.store.protocols import (
-    AclStore,
-    LockStore,
-    PropertyStore,
-    SyncStore,
-    WebDavStore,
-)
 from icaldav.webdav.store.types import CollectionMeta, PropertyTag, ResourceMeta
 
 _SUPPORTED_COMPONENT_SET_TAG = PropertyTag(
     CALDAV, CalDavProp.SUPPORTED_CALENDAR_COMPONENT_SET
+)
+_DISPLAYNAME_TAG = PropertyTag(DAV, DavProp.DISPLAYNAME)
+_EMAIL_TAG = PropertyTag(DAV, "email")
+_CALENDAR_HOME_SET_TAG = PropertyTag(CALDAV, CalDavProp.CALENDAR_HOME_SET)
+_CALENDAR_USER_ADDRESS_SET_TAG = PropertyTag(
+    CALDAV, CalDavProp.CALENDAR_USER_ADDRESS_SET
+)
+
+SEARCHABLE_PRINCIPAL_PROPERTY_DESCRIPTIONS: tuple[tuple[PropertyTag, str], ...] = (
+    (_DISPLAYNAME_TAG, "Display name"),
+    (_CALENDAR_USER_ADDRESS_SET_TAG, "Calendar user address"),
+)
+"""Advertised RFC 3744 §9.5 searchable principal properties and English descriptions."""
+
+
+def _caldav_searchable_principal_value(
+    principal: WebDavPrincipal, prop_tag: PropertyTag
+) -> str | None:
+    if isinstance(principal, PrincipalInfo) and prop_tag in (
+        _EMAIL_TAG,
+        _CALENDAR_USER_ADDRESS_SET_TAG,
+    ):
+        return principal.email or None
+    return None
+
+
+CALDAV_PRINCIPAL_REPORT_CONFIG = PrincipalReportConfig(
+    extra_href_set_props=frozenset(
+        {_CALENDAR_HOME_SET_TAG, _CALENDAR_USER_ADDRESS_SET_TAG}
+    ),
+    extra_caller_dependent_principal_props=frozenset(
+        {_CALENDAR_HOME_SET_TAG, _CALENDAR_USER_ADDRESS_SET_TAG}
+    ),
+    searchable_property_descriptions=SEARCHABLE_PRINCIPAL_PROPERTY_DESCRIPTIONS,
+    searchable_props=frozenset(
+        {_DISPLAYNAME_TAG, _EMAIL_TAG, _CALENDAR_USER_ADDRESS_SET_TAG}
+    ),
+    searchable_value_resolver=_caldav_searchable_principal_value,
 )
 
 DEFAULT_SUPPORTED_COMPONENTS = (
@@ -272,25 +296,6 @@ def required_privileges_for_props(
     return _webdav_required_privileges_for_props(tags, PROPERTY_SPECS)
 
 
-def required_privileges_for_propfind(
-    request: PropfindRequest,
-) -> tuple[PropertyTag, ...]:
-    """Return deduplicated privileges required to satisfy a `PropfindRequest`."""
-    return _webdav_required_privileges_for_propfind(request, PROPERTY_SPECS)
-
-
-def resolve_single_prop(
-    ctx: WebDavResourceTarget,
-    tag: PropertyTag,
-    *,
-    max_resource_size: int | None = None,
-) -> BasePropertyValue | None:
-    """Resolve one property tag against CalDAV live resolvers or dead properties."""
-    return _webdav_resolve_single_prop(
-        ctx, tag, caldav_property_specs(max_resource_size)
-    )
-
-
 def evaluate_target(
     ctx: WebDavResourceTarget,
     request: PropfindRequest,
@@ -379,31 +384,4 @@ async def load_calendar_resource_target(
             else ORDINARY_RESOURCE_REPORTS
         ),
         principal_collection_set=("/principals/",),
-    )
-
-
-def build_caldav_propfind_deps(
-    store: CalendarStore,
-    principal_store: PrincipalStore,
-    *,
-    owner_href: str | None = None,
-    max_resource_size: int | None = None,
-) -> PropfindDeps:
-    """Build `PropfindDeps` wiring a `CalendarStore` + `PrincipalStore` onto `webdav.engine.propfind`."""
-    if not isinstance(store, WebDavStore):
-        raise TypeError(
-            f"CalDAV store {type(store).__name__} must implement WebDavStore"
-        )
-    return PropfindDeps(
-        store=store,
-        specs=caldav_property_specs(max_resource_size),
-        property_store=store if isinstance(store, PropertyStore) else None,
-        lock_store=store if isinstance(store, LockStore) else None,
-        acl_store=store if isinstance(store, AclStore) else None,
-        sync_store=store if isinstance(store, SyncStore) else None,
-        principal_store=principal_store,
-        owner_href=owner_href,
-        collection_classifier=classify_caldav_collection,
-        supported_privileges=DEFAULT_SUPPORTED_PRIVILEGES,
-        supported_reports_resolver=resolve_caldav_supported_reports,
     )
