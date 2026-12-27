@@ -204,6 +204,16 @@ async def test_principal_store_contract_get_principal(
         await principal_store.get_principal("nonexistent")
 
 
+async def test_principal_store_contract_get_principal_by_path_trailing_slash(
+    principal_store: PrincipalStore,
+) -> None:
+    """Contract test: get_principal_by_path matches paths with or without trailing slash."""
+    alice = await principal_store.get_principal("alice")
+    assert await principal_store.get_principal_by_path("/principals/alice/") == alice
+    assert await principal_store.get_principal_by_path("/principals/alice") == alice
+    assert await principal_store.get_principal_by_path("/principals/nobody/") is None
+
+
 async def test_principal_store_contract_search_principals(
     principal_store: PrincipalStore,
 ) -> None:

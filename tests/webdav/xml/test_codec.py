@@ -14,6 +14,7 @@ from icaldav.webdav.protocol import (
     is_infoset_value,
     qname,
     strip_infoset_prefix,
+    strip_ns,
     unquote_etag,
 )
 from icaldav.webdav.store.types import PropertyTag
@@ -39,6 +40,13 @@ from icaldav.webdav.xml.codec import (
     serialize_xml,
 )
 from icaldav.webdav.xml.namespaces import DAV_RESPONSE
+
+
+def test_strip_ns() -> None:
+    """Test Clark notation namespace stripping."""
+    assert strip_ns("{DAV:}href") == "href"
+    assert strip_ns("href") == "href"
+    assert strip_ns("{urn:ietf:params:xml:ns:caldav}calendar") == "calendar"
 
 
 def test_clark_tag_round_trip_and_errors() -> None:
