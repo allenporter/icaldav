@@ -13,13 +13,15 @@ Covers pure-Python invariants complementary to the HTTP differential suite:
 
 from __future__ import annotations
 
+from functools import partial
+
 import pytest
 from aiohttp.test_utils import make_mocked_request
 from hypothesis import assume, given
 from hypothesis import strategies as st
 from multidict import CIMultiDict
 
-from icaldav.engine.acl import DEFAULT_SUPPORTED_PRIVILEGES, evaluate_privileges
+from icaldav.engine.acl import DEFAULT_SUPPORTED_PRIVILEGES
 from icaldav.engine.validation import (
     validate_calendar_object,
     validate_calendar_timezone,
@@ -32,6 +34,9 @@ from icaldav.webdav.engine.acl import (
     PrincipalMatchKind,
     deserialize_acl,
     serialize_acl,
+)
+from icaldav.webdav.engine.acl import (
+    evaluate_privileges as _webdav_evaluate_privileges,
 )
 from icaldav.webdav.engine.acl_conflicts import validate_protected_ace_conflicts
 from icaldav.webdav.engine.if_header import (
@@ -74,6 +79,10 @@ from .lock_if_oracle import (
 )
 from .reference_oracle import OracleAce, OraclePrincipal, ReferenceCalDavOracle
 from .wire_helpers import NS_X
+
+evaluate_privileges = partial(
+    _webdav_evaluate_privileges, supported_privileges=DEFAULT_SUPPORTED_PRIVILEGES
+)
 
 _ACL_PRIVILEGES = [
     (DAV, "all"),

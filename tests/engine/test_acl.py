@@ -1,14 +1,10 @@
 """Unit tests for ACL domain models and privilege tree (RFC 3744, RFC 4791 §6.1)."""
 
+from functools import partial
+
 import pytest
 
-from icaldav.engine.acl import (
-    ALL_NON_ABSTRACT_PRIVILEGES,
-    DEFAULT_SUPPORTED_PRIVILEGES,
-    evaluate_privileges,
-    flatten_non_abstract_privileges,
-    validate_acl_aces,
-)
+from icaldav.engine.acl import DEFAULT_SUPPORTED_PRIVILEGES
 from icaldav.webdav.engine.acl import (
     AccessControlEntry,
     AclPrecondition,
@@ -17,12 +13,29 @@ from icaldav.webdav.engine.acl import (
     SupportedPrivilege,
     default_owner_acl,
     deserialize_acl,
+    flatten_non_abstract_privileges,
     serialize_acl,
+)
+from icaldav.webdav.engine.acl import (
+    evaluate_privileges as _webdav_evaluate_privileges,
+)
+from icaldav.webdav.engine.acl import (
+    validate_acl_aces as _webdav_validate_acl_aces,
 )
 from icaldav.webdav.engine.acl_conflicts import validate_protected_ace_conflicts
 from icaldav.webdav.store.types import PropertyTag
 from icaldav.webdav.xml.namespaces import DAV, DavPrivilege, DavProp
 from icaldav.xml.namespaces import CALDAV, CalDavPrivilege
+
+ALL_NON_ABSTRACT_PRIVILEGES = tuple(
+    flatten_non_abstract_privileges(DEFAULT_SUPPORTED_PRIVILEGES)
+)
+evaluate_privileges = partial(
+    _webdav_evaluate_privileges, supported_privileges=DEFAULT_SUPPORTED_PRIVILEGES
+)
+validate_acl_aces = partial(
+    _webdav_validate_acl_aces, supported_privileges=DEFAULT_SUPPORTED_PRIVILEGES
+)
 
 
 def test_flatten_non_abstract_privileges_skips_abstract_nodes() -> None:

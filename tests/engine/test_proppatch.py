@@ -4,11 +4,11 @@ import xml.etree.ElementTree as ET
 
 import pytest
 
-from icaldav.engine.proppatch import (
-    COLLECTION_ONLY_CALDAV_PROPERTIES,
-    PROTECTED_PROPERTIES,
-    validate_calendar_collection_props,
-    validate_proppatch_properties,
+from icaldav.engine.property_specs import PROPERTY_SPECS
+from icaldav.engine.proppatch import validate_calendar_collection_props
+from icaldav.webdav.engine.property_specs import (
+    protected_property_tags,
+    validate_webdav_proppatch,
 )
 from icaldav.webdav.store.types import PropertyTag
 from icaldav.webdav.xml.codec import encode_infoset
@@ -23,25 +23,30 @@ def test_validate_proppatch_properties_splits_ok_and_protected() -> None:
     etag_tag = PropertyTag(DAV, DavProp.GETETAG)
     acl_tag = PropertyTag(DAV, DavProp.ACL)
 
-    ok_props, failed_props = validate_proppatch_properties(
+    ok_props, failed_props = validate_webdav_proppatch(
         {dead_tag: "blue", etag_tag: "fake"},
         [acl_tag],
+        PROPERTY_SPECS,
+        is_collection=True,
     )
     assert ok_props == [dead_tag]
     assert failed_props == {etag_tag: 403, acl_tag: 403}
 
 
-def test_validate_proppatch_properties_extra_protected() -> None:
-    """extra_protected blocks collection-only CalDAV properties on resources."""
+def test_validate_proppatch_properties_blocks_collection_only_on_resources() -> None:
+    """is_collection=False blocks collection-only CalDAV properties on resources."""
     desc_tag = PropertyTag(CALDAV, CalDavProp.CALENDAR_DESCRIPTION)
-    ok_props, failed_props = validate_proppatch_properties(
+    ok_props, failed_props = validate_webdav_proppatch(
         {desc_tag: "desc"},
         [],
-        extra_protected=COLLECTION_ONLY_CALDAV_PROPERTIES,
+        PROPERTY_SPECS,
+        is_collection=False,
     )
     assert ok_props == []
     assert failed_props == {desc_tag: 403}
-    assert PropertyTag(DAV, DavProp.RESOURCETYPE) in PROTECTED_PROPERTIES
+    assert PropertyTag(DAV, DavProp.RESOURCETYPE) in protected_property_tags(
+        PROPERTY_SPECS, is_collection=True
+    )
 
 
 @pytest.mark.parametrize(

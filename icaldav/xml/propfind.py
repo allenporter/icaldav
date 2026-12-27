@@ -7,8 +7,10 @@ from dataclasses import dataclass
 from functools import partial
 from typing import Any
 
-from icaldav.engine.expand import extract_property_hrefs as extract_property_hrefs
 from icaldav.protocol import CalDavAttr, CalDavTag
+from icaldav.webdav.engine.expand import (
+    extract_property_hrefs as extract_property_hrefs,
+)
 from icaldav.webdav.engine.models import WebDavMultiStatus
 from icaldav.webdav.store.types import PropertyTag
 from icaldav.webdav.xml.codec import append_href, parse_http_status, parse_xml
