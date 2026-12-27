@@ -188,7 +188,9 @@ async def test_path1_incremental_deletion(harness: LoopbackHarness) -> None:
     assert [e.summary for e in cal.events] == ["Standup Sync"]
 
 
-async def test_path1_delete_unknown_href_and_percent_encoded_href() -> None:
+async def test_path1_delete_unknown_href_and_percent_encoded_href(
+    local_store: MemorySyncCache,
+) -> None:
     """Deleting a percent-encoded cached href counts 1; deleting an absent href counts 0."""
 
     async def handle_report(_request: web.Request) -> web.Response:
@@ -202,7 +204,6 @@ async def test_path1_delete_unknown_href_and_percent_encoded_href() -> None:
 
     app = web.Application()
     app.router.add_route("REPORT", "/work/", handle_report)
-    local_store = MemorySyncCache()
     await local_store.save_resource(
         CalendarResource(
             path=ResourcePath.parse("/work/my event.ics"),
@@ -230,7 +231,9 @@ async def test_path1_delete_unknown_href_and_percent_encoded_href() -> None:
     assert await local_store.get_sync_token("/work") == "https://example.com/sync/2"
 
 
-async def test_path1_paginated_add_then_delete_skips_multiget() -> None:
+async def test_path1_paginated_add_then_delete_skips_multiget(
+    local_store: MemorySyncCache,
+) -> None:
     """Cross-page add-then-delete skips multiget and removes any cached copy; delete-then-add keeps it."""
     multiget_calls = 0
 
@@ -266,7 +269,6 @@ async def test_path1_paginated_add_then_delete_skips_multiget() -> None:
 
     app = web.Application()
     app.router.add_route("REPORT", "/work/", handle_report)
-    local_store = MemorySyncCache()
     await local_store.save_resource(
         CalendarResource(
             path=ResourcePath.parse("/work/back.ics"),
@@ -296,7 +298,9 @@ async def test_path1_paginated_add_then_delete_skips_multiget() -> None:
     assert stored.etag == "b2"
 
 
-async def test_path1_ignores_out_of_collection_tombstones() -> None:
+async def test_path1_ignores_out_of_collection_tombstones(
+    local_store: MemorySyncCache,
+) -> None:
     """RFC 6578 sync-level 1 tombstones outside the target collection do not delete sibling caches."""
 
     async def handle_report(_request: web.Request) -> web.Response:
@@ -310,7 +314,6 @@ async def test_path1_ignores_out_of_collection_tombstones() -> None:
 
     app = web.Application()
     app.router.add_route("REPORT", "/work/", handle_report)
-    local_store = MemorySyncCache()
     await local_store.save_resource(
         CalendarResource(
             path=ResourcePath.parse("/personal/other.ics"),
@@ -464,14 +467,16 @@ async def _recording_sync_manager(
     app = create_app(server_store, default_user="user")
     app.middlewares.append(_record)
     local_store = MemorySyncCache()
-
-    async with (
-        TestServer(app) as server,
-        TestClient(server) as test_http_client,
-        CalDavClient(session=test_http_client.session) as client,
-    ):
-        col_url = str(server.make_url(collection_path))
-        yield CalDavSyncManager(client, col_url, local_store), client, recorded
+    try:
+        async with (
+            TestServer(app) as server,
+            TestClient(server) as test_http_client,
+            CalDavClient(session=test_http_client.session) as client,
+        ):
+            col_url = str(server.make_url(collection_path))
+            yield CalDavSyncManager(client, col_url, local_store), client, recorded
+    finally:
+        await local_store.close()
 
 
 async def test_path2_etag_diff_does_not_persist_fabricated_token(
@@ -500,7 +505,9 @@ async def test_path2_etag_diff_does_not_persist_fabricated_token(
     assert await harness.local_store.get_sync_token("/work") is None
 
 
-async def test_path1_missing_server_token_does_not_fabricate_token() -> None:
+async def test_path1_missing_server_token_does_not_fabricate_token(
+    local_store: MemorySyncCache,
+) -> None:
     """Missing server sync-token leaves store token None even after saving resources."""
     responses = [
         ReportMultiStatus(
@@ -521,17 +528,8 @@ async def test_path1_missing_server_token_does_not_fabricate_token() -> None:
 
     app = web.Application()
     app.router.add_route("REPORT", "/work/", handle_report)
-    local_store = MemorySyncCache()
 
-    async with (
-        TestServer(app) as server,
-        TestClient(server) as test_http_client,
-        CalDavClient(session=test_http_client.session) as client,
-    ):
-        sync_mgr = CalDavSyncManager(
-            client, str(server.make_url("/work/")), local_store
-        )
-
+    async with _serve_sync_manager(app, local_store) as sync_mgr:
         res1 = await sync_mgr.sync()
         assert res1.sync_token is None
         assert res1.added == 1
@@ -581,7 +579,9 @@ async def test_root_collection_url_preserves_slash() -> None:
     assert all(path == "/" for _method, path in recorded)
 
 
-async def test_sync_manager_handles_507_pagination() -> None:
+async def test_sync_manager_handles_507_pagination(
+    local_store: MemorySyncCache,
+) -> None:
     """CalDavSyncManager syncs all pages of a 507-truncated sync-collection response."""
     seen_tokens: list[str] = []
 
@@ -616,16 +616,8 @@ async def test_sync_manager_handles_507_pagination() -> None:
 
     app = web.Application()
     app.router.add_route("REPORT", "/work/", handle_report)
-    local_store = MemorySyncCache()
 
-    async with (
-        TestServer(app) as server,
-        TestClient(server) as test_http_client,
-        CalDavClient(session=test_http_client.session) as client,
-    ):
-        sync_mgr = CalDavSyncManager(
-            client, str(server.make_url("/work/")), local_store
-        )
+    async with _serve_sync_manager(app, local_store) as sync_mgr:
         result = await sync_mgr.sync()
 
     assert seen_tokens == ["", "https://example.com/sync/1"]
@@ -687,9 +679,9 @@ def _propfind_xml(
     return build_propfind_response_xml(WebDavMultiStatus(responses=responses))
 
 
-async def test_sync_collection_multiget_preserves_raw_href_and_skips_unmodified() -> (
-    None
-):
+async def test_sync_collection_multiget_preserves_raw_href_and_skips_unmodified(
+    local_store: MemorySyncCache,
+) -> None:
     """ETag-only sync-collection entries forward raw hrefs to multiget and skip unchanged items."""
     multiget_hrefs: list[list[str]] = []
 
@@ -718,7 +710,6 @@ async def test_sync_collection_multiget_preserves_raw_href_and_skips_unmodified(
 
     app = web.Application()
     app.router.add_route("REPORT", "/work/", handle_report)
-    local_store = MemorySyncCache()
     await local_store.save_resource(
         CalendarResource(
             path=ResourcePath.parse("/work/same.ics"),
@@ -741,7 +732,9 @@ async def test_sync_collection_multiget_preserves_raw_href_and_skips_unmodified(
     assert stored.etag == "e1"
 
 
-async def test_etag_diff_multiget_preserves_raw_href_and_skips_unmodified() -> None:
+async def test_etag_diff_multiget_preserves_raw_href_and_skips_unmodified(
+    local_store: MemorySyncCache,
+) -> None:
     """ETag diff forwards raw PROPFIND hrefs to multiget, skips unchanged items, and deletes missing."""
     multiget_hrefs: list[list[str]] = []
 
@@ -768,7 +761,6 @@ async def test_etag_diff_multiget_preserves_raw_href_and_skips_unmodified() -> N
     app = web.Application()
     app.router.add_route("PROPFIND", "/work/", handle_propfind)
     app.router.add_route("REPORT", "/work/", handle_report)
-    local_store = MemorySyncCache()
     await local_store.save_resource(
         CalendarResource(
             path=ResourcePath.parse("/work/same.ics"),
@@ -799,7 +791,9 @@ async def test_etag_diff_multiget_preserves_raw_href_and_skips_unmodified() -> N
     assert await local_store.get_resource("/work/deleted.ics") is None
 
 
-async def test_etag_diff_counts_reverted_etag_as_unmodified() -> None:
+async def test_etag_diff_counts_reverted_etag_as_unmodified(
+    local_store: MemorySyncCache,
+) -> None:
     """When multiget returns the cached ETag after PROPFIND saw a new one, count unmodified."""
 
     async def handle_propfind(_request: web.Request) -> web.Response:
@@ -819,7 +813,6 @@ async def test_etag_diff_counts_reverted_etag_as_unmodified() -> None:
     app = web.Application()
     app.router.add_route("PROPFIND", "/work/", handle_propfind)
     app.router.add_route("REPORT", "/work/", handle_report)
-    local_store = MemorySyncCache()
     await local_store.save_resource(
         CalendarResource(
             path=ResourcePath.parse("/work/e1.ics"), etag="e1", ics_data=SAMPLE_ICS_1
@@ -835,7 +828,9 @@ async def test_etag_diff_counts_reverted_etag_as_unmodified() -> None:
     assert result.unmodified == 1
 
 
-async def test_sync_collection_deduplicates_paginated_hrefs() -> None:
+async def test_sync_collection_deduplicates_paginated_hrefs(
+    local_store: MemorySyncCache,
+) -> None:
     """Duplicate canonical hrefs across 507 pages use last-wins and avoid redundant multiget."""
     multiget_calls = 0
 
@@ -869,7 +864,6 @@ async def test_sync_collection_deduplicates_paginated_hrefs() -> None:
 
     app = web.Application()
     app.router.add_route("REPORT", "/work/", handle_report)
-    local_store = MemorySyncCache()
 
     async with _serve_sync_manager(app, local_store) as sync_mgr:
         result = await sync_mgr.sync()
@@ -1013,7 +1007,9 @@ async def test_etag_diff_clears_token_on_delete_failure() -> None:
     assert await local_store.get_sync_token("/work") is None
 
 
-async def test_etag_diff_preserves_token_on_multiget_failure() -> None:
+async def test_etag_diff_preserves_token_on_multiget_failure(
+    local_store: MemorySyncCache,
+) -> None:
     """A pre-write calendar-multiget failure leaves the stored sync token intact."""
 
     async def handle_propfind(_request: web.Request) -> web.Response:
@@ -1026,7 +1022,6 @@ async def test_etag_diff_preserves_token_on_multiget_failure() -> None:
     app = web.Application()
     app.router.add_route("PROPFIND", "/work/", handle_propfind)
     app.router.add_route("REPORT", "/work/", handle_report)
-    local_store = MemorySyncCache()
     await local_store.set_sync_token("/work", "https://example.com/sync/1")
 
     async with _serve_sync_manager(app, local_store) as sync_mgr:
@@ -1076,14 +1071,15 @@ def _make_etag_diff_app(
 
 
 @pytest.mark.parametrize("status", [400, 404, 405, 409, 412, 501])
-async def test_sync_falls_back_to_etag_diff_on_http_error(status: int) -> None:
+async def test_sync_falls_back_to_etag_diff_on_http_error(
+    status: int, local_store: MemorySyncCache
+) -> None:
     """sync-collection HTTP 400/404/405/409/412/501 falls back to ETag diff and clears token."""
 
     async def handle_sync(_request: web.Request) -> web.Response:
         return web.Response(status=status, text="unsupported")
 
     app = _make_etag_diff_app(handle_sync)
-    local_store = MemorySyncCache()
     await local_store.set_sync_token("/work", "https://example.com/sync/1")
 
     async with _serve_sync_manager(app, local_store) as sync_mgr:
@@ -1107,6 +1103,7 @@ async def test_sync_falls_back_to_etag_diff_on_http_error(status: int) -> None:
 async def test_sync_falls_back_to_etag_diff_on_sync_precondition(
     status: int,
     condition: str,
+    local_store: MemorySyncCache,
 ) -> None:
     """RFC 6578 valid-sync-token (403/409/412) and supported-report (403) trigger ETag diff fallback."""
 
@@ -1118,7 +1115,6 @@ async def test_sync_falls_back_to_etag_diff_on_sync_precondition(
         )
 
     app = _make_etag_diff_app(handle_sync)
-    local_store = MemorySyncCache()
     await local_store.set_sync_token("/work", "https://example.com/sync/expired")
 
     async with _serve_sync_manager(app, local_store) as sync_mgr:
@@ -1130,7 +1126,9 @@ async def test_sync_falls_back_to_etag_diff_on_sync_precondition(
     assert await local_store.get_sync_token("/work") is None
 
 
-async def test_sync_clears_token_on_valid_sync_token_even_if_propfind_fails() -> None:
+async def test_sync_clears_token_on_valid_sync_token_even_if_propfind_fails(
+    local_store: MemorySyncCache,
+) -> None:
     """DAV:valid-sync-token clears the dead token even when the fallback PROPFIND fails."""
 
     async def handle_sync(_request: web.Request) -> web.Response:
@@ -1141,7 +1139,6 @@ async def test_sync_clears_token_on_valid_sync_token_even_if_propfind_fails() ->
         )
 
     app = _make_etag_diff_app(handle_sync, propfind_status=503)
-    local_store = MemorySyncCache()
     await local_store.set_sync_token("/work", "https://example.com/sync/expired")
 
     async with _serve_sync_manager(app, local_store) as sync_mgr:
@@ -1152,14 +1149,15 @@ async def test_sync_clears_token_on_valid_sync_token_even_if_propfind_fails() ->
     assert await local_store.get_sync_token("/work") is None
 
 
-async def test_sync_preserves_token_when_fallback_propfind_fails_on_404() -> None:
+async def test_sync_preserves_token_when_fallback_propfind_fails_on_404(
+    local_store: MemorySyncCache,
+) -> None:
     """A missing collection (404 on both sync-collection and PROPFIND) keeps cache and token intact."""
 
     async def handle_sync(_request: web.Request) -> web.Response:
         return web.Response(status=404, text="missing")
 
     app = _make_etag_diff_app(handle_sync, propfind_status=404)
-    local_store = MemorySyncCache()
     await local_store.save_resource(
         CalendarResource(
             path=ResourcePath.parse("/work/keep.ics"),
@@ -1178,9 +1176,9 @@ async def test_sync_preserves_token_when_fallback_propfind_fails_on_404() -> Non
     assert await local_store.get_resource("/work/keep.ics") is not None
 
 
-async def test_sync_fallback_on_403_supported_report_preserves_token_if_propfind_fails() -> (
-    None
-):
+async def test_sync_fallback_on_403_supported_report_preserves_token_if_propfind_fails(
+    local_store: MemorySyncCache,
+) -> None:
     """Non-token preconditions (supported-report) keep the stored token if fallback PROPFIND fails."""
 
     async def handle_sync(_request: web.Request) -> web.Response:
@@ -1191,7 +1189,6 @@ async def test_sync_fallback_on_403_supported_report_preserves_token_if_propfind
         )
 
     app = _make_etag_diff_app(handle_sync, propfind_status=503)
-    local_store = MemorySyncCache()
     await local_store.set_sync_token("/work", "https://example.com/sync/1")
 
     async with _serve_sync_manager(app, local_store) as sync_mgr:
@@ -1214,6 +1211,7 @@ async def test_sync_propagates_auth_error_without_fallback_or_clearing_token(
     status: int,
     body: bytes,
     content_type: str,
+    local_store: MemorySyncCache,
 ) -> None:
     """Auth/privilege errors propagate immediately without PROPFIND or token wipe."""
     propfind_called = False
@@ -1229,7 +1227,6 @@ async def test_sync_propagates_auth_error_without_fallback_or_clearing_token(
     app = web.Application()
     app.router.add_route("PROPFIND", "/work/", handle_propfind)
     app.router.add_route("REPORT", "/work/", handle_sync)
-    local_store = MemorySyncCache()
     await local_store.set_sync_token("/work", "https://example.com/sync/1")
 
     async with _serve_sync_manager(app, local_store) as sync_mgr:
@@ -1270,6 +1267,7 @@ async def test_sync_propagates_non_sync_precondition_without_fallback(
     status: int,
     body: bytes,
     exc_type: type[CalDavPreconditionError],
+    local_store: MemorySyncCache,
 ) -> None:
     """Non-sync `<DAV:error>` preconditions propagate without PROPFIND or token wipe."""
     propfind_called = False
@@ -1285,7 +1283,6 @@ async def test_sync_propagates_non_sync_precondition_without_fallback(
     app = web.Application()
     app.router.add_route("PROPFIND", "/work/", handle_propfind)
     app.router.add_route("REPORT", "/work/", handle_sync)
-    local_store = MemorySyncCache()
     await local_store.set_sync_token("/work", "https://example.com/sync/1")
 
     async with _serve_sync_manager(app, local_store) as sync_mgr:
@@ -1300,6 +1297,7 @@ async def test_sync_propagates_non_sync_precondition_without_fallback(
 @pytest.mark.parametrize("status", [200, 500, 503])
 async def test_sync_propagates_transient_and_non_207_errors_without_fallback(
     status: int,
+    local_store: MemorySyncCache,
 ) -> None:
     """Non-fallback HTTP statuses (200 non-207, 500, 503) propagate without PROPFIND or token wipe."""
     propfind_called = False
@@ -1315,7 +1313,6 @@ async def test_sync_propagates_transient_and_non_207_errors_without_fallback(
     app = web.Application()
     app.router.add_route("PROPFIND", "/work/", handle_propfind)
     app.router.add_route("REPORT", "/work/", handle_sync)
-    local_store = MemorySyncCache()
     await local_store.set_sync_token("/work", "https://example.com/sync/1")
 
     async with _serve_sync_manager(app, local_store) as sync_mgr:
@@ -1327,9 +1324,9 @@ async def test_sync_propagates_transient_and_non_207_errors_without_fallback(
     assert await local_store.get_sync_token("/work") == "https://example.com/sync/1"
 
 
-async def test_sync_collection_multiget_failure_does_not_fallback_or_clear_token() -> (
-    None
-):
+async def test_sync_collection_multiget_failure_does_not_fallback_or_clear_token(
+    local_store: MemorySyncCache,
+) -> None:
     """A calendar-multiget failure after sync-collection succeeds propagates without fallback."""
     propfind_called = False
 
@@ -1352,7 +1349,6 @@ async def test_sync_collection_multiget_failure_does_not_fallback_or_clear_token
     app = web.Application()
     app.router.add_route("PROPFIND", "/work/", handle_propfind)
     app.router.add_route("REPORT", "/work/", handle_report)
-    local_store = MemorySyncCache()
     await local_store.set_sync_token("/work", "https://example.com/sync/1")
 
     async with _serve_sync_manager(app, local_store) as sync_mgr:
@@ -1364,7 +1360,9 @@ async def test_sync_collection_multiget_failure_does_not_fallback_or_clear_token
     assert await local_store.get_sync_token("/work") == "https://example.com/sync/1"
 
 
-async def test_sync_falls_back_when_507_page2_returns_valid_sync_token_error() -> None:
+async def test_sync_falls_back_when_507_page2_returns_valid_sync_token_error(
+    local_store: MemorySyncCache,
+) -> None:
     """A 403 DAV:valid-sync-token on page 2 of 507 pagination falls back cleanly with no partial writes."""
 
     async def handle_sync(request: web.Request) -> web.Response:
@@ -1392,7 +1390,6 @@ async def test_sync_falls_back_when_507_page2_returns_valid_sync_token_error() -
         )
 
     app = _make_etag_diff_app(handle_sync)
-    local_store = MemorySyncCache()
     await local_store.set_sync_token("/work", "https://example.com/sync/1")
 
     async with _serve_sync_manager(app, local_store) as sync_mgr:
@@ -1421,9 +1418,9 @@ async def test_sync_recovers_from_invalid_sync_token_against_real_router(
     assert await harness.local_store.get_resource("/work/event1.ics") is not None
 
 
-async def test_sync_retries_empty_token_on_valid_sync_token_skips_cached_and_prunes() -> (
-    None
-):
+async def test_sync_retries_empty_token_on_valid_sync_token_skips_cached_and_prunes(
+    local_store: MemorySyncCache,
+) -> None:
     """DAV:valid-sync-token retries sync-collection with empty token, prunes deleted, and skips unchanged."""
     sent_tokens: list[str] = []
     multiget_hrefs: list[list[str]] = []
@@ -1466,7 +1463,6 @@ async def test_sync_retries_empty_token_on_valid_sync_token_skips_cached_and_pru
 
     app = web.Application()
     app.router.add_route("REPORT", "/work/", handle_report)
-    local_store = MemorySyncCache()
     await local_store.save_resource(
         CalendarResource(
             path=ResourcePath.parse("/work/unchanged.ics"),
@@ -1572,7 +1568,9 @@ def _report_pages_app(*pages: ReportMultiStatus) -> web.Application:
         ),
     ],
 )
-async def test_sync_collection_isolates_malformed_inline_ics(bad_ics: str) -> None:
+async def test_sync_collection_isolates_malformed_inline_ics(
+    bad_ics: str, local_store: MemorySyncCache
+) -> None:
     """Malformed inline .ics payloads (including empty 0-byte bodies) are skipped and reported."""
     app = _report_pages_app(
         ReportMultiStatus(
@@ -1583,7 +1581,6 @@ async def test_sync_collection_isolates_malformed_inline_ics(bad_ics: str) -> No
             sync_token="https://example.com/sync/1",
         )
     )
-    local_store = MemorySyncCache()
 
     async with _serve_sync_manager(app, local_store) as sync_mgr:
         result = await sync_mgr.sync()
@@ -1603,9 +1600,9 @@ async def test_sync_collection_isolates_malformed_inline_ics(bad_ics: str) -> No
     assert await local_store.get_sync_token("/work") == "https://example.com/sync/1"
 
 
-async def test_sync_collection_skips_unchanged_failed_inline_and_retries_on_etag_change() -> (
-    None
-):
+async def test_sync_collection_skips_unchanged_failed_inline_and_retries_on_etag_change(
+    local_store: MemorySyncCache,
+) -> None:
     """Unchanged failed inline items are skipped on resync and retried when ETag changes."""
     app = _report_pages_app(
         ReportMultiStatus(
@@ -1634,7 +1631,6 @@ async def test_sync_collection_skips_unchanged_failed_inline_and_retries_on_etag
             sync_token="https://example.com/sync/2",
         ),
     )
-    local_store = MemorySyncCache()
 
     async with _serve_sync_manager(app, local_store) as sync_mgr:
         res1 = await sync_mgr.sync()
@@ -1652,7 +1648,9 @@ async def test_sync_collection_skips_unchanged_failed_inline_and_retries_on_etag
     assert {e.summary for e in cal.events} == {"Work Meeting", "Standup Sync"}
 
 
-async def test_sync_collection_does_not_suppress_retry_when_etag_is_empty() -> None:
+async def test_sync_collection_does_not_suppress_retry_when_etag_is_empty(
+    local_store: MemorySyncCache,
+) -> None:
     """Malformed resources without a DAV:getetag are retried on later syncs once fixed."""
     app = _report_pages_app(
         ReportMultiStatus(
@@ -1668,7 +1666,6 @@ async def test_sync_collection_does_not_suppress_retry_when_etag_is_empty() -> N
             sync_token="https://example.com/sync/1",
         ),
     )
-    local_store = MemorySyncCache()
 
     async with _serve_sync_manager(app, local_store) as sync_mgr:
         res1 = await sync_mgr.sync()
@@ -1681,7 +1678,9 @@ async def test_sync_collection_does_not_suppress_retry_when_etag_is_empty() -> N
     assert await local_store.get_resource("/work/noetag.ics") is not None
 
 
-async def test_etag_diff_tracks_failed_etag_and_retries_on_change() -> None:
+async def test_etag_diff_tracks_failed_etag_and_retries_on_change(
+    local_store: MemorySyncCache,
+) -> None:
     """ETag diff skips unchanged failed items, updates error on new bad ETag, and saves once fixed."""
     multiget_hrefs: list[list[str]] = []
     remote_state = {"etag": "b1", "ics": "NOT VALID ICS"}
@@ -1720,7 +1719,6 @@ async def test_etag_diff_tracks_failed_etag_and_retries_on_change() -> None:
     app = web.Application()
     app.router.add_route("PROPFIND", "/work/", handle_propfind)
     app.router.add_route("REPORT", "/work/", handle_report)
-    local_store = MemorySyncCache()
 
     async with _serve_sync_manager(app, local_store) as sync_mgr:
         res1 = await sync_mgr.sync(force_full_sync=True)
@@ -1754,7 +1752,9 @@ async def test_etag_diff_tracks_failed_etag_and_retries_on_change() -> None:
     assert await local_store.get_resource("/work/bad.ics") is not None
 
 
-async def test_etag_diff_clears_failed_etag_on_revert_and_delete() -> None:
+async def test_etag_diff_clears_failed_etag_on_revert_and_delete(
+    local_store: MemorySyncCache,
+) -> None:
     """ETag diff preserves cached valid items on corrupt update and clears failure state on revert/delete."""
     remote_resources: list[tuple[str, str]] = [("/work/e1.ics", "v2")]
     multiget_payloads = {"/work/e1.ics": ("v2", "CORRUPT")}
@@ -1785,7 +1785,6 @@ async def test_etag_diff_clears_failed_etag_on_revert_and_delete() -> None:
     app = web.Application()
     app.router.add_route("PROPFIND", "/work/", handle_propfind)
     app.router.add_route("REPORT", "/work/", handle_report)
-    local_store = MemorySyncCache()
     await local_store.save_resource(
         CalendarResource(
             path=ResourcePath.parse("/work/e1.ics"), etag="v1", ics_data=SAMPLE_ICS_1
@@ -1822,9 +1821,9 @@ async def test_etag_diff_clears_failed_etag_on_revert_and_delete() -> None:
     assert res_recreate.errors == ()
 
 
-async def test_sync_collection_etag_only_skips_unchanged_failed_multiget_and_handles_empty_body() -> (
-    None
-):
+async def test_sync_collection_etag_only_skips_unchanged_failed_multiget_and_handles_empty_body(
+    local_store: MemorySyncCache,
+) -> None:
     """RFC 6578 ETag-only resync isolates empty 0-byte multiget payloads and skips unchanged failed ETags."""
     multiget_hrefs: list[list[str]] = []
 
@@ -1846,7 +1845,6 @@ async def test_sync_collection_etag_only_skips_unchanged_failed_multiget_and_han
 
     app = web.Application()
     app.router.add_route("REPORT", "/work/", handle_report)
-    local_store = MemorySyncCache()
 
     async with _serve_sync_manager(app, local_store) as sync_mgr:
         res1 = await sync_mgr.sync()
@@ -1858,9 +1856,9 @@ async def test_sync_collection_etag_only_skips_unchanged_failed_multiget_and_han
     assert res2.errors == ()
 
 
-async def test_sync_collection_multiget_deduplicates_duplicate_hrefs_last_wins() -> (
-    None
-):
+async def test_sync_collection_multiget_deduplicates_duplicate_hrefs_last_wins(
+    local_store: MemorySyncCache,
+) -> None:
     """Duplicate canonical hrefs in calendar-multiget use last-wins without leaving a stale error."""
 
     async def handle_report(request: web.Request) -> web.Response:
@@ -1884,7 +1882,6 @@ async def test_sync_collection_multiget_deduplicates_duplicate_hrefs_last_wins()
 
     app = web.Application()
     app.router.add_route("REPORT", "/work/", handle_report)
-    local_store = MemorySyncCache()
 
     async with _serve_sync_manager(app, local_store) as sync_mgr:
         result = await sync_mgr.sync()
@@ -1894,9 +1891,9 @@ async def test_sync_collection_multiget_deduplicates_duplicate_hrefs_last_wins()
     assert await local_store.get_resource("/work/e1.ics") is not None
 
 
-async def test_malformed_remote_update_preserves_cached_resource_and_clears_on_revert() -> (
-    None
-):
+async def test_malformed_remote_update_preserves_cached_resource_and_clears_on_revert(
+    local_store: MemorySyncCache,
+) -> None:
     """A corrupt remote update keeps the cached valid copy and clears failure state when reverted."""
     app = _report_pages_app(
         ReportMultiStatus(
@@ -1916,7 +1913,6 @@ async def test_malformed_remote_update_preserves_cached_resource_and_clears_on_r
             sync_token="https://example.com/sync/4",
         ),
     )
-    local_store = MemorySyncCache()
     await local_store.save_resource(
         CalendarResource(
             path=ResourcePath.parse("/work/e1.ics"), etag="v1", ics_data=SAMPLE_ICS_1
@@ -1942,7 +1938,9 @@ async def test_malformed_remote_update_preserves_cached_resource_and_clears_on_r
     assert res3.errors[0].etag == "v2"
 
 
-async def test_delete_and_empty_token_absence_clear_failed_etag_tracking() -> None:
+async def test_delete_and_empty_token_absence_clear_failed_etag_tracking(
+    local_store: MemorySyncCache,
+) -> None:
     """Tombstones and empty-token absence clear failure state so recreated items retry with the same ETag."""
     app = _report_pages_app(
         ReportMultiStatus(
@@ -1978,7 +1976,6 @@ async def test_delete_and_empty_token_absence_clear_failed_etag_tracking() -> No
             sync_token="https://example.com/sync/3",
         ),
     )
-    local_store = MemorySyncCache()
 
     async with _serve_sync_manager(app, local_store) as sync_mgr:
         res1 = await sync_mgr.sync()
@@ -2001,7 +1998,9 @@ async def test_delete_and_empty_token_absence_clear_failed_etag_tracking() -> No
     assert await local_store.get_resource("/work/e2.ics") is not None
 
 
-async def test_sync_accepts_iana_tzid_and_x_subcomponent() -> None:
+async def test_sync_accepts_iana_tzid_and_x_subcomponent(
+    local_store: MemorySyncCache,
+) -> None:
     """Real-world ICS with IANA TZID (no VTIMEZONE) and X- subcomponents syncs without error."""
     ics_with_extensions = (
         "BEGIN:VCALENDAR\n"
@@ -2028,7 +2027,6 @@ async def test_sync_accepts_iana_tzid_and_x_subcomponent() -> None:
             sync_token="https://example.com/sync/1",
         )
     )
-    local_store = MemorySyncCache()
 
     async with _serve_sync_manager(app, local_store) as sync_mgr:
         result = await sync_mgr.sync()
@@ -2081,9 +2079,10 @@ async def test_get_calendar_isolates_malformed_and_vcard_cached_resources(
     assert [e.summary for e in cal.timeline] == ["Work Meeting"]
 
 
-async def test_sync_ignores_foreign_collection_hrefs_on_write() -> None:
+async def test_sync_ignores_foreign_collection_hrefs_on_write(
+    local_store: MemorySyncCache,
+) -> None:
     """CalDavSyncManager refuses to persist resources targeting a foreign collection."""
-    local_store = MemorySyncCache()
     private_path = ResourcePath.parse("/private/secret.ics")
     await local_store.save_resource(
         CalendarResource(path=private_path, etag="orig", ics_data=SAMPLE_ICS_1)
