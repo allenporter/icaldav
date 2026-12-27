@@ -18,8 +18,7 @@ from icaldav.server.handlers.report import ReportHandler
 from icaldav.server.http import is_valid_collection_segment
 from icaldav.server.policy import CalDavPolicy
 from icaldav.store.principal import InMemoryPrincipalStore
-from icaldav.store.principal_types import PrincipalStore
-from icaldav.store.types import CalendarStore
+from icaldav.store.types import CalendarStore, PrincipalStore
 from icaldav.webdav.engine.paths import normalize_base_path, strip_base_path_segments
 from icaldav.webdav.protocol import (
     HttpHeader,

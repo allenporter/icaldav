@@ -11,9 +11,8 @@ from aiohttp.test_utils import TestClient, TestServer
 from icaldav.server.router import CalDavRouter
 from icaldav.store.memory import MemoryStore
 from icaldav.store.principal import InMemoryPrincipalStore
-from icaldav.store.principal_types import PrincipalInfo
 from icaldav.store.sqlite import SQLiteStore
-from icaldav.store.types import CollectionKind
+from icaldav.store.types import CollectionKind, PrincipalInfo
 from icaldav.webdav.engine.acl import (
     AccessControlEntry,
     PrincipalMatchKind,
