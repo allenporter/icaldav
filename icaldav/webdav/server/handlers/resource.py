@@ -49,10 +49,6 @@ from icaldav.webdav.server.locks import (
     enforce_locks_for_paths,
     evaluate_if_header,
 )
-from icaldav.webdav.server.observers import (
-    notify_resource_delete,
-    notify_resource_put,
-)
 from icaldav.webdav.server.streams import (
     StagedUpload,
     bounded_upload_stream,
@@ -303,7 +299,7 @@ class ResourceHandler:
         staged: StagedUpload,
     ) -> web.Response:
         # Re-verify ACL, preconditions, locks, and size under write_lock (and one tx if unified).
-        async with self.ctx.locked_transaction(write=True):
+        async with self.ctx.locked_mutation() as mutations:
             existing = await self.ctx.store.get_resource_meta(path)
             await self._check_put_access(
                 request, path, existing, content_type, declared_length, check_acl=True
@@ -323,7 +319,7 @@ class ResourceHandler:
                 ),
             )
             created = existing is None
-        await notify_resource_put(self.ctx.observers, path, meta, created=created)
+            mutations.resource_put(path, meta, created=created)
         return web.Response(
             status=201 if created else 204,
             headers={HttpHeader.ETAG: format_etag(meta.etag)},
@@ -460,7 +456,7 @@ class ResourceHandler:
         declared_length: int | None,
         staged: StagedUpload,
     ) -> web.Response:
-        async with self.ctx.locked_transaction(write=True):
+        async with self.ctx.locked_mutation() as mutations:
             await self._check_post_collection_state(
                 request, target, coll, check_acl=True
             )
@@ -486,7 +482,7 @@ class ResourceHandler:
                     409, "Conflict: Generated member name collides with a collection"
                 ),
             )
-        await notify_resource_put(self.ctx.observers, path, meta, created=True)
+            mutations.resource_put(path, meta, created=True)
         location = encode_href_path(
             prefix_wire_href(path.canonical, self.ctx.base_path)
         )
@@ -556,7 +552,7 @@ class ResourceHandler:
         await reject_unexpected_body(
             request, self.ctx, [(parent_href, _UNBIND_PRIV)], HttpMethod.DELETE
         )
-        async with self.ctx.locked_transaction(write=True):
+        async with self.ctx.locked_mutation() as mutations:
             await check_privileges(request, self.ctx, [(parent_href, _UNBIND_PRIV)])
             parsed_if = await evaluate_if_header(
                 request,
@@ -578,7 +574,7 @@ class ResourceHandler:
             if not await self.ctx.store.delete_resource(path):
                 return web.Response(status=404, text="Resource Not Found")
             await cleanup_resource_sidecars(self.ctx, path, delete_locks=True)
-        await notify_resource_delete(self.ctx.observers, path)
+            mutations.resource_delete(path)
         return web.Response(status=204)
 
     async def handle_copy(self, request: web.Request) -> web.Response:

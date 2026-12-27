@@ -10,6 +10,11 @@ from typing import TYPE_CHECKING
 
 from icaldav.webdav.engine.paths import normalize_base_path
 from icaldav.webdav.engine.property_specs import PropertySpec
+from icaldav.webdav.server.observers import (
+    MutationObserver,
+    MutationRecorder,
+    emit_mutations,
+)
 from icaldav.webdav.store.principals import WebDavPrincipalStore
 from icaldav.webdav.store.protocols import (
     AclStore,
@@ -22,7 +27,6 @@ from icaldav.webdav.store.protocols import (
 from icaldav.webdav.store.types import PropertyTag
 
 if TYPE_CHECKING:
-    from icaldav.webdav.server.observers import MutationObserver
     from icaldav.webdav.server.policy import WebDavExtensions, WebDavPolicy
 
 DEFAULT_MAX_RESOURCE_SIZE = 10 * 1024 * 1024  # 10 MiB
@@ -93,6 +97,20 @@ class WebDavContext:
             tx = self.store.transaction(write=write) if unified_tx else nullcontext()
             async with tx:
                 yield
+
+    @asynccontextmanager
+    async def locked_mutation(self) -> AsyncGenerator[MutationRecorder]:
+        """Acquire `locked_transaction(write=True)` and emit recorded mutations after release.
+
+        Events recorded inside the block are delivered to `self.observers` only
+        after the write transaction commits and `write_lock` is released; raised
+        exceptions skip observer delivery.
+        """
+        recorder = MutationRecorder()
+        async with self.locked_transaction(write=True):
+            yield recorder
+        if self.observers and (events := recorder.events):
+            await emit_mutations(self.observers, events)
 
     @property
     def external_property_store(self) -> PropertyStore | None:

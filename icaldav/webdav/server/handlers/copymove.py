@@ -36,7 +36,6 @@ from icaldav.webdav.server.locks import (
     enforce_locks_for_paths,
     evaluate_if_header,
 )
-from icaldav.webdav.server.observers import emit_mutations
 from icaldav.webdav.store.types import (
     CollectionMeta,
     CollectionPath,
@@ -304,7 +303,7 @@ async def handle_resource_copymove(
     op = _CopyMoveOp(
         ctx, request, src_path, dst_path, Depth.ZERO, overwrite, is_move, False
     )
-    async with ctx.locked_transaction(write=True):
+    async with ctx.locked_mutation() as mutations:
         src_res, dst_meta, submitted = await _validate_resource_copymove(
             op, src_path, dst_path
         )
@@ -327,8 +326,8 @@ async def handle_resource_copymove(
             overwrite=overwrite,
             is_move=is_move,
         )
+        mutations.extend(events)
         status = 204 if (overwritten or dst_meta is not None) else 201
-    await emit_mutations(ctx.observers, events)
     return web.Response(status=status, headers=_NO_STORE)
 
 
@@ -534,7 +533,7 @@ async def handle_collection_copymove(
             )
     dst_coll = CollectionPath(path=f"/{'/'.join(dest_segments)}")
     op = _CopyMoveOp(ctx, request, src_coll, dst_coll, depth, overwrite, is_move, True)
-    async with ctx.locked_transaction(write=True):
+    async with ctx.locked_mutation() as mutations:
         src_meta, dst_meta, submitted = await _validate_collection_copymove(
             op, src_coll, dst_coll
         )
@@ -562,6 +561,6 @@ async def handle_collection_copymove(
             overwrite=overwrite,
             is_move=is_move,
         )
+        mutations.extend(events)
         status = 204 if (overwritten or dst_meta is not None) else 201
-    await emit_mutations(ctx.observers, events)
     return web.Response(status=status, headers=_NO_STORE)

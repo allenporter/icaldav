@@ -45,7 +45,6 @@ from icaldav.webdav.server.locks import (
     enforce_locks_for_paths,
     evaluate_if_header,
 )
-from icaldav.webdav.server.observers import notify_resource_put
 from icaldav.webdav.server.streams import (
     empty_byte_stream,
     has_non_identity_content_encoding,
@@ -370,7 +369,7 @@ class LockHandler:
         effective_timeout = DEFAULT_LOCK_TIMEOUT_SECONDS if timeout is None else timeout
         caller = current_user(request)
         created_meta: ResourceMeta | None = None
-        async with self.ctx.locked_transaction(write=True):
+        async with self.ctx.locked_mutation() as mutations:
             exists = await self._target_exists(target)
             await self._check_lock_access(request, target, exists=exists)
             depth = parse_depth_header(
@@ -417,10 +416,8 @@ class LockHandler:
             resp = await self._create_lock_record(
                 lock_store, target, new_lock, depth, created_meta
             )
-        if created_meta is not None:
-            await notify_resource_put(
-                self.ctx.observers, target.resource_path, created_meta, created=True
-            )
+            if created_meta is not None:
+                mutations.resource_put(target.resource_path, created_meta, created=True)
         return resp
 
     async def _check_unlock_access(

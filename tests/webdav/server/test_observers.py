@@ -12,7 +12,7 @@ import pytest
 
 from icaldav.store.sqlite import SQLiteStore
 from icaldav.webdav.server import MutationObserver, WebDavRouter
-from icaldav.webdav.server.observers import notify_resource_put
+from icaldav.webdav.server.observers import MutationRecorder, emit_mutations
 from icaldav.webdav.store.memory_sidecars import MemoryLockStore
 from icaldav.webdav.store.types import (
     CollectionMeta,
@@ -427,10 +427,10 @@ async def test_observer_exception_isolation_and_cancelled_propagation(
         content_type="text/plain",
         content_length=1,
     )
+    recorder = MutationRecorder()
+    recorder.resource_put(meta.path, meta, created=True)
     with pytest.raises(asyncio.CancelledError):
-        await notify_resource_put(
-            (CancellingObserver(),), meta.path, meta, created=True
-        )
+        await emit_mutations((CancellingObserver(),), recorder.events)
 
 
 async def test_observer_runs_after_commit_and_lock_release(
