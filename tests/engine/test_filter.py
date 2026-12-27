@@ -2380,12 +2380,14 @@ def _valarm_filter(
     end: str | None = None,
     *,
     prop_filters: list[PropFilter] | None = None,
+    parent_prop_filters: list[PropFilter] | None = None,
 ) -> CompFilter:
     return CompFilter(
         name="VCALENDAR",
         comp_filters=[
             CompFilter(
                 name=comp_name,
+                prop_filters=parent_prop_filters or [],
                 comp_filters=[
                     CompFilter(
                         name="VALARM",
@@ -2449,6 +2451,280 @@ def test_valarm_recurring_vevent_vtodo_and_override() -> None:
         matches_comp_filter(
             rec_todo,
             _valarm_filter("VTODO", "20260703T113000Z", "20260703T113100Z"),
+        )
+        is True
+    )
+
+
+@pytest.mark.parametrize(
+    ("start", "end", "expected"),
+    [
+        ("20260702T094000Z", "20260702T095000Z", True),
+        ("20260703T094000Z", "20260703T095000Z", False),
+        ("20260704T094000Z", "20260704T095000Z", False),
+    ],
+    ids=["before-anchor", "at-anchor", "after-anchor"],
+)
+def test_valarm_thisandfuture_removes_master_alarm(
+    start: str, end: str, expected: bool
+) -> None:
+    """RANGE=THISANDFUTURE without VALARM suppresses master alarms at and after the anchor."""
+    ics = _vcal(
+        "BEGIN:VEVENT\r\nUID:taf-rm\r\n"
+        "DTSTART:20260701T100000Z\r\nDTEND:20260701T110000Z\r\n"
+        "RRULE:FREQ=DAILY;COUNT=5\r\n"
+        "BEGIN:VALARM\r\nACTION:AUDIO\r\nTRIGGER:-PT15M\r\nEND:VALARM\r\n"
+        "END:VEVENT\r\n"
+        "BEGIN:VEVENT\r\nUID:taf-rm\r\n"
+        "RECURRENCE-ID;RANGE=THISANDFUTURE:20260703T100000Z\r\n"
+        "DTSTART:20260703T100000Z\r\nDTEND:20260703T110000Z\r\n"
+        "END:VEVENT\r\n"
+    )
+    assert matches_comp_filter(ics, _valarm_filter("VEVENT", start, end)) is expected
+
+
+@pytest.mark.parametrize(
+    ("start", "end", "summary", "expected"),
+    [
+        ("20260702T094000Z", "20260702T095000Z", None, True),
+        ("20260704T094000Z", "20260704T095000Z", None, False),
+        ("20260704T142500Z", "20260704T143500Z", "Master", False),
+        ("20260704T142500Z", "20260704T143500Z", "Shifted", True),
+    ],
+    ids=["before-anchor", "old-slot-after-anchor", "master-owner", "shifted-owner"],
+)
+def test_valarm_thisandfuture_shifts_and_changes_trigger(
+    start: str, end: str, summary: str | None, expected: bool
+) -> None:
+    """Shifted RANGE=THISANDFUTURE overrides use their own alarm and bind SUMMARY to the owner."""
+    ics = _vcal(
+        "BEGIN:VEVENT\r\nUID:taf-shift\r\n"
+        "DTSTART:20260701T100000Z\r\nDTEND:20260701T110000Z\r\n"
+        "RRULE:FREQ=DAILY;COUNT=5\r\nSUMMARY:Master\r\n"
+        "BEGIN:VALARM\r\nACTION:AUDIO\r\nTRIGGER:-PT15M\r\nEND:VALARM\r\n"
+        "END:VEVENT\r\n"
+        "BEGIN:VEVENT\r\nUID:taf-shift\r\n"
+        "RECURRENCE-ID;RANGE=THISANDFUTURE;TZID=America/New_York:20260703T060000\r\n"
+        "DTSTART:20260703T150000Z\r\nDTEND:20260703T160000Z\r\n"
+        "SUMMARY:Shifted\r\n"
+        "BEGIN:VALARM\r\nACTION:AUDIO\r\nTRIGGER:-PT30M\r\nEND:VALARM\r\n"
+        "END:VEVENT\r\n"
+    )
+    parent_filters = (
+        [PropFilter(name="SUMMARY", text_match=TextMatch(text=summary))]
+        if summary is not None
+        else None
+    )
+    f = _valarm_filter("VEVENT", start, end, parent_prop_filters=parent_filters)
+    assert matches_comp_filter(ics, f) is expected
+
+
+@pytest.mark.parametrize(
+    ("start", "end", "expected"),
+    [
+        # Superseded SEQUENCE:1 override (14:30Z) must NOT match; SEQUENCE:2 fires at 13:30Z.
+        ("20260703T142500Z", "20260703T143500Z", False),
+        ("20260703T132500Z", "20260703T133500Z", True),
+        # July 4 single-instance override replaces TAF1: 13:30Z must NOT fire, 17:50Z MUST fire.
+        ("20260704T132500Z", "20260704T133500Z", False),
+        ("20260704T174500Z", "20260704T175500Z", True),
+        # July 5+ uses TAF2 (11:55Z), not TAF1 (13:30Z).
+        ("20260705T132500Z", "20260705T133500Z", False),
+        ("20260706T115000Z", "20260706T120000Z", True),
+    ],
+    ids=[
+        "seq1-superseded",
+        "seq2-wins",
+        "single-replaces-taf1",
+        "single-fires",
+        "taf2-supersedes-taf1",
+        "taf2-fires",
+    ],
+)
+def test_valarm_multiple_thisandfuture_and_single_override(
+    start: str, end: str, expected: bool
+) -> None:
+    """Multiple RANGE=THISANDFUTURE overrides partition the series and preserve single overrides."""
+    ics = _vcal(
+        "BEGIN:VEVENT\r\nUID:taf-multi\r\n"
+        "DTSTART:20260701T100000Z\r\nDTEND:20260701T110000Z\r\n"
+        "RRULE:FREQ=DAILY;COUNT=6\r\n"
+        "BEGIN:VALARM\r\nACTION:AUDIO\r\nTRIGGER:-PT15M\r\nEND:VALARM\r\n"
+        "END:VEVENT\r\n"
+        "BEGIN:VEVENT\r\nUID:taf-multi\r\n"
+        "RECURRENCE-ID;RANGE=THISANDFUTURE:20260703T100000Z\r\n"
+        "SEQUENCE:1\r\n"
+        "DTSTART:20260703T150000Z\r\nDTEND:20260703T160000Z\r\n"
+        "BEGIN:VALARM\r\nACTION:AUDIO\r\nTRIGGER:-PT30M\r\nEND:VALARM\r\n"
+        "END:VEVENT\r\n"
+        "BEGIN:VEVENT\r\nUID:taf-multi\r\n"
+        "RECURRENCE-ID;RANGE=THISANDFUTURE:20260703T100000Z\r\n"
+        "SEQUENCE:2\r\n"
+        "DTSTART:20260703T140000Z\r\nDTEND:20260703T150000Z\r\n"
+        "BEGIN:VALARM\r\nACTION:AUDIO\r\nTRIGGER:-PT30M\r\nEND:VALARM\r\n"
+        "END:VEVENT\r\n"
+        "BEGIN:VEVENT\r\nUID:taf-multi\r\n"
+        "RECURRENCE-ID:20260704T100000Z\r\n"
+        "DTSTART:20260704T180000Z\r\nDTEND:20260704T190000Z\r\n"
+        "BEGIN:VALARM\r\nACTION:AUDIO\r\nTRIGGER:-PT10M\r\nEND:VALARM\r\n"
+        "END:VEVENT\r\n"
+        "BEGIN:VEVENT\r\nUID:taf-multi\r\n"
+        "RECURRENCE-ID;RANGE=THISANDFUTURE:20260705T100000Z\r\n"
+        "DTSTART:20260705T120000Z\r\nDTEND:20260705T130000Z\r\n"
+        "BEGIN:VALARM\r\nACTION:DISPLAY\r\nDESCRIPTION:Later\r\nTRIGGER:-PT5M\r\nEND:VALARM\r\n"
+        "END:VEVENT\r\n"
+    )
+    assert matches_comp_filter(ics, _valarm_filter("VEVENT", start, end)) is expected
+
+
+def test_valarm_thisandfuture_vtodo_removes_master_alarm() -> None:
+    """VTODO RANGE=THISANDFUTURE without VALARM suppresses master RELATED=END alarms from anchor onward."""
+    taf_todo = _vcal(
+        "BEGIN:VTODO\r\nUID:todo-taf-alarm\r\n"
+        "DTSTART:20260701T100000Z\r\nDUE:20260701T120000Z\r\n"
+        "RRULE:FREQ=DAILY;COUNT=4\r\n"
+        "BEGIN:VALARM\r\nACTION:AUDIO\r\nTRIGGER;RELATED=END:-PT30M\r\nEND:VALARM\r\n"
+        "END:VTODO\r\n"
+        "BEGIN:VTODO\r\nUID:todo-taf-alarm\r\n"
+        "RECURRENCE-ID;RANGE=THISANDFUTURE:20260703T100000Z\r\n"
+        "DTSTART:20260703T100000Z\r\nDUE:20260703T120000Z\r\n"
+        "END:VTODO\r\n"
+    )
+    assert (
+        matches_comp_filter(
+            taf_todo, _valarm_filter("VTODO", "20260702T112500Z", "20260702T113500Z")
+        )
+        is True
+    )
+    assert (
+        matches_comp_filter(
+            taf_todo, _valarm_filter("VTODO", "20260704T112500Z", "20260704T113500Z")
+        )
+        is False
+    )
+
+
+@pytest.mark.parametrize(
+    ("start", "end", "summary", "expected"),
+    [
+        ("20260702T144000Z", "20260702T145000Z", "Master", False),
+        ("20260702T144000Z", "20260702T145000Z", "RecTAF", True),
+        ("20260704T094000Z", "20260704T095000Z", None, False),
+    ],
+    ids=["master-excludes-rectaf", "rectaf-owns-pre-anchor", "master-stopped"],
+)
+def test_valarm_thisandfuture_recurring_override_starting_before_anchor(
+    start: str, end: str, summary: str | None, expected: bool
+) -> None:
+    """Recurring RANGE=THISANDFUTURE override starting before its anchor owns its pre-anchor alarms."""
+    rec_taf = _vcal(
+        "BEGIN:VEVENT\r\nUID:rec-taf-early\r\n"
+        "DTSTART:20260701T100000Z\r\nDTEND:20260701T110000Z\r\n"
+        "RRULE:FREQ=DAILY;COUNT=5\r\nSUMMARY:Master\r\n"
+        "BEGIN:VALARM\r\nACTION:AUDIO\r\nTRIGGER:-PT15M\r\nEND:VALARM\r\n"
+        "END:VEVENT\r\n"
+        "BEGIN:VEVENT\r\nUID:rec-taf-early\r\n"
+        "RECURRENCE-ID;RANGE=THISANDFUTURE:20260703T100000Z\r\n"
+        "DTSTART:20260702T150000Z\r\nDTEND:20260702T160000Z\r\n"
+        "RRULE:FREQ=DAILY;COUNT=3\r\nSUMMARY:RecTAF\r\n"
+        "BEGIN:VALARM\r\nACTION:AUDIO\r\nTRIGGER:-PT15M\r\nEND:VALARM\r\n"
+        "END:VEVENT\r\n"
+    )
+    parent_filters = (
+        [PropFilter(name="SUMMARY", text_match=TextMatch(text=summary))]
+        if summary is not None
+        else None
+    )
+    f = _valarm_filter("VEVENT", start, end, parent_prop_filters=parent_filters)
+    assert matches_comp_filter(rec_taf, f) is expected
+
+
+@pytest.mark.parametrize(
+    ("master_alarm", "override_alarm", "start", "end", "expected"),
+    [
+        # Alarm-free master + undated TAF with DUE/RELATED=END: fires on override DUE, not Jul 4.
+        (
+            "",
+            "BEGIN:VALARM\r\nACTION:AUDIO\r\nTRIGGER;RELATED=END:-PT15M\r\nEND:VALARM\r\n",
+            "20260703T144000Z",
+            "20260703T145000Z",
+            True,
+        ),
+        (
+            "",
+            "BEGIN:VALARM\r\nACTION:AUDIO\r\nTRIGGER;RELATED=END:-PT15M\r\nEND:VALARM\r\n",
+            "20260704T094000Z",
+            "20260704T095000Z",
+            False,
+        ),
+        # Master alarm + alarm-free undated TAF: excludes Jul 3 slot only, keeping Jul 4.
+        (
+            "BEGIN:VALARM\r\nACTION:AUDIO\r\nTRIGGER:-PT15M\r\nEND:VALARM\r\n",
+            "",
+            "20260703T094000Z",
+            "20260703T095000Z",
+            False,
+        ),
+        (
+            "BEGIN:VALARM\r\nACTION:AUDIO\r\nTRIGGER:-PT15M\r\nEND:VALARM\r\n",
+            "",
+            "20260704T094000Z",
+            "20260704T095000Z",
+            True,
+        ),
+    ],
+    ids=[
+        "undated-override-fires-due",
+        "undated-override-no-synthetic-jul4",
+        "master-excludes-undated-anchor",
+        "master-keeps-jul4",
+    ],
+)
+def test_valarm_thisandfuture_undated_vtodo_stays_standalone(
+    master_alarm: str,
+    override_alarm: str,
+    start: str,
+    end: str,
+    expected: bool,
+) -> None:
+    """Undated VTODO RANGE=THISANDFUTURE overrides stay standalone, matching time_range/calendar_expand."""
+    ics = _vcal(
+        "BEGIN:VTODO\r\nUID:todo-undated-taf\r\n"
+        "DTSTART:20260701T100000Z\r\nDUE:20260701T110000Z\r\n"
+        "RRULE:FREQ=DAILY;COUNT=4\r\n"
+        f"{master_alarm}"
+        "END:VTODO\r\n"
+        "BEGIN:VTODO\r\nUID:todo-undated-taf\r\n"
+        "RECURRENCE-ID;RANGE=THISANDFUTURE:20260703T100000Z\r\n"
+        "DUE:20260703T150000Z\r\n"
+        f"{override_alarm}"
+        "END:VTODO\r\n"
+    )
+    assert matches_comp_filter(ics, _valarm_filter("VTODO", start, end)) is expected
+
+
+def test_valarm_thisandfuture_adds_alarm_to_alarm_free_master() -> None:
+    """A RANGE=THISANDFUTURE override with a VALARM matches at/after anchor when master has none."""
+    ics = _vcal(
+        "BEGIN:VEVENT\r\nUID:taf-add\r\n"
+        "DTSTART:20260701T100000Z\r\nDTEND:20260701T110000Z\r\n"
+        "RRULE:FREQ=DAILY;COUNT=4\r\n"
+        "END:VEVENT\r\n"
+        "BEGIN:VEVENT\r\nUID:taf-add\r\n"
+        "RECURRENCE-ID;RANGE=THISANDFUTURE:20260703T100000Z\r\n"
+        "DTSTART:20260703T100000Z\r\nDTEND:20260703T110000Z\r\n"
+        "BEGIN:VALARM\r\nACTION:AUDIO\r\nTRIGGER:-PT20M\r\nEND:VALARM\r\n"
+        "END:VEVENT\r\n"
+    )
+    assert (
+        matches_comp_filter(
+            ics, _valarm_filter("VEVENT", "20260702T093500Z", "20260702T094500Z")
+        )
+        is False
+    )
+    assert (
+        matches_comp_filter(
+            ics, _valarm_filter("VEVENT", "20260704T093500Z", "20260704T094500Z")
         )
         is True
     )

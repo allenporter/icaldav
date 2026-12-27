@@ -12,6 +12,7 @@ from ical.exceptions import CalendarError
 from ical.timeline import generic_timeline
 from ical.todo import Todo
 from ical.types.period import Period
+from ical.types.recur import Range
 
 from icaldav.engine.duration import (
     add_duration_utc,
@@ -126,9 +127,79 @@ def _alarm_has_no_end_anchor(item: Event | Todo, alarm: Alarm) -> bool:
     )
 
 
-def _recurring_alarm_overlaps[ItemT: (Event, Todo)](
+def _is_recurring(item: Event | Todo) -> bool:
+    """Return True if `item` defines a recurrence set via RRULE or RDATE."""
+    return item.dtstart is not None and (item.rrule is not None or bool(item.rdate))
+
+
+def _is_this_and_future(item: Event | Todo) -> bool:
+    """Return True if `item` carries `RECURRENCE-ID;RANGE=THISANDFUTURE`."""
+    return (
+        item.recurrence_id is not None
+        and item.recurrence_id.range == Range.THIS_AND_FUTURE
+    )
+
+
+def _item_alarms(item: Event | Todo) -> list[Alarm]:
+    """Return the VALARM list on an `Event` or `Todo`."""
+    return item.alarm if isinstance(item, Event) else item.alarms
+
+
+def _with_alarms[ItemT: (Event, Todo)](item: ItemT, alarms: list[Alarm]) -> ItemT:
+    """Return a shallow copy of `item` with its VALARM list replaced by `alarms`."""
+    field = "alarm" if isinstance(item, Event) else "alarms"
+    return item.model_copy(update={field: alarms})
+
+
+def _alarm_timeline_items[ItemT: (Event, Todo)](
     item: ItemT,
     parent_items: Sequence[ItemT],
+    alarm: Alarm,
+) -> list[ItemT] | None:
+    """Return timeline items for evaluating `alarm` on `item`, or None to evaluate `item` directly."""
+    if isinstance(item, Todo) and item.dtstart is None:
+        return None
+    item_is_recurring = _is_recurring(item)
+    if item.uid and (item_is_recurring or _is_this_and_future(item)):
+        same_uid = [other for other in parent_items if other.uid == item.uid]
+        # Keep undated VTODOs out of generic_timeline so they match time_range.py
+        # and calendar_expand.py (avoiding Todo.computed_duration's 1-day default).
+        undated_todos = [
+            other
+            for other in same_uid
+            if isinstance(other, Todo) and other.dtstart is None
+        ]
+        dated = [
+            other
+            for other in same_uid
+            if not (isinstance(other, Todo) and other.dtstart is None)
+        ]
+        if any(_is_this_and_future(other) for other in dated) and (
+            item_is_recurring or any(_is_recurring(other) for other in dated)
+        ):
+            # Tag only `item` with `[alarm]` so generic_timeline handles
+            # RANGE=THISANDFUTURE splitting, shifting, and SEQUENCE tie-breaking natively.
+            timeline_items: list[ItemT] = []
+            for other in dated:
+                scoped = (
+                    with_override_exdates(other, undated_todos)
+                    if undated_todos
+                    and other.recurrence_id is None
+                    and _is_recurring(other)
+                    else other
+                )
+                timeline_items.append(
+                    _with_alarms(scoped, [alarm] if other is item else [])
+                )
+            return timeline_items
+    if item_is_recurring:
+        return [with_override_exdates(item, parent_items)]
+    return None
+
+
+def _recurring_alarm_overlaps[ItemT: (Event, Todo)](
+    item: ItemT,
+    timeline_items: list[ItemT],
     alarm: Alarm,
     trigger_us: int,
     repeat: int,
@@ -137,25 +208,28 @@ def _recurring_alarm_overlaps[ItemT: (Event, Todo)](
     end_dt: datetime,
     default_tz: tzinfo,
 ) -> bool:
-    """Expand a recurring VEVENT/VTODO master (excluding overrides) for a relative VALARM."""
+    """Expand `timeline_items` for a relative VALARM belonging to `item`."""
     if _alarm_has_no_end_anchor(item, alarm):
         return False
     window = _alarm_search_window(start_dt, end_dt, trigger_us, repeat, step_us)
     if window is None:
         return False
     search_start, search_end = window
-    scoped = with_override_exdates(item, parent_items)
     check_pre_window_recurrence(
-        [scoped], search_start, default_tz, max_steps=MAX_ALARM_INSTANCES
+        timeline_items, search_start, default_tz, max_steps=MAX_ALARM_INSTANCES
     )
     for count, inst in enumerate(
-        generic_timeline([scoped], default_tz).overlapping(search_start, search_end),
+        generic_timeline(timeline_items, default_tz).overlapping(
+            search_start, search_end
+        ),
         start=1,
     ):
         if count > MAX_ALARM_INSTANCES:
             raise ExpansionLimitError(
                 f"Alarm recurrence expansion exceeds limit of {MAX_ALARM_INSTANCES} instances"
             )
+        if not _item_alarms(inst):
+            continue
         anchor_utc = _alarm_anchor_utc(inst, alarm, default_tz)
         if anchor_utc is not None and _trigger_overlaps(
             anchor_utc, trigger_us, repeat, step_us, start_dt, end_dt
@@ -183,10 +257,11 @@ def _alarm_overlaps[ItemT: (Event, Todo)](
 
     item = parent_items[parent_idx]
     trigger_us = to_micros(alarm.trigger)
-    if item.dtstart is not None and (item.rrule is not None or bool(item.rdate)):
+    timeline_items = _alarm_timeline_items(item, parent_items, alarm)
+    if timeline_items is not None:
         return _recurring_alarm_overlaps(
             item,
-            parent_items,
+            timeline_items,
             alarm,
             trigger_us,
             repeat,
