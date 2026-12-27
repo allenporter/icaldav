@@ -554,7 +554,7 @@ async def test_root_propfind_depth1_enumerates_collections_and_excludes_depth2()
         assert [
             r.findtext(qname(DAV, "href"))
             for r in principals_root.findall(qname(DAV, "response"))
-        ] == ["/principals/"]
+        ] == ["/principals/", "/principals/user/"]
 
 
 async def test_root_propfind_depth1_acl_filtering_and_modes() -> None:

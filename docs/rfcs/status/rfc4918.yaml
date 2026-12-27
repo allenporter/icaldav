@@ -68,7 +68,7 @@ sections:
         summary: "Must maintain consistent collection URL namespaces and enumerate internal members on PROPFIND Depth: 1."
         status: "partially_implemented"
         maturity: "prototype"
-        details: "SQLite primary keys enforce unique segment names and PROPFIND / Depth: 1 enumerates direct child collections plus /principals/ (unmapped collections return 404); deferred follow-up: members of /principals/."
+        details: "SQLite primary keys enforce unique segment names, PROPFIND / Depth: 1 enumerates direct child collections plus /principals/, and PROPFIND /principals/ Depth: 1 enumerates authorized direct /principals/<id>/ members (unmapped collections return 404). Remains prototype pending follow-up to #517 for virtual intermediate principal collections (e.g. /principals/users/ when nested principals such as /principals/users/user01/ exist, which currently return 404 and fail CalDAV/aclreports.xml) and RFC 4918 §5.2 SHOULD Content-Location headers on slashless collection requests."
 
   - id: "8.1"
     covers: ["8.4", "12", "12.1"]
@@ -139,10 +139,11 @@ sections:
     requirements:
       - id: "REQ-4918-9.1-1"
         summary: "Must support PROPFIND requests for allprop and explicit prop elements with Depth 0 and 1."
-        status: "partially_implemented"
-        maturity: "prototype"
-        invariants: ["I-PROPFIND-004"]
-        details: "PropfindHandler and evaluate_propfind parse Depth: 0 and Depth: 1, reject Depth: infinity on collections (and unmapped collection URLs, avoiding an existence oracle) with 403 <DAV:propfind-finite-depth/> after ACL checks (preserving §10.2 leaf ignore), and handle DAV:allprop and explicit DAV:prop on calendars, ordinary collections, leaf resources, and '/' (enumerating direct child collections plus /principals/, and returning 404 for unmapped collections; verified by I-PROPFIND-004); deferred follow-ups: members of /principals/ and RFC 4918 §9.1 SHOULD default for omitted Depth (currently 0 on root/principals and 1 on collections per PropfindOmittedDepthMode.MAY_DEFAULT_FINITE)."
+        status: "implemented"
+        maturity: "production_grade"
+        invariants: ["I-PROPFIND-004", "I-PROPFIND-005"]
+        diff_pbt_not_applicable: "Static collection/principal Depth 0/1 enumeration and finite-depth policy; deterministic compliance matrix suffices."
+        details: "PropfindHandler and evaluate_webdav_propfind parse Depth: 0 and Depth: 1, reject Depth: infinity on collections (and unmapped collection URLs, avoiding an existence oracle) with 403 <DAV:propfind-finite-depth/> after ACL checks (preserving §10.2 leaf ignore), and handle DAV:allprop and explicit DAV:prop on calendars, ordinary collections, leaf resources, '/', and '/principals/' (enumerating authorized direct /principals/<id>/ members with canonical trailing slashes, percent-encoding, and live/dead/group properties; verified by I-PROPFIND-004, I-PROPFIND-005, and litmus props 33/33). Omitted Depth uses PropfindOmittedDepthMode.MAY_DEFAULT_FINITE (0 on root/principals, 1 on collections); virtual intermediate principal collections (e.g. /principals/users/) remain tracked under REQ-4918-5-1 (note check-caldavtester uses nested /principals/users/user01/ so CalDAV/aclreports.xml does not exercise flat /principals/ Depth: 1, and CalDAV/propfind.xml retains 8 documented baseline differences in docs/caldavtester-baseline.md)."
 
       - id: "REQ-4918-9.1-2"
         summary: "Must return 207 Multi-Status response with 200 (Found) and 404 (Not Found) propstat blocks."
@@ -415,10 +416,10 @@ sections:
       - id: "REQ-4918-15.5-1"
         summary: "Must expose DAV:getcontenttype (§15.5) and DAV:getcontentlength (§15.4) on resources returning those GET headers, must expose DAV:getlastmodified (§15.7) when Last-Modified is returned on GET, and should expose DAV:creationdate (§15.1)."
         status: "implemented"
-        maturity: "prototype"
+        maturity: "production_grade"
         invariants: ["I-PROPFIND-002"]
         diff_pbt_not_applicable: "Static HTTP metadata live-property parity; deterministic compliance matrix suffices."
-        details: "SQLiteStore/MemoryStore persist content_type, UTF-8 content_length, created_at, and updated_at (schema v3; migrated pre-v3 rows backfill content_type/content_length and leave created_at NULL). PROPERTY_SPECS exposes protected DAV:creationdate (RFC 3339 UTC, preserved on overwrite/MOVE, re-initialized on unmapped COPY), DAV:getcontentlength (matching GET Content-Length), DAV:getcontenttype (matching GET Content-Type), and DAV:getlastmodified (matching GET Last-Modified); verified by store, engine, handler, I-PROPFIND-002 compliance tests, and litmus props (33/33). Remains prototype pending propfind.py predicate quality burndown (currently 22 uncovered / 1 masked checks per tests/spec/AGENTS.md)."
+        details: "SQLiteStore/MemoryStore persist content_type, UTF-8 content_length, created_at, and updated_at (schema v3; migrated pre-v3 rows backfill content_type/content_length and leave created_at NULL). PROPERTY_SPECS exposes protected DAV:creationdate (RFC 3339 UTC, preserved on overwrite/MOVE, re-initialized on unmapped COPY), DAV:getcontentlength (matching GET Content-Length), DAV:getcontenttype (matching GET Content-Type), and DAV:getlastmodified (matching GET Last-Modified); verified by store, engine, handler, I-PROPFIND-002 compliance tests (propfind.py 100% predicate kill rate), and litmus props (33/33)."
 
   - id: "20.1"
     title: "Authentication of Clients"

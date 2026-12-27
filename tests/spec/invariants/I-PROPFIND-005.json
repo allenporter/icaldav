@@ -1,0 +1,567 @@
+{
+  "id": "I-PROPFIND-005",
+  "title": "PROPFIND /principals/ Depth: 1 Member Enumeration and ACL Filtering",
+  "scope": "COLLECTION",
+  "authority": "MUST",
+  "citations": [
+    {
+      "rfc": 4918,
+      "section": "5.2",
+      "line_start": 851,
+      "line_end": 857,
+      "quote": "For all WebDAV-compliant resources A and B, identified by URLs \"U\" and \"V\", respectively, such that \"V\" is equal to \"U/SEGMENT\", A MUST be a collection that contains a mapping from \"SEGMENT\" to B.  So, if resource B with URL \"http://example.com/bar/blah\" is WebDAV compliant and if resource A with URL \"http://example.com/bar/\" is WebDAV compliant, then resource A must be a collection and must contain exactly one mapping from \"blah\" to B."
+    },
+    {
+      "rfc": 4918,
+      "section": "9.1",
+      "line_start": 2007,
+      "line_end": 2013,
+      "quote": "Consequently, the 'multistatus' XML element for a collection resource MUST include a 'response' XML element for each member URL of the collection, to whatever depth was requested.  It SHOULD NOT include any 'response' elements for resources that are not WebDAV-compliant.  Each 'response' element MUST contain an 'href' element that contains the URL of the resource on which the properties in the prop XML element are defined."
+    },
+    {
+      "rfc": 3744,
+      "section": "4",
+      "line_start": 713,
+      "line_end": 718,
+      "quote": "Principals are manifested to clients as a WebDAV resource, identified by a URL.  A principal MUST have a non-empty DAV:displayname property (defined in Section 13.2 of [RFC2518]), and a DAV:resourcetype property (defined in Section 13.9 of [RFC2518]).  Additionally, a principal MUST report the DAV:principal XML element in the value of the DAV:resourcetype property."
+    },
+    {
+      "rfc": 3744,
+      "section": "5.8",
+      "line_start": 1633,
+      "line_end": 1640,
+      "quote": "This protected property of a resource contains a set of URLs that identify the root collections that contain the principals that are available on the server that implements this resource.  A WebDAV Access Control Protocol user agent could use the contents of DAV:principal-collection-set to retrieve the DAV:displayname property (specified in Section 13.2 of [RFC2518]) of all principals on that server, thereby yielding human-readable names for each principal that could be displayed in a user interface."
+    }
+  ],
+  "statement": "PROPFIND on the principal collection (/principals/) with Depth: 1 MUST enumerate each authorized direct principal member URL once in canonical trailing-slash percent-encoded form alongside /principals/ itself, with accurate principal live/dead properties and omitting unauthorized principals. Depth: 0 MUST return only /principals/. Unauthenticated requests (when auth is required) return 401 with WWW-Authenticate, and callers lacking DAV:read on /principals/ return 403 <DAV:need-privileges/> without leaking member principals.",
+  "rationale": "WebDAV ACL clients discover principal URLs and display names via DAV:principal-collection-set and PROPFIND Depth: 1; omitting authorized members breaks discovery, while leaking unauthorized members or returning duplicate hrefs violates access control and collection mapping uniqueness.",
+  "check": "propfind_principals_enumeration",
+  "positive_examples": [
+    {
+      "name": "depth1-enumerates-authorized-principal-with-props",
+      "operation": {
+        "kind": "principals_depth1",
+        "expected_hrefs": [
+          "/principals/",
+          "/principals/alice%20smith/"
+        ],
+        "member_checks": [
+          {
+            "href": "/principals/alice%20smith/",
+            "require_principal_resourcetype": true,
+            "expected_displayname": "Alice Smith",
+            "expected_href_props": {
+              "{DAV:}principal-URL": ["/principals/alice%20smith/"]
+            },
+            "expected_text_props": {
+              "{urn:example}dept": "eng"
+            }
+          }
+        ]
+      },
+      "response": {
+        "status": 207,
+        "content_type": "application/xml; charset=utf-8",
+        "entries": [
+          {
+            "href": "/principals/",
+            "propstats": [
+              {
+                "status": 200,
+                "props": [
+                  {
+                    "tag": "{DAV:}resourcetype",
+                    "text": null,
+                    "child_tags": ["{DAV:}collection"],
+                    "hrefs": []
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "href": "/principals/alice%20smith/",
+            "propstats": [
+              {
+                "status": 200,
+                "props": [
+                  {
+                    "tag": "{DAV:}resourcetype",
+                    "text": null,
+                    "child_tags": ["{DAV:}collection", "{DAV:}principal"],
+                    "hrefs": []
+                  },
+                  {
+                    "tag": "{DAV:}displayname",
+                    "text": "Alice Smith",
+                    "child_tags": [],
+                    "hrefs": []
+                  },
+                  {
+                    "tag": "{DAV:}principal-URL",
+                    "text": null,
+                    "child_tags": ["{DAV:}href"],
+                    "hrefs": ["/principals/alice%20smith/"]
+                  },
+                  {
+                    "tag": "{urn:example}dept",
+                    "text": "eng",
+                    "child_tags": [],
+                    "hrefs": []
+                  }
+                ]
+              },
+              {
+                "status": 404,
+                "props": [
+                  {
+                    "tag": "{urn:example}missing",
+                    "text": null,
+                    "child_tags": [],
+                    "hrefs": []
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "depth0-returns-only-collection",
+      "operation": {
+        "kind": "principals_depth0"
+      },
+      "response": {
+        "status": 207,
+        "content_type": "text/xml; charset=utf-8",
+        "entries": [
+          {
+            "href": "/principals/",
+            "propstats": [
+              {
+                "status": 200,
+                "props": [
+                  {
+                    "tag": "{DAV:}resourcetype",
+                    "text": null,
+                    "child_tags": ["{DAV:}collection"],
+                    "hrefs": []
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "unauthenticated-401-with-challenge",
+      "operation": {
+        "kind": "principals_access_denied",
+        "expected_status": 401,
+        "forbidden_tokens": ["/principals/secret-bob/"]
+      },
+      "response": {
+        "status": 401,
+        "www_authenticate": "Basic realm=\"caldav\"",
+        "body": "Unauthorized"
+      }
+    },
+    {
+      "name": "forbidden-403-need-privileges",
+      "operation": {
+        "kind": "principals_access_denied",
+        "expected_status": 403,
+        "forbidden_tokens": ["/principals/secret-bob/", "Secret Bob"]
+      },
+      "response": {
+        "status": 403,
+        "body": "<?xml version=\"1.0\" encoding=\"utf-8\"?><D:error xmlns:D=\"DAV:\"><D:need-privileges><D:resource><D:href>/principals/</D:href><D:privilege><D:read/></D:privilege></D:resource></D:need-privileges></D:error>"
+      }
+    }
+  ],
+  "negative_examples": [
+    {
+      "name": "depth1-non-207-status",
+      "operation": {
+        "kind": "principals_depth1",
+        "expected_hrefs": ["/principals/"]
+      },
+      "response": {
+        "status": 200,
+        "content_type": "application/xml",
+        "entries": [
+          {"href": "/principals/", "propstats": [{"status": 200, "props": []}]}
+        ]
+      }
+    },
+    {
+      "name": "depth1-non-xml-content-type",
+      "operation": {
+        "kind": "principals_depth1",
+        "expected_hrefs": ["/principals/"]
+      },
+      "response": {
+        "status": 207,
+        "content_type": "text/plain",
+        "entries": [
+          {"href": "/principals/", "propstats": [{"status": 200, "props": []}]}
+        ]
+      }
+    },
+    {
+      "name": "depth1-empty-entries",
+      "operation": {
+        "kind": "principals_depth1",
+        "expected_hrefs": []
+      },
+      "response": {
+        "status": 207,
+        "content_type": "application/xml",
+        "entries": []
+      }
+    },
+    {
+      "name": "depth1-empty-href",
+      "operation": {
+        "kind": "principals_depth1",
+        "expected_hrefs": []
+      },
+      "response": {
+        "status": 207,
+        "content_type": "application/xml",
+        "entries": [
+          {"href": "", "propstats": [{"status": 200, "props": []}]}
+        ]
+      }
+    },
+    {
+      "name": "depth1-duplicate-href",
+      "operation": {
+        "kind": "principals_depth1",
+        "expected_hrefs": ["/principals/"]
+      },
+      "response": {
+        "status": 207,
+        "content_type": "application/xml",
+        "entries": [
+          {"href": "/principals/", "propstats": [{"status": 200, "props": []}]},
+          {"href": "/principals/", "propstats": [{"status": 200, "props": []}]}
+        ]
+      }
+    },
+    {
+      "name": "depth1-missing-propstats",
+      "operation": {
+        "kind": "principals_depth1",
+        "expected_hrefs": ["/principals/"]
+      },
+      "response": {
+        "status": 207,
+        "content_type": "application/xml",
+        "entries": [
+          {"href": "/principals/", "propstats": []}
+        ]
+      }
+    },
+    {
+      "name": "depth1-leaks-unauthorized-principal",
+      "operation": {
+        "kind": "principals_depth1",
+        "expected_hrefs": ["/principals/"]
+      },
+      "response": {
+        "status": 207,
+        "content_type": "application/xml",
+        "entries": [
+          {"href": "/principals/", "propstats": [{"status": 200, "props": []}]},
+          {"href": "/principals/bob/", "propstats": [{"status": 200, "props": []}]}
+        ]
+      }
+    },
+    {
+      "name": "depth1-duplicate-property-tag",
+      "operation": {
+        "kind": "principals_depth1",
+        "expected_hrefs": ["/principals/alice/"]
+      },
+      "response": {
+        "status": 207,
+        "content_type": "application/xml",
+        "entries": [
+          {
+            "href": "/principals/alice/",
+            "propstats": [
+              {
+                "status": 200,
+                "props": [
+                  {"tag": "{DAV:}displayname", "text": "Alice", "child_tags": [], "hrefs": []},
+                  {"tag": "{DAV:}displayname", "text": "Alice", "child_tags": [], "hrefs": []}
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "depth1-non-200-propstat-leaks-value",
+      "operation": {
+        "kind": "principals_depth1",
+        "expected_hrefs": ["/principals/alice/"]
+      },
+      "response": {
+        "status": 207,
+        "content_type": "application/xml",
+        "entries": [
+          {
+            "href": "/principals/alice/",
+            "propstats": [
+              {
+                "status": 403,
+                "props": [
+                  {"tag": "{urn:example}secret", "text": "leaked", "child_tags": [], "hrefs": []}
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "depth1-missing-principal-resourcetype",
+      "operation": {
+        "kind": "principals_depth1",
+        "expected_hrefs": ["/principals/alice/"],
+        "member_checks": [
+          {"href": "/principals/alice/", "require_principal_resourcetype": true}
+        ]
+      },
+      "response": {
+        "status": 207,
+        "content_type": "application/xml",
+        "entries": [
+          {
+            "href": "/principals/alice/",
+            "propstats": [
+              {
+                "status": 200,
+                "props": [
+                  {"tag": "{DAV:}resourcetype", "text": null, "child_tags": ["{DAV:}collection"], "hrefs": []}
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "depth1-empty-displayname",
+      "operation": {
+        "kind": "principals_depth1",
+        "expected_hrefs": ["/principals/alice/"],
+        "member_checks": [
+          {"href": "/principals/alice/", "expected_displayname": "Alice"}
+        ]
+      },
+      "response": {
+        "status": 207,
+        "content_type": "application/xml",
+        "entries": [
+          {
+            "href": "/principals/alice/",
+            "propstats": [
+              {
+                "status": 200,
+                "props": [
+                  {"tag": "{DAV:}displayname", "text": "", "child_tags": [], "hrefs": []}
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "depth1-mismatched-displayname",
+      "operation": {
+        "kind": "principals_depth1",
+        "expected_hrefs": ["/principals/alice/"],
+        "member_checks": [
+          {"href": "/principals/alice/", "expected_displayname": "Alice"}
+        ]
+      },
+      "response": {
+        "status": 207,
+        "content_type": "application/xml",
+        "entries": [
+          {
+            "href": "/principals/alice/",
+            "propstats": [
+              {
+                "status": 200,
+                "props": [
+                  {"tag": "{DAV:}displayname", "text": "Wrong", "child_tags": [], "hrefs": []}
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "depth1-wrong-principal-url",
+      "operation": {
+        "kind": "principals_depth1",
+        "expected_hrefs": ["/principals/alice/"],
+        "member_checks": [
+          {
+            "href": "/principals/alice/",
+            "expected_href_props": {"{DAV:}principal-URL": ["/principals/alice/"]}
+          }
+        ]
+      },
+      "response": {
+        "status": 207,
+        "content_type": "application/xml",
+        "entries": [
+          {
+            "href": "/principals/alice/",
+            "propstats": [
+              {
+                "status": 200,
+                "props": [
+                  {"tag": "{DAV:}principal-URL", "text": null, "child_tags": ["{DAV:}href"], "hrefs": ["/principals/wrong/"]}
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "depth1-wrong-text-prop",
+      "operation": {
+        "kind": "principals_depth1",
+        "expected_hrefs": ["/principals/alice/"],
+        "member_checks": [
+          {
+            "href": "/principals/alice/",
+            "expected_text_props": {"{urn:example}dept": "eng"}
+          }
+        ]
+      },
+      "response": {
+        "status": 207,
+        "content_type": "application/xml",
+        "entries": [
+          {
+            "href": "/principals/alice/",
+            "propstats": [
+              {
+                "status": 200,
+                "props": [
+                  {"tag": "{urn:example}dept", "text": "sales", "child_tags": [], "hrefs": []}
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "depth1-missing-propstat-status",
+      "operation": {
+        "kind": "principals_depth1",
+        "expected_hrefs": ["/principals/alice/"]
+      },
+      "response": {
+        "status": 207,
+        "content_type": "application/xml",
+        "entries": [
+          {
+            "href": "/principals/alice/",
+            "propstats": [{"props": []}]
+          }
+        ]
+      }
+    },
+    {
+      "name": "depth0-includes-member",
+      "operation": {
+        "kind": "principals_depth0"
+      },
+      "response": {
+        "status": 207,
+        "content_type": "application/xml",
+        "entries": [
+          {"href": "/principals/", "propstats": [{"status": 200, "props": []}]},
+          {"href": "/principals/alice/", "propstats": [{"status": 200, "props": []}]}
+        ]
+      }
+    },
+    {
+      "name": "unauthenticated-401-missing-challenge",
+      "operation": {
+        "kind": "principals_access_denied",
+        "expected_status": 401,
+        "forbidden_tokens": ["/principals/secret-bob/"]
+      },
+      "response": {
+        "status": 401,
+        "www_authenticate": "",
+        "body": "Unauthorized"
+      }
+    },
+    {
+      "name": "unauthenticated-401-leaks-member",
+      "operation": {
+        "kind": "principals_access_denied",
+        "expected_status": 401,
+        "forbidden_tokens": ["/principals/secret-bob/"]
+      },
+      "response": {
+        "status": 401,
+        "www_authenticate": "Basic realm=\"caldav\"",
+        "body": "Denied /principals/secret-bob/"
+      }
+    },
+    {
+      "name": "forbidden-403-missing-need-privileges",
+      "operation": {
+        "kind": "principals_access_denied",
+        "expected_status": 403,
+        "forbidden_tokens": ["/principals/secret-bob/"]
+      },
+      "response": {
+        "status": 403,
+        "body": "Forbidden"
+      }
+    },
+    {
+      "name": "forbidden-403-leaks-member",
+      "operation": {
+        "kind": "principals_access_denied",
+        "expected_status": 403,
+        "forbidden_tokens": ["/principals/secret-bob/"]
+      },
+      "response": {
+        "status": 403,
+        "body": "<?xml version=\"1.0\" encoding=\"utf-8\"?><D:error xmlns:D=\"DAV:\"><D:need-privileges><D:resource><D:href>/principals/secret-bob/</D:href></D:resource></D:need-privileges></D:error>"
+      }
+    },
+    {
+      "name": "forbidden-got-207-instead-of-403",
+      "operation": {
+        "kind": "principals_access_denied",
+        "expected_status": 403,
+        "forbidden_tokens": ["/principals/secret-bob/"]
+      },
+      "response": {
+        "status": 207,
+        "body": "<?xml version=\"1.0\" encoding=\"utf-8\"?><D:error xmlns:D=\"DAV:\"><D:need-privileges/></D:error>"
+      }
+    }
+  ]
+}

@@ -50,7 +50,7 @@ ANON_AUTH = HttpAuthConfig(
 
 
 @web.middleware
-async def _test_user_middleware(
+async def user_header_middleware(
     request: web.Request, handler: Handler
 ) -> web.StreamResponse:
     """Populate `request['user']` from `X-Test-User` header for multi-principal tests."""
@@ -123,7 +123,7 @@ async def multi_user_bridge(
         auth=ANON_AUTH,
         owner_href=_ALICE.principal_path,
     )
-    app.middlewares.insert(0, _test_user_middleware)
+    app.middlewares.insert(0, user_header_middleware)
     try:
         async with CalDavWireBridge(app=app) as wire_bridge:
             yield wire_bridge

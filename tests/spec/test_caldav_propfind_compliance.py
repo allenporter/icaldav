@@ -3,19 +3,33 @@
 from __future__ import annotations
 
 import asyncio
+import xml.etree.ElementTree as ET
 from typing import Any
 
 import pytest
 
+from icaldav.server.auth import HttpAuthConfig, dict_basic_verifier
+from icaldav.server.router import create_app
+from icaldav.store.memory import MemoryStore
+from icaldav.store.principal import InMemoryPrincipalStore, PrincipalInfo
+from icaldav.store.sqlite import SQLiteStore
+from icaldav.store.types import CalendarStore
+from icaldav.webdav.engine.acl import AccessControlEntry, serialize_acl
+from icaldav.webdav.protocol import DAV, DavPrivilege
+from icaldav.webdav.store.types import PropertyTag
+
 from .caldav_bridge import (
     CalDavWireBridge,
+    StoreBackend,
     VerbatimMultiStatusEntry,
     parse_multistatus_verbatim,
 )
+from .conftest import ANON_AUTH, user_header_middleware
 from .invariant_registry import evaluate_raw
 from .oracle_policy import PolicyConfig
 from .predicates.common import parse_rfc3339_timestamp
 from .wire_helpers import (
+    BACKENDS,
     ICS_HEADERS,
     XML_HEADERS,
     require_http_status_code,
@@ -834,3 +848,532 @@ async def test_i_propfind_002_creationdate_and_contenttype_copy_move_delete_life
     recreated_ts = parse_rfc3339_timestamp(recreated_meta["{DAV:}creationdate"])
     assert src_ts is not None and recreated_ts is not None
     assert recreated_ts > src_ts
+
+
+_DAV_NS_HREF = "{DAV:}href"
+_PRINCIPALS_PROPFIND_BODY = (
+    b'<?xml version="1.0" encoding="utf-8"?>'
+    b'<D:propfind xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav"'
+    b' xmlns:X="urn:example">'
+    b"<D:prop>"
+    b"<D:resourcetype/><D:displayname/><D:principal-URL/>"
+    b"<C:calendar-home-set/><D:group-member-set/><D:group-membership/>"
+    b"<X:dept/><X:missing/>"
+    b"</D:prop></D:propfind>"
+)
+_ALLPROP_BODY = (
+    b'<?xml version="1.0" encoding="utf-8"?>'
+    b'<D:propfind xmlns:D="DAV:"><D:allprop/></D:propfind>'
+)
+_PROPNAME_BODY = (
+    b'<?xml version="1.0" encoding="utf-8"?>'
+    b'<D:propfind xmlns:D="DAV:"><D:propname/></D:propfind>'
+)
+_ALLPROP_INCLUDE_ACL_BODY = (
+    b'<?xml version="1.0" encoding="utf-8"?>'
+    b'<D:propfind xmlns:D="DAV:"><D:allprop/><D:include><D:acl/></D:include></D:propfind>'
+)
+_ACL_PROPFIND_BODY = (
+    b'<?xml version="1.0" encoding="utf-8"?>'
+    b'<D:propfind xmlns:D="DAV:"><D:prop><D:acl/></D:prop></D:propfind>'
+)
+
+
+def _extract_prop_hrefs(prop_xml: str) -> list[str]:
+    elem = ET.fromstring(prop_xml)
+    return [h.text or "" for h in elem.findall(_DAV_NS_HREF)]
+
+
+def _entries_for_principals(body: bytes) -> list[dict[str, Any]]:
+    ms = parse_multistatus_verbatim(body)
+    return [
+        {
+            "href": entry.href or "",
+            "propstats": [
+                {
+                    "status": require_http_status_code(ps.status),
+                    "props": [
+                        {
+                            "tag": p.tag,
+                            "text": p.text,
+                            "child_tags": list(p.child_tags),
+                            "hrefs": _extract_prop_hrefs(p.xml),
+                        }
+                        for p in ps.props
+                    ],
+                }
+                for ps in entry.propstats
+            ],
+        }
+        for entry in ms.entries
+    ]
+
+
+def _make_backend_store(backend: StoreBackend) -> CalendarStore:
+    return MemoryStore() if backend == "memory" else SQLiteStore(":memory:")
+
+
+async def _seed_principal_acls(store: CalendarStore) -> None:
+    read_priv = PropertyTag(DAV, DavPrivilege.READ)
+    read_acl_priv = PropertyTag(DAV, DavPrivilege.READ_ACL)
+    acl_table = {
+        "/principals/": [
+            AccessControlEntry(
+                principal_href="/principals/alice/",
+                grant=(read_priv, read_acl_priv),
+            ),
+            AccessControlEntry(
+                principal_href="/principals/bob/",
+                grant=(read_priv, read_acl_priv),
+            ),
+        ],
+        "/principals/alice/": [
+            AccessControlEntry(
+                principal_href="/principals/alice/",
+                grant=(read_priv, read_acl_priv),
+            ),
+            AccessControlEntry(
+                principal_href="/principals/bob/",
+                grant=(read_priv,),
+            ),
+        ],
+        "/principals/bob/": [
+            AccessControlEntry(
+                principal_href="/principals/bob/",
+                grant=(read_priv, read_acl_priv),
+            ),
+        ],
+        "/principals/secret-bob/": [
+            AccessControlEntry(
+                principal_href="/principals/secret-bob/",
+                grant=(read_priv, read_acl_priv),
+            ),
+        ],
+    }
+    for path, aces in acl_table.items():
+        await store.set_acl(path, serialize_acl(aces))
+
+
+def _make_acl_principals_app(
+    store: CalendarStore,
+) -> tuple[Any, InMemoryPrincipalStore]:
+    p_store = InMemoryPrincipalStore(
+        principals=[
+            PrincipalInfo(
+                user_id="alice",
+                principal_path="/principals/alice/",
+                display_name="Alice",
+            ),
+            PrincipalInfo(
+                user_id="bob",
+                principal_path="/principals/bob/",
+                display_name="Bob",
+            ),
+            PrincipalInfo(
+                user_id="secret",
+                principal_path="/principals/secret-bob/",
+                display_name="Secret Bob",
+            ),
+        ]
+    )
+    app = create_app(
+        store,
+        principal_store=p_store,
+        auth=ANON_AUTH,
+        owner_href="/principals/alice/",
+    )
+    app.middlewares.insert(0, user_header_middleware)
+    return app, p_store
+
+
+@pytest.mark.spec_invariant("I-PROPFIND-005")
+@pytest.mark.parametrize("backend", BACKENDS)
+async def test_i_propfind_005_principals_depth1_members_and_props(
+    backend: StoreBackend,
+    spec_policy: PolicyConfig,
+) -> None:
+    """I-PROPFIND-005: PROPFIND /principals/ Depth: 1 enumerates direct encoded members with live/dead/group props."""
+    store = _make_backend_store(backend)
+    p_store = InMemoryPrincipalStore(
+        principals=[
+            PrincipalInfo(
+                user_id="alice",
+                principal_path="/principals/alice smith/",
+                calendar_home_path="/home/alice/",
+                display_name="Alice Smith",
+            ),
+            PrincipalInfo(
+                user_id="bob",
+                principal_path="/principals/bob/",
+                calendar_home_path="/",
+                display_name=None,
+            ),
+            PrincipalInfo(
+                user_id="team",
+                principal_path="/principals/team/",
+                calendar_home_path="/",
+                display_name="Team",
+                group_members=(
+                    "/principals/alice smith/",
+                    "/principals/bob/",
+                    "/principals/ghost/",
+                ),
+            ),
+            PrincipalInfo(
+                user_id="nested",
+                principal_path="/principals/team/sub/",
+                calendar_home_path="/",
+                display_name="Nested Sub",
+            ),
+            PrincipalInfo(
+                user_id="external",
+                principal_path="/other/ext/",
+                calendar_home_path="/",
+                display_name="External",
+            ),
+        ]
+    )
+    await store.set_properties(
+        "/principals/alice smith/",
+        {PropertyTag("urn:example", "dept"): "eng"},
+    )
+    expected_hrefs = [
+        "/principals/",
+        "/principals/alice%20smith/",
+        "/principals/bob/",
+        "/principals/team/",
+    ]
+    app = create_app(store, principal_store=p_store, default_user="alice")
+    async with CalDavWireBridge(app=app) as wire:
+        d1 = await wire.request(
+            "PROPFIND",
+            "/principals/",
+            headers={**XML_HEADERS, "Depth": "1"},
+            body=_PRINCIPALS_PROPFIND_BODY,
+        )
+        assert (
+            evaluate_raw(
+                "propfind_principals_enumeration",
+                policy=spec_policy,
+                operation={
+                    "kind": "principals_depth1",
+                    "expected_hrefs": expected_hrefs,
+                    "member_checks": [
+                        {
+                            "href": "/principals/alice%20smith/",
+                            "require_principal_resourcetype": True,
+                            "expected_displayname": "Alice Smith",
+                            "expected_href_props": {
+                                "{DAV:}principal-URL": ["/principals/alice%20smith/"],
+                                "{urn:ietf:params:xml:ns:caldav}calendar-home-set": [
+                                    "/home/alice/"
+                                ],
+                                "{DAV:}group-membership": ["/principals/team/"],
+                            },
+                            "expected_text_props": {"{urn:example}dept": "eng"},
+                        },
+                        {
+                            "href": "/principals/bob/",
+                            "require_principal_resourcetype": True,
+                            "expected_displayname": "bob",
+                            "expected_href_props": {
+                                "{DAV:}principal-URL": ["/principals/bob/"],
+                                "{urn:ietf:params:xml:ns:caldav}calendar-home-set": [
+                                    "/"
+                                ],
+                                "{DAV:}group-membership": ["/principals/team/"],
+                            },
+                        },
+                        {
+                            "href": "/principals/team/",
+                            "require_principal_resourcetype": True,
+                            "expected_displayname": "Team",
+                            "expected_href_props": {
+                                "{DAV:}group-member-set": [
+                                    "/principals/alice%20smith/",
+                                    "/principals/bob/",
+                                ],
+                            },
+                        },
+                    ],
+                },
+                response={
+                    "status": d1.status,
+                    "content_type": d1.header("Content-Type") or "",
+                    "entries": _entries_for_principals(d1.body),
+                },
+            )
+            == []
+        )
+
+        # Bare allprop, empty body (allprop), and slashless /principals all enumerate the same 4 hrefs.
+        for path, body in (
+            ("/principals/", _ALLPROP_BODY),
+            ("/principals/", b""),
+            ("/principals", _ALLPROP_BODY),
+        ):
+            resp = await wire.request(
+                "PROPFIND",
+                path,
+                headers={**XML_HEADERS, "Depth": "1"},
+                body=body,
+            )
+            assert (
+                evaluate_raw(
+                    "propfind_principals_enumeration",
+                    policy=spec_policy,
+                    operation={
+                        "kind": "principals_depth1",
+                        "expected_hrefs": expected_hrefs,
+                    },
+                    response={
+                        "status": resp.status,
+                        "content_type": resp.header("Content-Type") or "",
+                        "entries": _entries_for_principals(resp.body),
+                    },
+                )
+                == []
+            )
+
+        d0 = await wire.request(
+            "PROPFIND",
+            "/principals/",
+            headers={**XML_HEADERS, "Depth": "0"},
+            body=_PRINCIPALS_PROPFIND_BODY,
+        )
+        assert (
+            evaluate_raw(
+                "propfind_principals_enumeration",
+                policy=spec_policy,
+                operation={"kind": "principals_depth0"},
+                response={
+                    "status": d0.status,
+                    "content_type": d0.header("Content-Type") or "",
+                    "entries": _entries_for_principals(d0.body),
+                },
+            )
+            == []
+        )
+
+
+@pytest.mark.spec_invariant("I-PROPFIND-005", "I-PROPFIND-003")
+@pytest.mark.parametrize("backend", BACKENDS)
+async def test_i_propfind_005_principals_depth1_acl_filtering(
+    backend: StoreBackend,
+    spec_policy: PolicyConfig,
+) -> None:
+    """I-PROPFIND-005: Depth: 1 filters unauthorized principals and respects per-member DAV:read-acl."""
+    store = _make_backend_store(backend)
+    await _seed_principal_acls(store)
+    app, _ = _make_acl_principals_app(store)
+    async with CalDavWireBridge(app=app) as wire:
+        bob_d1 = await wire.request(
+            "PROPFIND",
+            "/principals/",
+            headers={**XML_HEADERS, **user_headers("bob"), "Depth": "1"},
+            body=_PRINCIPALS_PROPFIND_BODY,
+        )
+        assert (
+            evaluate_raw(
+                "propfind_principals_enumeration",
+                policy=spec_policy,
+                operation={
+                    "kind": "principals_depth1",
+                    "expected_hrefs": [
+                        "/principals/",
+                        "/principals/alice/",
+                        "/principals/bob/",
+                    ],
+                },
+                response={
+                    "status": bob_d1.status,
+                    "content_type": bob_d1.header("Content-Type") or "",
+                    "entries": _entries_for_principals(bob_d1.body),
+                },
+            )
+            == []
+        )
+
+        # Requesting explicit DAV:acl requires DAV:read-acl on each member, omitting alice for bob.
+        bob_acl = await wire.request(
+            "PROPFIND",
+            "/principals/",
+            headers={**XML_HEADERS, **user_headers("bob"), "Depth": "1"},
+            body=_ACL_PROPFIND_BODY,
+        )
+        assert (
+            evaluate_raw(
+                "propfind_principals_enumeration",
+                policy=spec_policy,
+                operation={
+                    "kind": "principals_depth1",
+                    "expected_hrefs": ["/principals/", "/principals/bob/"],
+                },
+                response={
+                    "status": bob_acl.status,
+                    "content_type": bob_acl.header("Content-Type") or "",
+                    "entries": _entries_for_principals(bob_acl.body),
+                },
+            )
+            == []
+        )
+
+        # allprop+include <DAV:acl/> keeps readable alice and reports 403 propstat for DAV:acl.
+        bob_inc = await wire.request(
+            "PROPFIND",
+            "/principals/",
+            headers={**XML_HEADERS, **user_headers("bob"), "Depth": "1"},
+            body=_ALLPROP_INCLUDE_ACL_BODY,
+        )
+        assert (
+            evaluate_raw(
+                "propfind_principals_enumeration",
+                policy=spec_policy,
+                operation={
+                    "kind": "principals_depth1",
+                    "expected_hrefs": [
+                        "/principals/",
+                        "/principals/alice/",
+                        "/principals/bob/",
+                    ],
+                },
+                response={
+                    "status": bob_inc.status,
+                    "content_type": bob_inc.header("Content-Type") or "",
+                    "entries": _entries_for_principals(bob_inc.body),
+                },
+            )
+            == []
+        )
+        alice_inc = _entries_for_principals(bob_inc.body)[1]
+        assert alice_inc["href"] == "/principals/alice/"
+        assert [
+            p["tag"]
+            for ps in alice_inc["propstats"]
+            if ps["status"] == 403
+            for p in ps["props"]
+        ] == ["{DAV:}acl"]
+
+        # propname follows PropnameRestrictedPropMode (via I-PROPFIND-003) on readable alice.
+        bob_pn = await wire.request(
+            "PROPFIND",
+            "/principals/",
+            headers={**XML_HEADERS, **user_headers("bob"), "Depth": "1"},
+            body=_PROPNAME_BODY,
+        )
+        pn_ms = parse_multistatus_verbatim(bob_pn.body)
+        assert [e.href for e in pn_ms.entries] == [
+            "/principals/",
+            "/principals/alice/",
+            "/principals/bob/",
+        ]
+        assert (
+            evaluate_raw(
+                "propfind_propname_and_core_metadata",
+                policy=spec_policy,
+                operation={
+                    "kind": "propname",
+                    "expected_href": "/principals/alice/",
+                    "must_include": ["{DAV:}resourcetype", "{DAV:}displayname"],
+                    "must_omit": ["{DAV:}acl"],
+                },
+                response=_entry_to_response(
+                    bob_pn.status, bob_pn.header("Content-Type"), pn_ms.entries[1]
+                ),
+            )
+            == []
+        )
+
+
+@pytest.mark.spec_invariant("I-PROPFIND-005")
+@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("caller_headers", [{}, user_headers("secret")])
+async def test_i_propfind_005_principals_depth1_forbidden_403(
+    backend: StoreBackend,
+    caller_headers: dict[str, str],
+    spec_policy: PolicyConfig,
+) -> None:
+    """I-PROPFIND-005: anonymous and unauthorized callers lacking /principals/ read get 403 without leaks."""
+    store = _make_backend_store(backend)
+    await _seed_principal_acls(store)
+    app, _ = _make_acl_principals_app(store)
+    async with CalDavWireBridge(app=app) as wire:
+        denied = await wire.request(
+            "PROPFIND",
+            "/principals/",
+            headers={**XML_HEADERS, **caller_headers, "Depth": "1"},
+            body=_PRINCIPALS_PROPFIND_BODY,
+        )
+        assert (
+            evaluate_raw(
+                "propfind_principals_enumeration",
+                policy=spec_policy,
+                operation={
+                    "kind": "principals_access_denied",
+                    "expected_status": 403,
+                    "forbidden_tokens": [
+                        "/principals/alice/",
+                        "/principals/bob/",
+                        "/principals/secret-bob/",
+                        "Secret Bob",
+                    ],
+                },
+                response={
+                    "status": denied.status,
+                    "body": denied.body.decode("utf-8"),
+                },
+            )
+            == []
+        )
+
+
+@pytest.mark.spec_invariant("I-PROPFIND-005")
+@pytest.mark.parametrize("backend", BACKENDS)
+async def test_i_propfind_005_principals_unauthenticated_401(
+    backend: StoreBackend,
+    spec_policy: PolicyConfig,
+) -> None:
+    """I-PROPFIND-005: unauthenticated PROPFIND /principals/ Depth: 1 returns 401 with challenge."""
+    store = _make_backend_store(backend)
+    p_store = InMemoryPrincipalStore(
+        principals=[
+            PrincipalInfo(
+                user_id="secret",
+                principal_path="/principals/secret-bob/",
+                display_name="Secret Bob",
+            ),
+        ]
+    )
+    app = create_app(
+        store,
+        principal_store=p_store,
+        auth=HttpAuthConfig(
+            basic_verifier=dict_basic_verifier({"secret": "pw"}),
+            allow_anonymous=False,
+        ),
+        owner_href="/principals/secret-bob/",
+    )
+    async with CalDavWireBridge(app=app) as wire:
+        resp = await wire.request(
+            "PROPFIND",
+            "/principals/",
+            headers={**XML_HEADERS, "Depth": "1"},
+            body=_PRINCIPALS_PROPFIND_BODY,
+        )
+        assert (
+            evaluate_raw(
+                "propfind_principals_enumeration",
+                policy=spec_policy,
+                operation={
+                    "kind": "principals_access_denied",
+                    "expected_status": 401,
+                    "forbidden_tokens": ["/principals/secret-bob/", "Secret Bob"],
+                },
+                response={
+                    "status": resp.status,
+                    "www_authenticate": resp.header("WWW-Authenticate") or "",
+                    "body": resp.body.decode("utf-8"),
+                },
+            )
+            == []
+        )
