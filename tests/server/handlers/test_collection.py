@@ -41,17 +41,14 @@ async def test_mkcalendar_create_collection(
 
 
 async def test_mkcalendar_duplicate_collection(client: ServerTestClient) -> None:
-    """Test MKCALENDAR returns 405 with DAV:resource-must-be-null when collection already exists."""
+    """Test MKCALENDAR returns 403 with DAV:resource-must-be-null when collection already exists."""
     resp = await client.request("MKCALENDAR", "/work")
     assert resp.status == 201
     resp_dup = await client.request("MKCALENDAR", "/work")
-    assert resp_dup.status == 405
+    assert resp_dup.status == 403
     assert resp_dup.headers.get("Cache-Control") == "no-cache"
     assert resp_dup.content_type == "application/xml"
-    allow = {
-        m.strip() for m in resp_dup.headers.get("Allow", "").split(",") if m.strip()
-    }
-    assert allow and "MKCALENDAR" not in allow
+    assert "Allow" not in resp_dup.headers
     root = ET.fromstring(await resp_dup.read())
     assert root.tag == qname(DAV, "error")
     assert root.find(qname(DAV, "resource-must-be-null")) is not None
@@ -101,7 +98,7 @@ async def test_mkcalendar_slow_body_does_not_hold_lock(
     assert winner.status == 201
     release.set()
     loser = await asyncio.wait_for(slow_task, timeout=2.0)
-    assert loser.status == 405
+    assert loser.status == 403
 
 
 async def test_collection_proppatch_slow_body_does_not_block_mutation(
@@ -135,7 +132,7 @@ async def test_collection_proppatch_slow_body_does_not_block_mutation(
 async def test_mkcalendar_and_collection_proppatch_error_precedence(
     make_client: ClientFactory,
 ) -> None:
-    """404/405 beat malformed XML and 413; MKCALENDAR 400 sets Cache-Control: no-cache."""
+    """403/404 beat malformed XML and 413; MKCALENDAR 400 sets Cache-Control: no-cache."""
     client = await make_client(client_max_size=64)
     bad_mk = await client.request("MKCALENDAR", "/badxml", data=b"<bad")
     assert bad_mk.status == 400
@@ -145,10 +142,10 @@ async def test_mkcalendar_and_collection_proppatch_error_precedence(
     assert big_mk.status == 413
 
     assert (await client.request("MKCALENDAR", "/exists")).status == 201
-    assert (await client.request("MKCALENDAR", "/exists", data=b"<bad")).status == 405
+    assert (await client.request("MKCALENDAR", "/exists", data=b"<bad")).status == 403
     assert (
         await client.request("MKCALENDAR", "/exists", data=b"x" * 128)
-    ).status == 405
+    ).status == 403
 
     assert (await client.request("PROPPATCH", "/missing", data=b"<bad")).status == 404
     assert (
@@ -417,8 +414,8 @@ async def test_mkcol_mapped_targets_return_405_with_allow(
         }
         assert allow and "MKCOL" not in allow
 
-    # Cross-method conflict: MKCALENDAR on an MKCOL collection also returns 405.
-    assert (await client.request("MKCALENDAR", "/plain")).status == 405
+    # Cross-method conflict: MKCALENDAR on an MKCOL collection returns 403.
+    assert (await client.request("MKCALENDAR", "/plain")).status == 403
 
 
 @pytest.mark.parametrize(
@@ -634,10 +631,10 @@ async def test_mkcol_ordinary_collection_rejects_calendar_operations(
     )
 
 
-async def test_mkcalendar_mapped_targets_return_405_resource_must_be_null(
+async def test_mkcalendar_mapped_targets_return_403_resource_must_be_null(
     client: ServerTestClient,
 ) -> None:
-    """MKCALENDAR on mapped targets returns 405 with Allow, no-cache, and DAV:resource-must-be-null."""
+    """MKCALENDAR on mapped targets returns 403 with no-cache, no Allow, and DAV:resource-must-be-null."""
     assert (await client.request("MKCOL", "/plain")).status == 201
     assert (await client.request("MKCALENDAR", "/cal")).status == 201
     assert (
@@ -650,6 +647,7 @@ async def test_mkcalendar_mapped_targets_return_405_resource_must_be_null(
         "/principals/",
         "/principals/user/",
         "/.well-known/caldav",
+        "/.well-known/caldav/",
         "/plain",
         "/plain/",
         "/cal",
@@ -657,22 +655,19 @@ async def test_mkcalendar_mapped_targets_return_405_resource_must_be_null(
         "/cal/ev.ics",
     ):
         resp = await client.request("MKCALENDAR", mapped)
-        assert resp.status == 405, f"Expected 405 on {mapped}, got {resp.status}"
+        assert resp.status == 403, f"Expected 403 on {mapped}, got {resp.status}"
         assert resp.headers.get("Cache-Control") == "no-cache"
         assert resp.content_type == "application/xml"
-        allow = {
-            m.strip() for m in resp.headers.get("Allow", "").split(",") if m.strip()
-        }
-        assert allow and "MKCALENDAR" not in allow
+        assert "Allow" not in resp.headers
         root = ET.fromstring(await resp.read())
         assert root.tag == qname(DAV, "error")
         assert root.find(qname(DAV, "resource-must-be-null")) is not None
 
 
-async def test_mkcalendar_three_segment_registered_principal_returns_405(
+async def test_mkcalendar_three_segment_registered_principal_returns_403(
     make_client: ClientFactory,
 ) -> None:
-    """MKCALENDAR targeting a registered multi-segment principal returns 405 resource-must-be-null."""
+    """MKCALENDAR targeting a registered multi-segment principal returns 403 resource-must-be-null."""
     principal_store = InMemoryPrincipalStore(
         principals=[
             PrincipalInfo(
@@ -685,11 +680,10 @@ async def test_mkcalendar_three_segment_registered_principal_returns_405(
     )
     client = await make_client(principal_store=principal_store, default_user="alice")
     resp = await client.request("MKCALENDAR", "/principals/users/alice/")
-    assert resp.status == 405
+    assert resp.status == 403
     assert resp.headers.get("Cache-Control") == "no-cache"
     assert resp.content_type == "application/xml"
-    allow = {m.strip() for m in resp.headers.get("Allow", "").split(",") if m.strip()}
-    assert allow and "MKCALENDAR" not in allow
+    assert "Allow" not in resp.headers
     root = ET.fromstring(await resp.read())
     assert root.tag == qname(DAV, "error")
     assert root.find(qname(DAV, "resource-must-be-null")) is not None
@@ -792,7 +786,7 @@ async def test_mkcalendar_rejects_malformed_raw_paths(
         "/%2e%77ell-known/caldav",
     ],
 )
-async def test_mkcalendar_percent_encoded_reserved_paths_return_405(
+async def test_mkcalendar_percent_encoded_reserved_paths_return_403(
     client: ServerTestClient,
     raw_path: str,
 ) -> None:
@@ -816,11 +810,10 @@ async def test_mkcalendar_percent_encoded_reserved_paths_return_405(
         for line in headers.split(b"\r\n")[1:]
         for k, _, v in [line.partition(b":")]
     }
-    assert " 405 " in status_line, f"{raw_path!r} got {status_line!r}"
+    assert " 403 " in status_line, f"{raw_path!r} got {status_line!r}"
     assert header_map.get("cache-control") == "no-cache"
     assert header_map.get("content-type", "").startswith("application/xml")
-    allow = {m.strip() for m in header_map.get("allow", "").split(",") if m.strip()}
-    assert allow and "MKCALENDAR" not in allow
+    assert "allow" not in header_map
     root = ET.fromstring(body)
     assert root.tag == qname(DAV, "error")
     assert root.find(qname(DAV, "resource-must-be-null")) is not None

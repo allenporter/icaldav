@@ -25,10 +25,6 @@ from icaldav.webdav.server.context import WebDavContext
 from icaldav.webdav.server.handlers.collection import (
     reject_reserved_collection_create,
 )
-from icaldav.webdav.server.handlers.options import (
-    build_collection_allow_header,
-    build_resource_allow_header,
-)
 from icaldav.webdav.server.http import (
     DavHttpError,
     get_request_segments,
@@ -62,16 +58,8 @@ _SUPPORTED_COMPONENT_SET_TAG = PropertyTag(
 )
 
 
-def _resource_must_be_null_error(allow: str) -> DavHttpError:
-    return DavHttpError.from_dav_error(
-        DAV, DavError.RESOURCE_MUST_BE_NULL, status=405
-    ).with_header(HttpHeader.ALLOW, allow)
-
-
-def _mapped_target_error(allow: str, text: str, *, is_calendar: bool) -> DavHttpError:
-    if is_calendar:
-        return _resource_must_be_null_error(allow)
-    return DavHttpError(405, text, headers={HttpHeader.ALLOW: allow})
+def _resource_must_be_null_error() -> DavHttpError:
+    return DavHttpError.from_dav_error(DAV, DavError.RESOURCE_MUST_BE_NULL, status=403)
 
 
 class CollectionHandler:
@@ -118,17 +106,11 @@ class CollectionHandler:
             )
             is not None
         ):
-            raise _resource_must_be_null_error(
-                build_resource_allow_header(self.webdav_ctx)
-            )
+            raise _resource_must_be_null_error()
         if cal_ancestor:
             raise calendar_location_not_ok_error()
         if await self.ctx.store.collection_exists(coll):
-            raise _mapped_target_error(
-                build_collection_allow_header(self.webdav_ctx),
-                "Collection already exists",
-                is_calendar=True,
-            )
+            raise _resource_must_be_null_error()
         await enforce_locks_for_paths(
             request, self.webdav_ctx, (parent.canonical,), parsed_if
         )
@@ -144,8 +126,12 @@ class CollectionHandler:
             request, self.webdav_ctx, target_path, authorized_paths=auth
         )
         if segments == [".well-known", "caldav"]:
-            raise _mapped_target_error(
-                ALLOW_WELL_KNOWN, "Resource already exists", is_calendar=is_calendar
+            if is_calendar:
+                raise _resource_must_be_null_error()
+            raise DavHttpError(
+                405,
+                "Resource already exists",
+                headers={HttpHeader.ALLOW: ALLOW_WELL_KNOWN},
             )
         if is_calendar:
             raise calendar_location_not_ok_error()
@@ -160,7 +146,7 @@ class CollectionHandler:
                 request,
                 self.webdav_ctx,
                 segments,
-                mapped_error=lambda allow, _text: _resource_must_be_null_error(allow),
+                mapped_error=lambda _allow, _text: _resource_must_be_null_error(),
                 forbidden_error=calendar_location_not_ok_error,
             )
         if segments[0] == ".well-known":

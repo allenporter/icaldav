@@ -75,7 +75,7 @@ async def test_i_mkcalendar_001_create_with_props_and_mapped_targets(
     bridge: CalDavWireBridge,
     spec_policy: PolicyConfig,
 ) -> None:
-    """I-MKCALENDAR-001: unmapped MKCALENDAR persists DAV:set props (201, no-cache); mapped returns 405."""
+    """I-MKCALENDAR-001: unmapped MKCALENDAR persists DAV:set props (201, no-cache); mapped returns 403/409."""
     mk_body = (
         '<?xml version="1.0" encoding="utf-8"?>'
         '<C:mkcalendar xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">'
@@ -141,7 +141,6 @@ async def test_i_mkcalendar_001_create_with_props_and_mapped_targets(
                     "status": dup.status,
                     "cache_control": dup.header("Cache-Control"),
                     "error_tag": extract_dav_error_tag(dup.body),
-                    "has_allow": bool(dup.header("Allow")),
                 },
                 after={
                     "unchanged": still_there.status == 200

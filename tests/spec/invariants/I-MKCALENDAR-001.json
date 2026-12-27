@@ -6,6 +6,13 @@
   "citations": [
     {
       "rfc": 4791,
+      "section": "1.3",
+      "line_start": 300,
+      "line_end": 305,
+      "quote": "If a method precondition or postcondition for a request is not satisfied, the response status of the request MUST either be 403 (Forbidden), if the request should not be repeated because it will always fail, or 409 (Conflict), if it is expected that the user might be able to resolve the conflict and resubmit the request."
+    },
+    {
+      "rfc": 4791,
       "section": "5.3.1",
       "line_start": 1152,
       "line_end": 1157,
@@ -40,7 +47,7 @@
       "quote": "(CALDAV:initialize-calendar-collection): A new calendar collection exists at the Request-URI.  The DAV:resourcetype of the calendar collection MUST contain both DAV:collection and CALDAV:calendar XML elements."
     }
   ],
-  "statement": "MKCALENDAR MUST include Cache-Control: no-cache on responses, MUST create a collection reporting both DAV:collection and CALDAV:calendar in DAV:resourcetype on 201 Created, MUST reject mapped targets with 405 <DAV:resource-must-be-null/> and Allow leaving existing state unchanged, MUST reject disallowed locations with 403 <CALDAV:calendar-collection-location-ok/> without creating a collection, and MUST atomically roll back (leaving no collection) when any DAV:set property fails in a 207 Multi-Status response (including <CALDAV:valid-calendar-data/> on invalid CALDAV:calendar-timezone).",
+  "statement": "MKCALENDAR MUST include Cache-Control: no-cache on responses, MUST create a collection reporting both DAV:collection and CALDAV:calendar in DAV:resourcetype on 201 Created, MUST reject mapped targets with 403 or 409 <DAV:resource-must-be-null/> leaving existing state unchanged, MUST reject disallowed locations with 403 <CALDAV:calendar-collection-location-ok/> without creating a collection, and MUST atomically roll back (leaving no collection) when any DAV:set property fails in a 207 Multi-Status response (including <CALDAV:valid-calendar-data/> on invalid CALDAV:calendar-timezone).",
   "rationale": "Atomic creation, explicit precondition diagnostics, and Cache-Control: no-cache prevent partial calendar collections, stale caches, and invalid nested calendar hierarchies.",
   "check": "mkcalendar_lifecycle_and_preconditions",
   "positive_examples": [
@@ -57,13 +64,22 @@
       }
     },
     {
-      "name": "mapped-target-405",
+      "name": "mapped-target-403",
       "operation": { "kind": "mapped_target" },
       "response": {
-        "status": 405,
+        "status": 403,
         "cache_control": "no-cache",
-        "error_tag": "{DAV:}resource-must-be-null",
-        "has_allow": true
+        "error_tag": "{DAV:}resource-must-be-null"
+      },
+      "after": { "unchanged": true }
+    },
+    {
+      "name": "mapped-target-409",
+      "operation": { "kind": "mapped_target" },
+      "response": {
+        "status": 409,
+        "cache_control": "no-cache",
+        "error_tag": "{DAV:}resource-must-be-null"
       },
       "after": { "unchanged": true }
     },
@@ -171,13 +187,12 @@
       }
     },
     {
-      "name": "mapped-target-wrong-status",
+      "name": "mapped-target-wrong-status-405",
       "operation": { "kind": "mapped_target" },
       "response": {
-        "status": 403,
+        "status": 405,
         "cache_control": "no-cache",
-        "error_tag": "{DAV:}resource-must-be-null",
-        "has_allow": true
+        "error_tag": "{DAV:}resource-must-be-null"
       },
       "after": { "unchanged": true }
     },
@@ -185,21 +200,9 @@
       "name": "mapped-target-missing-error-tag",
       "operation": { "kind": "mapped_target" },
       "response": {
-        "status": 405,
+        "status": 403,
         "cache_control": "no-cache",
-        "error_tag": null,
-        "has_allow": true
-      },
-      "after": { "unchanged": true }
-    },
-    {
-      "name": "mapped-target-missing-allow",
-      "operation": { "kind": "mapped_target" },
-      "response": {
-        "status": 405,
-        "cache_control": "no-cache",
-        "error_tag": "{DAV:}resource-must-be-null",
-        "has_allow": false
+        "error_tag": null
       },
       "after": { "unchanged": true }
     },
@@ -207,10 +210,9 @@
       "name": "mapped-target-mutated",
       "operation": { "kind": "mapped_target" },
       "response": {
-        "status": 405,
+        "status": 403,
         "cache_control": "no-cache",
-        "error_tag": "{DAV:}resource-must-be-null",
-        "has_allow": true
+        "error_tag": "{DAV:}resource-must-be-null"
       },
       "after": { "unchanged": false }
     },

@@ -1972,7 +1972,7 @@ async def test_ordinary_collection_binary_resource_mkcalendar_and_reports(
     store: MemoryStore,
     client: ServerTestClient,
 ) -> None:
-    """MKCALENDAR returns 405 resource-must-be-null and calendar REPORTs return 403 supported-report on binary resources."""
+    """MKCALENDAR returns 403 resource-must-be-null and calendar REPORTs return 403 supported-report on binary resources."""
     await store.create_collection("/docs", kind=CollectionKind.COLLECTION)
     assert (
         await client.put(
@@ -1983,7 +1983,8 @@ async def test_ordinary_collection_binary_resource_mkcalendar_and_reports(
     ).status == 201
 
     mkcal = await client.request("MKCALENDAR", "/docs/blob.bin")
-    assert mkcal.status == 405
+    assert mkcal.status == 403
+    assert "Allow" not in mkcal.headers
     mkcal_root = ET.fromstring(await mkcal.read())
     assert mkcal_root.find(qname(DAV, "resource-must-be-null")) is not None
 

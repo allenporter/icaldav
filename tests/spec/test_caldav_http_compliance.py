@@ -20,7 +20,7 @@ from icaldav.webdav.server.auth import dict_basic_verifier
 from .caldav_bridge import CalDavWireBridge
 from .invariant_registry import evaluate_raw
 from .oracle_policy import PolicyConfig
-from .wire_helpers import ICS_HEADERS, XML_HEADERS, make_ics
+from .wire_helpers import ICS_HEADERS, XML_HEADERS, extract_dav_error_tag, make_ics
 
 _ALICE = PrincipalInfo(
     user_id="alice",
@@ -243,7 +243,7 @@ _AUTH_PRECEDENCE_CASES: tuple[_HttpCase, ...] = (
     _HttpCase("mkcol-exists-405", "MKCOL", "/ord/", {}, None, 405),
     _HttpCase("mkcol-missing-parent-409", "MKCOL", "/no-parent/sub/", {}, None, 409),
     _HttpCase("mkcol-body-415", "MKCOL", "/new-ord/", {}, b"unexpected", 415),
-    _HttpCase("mkcalendar-exists-405", "MKCALENDAR", "/cal/", {}, None, 405),
+    _HttpCase("mkcalendar-exists-403", "MKCALENDAR", "/cal/", {}, None, 403),
     _HttpCase("mkcalendar-nested-403", "MKCALENDAR", "/cal/sub/", {}, None, 403),
     _HttpCase("copy-no-dest-400", "COPY", "/cal/ev.ics", {}, None, 400),
     _HttpCase(
@@ -603,6 +603,7 @@ async def test_i_http_001_unauthorized_acl_precedence_and_authorized_controls(
                 )
                 == []
             ), case.case_id
+        ok_bodies: dict[str, bytes] = {}
         for case in _AUTHORIZED_CASES:
             ok = await bridge.request(
                 case.method,
@@ -610,6 +611,7 @@ async def test_i_http_001_unauthorized_acl_precedence_and_authorized_controls(
                 headers={**alice_h, **case.headers},
                 body=case.body,
             )
+            ok_bodies[case.case_id] = ok.body
             assert (
                 evaluate_raw(
                     "http_auth_precedence",
@@ -623,6 +625,11 @@ async def test_i_http_001_unauthorized_acl_precedence_and_authorized_controls(
                 )
                 == []
             ), case.case_id
+        # Guard against auth regressions masking the authorized 403 precondition check.
+        assert (
+            extract_dav_error_tag(ok_bodies["mkcalendar-exists-403"])
+            == "{DAV:}resource-must-be-null"
+        )
 
 
 @pytest.mark.spec_invariant("I-HTTP-001")
