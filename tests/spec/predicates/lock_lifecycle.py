@@ -468,7 +468,7 @@ def _check_lock_lifecycle_and_compatibility(
         return _check_lock_refresh(before, op, resp, policy)
     if kind == "unlock":
         return _check_unlock(before, op, resp, after, policy)
-    return [f"Unknown I-LOCK-002 operation kind: {kind!r}"]
+    raise ValueError(f"Unknown I-LOCK-002 operation kind: {kind!r}")
 
 
 LOCK_LIFECYCLE_PREDICATES: dict[str, InvariantPredicate] = {

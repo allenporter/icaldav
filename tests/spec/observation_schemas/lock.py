@@ -86,7 +86,6 @@ class _Lock003Before(TypedDict, total=False):
 @with_config(STRICT_CONFIG)
 class _Lock003Op(TypedDict, total=False):
     affected_locked_resources: list[str]
-    expect_423_missing_token: bool
     expected_submitted_tokens: list[str]
     if_evaluates_true: bool
     if_header: str

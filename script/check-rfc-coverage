@@ -25,6 +25,7 @@ _DIFF_PBT_FILES = frozenset(
         "test_differential_oracle.py",
         "test_hypothesis_pbt.py",
         "test_concurrent_linearizability.py",
+        "test_lock_pbt.py",
     }
 )
 _SECTION_HEADING_RE = re.compile(

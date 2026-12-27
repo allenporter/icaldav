@@ -199,7 +199,7 @@ def _check_lock_discovery_and_capabilities(
         return _check_lockdiscovery(op, resp, policy)
     if kind == "proppatch_protected":
         return _check_proppatch_lock_protected(resp, policy)
-    return [f"Unknown I-LOCK-001 operation kind: {kind!r}"]
+    raise ValueError(f"Unknown I-LOCK-001 operation kind: {kind!r}")
 
 
 LOCK_DISCOVERY_PREDICATES: dict[str, InvariantPredicate] = {

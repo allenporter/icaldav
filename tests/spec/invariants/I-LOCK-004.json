@@ -385,6 +385,9 @@
   "negative_examples": [
     {
       "name": "depth-0-allows-add-member-without-col-token",
+      "policy_modes": {
+        "lock_error_condition_mode": "MAY_OMIT_XML_ERROR"
+      },
       "before": {
         "collection_uri": "/cal/",
         "collection_lock_depth": "0"
@@ -550,7 +553,10 @@
       }
     },
     {
-      "name": "delete-collection-with-locked-descendant-succeeds-204",
+      "name": "delete-collection-with-locked-descendant-wrong-status-204",
+      "policy_modes": {
+        "lock_error_condition_mode": "MAY_OMIT_XML_ERROR"
+      },
       "operation": {
         "kind": "delete_copy_move_lifecycle",
         "method": "DELETE",
@@ -561,12 +567,49 @@
         "status": 204
       },
       "after": {
+        "collection_still_exists": true,
+        "lock_still_active": true
+      }
+    },
+    {
+      "name": "delete-collection-with-locked-descendant-deletes-collection",
+      "operation": {
+        "kind": "delete_copy_move_lifecycle",
+        "method": "DELETE",
+        "locked_descendant": "/cal/ev.ics",
+        "token_submitted": false
+      },
+      "response": {
+        "status": 423,
+        "body_xml": "<D:error xmlns:D=\"DAV:\"><D:lock-token-submitted><D:href>/cal/ev.ics</D:href></D:lock-token-submitted></D:error>"
+      },
+      "after": {
         "collection_still_exists": false,
+        "lock_still_active": true
+      }
+    },
+    {
+      "name": "delete-collection-with-locked-descendant-drops-lock",
+      "operation": {
+        "kind": "delete_copy_move_lifecycle",
+        "method": "DELETE",
+        "locked_descendant": "/cal/ev.ics",
+        "token_submitted": false
+      },
+      "response": {
+        "status": 423,
+        "body_xml": "<D:error xmlns:D=\"DAV:\"><D:lock-token-submitted><D:href>/cal/ev.ics</D:href></D:lock-token-submitted></D:error>"
+      },
+      "after": {
+        "collection_still_exists": true,
         "lock_still_active": false
       }
     },
     {
       "name": "delete-collection-with-locked-descendant-207-under-direct-423-mode",
+      "policy_modes": {
+        "lock_error_condition_mode": "MAY_OMIT_XML_ERROR"
+      },
       "operation": {
         "kind": "delete_copy_move_lifecycle",
         "method": "DELETE",
@@ -606,6 +649,9 @@
     },
     {
       "name": "depth-0-allows-proppatch-collection-without-col-token",
+      "policy_modes": {
+        "lock_error_condition_mode": "MAY_OMIT_XML_ERROR"
+      },
       "before": {
         "collection_uri": "/cal/",
         "collection_lock_depth": "0"
@@ -617,6 +663,160 @@
       },
       "response": {
         "status": 207
+      }
+    },
+    {
+      "name": "depth-0-blocks-existing-member-modify",
+      "before": {
+        "collection_uri": "/cal/",
+        "collection_lock_depth": "0"
+      },
+      "operation": {
+        "kind": "collection_depth_lock",
+        "action": "modify_member",
+        "collection_token_submitted": false
+      },
+      "response": {
+        "status": 423
+      }
+    },
+    {
+      "name": "depth-infinity-new-member-not-indirectly-locked",
+      "before": {
+        "collection_uri": "/cal/",
+        "collection_lock_depth": "infinity"
+      },
+      "operation": {
+        "kind": "collection_depth_lock",
+        "action": "add_member",
+        "collection_token_submitted": true
+      },
+      "response": {
+        "status": 201
+      },
+      "after": {
+        "new_member_indirectly_locked": false
+      }
+    },
+    {
+      "name": "conflict-direct-423-mode-returns-207",
+      "policy_modes": {
+        "collection_lock_conflict_mode": "DIRECT_423",
+        "lock_error_condition_mode": "MAY_OMIT_XML_ERROR"
+      },
+      "operation": {
+        "kind": "collection_lock_conflict",
+        "request_uri": "/cal/",
+        "conflicting_descendant": "/cal/ev.ics"
+      },
+      "response": {
+        "status": 207,
+        "multistatus_entries": {
+          "/cal/ev.ics": 423
+        }
+      },
+      "after": {
+        "collection_locked": false
+      }
+    },
+    {
+      "name": "conflict-207-missing-conflicting-descendant",
+      "operation": {
+        "kind": "collection_lock_conflict",
+        "request_uri": "/cal/",
+        "conflicting_descendant": "/cal/ev.ics"
+      },
+      "response": {
+        "status": 207,
+        "multistatus_entries": {
+          "/cal/": 424
+        }
+      },
+      "after": {
+        "collection_locked": false
+      }
+    },
+    {
+      "name": "conflict-207-request-uri-not-424",
+      "policy_modes": {
+        "collection_lock_conflict_mode": "MULTISTATUS_207_MAY_OMIT_424"
+      },
+      "operation": {
+        "kind": "collection_lock_conflict",
+        "request_uri": "/cal/",
+        "conflicting_descendant": "/cal/ev.ics"
+      },
+      "response": {
+        "status": 207,
+        "multistatus_entries": {
+          "/cal/ev.ics": 423,
+          "/cal/": 423
+        }
+      },
+      "after": {
+        "collection_locked": false
+      }
+    },
+    {
+      "name": "delete-collection-with-locked-descendant-423-under-207-mode",
+      "policy_modes": {
+        "delete_locked_descendant_mode": "MULTISTATUS_207"
+      },
+      "operation": {
+        "kind": "delete_copy_move_lifecycle",
+        "method": "DELETE",
+        "locked_descendant": "/cal/ev.ics",
+        "token_submitted": false
+      },
+      "response": {
+        "status": 423
+      },
+      "after": {
+        "collection_still_exists": true,
+        "lock_still_active": true
+      }
+    },
+    {
+      "name": "delete-collection-with-descendant-token-returns-423",
+      "operation": {
+        "kind": "delete_copy_move_lifecycle",
+        "method": "DELETE",
+        "locked_descendant": "/cal/ev.ics",
+        "token_submitted": true
+      },
+      "response": {
+        "status": 423
+      },
+      "after": {
+        "lock_still_active": false
+      }
+    },
+    {
+      "name": "delete-collection-with-descendant-token-leaves-lock-active",
+      "operation": {
+        "kind": "delete_copy_move_lifecycle",
+        "method": "DELETE",
+        "locked_descendant": "/cal/ev.ics",
+        "token_submitted": true
+      },
+      "response": {
+        "status": 204
+      },
+      "after": {
+        "lock_still_active": true
+      }
+    },
+    {
+      "name": "copy-lifecycle-returns-423",
+      "operation": {
+        "kind": "delete_copy_move_lifecycle",
+        "method": "COPY"
+      },
+      "response": {
+        "status": 423
+      },
+      "after": {
+        "dest_has_source_lock": false
       }
     }
   ]

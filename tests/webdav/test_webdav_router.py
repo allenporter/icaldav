@@ -541,6 +541,201 @@ async def test_unmapped_lock_constraints_and_rollback(aiohttp_client) -> None:
     assert await store.get_resource_meta(ResourcePath(path="/blocked.txt")) is None
 
 
+@pytest.mark.parametrize(
+    (
+        "parent_href",
+        "target_href",
+        "parent_depth",
+        "parent_scope",
+        "child_scope",
+        "user",
+    ),
+    [
+        ("/", "/new.txt", "0", "exclusive", "exclusive", "alice"),
+        ("/dir/", "/dir/new.txt", "0", "exclusive", "exclusive", "alice"),
+        ("/dir/", "/dir/new.txt", "0", "exclusive", "exclusive", "bob"),
+        ("/dir/", "/dir/new.txt", "0", "shared", "shared", "alice"),
+        ("/dir/", "/dir/new.txt", "infinity", "shared", "shared", "bob"),
+    ],
+    ids=[
+        "root-depth0-excl-missing-token",
+        "depth0-excl-missing-token",
+        "depth0-excl-non-creator-missing-token",
+        "depth0-shared-missing-token",
+        "depth-inf-shared-missing-token",
+    ],
+)
+async def test_unmapped_lock_enforces_parent_collection_write_lock(
+    aiohttp_client,
+    parent_href: str,
+    target_href: str,
+    parent_depth: str,
+    parent_scope: str,
+    child_scope: str,
+    user: str,
+) -> None:
+    """RFC 4918 §7.4: unmapped LOCK requires any covering parent collection lock token."""
+    store = MemoryWebDavStore()
+    locks = MemoryLockStore()
+    if parent_href != "/":
+        await store.create_collection(CollectionPath(path=parent_href.rstrip("/")))
+
+    @web.middleware
+    async def _user_mw(
+        request: web.Request,
+        handler: Callable[[web.Request], Awaitable[web.StreamResponse]],
+    ) -> web.StreamResponse:
+        if (hdr_user := request.headers.get("X-User")) is not None:
+            request[USER_REQUEST_KEY] = hdr_user
+        return await handler(request)
+
+    router = WebDavRouter(store, lock_store=locks)
+    app = router.create_app()
+    app.middlewares.append(_user_mw)
+    client: TestClient = await aiohttp_client(app)
+
+    parent_resp = await client.request(
+        "LOCK",
+        parent_href,
+        data=build_lock_request_xml(scope=parent_scope),
+        headers={"Depth": parent_depth, "X-User": "alice"},
+    )
+    assert parent_resp.status == 200
+    parent_token = parent_resp.headers["Lock-Token"]
+
+    blocked = await client.request(
+        "LOCK",
+        target_href,
+        data=build_lock_request_xml(scope=child_scope),
+        headers={"Depth": "0", "X-User": user},
+    )
+    assert blocked.status == 423
+    err_root = ET.fromstring(await blocked.read())
+    assert err_root.tag == "{DAV:}error"
+    lts = err_root.find("{DAV:}lock-token-submitted")
+    assert lts is not None
+    assert [el.text for el in lts.findall("{DAV:}href")] == [parent_href]
+    assert await store.get_resource_meta(ResourcePath(path=target_href)) is None
+
+    # Submitting alice's token as bob fails with 403 (creator mismatch).
+    wrong_creator = await client.request(
+        "LOCK",
+        target_href,
+        data=build_lock_request_xml(scope=child_scope),
+        headers={
+            "Depth": "0",
+            "X-User": "bob",
+            "If": f"<{parent_href}> ({parent_token})",
+        },
+    )
+    assert wrong_creator.status == 403
+    assert await store.get_resource_meta(ResourcePath(path=target_href)) is None
+
+    allowed = await client.request(
+        "LOCK",
+        target_href,
+        data=build_lock_request_xml(scope=child_scope),
+        headers={
+            "Depth": "0",
+            "X-User": "alice",
+            "If": f"<{parent_href}> ({parent_token})",
+        },
+    )
+    assert allowed.status == 201
+    assert await store.get_resource_meta(ResourcePath(path=target_href)) is not None
+
+
+async def test_unmapped_lock_allows_bind_only_caller_with_parent_tag(
+    aiohttp_client,
+) -> None:
+    """RFC 4918 §7.4: bind-only caller without DAV:read may submit parent token on unmapped LOCK."""
+    store = MemoryWebDavStore()
+    locks = MemoryLockStore()
+    acls = MemoryAclStore()
+    principals = _DictPrincipalStore(
+        (
+            WebDavPrincipal(
+                user_id="alice",
+                principal_path="/principals/alice/",
+                display_name="Alice",
+            ),
+            WebDavPrincipal(
+                user_id="bob",
+                principal_path="/principals/bob/",
+                display_name="Bob",
+            ),
+        )
+    )
+    await store.create_collection(CollectionPath(path="/dir"))
+    await acls.set_acl(
+        CollectionPath(path="/dir"),
+        serialize_acl(
+            [
+                AccessControlEntry(
+                    principal_kind=PrincipalMatchKind.HREF,
+                    principal_href="/principals/bob/",
+                    grant=(
+                        PropertyTag(DAV, DavPrivilege.BIND),
+                        PropertyTag(DAV, DavPrivilege.WRITE_CONTENT),
+                    ),
+                )
+            ]
+        ),
+    )
+
+    @web.middleware
+    async def _user_mw(
+        request: web.Request,
+        handler: Callable[[web.Request], Awaitable[web.StreamResponse]],
+    ) -> web.StreamResponse:
+        if (hdr_user := request.headers.get("X-User")) is not None:
+            request[USER_REQUEST_KEY] = hdr_user
+        return await handler(request)
+
+    router = WebDavRouter(
+        store,
+        lock_store=locks,
+        acl_store=acls,
+        principal_store=principals,
+        auth=_ANON_AUTH,
+        owner_href="/principals/alice/",
+    )
+    app = router.create_app()
+    app.middlewares.append(_user_mw)
+    client: TestClient = await aiohttp_client(app)
+
+    parent_resp = await client.request(
+        "LOCK",
+        "/dir/",
+        data=build_lock_request_xml(scope="exclusive"),
+        headers={"Depth": "0", "X-User": "bob"},
+    )
+    assert parent_resp.status == 200
+    parent_token = parent_resp.headers["Lock-Token"]
+
+    blocked = await client.request(
+        "LOCK",
+        "/dir/new.txt",
+        data=build_lock_request_xml(scope="exclusive"),
+        headers={"Depth": "0", "X-User": "bob"},
+    )
+    assert blocked.status == 423
+    assert await store.get_resource_meta(ResourcePath(path="/dir/new.txt")) is None
+
+    allowed = await client.request(
+        "LOCK",
+        "/dir/new.txt",
+        data=build_lock_request_xml(scope="exclusive"),
+        headers={
+            "Depth": "0",
+            "X-User": "bob",
+            "If": f"</dir/> ({parent_token})",
+        },
+    )
+    assert allowed.status == 201
+    assert await store.get_resource_meta(ResourcePath(path="/dir/new.txt")) is not None
+
+
 async def test_lock_and_acl_return_501_when_sidecars_absent(aiohttp_client) -> None:
     router = WebDavRouter(MemoryWebDavStore())
     client: TestClient = await aiohttp_client(router.create_app())
