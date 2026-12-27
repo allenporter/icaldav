@@ -5,7 +5,7 @@ from __future__ import annotations
 import uuid
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Generic, Literal, TypeVar
+from typing import Generic, TypeVar
 from urllib.parse import quote
 
 from ical.event import Event
@@ -23,10 +23,10 @@ from icaldav.client.commit import (
 )
 from icaldav.client.exceptions import CalDavError
 from icaldav.client.resources import (
+    MutableComponentType,
     SerializedItem,
     apply_delete,
     apply_edit,
-    apply_journal_edit,
     build_new_resource,
     format_time_range,
     is_weak_etag,
@@ -266,7 +266,7 @@ class CalDavCalendar:
         return CalendarItem(href=url, etag=persisted_etag, item=final_item)
 
     async def _add_item(
-        self, component_type: ICalComponent, item: _ComponentT
+        self, component_type: MutableComponentType, item: _ComponentT
     ) -> CalendarItem[_ComponentT]:
         return await self._put_and_cache(
             component_type,
@@ -282,9 +282,9 @@ class CalDavCalendar:
         else:
             await self.client.delete_resource(url, etag=etag)
 
-    async def _edit_recur_item[T: (Event, Todo)](
+    async def _edit_recur_item[T: (Event, Todo, Journal)](
         self,
-        component_type: Literal[ICalComponent.VEVENT, ICalComponent.VTODO],
+        component_type: MutableComponentType,
         uid: str,
         item: T,
         *,
@@ -363,7 +363,7 @@ class CalDavCalendar:
 
     async def _delete_recur_item(
         self,
-        component_type: Literal[ICalComponent.VEVENT, ICalComponent.VTODO],
+        component_type: MutableComponentType,
         uid: str,
         *,
         recurrence_id: str | None,
@@ -557,33 +557,37 @@ class CalDavCalendar:
         uid: str,
         journal: Journal,
         *,
+        recurrence_id: str | None = None,
+        recurrence_range: Range = Range.NONE,
         href: str | None = None,
         etag: str | None = None,
     ) -> CalendarItem[Journal]:
-        """Update a `VJOURNAL` entry (master if overrides exist) with `If-Match`."""
-        orig_url, orig_etag, ics_data = await self._resolve_target(
-            ICalComponent.VJOURNAL, uid, href=href, etag=etag
-        )
-        updated: SerializedItem[Journal] = apply_journal_edit(ics_data, uid, journal)
-        return await self._put_and_cache(
-            ICalComponent.VJOURNAL, orig_url, updated, etag=orig_etag
+        """Update a `VJOURNAL` entry (whole series, single override, or `THIS_AND_FUTURE`)."""
+        return await self._edit_recur_item(
+            ICalComponent.VJOURNAL,
+            uid,
+            journal,
+            recurrence_id=recurrence_id,
+            recurrence_range=recurrence_range,
+            href=href,
+            etag=etag,
         )
 
     async def delete_journal(
-        self, uid: str, *, href: str | None = None, etag: str | None = None
+        self,
+        uid: str,
+        *,
+        recurrence_id: str | None = None,
+        recurrence_range: Range = Range.NONE,
+        href: str | None = None,
+        etag: str | None = None,
     ) -> None:
-        """Delete a `VJOURNAL` resource with `If-Match`."""
-        clean_uid = validate_uid(uid)
-        caller_etag = validate_etag_arg(etag)
-        if href is not None and caller_etag is not None:
-            await self._delete_and_uncache(
-                self._resolve_resource_url(href), caller_etag
-            )
-            return
-        target_url, target_etag, ics_data = await self._resolve_target(
-            ICalComponent.VJOURNAL, clean_uid, href=href, etag=caller_etag
+        """Delete a `VJOURNAL` resource or recurrence slice with `If-Match`."""
+        await self._delete_recur_item(
+            ICalComponent.VJOURNAL,
+            uid,
+            recurrence_id=recurrence_id,
+            recurrence_range=recurrence_range,
+            href=href,
+            etag=etag,
         )
-        parse_resource_components(
-            ics_data, ICalComponent.VJOURNAL, expected_uid=clean_uid
-        )
-        await self._delete_and_uncache(target_url, target_etag)

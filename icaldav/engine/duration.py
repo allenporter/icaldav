@@ -8,6 +8,7 @@ from datetime import UTC, date, datetime, timedelta, tzinfo
 from typing import TypeVar
 
 from ical.event import Event
+from ical.exceptions import RecurrenceError
 from ical.journal import Journal
 from ical.timeline import generic_timeline
 from ical.todo import Todo
@@ -37,9 +38,6 @@ def to_micros(delta: timedelta) -> int:
 
 
 MAX_DT_US = to_micros(MAX_DT - MIN_DT)
-
-MAX_PRE_WINDOW_RECURRENCE_STEPS = 50_000
-"""Maximum estimated pre-window recurrence steps before invoking ical timelines."""
 
 MAX_TIMELINE_INSTANCES = 50_000
 """Maximum yielded recurrence instances per timeline overlap evaluation."""
@@ -124,26 +122,22 @@ def add_duration_utc(
 def _normalize_exdate_for_master(
     master_dtstart: date | datetime | None,
     rid_val: date | datetime,
-) -> tuple[date | datetime, ...]:
+) -> date | datetime | None:
     """Normalize `rid_val` to `master_dtstart`'s kind/tzinfo matching `ical.FilteredRecurrenceIterable`."""
     if master_dtstart is None or type(master_dtstart) is not type(rid_val):
-        return ()
+        return None
     if isinstance(master_dtstart, datetime) and isinstance(rid_val, datetime):
         if master_dtstart.tzinfo is None:
             # Floating series: ical matches RECURRENCE-ID by written wall time (not default_tz).
-            return (rid_val.replace(tzinfo=None),)
+            return rid_val.replace(tzinfo=None)
         if rid_val.tzinfo is None:
-            # Aware series + floating override: ical interprets the floating wall time in the series zone.
-            first = rid_val.replace(tzinfo=master_dtstart.tzinfo, fold=0)
-            second = rid_val.replace(tzinfo=master_dtstart.tzinfo, fold=1)
-            return (
-                (first,) if first.utcoffset() == second.utcoffset() else (first, second)
-            )
+            # Aware series + floating override: ical anchors floating wall time to fold=0.
+            return rid_val.replace(tzinfo=master_dtstart.tzinfo, fold=0)
         try:
-            return (rid_val.astimezone(master_dtstart.tzinfo),)
+            return rid_val.astimezone(master_dtstart.tzinfo)
         except OverflowError:
-            return ()
-    return (rid_val,)
+            return None
+    return rid_val
 
 
 _BoundItemT = TypeVar("_BoundItemT", bound=Event | Todo | Journal)
@@ -165,14 +159,16 @@ def with_override_exdates(
             rid_val = RecurrenceId.to_value(sib.recurrence_id)
         except ValueError:
             continue
-        extra_exdates.extend(_normalize_exdate_for_master(master.dtstart, rid_val))
+        normalized = _normalize_exdate_for_master(master.dtstart, rid_val)
+        if normalized is not None:
+            extra_exdates.append(normalized)
     if not extra_exdates:
         return master
     return master.model_copy(update={"exdate": [*master.exdate, *extra_exdates]})
 
 
 def _by_rule_expander_multiplier(rrule: Recur) -> int:
-    """Return the per-period expansion factor for BY* parts coarser than `rrule.freq` (RFC 5545 §3.3.10)."""
+    """Return the per-period BY* Cartesian expansion factor before BYSETPOS (RFC 5545 §3.3.10)."""
     rank = _FREQ_RANK.get(rrule.freq, 3)
     parts: tuple[tuple[int, Sequence[object] | None], ...] = (
         (1, rrule.by_month),
@@ -188,66 +184,62 @@ def _by_rule_expander_multiplier(rrule: Recur) -> int:
     for max_rank, values in parts:
         if rank < max_rank and values:
             mult *= len(values)
-    if rrule.by_setpos:
-        mult = min(mult, len(rrule.by_setpos))
     return mult
 
 
-def _estimate_pre_window_steps(
-    dtstart_utc: datetime,
-    rrule: Recur,
-    window_start: datetime,
-    default_tz: tzinfo,
-) -> int:
-    """Estimate how many recurrence steps ical must materialize before `window_start`."""
-    cutoff = window_start
-    if rrule.until is not None:
-        try:
-            cutoff = min(cutoff, to_utc(rrule.until, default_tz))
-        except OverflowError:
-            pass
-    if cutoff <= dtstart_utc:
-        return 0
-    delta_seconds = int((cutoff - dtstart_utc).total_seconds())
-    base_seconds = _FREQ_MIN_SECONDS.get(rrule.freq, 86_400)
-    step_seconds = base_seconds * max(1, rrule.interval or 1)
-    # Ceiling division ensures dense BY* expanders inside a partial period are still counted.
-    periods = max(1, (delta_seconds + step_seconds - 1) // step_seconds)
-    estimated = periods * _by_rule_expander_multiplier(rrule)
-    return min(estimated, rrule.count) if rrule.count is not None else estimated
-
-
-# TODO(allenporter/ical#1053): Replace static pre-window RRULE step estimator once
-# ical enforces native step/iteration bounds in Timeline and RulesetIterable.
-def check_pre_window_recurrence(
+def _check_backshift_thisandfuture(
     items: Sequence[Event | Todo | Journal],
-    window_start: datetime,
+    default_tz: tzinfo,
+    max_steps: int,
+) -> None:
+    """Reject backward-shifted THISANDFUTURE overrides that force unbounded linear scan."""
+    masters: dict[str, RecurringItem] = {
+        item.uid: item
+        for item in items
+        if item.uid and item.recurrence_id is None and item.rrule is not None
+    }
+    if not masters:
+        return
+    for item in items:
+        if not is_this_and_future(item) or not item.uid or item.dtstart is None:
+            continue
+        master = masters.get(item.uid)
+        if master is None or master.rrule is None or item.recurrence_id is None:
+            continue
+        try:
+            orig_utc = to_utc(RecurrenceId.to_value(item.recurrence_id), default_tz)
+            cur_utc = to_utc(item.dtstart, default_tz)
+        except (OverflowError, ValueError):
+            continue
+        back_shift = int((orig_utc - cur_utc).total_seconds())
+        if back_shift <= 0:
+            continue
+        step_seconds = _FREQ_MIN_SECONDS.get(master.rrule.freq, 86_400) * max(
+            1, master.rrule.interval or 1
+        )
+        periods = (back_shift + step_seconds - 1) // step_seconds
+        if periods * _by_rule_expander_multiplier(master.rrule) > max_steps:
+            raise ExpansionLimitError(
+                f"Backward-shifted THISANDFUTURE override exceeds limit of {max_steps} steps"
+            )
+
+
+def check_recurrence_bounds(
+    items: Sequence[Event | Todo | Journal],
     default_tz: tzinfo,
     *,
-    max_steps: int = MAX_PRE_WINDOW_RECURRENCE_STEPS,
+    max_steps: int = MAX_TIMELINE_INSTANCES,
 ) -> None:
-    """Raise `ExpansionLimitError` if any item's RRULE requires too many pre-window steps.
-
-    ical's `LazyCachedIterable.iter_from(cutoff)` materializes and caches every
-    occurrence from `dtstart` up to `window_start` before yielding the first
-    overlapping instance, so checking before invoking timelines prevents CPU/OOM DoS.
-    """
+    """Reject dense per-period BY* expanders and huge backward-shifted THISANDFUTURE scans."""
     for item in items:
-        if item.rrule is None or item.dtstart is None:
-            continue
-        try:
-            dtstart_utc = to_utc(item.dtstart, default_tz)
-        except OverflowError:
-            continue
         if (
-            _estimate_pre_window_steps(
-                dtstart_utc, item.rrule, window_start, default_tz
-            )
-            > max_steps
+            item.rrule is not None
+            and _by_rule_expander_multiplier(item.rrule) > max_steps
         ):
             raise ExpansionLimitError(
-                f"Recurrence pre-window expansion exceeds limit of {max_steps} steps"
+                f"Recurrence BY* expansion exceeds limit of {max_steps} candidates per period"
             )
+    _check_backshift_thisandfuture(items, default_tz, max_steps)
 
 
 def bounded_overlapping(
@@ -258,22 +250,25 @@ def bounded_overlapping(
     *,
     max_instances: int = MAX_TIMELINE_INSTANCES,
     budget: ExpansionBudget | None = None,
-    pre_window_cutoff: datetime | None = None,
 ) -> Iterator[_BoundItemT]:
-    """Yield overlapping timeline instances while enforcing pre-window and yield limits."""
-    cutoff = start_dt if pre_window_cutoff is None else pre_window_cutoff
-    check_pre_window_recurrence(items, cutoff, default_tz, max_steps=max_instances)
+    """Yield overlapping timeline instances while enforcing seek and yield limits."""
+    check_recurrence_bounds(items, default_tz, max_steps=max_instances)
     count = 0
-    for inst in generic_timeline(list(items), default_tz).overlapping(start_dt, end_dt):
-        if budget is not None:
-            budget.consume()
-        else:
-            count += 1
-            if count > max_instances:
-                raise ExpansionLimitError(
-                    f"Recurrence expansion exceeds limit of {max_instances} instances"
-                )
-        yield inst
+    try:
+        for inst in generic_timeline(list(items), default_tz).overlapping(
+            start_dt, end_dt
+        ):
+            if budget is not None:
+                budget.consume()
+            else:
+                count += 1
+                if count > max_instances:
+                    raise ExpansionLimitError(
+                        f"Recurrence expansion exceeds limit of {max_instances} instances"
+                    )
+            yield inst
+    except RecurrenceError as err:
+        raise ExpansionLimitError(str(err)) from err
 
 
 def is_recurring(item: RecurringItem) -> bool:

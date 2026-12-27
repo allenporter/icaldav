@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any, Literal
+from typing import Any
 
 from aiohttp import ClientResponseError
 from ical.event import Event
@@ -21,6 +21,7 @@ from icaldav.client.exceptions import (
 )
 from icaldav.client.resources import (
     EditPlan,
+    MutableComponentType,
     is_weak_etag,
     parse_resource_components,
     require_non_empty_etag,
@@ -33,7 +34,7 @@ _LOGGER = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
-class CommittedResource[T: (Event, Todo)]:
+class CommittedResource[T: (Event, Todo, Journal)]:
     """Committed server state for a single calendar resource."""
 
     url: str
@@ -43,7 +44,7 @@ class CommittedResource[T: (Event, Todo)]:
 
 
 @dataclass(frozen=True)
-class CommitResult[T: (Event, Todo)]:
+class CommitResult[T: (Event, Todo, Journal)]:
     """Committed server state for a single-resource or `THIS_AND_FUTURE` split edit."""
 
     primary: CommittedResource[T]
@@ -184,9 +185,9 @@ async def resolve_put_state[T: (Event, Todo, Journal)](
     return fetched_ics, strong_etag, selected if selected is not None else components[0]
 
 
-async def commit_edit_plan[T: (Event, Todo)](
+async def commit_edit_plan[T: (Event, Todo, Journal)](
     client: CalDavClient,
-    component_type: Literal[ICalComponent.VEVENT, ICalComponent.VTODO],
+    component_type: MutableComponentType,
     plan: EditPlan[T],
     orig_url: str,
     orig_etag: str,

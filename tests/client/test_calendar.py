@@ -2,7 +2,7 @@
 
 from collections.abc import AsyncGenerator
 from dataclasses import dataclass
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta, timezone
 from unittest.mock import patch
 from zoneinfo import ZoneInfo
 
@@ -19,7 +19,6 @@ from icaldav.client.calendar import CalDavCalendar, CalendarItem
 from icaldav.client.client import CalDavClient
 from icaldav.client.exceptions import CalDavError, CalDavNeedPrivilegesError
 from icaldav.client.resources import (
-    apply_journal_edit,
     build_new_resource,
     parse_resource_components,
     resolve_resource_url,
@@ -495,27 +494,82 @@ async def test_journal_crud_and_partial_edit_preserves_sibling_override(
     assert await harness.cal.get_journal("jrnl-1") is None
 
 
-def test_apply_journal_edit_ignores_recurrence_id_patch() -> None:
-    """apply_journal_edit ignores recurrence_id so master edits cannot duplicate overrides."""
-    override_ics = (
-        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n"
-        "BEGIN:VJOURNAL\r\nUID:jr-1\r\nDTSTAMP:20260601T080000Z\r\n"
-        "DTSTART;VALUE=DATE:20260601\r\nRRULE:FREQ=DAILY;COUNT=3\r\n"
-        "SUMMARY:Master\r\nEND:VJOURNAL\r\n"
-        "BEGIN:VJOURNAL\r\nUID:jr-1\r\nDTSTAMP:20260601T080000Z\r\n"
-        "RECURRENCE-ID;VALUE=DATE:20260602\r\nDTSTART;VALUE=DATE:20260602\r\n"
-        "SUMMARY:Override\r\nEND:VJOURNAL\r\nEND:VCALENDAR\r\n"
+async def test_journal_recurring_override_edit_and_delete(
+    harness: CalendarHarness,
+) -> None:
+    """VJOURNAL supports recurring single-instance edits and deletes via JournalStore."""
+    created = await harness.cal.add_journal(
+        Journal(
+            uid="jrnl-recur",
+            summary="Standup Notes",
+            start=date(2026, 6, 1),
+            rrule=Recur.from_rrule("FREQ=DAILY;COUNT=3"),
+        )
     )
-    result = apply_journal_edit(
-        override_ics, "jr-1", Journal(summary="Edited", recurrence_id="20260602")
+    edited = await harness.cal.edit_journal(
+        "jrnl-recur",
+        Journal(summary="Day 2 Special"),
+        recurrence_id="20260602",
     )
-    assert result.item.recurrence_id is None
-    assert result.item.summary == "Edited"
-    parsed, _ = parse_resource_components(
-        result.ics_data, ICalComponent.VJOURNAL, expected_uid="jr-1"
+    assert edited.item.summary == "Day 2 Special"
+    assert edited.item.recurrence_id == "20260602"
+
+    await harness.cal.delete_journal("jrnl-recur", recurrence_id="20260603")
+    raw_ics, _ = await harness.client.get_resource(created.href)
+    assert "EXDATE;VALUE=DATE:20260603" in raw_ics
+    assert (
+        await harness.cal.get_journal("jrnl-recur", recurrence_id="20260602")
+        is not None
     )
-    assert sum(1 for c in parsed if c.recurrence_id is None) == 1
-    assert sum(1 for c in parsed if c.recurrence_id is not None) == 1
+
+    split = await harness.cal.edit_journal(
+        "jrnl-recur",
+        Journal(
+            summary="Split Notes",
+            start=datetime(2026, 6, 2, 10, 0, tzinfo=ZoneInfo("Europe/Berlin")),
+            dtstamp=datetime(2026, 6, 1, 8, 0, tzinfo=NY_TZ),
+        ),
+        recurrence_id="20260602",
+        recurrence_range=Range.THIS_AND_FUTURE,
+    )
+    assert split.item.uid != "jrnl-recur"
+    split_ics, _ = await harness.client.get_resource(split.href)
+    orig_ics, _ = await harness.client.get_resource(created.href)
+    assert "TZID:Europe/Berlin" in split_ics
+    assert "TZID:Europe/Berlin" not in orig_ics
+    assert "DTSTAMP:20260601T120000Z" in split_ics
+    assert "LAST-MODIFIED;TZID=" not in split_ics
+
+
+async def test_store_errors_translated_to_caldav_error(
+    harness: CalendarHarness,
+) -> None:
+    """StoreError from add/edit/delete (e.g. fixed-offset TZ or missing recurrence_id) maps to CalDavError."""
+    fixed_tz = timezone(timedelta(hours=5))
+    with pytest.raises(CalDavError):
+        await harness.cal.add_todo(
+            Todo(
+                uid="bad-tz",
+                summary="Bad TZ",
+                dtstart=datetime(2026, 6, 1, 9, 0, tzinfo=fixed_tz),
+            )
+        )
+    await harness.cal.add_event(
+        Event(
+            uid="ev-err",
+            summary="Single",
+            dtstart=datetime(2026, 6, 1, 9, 0, tzinfo=UTC),
+            dtend=datetime(2026, 6, 1, 10, 0, tzinfo=UTC),
+        )
+    )
+    with pytest.raises(CalDavError):
+        await harness.cal.edit_event(
+            "ev-err",
+            Event(summary="Nope"),
+            recurrence_id="20990101T090000Z",
+        )
+    with pytest.raises(CalDavError):
+        await harness.cal.delete_event("ev-err", recurrence_id="20990101T090000Z")
 
 
 @pytest.mark.parametrize(
@@ -546,6 +600,9 @@ def test_apply_journal_edit_ignores_recurrence_id_patch() -> None:
         "BEGIN:VEVENT\r\nUID:a\r\nDTSTART:20260601T090000Z\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
         "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//T//EN\r\n"
         "BEGIN:VEVENT\r\nUID:a\r\nDTSTART:20260602T090000Z\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n",
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//T//EN\r\n"
+        "BEGIN:VEVENT\r\nUID:a\r\nDTSTART;TZID=America/New_York:20260601T090000\r\n"
+        "END:VEVENT\r\nEND:VCALENDAR\r\n",
     ],
     ids=[
         "missing-version",
@@ -558,6 +615,7 @@ def test_apply_journal_edit_ignores_recurrence_id_patch() -> None:
         "vtimezone-only",
         "top-level-x-custom",
         "multiple-vcalendars",
+        "missing-vtimezone",
     ],
 )
 def test_parse_resource_components_enforces_rfc4791_object_rules(bad_ics: str) -> None:

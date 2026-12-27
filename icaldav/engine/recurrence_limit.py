@@ -16,7 +16,6 @@ from ical.types.recur import RecurrenceId
 
 from icaldav.engine.duration import (
     COMP_LIST_ATTRS,
-    MAX_DT,
     ExpansionBudget,
     ExpansionLimitError,
     RecurringItem,
@@ -135,16 +134,9 @@ def _this_and_future_impacts(
     # Delegate RANGE=THISANDFUTURE slicing, DST wall-clock shifting, and nominal-day
     # lookback to ical's native generic_timeline across both original and shifted slots.
     w_start, w_end = pad_time_window(start_dt, end_dt, timedelta(seconds=1))
-    # Backward-shifted THISANDFUTURE overrides scan master occurrences up to w_start + |shift|.
-    back_shift = orig_utc - cur_utc
-    override_cutoff = (
-        (w_start + back_shift if MAX_DT - w_start > back_shift else MAX_DT)
-        if back_shift > timedelta(0)
-        else w_start
-    )
-    for items, check_rid, pre_cutoff in (
-        ([master], False, w_start),
-        ([master, override], True, override_cutoff),
+    for items, check_rid in (
+        ([master], False),
+        ([master, override], True),
     ):
         try:
             for inst in bounded_overlapping(
@@ -153,7 +145,6 @@ def _this_and_future_impacts(
                 w_end,
                 default_tz,
                 budget=budget,
-                pre_window_cutoff=pre_cutoff,
             ):
                 if not item_overlaps_window(inst, start_dt, end_dt, default_tz):
                     continue

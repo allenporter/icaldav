@@ -14,13 +14,13 @@ from datetime import UTC, datetime, timedelta, tzinfo
 from ical.calendar import Calendar
 from ical.calendar_stream import IcsCalendarStream
 from ical.event import Event, EventStatus
-from ical.exceptions import CalendarError
+from ical.exceptions import CalendarError, RecurrenceError
 from ical.freebusy import FreeBusy
 from ical.types.period import FreeBusyType, Period
 
 from icaldav.engine.duration import (
     ExpansionLimitError,
-    check_pre_window_recurrence,
+    check_recurrence_bounds,
     to_utc,
 )
 from icaldav.engine.time_range import MAX_EXPANSION_RANGE, TimeRange, parse_time_range
@@ -68,9 +68,7 @@ def _collect_event_periods(
     max_instances: int,
 ) -> int:
     """Collect clamped busy intervals from VEVENTs (including recurrences) into `buckets`."""
-    if not calendar.events:
-        return total_count
-    check_pre_window_recurrence(calendar.events, start_dt, default_tz)
+    check_recurrence_bounds(calendar.events, default_tz, max_steps=max_instances)
     try:
         for event in calendar.timeline_tz(default_tz).overlapping(start_dt, end_dt):
             total_count += 1
@@ -87,6 +85,8 @@ def _collect_event_periods(
                 buckets[fbtype].append(clamped)
     except ExpansionLimitError:
         raise
+    except RecurrenceError as err:
+        raise ExpansionLimitError(str(err)) from err
     except (OverflowError, ValueError):
         return total_count
     return total_count

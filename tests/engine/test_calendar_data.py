@@ -1241,8 +1241,26 @@ def test_limit_recurrence_set_preserves_raw_params_with_vtimezone_and_x_wr_timez
     assert "BEGIN:VTIMEZONE" in out
 
 
+def test_expand_rejects_nonuniform_count_exceeding_seek_cap() -> None:
+    """Non-uniform COUNT rule exceeding ical's seek scan cap maps RecurrenceError to ExpansionLimitError."""
+    ics = (
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n"
+        "BEGIN:VEVENT\r\nUID:dos-seek\r\nDTSTAMP:20200101T000000Z\r\n"
+        "DTSTART:20200101T000000Z\r\nDURATION:PT1S\r\n"
+        "RRULE:FREQ=SECONDLY;BYSECOND=0,30;COUNT=200000\r\n"
+        "SUMMARY:Master\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+    )
+    with pytest.raises(ExpansionLimitError, match="seek scan steps"):
+        apply_calendar_data_spec(
+            ics,
+            CalendarDataSpec(
+                expand=TimeRange(start="20260101T000000Z", end="20260101T000010Z")
+            ),
+        )
+
+
 def test_limit_recurrence_set_rejects_backward_shifted_thisandfuture_dos() -> None:
-    """Backward-shifted THISANDFUTURE override on FREQ=SECONDLY triggers pre-window DoS guard."""
+    """Backward-shifted THISANDFUTURE override on FREQ=SECONDLY triggers backshift DoS guard."""
     ics = (
         "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n"
         "BEGIN:VEVENT\r\nUID:dos-taf\r\nDTSTAMP:20250101T000000Z\r\n"
@@ -1254,7 +1272,7 @@ def test_limit_recurrence_set_rejects_backward_shifted_thisandfuture_dos() -> No
         "SUMMARY:Shifted Back\r\nEND:VEVENT\r\n"
         "END:VCALENDAR\r\n"
     )
-    with pytest.raises(ExpansionLimitError):
+    with pytest.raises(ExpansionLimitError, match="Backward-shifted THISANDFUTURE"):
         apply_calendar_data_spec(
             ics,
             CalendarDataSpec(
