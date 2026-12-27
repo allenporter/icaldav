@@ -233,8 +233,7 @@
       "operation": {
         "kind": "rollup",
         "query_start": "20260601T000000Z",
-        "query_end": "20260602T000000Z",
-        "expected_busy": []
+        "query_end": "20260602T000000Z"
       },
       "response": {
         "status": 200,
@@ -270,14 +269,7 @@
       "operation": {
         "kind": "rollup",
         "query_start": "20260601T000000Z",
-        "query_end": "20260602T000000Z",
-        "expected_busy": [
-          {
-            "fbtype": "BUSY",
-            "start": "20260601T230000Z",
-            "end": "20260602T000000Z"
-          }
-        ]
+        "query_end": "20260602T000000Z"
       },
       "response": {
         "status": 200,
@@ -338,6 +330,115 @@
       "response": {
         "status": 507,
         "error_tag": null
+      }
+    },
+    {
+      "name": "unexpected-vevent-component",
+      "operation": {
+        "kind": "rollup",
+        "query_start": "20260601T000000Z",
+        "query_end": "20260602T000000Z",
+        "expected_busy": []
+      },
+      "response": {
+        "status": 200,
+        "content_type": "text/calendar",
+        "body": "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VFREEBUSY\r\nDTSTART:20260601T000000Z\r\nDTEND:20260602T000000Z\r\nEND:VFREEBUSY\r\nBEGIN:VEVENT\r\nUID:e1\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+      }
+    },
+    {
+      "name": "malformed-property-line-no-colon",
+      "operation": {
+        "kind": "rollup",
+        "query_start": "20260601T000000Z",
+        "query_end": "20260602T000000Z",
+        "expected_busy": []
+      },
+      "response": {
+        "status": 200,
+        "content_type": "text/calendar",
+        "body": "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VFREEBUSY\r\nDTSTART:20260601T000000Z\r\nDTEND:20260602T000000Z\r\nMALFORMEDLINE\r\nEND:VFREEBUSY\r\nEND:VCALENDAR\r\n"
+      }
+    },
+    {
+      "name": "invalid-freebusy-period-syntax",
+      "operation": {
+        "kind": "rollup",
+        "query_start": "20260601T000000Z",
+        "query_end": "20260602T000000Z",
+        "expected_busy": []
+      },
+      "response": {
+        "status": 200,
+        "content_type": "text/calendar",
+        "body": "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VFREEBUSY\r\nDTSTART:20260601T000000Z\r\nDTEND:20260602T000000Z\r\nFREEBUSY;FBTYPE=BUSY:20260601T100000Z/20260601T090000Z\r\nEND:VFREEBUSY\r\nEND:VCALENDAR\r\n"
+      }
+    },
+    {
+      "name": "non-utc-vfreebusy-dtstart",
+      "operation": {
+        "kind": "rollup",
+        "query_start": "20260601T000000Z",
+        "query_end": "20260602T000000Z",
+        "expected_busy": []
+      },
+      "response": {
+        "status": 200,
+        "content_type": "text/calendar",
+        "body": "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VFREEBUSY\r\nDTSTART:20260601T000000\r\nDTEND:20260602T000000Z\r\nEND:VFREEBUSY\r\nEND:VCALENDAR\r\n"
+      }
+    },
+    {
+      "name": "mismatched-vfreebusy-dtend",
+      "operation": {
+        "kind": "rollup",
+        "query_start": "20260601T000000Z",
+        "query_end": "20260602T000000Z",
+        "expected_busy": []
+      },
+      "response": {
+        "status": 200,
+        "content_type": "text/calendar",
+        "body": "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VFREEBUSY\r\nDTSTART:20260601T000000Z\r\nDTEND:20260603T000000Z\r\nEND:VFREEBUSY\r\nEND:VCALENDAR\r\n"
+      }
+    },
+    {
+      "name": "unclamped-period-precedes-query-start",
+      "operation": {
+        "kind": "rollup",
+        "query_start": "20260601T000000Z",
+        "query_end": "20260602T000000Z"
+      },
+      "response": {
+        "status": 200,
+        "content_type": "text/calendar",
+        "body": "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VFREEBUSY\r\nDTSTART:20260601T000000Z\r\nDTEND:20260602T000000Z\r\nFREEBUSY;FBTYPE=BUSY:20260531T230000Z/20260601T010000Z\r\nEND:VFREEBUSY\r\nEND:VCALENDAR\r\n"
+      }
+    },
+    {
+      "name": "rollup-non-200-status",
+      "operation": {
+        "kind": "rollup",
+        "query_start": "20260601T000000Z",
+        "query_end": "20260602T000000Z",
+        "expected_busy": []
+      },
+      "response": {
+        "status": 207,
+        "content_type": "text/calendar",
+        "body": "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VFREEBUSY\r\nDTSTART:20260601T000000Z\r\nDTEND:20260602T000000Z\r\nEND:VFREEBUSY\r\nEND:VCALENDAR\r\n"
+      }
+    },
+    {
+      "name": "open-time-range-unexpected-status-500",
+      "policy_modes": {
+        "free_busy_open_time_range_mode": "MAY_REJECT_OPEN_ENDED"
+      },
+      "operation": {
+        "kind": "open_time_range"
+      },
+      "response": {
+        "status": 500
       }
     }
   ]

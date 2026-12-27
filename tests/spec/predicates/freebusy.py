@@ -292,7 +292,9 @@ def _check_rollup(
         ]
     body = resp.get("body")
     if not isinstance(body, str):
-        return ["RFC 4791 §7.10: free-busy-query response body must be iCalendar text"]
+        raise ValueError(
+            "RFC 4791 §7.10: free-busy-query response.body must be iCalendar text"
+        )
     vfb_lines, violations = _extract_vfreebusy_lines(body)
     if vfb_lines is None:
         return violations
@@ -360,7 +362,9 @@ def _check_error_kind(kind: str, resp: dict[str, Any]) -> list[str]:
                 f"RFC 4791 §7.10/§9.9: invalid free-busy-query request must return 400, got {status!r}"
             ]
         )
-    return [f"Unknown free_busy_query_targets_and_errors operation kind: {kind!r}"]
+    raise ValueError(
+        f"Unknown free_busy_query_targets_and_errors operation kind: {kind!r}"
+    )
 
 
 def check_free_busy_query_rollup_and_bounds(
@@ -376,7 +380,9 @@ def check_free_busy_query_rollup_and_bounds(
         return _check_open_time_range(resp, op, policy)
     if kind == "limit_exceeded":
         return _check_limit_postcondition(resp, "RFC 4791 §7.10 limit-exceeded")
-    return [f"Unknown free_busy_query_rollup_and_bounds operation kind: {kind!r}"]
+    raise ValueError(
+        f"Unknown free_busy_query_rollup_and_bounds operation kind: {kind!r}"
+    )
 
 
 def check_free_busy_query_targets_and_errors(

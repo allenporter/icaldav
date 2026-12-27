@@ -112,6 +112,17 @@
           "http://example.com/calendar%202/2_2%20a.ics"
         ]
       }
+    },
+    {
+      "name": "empty-multistatus-allowed-when-expected",
+      "operation": {
+        "expected_status": 207,
+        "expected_hrefs": []
+      },
+      "response": {
+        "status": 207,
+        "hrefs": []
+      }
     }
   ],
   "negative_examples": [
@@ -130,7 +141,17 @@
       "name": "double-decoded-percent-href",
       "operation": {
         "expected_status": 207,
-        "expected_href": "/calendar/3%2520a.ics",
+        "expected_href": "/calendar/3%2520a.ics"
+      },
+      "response": {
+        "status": 207,
+        "href": "/calendar/3%20a.ics"
+      }
+    },
+    {
+      "name": "decoded-href-mismatch",
+      "operation": {
+        "expected_status": 207,
         "expected_decoded": "/calendar/3%20a.ics"
       },
       "response": {
@@ -251,6 +272,21 @@
       "response": {
         "status": 207,
         "href": "http://evil example/calendar/a.ics"
+      }
+    },
+    {
+      "name": "multistatus-hrefs-mismatch",
+      "operation": {
+        "expected_status": 207,
+        "expected_hrefs": [
+          "/calendar/a.ics"
+        ]
+      },
+      "response": {
+        "status": 207,
+        "hrefs": [
+          "/calendar/b.ics"
+        ]
       }
     }
   ]
