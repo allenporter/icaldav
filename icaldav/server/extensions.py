@@ -5,6 +5,7 @@ from __future__ import annotations
 from functools import partial
 
 from icaldav.engine.acl import DEFAULT_SUPPORTED_PRIVILEGES
+from icaldav.engine.principal_reports import CALDAV_PRINCIPAL_REPORT_CONFIG
 from icaldav.engine.property_specs import (
     build_caldav_property_specs,
     classify_caldav_collection,
@@ -19,14 +20,7 @@ from icaldav.server.context import ServerContext
 from icaldav.server.handlers.report import ReportHandler
 from icaldav.webdav.protocol import HttpMethod, qname
 from icaldav.webdav.server.policy import WebDavExtensions
-from icaldav.webdav.xml.namespaces import (
-    DAV_ACL_PRINCIPAL_PROP_SET,
-    DAV_EXPAND_PROPERTY,
-    DAV_PRINCIPAL_MATCH,
-    DAV_PRINCIPAL_PROPERTY_SEARCH,
-    DAV_PRINCIPAL_SEARCH_PROPERTY_SET,
-    DAV_SYNC_COLLECTION,
-)
+from icaldav.webdav.xml.namespaces import DAV_SYNC_COLLECTION
 from icaldav.xml.namespaces import (
     CALDAV_CALENDAR_MULTIGET,
     CALDAV_CALENDAR_QUERY,
@@ -45,12 +39,7 @@ def build_caldav_extensions(
         CALDAV_CALENDAR_QUERY,
         CALDAV_CALENDAR_MULTIGET,
         CALDAV_FREE_BUSY_QUERY,
-        DAV_EXPAND_PROPERTY,
         DAV_SYNC_COLLECTION,
-        DAV_ACL_PRINCIPAL_PROP_SET,
-        DAV_PRINCIPAL_MATCH,
-        DAV_PRINCIPAL_PROPERTY_SEARCH,
-        DAV_PRINCIPAL_SEARCH_PROPERTY_SET,
     )
     property_builder = (
         partial(build_caldav_extension_property, base_path=server_ctx.base_path)
@@ -67,4 +56,5 @@ def build_caldav_extensions(
         collection_classifier=classify_caldav_collection,
         supported_privileges=DEFAULT_SUPPORTED_PRIVILEGES,
         supported_reports_resolver=resolve_caldav_supported_reports,
+        principal_report_config=CALDAV_PRINCIPAL_REPORT_CONFIG,
     )

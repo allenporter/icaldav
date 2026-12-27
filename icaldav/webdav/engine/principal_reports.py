@@ -1,454 +1,582 @@
-"""Domain evaluation for RFC 3744 §9.2–§9.5 principal REPORTs on `WebDavStore`."""
+"""Domain evaluation for RFC 3744 §9.2 `DAV:acl-principal-prop-set` and §9.3 `DAV:principal-match`."""
 
 from __future__ import annotations
 
 from collections.abc import Sequence
+from contextlib import nullcontext
 
 from icaldav.webdav.engine.acl import (
+    AccessControlEntry,
     PrincipalMatchKind,
     default_owner_acl,
-    evaluate_privileges,
     normalize_principal_href,
     principal_matches,
+)
+from icaldav.webdav.engine.expand import (
+    DEFAULT_PRINCIPAL_REPORT_CONFIG,
+    ExpandState,
+    PrincipalReportConfig,
+    extract_property_hrefs,
 )
 from icaldav.webdav.engine.models import (
     AclPrincipalPropSetQuery,
     PrincipalMatchQuery,
-    PrincipalSearchQuery,
-    SearchCriteria,
+    PropstatBlock,
     WebDavMultiStatus,
     WebDavResourceStatus,
 )
-from icaldav.webdav.engine.principals import (
-    principal_display_name,
-    resolve_caller_principal_and_groups,
+from icaldav.webdav.engine.paths import (
+    normalize_decoded_local_path,
+    resolve_internal_href,
+    resolve_local_href,
 )
-from icaldav.webdav.engine.property_specs import (
-    WebDavResourceKind,
-    WebDavResourceTarget,
+from icaldav.webdav.engine.principals import resolve_caller_principal_and_groups
+from icaldav.webdav.engine.prop_eval import (
     evaluate_resource_properties,
     required_privilege_for_prop,
     resolve_single_prop,
 )
-from icaldav.webdav.engine.propfind import (
-    PropfindDeps,
-    build_collection_target,
-    build_principal_target,
-    build_resource_target,
-    load_target_by_href,
+from icaldav.webdav.engine.property_specs import (
+    WebDavResourceKind,
+    WebDavResourceTarget,
 )
-from icaldav.webdav.protocol import DAV, DavPrivilege, DavProp
-from icaldav.webdav.store.principals import WebDavPrincipal
-from icaldav.webdav.store.types import CollectionMeta, CollectionPath, PropertyTag
+from icaldav.webdav.engine.propfind import PropfindDeps, build_resource_target
+from icaldav.webdav.protocol import DAV, DavPrivilege, DavProp, is_infoset_value
+from icaldav.webdav.store.protocols import TransactionalStore
+from icaldav.webdav.store.types import (
+    CollectionMeta,
+    CollectionPath,
+    PropertyTag,
+    ResourceMeta,
+)
 
 _READ_PRIV = PropertyTag(DAV, DavPrivilege.READ)
 _DISPLAYNAME_TAG = PropertyTag(DAV, DavProp.DISPLAYNAME)
-_OWNER_TAG = PropertyTag(DAV, DavProp.OWNER)
-_SEARCHABLE_PRINCIPAL_PROPS = frozenset({_DISPLAYNAME_TAG})
 
 SEARCHABLE_PRINCIPAL_PROPERTY_DESCRIPTIONS: tuple[tuple[PropertyTag, str], ...] = (
     (_DISPLAYNAME_TAG, "Display name"),
 )
-"""Advertised RFC 3744 §9.5 searchable principal properties."""
+"""Default advertised RFC 3744 §9.5 searchable principal properties."""
 
 
 class UnsupportedReportError(ValueError):
-    """Raised when a principal REPORT is invoked on an unsupported target kind."""
+    """Raised when a REPORT is invoked on a resource kind that does not support it."""
 
 
-def _granted_on_target(
-    target: WebDavResourceTarget,
-    *,
-    caller_known: bool,
-) -> set[PropertyTag]:
-    if not target.acl_enabled:
-        return {_READ_PRIV}
-    if not caller_known:
-        return set()
-    aces = (
-        target.acl if target.acl is not None else default_owner_acl(target.owner_href)
-    )
-    return set(
-        evaluate_privileges(
-            aces,
-            current_principal_href=(
-                target.caller_principal.principal_path
-                if target.caller_principal
-                else None
-            ),
-            principal_groups=target.caller_groups,
-            owner_href=target.owner_href,
-            resource_href=target.href,
-            supported_privileges=target.supported_privileges,
-        )
-    )
+# Properties that never represent target-owned principal references in DAV:principal-match.
+_NON_PRINCIPAL_MATCH_PROPS = frozenset(
+    {
+        PropertyTag(DAV, DavProp.CURRENT_USER_PRINCIPAL),
+        PropertyTag(DAV, DavProp.ACL),
+        PropertyTag(DAV, DavProp.INHERITED_ACL_SET),
+        PropertyTag(DAV, DavProp.PRINCIPAL_COLLECTION_SET),
+        PropertyTag(DAV, DavProp.ALTERNATE_URI_SET),
+    }
+)
+# Properties that describe the caller on non-principal targets, so matching them on
+# non-principals would falsely match every resource for the authenticated caller.
+_CALLER_DEPENDENT_PRINCIPAL_PROPS = frozenset(
+    {
+        PropertyTag(DAV, DavProp.PRINCIPAL_URL),
+    }
+)
 
 
-def _project_target(
+def evaluate_privileged_props(
     deps: PropfindDeps,
     target: WebDavResourceTarget,
     props: Sequence[PropertyTag] | None,
     granted: set[PropertyTag],
 ) -> WebDavResourceStatus:
+    """Evaluate optional `props` on `target` enforcing per-property privileges."""
     if props is None:
         return WebDavResourceStatus(href=target.href, status_code=200)
+    if not props:
+        return WebDavResourceStatus(
+            href=target.href,
+            propstats=[PropstatBlock(status_code=200, properties={})],
+        )
     return evaluate_resource_properties(
         target, props, deps.specs, granted=granted if target.acl_enabled else None
     )
 
 
-async def evaluate_acl_principal_prop_set(
-    deps: PropfindDeps,
-    query: AclPrincipalPropSetQuery,
-) -> WebDavMultiStatus:
-    """Evaluate RFC 3744 §9.2 `DAV:acl-principal-prop-set` against `target`'s ACL."""
-    caller_known, caller, caller_groups = await resolve_caller_principal_and_groups(
-        deps.principal_store, query.user_id
+def _extract_property_ace_href(
+    state: ExpandState, target: WebDavResourceTarget, prop_tag: PropertyTag
+) -> tuple[str, bool] | None:
+    """Resolve a single principal href and dead-XML flag from an ACE's `<DAV:property>` element."""
+    raw_val = resolve_single_prop(target, prop_tag, state.deps.specs)
+    if raw_val is None:
+        return None
+    hrefs = extract_property_hrefs(
+        prop_tag, raw_val, extra_href_set_props=state.config.extra_href_set_props
     )
-    target = await load_target_by_href(
-        deps, query.href, caller=caller, caller_groups=caller_groups
+    if len(hrefs) != 1:
+        return None
+    return hrefs[0], is_infoset_value(raw_val)
+
+
+def _resolve_ace_principal_ref(
+    state: ExpandState,
+    target: WebDavResourceTarget,
+    ace: AccessControlEntry,
+) -> tuple[str, str | None, str] | None:
+    """Resolve one ACE to `(display_href, canonical_local_href, dedup_key)` or `None` if skipped."""
+    raw_href: str | None = None
+    is_dead_xml = False
+    if ace.principal_kind == PrincipalMatchKind.HREF:
+        raw_href = ace.principal_href
+    elif (
+        ace.principal_kind == PrincipalMatchKind.PROPERTY
+        and ace.principal_property is not None
+    ):
+        extracted = _extract_property_ace_href(state, target, ace.principal_property)
+        if extracted is not None:
+            raw_href, is_dead_xml = extracted
+    cleaned = raw_href.strip() if raw_href else ""
+    if not cleaned:
+        return None
+    local_href = (
+        resolve_local_href(cleaned, state.origin, base_path=state.base_path)
+        if is_dead_xml
+        else resolve_internal_href(cleaned, state.origin)
     )
-    if target is None:
-        raise FileNotFoundError(f"Resource not found: {query.href}")
-    if deps.principal_store is None:
-        return WebDavMultiStatus(responses=[])
+    # Skip cross-prefix path-absolute dead-XML hrefs rather than fabricating <base_path>/other/... on output.
+    if (
+        local_href is None
+        and is_dead_xml
+        and state.base_path
+        and cleaned.startswith("/")
+        and not cleaned.startswith("//")
+    ):
+        return None
+    display_href = (
+        local_href if local_href is not None and cleaned.startswith("/") else cleaned
+    )
+    dedup_key = (
+        normalize_principal_href(local_href) if local_href is not None else cleaned
+    )
+    return display_href, local_href, dedup_key
+
+
+def _collect_acl_principal_refs(
+    state: ExpandState,
+    target: WebDavResourceTarget,
+) -> list[tuple[str, str | None]]:
+    """Extract ordered, deduplicated `(display_href, canonical_local_href)` pairs from `target`'s ACL."""
+    seen: set[str] = set()
+    refs: list[tuple[str, str | None]] = []
     aces = (
         target.acl if target.acl is not None else default_owner_acl(target.owner_href)
     )
-    responses: list[WebDavResourceStatus] = []
-    seen: set[str] = set()
     for ace in aces:
-        if ace.principal_kind != PrincipalMatchKind.HREF or not ace.principal_href:
+        resolved = _resolve_ace_principal_ref(state, target, ace)
+        if resolved is None:
             continue
-        p_href = normalize_principal_href(ace.principal_href)
-        p_slash = f"{p_href}/" if p_href != "/" else "/"
-        if p_slash in seen:
+        display_href, local_href, dedup_key = resolved
+        if dedup_key in seen:
             continue
-        seen.add(p_slash)
-        principal = await deps.principal_store.get_principal_by_path(p_slash)
-        if principal is None:
-            continue
-        p_target = await build_principal_target(
-            deps, principal, caller=caller, caller_groups=caller_groups
-        )
-        granted = _granted_on_target(p_target, caller_known=caller_known)
-        if _READ_PRIV not in granted:
-            continue
-        responses.append(_project_target(deps, p_target, query.props, granted))
+        seen.add(dedup_key)
+        refs.append((display_href, local_href))
+    return refs
+
+
+async def _evaluate_acl_principal_entry(
+    state: ExpandState,
+    display_href: str,
+    local_href: str | None,
+    props: Sequence[PropertyTag],
+) -> WebDavResourceStatus:
+    """Resolve one ACL principal entry enforcing `DAV:read` before existence."""
+    state.consume_expansion()
+    if local_href is None:
+        return WebDavResourceStatus(href=display_href, status_code=404)
+    granted = await state.granted_privileges(local_href)
+    if _READ_PRIV not in granted:
+        return WebDavResourceStatus(href=display_href, status_code=403)
+    target = await state.load_target(local_href)
+    if target is None or target.kind != WebDavResourceKind.PRINCIPAL:
+        return WebDavResourceStatus(href=display_href, status_code=404)
+    return evaluate_privileged_props(state.deps, target, props, granted)
+
+
+async def evaluate_acl_principal_prop_set(
+    deps: PropfindDeps,
+    query: AclPrincipalPropSetQuery,
+    *,
+    origin: tuple[str, str, int] | None = None,
+    base_path: str = "",
+    config: PrincipalReportConfig = DEFAULT_PRINCIPAL_REPORT_CONFIG,
+) -> WebDavMultiStatus:
+    """Evaluate an RFC 3744 §9.2 `DAV:acl-principal-prop-set` REPORT."""
+    canonical_href = normalize_decoded_local_path(query.href)
+    if canonical_href is None:
+        raise FileNotFoundError(f"Resource not found: {query.href}")
+
+    props = query.props if query.props is not None else ()
+    store_tx = (
+        deps.store.transaction(write=False)
+        if isinstance(deps.store, TransactionalStore)
+        else nullcontext()
+    )
+    principal_tx = (
+        deps.principal_store.transaction(write=False)
+        if isinstance(deps.principal_store, TransactionalStore)
+        else nullcontext()
+    )
+    async with store_tx:
+        async with principal_tx:
+            (
+                caller_known,
+                caller,
+                caller_groups,
+            ) = await resolve_caller_principal_and_groups(
+                deps.principal_store, query.user_id
+            )
+            state = ExpandState(
+                deps=deps,
+                caller_known=caller_known,
+                caller=caller,
+                caller_groups=caller_groups,
+                origin=origin,
+                base_path=base_path,
+                config=config,
+            )
+            target = await state.load_target(canonical_href)
+            if target is None:
+                raise FileNotFoundError(f"Resource not found: {query.href}")
+            if deps.principal_store is None:
+                return WebDavMultiStatus(responses=[])
+            refs = _collect_acl_principal_refs(state, target)
+            responses = [
+                await _evaluate_acl_principal_entry(
+                    state, display_href, local_href, props
+                )
+                for display_href, local_href in refs
+            ]
     return WebDavMultiStatus(responses=responses)
 
 
-def _matches_self(
-    candidate: WebDavResourceTarget,
-    caller: WebDavPrincipal | None,
-    caller_groups: frozenset[str],
-) -> bool:
-    if caller is None or candidate.kind != WebDavResourceKind.PRINCIPAL:
-        return False
-    return principal_matches(
-        normalize_principal_href(candidate.href),
-        normalize_principal_href(caller.principal_path),
-        caller_groups,
-    )
-
-
-def _matches_principal_property(
-    candidate: WebDavResourceTarget,
+def _is_matchable_principal_property(
+    target_kind: WebDavResourceKind,
     prop_tag: PropertyTag,
-    deps: PropfindDeps,
-    caller: WebDavPrincipal | None,
-    caller_groups: frozenset[str],
+    config: PrincipalReportConfig,
 ) -> bool:
-    if caller is None or prop_tag != _OWNER_TAG:
+    """Return True when `prop_tag` identifies target-owned principal hrefs on `target_kind`."""
+    if prop_tag in _NON_PRINCIPAL_MATCH_PROPS:
         return False
-    val = resolve_single_prop(candidate, prop_tag, deps.specs)
-    if not isinstance(val, str):
-        return False
-    return principal_matches(
-        normalize_principal_href(val),
-        normalize_principal_href(caller.principal_path),
-        caller_groups,
-    )
-
-
-async def _collect_self_matches(
-    deps: PropfindDeps,
-    norm_root: str,
-    query: PrincipalMatchQuery,
-    *,
-    caller: WebDavPrincipal,
-    caller_groups: frozenset[str],
-    caller_known: bool,
-) -> list[WebDavResourceStatus]:
-    if deps.principal_store is None:
-        return []
-    prefix = "/" if norm_root == "/" else f"{norm_root}/"
-    responses: list[WebDavResourceStatus] = []
-    for principal in await deps.principal_store.list_principals():
-        if not normalize_principal_href(principal.principal_path).startswith(prefix):
-            continue
-        p_target = await build_principal_target(
-            deps, principal, caller=caller, caller_groups=caller_groups
-        )
-        if not _matches_self(p_target, caller, caller_groups):
-            continue
-        granted = _granted_on_target(p_target, caller_known=caller_known)
-        if _READ_PRIV in granted:
-            responses.append(_project_target(deps, p_target, query.props, granted))
-    return responses
-
-
-async def _match_store_subtree(
-    deps: PropfindDeps,
-    root_coll: CollectionPath,
-    prop_tag: PropertyTag,
-    query: PrincipalMatchQuery,
-    *,
-    caller: WebDavPrincipal,
-    caller_groups: frozenset[str],
-    caller_known: bool,
-) -> list[WebDavResourceStatus]:
-    responses: list[WebDavResourceStatus] = []
-    queue: list[CollectionPath] = [root_coll]
-    while queue:
-        current = queue.pop()
-        for child in await deps.store.list_children(current):
-            if isinstance(child, CollectionMeta):
-                queue.append(child.path)
-                c_target = await build_collection_target(
-                    deps, child, caller=caller, caller_groups=caller_groups
-                )
-            else:
-                c_target = await build_resource_target(
-                    deps, child, caller=caller, caller_groups=caller_groups
-                )
-            if not _matches_principal_property(
-                c_target, prop_tag, deps, caller, caller_groups
-            ):
-                continue
-            granted = _granted_on_target(c_target, caller_known=caller_known)
-            if _READ_PRIV in granted:
-                responses.append(_project_target(deps, c_target, query.props, granted))
-    return responses
-
-
-async def _collect_property_matches(
-    deps: PropfindDeps,
-    norm_root: str,
-    query: PrincipalMatchQuery,
-    *,
-    caller: WebDavPrincipal,
-    caller_groups: frozenset[str],
-    caller_known: bool,
-) -> list[WebDavResourceStatus]:
-    prop_tag = query.principal_property
-    if prop_tag is None:
-        return []
-    responses: list[WebDavResourceStatus] = []
-    prefix = "/" if norm_root == "/" else f"{norm_root}/"
-    if deps.principal_store is not None and norm_root in ("/", "/principals"):
-        for principal in await deps.principal_store.list_principals():
-            if not normalize_principal_href(principal.principal_path).startswith(
-                prefix
-            ):
-                continue
-            p_target = await build_principal_target(
-                deps, principal, caller=caller, caller_groups=caller_groups
-            )
-            if not _matches_principal_property(
-                p_target, prop_tag, deps, caller, caller_groups
-            ):
-                continue
-            granted = _granted_on_target(p_target, caller_known=caller_known)
-            if _READ_PRIV in granted:
-                responses.append(_project_target(deps, p_target, query.props, granted))
-    if deps.principal_store is not None and (
-        norm_root == "/principals" or norm_root.startswith("/principals/")
+    if target_kind != WebDavResourceKind.PRINCIPAL and (
+        prop_tag in _CALLER_DEPENDENT_PRINCIPAL_PROPS
+        or prop_tag in config.extra_caller_dependent_principal_props
     ):
-        return responses
-    root_coll = CollectionPath(path=norm_root)
-    responses.extend(
-        await _match_store_subtree(
-            deps,
-            root_coll,
-            prop_tag,
+        return False
+    return True
+
+
+def _target_matches_principal_property(
+    state: ExpandState,
+    target: WebDavResourceTarget,
+    prop_tag: PropertyTag,
+    norm_caller: str | None,
+    norm_groups: frozenset[str],
+) -> bool:
+    """Return True when `prop_tag` on `target` contains an href matching the current user."""
+    if norm_caller is None or not _is_matchable_principal_property(
+        target.kind, prop_tag, state.config
+    ):
+        return False
+    raw_val = resolve_single_prop(target, prop_tag, state.deps.specs)
+    if raw_val is None:
+        return False
+    is_dead_xml = is_infoset_value(raw_val)
+    for raw_href in extract_property_hrefs(
+        prop_tag, raw_val, extra_href_set_props=state.config.extra_href_set_props
+    ):
+        local_href = (
+            resolve_local_href(raw_href, state.origin, base_path=state.base_path)
+            if is_dead_xml
+            else resolve_internal_href(raw_href, state.origin)
+        )
+        if local_href is None:
+            continue
+        if principal_matches(
+            normalize_principal_href(local_href), norm_caller, norm_groups
+        ):
+            return True
+    return False
+
+
+async def _evaluate_match_self(
+    state: ExpandState,
+    cand_href: str,
+    query: PrincipalMatchQuery,
+    granted: set[PropertyTag],
+    norm_caller: str | None,
+    norm_groups: frozenset[str],
+    cand_target: WebDavResourceTarget | None,
+) -> WebDavResourceStatus | None:
+    """Evaluate `<DAV:self/>` matching for a single readable candidate."""
+    if norm_caller is None or not principal_matches(
+        normalize_principal_href(cand_href), norm_caller, norm_groups
+    ):
+        return None
+    target = cand_target or await state.load_target(cand_href)
+    if target is None or target.kind != WebDavResourceKind.PRINCIPAL:
+        return None
+    return evaluate_privileged_props(state.deps, target, query.props, granted)
+
+
+async def _evaluate_match_candidate(
+    state: ExpandState,
+    cand_href: str,
+    query: PrincipalMatchQuery,
+    norm_caller: str | None,
+    norm_groups: frozenset[str],
+    *,
+    cand_target: WebDavResourceTarget | None = None,
+) -> WebDavResourceStatus | None:
+    """Check ACL visibility and `<DAV:self>` / `<DAV:principal-property>` match for one candidate."""
+    granted = await state.granted_privileges(cand_href)
+    if _READ_PRIV not in granted:
+        return None
+    if query.self_match:
+        return await _evaluate_match_self(
+            state, cand_href, query, granted, norm_caller, norm_groups, cand_target
+        )
+    assert query.principal_property is not None
+    if (
+        required_privilege_for_prop(query.principal_property, state.deps.specs)
+        not in granted
+    ):
+        return None
+    target = cand_target or await state.load_target(cand_href)
+    if target is None:
+        return None
+    if not _target_matches_principal_property(
+        state,
+        target,
+        query.principal_property,
+        norm_caller,
+        norm_groups,
+    ):
+        return None
+    return evaluate_privileged_props(state.deps, target, query.props, granted)
+
+
+async def _evaluate_match_principals(
+    state: ExpandState,
+    query: PrincipalMatchQuery,
+    norm_caller: str | None,
+    norm_groups: frozenset[str],
+) -> list[WebDavResourceStatus]:
+    """Evaluate `DAV:principal-match` across all registered principal resources."""
+    if state.deps.principal_store is None:
+        return []
+    results: list[WebDavResourceStatus] = []
+    for p in await state.deps.principal_store.list_principals():
+        entry = await _evaluate_match_candidate(
+            state, p.principal_path, query, norm_caller, norm_groups
+        )
+        if entry is not None:
+            results.append(entry)
+    return results
+
+
+async def _evaluate_match_collection_resources(
+    state: ExpandState,
+    coll: CollectionPath,
+    query: PrincipalMatchQuery,
+    norm_caller: str | None,
+    norm_groups: frozenset[str],
+    *,
+    parent_collection_kind: str | None = None,
+) -> list[WebDavResourceStatus]:
+    """Evaluate `DAV:principal-match` across member resources of `coll`."""
+    if query.self_match:
+        return []
+    results: list[WebDavResourceStatus] = []
+    for child in await state.deps.store.list_children(coll):
+        if isinstance(child, ResourceMeta):
+            cand_target = await build_resource_target(
+                state.deps,
+                child,
+                caller=state.caller,
+                caller_groups=state.caller_groups,
+                parent_collection_kind=parent_collection_kind,
+            )
+            if entry := await _evaluate_match_candidate(
+                state,
+                child.path.canonical,
+                query,
+                norm_caller,
+                norm_groups,
+                cand_target=cand_target,
+            ):
+                results.append(entry)
+    return results
+
+
+async def _evaluate_match_root_child(
+    state: ExpandState,
+    child: CollectionMeta | ResourceMeta,
+    query: PrincipalMatchQuery,
+    norm_caller: str | None,
+    norm_groups: frozenset[str],
+) -> list[WebDavResourceStatus]:
+    if isinstance(child, ResourceMeta):
+        cand_target = await build_resource_target(
+            state.deps,
+            child,
+            caller=state.caller,
+            caller_groups=state.caller_groups,
+        )
+        entry = await _evaluate_match_candidate(
+            state,
+            child.path.canonical,
             query,
-            caller=caller,
-            caller_groups=caller_groups,
-            caller_known=caller_known,
+            norm_caller,
+            norm_groups,
+            cand_target=cand_target,
+        )
+        return [entry] if entry is not None else []
+    if child.path.canonical in ("/principals", "/.well-known"):
+        return []
+    coll_href = f"{child.path.canonical}/"
+    if _READ_PRIV not in await state.granted_privileges(coll_href):
+        return []
+    results: list[WebDavResourceStatus] = []
+    if entry := await _evaluate_match_candidate(
+        state, coll_href, query, norm_caller, norm_groups
+    ):
+        results.append(entry)
+    child_kind = (
+        state.deps.collection_classifier(child)
+        if state.deps.collection_classifier is not None
+        else None
+    )
+    results.extend(
+        await _evaluate_match_collection_resources(
+            state,
+            child.path,
+            query,
+            norm_caller,
+            norm_groups,
+            parent_collection_kind=child_kind,
         )
     )
-    return responses
+    return results
+
+
+async def _evaluate_match_root_members(
+    state: ExpandState,
+    query: PrincipalMatchQuery,
+    norm_caller: str | None,
+    norm_groups: frozenset[str],
+) -> list[WebDavResourceStatus]:
+    """Evaluate `DAV:principal-match` across all readable descendants beneath `/`."""
+    results: list[WebDavResourceStatus] = []
+    if (
+        state.deps.principal_store is not None
+        and _READ_PRIV in await state.granted_privileges("/principals/")
+    ):
+        if not query.self_match and (
+            entry := await _evaluate_match_candidate(
+                state, "/principals/", query, norm_caller, norm_groups
+            )
+        ):
+            results.append(entry)
+        results.extend(
+            await _evaluate_match_principals(state, query, norm_caller, norm_groups)
+        )
+    if query.self_match:
+        return results
+    for child in await state.deps.store.list_children(CollectionPath(path="/")):
+        results.extend(
+            await _evaluate_match_root_child(
+                state, child, query, norm_caller, norm_groups
+            )
+        )
+    return results
 
 
 async def evaluate_principal_match(
     deps: PropfindDeps,
     query: PrincipalMatchQuery,
-) -> WebDavMultiStatus:
-    """Evaluate RFC 3744 §9.3 `DAV:principal-match` on a collection resource."""
-    caller_known, caller, caller_groups = await resolve_caller_principal_and_groups(
-        deps.principal_store, query.user_id
-    )
-    target = await load_target_by_href(
-        deps, query.href, caller=caller, caller_groups=caller_groups
-    )
-    if target is None:
-        raise FileNotFoundError(f"Resource not found: {query.href}")
-    if target.kind == WebDavResourceKind.RESOURCE:
-        raise UnsupportedReportError("principal-match requires a collection target")
-    if deps.principal_store is None or caller is None:
-        return WebDavMultiStatus(responses=[])
-    norm_root = target.href.rstrip("/") or "/"
-    responses = (
-        await _collect_self_matches(
-            deps,
-            norm_root,
-            query,
-            caller=caller,
-            caller_groups=caller_groups,
-            caller_known=caller_known,
-        )
-        if query.self_match
-        else await _collect_property_matches(
-            deps,
-            norm_root,
-            query,
-            caller=caller,
-            caller_groups=caller_groups,
-            caller_known=caller_known,
-        )
-    )
-    return WebDavMultiStatus(responses=responses)
-
-
-def _searchable_value(principal: WebDavPrincipal, tag: PropertyTag) -> str | None:
-    if tag == _DISPLAYNAME_TAG:
-        return principal_display_name(principal)
-    return None
-
-
-def _valid_search_criteria(
-    criteria: Sequence[SearchCriteria],
-) -> list[SearchCriteria] | None:
-    active: list[SearchCriteria] = []
-    for crit in criteria:
-        if crit.prop_tag not in _SEARCHABLE_PRINCIPAL_PROPS:
-            return None
-        term = crit.match.strip()
-        if not term:
-            return None
-        active.append(SearchCriteria(prop_tag=crit.prop_tag, match=term))
-    return active
-
-
-def _principal_matches_criteria(
-    principal: WebDavPrincipal,
-    criteria: Sequence[SearchCriteria],
-) -> bool:
-    for crit in criteria:
-        val = _searchable_value(principal, crit.prop_tag)
-        if val is None or crit.match.casefold() not in val.casefold():
-            return False
-    return True
-
-
-def _in_any_scope(principal_path: str, scopes: tuple[str, ...]) -> bool:
-    norm_p = normalize_principal_href(principal_path)
-    return any(
-        norm_p.startswith("/" if s == "/" else f"{s.rstrip('/')}/") for s in scopes
-    )
-
-
-async def _evaluate_search_candidate(
-    deps: PropfindDeps,
-    principal: WebDavPrincipal,
-    criteria: Sequence[SearchCriteria],
-    query: PrincipalSearchQuery,
     *,
-    caller: WebDavPrincipal | None,
-    caller_groups: frozenset[str],
-    caller_known: bool,
-) -> WebDavResourceStatus | None:
-    if not _principal_matches_criteria(principal, criteria):
-        return None
-    p_target = await build_principal_target(
-        deps, principal, caller=caller, caller_groups=caller_groups
-    )
-    granted = _granted_on_target(p_target, caller_known=caller_known)
-    if _READ_PRIV not in granted:
-        return None
-    if p_target.acl_enabled and any(
-        required_privilege_for_prop(c.prop_tag, deps.specs) not in granted
-        for c in criteria
-    ):
-        return None
-    return _project_target(deps, p_target, query.props, granted)
-
-
-async def _can_read_principals_root(
-    deps: PropfindDeps,
-    *,
-    caller: WebDavPrincipal | None,
-    caller_groups: frozenset[str],
-    caller_known: bool,
-) -> bool:
-    principals_target = await load_target_by_href(
-        deps, "/principals/", caller=caller, caller_groups=caller_groups
-    )
-    return principals_target is not None and _READ_PRIV in _granted_on_target(
-        principals_target, caller_known=caller_known
-    )
-
-
-async def evaluate_principal_search(
-    deps: PropfindDeps,
-    query: PrincipalSearchQuery,
+    origin: tuple[str, str, int] | None = None,
+    base_path: str = "",
+    config: PrincipalReportConfig = DEFAULT_PRINCIPAL_REPORT_CONFIG,
 ) -> WebDavMultiStatus:
-    """Evaluate RFC 3744 §9.4 `DAV:principal-property-search` against `WebDavPrincipalStore`."""
-    caller_known, caller, caller_groups = await resolve_caller_principal_and_groups(
-        deps.principal_store, query.user_id
-    )
-    target = await load_target_by_href(
-        deps, query.href, caller=caller, caller_groups=caller_groups
-    )
-    if target is None:
+    """Evaluate an RFC 3744 §9.3 `DAV:principal-match` REPORT."""
+    canonical_href = normalize_decoded_local_path(query.href)
+    if canonical_href is None:
         raise FileNotFoundError(f"Resource not found: {query.href}")
-    if target.kind == WebDavResourceKind.RESOURCE:
-        raise UnsupportedReportError(
-            "principal-property-search requires a collection target"
-        )
-    criteria = _valid_search_criteria(query.criteria) if query.criteria else None
-    if not criteria or deps.principal_store is None:
-        return WebDavMultiStatus(responses=[])
-    scopes = (
-        ("/principals/",)
-        if query.apply_to_principal_collection_set
-        else (target.href.rstrip("/") or "/",)
+
+    store_tx = (
+        deps.store.transaction(write=False)
+        if isinstance(deps.store, TransactionalStore)
+        else nullcontext()
     )
-    if (
-        not query.apply_to_principal_collection_set
-        and target.href == "/"
-        and not await _can_read_principals_root(
-            deps,
-            caller=caller,
-            caller_groups=caller_groups,
-            caller_known=caller_known,
-        )
-    ):
-        return WebDavMultiStatus(responses=[])
-    responses: list[WebDavResourceStatus] = []
-    for principal in await deps.principal_store.list_principals():
-        if not _in_any_scope(principal.principal_path, scopes):
-            continue
-        status = await _evaluate_search_candidate(
-            deps,
-            principal,
-            criteria,
-            query,
-            caller=caller,
-            caller_groups=caller_groups,
-            caller_known=caller_known,
-        )
-        if status is not None:
-            responses.append(status)
+    principal_tx = (
+        deps.principal_store.transaction(write=False)
+        if isinstance(deps.principal_store, TransactionalStore)
+        else nullcontext()
+    )
+    async with store_tx:
+        async with principal_tx:
+            (
+                caller_known,
+                caller,
+                caller_groups,
+            ) = await resolve_caller_principal_and_groups(
+                deps.principal_store, query.user_id
+            )
+            state = ExpandState(
+                deps=deps,
+                caller_known=caller_known,
+                caller=caller,
+                caller_groups=caller_groups,
+                origin=origin,
+                base_path=base_path,
+                config=config,
+            )
+            target = await state.load_target(canonical_href)
+            if target is None:
+                raise FileNotFoundError(f"Resource not found: {query.href}")
+            if target.kind in (
+                WebDavResourceKind.PRINCIPAL,
+                WebDavResourceKind.RESOURCE,
+            ):
+                raise UnsupportedReportError(
+                    f"DAV:principal-match REPORT is not supported on {target.kind}"
+                )
+
+            norm_caller = (
+                normalize_principal_href(caller.principal_path)
+                if caller_known and caller is not None
+                else None
+            )
+            norm_groups = (
+                frozenset(normalize_principal_href(g) for g in caller_groups)
+                if norm_caller is not None
+                else frozenset()
+            )
+
+            if canonical_href == "/principals/":
+                responses = await _evaluate_match_principals(
+                    state, query, norm_caller, norm_groups
+                )
+            elif target.kind == WebDavResourceKind.ROOT:
+                responses = await _evaluate_match_root_members(
+                    state, query, norm_caller, norm_groups
+                )
+            else:
+                responses = await _evaluate_match_collection_resources(
+                    state,
+                    CollectionPath(path=canonical_href.rstrip("/") or "/"),
+                    query,
+                    norm_caller,
+                    norm_groups,
+                    parent_collection_kind=target.collection_kind,
+                )
     return WebDavMultiStatus(responses=responses)

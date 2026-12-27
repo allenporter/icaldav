@@ -1608,7 +1608,7 @@ async def test_i_acl_012_unsupported_missing_invalid_and_limit_exceeded(
             == []
         )
 
-    with patch("icaldav.engine.expand.MAX_EXPAND_PROPERTY_EXPANSIONS", 1):
+    with patch("icaldav.webdav.engine.expand.MAX_EXPAND_PROPERTY_EXPANSIONS", 1):
         limit_resp = await report_bridge.request(
             "REPORT",
             "/principals/",

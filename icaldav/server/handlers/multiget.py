@@ -18,8 +18,8 @@ from icaldav.engine.reports import (
     resolve_collection_default_tz,
     resolve_multiget_resource_path,
 )
+from icaldav.server.collections import ensure_report_target
 from icaldav.server.context import ServerContext
-from icaldav.server.handlers.principal_reports import ensure_report_target
 from icaldav.server.handlers.sync import validate_calendar_data_spec_http
 from icaldav.server.http import (
     DavHttpError,

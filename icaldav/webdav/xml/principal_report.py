@@ -2,11 +2,17 @@
 
 from __future__ import annotations
 
+import re
 import xml.etree.ElementTree as ET
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from icaldav.webdav.engine.models import PrincipalSearchQuery, SearchCriteria
+from icaldav.webdav.engine.models import (
+    PrincipalSearchQuery,
+    PropertyExpandSpec,
+    SearchCriteria,
+)
+from icaldav.webdav.protocol import DavAttr
 from icaldav.webdav.store.types import PropertyTag
 from icaldav.webdav.xml.codec import (
     append_prop_elements,
@@ -22,6 +28,7 @@ from icaldav.webdav.xml.codec import (
 from icaldav.webdav.xml.namespaces import (
     DAV,
     DAV_ACL_PRINCIPAL_PROP_SET,
+    DAV_EXPAND_PROPERTY,
     DAV_PRINCIPAL_MATCH,
     DAV_PRINCIPAL_PROPERTY_SEARCH,
     DAV_PRINCIPAL_SEARCH_PROPERTY_SET,
@@ -31,6 +38,16 @@ from icaldav.webdav.xml.namespaces import (
     DavTag,
     qname,
 )
+
+MAX_EXPAND_PROPERTY_DEPTH = 8
+"""Maximum allowed nesting depth for recursive `<D:property>` elements in expand-property."""
+
+MAX_EXPAND_PROPERTY_NODES = 256
+"""Maximum total `<D:property>` elements allowed in a single expand-property REPORT request."""
+
+_PROPERTY_NAME_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_.-]*\Z")
+_DAV_PROPERTY = qname(DAV, DavTag.PROPERTY)
+_ALLOWED_EXPAND_PROPERTY_CHILDREN = frozenset({_DAV_PROPERTY})
 
 _DAV_PREFIX = f"{{{DAV}}}"
 _DAV_PRINCIPAL_PROPERTY = qname(DAV, DavTag.PRINCIPAL_PROPERTY)
@@ -52,6 +69,78 @@ class PrincipalMatchSpec:
     self_match: bool
     principal_property: PropertyTag | None
     props: tuple[PropertyTag, ...] | None
+
+
+def _parse_expand_property_tag(elem: ET.Element) -> PropertyTag:
+    """Validate `name` and optional `namespace` attributes on a `<DAV:property>` element."""
+    name = elem.get(DavAttr.NAME)
+    if name is None or not _PROPERTY_NAME_RE.fullmatch(name):
+        raise ValueError(
+            f"DAV:property requires a valid 'name' attribute, got {name!r}"
+        )
+    if DavAttr.NAMESPACE not in elem.attrib:
+        return PropertyTag(DAV, name)
+    namespace = elem.attrib[DavAttr.NAMESPACE]
+    if not namespace or any(
+        ord(c) < 0x21 or ord(c) >= 0x7F or c in "{}" for c in namespace
+    ):
+        raise ValueError(
+            f"DAV:property 'namespace' attribute must be a non-empty URI, got {namespace!r}"
+        )
+    return PropertyTag(namespace, name)
+
+
+def _merge_expand_specs(
+    specs: Sequence[PropertyExpandSpec],
+) -> tuple[PropertyExpandSpec, ...]:
+    """Merge duplicate `<DAV:property>` entries with the same tag, preserving order."""
+    merged: dict[PropertyTag, list[PropertyExpandSpec]] = {}
+    for spec in specs:
+        merged.setdefault(spec.tag, []).extend(spec.children)
+    return tuple(
+        PropertyExpandSpec(tag=tag, children=_merge_expand_specs(children))
+        for tag, children in merged.items()
+    )
+
+
+def _parse_expand_property_children(
+    parent: ET.Element,
+    *,
+    depth: int,
+    node_count: list[int],
+) -> tuple[PropertyExpandSpec, ...]:
+    """Recursively parse `<DAV:property>` children enforcing depth and total node caps."""
+    specs: list[PropertyExpandSpec] = []
+    for child in parent:
+        if child.tag != _DAV_PROPERTY:
+            continue
+        if depth > MAX_EXPAND_PROPERTY_DEPTH:
+            raise ValueError(
+                f"DAV:property nesting depth exceeds limit of {MAX_EXPAND_PROPERTY_DEPTH}"
+            )
+        node_count[0] += 1
+        if node_count[0] > MAX_EXPAND_PROPERTY_NODES:
+            raise ValueError(
+                f"DAV:expand-property element count exceeds limit of {MAX_EXPAND_PROPERTY_NODES}"
+            )
+        assert_allowed_children(
+            child, "DAV:property", (DAV,), _ALLOWED_EXPAND_PROPERTY_CHILDREN
+        )
+        tag = _parse_expand_property_tag(child)
+        nested = _parse_expand_property_children(
+            child, depth=depth + 1, node_count=node_count
+        )
+        specs.append(PropertyExpandSpec(tag=tag, children=nested))
+    return _merge_expand_specs(specs)
+
+
+def parse_expand_property(xml_bytes: bytes) -> tuple[PropertyExpandSpec, ...]:
+    """Parse an RFC 3253 §3.8 `<DAV:expand-property>` REPORT request body."""
+    root = parse_xml(xml_bytes, expected_root=DAV_EXPAND_PROPERTY)
+    assert_allowed_children(
+        root, "DAV:expand-property", (DAV,), _ALLOWED_EXPAND_PROPERTY_CHILDREN
+    )
+    return _parse_expand_property_children(root, depth=1, node_count=[0])
 
 
 def parse_acl_principal_prop_set(xml_bytes: bytes) -> tuple[PropertyTag, ...] | None:
