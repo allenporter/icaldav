@@ -48,11 +48,11 @@ SPEC_DIR = REPO_ROOT / "tests" / "spec"
 # Tighten entries downward whenever uncovered sites are burned down.
 # Also parsed via AST by `script/check-rfc-coverage` to warn on production_grade REQs.
 _UNCOVERED_RATCHET: dict[str, int] = {
-    "acl.py": 14,
-    "acl_methods.py": 8,
-    "acl_principals.py": 14,
+    "acl.py": 0,
+    "acl_methods.py": 0,
+    "acl_principals.py": 0,
     "acl_reports.py": 0,
-    "acl_search.py": 4,
+    "acl_search.py": 0,
     "calprop.py": 0,
     "copymove.py": 0,
     "discovery.py": 0,
@@ -74,10 +74,6 @@ _UNCOVERED_RATCHET: dict[str, int] = {
 # Tighten entries downward whenever masked sites are burned down.
 # Also parsed via AST by `script/check-rfc-coverage` to warn on production_grade REQs.
 _MASKED_RATCHET: dict[str, int] = {
-    "acl.py": 1,
-    "acl_methods.py": 1,
-    "acl_principals.py": 1,
-    "acl_search.py": 1,
     "freebusy.py": 2,
     "precond.py": 2,
     "propfind.py": 1,

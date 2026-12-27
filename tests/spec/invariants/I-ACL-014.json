@@ -258,6 +258,15 @@
           "{DAV:}group-membership": 200
         }
       }
+    },
+    {
+      "name": "non-principal-props-non-207",
+      "operation": {
+        "kind": "non_principal_props"
+      },
+      "response": {
+        "status": 200
+      }
     }
   ]
 }

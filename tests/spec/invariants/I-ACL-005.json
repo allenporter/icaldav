@@ -214,7 +214,7 @@
         "prop_status": 200
       },
       "after": {
-        "principal_url": "/principals/hijack/"
+        "principal_url": "/principals/alice/"
       }
     },
     {
@@ -240,6 +240,16 @@
       },
       "response": {
         "status": 207
+      }
+    },
+    {
+      "name": "allprop-non-207",
+      "operation": {
+        "kind": "allprop"
+      },
+      "response": {
+        "status": 200,
+        "returned_props": ["{DAV:}resourcetype"]
       }
     }
   ]

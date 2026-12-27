@@ -100,6 +100,32 @@
       "response": {
         "status": 404
       }
+    },
+    {
+      "name": "free-busy-query-authorized-returns-207",
+      "operation": {
+        "kind": "free_busy_query_access",
+        "target_is_collection": true,
+        "expected_allowed": true
+      },
+      "response": {
+        "status": 207,
+        "has_vfreebusy": true
+      }
+    },
+    {
+      "name": "free-busy-query-wrong-busy-count",
+      "operation": {
+        "kind": "free_busy_query_access",
+        "target_is_collection": true,
+        "expected_allowed": true,
+        "expected_busy_count": 2
+      },
+      "response": {
+        "status": 200,
+        "has_vfreebusy": true,
+        "freebusy_prop_count": 1
+      }
     }
   ]
 }

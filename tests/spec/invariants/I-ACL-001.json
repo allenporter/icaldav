@@ -134,6 +134,35 @@
       "response": {
         "supported_privilege_set_xml": "<D:supported-privilege-set xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\"><D:supported-privilege><D:privilege><D:read/></D:privilege><D:description xml:lang=\"en\">Read</D:description><D:supported-privilege><D:privilege><C:read-free-busy/></D:privilege><D:abstract/><D:description xml:lang=\"en\">FB</D:description></D:supported-privilege></D:supported-privilege><D:supported-privilege><D:privilege><D:write/></D:privilege><D:description xml:lang=\"en\">Write</D:description><D:supported-privilege><D:privilege><D:bind/></D:privilege><D:description xml:lang=\"en\">B</D:description></D:supported-privilege><D:supported-privilege><D:privilege><D:unbind/></D:privilege><D:description xml:lang=\"en\">U</D:description></D:supported-privilege><D:supported-privilege><D:privilege><D:write-properties/></D:privilege><D:description xml:lang=\"en\">WP</D:description></D:supported-privilege><D:supported-privilege><D:privilege><D:write-content/></D:privilege><D:description xml:lang=\"en\">WC</D:description></D:supported-privilege></D:supported-privilege></D:supported-privilege-set>"
       }
+    },
+    {
+      "name": "supported-privilege-multi-child-privilege",
+      "operation": {"kind": "privilege_tree"},
+      "response": {
+        "supported_privilege_set_xml": "<D:supported-privilege-set xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\"><D:supported-privilege><D:privilege><D:all/></D:privilege><D:description xml:lang=\"en\">All</D:description><D:supported-privilege><D:privilege><D:read/></D:privilege><D:description xml:lang=\"en\">Read</D:description><D:supported-privilege><D:privilege><C:read-free-busy/></D:privilege><D:description xml:lang=\"en\">Read free-busy</D:description></D:supported-privilege></D:supported-privilege><D:supported-privilege><D:privilege><D:write/></D:privilege><D:description xml:lang=\"en\">Write</D:description><D:supported-privilege><D:privilege><D:write-properties/></D:privilege><D:description xml:lang=\"en\">Write props</D:description></D:supported-privilege><D:supported-privilege><D:privilege><D:write-content/></D:privilege><D:description xml:lang=\"en\">Write content</D:description></D:supported-privilege><D:supported-privilege><D:privilege><D:bind/></D:privilege><D:description xml:lang=\"en\">Bind</D:description></D:supported-privilege><D:supported-privilege><D:privilege><D:unbind/></D:privilege><D:description xml:lang=\"en\">Unbind</D:description></D:supported-privilege></D:supported-privilege></D:supported-privilege><D:supported-privilege><D:privilege><D:read-acl/><D:write-acl/></D:privilege><D:description xml:lang=\"en\">Bad</D:description></D:supported-privilege></D:supported-privilege-set>"
+      }
+    },
+    {
+      "name": "unexpected-child-in-supported-privilege-set",
+      "operation": {"kind": "privilege_tree"},
+      "response": {
+        "supported_privilege_set_xml": "<D:supported-privilege-set xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\"><D:bogus/><D:supported-privilege><D:privilege><D:all/></D:privilege><D:description xml:lang=\"en\">All</D:description><D:supported-privilege><D:privilege><D:read/></D:privilege><D:description xml:lang=\"en\">Read</D:description><D:supported-privilege><D:privilege><C:read-free-busy/></D:privilege><D:description xml:lang=\"en\">Read free-busy</D:description></D:supported-privilege></D:supported-privilege><D:supported-privilege><D:privilege><D:write/></D:privilege><D:description xml:lang=\"en\">Write</D:description><D:supported-privilege><D:privilege><D:write-properties/></D:privilege><D:description xml:lang=\"en\">Write props</D:description></D:supported-privilege><D:supported-privilege><D:privilege><D:write-content/></D:privilege><D:description xml:lang=\"en\">Write content</D:description></D:supported-privilege><D:supported-privilege><D:privilege><D:bind/></D:privilege><D:description xml:lang=\"en\">Bind</D:description></D:supported-privilege><D:supported-privilege><D:privilege><D:unbind/></D:privilege><D:description xml:lang=\"en\">Unbind</D:description></D:supported-privilege></D:supported-privilege></D:supported-privilege></D:supported-privilege-set>"
+      }
+    },
+    {
+      "name": "all-missing-privilege-aggregation",
+      "operation": {"kind": "privilege_tree"},
+      "response": {
+        "supported_privilege_set_xml": "<D:supported-privilege-set xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\"><D:supported-privilege><D:privilege><D:all/></D:privilege><D:description xml:lang=\"en\">All</D:description><D:supported-privilege><D:privilege><D:read/></D:privilege><D:description xml:lang=\"en\">Read</D:description><D:supported-privilege><D:privilege><C:read-free-busy/></D:privilege><D:description xml:lang=\"en\">Read free-busy</D:description></D:supported-privilege></D:supported-privilege><D:supported-privilege><D:privilege><D:write/></D:privilege><D:description xml:lang=\"en\">Write</D:description><D:supported-privilege><D:privilege><D:write-properties/></D:privilege><D:description xml:lang=\"en\">Write props</D:description></D:supported-privilege><D:supported-privilege><D:privilege><D:write-content/></D:privilege><D:description xml:lang=\"en\">Write content</D:description></D:supported-privilege><D:supported-privilege><D:privilege><D:bind/></D:privilege><D:description xml:lang=\"en\">Bind</D:description></D:supported-privilege><D:supported-privilege><D:privilege><D:unbind/></D:privilege><D:description xml:lang=\"en\">Unbind</D:description></D:supported-privilege></D:supported-privilege></D:supported-privilege><D:supported-privilege><D:privilege><D:read-acl/></D:privilege><D:description xml:lang=\"en\">Read ACL</D:description></D:supported-privilege></D:supported-privilege-set>"
+      }
+    },
+    {
+      "name": "unexpected-child-in-cups",
+      "operation": {"kind": "current_user_privileges"},
+      "response": {
+        "supported_privilege_set_xml": "<D:supported-privilege-set xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\"><D:supported-privilege><D:privilege><D:read/></D:privilege><D:description xml:lang=\"en\">Read</D:description><D:supported-privilege><D:privilege><C:read-free-busy/></D:privilege><D:description xml:lang=\"en\">FB</D:description></D:supported-privilege></D:supported-privilege></D:supported-privilege-set>",
+        "current_user_privilege_set_xml": "<D:current-user-privilege-set xmlns:D=\"DAV:\"><D:read/></D:current-user-privilege-set>"
+      }
     }
   ]
 }
