@@ -40,11 +40,6 @@ def _first_non_identity_encoding(request: web.Request) -> str | None:
     return None
 
 
-def has_non_identity_content_encoding(request: web.Request) -> bool:
-    """Return `True` if any `Content-Encoding` header contains a non-identity coding."""
-    return _first_non_identity_encoding(request) is not None
-
-
 def reject_non_identity_content_encoding(request: web.Request) -> None:
     """Reject any non-identity `Content-Encoding` header with `415 Unsupported Media Type`."""
     token = _first_non_identity_encoding(request)
@@ -105,12 +100,16 @@ def resolve_byte_range(
 
 
 async def has_request_body(request: web.Request) -> bool:
-    """Return `True` if `request` declares or yields at least one body byte."""
+    """Return `True` if `request` carries a non-identity `Content-Encoding` or any body byte."""
     return (
-        HttpHeader.TRANSFER_ENCODING not in request.headers
-        and request.content_length is not None
-        and request.content_length > 0
-    ) or bool(await request.content.read(1))
+        _first_non_identity_encoding(request) is not None
+        or (
+            HttpHeader.TRANSFER_ENCODING not in request.headers
+            and request.content_length is not None
+            and request.content_length > 0
+        )
+        or bool(await request.content.read(1))
+    )
 
 
 async def bounded_upload_stream(

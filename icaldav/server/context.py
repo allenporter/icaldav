@@ -23,8 +23,6 @@ class ServerContext:
     calendar_limits: CalendarLimits = field(default_factory=CalendarLimits)
     max_multiget_hrefs: int | None = DEFAULT_MAX_MULTIGET_HREFS
     max_free_busy_instances: int = MAX_FREE_BUSY_INSTANCES
-    owner_href: str | None = None
-    default_user: str | None = None
     base_path: str = ""
 
     def __post_init__(self) -> None:

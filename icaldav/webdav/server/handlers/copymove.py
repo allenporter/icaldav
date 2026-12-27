@@ -318,15 +318,15 @@ async def handle_resource_copymove(
             )
         ):
             return _multistatus_error_response(ctx, desc_errors)
-        overwritten, events = await execute_resource_copymove(
+        overwritten = await execute_resource_copymove(
             ctx,
             src_path,
             dst_path,
             dst_meta=dst_meta,
             overwrite=overwrite,
             is_move=is_move,
+            mutations=mutations,
         )
-        mutations.extend(events)
         status = 204 if (overwritten or dst_meta is not None) else 201
     return web.Response(status=status, headers=_NO_STORE)
 
@@ -552,7 +552,7 @@ async def handle_collection_copymove(
             await append_copy_read_errors(ctx, request, src_coll, desc_errors)
         if desc_errors:
             return _multistatus_error_response(ctx, desc_errors)
-        overwritten, events = await execute_collection_copymove(
+        overwritten = await execute_collection_copymove(
             ctx,
             src_coll,
             dst_coll,
@@ -560,7 +560,7 @@ async def handle_collection_copymove(
             depth=depth,
             overwrite=overwrite,
             is_move=is_move,
+            mutations=mutations,
         )
-        mutations.extend(events)
         status = 204 if (overwritten or dst_meta is not None) else 201
     return web.Response(status=status, headers=_NO_STORE)

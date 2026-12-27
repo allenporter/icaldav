@@ -22,7 +22,6 @@ from icaldav.webdav.server.http import (
     get_request_segments,
 )
 from icaldav.webdav.server.streams import (
-    has_non_identity_content_encoding,
     has_request_body,
     read_xml_request_body,
 )
@@ -332,10 +331,7 @@ async def reject_unexpected_body(
 ) -> None:
     """Enforce `checks` before and after probing for an unexpected body (RFC 4918 §8.1, §8.4)."""
     await check_privileges(request, ctx, checks)
-    has_body = has_non_identity_content_encoding(request) or await has_request_body(
-        request
-    )
-    if has_body:
+    if await has_request_body(request):
         async with ctx.locked_transaction(write=False):
             await check_privileges(request, ctx, checks)
             raise DavHttpError(

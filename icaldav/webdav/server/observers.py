@@ -85,7 +85,6 @@ class _CollectionDeleted:
 type MutationEvent = (
     _ResourcePut | _ResourceDelete | _CollectionCreated | _CollectionDeleted
 )
-type MutationBatch = tuple[MutationEvent, ...]
 
 
 async def _dispatch_event(observer: MutationObserver, event: MutationEvent) -> None:
@@ -148,12 +147,9 @@ class MutationRecorder:
         """Record a committed collection deletion."""
         self._events.append(_CollectionDeleted(path))
 
-    def extend(self, events: Sequence[MutationEvent]) -> None:
-        """Append a pre-snapshotted batch of mutation events."""
-        self._events.extend(events)
 
-
-async def snapshot_resource_copymove_events(
+async def record_resource_copymove_events(
+    mutations: MutationRecorder,
     store: WebDavStore,
     src_path: ResourcePath,
     dst_path: ResourcePath,
@@ -161,36 +157,35 @@ async def snapshot_resource_copymove_events(
     deleted_collection: CollectionPath | None,
     overwritten: bool,
     is_move: bool,
-) -> MutationBatch:
-    """Snapshot resource `COPY`/`MOVE` mutation events while inside the write transaction."""
-    events: list[MutationEvent] = []
+) -> None:
+    """Record resource `COPY`/`MOVE` mutation events while inside the write transaction."""
     if deleted_collection is not None:
-        events.append(_CollectionDeleted(deleted_collection))
+        mutations.collection_deleted(deleted_collection)
     if is_move:
-        events.append(_ResourceDelete(src_path))
+        mutations.resource_delete(src_path)
     dst_meta = await store.get_resource_meta(dst_path)
     if dst_meta is not None:
-        events.append(_ResourcePut(dst_path, dst_meta, created=not overwritten))
-    return tuple(events)
+        mutations.resource_put(dst_path, dst_meta, created=not overwritten)
 
 
-async def _append_subtree_created_events(
+async def _record_subtree_created_events(
+    mutations: MutationRecorder,
     store: WebDavStore,
     root: CollectionPath,
-    events: list[MutationEvent],
 ) -> None:
     queue: deque[CollectionPath] = deque((root,))
     while queue:
         current = queue.popleft()
         for child in await store.list_children(current):
             if isinstance(child, CollectionMeta):
-                events.append(_CollectionCreated(child.path, child))
+                mutations.collection_created(child.path, child)
                 queue.append(child.path)
             else:
-                events.append(_ResourcePut(child.path, child, created=True))
+                mutations.resource_put(child.path, child, created=True)
 
 
-async def snapshot_collection_copymove_events(
+async def record_collection_copymove_events(
+    mutations: MutationRecorder,
     store: WebDavStore,
     src_coll: CollectionPath,
     dst_coll: CollectionPath,
@@ -199,18 +194,16 @@ async def snapshot_collection_copymove_events(
     overwritten: bool,
     include_descendants: bool,
     is_move: bool,
-) -> MutationBatch:
-    """Snapshot collection `COPY`/`MOVE` mutation events while inside the write transaction."""
-    events: list[MutationEvent] = []
+) -> None:
+    """Record collection `COPY`/`MOVE` mutation events while inside the write transaction."""
     if deleted_resource is not None:
-        events.append(_ResourceDelete(deleted_resource))
+        mutations.resource_delete(deleted_resource)
     if overwritten:
-        events.append(_CollectionDeleted(dst_coll))
+        mutations.collection_deleted(dst_coll)
     if is_move:
-        events.append(_CollectionDeleted(src_coll))
+        mutations.collection_deleted(src_coll)
     dst_meta = await store.get_collection_meta(dst_coll)
     if dst_meta is not None:
-        events.append(_CollectionCreated(dst_coll, dst_meta))
+        mutations.collection_created(dst_coll, dst_meta)
         if include_descendants:
-            await _append_subtree_created_events(store, dst_coll, events)
-    return tuple(events)
+            await _record_subtree_created_events(mutations, store, dst_coll)

@@ -39,10 +39,7 @@ from icaldav.webdav.server.locks import (
     enforce_locks_for_paths,
     evaluate_if_header,
 )
-from icaldav.webdav.server.streams import (
-    has_non_identity_content_encoding,
-    has_request_body,
-)
+from icaldav.webdav.server.streams import has_request_body
 from icaldav.webdav.store.types import (
     CollectionPath,
     PropertyTag,
@@ -162,9 +159,7 @@ class CollectionHandler:
         coll = CollectionPath(path=f"/{'/'.join(segments)}")
         parent = parent_collection(coll)
         await self._check_mkcol_state(request, coll, parent)
-        has_body = has_non_identity_content_encoding(request) or await has_request_body(
-            request
-        )
+        has_body = await has_request_body(request)
         async with self.ctx.locked_mutation() as mutations:
             await self._check_mkcol_state(request, coll, parent)
             if has_body:
