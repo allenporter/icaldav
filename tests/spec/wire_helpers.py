@@ -548,3 +548,48 @@ def query_matched_response(rep: WireResponse) -> dict[str, object]:
         "status": rep.status,
         "matched_hrefs": extract_matched_hrefs(rep.body) if rep.status == 207 else [],
     }
+
+
+def grant_bob_acl(*priv_names: str) -> bytes:
+    """Build an ACL XML body granting Alice `DAV:all` and Bob the named privileges."""
+    priv_xml = "".join(f"<D:privilege><D:{p}/></D:privilege>" for p in priv_names)
+    return (
+        '<?xml version="1.0" encoding="utf-8"?>'
+        '<D:acl xmlns:D="DAV:">'
+        "<D:ace><D:principal><D:href>/principals/alice/</D:href></D:principal>"
+        "<D:grant><D:privilege><D:all/></D:privilege></D:grant></D:ace>"
+        "<D:ace><D:principal><D:href>/principals/bob/</D:href></D:principal>"
+        f"<D:grant>{priv_xml}</D:grant></D:ace>"
+        "</D:acl>"
+    ).encode()
+
+
+def build_sync_body(
+    sync_token: str = "",
+    *,
+    sync_level: str | None = "1",
+    limit: int | None = None,
+    props_xml: str = "<D:getetag/>",
+) -> bytes:
+    """Build a `<D:sync-collection>` REPORT request body."""
+    token_xml = (
+        f"<D:sync-token>{sync_token}</D:sync-token>"
+        if sync_token
+        else "<D:sync-token/>"
+    )
+    level_xml = (
+        f"<D:sync-level>{sync_level}</D:sync-level>" if sync_level is not None else ""
+    )
+    limit_xml = (
+        f"<D:limit><D:nresults>{limit}</D:nresults></D:limit>"
+        if limit is not None
+        else ""
+    )
+    return (
+        '<?xml version="1.0" encoding="utf-8"?>'
+        '<D:sync-collection xmlns:D="DAV:" '
+        'xmlns:C="urn:ietf:params:xml:ns:caldav" xmlns:X="urn:example">'
+        f"{token_xml}{level_xml}{limit_xml}"
+        f"<D:prop>{props_xml}</D:prop>"
+        "</D:sync-collection>"
+    ).encode()
