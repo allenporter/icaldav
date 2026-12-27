@@ -14,19 +14,19 @@ from ical.exceptions import CalendarError
 from ical.timeline import generic_timeline
 from ical.todo import Todo
 from ical.types.period import Period
-from ical.types.recur import Range
 
 from icaldav.engine.duration import (
     add_duration_utc,
     check_pre_window_recurrence,
+    is_this_and_future,
+    prepare_dated_timeline_items,
+    with_override_exdates,
 )
 from icaldav.engine.time_range import (
-    MAX_DT_US,
-    MIN_DT,
     ExpansionLimitError,
+    clamp_shifted_window,
     to_micros,
     to_utc,
-    with_override_exdates,
 )
 from icaldav.protocol import ICalComponent
 
@@ -124,17 +124,8 @@ def _alarm_search_window(
     step_us: int,
 ) -> tuple[datetime, datetime] | None:
     """Compute the clamped UTC recurrence search window for a relative VALARM, or None if empty."""
-    max_offset_us = trigger_us + repeat * step_us
-    start_us = to_micros(start_dt - MIN_DT)
-    end_us = to_micros(end_dt - MIN_DT)
-    # Clamp both ends to [0, MAX_DT_US]; ±1s pad captures zero-duration boundary instances.
-    search_start_us = max(0, min(MAX_DT_US, start_us - max_offset_us - 1_000_000))
-    search_end_us = max(0, min(MAX_DT_US, end_us - trigger_us + 1_000_000))
-    if search_start_us >= search_end_us:
-        return None
-    return (
-        MIN_DT + timedelta(microseconds=search_start_us),
-        MIN_DT + timedelta(microseconds=search_end_us),
+    return clamp_shifted_window(
+        start_dt, end_dt, trigger_us + repeat * step_us, trigger_us
     )
 
 
@@ -152,14 +143,6 @@ def _alarm_has_no_end_anchor(item: Event | Todo, alarm: Alarm) -> bool:
 def _is_recurring(item: Event | Todo) -> bool:
     """Return True if `item` defines a recurrence set via RRULE or RDATE."""
     return item.dtstart is not None and (item.rrule is not None or bool(item.rdate))
-
-
-def _is_this_and_future(item: Event | Todo) -> bool:
-    """Return True if `item` carries `RECURRENCE-ID;RANGE=THISANDFUTURE`."""
-    return (
-        item.recurrence_id is not None
-        and item.recurrence_id.range == Range.THIS_AND_FUTURE
-    )
 
 
 def _item_alarms(item: Event | Todo) -> list[Alarm]:
@@ -182,38 +165,18 @@ def _alarm_timeline_items(
     if isinstance(item, Todo) and item.dtstart is None:
         return None
     item_is_recurring = _is_recurring(item)
-    if item.uid and (item_is_recurring or _is_this_and_future(item)):
+    if item.uid and (item_is_recurring or is_this_and_future(item)):
         same_uid = [other for other in parent_items if other.uid == item.uid]
-        # Keep undated VTODOs out of generic_timeline so they match time_range.py
-        # and calendar_expand.py (avoiding Todo.computed_duration's 1-day default).
-        undated_todos = [
-            other
-            for other in same_uid
-            if isinstance(other, Todo) and other.dtstart is None
+        tagged = [
+            _with_alarms(other, [alarm] if other is item else []) for other in same_uid
         ]
-        dated = [
-            other
-            for other in same_uid
-            if not (isinstance(other, Todo) and other.dtstart is None)
-        ]
-        if any(_is_this_and_future(other) for other in dated) and (
+        dated = prepare_dated_timeline_items(tagged)
+        if any(is_this_and_future(other) for other in dated) and (
             item_is_recurring or any(_is_recurring(other) for other in dated)
         ):
             # Tag only `item` with `[alarm]` so generic_timeline handles
             # RANGE=THISANDFUTURE splitting, shifting, and SEQUENCE tie-breaking natively.
-            timeline_items: list[_ItemT] = []
-            for other in dated:
-                scoped = (
-                    with_override_exdates(other, undated_todos)
-                    if undated_todos
-                    and other.recurrence_id is None
-                    and _is_recurring(other)
-                    else other
-                )
-                timeline_items.append(
-                    _with_alarms(scoped, [alarm] if other is item else [])
-                )
-            return timeline_items
+            return dated
     if item_is_recurring:
         return [with_override_exdates(item, parent_items)]
     return None
@@ -371,7 +334,7 @@ def _eval_parent_alarms(
         return False
     target = parent_items[parent_idx]
     target_alarms = list(alarms) if candidate_idx is None else [alarms[candidate_idx]]
-    if target.uid and (_is_recurring(target) or _is_this_and_future(target)):
+    if target.uid and (_is_recurring(target) or is_this_and_future(target)):
         scoped = [
             _with_alarms(other, target_alarms if other is target else [])
             for other in parent_items

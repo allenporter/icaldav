@@ -5,7 +5,6 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta, tzinfo
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from ical.calendar import Calendar
 from ical.calendar_stream import IcsCalendarStream
@@ -19,7 +18,9 @@ from ical.types.recur import RecurrenceId
 
 from icaldav.engine.duration import (
     check_pre_window_recurrence,
+    is_this_and_future,
     pad_time_window,
+    prepare_dated_timeline_items,
 )
 from icaldav.engine.recurrence_overlap import (
     RecurringItem,
@@ -30,12 +31,12 @@ from icaldav.engine.time_range import (
     MAX_EXPANSION_RANGE,
     ExpansionLimitError,
     TimeRange,
+    parse_ical_temporal,
     parse_time_range,
+    resolve_prop_tz,
     resolve_vtimezones,
-    with_override_exdates,
 )
 from icaldav.protocol import (
-    ICAL_RANGE_THISANDFUTURE,
     ICAL_VALUE_DATE,
     ICalComponent,
     ICalParam,
@@ -91,47 +92,6 @@ def _format_date(d: date) -> str:
     return d.strftime("%Y%m%d")
 
 
-def parse_ical_temporal(raw: str) -> date | datetime | None:
-    """Parse an iCalendar DATE or DATE-TIME string, returning None if malformed or empty."""
-    text = raw.strip()
-    if not text:
-        return None
-    try:
-        if "T" in text.upper():
-            return datetime.fromisoformat(text)
-        return date.fromisoformat(text)
-    except ValueError:
-        return None
-
-
-def has_range_this_and_future(raw_comp: ParsedComponent) -> bool:
-    """Return True if `raw_comp` has a `RECURRENCE-ID;RANGE=THISANDFUTURE` parameter."""
-    for prop in raw_comp.properties:
-        if prop.name.upper() != ICalProp.RECURRENCE_ID:
-            continue
-        for param in prop.params or ():
-            if param.name.upper() == ICalParam.RANGE and any(
-                v.upper() == ICAL_RANGE_THISANDFUTURE for v in param.values
-            ):
-                return True
-    return False
-
-
-def _prop_tz(
-    prop: ParsedProperty, vtimezones: dict[str, tzinfo], default_tz: tzinfo
-) -> tzinfo:
-    for param in prop.params or ():
-        if param.name.upper() == ICalParam.TZID and param.values:
-            tzid = str(param.values[0])
-            # Match ical's intentional native-TZID precedence over embedded VTIMEZONE
-            # so filter and expand agree.
-            try:
-                return ZoneInfo(tzid)
-            except (ZoneInfoNotFoundError, ValueError):
-                return vtimezones.get(tzid, default_tz)
-    return default_tz
-
-
 def _filter_params(
     params: Sequence[ParsedPropertyParameter] | None, drop: frozenset[str]
 ) -> list[ParsedPropertyParameter] | None:
@@ -170,7 +130,7 @@ def _normalize_temporal_prop(
         has_tzid = any(p.name.upper() == ICalParam.TZID for p in (prop.params or ()))
         if pname not in _UTC_CONVERT_PROPS and not has_tzid:
             return prop
-        tz = _prop_tz(prop, vtimezones, default_tz)
+        tz = resolve_prop_tz(prop, vtimezones, default_tz)
         parsed = parse_ical_temporal(prop.value)
         if parsed is None:
             return ParsedProperty(
@@ -321,7 +281,7 @@ def _index_group_sources(
         except ValueError:
             continue
         override_by_rid[rid_key] = raw_comp
-        if has_range_this_and_future(raw_comp):
+        if is_this_and_future(item):
             future_overrides.append((rid_key[2], raw_comp))
     future_overrides.sort(key=lambda entry: entry[0])
     return master_raw, override_by_rid, future_overrides
@@ -379,23 +339,7 @@ def _prepare_dated_items(
 ) -> list[RecurringItem]:
     # Only exclude undated VTODO overrides via EXDATE; dated overrides (including
     # RANGE=THISANDFUTURE) remain in `dated` so ical handles series splitting natively.
-    undated_todos = [
-        item for _, item in group if isinstance(item, Todo) and item.dtstart is None
-    ]
-    dated: list[RecurringItem] = []
-    for _, item in group:
-        if isinstance(item, Todo) and item.dtstart is None:
-            continue
-        if (
-            undated_todos
-            and isinstance(item, Todo)
-            and item.recurrence_id is None
-            and (item.rrule is not None or item.rdate)
-        ):
-            dated.append(with_override_exdates(item, undated_todos))
-        else:
-            dated.append(item)
-    return dated
+    return prepare_dated_timeline_items([item for _, item in group])
 
 
 def _expand_group(

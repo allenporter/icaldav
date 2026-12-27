@@ -11,10 +11,18 @@ from ical.journal import Journal
 from ical.timeline import generic_timeline
 from ical.todo import Todo
 from ical.types.duration import add_duration as ical_add_duration
-from ical.types.recur import Frequency, Recur, RecurrenceId
+from ical.types.recur import Frequency, Range, Recur, RecurrenceId
 
 MIN_DT = datetime(1, 1, 1, tzinfo=UTC)
 MAX_DT = datetime(9999, 12, 31, 23, 59, 59, tzinfo=UTC)
+
+
+def to_micros(delta: timedelta) -> int:
+    """Convert a timedelta to exact integer microseconds."""
+    return (delta.days * 86_400 + delta.seconds) * 1_000_000 + delta.microseconds
+
+
+MAX_DT_US = to_micros(MAX_DT - MIN_DT)
 
 MAX_PRE_WINDOW_RECURRENCE_STEPS = 50_000
 """Maximum estimated pre-window recurrence steps before invoking ical timelines."""
@@ -102,12 +110,13 @@ def _normalize_exdate_for_master(
 
 
 _ItemT = TypeVar("_ItemT", Event, Todo, Journal)
+_BoundItemT = TypeVar("_BoundItemT", bound=Event | Todo | Journal)
 
 
 def with_override_exdates(
-    master: _ItemT,
-    items: Sequence[_ItemT],
-) -> _ItemT:
+    master: _BoundItemT,
+    items: Sequence[Event | Todo | Journal],
+) -> _BoundItemT:
     """Return `master` with sibling RECURRENCE-ID anchor slots excluded via EXDATE matching `ical`."""
     if master.recurrence_id is not None or not master.uid:
         return master
@@ -225,6 +234,36 @@ def bounded_overlapping(
         yield inst
 
 
+def is_this_and_future(item: Event | Todo | Journal) -> bool:
+    """Return True if `item` carries `RECURRENCE-ID;RANGE=THISANDFUTURE`."""
+    return (
+        item.recurrence_id is not None
+        and item.recurrence_id.range == Range.THIS_AND_FUTURE
+    )
+
+
+def prepare_dated_timeline_items(
+    items: Sequence[_BoundItemT],
+) -> list[_BoundItemT]:
+    """Filter undated VTODOs out of `items` and inject their RECURRENCE-IDs as EXDATEs on recurring masters."""
+    undated_todos: list[Todo] = [
+        item for item in items if isinstance(item, Todo) and item.dtstart is None
+    ]
+    dated: list[_BoundItemT] = []
+    for item in items:
+        if isinstance(item, Todo) and item.dtstart is None:
+            continue
+        if (
+            undated_todos
+            and item.recurrence_id is None
+            and (item.rrule is not None or item.rdate)
+        ):
+            dated.append(with_override_exdates(item, undated_todos))
+        else:
+            dated.append(item)
+    return dated
+
+
 def todo_duration_overlaps(
     dtstart: date | datetime,
     dtstart_utc: datetime,
@@ -237,5 +276,8 @@ def todo_duration_overlaps(
     try:
         end_utc = add_duration_utc(dtstart, duration, default_tz)
     except OverflowError:
-        return end_dt > dtstart_utc if duration > timedelta(0) else False
+        dur_us = to_micros(duration)
+        return to_micros(start_dt - dtstart_utc) <= dur_us and (
+            end_dt > dtstart_utc or to_micros(end_dt - dtstart_utc) >= dur_us
+        )
     return start_dt <= end_utc and (end_dt > dtstart_utc or end_dt >= end_utc)

@@ -19,10 +19,12 @@ from ical.types.recur import RecurrenceId
 from icaldav.engine.calendar_expand import (
     COMP_LIST_ATTRS,
     ExpansionBudget,
-    has_range_this_and_future,
 )
 from icaldav.engine.duration import (
+    MAX_DT_US,
+    MIN_DT,
     check_pre_window_recurrence,
+    is_this_and_future,
     pad_time_window,
 )
 from icaldav.engine.recurrence_overlap import (
@@ -31,11 +33,10 @@ from icaldav.engine.recurrence_overlap import (
     to_utc_clamped,
 )
 from icaldav.engine.time_range import (
-    MAX_DT_US,
     MAX_EXPANSION_RANGE,
-    MIN_DT,
     ExpansionLimitError,
     TimeRange,
+    clamp_shifted_window,
     parse_time_range,
     to_micros,
 )
@@ -209,26 +210,11 @@ def _clamp_shifted_window(
     extra_fwd: timedelta,
 ) -> tuple[datetime, datetime] | None:
     shift_us = to_micros(shift)
-    s_us = max(
-        0,
-        min(
-            MAX_DT_US,
-            to_micros(start_dt - MIN_DT) - shift_us - to_micros(extra_back),
-        ),
-    )
-    e_us = max(
-        0,
-        min(
-            MAX_DT_US,
-            to_micros(end_dt - MIN_DT) - shift_us + to_micros(extra_fwd),
-        ),
-    )
-    if e_us <= s_us:
-        return None
-    return pad_time_window(
-        MIN_DT + timedelta(microseconds=s_us),
-        MIN_DT + timedelta(microseconds=e_us),
-        timedelta(seconds=1),
+    return clamp_shifted_window(
+        start_dt,
+        end_dt,
+        shift_us + to_micros(extra_back),
+        shift_us - to_micros(extra_fwd),
     )
 
 
@@ -390,7 +376,7 @@ def _override_impacts_range(
         default_tz,
     ):
         return True
-    if has_range_this_and_future(raw_comp):
+    if is_this_and_future(override):
         return _this_and_future_impacts(
             master,
             override,

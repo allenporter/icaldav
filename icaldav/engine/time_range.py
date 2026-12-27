@@ -5,7 +5,8 @@ from __future__ import annotations
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta, tzinfo
+from datetime import UTC, date, datetime, timedelta, tzinfo
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from ical.calendar import Calendar
 from ical.event import Event
@@ -13,15 +14,19 @@ from ical.exceptions import CalendarError
 from ical.freebusy import FreeBusy
 from ical.journal import Journal
 from ical.parsing.component import ParsedComponent
+from ical.parsing.property import ParsedProperty
 from ical.timezone import IcsTimezoneInfo, Timezone
 from ical.todo import Todo
 from ical.types.period import Period
 
 from icaldav.engine.duration import (
     MAX_DT,
+    MAX_DT_US,
     MIN_DT,
     bounded_overlapping,
     pad_time_window,
+    prepare_dated_timeline_items,
+    to_micros,
     to_utc,
     todo_duration_overlaps,
     with_override_exdates,
@@ -29,7 +34,7 @@ from icaldav.engine.duration import (
 from icaldav.engine.duration import (
     ExpansionLimitError as ExpansionLimitError,
 )
-from icaldav.protocol import ICalComponent
+from icaldav.protocol import ICalComponent, ICalParam
 
 MAX_EXPANSION_RANGE = timedelta(days=366 * 5)
 """Maximum explicit `[start, end)` span allowed for recurrence expansion."""
@@ -75,12 +80,68 @@ class TimeRange:
     """
 
 
-def to_micros(delta: timedelta) -> int:
-    """Convert a timedelta to exact integer microseconds."""
-    return (delta.days * 86_400 + delta.seconds) * 1_000_000 + delta.microseconds
+def date_day_bounds_utc(d: date, default_tz: tzinfo) -> tuple[datetime, datetime]:
+    """Return clamped UTC `(start, end)` bounds for a local calendar day."""
+    local_start = datetime(d.year, d.month, d.day, tzinfo=default_tz)
+    try:
+        start_utc = local_start.astimezone(UTC)
+    except OverflowError:
+        start_utc = MIN_DT
+    try:
+        end_utc = (local_start + timedelta(days=1)).astimezone(UTC)
+    except OverflowError:
+        end_utc = MAX_DT
+    return start_utc, end_utc
 
 
-MAX_DT_US = to_micros(MAX_DT - MIN_DT)
+def parse_ical_temporal(raw: str) -> date | datetime | None:
+    """Parse an iCalendar DATE or DATE-TIME string, returning None if malformed or empty."""
+    text = raw.strip()
+    if not text:
+        return None
+    try:
+        if "T" in text.upper():
+            return datetime.fromisoformat(text)
+        return date.fromisoformat(text)
+    except ValueError:
+        return None
+
+
+def resolve_prop_tz(
+    prop: ParsedProperty, vtimezones: dict[str, tzinfo], default_tz: tzinfo
+) -> tzinfo:
+    """Resolve a property's timezone from TZID (ZoneInfo, then embedded VTIMEZONE) or `default_tz`."""
+    for param in prop.params or ():
+        if param.name.upper() == ICalParam.TZID and param.values:
+            tzid = str(param.values[0])
+            # Match ical's intentional native-TZID precedence over embedded VTIMEZONE
+            # so filter and expand agree.
+            try:
+                return ZoneInfo(tzid)
+            except (ZoneInfoNotFoundError, ValueError):
+                return vtimezones.get(tzid, default_tz)
+    return default_tz
+
+
+def clamp_shifted_window(
+    start_dt: datetime,
+    end_dt: datetime,
+    start_offset_us: int,
+    end_offset_us: int,
+    *,
+    pad_us: int = 1_000_000,
+) -> tuple[datetime, datetime] | None:
+    """Shift `[start_dt, end_dt)` by `(start_offset_us, end_offset_us)` clamped to `[MIN_DT, MAX_DT]`."""
+    s_us = max(
+        0, min(MAX_DT_US, to_micros(start_dt - MIN_DT) - start_offset_us - pad_us)
+    )
+    e_us = max(0, min(MAX_DT_US, to_micros(end_dt - MIN_DT) - end_offset_us + pad_us))
+    if s_us >= e_us:
+        return None
+    return (
+        MIN_DT + timedelta(microseconds=s_us),
+        MIN_DT + timedelta(microseconds=e_us),
+    )
 
 
 def parse_strict_utc_timestamp(value: str, attr_name: str = "value") -> datetime:
@@ -171,13 +232,7 @@ def journal_overlaps(
     if isinstance(dtstart, datetime):
         dt_utc = to_utc(dtstart, default_tz)
         return start_dt <= dt_utc < end_dt
-    d_start = datetime(
-        dtstart.year, dtstart.month, dtstart.day, tzinfo=default_tz
-    ).astimezone(UTC)
-    d_end = (
-        datetime(dtstart.year, dtstart.month, dtstart.day, tzinfo=default_tz)
-        + timedelta(days=1)
-    ).astimezone(UTC)
+    d_start, d_end = date_day_bounds_utc(dtstart, default_tz)
     return start_dt < d_end and end_dt > d_start
 
 
@@ -279,12 +334,7 @@ def _todo_group_overlaps(
     """Evaluate overlap for a recurring VTODO UID group (excluding undated overrides from timeline)."""
     # Only inject EXDATEs for undated overrides kept out of generic_timeline; dated
     # overrides (including RANGE=THISANDFUTURE) stay in `dated` for ical to handle natively.
-    undated = [t for t in group if t.dtstart is None]
-    dated = [
-        with_override_exdates(t, undated) if undated and _todo_is_recurring(t) else t
-        for t in group
-        if t.dtstart is not None
-    ]
+    dated = prepare_dated_timeline_items(group)
     return bool(dated) and _expand_recurring_todo_overlaps(
         dated, start_dt, end_dt, default_tz
     )

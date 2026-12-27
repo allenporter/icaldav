@@ -24,7 +24,6 @@ import string
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta, tzinfo
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from ical.calendar import Calendar
 from ical.calendar_stream import IcsCalendarStream
@@ -54,14 +53,17 @@ from icaldav.engine.time_range import (
     ExpansionLimitError,
     InvalidFilterError,
     TimeRange,
+    date_day_bounds_utc,
     matches_comp_time_range,
     matches_single_comp_time_range,
+    parse_ical_temporal,
     parse_strict_utc_timestamp,
     parse_time_range,
+    resolve_prop_tz,
     resolve_vtimezones,
     to_utc,
 )
-from icaldav.protocol import ICalComponent, ICalParam, ICalProp
+from icaldav.protocol import ICalComponent, ICalProp
 
 __all__ = [
     "Collation",
@@ -182,45 +184,24 @@ class _EvalContext:
         return self._vtimezones
 
 
-def _prop_effective_tz(prop: ParsedProperty, ctx: _EvalContext) -> tzinfo:
-    """Resolve a property's timezone from TZID (ZoneInfo, then embedded VTIMEZONE) or `default_tz`."""
-    for param in prop.params or []:
-        if param.name.upper() == ICalParam.TZID and param.values:
-            tzid = str(param.values[0])
-            # Match ical's intentional native-TZID precedence over embedded VTIMEZONE
-            # so prop-filter and comp-filter agree.
-            try:
-                return ZoneInfo(tzid)
-            except (ZoneInfoNotFoundError, ValueError):
-                return ctx.vtimezones().get(tzid, ctx.default_tz)
-    return ctx.default_tz
-
-
 def _prop_time_range_matches(
     prop: ParsedProperty, tr: TimeRange, ctx: _EvalContext
 ) -> bool:
     """Evaluate a CALDAV:time-range against a date/date-time property."""
-    raw = prop.value.strip()
-    if not raw:
+    parsed = parse_ical_temporal(prop.value)
+    if parsed is None:
         return False
-    tz = _prop_effective_tz(prop, ctx)
+    tz = resolve_prop_tz(prop, ctx.vtimezones(), ctx.default_tz)
     start_dt, end_dt = ctx.prop_ranges[tr]
-    try:
-        if "T" in raw.upper():
-            dt = datetime.fromisoformat(raw)
-            prop_utc = (
-                dt.replace(tzinfo=tz).astimezone(UTC)
-                if dt.tzinfo is None
-                else dt.astimezone(UTC)
-            )
-            return start_dt <= prop_utc < end_dt
-        d = date.fromisoformat(raw)
-        local_start = datetime(d.year, d.month, d.day, tzinfo=tz)
-        d_start = local_start.astimezone(UTC)
-        d_end = (local_start + timedelta(days=1)).astimezone(UTC)
-        return start_dt < d_end and end_dt > d_start
-    except ValueError:
-        return False
+    if isinstance(parsed, datetime):
+        prop_utc = (
+            parsed.replace(tzinfo=tz).astimezone(UTC)
+            if parsed.tzinfo is None
+            else parsed.astimezone(UTC)
+        )
+        return start_dt <= prop_utc < end_dt
+    d_start, d_end = date_day_bounds_utc(parsed, tz)
+    return start_dt < d_end and end_dt > d_start
 
 
 def _calendar_component_at(
