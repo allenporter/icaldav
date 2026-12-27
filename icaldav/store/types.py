@@ -7,7 +7,6 @@ RFC References:
 
 from __future__ import annotations
 
-from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
@@ -16,13 +15,17 @@ from typing import Protocol
 from icaldav.protocol import DEFAULT_CALENDAR_CONTENT_TYPE
 from icaldav.store.principal_types import PrincipalInfo as PrincipalInfo
 from icaldav.store.principal_types import PrincipalStore as PrincipalStore
-from icaldav.webdav.protocol import Depth
+from icaldav.webdav.store.protocols import (
+    AclStore,
+    CollectionCopyMoveStore,
+    LockStore,
+    PropertyStore,
+    ResourceCopyMoveStore,
+    TransactionalStore,
+)
 from icaldav.webdav.store.types import (
     CollectionMeta,
     CollectionPath,
-    LockRecord,
-    NewLock,
-    PropertyTag,
     ResourcePath,
 )
 
@@ -81,7 +84,15 @@ class CalendarResource:
         return self.path.canonical
 
 
-class CalendarStore(Protocol):
+class CalendarStore(
+    ResourceCopyMoveStore,
+    CollectionCopyMoveStore,
+    PropertyStore,
+    AclStore,
+    LockStore,
+    TransactionalStore,
+    Protocol,
+):
     """Abstract protocol for server-side calendar collection and resource storage.
 
     Store Granularity & Architecture:
@@ -263,173 +274,6 @@ class CalendarStore(Protocol):
         Returns:
             SyncChanges containing changed resources, deleted hrefs, and the updated sync token.
         """
-        ...
-
-    async def copy_resource(
-        self,
-        source: ResourcePath,
-        destination: ResourcePath,
-        overwrite: bool = True,
-    ) -> bool:
-        """Copy a calendar resource from source to destination path.
-
-        RFC Reference:
-            - RFC 4918 Section 9.8: COPY Method.
-
-        Args:
-            source: ResourcePath of the resource to copy.
-            destination: ResourcePath of the target location.
-            overwrite: If True, overwrite existing destination resource.
-
-        Returns:
-            True if an existing destination resource was overwritten, False if created new.
-        """
-        ...
-
-    async def move_resource(
-        self,
-        source: ResourcePath,
-        destination: ResourcePath,
-        overwrite: bool = True,
-    ) -> bool:
-        """Move a calendar resource from source to destination path.
-
-        RFC Reference:
-            - RFC 4918 Section 9.9: MOVE Method.
-
-        Args:
-            source: ResourcePath of the resource to move.
-            destination: ResourcePath of the target location.
-            overwrite: If True, overwrite existing destination resource.
-
-        Returns:
-            True if an existing destination resource was overwritten, False if created new.
-        """
-        ...
-
-    async def copy_collection(
-        self,
-        source: CollectionPath,
-        destination: CollectionPath,
-        *,
-        depth: str = Depth.INFINITY,
-        overwrite: bool = True,
-    ) -> bool:
-        """Copy a collection (and members when `depth == 'infinity'`).
-
-        Supports leaf collections at any depth with fresh default ACLs and no
-        duplicated locks (RFC 4918 §9.8.3, §7.6; RFC 3744 §7.4).
-
-        Returns:
-            True if an existing destination collection was overwritten, False if created new.
-        """
-        ...
-
-    async def move_collection(
-        self,
-        source: CollectionPath,
-        destination: CollectionPath,
-        *,
-        overwrite: bool = True,
-    ) -> bool:
-        """Move or rename a leaf collection and all of its members.
-
-        Transfers dead properties and ACLs, never moves locks, and replaces an
-        existing destination when `overwrite` is True (RFC 4918 §9.9.2–§9.9.3, §7.6; RFC 3744 §7.3).
-
-        Returns:
-            True if an existing destination collection was overwritten, False if created new.
-        """
-        ...
-
-    async def get_properties(
-        self, path: CollectionPath | ResourcePath
-    ) -> dict[PropertyTag, str]:
-        """Retrieve custom dead properties for a collection or resource path.
-
-        RFC Reference:
-            - RFC 4918 Section 9.2: PROPPATCH Method.
-
-        Args:
-            path: Target CollectionPath or ResourcePath.
-
-        Returns:
-            Mapping of PropertyTag to string property value.
-        """
-        ...
-
-    async def set_properties(
-        self,
-        path: CollectionPath | ResourcePath,
-        set_props: dict[PropertyTag, str],
-        remove_props: list[PropertyTag] | None = None,
-    ) -> None:
-        """Set or remove custom dead properties on a collection or resource path.
-
-        RFC Reference:
-            - RFC 4918 Section 9.2: PROPPATCH Method.
-
-        Args:
-            path: Target CollectionPath or ResourcePath.
-            set_props: Mapping of PropertyTag to new string property value.
-            remove_props: Optional list of PropertyTag items to delete.
-        """
-        ...
-
-    async def get_acl(self, path: CollectionPath | ResourcePath | str) -> str | None:
-        """Retrieve serialized ACL JSON for `path`, or None if using the default ACL (RFC 3744 §8.1)."""
-        ...
-
-    async def set_acl(
-        self, path: CollectionPath | ResourcePath | str, acl_json: str
-    ) -> None:
-        """Persist serialized ACL JSON for `path` (RFC 3744 §8.1)."""
-        ...
-
-    def transaction(self, *, write: bool = False) -> AbstractAsyncContextManager[None]:
-        """Run one or more store operations inside an atomic transaction."""
-        ...
-
-    async def create_lock(self, lock: NewLock) -> LockRecord:
-        """Persist a new lock after expiring stale rows and checking scope conflicts.
-
-        Raises:
-            LockConflictError: If an existing active lock conflicts with `lock`.
-        """
-        ...
-
-    async def get_lock(self, token: str) -> LockRecord | None:
-        """Return the active (unexpired) lock matching `token`, or None."""
-        ...
-
-    async def get_locks_in_scope(
-        self, path: CollectionPath | ResourcePath | str
-    ) -> list[LockRecord]:
-        """Return all active direct and ancestor Depth:infinity locks covering `path`."""
-        ...
-
-    async def get_locks_in_subtree(
-        self, path: CollectionPath | ResourcePath | str
-    ) -> list[LockRecord]:
-        """Return all active locks rooted at or strictly beneath `path`."""
-        ...
-
-    async def refresh_lock(
-        self,
-        token: str,
-        target: CollectionPath | ResourcePath | str,
-        timeout_seconds: int | None,
-    ) -> LockRecord | None:
-        """Restart the timeout for `token` if active and covering `target`, else return None.
-
-        Passing `timeout_seconds=None` preserves the lock's existing timeout duration.
-        """
-        ...
-
-    async def delete_lock(
-        self, token: str, target: CollectionPath | ResourcePath | str
-    ) -> bool:
-        """Delete `token` if active and covering `target`, returning True if removed."""
         ...
 
     async def close(self) -> None:

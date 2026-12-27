@@ -400,3 +400,18 @@ class SyncDelta:
     changed_paths: list[ResourcePath]
     deleted_paths: list[ResourcePath]
     has_more: bool = False
+
+
+def resolve_sync_sequence(
+    coll_str: str,
+    token_str: str,
+    curr_counter: int,
+    min_sync_token: int = 0,
+) -> int:
+    """Validate a client RFC 6578 sync token and return its integer sequence."""
+    seq = SyncToken.parse_for_collection(token_str.strip(), coll_str)
+    if seq is None or seq < min_sync_token or seq > curr_counter:
+        raise InvalidSyncTokenError(
+            f"Invalid sync token {token_str!r} for collection {coll_str!r}"
+        )
+    return seq
