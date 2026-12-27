@@ -311,7 +311,7 @@ class DavError(StrEnum):
     """Result set exceeded server or client limit. RFC 3253 §3.8, RFC 6578 §3.7."""
 
     RESOURCE_MUST_BE_NULL = "resource-must-be-null"
-    """MKCOL/MKCALENDAR target URI already maps to a resource. RFC 4791 §5.3.1.1, RFC 5689 §3.1."""
+    """MKCOL/MKCALENDAR target URI already maps to a resource. RFC 4791 §5.3.1, RFC 5689 §3.1."""
 
 
 class DavAttr(StrEnum):

@@ -254,13 +254,13 @@ async def test_concurrent_opposite_cross_collection_moves_do_not_deadlock(
 async def test_concurrent_mkcalendar_is_linearizable(
     bridge: CalDavWireBridge,
 ) -> None:
-    """Concurrent MKCALENDAR on the same collection MUST admit exactly one 201 and N-1 405s."""
+    """Concurrent MKCALENDAR on the same collection MUST admit exactly one 201 and N-1 403s."""
     responses = await asyncio.gather(
         *(bridge.request("MKCALENDAR", "/mk-race/") for _ in range(4))
     )
     statuses = [r.status for r in responses]
     assert statuses.count(201) == 1, f"Expected exactly one 201, got {statuses!r}"
-    assert statuses.count(405) == 3, f"Expected three 405s, got {statuses!r}"
+    assert statuses.count(403) == 3, f"Expected three 403s, got {statuses!r}"
 
 
 @pytest.mark.spec_invariant("I-COPYMOVE-001")

@@ -316,16 +316,13 @@ async def test_router_blocks_principals_fallthrough_with_405(
 async def test_router_mkcalendar_on_principals_returns_dav_errors(
     store: MemoryStore, client: ServerTestClient
 ) -> None:
-    """MKCALENDAR returns 405 resource-must-be-null on mapped principals and 403 location-ok otherwise."""
+    """MKCALENDAR returns 403 resource-must-be-null on mapped principals and 403 location-ok otherwise."""
     for mapped in ("/principals", "/principals/user/"):
         resp = await client.request("MKCALENDAR", mapped)
-        assert resp.status == 405
+        assert resp.status == 403
         assert resp.headers.get("Cache-Control") == "no-cache"
         assert resp.content_type == "application/xml"
-        allow = {
-            m.strip() for m in resp.headers.get("Allow", "").split(",") if m.strip()
-        }
-        assert allow and "MKCALENDAR" not in allow
+        assert "Allow" not in resp.headers
         root = ET.fromstring(await resp.read())
         assert root.tag == qname(DAV, "error")
         assert root.find(qname(DAV, "resource-must-be-null")) is not None

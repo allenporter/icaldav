@@ -25,7 +25,6 @@ class _Mkcalendar001Op(TypedDict, total=False):
 class _Mkcalendar001Resp(TypedDict, total=False):
     cache_control: str | None
     error_tag: str | None
-    has_allow: bool
     prop_status: int | None
     status: int
 

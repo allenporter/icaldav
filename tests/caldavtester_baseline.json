@@ -70,8 +70,8 @@
       "ignored": 0
     },
     "CalDAV/mkcalendar.xml": {
-      "ok": 12,
-      "failed": 7,
+      "ok": 15,
+      "failed": 4,
       "error": 0,
       "ignored": 2
     },

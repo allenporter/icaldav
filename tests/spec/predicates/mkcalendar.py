@@ -32,19 +32,18 @@ def _check_create_ok(resp: dict[str, Any], after: dict[str, Any]) -> list[str]:
     return violations
 
 
-def _check_mapped_target(resp: dict[str, Any], after: dict[str, Any]) -> list[str]:
+def _check_mapped_target(
+    resp: dict[str, Any], after: dict[str, Any], policy: PolicyConfig
+) -> list[str]:
     violations: list[str] = []
-    if resp.get("status") != 405:
+    if resp.get("status") not in policy.caldav_precondition_statuses:
         violations.append(
-            f"RFC 4791 §5.3.1: MKCALENDAR on mapped target must return 405, got {resp.get('status')!r}"
+            f"RFC 4791 §1.3/§5.3.1: MKCALENDAR on mapped target must return status in "
+            f"{sorted(policy.caldav_precondition_statuses)}, got {resp.get('status')!r}"
         )
     if resp.get("error_tag") != _DAV_RESOURCE_MUST_BE_NULL:
         violations.append(
             f"RFC 4791 §5.3.1: mapped MKCALENDAR must emit {_DAV_RESOURCE_MUST_BE_NULL!r}, got {resp.get('error_tag')!r}"
-        )
-    if not resp.get("has_allow"):
-        violations.append(
-            "RFC 4791 §5.3.1: 405 MKCALENDAR response must include Allow header"
         )
     if after.get("unchanged") is not True:
         violations.append(
@@ -99,7 +98,7 @@ def _check_invalid_props_rollback(
 
 
 def _check_mkcalendar_lifecycle_and_preconditions(
-    ex: InvariantExample, _policy: PolicyConfig
+    ex: InvariantExample, policy: PolicyConfig
 ) -> list[str]:
     """I-MKCALENDAR-001: RFC 4791 §5.3.1 creation, no-cache, preconditions, and atomic rollback."""
     op = ex.operation or {}
@@ -114,7 +113,7 @@ def _check_mkcalendar_lifecycle_and_preconditions(
     if kind == "create_ok":
         violations.extend(_check_create_ok(resp, after))
     elif kind == "mapped_target":
-        violations.extend(_check_mapped_target(resp, after))
+        violations.extend(_check_mapped_target(resp, after, policy))
     elif kind == "disallowed_location":
         violations.extend(_check_rejected_create(op, resp, after))
     elif kind == "invalid_props_rollback":

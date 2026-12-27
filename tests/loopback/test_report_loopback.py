@@ -152,12 +152,12 @@ async def test_mkcalendar(loopback: LoopbackEnv) -> None:
 
 
 async def test_mkcalendar_duplicate(loopback: LoopbackEnv) -> None:
-    """MKCALENDAR on existing collection returns 405."""
+    """MKCALENDAR on existing collection returns 403."""
     resp = await loopback.http_client.request("MKCALENDAR", "/work")
     assert resp.status == 201
 
     resp = await loopback.http_client.request("MKCALENDAR", "/work")
-    assert resp.status == 405
+    assert resp.status == 403
 
 
 async def test_well_known_caldav_redirect(loopback: LoopbackEnv) -> None:

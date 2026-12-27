@@ -53,8 +53,8 @@ The machine-readable baseline lives in [`tests/caldavtester_baseline.json`](../t
 | `CalDAV/proppatch.xml` | 7 | 1 | 0 | 0 | Server emits valid XML 1.0 `<d:details xml:lang="en">My Name</d:details>`; upstream checks literal single-quoted `"details xml:lang='en'"`. |
 | `CalDAV/copymove.xml` | 15 | 1 | 0 | 1 | `MOVE` test 5 expects Apple's `403` on `Overwrite: T` same-UID replace (RFC 4918 §9.9.4 mandates `204`). |
 | `CalDAV/ctag.xml` | 18 | 5 | 0 | 0 | Cross-user/scheduling CTag checks. |
-| `CalDAV/mkcalendar.xml` | 12 | 7 | 0 | 2 | Duplicate-collection `405` checks, `read-free-busy`, component-set error cases. |
-| `CalDAV/propfind.xml` | 18 | 8 | 0 | 1 | `getcontentlength` on collections, missing `/calendars/__uids__/`, and omitted `Depth` policy. |
+| `CalDAV/mkcalendar.xml` | 15 | 4 | 0 | 2 | Duplicate-collection `403 <DAV:resource-must-be-null/>` checks now pass; remaining 4 failures cover `read-free-busy` and component-set error cases. |
+| `CalDAV/propfind.xml` | 18 | 8 | 0 | 1 | Apple `getcontentlength` expectation on collections, missing `/calendars/__uids__/`, and omitted `Depth` policy. |
 | `CalDAV/errors.xml` | 35 | 11 | 0 | 29 | Validation error bodies, `calendar-data`, and `valid-filter` cases. |
 | `CalDAV/put.xml` | 19 | 18 | 0 | 7 | Audited: 0 RFC 4918 §9.7 bugs (13 RFC 5545 `DTSTART`/`DTEND`/`DUE` mismatch 403s, 1 `text/calendar; charset=utf-8` OWS difference, 4 relaxed parsing / `X-` `VALUE` / RFC 6868 caret encoding). |
 | `CalDAV/conditional.xml` | 1 | 2 | 0 | 0 | Expects `Last-Modified` / `304` on `PROPFIND` (Apple extension; not required by RFC 4918 §8.8/§15.7 or RFC 9110 §13.1.3). |
@@ -65,19 +65,18 @@ The machine-readable baseline lives in [`tests/caldavtester_baseline.json`](../t
 | `CalDAV/aclreports.xml` | 3 | 5 | 0 | 5 | `testadmin` gets `403` on `REPORT` tests 3–6; `supported-report-set` test 2 now returns `207` for `user01` and omits `calendar-query`/`calendar-multiget` (`OrdinaryCollectionReportMode.REJECT_UNSUPPORTED`). |
 | `CalDAV/get.xml` | 1 | 0 | 0 | 3 | Clean pass. |
 | `CalDAV/vtodos.xml` | 0 | 1 | 0 | 0 | `VTODO` fixture rejected with `403`. |
-| `CalDAV/well-known.xml` | 0 | 10 | 0 | 0 | Trailing slash `/.well-known/caldav/` returns `405`. |
+| `CalDAV/well-known.xml` | 0 | 10 | 0 | 0 | `/.well-known/caldav/` already returns `301` to `/`; failures come from `/.well-known/` (`405`/`401`) and relative `Location: /` vs `$hostssl:/`. |
 | `CalDAV/acl.xml` | 24 | 13 | 0 | 11 | Runs end-to-end (0 aborted); remaining 13 failures reflect admin-bypass, scheduling, collection props, Apple-only 405/write-content/inheritance, and top-level `DAV:read-acl` enforcement. |
 | `CalDAV/reports.xml` | 17 | 51 | 0 | 47 | Report evaluation edge cases (`calendar-query`/`free-busy-query`). |
-| **TOTAL** | **200** | **182** | **0** | **144** | **All 21 suites run end-to-end with 0 aborted suites.** |
+| **TOTAL** | **203** | **179** | **0** | **144** | **All 21 suites run end-to-end with 0 aborted suites.** |
 
 ## Failure Breakdown
 
 ### 1. Real Protocol Bugs & Spec Gaps in `CalDavRouter`
 
-- **Trailing slash on well-known route (`well-known.xml`)**: `GET` and `PROPFIND` on `/.well-known/caldav/` return `405` instead of `301`, because `CalDavRouter` only registers `/.well-known/caldav` without a trailing slash.
+- **`/.well-known/` discovery (`well-known.xml`)**: `GET`, `HEAD`, `OPTIONS`, and `PROPFIND` on both `/.well-known/caldav` and `/.well-known/caldav/` already return `301` with `Location: /` (not `405`). The 10 failures come from `/.well-known/` returning `405`/`401` and upstream asserting an absolute `$hostssl:/` `Location` header instead of a relative `Location: /` (RFC 9110 §10.2.2).
 - **`PROPFIND` `Last-Modified` / `304` (`conditional.xml`)**: `CalDAV/conditional.xml` sends `PROPFIND` expecting a `Last-Modified` header and then `PROPFIND` with `If-Modified-Since` expecting `304 Not Modified`. Neither RFC 4918 §8.8/§9.1/§15.7 nor RFC 9110 §13.1.3 requires `Last-Modified` or `304` on `PROPFIND` (that is an Apple CalendarServer extension; RFC 9110 §13.1.3 restricts `If-Modified-Since` to `GET`/`HEAD`, and `PUT` is not required to return `Last-Modified`). `GET`/`HEAD` already emit `Last-Modified` matching `DAV:getlastmodified` and update it on representation change; evaluating RFC 9110 `If-Modified-Since` / `If-Unmodified-Since` on resource requests remains deferred follow-up work (RFC 4918 §12.1 only mandates `412` if evaluated).
 - **`VFREEBUSY` PUT rejected (`reports.xml`)**: Start item #15 (`PUT /calendars/users/user01/calendar/15.ics`) fails with `403 <C:supported-calendar-component/>`, preventing all 115 tests in `reports.xml` from running.
-- **`getcontentlength` on collections (`propfind.xml`)**: Returned as missing (`404` propstat) relative to `CalDAVTester`'s expectations on `/calendars/users/user01/` and `/calendars/users/user01/calendar/`.
 - **Validation & precondition errors (`errors.xml`, `put.xml`, `vtodos.xml`, `proppatch.xml`)**:
   - `errors.xml`: several invalid payloads (`PUT` 13/16/17) are accepted with `201`, `REPORT/calendar-data` 1–4 return `207`, and `REPORT/filter` 8 returns a different error element than `<C:valid-filter>`.
   - `put.xml` & `vtodos.xml`: none of the 18 `CalDAV/put.xml` failures are RFC 4918 §9.7 bugs — `Problem VEVENTs` #2–#10 (9) and `Problem VTODOs` #8/#10/#11/#12 (4) return `403` for RFC 5545 §3.8.2.2/§3.8.2.3 mismatched `DATE`/`DATE-TIME` or floating/aware `DTSTART`/`DTEND`/`DUE` combinations, `PUT with Content-Type parameters` #3 expects `text/calendar;charset=utf-8` without optional RFC 9110 §8.3.1 whitespace (`text/calendar; charset=utf-8`), `PUT with relaxed parsing` #1–#2 require relaxed non-conformant parsing, and the remaining 2 exercise `X-` `VALUE != TEXT` and RFC 6868 `^` parameter encoding.
@@ -100,6 +99,7 @@ The machine-readable baseline lives in [`tests/caldavtester_baseline.json`](../t
 
 ### 3. Harness, Policy & Upstream Suite Differences
 
+- **`getcontentlength` on collections (`propfind.xml`)**: `CalDAVTester` expects `DAV:getcontentlength` on `/calendars/users/user01/` and `/calendars/users/user01/calendar/`, so those properties return `404` propstats. RFC 4918 §15.4 only requires `DAV:getcontentlength` on resources that return a `Content-Length` header in response to `GET`, so omitting it on collections is RFC-compliant.
 - **Raw spaces in `Destination`, Apple `Location`, omitted `Depth`, and ordinary-collection `calendar-multiget` (`encodedURIs.xml`)**: All 13 remaining failures are harness, policy, or upstream suite expectations rather than RFC 4918 §8.3 / §10.3 bugs:
   - Tests `4` and `5` in both suites (4 failures): `CalDAVTester` quotes `<ruri>` but sends literal unencoded spaces (`0x20`) in `Destination` headers (forbidden by RFC 3986 and RFC 4918 §8.3.1/§10.3, so `400 Bad Request` is compliant) and expects Apple CalendarServer's non-normative `Location` header containing raw spaces on `COPY`/`MOVE` (not required by RFC 4918 §9.8/§9.9).
   - Tests `6`, `7`, `9` in both suites plus `double-encoded/2` (7 failures): cascade from the rejected `MOVE` in test `5` leaving `2 a.ics` in `/calendar/` and never populating `/calendar 3/`. With percent-encoded `Destination` headers (`%20` and `%2520`), `COPY`, `MOVE`, `PROPFIND`, collection `calendar-multiget`, and leaf `calendar-multiget` all return `201`/`207` with exact canonical `<d:href>` values.

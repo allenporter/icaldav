@@ -55,14 +55,14 @@ async def test_rfc4791_options_calendar_access(harness: ComplianceHarness) -> No
 
 
 async def test_rfc4791_mkcalendar_lifecycle(harness: ComplianceHarness) -> None:
-    """RFC 4791 §5.3.1: MKCALENDAR creates calendar collection; duplicate returns 405."""
+    """RFC 4791 §5.3.1: MKCALENDAR creates calendar collection; duplicate returns 403."""
     # 1. MKCALENDAR creates new collection
     resp = await harness.test_client.request("MKCALENDAR", "/team-calendar")
     assert resp.status == 201
 
-    # 2. MKCALENDAR on existing collection returns 405 Method Not Allowed
+    # 2. MKCALENDAR on existing collection returns 403 Forbidden (DAV:resource-must-be-null)
     dup_resp = await harness.test_client.request("MKCALENDAR", "/team-calendar")
-    assert dup_resp.status == 405
+    assert dup_resp.status == 403
 
     # 3. PROPFIND verifies collection and calendar resource types
     items = await harness.client.propfind(f"{harness.base_url}team-calendar/", depth=0)
