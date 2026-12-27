@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta, tzinfo
+from typing import Generic, TypeVar
 
 from ical.alarm import Alarm, Related
 from ical.calendar import Calendar
@@ -32,9 +33,11 @@ from icaldav.protocol import ICalComponent
 MAX_ALARM_INSTANCES = 50_000
 """Maximum recurrence instances inspected while evaluating a single VALARM time-range."""
 
+_ItemT = TypeVar("_ItemT", Event, Todo)
+
 
 @dataclass(frozen=True)
-class AlarmOccurrence[ItemT: (Event, Todo)]:
+class AlarmOccurrence(Generic[_ItemT]):
     """A resolved VALARM trigger instant with its source alarm and owning occurrence."""
 
     time: datetime
@@ -43,7 +46,7 @@ class AlarmOccurrence[ItemT: (Event, Todo)]:
     alarm: Alarm
     """Source VALARM definition."""
 
-    item: ItemT
+    item: _ItemT
     """Expanded VEVENT or VTODO occurrence that fired this alarm."""
 
 
@@ -164,17 +167,17 @@ def _item_alarms(item: Event | Todo) -> list[Alarm]:
     return item.alarm if isinstance(item, Event) else item.alarms
 
 
-def _with_alarms[ItemT: (Event, Todo)](item: ItemT, alarms: list[Alarm]) -> ItemT:
+def _with_alarms(item: _ItemT, alarms: list[Alarm]) -> _ItemT:
     """Return a shallow copy of `item` with its VALARM list replaced by `alarms`."""
     field = "alarm" if isinstance(item, Event) else "alarms"
     return item.model_copy(update={field: alarms})
 
 
-def _alarm_timeline_items[ItemT: (Event, Todo)](
-    item: ItemT,
-    parent_items: Sequence[ItemT],
+def _alarm_timeline_items(
+    item: _ItemT,
+    parent_items: Sequence[_ItemT],
     alarm: Alarm,
-) -> list[ItemT] | None:
+) -> list[_ItemT] | None:
     """Return timeline items for evaluating `alarm` on `item`, or None to evaluate `item` directly."""
     if isinstance(item, Todo) and item.dtstart is None:
         return None
@@ -198,7 +201,7 @@ def _alarm_timeline_items[ItemT: (Event, Todo)](
         ):
             # Tag only `item` with `[alarm]` so generic_timeline handles
             # RANGE=THISANDFUTURE splitting, shifting, and SEQUENCE tie-breaking natively.
-            timeline_items: list[ItemT] = []
+            timeline_items: list[_ItemT] = []
             for other in dated:
                 scoped = (
                     with_override_exdates(other, undated_todos)
@@ -216,9 +219,9 @@ def _alarm_timeline_items[ItemT: (Event, Todo)](
     return None
 
 
-def _iter_recurring_alarm_occurrences[ItemT: (Event, Todo)](
-    item: ItemT,
-    timeline_items: list[ItemT],
+def _iter_recurring_alarm_occurrences(
+    item: _ItemT,
+    timeline_items: list[_ItemT],
     alarm: Alarm,
     trigger_us: int,
     repeat: int,
@@ -227,7 +230,7 @@ def _iter_recurring_alarm_occurrences[ItemT: (Event, Todo)](
     end_dt: datetime,
     default_tz: tzinfo,
     max_instances: int,
-) -> Iterator[AlarmOccurrence[ItemT]]:
+) -> Iterator[AlarmOccurrence[_ItemT]]:
     """Expand `timeline_items` and yield matching `AlarmOccurrence`s belonging to `item`."""
     if _alarm_has_no_end_anchor(item, alarm):
         return
@@ -258,15 +261,15 @@ def _iter_recurring_alarm_occurrences[ItemT: (Event, Todo)](
                 yield AlarmOccurrence(time=trigger_time, alarm=alarm, item=inst)
 
 
-def _iter_item_alarm_occurrences[ItemT: (Event, Todo)](
-    item: ItemT,
-    parent_items: Sequence[ItemT],
+def _iter_item_alarm_occurrences(
+    item: _ItemT,
+    parent_items: Sequence[_ItemT],
     alarm: Alarm,
     start_dt: datetime,
     end_dt: datetime,
     default_tz: tzinfo,
     max_instances: int,
-) -> Iterator[AlarmOccurrence[ItemT]]:
+) -> Iterator[AlarmOccurrence[_ItemT]]:
     """Yield resolved `AlarmOccurrence`s in `[start_dt, end_dt)` for one VALARM on `item`."""
     repeat, step_us = _alarm_repeat_params(alarm)
     if isinstance(alarm.trigger, datetime):
@@ -307,12 +310,12 @@ def _iter_item_alarm_occurrences[ItemT: (Event, Todo)](
 # TODO: Consider upstreaming an alarm timeline (`alarm_timeline(items, tzinfo)` /
 # `Calendar.alarm_timeline_tz(tzinfo)`) to `ical` once it supports `tzinfo`-scoped
 # floating/DATE anchors, `Todo`, lazy REPEAT seeking, and bounded recurrence steps.
-class AlarmTimeline[ItemT: (Event, Todo)]:
+class AlarmTimeline(Generic[_ItemT]):
     """Timeline view of resolved VALARM trigger occurrences across Event or Todo items."""
 
     def __init__(
         self,
-        items: Sequence[ItemT],
+        items: Sequence[_ItemT],
         default_tz: tzinfo,
         *,
         max_instances: int | None = None,
@@ -325,7 +328,7 @@ class AlarmTimeline[ItemT: (Event, Todo)]:
         self,
         start_dt: datetime,
         end_dt: datetime,
-    ) -> Iterator[AlarmOccurrence[ItemT]]:
+    ) -> Iterator[AlarmOccurrence[_ItemT]]:
         """Yield matching alarm occurrences lazily whose trigger time lies in `[start_dt, end_dt)`."""
         limit = (
             MAX_ALARM_INSTANCES if self._max_instances is None else self._max_instances
@@ -343,18 +346,18 @@ class AlarmTimeline[ItemT: (Event, Todo)]:
                 )
 
 
-def alarm_timeline[ItemT: (Event, Todo)](
-    items: Sequence[ItemT],
+def alarm_timeline(
+    items: Sequence[_ItemT],
     default_tz: tzinfo,
     *,
     max_instances: int | None = None,
-) -> AlarmTimeline[ItemT]:
+) -> AlarmTimeline[_ItemT]:
     """Return an `AlarmTimeline` resolving VALARM triggers across `items` in `default_tz`."""
     return AlarmTimeline(items, default_tz, max_instances=max_instances)
 
 
-def _eval_parent_alarms[ItemT: (Event, Todo)](
-    parent_items: Sequence[ItemT],
+def _eval_parent_alarms(
+    parent_items: Sequence[_ItemT],
     parent_idx: int,
     alarms: Sequence[Alarm],
     expected_count: int,
