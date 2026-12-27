@@ -154,12 +154,9 @@ def _collect_referenced_tzids(comp: ParsedComponent) -> tuple[set[str], bool]:
 
 def _validate_timezones(vcal: ParsedComponent) -> CalDavError | None:
     """Validate top-level VTIMEZONEs and verify every TZID parameter matches one."""
-    # TODO(allenporter/ical#1055): Replace raw TZID scan once ical exposes a
-    # VTIMEZONE-per-TZID check on Calendar. Validate top-level VTIMEZONEs BEFORE
-    # full calendar parsing so unescaped TZIDs (e.g. TZID:A\,B -> 'A,B') match and
-    # unknown TZIDs report valid-calendar-object-resource instead of failing zoneinfo
-    # lookup as valid-calendar-data (tradeoff: missing VTIMEZONE takes precedence over
-    # malformed sibling components).
+    # Validate top-level VTIMEZONEs before full Calendar parsing so CalDAV maps
+    # missing VTIMEZONEs to valid-calendar-object-resource rather than ical's
+    # generic CalendarParseError (valid-calendar-data), and unescaped TZIDs match.
     defined_tzids: set[str] = set()
     for comp in vcal.components:
         if comp.name.upper() != ICalComponent.VTIMEZONE:

@@ -372,15 +372,32 @@ def test_build_free_busy_calendar_rollup_per_group_tz_and_global_cap() -> None:
         )
 
 
-def test_pre_window_secondly_recurrence_raises_before_ical_materialization() -> None:
-    """Historical FREQ=SECONDLY RRULE raises ExpansionLimitError immediately before ical seeks."""
-    bomb = _vevent_ics(
-        "pre-window-bomb",
+def test_pre_window_secondly_recurrence_seeks_in_o1() -> None:
+    """Historical unbounded FREQ=SECONDLY RRULE seeks in O(1) via ical's native engine."""
+    ics = _vevent_ics(
+        "o1-seek-secondly",
         ":20000101T000000Z",
         ":20000101T000001Z",
         extra="RRULE:FREQ=SECONDLY",
     )
-    with pytest.raises(ExpansionLimitError, match="pre-window expansion"):
+    out = build_free_busy_calendar(
+        [ics],
+        TimeRange(start="20260104T150000Z", end="20260104T150001Z"),
+        now=_NOW,
+    )
+    assert "BEGIN:VFREEBUSY" in out
+    assert "20260104T150000Z" in out
+
+
+def test_pre_window_nonuniform_count_exceeding_seek_cap_raises() -> None:
+    """Non-uniform COUNT rule exceeding ical's seek scan cap maps RecurrenceError to ExpansionLimitError."""
+    bomb = _vevent_ics(
+        "nonuniform-count-bomb",
+        ":20200101T000000Z",
+        ":20200101T000001Z",
+        extra="RRULE:FREQ=SECONDLY;BYSECOND=0,30;COUNT=200000",
+    )
+    with pytest.raises(ExpansionLimitError, match="seek scan steps"):
         build_free_busy_calendar(
             [bomb],
             TimeRange(start="20260104T150000Z", end="20260104T150001Z"),
@@ -402,7 +419,7 @@ def test_pre_window_secondly_recurrence_raises_before_ical_materialization() -> 
 def test_pre_window_recurrence_guard_allows_safe_rules(
     dtstart: str, rrule: str
 ) -> None:
-    """Pre-window guard allows BY* filters, huge INTERVAL, and COUNT-bounded rules."""
+    """Native seek engine allows BY* filters, huge INTERVAL, and COUNT-bounded rules."""
     ics = (
         "BEGIN:VCALENDAR\r\nVERSION:2.0\r\n"
         f"BEGIN:VEVENT\r\nUID:safe\r\nDTSTAMP:20260101T000000Z\r\n"
@@ -414,18 +431,21 @@ def test_pre_window_recurrence_guard_allows_safe_rules(
     assert "BEGIN:VFREEBUSY" in out
 
 
-def test_pre_window_recurrence_guard_rejects_dense_by_expanders() -> None:
-    """Dense BY* expanders inside a partial YEARLY period raise ExpansionLimitError."""
+@pytest.mark.parametrize("extra_part", ["", ";BYSETPOS=1"], ids=["raw", "bysetpos"])
+def test_pre_window_recurrence_guard_rejects_dense_by_expanders(
+    extra_part: str,
+) -> None:
+    """Dense BY* expanders (even with BYSETPOS) raise ExpansionLimitError before materialization."""
     minutes = ",".join(str(m) for m in range(40))
     ics = (
         "BEGIN:VCALENDAR\r\nVERSION:2.0\r\n"
         "BEGIN:VEVENT\r\nUID:dense\r\nDTSTAMP:20260101T000000Z\r\n"
         "DTSTART:20250701T000000Z\r\nDURATION:PT1M\r\n"
         "RRULE:FREQ=YEARLY;BYMONTH=1,2,3,4,5,6,7,8,9,10,11,12;"
-        f"BYMONTHDAY=1,2,3,4,5,6,7,8,9,10;BYHOUR=0,1,2,3,4,5,6,7,8,9,10,11;BYMINUTE={minutes}\r\n"
+        f"BYMONTHDAY=1,2,3,4,5,6,7,8,9,10;BYHOUR=0,1,2,3,4,5,6,7,8,9,10,11;BYMINUTE={minutes}{extra_part}\r\n"
         "END:VEVENT\r\nEND:VCALENDAR\r\n"
     )
-    with pytest.raises(ExpansionLimitError, match="pre-window expansion"):
+    with pytest.raises(ExpansionLimitError, match="candidates per period"):
         build_free_busy_calendar(
             [ics], TimeRange(start="20260104T150000Z", end="20260104T160000Z"), now=_NOW
         )

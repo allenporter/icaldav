@@ -6,21 +6,20 @@ import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timezone
-from typing import Any, Literal
+from typing import Any, Literal, cast
 from urllib.parse import urljoin
 
 from ical.calendar import Calendar
 from ical.calendar_stream import IcsCalendarStream
 from ical.event import Event
-from ical.exceptions import CalendarError
+from ical.exceptions import CalendarError, StoreError
 from ical.journal import Journal
 from ical.parse_context import CompatOptions, with_compat_options, with_timezones
 from ical.parsing.component import EncodeOptions, ParsedComponent, parse_content
-from ical.store import EventStore, TodoStore
+from ical.store import EventStore, JournalStore, TodoStore
 from ical.timezone import IcsTimezoneInfo, Timezone
-from ical.todo import Todo, TodoStatus
-from ical.types import Period, Range, RecurrenceId
-from ical.tzif.timezoneinfo import TimezoneInfoError
+from ical.todo import Todo
+from ical.types import Range, RecurrenceId
 
 from icaldav.client.exceptions import CalDavError
 from icaldav.protocol import ICalComponent, ICalParam
@@ -29,11 +28,11 @@ from icaldav.webdav.protocol import decode_wire_path_segments
 
 type CalendarComponent = Event | Todo | Journal
 type Origin = tuple[str, str, int]
+type MutableComponentType = Literal[
+    ICalComponent.VEVENT, ICalComponent.VTODO, ICalComponent.VJOURNAL
+]
 
 _BAD_PERCENT_ESCAPE_RE = re.compile(r"%(?![0-9A-Fa-f]{2})")
-_JOURNAL_UPDATE_EXCLUDED_FIELDS = frozenset(
-    {"dtstamp", "uid", "sequence", "created", "last_modified", "recurrence_id"}
-)
 _COMPONENT_ATTR: dict[ICalComponent, str] = {
     ICalComponent.VEVENT: "events",
     ICalComponent.VTODO: "todos",
@@ -323,67 +322,6 @@ def select_component[T: (Event, Todo, Journal)](
     return None
 
 
-def _collect_component_time_values(
-    item: CalendarComponent, tz_map: dict[str, IcsTimezoneInfo]
-) -> list[date | datetime]:
-    """Collect date/datetime fields that may carry non-UTC TZIDs on `item`."""
-    values: list[date | datetime] = []
-    if item.dtstart is not None:
-        values.append(item.dtstart)
-    if isinstance(item, Event) and item.dtend is not None:
-        values.append(item.dtend)
-    elif isinstance(item, Todo) and item.due is not None:
-        values.append(item.due)
-    if item.recurrence_id is not None:
-        values.append(_parse_recurrence_id_value(item.recurrence_id, tz_map))
-    for rd in item.rdate:
-        if isinstance(rd, Period):
-            values.append(rd.start)
-            if rd.end is not None:
-                values.append(rd.end)
-        else:
-            values.append(rd)
-    values.extend(item.exdate)
-    return values
-
-
-# TODO(allenporter/ical#1054): Replace manual timezone collection once ical.store
-# supports Journal and exposes public timezone syncing.
-def _ensure_timezones(
-    items: Sequence[CalendarComponent], existing: list[Timezone]
-) -> list[Timezone]:
-    """Return `existing` plus any `VTIMEZONE`s required by `items`."""
-    result = list(existing)
-    seen_ids = {tz.tz_id for tz in result}
-    tz_map = _timezone_map(existing)
-    for item in items:
-        for dtvalue in _collect_component_time_values(item, tz_map):
-            if (
-                not isinstance(dtvalue, datetime)
-                or dtvalue.tzinfo is None
-                or (isinstance(dtvalue.tzinfo, timezone) and dtvalue.tzinfo == UTC)
-            ):
-                continue
-            tzinfo = dtvalue.tzinfo
-            key = (
-                tzinfo.timezone.tz_id
-                if isinstance(tzinfo, IcsTimezoneInfo)
-                else str(tzinfo)
-            )
-            # Always convert fixed-offset datetime.timezone so it fails loudly.
-            if not isinstance(tzinfo, timezone) and key and key in seen_ids:
-                continue
-            try:
-                tz = Timezone.from_tzinfo(tzinfo)
-            except TimezoneInfoError as err:
-                raise CalDavError(
-                    f"No timezone information available for {key}: {err}"
-                ) from err
-            result.append(tz)
-            seen_ids.add(tz.tz_id)
-    return result
-
-
 def _referenced_tzids(comp: ParsedComponent) -> set[str]:
     """Recursively collect all `TZID` parameter values in an encoded component tree."""
     tzids: set[str] = set()
@@ -399,24 +337,33 @@ def _referenced_tzids(comp: ParsedComponent) -> set[str]:
 def _serialize_segment[T: (Event, Todo, Journal)](
     component_type: ICalComponent,
     items: Sequence[T],
-    existing_timezones: list[Timezone],
+    available_timezones: Sequence[Timezone],
 ) -> str:
-    """Serialize a single-UID component list with exactly the required `VTIMEZONE`s."""
+    """Serialize a single-UID split segment with only its referenced `VTIMEZONE`s."""
     cal = Calendar()
     _component_list(cal, component_type).extend(items)
-    cal.timezones = _ensure_timezones(items, existing_timezones)
+    cal.timezones = list(available_timezones)
     ics_text = IcsCalendarStream.calendar_to_ics(cal, options=_CRLF_OPTIONS)
     if not cal.timezones:
         return ics_text
-    # TODO(allenporter/ical#1054): Drop double-serialization VTIMEZONE pruning once
-    # ical.store / Calendar prunes unreferenced VTIMEZONE components.
     parsed = parse_content(ics_text)
     used_tzids = _referenced_tzids(parsed[0]) if parsed else set()
-    filtered_tzs = [tz for tz in cal.timezones if tz.tz_id in used_tzids]
-    if len(filtered_tzs) != len(cal.timezones):
-        cal.timezones = filtered_tzs
+    filtered = [tz for tz in cal.timezones if tz.tz_id in used_tzids]
+    if len(filtered) != len(cal.timezones):
+        cal.timezones = filtered
         ics_text = IcsCalendarStream.calendar_to_ics(cal, options=_CRLF_OPTIONS)
     return ics_text
+
+
+def _store_for(
+    cal: Calendar, component_type: MutableComponentType
+) -> EventStore | TodoStore | JournalStore:
+    """Return the component store bound to `cal` without synthesizing `Todo.dtstart`."""
+    if component_type is ICalComponent.VEVENT:
+        return EventStore(cal)
+    if component_type is ICalComponent.VTODO:
+        return TodoStore(cal, synthesize_dtstart=False)
+    return JournalStore(cal)
 
 
 def _utc_datetime(value: date | datetime) -> datetime:
@@ -428,74 +375,70 @@ def _utc_datetime(value: date | datetime) -> datetime:
     return datetime(value.year, value.month, value.day, tzinfo=UTC)
 
 
-# TODO(allenporter/ical#1054): Delegate to EventStore.add / TodoStore.add / JournalStore.add
-# once TodoStore stops fabricating dtstart on undated VTODOs.
-def build_new_resource[T: (Event, Todo, Journal)](
-    component_type: ICalComponent,
-    item: T,
-) -> SerializedItem[T]:
-    """Build a single-UID RFC 4791 calendar resource without inventing `Todo.dtstart`."""
-    uid = validate_uid(item.uid)
+def _normalize_utc_stamps[T: (Event, Todo, Journal)](item: T) -> T:
+    """Normalize `DTSTAMP`, `CREATED`, and `COMPLETED` to UTC while preserving `model_fields_set`."""
     update: dict[str, Any] = {"dtstamp": _utc_datetime(item.dtstamp)}
-    if item.created is None:
-        update["created"] = update["dtstamp"]
-    else:
+    if item.created is not None:
         update["created"] = _utc_datetime(item.created)
-    if item.sequence is None:
-        update["sequence"] = 0
     if isinstance(item, Todo) and item.completed is not None:
         update["completed"] = _utc_datetime(item.completed)
-    elif (
-        isinstance(item, Todo)
-        and item.completed is None
-        and item.status == TodoStatus.COMPLETED
-    ):
-        update["completed"] = update["dtstamp"]
-    created_item = item.copy_and_validate(update=update)
-    ics_text = _serialize_segment(component_type, [created_item], [])
+    return item.model_copy(update=update)
+
+
+def build_new_resource[T: (Event, Todo, Journal)](
+    component_type: MutableComponentType,
+    item: T,
+) -> SerializedItem[T]:
+    """Build a single-UID RFC 4791 calendar resource without synthesizing `Todo.dtstart`."""
+    uid = validate_uid(item.uid)
+    normalized = _normalize_utc_stamps(item)
+    cal = Calendar()
+    store: Any = _store_for(cal, component_type)
+    try:
+        created_item = cast(T, store.add(normalized))
+    except StoreError as err:
+        raise CalDavError(str(err)) from err
+    ics_text = IcsCalendarStream.calendar_to_ics(cal, options=_CRLF_OPTIONS)
     return SerializedItem(uid=uid, ics_data=ics_text, item=created_item)
 
 
-def _select_edited_component[T: (Event, Todo)](
+def _select_edited_component[T: (Event, Todo, Journal)](
     components: Sequence[T],
     *,
     recurrence_id: str | None,
     timezones: Sequence[Timezone],
 ) -> T:
-    """Pick the primary edited component after an `EventStore` / `TodoStore` mutation."""
+    """Pick the primary edited component after a single-UID resource mutation."""
     selected = select_component(
         components, recurrence_id=recurrence_id, timezones=timezones
     )
     return selected if selected is not None else components[0]
 
 
-def apply_edit[T: (Event, Todo)](
+def apply_edit[T: (Event, Todo, Journal)](
     ics_data: str,
-    component_type: Literal[ICalComponent.VEVENT, ICalComponent.VTODO],
+    component_type: MutableComponentType,
     uid: str,
     updated_item: T,
     *,
     recurrence_id: str | None = None,
     recurrence_range: Range = Range.NONE,
 ) -> EditPlan[T]:
-    """Apply an `ical.store` edit to a single-UID VEVENT or VTODO resource."""
+    """Apply an update to a single-UID VEVENT, VTODO, or VJOURNAL resource."""
     cal, resolved_uid = _require_single_component_calendar(
         ics_data, component_type, expected_uid=uid
     )
-    if isinstance(updated_item, Event):
-        EventStore(cal).edit(
+    normalized = _normalize_utc_stamps(updated_item)
+    store: Any = _store_for(cal, component_type)
+    try:
+        store.edit(
             resolved_uid,
-            updated_item,
+            normalized,
             recurrence_id=recurrence_id,
             recurrence_range=recurrence_range,
         )
-    else:
-        TodoStore(cal).edit(
-            resolved_uid,
-            updated_item,
-            recurrence_id=recurrence_id,
-            recurrence_range=recurrence_range,
-        )
+    except StoreError as err:
+        raise CalDavError(str(err)) from err
 
     by_uid: dict[str, list[Any]] = {}
     for comp in _component_list(cal, component_type):
@@ -504,7 +447,6 @@ def apply_edit[T: (Event, Todo)](
     orig_comps = by_uid.pop(resolved_uid, None)
     if not orig_comps:
         raise CalDavError(f"Edit unexpectedly removed UID {resolved_uid!r}")
-    orig_ics = _serialize_segment(component_type, orig_comps, cal.timezones)
     orig_item = _select_edited_component(
         orig_comps,
         recurrence_id=(
@@ -512,14 +454,18 @@ def apply_edit[T: (Event, Todo)](
         ),
         timezones=cal.timezones,
     )
-    primary = SerializedItem(uid=resolved_uid, ics_data=orig_ics, item=orig_item)
 
     if not by_uid:
-        return EditPlan(primary=primary)
+        orig_ics = IcsCalendarStream.calendar_to_ics(cal, options=_CRLF_OPTIONS)
+        return EditPlan(
+            primary=SerializedItem(uid=resolved_uid, ics_data=orig_ics, item=orig_item)
+        )
     if len(by_uid) != 1:
         raise CalDavError(
             f"THIS_AND_FUTURE edit produced unexpected UID count: {sorted(by_uid)}"
         )
+    orig_ics = _serialize_segment(component_type, orig_comps, cal.timezones)
+    primary = SerializedItem(uid=resolved_uid, ics_data=orig_ics, item=orig_item)
     split_uid, split_comps = next(iter(by_uid.items()))
     split_ics = _serialize_segment(component_type, split_comps, cal.timezones)
     split_item = _select_edited_component(
@@ -531,75 +477,26 @@ def apply_edit[T: (Event, Todo)](
     )
 
 
-# TODO(allenporter/ical#1054): Replace hand-rolled VJOURNAL edit once ical.store
-# provides JournalStore.
-def apply_journal_edit(
-    ics_data: str,
-    uid: str,
-    updated_journal: Journal,
-) -> SerializedItem[Journal]:
-    """Apply a partial update to a single-UID VJOURNAL resource, preserving sibling overrides."""
-    cal, resolved_uid = _require_single_component_calendar(
-        ics_data, ICalComponent.VJOURNAL, expected_uid=uid
-    )
-    journals = cal.journal
-    masters = [
-        (idx, comp) for idx, comp in enumerate(journals) if comp.recurrence_id is None
-    ]
-    if len(masters) == 1:
-        target_idx, existing = masters[0]
-    elif not masters and len(journals) == 1:
-        target_idx, existing = 0, journals[0]
-    else:
-        raise CalDavError(
-            f"Cannot unambiguously select VJOURNAL component to edit for UID {resolved_uid!r}"
-        )
-
-    partial_update = {
-        field: getattr(updated_journal, field)
-        for field in updated_journal.model_fields_set
-        if field not in _JOURNAL_UPDATE_EXCLUDED_FIELDS
-    }
-    stamp = _utc_datetime(updated_journal.dtstamp)
-    update: dict[str, Any] = {
-        "created": _utc_datetime(existing.created or existing.dtstamp),
-        "sequence": (existing.sequence + 1) if existing.sequence else 1,
-        "last_modified": stamp,
-        **partial_update,
-        "dtstamp": stamp,
-    }
-    new_journal = existing.copy_and_validate(update=update)
-    updated_list = list(journals)
-    updated_list[target_idx] = new_journal
-    ics_text = _serialize_segment(ICalComponent.VJOURNAL, updated_list, cal.timezones)
-    return SerializedItem(uid=resolved_uid, ics_data=ics_text, item=new_journal)
-
-
 def apply_delete(
     ics_data: str,
-    component_type: Literal[ICalComponent.VEVENT, ICalComponent.VTODO],
+    component_type: MutableComponentType,
     uid: str,
     *,
     recurrence_id: str | None = None,
     recurrence_range: Range = Range.NONE,
 ) -> str | None:
-    """Apply an `ical.store` delete; return updated ICS or `None` to DELETE the resource."""
+    """Delete a component or recurrence slice; return updated ICS or `None` to remove the resource."""
     cal, resolved_uid = _require_single_component_calendar(
         ics_data, component_type, expected_uid=uid
     )
-    if component_type is ICalComponent.VEVENT:
-        EventStore(cal).delete(
+    try:
+        _store_for(cal, component_type).delete(
             resolved_uid,
             recurrence_id=recurrence_id,
             recurrence_range=recurrence_range,
         )
-    else:
-        TodoStore(cal).delete(
-            resolved_uid,
-            recurrence_id=recurrence_id,
-            recurrence_range=recurrence_range,
-        )
-    remaining = _component_list(cal, component_type)
-    if not remaining:
+    except StoreError as err:
+        raise CalDavError(str(err)) from err
+    if not _component_list(cal, component_type):
         return None
-    return _serialize_segment(component_type, remaining, cal.timezones)
+    return IcsCalendarStream.calendar_to_ics(cal, options=_CRLF_OPTIONS)

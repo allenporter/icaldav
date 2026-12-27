@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import UTC, date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
+from ical.event import Event
 from ical.types.duration import Duration
 
 from icaldav.engine.duration import (
@@ -12,6 +13,7 @@ from icaldav.engine.duration import (
     MIN_DT,
     add_duration_utc,
     pad_time_window,
+    with_override_exdates,
 )
 
 NY_TZ = ZoneInfo("America/New_York")
@@ -45,3 +47,24 @@ def test_pad_time_window_clamps_near_min_and_max_dt() -> None:
     )
     assert start == MIN_DT
     assert end == MAX_DT
+
+
+def test_with_override_exdates_anchors_floating_rid_to_fold_zero() -> None:
+    """Floating RECURRENCE-ID on an aware fall-back hour excludes only fold=0 (matching ical 16)."""
+    master = Event(
+        uid="fold-1",
+        summary="Master",
+        dtstart=datetime(2026, 11, 1, 0, 30, tzinfo=NY_TZ),
+        duration=timedelta(minutes=30),
+    )
+    override = Event(
+        uid="fold-1",
+        summary="Override",
+        recurrence_id="20261101T013000",
+        dtstart=datetime(2026, 11, 1, 5, 0, tzinfo=NY_TZ),
+        duration=timedelta(minutes=30),
+    )
+    updated = with_override_exdates(master, [master, override])
+    assert updated.exdate == [datetime(2026, 11, 1, 1, 30, tzinfo=NY_TZ, fold=0)]
+    assert isinstance(updated.exdate[0], datetime)
+    assert updated.exdate[0].fold == 0

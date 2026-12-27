@@ -251,16 +251,15 @@ wheels = [
 
 [[package]]
 name = "ical"
-version = "15.0.0"
+version = "16.0.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "pydantic" },
-    { name = "python-dateutil" },
     { name = "tzdata" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/a9/64/955d99c434b18f1cb6b1525d8850fc00ebb787162ea75f28be3da0f8d082/ical-15.0.0.tar.gz", hash = "sha256:715097d445c2acce2b313be65d9d66e41a885e35869e788c2d6cb5c732fa744a", size = 296956, upload-time = "2026-12-26T19:33:32.323Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/cf/d4/fc00033053e327608f438114093b3a445e20d460cde8a88235f000f8fd66/ical-16.0.0.tar.gz", hash = "sha256:f209f0f9315cbc13254788c48921bc1578327741786eade5ed9d7afe1bcb7eb1", size = 296109, upload-time = "2026-12-27T10:02:21.726Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/15/9c/b6dca46390df36e91edf99c2f422014d85d5b68b70b0898cade33ab1080b/ical-15.0.0-py3-none-any.whl", hash = "sha256:4eeac9b215cab318d089e4f4ab9744aa9ae414698c23afa0fb15b564ad8112f7", size = 188198, upload-time = "2026-12-26T19:33:31.013Z" },
+    { url = "https://files.pythonhosted.org/packages/a0/a4/6735a3c55c4d30f47b42d8647e7c169ddfdedbb65c4f10151201954195ae/ical-16.0.0-py3-none-any.whl", hash = "sha256:802f48ea6fec3739ab79982822b5df2eb4e4e8846c61843a7ae243515e0d079c", size = 192298, upload-time = "2026-12-27T10:02:20.352Z" },
 ]
 
 [[package]]
@@ -283,7 +282,7 @@ requires-dist = [
     { name = "aiohttp", specifier = ">=3.14.0" },
     { name = "aiosqlite", specifier = ">=0.22.0" },
     { name = "dnspython", marker = "extra == 'dns'", specifier = ">=2.6.0" },
-    { name = "ical", specifier = ">=15.0.0" },
+    { name = "ical", specifier = ">=16.0.0" },
 ]
 provides-extras = ["dns"]
 
@@ -611,18 +610,6 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/ed/1d/0e2d5bb47dc729ddf21fb846cb1ac85baf6290eca5ef1ee3d871712496f4/pydantic_core-2.50.5-graalpy313-graalpy253_313_native-macosx_11_0_arm64.whl", hash = "sha256:d7826407ed74ff8e6cc6e6df7ffbf180e9b449ab1516f28eb5f6e2a489bc5129", size = 2054207, upload-time = "2026-11-19T12:56:17.916Z" },
     { url = "https://files.pythonhosted.org/packages/59/61/f1b75d2dffa662c4326adc6b16881f98158717cfd461936c2f0c36d9d1c8/pydantic_core-2.50.5-graalpy313-graalpy253_313_native-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:c415a8da7c89a3dd32d988a9117bf0a52371769b77b0943bcfd50b281ecefb8d", size = 2125491, upload-time = "2026-11-19T12:56:19.202Z" },
     { url = "https://files.pythonhosted.org/packages/e5/78/104a8c414f58132acaa6b2ce4cc3441b8cc556df0f7fcc9ca8c07473f17a/pydantic_core-2.50.5-graalpy313-graalpy253_313_native-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:ea7429e3adb2f2fd81e2d6e8942e5c1cd760a6e6be5b7574d2ee5499b5e19e67", size = 2284742, upload-time = "2026-11-19T12:56:20.825Z" },
-]
-
-[[package]]
-name = "python-dateutil"
-version = "4.0.0"
-source = { registry = "https://pypi.org/simple" }
-dependencies = [
-    { name = "tzdata" },
-]
-sdist = { url = "https://files.pythonhosted.org/packages/18/39/b3927f3616f6223832f9b760e4208e8a7c7e1dea2b4d9ad7d32a5d214c3a/python_dateutil-4.0.0.tar.gz", hash = "sha256:d7295ff14fdc0f92f662100bfb6c551d160ca090f2939f1ec5b9794265c03f06", size = 250419, upload-time = "2026-11-01T07:02:42.426Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/2f/a9/52b89563d154433d79b51ed1eb4842bf7334cb2696891a7fe135618853d7/python_dateutil-4.0.0-py3-none-any.whl", hash = "sha256:a5e246f79eb80475e691bf93862cead98decd8a498cf53ba0516fcdc0f50dc1c", size = 92853, upload-time = "2026-11-01T07:02:40.797Z" },
 ]
 
 [[package]]
