@@ -103,15 +103,23 @@ def normalize_decoded_local_path(raw_path: str) -> str | None:
     return _format_local_segments(segments)
 
 
+def resolve_local_wire_segments(
+    raw_path: str,
+    base_path: str = "",
+    *,
+    allow_empty: bool = False,
+) -> list[str] | None:
+    """Single-decode `raw_path`, reject dot-segments, and strip `base_path`, or return `None`."""
+    decoded = decode_wire_path_segments(raw_path, allow_empty=allow_empty)
+    if decoded is None:
+        return None
+    return strip_base_path_segments(decoded, base_path)
+
+
 def canonicalize_local_path(raw_path: str, *, base_path: str = "") -> str | None:
     """Reject dot-segments, invalid UTF-8 escapes, and encoded slashes, decoding once."""
-    segments = decode_wire_path_segments(raw_path, allow_empty=True)
-    if segments is None:
-        return None
-    stripped = strip_base_path_segments(segments, base_path)
-    if stripped is None:
-        return None
-    return _format_local_segments(stripped)
+    stripped = resolve_local_wire_segments(raw_path, base_path, allow_empty=True)
+    return _format_local_segments(stripped) if stripped is not None else None
 
 
 def resolve_same_origin_split(
