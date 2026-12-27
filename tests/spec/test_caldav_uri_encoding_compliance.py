@@ -11,7 +11,10 @@ from aiohttp import web
 from icaldav.server.router import create_app
 from icaldav.store.memory import MemoryStore
 from icaldav.store.principal import InMemoryPrincipalStore, PrincipalInfo
+from icaldav.webdav.engine.acl import AccessControlEntry, serialize_acl
+from icaldav.webdav.protocol import DAV, DavPrivilege
 from icaldav.webdav.server.access import USER_REQUEST_KEY
+from icaldav.webdav.store.types import PropertyTag
 
 from .caldav_bridge import CalDavWireBridge, parse_multistatus_verbatim
 from .conftest import ANON_AUTH
@@ -1087,3 +1090,83 @@ async def test_i_uri_001_acl_isolation_principal_reports_and_expand_property() -
             exp_root.findtext(".//{urn:test}ref/{DAV:}response/{DAV:}href")
             == "/cal%202/ev%201.ics"
         )
+
+
+@pytest.mark.spec_invariant("I-URI-001")
+async def test_i_uri_001_acl_principal_prop_set_cross_origin_uniform_hrefs(
+    spec_policy: PolicyConfig,
+) -> None:
+    """I-URI-001: seeded cross-origin ACE in acl-principal-prop-set emits uniform absolute Multi-Status hrefs."""
+    store = MemoryStore()
+    p_store = InMemoryPrincipalStore(
+        [
+            PrincipalInfo(
+                user_id="alice",
+                principal_path="/principals/alice/",
+                calendar_home_path="/",
+                display_name="Alice",
+            )
+        ]
+    )
+    app = create_app(
+        store,
+        principal_store=p_store,
+        auth=ANON_AUTH,
+        owner_href="/principals/alice/",
+    )
+    app.middlewares.insert(0, _user_mw)
+    async with CalDavWireBridge(app=app) as bridge:
+        assert bridge._client is not None
+        assert (
+            await bridge.request(
+                "MKCALENDAR", "/cal%201/", headers={"X-Test-User": "alice"}
+            )
+        ).status == 201
+        await store.set_acl(
+            "/cal 1",
+            serialize_acl(
+                [
+                    AccessControlEntry(
+                        principal_href="/principals/alice/",
+                        grant=(PropertyTag(DAV, DavPrivilege.ALL),),
+                    ),
+                    AccessControlEntry(
+                        principal_href="https://other.example/principals/bob/",
+                        grant=(PropertyTag(DAV, DavPrivilege.READ),),
+                    ),
+                ]
+            ),
+        )
+        resp = await bridge.request(
+            "REPORT",
+            "/cal%201/",
+            headers={"X-Test-User": "alice", "Depth": "0", **XML_HEADERS},
+            body=(
+                b'<D:acl-principal-prop-set xmlns:D="DAV:">'
+                b"<D:prop><D:displayname/></D:prop>"
+                b"</D:acl-principal-prop-set>"
+            ),
+        )
+        assert resp.status == 207
+        ms = parse_multistatus_verbatim(resp.body)
+        origin_base = str(bridge._client.make_url("")).rstrip("/")
+        hrefs = [e.href for e in ms.entries if e.href is not None]
+        assert (
+            evaluate_raw(
+                "uri_percent_encoding_roundtrip",
+                policy=spec_policy,
+                operation={
+                    "expected_status": 207,
+                    "expected_hrefs": [
+                        f"{origin_base}/principals/alice/",
+                        "https://other.example/principals/bob/",
+                    ],
+                },
+                response={"status": resp.status, "hrefs": hrefs},
+            )
+            == []
+        )
+        cross_entry = next(
+            e for e in ms.entries if e.href == "https://other.example/principals/bob/"
+        )
+        assert cross_entry.statuses == ("HTTP/1.1 404 Not Found",)

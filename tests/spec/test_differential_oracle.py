@@ -148,6 +148,8 @@ async def test_differential_ephemeral_create_delete_from_empty_collection_token(
     "I-COPYMOVE-002",
     "I-PROPPATCH-001",
     "I-QUERY-002",
+    "I-DELETE-001",
+    "I-PUT-001",
 )
 @pytest.mark.parametrize("seed", _fuzz_seeds())
 async def test_differential_3way_randomized_traces(seed: int) -> None:

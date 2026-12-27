@@ -19,6 +19,9 @@ from .oracle_policy_caldav import (
 from .oracle_policy_caldav import (
     NonStandardFilterSupportMode as NonStandardFilterSupportMode,
 )
+from .oracle_policy_methods import (
+    CollectionPutMode as CollectionPutMode,
+)
 from .oracle_policy_propfind import (
     PropfindInfinityMode as PropfindInfinityMode,
 )
@@ -773,6 +776,7 @@ class PolicyConfig:
     identical_put_last_modified_mode: IdenticalPutLastModifiedMode = (
         IdenticalPutLastModifiedMode.STABLE
     )
+    collection_put_mode: CollectionPutMode = CollectionPutMode.REJECT_405
     caldav_precondition_statuses: frozenset[int] = frozenset({403, 409})
 
 

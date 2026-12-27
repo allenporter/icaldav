@@ -1916,6 +1916,150 @@ async def test_evaluate_acl_principal_prop_set_non_principal_and_dedup() -> None
     }
 
 
+async def test_evaluate_acl_principal_prop_set_uniform_href_formats() -> None:
+    """Same-origin absolute missing ACEs stay relative; seeded cross-origin ACEs promote all hrefs to absolute."""
+    store = MemoryStore()
+    alice = PrincipalInfo(
+        user_id="alice",
+        principal_path="/principals/alice/",
+        calendar_home_path="/",
+        email="mailto:alice@example.com",
+        display_name="Alice",
+    )
+    p_store = InMemoryPrincipalStore([alice])
+    await store.create_collection("/cal", kind=CollectionKind.CALENDAR)
+    await store.set_acl(
+        "/cal",
+        serialize_acl(
+            [
+                AccessControlEntry(
+                    principal_href="http://localhost/principals/alice/",
+                    grant=(PropertyTag(DAV, DavPrivilege.ALL),),
+                ),
+                AccessControlEntry(
+                    principal_href="http://localhost/principals/missing",
+                    grant=(PropertyTag(DAV, DavPrivilege.READ),),
+                ),
+            ]
+        ),
+    )
+    ms_local = await evaluate_acl_principal_prop_set(
+        store,
+        p_store,
+        AclPrincipalPropSetQuery(
+            href="/cal/",
+            props=(PropertyTag(DAV, DavProp.DISPLAYNAME),),
+            user_id="alice",
+        ),
+        owner_href="/principals/alice/",
+        origin=("http", "localhost", 80),
+    )
+    assert [(r.href, r.status_code) for r in ms_local.responses] == [
+        ("/principals/alice/", None),
+        ("/principals/missing/", 404),
+    ]
+
+    await store.set_acl(
+        "/cal",
+        serialize_acl(
+            [
+                AccessControlEntry(
+                    principal_href="/principals/alice/",
+                    grant=(PropertyTag(DAV, DavPrivilege.ALL),),
+                ),
+                AccessControlEntry(
+                    principal_href="https://other.example/principals/bob/",
+                    grant=(PropertyTag(DAV, DavPrivilege.READ),),
+                ),
+            ]
+        ),
+    )
+    ms_cross = await evaluate_acl_principal_prop_set(
+        store,
+        p_store,
+        AclPrincipalPropSetQuery(
+            href="/cal/",
+            props=(PropertyTag(DAV, DavProp.DISPLAYNAME),),
+            user_id="alice",
+        ),
+        owner_href="/principals/alice/",
+        origin=("http", "localhost", 8080),
+    )
+    assert [(r.href, r.status_code) for r in ms_cross.responses] == [
+        ("http://localhost:8080/principals/alice/", None),
+        ("https://other.example/principals/bob/", 404),
+    ]
+
+    # When origin is omitted in a direct engine call, entries are preserved verbatim rather than dropped.
+    ms_no_origin = await evaluate_acl_principal_prop_set(
+        store,
+        p_store,
+        AclPrincipalPropSetQuery(
+            href="/cal/",
+            props=(PropertyTag(DAV, DavProp.DISPLAYNAME),),
+            user_id="alice",
+        ),
+        owner_href="/principals/alice/",
+    )
+    assert [(r.href, r.status_code) for r in ms_no_origin.responses] == [
+        ("/principals/alice/", None),
+        ("https://other.example/principals/bob/", 404),
+    ]
+
+    # Mounted base_path strips prefix once (no /dav/dav/) and skips wrong-prefix, malformed, and non-http(s) ACEs.
+    await store.set_acl(
+        "/cal",
+        serialize_acl(
+            [
+                AccessControlEntry(
+                    principal_href="http://localhost:8080/dav/principals/alice/",
+                    grant=(PropertyTag(DAV, DavPrivilege.ALL),),
+                ),
+                AccessControlEntry(
+                    principal_href="http://localhost:8080/other/bob/",
+                    grant=(PropertyTag(DAV, DavPrivilege.READ),),
+                ),
+                AccessControlEntry(
+                    principal_href="https://other.example/principals/bob smith/",
+                    grant=(PropertyTag(DAV, DavPrivilege.READ),),
+                ),
+                AccessControlEntry(
+                    principal_href="/bad/../path",
+                    grant=(PropertyTag(DAV, DavPrivilege.READ),),
+                ),
+                AccessControlEntry(
+                    principal_href="mailto:bob@example.com",
+                    grant=(PropertyTag(DAV, DavPrivilege.READ),),
+                ),
+                AccessControlEntry(
+                    principal_href="//other.example/bob",
+                    grant=(PropertyTag(DAV, DavPrivilege.READ),),
+                ),
+                AccessControlEntry(
+                    principal_href="https://other.example/principals/carol/",
+                    grant=(PropertyTag(DAV, DavPrivilege.READ),),
+                ),
+            ]
+        ),
+    )
+    ms_mounted = await evaluate_acl_principal_prop_set(
+        store,
+        p_store,
+        AclPrincipalPropSetQuery(
+            href="/cal/",
+            props=(PropertyTag(DAV, DavProp.DISPLAYNAME),),
+            user_id="alice",
+        ),
+        owner_href="/principals/alice/",
+        origin=("http", "localhost", 8080),
+        base_path="/dav",
+    )
+    assert [(r.href, r.status_code) for r in ms_mounted.responses] == [
+        ("http://localhost:8080/dav/principals/alice/", None),
+        ("https://other.example/principals/carol/", 404),
+    ]
+
+
 async def test_evaluate_principal_match_skips_caller_fallback_and_acl_props() -> None:
     """principal-match never matches DAV:principal-URL on non-principals or DAV:acl, and matches dead hrefs."""
     store = MemoryStore()

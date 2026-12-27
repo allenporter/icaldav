@@ -1251,7 +1251,9 @@ class _SqliteLockStateMachine(_WebDavLockStateMachine):
     backend: Literal["memory", "sqlite"] = "sqlite"
 
 
-@pytest.mark.spec_invariant("I-LOCK-002", "I-LOCK-003", "I-LOCK-004")
+@pytest.mark.spec_invariant(
+    "I-LOCK-001", "I-LOCK-002", "I-LOCK-003", "I-LOCK-004", "I-DELETE-001"
+)
 @pytest.mark.parametrize(
     "machine_cls",
     [_MemoryLockStateMachine, _SqliteLockStateMachine],
