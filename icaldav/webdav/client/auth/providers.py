@@ -3,13 +3,29 @@
 from __future__ import annotations
 
 import asyncio
-from typing import Protocol
+from collections.abc import AsyncIterable, Mapping
+from contextlib import AsyncExitStack
+from typing import Protocol, runtime_checkable
+from urllib.parse import urlsplit
 
 import aiohttp
+from yarl import URL
 
 from icaldav.webdav.client.auth.models import AuthProfile, AuthScheme
 from icaldav.webdav.client.auth.oauth.session import _refresh_access_token
 from icaldav.webdav.client.auth.store import AuthStore
+from icaldav.webdav.client.exceptions import WebDavAuthError
+from icaldav.webdav.client.redirects import BuildRequestKwargs, send_with_safe_redirects
+from icaldav.webdav.protocol import HttpHeader
+
+__all__ = [
+    "AuthProvider",
+    "BasicAuth",
+    "BearerAuth",
+    "OAuthAuth",
+    "RequestAuthHandler",
+    "auth_from_profile",
+]
 
 
 class AuthProvider(Protocol):
@@ -19,6 +35,26 @@ class AuthProvider(Protocol):
         self, session: aiohttp.ClientSession | None = None
     ) -> str | None:
         """Return the Authorization header value for a request, or None."""
+        ...
+
+
+@runtime_checkable
+class RequestAuthHandler(Protocol):
+    """Optional auth hook for providers needing URL checks or challenge-response flows."""
+
+    async def send_request(
+        self,
+        session: aiohttp.ClientSession,
+        method: str,
+        url: str | URL,
+        *,
+        headers: Mapping[str, str] | None,
+        data: bytes | str | AsyncIterable[bytes] | None,
+        allow_redirects: bool,
+        replayable: bool,
+        build_kwargs: BuildRequestKwargs,
+    ) -> tuple[aiohttp.ClientResponse, AsyncExitStack]:
+        """Send an authenticated HTTP request and return `(response, exit_stack)`."""
         ...
 
 
@@ -42,6 +78,40 @@ class BasicAuth:
     ) -> str:
         """Return the pre-encoded Basic Authorization header value."""
         return self._header
+
+    async def send_request(
+        self,
+        session: aiohttp.ClientSession,
+        method: str,
+        url: str | URL,
+        *,
+        headers: Mapping[str, str] | None,
+        data: bytes | str | AsyncIterable[bytes] | None,
+        allow_redirects: bool,
+        replayable: bool,
+        build_kwargs: BuildRequestKwargs,
+    ) -> tuple[aiohttp.ClientResponse, AsyncExitStack]:
+        """Enforce `require_tls` and send the request with Basic credentials."""
+        del replayable
+        if self.require_tls and urlsplit(str(url)).scheme.lower() != "https":
+            raise WebDavAuthError(
+                url=str(url),
+                status=0,
+                message="Refusing to send HTTP Basic credentials over non-HTTPS URL",
+            )
+        req_headers = {
+            k: v for k, v in (headers or {}).items() if k.lower() != "authorization"
+        }
+        req_headers[HttpHeader.AUTHORIZATION] = self._header
+        return await send_with_safe_redirects(
+            session,
+            method,
+            url,
+            headers=req_headers,
+            data=data,
+            allow_redirects=allow_redirects,
+            build_kwargs=build_kwargs,
+        )
 
 
 class BearerAuth:

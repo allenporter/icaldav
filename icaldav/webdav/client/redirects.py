@@ -14,6 +14,10 @@ from icaldav.webdav.client.exceptions import WebDavError
 from icaldav.webdav.engine.acl import normalized_origin
 from icaldav.webdav.protocol import HttpHeader, HttpMethod
 
+type BuildRequestKwargs = Callable[
+    [bytes | str | AsyncIterable[bytes] | None, bool], dict[str, Any]
+]
+
 _REDIRECT_STATUSES: frozenset[int] = frozenset({301, 302, 303, 307, 308})
 _MAX_REDIRECTS = 10
 _CROSS_ORIGIN_STRIP_HEADERS: frozenset[str] = frozenset(
@@ -110,9 +114,7 @@ async def send_with_safe_redirects(
     headers: dict[str, str],
     data: bytes | str | AsyncIterable[bytes] | None,
     allow_redirects: bool,
-    build_kwargs: Callable[
-        [bytes | str | AsyncIterable[bytes] | None, bool], dict[str, Any]
-    ],
+    build_kwargs: BuildRequestKwargs,
 ) -> tuple[aiohttp.ClientResponse, AsyncExitStack]:
     """Execute an HTTP request while enforcing sticky HTTPS and cross-origin redirect safety."""
     cur_method, cur_url, cur_headers, cur_data = method, url, headers, data

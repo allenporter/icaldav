@@ -7,9 +7,9 @@ from urllib.parse import urlsplit
 
 import aiohttp
 
+from icaldav.webdav.auth import parse_www_authenticate
 from icaldav.webdav.client.auth.models import AuthMethod, AuthScheme
 from icaldav.webdav.client.auth.oauth.config import discover_oauth_config
-from icaldav.webdav.client.exceptions import parse_www_authenticate
 from icaldav.webdav.protocol import (
     DAV,
     DavProp,

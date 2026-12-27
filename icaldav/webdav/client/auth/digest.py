@@ -10,21 +10,25 @@ from __future__ import annotations
 
 import asyncio
 import secrets
-from collections.abc import AsyncIterable, Callable, Mapping, Sequence
+from collections.abc import AsyncIterable, Mapping, Sequence
 from contextlib import AsyncExitStack
 from dataclasses import dataclass
-from typing import Any
 
 import aiohttp
 from yarl import URL
 
 from icaldav.webdav.auth import (
+    AuthChallenge,
     DigestAlgorithm,
     escape_quoted_string,
     hash_digest_hex,
+    parse_www_authenticate,
 )
-from icaldav.webdav.client.exceptions import AuthChallenge, parse_www_authenticate
-from icaldav.webdav.client.redirects import send_with_safe_redirects, url_origin
+from icaldav.webdav.client.redirects import (
+    BuildRequestKwargs,
+    send_with_safe_redirects,
+    url_origin,
+)
 from icaldav.webdav.protocol import HttpHeader, HttpMethod
 
 _MAX_NC = 0xFFFFFFFF
@@ -258,6 +262,87 @@ class DigestAuth:
                 self._challenges[origin] = state
             return self._issue_header(origin, state, method, url)
 
+    async def send_request(
+        self,
+        session: aiohttp.ClientSession,
+        method: str,
+        url: str | URL,
+        *,
+        headers: Mapping[str, str] | None,
+        data: bytes | str | AsyncIterable[bytes] | None,
+        allow_redirects: bool,
+        replayable: bool,
+        build_kwargs: BuildRequestKwargs,
+    ) -> tuple[aiohttp.ClientResponse, AsyncExitStack]:
+        """Send an HTTP request with preemptive Digest auth and bounded 401/stale retries."""
+        initial_origin = url_origin(url)
+        cur_method, cur_url, cur_data = method, url, data
+        cur_headers = dict(headers) if headers else {}
+        sent_nonce: str | None = None
+        initial = await self.build_header(cur_method, cur_url)
+        if initial is not None:
+            auth_header, sent_nonce = initial
+            cur_headers = _replace_auth_header(cur_headers, auth_header)
+
+        retries = 0
+        initial_retried_targets: set[tuple[str, str]] = set()
+        stale_retried = False
+        while True:
+            resp, attempt_stack = await send_with_safe_redirects(
+                session,
+                cur_method,
+                cur_url,
+                headers=cur_headers,
+                data=cur_data,
+                allow_redirects=allow_redirects,
+                build_kwargs=build_kwargs,
+            )
+            if not _should_retry_digest(
+                resp,
+                replayable=replayable,
+                initial_origin=initial_origin,
+                retries=retries,
+                stale_retried=stale_retried,
+                initial_retried_targets=initial_retried_targets,
+            ):
+                return resp, attempt_stack.pop_all()
+
+            hop_auth = resp.request_info.headers.get(HttpHeader.AUTHORIZATION, "")
+            sent_digest_on_hop = hop_auth.lstrip().lower().startswith("digest ")
+            retry_method = resp.request_info.method
+            retry_url = resp.url
+            retry_auth = await self.handle_challenge(
+                retry_method,
+                retry_url,
+                resp.headers.getall(HttpHeader.WWW_AUTHENTICATE, []),
+                sent_nonce=sent_nonce,
+                sent_digest_header=sent_digest_on_hop,
+            )
+            if retry_auth is None:
+                return resp, attempt_stack.pop_all()
+
+            await attempt_stack.aclose()
+            retries += 1
+            if sent_digest_on_hop:
+                stale_retried = True
+            else:
+                initial_retried_targets.add(
+                    (retry_method.upper(), _request_target(retry_url))
+                )
+            if (
+                retry_method.upper() == HttpMethod.GET
+                and cur_method.upper() != HttpMethod.GET
+            ):
+                cur_headers = {
+                    k: v
+                    for k, v in cur_headers.items()
+                    if k.lower() not in ("content-length", "content-type")
+                }
+                cur_data = None
+            cur_method, cur_url = retry_method, retry_url
+            auth_header, sent_nonce = retry_auth
+            cur_headers = _replace_auth_header(cur_headers, auth_header)
+
 
 def _should_retry_digest(
     resp: aiohttp.ClientResponse,
@@ -281,87 +366,3 @@ def _should_retry_digest(
         return not stale_retried
     target_key = (resp.request_info.method.upper(), _request_target(resp.url))
     return target_key not in initial_retried_targets
-
-
-async def send_with_digest_auth(
-    session: aiohttp.ClientSession,
-    digest_auth: DigestAuth,
-    method: str,
-    url: str | URL,
-    *,
-    headers: Mapping[str, str] | None,
-    data: bytes | str | AsyncIterable[bytes] | None,
-    allow_redirects: bool,
-    replayable: bool,
-    build_kwargs: Callable[
-        [bytes | str | AsyncIterable[bytes] | None, bool], dict[str, Any]
-    ],
-) -> tuple[aiohttp.ClientResponse, AsyncExitStack]:
-    """Send an HTTP request with preemptive Digest auth and bounded 401/stale retries."""
-    initial_origin = url_origin(url)
-    cur_method, cur_url, cur_data = method, url, data
-    cur_headers = dict(headers) if headers else {}
-    sent_nonce: str | None = None
-    initial = await digest_auth.build_header(cur_method, cur_url)
-    if initial is not None:
-        auth_header, sent_nonce = initial
-        cur_headers = _replace_auth_header(cur_headers, auth_header)
-
-    retries = 0
-    initial_retried_targets: set[tuple[str, str]] = set()
-    stale_retried = False
-    while True:
-        resp, attempt_stack = await send_with_safe_redirects(
-            session,
-            cur_method,
-            cur_url,
-            headers=cur_headers,
-            data=cur_data,
-            allow_redirects=allow_redirects,
-            build_kwargs=build_kwargs,
-        )
-        if not _should_retry_digest(
-            resp,
-            replayable=replayable,
-            initial_origin=initial_origin,
-            retries=retries,
-            stale_retried=stale_retried,
-            initial_retried_targets=initial_retried_targets,
-        ):
-            return resp, attempt_stack.pop_all()
-
-        hop_auth = resp.request_info.headers.get(HttpHeader.AUTHORIZATION, "")
-        sent_digest_on_hop = hop_auth.lstrip().lower().startswith("digest ")
-        retry_method = resp.request_info.method
-        retry_url = resp.url
-        retry_auth = await digest_auth.handle_challenge(
-            retry_method,
-            retry_url,
-            resp.headers.getall(HttpHeader.WWW_AUTHENTICATE, []),
-            sent_nonce=sent_nonce,
-            sent_digest_header=sent_digest_on_hop,
-        )
-        if retry_auth is None:
-            return resp, attempt_stack.pop_all()
-
-        await attempt_stack.aclose()
-        retries += 1
-        if sent_digest_on_hop:
-            stale_retried = True
-        else:
-            initial_retried_targets.add(
-                (retry_method.upper(), _request_target(retry_url))
-            )
-        if (
-            retry_method.upper() == HttpMethod.GET
-            and cur_method.upper() != HttpMethod.GET
-        ):
-            cur_headers = {
-                k: v
-                for k, v in cur_headers.items()
-                if k.lower() not in ("content-length", "content-type")
-            }
-            cur_data = None
-        cur_method, cur_url = retry_method, retry_url
-        auth_header, sent_nonce = retry_auth
-        cur_headers = _replace_auth_header(cur_headers, auth_header)

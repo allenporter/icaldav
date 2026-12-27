@@ -33,6 +33,7 @@ from icaldav.protocol import CALDAV
 from icaldav.server.router import create_app
 from icaldav.store.memory import MemoryStore
 from icaldav.store.types import CollectionKind
+from icaldav.webdav.auth import AuthChallenge, parse_www_authenticate
 from icaldav.webdav.client.auth import (
     AuthProfile,
     AuthStore,
@@ -40,7 +41,6 @@ from icaldav.webdav.client.auth import (
     BearerAuth,
     OAuthAuth,
 )
-from icaldav.webdav.client.exceptions import AuthChallenge, parse_www_authenticate
 from icaldav.webdav.client.transport import RetryPolicy
 from icaldav.webdav.protocol import DAV, DavProp, Depth, LockScope, LockType, Overwrite
 from icaldav.webdav.store.types import PropertyTag

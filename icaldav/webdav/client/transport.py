@@ -14,13 +14,12 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from typing import Any, Self
-from urllib.parse import urlsplit
 
 import aiohttp
 from yarl import URL
 
-from icaldav.webdav.client.auth import AuthProvider, BasicAuth, DigestAuth
-from icaldav.webdav.client.auth.digest import send_with_digest_auth
+from icaldav.webdav.client.auth import AuthProvider
+from icaldav.webdav.client.auth.providers import RequestAuthHandler
 from icaldav.webdav.client.exceptions import (
     WebDavAuthError,
     WebDavPreconditionError,
@@ -404,10 +403,9 @@ class WebDavTransport:
         send_auth: bool,
         replayable: bool,
     ) -> tuple[aiohttp.ClientResponse, AsyncExitStack]:
-        if send_auth and isinstance(self.auth, DigestAuth):
-            return await send_with_digest_auth(
+        if send_auth and isinstance(self.auth, RequestAuthHandler):
+            return await self.auth.send_request(
                 session,
-                self.auth,
                 method,
                 url,
                 headers=headers,
@@ -418,16 +416,6 @@ class WebDavTransport:
             )
         req_headers = dict(headers) if headers else {}
         if send_auth and self.auth is not None:
-            if (
-                isinstance(self.auth, BasicAuth)
-                and self.auth.require_tls
-                and urlsplit(str(url)).scheme.lower() != "https"
-            ):
-                raise WebDavAuthError(
-                    url=str(url),
-                    status=0,
-                    message="Refusing to send HTTP Basic credentials over non-HTTPS URL",
-                )
             auth_header = await self.auth.get_auth_header(session=session)
             if auth_header:
                 _set_header(req_headers, HttpHeader.AUTHORIZATION, auth_header)
