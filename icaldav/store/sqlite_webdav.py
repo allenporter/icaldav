@@ -1,10 +1,10 @@
-"""Internal SQLite helpers implementing `WebDavStore` and `SyncStore` on `SQLiteStore`."""
+"""Internal SQLite helpers and mixin implementing `WebDavStore` and `SyncStore` on `SQLiteStore`."""
 
 from __future__ import annotations
 
 import hashlib
 import sqlite3
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator, AsyncIterator
 from datetime import timedelta
 
 import aiosqlite
@@ -17,10 +17,12 @@ from icaldav.store.sqlite_sync import (
     advance_counter,
     fetch_sync_page,
     prune_collection_tombstones,
+    record_tombstone_in_tx,
     resolve_sync_sequence,
 )
 from icaldav.store.types import CalDavCollectionMeta, CollectionKind
 from icaldav.webdav.store.sqlite_base import DESCENDANT_OR_SELF_SQL
+from icaldav.webdav.store.sqlite_sidecars import SQLiteConnMixin
 from icaldav.webdav.store.types import (
     CollectionMeta,
     CollectionPath,
@@ -30,6 +32,7 @@ from icaldav.webdav.store.types import (
     SyncDelta,
     SyncToken,
     parent_collection,
+    validate_byte_range,
 )
 
 _RESOURCE_META_COLUMNS = (
@@ -71,92 +74,13 @@ async def get_resource_meta_in_tx(
     return row_to_resource_meta(row) if row is not None else None
 
 
-async def get_collection_meta_in_tx(
-    conn: aiosqlite.Connection, coll_str: str
-) -> CalDavCollectionMeta | None:
-    """Fetch collection metadata, synthesizing root `'/'` without a DB row."""
-    if coll_str == "/":
-        return CalDavCollectionMeta(
-            path=CollectionPath(path="/"), kind=CollectionKind.COLLECTION
-        )
-    kind = await get_collection_kind_in_tx(conn, coll_str)
-    if kind is None:
-        return None
-    return CalDavCollectionMeta(path=CollectionPath(path=coll_str), kind=kind)
-
-
-async def list_children_in_tx(
-    conn: aiosqlite.Connection, coll_str: str
-) -> list[CollectionMeta | ResourceMeta]:
-    """Return sorted direct child collections and resources for `coll_str`."""
-    if coll_str != "/":
-        if await resource_exists_in_tx(conn, coll_str):
-            raise NotADirectoryError(
-                f"Path is a resource, not a collection: {coll_str}"
-            )
-        if await get_collection_kind_in_tx(conn, coll_str) is None:
-            raise FileNotFoundError(f"Collection not found: {coll_str}")
-
-    if coll_str == "/":
-        coll_query = (
-            "SELECT path, kind FROM collections "
-            "WHERE path != '/' AND instr(substr(path, 2), '/') = 0 "
-            "ORDER BY path ASC"
-        )
-        coll_params: tuple[str, ...] = ()
-    else:
-        coll_query = (
-            "SELECT path, kind FROM collections "
-            "WHERE substr(path, 1, length(?) + 1) = ? || '/' "
-            "AND instr(substr(path, length(?) + 2), '/') = 0 "
-            "ORDER BY path ASC"
-        )
-        coll_params = (coll_str, coll_str, coll_str)
-
-    children: list[CollectionMeta | ResourceMeta] = []
-    async with conn.execute(coll_query, coll_params) as cursor:
-        for row in await cursor.fetchall():
-            children.append(
-                CalDavCollectionMeta(
-                    path=CollectionPath(path=row["path"]),
-                    kind=CollectionKind(row["kind"]),
-                )
-            )
-    async with conn.execute(
-        f"SELECT {_RESOURCE_META_COLUMNS} FROM resources "
-        "WHERE collection_path = ? ORDER BY path ASC",
-        (coll_str,),
-    ) as cursor:
-        for row in await cursor.fetchall():
-            children.append(row_to_resource_meta(row))
-    children.sort(key=lambda item: item.path.canonical)
-    return children
-
-
-async def create_collection_in_tx(
-    conn: aiosqlite.Connection,
-    coll: CollectionPath,
-    kind: CollectionKind,
-) -> CalDavCollectionMeta:
-    """Create a collection validating root, duplicates, and parent existence."""
-    coll_str = coll.canonical
-    if coll_str == "/":
-        raise FileExistsError("Root collection '/' already exists")
-    if await get_collection_kind_in_tx(conn, coll_str) is not None or (
-        await resource_exists_in_tx(conn, coll_str)
-    ):
-        raise FileExistsError(f"Path already exists: {coll_str}")
-    parent = parent_collection(coll)
-    if (
-        parent.canonical != "/"
-        and await get_collection_kind_in_tx(conn, parent.canonical) is None
-    ):
-        raise FileNotFoundError(f"Parent collection does not exist: {parent.canonical}")
-    await conn.execute(
-        "INSERT INTO collections (path, sync_token_counter, kind) VALUES (?, 0, ?)",
-        (coll_str, kind.value),
-    )
-    return CalDavCollectionMeta(path=coll, kind=kind)
+async def fetch_resource_meta_required_in_tx(
+    conn: aiosqlite.Connection, res_str: str
+) -> ResourceMeta:
+    """Fetch `ResourceMeta` for a row just written inside the current transaction."""
+    meta = await get_resource_meta_in_tx(conn, res_str)
+    assert meta is not None
+    return meta
 
 
 async def validate_write_target_in_tx(
@@ -278,162 +202,269 @@ async def get_sync_changes_in_tx(
     )
 
 
-async def record_change_in_tx(
-    conn: aiosqlite.Connection,
-    coll_str: str,
-    res_str: str,
-    *,
-    deleted: bool,
-    max_age: timedelta | None,
-    max_per_collection: int | None,
-) -> str:
-    """Record a sync upsert or tombstone inside `conn` and return the new token URI."""
-    if not deleted and not await resource_exists_in_tx(conn, res_str):
-        raise FileNotFoundError(f"Resource not found: {res_str}")
-    if coll_str != "/" and await get_collection_kind_in_tx(conn, coll_str) is None:
-        raise FileNotFoundError(f"Collection not found: {coll_str}")
-    new_counter = await advance_counter(conn, coll_str)
-    if deleted:
-        await conn.execute(
-            "INSERT INTO tombstones (collection_path, path, token_id) VALUES (?, ?, ?) "
-            "ON CONFLICT(collection_path, path) DO UPDATE SET "
-            "token_id = excluded.token_id, deleted_at = CURRENT_TIMESTAMP",
-            (coll_str, res_str, new_counter),
-        )
-        await prune_collection_tombstones(
-            conn, coll_str, max_age=max_age, max_per_collection=max_per_collection
-        )
-    else:
-        await conn.execute(
-            "UPDATE resources SET token_id = ? WHERE path = ?",
-            (new_counter, res_str),
-        )
-        await conn.execute(
-            "DELETE FROM tombstones WHERE collection_path = ? AND path = ?",
-            (coll_str, res_str),
-        )
-    return SyncToken.for_collection(coll_str, new_counter).uri
+class SQLiteWebDavMixin(SQLiteConnMixin):
+    """Shared `WebDavStore` and `SyncStore` methods for `SQLiteStore`."""
 
+    _tombstone_max_age: timedelta | None
+    _tombstone_max_per_collection: int | None
 
-async def delete_collection_sync_in_tx(
-    conn: aiosqlite.Connection, coll_str: str
-) -> None:
-    """Clear tombstones and advance `min_sync_token` past prior tokens without deleting items."""
-    await conn.execute(
-        f"DELETE FROM tombstones WHERE {DESCENDANT_OR_SELF_SQL.format(col='collection_path')}",
-        (coll_str, coll_str, coll_str, coll_str, coll_str),
-    )
-    # Increment sync_token_counter first so previously issued tokens (including the latest) fail.
-    await conn.execute(
-        "UPDATE collections SET sync_token_counter = sync_token_counter + 1, "
-        "min_sync_token = sync_token_counter + 1 "
-        f"WHERE {DESCENDANT_OR_SELF_SQL.format(col='path')}",
-        (coll_str, coll_str, coll_str, coll_str, coll_str),
-    )
-
-
-async def read_byte_slice_in_tx(
-    conn: aiosqlite.Connection,
-    res_str: str,
-    start: int,
-    end: int | None,
-) -> bytes:
-    """Read the byte slice `[start, end)` for `res_str`, validating target kind."""
-    if res_str == "/" or await get_collection_kind_in_tx(conn, res_str) is not None:
-        raise IsADirectoryError(f"Path is a collection: {res_str}")
-    async with conn.execute(
-        "SELECT body, ics_data FROM resources WHERE path = ?",
-        (res_str,),
-    ) as cursor:
-        row = await cursor.fetchone()
-    if row is None:
-        raise FileNotFoundError(f"Resource not found: {res_str}")
-    raw_body = row["body"]
-    payload = (
-        bytes(raw_body)
-        if raw_body is not None
-        else str(row["ics_data"]).encode("utf-8")
-    )
-    slice_end = len(payload) if end is None else min(end, len(payload))
-    return payload[start:slice_end] if start < slice_end else b""
-
-
-async def get_calendar_sync_token_in_tx(
-    conn: aiosqlite.Connection, coll_str: str
-) -> str | None:
-    """Return the sync token URI for a calendar collection, or `None` otherwise."""
-    if coll_str == "/":
-        return None
-    async with conn.execute(
-        "SELECT sync_token_counter, kind FROM collections WHERE path = ?",
-        (coll_str,),
-    ) as cursor:
-        row = await cursor.fetchone()
-    if row is None or CollectionKind(row["kind"]) != CollectionKind.CALENDAR:
-        return None
-    return SyncToken.for_collection(coll_str, row["sync_token_counter"]).uri
-
-
-async def init_collection_sync_in_tx(conn: aiosqlite.Connection, coll_str: str) -> str:
-    """Return the sync token URI for an existing collection (or synthetic `'/'`)."""
-    async with conn.execute(
-        "SELECT sync_token_counter FROM collections WHERE path = ?",
-        (coll_str,),
-    ) as cursor:
-        row = await cursor.fetchone()
-    if row is None:
-        if coll_str == "/":
-            return SyncToken.for_collection("/", 0).uri
-        raise FileNotFoundError(f"Collection not found: {coll_str}")
-    return SyncToken.for_collection(coll_str, row["sync_token_counter"]).uri
-
-
-async def ensure_non_collection_pair_in_tx(
-    conn: aiosqlite.Connection, src_str: str, dst_str: str
-) -> None:
-    """Raise `IsADirectoryError` if either path refers to `'/'` or a collection."""
-    for candidate in (src_str, dst_str):
+    async def prune_tombstones(
+        self, collection: CollectionPath | str | None = None
+    ) -> int:
+        """Prune expired or excess deletion tombstones using configured limits."""
         if (
-            candidate == "/"
-            or await get_collection_kind_in_tx(conn, candidate) is not None
+            self._tombstone_max_age is None
+            and self._tombstone_max_per_collection is None
         ):
-            raise IsADirectoryError(f"Path is a collection: {candidate}")
-
-
-async def ensure_non_resource_pair_in_tx(
-    conn: aiosqlite.Connection, src_str: str, dst_str: str
-) -> None:
-    """Raise `NotADirectoryError` if either path refers to an existing resource."""
-    for candidate in (src_str, dst_str):
-        if await resource_exists_in_tx(conn, candidate):
-            raise NotADirectoryError(f"Path is a resource: {candidate}")
-
-
-async def prune_tombstones_in_tx(
-    conn: aiosqlite.Connection,
-    coll_str: str | None,
-    *,
-    max_age: timedelta | None,
-    max_per_collection: int | None,
-) -> int:
-    """Prune expired/excess tombstones for one or all collections."""
-    if coll_str is not None:
-        paths = [coll_str]
-    else:
-        async with conn.execute("SELECT path FROM collections") as cursor:
-            paths = [row["path"] for row in await cursor.fetchall()]
-    total = 0
-    for path in paths:
-        total += await prune_collection_tombstones(
-            conn, path, max_age=max_age, max_per_collection=max_per_collection
+            return 0
+        coll_str = (
+            CollectionPath.parse(collection).canonical
+            if collection is not None
+            else None
         )
-    return total
+        async with self.acquire_connection(write=True) as conn:
+            if coll_str is not None:
+                paths = [coll_str]
+            else:
+                async with conn.execute("SELECT path FROM collections") as cursor:
+                    paths = [row["path"] for row in await cursor.fetchall()]
+            total = 0
+            for path in paths:
+                total += await prune_collection_tombstones(
+                    conn,
+                    path,
+                    max_age=self._tombstone_max_age,
+                    max_per_collection=self._tombstone_max_per_collection,
+                )
+            return total
 
+    async def get_resource_meta(self, path: ResourcePath | str) -> ResourceMeta | None:
+        """Return lightweight metadata for `path`, or `None` if absent or a collection."""
+        async with self.acquire_connection(write=False) as conn:
+            return await get_resource_meta_in_tx(
+                conn, ResourcePath.parse(path).canonical
+            )
 
-async def fetch_resource_meta_required_in_tx(
-    conn: aiosqlite.Connection, res_str: str
-) -> ResourceMeta:
-    """Fetch `ResourceMeta` for a row just written inside the current transaction."""
-    meta = await get_resource_meta_in_tx(conn, res_str)
-    assert meta is not None
-    return meta
+    async def get_collection_meta(
+        self, path: CollectionPath | str
+    ) -> CollectionMeta | None:
+        """Return metadata for `path` (synthesizing root `'/'`), or `None` if absent."""
+        coll_str = CollectionPath.parse(path).canonical
+        if coll_str == "/":
+            return CalDavCollectionMeta(
+                path=CollectionPath(path="/"), kind=CollectionKind.COLLECTION
+            )
+        async with self.acquire_connection(write=False) as conn:
+            kind = await get_collection_kind_in_tx(conn, coll_str)
+        if kind is None:
+            return None
+        return CalDavCollectionMeta(path=CollectionPath(path=coll_str), kind=kind)
+
+    async def list_children(
+        self, collection: CollectionPath | str
+    ) -> list[CollectionMeta | ResourceMeta]:
+        """Return direct child collections and resources sorted by canonical path."""
+        coll_str = CollectionPath.parse(collection).canonical
+        async with self.acquire_connection(write=False) as conn:
+            if coll_str != "/":
+                if await resource_exists_in_tx(conn, coll_str):
+                    raise NotADirectoryError(
+                        f"Path is a resource, not a collection: {coll_str}"
+                    )
+                if await get_collection_kind_in_tx(conn, coll_str) is None:
+                    raise FileNotFoundError(f"Collection not found: {coll_str}")
+
+            if coll_str == "/":
+                coll_query = (
+                    "SELECT path, kind FROM collections "
+                    "WHERE path != '/' AND instr(substr(path, 2), '/') = 0 "
+                    "ORDER BY path ASC"
+                )
+                coll_params: tuple[str, ...] = ()
+            else:
+                coll_query = (
+                    "SELECT path, kind FROM collections "
+                    "WHERE substr(path, 1, length(?) + 1) = ? || '/' "
+                    "AND instr(substr(path, length(?) + 2), '/') = 0 "
+                    "ORDER BY path ASC"
+                )
+                coll_params = (coll_str, coll_str, coll_str)
+
+            children: list[CollectionMeta | ResourceMeta] = []
+            async with conn.execute(coll_query, coll_params) as cursor:
+                for row in await cursor.fetchall():
+                    children.append(
+                        CalDavCollectionMeta(
+                            path=CollectionPath(path=row["path"]),
+                            kind=CollectionKind(row["kind"]),
+                        )
+                    )
+            async with conn.execute(
+                f"SELECT {_RESOURCE_META_COLUMNS} FROM resources "
+                "WHERE collection_path = ? ORDER BY path ASC",
+                (coll_str,),
+            ) as cursor:
+                for row in await cursor.fetchall():
+                    children.append(row_to_resource_meta(row))
+        children.sort(key=lambda item: item.path.canonical)
+        return children
+
+    async def open_read(
+        self,
+        path: ResourcePath | str,
+        *,
+        start: int = 0,
+        end: int | None = None,
+    ) -> AsyncGenerator[bytes]:
+        """Stream raw bytes in the half-open range `[start, end)` from `path`."""
+        validate_byte_range(start, end)
+        res_str = ResourcePath.parse(path).canonical
+        async with self.acquire_connection(write=False) as conn:
+            if (
+                res_str == "/"
+                or await get_collection_kind_in_tx(conn, res_str) is not None
+            ):
+                raise IsADirectoryError(f"Path is a collection: {res_str}")
+            async with conn.execute(
+                "SELECT body, ics_data FROM resources WHERE path = ?",
+                (res_str,),
+            ) as cursor:
+                row = await cursor.fetchone()
+            if row is None:
+                raise FileNotFoundError(f"Resource not found: {res_str}")
+            raw_body = row["body"]
+            payload = (
+                bytes(raw_body)
+                if raw_body is not None
+                else str(row["ics_data"]).encode("utf-8")
+            )
+        slice_end = len(payload) if end is None else min(end, len(payload))
+        data = payload[start:slice_end] if start < slice_end else b""
+        if data:
+            yield data
+
+    async def create_collection(
+        self,
+        path: CollectionPath | str,
+        *,
+        kind: CollectionKind = CollectionKind.COLLECTION,
+    ) -> CollectionMeta:
+        """Create a new empty collection of the specified `kind`."""
+        coll = CollectionPath.parse(path)
+        coll_str = coll.canonical
+        if coll_str == "/":
+            raise FileExistsError("Root collection '/' already exists")
+        async with self.acquire_connection(write=True) as conn:
+            if await get_collection_kind_in_tx(conn, coll_str) is not None or (
+                await resource_exists_in_tx(conn, coll_str)
+            ):
+                raise FileExistsError(f"Path already exists: {coll_str}")
+            parent = parent_collection(coll)
+            if (
+                parent.canonical != "/"
+                and await get_collection_kind_in_tx(conn, parent.canonical) is None
+            ):
+                raise FileNotFoundError(
+                    f"Parent collection does not exist: {parent.canonical}"
+                )
+            await conn.execute(
+                "INSERT INTO collections (path, sync_token_counter, kind) VALUES (?, 0, ?)",
+                (coll_str, kind.value),
+            )
+        return CalDavCollectionMeta(path=coll, kind=kind)
+
+    async def get_sync_token(self, collection: CollectionPath | str) -> str | None:
+        """Return the latest sync token URI for a calendar collection, or `None`."""
+        coll_str = CollectionPath.parse(collection).canonical
+        if coll_str == "/":
+            return None
+        async with self.acquire_connection(write=False) as conn:
+            async with conn.execute(
+                "SELECT sync_token_counter, kind FROM collections WHERE path = ?",
+                (coll_str,),
+            ) as cursor:
+                row = await cursor.fetchone()
+        if row is None or CollectionKind(row["kind"]) != CollectionKind.CALENDAR:
+            return None
+        return SyncToken.for_collection(coll_str, row["sync_token_counter"]).uri
+
+    async def init_collection(self, collection: CollectionPath | str) -> str:
+        """Return the sync token URI for an existing collection (or synthetic `'/'`)."""
+        coll_str = CollectionPath.parse(collection).canonical
+        async with self.acquire_connection(write=False) as conn:
+            async with conn.execute(
+                "SELECT sync_token_counter FROM collections WHERE path = ?",
+                (coll_str,),
+            ) as cursor:
+                row = await cursor.fetchone()
+        if row is None:
+            if coll_str == "/":
+                return SyncToken.for_collection("/", 0).uri
+            raise FileNotFoundError(f"Collection not found: {coll_str}")
+        return SyncToken.for_collection(coll_str, row["sync_token_counter"]).uri
+
+    async def get_sync_changes(
+        self,
+        collection: CollectionPath | str,
+        sync_token: str | None = None,
+        limit: int | None = None,
+    ) -> SyncDelta:
+        """Return metadata-free changed and deleted paths since `sync_token`."""
+        async with self.acquire_connection(write=False) as conn:
+            return await get_sync_changes_in_tx(
+                conn, CollectionPath.parse(collection).canonical, sync_token, limit
+            )
+
+    async def record_change(
+        self,
+        collection: CollectionPath | str,
+        path: ResourcePath | str,
+        *,
+        deleted: bool,
+    ) -> str:
+        """Record a sync upsert (`deleted=False`) or tombstone (`deleted=True`)."""
+        coll_str = CollectionPath.parse(collection).canonical
+        res_str = ResourcePath.parse(path).canonical
+        async with self.acquire_connection(write=True) as conn:
+            if not deleted and not await resource_exists_in_tx(conn, res_str):
+                raise FileNotFoundError(f"Resource not found: {res_str}")
+            if (
+                coll_str != "/"
+                and await get_collection_kind_in_tx(conn, coll_str) is None
+            ):
+                raise FileNotFoundError(f"Collection not found: {coll_str}")
+            new_counter = await advance_counter(conn, coll_str)
+            if deleted:
+                await record_tombstone_in_tx(conn, coll_str, res_str, new_counter)
+                await prune_collection_tombstones(
+                    conn,
+                    coll_str,
+                    max_age=self._tombstone_max_age,
+                    max_per_collection=self._tombstone_max_per_collection,
+                )
+            else:
+                await conn.execute(
+                    "UPDATE resources SET token_id = ? WHERE path = ?",
+                    (new_counter, res_str),
+                )
+                await conn.execute(
+                    "DELETE FROM tombstones WHERE collection_path = ? AND path = ?",
+                    (coll_str, res_str),
+                )
+        return SyncToken.for_collection(coll_str, new_counter).uri
+
+    async def delete_collection_sync(self, collection: CollectionPath | str) -> None:
+        """Clear tombstones and invalidate prior sync tokens beneath `collection`."""
+        coll_str = CollectionPath.parse(collection).canonical
+        async with self.acquire_connection(write=True) as conn:
+            await conn.execute(
+                f"DELETE FROM tombstones WHERE {DESCENDANT_OR_SELF_SQL.format(col='collection_path')}",
+                (coll_str, coll_str, coll_str, coll_str, coll_str),
+            )
+            # Increment sync_token_counter first so previously issued tokens (including the latest) fail.
+            await conn.execute(
+                "UPDATE collections SET sync_token_counter = sync_token_counter + 1, "
+                "min_sync_token = sync_token_counter + 1 "
+                f"WHERE {DESCENDANT_OR_SELF_SQL.format(col='path')}",
+                (coll_str, coll_str, coll_str, coll_str, coll_str),
+            )

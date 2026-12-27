@@ -17,6 +17,7 @@ import pytest
 
 import icaldav.store.sqlite as sqlite_mod
 from icaldav.store import sqlite_principal as sp_mod
+from icaldav.store import sqlite_webdav as sqlite_webdav_mod
 from icaldav.store.sqlite import SQLiteStore
 from icaldav.store.sqlite_base import migrate_schema
 from icaldav.store.sqlite_principal import SQLitePrincipalStore
@@ -24,7 +25,6 @@ from icaldav.store.types import (
     CalendarResource,
     CollectionKind,
     PrincipalInfo,
-    SyncChanges,
 )
 from icaldav.webdav.store import sqlite_base as sqlite_base_mod
 from icaldav.webdav.store.types import (
@@ -844,15 +844,17 @@ async def test_sqlite_store_get_changes_since_snapshot_isolation(
 ) -> None:
     """get_changes_since reads collections and resources from one WAL snapshot."""
     db_file = tmp_path / "wal_snapshot.db"
-    orig_initial_sync_changes = sqlite_mod.initial_sync_changes
+    orig_fetch_sync_page = sqlite_webdav_mod.fetch_sync_page
 
-    async def _concurrent_initial_sync(
+    async def _concurrent_fetch_sync_page(
         conn: aiosqlite.Connection,
+        base_query: str,
+        params: tuple[str | int, ...],
         coll_str: str,
         curr_token_str: str,
         limit: int | None,
         min_sync_token: int,
-    ) -> SyncChanges:
+    ) -> tuple[list[sqlite3.Row], str, bool]:
         with contextlib.closing(sqlite3.connect(db_file, autocommit=True)) as writer:
             writer.execute(
                 "UPDATE collections SET sync_token_counter = 2 WHERE path = '/work'"
@@ -862,8 +864,14 @@ async def test_sqlite_store_get_changes_since_snapshot_isolation(
                 "VALUES ('/work/e2.ics', '/work', 'e2', ?, 'uid-2', 2)",
                 (SAMPLE_ICS_2,),
             )
-        return await orig_initial_sync_changes(
-            conn, coll_str, curr_token_str, limit, min_sync_token
+        return await orig_fetch_sync_page(
+            conn,
+            base_query,
+            params,
+            coll_str,
+            curr_token_str,
+            limit,
+            min_sync_token,
         )
 
     store = SQLiteStore(db_file)
@@ -871,7 +879,9 @@ async def test_sqlite_store_get_changes_since_snapshot_isolation(
         await store.create_collection("/work", kind=CollectionKind.CALENDAR)
         await store.save_resource(_res("/work/e1.ics", "uid-1", "e1"))
 
-        with patch.object(sqlite_mod, "initial_sync_changes", _concurrent_initial_sync):
+        with patch.object(
+            sqlite_webdav_mod, "fetch_sync_page", _concurrent_fetch_sync_page
+        ):
             changes = await store.get_changes_since("/work", sync_token=None)
         assert changes.sync_token == SyncToken.for_collection("/work", 1).uri
         assert [r.path.canonical for r in changes.changed] == ["/work/e1.ics"]

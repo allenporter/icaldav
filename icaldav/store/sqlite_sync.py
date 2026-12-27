@@ -11,8 +11,10 @@ from datetime import UTC, datetime, timedelta
 
 import aiosqlite
 
-from icaldav.store.sqlite_base import row_to_stored_resource
-from icaldav.store.types import CalendarResource, SyncChanges
+from icaldav.webdav.store.sqlite_sidecars import (
+    delete_acl_in_tx,
+    delete_properties_in_tx,
+)
 from icaldav.webdav.store.sqlite_sync_sidecar import (
     fetch_sync_page as fetch_sync_page,
 )
@@ -149,6 +151,25 @@ async def prune_collection_tombstones(
     return deleted_count
 
 
+async def record_tombstone_in_tx(
+    conn: aiosqlite.Connection,
+    coll_str: str,
+    res_str: str,
+    token_id: int,
+) -> None:
+    """Upsert a deletion tombstone for `res_str` in `coll_str` at `token_id`."""
+    await conn.execute(
+        """
+        INSERT INTO tombstones (collection_path, path, token_id)
+        VALUES (?, ?, ?)
+        ON CONFLICT(collection_path, path) DO UPDATE SET
+            token_id = excluded.token_id,
+            deleted_at = CURRENT_TIMESTAMP
+        """,
+        (coll_str, res_str, token_id),
+    )
+
+
 async def record_removed_tombstones(
     conn: aiosqlite.Connection,
     dst_str: str,
@@ -157,16 +178,7 @@ async def record_removed_tombstones(
     """Record tombstones for removed calendar members before replacing the collection."""
     for old_path in removed_paths:
         new_counter = await advance_counter(conn, dst_str)
-        await conn.execute(
-            """
-            INSERT INTO tombstones (collection_path, path, token_id)
-            VALUES (?, ?, ?)
-            ON CONFLICT(collection_path, path) DO UPDATE SET
-                token_id = excluded.token_id,
-                deleted_at = CURRENT_TIMESTAMP
-            """,
-            (dst_str, old_path, new_counter),
-        )
+        await record_tombstone_in_tx(conn, dst_str, old_path, new_counter)
 
 
 async def delete_resource_in_tx(
@@ -189,21 +201,12 @@ async def delete_resource_in_tx(
 
     new_counter = await advance_counter(conn, coll_str)
     await conn.execute("DELETE FROM resources WHERE path = ?", (res_str,))
-    await conn.execute("DELETE FROM properties WHERE path = ?", (res_str,))
-    await conn.execute("DELETE FROM acls WHERE path = ?", (res_str,))
+    await delete_properties_in_tx(conn, res_str, recursive=False)
+    await delete_acl_in_tx(conn, res_str, recursive=False)
     # RFC 4918 §6.1 #8: unmapping a lock-root deletes its lock (except cross-kind overwrite, §7.6).
     if not preserve_root_lock:
         await conn.execute("DELETE FROM locks WHERE lock_root = ?", (res_str,))
-    await conn.execute(
-        """
-        INSERT INTO tombstones (collection_path, path, token_id)
-        VALUES (?, ?, ?)
-        ON CONFLICT(collection_path, path) DO UPDATE SET
-            token_id = excluded.token_id,
-            deleted_at = CURRENT_TIMESTAMP
-        """,
-        (coll_str, res_str, new_counter),
-    )
+    await record_tombstone_in_tx(conn, coll_str, res_str, new_counter)
     await prune_collection_tombstones(
         conn,
         coll_str,
@@ -211,78 +214,3 @@ async def delete_resource_in_tx(
         max_per_collection=max_per_collection,
     )
     return True
-
-
-async def initial_sync_changes(
-    conn: aiosqlite.Connection,
-    coll_str: str,
-    curr_token_str: str,
-    limit: int | None,
-    min_sync_token: int,
-) -> SyncChanges:
-    base_query = (
-        "SELECT path, etag, ics_data, uid, content_type, content_length, "
-        "token_id, created_at, updated_at FROM resources "
-        "WHERE collection_path = ? ORDER BY token_id ASC, path ASC"
-    )
-    selected, page_token, has_more = await fetch_sync_page(
-        conn,
-        base_query,
-        (coll_str,),
-        coll_str,
-        curr_token_str,
-        limit,
-        min_sync_token,
-    )
-    return SyncChanges(
-        sync_token=page_token,
-        changed=[row_to_stored_resource(r) for r in selected],
-        deleted_hrefs=[],
-        has_more=has_more,
-    )
-
-
-async def delta_sync_changes(
-    conn: aiosqlite.Connection,
-    coll_str: str,
-    token_num: int,
-    curr_token_str: str,
-    limit: int | None,
-) -> SyncChanges:
-    base_query = """
-        SELECT 'changed' AS kind, path, etag, ics_data, uid, content_type, content_length, token_id, created_at, updated_at
-        FROM resources
-        WHERE collection_path = ? AND token_id > ?
-        UNION ALL
-        SELECT 'deleted' AS kind, t.path, NULL AS etag, NULL AS ics_data, NULL AS uid, NULL AS content_type, NULL AS content_length, t.token_id, NULL AS created_at, NULL AS updated_at
-        FROM tombstones t
-        WHERE t.collection_path = ? AND t.token_id > ?
-          AND NOT EXISTS (
-              SELECT 1 FROM resources r WHERE r.path = t.path
-          )
-        ORDER BY token_id ASC, path ASC
-    """
-    selected, page_token, has_more = await fetch_sync_page(
-        conn,
-        base_query,
-        (coll_str, token_num, coll_str, token_num),
-        coll_str,
-        curr_token_str,
-        limit,
-        0,
-    )
-
-    changed_res: list[CalendarResource] = []
-    deleted_hrefs: list[str] = []
-    for row in selected:
-        if row["kind"] == "changed":
-            changed_res.append(row_to_stored_resource(row))
-        else:
-            deleted_hrefs.append(row["path"])
-
-    return SyncChanges(
-        sync_token=page_token,
-        changed=changed_res,
-        deleted_hrefs=deleted_hrefs,
-        has_more=has_more,
-    )
