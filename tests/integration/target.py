@@ -166,7 +166,11 @@ class ExternalCalDavTarget:
         auth: BasicAuth | None = None
         lifecycle_headers: dict[str, str] = {}
         if self._config.username is not None:
-            auth = BasicAuth(self._config.username, self._config.password or "")
+            auth = BasicAuth(
+                self._config.username,
+                self._config.password or "",
+                require_tls=urlparse(self._config.base_url).scheme == "https",
+            )
             lifecycle_headers["Authorization"] = await auth.get_auth_header()
 
         self._lifecycle_session = aiohttp.ClientSession(headers=lifecycle_headers)

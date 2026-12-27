@@ -145,6 +145,7 @@ async def _open_asgi(
         basic_verifier=dict_basic_verifier({"alice": "secret"}),
         bearer_verifier=dict_bearer_verifier({"tok-alice": "alice"}),
         allow_anonymous=allow_anonymous,
+        require_tls_for_basic=False,
     )
     router = CalDavRouter(
         store,
@@ -180,7 +181,10 @@ async def test_asgi_lifespan_starts_and_closes_stores() -> None:
     router = CalDavRouter(
         store,
         principal_store=InMemoryPrincipalStore([_ALICE]),
-        auth=HttpAuthConfig(basic_verifier=dict_basic_verifier({"alice": "secret"})),
+        auth=HttpAuthConfig(
+            basic_verifier=dict_basic_verifier({"alice": "secret"}),
+            require_tls_for_basic=False,
+        ),
     )
     asgi_app = router.create_asgi_app()
     closed = False

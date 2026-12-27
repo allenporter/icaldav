@@ -17,6 +17,13 @@
       "line_start": 309,
       "line_end": 313,
       "quote": "When a particular precondition is not satisfied or a particular postcondition cannot be achieved, the appropriate XML element MUST be returned as the child of a top-level DAV:error element in the response body, unless otherwise negotiated by the request."
+    },
+    {
+      "rfc": 4918,
+      "section": "16",
+      "line_start": 5460,
+      "line_end": 5468,
+      "quote": "Each precondition and postcondition has a unique XML element\n   associated with it.  In a 207 Multi-Status response, the XML element\n   MUST appear inside an 'error' element in the appropriate 'propstat or\n   'response' element depending on whether the condition applies to one\n   or more properties or to the resource as a whole.  In all other error\n   responses where this specification's 'error' body is used, the\n   precondition/postcondition XML element MUST be returned as the child\n   of a top-level 'error' element in the response body, unless otherwise\n   negotiated by the request, along with an appropriate response status."
     }
   ],
   "statement": "CalDAV servers MUST match XML element names by qualified namespace URI rather than local name alone — rejecting spoofed REPORT root namespaces with 403 <DAV:error><DAV:supported-report/></DAV:error>, rejecting unqualified property names inside DAV:prop with 400, never confusing identically named elements in different namespaces (such as CALDAV:prop vs DAV:prop, CALDAV:href vs DAV:href, or custom-namespace getetag vs DAV:getetag) — and MUST return unsatisfied precondition errors with HTTP 403 or 409 and the precondition XML element under a top-level DAV:error element.",

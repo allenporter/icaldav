@@ -849,6 +849,7 @@ async def create_seeded_app() -> web.Application:
         auth = HttpAuthConfig(
             basic_verifier=dict_basic_verifier(_USERS),
             allow_anonymous=False,
+            require_tls_for_basic=False,
         )
         app = create_app(
             store,

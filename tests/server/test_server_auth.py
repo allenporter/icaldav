@@ -92,6 +92,7 @@ async def test_basic_auth_utf8_and_snapshot_isolation() -> None:
     auth = HttpAuthConfig(
         basic_verifier=dict_basic_verifier(users),
         realm='CalDAV "Prod" \\ 1',
+        require_tls_for_basic=False,
     )
     users["alice"] = "mutated"
 
@@ -167,6 +168,7 @@ async def test_bearer_and_dual_scheme_challenges() -> None:
         basic_verifier=dict_basic_verifier({"alice": "secret"}),
         bearer_verifier=dict_bearer_verifier(tokens),
         realm="DualRealm",
+        require_tls_for_basic=False,
     )
     tokens["tok-123"] = "mutated"
 
@@ -244,6 +246,7 @@ async def test_malformed_authorization_always_returns_401_even_when_allow_anonym
         basic_verifier=dict_basic_verifier({"alice": "secret"}),
         bearer_verifier=dict_bearer_verifier({"tok-1": "alice"}),
         allow_anonymous=True,
+        require_tls_for_basic=False,
     )
     ps = InMemoryPrincipalStore(principals=[_ALICE])
     app = create_app(
@@ -261,7 +264,10 @@ async def test_malformed_authorization_always_returns_401_even_when_allow_anonym
 
 async def test_duplicate_authorization_headers_and_single_scheme_mismatch() -> None:
     """Duplicate Authorization headers and unconfigured schemes return 401 without wrong challenges."""
-    auth = HttpAuthConfig(basic_verifier=dict_basic_verifier({"alice": "secret"}))
+    auth = HttpAuthConfig(
+        basic_verifier=dict_basic_verifier({"alice": "secret"}),
+        require_tls_for_basic=False,
+    )
     ps = InMemoryPrincipalStore(principals=[_ALICE])
     app = create_app(
         MemoryStore(),
@@ -330,6 +336,7 @@ async def test_allow_anonymous_enforces_options_and_evaluates_unauthenticated_ac
     auth = HttpAuthConfig(
         basic_verifier=dict_basic_verifier({"alice": "secret"}),
         allow_anonymous=True,
+        require_tls_for_basic=False,
     )
     ps = InMemoryPrincipalStore(principals=[_ALICE])
     app = create_app(
@@ -374,6 +381,7 @@ async def test_allow_anonymous_forces_401_on_current_user_principal_propfind() -
     auth = HttpAuthConfig(
         basic_verifier=dict_basic_verifier({"alice": "secret"}),
         allow_anonymous=True,
+        require_tls_for_basic=False,
     )
     store = MemoryStore()
     await store.create_collection("/public", kind=CollectionKind.CALENDAR)
@@ -485,6 +493,7 @@ async def test_caldav_client_interop_with_basic_and_bearer_auth() -> None:
         basic_verifier=dict_basic_verifier({"alice": "secret"}),
         bearer_verifier=dict_bearer_verifier({"tok-xyz": "alice"}),
         realm="Interop",
+        require_tls_for_basic=False,
     )
     ps = InMemoryPrincipalStore(principals=[_ALICE])
     app = create_app(
@@ -502,7 +511,9 @@ async def test_caldav_client_interop_with_basic_and_bearer_auth() -> None:
             assert exc_info.value.status == 401
             assert len(exc_info.value.challenges) == 2
 
-        async with CalDavClient(auth=BasicAuth("alice", "secret")) as basic_client:
+        async with CalDavClient(
+            auth=BasicAuth("alice", "secret", require_tls=False)
+        ) as basic_client:
             items = await basic_client.propfind(url, depth=0)
             assert len(items) == 1
 
@@ -516,6 +527,7 @@ async def test_xml_endpoints_reject_non_identity_content_encoding() -> None:
     auth = HttpAuthConfig(
         basic_verifier=dict_basic_verifier({"alice": "secret"}),
         allow_anonymous=True,
+        require_tls_for_basic=False,
     )
     ps = InMemoryPrincipalStore(principals=[_ALICE])
     app = create_app(
@@ -559,7 +571,6 @@ async def test_basic_require_tls_and_forwarded_proto() -> None:
         principal_store=ps,
         auth=HttpAuthConfig(
             basic_verifier=dict_basic_verifier({"alice": "secret"}),
-            require_tls_for_basic=True,
             trust_forwarded_proto=False,
         ),
         owner_href=_ALICE.principal_path,

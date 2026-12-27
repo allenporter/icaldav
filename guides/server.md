@@ -39,6 +39,8 @@ async def build_app() -> web.Application:
         auth = HttpAuthConfig(
             basic_verifier=dict_basic_verifier({"alice": "change-me"}),
             allow_anonymous=False,
+            # Local plaintext HTTP example only; omit (default True) over TLS.
+            require_tls_for_basic=False,
         )
         return create_app(
             store,
@@ -80,7 +82,7 @@ parent.add_subapp("/dav", caldav_app)
 
 ## Authentication (`HttpAuthConfig`)
 
-`HttpAuthConfig` from `icaldav.server` accepts `basic_verifier`, `bearer_verifier`, or both (raising `ValueError` if neither is provided). `icaldav.webdav.server.auth` ships constant-time mapping helpers `dict_basic_verifier` and `dict_bearer_verifier`, or you can pass custom async callables:
+`HttpAuthConfig` from `icaldav.server` accepts `basic_verifier`, `bearer_verifier`, `digest_provider`, or any combination (raising `ValueError` if none is provided). `icaldav.webdav.server.auth` ships constant-time mapping helpers `dict_basic_verifier`, `dict_bearer_verifier`, and `dict_digest_verifier` (with `DigestAuthProvider`), or you can pass custom async callables:
 
 - `BasicVerifier`: `async def verify(username: str, password: str) -> str | None`
 - `BearerVerifier`: `async def verify(token: str) -> str | None`
@@ -92,6 +94,8 @@ Defaults on `icaldav.server.HttpAuthConfig`:
 | `realm` | `"CalDAV"` | Printable ASCII string sent in `WWW-Authenticate` |
 | `allow_anonymous` | `False` | When `True`, requests without `Authorization` run as unauthenticated, except `PROPFIND` asking for `DAV:current-user-principal` still returns `401` (RFC 6764 §7) |
 | `exempt_paths` | `frozenset({"/.well-known/caldav", "/.well-known/caldav/"})` | Applies to `GET` and `HEAD` only; `PROPFIND` is still authenticated when `allow_anonymous=False` |
+| `require_tls_for_basic` | `True` | Enforces RFC 4918 §20.1 by refusing HTTP Basic challenges and credentials over insecure connections; pass `False` only for local loopback development or behind a TLS-terminating proxy without `trust_forwarded_proto=True` |
+| `trust_forwarded_proto` | `False` | When `True`, treats a single unambiguous `X-Forwarded-Proto: https` header from a trusted reverse proxy as secure |
 
 Any request carrying a malformed, duplicate, or invalid `Authorization` header always returns `401 Unauthorized` with `Cache-Control: no-store`, even when `allow_anonymous=True`.
 

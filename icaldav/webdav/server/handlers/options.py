@@ -21,6 +21,8 @@ ROOT_OR_PRINCIPAL_ALLOW_METHODS: frozenset[HttpMethod] = frozenset(
     {
         HttpMethod.OPTIONS,
         HttpMethod.PROPFIND,
+        HttpMethod.COPY,
+        HttpMethod.MOVE,
         HttpMethod.REPORT,
         HttpMethod.ACL,
         HttpMethod.LOCK,

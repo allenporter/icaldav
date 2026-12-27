@@ -454,10 +454,10 @@ async def test_i_depth_001_leaf_reports_ignore_depth(
         ("DELETE", "calendar", "0", 400, "collection_method_depth"),
         ("DELETE", "calendar", "1", 400, "collection_method_depth"),
         ("DELETE", "calendar", "2", 400, "collection_method_depth"),
-        # COPY on collections (§9.8.3) and reserved targets.
-        ("COPY", "root", "omitted", 405, "collection_method_depth"),
-        ("COPY", "principals", "omitted", 405, "collection_method_depth"),
-        ("COPY", "principal", "omitted", 405, "collection_method_depth"),
+        # COPY on collections (§9.8.3) and reserved targets (§9.8/§9.8.5 403 Forbidden).
+        ("COPY", "root", "omitted", 403, "collection_method_depth"),
+        ("COPY", "principals", "omitted", 403, "collection_method_depth"),
+        ("COPY", "principal", "omitted", 403, "collection_method_depth"),
         ("COPY", "ordinary", "omitted", 201, "collection_method_depth"),
         ("COPY", "ordinary", "0", 201, "collection_method_depth"),
         ("COPY", "ordinary", "infinity", 201, "collection_method_depth"),
@@ -468,10 +468,10 @@ async def test_i_depth_001_leaf_reports_ignore_depth(
         ("COPY", "calendar", "infinity", 201, "collection_method_depth"),
         ("COPY", "calendar", "1", 400, "collection_method_depth"),
         ("COPY", "calendar", "duplicate", 400, "collection_method_depth"),
-        # MOVE on collections (§9.9.2) and reserved targets.
-        ("MOVE", "root", "omitted", 405, "collection_method_depth"),
-        ("MOVE", "principals", "omitted", 405, "collection_method_depth"),
-        ("MOVE", "principal", "omitted", 405, "collection_method_depth"),
+        # MOVE on collections (§9.9.2) and reserved targets (§9.9/§9.9.4 403 Forbidden).
+        ("MOVE", "root", "omitted", 403, "collection_method_depth"),
+        ("MOVE", "principals", "omitted", 403, "collection_method_depth"),
+        ("MOVE", "principal", "omitted", 403, "collection_method_depth"),
         ("MOVE", "ordinary", "omitted", 201, "collection_method_depth"),
         ("MOVE", "ordinary", "infinity", 201, "collection_method_depth"),
         ("MOVE", "ordinary", "0", 400, "collection_method_depth"),

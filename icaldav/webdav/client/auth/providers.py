@@ -25,13 +25,13 @@ class AuthProvider(Protocol):
 class BasicAuth:
     """HTTP Basic Authentication provider (RFC 7617).
 
-    `require_tls` defaults to `False` for backwards compatibility with loopback
-    development and existing callers; set `require_tls=True` to refuse sending
-    Basic credentials over non-HTTPS URLs per RFC 4918 §20.1.
+    `require_tls` defaults to `True` per RFC 4918 §20.1 so Basic credentials
+    are refused on non-HTTPS URLs; set `require_tls=False` explicitly only for
+    local loopback development or tests over plaintext HTTP.
     """
 
     def __init__(
-        self, username: str, password: str = "", *, require_tls: bool = False
+        self, username: str, password: str = "", *, require_tls: bool = True
     ) -> None:
         """Initialize Basic credentials, validating username per RFC 7617 §2."""
         self._header = aiohttp.encode_basic_auth(username, password)

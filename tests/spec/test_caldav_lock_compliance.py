@@ -88,12 +88,21 @@ async def test_control_baseline_put_and_get(bridge: CalDavWireBridge) -> None:
 
 
 @pytest.mark.spec_invariant("I-LOCK-001")
+@pytest.mark.parametrize("target", ["/", "/principals/", "/cal/", "/cal/ev.ics"])
 async def test_i_lock_001_options_advertises_class_2(
-    bridge: CalDavWireBridge, spec_policy: PolicyConfig
+    bridge: CalDavWireBridge, spec_policy: PolicyConfig, target: str
 ) -> None:
-    """I-LOCK-001: OPTIONS advertises DAV Class 2 and LOCK/UNLOCK in Allow."""
+    """I-LOCK-001: OPTIONS advertises DAV Class 1 and 2 and LOCK/UNLOCK in Allow across targets."""
     assert (await bridge.request("MKCALENDAR", "/cal/")).status == 201
-    resp = await bridge.request("OPTIONS", "/cal/")
+    assert (
+        await bridge.request(
+            "PUT",
+            "/cal/ev.ics",
+            headers=ICS_HEADERS,
+            body=make_ics("lock-opt-1", "Options Event"),
+        )
+    ).status == 201
+    resp = await bridge.request("OPTIONS", target)
     allow_hdr = resp.header("Allow")
     violations = evaluate_raw(
         "lock_discovery_and_capabilities",

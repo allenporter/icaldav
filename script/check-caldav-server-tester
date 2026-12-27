@@ -316,6 +316,7 @@ async def _run_tester_async(uvx_bin: str, *, verbose: bool) -> str:
         auth = HttpAuthConfig(
             basic_verifier=dict_basic_verifier({_USERNAME: _PASSWORD}),
             allow_anonymous=False,
+            require_tls_for_basic=False,
         )
         app = create_app(
             store,

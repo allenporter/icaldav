@@ -909,10 +909,15 @@ async def test_discover_loopback_against_icaldav_server() -> None:
     app = create_app(
         store,
         principal_store=InMemoryPrincipalStore([alice]),
-        auth=HttpAuthConfig(basic_verifier=dict_basic_verifier({"alice": "secret"})),
+        auth=HttpAuthConfig(
+            basic_verifier=dict_basic_verifier({"alice": "secret"}),
+            require_tls_for_basic=False,
+        ),
         owner_href=alice.principal_path,
     )
-    async with _client_for(app, auth=BasicAuth("alice", "secret")) as (client, base):
+    async with _client_for(
+        app, auth=BasicAuth("alice", "secret", require_tls=False)
+    ) as (client, base):
         # CalDavRouter redirects PROPFIND /.well-known/caldav with 301 to /.
         principal_url = await client.discover_principal(base)
         assert principal_url == f"{base}/principals/alice/"

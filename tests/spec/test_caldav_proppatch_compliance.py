@@ -658,7 +658,10 @@ async def test_i_proppatch_001_cache_control_401_and_413(target: str) -> None:
         email="mailto:alice@example.com",
         display_name="Alice",
     )
-    auth = HttpAuthConfig(basic_verifier=dict_basic_verifier({"alice": "secret"}))
+    auth = HttpAuthConfig(
+        basic_verifier=dict_basic_verifier({"alice": "secret"}),
+        require_tls_for_basic=False,
+    )
     token = base64.b64encode(b"alice:secret").decode("ascii")
     alice_hdrs = {"Authorization": f"Basic {token}"}
     app = create_app(

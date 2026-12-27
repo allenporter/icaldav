@@ -132,11 +132,13 @@ class HttpAuthConfig:
     Basic auth is configured with `require_tls_for_basic=True` on an insecure
     channel). Present but invalid `Authorization` headers never downgrade.
 
-    `require_tls_for_basic` defaults to `False` for backwards compatibility with
-    local loopback development and existing deployments behind TLS-terminating
-    proxies; enable it to enforce RFC 4918 §20.1 Basic-over-TLS strictly. When
-    `trust_forwarded_proto` is `True`, only enable it behind a reverse proxy that
-    unconditionally strips and overwrites client-supplied `X-Forwarded-Proto`.
+    `require_tls_for_basic` defaults to `True` per RFC 4918 §20.1 so HTTP Basic
+    challenges and credentials are never emitted or accepted over insecure
+    channels; pass `require_tls_for_basic=False` explicitly only for local
+    loopback development or behind a TLS-terminating proxy without
+    `trust_forwarded_proto=True`. When `trust_forwarded_proto` is `True`, only
+    enable it behind a reverse proxy that unconditionally strips and overwrites
+    client-supplied `X-Forwarded-Proto`.
     """
 
     basic_verifier: BasicVerifier | None = None
@@ -145,7 +147,7 @@ class HttpAuthConfig:
     realm: str = "WebDAV"
     allow_anonymous: bool = False
     exempt_paths: frozenset[str] = frozenset()
-    require_tls_for_basic: bool = False
+    require_tls_for_basic: bool = True
     trust_forwarded_proto: bool = False
 
     def __post_init__(self) -> None:

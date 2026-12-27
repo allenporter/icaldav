@@ -890,7 +890,7 @@ async def test_root_and_principal_reject_copymove_without_acl_change(
     method: str,
     source_path: str,
 ) -> None:
-    """RFC 3744 §7.3/§7.4: COPY/MOVE on '/' and principals fail with 405 without altering ACLs."""
+    """RFC 3744 §7.3/§7.4: COPY/MOVE on '/' and principals fail with 403 without altering ACLs."""
     before_aces = await _fetch_acl_aces(
         multi_user_bridge, source_path, headers=_user_headers("alice")
     )
@@ -899,7 +899,7 @@ async def test_root_and_principal_reject_copymove_without_acl_change(
         source_path,
         headers={**_user_headers("alice"), "Destination": "/dst/"},
     )
-    assert resp.status == 405
+    assert resp.status == 403
     after_aces = await _fetch_acl_aces(
         multi_user_bridge, source_path, headers=_user_headers("alice")
     )
