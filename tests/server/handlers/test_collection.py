@@ -31,71 +31,56 @@ _SAMPLE_ICS = (
 )
 
 
-async def test_mkcalendar_create_collection() -> None:
+async def test_mkcalendar_create_collection(
+    store: MemoryStore, client: ServerTestClient
+) -> None:
     """Test MKCALENDAR handler creates a collection."""
-    store = MemoryStore()
-    app = create_app(store, default_user="user")
-    server = TestServer(app)
-    async with TestClient(server) as client:
-        resp = await client.request("MKCALENDAR", "/newcal")
-        assert resp.status == 201
-        assert await store.collection_exists("newcal") is True
+    resp = await client.request("MKCALENDAR", "/newcal")
+    assert resp.status == 201
+    assert await store.collection_exists("newcal") is True
 
 
-async def test_mkcalendar_duplicate_collection() -> None:
+async def test_mkcalendar_duplicate_collection(client: ServerTestClient) -> None:
     """Test MKCALENDAR returns 405 with DAV:resource-must-be-null when collection already exists."""
-    store = MemoryStore()
-    app = create_app(store, default_user="user")
-    server = TestServer(app)
-    async with TestClient(server) as client:
-        resp = await client.request("MKCALENDAR", "/work")
-        assert resp.status == 201
-        resp_dup = await client.request("MKCALENDAR", "/work")
-        assert resp_dup.status == 405
-        assert resp_dup.headers.get("Cache-Control") == "no-cache"
-        assert resp_dup.content_type == "application/xml"
-        allow = {
-            m.strip() for m in resp_dup.headers.get("Allow", "").split(",") if m.strip()
-        }
-        assert allow and "MKCALENDAR" not in allow
-        root = ET.fromstring(await resp_dup.read())
-        assert root.tag == qname(DAV, "error")
-        assert root.find(qname(DAV, "resource-must-be-null")) is not None
+    resp = await client.request("MKCALENDAR", "/work")
+    assert resp.status == 201
+    resp_dup = await client.request("MKCALENDAR", "/work")
+    assert resp_dup.status == 405
+    assert resp_dup.headers.get("Cache-Control") == "no-cache"
+    assert resp_dup.content_type == "application/xml"
+    allow = {
+        m.strip() for m in resp_dup.headers.get("Allow", "").split(",") if m.strip()
+    }
+    assert allow and "MKCALENDAR" not in allow
+    root = ET.fromstring(await resp_dup.read())
+    assert root.tag == qname(DAV, "error")
+    assert root.find(qname(DAV, "resource-must-be-null")) is not None
 
 
-async def test_collection_proppatch() -> None:
+async def test_collection_proppatch(client: ServerTestClient) -> None:
     """Test PROPPATCH on calendar collections."""
-    store = MemoryStore()
-    app = create_app(store, default_user="user")
+    # PROPPATCH on non-existent collection returns 404
+    patch_body = (
+        '<?xml version="1.0"?>'
+        '<D:propertyupdate xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">'
+        "<D:set><D:prop><D:displayname>Work Team Calendar</D:displayname></D:prop></D:set>"
+        "</D:propertyupdate>"
+    )
+    resp_404 = await client.request("PROPPATCH", "/work", data=patch_body)
+    assert resp_404.status == 404
 
-    async with (
-        TestServer(app) as server,
-        TestClient(server) as client,
-    ):
-        # PROPPATCH on non-existent collection returns 404
-        patch_body = (
-            '<?xml version="1.0"?>'
-            '<D:propertyupdate xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">'
-            "<D:set><D:prop><D:displayname>Work Team Calendar</D:displayname></D:prop></D:set>"
-            "</D:propertyupdate>"
-        )
-        resp_404 = await client.request("PROPPATCH", "/work", data=patch_body)
-        assert resp_404.status == 404
+    # Create collection
+    assert (await client.request("MKCALENDAR", "/work")).status == 201
 
-        # Create collection
-        assert (await client.request("MKCALENDAR", "/work")).status == 201
+    # PROPPATCH sets displayname
+    resp_207 = await client.request("PROPPATCH", "/work", data=patch_body)
+    assert resp_207.status == 207
+    assert "200 OK" in await resp_207.text()
 
-        # PROPPATCH sets displayname
-        resp_207 = await client.request("PROPPATCH", "/work", data=patch_body)
-        assert resp_207.status == 207
-        assert "200 OK" in await resp_207.text()
-
-        # PROPFIND discovers new displayname
-        propfind_resp = await client.request(
-            "PROPFIND", "/work", headers={"Depth": "0"}
-        )
-        assert propfind_resp.status == 207
-        assert "Work Team Calendar" in await propfind_resp.text()
+    # PROPFIND discovers new displayname
+    propfind_resp = await client.request("PROPFIND", "/work", headers={"Depth": "0"})
+    assert propfind_resp.status == 207
+    assert "Work Team Calendar" in await propfind_resp.text()
 
 
 async def test_mkcalendar_slow_body_does_not_hold_lock(
@@ -684,7 +669,9 @@ async def test_mkcalendar_mapped_targets_return_405_resource_must_be_null(
         assert root.find(qname(DAV, "resource-must-be-null")) is not None
 
 
-async def test_mkcalendar_three_segment_registered_principal_returns_405() -> None:
+async def test_mkcalendar_three_segment_registered_principal_returns_405(
+    make_client: ClientFactory,
+) -> None:
     """MKCALENDAR targeting a registered multi-segment principal returns 405 resource-must-be-null."""
     principal_store = InMemoryPrincipalStore(
         principals=[
@@ -696,24 +683,16 @@ async def test_mkcalendar_three_segment_registered_principal_returns_405() -> No
             )
         ]
     )
-    store = MemoryStore()
-    app = create_app(store, principal_store=principal_store, default_user="alice")
-    try:
-        async with TestClient(TestServer(app)) as client:
-            resp = await client.request("MKCALENDAR", "/principals/users/alice/")
-            assert resp.status == 405
-            assert resp.headers.get("Cache-Control") == "no-cache"
-            assert resp.content_type == "application/xml"
-            allow = {
-                m.strip() for m in resp.headers.get("Allow", "").split(",") if m.strip()
-            }
-            assert allow and "MKCALENDAR" not in allow
-            root = ET.fromstring(await resp.read())
-            assert root.tag == qname(DAV, "error")
-            assert root.find(qname(DAV, "resource-must-be-null")) is not None
-    finally:
-        await principal_store.close()
-        await store.close()
+    client = await make_client(principal_store=principal_store, default_user="alice")
+    resp = await client.request("MKCALENDAR", "/principals/users/alice/")
+    assert resp.status == 405
+    assert resp.headers.get("Cache-Control") == "no-cache"
+    assert resp.content_type == "application/xml"
+    allow = {m.strip() for m in resp.headers.get("Allow", "").split(",") if m.strip()}
+    assert allow and "MKCALENDAR" not in allow
+    root = ET.fromstring(await resp.read())
+    assert root.tag == qname(DAV, "error")
+    assert root.find(qname(DAV, "resource-must-be-null")) is not None
 
 
 @pytest.mark.parametrize(
@@ -864,9 +843,11 @@ async def test_mkcalendar_unauth_nested_does_not_leak_collection_existence(
     assert root.findtext(f".//{qname(DAV, 'href')}") == "/"
 
 
-async def test_mkcalendar_nested_if_header_authorizes_parent_without_read() -> None:
+async def test_mkcalendar_nested_if_header_authorizes_parent_without_read(
+    store: MemoryStore,
+    make_client: ClientFactory,
+) -> None:
     """Tagged-list If header referencing root or parent does not require DAV:read when caller has DAV:bind."""
-    store = MemoryStore()
     principal_store = InMemoryPrincipalStore(
         principals=[
             PrincipalInfo(
@@ -891,31 +872,25 @@ async def test_mkcalendar_nested_if_header_authorizes_parent_without_read() -> N
             )
         ]
     )
-    bob_app = create_app(
-        store,
+    await store.create_collection("/cal", kind=CollectionKind.CALENDAR)
+    await store.set_acl("/", bind_acl)
+    await store.set_acl("/cal/", bind_acl)
+    bob_client = await make_client(
         principal_store=principal_store,
         default_user="bob",
         owner_href="/principals/alice/",
     )
-    try:
-        await store.create_collection("/cal", kind=CollectionKind.CALENDAR)
-        await store.set_acl("/", bind_acl)
-        await store.set_acl("/cal/", bind_acl)
-        async with TestClient(TestServer(bob_app)) as bob_client:
-            for path, tag in (
-                ("/cal/sub", "/cal/"),
-                ("/missing/sub", "/"),
-            ):
-                resp = await bob_client.request(
-                    "MKCALENDAR",
-                    path,
-                    headers={"If": f"<{tag}> (<urn:uuid:missing>)"},
-                )
-                assert resp.status == 412
-                assert resp.headers.get("Cache-Control") == "no-cache"
-    finally:
-        await principal_store.close()
-        await store.close()
+    for path, tag in (
+        ("/cal/sub", "/cal/"),
+        ("/missing/sub", "/"),
+    ):
+        resp = await bob_client.request(
+            "MKCALENDAR",
+            path,
+            headers={"If": f"<{tag}> (<urn:uuid:missing>)"},
+        )
+        assert resp.status == 412
+        assert resp.headers.get("Cache-Control") == "no-cache"
 
 
 @pytest.mark.parametrize("backend", ["memory", "sqlite"])
@@ -1045,9 +1020,11 @@ async def test_collection_copymove_reserved_destinations(
     assert resp.headers.get("Cache-Control") == "no-store"
 
 
-async def test_collection_copymove_acl_existence_oracles_closed() -> None:
+async def test_collection_copymove_acl_existence_oracles_closed(
+    store: MemoryStore,
+    make_client: ClientFactory,
+) -> None:
     """Unauthorized callers cannot enumerate private collections via nested dest or MOVE source."""
-    store = MemoryStore()
     principal_store = InMemoryPrincipalStore(
         principals=[
             PrincipalInfo(
@@ -1064,204 +1041,186 @@ async def test_collection_copymove_acl_existence_oracles_closed() -> None:
             ),
         ]
     )
-    bob_app = create_app(
-        store,
+    await store.create_collection("/src", kind=CollectionKind.CALENDAR)
+    await store.create_collection("/private", kind=CollectionKind.CALENDAR)
+    await store.set_acl(
+        "/src/",
+        serialize_acl(
+            [
+                AccessControlEntry(
+                    principal_href="/principals/bob/",
+                    grant=(PropertyTag(DAV, DavPrivilege.READ),),
+                )
+            ]
+        ),
+    )
+    await store.set_acl(
+        "/",
+        serialize_acl(
+            [
+                AccessControlEntry(
+                    principal_href="/principals/bob/",
+                    grant=(PropertyTag(DAV, DavPrivilege.UNBIND),),
+                )
+            ]
+        ),
+    )
+    bob = await make_client(
         principal_store=principal_store,
         default_user="bob",
         owner_href="/principals/alice/",
     )
-    try:
-        await store.create_collection("/src", kind=CollectionKind.CALENDAR)
-        await store.create_collection("/private", kind=CollectionKind.CALENDAR)
-        await store.set_acl(
-            "/src/",
-            serialize_acl(
-                [
-                    AccessControlEntry(
-                        principal_href="/principals/bob/",
-                        grant=(PropertyTag(DAV, DavPrivilege.READ),),
-                    )
-                ]
-            ),
-        )
-        await store.set_acl(
-            "/",
-            serialize_acl(
-                [
-                    AccessControlEntry(
-                        principal_href="/principals/bob/",
-                        grant=(PropertyTag(DAV, DavPrivilege.UNBIND),),
-                    )
-                ]
-            ),
-        )
-        async with TestClient(TestServer(bob_app)) as bob:
-            # Without DAV:bind on '/', /private/sub/ and /missing/sub/ return identical 403 on '/'.
-            priv_resp = await bob.request(
-                "COPY", "/src/", headers={"Destination": "/private/sub/"}
-            )
-            miss_resp = await bob.request(
-                "COPY", "/src/", headers={"Destination": "/missing/sub/"}
-            )
-            priv_body = await priv_resp.read()
-            miss_body = await miss_resp.read()
-            assert priv_resp.status == miss_resp.status == 403
-            assert priv_body == miss_body
-            assert b"bind" in priv_body and b"/private/" not in priv_body
+    # Without DAV:bind on '/', /private/sub/ and /missing/sub/ return identical 403 on '/'.
+    priv_resp = await bob.request(
+        "COPY", "/src/", headers={"Destination": "/private/sub/"}
+    )
+    miss_resp = await bob.request(
+        "COPY", "/src/", headers={"Destination": "/missing/sub/"}
+    )
+    priv_body = await priv_resp.read()
+    miss_body = await miss_resp.read()
+    assert priv_resp.status == miss_resp.status == 403
+    assert priv_body == miss_body
+    assert b"bind" in priv_body and b"/private/" not in priv_body
 
-            # Without DAV:bind on '/', MOVE /src/ and MOVE /missing/ return identical 403 on '/'.
-            move_src = await bob.request(
-                "MOVE", "/src/", headers={"Destination": "/moved/"}
-            )
-            move_miss = await bob.request(
-                "MOVE", "/missing/", headers={"Destination": "/moved/"}
-            )
-            move_src_body = await move_src.read()
-            move_miss_body = await move_miss.read()
-            assert move_src.status == move_miss.status == 403
-            assert move_src_body == move_miss_body
-            assert b"bind" in move_src_body
-    finally:
-        await principal_store.close()
-        await store.close()
+    # Without DAV:bind on '/', MOVE /src/ and MOVE /missing/ return identical 403 on '/'.
+    move_src = await bob.request("MOVE", "/src/", headers={"Destination": "/moved/"})
+    move_miss = await bob.request(
+        "MOVE", "/missing/", headers={"Destination": "/moved/"}
+    )
+    move_src_body = await move_src.read()
+    move_miss_body = await move_miss.read()
+    assert move_src.status == move_miss.status == 403
+    assert move_src_body == move_miss_body
+    assert b"bind" in move_src_body
 
 
-async def test_collection_move_nested_shared_locks_and_non_creator_root_lock() -> None:
+async def test_collection_move_nested_shared_locks_and_non_creator_root_lock(
+    store: MemoryStore,
+    make_client: ClientFactory,
+) -> None:
     """Nested shared locks follow covering-scope rules and non-creator root lock fails 403."""
-    store = MemoryStore()
-    principal_store = InMemoryPrincipalStore(
-        principals=[
-            PrincipalInfo(
-                user_id="alice",
-                principal_path="/principals/alice/",
-                calendar_home_path="/",
-                email="mailto:alice@example.com",
-            ),
-            PrincipalInfo(
-                user_id="bob",
-                principal_path="/principals/bob/",
-                calendar_home_path="/",
-                email="mailto:bob@example.com",
-            ),
-        ]
-    )
-    alice_app = create_app(
-        store,
-        principal_store=principal_store,
-        default_user="alice",
-        owner_href="/principals/alice/",
-    )
-    bob_app = create_app(
-        store,
-        principal_store=principal_store,
-        default_user="bob",
-        owner_href="/principals/alice/",
-    )
+    principals = [
+        PrincipalInfo(
+            user_id="alice",
+            principal_path="/principals/alice/",
+            calendar_home_path="/",
+            email="mailto:alice@example.com",
+        ),
+        PrincipalInfo(
+            user_id="bob",
+            principal_path="/principals/bob/",
+            calendar_home_path="/",
+            email="mailto:bob@example.com",
+        ),
+    ]
     shared_lock_xml = (
         b'<D:lockinfo xmlns:D="DAV:">'
         b"<D:lockscope><D:shared/></D:lockscope>"
         b"<D:locktype><D:write/></D:locktype>"
         b"</D:lockinfo>"
     )
-    try:
-        await store.create_collection("/src", kind=CollectionKind.CALENDAR)
-        await store.set_acl(
-            "/",
-            serialize_acl(
-                [
-                    AccessControlEntry(
-                        principal_href="/principals/alice/",
-                        grant=(PropertyTag(DAV, DavPrivilege.ALL),),
-                    ),
-                    AccessControlEntry(
-                        principal_href="/principals/bob/",
-                        grant=(
-                            PropertyTag(DAV, DavPrivilege.BIND),
-                            PropertyTag(DAV, DavPrivilege.UNBIND),
-                        ),
-                    ),
-                ]
-            ),
-        )
-        await store.set_acl(
-            "/src/",
-            serialize_acl(
-                [
-                    AccessControlEntry(
-                        principal_href="/principals/alice/",
-                        grant=(PropertyTag(DAV, DavPrivilege.ALL),),
-                    ),
-                    AccessControlEntry(
-                        principal_href="/principals/bob/",
-                        grant=(PropertyTag(DAV, DavPrivilege.ALL),),
-                    ),
-                ]
-            ),
-        )
-        async with (
-            TestClient(TestServer(alice_app)) as alice,
-            TestClient(TestServer(bob_app)) as bob,
-        ):
-            assert (
-                await alice.put("/src/ev.ics", data=_SAMPLE_ICS, headers=_ICS_HEADERS)
-            ).status == 201
-            await store.set_acl(
-                "/src/ev.ics",
-                serialize_acl(
-                    [
-                        AccessControlEntry(
-                            principal_href="/principals/alice/",
-                            grant=(PropertyTag(DAV, DavPrivilege.ALL),),
-                        ),
-                        AccessControlEntry(
-                            principal_href="/principals/bob/",
-                            grant=(PropertyTag(DAV, DavPrivilege.ALL),),
-                        ),
-                    ]
+    await store.create_collection("/src", kind=CollectionKind.CALENDAR)
+    await store.set_acl(
+        "/",
+        serialize_acl(
+            [
+                AccessControlEntry(
+                    principal_href="/principals/alice/",
+                    grant=(PropertyTag(DAV, DavPrivilege.ALL),),
                 ),
-            )
-            parent_lock = await alice.request(
-                "LOCK", "/src/", headers={"Depth": "infinity"}, data=shared_lock_xml
-            )
-            child_lock = await bob.request(
-                "LOCK", "/src/ev.ics", headers={"Depth": "0"}, data=shared_lock_xml
-            )
-            assert parent_lock.status == child_lock.status == 200
-            parent_tok = parent_lock.headers["Lock-Token"]
-            child_tok = child_lock.headers["Lock-Token"]
+                AccessControlEntry(
+                    principal_href="/principals/bob/",
+                    grant=(
+                        PropertyTag(DAV, DavPrivilege.BIND),
+                        PropertyTag(DAV, DavPrivilege.UNBIND),
+                    ),
+                ),
+            ]
+        ),
+    )
+    await store.set_acl(
+        "/src/",
+        serialize_acl(
+            [
+                AccessControlEntry(
+                    principal_href="/principals/alice/",
+                    grant=(PropertyTag(DAV, DavPrivilege.ALL),),
+                ),
+                AccessControlEntry(
+                    principal_href="/principals/bob/",
+                    grant=(PropertyTag(DAV, DavPrivilege.ALL),),
+                ),
+            ]
+        ),
+    )
+    alice = await make_client(
+        principal_store=InMemoryPrincipalStore(principals=principals),
+        default_user="alice",
+        owner_href="/principals/alice/",
+    )
+    bob = await make_client(
+        principal_store=InMemoryPrincipalStore(principals=principals),
+        default_user="bob",
+        owner_href="/principals/alice/",
+    )
+    assert (
+        await alice.put("/src/ev.ics", data=_SAMPLE_ICS, headers=_ICS_HEADERS)
+    ).status == 201
+    await store.set_acl(
+        "/src/ev.ics",
+        serialize_acl(
+            [
+                AccessControlEntry(
+                    principal_href="/principals/alice/",
+                    grant=(PropertyTag(DAV, DavPrivilege.ALL),),
+                ),
+                AccessControlEntry(
+                    principal_href="/principals/bob/",
+                    grant=(PropertyTag(DAV, DavPrivilege.ALL),),
+                ),
+            ]
+        ),
+    )
+    parent_lock = await alice.request(
+        "LOCK", "/src/", headers={"Depth": "infinity"}, data=shared_lock_xml
+    )
+    child_lock = await bob.request(
+        "LOCK", "/src/ev.ics", headers={"Depth": "0"}, data=shared_lock_xml
+    )
+    assert parent_lock.status == child_lock.status == 200
+    parent_tok = parent_lock.headers["Lock-Token"]
+    child_tok = child_lock.headers["Lock-Token"]
 
-            # Bob holding only his Depth:0 child token cannot satisfy /src/'s Depth:infinity lock.
-            bob_miss = await bob.request(
-                "MOVE",
-                "/src/",
-                headers={
-                    "Destination": "/moved/",
-                    "If": f"</src/ev.ics> ({child_tok})",
-                },
-            )
-            assert bob_miss.status == 423
-            assert bob_miss.headers.get("Cache-Control") == "no-store"
+    # Bob holding only his Depth:0 child token cannot satisfy /src/'s Depth:infinity lock.
+    bob_miss = await bob.request(
+        "MOVE",
+        "/src/",
+        headers={
+            "Destination": "/moved/",
+            "If": f"</src/ev.ics> ({child_tok})",
+        },
+    )
+    assert bob_miss.status == 423
+    assert bob_miss.headers.get("Cache-Control") == "no-store"
 
-            # Bob submitting Alice's /src/ lock token gets 403 non-creator.
-            bob_forged = await bob.request(
-                "MOVE",
-                "/src/",
-                headers={"Destination": "/moved/", "If": f"({parent_tok})"},
-            )
-            assert bob_forged.status == 403
-            assert bob_forged.headers.get("Cache-Control") == "no-store"
+    # Bob submitting Alice's /src/ lock token gets 403 non-creator.
+    bob_forged = await bob.request(
+        "MOVE",
+        "/src/",
+        headers={"Destination": "/moved/", "If": f"({parent_tok})"},
+    )
+    assert bob_forged.status == 403
+    assert bob_forged.headers.get("Cache-Control") == "no-store"
 
-            # Alice's Depth:infinity shared token covers Bob's Depth:0 child shared lock.
-            alice_ok = await alice.request(
-                "MOVE",
-                "/src/",
-                headers={"Destination": "/moved/", "If": f"({parent_tok})"},
-            )
-            assert alice_ok.status == 201
-            assert alice_ok.headers.get("Cache-Control") == "no-store"
-    finally:
-        await principal_store.close()
-        await store.close()
+    # Alice's Depth:infinity shared token covers Bob's Depth:0 child shared lock.
+    alice_ok = await alice.request(
+        "MOVE",
+        "/src/",
+        headers={"Destination": "/moved/", "If": f"({parent_tok})"},
+    )
+    assert alice_ok.status == 201
+    assert alice_ok.headers.get("Cache-Control") == "no-store"
 
 
 async def test_collection_copy_depth_zero_ignores_member_etag_in_if_none_match(
@@ -1290,9 +1249,11 @@ async def test_collection_copy_depth_zero_ignores_member_etag_in_if_none_match(
     assert zero_resp.headers.get("Cache-Control") == "no-store"
 
 
-async def test_collection_copymove_acl_enforcement() -> None:
+async def test_collection_copymove_acl_enforcement(
+    store: MemoryStore,
+    make_client: ClientFactory,
+) -> None:
     """MOVE requires both DAV:unbind and DAV:bind on '/'; COPY overwrite hides existence without bind/write."""
-    store = MemoryStore()
     principal_store = InMemoryPrincipalStore(
         principals=[
             PrincipalInfo(
@@ -1317,58 +1278,44 @@ async def test_collection_copymove_acl_enforcement() -> None:
             )
         ]
     )
-    bob_app = create_app(
-        store,
+    await store.create_collection("/src", kind=CollectionKind.CALENDAR)
+    await store.create_collection("/dst", kind=CollectionKind.CALENDAR)
+    await store.set_acl("/", unbind_only)
+    bob = await make_client(
         principal_store=principal_store,
         default_user="bob",
         owner_href="/principals/alice/",
     )
-    try:
-        await store.create_collection("/src", kind=CollectionKind.CALENDAR)
-        await store.create_collection("/dst", kind=CollectionKind.CALENDAR)
-        await store.set_acl("/", unbind_only)
-        async with TestClient(TestServer(bob_app)) as bob:
-            move_resp = await bob.request(
-                "MOVE", "/src/", headers={"Destination": "/moved/"}
-            )
-            assert move_resp.status == 403
-            assert move_resp.headers.get("Cache-Control") == "no-store"
-            move_root = ET.fromstring(await move_resp.read())
-            assert move_root.find(f".//{qname(DAV, 'bind')}") is not None
+    move_resp = await bob.request("MOVE", "/src/", headers={"Destination": "/moved/"})
+    assert move_resp.status == 403
+    assert move_resp.headers.get("Cache-Control") == "no-store"
+    move_root = ET.fromstring(await move_resp.read())
+    assert move_root.find(f".//{qname(DAV, 'bind')}") is not None
 
-            await store.set_acl(
-                "/src/",
-                serialize_acl(
-                    [
-                        AccessControlEntry(
-                            principal_href="/principals/bob/",
-                            grant=(PropertyTag(DAV, DavPrivilege.READ),),
-                        )
-                    ]
-                ),
-            )
-            copy_existing = await bob.request(
-                "COPY", "/src/", headers={"Destination": "/dst/"}
-            )
-            copy_missing = await bob.request(
-                "COPY", "/src/", headers={"Destination": "/missing/"}
-            )
-            assert copy_existing.status == copy_missing.status == 403
-            assert (
-                ET.fromstring(await copy_existing.read()).find(
-                    f".//{qname(DAV, 'bind')}"
+    await store.set_acl(
+        "/src/",
+        serialize_acl(
+            [
+                AccessControlEntry(
+                    principal_href="/principals/bob/",
+                    grant=(PropertyTag(DAV, DavPrivilege.READ),),
                 )
-                is not None
-            )
-            assert (
-                ET.fromstring(await copy_missing.read()).find(
-                    f".//{qname(DAV, 'bind')}"
-                )
-                is not None
-            )
-    finally:
-        await principal_store.close()
-        await store.close()
+            ]
+        ),
+    )
+    copy_existing = await bob.request("COPY", "/src/", headers={"Destination": "/dst/"})
+    copy_missing = await bob.request(
+        "COPY", "/src/", headers={"Destination": "/missing/"}
+    )
+    assert copy_existing.status == copy_missing.status == 403
+    assert (
+        ET.fromstring(await copy_existing.read()).find(f".//{qname(DAV, 'bind')}")
+        is not None
+    )
+    assert (
+        ET.fromstring(await copy_missing.read()).find(f".//{qname(DAV, 'bind')}")
+        is not None
+    )
 
 
 async def test_collection_copy_raw_path_rejects_encoded_question_mark(
@@ -1459,9 +1406,11 @@ async def test_mkcol_and_mkcalendar_nested_under_ordinary_collections(
         await store.close()
 
 
-async def test_delegated_bind_and_unbind_on_nested_calendar_homes() -> None:
+async def test_delegated_bind_and_unbind_on_nested_calendar_homes(
+    store: MemoryStore,
+    make_client: ClientFactory,
+) -> None:
     """Bob with BIND/UNBIND only on /calendars/bob/ manages his home without leaking /calendars/alice/."""
-    store = MemoryStore()
     p_store = InMemoryPrincipalStore(
         principals=[
             PrincipalInfo(
@@ -1502,73 +1451,60 @@ async def test_delegated_bind_and_unbind_on_nested_calendar_homes() -> None:
         ]
     )
     await store.set_acl("/calendars/bob/", bob_bind_unbind)
-    bob_app = create_app(
-        store,
+    bob = await make_client(
         principal_store=p_store,
         default_user="bob",
         owner_href="/principals/alice/",
     )
-    try:
-        async with TestClient(TestServer(bob_app)) as bob:
-            assert (await bob.request("MKCOL", "/calendars/bob/proj/")).status == 201
-            assert (
-                await bob.request("MKCALENDAR", "/calendars/bob/work/")
-            ).status == 201
-            assert (
-                await bob.request("MKCALENDAR", "/calendars/bob/src/")
-            ).status == 201
+    assert (await bob.request("MKCOL", "/calendars/bob/proj/")).status == 201
+    assert (await bob.request("MKCALENDAR", "/calendars/bob/work/")).status == 201
+    assert (await bob.request("MKCALENDAR", "/calendars/bob/src/")).status == 201
 
-            # Denied probes on /calendars/alice/ and /calendars/missing/ match byte-for-byte.
-            alice_probe = await bob.request("MKCALENDAR", "/calendars/alice/x/")
-            miss_probe = await bob.request("MKCALENDAR", "/calendars/missing/x/")
-            alice_body = await alice_probe.read()
-            miss_body = await miss_probe.read()
-            assert alice_probe.status == miss_probe.status == 403
-            assert alice_body == miss_body
-            assert ET.fromstring(alice_body).findtext(f".//{qname(DAV, 'href')}") == "/"
+    # Denied probes on /calendars/alice/ and /calendars/missing/ match byte-for-byte.
+    alice_probe = await bob.request("MKCALENDAR", "/calendars/alice/x/")
+    miss_probe = await bob.request("MKCALENDAR", "/calendars/missing/x/")
+    alice_body = await alice_probe.read()
+    miss_body = await miss_probe.read()
+    assert alice_probe.status == miss_probe.status == 403
+    assert alice_body == miss_body
+    assert ET.fromstring(alice_body).findtext(f".//{qname(DAV, 'href')}") == "/"
 
-            # Granting BIND without UNBIND on /calendars/alice/ must still block MOVE overwrite.
-            await store.set_acl("/calendars/alice/", bob_bind_only)
-            denied_move = await bob.request(
-                "MOVE",
-                "/calendars/bob/src/",
-                headers={"Destination": "/calendars/alice/dst/", "Overwrite": "T"},
-            )
-            assert denied_move.status == 403
-            denied_body = await denied_move.read()
-            assert (
-                ET.fromstring(denied_body).find(f".//{qname(DAV, 'unbind')}")
-                is not None
-            )
-            assert await store.collection_exists("/calendars/bob/src") is True
-            assert await store.collection_exists("/calendars/alice/dst") is True
-
-            assert (await bob.delete("/calendars/bob/work/")).status == 204
-            assert await store.collection_exists("/calendars/bob/work") is False
-    finally:
-        await p_store.close()
-        await store.close()
-
-
-async def test_nested_mkcol_under_resource_does_not_leak_resource_existence() -> None:
-    """Caller with BIND on '/' only cannot probe resources in /calendars/alice/work/ via MKCOL."""
-    store = MemoryStore()
-    p_store = InMemoryPrincipalStore(
-        principals=[
-            PrincipalInfo(
-                user_id="alice",
-                principal_path="/principals/alice/",
-                calendar_home_path="/calendars/alice/",
-                email="mailto:alice@example.com",
-            ),
-            PrincipalInfo(
-                user_id="bob",
-                principal_path="/principals/bob/",
-                calendar_home_path="/calendars/bob/",
-                email="mailto:bob@example.com",
-            ),
-        ]
+    # Granting BIND without UNBIND on /calendars/alice/ must still block MOVE overwrite.
+    await store.set_acl("/calendars/alice/", bob_bind_only)
+    denied_move = await bob.request(
+        "MOVE",
+        "/calendars/bob/src/",
+        headers={"Destination": "/calendars/alice/dst/", "Overwrite": "T"},
     )
+    assert denied_move.status == 403
+    denied_body = await denied_move.read()
+    assert ET.fromstring(denied_body).find(f".//{qname(DAV, 'unbind')}") is not None
+    assert await store.collection_exists("/calendars/bob/src") is True
+    assert await store.collection_exists("/calendars/alice/dst") is True
+
+    assert (await bob.delete("/calendars/bob/work/")).status == 204
+    assert await store.collection_exists("/calendars/bob/work") is False
+
+
+async def test_nested_mkcol_under_resource_does_not_leak_resource_existence(
+    store: MemoryStore,
+    make_client: ClientFactory,
+) -> None:
+    """Caller with BIND on '/' only cannot probe resources in /calendars/alice/work/ via MKCOL."""
+    principals = [
+        PrincipalInfo(
+            user_id="alice",
+            principal_path="/principals/alice/",
+            calendar_home_path="/calendars/alice/",
+            email="mailto:alice@example.com",
+        ),
+        PrincipalInfo(
+            user_id="bob",
+            principal_path="/principals/bob/",
+            calendar_home_path="/calendars/bob/",
+            email="mailto:bob@example.com",
+        ),
+    ]
     await store.create_collection("/calendars", kind=CollectionKind.COLLECTION)
     await store.create_collection("/calendars/alice", kind=CollectionKind.COLLECTION)
     await store.create_collection("/calendars/alice/work", kind=CollectionKind.CALENDAR)
@@ -1583,41 +1519,33 @@ async def test_nested_mkcol_under_resource_does_not_leak_resource_existence() ->
             ]
         ),
     )
-    alice_app = create_app(
-        store,
-        principal_store=p_store,
+    alice = await make_client(
+        principal_store=InMemoryPrincipalStore(principals=principals),
         default_user="alice",
         owner_href="/principals/alice/",
     )
-    bob_app = create_app(
-        store,
-        principal_store=p_store,
+    bob = await make_client(
+        principal_store=InMemoryPrincipalStore(principals=principals),
         default_user="bob",
         owner_href="/principals/alice/",
     )
-    async with TestClient(TestServer(alice_app)) as alice:
-        assert (
-            await alice.put(
-                "/calendars/alice/work/ev.ics",
-                data=_SAMPLE_ICS,
-                headers=_ICS_HEADERS,
-            )
-        ).status == 201
-        async with TestClient(TestServer(bob_app)) as bob:
-            existing_res = await bob.request(
-                "MKCOL", "/calendars/alice/work/ev.ics/sub"
-            )
-            missing_res = await bob.request(
-                "MKCOL", "/calendars/alice/work/missing/sub"
-            )
-            existing_body = await existing_res.read()
-            missing_body = await missing_res.read()
-            assert existing_res.status == missing_res.status == 403
-            assert existing_body == missing_body
-            assert (
-                ET.fromstring(existing_body).findtext(f".//{qname(DAV, 'href')}")
-                == "/calendars/alice/work/"
-            )
+    assert (
+        await alice.put(
+            "/calendars/alice/work/ev.ics",
+            data=_SAMPLE_ICS,
+            headers=_ICS_HEADERS,
+        )
+    ).status == 201
+    existing_res = await bob.request("MKCOL", "/calendars/alice/work/ev.ics/sub")
+    missing_res = await bob.request("MKCOL", "/calendars/alice/work/missing/sub")
+    existing_body = await existing_res.read()
+    missing_body = await missing_res.read()
+    assert existing_res.status == missing_res.status == 403
+    assert existing_body == missing_body
+    assert (
+        ET.fromstring(existing_body).findtext(f".//{qname(DAV, 'href')}")
+        == "/calendars/alice/work/"
+    )
 
 
 async def test_nested_collection_delete_cascade_and_descendant_etag_precondition(
