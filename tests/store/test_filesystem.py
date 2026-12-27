@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import sqlite3
 from collections.abc import AsyncGenerator, AsyncIterator
 from datetime import UTC, datetime, timedelta
@@ -125,7 +126,7 @@ async def test_protocols_and_plain_ics_layout(tmp_path: Path) -> None:
 
     index_db = root / META_DIR_NAME / INDEX_DB_NAME
     assert index_db.is_file()
-    with sqlite3.connect(index_db) as raw_conn:
+    with contextlib.closing(sqlite3.connect(index_db)) as raw_conn:
         row = raw_conn.execute(
             "SELECT ics_data, body FROM resources WHERE path = ?", (res_path.canonical,)
         ).fetchone()
@@ -737,7 +738,7 @@ async def test_overwrite_delete_and_expired_subtree_lock_cleanup(
     await store.close()
     index_db = tmp_path / "caldav" / META_DIR_NAME / INDEX_DB_NAME
     expired_ts = (datetime.now(UTC) - timedelta(hours=2)).timestamp()
-    with sqlite3.connect(index_db) as raw_conn:
+    with contextlib.closing(sqlite3.connect(index_db)) as raw_conn:
         raw_conn.execute(
             "UPDATE locks SET expires_at = ? WHERE token = ?",
             (expired_ts, "urn:uuid:root"),
@@ -761,7 +762,7 @@ async def test_corrupt_or_unsupported_index_db_raises(tmp_path: Path) -> None:
     future_root = tmp_path / "future"
     future_meta = future_root / META_DIR_NAME
     future_meta.mkdir(parents=True)
-    with sqlite3.connect(future_meta / INDEX_DB_NAME) as raw_conn:
+    with contextlib.closing(sqlite3.connect(future_meta / INDEX_DB_NAME)) as raw_conn:
         raw_conn.execute("PRAGMA user_version = 999")
     future_store = FilesystemStore(future_root)
     with pytest.raises(RuntimeError, match="Unsupported SQLite schema version"):
