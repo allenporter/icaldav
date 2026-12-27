@@ -1,3 +1,4 @@
+import warnings
 from pathlib import Path
 
 import pytest
@@ -319,7 +320,15 @@ def test_rewrite_embedded_root_doc_links() -> None:
 
 def test_build_site_renders_html_and_search(tmp_path: Path) -> None:
     """Building the site emits index, root, API pages, and search index."""
-    build_site(tmp_path)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always", UserWarning)
+        build_site(tmp_path)
+    pdoc_warnings = [
+        f"{w.filename}:{w.lineno}: {w.message}"
+        for w in caught
+        if issubclass(w.category, UserWarning) and "pdoc" in Path(w.filename).parts
+    ]
+    assert pdoc_warnings == []
     assert (tmp_path / "index.html").exists()
     assert (tmp_path / "search.js").exists()
     assert (tmp_path / "llms.txt").exists()
