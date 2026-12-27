@@ -24,8 +24,11 @@ from icaldav.webdav.server.copymove_ops import (
     collection_copymove_scopes,
     execute_collection_copymove,
 )
-from icaldav.webdav.server.handlers.options import build_allow_methods
-from icaldav.webdav.server.handlers.proppatch import apply_proppatch
+from icaldav.webdav.server.handlers.options import (
+    build_allow_methods,
+    build_root_or_principal_allow_header,
+)
+from icaldav.webdav.server.handlers.proppatch import handle_proppatch_target
 from icaldav.webdav.server.http import (
     DavHttpError,
     collection_parent,
@@ -49,7 +52,6 @@ from icaldav.webdav.server.observers import (
 from icaldav.webdav.server.streams import (
     has_non_identity_content_encoding,
     has_request_body,
-    read_xml_request_body,
 )
 from icaldav.webdav.store.types import (
     CollectionMeta,
@@ -164,23 +166,12 @@ class CollectionHandler:
         if not segments:
             await check_privileges(request, self.ctx, [("/", _BIND_PRIV)])
             await evaluate_if_header(request, self.ctx, "/", authorized_paths=("/",))
-            allow = [
-                m
-                for m in build_allow_methods(self.ctx).split(", ")
-                if m
-                in (
-                    HttpMethod.OPTIONS,
-                    HttpMethod.PROPFIND,
-                    HttpMethod.REPORT,
-                    HttpMethod.ACL,
-                    HttpMethod.LOCK,
-                    HttpMethod.UNLOCK,
-                )
-            ]
             raise DavHttpError(
                 405,
                 "Method Not Allowed: Collection already exists",
-                headers={HttpHeader.ALLOW: ", ".join(allow)},
+                headers={
+                    HttpHeader.ALLOW: build_root_or_principal_allow_header(self.ctx)
+                },
             )
         coll = CollectionPath(path=f"/{'/'.join(segments)}")
         parent = collection_parent(coll)
@@ -202,56 +193,23 @@ class CollectionHandler:
         await notify_collection_created(self.ctx.observers, coll, created_meta)
         return web.Response(status=201, headers=_NO_STORE)
 
-    async def _check_proppatch_state(
-        self, request: web.Request, coll: CollectionPath
-    ) -> None:
-        coll_href = collection_href(coll)
-        await check_privileges(request, self.ctx, [(coll_href, _WRITE_PROPS_PRIV)])
-        parsed_if = await evaluate_if_header(
-            request, self.ctx, coll_href, authorized_paths=(coll_href,)
-        )
-        meta = await self.ctx.store.get_collection_meta(coll)
-        if meta is None:
-            raise DavHttpError(404, "Collection Not Found")
-        await evaluate_collection_preconditions(
-            request, self.ctx.store, coll, meta=meta, check_member_etags=False
-        )
-        required_locks = await collect_locks_for_paths(self.ctx, (coll.canonical,))
-        enforce_write_locks(request, self.ctx, required_locks, parsed_if)
-
     async def handle_proppatch(self, request: web.Request) -> web.Response:
         """Handle `PROPPATCH` (RFC 4918 §9.2) on a collection."""
-        coll = get_request_target(request).collection_path
-        await self._check_proppatch_state(request, coll)
-        body_bytes = await read_xml_request_body(request)
-        async with self.ctx.locked_transaction(write=True):
-            await self._check_proppatch_state(request, coll)
-            return await apply_proppatch(
-                self.ctx, request, body_bytes, coll, is_collection=True
-            )
+        return await handle_proppatch_target(
+            self.ctx, request, get_request_target(request).collection_path
+        )
 
     async def handle_delete(self, request: web.Request) -> web.Response:
         """Handle `DELETE` (RFC 4918 §9.6.1) for a non-root collection subtree."""
         coll = get_request_target(request).collection_path
         if coll.canonical == "/":
             await check_privileges(request, self.ctx, [("/", _UNBIND_PRIV)])
-            allow = [
-                m
-                for m in build_allow_methods(self.ctx).split(", ")
-                if m
-                in (
-                    HttpMethod.OPTIONS,
-                    HttpMethod.PROPFIND,
-                    HttpMethod.REPORT,
-                    HttpMethod.ACL,
-                    HttpMethod.LOCK,
-                    HttpMethod.UNLOCK,
-                )
-            ]
             raise DavHttpError(
                 405,
                 "Method Not Allowed: Cannot delete root collection",
-                headers={HttpHeader.ALLOW: ", ".join(allow)},
+                headers={
+                    HttpHeader.ALLOW: build_root_or_principal_allow_header(self.ctx)
+                },
             )
         parent = collection_parent(coll)
         parent_href = collection_href(parent)
