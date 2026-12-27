@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import ssl
 from collections.abc import Mapping, Sequence
+from datetime import datetime
 from typing import Self
 
 import aiohttp
@@ -25,6 +26,7 @@ import aiohttp
 from icaldav.client import discovery as _discovery
 from icaldav.client.discovery import CalendarInfo
 from icaldav.client.exceptions import CALDAV_ERROR_CLASSES, CalDavError
+from icaldav.client.resources import format_query_timestamp
 from icaldav.engine.models import ReportResource
 from icaldav.protocol import (
     CALDAV,
@@ -87,6 +89,18 @@ def _normalize_supported_components(components: Sequence[str]) -> tuple[str, ...
     if not components:
         raise ValueError("supported_components must contain at least one component")
     return tuple(dict.fromkeys(normalize_component_name(raw) for raw in components))
+
+
+def _coerce_query_timestamp(value: str | datetime, *, name: str) -> str:
+    """Normalize a raw UTC timestamp string or timezone-aware `datetime` for REPORT queries."""
+    if isinstance(value, str):
+        return value
+    formatted = format_query_timestamp(value, name=name)
+    if formatted is None:
+        raise ValueError(
+            f"{name} must be a non-empty string or timezone-aware datetime"
+        )
+    return formatted
 
 
 def _parse_report_response_or_raise(content: bytes) -> list[ReportResource]:
@@ -247,7 +261,10 @@ class CalDavClient:
         return await _discovery.discover_calendars(self.webdav, url)
 
     async def propfind(
-        self, url: str, depth: int = 1, props: list[str] | None = None
+        self,
+        url: str,
+        depth: int | Depth = 1,
+        props: Sequence[str] | None = None,
     ) -> list[PropfindItem]:
         """Perform a WebDAV PROPFIND request returning CalDAV-aware `PropfindItem` entries."""
         items = await self.webdav.propfind(
@@ -422,16 +439,29 @@ class CalDavClient:
         self,
         url: str,
         component: str = ICalComponent.VEVENT,
-        time_start: str | None = None,
-        time_end: str | None = None,
+        time_start: str | datetime | None = None,
+        time_end: str | datetime | None = None,
         *,
         uid: str | None = None,
     ) -> list[ReportResource]:
-        """Perform a CalDAV calendar-query REPORT to filter resources by type, time range, or UID."""
+        """Perform a CalDAV calendar-query REPORT to filter resources by type, time range, or UID.
+
+        `time_start` and `time_end` accept either raw UTC timestamp strings
+        (`YYYYMMDDTHHMMSSZ`) or timezone-aware `datetime` instances (naive
+        `datetime` values raise `ValueError`).
+        """
         body = build_calendar_query_xml(
             component=component,
-            time_start=time_start,
-            time_end=time_end,
+            time_start=(
+                _coerce_query_timestamp(time_start, name="time_start")
+                if time_start is not None
+                else None
+            ),
+            time_end=(
+                _coerce_query_timestamp(time_end, name="time_end")
+                if time_end is not None
+                else None
+            ),
             uid=uid,
         )
         content, _ = await self.webdav.xml_request(
@@ -475,13 +505,21 @@ class CalDavClient:
     async def free_busy_query(
         self,
         url: str,
-        time_start: str,
-        time_end: str,
+        time_start: str | datetime,
+        time_end: str | datetime,
         *,
-        depth: str = Depth.ONE,
+        depth: Depth = Depth.ONE,
     ) -> str:
-        """Perform a CalDAV free-busy-query REPORT to retrieve VFREEBUSY data over a time range."""
-        body = build_free_busy_query_xml(time_start=time_start, time_end=time_end)
+        """Perform a CalDAV free-busy-query REPORT to retrieve VFREEBUSY data over a time range.
+
+        `time_start` and `time_end` accept either raw UTC timestamp strings
+        (`YYYYMMDDTHHMMSSZ`) or timezone-aware `datetime` instances (naive
+        `datetime` values raise `ValueError`).
+        """
+        body = build_free_busy_query_xml(
+            time_start=_coerce_query_timestamp(time_start, name="time_start"),
+            time_end=_coerce_query_timestamp(time_end, name="time_end"),
+        )
         headers: dict[str, str] = {
             HttpHeader.CONTENT_TYPE: MediaType.XML_UTF8,
             HttpHeader.DEPTH: depth,

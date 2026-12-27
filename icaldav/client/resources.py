@@ -23,7 +23,7 @@ from ical.types import Range, RecurrenceId
 
 from icaldav.client.exceptions import CalDavError
 from icaldav.protocol import ICalComponent, ICalParam
-from icaldav.webdav.engine.acl import normalized_origin, parse_safe_href
+from icaldav.webdav.engine.acl import format_origin, normalized_origin, parse_safe_href
 from icaldav.webdav.protocol import decode_wire_path_segments
 
 type CalendarComponent = Event | Todo | Journal
@@ -96,15 +96,6 @@ def format_time_range(
     )
 
 
-def _format_origin(origin: Origin) -> str:
-    """Format `(scheme, host, port)` omitting default ports and bracketing IPv6."""
-    scheme, host, port = origin
-    host_part = f"[{host}]" if ":" in host else host
-    default_port = 443 if scheme == "https" else 80
-    netloc = host_part if port == default_port else f"{host_part}:{port}"
-    return f"{scheme}://{netloc}"
-
-
 def _has_valid_wire_path(path: str, *, allow_empty: bool) -> bool:
     """Return True if `path` has valid percent-escapes and safe decoded segments."""
     if _BAD_PERCENT_ESCAPE_RE.search(path):
@@ -132,7 +123,7 @@ def parse_collection_url(collection_url: str) -> tuple[str, Origin | None, str]:
             raise ValueError(
                 f"collection_url must use http:// or https:// with a host: {collection_url!r}"
             )
-        return f"{_format_origin(origin)}{path}", origin, path
+        return f"{format_origin(*origin)}{path}", origin, path
     return path, None, path
 
 

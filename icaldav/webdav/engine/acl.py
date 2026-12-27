@@ -279,6 +279,15 @@ def normalized_origin(
     return norm_scheme, norm_host, eff_port
 
 
+def format_origin(scheme: str, host: str, port: int | None) -> str:
+    """Format `scheme://host[:port]`, bracketing IPv6 and omitting default HTTP/HTTPS ports."""
+    formatted_host = f"[{host}]" if ":" in host and not host.startswith("[") else host
+    default_port = _DEFAULT_PORTS.get(scheme.lower())
+    if port is None or port == default_port:
+        return f"{scheme}://{formatted_host}"
+    return f"{scheme}://{formatted_host}:{port}"
+
+
 def parse_safe_href(raw: str) -> SplitResult | None:
     """Parse `raw` via `urlsplit`, rejecting unsafe characters, query/fragment, userinfo, and bad ports."""
     if (
