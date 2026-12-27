@@ -1,7 +1,7 @@
 """Unit tests for WebDAV/CalDAV property resolution, PROPFIND, and principal search."""
 
 import xml.etree.ElementTree as ET
-from collections.abc import AsyncGenerator, Sequence
+from collections.abc import Sequence
 from datetime import UTC, datetime
 from unittest.mock import patch
 
@@ -1366,26 +1366,6 @@ async def test_evaluate_propfind_sentinels_and_empty_acl(
     assert ok_props[PropertyTag(DAV, DavProp.ACL)] == []
     assert ok_props[PropertyTag(DAV, DavProp.CURRENT_USER_PRIVILEGE_SET)] == []
     assert err_props == {PropertyTag(DAV, "missing-prop"): None}
-
-
-@pytest.fixture
-async def store() -> AsyncGenerator[MemoryStore]:
-    """Yield a fresh in-memory calendar store closed on teardown."""
-    mem = MemoryStore()
-    try:
-        yield mem
-    finally:
-        await mem.close()
-
-
-@pytest.fixture
-async def p_store() -> AsyncGenerator[InMemoryPrincipalStore]:
-    """Yield a fresh default in-memory principal store closed on teardown."""
-    principals = InMemoryPrincipalStore()
-    try:
-        yield principals
-    finally:
-        await principals.close()
 
 
 def test_evaluate_resource_standard_live_metadata_and_null_omission() -> None:

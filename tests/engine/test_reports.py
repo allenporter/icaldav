@@ -47,10 +47,10 @@ END:VEVENT
 END:VCALENDAR"""
 
 
-async def test_evaluate_sync_collection() -> None:
+async def test_evaluate_sync_collection(
+    store: MemoryStore, p_store: InMemoryPrincipalStore
+) -> None:
     """Test sync-collection evaluation honors requested props and tombstones."""
-    store = MemoryStore()
-    p_store = InMemoryPrincipalStore()
     await store.create_collection("/work", kind=CollectionKind.CALENDAR)
 
     init_res = await evaluate_sync_collection(
@@ -110,10 +110,10 @@ async def test_evaluate_sync_collection() -> None:
     assert del_result.responses[0].status_code == 404
 
 
-async def test_evaluate_calendar_query() -> None:
+async def test_evaluate_calendar_query(
+    store: MemoryStore, p_store: InMemoryPrincipalStore
+) -> None:
     """Test calendar-query filtering."""
-    store = MemoryStore()
-    p_store = InMemoryPrincipalStore()
     await store.create_collection("/work", kind=CollectionKind.CALENDAR)
     res = CalendarResource(
         path=ResourcePath.parse("/work/event1.ics"),
@@ -156,10 +156,10 @@ async def test_evaluate_calendar_query() -> None:
     assert len(result_miss.responses) == 0
 
 
-async def test_evaluate_calendar_query_projects_live_dead_and_missing_props() -> None:
+async def test_evaluate_calendar_query_projects_live_dead_and_missing_props(
+    store: MemoryStore, p_store: InMemoryPrincipalStore
+) -> None:
     """calendar-query returns live/dead props, 404 propstats, deduped tags, and prefers live calendar-data."""
-    store = MemoryStore()
-    p_store = InMemoryPrincipalStore()
     await store.create_collection("/work", kind=CollectionKind.CALENDAR)
     path = ResourcePath.parse("/work/event1.ics")
     res = CalendarResource(path=path, etag="etag-123", ics_data=SAMPLE_VEVENT)
@@ -237,10 +237,10 @@ async def test_evaluate_calendar_query_projects_live_dead_and_missing_props() ->
     get_props.assert_not_awaited()
 
 
-async def test_evaluate_calendar_query_rejects_unregistered_principal() -> None:
+async def test_evaluate_calendar_query_rejects_unregistered_principal(
+    store: MemoryStore, p_store: InMemoryPrincipalStore
+) -> None:
     """Direct engine callers passing an unknown user_id fail loudly instead of downgrading to anonymous."""
-    store = MemoryStore()
-    p_store = InMemoryPrincipalStore()
     await store.create_collection("/work", kind=CollectionKind.CALENDAR)
     await store.save_resource(
         CalendarResource(
@@ -267,9 +267,8 @@ async def test_evaluate_calendar_query_rejects_unregistered_principal() -> None:
         )
 
 
-async def test_fetch_and_project_calendar_multiget() -> None:
+async def test_fetch_and_project_calendar_multiget(store: MemoryStore) -> None:
     """Test multiget resource fetching and unified WebDavMultiStatus property projection."""
-    store = MemoryStore()
     await store.create_collection("/work", kind=CollectionKind.CALENDAR)
     res = CalendarResource(
         path=ResourcePath.parse("/work/event1.ics"),
@@ -334,9 +333,10 @@ async def test_fetch_and_project_calendar_multiget() -> None:
         )
 
 
-async def test_resolve_collection_default_tz_defaults_to_utc() -> None:
+async def test_resolve_collection_default_tz_defaults_to_utc(
+    store: MemoryStore,
+) -> None:
     """resolve_collection_default_tz falls back to UTC when calendar-timezone is absent."""
-    store = MemoryStore()
     await store.create_collection("/plain-tz", kind=CollectionKind.CALENDAR)
     tz = await resolve_collection_default_tz(store, CollectionPath("/plain-tz"))
     offset = tz.utcoffset(None)
@@ -344,9 +344,10 @@ async def test_resolve_collection_default_tz_defaults_to_utc() -> None:
     assert offset.total_seconds() == 0
 
 
-async def test_evaluate_free_busy_query_and_prefetched_resources() -> None:
+async def test_evaluate_free_busy_query_and_prefetched_resources(
+    store: MemoryStore,
+) -> None:
     """Free-busy query evaluates stored resources and respects pre-fetched resources=[]."""
-    store = MemoryStore()
     await store.create_collection("/work", kind=CollectionKind.CALENDAR)
     await store.save_resource(
         CalendarResource(
@@ -372,9 +373,10 @@ async def test_evaluate_free_busy_query_and_prefetched_resources() -> None:
     assert "FREEBUSY;" not in ics_empty and "FREEBUSY:" not in ics_empty
 
 
-async def test_evaluate_reports_offload_work_via_to_thread() -> None:
+async def test_evaluate_reports_offload_work_via_to_thread(
+    store: MemoryStore, p_store: InMemoryPrincipalStore
+) -> None:
     """evaluate_calendar_query and evaluate_free_busy_query offload CPU work via asyncio.to_thread."""
-    store = MemoryStore()
     await store.create_collection("/work", kind=CollectionKind.CALENDAR)
     await store.save_resource(
         CalendarResource(
@@ -406,7 +408,7 @@ async def test_evaluate_reports_offload_work_via_to_thread() -> None:
     with patch.object(asyncio, "to_thread", spy_to_thread):
         await evaluate_calendar_query(
             store,
-            InMemoryPrincipalStore(),
+            p_store,
             CollectionPath("/work"),
             cal_query,
             depth=Depth.ONE,
@@ -419,9 +421,10 @@ async def test_evaluate_reports_offload_work_via_to_thread() -> None:
     assert all(tid != loop_thread for tid in engine_threads)
 
 
-async def test_evaluate_reports_reject_oversized_time_range_before_store_read() -> None:
+async def test_evaluate_reports_reject_oversized_time_range_before_store_read(
+    store: MemoryStore, p_store: InMemoryPrincipalStore
+) -> None:
     """Oversized time-range raises ExpansionLimitError before store.get_resources (including depth=0)."""
-    store = MemoryStore()
     get_resources = AsyncMock(return_value=[])
     wide_tr = TimeRange(start="20200101T000000Z", end="20300101T000000Z")
 
@@ -429,7 +432,7 @@ async def test_evaluate_reports_reject_oversized_time_range_before_store_read() 
         with pytest.raises(ExpansionLimitError):
             await evaluate_calendar_query(
                 store,
-                InMemoryPrincipalStore(),
+                p_store,
                 CollectionPath("/work"),
                 CalendarQuery(
                     comp_filter=CompFilter(
@@ -456,9 +459,10 @@ async def test_evaluate_reports_reject_oversized_time_range_before_store_read() 
     get_resources.assert_not_awaited()
 
 
-async def test_evaluate_free_busy_collections_per_tz_and_oversized_range() -> None:
+async def test_evaluate_free_busy_collections_per_tz_and_oversized_range(
+    store: MemoryStore,
+) -> None:
     """Collection rollup uses each collection's timezone and validates range before reads."""
-    store = MemoryStore()
     await store.create_collection("/est", kind=CollectionKind.CALENDAR)
     await store.create_collection("/utc", kind=CollectionKind.CALENDAR)
     await store.set_properties(
@@ -513,9 +517,10 @@ async def test_evaluate_free_busy_collections_per_tz_and_oversized_range() -> No
     get_props.assert_not_awaited()
 
 
-async def test_evaluate_calendar_query_timezone_override_and_validation() -> None:
+async def test_evaluate_calendar_query_timezone_override_and_validation(
+    store: MemoryStore, p_store: InMemoryPrincipalStore
+) -> None:
     """Request timezone overrides collection timezone (skipping get_properties) and rejects invalid payloads at Depth: 0."""
-    store = MemoryStore()
     await store.create_collection("/tz", kind=CollectionKind.CALENDAR)
     await store.set_properties(
         "/tz",
@@ -564,7 +569,6 @@ async def test_evaluate_calendar_query_timezone_override_and_validation() -> Non
             )
         ],
     )
-    p_store = InMemoryPrincipalStore()
     fallback_miss = await evaluate_calendar_query(
         store,
         p_store,
@@ -609,9 +613,10 @@ async def test_evaluate_calendar_query_timezone_override_and_validation() -> Non
     get_resources.assert_not_awaited()
 
 
-async def test_fetch_multiget_resources_deduplicates_and_caps_response_bytes() -> None:
+async def test_fetch_multiget_resources_deduplicates_and_caps_response_bytes(
+    store: MemoryStore,
+) -> None:
     """fetch_multiget_resources deduplicates hrefs and raises ExpansionLimitError past byte cap."""
-    store = MemoryStore()
     await store.create_collection("/work", kind=CollectionKind.CALENDAR)
     await store.save_resource(
         CalendarResource(
