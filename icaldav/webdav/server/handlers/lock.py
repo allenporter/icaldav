@@ -13,6 +13,7 @@ from icaldav.webdav.engine.lock import (
     parse_timeout_header,
 )
 from icaldav.webdav.engine.models import WebDavMultiStatus, WebDavResourceStatus
+from icaldav.webdav.engine.paths import collection_href
 from icaldav.webdav.protocol import (
     DAV,
     DavError,
@@ -26,7 +27,6 @@ from icaldav.webdav.server.access import (
     check_privileges,
     check_resource_write_or_bind,
     collect_denied_privilege_errors,
-    collection_href,
     current_user,
 )
 from icaldav.webdav.server.context import WebDavContext

@@ -10,6 +10,7 @@ from icaldav.webdav.engine.models import (
     WebDavMultiStatus,
     WebDavResourceStatus,
 )
+from icaldav.webdav.engine.paths import collection_href
 from icaldav.webdav.engine.principals import (
     build_principal_group_snapshot,
     collect_principal_collection_children,
@@ -25,7 +26,6 @@ from icaldav.webdav.engine.propfind_targets import (
     PropfindDeps,
     build_principal_target,
     build_resource_target,
-    collection_href,
     load_sidecar_state,
     make_collection_target,
     make_target,

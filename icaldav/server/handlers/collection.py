@@ -15,11 +15,11 @@ from icaldav.server.http import (
     is_valid_collection_segment,
 )
 from icaldav.store.types import CalDavCollectionMeta, CollectionKind
+from icaldav.webdav.engine.paths import collection_href
 from icaldav.webdav.protocol import DAV, DavError, DavPrivilege, HttpHeader, HttpMethod
 from icaldav.webdav.server.access import (
     check_bind_on_parent,
     check_privileges,
-    collection_href,
 )
 from icaldav.webdav.server.context import WebDavContext
 from icaldav.webdav.server.handlers.collection import (

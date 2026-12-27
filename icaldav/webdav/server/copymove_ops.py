@@ -6,11 +6,9 @@ from aiohttp import web
 
 from icaldav.webdav.engine.acl import deserialize_acl, serialize_acl
 from icaldav.webdav.engine.lock import check_write_locks
+from icaldav.webdav.engine.paths import collection_href
 from icaldav.webdav.protocol import DAV, DavPrivilege, Depth
-from icaldav.webdav.server.access import (
-    collect_denied_privilege_errors,
-    collection_href,
-)
+from icaldav.webdav.server.access import collect_denied_privilege_errors
 from icaldav.webdav.server.context import WebDavContext
 from icaldav.webdav.server.observers import (
     MutationBatch,

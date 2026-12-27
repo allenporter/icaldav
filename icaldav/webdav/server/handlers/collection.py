@@ -11,12 +11,12 @@ from typing import NoReturn
 
 from aiohttp import web
 
+from icaldav.webdav.engine.paths import collection_href
 from icaldav.webdav.engine.principals import principal_collection_exists
 from icaldav.webdav.protocol import DAV, DavPrivilege, Depth, HttpHeader, HttpMethod
 from icaldav.webdav.server.access import (
     check_bind_on_parent,
     check_privileges,
-    collection_href,
     reject_unexpected_body,
 )
 from icaldav.webdav.server.context import WebDavContext

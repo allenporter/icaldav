@@ -11,6 +11,7 @@ from icaldav.webdav.engine.acl import (
     SupportedPrivilege,
     deserialize_acl,
 )
+from icaldav.webdav.engine.paths import collection_href
 from icaldav.webdav.engine.property_specs import (
     WEBDAV_COLLECTION_PRINCIPAL_REPORTS,
     WEBDAV_PRINCIPAL_REPORTS,
@@ -68,11 +69,6 @@ class PropfindDeps:
     collection_classifier: CollectionKindClassifier | None = None
     supported_privileges: tuple[SupportedPrivilege, ...] = WEBDAV_SUPPORTED_PRIVILEGES
     supported_reports_resolver: SupportedReportsResolver | None = None
-
-
-def collection_href(path: CollectionPath) -> str:
-    """Return canonical trailing-slash href for `path`."""
-    return "/" if path.canonical == "/" else f"{path.canonical}/"
 
 
 def _principal_reports_for_kind(
