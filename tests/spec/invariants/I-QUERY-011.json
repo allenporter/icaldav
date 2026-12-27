@@ -435,6 +435,54 @@
         "error_conditions": ["{DAV:}cannot-modify-protected-property"]
       },
       "after": {"unchanged": false}
+    },
+    {
+      "name": "collation-set-prop-non-207",
+      "operation": {
+        "kind": "collation_set_prop",
+        "supports_text_match_report": true
+      },
+      "response": {
+        "status": 200
+      }
+    },
+    {
+      "name": "collation-set-allprop-non-207",
+      "policy_modes": {"calprop_allprop_mode": "EXCLUDE"},
+      "operation": {
+        "kind": "allprop_exclusion",
+        "bare_allprop": true,
+        "prop_tag": "{urn:ietf:params:xml:ns:caldav}supported-collation-set"
+      },
+      "response": {
+        "status": 200,
+        "returned_200_tags": []
+      }
+    },
+    {
+      "name": "collation-set-propname-non-207",
+      "operation": {
+        "kind": "propname",
+        "supports_text_match_report": true,
+        "prop_tag": "{urn:ietf:params:xml:ns:caldav}supported-collation-set"
+      },
+      "response": {
+        "status": 200,
+        "returned_200_tags": []
+      }
+    },
+    {
+      "name": "protected-proppatch-wrong-status-unchanged",
+      "operation": {
+        "kind": "protected_property_rejection",
+        "property_tag": "{urn:ietf:params:xml:ns:caldav}supported-collation-set"
+      },
+      "response": {
+        "status": 207,
+        "prop_status": 409,
+        "error_conditions": []
+      },
+      "after": {"unchanged": true}
     }
   ]
 }

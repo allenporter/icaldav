@@ -284,6 +284,29 @@
           ]
         ]
       }
+    },
+    {
+      "name": "limit-recurrence-set-non-207-status",
+      "operation": {
+        "kind": "limit_recurrence_set",
+        "expect_vtimezone": false,
+        "expected_masters": [],
+        "expected_overrides": []
+      },
+      "response": {
+        "status": 200
+      }
+    },
+    {
+      "name": "limit-freebusy-set-non-207-status",
+      "operation": {
+        "kind": "limit_freebusy_set",
+        "expected_other_props": [],
+        "expected_freebusy": []
+      },
+      "response": {
+        "status": 200
+      }
     }
   ]
 }

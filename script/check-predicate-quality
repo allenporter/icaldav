@@ -65,7 +65,7 @@ _UNCOVERED_RATCHET: dict[str, int] = {
     "precond.py": 5,
     "propfind.py": 22,
     "proppatch.py": 9,
-    "query.py": 53,
+    "query.py": 0,
     "sync.py": 0,
     "uri.py": 2,
 }
@@ -82,7 +82,6 @@ _MASKED_RATCHET: dict[str, int] = {
     "precond.py": 2,
     "propfind.py": 1,
     "proppatch.py": 2,
-    "query.py": 14,
 }
 
 # Per-file upper bound on literal dict keys passed to `evaluate_raw` that the

@@ -53,6 +53,31 @@
           }
         ]
       }
+    },
+    {
+      "name": "exact-requested-props-with-expected-values",
+      "operation": {
+        "requested_hrefs": ["/work/a.ics"],
+        "requested_props": ["{DAV:}getetag"],
+        "expected_values": {
+          "/work/a.ics": {
+            "{DAV:}getetag": "\"e1\""
+          }
+        }
+      },
+      "response": {
+        "status": 207,
+        "entries": [
+          {
+            "href": "/work/a.ics",
+            "ok_props": {
+              "{DAV:}getetag": "\"e1\""
+            },
+            "non_200_propstat_count": 0,
+            "direct_statuses": []
+          }
+        ]
+      }
     }
   ],
   "negative_examples": [
@@ -166,6 +191,79 @@
       "response": {
         "status": 200,
         "entries": []
+      }
+    },
+    {
+      "name": "expected-value-mismatch",
+      "operation": {
+        "requested_hrefs": ["/work/a.ics"],
+        "requested_props": ["{DAV:}getetag"],
+        "expected_values": {
+          "/work/a.ics": {
+            "{DAV:}getetag": "\"e1\""
+          }
+        }
+      },
+      "response": {
+        "status": 207,
+        "entries": [
+          {
+            "href": "/work/a.ics",
+            "ok_props": {
+              "{DAV:}getetag": "\"e2\""
+            },
+            "non_200_propstat_count": 0,
+            "direct_statuses": []
+          }
+        ]
+      }
+    },
+    {
+      "name": "direct-status-on-ok-entry",
+      "operation": {
+        "requested_hrefs": ["/work/a.ics"],
+        "requested_props": ["{DAV:}getetag"]
+      },
+      "response": {
+        "status": 207,
+        "entries": [
+          {
+            "href": "/work/a.ics",
+            "ok_props": {
+              "{DAV:}getetag": "\"e1\""
+            },
+            "non_200_propstat_count": 0,
+            "direct_statuses": ["HTTP/1.1 200 OK"]
+          }
+        ]
+      }
+    },
+    {
+      "name": "duplicate-href-in-multiget",
+      "operation": {
+        "requested_hrefs": ["/work/a.ics"],
+        "requested_props": ["{DAV:}getetag"]
+      },
+      "response": {
+        "status": 207,
+        "entries": [
+          {
+            "href": "/work/a.ics",
+            "ok_props": {
+              "{DAV:}getetag": "\"e1\""
+            },
+            "non_200_propstat_count": 0,
+            "direct_statuses": []
+          },
+          {
+            "href": "/work/a.ics",
+            "ok_props": {
+              "{DAV:}getetag": "\"e1\""
+            },
+            "non_200_propstat_count": 0,
+            "direct_statuses": []
+          }
+        ]
       }
     }
   ]

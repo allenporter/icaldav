@@ -217,6 +217,17 @@
         "status": 403,
         "body": "<D:error xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\"><C:valid-filter/></D:error>"
       }
+    },
+    {
+      "name": "unsupported-collation-wrong-status-with-error-body",
+      "operation": {
+        "kind": "unsupported_collation",
+        "collation": "i;unicode-casemap"
+      },
+      "response": {
+        "status": 400,
+        "body": "<D:error xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\"><C:supported-collation/></D:error>"
+      }
     }
   ]
 }

@@ -240,6 +240,15 @@
       "response": {
         "status": 500
       }
+    },
+    {
+      "name": "collection-supported-report-set-non-207",
+      "operation": {
+        "kind": "supported_report_set_collection"
+      },
+      "response": {
+        "status": 200
+      }
     }
   ]
 }

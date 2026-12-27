@@ -616,6 +616,99 @@
         "status": 507,
         "error_conditions": []
       }
+    },
+    {
+      "name": "expand-non-207-status",
+      "operation": {
+        "kind": "expand",
+        "expected_instances": []
+      },
+      "response": {
+        "status": 200
+      }
+    },
+    {
+      "name": "expand-mismatched-summary",
+      "operation": {
+        "kind": "expand",
+        "expected_instances": [
+          {
+            "comp": "VEVENT",
+            "dtstart": "20060103T170000Z",
+            "summary": "Expected",
+            "recurrence_id": "20060103T170000Z",
+            "is_initial": false,
+            "is_recurring": true
+          }
+        ]
+      },
+      "response": {
+        "status": 207,
+        "has_vtimezone": false,
+        "components": [
+          {
+            "comp": "VEVENT",
+            "dtstart": "20060103T170000Z",
+            "summary": "Wrong",
+            "recurrence_id": "20060103T170000Z",
+            "temporal_values": [
+              "20060103T170000Z",
+              "20060103T170000Z"
+            ],
+            "forbidden_props": [],
+            "has_tzid_param": false,
+            "has_range_param": false,
+            "has_value_date_param": false
+          }
+        ]
+      }
+    },
+    {
+      "name": "expand-retains-value-date-param-on-utc-value",
+      "operation": {
+        "kind": "expand",
+        "expected_instances": [
+          {
+            "comp": "VEVENT",
+            "dtstart": "20060103T000000Z",
+            "summary": "AllDay",
+            "recurrence_id": "20060103T000000Z",
+            "is_initial": false,
+            "is_recurring": true
+          }
+        ]
+      },
+      "response": {
+        "status": 207,
+        "has_vtimezone": false,
+        "components": [
+          {
+            "comp": "VEVENT",
+            "dtstart": "20060103T000000Z",
+            "summary": "AllDay",
+            "recurrence_id": "20060103T000000Z",
+            "temporal_values": [
+              "20060103T000000Z"
+            ],
+            "forbidden_props": [],
+            "has_tzid_param": false,
+            "has_range_param": false,
+            "has_value_date_param": true
+          }
+        ]
+      }
+    },
+    {
+      "name": "expansion-limit-400-with-postcondition-tag",
+      "operation": {
+        "kind": "expansion_limit"
+      },
+      "response": {
+        "status": 400,
+        "error_conditions": [
+          "{DAV:}number-of-matches-within-limits"
+        ]
+      }
     }
   ]
 }
