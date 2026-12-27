@@ -1155,6 +1155,13 @@ async def test_security_and_rfc_edge_fixes(aiohttp_client) -> None:
     ).status == 204
 
     # UNLOCK on child requires DAV:unlock on lock root.
+    parent_lk = await client.request(
+        "LOCK",
+        "/a/b/",
+        data=build_lock_request_xml(),
+        headers={**as_alice, "Depth": "infinity"},
+    )
+    p_token = parent_lk.headers["Lock-Token"].strip("<>")
     await acls.set_acl(
         "/a/b/keep.txt",
         serialize_acl(
@@ -1166,13 +1173,6 @@ async def test_security_and_rfc_edge_fixes(aiohttp_client) -> None:
             ]
         ),
     )
-    parent_lk = await client.request(
-        "LOCK",
-        "/a/b/",
-        data=build_lock_request_xml(),
-        headers={**as_alice, "Depth": "infinity"},
-    )
-    p_token = parent_lk.headers["Lock-Token"].strip("<>")
     assert (
         await client.request(
             "UNLOCK",

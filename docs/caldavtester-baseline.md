@@ -51,24 +51,24 @@ The machine-readable baseline lives in [`tests/caldavtester_baseline.json`](../t
 | `CalDAV/delete.xml` | 3 | 0 | 0 | 0 | Clean pass. |
 | `CalDAV/ical-client.xml` | 6 | 0 | 0 | 0 | Clean pass with `allow_anonymous=False`. |
 | `CalDAV/proppatch.xml` | 7 | 1 | 0 | 0 | `xml:lang` attribute serialization check mismatch. |
-| `CalDAV/copymove.xml` | 15 | 1 | 0 | 1 | `MOVE` conflict status edge case. |
+| `CalDAV/copymove.xml` | 15 | 1 | 0 | 1 | `MOVE` test 5 expects Apple's `403` on `Overwrite: T` same-UID replace (RFC 4918 §9.9.4 mandates `204`). |
 | `CalDAV/ctag.xml` | 18 | 5 | 0 | 0 | Cross-user/scheduling CTag checks. |
 | `CalDAV/mkcalendar.xml` | 12 | 7 | 0 | 2 | Duplicate-collection `405` checks, `read-free-busy`, component-set error cases. |
-| `CalDAV/propfind.xml` | 14 | 12 | 0 | 1 | `Depth: infinity` handling, `getcontentlength` on collections, missing `/calendars/__uids__/`. |
-| `CalDAV/errors.xml` | 31 | 15 | 0 | 29 | Validation error bodies, `calendar-data`, and `valid-filter` cases. |
-| `CalDAV/put.xml` | 12 | 25 | 0 | 7 | Missing `pycalendar`, `getcontenttype` format, strict iCalendar rejection. |
+| `CalDAV/propfind.xml` | 18 | 8 | 0 | 1 | `getcontentlength` on collections, missing `/calendars/__uids__/`, and omitted `Depth` policy. |
+| `CalDAV/errors.xml` | 35 | 11 | 0 | 29 | Validation error bodies, `calendar-data`, and `valid-filter` cases. |
+| `CalDAV/put.xml` | 19 | 18 | 0 | 7 | `getcontenttype` format and strict iCalendar rejection. |
 | `CalDAV/conditional.xml` | 1 | 2 | 0 | 0 | Expects `Last-Modified` / `304` on `PROPFIND` (Apple extension; not required by RFC 4918 §8.8/§15.7 or RFC 9110 §13.1.3). |
 | `CalDAV/current-user-principal.xml` | 1 | 2 | 0 | 1 | `/principals/` collection handling and unauthenticated discovery. |
 | `CalDAV/encodedURIs.xml` | 7 | 13 | 0 | 1 | Raw-space `Destination` / `Location`, cascading `MOVE`, omitted `Depth`, and home-collection `calendar-multiget` policy. |
 | `CalDAV/nonascii.xml` | 2 | 10 | 0 | 4 | Non-UTF-8 and UTF-8 fixture handling (raw bytes preserved). |
 | `CalDAV/sync-report.xml` | 6 | 25 | 0 | 32 | Pre-RFC-6578 `Depth: 1` requests and collection href expectations. |
 | `CalDAV/aclreports.xml` | 3 | 5 | 0 | 5 | `testadmin` gets `403` on `REPORT` tests 3–6; `user01` gets `404` on `PROPFIND /principals/users/`. |
-| `CalDAV/get.xml` | 0 | 1 | 0 | 3 | Fails in `calendarDataMatch` (`pycalendar` absent). |
+| `CalDAV/get.xml` | 1 | 0 | 0 | 3 | Clean pass. |
 | `CalDAV/vtodos.xml` | 0 | 1 | 0 | 0 | `VTODO` fixture rejected with `403`. |
 | `CalDAV/well-known.xml` | 0 | 10 | 0 | 0 | Trailing slash `/.well-known/caldav/` returns `405`. |
 | `CalDAV/acl.xml` | 0 | 0 | 1 | 0 | Start aborted on `ACL /calendars/users/user02/visibletouser01/` (`403`): newly created collections lack parent home ACL/owner inheritance. |
-| `CalDAV/reports.xml` | 0 | 0 | 1 | 0 | Start aborted: `PUT /calendars/users/user01/calendar/15.ics` (`VFREEBUSY`) returns `403`. |
-| **TOTAL** | **142** | **135** | **2** | **86** | **All 21 suites run end-to-end (2 abort in `<start>`; ~15s locally).** |
+| `CalDAV/reports.xml` | 17 | 51 | 0 | 47 | Report evaluation edge cases (`calendar-query`/`free-busy-query`). |
+| **TOTAL** | **175** | **170** | **1** | **133** | **All 21 suites run end-to-end (`acl.xml` aborts in `<start>`).** |
 
 ## Failure Breakdown
 
@@ -78,11 +78,11 @@ The machine-readable baseline lives in [`tests/caldavtester_baseline.json`](../t
 - **`PROPFIND` `Last-Modified` / `304` (`conditional.xml`)**: `CalDAV/conditional.xml` sends `PROPFIND` expecting a `Last-Modified` header and then `PROPFIND` with `If-Modified-Since` expecting `304 Not Modified`. Neither RFC 4918 §8.8/§9.1/§15.7 nor RFC 9110 §13.1.3 requires `Last-Modified` or `304` on `PROPFIND` (that is an Apple CalendarServer extension; RFC 9110 §13.1.3 restricts `If-Modified-Since` to `GET`/`HEAD`, and `PUT` is not required to return `Last-Modified`). `GET`/`HEAD` already emit `Last-Modified` matching `DAV:getlastmodified` and update it on representation change; evaluating RFC 9110 `If-Modified-Since` / `If-Unmodified-Since` on resource requests remains deferred follow-up work (RFC 4918 §12.1 only mandates `412` if evaluated).
 - **`VFREEBUSY` PUT rejected (`reports.xml`)**: Start item #15 (`PUT /calendars/users/user01/calendar/15.ics`) fails with `403 <C:supported-calendar-component/>`, preventing all 115 tests in `reports.xml` from running.
 - **`getcontentlength` on collections (`propfind.xml`)**: Returned as missing (`404` propstat) relative to `CalDAVTester`'s expectations on `/calendars/users/user01/` and `/calendars/users/user01/calendar/`.
-- **Validation & precondition errors (`errors.xml`, `put.xml`, `vtodos.xml`, `proppatch.xml`, `copymove.xml`)**:
+- **Validation & precondition errors (`errors.xml`, `put.xml`, `vtodos.xml`, `proppatch.xml`)**:
   - `errors.xml`: several invalid payloads (`PUT` 13/16/17) are accepted with `201`, `REPORT/calendar-data` 1–4 return `207`, and `REPORT/filter` 8 returns a different error element than `<C:valid-filter>`.
   - `put.xml` & `vtodos.xml`: several legacy Apple `VEVENT`/`VTODO` fixtures are rejected with `403`, and `getcontenttype` formatting differs on parameterized `Content-Type` (`text/calendar;charset=utf-8`).
   - `proppatch.xml`: attribute serialization differs from `"details xml:lang='en'"`.
-  - `copymove.xml`: `MOVE` edge case returns `204` where the test expects a conflict status.
+- **`MOVE` test 5 (`copymove.xml`)**: `CalDAV/copymove.xml` MOVE test 5 (`no-duplicate-uids` excluded) sends `MOVE /calendar/3.ics` → `/calendar2/3.ics` with `Overwrite: T` where both resources carry the same UID and expects `403`. RFC 4918 §9.9.3/§9.9.4 mandates `204 No Content` when overwriting an already-mapped URL (and replacing a resource with the same UID leaves one resource with that UID under RFC 4791 §5.3.2.1).
 - **`/principals/` discovery & `principal-property-search` (`current-user-principal.xml`, `aclreports.xml`)**: In `aclreports.xml`, `PROPFIND /principals/users/` as `user01` passes the ACL check and returns `404` (causing `supported-report-set` test 2 to fail before inspecting the XML body, even though `CalDavRouter` already registers those reports). Meanwhile, `principal-property-search` tests 3–6 run as `testadmin` and receive `403 <D:need-privileges>` for `DAV:read` on `/principals/users/` and `/calendars/users/user01/calendar/` because `CalDavRouter` has no admin role override.
 
 ### 2. Known Roadmap Gaps & Out-of-Scope Extensions
