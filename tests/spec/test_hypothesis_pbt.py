@@ -26,7 +26,6 @@ from icaldav.engine.validation import (
     validate_calendar_object,
     validate_calendar_timezone,
 )
-from icaldav.server.http import DavHttpError, parse_depth_header
 from icaldav.webdav.engine.acl import (
     AccessControlEntry,
     AclPrecondition,
@@ -50,6 +49,7 @@ from icaldav.webdav.engine.lock import (
     parse_refresh_if_token,
     parse_timeout_header,
 )
+from icaldav.webdav.server.http import DavHttpError, parse_depth_header
 from icaldav.webdav.store.types import PropertyTag
 from icaldav.webdav.xml.acl import parse_acl_request
 from icaldav.webdav.xml.codec import MAX_XML_DEPTH, parse_xml

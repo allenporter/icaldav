@@ -6,9 +6,12 @@ from collections.abc import Sequence
 
 from aiohttp import web
 
+from icaldav.engine.property_specs import load_calendar_resource_target
 from icaldav.server.context import ServerContext
-from icaldav.server.http import DavHttpError, collection_ancestors
+from icaldav.server.http import collection_ancestors
 from icaldav.store.types import CalendarResource, CalendarStore, CollectionKind
+from icaldav.webdav.engine.principals import resolve_caller_principal_and_groups
+from icaldav.webdav.engine.property_specs import WebDavResourceTarget
 from icaldav.webdav.protocol import DavError
 from icaldav.webdav.server.access import (
     check_privileges,
@@ -17,6 +20,7 @@ from icaldav.webdav.server.access import (
     has_any_privilege,
 )
 from icaldav.webdav.server.context import WebDavContext
+from icaldav.webdav.server.http import DavHttpError
 from icaldav.webdav.store.protocols import WebDavStore
 from icaldav.webdav.store.types import CollectionPath, PropertyTag, ResourcePath
 from icaldav.webdav.xml.namespaces import DAV, DavPrivilege
@@ -108,52 +112,34 @@ def mkcol_if_auth_paths(
     return (target_path, collection_href(parent) if parent_kind is not None else "/")
 
 
-def copymove_auth_and_lock_scopes(
-    src_coll: CollectionPath,
-    src_parent: CollectionPath,
-    dst_coll: CollectionPath,
-    dst_parent: CollectionPath,
+async def snapshot_calendar_resource_targets(
+    ctx: ServerContext,
+    resources: Sequence[CalendarResource],
+    user_id: str | None,
+    owner_href: str | None,
     *,
-    dst_exists: bool,
-    is_move: bool,
-) -> tuple[tuple[str, ...], tuple[str, ...]]:
-    """Return `(authorized_paths, lock_scope_paths)` for collection COPY/MOVE."""
-    src_href = collection_href(src_coll)
-    src_parent_href = collection_href(src_parent)
-    dst_href = collection_href(dst_coll)
-    dst_parent_href = collection_href(dst_parent)
-    if is_move:
-        return (
-            (src_href, dst_href, src_parent_href, dst_parent_href),
-            (
-                src_parent.canonical,
-                dst_parent.canonical,
-                src_coll.canonical,
-                dst_coll.canonical,
-            ),
-        )
-    if dst_exists:
-        return (src_href, dst_href), (dst_coll.canonical,)
-    return (
-        (src_href, dst_href, dst_parent_href),
-        (dst_parent.canonical, dst_coll.canonical),
+    include_props: bool,
+    include_acl: bool,
+    include_locks: bool,
+) -> tuple[dict[str, WebDavResourceTarget], bool]:
+    """Snapshot per-resource metadata inside the active read transaction."""
+    caller_known, caller, caller_groups = await resolve_caller_principal_and_groups(
+        ctx.principal_store, user_id
     )
-
-
-async def is_valid_copymove_dest(
-    store: CalendarStore,
-    src_segments: list[str],
-    dest_segments: list[str],
-    dst_parent: CollectionPath,
-) -> bool:
-    """Return True iff `dst_parent` exists, is non-calendar-nested, and is outside `src`."""
-    if dest_segments[: len(src_segments)] == src_segments:
-        return False
-    if dst_parent.canonical == "/":
-        return True
-    if await store.get_collection_kind(dst_parent) is None:
-        return False
-    return not await has_calendar_ancestor(store, dst_parent)
+    targets = {
+        res.href: await load_calendar_resource_target(
+            ctx.store,
+            res,
+            caller=caller,
+            owner_href=owner_href,
+            include_props=include_props,
+            include_acl=include_acl,
+            include_locks=include_locks,
+            principal_groups=caller_groups,
+        )
+        for res in resources
+    }
+    return targets, caller_known
 
 
 async def _ensure_root_or_principal_target(

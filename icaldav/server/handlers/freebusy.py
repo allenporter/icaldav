@@ -20,7 +20,7 @@ from icaldav.server.collections import (
     filter_collection_resources,
 )
 from icaldav.server.context import ServerContext
-from icaldav.server.http import dav_error_response, parse_depth_header
+from icaldav.server.http import expansion_limit_response
 from icaldav.store.types import CollectionKind
 from icaldav.webdav.protocol import DavError, Depth
 from icaldav.webdav.server.access import (
@@ -29,6 +29,7 @@ from icaldav.webdav.server.access import (
     has_any_privilege,
 )
 from icaldav.webdav.server.context import WebDavContext
+from icaldav.webdav.server.http import dav_error_response, parse_depth_header
 from icaldav.webdav.server.locks import evaluate_if_header
 from icaldav.webdav.store.types import CollectionPath, PropertyTag, ResourcePath
 from icaldav.webdav.xml.namespaces import DAV, DavPrivilege
@@ -39,11 +40,6 @@ _FREE_BUSY_PRIVS = (
     PropertyTag(CALDAV, CalDavPrivilege.READ_FREE_BUSY),
     PropertyTag(DAV, DavPrivilege.READ),
 )
-
-
-def _expansion_limit_response() -> web.Response:
-    """Return 507 Insufficient Storage with `<D:error><D:number-of-matches-within-limits/></D:error>`."""
-    return dav_error_response(DAV, DavError.NUMBER_OF_MATCHES_WITHIN_LIMITS, status=507)
 
 
 def _calendar_response(ics_body: str) -> web.Response:
@@ -138,7 +134,7 @@ async def _evaluate_free_busy_response(
                 max_instances=ctx.max_free_busy_instances,
             )
     except ExpansionLimitError:
-        return _expansion_limit_response()
+        return expansion_limit_response()
     except ValueError as err:
         return web.Response(status=400, text=str(err))
 

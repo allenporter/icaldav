@@ -10,11 +10,7 @@ from multidict import CIMultiDict
 
 from icaldav.engine.models import ReportMultiStatus, ReportResource
 from icaldav.server.http import (
-    REQUEST_TARGET_KEY,
-    DavHttpError,
-    RequestTarget,
     multistatus_response,
-    parse_depth_header,
     report_response,
 )
 from icaldav.store.memory import MemoryStore
@@ -31,10 +27,14 @@ from icaldav.webdav.server.conditional_dates import (
     parse_http_date,
 )
 from icaldav.webdav.server.http import (
+    REQUEST_TARGET_KEY,
+    DavHttpError,
+    RequestTarget,
     evaluate_collection_preconditions,
     evaluate_if_unmodified_since,
     evaluate_preconditions,
     if_none_match_matches,
+    parse_depth_header,
     resolve_same_origin_path,
     same_origin,
     validate_same_origin_url,

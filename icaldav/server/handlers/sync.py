@@ -13,7 +13,6 @@ from icaldav.engine.calendar_data import (
 )
 from icaldav.engine.filter import ExpansionLimitError
 from icaldav.engine.models import SyncCollectionQuery
-from icaldav.engine.property_specs import load_calendar_resource_target
 from icaldav.engine.reports import (
     calendar_query_metadata_flags,
     resolve_collection_default_tz,
@@ -23,16 +22,14 @@ from icaldav.protocol import CALDAV, CalDavError
 from icaldav.server.collections import (
     ensure_report_target,
     filter_collection_resources,
+    snapshot_calendar_resource_targets,
 )
 from icaldav.server.context import ServerContext
 from icaldav.server.http import (
-    DavHttpError,
-    dav_error_response,
+    expansion_limit_response,
     multistatus_response,
-    parse_depth_header,
 )
 from icaldav.store.types import CalendarResource
-from icaldav.webdav.engine.principals import resolve_caller_principal_and_groups
 from icaldav.webdav.engine.property_specs import WebDavResourceTarget
 from icaldav.webdav.protocol import DavError, Depth, SyncLevel
 from icaldav.webdav.server.access import (
@@ -42,6 +39,11 @@ from icaldav.webdav.server.access import (
     resolve_owner_href,
 )
 from icaldav.webdav.server.context import WebDavContext
+from icaldav.webdav.server.http import (
+    DavHttpError,
+    dav_error_response,
+    parse_depth_header,
+)
 from icaldav.webdav.server.locks import evaluate_if_header
 from icaldav.webdav.store.types import (
     CollectionPath,
@@ -86,22 +88,15 @@ async def _snapshot_sync_targets(
     )
     if not matched or not (include_props or include_acl or include_locks):
         return None, None
-    caller_known, caller, caller_groups = await resolve_caller_principal_and_groups(
-        ctx.principal_store, user_id
+    targets, caller_known = await snapshot_calendar_resource_targets(
+        ctx,
+        matched,
+        user_id,
+        owner_href,
+        include_props=include_props,
+        include_acl=include_acl,
+        include_locks=include_locks,
     )
-    targets = {
-        res.href: await load_calendar_resource_target(
-            ctx.store,
-            res,
-            caller=caller,
-            owner_href=owner_href,
-            include_props=include_props,
-            include_acl=include_acl,
-            include_locks=include_locks,
-            principal_groups=caller_groups,
-        )
-        for res in matched
-    }
     return targets, (caller_known if include_acl else None)
 
 
@@ -154,9 +149,7 @@ async def handle_sync_collection(
         except InvalidSyncTokenError:
             return dav_error_response(DAV, DavError.VALID_SYNC_TOKEN)
         except SyncLimitError:
-            return dav_error_response(
-                DAV, DavError.NUMBER_OF_MATCHES_WITHIN_LIMITS, status=507
-            )
+            return expansion_limit_response()
 
         matched = [res for res in changes.changed if res.href in allowed_hrefs]
         resource_targets, caller_known = await _snapshot_sync_targets(
@@ -184,8 +177,6 @@ async def handle_sync_collection(
             caller_known=caller_known,
         )
     except ExpansionLimitError:
-        return dav_error_response(
-            DAV, DavError.NUMBER_OF_MATCHES_WITHIN_LIMITS, status=507
-        )
+        return expansion_limit_response()
 
     return multistatus_response(result, base_path=ctx.base_path)

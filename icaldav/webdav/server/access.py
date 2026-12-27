@@ -228,20 +228,6 @@ async def filter_hrefs_by_privileges(
     )
 
 
-async def filter_collection_paths(
-    request: web.Request,
-    ctx: WebDavContext,
-    collections: Sequence[CollectionPath],
-    privileges: Sequence[PropertyTag],
-    *,
-    require_all: bool,
-) -> list[CollectionPath]:
-    """Return unique `collections` passing `privileges`, preserving order."""
-    return await _filter_targets_by_privileges(
-        request, ctx, collections, privileges, require_all=require_all
-    )
-
-
 async def check_resource_write_or_bind(
     request: web.Request,
     ctx: WebDavContext,
