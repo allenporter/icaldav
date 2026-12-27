@@ -1,7 +1,7 @@
 """Unit tests for WebDAV/CalDAV property resolution, PROPFIND, and principal search."""
 
 import xml.etree.ElementTree as ET
-from collections.abc import Sequence
+from collections.abc import AsyncGenerator, Sequence
 from datetime import UTC, datetime
 from unittest.mock import patch
 
@@ -286,10 +286,10 @@ END:VEVENT
 END:VCALENDAR"""
 
 
-async def test_evaluate_propfind_root() -> None:
+async def test_evaluate_propfind_root(
+    store: MemoryStore, p_store: InMemoryPrincipalStore
+) -> None:
     """Test PROPFIND on the root path."""
-    store = MemoryStore()
-    p_store = InMemoryPrincipalStore()
 
     query = PropfindQuery(
         href="/",
@@ -306,9 +306,8 @@ async def test_evaluate_propfind_root() -> None:
     assert ok_block.properties[PropertyTag(DAV, "resourcetype")] == ["collection"]
 
 
-async def test_evaluate_propfind_principal() -> None:
+async def test_evaluate_propfind_principal(store: MemoryStore) -> None:
     """Test PROPFIND on a principal path with display_name set."""
-    store = MemoryStore()
     p_store = InMemoryPrincipalStore(
         principals=[
             PrincipalInfo(
@@ -404,9 +403,10 @@ async def test_evaluate_propfind_principal_allprop_omits_calendar_home_set() -> 
     assert home_tag in propname_ok.properties
 
 
-async def test_evaluate_propfind_principal_without_displayname() -> None:
+async def test_evaluate_propfind_principal_without_displayname(
+    store: MemoryStore,
+) -> None:
     """PROPFIND on a principal with display_name=None falls back to user_id (RFC 3744 §4)."""
-    store = MemoryStore()
     p_store = InMemoryPrincipalStore(
         principals=[
             PrincipalInfo(
@@ -444,10 +444,10 @@ async def test_evaluate_propfind_principal_without_displayname() -> None:
     assert not any(b.status_code == 404 for b in resp.propstats)
 
 
-async def test_evaluate_propfind_calendar_collection() -> None:
+async def test_evaluate_propfind_calendar_collection(
+    store: MemoryStore, p_store: InMemoryPrincipalStore
+) -> None:
     """Test PROPFIND on a calendar collection."""
-    store = MemoryStore()
-    p_store = InMemoryPrincipalStore()
 
     await store.create_collection("/work", kind=CollectionKind.CALENDAR)
 
@@ -495,10 +495,10 @@ async def test_evaluate_propfind_calendar_collection() -> None:
     assert res_ok.properties[PropertyTag(DAV, "resourcetype")] == []
 
 
-async def test_evaluate_propfind_resource() -> None:
+async def test_evaluate_propfind_resource(
+    store: MemoryStore, p_store: InMemoryPrincipalStore
+) -> None:
     """Test PROPFIND on a single resource."""
-    store = MemoryStore()
-    p_store = InMemoryPrincipalStore()
 
     await store.create_collection("/work", kind=CollectionKind.CALENDAR)
     res = CalendarResource(
@@ -522,10 +522,10 @@ async def test_evaluate_propfind_resource() -> None:
     assert ok_block.properties[PropertyTag(DAV, "getetag")] == "etag-123"
 
 
-async def test_evaluate_propfind_missing_resource() -> None:
+async def test_evaluate_propfind_missing_resource(
+    store: MemoryStore, p_store: InMemoryPrincipalStore
+) -> None:
     """Test PROPFIND on a non-existent path raises FileNotFoundError."""
-    store = MemoryStore()
-    p_store = InMemoryPrincipalStore()
 
     query = PropfindQuery(
         href="/work/missing.ics",
@@ -538,10 +538,10 @@ async def test_evaluate_propfind_missing_resource() -> None:
 
 
 @pytest.mark.parametrize("depth", [0, 1])
-async def test_evaluate_propfind_missing_collection_raises(depth: int) -> None:
+async def test_evaluate_propfind_missing_collection_raises(
+    store: MemoryStore, p_store: InMemoryPrincipalStore, depth: int
+) -> None:
     """PROPFIND on a nonexistent top-level collection raises FileNotFoundError."""
-    store = MemoryStore()
-    p_store = InMemoryPrincipalStore()
 
     query = PropfindQuery(
         href="/missing/",
@@ -553,10 +553,10 @@ async def test_evaluate_propfind_missing_collection_raises(depth: int) -> None:
         await evaluate_propfind(store, p_store, query)
 
 
-async def test_evaluate_principal_search() -> None:
+async def test_evaluate_principal_search(
+    store: MemoryStore, p_store: InMemoryPrincipalStore
+) -> None:
     """Test principal-property-search."""
-    store = MemoryStore()
-    p_store = InMemoryPrincipalStore()
 
     dummy = PrincipalInfo(
         user_id="testuser",
@@ -596,10 +596,10 @@ async def test_evaluate_principal_search() -> None:
     assert result_empty.responses == []
 
 
-async def test_engine_supported_calendar_component_set_includes_vjournal() -> None:
+async def test_engine_supported_calendar_component_set_includes_vjournal(
+    store: MemoryStore, p_store: InMemoryPrincipalStore
+) -> None:
     """Calendar collections advertise VEVENT, VTODO, and VJOURNAL."""
-    store = MemoryStore()
-    p_store = InMemoryPrincipalStore()
     await store.create_collection("/work", kind=CollectionKind.CALENDAR)
 
     comp_tag = PropertyTag(CALDAV, "supported-calendar-component-set")
@@ -620,10 +620,10 @@ async def test_engine_supported_calendar_component_set_includes_vjournal() -> No
     ]
 
 
-async def test_engine_supported_calendar_component_set_uses_stored_value() -> None:
+async def test_engine_supported_calendar_component_set_uses_stored_value(
+    store: MemoryStore, p_store: InMemoryPrincipalStore
+) -> None:
     """Persisted supported-calendar-component-set overrides the default advertisement."""
-    store = MemoryStore()
-    p_store = InMemoryPrincipalStore()
     await store.create_collection("/tasks", kind=CollectionKind.CALENDAR)
     comp_tag = PropertyTag(CALDAV, "supported-calendar-component-set")
     await store.set_properties(
@@ -644,10 +644,10 @@ async def test_engine_supported_calendar_component_set_uses_stored_value() -> No
     assert result.responses[0].propstats[0].properties[comp_tag] == ["VTODO"]
 
 
-async def test_evaluate_propfind_max_resource_size_and_prefetched_resources() -> None:
+async def test_evaluate_propfind_max_resource_size_and_prefetched_resources(
+    store: MemoryStore, p_store: InMemoryPrincipalStore
+) -> None:
     """Explicit max_resource_size is exposed and pre-fetched resources=[] skips extra store reads."""
-    store = MemoryStore()
-    p_store = InMemoryPrincipalStore()
     await store.create_collection("/work", kind=CollectionKind.CALENDAR)
     await store.save_resource(
         CalendarResource(
@@ -739,13 +739,13 @@ async def test_evaluate_propfind_max_resource_size_and_prefetched_resources() ->
     ids=["root", "collection", "principal", "calendar", "resource"],
 )
 async def test_evaluate_propfind_supported_report_set_by_kind(
+    store: MemoryStore,
+    p_store: InMemoryPrincipalStore,
     href: str,
     expected_status: int,
     expected_value: list[PropertyTag] | str,
 ) -> None:
     """DAV:supported-report-set advertises only reports supported on each target kind."""
-    store = MemoryStore()
-    p_store = InMemoryPrincipalStore()
     await store.create_collection("/work", kind=CollectionKind.CALENDAR)
     await store.save_resource(
         CalendarResource(
@@ -786,13 +786,13 @@ async def test_evaluate_propfind_supported_report_set_by_kind(
     ids=["root", "principals", "principal", "ordinary", "calendar", "resource"],
 )
 async def test_evaluate_propfind_supported_collation_set_by_kind(
+    store: MemoryStore,
+    p_store: InMemoryPrincipalStore,
     href: str,
     expected_status: int,
     expected_value: list[str] | None,
 ) -> None:
     """icaldav exposes supported-collation-set only on calendar collections and calendar object resources."""
-    store = MemoryStore()
-    p_store = InMemoryPrincipalStore()
     await store.create_collection("/work", kind=CollectionKind.CALENDAR)
     await store.create_collection("/ordinary", kind=CollectionKind.COLLECTION)
     await store.save_resource(
@@ -832,12 +832,12 @@ async def test_evaluate_propfind_supported_collation_set_by_kind(
     ids=["root", "principal", "calendar", "resource"],
 )
 async def test_evaluate_propfind_allprop_omits_404_propstat(
+    store: MemoryStore,
+    p_store: InMemoryPrincipalStore,
     href: str,
     absent_tag: PropertyTag,
 ) -> None:
     """allprop emits only a 200 propstat and omits undefined properties without 404 blocks."""
-    store = MemoryStore()
-    p_store = InMemoryPrincipalStore()
     await store.create_collection("/work", kind=CollectionKind.CALENDAR)
     await store.save_resource(
         CalendarResource(
@@ -863,9 +863,9 @@ async def test_evaluate_propfind_allprop_omits_404_propstat(
     assert absent_tag not in propstats[0].properties
 
 
-async def test_evaluate_expand_property_multi_hop_and_target_principal_isolation() -> (
-    None
-):
+async def test_evaluate_expand_property_multi_hop_and_target_principal_isolation(
+    store: MemoryStore,
+) -> None:
     """Multi-hop expansion resolves target principal metadata while keeping current-user-principal on caller."""
     alice = PrincipalInfo(
         user_id="alice",
@@ -881,7 +881,6 @@ async def test_evaluate_expand_property_multi_hop_and_target_principal_isolation
         email="mailto:bob@example.com",
         display_name="Bob",
     )
-    store = MemoryStore()
     p_store = InMemoryPrincipalStore(principals=[alice, bob])
     await store.create_collection(
         CollectionPath.parse("/work/"), kind=CollectionKind.CALENDAR
@@ -942,9 +941,9 @@ async def test_evaluate_expand_property_multi_hop_and_target_principal_isolation
     )
 
 
-async def test_evaluate_expand_property_handles_empty_cycles_external_missing_and_unregistered() -> (
-    None
-):
+async def test_evaluate_expand_property_handles_empty_cycles_external_missing_and_unregistered(
+    store: MemoryStore,
+) -> None:
     """Empty requests emit 200 propstat; cycles and external hrefs stay unexpanded; unregistered callers fail closed."""
     alice = PrincipalInfo(
         user_id="alice",
@@ -953,7 +952,6 @@ async def test_evaluate_expand_property_handles_empty_cycles_external_missing_an
         email="mailto:alice@example.com",
         display_name="Alice",
     )
-    store = MemoryStore()
     p_store = InMemoryPrincipalStore(principals=[alice])
     await store.create_collection(
         CollectionPath.parse("/work/"), kind=CollectionKind.CALENDAR
@@ -1087,10 +1085,10 @@ async def test_evaluate_expand_property_handles_empty_cycles_external_missing_an
     assert unreg_empty_ms.responses[0].status_code == 403
 
 
-async def test_evaluate_expand_property_enforces_expansion_budget() -> None:
+async def test_evaluate_expand_property_enforces_expansion_budget(
+    store: MemoryStore, p_store: InMemoryPrincipalStore
+) -> None:
     """Repeated hrefs chaining past MAX_EXPAND_PROPERTY_EXPANSIONS raise ExpandLimitError."""
-    store = MemoryStore()
-    p_store = InMemoryPrincipalStore()
     await store.create_collection(
         CollectionPath.parse("/work/"), kind=CollectionKind.CALENDAR
     )
@@ -1147,10 +1145,10 @@ async def test_evaluate_expand_property_enforces_expansion_budget() -> None:
         )
 
 
-async def test_evaluate_expand_property_counts_duplicate_href_multiplicity() -> None:
+async def test_evaluate_expand_property_counts_duplicate_href_multiplicity(
+    store: MemoryStore, p_store: InMemoryPrincipalStore
+) -> None:
     """Chained duplicate <DAV:href> entries in dead XML properties hit ExpandLimitError."""
-    store = MemoryStore()
-    p_store = InMemoryPrincipalStore()
     await store.create_collection(
         CollectionPath.parse("/work/"), kind=CollectionKind.CALENDAR
     )
@@ -1217,10 +1215,10 @@ async def test_evaluate_expand_property_counts_duplicate_href_multiplicity() -> 
         )
 
 
-async def test_propfind_principals_collection_and_unknown_principal() -> None:
+async def test_propfind_principals_collection_and_unknown_principal(
+    store: MemoryStore, p_store: InMemoryPrincipalStore
+) -> None:
     """PROPFIND /principals/ reports collection only; unknown principals raise FileNotFoundError."""
-    store = MemoryStore()
-    p_store = InMemoryPrincipalStore()
 
     coll_ms = await evaluate_propfind(
         store,
@@ -1256,7 +1254,9 @@ async def test_propfind_principals_collection_and_unknown_principal() -> None:
         )
 
 
-async def test_evaluate_principal_search_preserves_caller_and_owner() -> None:
+async def test_evaluate_principal_search_preserves_caller_and_owner(
+    store: MemoryStore,
+) -> None:
     """principal-property-search exposes target displayname alongside caller current-user-principal and owner."""
     alice = PrincipalInfo(
         user_id="alice",
@@ -1272,7 +1272,6 @@ async def test_evaluate_principal_search_preserves_caller_and_owner() -> None:
         email="mailto:bob@example.com",
         display_name="Bob",
     )
-    store = MemoryStore()
     p_store = InMemoryPrincipalStore(principals=[alice, bob])
     ms = await evaluate_principal_search(
         store,
@@ -1300,10 +1299,10 @@ async def test_evaluate_principal_search_preserves_caller_and_owner() -> None:
     assert props[PropertyTag(DAV, DavProp.OWNER)] == "/principals/alice/"
 
 
-async def test_evaluate_propfind_owner_requires_explicit_owner_href() -> None:
+async def test_evaluate_propfind_owner_requires_explicit_owner_href(
+    store: MemoryStore, p_store: InMemoryPrincipalStore
+) -> None:
     """evaluate_propfind uses explicit owner_href and does not infer owner from caller user_id."""
-    store = MemoryStore()
-    p_store = InMemoryPrincipalStore()
     owner_tag = PropertyTag(DAV, "owner")
     query = PropfindQuery(
         href="/",
@@ -1324,10 +1323,10 @@ async def test_evaluate_propfind_owner_requires_explicit_owner_href() -> None:
     assert owned.responses[0].propstats[0].properties[owner_tag] == "/principals/alice/"
 
 
-async def test_evaluate_propfind_sentinels_and_empty_acl() -> None:
+async def test_evaluate_propfind_sentinels_and_empty_acl(
+    store: MemoryStore, p_store: InMemoryPrincipalStore
+) -> None:
     """Sentinels distinguish empty hrefs, unauthenticated, and 404 None; empty ACL fails closed."""
-    store = MemoryStore()
-    p_store = InMemoryPrincipalStore()
     await store.create_collection("/work", kind=CollectionKind.CALENDAR)
     await store.set_acl("/work/", serialize_acl([]))
 
@@ -1366,6 +1365,26 @@ async def test_evaluate_propfind_sentinels_and_empty_acl() -> None:
     assert ok_props[PropertyTag(DAV, DavProp.ACL)] == []
     assert ok_props[PropertyTag(DAV, DavProp.CURRENT_USER_PRIVILEGE_SET)] == []
     assert err_props == {PropertyTag(DAV, "missing-prop"): None}
+
+
+@pytest.fixture
+async def store() -> AsyncGenerator[MemoryStore]:
+    """Yield a fresh in-memory calendar store closed on teardown."""
+    mem = MemoryStore()
+    try:
+        yield mem
+    finally:
+        await mem.close()
+
+
+@pytest.fixture
+async def p_store() -> AsyncGenerator[InMemoryPrincipalStore]:
+    """Yield a fresh default in-memory principal store closed on teardown."""
+    principals = InMemoryPrincipalStore()
+    try:
+        yield principals
+    finally:
+        await principals.close()
 
 
 def test_evaluate_resource_standard_live_metadata_and_null_omission() -> None:
@@ -1732,6 +1751,7 @@ def test_required_privileges_for_propfind_deduplicates_read() -> None:
     ],
 )
 async def test_evaluate_principal_search_and_prop_scoping(
+    store: MemoryStore,
     criteria: list[SearchCriteria],
     expected_hrefs: list[str],
 ) -> None:
@@ -1759,7 +1779,6 @@ async def test_evaluate_principal_search_and_prop_scoping(
             display_name=None,
         ),
     ]
-    store = MemoryStore()
     p_store = InMemoryPrincipalStore(principals=principals)
     ms = await evaluate_principal_search(
         store,
@@ -1774,7 +1793,9 @@ async def test_evaluate_principal_search_and_prop_scoping(
     assert [r.href for r in ms.responses] == expected_hrefs
 
 
-async def test_evaluate_principal_search_unknown_user_returns_empty() -> None:
+async def test_evaluate_principal_search_unknown_user_returns_empty(
+    store: MemoryStore,
+) -> None:
     """evaluate_principal_search returns no matches for an unknown user_id instead of KeyError."""
     alice = PrincipalInfo(
         user_id="alice",
@@ -1783,7 +1804,6 @@ async def test_evaluate_principal_search_unknown_user_returns_empty() -> None:
         email="mailto:alice@example.com",
         display_name="Alice",
     )
-    store = MemoryStore()
     p_store = InMemoryPrincipalStore(principals=[alice])
     try:
         ms = await evaluate_principal_search(
@@ -1804,13 +1824,12 @@ async def test_evaluate_principal_search_unknown_user_returns_empty() -> None:
         assert ms.responses == []
     finally:
         await p_store.close()
-        await store.close()
 
 
-async def test_evaluate_propfind_root_depth1_enumerates_and_filters_reserved() -> None:
+async def test_evaluate_propfind_root_depth1_enumerates_and_filters_reserved(
+    store: MemoryStore, p_store: InMemoryPrincipalStore
+) -> None:
     """evaluate_propfind on '/' Depth: 1 lists direct collections plus /principals/ without duplicates."""
-    store = MemoryStore()
-    p_store = InMemoryPrincipalStore()
     await store.create_collection(
         CollectionPath(path="/work"), kind=CollectionKind.CALENDAR
     )
@@ -1863,9 +1882,10 @@ async def test_evaluate_propfind_root_depth1_enumerates_and_filters_reserved() -
     ]
 
 
-async def test_evaluate_acl_principal_prop_set_non_principal_and_dedup() -> None:
+async def test_evaluate_acl_principal_prop_set_non_principal_and_dedup(
+    store: MemoryStore,
+) -> None:
     """acl-principal-prop-set deduplicates canonical hrefs and returns 404 for non-principals."""
-    store = MemoryStore()
     alice = PrincipalInfo(
         user_id="alice",
         principal_path="/principals/alice/",
@@ -1916,9 +1936,10 @@ async def test_evaluate_acl_principal_prop_set_non_principal_and_dedup() -> None
     }
 
 
-async def test_evaluate_acl_principal_prop_set_uniform_href_formats() -> None:
+async def test_evaluate_acl_principal_prop_set_uniform_href_formats(
+    store: MemoryStore,
+) -> None:
     """Same-origin absolute missing ACEs stay relative; seeded cross-origin ACEs promote all hrefs to absolute."""
-    store = MemoryStore()
     alice = PrincipalInfo(
         user_id="alice",
         principal_path="/principals/alice/",
@@ -2060,9 +2081,10 @@ async def test_evaluate_acl_principal_prop_set_uniform_href_formats() -> None:
     ]
 
 
-async def test_evaluate_principal_match_skips_caller_fallback_and_acl_props() -> None:
+async def test_evaluate_principal_match_skips_caller_fallback_and_acl_props(
+    store: MemoryStore,
+) -> None:
     """principal-match never matches DAV:principal-URL on non-principals or DAV:acl, and matches dead hrefs."""
-    store = MemoryStore()
     alice = PrincipalInfo(
         user_id="alice",
         principal_path="/principals/alice/",
@@ -2166,12 +2188,10 @@ async def test_evaluate_principal_match_skips_caller_fallback_and_acl_props() ->
         )
 
 
-async def test_evaluate_propfind_root_depth1_explicit_collections_and_encoded_path() -> (
-    None
-):
+async def test_evaluate_propfind_root_depth1_explicit_collections_and_encoded_path(
+    store: MemoryStore, p_store: InMemoryPrincipalStore
+) -> None:
     """Passing collections= skips list_collections(), preserves raw CollectionPath keys, and skips deleted rows."""
-    store = MemoryStore()
-    p_store = InMemoryPrincipalStore()
     special = CollectionPath(path="/my%20cal?x")
     deleted = CollectionPath(path="/gone")
     await store.create_collection(special, kind=CollectionKind.CALENDAR)
