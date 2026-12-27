@@ -353,6 +353,42 @@ class FilesystemStore(SQLiteStore):
             validate_storage_path(self._root, coll_str)
         return await super().create_collection(path, kind=kind)
 
+    async def _stage_transfer_source(
+        self,
+        conn: aiosqlite.Connection,
+        src_str: str,
+        dst_str: str,
+        dst_coll_str: str,
+        *,
+        overwrite: bool,
+    ) -> tuple[bool, str | None]:
+        """Stage a temp copy of `src_str` for `dst_str`, extracting calendar UID if needed."""
+        async with conn.execute(
+            "SELECT uid FROM resources WHERE path = ?", (src_str,)
+        ) as cursor:
+            src_row = await cursor.fetchone()
+        if src_row is None:
+            return False, None
+        if not overwrite and await resource_exists_in_tx(conn, dst_str):
+            raise FileExistsError(f"Destination resource already exists: {dst_str}")
+        dst_kind = await get_collection_kind_in_tx(conn, dst_coll_str)
+        src_file = self._resolve_body_path(src_str)
+        extracted_uid: str | None = None
+        needs_uid_update = False
+        if dst_kind == CollectionKind.CALENDAR and src_row["uid"] is None:
+            try:
+                text = read_utf8_file(src_file)
+            except UnicodeDecodeError as err:
+                raise ValueError("Resource body must be valid UTF-8") from err
+            extracted_uid = extract_calendar_uid_raw(text)
+            needs_uid_update = True
+        _meta_dir, _db_path, tmp_dir, _backup_dir = ensure_meta_dirs(self._root)
+        tmp_path, _size, _digest = copy_file_to_temp(src_file, tmp_dir)
+        fs_tx = self._require_fs_tx()
+        fs_tx.all_temp_files.append(tmp_path)
+        fs_tx.staged_writes[dst_str] = tmp_path
+        return needs_uid_update, extracted_uid
+
     async def _transfer_resource(
         self,
         source: ResourcePath | str,
@@ -368,36 +404,13 @@ class FilesystemStore(SQLiteStore):
         validate_storage_path(self._root, dst_str)
         async with self._acquire(write=True) as conn:
             await ensure_non_collection_pair_in_tx(conn, src_str, dst_str)
-            extracted_uid: str | None = None
-            needs_uid_update = False
-            if src_str != dst_str:
-                async with conn.execute(
-                    "SELECT uid FROM resources WHERE path = ?", (src_str,)
-                ) as cursor:
-                    src_row = await cursor.fetchone()
-                if src_row is not None:
-                    if not overwrite and await resource_exists_in_tx(conn, dst_str):
-                        raise FileExistsError(
-                            f"Destination resource already exists: {dst_str}"
-                        )
-                    dst_kind = await get_collection_kind_in_tx(conn, dst_coll_str)
-                    src_file = self._resolve_body_path(src_str)
-                    if dst_kind == CollectionKind.CALENDAR and src_row["uid"] is None:
-                        try:
-                            text = read_utf8_file(src_file)
-                        except UnicodeDecodeError as err:
-                            raise ValueError(
-                                "Resource body must be valid UTF-8"
-                            ) from err
-                        extracted_uid = extract_calendar_uid_raw(text)
-                        needs_uid_update = True
-                    _meta_dir, _db_path, tmp_dir, _backup_dir = ensure_meta_dirs(
-                        self._root
-                    )
-                    tmp_path, _size, _digest = copy_file_to_temp(src_file, tmp_dir)
-                    fs_tx = self._require_fs_tx()
-                    fs_tx.all_temp_files.append(tmp_path)
-                    fs_tx.staged_writes[dst_str] = tmp_path
+            needs_uid_update, extracted_uid = (
+                await self._stage_transfer_source(
+                    conn, src_str, dst_str, dst_coll_str, overwrite=overwrite
+                )
+                if src_str != dst_str
+                else (False, None)
+            )
             if is_move:
                 overwritten = await super().move_resource(
                     source, destination, overwrite=overwrite

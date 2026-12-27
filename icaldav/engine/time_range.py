@@ -480,6 +480,62 @@ def _single_item_overlaps(
     )
 
 
+def _matches_candidate_time_range(
+    calendar: Calendar,
+    target: str,
+    candidate: tuple[int, int],
+    start_dt: datetime,
+    end_dt: datetime,
+    default_tz: tzinfo,
+) -> bool:
+    idx, expected_count = candidate
+    if target == ICalComponent.VFREEBUSY:
+        return len(calendar.freebusy) == expected_count and _freebusy_overlaps(
+            calendar.freebusy[idx], start_dt, end_dt, default_tz
+        )
+    seq_map: dict[str, Sequence[RecurringItem]] = {
+        ICalComponent.VEVENT: calendar.events,
+        ICalComponent.VTODO: calendar.todos,
+        ICalComponent.VJOURNAL: calendar.journal,
+    }
+    items = seq_map.get(target)
+    return (
+        items is not None
+        and len(items) == expected_count
+        and _single_item_overlaps(items, idx, start_dt, end_dt, default_tz)
+    )
+
+
+def _matches_all_comp_time_range(
+    calendar: Calendar,
+    target: str,
+    start_dt: datetime,
+    end_dt: datetime,
+    default_tz: tzinfo,
+) -> bool:
+    if target == ICalComponent.VFREEBUSY:
+        return any(
+            _freebusy_overlaps(fb, start_dt, end_dt, default_tz)
+            for fb in calendar.freebusy
+        )
+    if target == ICalComponent.VEVENT:
+        dated_e = [e for e in calendar.events if e.dtstart is not None]
+        return bool(dated_e) and any(
+            bounded_overlapping(dated_e, start_dt, end_dt, default_tz)
+        )
+    if target == ICalComponent.VTODO:
+        return bool(calendar.todos) and _matches_vtodo_time_range(
+            calendar.todos, start_dt, end_dt, default_tz
+        )
+    if target == ICalComponent.VJOURNAL:
+        dated_j = [j for j in calendar.journal if j.dtstart is not None]
+        return bool(dated_j) and any(
+            journal_overlaps(j, start_dt, end_dt, default_tz)
+            for j in bounded_overlapping(dated_j, start_dt, end_dt, default_tz)
+        )
+    return False
+
+
 def matches_comp_time_range(
     calendar: Calendar,
     target: str,
@@ -491,44 +547,12 @@ def matches_comp_time_range(
 ) -> bool:
     """Evaluate a component-level CALDAV:time-range across all or one `(idx, expected_count)` candidate."""
     try:
-        if target == ICalComponent.VFREEBUSY:
-            if candidate is not None:
-                idx, expected_count = candidate
-                return len(calendar.freebusy) == expected_count and _freebusy_overlaps(
-                    calendar.freebusy[idx], start_dt, end_dt, default_tz
-                )
-            return any(
-                _freebusy_overlaps(fb, start_dt, end_dt, default_tz)
-                for fb in calendar.freebusy
-            )
         if candidate is not None:
-            idx, expected_count = candidate
-            seq_map: dict[str, Sequence[RecurringItem]] = {
-                ICalComponent.VEVENT: calendar.events,
-                ICalComponent.VTODO: calendar.todos,
-                ICalComponent.VJOURNAL: calendar.journal,
-            }
-            items = seq_map.get(target)
-            return (
-                items is not None
-                and len(items) == expected_count
-                and _single_item_overlaps(items, idx, start_dt, end_dt, default_tz)
+            return _matches_candidate_time_range(
+                calendar, target, candidate, start_dt, end_dt, default_tz
             )
-        if target == ICalComponent.VEVENT:
-            dated_e = [e for e in calendar.events if e.dtstart is not None]
-            return bool(dated_e) and any(
-                bounded_overlapping(dated_e, start_dt, end_dt, default_tz)
-            )
-        if target == ICalComponent.VTODO:
-            return bool(calendar.todos) and _matches_vtodo_time_range(
-                calendar.todos, start_dt, end_dt, default_tz
-            )
-        if target == ICalComponent.VJOURNAL:
-            dated_j = [j for j in calendar.journal if j.dtstart is not None]
-            return bool(dated_j) and any(
-                journal_overlaps(j, start_dt, end_dt, default_tz)
-                for j in bounded_overlapping(dated_j, start_dt, end_dt, default_tz)
-            )
+        return _matches_all_comp_time_range(
+            calendar, target, start_dt, end_dt, default_tz
+        )
     except CalendarError:
         return False
-    return False

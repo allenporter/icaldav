@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from datetime import UTC, tzinfo
 
 from aiohttp import web
@@ -45,14 +46,32 @@ from icaldav.webdav.server.context import WebDavContext
 from icaldav.webdav.server.handlers.report import parse_report_or_deny
 from icaldav.webdav.server.http import (
     REQUEST_TARGET_KEY,
+    RequestTarget,
     parse_depth_header,
 )
 from icaldav.webdav.server.locks import evaluate_if_header
-from icaldav.webdav.store.types import PropertyTag, ResourcePath
+from icaldav.webdav.store.types import CollectionPath, PropertyTag, ResourcePath
 from icaldav.xml.report import parse_calendar_query, parse_sync_collection
 
 _DEPTH_ZERO_ONLY: frozenset[Depth] = frozenset({Depth.ZERO})
 _READ_PRIV = PropertyTag(DAV, DavPrivilege.READ)
+
+
+def _calendar_query_required_privileges(
+    prop_mode: PropfindMode, requested_props: Sequence[PropertyTag]
+) -> tuple[PropertyTag, ...]:
+    """Return privileges required for `calendar-query` (always including `DAV:read`)."""
+    # Always require DAV:read so filters cannot act as an oracle on read-acl-only grants.
+    if prop_mode != PropfindMode.PROP:
+        return (_READ_PRIV,)
+    return (
+        _READ_PRIV,
+        *(
+            priv
+            for priv in required_privileges_for_props(requested_props, PROPERTY_SPECS)
+            if priv != _READ_PRIV
+        ),
+    )
 
 
 def _validate_calendar_query_filters(query: CalendarQuery) -> tzinfo | None:
@@ -81,6 +100,34 @@ class ReportHandler:
         """Handle `CALDAV:free-busy-query` REPORT (RFC 4791 §7.10)."""
         return await handle_free_busy_query(self.ctx, webdav_ctx, request, body_bytes)
 
+    async def _load_calendar_query_targets(
+        self,
+        webdav_ctx: WebDavContext,
+        request: web.Request,
+        req_target: RequestTarget | None,
+        target_href: str,
+        effective_depth: Depth,
+        required_privs: tuple[PropertyTag, ...],
+    ) -> tuple[CollectionPath, list[CalendarResource] | None]:
+        if req_target is not None and req_target.is_leaf:
+            res_path = ResourcePath(path=target_href)
+            resource = await require_leaf_calendar_resource(
+                self.ctx, webdav_ctx.store, res_path
+            )
+            return res_path.collection_path, [resource]
+        coll = await require_calendar_collection(self.ctx, req_target, target_href)
+        if effective_depth == Depth.ZERO:
+            return coll, None
+        allowed = await filter_collection_resources(
+            request,
+            self.ctx,
+            webdav_ctx,
+            coll,
+            required_privs,
+            require_all=True,
+        )
+        return coll, allowed
+
     async def handle_calendar_query(
         self, webdav_ctx: WebDavContext, request: web.Request, body_bytes: bytes
     ) -> web.Response:
@@ -96,20 +143,8 @@ class ReportHandler:
             if query.prop_mode == PropfindMode.PROP
             else ()
         )
-        # Always require DAV:read so filters cannot act as an oracle on read-acl-only grants.
-        required_privs = (
-            (_READ_PRIV,)
-            if query.prop_mode != PropfindMode.PROP
-            else (
-                _READ_PRIV,
-                *(
-                    priv
-                    for priv in required_privileges_for_props(
-                        requested_props, PROPERTY_SPECS
-                    )
-                    if priv != _READ_PRIV
-                ),
-            )
+        required_privs = _calendar_query_required_privileges(
+            query.prop_mode, requested_props
         )
         owner_href = await resolve_owner_href(webdav_ctx)
 
@@ -122,30 +157,14 @@ class ReportHandler:
             await evaluate_if_header(
                 request, webdav_ctx, target_href, authorized_paths=(target_href,)
             )
-            if is_leaf:
-                res_path = ResourcePath(path=target_href)
-                coll = res_path.collection_path
-                allowed_resources: list[CalendarResource] | None = [
-                    await require_leaf_calendar_resource(
-                        self.ctx, webdav_ctx.store, res_path
-                    )
-                ]
-            else:
-                coll = await require_calendar_collection(
-                    self.ctx, req_target, target_href
-                )
-                allowed_resources = (
-                    None
-                    if effective_depth == Depth.ZERO
-                    else await filter_collection_resources(
-                        request,
-                        self.ctx,
-                        webdav_ctx,
-                        coll,
-                        required_privs,
-                        require_all=True,
-                    )
-                )
+            coll, allowed_resources = await self._load_calendar_query_targets(
+                webdav_ctx,
+                request,
+                req_target,
+                target_href,
+                effective_depth,
+                required_privs,
+            )
             default_tz = _validate_calendar_query_filters(query)
             if default_tz is None and effective_depth != Depth.ZERO:
                 default_tz = await resolve_collection_default_tz(self.ctx.store, coll)
