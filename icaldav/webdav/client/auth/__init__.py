@@ -1,5 +1,6 @@
 """WebDAV client authentication, credential persistence, negotiation, and OAuth support."""
 
+from icaldav.webdav.client.auth.digest import DigestAuth
 from icaldav.webdav.client.auth.models import AuthMethod, AuthProfile, AuthScheme
 from icaldav.webdav.client.auth.negotiator import KNOWN_OAUTH_ISSUERS, probe_auth
 from icaldav.webdav.client.auth.oauth import (
@@ -30,6 +31,7 @@ __all__ = [
     "AuthStore",
     "BasicAuth",
     "BearerAuth",
+    "DigestAuth",
     "OAuthAuth",
     "OAuthConfig",
     "OAuthToken",

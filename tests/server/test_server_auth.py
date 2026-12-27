@@ -14,9 +14,11 @@ from icaldav.client.auth import BasicAuth, BearerAuth
 from icaldav.client.client import CalDavClient
 from icaldav.client.exceptions import CalDavAuthError
 from icaldav.server.auth import (
+    DigestAuthProvider,
     HttpAuthConfig,
     dict_basic_verifier,
     dict_bearer_verifier,
+    dict_digest_verifier,
 )
 from icaldav.server.router import CalDavRouter, create_app
 from icaldav.store.memory import MemoryStore
@@ -71,6 +73,13 @@ def test_auth_config_and_router_validation() -> None:
     auth = HttpAuthConfig(basic_verifier=dict_basic_verifier({"alice": "secret"}))
     with pytest.raises(ValueError, match="Cannot combine auth with default_user"):
         CalDavRouter(MemoryStore(), auth=auth, default_user="alice")
+
+    digest_wrong_realm = DigestAuthProvider(
+        dict_digest_verifier({"alice": "secret"}, realm="WrongRealm"),
+        realm="WrongRealm",
+    )
+    with pytest.raises(ValueError, match="realm must match"):
+        HttpAuthConfig(digest_provider=digest_wrong_realm)
 
     for bad_user in ("", "   "):
         with pytest.raises(ValueError, match="non-empty"):
@@ -169,12 +178,12 @@ async def test_bearer_and_dual_scheme_challenges() -> None:
         owner_href=_ALICE.principal_path,
     )
     async with TestClient(TestServer(app)) as client:
-        # Missing auth -> two separate headers, NO error="invalid_token"
+        # Missing auth -> two separate headers (strongest first), NO error="invalid_token"
         unauth = await client.request("PROPFIND", "/")
         assert unauth.status == 401
         assert unauth.headers.getall("WWW-Authenticate") == [
-            'Basic realm="DualRealm", charset="UTF-8"',
             'Bearer realm="DualRealm"',
+            'Basic realm="DualRealm", charset="UTF-8"',
         ]
 
         # Failed Basic auth -> NO error="invalid_token" on Bearer challenge
@@ -185,8 +194,8 @@ async def test_bearer_and_dual_scheme_challenges() -> None:
         )
         assert bad_basic.status == 401
         assert bad_basic.headers.getall("WWW-Authenticate") == [
-            'Basic realm="DualRealm", charset="UTF-8"',
             'Bearer realm="DualRealm"',
+            'Basic realm="DualRealm", charset="UTF-8"',
         ]
 
         # Failed Bearer auth -> Bearer challenge includes error="invalid_token"
@@ -197,8 +206,8 @@ async def test_bearer_and_dual_scheme_challenges() -> None:
         )
         assert bad_bearer.status == 401
         assert bad_bearer.headers.getall("WWW-Authenticate") == [
-            'Basic realm="DualRealm", charset="UTF-8"',
             'Bearer realm="DualRealm", error="invalid_token"',
+            'Basic realm="DualRealm", charset="UTF-8"',
         ]
 
         # Valid Bearer auth -> 207
@@ -540,3 +549,129 @@ async def test_xml_endpoints_reject_non_identity_content_encoding() -> None:
             data=b"",
         )
         assert ok.status == 403
+
+
+async def test_basic_require_tls_and_forwarded_proto() -> None:
+    """require_tls_for_basic blocks plaintext HTTP and trusts only single X-Forwarded-Proto: https."""
+    ps = InMemoryPrincipalStore(principals=[_ALICE])
+    untrusted_app = create_app(
+        MemoryStore(),
+        principal_store=ps,
+        auth=HttpAuthConfig(
+            basic_verifier=dict_basic_verifier({"alice": "secret"}),
+            require_tls_for_basic=True,
+            trust_forwarded_proto=False,
+        ),
+        owner_href=_ALICE.principal_path,
+    )
+    alice_hdrs = {"Authorization": _basic_header("alice", "secret")}
+    async with TestClient(TestServer(untrusted_app)) as client:
+        resp = await client.request(
+            "PROPFIND",
+            "/",
+            headers={**alice_hdrs, "X-Forwarded-Proto": "https"},
+        )
+        assert resp.status == 403
+        assert resp.headers["Cache-Control"] == "no-store"
+        assert "WWW-Authenticate" not in resp.headers
+
+    trusted_app = create_app(
+        MemoryStore(),
+        principal_store=ps,
+        auth=HttpAuthConfig(
+            basic_verifier=dict_basic_verifier({"alice": "secret"}),
+            require_tls_for_basic=True,
+            trust_forwarded_proto=True,
+        ),
+        owner_href=_ALICE.principal_path,
+    )
+    async with TestClient(TestServer(trusted_app)) as client:
+        ok = await client.request(
+            "PROPFIND",
+            "/",
+            headers={**alice_hdrs, "X-Forwarded-Proto": "https"},
+        )
+        assert ok.status == 207
+        for bad_headers in (
+            [
+                ("Authorization", alice_hdrs["Authorization"]),
+                ("X-Forwarded-Proto", "http, https"),
+            ],
+            [
+                ("Authorization", alice_hdrs["Authorization"]),
+                ("X-Forwarded-Proto", "https"),
+                ("X-Forwarded-Proto", "https"),
+            ],
+        ):
+            blocked = await client.request("PROPFIND", "/", headers=bad_headers)
+            assert blocked.status == 403
+            assert "WWW-Authenticate" not in blocked.headers
+
+
+async def test_basic_require_tls_with_allow_anonymous_keeps_public_and_blocks_cup() -> (
+    None
+):
+    """Basic-only require_tls_for_basic with allow_anonymous allows public reads and returns 403 on CUP/Basic."""
+    ps = InMemoryPrincipalStore(principals=[_ALICE])
+    store = MemoryStore()
+    await store.create_collection("/public", kind=CollectionKind.CALENDAR)
+    app = create_app(
+        store,
+        principal_store=ps,
+        auth=HttpAuthConfig(
+            basic_verifier=dict_basic_verifier({"alice": "secret"}),
+            require_tls_for_basic=True,
+            trust_forwarded_proto=True,
+            allow_anonymous=True,
+        ),
+        owner_href=_ALICE.principal_path,
+    )
+    unauth_acl = (
+        b'<?xml version="1.0" encoding="utf-8"?>'
+        b'<D:acl xmlns:D="DAV:">'
+        b"<D:ace><D:principal><D:href>/principals/alice/</D:href></D:principal>"
+        b"<D:grant><D:privilege><D:all/></D:privilege></D:grant></D:ace>"
+        b"<D:ace><D:principal><D:unauthenticated/></D:principal>"
+        b"<D:grant><D:privilege><D:read/></D:privilege></D:grant></D:ace>"
+        b"</D:acl>"
+    )
+    async with TestClient(TestServer(app)) as client:
+        assert (
+            await client.request(
+                "ACL",
+                "/public/",
+                headers={
+                    "Authorization": _basic_header("alice", "secret"),
+                    "Content-Type": "application/xml",
+                    "X-Forwarded-Proto": "https",
+                },
+                data=unauth_acl,
+            )
+        ).status == 200
+
+        pub = await client.request(
+            "PROPFIND",
+            "/public/",
+            headers={"Depth": "0", "Content-Type": "application/xml"},
+            data=b'<D:propfind xmlns:D="DAV:"><D:prop><D:resourcetype/></D:prop></D:propfind>',
+        )
+        assert pub.status == 207
+
+        dup = await client.request(
+            "PROPFIND",
+            "/",
+            headers=[
+                ("Authorization", _basic_header("alice", "secret")),
+                ("Authorization", _basic_header("alice", "secret")),
+            ],
+        )
+        assert dup.status == 403
+        assert "WWW-Authenticate" not in dup.headers
+
+        cup = await client.request(
+            "PROPFIND",
+            "/",
+            data=b'<D:propfind xmlns:D="DAV:"><D:prop><D:current-user-principal/></D:prop></D:propfind>',
+        )
+        assert cup.status == 403
+        assert "WWW-Authenticate" not in cup.headers

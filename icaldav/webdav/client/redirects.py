@@ -29,7 +29,8 @@ _CROSS_ORIGIN_STRIP_HEADERS: frozenset[str] = frozenset(
 _BODY_HEADERS: frozenset[str] = frozenset({"content-length", "content-type"})
 
 
-def _url_origin(raw_url: str | URL) -> tuple[str, str, int] | None:
+def url_origin(raw_url: str | URL) -> tuple[str, str, int] | None:
+    """Return normalized `(scheme, host, port)` origin tuple, or None if invalid."""
     parsed = urlsplit(str(raw_url))
     try:
         port = parsed.port
@@ -52,7 +53,7 @@ def _resolve_redirect(
         or "@" in parsed.netloc
     ):
         raise WebDavError("Refusing redirect URL containing userinfo credentials")
-    origin = _url_origin(next_url)
+    origin = url_origin(next_url)
     if origin is None or origin[0] not in ("http", "https"):
         raise WebDavError(f"Refusing redirect to unsupported URL: {next_url!r}")
     if require_https and origin[0] != "https":
@@ -75,7 +76,15 @@ def _prepare_redirect_hop(
             if k.lower() not in _CROSS_ORIGIN_STRIP_HEADERS
         }
         if cross_origin
-        else dict(headers)
+        else {
+            # Drop URI/method-bound Digest headers on same-origin hops so the target re-challenges cleanly.
+            k: v
+            for k, v in headers.items()
+            if not (
+                k.lower() == "authorization"
+                and v.lstrip().lower().startswith("digest ")
+            )
+        }
     )
     if status == 303 or (status in (301, 302) and method.upper() == "POST"):
         next_headers = {
@@ -107,7 +116,7 @@ async def send_with_safe_redirects(
 ) -> tuple[aiohttp.ClientResponse, AsyncExitStack]:
     """Execute an HTTP request while enforcing sticky HTTPS and cross-origin redirect safety."""
     cur_method, cur_url, cur_headers, cur_data = method, url, headers, data
-    cur_origin = _url_origin(cur_url)
+    cur_origin = url_origin(cur_url)
     require_https = cur_origin is not None and cur_origin[0] == "https"
     for hop in range(_MAX_REDIRECTS + 1):
         req_kwargs = build_kwargs(cur_data, False)
