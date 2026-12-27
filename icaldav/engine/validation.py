@@ -8,7 +8,9 @@ from dataclasses import dataclass
 from datetime import tzinfo
 
 from ical.calendar_stream import IcsCalendarStream
+from ical.compat import CompatOptions
 from ical.exceptions import CalendarError
+from ical.parse_context import with_compat_options
 from ical.parsing.component import ParsedComponent, parse_content
 from ical.parsing.property import ParsedPropertyParameter
 from ical.timezone import IcsTimezoneInfo, Timezone
@@ -291,7 +293,8 @@ def parse_calendar_timezone(ics_data: str) -> tzinfo:
         InvalidCalendarTimezoneError: If `ics_data` is not a valid single-VTIMEZONE
             iCalendar object.
     """
-    vcal = _parse_single_vcalendar(ics_data.strip())
+    stripped = ics_data.strip()
+    vcal = _parse_single_vcalendar(stripped)
     if vcal is None:
         raise InvalidCalendarTimezoneError(
             "Calendar timezone must be a single VCALENDAR object"
@@ -304,7 +307,8 @@ def parse_calendar_timezone(ics_data: str) -> tzinfo:
         )
 
     try:
-        cal = IcsCalendarStream.calendar_from_ics(ics_data.strip())
+        with with_compat_options(CompatOptions.strict()):
+            cal = IcsCalendarStream.calendar_from_ics(stripped)
     except (CalendarError, ValueError) as err:
         raise InvalidCalendarTimezoneError(
             f"Invalid VTIMEZONE in calendar timezone: {err}"

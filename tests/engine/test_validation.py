@@ -71,6 +71,33 @@ def test_parse_calendar_timezone_valid_vtimezone() -> None:
             "END:VCALENDAR\r\n"
         ),
         "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VTIMEZONE\r\nEND:VTIMEZONE\r\nEND:VCALENDAR\r\n",
+        (
+            "BEGIN:VCALENDAR\r\nPRODID:-//T//EN\r\n"
+            "BEGIN:VTIMEZONE\r\nTZID:A\r\nBEGIN:STANDARD\r\nDTSTART:19700101T000000\r\nTZOFFSETFROM:+0000\r\nTZOFFSETTO:+0000\r\nEND:STANDARD\r\nEND:VTIMEZONE\r\n"
+            "END:VCALENDAR\r\n"
+        ),
+        (
+            "BEGIN:VCALENDAR\r\nVERSION:1.0\r\nPRODID:-//T//EN\r\n"
+            "BEGIN:VTIMEZONE\r\nTZID:A\r\nBEGIN:STANDARD\r\nDTSTART:19700101T000000\r\nTZOFFSETFROM:+0000\r\nTZOFFSETTO:+0000\r\nEND:STANDARD\r\nEND:VTIMEZONE\r\n"
+            "END:VCALENDAR\r\n"
+        ),
+        (
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nVERSION:2.0\r\nPRODID:-//T//EN\r\n"
+            "BEGIN:VTIMEZONE\r\nTZID:A\r\nBEGIN:STANDARD\r\nDTSTART:19700101T000000\r\nTZOFFSETFROM:+0000\r\nTZOFFSETTO:+0000\r\nEND:STANDARD\r\nEND:VTIMEZONE\r\n"
+            "END:VCALENDAR\r\n"
+        ),
+        (
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//T//EN\r\nVEVENT:bogus\r\n"
+            "BEGIN:VTIMEZONE\r\nTZID:A\r\nBEGIN:STANDARD\r\nDTSTART:19700101T000000\r\nTZOFFSETFROM:+0000\r\nTZOFFSETTO:+0000\r\nEND:STANDARD\r\nEND:VTIMEZONE\r\n"
+            "END:VCALENDAR\r\n"
+        ),
+        (
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//T//EN\r\n"
+            "BEGIN:VTIMEZONE\r\nTZID:A\r\n"
+            "BEGIN:STANDARD\r\nDTSTART:19700101T000000\r\nTZOFFSETFROM:+0000\r\nTZOFFSETTO:+0000\r\nEND:STANDARD\r\n"
+            "BEGIN:X-CUSTOM\r\nX-FOO:bar\r\nEND:X-CUSTOM\r\n"
+            "END:VTIMEZONE\r\nEND:VCALENDAR\r\n"
+        ),
     ],
     ids=[
         "empty",
@@ -81,6 +108,11 @@ def test_parse_calendar_timezone_valid_vtimezone() -> None:
         "two-vtimezones",
         "vtimezone-plus-vevent",
         "malformed-vtimezone",
+        "missing-version",
+        "version-1-0",
+        "duplicate-version",
+        "component-named-property",
+        "nested-x-in-vtimezone",
     ],
 )
 def test_validate_calendar_timezone_rejects_invalid_payloads(bad_ics: str) -> None:
