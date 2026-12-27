@@ -318,7 +318,12 @@ def parse_calendar_timezone(ics_data: str) -> tzinfo:
         raise InvalidCalendarTimezoneError(
             "Calendar timezone must define exactly one VTIMEZONE"
         )
-    return IcsTimezoneInfo(cal.timezones[0])
+    tz = cal.timezones[0]
+    if not tz.tz_id or not tz.tz_id.strip():
+        raise InvalidCalendarTimezoneError(
+            "Calendar timezone VTIMEZONE must define a non-empty TZID"
+        )
+    return IcsTimezoneInfo(tz)
 
 
 def validate_calendar_timezone(ics_data: str) -> str | None:
