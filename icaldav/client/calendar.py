@@ -1,23 +1,4 @@
-"""Stateless high-level CalDAV helpers returning typed `ical` models.
-
-Example:
-    ```python
-    from datetime import UTC, datetime, timedelta
-    from ical.event import Event
-    from icaldav.client import CalDavCalendar, CalDavClient
-    from icaldav.client.auth import BasicAuth
-
-    async with CalDavClient(auth=BasicAuth("user", "secret")) as client:
-        calendars = await client.discover_calendars("https://caldav.example.com")
-        cal = CalDavCalendar(client, calendars[0].url)
-        now = datetime.now(tz=UTC)
-        created = await cal.add_event(
-            Event(summary="Standup", start=now, end=now + timedelta(minutes=30))
-        )
-        await cal.edit_event(created.item.uid, Event(summary="Daily Standup"))
-        await cal.delete_event(created.item.uid)
-    ```
-"""
+"""High-level CalDAV helpers returning typed `ical` models (stateless or `SyncCache`-backed)."""
 
 from __future__ import annotations
 
@@ -25,6 +6,7 @@ import uuid
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Generic, Literal, TypeVar
+from urllib.parse import quote
 
 from ical.event import Event
 from ical.journal import Journal
@@ -32,7 +14,13 @@ from ical.todo import Todo
 from ical.types import Range
 
 from icaldav.client.client import CalDavClient
-from icaldav.client.commit import commit_edit_plan
+from icaldav.client.commit import (
+    commit_edit_plan,
+    delete_with_conflict,
+    fetch_strong_put_state,
+    put_with_conflict,
+    resolve_put_state,
+)
 from icaldav.client.exceptions import CalDavError
 from icaldav.client.resources import (
     SerializedItem,
@@ -41,6 +29,7 @@ from icaldav.client.resources import (
     apply_journal_edit,
     build_new_resource,
     format_time_range,
+    is_weak_etag,
     parse_collection_url,
     parse_resource_components,
     require_non_empty_etag,
@@ -51,8 +40,11 @@ from icaldav.client.resources import (
 )
 from icaldav.engine.validation import extract_calendar_uid
 from icaldav.protocol import ICalComponent
+from icaldav.store.cache import SyncCache
+from icaldav.store.types import CalendarResource
+from icaldav.webdav.store.types import CollectionPath, ResourcePath
 
-__all__ = ["CalDavCalendar", "CalendarItem"]
+__all__ = ["CalDavCalendar", "CalendarItem", "SyncedCalDavCalendar"]
 
 _ComponentT = TypeVar("_ComponentT", Event, Todo, Journal)
 
@@ -67,34 +59,48 @@ class CalendarItem(Generic[_ComponentT]):
 
 
 class CalDavCalendar:
-    """Stateless high-level CalDAV helper bound to one calendar collection.
+    """High-level CalDAV helper bound to one calendar collection.
 
-    Issues live CalDAV requests over `CalDavClient` without maintaining any local
-    database or `CalDavSyncManager` cache. Writes enforce optimistic concurrency
-    with `If-None-Match: *` on creates and `If-Match` on updates and deletes.
-
-    If a `THIS_AND_FUTURE` split encounters an ambiguous failure while updating
-    the original resource (for example `5xx`, timeout, connection drop, or a
-    `RetryPolicy` configured to retry `PUT`), the newly created split resource is
-    kept rather than deleted so future occurrences are never silently lost.
+    `list_*` and `get_*` always query the server live. When `store` is omitted
+    (`None`), write methods (`add_*`, `edit_*`, `delete_*`) also operate
+    statelessly against live CalDAV requests. When `store` is provided (or via
+    `SyncedCalDavCalendar`), write methods read baselines from `store` without
+    extra HTTP `GET`s, translate bare HTTP 412 responses into
+    `CalDavPreconditionError`, enforce RFC 4791 §5.3.4 strong ETags, and persist
+    changes write-through to `store`.
     """
 
-    def __init__(self, client: CalDavClient, collection_url: str) -> None:
-        """Bind a stateless helper to `client` and a single `collection_url`."""
+    def __init__(
+        self,
+        client: CalDavClient,
+        collection_url: str,
+        *,
+        store: SyncCache | None = None,
+    ) -> None:
+        """Bind a helper to `client`, `collection_url`, and optional local `SyncCache`."""
         normalized_url, origin, collection_path = parse_collection_url(collection_url)
         self.client = client
         self.collection_url = normalized_url
+        self.store = store
         self._origin = origin
         self._collection_path = collection_path
+        self.collection_path = CollectionPath.parse(collection_path)
 
     def _resolve_resource_url(self, raw_href: str) -> str:
-        """Resolve a server- or caller-supplied href strictly within this collection."""
         return resolve_resource_url(
             self.collection_url, self._origin, self._collection_path, raw_href
         )
 
+    def _cached_resource_url(self, res: CalendarResource) -> str:
+        if res.path.collection_path != self.collection_path:
+            raise CalDavError(
+                f"Cached resource {res.path.canonical!r} does not belong to collection "
+                f"{self.collection_path.canonical!r}"
+            )
+        encoded_name = quote(res.path.filename, safe="")
+        return self._resolve_resource_url(f"{self.collection_url}{encoded_name}")
+
     def _new_resource_url(self) -> str:
-        """Generate a unique, URL-safe resource URL inside this collection."""
         return f"{self.collection_url}{uuid.uuid4()}.ics"
 
     async def _list_items(
@@ -126,12 +132,9 @@ class CalDavCalendar:
     async def _fetch_by_uid(
         self, component_type: ICalComponent, uid: str
     ) -> tuple[str, str, str] | None:
-        """Query `uid` via `calendar-query` and return `(href, etag, ics_data)` for exact match."""
         clean_uid = validate_uid(uid)
         resources = await self.client.calendar_query(
-            self.collection_url,
-            component=component_type,
-            uid=clean_uid,
+            self.collection_url, component=component_type, uid=clean_uid
         )
         matches = [
             res
@@ -149,6 +152,28 @@ class CalDavCalendar:
         assert res.ics_data is not None
         return self._resolve_resource_url(res.href), res.normalized_etag, res.ics_data
 
+    async def _find_cached_by_uid(
+        self, component_type: ICalComponent, uid: str
+    ) -> tuple[str, CalendarResource]:
+        assert self.store is not None
+        clean_uid = validate_uid(uid)
+        resources = await self.store.get_resources(self.collection_path)
+        matches = [
+            res
+            for res in resources
+            if res.path.collection_path == self.collection_path
+            and extract_calendar_uid(res.ics_data) == clean_uid
+        ]
+        if not matches:
+            raise CalDavError(
+                f"{component_type} with UID {clean_uid!r} not found in local sync cache"
+            )
+        if len(matches) > 1:
+            raise CalDavError(
+                f"Multiple {component_type} resources matched UID {clean_uid!r} in local sync cache"
+            )
+        return self._cached_resource_url(matches[0]), matches[0]
+
     async def _resolve_target(
         self,
         component_type: ICalComponent,
@@ -157,10 +182,18 @@ class CalDavCalendar:
         href: str | None,
         etag: str | None,
     ) -> tuple[str, str, str]:
-        """Resolve `(url, effective_etag, ics_data)` for conditional edit/delete."""
         clean_uid = validate_uid(uid)
         caller_etag = validate_etag_arg(etag)
-        if href is not None:
+        if self.store is not None:
+            if href is not None:
+                url = self._resolve_resource_url(href)
+                res = await self.store.get_resource(ResourcePath.parse(url))
+                if res is None:
+                    raise CalDavError(f"Resource {url!r} not found in local sync cache")
+            else:
+                url, res = await self._find_cached_by_uid(component_type, clean_uid)
+            fetched_etag, ics_data = res.etag, res.ics_data
+        elif href is not None:
             url = self._resolve_resource_url(href)
             ics_data, fetched_etag = await self.client.get_resource(url)
         else:
@@ -192,24 +225,63 @@ class CalDavCalendar:
         selected = select_component(
             components, recurrence_id=recurrence_id, timezones=timezones
         )
-        if selected is None:
-            return None
-        return CalendarItem(href=href, etag=etag, item=selected)
+        return CalendarItem(href=href, etag=etag, item=selected) if selected else None
 
-    async def _add_item(
+    async def _put_and_cache(
         self,
         component_type: ICalComponent,
-        item: _ComponentT,
+        url: str,
+        built: SerializedItem[_ComponentT],
+        *,
+        etag: str | None = None,
+        if_none_match: str | None = None,
     ) -> CalendarItem[_ComponentT]:
-        built = build_new_resource(component_type, item)
-        url = self._new_resource_url()
-        new_etag = await self.client.put_resource(
-            url, built.ics_data, if_none_match="*"
+        returned_etag = await put_with_conflict(
+            self.client,
+            url,
+            built.ics_data,
+            etag=etag,
+            if_none_match=if_none_match,
+            translate_412=(self.store is not None),
         )
-        return CalendarItem(href=url, etag=new_etag, item=built.item)
+        if self.store is None:
+            return CalendarItem(href=url, etag=returned_etag, item=built.item)
+        persisted_ics, persisted_etag, final_item = await resolve_put_state(
+            self.client,
+            component_type,
+            url,
+            built.ics_data,
+            returned_etag,
+            built.item,
+            expected_uid=built.uid,
+            recurrence_id=None,
+        )
+        await self.store.save_resource(
+            CalendarResource(
+                path=ResourcePath.parse(url),
+                etag=persisted_etag,
+                ics_data=persisted_ics,
+                uid=built.uid,
+            )
+        )
+        return CalendarItem(href=url, etag=persisted_etag, item=final_item)
 
-    async def _direct_delete(self, href: str, etag: str) -> None:
-        await self.client.delete_resource(self._resolve_resource_url(href), etag=etag)
+    async def _add_item(
+        self, component_type: ICalComponent, item: _ComponentT
+    ) -> CalendarItem[_ComponentT]:
+        return await self._put_and_cache(
+            component_type,
+            self._new_resource_url(),
+            build_new_resource(component_type, item),
+            if_none_match="*",
+        )
+
+    async def _delete_and_uncache(self, url: str, etag: str) -> None:
+        if self.store is not None:
+            await delete_with_conflict(self.client, url, etag=etag)
+            await self.store.delete_resource(ResourcePath.parse(url))
+        else:
+            await self.client.delete_resource(url, etag=etag)
 
     async def _edit_recur_item[T: (Event, Todo)](
         self,
@@ -233,6 +305,7 @@ class CalDavCalendar:
             recurrence_id=recurrence_id,
             recurrence_range=recurrence_range,
         )
+        is_synced = self.store is not None
         committed = await commit_edit_plan(
             self.client,
             component_type,
@@ -240,11 +313,54 @@ class CalDavCalendar:
             orig_url,
             orig_etag,
             new_resource_url=self._new_resource_url,
-            refresh_split_on_non_strong=False,
-            translate_412=False,
+            refresh_split_on_non_strong=is_synced,
+            translate_412=is_synced,
         )
-        target = committed.split if committed.split is not None else committed.primary
-        return CalendarItem(href=target.url, etag=target.etag, item=target.item)
+        if self.store is None:
+            target = (
+                committed.split if committed.split is not None else committed.primary
+            )
+            return CalendarItem(href=target.url, etag=target.etag, item=target.item)
+
+        primary_rid = (
+            recurrence_id
+            if recurrence_range == Range.NONE and plan.split is None
+            else None
+        )
+        # Finish any RFC 4791 §5.3.4 follow-up GET before opening the local write transaction.
+        orig_ics, orig_etag, orig_item = await resolve_put_state(
+            self.client,
+            component_type,
+            committed.primary.url,
+            committed.primary.ics_data,
+            committed.primary.etag,
+            committed.primary.item,
+            expected_uid=plan.primary.uid,
+            recurrence_id=primary_rid,
+        )
+        orig_resource = CalendarResource(
+            path=ResourcePath.parse(committed.primary.url),
+            etag=orig_etag,
+            ics_data=orig_ics,
+            uid=plan.primary.uid,
+        )
+        if committed.split is None:
+            await self.store.save_resource(orig_resource)
+            return CalendarItem(
+                href=committed.primary.url, etag=orig_etag, item=orig_item
+            )
+        assert plan.split is not None
+        split = committed.split
+        split_resource = CalendarResource(
+            path=ResourcePath.parse(split.url),
+            etag=split.etag,
+            ics_data=split.ics_data,
+            uid=plan.split.uid,
+        )
+        async with self.store.transaction(write=True):
+            await self.store.save_resource(orig_resource)
+            await self.store.save_resource(split_resource)
+        return CalendarItem(href=split.url, etag=split.etag, item=split.item)
 
     async def _delete_recur_item(
         self,
@@ -259,7 +375,9 @@ class CalDavCalendar:
         clean_uid = validate_uid(uid)
         caller_etag = validate_etag_arg(etag)
         if recurrence_id is None and href is not None and caller_etag is not None:
-            await self._direct_delete(href, caller_etag)
+            await self._delete_and_uncache(
+                self._resolve_resource_url(href), caller_etag
+            )
             return
 
         target_url, target_etag, ics_data = await self._resolve_target(
@@ -273,24 +391,42 @@ class CalDavCalendar:
             recurrence_range=recurrence_range,
         )
         if updated_ics is None:
-            await self.client.delete_resource(target_url, etag=target_etag)
+            await self._delete_and_uncache(target_url, target_etag)
+            return
+
+        returned_etag = await put_with_conflict(
+            self.client,
+            target_url,
+            updated_ics,
+            etag=target_etag,
+            translate_412=(self.store is not None),
+        )
+        if self.store is None:
+            return
+        clean_etag = returned_etag.strip()
+        if clean_etag and not is_weak_etag(clean_etag):
+            persisted_ics, persisted_etag = updated_ics, clean_etag
         else:
-            await self.client.put_resource(target_url, updated_ics, etag=target_etag)
+            persisted_ics, persisted_etag, _, _ = await fetch_strong_put_state(
+                self.client, component_type, target_url, expected_uid=clean_uid
+            )
+        await self.store.save_resource(
+            CalendarResource(
+                path=ResourcePath.parse(target_url),
+                etag=persisted_etag,
+                ics_data=persisted_ics,
+                uid=clean_uid,
+            )
+        )
 
     async def list_events(
-        self,
-        *,
-        start: datetime | None = None,
-        end: datetime | None = None,
+        self, *, start: datetime | None = None, end: datetime | None = None
     ) -> list[CalendarItem[Event]]:
         """List stored `VEVENT` components (masters and overrides, not expanded occurrences)."""
         return await self._list_items(ICalComponent.VEVENT, start=start, end=end)
 
     async def get_event(
-        self,
-        uid: str,
-        *,
-        recurrence_id: str | None = None,
+        self, uid: str, *, recurrence_id: str | None = None
     ) -> CalendarItem[Event] | None:
         """Fetch the master `VEVENT` for `uid`, or an explicit override matching `recurrence_id`."""
         return await self._get_item(
@@ -311,15 +447,7 @@ class CalDavCalendar:
         href: str | None = None,
         etag: str | None = None,
     ) -> CalendarItem[Event]:
-        """Update a `VEVENT` (pass a minimal patch `Event` with fresh default `dtstamp`/`uid`).
-
-        When `recurrence_range=Range.THIS_AND_FUTURE` splits a recurring series
-        after its first instance, future standalone overrides are discarded (per
-        `ical.store.EventStore`), the new future resource is created with
-        `If-None-Match: *` before truncating the original with `If-Match`, and
-        the returned `CalendarItem` describes the new future segment. Invalid
-        recurrence or split-UID arguments raise `ical.exceptions.EventStoreError`.
-        """
+        """Update a `VEVENT` (pass a minimal patch `Event` with fresh default `dtstamp`/`uid`)."""
         return await self._edit_recur_item(
             ICalComponent.VEVENT,
             uid,
@@ -339,12 +467,7 @@ class CalDavCalendar:
         href: str | None = None,
         etag: str | None = None,
     ) -> None:
-        """Delete a `VEVENT` series or recurrence instance with `If-Match`.
-
-        Passing both `href` and `etag` with `recurrence_id=None` issues a direct
-        conditional `DELETE` without fetching the resource first. Missing
-        recurrence targets raise `ical.exceptions.EventStoreError`.
-        """
+        """Delete a `VEVENT` series or recurrence instance with `If-Match`."""
         await self._delete_recur_item(
             ICalComponent.VEVENT,
             uid,
@@ -355,19 +478,13 @@ class CalDavCalendar:
         )
 
     async def list_todos(
-        self,
-        *,
-        start: datetime | None = None,
-        end: datetime | None = None,
+        self, *, start: datetime | None = None, end: datetime | None = None
     ) -> list[CalendarItem[Todo]]:
         """List stored `VTODO` components (masters and overrides, not expanded occurrences)."""
         return await self._list_items(ICalComponent.VTODO, start=start, end=end)
 
     async def get_todo(
-        self,
-        uid: str,
-        *,
-        recurrence_id: str | None = None,
+        self, uid: str, *, recurrence_id: str | None = None
     ) -> CalendarItem[Todo] | None:
         """Fetch the master `VTODO` for `uid`, or an explicit override matching `recurrence_id`."""
         return await self._get_item(
@@ -388,11 +505,7 @@ class CalDavCalendar:
         href: str | None = None,
         etag: str | None = None,
     ) -> CalendarItem[Todo]:
-        """Update a `VTODO` (pass a minimal patch `Todo` with fresh default `dtstamp`/`uid`).
-
-        See `edit_event` for `Range.THIS_AND_FUTURE` split and rollback semantics.
-        Invalid recurrence or split-UID arguments raise `ical.exceptions.TodoStoreError`.
-        """
+        """Update a `VTODO` (pass a minimal patch `Todo` with fresh default `dtstamp`/`uid`)."""
         return await self._edit_recur_item(
             ICalComponent.VTODO,
             uid,
@@ -412,12 +525,7 @@ class CalDavCalendar:
         href: str | None = None,
         etag: str | None = None,
     ) -> None:
-        """Delete a `VTODO` series or recurrence instance with `If-Match`.
-
-        Passing both `href` and `etag` with `recurrence_id=None` issues a direct
-        conditional `DELETE` without fetching the resource first. Missing
-        recurrence targets raise `ical.exceptions.TodoStoreError`.
-        """
+        """Delete a `VTODO` series or recurrence instance with `If-Match`."""
         await self._delete_recur_item(
             ICalComponent.VTODO,
             uid,
@@ -428,23 +536,13 @@ class CalDavCalendar:
         )
 
     async def list_journals(
-        self,
-        *,
-        start: datetime | None = None,
-        end: datetime | None = None,
+        self, *, start: datetime | None = None, end: datetime | None = None
     ) -> list[CalendarItem[Journal]]:
-        """List stored `VJOURNAL` components.
-
-        Per RFC 4791 §9.9, server-side `time-range` filters omit undated
-        `VJOURNAL` entries when `start` or `end` is provided.
-        """
+        """List stored `VJOURNAL` components."""
         return await self._list_items(ICalComponent.VJOURNAL, start=start, end=end)
 
     async def get_journal(
-        self,
-        uid: str,
-        *,
-        recurrence_id: str | None = None,
+        self, uid: str, *, recurrence_id: str | None = None
     ) -> CalendarItem[Journal] | None:
         """Fetch the master `VJOURNAL` for `uid`, or an explicit override matching `recurrence_id`."""
         return await self._get_item(
@@ -468,27 +566,20 @@ class CalDavCalendar:
             ICalComponent.VJOURNAL, uid, href=href, etag=etag
         )
         updated: SerializedItem[Journal] = apply_journal_edit(ics_data, uid, journal)
-        updated_etag = await self.client.put_resource(
-            orig_url, updated.ics_data, etag=orig_etag
+        return await self._put_and_cache(
+            ICalComponent.VJOURNAL, orig_url, updated, etag=orig_etag
         )
-        return CalendarItem(href=orig_url, etag=updated_etag, item=updated.item)
 
     async def delete_journal(
-        self,
-        uid: str,
-        *,
-        href: str | None = None,
-        etag: str | None = None,
+        self, uid: str, *, href: str | None = None, etag: str | None = None
     ) -> None:
-        """Delete a `VJOURNAL` resource with `If-Match`.
-
-        Passing both `href` and `etag` issues a direct conditional `DELETE`
-        without fetching the resource first.
-        """
+        """Delete a `VJOURNAL` resource with `If-Match`."""
         clean_uid = validate_uid(uid)
         caller_etag = validate_etag_arg(etag)
         if href is not None and caller_etag is not None:
-            await self._direct_delete(href, caller_etag)
+            await self._delete_and_uncache(
+                self._resolve_resource_url(href), caller_etag
+            )
             return
         target_url, target_etag, ics_data = await self._resolve_target(
             ICalComponent.VJOURNAL, clean_uid, href=href, etag=caller_etag
@@ -496,4 +587,19 @@ class CalDavCalendar:
         parse_resource_components(
             ics_data, ICalComponent.VJOURNAL, expected_uid=clean_uid
         )
-        await self.client.delete_resource(target_url, etag=target_etag)
+        await self._delete_and_uncache(target_url, target_etag)
+
+
+class SyncedCalDavCalendar(CalDavCalendar):
+    """Write-through `CalDavCalendar` backed by a required local `SyncCache`."""
+
+    store: SyncCache
+
+    def __init__(
+        self,
+        client: CalDavClient,
+        collection_url: str,
+        store: SyncCache,
+    ) -> None:
+        """Bind a write-through helper to `client`, `collection_url`, and local `store`."""
+        super().__init__(client, collection_url, store=store)

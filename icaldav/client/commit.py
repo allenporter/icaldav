@@ -9,6 +9,7 @@ from typing import Any, Literal
 
 from aiohttp import ClientResponseError
 from ical.event import Event
+from ical.journal import Journal
 from ical.timezone import Timezone
 from ical.todo import Todo
 
@@ -144,7 +145,7 @@ async def delete_with_conflict(
 
 async def fetch_strong_put_state(
     client: CalDavClient,
-    component_type: Literal[ICalComponent.VEVENT, ICalComponent.VTODO],
+    component_type: ICalComponent,
     url: str,
     *,
     expected_uid: str,
@@ -158,9 +159,9 @@ async def fetch_strong_put_state(
     return fetched_ics, strong_etag, components, timezones
 
 
-async def resolve_put_state[T: (Event, Todo)](
+async def resolve_put_state[T: (Event, Todo, Journal)](
     client: CalDavClient,
-    component_type: Literal[ICalComponent.VEVENT, ICalComponent.VTODO],
+    component_type: ICalComponent,
     url: str,
     submitted_ics: str,
     returned_etag: str,

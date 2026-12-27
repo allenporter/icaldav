@@ -14,12 +14,13 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 from ical.event import Event
+from ical.journal import Journal
 from ical.todo import Todo, TodoStatus
 from ical.types import Range, Recur
 from multidict import CIMultiDict, CIMultiDictProxy
 from yarl import URL
 
-from icaldav.client.calendar import CalendarItem
+from icaldav.client.calendar import CalendarItem, SyncedCalDavCalendar
 from icaldav.client.client import CalDavClient
 from icaldav.client.exceptions import (
     CalDavError,
@@ -27,7 +28,6 @@ from icaldav.client.exceptions import (
     CalDavUidConflictError,
 )
 from icaldav.client.sync import CalDavSyncManager, SyncPath
-from icaldav.client.synced_calendar import SyncedCalDavCalendar
 from icaldav.server.router import create_app
 from icaldav.store.cache import MemorySyncCache, SQLiteSyncCache
 from icaldav.store.memory import MemoryStore
@@ -287,7 +287,7 @@ async def test_add_event_url_collision_raises_precondition_412(
     )
 
     with (
-        patch("icaldav.client.synced_calendar.uuid.uuid4", return_value=fixed_id),
+        patch("icaldav.client.calendar.uuid.uuid4", return_value=fixed_id),
         pytest.raises(CalDavPreconditionError) as exc_info,
     ):
         await harness.cal.add_event(_make_event("new-1", "Collision"))
@@ -865,3 +865,33 @@ async def test_retry_policy_412_does_not_rollback_split_or_update_cache() -> Non
         assert await local_store.get_etags(CollectionPath("/work")) == {
             "/work/orig.ics": "e1"
         }
+
+
+async def test_journal_write_through_and_412_translation(
+    harness: SyncedHarness,
+) -> None:
+    """add_journal, edit_journal, and delete_journal update SyncCache and translate 412."""
+    created = await harness.cal.add_journal(Journal(uid="j-1", summary="Notes v1"))
+    cached = await harness.local_store.get_resource(ResourcePath.parse(created.href))
+    assert cached is not None
+    assert cached.etag == created.etag
+
+    edited = await harness.cal.edit_journal("j-1", Journal(summary="Notes v2"))
+    assert edited.etag != created.etag
+    cached_after = await harness.local_store.get_resource(
+        ResourcePath.parse(created.href)
+    )
+    assert cached_after is not None
+    assert cached_after.etag == edited.etag
+    assert "Notes v2" in cached_after.ics_data
+
+    with pytest.raises(CalDavPreconditionError) as exc_info:
+        await harness.cal.edit_journal(
+            "j-1", Journal(summary="Stale"), etag=created.etag
+        )
+    assert exc_info.value.status == 412
+
+    await harness.cal.delete_journal("j-1")
+    assert (
+        await harness.local_store.get_resource(ResourcePath.parse(created.href)) is None
+    )
